@@ -277,7 +277,7 @@ class Home extends Part {
   /** The TODO's items, one each (the last is always the empty one to write in). */
   get items() { return this.todo.getByRole('listitem'); }
   /** An item's first line, its detail, and its ○. */
-  title(item: Locator) { return item.getByRole('textbox', {name: 'Task description'}); }
+  title(item: Locator) { return item.locator('input.todo-title'); }
   detail(item: Locator) { return item.getByRole('textbox', {name: 'Detail'}); }
   mark(item: Locator) { return item.getByRole('button', {name: /^Mark as (not )?done$/}); }
 }

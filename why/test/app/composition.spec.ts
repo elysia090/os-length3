@@ -102,7 +102,7 @@ function frame({subject, corner, anchor}: {subject: string; corner: string; anch
     }
   })()];
   // Every size of type in sight, of words and of fields alike (DESIGN §3: three, one, two and four times).
-  const sizes = new Set<number>(), indexSizes = new Set<number>();
+  const sizes = new Set<number>(), indexSizes = new Set<number>(), todoControlSizes = new Set<number>();
   type RecentRole = 'date' | 'time' | 'source' | 'more' | 'arrow';
   const recentSizes: {role: RecentRole; size: number}[] = [];
   // Keep Recent's compact captions local to the active Home's timeline. A row title is ordinary type.
@@ -122,6 +122,8 @@ function frame({subject, corner, anchor}: {subject: string; corner: string; anch
       const size = Math.round(parseFloat(getComputedStyle(el).fontSize) * 100) / 100;
       const role = recentRole(el, text);
       if (role) recentSizes.push({role, size});
+      else if (el.closest('main#page[data-place="home"] .home-own :is(.home-todo-tools, .home-todo-plan-panel)'))
+        todoControlSizes.add(size);
       else (el.closest('.file-tree.on-forge-desk[data-forge-index]') ? indexSizes : sizes).add(size);
     }
   }
@@ -249,7 +251,7 @@ function frame({subject, corner, anchor}: {subject: string; corner: string; anch
       inset: Math.max(...[c.borderTopLeftRadius, c.borderTopRightRadius, c.borderBottomLeftRadius, c.borderBottomRightRadius].map(parseFloat)),
     };
   });
-  return {W, H, scaled, cast, subject: s && {x: s.left, y: s.top, w: s.width, h: s.height}, display, landed, reach, at: at?.className.toString() ?? '', title, frameOver, sizes: [...sizes], indexSizes: [...indexSizes], recentSizes, forgeIndex, offGrid, quietPaper, home};
+  return {W, H, scaled, cast, subject: s && {x: s.left, y: s.top, w: s.width, h: s.height}, display, landed, reach, at: at?.className.toString() ?? '', title, frameOver, sizes: [...sizes], indexSizes: [...indexSizes], recentSizes, todoControlSizes: [...todoControlSizes], forgeIndex, offGrid, quietPaper, home};
 }
 
 /** Each rule of a shot held at `place`'s rest. */
@@ -297,7 +299,7 @@ async function shot(app: App, place: Place, size: {width: number; height: number
       expect(f.frameOver, `${what}: the frame control over the veil, in focus`).toBe(true);
     }
     const compactHome = size.width <= 600, homeCap = compactHome ? 2.25 : 3;
-    const homeTitle = homeCap * U / .727, homeWriting = compactHome ? 18 : 20, homeName = compactHome ? 17 : .7 * NAME;
+    const homeTitle = homeCap * U / .727, homeWriting = compactHome ? 19 : 20, homeName = compactHome ? 17 : .7 * NAME;
     if (place === 'home') {
       expect(f.home, `${what}: the portrait and note`).not.toBeNull();
       const home = f.home!, sheet = f.subject!;
@@ -326,6 +328,10 @@ async function shot(app: App, place: Place, size: {width: number; height: number
     const displaySizes = place === 'inbox' ? [30, 38] : place === 'server' ? [34, 36]
       : place === 'home' ? [homeTitle, homeName] : [NAME, PERSON];
     for (const size of f.sizes) expect(sizes.some((s) => Math.abs(size - s) < .01), `${what}: type at ${size}px, not one of the place's sizes`).toBe(true);
+    for (const size of f.todoControlSizes) {
+      expect(place, `${what}: only active Home has TODO detail controls`).toBe('home');
+      expect(size, `${what}: auxiliary TODO controls have one compact measure`).toBe(13);
+    }
     for (const {role, size} of f.recentSizes) {
       expect(place, `${what}: only active Home has Recent type`).toBe('home');
       expect(size, `${what}: Recent ${role} at its scoped measure`).toBe(role === 'arrow' ? 15 : 14);

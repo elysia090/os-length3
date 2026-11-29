@@ -47,6 +47,7 @@ test('a hue says a kind and nothing else: each clearly a hue, each kind its own'
 const SERVER_MEASURES = ['control', 'meta', 'time', 'word', 'title'] as const;
 const SERVER_SIZE = new Set<string>(SERVER_MEASURES.map((role) => `var(--t-server-${role})`));
 const NOTE_WRITING = 'var(--note-writing)', REPO_NAME = 'var(--repo-name-size, calc(.7 * var(--t-head)))';
+const TODO_STARTER = 'var(--t-todo-starter)', TODO_KEY = 'var(--t-todo-key)', TODO_INVITATION = 'var(--t-todo-invitation)';
 const RECENT_META = 'var(--t-recent-meta)', RECENT_ARROW = 'var(--t-recent-arrow)';
 const SEARCH_FILE = 'var(--t-search-result-file)';
 test('a place uses the common type scale or its scoped writing measure, and every weight is one of three', async () => {
@@ -56,7 +57,7 @@ test('a place uses the common type scale or its scoped writing measure, and ever
   const SIZES = /^(var\(--t-(word|head|voice)\)|var\(--size\)|inherit|0)$/;
   const INBOX = /^var\(--t-inbox-(time|meta|write|words|compact-title|title)\)$/;
   const allowed = (file: string, size: string) => SIZES.test(size)
-    || file === 'inbox.css' && INBOX.test(size) || file === 'home.css' && [NOTE_WRITING, REPO_NAME, RECENT_META, RECENT_ARROW].includes(size)
+    || file === 'inbox.css' && INBOX.test(size) || file === 'home.css' && [NOTE_WRITING, REPO_NAME, RECENT_META, RECENT_ARROW, TODO_STARTER, TODO_KEY, TODO_INVITATION].includes(size)
     || file === 'server-desk.css' && SERVER_SIZE.has(size) && size !== 'var(--t-server-time)'
     || file === 'talk.css' && size === 'var(--t-server-time)'
     || file === 'forge-index.css' && size === 'var(--t-file-index-detail)'
@@ -93,11 +94,28 @@ test('Home keeps its note and repo-name measures on their own surfaces', () => {
   });
   assert.deepEqual(measure, [
     ['', '.home-own > .section', '--note-writing', '20px'],
-    ['@media(max-width:600px)', '.home-own > .section', '--note-writing', '18px'],
+    ['@media(max-width:600px)', '.home-own > .section', '--note-writing', '19px'],
     ['', '.home-own :is(.todo-title, .todo-kind)', 'font', '700 var(--note-writing)/var(--note-row) var(--sans)'],
     ['', '.home-own .todo-detail', 'font', '400 var(--note-writing)/calc(var(--u) + var(--s1)) var(--sans)'],
     ['', '.home-repos > .gear-card > .card-open > .card-title', 'font', `900 ${REPO_NAME}/var(--u) var(--display)`],
     ['@media(max-width:600px)', '.home-repos', '--repo-name-size', 'var(--t-word)'],
+  ]);
+});
+
+test('Home keeps the TODO starters and key hints small and local to the writing surface', () => {
+  const sheet = readFileSync(new URL('../styles/home.css', import.meta.url), 'utf8');
+  const roles = leavesOf(readSheet(sheet).nodes).flatMap(({node}) => node.kind === 'rule'
+    ? declarations(node.body)
+      .filter(({prop, value}) => /^--t-todo-(starter|key)$/.test(prop) || value.includes(TODO_STARTER) || value.includes(TODO_KEY))
+      .map(({prop, value}) => [node.selector.replace(/\s+/g, ' ').trim(), prop, value]) : []);
+  assert.deepEqual(roles, [
+    ['.home-own > .section', '--t-todo-starter', '13px'],
+    ['.home-own > .section', '--t-todo-key', '12px'],
+    ['.home-own .todo-starters:not([hidden])', 'font', `400 ${TODO_STARTER}/20px var(--mono)`],
+    ['.home-own > .section', '--t-todo-starter', '12px'],
+    ['.home-own .todo-key-hint:not([hidden])', 'font', `400 ${TODO_KEY}/16px var(--mono)`],
+    ['.home-own .home-todo-tools:not([hidden])', 'font', `400 ${TODO_STARTER}/20px var(--sans)`],
+    ['.home-own .home-todo-plan-panel:not([hidden])', 'font', `400 ${TODO_STARTER}/20px var(--sans)`],
   ]);
 });
 
