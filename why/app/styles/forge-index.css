@@ -1,9 +1,18 @@
 /* On a wide desk Files reads beside the paper. Narrow Files is the existing separate face. */
 @media (min-width: 1001px) {
-  :is(body.forge-place, .place-left > .page[data-place='forge']) { --forge-top: calc(4 * var(--u)); }
+  :is(body.forge-place, .place-left > .page[data-place='forge']) { --forge-top: calc(3 * var(--u) + var(--s2)); }
   .forge-layout { --forge-work-origin: calc(11 * var(--u)); }
   .forge-layout .desk-room > .desk { inset-inline-start: var(--forge-work-origin); inset-inline-end: var(--u); }
-  .forge-layout .desk .desk-box:not([data-kind]) > .desk-label { padding-inline: 0; }
+  .forge-layout .desk-room[data-place='Forge'] > .desk:not(:has(.desk-box[data-beside])) {
+    inset-inline-end: calc(4 * var(--u) - var(--s1));
+  }
+  .forge-layout .desk .desk-box:not([data-kind]) > .desk-label {
+    inset-inline-start: var(--forge-search-mark); padding-inline: 0;
+    max-inline-size: calc(100% - var(--u) - var(--forge-search-mark));
+  }
+  .forge-layout .desk-room[data-place='Forge'] > .row-map {
+    bottom: calc(var(--u) / 2 - var(--outer-bottom) + var(--s1) / 2);
+  }
 
   body.forge-place .file-tree.on-forge-desk[data-forge-index] {
     --file-index-control: var(--u);

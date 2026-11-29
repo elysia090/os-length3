@@ -249,6 +249,7 @@ body {
   --forge-paper-edge: #68655c;
   --forge-paper-shade: var(--nighthawks-shadow);
   --forge-paper-thumb: var(--nighthawks-paper-thumb);
+  --forge-prompt-idle: #aba799;
 }
 
 /* This desk's approved light. The dots below are the solid composition of the original dot ink at 20%

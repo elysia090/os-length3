@@ -621,7 +621,8 @@ test('the desk is a row on the grid: a piece\'s place is its number in the row, 
   await own.focus();
   await expect.poll(async () => (await at()).turned).toEqual([0, 0]);
   const laid = await at();
-  const w = Math.floor((laid.face - PAD - SHADOW) / GRID) * GRID;
+  // The wide work paper fits to the visible frame rather than rounding its right edge to a 24px cell.
+  const w = laid.face - PAD - SHADOW;
   expect(laid.boxes).toEqual(row(3, w));
   expect(laid.room).toEqual([2 * (w + GAP), 0]);
   // The same work bay changes hands without resizing or turning the stored row.
@@ -647,7 +648,7 @@ test('the desk is a row on the grid: a piece\'s place is its number in the row, 
   await expect.poll(async () => { const a = await at(); return a.turned[0] === a.room[0]; }).toBe(true);
   const end = await at(), last = end.boxes.at(-1)!;
   expect(end.room[0]).toBe(last.x - PAD);
-  expect(end.room[0] % GRID).toBe(0);
+  expect(end.face - last.w).toBe(SHADOW);
   // And back to its start; nothing lies under the row to turn down to.
   await marks.first().click();
   await expect.poll(async () => (await at()).turned).toEqual([0, 0]);

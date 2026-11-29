@@ -4,6 +4,7 @@ import {still} from '../../ui/glide.ts';
 import {ownCamera, WORK_AT, type WorkAt} from '../../ui/camera.ts';
 import {fieldCarried} from '../../ui/caret.ts';
 import {scrollMarks} from '../../ui/scroll-marks.ts';
+import {paperThumb} from './paper-thumb.ts';
 import {t} from '../../../text/i18n.ts';
 import {mark} from '../../ui/icons.ts';
 import {ground} from '../../ui/row.ts';
@@ -57,7 +58,7 @@ const REST_MS = 140;
 
 /** A piece on the desk: where its left edge is and how wide it is; `placed` once it has stood somewhere (before, it
  * has no place to move from). */
-interface Box { key: string; laid: Laid; el: HTMLElement; label: HTMLElement; x: number; w: number; placed?: boolean }
+interface Box { key: string; laid: Laid; el: HTMLElement; label: HTMLElement; x: number; w: number; placed?: boolean; stopThumb?: () => void }
 
 /**
  * The pointer out of sight where it rests while the keyboard writes in a box: `cursor: none` on what
@@ -163,7 +164,7 @@ export class Desk {
       if (this.#presented) pieces.push({x: last ? last.x + last.w + GAP : PAD, w: this.#bw || last?.w || 0,
         held: true, ...this.#presented});
       return pieces;
-    }, undefined, SHADOW);
+    }, undefined, SHADOW, () => this.#stays());
     // The rail going by (main.ts select) asks a page's own camera to stand back: the desk has one size, and does not.
     ownCamera(this.element, {away: () => Promise.resolve(), afar: () => {}, near: () => {}, far: 1, dots: null});
     this.element.addEventListener('keydown', (e) => this.#key(e));
@@ -267,6 +268,7 @@ export class Desk {
 
   drop() {
     this.#sized.disconnect();
+    for (const b of this.#boxes.values()) b.stopThumb?.();
     this.#map.element.remove();
     this.element.remove();
   }
@@ -312,7 +314,8 @@ export class Desk {
     });
     this.#plane.append(el);
     this.#sized.observe(el);
-    const box: Box = {key, laid, el, label, x: 0, w: 0, placed: false};
+    const stopThumb = !laid.kind && !laid.companion && laid.element.matches('.desk-file') ? paperThumb(el, laid.element) : undefined;
+    const box: Box = {key, laid, el, label, x: 0, w: 0, placed: false, stopThumb};
     this.#boxes.set(key, box);
     const was = how.instead === undefined ? undefined : this.#boxes.get(how.instead);
     if (was) {
@@ -354,6 +357,7 @@ export class Desk {
     if (!b) return;
     const after = next(this.#row, key, 'left') ?? next(this.#row, key, 'right');
     this.#sized.unobserve(b.el);
+    b.stopThumb?.();
     b.el.remove();
     this.#boxes.delete(key);
     this.#row = this.#row.filter((k) => k !== key);
@@ -452,7 +456,8 @@ export class Desk {
     const lead = ahead(hgt);
     // The wide desk normally fits one sheet. The explicit Beside toggle keeps both views of that file in sight.
     const beside = this.#row.some(key => this.#boxes.get(key)!.laid.companion);
-    const bw = widthOn(w, this.#stays(), beside);
+    const fitted = this.#stays();
+    const bw = widthOn(w, fitted, beside, fitted && this.element.parentElement?.dataset.place === 'Forge');
     const resized = this.#bw !== 0 && this.#bw !== bw;
     if (resized && this.#textUnderHand) this.#textUnderHand = this.#pressed = false;
     this.#bw = bw;

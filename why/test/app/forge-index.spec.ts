@@ -19,16 +19,18 @@ test('wide Files keeps the document fixed and separates opening a name from its 
   const readme = forge.piece('README.md'), editor = forge.editor('README.md');
   await editor.press('Control+End');
   await editor.press('Shift+ArrowLeft');
+  // Let the caret follow the last selection before capturing the paper's resting state.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const state = () => editor.evaluate((area: HTMLTextAreaElement) => {
     const b = area.closest('.desk-box')!.getBoundingClientRect();
     return {paper: [b.x, b.y, b.width, b.height], scroll: area.closest('.desk-file')!.scrollTop,
       selection: [area.selectionStart, area.selectionEnd, area.selectionDirection]};
   });
   const before = await state();
-  expect(before.paper.slice(0, 2)).toEqual([312, 96]);
+  expect(before.paper.slice(0, 2)).toEqual([312, 80]);
   expect(before.scroll).toBeGreaterThan(0);
   expect(before.selection).toEqual([content.length - 1, content.length, 'backward']);
-  expect((await forge.fileName('README.md').boundingBox())?.x).toBe(312);
+  expect((await forge.fileName('README.md').boundingBox())?.x).toBe(330);
 
   const tree = page.getByRole('tree', {name: 'tidewatch', exact: true});
   await expect(tree).toBeVisible();

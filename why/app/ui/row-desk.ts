@@ -32,7 +32,7 @@ const MAP = 12;
  * on a row is reached by scrolling alone. Drawn again by `paint` (as the desk turns, or its pieces change); `turned`:
  * how far the desk is turned along the row (how far `stage` is scrolled, unless the row is moved another way).
  */
-export function rowMap(stage: HTMLElement, pieces: () => Piece[], turned: () => number = () => stage.scrollLeft, shadow = SHADE): {element: HTMLElement; paint(): void} {
+export function rowMap(stage: HTMLElement, pieces: () => Piece[], turned: () => number = () => stage.scrollLeft, shadow = SHADE, shortRail?: () => boolean): {element: HTMLElement; paint(): void} {
   const sight = h('span', {class: 'row-sight', 'aria-hidden': 'true'});
   const element = h('div', {class: 'row-map', role: 'group', hidden: ''}, sight);
   let drawn = '';
@@ -43,17 +43,21 @@ export function rowMap(stage: HTMLElement, pieces: () => Piece[], turned: () => 
     if (!last || !face || whole + shadow <= face) { element.hidden = true; return; }
     element.hidden = false;
     const by = Math.min(1 / MAP, (face - 2 * CELL) / whole);
-    const key = JSON.stringify([by, all.map((p) => [p.x, p.w, p.held, p.name])]);
+    const compact = shortRail?.() ?? false;
+    // The wide Forge footer is a control, not a scale drawing of its sheets. Keep it inside the file rail.
+    const gap = compact && all.length <= 20 ? 4 : 0;
+    const span = Math.min(72, (224 - (all.length - 1) * gap) / all.length);
+    const key = JSON.stringify([by, compact, all.map((p) => [p.x, p.w, p.held, p.name])]);
     if (key !== drawn) {
       drawn = key;
-      element.replaceChildren(sight, ...all.map((p) => {
+      element.replaceChildren(sight, ...all.map((p, i) => {
         const b = h('button', {type: 'button', class: 'row-piece', 'aria-label': p.name, 'aria-current': String(p.held)});
-        b.style.left = `${Math.round(p.x * by)}px`;
-        b.style.width = `${Math.max(4, Math.round(p.w * by))}px`;
+        b.style.left = `${compact ? i * (span + gap) : Math.round(p.x * by)}px`;
+        b.style.width = `${compact ? span : Math.max(4, Math.round(p.w * by))}px`;
         b.addEventListener('click', () => p.go());
         return b;
       }));
-      element.style.width = `${Math.round(whole * by)}px`;
+      element.style.width = `${compact ? all.length * (span + gap) - gap : Math.round(whole * by)}px`;
     }
     const at = turned();
     sight.style.left = `${Math.round(at * by)}px`;

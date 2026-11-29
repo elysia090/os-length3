@@ -1,7 +1,22 @@
 /* At the wide work desk one paper takes the bay, with the file index on stationary ground. */
 @media (min-width: 1001px) {
-  :is(body.forge-place, .place-left > .page[data-place='forge']) .forge-layout .desk-file {
-    --file-content-height: calc(var(--tallest, 100dvh) - 2 * var(--sheet-inset-y) - var(--s3));
+  :is(body.forge-place, .place-left > .page[data-place='forge']) .forge-layout .desk-room[data-place='Forge'] .desk-file {
+    --file-content-height: calc(100dvh - var(--forge-top) - var(--s5) - var(--s2) - 2 * var(--sheet-inset-y));
+  }
+  .forge-layout .desk-room[data-place='Forge'] .desk-box:not([data-kind],[data-beside]) > .desk-file { scrollbar-width: none; }
+  .forge-layout .desk-room[data-place='Forge'] .desk-box.held > .forge-paper-thumb {
+    display: block; position: absolute; z-index: 3;
+    inset-block-start: var(--s3); inset-inline-end: calc((var(--u) - var(--s1)) / 2);
+    inline-size: var(--s1); block-size: var(--thumb-length, var(--u));
+    translate: 0 var(--thumb-at, 0px);
+    background: var(--forge-paper-thumb); border-radius: calc(var(--s1) / 2);
+    pointer-events: none;
+  }
+  .forge-layout .desk-room[data-place='Forge'] .desk-box.held > .forge-paper-thumb[data-scrollable] {
+    pointer-events: auto; cursor: grab; touch-action: none;
+  }
+  .forge-layout .desk-room[data-place='Forge'] .desk-box.held > .forge-paper-thumb[data-scrollable]::before {
+    content: ''; position: absolute; inset: 0 calc(-1 * var(--s2));
   }
   :is(body.forge-place, .place-left > .page[data-place='forge']) .forge-layout .desk-room[data-place='Forge']
     > .desk:not(:has(.desk-box.held[data-beside])) .desk-box:not(.held,.leaving,[data-kind],[data-beside]) {
@@ -44,5 +59,8 @@
     .page[data-place='forge'] .forge-layout .desk-room[data-place='Forge'] > .desk .desk-box:is(.held,.leaving):not([data-kind]) {
       background: Canvas;
     }
+    .forge-layout .desk-room[data-place='Forge'] .desk-box.held > .forge-paper-thumb { background: CanvasText; }
   }
 }
+
+.forge-paper-thumb { display: none; }

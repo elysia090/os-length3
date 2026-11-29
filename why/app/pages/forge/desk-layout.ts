@@ -31,9 +31,11 @@ export const GAP = GRID / 2;
 export const PAD = 0;
 
 /** Fitted work paper on a wide desk, or two full opposite pages when the first explicitly asks for Beside. */
-export function widthOn(face: number, fitted: boolean, beside = false): number {
+export function widthOn(face: number, fitted: boolean, beside = false, fixedEdge = false): number {
   const floor = (width: number) => Math.max(10 * GRID, GRID * Math.floor(width / GRID));
   if (fitted && beside) return Math.min(WIDTH, floor((face - PAD - SHADOW - GAP) / 2));
+  // A single paper in the wide Forge frame stops at its exact inset, shadow included separately.
+  if (fitted && fixedEdge) return Math.max(10 * GRID, face - PAD - SHADOW);
   const fits = floor(face - PAD - SHADOW);
   return fitted ? fits : Math.min(WIDTH, fits);
 }
