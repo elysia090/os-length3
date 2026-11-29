@@ -15,7 +15,7 @@ import {repoList} from './repo-list.ts';
 import {recentGlass} from './recent-glass.ts';
 import {RecentSnapshot, recentScope} from './recent.ts';
 import {boardPostTime, recentList, type RecentLine} from './recent-list.ts';
-import {todoBox} from '../kit/todo-list.ts';
+import {todoBox} from './todo-box.ts';
 import {todoPlans} from './todo-plan.ts';
 import {remember} from '../server/parts.ts';
 import type {Context} from '../kit/context.ts';

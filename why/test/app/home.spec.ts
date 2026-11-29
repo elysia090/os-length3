@@ -141,6 +141,7 @@ test('the empty line at the foot of the TODO is room for an item: its mark dashe
   await expect(app.home.mark(item)).toBeDisabled();
   // Whole on a phone's line, not cut off as a title would be.
   await app.page.setViewportSize({width: 390, height: 844});
+  await expect(app.home.title(item)).toHaveCSS('font-size', '19px');
   await expect.poll(() => app.home.title(item).evaluate((el: HTMLInputElement) => {
     const pen = document.createElement('canvas').getContext('2d')!;
     const cs = getComputedStyle(el, '::placeholder');

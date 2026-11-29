@@ -61,7 +61,7 @@ body:has(> #page[data-place='home'] > .home-portrait) > :is(.rail, .door) { disp
 /* The TODO is the only lifted object. Muted yellow and a hard, short shadow keep its silhouette legible without
    letting a slab of saturated colour or its shadow eclipse the actual writing. */
 .home-own > .section {
-  --note: var(--home-note); --note-grain: #d1bf54; --note-quiet: var(--nighthawks-paper-sub);
+  --note: var(--home-note); --note-grain: var(--home-note-grain); --note-quiet: var(--nighthawks-paper-sub);
   --note-row: calc(1.5 * var(--u)); --note-gutter: calc(2 * var(--u)); --note-writing: 20px;
   --t-todo-starter: 13px; --t-todo-key: 12px;
   --note-height: calc(12 * var(--u)); --note-rule: 1px;
@@ -116,11 +116,12 @@ body:has(> #page[data-place='home'] > .home-portrait) > :is(.rail, .door) { disp
 /* A sole empty writing line has no delete control. Let the invitation use
    that space on phones without moving the square or shrinking entered text. */
 @media (max-width: 600px) {
+  .home-own > .section { --t-todo-invitation: 17px; }
   .home-own .todo-item:only-child .todo-head:has(.todo-title:placeholder-shown) { padding-inline-end: var(--s2); }
+  .home-own .todo-item:only-child .todo-title::placeholder { font-size: var(--t-todo-invitation); }
 }
 @media (max-width: 359px) {
   .home-own > .section { --t-todo-invitation: 14px; }
-  .home-own .todo-item:only-child .todo-title::placeholder { font-size: var(--t-todo-invitation); }
 }
 /* A quiet horizontal rail; later starters stay on the same sheet. */
 .home-own .todo-starter-rail:not([hidden]) {
@@ -139,7 +140,7 @@ body:has(> #page[data-place='home'] > .home-portrait) > :is(.rail, .door) { disp
   white-space: nowrap; scroll-snap-align: start; cursor: var(--cursor-hand);
 }
 .home-own .todo-starter[aria-selected='true'] { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
-.home-own .todo-starter > span { display: inline-block; margin-inline-start: -2px; padding-inline: 2px; border-radius: 2px; }
+.home-own .todo-starter > span { display: inline-block; margin-inline-start: -2px; padding-inline: 2px; border-radius: var(--r-key); }
 @media (hover: hover) {
   .home-own .todo-starter:hover > span { background: var(--ink); color: var(--note); text-decoration: none; }
   .home-own .todo-starter[aria-selected='true']:hover { text-decoration: none; }
@@ -476,8 +477,7 @@ body:has(> #page[data-place='home'] > .home-portrait) > :is(.rail, .door) { disp
 .home-own .home-todo-detach { flex: none; margin-inline-start: auto; inline-size: var(--plan-control); text-align: center; }
 .home-own .home-todo-plan-actions { gap: var(--s2); margin-block-start: var(--s1); }
 .home-own .home-todo-plan-actions > button {
-  min-block-size: 27px; padding-inline: var(--s2); border-radius: 3px;
-  transition: translate 90ms ease-out, background-color 100ms ease-out;
+  min-block-size: 27px; padding-inline: var(--s2); border-radius: var(--r-key);
 }
 .home-own .home-todo-plan-actions > button:focus-visible { outline: 1px solid var(--ink); outline-offset: 2px; }
 .home-own .home-todo-plan-actions > button:is(:hover, :focus-visible) { text-decoration: none; }
@@ -497,7 +497,6 @@ body:has(> #page[data-place='home'] > .home-portrait) > :is(.rail, .door) { disp
   .home-own .home-todo-plan-actions > button { min-block-size: 36px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .home-own .home-todo-plan-actions > button { transition: none; }
   .home-own .home-todo-plan-actions > button:active { translate: none; }
 }
 
@@ -511,14 +510,14 @@ body:has(> #page[data-place='home'] > .home-portrait) > :is(.rail, .door) { disp
 }
 .home-own .home-todo-picker-head {
   display: flex; align-items: stretch; gap: var(--s1); min-block-size: 24px;
-  border-radius: 2px; background: color-mix(in srgb, var(--ink) 7%, transparent);
+  border-radius: var(--r-key); background: color-mix(in srgb, var(--ink) 7%, var(--note));
 }
 .home-own .home-todo-picker-head input {
   flex: 1; min-inline-size: 0; inline-size: auto; padding: 0 0 0 4px;
   outline: none; caret-color: var(--ink);
 }
 .home-own .home-todo-picker-head:focus-within {
-  background: color-mix(in srgb, var(--ink) 12%, transparent);
+  background: color-mix(in srgb, var(--ink) 12%, var(--note));
 }
 .home-own .home-todo-picker-head input::-webkit-search-cancel-button { appearance: none; }
 .home-own .home-todo-picker-head input::placeholder { color: var(--note-quiet); opacity: 1; }
@@ -533,7 +532,7 @@ body:has(> #page[data-place='home'] > .home-portrait) > :is(.rail, .door) { disp
 .home-own .home-todo-picker-hits { display: grid; gap: 2px; max-block-size: 132px; overflow: auto; }
 .home-own .home-todo-picker-hits .home-todo-picker-choice {
   display: grid; justify-items: start; gap: 0; padding: 2px 4px; line-height: 16px;
-  min-inline-size: 0; border-radius: 2px; text-align: start; color: var(--note-quiet);
+  min-inline-size: 0; border-radius: var(--r-key); text-align: start; color: var(--note-quiet);
 }
 .home-own .home-todo-picker-choice > * { min-inline-size: 0; max-inline-size: 100%; overflow-wrap: anywhere; }
 .home-own .home-todo-picker-choice > strong { color: var(--ink); }
@@ -563,7 +562,7 @@ body:has(> #page[data-place='home'] > .home-portrait) > :is(.rail, .door) { disp
 /* The sheet stays at its resting size. Its ink scrolls, not its footer. */
 .home-todo-scroll-paper,
 .home-todo-scroll-files { position: relative; min-inline-size: 0; }
-.home-todo-scroll-paper { --thumb-edge: calc(6px - var(--note-rule)); --thumb-ink: 4px; --thumb-idle: .30; }
+.home-todo-scroll-paper { --thumb-edge: calc(6px - var(--note-rule)); --thumb-ink: 4px; --thumb-idle: 30%; }
 .home-todo-scroll-files { --thumb-edge: 4px; --thumb-ink: 3px; }
 .home-todo-scroll-view { overflow: hidden auto; }
 .home-todo-scroll-view:focus-visible { outline: 1px solid var(--note-quiet); outline-offset: -1px; }
@@ -581,10 +580,10 @@ body:has(> #page[data-place='home'] > .home-portrait) > :is(.rail, .door) { disp
   }
   .home-todo-scroll-thumb::before {
     content: ''; position: absolute; inset: 0 calc((12px - var(--thumb-ink)) / 2);
-    border-radius: var(--r-round); background: var(--ink); opacity: var(--thumb-idle, .34);
+    border-radius: var(--r-round); background-color: color-mix(in srgb, var(--ink) var(--thumb-idle, 34%), var(--note));
   }
   :is(.home-todo-scroll-paper, .home-todo-scroll-files):is(:hover, :focus-within) > .home-todo-scroll-thumb::before {
-    opacity: .58;
+    background-color: color-mix(in srgb, var(--ink) 58%, var(--note));
   }
 }
 @media (pointer: coarse) and (forced-colors: none) {

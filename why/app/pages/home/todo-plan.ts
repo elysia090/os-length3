@@ -106,7 +106,8 @@ export function todoPlans(ctx: Context) {
     const showDraft = () => {
       attached.textContent = draft ? ink(draft) : '';
       attached.hidden = !draft;
-      attached.title = draft ? draft.repo + '/' + draft.path + ':' + draft.line : '';
+      if (draft) attached.setAttribute('aria-description', draft.repo + '/' + draft.path + ':' + draft.line);
+      else attached.removeAttribute('aria-description');
       detach.hidden = !draft;
       choose.hidden = !!draft;
       for (const key of [choose, attached]) key.setAttribute('aria-expanded', 'false');
@@ -175,7 +176,8 @@ export function todoPlans(ctx: Context) {
       separator.hidden = caption.hidden || go.hidden;
       go.replaceChildren(...(saved?.place ? [h('span', {class: 'home-todo-place-label'}, ink(saved.place)), mark('right')] : []));
       tools.classList.toggle('home-todo-plan-ink', !caption.hidden || !go.hidden);
-      if (saved?.place) go.title = saved.place.repo + '/' + saved.place.path + ':' + saved.place.line;
+      if (saved?.place) go.setAttribute('aria-description', saved.place.repo + '/' + saved.place.path + ':' + saved.place.line);
+      else go.removeAttribute('aria-description');
     }});
     return {open};
   };

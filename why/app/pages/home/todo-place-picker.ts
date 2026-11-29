@@ -44,7 +44,7 @@ export function todoPlacePicker(ctx: Context, id: string, chosen: (place: TodoPl
     if (repo) clear.setAttribute('aria-label', t('Search all repos') + ' · ' + clear.textContent);
   };
   const choice = (name: string, source: string, take: () => void, recent = false) => {
-    const row = h('button', {type: 'button', class: 'home-todo-picker-choice', title: source},
+    const row = h('button', {type: 'button', class: 'home-todo-picker-choice'},
       h('strong', {}, name), h('span', {}, source), ...(recent ? [h('span', {class: 'home-todo-picker-recent'}, t('Last worked on'))] : []));
     row.addEventListener('click', take);
     return row;

@@ -228,7 +228,7 @@ body {
 }
 
 /* The portrait owns its note's stock, on screen as well as on the departing page. */
-.home-portrait { --home-note: #d7c55a; }
+.home-portrait { --home-note: #d7c55a; --home-note-grain: #d1bf54; }
 
 /* Forge's document table: the same light on an unraised desk and one sheet in hand.
    These colors do not replace the app's general palette or the Prompt's colors. */
