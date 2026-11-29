@@ -445,7 +445,6 @@ body:has(> #page[data-place='home'] > .home-portrait) > :is(.rail, .door) { disp
 .home-own .home-todo-plan-panel input { background: transparent; color: var(--ink); font: inherit; }
 .home-own :is(.home-todo-link-edit, .home-todo-plan-actions) { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .home-own .home-todo-plan-actions { justify-content: flex-end; }
-.home-own .home-todo-plan-actions > .home-todo-plan-back { margin-inline-end: auto; }
 .home-own .home-todo-attached { color: var(--note-quiet); }
 .home-own .home-todo-later {
   position: absolute; inset-inline-start: var(--note-writing-start); inset-block-end: var(--s2);

@@ -416,7 +416,7 @@ test('Home TODO backs out of repo filter, file search and details in order', asy
 test.describe('Home TODO on a phone', () => {
   test.use({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
 
-  test('tapping a starter and backing out of details are both reversible', async ({app}) => {
+  test('tapping a starter leaves the title ready to write and details offer Cancel and Save', async ({app}) => {
     await app.rail.go('home');
     const row = app.home.items.first(), title = app.home.title(row);
     await title.tap();
@@ -427,14 +427,21 @@ test.describe('Home TODO on a phone', () => {
     await expect(title).toHaveValue('feat(): Write on a phone');
 
     const details = row.getByRole('button', {name: 'Details', exact: true});
-    const hide = row.getByRole('button', {name: 'Back', exact: true});
     const note = app.home.detail(row);
+    const actions = row.locator('.home-todo-plan-actions').getByRole('button');
     await details.tap();
-    await note.fill('Keep this between edits');
-    await hide.tap();
+    await expect(actions).toHaveText(['Cancel', 'Save']);
+    await note.fill('Draft to discard');
+    await row.getByRole('button', {name: 'Cancel', exact: true}).tap();
     await expect(note).toBeHidden();
     await details.tap();
-    await expect(note).toHaveValue('Keep this between edits');
+    await expect(note).toHaveValue('');
+    await note.fill('Keep this note');
+    await row.getByRole('button', {name: 'Save', exact: true}).tap();
+    await expect(note).toBeHidden();
+    await expect(title).toBeFocused();
+    await details.tap();
+    await expect(note).toHaveValue('Keep this note');
   });
 });
 

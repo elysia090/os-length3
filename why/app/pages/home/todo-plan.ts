@@ -79,8 +79,6 @@ export function todoPlans(ctx: Context) {
     detach.setAttribute('aria-label', t('Remove file'));
     const save = button('home-todo-plan-save', t('Save'));
     save.setAttribute('aria-keyshortcuts', 'Control+Enter Meta+Enter');
-    const back = button('home-todo-plan-back', t('Back'));
-    back.setAttribute('aria-keyshortcuts', 'Escape');
     const cancel = button('home-todo-plan-cancel', t('Cancel'));
     const attached = button('home-todo-attached', '');
     const link = h('div', {class: 'home-todo-link-edit'}, choose, attached, detach);
@@ -97,7 +95,7 @@ export function todoPlans(ctx: Context) {
       h('div', {class: 'home-todo-plan-line'}, h('label', {for: 'home-todo-plan-day-' + td.id}, t('When')), when),
       h('div', {class: 'home-todo-plan-line'}, h('span', {}, t('Where')),
         h('div', {class: 'home-todo-place-value'}, link, pick.element)),
-      h('div', {class: 'home-todo-plan-actions'}, back, cancel, save));
+      h('div', {class: 'home-todo-plan-actions'}, cancel, save));
     when.id = 'home-todo-plan-day-' + td.id;
     panel.id = 'home-todo-plan-' + td.id;
     edit.setAttribute('aria-controls', panel.id);
@@ -157,19 +155,18 @@ export function todoPlans(ctx: Context) {
     choose.addEventListener('click', () => picking(choose));
     attached.addEventListener('click', () => picking(attached));
     detach.addEventListener('click', () => { shutPicker(); draft = undefined; showDraft(); choose.focus(); });
-    const returnFromDetails = (to = openedFrom) => {
+    const returnFromDetails = () => {
       close();
       // A title can be emptied while details are open; its Details button then hides.
-      (edit.hidden && to === edit ? title : to).focus();
+      (edit.hidden && openedFrom === edit ? title : openedFrom).focus();
     };
-    const putAway = (to = openedFrom) => {
+    const putAway = () => {
       // Back leaves the sheet as it stands; only the explicit Cancel discards it.
       held = {note: memo.value, day: when.value, place: draft,
         caret: [memo.selectionStart, memo.selectionEnd, memo.selectionDirection]};
-      returnFromDetails(to);
+      returnFromDetails();
     };
     edit.addEventListener('click', () => open(edit));
-    back.addEventListener('click', () => putAway(edit));
     cancel.addEventListener('click', () => { held = undefined; returnFromDetails(); });
     save.addEventListener('click', () => {
       held = undefined;
