@@ -78,6 +78,7 @@ export function todoPlans(ctx: Context) {
     const detach = button('home-todo-detach', '×');
     detach.setAttribute('aria-label', t('Remove file'));
     const save = button('home-todo-plan-save', t('Save'));
+    save.setAttribute('aria-keyshortcuts', 'Control+Enter Meta+Enter');
     const cancel = button('home-todo-plan-cancel', t('Cancel'));
     cancel.setAttribute('aria-keyshortcuts', 'Escape');
     const attached = button('home-todo-attached', '');
@@ -117,8 +118,10 @@ export function todoPlans(ctx: Context) {
       for (const key of [choose, attached]) key.setAttribute('aria-expanded', 'false');
     };
     const close = () => { shutPicker(); panel.hidden = true; edit.setAttribute('aria-expanded', 'false'); };
-    const open = () => {
+    let openedFrom: HTMLElement = title;
+    const open = (from: HTMLElement = title) => {
       if (!panel.hidden) { memo.focus(); return; }
+      openedFrom = from;
       detail.opened();
       memo.value = detail.read();
       const chosen = plans.get(td.id);
@@ -130,7 +133,7 @@ export function todoPlans(ctx: Context) {
       detail.fit();
       memo.focus();
     };
-    edit.addEventListener('click', open);
+    edit.addEventListener('click', () => open(edit));
     const picking = (key: HTMLElement) => {
       key.setAttribute('aria-expanded', 'true');
       link.hidden = true;
@@ -139,12 +142,18 @@ export function todoPlans(ctx: Context) {
     choose.addEventListener('click', () => picking(choose));
     attached.addEventListener('click', () => picking(attached));
     detach.addEventListener('click', () => { shutPicker(); draft = undefined; showDraft(); choose.focus(); });
-    cancel.addEventListener('click', () => { close(); edit.focus(); });
+    cancel.addEventListener('click', () => { close(); openedFrom.focus(); });
     save.addEventListener('click', () => {
       close();
       detail.write(memo.value);
       write(td.id, {day: when.value, place: draft});
       if (item.hidden) later.focus(); else title.focus();
+    });
+    memo.addEventListener('keydown', (e) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.key !== 'Enter' ||
+        (!e.ctrlKey && !e.metaKey) || e.shiftKey || e.altKey) return;
+      e.preventDefault(); e.stopPropagation();
+      if (!e.repeat) save.click();
     });
     panel.addEventListener('keydown', (e) => {
       if (e.isComposing || e.keyCode === 229) return;
@@ -179,7 +188,7 @@ export function todoPlans(ctx: Context) {
       if (saved?.place) go.setAttribute('aria-description', saved.place.repo + '/' + saved.place.path + ':' + saved.place.line);
       else go.removeAttribute('aria-description');
     }});
-    return {open};
+    return {open: () => open()};
   };
   const reset = () => views.clear();
   const start = (section: HTMLElement) => {

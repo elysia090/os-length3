@@ -335,7 +335,7 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
     }
     const hintForTitle = () => {
       if (!o.quickEntry || document.activeElement !== title) return;
-      if (selected >= 0 && !starters?.hidden) showHint(t('Tab to use starter'));
+      if (selected >= 0 && !starters?.hidden) showHint(t('↵ or Tab to use starter'));
       else if ((fresh && !title.value.trim()) || (fresh && isBareStarter(title.value))) showHint('');
       else if (todo.filled(current())) showHint(fresh
         ? t('↵ Add · ⇧↵ Details')
@@ -395,7 +395,9 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
       starters.scrollLeft = 0;
       updateStarterPage();
       title.setAttribute('aria-expanded', 'true');
-      select(-1);
+      // Start with a choice on the blank line, but never turn a typed word
+      // into a starter on Enter or Tab unless the user navigated to one.
+      select(value === '' ? 0 : -1);
     };
     title.addEventListener('focus', () => { dismissed = false; suggest(); });
     title.addEventListener('blur', () => {
@@ -441,7 +443,7 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
       // A word being made in an input method (Japanese) is the method's: its Enter takes the word, nothing here.
       if (composing || e.isComposing || e.keyCode === 229 || (o.quickEntry && e.defaultPrevented)) return;
       const it = current();
-      if (o.quickEntry && e.repeat && (e.key === 'Enter' || e.key === 'Tab')) { e.preventDefault(); return; }
+      if (o.quickEntry && e.repeat && (e.key === 'Enter' || (e.key === 'Tab' && selected >= 0))) { e.preventDefault(); return; }
       if (starters && !starters.hidden && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
         if (e.key === 'Escape') {
           e.preventDefault();
@@ -458,7 +460,12 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
             : (selected + (forward ? 1 : -1) + matches.length) % matches.length);
           return;
         }
-        if (e.key === 'Tab' && selected >= 0) { e.preventDefault(); accept(matches[selected]); return; }
+        if ((e.key === 'Enter' || e.key === 'Tab') && selected >= 0) {
+          // The input still owns focus; commit the choice and leave the caret after it.
+          e.preventDefault();
+          accept(matches[selected]);
+          return;
+        }
       }
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); button.click(); return; }
       if (e.key === 'Enter') {

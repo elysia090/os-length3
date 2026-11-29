@@ -49,7 +49,12 @@ test('Home keeps details under the title without displaying task creation dates'
   await expect(detail).toBeFocused();
   await expect(created).toHaveCount(0);
   await detail.press('Escape');
-  await expect(item.getByRole('button', {name: 'Details', exact: true})).toBeFocused();
+  await expect(title).toBeFocused();
+  const details = item.getByRole('button', {name: 'Details', exact: true});
+  await details.click();
+  await expect(detail).toBeFocused();
+  await detail.press('Escape');
+  await expect(details).toBeFocused();
   await expect(created).toHaveCount(0);
   await expect(title).toHaveValue('Compare the Home layout');
   await title.press('Enter');
@@ -169,6 +174,7 @@ test('Home offers optional starters and Enter adds without opening details', asy
   await title.focus();
   await expect(menu.getByRole('option')).toHaveText(['fix():', 'feat():', 'refact():', 'test():', 'docs():', 'review():']);
   await expect(menu.getByRole('option', {name: 'fix():'})).toBeInViewport();
+  await expect(menu.getByRole('option', {name: 'fix():'})).toHaveAttribute('aria-selected', 'true');
   await expect(menu.getByRole('option', {name: 'test():'})).not.toBeInViewport({ratio: .01});
   await item.getByRole('button', {name: 'Show more task starters'}).click();
   await expect(menu.getByRole('option', {name: 'test():'})).toBeInViewport();
@@ -181,7 +187,8 @@ test('Home offers optional starters and Enter adds without opening details', asy
   await title.press('ArrowRight');
   await expect(menu.getByRole('option', {name: 'feat():'})).toHaveAttribute('aria-selected', 'true');
   await title.press('ArrowLeft');
-  await title.press('Tab');
+  await title.press('Enter');
+  await expect(title).toBeFocused();
   await expect(title).toHaveValue('fix(): ');
   await expect(menu).toBeHidden();
   await title.press('Enter');
@@ -203,6 +210,78 @@ test('Home offers optional starters and Enter adds without opening details', asy
   await expect(next).toHaveValue('Free text remains free');
   await title.press('Control+Enter');
   await expect(app.home.mark(item)).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('Home TODO accepts the first starter immediately and returns to writing with Tab', async ({app}) => {
+  await app.rail.go('home');
+  const row = app.home.items.first(), title = app.home.title(row);
+  const menu = row.getByRole('listbox');
+  await title.focus();
+  await app.page.keyboard.press('Enter');
+  await expect(title).toBeFocused();
+  await expect(title).toHaveValue('fix(): ');
+  await expect(menu).toBeHidden();
+  await expect(app.home.items).toHaveCount(1);
+
+  await title.fill('');
+  await app.page.keyboard.press('ArrowDown');
+  await expect(menu.getByRole('option', {name: 'feat():'})).toHaveAttribute('aria-selected', 'true');
+  await app.page.keyboard.press('Tab');
+  await expect(title).toBeFocused();
+  await expect(menu).toBeHidden();
+  expect(await title.evaluate((el: HTMLInputElement) => [el.selectionStart, el.selectionEnd])).toEqual([8, 8]);
+  await app.page.keyboard.type('Keep this draft');
+  await expect(title).toHaveValue('feat(): Keep this draft');
+  await app.page.keyboard.press('Tab');
+  await expect(title).not.toBeFocused();
+});
+
+test('Home does not accept a starter when Enter submits an ordinary task title', async ({app}) => {
+  await app.rail.go('home');
+  const row = app.home.items.first(), title = app.home.title(row);
+  await title.focus();
+  await app.page.keyboard.type('test');
+  await expect(row.getByRole('option', {name: 'test():'})).toHaveAttribute('aria-selected', 'false');
+  await app.page.keyboard.press('Enter');
+  await expect(title).toHaveValue('test');
+  await expect(app.home.title(app.home.items.nth(1))).toBeFocused();
+});
+
+test('Home TODO goes from starter to a saved multiline note without losing the typing position', async ({app}) => {
+  await app.rail.go('home');
+  const row = app.home.items.first(), title = app.home.title(row), detail = app.home.detail(row);
+  await title.focus();
+  await app.page.keyboard.press('Enter');
+  await app.page.keyboard.type('Read the logs');
+  await app.page.keyboard.press('Shift+Enter');
+  await expect(detail).toBeFocused();
+  await app.page.keyboard.type('First check');
+  await app.page.keyboard.press('Enter');
+  await app.page.keyboard.type('Then retry');
+  await app.page.keyboard.press('Escape');
+  await expect(detail).toHaveValue('First check\nThen retry');
+  await app.page.keyboard.press('Control+Enter');
+  await expect(detail).toBeHidden();
+  await expect(title).toBeFocused();
+  expect(await title.evaluate((el: HTMLInputElement) => el.selectionStart)).toBe('fix(): Read the logs'.length);
+  await expect(app.home.mark(row)).toHaveAttribute('aria-pressed', 'false');
+  await app.page.keyboard.press('Enter');
+  await expect(detail).toHaveValue('First check\nThen retry');
+});
+
+test.describe('Home TODO on a phone', () => {
+  test.use({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+
+  test('tapping a starter leaves the title ready to write', async ({app}) => {
+    await app.rail.go('home');
+    const row = app.home.items.first(), title = app.home.title(row);
+    await title.tap();
+    await row.getByRole('option', {name: 'feat():'}).tap();
+    await expect(title).toBeFocused();
+    await expect(title).toHaveValue('feat(): ');
+    await app.page.keyboard.insertText('Write on a phone');
+    await expect(title).toHaveValue('feat(): Write on a phone');
+  });
 });
 
 test('a Japanese kind is taken as a Latin one is, once the input method has given its word', async ({app}) => {
