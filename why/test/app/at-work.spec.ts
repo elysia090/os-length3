@@ -14,7 +14,7 @@ import {across, emptiness, emptyIn} from './weigh.ts';
 //   weight        the weight of what is drawn lies left of the world's middle, the room ahead to the right, and the
 //                 lower right of the world at least as empty as its upper left
 
-const U = 24, F = 13 * U, PAPER_TOP = 4 * U, PAPER_INSET = 12, SHADOW = 4;
+const U = 24, F = 13 * U, PAPER_TOP = 80, PAPER_INSET = 12, SHADOW = 4;
 type Box = [number, number, number, number];
 type Rest = {pieces: Record<string, Box>; held: string; caret: {top: number; foot: number; ahead: number; letter: number} | null; lower: number; upper: number; H: number};
 
@@ -88,7 +88,7 @@ for (const size of [{width: 1536, height: 864}, {width: 1024, height: 768}]) {
     await page.keyboard.press('Control+End');
     await page.keyboard.type('Plan the trip.');
     const lines = Math.ceil(size.height / U) + 6;
-    const tallPaperFoot = size.height - 1.5 * U;
+    const tallPaperFoot = size.height - 32;
     for (let i = 1; i <= lines; i++) {
       await page.keyboard.press('Enter');
       await page.keyboard.type(`A line written, number ${i}.`);

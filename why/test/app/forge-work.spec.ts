@@ -1,5 +1,5 @@
 import {expect, test} from './fixtures.ts';
-import {GAP, GRID, PAD, SHADOW, TOP, WIDTH} from '../../app/pages/forge/desk-layout.ts';
+import {GAP, PAD, SHADOW, TOP, WIDTH} from '../../app/pages/forge/desk-layout.ts';
 
 /** Forge's wide shared work material and the stationary surrounding ground. */
 const FORGE_GROUND = 'rgb(58, 61, 54)', CAST = 'rgb(26, 29, 23)';

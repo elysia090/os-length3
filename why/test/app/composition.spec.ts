@@ -277,9 +277,14 @@ async function shot(app: App, place: Place, size: {width: number; height: number
         for (const [edge, v] of [['left', f.subject!.x], ['top', f.subject!.y]] as const) {
           // On Home the note follows the portrait's last line, measured on the portrait grid below.
           if (place === 'home' && edge === 'top') continue;
+          // The wide Forge paper aligns with the Files heading on the approved 80 px horizon.
+          if (place === 'forge' && size.width > 1000 && edge === 'top') {
+            expect(Math.abs(v - 80), `${what}: the wide Forge horizon`).toBeLessThan(1);
+            continue;
+          }
           // Forge and Runtime on a phone leave room for the name and controls above the paper.
           const origin = edge === 'top'
-            ? place === 'forge' ? (size.width > 1000 ? 4 * U : 90)
+            ? place === 'forge' ? 90
               : place === 'runtime' && size.width <= 600 ? U / 2 : 0
             : 0;
           expect(Math.abs(v - origin - U * Math.round((v - origin) / U)), `${what}: the subject's ${edge} (${v}) on its grid`).toBeLessThan(1);

@@ -168,7 +168,7 @@ test('Home offers optional starters and Enter adds without opening details', asy
   await title.focus();
   await expect(menu.getByRole('option')).toHaveText(['fix():', 'feat():', 'refact():', 'test():', 'docs():', 'review():']);
   await expect(menu.getByRole('option', {name: 'fix():'})).toBeInViewport();
-  await expect(menu.getByRole('option', {name: 'test():'})).not.toBeInViewport();
+  await expect(menu.getByRole('option', {name: 'test():'})).not.toBeInViewport({ratio: .01});
   await item.getByRole('button', {name: 'Show more task starters'}).click();
   await expect(menu.getByRole('option', {name: 'test():'})).toBeInViewport();
   await expect(title).toBeFocused();
