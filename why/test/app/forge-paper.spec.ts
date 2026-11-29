@@ -96,12 +96,16 @@ test('short, long and blank documents share a full writing surface without addin
   expect(three.left - afterTurn[1]!.x).toBe(10);
   expect(one.code - one.right).toBe(19);
 
+  // The writing room beyond the last line depends on the live paper grid. A wheel past the foot
+  // must stop at the actual end of this paper without moving the neighbouring one.
+  const {range} = await scroll(port);
+  expect(range).toBeGreaterThan(0);
   await port.hover({position: {x: 200, y: 250}});
-  await page.mouse.wheel(0, 2000);
-  await expect.poll(async () => (await scroll(port)).top).toBe(1800);
+  await page.mouse.wheel(0, range + 200);
+  await expect.poll(async () => (await scroll(port)).top).toBe(range);
   expect(await scroll(readmePort)).toEqual({top: 0, height: 728, range: 0});
   const hundred = await glyph(100), clipped = (await port.boundingBox())!;
-  expect(hundred.top).toBe(three.top - 1800);
+  expect(hundred.top).toBe(three.top - range);
   expect(hundred.top).toBeGreaterThan(clipped.y);
   expect(hundred.bottom).toBeLessThan(clipped.y + clipped.height);
   expect(await boxes()).toEqual(afterTurn);
