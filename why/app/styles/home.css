@@ -538,7 +538,7 @@ body:has(> #page[data-place='home'] > .home-portrait) > :is(.rail, .door) { disp
 .home-own .home-todo-picker-choice > strong { color: var(--ink); }
 .home-own .home-todo-picker-choice:is(:hover, :focus-visible) > strong { color: inherit; }
 .home-own .home-todo-picker-hits:empty { display: none; }
-.home-own .home-todo-picker-footer { display: flex; align-items: baseline; gap: 4px 8px; flex-wrap: wrap; }
+.home-own .home-todo-picker-footer:not([hidden]) { display: flex; align-items: baseline; gap: 4px 8px; flex-wrap: wrap; }
 .home-own .home-todo-picker-filter { margin-inline-start: auto; }
 .home-own .home-todo-picker-clear-scope { text-align: start; }
 .home-own :is(.home-todo-picker-footer, .home-todo-picker-scopes) button { color: var(--note-quiet); }

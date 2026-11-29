@@ -93,7 +93,7 @@ interface TodoList {
 /** Optional row details owned by the caller; the shared task list supplies only the editing hooks. */
 interface TodoListPlan {
   mount(td: todo.Todo, item: HTMLElement, title: HTMLInputElement, memo: HTMLTextAreaElement,
-    detail: {read(): string; write(text: string): void; fit(): void; opened(): void}): {open(): void};
+    detail: {read(): string; write(text: string, hasPlan: boolean): void; hasStarter(): boolean; fit(): void; opened(): void}): {open(): void};
   refresh(tasks: readonly todo.Todo[]): void;
   reset(): void;
 }
@@ -313,11 +313,20 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
       paint(current());
       ensureBlankEnd(true);
     };
+    const hasStarter = () => isBareStarter(title.value);
     const plan = o.plan?.mount(td, item, title, detail, {
       read: () => current()?.detail ?? '',
-      write: (value: string) => { if (value !== current()?.detail) set({detail: value}); },
+      hasStarter,
+      write: (value: string, hasPlan: boolean) => {
+        // A starter alone is not a task. Saving real details gives the new task
+        // its visible title and makes it possible to keep its date or file.
+        if (!todo.filled(current()) && hasStarter() && (value.trim() || hasPlan)) {
+          fresh = false;
+          set({title: title.value, detail: value});
+        } else if (value !== current().detail) set({detail: value});
+      },
       fit: () => fit(detail),
-      opened: () => { fresh = false; closeStarters(); },
+      opened: () => { if (todo.filled(current())) fresh = false; closeStarters(); },
     });
     // A kind is taken only when the colon is typed, so text given back from
     // the chip ("Fix：…") stays text.
@@ -336,7 +345,7 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
     const hintForTitle = () => {
       if (!o.quickEntry || document.activeElement !== title) return;
       if (selected >= 0 && !starters?.hidden) showHint(t('↵ or Tab to use starter'));
-      else if ((fresh && !title.value.trim()) || (fresh && isBareStarter(title.value))) showHint('');
+      else if (fresh && (!title.value.trim() || hasStarter())) showHint('');
       else if (todo.filled(current())) {
         const nextId = neighbour(td.id, 1);
         const nextRow = items.find(task => task.id === nextId);
@@ -492,6 +501,7 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
       if (e.key === 'Enter') {
         // A line break after the first line is where the detail begins.
         e.preventDefault();
+        if (plan && hasStarter() && !todo.filled(it) && e.shiftKey && !e.altKey) { plan.open(); return; }
         if (!todo.filled(it) || (fresh && !title.value.trim())) return;
         if (fresh && !e.shiftKey && !e.altKey) {
           fresh = false;

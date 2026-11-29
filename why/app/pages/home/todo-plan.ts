@@ -66,29 +66,34 @@ export function todoPlans(ctx: Context) {
   };
 
   const mount = (td: Todo, item: HTMLElement, title: HTMLInputElement, memo: HTMLTextAreaElement,
-    detail: {read(): string; write(text: string): void; fit(): void; opened(): void}) => {
+    detail: {read(): string; write(text: string, hasPlan: boolean): void; hasStarter(): boolean; fit(): void; opened(): void}) => {
     const tools = h('div', {class: 'home-todo-tools', hidden: ''});
     const edit = button('home-todo-plan-edit', t('Details'));
+    edit.setAttribute('aria-keyshortcuts', 'Shift+Enter');
     const go = button('home-todo-place', '');
     const caption = h('span', {class: 'home-todo-return'});
     const separator = h('span', {'aria-hidden': 'true', hidden: ''}, '·');
     tools.append(caption, separator, go, edit);
     const when = h('input', {type: 'date', 'aria-label': t('Bring back on')}) as HTMLInputElement;
-    const choose = button('home-todo-attach', t('Choose file'));
     const detach = button('home-todo-detach', '×');
     detach.setAttribute('aria-label', t('Remove file'));
     const save = button('home-todo-plan-save', t('Save'));
     save.setAttribute('aria-keyshortcuts', 'Control+Enter Meta+Enter');
     const cancel = button('home-todo-plan-cancel', t('Cancel'));
     const attached = button('home-todo-attached', '');
-    const link = h('div', {class: 'home-todo-link-edit'}, choose, attached, detach);
+    const link = h('div', {class: 'home-todo-link-edit', hidden: ''}, attached, detach);
     const pick = todoPlacePicker(ctx, 'home-todo-file-picker-' + td.id, place => {
-      draft = place; shutPicker(); showDraft(); returnFromPicker(attached);
-    }, () => { shutPicker(); returnFromPicker(draft ? attached : choose); });
-    for (const key of [choose, attached]) {
-      key.setAttribute('aria-controls', pick.element.id);
-      key.setAttribute('aria-expanded', 'false');
-    }
+      draft = place; shutPicker(); returnFromPicker(attached);
+    }, () => {
+      shutPicker(); returnFromPicker(draft ? attached : memo);
+    }, () => {
+      const view = item.closest<HTMLElement>('.home-todo-scroll-paper > .home-todo-scroll-view');
+      pickerOrigin = view ? {view, top: view.scrollTop} : undefined;
+      link.hidden = true;
+      attached.setAttribute('aria-expanded', 'true');
+    });
+    attached.setAttribute('aria-controls', pick.element.id);
+    attached.setAttribute('aria-expanded', 'false');
     memo.placeholder = t('Add a note…');
     memo.addEventListener('input', detail.fit);
     const panel = h('div', {class: 'home-todo-plan-panel', hidden: ''}, memo,
@@ -113,16 +118,15 @@ export function todoPlans(ctx: Context) {
     const ink = (place: Place) => place.path.split('/').at(-1) + ':' + place.line;
     const showDraft = () => {
       attached.textContent = draft ? ink(draft) : '';
-      attached.hidden = !draft;
       if (draft) attached.setAttribute('aria-description', draft.repo + '/' + draft.path + ':' + draft.line);
       else attached.removeAttribute('aria-description');
-      detach.hidden = !draft;
-      choose.hidden = !!draft;
-      for (const key of [choose, attached]) key.setAttribute('aria-expanded', 'false');
+      link.hidden = !draft;
+      pick.element.hidden = !!draft;
+      attached.setAttribute('aria-expanded', 'false');
     };
     const shutPicker = () => {
-      pick.shut(); link.hidden = false;
-      for (const key of [choose, attached]) key.setAttribute('aria-expanded', 'false');
+      pick.shut();
+      showDraft();
     };
     const close = () => {
       shutPicker(); pickerOrigin = undefined;
@@ -145,16 +149,8 @@ export function todoPlans(ctx: Context) {
       memo.focus();
       if (held) memo.setSelectionRange(...held.caret);
     };
-    const picking = (key: HTMLElement) => {
-      const view = item.closest<HTMLElement>('.home-todo-scroll-paper > .home-todo-scroll-view');
-      pickerOrigin = view ? {view, top: view.scrollTop} : undefined;
-      key.setAttribute('aria-expanded', 'true');
-      link.hidden = true;
-      void pick.open(draft?.repo);
-    };
-    choose.addEventListener('click', () => picking(choose));
-    attached.addEventListener('click', () => picking(attached));
-    detach.addEventListener('click', () => { shutPicker(); draft = undefined; showDraft(); choose.focus(); });
+    attached.addEventListener('click', () => pick.focus(draft?.repo));
+    detach.addEventListener('click', () => { draft = undefined; shutPicker(); pick.focus(); });
     const returnFromDetails = () => {
       close();
       // A title can be emptied while details are open; its Details button then hides.
@@ -171,7 +167,7 @@ export function todoPlans(ctx: Context) {
     save.addEventListener('click', () => {
       held = undefined;
       close();
-      detail.write(memo.value);
+      detail.write(memo.value, !!(when.value || draft));
       write(td.id, {day: when.value, place: draft});
       if (item.hidden) later.focus(); else title.focus();
     });
@@ -186,7 +182,7 @@ export function todoPlans(ctx: Context) {
         e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       e.preventDefault(); e.stopPropagation();
       if (e.repeat) return;
-      if (!pick.element.hidden) { pick.stepBack(); return; }
+      if (pick.active()) { pick.stepBack(); return; }
       putAway();
     });
     go.addEventListener('click', () => {
@@ -199,7 +195,7 @@ export function todoPlans(ctx: Context) {
       item.hidden = parked && !opened;
       item.classList.toggle('home-todo-parked', parked);
       item.classList.toggle('home-todo-has-plan', !!saved);
-      tools.hidden = !task.title.trim();
+      tools.hidden = !task.title.trim() && !detail.hasStarter();
       edit.hidden = tools.hidden;
       const backToday = saved?.day === today;
       caption.textContent = !saved?.day ? '' : parked ? t('Back {day}', {day: dayName(saved.day)})
