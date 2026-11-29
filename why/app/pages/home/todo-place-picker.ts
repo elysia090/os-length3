@@ -168,22 +168,25 @@ export function todoPlacePicker(ctx: Context, id: string, chosen: (place: TodoPl
   };
   query.addEventListener('input', (event) => { if (!(event as InputEvent).isComposing) void search(); });
   query.addEventListener('compositionend', () => void search());
+  const stepBack = () => {
+    if (!scopes.hidden) { closeFilter(); filter.focus(); }
+    else back();
+  };
   element.addEventListener('keydown', e => {
-    if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
     if (e.key === 'Escape') {
       e.preventDefault(); e.stopPropagation();
-      if (!scopes.hidden) { closeFilter(); filter.focus(); }
-      else back();
+      if (!e.repeat) stepBack();
       return;
     }
-    const inScopes = scopes.contains(document.activeElement);
+    const inScopes = !scopes.hidden && (e.target === filter || scopes.contains(document.activeElement));
     const list = [...(inScopes ? scopes : hits).querySelectorAll('button')];
     const i = list.indexOf(document.activeElement as HTMLButtonElement);
-    if (e.key === 'ArrowDown' && (e.target === query || i >= 0) && list.length) {
+    if (e.key === 'ArrowDown' && (e.target === query || (e.target === filter && inScopes) || i >= 0) && list.length) {
       e.preventDefault(); (list[i + 1] ?? list[i])?.focus();
     } else if (e.key === 'ArrowUp' && i >= 0) {
       e.preventDefault(); (list[i - 1] ?? (inScopes ? filter : query)).focus();
     }
   });
-  return {element, shut, open};
+  return {element, shut, open, stepBack};
 }

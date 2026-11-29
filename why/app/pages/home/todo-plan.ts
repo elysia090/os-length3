@@ -78,13 +78,13 @@ export function todoPlans(ctx: Context) {
     const detach = button('home-todo-detach', '×');
     detach.setAttribute('aria-label', t('Remove file'));
     const save = button('home-todo-plan-save', t('Save'));
+    save.setAttribute('aria-keyshortcuts', 'Control+Enter Meta+Enter');
     const cancel = button('home-todo-plan-cancel', t('Cancel'));
-    cancel.setAttribute('aria-keyshortcuts', 'Escape');
     const attached = button('home-todo-attached', '');
     const link = h('div', {class: 'home-todo-link-edit'}, choose, attached, detach);
     const pick = todoPlacePicker(ctx, 'home-todo-file-picker-' + td.id, place => {
-      draft = place; shutPicker(); showDraft(); attached.focus();
-    }, () => { shutPicker(); (draft ? attached : choose).focus(); });
+      draft = place; shutPicker(); showDraft(); returnFromPicker(attached);
+    }, () => { shutPicker(); returnFromPicker(draft ? attached : choose); });
     for (const key of [choose, attached]) {
       key.setAttribute('aria-controls', pick.element.id);
       key.setAttribute('aria-expanded', 'false');
@@ -102,6 +102,14 @@ export function todoPlans(ctx: Context) {
     edit.setAttribute('aria-expanded', 'false');
     item.append(tools, panel);
     let draft: Place | undefined;
+    type Edit = Plan & {note: string; caret: [number, number, HTMLTextAreaElement['selectionDirection']]};
+    let held: Edit | undefined;
+    let pickerOrigin: {view: HTMLElement; top: number} | undefined;
+    const returnFromPicker = (key: HTMLElement) => {
+      if (pickerOrigin) pickerOrigin.view.scrollTop = pickerOrigin.top;
+      pickerOrigin = undefined;
+      key.focus({preventScroll: true});
+    };
     const ink = (place: Place) => place.path.split('/').at(-1) + ':' + place.line;
     const showDraft = () => {
       attached.textContent = draft ? ink(draft) : '';
@@ -116,12 +124,18 @@ export function todoPlans(ctx: Context) {
       pick.shut(); link.hidden = false;
       for (const key of [choose, attached]) key.setAttribute('aria-expanded', 'false');
     };
-    const close = () => { shutPicker(); panel.hidden = true; edit.setAttribute('aria-expanded', 'false'); };
-    const open = () => {
+    const close = () => {
+      shutPicker(); pickerOrigin = undefined;
+      panel.hidden = true;
+      edit.setAttribute('aria-expanded', 'false');
+    };
+    let openedFrom: HTMLElement = title;
+    const open = (from: HTMLElement = title) => {
       if (!panel.hidden) { memo.focus(); return; }
+      openedFrom = from;
       detail.opened();
-      memo.value = detail.read();
-      const chosen = plans.get(td.id);
+      const chosen = held ?? plans.get(td.id);
+      memo.value = held?.note ?? detail.read();
       when.value = chosen?.day ?? '';
       draft = chosen?.place;
       showDraft();
@@ -129,9 +143,11 @@ export function todoPlans(ctx: Context) {
       edit.setAttribute('aria-expanded', 'true');
       detail.fit();
       memo.focus();
+      if (held) memo.setSelectionRange(...held.caret);
     };
-    edit.addEventListener('click', open);
     const picking = (key: HTMLElement) => {
+      const view = item.closest<HTMLElement>('.home-todo-scroll-paper > .home-todo-scroll-view');
+      pickerOrigin = view ? {view, top: view.scrollTop} : undefined;
       key.setAttribute('aria-expanded', 'true');
       link.hidden = true;
       void pick.open(draft?.repo);
@@ -139,21 +155,39 @@ export function todoPlans(ctx: Context) {
     choose.addEventListener('click', () => picking(choose));
     attached.addEventListener('click', () => picking(attached));
     detach.addEventListener('click', () => { shutPicker(); draft = undefined; showDraft(); choose.focus(); });
-    cancel.addEventListener('click', () => { close(); edit.focus(); });
+    const returnFromDetails = () => {
+      close();
+      // A title can be emptied while details are open; its Details button then hides.
+      (edit.hidden && openedFrom === edit ? title : openedFrom).focus();
+    };
+    const putAway = () => {
+      // Back leaves the sheet as it stands; only the explicit Cancel discards it.
+      held = {note: memo.value, day: when.value, place: draft,
+        caret: [memo.selectionStart, memo.selectionEnd, memo.selectionDirection]};
+      returnFromDetails();
+    };
+    edit.addEventListener('click', () => open(edit));
+    cancel.addEventListener('click', () => { held = undefined; returnFromDetails(); });
     save.addEventListener('click', () => {
+      held = undefined;
       close();
       detail.write(memo.value);
       write(td.id, {day: when.value, place: draft});
       if (item.hidden) later.focus(); else title.focus();
     });
+    memo.addEventListener('keydown', (e) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.key !== 'Enter' ||
+        (!e.ctrlKey && !e.metaKey) || e.shiftKey || e.altKey) return;
+      e.preventDefault(); e.stopPropagation();
+      if (!e.repeat) save.click();
+    });
     panel.addEventListener('keydown', (e) => {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === 'Escape') {
-        e.preventDefault(); e.stopPropagation();
-        const saved = plans.get(td.id);
-        const samePlace = (p?: Place) => JSON.stringify(p ?? null);
-        if (memo.value === detail.read() && when.value === (saved?.day ?? '') && samePlace(draft) === samePlace(saved?.place)) cancel.click();
-      }
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.key !== 'Escape' ||
+        e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      e.preventDefault(); e.stopPropagation();
+      if (e.repeat) return;
+      if (!pick.element.hidden) { pick.stepBack(); return; }
+      putAway();
     });
     go.addEventListener('click', () => {
       const where = plans.get(td.id)?.place;
@@ -179,7 +213,7 @@ export function todoPlans(ctx: Context) {
       if (saved?.place) go.setAttribute('aria-description', saved.place.repo + '/' + saved.place.path + ':' + saved.place.line);
       else go.removeAttribute('aria-description');
     }});
-    return {open};
+    return {open: () => open()};
   };
   const reset = () => views.clear();
   const start = (section: HTMLElement) => {
