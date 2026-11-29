@@ -16,6 +16,7 @@ import {recentGlass} from './recent-glass.ts';
 import {RecentSnapshot, recentScope} from './recent.ts';
 import {boardPostTime, recentList, type RecentLine} from './recent-list.ts';
 import {todoBox} from '../kit/todo-list.ts';
+import {todoPlans} from './todo-plan.ts';
 import {remember} from '../server/parts.ts';
 import type {Context} from '../kit/context.ts';
 import {pluginArea, waiting, wordLine} from '../kit/pane.ts';
@@ -60,7 +61,7 @@ export function home(ctx: Context): Node[] {
     void import('../git/git.ts').then((g) => { g.showIssue(repo, issue.replace(/^issue\//, '')); void ctx.go('git'); });
   }));
   const beside = h('div', {class: 'home-beside'}, repos, waits);
-  const note = todoBox();
+  const note = todoBox(todoPlans(ctx));
   // Home's own things are pieces on its desk: the person's (name and note), then the repos and what waits. They are
   // short, so they are set as words are (home.css): along, and what does not fit beside the last goes under it.
   const own = h('div', {class: 'home-own'}, h('div', {class: 'home-person'}, header, ...unread), note);
