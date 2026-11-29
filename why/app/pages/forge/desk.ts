@@ -454,6 +454,15 @@ export class Desk {
     if (this.#away) { this.#away = false; this.#pressed = false; }
     // Where the line being written may stand in a sheet (§2 look room): out of the third it goes towards.
     const lead = ahead(hgt);
+    // Forge's files share a horizon, inset and line spacing distinct from the generic desk.
+    const paper = this.element.closest('.forge-layout') && this.element.querySelector<HTMLElement>('.desk-box:not([data-kind])');
+    let fileLead = lead;
+    if (paper) {
+      const style = getComputedStyle(paper), line = parseFloat(style.getPropertyValue('--line'));
+      const worldTop = 2 * GRID;
+      const textTop = this.element.getBoundingClientRect().top + TOP + parseFloat(style.paddingTop);
+      if (line > 0) fileLead = ahead(innerHeight - worldTop, textTop - worldTop, line);
+    }
     // The wide desk normally fits one sheet. The explicit Beside toggle keeps both views of that file in sight.
     const beside = this.#row.some(key => this.#boxes.get(key)!.laid.companion);
     const fitted = this.#stays();
@@ -468,8 +477,9 @@ export class Desk {
       b.w = bw;
       b.el.style.width = `${bw}px`;
       b.el.style.setProperty('--tallest', `${b.laid.kind === 'term' ? termHeight(hgt) : tallest(hgt)}px`);
-      b.el.style.setProperty('--ahead-top', `${lead.top}px`);
-      b.el.style.setProperty('--ahead', `${lead.foot}px`);
+      const paperLead = b.laid.kind === 'term' ? lead : fileLead;
+      b.el.style.setProperty('--ahead-top', `${paperLead.top}px`);
+      b.el.style.setProperty('--ahead', `${paperLead.foot}px`);
       // A piece laid with no place yet stands in its place at once.
       // A piece laid with no place yet, or every piece when the row's width changed (the window made wider or
       // narrower: not a move asked, and the browser's snapping would hold the desk to where they were on the way),

@@ -109,6 +109,7 @@ for (const size of [{width: 1536, height: 864}, {width: 1024, height: 768}]) {
     r = await at('along a long line');
     expect(r.caret!.ahead / r.caret!.letter, 'along a long line: its next fifteen letters in sight').toBeGreaterThanOrEqual(15 - .1);
     await page.keyboard.press('End');
+    r = await at('end of the long line');
     // Longer than the lower third: it stands to the foot (a cell over the window's), the last line at the third.
     expect(r.pieces['README.md']![1] + r.pieces['README.md']![3], 'a long file stands to the foot').toBe(tallPaperFoot);
     expect(r.lower - r.caret!.foot, 'the last line written at the lower third').toBeLessThan(U);
