@@ -152,11 +152,11 @@ test('SSH: a device says it listens, and to whom, but never where; any of the ac
       body: body === undefined ? undefined : JSON.stringify(body)});
     return {status: r.status, json: await r.json() as Record<string, unknown>};
   };
-  type Row = {device: string; scope: string; current: boolean; since: number; seen: number};
+  type Row = {device: string; agent: string; scope: string; current: boolean; since: number; seen: number};
   const listed = async (token: string) => (await s.call('GET', '/v1/ssh', {token})).json as unknown as Row[];
   assert.deepEqual(await listed(laptop), []);
   assert.equal((await device('PUT', '/v1/ssh/this', laptop, {scope: 'device'})).status, 200);
-  const laptopId = (await whoIs(s, laptop)).session.id;
+  const {session: {id: laptopId}, user: {id: laptopUser}} = await whoIs(s, laptop);
   // Each of the account's sessions sees that it listens, to whom, since when, and which is its own: nothing more.
   const seen = await listed(web);
   assert.deepEqual(seen.map((r) => [r.device, r.scope, r.current]), [[laptopId, 'device', false]]);
@@ -167,11 +167,15 @@ test('SSH: a device says it listens, and to whom, but never where; any of the ac
   const old = {port: 22000, destinations: ['ssh -p 22000 notes@192.168.1.5', 'ssh -p 22000 trip@192.168.1.5']};
   assert.equal((await device('PUT', '/v1/ssh/this', laptop, old)).status, 200);
   assert.equal((await device('POST', '/v1/ssh/this/beat', laptop, {destinations: old.destinations})).json.on, true);
-  const text = JSON.stringify(await listed(web));
-  for (const never of ['192.168', '22000', 'notes', 'trip', 'destinations', 'port']) assert.ok(!text.includes(never), `${never} in ${text}`);
-  const kept = JSON.stringify((await s.db.execute(sql`select * from ssh`)).rows);
-  for (const never of ['192.168', '22000', 'notes']) assert.ok(!kept.includes(never), `${never} kept: ${kept}`);
-  assert.deepEqual((await listed(web)).map((r) => r.scope), ['device']);
+  // Compare the response and stored row structurally. A legitimate timestamp
+  // or generated ID can coincidentally contain the digits of the old port.
+  const afterLegacy = await listed(web);
+  assert.deepEqual(afterLegacy.map(({since: _since, seen: _seen, ...row}) => row),
+    [{device: laptopId, agent: seen[0].agent, scope: 'device', current: false}]);
+  assert.ok(afterLegacy[0].since > 0 && afterLegacy[0].seen >= afterLegacy[0].since);
+  const kept = (await s.db.execute(sql`select * from ssh`)).rows;
+  assert.deepEqual(kept.map(({since, seen_at, ...row}) => row),
+    [{session_id: laptopId, user_id: laptopUser, scope: 'device'}]);
   // To whom it listens changes with what the device says at its beat; a word that is not one is refused.
   assert.equal((await device('POST', '/v1/ssh/this/beat', laptop, {scope: 'network'})).json.on, true);
   assert.deepEqual((await listed(web)).map((r) => r.scope), ['network']);
