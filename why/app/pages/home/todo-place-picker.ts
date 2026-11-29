@@ -6,7 +6,7 @@ import type {Context} from '../kit/context.ts';
 
 export type TodoPlace = {repo: string; path: string; line: number};
 
-export function todoPlacePicker(ctx: Context, id: string, chosen: (place: TodoPlace) => void, back: () => void) {
+export function todoPlacePicker(ctx: Context, id: string, chosen: (place: TodoPlace) => void, back: () => void, start: () => void) {
   const query = h('input', {type: 'search', placeholder: t('Find a file…'), autocomplete: 'off',
     'aria-label': t('Find task file')}) as HTMLInputElement;
   const control = (className: string, label: string) => h('button', {type: 'button', class: className}, label);
@@ -23,9 +23,10 @@ export function todoPlacePicker(ctx: Context, id: string, chosen: (place: TodoPl
   filter.setAttribute('aria-expanded', 'false');
   const clear = control('home-todo-picker-clear-scope', '');
   const footer = h('div', {class: 'home-todo-picker-footer'}, status, filter, clear);
-  const element = h('div', {class: 'home-todo-file-picker', id, 'aria-label': t('Choose file'), hidden: ''},
+  const element = h('div', {class: 'home-todo-file-picker', id, hidden: ''},
     h('div', {class: 'home-todo-picker-head'}, query, dismiss), hitRail, footer, scopes);
   let revision = 0;
+  let active = false;
   let repo: string | undefined;
   let preferredRepo: string | undefined;
   let names: string[] | null = null;
@@ -35,7 +36,6 @@ export function todoPlacePicker(ctx: Context, id: string, chosen: (place: TodoPl
   let currentScope: string[] | null = null;
   let loaded: Listing[] | null = null;
   const leaf = (path: string) => path.split('/').at(-1) ?? path;
-  const shut = () => { revision++; element.hidden = true; };
   const closeFilter = () => { scopes.hidden = true; filter.setAttribute('aria-expanded', 'false'); };
   const showScope = () => {
     filter.hidden = !names || names.length < 2;
@@ -49,8 +49,18 @@ export function todoPlacePicker(ctx: Context, id: string, chosen: (place: TodoPl
     row.addEventListener('click', take);
     return row;
   };
+  const shut = () => {
+    revision++;
+    active = false;
+    query.value = '';
+    hits.replaceChildren();
+    hitRail.hidden = dismiss.hidden = footer.hidden = true;
+    status.textContent = '';
+    closeFilter();
+  };
+  shut();
   const draw = () => {
-    if (element.hidden) return;
+    if (!active) return;
     const q = query.value.trim();
     const m = /^(.*?):([1-9]\d*)$/.exec(q);
     const term = (m?.[1] ?? q).trim().toLowerCase();
@@ -152,12 +162,16 @@ export function todoPlacePicker(ctx: Context, id: string, chosen: (place: TodoPl
     (entries.find(e => e.getAttribute('aria-pressed') === 'true') ?? entries[0])?.focus();
   });
   const open = async (lastRepo?: string) => {
+    if (active) return;
+    active = true;
+    start();
     const run = ++revision;
-    query.value = ''; names = null; namesFailed = false; loaded = null; repo = undefined; currentScope = null;
+    names = null; namesFailed = false; loaded = null; repo = undefined; currentScope = null;
     preferredRepo = lastRepo ?? ctx.leftOff?.repo ?? ctx.repo ?? undefined;
     listings = new Map();
     closeFilter(); showScope();
-    element.hidden = false; draw(); query.focus();
+    dismiss.hidden = footer.hidden = false;
+    draw();
     try {
       const found = await store.names();
       if (run !== revision) return;
@@ -165,6 +179,12 @@ export function todoPlacePicker(ctx: Context, id: string, chosen: (place: TodoPl
     } catch { if (run === revision) { namesFailed = true; draw(); } return; }
     showScope();
     void search();
+  };
+  query.addEventListener('focus', () => void open());
+  const focus = (lastRepo?: string) => {
+    element.hidden = false;
+    void open(lastRepo);
+    query.focus();
   };
   query.addEventListener('input', (event) => { if (!(event as InputEvent).isComposing) void search(); });
   query.addEventListener('compositionend', () => void search());
@@ -174,7 +194,7 @@ export function todoPlacePicker(ctx: Context, id: string, chosen: (place: TodoPl
   };
   element.addEventListener('keydown', e => {
     if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && active) {
       e.preventDefault(); e.stopPropagation();
       if (!e.repeat) stepBack();
       return;
@@ -188,5 +208,5 @@ export function todoPlacePicker(ctx: Context, id: string, chosen: (place: TodoPl
       e.preventDefault(); (list[i - 1] ?? (inScopes ? filter : query)).focus();
     }
   });
-  return {element, shut, open, stepBack};
+  return {element, shut, focus, stepBack, active: () => active};
 }

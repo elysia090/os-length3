@@ -239,6 +239,37 @@ test('Home TODO accepts the first starter immediately and returns to writing wit
   await expect(title).not.toBeFocused();
 });
 
+test('Home offers Details immediately after choosing a starter', async ({app}) => {
+  await app.rail.go('home');
+  const row = app.home.items.first(), title = app.home.title(row), note = app.home.detail(row);
+  const details = row.getByRole('button', {name: 'Details', exact: true});
+  await title.focus();
+  await expect(details).toBeHidden();
+  await title.press('Enter');
+  await expect(title).toHaveValue('fix(): ');
+  await expect(details).toHaveCSS('opacity', '1');
+  await expect(app.home.todo.locator('.todo-key-hint')).toBeHidden();
+  await expect(app.home.mark(row)).toBeDisabled();
+  await title.press('Shift+Enter');
+  await expect(note).toBeFocused();
+  await note.fill('Keep my draft');
+  await note.press('Escape');
+  await expect(title).toBeFocused();
+  await expect(note).toBeHidden();
+  await details.click();
+  await expect(note).toHaveValue('Keep my draft');
+  await row.getByRole('button', {name: 'Cancel', exact: true}).click();
+  await details.click();
+  await expect(note).toHaveValue('');
+  await row.getByRole('button', {name: 'Save', exact: true}).click();
+  await expect(app.home.mark(row)).toBeDisabled();
+  await details.click();
+  await row.getByLabel('Bring back on').fill('2099-01-02');
+  await row.getByRole('button', {name: 'Save', exact: true}).click();
+  await expect(app.home.todo.getByRole('button', {name: 'Later 1'})).toBeVisible();
+  await expect(app.home.title(app.home.items.last())).toBeVisible();
+});
+
 test('Home does not accept a starter when Enter submits an ordinary task title', async ({app}) => {
   await app.rail.go('home');
   const row = app.home.items.first(), title = app.home.title(row);
@@ -356,9 +387,11 @@ test('Home TODO backs out of repo filter, file search and details in order', asy
   const keys = app.page.keyboard;
   await title.fill('Keep a note');
   await title.press('Shift+Enter');
+  await expect(detail).toBeFocused();
+  await expect(choose).toHaveCount(0);
+  await expect(query).toBeVisible();
   await detail.fill('This is a draft');
   await when.fill('2099-01-02');
-  await choose.click();
   await query.fill('README');
   const result = row.getByRole('button', {name: /README\.md.*first-notes/});
   await expect(result).toBeVisible();
@@ -385,10 +418,11 @@ test('Home TODO backs out of repo filter, file search and details in order', asy
   await expect(query).toHaveValue('README');
 
   await keys.press('Escape');
-  await expect(query).toBeHidden();
-  await expect(choose).toBeFocused();
+  await expect(query).toBeVisible();
+  await expect(query).toHaveValue('');
+  await expect(result).toBeHidden();
+  await expect(detail).toBeFocused();
   await expect(detail).toHaveValue('This is a draft');
-  await keys.press('Enter');
   await query.fill('first-notes/README');
   await expect(result).toBeVisible();
   await keys.press('ArrowDown');
@@ -410,7 +444,7 @@ test('Home TODO backs out of repo filter, file search and details in order', asy
   await keys.press('Enter');
   await expect(detail).toHaveValue('');
   await expect(when).toHaveValue('');
-  await expect(choose).toBeVisible();
+  await expect(query).toBeVisible();
 });
 
 test.describe('Home TODO on a phone', () => {
@@ -423,6 +457,11 @@ test.describe('Home TODO on a phone', () => {
     await row.getByRole('option', {name: 'feat():'}).tap();
     await expect(title).toBeFocused();
     await expect(title).toHaveValue('feat(): ');
+    await row.getByRole('button', {name: 'Details', exact: true}).tap();
+    await expect(app.home.detail(row)).toBeFocused();
+    await row.getByRole('button', {name: 'Cancel', exact: true}).tap();
+    await title.tap();
+    await title.press('End');
     await app.page.keyboard.insertText('Write on a phone');
     await expect(title).toHaveValue('feat(): Write on a phone');
 
@@ -431,6 +470,8 @@ test.describe('Home TODO on a phone', () => {
     const actions = row.locator('.home-todo-plan-actions').getByRole('button');
     await details.tap();
     await expect(actions).toHaveText(['Cancel', 'Save']);
+    await expect(row.getByRole('searchbox', {name: 'Find task file'})).toBeVisible();
+    await expect(note).toBeFocused();
     await note.fill('Draft to discard');
     await row.getByRole('button', {name: 'Cancel', exact: true}).tap();
     await expect(note).toBeHidden();

@@ -428,9 +428,6 @@ function draw(id: PurposeId, quiet: boolean, stepped = false) {
   }
 }
 
-/** The frame is immediately available at startup; only the content surface arrives. */
-function railOpening() { document.documentElement.classList.remove('opening'); }
-
 /** The page's name where the host lists it (a tab, history, the window list): the place, then the OS. */
 const named = () => {
   document.title = `${t(searchTrail.open ? 'Search' : purpose(current).label)} · why*`;
@@ -478,6 +475,9 @@ function render(): Promise<void> {
     if (mine !== drawnAs) return;
     seen = true;
     page.classList.remove('reading');
+    // Reveal only the selected place's frame, not the generic rail while
+    // startup is still restoring the desk.
+    document.documentElement.classList.remove('opening');
   });
 }
 
@@ -519,7 +519,6 @@ new MutationObserver((records) => {
   const from = inked(before), to = inked(now);
   if (from && to && from !== to) glide(from.getBoundingClientRect(), to, $('rail-tabs'), 'var(--r-place)', 220);
 }).observe($('rail-tabs'), {subtree: true, attributes: true, attributeFilter: ['aria-expanded'], attributeOldValue: true});
-railOpening();
 // The rail's name, in the language the OS starts in (index.html has the English).
 document.querySelector('.rail')?.setAttribute('aria-label', t('Purposes'));
 // The Remote not answering is said in one place, on the Remote's own: a red dot, and its name says why.
@@ -592,6 +591,7 @@ if (asking.has('device')) {
     await useLang(getState('lang'));
     const {devicePage} = await import('../pages/remote/device-page.ts');
     document.body.replaceChildren(devicePage(asking.get('user_code') ?? ''));
+    document.documentElement.classList.remove('opening');
   });
 } else {
   void loadState().finally(async () => {
@@ -626,7 +626,10 @@ if (asking.has('device')) {
       history.replaceState(history.state, '', u);
       if (!connection()) {
         const {checkoutBackPage} = await import('../pages/remote/stripe.ts');
-        await new Promise<void>((goOn) => document.body.replaceChildren(checkoutBackPage(how, isPaidTier(tier) ? tier : null, goOn)));
+        await new Promise<void>((goOn) => {
+          document.body.replaceChildren(checkoutBackPage(how, isPaidTier(tier) ? tier : null, goOn));
+          document.documentElement.classList.remove('opening');
+        });
         location.reload();
         return;
       }

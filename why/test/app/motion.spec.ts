@@ -53,6 +53,32 @@ test('going along the rail, the next page stands whole at once, its cards each i
   expect(await app.page.evaluate(() => getComputedStyle(document.getElementById('page')!).viewTransitionName)).toBe('none');
 });
 
+test('the Forge desk keeps its full frame while traveling from Forge to Git', async ({app}) => {
+  await app.newRepo.make('paper-frame');
+  await expect(app.forge.editor('README.md')).toBeVisible();
+  await still(app);
+  const desk = app.main.locator('.desk-room[data-place="Forge"]');
+  const height = (await desk.boundingBox())!.height;
+  const result = await app.page.evaluate(async () => {
+    const root = document.querySelector<HTMLElement>('#page')!;
+    const key = root.querySelector<HTMLButtonElement>('.forge-places-key')!;
+    key.click();
+    const menu = document.getElementById(key.getAttribute('aria-controls')!)!;
+    menu.querySelector<HTMLButtonElement>('[aria-label="Git"]')!.click();
+    for (let i = 0; i < 20; i++) {
+      const left = document.querySelector<HTMLElement>('.place-left > .page[data-place="forge"]');
+      if (left) return {place: root.dataset.place,
+        height: left.querySelector('.desk-room[data-place="Forge"]')?.getBoundingClientRect().height};
+      await new Promise(requestAnimationFrame);
+    }
+    return {place: root.dataset.place, height: undefined};
+  });
+  expect(result.place).toBe('git');
+  expect(result.height).toBeCloseTo(height, 1);
+  await still(app);
+  await expect(app.page.locator('.place-left')).toHaveCount(0);
+});
+
 test('leaving a frameless page releases its camera before the shared page is reused, including repeated and redirected pans', async ({app}) => {
   // Runtime's ground is #page itself; Home's ground is below its frame. A transform left on the shared
   // parent made Home half-size even after its own camera had landed, and compounded on further trips.

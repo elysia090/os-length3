@@ -61,7 +61,6 @@ export default {
   'Where': '作業箇所',
   'When': 'いつ',
   'Bring back on': '紙に戻す日',
-  'Choose file': 'ファイルを選ぶ',
   'Find a file…': 'ファイルを探す…',
   'Close file search': 'ファイル検索を閉じる',
   'Find task file': 'TODO のファイルを探す',

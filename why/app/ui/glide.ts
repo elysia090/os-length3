@@ -440,7 +440,11 @@ export function travel(root: HTMLElement, dir: number): () => void {
   const at = root.getBoundingClientRect();
   const page = root.cloneNode(false) as HTMLElement;
   // Copy only the page's paint (a real sheet can be the page), never the desk behind that sheet.
-  page.style.background = getComputedStyle(root).background;
+  // Once the destination owns the body, the copy must not fall back to the
+  // generic page size (e.g. Forge would lose one row of its full-height desk).
+  const face = getComputedStyle(root);
+  Object.assign(page.style, {background: face.background, boxSizing: 'border-box',
+    width: `${at.width}px`, height: `${at.height}px`});
   for (const name of ['id', 'tabindex', 'aria-labelledby']) page.removeAttribute(name);
   const settles: (() => void)[] = [];
   for (const child of root.children) {
