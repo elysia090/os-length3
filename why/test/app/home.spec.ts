@@ -60,6 +60,9 @@ test('Home keeps details under the title without displaying task creation dates'
   await title.press('Enter');
   await detail.fill('Keep the task first');
   await detail.press('Escape');
+  await expect(title).toBeFocused();
+  await expect(detail).toBeHidden();
+  await title.press('Enter');
   await expect(detail).toHaveValue('Keep the task first');
   await expect(created).toHaveCount(0);
   await item.getByRole('button', {name: 'Save', exact: true}).click();
@@ -258,8 +261,13 @@ test('Home TODO goes from starter to a saved multiline note without losing the t
   await app.page.keyboard.type('First check');
   await app.page.keyboard.press('Enter');
   await app.page.keyboard.type('Then retry');
+  await app.page.keyboard.press('ArrowLeft');
   await app.page.keyboard.press('Escape');
+  await expect(detail).toBeHidden();
+  await expect(title).toBeFocused();
+  await app.page.keyboard.press('Enter');
   await expect(detail).toHaveValue('First check\nThen retry');
+  expect(await detail.evaluate((el: HTMLTextAreaElement) => el.selectionStart)).toBe('First check\nThen retry'.length - 1);
   await app.page.keyboard.press('Control+Enter');
   await expect(detail).toBeHidden();
   await expect(title).toBeFocused();
@@ -269,10 +277,146 @@ test('Home TODO goes from starter to a saved multiline note without losing the t
   await expect(detail).toHaveValue('First check\nThen retry');
 });
 
+test('after saving a Home TODO note, the next task is one arrow away', async ({app}) => {
+  await app.rail.go('home');
+  const row = app.home.items.first(), title = app.home.title(row), detail = app.home.detail(row);
+  const keys = app.page.keyboard;
+  await title.fill('Read the logs');
+  await title.press('Shift+Enter');
+  await detail.fill('Look at the last run');
+  await keys.press('Control+Enter');
+  await expect(title).toBeFocused();
+  await expect(app.home.todo.locator('.todo-key-hint')).toContainText('↓ Write another');
+  const next = app.home.title(app.home.items.nth(1));
+  await expect(next).toHaveAttribute('placeholder', 'What’s next?');
+  await keys.press('ArrowDown');
+  await expect(next).toBeFocused();
+  await keys.type('Check the next run');
+  await keys.press('Enter');
+  await expect(next).toHaveValue('Check the next run');
+  await expect(app.home.title(app.home.items.nth(2))).toBeFocused();
+  await expect(app.home.todo).toContainText('2 of 2 remaining');
+  await title.press('Enter');
+  await expect(detail).toHaveValue('Look at the last run');
+});
+
+test('tabbing away does not turn a new title into editing an existing task', async ({app}) => {
+  await app.rail.go('home');
+  const row = app.home.items.first(), title = app.home.title(row), keys = app.page.keyboard;
+  await title.fill('Read logs');
+  await keys.press('End');
+  for (let i = 0; i < 4; i++) await keys.press('ArrowLeft');
+  await keys.press('Tab');
+  await expect(title).not.toBeFocused();
+  await keys.press('Shift+Tab');
+  await expect(title).toBeFocused();
+  await keys.type('the ');
+  await expect(title).toHaveValue('Read the logs');
+  await expect(app.home.todo.locator('.todo-key-hint')).toContainText('↵ Add');
+  await keys.press('Shift+ArrowDown');
+  await expect(title).toBeFocused();
+  await keys.press('Enter');
+  await expect(app.home.detail(row)).toBeHidden();
+  await expect(app.home.title(app.home.items.nth(1))).toBeFocused();
+});
+
+test('Home TODO arrows stop at starter edges and Escape hands the caret back', async ({app}) => {
+  await app.rail.go('home');
+  const row = app.home.items.first(), title = app.home.title(row), keys = app.page.keyboard;
+  await title.focus();
+  await keys.press('ArrowLeft');
+  await expect(row.getByRole('option', {name: 'fix():'})).toHaveAttribute('aria-selected', 'true');
+  for (let i = 0; i < 7; i++) await keys.press('ArrowRight');
+  await expect(row.getByRole('option', {name: 'review():'})).toHaveAttribute('aria-selected', 'true');
+  await expect(row.getByRole('option', {name: 'review():'})).toBeInViewport();
+
+  await title.fill('re');
+  await keys.press('ArrowLeft');
+  await keys.press('ArrowDown');
+  await expect(row.getByRole('option', {name: 'refact():'})).toHaveAttribute('aria-selected', 'true');
+  await keys.press('ArrowRight');
+  await expect(row.getByRole('option', {name: 'review():'})).toHaveAttribute('aria-selected', 'true');
+  await keys.press('Escape');
+  await expect(row.getByRole('listbox')).toBeHidden();
+  await expect(title).toBeFocused();
+  expect(await title.evaluate((el: HTMLInputElement) => el.selectionStart)).toBe(1);
+  await keys.press('ArrowLeft');
+  expect(await title.evaluate((el: HTMLInputElement) => el.selectionStart)).toBe(0);
+});
+
+test('Home TODO backs out of repo filter, file search and details in order', async ({app}) => {
+  await app.newRepo.make('first-notes');
+  await app.newRepo.make('second-notes');
+  await app.rail.go('home');
+  const row = app.home.items.first(), title = app.home.title(row), detail = app.home.detail(row);
+  const choose = row.getByRole('button', {name: 'Choose file', exact: true});
+  const query = row.getByRole('searchbox', {name: 'Find task file'});
+  const filter = row.getByRole('button', {name: 'Filter by repo'});
+  const when = row.getByLabel('Bring back on');
+  const keys = app.page.keyboard;
+  await title.fill('Keep a note');
+  await title.press('Shift+Enter');
+  await detail.fill('This is a draft');
+  await when.fill('2099-01-02');
+  await choose.click();
+  await query.fill('README');
+  const result = row.getByRole('button', {name: /README\.md.*first-notes/});
+  await expect(result).toBeVisible();
+  await keys.press('ArrowDown');
+  const first = row.locator('.home-todo-picker-choice').first();
+  await expect(first).toBeFocused();
+  await keys.press('ArrowUp');
+  await expect(query).toBeFocused();
+  await expect(query).toHaveValue('README');
+  await filter.click();
+  const firstScope = row.getByRole('button', {name: 'first-notes', exact: true});
+  await expect(firstScope).toBeFocused();
+  await keys.press('ArrowDown');
+  await expect(row.getByRole('button', {name: 'second-notes', exact: true})).toBeFocused();
+  await keys.press('ArrowUp');
+  await keys.press('ArrowUp');
+  await expect(filter).toBeFocused();
+  await keys.press('ArrowDown');
+  await expect(firstScope).toBeFocused();
+  await keys.down('Escape');
+  await keys.down('Escape');
+  await keys.up('Escape');
+  await expect(filter).toBeFocused();
+  await expect(query).toHaveValue('README');
+
+  await keys.press('Escape');
+  await expect(query).toBeHidden();
+  await expect(choose).toBeFocused();
+  await expect(detail).toHaveValue('This is a draft');
+  await keys.press('Enter');
+  await query.fill('first-notes/README');
+  await expect(result).toBeVisible();
+  await keys.press('ArrowDown');
+  await keys.press('Enter');
+  const attached = row.getByRole('button', {name: 'README.md:1', exact: true});
+  await expect(attached).toBeFocused();
+  await keys.press('Enter');
+  await row.getByRole('button', {name: 'Close file search'}).click();
+  await expect(attached).toBeFocused();
+  await keys.press('Escape');
+  await expect(detail).toBeHidden();
+  await expect(title).toBeFocused();
+  await keys.press('Enter');
+  await expect(detail).toHaveValue('This is a draft');
+  await expect(when).toHaveValue('2099-01-02');
+  await expect(attached).toBeVisible();
+  await row.getByRole('button', {name: 'Cancel', exact: true}).click();
+  await expect(title).toBeFocused();
+  await keys.press('Enter');
+  await expect(detail).toHaveValue('');
+  await expect(when).toHaveValue('');
+  await expect(choose).toBeVisible();
+});
+
 test.describe('Home TODO on a phone', () => {
   test.use({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
 
-  test('tapping a starter leaves the title ready to write', async ({app}) => {
+  test('tapping a starter and backing out of details are both reversible', async ({app}) => {
     await app.rail.go('home');
     const row = app.home.items.first(), title = app.home.title(row);
     await title.tap();
@@ -281,6 +425,16 @@ test.describe('Home TODO on a phone', () => {
     await expect(title).toHaveValue('feat(): ');
     await app.page.keyboard.insertText('Write on a phone');
     await expect(title).toHaveValue('feat(): Write on a phone');
+
+    const details = row.getByRole('button', {name: 'Details', exact: true});
+    const hide = row.getByRole('button', {name: 'Back', exact: true});
+    const note = app.home.detail(row);
+    await details.tap();
+    await note.fill('Keep this between edits');
+    await hide.tap();
+    await expect(note).toBeHidden();
+    await details.tap();
+    await expect(note).toHaveValue('Keep this between edits');
   });
 });
 

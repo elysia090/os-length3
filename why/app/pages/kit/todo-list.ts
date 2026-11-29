@@ -337,10 +337,13 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
       if (!o.quickEntry || document.activeElement !== title) return;
       if (selected >= 0 && !starters?.hidden) showHint(t('↵ or Tab to use starter'));
       else if ((fresh && !title.value.trim()) || (fresh && isBareStarter(title.value))) showHint('');
-      else if (todo.filled(current())) showHint(fresh
-        ? t('↵ Add · ⇧↵ Details')
-        : t('↵ Details · {key} Complete', {key: completeKey}));
-      else showHint('');
+      else if (todo.filled(current())) {
+        const nextId = neighbour(td.id, 1);
+        const nextRow = items.find(task => task.id === nextId);
+        showHint(fresh ? t('↵ Add · ⇧↵ Details')
+          : nextRow && !todo.filled(nextRow) ? t('↵ Details · ↓ Write another')
+            : t('↵ Details · {key} Complete', {key: completeKey}));
+      } else showHint('');
     };
     const closeStarters = () => {
       if (!starters) return;
@@ -399,11 +402,27 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
       // into a starter on Enter or Tab unless the user navigated to one.
       select(value === '' ? 0 : -1);
     };
-    title.addEventListener('focus', () => { dismissed = false; suggest(); });
+    let writingSpot: {value: string; start: number; end: number; direction: HTMLInputElement['selectionDirection']} | undefined;
+    if (o.quickEntry) title.addEventListener('pointerdown', () => { writingSpot = undefined; });
+    title.addEventListener('focus', () => {
+      dismissed = false; suggest();
+      const spot = writingSpot;
+      if (spot && fresh) queueMicrotask(() => {
+        // Some browsers select the whole title on Tab. Resume the unfinished title
+        // without replacing it, but leave pointer placement and explicit caret moves alone.
+        if (writingSpot === spot && document.activeElement === title && title.value === spot.value &&
+          title.selectionStart === 0 && title.selectionEnd === title.value.length) {
+          title.setSelectionRange(spot.start, spot.end, spot.direction ?? undefined);
+        }
+      });
+    });
     title.addEventListener('blur', () => {
+      if (fresh && title.value && title.selectionStart !== null && title.selectionEnd !== null) {
+        writingSpot = {value: title.value, start: title.selectionStart, end: title.selectionEnd, direction: title.selectionDirection};
+      } else writingSpot = undefined;
       closeStarters();
       if (o.quickEntry) showHint('');
-      if (fresh && !isBareStarter(title.value) && todo.filled(current())) fresh = false;
+      // Moving focus is not the act of adding a new title. Enter still adds it after a return.
     });
 
 
@@ -443,8 +462,10 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
       // A word being made in an input method (Japanese) is the method's: its Enter takes the word, nothing here.
       if (composing || e.isComposing || e.keyCode === 229 || (o.quickEntry && e.defaultPrevented)) return;
       const it = current();
+      const unmodified = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
+      if (o.quickEntry && unmodified && e.repeat && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); return; }
       if (o.quickEntry && e.repeat && (e.key === 'Enter' || (e.key === 'Tab' && selected >= 0))) { e.preventDefault(); return; }
-      if (starters && !starters.hidden && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      if (starters && !starters.hidden && unmodified) {
         if (e.key === 'Escape') {
           e.preventDefault();
           e.stopPropagation();
@@ -456,8 +477,8 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || sideways) {
           e.preventDefault();
           const forward = e.key === 'ArrowDown' || e.key === 'ArrowRight';
-          select(selected < 0 ? (forward ? 0 : matches.length - 1)
-            : (selected + (forward ? 1 : -1) + matches.length) % matches.length);
+          const next = selected < 0 ? (forward ? 0 : matches.length - 1) : selected + (forward ? 1 : -1);
+          select(Math.max(0, Math.min(matches.length - 1, next)));
           return;
         }
         if ((e.key === 'Enter' || e.key === 'Tab') && selected >= 0) {
@@ -505,11 +526,11 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
         e.preventDefault();
         const {before, after} = drop(td.id);
         if (after) caret(after.title, 'start'); else if (before) caret(before.detail.getClientRects().length ? before.detail : before.title, 'end');
-      } else if (e.key === 'ArrowDown') {
+      } else if (e.key === 'ArrowDown' && (!o.quickEntry || unmodified)) {
         e.preventDefault();
         if (detail.getClientRects().length) caret(detail, 'start');
         else { const n = rows.get(neighbour(td.id, 1) ?? ''); if (n) caret(n.title, 'end'); }
-      } else if (e.key === 'ArrowUp') {
+      } else if (e.key === 'ArrowUp' && (!o.quickEntry || unmodified)) {
         const p = rows.get(neighbour(td.id, -1) ?? '');
         if (p) { e.preventDefault(); caret(p.detail.getClientRects().length ? p.detail : p.title, 'end'); }
       }
@@ -568,7 +589,8 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
     for (const r of rows.values()) r.title.placeholder = '';
     const last = items.at(-1);
     // Short enough for a phone's line, and plainly a slot for words: the form (a kind, then what to do), not an item.
-    if (last) rows.get(last.id)!.title.placeholder = items.length === 1 ? o.first ?? t('Fix: Task description') : t('Next TODO');
+    if (last) rows.get(last.id)!.title.placeholder = items.length === 1 ? o.first ?? t('Fix: Task description')
+      : o.quickEntry ? t('What’s next?') : t('Next TODO');
   };
 
   // Heights can only be measured once the fields are in the page.
