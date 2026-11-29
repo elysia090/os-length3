@@ -23,12 +23,17 @@ const scroll = (port: Locator) => port.evaluate((el) => ({
 test('short, long and blank documents share a full writing surface without adding lines', async ({page}) => {
   const {forge, file} = await documents(page);
   const map = page.locator('.row-map');
+  const rail = await map.getByRole('button').evaluateAll(items => items.map(item => {
+    const box = item.getBoundingClientRect();
+    return [box.x, box.width];
+  }));
+  expect(rail).toEqual([[48, 72], [124, 72], [200, 72]]);
   await map.getByRole('button', {name: 'README.md', exact: true}).click();
   await expect.poll(() => forge.desk.evaluate((el) => el.scrollLeft)).toBe(0);
   const boxes = () => Promise.all(names.map((name) => forge.piece(name).boundingBox()));
   const full = await boxes();
-  expect(full).toEqual([312, 1500, 2688].map((x) => ({x, y: 96, width: 1176, height: 732})));
-  const afterTurn = full.map((b) => ({...b!, x: b!.x - 1188}));
+  expect(full).toEqual([312, 1452, 2592].map((x) => ({x, y: 80, width: 1128, height: 752})));
+  const afterTurn = full.map((b) => ({...b!, x: b!.x - 1140}));
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(58, 61, 54)');
   for (const name of names) {
     await expect(forge.piece(name)).toHaveCSS('background-image', /^conic-gradient/);
@@ -36,7 +41,11 @@ test('short, long and blank documents share a full writing surface without addin
 
   const readme = forge.editor('README.md'), readmePort = forge.piece('README.md').locator('.desk-file');
   await expect(readmePort.locator('.gutter')).toHaveText('1 2');
-  expect(await scroll(readmePort)).toEqual({top: 0, height: 708, range: 0});
+  expect(await scroll(readmePort)).toEqual({top: 0, height: 728, range: 0});
+  const parked = forge.piece('README.md').locator('.forge-paper-thumb');
+  await expect(parked).toBeVisible();
+  await expect(parked).not.toHaveAttribute('data-scrollable');
+  expect((await parked.boundingBox())!.height).toBe(24);
   // The blank part is part of the writeable sheet, not 35 fake lines.
   await readmePort.locator('.sheet').click({position: {x: 156, y: 410}});
   await expect(readme).toBeFocused();
@@ -53,12 +62,25 @@ test('short, long and blank documents share a full writing surface without addin
   await editor.press('Control+Home');
   await expect(editor).toBeFocused();
   await expect(main).toHaveCSS('box-shadow', 'rgb(26, 29, 23) 4px 4px 0px 0px');
-  await expect(port).toHaveCSS('scrollbar-color', 'rgb(115, 129, 127) rgba(0, 0, 0, 0)');
+  await expect(port).toHaveCSS('scrollbar-width', 'none');
+  const thumb = main.locator('.forge-paper-thumb');
+  await expect(thumb).toHaveAttribute('data-scrollable', '');
+  const grip = (await thumb.boundingBox())!;
+  const closeBox = (await main.locator('.desk-close').boundingBox())!;
+  expect(grip.x + grip.width / 2).toBe(closeBox.x + closeBox.width / 2);
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + 90, {steps: 4});
+  await page.mouse.up();
+  await expect.poll(async () => (await scroll(port)).top).toBeGreaterThan(0);
+  await editor.press('Control+Home');
+  await port.evaluate(el => { el.scrollTop = 0; });
+  await expect.poll(async () => (await scroll(port)).top).toBe(0);
   await expect(forge.piece('README.md')).toHaveCSS('box-shadow', 'none');
   await expect(forge.desk.locator('.desk-close:visible')).toHaveCount(1);
   expect(await boxes()).toEqual(afterTurn);
   expect(await editor.evaluate((a) => Math.floor(a.closest('.desk-file')!.clientHeight /
-    parseFloat(getComputedStyle(a).lineHeight)))).toBe(37);
+    parseFloat(getComputedStyle(a).lineHeight)))).toBe(38);
 
   const glyph = (n: number) => port.locator('.gutter').evaluate((g, n) => {
     const node = g.firstChild as Text, lines = node.data.split('\n'), line = lines[n - 1]!;
@@ -74,12 +96,16 @@ test('short, long and blank documents share a full writing surface without addin
   expect(three.left - afterTurn[1]!.x).toBe(10);
   expect(one.code - one.right).toBe(19);
 
+  // The writing room beyond the last line depends on the live paper grid. A wheel past the foot
+  // must stop at the actual end of this paper without moving the neighbouring one.
+  const {range} = await scroll(port);
+  expect(range).toBeGreaterThan(0);
   await port.hover({position: {x: 200, y: 250}});
-  await page.mouse.wheel(0, 2000);
-  await expect.poll(async () => (await scroll(port)).top).toBe(1800);
-  expect(await scroll(readmePort)).toEqual({top: 0, height: 708, range: 0});
+  await page.mouse.wheel(0, range + 200);
+  await expect.poll(async () => (await scroll(port)).top).toBe(range);
+  expect(await scroll(readmePort)).toEqual({top: 0, height: 728, range: 0});
   const hundred = await glyph(100), clipped = (await port.boundingBox())!;
-  expect(hundred.top).toBe(three.top - 1800);
+  expect(hundred.top).toBe(three.top - range);
   expect(hundred.top).toBeGreaterThan(clipped.y);
   expect(hundred.bottom).toBeLessThan(clipped.y + clipped.height);
   expect(await boxes()).toEqual(afterTurn);
@@ -88,7 +114,7 @@ test('short, long and blank documents share a full writing surface without addin
   const close = main.getByRole('button', {name: 'Close main.c', exact: true});
   await expect(close.locator('svg')).toHaveCount(1);
   await expect(close).toHaveText('');
-  expect(await close.boundingBox()).toEqual({x: 1464, y: 72, width: 24, height: 24});
+  expect(await close.boundingBox()).toEqual({x: 1416, y: 56, width: 24, height: 24});
   await close.click();
   await expect(main).toHaveCount(0);
   await expect(readme).toHaveValue('# hello\n');
@@ -99,8 +125,8 @@ test('short, long and blank documents share a full writing surface without addin
 
   await editor.fill('');
   await expect(port.locator('.gutter')).toHaveText('1');
-  await expect.poll(() => scroll(port)).toEqual({top: 0, height: 708, range: 0});
-  expect((await main.boundingBox())!.height).toBe(732);
+  await expect.poll(() => scroll(port)).toEqual({top: 0, height: 728, range: 0});
+  expect((await main.boundingBox())!.height).toBe(752);
 });
 
 test('closing the document context leaves its reading position and selection in place', async ({page}) => {

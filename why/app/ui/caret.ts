@@ -156,6 +156,7 @@ export function caret() {
     const block = cs.getPropertyValue('--caret').trim() === 'block';
     mark.classList.toggle('block', block);
     mark.style.width = block ? `${cell(copy)}px` : '';
+    mark.style.backgroundColor = block ? '' : cs.getPropertyValue('--caret-ink').trim();
     mark.textContent = block ? f.value.slice(f.selectionEnd ?? 0, (f.selectionEnd ?? 0) + 1).replace('\n', '') : '';
     mark.style.font = block ? cs.font : '';
     mark.style.lineHeight = block ? `${Math.round(p.h)}px` : '';

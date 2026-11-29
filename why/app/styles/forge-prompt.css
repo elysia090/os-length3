@@ -197,7 +197,7 @@ body.forge-place:has(.forge-prompt-slot .prompt-in:focus) .os-caret.on.block { b
     .desk-room[data-place='Forge']:not([data-prompt-bay-moving]):has(> .desk:not([hidden]) .desk-box.held:not([data-kind]))
     > .forge-prompt-approach {
     display: inline-flex; position: absolute; z-index: 8;
-    inset-inline-start: calc(var(--forge-work-origin) - 2 * var(--u)); transform: translateX(-100%);
+    inset-inline-start: calc(var(--forge-work-origin) - 2 * var(--u)); transform: translateX(-100%); translate: 0 var(--s1);
     min-height: var(--u); align-items: center; white-space: pre;
     padding: 0 var(--s1); border: 0; border-radius: 0; background: transparent;
     color: var(--nighthawks-desk-quiet); cursor: var(--cursor-hand);
@@ -205,6 +205,10 @@ body.forge-place:has(.forge-prompt-slot .prompt-in:focus) .os-caret.on.block { b
   }
   :is(body.forge-place, .place-left > .page[data-place='forge']) .forge-layout .desk-room:not([data-prompt-open]) > .forge-prompt-approach {
     position-anchor: --held-prompt-sheet; inset-block-end: anchor(bottom);
+  }
+  :is(body.forge-place, .place-left > .page[data-place='forge']) .forge-layout
+    .desk-room[data-place='Forge']:not([data-prompt-open]) > .forge-prompt-approach:not(:hover,:focus-visible) {
+    color: var(--forge-prompt-idle);
   }
   :is(body.forge-place, .place-left > .page[data-place='forge']) .forge-layout .desk-room[data-prompt-bay-open] > .forge-prompt-approach {
     inset-block-end: var(--forge-back-foot);

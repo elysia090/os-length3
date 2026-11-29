@@ -1,7 +1,6 @@
 import {h} from '../../ui/dom.ts';
 import {shortDay} from '../../../text/format.ts';
 import {t} from '../../../text/i18n.ts';
-import {getState, onState, setState} from '../../../home/state.ts';
 import * as todo from '../../../home/todo.ts';
 import {errorText} from '../../../api/errors.ts';
 import {arrive, closeUp, pop} from '../../ui/glide.ts';
@@ -22,9 +21,8 @@ import {SETTLE} from './common.ts';
 
 const KIND_AT_START = new RegExp(`^\\s*(${KIND_WORD})\\s*[：:]\\s*`);
 
-function load(): todo.Todo[] {
-  try { return todo.parse(getState('todo')); } catch { return []; }
-}
+const STARTERS = ['fix():', 'feat():', 'refact():', 'test():', 'docs():', 'review():'];
+const isBareStarter = (value: string) => STARTERS.includes(value.trim().toLowerCase());
 
 const date = shortDay;
 
@@ -92,6 +90,14 @@ interface TodoList {
   update(list: todo.Todo[]): void;
 }
 
+/** Optional row details owned by the caller; the shared task list supplies only the editing hooks. */
+interface TodoListPlan {
+  mount(td: todo.Todo, item: HTMLElement, title: HTMLInputElement, memo: HTMLTextAreaElement,
+    detail: {read(): string; write(text: string): void; fit(): void; opened(): void}): {open(): void};
+  refresh(tasks: readonly todo.Todo[]): void;
+  reset(): void;
+}
+
 interface TodoOptions {
   /** An editable list's creation dates beside its detail, leaving the first line to the task. Read-only lists keep them inline. */
   datePlacement?: 'inline' | 'detail';
@@ -103,15 +109,9 @@ interface TodoOptions {
   failed?: (why: string) => void;
   /** The first item's placeholder, while the list is empty. */
   first?: string;
-}
-
-/** What is left said at the box's head ('2 of 3 left'): a change seen there gives a beat, as Git's count of issues does. */
-function sayLeft(el: HTMLElement, open: number, all: number) {
-  const text = all ? t('{open} of {all} remaining', {open, all}) : '';
-  if (el.textContent === text) return;
-  const seen = el.isConnected && el.textContent !== '';
-  el.textContent = text;
-  if (seen && text) pop(el, .12, 300);
+  /** Home's inline task entry; server boards keep their existing editor. */
+  quickEntry?: boolean;
+  plan?: TodoListPlan;
 }
 
 /** A TODO list kept by `keep` (given what is worth keeping, each time it changes). */
@@ -120,6 +120,13 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
   const dateInDetail = o.datePlacement === 'detail' && !o.readOnly;
   const list = h('div', {class: 'todo-items', role: 'list'});
   const rows = new Map<string, Row>();
+  const hint = o.quickEntry ? h('div', {class: 'todo-key-hint', hidden: '', 'aria-hidden': 'true'}) : null;
+  const showHint = (value: string) => {
+    if (!hint) return;
+    hint.replaceChildren(...(value ? value.split(' · ').map((phrase) => h('span', {}, phrase)) : []));
+    hint.hidden = !value;
+  };
+  const completeKey = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘↵' : 'Ctrl+↵';
 
   const save = () => {
     const kept = todo.persisted(items);
@@ -132,6 +139,7 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
     const open = kept.filter((td) => !td.done).length;
     o.counted?.(open, kept.length);
     clear.hidden = !!o.readOnly || open === kept.length;
+    o.plan?.refresh(items);
   };
 
   const caret = (field: HTMLInputElement | HTMLTextAreaElement, at: 'start' | 'end') => {
@@ -139,7 +147,10 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
     const p = at === 'start' ? 0 : field.value.length;
     field.setSelectionRange(p, p);
   };
-  const neighbour = (id: string, step: number) => items[items.findIndex((td) => td.id === id) + step]?.id;
+  const neighbour = (id: string, step: number) => {
+    const shown = o.plan ? items.filter(td => !rows.get(td.id)?.item.hidden) : items;
+    return shown[shown.findIndex((td) => td.id === id) + step]?.id;
+  };
   /** Its detail shown or put away: the lines under it make room for it, or close up after it, rather than jump. */
   const showDetail = (r: Row, show: boolean) => {
     if (r.detail.hidden !== show) { if (show) fit(r.detail); return; }
@@ -188,7 +199,7 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
     r.away.hidden = !todo.filled(td);
     r.away.setAttribute('aria-label', t('Delete {item}', {item: named(td.kind, td.title) || t('this item')}));
     // Only an item has a creation day. Home keeps it with the detail, not beside the task as if it were due then.
-    const day = todo.filled(td) ? date(td.created) : '';
+    const day = !o.plan && todo.filled(td) ? date(td.created) : '';
     const dated = !r.meta.textContent && !!day && r.item.isConnected;
     r.meta.textContent = day && dateInDetail ? t('Created {when}', {when: day}) : day;
     if (dated && !dateInDetail) arrive(r.meta, 1, 'x', 6, 260);
@@ -255,7 +266,29 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
     title.value = td.title;
     detail.value = td.detail;
     const head = h('div', {class: 'todo-head'}, button, kind, title, dateInDetail ? null : meta, away, strikeEl);
-    const item = h('div', {class: 'todo-item', role: 'listitem'}, head, detail, dateInDetail ? meta : null);
+    const starterId = `todo-starters-${td.id}`;
+    const starters = o.quickEntry ? h('div', {class: 'todo-starters', id: starterId, role: 'listbox',
+      'aria-label': t('Task starters'), hidden: ''}) : null;
+    const starterPage = starters ? h('button', {class: 'todo-starter-page', type: 'button', tabindex: '-1', hidden: '',
+      'aria-controls': starterId, 'aria-label': t('Show more task starters')}, '→') : null;
+    const starterRail = starters ? h('div', {class: 'todo-starter-rail', hidden: ''}, starters, starterPage) : null;
+    const updateStarterPage = () => {
+      if (!starters || !starterPage) return;
+      const end = starters.scrollLeft >= starters.scrollWidth - starters.clientWidth - 1;
+      starterPage.textContent = end ? '←' : '→';
+      starterPage.setAttribute('aria-label', end ? t('Show first task starters') : t('Show more task starters'));
+    };
+    starters?.addEventListener('scroll', updateStarterPage, {passive: true});
+    starterPage?.addEventListener('pointerdown', e => { if (e.button === 0) e.preventDefault(); });
+    starterPage?.addEventListener('click', () => {
+      if (!starters) return;
+      const end = starters.scrollLeft >= starters.scrollWidth - starters.clientWidth - 1;
+      select(-1);
+      starters.scrollTo({left: end ? 0 : starters.scrollWidth,
+        behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'});
+      updateStarterPage();
+    });
+    const item = h('div', {class: 'todo-item', role: 'listitem'}, head, starterRail, o.plan ? null : detail, dateInDetail && !o.plan ? meta : null);
     const row: Row = {item, title, detail, kind, button, meta, strike: strikeEl, away};
     rows.set(td.id, row);
     // Pressed on its line beside the words (or on the dashed mark of a line not yet an item), the caret goes to it.
@@ -280,9 +313,97 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
       paint(current());
       ensureBlankEnd(true);
     };
+    const plan = o.plan?.mount(td, item, title, detail, {
+      read: () => current()?.detail ?? '',
+      write: (value: string) => { if (value !== current()?.detail) set({detail: value}); },
+      fit: () => fit(detail),
+      opened: () => { fresh = false; closeStarters(); },
+    });
     // A kind is taken only when the colon is typed, so text given back from
     // the chip ("Fix：…") stays text.
     let previous = title.value;
+    let fresh = o.quickEntry === true && !todo.filled(td);
+    let composing = false;
+    let dismissed = false;
+    let matches: string[] = [];
+    let selected = -1;
+    if (starters) {
+      title.setAttribute('role', 'combobox');
+      title.setAttribute('aria-autocomplete', 'list');
+      title.setAttribute('aria-controls', starterId);
+      title.setAttribute('aria-expanded', 'false');
+    }
+    const hintForTitle = () => {
+      if (!o.quickEntry || document.activeElement !== title) return;
+      if (selected >= 0 && !starters?.hidden) showHint(t('Tab to use starter'));
+      else if ((fresh && !title.value.trim()) || (fresh && isBareStarter(title.value))) showHint('');
+      else if (todo.filled(current())) showHint(fresh
+        ? t('↵ Add · ⇧↵ Details')
+        : t('↵ Details · {key} Complete', {key: completeKey}));
+      else showHint('');
+    };
+    const closeStarters = () => {
+      if (!starters) return;
+      matches = [];
+      selected = -1;
+      starters.hidden = true;
+      if (starterRail) starterRail.hidden = true;
+      starters.replaceChildren();
+      title.setAttribute('aria-expanded', 'false');
+      title.removeAttribute('aria-activedescendant');
+      hintForTitle();
+    };
+    const select = (index: number) => {
+      selected = index;
+      if (!starters) return;
+      for (const [i, option] of [...starters.children].entries()) {
+        option.setAttribute('aria-selected', String(i === index));
+      }
+      if (index < 0) title.removeAttribute('aria-activedescendant');
+      else {
+        const option = starters.children[index];
+        title.setAttribute('aria-activedescendant', option.id);
+        const clip = starters.getBoundingClientRect(), target = option.getBoundingClientRect();
+        if (target.left < clip.left - 1) starters.scrollLeft += target.left - clip.left;
+        else if (target.right > clip.right + 1) starters.scrollLeft += target.right - clip.right;
+      }
+      hintForTitle();
+    };
+    const accept = (prefix: string) => {
+      title.setRangeText(`${prefix} `, 0, title.value.length, 'end');
+      dismissed = true;
+      typed();
+    };
+    const suggest = () => {
+      if (!starters) return;
+      const value = title.value.toLowerCase();
+      if (!fresh || composing || dismissed || document.activeElement !== title || current().kind ||
+        (value !== '' && !/^[a-z][a-z]*(?:\(\)?)?$/.test(value))) { closeStarters(); return; }
+      const next = value ? STARTERS.filter((prefix) => prefix.startsWith(value)) : STARTERS;
+      if (!next.length) { closeStarters(); return; }
+      matches = next;
+      starters.replaceChildren(...matches.map((prefix, i) => {
+        const option = h('div', {class: 'todo-starter', id: `${starterId}-${i}`,
+          role: 'option', 'aria-selected': 'false'}, h('span', {}, prefix));
+        option.addEventListener('pointerdown', (event) => { if (event.button === 0) event.preventDefault(); });
+        option.addEventListener('click', () => accept(prefix));
+        return option;
+      }));
+      starters.hidden = false;
+      if (starterRail) starterRail.hidden = false;
+      if (starterPage) starterPage.hidden = matches.length <= 3;
+      starters.scrollLeft = 0;
+      updateStarterPage();
+      title.setAttribute('aria-expanded', 'true');
+      select(-1);
+    };
+    title.addEventListener('focus', () => { dismissed = false; suggest(); });
+    title.addEventListener('blur', () => {
+      closeStarters();
+      if (o.quickEntry) showHint('');
+      if (fresh && !isBareStarter(title.value) && todo.filled(current())) fresh = false;
+    });
+
 
     button.addEventListener('click', () => { items = todo.toggle(items, td.id); save(); paint(current()); });
 
@@ -300,23 +421,60 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
           title.value = title.value.slice(lead);
           title.setSelectionRange(at, at);
         }
-        set({title: title.value});
+        // An accepted starter without prose is still a draft, not a task. Its
+        // literal syntax is kept once written, without changing stored kinds.
+        set({title: fresh && isBareStarter(title.value) ? '' : title.value});
       }
       previous = title.value;
+      suggest();
     };
     // A word being made in an input method is the method's until it is taken (買う：, then its Enter): the line is read
     // then, never written over under it.
-    title.addEventListener('input', (e) => { if (!(e as InputEvent).isComposing) typed(); });
-    title.addEventListener('compositionend', typed);
+    title.addEventListener('input', (e) => {
+      if (composing || (e as InputEvent).isComposing) return;
+      dismissed = false;
+      typed();
+    });
+    if (o.quickEntry) title.addEventListener('compositionstart', () => { composing = true; closeStarters(); });
+    title.addEventListener('compositionend', () => { composing = false; dismissed = false; typed(); });
     title.addEventListener('keydown', (e) => {
       // A word being made in an input method (Japanese) is the method's: its Enter takes the word, nothing here.
-      if (e.isComposing || e.keyCode === 229) return;
+      if (composing || e.isComposing || e.keyCode === 229 || (o.quickEntry && e.defaultPrevented)) return;
       const it = current();
+      if (o.quickEntry && e.repeat && (e.key === 'Enter' || e.key === 'Tab')) { e.preventDefault(); return; }
+      if (starters && !starters.hidden && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          dismissed = true;
+          closeStarters();
+          return;
+        }
+        const sideways = selected >= 0 && (e.key === 'ArrowLeft' || e.key === 'ArrowRight');
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || sideways) {
+          e.preventDefault();
+          const forward = e.key === 'ArrowDown' || e.key === 'ArrowRight';
+          select(selected < 0 ? (forward ? 0 : matches.length - 1)
+            : (selected + (forward ? 1 : -1) + matches.length) % matches.length);
+          return;
+        }
+        if (e.key === 'Tab' && selected >= 0) { e.preventDefault(); accept(matches[selected]); return; }
+      }
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); button.click(); return; }
       if (e.key === 'Enter') {
         // A line break after the first line is where the detail begins.
         e.preventDefault();
-        if (!todo.filled(it)) return;
+        if (!todo.filled(it) || (fresh && !title.value.trim())) return;
+        if (fresh && !e.shiftKey && !e.altKey) {
+          fresh = false;
+          const foot = items.at(-1);
+          const r = foot && foot.id !== td.id ? rows.get(foot.id) : null;
+          if (r && !todo.filled(foot!)) caret(r.title, 'end');
+          else next(td.id);
+          return;
+        }
+        fresh = false;
+        if (plan) { plan.open(); return; }
         // Its detail line unfolds from the first line, as the next item does.
         const opening = detail.hidden;
         showDetail(row, true);
@@ -333,51 +491,53 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
           e.preventDefault();
           const {before, after} = drop(td.id);
           const r = before ?? after;
-          if (r) caret(r.detail.hidden ? r.title : r.detail, 'end');
+          if (r) caret(r.detail.getClientRects().length ? r.detail : r.title, 'end');
         }
       } else if (e.key === 'Delete' && !title.value && !it.detail && items.length > 1) {
         // Delete on its empty line takes it out too (a kind with it), the caret going on to the line come up in its place.
         e.preventDefault();
         const {before, after} = drop(td.id);
-        if (after) caret(after.title, 'start'); else if (before) caret(before.detail.hidden ? before.title : before.detail, 'end');
+        if (after) caret(after.title, 'start'); else if (before) caret(before.detail.getClientRects().length ? before.detail : before.title, 'end');
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
-        if (!detail.hidden) caret(detail, 'start');
+        if (detail.getClientRects().length) caret(detail, 'start');
         else { const n = rows.get(neighbour(td.id, 1) ?? ''); if (n) caret(n.title, 'end'); }
       } else if (e.key === 'ArrowUp') {
         const p = rows.get(neighbour(td.id, -1) ?? '');
-        if (p) { e.preventDefault(); caret(p.detail.hidden ? p.title : p.detail, 'end'); }
+        if (p) { e.preventDefault(); caret(p.detail.getClientRects().length ? p.detail : p.title, 'end'); }
       }
     });
 
-    detail.addEventListener('input', () => { fit(detail); set({detail: detail.value}); });
-    detail.addEventListener('keydown', (e) => {
-      if (e.isComposing || e.keyCode === 229) return;
-      const atEnd = detail.selectionStart === detail.value.length && detail.selectionEnd === detail.value.length;
-      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); button.click(); return; }
-      if (e.key === 'Enter' && atEnd && (detail.value === '' || detail.value.endsWith('\n'))) {
-        // Enter on an empty last line ends this item and starts the next.
-        e.preventDefault();
-        const stood = standing();
-        detail.value = detail.value.replace(/\n+$/, '');
-        set({detail: detail.value});
-        showDetail(row, detail.value !== '');
-        next(td.id, stood);
-      } else if (e.key === 'Backspace' && detail.selectionStart === 0 && detail.selectionEnd === 0 && !detail.value) {
-        e.preventDefault();
-        showDetail(row, false);
-        caret(title, 'end');
-      } else if (e.key === 'ArrowUp' && detail.selectionStart === 0) {
-        e.preventDefault();
-        caret(title, 'end');
-      } else if (e.key === 'ArrowDown' && atEnd) {
-        const n = rows.get(neighbour(td.id, 1) ?? '');
-        if (n) { e.preventDefault(); caret(n.title, 'end'); }
-      }
-    });
-    detail.addEventListener('blur', () => showDetail(row, detail.value !== ''));
+    if (!plan) {
+      detail.addEventListener('input', () => { fit(detail); set({detail: detail.value}); });
+      detail.addEventListener('keydown', (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        const atEnd = detail.selectionStart === detail.value.length && detail.selectionEnd === detail.value.length;
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); button.click(); return; }
+        if (e.key === 'Enter' && atEnd && (detail.value === '' || detail.value.endsWith('\n'))) {
+          // Enter on an empty last line ends this item and starts the next.
+          e.preventDefault();
+          const stood = standing();
+          detail.value = detail.value.replace(/\n+$/, '');
+          set({detail: detail.value});
+          showDetail(row, detail.value !== '');
+          next(td.id, stood);
+        } else if (e.key === 'Backspace' && detail.selectionStart === 0 && detail.selectionEnd === 0 && !detail.value) {
+          e.preventDefault();
+          showDetail(row, false);
+          caret(title, 'end');
+        } else if (e.key === 'ArrowUp' && detail.selectionStart === 0) {
+          e.preventDefault();
+          caret(title, 'end');
+        } else if (e.key === 'ArrowDown' && atEnd) {
+          const n = rows.get(neighbour(td.id, 1) ?? '');
+          if (n) { e.preventDefault(); caret(n.title, 'end'); }
+        }
+      });
+      detail.addEventListener('blur', () => showDetail(row, detail.value !== ''));
 
-    showDetail(row, td.detail !== '');
+      showDetail(row, td.detail !== '');
+    }
     paint(td);
     return item;
   };
@@ -393,6 +553,7 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
     list.append(el);
     placeholder();
     if (unfold) arrive(el, -1, 'y', 10, 220);
+    o.plan?.refresh(items);
   };
 
   const placeholder = () => {
@@ -404,15 +565,17 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
   };
 
   // Heights can only be measured once the fields are in the page.
-  const fitAll = () => { for (const r of rows.values()) if (!r.detail.hidden) fit(r.detail); };
+  const fitAll = () => { for (const r of rows.values()) if (r.detail.getClientRects().length) fit(r.detail); };
   new ResizeObserver(fitAll).observe(list);
 
   const render = () => {
     rows.clear();
+    o.plan?.reset();
     list.replaceChildren(...items.map(build));
     ensureBlankEnd();
     placeholder();
     fitAll();
+    o.plan?.refresh(items);
   };
 
   render();
@@ -423,7 +586,7 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
   // and an item is done by its mark. A legend there only while the box was written in was the note explaining
   // itself, DESIGN §1, and a cell of empty paper at its foot the rest of the time. The first line's form, Kind: title,
   // is the placeholder's to show.)
-  const element = h('div', {class: `todo-box${dateInDetail ? ' todo-dates-detail' : ''}`}, list);
+  const element = h('div', {class: `todo-box${dateInDetail ? ' todo-dates-detail' : ''}`}, list, hint);
   // Pressed on its paper below the items, the line at its foot takes the caret, as a page written on does: the
   // empty sheet is where the next is written, not a thing to aim at.
   if (!o.readOnly) element.addEventListener('pointerdown', (event) => {
@@ -470,24 +633,4 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
       count(todo.persisted(items));
     },
   };
-}
-
-/** Home's TODO: one list for the person, kept in Home's state (the same file why todo reads). */
-export function todoBox(): HTMLElement {
-  const status = h('p', {class: 'error', role: 'alert'});
-  const remaining = h('small', {class: 'sr-only'});
-  const box = todoList(load(), (kept) => setState('todo', JSON.stringify(kept)),
-    {datePlacement: 'detail', counted: (open, all) => sayLeft(remaining, open, all), failed: (why) => { status.textContent = why; }});
-  // Its name is heard; what is on the paper is what was written. Clear completed belongs to its foot.
-  const section = h('section', {class: 'section', 'aria-labelledby': 'todo-title'},
-    h('h2', {class: 'sr-only', id: 'todo-title'}, 'TODO'), remaining, box.element, status,
-    h('div', {class: 'todo-left'}, box.clear));
-  // Kept elsewhere meanwhile (the Remote's, taken in as one signs in; why; another tab): the list shows it (bug: Home
-  // drawn before the Remote's TODO came in showed none until it was drawn again).
-  const stop = onState((key, outside) => {
-    if (key !== 'todo' || !outside) return;
-    if (!section.isConnected) { stop(); return; }
-    box.update(load());
-  });
-  return section;
 }

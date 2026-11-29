@@ -1,11 +1,10 @@
 import type {Locator} from '@playwright/test';
 import {expect, test} from './fixtures.ts';
 
-// Home's TODO: a first line named like an issue (Kind：title), Enter for the
-// detail, Enter on an empty line for the next item; done strikes the first
-// line through.
+// Home's TODO: a first line named like an issue (Kind：title), Shift+Enter for the
+// detail. In the detail, Enter writes a line; the action saves without completing the task.
 
-test('a TODO is written as Kind: title, Enter for its detail, and done strikes it', async ({app}) => {
+test('a TODO is written as Kind: title, Shift+Enter for its detail, and done strikes it', async ({app}) => {
   await app.rail.go('home');
   const item = app.home.items.first();
 
@@ -16,14 +15,16 @@ test('a TODO is written as Kind: title, Enter for its detail, and done strikes i
   await expect(app.home.title(item)).toHaveValue('The tent leaks');
   await expect(app.home.todo).toContainText('1 of 1 remaining');
 
-  await app.home.title(item).press('Enter');
+  await app.home.title(item).press('Shift+Enter');
   await expect(app.home.detail(item)).toBeFocused();
   await app.home.detail(item).pressSequentially('Seam by the door');
-  // Enter on an empty line ends the item and starts the next.
   await app.home.detail(item).press('Enter');
   await app.home.detail(item).press('Enter');
-  await expect(app.home.title(app.home.items.nth(1))).toBeFocused();
-  await expect(app.home.detail(item)).toHaveValue('Seam by the door');
+  await expect(app.home.detail(item)).toBeFocused();
+  await expect(app.home.detail(item)).toHaveValue('Seam by the door\n\n');
+  await item.getByRole('button', {name: 'Save', exact: true}).click();
+  await expect(app.home.title(item)).toBeFocused();
+  await expect(app.home.mark(item)).toHaveAttribute('aria-pressed', 'false');
 
   await app.home.mark(item).click();
   await expect(app.home.mark(item)).toHaveAttribute('aria-pressed', 'true');
@@ -37,33 +38,35 @@ test('a TODO is written as Kind: title, Enter for its detail, and done strikes i
   await expect(app.home.todo).toContainText('0 of 1 remaining');
 });
 
-test('Home keeps a TODO creation day with its detail, leaving the title line to the task', async ({app}) => {
+test('Home keeps details under the title without displaying task creation dates', async ({app}) => {
   await app.rail.go('home');
   const item = app.home.items.first(), title = app.home.title(item), detail = app.home.detail(item);
   await title.pressSequentially('Review: Compare the Home layout');
   await expect(item.locator('.todo-head .todo-meta')).toHaveCount(0);
   const created = item.locator('.todo-created');
-  await expect(created).toHaveText(/^Created /);
-  await expect(created).toBeHidden();
-  await title.press('Enter');
+  await expect(created).toHaveCount(0);
+  await title.press('Shift+Enter');
   await expect(detail).toBeFocused();
-  await expect(created).toBeVisible();
-  await detail.press('Backspace');
-  await expect(title).toBeFocused();
-  await expect(created).toBeHidden();
+  await expect(created).toHaveCount(0);
+  await detail.press('Escape');
+  await expect(item.getByRole('button', {name: 'Details', exact: true})).toBeFocused();
+  await expect(created).toHaveCount(0);
   await expect(title).toHaveValue('Compare the Home layout');
   await title.press('Enter');
   await detail.fill('Keep the task first');
-  await app.main.getByRole('heading', {level: 1}).click();
-  await expect(created).toBeVisible();
-  // Date is display metadata, never written into the task or its detail, including after restoring Home.
+  await detail.press('Escape');
+  await expect(detail).toHaveValue('Keep the task first');
+  await expect(created).toHaveCount(0);
+  await item.getByRole('button', {name: 'Save', exact: true}).click();
+  await expect(created).toHaveCount(0);
+  // The text is still there after a page change, with no date added to it.
   await app.rail.go('runtime');
   await app.rail.go('home');
+  await app.home.title(app.home.items.first()).press('Enter');
   await expect(app.home.detail(app.home.items.first())).toHaveValue('Keep the task first');
-  await expect(app.home.items.first().locator('.todo-created')).toBeVisible();
-  await expect(app.home.items.last().locator('.todo-created')).toBeEmpty();
+  await expect(app.home.todo.locator('.todo-created')).toHaveCount(0);
   await app.me.language('English', '日本語');
-  await expect(app.home.items.first().locator('.todo-created')).toHaveText(/に作成$/);
+  await expect(app.home.todo.locator('.todo-created')).toHaveCount(0);
   await expect(app.home.items.first().locator('.todo-head .todo-meta')).toHaveCount(0);
 });
 
@@ -71,11 +74,10 @@ test('a TODO item begun and left empty goes as the keyboard leaves it', async ({
   await app.rail.go('home');
   const item = app.home.items.first();
   await app.home.title(item).pressSequentially('Fix: one');
-  // Enter twice: the detail, then the next item, begun and left with nothing in it.
+  // Quick entry goes to the one blank line without opening the detail.
   await app.home.title(item).press('Enter');
-  await app.home.detail(item).press('Enter');
   await expect(app.home.title(app.home.items.nth(1))).toBeFocused();
-  await expect(app.home.items).toHaveCount(3);
+  await expect(app.home.items).toHaveCount(2);
   await app.main.getByRole('heading', {level: 1}).click();
   // Left, it goes: the one written and the empty line at the foot to write the next in.
   await expect(app.home.items).toHaveCount(2);
@@ -87,7 +89,6 @@ test('a TODO item goes by its ×, or Delete on its empty line, and Clear complet
   await app.home.title(app.home.items.first()).click();
   for (const line of ['Buy: seeds', 'Call: the plumber', 'Fix: the gate', 'Paint: the fence', 'Oil: the hinge']) {
     await app.page.keyboard.type(line);
-    await app.page.keyboard.press('Enter');
     await app.page.keyboard.press('Enter');
   }
   // Left, the next begun and not written goes: the five, and the line at the foot.
@@ -136,10 +137,11 @@ test('a TODO item goes by its ×, or Delete on its empty line, and Clear complet
 test('the empty line at the foot of the TODO is room for an item: its mark dashed, and no stop on the way', async ({app}) => {
   await app.rail.go('home');
   const item = app.home.items.first();
-  await expect(app.home.title(item)).toHaveAttribute('placeholder', 'Fix: Task description');
+  await expect(app.home.title(item)).toHaveAttribute('placeholder', 'What would you like to do next?');
   await expect(app.home.mark(item)).toBeDisabled();
   // Whole on a phone's line, not cut off as a title would be.
   await app.page.setViewportSize({width: 390, height: 844});
+  await expect(app.home.title(item)).toHaveCSS('font-size', '19px');
   await expect.poll(() => app.home.title(item).evaluate((el: HTMLInputElement) => {
     const pen = document.createElement('canvas').getContext('2d')!;
     const cs = getComputedStyle(el, '::placeholder');
@@ -157,6 +159,50 @@ test('the empty line at the foot of the TODO is room for an item: its mark dashe
   await expect(app.home.title(item)).toBeFocused();
   await app.home.title(item).pressSequentially('Buy pegs');
   await expect(app.home.mark(item)).toBeEnabled();
+});
+
+test('Home offers optional starters and Enter adds without opening details', async ({app}) => {
+  await app.rail.go('home');
+  const item = app.home.items.first(), title = app.home.title(item);
+  const menu = item.getByRole('listbox', {name: 'Task starters'});
+  await expect(menu).toBeHidden();
+  await title.focus();
+  await expect(menu.getByRole('option')).toHaveText(['fix():', 'feat():', 'refact():', 'test():', 'docs():', 'review():']);
+  await expect(menu.getByRole('option', {name: 'fix():'})).toBeInViewport();
+  await expect(menu.getByRole('option', {name: 'test():'})).not.toBeInViewport({ratio: .01});
+  await item.getByRole('button', {name: 'Show more task starters'}).click();
+  await expect(menu.getByRole('option', {name: 'test():'})).toBeInViewport();
+  await expect(title).toBeFocused();
+  await item.getByRole('button', {name: 'Show first task starters'}).click();
+  await expect(menu.getByRole('option', {name: 'fix():'})).toBeInViewport();
+  await expect(menu.locator('[aria-selected="true"]')).toHaveCount(0);
+  await title.press('ArrowDown');
+  await expect(menu.getByRole('option', {name: 'fix():'})).toHaveAttribute('aria-selected', 'true');
+  await title.press('ArrowRight');
+  await expect(menu.getByRole('option', {name: 'feat():'})).toHaveAttribute('aria-selected', 'true');
+  await title.press('ArrowLeft');
+  await title.press('Tab');
+  await expect(title).toHaveValue('fix(): ');
+  await expect(menu).toBeHidden();
+  await title.press('Enter');
+  await expect(app.home.items).toHaveCount(1);
+  await expect(app.home.mark(item)).toBeDisabled();
+  await title.pressSequentially('Inspect the build');
+  await title.press('Enter');
+  await expect(title).toHaveValue('fix(): Inspect the build');
+  await expect(app.home.detail(item)).toBeHidden();
+  const next = app.home.title(app.home.items.nth(1));
+  await expect(next).toBeFocused();
+  await next.pressSequentially('te');
+  await expect(app.home.items.nth(1).getByRole('option')).toHaveText(['test():']);
+  await next.press('Escape');
+  await expect(app.home.items.nth(1).getByRole('listbox')).toBeHidden();
+  await expect(next).toHaveValue('te');
+  await next.fill('Free text remains free');
+  await next.press('Enter');
+  await expect(next).toHaveValue('Free text remains free');
+  await title.press('Control+Enter');
+  await expect(app.home.mark(item)).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('a Japanese kind is taken as a Latin one is, once the input method has given its word', async ({app}) => {
@@ -189,13 +235,13 @@ test("a TODO's detail starts on its first line's column, with a kind and without
   });
   const kinded = app.home.items.first();
   await app.home.title(kinded).fill('Fix: The tent leaks');
-  await app.home.title(kinded).press('Enter');
+  await app.home.title(kinded).press('Shift+Enter');
   await app.home.detail(kinded).pressSequentially('Seam by the door');
-  await app.home.detail(kinded).press('Enter');
-  await app.home.detail(kinded).press('Enter');
+  await kinded.getByRole('button', {name: 'Save', exact: true}).click();
+  await app.home.title(kinded).press('Enter');
   const plain = app.home.items.nth(1);
   await app.home.title(plain).pressSequentially('Buy pegs');
-  await app.home.title(plain).press('Enter');
+  await app.home.title(plain).press('Shift+Enter');
   await app.home.detail(plain).pressSequentially('Eight of them');
   // The first line starts with the kind where there is one, else with the title; the detail starts there too.
   expect(Math.abs(await left(app.home.detail(kinded)) - await left(kinded.getByText('Fix：')))).toBeLessThan(1);
@@ -594,4 +640,23 @@ test('Home is a shot: its title keeps its size at any length, over lines on the 
     const b = (await away.boundingBox())!;
     expect(b.x + b.width, 'an item\'s × inside the note\'s edge').toBeLessThanOrEqual(note.x + note.width - 1);
   }
+});
+
+test('the Home TODO paper keeps its resting height and shows a thumb only on overflow', async ({app}) => {
+  await app.rail.go('home');
+  const paper = app.home.todo.locator('.home-todo-scroll-paper');
+  const thumb = paper.locator(':scope > .home-todo-scroll-thumb');
+  const view = paper.getByRole('region', {name: 'Task list'});
+  const height = await app.home.todo.evaluate(el => el.getBoundingClientRect().height);
+  await expect(thumb).toBeHidden();
+  for (let i = 1; i <= 12; i++) await app.home.title(app.home.items.last()).fill('Task ' + i);
+  await expect(thumb).toBeVisible();
+  expect(await app.home.todo.evaluate(el => el.getBoundingClientRect().height)).toBe(height);
+  await view.evaluate(el => el.scrollTop = 0);
+  const box = (await thumb.boundingBox())!;
+  await app.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await app.page.mouse.down();
+  await app.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 40);
+  await app.page.mouse.up();
+  expect(await view.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
 });

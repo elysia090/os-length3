@@ -31,9 +31,11 @@ export const GAP = GRID / 2;
 export const PAD = 0;
 
 /** Fitted work paper on a wide desk, or two full opposite pages when the first explicitly asks for Beside. */
-export function widthOn(face: number, fitted: boolean, beside = false): number {
+export function widthOn(face: number, fitted: boolean, beside = false, fixedEdge = false): number {
   const floor = (width: number) => Math.max(10 * GRID, GRID * Math.floor(width / GRID));
   if (fitted && beside) return Math.min(WIDTH, floor((face - PAD - SHADOW - GAP) / 2));
+  // A single paper in the wide Forge frame stops at its exact inset, shadow included separately.
+  if (fitted && fixedEdge) return Math.max(10 * GRID, face - PAD - SHADOW);
   const fits = floor(face - PAD - SHADOW);
   return fitted ? fits : Math.min(WIDTH, fits);
 }
@@ -64,9 +66,8 @@ export function tallest(hgt: number): number {
  * `foot`, the lowest a line's foot may be (the lower third line, up to the line above it), and `top`, the highest a
  * line's top may be while there is more above to turn back to (the upper third line, down to the next line).
  */
-export function ahead(hgt: number): {top: number; foot: number} {
-  const from = TOP + LINE;
-  return {top: LINE * Math.ceil((hgt / 3 - from) / LINE), foot: LINE * Math.floor((2 * hgt / 3 - from) / LINE)};
+export function ahead(hgt: number, from = TOP + LINE, line = LINE): {top: number; foot: number} {
+  return {top: line * Math.ceil((hgt / 3 - from) / line), foot: line * Math.floor((2 * hgt / 3 - from) / line)};
 }
 
 /** The terminal's height on a face `hgt` high: its lines and a cell over and under them, as many as keep its last line

@@ -71,6 +71,18 @@ test('the line written stands out of the third of the world it goes towards: its
   }
 });
 
+test('Forge look room uses its paper horizon, inset and 19 px lines', () => {
+  const worldTop = 48, textTop = 80 + 12, line = 19;
+  for (const height of [768, 864]) {
+    const world = height - worldTop, from = textTop - worldTop;
+    const {top, foot} = ahead(world, from, line);
+    assert.equal(top % line, 0);
+    assert.equal(foot % line, 0);
+    assert.ok(from + foot <= 2 * world / 3 && from + foot + line > 2 * world / 3);
+    assert.ok(from + top >= world / 3 && from + top - line < world / 3);
+  }
+});
+
 test('a piece pressed stays under the hand; one gone to any other way comes to the desk\'s edge, where the eye is', () => {
   const four = [...keys, 'Makefile'], {at} = row(four), starts = [...at.values()], whole = 1536 - 48;
   // The second piece whole in sight beside the first: pressed, nothing moves; gone to by a key, it comes to the edge.

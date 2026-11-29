@@ -1,6 +1,7 @@
 /* Forge's own plane. The place switch and temporary tools never claim a grid cell. */
 :is(body.forge-place, .place-left > .page[data-place='forge']) {
   --forge-origin: var(--places-start);
+  --forge-search-mark: 18px;
   --forge-top: 90px;
   --forge-slot: 630px;
   --forge-slot-width: min(360px, calc(100vw - var(--forge-slot) - 24px));
@@ -161,7 +162,7 @@ body.forge-place:has(.desk-room[data-place='Forge']) .forge-layout {
   border: 0; border-radius: var(--r-key); padding: 0; background: transparent; color: var(--ink); cursor: var(--cursor-hand);
   touch-action: manipulation; -webkit-tap-highlight-color: transparent;
 }
-.forge-search-key > .mark { width: 18px; height: 18px; }
+.forge-search-key > .mark { width: var(--forge-search-mark, 18px); height: var(--forge-search-mark, 18px); }
 .forge-search-key:focus-visible { outline: 1px solid currentColor; outline-offset: -7px; }
 body.forge-place:has(.desk-room[data-place='Forge']) .forge-search-key,
 .git-layout .forge-search-key { color: var(--nighthawks-desk-quiet); }
