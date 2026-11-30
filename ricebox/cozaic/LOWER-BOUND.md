@@ -884,7 +884,7 @@ admitted portion of [WG14 N1570 §5.1.1.2 phase 3](https://www.open-std.org/jtc1
 `||`. A comment before, inside or after a `defined` operand has
 the same lexical effect as actual space. It cannot turn the
 still-unsupported `FN/**/(1)` into a non-invocation.
-Active multiline comments in conditions remain explicitly
+Active comments crossing an unspliced newline remain explicitly
 unsupported even though GCC can accept them. Existing handling
 of comments in skipped arms is unchanged.
 
@@ -936,6 +936,83 @@ the identical 888-byte object, with ordered dependencies and
 linked result `1 7`. It preserves atomic rejection and original
 locations for split numbers, blocked macro calls and the
 multiline limit; all prior fixtures remain byte-identical.
+
+## Continued conditional expressions on borrowed physical spans
+
+**Scope.** The actual pinned musl `locale.h`/`features.h`,
+libevent `event2/visibility.h`, and liblzma `lzma.h` contain
+continued conditional expressions. Admit strict backslash-LF or
+backslash-CRLF after a complete `#if` or `#elif` name in the
+first physical line, at a cut with a retained horizontal
+separator immediately on at least one side. A following line
+must exist in the same file. Other directives and ordinary
+source, a directive name split in half, trailing whitespace
+between the backslash and line ending, and token-joining
+splices remain unsupported. All diagnostics use physical
+file offsets.
+
+**Boundary proof.** In [WG14 N1570 §5.1.1.2](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf),
+phase 2 removes the backslash/newline before phase 3 observes
+tokens or comments. For a cut `L + marker + R`, substitute
+`L + R`. If either neighbouring byte is a retained horizontal
+separator, the cut cannot extend a token or create a split
+`/*`, `*/`, or `//` pair. The old contiguous token scanner
+is therefore sufficient; its gap cursor advances by the
+marker width, with no inserted byte. By contrast the exact
+pair in `1\` followed by a physical line starting with `2`
+can form `12`; the admitted path must not silently parse it as
+two tokens. Distinct bytes at the last physical boundary can
+change both the existence of the continuation and the next
+directive to execute. The file framer must at least observe
+the termination and marker distinctions, whether or not a
+line is evaluated. Framing the entire logical range first
+lets a `//` cover a following physical `#endif` as C requires.
+
+**Cost of retaining early rejection.** A raw file first goes
+through its existing ASCII and line-ending validation. If
+it has no exact cuts, it has no contextual preflight and
+does not call the logical continuation framer at runtime.
+An affected file has one additional, forward contextual
+preflight before any include request. It frames the prefix
+through the last affected logical line and reuses the
+inactive comment traversal on earlier lines in that prefix,
+so an apparent directive inside an open comment cannot
+authorize a cut. This checks the surrounding context once,
+not once starting at file offset zero per cut. If `P` is that
+framed prefix and `k` the cut count, the spans observed for
+line framing, lexical context and directive heads total
+`P+C+D`, where `C,D≤P`, plus bounded per-cut/per-line checks.
+This is `O(P+k)`, not `O(kP)`; it counts traversal spans,
+not machine loads. This is an explicit
+additional cost for the pre-include contract, not a
+universal work lower bound. The only expression evaluator
+still reads borrowed raw bytes; zero bytes are written to
+a normalized line, and no extra offset map is built.
+
+**Actual entry and instruction witness.** The native CLI
+trace with one LF cut and one CRLF cut in a tested expression
+and one LF cut under `//` observes three cut boundaries
+in validation, three in execution framing, and only two
+lexer continuation skips. Coverage with 200 cuts in one
+logical condition records one contextual preflight, one
+logical line in that preflight, and 400 framing cut steps
+(preflight + runtime), not a prefix restart for each cut.
+GCC 14.2 emits cursor adds of 2 and 3 at `0x84a0`/`0x8497`.
+Clang/lld 19.1.7 Wasm uses the corresponding `i32.add`s
+at `0x14442`/`0x14465`; these successful edges write no
+source buffer. The unchanged raw map gives original line
+and column for both retained text and failed expressions.
+
+Pinned GCC 16.2 agrees on the extracted real predicates,
+LF/CRLF, active and skipped `//` boundaries, and the accepted
+200-cut case. Make edits only the continued unit and app,
+changing 3→0. Actual Chrome and native preprocessing agree
+byte-for-byte, locate the retained statements at physical
+5:1 and 12:1, and emit the same 888-byte object linking to
+`3 7`. A syntax error after two CRLF cuts still reports
+header 3:3. The fake `#if` in a comment is rejected before a
+preceding missing include can be requested. Prior output
+artifacts remain unchanged. No wall-time bound is claimed.
 
 ## Function macro prescan without staging the substituted text
 

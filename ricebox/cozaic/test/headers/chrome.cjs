@@ -111,7 +111,9 @@ async function main(){
    ['bitwise','bitwise','8 7','int bitwise_alignment(void), bitwise_order(void);\n'+
     'int main(void) {return bitwise_alignment()!=8 || bitwise_order()!=7;}\n'],
    ['comments','comments','1 7','int comment_value(void), comment_spacing(void);\n'+
-    'int main(void) {return comment_value()!=1 || comment_spacing()!=7;}\n']
+    'int main(void) {return comment_value()!=1 || comment_spacing()!=7;}\n'],
+   ['continued','continued','3 7','int continued_value(void), continued_order(void);\n'+
+    'int main(void) {return continued_value()!=3 || continued_order()!=7;}\n']
   ];
   for(const [stem,header,actual,driver] of conditionalCases){
    const conditioned=await req(stem+'.c',sources), deps=[stem+'.c','local/'+header+'.h'];
@@ -184,6 +186,19 @@ async function main(){
    return {sha:h(Buffer.from(pp)),bytes:Buffer.byteLength(pp),deps:quoteDeps,locations:quoted.locations};
   };
   results.stringify=await checkQuote();
+  const continued=fs.readFileSync(p.join(HEADER_NATIVE,'continued.i'),'utf8');
+  const continuedOffsets=['int continued_value','int continued_order'].map(s=>continued.indexOf(s));
+  if(continuedOffsets.some(at=>at<0))throw Error('missing continuation fixture text');
+  const checkContinued=async()=>{
+   const r=await req('continued.c',sources,continuedOffsets);
+   const deps=['continued.c','local/continued.h'];
+   const locations=[5,12].map(line=>({file:'continued.c',line,column:1}));
+   if(r.kind!=='preprocessed'||r.text!==continued||r.dependencies.join('|')!==deps.join('|')||
+      JSON.stringify(r.locations)!==JSON.stringify(locations))throw Error(JSON.stringify(r));
+   return {sha:h(Buffer.from(continued)),bytes:Buffer.byteLength(continued),deps,locations};
+  };
+  results.continuedPreprocessed=await checkContinued();
+  const cut=String.fromCharCode(92)+'\n', cutCRLF=String.fromCharCode(92)+'\r\n';
   const variants={
    system:[[['main.c','#include <stdio.h>\n']],'only quoted'],
    escape:[[['main.c','#include "../nonexistent"\n']],'within the root'],
@@ -249,6 +264,12 @@ async function main(){
                     'unexpected conditional expression token',{file:'bad.h',line:1,column:10}],
    functionAfterComment:[[['main.c','#include "bad.h"\n'],['bad.h','#define FN(x) x\n#if FN/**/(1)\n#endif\n']],
                          'function macro calls in preprocessing conditions',{file:'bad.h',line:2,column:5}],
+   continuedSyntax:[[['main.c','#include "bad.h"\n'],['bad.h','#if (1 + '+cutCRLF+' 2 * '+cutCRLF+'  )\r\n#endif\r\n']],
+                    'expected conditional operand',{file:'bad.h',line:3,column:3}],
+   tokenSplit:[[['main.c','#if 1'+cut+'2\n#endif\n']],
+                'retained whitespace',{file:'main.c',line:1,column:6}],
+   hiddenContinuation:[[['main.c','#include "missing.h"\n/*\n#if 1 '+cut+' && 1\n*/\n']],
+                         'line splicing is supported only',{file:'main.c',line:3,column:7}],
    maskedElifAfterElse:[[['main.c','#if 0\n#if 0\n#else\n#elif 1\n#endif\n#endif\n']],
                         '#elif after #else',{file:'main.c',line:4,column:1}],
   };
@@ -271,6 +292,7 @@ async function main(){
     throw Error('stale token paste state after rejected input '+stem);
   }
   await checkQuote();
+  await checkContinued();
   for(const [stem] of conditionalCases){
    const repeatCond=await req(stem+'.c',sources);
    if(repeatCond.kind!=='object'||h(Buffer.from(repeatCond.object))!==results[stem].sha)

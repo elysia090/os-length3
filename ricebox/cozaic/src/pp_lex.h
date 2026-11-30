@@ -12,6 +12,14 @@ static inline U32 name_end(const U8*p,U32 a,U32 end){
 }
 static inline int horizontal(U32 c){return c==' '||c=='\t'||c=='\r'||c=='\f'||c=='\v';}
 static inline U32 space(const U8*p,U32 at,U32 end){while(at<end&&horizontal(p[at]))at++;return at;}
+/* Caller has read the backslash. Strict phase 2 permits no trailing
+ * horizontal space before LF; CRLF is one physical source ending. */
+static inline U32 splice_after(const U8*p,U32 at,U32 end){
+    if(at+1>=end)return 0;
+    if(p[at+1]=='\n')return at+2;
+    if(p[at+1]=='\r'&&at+2<end&&p[at+2]=='\n')return at+3;
+    return 0;
+}
 static inline int line_comment(const U8*p,U32 at,U32 end){
     return at<end&&p[at]=='/'&&at+1<end&&p[at+1]=='/';
 }

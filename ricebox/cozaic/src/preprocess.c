@@ -6,6 +6,7 @@ unsigned char *compiler_input(void);
 enum { CAP=PP_TEXT_CAP, RAW=256*1024, FILES=PP_FILES, DEPTH=16, GROUPS=64, MAP=4096, MAC=PP_MACRO_CAP, MAC_NAME=64 };
 #define NO_FILE ((U32)-1)
 enum { SKIP_TAKEN=128, SKIP_LEVEL=127 };
+enum { STRUCTURED=1, SPLICED=2 };
 enum Predicate { NO_PREDICATE, TEST_DEFINED, TEST_UNDEFINED, TEST_EXPRESSION };
 
 typedef struct { U8 name[PP_PATH_CAP]; U32 start,n; int once,structured; } File;
@@ -322,6 +323,67 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled){
     }
     if(enabled)put(p+base,end-base,q->file,base,1);
 }
+typedef struct { U32 end,cut; } Line;
+typedef struct { U32 sharp,name,args; } Directive;
+static U32 physical_end(const U8 *p,U32 at,U32 n){
+    while(at<n&&p[at]!='\n')++at;
+    return at;
+}
+static U32 line_cut(const U8 *p,U32 start,U32 end,U32 n){
+    if(end==start||end==n)return end;
+    U32 slash=end-(p[end-1]=='\r');
+    return slash>start&&p[slash-1]=='\\'?slash-1:end;
+}
+static Line framed_line(const U8 *p,U32 start,U32 first,U32 n,U32 *bad){
+    const U32 head=line_cut(p,start,first,n);
+    Line line={first,head};
+    for(U32 cut=head;cut!=line.end;){
+        const U32 next=line.end+1;
+        /* At least one separator survives deletion. This keeps tokens
+         * and phase-3 comment delimiters contiguous in the raw view. */
+        if(bad&&(next==n||(!horizontal(p[next])&&
+                         (cut==start||!horizontal(p[cut-1]))))){
+            *bad=cut;
+            return line;
+        }
+        start=next;
+        line.end=physical_end(p,start,n);
+        cut=line_cut(p,start,line.end,n);
+    }
+    return line;
+}
+static inline Directive directive(const U8 *p,U32 a,U32 end,int comment){
+    if(comment)return (Directive){end,end,end};
+    const U32 sharp=space(p,a,end);
+    if(sharp==end||p[sharp]!='#')return (Directive){end,end,end};
+    const U32 name=space(p,sharp+1,end);
+    U32 args=name;
+    while(args<end&&(ident(p[args])||dec(p[args])))++args;
+    return (Directive){sharp,name,args};
+}
+static int check_splices(const U8 *p,U32 n,U32 last,U32 file){
+    /* Before any include request, check the affected prefix once.
+     * Reuse the inactive lexical traversal, not the expression parser. */
+    Frame probe={0};
+    for(U32 a=0;a<=last;){
+        U32 bad=n;
+        const U32 first=physical_end(p,a,n);
+        const Line l=framed_line(p,a,first,n,&bad);
+        if(l.cut!=first){
+            const Directive d=directive(p,a,first,probe.comment);
+            if(d.args>l.cut||(!token(p,d.name,d.args,"if")&&!token(p,d.name,d.args,"elif"))){
+                error(file,l.cut,"line splicing is supported only in #if or #elif expressions");return 0;
+            }
+            if(bad!=n){
+                error(file,bad,"conditional line splicing requires a continued line and retained whitespace");return 0;
+            }
+        }
+        if(l.end>last)break; /* no later line needs the comment state */
+        plain_line(&probe,p,a,l.end,0);
+        a=l.end+(l.end<n);
+    }
+    return 1;
+}
 static int elif_group(Frame*q,const U8*p,U32 start,U32 a,U32 end,U32 at){
     const U32 d=q->groups,s=q->skip;
     if(!d){error(q->file,at,"#elif has no matching conditional");return 0;}
@@ -362,14 +424,13 @@ static U32 advance(void){
             q->pos=s->n;
             continue;
         }
-        U32 a=q->pos,end=a;
-        while(end<s->n&&p[end]!='\n')end++;
+        const U32 a=q->pos,first=physical_end(p,a,s->n);
+        const U32 end=(s->structured&SPLICED)?framed_line(p,a,first,s->n,0).end:first;
         q->pos=end+(end<s->n);
-        U32 x=q->comment?a:space(p,a,end);
-        if(!q->comment&&x<end&&p[x]=='#'){
-            const U32 sharp=x;
-            x=space(p,x+1,end);U32 ci=x;
-            while(x<end&&(ident(p[x])||dec(p[x])))x++;
+        const Directive d=directive(p,a,first,q->comment);
+        if(d.sharp<first){
+            const U32 sharp=d.sharp,ci=d.name;
+            U32 x=d.args;
             const int enabled=!q->skip;
             const enum Predicate predicate=token(p,ci,x,"ifdef")?TEST_DEFINED:
                 token(p,ci,x,"ifndef")?TEST_UNDEFINED:token(p,ci,x,"if")?TEST_EXPRESSION:NO_PREDICATE;
@@ -468,6 +529,7 @@ U32 pp_feed(U32 n){
     copy(s->name,needed,slen(needed)+1);s->start=nraw;s->n=n;s->once=0;nraw+=n;
     const U8*p=raw+s->start;
     int structured=0;
+    U32 last_splice=n;
     for(U32 i=0;i<n;i++){
         const U32 c=p[i];
         if(!c||c>=128){error(file,i,"source must be non-NUL ASCII");return status;}
@@ -477,7 +539,10 @@ U32 pp_feed(U32 n){
         if(c=='\\'){
             U32 j=i+1;while(j<n&&horizontal(p[j]))++j;
             if(j<n&&p[j]=='\n'){
-                error(file,i,"line splicing is not supported");return status;
+                if(!splice_after(p,i,n)){
+                    error(file,i,"line splicing with trailing whitespace is not supported");return status;
+                }
+                last_splice=i;
             }
         }
         if(c=='?'&&i+1<n&&p[i+1]=='?'){
@@ -487,7 +552,11 @@ U32 pp_feed(U32 n){
          * quotes/comments are fine; a missing opening pair is not. */
         /* Possible reserved macro tokens must reach the active scanner. */
         if(c=='#'||(c=='/'&&i+1<n&&p[i+1]=='*')||
-           (c=='_'&&i+9<n&&p[i+1]=='_'&&p[i+2]=='V'&&p[i+3]=='A'))structured=1;
+           (c=='_'&&i+9<n&&p[i+1]=='_'&&p[i+2]=='V'&&p[i+3]=='A'))structured=STRUCTURED;
+    }
+    if(last_splice<n){
+        if(!check_splices(p,n,last_splice,file))return status;
+        structured|=SPLICED;
     }
     s->structured=structured;
     frame(file,diag_file,diag_off);

@@ -1,0 +1,1 @@
+#define CONTINUED_MODE 3

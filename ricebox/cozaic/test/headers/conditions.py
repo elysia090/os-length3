@@ -55,6 +55,18 @@ def condition(source_file, directives, contained):
     assert len(lines) == 1, (source_file, contained, lines)
     return lines[0]
 
+cut = bytes((92,10))
+def continued(source_file, directives, contained):
+    first = condition(source_file, directives, contained)
+    assert first.endswith(cut[:1]), first
+    source = source_file.read_bytes()
+    assert source.count(first+b'\n') == 1
+    at = source.index(first+b'\n')
+    end = at+len(first)
+    while source[end-1:end] == cut[:1]:
+        end = source.index(b'\n', end+1)
+    return source[at:end]
+
 
 # Feed the actual branch header text, not retyped examples. The marker
 # bodies intentionally do not stand in for whole Wayland/libc compiles.
@@ -148,6 +160,22 @@ for flag, want in (([], [b'bool_gate',b'term_gate',b'menu_gate']),
                    (['-D__cplusplus=201103'], [b'term_gate',b'menu_gate'])):
     compare(probe, want, ['-U_LP64','-U__cplusplus',*flag])
 
+locale_test = continued(headers/'locale.h',b'if',b'defined(_POSIX_SOURCE) || defined(_POSIX_C_SOURCE)')
+default_test = continued(musl,b'if',b'!defined(_POSIX_SOURCE) && !defined(_POSIX_C_SOURCE)')
+probe = locale_test+b'\nlocale_gate\n#endif\n'+default_test+b'\ndefault_gate\n#endif\n'
+for flags, want in (([], [b'default_gate']), (['-D_XOPEN_SOURCE=700'], [b'locale_gate']),
+                    (['-D__STRICT_ANSI__=1'], [])):
+    compare(probe, want, ['-U__STRICT_ANSI__',*flags])
+event_test = continued(headers/'event2/visibility.h',b'elif',b'from extra import')
+probe = b'#if 0\nwrong\n'+event_test+b'\nevent_gate\n#endif\n'
+compare(probe, [], [])
+compare(probe, [b'event_gate'], ['-DEVENT_VISIBILITY_WANT_DLLIMPORT'])
+compare(probe, [b'event_gate'], ['-Devent_extra_shared_EXPORTS'])
+lzma_test = continued(headers/'lzma.h',b'elif',b'defined(__GNUC__) && (__GNUC__ > 3')
+probe = b'#if 0\nwrong\n'+lzma_test+b'\nlzma_gate\n#endif\n'
+for minor, want in ((2, []),(3,[b'lzma_gate'])):
+    compare(probe, want, ['-U__GNUC__','-U__GNUC_MINOR__','-D__GNUC__=3',f'-D__GNUC_MINOR__={minor}'])
+
 positives = (
     ('1 || 0 && 0', True), ('(1 || 0) && 0', False), ('0 == 1 < 2', False),
     ('0 == 1 == 0', True), ('2 < 1 < 3', True), ('!2 == 0', True),
@@ -230,6 +258,29 @@ multiline = b'#if 1 /* open\nclose */ && 0\nwrong\n#else\nother\n#endif\n'
 assert run([*gcc, *pp], source=multiline).stdout.split() == [b'other']
 native = run([cozaic, *pp], source=multiline, status=1, settings=no_path)
 assert not native.stdout and b'1:7: error: block comment must close' in native.stderr
+
+spaced_cuts = (
+    (b'#if 1 && '+cut+b'1\nleft\n#endif\n', [b'left']),
+    (b'#if 1 &&'+cut+b' 1\nright\n#endif\n', [b'right']),
+    (b'#if defined '+cut+b'(EMPTY) &&'+cut+b' 1\ndefined_gate\n#endif\n', [b'defined_gate']),
+    (b'#if 1 || '+cut+cut+b' (1/0)\nconsecutive\n#endif\n', [b'consecutive']),
+    (b'#if 1 /* comment '+cut+b' closes */ && 1\nclosed\n#endif\n', [b'closed']),
+    (b'#if 1 // hides the apparent endif '+cut+b'#endif\nlive\n#endif\n', [b'live']),
+    (b'#if 1\nwinner\n#elif 1 // skipped logical line '+cut+b'#endif\nwrong\n'
+     b'#else\nwrong\n#endif\nafter\n', [b'winner',b'after']),
+    (b'#if 0\n#if 1 /* masked opener '+cut+b' closes */\nwrong\n#endif\n#endif\n'
+     b'after\n', [b'after']),
+)
+for data, want in spaced_cuts:
+    for ending in (b'\n',b'\r\n'):
+        compare(data.replace(b'\n',ending), want, ['-DEMPTY='])
+compare(b'#if 1'+(b' && '+cut+b' 1')*200+b'\nmany\n#endif\n', [b'many'])
+
+for merged in (b'1'+cut+b'2', b'1 &'+cut+b'& 1', b'1 /'+cut+b'* omitted */'):
+    src = b'#if '+merged+b'\nmerged\n#endif\n'
+    assert run([*gcc,*pp], source=src).stdout.split() == [b'merged']
+    bad = run([cozaic,*pp], source=src, status=1, settings=no_path)
+    assert not bad.stdout and b'retained whitespace' in bad.stderr
 
 # Independent integer arithmetic determines both expected value and
 # overflow on a Cartesian matrix around sign, word and limb boundaries.
@@ -367,7 +418,7 @@ for _ in range(4):
     compare(''.join(text).encode(), [b'comment_case']*48, ['-DEMPTY='])
 
 epoch = 1700000000
-makefile = '''app: conditions.o additive.o multiplicative.o bitwise.o comments.o driver.o
+makefile = '''app: conditions.o additive.o multiplicative.o bitwise.o comments.o continued.o driver.o
 	$(LINKER) -o $@ $^
 conditions.o: conditions.c
 	$(COMPILE) -c $< -MMD
@@ -379,18 +430,22 @@ bitwise.o: bitwise.c
 	$(COMPILE) -c $< -MMD
 comments.o: comments.c
 	$(COMPILE) -c $< -MMD
+continued.o: continued.c
+	$(COMPILE) -c $< -MMD
 driver.o: driver.c
 	$(LINKER) -c $< -o $@
--include conditions.d additive.d multiplicative.d bitwise.d comments.d
+-include conditions.d additive.d multiplicative.d bitwise.d comments.d continued.d
 '''
 fixture_headers = {'conditions':'mode', 'additive':'additive',
-                   'multiplicative':'multiplicative', 'bitwise':'bitwise', 'comments':'comments'}
+                   'multiplicative':'multiplicative', 'bitwise':'bitwise',
+                   'comments':'comments', 'continued':'continued'}
 updates = (
-    ('conditions', '#define MODE 3\n', b'3 7 64 7 303 7 8 7 1 7\n'),
-    ('additive', '#define FILE_BITS 32\n', b'3 7 32 7 303 7 8 7 1 7\n'),
-    ('multiplicative', '#define VERSION_MAJOR 3\n#define VERSION_MINOR 2\n', b'3 7 32 7 302 7 8 7 1 7\n'),
-    ('bitwise', '#define PAYLOAD_ALIGNMENT 12\n', b'3 7 32 7 302 7 0 7 1 7\n'),
-    ('comments', '#undef COMMENT_CONTROL\n', b'3 7 32 7 302 7 0 7 0 7\n'),
+    ('conditions', '#define MODE 3\n', 3),
+    ('additive', '#define FILE_BITS 32\n', 32),
+    ('multiplicative', '#define VERSION_MAJOR 3\n#define VERSION_MINOR 2\n', 302),
+    ('bitwise', '#define PAYLOAD_ALIGNMENT 12\n', 0),
+    ('comments', '#undef COMMENT_CONTROL\n', 0),
+    ('continued', '#define CONTINUED_MODE 2\n', 0),
 )
 with tempfile.TemporaryDirectory(prefix='cozaic-condition-') as tmp:
     for name, compiler in (('cozaic', [cozaic]), ('gcc', gcc)):
@@ -401,10 +456,12 @@ with tempfile.TemporaryDirectory(prefix='cozaic-condition-') as tmp:
 int selected(void), already_selected(void), additive_value(void), additive_order(void);
 int multiplicative_version(void), multiplicative_division(void), bitwise_alignment(void), bitwise_order(void);
 int comment_value(void), comment_spacing(void);
+int continued_value(void), continued_order(void);
 int main(void) {
-    printf("%d %d %d %d %d %d %d %d %d %d\n", selected(), already_selected(), additive_value(),
+    printf("%d %d %d %d %d %d %d %d %d %d %d %d\n", selected(), already_selected(), additive_value(),
            additive_order(), multiplicative_version(), multiplicative_division(),
-           bitwise_alignment(), bitwise_order(), comment_value(), comment_spacing());
+           bitwise_alignment(), bitwise_order(), comment_value(), comment_spacing(),
+           continued_value(), continued_order());
 }
 ''')
         units = {stem+'.c' for stem in fixture_headers} | {'driver.c'}
@@ -419,10 +476,11 @@ int main(void) {
         deps = {stem+'.d':f'{stem}.o: {stem}.c local/{header}.h\n'
                 for stem, header in fixture_headers.items()}
         assert {f:(work/f).read_text() for f in deps} == deps
-        assert run(['./app'], work).stdout == b'4 7 64 7 303 7 8 7 1 7\n'
+        expected = [4,7,64,7,303,7,8,7,1,7,3,7]
+        assert list(map(int, run(['./app'], work).stdout.split())) == expected
         run([*cmd, '-q'], work)
         outputs = [stem+'.o' for stem in (*fixture_headers, 'driver')] + ['app']
-        for i, (stem, header_text, expected) in enumerate(updates):
+        for i, (stem, header_text, new_value) in enumerate(updates):
             for file in outputs:
                 os.utime(work/file, (epoch+2*i+1, epoch+2*i+1))
             header = work/'local'/(fixture_headers[stem]+'.h')
@@ -436,7 +494,8 @@ int main(void) {
             assert {f for f in outputs if (work/f).stat().st_mtime_ns!=times[f]} == {stem+'.o','app'}
             run([*cmd, '-q'], work)
             assert {f:(work/f).read_text() for f in deps} == deps
-            assert run(['./app'], work).stdout == expected
+            expected[2*i] = new_value
+            assert list(map(int, run(['./app'], work).stdout.split())) == expected
 
     w = Path(tmp)/'cozaic'
     saved = [(w/n).read_bytes() for n in ('conditions.o', 'conditions.d')]
@@ -474,6 +533,14 @@ int main(void) {
         (b'#define FN(x) x\n#if FN/**/(1)\n#endif\n',
          b'2:5: error: function macro calls in preprocessing conditions are unsupported'),
         (b'#if defined(EM/**/PTY)\n#endif\n', b"expected ')' after defined operand"),
+        (b'#if (1 + '+cut+b' 2 * '+cut+b'  )\n#endif\n', b'3:3: error: expected conditional operand'),
+        (b'#if 1'+cut+b'2\n#endif\n', b'1:6: error: conditional line splicing requires'),
+        (b'#if 1 '+cut, b'1:7: error: conditional line splicing requires'),
+        (b'#if 1 '+cut[:1]+b' \n && 1\n#endif\n', b'1:7: error: line splicing with trailing whitespace'),
+        (b'#i'+cut+b'f 1\n#endif\n', b'1:3: error: line splicing is supported only'),
+        (b'#define F '+cut+b' 1\nint x;\n', b'1:11: error: line splicing is supported only'),
+        (b'#include "missing.h"\n/*\n#if 1 '+cut+b' && 1\n*/\n',
+         b'3:7: error: line splicing is supported only'),
         (b'#if 1 << 2\n#endif\n', b'unsupported conditional expression token'),
         (b'#if '+b'('*65+b'1'+b')'*65+b'\n#endif\n', b'conditional expression nesting exceeds 64'),
         (b'#define defined 1\n', b'defined cannot be a macro name'),
@@ -487,6 +554,7 @@ int main(void) {
 
 print(f'PASS: real Wayland/musl/Zstd/zlib/curses/OpenSSL conditions, {len(matrix)} arithmetic '
       f'and {len(bitwise)} bitwise results plus {len(rejected)} rejects (one intentional C11/GCC UB difference), '
-      'pinned ncurses comment gates + 192 seeded cases and the 64k one-byte twin; '
-      'GCC 16.2.0 + Make 4.4.1 isolated 4→3, 64→32, 303→302, 8→0 and 1→0 rebuilds; '
+      'pinned ncurses comments + 192 seeded cases and the 64k one-byte twin; '
+      'pinned musl/libevent/liblzma continuations, LF/CRLF, '
+      'GCC 16.2.0 + Make 4.4.1 isolated 4→3, 64→32, 303→302, 8→0, 1→0 and 3→0 rebuilds; '
       'lazy #elif and retained artifacts')

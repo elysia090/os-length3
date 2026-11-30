@@ -94,11 +94,12 @@ shutil.copy(case/'macros.o',out/'macros.o')
 observed(str(runner),'-c','variadic.c','-MMD')
 assert (case/'variadic.d').read_text()=='variadic.o: variadic.c local/variadic.h\n'
 shutil.copy(case/'variadic.o',out/'variadic.o')
-for stem in ('paste','paste_chain','additive','multiplicative','bitwise','comments'):
+for stem in ('paste','paste_chain','additive','multiplicative','bitwise','comments','continued'):
  observed(str(runner),'-c',stem+'.c','-MMD')
  assert (case/(stem+'.d')).read_text()==f'{stem}.o: {stem}.c local/{stem}.h\n'
  shutil.copy(case/(stem+'.o'),out/(stem+'.o'))
 (out/'stringify.i').write_text(observed(str(runner),'-E','-P','stringify.c'))
+(out/'continued.i').write_text(observed(str(runner),'-E','-P','continued.c'))
 r['diagnostics']=diag;r['retainedOutputs']=True
 r['objects']={'before':first,'after':sh('main.o')}
 (out/'native.json').write_text(json.dumps(r,indent=2)+'\n')

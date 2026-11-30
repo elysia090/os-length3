@@ -80,6 +80,11 @@ static U32 condition_space(Expr *e,U32 a){
     while(a<end){
         const U32 c=p[a];
         if(horizontal(c)){++a;continue;}
+        if(c=='\\'){
+            /* The file framer checked that this cut preserves a separator. */
+            const U32 next=splice_after(p,a,end);
+            if(next){a=next;continue;}
+        }
         if(c!='/'||a+1==end||p[a+1]!='*')break;
         const U32 next=comment_end(p,a,end);
         if(!next){
