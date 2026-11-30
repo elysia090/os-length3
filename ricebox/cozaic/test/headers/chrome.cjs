@@ -156,6 +156,26 @@ async function main(){
     throw Error(JSON.stringify(optional));
    results.ftpRecord.optional=optional.diagnostic;
   }
+  const elf=process.env.ELF_ORACLE_ARTIFACTS, elfRoot='elf-flags.c', elfHeader='local/elf-em.h';
+  const elfFiles=edited=>[
+   [elfRoot,fs.readFileSync(p.join(elf,elfRoot),'utf8')],
+   [elfHeader,fs.readFileSync(p.join(elf,edited?'elf-em-edited.h':elfHeader),'utf8')],
+  ];
+  if(elf){
+   results.elfFlags={};
+   for(const [lane,edited] of [['raw',false],['edited',true]]){
+    const r=await req(elfRoot,elfFiles(edited)), deps=[elfRoot,elfHeader];
+    if(r.kind!=='object'||r.dependencies.join('|')!==deps.join('|'))throw Error(JSON.stringify(r));
+    const bytes=Buffer.from(r.object), name=edited?'elf-flags-edited.o':'elf-flags.o';
+    if(!bytes.equals(fs.readFileSync(p.join(elf,name)))||bytes.readUInt16LE(16)!==1||bytes.readUInt16LE(18)!==62)
+     throw Error('unmatched x86-64 ELF constants '+lane);
+    const object=p.join(out,name), app=p.join(out,'verify-elf-'+lane);
+    fs.writeFileSync(object,bytes);
+    cp.execFileSync(process.env.CC||'cc',[p.join(elf,'elf-flags-driver.c'),object,'-o',app]);
+    cp.execFileSync(app,edited?['edited']:[]);
+    results.elfFlags[lane]={sha:h(bytes),bytes:bytes.length,deps};
+   }
+  }
   const conditionalCases=[
    ['conditions','mode','4 7','int selected(void), already_selected(void);\n'+
     'int main(void) {return selected()!=4 || already_selected()!=7;}\n'],
@@ -277,7 +297,7 @@ async function main(){
   };
   const checkNumericTail=async()=>{
    const file='numeric-tail.c';
-   const text='#define COUNT 0x2au/**/ /* description */ // leftover\n'+
+   const text='#define COUNT 0x2au/* starts\n#include "must-not-read.h"\n*/ /* description */ // leftover\n'+
               '#define COUNT 0x2au /* same token */\n#if 0\n#define COUNT 0 /* ignored */ junk\n#endif\n'+
               '#if COUNT == 42\nunsigned selected(void){return COUNT;}\n#endif\n';
    const fromMacro=await req(file,[[file,text]]), fromLiteral=await req(file,[[file,'unsigned selected(void){return 42u;}\n']]);
@@ -660,8 +680,15 @@ async function main(){
                      'macro value must be a single integer or identifier token',{file:'bad.h',line:1,column:11}],
    numericTailSpellingConflict:[[['main.c','#define N 1/* old */\n#define N 01/**/\n']],
                                  'conflicting macro definition',{file:'main.c',line:2,column:9}],
-   numericTailOpenAcrossLine:[[['main.c','#define N 1/* a\n*/\n']],
-                              'macro value must be a single integer or identifier token',{file:'main.c',line:1,column:11}],
+   numericTailClosingLineJunk:[[['main.c','#include "bad.h"\n'],
+                               ['bad.h','#define N 1/* a\n*/ #include "must-not-read.h"\n']],
+                              'macro value must be a single integer',{file:'bad.h',line:2,column:4}],
+   numericTailNoClose:[[['main.c','#include "bad.h"\n'],
+                         ['bad.h','#define N 1/* a\n#include "must-not-read.h"\n']],
+                        'macro value must be a single integer',{file:'bad.h',line:1,column:11}],
+   numericTailNextOrigin:[[['main.c','#include "bad.h"\n'],
+                           ['bad.h','#define N 1/* a\r\n*/\r\n   long not_in_this_subset;\r\n']],
+                          'C keyword outside the implemented grammar',{file:'bad.h',line:3,column:4}],
    enumOrUnsignedRange:[[['main.c','#include "bad.h"\n'],['bad.h','enum { A=-1 | 0u };\n']],
                          'enumerator value is outside int',{file:'bad.h',line:1,column:10}],
    enumOrMissingOperand:[[['main.c','enum { A=1 | };\n']],
@@ -744,6 +771,11 @@ async function main(){
    const replay=await req(ftpRoot,ftpFiles());
    if(replay.kind!=='object'||h(Buffer.from(replay.object))!==results.ftpRecord.record.sha)
     throw Error('stale character macro state after negative requests');
+  }
+  if(elf){
+   const replay=await req(elfRoot,elfFiles(false));
+   if(replay.kind!=='object'||h(Buffer.from(replay.object))!==results.elfFlags.raw.sha)
+    throw Error('stale numeric tail state after negative requests');
   }
   const repeat=await req('main.c',sources);
   if(repeat.kind!=='object'||h(Buffer.from(repeat.object))!==results.before.sha)throw Error('stale preprocessor state');

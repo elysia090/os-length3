@@ -2186,11 +2186,12 @@ with tempfile.TemporaryDirectory(prefix='cozaic-ordinary-character-matrix-') as 
         run(gcc+['-c','byte.c','-o','reference.o'],w,status=ref_status)
     assert not list(w.rglob('.cozaic-*.tmp'))
 
-# A closed tail does not change the replacement, its ordinary/conditional
-# type, or inactive branches. Only the one-number source path opts in.
+# A closed numeric tail does not change the replacement, its type, or
+# inactive branches, including when the comment closes on a later line.
 numeric_tail_program=b"""#define VALUE 0x2au/**/ /* #endif */ // ignored
 #define VALUE 0x2au /* different description */
-#define OCTAL 052/* one comment * / closes here */
+#define OCTAL 052/* one comment * /
+and it closes here */
 #if 0
 #define VALUE 2u /**/ unsupported extra tokens which stay inactive
 #endif
@@ -2213,7 +2214,6 @@ with tempfile.TemporaryDirectory(prefix='cozaic-closed-numeric-tail-') as tmp:
         (b'#define N 1/* old */\n#define N 01/**/\n',b'conflicting macro definition',1),
         (b'#define N 1/**/u\n',b'macro value must be a single integer or identifier token',0),
         (b'#define N 1/*/\n',b'macro value must be a single integer or identifier token',1),
-        (b'#define N 1/* a\n*/\n',b'macro value must be a single integer or identifier token',0),
         (b'#define N 1 /* a\\\nb */\n',b'line splicing is supported only in #if or #elif',0),
         (b'#define N /* prefix */ 1\n',b'macro value must be a single integer or identifier token',0),
         (b'#define N /**/\n',b'macro value must be a single integer or identifier token',0),

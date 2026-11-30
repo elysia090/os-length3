@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Literal spans vs edits, source offsets, and pinned GCC at the real CLI."""
 import argparse
+import hashlib
 import os
 from pathlib import Path
+import re
+import shlex
 import subprocess
 import tempfile
 
@@ -10,13 +13,15 @@ p = argparse.ArgumentParser()
 p.add_argument('--compiler', type=Path, required=True)
 p.add_argument('--reference-root', type=Path, required=True)
 p.add_argument('--baseline', type=Path, help='also compare unmodified Cozaic byte for byte')
+p.add_argument('--elf-results', type=Path, help='export the complete pinned ELF constants fixture for Chrome')
 a = p.parse_args()
 cozaic = str(a.compiler.resolve())
 baseline = str(a.baseline.resolve()) if a.baseline else None
 root = a.reference_root.resolve()
 gcc = str(root/'usr/bin/gcc')
 env = {**os.environ, 'LC_ALL': 'C', 'SOURCE_DATE_EPOCH': '1700000000'}
-for k in ('CPATH', 'C_INCLUDE_PATH', 'DEPENDENCIES_OUTPUT', 'SUNPRO_DEPENDENCIES'):
+for k in ('CPATH', 'C_INCLUDE_PATH', 'DEPENDENCIES_OUTPUT', 'SUNPRO_DEPENDENCIES',
+          'MAKEFLAGS', 'MFLAGS', 'MAKEOVERRIDES', 'GNUMAKEFLAGS', 'MAKEFILES'):
     env.pop(k, None)
 
 
@@ -31,6 +36,7 @@ version = run([gcc, '-dumpfullversion']).stdout.decode().strip()
 target = run([gcc, '-dumpmachine']).stdout.decode().strip()
 assert version == '16.2.0', version
 gcc = [gcc, f'-B{root}/usr/libexec/gcc/{target}/{version}/', f'-B{root}/usr/bin/']
+strict_gcc = [*gcc, '-std=c11', '-pedantic-errors']
 oracle = os.environ.get('CC_ORACLE', 'cc')
 CAP = 128 * 1024
 plain = b"int fixture(void) { // literal line comment\r\n    return 7 / 1 + ('/' - 47);\r\n}"
@@ -136,5 +142,155 @@ with tempfile.TemporaryDirectory(prefix='cozaic-literal-') as t:
         assert (d/'keep.o').read_bytes() == b'OLD-OBJ'
         assert (d/'keep.d').read_bytes() == b'OLD-DEP'
 
+    # One or more numeric tail comments can enclose arbitrary inert
+    # directive spellings. The next line after the last close is live.
+    main = b'#include "part/tail.h"\nint fixture(void){return VALUE+LEAF;}\n'
+    header = b"""#define VALUE 33 /* first
+#include "must-not-read.h"
+#endif
+*/ /* second
+#undef VALUE
+*/ // final tail comment
+#if 0
+#define VALUE 19 /* masked
+#include "also-must-not-read.h"
+#else
+*/ still_not_a_replacement_token
+#endif
+#include "leaf.h"
+"""
+    for label,line in (('lf',b'\n'),('crlf',b'\r\n')):
+        d=t/('numeric-tail-'+label)
+        write(d,{'unit.c':main.replace(b'\n',line),'part/tail.h':header.replace(b'\n',line),
+                 'part/leaf.h':b'#define LEAF 8'+line})
+        (d/'oracle.c').write_text('int fixture(void); int main(void){return fixture()!=41;}\n')
+        for compiler in ([cozaic],strict_gcc):
+            run([*compiler,'-c','unit.c','-MMD'],d)
+            assert (d/'unit.d').read_bytes()==b'unit.o: unit.c part/tail.h part/leaf.h\n'
+            run([oracle,'oracle.c','unit.o','-o','verify'],d)
+            run(['./verify'],d)
+        run([cozaic,'-c','unit.c','-MMD'],d,path='')
+        kept=[(d/f).read_bytes() for f in ('unit.o','unit.d')]
+        controls=(
+            (b'#define VALUE 33 /* first\n*/ extra\n',
+             b'part/tail.h:2:4: error: macro value must be a single integer',False),
+            (b'#define VALUE 33 /* first\n*/ #include "must-not-read.h"\n',
+             b'part/tail.h:2:4: error: macro value must be a single integer',False),
+            (b'#define VALUE 33 /* first\n*/\n   long still_at_original_line;\n',
+             b'part/tail.h:3:4: error: C keyword outside the implemented grammar',True),
+            (b'#define VALUE 33 /* no close\n#include "must-not-read.h"\n',
+             b'part/tail.h:1:15: error: macro value must be a single integer',False),
+        )
+        for text, reason, gcc_accepts in controls:
+            (d/'part/tail.h').write_bytes(text.replace(b'\n',line))
+            bad=run([cozaic,'-c','unit.c','-MMD'],d,accepted=False,path='')
+            assert not bad.stdout and reason in bad.stderr,(text,reason,bad.stderr)
+            assert kept==[(d/f).read_bytes() for f in ('unit.o','unit.d')]
+            # Only check that GCC accepts the valid next physical line.
+            # A missing LEAF is otherwise unrelated to tail admission.
+            (d/'check.c').write_bytes(b'#include "part/tail.h"\nint fixture(void){return VALUE;}\n')
+            run([*strict_gcc,'-c','check.c'],d,accepted=gcc_accepts)
+        assert not list(d.rglob('.cozaic-*.tmp'))
+
+
+def check_elf_header():
+    header='local/elf-em.h'
+    raw=(root/'usr/include/linux/elf-em.h').read_bytes()
+    assert hashlib.sha256(raw).hexdigest()=='e72cca577a97d1fccc7f4e5d37b39b401a527a97f02e589255c247b63cb227d2'
+    flattened,n=re.subn(rb'(?m)^(#define EM_NDS32[^\n]*)\n([^\n]*\*/)',rb'\1 \2',raw)
+    assert n==1
+    fields=tuple(re.findall(rb'(?m)^#define[ \t]+(EM_[A-Z0-9_]+)[ \t]+(0x[0-9A-Fa-f]+|[0-9]+)\b',raw))
+    assert len(fields)==49
+    names, spellings=zip(*fields)
+    values=tuple(int(v,0) for v in spellings)
+    assert values[names.index(b'EM_X86_64')]==62 and values[names.index(b'EM_NDS32')]==167
+    include=(f'#include "{header}"\n'*2).encode()
+    def selector(words):
+        return (b'int machine_value(int n){\n'+b''.join(b'    if(n==%d)return %s;\n'%(i,w)
+                for i,w in enumerate(words))+b'    return -1;\n}\n')
+    source=include+selector(names)
+    literal=selector(str(v).encode() for v in values)
+    typed=include+b''.join(b'_Static_assert(_Generic(%s,int:1,default:0) && %s==%d,"machine value");\n'%(nam,nam,v)
+                            for nam,v in zip(names,values))
+    driver=f"""int machine_value(int);
+int main(int argc,char **argv){{
+    (void)argv;
+    static const int want[]={{{','.join(map(str,values))}}};
+    for(int i=0;i<{len(names)};++i)
+        if(machine_value(i)!=want[i]+(argc==2 && i=={names.index(b'EM_NDS32')}))return 1;
+    return machine_value(-1)!=-1 || machine_value({len(names)})!=-1;
+}}
+"""
+    make=str(root/'usr/bin/make')
+    assert run([make,'--version']).stdout.startswith(b'GNU Make 4.4.1\n')
+    source_name='elf-flags.c'
+    deps=b'elf-flags.o: elf-flags.c local/elf-em.h\n'
+    makefile=b"""app: elf-flags.o driver.o
+	$(LINKER) -o $@ $^
+elf-flags.o: elf-flags.c
+	$(COMPILER) -c $< -MMD
+driver.o: driver.c
+	$(LINKER) -c $< -o $@
+-include elf-flags.d
+"""
+    edit=re.sub(rb'(?m)^(#define EM_NDS32[ \t]+)167\b',rb'\g<1>168',raw,count=1)
+    assert edit!=raw
+    if a.elf_results:
+        out=a.elf_results.resolve()
+        (out/'local').mkdir(parents=True,exist_ok=True)
+        (out/header).write_bytes(raw)
+        (out/source_name).write_bytes(source)
+        (out/'elf-flags-driver.c').write_text(driver)
+        (out/'elf-em-edited.h').write_bytes(edit)
+
+    with tempfile.TemporaryDirectory(prefix='cozaic-elf-flags-') as temp:
+        for lane,compiler in (('native',[cozaic]),('gcc',strict_gcc)):
+            d=Path(temp)/lane
+            write(d,{header:raw,source_name:source,'driver.c':driver.encode(),'Makefile':makefile})
+            for f in d.rglob('*'):
+                if f.is_file():os.utime(f,(1700000000,1700000000))
+            cmd=[make,'-rR','--no-print-directory','app','COMPILER='+shlex.join(compiler),'LINKER='+oracle]
+            run(cmd,d)
+            run(['./app'],d)
+            run([*cmd,'-q'],d)
+            obj=(d/'elf-flags.o').read_bytes()
+            assert (d/'elf-flags.d').read_bytes()==deps
+            if lane=='native':
+                (d/'typed.c').write_bytes(typed)
+                run([*strict_gcc,'-c','typed.c'],d)
+                pp=['-E','-P',source_name]
+                expanded=run([cozaic,*pp],d,path='').stdout
+                assert re.sub(rb'/\*.*?\*/',b' ',expanded,flags=re.S).split()==run([*strict_gcc,*pp],d).stdout.split()
+                assert obj[:6]==b'\x7fELF\x02\x01' and obj[16:20]==b'\x01\0\x3e\0'
+                assert b'There are no relocations' in run(['readelf','-Wr','elf-flags.o'],d).stdout
+                (d/'literal.c').write_bytes(literal)
+                run([cozaic,'-c','literal.c'],d,path='')
+                assert (d/'literal.o').read_bytes()==obj
+                (d/header).write_bytes(flattened)
+                cmd_args=['-c',source_name,'-MMD']
+                for cc in [cozaic]+([baseline] if baseline else []):
+                    assert run([cc,*pp],d,path='').stdout==expanded
+                    run([cc,*cmd_args],d,path='')
+                    assert (d/'elf-flags.o').read_bytes()==obj and (d/'elf-flags.d').read_bytes()==deps
+                if a.elf_results:
+                    (out/'elf-flags.o').write_bytes(obj)
+            outputs=('app','elf-flags.o','driver.o')
+            for f in outputs:os.utime(d/f,(1700000001,1700000001))
+            (d/header).write_bytes(edit)
+            os.utime(d/header,(1700000002,1700000002))
+            run([*cmd,'-q'],d,accepted=False)
+            run(cmd,d)
+            assert {f for f in outputs if (d/f).stat().st_mtime_ns!=1700000001*10**9}=={'app','elf-flags.o'}
+            changed=(d/'elf-flags.o').read_bytes()
+            assert changed!=obj and (d/'elf-flags.d').read_bytes()==deps
+            run(['./app','edited'],d)
+            run([*cmd,'-q'],d)
+            if lane=='native' and a.elf_results:
+                (out/'elf-flags-edited.o').write_bytes(changed)
+
+
+check_elf_header()
+
 print('PASS: literal root/headers; active predefines and multiline directives; '
-      'GCC 16.2 mixed links and dependency parity; exact bytes, error order and locations')
+      'GCC 16.2 mixed links and dependency parity; exact bytes, error order and locations; '
+      'complete pinned elf-em.h (49 int constants), numeric/flattened ELF parity and isolated Make edit')

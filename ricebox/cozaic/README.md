@@ -83,7 +83,8 @@ python3 ricebox/cozaic/test/headers/compile_defines.py \
 python3 ricebox/cozaic/test/headers/dep_target.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
 python3 ricebox/cozaic/test/headers/literal_file.py \
-  --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
+  --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
+  --elf-results "$out/elf"
 python3 ricebox/cozaic/test/headers/undef.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
 python3 ricebox/cozaic/test/headers/guards.py \
@@ -95,7 +96,8 @@ python3 ricebox/cozaic/test/headers/macros.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --header /path/to/unpacked/ricebox/root/usr/include/linux/iso_fs.h --ftp-results "$out/ftp"
 COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
-  COMPAT_ORACLE_ARTIFACTS="$out/compat" FTP_ORACLE_ARTIFACTS="$out/ftp" OUT_DIR="$out/headers-web" \
+  COMPAT_ORACLE_ARTIFACTS="$out/compat" FTP_ORACLE_ARTIFACTS="$out/ftp" \
+  ELF_ORACLE_ARTIFACTS="$out/elf" OUT_DIR="$out/headers-web" \
   node ricebox/cozaic/test/headers/chrome.cjs
 ```
 
@@ -181,8 +183,13 @@ source, `#pragma once`, and bounded object-like macros. `#else`, `#endif`
 and source definitions of one integer or byte character token accept
 closed block comments at the end of the same physical line. A comment
 does not join tokens, change conditional state or become part of the
-replacement. This does not extend other directive tails, comment
-positions, multiline comments in directives, or command-line definitions.
+replacement. Only the tail of a source definition of one integer may
+cross physical lines inside a block comment. The comment must close
+in the same file; its closing line must end in trivia, and parsing
+resumes on the following physical line. This admits the complete
+pinned `linux/elf-em.h` constants, without changing the x86-64 target.
+Other directive tails, comment positions, source splices and command-line
+definitions do not gain multiline comments.
 A replacement
 can be empty, one integer spelling of at most 15 bytes or, in a
 source `#define`, one identifier of at most 63 bytes, one unprefixed

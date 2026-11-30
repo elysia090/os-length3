@@ -3138,3 +3138,80 @@ from 1 to 0. Equal-byte unequal-spelling probes, prefixed-literal
 boundaries, raw vs forwarded operators and original diagnostic
 locations preserve output on rejection. These tests use inert
 constants, not FTP operations or the optional tables. No wall-time claim.
+
+## Multiline closed block trivia after a source integer definition
+
+**Boundary.** Extend only the tail after one validated integer token
+in an active source object definition. A block comment may cross
+physical lines in the current file, but its closing line must
+contain only admitted tail trivia afterward. The next physical
+line is read normally. Other directive/replacement classes retain
+their bounds; raw ASCII validation, inactive groups and the prior
+line-splice policy do not change.
+
+**Derivation.** The scanner owns a cursor, current physical end
+and immutable end limit. Before every iteration the cursor is at
+or before the physical end, and that end is at or before the
+limit. A block opener in the current tail calls the same forward
+close matcher, with the relevant limit. A successful matcher
+returns just after the first close. If that crosses the physical
+end, the existing line framer starts at the returned cursor,
+not at the original line or the comment body. Then skip
+horizontal trivia and continue. Fixed-line callers pass the
+initial end as the limit, so by substitution their physical end
+never changes. Numeric source definitions pass the file end
+instead. A terminal line comment stops at the resulting physical
+end, never at the end of the entire file.
+
+The close and its next physical newline are separate necessary
+observations. Replacing an unobserved pair of non-delimiter bytes
+by a closer can expose nontrivia without changing the preceding
+token. Text after the close on its physical line is a directive
+tail; the same text after a retained newline is new source and
+may request an include. The shared matcher attains the linear
+observation bound on comment payloads with one forward scan each.
+It does not restart after seeing a newline. Existing file
+validation and line framing are separate costs. The returned
+state packs the physical end in the high half and the first
+unconsumed byte in the low half of one 64-bit word. This avoids
+an out-pointer and does not copy or phase-normalize source.
+If both halves agree, the directive is fully consumed; advance
+the existing frame once when its extent changed. Otherwise
+reject, keeping the original position of a token on the later
+closing line, or the incumbent diagnostic for an unclosed tail.
+Inactive definitions still do not publish or request files;
+directive spellings inside their comments are inert.
+
+**Replay.** On the twice-included Linux header, native coverage
+records 51 tail calls, 40 close searches and 879 payload-byte
+reads at that matcher in both the raw and flattened twins. Only
+the raw case reframes once and moves the source cursor once.
+Both generate the same object. Actual GCC 14.2 and Clang/lld
+19.1.7 have one emitted scanner body each. Native 0x4d77 reads
+the next payload byte, 0x4dec observes the new newline and the
+return packs the end with a 32-bit left shift. Wasm scanner
+0x12f39 uses payload load 0x12fce, newline test 0x13022 and
+packed return at 0x130d8–0x130dc.
+
+The noinline annotation preserves the shared call boundary,
+not a speed guarantee. With an earlier out-pointer, LLVM still
+cloned the fixed-line case on the constant null even when that
+annotation was present. In the matched candidate builds, its
+inline/specialized and noinline/specialized Wasm artifacts were
+134,757 and 134,770 bytes; the shared packed-result version is
+134,481 bytes. All three native artifacts are 159,344 bytes.
+The packed boundary uses shift/OR and caller extraction instead
+of the extent store, and retains a call instead of specializing
+some callers. No wall-time comparison was made.
+
+The complete unchanged pinned `linux/elf-em.h` now works by
+quoted include, with all 49 inert int values checked on strict
+GCC 16.2, the native CLI and sandboxed Chrome 142. Its 2,600-byte
+object is the predecessor's flattened-comment/numeric artifact,
+still little-endian ELF64, `ET_REL`, x86-64 machine number 62 and
+no relocations. The constants do not add target architectures.
+Make 4.4.1 changes EM_NDS32 from 167 to 168 in a disposable header
+copy and rebuilds only its object and the executable. LF/CRLF
+real-entry controls cover consecutive cross-line comments,
+masked directives, no include on closing-line junk, preserved
+outputs and fresh source coordinates after the close.

@@ -3,6 +3,7 @@
 #include "preprocess.h"
 #include "condition.h"
 #include "character.h"
+#include <stdint.h>
 unsigned char *compiler_input(void);
 enum { CAP=PP_TEXT_CAP, RAW=256*1024, FILES=PP_FILES, DEPTH=16, GROUPS=64, MAP=4096, MAC=PP_MACRO_CAP, MAC_NAME=64 };
 #define NO_FILE ((U32)-1)
@@ -140,16 +141,26 @@ static void forget_macro(const U8*p,U32 n){
 static int is_end(const U8*p,U32 a,U32 end){
     a=space(p,a,end);return a==end||line_comment(p,a,end);
 }
-/* Opt-in tail grammar after a complete token or a no-argument directive.
- * Return the first nontrivia byte (or an unclosed opener), or end. */
-static U32 closed_comment_tail(const U8*p,U32 a,U32 end){
+static U32 physical_end(const U8 *p,U32 at,U32 n){
+    while(at<n&&p[at]!='\n')++at;
+    return at;
+}
+/* One emitted forward tail scanner. Fixed-line callers bound the close search
+ * to end. Single-integer source definitions may cross a line inside
+ * a block comment only. Return (physical end, first unconsumed byte)
+ * in one word, without an extent out-pointer or mode-specific body. */
+__attribute__((noinline)) static uint64_t comment_tail(const U8*p,U32 a,U32 end,U32 limit){
     a=space(p,a,end);
     while(block_comment(p,a,end)){
-        const U32 next=comment_end(p,a,end);
-        if(!next)return a;
+        const U32 next=comment_end(p,a,limit);
+        if(!next)return ((uint64_t)end<<32)|a;
+        if(next>end)end=physical_end(p,next,limit);
         a=space(p,next,end);
     }
-    return line_comment(p,a,end)?end:a;
+    return ((uint64_t)end<<32)|(line_comment(p,a,end)?end:a);
+}
+static U32 closed_comment_tail(const U8*p,U32 a,U32 end){
+    return (U32)comment_tail(p,a,end,end);
 }
 static U32 macro_integer_end(const U8*p,U32 a,U32 end){
     /* Exactly one C integer preprocessing token; representation/type is
@@ -225,7 +236,8 @@ static void define_function(const U8*p,U32 start,U32 a,U32 end,U32 file){
     m->name_n=a-start;copy(m->name,p+start,m->name_n);
     m->replacement.fn=fn;m->replacement.size=size;
 }
-static void define_macro(const U8*p,U32 a,U32 end,U32 file){
+static void define_macro(const U8*p,U32 a,U32 end,Frame *q){
+    const U32 file=q?q->file:NO_FILE;
     const U32 start=space(p,a,end);
     a=name_end(p,start,end);
     if(a==start){error(file,a,"expected object-like macro name");return;}
@@ -267,12 +279,23 @@ static void define_macro(const U8*p,U32 a,U32 end,U32 file){
         why=pp_va_error(pp_va_word(p+value,n));
         if(why){error(file,value,why);return;}
         const int alias=file!=NO_FILE&&n&&ident(p[value]);
-        if((alias?n>=MAC_NAME:n>=PP_MACRO_TEXT||(n&&macro_integer_end(p,value,a)!=a))||
-           (file!=NO_FILE&&n&&!alias?closed_comment_tail(p,a,end)!=end:!is_end(p,a,end))){
-            error(file,value,file==NO_FILE?"macro value must be a single integer token or empty":
+        int bad=alias?n>=MAC_NAME:n>=PP_MACRO_TEXT||(n&&macro_integer_end(p,value,a)!=a);
+        U32 extent=end,at=value;
+        if(!bad){
+            if(q&&n&&!alias){
+                const uint64_t state=comment_tail(p,a,end,files[file].n);
+                const U32 tail=(U32)state;
+                extent=(U32)(state>>32);
+                bad=tail!=extent;
+                if(bad&&extent!=end)at=tail;
+            }else bad=!is_end(p,a,end);
+        }
+        if(bad){
+            error(file,at,file==NO_FILE?"macro value must be a single integer token or empty":
                   "macro value must be a single integer or identifier token, or empty");return;
         }
         if(alias&&token(p,value,a,"defined")){error(file,value,"object alias to defined is unsupported");return;}
+        if(extent!=end)q->pos=extent+(extent<files[file].n);
         size=(alias?PP_ALIAS:0)|n;
     }
     const int alias=(size&PP_ALIAS)!=0;
@@ -549,10 +572,6 @@ scalar_object:
 }
 typedef struct { U32 end,cut; } Line;
 typedef struct { U32 sharp,name,args; } Directive;
-static U32 physical_end(const U8 *p,U32 at,U32 n){
-    while(at<n&&p[at]!='\n')++at;
-    return at;
-}
 static U32 line_cut(const U8 *p,U32 start,U32 end,U32 n){
     if(end==start||end==n)return end;
     U32 slash=end-(p[end-1]=='\r');
@@ -680,7 +699,7 @@ static U32 advance(void){
                 put(&newline,1,q->file,sharp,0);
                 if(!err)include_file(p,x,end,q->file,sharp);
             }else if(token(p,ci,x,"define")){
-                define_macro(p,x,end,q->file);put(&newline,1,q->file,sharp,0);
+                define_macro(p,x,end,q);put(&newline,1,q->file,sharp,0);
             }else if(token(p,ci,x,"undef")){
                 undef_macro(p,x,end,q->file);put(&newline,1,q->file,sharp,0);
             }else if(token(p,ci,x,"pragma")){
@@ -728,7 +747,7 @@ int pp_define(const char *definition,U32 n){
         if(n+2>sizeof input){error(NO_FILE,0,"invalid command-line integer macro");return 0;}
         input[n++]=' ';input[n++]='1';
     }else input[equals]=' ';
-    define_macro(input,0,n,NO_FILE);
+    define_macro(input,0,n,0);
     return !err;
 }
 int pp_undef(const char *name,U32 n){
