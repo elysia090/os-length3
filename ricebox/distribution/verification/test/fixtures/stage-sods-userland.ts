@@ -11,11 +11,13 @@ export function stageSodsUserland(web: string, destination: string) {
   if (existsSync(out)) throw new Error(`Sods userland fixture already exists: ${out}`);
   const release = openDistribution(web);
   try {
-    const translations = release.index.translations.filter(t => t.path === '/usr/bin/busybox');
-    if (translations.length !== 1) throw new Error('Expected one BusyBox translation in the release');
+    const path = '/usr/bin/busybox', {index} = release;
+    const translations = (index.execution ? index.execution.programs : index.translations).filter(t => t.path === path);
+    if (translations.length !== 1) throw new Error('Expected one BusyBox executable in the release');
     const translation = translations[0];
     const source = canonicalExecutableSource(release.index, translation);
-    const elf = release.blob(translation.elf), wasm = release.blob(translation.wasm);
+    const elf = 'elf' in translation ? release.blob(translation.elf) : release.read(index.files.find(file => file.path === path)!);
+    const wasm = release.blob(translation.wasm);
     const translator = release.blob(release.index.translator);
     if (sha256(elf) !== source.sha256 || sha256(translator) !== release.index.translator.wasm) {
       throw new Error('Sods userland does not match its release identity');

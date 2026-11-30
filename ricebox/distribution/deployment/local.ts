@@ -40,20 +40,24 @@ export function openDistribution(dir: string) {
     const stored = checked(f.pack, f.at, f.len);
     return f.raw || !f.len ? Buffer.from(stored.buffer, stored.byteOffset, stored.byteLength) : unzstd(stored, f.size);
   };
-  /** A blob (the translator, a translation): its gzip'd bytes checked against its name, then unpacked. */
-  const blob = (b: Blob) => {
-    if ('framing' in b) throw new Error('framed AOT requires the execution loader');
-    const asset = blobAsset(b), bytes = readFileSync(join(dir, asset.path));
+  /** The stored blob, checked against the release descriptor before use. */
+  const stored = (value: unknown) => {
+    const asset = blobAsset(value), bytes = readFileSync(join(dir, asset.path));
     const actual = sha256(bytes);
     if (bytes.length !== asset.size || actual !== asset.sha256) throw new Error(`${asset.path}: not the stored blob its index names (sha256 ${actual})`);
-    const decoded = gunzipSync(bytes);
-    if (decoded.length !== b.bytes) throw new Error(`${asset.path}: wrong decoded size`);
+    return bytes;
+  };
+  /** A monolithic gzip blob (the translator, a translation), verified and decoded. */
+  const blob = (b: Blob) => {
+    if ('framing' in b) throw new Error('framed AOT requires the execution loader');
+    const decoded = gunzipSync(stored(b));
+    if (decoded.length !== b.bytes) throw new Error(`${b.path}: wrong decoded size`);
     return decoded;
   };
   const close = () => { for (const f of fds.values()) closeSync(f); fds.clear(); };
   /** Every pack whole: its table, each file it stores, and nothing besides (distribution/pack.ts checkPacks). */
   const checkAll = () => checkPacks(index, range, (name) => statSync(join(dir, 'packs', name)).size, digest);
-  return {about, index, dir, packs: join(dir, 'packs'), read, readRange, unzstd, blob, checkAll, close};
+  return {about, index, dir, packs: join(dir, 'packs'), read, readRange, unzstd, stored, blob, checkAll, close};
 }
 
 

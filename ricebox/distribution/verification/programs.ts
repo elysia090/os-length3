@@ -20,7 +20,7 @@
 //   node ricebox/distribution/verification/programs.ts WEB ROOT_DIR [--out FILE.md] [--json FILE] [--jobs N] [--only REGEX] [--work-only] [--seconds N] [--fresh] [--warm] [--muk MUK]
 //
 // --fresh: this checkout's translator (ricebox/sods' wasm build), every program translated as it runs, not what WEB carries.
-// --muk MUK: the box's maker, made already for this machine (else made here of ricebox/muk, by ricebox/toolchain/build.sh).
+// --muk MUK: the native box maker (also used by earlier roots and --fresh); a published root uses its own indexed maker.
 // --warm: each line run once before the run timed, what it translated kept between runs as a browser keeps it (Cache
 // Storage, keeper.ts): the time of a Prompt that ran its programs before, not of the first one.
 //
@@ -33,6 +33,7 @@ import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {canRunApart} from '../../sods/runtime/host.ts';
 import type {Kernel} from '../../sods/runtime/linux.ts';
 import {buildMuk} from '../build/muk-artifact.ts';
 import {openDistribution} from '../deployment/local.ts';
@@ -40,8 +41,8 @@ import type {Index} from '../format/manifest.ts';
 
 /** What one program run under muk says: its wait status, its output, and how long it took. */
 interface Ran { status: number | null; stdout: string; stderr: string; error: string | null; ms: number }
-/** What the child (`--child`) is asked to run, and in what environment (ENV unless said); `muk`: the box's maker, built for Linux (ricebox/muk). */
-export interface Asked { web: string; path: string; args: string[]; translator: string; fresh: boolean; kept: string | null; env?: string[]; muk: string }
+/** `muk` is the native maker for earlier roots or explicit fresh diagnostics. A published release names its own maker. */
+export interface Asked { web: string; path: string; args: string[]; translator: string; fresh: boolean; kept: string | null; env?: string[]; muk?: string }
 
 /** What a userns root may do in a box here: what a container is given by default, less the making of devices. */
 const CAPS = ['CHOWN', 'DAC_OVERRIDE', 'FSETID', 'FOWNER', 'NET_RAW', 'SETGID', 'SETUID', 'SETFCAP', 'SETPCAP', 'NET_BIND_SERVICE', 'SYS_CHROOT', 'KILL', 'AUDIT_WRITE'].map((c) => `CAP_${c}`);
@@ -116,73 +117,85 @@ async function keptIn(dir: string) {
 }
 
 /** One program in its box on sods' Linux, in this process: prints {status, stdout, stderr, error?, ms} as JSON. */
-async function child({web, path, args, translator, fresh, kept: keptDir, env = ENV, muk}: Asked) {
-  const {RemoteKernel, keeper, linux, provide} = await import('../../sods/runtime/linux.ts');
+async function child(request: Asked) {
+  const w = openDistribution(request.web);
+  try { await runChild(w, request); }
+  finally { w.close(); }
+}
+
+async function runChild(w: ReturnType<typeof openDistribution>, {path, args, translator, fresh, kept: keptDir, env = ENV, muk}: Asked) {
+  const {RemoteKernel, keeper, linux, preparedLinux, provide} = await import('../../sods/runtime/linux.ts');
   const {loadTranslator} = await import('../../sods/runtime/translate.ts');
   const {prepareTree} = await import('../runtime/prepared-tree.ts');
+  const sealed = !fresh && !!w.index.execution;
+  if (sealed && keptDir) throw new Error('Published execution does not accept retained translations');
   const store = keptDir ? await keptIn(keptDir) : null;
-  const w = openDistribution(web);
   // --fresh: this checkout's translator, translating everything as it runs (what the next why will be).
   const translate = await loadTranslator(w.index.translator && !fresh ? w.blob(w.index.translator) : readFileSync(translator));
-  const tree = prepareTree({muk: new Uint8Array(readFileSync(muk)), root: {index: w.index, reading: {
-    range: (pack, at, len) => { const b = Buffer.alloc(len); w.readRange(pack, at, len, b); return new Uint8Array(b); },
-    decode(bytes, size) {
-      const decoded = w.unzstd(bytes, size);
-      return new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength);
-    },
-    sha256: (b) => new Uint8Array(createHash('sha256').update(b).digest()),
-  }}});
-  // The child realm owns this root across the run, like the browser Worker.
-  const vfs = tree.vfs;
-  // As the page gives them: each program translated ahead of time, with its bytes, in the root's file (each of its names).
-  const ready = (fresh ? [] : w.index.translations ?? []).map((t) => {
-    const f = w.index.files.find((x) => x.path === t.path);
-    provide(vfs, {path: t.path, bytes: new Uint8Array(w.blob(t.elf)), mode: f?.mode ?? 0o755, root: true});
-    return {path: t.path, wasm: new Uint8Array(w.blob(t.wasm))};
-  });
-  // The box: its maker (the same muk as natively, translated as it is run) and what it is told to make, beside the root.
-  vfs.writeFile('/run/box/config.json', bundle('/', [path, ...args], env));
-  const run = ['/run/box/muk', 'run', '--lend', '/', '--ids', '0-0', '-b', '/run/box', 'box'];
-  let stdout = '', stderr = '';
-  const dec = new TextDecoder();
   let kernel: Kernel | null = null;
-  // The keeper wakes a kernel whose threads run apart; one that takes turns here looks again on its own (below).
-  const kept = store ? keeper(store.kept, () => { if (kernel instanceof RemoteKernel) kernel.kick(); }) : null;
-  const options = {vfs, translate, keeper: kept, console: {
-    interactive: false,
-    // A program that writes on and on is cut at a megabyte: what it said first is what is compared.
-    write: (fd: number, b: Uint8Array) => {
-      if (fd === 2) { if (stderr.length < 1 << 20) stderr += dec.decode(b, {stream: true}); }
-      else if (stdout.length < 1 << 20) stdout += dec.decode(b, {stream: true});
-    },
-    read: () => new Uint8Array(0),
-    ready: () => true,
-  }};
-  // As a cross-origin isolated page runs it: each thread in a Worker of its own (SODS_INLINE=1: all in turn here).
-  const k = kernel = linux(options);
-  // As the kernel runs them (its memory shared, where threads run apart).
-  for (const r of ready) { const {wasm, segments} = k.prepare(r.wasm); k.prebuilt(vfs.file(r.path), new WebAssembly.Module(wasm), segments); }
-  const t = performance.now();
-  let status: number | null = null, error: string | null = null;
+  const wake = () => { if (kernel instanceof RemoteKernel) kernel.kick(); };
+  const released = sealed ? await (await import('./published-local.ts')).localPublished(w, !process.env.SODS_INLINE && canRunApart(), wake) : null;
   try {
-    if (k instanceof RemoteKernel) status = await k.spawn(run[0], run, [], '/');
-    // As spawn runs it, and also waiting out a kept translation being read.
-    else {
-      k.start(run[0], run, [], '/');
-      for (;;) {
-        const r = k.pump();
-        if (!r.waiting) { status = r.status ?? null; break; }
-        const until = r.until;
-        if (until !== undefined) await new Promise((go) => setTimeout(go, Math.max(0, until - performance.now())));
-        else if (kept?.reading()) await new Promise((go) => setTimeout(go, 1));
-        else throw new Error('process waits for input that will never come');
+    const {vfs} = released ?? prepareTree({muk: muk ? readFileSync(muk) : null, root: {index: w.index, reading: {
+      range: (pack, at, len) => { const b = Buffer.alloc(len); w.readRange(pack, at, len, b); return new Uint8Array(b); },
+      decode(bytes, size) {
+        const decoded = w.unzstd(bytes, size);
+        return new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength);
+      },
+      sha256: (b) => new Uint8Array(createHash('sha256').update(b).digest()),
+    }}});
+    // The child realm owns this root across the run, like the browser Worker.
+    // As the page gives them: each program translated ahead of time, with its bytes, in the root's file (each of its names).
+    const ready = (fresh || sealed ? [] : w.index.translations ?? []).map((t) => {
+      const f = w.index.files.find((x) => x.path === t.path);
+      provide(vfs, {path: t.path, bytes: new Uint8Array(w.blob(t.elf)), mode: f?.mode ?? 0o755, root: true});
+      return {path: t.path, wasm: new Uint8Array(w.blob(t.wasm))};
+    });
+    // What muk is told to make, beside the root; the selected release owns the maker.
+    vfs.writeFile('/run/box/config.json', bundle('/', [path, ...args], env));
+    const run = ['/run/box/muk', 'run', '--lend', '/', '--ids', '0-0', '-b', '/run/box', 'box'];
+    let stdout = '', stderr = '';
+    const dec = new TextDecoder();
+    // The keeper wakes a kernel whose threads run apart; one that takes turns here looks again on its own (below).
+    const kept = store ? keeper(store.kept, wake) : null;
+    const options = {vfs, console: {
+      interactive: false,
+      // A program that writes on and on is cut at a megabyte: what it said first is what is compared.
+      write: (fd: number, b: Uint8Array) => {
+        if (fd === 2) { if (stderr.length < 1 << 20) stderr += dec.decode(b, {stream: true}); }
+        else if (stdout.length < 1 << 20) stdout += dec.decode(b, {stream: true});
+      },
+      read: () => new Uint8Array(0),
+      ready: () => true,
+    }};
+    // As a cross-origin isolated page runs it: each thread in a Worker of its own (SODS_INLINE=1: all in turn here).
+    const k = kernel = released
+      ? preparedLinux({...options, x87: translate.module, published: released.published, executables: released.executables}).kernel
+      : linux({...options, translate, keeper: kept});
+    // As the kernel runs them (its memory shared, where threads run apart).
+    for (const r of ready) { const {wasm, segments} = k.prepare(r.wasm); k.prebuilt(vfs.file(r.path), new WebAssembly.Module(wasm), segments); }
+    const t = performance.now();
+    let status: number | null = null, error: string | null = null;
+    try {
+      if (k instanceof RemoteKernel) status = await k.spawn(run[0], run, [], '/');
+      // As spawn runs it, and also waiting out a kept translation being read.
+      else {
+        k.start(run[0], run, [], '/');
+        for (;;) {
+          const r = k.pump();
+          if (!r.waiting) { status = r.status ?? null; break; }
+          const until = r.until;
+          if (until !== undefined) await new Promise((go) => setTimeout(go, Math.max(0, until - performance.now())));
+          else if (released?.published.reading() || kept?.reading()) await new Promise((go) => setTimeout(go, 1));
+          else throw new Error('process waits for input that will never come');
+        }
       }
-    }
-  } catch (e) { error = e instanceof Error ? e.message.split('\n')[0] ?? '' : String(e); }
-  const ms = Math.round(performance.now() - t);
-  store?.save(k);
-  const ran: Ran = {status, stdout, stderr, error, ms};
-  process.stdout.write(JSON.stringify(ran));
+    } catch (e) { error = e instanceof Error ? e.message.split('\n')[0] ?? '' : String(e); }
+    const ms = Math.round(performance.now() - t);
+    store?.save(k);
+    const ran: Ran = {status, stdout, stderr, error, ms};
+    process.stdout.write(JSON.stringify(ran));
+  } finally { released?.published.close(); }
 }
 
 /**

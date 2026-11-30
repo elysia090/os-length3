@@ -11,9 +11,9 @@ export async function compilePublished(wasm: Uint8Array, shared: boolean) {
   return {module: await WebAssembly.compile(image.wasm), segments: image.segments, size: image.wasm.byteLength};
 }
 
-/** Load only code that the deployment bound to a canonical inode. */
+/** Load only code that the deployment bound to a canonical inode. Transport supplies bytes, never authority. */
 export function deployedCode(programs: ReadonlyMap<string, {program: ExecutableArtifact}>, base: string,
-                             shared: boolean, ready: () => void, begin: () => {release(): void}) {
+                             shared: boolean, ready: () => void, begin: () => {release(): void}, get: typeof fetch = fetch) {
   const retiring = new AbortController();
   const cache = createAssetCache({base, usedKey: '', checkSignal: retiring.signal, inlineCheck: true});
   const reader = readImages(origin => programs.has(origin), async origin => {
@@ -23,9 +23,9 @@ export function deployedCode(programs: ReadonlyMap<string, {program: ExecutableA
       const signal = AbortSignal.any([retiring.signal, AbortSignal.timeout(60_000)]);
       const url = new URL(asset.path, base);
       if ('framing' in asset) return await compileFramedAot(asset, shared, async signal => asset.framing?.shards
-        ? shardedAotResponse(asset, base, cache, signal)
-        : fetch(url, {signal}), signal);
-      const response = await fetch(url, {signal});
+        ? shardedAotResponse(asset, base, cache, signal, undefined, {fetch: get})
+        : get(url, {signal}), signal);
+      const response = await get(url, {signal});
       if (!response.ok) {
         await response.body?.cancel();
         throw new Error(`HTTP ${response.status}`);
