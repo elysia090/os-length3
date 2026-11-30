@@ -90,12 +90,12 @@ AliasToken pp_alias_token(const Replacement *r){
         do {
             const U32 slot=next->alias.slot,bit=1u<<(slot&31u);
             U32 *word=seen+(slot>>5);
-            if(*word&bit)return (AliasToken){text,length,ALIAS_NAME};
+            if(*word&bit)return (AliasToken){text,length,ALIAS_CYCLE};
             *word|=bit;
             next=alias_edge(next,&text,&length);
         }while(next&&pp_is_alias(next));
     }
-    if(!next)return (AliasToken){text,length,ALIAS_NAME};
+    if(!next)return (AliasToken){text,length,ALIAS_UNBOUND};
     if(pp_is_function(next))return (AliasToken){0,0,ALIAS_FUNCTION};
     return (AliasToken){next->bytes,next->size,ALIAS_NUMBER};
 }
@@ -349,7 +349,7 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled){
                     if(quote&&literal_prefix(p+id,a-id,right))continue;
                     const AliasToken t=pp_alias_token(r);
                     if(t.kind==ALIAS_FUNCTION){error(q->file,id,"object alias to a function macro is unsupported");break;}
-                    if(t.kind==ALIAS_NAME){
+                    if(t.kind==ALIAS_UNBOUND||t.kind==ALIAS_CYCLE){
                         put(p+base,id-base,q->file,base,1);
                         put(t.text,t.length,q->file,id,0);
                         if(quote&&literal_prefix(t.text,t.length,right))put(&gap,1,q->file,id,0);

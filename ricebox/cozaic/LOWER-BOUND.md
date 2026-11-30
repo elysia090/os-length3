@@ -1403,6 +1403,82 @@ numeric token to its original argument (3:46). Rejected
 cross-sink cases retain old outputs and do not poison the
 next compiler request.
 
+## Ordinary unbound alias terminals in the function rescan
+
+**Contract and workload.** In the pinned Linux `soundcard.h`, the object
+alias `SEQ_DUMPBUF` names the C function `seqbuf_dump`. Its use in the
+function macro `SEQ_WRPATCH2` must still name that function after rescan,
+including next to `()`. This slice admits one-token alias paths ending
+in an ordinary identifier absent from the explicit macro table. An
+unknown double-underscore or underscore-uppercase spelling, a repeated
+alias, and a destination bound to any function macro still reject
+inside prescan/rescan. The old ordinary-source and conditional behavior
+for repeated identifiers is unchanged. The test compares the extracted
+logical replacement list with pinned GCC's full header preprocessing.
+It does not compile the whole header or implement general line splicing.
+
+**Substitution and necessity.** Fix one root invocation and its table
+`M`. A replacement may execute neither a new directive nor an include,
+and its borrowed tokens cannot escape to a later invocation. For an
+eligible input alias `a0` on a path `a0 → … → a(k-1) → u`, where
+`u ∉ dom M`, put the terminal spelling, its length, and the original
+source coordinate into the existing identifier token. Apply exactly
+the old object normalization of its padding, mark the spelling as
+requiring no further lookup, and use the existing sink. There is no
+function-disabled slot for `u`. Every later examination of the same
+token during this invocation obeys
+`rescan_M(u) = u`, with or without a following `(`. Hence by induction
+over the existing cursor transitions, forwarding, raw stringification
+of a forwarded value, final boundary checking, and placemarker reduction
+all preserve this result. Unexpanded raw arguments still expose their
+original names. A reduction with two actual paste operands creates a
+*new* token, not a forwarded occurrence of either name; its eligibility
+must be examined independently. The pair `xx → x; JOIN(xx, xx)`
+distinguishes these cases: the freshly pasted `xx` must resolve again
+to `x`. It would not if the no-lookup mark leaked through paste.
+Repeated aliases and function macro targets do not satisfy `u ∉ dom M`
+and this argument makes no claim about admitting either.
+
+In the lazy, uncached explicit-table interface, each of the `k`
+successor observations after the initial hit is needed in the worst
+case. Change an unobserved successor or change the final absence to
+an integer binding, holding other observations fixed, and the required
+spelling changes. The shared walker makes one query per traversed edge
+and distinguishes absence from repetition in its existing result tag.
+After it returns absence, the exact lower bound on *additional* queries
+for that unchanged occurrence is zero. The existing token bit
+establishes this without adding cache state or widening either record.
+Intermediate spelling copies are likewise zero: one borrowed span
+flows to the final writer, which must write the observed spelling
+into its separate output. This does not bound all table comparisons,
+all instructions or wall time; eager indexing or cross-use caching
+could move observations to another boundary.
+
+**Witnesses.** Native coverage sees zero alias walks for a direct
+integer and for raw `#` or `##`. A one-hop name is walked once in either
+a prescanned argument or a replacement body. With a two-hop prescan
+followed by `()` there are exactly three lookup calls: the input name
+and two successors, with none on the forwarded or final occurrence.
+Both placemarkers retain the one walk. Genuine paste gives two walks
+for the reconstructed `xx`. In x86-64 `expand`, the bit test at
+`0xb799` can bypass the lookup at `0xb7a5`; the ordinary integer's size
+guard at `0xb7b9` bypasses the alias-only call at `0xbba3`. The Wasm
+equivalents are `0x17b12–0x17b1a`, `0x17b20`, `0x17b36–0x17b3d`,
+and `0x182aa`. These are emitted compiler instructions, not browser
+JIT timings.
+
+**Entry points.** Strict GCC 16.2 agrees on the full-header extract,
+raw versus forwarded spelling, genuine paste and both placemarkers,
+the literal-prefix gap, a binding changed between invocations, and
+alias paths of 1, 2, 9 and 127 links. GNU Make 4.4.1 rebuilds only the
+alias example and app when its header selects `seqbuf_next` instead
+of `seqbuf_dump`; the two calls change the linked result from 14 to
+22. Native and sandboxed Chrome 142 emit an identical 976-byte ELF
+with two relocations to the C symbol. Their preprocessed spelling
+and argument/body coordinates agree. Rejected reserved names, cycles
+and function destinations cannot replace the output pair or spoil
+the next Worker request.
+
 ## Function macro prescan without staging the substituted text
 
 **Contract and workload.** This slice supports same-line fixed-arity

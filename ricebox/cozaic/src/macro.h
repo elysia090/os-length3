@@ -21,10 +21,11 @@ typedef struct {
  * Plain object sizes include empty (0); a tagged size gives the length
  * of a function definition or the aliased identifier's raw spelling. */
 const Replacement *pp_replacement(const U8 *name,U32 length);
-enum AliasKind { ALIAS_NUMBER, ALIAS_NAME, ALIAS_FUNCTION };
+enum AliasKind { ALIAS_NUMBER, ALIAS_UNBOUND, ALIAS_CYCLE, ALIAS_FUNCTION };
 typedef struct { const U8 *text; U32 length; enum AliasKind kind; } AliasToken;
-/* Follow a source-defined alias in a top-level expression/source scan.
- * The terminal spelling is borrowed; length 0 with NUMBER means empty. */
+/* Follow a source-defined alias against the current macro map.
+ * Borrow the terminal spelling. NUMBER with length 0 means empty.
+ * Keep undefined and repeated names distinct for rescan eligibility. */
 AliasToken pp_alias_token(const Replacement *r);
 void pp_macro_reset(void);
 const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad);

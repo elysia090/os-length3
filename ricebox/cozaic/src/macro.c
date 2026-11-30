@@ -5,7 +5,10 @@ enum { NAMED_PARAMS=8, ARG_SLOTS=NAMED_PARAMS+1, BODY_TOKENS=160,
        PLAN_TOKENS=16384, TAPE_TOKENS=8192, EXP_DEPTH=32, PASTE_SITES=8,
        NAMED_MASK=15, VARIADIC=16 };
 enum Kind { IDENTIFIER, NUMBER, LITERAL, PUNCT, STRINGIFIED };
-enum Flag { VERBATIM=1, BLOCKED=2, SPACE=4, PASTE_LEFT=8, PASTE_RIGHT=16, PASTE_CHAIN=32 };
+/* NO_LOOKUP is a fact about this unchanged spelling, not a new hideset.
+ * A disabled name and an alias terminal absent from this invocation's
+ * fixed macro table both need no future lookup. Real paste drops it. */
+enum Flag { VERBATIM=1, NO_LOOKUP=2, SPACE=4, PASTE_LEFT=8, PASTE_RIGHT=16, PASTE_CHAIN=32 };
 
 typedef struct Quote Quote;
 typedef struct {
@@ -346,7 +349,7 @@ static int consume_open(Cursor *r){
     *r=next;
     return 1;
 }
-static int may_call(Token t){return t.kind==IDENTIFIER&&!(t.flags&BLOCKED);}
+static int may_call(Token t){return t.kind==IDENTIFIER&&!(t.flags&NO_LOOKUP);}
 static int boundary(Context*c,Token t){
     const Replacement *r=pp_replacement(t.text,t.length);
     if(!r||!pp_is_function(r))return 1;
@@ -663,10 +666,11 @@ static int expand(Context *c,Cursor r,Sink *out,U32 depth){
             if(v){
                 const U8 *text=v->bytes;
                 U32 length=v->size;
+                U8 kind=NUMBER, flags=0;
                 if(length&PP_SPECIAL){
                     if(pp_is_function(v)){
                         const U32 slot=v->fn.slot;
-                        if(disabled[slot>>5]&(1u<<(slot&31u)))t.flags|=BLOCKED;
+                        if(disabled[slot>>5]&(1u<<(slot&31u)))t.flags|=NO_LOOKUP;
                         else if(consume_open(&r)){
                             const U32 before=out->count;
                             out->pads=then_pad(out->pads,then_pad(t.pads,pad(t.flags&SPACE)));
@@ -678,21 +682,33 @@ static int expand(Context *c,Cursor r,Sink *out,U32 depth){
                         }
                         goto emit_current; /* bare or actually disabled name */
                     }
-                    /* Only a scalar or no token can use the ordinary
-                     * sink without carrying identifier eligibility. */
-                    const AliasToken scalar=pp_alias_token(v);
-                    if(scalar.kind!=ALIAS_NUMBER){
-                        fail(c,t.origin,"object alias expansion inside function macros requires an integer or empty terminal");
+                    const AliasToken terminal=pp_alias_token(v);
+                    switch(terminal.kind){
+                    case ALIAS_NUMBER: break;
+                    case ALIAS_UNBOUND:
+                        /* Do not silently treat unknown implementation
+                         * spellings (e.g. __LINE__, _Pragma) as C names. */
+                        if(terminal.length>1&&terminal.text[0]=='_'&&
+                           (terminal.text[1]=='_'||(U32)terminal.text[1]-'A'<=25u)){
+                            fail(c,t.origin,"object alias to an unbound reserved identifier is unsupported");
+                            return 0;
+                        }
+                        kind=IDENTIFIER;flags=NO_LOOKUP;break;
+                    case ALIAS_CYCLE:
+                        fail(c,t.origin,"cyclic object alias in function macro expansion is unsupported");
+                        return 0;
+                    case ALIAS_FUNCTION:
+                        fail(c,t.origin,"object alias to a function macro is unsupported");
                         return 0;
                     }
-                    text=scalar.text;length=scalar.length;
+                    text=terminal.text;length=terminal.length;
                 }
                 t.pads=then_pad(t.pads,pad(t.flags&SPACE));
                 if(!length){
                     out->pads=then_pad(out->pads,then_pad(t.pads,PAD_FENCE));
                     continue;
                 }
-                t.text=text;t.length=length;t.kind=NUMBER;t.flags=0;
+                t.text=text;t.length=length;t.kind=kind;t.flags=flags;
             }
         }
 emit_current:

@@ -220,7 +220,7 @@ static void scan(Expr *e){
                 }
                 const AliasToken t=pp_alias_token(replacement);
                 if(t.kind==ALIAS_FUNCTION){e->error="object alias to a function macro is unsupported";return;}
-                if(t.kind==ALIAS_NAME)return; /* remains an identifier, then zero in #if */
+                if(t.kind==ALIAS_UNBOUND||t.kind==ALIAS_CYCLE)return; /* identifier, then zero */
                 text=t.text;length=t.length;
             }
             if(!length)continue;
