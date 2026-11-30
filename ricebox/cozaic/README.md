@@ -87,13 +87,15 @@ python3 ricebox/cozaic/test/headers/literal_file.py \
 python3 ricebox/cozaic/test/headers/undef.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
 python3 ricebox/cozaic/test/headers/guards.py \
-  --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
+  --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
+  --results "$out/compat"
 python3 ricebox/cozaic/test/headers/conditions.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
 python3 ricebox/cozaic/test/headers/macros.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --header /path/to/unpacked/ricebox/root/usr/include/linux/iso_fs.h
-COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" OUT_DIR="$out/headers-web" \
+COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
+  COMPAT_ORACLE_ARTIFACTS="$out/compat" OUT_DIR="$out/headers-web" \
   node ricebox/cozaic/test/headers/chrome.cjs
 ```
 
@@ -175,12 +177,12 @@ profile. Direct call, assignment and conditional-expression results
 are outside this cast corridor, as are pointer, wider, void and
 aggregate conversions and scalar compound literals.
 The shared preprocessor accepts nested quoted headers rooted beside the
-source, `#pragma once`, and bounded object-like macros. A closing `#endif`
-and a source definition of one integer token accept closed block
-comments at the end of the same physical line. A comment does not
-join tokens or become part of the replacement. This does not extend
-other directive tails, comment positions, multiline comments in
-directives, or command-line definitions. A replacement
+source, `#pragma once`, and bounded object-like macros. `#else`, `#endif`
+and source definitions of one integer token accept closed block comments
+at the end of the same physical line. A comment does not join tokens,
+change conditional state or become part of the replacement. This does
+not extend other directive tails, comment positions, multiline comments
+in directives, or command-line definitions. A replacement
 can be empty, one integer spelling of at most 15 bytes or, in a
 source `#define`, one identifier of at most 63 bytes or a closed
 integer group `(N)`, `(-N)`, or `(-N-M)`. Each grouped number may

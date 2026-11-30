@@ -89,15 +89,17 @@ async function main(){
   cp.execFileSync(process.env.CC||'cc',[guardDriver,guardObject,'-o',verifyGuard]);
   cp.execFileSync(verifyGuard);
   results.guards={sha:h(guardedBytes),deps:guarded.dependencies,bytes:guardedBytes.length,actual:11};
-  const checkEndifTrivia=async()=>{
-   const files=new Map(sources), header='local/guard.h';
-   files.set(header,sources.get(header).replace(/^#endif$/gm,'#endif/* kept */ /* another */ // rest'));
-   const r=await req('guards.c',files);
-   if(r.kind!=='object'||r.dependencies.join('|')!==guarded.dependencies.join('|')||
-      !Buffer.from(r.object).equals(guardedBytes))throw Error(JSON.stringify(r));
-   return {sha:h(guardedBytes),deps:r.dependencies};
+  const checkDirectiveTrivia=async(stem,header,directive,bare,bytes)=>{
+   const files=new Map(sources), raw=files.get(header);
+   const annotated=raw.replace(new RegExp('^#'+directive+'$','gm'),'#'+directive+'/* kept */ /* another */ // rest');
+   if(raw===annotated)throw Error('missing bare #'+directive);
+   files.set(header,annotated);
+   const r=await req(stem,files);
+   if(r.kind!=='object'||r.dependencies.join('|')!==bare.dependencies.join('|')||
+      !Buffer.from(r.object).equals(bytes))throw Error(JSON.stringify(r));
+   return {sha:h(bytes),deps:r.dependencies};
   };
-  results.endifTrivia=await checkEndifTrivia();
+  results.endifTrivia=await checkDirectiveTrivia('guards.c','local/guard.h','endif',guarded,guardedBytes);
   const otherwise=await req('otherwise.c',sources);
   if(otherwise.kind!=='object'||otherwise.dependencies.join('|')!=='otherwise.c|local/otherwise.h')
    throw Error(JSON.stringify(otherwise));
@@ -110,6 +112,26 @@ async function main(){
   cp.execFileSync(process.env.CC||'cc',[altDriver,altObject,'-o',verifyAlt]);
   cp.execFileSync(verifyAlt);
   results.otherwise={sha:h(altBytes),deps:otherwise.dependencies,bytes:altBytes.length,actual:20};
+  results.elseTrivia=await checkDirectiveTrivia('otherwise.c','local/otherwise.h','else',otherwise,altBytes);
+  const compat=process.env.COMPAT_ORACLE_ARTIFACTS, compatHeader='local/libc-compat.h';
+  const libcRequest=async(profile)=>{
+   const file='libc-'+profile+'.c', deps=[file,compatHeader];
+   const response=await req(file,deps.map(name=>[name,fs.readFileSync(p.join(compat,name),'utf8')]));
+   if(response.kind!=='object'||response.dependencies.join('|')!==deps.join('|'))throw Error(JSON.stringify(response));
+   return {bytes:Buffer.from(response.object),deps};
+  };
+  if(compat){
+   results.libcCompat={};
+   for(const profile of ['default','libc-first','kernel-first','override']){
+    const stem='libc-'+profile, {bytes,deps}=await libcRequest(profile);
+    if(!bytes.equals(fs.readFileSync(p.join(compat,stem+'.o'))))throw Error('unmatched libc-compat '+profile);
+    const object=p.join(out,stem+'.o'), app=p.join(out,'verify-'+stem);
+    fs.writeFileSync(object,bytes);
+    cp.execFileSync(process.env.CC||'cc',[p.join(compat,stem+'-driver.c'),object,'-o',app]);
+    cp.execFileSync(app);
+    results.libcCompat[profile]={sha:h(bytes),bytes:bytes.length,deps};
+   }
+  }
   const conditionalCases=[
    ['conditions','mode','4 7','int selected(void), already_selected(void);\n'+
     'int main(void) {return selected()!=4 || already_selected()!=7;}\n'],
@@ -437,10 +459,18 @@ async function main(){
                    '#undef requires one bounded macro name',{file:'bad.h',line:2,column:8}],
    foreignEndif:[[['main.c','#define YES\n#ifdef YES\n#include "bad.h"\n#endif\n'],['bad.h','#endif\n']],
                  '#endif has no matching conditional',{file:'bad.h',line:1,column:1}],
-   foreignElse:[[['main.c','#ifndef NO\n#include "bad.h"\n#endif\n'],['bad.h','#else\n']],
+   foreignElse:[[['main.c','#ifndef NO\n#include "bad.h"\n#endif\n'],['bad.h','#else/**/\n']],
                 '#else has no matching conditional',{file:'bad.h',line:1,column:1}],
-   inactiveDuplicateElse:[[['main.c','#ifdef OUTER\n#ifdef INNER\n#else\n#else\n#endif\n#endif\n']],
+   inactiveDuplicateElse:[[['main.c','#ifdef OUTER\n#ifdef INNER\n#else/**/\n#else /* twice */\n#endif\n#endif\n']],
                           '#else after #else',{file:'main.c',line:4,column:1}],
+   elseTailToken:[[['main.c','#include "bad.h"\n'],['bad.h','#if 0\n#else /* ok */ extra\n#endif\n']],
+                  '#else takes no argument',{file:'bad.h',line:2,column:16}],
+   elseTailMasked:[[['main.c','#if 0\n#if 0\n#else /* ok */ extra\n#endif\n#endif\n']],
+                   '#else takes no argument',{file:'main.c',line:3,column:16}],
+   elseTailUnclosed:[[['main.c','#if 0\n#else /*/\n#endif\n']],
+                      '#else takes no argument',{file:'main.c',line:2,column:7}],
+   elseTailCrossLine:[[['main.c','#if 0\n#else /* across\nlines */\n#endif\n']],
+                       '#else takes no argument',{file:'main.c',line:2,column:7}],
    badCondition:[[['main.c','#include "bad.h"\n'],['bad.h','#if 1 || (\n#endif\n']],
                 'expected conditional operand',{file:'bad.h',line:1,column:11}],
    additiveOverflow:[[['main.c','#include "bad.h"\n'],['bad.h','#if 9223372036854775807L + 1\n#endif\n']],
@@ -637,7 +667,8 @@ async function main(){
     throw Error('bad original source map '+JSON.stringify(res));
    diagnostics[k]=res.diagnostic;
   }
-  await checkEndifTrivia();
+  await checkDirectiveTrivia('guards.c','local/guard.h','endif',guarded,guardedBytes);
+  await checkDirectiveTrivia('otherwise.c','local/otherwise.h','else',otherwise,altBytes);
   await checkEnumHeader();
   await checkNumericTail();
   const repeatMacro=await req('macros.c',sources);
@@ -674,6 +705,8 @@ async function main(){
   const repeatAlt=await req('otherwise.c',sources);
   if(repeatAlt.kind!=='object'||h(Buffer.from(repeatAlt.object))!==results.otherwise.sha)
    throw Error('stale conditional state after duplicate error');
+  if(compat&&h((await libcRequest('default')).bytes)!==results.libcCompat.default.sha)
+   throw Error('stale libc-compat state after negative requests');
   const repeat=await req('main.c',sources);
   if(repeat.kind!=='object'||h(Buffer.from(repeat.object))!==results.before.sha)throw Error('stale preprocessor state');
   console.log(JSON.stringify({chrome:b.version(),moduleBytes:q['/cozaic.wasm'][1].length,

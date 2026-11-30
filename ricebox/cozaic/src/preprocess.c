@@ -138,7 +138,7 @@ static void forget_macro(const U8*p,U32 n){
 static int is_end(const U8*p,U32 a,U32 end){
     a=space(p,a,end);return a==end||line_comment(p,a,end);
 }
-/* Opt-in tail grammar after a complete token or a closing directive.
+/* Opt-in tail grammar after a complete token or a no-argument directive.
  * Return the first nontrivia byte (or an unclosed opener), or end. */
 static U32 closed_comment_tail(const U8*p,U32 a,U32 end){
     a=space(p,a,end);
@@ -321,7 +321,8 @@ static U8 *group_flag(Frame *q,U32 i,U8 *bit){
 static int alternate_group(Frame*q,const U8*p,U32 a,U32 end,U32 at){
     const U32 d=q->groups;
     if(!d){error(q->file,at,"#else has no matching conditional");return 0;}
-    if(!is_end(p,a,end)){error(q->file,space(p,a,end),"#else takes no argument");return 0;}
+    a=closed_comment_tail(p,a,end);
+    if(a!=end){error(q->file,a,"#else takes no argument");return 0;}
     U8 bit;U8 *flag=group_flag(q,d-1u,&bit);
     const U8 seen=*flag;
     if(seen&bit){error(q->file,at,"#else after #else");return 0;}

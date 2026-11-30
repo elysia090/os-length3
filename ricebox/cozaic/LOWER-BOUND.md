@@ -3002,3 +3002,66 @@ the dependent object and executable rebuild. Invalid counts
 overflow, unsigned final range, missing tokens and unsupported
 syntax preserve previous outputs. This is not a wall-time or an
 all-ISA lower bound.
+
+## Same-line block trivia after #else
+
+**Boundary.** Once a physical line has been framed and its `#else`
+keyword observed, the tail may contain horizontal trivia, any number
+of same-line closed block comments, and one optional terminal line
+comment. A closing delimiter terminates the first opened comment;
+it does not include the opener's asterisk. Macro tokens, line
+splices, multiline comments, and other directive-tail changes are
+outside this slice.
+
+**Derivation.** The existing scanner maps an admitted tail to its end
+offset and otherwise returns the first nontrivia byte or unclosed
+opener. Substitute its return for the old whitespace/end predicate
+and error-position scan. Before any state change, reject an unmatched
+group or invalid tail. The tail supplies no bit to the existing
+transition: for a well-formed new `#else`, record the same per-depth
+seen bit, keep an outer mask, or switch the current selected/unselected
+arm subject to whether an earlier arm ran. A duplicate stays rejected
+even under an outer mask. Thus stripping the admitted tail comments
+while keeping the physical lines projects to exactly the same emitted
+source, conditional state and dependencies. An unclosed comment or
+a token after a closed comment cannot project to the bare directive:
+they must report their retained source offset. Cozaic still diagnoses
+extra tokens in an outer-masked group and cross-line block comments
+here; pinned GCC accepts those two out-of-contract controls.
+
+At this tail boundary, a long run of inert bytes before a valid closer
+requires linear worst-case byte observations in its length. Partition
+that run into disjoint pairs of ordinary non-delimiter bytes. If a
+pair is entirely unobserved, replacing it by `*/` changes the first
+close and exposes nontrivia later in the tail, yet leaves every
+observation unchanged. The forward existing parser attains linear
+work: it checks one payload byte per loop step, resumes from the
+first valid close, and uses no intermediate source or token copy.
+The existing line framing already supplies the end of a terminal
+line comment; its payload needs no separate tail scan. This is a
+tail-observation bound, not a minimum instruction count for the
+whole compiler or proof that earlier framing can be eliminated.
+
+**Replay.** The native GCC 14.2 build uses the known shared scanner at
+0x4ca0, reached from the new `#else` path at 0x874c. In its payload
+loop 0x4d52 loads one byte and the branch through 0x4d40 remembers
+whether the previous byte was an asterisk. Clang/lld 19.1.7 Wasm
+uses the same shared function (index 74); its payload load at 0x12e00
+and loop record the same two-byte delimiter predicate. A native
+coverage run on the twice-included complete header sees 87 total
+shared-tail calls and 10 `#else` bit writes in both the raw and
+stripped twins. Only four block scans are added to the scan count
+(14 raw vs 10 stripped). The generated target has zero added
+instructions, storage or relocations relative to its numeric
+counterpart; each tested ELF is 1,584 bytes.
+
+The unchanged pinned Linux `libc-compat.h` now works as a quoted
+local header. Pinned GCC 16.2 checks all 21 feature values and types
+under four source configurations, including forced libc/kernel
+gate choices, not an actual build against two different libcs.
+Native and actual sandboxed Chrome 142 agree byte-for-byte with
+the numeric and comment-stripped twins. GNU Make 4.4.1 recompiles
+only the owning object and executable for an isolated XATTR flag
+edit (1 to 0) on a disposable header copy. One hundred generated
+annotated/bare pairs, masked duplicate branches and invalid tails
+check the transition and failure boundary. No wall-time claim.
