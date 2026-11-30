@@ -27,6 +27,7 @@ assert r['first']=='22 3',r
 assert (case/'main.d').read_text()=='main.o: main.c local/defs.h local/deep/params.h\n'
 first=sh('main.o')
 shutil.copy(case/'main.o',out/'main-before.o')
+shutil.copy(case/'other.o',out/'other.o')
 r['deps']=(case/'main.d').read_text().strip()
 times={f:(case/f).stat().st_mtime_ns for f in work}
 r['noOp']=observed(*cmd)

@@ -197,3 +197,89 @@ exact span snapshot into independent transferable storage is still
 needed under this API. The GCC test can instead consume already-owned
 file backing. No browser code loading, V8 physical copying, or wall-time
 lower bound is implied here.
+
+## One literal span for an unchanged preprocessor file
+
+The existing interface owns two different buffers: `pp_feed` accepts
+untrusted file bytes in the raw store (kept for diagnostics), and
+`compiler_input()` holds the dense expanded translation unit. Neither
+buffer is aliased or reinterpreted by this change. The result must keep
+the same bytes, prerequisite order, literal source offsets and error
+precedence. In particular, raw validation of the *whole* requested file
+precedes directive execution or requesting another file.
+
+Let `P` be this valid raw file with byte length `N`, and let `e` be the
+expanded cursor just before entering its frame. The validation sweep
+also recognizes a conservative edit predicate `B(P)=has('#') ∨
+has('/*')` in the bytes it already observes. If `B(P)=0`, the live
+macro table is empty and `N ≤ CAP - e`, then for every original line
+`Lᵢ` (including its LF if present), `plain(Lᵢ)=Lᵢ`: no directive,
+substitution or cross-line comment state is possible. For this frame,
+substitute `concat(plain(Lᵢ)) = concat(Lᵢ) = P`, then
+`end = e + N`. Each former adjacent literal map range obeyed
+`fileOffset = outputOffset - e` and coalesced; substitute one
+`(e,e+N,file,0,literal)` in the same span routine. The exclusive end,
+empty files and the existing EOF separator on included files are
+unchanged. If expansion might exceed capacity, use the ordinary
+line semantics so that the exact first overflowing position is reported.
+
+In the successful unchanged-file case, replacing any unobserved byte
+with NUL would require rejection: a validator must observe the input
+at every coordinate, possibly in wide loads. No **additional**
+line-boundary/token scan is necessary once the edit predicate is
+known. With an independent initially unspecified destination buffer,
+all `N` literal output bytes must be materialized there; this requires
+neither one machine instruction per byte nor a separate copy of an
+already-owned aliased buffer. Borrowing bytes under a different buffer
+contract is a separate question.
+
+**Instruction and branch witness.** Take the 37 raw bytes
+`int identity(void) {\n    return 7;\n}\n` through the real CLI
+`-E -P`. In the uninstrumented x86-64 GCC 14.2.0 `-O2` build, the
+old line search in `pp_feed` (inlined from `advance`) repeats
+`80 3e 0a` (`cmp byte [rsi],0xa`) and `75 f0` (backedge on a
+non-LF). With the same flags the new arm tests the cursor, ORs the
+file flag and macro count, compares `CAP-nout` with the input length,
+then calls the same `put` with `fileOffset=0, literal=1` and updates
+the cursor to EOF. The line loop remains for inputs that require the
+ordinary expansion or its error locations.
+
+In the Clang 19.1.5-wasi-sdk `-O2` Wasm build, the old line search loads with
+`2d 00 00` (`i32.load8_u`), tests LF with `41 0a 46`
+(`i32.const 10; i32.eq`), and branches. The new arm's gates use
+`i32.or; br_if` and `i32.gt_u; br_if`; the fallthrough calls
+`put`, stores the EOF cursor, and branches past the line loop.
+These are actual emitted instructions, not counts of V8 native
+instructions or elapsed time. They can be inspected with the SDK's
+`llvm-objdump -d --disassemble-symbols=pp_feed,put`.
+
+The paired `gcov -bc` check of the real CLI, using `--coverage -O0`
+for `preprocess.c` separately from the uninstrumented disassembly,
+observes the following on the 37-byte witness:
+
+| Source-level event | Before | After |
+| --- | ---: | ---: |
+| Initial raw validation visits | 37 | 37 |
+| LF tests in the separate line search | 37 | 0 |
+| Calls to the per-line scanner | 3 | 0 |
+| Nonempty payload appends | 6 | 1 |
+| Payload bytes written | 37 | 37 |
+
+`test/headers/literal_file.py` compares original and revised exact
+outputs, retained outputs on error, and GCC 16.2.0 mixed link values
+and dependencies for the admitted inputs. Use its `--baseline`
+argument with an executable built before this change.
+`test/headers/chrome.cjs` also compares plain and expanded Worker
+objects with native and checks original header line/column and raw
+error precedence. GCC is the external reference, not a production
+fallback. Code generation is unchanged.
+
+**Not proved by this slice.** The raw validator still performs
+CRLF, splice and trigraph lookahead where needed, and the conservative
+predicate can overclassify quoted/commented markers. The lower bound
+does not cover costs of splitting the editing case, macro lookup,
+include resolution, nonliteral spans, or scan-on-error line/column
+lookup. Nor does it prove an instruction minimum for the append copy,
+the distinct-buffer API versus a borrow, the compiler's own lexing, or
+end-to-end wall time including browser startup. Each needs a separate
+contract and witness before further changes.

@@ -52,10 +52,12 @@ async function main(){
    if(a.kind!=='object'||o.kind!=='object')throw Error(JSON.stringify([a,o]));
    const deps=['main.c','local/defs.h','local/deep/params.h'];
    if(a.dependencies.join('|')!==deps.join('|') || o.dependencies.join('|')!=='other.c')throw Error('bad deps');
-   const bytes=Buffer.from(a.object);
-   if(!bytes.equals(fs.readFileSync(p.join(HEADER_NATIVE,'main-'+lane+'.o'))))throw Error('unmatched native/browser bytes');
+   const bytes=Buffer.from(a.object), plain=Buffer.from(o.object);
+   if(!bytes.equals(fs.readFileSync(p.join(HEADER_NATIVE,'main-'+lane+'.o')))||
+      !plain.equals(fs.readFileSync(p.join(HEADER_NATIVE,'other.o'))))
+    throw Error('unmatched native/browser bytes');
    const mainObject=p.join(out,'main-'+lane+'.o'), otherObject=p.join(out,'other.o');
-   fs.writeFileSync(mainObject,bytes);fs.writeFileSync(otherObject,Buffer.from(o.object));
+   fs.writeFileSync(mainObject,bytes);fs.writeFileSync(otherObject,plain);
    const linked=p.join(out,'app-'+lane);
    cp.execFileSync(process.env.CC||'cc',[p.join(fixture,'driver.c'),mainObject,otherObject,'-o',linked]);
    const actual=cp.execFileSync(linked,{encoding:'utf8'}).trim();
@@ -68,12 +70,17 @@ async function main(){
    argMacro:[[['main.c','#define F(x) 1\n']],'object-like'],
    cycle:[[['main.c','#include "nested.h"\n'],['nested.h','#include "nested.h"\n']],'include cycle'],
    missing:[[['main.c','#include "not-provided.h"\n']],'missing supplied'],
-   diag:[[['main.c','#include "bad.h"\n'],['bad.h','#define Y 4u\nunsigned f(void){return J;}']],'unknown variable']
+   diag:[[['main.c','#include "bad.h"\n'],['bad.h','#define Y 4u\nunsigned f(void){return J;}']],
+         'unknown variable',{file:'bad.h',line:2}],
+   literalDiag:[[['main.c','#include "bad.h"\n'],['bad.h','// comment\r\n   long off;\r\n']],
+                'C keyword outside',{file:'bad.h',line:2,column:4}],
+   validateBeforeInclude:[[['main.c','#include "not-provided.h"\n \0\n']],
+                          'source must be non-NUL ASCII',{file:'main.c',line:2,column:2}],
   };
-  for(const [k,[f,msg]] of Object.entries(variants)){
+ for(const [k,[f,msg,location]] of Object.entries(variants)){
    const res=await req('main.c',f);
    if(res.kind!=='reject'||!res.diagnostic.reason.includes(msg))throw Error(JSON.stringify(res));
-   if(k==='diag'&&(res.diagnostic.file!=='bad.h'||res.diagnostic.line!==2))
+   if(location&&Object.entries(location).some(([a,b])=>res.diagnostic[a]!==b))
     throw Error('bad original source map '+JSON.stringify(res));
    diagnostics[k]=res.diagnostic;
   }

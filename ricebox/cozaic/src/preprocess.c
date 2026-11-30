@@ -7,7 +7,7 @@ unsigned char *compiler_input(void);
 enum { CAP=128*1024, RAW=256*1024, FILES=PP_FILES, DEPTH=16, MAP=4096, MAC=128, MAC_NAME=64, MAC_VALUE=16 };
 #define NO_FILE ((U32)-1)
 
-typedef struct { U8 name[PP_PATH_CAP]; U32 start,n; int once; } File;
+typedef struct { U8 name[PP_PATH_CAP]; U32 start,n; int once,structured; } File;
 typedef struct { U32 file,pos; int comment; } Frame;
 typedef struct { U32 lo,hi,file,off; int literal; } Span;
 typedef struct { U8 name[MAC_NAME],value[MAC_VALUE]; U32 name_n,value_n; } Macro;
@@ -179,6 +179,15 @@ static U32 advance(void){
             if(nf>1&&s->n&&p[s->n-1]!='\n')put(&newline,1,q->file,s->n,0);
             --nf;continue;
         }
+        /* No directives, substitutions, or multiline comment state.
+         * A single literal span coalesces exactly like the individual
+         * lines. Keep the detailed path if the fit check fails, because
+         * the first overflowing line determines the diagnostic. */
+        if(!q->pos&&!s->structured&&!nmac&&s->n<=CAP-nout){
+            put(p,s->n,q->file,0,1);
+            q->pos=s->n;
+            continue;
+        }
         U32 a=q->pos,end=a;
         while(end<s->n&&p[end]!='\n')end++;
         q->pos=end+(end<s->n);
@@ -249,21 +258,27 @@ U32 pp_feed(U32 n){
     File*s=files+file;
     copy(s->name,needed,slen(needed)+1);s->start=nraw;s->n=n;s->once=0;nraw+=n;
     const U8*p=raw+s->start;
+    int structured=0;
     for(U32 i=0;i<n;i++){
-        if(!p[i]||p[i]>=128){error(file,i,"source must be non-NUL ASCII");return status;}
-        if(p[i]=='\r'&&(i+1==n||p[i+1]!='\n')){
+        const U32 c=p[i];
+        if(!c||c>=128){error(file,i,"source must be non-NUL ASCII");return status;}
+        if(c=='\r'&&(i+1==n||p[i+1]!='\n')){
             error(file,i,"only LF or CRLF source lines are supported");return status;
         }
-        if(p[i]=='\\'){
+        if(c=='\\'){
             U32 j=i+1;while(j<n&&horizontal(p[j]))++j;
             if(j<n&&p[j]=='\n'){
                 error(file,i,"line splicing is not supported");return status;
             }
         }
-        if(p[i]=='?'&&i+1<n&&p[i+1]=='?'){
+        if(c=='?'&&i+1<n&&p[i+1]=='?'){
             error(file,i,"trigraph sequences are not supported");return status;
         }
+        /* The next byte is needed only after a slash. False positives in
+         * quotes/comments are fine; a missing opening pair is not. */
+        if(c=='#'||(c=='/'&&i+1<n&&p[i+1]=='*'))structured=1;
     }
+    s->structured=structured;
     frame(file,diag_file,diag_off);
     return status==PP_ERROR?status:advance();
 }
