@@ -64,14 +64,17 @@ PYTHONDONTWRITEBYTECODE=1 python3 ricebox/cozaic/test/abi/run.py \
   --cozaic "$out/bin/cozaic" --header --report "$out/abi"
 python3 ricebox/cozaic/test/cli/test_cli.py --core ricebox/cozaic/src/compiler.c
 sh ricebox/cozaic/test/abi/stack/run.sh "$out/bin/cozaic"
+sh ricebox/cozaic/test/abi/pair/run.sh "$out/bin/cozaic"
 python3 ricebox/cozaic/test/abi/data/run.py --compiler "$out/bin/cozaic"
 COZAIC_WASM="$out/bin/cozaic.wasm" COZAIC_CLI="$out/bin/cozaic" OUT_DIR="$out/chrome" \
   node ricebox/cozaic/test/browser/prove.cjs ricebox/cozaic/test/abi/fixture/core.c \
   ricebox/cozaic/test/abi/fixture/peer.c ricebox/cozaic/test/abi/stack/stack.c \
-  ricebox/cozaic/test/abi/data/consume.c ricebox/cozaic/test/abi/data/define.c
+  ricebox/cozaic/test/abi/data/consume.c ricebox/cozaic/test/abi/data/define.c \
+  ricebox/cozaic/test/abi/pair/aggregate.c
 PYTHONDONTWRITEBYTECODE=1 python3 ricebox/cozaic/test/abi/link_objects.py \
   --objects "$out/chrome" --report "$out/browser-abi"
 sh ricebox/cozaic/test/abi/stack/run.sh "$out/chrome/stack.o"
+sh ricebox/cozaic/test/abi/pair/run.sh "$out/chrome/aggregate.o"
 python3 ricebox/cozaic/test/abi/data/run.py --objects "$out/chrome"
 python3 ricebox/cozaic/test/headers/make.py \
   --compiler "$out/bin/cozaic" --results "$out/headers-native"
@@ -96,8 +99,12 @@ GOT-relative references. Definitions require an explicit integer literal.
 The tests link GCC and Cozaic definitions and references in both
 directions, in an ordinary PIE and a shared library.
 
+Tagged or typedef structures of exactly two `int` / `unsigned` members
+occupy one SysV integer eightbyte. Register and stack calls, return, local
+assignment and member access are tested both directions with GCC.
+
 This does not implement system headers, include guards, `-I`, function-like
-macros, general preprocessing, aggregate ABI, tentative/array data definitions,
+macros, general preprocessing or aggregate ABI, tentative/array data definitions,
 assembly mode `-S`, linking, or C++.
 
 The narrow `-E -P` mode emits preprocessed source from the same state

@@ -12,15 +12,16 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
 #define LIM_AST 8192u
 #define LIM_FN 128u
 #define LIM_DATA 128u
+#define LIM_PAIR 16u
 #define LIM_LOCAL 96u
 #define ABI_REG_ARGS 6u
 #define LIM_ARGS 16u
 #define LIM_DEPTH 96u
 #define LIM_RELOC 32768u
 
-enum { TY_INT=0,TY_UINT=1,TY_VOID=2 };
+enum { TY_INT=0,TY_UINT=1,TY_VOID=2,TY_PAIR=3 };
 enum { T_END=0,T_ID=256,T_NUMBER,T_INT,T_UNSIGNED,T_VOID,T_RETURN,T_IF,T_ELSE,T_WHILE,T_FOR,T_CONST,
-       T_BREAK,T_CONTINUE,T_EXTERN,T_LOG_AND,T_LOG_OR,T_EQ,T_NE,T_LE,T_GE,T_SHL,T_SHR,T_INC,T_DEC,
+       T_BREAK,T_CONTINUE,T_EXTERN,T_TYPEDEF,T_STRUCT,T_LOG_AND,T_LOG_OR,T_EQ,T_NE,T_LE,T_GE,T_SHL,T_SHR,T_INC,T_DEC,
        T_ADD_EQ,T_SUB_EQ,T_MUL_EQ,T_DIV_EQ,T_REM_EQ,T_AND_EQ,T_OR_EQ,T_XOR_EQ,T_SHL_EQ,T_SHR_EQ };
 typedef struct {U32 offset,value; U16 len,kind; U8 uns;} Tok;
 typedef struct {U32 n,cap; U8 *p;} Buf;
@@ -59,10 +60,12 @@ static U32 word(U32 a,U32 n){
     if(isword(a,n,"break"))return T_BREAK;
     if(isword(a,n,"continue"))return T_CONTINUE;
     if(isword(a,n,"extern"))return T_EXTERN;
+    if(isword(a,n,"typedef"))return T_TYPEDEF;
+    if(isword(a,n,"struct"))return T_STRUCT;
     static const char *const reserved[]={
         "auto","case","char","default","do","double","enum","float","goto",
-        "inline","long","register","restrict","short","signed","sizeof","static","struct",
-        "switch","typedef","union","volatile","_Alignas","_Alignof","_Atomic","_Bool",
+        "inline","long","register","restrict","short","signed","sizeof","static",
+        "switch","union","volatile","_Alignas","_Alignof","_Atomic","_Bool",
         "_Complex","_Generic","_Imaginary","_Noreturn","_Static_assert","_Thread_local"
     };
     for(U32 j=0;j<sizeof reserved/sizeof *reserved;j++)if(isword(a,n,reserved[j])){
@@ -144,7 +147,7 @@ static void lex(void){
                 case '%':if(d=='=')k=T_REM_EQ;break;
                 case '^':if(d=='=')k=T_XOR_EQ;break;
                 case '(' :case ')' :case '{' :case '}' :case '[' :case ']' :
-                case ';' :case ',' :case '~' : case '?':case ':':break;
+                case ';' :case ',' :case '~' : case '?':case ':':case '.':break;
                 default:fail(a,"character outside limited-C token grammar");break;
             }
             if(k!=c){
@@ -159,14 +162,41 @@ static void lex(void){
 static U32 cur(void){return tok[pos].kind;}
 static int take(U32 k){if(cur()==k){++pos;return 1;}return 0;}
 static U32 need(U32 k,const char*s){const U32 i=pos;if(!take(k))fail(tok[pos].offset,s);return i;}
+typedef struct { U32 tag,alias,field[2],scalar[2]; } Pair;
+static Pair pair[LIM_PAIR];
+static U32 ntypes;
+static int agg(U32 type){return type>=TY_PAIR;}
+static int names(U32 a,U32 b){return same(tok[a].offset,tok[a].len,tok[b].offset,tok[b].len);}
+static int pair_lookup(U32 name,int is_tag){
+    for(U32 i=0;i<ntypes;i++){
+        U32 other=is_tag?pair[i].tag:pair[i].alias;
+        /* token index zero can be the leading typedef/struct keyword,
+         * never an alias or tag name position */
+        if(other&&names(name,other))return (int)i;
+    }
+    return -1;
+}
 static U32 type(int allow_void){
-    if(take(T_CONST)){fail(tok[pos-1].offset,"const-qualified types are not implemented");return TY_INT;}
+    if(take(T_CONST)){fail(tok[pos-1].offset,"const-qualified automatic/parameter types outside subset");return TY_INT;}
     if(take(T_INT))return TY_INT;
     if(take(T_UNSIGNED)){take(T_INT);return TY_UINT;}
     if(allow_void&&take(T_VOID))return TY_VOID;
-    fail(tok[pos].offset,"expected int or unsigned int");return TY_INT;
+    if(take(T_STRUCT)){
+        U32 name=need(T_ID,"expected pair struct tag");
+        int i=pair_lookup(name,1);
+        if(i<0){fail(tok[name].offset,"unknown pair struct tag");return TY_INT;}
+        return TY_PAIR+(U32)i;
+    }
+    if(cur()==T_ID){
+        int i=pair_lookup(pos,0);
+        if(i>=0){++pos;return TY_PAIR+(U32)i;}
+    }
+    fail(tok[pos].offset,"expected int, unsigned int, or declared pair type");return TY_INT;
 }
-static int is_type(U32 k){return k==T_INT||k==T_UNSIGNED||k==T_CONST||k==T_VOID;}
+static int is_type(U32 k){
+    return k==T_INT||k==T_UNSIGNED||k==T_CONST||k==T_VOID||k==T_STRUCT||
+           (k==T_ID&&pair_lookup(pos,0)>=0);
+}
 
 typedef struct {
     U32 name,nparam,param[LIM_ARGS],pty[LIM_ARGS],ty,begin,end,declared;
@@ -176,14 +206,16 @@ static Fn fn[LIM_FN];
 typedef struct { U32 name,ty,value,offset; int readonly,defined,used; } Data;
 static Data data[LIM_DATA];
 static U32 nd;
-static int names(U32 a,U32 b){return same(tok[a].offset,tok[a].len,tok[b].offset,tok[b].len);}
+
 static int findfn(U32 name){for(U32 i=0;i<nf;++i)if(names(name,fn[i].name))return (int)i;return -1;}
 static int finddata(U32 name){
     for(U32 i=0;i<nd;i++)if(names(name,data[i].name))return (int)i;
     return -1;
 }
 static void data_decl(U32 name,U32 ty,int readonly,int ext){
-    if(ty==TY_VOID||findfn(name)>=0){fail(tok[name].offset,"invalid or conflicting scalar data declaration");return;}
+    if(ty>TY_UINT||findfn(name)>=0||pair_lookup(name,0)>=0){
+        fail(tok[name].offset,"only int/unsigned scalar global data is supported");return;
+    }
     int prior=finddata(name);
     if(prior<0){
         if(nd>=LIM_DATA){fail(tok[name].offset,"too many global scalar symbols");return;}
@@ -202,14 +234,40 @@ static void data_decl(U32 name,U32 ty,int readonly,int ext){
     d->value=minus?0u-tok[n].value:tok[n].value;
     d->defined=1;
 }
+static void declare_pair(int alias_required){
+    need(T_STRUCT,"only typedef of a two-integer struct is supported");
+    Pair p={0};
+    if(cur()==T_ID)p.tag=pos++;
+    if(!alias_required&&!p.tag){fail(tok[pos].offset,"expected pair struct tag");return;}
+    need('{',"expected inline pair definition");
+    p.scalar[0]=type(0);p.field[0]=need(T_ID,"expected first pair member");
+    if(take(','))p.scalar[1]=p.scalar[0];
+    else{need(';',"expected ; after first pair member");p.scalar[1]=type(0);}
+    p.field[1]=need(T_ID,"expected second pair member");
+    need(';',"expected ; after second pair member");
+    need('}',"a pair is exactly two 32-bit integer members");
+    if(alias_required)p.alias=need(T_ID,"expected pair typedef name");
+    need(';',"expected ; after pair definition");
+    if(errmsg)return;
+    if(p.scalar[0]>TY_UINT||p.scalar[1]>TY_UINT||names(p.field[0],p.field[1])){
+        fail(tok[p.field[0]].offset,"pair members must be two differently named int/unsigned fields");return;
+    }
+    if(ntypes==LIM_PAIR||(p.tag&&pair_lookup(p.tag,1)>=0)||
+       (p.alias&&(pair_lookup(p.alias,0)>=0||findfn(p.alias)>=0||finddata(p.alias)>=0))){
+        fail(tok[p.alias?p.alias:p.tag].offset,"conflicting or excessive pair types");return;
+    }
+    pair[ntypes++]=p;
+}
 static void declarations(void){
-    pos=nf=nd=0;
+    pos=nf=nd=ntypes=0;
     while(cur()!=T_END&&!errmsg){
+        if(take(T_TYPEDEF)){declare_pair(1);continue;}
+        if(cur()==T_STRUCT&&tok[pos+1].kind==T_ID&&tok[pos+2].kind=='{'){declare_pair(0);continue;}
         int ext=take(T_EXTERN),readonly=take(T_CONST);
         U32 ty=type(1),name=need(T_ID,"expected declaration name");
         if(errmsg)break;
         if(!take('(')){data_decl(name,ty,readonly,ext);continue;}
-        if(readonly||finddata(name)>=0){fail(tok[name].offset,"invalid or conflicting function declaration");break;}
+        if(readonly||finddata(name)>=0||pair_lookup(name,0)>=0){fail(tok[name].offset,"invalid or conflicting function declaration");break;}
         U32 n=0,pn[LIM_ARGS],pt[LIM_ARGS];
         if(cur()==T_VOID&&tok[pos+1].kind==')')++pos;
         else if(cur()==')'){fail(tok[pos].offset,"use (void) for a zero-argument prototype");break;}
@@ -237,7 +295,7 @@ static void declarations(void){
     if(!(nf||nd)&&!errmsg)fail(0,"empty translation unit");
 }
 
-enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE };
+enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE,A_MEMBER,A_PAIR };
 typedef struct {U32 kind,ty,op,ast1,ast2,ast3,value,narg,args[LIM_ARGS];} N;
 static N ast[LIM_AST];
 static U32 na;
@@ -258,22 +316,44 @@ static int varno(Build *x,U32 n){for(U32 j=x->vn;j>0;--j)if(names(x->v[j-1].name
 static U32 define(Build*x,U32 name,U32 ty,U32 count,U32 base){
     if(x->vn>=LIM_LOCAL){fail(tok[name].offset,"too many live variables");return 0;}
     for(U32 j=base;j<x->vn;j++)if(names(x->v[j].name,name)){fail(tok[name].offset,"duplicate variable");return 0;}
-    U32 words=count?count:1u;
+    if(pair_lookup(name,0)>=0){fail(tok[name].offset,"the pair typedef name is reserved");return 0;}
+    if(agg(ty)&&count){fail(tok[name].offset,"arrays of pairs are not supported");return 0;}
+    U32 words=count?count:agg(ty)?2u:1u;
     if(words>2048u||x->frame+words*4u>32768u){fail(tok[name].offset,"automatic array frame exceeds capacity");return 0;}
     x->frame+=words*4u;
     x->v[x->vn]=(Var){name,ty,count,0u-x->frame};
     return x->vn++;
 }
-static void integer(U32 n){if(n&&ast[n].ty==TY_VOID)fail(tok[pos].offset,"expected an integer value");}
+static void integer(U32 n){if(n&&ast[n].ty>TY_UINT)fail(tok[pos].offset,"expected an integer value");}
+static void matches(U32 n,U32 ty){
+    if(!n)return;
+    if(agg(ty)){
+        if(ast[n].ty!=ty)fail(tok[pos].offset,"expected matching pair type");
+    }else integer(n);
+}
 static int writable(U32 n){
     N *v=ast+n;
-    return v->kind==A_VAR||v->kind==A_INDEX||(v->kind==A_DATA&&!data[v->value].readonly);
+    return v->kind==A_VAR||v->kind==A_INDEX||(v->kind==A_DATA&&!data[v->value].readonly)||
+           (v->kind==A_MEMBER&&ast[v->ast1].kind==A_VAR);
 }
 static U32 convert(U32 a,U32 b){return a==TY_UINT||b==TY_UINT?TY_UINT:TY_INT;}
 static U32 expression(Build*,U32);
+static U32 pair_values(Build*x,U32 ty){
+    need('{',"expected pair initializer");
+    U32 a=expression(x,1);integer(a);need(',',"expected second pair value");
+    U32 b=expression(x,1);integer(b);take(',');
+    need('}',"expected closing pair initializer brace");
+    return op_ast(A_PAIR,0,ty,a,b,0);
+}
 static U32 primary(Build*x){
     U32 n=0;
-    if(take('(')){n=expression(x,1);need(')',"expected )");}
+    if(take('(')){
+        if(is_type(cur())){
+            U32 ty=type(0);need(')',"expected ) after pair type");
+            if(!agg(ty)){fail(tok[pos].offset,"only compound pair literals are supported after a type");return 0;}
+            n=pair_values(x,ty);
+        }else{n=expression(x,1);need(')',"expected )");}
+    }
     else if(cur()==T_NUMBER){U32 p=pos++;n=leaf(A_CONST,tok[p].uns?TY_UINT:TY_INT,tok[p].value);}
     else if(cur()==T_ID){
         U32 k=pos++;
@@ -282,7 +362,7 @@ static U32 primary(Build*x){
             int f=findfn(k);
             if(f<0){fail(tok[k].offset,"unknown function");return 0;}
             U32 a[LIM_ARGS],ac=0;
-            if(!take(')')){do{if(ac==LIM_ARGS){fail(tok[k].offset,"too many call arguments");break;}a[ac]=expression(x,1);integer(a[ac++]);}while(!errmsg&&take(','));
+            if(!take(')')){do{if(ac==LIM_ARGS){fail(tok[k].offset,"too many call arguments");break;}a[ac]=expression(x,1);if(ac<fn[f].nparam)matches(a[ac],fn[f].pty[ac]);++ac;}while(!errmsg&&take(','));
                 need(')',"expected ) after arguments");}
             if(ac!=fn[f].nparam){fail(tok[k].offset,"wrong number of call arguments");return 0;}
             n=leaf(A_CALL,fn[f].ty,(U32)f);ast[n].narg=ac;for(U32 i=0;i<ac;i++)ast[n].args[i]=a[i];
@@ -302,9 +382,17 @@ static U32 primary(Build*x){
             }
         }
     }else {fail(tok[pos].offset,"unsupported or missing expression");return 0;}
+    while(!errmsg&&take('.')){
+        U32 name=need(T_ID,"expected pair member name");
+        if(!agg(ast[n].ty)){fail(tok[name].offset,"member access requires a pair");return 0;}
+        const Pair*p=&pair[ast[n].ty-TY_PAIR];
+        U32 which=names(name,p->field[0])?0:names(name,p->field[1])?1:2;
+        if(which>1){fail(tok[name].offset,"unknown pair member");return 0;}
+        n=op_ast(A_MEMBER,0,p->scalar[which],n,0,0);ast[n].value=which*4u;
+    }
     if(cur()==T_INC||cur()==T_DEC){
         U32 k=pos++;
-        if(!writable(n)){fail(tok[k].offset,"increment needs a writable scalar lvalue");return 0;}
+        if(!writable(n)||agg(ast[n].ty)){fail(tok[k].offset,"increment needs a writable scalar lvalue");return 0;}
         n=op_ast(A_CHANGE,tok[k].kind,ast[n].ty,n,0,0);ast[n].value=1;
     }
     return n;
@@ -341,15 +429,18 @@ static U32 expression(Build*x,U32 min){
     U32 n=unary(x);
     while(!errmsg){
         U32 k=cur(),p=prec(k);if(!p||p<min)break;++pos;
-        integer(n);
         if(k=='?'){
+            integer(n);
             U32 a=expression(x,1);need(':',"expected : in conditional");U32 b=expression(x,p);
             integer(a);integer(b);n=op_ast(A_CHOICE,k,convert(ast[a].ty,ast[b].ty),n,a,b);continue;
         }
-        U32 b=expression(x,p+(p!=1));integer(b);
-        if(p==1){if(!writable(n))fail(tok[pos].offset,"assignment needs a writable scalar lvalue");
+        U32 b=expression(x,p+(p!=1));
+        if(p==1){
+            if(!writable(n))fail(tok[pos].offset,"assignment needs a writable lvalue");
+            if(agg(ast[n].ty)&&k!='=')fail(tok[pos].offset,"compound assignment only for integers");
+            matches(b,ast[n].ty);
             n=op_ast(A_ASSIGN,k,ast[n].ty,n,b,0);
-        }else{U32 ty=(p>=8&&p<=9)||(p==3||p==4)?TY_INT:(p==10?ast[n].ty:convert(ast[n].ty,ast[b].ty));
+        }else{integer(n);integer(b);U32 ty=(p>=8&&p<=9)||(p==3||p==4)?TY_INT:(p==10?ast[n].ty:convert(ast[n].ty,ast[b].ty));
             n=op_ast(A_BINARY,k,ty,n,b,0);}
     }
     --count_depth;return n;
@@ -390,8 +481,8 @@ static void pop(Build*x,Buf*b,U32 r){
     put(b,0x58+(r&7u));
     if(!x->sp)fail(0,"unbalanced internal stack");else --x->sp;
 }
-static void frame_store(Buf*b,U32 r,U32 disp){
-    if(r>=8u)put(b,0x44);
+static void frame_store(Buf*b,U32 r,U32 disp,int full){
+    if(full||r>=8u)put(b,0x40u|(full?8u:0u)|(r>=8u?4u:0u));
     op2(b,0x89,0x85|((r&7u)<<3));le32(b,disp);
 }
 static U32 abi_reg(U32 i){static const U8 regs[]={7,6,2,1,8,9};return regs[i];}
@@ -442,6 +533,11 @@ static void emit_ref(Buf*b,U32 index,U32 kind){
 }
 static void address(Build*x,Buf*b,U32 id,U32 depth){
     const N*n=&ast[id];
+    if(n->kind==A_MEMBER){
+        address(x,b,n->ast1,depth+1);
+        if(n->value){op4(b,0x48,0x83,0xc2,n->value);}
+        return;
+    }
     if(n->kind==A_DATA){
         op3(b,0x48,0x8b,0x15); /* mov rdx,[rip+disp32] to obtain global address */
         emit_ref(b,n->value,REL_GOTPCREL);data[n->value].used=1;return;
@@ -486,7 +582,21 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
     const N*n=&ast[id];const U32 a=n->ast1,c=n->ast2,k=n->op;
     switch(n->kind){
     case A_CONST:imm(b,n->value);return;
-    case A_VAR:op2(b,0x8b,0x85);le32(b,x->v[n->value].offset);return;
+    case A_VAR:
+        if(agg(n->ty))put(b,0x48);
+        op2(b,0x8b,0x85);le32(b,x->v[n->value].offset);return;
+    case A_MEMBER:
+        if(ast[a].kind==A_VAR){address(x,b,id,depth);op2(b,0x8b,0x02);}
+        else{
+            emit(x,b,a,depth+1);
+            if(n->value)op4(b,0x48,0xc1,0xe8,32);
+            else op2(b,0x89,0xc0);
+        }
+        return;
+    case A_PAIR:
+        emit(x,b,a,depth+1);op2(b,0x89,0xc0);push(x,b,0);
+        emit(x,b,c,depth+1);op4(b,0x48,0xc1,0xe0,32);
+        pop(x,b,1);op3(b,0x48,0x09,0xc8);return;
     case A_INDEX:case A_DATA:address(x,b,id,depth);op2(b,0x8b,0x02);return;
     case A_CALL:call(x,b,n,depth);return;
     case A_UNARY:
@@ -520,7 +630,7 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
             U32 op=compound(k);
             pop(x,b,1);binop(b,op,(op==T_SHL||op==T_SHR?ast[a].ty:convert(ast[a].ty,ast[c].ty))==TY_UINT);
         }
-        pop(x,b,2);op2(b,0x89,0x02);
+        pop(x,b,2);if(agg(n->ty))put(b,0x48);op2(b,0x89,0x02);
         return;
     }
     case A_CHANGE:
@@ -556,8 +666,8 @@ static void decl_stmt(Build*x,Buf*b,U32 base){
         U32 val=define(x,name,ty,count,base);
         if(take('=')){
             if(count){fail(tok[name].offset,"array initializers are not supported");return;}
-            na=0;U32 n=expression(x,1);integer(n);
-            emit(x,b,n,0);frame_store(b,0,x->v[val].offset);
+            na=0;U32 n=agg(ty)&&cur()=='{'?pair_values(x,ty):expression(x,1);matches(n,ty);
+            emit(x,b,n,0);frame_store(b,0,x->v[val].offset,agg(ty));
         }
     }while(!errmsg&&take(','));
     need(';',"expected ; after declaration");
@@ -581,7 +691,7 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
         decl_stmt(x,b,scope_base);return;
     }
     if(take(T_RETURN)){
-        if(x->f->ty!=TY_VOID)condition(x,b);
+        if(x->f->ty!=TY_VOID){na=0;U32 n=expression(x,1);matches(n,x->f->ty);emit(x,b,n,0);}
         need(';',"expected ; after return");end_function(b);return;
     }
     if(take(T_IF)){
@@ -645,10 +755,12 @@ static void body(Fn*f){
     op4(b,0x55,0x48,0x89,0xe5);op3(b,0x48,0x81,0xec);U32 frame=hole(b);
     for(U32 i=0;i<f->nparam;i++){
         U32 v=define(&x,f->param[i],f->pty[i],0,0);
-        if(i<ABI_REG_ARGS)frame_store(b,abi_reg(i),x.v[v].offset);
+        const int full=agg(f->pty[i]);
+        if(i<ABI_REG_ARGS)frame_store(b,abi_reg(i),x.v[v].offset,full);
         else {
+            if(full)put(b,0x48);
             op2(b,0x8b,0x85);le32(b,16u+8u*(i-ABI_REG_ARGS));
-            frame_store(b,0,x.v[v].offset);
+            frame_store(b,0,x.v[v].offset,full);
         }
     }
     statement(&x,b,0,0,0);
