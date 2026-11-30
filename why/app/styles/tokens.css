@@ -216,6 +216,7 @@ body {
   --forge-work-grain: #1e2b31;
   --forge-work-ink: var(--nighthawks-paper);
   --forge-work-quiet: #b2a48f;
+  --home-repo-delete: #f87b78;
 }
 
 /* Home and Forge Search share their paper and pigments without recoloring either desk. */

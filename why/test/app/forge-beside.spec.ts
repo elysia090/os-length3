@@ -350,7 +350,7 @@ test('repo rename keeps both Forge views on the new repo, and their edit survive
   const repos = app.main.getByRole('region', {name: 'Repos'});
   await repos.getByRole('button', {name: 'Actions for pine'}).click();
   const menu = repos.getByRole('menu', {name: 'Actions for pine'});
-  await menu.getByRole('menuitem', {name: 'Rename', exact: true}).click();
+  await menu.getByRole('menuitem', {name: 'Rename…', exact: true}).click();
   const name = menu.getByRole('textbox', {name: 'New name', exact: true});
   await name.fill('cedar');
   await name.press('Enter');

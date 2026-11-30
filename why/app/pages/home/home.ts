@@ -55,7 +55,7 @@ export function home(ctx: Context): Node[] {
   // while there are any). The servers are a count that goes to Server, where they are.
   const create = h('button', {class: 'home-repos-create', type: 'button'}, t('New repo'), h('span', {'aria-hidden': 'true'}, '→'));
   create.addEventListener('click', () => void ctx.go('new-repo'));
-  const repos = h('section', {class: 'section home-repos-sec', 'aria-labelledby': 'repos-title'},
+  const repos = h('section', {id: 'home-repo-section', class: 'section home-repos-sec', 'aria-labelledby': 'repos-title'},
     h('h2', {id: 'repos-title'}, t('Repos')), grid, h('div', {class: 'home-repos-footer'}, create));
   const waits = h('div', {class: 'home-waits'}, lately(ctx), pluginArea(), agentCards((repo, issue) => {
     void import('../git/git.ts').then((g) => { g.showIssue(repo, issue.replace(/^issue\//, '')); void ctx.go('git'); });
@@ -228,14 +228,23 @@ function lately(ctx: Context): HTMLElement {
   return box;
 }
 
-/** A count that goes to its section (`title` its heading's id): scrolled to, its heading lit as it lands. */
-function toSection(count: HTMLElement, title: string): HTMLElement {
-  const b = h('button', {type: 'button', class: 'count-go'}, count);
+/** The count leads to the existing repo choices, never opens a repo itself. */
+function toRepos(count: HTMLElement): HTMLElement {
+  const b = h('button', {type: 'button', class: 'count-go', 'aria-controls': 'home-repo-section'}, count);
   b.addEventListener('click', () => {
-    const head = document.getElementById(title);
-    if (!head) return;
-    head.closest('section')?.scrollIntoView({block: 'start'}); // (at once, DESIGN §8)
-    head.classList.remove('landed'); void head.offsetWidth; head.classList.add('landed');
+    const section = document.getElementById('home-repo-section');
+    const list = section?.querySelector<HTMLElement>('.home-repos');
+    if (!section || !list) return;
+    const inset = document.querySelector<HTMLElement>('.home-portrait .forge-places-key')?.getBoundingClientRect().bottom ?? 0;
+    const show = section.getBoundingClientRect();
+    if (show.top < inset || show.bottom > window.innerHeight) section.scrollIntoView({block: 'nearest'});
+    const clip = list.getBoundingClientRect();
+    const choices = [...list.querySelectorAll<HTMLElement>('.card-open')];
+    const first = choices.find(row => {
+      const r = row.getBoundingClientRect();
+      return r.top >= clip.top - 1 && r.bottom <= clip.bottom + 1;
+    });
+    (first ?? choices[0] ?? section.querySelector<HTMLElement>('.home-repos-create'))?.focus({preventScroll: true});
   });
   return b;
 }
@@ -344,7 +353,7 @@ function profileHeader(count: HTMLElement, owner: boolean, ctx: Context): HTMLEl
   const bioAsk = h('button', {type: 'button', class: 'bio-ask'}, t('Short bio'));
   const said = h('p', {class: 'error', role: 'alert'});
   // Each count is the way to what it counts (as a profile's counts are): pressed, there it is.
-  const counts = h('p', {class: 'counts'}, toSection(count, 'repos-title'), toServer(servers0(), ctx));
+  const counts = h('p', {class: 'counts'}, toRepos(count), toServer(servers0(), ctx));
   const identity = h('div', {class: 'identity'}, name, handle, bio, owner ? bioAsk : null, counts, said);
   const header = h('section', {class: 'profile'}, identity);
   /** The name the person signed in with and their username there, as last known ('' signed out, or not yet). */

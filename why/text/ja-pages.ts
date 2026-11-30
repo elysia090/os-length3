@@ -89,6 +89,7 @@ export default {
   'Fix: Task description': 'Fix: やること',
   'What’s next?': '次は何をしますか？',
   'Next TODO': '次のタスク',
+  'Delete repository…': 'リポジトリを削除…',
   'Delete {item}': '{item}を削除',
   'this item': 'この項目',
   'Clear completed': '完了済みを削除',

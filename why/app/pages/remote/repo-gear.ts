@@ -85,9 +85,9 @@ export function repoGear(ctx: Context, repo: string, w: GearWays, here = true): 
     const busy = holds === 'busy' ? t('A process is currently running in Prompt') : null;
     // Only what can be done here is offered (a renamed repo the Remote knows by its name is not, nor freeing one with
     // no Remote to keep it): the list says what can be, not why the rest cannot. What is done for good stands last,
-    // in red, after a rule.
+    // in red, separate from the other actions.
     const rows: HTMLElement[] = [];
-    if (signedIn) {
+    if (signedIn && (!w.pinned || there)) {
       const place = menuItem(t('View on Remote'), 'remote');
       place.addEventListener('click', () => { show(false); openRepoPlace(ctx, repo); });
       rows.push(place);
@@ -115,7 +115,7 @@ export function repoGear(ctx: Context, repo: string, w: GearWays, here = true): 
       rows.push(fetch, problem);
     }
     if (here && !there) {
-      const rename = menuItem(t('Rename'), 'pen');
+      const rename = menuItem(w.pinned ? `${t('Rename')}…` : t('Rename'), 'pen');
       rename.disabled = !!busy;
       rename.addEventListener('click', () => renameIn(rename, holds === 'idle'));
       rows.push(rename);
@@ -124,12 +124,18 @@ export function repoGear(ctx: Context, repo: string, w: GearWays, here = true): 
     // keeps it here (changes the Remote lacks, a Prompt with something running), as it is read.
     const free = here && signedIn ? menuItem(t('Remove from device (free space)'), 'free') : null;
     if (free) { free.disabled = true; rows.push(free); }
-    const del = menuItem(t('Delete'), 'trash', true);
+    const del = menuItem(t(w.pinned ? 'Delete repository…' : 'Delete'), 'trash', true);
     del.disabled = !!busy;
     del.addEventListener('click', () => (there ? askRemote(del, there.offAt ? 'discard' : 'delete', holds === 'idle') : askHere(del, holds === 'idle')));
-    rows.push(menuRule(), del, ...(busy ? [note(busy)] : []));
-    list.replaceChildren(...rows);
-    rows[0].focus({preventScroll: w.pinned});
+    const gap = w.pinned ? h('div', {class: 'home-repo-menu-gap', 'aria-hidden': 'true'}) : menuRule();
+    rows.push(gap, del, ...(busy ? [note(busy)] : []));
+    if (w.pinned) {
+      list.replaceChildren(h('div', {class: 'home-repo-menu-name', role: 'presentation'}, repo), ...rows);
+      (list.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? gear).focus({preventScroll: true});
+    } else {
+      list.replaceChildren(...rows);
+      rows[0].focus();
+    }
     if (!free) return;
     void w.why().then((no) => {
       if (!list.contains(free)) return;
@@ -203,7 +209,7 @@ export function repoGear(ctx: Context, repo: string, w: GearWays, here = true): 
     yes.addEventListener('click', () => void give());
     no.addEventListener('click', () => { box.replaceWith(rename); rename.focus(); });
     rename.replaceWith(box);
-    input.focus();
+    input.focus({preventScroll: w.pinned});
     input.select();
   };
 
@@ -227,7 +233,7 @@ export function repoGear(ctx: Context, repo: string, w: GearWays, here = true): 
       } catch (e) { error.textContent = errorText(e); yes.disabled = no.disabled = false; }
     });
     del.replaceWith(ask);
-    yes.focus();
+    (w.pinned ? no : yes).focus({preventScroll: w.pinned});
   };
 
   /** The copy here, and everything this device keeps of the repo, gone (its Prompt, waiting, stopped first). */

@@ -67,6 +67,8 @@ const MARKS = {
   beside: 'M4 5.5h16v13H4zM12 5.5v13M15 12h2.5M16.25 10.75v2.5',
   // Its other: the one beside put back (the second screen's half, a − in it).
   putBack: 'M4 5.5h16v13H4zM12 5.5v13M15 12h2.5',
+  // Deeds on this row (not its settings).
+  more: 'M6 12h.01M12 12h.01M18 12h.01',
   // More to choose from, below.
   down: 'M7 10l5 5 5-5',
   // More along, to the right.

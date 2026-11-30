@@ -170,7 +170,8 @@ class Forge {
 
   constructor(ctx: Context) {
     this.ctx = ctx;
-    this.center = h('div', {class: 'desk-room'});
+    // Apply the workspace material before the asynchronous repo lookup chooses its contents.
+    this.center = h('div', {class: 'desk-room', 'data-place': 'Forge'});
     this.work = bench({main: this.center, desk: true, reveal: (path, line, write) => this.revealAt(path, line, write),
       place: (path) => this.place(path), frame: (keys) => { if (this.now.repo) this.deskOf(this.now.repo).desk.frame(keys); },
       revealPrompt: () => this.promptWindow(true, false, true),

@@ -510,7 +510,7 @@ test("a repo's name in Runtime opens it in Forge; its gear offers its card on th
   await expect(app.forge.editor('README.md')).toBeVisible();
 });
 
-test("Home's repo card opens the repo in Forge, brought here first when it is only on the Remote; its gear is Runtime's", async ({signedIn: app}) => {
+test("Home's repo card opens the repo in Forge, brought here first when it is only on the Remote; its menu keeps the repo actions", async ({signedIn: app}) => {
   await app.newRepo.make('notes');
   await app.rail.go('home');
   const card = app.main.getByRole('region', {name: 'Repos'}).getByRole('group', {name: 'notes', exact: true});
@@ -518,7 +518,7 @@ test("Home's repo card opens the repo in Forge, brought here first when it is on
   const gear = card.getByRole('button', {name: 'Actions for notes'});
   const menu = card.getByRole('menu', {name: 'Actions for notes'});
   await gear.click();
-  await expect(menu.getByRole('menuitem')).toHaveText(['View on Remote', 'Remove from device (free space)', 'Delete']);
+  await expect(menu.getByRole('menuitem')).toHaveText(['View on Remote', 'Remove from device (free space)', 'Delete repository…']);
   await expect(menu.getByRole('menuitem', {name: 'Remove from device (free space)'})).toBeEnabled();
   await menu.getByRole('menuitem', {name: 'Remove from device (free space)'}).click();
   const ask = menu.getByRole('group', {name: 'Remove notes from device (free space)'});
@@ -549,7 +549,7 @@ test('signed out, a repo is renamed and deleted from its gear, asked in place; F
   const menu = (name: string) => card(name).getByRole('menu', {name: `Actions for ${name}`});
   await gear('oops').click();
   // No Remote to show it on, or to keep it if it were freed: neither is offered, and nothing is said of them.
-  await expect(menu('oops').getByRole('menuitem')).toHaveText(['Rename', 'Delete']);
+  await expect(menu('oops').getByRole('menuitem')).toHaveText(['Rename…', 'Delete repository…']);
   await expect(menu('oops').locator('.pop-note')).toHaveCount(0);
 
   // Renamed in its row: a name it cannot be is said there, and Enter gives the one written.

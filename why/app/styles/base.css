@@ -36,6 +36,12 @@ body {
   color: var(--ink);
   font: var(--t-word)/var(--u) var(--sans);
 }
+/* Before the first desk has been selected, do not flash the older light ground. A
+   selected desk is free to supply its own material, even while its contents are being read. */
+html.opening > body:not(:has(> #page[data-place])) {
+  background: var(--nighthawks-ground) var(--nighthawks-dots) 0 0 / var(--u) var(--u);
+  color: var(--nighthawks-paper);
+}
 /* The place left, kept in sight as it was while the world goes to another (ui/glide.ts travel): over the page, under
    the rail and the band, and nothing to press. */
 /* During a sideways move the off-screen parts of both pages are outside the camera, not another document width. */
