@@ -6,6 +6,7 @@ import {createAhead} from './pretranslate.ts';
 import {blobAsset, readReleaseIndex, releaseIndexAsset, requireStandardFileOwner, type ExecutableArtifact} from '../format/manifest.ts';
 import {download as fetchFile, Fatal, type Check} from './download.ts';
 import {createAssetCache} from './asset-cache.ts';
+import {RejectedPublishedAot, type PublishedImage} from './check-assets.ts';
 import {compileFramedAot} from './framed-aot.ts';
 import {shardedAotResponse} from './aot-shards.ts';
 import {aotObjects} from '../format/aot-frames.ts';
@@ -47,7 +48,7 @@ export function createRoot(config: RootConfig) {
   const startupPrograms = config.first ?? FIRST;
   const threadsApart = canRunApart;
   const BASE = config.base;
-  const {cache, whole, used, open, gone, worker, checked, kept, keep, keepParts, keptWebroot, forgetOthers, restChecker} =
+  const {cache, whole, used, open, gone, worker, checked, publishedAot, kept, keep, keepParts, keptWebroot, forgetOthers, restChecker} =
     createAssetCache(config);
 
   const watchers = new Set<(s: Stage) => void>();
@@ -102,6 +103,39 @@ export function createRoot(config: RootConfig) {
     await step();
     if (size !== b.bytes) throw new Fatal(`webroot: ${b.path} is not what its index says`);
     return {wasm: bytes, segments};
+  }
+
+  /** A monolithic deployed image. Check the stored digest and prepare in
+   * one checker operation, whether the stored bytes come from cache or fetch. */
+  async function publishedTranslation(b: Blob, shared: boolean, progress?: AssetProgress): Promise<PublishedImage> {
+    const asset = blobAsset(b), options = {sha256: asset.sha256, size: asset.size, expanded: b.bytes, shared};
+    const url = `${BASE}${asset.path}`;
+    const check = async (bytes: Uint8Array) => {
+      try { return await publishedAot(bytes, options); }
+      catch (error) {
+        if (error instanceof RejectedPublishedAot) throw new Fatal(`webroot: ${asset.path}: ${error.message}`);
+        throw error;
+      }
+    };
+    const c = await open(), cached = await c?.match(url).catch(() => undefined);
+    if (cached && c) {
+      const value = await check(new Uint8Array(await cached.arrayBuffer())).catch(error => {
+        if (error instanceof Fatal) throw error;
+        return null; // No result from the checker; a new verified fetch may succeed.
+      });
+      if (value?.image) { used(url); progress?.verified(); return value.image; }
+      if (value) { await c.delete(url).catch(() => false); gone(c, url); }
+    }
+    const prepared: {image: PublishedImage | null} = {image: null};
+    const bytes = await download(url, asset, progress, {check: async bytes => {
+      const result = await check(bytes);
+      prepared.image = result.image;
+      return result;
+    }});
+    if (!prepared.image) throw new Fatal(`webroot: ${asset.path} yielded no prepared image`);
+    progress?.verified();
+    void keep(url, bytes);
+    return prepared.image;
   }
 
   /** A blob's bytes, unpacked and checked against what it says it is (a program's against its sha256). */
@@ -527,10 +561,13 @@ export function createRoot(config: RootConfig) {
         progress?.verified();
         return made;
       })() : await (async () => {
+        if (index.execution) {
+          const p = await publishedTranslation(t.wasm, shared, progress);
+          return {...p, module: await WebAssembly.compile(p.wasm)};
+        }
         const p = await translation(t.wasm, shared, progress, step);
         await step();
-        const compiling = WebAssembly.compile(p.wasm as BufferSource);
-        return {...p, module: index.execution ? await compiling : await compiling.catch(() => null)};
+        return {...p, module: await WebAssembly.compile(p.wasm as BufferSource).catch(() => null)};
       })();
       const {module, segments} = p;
       if (!module) return null;

@@ -7,7 +7,7 @@ import {aotObjects} from '../../../ricebox/distribution/format/aot-frames.ts';
 import {stagedRootIndex, WEBROOT_MANIFEST} from './paths.ts';
 
 type Message = {type: string; worker: number; kept: boolean; message?: string; generation?: string; translator: boolean; root: boolean; muk: boolean; executables?: number; executableList: boolean; rehearse: boolean};
-type Recorded = {inbox: Message[]; outbox: Message[]};
+type Recorded = {inbox: Message[]; outbox: Message[]; publishedChecks: string[]};
 const source = 'int aot_probe(void) { return 42; }';
 const command = "cd /tmp; printf '%s\\n' '" + source +
   "' > probe.c; LC_ALL=C SOURCE_DATE_EPOCH=1700000000 gcc -O2 -std=c17 -frandom-seed=aot-clean -c probe.c -o probe.o; " +
@@ -27,8 +27,8 @@ test.use({storageState: async ({helloC}, use) => { await use(helloC); },
 
 async function watch(context: BrowserContext) {
   await context.addInitScript(() => {
-    const inbox = [] as Message[], outbox = [] as Message[], observers = new WeakMap<Worker, number>();
-    (globalThis as typeof globalThis & {aotRecord: Recorded}).aotRecord = {inbox, outbox};
+    const inbox = [] as Message[], outbox = [] as Message[], publishedChecks: string[] = [], observers = new WeakMap<Worker, number>();
+    (globalThis as typeof globalThis & {aotRecord: Recorded}).aotRecord = {inbox, outbox, publishedChecks};
     let sequence = 0;
     const msg = (value: {type: string; message?: string; generation?: string; executables?: unknown[];}, worker: number) =>
       ({type: value.type, worker, kept: Object.hasOwn(value, 'kept'), message: value.message, generation: value.generation,
@@ -44,8 +44,12 @@ async function watch(context: BrowserContext) {
           if (data && typeof data.type === 'string') inbox.push(msg(data, worker!));
         });
       }
-      if (value && typeof value === 'object' && 'type' in value && typeof value.type === 'string')
-        outbox.push(msg(value as {type: string}, worker));
+      if (value && typeof value === 'object') {
+        if ('type' in value && typeof value.type === 'string') outbox.push(msg(value as {type: string}, worker));
+        const published = 'published' in value ? value.published : null;
+        if (published && typeof published === 'object' && 'sha256' in published && typeof published.sha256 === 'string')
+          publishedChecks.push(published.sha256);
+      }
       return Reflect.apply(old, this, opts ? [value, opts] : [value]);
     };
   });
@@ -82,7 +86,35 @@ test('resident published Forge sends no preparation payload and builds a GCC obj
   expect(ready).toMatchObject({translator: true, root: true, muk: true, rehearse: false, kept: false});
   expect(starts[0]).toMatchObject({generation: ready!.generation, translator: false, root: false, muk: false, executableList: false, kept: false});
   expect(records.outbox.filter(x => x.type === 'kept' || x.type === 'executables' || x.type === 'hot')).toHaveLength(0);
+  for (const {path, wasm} of published!.programs) {
+    if ((path === '/usr/bin/bash' || path === '/usr/bin/busybox') && !('framing' in wasm))
+      expect(records.publishedChecks.filter(sha => sha === wasm.sha256), path).toHaveLength(1);
+  }
   console.log('resident ingress:', JSON.stringify({ready, start: starts[0]}));
+});
+
+test('published startup rejects corrupt Bash before submitting the worker start', async ({app}) => {
+  test.setTimeout(105_000);
+  const bash = published?.programs.find(program => program.path === '/usr/bin/bash');
+  expect(bash, 'the release inventory names Bash').toBeDefined();
+  const asset = aotObjects(bash!.wasm)[0]!.path, bytes = Buffer.from(readFileSync(join(webroot, asset)));
+  bytes[bytes.length - 1] ^= 1;
+  let demanded = 0;
+  await watch(app.page.context());
+  await app.page.context().route('**/' + asset, route => {
+    demanded++;
+    return route.fulfill({status: 200, body: bytes});
+  });
+  await app.page.reload();
+  await app.settled();
+  await app.newRepo.openInForge();
+  await app.forge.openPrompt();
+  await app.forge.promptBox.press('Alt+1');
+  await app.forge.promptBox.press(' ');
+  await expect(app.forge.prompt).toContainText('Failed to start', {timeout: 60_000});
+  await expect(app.forge.prompt).toContainText(/Content mismatch|failed verification/i);
+  expect(demanded).toBeGreaterThan(0);
+  expect((await log(app.page)).outbox.filter(message => message.type === 'start')).toHaveLength(0);
 });
 
 test('published Forge Prompt refuses missing assembler Wasm and sends no object', async ({app}) => {
