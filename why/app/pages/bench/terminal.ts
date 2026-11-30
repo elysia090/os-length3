@@ -95,8 +95,11 @@ const boxOf = (repo: string, more: [string, string][] = []) => core<Box>('prompt
   lang: currentLang(), told: {term: 'xterm-256color', zone: zone(), more: [['COLORTERM', 'truecolor'], ...more]},
   lent: {root: '/', written: true, uid: 0, gid: 0, console: '/dev/pts/0'}, dir: BOX,
 });
-/** A start rehearsed in a Worker readied ahead (readyPrompt): the same shell in the same box, in no repo yet, with no key. */
-const readyNext = (webroot: PreparedRoot) => boxOf('').then((box) => executionRoot.readyWorker(webroot, box), () => { /* the start itself says what is wrong */ });
+/** Prepare the next Worker. Only the earlier pinned root rehearses a shell and needs a spare box. */
+function readyNext(webroot: PreparedRoot) {
+  if (webroot.index.execution) { executionRoot.readyWorker(webroot); return; }
+  return boxOf('').then((box) => executionRoot.readyWorker(webroot, box), () => { /* the start itself says what is wrong */ });
+}
 
 /**
  * What a browser's Prompt's Worker is told to start with: why, the repo's copy (`copy`), what was kept of why, and the
@@ -106,10 +109,15 @@ const readyNext = (webroot: PreparedRoot) => boxOf('').then((box) => executionRo
 export function startMessage(repo: string, webroot: PreparedRoot, copy: Awaited<ReturnType<typeof snapshot>>,
                              kept: Awaited<ReturnType<typeof keptNow>>, box: Box, givenExecutables: Set<string> | null) {
   const cwd = `/root/${repo}`;
+  const published = webroot.index.execution !== undefined;
+  // A published Ready sent the entire fixed initial inventory for this generation.
+  // Nothing can arrive late, so a resident Start does not even scan the resident keys.
+  const executables = published && givenExecutables ? undefined :
+    executionRoot.executablesNow(webroot).filter((e) => !givenExecutables?.has(e.key));
   return {
     type: 'start', profile: webroot.profile, generation: webroot.generation,
     // Prepared programs name captured canonical sources; only ordinary overlays carry bytes.
-    executables: executionRoot.executablesNow(webroot).filter((e) => !givenExecutables?.has(e.key)),
+    ...(executables === undefined ? {} : {executables}),
     files: [...dotfiles.asFiles(), ...copy.files],
     dirs: copy.dirs,
     // The whole root around them: the same programs, files and links as the app's Prompt, each file read when a program first opens it.
@@ -121,7 +129,7 @@ export function startMessage(repo: string, webroot: PreparedRoot, copy: Awaited<
     cwd,
     mirror: cwd,
     // Published programs only take prepared images from their index, not a Prompt's translation cache.
-    ...(webroot.index.execution ? {} : {kept}),
+    ...(published ? {} : {kept}),
   };
 }
 
@@ -632,7 +640,7 @@ export class Session implements Prompt {
     this.webrootOf = webroot;
     const start = startMessage(this.repo, webroot, copy, kept, box, ready?.givenExecutables ?? null);
     worker.postMessage(start);
-    this.givenExecutables = new Set([...(ready?.givenExecutables ?? []), ...start.executables.map((e) => e.key)]);
+    this.givenExecutables = new Set([...(ready?.givenExecutables ?? []), ...(start.executables ?? []).map((e) => e.key)]);
     // What is saved elsewhere comes into the shell's copy.
     this.unwatch = mirror(this.repo, this.id, (m) => this.worker?.postMessage(m));
     // Running is the usual state and says nothing; only what is missing is said. Until the shell says its first

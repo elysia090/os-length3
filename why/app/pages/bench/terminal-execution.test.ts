@@ -53,5 +53,19 @@ test('published start does not forward a legacy translation inventory', (t) => {
   const start = startMessage('repo', published, copy, kept, box, null);
   assert.equal('kept' in start, false);
   assert.deepEqual(start.executables, [executable]);
-  assert.deepEqual(startMessage('repo', root, copy, kept, box, null).kept, kept);
+  const legacy = startMessage('repo', root, copy, kept, box, null);
+  assert.deepEqual(legacy.kept, kept);
+});
+
+test('resident published start contains only foreground data and never enumerates executable keys', (t) => {
+  const published: PreparedRoot = {...root, index: {...root.index, execution: {
+    maker: {path: 'blobs/maker.bin', sha256: 'maker', size: 8}, programs: [],
+  }}};
+  t.mock.method(executionRoot, 'executablesNow', () => { throw new Error('resident start must not enumerate executables'); });
+  const data = startMessage('repo', published, copy, null, box, new Set());
+  assert.equal(data.profile, root.profile);
+  assert.equal(data.generation, root.generation);
+  assert.equal(data.cwd, '/root/repo');
+  assert.deepEqual(data.files, [file]);
+  for (const key of ['root', 'muk', 'translator', 'executables', 'kept']) assert.equal(Object.hasOwn(data, key), false, key);
 });

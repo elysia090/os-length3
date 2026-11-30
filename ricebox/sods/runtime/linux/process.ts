@@ -11,6 +11,7 @@ import {MappedCodeChanged} from './exec/mapped-code-space.ts';
 import {MAPPED_ARCH_PRCTL, MappedTaskCpu} from './exec/mapped-task.ts';
 import {MappedDispatcher} from './exec/mapped-dispatcher.ts';
 import {execScope, sourceRevision, ExecPreparationChangedError} from './exec/source.ts';
+import {WorkspaceImages, type WorkspaceExec} from './exec/workspace-image.ts';
 import {STACK_BYTES, WASM_PAGE} from './exec/stack.ts';
 export {ImageSourceChangedError} from './exec/source.ts';
 // Processes and threads for translated programs. There is no machine to
@@ -44,7 +45,7 @@ import {sysfs} from './sysfs.ts';
 import {devpts, type Instance} from './pty.ts';
 import {MOUNT_CALLS} from './sys-mount.ts';
 import {Description, FdTable} from './fd.ts';
-import type {Dir, Mapping, Place, Super} from './fs.ts';
+import type {Dir, Found, Mapping, Place, Super} from './fs.ts';
 import {E, File, FsError, Link, MNT, Mount, Vfs, walk} from './fs.ts';
 import {CAP, HOST, ROOT, capable, type Cred} from './cred.ts';
 import {copy, firstSpace, put, retireInitialTree} from './mount.ts';
@@ -55,7 +56,7 @@ import {mappedTidAddress, MappedVmCommitError} from './mapped-vm.ts';
 import {FILE_CALLS, MAPPED_FILE_CALLS} from './sys-file.ts';
 import {MAPPED_NET_CALLS, NET_CALLS} from './sys-net.ts';
 import {PROC_CALLS} from './sys-proc.ts';
-import {prepare, type Segment} from '../translation/share.ts';
+import {prepare, type Segment, type WholeImage} from '../translation/share.ts';
 import {initialPreparationFor, type InitialPreparationResult} from '../translation/translator.ts';
 import type {MappedTranslate} from '../translation/mapped.ts';
 import {answerTime, clocks} from './clock.ts';
@@ -395,12 +396,16 @@ function readLater(node: File, image: Image): () => Uint8Array {
 }
 
 /** What a kernel asks of the translations kept from earlier runs (keeper.ts gives one). */
-export interface Keeper { has(origin: string): boolean; take(origin: string): Taken | null | undefined }
+export interface Keeper<T extends WholeImage = Taken> { has(origin: string): boolean; take(origin: string): T | null | undefined }
 
 /** What a kernel is made with: its filesystem, its translator, its console, translations kept (Keeper), the machine. */
 export interface Made {
   vfs?: Vfs;
   translate?: Translator;
+  /** Required sealed images of published sources; mutually exclusive with restored/online translation. */
+  published?: Keeper<WholeImage>;
+  /** Named guest output capability, never a fallback for an installed image. */
+  workspaceExec?: WorkspaceExec;
   console: Console;
   keeper?: Keeper | null;
   /** What lies past this machine's network (sys-net.ts Outside): whoever answers a connection or a datagram that leaves it. None: its loopback alone. */
@@ -437,6 +442,9 @@ export class Kernel implements Kern {
   declare [HELD_TASKS]?: Set<Task>;
   #executionEpoch: object = {};
   #starting = false;
+  readonly #published?: Keeper<WholeImage>;
+  readonly #workspaceImages?: WorkspaceImages;
+  declare readonly noteWorkspaceFile?: (file: File, parent: Dir) => void;
   #mappedTurn?: Task;
   #mappedTaskCall?: MappedTaskCall;
   #failedMapped?: MappedTaskOwnershipError;
@@ -492,9 +500,16 @@ export class Kernel implements Kern {
    * rows?} (`screen`: its output is shown as a terminal's screen, `cols` by `rows`, though keys come a line at a time).
    */
   constructor({vfs = new Vfs(), translate, console, keeper = null, outside = null, machine: host = machine(), consolidateIdle = false,
-      mappedCodeBytes, x87}: Made) {
+      mappedCodeBytes, x87, published, workspaceExec}: Made) {
     checkExecTree(vfs);
     this.vfs = vfs;
+    if (published && (translate || keeper)) throw new TypeError('Published execution cannot share an ordinary translation fallback');
+    this.#published = published;
+    if (workspaceExec) {
+      if (!published) throw new TypeError('Workspace output requires published execution');
+      const workspace = this.#workspaceImages = new WorkspaceImages(vfs, workspaceExec);
+      this.noteWorkspaceFile = (file, parent) => workspace.created(file, parent);
+    }
     // The x87 its threads run (x87.ts), made when the first is.
     this.x87Module = x87 ?? translate?.module ?? null;
     // A program due to be translated again as one module (consolidate): at once as it is run again, or, where the
@@ -569,7 +584,9 @@ export class Kernel implements Kern {
   }
 
   /** Whether `node` is a root file, unchanged, whose translation is kept (so it is not read to be translated). */
-  keptFor(node: File): boolean { return node.version === 0 && !!node.origin && !!this.keeper?.has(node.origin); }
+  keptFor(node: File): boolean {
+    return node.version === 0 && !!node.origin && !!(this.#published ?? this.keeper)?.has(node.origin);
+  }
   /** Whether this version of `node` is translated already (image). */
   translated(node: File): boolean { return this.images.get(node)?.version === node.version; }
 
@@ -577,7 +594,10 @@ export class Kernel implements Kern {
    * The image for an executable file, translating it once per version. `wait`: inside a call, which may wait for a
    * translation kept from an earlier run to be read (Wait is thrown, and the call is made again once it is).
    */
-  image(node: File, wait = false): Image {
+  image(node: File, wait = false, at?: Found): Image {
+    const workspace = this.#workspaceImages;
+    if (workspace?.owns(node)) return this.#workspaceImage(workspace, node, at);
+    if (this.#published) return this.#publishedImage(this.#published, node, wait);
     if (node.maps) node.settle(); // Normal mapping observation precedes the source revision.
     const revision = node.version;
     const cached = this.images.get(node);
@@ -654,6 +674,67 @@ export class Kernel implements Kern {
     // A root file unchanged: its translation can be kept (the host hears of it once the kernel pauses: ricebox/distribution/runtime/worker.ts).
     sourceRevision(node, revision);
     if (revision === 0 && node.origin) { image.origin = node.origin; image.wasm = wasm; image.told = 0; image.mainTold = false; }
+    this.remember(node, {version: revision, image, used: ++this.uses, kept: false});
+    return image;
+  }
+
+  /** Published inodes can attach only whole prepared images; no source closure, reached list or fallback. */
+  #publishedImage(reader: Keeper<WholeImage>, node: File, wait: boolean): Image {
+    if (node.maps) node.settle();
+    const revision = node.version, cached = this.images.get(node);
+    if (cached?.version === revision) {
+      cached.used = ++this.uses;
+      return cached.image;
+    }
+    const origin = node.origin;
+    if (!wait || revision !== 0 || !origin) throw new FsError(E.NOEXEC);
+    let known: boolean;
+    try { known = reader.has(origin); }
+    finally { sourceRevision(node, revision); }
+    if (!known) throw new FsError(E.NOEXEC);
+    let got: WholeImage | null | undefined;
+    try { got = reader.take(origin); }
+    finally { sourceRevision(node, revision); }
+    if (got === undefined) throw new Wait();
+    if (got === null) throw new FsError(E.NOEXEC);
+    const image = new Image(got.module, null, got.size, got.segments);
+    sourceRevision(node, revision);
+    PROFILE.publishedImages++;
+    this.remember(node, {version: revision, image, used: ++this.uses, kept: false});
+    return image;
+  }
+
+  #workspaceImage(workspace: WorkspaceImages, node: File, at: Found | undefined): Image {
+    workspace.checkLocation(node, at);
+    if (node.maps) { node.settle(); workspace.checkLocation(node, at); }
+    const revision = node.version, cached = this.images.get(node);
+    if (cached?.version === revision) {
+      cached.used = ++this.uses;
+      return cached.image;
+    }
+    const check = () => { sourceRevision(node, revision); workspace.checkLocation(node, at); };
+    let bytes: Uint8Array, compiled: WebAssembly.Module, made: ReturnType<Kernel['prepare']>;
+    try { bytes = node.share(); }
+    finally { check(); }
+    const begin = steady();
+    try {
+      workspace.checkBytes(bytes);
+      check();
+      made = this.prepare(workspace.compiler.whole(bytes));
+      compiled = new WebAssembly.Module(made.wasm);
+    } catch (error) {
+      check();
+      let rejected: boolean;
+      try { rejected = workspace.compiler.notProgram(error); }
+      finally { check(); }
+      if (rejected) throw new FsError(E.NOEXEC);
+      throw error;
+    }
+    check();
+    PROFILE.workspaceImages++;
+    PROFILE.workspacePrepare += steady() - begin;
+    // Whole only: no source retained for a legacy miss, and no cache receipt.
+    const image = new Image(compiled, null, made.wasm.length, made.segments);
     this.remember(node, {version: revision, image, used: ++this.uses, kept: false});
     return image;
   }
@@ -739,7 +820,7 @@ export class Kernel implements Kern {
 
   private makePrebuilt(node: File, module: WebAssembly.Module, segments: Segment[] | null): Image {
     const image = new Image(module, null, 0, segments);
-    image.source = readLater(node, image);
+    if (!this.#published) image.source = readLater(node, image);
     return image;
   }
 
@@ -3216,7 +3297,7 @@ export const goesOn = (image: Image, from: Task | null): boolean => !!from || !!
 
 
 /** Where the time went (run.ts prints it with SODS_TIMING=1): translating, compiling wasm, how much, and what a pack root fetched. */
-export const PROFILE = {images: 0, modules: 0, bytes: 0, translate: 0, compile: 0, fetches: 0, fetched: 0, kept: 0, consolidated: 0, memoriesReused: 0, imagesKept: 0, instancesKept: 0, zeroed: 0, renewed: 0, offered: 0};
+export const PROFILE = {images: 0, modules: 0, bytes: 0, translate: 0, compile: 0, fetches: 0, fetched: 0, kept: 0, consolidated: 0, memoriesReused: 0, imagesKept: 0, instancesKept: 0, zeroed: 0, renewed: 0, offered: 0, publishedImages: 0, workspaceImages: 0, workspacePrepare: 0};
 /** Modules of code reached later past which a program run again is translated again as one (Kernel.consolidate). */
 const CONSOLIDATE = 16;
 /** Memories let go of that are kept for the next process, and the largest kept (Kernel.letGo). */

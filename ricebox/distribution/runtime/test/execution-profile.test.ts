@@ -137,3 +137,24 @@ test('authenticated download checksum mismatch never becomes compile fallback or
     await assert.rejects(root.execution.load(),/Content mismatch/);assert.equal(asked.includes(f.translation.elf.path),false);
   }finally{if(previousLocation)Object.defineProperty(globalThis,'location',previousLocation);else Reflect.deleteProperty(globalThis,'location');}
 });
+
+test('published preparation sends one whole inventory without rehearsal or retained code', async () => {
+  const f = fixture(), {base, value} = context(f), sent: Record<string, unknown>[] = [];
+  f.index.execution = {maker: {path: 'blobs/maker', sha256: 'maker', size: 8}, programs: []};
+  const worker = {postMessage(m: Record<string, unknown>) { sent.push(m); }} as unknown as Worker;
+  const profile = createExecutionProfile({first: [f.translation.path],
+    load: async () => ({base, initial: [{value, moreURL: '/more', reached: []}]}),
+    worker: () => worker, save() { throw new Error('published code has no retained state'); },
+    executable: async () => { throw new Error('published code does not warm late'); }});
+  const root = await profile.load();
+  await profile.warm(root);
+  profile.keepMore(root, value.path, 0, [{module: value.module, bytes: empty, base: 0}]);
+  assert.equal(profile.executablesNow(root), root.executables);
+  assert.equal(Object.hasOwn(root.executables[0]!, 'more'), false);
+  assert.throws(() => profile.readyWorker(root, {config: '{}', words: []}), /does not rehearse/);
+  profile.readyWorker(root); profile.readyWorker(root);
+  assert.deepEqual(sent.map(m => m.type), ['warm', 'ready']);
+  assert.equal(Object.hasOwn(sent[1]!, 'rehearse'), false);
+  assert.equal(sent[1]!.executables, root.executables);
+  assert.deepEqual([...profile.takeReady()!.givenExecutables], [value.key]);
+});

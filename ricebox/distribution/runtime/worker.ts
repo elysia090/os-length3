@@ -70,7 +70,7 @@ import {requireStandardFileOwner} from '../format/manifest.ts';
 // and 'start' then brings only what is its own (the repo, the dotfiles, argv
 // and env; its `files` go over those readied, and its `translator` and
 // `root` are not needed). Without it, 'start' readies the same itself.
-// With `rehearse: {config, words}` (a box, as 'start' has one), a start is
+// Only an earlier root accepts `rehearse: {config, words}` (a box, as 'start' has one): a start is
 // rehearsed: that box's program runs to its end in a kernel of its own,
 // nothing to read, its output dropped, so that what a start runs (the
 // kernel's code, muk's and the program's, each compiled as it is first
@@ -116,8 +116,9 @@ interface Box { config: string; words: string[] }
 /** What every start has the same ('ready', or 'start' where none came first). `muk`: the box's maker, served beside the root. */
 interface Ready { profile?: 'canonical-aot-v1'; generation?: string; executables?: PreparedExecutable[]; translator: WebAssembly.Module | BufferSource; files?: Program[]; root?: {index: Packed; url: string}; muk?: Uint8Array | null; rehearse?: Box }
 /** What 'start' brings of its own: the box to make, and where in the tree the repo's copy is. */
-interface Start extends Ready {
+interface Start extends Omit<Ready, 'translator'> {
   type: 'start';
+  translator?: Ready['translator'];
   box: Box;
   cwd: string;
   dirs?: string[];
@@ -202,6 +203,7 @@ function addExecutables(r: Readied, values: PreparedExecutable[] = []): void {
   if (!prepared) throw new Error('Prepared executables require their explicit root profile');
   const admitted = new Map<string, PreparedExecutable>();
   for (const value of values) {
+    if (r.deployment && 'more' in value) throw new Error('Published executable must be a whole image without reached fragments');
     const source = validateExecutable(prepared.index, prepared.generation, value);
     if (!r.tree.sources.has(source.origin)) throw new Error('Prepared executable has no captured canonical source');
     if (prepared.executables.has(value.key) || admitted.has(value.key)) throw new Error('Duplicate prepared executable');
@@ -271,7 +273,7 @@ const observerOwner = lifetime.observe('translation-observer', observations);
 let mirrorOwner: {release(): void} | null = null;
 let warmOwner: {release(): void} | null = null;
 /** Translations kept from earlier Prompts (keeper.ts), when the page has any. */
-let keep: RetirableReading | null = null;
+let keep: Pick<RetirableReading, 'close' | 'reading' | 'failures'> | null = null;
 /** What is kept, by origin, as 'start' said it: a program translated ahead later ({type: 'kept', at}) is put here. */
 let keptAt: Kept['at'] | null = null;
 
@@ -284,16 +286,21 @@ function read(n: number): Uint8Array | null {
 }
 
 /** The translator loaded, `files` written and the root put around them: what every start has the same. */
-function ready(data: Ready): Promise<Readied> {
+function ready(data: Ready | Start): Promise<Readied> {
   checkSelection(data, true);
   if (data.profile) ordinaryOverlays(data.files);
   readied ??= (async () => {
     const preparing = lifetime.enter('preparation');
     try {
+      const published = data.root && 'execution' in data.root.index ? data.root.index as Index : undefined;
+      if (published) {
+        if ('rehearse' in data || 'kept' in data) throw new Error('Published preparation does not accept retained translation or rehearsal');
+        validateWebExecution(published);
+        if (!data.profile) ordinaryOverlays(data.files);
+      }
+      if (!data.translator) throw new Error('Cold preparation needs its translator');
       const translate = await loadTranslator(data.translator);
       lifetime.check();
-      const published = data.root && 'execution' in data.root.index ? data.root.index as Index : undefined;
-      if (published) { validateWebExecution(published); ordinaryOverlays(data.files); }
       const index = data.profile ? data.root?.index as Index | undefined : undefined;
       if (data.profile && (!index || !Array.isArray(index.translations))) throw new Error('Prepared root requires its complete canonical index');
       const programs = published && webExecutableSources(published);
@@ -727,6 +734,7 @@ self.onmessage = async ({data}: MessageEvent<Posted>) => {
       checkSelection({profile: 'canonical-aot-v1', generation: data.generation});
       if (!readied) throw new Error('Root is not prepared');
       const r = await readied; lifetime.check();
+      if (r.deployment) throw new Error('Published execution does not accept late executable messages');
       addExecutables(r, data.executables);
       if (kernel) for (const value of data.executables) {
         if (kernel.shared !== value.shared) continue;
@@ -753,14 +761,20 @@ self.onmessage = async ({data}: MessageEvent<Posted>) => {
       // Readied before, or now: then this start's files are those readied, put before the root.
       const before = readied !== null;
       const r = await ready(data);
-      const {translate, tree: {vfs}} = r;
+      const {translate, tree: {vfs}, deployment} = r;
       lifetime.check();
-      if (r.deployment) ordinaryOverlays(data.files);
+      if (deployment && before) {
+        if ('translator' in data || 'root' in data || 'muk' in data || data.executables?.length) {
+          throw new Error('A resident published root does not accept preparation payloads at start');
+        }
+        if ('rehearse' in data || 'kept' in data) throw new Error('Published execution does not accept retained translation or rehearsal');
+        if (!data.profile) ordinaryOverlays(data.files);
+      }
       const later = before ? data.files ?? [] : [];
       for (const d of data.dirs ?? []) vfs.mkdirp(d);
       // Over the root, as over the files readied: what this start gives is what is there.
       for (const f of later) { if (r.prepared || r.deployment) vfs.writeFile(f.path, f.bytes, f.mode); else provide(vfs, f); }
-      if (r.prepared && before) addExecutables(r, data.executables);
+      if (r.prepared && before && !deployment) addExecutables(r, data.executables);
       for (const l of data.links ?? []) vfs.symlink(l.target, l.path);
       vfs.mkdirp(data.cwd);
       const legacyFiles = r.prepared || r.deployment ? undefined : [...r.legacyFiles, ...later];
@@ -783,16 +797,22 @@ self.onmessage = async ({data}: MessageEvent<Posted>) => {
         ready: () => pending.length > 0 || ended,
         pending: () => pending.reduce((n, b) => n + b.length, 0),
       };
-      // Translations kept from earlier Prompts: read when their program is first run, the kernel looking again once they are.
-      const deployment = r.deployment;
-      keep = deployment
+      // The release inventory is the sole source of installed program images.
+      // Pre-cutover roots still use their explicitly separate receipt reader.
+      const workspaceExec = deployment && data.mirror === data.cwd ? {
+        directory: data.cwd, compiler: {whole: translate.whole, sha256: translate.sha256, notProgram: translate.notProgram},
+        publishedSources: [...deployment.programs.values()].map(value => value.source),
+      } : undefined;
+      const published = deployment
         ? deployedCode(deployment.programs, deployment.url, deployment.maker.shared ?? false, nudge, () => lifetime.enter('deployed-code-read'))
-        : data.kept ? keeper(data.kept, nudge, (urls) => self.postMessage({type: 'used', urls})) : null;
+        : undefined;
+      const restored = !deployment && data.kept ? keeper(data.kept, nudge, (urls) => self.postMessage({type: 'used', urls})) : null;
+      keep = published ?? restored;
       keptAt = deployment ? null : data.kept?.at ?? null;
       // Each thread in a Worker of its own, all at once, where memory can be shared and every ready translation was made
       // for shared memory; otherwise they take turns here (sods' linux.ts decides, by the host it is on).
       const made = {vfs, translate: deployment ? undefined : translate, x87: translate.module,
-        console, keeper: keep, onIdle: (r: Pumped) => paused(r), consolidateIdle: !deployment};
+        console, published, keeper: restored, onIdle: (r: Pumped) => paused(r), consolidateIdle: !deployment, workspaceExec};
       const prepared = r.prepared || deployment ? makePreparedKernel(r, made) : null;
       const firstForeground = kernel === null;
       const k = kernel = prepared?.kernel ?? linux({...made, translated: legacyFiles});

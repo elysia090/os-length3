@@ -9,6 +9,9 @@
 /** A translation's data segment: bytes for guest memory at an offset. */
 export interface Segment { offset: number; bytes: Uint8Array }
 
+/** A single whole image, with no later code or source bytes to acquire. */
+export interface WholeImage { module: WebAssembly.Module; segments: Segment[] | null; size: number }
+
 const leb = (b: Uint8Array, at: number): [number, number] => {
   let v = 0, shift = 0, byte;
   do { byte = b[at++]; v += (byte & 0x7f) * 2 ** shift; shift += 7; } while (byte & 0x80);

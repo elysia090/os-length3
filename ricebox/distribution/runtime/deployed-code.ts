@@ -8,7 +8,7 @@ import {shardedAotResponse} from './aot-shards.ts';
 
 export async function compilePublished(wasm: Uint8Array, shared: boolean) {
   const image = prepare(wasm, {shared});
-  return {module: await WebAssembly.compile(image.wasm), segments: image.segments, size: image.wasm.byteLength, more: []};
+  return {module: await WebAssembly.compile(image.wasm), segments: image.segments, size: image.wasm.byteLength};
 }
 
 /** Load only code that the deployment bound to a canonical inode. */

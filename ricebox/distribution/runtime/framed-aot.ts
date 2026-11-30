@@ -173,7 +173,7 @@ export async function compileFramedAot(asset: DeployedWasm, shared: boolean,
     if (module.status === 'rejected') throw module.reason;
     if (finished.status === 'rejected') throw finished.reason;
     checkAotAddresses(layout, module.value);
-    return {module: module.value, segments, size, more: []};
+    return {module: module.value, segments, size};
   } finally {
     signal.removeEventListener('abort', disrupt);
     writer.releaseLock();

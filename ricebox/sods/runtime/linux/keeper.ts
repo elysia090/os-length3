@@ -9,14 +9,15 @@
 
 import {kept, sha256} from '../host.ts';
 import {taken, type Taken} from '../translation/kept.ts';
+import type {WholeImage} from '../translation/share.ts';
 
 /** What is kept, by the origin of each program's file: the cache, and the URLs of its translation and later code. */
 export interface Kept { cache: string; at: Record<string, {main: string; more: string | null}> }
 /** A keeper reading from what the host keeps: what a kernel asks of it, and how many reads are under way (what waits, waits for them). */
-export interface Reading { has(origin: string): boolean; take(origin: string): Taken | null | undefined; reading(): number }
+export interface Reading<T extends WholeImage = Taken> { has(origin: string): boolean; take(origin: string): T | null | undefined; reading(): number }
 /** Closing suppresses future delivery, not the underlying host read. Previously
  * returned Taken values remain the caller's; callback failures are inspectable. */
-export interface RetirableReading extends Reading { close(): void; readonly failures: readonly unknown[] }
+export interface RetirableReading<T extends WholeImage = Taken> extends Reading<T> { close(): void; readonly failures: readonly unknown[] }
 
 /**
  * {has(origin), take(origin)} for a Kernel: take starts reading what is kept for `origin` and says undefined until it
@@ -38,9 +39,9 @@ export function keeper(kept: Kept, ready: () => void, read: (urls: string[]) => 
 
 /** Coalesce concurrent execs of one source while the host loads its image.
  * A reader can report a missing optional cache entry or a failed required asset. */
-export function readImages(has: (origin: string) => boolean, read: (origin: string) => Promise<Taken | null>,
-                           ready: () => void, used = (_origin: string) => {}): RetirableReading {
-  type Result = Taken | {error: unknown} | null;
+export function readImages<T extends WholeImage>(has: (origin: string) => boolean, read: (origin: string) => Promise<T | null>,
+                           ready: () => void, used = (_origin: string) => {}): RetirableReading<T> {
+  type Result = T | {error: unknown} | null;
   const state = new Map<string, 'reading' | Result>();
   const failures: unknown[] = [];
   let callbacks: {ready: () => void; used: (origin: string) => void} | null = {ready, used};

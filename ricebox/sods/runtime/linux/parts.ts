@@ -394,6 +394,8 @@ export interface Far {
 
 export interface Kern {
   readonly vfs: Vfs;
+  /** Called only when a guest creates a new regular inode. */
+  noteWorkspaceFile?(file: File, parent: Dir): void;
   readonly machine: Machine;
   readonly console: Console;
   /** What lies past the machine's network, where it was given one (sys-net.ts). */
