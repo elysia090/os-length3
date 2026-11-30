@@ -1,0 +1,182 @@
+--- handoff-worker.js
++++ compact-worker.js
+@@ -1 +1 @@
+-// prepared-runtime/host.ts
++// folded/prepared-runtime/host.ts
+@@ -35 +35 @@
+-// prepared-runtime/linux/fork-preparation.ts
++// folded/prepared-runtime/linux/fork-preparation.ts
+@@ -65 +65 @@
+-// prepared-runtime/linux/read-lifetime.ts
++// folded/prepared-runtime/linux/read-lifetime.ts
+@@ -78 +78 @@
+-// prepared-runtime/linux/fs.ts
++// folded/prepared-runtime/linux/fs.ts
+@@ -1123 +1123 @@
+-// prepared-runtime/linux/executable-source.ts
++// folded/prepared-runtime/linux/executable-source.ts
+@@ -1150 +1150 @@
+-// prepared-runtime/linux/cred.ts
++// folded/prepared-runtime/linux/cred.ts
+@@ -1320 +1320 @@
+-// prepared-runtime/linux/parts.ts
++// folded/prepared-runtime/linux/parts.ts
+@@ -1326 +1326 @@
+-// prepared-runtime/translation/share.ts
++// folded/prepared-runtime/translation/share.ts
+@@ -1449 +1449 @@
+-// prepared-runtime/linux/flow.ts
++// folded/prepared-runtime/linux/flow.ts
+@@ -1487 +1487 @@
+-// prepared-runtime/linux/exec/source.ts
++// folded/prepared-runtime/linux/exec/source.ts
+@@ -1547 +1547 @@
+-// prepared-runtime/linux/exec/stack.ts
++// folded/prepared-runtime/linux/exec/stack.ts
+@@ -1654 +1654 @@
+-// prepared-runtime/linux/exec/plan.ts
++// folded/prepared-runtime/linux/exec/plan.ts
+@@ -1694 +1694 @@
+-// prepared-runtime/linux/exec/commit.ts
++// folded/prepared-runtime/linux/exec/commit.ts
+@@ -1896 +1896 @@
+-// prepared-runtime/translation/dynamic-load.ts
++// folded/prepared-runtime/translation/dynamic-load.ts
+@@ -1901 +1901 @@
+-// prepared-runtime/translation/translator.ts
++// folded/prepared-runtime/translation/translator.ts
+@@ -1906 +1906 @@
+-// prepared-runtime/linux/exec/mapped-code-space.ts
++// folded/prepared-runtime/linux/exec/mapped-code-space.ts
+@@ -2111 +2111 @@
+-// prepared-runtime/linux/mapped-libraries.ts
++// folded/prepared-runtime/linux/mapped-libraries.ts
+@@ -2123 +2123 @@
+-// prepared-runtime/linux/mapped-vm.ts
++// folded/prepared-runtime/linux/mapped-vm.ts
+@@ -2963 +2963 @@
+-// prepared-runtime/linux/exec/prepared-mapped-code.ts
++// folded/prepared-runtime/linux/exec/prepared-mapped-code.ts
+@@ -2971 +2971 @@
+-// prepared-runtime/linux/exec/dynamic-plan.ts
++// folded/prepared-runtime/linux/exec/dynamic-plan.ts
+@@ -3064 +3064 @@
+-// prepared-runtime/linux/exec/dynamic-image.ts
++// folded/prepared-runtime/linux/exec/dynamic-image.ts
+@@ -3208 +3208 @@
+-// prepared-runtime/linux/exec/mapped-task.ts
++// folded/prepared-runtime/linux/exec/mapped-task.ts
+@@ -3371 +3371 @@
+-// prepared-runtime/translation/x87.ts
++// folded/prepared-runtime/translation/x87.ts
+@@ -3454 +3454 @@
+-// prepared-runtime/linux/exec/mapped-entries.ts
++// folded/prepared-runtime/linux/exec/mapped-entries.ts
+@@ -3515 +3515 @@
+-// prepared-runtime/linux/exec/mapped-code-table.ts
++// folded/prepared-runtime/linux/exec/mapped-code-table.ts
+@@ -3704 +3704 @@
+-// prepared-runtime/linux/exec/mapped-registers.ts
++// folded/prepared-runtime/linux/exec/mapped-registers.ts
+@@ -3779 +3779 @@
+-// prepared-runtime/linux/exec/mapped-dispatcher.ts
++// folded/prepared-runtime/linux/exec/mapped-dispatcher.ts
+@@ -4100 +4100 @@
+-// prepared-runtime/linux/thread-abi.ts
++// folded/prepared-runtime/linux/thread-abi.ts
+@@ -4156 +4156 @@
+-// prepared-runtime/linux/bulk.ts
++// folded/prepared-runtime/linux/bulk.ts
+@@ -4187 +4187 @@
+-// prepared-runtime/linux/machine.ts
++// folded/prepared-runtime/linux/machine.ts
+@@ -4209 +4209 @@
+-// prepared-runtime/linux/clock.ts
++// folded/prepared-runtime/linux/clock.ts
+@@ -4306 +4306 @@
+-// prepared-runtime/linux/net-view.ts
++// folded/prepared-runtime/linux/net-view.ts
+@@ -4828 +4828 @@
+-// prepared-runtime/linux/made.ts
++// folded/prepared-runtime/linux/made.ts
+@@ -4902 +4902 @@
+-// prepared-runtime/linux/mount.ts
++// folded/prepared-runtime/linux/mount.ts
+@@ -5164 +5164 @@
+-// prepared-runtime/linux/space.ts
++// folded/prepared-runtime/linux/space.ts
+@@ -5344 +5344 @@
+-// prepared-runtime/linux/procfs.ts
++// folded/prepared-runtime/linux/procfs.ts
+@@ -5847 +5847 @@
+-// prepared-runtime/linux/sysfs.ts
++// folded/prepared-runtime/linux/sysfs.ts
+@@ -5884 +5884 @@
+-// prepared-runtime/linux/fd.ts
++// folded/prepared-runtime/linux/fd.ts
+@@ -6210 +6210 @@
+-// prepared-runtime/linux/signal.ts
++// folded/prepared-runtime/linux/signal.ts
+@@ -6707 +6707 @@
+-// prepared-runtime/linux/pty.ts
++// folded/prepared-runtime/linux/pty.ts
+@@ -7215 +7215 @@
+-// prepared-runtime/linux/sys-mount.ts
++// folded/prepared-runtime/linux/sys-mount.ts
+@@ -7551 +7551 @@
+-// prepared-runtime/linux/cgroup.ts
++// folded/prepared-runtime/linux/cgroup.ts
+@@ -7701 +7701 @@
+-// prepared-runtime/linux/guest.ts
++// folded/prepared-runtime/linux/guest.ts
+@@ -7878 +7878 @@
+-// prepared-runtime/linux/sys-net.ts
++// folded/prepared-runtime/linux/sys-net.ts
+@@ -9226 +9226 @@
+-// prepared-runtime/linux/timerfd.ts
++// folded/prepared-runtime/linux/timerfd.ts
+@@ -9315 +9315 @@
+-// prepared-runtime/linux/sys-file.ts
++// folded/prepared-runtime/linux/sys-file.ts
+@@ -11452 +11452 @@
+-// prepared-runtime/linux/seccomp.ts
++// folded/prepared-runtime/linux/seccomp.ts
+@@ -11646 +11646 @@
+-// prepared-runtime/linux/sys-proc.ts
++// folded/prepared-runtime/linux/sys-proc.ts
+@@ -12894 +12894 @@
+-// prepared-runtime/linux/process.ts
++// folded/prepared-runtime/linux/process.ts
+@@ -15617,0 +15618,2 @@
++    const last = extras[extras.length - 1];
++    if (table.length < last.base + last.count) throw Error("Short pre-sized table");
+@@ -15620,3 +15622 @@
+-      if (table.length < x.base + x.count) table.grow(Math.max(x.base + x.count - table.length, table.length));
+-      const own = new WebAssembly.Instance(x.module, { env, main: this.instance.exports }).exports.table;
+-      for (let k = 0; k < x.count; k++) table.set(x.base + k, own.get(k));
++      new WebAssembly.Instance(x.module, { env, main: this.instance.exports });
+@@ -15681 +15681 @@
+-// prepared-runtime/linux/channel.ts
++// folded/prepared-runtime/linux/channel.ts
+@@ -15725 +15725 @@
+-// prepared-runtime/linux/remote.ts
++// folded/prepared-runtime/linux/remote.ts
+@@ -15729 +15729 @@
+-// prepared-runtime/linux.ts
++// folded/prepared-runtime/linux.ts
+@@ -15771 +15771 @@
+-// worker.ts
++// folded/worker.ts
+@@ -15808,0 +15809,8 @@
++var calls = { get: 0, set: 0, grow: 0 };
++for (const key of ["get", "set", "grow"]) {
++  const invoke = WebAssembly.Table.prototype[key];
++  WebAssembly.Table.prototype[key] = function(...args) {
++    ++calls[key];
++    return Reflect.apply(invoke, this, args);
++  };
++}
+@@ -15929 +15937,2 @@
+-      instanceKinds
++      instanceKinds,
++      tableCalls: calls

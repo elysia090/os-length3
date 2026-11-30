@@ -1,0 +1,7 @@
+/candidate/
+/runs/
+/reindex/target/
+/.counters
+/*.log
+*.new.json
+/perf.lock

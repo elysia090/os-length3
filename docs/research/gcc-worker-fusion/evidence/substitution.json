@@ -1,0 +1,142 @@
+{
+  "parent": {
+    "inputModules": 11,
+    "outputModules": 1,
+    "functions": 133,
+    "importFunctions": 13,
+    "instructionsParsed": 36847,
+    "instructionsWithLocalRefsRewritten": 197,
+    "refsToImportedFunctions": 388,
+    "refsToLocalFunctions": 270,
+    "oldBytes": 90352,
+    "newBytes": 81625,
+    "elementPrefixHex": "01 02 00 41 09 0b 00 85 01 0d 0e 0f 10 11 12 13 14 15 16 17",
+    "relocationExamples": [
+      {
+        "bias": 40,
+        "base": 49,
+        "oldToNew": "120d:1235"
+      },
+      {
+        "bias": 46,
+        "base": 55,
+        "oldToNew": "1014:1042"
+      },
+      {
+        "bias": 55,
+        "base": 64,
+        "oldToNew": "123c:1273"
+      },
+      {
+        "bias": 131,
+        "base": 140,
+        "oldToNew": "100d:109001"
+      }
+    ]
+  },
+  "gcc": {
+    "inputModules": 20,
+    "outputModules": 1,
+    "functions": 135,
+    "importFunctions": 13,
+    "instructionsParsed": 71250,
+    "instructionsWithLocalRefsRewritten": 335,
+    "refsToImportedFunctions": 963,
+    "refsToLocalFunctions": 341,
+    "oldBytes": 167181,
+    "newBytes": 150580,
+    "elementPrefixHex": "01 02 00 41 9c 21 0b 00 87 01 0d 0e 0f 10 11 12 13 14 15 16",
+    "relocationExamples": [
+      {
+        "bias": 7,
+        "base": 4259,
+        "oldToNew": "100d:1014"
+      },
+      {
+        "bias": 11,
+        "base": 4263,
+        "oldToNew": "120e:1219"
+      },
+      {
+        "bias": 46,
+        "base": 4298,
+        "oldToNew": "100e:103c"
+      },
+      {
+        "bias": 54,
+        "base": 4306,
+        "oldToNew": "1229:125f"
+      }
+    ]
+  },
+  "cc1": {
+    "inputModules": 628,
+    "outputModules": 1,
+    "functions": 1992,
+    "importFunctions": 13,
+    "instructionsParsed": 1279513,
+    "instructionsWithLocalRefsRewritten": 5605,
+    "refsToImportedFunctions": 19393,
+    "refsToLocalFunctions": 5611,
+    "oldBytes": 3200865,
+    "newBytes": 2658371,
+    "elementPrefixHex": "01 02 00 41 cd b3 05 0b 00 c8 0f 0d 0e 0f 10 11 12 13 14 15",
+    "relocationExamples": [
+      {
+        "bias": 7,
+        "base": 88532,
+        "oldToNew": "100d:1014"
+      },
+      {
+        "bias": 11,
+        "base": 88536,
+        "oldToNew": "1210:121b"
+      },
+      {
+        "bias": 26,
+        "base": 88551,
+        "oldToNew": "100e:1028"
+      },
+      {
+        "bias": 35,
+        "base": 88560,
+        "oldToNew": "120d:1230"
+      }
+    ]
+  },
+  "as": {
+    "inputModules": 28,
+    "outputModules": 1,
+    "functions": 194,
+    "importFunctions": 13,
+    "instructionsParsed": 80713,
+    "instructionsWithLocalRefsRewritten": 372,
+    "refsToImportedFunctions": 1174,
+    "refsToLocalFunctions": 378,
+    "oldBytes": 196351,
+    "newBytes": 172923,
+    "elementPrefixHex": "01 02 00 41 a7 18 0b 00 c2 01 0d 0e 0f 10 11 12 13 14 15 16",
+    "relocationExamples": [
+      {
+        "bias": 7,
+        "base": 3118,
+        "oldToNew": "100d:1014"
+      },
+      {
+        "bias": 11,
+        "base": 3122,
+        "oldToNew": "1230:123b"
+      },
+      {
+        "bias": 61,
+        "base": 3172,
+        "oldToNew": "120f:124c"
+      },
+      {
+        "bias": 94,
+        "base": 3205,
+        "oldToNew": "1010:106e"
+      }
+    ]
+  }
+}
