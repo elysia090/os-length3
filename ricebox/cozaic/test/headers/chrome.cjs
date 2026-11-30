@@ -132,6 +132,30 @@ async function main(){
     results.libcCompat[profile]={sha:h(bytes),bytes:bytes.length,deps};
    }
   }
+  const ftp=process.env.FTP_ORACLE_ARTIFACTS, ftpRoot='ftp-record.c', ftpHeader='local/ftp.h';
+  const ftpFiles=(edited=false,sourcePrefix='')=>[
+   [ftpRoot,sourcePrefix+fs.readFileSync(p.join(ftp,ftpRoot),'utf8')],
+   [ftpHeader,fs.readFileSync(p.join(ftp,edited?'ftp-edited.h':ftpHeader),'utf8')],
+  ];
+  if(ftp){
+   results.ftpRecord={};
+   for(const [lane,edited] of [['record',false],['edited',true]]){
+    const response=await req(ftpRoot,ftpFiles(edited)), deps=[ftpRoot,ftpHeader];
+    if(response.kind!=='object'||response.dependencies.join('|')!==deps.join('|'))throw Error(JSON.stringify(response));
+    const bytes=Buffer.from(response.object), name='ftp-'+lane+'.o';
+    if(!bytes.equals(fs.readFileSync(p.join(ftp,name))))throw Error('unmatched FTP numeric constants '+lane);
+    const object=p.join(out,name), app=p.join(out,'verify-ftp-'+lane);
+    fs.writeFileSync(object,bytes);
+    cp.execFileSync(process.env.CC||'cc',[p.join(ftp,'ftp-record-driver.c'),object,'-o',app]);
+    cp.execFileSync(app,edited?['edited']:[]);
+    results.ftpRecord[lane]={sha:h(bytes),bytes:bytes.length,deps};
+   }
+   const optional=await req(ftpRoot,ftpFiles(false,'#define FTP_NAMES 1\n'));
+   if(optional.kind!=='reject'||optional.diagnostic.file!==ftpHeader||optional.diagnostic.line!==30||
+      optional.diagnostic.column!==1||!optional.diagnostic.reason.includes('C keyword outside'))
+    throw Error(JSON.stringify(optional));
+   results.ftpRecord.optional=optional.diagnostic;
+  }
   const conditionalCases=[
    ['conditions','mode','4 7','int selected(void), already_selected(void);\n'+
     'int main(void) {return selected()!=4 || already_selected()!=7;}\n'],
@@ -471,6 +495,15 @@ async function main(){
                       '#else takes no argument',{file:'main.c',line:2,column:7}],
    elseTailCrossLine:[[['main.c','#if 0\n#else /* across\nlines */\n#endif\n']],
                        '#else takes no argument',{file:'main.c',line:2,column:7}],
+   charMacroOverflow:[[['main.c','#include "bad.h"\n'],['bad.h',"#define C '\\x100'\n"]],
+                       'character macro requires one supported',{file:'bad.h',line:1,column:11}],
+   charMacroTail:[[['main.c',"#define C 'x'/**/5\n"]],
+                   'character macro permits only trivia',{file:'main.c',line:1,column:18}],
+   charMacroConflict:[[['main.c',"#define C '\\377'\n#define C '\\xff'\n"]],
+                       'conflicting macro definition',{file:'main.c',line:2,column:9}],
+   charMacroOrigin:[[['main.c','#include "chars.h"\nint f(ALIAS x){return 0;}\n'],
+                     ['chars.h',"#define C 'r'\n#define ALIAS C\n"]],
+                     'expected int, unsigned int',{file:'main.c',line:2,column:7}],
    badCondition:[[['main.c','#include "bad.h"\n'],['bad.h','#if 1 || (\n#endif\n']],
                 'expected conditional operand',{file:'bad.h',line:1,column:11}],
    additiveOverflow:[[['main.c','#include "bad.h"\n'],['bad.h','#if 9223372036854775807L + 1\n#endif\n']],
@@ -707,6 +740,11 @@ async function main(){
    throw Error('stale conditional state after duplicate error');
   if(compat&&h((await libcRequest('default')).bytes)!==results.libcCompat.default.sha)
    throw Error('stale libc-compat state after negative requests');
+  if(ftp){
+   const replay=await req(ftpRoot,ftpFiles());
+   if(replay.kind!=='object'||h(Buffer.from(replay.object))!==results.ftpRecord.record.sha)
+    throw Error('stale character macro state after negative requests');
+  }
   const repeat=await req('main.c',sources);
   if(repeat.kind!=='object'||h(Buffer.from(repeat.object))!==results.before.sha)throw Error('stale preprocessor state');
   console.log(JSON.stringify({chrome:b.version(),moduleBytes:q['/cozaic.wasm'][1].length,

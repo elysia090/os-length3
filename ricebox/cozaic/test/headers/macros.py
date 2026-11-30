@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compare real C11 preprocessing, Make rebuilds, and fail-closed macros."""
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import random
@@ -14,7 +15,11 @@ p = argparse.ArgumentParser()
 p.add_argument('--compiler', type=Path, required=True)
 p.add_argument('--reference-root', type=Path)
 p.add_argument('--header', type=Path, default=Path('/usr/include/linux/iso_fs.h'))
+p.add_argument('--baseline', type=Path, help='also compare the numeric FTP equivalent with this build')
+p.add_argument('--ftp-results', type=Path, help='export the pinned FTP record fixture for Chrome')
 a = p.parse_args()
+if a.ftp_results and not a.reference_root:
+    p.error('--ftp-results requires --reference-root')
 cozaic = [str(a.compiler.resolve())]
 env = {**os.environ, 'LC_ALL': 'C'}
 for key in ('MAKEFLAGS', 'MFLAGS', 'MAKEOVERRIDES', 'GNUMAKEFLAGS', 'MAKEFILES',
@@ -1886,21 +1891,6 @@ for rel,spelling in (
     ('you/src/re/parse.h',rb"return '\v';"),
 ):
     assert spelling in ordinary and spelling in (repo/rel).read_bytes()
-if a.reference_root:
-    ftp=(root/'usr/include/arpa/ftp.h').read_bytes().splitlines()
-    profiles=(
-        (b'REC_ESC',rb"'\377'",-1),
-        (b'REC_EOR',rb"'\001'",1),
-        (b'REC_EOF',rb"'\002'",2),
-    )
-    quoted=(fixture/'local/character_words.h').read_bytes()
-    for name,spelling,_ in profiles:
-        assert b'#define '+name+b' '+spelling in ftp and spelling in quoted
-    with tempfile.TemporaryDirectory(prefix='cozaic-record-char-reference-') as tmp:
-        checks=b'#include <arpa/ftp.h>\n'+b''.join(
-            b'_Static_assert('+name+b' == '+str(n).encode()+b',"record");\n' for name,_,n in profiles)
-        run(gcc+system+['-x','c','-c','-','-o',str(Path(tmp)/'reference.o')],data=checks)
-
 simple_escapes=dict(zip(b"'\"?\\abfnrtv",(39,34,63,92,7,8,12,10,13,9,11)))
 literal_token=re.compile(rb"'(?:\\(?:x[0-9a-fA-F]+|[0-7]{1,3}|['\"?\\abfnrtv])|[^'\\\r\n])'")
 def byte_word(bits, initializer=False):
@@ -1915,6 +1905,193 @@ def numeric_char(spelling, initializer=False):
         bits=int(raw[1:],8) if raw[1] in b'01234567' else simple_escapes[raw[1]]
     else:bits=raw[0]
     return byte_word(bits,initializer)
+
+# The replacement tag carries the byte, but the output and forwarding
+# still observe the original literal spelling rather than its value.
+same(rb"""#define BYTE '\377' /**/
+#define BYTE '\377' /* same token */
+#define ALIAS BYTE
+#define CAP '\x000000000ff'
+#if defined(ALIAS) && ALIAS < 0 && CAP == -1
+negative
+#endif
+#define RAW(x) #x
+#define FORWARD(x) RAW(x)
+#define PASTE(a,b) a##b
+#define VAL 'q'
+#define MAKE_VAL(tag) PASTE(tag,AL)
+#define L 'l'
+#define u8 'u'
+RAW(ALIAS)
+FORWARD(ALIAS)
+PASTE(ALIAS,_tag)
+MAKE_VAL(V)
+L'a'
+u8"kept"
+#if L'\0' == 0
+wide_unchanged
+#endif
+.BYTE.
+#define ALT '\xff'
+FORWARD(ALT)
+#undef L
+#define PREFIX(x) L x
+PREFIX(ALIAS)
+#undef BYTE
+#define BYTE '\177'
+#if ALIAS != 127
+wrong_branch
+#endif
+ALIAS
+""", [b'negative',b'"ALIAS"',rb""" "'\\377'" """.strip(),b'ALIAS_tag',b"'q'",b"L'a'",
+      b'u8"kept"',b'wide_unchanged',b'.',rb"'\377'",b'.',rb""" "'\\xff'" """.strip(),
+      b'L',rb"'\377'",rb"'\177'"])
+
+if a.reference_root:
+    def check_ftp_header():
+        path='local/ftp.h'
+        raw=(root/'usr/include/arpa/ftp.h').read_bytes()
+        assert hashlib.sha256(raw).hexdigest()=='6424bd423562f20ff9c9fc4fe36b2e5aacf971149d73dbcf6ae3cb5bd51aa770'
+        entries=dict(re.findall(rb'(?m)^#define[ \t]+([A-Z_]+)[ \t]+([^\n]+)$',raw))
+        assert len(entries)==26
+        chars={b'REC_ESC':-1,b'REC_EOR':1,b'REC_EOF':2}
+        quoted=(fixture/'local/character_words.h').read_bytes()
+        assert all(entries[n] in quoted and numeric_char(entries[n],True)==str(v).encode() for n,v in chars.items())
+        values=[chars[n] if n in chars else int(text,0) for n,text in entries.items()]
+        alias={b'REC_ESC':b'ESC_ALIAS',b'REC_EOR':b'KEEP(EOR_ALIAS)',b'REC_EOF':b'MAKE(REC_,EOF)'}
+        include=(f'#include "{path}"\n'*2).encode()
+        def selector(words):
+            return (b'int ftp_flag(int i){\n'+b''.join(b'    if(i==%d)return %s;\n'%(i,w)
+                    for i,w in enumerate(words))+b'    return -8;\n}\n')
+        source=include+rb"""#define ESCAPE REC_ESC
+#define ESC_ALIAS ESCAPE
+#define EOR_ALIAS REC_EOR
+#define KEEP(x) x
+#define MAKE(a,b) a##b
+#if ESC_ALIAS < 0 && EOR_ALIAS == 1 && REC_EOF == 2
+#define FTP_SIGN 1
+#else
+#define FTP_SIGN 0
+#endif
+"""+selector([*(alias.get(n,n) for n in entries),b'FTP_SIGN'])
+        expected=[*values,1]
+        plain=selector(byte_word(v&255) if v<0 else str(v).encode() for v in expected)
+        check_types=include+b''.join(
+            b'_Static_assert(_Generic(%s,int:1,default:0) && %s==%d,"numeric flag");\n'%(n,n,v)
+            for n,v in zip(entries,values))
+        esc_index=list(entries).index(b'REC_ESC')
+        driver=f"""int ftp_flag(int);
+int main(int argc,char **argv){{
+    (void)argv;
+    static const int want[]={{{','.join(map(str,expected))}}};
+    for(int i=0;i<{len(expected)};i++){{
+        int value=argc==2 && i=={esc_index} ? 127 : argc==2 && i=={len(values)} ? 0 : want[i];
+        if(ftp_flag(i)!=value)return 1;
+    }}
+    return ftp_flag(-1)!=-8 || ftp_flag({len(expected)})!=-8;
+}}
+"""
+        before=rb"#define REC_ESC '\377'"
+        assert raw.count(before)==1
+        edited=raw.replace(before,rb"#define REC_ESC '\177'")
+        if a.ftp_results:
+            out=a.ftp_results.resolve()
+            (out/'local').mkdir(parents=True,exist_ok=True)
+            (out/path).write_bytes(raw)
+            (out/'ftp-edited.h').write_bytes(edited)
+            (out/'ftp-record.c').write_bytes(source)
+            (out/'ftp-record-driver.c').write_text(driver)
+        with tempfile.TemporaryDirectory(prefix='cozaic-ftp-record-') as tmp:
+            for lane,compiler in (('candidate',cozaic),('reference',gcc)):
+                w=Path(tmp)/lane
+                (w/'local').mkdir(parents=True)
+                (w/path).write_bytes(raw)
+                (w/'ftp-record.c').write_bytes(source)
+                (w/'driver.c').write_text(driver)
+                (w/'Makefile').write_text("""app: ftp-record.o driver.o
+	$(LINKER) -o $@ $^
+ftp-record.o: ftp-record.c
+	$(COMPILER) -c $< -MMD
+driver.o: driver.c
+	$(LINKER) -c $< -o $@
+-include ftp-record.d
+""")
+                for f in w.rglob('*'):
+                    if f.is_file():os.utime(f,(epoch,epoch))
+                cmd=[make,'-rR','--no-print-directory','app','COMPILER='+shlex.join(compiler),'LINKER='+oracle]
+                args=['-c','ftp-record.c','-MMD']
+                deps=b'ftp-record.o: ftp-record.c local/ftp.h\n'
+                run(cmd,w)
+                run(['./app'],w)
+                run([*cmd,'-q'],w)
+                obj=(w/'ftp-record.o').read_bytes()
+                assert (w/'ftp-record.d').read_bytes()==deps
+                if lane=='candidate':
+                    (w/'typed.c').write_bytes(check_types)
+                    run(gcc+['-c','typed.c'],w)
+                    pp=['-E','-P','ftp-record.c']
+                    left=run(cozaic+pp,w,settings=clean).stdout
+                    assert token.findall(left)==token.findall(run(gcc+pp,w).stdout)
+                    assert rb"'\377'" in left and b'ESC_ALIAS' not in left
+                    (w/'numeric.c').write_bytes(plain)
+                    for cc in [cozaic]+([[str(a.baseline.resolve())]] if a.baseline else []):
+                        run(cc+['-c','numeric.c'],w,settings=clean)
+                        assert (w/'numeric.o').read_bytes()==obj
+                    assert b'There are no relocations' in run(['readelf','-Wr','ftp-record.o'],w).stdout
+                    failed=run(cozaic+['-DFTP_NAMES',*args],w,status=1,settings=clean)
+                    assert b'local/ftp.h:30:1: error: C keyword outside the implemented grammar' in failed.stderr
+                    assert [(w/f).read_bytes() for f in ('ftp-record.o','ftp-record.d')]==[obj,deps]
+                    if a.ftp_results:
+                        (out/'ftp-record.o').write_bytes(obj)
+                outputs=('app','ftp-record.o','driver.o')
+                for f in outputs:os.utime(w/f,(epoch+1,epoch+1))
+                header=w/path
+                header.write_bytes(edited)
+                os.utime(header,(epoch+2,epoch+2))
+                run([*cmd,'-q'],w,status=1)
+                run(cmd,w)
+                assert {f for f in outputs if (w/f).stat().st_mtime_ns!=(epoch+1)*10**9}=={'app','ftp-record.o'}
+                changed=(w/'ftp-record.o').read_bytes()
+                assert changed!=obj and (w/'ftp-record.d').read_bytes()==deps
+                run(['./app','edited'],w)
+                run([*cmd,'-q'],w)
+                if lane=='candidate' and a.ftp_results:
+                    (out/'ftp-edited.o').write_bytes(changed)
+
+    check_ftp_header()
+
+with tempfile.TemporaryDirectory(prefix='cozaic-character-macro-') as tmp:
+    w=Path(tmp)
+    root_source=b'#include "char.h"\nint f(void){return CHAR_VALUE;}\n'
+    (w/'t.c').write_bytes(root_source)
+    (w/'char.h').write_bytes(rb"#define CHAR_VALUE '\377'"+b'\n')
+    run(cozaic+['-c','t.c','-MMD'],w,settings=clean)
+    kept=[(w/f).read_bytes() for f in ('t.o','t.d')]
+    reason=b'character macro requires one supported unprefixed byte literal'
+    failures=(
+        (rb"#define CHAR_VALUE '\x100'",reason,1),
+        (rb"#define CHAR_VALUE '\8'",reason,1),
+        (b"#define CHAR_VALUE ''",reason,1),
+        (b"#define CHAR_VALUE 'ab'",reason,0),
+        (rb"#define CHAR_VALUE '\x0000000000ff'",reason,0),
+        (b"#define CHAR_VALUE 'x'/**/5",b'char.h:1:27: error: character macro permits only trivia',1),
+        (rb"#define CHAR_VALUE '\377'"+b'\n'+rb"#define CHAR_VALUE '\xff'",b'conflicting macro definition',1),
+        (b"#define CHAR_VALUE L'x'",b'macro value must be a single integer or identifier token',0),
+    )
+    for text,message,status in failures:
+        (w/'char.h').write_bytes(text+b'\n')
+        bad=run(cozaic+['-c','t.c','-MMD'],w,status=1,settings=clean)
+        assert message in bad.stderr,(text,message,bad.stderr)
+        assert kept==[(w/f).read_bytes() for f in ('t.o','t.d')]
+        run(gcc+['-c','t.c','-o','reference.o'],w,status=status)
+    (w/'char.h').write_text("#define CHAR_VALUE 'r'\n#define ALIAS CHAR_VALUE\n")
+    (w/'t.c').write_text('#include "char.h"\nint f(ALIAS x){return 0;}\n')
+    bad=run(cozaic+['-c','t.c','-MMD'],w,status=1,settings=clean)
+    assert b't.c:2:7: error: expected int, unsigned int' in bad.stderr,bad.stderr
+    bad=run(cozaic+["-DCHAR_VALUE='x'",'-c','t.c','-MMD'],w,status=1,settings=clean)
+    assert b'invalid command-line integer macro' in bad.stderr
+    assert kept==[(w/f).read_bytes() for f in ('t.o','t.d')]
+    assert not list(w.rglob('.cozaic-*.tmp'))
 
 driver=(fixture.parent/'character_words_driver.c').read_text()
 with tempfile.TemporaryDirectory(prefix='cozaic-ordinary-character-') as tmp:

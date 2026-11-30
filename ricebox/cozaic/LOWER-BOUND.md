@@ -3065,3 +3065,76 @@ only the owning object and executable for an isolated XATTR flag
 edit (1 to 0) on a disposable header copy. One hundred generated
 annotated/bare pairs, masked duplicate branches and invalid tails
 check the transition and failure boundary. No wall-time claim.
+
+## One inline byte character token in an object definition
+
+**Boundary.** A source object replacement can be one unprefixed
+character literal of at most 15 spelling bytes. Use the admitted
+common printable ASCII and byte-escape range, one closing quote
+and the existing same-line trivia rule. Do not add an encoding,
+ordinary C type, general token list, string macro, wide macro,
+command-line form or phase-2 splice. The default pinned arpa/ftp.h
+has exactly three such spellings; its optional FTP_NAMES tables
+remain outside the ordinary grammar.
+
+**Derivation.** Let s be the original spelling and b its decoded
+byte. Holding b fixed does not determine the text observation:
+octal '\377' and hex '\xff' both supply 255 but differ under -E,
+forwarded stringification and identical-redefinition checks.
+Holding the syntax and length fixed does not determine the value:
+octal '\177' instead gives 127. A definition must see its spelling,
+the supported escape and the closing quote, and distinguish
+trivia from a second replacement token. Apply the shared narrow
+literal decoder once; its cursor defines |s| and its result already
+determines b. Then store the original spelling in the existing
+inline array and substitute the single word
+P = (1 << 27) | (b << 8) | |s| for the old length on this tag.
+The observations are length P & 255 and byte (P >> 8) & 255.
+The 88-byte row, 128-row capacity and alias record are unchanged.
+Packing the byte adds no storage to the pre-existing record.
+
+Use follows the same macro table and late-bound alias resolver.
+Conditionals substitute the cached byte into the existing
+CHARACTER primary, with the same signed intmax_t interpretation
+and value-demand rules, without reading the spelling again.
+The text sink copies exactly |s| replacement bytes into the existing
+output under that sink's byte/spelling contract, with the original
+use-site provenance. Function-argument prescan and rescan borrow the
+same span as a literal token; no expansion-local copy of a computed
+replacement string is needed. Raw # and ## still see the original
+argument token. A real paste creates an independently eligible token
+and can find the character definition only when the pasted name
+matches. A raw literal prefix cannot be expanded as an identifier,
+and expansion of a literal next to '.' does not need the numeric
+separation rule. Function rescan keeps its existing prefix separator
+when two tokens would otherwise fuse. The ordinary C lexer decodes
+the emitted literal through its existing path, not a parallel
+frontend. These are bounds at the admitted definition, condition
+and materialized spelling boundaries, not a proof that the general
+frontend must own a copy or is host-instruction optimal.
+
+**Replay.** Native coverage on the complete default header records
+three definition decodes, three cached conditional reads and zero
+conditional decoder calls, one plain and two function-rescan
+literal emissions, and three pre-existing ordinary lexer decodes.
+In the native GCC 14.2 build, 0x5b1e shifts the byte into its
+metadata field, and 0x5b26/0x5b2d join length and kind. The
+condition stores just that byte at 0x9fd1; its current source cursor
+is not a replacement-text cursor. Clang/lld 19.1.7 Wasm performs the
+join at 0x11d9b–0x11da3, reads it with the shift and store8 at
+0x176c4–0x176c5 and later sign-extends with load8_s at 0x185f9.
+The native macro table is 0x2c00 bytes both before and after.
+
+Strict pinned GCC 16.2 checks all 26 int constants from unmodified
+arpa/ftp.h and the compiled consumer checks the signed branch.
+Each 1,800-byte native/actual sandboxed Chrome 142 object matches
+its recorded case; the default also matches the prior compiler's
+numeric spelling exactly, with no relocations. For example its
+-1 immediate is b8 ff ff ff ff at target offset 0x2b6. An isolated
+GNU Make 4.4.1 edit changes only REC_ESC's spelling from '\377'
+to '\177', and only the dependent object and application rebuild.
+The value changes from -1 to 127 and the conditional sign result
+from 1 to 0. Equal-byte unequal-spelling probes, prefixed-literal
+boundaries, raw vs forwarded operators and original diagnostic
+locations preserve output on rejection. These tests use inert
+constants, not FTP operations or the optional tables. No wall-time claim.

@@ -218,12 +218,16 @@ static void scan(Expr *e){
                     case ALIAS_GROUP:
                         replacement=t.replacement;
                         goto grouped_primary;
+                    case ALIAS_CHARACTER:
+                        replacement=t.replacement;
+                        goto character_primary;
                     }
                 }
                 if(pp_is_operator(replacement)){
                     length=pp_operator_length(replacement);
                     goto operator_primary;
                 }
+                if(pp_is_character(replacement))goto character_primary;
                 if(pp_is_function(replacement)){
                     const U32 next=e->next=condition_space(e,e->next);
                     if(next<end&&p[next]=='(')e->error="function macro calls in preprocessing conditions are unsupported";
@@ -243,6 +247,12 @@ operator_primary:
             /* Expansion advances the name, not the borrowed spelling. */
             c=text[0];other=length==2?text[1]:0;
             goto punctuation;
+character_primary:
+            /* The source definition already validated exactly one
+             * byte token. Keep the cursor past the original name. */
+            e->token=CHARACTER;
+            e->literal.byte.bits=pp_character_bits(replacement);
+            return;
         }
         other=a+1<end?p[a+1]:0;
         extra=1;

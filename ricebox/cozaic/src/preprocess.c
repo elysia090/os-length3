@@ -2,6 +2,7 @@
  * rooted FS or an explicit browser map. No implicit I/O or runtime imports. */
 #include "preprocess.h"
 #include "condition.h"
+#include "character.h"
 unsigned char *compiler_input(void);
 enum { CAP=PP_TEXT_CAP, RAW=256*1024, FILES=PP_FILES, DEPTH=16, GROUPS=64, MAP=4096, MAC=PP_MACRO_CAP, MAC_NAME=64 };
 #define NO_FILE ((U32)-1)
@@ -101,7 +102,7 @@ AliasToken pp_alias_token(const Replacement *r){
     const U8 *text;
     U32 length;
     const Replacement *next=alias_edge(r,&text,&length);
-    /* A single hop to a number, empty or undefined name needs no
+    /* A single hop to a terminal token, empty or undefined name needs no
      * stop-set. Definitions cannot run during a token's rescan. */
     if(next&&pp_is_alias(next)){
         U32 seen[(MAC+31)/32]={0};
@@ -119,6 +120,7 @@ AliasToken pp_alias_token(const Replacement *r){
     if(next->size&PP_SPECIAL){
         if(pp_is_operator(next))return (AliasToken){.text=next->bytes,
             .length=pp_operator_length(next),.kind=ALIAS_OPERATOR};
+        if(pp_is_character(next))return (AliasToken){.replacement=next,.kind=ALIAS_CHARACTER};
         return (AliasToken){.replacement=next,.kind=pp_is_function(next)?ALIAS_FUNCTION:ALIAS_GROUP};
     }
     return (AliasToken){.text=next->bytes,.length=next->size,.kind=ALIAS_NUMBER};
@@ -239,19 +241,29 @@ static void define_macro(const U8*p,U32 a,U32 end,U32 file){
     a=space(p,a,end);const U32 value=a;
     const int grouped=file!=NO_FILE&&a<end&&p[a]=='(';
     Group group;
-    U32 size;
+    U32 size,n=0;
     if(grouped){
         size=group_definition(p,value,end,file,&group);
         if(!size)return;
     }else if(file!=NO_FILE&&a<end&&pp_operator_head(p[a])){
-        const U32 n=1+(a+1<end&&pp_operator_tail(p[a],p[a+1]));
+        n=1+(a+1<end&&pp_operator_tail(p[a],p[a+1]));
         if(!is_end(p,a+n,end)){
             error(file,value,"operator macro requires one bounded bitwise or logical punctuator");return;
         }
         size=PP_OPERATOR|n;
+    }else if(file!=NO_FILE&&a<end&&p[a]=='\''){
+        const U32 cap=a+PP_MACRO_TEXT-1;
+        const CharLiteral literal=read_char_literal(p,a+1,end<cap?end:cap,UINT8_MAX,0x20,0x7e);
+        if(literal.error){
+            error(file,value,"character macro requires one supported unprefixed byte literal of at most 15 bytes");return;
+        }
+        const U32 tail=closed_comment_tail(p,literal.cursor,end);
+        if(tail!=end){error(file,tail,"character macro permits only trivia after the literal");return;}
+        n=literal.cursor-value;
+        size=PP_CHARACTER|(literal.unit<<PP_CHARACTER_VALUE_SHIFT)|n;
     }else{
         while(a<end&&(ident(p[a])||dec(p[a])))a++;
-        const U32 n=a-value;
+        n=a-value;
         why=pp_va_error(pp_va_word(p+value,n));
         if(why){error(file,value,why);return;}
         const int alias=file!=NO_FILE&&n&&ident(p[value]);
@@ -268,7 +280,7 @@ static void define_macro(const U8*p,U32 a,U32 end,U32 file){
     if(prior>=0){
         const Replacement *r=&macros[prior].replacement;
         if(r->size!=size||(grouped?!same_group(r,&group):
-           !equal(alias?raw+r->alias.offset:r->bytes,p+value,size&~(PP_ALIAS|PP_OPERATOR))))
+           !equal(alias?raw+r->alias.offset:r->bytes,p+value,n)))
             error(file,start,"conflicting macro definition");
         return;
     }
@@ -278,7 +290,7 @@ static void define_macro(const U8*p,U32 a,U32 end,U32 file){
     copy(m->name,p+start,name_n);
     if(grouped)m->replacement.group=group;
     else if(alias)m->replacement.alias=(Alias){(U32)(p-raw)+value,(U8)slot};
-    else copy(m->replacement.bytes,p+value,size&~PP_OPERATOR);
+    else copy(m->replacement.bytes,p+value,n);
 }
 static void undef_macro(const U8*p,U32 a,U32 end,U32 file){
     const U32 start=space(p,a,end), stop=name_end(p,start,end);
@@ -453,12 +465,19 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled){
                         case ALIAS_GROUP:
                             callee=t.replacement;
                             goto grouped_object;
+                        case ALIAS_CHARACTER:
+                            callee=t.replacement;
+                            goto character_object;
                         }
                     }
                     if(pp_is_operator(r)){
                         if(a<end&&(p[a]=='\''||p[a]=='"')&&literal_prefix(p+id,a-id,p[a]))continue;
                         length=pp_operator_length(r);
                         goto operator_object;
+                    }
+                    if(pp_is_character(r)){
+                        if(a<end&&(p[a]=='\''||p[a]=='"')&&literal_prefix(p+id,a-id,p[a]))continue;
+                        goto character_object;
                     }
                     if(pp_is_group(r))goto grouped_object;
 function_object: {
@@ -482,6 +501,14 @@ grouped_object:
                      * preprocessing token. Emit just the grouped spelling. */
                     put(p+base,id-base,q->file,base,1);
                     if(!pp_group_emit(callee,q->file,id))break;
+                    base=a;
+                    continue;
+character_object:
+                    /* An adjacent identifier on the left would have been
+                     * part of this name. Unlike numbers, quotes do not
+                     * need a separator next to '.' or exponent signs. */
+                    put(p+base,id-base,q->file,base,1);
+                    put(callee->bytes,pp_character_length(callee),q->file,id,0);
                     base=a;
                     continue;
 operator_object: {

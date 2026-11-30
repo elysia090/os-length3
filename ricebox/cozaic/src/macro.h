@@ -7,7 +7,11 @@ enum { PP_MACRO_TEXT=16, PP_MACRO_CAP=128, PP_TEXT_CAP=128*1024 };
 #define PP_ALIAS (1u<<30)
 #define PP_GROUP (1u<<29)
 #define PP_OPERATOR (1u<<28)
-#define PP_SPECIAL (PP_FUNCTION|PP_ALIAS|PP_GROUP|PP_OPERATOR)
+#define PP_CHARACTER (1u<<27)
+#define PP_SPECIAL (PP_FUNCTION|PP_ALIAS|PP_GROUP|PP_OPERATOR|PP_CHARACTER)
+enum { PP_CHARACTER_VALUE_SHIFT=8, PP_CHARACTER_LENGTH_MASK=255 };
+_Static_assert(PP_MACRO_TEXT<=PP_CHARACTER_LENGTH_MASK+1,
+               "owned character spelling length fits its tagged word");
 typedef struct {
     U32 definition;
     unsigned short first,used,quoted,pasted;
@@ -35,9 +39,11 @@ int pp_group_emit(const Replacement *r,U32 file,U32 origin);
 
 /* Lookup alone is also used by defined: it never follows an alias.
  * Plain object sizes include empty (0); the tag selects function,
- * alias, group shape or inline operator spelling. */
+ * alias, group shape, operator spelling or a validated character
+ * spelling. Characters pack a byte next to the length in that word. */
 const Replacement *pp_replacement(const U8 *name,U32 length);
-enum AliasKind { ALIAS_NUMBER, ALIAS_UNBOUND, ALIAS_CYCLE, ALIAS_FUNCTION, ALIAS_GROUP, ALIAS_OPERATOR };
+enum AliasKind { ALIAS_NUMBER, ALIAS_UNBOUND, ALIAS_CYCLE, ALIAS_FUNCTION, ALIAS_GROUP, ALIAS_OPERATOR,
+                 ALIAS_CHARACTER };
 typedef struct {
     union { const U8 *text; const Replacement *replacement; };
     U32 length;
@@ -46,7 +52,7 @@ typedef struct {
 _Static_assert(sizeof(AliasToken)==sizeof(void*)+2*sizeof(U32),
                "alias terminals retain one borrowed pointer and two words");
 /* Follow a source-defined alias against the current macro map.
- * Borrow the spelling, or the terminal function/group record.
+ * Borrow the spelling, or the terminal function/group/character record.
  * NUMBER with length 0 means empty. Distinguish an absent name from a cycle. */
 AliasToken pp_alias_token(const Replacement *r);
 void pp_macro_reset(void);
@@ -65,6 +71,9 @@ static inline int pp_is_alias(const Replacement*r){return (r->size&PP_ALIAS)!=0;
 static inline int pp_is_group(const Replacement*r){return (r->size&PP_GROUP)!=0;}
 static inline int pp_is_operator(const Replacement*r){return (r->size&PP_OPERATOR)!=0;}
 static inline U32 pp_operator_length(const Replacement*r){return r->size&~PP_OPERATOR;}
+static inline int pp_is_character(const Replacement*r){return (r->size&PP_CHARACTER)!=0;}
+static inline U32 pp_character_length(const Replacement*r){return r->size&PP_CHARACTER_LENGTH_MASK;}
+static inline U8 pp_character_bits(const Replacement*r){return (U8)(r->size>>PP_CHARACTER_VALUE_SHIFT);}
 static inline U32 pp_group_length(const Replacement*r,U32 part){
     return (r->size>>(part*GROUP_RHS_SHIFT))&GROUP_LENGTH_MASK;
 }

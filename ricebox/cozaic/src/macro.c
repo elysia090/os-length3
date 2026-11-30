@@ -722,6 +722,9 @@ static int expand(Context *c,Cursor r,Sink *out,U32 depth){
                         case ALIAS_GROUP:
                             callee=terminal.replacement;
                             goto group_terminal;
+                        case ALIAS_CHARACTER:
+                            callee=terminal.replacement;
+                            goto character_terminal;
                         }
                         text=terminal.text;length=terminal.length;
                         goto object_terminal;
@@ -731,6 +734,7 @@ static int expand(Context *c,Cursor r,Sink *out,U32 depth){
                         goto object_terminal;
                     }
                     if(pp_is_group(v))goto group_terminal;
+                    if(pp_is_character(v))goto character_terminal;
 function_terminal: {
                         const Function *fn=&callee->fn;
                         const int alias=callee!=v;
@@ -757,6 +761,8 @@ function_terminal: {
 group_terminal:
                     if(!emit_group(c,out,t,callee))return 0;
                     continue;
+character_terminal:
+                    text=callee->bytes;length=pp_character_length(callee);kind=LITERAL;
                 }
 object_terminal:
                 t.pads=then_pad(t.pads,pad(t.flags&SPACE));

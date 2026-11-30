@@ -93,9 +93,9 @@ python3 ricebox/cozaic/test/headers/conditions.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
 python3 ricebox/cozaic/test/headers/macros.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
-  --header /path/to/unpacked/ricebox/root/usr/include/linux/iso_fs.h
+  --header /path/to/unpacked/ricebox/root/usr/include/linux/iso_fs.h --ftp-results "$out/ftp"
 COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
-  COMPAT_ORACLE_ARTIFACTS="$out/compat" OUT_DIR="$out/headers-web" \
+  COMPAT_ORACLE_ARTIFACTS="$out/compat" FTP_ORACLE_ARTIFACTS="$out/ftp" OUT_DIR="$out/headers-web" \
   node ricebox/cozaic/test/headers/chrome.cjs
 ```
 
@@ -178,14 +178,22 @@ are outside this cast corridor, as are pointer, wider, void and
 aggregate conversions and scalar compound literals.
 The shared preprocessor accepts nested quoted headers rooted beside the
 source, `#pragma once`, and bounded object-like macros. `#else`, `#endif`
-and source definitions of one integer token accept closed block comments
-at the end of the same physical line. A comment does not join tokens,
-change conditional state or become part of the replacement. This does
-not extend other directive tails, comment positions, multiline comments
-in directives, or command-line definitions. A replacement
+and source definitions of one integer or byte character token accept
+closed block comments at the end of the same physical line. A comment
+does not join tokens, change conditional state or become part of the
+replacement. This does not extend other directive tails, comment
+positions, multiline comments in directives, or command-line definitions.
+A replacement
 can be empty, one integer spelling of at most 15 bytes or, in a
-source `#define`, one identifier of at most 63 bytes or a closed
-integer group `(N)`, `(-N)`, or `(-N-M)`. Each grouped number may
+source `#define`, one identifier of at most 63 bytes, one unprefixed
+character spelling of at most 15 bytes, or a closed integer group
+`(N)`, `(-N)`, or `(-N-M)`. Character replacements accept one printable
+ASCII byte or a supported byte escape and keep the exact spelling.
+Their value is the same signed byte as an ordinary character constant;
+conditions reuse the validated byte. This admits the unmodified
+default `arpa/ftp.h` record constants as a quoted include, not its
+optional `FTP_NAMES` pointer/string tables, wide tokens or command-line
+character definitions. Each grouped number may
 borrow up to 24 bytes with the same optional `u`/`U` suffix. The two
 operands must be separate preprocessing tokens: use `(-0xE -1)`
 instead of `(-0xE-1)`. Forwarded stringification observes separator
@@ -208,9 +216,9 @@ ordinary output and becomes zero in a condition. The `defined`
 operator observes the named binding without following it. This does
 not introduce implicit predefines, `_Pragma`, or command-line aliases.
 Function-macro argument prescan and rescan also accept aliases that
-end in a plain or grouped integer, one admitted operator, empty
-replacement, or ordinary identifier unbound in the current explicit
-macro table. Unknown double-underscore and
+end in a plain or grouped integer, a byte character, one admitted
+operator, empty replacement, or ordinary identifier unbound in the
+current explicit macro table. Unknown double-underscore and
 underscore-uppercase names and cycles still reject there. A one-token
 alias to a function macro is admitted in ordinary source and rescan
 only when its target is enabled and its complete invocation is in
