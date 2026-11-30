@@ -90,14 +90,14 @@ AliasToken pp_alias_token(const Replacement *r){
         do {
             const U32 slot=next->alias.slot,bit=1u<<(slot&31u);
             U32 *word=seen+(slot>>5);
-            if(*word&bit)return (AliasToken){text,length,ALIAS_CYCLE};
+            if(*word&bit)return (AliasToken){.text=text,.length=length,.kind=ALIAS_CYCLE};
             *word|=bit;
             next=alias_edge(next,&text,&length);
         }while(next&&pp_is_alias(next));
     }
-    if(!next)return (AliasToken){text,length,ALIAS_UNBOUND};
-    if(pp_is_function(next))return (AliasToken){0,0,ALIAS_FUNCTION};
-    return (AliasToken){next->bytes,next->size,ALIAS_NUMBER};
+    if(!next)return (AliasToken){.text=text,.length=length,.kind=ALIAS_UNBOUND};
+    if(pp_is_function(next))return (AliasToken){.function=next,.kind=ALIAS_FUNCTION};
+    return (AliasToken){.text=next->bytes,.length=next->size,.kind=ALIAS_NUMBER};
 }
 static void forget_macro(const U8*p,U32 n){
     const int hit=by_name(p,n);
@@ -330,34 +330,46 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled){
                 const U8 *text=r->bytes;
                 U32 length=r->size;
                 if(length&PP_SPECIAL){
-                    if(pp_is_function(r)){
-                        U32 open;
-                        int invocation=pp_macro_open(p,a,end,files[q->file].n,&open);
-                        if(!invocation)continue;
-                        if(invocation<0){error(q->file,id,"multiline function macro invocation is unsupported");break;}
-                        put(p+base,id-base,q->file,base,1);
-                        if(id>line_start&&!horizontal(p[id-1]))put(&gap,1,q->file,id,0);
-                        if(err||!pp_macro_expand(r,p,open,end,files[q->file].n,q->file,id,&a))break;
-                        if(a<end&&!horizontal(p[a]))put(&gap,1,q->file,id,0);
-                        base=a;
-                        continue;
+                    const Replacement *callee=r;
+                    if(pp_is_alias(r)){
+                        const U8 right=a<end?p[a]:0;
+                        const int quote=right=='\''||right=='"';
+                        /* An original literal's prefix was never a standalone
+                         * name. An emitted name must not become such a prefix. */
+                        if(quote&&literal_prefix(p+id,a-id,right))continue;
+                        const AliasToken t=pp_alias_token(r);
+                        switch(t.kind){
+                        case ALIAS_NUMBER:
+                            text=t.text;length=t.length;
+                            goto scalar_object;
+                        case ALIAS_UNBOUND:
+                        case ALIAS_CYCLE:
+                            put(p+base,id-base,q->file,base,1);
+                            put(t.text,t.length,q->file,id,0);
+                            if(quote&&literal_prefix(t.text,t.length,right))put(&gap,1,q->file,id,0);
+                            base=a;
+                            continue;
+                        case ALIAS_FUNCTION:
+                            callee=t.function;
+                            break;
+                        }
                     }
-                    const U8 right=a<end?p[a]:0;
-                    const int quote=right=='\''||right=='"';
-                    /* An original literal's prefix was never a standalone
-                     * name. An emitted name must not become such a prefix. */
-                    if(quote&&literal_prefix(p+id,a-id,right))continue;
-                    const AliasToken t=pp_alias_token(r);
-                    if(t.kind==ALIAS_FUNCTION){error(q->file,id,"object alias to a function macro is unsupported");break;}
-                    if(t.kind==ALIAS_UNBOUND||t.kind==ALIAS_CYCLE){
-                        put(p+base,id-base,q->file,base,1);
-                        put(t.text,t.length,q->file,id,0);
-                        if(quote&&literal_prefix(t.text,t.length,right))put(&gap,1,q->file,id,0);
-                        base=a;
-                        continue;
+                    U32 open;
+                    const int invocation=pp_macro_open(p,a,end,files[q->file].n,&open);
+                    if(!invocation){
+                        if(callee==r)continue;
+                        error(q->file,id,"object alias to a function macro requires a call in the same token cursor");
+                        break;
                     }
-                    text=t.text;length=t.length;
+                    if(invocation<0){error(q->file,id,"multiline function macro invocation is unsupported");break;}
+                    put(p+base,id-base,q->file,base,1);
+                    if(id>line_start&&!horizontal(p[id-1]))put(&gap,1,q->file,id,0);
+                    if(err||!pp_macro_expand(callee,p,open,end,files[q->file].n,q->file,id,&a))break;
+                    if(a<end&&!horizontal(p[a]))put(&gap,1,q->file,id,0);
+                    base=a;
+                    continue;
                 }
+scalar_object:
                 put(p+base,id-base,q->file,base,1);
                 /* Preserve preprocessing token separation at the replacement
                  * boundaries (no token-pasting extension). */

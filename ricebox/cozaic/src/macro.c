@@ -668,41 +668,55 @@ static int expand(Context *c,Cursor r,Sink *out,U32 depth){
                 U32 length=v->size;
                 U8 kind=NUMBER, flags=0;
                 if(length&PP_SPECIAL){
-                    if(pp_is_function(v)){
-                        const U32 slot=v->fn.slot;
-                        if(disabled[slot>>5]&(1u<<(slot&31u)))t.flags|=NO_LOOKUP;
-                        else if(consume_open(&r)){
+                    const Replacement *callee=v;
+                    if(!pp_is_function(v)){
+                        const AliasToken terminal=pp_alias_token(v);
+                        switch(terminal.kind){
+                        case ALIAS_NUMBER: break;
+                        case ALIAS_UNBOUND:
+                            /* Do not silently treat unknown implementation
+                             * spellings (e.g. __LINE__, _Pragma) as C names. */
+                            if(terminal.length>1&&terminal.text[0]=='_'&&
+                               (terminal.text[1]=='_'||(U32)terminal.text[1]-'A'<=25u)){
+                                fail(c,t.origin,"object alias to an unbound reserved identifier is unsupported");
+                                return 0;
+                            }
+                            kind=IDENTIFIER;flags=NO_LOOKUP;break;
+                        case ALIAS_CYCLE:
+                            fail(c,t.origin,"cyclic object alias in function macro expansion is unsupported");
+                            return 0;
+                        case ALIAS_FUNCTION:
+                            callee=terminal.function;
+                            goto function_terminal;
+                        }
+                        text=terminal.text;length=terminal.length;
+                        goto object_terminal;
+                    }
+function_terminal: {
+                        const Function *fn=&callee->fn;
+                        const int alias=callee!=v;
+                        const U32 slot=fn->slot;
+                        if(disabled[slot>>5]&(1u<<(slot&31u))){
+                            if(alias){fail(c,t.origin,"object alias to an active function macro is unsupported");return 0;}
+                            t.flags|=NO_LOOKUP;
+                        }else if(consume_open(&r)){
+                            /* Every alias frame is already exhausted after
+                             * the opening token comes from this cursor. */
                             const U32 before=out->count;
                             out->pads=then_pad(out->pads,then_pad(t.pads,pad(t.flags&SPACE)));
-                            if(!call(c,&v->fn,&r,t,out,depth))return 0;
+                            if(!call(c,fn,&r,t,out,depth))return 0;
                             out->pads=then_pad(out->pads,PAD_FENCE);
                             Cursor look=r;
                             if(out->count!=before&&may_call(out->last)&&consume_open(&look)&&!boundary(c,out->last))return 0;
                             continue;
-                        }
-                        goto emit_current; /* bare or actually disabled name */
-                    }
-                    const AliasToken terminal=pp_alias_token(v);
-                    switch(terminal.kind){
-                    case ALIAS_NUMBER: break;
-                    case ALIAS_UNBOUND:
-                        /* Do not silently treat unknown implementation
-                         * spellings (e.g. __LINE__, _Pragma) as C names. */
-                        if(terminal.length>1&&terminal.text[0]=='_'&&
-                           (terminal.text[1]=='_'||(U32)terminal.text[1]-'A'<=25u)){
-                            fail(c,t.origin,"object alias to an unbound reserved identifier is unsupported");
+                        }else if(alias){
+                            fail(c,t.origin,"object alias to a function macro requires a call in the same token cursor");
                             return 0;
                         }
-                        kind=IDENTIFIER;flags=NO_LOOKUP;break;
-                    case ALIAS_CYCLE:
-                        fail(c,t.origin,"cyclic object alias in function macro expansion is unsupported");
-                        return 0;
-                    case ALIAS_FUNCTION:
-                        fail(c,t.origin,"object alias to a function macro is unsupported");
-                        return 0;
+                        goto emit_current; /* bare or actually disabled direct name */
                     }
-                    text=terminal.text;length=terminal.length;
                 }
+object_terminal:
                 t.pads=then_pad(t.pads,pad(t.flags&SPACE));
                 if(!length){
                     out->pads=then_pad(out->pads,then_pad(t.pads,PAD_FENCE));

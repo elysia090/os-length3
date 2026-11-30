@@ -127,7 +127,11 @@ async function main(){
    ['function_name_alias','function_name_alias','14',
     'static int calls; void seqbuf_dump(void) { calls += 7; }\n'+
     'void alias_name_argument(void), alias_name_body(void);\n'+
-    'int main(void) {alias_name_argument(); alias_name_body(); return calls!=14;}\n']
+    'int main(void) {alias_name_argument(); alias_name_body(); return calls!=14;}\n'],
+   ['callable_alias','callable_alias','16 19',
+    'int EVP_MD_CTX_get0_md(int x) {return x+2;} int EVP_MD_get_type(int x) {return x*3+1;}\n'+
+    'int callable_alias_direct(int), callable_alias_body(int);\n'+
+    'int main(void) {return callable_alias_direct(3)!=16 || callable_alias_body(4)!=19;}\n']
   ];
   for(const [stem,header,actual,driver] of conditionalCases){
    const conditioned=await req(stem+'.c',sources), deps=[stem+'.c','local/'+header+'.h'];
@@ -245,6 +249,11 @@ async function main(){
    ['alias_name_body(void) { seqbuf_dump()', 'alias_name_body(void) { '.length,5,'INVOKE_DUMP',0]
   ];
   results.functionNameAliasPreprocessed=await checkAliasSpelling('function_name_alias',nameAliasPicks,'function_name_alias');
+  const callableAliasPicks=[
+   ['callable_alias_direct(int key) { return EVP_MD_get_type(', 'callable_alias_direct(int key) { return '.length,6,'EVP_MD_CTX_type',0],
+   ['callable_alias_body(int key) { return EVP_MD_get_type(', 'callable_alias_body(int key) { return '.length,7,'CALL_TYPE',0]
+  ];
+  results.callableAliasPreprocessed=await checkAliasSpelling('callable_alias',callableAliasPicks,'callable_alias');
   const cut=String.fromCharCode(92)+'\n', cutCRLF=String.fromCharCode(92)+'\r\n';
   const variants={
    system:[[['main.c','#include <stdio.h>\n']],'only quoted'],
@@ -331,8 +340,16 @@ async function main(){
                          'wide character escape exceeds 32 bits',{file:'bad.h',line:2,column:3}],
    splitCharacter:[[['main.c',"#if '"+cut+" ' == 32\n#endif\n"]],
                    'splicing inside conditional character constants',{file:'main.c',line:1,column:5}],
-   aliasToFunction:[[['main.c','#include "bad.h"\n'],['bad.h','#define F(x) x\n#define A F\nA(7)\n']],
-                    'object alias to a function macro',{file:'bad.h',line:3,column:1}],
+   callableAliasBare:[[['main.c','#include "bad.h"\n'],['bad.h','#define F(x) x\n#define A F\nA\n']],
+                      'same token cursor',{file:'bad.h',line:3,column:1}],
+   callableAliasMultiline:[[['main.c','#define F(x) x\n#define A F\nA\n(7)\n']],
+                           'multiline function macro invocation',{file:'main.c',line:3,column:1}],
+   callableAliasCrossBody:[[['main.c','#define F(x) x\n#define A F\n#define HEAD() A\nHEAD()(4)\n']],
+                           'same token cursor',{file:'main.c',line:4,column:1}],
+   callableAliasCrossClose:[[['main.c','#define F(x) x\n#define A F\n#define HEAD(x) A(x\nHEAD(4))\n']],
+                            'unterminated function macro invocation',{file:'main.c',line:4,column:1}],
+   callableAliasReturnsFunction:[[['main.c','#define G(x) x\n#define F(x) G\n#define A F\nA(1)(2)\n']],
+                                 'crossing a replacement boundary',{file:'main.c',line:4,column:1}],
    aliasDeadCondition:[[['main.c','#include "bad.h"\n'],['bad.h','#define F(x) x\n#define A F\n#if 1 || A\n#endif\n']],
                        'object alias to a function macro',{file:'bad.h',line:3,column:10}],
    reservedAliasPrescan:[[['main.c','#define A __LINE__\n#define ID(x) x\nID(A)\n']],
@@ -341,10 +358,10 @@ async function main(){
                     'cyclic object alias',{file:'main.c',line:4,column:1}],
    rescanAliasCycle:[[['main.c','#define A B\n#define B A\n#define F() A\nF()\n']],
                      'cyclic object alias',{file:'main.c',line:4,column:1}],
-   rescanAliasToFunction:[[['main.c','#define F(x) x\n#define A F\n#define ID(x) x\nID(A)(2)\n']],
-                         'object alias to a function macro',{file:'main.c',line:4,column:4}],
-   rescanAliasToDisabled:[[['main.c','#define A SELF\n#define SELF(x) A\nSELF(1)(2)\n']],
-                         'object alias to a function macro',{file:'main.c',line:3,column:1}],
+   callableAliasCrossArgument:[[['main.c','#define F(x) x\n#define A F\n#define ID(x) x\nID(A)(2)\n']],
+                              'same token cursor',{file:'main.c',line:4,column:4}],
+   callableAliasToDisabled:[[['main.c','#define A SELF\n#define SELF(x) A\nSELF(1)(2)\n']],
+                            'active function macro',{file:'main.c',line:3,column:1}],
    maskedElifAfterElse:[[['main.c','#if 0\n#if 0\n#else\n#elif 1\n#endif\n#endif\n']],
                         '#elif after #else',{file:'main.c',line:4,column:1}],
   };
@@ -372,6 +389,7 @@ async function main(){
   await checkAliasSpelling('alias_raw',rawAliasPicks);
   await checkAliasSpelling('function_alias',functionAliasPicks,'function_alias');
   await checkAliasSpelling('function_name_alias',nameAliasPicks,'function_name_alias');
+  await checkAliasSpelling('callable_alias',callableAliasPicks,'callable_alias');
   for(const [stem] of conditionalCases){
    const repeatCond=await req(stem+'.c',sources);
    if(repeatCond.kind!=='object'||h(Buffer.from(repeatCond.object))!==results[stem].sha)

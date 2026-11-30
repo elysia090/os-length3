@@ -1479,6 +1479,91 @@ and argument/body coordinates agree. Rejected reserved names, cycles
 and function destinations cannot replace the output pair or spoil
 the next Worker request.
 
+## Callable one-token aliases within one cursor
+
+**Contract and workload.** The pinned OpenSSL header maps
+`EVP_MD_CTX_type` to `EVP_MD_CTX_get_type`; the pinned name-server
+header maps `PUTLONG` to `NS_PUT32`. Both are real aliases to
+function macro templates, not aliases to ordinary C function names.
+An acyclic one-token alias path to an enabled function macro is
+admitted when that macro consumes a complete invocation in the
+same existing cursor. The top-level physical-line limit is unchanged.
+The case of a bare alias, a target already active in a replacement
+rescan, or an alias to a function macro in `#if` is still unsupported.
+An opener or closer requiring another cursor also stays unsupported,
+as does an otherwise eligible call produced across the output
+boundary after the alias has been replaced.
+
+**Composition.** Fix the explicit table `M` and the active
+function set `D` at the use of an eligible alias `A0`.
+Write its acyclic path as `A0 → … → F`, ending at a function
+record `F`, and the unread cursor as `( args ) suffix`.
+Each traversed alias frame contributes exactly one token. On
+reading the next real token `(` from the original cursor, all
+those alias frames have been exhausted and popped. Thus the
+state entering the existing call transition is `(F, args, D)`,
+just as for a direct invocation of `F`. The [C11 rescan and argument rules](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf)
+and the [pinned oracle's context model](https://gcc.gnu.org/onlinedocs/cppinternals/Macro-Expansion.html)
+supply this boundary. The existing transition collects all arguments
+in that cursor, prescans them before disabling `F`, installs
+exactly the same disabled bit while rescanning the body, and
+restores it on return. The original alias occurrence supplies
+the input origin and left-edge padding. An alias destination
+active before lookahead fails rather than reviving it. If the
+body itself exposes an eligible function followed by an outside
+opener, the old boundary check still decides. No claim is made
+for carrying a bare alias's future eligibility into another cursor.
+
+Raw `#` and `##` observe their operands before this transition.
+They cannot see through the alias. Once a real paste re-creates
+the name and its next token is `(` within the cursor, the name
+takes the ordinary new-token lookup. A placemarker only forwards
+its surviving token. These rules do not add a general hideset.
+
+**Scoped work.** If a lazy resolver has no cached successor,
+changing an unseen reachable binding can change the invocation,
+output or diagnostic. It performs one successor query per
+traversed edge (after the ordinary initial name lookup). The
+last query has already yielded the needed function record,
+making the exact lower bound on additional call-target queries
+zero. One observation of the next token distinguishes e.g.
+`A(1)` from `A + 1`; existing argument collection observes
+the rest of the call. Substituting the borrowed record for a
+walk result requires zero copied spellings, templates or alias
+frames, and no widened terminal or macro record. The existing
+function argument and replacement work remains, not optimized away.
+
+Native coverage counts `pp_replacement` calls outside the
+top-level initial table search: direct 0, one-hop alias 1,
+three-hop alias 3; prescanned direct 1 versus one-hop alias 2.
+Raw quoting and raw paste walk no alias; an eligible freshly
+pasted call walks one. The direct integer guard remains
+`0xb840` on x86-64 and `0x17ce2–0x17ce9` on Wasm.
+Top-level alias resolution and shared call are
+`0x599b / 0x6002` (native) and `0x12ae1 / 0x12c7f` (Wasm).
+In a function rescan they are `0xbbd8 / 0xc777` and
+`0x17d0d / 0x183d8` (the latter calls the existing substitution
+after argument collection). On the direct Wasm function branch,
+`0x17cf6–0x17d03` takes the original record in a local and
+bypasses both the resolver and tagged-result stores from the
+intermediate candidate. This is an emitted operation witness,
+not a whole-program instruction or wall-time minimum.
+
+**Entry points.** GCC 16.2 agrees on expansions from both full
+pinned headers and the exact single-line definitions, bare and
+cross-cursor oracle twins, and admitted nested, delayed-binding,
+raw/pasted and up-to-127-edge cases. The Cozaic file fixture uses the
+first header's actual macro definitions with independent scalar
+stand-ins, not real OpenSSL declarations or linkage. Changing
+only the alias target in Make 4.4.1 rebuilds only that object and
+app; the linked pair changes from `16 19` to `27 32`. An
+independent direct-spelling substitution compiled by the parent
+compiler yields the exact same object and sidecar. The native
+CLI and sandboxed Chrome 142 match the 1152-byte ELF and the
+340-byte text, with original direct and body call-site coordinates.
+Rejected requests retain outputs and the next Worker run still
+produces the same artifacts.
+
 ## Function macro prescan without staging the substituted text
 
 **Contract and workload.** This slice supports same-line fixed-arity

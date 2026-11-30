@@ -134,9 +134,14 @@ not introduce implicit predefines, `_Pragma`, or command-line aliases.
 Function-macro argument prescan and rescan also accept aliases that
 end in an integer, empty replacement, or ordinary identifier unbound
 in the current explicit macro table. Unknown double-underscore and
-underscore-uppercase names, cycles, and function-macro destinations
-still reject there. Raw spelling for `#` and `##` is not eagerly followed;
-a genuine paste creates a new token for rescan.
+underscore-uppercase names and cycles still reject there. A one-token
+alias to a function macro is admitted in ordinary source and rescan
+only when its target is enabled and its complete invocation is in
+the same token cursor (same physical source line at top level).
+Bare aliases to function macros, calls crossing rescan cursors, and
+function-macro alias destinations in conditions are unsupported. Raw
+spelling for `#` and `##` is not eagerly followed; a genuine paste
+creates a new token for rescan.
 Ordinary repeated include guards using `#ifndef NAME`, `#define NAME`,
 and `#endif` work. `#if`, `#ifdef` and `#ifndef` nest up to 64
 groups per file. They admit `#elif` before a single optional `#else`.

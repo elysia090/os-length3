@@ -22,10 +22,16 @@ typedef struct {
  * of a function definition or the aliased identifier's raw spelling. */
 const Replacement *pp_replacement(const U8 *name,U32 length);
 enum AliasKind { ALIAS_NUMBER, ALIAS_UNBOUND, ALIAS_CYCLE, ALIAS_FUNCTION };
-typedef struct { const U8 *text; U32 length; enum AliasKind kind; } AliasToken;
+typedef struct {
+    union { const U8 *text; const Replacement *function; };
+    U32 length;
+    enum AliasKind kind;
+} AliasToken;
+_Static_assert(sizeof(AliasToken)==sizeof(void*)+2*sizeof(U32),
+               "alias terminals retain one borrowed pointer and two words");
 /* Follow a source-defined alias against the current macro map.
- * Borrow the terminal spelling. NUMBER with length 0 means empty.
- * Keep undefined and repeated names distinct for rescan eligibility. */
+ * Borrow the spelling, or the function record when no spelling is needed.
+ * NUMBER with length 0 means empty. Distinguish an absent name from a cycle. */
 AliasToken pp_alias_token(const Replacement *r);
 void pp_macro_reset(void);
 const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad);
