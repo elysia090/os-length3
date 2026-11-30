@@ -37,7 +37,6 @@ static void bytes(Buf *b,const U8 *x,U32 n){
 }
 static int letter(U32 x){return x=='_' || (x|32u)-'a'<=25u;}
 static int digit(U32 x){return x>='0'&&x<='9';}
-static int hexdigit(U32 x){x|=32;return x>='a'&&x<='f';}
 static int ws(U32 c){return c==' '||c=='\t'||c=='\r'||c=='\n'||c=='\v'||c=='\f';}
 static int same(U32 a,U32 an,U32 b,U32 bn){
     if(an!=bn)return 0;
@@ -88,6 +87,28 @@ __attribute__((noinline)) static U64 scan_decimal(const U8 *p,U32 *cursor){
     }
     *cursor=i;return x;
 }
+/* A leading zero or hexadecimal prefix is already consumed. The
+ * caller's lookahead starts the first digit and receives the final
+ * boundary byte. Constant shifts specialize this one kernel. */
+static inline U64 scan_power_integer(const U8 *p,U32 *cursor,U32 *look,U32 shift){
+    U32 i=*cursor,c=*look,bits=0;
+    const U32 base=1u<<shift,bound=0xffffffffu>>shift;
+    for(;;){
+        U32 d=c-'0';
+        if(shift==4&&d>=10){
+            const U32 h=(c|32u)-'a';
+            d=h<6?h+10:16;
+        }
+        if(d>=base)break;
+        if(bits>bound){
+            /* An out-of-range prefix is sticky in either base. */
+            *cursor=i;*look=c;return 1ull<<32;
+        }
+        bits=bits*base+d; /* the shifted low bits are disjoint from d */
+        c=p[++i];
+    }
+    *cursor=i;*look=c;return bits;
+}
 static void lex(void){
     U32 s=0;nt=0;
     while(s<source_len&&!errmsg){
@@ -104,19 +125,23 @@ static void lex(void){
             k=word(a,s-a);
         }else if(digit(c)){
             U64 n;
-            if(c=='0'&&(source[s]=='x'||source[s]=='X')){
-                ++s;const U32 begin=s;n=0;
-                while(digit(source[s])||hexdigit(source[s])){
-                    U32 d=source[s++];if(n<=0xffffffffull)n=(n<<4)|(digit(d)?d-48u:(d|32u)-87u);
-                }
+            const U32 after_zero=c=='0'?source[s]:0;
+            U32 look;
+            if((after_zero|32u)=='x'){
+                const U32 begin=++s;look=source[s];
+                n=scan_power_integer(source,&s,&look,4);
                 if(s==begin){fail(a,"expected hex digits");break;}
                 u=n>0x7fffffffull;
+            }else if(digit(after_zero)){
+                look=after_zero;
+                n=scan_power_integer(source,&s,&look,3);
+                if(digit(look)&&n<=0xffffffffull){fail(a,"invalid digit in octal integer literal");break;}
+                u=n>0x7fffffffull;
             }else{
-                if(c=='0'&&digit(source[s])){fail(a,"octal literals are out of contract");break;}
-                s=a;n=scan_decimal(source,&s);
+                s=a;n=scan_decimal(source,&s);look=source[s];
             }
-            if(source[s]=='u'||source[s]=='U'){++s;u=1;}
-            if(n>0xffffffffull||(!u&&n>0x7fffffffull)||letter(source[s])||digit(source[s])){fail(a,"integer literal outside 32-bit subset");break;}
+            if((look|32u)=='u'){look=source[++s];u=1;}
+            if(n>0xffffffffull||(!u&&n>0x7fffffffull)||letter(look)||digit(look)){fail(a,"integer literal outside 32-bit subset");break;}
             k=T_NUMBER;v=(U32)n;
         }else if(c=='\''){
             if(s>=source_len){fail(a,"unterminated character");break;}

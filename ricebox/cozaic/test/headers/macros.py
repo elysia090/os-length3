@@ -588,6 +588,13 @@ if a.reference_root:
     private_include = root/'usr/lib/gcc'/target/version/'include'
     system = [f'--sysroot={root}','-nostdinc','-isystem',str(root/'usr/include'),
               '-isystem',str(private_include)]
+    bits = (fixture/'local/fcntl_bits.h').read_bytes()
+    assert bits==(root/'usr/include/bits/fcntl.h').read_bytes()
+    uses=b'O_DIRECTORY\nO_CLOEXEC\nO_NDELAY\nF_GETFD\nF_GETLK\n'
+    want=[b'0200000',b'02000000',b'04000',b'1',b'5']
+    full=run(gcc+system+flags,data=b'#include <fcntl.h>\n'+uses).stdout
+    assert token.findall(b'\n'.join(full.strip().splitlines()[-5:]))==want
+    same(bits+uses,want)
     assert iso646==(root/'usr/include/iso646.h').read_bytes()
     ops = run(gcc+system+flags,data=b'#include <iso646.h>\n#include <iso646.h>\n'+operator_uses).stdout
     assert token.findall(ops)==operator_expected
@@ -1513,6 +1520,127 @@ iso646.o: iso646.c
         assert run(['./app'],w).stdout==b'23 1 0 1 7 6\n'
         run([*cmd,'-q'],w)
 
+# One ordinary C integer atom: compare exact candidate ELF, then
+# independently check both value and signedness against GCC.
+octal_edges=(0,1,7,8,63,64,0x7ffffffe,0x7fffffff,0x80000000,0x80000001,0xfffffffe,0xffffffff)
+octal_cases=[(n,s,i%5) for i,n in enumerate(octal_edges) for s in ('','u','U')]
+octal_rng=random.Random(728928)
+octal_cases.extend((octal_rng.randrange(1<<32),octal_rng.choice(('','u','U')),octal_rng.randrange(8))
+                   for _ in range(128))
+def literal_program(literals):
+    text='unsigned literal_value(unsigned i) {\n'
+    text+=''.join(f'    if(i=={i}u) return {lit};\n' for i,lit in enumerate(literals))
+    text+='    return 0u;\n}\nint literal_signed(unsigned i) {\n'
+    text+=''.join(f'    if(i=={i}u) return -1 < {lit};\n' for i,lit in enumerate(literals))
+    return text+'    return 0;\n}\n'
+with tempfile.TemporaryDirectory(prefix='cozaic-octal-literals-') as tmp:
+    w=Path(tmp)
+    octal=[f'0{"0"*z}{n:o}{suffix}' for n,suffix,z in octal_cases]
+    hexa=[f'0x{n:x}{suffix}' for n,suffix,_ in octal_cases]
+    (w/'base8.c').write_text(literal_program(octal))
+    (w/'base16.c').write_text(literal_program(hexa))
+    run(cozaic+['-c','base8.c','-MMD'],w,settings=clean)
+    run(cozaic+['-c','base16.c'],w,settings=clean)
+    run(gcc+['-c','base8.c','-o','reference.o'],w)
+    assert (w/'base8.o').read_bytes()==(w/'base16.o').read_bytes()
+    expected_values=','.join(f'{n}u' for n,_,_ in octal_cases)
+    expected_signed=','.join(str(int(not suffix and n<=0x7fffffff)) for n,suffix,_ in octal_cases)
+    (w/'driver.c').write_text(f"""unsigned literal_value(unsigned);
+int literal_signed(unsigned);
+int main(void) {{
+    static const unsigned values[] = {{{expected_values}}};
+    static const int signs[] = {{{expected_signed}}};
+    for(unsigned i=0;i<{len(octal_cases)};i++)
+        if(literal_value(i)!=values[i] || literal_signed(i)!=signs[i]) return 1;
+    return 0;
+}}
+""")
+    for name in ('base8','reference'):
+        run([oracle,'driver.c',name+'.o','-o','verify'],w)
+        run(['./verify'],w)
+    (w/'wide_zero.c').write_text('unsigned many_zeros(void) { return 0'+'0'*32768+'777u; }\n')
+    (w/'hex_short.c').write_text('unsigned many_zeros(void) { return 0x1ffu; }\n')
+    for name in ('wide_zero','hex_short'):
+        run(cozaic+['-c',name+'.c'],w,settings=clean)
+    assert (w/'wide_zero.o').read_bytes()==(w/'hex_short.o').read_bytes()
+    # Already-admitted driver syntax can now reach the ordinary C lexer
+    # with the same octal spelling. Its flag and dependency rules stay fixed.
+    (w/'flag.c').write_text('unsigned as_flag(void) {return FLAG;}\n')
+    (w/'literal.c').write_text('unsigned as_flag(void) {return 0x1ffu;}\n')
+    run(cozaic+['-c','-DFLAG=0777U','flag.c','-MMD'],w,settings=clean)
+    run(cozaic+['-c','literal.c'],w,settings=clean)
+    assert (w/'flag.d').read_bytes()==b'flag.o: flag.c\n'
+    assert (w/'flag.o').read_bytes()==(w/'literal.o').read_bytes()
+    kept=[(w/file).read_bytes() for file in ('base8.o','base8.d')]
+    invalid_octal=('08','09U','000900U','0778','089u')
+    wider_octal=('040000000000','0777l','0777ul','01LL','010UL')
+    for lit in (*invalid_octal,*wider_octal,'040000000000'+'7'*32768,'0x100000000'):
+        (w/'base8.c').write_text(f'unsigned bad(void){{return {lit};}}\n')
+        x=run(cozaic+['-c','base8.c','-MMD'],w,status=1,settings=clean)
+        reason=b'invalid digit in octal integer literal' if lit in invalid_octal else b'integer literal outside 32-bit subset'
+        assert reason in x.stderr,(lit[:100],x.stderr)
+        assert kept==[(w/file).read_bytes() for file in ('base8.o','base8.d')]
+        if lit in (*invalid_octal,*wider_octal):
+            run(gcc+['-c','base8.c','-o','outside.o'],w,status=int(lit in invalid_octal))
+    assert not list(w.rglob('.cozaic-*.tmp'))
+
+# The full pinned architecture header is intentionally quoted, not a
+# new system-include discovery route. The mixed executable uses its
+# generated flags in the real local open/fcntl calls.
+with tempfile.TemporaryDirectory(prefix='cozaic-fcntl-bits-') as tmp:
+    for name,cc in (('candidate',cozaic),('reference',gcc)):
+        w=Path(tmp)/name
+        (w/'local').mkdir(parents=True)
+        for path in ('fcntl_bits.c','local/fcntl_bits.h'):
+            shutil.copyfile(fixture/path,w/path)
+        (w/'other.c').write_text('int unrelated(void) {return 6;}\n')
+        (w/'driver.c').write_text(r"""#define _GNU_SOURCE
+#include <fcntl.h>
+#include <stdio.h>
+#include <unistd.h>
+int fcntl_directory_flags(void), fcntl_getfd_request(void), fcntl_nonblocking(void);
+int fcntl_directory_mode(unsigned), fcntl_literal_types(void), unrelated(void);
+unsigned fcntl_uint_max(void);
+int main(void) {
+    int flags=fcntl_directory_flags();
+    int fd=open(".",flags);
+    if(fd<0) return 2;
+    int state=fcntl(fd,fcntl_getfd_request());
+    if(close(fd)!=0 || state<0) return 3;
+    printf("%d %d %d %d %u %d %d\n",flags,!!(state&FD_CLOEXEC),fcntl_nonblocking(),
+           fcntl_directory_mode(0040755),fcntl_uint_max(),fcntl_literal_types(),unrelated());
+}
+""")
+        (w/'Makefile').write_text("""app: fcntl_bits.o driver.o other.o
+	$(LINKER) -o $@ $^
+fcntl_bits.o: fcntl_bits.c
+	$(COMPILER) -c $< -MMD
+%.o: %.c
+	$(LINKER) -c $<
+-include fcntl_bits.d
+""")
+        for path in w.rglob('*'):
+            if path.is_file():os.utime(path,(epoch,epoch))
+        cmd=[make,'-rR','--no-print-directory','app','COMPILER='+shlex.join(cc),'LINKER='+oracle]
+        deps=b'fcntl_bits.o: fcntl_bits.c local/fcntl_bits.h\n'
+        run(cmd,w)
+        assert (w/'fcntl_bits.d').read_bytes()==deps
+        assert run(['./app'],w).stdout==b'589824 1 1 1 4294967295 1 6\n'
+        run([*cmd,'-q'],w)
+        outputs=('fcntl_bits.o','driver.o','other.o','app')
+        for file in outputs:os.utime(w/file,(epoch+1,epoch+1))
+        header=w/'local/fcntl_bits.h'
+        updated,count=re.subn(rb'(?m)^(#define O_CLOEXEC[ \t]+)02000000$',rb'\g<1>0',header.read_bytes())
+        assert count==1
+        header.write_bytes(updated)
+        os.utime(header,(epoch+2,epoch+2))
+        run([*cmd,'-q'],w,status=1)
+        run(cmd,w)
+        assert {file for file in outputs if (w/file).stat().st_mtime_ns!=(epoch+1)*10**9}=={'fcntl_bits.o','app'}
+        assert (w/'fcntl_bits.d').read_bytes()==deps
+        assert run(['./app'],w).stdout==b'65536 0 1 1 4294967295 1 6\n'
+        run([*cmd,'-q'],w)
+
 # Exercise an actual Make PP pipeline without presuming Cozaic can
 # lower C string values. The linked values use the external C compiler.
 with tempfile.TemporaryDirectory(prefix='cozaic-stringification-') as tmp:
@@ -1554,4 +1682,5 @@ print(f'PASS: GCC {version} C11 tokens, 192 fixed/128 variadic/192 quoted/192 pa
       'scalar/name/callable aliases, stdint groups and full eti.h signed groups with exact Make edits; '
       f'32 difference shapes, {len(matrix_want)} typed differences; '
       f'complete iso646.h, {seam_cases} minimal operator seams; '
+      f'{len(octal_cases)} C octal/hex ELF and GCC type cases, full fcntl bits and actual open/fcntl; '
       'rejection preserves outputs')

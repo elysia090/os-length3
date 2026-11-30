@@ -1922,6 +1922,81 @@ Native and sandboxed Chrome 142 match the 1160-byte object,
 Rejected sources never replace an existing object/sidecar.
 These checks are not a wall-time or generic lexer optimum.
 
+## Octal spelling in the ordinary 32-bit C lexer
+
+**Boundary.** The real Ricebox rg declares `O_DIRECTORY 0200000`
+and `O_CLOEXEC 02000000`. The unmodified pinned musl
+`bits/fcntl.h` (940 bytes, 18 octal definitions) already
+preprocesses in full through a quoted include, but the previous
+ordinary lexer refused the emitted octal spelling. Admit the
+same 32-bit values as already supported nondecimal hexadecimal
+tokens. No pointer/syscall lowering, new flags, system lookup,
+or broader `fcntl.h`/rg compile is implied.
+
+**Necessary digit observations.** For a valid literal of a fixed
+length, changing any octal digit changes its mathematical value
+or the decision to admit it. A lexer that owns the numeric result
+and validity therefore cannot omit a digit observation. It also
+needs the first byte past the digits to distinguish an additional
+digit, an unsigned suffix or a final boundary. If the leading
+zero was already observed by dispatch, it contributes value zero
+without loading it again. Pass the lookahead into the shared
+power-of-two kernel, carry successive input bytes in one scalar,
+and return the same final lookahead for the suffix and boundary
+checks. A suffix itself needs a new lookahead. No translated
+digit buffer, numeric backtracking or second scan is introduced.
+
+For `k` equal to 3 or 4 and admitted digit
+`0 <= d < 2^k`, the recurrence is
+`r' = (r << k) | d = r*2^k+d`. It fits `uint32_t`
+iff `r <= (2^32-1)>>k`, because the all-ones bound has
+exactly `2^k-1` free low bits. A prefix that violates this
+test cannot be rescued by more digits or a suffix, so reject
+at the first impossible step, before unsigned wraparound.
+Digits 8/9 are rejected as invalid octal, not accepted as decimal
+tails. A valid unsuffixed nondecimal token has type `int`
+when `r <= INT_MAX` and `unsigned int` otherwise.
+`u`/`U` forces unsigned
+without increasing the 32-bit bound; `L`/`LL`
+and wider values still reject. The proven direct decimal
+decoder and the independent conditional lexer do not change.
+
+**Operation witnesses.** The native radix-8 guard and update
+are `0x19b00` and `0x19b08` (scaled `lea`);
+`0x19b0e` reads the next byte. Wasm specializes the same
+source using `i32.shl`/`i32.or` at
+`0xd7e/0xd81`, next-byte load `0xd8f`, and its
+first-impossible threshold `536870912` at `0xda7`.
+The hex specialization likewise guards `0xfffffff` at
+`0x1a898` and shifts/adds at `0x1a89f/0x1a8a2`.
+The 127 native instruction bytes of the direct decimal kernel
+are unchanged. In dynamic coverage `0777` takes three
+digit steps plus one tail classification; the first 32-bit
+overflow makes ten successful steps and stops after eleven
+tail observations even with another 32 KiB of digits. A valid
+32 KiB zero prefix still consumes its digits exactly once.
+These counts are for the lexer boundary, not whole-file I/O,
+an all-ISA optimum or a wall-time result.
+
+**Entry witnesses.** The complete pinned architecture header
+is byte-identical to the fixture and checked against GCC's real
+`<fcntl.h>`. GCC 16.2 independently agrees on values and
+signedness for 164 cases; the Cozaic octal and hexadecimal ELF
+files are exactly equal. The preprocessed header fixture also
+equals the previous compiler's ELF on equivalent hex source:
+it emits the existing `mov` operands `0x10000` and
+`0x80000` and ORs their values. Sandboxed Chrome 142
+and native produce the same 1288-byte ELF, 450-byte expanded
+text, dependencies and source coordinates. Their linked host
+driver actually opens its local directory with the emitted flags
+and verifies `FD_CLOEXEC`. Under Make 4.4.1 changing just
+`O_CLOEXEC` from `02000000` to zero updates the
+observed descriptor flag and rebuilds only the object and app.
+The browser compiler itself still makes no syscall; it produces
+the object. Prior 38 native artifacts stay byte-identical,
+and negative syntax/overflow cases preserve the existing
+object and dependency pair.
+
 ## Function macro prescan without staging the substituted text
 
 **Contract and workload.** This slice supports same-line fixed-arity

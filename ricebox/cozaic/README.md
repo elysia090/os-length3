@@ -122,6 +122,14 @@ prerequisite to rebuild when the flags change.
 The first ABI gate covers 32-bit integer / unsigned / void functions,
 up to sixteen scalar arguments (six registers plus ordered stack slots),
 external function calls, SysV stack alignment and nonvolatile registers.
+Ordinary C integer literals admit decimal, octal and hexadecimal within
+this 32-bit subset and one optional `u`/`U` suffix. Unsuffixed
+nondecimal values above `INT_MAX` become unsigned; unsuffixed decimal
+must still fit `int`. Invalid octal digits, wider literals and long
+suffixes are rejected. This is separate
+from the 64-bit preprocessing-condition rules. Octal flags from the
+complete pinned `bits/fcntl.h` work through the existing quoted
+include, not system header discovery.
 The shared preprocessor accepts nested quoted headers rooted beside the
 source, `#pragma once`, and bounded object-like macros. A replacement
 can be empty, one integer spelling of at most 15 bytes or, in a

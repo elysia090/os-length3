@@ -144,7 +144,15 @@ async function main(){
     'int main(void) {return minimum_group_value()!=(-2147483647-1) || minimum_group_edge()!=-15 || minimum_group_case()!=4;}\n'],
    ['iso646','iso646','20 1 0 1 7',
     'int iso646_bits(int, int), iso646_truth(int, int), iso646_branch(void);\n'+
-    'int main(void) {return iso646_bits(7,2)!=20 || iso646_truth(0,0)!=1 || iso646_truth(0,1)!=0 || iso646_truth(2,3)!=1 || iso646_branch()!=7;}\n']
+    'int main(void) {return iso646_bits(7,2)!=20 || iso646_truth(0,0)!=1 || iso646_truth(0,1)!=0 || iso646_truth(2,3)!=1 || iso646_branch()!=7;}\n'],
+   ['fcntl_bits','fcntl_bits','589824 1 1 1 4294967295 1',
+    '#define _GNU_SOURCE\n#include <fcntl.h>\n#include <unistd.h>\n'+
+    'int fcntl_directory_flags(void), fcntl_getfd_request(void), fcntl_nonblocking(void);\n'+
+    'int fcntl_directory_mode(unsigned), fcntl_literal_types(void); unsigned fcntl_uint_max(void);\n'+
+    'int main(void) {int flags=fcntl_directory_flags(),fd=open(".",flags); if(fd<0)return 2;\n'+
+    'int state=fcntl(fd,fcntl_getfd_request()); if(close(fd)!=0 || state<0)return 3;\n'+
+    'return flags!=589824 || !(state&FD_CLOEXEC) || fcntl_nonblocking()!=1 ||\n'+
+    'fcntl_directory_mode(0040755)!=1 || fcntl_uint_max()!=4294967295u || fcntl_literal_types()!=1;}\n']
   ];
   for(const [stem,header,actual,driver] of conditionalCases){
    const conditioned=await req(stem+'.c',sources), deps=[stem+'.c','local/'+header+'.h'];
@@ -308,6 +316,11 @@ async function main(){
    return {values:want,deps:r.dependencies};
   };
   results.operatorSeams=await checkOperatorSeams();
+  const fcntlPicks=[
+   ['0200000 | 02000000',0,2,'O_DIRECTORY',0],['0200000 | 02000000',10,2,'O_CLOEXEC',0],
+   ['04000 == 04000',0,4,'O_NDELAY',0]
+  ];
+  results.fcntlBitsPreprocessed=await checkAliasSpelling('fcntl_bits',fcntlPicks,'fcntl_bits');
   const cut=String.fromCharCode(92)+'\n', cutCRLF=String.fromCharCode(92)+'\r\n';
   const variants={
    system:[[['main.c','#include <stdio.h>\n']],'only quoted'],
@@ -444,6 +457,14 @@ async function main(){
                         'expected conditional operand',{file:'bad.h',line:3,column:5}],
    assignmentInCondition:[[['main.c','#include "bad.h"\n'],['bad.h','#define OP &=\n#define A OP\n#if 1 || (1 A 2)\n#endif\n']],
                           'unsupported conditional expression token',{file:'bad.h',line:3,column:13}],
+   octalDigit:[[['main.c','#include "bad.h"\n'],['bad.h','int f(void){return 078;}\n']],
+                'invalid digit in octal integer literal',{file:'bad.h',line:1,column:20}],
+   octalMacroDigit:[[['main.c','#include "bad.h"\n'],['bad.h','#define VALUE 09U\nint f(void){return VALUE;}\n']],
+                    'invalid digit in octal integer literal',{file:'bad.h',line:2,column:20}],
+   octalOverflow:[[['main.c','int f(void){return 040000000000;}\n']],
+                   'integer literal outside 32-bit subset',{file:'main.c',line:1,column:20}],
+   octalLongSuffix:[[['main.c','int f(void){return 0777UL;}\n']],
+                     'integer literal outside 32-bit subset',{file:'main.c',line:1,column:20}],
    maskedElifAfterElse:[[['main.c','#if 0\n#if 0\n#else\n#elif 1\n#endif\n#endif\n']],
                         '#elif after #else',{file:'main.c',line:4,column:1}],
   };
@@ -478,6 +499,7 @@ async function main(){
   await checkMinimumQuotes();
   await checkAliasSpelling('iso646',iso646Picks,'iso646');
   await checkOperatorSeams();
+  await checkAliasSpelling('fcntl_bits',fcntlPicks,'fcntl_bits');
   for(const [stem] of conditionalCases){
    const repeatCond=await req(stem+'.c',sources);
    if(repeatCond.kind!=='object'||h(Buffer.from(repeatCond.object))!==results[stem].sha)
