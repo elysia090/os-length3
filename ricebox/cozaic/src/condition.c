@@ -1,0 +1,230 @@
+/* The admitted #if grammar: integer primaries and defined, unary +/-/!,
+ * relation, equality, && and ||. No AST, rescanned substitution text, or
+ * host-dependent signed casts. Keep syntax valid even in a dead operand. */
+#include "condition.h"
+#include <limits.h>
+
+typedef unsigned long long U64;
+typedef long long I64;
+_Static_assert(ULLONG_MAX==18446744073709551615ull&&LLONG_MIN==-9223372036854775807ll-1,
+               "preprocessor requires 64-bit two's-complement intmax and uintmax");
+#define HIGH (1ull<<63)
+#define MAX_UINT (~0ull)
+enum { EXPR_DEPTH=64 };
+enum Token {
+    END, NUMBER, DEFINED, OPEN, CLOSE, POS, NEG, NOT,
+    OR, AND, EQ, NE, LT, LE, GT, GE,
+};
+typedef struct { U64 bits; int uns; } Value;
+typedef struct {
+    const U8 *p;
+    U32 next,end,at;
+    enum Token token;
+    Value value;
+    const char *error;
+} Expr;
+
+static int defined_word(const U8 *p,U32 n){
+    static const U8 word[]="defined";
+    if(n!=sizeof(word)-1)return 0;
+    for(U32 i=0;i<n;i++)if(p[i]!=word[i])return 0;
+    return 1;
+}
+static U32 digit(U32 c){
+    if(dec(c))return c-'0';
+    return (c|32u)-'a'<=5u?(c|32u)-'a'+10u:16u;
+}
+static const char *integer(const U8 *p,U32 *stop,U32 end,Value *value){
+    U32 a=*stop,base=10;
+    if(p[a]=='0'){
+        base=8;
+        if(a+1<end&&(p[a+1]|32u)=='x'){base=16;a+=2;}
+    }
+    const U64 bound=base==10?MAX_UINT/10:base==16?MAX_UINT/16:MAX_UINT/8;
+    const U32 last=base==10?MAX_UINT%10:base-1;
+    const U32 first=a;
+    U64 bits=0;
+    while(a<end){
+        const U32 d=digit(p[a]);
+        if(d>=base)break;
+        if(bits>bound||(bits==bound&&d>last))return "conditional integer exceeds uintmax_t";
+        bits=bits*base+d;
+        a++;
+    }
+    if(a==first)return "invalid conditional integer token";
+    int uns=0,lon=0;
+    for(U32 i=0;i<2&&a<end;i++){
+        U32 c=p[a];
+        if(!uns&&(c|32u)=='u'){uns=1;++a;}
+        else if(!lon&&(c|32u)=='l'){
+            lon=1;++a;
+            if(a<end&&p[a]==c)++a;
+        }else break;
+    }
+    if(a<end&&(ident(p[a])||dec(p[a])||p[a]=='.'||
+              ((p[a]=='+'||p[a]=='-')&&((p[a-1]|32u)=='e'||(p[a-1]|32u)=='p'))))
+        return "invalid conditional integer token";
+    if(bits>=HIGH&&!uns){
+        if(base==10)return "decimal conditional integer exceeds intmax_t without U";
+        uns=1;
+    }
+    *value=(Value){bits,uns};
+    *stop=a;
+    return 0;
+}
+static void scan(Expr *e){
+    if(e->error){e->token=END;return;}
+    for(;;){
+        const U8 *p=e->p;
+        U32 a=e->at=space(p,e->next,e->end),end=e->end;
+        if(a==end||line_comment(p,a,end)){
+            e->next=end;e->token=END;return;
+        }
+        const U32 c=p[a];
+        if(dec(c)){
+            e->token=NUMBER;
+            e->error=integer(p,&a,end,&e->value);
+            e->next=a;
+            return;
+        }
+        if(ident(c)){
+            e->next=name_end(p,a,end);
+            const U32 n=e->next-a;
+            if(defined_word(p+a,n)){e->token=DEFINED;return;}
+            const Replacement *replacement=pp_replacement(p+a,n);
+            const U32 length=replacement?replacement->size:0;
+            if(replacement&&!length)continue;
+            e->token=NUMBER;
+            e->value=(Value){0,0};
+            if(replacement){
+                U32 pos=0;
+                e->error=integer(replacement->bytes,&pos,length,&e->value);
+                if(!e->error&&pos!=length)e->error="invalid conditional integer token";
+            }
+            return;
+        }
+        U32 other=a+1<end?p[a+1]:0;
+        e->next=a+1;
+        switch(c){
+        case '(':e->token=OPEN;return;
+        case ')':e->token=CLOSE;return;
+        case '+':case '-':
+            if(other!=c&&other!='='){e->token=c=='+'?POS:NEG;return;}
+            break;
+        case '!':case '=':
+            if(other=='='){e->token=c=='!'?NE:EQ;++e->next;return;}
+            if(c=='!'){e->token=NOT;return;}
+            break;
+        case '<':case '>':
+            if(other==c)break;
+            e->token=other=='='?(c=='<'?LE:GE):(c=='<'?LT:GT);
+            e->next+=other=='=';
+            return;
+        case '&':case '|':
+            if(other==c){e->token=c=='&'?AND:OR;++e->next;return;}
+            break;
+        }
+        e->error="unsupported conditional expression token";
+        e->token=END;
+        return;
+    }
+}
+static Value defined_operand(Expr *e,int needed){
+    const U8 *p=e->p;
+    U32 a=space(p,e->next,e->end);
+    const int paren=a<e->end&&p[a]=='(';
+    if(paren)a=space(p,a+1,e->end);
+    U32 stop=name_end(p,a,e->end);
+    if(stop==a){e->at=a;e->error="defined requires a macro name";return (Value){0,0};}
+    e->next=stop;
+    if(paren){
+        U32 close=space(p,stop,e->end);
+        if(close==e->end||p[close]!=')'){
+            e->at=close;e->error="expected ')' after defined operand";return (Value){0,0};
+        }
+        e->next=close+1;
+    }
+    Value value={needed&&pp_replacement(p+a,stop-a)!=0,0};
+    scan(e);
+    return value;
+}
+static Value parse(Expr *e,unsigned min,U32 depth,int needed);
+static Value primary(Expr *e,U32 depth,int needed){
+    const enum Token op=e->token;
+    Value value={0,0};
+    if(e->error)return value;
+    if(op==NUMBER){value=e->value;scan(e);return value;}
+    if(op==DEFINED)return defined_operand(e,needed);
+    if(op!=OPEN&&op!=POS&&op!=NEG&&op!=NOT){
+        e->error="expected conditional operand";
+        return value;
+    }
+    if(depth==EXPR_DEPTH){e->error="conditional expression nesting exceeds 64";return value;}
+    scan(e);
+    if(op==OPEN){
+        value=parse(e,1,depth+1,needed);
+        if(e->error)return value;
+        if(e->token!=CLOSE){e->error="expected ')' in conditional expression";return value;}
+        scan(e);
+    }else{
+        value=primary(e,depth+1,needed);
+        if(needed){
+            if(op==NOT)value=(Value){!value.bits,0};
+            if(op==NEG)value.bits=0ull-value.bits;
+        }
+    }
+    return value;
+}
+static unsigned precedence(enum Token t){
+    switch(t){
+    case OR:return 1;
+    case AND:return 2;
+    case EQ:case NE:return 3;
+    case LT:case LE:case GT:case GE:return 4;
+    default:return 0;
+    }
+}
+static I64 as_signed(U64 bits){
+    /* Every cast is in range; the two cases equal a representation
+     * re-interpretation without a host-defined unsigned-to-signed cast. */
+    return bits<HIGH?(I64)bits:-1-(I64)~bits;
+}
+static Value apply(enum Token op,Value a,Value b){
+    const int u=a.uns||b.uns;
+    int yes;
+    switch(op){
+    case EQ:yes=a.bits==b.bits;break;
+    case NE:yes=a.bits!=b.bits;break;
+    case LT:yes=u?a.bits<b.bits:as_signed(a.bits)<as_signed(b.bits);break;
+    case LE:yes=u?a.bits<=b.bits:as_signed(a.bits)<=as_signed(b.bits);break;
+    case GT:yes=u?a.bits>b.bits:as_signed(a.bits)>as_signed(b.bits);break;
+    default:yes=u?a.bits>=b.bits:as_signed(a.bits)>=as_signed(b.bits);break;
+    }
+    return (Value){yes,0};
+}
+static Value parse(Expr *e,unsigned min,U32 depth,int needed){
+    Value lhs=primary(e,depth,needed);
+    while(!e->error){
+        const enum Token op=e->token;
+        const unsigned rank=precedence(op);
+        if(rank<min)break;
+        const int need_rhs=needed&&(op==AND?lhs.bits!=0:op==OR?lhs.bits==0:1);
+        scan(e);
+        Value rhs=parse(e,rank+1,depth,need_rhs);
+        if(needed){
+            /* A live logical RHS implies a nondecisive LHS; substitute
+             * the already-known truth value instead of testing it again. */
+            if(op==AND||op==OR)lhs=(Value){need_rhs?rhs.bits!=0:op==OR,0};
+            else lhs=apply(op,lhs,rhs);
+        }
+    }
+    return lhs;
+}
+int pp_condition(const U8 *p,U32 start,U32 end,U32 *at,const char **reason){
+    Expr e={.p=p,.next=start,.end=end};
+    scan(&e);
+    const Value value=parse(&e,1,0,1);
+    if(!e.error&&e.token!=END)e.error="unexpected conditional expression token";
+    if(e.error){*at=e.at;*reason=e.error;return -1;}
+    return value.bits!=0;
+}

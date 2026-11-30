@@ -88,6 +88,8 @@ python3 ricebox/cozaic/test/headers/undef.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
 python3 ricebox/cozaic/test/headers/guards.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
+python3 ricebox/cozaic/test/headers/conditions.py \
+  --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
 COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" OUT_DIR="$out/headers-web" \
   node ricebox/cozaic/test/headers/chrome.cjs
 ```
@@ -120,15 +122,31 @@ external function calls, SysV stack alignment and nonvolatile registers.
 The shared preprocessor accepts nested quoted headers rooted beside the
 source, `#pragma once`, and empty or single-integer object-like macros.
 Ordinary repeated include guards using `#ifndef NAME`, `#define NAME`,
-and `#endif` work. `#ifdef` and `#ifndef` nest up to 64 groups per file
-and admit a single optional `#else`. The alternative switches the
-original decision; it does not consult the macro map again. Groups
-never extend into an included file. Directive markers must begin
+and `#endif` work. `#if`, `#ifdef` and `#ifndef` nest up to 64
+groups per file. They admit `#elif` before a single optional `#else`.
+After a branch succeeds, later tests in that group are not evaluated;
+nested tests under an inactive arm are also ignored. Groups never
+extend into an included file. Directive markers must begin
 a line apart from horizontal whitespace, and the admitted trailing
 comment form on directives is `//`. Inactive groups do not request
 includes or expand ordinary text. The browser harness supplies an explicit map of file bytes;
 it does not grant a virtual filesystem or invoke the Linux CLI. The
 standalone ABI harness also checks the raw compiler buffer entry point.
+
+The C11 conditional-expression subset is for feature flags and version
+gates: `defined name` or `defined(name)`, integers, defined and undefined
+identifier replacement, parentheses, unary `!` / `+` / `-`, relational,
+equality, `&&`, and `||`. Empty replacements disappear; remaining
+undefined identifiers are zero. Decimal, octal and hexadecimal literals
+with C11 integer suffixes are supported **inside conditions**. The target
+preprocessor evaluates signed/unsigned 64-bit values and rejects decimal
+literals above signed range without `U`, and values above unsigned range.
+This does not extend the language compiled from ordinary source text, or
+the existing bounded syntax of replacement macros. Nesting of parentheses
+and unary operators is limited to 64. A logical operand whose value is
+not needed is still parsed and may produce syntax or expansion errors.
+The reference test reads actual Ricebox Wayland and pinned musl/Zstd
+condition lines; it does not claim to compile their complete sources.
 
 Writable and const 32-bit external data use ELF object symbols and
 GOT-relative references. Definitions require an explicit integer literal.
@@ -140,8 +158,9 @@ occupy one SysV integer eightbyte. Register and stack calls, return, local
 assignment and member access are tested both directions with GCC.
 
 This does not implement system headers, `-I`, function-like macros,
-conditional expressions, `#elif`, or recursive includes
-(including guarded cycles). General preprocessing, general aggregate ABI,
+arithmetic, bitwise/shift, character constants, `?:`, or the rest of the
+conditional grammar; `#elifdef`/`#elifndef` and recursive includes
+(including guarded cycles) are also unsupported. General preprocessing, general aggregate ABI,
 tentative/array data definitions, assembly mode `-S`, linking, and C++
 also remain outside this slice.
 

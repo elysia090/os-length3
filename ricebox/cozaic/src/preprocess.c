@@ -1,20 +1,25 @@
 /* Independent restricted file expansion. Owner resolves requests in native
  * rooted FS or an explicit browser map. No implicit I/O or runtime imports. */
 #include "preprocess.h"
-typedef unsigned U32;
-typedef unsigned char U8;
+#include "condition.h"
 unsigned char *compiler_input(void);
-enum { CAP=128*1024, RAW=256*1024, FILES=PP_FILES, DEPTH=16, GROUPS=64, MAP=4096, MAC=128, MAC_NAME=64, MAC_VALUE=16 };
+enum { CAP=128*1024, RAW=256*1024, FILES=PP_FILES, DEPTH=16, GROUPS=64, MAP=4096, MAC=128, MAC_NAME=64 };
 #define NO_FILE ((U32)-1)
+enum { SKIP_TAKEN=128, SKIP_LEVEL=127 };
+enum Predicate { NO_PREDICATE, TEST_DEFINED, TEST_UNDEFINED, TEST_EXPRESSION };
 
 typedef struct { U8 name[PP_PATH_CAP]; U32 start,n; int once,structured; } File;
 /* Alternate branches need one "else seen" bit per open level. File
- * indices are bounded, so the counters and comment occupy one word. */
+ * indices are bounded, so the counters and comment occupy one word.
+ * The top skip bit records a previous accepted arm at the first
+ * inactive depth, only while that group may still switch branches. */
 typedef struct { U32 pos; U8 file,groups,skip,comment,alternate[GROUPS/8]; } Frame;
-_Static_assert(FILES<=256&&GROUPS%8==0,"bounded frame indices and flags");
+_Static_assert(FILES<=256&&GROUPS%8==0&&(unsigned)GROUPS<=SKIP_LEVEL,"bounded frame indices and flags");
 _Static_assert(sizeof(Frame)==16,"one frame per included file");
 typedef struct { U32 lo,hi,file,off; int literal; } Span;
-typedef struct { U8 name[MAC_NAME],value[MAC_VALUE]; U32 name_n,value_n; } Macro;
+typedef struct { U8 name[MAC_NAME]; U32 name_n; Replacement replacement; } Macro;
+
+_Static_assert(sizeof(Macro)==88,"keep the dense macro record size");
 
 static U8 raw[RAW], needed[PP_PATH_CAP];
 static File files[FILES];
@@ -28,16 +33,7 @@ static const char *err;
 static U32 slen(const U8*p){U32 n=0;while(p[n])n++;return n;}
 static void copy(U8*dst,const U8*src,U32 n){for(U32 i=0;i<n;i++)dst[i]=src[i];}
 static int equal(const U8*a,const U8*b,U32 n){for(U32 i=0;i<n;i++)if(a[i]!=b[i])return 0;return 1;}
-static int ident(U32 c){return c=='_'||((c|32u)-'a'<=25u);}
-static int dec(U32 c){return c-'0'<=9u;}
-static U32 name_end(const U8*p,U32 a,U32 end){
-    if(a==end||!ident(p[a]))return a;
-    while(++a<end&&(ident(p[a])||dec(p[a]))){}
-    return a;
-}
 static int hex(U32 c){return dec(c)||((c|32u)-'a'<=5u);}
-static int horizontal(U32 c){return c==' '||c=='\t'||c=='\r'||c=='\f'||c=='\v';}
-static U32 space(const U8*p,U32 at,U32 end){while(at<end&&horizontal(p[at]))at++;return at;}
 static int token(const U8*p,U32 a,U32 b,const char*s){U32 n=slen((const U8*)s);return n==b-a&&equal(p+a,(const U8*)s,n);}
 static void error(U32 file,U32 off,const char *msg){
     if(!err){diag_file=file;diag_off=off;err=msg;}
@@ -58,6 +54,10 @@ static int by_name(const U8 *p,U32 n){
     for(U32 i=0;i<nmac;i++)if(macros[i].name_n==n&&equal(macros[i].name,p,n))return (int)i;
     return -1;
 }
+const Replacement *pp_replacement(const U8 *name,U32 length){
+    const int hit=by_name(name,length);
+    return hit<0?0:&macros[hit].replacement;
+}
 static void forget_macro(const U8*p,U32 n){
     const int hit=by_name(p,n);
     if(hit<0)return;
@@ -67,7 +67,7 @@ static void forget_macro(const U8*p,U32 n){
     if((U32)hit!=tail)macros[hit]=macros[tail];
 }
 static int is_end(const U8*p,U32 a,U32 end){
-    a=space(p,a,end);return a==end||(p[a]=='/'&&a+1<end&&p[a+1]=='/');
+    a=space(p,a,end);return a==end||line_comment(p,a,end);
 }
 static int macro_integer(const U8*p,U32 n){
     /* Exactly one C integer preprocessing token; representation/type is
@@ -88,43 +88,55 @@ static void define_object(const U8*p,U32 a,U32 end,U32 file){
     a=name_end(p,start,end);
     if(a==start){error(file,a,"expected object-like macro name");return;}
     U32 name_n=a-start;
+    if(token(p,start,a,"defined")){error(file,start,"defined cannot be a macro name");return;}
     if(name_n>=MAC_NAME||(a<end&&!horizontal(p[a])&&!is_end(p,a,end))){
         error(file,a,"only bounded object-like macros are supported");return;
     }
     a=space(p,a,end);U32 value=a;
     while(a<end&&(ident(p[a])||dec(p[a])))a++;
     U32 value_n=a-value;
-    if(value_n>=MAC_VALUE||(value_n&&!macro_integer(p+value,value_n))||!is_end(p,a,end)){
+    if(value_n>=PP_MACRO_TEXT||(value_n&&!macro_integer(p+value,value_n))||!is_end(p,a,end)){
         error(file,value,"macro value must be a single integer token or empty");return;
     }
     int prior=by_name(p+start,name_n);
     if(prior>=0){
         const Macro*m=macros+prior;
-        if(m->value_n!=value_n||!equal(m->value,p+value,value_n))error(file,start,"conflicting macro definition");
+        if(m->replacement.size!=value_n||!equal(m->replacement.bytes,p+value,value_n))error(file,start,"conflicting macro definition");
         return;
     }
     if(nmac==MAC){error(file,start,"too many object-like macros");return;}
-    Macro*m=macros+nmac++;m->name_n=name_n;m->value_n=value_n;
-    copy(m->name,p+start,name_n);copy(m->value,p+value,value_n);
+    Macro*m=macros+nmac++;m->name_n=name_n;m->replacement.size=value_n;
+    copy(m->name,p+start,name_n);copy(m->replacement.bytes,p+value,value_n);
 }
 static void undef_macro(const U8*p,U32 a,U32 end,U32 file){
     const U32 start=space(p,a,end), stop=name_end(p,start,end);
     if(stop==start||stop-start>=MAC_NAME||!is_end(p,stop,end)){
         error(file,start,"#undef requires one bounded macro name");return;
     }
+    if(token(p,start,stop,"defined")){error(file,start,"defined cannot be a macro name");return;}
     forget_macro(p+start,stop-start);
 }
-static void open_group(Frame*q,const U8*p,U32 a,U32 end,U32 at,int ifdef){
+static int condition(Frame *q,const U8 *p,U32 a,U32 end){
+    const char *why;
+    const int selected=pp_condition(p,a,end,&a,&why);
+    if(selected<0)error(q->file,a,why);
+    return selected>0;
+}
+static void open_group(Frame*q,const U8*p,U32 a,U32 end,U32 at,enum Predicate predicate){
     if(q->groups==GROUPS){error(q->file,at,"conditional nesting exceeds 64 groups");return;}
     ++q->groups;
     /* As long as an outer group is inactive, the nested predicate
      * cannot affect future output. Only balance its directive. */
     if(q->skip)return;
+    if(predicate==TEST_EXPRESSION){
+        if(!condition(q,p,a,end))q->skip=q->groups;
+        return;
+    }
     const U32 start=space(p,a,end), stop=name_end(p,start,end);
     if(stop==start||stop-start>=MAC_NAME||!is_end(p,stop,end)){
         error(q->file,start,"conditional requires one bounded macro name");return;
     }
-    if((by_name(p+start,stop-start)>=0)!=ifdef)q->skip=q->groups;
+    if((by_name(p+start,stop-start)>=0)!=(predicate==TEST_DEFINED))q->skip=q->groups;
 }
 static U8 *group_flag(Frame *q,U32 i,U8 *bit){
     *bit=(U8)(1u<<(i&7u));
@@ -139,11 +151,12 @@ static int alternate_group(Frame*q,const U8*p,U32 a,U32 end,U32 at){
     if(seen&bit){error(q->file,at,"#else after #else");return 0;}
     const U32 s=q->skip;
     *flag=seen|bit;
-    /* The current group's condition already ran. Switch its arm only
-     * if the first inactive group is this one, or there is none. */
-    if(s&&s!=d)return 0;
-    q->skip=(U8)(d-s);
-    return 1; /* exactly one adjacent arm admits output */
+    if(!s){q->skip=(U8)d;return 1;}
+    if((s&SKIP_LEVEL)!=d)return 0; /* an outer group still masks both arms */
+    /* After #else no more decisions for this level are possible. */
+    if(s&SKIP_TAKEN){q->skip=(U8)d;return 0;}
+    q->skip=0;
+    return 1;
 }
 static int close_group(Frame*q,const U8*p,U32 a,U32 end,U32 at){
     const U32 d=q->groups;
@@ -154,7 +167,7 @@ static int close_group(Frame*q,const U8*p,U32 a,U32 end,U32 at){
     const U8 seen=*flag;
     if(seen&bit)*flag=seen^bit;
     q->groups=(U8)next;
-    if(s==d){
+    if((s&SKIP_LEVEL)==d){
         q->skip=0;
         return 1;
     }
@@ -231,13 +244,13 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled){
                 /* Preserve preprocessing token separation at the replacement
                  * boundaries (no token-pasting extension). */
                 static const U8 gap=' ';
-                if(!m->value_n){
+                if(!m->replacement.size){
                     if(id>line_start&&a<end&&!horizontal(p[id-1])&&!horizontal(p[a]))
                         put(&gap,1,q->file,id,0);
                 }else{
-                    const U8 last=m->value[m->value_n-1];
+                    const U8 last=m->replacement.bytes[m->replacement.size-1];
                     if(id&&p[id-1]=='.')put(&gap,1,q->file,id,0);
-                    put(m->value,m->value_n,q->file,id,0);
+                    put(m->replacement.bytes,m->replacement.size,q->file,id,0);
                     if(a<end&&(p[a]=='.'||((p[a]=='+'||p[a]=='-')&&
                        (last=='e'||last=='E'||last=='p'||last=='P'))))
                         put(&gap,1,q->file,id,0);
@@ -247,6 +260,23 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled){
         }else a++;
     }
     if(enabled)put(p+base,end-base,q->file,base,1);
+}
+static int elif_group(Frame*q,const U8*p,U32 start,U32 a,U32 end,U32 at){
+    const U32 d=q->groups,s=q->skip;
+    if(!d){error(q->file,at,"#elif has no matching conditional");return 0;}
+    U8 bit;const U8 *flag=group_flag(q,d-1u,&bit);
+    if(*flag&bit){error(q->file,at,"#elif after #else");return 0;}
+    if(s==d){
+        /* This is the first inactive level and no earlier arm won. */
+        if(!condition(q,p,a,end))return 0;
+        q->skip=0;
+        return 1;
+    }
+    if(!s)q->skip=(U8)(d|SKIP_TAKEN);
+    /* A skipped test still belongs to the raw/comment traversal, but
+     * neither its tokens nor macro expansions need interpretation. */
+    plain_line(q,p,start,end,0);
+    return !s;
 }
 static U32 advance(void){
     static const U8 newline='\n';
@@ -279,21 +309,24 @@ static U32 advance(void){
             const U32 sharp=x;
             x=space(p,x+1,end);U32 ci=x;
             while(x<end&&(ident(p[x])||dec(p[x])))x++;
-            const int enabled=!q->skip, ifdef=token(p,ci,x,"ifdef");
-            if(ifdef||token(p,ci,x,"ifndef")){
-                open_group(q,p,x,end,sharp,ifdef);
+            const int enabled=!q->skip;
+            const enum Predicate predicate=token(p,ci,x,"ifdef")?TEST_DEFINED:
+                token(p,ci,x,"ifndef")?TEST_UNDEFINED:token(p,ci,x,"if")?TEST_EXPRESSION:NO_PREDICATE;
+            if(predicate!=NO_PREDICATE){
+                open_group(q,p,x,end,sharp,predicate);
                 if(enabled)put(&newline,1,q->file,sharp,0);
                 else plain_line(q,p,a,end,0);
             }else if(token(p,ci,x,"endif")){
                 if(close_group(q,p,x,end,sharp))put(&newline,1,q->file,sharp,0);
             }else if(token(p,ci,x,"else")){
                 if(alternate_group(q,p,x,end,sharp))put(&newline,1,q->file,sharp,0);
+            }else if(token(p,ci,x,"elif")){
+                if(elif_group(q,p,a,x,end,sharp))put(&newline,1,q->file,sharp,0);
             }else if(!enabled){
-                /* Unknown conditional transitions cannot be ignored:
-                 * they would change which matching directive ends this
-                 * group. Nonconditional directives do not run at all. */
-                if(token(p,ci,x,"if")||token(p,ci,x,"elif")||
-                   token(p,ci,x,"elifdef")||token(p,ci,x,"elifndef"))
+                /* Other conditional transitions cannot be ignored:
+                 * they may select a different arm. Nonconditional
+                 * directives do not run at all. */
+                if(token(p,ci,x,"elifdef")||token(p,ci,x,"elifndef"))
                     error(q->file,ci,"unsupported preprocessing directive");
                 else plain_line(q,p,a,end,0);
             }else if(token(p,ci,x,"include")){
@@ -332,7 +365,7 @@ U32 pp_begin(U32 n){
 /* A driver-supplied NAME=INTEGER is the same macro as a source define.
  * Accept it only before the root file is handed to the state machine. */
 int pp_define(const char *definition,U32 n){
-    U8 input[MAC_NAME+MAC_VALUE];
+    U8 input[MAC_NAME+PP_MACRO_TEXT];
     if(status!=PP_NEED||nfile||!n||n>=sizeof input){
         error(NO_FILE,0,"invalid command-line integer macro");return 0;
     }
@@ -355,6 +388,7 @@ int pp_undef(const char *name,U32 n){
     if(status!=PP_NEED||nfile||!n||n>=MAC_NAME||name_end(p,0,n)!=n){
         error(NO_FILE,0,"invalid command-line macro name for -U");return 0;
     }
+    if(token(p,0,n,"defined")){error(NO_FILE,0,"defined cannot be a macro name");return 0;}
     forget_macro(p,n);
     return 1;
 }

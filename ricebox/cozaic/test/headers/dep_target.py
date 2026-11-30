@@ -143,7 +143,7 @@ with tempfile.TemporaryDirectory(prefix='cozaic-dep-target-') as work:
     src = here.parents[1]/'src'
     traced = str(d/'trace-cozaic')
     run([oracle, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
-         *(str(src/f) for f in ('cli.c', 'preprocess.c', 'compiler.c')),
+         *(str(src/f) for f in ('cli.c', 'preprocess.c', 'condition.c', 'compiler.c')),
          str(here/'dep_target_trace.c'), '-Wl,--wrap=write,--wrap=pp_feed,--wrap=compiler_run',
          '-o', traced], d)
     for flags, rule in (([], b'stage.o'), (['-MTbuild/a.o'], b'build/a.o')):

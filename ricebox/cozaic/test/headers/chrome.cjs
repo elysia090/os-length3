@@ -101,6 +101,19 @@ async function main(){
   cp.execFileSync(process.env.CC||'cc',[altDriver,altObject,'-o',verifyAlt]);
   cp.execFileSync(verifyAlt);
   results.otherwise={sha:h(altBytes),deps:otherwise.dependencies,bytes:altBytes.length,actual:20};
+  const conditioned=await req('conditions.c',sources);
+  if(conditioned.kind!=='object'||conditioned.dependencies.join('|')!=='conditions.c|local/mode.h')
+   throw Error(JSON.stringify(conditioned));
+  const condBytes=Buffer.from(conditioned.object);
+  if(!condBytes.equals(fs.readFileSync(p.join(HEADER_NATIVE,'conditions.o'))))
+   throw Error('unmatched native/browser conditional object');
+  const condObject=p.join(out,'conditions.o'), condDriver=p.join(out,'cond-driver.c'), verifyCond=p.join(out,'verify-cond');
+  fs.writeFileSync(condObject,condBytes);
+  fs.writeFileSync(condDriver,
+   'int selected(void), already_selected(void);\nint main(void) {return selected()!=4 || already_selected()!=7;}\n');
+  cp.execFileSync(process.env.CC||'cc',[condDriver,condObject,'-o',verifyCond]);
+  cp.execFileSync(verifyCond);
+  results.conditions={sha:h(condBytes),deps:conditioned.dependencies,bytes:condBytes.length,actual:'4 7'};
   const variants={
    system:[[['main.c','#include <stdio.h>\n']],'only quoted'],
    escape:[[['main.c','#include "../nonexistent"\n']],'within the root'],
@@ -121,6 +134,10 @@ async function main(){
                 '#else has no matching conditional',{file:'bad.h',line:1,column:1}],
    inactiveDuplicateElse:[[['main.c','#ifdef OUTER\n#ifdef INNER\n#else\n#else\n#endif\n#endif\n']],
                           '#else after #else',{file:'main.c',line:4,column:1}],
+   badCondition:[[['main.c','#include "bad.h"\n'],['bad.h','#if 1 || (\n#endif\n']],
+                'expected conditional operand',{file:'bad.h',line:1,column:11}],
+   maskedElifAfterElse:[[['main.c','#if 0\n#if 0\n#else\n#elif 1\n#endif\n#endif\n']],
+                        '#elif after #else',{file:'main.c',line:4,column:1}],
   };
  for(const [k,[f,msg,location]] of Object.entries(variants)){
    const res=await req('main.c',f);
@@ -129,6 +146,9 @@ async function main(){
     throw Error('bad original source map '+JSON.stringify(res));
    diagnostics[k]=res.diagnostic;
   }
+  const repeatCond=await req('conditions.c',sources);
+  if(repeatCond.kind!=='object'||h(Buffer.from(repeatCond.object))!==results.conditions.sha)
+   throw Error('stale conditional expression state after rejected input');
   const repeatAlt=await req('otherwise.c',sources);
   if(repeatAlt.kind!=='object'||h(Buffer.from(repeatAlt.object))!==results.otherwise.sha)
    throw Error('stale conditional state after duplicate error');

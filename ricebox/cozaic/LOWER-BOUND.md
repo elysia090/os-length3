@@ -529,3 +529,115 @@ unchanged; 100 seeded nested inputs and the 64-level bit reuse
 case match GCC's emitted tokens. Trailing block comments on
 directives, `#if` expressions, `#elif`, and full C/C++ are not
 covered by this bound.
+
+## Feature and version expressions before the first selected arm
+
+**Contract.** Support the C11 feature-gate expressions used in
+`ricebox/everyday/test/wayland/server.c`, the native reference's
+`usr/include/features.h`, and its `usr/include/zdict.h`:
+`defined(...)`, logical connectives, comparisons and ordered
+`#elif` selection. `test/headers/conditions.py` extracts the actual
+condition lines from those sources and compares their selection.
+It does not claim complete Wayland, libc, or Zstd compilation.
+There are no implicit compiler macros: the test specifies the
+target variables on both versions. Issue #221's full C++ workload
+remains a separate future gate, not a baseline for this fixture.
+
+**No per-level second history vector.** Keep depth `d`, first
+inactive level `s`, and the set `E` of levels that already consumed
+an else. Introduce `t`, the earlier-arm-won bit, only for the first
+inactive level before its else. At `#elif` at depth `d`:
+
+- `d∈E`: reject before testing (even below an inactive outer arm).
+- `s=0`: the current arm already won; set `(s,t)=(d,1)`.
+- `s=d,t=0`: evaluate once. Clear `s` exactly on true.
+- `0<s<d` or `s=d,t=1`: do not tokenize or expand this expression.
+
+At `#else`, the same first-eligible rule selects the arm; the bit
+can be discarded when `s=d` since no further alternative at that
+level is legal. When the first inactive level closes, both `s`
+and `t` are cleared. Active ancestors already selected their
+currently visible arm. Inactive descendants cannot become visible
+before closing, so their earlier selections need no storage.
+`t` occupies the former spare top bit of the skip byte. The frame
+remains 16 B, and the macro replacement view maintains its 88 B
+record size.
+
+Under the existing one-pass, no-prefix-revisit model, the prior
+distinguishing suffixes for `(d,s,E)` still apply. When only `t`
+differs, close down to `s` and try `#elif 1` followed by a marker:
+only `t=0` emits it. Both forms are reachable by a failing opener
+or by first selecting an arm and passing its following `#elif`.
+For a fixed depth and else history there are `1+2d-|E|` choices:
+one active, one inactive for each level in `E`, and two for each
+other level. Summing over all histories and depths gives
+`Σ[(d+1)·2^d + d·2^(d-1)] = (3D−1)·2^D+2`. For `D=64` this
+is `191·2^64+2`, requiring 72 information bits (not a physical
+bit packing or wall-time minimum).
+
+**Evaluation and conversion.** One lookahead drives an AST-free
+precedence parser: unary, relational, equality, `&&`, then `||`;
+binary neighbors at equal rank associate left. Literal conversion
+folds digits as `n'=base·n+digit`, checking the range by
+`n≤⌊U64_MAX/base⌋` and the final-digit remainder on equality.
+The base's cutoff is selected from constants, not calculated by
+runtime division. This is an explicit 64-bit intmax/uintmax model.
+An unsigned operand converts the other one modulo `2^64`. For two
+signed operands, if the sign bit of `v` is set, substituting
+`−1−(~v)=v−2^64` computes its signed view with only in-range casts;
+otherwise it is `v`. Equality is bit equality in either
+conversion mode. A sign tag is observable: `-1` and
+`0xffffffffffffffff` have the same bits, but only the former is
+less than signed zero.
+
+For `L||R` and `L&&R`, the selected continuation needs the
+RHS value only if `L` is nondeterminative. Substituting that
+known `L` makes the selected continuation exactly `R!=0`,
+not another test of both operands. A skipped logical RHS still
+requires syntax. For a bare `X`, an empty replacement and an
+absent binding differ at `#if 1 || X`: the first leaves no RHS
+token (error), the second contributes numeric zero. In contrast
+`defined(X)` consumes the same name token regardless of lookup
+outcome, so a dead value omits the lookup altogether. Whole
+unselected `#elif` tests and masked nested openers take neither
+path. Their original byte/line and comment validation has not
+been deleted. This is a semantic operation lower bound, not a
+claim about globally minimal lookup structure, parser stack,
+machine instructions, or memory copies.
+
+**Actual gates and emitted code.** The real CLI on
+`test/headers/fixture/conditions.c` sees eight `#if`/`#elif`
+expressions and enters the evaluator four times. Only one of its
+four `#elif` tests runs; two are after winning arms and one is
+inside an inactive group. It parses four `defined` operands but
+takes only three lookup branches. It also makes two replacement
+views for ordinary identifiers and feeds two files. These counts
+come from a separate `gcov -bc` build of the same CLI. In the
+uninstrumented x86-64 GCC 14.2 `-O2` binary, `75 15` in
+`primary` branches to the live lookup path; its direct call
+`e8 89 d8 ff ff` is followed by a null-pointer test, not by a
+replacement copy or length read. The corresponding Wasm compiler
+branch leaves the lookup call in the needed-value arm only.
+
+The initial sign-XOR implementation retained two `i64.xor`s
+and two selections before unsigned relational comparison.
+In the linked Clang 19.1.5-wasi-sdk build the final signed view
+compiles away: for `>=`, `0x12e05: 59` is a single
+`i64.ge_s` or `0x12dfb: 5a` is `i64.ge_u` in the other
+type arm. The other three relational operators likewise emit
+one width-correct comparison in their selected arm. This removes
+the explicit sign rewrites without choosing a different GCC
+promotional model or asserting a wall-time saving. The added
+feature grows the whole module from 80,543 to 86,004 B.
+
+GCC 16.2 in C11 mode and GNU Make 4.4.1 see the same dependency
+and no-op rebuild decisions; changing only the header switches
+the linked output from `4 7` to `3 7`. Browser Worker output
+is an 880-byte ELF, identical to the native Cozaic object, with
+no module imports. The GCC differential also checks the actual
+feature-gate lines, 128 seeded groups and their nested cases,
+64-level group and expression bounds, and typed token semantics.
+Existing supported objects compare byte-for-byte. Full C/C++,
+implicit macro predefines, ordinary macro replacement beyond the
+existing bounds, live compiler extensions and warning recovery,
+and end-to-end wall-time deltas are outside this witness.

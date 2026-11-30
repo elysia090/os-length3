@@ -43,7 +43,7 @@ checks=[
  ('system','#include <stdio.h>\nunsigned a(void){return 0u;}\n', 'only quoted'),
  ('escaping','#include "../local/defs.h"\nunsigned a(void){return 0u;}\n','within the root'),
  ('function','#define PICK(x) 10\nunsigned a(void){return 0u;}\n','object-like'),
- ('condition','#if 1\n#endif\nunsigned a(void){return 0u;}\n','unsupported preprocessing directive'),
+ ('condition','#if 1 << 2\n#endif\nunsigned a(void){return 0u;}\n','unsupported conditional expression token'),
  ('missing','#include "none.h"\nunsigned a(void){return 0u;}\n','open local source'),
  ('cycle','#include "cycle.h"\nunsigned a(void){return 0u;}\n','include cycle'),
  ('broken','#include "broken.h"\nunsigned a(void){return 0u;}\n','broken.h:2:'),
@@ -85,6 +85,9 @@ shutil.copy(case/'guards.o',out/'guards.o')
 observed(str(runner),'-c','otherwise.c','-MMD')
 assert (case/'otherwise.d').read_bytes()==b'otherwise.o: otherwise.c local/otherwise.h\n'
 shutil.copy(case/'otherwise.o',out/'otherwise.o')
+observed(str(runner),'-c','conditions.c','-MMD')
+assert (case/'conditions.d').read_bytes()==b'conditions.o: conditions.c local/mode.h\n'
+shutil.copy(case/'conditions.o',out/'conditions.o')
 r['diagnostics']=diag;r['retainedOutputs']=True
 r['objects']={'before':first,'after':sh('main.o')}
 (out/'native.json').write_text(json.dumps(r,indent=2)+'\n')

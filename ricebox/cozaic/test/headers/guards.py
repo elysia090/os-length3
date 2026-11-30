@@ -151,7 +151,7 @@ int main(void) { printf("%d\\n", grouped(3)); }
         (b'#else\n', b'guards.c:1:1: error: #else has no matching conditional'),
         (b'#ifdef UNKNOWN\n#else extra\n#endif\n', b'guards.c:2:7: error: #else takes no argument'),
         (duplicate, b'guards.c:4:1: error: #else after #else'),
-        (b'#ifdef UNKNOWN\n#if 0\n#endif\n#endif\n', b'unsupported preprocessing directive'),
+        (b'#ifdef UNKNOWN\n#elifdef UNDEFINED\n#endif\n', b'unsupported preprocessing directive'),
         (b'#ifdef UNKNOWN\n  \0\n#endif\n', b'guards.c:2:3: error: source must be non-NUL ASCII'),
     ):
         (d/'guards.c').write_bytes(data)
