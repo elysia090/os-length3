@@ -3,6 +3,7 @@ import {test} from 'node:test';
 // The runtime loads its call tables through process.ts, as the worker does.
 import {Kernel, Process} from '../../runtime/linux/process.ts';
 import {answerTime, clocks} from '../../runtime/linux/clock.ts';
+import {Wait} from '../../runtime/linux/flow.ts';
 import {RemoteKernel} from '../../runtime/linux/remote.ts';
 
 // What a call says to an address that is not the process's memory: EFAULT, as Linux's copy to or from a bad address
@@ -42,8 +43,8 @@ const open = (p: Process, path = '/f'): number => Number(call(p, OPEN, put(p, 40
 const offset = (p: Process, fd: number): bigint => call(p, LSEEK, fd, 0, 1);
 const descriptors = (p: Process): number => p.fds.slots.size;
 /** A pipe: [its reading end, its writing end], neither waiting. */
-function pipe(p: Process): [number, number] {
-  assert.equal(call(p, 293, 8192, 0x800), 0n);
+function pipe(p: Process, flags = 0x800): [number, number] {
+  assert.equal(call(p, 293, 8192, flags), 0n);
   return [p.view.getInt32(8192, true), p.view.getInt32(8196, true)];
 }
 /** An iovec array at 1024 of these [base, length] parts: where it is. */
@@ -155,6 +156,80 @@ test('#114: a pipe gives up nothing it cannot put, and takes nothing it cannot r
   const before = descriptors(p);
   assert.deepEqual([call(p, PIPE, END), call(p, PIPE, END - 4), descriptors(p)], [EFAULT, EFAULT, before]);
   assert.deepEqual([call(p, SOCKETPAIR, 1, 1, 0, END), descriptors(p)], [EFAULT, before]);
+});
+
+test('pipe readv scatters across pages in one consumption, even if output overwrites its iovecs', () => {
+  const p = guest(), [r, w] = pipe(p);
+  const queue = p.fds.get(r)!.pipe!;
+  const data = Uint8Array.from({length: 5000}, (_, n) => n % 251);
+  p.bytes.set(data, 16384);
+  assert.equal(call(p, WRITE, w, 16384, data.length), BigInt(data.length));
+  const changes = queue.changes;
+  // The first destination overwrites all iovec records; subsequent records were already captured.
+  // A reached zero-length span does not have to point inside the guest memory.
+  const parts = vector(p, [[1024, 4100], [END + 1, 0], [8192, 1000], [END, 10]]);
+  assert.equal(call(p, READV, r, parts, 4), 5000n);
+  assert.deepEqual(p.bytes.slice(1024, 5124), data.slice(0, 4100));
+  assert.deepEqual(p.bytes.slice(8192, 9092), data.slice(4100));
+  assert.equal(queue.size, 0);
+  assert.equal(queue.changes, changes + 1);
+  assert.equal(call(p, READV, r, vector(p, [[END, 0]]), 1), 0n);
+  assert.equal(call(p, READV, r, vector(p, [[END, 1]]), 1), EAGAIN);
+  assert.equal(queue.changes, changes + 1);
+  assert.equal(call(p, 3, w), 0n); // Last writer closed: the same empty read is now EOF.
+  assert.equal(call(p, READV, r, vector(p, [[END, 1]]), 1), 0n);
+});
+
+test('pipe readv validates all reached spans first and overlapping destinations are written in order', () => {
+  const p = guest(), [r, w] = pipe(p);
+  const queue = p.fds.get(r)!.pipe!;
+  assert.equal(call(p, WRITE, w, put(p, 12000, 'ABCDEF'), 6), 6n);
+  const changes = queue.changes;
+  put(p, 2048, '----');
+  assert.equal(call(p, READV, r, vector(p, [[2048, 3], [END - 2, 3]]), 2), EFAULT);
+  assert.equal(call(p, READV, r, vector(p, [[2048, 6], [END, -1]]), 2), EINVAL);
+  assert.deepEqual([text(p, 2048, 4), queue.size, queue.changes], ['----', 6, changes]);
+  assert.equal(call(p, READV, r, vector(p, [[2048, 3], [2049, 3]]), 2), 6n);
+  assert.deepEqual([text(p, 2048, 4), queue.size, queue.changes], ['ADEF', 0, changes + 1]);
+});
+
+test('blocking pipe readv rechecks readiness without changing the queue, and resumes with one edge', () => {
+  const p = guest(), [r, w] = pipe(p, 0);
+  const queue = p.fds.get(r)!.pipe!, parts = vector(p, [[2048, 2], [3072, 3]]);
+  const changes = queue.changes;
+  assert.equal(call(p, READV, r, vector(p, [[END, 0]], 20480), 1), 0n);
+  assert.throws(() => call(p, READV, r, parts, 2), Wait);
+  assert.deepEqual([queue.size, queue.changes], [0, changes]);
+  assert.equal(call(p, WRITE, w, put(p, 12000, 'abc'), 3), 3n);
+  assert.equal(call(p, READV, r, parts, 2), 3n);
+  assert.deepEqual([text(p, 2048, 2), text(p, 3072, 1), queue.size, queue.changes], ['ab', 'c', 0, changes + 2]);
+  assert.equal(call(p, 3, w), 0n);
+  assert.equal(call(p, READV, r, parts, 2), 0n);
+});
+
+test('the direct readv path is a FIFO byte stream, not a write end or a packet socket', () => {
+  const p = guest(), path = put(p, 4096, '/fifo');
+  assert.equal(call(p, 133, path, 0o010600, 0), 0n); // mknod, a named pipe
+  const fifo = Number(call(p, OPEN, path, 2 | 0x800)); // O_RDWR | O_NONBLOCK
+  assert.equal(p.fds.get(fifo)?.kind, 'pipe-rw');
+  const [, writer] = pipe(p);
+  const first = put(p, 12000, 'abc'), second = put(p, 13000, 'de');
+  const parts = vector(p, [[2048, 2], [3072, 3]]);
+  assert.equal(call(p, READV, writer, parts, 2), -9n); // EBADF
+  assert.equal(call(p, WRITE, fifo, first, 3), 3n);
+  assert.equal(call(p, WRITE, fifo, second, 2), 2n);
+  assert.equal(call(p, READV, fifo, parts, 2), 5n);
+  assert.deepEqual([text(p, 2048, 2), text(p, 3072, 3)], ['ab', 'cde']);
+
+  // SOCK_DGRAM keeps each packet even with room to scatter more than one.
+  assert.equal(call(p, SOCKETPAIR, 1, 2, 0, 8192), 0n);
+  const a = p.view.getInt32(8192, true), b = p.view.getInt32(8196, true);
+  assert.equal(call(p, WRITE, a, first, 3), 3n);
+  assert.equal(call(p, WRITE, a, second, 2), 2n);
+  assert.equal(call(p, READV, b, parts, 2), 3n);
+  assert.deepEqual([text(p, 2048, 2), text(p, 3072, 1)], ['ab', 'c']);
+  assert.equal(call(p, READV, b, parts, 2), 2n);
+  assert.equal(text(p, 2048, 2), 'de');
 });
 
 test('#114: getrandom and getdents64 give what fits in the memory; with none of it there, EFAULT', () => {
