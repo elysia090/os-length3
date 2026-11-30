@@ -259,6 +259,8 @@ async function main(){
    cp.execFileSync(verifyCond);
    results[stem]={sha:h(condBytes),deps,bytes:condBytes.length,actual};
   }
+  results.generatedWords=JSON.parse(cp.execFileSync('python3',[p.join(__dirname,'../abi/words.py'),
+   '--objects',out],{encoding:'utf8'}));
   const checkEnumHeader=async()=>{
    const artifacts=process.env.ENUM_ORACLE_ARTIFACTS;
    if(!artifacts)return;

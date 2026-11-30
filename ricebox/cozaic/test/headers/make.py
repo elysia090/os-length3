@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import argparse, hashlib, json, os, shutil, subprocess, tempfile, time
+import argparse, hashlib, json, os, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 p=argparse.ArgumentParser()
 p.add_argument('--compiler',required=True)
@@ -104,6 +104,8 @@ for stem in ('paste','paste_chain','additive','multiplicative','bitwise','commen
 (out/'continued.i').write_text(observed(str(runner),'-E','-P','continued.c'))
 for stem in ('alias','alias_raw','function_alias','function_name_alias','callable_alias','grouped','signed_group','minimum_group','iso646','fcntl_bits','scalar_types','cast_words','character_words','enum_words'):
  (out/(stem+'.i')).write_text(observed(str(runner),'-E','-P',stem+'.c'))
+r['generatedWords']=json.loads(observed(sys.executable,str(src.parent.parent/'abi'/'words.py'),
+                                       '--objects',str(out),'--compiler',str(runner)))
 r['diagnostics']=diag;r['retainedOutputs']=True
 r['objects']={'before':first,'after':sh('main.o')}
 (out/'native.json').write_text(json.dumps(r,indent=2)+'\n')

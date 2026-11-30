@@ -18,9 +18,11 @@ expected = {
 def Cstr(blob,i):
     return blob[i:blob.index(b'\0',i)].decode('ascii')
 
-def inspect(artifact,profile):
+def section_bytes(raw, section):
+    return raw[section['start']:section['start']+section['size']]
+
+def read_et_rel(artifact):
     raw=Path(artifact).read_bytes()
-    dig=sha256(raw).hexdigest()
     ident,et,machine,version,entry,phoff,shoff,flags,size,phsz,phnum,shsz,shnum,nindex=s_elf.unpack_from(raw)
     assert ident[:7]==b'\x7fELF\x02\x01\x01' and (et,machine,version)==(1,62,1)
     assert (entry,phoff,phnum)==(0,0,0) and size==s_elf.size and shsz==s_hdr.size and nindex<shnum
@@ -30,7 +32,7 @@ def inspect(artifact,profile):
         name,typ,flags,addr,off,n,link,info,align,entsize=s_hdr.unpack_from(raw,shoff+k*shsz)
         if typ!=8:assert off+n<=len(raw)
         sections.append(dict(nameoff=name,type=typ,flags=flags,start=off,size=n,link=link,info=info,align=align,entsize=entsize,index=k))
-    content=lambda s:raw[s['start']:s['start']+s['size']]
+    content=lambda s:section_bytes(raw,s)
     strings=content(sections[nindex])
     for s in sections:s['name']=Cstr(strings,s['nameoff'])
     byname={s['name']:s for s in sections}
@@ -43,17 +45,22 @@ def inspect(artifact,profile):
     assert st['type']==3
     strings=content(st)
     symbols=[]
-    defined=set()
     for i,(name,info,vis,k,value,n) in enumerate(s_sym.iter_unpack(content(symtab))):
         sym=Cstr(strings,name)
         assert ((info>>4)==0)==(i<symtab['info'])
         if info>>4==1 and info&15==2 and k==text['index']:
             assert n>0 and value+n<=text['size']
-            defined.add(sym)
         symbols.append(dict(name=sym,bind=info>>4,type=info&15,section=k,value=value,size=n))
+    return raw, sections, symbols, list(s_rela.iter_unpack(content(rela)))
+
+def inspect(artifact,profile):
+    raw,sections,symbols,relocations=read_et_rel(artifact)
+    byname={s['name']:s for s in sections}
+    text=byname['.text']
+    defined={s['name'] for s in symbols if s['bind']==1 and s['type']==2 and s['section']==text['index']}
     assert defined==expected[profile]['defined'],(defined,expected[profile])
-    pc_rel=[];counts=Counter();txt=content(text)
-    for offset,info,addend in s_rela.iter_unpack(content(rela)):
+    pc_rel=[];counts=Counter();txt=section_bytes(raw,text)
+    for offset,info,addend in relocations:
         ty=info&0xffffffff;s=symbols[info>>32]
         assert 1<=offset<=len(txt)-4
         if s['name'] not in expected[profile]['calls']:continue
@@ -64,5 +71,5 @@ def inspect(artifact,profile):
     assert counts==expected[profile]['calls'],counts
     gnustack=byname.get('.note.GNU-stack')
     if gnustack:assert gnustack['flags']&4==0
-    return dict(sha256=dig,bytes=len(raw),symbols=symbols,sections=sections,relevantCallRelocations=pc_rel,
+    return dict(sha256=sha256(raw).hexdigest(),bytes=len(raw),symbols=symbols,sections=sections,relevantCallRelocations=pc_rel,
                 hasNonExecutableGnuStackNote=gnustack is not None)

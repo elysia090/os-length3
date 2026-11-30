@@ -101,6 +101,25 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   node ricebox/cozaic/test/headers/chrome.cjs
 ```
 
+Both header test entries audit the emitted x86-64 ET_REL objects for five
+ordinary language fixtures. The shared test reads ELF symbol ranges,
+storage and relocation fields directly and uses GNU objdump to decode
+instructions inside those ranges. It checks selected current lowering
+shapes: octal immediates and masks, signed byte materialization, enum
+values without enumerator storage, signed/unsigned divide and shift, and
+exact PLT32/GOTPCREL call and load sites. For example, `037777777777` is
+`2^32-1`, and shifting `0xfffffff0` right by three gives `0xfffffffe`
+under the pinned signed profile but `0x1ffffffe` as unsigned. A four-byte
+PC-relative operand starting at `P) is relative to `P+4` when executed,
+so the audit checks that its relocation uses addend `-4`. The native
+entry builds two valid source edits that change a value or signedness and
+must be rejected by the shape audit.
+
+The linked fixture checks and pinned GCC/Make tests independently check
+behavior. The opcode checks do not require whole-object golden bytes,
+GCC's instruction sequence, or optimal code; update the local shape
+expectation when an independently verified equivalent lowering replaces it.
+
 The native driver admits one source per invocation: `-c input.c`,
 optional `-o output.o`, and `-MMD` with optional `-MF file.d`. With
 `-MMD`, `-MT build/final.o` (or `-MTbuild/final.o`) names the target
