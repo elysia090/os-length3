@@ -634,13 +634,13 @@ function descriptor(p: Proc, fd: bigint): Description {
 }
 
 /**
- * The (base, length) pairs of an iovec array. As Linux takes one in: a length that is negative as a signed word is
- * EINVAL, and together they are at most MAX_RW_COUNT (what is past it is not asked for).
+ * The (base, length) pairs of an iovec array. A negative signed length is EINVAL; the returned lengths are clipped
+ * to the call's budget. The existing regular-file path uses raw lengths for its per-span reach and short reads.
  */
-function vectors(p: Proc, address: bigint, count: bigint): [number, number][] {
+function vectors(p: Proc, address: bigint, count: bigint, limit = MAX_RW_COUNT): [number, number][] {
   if (N(count) < 0 || N(count) > 1024) fail(E.INVAL);
   const out: [number, number][] = [];
-  let left = MAX_RW_COUNT;
+  let left = limit;
   for (let k = 0; k < N(count); k++) {
     const at = N(address) + k * 16, length = p.view.getBigInt64(at + 8, true);
     if (length < 0n) fail(E.INVAL);
@@ -656,8 +656,23 @@ const MAX_RW_COUNT = 0x7ffff000;
 /** readv: one read for all of it (so a pipe or the console waits once), scattered. */
 function readv(p: Proc, d: Description, address: bigint, count: bigint, offset: number | null = null): number {
   if (d.timer && N(count) > 0 && N(count) <= 1024 && N(address) < 4096) fail(E.FAULT);
+  if (d.kind === 'file') {
+    // Take in the whole descriptor array before the first output, as readv can overwrite a later iovec.
+    // Keep the lengths that readInto used before: clamp neither reach nor short reads here.
+    const parts = vectors(p, address, count, Infinity);
+    let total = 0, at = offset;
+    for (const [base, length] of parts) {
+      let n: number;
+      try { n = readInto(p, d, base, length, at); }
+      catch (e) { if (total && e instanceof FsError && e.errno === E.FAULT) break; throw e; }
+      if (at !== null) at += n;
+      total += n;
+      if (n < length) break;
+    }
+    return total;
+  }
   const parts = vectors(p, address, count), total = parts.reduce((n, [, l]) => n + l, 0);
-  if (d.kind === 'file' || d.kind === 'device') {
+  if (d.kind === 'device') {
     let at = offset;
     return iov(p, address, count, (b, l) => { const n = readInto(p, d, b, l, at); if (at !== null) at += n; return n; });
   }

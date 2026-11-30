@@ -14,7 +14,7 @@ import {RemoteKernel} from '../../runtime/linux/remote.ts';
 const READ = 0, WRITE = 1, OPEN = 2, STAT = 4, FSTAT = 5, POLL = 7, LSEEK = 8, SIGACTION = 13, SIGPROCMASK = 14, IOCTL = 16, PREAD = 17,
   PWRITE = 18, READV = 19, WRITEV = 20, PIPE = 22, NANOSLEEP = 35, SOCKETPAIR = 53, SENDTO = 44, RECVFROM = 45, WAIT4 = 61, UNAME = 63, FCNTL = 72,
   GETCWD = 79, SYMLINK = 88, READLINK = 89, GETTIMEOFDAY = 96, GETRLIMIT = 97, GETRUSAGE = 98, SYSINFO = 99, TIMES = 100, TIME = 201, FUTEX = 202,
-  GETDENTS64 = 217, CLOCK_GETTIME = 228, GETRANDOM = 318;
+  GETDENTS64 = 217, CLOCK_GETTIME = 228, PREADV = 295, GETRANDOM = 318;
 const EFAULT = -14n, EINVAL = -22n, EAGAIN = -11n, ECHILD = -10n;
 /** Where the memory ends: the first address that is not the process's. */
 const END = 65536;
@@ -132,6 +132,33 @@ test('#114: a file reads into, and writes from, as much of a span as is the memo
   // A device as a file: /dev/zero fills the part inside.
   const zero = open(p, '/dev/zero');
   assert.deepEqual([call(p, READ, zero, END - 10, 50), call(p, READ, zero, END, 10)], [10n, EFAULT]);
+});
+
+test('file readv snapshots iovecs even if its first output overwrites a later descriptor', () => {
+  const p = guest(), bytes = new Uint8Array(17);
+  bytes[16] = 120; // sixteen zeros overwrite the second iovec, followed by x
+  p.kernel.vfs.writeFile('/zero-then-x', bytes);
+  const fd = open(p, '/zero-then-x');
+  const parts = () => vector(p, [[1040, 16], [2048, 1]]);
+  assert.equal(call(p, PREADV, fd, parts(), 2, 0), 17n);
+  assert.deepEqual([text(p, 2048, 1), offset(p, fd)], ['x', 0n]);
+  p.bytes[2048] = 0;
+  assert.equal(call(p, READV, fd, parts(), 2), 17n);
+  assert.deepEqual([text(p, 2048, 1), offset(p, fd)], ['x', 17n]);
+});
+
+test('file readv validates all descriptors before output and retains raw reach and prefix rules', () => {
+  const p = guest(), fd = open(p);
+  put(p, 2048, '----');
+  assert.equal(call(p, READV, fd, vector(p, [[2048, 4], [4096, -1]]), 2), EINVAL);
+  assert.equal(call(p, READV, fd, vector(p, [[2048, 4]], END - 16), 2), EFAULT);
+  assert.equal(call(p, READV, fd, vector(p, [[2048, 2n ** 47n]]), 1), EFAULT);
+  assert.deepEqual([text(p, 2048, 4), offset(p, fd)], ['----', 0n]);
+  const parts = vector(p, [[2048, 3], [END, 1]]);
+  assert.equal(call(p, PREADV, fd, parts, 2, 4), 3n);
+  assert.deepEqual([text(p, 2048, 4), offset(p, fd)], ['456-', 0n]);
+  assert.equal(call(p, READV, fd, parts, 2), 3n);
+  assert.deepEqual([text(p, 2048, 4), offset(p, fd)], ['012-', 3n]);
 });
 
 test('#114: a pipe gives up nothing it cannot put, and takes nothing it cannot read whole', () => {
