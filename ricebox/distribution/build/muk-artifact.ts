@@ -13,6 +13,7 @@ import {createHash} from 'node:crypto';
 import {existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {blobAsset, readReleaseIndex, releaseIndexAsset, type About} from '../format/manifest.ts';
 
 const OS = fileURLToPath(new URL('../../..', import.meta.url));
 const SOURCES = ['ricebox/muk/src', 'ricebox/toolchain'].map((p) => join(OS, p));
@@ -44,6 +45,28 @@ export function buildMuk(): string {
 /** muk put beside the web root at `web`, as a page reads it: its blob and muk.json. What muk.json says. */
 export function putMuk(web: string): {path: string; sha256: string; size: number} {
   return writeMuk(web, readFileSync(buildMuk()));
+}
+
+/** A Prompt build must not replace the maker of an authenticated published inventory. */
+export function stagePromptMuk(web: string) {
+  const about: About = JSON.parse(readFileSync(join(web, 'webroot.json'), 'utf8'));
+  const indexAsset = releaseIndexAsset(about);
+  const indexBytes = readFileSync(join(web, indexAsset.path));
+  const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+  if (indexBytes.length !== indexAsset.size || digest(indexBytes) !== indexAsset.sha256) {
+    throw new Error('ricebox: staged webroot index integrity mismatch');
+  }
+  const {execution} = readReleaseIndex(indexBytes, about);
+  if (!execution) return putMuk(web);
+  const maker = blobAsset(JSON.parse(readFileSync(join(web, 'muk.json'), 'utf8')));
+  if (maker.path !== execution.maker.path || maker.size !== execution.maker.size) {
+    throw new Error('ricebox: staged maker disagrees with the published index');
+  }
+  const wasm = readFileSync(join(web, maker.path));
+  if (wasm.length !== maker.size || digest(wasm) !== maker.sha256) {
+    throw new Error('ricebox: staged maker integrity mismatch');
+  }
+  return maker;
 }
 
 /** Store either the deploy-time Wasm or, for an older web root, the original maker. */

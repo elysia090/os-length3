@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {defineConfig, type Plugin} from 'vite';
 import {bootScript} from '../build/boot.ts';
 import {buildCoreWasm, coreWasmPath} from '../build/core-wasm.ts';
-import {putMuk} from '../../ricebox/distribution/build/muk-artifact.ts';
+import {stagePromptMuk} from '../../ricebox/distribution/build/muk-artifact.ts';
 import {DEFAULT_REMOTE, headersOf, webPolicy} from '../shipto/policy.ts';
 import {shipped} from '../shipto/release-pins.ts';
 
@@ -89,16 +89,14 @@ const coreWasm = (): Plugin => ({
 });
 
 /**
- * The box's maker beside the web root (ricebox/distribution/build/muk-artifact.ts: muk.json and its blob in why/app/public/webroot), built from this tree
- * when its sources changed, once per dev-server start and per build: a page's Prompt runs the root's programs in a
- * box muk makes, as the app's does on Linux. Only where this build carries a web root (the web's; the desktop app
- * reads the Remote's), which is where muk can be built too.
+ * The box's maker beside the web root. A published root already names its Wasm maker.
+ * Only older roots need a maker staged from this source tree (the desktop reads the Remote's root).
  */
 const muk = (): Plugin => ({
   name: 'why-muk',
   buildStart() {
     const web = resolve(TOP, 'why/app/public', 'webroot');
-    if (HOST === 'web' && existsSync(resolve(web, 'webroot.json'))) putMuk(web);
+    if (HOST === 'web' && existsSync(resolve(web, 'webroot.json'))) stagePromptMuk(web);
   },
 });
 
