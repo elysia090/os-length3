@@ -122,7 +122,7 @@ with tempfile.TemporaryDirectory(prefix='cozaic-compile-defines-') as work:
     good = tuple((case/f).read_bytes() for f in ('configured.o','configured.d'))
     for more, reason in (
         (['-DCLI_NUMBER=1+2'], b'invalid command-line integer macro'),
-        (['-DCLI_NUMBER='], b'macro value must be a single integer token'),
+        (['-DINVALID=1L'], b'macro value must be a single integer token'),
         (['-DCLI_NUMBER=9'], b'conflicting macro definition'),
         (['-DMACRO(x)=1'], b'invalid command-line integer macro'),
     ):

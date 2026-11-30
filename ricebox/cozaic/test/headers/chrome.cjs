@@ -77,6 +77,18 @@ async function main(){
   cp.execFileSync(process.env.CC||'cc',[removedDriver,removedObject,'-o',verifyRemoved]);
   cp.execFileSync(verifyRemoved);
   results.undef={sha:h(removedBytes),deps:removed.dependencies,bytes:removedBytes.length,actual:'7 11 45'};
+  const guarded=await req('guards.c',sources);
+  if(guarded.kind!=='object'||guarded.dependencies.join('|')!=='guards.c|local/guard.h')
+   throw Error(JSON.stringify(guarded));
+  const guardedBytes=Buffer.from(guarded.object);
+  if(!guardedBytes.equals(fs.readFileSync(p.join(HEADER_NATIVE,'guards.o'))))
+   throw Error('unmatched native/browser guard object');
+  const guardObject=p.join(out,'guards.o'), guardDriver=p.join(out,'guard-driver.c'), verifyGuard=p.join(out,'verify-guard');
+  fs.writeFileSync(guardObject,guardedBytes);
+  fs.writeFileSync(guardDriver,'int grouped(int);\nint main(void) {return grouped(3)!=11;}\n');
+  cp.execFileSync(process.env.CC||'cc',[guardDriver,guardObject,'-o',verifyGuard]);
+  cp.execFileSync(verifyGuard);
+  results.guards={sha:h(guardedBytes),deps:guarded.dependencies,bytes:guardedBytes.length,actual:11};
   const variants={
    system:[[['main.c','#include <stdio.h>\n']],'only quoted'],
    escape:[[['main.c','#include "../nonexistent"\n']],'within the root'],
@@ -91,6 +103,8 @@ async function main(){
                           'source must be non-NUL ASCII',{file:'main.c',line:2,column:2}],
    malformedUndef:[[['main.c','#include "bad.h"\n'],['bad.h','// preceding line\n#undef VALUE extra\n']],
                    '#undef requires one bounded macro name',{file:'bad.h',line:2,column:8}],
+   foreignEndif:[[['main.c','#define YES\n#ifdef YES\n#include "bad.h"\n#endif\n'],['bad.h','#endif\n']],
+                 '#endif has no matching conditional',{file:'bad.h',line:1,column:1}],
   };
  for(const [k,[f,msg,location]] of Object.entries(variants)){
    const res=await req('main.c',f);

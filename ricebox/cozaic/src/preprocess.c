@@ -4,11 +4,14 @@
 typedef unsigned U32;
 typedef unsigned char U8;
 unsigned char *compiler_input(void);
-enum { CAP=128*1024, RAW=256*1024, FILES=PP_FILES, DEPTH=16, MAP=4096, MAC=128, MAC_NAME=64, MAC_VALUE=16 };
+enum { CAP=128*1024, RAW=256*1024, FILES=PP_FILES, DEPTH=16, GROUPS=64, MAP=4096, MAC=128, MAC_NAME=64, MAC_VALUE=16 };
 #define NO_FILE ((U32)-1)
 
 typedef struct { U8 name[PP_PATH_CAP]; U32 start,n; int once,structured; } File;
-typedef struct { U32 file,pos; int comment; } Frame;
+/* The two bounded group counters fit beside the comment bit in the
+ * previous frame footprint; there is no per-condition stack. */
+typedef struct { U32 file,pos; U8 groups,skip,comment; } Frame;
+_Static_assert(sizeof(Frame)==3*sizeof(U32),"frame should retain its footprint");
 typedef struct { U32 lo,hi,file,off; int literal; } Span;
 typedef struct { U8 name[MAC_NAME],value[MAC_VALUE]; U32 name_n,value_n; } Macro;
 
@@ -79,17 +82,19 @@ static int macro_integer(const U8*p,U32 n){
     if(a<n&&(p[a]=='u'||p[a]=='U'))a++;
     return a==n;
 }
-static void define_integer(const U8*p,U32 a,U32 end,U32 file){
+static void define_object(const U8*p,U32 a,U32 end,U32 file){
     const U32 start=space(p,a,end);
     a=name_end(p,start,end);
     if(a==start){error(file,a,"expected object-like macro name");return;}
     U32 name_n=a-start;
-    if(a==end||!horizontal(p[a])||name_n>=MAC_NAME){error(file,a,"only bounded object-like integer macros are supported");return;}
+    if(name_n>=MAC_NAME||(a<end&&!horizontal(p[a])&&!is_end(p,a,end))){
+        error(file,a,"only bounded object-like macros are supported");return;
+    }
     a=space(p,a,end);U32 value=a;
     while(a<end&&(ident(p[a])||dec(p[a])))a++;
     U32 value_n=a-value;
-    if(!value_n||value_n>=MAC_VALUE||!macro_integer(p+value,value_n)||!is_end(p,a,end)){
-        error(file,value,"macro value must be a single integer token");return;
+    if(value_n>=MAC_VALUE||(value_n&&!macro_integer(p+value,value_n))||!is_end(p,a,end)){
+        error(file,value,"macro value must be a single integer token or empty");return;
     }
     int prior=by_name(p+start,name_n);
     if(prior>=0){
@@ -108,11 +113,29 @@ static void undef_macro(const U8*p,U32 a,U32 end,U32 file){
     }
     forget_macro(p+start,stop-start);
 }
+static void open_group(Frame*q,const U8*p,U32 a,U32 end,U32 at,int ifdef){
+    if(q->groups==GROUPS){error(q->file,at,"conditional nesting exceeds 64 groups");return;}
+    ++q->groups;
+    /* As long as an outer group is inactive, the nested predicate
+     * cannot affect future output. Only balance its directive. */
+    if(q->skip)return;
+    const U32 start=space(p,a,end), stop=name_end(p,start,end);
+    if(stop==start||stop-start>=MAC_NAME||!is_end(p,stop,end)){
+        error(q->file,start,"conditional requires one bounded macro name");return;
+    }
+    if((by_name(p+start,stop-start)>=0)!=ifdef)q->skip=q->groups;
+}
+static void close_group(Frame*q,const U8*p,U32 a,U32 end,U32 at){
+    if(!q->groups){error(q->file,at,"#endif has no matching conditional");return;}
+    if(!is_end(p,a,end)){error(q->file,space(p,a,end),"#endif takes no argument");return;}
+    if(q->skip==q->groups)q->skip=0;
+    --q->groups;
+}
 static void frame(U32 file,U32 from,U32 off){
     if(files[file].once)return;
     for(U32 i=0;i<nf;i++)if(f[i].file==file){error(from,off,"quoted include cycle");return;}
     if(nf==DEPTH){error(from,off,"quoted include depth exceeded");return;}
-    f[nf++]=(Frame){file,0,0};
+    f[nf++]=(Frame){.file=file};
 }
 static void include_file(const U8*p,U32 a,U32 end,U32 file,U32 off){
     a=space(p,a,end);
@@ -143,7 +166,8 @@ static void include_file(const U8*p,U32 a,U32 end,U32 file,U32 off){
     status=PP_NEED;
     diag_file=file;diag_off=off; /* request origin used if owner has no file */
 }
-static void plain_line(Frame *q,const U8*p,U32 a,U32 end){
+static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled){
+    const U32 line_start=a;
     U32 base=a;
     while(a<end&&!err){
         unsigned c=p[a];
@@ -156,6 +180,10 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end){
                 if(p[a]==c){a++;break;}
                 if(p[a]=='\\'&&a+1<end)a+=2;else a++;
             }
+        }else if(!enabled){
+            /* A block comment starting in skipped text can cover a
+             * directive on a later line; tokens themselves are inert. */
+            a++;
         }else if(dec(c)){
             /* Do not expand a substring of a preprocessor number. */
             a++;
@@ -174,17 +202,22 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end){
                 /* Preserve preprocessing token separation at the replacement
                  * boundaries (no token-pasting extension). */
                 static const U8 gap=' ';
-                const U8 last=m->value[m->value_n-1];
-                if(id&&p[id-1]=='.')put(&gap,1,q->file,id,0);
-                put(m->value,m->value_n,q->file,id,0);
-                if(a<end&&(p[a]=='.'||((p[a]=='+'||p[a]=='-')&&
-                   (last=='e'||last=='E'||last=='p'||last=='P'))))
-                    put(&gap,1,q->file,id,0);
+                if(!m->value_n){
+                    if(id>line_start&&a<end&&!horizontal(p[id-1])&&!horizontal(p[a]))
+                        put(&gap,1,q->file,id,0);
+                }else{
+                    const U8 last=m->value[m->value_n-1];
+                    if(id&&p[id-1]=='.')put(&gap,1,q->file,id,0);
+                    put(m->value,m->value_n,q->file,id,0);
+                    if(a<end&&(p[a]=='.'||((p[a]=='+'||p[a]=='-')&&
+                       (last=='e'||last=='E'||last=='p'||last=='P'))))
+                        put(&gap,1,q->file,id,0);
+                }
                 base=a;
             }
         }else a++;
     }
-    put(p+base,end-base,q->file,base,1);
+    if(enabled)put(p+base,end-base,q->file,base,1);
 }
 static U32 advance(void){
     static const U8 newline='\n';
@@ -194,6 +227,7 @@ static U32 advance(void){
         const U8 *p=raw+s->start;
         if(q->pos>=s->n){
             if(q->comment){error(q->file,s->n,"unterminated block comment in source file");break;}
+            if(q->groups){error(q->file,s->n,"unterminated preprocessing conditional");break;}
             /* An inserted file needs a token separator before its includer
              * resumes. The root is already delimited by the lexer sentinel. */
             if(nf>1&&s->n&&p[s->n-1]!='\n')put(&newline,1,q->file,s->n,0);
@@ -216,11 +250,27 @@ static U32 advance(void){
             const U32 sharp=x;
             x=space(p,x+1,end);U32 ci=x;
             while(x<end&&(ident(p[x])||dec(p[x])))x++;
-            if(token(p,ci,x,"include")){
+            const int enabled=!q->skip, ifdef=token(p,ci,x,"ifdef");
+            if(ifdef||token(p,ci,x,"ifndef")){
+                open_group(q,p,x,end,sharp,ifdef);
+                if(enabled)put(&newline,1,q->file,sharp,0);
+                else plain_line(q,p,a,end,0);
+            }else if(token(p,ci,x,"endif")){
+                close_group(q,p,x,end,sharp);
+                if(!q->skip)put(&newline,1,q->file,sharp,0);
+            }else if(!enabled){
+                /* Unknown conditional transitions cannot be ignored:
+                 * they would change which matching directive ends this
+                 * group. Nonconditional directives do not run at all. */
+                if(token(p,ci,x,"if")||token(p,ci,x,"else")||token(p,ci,x,"elif")||
+                   token(p,ci,x,"elifdef")||token(p,ci,x,"elifndef"))
+                    error(q->file,ci,"unsupported preprocessing directive");
+                else plain_line(q,p,a,end,0);
+            }else if(token(p,ci,x,"include")){
                 put(&newline,1,q->file,sharp,0);
                 if(!err)include_file(p,x,end,q->file,sharp);
             }else if(token(p,ci,x,"define")){
-                define_integer(p,x,end,q->file);put(&newline,1,q->file,sharp,0);
+                define_object(p,x,end,q->file);put(&newline,1,q->file,sharp,0);
             }else if(token(p,ci,x,"undef")){
                 undef_macro(p,x,end,q->file);put(&newline,1,q->file,sharp,0);
             }else if(token(p,ci,x,"pragma")){
@@ -229,8 +279,9 @@ static U32 advance(void){
                 else{s->once=1;put(&newline,1,q->file,sharp,0);}
             }else error(q->file,ci,"unsupported preprocessing directive");
         }else{
-            plain_line(q,p,a,end);
-            if(end<s->n)put(p+end,1,q->file,end,1);
+            const int enabled=!q->skip;
+            plain_line(q,p,a,end,enabled);
+            if(enabled&&end<s->n)put(p+end,1,q->file,end,1);
         }
     }
     return err?PP_ERROR:status;
@@ -266,7 +317,7 @@ int pp_define(const char *definition,U32 n){
         if(n+2>sizeof input){error(NO_FILE,0,"invalid command-line integer macro");return 0;}
         input[n++]=' ';input[n++]='1';
     }else input[equals]=' ';
-    define_integer(input,0,n,NO_FILE);
+    define_object(input,0,n,NO_FILE);
     return !err;
 }
 int pp_undef(const char *name,U32 n){

@@ -86,6 +86,8 @@ python3 ricebox/cozaic/test/headers/literal_file.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
 python3 ricebox/cozaic/test/headers/undef.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
+python3 ricebox/cozaic/test/headers/guards.py \
+  --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
 COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" OUT_DIR="$out/headers-web" \
   node ricebox/cozaic/test/headers/chrome.cjs
 ```
@@ -101,8 +103,9 @@ non-hidden `.o` target needing no Make quoting is admitted. Repeated
 Default targets and prerequisites keep their existing escaping.
 
 `-DNAME`
-sets a macro to `1`; `-DNAME=INTEGER` (also `-D NAME=INTEGER`) seeds the
-same bounded integer macro table as source definitions. `-UNAME` or
+sets a macro to `1`; `-DNAME=INTEGER` (also `-D NAME=INTEGER`) supplies
+one integer replacement token and `-DNAME=` supplies an empty replacement.
+They seed the same bounded macro table as source definitions. `-UNAME` or
 `-U NAME` removes a name, if present. The driver folds these flags in
 their given order before the first file is read. In source, `#undef NAME`
 updates the same map for later use, including when read from a header.
@@ -115,8 +118,13 @@ The first ABI gate covers 32-bit integer / unsigned / void functions,
 up to sixteen scalar arguments (six registers plus ordered stack slots),
 external function calls, SysV stack alignment and nonvolatile registers.
 The shared preprocessor accepts nested quoted headers rooted beside the
-source, `#pragma once`, and object-like macros containing a single
-integer token. The browser harness supplies an explicit map of file bytes;
+source, `#pragma once`, and empty or single-integer object-like macros.
+Ordinary repeated include guards using `#ifndef NAME`, `#define NAME`,
+and `#endif` work. `#ifdef` and `#ifndef` nest up to 64 groups per file;
+groups never extend into an included file. Directive markers must begin
+a line apart from horizontal whitespace, and the admitted trailing
+comment form on directives is `//`. Inactive groups do not request
+includes or expand ordinary text. The browser harness supplies an explicit map of file bytes;
 it does not grant a virtual filesystem or invoke the Linux CLI. The
 standalone ABI harness also checks the raw compiler buffer entry point.
 
@@ -129,11 +137,13 @@ Tagged or typedef structures of exactly two `int` / `unsigned` members
 occupy one SysV integer eightbyte. Register and stack calls, return, local
 assignment and member access are tested both directions with GCC.
 
-This does not implement system headers, include guards, `-I`, function-like
-macros, general preprocessing or aggregate ABI, tentative/array data definitions,
-assembly mode `-S`, linking, or C++.
+This does not implement system headers, `-I`, function-like macros,
+conditional expressions, `#else` or `#elif`, or recursive includes
+(including guarded cycles). General preprocessing, general aggregate ABI,
+tentative/array data definitions, assembly mode `-S`, linking, and C++
+also remain outside this slice.
 
 The narrow `-E -P` mode emits preprocessed source from the same state
-machine with optional `-DNAME[=INTEGER]` and `-UNAME`. Its standard-input form requires
+machine with the same ordered `-D` and `-U` options. Its standard-input form requires
 `-x c -`; standard input cannot request other files. This promise covers
 the admitted tokens, not GCC's exact whitespace or unimplemented directives.

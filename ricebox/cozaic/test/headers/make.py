@@ -43,7 +43,7 @@ checks=[
  ('system','#include <stdio.h>\nunsigned a(void){return 0u;}\n', 'only quoted'),
  ('escaping','#include "../local/defs.h"\nunsigned a(void){return 0u;}\n','within the root'),
  ('function','#define PICK(x) 10\nunsigned a(void){return 0u;}\n','object-like'),
- ('condition','#ifdef WAIT\n#endif\nunsigned a(void){return 0u;}\n','unsupported preprocessing directive'),
+ ('condition','#if 1\n#endif\nunsigned a(void){return 0u;}\n','unsupported preprocessing directive'),
  ('missing','#include "none.h"\nunsigned a(void){return 0u;}\n','open local source'),
  ('cycle','#include "cycle.h"\nunsigned a(void){return 0u;}\n','include cycle'),
  ('broken','#include "broken.h"\nunsigned a(void){return 0u;}\n','broken.h:2:'),
@@ -79,6 +79,9 @@ r['plain128KiBAndRejectPlusOne']=True
 observed(str(runner),'-c','undef.c','-MMD')
 assert (case/'undef.d').read_bytes()==b'undef.o: undef.c local/undef.h\n'
 shutil.copy(case/'undef.o',out/'undef.o')
+observed(str(runner),'-c','guards.c','-MMD')
+assert (case/'guards.d').read_bytes()==b'guards.o: guards.c local/guard.h\n'
+shutil.copy(case/'guards.o',out/'guards.o')
 r['diagnostics']=diag;r['retainedOutputs']=True
 r['objects']={'before':first,'after':sh('main.o')}
 (out/'native.json').write_text(json.dumps(r,indent=2)+'\n')

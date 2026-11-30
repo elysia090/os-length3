@@ -44,7 +44,7 @@ typedef struct {
 } Target;
 
 static void usage(void) {
-    fputs("usage: cozaic -c input.c [-DNAME[=INTEGER]] [-UNAME] [-o file.o] [-MMD [-MF file.d] [-MT target.o]]\n       cozaic -E -P [-DNAME[=INTEGER]] [-UNAME] [-x c] FILE.c|-\n", stderr);
+    fputs("usage: cozaic -c input.c [-DNAME[=VALUE]] [-UNAME] [-o file.o] [-MMD [-MF file.d] [-MT target.o]]\n       cozaic -E -P [-DNAME[=VALUE]] [-UNAME] [-x c] FILE.c|-\n", stderr);
 }
 static bool badarg(const char *s) {
     fprintf(stderr, "cozaic: %s\n", s);

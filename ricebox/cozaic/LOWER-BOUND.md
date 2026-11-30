@@ -345,3 +345,81 @@ reuse after a full table, and fail-closed I/O and diagnostics.
 The Chrome fixture covers source/header directives, not native
 CLI argument parsing. Compiler-provided macros, conditionals and
 full C preprocessing are outside this slice.
+
+## Empty replacement and bounded conditional groups
+
+For a macro with an empty replacement, its token sequence is the
+identity of token concatenation. Text serialization must not
+accidentally invent a token: for example, `x+EMPTY+1` has two plus
+tokens, not an increment. An existing adjacent whitespace byte or a
+line boundary already separates the surviving text and needs **no**
+inserted byte. Without either, the implementation conservatively
+inserts at most one space. For a pair that would fuse, a delimiter
+byte is necessary under the retained-text interface and one suffices.
+Not all pairs do fuse: this is a worst-case bound, not an exact
+optimality claim for every nonwhite pair.
+
+For the added subset `#ifdef` / `#ifndef` / `#endif`, with no
+alternative branch or arithmetic condition, let `d` be the open
+groups in the file and `s` the first inactive depth (zero if active).
+Entering substitutes `d'=d+1`; retain nonzero `s`, otherwise set
+`s'=d'` exactly when the live membership predicate fails. Leaving
+substitutes `d'=d-1` and clears `s` only if `s=d`. There is no stored
+stack of decisions within a file: after the first false decision,
+nested predicates cannot affect observable output until that depth
+closes.
+
+Under a one-pass, online contract preserving output and unmatched
+group errors, all states `(d,s)`, `0≤s≤d≤D`, are distinguishable.
+Unequal depths are separated by the shorter balancing suffix and
+EOF; equal depths with unequal `s` are separated by enough closing
+directives to make only one active followed by an ordinary token.
+Thus a representation needs at least `(D+1)(D+2)/2` distinguishable
+structural states. The two bounded counters represent exactly these
+states; that is not a bit-packing or machine-instruction minimum.
+A live predicate must learn whether its name is bound: varying that
+single bit changes admission. The implementation performs one table
+lookup per live conditional and none below an inactive ancestor.
+Finding a real closing directive still requires respecting comments
+and nesting. It uses the existing pass, not a second file pass;
+inactive ordinary text contributes no emitted bytes or source span.
+
+With `D=64`, the contract has 2,145 distinguishable structural
+states. The native `f` array is still 192 bytes (16 frames of 12
+bytes); the two 1-byte counters fit in the old footprint next to
+the comment bit, checked by a C static assertion in both builds.
+
+**Actual command and machine-code witness.** With
+`test/headers/fixture/guards.c` and its quoted header, one
+`gcov -bc` real CLI build sees six group opens, two inactive
+nested opens, four live lookups, two file feeds, and one separator
+for `x+EMPTY+1`. The second include reuses the resident file bytes
+and the guard suppresses the second definition; neither missing
+inactive include is read. In the native GCC 14.2.0 `-O2` driver
+`pp_feed` inlines the opener: `44 88 5b 08` writes the single-byte
+depth, and `0f 85 d9 00 00 00` branches past the lookup when the
+entry was inactive. The active arm calls `by_name`. In the actual
+Wasm Clang 19.1.5-wasi-sdk `-O2` binary, `3a 00 00` (`i32.store8`)
+stores the incremented depth, then `i32.and; br_if` bypasses
+argument processing and lookup for the inactive arm. These are
+static instruction windows with a separately instrumented source
+event count, not a wall-time measurement.
+
+The real Chrome Worker produced a 928-byte ELF equal to the native
+CLI, with one `guard_value` definition and the expected linked
+result 11. The native witness function still materializes 7 with
+`b8 07 00 00 00` at its local instruction offset `0xb`.
+`test/headers/guards.py` exercises pinned GCC 16.2.0 and GNU Make:
+they see the same dependencies, no-op on unchanged inputs, and
+change the linked result to 12 when only the header changes. It
+also checks empty command-line definitions, spacing, depth, raw
+validation, failures without replacing outputs, and a positive
+64-level case. `test/headers/chrome.cjs` checks the narrower source
+directive interface and that a header cannot close an outer
+file's group.
+
+Membership lookup cost, stronger lexical/line handling, exact
+GCC diagnostic wording and location, conditional expressions and
+alternative branches, and guarded include cycles remain separate
+work. The EOF error reports the file's end, not the origin of
+each unclosed group. It does not require storing opening locations.
