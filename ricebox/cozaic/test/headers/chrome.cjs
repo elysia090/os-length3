@@ -196,7 +196,7 @@ async function main(){
   const checkEnumHeader=async()=>{
    const artifacts=process.env.ENUM_ORACLE_ARTIFACTS;
    if(!artifacts)return;
-   const files=['enum-full.c','local/sunrpc-debug.h','local/snmp.h','local/hw_breakpoint.h'];
+   const files=['enum-full.c','local/sunrpc-debug.h','local/snmp.h','local/hw_breakpoint.h','local/vesa.h'];
    const f=files.map(file=>[file,fs.readFileSync(p.join(artifacts,file),'utf8')]);
    const r=await req(files[0],f);
    if(r.kind!=='object'||r.dependencies.join('|')!==files.join('|'))throw Error(JSON.stringify(r));
@@ -207,7 +207,17 @@ async function main(){
    fs.writeFileSync(object,bytes);
    cp.execFileSync(process.env.CC||'cc',[p.join(artifacts,'enum-full-driver.c'),object,'-o',app]);
    const actual=cp.execFileSync(app,{encoding:'utf8'}).trim();
-   if(actual!=='318 enum constants; ICMP limits 512 512')throw Error(actual);
+   if(actual!=='323 enum constants; ICMP limits 512 512')throw Error(actual);
+   // The new request uses the preceding enum tag as a struct tag.
+   const tag='enum-tag.c', tb=await req(tag,[[tag,fs.readFileSync(p.join(artifacts,tag),'utf8')]]);
+   if(tb.kind!=='object'||tb.dependencies.join('|')!==tag)throw Error(JSON.stringify(tb));
+   const tagBytes=Buffer.from(tb.object);
+   if(!tagBytes.equals(fs.readFileSync(p.join(artifacts,'enum-tag.o'))))
+    throw Error('unmatched tag namespace object');
+   const tagObject=p.join(out,'enum-tag.o'), tagApp=p.join(out,'verify-enum-tag');
+   fs.writeFileSync(tagObject,tagBytes);
+   cp.execFileSync(process.env.CC||'cc',[p.join(artifacts,'enum-tag-driver.c'),tagObject,'-o',tagApp]);
+   cp.execFileSync(tagApp);
    const stale=await req('main.c',[['main.c','enum { Fresh=9 };\nint f(void){return CTL_RPCDEBUG;}\n']]);
    if(stale.kind!=='reject'||!stale.diagnostic.reason.includes('unknown variable'))throw Error(JSON.stringify(stale));
    const mask='enum-or.c', m=await req(mask,[[mask,fs.readFileSync(p.join(artifacts,mask),'utf8')]]);
@@ -220,7 +230,7 @@ async function main(){
    cp.execFileSync(process.env.CC||'cc',[p.join(artifacts,'enum-or-driver.c'),maskObject,'-o',maskApp]);
    cp.execFileSync(maskApp);
    return {sha:h(bytes),bytes:bytes.length,deps:r.dependencies,actual,stale:stale.diagnostic,
-           masks:{sha:h(maskBytes),bytes:maskBytes.length,typedCases:7}};
+           masks:{sha:h(maskBytes),bytes:maskBytes.length,typedCases:7},tags:{sha:h(tagBytes),bytes:tagBytes.length}};
   };
   const checkNumericTail=async()=>{
    const file='numeric-tail.c';
@@ -598,6 +608,14 @@ async function main(){
                           'expected one integer or earlier enumerator'],
    enumOrNotLogical:[[['main.c','enum { A=1 || 2 };\n']],
                       'expected } after enum constants'],
+   enumTagAfterStruct:[[['main.c','#include "bad.h"\n'],['bad.h','struct Clash{int a,b;};\nenum Clash { E=1 };\n']],
+                       'enum tag conflicts with an existing tag',{file:'bad.h',line:2,column:6}],
+   enumTagBeforeStruct:[[['main.c','enum Clash { E=1 }; struct Clash{int a,b;};\n']],
+                        'conflicting or excessive pair types'],
+   enumTagNotStructType:[[['main.c','enum Clash { E=1 }; int f(void){struct Clash p={1,2};return p.a;}\n']],
+                         'enum tag does not name a pair struct'],
+   enumTagNoObjectType:[[['main.c','enum Mode { E=1 }; enum Mode m=E;\n']],
+                        'only file-scope enum definitions'],
    maskedElifAfterElse:[[['main.c','#if 0\n#if 0\n#else\n#elif 1\n#endif\n#endif\n']],
                         '#elif after #else',{file:'main.c',line:4,column:1}],
   };

@@ -2866,3 +2866,67 @@ header edit changes the seed and derived values 3→9 and 7→13,
 rebuilding only the affected translation unit and app. The previous
 raw SNMP edit and old objects remain unchanged in their scopes.
 This is not an all-ISA, compile-time or wall-time bound.
+
+## Tagged file-scope enum definitions without enum type uses
+
+**Boundary.** Admit the optional name in an otherwise existing
+standalone file-scope enum definition. Keep the existing int
+initializer and ordinary constant lookup. A tag fact is needed
+for declaration validity, not for emitted layout: there are no enum
+objects, parameters, typedef aliases, casts, references to an
+incomplete enum or local enum declarations in this slice.
+
+**Derivation.** Model a visible tag as its spelling, earlier
+declaration position, and kind. For pair structs the kind also
+carries the existing pair index. The ordinary namespace is
+disjoint. Without observing spelling, a repeated definition and
+a different name cannot be distinguished; without kind, a
+reachable enum name could incorrectly satisfy a struct type lookup.
+A same-name struct/enum collision is invalid in either order, but
+the same spelling as an enumerator or typedef does not cause that
+conflict. For a use at token u, admit only a matching tag whose
+token position is less than u; the later whole-file declarations
+pass cannot retroactively supply a type for an earlier body.
+
+Within the admitted grammar there is no use of the incomplete tag
+inside its own definition. The parser binds one record once the
+definition is complete. Substitute the shared ordered tag table
+for the old pair records' optional tag fields: the corresponding
+pair index is unchanged, pair-layout data remains in the same
+logical pair sequence, and an enum kind never becomes an object
+type. In any translation unit with no new tagged enums, this
+table visits a subsequence of the previous pair records in the same
+order and compares exactly the same eligible spellings; anonymous
+pairs no longer occupy lookup slots. One count reset on a new
+request hides old records. The new mixed enum/struct case may scan
+more names, so this is not a general lookup-complexity or elapsed
+time bound.
+
+**Replay.** Match the old and new parsers on a pair-only unit
+with two anonymous pairs interleaved with two named pairs. Native
+coverage records four lookups and four spelling comparisons on
+both builds; record visits are 10 old, 4 new. The object bytes
+are identical. The compiled native lookup uses its ordered check
+and spelling comparison at 0x12f54 and 0x12f5c; its enum kind
+store is at 0x1ade2. The actual Clang/lld 19.1.7 Wasm tag lookup
+begins at 0xa890. These are host compiler observations, not
+additional target work. With tag-only semantics, the lower bound
+of extra target instructions, storage and relocations is zero:
+an otherwise identical anonymous definition produces the same
+ELF. The separate namespace fixture has this exact 904-byte
+equivalence to the predecessor's anonymous syntax.
+
+The complete unchanged Linux vesa.h now compiles as a quoted
+header. This tests five inert numeric constants, not accessing a
+device. The pinned GCC 16.2 reference compares those values
+and int types together with the three earlier raw headers
+(323 values total, plus two ICMP limits). The 12,576-byte native
+object matches the numeric equivalent and actual sandboxed Chrome
+Worker. GNU Make 4.4.1 changes the seed VESA_HSYNC_SUSPEND from
+2 to 4, and the two derived values from 3 to 5, rebuilding only
+the dependent object and application. Negative controls cover
+both tag-kind conflict orders, name reuse, forward visibility
+and no accidental enum types. A later Worker request reuses the
+old enum spelling as a struct tag successfully and replays the
+original good inputs after rejection. No wall-time speed claim
+is made.

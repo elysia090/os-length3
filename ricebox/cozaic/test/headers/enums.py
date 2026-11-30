@@ -48,6 +48,8 @@ headers = (
      '4dec78d89ff1f77abf04d1ed7ac31fab7348bd0bcf9c28d0a5682e43ebb8cafb'),
     ('linux/hw_breakpoint.h','local/hw_breakpoint.h',14,
      '7685eac93f14fc7dad4bcec61bb0dcda4630409dfd9acf3be4ffd31c4df43223'),
+    ('linux/vesa.h','local/vesa.h',5,
+     '9b6bc38f673ae57bbaa4e6a360ec6a44cb9c4163fbdb1db434a9548cbf9bad04'),
 )
 names = []
 out.mkdir(parents=True,exist_ok=True)
@@ -58,16 +60,17 @@ for path,dest,count,digest in headers:
     (out/dest).write_bytes(data)
     # Extract names only; GCC, not this script, supplies their values and types.
     declarations = re.sub(rb'/\*.*?\*/',b'',data,flags=re.S)
-    current = [match.group(1) for body in re.findall(rb'\benum\s*\{([^}]*)\}',declarations,re.S)
+    declarations = re.sub(rb'(?m)^[ \t]*#[^\n]*',b'',declarations)
+    current = [match.group(1) for body in re.findall(rb'\benum(?:[ \t\n]+[A-Za-z_]\w*)?\s*\{([^}]*)\}',declarations,re.S)
                for clause in body.split(b',') if clause.strip()
                if (match := re.fullmatch(rb'\s*([A-Za-z_]\w*)(?:\s*=\s*[^,]+)?\s*',clause))]
     assert len(current)==count,(path,len(current))
     names.extend(current)
-assert len(names)==len(set(names))==318
+assert len(names)==len(set(names))==323
 count_names=len(names)
 
 include = (b'#include "local/sunrpc-debug.h"\n#include "local/snmp.h"\n'
-           b'#include "local/hw_breakpoint.h"\n#include "local/sunrpc-debug.h"\n')
+           b'#include "local/hw_breakpoint.h"\n#include "local/vesa.h"\n#include "local/sunrpc-debug.h"\n')
 select = b'int enum_header_value(int n){\n'+b''.join(
     b'    if(n==%d)return %s;\n'%(i,name) for i,name in enumerate(names))+b'    return -1;\n}\n'
 limits=(b'__ICMPMSG_MIB_MAX',b'__ICMP6MSG_MIB_MAX')
@@ -80,7 +83,7 @@ with tempfile.TemporaryDirectory(prefix='cozaic-enum-ref-') as tmp:
         b'_Static_assert(_Generic(%s,int:1,default:0),"int constant");\n'%name for name in pinned)+
         b'const int expected[]={'+b','.join(pinned)+b'};\n')
     (w/'driver.c').write_text('#include <stdio.h>\nextern const int expected[];\n'
-                             'int main(void){for(int i=0;i<320;i++)printf("%d\\n",expected[i]);}\n')
+                             'int main(void){for(int i=0;i<325;i++)printf("%d\\n",expected[i]);}\n')
     run(gcc+['-c','values.c','-o','values.o'],w)
     run([host,'driver.c','values.o','-o','dump'],w)
     values = [int(v) for v in run(['./dump'],w).stdout.split()]
@@ -93,22 +96,29 @@ table = dict(zip(pinned,values))
 mask_changes=(b'HW_BREAKPOINT_W',b'HW_BREAKPOINT_RW',b'HW_BREAKPOINT_INVALID')
 assert [table[name] for name in mask_changes]==[2,3,7]
 mask= ' || '.join(f'i=={names.index(name)}' for name in mask_changes)
+vesa_changes=(b'VESA_HSYNC_SUSPEND',b'VESA_POWERDOWN',b'VESA_BLANK_MAX')
+assert [table[name] for name in vesa_changes]==[2,3,3]
+vesa= ' || '.join(f'i=={names.index(name)}' for name in vesa_changes)
 canonical = re.sub(rb'\b[A-Za-z_]\w*\b',lambda m:str(table[m[0]]).encode() if m[0] in table else m[0],select)
 driver = f"""#include <stdio.h>
 int enum_header_value(int), icmp_limit(void), icmp6_limit(void);
 static const int expected[]={{ {','.join(map(str,values[:-2]))} }};
 int main(int argc, char **argv){{
     (void)argv;
-    for(int i=0;i<{count_names};i++)if(enum_header_value(i)!=expected[i]+((argc==3 && ({mask}))?6:0))return 1;
+    for(int i=0;i<{count_names};i++){{
+        const int mask_delta=(argc>=3 && ({mask}))?6:0;
+        const int vesa_delta=(argc==4 && ({vesa}))?2:0;
+        if(enum_header_value(i)!=expected[i]+mask_delta+vesa_delta)return 1;
+    }}
     if(enum_header_value(-1)!=-1 || enum_header_value({count_names})!=-1)return 2;
     if(icmp_limit()!={values[-2]}+(argc!=1) || icmp6_limit()!={values[-1]})return 3;
-    printf("318 enum constants; ICMP limits %d %d\\n",icmp_limit(),icmp6_limit());
+    printf("323 enum constants; ICMP limits %d %d\\n",icmp_limit(),icmp6_limit());
     return 0;
 }}
 """
 (out/'enum-full-driver.c').write_text(driver)
 epoch = 1700000000
-deps = b'enum-full.o: enum-full.c local/sunrpc-debug.h local/snmp.h local/hw_breakpoint.h\n'
+deps = b'enum-full.o: enum-full.c local/sunrpc-debug.h local/snmp.h local/hw_breakpoint.h local/vesa.h\n'
 
 def verify_deps(contents, lane):
     if lane=='candidate':
@@ -137,7 +147,7 @@ enum-full.o: enum-full.c
         cmd=[make,'-rR','--no-print-directory','app','COMPILER='+shlex.join(compiler),'LINKER='+host]
         run(cmd,w)
         verify_deps((w/'enum-full.d').read_bytes(),lane)
-        assert run(['./app'],w).stdout==b'318 enum constants; ICMP limits 512 512\n'
+        assert run(['./app'],w).stdout==b'323 enum constants; ICMP limits 512 512\n'
         run([*cmd,'-q'],w)
         before=(w/'enum-full.o').read_bytes()
         if lane=='candidate':
@@ -149,12 +159,14 @@ enum-full.o: enum-full.c
                 run([str(a.baseline.resolve()),'-c','number.c','-o','baseline.o'],w,settings=clean)
                 assert (w/'baseline.o').read_bytes()==before
             assert all(name+b'\0' not in before for name in names)
+            assert b'vesa_blank_mode\0' not in before
             assert b'There are no relocations' in run(['readelf','-Wr','enum-full.o'],w).stdout
         outputs=('enum-full.o','driver.o','other.o','app')
         edits=(
             ('local/snmp.h',rb'(?m)^(#define[ \t]+__ICMPMSG_MIB_MAX[ \t]+)512(?=[ \t]*/\*)',rb'\g<1>513',['icmp']),
             # Change the primitive write bit only; both masks derive it.
             ('local/hw_breakpoint.h',rb'(?m)^([ \t]*HW_BREAKPOINT_W[ \t]*=[ \t]*)2,',rb'\g<1>8,',['icmp','mask']),
+            ('local/vesa.h',rb'(?m)^([ \t]*VESA_HSYNC_SUSPEND[ \t]*=[ \t]*)2,',rb'\g<1>4,',['icmp','mask','vesa']),
         )
         for turn,(header,pattern,replacement,args) in enumerate(edits):
             stamp=epoch+2*turn+1
@@ -171,7 +183,7 @@ enum-full.o: enum-full.c
             after=(w/'enum-full.o').read_bytes()
             assert before!=after
             verify_deps((w/'enum-full.d').read_bytes(),lane)
-            assert run(['./app',*args],w).stdout==b'318 enum constants; ICMP limits 513 512\n'
+            assert run(['./app',*args],w).stdout==b'323 enum constants; ICMP limits 513 512\n'
             run([*cmd,'-q'],w)
             before=after
 
@@ -224,6 +236,40 @@ with tempfile.TemporaryDirectory(prefix='cozaic-enum-or-') as tmp:
         run([host,'driver.c',obj,'-o','verify'],w)
         run(['./verify'],w)
     (out/'enum-or.o').write_bytes(native)
+
+# Test the two namespaces with a pair tag, an ordinary type and an
+# enumerator. This pair name deliberately matches the preceding Worker
+# request's enum tag, so a stale cross-request row would be observable.
+tag_source=b"""struct vesa_blank_mode {int lo,hi;};
+enum Marker { Marker=5, Plus };
+typedef int Units;
+enum Units { Factor=9 };
+int tag_example(Units x) {
+    struct vesa_blank_mode p={x,2};
+    return p.lo + p.hi + Marker + Plus + Factor;
+}
+"""
+tag_anonymous=tag_source.replace(b'enum Marker',b'enum').replace(b'enum Units',b'enum')
+tag_driver='int tag_example(int); int main(void){return tag_example(4)!=26;}\n'
+(out/'enum-tag.c').write_bytes(tag_source)
+(out/'enum-tag-driver.c').write_text(tag_driver)
+with tempfile.TemporaryDirectory(prefix='cozaic-enum-tag-') as tmp:
+    w=Path(tmp)
+    (w/'tag.c').write_bytes(tag_source)
+    (w/'anonymous.c').write_bytes(tag_anonymous)
+    (w/'driver.c').write_text(tag_driver)
+    run(cc+['-c','tag.c','-o','native.o'],w,settings=clean)
+    run(gcc+['-c','tag.c','-o','reference.o'],w)
+    run(cc+['-c','anonymous.c','-o','anonymous.o'],w,settings=clean)
+    native=(w/'native.o').read_bytes()
+    assert native==(w/'anonymous.o').read_bytes()
+    if a.baseline:
+        run([str(a.baseline.resolve()),'-c','anonymous.c','-o','baseline.o'],w,settings=clean)
+        assert native==(w/'baseline.o').read_bytes()
+    for obj in ('native.o','reference.o'):
+        run([host,'driver.c',obj,'-o','verify'],w)
+        run(['./verify'],w)
+    (out/'enum-tag.o').write_bytes(native)
 
 with tempfile.TemporaryDirectory(prefix='cozaic-enum-boundaries-') as tmp:
     w=Path(tmp)
@@ -287,8 +333,18 @@ with tempfile.TemporaryDirectory(prefix='cozaic-enum-boundaries-') as tmp:
         (b'enum { Name=4 }; int f(int Name){int a[Name];return 0;}',b'expected constant array length',0),
         (b'enum { Name=0 }; int f(void){int a[Name];return 0;}',b'zero-length arrays',1),
         (b'enum { Name=-1 }; int f(void){int a[Name];return 0;}',b'automatic array frame exceeds capacity',1),
-        (b'enum Tag { Name=1 }; int f(void){return Name;}',b'only anonymous file-scope enum',0),
-        (b'int f(void){enum { Name=1 };return Name;}',b'only anonymous file-scope enum',0),
+        (b'struct Tag{int a,b;}; enum Tag { E=1 };',b'enum tag conflicts with an existing tag',1),
+        (b'enum Tag { E=1 }; struct Tag{int a,b;};',b'conflicting or excessive pair types',1),
+        (b'enum Tag { E=1 }; enum Tag { F=1 };',b'enum tag conflicts with an existing tag',1),
+        (b'enum Tag { E=1 }; int f(void){struct Tag p={1,2};return p.a;}',b'enum tag does not name a pair struct',1),
+        (b'enum Tag { E=1 }; enum Tag x=E;',b'only file-scope enum definitions',0),
+        (b'enum Tag { E=1 }; int f(enum Tag x){return x;}',b'expected int, unsigned int',0),
+        (b'enum Tag { E=1 }; typedef enum Tag Alias;',b'expected int, unsigned int',0),
+        (b'enum Tag;',b'only file-scope enum definitions',1),
+        (b'int f(void){enum Tag { Name=1 };return Name;}',b'only file-scope enum definitions',0),
+        (b'int f(void){return Later;} enum Tag { Later=1 };',b'unknown variable',1),
+        (b'int f(void){struct Later p={1,2};return p.a;} struct Later{int a,b;};',b'unknown pair struct tag',1),
+        (b''.join(f'enum Tag{i} {{ E{i} }};\n'.encode() for i in range(49)),b'too many file-scope tags',0),
         (b'enum { Name=1 } x; int f(void){return Name;}',b'expected ; after anonymous enum',0),
         (b'enum { Name=(1<<2) }; int f(void){return Name;}',b'expected one integer or earlier enumerator',0),
         (b'enum { }; int f(void){return 0;}',b'expected enumerator name',1),
@@ -302,6 +358,6 @@ with tempfile.TemporaryDirectory(prefix='cozaic-enum-boundaries-') as tmp:
         run(gcc+['-c','t.c','-o','reference-bounds.o'],w,status=status)
     assert not list(w.rglob('.cozaic-*.tmp'))
 
-print('PASS: GCC 16.2 strict C11 values/types for 318 names and both MIB limits from three full raw headers; '
-      'literal ELF identity, no enum symbols or relocs, Make 4.4.1 numeric macro and derived mask edits, '
+print('PASS: GCC 16.2 strict C11 values/types for 323 names and both MIB limits from four full raw headers; '
+      'literal ELF identity, no enum symbols or relocs, Make 4.4.1 numeric macro, derived mask and tagged enum edits, '
       'Ricebox consumers, capacity/collision and fail-closed scope boundaries')

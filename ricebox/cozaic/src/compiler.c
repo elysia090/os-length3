@@ -15,6 +15,7 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
 #define LIM_DATA 128u
 #define LIM_PAIR 16u
 #define LIM_TYPE_ALIASES (LIM_PAIR+32u)
+#define LIM_TAGS (LIM_PAIR+32u)
 #define LIM_ENUM 384u
 #define ENUM_BUCKETS 512u
 #define LIM_LOCAL 96u
@@ -198,21 +199,24 @@ static void lex(void){
 static U32 cur(void){return tok[pos].kind;}
 static int take(U32 k){if(cur()==k){++pos;return 1;}return 0;}
 static U32 need(U32 k,const char*s){const U32 i=pos;if(!take(k))fail(tok[pos].offset,s);return i;}
-typedef struct { U32 tag,field[2],scalar[2]; } Pair;
+typedef struct { U32 field[2],scalar[2]; } Pair;
 typedef struct { U32 name,type; } TypeAlias;
 static Pair pair[LIM_PAIR];
 static TypeAlias aliases[LIM_TYPE_ALIASES];
-static U32 ntypes,naliases;
+typedef struct { U32 name,type; } Tag;
+static Tag tags[LIM_TAGS];
+static U32 ntypes,naliases,ntags;
 #define NO_TYPE ((U32)-1)
 #define TYPE_KEYWORD ((U32)-2)
+#define TAG_ENUM ((U32)-3) /* tag kind only, not an object type */
 static int agg(U32 type){return type>=TY_PAIR;}
 static int names(U32 a,U32 b){return same(tok[a].offset,tok[a].len,tok[b].offset,tok[b].len);}
-static int pair_tag(U32 use){
-    for(U32 i=0;i<ntypes;i++){
-        const U32 tag=pair[i].tag;
-        if(tag&&tag<use&&names(use,tag))return (int)i;
+static U32 tag_type(U32 use){
+    for(U32 i=0;i<ntags;i++){
+        const U32 tag=tags[i].name;
+        if(tag<use&&names(use,tag))return tags[i].type;
     }
-    return -1;
+    return NO_TYPE;
 }
 static U32 alias_type(U32 use){
     /* Bodies are parsed after file declarations. Token order, not
@@ -233,9 +237,10 @@ static U32 type_using(int allow_void,U32 hint){
         if(allow_void&&take(T_VOID))return TY_VOID;
         if(take(T_STRUCT)){
             U32 name=need(T_ID,"expected pair struct tag");
-            int i=pair_tag(name);
-            if(i<0){fail(tok[name].offset,"unknown pair struct tag");return TY_INT;}
-            return TY_PAIR+(U32)i;
+            const U32 tag=tag_type(name);
+            if(tag==NO_TYPE){fail(tok[name].offset,"unknown pair struct tag");return TY_INT;}
+            if(tag==TAG_ENUM){fail(tok[name].offset,"enum tag does not name a pair struct");return TY_INT;}
+            return tag;
         }
     }
     fail(tok[pos].offset,"expected int, unsigned int, or declared type name");return TY_INT;
@@ -356,9 +361,9 @@ static void declare_scalar_typedef(void){
 }
 static void declare_pair(int alias_required){
     need(T_STRUCT,"expected two-integer struct");
+    const U32 tag=cur()==T_ID?pos++:0;
     Pair p={0};
-    if(cur()==T_ID)p.tag=pos++;
-    if(!alias_required&&!p.tag){fail(tok[pos].offset,"expected pair struct tag");return;}
+    if(!alias_required&&!tag){fail(tok[pos].offset,"expected pair struct tag");return;}
     need('{',"expected inline pair definition");
     p.scalar[0]=type(0);p.field[0]=need(T_ID,"expected first pair member");
     if(take(','))p.scalar[1]=p.scalar[0];
@@ -372,11 +377,13 @@ static void declare_pair(int alias_required){
     if(p.scalar[0]>TY_UINT||p.scalar[1]>TY_UINT||names(p.field[0],p.field[1])){
         fail(tok[p.field[0]].offset,"pair members must be two differently named int/unsigned fields");return;
     }
-    if(ntypes==LIM_PAIR||(p.tag&&pair_tag(p.tag)>=0)){
-        fail(tok[alias?alias:p.tag].offset,"conflicting or excessive pair types");return;
+    if(ntypes==LIM_PAIR||(tag&&(tag_type(tag)!=NO_TYPE||ntags==LIM_TAGS))){
+        fail(tok[alias?alias:tag].offset,"conflicting or excessive pair types");return;
     }
     if(alias)bind_alias(alias,TY_PAIR+ntypes);
-    if(!errmsg)pair[ntypes++]=p;
+    if(errmsg)return;
+    if(tag)tags[ntags++]=(Tag){tag,TY_PAIR+ntypes};
+    pair[ntypes++]=p;
 }
 static int enumerator_atom(U32 *bits,U32 *ty){
     const U32 at=tok[pos].offset;
@@ -392,7 +399,12 @@ static int enumerator_atom(U32 *bits,U32 *ty){
     return 1;
 }
 static void declare_enum(void){
-    need('{',"only anonymous file-scope enum declarations are supported");
+    const U32 tag=cur()==T_ID?pos++:0;
+    need('{',"only file-scope enum definitions are supported");
+    if(!errmsg&&tag){
+        if(tag_type(tag)!=NO_TYPE){fail(tok[tag].offset,"enum tag conflicts with an existing tag");return;}
+        if(ntags==LIM_TAGS){fail(tok[tag].offset,"too many file-scope tags");return;}
+    }
     U32 previous=0;
     int first=1;
     while(!errmsg){
@@ -426,10 +438,11 @@ static void declare_enum(void){
         if(!take(',')||cur()=='}')break;
     }
     need('}',"expected } after enum constants");
-    need(';',"expected ; after anonymous enum");
+    need(';',tag?"expected ; after enum definition":"expected ; after anonymous enum");
+    if(!errmsg&&tag)tags[ntags++]=(Tag){tag,TAG_ENUM};
 }
 static void declarations(void){
-    pos=nf=nd=ntypes=naliases=nenum=0;
+    pos=nf=nd=ntypes=naliases=nenum=ntags=0;
     while(cur()!=T_END&&!errmsg){
         if(take(T_ENUM)){declare_enum();continue;}
         if(take(T_TYPEDEF)){
@@ -899,7 +912,7 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
         decl_stmt(x,b,scope_base,hint);return;
     }
     if(cur()==T_TYPEDEF){fail(tok[pos].offset,"only file-scope typedef declarations are supported");return;}
-    if(cur()==T_ENUM){fail(tok[pos].offset,"only anonymous file-scope enum declarations are supported");return;}
+    if(cur()==T_ENUM){fail(tok[pos].offset,"only file-scope enum definitions are supported");return;}
     if(take(T_RETURN)){
         if(x->f->ty!=TY_VOID){na=0;U32 n=expression(x,1);matches(n,x->f->ty);emit(x,b,n,0);}
         need(';',"expected ; after return");end_function(b);return;

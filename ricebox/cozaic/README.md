@@ -145,18 +145,21 @@ are allowed, and the 48-entry ordinary typedef table is shared with
 the existing pair aliases; struct tags are separate. Block typedefs,
 shadowing, pointer/array declarators and wider types are outside
 this subset. Typedef spelling does not change the generated ABI.
-Anonymous file-scope enum declarations introduce signed 32-bit
-`int` constants, not object types or linker symbols. Their initializers
+Standalone file-scope enum definitions, anonymous or tagged, introduce
+signed 32-bit `int` constants, not object types or linker symbols. Their
+initializers
 use a supported integer or one-byte character literal or an earlier
 enumerator, with optional unary sign. A flat `|` chain of those atoms
 uses 32-bit C arithmetic conversions and must finally fit `int`.
 Without an initializer, the first value is zero and subsequent values
 increment within `int`.
-The names follow ordinary lexical scope, independently of struct tags;
-they can be used in scalar expressions, literal global initializers,
-and fixed local array lengths. Tagged or block-scope enums, enum
-objects/typedefs, and general constant-expression initializers are
-not part of this subset.
+The constants follow ordinary lexical scope and can be used in scalar
+expressions, literal global initializers and fixed local array lengths.
+The separate, bounded file-scope tag namespace is shared with pair
+structs; an enum tag records its kind but has no supported type use.
+Forward or block-scope enum declarations, enum objects, parameters,
+typedefs or casts, and general constant expressions are outside the
+subset.
 Explicit `(int)`, `(unsigned [int])`, and scalar-typedef casts
 can reinterpret a previously supported 32-bit expression whose producer
 already establishes the result word: literals, scalar loads or member
