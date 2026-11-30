@@ -43,7 +43,7 @@ test('the Why launcher delegates to Ricebox from outside the checkout', () => {
   const output = join(work, 'test output');
   const delegated = spawnSync('sh', [launcher, rootFile, output], {cwd: work, encoding: 'utf8'});
   assert.equal(delegated.status, 0, delegated.stderr);
-  assert.deepEqual(delegated.stdout.trimEnd().split('\n'), [rootFile, output, '--name', 'why', '--hot', '/usr/bin/bash,/usr/bin/busybox,/usr/bin/l3,/usr/bin/git']);
+  assert.deepEqual(delegated.stdout.trimEnd().split('\n'), [rootFile, output, '--name', 'why', '--deploy', '--framed-aot']);
 });
 
 test('the Why launcher keeps staging outside public with both app output forms', () => {
@@ -62,7 +62,7 @@ test('the Why launcher keeps staging outside public with both app output forms',
   }
 });
 
-test('the Why launcher does not delegate an invalid root archive', () => {
+test('the Why launcher propagates the distributor rejection without publishing', () => {
   const archive = join(work, 'invalid archive.tar.zst');
   writeFileSync(archive, 'not a root archive');
   const output = join(work, 'invalid archive output');
@@ -71,10 +71,10 @@ test('the Why launcher does not delegate an invalid root archive', () => {
   const distribution = join(tree, 'ricebox/distribution/build/distribution.sh');
   for (const file of [launcher, distribution]) mkdirSync(dirname(file), {recursive: true});
   copyFileSync(join(os, 'why/build/webroot.sh'), launcher);
-  writeFileSync(distribution, '#!/bin/sh\nmkdir -p "$2"\n');
+  writeFileSync(distribution, '#!/bin/sh\nprintf "%s\\n" "ricebox: invalid root" >&2\nexit 7\n');
   const r = spawnSync('sh', [launcher, archive, output], {cwd: work, encoding: 'utf8'});
-  assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /tar:/);
+  assert.equal(r.status, 7);
+  assert.match(r.stderr, /ricebox: invalid root/);
   assert.throws(() => statSync(output), /ENOENT/);
 });
 
