@@ -5,9 +5,9 @@
 enum { PP_MACRO_TEXT=16, PP_MACRO_CAP=128, PP_TEXT_CAP=128*1024 };
 #define PP_FUNCTION (1u<<31)
 typedef struct {
-    U32 definition,first;
-    unsigned short used,quoted; /* one bit per named argument or optional pack */
-    U8 count,named,variadic,slot;
+    U32 definition;
+    unsigned short first,used,quoted,pasted;
+    U8 count,signature,slot,first_paste;
 } Function;
 typedef struct {
     union { U8 bytes[PP_MACRO_TEXT]; Function fn; };

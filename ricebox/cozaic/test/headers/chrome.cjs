@@ -139,6 +139,18 @@ async function main(){
   cp.execFileSync(process.env.CC||'cc',[vaDriver,vaObject,'-o',verifyVa]);
   cp.execFileSync(verifyVa);
   results.variadic={sha:h(vaBytes),deps:va.dependencies,bytes:vaBytes.length,actual:35};
+  const pasted=await req('paste.c',sources);
+  if(pasted.kind!=='object'||pasted.dependencies.join('|')!=='paste.c|local/paste.h')
+   throw Error(JSON.stringify(pasted));
+  const pasteBytes=Buffer.from(pasted.object), pasteObject=p.join(out,'paste.o');
+  if(!pasteBytes.equals(fs.readFileSync(p.join(HEADER_NATIVE,'paste.o'))))
+   throw Error('unmatched native/browser token paste object');
+  fs.writeFileSync(pasteObject,pasteBytes);
+  const pasteDriver=p.join(out,'paste-driver.c'), verifyPaste=p.join(out,'verify-paste');
+  fs.writeFileSync(pasteDriver,'unsigned paste_value(void); int main(void){return paste_value()!=71u;}\n');
+  cp.execFileSync(process.env.CC||'cc',[pasteDriver,pasteObject,'-o',verifyPaste]);
+  cp.execFileSync(verifyPaste);
+  results.paste={sha:h(pasteBytes),deps:pasted.dependencies,bytes:pasteBytes.length,actual:71};
   const pp=fs.readFileSync(p.join(HEADER_NATIVE,'stringify.i'),'utf8');
   const label='"alpha += beta"', at=pp.indexOf(label);
   if(at<0)throw Error('missing literal');
@@ -171,6 +183,10 @@ async function main(){
                        "macro '#' must precede a parameter",{file:'bad.h',line:1,column:16}],
    stringOutsideC:[[['main.c','#include "bad.h"\n'],['bad.h','#define STR(x) #x\nint f(void){ return STR(alpha); }\n']],
                    'character outside limited-C token grammar',{file:'bad.h',line:2,column:21}],
+   invalidPaste:[[['main.c','#include "bad.h"\n'],['bad.h','#define CAT(a,b) a ## b\nCAT(+,/)\n']],
+                 'macro token paste must form exactly one',{file:'bad.h',line:2,column:1}],
+   chainedPaste:[[['main.c','#include "bad.h"\n'],['bad.h','#define C(a,b,c) a ## b ## c\n']],
+                 'chained macro token pasting',{file:'bad.h',line:1,column:25}],
    cycle:[[['main.c','#include "nested.h"\n'],['nested.h','#include "nested.h"\n']],'include cycle'],
    missing:[[['main.c','#include "not-provided.h"\n']],'missing supplied'],
    diag:[[['main.c','#include "bad.h"\n'],['bad.h','#define Y 4u\nunsigned f(void){return J;}']],
@@ -205,6 +221,9 @@ async function main(){
   const repeatVa=await req('variadic.c',sources);
   if(repeatVa.kind!=='object'||h(Buffer.from(repeatVa.object))!==results.variadic.sha)
    throw Error('stale variadic state after rejected input');
+  const repeatPaste=await req('paste.c',sources);
+  if(repeatPaste.kind!=='object'||h(Buffer.from(repeatPaste.object))!==results.paste.sha)
+   throw Error('stale token paste state after rejected input');
   await checkQuote();
   const repeatCond=await req('conditions.c',sources);
   if(repeatCond.kind!=='object'||h(Buffer.from(repeatCond.object))!==results.conditions.sha)

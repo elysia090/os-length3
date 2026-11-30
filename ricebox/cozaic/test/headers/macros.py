@@ -225,6 +225,53 @@ for _ in range(6):
     same(stringify_definitions+(''.join(rng.choice(('X(%s)\n','V(%s)\n','VX(%s)\n','NEST(%s)\n'))
                                % spelled(3) for _ in range(32))).encode())
 
+paste_definitions = b"""#define CAT(a,b) a ## b
+#define DCAT(a,b) a %:%: b
+#define XCAT(a,b) CAT(a,b)
+#define VCAT(a,...) a ## __VA_ARGS__
+#define PAIR(a,b,c,d) a ## b c %:%: d
+#define N 3
+#define N4 9u
+#define CALL(a,b,x) a ## b(x)
+#define INC(x) ((x)+1u)
+#define STR(x) #x
+#define SHOW(x) STR(x)
+#define BOTH(a,b) (a ## b) a #a
+#define EDGE(a,b) (a##b)
+#define QUOTE_PREFIX(x) CAT(u8,#x)
+"""
+same(paste_definitions+br"""CAT(N,4) XCAT(N,4u) BOTH(N,4)
+CAT(a b,c d) XCAT(a N,4u b) VCAT(a,b, c)
+CAT(,N) CAT(N,) CAT(,)
+DCAT(%,:) DCAT(%,>) DCAT(<,<) CAT(<,<=) CAT(1e,+)
+CAT(L,'a') CAT(u8,"raw") QUOTE_PREFIX(alpha/**/+beta)
+PAIR(a,b,c,d) PAIR(,a,b,) PAIR(,,,)
+CALL(IN,C,4) DCAT(.,5)
+SHOW(CAT(#,#)) SHOW(CAT(%,:%:)) SHOW(PAIR(a b,c d,e f,g h))
+SHOW(EDGE( , a)) SHOW(EDGE(a , )) SHOW(EDGE(/*empty*/,))
+SHOW(CAT(a  b,c/**/d)) SHOW(XCAT(a  N,4u/**/b))
+#define SELF(a,b) a ## b(a,b)
+SELF(SE,LF)
+#if 0
+#define HIDDEN(a,b,c) a ## b ## c
+#endif
+""")
+
+paste_cases = [('a', 'b'), ('N', '4'), ('+', '='), ('<', '<='), ('%', ':'),
+               ('u8', '"tag"'), ('', 'q'), ('r', ''), ('', ''), ('.', '8'),
+               ('1e', '+'), ('#', '#'), ('%', ':%:'), ('4', 'u')]
+for _ in range(6):
+    lines = []
+    for _ in range(32):
+        l, r = rng.choice(paste_cases)
+        if l and rng.randrange(2):
+            l = rng.choice(('a ', '(1,2) ', 'b/**/'))+l
+        if r and rng.randrange(2):
+            r += rng.choice((' z', ' (4,5)', '/**/x'))
+        l, r = (rng.choice(('', ' ', '/**/'))+x+rng.choice(('', ' ', '/**/')) for x in (l,r))
+        lines.append(rng.choice(('CAT(%s,%s)', 'DCAT(%s,%s)', 'SHOW(CAT(%s,%s))')) % (l,r))
+    same(paste_definitions+('\n'.join(lines)+'\n').encode())
+
 # The package's variadic-only definition is real CPP input, not a
 # claim to compile the surrounding header or the resulting attribute.
 if a.reference_root:
@@ -236,6 +283,12 @@ if a.reference_root:
     source = re.findall(rb'^#define OPENSSL_MSTR(?:_HELPER)?\(x\) [^\n]+', ssl, re.M)
     assert len(source) == 2
     same(b'\n'.join(source)+b'\n#define VERSION 0x301u\nOPENSSL_MSTR(VERSION) OPENSSL_MSTR_HELPER(VERSION)\n')
+    symcat = (root/'usr/include/symcat.h').read_bytes()
+    direct = re.search(rb'^#define CONCAT2\(a,b\)[ \t]+a##b[ \t]*$', symcat, re.M)
+    wrapped = re.search(rb'^#define XCONCAT2\(a,b\)[ \t]+CONCAT2\(a,b\)[ \t]*$', symcat, re.M)
+    assert direct and wrapped
+    same(direct[0]+b'\n'+wrapped[0]+b'\n'+
+         b'#define N 3\n#define N4 9u\nCONCAT2(N,4) XCONCAT2(N,4u)\n')
 
 # Delimiter validation still sees an ignored tail. It uses no tape
 # storage, so this succeeds even past the retained-token capacity.
@@ -260,6 +313,15 @@ for body, expected in (
     r = run(cozaic+flags, data=stringify_definitions+body+long_argument+b')\n', status=1, settings=clean)
     assert not r.stdout and expected in r.stderr, r.stderr
 
+# Fresh spelling may fill the existing 128 KiB arena, but the whole
+# input need not contain that many bytes: each arg is still one ref.
+short_name=b'a'*64000
+long_name=b'a'*72000
+body=b'#define DOUBLE_PASTE(x) x ## x\nDOUBLE_PASTE('
+same(body+short_name+b')\n')
+r=run(cozaic+flags, data=body+long_name+b')\n', status=1, settings=clean)
+assert not r.stdout and b'intermediate token paste exceeds 128 KiB' in r.stderr
+
 for invalid in (
     b'#define F(x,...) x\nF(7)\n',
     b'#define F(x,...) x\n#define WRAP(...) F(__VA_ARGS__)\nWRAP(7)\n',
@@ -270,6 +332,10 @@ for invalid in (
     b'#define S(x) #\n',
     b'#define S(x) %: nonparam\n',
     b'#define S(x) #(x)\n',
+    b'#define F(x) ## x\n',
+    b'#define F(x) x %:%:\n',
+    b'#define CAT(a,b) a ## b\nCAT(+,/)\n',
+    b'#define CAT(a,b) a ## b\nCAT(/,*)\n',
 ):
     run(gcc+flags, data=invalid, status=1)
 
@@ -282,22 +348,24 @@ field = re.search(r'char id\[ISODCL\((\d+),(\d+)\)\]', uapi)
 assert field, a.header
 lo, hi = map(int, field.groups())
 fixture = Path(__file__).resolve().parent/'fixture'
-makefile = '''app: macros.o variadic.o driver.o
+makefile = '''app: macros.o variadic.o paste.o driver.o
 	$(LINKER) -o $@ $^
 macros.o: macros.c
 	$(COMPILER) -c $< -MMD
 variadic.o: variadic.c
 	$(COMPILER) -c $< -MMD
+paste.o: paste.c
+	$(COMPILER) -c $< -MMD
 driver.o: driver.c
 	$(LINKER) -c $< -o $@
--include macros.d variadic.d
+-include macros.d variadic.d paste.d
 '''
 epoch = 1700000000
 with tempfile.TemporaryDirectory(prefix='cozaic-function-macro-') as tmp:
     for name, cc in (('candidate', cozaic), ('reference', gcc)):
         w = Path(tmp)/name
         (w/'local').mkdir(parents=True)
-        for rel in ('macros.c', 'variadic.c', 'local/variadic.h'):
+        for rel in ('macros.c', 'variadic.c', 'local/variadic.h', 'paste.c', 'local/paste.h'):
             shutil.copyfile(fixture/rel, w/rel)
         initial = (fixture/'local/range.h').read_text()
         revised = re.sub(r'^#define WIDTH\(from, to\).*$', line[0]+
@@ -310,41 +378,55 @@ with tempfile.TemporaryDirectory(prefix='cozaic-function-macro-') as tmp:
         (w/'Makefile').write_text(makefile)
         (w/'driver.c').write_text(r'''#include <stdio.h>
 int range_width(void), dropped(void);
-unsigned variadic_value(void);
-int main(void) { printf("%d %d %u\n", range_width(), dropped(), variadic_value()); }
+unsigned variadic_value(void), paste_value(void);
+int main(void) { printf("%d %d %u %u\n", range_width(), dropped(), variadic_value(), paste_value()); }
 ''')
-        for file in ('macros.c', 'local/range.h', 'variadic.c', 'local/variadic.h', 'driver.c'):
+        for file in ('macros.c', 'local/range.h', 'variadic.c', 'local/variadic.h',
+                     'paste.c', 'local/paste.h', 'driver.c'):
             os.utime(w/file, (epoch, epoch))
         cmd = [make, '-rR', '--no-print-directory', 'app',
                'COMPILER='+shlex.join(cc), 'LINKER='+oracle]
         run(cmd, w)
         assert (w/'macros.d').read_bytes() == b'macros.o: macros.c local/range.h\n'
         assert (w/'variadic.d').read_bytes() == b'variadic.o: variadic.c local/variadic.h\n'
-        assert run(['./app'], w).stdout == f'{2*(hi-lo+1)} 7 35\n'.encode()
+        assert (w/'paste.d').read_bytes() == b'paste.o: paste.c local/paste.h\n'
+        assert run(['./app'], w).stdout == f'{2*(hi-lo+1)} 7 35 71\n'.encode()
         run([*cmd, '-q'], w)
-        for file in ('macros.o', 'variadic.o', 'driver.o', 'app'):
+        for file in ('macros.o', 'variadic.o', 'paste.o', 'driver.o', 'app'):
             os.utime(w/file, (epoch+1, epoch+1))
         h = w/'local/range.h'
         h.write_text(h.read_text().replace(f'#define UPPER {hi}', f'#define UPPER {hi+4}'))
         os.utime(h, (epoch+2, epoch+2))
         run([*cmd, '-q'], w, status=1)
-        assert b'variadic.c' not in run([*cmd, '-n'], w).stdout
+        assert not {b'variadic.c', b'paste.c'} & set(run([*cmd, '-n'], w).stdout.split())
         run(cmd, w)
         run([*cmd, '-q'], w)
         assert (w/'macros.d').read_bytes() == b'macros.o: macros.c local/range.h\n'
-        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 35\n'.encode()
-        for file in ('macros.o', 'variadic.o', 'driver.o', 'app'):
+        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 35 71\n'.encode()
+        for file in ('macros.o', 'variadic.o', 'paste.o', 'driver.o', 'app'):
             os.utime(w/file, (epoch+3, epoch+3))
         h = w/'local/variadic.h'
         h.write_text(h.read_text().replace('#define VA_BIAS 6u', '#define VA_BIAS 10u'))
         os.utime(h, (epoch+4, epoch+4))
         run([*cmd, '-q'], w, status=1)
         recipes = run([*cmd, '-n'], w).stdout
-        assert b' -c variadic.c ' in recipes and b' -c macros.c ' not in recipes, recipes
+        assert b' -c variadic.c ' in recipes and b' -c macros.c ' not in recipes and b' -c paste.c ' not in recipes, recipes
         run(cmd, w)
         run([*cmd, '-q'], w)
         assert (w/'variadic.d').read_bytes() == b'variadic.o: variadic.c local/variadic.h\n'
-        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39\n'.encode()
+        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39 71\n'.encode()
+        for file in ('macros.o', 'variadic.o', 'paste.o', 'driver.o', 'app'):
+            os.utime(w/file, (epoch+5, epoch+5))
+        h = w/'local/paste.h'
+        h.write_text(h.read_text().replace('#define PASTE_N4 9u', '#define PASTE_N4 13u'))
+        os.utime(h, (epoch+6, epoch+6))
+        run([*cmd, '-q'], w, status=1)
+        recipes = run([*cmd, '-n'], w).stdout
+        assert b' -c paste.c ' in recipes and b' -c macros.c ' not in recipes and b' -c variadic.c ' not in recipes, recipes
+        run(cmd, w)
+        run([*cmd, '-q'], w)
+        assert (w/'paste.d').read_bytes() == b'paste.o: paste.c local/paste.h\n'
+        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39 79\n'.encode()
 
     w = Path(tmp)/'candidate'
     previous = [(w/n).read_bytes() for n in ('macros.o', 'macros.d')]
@@ -357,15 +439,25 @@ int main(void) { printf("%d %d %u\n", range_width(), dropped(), variadic_value()
         (b'#define F(...,x) x\n', b"expected ')' after variadic macro ellipsis"),
         (b'#define F(...) __VA_OPT__(1)\n', b'__VA_OPT__ is unsupported in C11 mode'),
         (b'#define F(x) __VA_ARGS__\n', b'__VA_ARGS__ requires a variadic macro replacement'),
-        (b'#define F(x,...) x , ## __VA_ARGS__\n', b'macro token pasting is unsupported'),
+        (b'#define F(x,...) x , ## __VA_ARGS__\n', b'GNU comma-swallow token pasting'),
         (b'__VA_ARGS__\n', b'__VA_ARGS__ requires a variadic macro replacement'),
         (b'#if defined(__VA_ARGS__)\n#endif\n', b'__VA_ARGS__ requires a variadic macro replacement'),
         (b'#ifdef __VA_ARGS__\n#endif\n', b'__VA_ARGS__ requires a variadic macro replacement'),
         (b'#define DROP(...) 0\nDROP(__VA_ARGS__)\n', b'__VA_ARGS__ requires a variadic macro replacement'),
         (b'#define F(x) # not_a_parameter\n', b"macro '#' must precede a parameter"),
         (b'#define F(x) #\n', b"macro '#' must precede a parameter"),
-        (b'#define F(x) x ## x\n', b'macro token pasting is unsupported'),
-        (b'#define F(x) x %:%: x\n', b'macro token pasting is unsupported'),
+        (b'#define F(x) ## x\n', b"macro '##' requires an operand"),
+        (b'#define F(x) x %:%:\n', b"macro '##' requires an operand"),
+        (b'#define F(x) x ## ## x\n', b"macro '##' requires an operand"),
+        (b'#define F(x) x ## x ## x\n', b'chained macro token pasting'),
+        (b'#define F(x) #x ## x\n', b"direct '#' and '##' composition"),
+        (b'#define F(x) x ## %:x\n', b"direct '#' and '##' composition"),
+        (b'#define F(x) '+b'x ## x '*9+b'\n', b'at most eight token paste sites'),
+        (b'#define CAT(a,b) a ## b\nCAT(+,/)\n', b'macro token paste must form exactly one'),
+        (b'#define CAT(a,b) a ## b\nCAT(/,*)\n', b'macro token paste must form exactly one'),
+        (b'#define CAT(a,b) a ## b\nCAT(/,/)\n', b'macro token paste must form exactly one'),
+        (b'#define CAT(a,b) a ## b\n#define OMIT(x) 7\n#define W(a,b) OMIT(a ## b)\nW(+,/)\n',
+         b'macro token paste must form exactly one'),
         (br'#define F(x) #x'+b'\n'+br'F(\n)'+b'\n', b'backslash outside a literal in a stringified argument is unsupported'),
         (b'#define F(x) #x\nint f(void){return F(alpha);}\n', b'character outside limited-C token grammar'),
         (b'#define F(x,x) x\n', b'duplicate function macro parameter'),
@@ -419,6 +511,6 @@ int main(void) { puts(labels[0]); puts(labels[1]); }
         run([*cmd, '-q'], w)
         assert run(['./labels'], w).stdout == b'LABEL_NUMBER\n9u\n'
 
-print(f'PASS: GCC {version} C11 tokens, 192 fixed/128 variadic/192 stringified nested probes; '
-      f'Make rebuilds ISODCL {2*(hi-lo+1)}→{2*(hi-lo+5)}, variadic 35→39 and spelling 7u→9u; '
+print(f'PASS: GCC {version} C11 tokens, 192 fixed/128 variadic/192 quoted/192 pasted seeded probes; '
+      f'Make rebuilds ISODCL {2*(hi-lo+1)}→{2*(hi-lo+5)}, variadic 35→39, spelling 7u→9u, pasting 71→79; '
       'rejection preserves outputs')

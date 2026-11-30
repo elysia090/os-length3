@@ -922,3 +922,80 @@ uses the existing preprocessor exports and checks the same
 bytes, locations and dependencies as the CLI. It also checks
 that the later C parser still rejects a generated string
 in object mode at its invocation.
+
+## One disjoint C11 token-paste seam
+
+**Observation.** This slice implements the disjoint function-macro
+case of [WG14 N1570 §6.10.3.3–4](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf).
+Observe preprocessing token spellings and their subsequent rescan,
+source provenance, and rejection without changing existing object or
+depfile outputs. An operand occurrence of a parameter sees its raw
+argument, even if another occurrence of that same parameter sees a
+prescanned one. A variadic pack contributes the raw sequence including
+its comma tokens. This does not admit object-macro paste, connected
+chains, GNU comma elision, or a directly shared `#`/`##` operand.
+
+**Substitution and distinguishing inputs.** For two nonempty raw
+sequences write `A = A' ++ [a]` and `B = [b] ++ B'`. Substitution
+into the paste rule yields
+`A' ++ [lexOne(spell(a) ++ spell(b))] ++ B'`.
+The prefix and suffix do not enter the paste validity predicate.
+`P([], B) = B`, `P(A, []) = A`, and `P([], []) = []` after
+removing placemarkers. Thus an empty side does not require concatenation
+or paste lexing. A same-length change from the right token `=` to `/`
+with left `+` changes a valid `+=` into two tokens. An exact predicate
+cannot replace observation at the seam with checking lengths or assuming
+the whole expanded text would be legal. Rejection still matters when
+a later macro would discard the token. The valid same-length pairs
+`(a,b)` and `(a,c)` also prove that validity alone is insufficient:
+their spellings, rescan names and potential subsequent effects differ.
+Disjoint sites do not consume one another's new tokens, so their local
+reductions commute before rescan. A generated `##` is data, not a
+recursive invocation of a definition's paste operator.
+
+**Bound and attainer.** A fresh, writable, contiguous joined-token span
+must define exactly `J = len(spell(a)) + len(spell(b))` bytes. Write
+each contributing byte once into that span, then use the existing
+maximal-munch lexer at offset zero and require full consumption as
+exactly one preprocessing token. The lexer may reject earlier; the
+bound is for successful fresh joins in this representation, not for
+all lexer algorithms, alternative borrowed representations, or a
+particular instruction count. Wholly synthesized spellings carry the
+invocation location; a borrowed marker survivor keeps its origin.
+A lazy quoted endpoint, when admissible, writes directly into the join
+span, not through another owning buffer. Both-empty joins define zero
+bytes; single survivors borrow the spelling. The unchanged sequence
+interiors are read through the normal token-reference cursor, not byte
+staged. One definition pass records disjoint sites and classifies uses;
+each invocation follows only those site links, obtains boundaries from
+already collected lists, and introduces no extra ordinary prescan.
+The metadata and argument-delimiter traversal are additional costs.
+For a virtual input, the delimiter pass may retain token references in
+a tape for pasted slots; this is not a proven bound on all reference
+movement or stack work. Final append/source mapping and macro rescan
+are separate. There is no wall-time claim.
+
+**Actual native and browser witness.** With
+`CAT(a,b)=a##b`, `N=3`, `N4=9u`, `XC(a,b)=CAT(a,b)`, and
+`F(a,b,c,d)=a##b c %:%:d`, run `-E -P -x c -` on
+`CAT(a b,c d)`, `CAT(,N)`, `CAT(,)`, `CAT(N,4)`,
+`XC(N,4u)` and `F(,q,w,)`.
+The instrumented native CLI sees seven sites, three new joins, three
+single-token validations, and six splice-operand writes into those
+spans. The copy loop has seven byte-store iterations for `bc`, `N4`
+and `34u`; the other four sites do not enter the join path. Eleven
+normal emits define 15 final token and separator bytes, a different
+counter. The uninstrumented GCC 14.2 build loads and stores each
+ordinary endpoint byte at `0x9ba0` and `0x9ba8`, calls the
+operand writer at `0xb33a` / `0xb5a4`, then reaches the existing
+lexer at `0xb5e4`. Those are build-specific addresses, not a universal
+machine minimum.
+
+The GCC 16.2 oracle compares raw token results, 192 seeded paste
+probes, and the actual pinned `symcat.h` `CONCAT2`/`XCONCAT2`
+bodies. The source-mounted Chrome Worker emits the same new ELF as
+the native CLI, with ordered dependencies, and replays the fixture
+after a bad splice. Independently linking gives 71; only the affected
+Make translation unit and its downstream app rebuild after an edit
+that changes the result to 79. Other macro contracts keep checking
+their exact owned-output behavior.

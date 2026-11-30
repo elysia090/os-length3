@@ -1,10 +1,11 @@
 /* Argument prescan and replacement rescan over token references.
- * Ordinary uses consume expanded tokens; # observes the unexpanded view. */
+ * Ordinary uses consume expanded tokens; # and ## see unexpanded tokens. */
 #include "macro.h"
 enum { NAMED_PARAMS=8, ARG_SLOTS=NAMED_PARAMS+1, BODY_TOKENS=160,
-       PLAN_TOKENS=16384, TAPE_TOKENS=8192, EXP_DEPTH=32 };
+       PLAN_TOKENS=16384, TAPE_TOKENS=8192, EXP_DEPTH=32, PASTE_SITES=8,
+       NAMED_MASK=15, VARIADIC=16 };
 enum Kind { IDENTIFIER, NUMBER, LITERAL, PUNCT, STRINGIFIED };
-enum Flag { VERBATIM=1, BLOCKED=2, SPACE=4 };
+enum Flag { VERBATIM=1, BLOCKED=2, SPACE=4, PASTE_LEFT=8, PASTE_RIGHT=16 };
 
 typedef struct Quote Quote;
 typedef struct {
@@ -15,18 +16,25 @@ typedef struct {
 typedef struct {
     const U8 *text;
     U32 length;
-    U8 kind,param,space; /* param is zero for an unbound body token */
+    U8 kind,param,flags,next_paste; /* zero param means an unbound body token */
 } Plan;
 typedef struct { Token tok; U32 next; } Node;
 typedef struct { U32 head,tail; } List; /* indices are one-based */
 typedef struct { U32 head; U8 trailing; } Expanded;
 typedef struct {
+    Token middle;
+    U32 prefix,stop,suffix;
+    U8 present,leading,trailing;
+} Paste;
+typedef struct {
     const Function *fn; /* null for a bounded slice of one token tape */
     const Expanded *expanded;
     Quote *quotes;
-    U32 pos,node,remaining,origin;
-    U8 pads,after_arg,trim;
+    const Paste *pastes;
+    U32 pos,node,stop,remaining,origin;
+    U8 pads,after_arg,trim,joining;
 } Cursor;
+typedef struct { Cursor raw; List pasted; } Argument;
 struct Quote { const Cursor *raw; const U8 *text; U32 length; };
 typedef struct { List tape; Token last; U32 count; U8 final,pads; } Sink;
 typedef struct { U8 *p; U32 room; } Writer;
@@ -37,12 +45,12 @@ static Plan plans[PLAN_TOKENS];
 static U32 nplans;
 static Node tape[TAPE_TOKENS];
 static U32 ntape;
-static U8 quoted_bytes[PP_TEXT_CAP];
-static U32 nquoted;
+static U8 generated_bytes[PP_TEXT_CAP];
+static U32 ngenerated;
 static U32 disabled[PP_MACRO_CAP/32];
 
-_Static_assert(sizeof(Function)<=PP_MACRO_TEXT&&ARG_SLOTS<=16&&
-               BODY_TOKENS<256&&PP_MACRO_CAP%32==0,
+_Static_assert(sizeof(Function)<=PP_MACRO_TEXT&&ARG_SLOTS<=16&&PLAN_TOKENS<=65535&&
+               BODY_TOKENS<256&&NAMED_PARAMS<=NAMED_MASK&&PP_MACRO_CAP%32==0,
                "fixed template and active-set representation");
 _Static_assert(sizeof(Token)<=2*sizeof(void*)+8&&sizeof(Plan)<=sizeof(void*)+8,
                "gap provenance fits existing token and template records");
@@ -73,7 +81,9 @@ static int punct(Token t,U32 p){return t.kind==PUNCT&&t.length==1&&t.text[0]==p;
 static int ellipsis(Token t){
     return t.kind==PUNCT&&t.length==3&&t.text[0]=='.'&&t.text[1]=='.'&&t.text[2]=='.';
 }
-static U32 argument_slots(const Function *fn){return fn->named+fn->variadic;}
+static U32 named_count(const Function *f){return f->signature&NAMED_MASK;}
+static int variadic(const Function *f){return (f->signature&VARIADIC)!=0;}
+static U32 argument_slots(const Function *f){return named_count(f)+variadic(f);}
 static int block(const U8 *p,U32 a,U32 end){
     return a+1<end&&p[a]=='/'&&p[a+1]=='*';
 }
@@ -168,6 +178,13 @@ void pp_macro_reset(void){
     nplans=0;
     for(U32 i=0;i<PP_MACRO_CAP/32;i++)disabled[i]=0;
 }
+static void classify_use(Function *f,const Plan *p){
+    if(!p->param)return;
+    const U32 bit=1u<<(p->param-1u);
+    if(p->flags&(PASTE_LEFT|PASTE_RIGHT))f->pasted|=bit;
+    else if(p->kind==STRINGIFIED)f->quoted|=bit;
+    else f->used|=bit;
+}
 const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad){
     Function f={.first=nplans};
     Name params[NAMED_PARAMS];
@@ -185,16 +202,16 @@ const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad){
                     *bad=c.reason?c.bad:a;return c.reason?c.reason:"expected ')' after variadic macro ellipsis";
                 }
                 if(!punct(t,')')){*bad=t.origin;return "expected ')' after variadic macro ellipsis";}
-                f.variadic=1;break;
+                f.signature|=VARIADIC;break;
             }
-            if(f.named==NAMED_PARAMS){*bad=t.origin;return "function macro admits at most eight named parameters";}
+            if(named_count(&f)==NAMED_PARAMS){*bad=t.origin;return "function macro admits at most eight named parameters";}
             if(t.kind!=IDENTIFIER){*bad=t.origin;return "expected function macro parameter name";}
             const char *why=pp_va_error(pp_va_word(t.text,t.length));
             if(why){*bad=t.origin;return why;}
-            for(U32 i=0;i<f.named;i++)if(params[i].length==t.length&&equal(params[i].text,t.text,t.length)){
+            for(U32 i=0;i<named_count(&f);i++)if(params[i].length==t.length&&equal(params[i].text,t.text,t.length)){
                 *bad=t.origin;return "duplicate function macro parameter";
             }
-            params[f.named++]=(Name){t.text,t.length};
+            params[f.signature++]=(Name){t.text,t.length}; /* variadic bit not yet set */
             if(!raw_token(&c,p,&a,end,&t)){
                 *bad=c.reason?c.bad:a;return c.reason?c.reason:"expected ')' after function macro parameters";
             }
@@ -206,14 +223,25 @@ const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad){
             }
         }
     }
+    U32 pending=0,tail_paste=0,sites=0;
     while(raw_token(&c,p,&a,end,&t)){
+        const U32 op=t.origin;
         const int digraph=t.kind==PUNCT&&t.text[0]=='%'&&t.length>=2&&t.text[1]==':';
         if((t.kind==PUNCT&&t.text[0]=='#'&&t.length==2)||(digraph&&t.length==4)){
-            fail(&c,t.origin,"macro token pasting is unsupported");break;
+            if(!f.count||pending){fail(&c,op,"macro '##' requires an operand on each side");break;}
+            Plan *left=plans+nplans-1;
+            if(left->flags&PASTE_RIGHT){fail(&c,op,"chained macro token pasting is unsupported");break;}
+            if(left->kind==STRINGIFIED){fail(&c,op,"direct '#' and '##' composition is unsupported");break;}
+            if(sites==PASTE_SITES){fail(&c,op,"function macro admits at most eight token paste sites");break;}
+            if(tail_paste)plans[f.first+tail_paste-1].next_paste=f.count;
+            else f.first_paste=f.count;
+            tail_paste=f.count;
+            ++sites;pending=op;left->flags|=PASTE_LEFT;
+            continue;
         }
-        const U32 op=t.origin;
         const U8 before=f.count?(t.flags&SPACE):0;
         const int quote=punct(t,'#')||digraph;
+        if(quote&&pending){fail(&c,op,"direct '#' and '##' composition is unsupported");break;}
         if(quote&&!raw_token(&c,p,&a,end,&t)){
             fail(&c,op,"macro '#' must precede a parameter");break;
         }
@@ -223,20 +251,29 @@ const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad){
         U32 param=0;
         if(t.kind==IDENTIFIER){
             const enum PpVa special=pp_va_word(t.text,t.length);
-            if(special==PP_VA_ARGS&&f.variadic)param=f.named+1u;
+            if(special==PP_VA_ARGS&&variadic(&f))param=argument_slots(&f);
             else if(special!=PP_NOT_VA){fail(&c,t.origin,pp_va_error(special));break;}
-            else for(U32 i=0;i<f.named;i++)if(params[i].length==t.length&&
+            else for(U32 i=0;i<named_count(&f);i++)if(params[i].length==t.length&&
                equal(params[i].text,t.text,t.length)){param=i+1u;break;}
         }
         if(quote&&!param){fail(&c,op,"macro '#' must precede a parameter");break;}
-        if(param){
-            const U32 bit=1u<<(param-1u);
-            if(quote)f.quoted|=bit;else f.used|=bit;
+        if(pending&&variadic(&f)&&param==argument_slots(&f)){
+            const Plan *left=plans+nplans-1;
+            if(left->kind==PUNCT&&left->length==1&&left->text[0]==','){
+                fail(&c,pending,"GNU comma-swallow token pasting is unsupported");break;
+            }
         }
-        plans[nplans++]=(Plan){t.text,t.length,quote?STRINGIFIED:t.kind,(U8)param,before};
+        /* Delay use classification until the following token has decided
+         * whether this record is a left operand. No second plan pass. */
+        if(f.count)classify_use(&f,plans+nplans-1);
+        plans[nplans++]=(Plan){t.text,t.length,quote?STRINGIFIED:t.kind,(U8)param,
+                              before|(pending?PASTE_RIGHT:0),0};
+        pending=0;
         f.count++;
     }
+    if(pending)fail(&c,pending,"macro '##' requires an operand on each side");
     if(c.reason){nplans=f.first;*bad=c.bad;return c.reason;}
+    if(f.count)classify_use(&f,plans+nplans-1);
     *out=f;
     return 0;
 }
@@ -255,24 +292,43 @@ static int read(Cursor *r,Token *out){
     for(;;){
         if(r->node){
             const Node *n=tape+r->node-1;
-            *out=n->tok;r->node=n->next;
+            *out=n->tok;r->node=n->next==r->stop?0:n->next;
             before=r->pads;r->pads=r->node?0:r->after_arg;
             break;
         }
+        if(r->joining){
+            const Paste *p=r->pastes-1;
+            r->joining=0;
+            r->node=p->suffix;r->stop=0;r->after_arg=p->trailing;
+            if(p->present){
+                *out=p->middle;
+                before=r->pads;r->pads=r->node?0:r->after_arg;
+                break;
+            }
+            r->pads=then_pad(r->pads,r->after_arg);
+            continue;
+        }
         if(!r->fn||r->pos==r->fn->count)return 0;
         const Plan *p=plans+r->fn->first+r->pos++;
+        if(p->flags&PASTE_LEFT){
+            const Paste *join=r->pastes++;
+            r->pos++; /* the right endpoint is part of this same site */
+            r->pads=then_pad(r->pads,join->leading);
+            r->node=join->prefix;r->stop=join->stop;r->after_arg=0;
+            r->joining=1;continue;
+        }
         if(p->kind==STRINGIFIED){
             *out=(Token){.quote=r->quotes+p->param-1,.origin=r->origin,
-                         .kind=STRINGIFIED,.flags=p->space};
+                         .kind=STRINGIFIED,.flags=p->flags&SPACE};
         }else if(p->param){
             const Expanded *arg=r->expanded+p->param-1;
-            r->pads=then_pad(r->pads,pad(p->space));
+            r->pads=then_pad(r->pads,pad(p->flags&SPACE));
             r->after_arg=then_pad(arg->trailing,PAD_FENCE);
-            r->node=arg->head;
+            r->node=arg->head;r->stop=0;
             if(!r->node)r->pads=then_pad(r->pads,r->after_arg);
             continue;
         }else *out=(Token){.text=p->text,.length=p->length,.origin=r->origin,
-                          .kind=p->kind,.flags=p->space};
+                          .kind=p->kind,.flags=p->flags&SPACE};
         before=r->pads;r->pads=0;
         break;
     }
@@ -371,7 +427,7 @@ static int quote_token(Context *c,Token *t,int final){
     if(fresh){
         Writer w;
         if(final)w.p=pp_macro_output(&w.room);
-        else w=(Writer){quoted_bytes+nquoted,PP_TEXT_CAP-nquoted};
+        else w=(Writer){generated_bytes+ngenerated,PP_TEXT_CAP-ngenerated};
         U8 *const start=w.p;
         const U32 room=w.room;
         if(!write_quote(c,&w,*q->raw,0)){
@@ -379,12 +435,82 @@ static int quote_token(Context *c,Token *t,int final){
             return 0;
         }
         q->text=start;q->length=room-w.room;
-        if(!final)nquoted+=q->length;
+        if(!final)ngenerated+=q->length;
     }
     t->text=q->text;t->length=q->length;t->kind=LITERAL;
     if(!final)return 1;
     return fresh?pp_macro_commit(t->length,c->file,t->origin):
                  pp_macro_emit(t->text,t->length,c->file,t->origin,0);
+}
+static int write_operand(Context *c,Writer *w,Token t){
+    if(t.kind!=STRINGIFIED)return write_span(w,t.text,t.length);
+    const Quote *q=t.quote;
+    return q->text?write_span(w,q->text,q->length):write_quote(c,w,*q->raw,0);
+}
+static int lex_join(Context *c,const U8 *p,U32 length,U32 origin,Token *out){
+    U32 pos=0;
+    Context lexer={0}; /* arena offsets are not source offsets */
+    if(!raw_token(&lexer,p,&pos,length,out)||out->origin||pos!=length){
+        fail(c,origin,"macro token paste must form exactly one preprocessing token");return 0;
+    }
+    if(out->kind==IDENTIFIER){
+        const char *why=pp_va_error(pp_va_word(out->text,out->length));
+        if(why){fail(c,origin,why);return 0;}
+    }
+    out->origin=origin;
+    return 1;
+}
+static int join_tokens(Context *c,Token left,Token right,U32 origin,Token *out){
+    /* A quoted token is nonempty even before its spelling is needed.
+     * A complete literal cannot extend at its right edge. */
+    if(left.kind==LITERAL||left.kind==STRINGIFIED||
+       (right.kind==STRINGIFIED&&(left.kind!=IDENTIFIER||!literal_prefix(left.text,left.length,'"')))){
+        fail(c,origin,"macro token paste must form exactly one preprocessing token");return 0;
+    }
+    const U32 room=PP_TEXT_CAP-ngenerated;
+    U8 *const start=generated_bytes+ngenerated;
+    Writer w={start,room};
+    if(left.length>room||right.length>room-left.length||
+       !write_operand(c,&w,left)||!write_operand(c,&w,right)){
+        fail(c,origin,"intermediate token paste exceeds 128 KiB");return 0;
+    }
+    const U32 length=room-w.room;
+    if(!lex_join(c,start,length,origin,out))return 0;
+    out->flags=left.flags&SPACE;out->pads=left.pads;
+    ngenerated+=length;
+    return 1;
+}
+static Token endpoint(const Plan *p,List arg,U32 origin,int left){
+    if(p->param){
+        const U32 edge=left?arg.tail:arg.head;
+        return edge?tape[edge-1].tok:(Token){0};
+    }
+    return (Token){.text=p->text,.length=p->length,.origin=origin,
+                   .kind=p->kind,.flags=p->flags&SPACE};
+}
+static int prepare_pastes(Context *c,const Function *f,const Argument args[ARG_SLOTS],
+                         U32 origin,Paste out[PASTE_SITES]){
+    for(U32 i=f->first_paste;i;){
+        const Plan *left=plans+f->first+i-1,*right=left+1;
+        const List a=left->param?args[left->param-1].pasted:(List){0};
+        const List b=right->param?args[right->param-1].pasted:(List){0};
+        const Token x=endpoint(left,a,origin,1),y=endpoint(right,b,origin,0);
+        const int has_x=x.length||x.kind==STRINGIFIED,has_y=y.length||y.kind==STRINGIFIED;
+        *out=(Paste){.prefix=a.head!=a.tail?a.head:0,.stop=a.tail,
+                     .suffix=b.head?tape[b.head-1].next:0,.present=has_x||has_y,
+                     .leading=left->param?pad(left->flags&SPACE):0,
+                     .trailing=right->param?PAD_FENCE:0};
+        if(has_x&&has_y){
+            if(!join_tokens(c,x,y,origin,&out->middle))return 0;
+        }else if(has_x)out->middle=x;
+        else if(has_y){
+            out->middle=y;
+            out->middle.flags=(y.flags&~SPACE)|(left->flags&SPACE);
+            out->middle.pads=0; /* discard the right operand's outside boundary */
+        }
+        ++out;i=left->next_paste;
+    }
+    return 1;
 }
 static int emit(Context*c,Sink*s,Token t){
     static const U8 gap=' ';
@@ -416,7 +542,7 @@ static enum Split split(Token t,U32 *depth,const Function *fn,U32 arg){
     }else if(!*depth&&punct(t,',')){
         /* Only the first named fields are separated. The pack is one
          * argument including the original comma tokens in its tail. */
-        if(!fn->variadic||arg<fn->named)return COMMA;
+        if(!variadic(fn)||arg<named_count(fn))return COMMA;
     }
     return CONTENT;
 }
@@ -428,30 +554,39 @@ static int complete(Context*c,const Function *fn,U32 arg,U32 n,enum Split event,
     if(event==CLOSE&&!slots&&!arg&&!n)return 0;
     if(arg==slots){fail(c,at,"too many function macro arguments");return -1;}
     if(event==CLOSE&&arg+1u!=slots){
-        fail(c,at,fn->variadic&&arg+1u==fn->named?"C11 variadic macro requires an explicit variable argument":
+        fail(c,at,variadic(fn)&&arg+1u==named_count(fn)?"C11 variadic macro requires an explicit variable argument":
              "too few function macro arguments");
         return -1;
     }
     return 1;
 }
-static int collect(Context*c,Cursor *r,Cursor args[ARG_SLOTS],const Function *fn,U32 origin){
+static int collect(Context*c,Cursor *r,Argument args[ARG_SLOTS],const Function *fn,U32 origin){
     Cursor start=*r;
     U32 depth=0,n=0,arg=0;
+    List list={0};
     Token t;
     while(read(r,&t)){
         const enum Split event=split(t,&depth,fn,arg);
-        if(event==CONTENT){n++;continue;}
+        const U32 bit=1u<<arg;
+        if(event==CONTENT){
+            if(fn->pasted&bit){
+                if(!n)t.pads=0;
+                if(!push(c,&list,t))return 0;
+            }
+            n++;continue;
+        }
         const int save=complete(c,fn,arg,n,event,t.origin);
         if(save<=0)return !save;
-        if((fn->used|fn->quoted)&(1u<<arg)){
-            args[arg]=start;args[arg].remaining=n;args[arg].trim=1;
+        if(fn->pasted&bit)args[arg]=(Argument){.raw={.node=list.head,.remaining=n},.pasted=list};
+        else if((fn->used|fn->quoted)&bit){
+            args[arg].raw=start;args[arg].raw.remaining=n;args[arg].raw.trim=1;
         }
         if(event==CLOSE)return 1;
-        arg++;start=*r;n=0;
+        arg++;start=*r;n=0;list=(List){0};
     }
     fail(c,origin,"unterminated function macro invocation on this line");return 0;
 }
-static int substitute(Context*c,const Function *fn,const Cursor args[ARG_SLOTS],
+static int substitute(Context*c,const Function *fn,const Argument args[ARG_SLOTS],
                       U32 origin,Sink *out,U32 depth){
     /* Only ordinary uses are prescanned. A quote retains the original
      * cursor and is serialized upon an actual spelling observation. */
@@ -459,26 +594,29 @@ static int substitute(Context*c,const Function *fn,const Cursor args[ARG_SLOTS],
     Quote quotes[ARG_SLOTS];
     for(U32 i=0;i<argument_slots(fn);i++){
         const U32 bit=1u<<i;
-        if(fn->quoted&bit)quotes[i]=(Quote){.raw=args+i};
+        if(fn->quoted&bit)quotes[i]=(Quote){.raw=&args[i].raw};
         if(fn->used&bit){
             Sink arg={0};
-            if(!expand(c,args[i],&arg,depth+1))return 0;
+            if(!expand(c,args[i].raw,&arg,depth+1))return 0;
             expanded[i]=(Expanded){arg.tape.head,arg.pads};
         }
     }
+    Paste pastes[PASTE_SITES];
+    if(fn->first_paste&&!prepare_pastes(c,fn,args,origin,pastes))return 0;
     /* Do not disable the callee until its arguments are prescanned: a
      * same-name call in an argument remains independently eligible. */
     const U32 bit=1u<<(fn->slot&31u);
     U32 *set=disabled+(fn->slot>>5);
     *set|=bit;
-    Cursor body={.fn=fn,.expanded=expanded,.quotes=quotes,.remaining=(U32)-1,.origin=origin};
+    Cursor body={.fn=fn,.expanded=expanded,.quotes=quotes,.pastes=pastes,
+                 .remaining=(U32)-1,.origin=origin};
     const int ok=expand(c,body,out,depth+1);
     *set^=bit;
     return ok;
 }
 static int call(Context*c,const Function *fn,Cursor *r,Token name,Sink *out,U32 depth){
     if(depth==EXP_DEPTH){fail(c,name.origin,"function macro expansion nesting exceeds 32");return 0;}
-    Cursor args[ARG_SLOTS];
+    Argument args[ARG_SLOTS];
     return collect(c,r,args,fn,name.origin)&&substitute(c,fn,args,name.origin,out,depth);
 }
 static int expand(Context *c,Cursor r,Sink *out,U32 depth){
@@ -515,7 +653,7 @@ static int expand(Context *c,Cursor r,Sink *out,U32 depth){
     return !c->reason;
 }
 static int collect_raw(Context*c,const Function *fn,const U8*p,U32 *pos,U32 end,
-                       U32 origin,Cursor args[ARG_SLOTS]){
+                       U32 origin,Argument args[ARG_SLOTS]){
     U32 depth=0,arg=0,n=0;
     List list={0};
     Token t;
@@ -525,7 +663,7 @@ static int collect_raw(Context*c,const Function *fn,const U8*p,U32 *pos,U32 end,
             if(why){fail(c,t.origin,why);return 0;}
         }
         const enum Split event=split(t,&depth,fn,arg);
-        const int kept=((fn->used|fn->quoted)&(1u<<arg))!=0;
+        const int kept=((fn->used|fn->quoted|fn->pasted)&(1u<<arg))!=0;
         if(event==CONTENT){
             if(kept&&!push(c,&list,t))return 0;
             n++;
@@ -533,7 +671,7 @@ static int collect_raw(Context*c,const Function *fn,const U8*p,U32 *pos,U32 end,
         }
         const int save=complete(c,fn,arg,n,event,t.origin);
         if(save<=0)return !save;
-        if(kept)args[arg]=(Cursor){.node=list.head,.remaining=n};
+        if(kept)args[arg]=(Argument){.raw={.node=list.head,.remaining=n},.pasted=list};
         if(event==CLOSE)return 1;
         arg++;list=(List){0};n=0;
     }
@@ -541,10 +679,10 @@ static int collect_raw(Context*c,const Function *fn,const U8*p,U32 *pos,U32 end,
 }
 int pp_macro_expand(const Replacement *r,const U8*p,U32 open,U32 end,U32 limit,
                     U32 file,U32 origin,U32 *after){
-    ntape=nquoted=0;
+    ntape=ngenerated=0;
     Context c={.file=file};
     U32 pos=open+1;
-    Cursor args[ARG_SLOTS];
+    Argument args[ARG_SLOTS];
     if(collect_raw(&c,&r->fn,p,&pos,end,origin,args)){
         Sink output={.final=1};
         if(substitute(&c,&r->fn,args,origin,&output,0)&&output.count&&may_call(output.last)){
