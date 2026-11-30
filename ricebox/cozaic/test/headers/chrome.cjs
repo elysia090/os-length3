@@ -196,7 +196,7 @@ async function main(){
   const checkEnumHeader=async()=>{
    const artifacts=process.env.ENUM_ORACLE_ARTIFACTS;
    if(!artifacts)return;
-   const files=['enum-full.c','local/sunrpc-debug.h','local/snmp.h'];
+   const files=['enum-full.c','local/sunrpc-debug.h','local/snmp.h','local/hw_breakpoint.h'];
    const f=files.map(file=>[file,fs.readFileSync(p.join(artifacts,file),'utf8')]);
    const r=await req(files[0],f);
    if(r.kind!=='object'||r.dependencies.join('|')!==files.join('|'))throw Error(JSON.stringify(r));
@@ -207,10 +207,20 @@ async function main(){
    fs.writeFileSync(object,bytes);
    cp.execFileSync(process.env.CC||'cc',[p.join(artifacts,'enum-full-driver.c'),object,'-o',app]);
    const actual=cp.execFileSync(app,{encoding:'utf8'}).trim();
-   if(actual!=='304 enum constants; ICMP limits 512 512')throw Error(actual);
+   if(actual!=='318 enum constants; ICMP limits 512 512')throw Error(actual);
    const stale=await req('main.c',[['main.c','enum { Fresh=9 };\nint f(void){return CTL_RPCDEBUG;}\n']]);
    if(stale.kind!=='reject'||!stale.diagnostic.reason.includes('unknown variable'))throw Error(JSON.stringify(stale));
-   return {sha:h(bytes),bytes:bytes.length,deps:r.dependencies,actual,stale:stale.diagnostic};
+   const mask='enum-or.c', m=await req(mask,[[mask,fs.readFileSync(p.join(artifacts,mask),'utf8')]]);
+   if(m.kind!=='object'||m.dependencies.join('|')!==mask)throw Error(JSON.stringify(m));
+   const maskBytes=Buffer.from(m.object);
+   if(!maskBytes.equals(fs.readFileSync(p.join(artifacts,'enum-or.o'))))
+    throw Error('unmatched native/browser typed mask object');
+   const maskObject=p.join(out,'enum-or.o'), maskApp=p.join(out,'verify-enum-or');
+   fs.writeFileSync(maskObject,maskBytes);
+   cp.execFileSync(process.env.CC||'cc',[p.join(artifacts,'enum-or-driver.c'),maskObject,'-o',maskApp]);
+   cp.execFileSync(maskApp);
+   return {sha:h(bytes),bytes:bytes.length,deps:r.dependencies,actual,stale:stale.diagnostic,
+           masks:{sha:h(maskBytes),bytes:maskBytes.length,typedCases:7}};
   };
   const checkNumericTail=async()=>{
    const file='numeric-tail.c';
@@ -582,6 +592,12 @@ async function main(){
                                  'conflicting macro definition',{file:'main.c',line:2,column:9}],
    numericTailOpenAcrossLine:[[['main.c','#define N 1/* a\n*/\n']],
                               'macro value must be a single integer or identifier token',{file:'main.c',line:1,column:11}],
+   enumOrUnsignedRange:[[['main.c','#include "bad.h"\n'],['bad.h','enum { A=-1 | 0u };\n']],
+                         'enumerator value is outside int',{file:'bad.h',line:1,column:10}],
+   enumOrMissingOperand:[[['main.c','enum { A=1 | };\n']],
+                          'expected one integer or earlier enumerator'],
+   enumOrNotLogical:[[['main.c','enum { A=1 || 2 };\n']],
+                      'expected } after enum constants'],
    maskedElifAfterElse:[[['main.c','#if 0\n#if 0\n#else\n#elif 1\n#endif\n#endif\n']],
                         '#elif after #else',{file:'main.c',line:4,column:1}],
   };

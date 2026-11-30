@@ -147,9 +147,11 @@ shadowing, pointer/array declarators and wider types are outside
 this subset. Typedef spelling does not change the generated ABI.
 Anonymous file-scope enum declarations introduce signed 32-bit
 `int` constants, not object types or linker symbols. Their initializers
-may use a supported integer or one-byte character literal or an earlier
-enumerator, with optional unary sign. Without an initializer, the
-first value is zero and subsequent values increment within `int`.
+use a supported integer or one-byte character literal or an earlier
+enumerator, with optional unary sign. A flat `|` chain of those atoms
+uses 32-bit C arithmetic conversions and must finally fit `int`.
+Without an initializer, the first value is zero and subsequent values
+increment within `int`.
 The names follow ordinary lexical scope, independently of struct tags;
 they can be used in scalar expressions, literal global initializers,
 and fixed local array lengths. Tagged or block-scope enums, enum

@@ -286,6 +286,7 @@ static int enum_value(U32 name,U32 *bits){
     if(bits)*bits=e->bits;
     return 1;
 }
+static U32 convert(U32 a,U32 b){return a==TY_UINT||b==TY_UINT?TY_UINT:TY_INT;}
 static int scalar_constant(U32 use,U32 *bits,U32 *uns){
     if(tok[use].kind==T_NUMBER){
         *bits=tok[use].value;
@@ -377,6 +378,19 @@ static void declare_pair(int alias_required){
     if(alias)bind_alias(alias,TY_PAIR+ntypes);
     if(!errmsg)pair[ntypes++]=p;
 }
+static int enumerator_atom(U32 *bits,U32 *ty){
+    const U32 at=tok[pos].offset;
+    const int minus=take('-');if(!minus)take('+');
+    U32 uns;
+    if(!scalar_constant(pos,bits,&uns)){fail(at,"expected one integer or earlier enumerator");return 0;}
+    ++pos;
+    *ty=uns?TY_UINT:TY_INT;
+    if(minus){
+        if(!uns&&*bits==0x80000000u){fail(at,"enumerator negation overflows int");return 0;}
+        *bits=0u-*bits;
+    }
+    return 1;
+}
 static void declare_enum(void){
     need('{',"only anonymous file-scope enum declarations are supported");
     U32 previous=0;
@@ -393,15 +407,15 @@ static void declare_enum(void){
         U32 bits;
         if(take('=')){
             const U32 at=tok[pos].offset;
-            const int minus=take('-');if(!minus)take('+');
-            U32 uns;
-            if(!scalar_constant(pos,&bits,&uns)){fail(at,"expected one integer or earlier enumerator");return;}
-            ++pos;
-            if(minus){
-                if(!uns&&bits==0x80000000u){fail(at,"enumerator negation overflows int");return;}
-                bits=0u-bits;
+            U32 ty;
+            if(!enumerator_atom(&bits,&ty))return;
+            /* Even an all-ones word must observe the remaining types. */
+            while(take('|')){
+                U32 rhs,right_ty;
+                if(!enumerator_atom(&rhs,&right_ty))return;
+                bits|=rhs;ty=convert(ty,right_ty);
             }
-            if(uns&&bits>0x7fffffffu){fail(at,"enumerator value is outside int");return;}
+            if(ty==TY_UINT&&bits>0x7fffffffu){fail(at,"enumerator value is outside int");return;}
         }else{
             if(!first&&previous==0x7fffffffu){fail(tok[name].offset,"implicit enumerator overflows int");return;}
             bits=first?0:previous+1u;
@@ -498,7 +512,6 @@ static int writable(U32 n){
     return v->kind==A_VAR||v->kind==A_INDEX||(v->kind==A_DATA&&!data[v->value].readonly)||
            (v->kind==A_MEMBER&&ast[v->ast1].kind==A_VAR);
 }
-static U32 convert(U32 a,U32 b){return a==TY_UINT||b==TY_UINT?TY_UINT:TY_INT;}
 static U32 expression(Build*,U32);
 static U32 unary(Build*);
 static U32 scalar_cast(Build*x,U32 ty,U32 at){

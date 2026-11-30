@@ -2808,3 +2808,61 @@ dependencies and replays after rejected extra tokens, duplicate
 spelling mismatch and multiline trivia. These are scoped
 observations and byte identities, not a total compiler or
 wall-time lower bound.
+
+## Flat bitwise OR in an integer enumerator initializer
+
+**Scope.** Extend the existing file-scope anonymous initializer with
+only a flat sequence of supported signed atoms separated by bitwise OR.
+There is no parenthesized subexpression, logical OR, additional binary
+operator or general constant evaluator. The integer and character
+tokens, optional unary sign, earlier-enumerator visibility, target
+word width and int representability rule are the existing ones.
+An enum declaration still introduces no enum-typed object or ABI.
+
+**Derivation.** Write an atom as (w,t), with its 32-bit word w and
+ordinary scalar type t. In the fixed representation, converting
+either operand to the common type preserves its word. Substituting
+this into bitwise OR gives (w_left | w_right, convert(t_left,t_right)),
+where convert is the existing usual arithmetic conversion for int
+and unsigned int. Fold this pair in source order with one
+accumulator, using the same atom reader for singleton and chained
+initializers. The folded result, not each atom, is where int
+representability is required. A valid enumerator is then of type
+int, even when the expression's type was unsigned.
+
+No atom can in general be ignored: inserting or changing bit 1
+among otherwise zero words changes the value, and a reference to a
+future name must still reject. In particular, even an already
+all-ones word needs the type of the rest: -1 | 0 fits int while
+-1 | 0u has the same bits but an unsigned value outside int. This
+is a lower bound on observing the relevant token/type distinctions,
+not on doing an OR machine instruction for every mathematical input.
+The implementation keeps only the current word/type and one atom;
+there is no AST detour, source staging or replay evaluator. A resolved
+enum word is substituted into the same existing typed-literal
+emitter, so added target instructions, storage and relocations are
+exactly zero relative to the identical direct-literal program.
+
+**Replay.** With the complete unmodified pinned linux/hw_breakpoint.h
+through its normal quoted include, the native coverage run observes
+16 atom reads, two OR folds and 14 enum bindings. These are inert
+numeric declarations, with no debugger or hardware interaction.
+The actual host GCC 14.2 fold uses the word OR at 0x1b4c5, and
+Clang/lld 19.1.7 Wasm has the word/type joins at 0x1b2e and 0x1b43
+after reading the right atom. The fixture returning the derived
+constant 7 has the same 816-byte ELF as the previous compiler's
+typed literal, with b8 07 00 00 00 in the same function and no
+relocations. Seven signed, unsigned, chained and saturation cases
+(including Muk's 4 | 0x10 expression) share a 1,088-byte numeric
+equivalent and reject unsigned overflow, missing operands and
+out-of-scope syntax without clobbering previous artifacts.
+
+The strict GCC 16.2 reference and native/Chrome candidate check all
+14 constants in the exact new header together with the two earlier
+raw headers (318 enum values, plus both prior ICMP limits). The
+12,400-byte object is identical to numeric substitution and matches
+the actual sandboxed Chrome Worker. GNU Make 4.4.1's W=2 to W=8
+header edit changes the seed and derived values 3→9 and 7→13,
+rebuilding only the affected translation unit and app. The previous
+raw SNMP edit and old objects remain unchanged in their scopes.
+This is not an all-ISA, compile-time or wall-time bound.
