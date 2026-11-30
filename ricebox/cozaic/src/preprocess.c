@@ -116,8 +116,11 @@ AliasToken pp_alias_token(const Replacement *r){
         }while(next&&pp_is_alias(next));
     }
     if(!next)return (AliasToken){.text=text,.length=length,.kind=ALIAS_UNBOUND};
-    if(next->size&PP_SPECIAL)return (AliasToken){.replacement=next,
-        .kind=pp_is_function(next)?ALIAS_FUNCTION:ALIAS_GROUP};
+    if(next->size&PP_SPECIAL){
+        if(pp_is_operator(next))return (AliasToken){.text=next->bytes,
+            .length=pp_operator_length(next),.kind=ALIAS_OPERATOR};
+        return (AliasToken){.replacement=next,.kind=pp_is_function(next)?ALIAS_FUNCTION:ALIAS_GROUP};
+    }
     return (AliasToken){.text=next->bytes,.length=next->size,.kind=ALIAS_NUMBER};
 }
 static void forget_macro(const U8*p,U32 n){
@@ -229,6 +232,12 @@ static void define_macro(const U8*p,U32 a,U32 end,U32 file){
     if(grouped){
         size=group_definition(p,value,end,file,&group);
         if(!size)return;
+    }else if(file!=NO_FILE&&a<end&&pp_operator_head(p[a])){
+        const U32 n=1+(a+1<end&&pp_operator_tail(p[a],p[a+1]));
+        if(!is_end(p,a+n,end)){
+            error(file,value,"operator macro requires one bounded bitwise or logical punctuator");return;
+        }
+        size=PP_OPERATOR|n;
     }else{
         while(a<end&&(ident(p[a])||dec(p[a])))a++;
         const U32 n=a-value;
@@ -248,7 +257,7 @@ static void define_macro(const U8*p,U32 a,U32 end,U32 file){
     if(prior>=0){
         const Replacement *r=&macros[prior].replacement;
         if(r->size!=size||(grouped?!same_group(r,&group):
-           !equal(alias?raw+r->alias.offset:r->bytes,p+value,size&~PP_ALIAS)))
+           !equal(alias?raw+r->alias.offset:r->bytes,p+value,size&~(PP_ALIAS|PP_OPERATOR))))
             error(file,start,"conflicting macro definition");
         return;
     }
@@ -258,7 +267,7 @@ static void define_macro(const U8*p,U32 a,U32 end,U32 file){
     copy(m->name,p+start,name_n);
     if(grouped)m->replacement.group=group;
     else if(alias)m->replacement.alias=(Alias){(U32)(p-raw)+value,(U8)slot};
-    else copy(m->replacement.bytes,p+value,size);
+    else copy(m->replacement.bytes,p+value,size&~PP_OPERATOR);
 }
 static void undef_macro(const U8*p,U32 a,U32 end,U32 file){
     const U32 start=space(p,a,end), stop=name_end(p,start,end);
@@ -366,7 +375,7 @@ static void include_file(const U8*p,U32 a,U32 end,U32 file,U32 off){
 }
 static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled){
     const U32 line_start=a;
-    U32 base=a;
+    U32 base=a,single_end=~0u;
     while(a<end&&!err){
         unsigned c=p[a];
         if(q->comment){
@@ -386,6 +395,11 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled){
             /* Do not expand a substring of a preprocessor number. */
             a++;
             while(a<end&&pp_number_tail(p[a-1],p[a]))a++;
+        }else if(c=='&'||c=='|'){
+            /* Only a single & or | can absorb the start of an
+             * operator replacement. Scan a run once, left-to-right. */
+            if(a+1<end&&pp_operator_tail(c,p[a+1]))a+=2;
+            else single_end=++a;
         }else if(ident(c)){
             U32 id=a++;
             while(a<end&&(ident(p[a])||dec(p[a])))a++;
@@ -410,6 +424,9 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled){
                         case ALIAS_NUMBER:
                             text=t.text;length=t.length;
                             goto scalar_object;
+                        case ALIAS_OPERATOR:
+                            text=t.text;length=t.length;
+                            goto operator_object;
                         case ALIAS_UNBOUND:
                         case ALIAS_CYCLE:
                             put(p+base,id-base,q->file,base,1);
@@ -424,6 +441,11 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled){
                             callee=t.replacement;
                             goto grouped_object;
                         }
+                    }
+                    if(pp_is_operator(r)){
+                        if(a<end&&(p[a]=='\''||p[a]=='"')&&literal_prefix(p+id,a-id,p[a]))continue;
+                        length=pp_operator_length(r);
+                        goto operator_object;
                     }
                     if(pp_is_group(r))goto grouped_object;
 function_object: {
@@ -449,6 +471,20 @@ grouped_object:
                     if(!pp_group_emit(callee,q->file,id))break;
                     base=a;
                     continue;
+operator_object: {
+                        const U32 lead=text[0];
+                        const int left=single_end==id&&p[id-1]==lead;
+                        const int right=length==1&&a<end&&pp_operator_tail(lead,p[a]);
+                        put(p+base,id-base,q->file,base,1);
+                        U8 *out=append(length+left+right,q->file,id,0);
+                        if(!out)break;
+                        if(left)*out++=' ';
+                        *out++=(U8)lead;
+                        if(length==2)*out=text[1];
+                        else if(right)*out=' ';
+                        base=a;
+                        continue;
+                    }
                 }
 scalar_object:
                 put(p+base,id-base,q->file,base,1);

@@ -141,7 +141,10 @@ async function main(){
     'int main(void) {return signed_group_err()!=-1 || signed_group_bad_argument()!=-2 || signed_group_case()!=4 || signed_group_unsigned()!=4294967295u;}\n'],
    ['minimum_group','minimum_group','-2147483648 -15 4',
     'int minimum_group_value(void), minimum_group_edge(void), minimum_group_case(void);\n'+
-    'int main(void) {return minimum_group_value()!=(-2147483647-1) || minimum_group_edge()!=-15 || minimum_group_case()!=4;}\n']
+    'int main(void) {return minimum_group_value()!=(-2147483647-1) || minimum_group_edge()!=-15 || minimum_group_case()!=4;}\n'],
+   ['iso646','iso646','20 1 0 1 7',
+    'int iso646_bits(int, int), iso646_truth(int, int), iso646_branch(void);\n'+
+    'int main(void) {return iso646_bits(7,2)!=20 || iso646_truth(0,0)!=1 || iso646_truth(0,1)!=0 || iso646_truth(2,3)!=1 || iso646_branch()!=7;}\n']
   ];
   for(const [stem,header,actual,driver] of conditionalCases){
    const conditioned=await req(stem+'.c',sources), deps=[stem+'.c','local/'+header+'.h'];
@@ -290,6 +293,21 @@ async function main(){
    return {values:want,deps:q.dependencies};
   };
   results.minimumQuotes=await checkMinimumQuotes();
+  const iso646Picks=[
+   ['value &= bits',6,4,'and_eq',0],['value ^= 3',6,6,'xor_eq',0],[')||(a && b)',1,9,'or',0]
+  ];
+  results.iso646Preprocessed=await checkAliasSpelling('iso646',iso646Picks,'iso646');
+  const checkOperatorSeams=async()=>{
+   const file='operator-seams.c',header='local/iso646.h';
+   const source='#include "local/iso646.h"\n&bitand&\n&&bitand&&\n||bitor||\nnot=\n'+
+                '#define RAW(x) #x\n#define SPELL(x) RAW(x)\nRAW(bitand)\nSPELL(bitand)\n';
+   const r=await req(file,[[file,source],[header,sources.get(header)]],[]);
+   const want=['& & &','&&& &&','||| ||','! =','"bitand"','"&"'];
+   if(r.kind!=='preprocessed'||r.dependencies.join('|')!==[file,header].join('|')||
+      JSON.stringify(r.text.trim().split(/\n+/).filter(Boolean))!==JSON.stringify(want))throw Error(JSON.stringify(r));
+   return {values:want,deps:r.dependencies};
+  };
+  results.operatorSeams=await checkOperatorSeams();
   const cut=String.fromCharCode(92)+'\n', cutCRLF=String.fromCharCode(92)+'\r\n';
   const variants={
    system:[[['main.c','#include <stdio.h>\n']],'only quoted'],
@@ -420,6 +438,12 @@ async function main(){
                         'signed integer overflow',{file:'bad.h',line:2,column:5}],
    differenceOutsideC:[[['main.c','#define G (-1-0x7fffffffffffffff)\nint f(void){return G;}\n']],
                         'integer literal outside 32-bit subset',{file:'main.c',line:2,column:20}],
+   operatorList:[[['main.c','#define OP & &\n']],
+                 'operator macro requires one bounded',{file:'main.c',line:1,column:12}],
+   operatorInCondition:[[['main.c','#include "bad.h"\n'],['bad.h','#define OP !=\n#define A OP\n#if A\n#endif\n']],
+                        'expected conditional operand',{file:'bad.h',line:3,column:5}],
+   assignmentInCondition:[[['main.c','#include "bad.h"\n'],['bad.h','#define OP &=\n#define A OP\n#if 1 || (1 A 2)\n#endif\n']],
+                          'unsupported conditional expression token',{file:'bad.h',line:3,column:13}],
    maskedElifAfterElse:[[['main.c','#if 0\n#if 0\n#else\n#elif 1\n#endif\n#endif\n']],
                         '#elif after #else',{file:'main.c',line:4,column:1}],
   };
@@ -452,6 +476,8 @@ async function main(){
   await checkAliasSpelling('signed_group',signedGroupPicks,'signed_group');
   await checkAliasSpelling('minimum_group',minimumGroupPicks,'minimum_group');
   await checkMinimumQuotes();
+  await checkAliasSpelling('iso646',iso646Picks,'iso646');
+  await checkOperatorSeams();
   for(const [stem] of conditionalCases){
    const repeatCond=await req(stem+'.c',sources);
    if(repeatCond.kind!=='object'||h(Buffer.from(repeatCond.object))!==results[stem].sha)

@@ -135,7 +135,13 @@ locations, not their widths. Grouped values follow the existing
 and driver do not gain 64-bit C values. Additional binary or unary
 operators, identifiers inside a group, repeated signs, nested
 parentheses, comment trivia inside the group, other token lists
-and grouped command-line macros are unsupported. An identifier
+and grouped command-line macros are unsupported. A source definition
+can also contain exactly one of the eleven C11 `<iso646.h>` operator
+spellings: `&`, `|`, `^`, `~`, `!`, `&&`, `||`, `!=`, `&=`, `|=`, or `^=`.
+The complete pinned header works through a quoted include.
+Conditions use their existing grammar, so compound assignment
+is still rejected there. Other punctuation replacements, lists
+and command-line operators are unsupported. An identifier
 alias follows the current explicit
 macro table when used in ordinary source or `#if`/`#elif`, not when
 defined. An undefined or first repeated identifier survives in the
@@ -143,8 +149,9 @@ ordinary output and becomes zero in a condition. The `defined`
 operator observes the named binding without following it. This does
 not introduce implicit predefines, `_Pragma`, or command-line aliases.
 Function-macro argument prescan and rescan also accept aliases that
-end in a plain or grouped integer, empty replacement, or ordinary
-identifier unbound in the current explicit macro table. Unknown double-underscore and
+end in a plain or grouped integer, one admitted operator, empty
+replacement, or ordinary identifier unbound in the current explicit
+macro table. Unknown double-underscore and
 underscore-uppercase names and cycles still reject there. A one-token
 alias to a function macro is admitted in ordinary source and rescan
 only when its target is enabled and its complete invocation is in

@@ -456,6 +456,74 @@ type_only
 invalid_minimum_flag = run(cozaic+['-DG=(-1-2)']+flags,data=b'G\n',status=1,settings=clean)
 assert not invalid_minimum_flag.stdout and b'invalid command-line integer macro' in invalid_minimum_flag.stderr
 
+iso646 = (fixture/'local/iso646.h').read_bytes()
+operator_uses = b"""#define RAW(x) #x
+#define FORWARD(x) RAW(x)
+#define RAW_PASTE(a,b) a##b
+#define PASTE(a,b) RAW_PASTE(a,b)
+#define ROOT LEAF
+#define LEAF and
+#define L &
+#define U |
+#define u8 ^
+RAW(ROOT)
+FORWARD(ROOT)
+RAW_PASTE(ROOT,_tail)
+RAW_PASTE(R,OOT)
+PASTE(ROOT,)
+PASTE(bitand,bitand)
+PASTE(bitand,=)
+PASTE(,ROOT)
+L'a' U"x" u8"y"
+#if defined(ROOT) and not defined(MISSING) and (1 not_eq 2) and (1 or(0 ROOT(1/0)))
+direct
+#endif
+#undef and
+#define and ||
+#if 0 ROOT 1
+late
+#endif
+FORWARD(ROOT)
+#undef and
+#define and 7
+FORWARD(ROOT)
+#undef and
+ROOT
+"""
+operator_expected = [b'"ROOT"',b'"&&"',b'ROOT_tail',b'&&',b'&&',b'&&',b'&=',b'&&',
+                     b"L'a'",b'U"x"',b'u8"y"',b'direct',b'late',b'"||"',b'"7"',b'and']
+same(iso646+operator_uses,operator_expected)
+same(b'#define F(x) x\n#define X &\n#define A X\nF(&A&)\nF(&&A&&)\n',
+     [b'&',b'&',b'&',b'&&',b'&',b'&&'])
+same(b'#define OP &=\n#define OP &= // Tails do not change the token.\nOP\n',[b'&='])
+same(b'#if 0\n#define BAD & &\n#endif\nok\n',[b'ok'])
+invalid_operator_flag=run(cozaic+['-DOP=^']+flags,data=b'OP\n',status=1,settings=clean)
+assert not invalid_operator_flag.stdout and b'invalid command-line integer macro' in invalid_operator_flag.stderr
+
+# For each allowed replacement, independently retokenize the two
+# seams and check that we add a space if and only if it is needed.
+spellings = (b'&',b'&&',b'&=',b'|',b'||',b'|=',b'!',b'!=',b'^',b'^=',b'~')
+lefts = (b'',b'&',b'&&',b'&&&',b'&&&&',b'&=',b'|',b'||',b'|||',b'|=',b'!',b'^',b'~',b'=',b'(')
+rights = (b'',b'=',b'&',b'&&',b'&=',b'|',b'||',b'|=',b'!',b'^',b'~',b')',b'.')
+seam_cases=0
+for index,spelling in enumerate(spellings):
+    source = b'#define OP '+spelling+b'\n#define A OP\n'
+    wants = []
+    for j,left in enumerate(lefts):
+        for k,right in enumerate(rights):
+            name=b'A' if (index+j+k)&1 else b'OP'
+            source+=left+name+right+b'\n'
+            left_tokens,right_tokens=token.findall(left),token.findall(right)
+            before=b' ' if token.findall(left+spelling)!=left_tokens+[spelling] else b''
+            after=b' ' if token.findall(spelling+right)!=[spelling]+right_tokens else b''
+            wants.append(left+before+spelling+after+right)
+    # Both the expected C11 token sequence and exact minimal fences.
+    same(source)
+    got=run(cozaic+flags,data=source,settings=clean).stdout.strip().splitlines()
+    assert got==wants,(spelling,[(a,b) for a,b in zip(got,wants) if a!=b][:4])
+    seam_cases+=len(wants)
+
+
 rescan_alias_outside = (
     (b'#define A B\n#define B A\n#define F() A\nF()\n', [b'A'], b'cyclic object alias'),
     (b'#define F(x) x\n#define A F\nA\n', [b'F'], b'same token cursor'),
@@ -520,6 +588,9 @@ if a.reference_root:
     private_include = root/'usr/lib/gcc'/target/version/'include'
     system = [f'--sysroot={root}','-nostdinc','-isystem',str(root/'usr/include'),
               '-isystem',str(private_include)]
+    assert iso646==(root/'usr/include/iso646.h').read_bytes()
+    ops = run(gcc+system+flags,data=b'#include <iso646.h>\n#include <iso646.h>\n'+operator_uses).stdout
+    assert token.findall(ops)==operator_expected
     grouped_use = b"""#if INT_LEAST32_MAX == 0x7fffffff && !(-1 < UINT_LEAST32_MAX)
 selected
 #endif
@@ -1254,6 +1325,16 @@ int main(void) {
                         b'(-1UL)', b'(-NAME)', b'(- /* trivia */ 1)', b'(-1- /* trivia */ 1)',
                         b'(-1+2)', b'(-1-NAME)', b'(-1--2)', b'(-1-2L)', b'(-0xE-1)',
                         b'(-1-)', b'(-'+b'0'*25+b'-1)', b'(-1-'+b'0'*25+b')')),
+        *((b'#define OP '+value+b'\n', b'operator macro requires one bounded')
+          for value in (b'& &',b'&||',b'&&&',b'||=',b'~=',b'!= 1',b'^&',b'!a')),
+        (b'#define OP +\n', b'macro value must be a single integer or identifier token'),
+        (b'#define OP <<\n', b'macro value must be a single integer or identifier token'),
+        (b'#define OP &\n#define OP &&\n', b'conflicting macro definition'),
+        (b'#define OP ^=\n#if 1 OP 1\n#endif\n', b'unsupported conditional expression token'),
+        (b'#define OP &=\n#define A OP\n#if 1 || (1 A 2)\n#endif\n', b'unsupported conditional expression token'),
+        (b'#define OP |\n#if OP\n#endif\n', b'expected conditional operand'),
+        (b'#define OP &\n#define RAW(a,b) a##b\n#define CAT(a,b) RAW(a,b)\nCAT(OP,|)\n',
+         b'macro token paste must form exactly one'),
         (b'#define G (1)\n#define G ( 1 )\n', b'conflicting macro definition'),
         (b'#define G (01U)\n#define G (1U)\n', b'conflicting macro definition'),
         (b'#define G (1)\n#if G 2\n#endif\n', b'unexpected conditional expression token'),
@@ -1387,6 +1468,51 @@ minimum_group.o: minimum_group.c
         assert run(['./app'],w).stdout==b'-2147483647 -15 8 6\n'
         run([*cmd,'-q'],w)
 
+# A complete unedited standard header, not extracted definitions.
+with tempfile.TemporaryDirectory(prefix='cozaic-iso646-') as tmp:
+    for name, cc in (('candidate',cozaic),('reference',gcc)):
+        w=Path(tmp)/name
+        (w/'local').mkdir(parents=True)
+        for path in ('iso646.c','local/iso646.h'):
+            shutil.copyfile(fixture/path,w/path)
+        (w/'other.c').write_text('int unrelated(void) { return 6; }\n')
+        (w/'driver.c').write_text(r"""#include <stdio.h>
+int iso646_bits(int, int), iso646_truth(int, int), iso646_branch(void), unrelated(void);
+int main(void) {
+    printf("%d %d %d %d %d %d\n", iso646_bits(7,2), iso646_truth(0,0),
+           iso646_truth(0,1), iso646_truth(2,3), iso646_branch(), unrelated());
+}
+""")
+        (w/'Makefile').write_text("""app: iso646.o driver.o other.o
+	$(LINKER) -o $@ $^
+iso646.o: iso646.c
+	$(COMPILER) -c $< -MMD
+%.o: %.c
+	$(LINKER) -c $<
+-include iso646.d
+""")
+        for path in w.rglob('*'):
+            if path.is_file():os.utime(path,(epoch,epoch))
+        cmd=[make,'-rR','--no-print-directory','app','COMPILER='+shlex.join(cc),'LINKER='+oracle]
+        deps=b'iso646.o: iso646.c local/iso646.h\n'
+        run(cmd,w)
+        assert (w/'iso646.d').read_bytes()==deps
+        assert run(['./app'],w).stdout==b'20 1 0 1 7 6\n'
+        run([*cmd,'-q'],w)
+        outputs=('iso646.o','driver.o','other.o','app')
+        for file in outputs:os.utime(w/file,(epoch+1,epoch+1))
+        header=w/'local/iso646.h'
+        updated,count=re.subn(rb'(?m)^(#define xor_eq[ \t]+)\^=$',rb'\g<1>&=',header.read_bytes())
+        assert count==1
+        header.write_bytes(updated)
+        os.utime(header,(epoch+2,epoch+2))
+        run([*cmd,'-q'],w,status=1)
+        run(cmd,w)
+        assert {file for file in outputs if (w/file).stat().st_mtime_ns!=(epoch+1)*10**9}=={'iso646.o','app'}
+        assert (w/'iso646.d').read_bytes()==deps
+        assert run(['./app'],w).stdout==b'23 1 0 1 7 6\n'
+        run([*cmd,'-q'],w)
+
 # Exercise an actual Make PP pipeline without presuming Cozaic can
 # lower C string values. The linked values use the external C compiler.
 with tempfile.TemporaryDirectory(prefix='cozaic-stringification-') as tmp:
@@ -1427,4 +1553,5 @@ print(f'PASS: GCC {version} C11 tokens, 192 fixed/128 variadic/192 quoted/192 pa
       '192 seeded alias starts, 128-slot cycle and pinned libevent/musl/lzma predicates; '
       'scalar/name/callable aliases, stdint groups and full eti.h signed groups with exact Make edits; '
       f'32 difference shapes, {len(matrix_want)} typed differences; '
+      f'complete iso646.h, {seam_cases} minimal operator seams; '
       'rejection preserves outputs')

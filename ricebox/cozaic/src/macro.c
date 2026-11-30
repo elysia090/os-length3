@@ -703,6 +703,7 @@ static int expand(Context *c,Cursor r,Sink *out,U32 depth){
                         const AliasToken terminal=pp_alias_token(v);
                         switch(terminal.kind){
                         case ALIAS_NUMBER: break;
+                        case ALIAS_OPERATOR: kind=PUNCT;break;
                         case ALIAS_UNBOUND:
                             /* Do not silently treat unknown implementation
                              * spellings (e.g. __LINE__, _Pragma) as C names. */
@@ -723,6 +724,10 @@ static int expand(Context *c,Cursor r,Sink *out,U32 depth){
                             goto group_terminal;
                         }
                         text=terminal.text;length=terminal.length;
+                        goto object_terminal;
+                    }
+                    if(pp_is_operator(v)){
+                        length=pp_operator_length(v);kind=PUNCT;
                         goto object_terminal;
                     }
                     if(pp_is_group(v))goto group_terminal;

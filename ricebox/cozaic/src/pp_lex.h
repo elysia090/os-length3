@@ -11,6 +11,14 @@ static inline int pp_number_tail(U32 prior,U32 next){
     return ident(next)||dec(next)||next=='.'||
            ((next=='+'||next=='-')&&((prior|32u)=='e'||(prior|32u)=='p'));
 }
+/* Exactly the one- and two-byte bitwise/logical spellings in C11
+ * <iso646.h>, not a general object replacement token list. */
+static inline int pp_operator_head(U32 c){
+    return c=='&'||c=='|'||c=='^'||c=='!'||c=='~';
+}
+static inline int pp_operator_tail(U32 c,U32 d){
+    return (d=='='&&c!='~')||(d==c&&(c=='&'||c=='|'));
+}
 static inline U32 name_end(const U8*p,U32 a,U32 end){
     if(a==end||!ident(p[a]))return a;
     while(++a<end&&(ident(p[a])||dec(p[a]))){}

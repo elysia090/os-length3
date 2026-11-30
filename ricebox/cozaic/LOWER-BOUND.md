@@ -1848,6 +1848,80 @@ and malformed or out-of-scope requests preserve existing
 object/sidecar files. These are header extracts on Cozaic,
 not a full `stdint.h` compile or a 64-bit ordinary C claim.
 
+## One operator token, with the complete C11 alternative-spelling header
+
+**Boundary.** The complete pinned musl `iso646.h` is an unedited
+267-byte quoted include in the fixture, including both guards.
+All eleven standard alternative operators already have ordinary
+C backend operations. Source objects may replace a name by
+exactly one of those punctuators, independent of the name.
+There is no builtin header lookup, general punctuator/list
+replacement, operator driver flag, or new ABI. The three
+compound assignments remain forbidden in `#if`.
+
+**Minimal serialized segment.** Let the replacement have
+length `n` (one or two bytes). At the final plain-text boundary
+it must preserve its spelling and the two neighbouring tokens.
+The [longest-token rule](https://gcc.gnu.org/onlinedocs/cpp/Tokenization.html)
+forces byte separation on the left only when the original
+last token is a single `&` or `|` matching the replacement's
+initial byte. A last-byte check alone is wrong: `&X` with
+`X=&` needs a space, while `&&X` does not. A prefix of three
+ampersands ends in a single token again. The existing file
+scan records the endpoint of a single token as it moves
+forward; it need not go backwards over these runs.
+
+On the right, a two-byte admitted token cannot extend, and
+a one-byte operator needs a separator iff the following byte
+would extend it. The admitted pairs are `&&`, `||`, `!=`,
+`&=`, `|=`, and `^=`. A matching neighbour changes the
+maximally-munched token if either necessary separator is
+omitted. No other seam among these ASCII tokens can join.
+Thus, with these original neighbours and a distinct final
+buffer, the segment needs exactly `n + left + right` bytes.
+One reservation writes the required spaces and operator
+bytes directly; the one-/two-byte case has no resolved
+text copy loop or staging buffer.
+
+**Lookup, typed use and observation.** One spare tag in the
+old size word distinguishes inline punctuation from inline
+number/empty; existing macro and terminal records do not
+grow. Direct and alias use take the same terminal. An alias
+walk still sees the current macro table, and retains no
+resolved target across `#undef`. The conditional scanner
+feeds the borrowed spelling to its existing punctuator
+dispatch; the source cursor advanced over the name, not its
+expanded bytes. The same precedence, signedness, short
+circuit and diagnostic rules then apply. The function macro
+sink receives one ordinary punctuator, not a number or a
+new lookup candidate. Raw `#`/`##` still observe the name, and
+a genuinely pasted name can be resolved in the normal
+rescan. For example `RAW(bitand)` is `"bitand"`, a
+forwarded stringify is `"&"`, and two expanded `&` tokens
+paste to `&&` only through a real `##`.
+
+**Entry witnesses.** A dynamic trace records one replacement
+reservation for each direct/alias ordinary use, one lexer
+operator transition for each conditional use, one punctuator
+in an ordinary function macro argument/body, and none for
+raw stringification. Native `append` at `0x6533` and Wasm
+`0x13a6c` reserve the complete segment. Native optionally
+stores the left space at `0x655b`, the operator's first byte
+at `0x6567`, then either its second byte or the right space.
+Wasm uses `0x13a82/0x13a91/0x13ab7` for those three stores.
+There is no byte-copy loop on this bounded writer.
+The previous compiler refuses the real
+header, but its backend produces the same ELF on the
+expanded C, identifying the change as a preprocessor capability.
+Pinned GCC 16.2 and 2,145 seam cases agree by tokens and
+verify the exact necessary spaces. Make 4.4.1 rebuilds only
+the affected object and app after changing one operator token.
+Native and sandboxed Chrome 142 match the 1160-byte object,
+268-byte expanded text, dependencies and use-site positions;
+36 prior native object/preprocessing artifacts are unchanged.
+Rejected sources never replace an existing object/sidecar.
+These checks are not a wall-time or generic lexer optimum.
+
 ## Function macro prescan without staging the substituted text
 
 **Contract and workload.** This slice supports same-line fixed-arity

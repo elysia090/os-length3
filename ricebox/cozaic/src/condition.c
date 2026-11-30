@@ -207,7 +207,7 @@ static void scan(Expr *e){
         if(a==end||line_comment(p,a,end)){
             e->next=end;e->token=END;return;
         }
-        const U32 c=p[a];
+        U32 c=p[a],other,extra=0;
         if(dec(c)){
             e->token=NUMBER;
             e->error=integer(p,&a,end,&e->literal.number);
@@ -243,6 +243,9 @@ static void scan(Expr *e){
                     case ALIAS_NUMBER:
                         text=t.text;length=t.length;
                         goto integer_primary;
+                    case ALIAS_OPERATOR:
+                        text=t.text;length=t.length;
+                        goto operator_primary;
                     case ALIAS_UNBOUND:
                     case ALIAS_CYCLE:
                         return; /* identifier, then zero */
@@ -253,6 +256,10 @@ static void scan(Expr *e){
                         replacement=t.replacement;
                         goto grouped_primary;
                     }
+                }
+                if(pp_is_operator(replacement)){
+                    length=pp_operator_length(replacement);
+                    goto operator_primary;
                 }
                 if(pp_is_function(replacement)){
                     const U32 next=e->next=condition_space(e,e->next);
@@ -269,9 +276,15 @@ integer_primary:
             if(!length)continue;
             e->error=integer_token(text,length,&e->literal.number);
             return;
+operator_primary:
+            /* Expansion advances the name, not the borrowed spelling. */
+            c=text[0];other=length==2?text[1]:0;
+            goto punctuation;
         }
-        U32 other=a+1<end?p[a+1]:0;
+        other=a+1<end?p[a+1]:0;
+        extra=1;
         e->next=a+1;
+punctuation:
         switch(c){
         case '(':e->token=OPEN;return;
         case ')':e->token=CLOSE;return;
@@ -288,7 +301,7 @@ integer_primary:
             }
             break;
         case '!':case '=':
-            if(other=='='){e->token=c=='!'?NE:EQ;++e->next;return;}
+            if(other=='='){e->token=c=='!'?NE:EQ;e->next+=extra;return;}
             if(c=='!'){e->token=NOT;return;}
             break;
         case '<':case '>':
@@ -297,7 +310,7 @@ integer_primary:
             e->next+=other=='=';
             return;
         case '&':case '|':
-            if(other==c){e->token=c=='&'?AND:OR;++e->next;return;}
+            if(other==c){e->token=c=='&'?AND:OR;e->next+=extra;return;}
             if(other!='='){e->token=c=='&'?BIT_AND:BIT_OR;return;}
             break;
         case '^':case '~':

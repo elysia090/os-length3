@@ -6,7 +6,8 @@ enum { PP_MACRO_TEXT=16, PP_MACRO_CAP=128, PP_TEXT_CAP=128*1024 };
 #define PP_FUNCTION (1u<<31)
 #define PP_ALIAS (1u<<30)
 #define PP_GROUP (1u<<29)
-#define PP_SPECIAL (PP_FUNCTION|PP_ALIAS|PP_GROUP)
+#define PP_OPERATOR (1u<<28)
+#define PP_SPECIAL (PP_FUNCTION|PP_ALIAS|PP_GROUP|PP_OPERATOR)
 typedef struct {
     U32 definition;
     unsigned short first,used,quoted,pasted;
@@ -33,10 +34,10 @@ const U8 *pp_group_number(const Replacement *r,U32 part);
 int pp_group_emit(const Replacement *r,U32 file,U32 origin);
 
 /* Lookup alone is also used by defined: it never follows an alias.
- * Plain object sizes include empty (0); a tagged size gives the length
- * of a function definition or aliased identifier, or the group shape. */
+ * Plain object sizes include empty (0); the tag selects function,
+ * alias, group shape or inline operator spelling. */
 const Replacement *pp_replacement(const U8 *name,U32 length);
-enum AliasKind { ALIAS_NUMBER, ALIAS_UNBOUND, ALIAS_CYCLE, ALIAS_FUNCTION, ALIAS_GROUP };
+enum AliasKind { ALIAS_NUMBER, ALIAS_UNBOUND, ALIAS_CYCLE, ALIAS_FUNCTION, ALIAS_GROUP, ALIAS_OPERATOR };
 typedef struct {
     union { const U8 *text; const Replacement *replacement; };
     U32 length;
@@ -62,6 +63,8 @@ int pp_macro_commit(U32 size,U32 file,U32 offset);
 static inline int pp_is_function(const Replacement*r){return (r->size&PP_FUNCTION)!=0;}
 static inline int pp_is_alias(const Replacement*r){return (r->size&PP_ALIAS)!=0;}
 static inline int pp_is_group(const Replacement*r){return (r->size&PP_GROUP)!=0;}
+static inline int pp_is_operator(const Replacement*r){return (r->size&PP_OPERATOR)!=0;}
+static inline U32 pp_operator_length(const Replacement*r){return r->size&~PP_OPERATOR;}
 static inline U32 pp_group_length(const Replacement*r,U32 part){
     return (r->size>>(part*GROUP_RHS_SHIFT))&GROUP_LENGTH_MASK;
 }
