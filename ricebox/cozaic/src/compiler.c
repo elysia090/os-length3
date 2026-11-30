@@ -27,8 +27,12 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
 enum { TY_INT=0,TY_UINT=1,TY_VOID=2,TY_PAIR=3 };
 enum { T_END=0,T_ID=256,T_NUMBER,T_INT,T_UNSIGNED,T_VOID,T_RETURN,T_IF,T_ELSE,T_WHILE,T_FOR,T_CONST,
        T_BREAK,T_CONTINUE,T_EXTERN,T_TYPEDEF,T_STRUCT,T_LOG_AND,T_LOG_OR,T_EQ,T_NE,T_LE,T_GE,T_SHL,T_SHR,T_INC,T_DEC,
-       T_ADD_EQ,T_SUB_EQ,T_MUL_EQ,T_DIV_EQ,T_REM_EQ,T_AND_EQ,T_OR_EQ,T_XOR_EQ,T_SHL_EQ,T_SHR_EQ,T_ENUM };
-typedef struct {U32 offset,value; U16 len,kind; U8 uns;} Tok;
+       T_ADD_EQ,T_SUB_EQ,T_MUL_EQ,T_DIV_EQ,T_REM_EQ,T_AND_EQ,T_OR_EQ,T_XOR_EQ,T_SHL_EQ,T_SHR_EQ,T_ENUM,
+       T_UNSIGNED_NUMBER };
+/* A numeric kind already distinguishes the signed and unsigned cases.
+ * No out-of-line flag or decoding on the other token kinds. */
+typedef struct {U32 offset,value; U16 len,kind;} Tok;
+_Static_assert(sizeof(Tok)==12&&T_UNSIGNED_NUMBER<=0xffffu,"direct token fields fit 12 bytes");
 typedef struct {U32 n,cap; U8 *p;} Buf;
 static U8 source[LIM_INPUT+1], output[LIM_OUT], code[LIM_CODE];
 static Tok tok[LIM_TOKENS];
@@ -127,7 +131,7 @@ static inline U64 scan_power_integer(const U8 *p,U32 *cursor,U32 *look,U32 shift
 static void lex(void){
     U32 s=0;nt=0;
     while(s<source_len&&!errmsg){
-        const U32 a=s;U32 c=source[s++],k=c,v=0,u=0;
+        const U32 a=s;U32 c=source[s++],k=c,v=0;
         if(ws(c))continue;
         if(c=='/'&&source[s]=='/'){while(s<source_len&&source[s]!='\n'){if(source[s++]>=128)fail(s-1,"non-ASCII source byte");}continue;}
         if(c=='/'&&source[s]=='*'){
@@ -142,7 +146,7 @@ static void lex(void){
         }else if(digit(c)){
             U64 n;
             const U32 after_zero=c=='0'?source[s]:0;
-            U32 look;
+            U32 look,u=0;
             if((after_zero|32u)=='x'){
                 const U32 begin=++s;look=source[s];
                 n=scan_power_integer(source,&s,&look,4);
@@ -158,7 +162,7 @@ static void lex(void){
             }
             if((look|32u)=='u'){look=source[++s];u=1;}
             if(n>0xffffffffull||(!u&&n>0x7fffffffull)||letter(look)||digit(look)){fail(a,"integer literal outside 32-bit subset");break;}
-            k=T_NUMBER;v=(U32)n;
+            k=u?T_UNSIGNED_NUMBER:T_NUMBER;v=(U32)n;
         }else if(c=='\''){
             const CharLiteral literal=read_char_literal(source,s,source_len,UINT8_MAX,1,0x7f);
             if(literal.error){
@@ -202,11 +206,12 @@ static void lex(void){
             }
         }
         if(s-a>65535||nt+1>=LIM_TOKENS){fail(a,"token capacity exceeded");break;}
-        tok[nt++]=(Tok){a,v,(U16)(s-a),(U16)k,(U8)u};
+        tok[nt++]=(Tok){a,v,(U16)(s-a),(U16)k};
     }
-    tok[nt]=(Tok){source_len,0,0,T_END,0};
+    tok[nt]=(Tok){source_len,0,0,T_END};
 }
 static U32 cur(void){return tok[pos].kind;}
+static int number_kind(U32 k){return k==T_NUMBER||k==T_UNSIGNED_NUMBER;}
 static int take(U32 k){if(cur()==k){++pos;return 1;}return 0;}
 static U32 need(U32 k,const char*s){const U32 i=pos;if(!take(k))fail(tok[pos].offset,s);return i;}
 typedef struct { U32 field[2],scalar[2]; } Pair;
@@ -303,9 +308,9 @@ static int enum_value(U32 name,U32 *bits){
 }
 static U32 convert(U32 a,U32 b){return a==TY_UINT||b==TY_UINT?TY_UINT:TY_INT;}
 static inline int scalar_constant_kind(U32 use,U32 kind,U32 *bits,U32 *uns){
-    if(kind==T_NUMBER){
+    if(number_kind(kind)){
         *bits=tok[use].value;
-        if(uns)*uns=tok[use].uns;
+        if(uns)*uns=kind==T_UNSIGNED_NUMBER;
         return 1;
     }
     if(kind!=T_ID||!enum_value(use,bits))return 0;
@@ -599,7 +604,9 @@ static U32 pair_values(Build*x,U32 ty){
 }
 static U32 primary(Build*x){
     U32 n=0;
-    if(take('(')){
+    const U32 kind=cur();
+    if(kind=='('){
+        ++pos;
         const U32 hint=type_hint();
         if(hint!=NO_TYPE){
             const U32 at=tok[pos-1].offset,ty=type_using(0,hint);
@@ -609,8 +616,8 @@ static U32 primary(Build*x){
             n=pair_values(x,ty);
         }else{n=expression(x,1);need(')',"expected )");}
     }
-    else if(cur()==T_NUMBER){U32 p=pos++;n=leaf(A_CONST,tok[p].uns?TY_UINT:TY_INT,tok[p].value);}
-    else if(cur()==T_ID){
+    else if(number_kind(kind))n=leaf(A_CONST,kind==T_UNSIGNED_NUMBER?TY_UINT:TY_INT,tok[pos++].value);
+    else if(kind==T_ID){
         U32 k=pos++;
         if(take('(')){
             if(varno(x,k)>=0){fail(tok[k].offset,"a local scalar cannot be called");return 0;}

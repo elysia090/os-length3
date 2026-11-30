@@ -136,6 +136,30 @@ for w in reserved:
  assert x.returncode==1 and x.stderr=='bad-keyword.h:2:7: error: C keyword outside the implemented grammar\n',(w,x)
  assert keyword_outputs==[sh('keywords.o'),sh('keywords.d')],w
 r['keywords']={'admitted':len(admitted),'reserved':reserved,'identifiers':len(neighbors)}
+observed(str(runner),'-c','token_words.c','-MMD')
+assert (case/'token_words.d').read_text()=='token_words.o: token_words.c\n'
+shutil.copy(case/'token_words.o',out/'token_words.o')
+run(os.getenv('CC','cc'),'token_words.o','-o','token-words')
+subprocess.run([case/'token-words'],cwd=case,check=True,timeout=4)
+# Six opening tokens and four closing/return tokens. Keep the first
+# token's byte offset above 16 bits and exercise the last usable slot.
+token_head=' '*70000+'int token_limit(void) {\r\n'
+token_tail='\r\n    return 0x2au;\r\n}\r\n'
+limit_root='token-limit.c'
+limit_header='token-limit.h'
+(case/limit_root).write_text(f'#include "{limit_header}"\n')
+(case/limit_header).write_bytes((token_head+';'*47989+token_tail).encode())
+observed(str(runner),'-c',limit_root,'-MMD')
+assert (case/'token-limit.d').read_text()==f'token-limit.o: {limit_root} {limit_header}\n'
+shutil.copy(case/'token-limit.o',out/'token-limit.o')
+for name in (limit_root,limit_header):
+ shutil.copy(case/name,out/name)
+token_outputs=[sh('token-limit.o'),sh('token-limit.d')]
+(case/limit_header).write_bytes((token_head+';'*47990+token_tail).encode())
+x=run(str(runner),'-c',limit_root,'-MMD',check=False)
+assert x.returncode==1 and x.stderr==f'{limit_header}:4:1: error: token capacity exceeded\n',x
+assert token_outputs==[sh('token-limit.o'),sh('token-limit.d')]
+r['tokenRecord']={'limit':47999,'capacityReject':x.stderr.strip()}
 r['generatedWords']=json.loads(observed(sys.executable,str(src.parent.parent/'abi'/'words.py'),
                                        '--objects',str(out),'--compiler',str(runner)))
 r['diagnostics']=diag;r['retainedOutputs']=True

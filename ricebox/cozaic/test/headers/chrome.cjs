@@ -769,6 +769,32 @@ async function main(){
    throw Error('stale keyword diagnostic state');
   results.keywords={admitted:keywordCases.admitted,reserved:keywordCases.reserved.length,
                     identifiers:keywordCases.identifiers,objects:keywordObjects};
+  const tokens=await req('token_words.c',sources);
+  if(tokens.kind!=='object'||tokens.dependencies.join('|')!=='token_words.c')throw Error(JSON.stringify(tokens));
+  const tokenObject=Buffer.from(tokens.object), tokenOut=p.join(out,'token_words.o');
+  if(!tokenObject.equals(fs.readFileSync(p.join(HEADER_NATIVE,'token_words.o'))))throw Error('unmatched typed token object');
+  fs.writeFileSync(tokenOut,tokenObject);
+  const tokenWords=p.join(out,'token-words');
+  cp.execFileSync(process.env.CC||'cc',[tokenOut,'-o',tokenWords]);
+  cp.execFileSync(tokenWords,{timeout:4000});
+  const tokenRoot='token-limit.c', tokenHeader='token-limit.h';
+  const tokenSource=fs.readFileSync(p.join(HEADER_NATIVE,tokenRoot),'utf8');
+  const tokenLine=fs.readFileSync(p.join(HEADER_NATIVE,tokenHeader),'utf8');
+  const tokenLimit=extra=>req(tokenRoot,[
+   [tokenRoot,tokenSource],
+   [tokenHeader,extra?tokenLine.replace(';\r\n    return',';;\r\n    return'):tokenLine],
+  ]);
+  const limit=await tokenLimit(0);
+  if(limit.kind!=='object'||limit.dependencies.join('|')!=='token-limit.c|token-limit.h'||
+     !Buffer.from(limit.object).equals(fs.readFileSync(p.join(HEADER_NATIVE,'token-limit.o'))))
+   throw Error('unmatched token capacity object');
+  const over=await tokenLimit(1), overflow=over.diagnostic;
+  if(over.kind!=='reject'||over.object||overflow.file!=='token-limit.h'||overflow.line!==4||
+     overflow.column!==1||overflow.reason!=='token capacity exceeded')throw Error(JSON.stringify(over));
+  const tokenReplay=await req('token_words.c',sources);
+  if(tokenReplay.kind!=='object'||!Buffer.from(tokenReplay.object).equals(tokenObject))
+   throw Error('stale typed token state after capacity exhaustion');
+  results.tokenRecord={words:h(tokenObject),limit:h(Buffer.from(limit.object)),overflow};
   await checkDirectiveTrivia('guards.c','local/guard.h','endif',guarded,guardedBytes);
   await checkDirectiveTrivia('otherwise.c','local/otherwise.h','else',otherwise,altBytes);
   await checkEnumHeader();

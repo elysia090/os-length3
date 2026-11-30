@@ -3499,3 +3499,68 @@ rejects all 29 unsupported words used as identifiers. A separate
 38,807-input UBSan lexical replay covers single-byte edits, prefixes
 and length fences. The prior header objects and generated-word
 conformance checks pass.
+
+## Keep integer signedness in the existing token code
+
+**Boundary.** This changes the ordinary lexer-to-parser record, not
+the token grammar, accepted values, source mapping, capacity or
+emitted ELF. It does not change preprocessing tokens. A character
+literal remains a signed integer after decoding even if its 32-bit
+representation has its high bit set.
+
+**Derivation.** Write a former token as `(offset,value,length,kind,u)`.
+Only the numeric-literal branch can set `u`, and that branch always
+used `T_NUMBER`. Therefore encode `(T_NUMBER,1)` as the previously
+unused `T_UNSIGNED_NUMBER` kind, and leave every other kind in place.
+The inverse maps that one code to `(T_NUMBER,1)`, and every other code
+to `(kind,0)`. Substitution gives the original tuple for each emitted
+token, including the EOF record. Neither `value` nor the high bit
+alone could encode the type: for example, `'\\xff'` and `0xffffffff`
+have identical value bits and different division behavior. The
+constant-operand and primary-expression readers reconstruct the type
+from the kind already being tested, without a separate field. Other
+token readers keep their existing kinds and offset/length/value fields.
+
+With separate aligned direct fields of widths 4, 4, 2 and 2 bytes,
+the fixed record needs at least 12 bytes. The implementation attains
+that size directly, keeping the payload and source offset at 32 bits
+and the length and code at 16 bits. This removes one stored byte and
+three bytes of trailing padding per slot. The 48,000-slot table
+therefore changes from 768,000 to 576,000 reserved bytes in native ELF
+and in the Wasm link map. This is a bound for this field layout,
+not a claim against other packed or indirect representations.
+
+**Emitted work.** On the generic GCC 14.2 token write, the old
+`index << 4` and base LEA at 0x18ea6/0x18eb3 become two LEAs for
+`base + (3*index)*4` at 0x18bab/0x18bb2. The fifth field store
+at 0x18ecd is gone. In Clang/lld 19.1.7 Wasm, the two scale
+instructions change from `i32.const 4; i32.shl` at 0x1889–0x188b
+to `i32.const 12; i32.mul` at 0x1860–0x1862; the old
+`i32.store8` at 0x1897 is gone. The x86 primary-expression
+dispatch gains tests for the two numeric codes at 0x13a30–0x13a49
+instead of the old single-kind test at 0x139a0–0x139a7, and no longer
+loads the separate type byte at 0x13b70. This trades dispatch and
+different address arithmetic for one less field, not a uniform
+instruction-count reduction. Native on-disk size stays 155,168 bytes
+and its reported text falls by 180 bytes. The Wasm code section and
+module both shrink by 34 bytes.
+
+**Replay.** The actual sandboxed Chrome 142 Worker instantiates
+64 versus 61 initial 64 KiB linear-memory pages while the same
+typed-number source emits a byte-identical object. That is reserved
+linear memory, not resident physical memory or measured wall time.
+Native traces project to identical source offset, length, kind,
+32-bit value and signedness on the complete pinned bits/errno.h unit,
+the typed-number fixture, and all 48,000 records including the final
+sentinel at the slot limit.
+
+Pinned GCC 16.2 and actual native/Chrome entry points agree on
+the signed/unsigned fixture, including arithmetic versus logical
+shift, signed versus unsigned division, enum initialization, scalar
+data, and an octal unsigned array count. The same emitted object
+contains `sar`, `shr`, `idiv` and `div` at those defined uses.
+The Make/Worker fixture accepts 47,999 tokens in a quoted header
+whose first token follows 70,000 source bytes. One extra null
+statement is still valid C but exceeds Cozaic's own cap. It keeps
+the old artifacts and reports the original CRLF source position
+at line 4, column 1; a good request after that failure still matches.
