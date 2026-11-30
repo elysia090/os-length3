@@ -728,6 +728,88 @@ malformed dead syntax, then recompiles the same source exactly.
 Before this extension, the prior fixture artifacts already in use
 were byte-identical; they remain so afterwards.
 
+## Multiplicative conditions with one contributing cross term
+
+**Contract.** The existing conditional parser adds only binary
+`*`, `/` and `%` at the next rank, left-associative above additive
+and below unary. Pinned `math.h`, `openssl/bio.h` and
+`openssl/macros.h` use that ordering for actual version checks.
+All three operators use the existing 65 logical result bits.
+The observations are selected branches, original diagnostic
+locations and unchanged prior outputs after failure. Decisive
+logical tests still parse their dead operands, including malformed
+syntax, but perform none of these arithmetic reductions.
+
+**Product.** Substituting the usual conversion `u=a.uns OR b.uns`,
+an unsigned operation needs just `(a.bits*b.bits) mod 2^64`.
+For signed inputs let `x=|a|`, `y=|b|` computed in unsigned C,
+and select magnitude limit `H=2^63` when the signs differ, otherwise
+`H-1`. The low product word alone cannot determine success:
+`2^32 * 2^32` and `0 * 0` have the same low word but different
+signed outcomes. To check the range without dividing, set
+`B=2^32` and substitute `x=x₀+Bx₁`, `y=y₀+By₁`:
+
+```text
+xy = x₀y₀ + B(x₁y₀ + y₁x₀) + B²x₁y₁
+```
+
+If both high limbs are nonzero, the result is at least `B²`
+and cannot fit; reject before computing a product. Otherwise
+`x₀y₀ < B²`, and at most one cross term contributes. If both
+high limbs are zero, the low product already is the exact magnitude.
+If one is nonzero, `h=x₁ OR y₁` is that limb, `s` is the
+other magnitude, and `upper=floor(x₀y₀/B)+h*s`. Here
+`h≤B/2`, `s<B`, and the carry is less than `B`, so `upper`
+itself fits in 64 unsigned bits. If `upper≥B`, reject; otherwise
+`(x₀y₀ mod B)+B*upper` recovers the exact magnitude. Compare that
+word against the sign-specific limit before applying its sign.
+This is a constructive limb-accounting bound: one product for a
+valid single-limb pair, one extra contributing product for a
+one-wide pair, and zero when both high limbs alone prove failure.
+It does not preclude other implementations using hardware flags
+or high-half multiplication.
+
+**Quotient and remainder.** In the selected signed or unsigned
+domain let `q=trunc(x/y)` and `r=x-qy`. Defined results require
+`y≠0` and a representable quotient; the only nonzero-divisor signed
+exception is `(-H,-1)`. The same gate precedes both operations.
+Then invoke the one requested C operation, not a separately
+calculated quotient followed by a second division for remainder.
+This explicitly follows
+[WG14 N1570 §6.5.5 and §6.10.1](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf):
+the pinned GCC 16.2 preprocessor rejects `INTMAX_MIN/-1` but
+accepts `INTMAX_MIN%-1` as zero even in strict mode. Cozaic rejects
+both; the differential tests classify this one C11 undefined
+case separately, rather than claiming exact GCC recovery behavior.
+
+**Instruction witness.** The native CLI coverage run selects
+`100*3`, `-17/5`, `-17%5`, `4294967296L*2`, and one unsigned
+use of each operator. The two additional syntactically parsed
+operators in `0 && (1/0)` and `1 || (INTMAX_MAX*2)` are not
+evaluated. The three live multiplication nodes do four product
+operations: one unsigned, two signed low products and one wide
+cross term. A separate two-high-limb reject computes neither
+product and emits nothing. In GCC 14.2 x86-64 the low/cross
+`imul` positions are `0x8c28`/`0x8c3f`, and guarded signed
+and unsigned division/remainder share `0x8aa4 idiv` and
+`0x8de7 div`, respectively. Wasm uses the corresponding
+`i64.mul` at `0x13b43` and `0x13b70`, and one selected
+`i64.div_*` or `i64.rem_*`. An earlier source expression
+selected between products, and the actual Clang 19.1.7 Wasm
+emitted both cross multiplications. Substituting `h` and `s`
+before the multiplication eliminates the extra executed multiply.
+These are exact build witnesses, not all-ISA instruction or
+wall-time minima.
+
+Strict GCC 16.2 and independent arbitrary-precision calculations
+verify the defined arithmetic matrix across sign, word and limb
+boundaries. Make changes only the new translation unit and app,
+with 303→302 after its header edit. The real Chrome Worker
+produces the identical 904-byte native ELF with ordered dependencies
+and linked output `303 7`, rejects both bad arithmetic and dead
+syntax, and replays exactly after rejection. No existing fixture
+object or preprocessed stringification output changes.
+
 ## Function macro prescan without staging the substituted text
 
 **Contract and workload.** This slice supports same-line fixed-arity

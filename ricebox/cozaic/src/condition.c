@@ -1,5 +1,5 @@
 /* The admitted #if grammar: integer primaries and defined, unary +/-/!,
- * addition/subtraction, relation, equality, && and ||. No AST,
+ * integer arithmetic, relation, equality, && and ||. No AST,
  * rescanned substitution text, or host-dependent signed casts.
  * Keep syntax valid even in a dead operand. */
 #include "condition.h"
@@ -14,7 +14,7 @@ _Static_assert(ULLONG_MAX==18446744073709551615ull&&LLONG_MIN==-9223372036854775
 enum { EXPR_DEPTH=64 };
 enum Token {
     END, NUMBER, DEFINED, OPEN, CLOSE, POS, NEG, NOT,
-    OR, AND, EQ, NE, LT, LE, GT, GE,
+    OR, AND, EQ, NE, LT, LE, GT, GE, MUL, DIV, REM,
 };
 typedef struct { U64 bits; int uns; } Value;
 typedef struct {
@@ -120,6 +120,11 @@ static void scan(Expr *e){
         case '+':case '-':
             if(other!=c&&other!='='){e->token=c=='+'?POS:NEG;return;}
             break;
+        case '*':case '/':case '%':
+            if(other!='='&&!(c=='/'&&other=='*')&&!(c=='%'&&(other==':'||other=='>'))){
+                e->token=c=='*'?MUL:c=='/'?DIV:REM;return;
+            }
+            break;
         case '!':case '=':
             if(other=='='){e->token=c=='!'?NE:EQ;++e->next;return;}
             if(c=='!'){e->token=NOT;return;}
@@ -200,6 +205,7 @@ static unsigned precedence(enum Token t){
     case EQ:case NE:return 3;
     case LT:case LE:case GT:case GE:return 4;
     case POS:case NEG:return 5;
+    case MUL:case DIV:case REM:return 6;
     default:return 0;
     }
 }
@@ -208,10 +214,47 @@ static I64 as_signed(U64 bits){
      * re-interpretation without a host-defined unsigned-to-signed cast. */
     return bits<HIGH?(I64)bits:-1-(I64)~bits;
 }
+static Value multiply(Expr *e,U32 at,U64 a,U64 b,int u){
+    if(u)return (Value){a*b,1};
+    const U64 low_mask=0xffffffffull,negative=(a^b)&HIGH;
+    const U64 x=(a&HIGH)?0ull-a:a,y=(b&HIGH)?0ull-b:b;
+    const U64 xh=x>>32,yh=y>>32;
+    /* Both high limbs nonzero implies a magnitude at least 2^64.
+     * Otherwise only one cross term can contribute to the upper limb. */
+    if(xh&&yh)goto out_of_range;
+    U64 word=(x&low_mask)*(y&low_mask);
+    const U64 wide_high=xh|yh; /* at most one has bits */
+    if(wide_high){
+        /* Select the small factor before multiplication: choosing
+         * between products would execute both in Clang/Wasm. */
+        const U64 small=xh?y:x;
+        const U64 upper=(word>>32)+wide_high*small;
+        if(upper>>32)goto out_of_range;
+        word=(upper<<32)|(word&low_mask);
+    }
+    if(word>(negative?HIGH:HIGH-1))goto out_of_range;
+    return (Value){negative?0ull-word:word,0};
+out_of_range:
+    overflow(e,at);return (Value){0};
+}
+static Value division(Expr *e,U32 at,enum Token op,U64 a,U64 b,int u){
+    if(!b){
+        e->at=at;e->error="division by zero in preprocessing condition";
+        return (Value){0};
+    }
+    if(u)return (Value){op==DIV?a/b:a%b,1};
+    /* C11 requires a representable quotient for either operator,
+     * even when a remainder of zero could otherwise be synthesized. */
+    if(a==HIGH&&b==MAX_UINT){overflow(e,at);return (Value){0};}
+    const I64 x=as_signed(a),y=as_signed(b);
+    return (Value){(U64)(op==DIV?x/y:x%y),0};
+}
 static Value apply(Expr *e,enum Token op,U32 at,Value a,Value b){
     const int u=a.uns||b.uns;
     int yes;
     switch(op){
+    case MUL:return multiply(e,at,a.bits,b.bits,u);
+    case DIV:case REM:return division(e,at,op,a.bits,b.bits,u);
     case POS:case NEG:{
         /* Do the modulo reduction in unsigned C even for a signed
          * expression. An add can overflow for equal operand signs,

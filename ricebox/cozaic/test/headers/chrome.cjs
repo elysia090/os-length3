@@ -105,7 +105,9 @@ async function main(){
    ['conditions','mode','4 7','int selected(void), already_selected(void);\n'+
     'int main(void) {return selected()!=4 || already_selected()!=7;}\n'],
    ['additive','additive','64 7','int additive_value(void), additive_order(void);\n'+
-    'int main(void) {return additive_value()!=64 || additive_order()!=7;}\n']
+    'int main(void) {return additive_value()!=64 || additive_order()!=7;}\n'],
+   ['multiplicative','multiplicative','303 7','int multiplicative_version(void), multiplicative_division(void);\n'+
+    'int main(void) {return multiplicative_version()!=303 || multiplicative_division()!=7;}\n']
   ];
   for(const [stem,header,actual,driver] of conditionalCases){
    const conditioned=await req(stem+'.c',sources), deps=[stem+'.c','local/'+header+'.h'];
@@ -222,6 +224,14 @@ async function main(){
    additiveOverflow:[[['main.c','#include "bad.h"\n'],['bad.h','#if 9223372036854775807L + 1\n#endif\n']],
                      'signed integer overflow',{file:'bad.h',line:1,column:26}],
    deadAdditiveSyntax:[[['main.c','#include "bad.h"\n'],['bad.h','#if 1 || (2 +)\n#endif\n']],
+                       'expected conditional operand',{file:'bad.h',line:1,column:14}],
+   productOverflow:[[['main.c','#include "bad.h"\n'],['bad.h','#if 9223372036854775807L * 2\n#endif\n']],
+                     'signed integer overflow',{file:'bad.h',line:1,column:26}],
+   divideByZero:[[['main.c','#include "bad.h"\n'],['bad.h','#if 7 / 0\n#endif\n']],
+                   'division by zero',{file:'bad.h',line:1,column:7}],
+   signedRemainderOverflow:[[['main.c','#include "bad.h"\n'],['bad.h','#if (-9223372036854775807L - 1) % -1\n#endif\n']],
+                               'signed integer overflow',{file:'bad.h',line:1,column:33}],
+   deadMultiplySyntax:[[['main.c','#include "bad.h"\n'],['bad.h','#if 1 || (2 *)\n#endif\n']],
                        'expected conditional operand',{file:'bad.h',line:1,column:14}],
    maskedElifAfterElse:[[['main.c','#if 0\n#if 0\n#else\n#elif 1\n#endif\n#endif\n']],
                         '#elif after #else',{file:'main.c',line:4,column:1}],
