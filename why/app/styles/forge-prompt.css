@@ -165,7 +165,9 @@ body.forge-place:has(.forge-prompt-slot .prompt-in:focus) .os-caret.on.block { b
 }
 
 /* The action stays at a paper's foot, even when the real paper is behind Prompt. */
-.forge-prompt-approach { display: none; }
+/* The same physical key changes owner from a visible paper anchor to an
+   explicit room-relative foot. It remains targetable when that paper parks. */
+.forge-prompt-approach { display: none; position-visibility: always; }
 .forge-prompt-action-label { display: grid; justify-items: end; }
 .forge-prompt-action-label > span { grid-area: 1 / 1; }
 .forge-prompt-approach[data-back] .forge-prompt-action-label > :first-child,

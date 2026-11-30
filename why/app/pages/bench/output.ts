@@ -1,8 +1,8 @@
 import {h} from '../../ui/dom.ts';
 import {still} from '../../ui/glide.ts';
 import {waitsAt} from './prompt-line.ts';
-import {css, LineState, Screen, runs as runsOf, sgrOf, type Row, type Run} from './vt.ts';
-import {ScreenView, styled} from './vt-view.ts';
+import {css, LineState, Screen, runs as runsOf, sgrOf, type Row, type Run} from '../../../../ricebox/everyday/terminal/vt.ts';
+import {ScreenView, styled} from '../../../../ricebox/everyday/terminal/vt-view.ts';
 
 // What a Prompt shows of what its shell wrote (terminal.ts), as a terminal shows it: lines at the foot of its screen,
 // drawn once a frame, in the colours the programs give them, a run's lines coming in one after another, the prompt
