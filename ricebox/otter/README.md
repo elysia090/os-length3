@@ -1,8 +1,9 @@
 # Otter
 
-Otter has two independent parts. The native command shows which commands a
-guest can run and looks up help pages. The Node catalog tools verify and
-materialize a selected set of packages before any distribution is assembled.
+Otter has three independent interfaces. The freestanding guest command
+looks up commands and help. The Node catalog tools verify and materialize
+selected packages. The host profiler reports evidence about a workload
+without requiring the guest, the catalog or Why.
 
 ## Command help
 
@@ -35,3 +36,17 @@ Ricebox npm export. Its operations are separate:
 
 [Distribution composition](../distribution/docs/installation.md) is a
 separate operation and can use an Otter cache or another trusted provider.
+
+## Host measurement
+
+Install the native CLI, then run the command as usual after `--`:
+
+```sh
+cargo install --locked --path ricebox/otter/perf
+otter-perf run -- make -j4
+otter-perf trace --json chrome-trace.json
+```
+
+[Measurement and trace contract](perf/README.md): how CPU, elapsed time,
+dependency evidence and observer cost are kept separate. This is a host
+binary; it does not add runtimes or profiling permissions to a Ricebox guest.
