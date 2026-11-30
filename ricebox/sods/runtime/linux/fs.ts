@@ -325,6 +325,19 @@ export class File extends Node {
     this.unholdLoaded();
     return n;
   }
+  /** A syscall may lend one stable guest span to write(), without a payload snapshot.
+   * No loader can call out before the copy, and no existing view shares the backing.
+   * Shared/resizable buffers and other File implementations need their own transfer rules.
+   */
+  canBorrowWriteBytes(source: Uint8Array): boolean {
+    if (Object.getPrototypeOf(this) !== File.prototype || this.#loading ||
+        this.load || this.reload || this.pool || this.shared || this.#maps || this.#readMappings)
+      return false;
+    const from = source.buffer, into = this._data.buffer;
+    return from instanceof ArrayBuffer && !from.resizable && into instanceof ArrayBuffer &&
+      !into.resizable && from !== into && Object.getPrototypeOf(this._data) === Uint8Array.prototype;
+  }
+
   write(at: number, bytes: Uint8Array): number {
     this.materialize();
     this.own();

@@ -513,6 +513,13 @@ function readInto(p: Proc, d: Description, address: number, length: number, offs
   return readTo(p, d, into, address, length, offset);
 }
 
+function writeFileBytes(d: Description, file: File, data: Uint8Array, offset: number | null): number {
+  const at = offset ?? (d.flags & O.APPEND ? file.size : d.offset);
+  const written = file.write(at, data);
+  if (offset === null && written) d.offset = at + written;
+  return written;
+}
+
 /**
  * Write `data` to `d`. A pipe takes what fits; a writer finding it full
  * waits for a reader to make room (what it moved so far is the call's, in
@@ -563,10 +570,7 @@ function writeData(p: Proc, d: Description, data: Uint8Array, offset: number | n
       const file = fileOf(d), identity = p.readIdentity(), revision = d.offsetRevision;
       try { file.materialize(); }
       finally { identity(); if (d.offsetRevision !== revision) throw new ReadLifetimeError(); }
-      const at = offset ?? (d.flags & O.APPEND ? file.size : d.offset);
-      const written = file.write(at, data);
-      if (offset === null && written) d.offset = at + written;
-      return written;
+      return writeFileBytes(d, file, data, offset);
     }
   }
   return fail(E.BADF);
@@ -679,7 +683,25 @@ function readv(p: Proc, d: Description, address: bigint, count: bigint, offset: 
 
 /** writev: what the vectors hold, as one write (a pipe takes it whole or waits, as Linux does). */
 function writev(p: Proc, d: Description, address: bigint, count: bigint, offset: number | null = null): number {
-  const parts = vectors(p, address, count), total = parts.reduce((n, [, l]) => n + l, 0);
+  const parts = vectors(p, address, count);
+  // libc's stdio may supply an empty vector beside one contiguous write. Both
+  // descriptors have already been checked; the empty address asks nothing.
+  if (offset === null && parts.length === 2 && d.kind === 'file' && d.node instanceof File &&
+      (d.flags & 3) && !(d.flags & O_PATH) && !d.timer && !madeOf(d.node)) {
+    const [a, b] = parts;
+    const only = !a[1] ? b : !b[1] ? a : null;
+    if (only?.[1]) {
+      const from = p.bytes;
+      if (d.node.canBorrowWriteBytes(from)) {
+        const [base, length] = only;
+        const n = reach(p, d, base, length);
+        // A resident owner cannot reenter through a loader here. The
+        // ordinary write and offset commit remain the same.
+        return writeFileBytes(d, d.node, from.subarray(base, base + n), null);
+      }
+    }
+  }
+  const total = parts.reduce((n, [, l]) => n + l, 0);
   // What each part reaches is gathered before anything is written: a part outside the memory is EFAULT with nothing
   // written, but for a file, which takes what came before it and as much of it as is inside (a short count), as
   // Linux's does.
