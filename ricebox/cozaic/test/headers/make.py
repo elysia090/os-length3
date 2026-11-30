@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+import argparse, hashlib, json, os, shutil, subprocess, tempfile, time
+from pathlib import Path
+p=argparse.ArgumentParser()
+p.add_argument('--compiler',required=True)
+p.add_argument('--results', required=True)
+o=p.parse_args()
+runner=Path(o.compiler).resolve()
+out=Path(o.results).resolve()
+src=Path(__file__).parent/'fixture'
+out.mkdir(parents=True,exist_ok=True)
+temp = tempfile.TemporaryDirectory(prefix='cozaic-header-test-')
+case=Path(temp.name)/'make'
+shutil.copytree(src,case)
+def run(*argv,check=True):
+ r=subprocess.run(argv,cwd=case,encoding='utf8',capture_output=True)
+ if check and r.returncode: raise RuntimeError(r.stderr)
+ return r
+def observed(*argv,check=True): return run(*argv,check=check).stdout
+def sh(f): return hashlib.sha256((case/f).read_bytes()).hexdigest()
+cmd=['make','--no-print-directory','COZAIC='+str(runner)]
+work=['app','driver.o','other.o','main.o']
+r={}
+r['cold']=observed(*cmd)
+r['first']=observed('./app').strip()
+assert r['first']=='22 3',r
+assert (case/'main.d').read_text()=='main.o: main.c local/defs.h local/deep/params.h\n'
+first=sh('main.o')
+shutil.copy(case/'main.o',out/'main-before.o')
+r['deps']=(case/'main.d').read_text().strip()
+times={f:(case/f).stat().st_mtime_ns for f in work}
+r['noOp']=observed(*cmd)
+assert {f:(case/f).stat().st_mtime_ns for f in work}==times,r
+time.sleep(.05)
+(case/'local/deep/params.h').write_text('#define SCALE 4u\n')
+r['edit']=observed(*cmd)
+assert {f for f in work if (case/f).stat().st_mtime_ns!=times[f]}=={'main.o','app'}
+r['second']=observed('./app').strip()
+assert r['second']=='44 3' and sh('main.o')!=first,r
+shutil.copy(case/'main.o',out/'main-after.o')
+checks=[
+ ('system','#include <stdio.h>\nunsigned a(void){return 0u;}\n', 'only quoted'),
+ ('escaping','#include "../local/defs.h"\nunsigned a(void){return 0u;}\n','within the root'),
+ ('function','#define PICK(x) 10\nunsigned a(void){return 0u;}\n','object-like'),
+ ('condition','#ifdef WAIT\n#endif\nunsigned a(void){return 0u;}\n','unsupported preprocessing directive'),
+ ('missing','#include "none.h"\nunsigned a(void){return 0u;}\n','open local source'),
+ ('cycle','#include "cycle.h"\nunsigned a(void){return 0u;}\n','include cycle'),
+ ('broken','#include "broken.h"\nunsigned a(void){return 0u;}\n','broken.h:2:'),
+ ('symlink','#include "link.h"\nunsigned a(void){return 0u;}\n','open local source'),
+ ('splice','// assert continued comment? \\\nunsigned z(void){return 1u;}\n','line splicing'),
+]
+(case/'cycle.h').write_text('#include "cycle.h"\n')
+(case/'broken.h').write_text('#define OK 11u\nunsigned broken(void){return X;}\n')
+(case/'link.h').symlink_to('local/defs.h')
+canonical=[sh('main.o'),sh('main.d')]
+diag={}
+for name,s,expect in checks:
+ (case/'no.c').write_text(s)
+ x=run(str(runner),'-c','no.c','-o','main.o','-MMD','-MF','main.d',check=False)
+ assert x.returncode and expect in x.stderr,(name,x)
+ assert canonical==[sh('main.o'),sh('main.d')],name
+ diag[name]=x.stderr.strip()
+# Existing input inode may not be clobbered as a dependency/output.
+x=run(str(runner),'-c','main.c','-o','other.o','-MMD','-MF','local/defs.h',check=False)
+assert x.returncode and 'aliases a compile prerequisite' in x.stderr,x
+# Preserve previous plain -c capacity and no-tool-subprocess guarantees.
+raw=b'unsigned plain(void){return 4u;}'
+(case/'limit.c').write_bytes(raw+b' '*(128*1024-len(raw)))
+cmd_limit=[str(runner),'-c','limit.c','-o','limit.o','-MMD']
+no_path=dict(os.environ,PATH='')
+def limit_call():
+ return subprocess.run(cmd_limit,cwd=case,env=no_path,encoding='utf8',capture_output=True)
+assert limit_call().returncode==0
+saved=[sh('limit.o'),sh('limit.d')]
+with (case/'limit.c').open('ab') as f:f.write(b' ')
+assert limit_call().returncode!=0 and saved==[sh('limit.o'),sh('limit.d')]
+r['plain128KiBAndRejectPlusOne']=True
+r['diagnostics']=diag;r['retainedOutputs']=True
+r['objects']={'before':first,'after':sh('main.o')}
+(out/'native.json').write_text(json.dumps(r,indent=2)+'\n')
+print(json.dumps(r, indent=2))

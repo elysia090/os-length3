@@ -1,0 +1,274 @@
+/* Independent restricted file expansion. Owner resolves requests in native
+ * rooted FS or an explicit browser map. No implicit I/O or runtime imports. */
+#include "preprocess.h"
+typedef unsigned U32;
+typedef unsigned char U8;
+unsigned char *compiler_input(void);
+enum { CAP=128*1024, RAW=256*1024, FILES=PP_FILES, DEPTH=16, MAP=4096, MAC=128, MAC_NAME=64, MAC_VALUE=16 };
+#define NO_FILE ((U32)-1)
+
+typedef struct { U8 name[PP_PATH_CAP]; U32 start,n; int once; } File;
+typedef struct { U32 file,pos; int comment; } Frame;
+typedef struct { U32 lo,hi,file,off; int literal; } Span;
+typedef struct { U8 name[MAC_NAME],value[MAC_VALUE]; U32 name_n,value_n; } Macro;
+
+static U8 raw[RAW], needed[PP_PATH_CAP];
+static File files[FILES];
+static Frame f[DEPTH];
+static Span spans[MAP];
+static Macro macros[MAC];
+static U32 nfile,nraw,nf,ns,nout,nmac,status;
+static U32 diag_file,diag_off;
+static const char *err;
+
+static U32 slen(const U8*p){U32 n=0;while(p[n])n++;return n;}
+static void copy(U8*dst,const U8*src,U32 n){for(U32 i=0;i<n;i++)dst[i]=src[i];}
+static int equal(const U8*a,const U8*b,U32 n){for(U32 i=0;i<n;i++)if(a[i]!=b[i])return 0;return 1;}
+static int ident(U32 c){return c=='_'||((c|32u)-'a'<=25u);}
+static int dec(U32 c){return c-'0'<=9u;}
+static int hex(U32 c){return dec(c)||((c|32u)-'a'<=5u);}
+static int horizontal(U32 c){return c==' '||c=='\t'||c=='\r'||c=='\f'||c=='\v';}
+static U32 space(const U8*p,U32 at,U32 end){while(at<end&&horizontal(p[at]))at++;return at;}
+static int token(const U8*p,U32 a,U32 b,const char*s){U32 n=slen((const U8*)s);return n==b-a&&equal(p+a,(const U8*)s,n);}
+static void error(U32 file,U32 off,const char *msg){
+    if(!err){diag_file=file;diag_off=off;err=msg;}
+    status=PP_ERROR;
+}
+static void put(const U8 *p,U32 n,U32 file,U32 off,int literal){
+    if(!n||err)return;
+    if(n>CAP-nout){error(file,off,"expanded source exceeds 128 KiB");return;}
+    Span *s=ns?spans+ns-1:0;
+    if(s&&literal&&s->literal&&s->file==file&&s->off+s->hi-s->lo==off)s->hi+=n;
+    else {
+        if(ns==MAP){error(file,off,"too many source locations");return;}
+        spans[ns++]=(Span){nout,nout+n,file,off,literal};
+    }
+    copy(compiler_input()+nout,p,n);nout+=n;
+}
+static int by_name(const U8 *p,U32 n){
+    for(U32 i=0;i<nmac;i++)if(macros[i].name_n==n&&equal(macros[i].name,p,n))return (int)i;
+    return -1;
+}
+static int is_end(const U8*p,U32 a,U32 end){
+    a=space(p,a,end);return a==end||(p[a]=='/'&&a+1<end&&p[a+1]=='/');
+}
+static int macro_integer(const U8*p,U32 n){
+    /* Exactly one C integer preprocessing token; representation/type is
+     * still validated by the ordinary C lexer, not by a parallel evaluator. */
+    U32 a=0;
+    if(n>=3&&p[0]=='0'&&(p[1]=='x'||p[1]=='X')){
+        a=2;while(a<n&&hex(p[a]))a++;
+        if(a==2)return 0;
+    }else{
+        while(a<n&&dec(p[a]))a++;
+        if(!a)return 0;
+    }
+    if(a<n&&(p[a]=='u'||p[a]=='U'))a++;
+    return a==n;
+}
+static void define_integer(const U8*p,U32 a,U32 end,U32 file){
+    a=space(p,a,end);U32 start=a;
+    if(a==end||!ident(p[a])){error(file,a,"expected object-like macro name");return;}
+    a++;while(a<end&&(ident(p[a])||dec(p[a])))a++;
+    U32 name_n=a-start;
+    if(a==end||!horizontal(p[a])||name_n>=MAC_NAME){error(file,a,"only bounded object-like integer macros are supported");return;}
+    a=space(p,a,end);U32 value=a;
+    while(a<end&&(ident(p[a])||dec(p[a])))a++;
+    U32 value_n=a-value;
+    if(!value_n||value_n>=MAC_VALUE||!macro_integer(p+value,value_n)||!is_end(p,a,end)){
+        error(file,value,"macro value must be a single integer token");return;
+    }
+    int prior=by_name(p+start,name_n);
+    if(prior>=0){
+        const Macro*m=macros+prior;
+        if(m->value_n!=value_n||!equal(m->value,p+value,value_n))error(file,start,"conflicting macro definition");
+        return;
+    }
+    if(nmac==MAC){error(file,start,"too many object-like macros");return;}
+    Macro*m=macros+nmac++;m->name_n=name_n;m->value_n=value_n;
+    copy(m->name,p+start,name_n);copy(m->value,p+value,value_n);
+}
+static void frame(U32 file,U32 from,U32 off){
+    if(files[file].once)return;
+    for(U32 i=0;i<nf;i++)if(f[i].file==file){error(from,off,"quoted include cycle");return;}
+    if(nf==DEPTH){error(from,off,"quoted include depth exceeded");return;}
+    f[nf++]=(Frame){file,0,0};
+}
+static void include_file(const U8*p,U32 a,U32 end,U32 file,U32 off){
+    a=space(p,a,end);
+    if(a==end||p[a]!='"'){error(file,a,"only quoted project-local includes are supported");return;}
+    U32 from=++a,seg=a;
+    while(a<end&&p[a]!='"'){
+        U32 c=p[a];
+        if(c=='/'){
+            if(a==seg||token(p,seg,a,".")||token(p,seg,a,"..")){error(file,a,"include path must stay within the root source directory");return;}
+            seg=a+1;
+        }else if(!ident(c)&&!dec(c)&&c!='.'&&c!='-'){
+            error(file,a,"unsupported character in quoted include path");return;
+        }
+        ++a;
+    }
+    if(a==end||a==seg||token(p,seg,a,".")||token(p,seg,a,"..")||!is_end(p,a+1,end)){
+        error(file,a,"invalid quoted include path");return;
+    }
+    U32 plen=0;
+    for(U32 i=0;files[file].name[i];i++)if(files[file].name[i]=='/')plen=i+1;
+    U32 n=plen+a-from;
+    if(n>=PP_PATH_CAP){error(file,from,"include path too long");return;}
+    copy(needed,files[file].name,plen);copy(needed+plen,p+from,a-from);needed[n]=0;
+    for(U32 i=0;i<nfile;i++){
+        if(slen(files[i].name)==n&&equal(files[i].name,needed,n)){frame(i,file,off);return;}
+    }
+    if(nfile==FILES){error(file,from,"too many included files");return;}
+    status=PP_NEED;
+    diag_file=file;diag_off=off; /* request origin used if owner has no file */
+}
+static void plain_line(Frame *q,const U8*p,U32 a,U32 end){
+    U32 base=a;
+    while(a<end&&!err){
+        unsigned c=p[a];
+        if(q->comment){
+            if(c=='*'&&a+1<end&&p[a+1]=='/'){q->comment=0;a+=2;}else a++;
+        }else if(c=='/'&&a+1<end&&p[a+1]=='*'){q->comment=1;a+=2;}
+        else if(c=='/'&&a+1<end&&p[a+1]=='/')break;
+        else if(c=='\''||c=='"'){
+            a++;while(a<end){
+                if(p[a]==c){a++;break;}
+                if(p[a]=='\\'&&a+1<end)a+=2;else a++;
+            }
+        }else if(dec(c)){
+            /* Do not expand a substring of a preprocessor number. */
+            a++;
+            while(a<end){
+                unsigned ch=p[a],prior=p[a-1];
+                if(ident(ch)||dec(ch)||ch=='.'||((ch=='+'||ch=='-')&&(prior=='e'||prior=='E'||prior=='p'||prior=='P')))a++;
+                else break;
+            }
+        }else if(ident(c)){
+            U32 id=a++;
+            while(a<end&&(ident(p[a])||dec(p[a])))a++;
+            int ix=by_name(p+id,a-id);
+            if(ix>=0){
+                const Macro*m=macros+ix;
+                put(p+base,id-base,q->file,base,1);
+                /* Preserve preprocessing token separation at the replacement
+                 * boundaries (no token-pasting extension). */
+                static const U8 gap=' ';
+                put(&gap,1,q->file,id,0);
+                put(m->value,m->value_n,q->file,id,0);
+                put(&gap,1,q->file,id,0);
+                base=a;
+            }
+        }else a++;
+    }
+    put(p+base,end-base,q->file,base,1);
+}
+static U32 advance(void){
+    static const U8 newline='\n';
+    status=PP_READY;
+    while(nf&&status==PP_READY&&!err){
+        Frame *q=f+nf-1;File *s=files+q->file;
+        const U8 *p=raw+s->start;
+        if(q->pos>=s->n){
+            if(q->comment){error(q->file,s->n,"unterminated block comment in source file");break;}
+            /* An inserted file needs a token separator before its includer
+             * resumes. The root is already delimited by the lexer sentinel. */
+            if(nf>1&&s->n&&p[s->n-1]!='\n')put(&newline,1,q->file,s->n,0);
+            --nf;continue;
+        }
+        U32 a=q->pos,end=a;
+        while(end<s->n&&p[end]!='\n')end++;
+        q->pos=end+(end<s->n);
+        U32 x=q->comment?a:space(p,a,end);
+        if(!q->comment&&x<end&&p[x]=='#'){
+            const U32 sharp=x;
+            x=space(p,x+1,end);U32 ci=x;
+            while(x<end&&(ident(p[x])||dec(p[x])))x++;
+            if(token(p,ci,x,"include")){
+                put(&newline,1,q->file,sharp,0);
+                if(!err)include_file(p,x,end,q->file,sharp);
+            }else if(token(p,ci,x,"define")){
+                define_integer(p,x,end,q->file);put(&newline,1,q->file,sharp,0);
+            }else if(token(p,ci,x,"pragma")){
+                x=space(p,x,end);U32 w=x;while(x<end&&ident(p[x]))x++;
+                if(!token(p,w,x,"once")||!is_end(p,x,end))error(q->file,w,"only #pragma once is supported");
+                else{s->once=1;put(&newline,1,q->file,sharp,0);}
+            }else error(q->file,ci,"unsupported preprocessing directive");
+        }else{
+            plain_line(q,p,a,end);
+            if(end<s->n)put(p+end,1,q->file,end,1);
+        }
+    }
+    return err?PP_ERROR:status;
+}
+U8 *pp_root(void){return needed;}
+U32 pp_begin(U32 n){
+    nfile=nraw=nf=ns=nout=nmac=0;err=0;diag_file=NO_FILE;diag_off=0;
+    status=PP_NEED;
+    if(!n||n>=PP_PATH_CAP){error(NO_FILE,0,"bad root source name");return status;}
+    for(U32 i=0;i<n;i++)if(needed[i]=='/'||needed[i]<32||needed[i]==127){
+        error(NO_FILE,0,"root source name must be one leaf");return status;
+    }
+    if(token(needed,0,n,".")||token(needed,0,n,"..")){
+        error(NO_FILE,0,"bad root source name");return status;
+    }
+    needed[n]=0;return status;
+}
+const char *pp_needed(void){return (const char*)needed;}
+U8 *pp_dst(void){return raw+nraw;}
+U32 pp_limit(void){U32 left=RAW-nraw;return left>CAP?CAP:left;}
+U32 pp_feed(U32 n){
+    if(status!=PP_NEED||n>pp_limit()||nfile==FILES){
+        error(diag_file,diag_off,"source file or combined include bytes exceed limit");return status;
+    }
+    U32 file=nfile++;
+    File*s=files+file;
+    copy(s->name,needed,slen(needed)+1);s->start=nraw;s->n=n;s->once=0;nraw+=n;
+    const U8*p=raw+s->start;
+    for(U32 i=0;i<n;i++){
+        if(!p[i]||p[i]>=128){error(file,i,"source must be non-NUL ASCII");return status;}
+        if(p[i]=='\r'&&(i+1==n||p[i+1]!='\n')){
+            error(file,i,"only LF or CRLF source lines are supported");return status;
+        }
+        if(p[i]=='\\'){
+            U32 j=i+1;while(j<n&&horizontal(p[j]))++j;
+            if(j<n&&p[j]=='\n'){
+                error(file,i,"line splicing is not supported");return status;
+            }
+        }
+        if(p[i]=='?'&&i+1<n&&p[i+1]=='?'){
+            error(file,i,"trigraph sequences are not supported");return status;
+        }
+    }
+    frame(file,diag_file,diag_off);
+    return status==PP_ERROR?status:advance();
+}
+U32 pp_size(void){return nout;}
+U32 pp_deps(void){return nfile;}
+const char *pp_dep(U32 i){return i<nfile?(const char*)files[i].name:0;}
+const char *pp_error(void){return err;}
+void pp_locate(U32 at){
+    diag_file=nfile?0:NO_FILE;diag_off=nfile?files[0].n:0;
+    for(U32 i=0;i<ns;i++){
+        const Span*s=spans+i;
+        if(at>=s->lo&&at<s->hi){diag_file=s->file;diag_off=s->off+(s->literal?at-s->lo:0);break;}
+    }
+}
+const char *pp_file(void){return diag_file<nfile?(const char*)files[diag_file].name:0;}
+U32 pp_line(void){
+    U32 line=1;
+    if(diag_file<nfile){
+        const File*s=files+diag_file;
+        for(U32 i=0;i<diag_off&&i<s->n;i++)if(raw[s->start+i]=='\n')line++;
+    }
+    return line;
+}
+U32 pp_col(void){
+    U32 col=1;
+    if(diag_file<nfile){
+        const File*s=files+diag_file;
+        U32 at=diag_off<s->n?diag_off:s->n;
+        while(at&&raw[s->start+at-1]!='\n'){col++;at--;}
+    }
+    return col;
+}

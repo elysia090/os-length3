@@ -60,20 +60,34 @@ test tools; neither compiler artifact invokes a system compiler.
 ```sh
 out="$(mktemp -d)"
 WASI_SDK=/path/to/wasi-sdk sh ricebox/cozaic/build.sh "$out/bin"
-PYTHONDONTWRITEBYTECODE=1 python3 ricebox/cozaic/test/abi/run.py   --cozaic "$out/bin/cozaic" --report "$out/abi"
+PYTHONDONTWRITEBYTECODE=1 python3 ricebox/cozaic/test/abi/run.py \
+  --cozaic "$out/bin/cozaic" --header --report "$out/abi"
 python3 ricebox/cozaic/test/cli/test_cli.py --core ricebox/cozaic/src/compiler.c
 sh ricebox/cozaic/test/abi/stack/run.sh "$out/bin/cozaic"
-COZAIC_WASM="$out/bin/cozaic.wasm" COZAIC_CLI="$out/bin/cozaic" OUT_DIR="$out/chrome"   node ricebox/cozaic/test/browser/prove.cjs ricebox/cozaic/test/abi/fixture/core.c \
+COZAIC_WASM="$out/bin/cozaic.wasm" COZAIC_CLI="$out/bin/cozaic" OUT_DIR="$out/chrome" \
+  node ricebox/cozaic/test/browser/prove.cjs ricebox/cozaic/test/abi/fixture/core.c \
   ricebox/cozaic/test/abi/fixture/peer.c ricebox/cozaic/test/abi/stack/stack.c
-PYTHONDONTWRITEBYTECODE=1 python3 ricebox/cozaic/test/abi/link_objects.py   --objects "$out/chrome" --report "$out/browser-abi"
+PYTHONDONTWRITEBYTECODE=1 python3 ricebox/cozaic/test/abi/link_objects.py \
+  --objects "$out/chrome" --report "$out/browser-abi"
 sh ricebox/cozaic/test/abi/stack/run.sh "$out/chrome/stack.o"
+python3 ricebox/cozaic/test/headers/make.py \
+  --compiler "$out/bin/cozaic" --results "$out/headers-native"
+COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" OUT_DIR="$out/headers-web" \
+  node ricebox/cozaic/test/headers/chrome.cjs
 ```
 
 The native driver admits one source per invocation: `-c input.c`,
-optional `-o output.o`, and source-only `-MMD` with optional `-MF file.d`.
+optional `-o output.o`, and `-MMD` with optional `-MF file.d`. The
+sidecar lists the root source and the local headers actually read.
 The first ABI gate covers 32-bit integer / unsigned / void functions,
 up to sixteen scalar arguments (six registers plus ordered stack slots),
 external function calls, SysV stack alignment and nonvolatile registers.
-It does not implement headers or macros, aggregate ABI, external data,
-`-E`, `-S`, linking, or C++. The browser Worker test uses the compiler
-buffer API rather than the Linux CLI or a virtual filesystem.
+The shared preprocessor accepts nested quoted headers rooted beside the
+source, `#pragma once`, and object-like macros containing a single
+integer token. The browser harness supplies an explicit map of file bytes;
+it does not grant a virtual filesystem or invoke the Linux CLI. The
+standalone ABI harness also checks the raw compiler buffer entry point.
+
+This does not implement system headers, include guards, `-I`, function-like
+macros, general preprocessing, aggregate ABI, external data, `-E`,
+`-S`, linking, or C++.

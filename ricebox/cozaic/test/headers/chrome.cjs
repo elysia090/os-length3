@@ -1,0 +1,86 @@
+'use strict';
+const p=require('node:path'), fs=require('node:fs'), http=require('node:http'), cp=require('node:child_process');
+const {createHash}=require('node:crypto');
+const {chromium}=require(process.env.PLAYWRIGHT||'playwright');
+const {COZAIC_WASM, HEADER_NATIVE, OUT_DIR}=process.env;
+if(!COZAIC_WASM||!HEADER_NATIVE||!OUT_DIR)throw Error('set COZAIC_WASM, HEADER_NATIVE and OUT_DIR');
+const fixture=p.join(__dirname,'fixture'), out=p.resolve(OUT_DIR);
+fs.mkdirSync(out,{recursive:true});
+const q={
+ '/':['text/html','<!doctype html><title>Shared inline preprocessor proof</title>'],
+ '/worker.js':['text/javascript',fs.readFileSync(p.join(__dirname,'worker.js'))],
+ '/cozaic.wasm':['application/wasm',fs.readFileSync(COZAIC_WASM)],
+};
+const h=x=>createHash('sha256').update(x).digest('hex');
+const files=fs.readdirSync(fixture, {recursive:true,withFileTypes:true}).filter(x=>x.isFile());
+const sources=new Map();
+for(const v of files){
+ const abs=p.join(v.parentPath||v.path,v.name), rel=p.relative(fixture,abs);
+ if(rel!=='Makefile'&&rel!=='driver.c')sources.set(rel,fs.readFileSync(abs,'utf8'));
+}
+async function main(){
+ const server=http.createServer((req,res)=>{
+  const route=q[req.url];
+  res.writeHead(route?200:404,{'Content-Type':route?.[0]||'text/plain'});res.end(route?.[1]||'');
+ });
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ let b;
+ try {
+  b=await chromium.launch({executablePath:process.env.CHROME,args:['--no-sandbox','--disable-dev-shm-usage']});
+  const ctx=await b.newContext({serviceWorkers:'block'}), page=await ctx.newPage(),requests=[];
+  ctx.on('request',r=>requests.push(new URL(r.url()).pathname));
+  await page.goto('http://127.0.0.1:'+server.address().port);
+  await page.evaluate(()=>{
+   const w=new Worker('/worker.js',{type:'module'});
+   window.call=msg=>new Promise((resolve,reject)=>{
+    const t=setTimeout(()=>{w.terminate();reject(Error('timeout'));},20000);
+    w.onmessage=({data})=>{clearTimeout(t);resolve({...data,object:data.object?[...data.object]:undefined});};
+    w.onerror=e=>{clearTimeout(t);reject(Error(e.message));};
+    const enc=new TextEncoder();
+    if(msg.files)msg.files=msg.files.map(([k,s])=>[k,enc.encode(s)]);
+    w.postMessage(msg);
+   });
+  });
+  const req=(root,files)=>page.evaluate(m=>call(m),{root,files:files&&[...files]});
+  const ready=await req();
+  if(ready.kind!=='ready')throw Error(JSON.stringify(ready));
+  const results={}, diagnostics={};
+  for(const [lane,body,expected] of [['before',null,'22 3'],['after','#define SCALE 4u\n','44 3']]) {
+   const f=new Map(sources);
+   if(body)f.set('local/deep/params.h',body);
+   const a=await req('main.c',f),o=await req('other.c',f);
+   if(a.kind!=='object'||o.kind!=='object')throw Error(JSON.stringify([a,o]));
+   const deps=['main.c','local/defs.h','local/deep/params.h'];
+   if(a.dependencies.join('|')!==deps.join('|') || o.dependencies.join('|')!=='other.c')throw Error('bad deps');
+   const bytes=Buffer.from(a.object);
+   if(!bytes.equals(fs.readFileSync(p.join(HEADER_NATIVE,'main-'+lane+'.o'))))throw Error('unmatched native/browser bytes');
+   const mainObject=p.join(out,'main-'+lane+'.o'), otherObject=p.join(out,'other.o');
+   fs.writeFileSync(mainObject,bytes);fs.writeFileSync(otherObject,Buffer.from(o.object));
+   const linked=p.join(out,'app-'+lane);
+   cp.execFileSync(process.env.CC||'cc',[p.join(fixture,'driver.c'),mainObject,otherObject,'-o',linked]);
+   const actual=cp.execFileSync(linked,{encoding:'utf8'}).trim();
+   if(actual!==expected)throw Error('runtime output: '+actual);
+   results[lane]={sha:h(bytes),deps,bytes:bytes.length,actual};
+  }
+  const variants={
+   system:[[['main.c','#include <stdio.h>\n']],'only quoted'],
+   escape:[[['main.c','#include "../nonexistent"\n']],'within the root'],
+   argMacro:[[['main.c','#define F(x) 1\n']],'object-like'],
+   cycle:[[['main.c','#include "nested.h"\n'],['nested.h','#include "nested.h"\n']],'include cycle'],
+   missing:[[['main.c','#include "not-provided.h"\n']],'missing supplied'],
+   diag:[[['main.c','#include "bad.h"\n'],['bad.h','#define Y 4u\nunsigned f(void){return J;}']],'unknown variable']
+  };
+  for(const [k,[f,msg]] of Object.entries(variants)){
+   const res=await req('main.c',f);
+   if(res.kind!=='reject'||!res.diagnostic.reason.includes(msg))throw Error(JSON.stringify(res));
+   if(k==='diag'&&(res.diagnostic.file!=='bad.h'||res.diagnostic.line!==2))
+    throw Error('bad original source map '+JSON.stringify(res));
+   diagnostics[k]=res.diagnostic;
+  }
+  const repeat=await req('main.c',sources);
+  if(repeat.kind!=='object'||h(Buffer.from(repeat.object))!==results.before.sha)throw Error('stale preprocessor state');
+  console.log(JSON.stringify({chrome:b.version(),moduleBytes:q['/cozaic.wasm'][1].length,
+    moduleHash:h(q['/cozaic.wasm'][1]),requests,imports:ready.imports,results,diagnostics,repeat:true},null,2));
+ } finally {if(b)await b.close();server.close();}
+}
+main().catch(e=>{console.error(e);process.exitCode=1});
