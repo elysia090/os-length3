@@ -1876,6 +1876,139 @@ with tempfile.TemporaryDirectory(prefix='cozaic-cast-boundary-') as tmp:
         run(gcc+['-c','t.c','-o','reference.o'],w,status=ref_status)
     assert not list(w.rglob('.cozaic-*.tmp'))
 
+# Ordinary character words: exact source fragments, not entire product headers.
+repo=fixture.parents[3]
+ordinary=(fixture/'character_words.c').read_bytes()
+for rel,spelling in (
+    ('muk/src/bundle.h',rb"else if (c == 'b') c = '\b';"),
+    ('muk/src/bundle.h',rb"else if (c == 'f') c = '\f';"),
+    ('you/src/re/parse.h',rb"return '\f';"),
+    ('you/src/re/parse.h',rb"return '\v';"),
+):
+    assert spelling in ordinary and spelling in (repo/rel).read_bytes()
+if a.reference_root:
+    ftp=(root/'usr/include/arpa/ftp.h').read_bytes().splitlines()
+    profiles=(
+        (b'REC_ESC',rb"'\377'",-1),
+        (b'REC_EOR',rb"'\001'",1),
+        (b'REC_EOF',rb"'\002'",2),
+    )
+    quoted=(fixture/'local/character_words.h').read_bytes()
+    for name,spelling,_ in profiles:
+        assert b'#define '+name+b' '+spelling in ftp and spelling in quoted
+    with tempfile.TemporaryDirectory(prefix='cozaic-record-char-reference-') as tmp:
+        checks=b'#include <arpa/ftp.h>\n'+b''.join(
+            b'_Static_assert('+name+b' == '+str(n).encode()+b',"record");\n' for name,_,n in profiles)
+        run(gcc+system+['-x','c','-c','-','-o',str(Path(tmp)/'reference.o')],data=checks)
+
+simple_escapes=dict(zip(b"'\"?\\abfnrtv",(39,34,63,92,7,8,12,10,13,9,11)))
+literal_token=re.compile(rb"'(?:\\(?:x[0-9a-fA-F]+|[0-7]{1,3}|['\"?\\abfnrtv])|[^'\\\r\n])'")
+def byte_word(bits, initializer=False):
+    if bits<128:return str(bits).encode()
+    if initializer:return str(bits-256).encode()
+    # Keep both the signed type and the low-word immediate in expression mode.
+    return b'(int)0x%08xU'%(0xffffff00|bits)
+def numeric_char(spelling, initializer=False):
+    raw=spelling[1:-1]
+    if raw.startswith(rb'\x'):bits=int(raw[2:],16)
+    elif raw.startswith(b'\\'):
+        bits=int(raw[1:],8) if raw[1] in b'01234567' else simple_escapes[raw[1]]
+    else:bits=raw[0]
+    return byte_word(bits,initializer)
+
+driver=(fixture.parent/'character_words_driver.c').read_text()
+with tempfile.TemporaryDirectory(prefix='cozaic-ordinary-character-') as tmp:
+    for lane,cc in (('candidate',cozaic),('reference',gcc)):
+        w=Path(tmp)/lane
+        (w/'local').mkdir(parents=True)
+        for path in ('character_words.c','local/character_words.h'):
+            shutil.copyfile(fixture/path,w/path)
+        (w/'other.c').write_text('int unrelated(void){return 6;}\n')
+        (w/'driver.c').write_text(driver)
+        (w/'Makefile').write_text("""app: character_words.o driver.o other.o
+	$(LINKER) -o $@ $^
+character_words.o: character_words.c
+	$(COMPILER) -c $< -MMD
+%.o: %.c
+	$(LINKER) -c $<
+-include character_words.d
+""")
+        for path in w.rglob('*'):
+            if path.is_file():os.utime(path,(epoch,epoch))
+        cmd=[make,'-rR','--no-print-directory','app','COMPILER='+shlex.join(cc),'LINKER='+oracle]
+        deps=b'character_words.o: character_words.c local/character_words.h\n'
+        run(cmd,w)
+        assert (w/'character_words.d').read_bytes()==deps
+        assert run(['./app'],w).stdout==b'record escape: -1\n'
+        run([*cmd,'-q'],w)
+        if lane=='candidate':
+            pp=run(cozaic+['-E','-P','character_words.c'],w,settings=clean).stdout
+            canon=b''.join(literal_token.sub(lambda m:numeric_char(m[0],line.startswith(b'const int ')),line)
+                           for line in pp.splitlines(keepends=True))
+            assert canon!=pp and b"'" not in canon
+            (w/'numeric.c').write_bytes(canon)
+            run(cozaic+['-c','numeric.c'],w,settings=clean)
+            assert (w/'character_words.o').read_bytes()==(w/'numeric.o').read_bytes()
+        outputs=('character_words.o','driver.o','other.o','app')
+        for file in outputs:os.utime(w/file,(epoch+1,epoch+1))
+        header=w/'local/character_words.h'
+        header.write_bytes(header.read_bytes().replace(rb"'\377'",rb"'\177'"))
+        os.utime(header,(epoch+2,epoch+2))
+        run([*cmd,'-q'],w,status=1)
+        run(cmd,w)
+        assert {file for file in outputs if (w/file).stat().st_mtime_ns!=(epoch+1)*10**9}=={'character_words.o','app'}
+        assert (w/'character_words.d').read_bytes()==deps
+        assert run(['./app','edited'],w).stdout==b'record escape: 127\n'
+        run([*cmd,'-q'],w)
+
+ordinary_bytes=(
+    [(b"'\\x%02x'"%n,n) for n in range(256)]+[(b"'\\%03o'"%n,n) for n in range(256)]+
+    [(b"'"+bytes([c])+b"'",c) for c in range(32,127) if c not in (39,92)]+
+    [(b"'\\%c'"%k,v) for k,v in simple_escapes.items()]
+)
+assert len(ordinary_bytes)==616
+old_controls=[(b"'%c'"%c,c) for c in (1,7,8,9,11,12,127)]
+long_unit=b"'\\x"+b'0'*32768+b"ff'"
+with tempfile.TemporaryDirectory(prefix='cozaic-ordinary-character-matrix-') as tmp:
+    w=Path(tmp)
+    cases=[*ordinary_bytes,*old_controls,(long_unit,255)]
+    def matrix(rows):
+        return (b'int byte_matrix(void){\n'+b''.join(b'if (%s != %s) return %d;\n'%(left,byte_word(bits),i+1)
+                  for i,(left,bits) in enumerate(rows))+b'return 0;\n}\n')
+    (w/'byte.c').write_bytes(matrix(cases))
+    (w/'numeric.c').write_bytes(matrix((byte_word(bits),bits) for _,bits in cases))
+    (w/'verify.c').write_bytes(b'int byte_matrix(void); int main(void){return byte_matrix()!=0;}\n')
+    run(cozaic+['-c','byte.c','-MMD'],w,settings=clean)
+    run(cozaic+['-c','numeric.c'],w,settings=clean)
+    assert (w/'byte.o').read_bytes()==(w/'numeric.o').read_bytes()
+    run(gcc+['-c','byte.c','-o','reference.o'],w)
+    for obj in ('byte.o','reference.o'):
+        run([oracle,'verify.c',obj,'-o','app'],w)
+        run(['./app'],w)
+
+    kept=[(w/file).read_bytes() for file in ('byte.o','byte.d')]
+    failures=[
+        (rb"'\x100'",b'character escape exceeds one byte',1),
+        (rb"'\400'",b'character escape exceeds one byte',1),
+        (rb"'\x'",b'hexadecimal character escape requires a digit',1),
+        (rb"'\8'",b'unsupported character escape',1),
+        (rb"''",b'invalid unescaped character',1),
+        (rb"'ab'",b'expected one ASCII character',0),
+        (rb"'\0000'",b'expected one ASCII character',0),
+        (rb"L'\0'",b'unknown variable',0),
+        (rb"u'\0'",b'unknown variable',0),
+        (rb"U'\0'",b'unknown variable',0),
+        (rb"'\u00a0'",b'unsupported character escape',0),
+        (long_unit[:3]+b'1'+long_unit[4:],b'character escape exceeds one byte',1),
+    ]
+    for spelling,reason,ref_status in failures:
+        (w/'byte.c').write_bytes(b'int byte_matrix(void){return '+spelling+b';}\n')
+        failed=run(cozaic+['-c','byte.c','-MMD'],w,status=1,settings=clean)
+        assert reason in failed.stderr,(spelling[:100],failed.stderr)
+        assert kept==[(w/file).read_bytes() for file in ('byte.o','byte.d')]
+        run(gcc+['-c','byte.c','-o','reference.o'],w,status=ref_status)
+    assert not list(w.rglob('.cozaic-*.tmp'))
+
 # Exercise an actual Make PP pipeline without presuming Cozaic can
 # lower C string values. The linked values use the external C compiler.
 with tempfile.TemporaryDirectory(prefix='cozaic-stringification-') as tmp:
@@ -1919,4 +2052,5 @@ print(f'PASS: GCC {version} C11 tokens, 192 fixed/128 variadic/192 quoted/192 pa
       f'complete iso646.h, {seam_cases} minimal operator seams; '
       f'{len(octal_cases)} C octal/hex ELF and GCC type cases, full fcntl bits and actual open/fcntl; '
       'scalar typedef substitution, Make-only local typing change, namespace and source-order boundaries; '
-      'scalar word casts, cast-neutral ELF, Make edit, rvalue and fail-closed boundaries; rejection preserves outputs')
+      'scalar word casts, cast-neutral ELF, Make edit, rvalue and fail-closed boundaries; '
+      'ordinary character words, 616 spellings, numeric ELF and strict GCC/Make; rejection preserves outputs')

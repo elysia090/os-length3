@@ -164,7 +164,9 @@ async function main(){
     'return typedef_signed(-9)!=-3 || typedef_unsigned(4294967295u)!=1431655765u || typedef_local(-1)!=0 ||\n'+
     'typedef_loop(3)!=18 || typedef_mode(0040755)!=1 || typedef_extern(4294967295u)!=10 ||\n'+
     'p.lo!=-2 || p.hi!=9u || t.lo!=-7 || t.hi!=11u || typedef_fixed!=-7 || typedef_mutable!=4294967295u;}\n'],
-   ['cast_words','cast_words','cast checks: 1',fs.readFileSync(p.join(__dirname,'cast_driver.c'),'utf8')]
+   ['cast_words','cast_words','cast checks: 1',fs.readFileSync(p.join(__dirname,'cast_driver.c'),'utf8')],
+   ['character_words','character_words','record escape: -1',
+    fs.readFileSync(p.join(__dirname,'character_words_driver.c'),'utf8')]
   ];
   for(const [stem,header,actual,driver] of conditionalCases){
    const conditioned=await req(stem+'.c',sources), deps=[stem+'.c','local/'+header+'.h'];
@@ -504,6 +506,16 @@ async function main(){
                'no established 32-bit result',{file:'main.c',line:1,column:21}],
    castNotCompoundLiteral:[[['main.c','int f(void){return (int){3};}\n']],
                            'scalar compound literals are not supported',{file:'main.c',line:1,column:20}],
+   objectCharacterWideByte:[[['main.c','#include "bad.h"\n'],['bad.h',"int f(void){return '\\x100';}\n"]],
+                            'character escape exceeds one byte',{file:'bad.h',line:1,column:20}],
+   objectCharacterOctalOverflow:[[['main.c',"int f(void){return '\\400';}\n"]],
+                                  'character escape exceeds one byte',{file:'main.c',line:1,column:20}],
+   objectCharacterHexDigit:[[['main.c',"int f(void){return '\\x';}\n"]],
+                            'hexadecimal character escape requires a digit',{file:'main.c',line:1,column:20}],
+   objectCharacterMultiple:[[['main.c',"int f(void){return 'ab';}\n"]],
+                            'expected one ASCII character',{file:'main.c',line:1,column:20}],
+   objectWideStillExcluded:[[['main.c',"int f(void){return L'\\0';}\n"]],
+                            'unknown variable',{file:'main.c',line:1,column:20}],
    maskedElifAfterElse:[[['main.c','#if 0\n#if 0\n#else\n#elif 1\n#endif\n#endif\n']],
                         '#elif after #else',{file:'main.c',line:4,column:1}],
   };

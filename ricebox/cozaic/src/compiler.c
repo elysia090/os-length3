@@ -1,4 +1,5 @@
 /* Cozaic: independent C subset to x86-64 Linux ELF relocatable objects. */
+#include "character.h"
 typedef unsigned char U8;
 typedef unsigned short U16;
 typedef unsigned U32;
@@ -145,18 +146,24 @@ static void lex(void){
             if(n>0xffffffffull||(!u&&n>0x7fffffffull)||letter(look)||digit(look)){fail(a,"integer literal outside 32-bit subset");break;}
             k=T_NUMBER;v=(U32)n;
         }else if(c=='\''){
-            if(s>=source_len){fail(a,"unterminated character");break;}
-            v=source[s++];
-            if(v=='\n'||v=='\r'||v=='\''||!v){fail(a,"invalid unescaped character");break;}
-            if(v=='\\'){
-                if(s>=source_len){fail(a,"unterminated escape");break;}
-                const U32 d=source[s++];
-                if(d=='n')v=10;else if(d=='r')v=13;else if(d=='t')v=9;
-                else if(d=='0')v=0;else if(d=='\\'||d=='\''||d=='"')v=d;
-                else{fail(a,"unsupported character escape");break;}
+            const CharLiteral literal=read_char_literal(source,s,source_len,UINT8_MAX,1,0x7f);
+            if(literal.error){
+                const char *reason;
+                switch(literal.error){
+                case CHAR_NO_UNIT:reason="unterminated character";break;
+                case CHAR_NO_ESCAPE:reason="unterminated escape";break;
+                case CHAR_EMPTY:reason="invalid unescaped character";break;
+                case CHAR_RAW_RANGE:reason=literal.unit<128?"invalid unescaped character":
+                                                           "expected one ASCII character";break;
+                case CHAR_BAD_ESCAPE:reason="unsupported character escape";break;
+                case CHAR_NO_HEX_DIGIT:reason="hexadecimal character escape requires a digit";break;
+                case CHAR_UNIT_OVERFLOW:reason="character escape exceeds one byte";break;
+                default:reason="expected one ASCII character";break;
+                }
+                fail(a,reason);break;
             }
-            if(v>=128||s>=source_len||source[s++]!='\''){fail(a,"expected one ASCII character");break;}
-            k=T_NUMBER;
+            const CharByte byte={.bits=(uint8_t)literal.unit};
+            s=literal.cursor;k=T_NUMBER;v=(U32)byte.signed_value;
         }else{
             U32 d=source[s];
             switch(c){

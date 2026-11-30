@@ -2585,3 +2585,72 @@ changes only the dependent object and application after the quoted
 header changes. Native rejection preserves the existing object and
 depfile; the Worker checks original locations and replays the good
 input unchanged after rejection.
+
+## Share the one-unit character decoder with ordinary C
+
+**Scope.** Ordinary C already accepted unprefixed one-byte ASCII
+character constants and the escapes for LF, CR, tab, NUL, quote and
+backslash. Keep those inputs and use the existing condition grammar's
+one-code-unit algorithm for C11 simple, octal and hexadecimal escapes.
+The fixed target is x86-64 GCC's default signed-byte execution profile:
+the ordinary token is a signed 32-bit int; a demanded ordinary
+preprocessing value is its sign extension to the existing 64-bit
+domain. The wide preprocessing token is unchanged. Source and
+conditions keep their own previous raw-byte range and diagnostic
+policy. A condition's raw splice errors are mapped at the offending
+cursor; the common decoder neither uses a macro/environment table nor
+interprets line splices. No ordinary prefixes, multi-character
+constants, UCNs, other encodings or new macro replacements are admitted.
+
+**Derivation.** At the decoder boundary, fix a valid spelling
+with k zero hex digits and its closing quote. Changing just digit i
+to 1 changes the word if it stays in range, and otherwise changes
+acceptance. A wrong closing quote also distinguishes acceptance.
+Thus no correct decoder can ignore any of these k digits or the
+boundary on this family. Substituting the next digit d in radix 2^s
+gives b' = (b << s) | d. With 0 ≤ d < 2^s and unit
+max M = 2^w − 1, b' ≤ M iff b ≤ M >> s. Hence a rejected prefix
+cannot later become valid. A one-way traversal reads each digit,
+uses the first non-digit as the closing-quote candidate, and performs
+no source staging, digit pre-scan or second value parse. Hex needs at
+least one digit; octal stops after at most three. Bounds are for
+logical byte observations in the literal decoder, not instruction
+per byte, file framing or any global parser or compiler cost.
+
+For a narrow raw unit b, substitute the exact signed-byte value
+(b xor 128) − 128 into the existing typed token. It is b below 128,
+and b−256 above that boundary. The exact-width union view realizes
+that substitution without using host plain-char signedness. Ordinary
+code creates the same signed token and target instructions as the
+equivalent numeric word. The condition parser retains the raw unit
+until evaluation needs a value; a type-only or skipped arm scans the
+same syntax without extending its value. Neither evaluator calls the
+other or falls back to an older decoder.
+
+**Replay.** In a native CLI coverage run with an eight-digit escape
+in ordinary C and one each in narrow and wide conditions, ordinary C
+does eight accumulator updates and nine reads of digits/closing quote.
+The condition instances do sixteen updates and eighteen reads in
+total. The nonnumeric closing-byte load gets no visits for these
+cases. In the GCC 14.2 native artifact the ordinary sign projection
+is at 0x1a5c3 and the conditional byte projection is at 0xac80.
+In the actual Clang/lld 19.1.7 Wasm build the corresponding ordinary
+i32.extend8_s is at 0x144e; the guarded conditional i64.load8_s
+and i64.load32_s are at 0x16ec9 and 0x16ed3. These are program
+locations, not browser machine-cycle measurements. The resulting ELF
+uses the signed immediate b8 80 ff ff ff and d3 f8 for the
+fixture's arithmetic right shift of the byte 0x80.
+
+The native oracle runs 616 printable, simple, octal and hex spellings,
+seven prior raw-control forms and one 32 KiB zero-prefix spelling,
+with identical Cozaic ELF under typed numeric substitution. Explicit
+negative controls and old conditional diagnostics preserve prior
+artifacts. Exact spellings from Muk's JSON control escapes, You's
+regular-expression control escapes and musl's FTP record markers are
+used; the full FTP header is opened only by the GCC 16.2 reference.
+GNU Make 4.4.1 updates only the affected object and application when
+its quoted header changes −1→127. The sandboxed Chrome Worker and
+native CLI yield the same 2,056-byte object and the linked driver
+matches the pinned reference. A host build with -funsigned-char
+generates the same object. No total instruction-count or wall-time
+claim is made.

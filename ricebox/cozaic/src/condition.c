@@ -3,6 +3,7 @@
  * No AST, rescanned substitution text, or host-dependent signed casts.
  * Keep syntax valid even in a dead operand. */
 #include "condition.h"
+#include "character.h"
 #include <limits.h>
 #include <stdint.h>
 
@@ -10,8 +11,6 @@ typedef unsigned long long U64;
 typedef long long I64;
 _Static_assert(ULLONG_MAX==18446744073709551615ull&&LLONG_MIN==-9223372036854775807ll-1,
                "preprocessor requires 64-bit two's-complement intmax and uintmax");
-_Static_assert(INT8_MIN==-128&&INT8_MAX==127&&UINT8_MAX==255,
-               "preprocessor requires exact-width byte types");
 _Static_assert(INT32_MIN==-2147483647-1&&INT32_MAX==2147483647&&UINT32_MAX==4294967295u,
                "preprocessor requires exact-width wide character storage");
 #define HIGH (1ull<<63)
@@ -35,7 +34,7 @@ typedef struct {
     union {
         Value number;
         struct { U64 left,right; U8 types; } difference;
-        uint8_t byte; int8_t signed_byte;
+        CharByte byte;
         uint32_t wide; int32_t signed_wide;
     } literal;
     const char *error;
@@ -111,70 +110,34 @@ static void read_group(Expr *e,const Replacement *r){
     e->literal.difference.right=right.bits;
     e->literal.difference.types=(U8)(left.uns|(right.uns<<1));
 }
-/* One C11 character in the fixed ASCII profile. Decode and close it
- * together without crossing a raw phase-2 cut. The prefix selects the
- * code-unit bound, not a separate escape decoder. */
+/* Conditions keep their own raw-span and diagnostic policy. */
 static const char *character(Expr *e,U32 quote,int wide){
     const U8 *p=e->p;
-    const U32 end=e->end;
-    U32 a=quote+1;
-    if(a==end)return "unterminated conditional character constant";
-    U32 unit=p[a++];
-    if(unit=='\'')return "empty conditional character constant";
-    if(unit=='\\'){
-        if(splice_after(p,a-1,end))return "splicing inside conditional character constants is unsupported";
-        if(a==end)return "unterminated conditional character constant";
-        const U32 esc=p[a++];
-        switch(esc){
-        case '\'':case '"':case '?':case '\\':unit=esc;break;
-        case 'a':unit=7;break;
-        case 'b':unit=8;break;
-        case 'f':unit=12;break;
-        case 'n':unit=10;break;
-        case 'r':unit=13;break;
-        case 't':unit=9;break;
-        case 'v':unit=11;break;
-        case 'x':{
-            const U32 first=a;
-            const U32 bound=(wide?UINT32_MAX:UINT8_MAX)>>4;
-            unit=0;
-            for(;a<end;++a){
-                const U32 d=digit(p[a]);
-                if(d>=16)break;
-                if(unit>bound)return wide?"conditional wide character escape exceeds 32 bits":
-                                          "conditional character escape exceeds one byte";
-                unit=(unit<<4)|d;
-            }
-            if(a==first)return "hexadecimal conditional character escape requires a digit";
-            break;
-        }
-        default:
-            unit=esc-'0';
-            if(unit>=8)return "unsupported conditional character escape";
-            for(U32 n=1;n<3&&a<end;++n){
-                const U32 d=p[a]-'0';
-                if(d>=8)break;
-                /* At most nine bits: only a narrow literal can overflow. */
-                if(!wide&&unit>31)return "conditional character escape exceeds one byte";
-                unit=(unit<<3)|d;
-                ++a;
-            }
-        }
-    }else if(unit<0x20||unit>0x7e){
-        return wide?"conditional wide character must be printable ASCII or a supported escape":
-                    "conditional character must be printable ASCII or a byte escape";
-    }
-    if(a==end)return "unterminated conditional character constant";
-    if(p[a]!='\''){
-        if(p[a]=='\\'&&splice_after(p,a,end))
+    const CharLiteral literal=read_char_literal(p,quote+1,e->end,wide?UINT32_MAX:UINT8_MAX,0x20,0x7e);
+    switch(literal.error){
+    case CHAR_OK:
+        if(wide)e->literal.wide=literal.unit;
+        else e->literal.byte.bits=(uint8_t)literal.unit;
+        e->next=literal.cursor;
+        return 0;
+    case CHAR_NO_UNIT:case CHAR_NO_ESCAPE:case CHAR_NO_CLOSE:
+        return "unterminated conditional character constant";
+    case CHAR_EMPTY:return "empty conditional character constant";
+    case CHAR_BAD_ESCAPE:
+        if(splice_after(p,literal.cursor,e->end))
+            return "splicing inside conditional character constants is unsupported";
+        return "unsupported conditional character escape";
+    case CHAR_NO_HEX_DIGIT:return "hexadecimal conditional character escape requires a digit";
+    case CHAR_UNIT_OVERFLOW:return wide?"conditional wide character escape exceeds 32 bits":
+                                       "conditional character escape exceeds one byte";
+    case CHAR_RAW_RANGE:return wide?"conditional wide character must be printable ASCII or a supported escape":
+                                    "conditional character must be printable ASCII or a byte escape";
+    default:
+        if(p[literal.cursor]=='\\'&&splice_after(p,literal.cursor,e->end))
             return "splicing inside conditional character constants is unsupported";
         return wide?"conditional wide character constant must contain one code unit":
                     "conditional character constant must contain one byte";
     }
-    if(wide)e->literal.wide=unit;
-    else e->literal.byte=(uint8_t)unit;
-    e->next=a+1;
-    return 0;
 }
 static U32 condition_space(Expr *e,U32 a){
     const U8 *p=e->p;
@@ -398,7 +361,7 @@ static Value primary(Expr *e,U32 depth,enum Demand want){
         if(want==EVALUATE){
             /* Exact-width signed views give the two's-complement word,
              * independent of the host char or wchar_t ABI. */
-            value.bits=op==CHARACTER?(U64)e->literal.signed_byte:(U64)e->literal.signed_wide;
+            value.bits=op==CHARACTER?(U64)e->literal.byte.signed_value:(U64)e->literal.signed_wide;
         }
         scan(e);return value;
     }

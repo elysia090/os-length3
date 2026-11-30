@@ -130,6 +130,14 @@ suffixes are rejected. This is separate
 from the 64-bit preprocessing-condition rules. Octal flags from the
 complete pinned `bits/fcntl.h` work through the existing quoted
 include, not system header discovery.
+Ordinary unprefixed character constants also accept the C11 simple
+escapes and one octal or hexadecimal escape in the byte range. They
+produce a signed 32-bit `int` on the pinned x86-64 profile, including
+negative values for bytes 128–255. The existing direct ASCII forms
+remain accepted. Conditions use the same spelling decoder with their
+existing raw-byte, wide-literal and value-demand rules. Prefixed,
+multi-character and universal-escape literals remain outside ordinary
+C, and this does not add any macro replacement grammar.
 One file-scope `typedef` declarator can name an existing 32-bit
 `int` or `unsigned int` type or an earlier scalar typedef. Uses
 resolve only declarations that precede them. Identical redeclarations
