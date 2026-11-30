@@ -15,6 +15,19 @@ static inline U32 space(const U8*p,U32 at,U32 end){while(at<end&&horizontal(p[at
 static inline int line_comment(const U8*p,U32 at,U32 end){
     return at<end&&p[at]=='/'&&at+1<end&&p[at+1]=='/';
 }
+static inline int block_comment(const U8*p,U32 at,U32 end){
+    return at+1<end&&p[at]=='/'&&p[at+1]=='*';
+}
+/* Called after an opener. The opener's '*' is not itself a closing
+ * candidate. Zero denotes no terminator in the admitted input span. */
+static inline U32 comment_end(const U8*p,U32 at,U32 end){
+    for(U32 a=at+2,star=0;a<end;a++){
+        const U32 c=p[a];
+        if(star&&c=='/')return a+1;
+        star=c=='*';
+    }
+    return 0;
+}
 /* Only __VA_ARGS__ in a variadic replacement is admitted. __VA_OPT__
  * needs a separate C23 contract; do not leave it as an ordinary token. */
 enum PpVa { PP_NOT_VA, PP_VA_ARGS, PP_VA_OPT };

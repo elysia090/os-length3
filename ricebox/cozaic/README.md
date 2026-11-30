@@ -130,9 +130,11 @@ groups per file. They admit `#elif` before a single optional `#else`.
 After a branch succeeds, later tests in that group are not evaluated;
 nested tests under an inactive arm are also ignored. Groups never
 extend into an included file. Directive markers must begin
-a line apart from horizontal whitespace, and the admitted trailing
-comment form on directives is `//`. Inactive groups do not request
-includes or expand ordinary text. The browser harness supplies an explicit map of file bytes;
+a line apart from horizontal whitespace. `#if` and `#elif`
+expressions also accept `/* ... */` comments that close on the same
+physical line, including inside `defined` syntax. They act as
+token separators. The trailing `//` form still works. Inactive groups
+do not request includes or expand ordinary text. The browser harness supplies an explicit map of file bytes;
 it does not grant a virtual filesystem or invoke the Linux CLI. The
 standalone ABI harness also checks the raw compiler buffer entry point.
 

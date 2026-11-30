@@ -873,6 +873,70 @@ result `8 7`. Eager rejection and dead-syntax failures preserve
 prior artifacts; all retained fixtures and repeat compilation
 after rejection remain exact.
 
+## Same-line conditional comments without rewriting bytes
+
+**Contract.** Pinned ncurses `curses.h`, `term.h` and `menu.h`
+have real `#if` and `#elif` expressions with embedded or trailing
+block comments. Within those expressions, a closed same-line
+comment contributes only a lexical separator. This is the
+admitted portion of [WG14 N1570 §5.1.1.2 phase 3](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf).
+`1/**/2` remains two tokens, not 12, and `|/**/|` does not become
+`||`. A comment before, inside or after a `defined` operand has
+the same lexical effect as actual space. It cannot turn the
+still-unsupported `FN/**/(1)` into a non-invocation.
+Active multiline comments in conditions remain explicitly
+unsupported even though GCC can accept them. Existing handling
+of comments in skipped arms is unchanged.
+
+**Boundary observation.** Starting just after `/*`, let the
+state be one bit `s`, initially zero. On the next byte `b`,
+accept the boundary iff `s=1 AND b='/'`; otherwise substitute
+`s ← (b='*')`. The same suffix `/` distinguishes histories
+ending with `*` from others, so a forward cursor without a
+history reread needs both states. In particular the opener's
+`*` must not set `s`: `/*/` is not closed. For an arbitrary
+run of stars followed by the closing slash, changing an interior
+star after the first into `/` produces an earlier boundary
+and may expose different tokens. Without a precomputed index,
+an exact scanner must observe a linear number of independently
+variable positions in the worst case. This is a logical
+position-observation bound, not a byte-load or instruction
+minimum for vector machines.
+
+**Attainer.** The shared bounded terminator visits each body
+and closing-delimiter byte once in that scan and involves no
+allocations, copies or re-tokenization of comment text. The
+condition scanner advances its existing cursor, including
+in the `defined` parser and the lookahead after a bare function
+macro name, rather than redoing the comment walk after lookahead.
+A dead logical operand still observes lexical boundaries:
+an open block comment there fails at its original slash.
+This counts the expression lexer, not the earlier file ASCII
+validation, physical-line framing, or separate inactive-group
+comment state. None of those existing responsibilities disappears.
+
+**Instruction and entry-point witness.** Native CLI coverage
+on the condition
+`/*s*/ defined/*d*/ (/*n*/ FLAG /*r*/) && !FN/*f*/ && 1/*t*/`
+(with `FLAG` defined and `FN(x)` a function macro) reaches six
+terminator scans and 18 byte-observation steps, including closing
+delimiters. The uninstrumented GCC 14.2 x86-64 condition scanner
+loads the current separator byte at `0x7ed0`, tests it as slash
+without another load, and advances the body load at `0x7f12`
+with the star/slash state checks. Clang/lld 19.1.7 Wasm uses
+`i32.load8_u` at `0x13dcf` (outer) and
+`0x13e38` (body). These exact builds do not establish wall time.
+
+GCC 16.2 checks the four extracted ncurses conditions, 192
+seeded placements and an accepted 64,000-star comment whose
+same-size one-byte twin closes early and rejects. Native Make
+changes only the new unit and app on the macro header edit,
+switching the first result 1→0. The real Chrome Worker returns
+the identical 888-byte object, with ordered dependencies and
+linked result `1 7`. It preserves atomic rejection and original
+locations for split numbers, blocked macro calls and the
+multiline limit; all prior fixtures remain byte-identical.
+
 ## Function macro prescan without staging the substituted text
 
 **Contract and workload.** This slice supports same-line fixed-arity

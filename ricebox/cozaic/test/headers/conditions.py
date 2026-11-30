@@ -136,6 +136,18 @@ for value, want in (('0', b'unchanged'), ('1', b'unchanged'), ('3', b'invalid'),
                     ('255u', b'invalid'), ('256u', b'unchanged')):
     compare(probe, [want], ['-DSSL3_ALIGN_PAYLOAD='+value])
 
+# Use the exact comment-bearing conditions from the pinned corpus.
+lp64_gate = condition(curses, b'if', b'/* cf_cv_enable_lp64 */')
+builtin_bool = condition(curses, b'elif', b'/* USE_BUILTIN_BOOL */')
+term_gate = condition(headers/'term.h', b'if', b'/* #if HAVE_TERMIOS_H && HAVE_TCGETATTR */')
+menu_gate = condition(headers/'menu.h', b'if', b'/* not yet: !NCURSES_OPAQUE_MENU')
+probe = (lp64_gate+b'\nlp64\n#endif\n#if 0\nwrong\n'+builtin_bool+b'\nbool_gate\n#endif\n'
+         +term_gate+b'\nterm_gate\n#endif\n'+menu_gate+b'\nmenu_gate\n#endif\n')
+for flag, want in (([], [b'bool_gate',b'term_gate',b'menu_gate']),
+                   (['-D_LP64=1'], [b'lp64',b'bool_gate',b'term_gate',b'menu_gate']),
+                   (['-D__cplusplus=201103'], [b'term_gate',b'menu_gate'])):
+    compare(probe, want, ['-U_LP64','-U__cplusplus',*flag])
+
 positives = (
     ('1 || 0 && 0', True), ('(1 || 0) && 0', False), ('0 == 1 < 2', False),
     ('0 == 1 == 0', True), ('2 < 1 < 3', True), ('!2 == 0', True),
@@ -176,6 +188,12 @@ positives = (
     ('~~5L == 5 && ~~5U == 5U', True),
     ('(-1 | 0U) > 0 && !((-1 | 0L) > 0)', True),
     ('1 || (0 & (1/0))', True), ('0 && (1 | (1/0))', False),
+    ('/* leading */1 /* trailing */', True),
+    ('1/**//***/&&/**/1/**/ // trailing line comment', True),
+    ('(8/**//2)==4 && 3 /* star * then slash / */ * 2 == 6', True),
+    ('defined/**/(/**/EMPTY/**/) && defined/**/EMPTY', True),
+    ('EMPTY/**/1/**/EMPTY/**/', True),
+    ('1 || (/**/1/0/* unevaluated, but lexically valid */)', True),
     ('('*64+'1'+')'*64, True),
 )
 data = b''.join(f'#if {expr}\nyes\n#else\nno\n#endif\n'.encode() for expr, _ in positives)
@@ -186,6 +204,32 @@ compare(b'#if 0\n#if unsupported()\nwrong\n#endif\n#elif 1\none\n'
         [b'one'])
 compare(b'#if 1\nfirst\n#elif 123 /* a skipped condition\n#endif\n*/\n'
         b'#elif 0\nwrong\n#endif\nafter\n', [b'first', b'after'])
+compare(b'#define FN(x) x\n#if !FN/**/ && 1\nbare\n#endif\n', [b'bare'])
+
+# Exact boundary: turning one otherwise inert byte into '/' closes
+# a long comment early. Neither a length check nor deleting bytes
+# and retokenizing their neighbours can choose the same outcome.
+comment = b'*'*64000
+long_test = b'#if 1 /*'+comment+b'*/ && 1\nlong_gate\n#endif\n'
+compare(long_test, [b'long_gate'])
+mid = len(long_test)//2
+changed = long_test[:mid]+b'/'+long_test[mid+1:]
+assert len(changed) == len(long_test) and long_test[mid-1:mid+1] == b'**'
+for bad in (
+    changed,
+    b'#if 1/**/2\nwrong\n#endif\n',
+    b'#if 0 |/**/| 1\nwrong\n#endif\n',
+    b'#if defined(EM/**/PTY)\nwrong\n#endif\n',
+    b'#if 1 /**/ (\nwrong\n#endif\n',
+):
+    native = run([cozaic, *pp], source=bad, status=1, settings=no_path)
+    assert not native.stdout
+    run([*gcc, *pp], source=bad, status=1)
+
+multiline = b'#if 1 /* open\nclose */ && 0\nwrong\n#else\nother\n#endif\n'
+assert run([*gcc, *pp], source=multiline).stdout.split() == [b'other']
+native = run([cozaic, *pp], source=multiline, status=1, settings=no_path)
+assert not native.stdout and b'1:7: error: block comment must close' in native.stderr
 
 # Independent integer arithmetic determines both expected value and
 # overflow on a Cartesian matrix around sign, word and limb boundaries.
@@ -313,8 +357,17 @@ for _ in range(8):
     expected = run([*gcc, *flags, *pp], source=tree).stdout.split()
     compare(tree, expected, flags)
 
+gap_rng = random.Random(167202)
+parts = ('defined','(','EMPTY',')','&&','(', '3','+', '5','==','8',')', '||','0')
+for _ in range(4):
+    text = []
+    for i in range(48):
+        gaps = [gap_rng.choice((' ', '/**/', '/**//***/', ' /* a*b / */\t')) for _ in parts]
+        text.append('#if '+''.join(a+g for a,g in zip(parts,gaps))+'\ncomment_case\n#endif\n')
+    compare(''.join(text).encode(), [b'comment_case']*48, ['-DEMPTY='])
+
 epoch = 1700000000
-makefile = '''app: conditions.o additive.o multiplicative.o bitwise.o driver.o
+makefile = '''app: conditions.o additive.o multiplicative.o bitwise.o comments.o driver.o
 	$(LINKER) -o $@ $^
 conditions.o: conditions.c
 	$(COMPILE) -c $< -MMD
@@ -324,17 +377,20 @@ multiplicative.o: multiplicative.c
 	$(COMPILE) -c $< -MMD
 bitwise.o: bitwise.c
 	$(COMPILE) -c $< -MMD
+comments.o: comments.c
+	$(COMPILE) -c $< -MMD
 driver.o: driver.c
 	$(LINKER) -c $< -o $@
--include conditions.d additive.d multiplicative.d bitwise.d
+-include conditions.d additive.d multiplicative.d bitwise.d comments.d
 '''
 fixture_headers = {'conditions':'mode', 'additive':'additive',
-                   'multiplicative':'multiplicative', 'bitwise':'bitwise'}
+                   'multiplicative':'multiplicative', 'bitwise':'bitwise', 'comments':'comments'}
 updates = (
-    ('conditions', '#define MODE 3\n', b'3 7 64 7 303 7 8 7\n'),
-    ('additive', '#define FILE_BITS 32\n', b'3 7 32 7 303 7 8 7\n'),
-    ('multiplicative', '#define VERSION_MAJOR 3\n#define VERSION_MINOR 2\n', b'3 7 32 7 302 7 8 7\n'),
-    ('bitwise', '#define PAYLOAD_ALIGNMENT 12\n', b'3 7 32 7 302 7 0 7\n'),
+    ('conditions', '#define MODE 3\n', b'3 7 64 7 303 7 8 7 1 7\n'),
+    ('additive', '#define FILE_BITS 32\n', b'3 7 32 7 303 7 8 7 1 7\n'),
+    ('multiplicative', '#define VERSION_MAJOR 3\n#define VERSION_MINOR 2\n', b'3 7 32 7 302 7 8 7 1 7\n'),
+    ('bitwise', '#define PAYLOAD_ALIGNMENT 12\n', b'3 7 32 7 302 7 0 7 1 7\n'),
+    ('comments', '#undef COMMENT_CONTROL\n', b'3 7 32 7 302 7 0 7 0 7\n'),
 )
 with tempfile.TemporaryDirectory(prefix='cozaic-condition-') as tmp:
     for name, compiler in (('cozaic', [cozaic]), ('gcc', gcc)):
@@ -344,9 +400,11 @@ with tempfile.TemporaryDirectory(prefix='cozaic-condition-') as tmp:
         (work/'driver.c').write_text(r'''#include <stdio.h>
 int selected(void), already_selected(void), additive_value(void), additive_order(void);
 int multiplicative_version(void), multiplicative_division(void), bitwise_alignment(void), bitwise_order(void);
+int comment_value(void), comment_spacing(void);
 int main(void) {
-    printf("%d %d %d %d %d %d %d %d\n", selected(), already_selected(), additive_value(),
-           additive_order(), multiplicative_version(), multiplicative_division(), bitwise_alignment(), bitwise_order());
+    printf("%d %d %d %d %d %d %d %d %d %d\n", selected(), already_selected(), additive_value(),
+           additive_order(), multiplicative_version(), multiplicative_division(),
+           bitwise_alignment(), bitwise_order(), comment_value(), comment_spacing());
 }
 ''')
         units = {stem+'.c' for stem in fixture_headers} | {'driver.c'}
@@ -361,7 +419,7 @@ int main(void) {
         deps = {stem+'.d':f'{stem}.o: {stem}.c local/{header}.h\n'
                 for stem, header in fixture_headers.items()}
         assert {f:(work/f).read_text() for f in deps} == deps
-        assert run(['./app'], work).stdout == b'4 7 64 7 303 7 8 7\n'
+        assert run(['./app'], work).stdout == b'4 7 64 7 303 7 8 7 1 7\n'
         run([*cmd, '-q'], work)
         outputs = [stem+'.o' for stem in (*fixture_headers, 'driver')] + ['app']
         for i, (stem, header_text, expected) in enumerate(updates):
@@ -410,7 +468,12 @@ int main(void) {
         (b'#if 1 || (1 &)\n#endif\n', b'1:14: error: expected conditional operand'),
         (b'#if 0 & (1 / 0)\n#endif\n', b'1:12: error: division by zero'),
         (b'#if -~9223372036854775807L\n#endif\n', b'1:5: error: signed integer overflow'),
-        (b'#if 1 /* not admitted */\n#endif\n', b'unsupported conditional expression token'),
+        (b'#if 1 /*/\n#endif\n', b'1:7: error: block comment must close'),
+        (b'#if 1 || /* across lines\n*/ 1\n#endif\n', b'1:10: error: block comment must close'),
+        (b'#if 1/**/2\n#endif\n', b'1:10: error: unexpected conditional expression token'),
+        (b'#define FN(x) x\n#if FN/**/(1)\n#endif\n',
+         b'2:5: error: function macro calls in preprocessing conditions are unsupported'),
+        (b'#if defined(EM/**/PTY)\n#endif\n', b"expected ')' after defined operand"),
         (b'#if 1 << 2\n#endif\n', b'unsupported conditional expression token'),
         (b'#if '+b'('*65+b'1'+b')'*65+b'\n#endif\n', b'conditional expression nesting exceeds 64'),
         (b'#define defined 1\n', b'defined cannot be a macro name'),
@@ -424,4 +487,6 @@ int main(void) {
 
 print(f'PASS: real Wayland/musl/Zstd/zlib/curses/OpenSSL conditions, {len(matrix)} arithmetic '
       f'and {len(bitwise)} bitwise results plus {len(rejected)} rejects (one intentional C11/GCC UB difference), '
-      'GCC 16.2.0 + Make 4.4.1 isolated 4→3, 64→32, 303→302 and 8→0 rebuilds, lazy #elif and retained artifacts')
+      'pinned ncurses comment gates + 192 seeded cases and the 64k one-byte twin; '
+      'GCC 16.2.0 + Make 4.4.1 isolated 4→3, 64→32, 303→302, 8→0 and 1→0 rebuilds; '
+      'lazy #elif and retained artifacts')

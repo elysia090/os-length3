@@ -84,13 +84,6 @@ static int ellipsis(Token t){
 static U32 named_count(const Function *f){return f->signature&NAMED_MASK;}
 static int variadic(const Function *f){return (f->signature&VARIADIC)!=0;}
 static U32 argument_slots(const Function *f){return named_count(f)+variadic(f);}
-static int block(const U8 *p,U32 a,U32 end){
-    return a+1<end&&p[a]=='/'&&p[a+1]=='*';
-}
-static U32 comment_end(const U8 *p,U32 a,U32 end){
-    for(a+=2;a+1<end;a++)if(p[a]=='*'&&p[a+1]=='/')return a+2;
-    return 0;
-}
 int pp_macro_open(const U8 *p,U32 a,U32 end,U32 limit,U32 *open){
     /* A bare identifier continues to be ordinary C. We still distinguish
      * an opening token over a physical line break instead of silently
@@ -103,7 +96,7 @@ int pp_macro_open(const U8 *p,U32 a,U32 end,U32 limit,U32 *open){
             while(a<limit&&p[a]!='\n')a++;
             continue;
         }
-        if(block(p,a,limit)){
+        if(block_comment(p,a,limit)){
             a=comment_end(p,a,limit);
             if(!a)return 0; /* the original file scanner reports it */
             continue;
@@ -147,7 +140,7 @@ static int raw_token(Context *c,const U8*p,U32*pos,U32 end,Token*out){
     for(;;){
         a=space(p,a,end);
         if(a==end||line_comment(p,a,end)){*pos=end;return 0;}
-        if(!block(p,a,end))break;
+        if(!block_comment(p,a,end))break;
         const U32 stop=comment_end(p,a,end);
         if(!stop){fail(c,a,"multiline comment inside a macro expansion is unsupported");return 0;}
         a=stop;

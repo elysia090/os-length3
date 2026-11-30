@@ -74,11 +74,29 @@ static const char *integer(const U8 *p,U32 *stop,U32 end,Value *value){
     *stop=a;
     return 0;
 }
+static U32 condition_space(Expr *e,U32 a){
+    const U8 *p=e->p;
+    const U32 end=e->end;
+    while(a<end){
+        const U32 c=p[a];
+        if(horizontal(c)){++a;continue;}
+        if(c!='/'||a+1==end||p[a+1]!='*')break;
+        const U32 next=comment_end(p,a,end);
+        if(!next){
+            e->at=a;e->error="block comment must close on the same preprocessing condition line";
+            return end;
+        }
+        a=next;
+    }
+    return a;
+}
 static void scan(Expr *e){
     if(e->error){e->token=END;return;}
     for(;;){
         const U8 *p=e->p;
-        U32 a=e->at=space(p,e->next,e->end),end=e->end;
+        U32 a=condition_space(e,e->next),end=e->end;
+        if(e->error){e->token=END;return;}
+        e->at=a;
         if(a==end||line_comment(p,a,end)){
             e->next=end;e->token=END;return;
         }
@@ -97,7 +115,7 @@ static void scan(Expr *e){
             if(defined_word(p+a,n)){e->token=DEFINED;return;}
             const Replacement *replacement=pp_replacement(p+a,n);
             if(replacement&&pp_is_function(replacement)){
-                const U32 next=space(p,e->next,end);
+                const U32 next=e->next=condition_space(e,e->next);
                 if(next<end&&p[next]=='(')e->error="function macro calls in preprocessing conditions are unsupported";
                 e->token=NUMBER;e->value=(Value){0,0}; /* a bare name is not substituted */
                 return;
@@ -150,16 +168,18 @@ static void scan(Expr *e){
 }
 static Value defined_operand(Expr *e,int needed){
     const U8 *p=e->p;
-    U32 a=space(p,e->next,e->end);
+    U32 a=condition_space(e,e->next);
     const int paren=a<e->end&&p[a]=='(';
-    if(paren)a=space(p,a+1,e->end);
+    if(paren)a=condition_space(e,a+1);
+    if(e->error)return (Value){0,0};
     U32 stop=name_end(p,a,e->end);
     if(stop==a){e->at=a;e->error="defined requires a macro name";return (Value){0,0};}
     e->error=pp_va_error(pp_va_word(p+a,stop-a));
     if(e->error){e->at=a;return (Value){0,0};}
     e->next=stop;
     if(paren){
-        U32 close=space(p,stop,e->end);
+        U32 close=condition_space(e,stop);
+        if(e->error)return (Value){0,0};
         if(close==e->end||p[close]!=')'){
             e->at=close;e->error="expected ')' after defined operand";return (Value){0,0};
         }

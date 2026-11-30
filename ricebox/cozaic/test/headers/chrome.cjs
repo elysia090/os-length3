@@ -109,7 +109,9 @@ async function main(){
    ['multiplicative','multiplicative','303 7','int multiplicative_version(void), multiplicative_division(void);\n'+
     'int main(void) {return multiplicative_version()!=303 || multiplicative_division()!=7;}\n'],
    ['bitwise','bitwise','8 7','int bitwise_alignment(void), bitwise_order(void);\n'+
-    'int main(void) {return bitwise_alignment()!=8 || bitwise_order()!=7;}\n']
+    'int main(void) {return bitwise_alignment()!=8 || bitwise_order()!=7;}\n'],
+   ['comments','comments','1 7','int comment_value(void), comment_spacing(void);\n'+
+    'int main(void) {return comment_value()!=1 || comment_spacing()!=7;}\n']
   ];
   for(const [stem,header,actual,driver] of conditionalCases){
    const conditioned=await req(stem+'.c',sources), deps=[stem+'.c','local/'+header+'.h'];
@@ -241,6 +243,12 @@ async function main(){
                        'expected conditional operand',{file:'bad.h',line:1,column:14}],
    bitwiseAssignment:[[['main.c','#include "bad.h"\n'],['bad.h','#if 1 |= 2\n#endif\n']],
                        'unsupported conditional expression token',{file:'bad.h',line:1,column:7}],
+   multilineConditionComment:[[['main.c','#include "bad.h"\n'],['bad.h','#if 1 || /* open\n*/ 1\n#endif\n']],
+                              'block comment must close',{file:'bad.h',line:1,column:10}],
+   separatedNumber:[[['main.c','#include "bad.h"\n'],['bad.h','#if 1/**/2\n#endif\n']],
+                    'unexpected conditional expression token',{file:'bad.h',line:1,column:10}],
+   functionAfterComment:[[['main.c','#include "bad.h"\n'],['bad.h','#define FN(x) x\n#if FN/**/(1)\n#endif\n']],
+                         'function macro calls in preprocessing conditions',{file:'bad.h',line:2,column:5}],
    maskedElifAfterElse:[[['main.c','#if 0\n#if 0\n#else\n#elif 1\n#endif\n#endif\n']],
                         '#elif after #else',{file:'main.c',line:4,column:1}],
   };
