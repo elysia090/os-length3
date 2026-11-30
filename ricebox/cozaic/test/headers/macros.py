@@ -351,6 +351,111 @@ ID(A)
 invalid_signed_group_flag = run(cozaic+['-DG=(-1)']+flags,data=b'G\n',status=1,settings=clean)
 assert not invalid_signed_group_flag.stdout and b'invalid command-line integer macro' in invalid_signed_group_flag.stderr
 
+minimum_group = b"""#define RAW(x) #x
+#define FORWARD(x) RAW(x)
+#define RAW_PASTE(a,b) a##b
+#define PASTE(a,b) RAW_PASTE(a,b)
+#define CAT(a,b) a##b
+#define ID(x) x
+#define MIN (-0xE   -  3 )
+#define ALIAS MIN
+#define BODY() ALIAS
+RAW(MIN)
+FORWARD(ALIAS)
+RAW_PASTE(MIN,_tail)
+PASTE(MIN,)
+PASTE(,MIN)
+CAT(M,IN)
+ALIAS
+BODY()
+ID(ALIAS)
+#define MIN (-0xE - 3  )
+FORWARD(MIN)
+#if !(defined(ALIAS) && ALIAS == -17 && -ALIAS == 17 && ALIAS*2 == -34)
+wrong_group
+#endif
+#undef MIN
+#define MIN (- 1u - 3U)
+FORWARD(ALIAS)
+#if ALIAS + 4 == 0 && !((1 ? -1 : ALIAS) < 0)
+unsigned_difference
+#endif
+#undef MIN
+#define MIN (-1-2)
+#if (1 ? -1 : ALIAS) < 0 && ALIAS == -3
+signed_difference
+#endif
+#undef MIN
+#define MIN 7
+ALIAS
+ID(ALIAS)
+"""
+edge_tokens = [b'(',b'-',b'0xE',b'-',b'3',b')']
+same(minimum_group,[b'"MIN"',b'"(-0xE - 3 )"',b'MIN_tail',*edge_tokens*6,
+                    b'"(-0xE - 3 )"',b'"(- 1u - 3U)"',b'unsigned_difference',
+                    b'signed_difference',b'7',b'7'])
+canonical_edge = run(cozaic+flags,data=minimum_group,settings=clean).stdout
+assert canonical_edge.count(b'(-0xE -3)')==6 and b'(-0xE-3)' not in canonical_edge
+joined = run(gcc+flags,data=b'#define G (-0xE-1)\nG\n').stdout
+assert token.findall(joined)==[b'(',b'-',b'0xE-1',b')']
+wide_minimum_spaces = [b' '*8192,b'\t'*8192,b' '*8192,b'\t'*8192,b' '*8192]
+minimum_shape = b''.join(t+s for t,s in zip(edge_tokens,wide_minimum_spaces))+b')'
+min_forward = b'#define RAW(x) #x\n#define FORWARD(x) RAW(x)\n'
+large_minimum = b'#define G '+minimum_shape+b'\n'+min_forward+b'G\nFORWARD(G)\n'
+same(large_minimum,[*edge_tokens,b'"( - 0xE - 3 )"'])
+assert len(run(cozaic+flags,data=large_minimum,settings=clean).stdout)<64
+
+# Forwarding observes all five whitespace boundaries independently;
+# redefinition permits different widths at the same positions.
+shape_probe=min_forward
+shape_want=[]
+parts = [b'(',b'-',b'3',b'-',b'5',b')']
+def spaced(shape, gap):
+    return b''.join(t+(gap if shape&(1<<j) else b'') for j,t in enumerate(parts))
+for i in range(32):
+    key=f'G{i}'.encode()
+    shape_probe+=b'#define '+key+b' '+spaced(i,b' ') +b'\n#define '+key+b' '+spaced(i,b'\t  ')+b'\n'
+    shape_probe+=b'FORWARD('+key+b')\n'
+    shape_want.append(b'"'+spaced(i,b' ')+b'"')
+same(shape_probe,shape_want)
+
+minimum_values = (
+    (b'0',0,False), (b'1',1,False), (b'011',9,False),
+    (b'123',123,False), (b'0xE',14,False), (b'9223372036854775807',(1<<63)-1,False),
+    (b'1U',1,True), (b'0x8000000000000000',1<<63,True),
+    (b'0xffffffffffffffffU',(1<<64)-1,True),
+    (b'01777777777777777777777u',(1<<64)-1,True),
+    (b'18446744073709551615U',(1<<64)-1,True),
+)
+matrix=b'#define ALIAS G\n'
+matrix_want=[]
+for a_spell,a_value,a_unsigned in minimum_values:
+    for b_spell,b_value,b_unsigned in minimum_values:
+        is_unsigned=a_unsigned or b_unsigned
+        amount=a_value+b_value
+        if not is_unsigned and amount>1<<63:
+            continue
+        if is_unsigned:
+            expect=f'{(-amount)% (1<<64)}ULL'
+        elif amount==1<<63:
+            expect='(-9223372036854775807LL-1)'
+        else:
+            expect=f'-{amount}LL'
+        word=f'difference_{len(matrix_want)}'
+        matrix+=b'#define G (-'+a_spell+b' - '+b_spell+b')\n'
+        matrix+=f'#if ALIAS == {expect} && ((1 ? -1 : ALIAS) < 0) == {int(not is_unsigned)}\n{word}\n#endif\n#undef G\n'.encode()
+        matrix_want.append(word.encode())
+same(matrix,matrix_want)
+same(b"""#define G (-9223372036854775807-2)
+#if 0 && G
+not_selected
+#elif (1 ? -1 : G) < 0
+type_only
+#endif
+""",[b'type_only'])
+invalid_minimum_flag = run(cozaic+['-DG=(-1-2)']+flags,data=b'G\n',status=1,settings=clean)
+assert not invalid_minimum_flag.stdout and b'invalid command-line integer macro' in invalid_minimum_flag.stderr
+
 rescan_alias_outside = (
     (b'#define A B\n#define B A\n#define F() A\nF()\n', [b'A'], b'cyclic object alias'),
     (b'#define F(x) x\n#define A F\nA\n', [b'F'], b'same token cursor'),
@@ -427,10 +532,36 @@ FORWARD(UINT_LEAST32_MAX)
     want = [b'selected', b'"(0x7fffffff)"', b'"(0xffffffffu)"']
     assert token.findall(b'\n'.join(full.strip().splitlines()[-3:])) == want
     same(grouped_defs+grouped_use,want)
-    grouped_outside = [
-        line(stdint,b'#define INT32_MIN ',b'(-1-0x7fffffff)'),
-        line(stdint,b'#define INT64_MAX ',b'(0x7fffffffffffffff)'),
-    ]
+    minimum_defs = b''.join(line(stdint,f'#define {key} '.encode(),value)
+        for key,value in (
+            ('INT8_MIN',b'(-1-0x7f)'), ('INT16_MIN',b'(-1-0x7fff)'),
+            ('INT32_MIN',b'(-1-0x7fffffff)'), ('INT64_MIN',b'(-1-0x7fffffffffffffff)'),
+            ('INT64_MAX',b'(0x7fffffffffffffff)'), ('UINT64_MAX',b'(0xffffffffffffffffu)'),
+            ('INT_LEAST32_MIN',b'INT32_MIN'), ('INTMAX_MIN',b'INT64_MIN'),
+        ))
+    minimum_use = min_forward+b"""#if INT8_MIN == -128 && INT16_MIN == -32768 && INT_LEAST32_MIN == (-2147483647-1) && INTMAX_MIN == (-9223372036854775807LL-1)
+minimum
+#endif
+FORWARD(INT_LEAST32_MIN)
+FORWARD(INTMAX_MIN)
+FORWARD(UINT64_MAX)
+"""
+    assert (fixture/'local/minimum_group.h').read_bytes().startswith(minimum_defs)
+    full = run(gcc+system+flags,data=b'#include <stdint.h>\n'+minimum_use).stdout
+    want = [b'minimum',b'"(-1-0x7fffffff)"',b'"(-1-0x7fffffffffffffff)"',b'"(0xffffffffffffffffu)"']
+    assert token.findall(b'\n'.join(full.strip().splitlines()[-4:])) == want
+    same(minimum_defs+minimum_use,want)
+    for header,key,value in (
+        ('limits.h',b'SHRT_MIN',b'(-1-0x7fff)'),
+        ('limits.h',b'INT_MIN',b'(-1-0x7fffffff)'),
+        ('math.h',b'FP_ILOGBNAN',b'(-1-0x7fffffff)'),
+    ):
+        use = min_forward+b'FORWARD('+key+b')\n'
+        full = run(gcc+system+flags,data=b'#include <'+header.encode()+b'>\n'+use).stdout
+        want = [b'"'+value+b'"']
+        assert token.findall(full.strip().splitlines()[-1]) == want
+        same(line(header,b'#define '+key+b' ',value)+use,want)
+    grouped_outside = [line('limits.h',b'#define LONG_MIN ',b'(-LONG_MAX-1)')]
     for definition in grouped_outside:
         run(gcc+flags,data=definition+definition.split()[1]+b'\n')
 
@@ -500,7 +631,7 @@ FORWARD(PTHREAD_BARRIER_SERIAL_THREAD)
     same(curses_defs+b'NCURSES_EXPORT(int) value;\n', [b'int',b'NCURSES_API',b'value',b';'])
 else:
     capability_defs = dump_alias = callable_defs = grouped_defs = b''
-    grouped_outside = [b'#define INT32_MIN (-1-0x7fffffff)\n']
+    grouped_outside = [b'#define LONG_MIN (-LONG_MAX-1)\n']
 
 
 definitions = b'''#define ID(x) x
@@ -1119,8 +1250,10 @@ int main(void) {
         *((b'#define GROUP '+value+b'\n', b'grouped object macro requires one parenthesized integer')
           for value in (b'(1+2)', b'(1U << 1)', b'((1))', b'(1UL)', b'(1.0)', b'(0x)', b'(NAME)',
                         b'(1,2)', b'(1) trailing', b'()', b'(2', b'(1 /* trivia */)',
-                        b'(+1)', b'(--1)', b'(- -1)', b'(-1-2)', b'(-0x)', b'(-)',
-                        b'(-1UL)', b'(-NAME)', b'(- /* trivia */ 1)')),
+                        b'(+1)', b'(--1)', b'(- -1)', b'(-1-2-3)', b'(-0x)', b'(-)',
+                        b'(-1UL)', b'(-NAME)', b'(- /* trivia */ 1)', b'(-1- /* trivia */ 1)',
+                        b'(-1+2)', b'(-1-NAME)', b'(-1--2)', b'(-1-2L)', b'(-0xE-1)',
+                        b'(-1-)', b'(-'+b'0'*25+b'-1)', b'(-1-'+b'0'*25+b')')),
         (b'#define G (1)\n#define G ( 1 )\n', b'conflicting macro definition'),
         (b'#define G (01U)\n#define G (1U)\n', b'conflicting macro definition'),
         (b'#define G (1)\n#if G 2\n#endif\n', b'unexpected conditional expression token'),
@@ -1130,6 +1263,19 @@ int main(void) {
         (b'#define G (-1)\n#define G (- 1)\n', b'conflicting macro definition'),
         (b'#define G (-1)\n#define G (1)\n', b'conflicting macro definition'),
         (b'#define G (-1)\n#if G 2\n#endif\n', b'unexpected conditional expression token'),
+        (b'#define G (-1-2)\n#define G (-1 -2)\n', b'conflicting macro definition'),
+        (b'#define G (-1-2)\n#define G (-1- 2)\n', b'conflicting macro definition'),
+        (b'#define G (-1-2)\n#define G (-1-3)\n', b'conflicting macro definition'),
+        (b'#define G (-1-2)\n#define G (-1-02)\n', b'conflicting macro definition'),
+        (b'#define G (-1-2)\n#define G (-1)\n', b'conflicting macro definition'),
+        (b'#define G (-09-1)\n#if 0 && G\n#endif\n', b'invalid conditional integer token'),
+        (b'#define G (-1-09)\n#if 0 && G\n#endif\n', b'invalid conditional integer token'),
+        (b'#define G (-1-09)\n#if (1 ? -1 : G) < 0\n#endif\n', b'invalid conditional integer token'),
+        (b'#define G (-9223372036854775807-2)\n#if G\n#endif\n', b'signed integer overflow'),
+        (b'#define G (-1-9223372036854775807)\n#if -G\n#endif\n', b'signed integer overflow'),
+        (b'#define G (-1-18446744073709551616U)\n#if G\n#endif\n', b'conditional integer exceeds uintmax_t'),
+        (b'#define G (-1-0x7fffffffffffffff)\nint f(void){return G;}\n',
+         b'integer literal outside 32-bit subset'),
     ):
         (w/'macros.c').write_bytes(data)
         r = run(cozaic+['-c','macros.c','-MMD'], w, status=1, settings=clean)
@@ -1197,6 +1343,50 @@ driver.o: driver.c
         assert run(['./app'],w).stdout==b'-1 -3 8 4294967295 6\n'
         run([*cmd,'-q'],w)
 
+with tempfile.TemporaryDirectory(prefix='cozaic-minimum-group-') as tmp:
+    for name, cc in (('candidate',cozaic),('reference',gcc)):
+        w = Path(tmp)/name
+        (w/'local').mkdir(parents=True)
+        for path in ('minimum_group.c','local/minimum_group.h'):
+            shutil.copyfile(fixture/path,w/path)
+        (w/'other.c').write_text('int unrelated(void) { return 6; }\n')
+        (w/'driver.c').write_text(r"""#include <stdio.h>
+int minimum_group_value(void), minimum_group_edge(void), minimum_group_case(void), unrelated(void);
+int main(void) {
+    printf("%d %d %d %d\n", minimum_group_value(), minimum_group_edge(), minimum_group_case(), unrelated());
+}
+""")
+        (w/'Makefile').write_text("""app: minimum_group.o driver.o other.o
+	$(LINKER) -o $@ $^
+minimum_group.o: minimum_group.c
+	$(COMPILER) -c $< -MMD
+%.o: %.c
+	$(LINKER) -c $<
+-include minimum_group.d
+""")
+        for path in w.rglob('*'):
+            if path.is_file():os.utime(path,(epoch,epoch))
+        cmd = [make,'-rR','--no-print-directory','app','COMPILER='+shlex.join(cc),'LINKER='+oracle]
+        deps = b'minimum_group.o: minimum_group.c local/minimum_group.h\n'
+        run(cmd,w)
+        assert (w/'minimum_group.d').read_bytes()==deps
+        assert run(['./app'],w).stdout==b'-2147483648 -15 4 6\n'
+        run([*cmd,'-q'],w)
+        outputs=('minimum_group.o','driver.o','other.o','app')
+        for file in outputs:os.utime(w/file,(epoch+1,epoch+1))
+        header=w/'local/minimum_group.h'
+        updated,n=re.subn(rb'(?m)^(#define INT32_MIN[ \t]+)\(-1-0x7fffffff\)$',
+                          rb'\g<1>(-1-0x7ffffffe)',header.read_bytes())
+        assert n==1
+        header.write_bytes(updated)
+        os.utime(header,(epoch+2,epoch+2))
+        run([*cmd,'-q'],w,status=1)
+        run(cmd,w)
+        assert {file for file in outputs if (w/file).stat().st_mtime_ns!=(epoch+1)*10**9}=={'minimum_group.o','app'}
+        assert (w/'minimum_group.d').read_bytes()==deps
+        assert run(['./app'],w).stdout==b'-2147483647 -15 8 6\n'
+        run([*cmd,'-q'],w)
+
 # Exercise an actual Make PP pipeline without presuming Cozaic can
 # lower C string values. The linked values use the external C compiler.
 with tempfile.TemporaryDirectory(prefix='cozaic-stringification-') as tmp:
@@ -1236,4 +1426,5 @@ print(f'PASS: GCC {version} C11 tokens, 192 fixed/128 variadic/192 quoted/192 pa
       'pasting 71→79, chains 155→159 and aliases 41→42; '
       '192 seeded alias starts, 128-slot cycle and pinned libevent/musl/lzma predicates; '
       'scalar/name/callable aliases, stdint groups and full eti.h signed groups with exact Make edits; '
+      f'32 difference shapes, {len(matrix_want)} typed differences; '
       'rejection preserves outputs')

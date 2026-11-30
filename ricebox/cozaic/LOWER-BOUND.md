@@ -1751,6 +1751,103 @@ matches the object, expanded text and three dependencies.
 Unsupported forms retain the prior object/sidecar and the
 next request still succeeds.
 
+## A grouped negative difference
+
+**Boundary.** The pinned `stdint.h` minima take the exact form
+`(-1-0x7f)`, `(-1-0x7fff)`, `(-1-0x7fffffff)`, and
+`(-1-0x7fffffffffffffff)`. Pinned `limits.h` and `math.h`
+have the same two-literal grammar. Extend only the existing
+closed group to `(-N-M)`, not the identifier operands of
+`LONG_MIN` or the third term in `WCHAR_MIN`. Each borrowed
+grouped integer admits up to 24 spelling bytes, enough for
+the leading-zero octal spelling of `UINTMAX_MAX` with `U`.
+Usual rules still reject invalid octal or out-of-range values
+at typed use. No new suffix modes, flags, ordinary C types,
+or ABI are supported.
+
+**Spelling and bytes.** Fix two spellings of lengths `n` and `m`.
+Ordinary expansion and forwarding to `#` can distinguish every
+byte of either spelling, even when a change preserves its
+numeric value. It can also distinguish each of the five
+inter-token gaps: for a non-joining pair all `2^5` possibilities
+are realizable. Without reading the trivia again, the descriptor
+must convey these five independent bits. The construction keeps
+two offsets into immutable source, two packed lengths, and the
+separator bits in the existing 88-byte macro slot. The second
+length indicates the infix minus; there is no second alias map,
+staged replacement string, or raw-trivia traversal at use.
+Same-definition checks compare both spellings and separator
+positions, not amounts.
+
+The output token sequence is `(`, `-`, `N`, `-`, `M`, `)`.
+For the distinct compact-byte output boundary, let `g=1`
+when `N` ends in `e`/`E`, else `g=0`. The ASCII
+[preprocessing-number rule](https://gcc.gnu.org/onlinedocs/cpp/Tokenization.html)
+extends through a sign after these characters; the admitted
+integer grammar excludes a trailing `p`/`P`. At least
+`n+m+4+g` bytes must be written. With fewer bytes a spelling
+or punctuation would be absent, or the two tokens at the seam
+would fuse (e.g. `0xE-1`). Definition validation refuses that
+fused pp-number. The final emitter reserves exactly this size
+once, writes each literal span directly, and includes exactly
+one seam space when necessary. It maps the result to the
+ordinary expansion occurrence. The existing prescan needs
+six logical token references to preserve the same grammar
+and raw-vs-forwarded distinction. Those references have no
+staged spelling, and later final accumulation still uses the
+existing token sink and merges consecutive same-origin bytes.
+Raw `#` and `##` do not expand operands. A newly pasted
+name can still resolve to a group at the normal rescan.
+
+**Conditional substitution.** Decode both spellings once with
+the existing typed decoder. If the left operand is signed,
+`0 <= N < 2^63`, so `-N` cannot overflow: the group uses
+the shared word negation directly, while a general unary
+minus still checks for `INTMAX_MIN`. The closed primary is
+`sub(neg(N), M)` with the same additive helper as an explicit
+subtraction. If either operand is unsigned, the result is
+`(-N-M) mod 2^64` and unsigned. Otherwise
+`0 <= N+M <= 2^64-2`, and a result is representable iff
+`N+M <= 2^63`. For `N>0`, exceeding that bound is
+equivalent to a sign change from the negative left operand to
+the residue; the right operand is nonnegative. For `N=0`,
+underflow is impossible. Thus the usual subtract sign test
+remains exact, including equality to `INTMAX_MIN`. Two inputs
+can share `N` but yield a different live value, type, or
+validity through `M`; a valid right-hand parse cannot be
+omitted. In TYPE_ONLY use the two suffix/type results, not
+arithmetic; in CHECK_ONLY still validate both spellings without
+arithmetic. This folds parsing of a closed primary, not all
+arithmetic into an instruction-count theorem.
+
+**Operation witnesses.** Dynamic replay shows one output reservation
+for direct, alias and body output; six intermediate token
+references only when expanded arguments are needed; and two
+decodes followed by the additive operation only on the live
+conditional path. The exact 128 KiB output is accepted; one
+byte more gives no stdout. Native `append` call `0x5d11`
+is followed by punctuation and copy stores at
+`0x5d24/0x5dc0/0x5d45/0x5d63/0x5d86/0x5d98`, with the
+space store at `0x5d5c` conditional. Wasm reservation is
+inlined before stores `0xf351/0xf36a/0xf3ae–0xf412/
+0xf456/0xf4a0–0xf510/0xf538`, and the space store is
+`0xf447`. The typed path uses native `neg`/`sub`
+`0xa658/0xa65e` and Wasm `i64.sub` `0x162e0/0x162ea`
+with the existing signed-only guard. These are emitted-path
+witnesses, not an all-ISA or wall-time optimum.
+
+GCC 16.2 full-header CPP and the exact extracted definitions,
+32 separator shapes and 114 typed cases agree. Make 4.4.1
+rebuilds only the affected object and app after editing
+one header operand. Native and sandboxed Chrome 142 match
+the 984-byte ELF, 164-byte preprocessed text, dependency paths,
+and use-site coordinates. The Worker also observes the raw
+name and the forwarded `(-0xE - 1 )` and 64-bit spelling.
+Native artifacts from the preceding 34 cases are byte-identical,
+and malformed or out-of-scope requests preserve existing
+object/sidecar files. These are header extracts on Cozaic,
+not a full `stdint.h` compile or a 64-bit ordinary C claim.
+
 ## Function macro prescan without staging the substituted text
 
 **Contract and workload.** This slice supports same-line fixed-arity

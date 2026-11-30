@@ -13,18 +13,23 @@ typedef struct {
     U8 count,signature,slot,first_paste;
 } Function;
 typedef struct { U32 offset; U8 slot; } Alias;
-/* Grouped objects borrow only the number. The fixed punctuation and
- * the observed separator bits fit beside its length in the size word. */
+typedef struct { U32 number[2]; } Group;
+/* Grouped objects borrow numeric spelling. The largest canonical
+ * uintmax token is leading-zero octal with U (24 bytes); standalone
+ * macros continue to use the existing short inline storage. */
 enum GroupShape {
-    GROUP_LENGTH=15, GROUP_NEG=16, GROUP_OPEN_SPACE=32,
-    GROUP_NEG_SPACE=64, GROUP_CLOSE_SPACE=128,
+    GROUP_NUMBER_CAP=24, GROUP_LENGTH_MASK=31, GROUP_RHS_SHIFT=5,
+    GROUP_NEG=1u<<10, GROUP_OPEN_SPACE=1u<<11, GROUP_NEG_SPACE=1u<<12,
+    GROUP_BEFORE_SUB_SPACE=1u<<13, GROUP_AFTER_SUB_SPACE=1u<<14,
+    GROUP_CLOSE_SPACE=1u<<15,
 };
-_Static_assert(PP_MACRO_TEXT==GROUP_LENGTH+1,"grouped number length fits its packed field");
+_Static_assert(GROUP_NUMBER_CAP<=GROUP_LENGTH_MASK&&sizeof(Group)<=PP_MACRO_TEXT,
+               "grouped numbers fit the tagged replacement");
 typedef struct {
-    union { U8 bytes[PP_MACRO_TEXT]; Function fn; Alias alias; U32 group_number; };
+    union { U8 bytes[PP_MACRO_TEXT]; Function fn; Alias alias; Group group; };
     U32 size;
 } Replacement;
-const U8 *pp_group_number(const Replacement *r);
+const U8 *pp_group_number(const Replacement *r,U32 part);
 int pp_group_emit(const Replacement *r,U32 file,U32 origin);
 
 /* Lookup alone is also used by defined: it never follows an alias.
@@ -57,5 +62,7 @@ int pp_macro_commit(U32 size,U32 file,U32 offset);
 static inline int pp_is_function(const Replacement*r){return (r->size&PP_FUNCTION)!=0;}
 static inline int pp_is_alias(const Replacement*r){return (r->size&PP_ALIAS)!=0;}
 static inline int pp_is_group(const Replacement*r){return (r->size&PP_GROUP)!=0;}
-static inline U32 pp_group_length(const Replacement*r){return r->size&GROUP_LENGTH;}
+static inline U32 pp_group_length(const Replacement*r,U32 part){
+    return (r->size>>(part*GROUP_RHS_SHIFT))&GROUP_LENGTH_MASK;
+}
 #endif

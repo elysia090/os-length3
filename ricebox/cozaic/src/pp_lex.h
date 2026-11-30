@@ -5,6 +5,12 @@ typedef unsigned U32;
 typedef unsigned char U8;
 static inline int ident(U32 c){return c=='_'||((c|32u)-'a'<=25u);}
 static inline int dec(U32 c){return c-'0'<=9u;}
+/* A sign after e/E/p/P continues the preprocessing number even when
+ * the preceding bytes would form an integer on their own. */
+static inline int pp_number_tail(U32 prior,U32 next){
+    return ident(next)||dec(next)||next=='.'||
+           ((next=='+'||next=='-')&&((prior|32u)=='e'||(prior|32u)=='p'));
+}
 static inline U32 name_end(const U8*p,U32 a,U32 end){
     if(a==end||!ident(p[a]))return a;
     while(++a<end&&(ident(p[a])||dec(p[a]))){}

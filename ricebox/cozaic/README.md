@@ -124,13 +124,18 @@ up to sixteen scalar arguments (six registers plus ordered stack slots),
 external function calls, SysV stack alignment and nonvolatile registers.
 The shared preprocessor accepts nested quoted headers rooted beside the
 source, `#pragma once`, and bounded object-like macros. A replacement
-can be empty, an integer or, in a source `#define`, one identifier
-of at most 63 bytes or one parenthesized integer with an optional
-single unary minus and horizontal whitespace. The same 15-byte
-integer spelling limit and unsigned suffix rules apply. A unary
-plus, repeated signs, nested parentheses, comment trivia inside
-the group, other token lists and grouped command-line macros are
-unsupported. An identifier
+can be empty, one integer spelling of at most 15 bytes or, in a
+source `#define`, one identifier of at most 63 bytes or a closed
+integer group `(N)`, `(-N)`, or `(-N-M)`. Each grouped number may
+borrow up to 24 bytes with the same optional `u`/`U` suffix. The two
+operands must be separate preprocessing tokens: use `(-0xE -1)`
+instead of `(-0xE-1)`. Forwarded stringification observes separator
+locations, not their widths. Grouped values follow the existing
+64-bit conditional rules in `#if`/`#elif`; the ordinary C compiler
+and driver do not gain 64-bit C values. Additional binary or unary
+operators, identifiers inside a group, repeated signs, nested
+parentheses, comment trivia inside the group, other token lists
+and grouped command-line macros are unsupported. An identifier
 alias follows the current explicit
 macro table when used in ordinary source or `#if`/`#elif`, not when
 defined. An undefined or first repeated identifier survives in the

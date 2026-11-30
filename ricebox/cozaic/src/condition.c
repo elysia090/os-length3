@@ -21,7 +21,7 @@ enum Token {
     END, NUMBER, DEFINED, OPEN, CLOSE, POS, NEG, NOT,
     OR, AND, EQ, NE, LT, LE, GT, GE, MUL, DIV, REM,
     BIT_OR, BIT_XOR, BIT_AND, COMPLEMENT, QUESTION, COLON, CHARACTER, WIDE_CHARACTER,
-    NEGATED_NUMBER, /* definition already validated one closed (-N) */
+    NEGATED_NUMBER, NEGATIVE_DIFFERENCE, /* definition already validated the closed group */
 };
 /* Only EVALUATE may inspect result bits. An unselected choice operand
  * needs a type, unlike a short-circuited logical operand. */
@@ -34,6 +34,7 @@ typedef struct {
     enum Token token;
     union {
         Value number;
+        struct { U64 left,right; U8 types; } difference;
         uint8_t byte; int8_t signed_byte;
         uint32_t wide; int32_t signed_wide;
     } literal;
@@ -77,8 +78,7 @@ static const char *integer(const U8 *p,U32 *stop,U32 end,Value *value){
             if(a<end&&p[a]==c)++a;
         }else break;
     }
-    if(a<end&&(ident(p[a])||dec(p[a])||p[a]=='.'||
-              ((p[a]=='+'||p[a]=='-')&&((p[a-1]|32u)=='e'||(p[a-1]|32u)=='p'))))
+    if(a<end&&pp_number_tail(p[a-1],p[a]))
         return "invalid conditional integer token";
     if(bits>=HIGH&&!uns){
         if(base==10)return "decimal conditional integer exceeds intmax_t without U";
@@ -87,6 +87,29 @@ static const char *integer(const U8 *p,U32 *stop,U32 end,Value *value){
     *value=(Value){bits,uns};
     *stop=a;
     return 0;
+}
+static const char *integer_token(const U8 *p,U32 length,Value *value){
+    U32 stop=0;
+    const char *why=integer(p,&stop,length,value);
+    return why?why:stop!=length?"invalid conditional integer token":0;
+}
+static void read_group(Expr *e,const Replacement *r){
+    Value left;
+    e->error=integer_token(pp_group_number(r,0),pp_group_length(r,0),&left);
+    if(e->error)return;
+    const U32 n=pp_group_length(r,1);
+    if(!n){
+        e->literal.number=left;
+        if(r->size&GROUP_NEG)e->token=NEGATED_NUMBER;
+        return;
+    }
+    Value right;
+    e->error=integer_token(pp_group_number(r,1),n,&right);
+    if(e->error)return;
+    e->token=NEGATIVE_DIFFERENCE;
+    e->literal.difference.left=left.bits;
+    e->literal.difference.right=right.bits;
+    e->literal.difference.types=(U8)(left.uns|(right.uns<<1));
 }
 /* One C11 character in the fixed ASCII profile. Decode and close it
  * together without crossing a raw phase-2 cut. The prefix selects the
@@ -237,17 +260,14 @@ static void scan(Expr *e){
                     return; /* a bare name is not substituted */
                 }
 grouped_primary:
-                /* The validated group is one primary. Its optional
-                 * minus is evaluated by the same demand-aware rule. */
-                text=pp_group_number(replacement);
-                length=pp_group_length(replacement);
-                if(replacement->size&GROUP_NEG)e->token=NEGATED_NUMBER;
+                /* A proved closed group occupies one primary. Decode
+                 * all numeric tokens now, even for an unevaluated use. */
+                read_group(e,replacement);
+                return;
             }
 integer_primary:
             if(!length)continue;
-            U32 pos=0;
-            e->error=integer(text,&pos,length,&e->literal.number);
-            if(!e->error&&pos!=length)e->error="invalid conditional integer token";
+            e->error=integer_token(text,length,&e->literal.number);
             return;
         }
         U32 other=a+1<end?p[a+1]:0;
@@ -316,10 +336,26 @@ static Value parse(Expr *e,unsigned min,U32 depth,enum Demand want);
 static void overflow(Expr *e,U32 at){
     e->at=at;e->error="signed integer overflow in preprocessing condition";
 }
+static inline Value negate_word(Value value){
+    value.bits=0ull-value.bits;
+    return value;
+}
 static inline Value negated(Expr *e,U32 at,Value value){
     if(!value.uns&&value.bits==HIGH)overflow(e,at);
-    else value.bits=0ull-value.bits;
+    else value=negate_word(value);
     return value;
+}
+static inline Value additive(Expr *e,U32 at,Value a,Value b,int subtract){
+    const int u=a.uns||b.uns;
+    /* Do the modulo reduction in unsigned C even for a signed
+     * expression. An add can overflow for equal operand signs,
+     * a subtract for different signs, both when the left sign flips. */
+    const U64 bits=subtract?a.bits-b.bits:a.bits+b.bits;
+    if(!u){
+        const U64 other=subtract?a.bits^b.bits:b.bits^bits;
+        if((other&(a.bits^bits))&HIGH)overflow(e,at);
+    }
+    return (Value){bits,u};
 }
 static Value primary(Expr *e,U32 depth,enum Demand want){
     const enum Token op=e->token;
@@ -329,7 +365,19 @@ static Value primary(Expr *e,U32 depth,enum Demand want){
     if(op==NUMBER){value=e->literal.number;scan(e);return value;}
     if(op==NEGATED_NUMBER){
         value=e->literal.number;
-        if(want==EVALUATE)value=negated(e,at,value);
+        /* A decoded signed literal is nonnegative, so this unary
+         * operator cannot overflow; general unary minus still can. */
+        if(want==EVALUATE)value=negate_word(value);
+        scan(e);
+        return value;
+    }
+    if(op==NEGATIVE_DIFFERENCE){
+        const U32 types=e->literal.difference.types;
+        if(want==EVALUATE){
+            const Value left={e->literal.difference.left,types&1u};
+            const Value right={e->literal.difference.right,types>>1};
+            value=additive(e,at,negate_word(left),right,1);
+        }else if(want==TYPE_ONLY)value.uns=types!=0;
         if(!e->error)scan(e);
         return value;
     }
@@ -431,17 +479,7 @@ static Value apply(Expr *e,enum Token op,U32 at,Value a,Value b){
     case BIT_AND:return (Value){a.bits&b.bits,u};
     case MUL:return multiply(e,at,a.bits,b.bits,u);
     case DIV:case REM:return division(e,at,op,a.bits,b.bits,u);
-    case POS:case NEG:{
-        /* Do the modulo reduction in unsigned C even for a signed
-         * expression. An add can overflow for equal operand signs,
-         * a subtract for different signs, both when the left sign flips. */
-        const U64 r=op==POS?a.bits+b.bits:a.bits-b.bits;
-        if(!u){
-            const U64 other=op==POS?b.bits^r:a.bits^b.bits;
-            if((other&(a.bits^r))&HIGH)overflow(e,at);
-        }
-        return (Value){r,u};
-    }
+    case POS:case NEG:return additive(e,at,a,b,op==NEG);
     case EQ:yes=a.bits==b.bits;break;
     case NE:yes=a.bits!=b.bits;break;
     case LT:yes=u?a.bits<b.bits:as_signed(a.bits)<as_signed(b.bits);break;

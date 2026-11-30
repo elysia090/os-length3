@@ -72,15 +72,24 @@ const Replacement *pp_replacement(const U8 *name,U32 length){
     const int hit=by_name(name,length);
     return hit<0?0:&macros[hit].replacement;
 }
-const U8 *pp_group_number(const Replacement *r){return raw+r->group_number;}
+const U8 *pp_group_number(const Replacement *r,U32 part){return raw+r->group.number[part];}
 int pp_group_emit(const Replacement *r,U32 file,U32 origin){
-    const U32 n=pp_group_length(r),negative=(r->size&GROUP_NEG)!=0;
-    U8 *out=append(n+2+negative,file,origin,0);
+    const U32 n=pp_group_length(r,0),m=pp_group_length(r,1),negative=(r->size&GROUP_NEG)!=0;
+    const U8 *left=pp_group_number(r,0);
+    /* The validated integer grammar excludes a bare p/P ending.
+     * Specialize pp_number_tail for the only possible join here. */
+    const int gap=m&&((left[n-1]|32u)=='e');
+    U8 *out=append(n+m+2+negative+(m!=0)+gap,file,origin,0);
     if(!out)return 0;
     *out++='(';
     if(negative)*out++='-';
-    copy(out,pp_group_number(r),n);
-    out[n]=')';
+    copy(out,left,n);out+=n;
+    if(m){
+        if(gap)*out++=' ';
+        *out++='-';
+        copy(out,pp_group_number(r,1),m);out+=m;
+    }
+    *out=')';
     return 1;
 }
 static inline const Replacement *alias_edge(const Replacement *r,const U8 **text,U32 *length){
@@ -126,19 +135,59 @@ static void forget_macro(const U8*p,U32 n){
 static int is_end(const U8*p,U32 a,U32 end){
     a=space(p,a,end);return a==end||line_comment(p,a,end);
 }
-static int macro_integer(const U8*p,U32 n){
+static U32 macro_integer_end(const U8*p,U32 a,U32 end){
     /* Exactly one C integer preprocessing token; representation/type is
      * still validated by the ordinary C lexer, not by a parallel evaluator. */
-    U32 a=0;
-    if(n>=3&&p[0]=='0'&&(p[1]=='x'||p[1]=='X')){
-        a=2;while(a<n&&hex(p[a]))a++;
-        if(a==2)return 0;
-    }else{
-        while(a<n&&dec(p[a]))a++;
-        if(!a)return 0;
+    const U32 start=a;
+    if(a==end||!dec(p[a]))return start;
+    if(p[a]=='0'&&a+1<end&&(p[a+1]|32u)=='x'){
+        a+=2;const U32 digits=a;
+        while(a<end&&hex(p[a]))++a;
+        if(a==digits)return start;
+    }else while(++a<end&&dec(p[a])){}
+    if(a<end&&(p[a]|32u)=='u')++a;
+    if(a<end&&pp_number_tail(p[a-1],p[a]))return start;
+    return a;
+}
+static U32 group_definition(const U8*p,U32 open,U32 end,U32 file,Group *group){
+    U32 a=space(p,open+1,end);
+    U32 shape=PP_GROUP|(a>open+1?GROUP_OPEN_SPACE:0);
+    if(a<end&&p[a]=='-'){
+        const U32 after=a+1;
+        a=space(p,after,end);
+        shape|=GROUP_NEG|(a>after?GROUP_NEG_SPACE:0);
     }
-    if(a<n&&(p[a]=='u'||p[a]=='U'))a++;
-    return a==n;
+    const U32 first=a;
+    a=macro_integer_end(p,first,end);
+    const U32 n=a-first;
+    if(!n||n>GROUP_NUMBER_CAP){
+        const U32 name=name_end(p,first,end);
+        const char *why=pp_va_error(pp_va_word(p+first,name-first));
+        if(why){error(file,first,why);return 0;}
+        goto invalid;
+    }
+    U32 close=space(p,a,end),second=first,m=0;
+    if((shape&GROUP_NEG)&&close<end&&p[close]=='-'){
+        const U32 after=close+1;
+        second=space(p,after,end);
+        shape|=(close>a?GROUP_BEFORE_SUB_SPACE:0)|(second>after?GROUP_AFTER_SUB_SPACE:0);
+        a=macro_integer_end(p,second,end);
+        m=a-second;
+        if(!m||m>GROUP_NUMBER_CAP)goto invalid;
+        close=space(p,a,end);
+    }
+    if(close==end||p[close]!=')'||!is_end(p,close+1,end))goto invalid;
+    const U32 base=(U32)(p-raw);
+    *group=(Group){.number={base+first,base+second}};
+    return shape|(close>a?GROUP_CLOSE_SPACE:0)|n|(m<<GROUP_RHS_SHIFT);
+invalid:
+    error(file,open,"grouped object macro requires one parenthesized integer or a bounded (-N-M) replacement");
+    return 0;
+}
+static int same_group(const Replacement *old,const Group *group){
+    const U32 n=pp_group_length(old,0),m=pp_group_length(old,1);
+    return equal(pp_group_number(old,0),raw+group->number[0],n)&&
+           (!m||equal(pp_group_number(old,1),raw+group->number[1],m));
 }
 static void define_function(const U8*p,U32 start,U32 a,U32 end,U32 file){
     const U32 size=PP_FUNCTION|(end-a);
@@ -175,43 +224,31 @@ static void define_macro(const U8*p,U32 a,U32 end,U32 file){
     }
     a=space(p,a,end);const U32 value=a;
     const int grouped=file!=NO_FILE&&a<end&&p[a]=='(';
-    U32 shape=0;
+    Group group;
+    U32 size;
     if(grouped){
-        a=space(p,a+1,end);
-        if(a>value+1)shape|=GROUP_OPEN_SPACE;
-        if(a<end&&p[a]=='-'){
-            const U32 after=a+1;
-            a=space(p,after,end);
-            shape|=GROUP_NEG;
-            if(a>after)shape|=GROUP_NEG_SPACE;
+        size=group_definition(p,value,end,file,&group);
+        if(!size)return;
+    }else{
+        while(a<end&&(ident(p[a])||dec(p[a])))a++;
+        const U32 n=a-value;
+        why=pp_va_error(pp_va_word(p+value,n));
+        if(why){error(file,value,why);return;}
+        const int alias=file!=NO_FILE&&n&&ident(p[value]);
+        if(!is_end(p,a,end)||(alias?n>=MAC_NAME:
+           n>=PP_MACRO_TEXT||(n&&macro_integer_end(p,value,a)!=a))){
+            error(file,value,file==NO_FILE?"macro value must be a single integer token or empty":
+                  "macro value must be a single integer or identifier token, or empty");return;
         }
+        if(alias&&token(p,value,a,"defined")){error(file,value,"object alias to defined is unsupported");return;}
+        size=(alias?PP_ALIAS:0)|n;
     }
-    const U32 first=a;
-    while(a<end&&(ident(p[a])||dec(p[a])))a++;
-    const U32 value_n=a-first;
-    why=pp_va_error(pp_va_word(p+first,value_n));
-    if(why){error(file,first,why);return;}
-    const int alias=!grouped&&file!=NO_FILE&&value_n&&ident(p[first]);
-    if(grouped){
-        const U32 close=space(p,a,end);
-        if(!value_n||value_n>=PP_MACRO_TEXT||!macro_integer(p+first,value_n)||
-           close==end||p[close]!=')'||!is_end(p,close+1,end)){
-            error(file,value,"grouped object macro requires one parenthesized integer token with optional '-'");
-            return;
-        }
-        if(close>a)shape|=GROUP_CLOSE_SPACE;
-    }else if(!is_end(p,a,end)||(alias?value_n>=MAC_NAME:
-             value_n>=PP_MACRO_TEXT||(value_n&&!macro_integer(p+first,value_n)))){
-        error(file,value,file==NO_FILE?"macro value must be a single integer token or empty":
-              "macro value must be a single integer or identifier token, or empty");return;
-    }
-    if(alias&&token(p,first,a,"defined")){error(file,value,"object alias to defined is unsupported");return;}
-    const U32 size=(grouped?PP_GROUP|shape:alias?PP_ALIAS:0)|value_n;
+    const int alias=(size&PP_ALIAS)!=0;
     int prior=by_name(p+start,name_n);
     if(prior>=0){
         const Replacement *r=&macros[prior].replacement;
-        if(r->size!=size||!equal(grouped?pp_group_number(r):alias?raw+r->alias.offset:r->bytes,
-                                p+first,value_n))
+        if(r->size!=size||(grouped?!same_group(r,&group):
+           !equal(alias?raw+r->alias.offset:r->bytes,p+value,size&~PP_ALIAS)))
             error(file,start,"conflicting macro definition");
         return;
     }
@@ -219,9 +256,9 @@ static void define_macro(const U8*p,U32 a,U32 end,U32 file){
     const U32 slot=nmac++;
     Macro*m=macros+slot;m->name_n=name_n;m->replacement.size=size;
     copy(m->name,p+start,name_n);
-    if(grouped)m->replacement.group_number=(U32)(p-raw)+first;
+    if(grouped)m->replacement.group=group;
     else if(alias)m->replacement.alias=(Alias){(U32)(p-raw)+value,(U8)slot};
-    else copy(m->replacement.bytes,p+value,value_n);
+    else copy(m->replacement.bytes,p+value,size);
 }
 static void undef_macro(const U8*p,U32 a,U32 end,U32 file){
     const U32 start=space(p,a,end), stop=name_end(p,start,end);
@@ -348,11 +385,7 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled){
         }else if(dec(c)){
             /* Do not expand a substring of a preprocessor number. */
             a++;
-            while(a<end){
-                unsigned ch=p[a],prior=p[a-1];
-                if(ident(ch)||dec(ch)||ch=='.'||((ch=='+'||ch=='-')&&(prior=='e'||prior=='E'||prior=='p'||prior=='P')))a++;
-                else break;
-            }
+            while(a<end&&pp_number_tail(p[a-1],p[a]))a++;
         }else if(ident(c)){
             U32 id=a++;
             while(a<end&&(ident(p[a])||dec(p[a])))a++;

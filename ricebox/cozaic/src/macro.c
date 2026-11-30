@@ -154,11 +154,7 @@ static int raw_token(Context *c,const U8*p,U32*pos,U32 end,Token*out){
     }else if(ch=='"'||ch=='\''){stop=quote_end(p,a,end);kind=LITERAL;}
     else if(dec(ch)||(ch=='.'&&a+1<end&&dec(p[a+1]))){
         kind=NUMBER;stop=a+1;
-        while(stop<end){
-            U32 q=p[stop],prior=p[stop-1]|32u;
-            if(ident(q)||dec(q)||q=='.'||((q=='+'||q=='-')&&(prior=='e'||prior=='p')))stop++;
-            else break;
-        }
+        while(stop<end&&pp_number_tail(p[stop-1],p[stop]))stop++;
     }else stop=a+punct_size(p,a,end);
     if(!stop){fail(c,a,"unterminated literal in macro tokens");return 0;}
     *pos=stop;
@@ -362,9 +358,7 @@ static int needs_gap(Token a,Token b){
         return ident(v)||dec(v)||
                ((v=='"'||v=='\'')&&literal_prefix(a.text,a.length,(U8)v));
     }
-    if(a.kind==NUMBER){
-        return ident(v)||dec(v)||v=='.'||((v=='+'||v=='-')&&((u|32u)=='e'||(u|32u)=='p'));
-    }
+    if(a.kind==NUMBER)return pp_number_tail(u,v);
     if(a.kind!=PUNCT)return 0;
     if(a.length==1&&u=='.'&&(dec(v)||v=='.'))return 1; /* decimal or ellipsis */
     if(b.kind!=PUNCT)return 0;
@@ -574,6 +568,7 @@ static int emit(Context*c,Sink*s,Token t){
 static int emit_group(Context *c,Sink *out,Token name,const Replacement *r){
     static const U8 left='(',minus='-',right=')';
     const U32 shape=r->size,negative=(shape&GROUP_NEG)!=0;
+    const U32 rhs=pp_group_length(r,1);
     Token close={.text=&right,.length=1,.origin=name.origin,.kind=PUNCT};
     if(out->final){
         /* The outer tokens cannot join neighbours. All tokens share
@@ -581,7 +576,7 @@ static int emit_group(Context *c,Sink *out,Token name,const Replacement *r){
         if(!pp_group_emit(r,c->file,name.origin)){
             fail(c,name.origin,"function macro output exceeds capacity");return 0;
         }
-        out->last=close;out->count+=3+negative;out->pads=0;
+        out->last=close;out->count+=3+negative+2*(rhs!=0);out->pads=0;
         return 1;
     }
     const Token open={.text=&left,.length=1,.origin=name.origin,.kind=PUNCT,
@@ -592,10 +587,19 @@ static int emit_group(Context *c,Sink *out,Token name,const Replacement *r){
                           .flags=(shape&GROUP_OPEN_SPACE)?SPACE:0};
         if(!emit(c,out,sign))return 0;
     }
-    const Token number={.text=pp_group_number(r),.length=pp_group_length(r),.origin=name.origin,
-                        .kind=NUMBER,.flags=(shape&(negative?GROUP_NEG_SPACE:GROUP_OPEN_SPACE))?SPACE:0};
+    Token number={.text=pp_group_number(r,0),.length=pp_group_length(r,0),.origin=name.origin,
+                  .kind=NUMBER,.flags=(shape&(negative?GROUP_NEG_SPACE:GROUP_OPEN_SPACE))?SPACE:0};
+    if(!emit(c,out,number))return 0;
+    if(rhs){
+        const Token sub={.text=&minus,.length=1,.origin=name.origin,.kind=PUNCT,
+                         .flags=(shape&GROUP_BEFORE_SUB_SPACE)?SPACE:0};
+        if(!emit(c,out,sub))return 0;
+        number.text=pp_group_number(r,1);number.length=rhs;
+        number.flags=(shape&GROUP_AFTER_SUB_SPACE)?SPACE:0;
+        if(!emit(c,out,number))return 0;
+    }
     close.flags=(shape&GROUP_CLOSE_SPACE)?SPACE:0;
-    return emit(c,out,number)&&emit(c,out,close);
+    return emit(c,out,close);
 }
 static int expand(Context *c,Cursor r,Sink *out,U32 depth);
 enum Split { CONTENT, COMMA, CLOSE };
