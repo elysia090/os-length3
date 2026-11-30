@@ -200,3 +200,20 @@ test('published Forge links and runs GCC outputs in the same workspace', async (
   expect(all.outbox.filter(m => m.type === 'start')).toHaveLength(1);
   expect(all.outbox.filter(m => m.type === 'kept' || m.type === 'hot' || m.type === 'executables')).toHaveLength(0);
 });
+
+test('published Forge can compile and run an optimized floating-point program', async ({app}) => {
+  test.setTimeout(130_000);
+  await watch(app.page.context());
+  await app.page.reload();
+  await app.settled();
+  await app.newRepo.openInForge();
+  await requirePrompt(app);
+  // This goes through GCC cc1's split PIC switch rather than only trivial integer code.
+  const input = '#include <stdio.h>\nint main(void) { double d = 7.3 * 12; printf("%g\\n", d); return 0; }';
+  await app.forge.run(
+    "printf '%s\\n' '" + input + "' > floating.c; LC_ALL=C gcc -O2 -Wall floating.c -o floating; " +
+    "printf 'FLOAT_LINK_%d\\n' \"$?\"; test -x floating && ./floating; printf 'FLOAT_RUN_%d\\n' \"$?\"");
+  const out = app.forge.prompt.locator('.term-out');
+  await expect(out).toContainText(/^FLOAT_RUN_\d+$/m, {timeout: 85_000});
+  expect(await out.textContent()).toMatch(/^FLOAT_LINK_0\n87\.6\nFLOAT_RUN_0$/m);
+});
