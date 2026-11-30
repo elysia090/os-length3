@@ -51,6 +51,34 @@ too, and placed after. Then who the process is and what it may do, and the progr
 rather than taking any: one sent to it is passed on, the box's end is one of them, and the box ends with muk (its
 process starts only when muk says so over a pipe, and ends if muk was gone before it asked to be ended with it).
 
+### What a PATH retry writes
+
+A slash in `argv[0]` means one direct `execve`, no scratch. For a bare name, let `n` be its length,
+`L` the byte length of the chosen PATH, and `dᵢ` the directory length of each component actually tried
+(only up to a successful exec). Reserve the same `L+n+2` bytes as before. With `S = base+L`, a nonempty
+component uses `[S−dᵢ, S)` for the directory and `[S, S+n+2)` for `/name\0`. These spans are disjoint
+and in bounds because `dᵢ ≤ L`. An empty component uses the original name directly. An empty PATH, or a
+colon at the very end, does not add an attempt. Neither the PATH string nor argv/env is modified.
+
+Count *stores into the candidate buffer in bytes*, not elapsed time or all CPU instructions. Let `m` count
+the nonempty attempts. The first one installs the slash and copies `n+1` bytes including the NUL.
+Every retry changes only its directory, so the exact count is `Σdᵢ + [m>0]·(n+2)`. The previous loop
+copied the name and NUL on every attempt, including empty components, and wrote one slash per nonempty
+attempt. For example, with a 128-byte name, 256 five-byte misses, then `/bin`, GCC 14.2's old `memcpy`
+writes 136 bytes for each 129-byte name+NUL (overlapping end words). That is
+`(256·5+4) + 257·(1+136) = 36,493` bytes before and `(256·5+4) + 130 = 1,414` after, with the same 257 execs.
+
+The lower bound here is for the invariant suffix in this scratch representation: to supply a complete
+path without assuming prior scratch contents, all `n+2` bytes must be defined on the first nonempty
+attempt; zero further writes are needed. Both bounds are attained. Identical directory bytes need not
+differ on every retry, and already-zero storage could supply the terminator: this is not an unrestricted
+lower bound on all path construction or process startup. The kernel still receives each candidate in
+the original order; ENOENT/ENOTDIR leave the last other error intact.
+
+To check the instructions, build with `CFLAGS=-g sh ../toolchain/build.sh src/muk.c /tmp/muk` and
+inspect `objdump -d -S /tmp/muk`. GCC 14.2 emits one guarded slash store and a byte load/store loop for
+the suffix; later nonempty attempts bypass both and write only the directory before `execve`. `test/muk.sh` runs the focused `test/path.sh` bundles with the real runner and guest.
+
 ## The floor
 
 What every box has, whatever config.json says. It may ask for more, never for less: and it is written by someone
