@@ -100,6 +100,28 @@ for (const base of ['layers/', 'https://assets.example.test/webroot/']) {
   });
 }
 
+test('published whole-AOT never enumerates the old on-demand translation inventory', async t => {
+  const base = '/layers/', f = fixture(t, base), root = f.root();
+  const maker = {path: 'blobs/' + hash(emptyWasm) + '.bin', sha256: hash(emptyWasm), size: emptyWasm.length};
+  f.index.execution = {maker, programs: []};
+  f.assets.set(f.url(base + 'muk.json'), json(maker));
+  f.assets.set(f.url(base + maker.path), emptyWasm);
+  f.publish();
+  const loaded = await root.execution.load();
+  assert.deepEqual(loaded.index.execution, {maker, programs: []});
+  // Let normal release cache maintenance finish; this only checks the
+  // separate start-time enumeration of obsolete translation receipts.
+  await turn();
+  const inventory = t.mock.method(f.cache, 'keys', async () => {
+    throw new Error('published execution must not ask CacheStorage for legacy translations');
+  });
+  assert.equal(await root.keptNow(loaded), null);
+  assert.equal(inventory.mock.callCount(), 0);
+  await assert.rejects(root.keptNow({...loaded, index: {...loaded.index, execution: undefined}}),
+    /must not ask CacheStorage for legacy translations/,
+    'the retained non-published profile still reads the inventory');
+});
+
 test('all runtime readers bind an authenticated index to this release', async t => {
   const f = fixture(t, '/layers/');
   f.index.version = 'another version';

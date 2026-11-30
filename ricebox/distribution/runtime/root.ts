@@ -185,8 +185,9 @@ export function createRoot(config: RootConfig) {
     });
   }
 
-  /** What a Prompt's kernel is told is kept ({cache, at: {[origin]: {main, more}}}, sods' keeper). */
+  /** The inventory for a Prompt that can reuse on-demand translations from sods' keeper. */
   async function keptNow(webroot: RootContext): Promise<{cache: string; at: Record<string, {main: string; more: string | null}>} | null> {
+    if (webroot.index.execution) return null; // Published whole images use their verified asset reader instead.
     const c = await open();
     if (!c) return null;
     const tag = keptTag(webroot.index), at: Record<string, {main: string; more: string | null}> = {};
