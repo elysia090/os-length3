@@ -191,3 +191,74 @@ python3 test/replay.py "$b/libdecision.so" /path/to/a/nonempty/local/file
 # Optional independent model oracle (no solver runtime dependency):
 z3 -smt2 test/decision.smt2
 ```
+
+## Stop planning only on a checked remainder
+
+`stop.h` assesses a proposed question sequence in a fresh scope. For the
+declared finite worlds, each registered question is a deterministic binary
+observation that changes nothing; each terminal action has a fixed score and
+explicit admissibility per world. The adapter must supply sound worlds,
+answers, scores, and grants. Treat a composite terminal action as one slot:
+a catalogue cannot be closed if it omits an allowed combination with
+unmodeled effects. An open catalogue still permits checking a current policy
+on the declared worlds but does not certify a future upper bound. No
+question, action, rerun, or permission change is performed.
+
+For a sequence, group worlds by identical answers. In each nonempty block
+`B`, choose the admissible terminal action with the highest worst-case score
+`min(score(a,w) for w in B)`, breaking ties by slot. The minimum across
+blocks is the executable policy's guarantee `L`. The receipt contains each
+world's action; worlds in the same block get the same action. Every proposed
+question must be permitted and its additive cost must fit the per-plan budget.
+Failure to find an action in some block means the *current* plan is infeasible.
+
+For a closed catalogue, refine these blocks by all currently permitted
+questions that could individually fit the total budget. Worlds left together
+give identical answers to every possible question. By induction on a policy's
+history, they must take the same path and terminal action in any adaptive
+sequence, including any combination or order of those questions. Optimizing
+over the refined blocks gives an upper bound `U` for all such plans without
+enumerating them. When all retained questions can be taken together that
+policy attains `U`; otherwise the bound ignores joint probe costs and can
+be loose. Threshold cuts on ordered worlds leave the maximal intervals that
+no permitted question can split. Arbitrary correlated worlds need not be
+intervals. Noisy, stateful, or effectful questions are not this model.
+
+The test for saturation is strictly `U - L < worthwhile`, in exact integer
+units. First report whether the feasible plan meets the declared goal. If it
+does not, report proven saturation only with a known upper; otherwise report
+exhausted planning budget, missing upper, or room to continue. Planning
+budget is separate from the cost feasibility of the proposed questions;
+probe costs are not subtracted from terminal scores. The model is immutable;
+replacing it invalidates old sequence slots. Every assessment checks the
+current grants and says nothing about future approvals. A prior receipt
+cannot supply a stopping bound, license an operation, or certify a new scope.
+
+With `w` worlds, `q` questions and `a` actions, this word-mask kernel uses
+`O(w(q+a)+q+a)` worst-case work and `O(w)` scratch within its 64-slot limit.
+Masks are read once for validation, and a refinement has at most `w`
+nonempty blocks. Each block guards each candidate, then scans at most that
+block's scores. Arbitrary dense scores can require `Ω(wa)` raw reads:
+with one block, an adversary hides a zero in the final inspected cell of
+each action's row, leaving the guarantee at zero. Without reading that
+last cell, an all-one row would change the result. This is not a physical
+wall-time or instruction-minimality claim.
+
+The self-test derives advice scores from Yawn's actual fixed index and
+questions from its registered decoder. Either question alone adds nothing;
+together the plan improves its guarantee from +6.4 to +7.0 in both orders.
+At a worthwhile gain of 1.0 it stops, while exactly 0.6 does not prove
+saturation. An independent policy oracle enumerates every affordable option
+in small cases. It also shows why buying just one question cannot attain the
+same upper, and why a newly allowed question or action can reopen a result.
+These are logical units, not measured wall-clock savings.
+
+```sh
+b=$(mktemp -d)
+cc -O3 -Wall -Wextra -Werror index.c decision.c stop.c test/stop.c -o "$b/stop-check"
+"$b/stop-check"
+"$WASM_CC" --target=wasm32-unknown-unknown -O3 -mbulk-memory -ffreestanding -nostdlib \
+  -Wl,--no-entry,--export=yawn_stop_tests \
+  index.c decision.c stop.c test/stop.c -o "$b/stop-check.wasm"
+# Instantiate stop-check.wasm without imports; yawn_stop_tests() must return 0.
+```
