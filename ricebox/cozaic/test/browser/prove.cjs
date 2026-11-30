@@ -37,25 +37,31 @@ async function main() {
     await page.goto('http://127.0.0.1:'+server.address().port);
     await page.evaluate(()=>{
       const w = new Worker('/worker.js',{type:'module'});
+      globalThis.traffic = {sent: 0, received: 0};
       globalThis.next = data => new Promise((resolve,reject)=>{
         const t=setTimeout(()=>{w.terminate();reject(Error('worker timed out'));},20000);
-        w.onmessage=({data})=>{clearTimeout(t);resolve({...data,bytes:data.bytes?[...data.bytes]:undefined});};
+        w.onmessage=({data})=>{++traffic.received;clearTimeout(t);resolve({...data,bytes:data.bytes?[...data.bytes]:undefined});};
         w.onerror=e=>{clearTimeout(t);reject(Error(e.message));};
         if(data.source)data.source=new Uint8Array(data.source).buffer;
+        ++traffic.sent;
         w.postMessage(data,data.source?[data.source]:[]);
+        if(data.source?.byteLength)throw Error('compiler input did not transfer ownership');
       });
     });
     const send = data => page.evaluate(data=>globalThis.next(data),data);
-    const init = await send({kind:'init'});
-    if (init.kind!=='init') throw Error(JSON.stringify(init));
-    const bad = await send({kind:'compile',source:[...Buffer.from('int invalid(void) { # }')]});
-    if(bad.kind!=='reject') throw Error('invalid input accepted');
+    let init, coldTraffic;
     const rows=[];
     for (const s of cases) {
       const op=path.join(outDir,s.name+'.native.o');
       cp.execFileSync(native,['-c',s.p,'-o',op],{stdio:'inherit'});
       const result = await send({kind:'compile',source:[...s.bytes]});
       if(result.kind!=='artifact') throw Error(s.name+': '+JSON.stringify(result));
+      if(!rows.length){
+        init = result.startup;
+        coldTraffic = await page.evaluate(()=>globalThis.traffic);
+        if(!init || init.imports.length || coldTraffic.sent!==1 || coldTraffic.received!==1)
+          throw Error('first compile did not publish in exactly one round trip');
+      } else if(result.startup) throw Error('resident compiler restarted');
       const browserBytes = Buffer.from(result.bytes), nativeBytes = fs.readFileSync(op);
       if(!browserBytes.equals(nativeBytes)) throw Error(s.name+': browser/native object mismatch');
       if(!browserBytes.subarray(0,6).equals(Buffer.from([0x7f,0x45,0x4c,0x46,2,1])))throw Error('not ELF64 little endian');
@@ -67,10 +73,12 @@ async function main() {
         rows.at(-1).wallUsAverages=bench.samples;
       }
     }
+    const bad = await send({kind:'compile',source:[...Buffer.from('int invalid(void) { # }')]});
+    if(bad.kind!=='reject' || bad.bytes || bad.startup) throw Error('invalid input accepted or replayed a previous result');
     const again=await send({kind:'compile',source:[...cases[0].bytes]});
     if(again.kind!=='artifact'||sha(Buffer.from(again.bytes))!==rows[0].sha256)throw Error('repeat mismatch');
     console.log(JSON.stringify({chrome:browser.version(),compilerWasm:{bytes:wasm.length,sha256:sha(wasm)},
-      tier:diagnostic?process.env.JIT:'default ordinary flags',init,requests,diagnostic:bad,rows,repeatEqual:true},null,2));
+      tier:diagnostic?process.env.JIT:'default ordinary flags',init,coldTraffic,requests,diagnostic:bad,rows,repeatEqual:true},null,2));
   } finally {
     if(browser)await browser.close();
     server.close();

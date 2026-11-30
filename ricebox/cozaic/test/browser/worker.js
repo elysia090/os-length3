@@ -1,11 +1,12 @@
 let instance;
+let starting;
 async function start() {
   const t = performance.now();
   const wasm = await WebAssembly.instantiateStreaming(fetch('/cozaic.wasm', {cache: 'no-store'}));
   instance = wasm.instance.exports;
   const imports = WebAssembly.Module.imports(wasm.module);
   if (imports.length) throw Error("unexpected host dependency");
-  return {kind: 'init', readyMs: performance.now() - t, imports};
+  return {readyMs: performance.now() - t, imports};
 }
 function doCompile(source) {
   const mem = new Uint8Array(instance.memory.buffer);
@@ -23,8 +24,11 @@ function doCompile(source) {
 }
 self.onmessage = async ({data}) => {
   try {
-    if (data.kind === 'init') postMessage(await start());
-    else if (data.kind === 'bench') {
+    if (data.kind !== 'compile' && data.kind !== 'bench') throw Error('unknown Worker request');
+    const preparing = !starting;
+    const startup = await (starting ??= start());
+    let reply;
+    if (data.kind === 'bench') {
       const src = new Uint8Array(data.source), groups = data.groups || 32, iters = data.iters || 8;
       const warm = data.warm || 0, samples = [];
       let bytes;
@@ -37,12 +41,13 @@ self.onmessage = async ({data}) => {
         }
         if (j >= 0) samples.push(1000 * (performance.now() - t) / iters);
       }
-      postMessage({kind:'bench', samples, bytes},[bytes.buffer]);
+      reply = {kind:'bench', samples, bytes};
     } else {
       const source = new Uint8Array(data.source);
-      const result = doCompile(source);
-      postMessage(result, result.bytes ? [result.bytes.buffer] : []);
+      reply = doCompile(source);
     }
+    if (preparing) reply.startup = startup;
+    postMessage(reply, reply.bytes ? [reply.bytes.buffer] : []);
   } catch(e) {
     postMessage({kind:'error', error:String(e)});
   }

@@ -107,3 +107,25 @@ the control with the value defined in source visited the same two files.
 `test/headers/compile_defines.py` tests the linked witness against GCC,
 the unchanged depfile, a Make config prerequisite, and preservation
 of old outputs on rejected definitions. No elapsed-time claim follows.
+
+## One-shot browser object publication
+
+The browser proof Worker uses the same one-request/one-result boundary as
+the prepared GCC Worker. With independent page and Worker state, no
+shared memory, and a source that can first be known by the sender, a
+correct compile needs one source-dependent handoff into the Worker.
+The parent cannot learn an independently determined object without one
+result-dependent handoff out of the Worker. Zero in either direction
+would make a distinguishing pair of requests/results indistinguishable
+to the receiver. No separate startup acknowledgement is required.
+
+The first compile request now starts the Wasm instance and includes any
+startup observations in the single result. The old init-request/reply
+route is removed; tests assert exactly one request and one response for
+the first object, and that later requests do not restart the compiler.
+This substitution is shared at the protocol level, not at the storage
+level: Cozaic's object is in non-detachable reusable Wasm memory, so one
+exact span snapshot into independent transferable storage is still
+needed under this API. The GCC test can instead consume already-owned
+file backing. No browser code loading, V8 physical copying, or wall-time
+lower bound is implied here.
