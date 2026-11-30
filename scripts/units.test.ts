@@ -72,6 +72,28 @@ test('the static starter composes the distribution and terminal without a revers
   assert.deepEqual(entryViolations([[core, "import '../starter/shell.ts';"]]), [[core, adapter]]);
 });
 
+test('Yawn owns its proof tools without opening a production dependency', () => {
+  const kernel = 'ricebox/yawn/index.c', intake = 'ricebox/yawn/intake.ts';
+  const runtime = 'ricebox/distribution/runtime/root.ts', app = 'why/app/pages/bench/terminal.ts';
+  const yawn = unitOf(kernel)!;
+  assert.equal(yawn.name, 'yawn');
+  assert.equal(unitOf(intake), yawn);
+  assert.ok(RICEBOX_UNITS.includes(yawn.name));
+  assert.deepEqual(yawn.takes, []);
+  assert.deepEqual(yawn.entries, []);
+  const inbound = [
+    [runtime, "import '../../yawn/intake.ts';"],
+    [app, "import '../../../../ricebox/yawn/intake.ts';"],
+  ] as const;
+  assert.deepEqual(dependencyViolations([
+    ...inbound,
+    [intake, "import '../distribution/runtime/root.ts'; import '../../why/app/pages/bench/terminal.ts';"],
+  ]), [
+    ['ricebox', 'yawn', runtime], ['app', 'yawn', app], ['yawn', 'ricebox', intake], ['yawn', 'app', intake],
+  ]);
+  assert.deepEqual(entryViolations(inbound), [[runtime, intake], [app, intake]]);
+});
+
 test('Muk and Sods have no internal dependency on one another', () => {
   const unit = (name: string) => UNITS.find((u) => u.name === name)!;
   assert.ok(!unit('muk').takes.includes('sods'));

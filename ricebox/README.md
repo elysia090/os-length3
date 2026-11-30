@@ -13,6 +13,7 @@ translation, native container execution or a command-line tool.
 | [Cowboy](cowboy/) | Guest network adapters and a relay protocol. Product identity and relay authorization are supplied outside the component. |
 | [Everyday](everyday/) | Theme values and an opt-in browser presenter for explicitly provided guest frames. General display/input compatibility is a separate goal. |
 | [Otter](otter/) | Command help and pinned package acquisition. |
+| [Yawn](yawn/) | Standalone checked performance decisions and stopping bounds. |
 
 Freestanding C components share the small [toolchain](toolchain/) directory.
 Distribution-specific packaging, verification and native terminal attachment

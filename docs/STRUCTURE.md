@@ -16,6 +16,7 @@ translate a program with Sods independently of Why.
 | `ricebox/muk/` | The native Linux OCI runner. Its external interface is an OCI bundle and a process, not a library or a root distribution. |
 | `ricebox/you/` | Directory history and tree search commands. |
 | `ricebox/otter/` | Guest command help, pinned package acquisition and independent host workload measurement. Catalogs and profiling do not own distribution assembly or execution. |
+| `ricebox/yawn/` | Standalone analysis of scoped performance interventions, decisions, and stopping bounds. It neither imports nor is imported by the execution or product units. |
 | `ricebox/cowboy/`, `ricebox/everyday/` | Guest networking and independent theme-value processing. Why's device and service adapters stay in Why. |
 | `ricebox/toolchain/` | Shared build support for the freestanding C components. It is not a runtime package. |
 | `docs/` | Shared contracts and the reasoning behind them. Put component setup and API details beside their implementation. |
