@@ -48,3 +48,29 @@ driver/linker and do not yet require Cozaic to own libc, produce startup
 objects, or implement a linker. GCC-compatible driver behavior is a
 later independent acceptance surface; same exit status/stdout alone is
 insufficient to establish it.
+
+
+## Local first slice
+
+On x86-64 Linux with a C11 compiler and GNU Make/binutils, build to a
+separate output directory. Clang with the wasm32 target and wasm-ld also
+build the import-free browser compiler. These are build and reference
+test tools; neither compiler artifact invokes a system compiler.
+
+```sh
+out="$(mktemp -d)"
+WASI_SDK=/path/to/wasi-sdk sh ricebox/cozaic/build.sh "$out/bin"
+PYTHONDONTWRITEBYTECODE=1 python3 ricebox/cozaic/test/abi/run.py   --cozaic "$out/bin/cozaic" --report "$out/abi"
+python3 ricebox/cozaic/test/cli/test_cli.py --core ricebox/cozaic/src/compiler.c
+COZAIC_WASM="$out/bin/cozaic.wasm" COZAIC_CLI="$out/bin/cozaic" OUT_DIR="$out/chrome"   node ricebox/cozaic/test/browser/prove.cjs ricebox/cozaic/test/abi/fixture/{core,peer}.c
+PYTHONDONTWRITEBYTECODE=1 python3 ricebox/cozaic/test/abi/link_objects.py   --objects "$out/chrome" --report "$out/browser-abi"
+```
+
+The native driver admits one source per invocation: `-c input.c`,
+optional `-o output.o`, and source-only `-MMD` with optional `-MF file.d`.
+The first ABI gate covers 32-bit integer / unsigned / void functions,
+up to six register arguments, external function calls, SysV stack
+alignment and nonvolatile registers. It does not implement headers or
+macros, the seventh stack argument, aggregate ABI, external data,
+`-E`, `-S`, linking, or C++. The browser Worker test uses the compiler
+buffer API rather than the Linux CLI or a virtual filesystem.

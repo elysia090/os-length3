@@ -1,0 +1,369 @@
+#define _GNU_SOURCE 1
+/* Linux file/diagnostic adapter only. The independent compiler is separately
+ * compiled; this file has no compiler/tool subprocess or preprocessor path. */
+#include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+unsigned char *compiler_input(void);
+const unsigned char *compiler_output(void);
+const char *compiler_error(void);
+unsigned compiler_error_at(void);
+unsigned compiler_run(unsigned n);
+
+enum { INPUT_CAP = 128 * 1024, OUTPUT_CAP = 512 * 1024, PATH_CAP = 4096 };
+
+typedef struct {
+    const char *input, *object, *dep;
+    bool mmd;
+    char object_name[PATH_CAP], dep_name[PATH_CAP];
+} Options;
+
+typedef struct {
+    const char *path, *leaf;
+    char parent[PATH_CAP], temp[64];
+    int dir;
+    struct stat dir_stat, before, staged, retained;
+    bool existed, published;
+    bool temp_live, retained_old, identified_old;
+} Target;
+
+static void usage(void) {
+    fputs("usage: cozaic -c input.c [-o file.o] [-MMD [-MF file.d]]\n", stderr);
+}
+static bool badarg(const char *s) {
+    fprintf(stderr, "cozaic: %s\n", s);
+    usage();
+    return false;
+}
+static bool syserr(const char *op, const char *path) {
+    int e = errno;
+    fprintf(stderr, "cozaic: %s '%s': %s\n", op, path, strerror(e));
+    return false;
+}
+static const char *basename_of(const char *s) {
+    const char *slash = strrchr(s, '/');
+    return slash ? slash+1 : s;
+}
+static bool suffix(const char *s, const char *tail) {
+    size_t n = strlen(s), t = strlen(tail);
+    return n >= t && memcmp(s+n-t, tail, t) == 0;
+}
+/* Names are POSIX path bytes. Controls are rejected for plain, unambiguous
+ * diagnostics, and lone '-' is not a special stream name. */
+static bool path_ok(const char *s) {
+    size_t n = strlen(s);
+    if (!n || n >= PATH_CAP || s[0]=='-') return false;
+    const char *leaf = basename_of(s);
+    if (!*leaf || strcmp(leaf,".")==0 || strcmp(leaf,"..")==0) return false;
+    for (const unsigned char *p=(const unsigned char *)s; *p; ++p) {
+        if (*p<32 || *p==127) return false;
+    }
+    return true;
+}
+static bool make_path_ok(const char *s) {
+    /* An intentionally literal Make token subset; no expansion syntax,
+     * wildcards, pattern rules, comments, recipes or order-only separators. */
+    for(const unsigned char *p=(const unsigned char *)s; *p; ++p) {
+        const unsigned c=*p;
+        if ((c>='a'&&c<='z') || (c>='A'&&c<='Z') || (c>='0'&&c<='9') ||
+            c>=128 || c=='_' || c=='.' || c=='/' || c=='-' || c=='+' ||
+            c=='@' || c==',' || c==' ' || c=='#') continue;
+        return false;
+    }
+    return true;
+}
+static bool options(int argc, char **argv, Options *o) {
+    bool c_opt = false;
+    for (int i=1; i<argc; ++i) {
+        const char *a=argv[i];
+        if (strcmp(a,"-c")==0) {
+            if (c_opt) return badarg("duplicate -c");
+            c_opt=true;
+        } else if (strcmp(a,"-MMD")==0) {
+            if (o->mmd) return badarg("duplicate -MMD");
+            o->mmd=true;
+        } else if (strcmp(a,"-o")==0 || strcmp(a,"-MF")==0) {
+            const bool dep=strcmp(a,"-MF")==0;
+            const char **slot = dep ? &o->dep : &o->object;
+            if (*slot) return badarg(dep ? "duplicate -MF" : "duplicate -o");
+            if (++i>=argc || !path_ok(argv[i])) return badarg(dep ? "-MF needs a file path" : "-o needs a file path");
+            *slot=argv[i];
+        } else if (a[0]=='-') {
+            return badarg("unsupported option (only -c, -o, -MMD and -MF)");
+        } else {
+            if (o->input) return badarg("expected only one C source file");
+            if (!path_ok(a)) return badarg("invalid input file path");
+            o->input=a;
+        }
+    }
+    if (!c_opt || !o->input) return badarg("-c and one C source file are required");
+    const char *base=basename_of(o->input);
+    const size_t len=strlen(base);
+    if (len<=2 || !suffix(base,".c")) return badarg("input must have a nonempty name ending in .c");
+    if (o->dep&&!o->mmd) return badarg("-MF requires -MMD");
+    if (!o->object) {
+        memcpy(o->object_name,base,len+1);
+        o->object_name[len-1]='o';
+        o->object=o->object_name;
+    }
+    if (o->mmd) {
+        /* Require an .o target in a dependency sidecar: no accidental Make
+         * special target (.PHONY/.DEFAULT/etc.), even through ./ components. */
+        if (basename_of(o->object)[0]=='.' || !suffix(basename_of(o->object),".o") ||
+            !make_path_ok(o->object) || !make_path_ok(o->input)) {
+            return badarg("-MMD needs a non-hidden .o target and literal Make-safe source/target paths");
+        }
+        if (!o->dep) {
+            const size_t n=strlen(o->object);
+            memcpy(o->dep_name,o->object,n+1);
+            o->dep_name[n-1]='d';
+            o->dep=o->dep_name;
+        }
+    }
+    return true;
+}
+static bool same_node(const struct stat *a, const struct stat *b) {
+    return a->st_dev==b->st_dev && a->st_ino==b->st_ino;
+}
+static bool same_snapshot(const struct stat *a, const struct stat *b) {
+    return same_node(a,b) && a->st_size==b->st_size &&
+           a->st_mtim.tv_sec==b->st_mtim.tv_sec && a->st_mtim.tv_nsec==b->st_mtim.tv_nsec &&
+           a->st_ctim.tv_sec==b->st_ctim.tv_sec && a->st_ctim.tv_nsec==b->st_ctim.tv_nsec;
+}
+static int read_source(const char *path, unsigned char *dst, unsigned *count, struct stat *meta) {
+    int f=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+    if(f<0) { syserr("open source",path); return -1; }
+    bool ok=false;
+    struct stat after;
+    if(fstat(f,meta)<0) {
+        syserr("inspect source",path);
+    } else if(!S_ISREG(meta->st_mode)) {
+        fprintf(stderr,"cozaic: source '%s' is not a regular file\n",path);
+    } else if(meta->st_size>INPUT_CAP) {
+        fprintf(stderr,"cozaic: source '%s' exceeds 128 KiB\n",path);
+    } else {
+        size_t n=0;
+        for(;;) {
+            unsigned char one;
+            const bool full=n==INPUT_CAP;
+            ssize_t got=read(f,full?&one:dst+n,full?1:INPUT_CAP-n);
+            if(got<0) {if(errno==EINTR) continue;syserr("read source",path);break;}
+            if(got==0) {
+                if(fstat(f,&after)<0) syserr("recheck source",path);
+                else if(!same_snapshot(meta,&after) || (off_t)n!=after.st_size) {
+                    fprintf(stderr,"cozaic: source '%s' changed during the read\n",path);
+                } else {*count=(unsigned)n;ok=true;}
+                break;
+            }
+            if(full) {fprintf(stderr,"cozaic: source '%s' exceeds 128 KiB\n",path);break;}
+            n+=(size_t)got;
+        }
+    }
+    if(close(f)<0&&ok) {syserr("close source",path);return -1;}
+    return ok?0:-1;
+}
+/* Return 1 if it exists, 0 if absent, -1 for any other error. */
+static int target_stat(const Target *t, struct stat *v) {
+    if(fstatat(t->dir,t->leaf,v,AT_SYMLINK_NOFOLLOW)==0) return 1;
+    return errno==ENOENT?0:-1;
+}
+static bool open_target(Target *t, const char *path, const struct stat *source) {
+    t->path=path;
+    t->leaf=basename_of(path);
+    if(t->leaf==path) strcpy(t->parent,"./");
+    else {
+        size_t n=(size_t)(t->leaf-path);
+        memcpy(t->parent,path,n);
+        t->parent[n]='\0';
+    }
+    t->dir=open(t->parent,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    if(t->dir<0) return syserr("open output directory for",path);
+    if(fstat(t->dir,&t->dir_stat)<0) return syserr("inspect output directory for",path);
+    int status=target_stat(t,&t->before);
+    if(status<0) return syserr("inspect output",path);
+    t->existed=status!=0;
+    if(t->existed && (!S_ISREG(t->before.st_mode) || same_node(&t->before,source))) {
+        fprintf(stderr,"cozaic: refusing to replace '%s': not a regular output or aliases the input\n",path);
+        return false;
+    }
+    return true;
+}
+static bool same_target(const Target *a, const Target *b) {
+    return (same_node(&a->dir_stat,&b->dir_stat)&&strcmp(a->leaf,b->leaf)==0) ||
+           (a->existed&&b->existed&&same_node(&a->before,&b->before));
+}
+static bool write_all(int fd, const unsigned char *p, size_t n) {
+    while(n) {
+        ssize_t k=write(fd,p,n);
+        if(k<0) {if(errno==EINTR) continue;return false;}
+        if(!k) {errno=EIO;return false;}
+        p+=k;n-=(size_t)k;
+    }
+    return true;
+}
+static unsigned temp_sequence;
+static bool stage(Target *t, const Target *other, const unsigned char *p, size_t n) {
+    int fd=-1;
+    for(unsigned trial=0;trial<128;trial++) {
+        /* O_EXCL prevents symlink substitution or accidental reuse. A bounded
+         * namespace search makes temporary-name exhaustion fail explicitly. */
+        snprintf(t->temp,sizeof t->temp,".cozaic-%ld-%u.tmp",(long)getpid(),++temp_sequence);
+        if(strcmp(t->temp,t->leaf)==0 || (other && other->leaf && strcmp(t->temp,other->leaf)==0)) continue;
+        fd=openat(t->dir,t->temp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+        if(fd>=0) break;
+        if(errno!=EEXIST) return syserr("create staged output for",t->path);
+    }
+    if(fd<0) {errno=EEXIST;return syserr("find a unique staging file for",t->path);}
+    t->temp_live=true;
+    bool ok=true;
+    if(fstat(fd,&t->staged)<0) ok=syserr("inspect staged output for",t->path);
+    if(ok&&!write_all(fd,p,n)) ok=syserr("write staged output for",t->path);
+    if(ok&&fsync(fd)<0) ok=syserr("flush staged output for",t->path);
+    if(ok) {
+        struct stat completed;
+        if(fstat(fd,&completed)<0) ok=syserr("recheck staged output for",t->path);
+        else t->staged=completed;
+    }
+    if(close(fd)<0&&ok) ok=syserr("close staged output for",t->path);
+    return ok;
+}
+static bool still_initial(Target *t) {
+    struct stat now;
+    int k=target_stat(t,&now);
+    if(k<0) return syserr("recheck output",t->path);
+    if (k!=(int)t->existed || (k && (!S_ISREG(now.st_mode) || !same_snapshot(&t->before,&now)))) {
+        fprintf(stderr,"cozaic: output '%s' changed before publication\n",t->path);
+        return false;
+    }
+    return true;
+}
+static bool publish(Target *t) {
+    if(!still_initial(t)) return false;
+    struct stat s;
+    if(fstatat(t->dir,t->temp,&s,AT_SYMLINK_NOFOLLOW)<0) return syserr("recheck staged output for",t->path);
+    if(!same_snapshot(&t->staged,&s)) {
+        fprintf(stderr,"cozaic: staged output for '%s' changed before publication\n",t->path);
+        return false;
+    }
+    if(renameat2(t->dir,t->temp,t->dir,t->leaf,t->existed?RENAME_EXCHANGE:RENAME_NOREPLACE)<0)
+        return syserr("publish staged output to",t->path);
+    t->published=true;
+    t->retained_old=t->existed;
+    t->temp_live=t->existed;
+    if(t->existed) {
+        if(fstatat(t->dir,t->temp,&t->retained,AT_SYMLINK_NOFOLLOW)<0) return syserr("inspect retained output for",t->path);
+        t->identified_old=true;
+        /* A rename can change ctime; it cannot change which inode moved. */
+        if(!same_node(&t->before,&t->retained)) {
+            fprintf(stderr,"cozaic: output '%s' changed during publication\n",t->path);
+            return false;
+        }
+    }
+    if(target_stat(t,&s)!=1 || !same_node(&s,&t->staged)) {
+        fprintf(stderr,"cozaic: staged output did not arrive safely at '%s'\n",t->path);
+        return false;
+    }
+    return true;
+}
+static void rollback(Target *t) {
+    if(!t->published) return;
+    struct stat at, backup;
+    if(target_stat(t,&at)!=1 || !same_node(&at,&t->staged) ||
+       (t->existed && (!t->identified_old || fstatat(t->dir,t->temp,&backup,AT_SYMLINK_NOFOLLOW)<0 ||
+                      !same_node(&backup,&t->retained))) ||
+       (t->existed?renameat2(t->dir,t->temp,t->dir,t->leaf,RENAME_EXCHANGE):
+                   renameat2(t->dir,t->leaf,t->dir,t->temp,RENAME_NOREPLACE))<0) {
+        fprintf(stderr,"cozaic: could not safely roll back '%s'; %s\n",t->path,
+                t->retained_old?"previous destination retained in staging file":"no previous destination was replaced");
+        if(t->retained_old) fprintf(stderr,"cozaic: check '%s%s' for the retained destination\n",t->parent,t->temp);
+        return;
+    }
+    t->published=false;
+    t->temp_live=true;
+    t->retained_old=false;
+}
+static void cleanup(Target *t, bool committed) {
+    if(t->dir<0) return;
+    if(t->temp_live && (!t->retained_old||committed)) {
+        struct stat at;
+        const struct stat *expected=t->retained_old?&t->retained:&t->staged;
+        if(fstatat(t->dir,t->temp,&at,AT_SYMLINK_NOFOLLOW)<0 || !same_node(&at,expected)) {
+            fprintf(stderr,"cozaic: warning: staging name '%s%s' changed; left untouched\n",t->parent,t->temp);
+        } else if(unlinkat(t->dir,t->temp,0)<0) {
+            fprintf(stderr,"cozaic: warning: staged file '%s%s' was not removed: %s\n",t->parent,t->temp,strerror(errno));
+        }
+    }
+    close(t->dir);
+}
+static void emit_diag(const char *path, const unsigned char *p, unsigned n) {
+    const char *m=compiler_error();
+    unsigned at=compiler_error_at();
+    if(at>n) at=n;
+    unsigned line=1,col=1;
+    for(unsigned i=0;i<at;i++) {
+        if(p[i]=='\n') {line++;col=1;}
+        else col++;
+    }
+    fprintf(stderr,"%s:%u:%u: error: %s\n",path,line,col,m&&*m?m:"compilation failed");
+}
+static bool x86_64_object(const unsigned char *p, unsigned n) {
+    return p && n>=sizeof(Elf64_Ehdr) && n<=OUTPUT_CAP && memcmp(p,ELFMAG,SELFMAG)==0 &&
+           p[EI_CLASS]==ELFCLASS64 && p[EI_DATA]==ELFDATA2LSB && p[EI_VERSION]==EV_CURRENT &&
+           (p[16]|(unsigned)p[17]<<8)==ET_REL && (p[18]|(unsigned)p[19]<<8)==EM_X86_64;
+}
+static size_t make_token(unsigned char *d, const char *s) {
+    size_t n=0;
+    for(const unsigned char *p=(const unsigned char *)s; *p; ++p) {
+        if(*p==' ' || *p=='#') d[n++]='\\';
+        d[n++]=*p;
+    }
+    return n;
+}
+int main(int argc, char **argv) {
+    Options opt={0};
+    if(!options(argc,argv,&opt)) return 2;
+    Target obj={.dir=-1},dep={.dir=-1};
+    struct stat in;
+    unsigned char *source=compiler_input();
+    if(!source) {fprintf(stderr,"cozaic: compiler provided no input buffer\n");return 1;}
+    unsigned s=0;
+    if(read_source(opt.input,source,&s,&in)<0) return 1;
+    bool done=false;
+    if(!open_target(&obj,opt.object,&in)) goto done;
+    if(opt.mmd && !open_target(&dep,opt.dep,&in)) goto done;
+    if(opt.mmd && same_target(&obj,&dep)) {
+        fputs("cozaic: object and dependency outputs must be separate files\n",stderr);
+        goto done;
+    }
+    unsigned n=compiler_run(s);
+    if(!n) {emit_diag(opt.input,source,s);goto done;}
+    const unsigned char *bytes=compiler_output();
+    if(!x86_64_object(bytes,n)) {fputs("cozaic: compiler did not emit an x86-64 ELF relocatable object\n",stderr);goto done;}
+    if(!stage(&obj,opt.mmd?&dep:NULL,bytes,n)) goto done;
+    if(opt.mmd) {
+        unsigned char line[4*PATH_CAP+4];
+        size_t j=make_token(line,opt.object);
+        line[j++]=':';line[j++]=' ';
+        j+=make_token(line+j,opt.input);
+        line[j++]='\n';
+        if(!stage(&dep,&obj,line,j)) goto done;
+    }
+    /* A sidecar first means a second-move failure leaves the object intact.
+     * Existing destinations are exchanged, retaining their inode until both
+     * moves succeed. Error unwinding never unlinks the exchanged old inode. */
+    if(opt.mmd && !publish(&dep)) goto done;
+    if(!publish(&obj)) goto done;
+    done=true;
+done:
+    if(!done) {rollback(&obj);rollback(&dep);}
+    cleanup(&dep,done);
+    cleanup(&obj,done);
+    return done?0:1;
+}

@@ -1,0 +1,23 @@
+# Cozaic ET_REL: original numeric ABI/ELF/Make fixtures
+
+Local, original fixture sources only. These checks are separate from the compiler under test. GCC is an independent oracle and ordinary final linker driver, not a source or binary incorporated into Cozaic. The suite exercises Linux x86-64 SysV, not Windows/Mach-O, raw firmware, kernel ABI, arbitrary C, or browser execution of the linked ELF.
+
+## Full local candidate
+
+    python3 run.py --cozaic /absolute/path/to/cozaic --report candidate-report
+    python3 run.py --oracle-only --header --report gcc-oracle-report
+
+The local driver must support objects with explicit and default depfiles, e.g. cozaic -c core.c -o build/core.o -MMD -MF build/core.d and cozaic -c peer.c -o build/peer.o -MMD. The optional --header lane supplies one quoted relative include with a small function definition and no macros, then edits the header. It is not assumed for baseline support. --ldflags=-no-pie selects the optional old-style ET_EXEC local link; normal GCC on Debian links PIE.
+
+1. Build the two narrow C sources with Cozaic; build a separate native oracle program and assembly calling convention checker with GCC. A link must succeed; then the executable checks 84 arithmetic vectors, live/nested outgoing calls, six scalar general-purpose arguments (including top-bit values), actual pre-prologue SysV RSP modulo 16, saved rbp/rbx/r12–15, void calls, short-circuit side effects/skipped division, normalized Boolean OR, one-evaluation array lvalue write, signed control flow and unsigned division/remainder.
+2. Independently parse the ELF headers/symbols/relocations. The objects must be little-endian ELF64 x86-64 ET_REL with executable non-writable .text and defined global function symbols, undefined external callees and proper .rela.text/symtab linkage. Require eight R_X86_64_PLT32 call-site relocations on e8 relative-call immediate fields with addend -4. Preserve GNU readelf and objdump reports. Record, rather than require, the optional .note.GNU-stack marker. An object-only recompile with a different output filename, no dependency-file flags, and empty PATH must produce the same bytes.
+3. Run Make cold, verify both emitted source depfiles, verify mtimes stay unchanged on no-op Make, append a comment to the peer source in a temporary copy, and prove only peer.o and dependent mixed binary rebuild. Both linked executables must still pass. Optional header lane verifies only header.o + its own dependent executable rebuild, checking behavior 11 to 19.
+4. Invoke the compiler twice on each of eight malformed/unsupported input sources (no pointers, floating point, structures, external data, variadic functions, seven args, wrong arity, syntax error). Require deterministic diagnostics/nonzero status and no new object or depfile. The GCC oracle mode intentionally does not run this subset rejection test.
+
+## Browser-emitted objects
+
+Place bytes from the actual browser compiler in a local directory as core.o and peer.o. This suite does not treat the object bytes as an executable until explicitly linked under Linux:
+
+    python3 link_objects.py --objects /local/browser-output --report browser-object-report
+
+Optionally use --reference-objects /local/native-output to assert entire browser/native object equality per identical input. This runs Steps 1–2 against supplied outputs without pretending to test Make/CLI from the browser. readelf inspection and Linux linking are independent of the compiler in the browser. No timing is claimed.

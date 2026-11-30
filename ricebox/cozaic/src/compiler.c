@@ -1,0 +1,666 @@
+/* Cozaic: independent C subset to x86-64 Linux ELF relocatable objects. */
+typedef unsigned char U8;
+typedef unsigned short U16;
+typedef unsigned U32;
+typedef unsigned long long U64;
+typedef int I32;
+_Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long long needed");
+#define LIM_INPUT (128u*1024u)
+#define LIM_OUT (512u*1024u)
+#define LIM_CODE (384u*1024u)
+#define LIM_TOKENS 48000u
+#define LIM_AST 8192u
+#define LIM_FN 128u
+#define LIM_LOCAL 96u
+#define LIM_ARGS 6u
+#define LIM_DEPTH 96u
+#define LIM_RELOC 32768u
+
+enum { TY_INT=0,TY_UINT=1,TY_VOID=2 };
+enum { T_END=0,T_ID=256,T_NUMBER,T_INT,T_UNSIGNED,T_VOID,T_RETURN,T_IF,T_ELSE,T_WHILE,T_FOR,T_CONST,
+       T_BREAK,T_CONTINUE,T_EXTERN,T_LOG_AND,T_LOG_OR,T_EQ,T_NE,T_LE,T_GE,T_SHL,T_SHR,T_INC,T_DEC,
+       T_ADD_EQ,T_SUB_EQ,T_MUL_EQ,T_DIV_EQ,T_REM_EQ,T_AND_EQ,T_OR_EQ,T_XOR_EQ,T_SHL_EQ,T_SHR_EQ };
+typedef struct {U32 offset,value; U16 len,kind; U8 uns;} Tok;
+typedef struct {U32 n,cap; U8 *p;} Buf;
+static U8 source[LIM_INPUT+1], output[LIM_OUT], code[LIM_CODE];
+static Tok tok[LIM_TOKENS];
+static U32 pos,nt,nf,at_error,count_depth,source_len;
+static const char *errmsg;
+static Buf compiled_code;
+static void fail(U32 at,const char *msg){if(!errmsg){errmsg=msg;at_error=at;}}
+static void put(Buf *b,U32 x){if(b->n<b->cap)b->p[b->n++]=(U8)x;else fail(0,"module exceeds output capacity");}
+static void bytes(Buf *b,const U8 *x,U32 n){
+    for(U32 k=0;k<n&&!errmsg;++k)put(b,x[k]);
+}
+static int letter(U32 x){return x=='_' || (x|32u)-'a'<=25u;}
+static int digit(U32 x){return x>='0'&&x<='9';}
+static int hexdigit(U32 x){x|=32;return x>='a'&&x<='f';}
+static int ws(U32 c){return c==' '||c=='\t'||c=='\r'||c=='\n'||c=='\v'||c=='\f';}
+static int same(U32 a,U32 an,U32 b,U32 bn){
+    if(an!=bn)return 0;
+    for(U32 i=0;i<an;++i)if(source[a+i]!=source[b+i])return 0;
+    return 1;
+}
+static int isword(U32 a,U32 n,const char *s){
+    U32 k=0;while(k<n&&s[k]&&source[a+k]==(U8)s[k])++k;return k==n&&!s[k];
+}
+static U32 word(U32 a,U32 n){
+    if(isword(a,n,"int"))return T_INT;
+    if(isword(a,n,"unsigned"))return T_UNSIGNED;
+    if(isword(a,n,"void"))return T_VOID;
+    if(isword(a,n,"return"))return T_RETURN;
+    if(isword(a,n,"if"))return T_IF;
+    if(isword(a,n,"else"))return T_ELSE;
+    if(isword(a,n,"while"))return T_WHILE;
+    if(isword(a,n,"for"))return T_FOR;
+    if(isword(a,n,"const"))return T_CONST;
+    if(isword(a,n,"break"))return T_BREAK;
+    if(isword(a,n,"continue"))return T_CONTINUE;
+    if(isword(a,n,"extern"))return T_EXTERN;
+    static const char *const reserved[]={
+        "auto","case","char","default","do","double","enum","float","goto",
+        "inline","long","register","restrict","short","signed","sizeof","static","struct",
+        "switch","typedef","union","volatile","_Alignas","_Alignof","_Atomic","_Bool",
+        "_Complex","_Generic","_Imaginary","_Noreturn","_Static_assert","_Thread_local"
+    };
+    for(U32 j=0;j<sizeof reserved/sizeof *reserved;j++)if(isword(a,n,reserved[j])){
+        fail(a,"C keyword outside the implemented grammar");return 0;}
+    return T_ID;
+}
+/* Actual callable lexical kernel of this compiler. Caller guarantees one
+ * sentinel byte at byte length, and starts at a decimal digit. Only scans
+ * up through the single lookahead which proved the token final. */
+__attribute__((noinline)) static U64 scan_decimal(const U8 *p,U32 *cursor){
+    U32 i=*cursor;
+    U64 x=0;
+    U32 c=(U32)p[i]-48u;
+    while(c<=9u){
+        x=x*10u+c;
+        ++i;
+        /* Sticky overflow: leave oversized token for lexer to reject. */
+        if(x>0xffffffffull){do{c=(U32)p[i++]-48u;}while(c<=9u);--i;break;}
+        c=(U32)p[i]-48u;
+    }
+    *cursor=i;return x;
+}
+static void lex(void){
+    U32 s=0;nt=0;
+    while(s<source_len&&!errmsg){
+        const U32 a=s;U32 c=source[s++],k=c,v=0,u=0;
+        if(ws(c))continue;
+        if(c=='/'&&source[s]=='/'){while(s<source_len&&source[s]!='\n'){if(source[s++]>=128)fail(s-1,"non-ASCII source byte");}continue;}
+        if(c=='/'&&source[s]=='*'){
+            ++s;while(s<source_len&&!(source[s]=='*'&&source[s+1]=='/')){if(source[s++]>=128)fail(s-1,"non-ASCII source byte");}
+            if(s==source_len){fail(a,"unterminated comment");break;}
+            s+=2;continue;
+        }
+        if(letter(c)){
+            while(letter(source[s])||digit(source[s]))++s;
+            k=word(a,s-a);
+        }else if(digit(c)){
+            U64 n;
+            if(c=='0'&&(source[s]=='x'||source[s]=='X')){
+                ++s;const U32 begin=s;n=0;
+                while(digit(source[s])||hexdigit(source[s])){
+                    U32 d=source[s++];if(n<=0xffffffffull)n=(n<<4)|(digit(d)?d-48u:(d|32u)-87u);
+                }
+                if(s==begin){fail(a,"expected hex digits");break;}
+                u=n>0x7fffffffull;
+            }else{
+                if(c=='0'&&digit(source[s])){fail(a,"octal literals are out of contract");break;}
+                s=a;n=scan_decimal(source,&s);
+            }
+            if(source[s]=='u'||source[s]=='U'){++s;u=1;}
+            if(n>0xffffffffull||(!u&&n>0x7fffffffull)||letter(source[s])||digit(source[s])){fail(a,"integer literal outside 32-bit subset");break;}
+            k=T_NUMBER;v=(U32)n;
+        }else if(c=='\''){
+            if(s>=source_len){fail(a,"unterminated character");break;}
+            v=source[s++];
+            if(v=='\n'||v=='\r'||v=='\''||!v){fail(a,"invalid unescaped character");break;}
+            if(v=='\\'){
+                if(s>=source_len){fail(a,"unterminated escape");break;}
+                const U32 d=source[s++];
+                if(d=='n')v=10;else if(d=='r')v=13;else if(d=='t')v=9;
+                else if(d=='0')v=0;else if(d=='\\'||d=='\''||d=='"')v=d;
+                else{fail(a,"unsupported character escape");break;}
+            }
+            if(v>=128||s>=source_len||source[s++]!='\''){fail(a,"expected one ASCII character");break;}
+            k=T_NUMBER;
+        }else{
+            U32 d=source[s];
+            switch(c){
+                case '&':if(d=='&')k=T_LOG_AND;else if(d=='=')k=T_AND_EQ;break;
+                case '|':if(d=='|')k=T_LOG_OR;else if(d=='=')k=T_OR_EQ;break;
+                case '=':if(d=='=')k=T_EQ;break;
+                case '!':if(d=='=')k=T_NE;break;
+                case '>':if(d=='>')k=T_SHR;else if(d=='=')k=T_GE;break;
+                case '<':if(d=='<')k=T_SHL;else if(d=='=')k=T_LE;break;
+                case '+':if(d=='+')k=T_INC;else if(d=='=')k=T_ADD_EQ;break;
+                case '-':if(d=='-')k=T_DEC;else if(d=='=')k=T_SUB_EQ;break;
+                case '*':if(d=='=')k=T_MUL_EQ;break;
+                case '/':if(d=='=')k=T_DIV_EQ;break;
+                case '%':if(d=='=')k=T_REM_EQ;break;
+                case '^':if(d=='=')k=T_XOR_EQ;break;
+                case '(' :case ')' :case '{' :case '}' :case '[' :case ']' :
+                case ';' :case ',' :case '~' : case '?':case ':':break;
+                default:fail(a,"character outside limited-C token grammar");break;
+            }
+            if(k!=c){
+                ++s;if((k==T_SHL||k==T_SHR)&&source[s]=='='){++s;k=k==T_SHL?T_SHL_EQ:T_SHR_EQ;}
+            }
+        }
+        if(s-a>65535||nt+1>=LIM_TOKENS){fail(a,"token capacity exceeded");break;}
+        tok[nt++]=(Tok){a,v,(U16)(s-a),(U16)k,(U8)u};
+    }
+    tok[nt]=(Tok){source_len,0,0,T_END,0};
+}
+static U32 cur(void){return tok[pos].kind;}
+static int take(U32 k){if(cur()==k){++pos;return 1;}return 0;}
+static U32 need(U32 k,const char*s){const U32 i=pos;if(!take(k))fail(tok[pos].offset,s);return i;}
+static U32 type(int allow_void){
+    if(take(T_CONST)){fail(tok[pos-1].offset,"const-qualified types are not implemented");return TY_INT;}
+    if(take(T_INT))return TY_INT;
+    if(take(T_UNSIGNED)){take(T_INT);return TY_UINT;}
+    if(allow_void&&take(T_VOID))return TY_VOID;
+    fail(tok[pos].offset,"expected int or unsigned int");return TY_INT;
+}
+static int is_type(U32 k){return k==T_INT||k==T_UNSIGNED||k==T_CONST||k==T_VOID;}
+
+typedef struct {
+    U32 name,nparam,param[LIM_ARGS],pty[LIM_ARGS],ty,begin,end,declared;
+    U32 start,code_end,used;
+} Fn;
+static Fn fn[LIM_FN];
+static int names(U32 a,U32 b){return same(tok[a].offset,tok[a].len,tok[b].offset,tok[b].len);}
+static int findfn(U32 name){for(U32 i=0;i<nf;++i)if(names(name,fn[i].name))return (int)i;return -1;}
+static void declarations(void){
+    pos=nf=0;
+    while(cur()!=T_END&&!errmsg){
+        take(T_EXTERN);
+        U32 ty=type(1),name=need(T_ID,"expected function name");need('(',"expected function parameter list");
+        U32 n=0,pn[LIM_ARGS],pt[LIM_ARGS];
+        if(cur()==T_VOID&&tok[pos+1].kind==')')++pos;
+        else if(cur()==')'){fail(tok[pos].offset,"use (void) for a zero-argument prototype");break;}
+        else do{
+            if(n>=LIM_ARGS){fail(tok[pos].offset,"too many parameters");break;}
+            pt[n]=type(0);pn[n]=cur()==T_ID?pos++:0;++n;
+        }while(!errmsg&&take(','));
+        need(')',"expected closing parenthesis");if(errmsg)break;
+        int found=findfn(name);if(found<0){
+            if(nf==LIM_FN){fail(tok[name].offset,"too many functions");break;}
+            found=(int)nf++;fn[found]=(Fn){0};fn[found].name=name;fn[found].nparam=n;fn[found].ty=ty;for(U32 i=0;i<n;++i)fn[found].pty[i]=pt[i];
+        }
+        Fn*f=&fn[found];if(f->ty!=ty||f->nparam!=n){fail(tok[name].offset,"conflicting function declaration");break;}
+        for(U32 i=0;i<n;++i)if(pt[i]!=f->pty[i])fail(tok[name].offset,"conflicting parameter type");
+        if(take(';'))continue;
+        if(f->declared){fail(tok[name].offset,"duplicate function definition");break;}
+        if(cur()!='{'){fail(tok[pos].offset,"expected function body");break;}
+        for(U32 i=0;i<n;++i){if(!pn[i])fail(tok[name].offset,"parameter of a definition needs a name");f->param[i]=pn[i];}
+        f->declared=1;f->begin=pos++;
+        U32 depth=1;
+        while(cur()!=T_END&&depth&&!errmsg){U32 k=cur();++pos;if(k=='{')++depth;else if(k=='}')--depth;if(depth>LIM_DEPTH)fail(tok[pos-1].offset,"block nesting too deep");}
+        if(depth){fail(tok[pos].offset,"unclosed function body");break;}
+        f->end=pos;
+    }
+    if(!nf&&!errmsg)fail(0,"no functions");
+}
+
+enum { A_CONST=1,A_VAR,A_INDEX,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE };
+typedef struct {U32 kind,ty,op,ast1,ast2,ast3,value,narg,args[LIM_ARGS];} N;
+static N ast[LIM_AST];
+static U32 na;
+typedef struct {U32 name,ty,array_count,offset;} Var;
+typedef struct {
+    Fn *f;
+    Var v[LIM_LOCAL];
+    U32 vn,frame,sp,loops;
+    U32 break_patch[LIM_DEPTH],continue_patch[LIM_DEPTH];
+} Build;
+static U32 allocast(U32 kind){
+    if(++na>=LIM_AST){fail(tok[pos].offset,"expression too complex");return 0;}
+    ast[na]=(N){0};ast[na].kind=kind;return na;
+}
+static U32 leaf(U32 kind,U32 ty,U32 value){U32 n=allocast(kind);ast[n].ty=ty;ast[n].value=value;return n;}
+static U32 op_ast(U32 kind,U32 op,U32 ty,U32 a,U32 b,U32 c){U32 n=allocast(kind);ast[n].ty=ty;ast[n].op=op;ast[n].ast1=a;ast[n].ast2=b;ast[n].ast3=c;return n;}
+static int varno(Build *x,U32 n){for(U32 j=x->vn;j>0;--j)if(names(x->v[j-1].name,n))return (int)(j-1);return -1;}
+static U32 define(Build*x,U32 name,U32 ty,U32 count,U32 base){
+    if(x->vn>=LIM_LOCAL){fail(tok[name].offset,"too many live variables");return 0;}
+    for(U32 j=base;j<x->vn;j++)if(names(x->v[j].name,name)){fail(tok[name].offset,"duplicate variable");return 0;}
+    U32 words=count?count:1u;
+    if(words>2048u||x->frame+words*4u>32768u){fail(tok[name].offset,"automatic array frame exceeds capacity");return 0;}
+    x->frame+=words*4u;
+    x->v[x->vn]=(Var){name,ty,count,0u-x->frame};
+    return x->vn++;
+}
+static void integer(U32 n){if(n&&ast[n].ty==TY_VOID)fail(tok[pos].offset,"expected an integer value");}
+static int lvalue(U32 n){return ast[n].kind==A_VAR||ast[n].kind==A_INDEX;}
+static U32 convert(U32 a,U32 b){return a==TY_UINT||b==TY_UINT?TY_UINT:TY_INT;}
+static U32 expression(Build*,U32);
+static U32 primary(Build*x){
+    U32 n=0;
+    if(take('(')){n=expression(x,1);need(')',"expected )");}
+    else if(cur()==T_NUMBER){U32 p=pos++;n=leaf(A_CONST,tok[p].uns?TY_UINT:TY_INT,tok[p].value);}
+    else if(cur()==T_ID){
+        U32 k=pos++;
+        if(take('(')){
+            if(varno(x,k)>=0){fail(tok[k].offset,"a local scalar cannot be called");return 0;}
+            int f=findfn(k);
+            if(f<0){fail(tok[k].offset,"unknown function");return 0;}
+            U32 a[LIM_ARGS],ac=0;
+            if(!take(')')){do{if(ac==LIM_ARGS){fail(tok[k].offset,"too many call arguments");break;}a[ac]=expression(x,1);integer(a[ac++]);}while(!errmsg&&take(','));
+                need(')',"expected ) after arguments");}
+            if(ac!=fn[f].nparam){fail(tok[k].offset,"wrong number of call arguments");return 0;}
+            n=leaf(A_CALL,fn[f].ty,(U32)f);ast[n].narg=ac;for(U32 i=0;i<ac;i++)ast[n].args[i]=a[i];
+        }else{
+            int i=varno(x,k);
+            if(i<0){fail(tok[k].offset,"unknown variable");return 0;}
+            Var*v=&x->v[i];
+            if(v->array_count){
+                need('[',"arrays only support scalar subscripting");
+                U32 arg=expression(x,1);integer(arg);need(']',"expected ]");
+                n=op_ast(A_INDEX,0,v->ty,arg,0,0);ast[n].value=(U32)i;
+            }else n=leaf(A_VAR,v->ty,(U32)i);
+        }
+    }else {fail(tok[pos].offset,"unsupported or missing expression");return 0;}
+    if(cur()==T_INC||cur()==T_DEC){
+        U32 k=pos++;
+        if(!lvalue(n)){fail(tok[k].offset,"increment needs a scalar lvalue");return 0;}
+        n=op_ast(A_CHANGE,tok[k].kind,ast[n].ty,n,0,0);ast[n].value=1;
+    }
+    return n;
+}
+static U32 unary(Build*x){
+    if(++count_depth>LIM_DEPTH){fail(tok[pos].offset,"expression nesting too deep");--count_depth;return 0;}
+    U32 k=cur(),n=0;
+    if(k=='+'||k=='-'||k=='!'||k=='~'||k==T_INC||k==T_DEC){
+        ++pos;U32 a=unary(x);integer(a);
+        if(k==T_INC||k==T_DEC){
+            if(!lvalue(a))fail(tok[pos].offset,"increment needs a scalar lvalue");
+            n=op_ast(A_CHANGE,k,ast[a].ty,a,0,0);
+        }else if(k=='+')n=a;else n=op_ast(A_UNARY,k,k=='!'?TY_INT:ast[a].ty,a,0,0);
+    }else n=primary(x);
+    --count_depth;return n;
+}
+static U32 prec(U32 k){
+    switch(k){
+    case '=':case T_ADD_EQ:case T_SUB_EQ:case T_MUL_EQ:case T_DIV_EQ:case T_REM_EQ:
+    case T_AND_EQ:case T_OR_EQ:case T_XOR_EQ:case T_SHL_EQ:case T_SHR_EQ:return 1;
+    case '?':return 2;case T_LOG_OR:return 3;case T_LOG_AND:return 4;
+    case '|':return 5;case '^':return 6;case '&':return 7;
+    case T_EQ:case T_NE:return 8;
+    case '<':case '>':case T_LE:case T_GE:return 9;
+    case T_SHL:case T_SHR:return 10;
+    case '+':case '-':return 11;
+    case '*':case '/':case '%':return 12;
+    default:return 0;
+    }
+}
+static U32 expression(Build*x,U32 min){
+    if(errmsg)return 0;
+    if(++count_depth>LIM_DEPTH){fail(tok[pos].offset,"expression nesting too deep");--count_depth;return 0;}
+    U32 n=unary(x);
+    while(!errmsg){
+        U32 k=cur(),p=prec(k);if(!p||p<min)break;++pos;
+        integer(n);
+        if(k=='?'){
+            U32 a=expression(x,1);need(':',"expected : in conditional");U32 b=expression(x,p);
+            integer(a);integer(b);n=op_ast(A_CHOICE,k,convert(ast[a].ty,ast[b].ty),n,a,b);continue;
+        }
+        U32 b=expression(x,p+(p!=1));integer(b);
+        if(p==1){if(!lvalue(n))fail(tok[pos].offset,"assignment needs a scalar lvalue");
+            n=op_ast(A_ASSIGN,k,ast[n].ty,n,b,0);
+        }else{U32 ty=(p>=8&&p<=9)||(p==3||p==4)?TY_INT:(p==10?ast[n].ty:convert(ast[n].ty,ast[b].ty));
+            n=op_ast(A_BINARY,k,ty,n,b,0);}
+    }
+    --count_depth;return n;
+}
+
+
+/* Machine bytes emitted here are target x86-64, not compiler-host instructions.
+ * Temporaries are words on the run-time stack, counted separately from fixed
+ * frame bytes. Emit expressions to EAX; RDX carries one lvalue address. */
+typedef struct {U32 address,fn;} Rel;
+static Rel rel[LIM_RELOC];
+static U32 nr;
+static void le16(Buf*b,U32 a){put(b,a);put(b,a>>8);}
+static void le32(Buf*b,U32 a){le16(b,a);le16(b,a>>16);}
+static void le64(Buf*b,U64 a){le32(b,(U32)a);le32(b,(U32)(a>>32));}
+static void op2(Buf*b,U32 a,U32 c){put(b,a);put(b,c);}
+static void op3(Buf*b,U32 a,U32 c,U32 d){put(b,a);put(b,c);put(b,d);}
+static void op4(Buf*b,U32 a,U32 c,U32 d,U32 e){op3(b,a,c,d);put(b,e);}
+static U32 read32(const U8*p){return (U32)p[0]|(U32)p[1]<<8|(U32)p[2]<<16|(U32)p[3]<<24;}
+static void patch32(Buf*b,U32 where,U32 a){
+    if(errmsg)return;
+    if(where>b->n||b->n-where<4u){fail(0,"invalid internal patch");return;}
+    for(U32 i=0;i<4;i++)b->p[where+i]=(U8)(a>>(8u*i));
+}
+static void align(Buf*b,U32 a){while(!errmsg&&b->n%a)put(b,0);}
+static U32 hole(Buf*b){U32 at=b->n;le32(b,0);return at;}
+static void branch_to(Buf*b,U32 at,U32 target){patch32(b,at,target-(at+4u));}
+static U32 jump(Buf*b){put(b,0xe9);return hole(b);}
+static U32 jump_if(Buf*b,U32 opcode){
+    op2(b,0x85,0xc0); /* test eax,eax */
+    op2(b,0x0f,opcode);return hole(b);
+}
+static void imm(Buf*b,U32 k){put(b,0xb8);le32(b,k);}
+static void push(Build*x,Buf*b,U32 r){put(b,0x50+r);++x->sp;}
+static void pop(Build*x,Buf*b,U32 r){
+    if(r>=8u)put(b,0x41);
+    put(b,0x58+(r&7u));
+    if(!x->sp)fail(0,"unbalanced internal stack");else --x->sp;
+}
+static void frame_store(Buf*b,U32 r,U32 disp){
+    if(r>=8u)put(b,0x44);
+    op2(b,0x89,0x85|((r&7u)<<3));le32(b,disp);
+}
+static U32 abi_reg(U32 i){static const U8 regs[]={7,6,2,1,8,9};return regs[i];}
+static void boolcc(Buf*b,U32 k){op3(b,0x0f,k,0xc0);op3(b,0x0f,0xb6,0xc0);}
+static void end_function(Buf*b){op2(b,0xc9,0xc3);} /* leave; ret */
+static U32 compound(U32 k){
+    switch(k){
+    case T_ADD_EQ:return '+';case T_SUB_EQ:return '-';case T_MUL_EQ:return '*';
+    case T_DIV_EQ:return '/';case T_REM_EQ:return '%';case T_AND_EQ:return '&';
+    case T_OR_EQ:return '|';case T_XOR_EQ:return '^';case T_SHL_EQ:return T_SHL;
+    case T_SHR_EQ:return T_SHR;default:return 0;
+    }
+}
+/* Input ECX lhs, EAX rhs. Output EAX. Preserves already spilled lvalue. */
+static void binop(Buf*b,U32 k,int uns){
+    U32 condition=0;
+    switch(k){
+    case '+':op2(b,0x01,0xc8);return;
+    case '-':op4(b,0x29,0xc1,0x89,0xc8);return;
+    case '*':op3(b,0x0f,0xaf,0xc1);return;
+    case '&':op2(b,0x21,0xc8);return;
+    case '|':op2(b,0x09,0xc8);return;
+    case '^':op2(b,0x31,0xc8);return;
+    case '/':case '%':
+        op3(b,0x41,0x89,0xc0); /* divisor -> r8d */
+        op2(b,0x89,0xc8); /* dividend -> eax */
+        if(uns)op2(b,0x31,0xd2);else put(b,0x99); /* cdq */
+        op3(b,0x41,0xf7,uns?0xf0:0xf8);
+        if(k=='%')op2(b,0x89,0xd0);
+        return;
+    case T_SHL:case T_SHR:
+        put(b,0x91); /* xchg eax,ecx, so CL is shift count */
+        op2(b,0xd3,k==T_SHL?0xe0:uns?0xe8:0xf8);return;
+    case T_EQ:condition=0x94;break;
+    case T_NE:condition=0x95;break;
+    case '<':condition=uns?0x92:0x9c;break;
+    case '>':condition=uns?0x97:0x9f;break;
+    case T_LE:condition=uns?0x96:0x9e;break;
+    case T_GE:condition=uns?0x93:0x9d;break;
+    default:fail(0,"invalid internal binary operation");return;
+    }
+    op2(b,0x39,0xc1);boolcc(b,condition);
+}
+static void emit(Build*,Buf*,U32,U32);
+static void address(Build*x,Buf*b,U32 id,U32 depth){
+    const N*n=&ast[id];const Var*v=&x->v[n->value];
+    if(n->kind==A_INDEX){emit(x,b,n->ast1,depth+1);op4(b,0x48,0x8d,0x94,0x85);}
+    else op3(b,0x48,0x8d,0x95);
+    le32(b,v->offset); /* lea rdx,[rbp (+rax*4) + disp32] */
+}
+static void call(Build*x,Buf*b,const N*n,U32 depth){
+    for(U32 i=0;i<n->narg;i++){emit(x,b,n->args[i],depth+1);push(x,b,0);}
+    for(U32 i=n->narg;i>0;i--)pop(x,b,abi_reg(i-1));
+    U32 pad=x->sp&1u;
+    if(pad)op4(b,0x48,0x83,0xec,8);
+    if(nr>=LIM_RELOC){fail(tok[pos].offset,"call relocation capacity exceeded");return;}
+    put(b,0xe8);rel[nr++]=(Rel){b->n,n->value};le32(b,0);
+    fn[n->value].used=1;
+    if(pad)op4(b,0x48,0x83,0xc4,8);
+}
+static void emit(Build*x,Buf*b,U32 id,U32 depth){
+    if(errmsg)return;
+    if(!id||depth>LIM_DEPTH){fail(tok[pos].offset,"empty or too deep expression");return;}
+    const N*n=&ast[id];const U32 a=n->ast1,c=n->ast2,k=n->op;
+    switch(n->kind){
+    case A_CONST:imm(b,n->value);return;
+    case A_VAR:op2(b,0x8b,0x85);le32(b,x->v[n->value].offset);return;
+    case A_INDEX:address(x,b,id,depth);op2(b,0x8b,0x02);return;
+    case A_CALL:call(x,b,n,depth);return;
+    case A_UNARY:
+        emit(x,b,a,depth+1);
+        if(k=='!'){op2(b,0x85,0xc0);boolcc(b,0x94);}
+        else op2(b,0xf7,k=='-'?0xd8:0xd0);
+        return;
+    case A_CHOICE:{
+        emit(x,b,a,depth+1);U32 otherwise=jump_if(b,0x84);
+        emit(x,b,c,depth+1);U32 end=jump(b);
+        branch_to(b,otherwise,b->n);emit(x,b,n->ast3,depth+1);
+        branch_to(b,end,b->n);return;
+    }
+    case A_BINARY:{
+        emit(x,b,a,depth+1);
+        if(k==T_LOG_AND||k==T_LOG_OR){
+            U32 shorted=jump_if(b,k==T_LOG_AND?0x84:0x85);
+            emit(x,b,c,depth+1);op2(b,0x85,0xc0);boolcc(b,0x95);
+            U32 end=jump(b);branch_to(b,shorted,b->n);imm(b,k==T_LOG_OR);
+            branch_to(b,end,b->n);return;
+        }
+        push(x,b,0);emit(x,b,c,depth+1);pop(x,b,1);
+        binop(b,k,(k==T_SHL||k==T_SHR?ast[a].ty:convert(ast[a].ty,ast[c].ty))==TY_UINT);
+        return;
+    }
+    case A_ASSIGN:{
+        address(x,b,a,depth);push(x,b,2);
+        if(k!='='){op2(b,0x8b,0x02);push(x,b,0);}
+        emit(x,b,c,depth+1);
+        if(k!='='){
+            U32 op=compound(k);
+            pop(x,b,1);binop(b,op,(op==T_SHL||op==T_SHR?ast[a].ty:convert(ast[a].ty,ast[c].ty))==TY_UINT);
+        }
+        pop(x,b,2);op2(b,0x89,0x02);
+        return;
+    }
+    case A_CHANGE:
+        address(x,b,a,depth);op2(b,0x8b,0x02);
+        if(n->value)op2(b,0x89,0xc1); /* postfix: save old value */
+        op3(b,0x83,k==T_INC?0xc0:0xe8,1);
+        op2(b,0x89,0x02);
+        if(n->value)op2(b,0x89,0xc8);
+        return;
+    default:fail(0,"invalid internal expression");return;
+    }
+}
+
+#define NO_PATCH 0xffffffffu
+static void pend(Buf*b,U32 *head){
+    U32 at=jump(b);patch32(b,at,*head);*head=at;
+}
+static void resolve(Buf*b,U32 head,U32 at){
+    while(head!=NO_PATCH&&!errmsg){
+        U32 next=read32(b->p+head);branch_to(b,head,at);head=next;
+    }
+}
+static void decl_stmt(Build*x,Buf*b,U32 base){
+    const U32 ty=type(0);
+    do {
+        U32 name=need(T_ID,"expected variable name"),count=0;
+        if(errmsg)return;
+        if(take('[')){
+            U32 len=need(T_NUMBER,"expected constant array length");
+            count=tok[len].value;if(!count)fail(tok[len].offset,"zero-length arrays are not supported");
+            need(']',"expected ] after array length");
+        }
+        U32 val=define(x,name,ty,count,base);
+        if(take('=')){
+            if(count){fail(tok[name].offset,"array initializers are not supported");return;}
+            na=0;U32 n=expression(x,1);integer(n);
+            emit(x,b,n,0);frame_store(b,0,x->v[val].offset);
+        }
+    }while(!errmsg&&take(','));
+    need(';',"expected ; after declaration");
+}
+static void condition(Build*x,Buf*b){
+    na=0;U32 n=expression(x,1);integer(n);emit(x,b,n,0);
+}
+static void expr_stmt(Build*x,Buf*b){
+    na=0;U32 n=expression(x,1);emit(x,b,n,0);
+}
+static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
+    if(errmsg)return;
+    if(depth>=LIM_DEPTH){fail(tok[pos].offset,"statement nesting too deep");return;}
+    if(take('{')){
+        U32 restore=x->vn,base=depth==0?0:x->vn;
+        while(cur()!='}'&&cur()!=T_END&&!errmsg)statement(x,b,depth+1,1,base);
+        need('}',"expected }");x->vn=restore;return;
+    }
+    if(is_type(cur())){
+        if(!allow_decl){fail(tok[pos].offset,"use a block for declarations");return;}
+        decl_stmt(x,b,scope_base);return;
+    }
+    if(take(T_RETURN)){
+        if(x->f->ty!=TY_VOID)condition(x,b);
+        need(';',"expected ; after return");end_function(b);return;
+    }
+    if(take(T_IF)){
+        need('(',"expected ( after if");condition(x,b);need(')',"expected ) after if");
+        U32 skip=jump_if(b,0x84);
+        statement(x,b,depth+1,0,0);
+        if(take(T_ELSE)){
+            U32 end=jump(b);branch_to(b,skip,b->n);statement(x,b,depth+1,0,0);
+            branch_to(b,end,b->n);
+        }else branch_to(b,skip,b->n);
+        return;
+    }
+    if(take(T_WHILE)||take(T_FOR)){
+        int for_loop=tok[pos-1].kind==T_FOR;
+        U32 restore=x->vn;
+        need('(',"expected loop header");
+        if(for_loop){
+            if(is_type(cur()))decl_stmt(x,b,restore);
+            else{if(cur()!=';')expr_stmt(x,b);need(';',"expected first ; in for");}
+        }
+        U32 cond_at=b->n,skip=NO_PATCH;
+        if(!for_loop||cur()!=';'){condition(x,b);skip=jump_if(b,0x84);}
+        U32 update=0,update_end=0;
+        if(for_loop){
+            need(';',"expected second ; in for");
+            update=pos;
+            U32 nesting=0;
+            while(!errmsg&&cur()!=T_END){
+                if(cur()==')'&&!nesting)break;
+                U32 k=cur();++pos;if(k=='(')++nesting;else if(k==')')--nesting;
+                if(nesting>LIM_DEPTH)fail(tok[pos-1].offset,"for update nesting too deep");
+            }
+            update_end=pos;
+        }
+        need(')',"expected ) after loop");
+        U32 level=x->loops++;
+        x->break_patch[level]=x->continue_patch[level]=NO_PATCH;
+        statement(x,b,depth+1,0,0);
+        if(for_loop){
+            resolve(b,x->continue_patch[level],b->n);
+            U32 end=pos;pos=update;
+            if(update!=update_end){expr_stmt(x,b);if(pos!=update_end)fail(tok[pos].offset,"invalid for update");}
+            pos=end;
+        }else resolve(b,x->continue_patch[level],cond_at);
+        U32 back=jump(b);branch_to(b,back,cond_at);
+        if(skip!=NO_PATCH)branch_to(b,skip,b->n);
+        resolve(b,x->break_patch[level],b->n);
+        --x->loops;x->vn=restore;return;
+    }
+    if(take(T_BREAK)||take(T_CONTINUE)){
+        if(!x->loops){fail(tok[pos-1].offset,"loop jump outside loop");return;}
+        U32 *head=tok[pos-1].kind==T_BREAK?x->break_patch:x->continue_patch;
+        need(';',"expected ; after loop jump");pend(b,head+x->loops-1);return;
+    }
+    if(take(';'))return;
+    expr_stmt(x,b);need(';',"expected ; after expression");
+}
+static void body(Fn*f){
+    Build x={0};x.f=f;pos=f->begin;
+    Buf*b=&compiled_code;f->start=b->n;
+    op4(b,0x55,0x48,0x89,0xe5);op3(b,0x48,0x81,0xec);U32 frame=hole(b);
+    for(U32 i=0;i<f->nparam;i++){
+        U32 v=define(&x,f->param[i],f->pty[i],0,0);
+        frame_store(b,abi_reg(i),x.v[v].offset);
+    }
+    statement(&x,b,0,0,0);
+    if(pos!=f->end||x.sp)fail(tok[pos].offset,"incomplete function body");
+    if(f->ty==TY_VOID)end_function(b);
+    else if(isword(tok[f->name].offset,tok[f->name].len,"main")){imm(b,0);end_function(b);}
+    else op2(b,0x0f,0x0b); /* Missing required value, if executed, is outside contract. */
+    patch32(b,frame,(x.frame+15u)&~15u);
+    f->code_end=b->n;
+}
+
+enum { SH_NULL, SH_TEXT, SH_RELA, SH_SYM, SH_STR, SH_STACK, SH_SHSTR, SH_COUNT };
+typedef struct {U32 name,type,flags,offset,size,link,info,align,stride;} Section;
+static const U8 shstr[]="\0.text\0.rela.text\0.symtab\0.strtab\0.note.GNU-stack\0.shstrtab";
+static void shdr(Buf*b,const Section*s){
+    le32(b,s->name);le32(b,s->type);le64(b,s->flags);le64(b,0);
+    le64(b,s->offset);le64(b,s->size);le32(b,s->link);le32(b,s->info);le64(b,s->align);le64(b,s->stride);
+}
+static void symbol(Buf*b,U32 name,U32 info,U32 sh,U32 val,U32 sz){
+    le32(b,name);op2(b,info,0);le16(b,sh);le64(b,val);le64(b,sz);
+}
+static U32 build_elf(void){
+    Buf b={0,LIM_OUT,output};
+    Section s[SH_COUNT]={
+        {0,0,0,0,0,0,0,0,0},
+        {1,1,6,0,0,0,0,16,0},
+        {7,4,0,0,0,SH_SYM,SH_TEXT,8,24},
+        {18,2,0,0,0,SH_STR,2,8,24},
+        {26,3,0,0,0,0,0,1,0},
+        {34,1,0,0,0,0,0,1,0},
+        {50,3,0,0,0,0,0,1,0},
+    };
+    U32 indexes[LIM_FN]={0},str_ofs[LIM_FN]={0},nsym=2,ns=1;
+    for(U32 i=0;i<nf;i++)if(fn[i].declared||fn[i].used){
+        indexes[i]=nsym++;str_ofs[i]=ns;ns+=tok[fn[i].name].len+1u;
+    }
+    bytes(&b,(const U8[]){0x7f,'E','L','F',2,1,1,0,0,0,0,0,0,0,0,0},16);
+    le16(&b,1);le16(&b,62);le32(&b,1);le64(&b,0);le64(&b,0);
+    U32 shoff=b.n;le64(&b,0);
+    le32(&b,0);le16(&b,64);le16(&b,0);le16(&b,0);le16(&b,64);le16(&b,SH_COUNT);le16(&b,SH_SHSTR);
+    align(&b,16u);s[SH_TEXT].offset=b.n;s[SH_TEXT].size=compiled_code.n;
+    bytes(&b,code,compiled_code.n);
+    align(&b,8u);s[SH_RELA].offset=b.n;
+    for(U32 i=0;i<nr&&!errmsg;i++){
+        le64(&b,rel[i].address);le64(&b,(U64)indexes[rel[i].fn]<<32|4u);
+        le64(&b,~(U64)3); /* R_X86_64_PLT32, A=-4, P=disp32 address */
+    }
+    s[SH_RELA].size=b.n-s[SH_RELA].offset;
+    align(&b,8u);s[SH_SYM].offset=b.n;
+    symbol(&b,0,0,SH_NULL,0,0);symbol(&b,0,3,SH_TEXT,0,0);
+    for(U32 i=0;i<nf&&!errmsg;i++)if(indexes[i]){
+        const Fn*f=fn+i;
+        symbol(&b,str_ofs[i],0x12,f->declared?SH_TEXT:SH_NULL,
+               f->declared?f->start:0,f->declared?f->code_end-f->start:0);
+    }
+    s[SH_SYM].size=b.n-s[SH_SYM].offset;
+    s[SH_STR].offset=b.n;put(&b,0);
+    for(U32 i=0;i<nf&&!errmsg;i++)if(indexes[i]){
+        const Tok*n=&tok[fn[i].name];bytes(&b,source+n->offset,n->len);put(&b,0);
+    }
+    s[SH_STR].size=b.n-s[SH_STR].offset;
+    s[SH_STACK].offset=b.n;
+    s[SH_SHSTR].offset=b.n;bytes(&b,shstr,sizeof shstr);s[SH_SHSTR].size=sizeof shstr;
+    align(&b,8u);patch32(&b,shoff,b.n); /* high half is 0; buffer is < 2^32 bytes */
+    for(U32 i=0;i<SH_COUNT&&!errmsg;i++)shdr(&b,s+i);
+    return b.n;
+}
+
+U8 *compiler_input(void){return source;}
+const U8 *compiler_output(void){return output;}
+const char *compiler_error(void){return errmsg;}
+U32 compiler_error_at(void){return at_error;}
+U32 compiler_run(U32 n){
+    errmsg=0;at_error=count_depth=0;
+    if(n>LIM_INPUT){fail(0,"source exceeds 128 KiB");return 0;}
+    source_len=n;source[n]=0;lex();if(errmsg)return 0;
+    declarations();if(errmsg)return 0;
+    compiled_code=(Buf){0,LIM_CODE,code};nr=0;
+    for(U32 i=0;i<nf&&!errmsg;i++)if(fn[i].declared)body(&fn[i]);
+    if(errmsg)return 0;
+    U32 out=build_elf();return errmsg?0:out;
+}
+#ifdef __wasm__
+void *memset(void *dst,int x,__SIZE_TYPE__ n){U8 *p=dst;for(__SIZE_TYPE__ i=0;i<n;i++)p[i]=(U8)x;return dst;}
+void *memcpy(void *dst,const void *src,__SIZE_TYPE__ n){
+    U8 *p=dst;const U8 *q=src;for(__SIZE_TYPE__ i=0;i<n;i++)p[i]=q[i];return dst;
+}
+#endif

@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+if [ "$#" -ne 1 ]; then
+    echo "usage: sh ricebox/cozaic/build.sh OUTPUT_DIRECTORY" >&2
+    exit 2
+fi
+mkdir -p "$1"
+out=$(cd "$1" && pwd)
+base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+temp=$(mktemp -d)
+trap 'rm -rf "$temp"' EXIT
+cc=${CC:-cc}
+if [ -n "${WASI_SDK:-}" ]; then
+    clang=${WASM_CLANG:-$WASI_SDK/bin/clang}
+    wasm_ld=${WASM_LD:-$WASI_SDK/bin/wasm-ld}
+else
+    clang=${WASM_CLANG:-clang}
+    wasm_ld=${WASM_LD:-wasm-ld}
+fi
+"$cc" -std=c11 -O2 -Wall -Wextra -Werror -c "$base/src/compiler.c" -o "$temp/native.o"
+"$cc" -std=c11 -O2 -Wall -Wextra -Werror "$base/src/cli.c" "$temp/native.o" -o "$temp/cozaic"
+"$clang" --target=wasm32-unknown-unknown -std=c11 -O2 -ffreestanding \
+    -nostdlib -fno-builtin -Wall -Wextra -Werror -c "$base/src/compiler.c" -o "$temp/wasm.o"
+"$wasm_ld" --no-entry --export-memory -z stack-size=262144 \
+    --export=compiler_input --export=compiler_output --export=compiler_error \
+    --export=compiler_error_at --export=compiler_run "$temp/wasm.o" -o "$temp/cozaic.wasm"
+cp "$temp/cozaic" "$temp/cozaic.wasm" "$out/"
