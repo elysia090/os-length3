@@ -10,8 +10,3 @@ Operational and implementation guides live with their owners:
 [Why](../why/README.md), [Ricebox](../ricebox/README.md),
 [distribution](../ricebox/distribution/README.md), and
 [Sods](../ricebox/sods/README.md).
-
-## Research
-
-- [Prepared GCC worker fragment fusion](research/gcc-worker-fusion/README.md)
-  documents a bounded AOT replay experiment. It is not a deployment profile.
