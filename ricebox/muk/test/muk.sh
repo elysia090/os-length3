@@ -14,6 +14,7 @@ trap 'kill ${holder:-} 2> /dev/null || :; [ -n "${KEEP:-}" ] || rm -rf "$t"' EXI
 if [ "$#" -ge 1 ]; then muk=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); else sh "$here/../../toolchain/build.sh" "$here/../src/muk.c" "$t/muk"; muk=$t/muk; fi
 sh "$here/../../toolchain/build.sh" "$here/probe.c" "$t/probe"
 sh "$here/../../toolchain/build.sh" "$here/console.c" "$t/taker"
+sh "$here/path.sh" "$muk" "$t/probe"
 # What the one who runs muk lends (as runc is given all there is by being run): this script's own directory, and,
 # by root, every user of the host's. (What a box has with nothing lent is hostile.sh's.)
 lends="--lend $t"; [ "$(id -u)" != 0 ] || lends="$lends --ids 0-4294967294"

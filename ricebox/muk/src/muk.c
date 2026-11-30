@@ -512,24 +512,32 @@ __attribute__((noreturn)) static void inside(const u64 *mask, const int *told) {
 
   /* The program: as it is named, or where PATH (the box's) has it. */
   char *name = c.args[0];
-  int plain = 1;
-  for (char *s = name; *s; s++) plain &= *s != '/';
-  if (!plain) r = sys3(SYS_execve, (i64)name, (i64)c.args, (i64)c.env);
+  const char *stop = name;
+  while (*stop && *stop != '/') stop++;
+  if (*stop) r = sys3(SYS_execve, (i64)name, (i64)c.args, (i64)c.env);
   else {
     const char *path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
     for (u32 i = 0; i < c.nenv; i++)
       if (c.env[i][0] == 'P' && c.env[i][1] == 'A' && c.env[i][2] == 'T' && c.env[i][3] == 'H' && c.env[i][4] == '=') path = c.env[i] + 5;
-    u64 n = slen(name);
-    u8 *at = grab(slen(path) + n + 2); /* (the longest of PATH's places is no longer than all of it) */
+    u64 n = (u64)(stop - name), room = slen(path);
+    u8 *slash = grab(room + n + 2) + room; /* any directory ends at this one slash */
+    int ready = 0;
     r = -ENOENT;
     while (*path) {
       const char *end = path;
       while (*end && *end != ':') end++;
-      u8 *p = at;
-      for (const char *s = path; s < end; s++) *p++ = (u8)*s;
-      if (p > at) *p++ = '/';
-      __builtin_memcpy(p, name, n + 1);
-      i64 e = sys3(SYS_execve, (i64)at, (i64)c.args, (i64)c.env);
+      const char *file = name; /* an empty component already has its complete candidate */
+      if (end != path) {
+        if (!ready) {
+          *slash = '/';
+          for (u64 i = 0; i <= n; i++) slash[1 + i] = (u8)name[i];
+          ready = 1;
+        }
+        u8 *p = slash - (end - path);
+        file = (const char *)p;
+        while (path < end) *p++ = (u8)*path++;
+      }
+      i64 e = sys3(SYS_execve, (i64)file, (i64)c.args, (i64)c.env);
       if (e != -ENOENT && e != -ENOTDIR) r = e; /* (the one worth saying: it is there, and is not run) */
       path = *end ? end + 1 : end;
     }
