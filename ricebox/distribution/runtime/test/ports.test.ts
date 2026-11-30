@@ -12,27 +12,31 @@ const pack = packOf([content], sha256);
 test('an image mounts through supplied file operations, without a Linux filesystem or translator', () => {
   type Lazy = {read(): Uint8Array; origin: string};
   const files = new Map<string, Lazy>();
-  const dirs: string[] = [], links: string[] = [], reads: number[] = [];
+  const dirs: string[] = [], resolved: string[] = [], links: string[] = [], reads: number[] = [];
   files.set('/usr/bin/preserved', {read: () => new Uint8Array([7]), origin: 'caller'});
-  const target: MountTarget<Lazy> = {
-    directory(path, mode) { dirs.push(path); assert.equal(mode, 0o755); },
-    has: (path) => files.has(path),
-    symlink(target, path) { links.push(`${path}=${target}`); },
-    file(path, mode, size, read, origin) {
+  const pathOf = (dir: string, name: string) => dir === '/' ? '/' + name : dir + '/' + name;
+  const target: MountTarget<Lazy, string> = {
+    directory(path, mode) { dirs.push(path); assert.equal(mode, 0o755); return path; },
+    parent(path) { resolved.push(path); return path; },
+    hasAt: (dir, name) => files.has(pathOf(dir, name)),
+    symlinkAt(dir, name, target) { links.push(`${pathOf(dir, name)}=${target}`); },
+    fileAt(dir, name, mode, size, read, origin) {
       assert.equal(mode, 0o755); assert.equal(size, content.length);
-      const file = {read, origin}; files.set(path, file); return file;
+      const file = {read, origin}; files.set(pathOf(dir, name), file); return file;
     },
-    hardlink(file, path) { files.set(path, file); },
+    hardlinkAt(dir, name, file) { files.set(pathOf(dir, name), file); },
   };
   mountPack(target, {
     codec: 'zstd', packs: [{name: pack.name, bytes: pack.bytes.length}],
     dirs: [{path: '/usr/bin', mode: 0o755}], links: [{path: '/bin', target: 'usr/bin'}],
-    files: ['one', 'two', 'preserved'].map((name) => ({path: `/usr/bin/${name}`, mode: 0o755, size: content.length,
+    files: ['/usr/bin/one', '/usr/share/three', '/usr/bin/two', '/usr/bin/preserved', '/usr/share/four'].map(path => ({path, mode: 0o755, size: content.length,
       pack: 0, at: pack.at[0], len: content.length, raw: true})),
   }, {range: (_, at, len) => { reads.push(at); return pack.bytes.slice(at, at + len); }, decode() { throw new Error('raw file decoded'); }, sha256});
   assert.deepEqual(reads, [], 'mounting reads no file bytes');
   assert.deepEqual(dirs, ['/usr/bin']); assert.deepEqual(links, ['/bin=usr/bin']);
+  assert.deepEqual(resolved, ['/', '/usr/share'], 'declared parents need no lookup; each other parent is resolved once');
   assert.equal(files.get('/usr/bin/one'), files.get('/usr/bin/two'));
+  assert.equal(files.get('/usr/bin/one'), files.get('/usr/share/four'));
   assert.equal(files.get('/usr/bin/preserved')?.origin, 'caller');
   assert.deepEqual(files.get('/usr/bin/two')?.read(), content);
   assert.match(files.get('/usr/bin/one')!.origin, /^[0-9a-f]{64}_32_/);

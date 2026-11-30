@@ -1082,26 +1082,32 @@ export function mountTarget(vfs: Vfs) {
     const at = path.lastIndexOf('/');
     return [vfs.mkdirp(path.slice(0, at) || '/'), path.slice(at + 1)];
   };
+  function fileAt(dir: Dir, name: string, mode: number, size: number, read: () => Uint8Array, origin: string, ownership?: 'owned'): File {
+    const file = new File(undefined, mode, read, ownership);
+    file.size = size;
+    file.origin = origin;
+    dir.entries.set(name, file);
+    return file;
+  }
+  function hardlinkAt(dir: Dir, name: string, file: File): void {
+    dir.entries.set(name, file);
+    file.nlink++;
+  }
   return {
-    directory(path: string, mode: number): void {
+    directory(path: string, mode: number): Dir {
       const dir = vfs.mkdirp(path);
       dir.mode = (dir.mode & ~0o7777) | mode;
+      return dir;
     },
-    has(path: string): boolean { const [dir, name] = place(path); return dir.entries.has(name); },
-    symlink(target: string, path: string): void { vfs.symlink(target, path); },
+    parent: (path: string): Dir => vfs.mkdirp(path),
+    hasAt: (dir: Dir, name: string): boolean => dir.entries.has(name),
+    symlinkAt(dir: Dir, name: string, target: string): void { dir.entries.set(name, new Link(target)); },
+    fileAt, hardlinkAt,
+    // One explicit named file (for example Muk) has no directory inventory.
     file(path: string, mode: number, size: number, read: () => Uint8Array, origin: string, ownership?: 'owned'): File {
-      const [dir, name] = place(path);
-      const file = new File(undefined, mode, read, ownership);
-      file.size = size;
-      file.origin = origin;
-      dir.entries.set(name, file);
-      return file;
+      return fileAt(...place(path), mode, size, read, origin, ownership);
     },
-    hardlink(file: File, path: string): void {
-      const [dir, name] = place(path);
-      dir.entries.set(name, file);
-      file.nlink++;
-    },
+    hardlink(file: File, path: string): void { hardlinkAt(...place(path), file); },
   };
 }
 
