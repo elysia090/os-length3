@@ -15,12 +15,13 @@ p = argparse.ArgumentParser()
 p.add_argument('--compiler', type=Path, required=True)
 p.add_argument('--reference-root', type=Path)
 p.add_argument('--header', type=Path, default=Path('/usr/include/linux/iso_fs.h'))
-p.add_argument('--baseline', type=Path, help='also compare the numeric FTP equivalent with this build')
+p.add_argument('--baseline', type=Path, help='compare the numeric FTP equivalent and existing numeric defines with this build')
 p.add_argument('--ftp-results', type=Path, help='export the pinned FTP record fixture for Chrome')
 a = p.parse_args()
 if a.ftp_results and not a.reference_root:
     p.error('--ftp-results requires --reference-root')
 cozaic = [str(a.compiler.resolve())]
+baseline = [str(a.baseline.resolve())] if a.baseline else None
 env = {**os.environ, 'LC_ALL': 'C'}
 for key in ('MAKEFLAGS', 'MFLAGS', 'MAKEOVERRIDES', 'GNUMAKEFLAGS', 'MAKEFILES',
             'CPATH', 'C_INCLUDE_PATH', 'DEPENDENCIES_OUTPUT', 'SUNPRO_DEPENDENCIES'):
@@ -2188,15 +2189,18 @@ with tempfile.TemporaryDirectory(prefix='cozaic-ordinary-character-matrix-') as 
 
 # A closed numeric tail does not change the replacement, its type, or
 # inactive branches, including when the comment closes on a later line.
+max_numeric_token=b'00000000000052U'
+assert len(max_numeric_token)==15
 numeric_tail_program=b"""#define VALUE 0x2au/**/ /* #endif */ // ignored
 #define VALUE 0x2au /* different description */
 #define OCTAL 052/* one comment * /
 and it closes here */
+#define BOUND """+max_numeric_token+b"""/* boundary before this comment */
 #if 0
 #define VALUE 2u /**/ unsupported extra tokens which stay inactive
 #endif
-#if VALUE == OCTAL && VALUE == 42
-unsigned selected(void){return VALUE;}
+#if VALUE == OCTAL && VALUE == 42 && BOUND == 42
+unsigned selected(void){return BOUND;}
 #else
 unsigned selected(void){return 1u;}
 #endif
@@ -2210,6 +2214,10 @@ with tempfile.TemporaryDirectory(prefix='cozaic-closed-numeric-tail-') as tmp:
     run(cozaic+['-c','literal.c'],w,settings=clean)
     kept=[(w/f).read_bytes() for f in ('t.o','t.d')]
     assert kept[0]==(w/'literal.o').read_bytes()
+    if baseline:
+        run(baseline+['-c','t.c','-MMD'],w,settings=clean)
+        assert kept==[(w/f).read_bytes() for f in ('t.o','t.d')]
+        assert run(baseline+['-E','-P','t.c'],w,settings=clean).stdout==run(cozaic+['-E','-P','t.c'],w,settings=clean).stdout
     failures=[
         (b'#define N 1/* old */\n#define N 01/**/\n',b'conflicting macro definition',1),
         (b'#define N 1/**/u\n',b'macro value must be a single integer or identifier token',0),
@@ -2221,11 +2229,18 @@ with tempfile.TemporaryDirectory(prefix='cozaic-closed-numeric-tail-') as tmp:
         (b'#define N (1) /**/\n',b'grouped object macro requires one parenthesized integer',0),
         (b'#define N & /**/\n',b'operator macro requires one bounded',0),
     ]
+    failures += [(b'#define N '+v+b' /* case */\n',b't.c:1:11: error: macro value must be a single integer',0)
+                 for v in (b'0'+max_numeric_token,max_numeric_token+b'x',max_numeric_token+b'.0',
+                           b'0x',b'0xEUfoo',b'0xE+1',b'0xE-1')]
     for source,reason,ref_status in failures:
         (w/'t.c').write_bytes(source+b'unsigned selected(void){return 42u;}\n')
         result=run(cozaic+['-c','t.c','-MMD'],w,status=1,settings=clean)
         assert reason in result.stderr and not result.stdout,(source,result.stderr)
         assert kept==[(w/f).read_bytes() for f in ('t.o','t.d')]
+        if baseline:
+            pred=run(baseline+['-c','t.c','-MMD'],w,status=1,settings=clean)
+            assert (pred.stdout,pred.stderr)==(result.stdout,result.stderr)
+            assert kept==[(w/f).read_bytes() for f in ('t.o','t.d')]
         run(gcc+flags,data=source,status=ref_status)
     (w/'t.c').write_text('unsigned selected(void){return 42u;}\n')
     result=run(cozaic+['-DN=1 /* command line */','-c','t.c','-MMD'],w,status=1,settings=clean)

@@ -3368,3 +3368,70 @@ and function rescan, slot compaction, and equal-key 63-byte argv
 names through -D/-U. The whole raw/edited errno artifacts, numeric
 twins, earlier generated objects and negative output preservation
 are unchanged.
+
+## Scan one ordinary numeric macro replacement once
+
+**Boundary.** Source definitions of a single numeric token keep their
+exact spelling and previous ceiling of 15 bytes. Strip only the
+preliminary alphanumeric sweep that used to find a candidate extent
+before the actual numeral lexer. The existing identifier and ordinary
+integer token parsers handle their respective leads; an empty
+replacement still takes the same trivia check. This does not broaden
+the grammar or change the command-line option normalization, value
+limits, or supported source tails.
+
+**Derivation.** Let `a` be the first value byte and `e` the physical
+line end. The old source path finds the end of the alphanumeric run,
+then tests the same text with the numeral lexer. A successful numeric
+value by definition has length `1 <= n <= 15`, and it is followed by
+admitted trivia or the end of that line. Invoke the same lexer directly
+with exclusive end `min(e,a+16)`. For any admitted value, this includes
+its whole spelling and its next byte when present: `a+n < a+16`.
+For a numeral that would need more than 15 bytes, reaching the bound
+leaves length 16 and is sufficient for rejection. The other failure is
+the lexer's empty result. An adjacent identifier, dot, or sign that
+continues a preprocessing number cannot become an accepted short token;
+any other adjacent nontrivia still rejects at the value start. Pass the
+original physical end and file end to the existing multiline tail
+matcher, not the shortened numeral window. A nontrivia byte on a later
+closing line keeps its original source offset. CLI normalization still
+prevalidates its scratch input and uses the same numeral helper without
+the source-frame window.
+
+A digit may change the exact replacement bytes, or an ASCII nondigit
+in its place can change admission. Either distinguishes spellings even
+when the outer raw ASCII check succeeds. A forward grammar pass must
+observe the candidate token, plus its boundary when present. The shared
+numeral lexer supplies that pass; there is no second traversal to find
+its ordinary alphanumeric extent. This is a scoped token-traversal
+bound, not a count of individual loads for fixed head or boundary tests,
+and excludes the earlier raw-file validation and subsequent copy.
+
+**Replay.** With the same 134-binding pinned bits/errno.h consumer and
+identical 5,736-byte object, the extra sweep made 287 successful
+byte steps before and zero after. Each build still executes 131
+numeral-lexer calls, 7,897 raw validation loop iterations and 287
+copied numeral bytes. A 257-digit rejection illustrates the bound:
+the predecessor sweeps the full value, the candidate calls its numeral
+lexer with a 16-byte window, and both validate the same 290 raw bytes
+and emit the same diagnostic without copying a replacement.
+
+The actual GCC 14.2 native sweep used the load at 0x5123 and the
+backedge at 0x514d. Now the digit branch and bound choice at
+0x5fcc–0x5fee reach the same lexer at 0x4650 via 0x6002 or 0x603f,
+one call per numeric definition. The helper's emitted native bytes
+are unchanged. In actual Clang/lld 19.1.7 Wasm, the prior alphanumeric
+loop loaded at 0x11d88; the numeral branch now forms the bound
+at 0x11e7a–0x11e8b and calls the grammar at 0x11e8c. That Wasm
+helper's 436 emitted instruction bytes are also unchanged. The native
+executable size is unchanged and the Wasm file grows by 177 bytes.
+These are stage counts and code witnesses, not wall-time measurements.
+
+Strict pinned GCC 16.2 and Make 4.4.1 continue to verify the full
+header outputs and existing ordinary macro cases. Retained CLI and
+actual sandboxed Chrome 142 controls cover the 15-byte boundary,
+16-byte rejection, adjoining pp-number text, invalid prefix, multiline
+tail placement and failure atomicity. A separate matched replay compares
+native exit status, stdout and stderr with the predecessor on 3,372
+source cases and 286 command-line option cases. No generated language
+behavior, ABI, or new limits are claimed.

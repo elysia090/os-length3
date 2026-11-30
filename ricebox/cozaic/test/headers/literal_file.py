@@ -171,6 +171,9 @@ with tempfile.TemporaryDirectory(prefix='cozaic-literal-') as t:
             run(['./verify'],d)
         run([cozaic,'-c','unit.c','-MMD'],d,path='')
         kept=[(d/f).read_bytes() for f in ('unit.o','unit.d')]
+        if baseline:
+            run([baseline,'-c','unit.c','-MMD'],d,path='')
+            assert kept==[(d/f).read_bytes() for f in ('unit.o','unit.d')]
         controls=(
             (b'#define VALUE 33 /* first\n*/ extra\n',
              b'part/tail.h:2:4: error: macro value must be a single integer',False),
@@ -186,6 +189,10 @@ with tempfile.TemporaryDirectory(prefix='cozaic-literal-') as t:
             bad=run([cozaic,'-c','unit.c','-MMD'],d,accepted=False,path='')
             assert not bad.stdout and reason in bad.stderr,(text,reason,bad.stderr)
             assert kept==[(d/f).read_bytes() for f in ('unit.o','unit.d')]
+            if baseline:
+                prior=run([baseline,'-c','unit.c','-MMD'],d,accepted=False,path='')
+                assert (prior.returncode,prior.stdout,prior.stderr)==(bad.returncode,bad.stdout,bad.stderr)
+                assert kept==[(d/f).read_bytes() for f in ('unit.o','unit.d')]
             # Only check that GCC accepts the valid next physical line.
             # A missing LEAF is otherwise unrelated to tail admission.
             (d/'check.c').write_bytes(b'#include "part/tail.h"\nint fixture(void){return VALUE;}\n')

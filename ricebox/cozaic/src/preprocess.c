@@ -297,15 +297,24 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
         n=literal.cursor-value;
         size=PP_CHARACTER|(literal.unit<<PP_CHARACTER_VALUE_SHIFT)|n;
     }else{
-        while(a<end&&(ident(p[a])||dec(p[a])))a++;
+        const U32 lead=a<end?p[a]:0;
+        const int name=ident(lead), number=dec(lead);
+        if(name){
+            a=name_end(p,a,end);
+            why=pp_va_error(pp_va_word(p+value,a-value));
+            if(why){error(file,value,why);return;}
+        }else if(number){
+            /* A shorter numeral still has its boundary inside this
+             * window; reaching the source cap already determines failure. */
+            const U32 cap=value+PP_MACRO_TEXT;
+            a=macro_integer_end(p,value,q&&cap<end?cap:end);
+        }
         n=a-value;
-        why=pp_va_error(pp_va_word(p+value,n));
-        if(why){error(file,value,why);return;}
-        const int alias=file!=NO_FILE&&n&&ident(p[value]);
-        int bad=alias?n>=MAC_NAME:n>=PP_MACRO_TEXT||(n&&macro_integer_end(p,value,a)!=a);
+        const int alias=q&&name;
+        int bad=name?(!alias||n>=MAC_NAME):number&&(!n||n>=PP_MACRO_TEXT);
         U32 extent=end,at=value;
         if(!bad){
-            if(q&&n&&!alias){
+            if(q&&number){
                 const uint64_t state=comment_tail(p,a,end,files[file].n);
                 const U32 tail=(U32)state;
                 extent=(U32)(state>>32);

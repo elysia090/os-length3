@@ -301,7 +301,8 @@ async function main(){
    const file='numeric-tail.c';
    const text='#define COUNT 0x2au/* starts\n#include "must-not-read.h"\n*/ /* description */ // leftover\n'+
               '#define COUNT 0x2au /* same token */\n#if 0\n#define COUNT 0 /* ignored */ junk\n#endif\n'+
-              '#if COUNT == 42\nunsigned selected(void){return COUNT;}\n#endif\n';
+              '#define BOUND 00000000000052U /* fifteen-byte spelling */\n'+
+              '#if COUNT == BOUND\nunsigned selected(void){return BOUND;}\n#endif\n';
    const fromMacro=await req(file,[[file,text]]), fromLiteral=await req(file,[[file,'unsigned selected(void){return 42u;}\n']]);
    if(fromMacro.kind!=='object'||fromLiteral.kind!=='object'||fromMacro.dependencies.join('|')!==file||
       !Buffer.from(fromMacro.object).equals(Buffer.from(fromLiteral.object)))
@@ -471,6 +472,15 @@ async function main(){
   results.scalarTypesPreprocessed=await checkAliasSpelling('scalar_types',typedefPicks,'scalar_types');
   const cut=String.fromCharCode(92)+'\n', cutCRLF=String.fromCharCode(92)+'\r\n';
   const variants={
+   ...Object.fromEntries([
+    ['numericLimit16','000000000000052U'],
+    ['numericAdjoiningName','00000000000052Ux'],
+    ['numericAdjoiningDot','00000000000052U.0'],
+    ['numericAdjoiningPlus','0xE+1'],
+    ['numericAdjoiningMinus','0xE-1'],
+    ['numericMissingHexDigits','0x']
+   ].map(([key,word])=>[key,[[['main.c','#define N '+word+' /* case */\n']],
+     'macro value must be a single integer or identifier token',{file:'main.c',line:1,column:11}]])),
    system:[[['main.c','#include <stdio.h>\n']],'only quoted'],
    escape:[[['main.c','#include "../nonexistent"\n']],'within the root'],
    argMacro:[[['main.c','#include "bad.h"\n'],['bad.h','#define F(x,...) (x)\nF(7)\n']],
