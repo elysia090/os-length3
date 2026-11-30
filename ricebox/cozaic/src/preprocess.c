@@ -72,6 +72,33 @@ const Replacement *pp_replacement(const U8 *name,U32 length){
     const int hit=by_name(name,length);
     return hit<0?0:&macros[hit].replacement;
 }
+static inline const Replacement *alias_edge(const Replacement *r,const U8 **text,U32 *length){
+    *text=raw+r->alias.offset;
+    *length=r->size&~PP_ALIAS;
+    return pp_replacement(*text,*length);
+}
+AliasToken pp_alias_token(const Replacement *r){
+    const U8 *text;
+    U32 length;
+    const Replacement *next=alias_edge(r,&text,&length);
+    /* A single hop to a number, empty or undefined name needs no
+     * stop-set. Definitions cannot run during a token's rescan. */
+    if(next&&pp_is_alias(next)){
+        U32 seen[(MAC+31)/32]={0};
+        const U32 start=r->alias.slot;
+        seen[start>>5]=1u<<(start&31u);
+        do {
+            const U32 slot=next->alias.slot,bit=1u<<(slot&31u);
+            U32 *word=seen+(slot>>5);
+            if(*word&bit)return (AliasToken){text,length,ALIAS_NAME};
+            *word|=bit;
+            next=alias_edge(next,&text,&length);
+        }while(next&&pp_is_alias(next));
+    }
+    if(!next)return (AliasToken){text,length,ALIAS_NAME};
+    if(pp_is_function(next))return (AliasToken){0,0,ALIAS_FUNCTION};
+    return (AliasToken){next->bytes,next->size,ALIAS_NUMBER};
+}
 static void forget_macro(const U8*p,U32 n){
     const int hit=by_name(p,n);
     if(hit<0)return;
@@ -81,6 +108,7 @@ static void forget_macro(const U8*p,U32 n){
     if((U32)hit!=tail){
         macros[hit]=macros[tail];
         if(pp_is_function(&macros[hit].replacement))macros[hit].replacement.fn.slot=(U8)hit;
+        else if(pp_is_alias(&macros[hit].replacement))macros[hit].replacement.alias.slot=(U8)hit;
     }
 }
 static int is_end(const U8*p,U32 a,U32 end){
@@ -138,18 +166,27 @@ static void define_macro(const U8*p,U32 a,U32 end,U32 file){
     U32 value_n=a-value;
     why=pp_va_error(pp_va_word(p+value,value_n));
     if(why){error(file,value,why);return;}
-    if(value_n>=PP_MACRO_TEXT||(value_n&&!macro_integer(p+value,value_n))||!is_end(p,a,end)){
-        error(file,value,"macro value must be a single integer token or empty");return;
+    const int alias=file!=NO_FILE&&value_n&&ident(p[value]);
+    if(!is_end(p,a,end)||(alias?value_n>=MAC_NAME:
+       value_n>=PP_MACRO_TEXT||(value_n&&!macro_integer(p+value,value_n)))){
+        error(file,value,file==NO_FILE?"macro value must be a single integer token or empty":
+              "macro value must be a single integer or identifier token, or empty");return;
     }
+    if(alias&&token(p,value,a,"defined")){error(file,value,"object alias to defined is unsupported");return;}
+    const U32 size=(alias?PP_ALIAS:0)|value_n;
     int prior=by_name(p+start,name_n);
     if(prior>=0){
-        const Macro*m=macros+prior;
-        if(m->replacement.size!=value_n||!equal(m->replacement.bytes,p+value,value_n))error(file,start,"conflicting macro definition");
+        const Replacement *r=&macros[prior].replacement;
+        if(r->size!=size||!equal(alias?raw+r->alias.offset:r->bytes,p+value,value_n))
+            error(file,start,"conflicting macro definition");
         return;
     }
     if(nmac==MAC){error(file,start,"too many object-like macros");return;}
-    Macro*m=macros+nmac++;m->name_n=name_n;m->replacement.size=value_n;
-    copy(m->name,p+start,name_n);copy(m->replacement.bytes,p+value,value_n);
+    const U32 slot=nmac++;
+    Macro*m=macros+slot;m->name_n=name_n;m->replacement.size=size;
+    copy(m->name,p+start,name_n);
+    if(alias)m->replacement.alias=(Alias){(U32)(p-raw)+value,(U8)slot};
+    else copy(m->replacement.bytes,p+value,value_n);
 }
 static void undef_macro(const U8*p,U32 a,U32 end,U32 file){
     const U32 start=space(p,a,end), stop=name_end(p,start,end);
@@ -289,30 +326,48 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled){
             int ix=by_name(p+id,a-id);
             if(ix>=0){
                 const Replacement *r=&macros[ix].replacement;
-                if(pp_is_function(r)){
-                    U32 open;
-                    int invocation=pp_macro_open(p,a,end,files[q->file].n,&open);
-                    if(!invocation)continue;
-                    if(invocation<0){error(q->file,id,"multiline function macro invocation is unsupported");break;}
-                    static const U8 gap=' ';
-                    put(p+base,id-base,q->file,base,1);
-                    if(id>line_start&&!horizontal(p[id-1]))put(&gap,1,q->file,id,0);
-                    if(err||!pp_macro_expand(r,p,open,end,files[q->file].n,q->file,id,&a))break;
-                    if(a<end&&!horizontal(p[a]))put(&gap,1,q->file,id,0);
-                    base=a;
-                    continue;
+                static const U8 gap=' ';
+                const U8 *text=r->bytes;
+                U32 length=r->size;
+                if(length&PP_SPECIAL){
+                    if(pp_is_function(r)){
+                        U32 open;
+                        int invocation=pp_macro_open(p,a,end,files[q->file].n,&open);
+                        if(!invocation)continue;
+                        if(invocation<0){error(q->file,id,"multiline function macro invocation is unsupported");break;}
+                        put(p+base,id-base,q->file,base,1);
+                        if(id>line_start&&!horizontal(p[id-1]))put(&gap,1,q->file,id,0);
+                        if(err||!pp_macro_expand(r,p,open,end,files[q->file].n,q->file,id,&a))break;
+                        if(a<end&&!horizontal(p[a]))put(&gap,1,q->file,id,0);
+                        base=a;
+                        continue;
+                    }
+                    const U8 right=a<end?p[a]:0;
+                    const int quote=right=='\''||right=='"';
+                    /* An original literal's prefix was never a standalone
+                     * name. An emitted name must not become such a prefix. */
+                    if(quote&&literal_prefix(p+id,a-id,right))continue;
+                    const AliasToken t=pp_alias_token(r);
+                    if(t.kind==ALIAS_FUNCTION){error(q->file,id,"object alias to a function macro is unsupported");break;}
+                    if(t.kind==ALIAS_NAME){
+                        put(p+base,id-base,q->file,base,1);
+                        put(t.text,t.length,q->file,id,0);
+                        if(quote&&literal_prefix(t.text,t.length,right))put(&gap,1,q->file,id,0);
+                        base=a;
+                        continue;
+                    }
+                    text=t.text;length=t.length;
                 }
                 put(p+base,id-base,q->file,base,1);
                 /* Preserve preprocessing token separation at the replacement
                  * boundaries (no token-pasting extension). */
-                static const U8 gap=' ';
-                if(!r->size){
+                if(!length){
                     if(id>line_start&&a<end&&!horizontal(p[id-1])&&!horizontal(p[a]))
                         put(&gap,1,q->file,id,0);
                 }else{
-                    const U8 last=r->bytes[r->size-1];
+                    const U8 last=text[length-1];
                     if(id&&p[id-1]=='.')put(&gap,1,q->file,id,0);
-                    put(r->bytes,r->size,q->file,id,0);
+                    put(text,length,q->file,id,0);
                     if(a<end&&(p[a]=='.'||((p[a]=='+'||p[a]=='-')&&
                        (last=='e'||last=='E'||last=='p'||last=='P'))))
                         put(&gap,1,q->file,id,0);

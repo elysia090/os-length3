@@ -54,10 +54,105 @@ token = re.compile(
     rb'[+*/%&^|\-]=|##|<:|:>|<%|%>|%:|\S'
 )
 
-def same(data):
+def same(data, expected=None):
     got = run(cozaic+flags, data=data, settings=clean).stdout
     want = run(gcc+flags, data=data).stdout
     assert token.findall(got) == token.findall(want), (data, got, want)
+    if expected is not None:
+        assert token.findall(got) == expected, (data, got, expected)
+
+
+fixture = Path(__file__).resolve().parent/'fixture'
+same((fixture/'alias_raw.c').read_bytes(), [b'"A"', b'A_tail', b'L', b"'a'", b"L'a'"])
+same(b'#define F(x) x\n#define A F\n#if defined(A)\nhas_alias\n#endif\n', [b'has_alias'])
+invalid_cli_alias = run(cozaic+['-DA=B']+flags, data=b'A\n', status=1, settings=clean)
+assert not invalid_cli_alias.stdout and b'macro value must be a single integer token or empty' in invalid_cli_alias.stderr
+same(b'''#define A B
+#define A B
+#if defined(A) && !defined(B) && !A
+present
+#endif
+A
+#define B 17u
+#if A == 17u
+A
+#endif
+#undef B
+A
+#define B
+2+A+3
+#undef A
+A
+''', [b'present',b'B',b'17u',b'B',b'2',b'+',b'+',b'3',b'A'])
+same(b'''#define SPARE 1
+#define A B
+#define B C
+#define C B
+#undef SPARE
+#define HEAD A
+HEAD A B C
+#define SELF SELF
+SELF
+#if defined(HEAD) && !HEAD && !SELF
+zero
+#endif
+''', [b'B',b'B',b'B',b'C',b'SELF',b'zero'])
+long_name = b'A'+b'B'*62
+same(b'#define HEAD '+long_name+b'\n#define '+long_name+b' 7\nHEAD\n', [b'7'])
+cycle = b''.join(f'#define A{i} A{(i+1)%128}\n'.encode() for i in range(128))
+same(cycle+b'A0 A127\n', [b'A0',b'A127'])
+
+alias_rng = random.Random(418401)
+keys = [f'A{i}'.encode() for i in range(8)]
+for _ in range(24):
+    edges = {k:alias_rng.choice([*keys,b'VALUE',b'EMPTY',b'UNKNOWN']) for k in keys}
+    values = {b'VALUE':b'37u',b'EMPTY':b''}
+    expected = []
+    for k in keys:
+        seen = set()
+        while k in edges and k not in seen:
+            seen.add(k)
+            k = edges[k]
+        end = values.get(k,k)
+        if end:
+            expected.append(end)
+        expected.append(b';')
+    source = b'#define VALUE 37u\n#define EMPTY\n'
+    source += b''.join(b'#define '+k+b' '+v+b'\n' for k,v in edges.items())
+    same(source+b'\n'.join(k+b';' for k in keys)+b'\n', expected)
+
+if a.reference_root:
+    def line(file, prefix, contains):
+        rows = [row for row in (root/'usr/include'/file).read_bytes().splitlines()
+                if row.startswith(prefix) and contains in row]
+        assert len(rows) == 1, (file, contains, rows)
+        return rows[0]+b'\n'
+
+    event = 'event2/util.h'
+    probe = line(event,b'#if ',b'defined(EVENT__SIZEOF_VOID__) && !defined(EVENT__SIZEOF_VOID_P)')
+    probe += line(event,b'#define ',b'EVENT__SIZEOF_VOID_P EVENT__SIZEOF_VOID__')+b'#endif\n'
+    probe += b'#ifdef EVENT__HAVE_UINTPTR_T\nnative\n'
+    probe += line(event,b'#elif ',b'EVENT__SIZEOF_VOID_P <= 4')+b'small\n'
+    probe += line(event,b'#elif ',b'EVENT__SIZEOF_VOID_P <= 8')+b'normal\n#else\nother\n#endif\n'
+    for size,want in ((4,b'small'),(8,b'normal'),(9,b'other')):
+        same(f'#define EVENT__SIZEOF_VOID__ {size}\n'.encode()+probe,[want])
+    same(b'#define EVENT__SIZEOF_VOID__ 4\n#define EVENT__SIZEOF_VOID_P 8\n'+probe,[b'normal'])
+
+    probe = line('limits.h',b'#define ',b'LONG_MAX __LONG_MAX')
+    probe += line('limits.h',b'#if ',b'LONG_MAX == 0x7fffffffL')+b'narrow\n#else\nwide\n#endif\n'
+    same(b'#define __LONG_MAX 0x7fffffff\n'+probe,[b'narrow'])
+    same(b'#define __LONG_MAX 0x80000000\n'+probe,[b'wide'])
+
+    lzma = 'lzma/version.h'
+    probe = line(lzma,b'#define ',b'LZMA_VERSION_STABILITY LZMA_VERSION_STABILITY_STABLE')
+    for branch,out in ((b'#if ',b'ALPHA'),(b'#elif ',b'BETA'),(b'#elif ',b'STABLE')):
+        probe += line(lzma,branch,b'LZMA_VERSION_STABILITY == LZMA_VERSION_STABILITY_'+out)+out+b'\n'
+    probe += b'#endif\n'
+    names = [b'LZMA_VERSION_STABILITY_'+suffix for suffix in (b'ALPHA',b'BETA',b'STABLE')]
+    for stable,out in ((0,b'ALPHA'),(1,b'BETA'),(2,b'STABLE')):
+        head = b''.join(b'#define '+n+b' '+str(i).encode()+b'\n'
+                       for n,i in zip(names,(0,1,stable)))
+        same(head+probe,[out])
 
 
 definitions = b'''#define ID(x) x
@@ -398,8 +493,7 @@ assert len(line) == 1, a.header
 field = re.search(r'char id\[ISODCL\((\d+),(\d+)\)\]', uapi)
 assert field, a.header
 lo, hi = map(int, field.groups())
-fixture = Path(__file__).resolve().parent/'fixture'
-makefile = '''app: macros.o variadic.o paste.o paste_chain.o driver.o
+makefile = '''app: macros.o variadic.o paste.o paste_chain.o alias.o driver.o
 	$(LINKER) -o $@ $^
 macros.o: macros.c
 	$(COMPILER) -c $< -MMD
@@ -409,14 +503,16 @@ paste.o: paste.c
 	$(COMPILER) -c $< -MMD
 paste_chain.o: paste_chain.c
 	$(COMPILER) -c $< -MMD
+alias.o: alias.c
+	$(COMPILER) -c $< -MMD
 driver.o: driver.c
 	$(LINKER) -c $< -o $@
--include macros.d variadic.d paste.d paste_chain.d
+-include macros.d variadic.d paste.d paste_chain.d alias.d
 '''
 epoch = 1700000000
 sources = ('macros.c', 'variadic.c', 'local/variadic.h', 'paste.c',
-           'local/paste.h', 'paste_chain.c', 'local/paste_chain.h')
-outputs = ('macros.o', 'variadic.o', 'paste.o', 'paste_chain.o', 'driver.o', 'app')
+           'local/paste.h', 'paste_chain.c', 'local/paste_chain.h', 'alias.c', 'local/alias.h')
+outputs = ('macros.o', 'variadic.o', 'paste.o', 'paste_chain.o', 'alias.o', 'driver.o', 'app')
 units = {s.encode() for s in sources if s.endswith('.c')}
 with tempfile.TemporaryDirectory(prefix='cozaic-function-macro-') as tmp:
     for name, cc in (('candidate', cozaic), ('reference', gcc)):
@@ -436,8 +532,9 @@ with tempfile.TemporaryDirectory(prefix='cozaic-function-macro-') as tmp:
         (w/'driver.c').write_text(r'''#include <stdio.h>
 int range_width(void), dropped(void);
 unsigned variadic_value(void), paste_value(void), paste_chain_value(void);
-int main(void) { printf("%d %d %u %u %u\n", range_width(), dropped(), variadic_value(),
-                        paste_value(), paste_chain_value()); }
+int alias_value(void), alias_late_value(void), alias_call(void);
+int main(void) { printf("%d %d %u %u %u %d %d %d\n", range_width(), dropped(), variadic_value(),
+                        paste_value(), paste_chain_value(), alias_value(), alias_late_value(), alias_call()); }
 ''')
         for file in (*sources, 'local/range.h', 'driver.c'):
             os.utime(w/file, (epoch, epoch))
@@ -448,7 +545,8 @@ int main(void) { printf("%d %d %u %u %u\n", range_width(), dropped(), variadic_v
         assert (w/'variadic.d').read_bytes() == b'variadic.o: variadic.c local/variadic.h\n'
         assert (w/'paste.d').read_bytes() == b'paste.o: paste.c local/paste.h\n'
         assert (w/'paste_chain.d').read_bytes() == b'paste_chain.o: paste_chain.c local/paste_chain.h\n'
-        assert run(['./app'], w).stdout == f'{2*(hi-lo+1)} 7 35 71 155\n'.encode()
+        assert (w/'alias.d').read_bytes() == b'alias.o: alias.c local/alias.h\n'
+        assert run(['./app'], w).stdout == f'{2*(hi-lo+1)} 7 35 71 155 41 7 7\n'.encode()
         run([*cmd, '-q'], w)
         for file in outputs:
             os.utime(w/file, (epoch+1, epoch+1))
@@ -460,7 +558,7 @@ int main(void) { printf("%d %d %u %u %u\n", range_width(), dropped(), variadic_v
         run(cmd, w)
         run([*cmd, '-q'], w)
         assert (w/'macros.d').read_bytes() == b'macros.o: macros.c local/range.h\n'
-        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 35 71 155\n'.encode()
+        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 35 71 155 41 7 7\n'.encode()
         for file in outputs:
             os.utime(w/file, (epoch+3, epoch+3))
         h = w/'local/variadic.h'
@@ -472,7 +570,7 @@ int main(void) { printf("%d %d %u %u %u\n", range_width(), dropped(), variadic_v
         run(cmd, w)
         run([*cmd, '-q'], w)
         assert (w/'variadic.d').read_bytes() == b'variadic.o: variadic.c local/variadic.h\n'
-        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39 71 155\n'.encode()
+        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39 71 155 41 7 7\n'.encode()
         for file in outputs:
             os.utime(w/file, (epoch+5, epoch+5))
         h = w/'local/paste.h'
@@ -484,7 +582,7 @@ int main(void) { printf("%d %d %u %u %u\n", range_width(), dropped(), variadic_v
         run(cmd, w)
         run([*cmd, '-q'], w)
         assert (w/'paste.d').read_bytes() == b'paste.o: paste.c local/paste.h\n'
-        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39 79 155\n'.encode()
+        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39 79 155 41 7 7\n'.encode()
         for file in outputs:
             os.utime(w/file, (epoch+7, epoch+7))
         h = w/'local/paste_chain.h'
@@ -496,7 +594,19 @@ int main(void) { printf("%d %d %u %u %u\n", range_width(), dropped(), variadic_v
         run(cmd, w)
         run([*cmd, '-q'], w)
         assert (w/'paste_chain.d').read_bytes() == b'paste_chain.o: paste_chain.c local/paste_chain.h\n'
-        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39 79 159\n'.encode()
+        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39 79 159 41 7 7\n'.encode()
+        for file in outputs:
+            os.utime(w/file, (epoch+9, epoch+9))
+        h = w/'local/alias.h'
+        h.write_text(h.read_text().replace('#define STABILITY_TARGET 41','#define STABILITY_TARGET 42'))
+        os.utime(h, (epoch+10, epoch+10))
+        run([*cmd, '-q'], w, status=1)
+        assert {b'alias.c'} == set(run([*cmd, '-n'], w).stdout.split()) & units
+        run(cmd, w)
+        assert {file for file in outputs if (w/file).stat().st_mtime_ns != (epoch+9)*10**9} == {'alias.o','app'}
+        run([*cmd, '-q'], w)
+        assert (w/'alias.d').read_bytes() == b'alias.o: alias.c local/alias.h\n'
+        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39 79 159 42 7 7\n'.encode()
 
     w = Path(tmp)/'candidate'
     previous = [(w/n).read_bytes() for n in ('macros.o', 'macros.d')]
@@ -544,6 +654,14 @@ int main(void) { printf("%d %d %u %u %u\n", range_width(), dropped(), variadic_v
         (b'#define F(x) x\n#if F(1)\n#endif\n', b'function macro calls in preprocessing conditions'),
         (b'#define F(x) x\n#define F(x) 1\n', b'conflicting macro definition'),
         (b'#define F(x) x\n'+b'F('*33+b'1'+b')'*33+b'\n', b'function macro expansion nesting exceeds 32'),
+        (b'#define A defined\n', b'object alias to defined is unsupported'),
+        (b'#define A B C\n', b'macro value must be a single integer or identifier token'),
+        (b'#define A '+b'B'*64+b'\n', b'macro value must be a single integer or identifier token'),
+        (b'#define B 1\n#define C 1\n#define A B\n#define A C\n', b'conflicting macro definition'),
+        (b'#define F(x) x\n#define A F\nA(7)\n', b'object alias to a function macro is unsupported'),
+        (b'#define F(x) x\n#define A F\n#if 1 || A\n#endif\n', b'object alias to a function macro is unsupported'),
+        (b'#define A B\n#define ID(x) x\nID(A)\n', b'object alias expansion inside function macros'),
+        (b'#define ALIAS B\n#define CAT(a,b) a##b\nCAT(AL,IAS)\n', b'object alias expansion inside function macros'),
     ):
         (w/'macros.c').write_bytes(data)
         r = run(cozaic+['-c','macros.c','-MMD'], w, status=1, settings=clean)
@@ -587,5 +705,6 @@ int main(void) { puts(labels[0]); puts(labels[1]); }
 
 print(f'PASS: GCC {version} C11 tokens, 192 fixed/128 variadic/192 quoted/192 pair/192 chain seeded probes; '
       f'Make rebuilds ISODCL {2*(hi-lo+1)}→{2*(hi-lo+5)}, variadic 35→39, spelling 7u→9u, '
-      'pasting 71→79 and chains 155→159; '
+      'pasting 71→79, chains 155→159 and aliases 41→42; '
+      '192 seeded alias starts, 128-slot cycle and pinned libevent/musl/lzma predicates; '
       'rejection preserves outputs')

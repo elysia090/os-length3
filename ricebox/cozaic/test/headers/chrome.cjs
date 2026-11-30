@@ -119,7 +119,9 @@ async function main(){
    ['character','character','128 7','int character_value(void), character_order(void);\n'+
     'int main(void) {return character_value()!=128 || character_order()!=7;}\n'],
    ['wide_character','wide_character','32 7','int wide_character_value(void), wide_character_order(void);\n'+
-    'int main(void) {return wide_character_value()!=32 || wide_character_order()!=7;}\n']
+    'int main(void) {return wide_character_value()!=32 || wide_character_order()!=7;}\n'],
+   ['alias','alias','41 7 7','int alias_value(void), alias_late_value(void), alias_call(void);\n'+
+    'int main(void) {return alias_value()!=41 || alias_late_value()!=7 || alias_call()!=7;}\n']
   ];
   for(const [stem,header,actual,driver] of conditionalCases){
    const conditioned=await req(stem+'.c',sources), deps=[stem+'.c','local/'+header+'.h'];
@@ -204,6 +206,32 @@ async function main(){
    return {sha:h(Buffer.from(continued)),bytes:Buffer.byteLength(continued),deps,locations};
   };
   results.continuedPreprocessed=await checkContinued();
+  const checkAliasSpelling=async(stem,picks)=>{
+   const file=stem+'.c', text=fs.readFileSync(p.join(HEADER_NATIVE,stem+'.i'),'utf8');
+   const deps=stem==='alias'?[file,'local/alias.h']:[file];
+   const raw=sources.get(file).split('\n');
+   const offsets=picks.map(([s,delta])=>{
+    const at=text.indexOf(s);
+    if(at<0)throw Error('missing alias spelling '+s);
+    return at+delta;
+   });
+   const locations=picks.map(([,,line,word,delta])=>{
+    const at=raw[line-1].indexOf(word);
+    if(at<0)throw Error('missing alias origin '+word);
+    return {file,line,column:at+1+delta};
+   });
+   const r=await req(file,sources,offsets);
+   if(r.kind!=='preprocessed'||r.text!==text||r.dependencies.join('|')!==deps.join('|')||
+      JSON.stringify(r.locations)!==JSON.stringify(locations))throw Error(JSON.stringify(r));
+   return {sha:h(Buffer.from(text)),bytes:Buffer.byteLength(text),deps,locations};
+  };
+  const aliasPicks=[['return 41',7,4,'SELECTED',0],['return alias_late_value()',7,12,'C_FUNCTION',0]];
+  const rawAliasPicks=[
+   ['"A"',1,5,'RAW_SPELL',0],['A_tail',0,6,'RAW_JOIN',0],
+   ["L 'a'",0,8,'ALIAS_PREFIX',0],["L 'a'",2,8,"'",0],["L'a'",1,10,"L'a'",1]
+  ];
+  results.aliasPreprocessed=await checkAliasSpelling('alias',aliasPicks);
+  results.aliasRaw=await checkAliasSpelling('alias_raw',rawAliasPicks);
   const cut=String.fromCharCode(92)+'\n', cutCRLF=String.fromCharCode(92)+'\r\n';
   const variants={
    system:[[['main.c','#include <stdio.h>\n']],'only quoted'],
@@ -290,6 +318,14 @@ async function main(){
                          'wide character escape exceeds 32 bits',{file:'bad.h',line:2,column:3}],
    splitCharacter:[[['main.c',"#if '"+cut+" ' == 32\n#endif\n"]],
                    'splicing inside conditional character constants',{file:'main.c',line:1,column:5}],
+   aliasToFunction:[[['main.c','#include "bad.h"\n'],['bad.h','#define F(x) x\n#define A F\nA(7)\n']],
+                    'object alias to a function macro',{file:'bad.h',line:3,column:1}],
+   aliasDeadCondition:[[['main.c','#include "bad.h"\n'],['bad.h','#define F(x) x\n#define A F\n#if 1 || A\n#endif\n']],
+                       'object alias to a function macro',{file:'bad.h',line:3,column:10}],
+   aliasPrescan:[[['main.c','#define A B\n#define ID(x) x\nID(A)\n']],
+                 'object alias expansion inside function macros',{file:'main.c',line:3,column:4}],
+   aliasAfterPaste:[[['main.c','#define ALIAS B\n#define CAT(a,b) a##b\nCAT(AL,IAS)\n']],
+                    'object alias expansion inside function macros',{file:'main.c',line:3,column:1}],
    maskedElifAfterElse:[[['main.c','#if 0\n#if 0\n#else\n#elif 1\n#endif\n#endif\n']],
                         '#elif after #else',{file:'main.c',line:4,column:1}],
   };
@@ -313,6 +349,8 @@ async function main(){
   }
   await checkQuote();
   await checkContinued();
+  await checkAliasSpelling('alias',aliasPicks);
+  await checkAliasSpelling('alias_raw',rawAliasPicks);
   for(const [stem] of conditionalCases){
    const repeatCond=await req(stem+'.c',sources);
    if(repeatCond.kind!=='object'||h(Buffer.from(repeatCond.object))!==results[stem].sha)

@@ -113,10 +113,6 @@ static U32 quote_end(const U8*p,U32 a,U32 end){
     }
     return 0;
 }
-static int literal_prefix(const U8 *p,U32 n,U8 quote){
-    return (n==1&&(p[0]=='L'||p[0]=='u'||p[0]=='U'))||
-           (n==2&&p[0]=='u'&&p[1]=='8'&&quote=='"');
-}
 static U32 punct_size(const U8 *p,U32 a,U32 end){
     const U32 c=p[a];
     if(end-a<2)return 1;
@@ -665,14 +661,14 @@ static int expand(Context *c,Cursor r,Sink *out,U32 depth){
         if(may_call(t)){
             const Replacement *v=pp_replacement(t.text,t.length);
             if(v){
-                if(!pp_is_function(v)){
+                if(!(v->size&PP_SPECIAL)){
                     t.pads=then_pad(t.pads,pad(t.flags&SPACE));
                     if(!v->size){
                         out->pads=then_pad(out->pads,then_pad(t.pads,PAD_FENCE));
                         continue;
                     }
                     t.text=v->bytes;t.length=v->size;t.kind=NUMBER;t.flags=0;
-                }else{
+                }else if(pp_is_function(v)){
                     const U32 slot=v->fn.slot;
                     if(disabled[slot>>5]&(1u<<(slot&31u)))t.flags|=BLOCKED;
                     else if(consume_open(&r)){
@@ -684,6 +680,10 @@ static int expand(Context *c,Cursor r,Sink *out,U32 depth){
                         if(out->count!=before&&may_call(out->last)&&consume_open(&look)&&!boundary(c,out->last))return 0;
                         continue;
                     }
+                }else{
+                    /* Raw #/## observations precede rescan. Do not
+                     * invent cross-cursor alias eligibility here. */
+                    fail(c,t.origin,"object alias expansion inside function macros is unsupported");return 0;
                 }
             }
         }

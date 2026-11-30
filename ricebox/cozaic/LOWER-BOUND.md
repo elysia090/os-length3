@@ -1243,6 +1243,95 @@ Actual Chrome and native emit the same 896-byte ELF linking to
 header offset 2:3 and preserves prior outputs. This is not
 full-header acceptance or a wall-time claim.
 
+## One-token object aliases resolved at the observation
+
+**Contract.** A source object replacement can be exactly one ASCII
+identifier of length 1–63, in addition to the existing integer or
+empty replacement. The explicit macro map is observed at the point
+of use in ordinary source or `#if`/`#elif`; `-D` remains integer/empty
+only. Libevent `event2/util.h`, musl `limits.h` and `lzma/version.h`
+contain real alias definitions and predicates of this shape. This
+does not admit their whole headers, general token lists, implicit
+predefines or `_Pragma`. Aliases to `defined` are rejected.
+
+**Necessary observations.** An alias definition alone cannot fix a
+target value. In `#define A B`, the suffixes that leave `B`
+undefined, define `B 17u`, remove `B` again, or define `B` empty
+give four different observations at uses of exactly the same `A`.
+Nor is equal current expansion enough for a repeated declaration:
+`A B` and `A C` are different replacement lists even if `B` and
+`C` are both 1. Only `defined(A)` depends on the presence of the
+`A` binding alone. The definition therefore retains the raw
+target's offset and length in the existing 88-byte macro record,
+without resolving or copying that token. The raw arena retains
+those bytes through the translation unit, even after an include
+frame returns; a command-line definition never borrows a span.
+
+Under an on-demand current-map lookup interface with no cached
+closure or dependency index, each traversed edge is necessary in
+the worst case: changing any one intermediate alias binding to
+a distinguishable integer can change the terminal result while
+the other lookups are unchanged. This is an edge-observation
+bound, not the cost of the existing linear name lookup or an
+optimality claim against adding an index and paying its updates.
+
+**Construction.** Freeze the map for one observation. Let `S`
+be the alias slots already entered and `x` the borrowed next
+identifier. Substitution says: return the selected integer/empty
+span if found; retain `x` if undefined; retain `x` rather than
+follow its edge if its alias slot is in `S\); otherwise add the
+slot to `S` and follow exactly its one edge. Induction on the
+path length gives the first residual of the restricted rescan
+in [WG14 N1570 §6.10.3.4](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf).
+The map cannot mutate during a token's walk. The visited set is
+local to that invocation, and slot moves after `#undef` update the
+stored slot. There can be at most 128 aliased edges in one walk.
+A single hop to a terminal needs no stop-set clear or entry mark.
+
+This is not a general hideset implementation. A repeated name
+will not be presented to any second rescan: the plain source sink
+emits it immediately, and the condition sink turns its identifier
+into zero. Function-macro destinations and alias expansions
+during function rescan reject rather than approximate ancestry
+across cursors. Raw `#`/`##` uses still see original tokens
+before rescan and may succeed if no alias expansion is needed.
+
+One walker is shared by the ordinary line scanner and the
+condition scanner. An integer or empty terminal enters the
+existing sink directly; there is no temporary text, new token
+scan, or eager lookup at definition. The source result maps to
+the original invocation, not its definition. An original
+literal prefix is not eligible as an alias name; a retained
+identifier that would fuse with a following literal is
+separated using the existing literal-prefix rule.
+
+**Measured boundaries.** Native coverage records zero resolver
+entries for direct integers and for an unused definition. One
+single-hop alias in each of the ordinary and condition sinks
+records two lookups total and no stop-set clear. The 128-slot
+cycle performs 128 edge lookups, initializes the stop-set once,
+and retains the first repeated name exactly once. On x86-64 the
+old integer edges in source, conditions and function-rescan
+each use one size-tag comparison, now `cmp 0x3fffffff` at
+`0x592e`, `0x8a9c`, and `0xb773`; on Wasm the corresponding
+unsigned guards are `0x12a97`, `0x1464e`, and `0x17b2e`.
+Those literal edges never call the alias walker. Its native
+first and loop lookup sites are `0x5650` and `0x5705`;
+the stop-set stores lie only under the detected-alias branch
+(native `0x5695`, Wasm `0xf283`/`0xf28a`). This checks the
+operation boundary, not unchanged total machine code or time.
+
+**Entry-point evidence.** Pinned GCC 16.2 agrees on the actual
+header extracts, forward definitions, redefinition after
+`#undef`, emptiness, undefined names, 192 independently
+specified graph starts, and cycles. GNU Make rebuilds only
+the alias unit and app on a target edit (41→42). Browser
+and native produce identical 968-byte ELF linking to
+`41 7 7`. Their expanded text agrees too, including raw
+`"A"`, `A_tail`, `L 'a'`, and `L'a'`, and source locations
+for generated words and original quotes. Cross-sink rejection
+preserves old outputs and leaves subsequent requests usable.
+
 ## Function macro prescan without staging the substituted text
 
 **Contract and workload.** This slice supports same-line fixed-arity

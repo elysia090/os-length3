@@ -207,21 +207,26 @@ static void scan(Expr *e){
             if(e->error){e->token=END;return;}
             if(defined_word(p+a,n)){e->token=DEFINED;return;}
             const Replacement *replacement=pp_replacement(p+a,n);
-            if(replacement&&pp_is_function(replacement)){
-                const U32 next=e->next=condition_space(e,e->next);
-                if(next<end&&p[next]=='(')e->error="function macro calls in preprocessing conditions are unsupported";
-                e->token=NUMBER;e->literal.number=(Value){0,0}; /* a bare name is not substituted */
-                return;
-            }
-            const U32 length=replacement?replacement->size:0;
-            if(replacement&&!length)continue;
             e->token=NUMBER;
             e->literal.number=(Value){0,0};
-            if(replacement){
-                U32 pos=0;
-                e->error=integer(replacement->bytes,&pos,length,&e->literal.number);
-                if(!e->error&&pos!=length)e->error="invalid conditional integer token";
+            if(!replacement)return;
+            U32 length=replacement->size;
+            const U8 *text=replacement->bytes;
+            if(length&PP_SPECIAL){
+                if(pp_is_function(replacement)){
+                    const U32 next=e->next=condition_space(e,e->next);
+                    if(next<end&&p[next]=='(')e->error="function macro calls in preprocessing conditions are unsupported";
+                    return; /* a bare name is not substituted */
+                }
+                const AliasToken t=pp_alias_token(replacement);
+                if(t.kind==ALIAS_FUNCTION){e->error="object alias to a function macro is unsupported";return;}
+                if(t.kind==ALIAS_NAME)return; /* remains an identifier, then zero in #if */
+                text=t.text;length=t.length;
             }
+            if(!length)continue;
+            U32 pos=0;
+            e->error=integer(text,&pos,length,&e->literal.number);
+            if(!e->error&&pos!=length)e->error="invalid conditional integer token";
             return;
         }
         U32 other=a+1<end?p[a+1]:0;

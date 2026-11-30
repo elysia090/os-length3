@@ -123,7 +123,17 @@ The first ABI gate covers 32-bit integer / unsigned / void functions,
 up to sixteen scalar arguments (six registers plus ordered stack slots),
 external function calls, SysV stack alignment and nonvolatile registers.
 The shared preprocessor accepts nested quoted headers rooted beside the
-source, `#pragma once`, and empty or single-integer object-like macros.
+source, `#pragma once`, and empty or single-token object-like macros.
+The token can be an integer or, in a source `#define`, one identifier
+of at most 63 bytes. An identifier alias follows the current explicit
+macro table when used in ordinary source or `#if`/`#elif`, not when
+defined. An undefined or first repeated identifier survives in the
+ordinary output and becomes zero in a condition. The `defined`
+operator observes the named binding without following it. This does
+not introduce implicit predefines, `_Pragma`, or command-line aliases.
+Expansion of an alias to a function macro or while rescanning a
+function macro is unsupported; raw spelling for `#` and `##` is
+not eagerly followed.
 Ordinary repeated include guards using `#ifndef NAME`, `#define NAME`,
 and `#endif` work. `#if`, `#ifdef` and `#ifndef` nest up to 64
 groups per file. They admit `#elif` before a single optional `#else`.
