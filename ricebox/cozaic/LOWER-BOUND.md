@@ -1113,8 +1113,9 @@ The admitted profile is the pinned default x86-64 GCC target, not the
 host C compiler's plain-char choice. Musl's actual `limits.h` uses
 `#if '\xff' > 0`; pinned GCC takes the negative branch by default
 and the other branch with `-funsigned-char`, an option Cozaic does not
-implement. Wide/prefixed and multi-character literals, UCNs, other
-execution encodings, and splices inside the literal remain unsupported.
+implement. At this byte milestone, prefixed literals were outside the
+subset. Multi-character literals, UCNs, other execution encodings,
+and splices inside the literal remain unsupported.
 This does not widen ordinary C or macro replacement operands.
 
 **Necessary observations.** In the exact musl predicate, replacing the
@@ -1151,7 +1152,7 @@ all input bit patterns denote values; no out-of-range signed cast
 or plain-char assumption is involved. Just checking syntax or type
 does not need this representation load.
 
-**Actual native and Wasm paths.** In the production artifacts, GCC
+**Actual native and Wasm paths.** At this byte milestone (`fbfafb4`), GCC
 14.2 x86-64 emits the guarded signed-byte load `movsbq` at `0x94a8`
 and Clang/lld 19.1.7 emits `i64.load8_s` at `0x14e07`. The latter
 fuses the byte load and word projection. Both skip it for an integer
@@ -1171,6 +1172,76 @@ ELF linking to `128 7`. A malformed escape in an unselected arm
 after a CRLF continuation retains original header location 2:3 and
 preserves old artifacts. This bounds only the stated byte
 observations and value projection, not total parsing work or wall time.
+
+## One token decoder for a signed 32-bit wide character
+
+**Contract.** Musl's actual `stdint.h` and `wchar.h` both require
+`#if L'\0'-1 > 0`. The pinned GCC 16.2 x86-64 default reports
+`__WCHAR_TYPE__ int`, width 32, size 4 and max `0x7fffffff`; it
+takes the signed branch. With `-fshort-wchar` the oracle instead
+takes the unsigned branch. Cozaic admits only the default signed
+32-bit `L'…'` profile here: one printable ASCII character, an
+ASCII simple escape, an octal escape of at most three digits, or
+a nonempty hex escape up to `0xffffffff`. This describes the
+numeric code unit, not a Unicode conversion service. Changing
+wide execution encoding or size is not admitted. `u`/`U`
+prefixes, UCNs, multiple characters and token-internal line
+splices remain unsupported, as do wider macro replacements and
+ordinary-source compilation of these literals.
+
+**Necessary observations.** The raw digit spelling does not
+determine signedness or width alone: `'\xff'` is `-1`, while
+`L'\xff'` is `255`; `L'\xffffffff'` is `-1`. The scanner
+must distinguish an immediately adjacent `L'` from an
+identifier `L` separated from a quote, independently of whether
+an `L` macro exists. Word observations distinguish the exact
+prefix width. The byte proof's single-digit witnesses extend
+to any run of zero digits at this width: altering a digit
+changes the selected comparison or invalidates the token.
+This is a worst-case observation bound in token bytes, not
+one instruction per digit.
+
+**Substitution and attainer.** For bit width `w∈{8,32}`,
+let `M=2^w-1` and let `b` be the prefix accumulator.
+For the next hex digit `d`, `0≤d≤15`, substitute
+`b'=16b+d`. Then `b'≤M ⇔ b≤M>>4`; the existing
+loop just takes that bound from the prefix. Any later digit
+cannot rescue an exceeded bound. Three octal digits reach
+at most 511, which always fits wide, so only the ordinary
+path needs the octal byte guard. Both token kinds share the
+escape switch, raw cursor and required closing quote, with
+no staging or second lexical pass. They occupy the existing
+tagged literal slot. A syntactically supplied unit is stored
+once, in its selected width.
+
+The wide value's signed word is `b` below `2^31` and
+`b-2^32` otherwise; represent it by the signed 32-bit view
+of the exact unsigned unit. By [WG14 N1570 §6.4.4.4, §6.10.1,
+§7.20.1.1](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf),
+the escape range is that of the corresponding unsigned type
+and the admitted `wchar_t` values are then interpreted in
+the signed preprocessing domain. The projection uses fixed
+`int32_t`, not host `wchar_t`. The token has signed type
+even when the value is not demanded, and neither a logical
+nor a typed dead arm needs a signed value load.
+
+**Actual boundaries.** At this slice the x86-64 build executes
+one `movslq` at `0x95c2` for a live wide value, or `movsbq`
+at `0x96c0` for the prior byte value. Clang/lld Wasm uses the
+disjoint `i64.load32_s` at `0x14eac` or `i64.load8_s` at
+`0x14ea2`. In each artifact the guard bypasses both loads
+without value demand. Exact CLI traces for an eight-digit
+wide escape execute one decoder and eight digit updates in
+each demand mode, sign projection only in the live one.
+
+The reference compares the two actual musl predicates,
+1,104 typed wide outcomes, the full octal range and a 16 KiB
+hexadecimal leading-zero run with its one-byte overflow twin.
+An isolated Make edit from `L'\0'` to `L'\2'` changes 32→0.
+Actual Chrome and native emit the same 896-byte ELF linking to
+`32 7`, and a dead-arm overflow after CRLF keeps its original
+header offset 2:3 and preserves prior outputs. This is not
+full-header acceptance or a wall-time claim.
 
 ## Function macro prescan without staging the substituted text
 

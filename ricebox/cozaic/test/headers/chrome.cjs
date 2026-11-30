@@ -117,7 +117,9 @@ async function main(){
    ['selection','selection','4 7','int selection_value(void), selection_order(void);\n'+
     'int main(void) {return selection_value()!=4 || selection_order()!=7;}\n'],
    ['character','character','128 7','int character_value(void), character_order(void);\n'+
-    'int main(void) {return character_value()!=128 || character_order()!=7;}\n']
+    'int main(void) {return character_value()!=128 || character_order()!=7;}\n'],
+   ['wide_character','wide_character','32 7','int wide_character_value(void), wide_character_order(void);\n'+
+    'int main(void) {return wide_character_value()!=32 || wide_character_order()!=7;}\n']
   ];
   for(const [stem,header,actual,driver] of conditionalCases){
    const conditioned=await req(stem+'.c',sources), deps=[stem+'.c','local/'+header+'.h'];
@@ -282,8 +284,10 @@ async function main(){
                        'division by zero',{file:'bad.h',line:1,column:15}],
    deadCharacterEscape:[[['main.c','#include "bad.h"\n'],['bad.h',"#if 1 || "+cutCRLF+" ('\\x100' / 0)\r\n#endif\r\n"]],
                          'character escape exceeds one byte',{file:'bad.h',line:2,column:3}],
-   wideCharacter:[[['main.c','#include "bad.h"\n'],['bad.h',"#if L'\\0'-1 > 0\n#endif\n"]],
-                  'prefixed character constants',{file:'bad.h',line:1,column:5}],
+   utfCharacter:[[['main.c','#include "bad.h"\n'],['bad.h',"#if u'\\0'-1 > 0\n#endif\n"]],
+                 'prefixed character constants',{file:'bad.h',line:1,column:5}],
+   wideCharacterEscape:[[['main.c','#include "bad.h"\n'],['bad.h',"#if 1 || "+cutCRLF+" (L'\\x100000000' / 0)\r\n#endif\r\n"]],
+                         'wide character escape exceeds 32 bits',{file:'bad.h',line:2,column:3}],
    splitCharacter:[[['main.c',"#if '"+cut+" ' == 32\n#endif\n"]],
                    'splicing inside conditional character constants',{file:'main.c',line:1,column:5}],
    maskedElifAfterElse:[[['main.c','#if 0\n#if 0\n#else\n#elif 1\n#endif\n#endif\n']],

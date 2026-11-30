@@ -146,7 +146,7 @@ it does not grant a virtual filesystem or invoke the Linux CLI. The
 standalone ABI harness also checks the raw compiler buffer entry point.
 
 The C11 conditional-expression subset is for feature flags and version
-gates: `defined name` or `defined(name)`, integers, ordinary byte
+gates: `defined name` or `defined(name)`, integers, fixed-width
 character constants, defined and undefined identifier replacement,
 parentheses, unary `!` / `+` / `-` / `~`,
 arithmetic `*` / `/` / `%` / `+` / `-`, relational, equality,
@@ -156,11 +156,13 @@ undefined identifiers are zero. Decimal, octal and hexadecimal literals
 with C11 integer suffixes are supported **inside conditions**. The target
 preprocessor evaluates signed/unsigned 64-bit values and rejects decimal
 literals above signed range without `U`, and values above unsigned range.
-An ordinary character literal here is one printable ASCII character
-or C11 simple, octal, or hexadecimal byte escape. Its value uses the
-fixed x86-64 ASCII/signed-char target profile, so `'\xff'` is `-1`.
-It cannot contain a line splice and is not an ordinary-source
-compiler or macro replacement extension.
+A character literal here is one printable ASCII character or C11
+simple, octal, or hexadecimal escape. The fixed x86-64 profile
+interprets an ordinary literal as a signed byte and an `L`-prefixed
+literal as a signed 32-bit `wchar_t` code unit, independent of the
+host compiler's ABI. Thus `'\xff'` is `-1`, `L'\xff'` is `255`,
+and `L'\xffffffff'` is `-1`. It cannot contain a line splice and
+does not extend ordinary-source or macro replacement operands.
 Unsigned arithmetic wraps at 64 bits. A live overflow or division
 by zero rejects at its operator. Both signed `INTMAX_MIN / -1`
 and `INTMAX_MIN % -1` reject (their quotient is unrepresentable).
@@ -229,9 +231,10 @@ assignment and member access are tested both directions with GCC.
 
 This does not implement system headers, `-I`, GNU named or omitted
 variadic arguments, GNU comma elision, C23 `__VA_OPT__`,
-shifts, prefixed or multi-character literals, universal character names,
+shifts, `u`/`U`-prefixed or multi-character literals, universal character names,
 GNU omitted-middle `?:`, and comma expressions in conditions;
-alternate execution character sets or signed-char flags are not supported.
+alternate execution character sets, signed-char flags, or
+`-fshort-wchar` are not supported.
 `#elifdef`/`#elifndef` and recursive includes
 (including guarded cycles) are also unsupported. General preprocessing, general aggregate ABI,
 tentative/array data definitions, assembly mode `-S`, linking, and C++
