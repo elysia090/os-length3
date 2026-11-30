@@ -402,6 +402,9 @@ jobs:
         run: |
           node --test ricebox/muk/test/*.test.ts ricebox/otter/catalog/*.test.ts
           sh ricebox/muk/test/same.sh
+      - name: Test the Otter host profiler
+        if: matrix.part == 'native'
+        run: cargo test --locked --manifest-path ricebox/otter/perf/Cargo.toml
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: matrix.part == 'native'
         with:
