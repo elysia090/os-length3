@@ -28,6 +28,19 @@ static inline int literal_prefix(const U8 *p,U32 n,U8 quote){
     return (n==1&&(p[0]=='L'||p[0]=='u'||p[0]=='U'))||
            (n==2&&p[0]=='u'&&p[1]=='8'&&quote=='"');
 }
+/* Return the exclusive end of the existing quoted token spelling.
+ * The plain source-object corridor refuses escapes and control bytes;
+ * function-token scanning keeps its original escape-aware delimiting. */
+static inline U32 quoted_end(const U8*p,U32 a,U32 end,int plain){
+    const U32 q=p[a++];
+    while(a<end){
+        const U32 c=p[a++];
+        if(c==q)return a;
+        if(plain&&(c-0x20u>0x5eu||c=='\\'))return 0;
+        if(!plain&&c=='\\'&&a<end)++a;
+    }
+    return 0;
+}
 static inline int horizontal(U32 c){return c==' '||c=='\t'||c=='\r'||c=='\f'||c=='\v';}
 static inline U32 space(const U8*p,U32 at,U32 end){while(at<end&&horizontal(p[at]))at++;return at;}
 /* Caller has read the backslash. Strict phase 2 permits no trailing

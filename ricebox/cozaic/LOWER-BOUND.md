@@ -3564,3 +3564,64 @@ whose first token follows 70,000 source bytes. One extra null
 statement is still valid C but exceeds Cozaic's own cap. It keeps
 the old artifacts and reports the original CRLF source position
 at line 4, column 1; a good request after that failure still matches.
+
+## Carry one plain object string through the quoted-token path
+
+**Boundary.** One source object macro whose replacement is a single
+unprefixed double-quoted token of at most 15 spelling bytes including
+its quotes. Its payload is printable ASCII excluding the delimiter
+and backslash, subject to the ordinary raw-file validation. A closed
+same-line comment is trivia, not part of that spelling. This is a
+preprocessing surface only: no new escape or token-list grammar, no
+command-line strings, C string lowering or archive operations.
+
+**Derivation.** Once the opening quote is classified, the result
+depends on each payload byte and the closing quote. A different
+printable byte can change the direct or forwarded spelling. A
+backslash, early delimiter or missing close changes admission or
+the extent. Thus an exact forward spelling validation needs to
+observe the payload through the close, or through the first
+decisive failure. The common quoted-token scanner does so in one
+traversal with the exclusive cap `min(physical_end, opening+15)`.
+Its function-token mode retains the old escape-aware delimiting;
+the plain source mode refuses escapes. Both modes use the same
+scanner source. The caller checks the unshortened same-line trivia
+with the existing tail matcher. It never interprets a comment
+marker inside the literal as a source comment.
+
+The existing fixed-width quoted slot holds the spelling and length.
+A spare tag bit distinguishes a string from a character; the latter
+keeps its existing decoded byte. Direct and alias uses take the same
+quoted emission path, while function prescan/rescan passes the existing
+literal token kind and spacing rules. In raw `#` and `##` the spelling
+is still the original argument, not the replacement; forwarding into
+stringification sees the replacement and applies the existing quote
+escaping. Checking a definition does not expand it. An evaluated
+condition expression or a syntactically checked dead operand rejects a
+string at its original macro use, rather than interpreting it as an
+integer. An already masked directive still ignores its test.
+
+**Replay.** On pinned raw `cpio.h`, the former path rejects line 4,
+column 15. The new definition performs one validation call, seven
+payload/closing-byte steps and one 8-byte slot copy for `"070707"`.
+A 15-byte token takes 14 steps and copies 15 bytes; a 16-byte token
+takes at most those 14 steps and copies none. These are observed
+stage counts, not raw ASCII checks, output traffic or wall time.
+GCC 14.2 emits the bounded source load at 0x4c68 and tail call
+at 0x4f59; Clang/lld 19.1.7 emits the load at 0x11fbb with the
+close and admissibility branches at 0x11fc0–0x11fdd, followed by
+the existing same-line tail call at 0x12036. The native macro table
+stays 8,192 bytes; the executable file size is unchanged and the
+Wasm artifact grows by 380 bytes without changing its memory pages.
+
+Strict pinned GCC 16.2, Make 4.4.1, native Cozaic and actual sandboxed
+Chrome 142 verify all 20 mode constants and six direct/raw/forwarded
+string observations in an external preprocessed-code test. Native
+and Worker artifacts agree, including an expanded byte mapped back
+to the original use at line 11, column 5. Editing just `MAGIC` to
+`"070708"` changes the preprocessed spelling and its test consumer,
+rebuilds only the Make dependents, and leaves the integer ELF equal
+to both the raw-header output and a numeric twin on the predecessor.
+Plain ASCII payload, 15/16-byte, original prefixed-token seams,
+mixed character/string rebinding, invalid form, condition and
+unsupported code-generation controls exercise the boundaries.

@@ -141,7 +141,7 @@ AliasToken pp_alias_token(const Replacement *r){
     if(next->size&PP_SPECIAL){
         if(pp_is_operator(next))return (AliasToken){.text=next->bytes,
             .length=pp_operator_length(next),.kind=ALIAS_OPERATOR};
-        if(pp_is_character(next))return (AliasToken){.replacement=next,.kind=ALIAS_CHARACTER};
+        if(pp_is_quoted(next))return (AliasToken){.replacement=next,.kind=ALIAS_QUOTED};
         return (AliasToken){.replacement=next,.kind=pp_is_function(next)?ALIAS_FUNCTION:ALIAS_GROUP};
     }
     return (AliasToken){.text=next->bytes,.length=next->size,.kind=ALIAS_NUMBER};
@@ -286,16 +286,29 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
             error(file,value,"operator macro requires one bounded bitwise or logical punctuator");return;
         }
         size=PP_OPERATOR|n;
-    }else if(file!=NO_FILE&&a<end&&p[a]=='\''){
-        const U32 cap=a+PP_MACRO_TEXT-1;
-        const CharLiteral literal=read_char_literal(p,a+1,end<cap?end:cap,UINT8_MAX,0x20,0x7e);
-        if(literal.error){
-            error(file,value,"character macro requires one supported unprefixed byte literal of at most 15 bytes");return;
+    }else if(file!=NO_FILE&&a<end&&(p[a]=='\''||p[a]=='"')){
+        const U32 cap=a+PP_MACRO_TEXT-1,limit=end<cap?end:cap;
+        const int string=p[a]=='"';
+        U32 next,bits;
+        if(string){
+            next=quoted_end(p,a,limit,1);
+            bits=PP_STRING;
+        }else{
+            const CharLiteral literal=read_char_literal(p,a+1,limit,UINT8_MAX,0x20,0x7e);
+            next=literal.error?0:literal.cursor;
+            bits=literal.unit<<PP_CHARACTER_VALUE_SHIFT;
         }
-        const U32 tail=closed_comment_tail(p,literal.cursor,end);
-        if(tail!=end){error(file,tail,"character macro permits only trivia after the literal");return;}
-        n=literal.cursor-value;
-        size=PP_CHARACTER|(literal.unit<<PP_CHARACTER_VALUE_SHIFT)|n;
+        if(!next){
+            error(file,value,string?"string macro requires one unescaped ASCII literal of at most 15 bytes":
+                 "character macro requires one supported unprefixed byte literal of at most 15 bytes");return;
+        }
+        const U32 tail=closed_comment_tail(p,next,end);
+        if(tail!=end){
+            error(file,tail,string?"string macro permits only trivia after the literal":
+                 "character macro permits only trivia after the literal");return;
+        }
+        n=next-value;
+        size=PP_QUOTED|bits|n;
     }else{
         const U32 lead=a<end?p[a]:0;
         const int name=ident(lead), number=dec(lead);
@@ -522,9 +535,9 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled){
                         case ALIAS_GROUP:
                             callee=t.replacement;
                             goto grouped_object;
-                        case ALIAS_CHARACTER:
+                        case ALIAS_QUOTED:
                             callee=t.replacement;
-                            goto character_object;
+                            goto quoted_object;
                         }
                     }
                     if(pp_is_operator(r)){
@@ -532,9 +545,9 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled){
                         length=pp_operator_length(r);
                         goto operator_object;
                     }
-                    if(pp_is_character(r)){
+                    if(pp_is_quoted(r)){
                         if(a<end&&(p[a]=='\''||p[a]=='"')&&literal_prefix(p+id,a-id,p[a]))continue;
-                        goto character_object;
+                        goto quoted_object;
                     }
                     if(pp_is_group(r))goto grouped_object;
 function_object: {
@@ -560,12 +573,12 @@ grouped_object:
                     if(!pp_group_emit(callee,q->file,id))break;
                     base=a;
                     continue;
-character_object:
+quoted_object:
                     /* An adjacent identifier on the left would have been
                      * part of this name. Unlike numbers, quotes do not
                      * need a separator next to '.' or exponent signs. */
                     put(p+base,id-base,q->file,base,1);
-                    put(callee->bytes,pp_character_length(callee),q->file,id,0);
+                    put(callee->bytes,pp_quoted_length(callee),q->file,id,0);
                     base=a;
                     continue;
 operator_object: {

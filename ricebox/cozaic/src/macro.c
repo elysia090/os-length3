@@ -108,14 +108,6 @@ int pp_macro_open(const U8 *p,U32 a,U32 end,U32 limit,U32 *open){
     }
     return 0;
 }
-static U32 quote_end(const U8*p,U32 a,U32 end){
-    const U32 q=p[a++];
-    while(a<end){
-        if(p[a]==q)return a+1;
-        if(p[a++]=='\\'&&a<end)a++;
-    }
-    return 0;
-}
 static U32 punct_size(const U8 *p,U32 a,U32 end){
     const U32 c=p[a];
     if(end-a<2)return 1;
@@ -149,9 +141,9 @@ static int raw_token(Context *c,const U8*p,U32*pos,U32 end,Token*out){
         stop=name_end(p,a,end);
         kind=IDENTIFIER;
         if(stop<end&&(p[stop]=='\''||p[stop]=='"')&&literal_prefix(p+a,stop-a,p[stop])){
-            stop=quote_end(p,stop,end);kind=LITERAL;
+            stop=quoted_end(p,stop,end,0);kind=LITERAL;
         }
-    }else if(ch=='"'||ch=='\''){stop=quote_end(p,a,end);kind=LITERAL;}
+    }else if(ch=='"'||ch=='\''){stop=quoted_end(p,a,end,0);kind=LITERAL;}
     else if(dec(ch)||(ch=='.'&&a+1<end&&dec(p[a+1]))){
         kind=NUMBER;stop=a+1;
         while(stop<end&&pp_number_tail(p[stop-1],p[stop]))stop++;
@@ -722,9 +714,9 @@ static int expand(Context *c,Cursor r,Sink *out,U32 depth){
                         case ALIAS_GROUP:
                             callee=terminal.replacement;
                             goto group_terminal;
-                        case ALIAS_CHARACTER:
+                        case ALIAS_QUOTED:
                             callee=terminal.replacement;
-                            goto character_terminal;
+                            goto quoted_terminal;
                         }
                         text=terminal.text;length=terminal.length;
                         goto object_terminal;
@@ -734,7 +726,7 @@ static int expand(Context *c,Cursor r,Sink *out,U32 depth){
                         goto object_terminal;
                     }
                     if(pp_is_group(v))goto group_terminal;
-                    if(pp_is_character(v))goto character_terminal;
+                    if(pp_is_quoted(v))goto quoted_terminal;
 function_terminal: {
                         const Function *fn=&callee->fn;
                         const int alias=callee!=v;
@@ -761,8 +753,8 @@ function_terminal: {
 group_terminal:
                     if(!emit_group(c,out,t,callee))return 0;
                     continue;
-character_terminal:
-                    text=callee->bytes;length=pp_character_length(callee);kind=LITERAL;
+quoted_terminal:
+                    text=callee->bytes;length=pp_quoted_length(callee);kind=LITERAL;
                 }
 object_terminal:
                 t.pads=then_pad(t.pads,pad(t.flags&SPACE));

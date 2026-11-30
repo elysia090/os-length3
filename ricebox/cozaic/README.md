@@ -95,9 +95,11 @@ python3 ricebox/cozaic/test/headers/conditions.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
 python3 ricebox/cozaic/test/headers/macros.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
-  --header /path/to/unpacked/ricebox/root/usr/include/linux/iso_fs.h --ftp-results "$out/ftp"
+  --header /path/to/unpacked/ricebox/root/usr/include/linux/iso_fs.h \
+  --ftp-results "$out/ftp" --cpio-results "$out/cpio"
 COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   COMPAT_ORACLE_ARTIFACTS="$out/compat" FTP_ORACLE_ARTIFACTS="$out/ftp" \
+  CPIO_ORACLE_ARTIFACTS="$out/cpio" \
   ELF_ORACLE_ARTIFACTS="$out/elf" ERRNO_ORACLE_ARTIFACTS="$out/errno" \
   OUT_DIR="$out/headers-web" \
   node ricebox/cozaic/test/headers/chrome.cjs
@@ -221,7 +223,17 @@ Their value is the same signed byte as an ordinary character constant;
 conditions reuse the validated byte. This admits the unmodified
 default `arpa/ftp.h` record constants as a quoted include, not its
 optional `FTP_NAMES` pointer/string tables, wide tokens or command-line
-character definitions. Each grouped number may
+character definitions. One unprefixed double-quoted token of at most
+15 spelling bytes is also supported in a source definition. Its payload
+can contain unescaped printable ASCII, and only closed same-line trivia
+may follow. Ordinary expansion and forward stringification preserve its
+spelling; raw `#` and `##` still see the unexpanded argument. Such a
+token is not an integer expression for `#if` or `#elif`. This admits
+the full pinned `cpio.h` through a quoted include, with numeric
+mode constants available to the compiler and the magic spelling to
+preprocessing. It does not add C string code generation, escape
+or prefix support for these definitions, or any archive operations.
+Each grouped number may
 borrow up to 24 bytes with the same optional `u`/`U` suffix. The two
 operands must be separate preprocessing tokens: use `(-0xE -1)`
 instead of `(-0xE-1)`. Forwarded stringification observes separator
@@ -244,7 +256,7 @@ ordinary output and becomes zero in a condition. The `defined`
 operator observes the named binding without following it. This does
 not introduce implicit predefines, `_Pragma`, or command-line aliases.
 Function-macro argument prescan and rescan also accept aliases that
-end in a plain or grouped integer, a byte character, one admitted
+end in a plain or grouped integer, one supported quoted token or
 operator, empty replacement, or ordinary identifier unbound in the
 current explicit macro table. Unknown double-underscore and
 underscore-uppercase names and cycles still reject there. A one-token

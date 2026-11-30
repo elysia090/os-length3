@@ -17,9 +17,12 @@ p.add_argument('--reference-root', type=Path)
 p.add_argument('--header', type=Path, default=Path('/usr/include/linux/iso_fs.h'))
 p.add_argument('--baseline', type=Path, help='compare the numeric FTP equivalent and existing numeric defines with this build')
 p.add_argument('--ftp-results', type=Path, help='export the pinned FTP record fixture for Chrome')
+p.add_argument('--cpio-results', type=Path, help='export the pinned cpio spelling and mode fixture for Chrome')
 a = p.parse_args()
 if a.ftp_results and not a.reference_root:
     p.error('--ftp-results requires --reference-root')
+if a.cpio_results and not a.reference_root:
+    p.error('--cpio-results requires --reference-root')
 cozaic = [str(a.compiler.resolve())]
 baseline = [str(a.baseline.resolve())] if a.baseline else None
 env = {**os.environ, 'LC_ALL': 'C'}
@@ -2060,6 +2063,165 @@ driver.o: driver.c
                     (out/'ftp-edited.o').write_bytes(changed)
 
     check_ftp_header()
+
+# The same bounded scanner covers every printable byte (except the
+# excluded quote/escape) with no archive-specific spelling or lookup.
+plain_strings=[b'""',b'"0123456789012"',b'"/* // */"']
+plain_strings += [b'"'+bytes([b])+b'"' for b in range(32,127) if b not in (34,92)]
+same(b''.join(b'#define S%d %s/* kept */\n'%(i,s) for i,s in enumerate(plain_strings))+
+     b' '.join(b'S%d'%i for i in range(len(plain_strings)))+b'\n',plain_strings)
+same(rb'''#define L "wide"
+#define A L
+#define RAW(x) #x
+#define FWD(x) RAW(x)
+#define CAT(a,b) a##b
+#define WIDE(x) CAT(L,x)
+L"raw" L "raw" A "" FWD(L"raw") WIDE(A)
+''',[b'L"raw"',b'"wide"',b'"raw"',b'"wide"',b'""',rb'"L\"raw\""',b'L"wide"'])
+same(b'#define S "kept" // note\n#define S "kept"/**/\nS\n', [b'"kept"'])
+same(b'#define S "disabled"\n#if 0\n#if S\n#endif\n#endif\nS\n',[b'"disabled"'])
+
+same(rb"""#define A S
+#define ID(x) x
+#define S "first"
+ID(A)
+#undef S
+#define S '\377'
+#if A < 0
+ID(A)
+#endif
+#undef S
+#define S "last"
+A
+""",[b'"first"',rb"'\377'",b'"last"'])
+
+with tempfile.TemporaryDirectory(prefix='cozaic-string-macro-errors-') as tmp:
+    w=Path(tmp)
+    (w/'test.c').write_bytes(b'int f(void){return 42;}\n')
+    run(cozaic+['-c','test.c','-MMD'],w)
+    kept=[(w/f).read_bytes() for f in ('test.o','test.d')]
+    failures=[
+        (b'#define S "missing\n',1,11,b'string macro requires one unescaped ASCII literal'),
+        (b'#define S "01234567890123"\n',1,11,b'string macro requires one unescaped ASCII literal'),
+        (rb'#define S "a\n"'+b'\n',1,11,b'string macro requires one unescaped ASCII literal'),
+        (b'#define S "\t"\n',1,11,b'string macro requires one unescaped ASCII literal'),
+        (b'#define S "x" "y"\n',1,15,b'string macro permits only trivia'),
+        (b'#define S "x"/* across\n*/\n',1,14,b'string macro permits only trivia'),
+        (b'#define S L"x"\n',1,11,b'macro value must be a single integer or identifier token'),
+        (b'#define S "new"\n#define S "old"\n',2,9,b'conflicting macro definition'),
+        (b'#define S "bad"\n#if S\n#endif\n',2,5,b'string literals are not allowed in preprocessing conditions'),
+        (b'#define S "bad"\n#if 0\n#elif S\n#endif\n',3,7,b'string literals are not allowed in preprocessing conditions'),
+        (b'#define S "bad"\n#define A S\n#if 1 || A\n#endif\n',3,10,b'string literals are not allowed in preprocessing conditions'),
+        (b'#define S "code"\nint f(void){return S[0];}\n',2,20,b'character outside limited-C token grammar'),
+    ]
+    for source,line,column,message in failures:
+        (w/'test.c').write_bytes(source)
+        result=run(cozaic+['-c','test.c','-MMD'],w,status=1,settings=clean)
+        assert f'test.c:{line}:{column}: error: '.encode()+message in result.stderr,(source,result.stderr)
+        assert not result.stdout and kept==[(w/f).read_bytes() for f in ('test.o','test.d')]
+    command_line=run(cozaic+['-DS="quote"','-E','-P','test.c'],w,status=1,settings=clean)
+    assert b'invalid command-line integer macro' in command_line.stderr and not command_line.stdout
+
+if a.reference_root:
+    raw=(root/'usr/include/cpio.h').read_bytes()
+    assert hashlib.sha256(raw).hexdigest()=='fd1fdd0848156a84d2af916be5069cc688117b38f4d44012e19f02bd14b6a8a9'
+    assert raw.count(b'"070707"')==1
+    edited=raw.replace(b'"070707"',b'"070708"')
+    names=('IRUSR IWUSR IXUSR IRGRP IWGRP IXGRP IROTH IWOTH IXOTH ISUID ISGID ISVTX '
+           'ISBLK ISCHR ISDIR ISFIFO ISSOCK ISLNK ISCTG ISREG').split()
+    values=('0400 0200 0100 040 020 010 04 02 01 04000 02000 01000 '
+            '060000 020000 040000 010000 0140000 0120000 0110000 0100000').split()
+    def select_cpio(items):
+        return (b'unsigned cpio_flag(int n){\n'+b''.join(b'if(n==%d)return %s;\n'%(i,value.encode())
+               for i,value in enumerate(items))+b'return 0u;\n}\n')
+    source=b'#include "local/cpio.h"\n'+select_cpio(['C_'+n for n in names])
+    spelling=b'''#include "local/cpio.h"
+#define MAGIC_ALIAS MAGIC
+#define RAW(x) #x
+#define FORWARD(x) RAW(x)
+#define CAT(a,b) a##b
+#define MAGIC_tag 7
+#if !defined(MAGIC_ALIAS) || !defined(MAGIC)
+#error expected both definitions
+#endif
+const char *const magic_words[]={
+    MAGIC, MAGIC_ALIAS, RAW(MAGIC), RAW(MAGIC_ALIAS), FORWARD(MAGIC), FORWARD(MAGIC_ALIAS)
+};
+int cpio_paste(void){return CAT(MAGIC,_tag);}
+'''
+    driver=r'''#include <string.h>
+extern const char *const magic_words[];
+unsigned cpio_flag(int);
+int cpio_paste(void);
+int main(int argc,char **argv){
+    (void)argv;
+    static const unsigned mode[]={VALUES};
+    const char *magic=argc==2?"070708":"070707";
+    const char *quoted=argc==2?"\"070708\"":"\"070707\"";
+    const char *want[]={magic,magic,"MAGIC","MAGIC_ALIAS",quoted,quoted};
+    for(int i=0;i<20;i++)if(cpio_flag(i)!=mode[i])return 1;
+    for(int i=0;i<6;i++)if(strcmp(magic_words[i],want[i]))return 2;
+    return cpio_paste()!=7 || cpio_flag(-1)!=0 || cpio_flag(20)!=0;
+}
+'''.replace('VALUES',','.join(values))
+    if a.cpio_results:
+        out=a.cpio_results.resolve()
+        (out/'local').mkdir(parents=True,exist_ok=True)
+        for rel,data in (('local/cpio.h',raw),('cpio-edited.h',edited),('cpio-modes.c',source),
+                         ('cpio-spelling.c',spelling),('cpio-driver.c',driver.encode())):
+            (out/rel).write_bytes(data)
+    with tempfile.TemporaryDirectory(prefix='cozaic-pinned-cpio-') as tmp:
+        expanded={}
+        for lane,compiler in (('reference',gcc),('cozaic',cozaic)):
+            w=Path(tmp)/lane
+            (w/'local').mkdir(parents=True)
+            header=w/'local/cpio.h'
+            (w/'cpio-modes.c').write_bytes(source)
+            (w/'cpio-spelling.c').write_bytes(spelling)
+            (w/'cpio-driver.c').write_text(driver)
+            header.write_bytes(raw)
+            (w/'Makefile').write_text('''app: cpio-modes.o cpio-spelling.o cpio-driver.o
+	$(LINKER) -o $@ $^
+cpio-modes.o: cpio-modes.c
+	$(COMPILER) -c $< -MMD
+cpio-spelling.i: cpio-spelling.c local/cpio.h
+	$(COMPILER) -E -P $< > $@
+cpio-spelling.o: cpio-spelling.i
+	$(LINKER) -x cpp-output -c $< -o $@
+cpio-driver.o: cpio-driver.c
+	$(LINKER) -c $< -o $@
+-include cpio-modes.d
+''')
+            for f in w.rglob('*'):
+                if f.is_file():os.utime(f,(epoch,epoch))
+            cmd=[make,'-rR','--no-print-directory','app','COMPILER='+shlex.join(compiler),'LINKER='+oracle]
+            dep=b'cpio-modes.o: cpio-modes.c local/cpio.h\n'
+            run(cmd,w)
+            run(['./app'],w)
+            run([*cmd,'-q'],w)
+            obj=(w/'cpio-modes.o').read_bytes()
+            initial=(w/'cpio-spelling.i').read_bytes()
+            assert (w/'cpio-modes.d').read_bytes()==dep
+            outputs=('cpio-modes.o','cpio-spelling.o','cpio-spelling.i','cpio-driver.o','app')
+            for f in outputs:os.utime(w/f,(epoch+1,epoch+1))
+            header.write_bytes(edited);os.utime(header,(epoch+2,epoch+2))
+            run([*cmd,'-q'],w,status=1)
+            run(cmd,w);run(['./app','edited'],w);run([*cmd,'-q'],w)
+            assert {f for f in outputs if (w/f).stat().st_mtime_ns!=(epoch+1)*10**9}==set(outputs)-{'cpio-driver.o'}
+            after=(w/'cpio-spelling.i').read_bytes()
+            assert after!=initial and (w/'cpio-modes.o').read_bytes()==obj
+            assert (w/'cpio-modes.d').read_bytes()==dep
+            expanded[lane]=(initial,after)
+            if lane=='cozaic':
+                (w/'numeric.c').write_bytes(select_cpio(values))
+                for cc in [cozaic]+([baseline] if baseline else []):
+                    run(cc+['-c','numeric.c'],w,settings=clean)
+                    assert (w/'numeric.o').read_bytes()==obj
+                if a.cpio_results:
+                    for name,data in (('cpio-modes.o',obj),('cpio-raw.i',initial),('cpio-edited.i',after)):
+                        (out/name).write_bytes(data)
+        assert tuple(map(token.findall,expanded['cozaic']))==tuple(map(token.findall,expanded['reference']))
+    print('PASS pinned complete cpio.h: 20 mode constants, raw/forwarded spelling, and MAGIC-only Make rebuild')
 
 with tempfile.TemporaryDirectory(prefix='cozaic-character-macro-') as tmp:
     w=Path(tmp)

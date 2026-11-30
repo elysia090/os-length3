@@ -156,6 +156,36 @@ async function main(){
     throw Error(JSON.stringify(optional));
    results.ftpRecord.optional=optional.diagnostic;
   }
+  const cpio=process.env.CPIO_ORACLE_ARTIFACTS;
+  if(cpio){
+   const modes='cpio-modes.c', spelling='cpio-spelling.c', header='local/cpio.h';
+   const read=name=>fs.readFileSync(p.join(cpio,name),'utf8');
+   const spellSource=read(spelling), nativeModes=fs.readFileSync(p.join(cpio,'cpio-modes.o'));
+   const rawOffset=spellSource.indexOf('    MAGIC,')+4;
+   if(rawOffset<4)throw Error('missing original MAGIC use');
+   const before=spellSource.slice(0,rawOffset), line=before.split('\n').length,
+         column=before.length-before.lastIndexOf('\n');
+   results.cpio={};
+   for(const lane of ['raw','edited']){
+    const head=read(lane==='raw'?header:'cpio-edited.h'), mode=await req(modes,[[modes,read(modes)],[header,head]]);
+    if(mode.kind!=='object'||mode.dependencies.join('|')!==[modes,header].join('|')||
+       !Buffer.from(mode.object).equals(nativeModes))throw Error('unmatched pinned cpio mode object');
+    const expanded=read('cpio-'+lane+'.i'), literal=expanded.indexOf(lane==='raw'?'"070707"':'"070708"');
+    if(literal<0)throw Error('missing expected plain string spelling');
+    const pp=await req(spelling,[[spelling,spellSource],[header,head]],[literal+2]);
+    if(pp.kind!=='preprocessed'||pp.text!==expanded||pp.dependencies.join('|')!==[spelling,header].join('|')||
+       pp.locations.length!==1||pp.locations[0].file!==spelling||pp.locations[0].line!==line||
+       pp.locations[0].column!==column)throw Error('unmatched cpio spelling or origin '+JSON.stringify(pp));
+    const object=p.join(out,'cpio-'+lane+'.o'), intermediate=p.join(out,'cpio-'+lane+'.i'),
+          app=p.join(out,'verify-cpio-'+lane);
+    fs.writeFileSync(object,Buffer.from(mode.object));fs.writeFileSync(intermediate,pp.text);
+    cp.execFileSync(process.env.CC||'cc',[
+     p.join(cpio,'cpio-driver.c'),object,'-x','cpp-output',intermediate,'-o',app
+    ]);
+    cp.execFileSync(app,lane==='raw'?[]:['edited']);
+    results.cpio[lane]={object:h(Buffer.from(mode.object)),preprocessed:h(Buffer.from(pp.text)),origin:pp.locations[0]};
+   }
+  }
   const elf=process.env.ELF_ORACLE_ARTIFACTS, elfRoot='elf-flags.c', elfHeader='local/elf-em.h';
   const elfFiles=edited=>[
    [elfRoot,fs.readFileSync(p.join(elf,elfRoot),'utf8')],
@@ -481,6 +511,22 @@ async function main(){
     ['numericMissingHexDigits','0x']
    ].map(([key,word])=>[key,[[['main.c','#define N '+word+' /* case */\n']],
      'macro value must be a single integer or identifier token',{file:'main.c',line:1,column:11}]])),
+   ...Object.fromEntries([
+    ['stringMacroLong','#define S "01234567890123"\n',1,11,'string macro requires one unescaped ASCII literal'],
+    ['stringMacroEscape','#define S "a\\n"\n',1,11,'string macro requires one unescaped ASCII literal'],
+    ['stringMacroControl','#define S "\t"\n',1,11,'string macro requires one unescaped ASCII literal'],
+    ['stringMacroUnclosed','#define S "open\n',1,11,'string macro requires one unescaped ASCII literal'],
+    ['stringMacroPrefix','#define S L"x"\n',1,11,'macro value must be a single integer or identifier token'],
+    ['stringMacroTokens','#define S "x" "y"\n',1,15,'string macro permits only trivia'],
+    ['stringMacroCrossTail','#define S "x"/* across\n*/\n',1,14,'string macro permits only trivia'],
+    ['stringMacroConflict','#define S "new"\n#define S "old"\n',2,9,'conflicting macro definition'],
+    ['stringMacroCondition','#define S "bad"\n#if S\n#endif\n',2,5,'string literals are not allowed'],
+    ['stringMacroElif','#define S "bad"\n#if 0\n#elif S\n#endif\n',3,7,'string literals are not allowed'],
+    ['stringAliasDeadCondition','#define S "bad"\n#define A S\n#if 1 || A\n#endif\n',3,10,'string literals are not allowed'],
+    ['stringMacroNoCodegen','#define S "code"\nint f(void){return S[0];}\n',2,20,'character outside limited-C token grammar'],
+   ].map(([name,source,line,column,message])=>[name,[
+    [['main.c','#include "bad.h"\n'],['bad.h',source]],message,{file:'bad.h',line,column}
+   ]])),
    system:[[['main.c','#include <stdio.h>\n']],'only quoted'],
    escape:[[['main.c','#include "../nonexistent"\n']],'within the root'],
    argMacro:[[['main.c','#include "bad.h"\n'],['bad.h','#define F(x,...) (x)\nF(7)\n']],
@@ -791,6 +837,14 @@ async function main(){
   const over=await tokenLimit(1), overflow=over.diagnostic;
   if(over.kind!=='reject'||over.object||overflow.file!=='token-limit.h'||overflow.line!==4||
      overflow.column!==1||overflow.reason!=='token capacity exceeded')throw Error(JSON.stringify(over));
+  const quotedRoot='quoted-rebind.c';
+  const quotedReplay=await req(quotedRoot,[[quotedRoot,
+   '#define A S\n#define ID(x) x\n#define S "first"\nID(A)\n#undef S\n'+
+   "#define S '\\377'\n#if A < 0\nID(A)\n#endif\n#undef S\n#define S \"last\"\nA\n"
+  ]],[]);
+  if(quotedReplay.kind!=='preprocessed'||
+     JSON.stringify(quotedReplay.text.trim().split(/\n+/))!==JSON.stringify(['"first"',"'\\377'",'"last"']))
+   throw Error('stale quoted macro kind '+JSON.stringify(quotedReplay));
   const tokenReplay=await req('token_words.c',sources);
   if(tokenReplay.kind!=='object'||!Buffer.from(tokenReplay.object).equals(tokenObject))
    throw Error('stale typed token state after capacity exhaustion');
