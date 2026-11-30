@@ -5,7 +5,7 @@ enum { NAMED_PARAMS=8, ARG_SLOTS=NAMED_PARAMS+1, BODY_TOKENS=160,
        PLAN_TOKENS=16384, TAPE_TOKENS=8192, EXP_DEPTH=32, PASTE_SITES=8,
        NAMED_MASK=15, VARIADIC=16 };
 enum Kind { IDENTIFIER, NUMBER, LITERAL, PUNCT, STRINGIFIED };
-enum Flag { VERBATIM=1, BLOCKED=2, SPACE=4, PASTE_LEFT=8, PASTE_RIGHT=16 };
+enum Flag { VERBATIM=1, BLOCKED=2, SPACE=4, PASTE_LEFT=8, PASTE_RIGHT=16, PASTE_CHAIN=32 };
 
 typedef struct Quote Quote;
 typedef struct {
@@ -22,9 +22,9 @@ typedef struct { Token tok; U32 next; } Node;
 typedef struct { U32 head,tail; } List; /* indices are one-based */
 typedef struct { U32 head; U8 trailing; } Expanded;
 typedef struct {
-    Token middle;
-    U32 prefix,stop,suffix;
-    U8 present,leading,trailing;
+    Token first,last;
+    U32 prefix,prefix_stop,interior,interior_stop,suffix;
+    U8 edges,operands,leading,trailing;
 } Paste;
 typedef struct {
     const Function *fn; /* null for a bounded slice of one token tape */
@@ -230,9 +230,14 @@ const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad){
         if((t.kind==PUNCT&&t.text[0]=='#'&&t.length==2)||(digraph&&t.length==4)){
             if(!f.count||pending){fail(&c,op,"macro '##' requires an operand on each side");break;}
             Plan *left=plans+nplans-1;
-            if(left->flags&PASTE_RIGHT){fail(&c,op,"chained macro token pasting is unsupported");break;}
             if(left->kind==STRINGIFIED){fail(&c,op,"direct '#' and '##' composition is unsupported");break;}
-            if(sites==PASTE_SITES){fail(&c,op,"function macro admits at most eight token paste sites");break;}
+            if(left->flags&PASTE_RIGHT){
+                Plan *head=plans+f.first+tail_paste-1;
+                if(head->flags&PASTE_CHAIN){fail(&c,op,"macro token paste chain admits at most three operands");break;}
+                head->flags|=PASTE_CHAIN;pending=op;
+                continue;
+            }
+            if(sites==PASTE_SITES){fail(&c,op,"function macro admits at most eight token paste groups");break;}
             if(tail_paste)plans[f.first+tail_paste-1].next_paste=f.count;
             else f.first_paste=f.count;
             tail_paste=f.count;
@@ -298,10 +303,17 @@ static int read(Cursor *r,Token *out){
         }
         if(r->joining){
             const Paste *p=r->pastes-1;
+            if(r->joining==1&&p->edges==2){
+                r->joining=2;
+                r->node=p->interior;r->stop=p->interior_stop;r->after_arg=0;
+                *out=p->first;before=r->pads;r->pads=0;
+                break;
+            }
+            const int last=r->joining==2;
             r->joining=0;
             r->node=p->suffix;r->stop=0;r->after_arg=p->trailing;
-            if(p->present){
-                *out=p->middle;
+            if(p->edges){
+                *out=last?p->last:p->first;
                 before=r->pads;r->pads=r->node?0:r->after_arg;
                 break;
             }
@@ -312,9 +324,9 @@ static int read(Cursor *r,Token *out){
         const Plan *p=plans+r->fn->first+r->pos++;
         if(p->flags&PASTE_LEFT){
             const Paste *join=r->pastes++;
-            r->pos++; /* the right endpoint is part of this same site */
+            r->pos+=join->operands-1;
             r->pads=then_pad(r->pads,join->leading);
-            r->node=join->prefix;r->stop=join->stop;r->after_arg=0;
+            r->node=join->prefix;r->stop=join->prefix_stop;r->after_arg=0;
             r->joining=1;continue;
         }
         if(p->kind==STRINGIFIED){
@@ -460,24 +472,36 @@ static int lex_join(Context *c,const U8 *p,U32 length,U32 origin,Token *out){
     out->origin=origin;
     return 1;
 }
-static int join_tokens(Context *c,Token left,Token right,U32 origin,Token *out){
+static int has_token(Token t){return t.length||t.kind==STRINGIFIED;}
+static int appendable(Context *c,Token left,Token right,U32 origin){
     /* A quoted token is nonempty even before its spelling is needed.
      * A complete literal cannot extend at its right edge. */
     if(left.kind==LITERAL||left.kind==STRINGIFIED||
        (right.kind==STRINGIFIED&&(left.kind!=IDENTIFIER||!literal_prefix(left.text,left.length,'"')))){
         fail(c,origin,"macro token paste must form exactly one preprocessing token");return 0;
     }
+    return 1;
+}
+static int join_tokens(Context *c,Token left,Token right,Token third,U32 origin,Token *out){
+    if(!appendable(c,left,right,origin))return 0;
     const U32 room=PP_TEXT_CAP-ngenerated;
     U8 *const start=generated_bytes+ngenerated;
     Writer w={start,room};
     if(left.length>room||right.length>room-left.length||
+       third.length>room-left.length-right.length||
        !write_operand(c,&w,left)||!write_operand(c,&w,right)){
         fail(c,origin,"intermediate token paste exceeds 128 KiB");return 0;
     }
-    const U32 length=room-w.room;
-    if(!lex_join(c,start,length,origin,out))return 0;
+    if(!lex_join(c,start,room-w.room,origin,out))return 0;
+    if(has_token(third)){
+        /* C11 leaves association unspecified. Match the pinned oracle:
+         * validate the left reduction, append once, then validate again. */
+        if(!appendable(c,*out,third,origin))return 0;
+        if(!write_operand(c,&w,third)){fail(c,origin,"intermediate token paste exceeds 128 KiB");return 0;}
+        if(!lex_join(c,start,room-w.room,origin,out))return 0;
+    }
     out->flags=left.flags&SPACE;out->pads=left.pads;
-    ngenerated+=length;
+    ngenerated+=room-w.room;
     return 1;
 }
 static Token endpoint(const Plan *p,List arg,U32 origin,int left){
@@ -488,25 +512,48 @@ static Token endpoint(const Plan *p,List arg,U32 origin,int left){
     return (Token){.text=p->text,.length=p->length,.origin=origin,
                    .kind=p->kind,.flags=p->flags&SPACE};
 }
+static int reduce_paste(Context *c,Token a,Token b,Token third,U8 site,U32 origin,Token *out){
+    if(!has_token(a)){
+        a=b;b=third;third=(Token){0};
+        if(!has_token(a)){a=b;b=(Token){0};}
+        if(!has_token(a)){*out=a;return 1;}
+        a.flags=(a.flags&~SPACE)|(site&SPACE);
+        a.pads=0; /* remove an empty left side's right outside boundary */
+    }else if(!has_token(b)){
+        b=third;third=(Token){0};
+    }
+    if(!has_token(b)){*out=a;return 1;}
+    return join_tokens(c,a,b,third,origin,out);
+}
+static List operand(const Plan *p,const Argument args[ARG_SLOTS]){
+    return p->param?args[p->param-1].pasted:(List){0};
+}
 static int prepare_pastes(Context *c,const Function *f,const Argument args[ARG_SLOTS],
                          U32 origin,Paste out[PASTE_SITES]){
     for(U32 i=f->first_paste;i;){
-        const Plan *left=plans+f->first+i-1,*right=left+1;
-        const List a=left->param?args[left->param-1].pasted:(List){0};
-        const List b=right->param?args[right->param-1].pasted:(List){0};
-        const Token x=endpoint(left,a,origin,1),y=endpoint(right,b,origin,0);
-        const int has_x=x.length||x.kind==STRINGIFIED,has_y=y.length||y.kind==STRINGIFIED;
-        *out=(Paste){.prefix=a.head!=a.tail?a.head:0,.stop=a.tail,
-                     .suffix=b.head?tape[b.head-1].next:0,.present=has_x||has_y,
+        const Plan *left=plans+f->first+i-1,*middle=left+1;
+        const U32 operands=(left->flags&PASTE_CHAIN)?3:2;
+        const Plan *right=left+operands-1;
+        const List a=operand(left,args),b=operand(middle,args);
+        const List tail=operands==3?operand(right,args):b;
+        const Token x=endpoint(left,a,origin,1),y=endpoint(middle,b,origin,0);
+        const Token z=operands==3?endpoint(right,tail,origin,0):(Token){0};
+        *out=(Paste){.prefix=a.head!=a.tail?a.head:0,.prefix_stop=a.tail,
+                     .suffix=tail.head?tape[tail.head-1].next:0,.operands=(U8)operands,
                      .leading=left->param?pad(left->flags&SPACE):0,
                      .trailing=right->param?PAD_FENCE:0};
-        if(has_x&&has_y){
-            if(!join_tokens(c,x,y,origin,&out->middle))return 0;
-        }else if(has_x)out->middle=x;
-        else if(has_y){
-            out->middle=y;
-            out->middle.flags=(y.flags&~SPACE)|(left->flags&SPACE);
-            out->middle.pads=0; /* discard the right operand's outside boundary */
+        if(operands==3&&b.head!=b.tail){
+            /* These seams touch different middle tokens and do not need
+             * a joined intermediate. Borrow the strict middle interior. */
+            const U32 next=tape[b.head-1].next;
+            out->interior=next!=b.tail?next:0;out->interior_stop=b.tail;
+            out->edges=2;
+            if(!reduce_paste(c,x,y,(Token){0},left->flags,origin,&out->first)||
+               !reduce_paste(c,endpoint(middle,b,origin,1),z,(Token){0},middle->flags,origin,&out->last))
+                return 0;
+        }else {
+            if(!reduce_paste(c,x,y,z,left->flags,origin,&out->first))return 0;
+            out->edges=has_token(out->first);
         }
         ++out;i=left->next_paste;
     }

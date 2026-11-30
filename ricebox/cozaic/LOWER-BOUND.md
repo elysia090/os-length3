@@ -999,3 +999,81 @@ after a bad splice. Independently linking gives 71; only the affected
 Make translation unit and its downstream app rebuild after an edit
 that changes the result to 79. Other macro contracts keep checking
 their exact owned-output behavior.
+
+## One three-operand C11 paste chain
+
+**Scope and observation.** Add exactly one connected seam to the
+previous pair, admitting two or three adjacent operands in each of
+up to eight disjoint groups. C11 leaves paste order unspecified;
+this slice chooses the left-first order exercised by the pinned
+GCC 16.2 oracle, not every compiler's result on order-sensitive
+input. Each new token, including an intermediate, must be a valid
+token of the existing bounded ASCII preprocessing lexer, with the
+existing reserved-name policy. The shared output, diagnostics,
+origin/depfile guarantees and previous grammar exclusions remain.
+
+**Derivation by middle length.** Let `A = A' ++ [a]` and
+`D = [d] ++ D'` at the outer sides, using empty boundary markers
+when needed. If the middle has at least two tokens, let
+`B = [b₀] ++ B' ++ [b₁]`. Substituting the pair rule twice yields
+
+```text
+A' ++ P(a,b₀) ++ B' ++ P(b₁,d) ++ D'
+```
+
+Those two joins touch different tokens, so no combined intermediate
+or traversal to rebuild `B'` is required. If the middle is empty
+or a singleton `b`, substitution instead gives
+`A' ++ P(P(a,b),d) ++ D'`. Apply the marker identities to remove
+empty entries, then take the ordered list of zero to three nonempty
+facing spellings `e₀,…,eᵣ`. Zero entries emit no token; one borrows
+its spelling. Two require one successful join predicate. Three
+require both
+`validOne(e₀ ++ e₁)` and `validOne(e₀ ++ e₁ ++ e₂)`.
+
+The prefix predicate cannot be inferred from the final predicate:
+`(% , : , %:)` and `(%: , % , :)` have the same proposed final
+spelling `%:%:`. The first prefix is a single token and the second
+is not. Changing only the final entry can likewise make a valid
+prefix fail late: `(a,b,c)` produces `abc` but `(a,b,+)` is
+rejected. With `(1,e,+)`, left-first yields the preprocessing
+number `1e+`, whereas right-first would fail on `e+`. The
+implementation does not rescan a successfully formed intermediate
+as a macro name until reductions are finished.
+
+**Attaining the fresh-byte bound.** For a nontrivial collapsed join,
+the defined bytes of the fresh contiguous result are
+`Σ len(eᵢ)`, not `len(e₀)+len(e₁) + Σ len(eᵢ)`. Write the first
+two operands into one extent, validate its exact current prefix,
+extend that same extent once with the third operand, and validate
+again. The split-middle case uses two such independent extents
+instead, each with its own endpoints. No prefix move is needed.
+The implementation reuses the bounded generated-token arena and
+source/token cursor; failed validation never publishes a partial
+result. A fused lexer could check both necessary logical boundaries
+without two distinct call instructions; this proof does not bound
+the number of byte reads, metadata copies, real instructions or
+wall time. There is no old route or fallback for admitted chains.
+
+**Instruction and integration witness.** Native `-E -P -x c -`
+on `C(1,e,+)`, `C(a b,c d e,f g)`, `C(a,,c)`, `C(,,t)`
+and `C(,,)` observes five groups, six reductions, four new
+joined spans, five exact lexer entries and nine glue bytes.
+The normal final emitter separately performs twelve appends
+of seventeen bytes. The rejected `C(%:,%,:)` validates the
+three-byte prefix, enters neither the third-operand writer nor
+the final lexer, and produces no stdout. In the uninstrumented
+GCC 14.2 native compiler, the two relevant lexer edges are
+`0xa15f` and `0xa207`, with the guarded third append at
+`0xa1d7`. In the actual Clang/lld 19.1.7 wasm module these are
+`0x17d93`, `0x17e7b`, and `0x17e28`, respectively.
+These addresses identify this particular pair of builds.
+
+Pinned `symcat.h` supplies the actual `CONCAT3`/`XCONCAT3`
+input definitions. The strict GCC and Make fixtures exercise
+direct vs ordinary-wrapped expansion, placemarkers, an independent
+middle span, literal prefixes and the two invalid boundaries.
+The new 888-byte object from the browser Worker matches all
+native bytes and links to 155, then Make recompiles only its
+dependent translation unit and links to 159 after the header edit.
+Earlier fixture objects and the quoted PP result stay identical.

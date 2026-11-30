@@ -181,16 +181,17 @@ a parameter or a standalone backslash in rendered input is rejected.
 The generated token maps to the invocation, not to new source columns.
 This is shared preprocessing support, not C string-value code generation.
 
-Disjoint `a ## b` or `a %:%: b` sites in function macro
-replacements paste only the two facing tokens of the unexpanded
-operands. An empty argument is an identity; two empty sides produce
-no token. The pasted spelling must be one ASCII preprocessing token.
+Pairs and three-operand chains of `##` (or `%:%:`) in function
+macro replacements paste only facing tokens of the unexpanded
+operands. An empty argument is an identity; all-empty operands produce
+no token. Reduction is left to right, matching the pinned GCC;
+each intermediate must be one ASCII preprocessing token.
 It then enters ordinary replacement rescan: the result may be a
 macro name, but a generated `##` token is not a new paste site.
 Literal prefixes are recognized in preprocessing mode, without
 adding string-value code generation. Up to eight disjoint sites
-may occur in one definition. Chained sites, object-macro pasting,
-and direct `#`/`##` composition are unsupported in this slice.
+or chains may occur in one definition. Longer chains, object-macro
+pasting, and direct `#`/`##` composition are unsupported in this slice.
 
 Writable and const 32-bit external data use ELF object symbols and
 GOT-relative references. Definitions require an explicit integer literal.

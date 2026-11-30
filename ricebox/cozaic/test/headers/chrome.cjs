@@ -139,18 +139,21 @@ async function main(){
   cp.execFileSync(process.env.CC||'cc',[vaDriver,vaObject,'-o',verifyVa]);
   cp.execFileSync(verifyVa);
   results.variadic={sha:h(vaBytes),deps:va.dependencies,bytes:vaBytes.length,actual:35};
-  const pasted=await req('paste.c',sources);
-  if(pasted.kind!=='object'||pasted.dependencies.join('|')!=='paste.c|local/paste.h')
-   throw Error(JSON.stringify(pasted));
-  const pasteBytes=Buffer.from(pasted.object), pasteObject=p.join(out,'paste.o');
-  if(!pasteBytes.equals(fs.readFileSync(p.join(HEADER_NATIVE,'paste.o'))))
-   throw Error('unmatched native/browser token paste object');
-  fs.writeFileSync(pasteObject,pasteBytes);
-  const pasteDriver=p.join(out,'paste-driver.c'), verifyPaste=p.join(out,'verify-paste');
-  fs.writeFileSync(pasteDriver,'unsigned paste_value(void); int main(void){return paste_value()!=71u;}\n');
-  cp.execFileSync(process.env.CC||'cc',[pasteDriver,pasteObject,'-o',verifyPaste]);
-  cp.execFileSync(verifyPaste);
-  results.paste={sha:h(pasteBytes),deps:pasted.dependencies,bytes:pasteBytes.length,actual:71};
+  const pasteCases=[['paste',71],['paste_chain',155]];
+  for(const [stem,expected] of pasteCases){
+   const pasted=await req(stem+'.c',sources), deps=[stem+'.c','local/'+stem+'.h'];
+   if(pasted.kind!=='object'||pasted.dependencies.join('|')!==deps.join('|'))
+    throw Error(JSON.stringify(pasted));
+   const pasteBytes=Buffer.from(pasted.object), pasteObject=p.join(out,stem+'.o');
+   if(!pasteBytes.equals(fs.readFileSync(p.join(HEADER_NATIVE,stem+'.o'))))
+    throw Error('unmatched native/browser token paste object '+stem);
+   fs.writeFileSync(pasteObject,pasteBytes);
+   const pasteDriver=p.join(out,stem+'-driver.c'), verifyPaste=p.join(out,'verify-'+stem), sym=stem+'_value';
+   fs.writeFileSync(pasteDriver,`unsigned ${sym}(void); int main(void){return ${sym}()!=${expected}u;}\n`);
+   cp.execFileSync(process.env.CC||'cc',[pasteDriver,pasteObject,'-o',verifyPaste]);
+   cp.execFileSync(verifyPaste);
+   results[stem]={sha:h(pasteBytes),deps,bytes:pasteBytes.length,actual:expected};
+  }
   const pp=fs.readFileSync(p.join(HEADER_NATIVE,'stringify.i'),'utf8');
   const label='"alpha += beta"', at=pp.indexOf(label);
   if(at<0)throw Error('missing literal');
@@ -185,8 +188,12 @@ async function main(){
                    'character outside limited-C token grammar',{file:'bad.h',line:2,column:21}],
    invalidPaste:[[['main.c','#include "bad.h"\n'],['bad.h','#define CAT(a,b) a ## b\nCAT(+,/)\n']],
                  'macro token paste must form exactly one',{file:'bad.h',line:2,column:1}],
-   chainedPaste:[[['main.c','#include "bad.h"\n'],['bad.h','#define C(a,b,c) a ## b ## c\n']],
-                 'chained macro token pasting',{file:'bad.h',line:1,column:25}],
+   longPasteChain:[[['main.c','#include "bad.h"\n'],['bad.h','#define C(a,b,c,d) a ## b ## c ## d\n']],
+                   'chain admits at most three operands',{file:'bad.h',line:1,column:32}],
+   invalidPastePrefix:[[['main.c','#include "bad.h"\n'],['bad.h','#define C(a,b,c) a ## b ## c\nC(%:,%,:)\n']],
+                       'macro token paste must form exactly one',{file:'bad.h',line:2,column:1}],
+   invalidPasteEnd:[[['main.c','#include "bad.h"\n'],['bad.h','#define C(a,b,c) a ## b ## c\nC(a,b,+)\n']],
+                    'macro token paste must form exactly one',{file:'bad.h',line:2,column:1}],
    cycle:[[['main.c','#include "nested.h"\n'],['nested.h','#include "nested.h"\n']],'include cycle'],
    missing:[[['main.c','#include "not-provided.h"\n']],'missing supplied'],
    diag:[[['main.c','#include "bad.h"\n'],['bad.h','#define Y 4u\nunsigned f(void){return J;}']],
@@ -221,9 +228,11 @@ async function main(){
   const repeatVa=await req('variadic.c',sources);
   if(repeatVa.kind!=='object'||h(Buffer.from(repeatVa.object))!==results.variadic.sha)
    throw Error('stale variadic state after rejected input');
-  const repeatPaste=await req('paste.c',sources);
-  if(repeatPaste.kind!=='object'||h(Buffer.from(repeatPaste.object))!==results.paste.sha)
-   throw Error('stale token paste state after rejected input');
+  for(const [stem] of pasteCases){
+   const repeatPaste=await req(stem+'.c',sources);
+   if(repeatPaste.kind!=='object'||h(Buffer.from(repeatPaste.object))!==results[stem].sha)
+    throw Error('stale token paste state after rejected input '+stem);
+  }
   await checkQuote();
   const repeatCond=await req('conditions.c',sources);
   if(repeatCond.kind!=='object'||h(Buffer.from(repeatCond.object))!==results.conditions.sha)
