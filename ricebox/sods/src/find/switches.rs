@@ -43,22 +43,33 @@ pub(super) fn switch_targets(elf: &Elf, blocks: &[Block], start: u64, end: u64, 
             }
         }
         for (head, indexed) in candidates.drain(..) {
-            let table = indexed.address.or_else(|| {
-                if precise {
-                    let (pred, info) = flow.get_or_insert_with(|| (predecessors(blocks), InstructionInfoFactory::new()));
-                    if let Some(address) = reaching_base(elf, blocks, pred, head, indexed.base, read, info) {
-                        return Some(address);
-                    }
-                }
-                only_lea(elf, blocks, indexed.base, read)
-            });
-            let Some(table) = table else { continue };
-            let bound = match indexed.index {
-                IndexBound::Mask(entries) => Some(entries),
+            let bound = match &indexed.index {
+                IndexBound::Mask(entries) => Some(*entries),
                 IndexBound::Incoming(input) => bound_of(elf, blocks, blocks[head].start, input, head != k, read),
                 IndexBound::Unknown => None,
             };
             if head != k && bound.is_none() { continue; }
+            let mut table = indexed.address;
+            if table.is_none() && precise {
+                let (pred, info) = flow.get_or_insert_with(|| (predecessors(blocks), InstructionInfoFactory::new()));
+                let bases = reaching_bases(elf, blocks, pred, head, indexed.base, read, info);
+                if let [address] = bases.as_slice() { table = Some(*address); }
+                if bases.len() > 1 && indexed.relative {
+                    // Conflicting constants can arise from overlap or different uses of the same register.
+                    // Require a full bounded read-only table for exactly one of the witnessed bases.
+                    let exact = match &indexed.index {
+                        IndexBound::Mask(entries) if entries.is_power_of_two() => Some(*entries),
+                        IndexBound::Incoming(input) => bound_of(elf, blocks, blocks[head].start, input, true, read),
+                        _ => None,
+                    };
+                    if let Some(entries) = exact {
+                        if let Some(targets) = unique_bounded_targets(elf, &bases, entries as usize) { out.extend(targets); }
+                        continue;
+                    }
+                }
+            }
+            let table = table.or_else(|| only_lea(elf, blocks, indexed.base, read));
+            let Some(table) = table else { continue };
             for k in 0..bound.unwrap_or(TABLE_ENTRIES) {
                 let target = if indexed.relative { elf.read_i32(table + 4 * k).map(|e| table.wrapping_add(e as i64 as u64)) }
                     else { elf.read_u64(table + 8 * k) };
@@ -211,14 +222,14 @@ fn predecessors(blocks: &[Block]) -> Vec<Vec<usize>> {
 
 /// Only definitions that can reach this switch over direct edges are relevant.
 /// Follow each predecessor at most once and stop its walk at the last write.
-fn reaching_base(elf: &Elf, blocks: &[Block], pred: &[Vec<usize>], block: usize, register: Register,
-                 read: &mut Vec<Instruction>, info: &mut InstructionInfoFactory) -> Option<u64> {
+fn reaching_bases(elf: &Elf, blocks: &[Block], pred: &[Vec<usize>], block: usize, register: Register,
+                  read: &mut Vec<Instruction>, info: &mut InstructionInfoFactory) -> Vec<u64> {
     let register = register.full_register();
     let preserved = matches!(register, Register::RBX | Register::RBP | Register::RSP |
         Register::R12 | Register::R13 | Register::R14 | Register::R15);
     let mut seen = vec![false; blocks.len()];
     let mut todo = pred[block].clone();
-    let mut address = None;
+    let mut addresses = Vec::new();
     while let Some(k) = todo.pop() {
         if std::mem::replace(&mut seen[k], true) { continue; }
         let b = &blocks[k];
@@ -229,14 +240,38 @@ fn reaching_base(elf: &Elf, blocks: &[Block], pred: &[Vec<usize>], block: usize,
             matches!(used.access(), OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite)));
         if let Some(i) = definition {
             if let Some(at) = lea(i, register) {
-                if address.is_some_and(|previous| previous != at) { return None; }
-                address = Some(at);
+                if !addresses.contains(&at) { addresses.push(at); }
             }
         } else {
             todo.extend_from_slice(&pred[k]);
         }
     }
-    address
+    addresses
+}
+
+fn unique_bounded_targets(elf: &Elf, bases: &[u64], entries: usize) -> Option<Vec<u64>> {
+    let mut found = None;
+    let mut targets = Vec::new();
+    for &base in bases {
+        let bytes = elf.segments.iter().filter(|s| !s.writable).find_map(|s| {
+            let start = usize::try_from(base.checked_sub(s.vaddr)?).ok()?;
+            s.data.get(start..start.checked_add(entries.checked_mul(4)?)?)
+        });
+        let Some(bytes) = bytes else { continue };
+        targets.clear();
+        targets.reserve(entries);
+        for b in bytes.chunks_exact(4) {
+            let delta = i32::from_le_bytes(b.try_into().unwrap()) as i64;
+            let target = base.wrapping_add(delta as u64);
+            if !elf.is_code(target) { break; }
+            targets.push(target);
+        }
+        if targets.len() == entries {
+            if found.is_some() { return None; }
+            found = Some(std::mem::take(&mut targets));
+        }
+    }
+    found
 }
 
 /// The constant `register` holds where the function puts it in one place only (`lea register, [rip + constant]`) and
@@ -258,14 +293,14 @@ fn only_lea(elf: &Elf, blocks: &[Block], register: Register, read: &mut Vec<Inst
 
 /// How many entries the table read at block `at` has, from `cmp I, N` then `ja` past it or `jbe` to it in a block
 /// that goes on to `at`.
-fn bound_of(elf: &Elf, blocks: &[Block], at: u64, input: IndexInput, verify_width: bool, read: &mut Vec<Instruction>) -> Option<u64> {
+fn bound_of(elf: &Elf, blocks: &[Block], at: u64, input: &IndexInput, verify_width: bool, read: &mut Vec<Instruction>) -> Option<u64> {
     blocks.iter().find_map(|p| {
         let Exit::Branch { taken, fall } = p.exit else { return None };
         if taken != at && fall != at { return None; }
         p.decode(elf, read);
         let [before @ .., cmp, jcc] = read.as_slice() else { return None };
         let to_table = (jcc.mnemonic() == Mnemonic::Ja && fall == at) || (jcc.mnemonic() == Mnemonic::Jbe && taken == at);
-        let same = match &input {
+        let same = match input {
             IndexInput::Register {name, width} => {
                 let compared = cmp.op0_register().size();
                 let zeroed = || {
@@ -320,4 +355,42 @@ fn a_dispatch_split_at_a_fallthrough_leader_keeps_its_guarded_table() {
     targets.clear();
     switch_targets(&elf, &[narrow_guard, prefix, dispatch], base, base + 0x2b, true, &mut decode, &mut targets);
     assert!(targets.is_empty(), "a narrow compare alone cannot bound a 64-bit index");
+}
+
+
+#[cfg(test)]
+#[test]
+fn bounded_dispatch_selects_only_the_complete_reaching_table() {
+    use crate::x86::decode_all;
+
+    let base = 0x8000;
+    let mut code = vec![
+        0x75, 9, // jne to the other definition
+        0x48, 0x8d, 0x1d, 0x1f, 0, 0, 0, 0xeb, 7, // lea rbx,[rip+good]; jmp guard
+        0x48, 0x8d, 0x1d, 0x22, 0, 0, 0, // other: lea rbx,[rip+bad]
+        0x48, 0x83, 0xf8, 2, 0x77, 0x0c, // cmp rax, 2; ja default
+        0x48, 0x63, 0x04, 0x83, 0x48, 0x01, 0xd8, 0xff, 0xe0, // movsxd/add/jmp
+        0xc3, 0xc3, 0xc3, 0xc3, 0xcc, 0xcc, 0xcc,
+    ];
+    assert_eq!(code.len(), 0x28);
+    for at in [0x21i32, 0x22, 0x23] { code.extend((at - 0x28).to_le_bytes()); }
+    // First slot is plausible; the full three-slot witness rules this base out.
+    for at in [0x24i32, 0x1000, 0x23] { code.extend((at - 0x34).to_le_bytes()); }
+    let b = |start: usize, end: usize, exit| Block::of(base + start as u64,
+        &decode_all(&code[start..end], base + start as u64), exit);
+    let entry = b(0, 2, Exit::Branch { taken: base + 0x0b, fall: base + 2 });
+    let good = b(2, 0x0b, Exit::Jump(base + 0x12));
+    let bad = b(0x0b, 0x12, Exit::Fall(base + 0x12));
+    let guard = b(0x12, 0x18, Exit::Branch { taken: base + 0x24, fall: base + 0x18 });
+    let dispatch = b(0x18, 0x21, Exit::IndirectJump);
+    let mut both = code.clone();
+    both[0x38..0x3c].copy_from_slice(&(0x22i32 - 0x34).to_le_bytes());
+    assert_eq!(unique_bounded_targets(&Elf::of_code(base, both), &[base + 0x28, base + 0x34], 3), None);
+    let mut elf = Elf::of_code(base, code);
+    let mut decode = Vec::new();
+    let mut targets = Vec::new();
+    switch_targets(&elf, &[entry, good, bad, guard, dispatch], base, base + 0x28, true, &mut decode, &mut targets);
+    assert_eq!(targets, [base + 0x21, base + 0x22, base + 0x23]);
+    elf.segments[0].writable = true;
+    assert_eq!(unique_bounded_targets(&elf, &[base + 0x28, base + 0x34], 3), None);
 }

@@ -217,3 +217,21 @@ test('published Forge can compile and run an optimized floating-point program', 
   await expect(out).toContainText(/^FLOAT_RUN_\d+$/m, {timeout: 85_000});
   expect(await out.textContent()).toMatch(/^FLOAT_LINK_0\n87\.6\nFLOAT_RUN_0$/m);
 });
+
+test('published Forge can round-trip a ZIP and start OpenSSH without a network connection', async ({app}) => {
+  test.setTimeout(130_000);
+  await watch(app.page.context());
+  await app.page.reload();
+  await app.settled();
+  await app.newRepo.openInForge();
+  await requirePrompt(app);
+  // These command-line switches read relocated tables whose bases were hoisted into callee-saved registers.
+  await app.forge.run(
+    "printf 'zip-payload\\n' > archive-input; zip -q probe.zip archive-input && unzip -p probe.zip archive-input; " +
+    "printf 'ZIP_STATUS_%d\\n' \"$?\"; ssh -V; printf 'SSH_STATUS_%d\\n' \"$?\"");
+  const out = app.forge.prompt.locator('.term-out');
+  await expect(out).toContainText(/^SSH_STATUS_\d+$/m, {timeout: 85_000});
+  const text = await out.textContent();
+  expect(text).toMatch(/^zip-payload\nZIP_STATUS_0$/m);
+  expect(text).toMatch(/^OpenSSH_[\d.]+[^\n]*\nSSH_STATUS_0$/m);
+});
