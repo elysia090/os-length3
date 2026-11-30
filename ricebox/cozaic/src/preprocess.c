@@ -154,9 +154,12 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end){
                 /* Preserve preprocessing token separation at the replacement
                  * boundaries (no token-pasting extension). */
                 static const U8 gap=' ';
-                put(&gap,1,q->file,id,0);
+                const U8 last=m->value[m->value_n-1];
+                if(id&&p[id-1]=='.')put(&gap,1,q->file,id,0);
                 put(m->value,m->value_n,q->file,id,0);
-                put(&gap,1,q->file,id,0);
+                if(a<end&&(p[a]=='.'||((p[a]=='+'||p[a]=='-')&&
+                   (last=='e'||last=='E'||last=='p'||last=='P'))))
+                    put(&gap,1,q->file,id,0);
                 base=a;
             }
         }else a++;
@@ -213,6 +216,27 @@ U32 pp_begin(U32 n){
         error(NO_FILE,0,"bad root source name");return status;
     }
     needed[n]=0;return status;
+}
+/* A driver-supplied NAME=INTEGER is the same macro as a source define.
+ * Accept it only before the root file is handed to the state machine. */
+int pp_define(const char *definition,U32 n){
+    U8 input[MAC_NAME+MAC_VALUE];
+    if(status!=PP_NEED||nfile||!n||n>=sizeof input){
+        error(NO_FILE,0,"invalid command-line integer macro");return 0;
+    }
+    U32 equals=n;
+    for(U32 i=0;i<n;i++){
+        U8 c=(U8)definition[i];
+        if(c=='='&&equals==n)equals=i;
+        else if(!ident(c)&&!dec(c)){error(NO_FILE,0,"invalid command-line integer macro");return 0;}
+        input[i]=c;
+    }
+    if(equals==n){
+        if(n+2>sizeof input){error(NO_FILE,0,"invalid command-line integer macro");return 0;}
+        input[n++]=' ';input[n++]='1';
+    }else input[equals]=' ';
+    define_integer(input,0,n,NO_FILE);
+    return !err;
 }
 const char *pp_needed(void){return (const char*)needed;}
 U8 *pp_dst(void){return raw+nraw;}

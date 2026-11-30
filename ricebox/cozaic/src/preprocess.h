@@ -4,6 +4,7 @@
 enum { PP_ERROR, PP_NEED, PP_READY, PP_PATH_CAP=512, PP_FILES=64 };
 unsigned char *pp_root(void);
 unsigned pp_begin(unsigned name_size);
+int pp_define(const char *definition, unsigned size);
 const char *pp_needed(void);
 unsigned char *pp_dst(void);
 unsigned pp_limit(void);

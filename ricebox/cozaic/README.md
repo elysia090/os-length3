@@ -97,5 +97,10 @@ The tests link GCC and Cozaic definitions and references in both
 directions, in an ordinary PIE and a shared library.
 
 This does not implement system headers, include guards, `-I`, function-like
-macros, general preprocessing, aggregate ABI, tentative/array data definitions, `-E`,
-`-S`, linking, or C++.
+macros, general preprocessing, aggregate ABI, tentative/array data definitions,
+assembly mode `-S`, linking, or C++.
+
+The narrow `-E -P` mode emits preprocessed source from the same state
+machine with optional `-DNAME[=INTEGER]`. Its standard-input form requires
+`-x c -`; standard input cannot request other files. This promise covers
+the admitted tokens, not GCC's exact whitespace or unimplemented directives.

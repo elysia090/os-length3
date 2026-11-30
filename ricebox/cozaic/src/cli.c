@@ -23,7 +23,9 @@ enum { OUTPUT_CAP = 512 * 1024, PATH_CAP = 4096 };
 
 typedef struct {
     const char *input, *object, *dep;
-    bool mmd;
+    bool mmd, preprocess, no_markers, language_c;
+    unsigned ndefs;
+    const char *defs[128];
     char object_name[PATH_CAP], dep_name[PATH_CAP];
 } Options;
 
@@ -37,7 +39,7 @@ typedef struct {
 } Target;
 
 static void usage(void) {
-    fputs("usage: cozaic -c input.c [-o file.o] [-MMD [-MF file.d]]\n", stderr);
+    fputs("usage: cozaic -c input.c [-o file.o] [-MMD [-MF file.d]]\n       cozaic -E -P [-DNAME[=INTEGER]] [-x c] FILE.c|-\n", stderr);
 }
 static bool badarg(const char *s) {
     fprintf(stderr, "cozaic: %s\n", s);
@@ -88,6 +90,18 @@ static bool options(int argc, char **argv, Options *o) {
         if (strcmp(a,"-c")==0) {
             if (c_opt) return badarg("duplicate -c");
             c_opt=true;
+        } else if (strcmp(a,"-E")==0 || strcmp(a,"-P")==0) {
+            bool *flag=a[1]=='E'?&o->preprocess:&o->no_markers;
+            if(*flag)return badarg("duplicate preprocessing flag");
+            *flag=true;
+        } else if (strcmp(a,"-x")==0) {
+            if(o->language_c||++i>=argc||strcmp(argv[i],"c")!=0)return badarg("-x requires c");
+            o->language_c=true;
+        } else if (a[0]=='-'&&a[1]=='D') {
+            if(o->ndefs==128)return badarg("too many command-line macros");
+            if(a[2])o->defs[o->ndefs++]=a+2;
+            else if(++i<argc&&*argv[i])o->defs[o->ndefs++]=argv[i];
+            else return badarg("-D needs a macro name");
         } else if (strcmp(a,"-MMD")==0) {
             if (o->mmd) return badarg("duplicate -MMD");
             o->mmd=true;
@@ -97,18 +111,25 @@ static bool options(int argc, char **argv, Options *o) {
             if (*slot) return badarg(dep ? "duplicate -MF" : "duplicate -o");
             if (++i>=argc || !path_ok(argv[i])) return badarg(dep ? "-MF needs a file path" : "-o needs a file path");
             *slot=argv[i];
-        } else if (a[0]=='-') {
-            return badarg("unsupported option (only -c, -o, -MMD and -MF)");
+        } else if (a[0]=='-'&&a[1]) {
+            return badarg("unsupported option");
         } else {
             if (o->input) return badarg("expected only one C source file");
-            if (!path_ok(a)) return badarg("invalid input file path");
+            if (strcmp(a,"-")!=0&&!path_ok(a)) return badarg("invalid input file path");
             o->input=a;
         }
     }
-    if (!c_opt || !o->input) return badarg("-c and one C source file are required");
+    if (!o->input) return badarg("one C source file is required");
+    if(o->preprocess){
+        if(c_opt||!o->no_markers||o->object||o->dep||o->mmd)return badarg("-E requires -P and cannot be combined with object output");
+        if(strcmp(o->input,"-")==0)return o->language_c||badarg("standard input requires -x c");
+    }else if(!c_opt||o->no_markers||o->language_c||o->ndefs){
+        return badarg("-c and one named C source are required for object output");
+    }
     const char *base=basename_of(o->input);
     const size_t len=strlen(base);
     if (len<=2 || !suffix(base,".c")) return badarg("input must have a nonempty name ending in .c");
+    if(o->preprocess)return true;
     if (o->dep&&!o->mmd) return badarg("-MF requires -MMD");
     if (!o->object) {
         memcpy(o->object_name,base,len+1);
@@ -359,27 +380,49 @@ int main(int argc, char **argv) {
     unsigned loaded=0;
     bool done=false;
     int dir=-1;
-    const char *root=basename_of(opt.input);
+    const bool from_stdin=strcmp(opt.input,"-")==0;
+    const char *root=from_stdin?"stdin.c":basename_of(opt.input);
     char prefix[PATH_CAP],shown[PATH_CAP];
-    size_t pre=(size_t)(root-opt.input),root_n=strlen(root);
+    size_t pre=from_stdin?0:(size_t)(root-opt.input),root_n=strlen(root);
     memcpy(prefix,opt.input,pre);prefix[pre]=0;
     if(root_n>=PP_PATH_CAP){fputs("cozaic: root source leaf too long\n",stderr);goto end;}
-    dir=open(pre?prefix:".",O_RDONLY|O_CLOEXEC|O_DIRECTORY);
-    if(dir<0){syserr("open root source directory",opt.input);goto end;}
+    if(!from_stdin){
+        dir=open(pre?prefix:".",O_RDONLY|O_CLOEXEC|O_DIRECTORY);
+        if(dir<0){syserr("open root source directory",opt.input);goto end;}
+    }
     memcpy(pp_root(),root,root_n);
     unsigned state=pp_begin((unsigned)root_n);
+    for(unsigned i=0;i<opt.ndefs;i++){
+        size_t len=strlen(opt.defs[i]);
+        if(len>PATH_CAP||!pp_define(opt.defs[i],(unsigned)len)){
+            emit_diag(prefix,opt.input,pp_error()?pp_error():"invalid command-line integer macro");
+            goto end;
+        }
+    }
     while(state==PP_NEED){
         const char *relative=pp_needed();
         if(loaded>=PP_FILES||pre+strlen(relative)>=sizeof shown){fputs("cozaic: source dependency path or count exceeds limit\n",stderr);goto end;}
         strcpy(shown,prefix);strcpy(shown+pre,relative);
         if(opt.mmd&&!make_path_ok(shown)){fputs("cozaic: dependency path is not literal Make-safe\n",stderr);goto end;}
         unsigned count=0;
-        if(read_source(dir,relative,shown,pp_dst(),pp_limit(),&count,in+loaded)<0)goto end;
+        if(from_stdin){
+            if(loaded){fputs("cozaic: standard input cannot request local headers\n",stderr);goto end;}
+            count=(unsigned)fread(pp_dst(),1,pp_limit(),stdin);
+            if(fgetc(stdin)!=EOF||ferror(stdin)){fputs("cozaic: standard input exceeds capacity or could not be read\n",stderr);goto end;}
+        }else if(read_source(dir,relative,shown,pp_dst(),pp_limit(),&count,in+loaded)<0)goto end;
         ++loaded;
         state=pp_feed(count);
     }
     if(state!=PP_READY){emit_diag(prefix,opt.input,pp_error()?pp_error():"source preprocessing failed");goto end;}
     if(pp_deps()!=loaded){fputs("cozaic: dependency tracking invariant\n",stderr);goto end;}
+    if(opt.preprocess){
+        const unsigned n=pp_size();
+        const unsigned char *text=compiler_input();
+        if(fwrite(text,1,n,stdout)!=n||(n&&text[n-1]!='\n'&&fputc('\n',stdout)==EOF)||fflush(stdout)!=0){
+            syserr("write preprocessed output","stdout");goto end;
+        }
+        done=true;goto end;
+    }
     unsigned n=compiler_run(pp_size());
     if(!n){
         pp_locate(compiler_error_at());
