@@ -649,15 +649,19 @@ if (asking.has('device')) {
     }
     // Which domain is this Remote's, so a name on it is shown alone (`ren`), not as a domain's.
     void learnHome();
-    select(restorePurpose(load(PURPOSE_KEY)));
-    if (heldInvite()) void select('server');
+    // Resolve the destination before the first draw. An invite is an entry to Server,
+    // not a trip through the previous desk while Server's code is still arriving.
+    const firstDesk = select(heldInvite() ? 'server' : restorePurpose(load(PURPOSE_KEY)));
     // Busy until what the Remote has is taken in and the page drawn from it (the first look). Signed out, that look
     // reads the repos' names alone, and what shows where a repo stands follows it (onSync): the page drawn as the OS
     // opened is the page, not drawn whole a second time.
     // Discard the derived cache used by older Why builds; userland owns the digest-keyed cache.
     void Promise.resolve().then(() => globalThis.caches?.delete('why-userland')).catch(() => {});
     // What the shell of a page reloaded mid-write left to write back, written before the repos are read (repo-copy.ts).
-    void writeLeftBack().then(() => begin()).then(() => brought(current)).then(() => {
+    // Sync and the first desk load in parallel, but sync cannot draw against the default
+    // current page while the requested desk's module is still arriving.
+    const firstLook = writeLeftBack().then(() => begin());
+    void Promise.all([firstDesk, firstLook]).then(() => {
       // Runtime reads its inventory again on sync. Do not replace its live corner keys under the hand.
       if (connection() && current !== 'runtime') return render();
     }).finally(() => {

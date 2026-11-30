@@ -76,6 +76,10 @@ test('Home dates real Recent rows, with Earlier and a scroll thumb inset 9px fro
   await app.rail.go('home');
 
   const recent = main.getByRole('region', {name: 'Recent activity', exact: true});
+  const title = recent.getByRole('heading', {name: 'Recent activity', exact: true});
+  await expect(title).not.toHaveClass(/\bclearing\b/);
+  await expect(title).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(recent.locator('.home-recent-glass')).toBeVisible();
   const timeline = recent.getByRole('region', {name: 'Activity timeline'});
   const rows = timeline.locator('.home-recent-line:not([hidden])');
   const headings = timeline.locator('.home-recent-day');

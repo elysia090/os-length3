@@ -8,7 +8,7 @@ let open: (() => void) | null = null;
 /** The same row key and menu, whether the row names a repo or another stored item. */
 export function rowActions(name: string, fill: () => void, arrowKeys = false, pinned = false) {
   const gear = h('button', {type: 'button', class: 'repo-gear-button', 'aria-haspopup': 'menu', 'aria-expanded': 'false',
-    'aria-label': t('Actions for {name}', {name})}, mark(pinned ? 'gear' : 'down')) as HTMLButtonElement;
+    'aria-label': t('Actions for {name}', {name})}, mark(pinned ? 'more' : 'down')) as HTMLButtonElement;
   const list = h('div', {class: 'pop repo-gear-pop', role: 'menu', 'aria-label': t('Actions for {name}', {name}), hidden: ''});
 
   // A Home row's key lives in a scrollport; its menu must not be clipped by it.
@@ -16,8 +16,7 @@ export function rowActions(name: string, fill: () => void, arrowKeys = false, pi
   if (lift) list.popover = 'manual';
   const atKey = () => {
     const key = gear.getBoundingClientRect();
-    const row = gear.closest('.gear-card')?.getBoundingClientRect() ?? key;
-    list.style.left = `${row.left}px`;
+    list.style.left = `${key.left}px`;
     list.style.top = `${key.bottom + 4}px`;
   };
   const moved = (e: Event) => {
@@ -32,7 +31,7 @@ export function rowActions(name: string, fill: () => void, arrowKeys = false, pi
     if (e instanceof KeyboardEvent ? e.key !== 'Escape' : mine(e.target as Node)) return;
     const inside = mine(document.activeElement);
     show(false);
-    if (e instanceof KeyboardEvent) { e.stopPropagation(); if (inside) gear.focus(); }
+    if (e instanceof KeyboardEvent) { e.stopPropagation(); if (inside) gear.focus({preventScroll: pinned}); }
   };
   const show = (on: boolean) => {
     if (on) { open?.(); open = () => show(false); } else if (open) open = null;

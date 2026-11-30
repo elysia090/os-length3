@@ -570,6 +570,14 @@ test('Home keeps the note beside a three-line repo scrollport and a separate New
   await expect(app.home.todo).toHaveCSS('box-shadow', /4px 4px 0px 0px$/);
   await page.setViewportSize({width: 1536, height: 864});
   const first = entries.first().locator('.card-open');
+  const count = main.getByRole('button', {name: '6 repos', exact: true});
+  await expect(count).toHaveAttribute('aria-controls', 'home-repo-section');
+  const historyBefore = await page.evaluate(() => history.length);
+  await count.click();
+  await expect(first).toBeFocused();
+  await expect(main).toHaveAttribute('data-place', 'home');
+  await expect(repos.getByRole('heading')).not.toHaveClass(/\blanded\b/);
+  expect(await page.evaluate(() => history.length)).toBe(historyBefore);
   const last = entries.last();
   const lastName = (await last.locator('.card-title').textContent())!;
   const direct = last.getByRole('button', {name: lastName, exact: true});
@@ -588,7 +596,7 @@ test('Home keeps the note beside a three-line repo scrollport and a separate New
   const gear = last.getByRole('button', {name: `Actions for ${lastName}`, exact: true});
   await gear.press('Enter');
   const menu = last.getByRole('menu', {name: `Actions for ${lastName}`, exact: true});
-  const rename = menu.getByRole('menuitem', {name:'Rename', exact:true});
+  const rename = menu.getByRole('menuitem', {name: 'Rename…', exact: true});
   await expect(rename).toBeInViewport();
   await rename.click();
   const input = menu.getByRole('textbox', {name: 'New name', exact: true});

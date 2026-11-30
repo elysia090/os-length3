@@ -184,6 +184,7 @@ body:has(> #page[data-place='home'] > .home-portrait) > :is(.rail, .door) { disp
     + var(--home-rail-overhang) - var(--home-rail-scroll-inset) + var(--repos-thumb-side));
   display: grid; grid-template-columns: calc(3 * var(--u)) minmax(0, 1fr); grid-template-rows: min-content var(--u);
   align-items: baseline; width: 100%; margin: 0; row-gap: var(--s2);
+  scroll-margin-block-start: calc(2 * var(--u));
 }
 .home-repos-sec > h2 {
   display: block; margin: calc(var(--s1) / 2) 0 0; color: var(--nighthawks-desk-quiet);
@@ -195,9 +196,10 @@ body:has(> #page[data-place='home'] > .home-portrait) > :is(.rail, .door) { disp
   overscroll-behavior-y: contain; scrollbar-width: thin; scrollbar-color: var(--nighthawks-rule) transparent;
 }
 .grid.repo-grid.home-repos > .card {
-  display: flex; align-items: center; gap: var(--s1); min-height: 0; height: var(--u); padding: 0;
+  display: flex; align-items: center; min-height: 0; height: var(--u); padding: 0;
   width: fit-content; max-width: 100%; border: 0; border-radius: 0; background: none;
 }
+.home-repos > .gear-card { -webkit-tap-highlight-color: transparent; }
 .home-repos > .gear-card > .card-open {
   display: flex; gap: var(--s2); align-items: center; width: auto; flex: 0 1 auto; min-width: 0; height: var(--u);
   padding: 0; border: 0; background: none;
@@ -220,24 +222,52 @@ body:has(> #page[data-place='home'] > .home-portrait) > :is(.rail, .door) { disp
 .home-repos > .card.repo.revealed > .card-open > .card-title { background: var(--paper); color: var(--ink); }
 /* The key does not stand beside the name at rest on a pointer desk. It remains a keyboard stop and a touch key. */
 .home-repos > .gear-card > .repo-gear {
-  position: static; flex: none; display: grid; place-items: center; width: var(--u); height: var(--u);
+  position: static; flex: none; display: grid; place-items: center; width: calc(var(--u) + var(--s2)); height: var(--u);
 }
 .home-repos > .gear-card > .repo-gear > button {
-  width: var(--u); height: var(--u); border: 0; border-radius: var(--r-key);
+  width: 100%; height: var(--u); border: 0; border-radius: var(--r-key);
   background: none; color: var(--nighthawks-rule);
 }
-.home-repos > .gear-card > .repo-gear > button:is(:hover, :focus-visible, [aria-expanded='true']) { color: var(--nighthawks-paper); }
-.home-repos > .gear-card > .repo-gear > button .mark { width: 14px; height: 14px; }
-@media (hover: hover) {
+.home-repos > .gear-card > .repo-gear > button:is(:hover, :focus-visible, [aria-expanded='true']) {
+  background: var(--nighthawks-dot); color: var(--nighthawks-paper);
+}
+.home-repos > .gear-card > .repo-gear > button .mark { width: 16px; height: 16px; stroke-width: 3; }
+@media (hover: hover) and (pointer: fine) {
   .home-repos > .gear-card:not(:hover, :focus-within) .repo-gear-button[aria-expanded='false'] { opacity: 0; }
 }
 .home-repos > .gear-card > .repo-gear-pop {
-  position: fixed; inset: auto; margin: 0; z-index: 30;
-  width: min(12 * var(--u), round(down, 100vw - 2.5 * var(--u), var(--u)));
+  --ink: var(--nighthawks-paper); --sub: var(--nighthawks-desk-quiet);
+  --paper: var(--forge-work-face);
+  --home-repo-delete: #f87b78;
+  --home-repo-delete-hover: color-mix(in srgb, var(--forge-work-grain) 95%, var(--forge-work-ink));
+  --ground: var(--paper); --raised: var(--nighthawks-dot); --slot: var(--raised);
+  --rule: var(--nighthawks-desk-disabled); --edge: var(--rule);
+  position: fixed; inset: auto; margin: 0; padding: var(--s2) 0; z-index: 30;
+  width: min(10 * var(--u), round(down, 100vw - 2.5 * var(--u), var(--u)));
   max-height: calc(100dvh - 2 * var(--u) - var(--shade)); overflow: auto; overscroll-behavior: contain;
-  overflow-wrap: anywhere; text-align: left;
+  border-radius: var(--r-key); outline-color: var(--rule);
+  background: var(--paper); box-shadow: var(--s1) var(--s1) 0 var(--nighthawks-shadow);
+  color: var(--ink); overflow-wrap: anywhere; text-align: left;
 }
-.home-repos .repo-gear-pop .pop-item { min-inline-size: 0; white-space: normal; }
+.home-repos .home-repo-menu-name {
+  min-width: 0; margin: 0 var(--s3) var(--s1); color: var(--sub);
+  font: 600 var(--t-word)/var(--u) var(--mono); overflow-wrap: anywhere;
+}
+.home-repos .repo-gear-pop .pop-item {
+  min-inline-size: 0; min-block-size: calc(var(--u) + var(--s2)); margin-inline: var(--s1);
+  padding: var(--s1) var(--s2); color: var(--ink); white-space: normal;
+}
+.home-repos .repo-gear-pop .pop-item:focus-visible { outline: 1px solid var(--nighthawks-rule); outline-offset: -1px; }
+.home-repos .repo-gear-pop .pop-item:disabled { color: var(--sub); }
+.home-repos .repo-gear-pop .pop-item:is(:hover, :focus-visible):not(:disabled) { background: var(--raised); color: var(--ink); }
+/* Keep the red legible against the paper and under keyboard focus. */
+.home-repos .repo-gear-pop .pop-item.pop-gone:not(:disabled), .home-repos .repo-gear-pop .pop-item.pop-gone:not(:disabled) > .pop-icon { color: var(--home-repo-delete); }
+.home-repos .repo-gear-pop .pop-item.pop-gone:is(:hover, :focus-visible):not(:disabled) { background: var(--home-repo-delete-hover); }
+.home-repos .repo-gear-pop .pop-item.pop-gone:is(:hover, :focus-visible):not(:disabled) > .pop-icon { background: none; }
+.home-repos .home-repo-menu-gap { height: 1px; margin-block: var(--s1); }
+.home-repos .repo-gear-pop :is(.pop-field, .pop-ask, .pop-note) { min-width: 0; padding-inline: var(--s3); }
+.home-repos .repo-gear-pop .pop-field .line-in { box-sizing: border-box; width: 100%; background: var(--raised); color: var(--ink); }
+.home-repos .repo-gear-pop .pop-ask .primary { color: var(--del-tint); }
 .home-repos > :is(p, .empty) { margin: 0; font: 400 var(--t-word)/var(--u) var(--mono); color: var(--nighthawks-desk-quiet); overflow-wrap: anywhere; }
 .home-repos-footer {
   grid-column: 2; grid-row: 2; box-sizing: border-box; inline-size: var(--repos-scrollport-width);
