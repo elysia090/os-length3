@@ -250,6 +250,57 @@ for size in (1, 2, 9, 127):
         f'#define {x} {y}\n'.encode() for x,y in zip(names,names[1:]))
     same(data+b'NAME0(19)\n', [b'19'])
 
+same(b"""#define SPARE 7
+#define G ( 7U )
+#define B G
+#define A B
+#undef SPARE
+#define RAW(x) #x
+#define FORWARD(x) RAW(x)
+#define FN(x) raw_call(x)
+#define ID(x) x
+#define PASTE(a,b) a##b
+#define JOIN(a,b) PASTE(a,b)
+RAW(G)
+FORWARD(A)
+FN G
+ID(FN G)
+PASTE(G,_tail)
+JOIN(G,)
+JOIN(,G)
+#define G (    7U   )
+FORWARD(G)
+#if defined(A) && (A / 2 == 3u) && !(-1 < A) && !((1 ? -1 : A) < 0)
+selected
+#endif
+A
+ID(A)
+#define BODY() A
+BODY()
+#undef G
+#define G 9
+A
+ID(A)
+#undef G
+A
+ID(A)
+#define LIMIT (123456789012345)
+#if LIMIT == 123456789012345
+limit
+#endif
+#define COMMENT (1) // outside the group
+COMMENT
+""", [b'"G"',b'"( 7U )"',b'FN',b'(',b'7U',b')',b'raw_call',b'(',b'7U',b')',
+       b'G_tail',b'(',b'7U',b')',b'(',b'7U',b')',b'"( 7U )"',b'selected',
+       b'(',b'7U',b')',b'(',b'7U',b')',b'(',b'7U',b')',b'9',b'9',b'G',b'G',
+       b'limit',b'(',b'1',b')'])
+wide_group = b'#define G ('+b' '*16384+b'7U'+b'\t'*16384+b')\n'
+wide_group += b'#define RAW(x) #x\n#define F(x) RAW(x)\n#define ID(x) x\nG G\nF(G)\nID(G)\n'
+same(wide_group, [b'(',b'7U',b')',b'(',b'7U',b')',b'"( 7U )"',b'(',b'7U',b')'])
+assert len(run(cozaic+flags,data=wide_group,settings=clean).stdout)<64
+invalid_group_flag = run(cozaic+['-DG=(7)']+flags,data=b'G\n',status=1,settings=clean)
+assert not invalid_group_flag.stdout and b'invalid command-line integer macro' in invalid_group_flag.stderr
+
 rescan_alias_outside = (
     (b'#define A B\n#define B A\n#define F() A\nF()\n', [b'A'], b'cyclic object alias'),
     (b'#define F(x) x\n#define A F\nA\n', [b'F'], b'same token cursor'),
@@ -306,6 +357,34 @@ if a.reference_root:
 
     # The compatibility spellings are live in the full pinned headers.
     # Extract just their single-line function and alias definitions.
+    stdint = 'stdint.h'
+    grouped_defs = line(stdint,b'#define INT32_MAX ',b'(0x7fffffff)')
+    grouped_defs += line(stdint,b'#define UINT32_MAX ',b'(0xffffffffu)')
+    grouped_defs += line(stdint,b'#define INT_LEAST32_MAX ',b'INT32_MAX')
+    grouped_defs += line(stdint,b'#define UINT_LEAST32_MAX ',b'UINT32_MAX')
+    private_include = root/'usr/lib/gcc'/target/version/'include'
+    system = [f'--sysroot={root}','-nostdinc','-isystem',str(root/'usr/include'),
+              '-isystem',str(private_include)]
+    grouped_use = b"""#if INT_LEAST32_MAX == 0x7fffffff && !(-1 < UINT_LEAST32_MAX)
+selected
+#endif
+#define RAW(x) #x
+#define FORWARD(x) RAW(x)
+FORWARD(INT_LEAST32_MAX)
+FORWARD(UINT_LEAST32_MAX)
+"""
+    full = run(gcc+system+flags,data=b'#include <stdint.h>\n'+grouped_use).stdout
+    want = [b'selected', b'"(0x7fffffff)"', b'"(0xffffffffu)"']
+    assert token.findall(b'\n'.join(full.strip().splitlines()[-3:])) == want
+    same(grouped_defs+grouped_use,want)
+    grouped_outside = [
+        line('ncurses.h',b'#define ERR ',b'(-1)'),
+        line(stdint,b'#define INT32_MIN ',b'(-1-0x7fffffff)'),
+        line(stdint,b'#define INT64_MAX ',b'(0x7fffffffffffffff)'),
+    ]
+    for definition in grouped_outside:
+        run(gcc+flags,data=definition+definition.split()[1]+b'\n')
+
     evp = 'openssl/evp.h'
     callable_defs = line(evp,b'#define EVP_MD_CTX_get_type(',b'EVP_MD_get_type')
     callable_defs += line(evp,b'#define EVP_MD_CTX_type ',b'EVP_MD_CTX_get_type')
@@ -320,9 +399,7 @@ if a.reference_root:
          [b'ns_put32',b'(',b'(',b'v',b')',b',',b'(',b'(',b'cursor',b')',b'+=',b'4',b')',b'-',b'4',b')']),
     ):
         use = b'#define CALL(x) x\nCALL('+call+b')\n'
-        private_include = root/'usr/lib/gcc'/target/version/'include'
-        actual = run(gcc+[f'--sysroot={root}','-nostdinc','-isystem',str(root/'usr/include'),
-                          '-isystem',str(private_include)]+flags,
+        actual = run(gcc+system+flags,
                      data=b'#include <'+header.encode()+b'>\n'+use).stdout
         assert token.findall(actual.strip().splitlines()[-1]) == want
         same(definitions+use,want)
@@ -355,7 +432,8 @@ if a.reference_root:
     curses_defs += line(curses,b'#define NCURSES_EXPORT(',b'NCURSES_IMPEXP')
     same(curses_defs+b'NCURSES_EXPORT(int) value;\n', [b'int',b'NCURSES_API',b'value',b';'])
 else:
-    capability_defs = dump_alias = callable_defs = b''
+    capability_defs = dump_alias = callable_defs = grouped_defs = b''
+    grouped_outside = [b'#define ERR (-1)\n']
 
 
 definitions = b'''#define ID(x) x
@@ -696,7 +774,7 @@ assert len(line) == 1, a.header
 field = re.search(r'char id\[ISODCL\((\d+),(\d+)\)\]', uapi)
 assert field, a.header
 lo, hi = map(int, field.groups())
-makefile = '''app: macros.o variadic.o paste.o paste_chain.o alias.o function_alias.o function_name_alias.o callable_alias.o driver.o
+makefile = '''app: macros.o variadic.o paste.o paste_chain.o alias.o function_alias.o function_name_alias.o callable_alias.o grouped.o driver.o
 	$(LINKER) -o $@ $^
 macros.o: macros.c
 	$(COMPILER) -c $< -MMD
@@ -714,17 +792,19 @@ function_name_alias.o: function_name_alias.c
 	$(COMPILER) -c $< -MMD
 callable_alias.o: callable_alias.c
 	$(COMPILER) -c $< -MMD
+grouped.o: grouped.c
+	$(COMPILER) -c $< -MMD
 driver.o: driver.c
 	$(LINKER) -c $< -o $@
--include macros.d variadic.d paste.d paste_chain.d alias.d function_alias.d function_name_alias.d callable_alias.d
+-include macros.d variadic.d paste.d paste_chain.d alias.d function_alias.d function_name_alias.d callable_alias.d grouped.d
 '''
 epoch = 1700000000
 sources = ('macros.c', 'variadic.c', 'local/variadic.h', 'paste.c',
            'local/paste.h', 'paste_chain.c', 'local/paste_chain.h', 'alias.c', 'local/alias.h',
            'function_alias.c', 'local/function_alias.h', 'function_name_alias.c', 'local/function_name_alias.h',
-           'callable_alias.c', 'local/callable_alias.h')
+           'callable_alias.c', 'local/callable_alias.h', 'grouped.c', 'local/grouped.h')
 outputs = ('macros.o', 'variadic.o', 'paste.o', 'paste_chain.o', 'alias.o',
-           'function_alias.o', 'function_name_alias.o', 'callable_alias.o', 'driver.o', 'app')
+           'function_alias.o', 'function_name_alias.o', 'callable_alias.o', 'grouped.o', 'driver.o', 'app')
 units = {s.encode() for s in sources if s.endswith('.c')}
 with tempfile.TemporaryDirectory(prefix='cozaic-function-macro-') as tmp:
     for name, cc in (('candidate', cozaic), ('reference', gcc)):
@@ -742,6 +822,10 @@ with tempfile.TemporaryDirectory(prefix='cozaic-function-macro-') as tmp:
             evp_header = w/'local/callable_alias.h'
             evp_header.write_bytes(callable_defs+b'#define CALL_TYPE'+
                                   evp_header.read_bytes().split(b'#define CALL_TYPE',1)[1])
+        if grouped_defs:
+            grouped_header = w/'local/grouped.h'
+            grouped_header.write_bytes(grouped_defs+b'#define GROUP_VALUE'+
+                                      grouped_header.read_bytes().split(b'#define GROUP_VALUE',1)[1])
         initial = (fixture/'local/range.h').read_text()
         revised = re.sub(r'^#define WIDTH\(from, to\).*$', line[0]+
                          '\n#define WIDTH(from, to) ISODCL((from),(to))',
@@ -761,16 +845,19 @@ static int calls;
 void seqbuf_dump(void) { calls += 7; }
 void seqbuf_next(void) { calls += 11; }
 int callable_alias_direct(int), callable_alias_body(int);
+int grouped_signed(void), grouped_branch(void);
+unsigned grouped_unsigned(void);
 int EVP_MD_CTX_get0_md(int x) { return x+2; }
 int EVP_MD_get_type(int x) { return x*3+1; }
 int EVP_MD_get_block_size(int x) { return x*5+2; }
 int main(void) {
     alias_name_argument();
     alias_name_body();
-    printf("%d %d %u %u %u %d %d %d %d %d %d %d %d %d %d\n", range_width(), dropped(), variadic_value(),
+    printf("%d %d %u %u %u %d %d %d %d %d %d %d %d %d %d %d %u %d\n", range_width(), dropped(), variadic_value(),
            paste_value(), paste_chain_value(), alias_value(), alias_late_value(), alias_call(),
            function_alias_value(), function_alias_valid(40), function_alias_valid(41), function_alias_empty(), calls,
-           callable_alias_direct(3), callable_alias_body(4));
+           callable_alias_direct(3), callable_alias_body(4),
+           grouped_signed(), grouped_unsigned(), grouped_branch());
 }
 ''')
         for file in (*sources, 'local/range.h', 'driver.c'):
@@ -786,7 +873,8 @@ int main(void) {
         assert (w/'function_alias.d').read_bytes() == b'function_alias.o: function_alias.c local/function_alias.h\n'
         assert (w/'function_name_alias.d').read_bytes() == b'function_name_alias.o: function_name_alias.c local/function_name_alias.h\n'
         assert (w/'callable_alias.d').read_bytes() == b'callable_alias.o: callable_alias.c local/callable_alias.h\n'
-        assert run(['./app'], w).stdout == f'{2*(hi-lo+1)} 7 35 71 155 41 7 7 40 1 0 12 14 16 19\n'.encode()
+        assert (w/'grouped.d').read_bytes() == b'grouped.o: grouped.c local/grouped.h\n'
+        assert run(['./app'], w).stdout == f'{2*(hi-lo+1)} 7 35 71 155 41 7 7 40 1 0 12 14 16 19 2147483647 4294967295 4\n'.encode()
         run([*cmd, '-q'], w)
         for file in outputs:
             os.utime(w/file, (epoch+1, epoch+1))
@@ -798,7 +886,7 @@ int main(void) {
         run(cmd, w)
         run([*cmd, '-q'], w)
         assert (w/'macros.d').read_bytes() == b'macros.o: macros.c local/range.h\n'
-        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 35 71 155 41 7 7 40 1 0 12 14 16 19\n'.encode()
+        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 35 71 155 41 7 7 40 1 0 12 14 16 19 2147483647 4294967295 4\n'.encode()
         for file in outputs:
             os.utime(w/file, (epoch+3, epoch+3))
         h = w/'local/variadic.h'
@@ -810,7 +898,7 @@ int main(void) {
         run(cmd, w)
         run([*cmd, '-q'], w)
         assert (w/'variadic.d').read_bytes() == b'variadic.o: variadic.c local/variadic.h\n'
-        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39 71 155 41 7 7 40 1 0 12 14 16 19\n'.encode()
+        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39 71 155 41 7 7 40 1 0 12 14 16 19 2147483647 4294967295 4\n'.encode()
         for file in outputs:
             os.utime(w/file, (epoch+5, epoch+5))
         h = w/'local/paste.h'
@@ -822,7 +910,7 @@ int main(void) {
         run(cmd, w)
         run([*cmd, '-q'], w)
         assert (w/'paste.d').read_bytes() == b'paste.o: paste.c local/paste.h\n'
-        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39 79 155 41 7 7 40 1 0 12 14 16 19\n'.encode()
+        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39 79 155 41 7 7 40 1 0 12 14 16 19 2147483647 4294967295 4\n'.encode()
         for file in outputs:
             os.utime(w/file, (epoch+7, epoch+7))
         h = w/'local/paste_chain.h'
@@ -834,7 +922,7 @@ int main(void) {
         run(cmd, w)
         run([*cmd, '-q'], w)
         assert (w/'paste_chain.d').read_bytes() == b'paste_chain.o: paste_chain.c local/paste_chain.h\n'
-        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39 79 159 41 7 7 40 1 0 12 14 16 19\n'.encode()
+        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39 79 159 41 7 7 40 1 0 12 14 16 19 2147483647 4294967295 4\n'.encode()
         for file in outputs:
             os.utime(w/file, (epoch+9, epoch+9))
         h = w/'local/alias.h'
@@ -846,7 +934,7 @@ int main(void) {
         assert {file for file in outputs if (w/file).stat().st_mtime_ns != (epoch+9)*10**9} == {'alias.o','app'}
         run([*cmd, '-q'], w)
         assert (w/'alias.d').read_bytes() == b'alias.o: alias.c local/alias.h\n'
-        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39 79 159 42 7 7 40 1 0 12 14 16 19\n'.encode()
+        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39 79 159 42 7 7 40 1 0 12 14 16 19 2147483647 4294967295 4\n'.encode()
         for file in outputs:
             os.utime(w/file, (epoch+11, epoch+11))
         h = w/'local/function_alias.h'
@@ -860,7 +948,7 @@ int main(void) {
         assert {file for file in outputs if (w/file).stat().st_mtime_ns != (epoch+11)*10**9} == {'function_alias.o','app'}
         run([*cmd, '-q'], w)
         assert (w/'function_alias.d').read_bytes() == b'function_alias.o: function_alias.c local/function_alias.h\n'
-        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39 79 159 42 7 7 41 1 1 12 14 16 19\n'.encode()
+        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39 79 159 42 7 7 41 1 1 12 14 16 19 2147483647 4294967295 4\n'.encode()
         for file in outputs:
             os.utime(w/file, (epoch+13, epoch+13))
         h = w/'local/function_name_alias.h'
@@ -872,7 +960,7 @@ int main(void) {
         assert {file for file in outputs if (w/file).stat().st_mtime_ns != (epoch+13)*10**9} == {'function_name_alias.o','app'}
         run([*cmd, '-q'], w)
         assert (w/'function_name_alias.d').read_bytes() == b'function_name_alias.o: function_name_alias.c local/function_name_alias.h\n'
-        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39 79 159 42 7 7 41 1 1 12 22 16 19\n'.encode()
+        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39 79 159 42 7 7 41 1 1 12 22 16 19 2147483647 4294967295 4\n'.encode()
         for file in outputs:
             os.utime(w/file, (epoch+15, epoch+15))
         h = w/'local/callable_alias.h'
@@ -887,7 +975,22 @@ int main(void) {
         assert {file for file in outputs if (w/file).stat().st_mtime_ns != (epoch+15)*10**9} == {'callable_alias.o','app'}
         run([*cmd, '-q'], w)
         assert (w/'callable_alias.d').read_bytes() == b'callable_alias.o: callable_alias.c local/callable_alias.h\n'
-        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39 79 159 42 7 7 41 1 1 12 22 27 32\n'.encode()
+        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39 79 159 42 7 7 41 1 1 12 22 27 32 2147483647 4294967295 4\n'.encode()
+        for file in outputs:
+            os.utime(w/file, (epoch+17, epoch+17))
+        h = w/'local/grouped.h'
+        updated,n = re.subn(r'(?m)^(#define INT32_MAX[ \t]+)\(0x7fffffff\)$',
+                            r'\g<1>(0x7ffffffe)',h.read_text())
+        assert n == 1, h
+        h.write_text(updated)
+        os.utime(h, (epoch+18, epoch+18))
+        run([*cmd, '-q'], w, status=1)
+        assert {b'grouped.c'} == set(run([*cmd, '-n'], w).stdout.split()) & units
+        run(cmd, w)
+        assert {file for file in outputs if (w/file).stat().st_mtime_ns != (epoch+17)*10**9} == {'grouped.o','app'}
+        run([*cmd, '-q'], w)
+        assert (w/'grouped.d').read_bytes() == b'grouped.o: grouped.c local/grouped.h\n'
+        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39 79 159 42 7 7 41 1 1 12 22 27 32 2147483646 4294967295 8\n'.encode()
 
     w = Path(tmp)/'candidate'
     previous = [(w/n).read_bytes() for n in ('macros.o', 'macros.d')]
@@ -945,6 +1048,14 @@ int main(void) {
         (b'#define A __LINE__\n#define ID(x) x\nID(A)\n', b'unbound reserved identifier'),
         (b'#define A _Pragma\n#define ID(x) x\nID(A)("STDC FENV_ACCESS ON")\n', b'unbound reserved identifier'),
         *((data, rejection) for data,_,rejection in rescan_alias_outside),
+        *((data, b'grouped object macro requires one parenthesized integer') for data in grouped_outside),
+        *((b'#define GROUP '+value+b'\n', b'grouped object macro requires one parenthesized integer')
+          for value in (b'(1+2)', b'(1U << 1)', b'((1))', b'(1UL)', b'(1.0)', b'(0x)', b'(NAME)',
+                        b'(1,2)', b'(1) trailing', b'()', b'(2', b'(1 /* trivia */)')),
+        (b'#define G (1)\n#define G ( 1 )\n', b'conflicting macro definition'),
+        (b'#define G (01U)\n#define G (1U)\n', b'conflicting macro definition'),
+        (b'#define G (1)\n#if G 2\n#endif\n', b'unexpected conditional expression token'),
+        (b'#define G (09)\n#if 0 && G\n#endif\n', b'invalid conditional integer token'),
     ):
         (w/'macros.c').write_bytes(data)
         r = run(cozaic+['-c','macros.c','-MMD'], w, status=1, settings=clean)
@@ -990,5 +1101,5 @@ print(f'PASS: GCC {version} C11 tokens, 192 fixed/128 variadic/192 quoted/192 pa
       f'Make rebuilds ISODCL {2*(hi-lo+1)}→{2*(hi-lo+5)}, variadic 35→39, spelling 7u→9u, '
       'pasting 71→79, chains 155→159 and aliases 41→42; '
       '192 seeded alias starts, 128-slot cycle and pinned libevent/musl/lzma predicates; '
-      'scalar/name/callable aliases in pinned capability/soundcard/ncurses/evp/nameser paths, exact Make edits; '
+      'scalar/name/callable aliases and pinned stdint grouped integers, exact Make edits; '
       'rejection preserves outputs')

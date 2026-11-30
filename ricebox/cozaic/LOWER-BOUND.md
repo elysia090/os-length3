@@ -1564,6 +1564,105 @@ CLI and sandboxed Chrome 142 match the 1152-byte ELF and the
 Rejected requests retain outputs and the next Worker run still
 produces the same artifacts.
 
+## A grouped integer object replacement
+
+**Contract and workload.** Pinned musl `stdint.h` defines
+`INT32_MAX (0x7fffffff)` and `UINT32_MAX (0xffffffffu)`; its
+`INT_LEAST32_MAX` and `UINT_LEAST32_MAX` aliases select those
+definitions. Admit exactly a source replacement `(INTEGER)`,
+with horizontal whitespace inside and the old bound on the
+integer spelling and suffix. This does not admit a sign
+(`ncurses.h`'s `ERR (-1)`), a nested group, an expression
+(`INT32_MIN`), a wider integer spelling (`INT64_MAX`), or
+comment trivia inside the pair. Command-line replacements are
+unchanged. The grouped branch uses the existing integer spelling
+recognizer; semantic integer validity remains the responsibility
+of the existing consumer.
+
+**Observation and ownership.** Let the admitted replacement be
+`( w0 N w1 )`, with integer spelling length `n` and two bits
+indicating nonempty `w0` and `w1`. This is exactly three tokens,
+none naming a macro. It leaves the active set alone and preserves
+raw `#`/`##` use of the original operand before replacement.
+An ordinary argument must instead carry all three tokens and
+their interior separator bits: forwarding to stringification
+distinguishes `"(7U)"` and `"( 7U )"`; a surviving paste
+placemarker also preserves the parentheses. Amounts of whitespace
+inside a separator are not needed. Redefinition compares the
+spelling of `N` and the two separator bits (not just numeric
+value), so different whitespace amounts agree but newly added
+separators do not. `FN G` with `G` the group must not make a
+retroactive invocation; a later argument rescan of `ID(FN G)`
+may see the opening token. The existing explicit token sink
+accounts for this order without adding a replacement scanner.
+
+A group stores three 32-bit offsets/lengths into the immutable
+raw source (and its total span length in the existing size tag).
+The normal alias walker returns the same borrowed replacement
+record for an alias; this neither widens the 88-byte macro slot
+nor stores a second copy of `N` or a plan. For a nonfinal
+function sink the existing one-token-per-node tape receives the
+three descriptors; the original macro occurrence supplies their
+source coordinate. The lower bound on logical tokens is three,
+not three physical stores in all possible tape representations.
+
+At the direct final text boundary there is no subsequent lexical
+operation on whitespace; neither outer parenthesis can fuse
+with an adjacent C11 token. The required spelling has `n+2`
+bytes in the distinct output buffer. Under that ownership
+contract those bytes must be populated; required temporary
+spelling writes are zero. The shared final emitter uses the
+ordinary output allocator once for one source-position span,
+writes `'('`, the borrowed spelling, and `')'` directly to their
+destination, and does not copy physical whitespace. This claim
+is per terminal group arriving at that sink, not for downstream
+forwarding or all frontend work.
+
+**Typed condition substitution.** For the condition grammar and
+any of EVALUATE, TYPE_ONLY, or CHECK_ONLY, take
+`decode(N)=(bits, unsigned)` with the existing error behavior.
+The internal `(` and `)` are already proved at the definition
+boundary. Thus `primary((N), continuation) = primary(N, continuation)`
+with identical type, value demand and following token; no
+condition operator associates through a one-literal primary.
+Replace the proved group by the existing NUMBER primary and
+call its typed decoder once on exactly the extent of `N`.
+An invalid octal spelling still fails when the scan reaches
+it, even in a checked dead operand; extra tokens following the
+macro still fail on the outer grammar. This does not evaluate a
+token list or add a second expression parser.
+
+**Witnesses.** Native coverage records one final group emitter
+call for direct, aliased and function-body final terminals.
+A prescanned group adds three ordinary token nodes rather than
+staging text. Raw stringification does not read the group;
+forwarded stringification reads it once. A condition group
+takes one parser entry and one integer decode, versus two
+parser entries and the same one decode for literal source
+parentheses. The plain integer and simple scalar alias controls
+take zero group paths. The x86-64 final emitter calls the existing
+allocator at `0x5a6c` and stores the left token, numeric bytes
+and the right token at `0x5a76`, `0x5aa4` and `0x5ab7`.
+Wasm has the corresponding stores at `0xf2f1`,
+`0xf359–0xf389` / `0xf3c8`, and `0xf3fa`. The native
+group view at `0x90c1` feeds the ordinary integer call at
+`0x90ef`. These are emitted-operation witnesses, not global
+instruction minima or wall measurements.
+
+**Entry points.** GCC 16.2 on full pinned `stdint.h` agrees
+with the four extracted definitions, including quote spelling
+and unsigned comparison. Precise oracle twins cover raw versus
+forwarded spelling, both placemarkers, delayed binding and a
+group with 32 KiB of physical gaps. Changing one pinned integer
+in GNU Make 4.4.1 rebuilds only the fixture object and executable:
+`2147483647 4294967295 4` becomes `2147483646 4294967295 8`.
+Native and sandboxed Chrome 142 agree on the 952-byte ELF,
+158-byte preprocessed text and group token source locations.
+Replacing parentheses by their scalar spelling in that linked
+fixture only yields byte-identical artifacts on the parent
+compiler; it is not a token-equivalence claim for stringification.
+Failing cases preserve the prior object and dependency pair.
+
 ## Function macro prescan without staging the substituted text
 
 **Contract and workload.** This slice supports same-line fixed-arity

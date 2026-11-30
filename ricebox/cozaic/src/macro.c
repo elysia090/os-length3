@@ -571,6 +571,28 @@ static int emit(Context*c,Sink*s,Token t){
     s->last=t;s->count++;
     return 1;
 }
+static int emit_group(Context *c,Sink *out,Token name,const Replacement *r){
+    const Group *g=&r->group;
+    static const U8 right=')';
+    Token close={.text=&right,.length=1,.origin=name.origin,.kind=PUNCT};
+    if(out->final){
+        /* The outer tokens cannot join neighbours, and all three share
+         * one origin. Write the final spelling without interior padding. */
+        if(!pp_group_emit(g,c->file,name.origin)){
+            fail(c,name.origin,"function macro output exceeds capacity");return 0;
+        }
+        out->last=close;out->count+=3;out->pads=0;
+        return 1;
+    }
+    const U8 *text=pp_group_text(g);
+    const U8 gaps=pp_group_gaps(pp_group_size(r),g->inner,g->number_n);
+    const Token open={.text=text,.length=1,.origin=name.origin,.kind=PUNCT,
+                      .pads=then_pad(name.pads,pad(name.flags&SPACE))};
+    const Token number={.text=text+g->inner,.length=g->number_n,.origin=name.origin,
+                        .kind=NUMBER,.flags=(gaps&1)?SPACE:0};
+    close.flags=(gaps&2)?SPACE:0;
+    return emit(c,out,open)&&emit(c,out,number)&&emit(c,out,close);
+}
 static int expand(Context *c,Cursor r,Sink *out,U32 depth);
 enum Split { CONTENT, COMMA, CLOSE };
 static enum Split split(Token t,U32 *depth,const Function *fn,U32 arg){
@@ -669,7 +691,7 @@ static int expand(Context *c,Cursor r,Sink *out,U32 depth){
                 U8 kind=NUMBER, flags=0;
                 if(length&PP_SPECIAL){
                     const Replacement *callee=v;
-                    if(!pp_is_function(v)){
+                    if(pp_is_alias(v)){
                         const AliasToken terminal=pp_alias_token(v);
                         switch(terminal.kind){
                         case ALIAS_NUMBER: break;
@@ -686,12 +708,16 @@ static int expand(Context *c,Cursor r,Sink *out,U32 depth){
                             fail(c,t.origin,"cyclic object alias in function macro expansion is unsupported");
                             return 0;
                         case ALIAS_FUNCTION:
-                            callee=terminal.function;
+                            callee=terminal.replacement;
                             goto function_terminal;
+                        case ALIAS_GROUP:
+                            callee=terminal.replacement;
+                            goto group_terminal;
                         }
                         text=terminal.text;length=terminal.length;
                         goto object_terminal;
                     }
+                    if(pp_is_group(v))goto group_terminal;
 function_terminal: {
                         const Function *fn=&callee->fn;
                         const int alias=callee!=v;
@@ -715,6 +741,9 @@ function_terminal: {
                         }
                         goto emit_current; /* bare or actually disabled direct name */
                     }
+group_terminal:
+                    if(!emit_group(c,out,t,callee))return 0;
+                    continue;
                 }
 object_terminal:
                 t.pads=then_pad(t.pads,pad(t.flags&SPACE));

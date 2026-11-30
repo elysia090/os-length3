@@ -213,16 +213,35 @@ static void scan(Expr *e){
             U32 length=replacement->size;
             const U8 *text=replacement->bytes;
             if(length&PP_SPECIAL){
+                if(pp_is_alias(replacement)){
+                    const AliasToken t=pp_alias_token(replacement);
+                    switch(t.kind){
+                    case ALIAS_NUMBER:
+                        text=t.text;length=t.length;
+                        goto integer_primary;
+                    case ALIAS_UNBOUND:
+                    case ALIAS_CYCLE:
+                        return; /* identifier, then zero */
+                    case ALIAS_FUNCTION:
+                        e->error="object alias to a function macro is unsupported";
+                        return;
+                    case ALIAS_GROUP:
+                        replacement=t.replacement;
+                        goto grouped_primary;
+                    }
+                }
                 if(pp_is_function(replacement)){
                     const U32 next=e->next=condition_space(e,e->next);
                     if(next<end&&p[next]=='(')e->error="function macro calls in preprocessing conditions are unsupported";
                     return; /* a bare name is not substituted */
                 }
-                const AliasToken t=pp_alias_token(replacement);
-                if(t.kind==ALIAS_FUNCTION){e->error="object alias to a function macro is unsupported";return;}
-                if(t.kind==ALIAS_UNBOUND||t.kind==ALIAS_CYCLE)return; /* identifier, then zero */
-                text=t.text;length=t.length;
+grouped_primary:
+                /* Closed parentheses around one integer have the same
+                 * NUMBER primary, including type and CHECK_ONLY syntax. */
+                text=pp_group_text(&replacement->group)+replacement->group.inner;
+                length=replacement->group.number_n;
             }
+integer_primary:
             if(!length)continue;
             U32 pos=0;
             e->error=integer(text,&pos,length,&e->literal.number);

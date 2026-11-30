@@ -123,17 +123,22 @@ The first ABI gate covers 32-bit integer / unsigned / void functions,
 up to sixteen scalar arguments (six registers plus ordered stack slots),
 external function calls, SysV stack alignment and nonvolatile registers.
 The shared preprocessor accepts nested quoted headers rooted beside the
-source, `#pragma once`, and empty or single-token object-like macros.
-The token can be an integer or, in a source `#define`, one identifier
-of at most 63 bytes. An identifier alias follows the current explicit
+source, `#pragma once`, and bounded object-like macros. A replacement
+can be empty, an integer or, in a source `#define`, one identifier
+of at most 63 bytes or one parenthesized integer with optional
+horizontal whitespace. The same 15-byte integer spelling limit
+and unsigned suffix rules apply inside parentheses. Signs, nested
+parentheses, comment trivia inside the group, other token lists
+and grouped command-line macros are unsupported. An identifier
+alias follows the current explicit
 macro table when used in ordinary source or `#if`/`#elif`, not when
 defined. An undefined or first repeated identifier survives in the
 ordinary output and becomes zero in a condition. The `defined`
 operator observes the named binding without following it. This does
 not introduce implicit predefines, `_Pragma`, or command-line aliases.
 Function-macro argument prescan and rescan also accept aliases that
-end in an integer, empty replacement, or ordinary identifier unbound
-in the current explicit macro table. Unknown double-underscore and
+end in a plain or grouped integer, empty replacement, or ordinary
+identifier unbound in the current explicit macro table. Unknown double-underscore and
 underscore-uppercase names and cycles still reject there. A one-token
 alias to a function macro is admitted in ordinary source and rescan
 only when its target is enabled and its complete invocation is in

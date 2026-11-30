@@ -131,7 +131,10 @@ async function main(){
    ['callable_alias','callable_alias','16 19',
     'int EVP_MD_CTX_get0_md(int x) {return x+2;} int EVP_MD_get_type(int x) {return x*3+1;}\n'+
     'int callable_alias_direct(int), callable_alias_body(int);\n'+
-    'int main(void) {return callable_alias_direct(3)!=16 || callable_alias_body(4)!=19;}\n']
+    'int main(void) {return callable_alias_direct(3)!=16 || callable_alias_body(4)!=19;}\n'],
+   ['grouped','grouped','2147483647 4294967295 4',
+    'int grouped_signed(void), grouped_branch(void); unsigned grouped_unsigned(void);\n'+
+    'int main(void) {return grouped_signed()!=2147483647 || grouped_unsigned()!=4294967295u || grouped_branch()!=4;}\n']
   ];
   for(const [stem,header,actual,driver] of conditionalCases){
    const conditioned=await req(stem+'.c',sources), deps=[stem+'.c','local/'+header+'.h'];
@@ -254,6 +257,11 @@ async function main(){
    ['callable_alias_body(int key) { return EVP_MD_get_type(', 'callable_alias_body(int key) { return '.length,7,'CALL_TYPE',0]
   ];
   results.callableAliasPreprocessed=await checkAliasSpelling('callable_alias',callableAliasPicks,'callable_alias');
+  const groupedPicks=[
+   ['(0x7fffffff)',0,2,'INT_LEAST32_MAX',0],['(0x7fffffff)',11,2,'INT_LEAST32_MAX',0],
+   ['(0xffffffffu)',3,3,'UINT_LEAST32_MAX',0],['(0xffffffffu)',12,3,'UINT_LEAST32_MAX',0]
+  ];
+  results.groupedPreprocessed=await checkAliasSpelling('grouped',groupedPicks,'grouped');
   const cut=String.fromCharCode(92)+'\n', cutCRLF=String.fromCharCode(92)+'\r\n';
   const variants={
    system:[[['main.c','#include <stdio.h>\n']],'only quoted'],
@@ -362,6 +370,14 @@ async function main(){
                               'same token cursor',{file:'main.c',line:4,column:4}],
    callableAliasToDisabled:[[['main.c','#define A SELF\n#define SELF(x) A\nSELF(1)(2)\n']],
                             'active function macro',{file:'main.c',line:3,column:1}],
+   groupedNegative:[[['main.c','#include "bad.h"\n'],['bad.h','#define G (-1)\n']],
+                    'requires one parenthesized integer',{file:'bad.h',line:1,column:11}],
+   groupedList:[[['main.c','#define G (1+2)\n']],
+                'requires one parenthesized integer',{file:'main.c',line:1,column:11}],
+   groupedSuffix:[[['main.c','#define G (1)\n#if G 2\n#endif\n']],
+                  'unexpected conditional expression token',{file:'main.c',line:2,column:7}],
+   groupedDeadSyntax:[[['main.c','#define G (09)\n#if 0 && G\n#endif\n']],
+                      'invalid conditional integer token',{file:'main.c',line:2,column:10}],
    maskedElifAfterElse:[[['main.c','#if 0\n#if 0\n#else\n#elif 1\n#endif\n#endif\n']],
                         '#elif after #else',{file:'main.c',line:4,column:1}],
   };
@@ -390,6 +406,7 @@ async function main(){
   await checkAliasSpelling('function_alias',functionAliasPicks,'function_alias');
   await checkAliasSpelling('function_name_alias',nameAliasPicks,'function_name_alias');
   await checkAliasSpelling('callable_alias',callableAliasPicks,'callable_alias');
+  await checkAliasSpelling('grouped',groupedPicks,'grouped');
   for(const [stem] of conditionalCases){
    const repeatCond=await req(stem+'.c',sources);
    if(repeatCond.kind!=='object'||h(Buffer.from(repeatCond.object))!==results[stem].sha)
