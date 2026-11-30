@@ -200,10 +200,11 @@ int main(void) {
             (a.errno_results/name).write_bytes(data)
 
 
-def pressure(d):
-    def tokens(text):
-        return re.findall(rb'\w+|[^\s\w]', text)
+def tokens(text):
+    return re.findall(rb'\w+|[^\s\w]', text)
 
+
+def pressure(d):
     prefix = b''.join(b'#define K%03d %d\n' % (i, i) for i in range(253))
     prefix += b'#define VALUE 17\n#define LOOP_ALIAS HIGH_ALIAS\n'
     full = prefix + b'#define HIGH_ALIAS LOOP_ALIAS\n'
@@ -261,13 +262,73 @@ int fresh(void){return TOP(8);}
     assert tokens(run([*gcc, *args, '-E', '-P', 'mixed.c'], d).stdout) == tokens(pp)
 
 
+def name_keys(d):
+    longest = 'ABC'+'X'*59+'A'
+    past_limit = longest+'B'
+    source = f"""#define A 2
+#define AB 3
+#define ABC 5
+#define aBC 7
+#define ABC0 11
+#define ABC1 13
+#define WRAP(x) ((x))
+#define LATE ABC1
+#if !defined(A) || !defined(AB) || !defined(ABC) || !defined(aBC) || defined(ABC2)
+#error exact short names or suffix mismatch
+#endif
+int keys_pre(void){{return WRAP(A+AB+ABC+aBC+ABC0+LATE);}}
+#undef ABC0
+#define ABC2 17
+#define WITH(x) ((x)+ABC2)
+#undef ABC1
+#define ABC1 19
+int keys_post(int ABC0){{return WITH(ABC0+LATE);}}
+#define {longest} 31
+int keys_long(int {past_limit}){{return {past_limit}+{longest};}}
+"""
+    (d/'keys.c').write_text(source)
+    (d/'keys-driver.c').write_text("""int keys_pre(void), keys_post(int), keys_long(int);
+int main(void){return keys_pre()!=41 || keys_post(23)!=59 || keys_long(41)!=72;}
+""")
+    ref = [*gcc, '-std=c11', '-pedantic-errors']
+    literal = run([*ref, '-E', '-P', 'keys.c'], d).stdout
+    assert tokens(literal) == tokens(run([cozaic, '-E', '-P', 'keys.c'], d, settings=no_tools).stdout)
+    (d/'literal.c').write_bytes(literal)
+    run([cozaic, '-c', 'keys.c', '-MMD'], d, settings=no_tools)
+    run([cozaic, '-c', 'literal.c'], d, settings=no_tools)
+    run([*ref, '-c', 'keys.c', '-o', 'reference.o'], d)
+    saved = (d/'keys.o').read_bytes()
+    assert saved == (d/'literal.o').read_bytes()
+    for name in ('keys.o', 'reference.o'):
+        run([oracle, 'keys-driver.c', name, '-o', 'verify-keys'], d)
+        run(['./verify-keys'], d)
+    for name, diagnosis in (('ABC2', 'conflicting macro definition'), (past_limit, 'macro name exceeds capacity')):
+        (d/'bad.c').write_text(source+f'#define {name} 29\n')
+        bad = run([cozaic, '-c', 'bad.c', '-o', 'keys.o', '-MMD'], d, status=1, settings=no_tools)
+        assert f'bad.c:{len(source.splitlines())+1}:9: error: {diagnosis}'.encode() in bad.stderr
+        assert (d/'keys.o').read_bytes() == saved and (d/'keys.d').read_bytes() == b'keys.o: keys.c\n'
+
+    # Equal keys at the CLI boundary: -U must remove the exact suffix,
+    # and the remaining argv-backed name must still expand in source.
+    twin = longest[:-1]+'B'
+    args = [f'-D{longest}=31', '-D', f'{twin}=37', '-U', longest]
+    (d/'argv.c').write_text(f'int x(int {longest}){{return {longest}+{twin};}}\n')
+    pp = run([cozaic, *args, '-E', '-P', 'argv.c'], d, settings=no_tools).stdout
+    assert pp.strip() == f'int x(int {longest}){{return {longest}+37;}}'.encode()
+    assert tokens(pp) == tokens(run([*ref, *args, '-E', '-P', 'argv.c'], d).stdout)
+    if a.errno_results:
+        (a.errno_results/'keys.c').write_text(source)
+        (a.errno_results/'keys.o').write_bytes(saved)
+
+
 if a.errno_results:
     a.errno_results.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory(prefix='cozaic-macro-capacity-') as d:
     work = Path(d)
     errno_header(work)
     pressure(work)
+    name_keys(work)
 
 print('PASS: GNU Make '+run([make, '--version']).stdout.decode().splitlines()[0].removeprefix('GNU Make ') +
       ', pinned GCC 16.2.0, ordered -D/-U, header #undef, stdin parity, table reuse and retained outputs; ' +
-      'all 134 unchanged musl bits/errno.h bindings and isolated alias edit; 255/256/257 macro and slot reuse cases')
+      'all 134 unchanged musl bits/errno.h bindings and isolated alias edit; 255/256/257 macro, slot reuse and exact name-key cases')

@@ -812,7 +812,7 @@ async function main(){
    if(rejected.kind!=='reject'||diag?.reason!=='too many object-like macros'||diag.file!=='reject.c'||
       diag.line!==257||diag.column!==9)
     throw Error(JSON.stringify(rejected));
-   for(const name of ['fresh','almost']){
+   for(const name of ['fresh','almost','keys']){
     const file=name+'.c', x=await req(file,[[file,read(file,'utf8')]]);
     if(x.kind!=='object'||x.dependencies.join('|')!==file||!Buffer.from(x.object).equals(read(name+'.o')))
      throw Error('stale or unmatched macro table: '+JSON.stringify(x));

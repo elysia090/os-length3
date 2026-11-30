@@ -22,9 +22,10 @@ _Static_assert(sizeof(Frame)==16,"one frame per included file");
 typedef struct { U32 lo,hi,file,off; int literal; } Span;
 /* Names borrow immutable bytes from raw or from the native driver's argv.
  * Scratch normalization of an option supplies only its owned value. */
-typedef struct { const U8 *name; U32 name_n; Replacement replacement; } Macro;
+typedef struct { const U8 *name; U32 key; Replacement replacement; } Macro;
 
 _Static_assert(sizeof(Macro)==sizeof(void*)+24,"one borrowed name and tagged replacement");
+_Static_assert(MAC_NAME<=256,"bounded name length fits below three prefix bytes");
 
 static U8 raw[RAW], needed[PP_PATH_CAP];
 static File files[FILES];
@@ -68,9 +69,26 @@ int pp_macro_emit(const U8 *p,U32 n,U32 file,U32 off,int literal){
 U8 *pp_macro_output(U32 *room){*room=CAP-nout;return compiler_input()+nout;}
 int pp_macro_commit(U32 n,U32 file,U32 off){return append(n,file,off,0)!=0;}
 void pp_macro_error(U32 file,U32 off,const char *reason){error(file,off,reason);}
-static int by_name(const U8 *p,U32 n){
-    for(U32 i=0;i<nmac;i++)if(macros[i].name_n==n&&equal(macros[i].name,p,n))return (int)i;
+/* The low byte is the length. Each present prefix byte occupies its
+ * own lane, so a matching key proves the entire name for n <= 3. */
+static inline U32 name_key(const U8 *p,U32 n){
+    U32 key=n|((U32)p[0]<<8);
+    if(n>1)key|=(U32)p[1]<<16;
+    if(n>2)key|=(U32)p[2]<<24;
+    return key;
+}
+/* Share the dense scan between definition and query entry points. */
+__attribute__((noinline)) static int by_key(const U8 *p,U32 key,U32 count){
+    const U32 n=key&255u;
+    for(U32 i=0;i<count;i++){
+        const Macro *m=macros+i;
+        if(m->key==key&&(n<=3||equal(m->name+3,p+3,n-3)))return (int)i;
+    }
     return -1;
+}
+static int by_name(const U8 *p,U32 n){
+    const U32 count=nmac;
+    return count&&n&&n<MAC_NAME?by_key(p,name_key(p,n),count):-1;
 }
 const Replacement *pp_replacement(const U8 *name,U32 length){
     const int hit=by_name(name,length);
@@ -220,7 +238,9 @@ static int same_group(const Replacement *old,const Group *group){
 }
 static void define_function(const U8*p,U32 start,U32 a,U32 end,U32 file){
     const U32 size=PP_FUNCTION|(end-a);
-    const int prior=by_name(p+start,a-start);
+    const U8 *name=p+start;
+    const U32 key=name_key(name,a-start);
+    const int prior=by_key(name,key,nmac);
     if(prior>=0){
         const Replacement *r=&macros[prior].replacement;
         if(r->size!=size||!equal(raw+r->fn.definition,p+a,end-a))
@@ -235,7 +255,7 @@ static void define_function(const U8*p,U32 start,U32 a,U32 end,U32 file){
     fn.definition=(U32)(p-raw)+a;
     fn.slot=(U8)nmac;
     Macro *m=macros+nmac;
-    m->name=p+start;m->name_n=a-start;
+    m->name=name;m->key=key;
     m->replacement.fn=fn;m->replacement.size=size;
     ++nmac;
 }
@@ -302,7 +322,9 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
         size=(alias?PP_ALIAS:0)|n;
     }
     const int alias=(size&PP_ALIAS)!=0;
-    int prior=by_name(p+start,name_n);
+    const U8 *name=name_source+start;
+    const U32 key=name_key(name,name_n);
+    const int prior=by_key(name,key,nmac);
     if(prior>=0){
         const Replacement *r=&macros[prior].replacement;
         if(r->size!=size||(grouped?!same_group(r,&group):
@@ -312,7 +334,7 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
     }
     if(nmac==MAC){error(file,start,"too many object-like macros");return;}
     const U32 slot=nmac;
-    Macro*m=macros+slot;m->name=name_source+start;m->name_n=name_n;m->replacement.size=size;
+    Macro*m=macros+slot;m->name=name;m->key=key;m->replacement.size=size;
     if(grouped)m->replacement.group=group;
     else if(alias)m->replacement.alias=(Alias){(U32)(p-raw)+value,(U8)slot};
     else copy(m->replacement.bytes,p+value,n);

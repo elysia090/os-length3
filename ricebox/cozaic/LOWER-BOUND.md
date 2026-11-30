@@ -3291,3 +3291,80 @@ retains prior outputs on the failure and checks 128 long argv
 names alongside 128 source names. The command-line option limit,
 generated-code shape checks, and prior output/diagnostic contracts
 remain unchanged.
+
+## Compare borrowed macro names without replaying every prefix
+
+**Scope.** Retain the 256-entry dense table and the same observable
+macro map, slots, definition/undefinition ordering and input lifetimes.
+Only change the per-row identity test. The existing 32-bit length word
+has room for three original bytes in its high lanes; no new dictionary,
+cache invalidation rule, second table scan or changed spelling grammar.
+
+For a valid name `p` of length `n`, write `k=min(n,3)` and
+zero-fill missing prefix lanes. Store
+
+```text
+key(p,n) = n | (p[0] << 8) | (p[1] << 16) | (p[2] << 24)
+```
+
+Here each present byte is unsigned and the length is in 1 through 63,
+so the lanes are disjoint. For two names, equality is equivalent to
+equal keys and equal bytes at indices `k` through `n-1`:
+key equality fixes the length and every present prefix byte, and
+substitution proves the reverse implication. A disagreeing descriptor
+needs no access to the borrowed spelling. With equal descriptors,
+a matching name of length at most three needs no suffix observation.
+For a longer equal name, changing any unobserved suffix position would
+produce an unequal name with the same descriptor, so every suffix byte
+must be distinguished in an exact equality witness. The existing
+left-to-right comparator observes each suffix byte once up to the first
+mismatch, or all of them on a match. This is a bound for this comparison,
+not the minimum number of table visits over different representations.
+
+The query builds the key once only after confirming a live table and a
+name length in range. It only loads the prefix bytes that exist. A
+definition computes its key once for lookup and later inserts that same
+word. File and argv names use the already-established immutable spans,
+and one compaction move preserves the entire name/key/replacement row.
+The count is stable over a lookup and is passed to the shared scan,
+not re-read there. A stale word outside the live prefix is never looked up.
+
+**Measured observations.** On the same 134-value pinned musl
+bits/errno.h translation unit with identical 5,736-byte object:
+
+| Source-level counter | Before | After |
+| --- | ---: | ---: |
+| Lookup requests, including insertion probes | 683 | 683 |
+| Dense row descriptor reads | 73,305 | 73,305 |
+| Candidate spelling comparison pairs | 13,231 | 961 |
+| Additional one-time query/definition prefix bytes | 0 | 1,645 |
+
+The old path enters the 8,669 equal-length comparisons. The packed
+path finds 420 equal keys; 419 have a suffix. Counting one logical
+input byte per side per compared pair, plus the prefix build, gives
+26,462 to 3,567 name-byte observations. The entrypoint's other
+lexing, validation, output and metadata loads are not in this metric.
+Separate instrumented builds emit the same object. These are not CPU
+load-instruction counts, cache traffic, or wall-time measurements.
+
+In GCC 14.2 native code, bounded query prefix loads are at
+0x4a94, 0x4aa1 and 0x4aaf. The row-key comparison at 0x45eb
+branches around the remaining name loads at 0x4620/0x4625.
+For a matching three-byte name, the compiler can load the in-bounds
+stored pointer before the size branch; no borrowed byte is read there.
+Clang/lld 19.1.7 Wasm guards the query loads at 0x10ee5/0x10efb/
+0x10f0f and uses one dense scan at 0x10e13, comparing at 0x10e49–
+0x10e4f before the suffix loads at 0x10e6a/0x10e6f. The noinline
+annotation trades a shared call for the cloned Wasm scans: an
+unshared prototype was 135,045 bytes versus 133,917 bytes here
+(incumbent 134,167). The native executable is 32 bytes larger.
+Native ELF and Wasm link-map table/bitmap sizes are unchanged.
+
+Direct native lookup checks on exact 0/1/2/3/64-byte spans pass ASan/UBSan.
+The retained CLI, pinned GCC 16.2/Make and actual sandboxed Chrome
+tests cover distinct names sharing a prefix, short and case-sensitive
+matches, a 64-byte miss/definition refusal, late aliases, condition
+and function rescan, slot compaction, and equal-key 63-byte argv
+names through -D/-U. The whole raw/edited errno artifacts, numeric
+twins, earlier generated objects and negative output preservation
+are unchanged.
