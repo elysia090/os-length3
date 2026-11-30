@@ -42,3 +42,16 @@ test('rehearsed start deduplicates executable keys, never executable or overlay 
   assert.equal(prepared.profile, root.profile);
   assert.equal(prepared.generation, root.generation);
 });
+
+
+test('published start does not forward a legacy translation inventory', (t) => {
+  t.mock.method(executionRoot, 'executablesNow', () => root.executables);
+  const kept = {cache: 'old-root-cache', at: {origin: {main: '/old.wasm', more: '/old.more'}}};
+  const published: PreparedRoot = {...root, index: {...root.index, execution: {
+    maker: {path: 'blobs/maker.bin', sha256: 'maker', size: 8}, programs: [],
+  }}};
+  const start = startMessage('repo', published, copy, kept, box, null);
+  assert.equal('kept' in start, false);
+  assert.deepEqual(start.executables, [executable]);
+  assert.deepEqual(startMessage('repo', root, copy, kept, box, null).kept, kept);
+});

@@ -103,7 +103,8 @@ const readyNext = (webroot: PreparedRoot) => boxOf('').then((box) => executionRo
  * Agent's key, if one is kept on this device, under its maker's variable (`key`), as the app's Prompts have it. A
  * Worker readied ahead has the translator, canonical root and prepared executable keys already: only the rest goes.
  */
-export function startMessage(repo: string, webroot: PreparedRoot, copy: Awaited<ReturnType<typeof snapshot>>, kept: unknown, box: Box, givenExecutables: Set<string> | null) {
+export function startMessage(repo: string, webroot: PreparedRoot, copy: Awaited<ReturnType<typeof snapshot>>,
+                             kept: Awaited<ReturnType<typeof keptNow>>, box: Box, givenExecutables: Set<string> | null) {
   const cwd = `/root/${repo}`;
   return {
     type: 'start', profile: webroot.profile, generation: webroot.generation,
@@ -119,8 +120,8 @@ export function startMessage(repo: string, webroot: PreparedRoot, copy: Awaited<
     screen: true, cols: COLS, rows: ROWS,
     cwd,
     mirror: cwd,
-    // The translations Prompts before it made of the root's programs, read when a program is first run.
-    kept,
+    // Published programs only take prepared images from their index, not a Prompt's translation cache.
+    ...(webroot.index.execution ? {} : {kept}),
   };
 }
 
@@ -638,7 +639,8 @@ export class Session implements Prompt {
     // line (a cold start is some seconds), it is still starting, and says so: not an empty Prompt.
     if (copy.complete) this.sayStarting(); else this.status.textContent = t('Large files and binaries excluded');
     this.live = true;
-    this.webroot = webroot;
+    // Only roots without a published inventory learn and subscribe to more code after the first prompt.
+    this.webroot = webroot.index.execution ? null : webroot;
     this.tell();
   }
 
