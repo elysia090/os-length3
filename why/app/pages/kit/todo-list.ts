@@ -93,7 +93,7 @@ interface TodoList {
 /** Optional row details owned by the caller; the shared task list supplies only the editing hooks. */
 interface TodoListPlan {
   mount(td: todo.Todo, item: HTMLElement, title: HTMLInputElement, memo: HTMLTextAreaElement,
-    detail: {read(): string; write(text: string, hasPlan: boolean): void; hasStarter(): boolean; fit(): void; opened(): void}): {open(): void};
+    detail: {read(): string; write(text: string, hasPlan: boolean): void; hasStarter(): boolean; fit(): void; opened(): void; advance(): void}): {open(): void};
   refresh(tasks: readonly todo.Todo[]): void;
   reset(): void;
 }
@@ -229,6 +229,23 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
     stood();
   };
 
+  /** Start writing immediately below a saved Home task without rebuilding other editors. */
+  const advanceHome = (id: string) => {
+    const following = items.slice(items.findIndex(task => task.id === id) + 1).find(task => !rows.get(task.id)?.item.hidden);
+    const blank = following && !todo.filled(following) ? rows.get(following.id) : undefined;
+    if (blank && !blank.title.value) { caret(blank.title, 'end'); return; }
+    const stood = standing();
+    const inserted = todo.insertAfter(items, id);
+    items = inserted.list;
+    const item = build(items.find(task => task.id === inserted.id)!);
+    rows.get(id)!.item.after(item);
+    placeholder();
+    o.plan?.refresh(items);
+    caret(rows.get(inserted.id)!.title, 'end');
+    arrive(item, -1, 'y', 10, 220);
+    stood();
+  };
+
   /** When an item last went by its ×: the next one's × closes up under the pointer, and a double press takes one. */
   let dropped = -Infinity;
   /** `id` taken out of the list, the lines under it closing up over where it was; its neighbours, as drawn now. */
@@ -327,6 +344,14 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
       },
       fit: () => fit(detail),
       opened: () => { if (todo.filled(current())) fresh = false; closeStarters(); },
+      advance: () => {
+        if (todo.filled(current())) { fresh = false; advanceHome(td.id); return; }
+        // A prefix with no note or plan isn't a task. Reuse its empty slot.
+        previous = title.value = '';
+        fresh = true;
+        o.plan?.refresh(items);
+        caret(title, 'end');
+      },
     });
     // A kind is taken only when the colon is typed, so text given back from
     // the chip ("Fix：…") stays text.
@@ -345,7 +370,8 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
     const hintForTitle = () => {
       if (!o.quickEntry || document.activeElement !== title) return;
       if (selected >= 0 && !starters?.hidden) showHint(t('↵ or Tab to use starter'));
-      else if (fresh && (!title.value.trim() || hasStarter())) showHint('');
+      else if (fresh && hasStarter() && !todo.filled(current()) && plan) showHint(t('↵ Details'));
+      else if (fresh && !title.value.trim()) showHint('');
       else if (todo.filled(current())) {
         const nextId = neighbour(td.id, 1);
         const nextRow = items.find(task => task.id === nextId);
@@ -501,7 +527,9 @@ export function todoList(start: todo.Todo[], keep: (kept: todo.Todo[]) => Promis
       if (e.key === 'Enter') {
         // A line break after the first line is where the detail begins.
         e.preventDefault();
-        if (plan && hasStarter() && !todo.filled(it) && e.shiftKey && !e.altKey) { plan.open(); return; }
+        // The accepted prefix is still a draft. Let Enter start its note
+        // without saving a task made up of just the prefix.
+        if (plan && hasStarter() && !todo.filled(it) && !e.altKey) { plan.open(); return; }
         if (!todo.filled(it) || (fresh && !title.value.trim())) return;
         if (fresh && !e.shiftKey && !e.altKey) {
           fresh = false;

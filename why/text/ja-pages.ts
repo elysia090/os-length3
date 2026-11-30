@@ -82,6 +82,7 @@ export default {
   'Show first task starters': '最初の候補を表示',
   'Task starters': 'タスクの書き出し',
   '↵ or Tab to use starter': '↵ または Tab で候補を入力',
+  '↵ Details': '↵ 詳細',
   '↵ Add · ⇧↵ Details': '↵ 追加 · ⇧↵ 詳細',
   '↵ Details · ↓ Write another': '↵ 詳細 · ↓ 次を書く',
   '↵ Details · {key} Complete': '↵ 詳細 · {key} 完了',
