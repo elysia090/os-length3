@@ -92,6 +92,12 @@ static void scan(Expr *e){
             const U32 n=e->next-a;
             if(defined_word(p+a,n)){e->token=DEFINED;return;}
             const Replacement *replacement=pp_replacement(p+a,n);
+            if(replacement&&pp_is_function(replacement)){
+                const U32 next=space(p,e->next,end);
+                if(next<end&&p[next]=='(')e->error="function macro calls in preprocessing conditions are unsupported";
+                e->token=NUMBER;e->value=(Value){0,0}; /* a bare name is not substituted */
+                return;
+            }
             const U32 length=replacement?replacement->size:0;
             if(replacement&&!length)continue;
             e->token=NUMBER;

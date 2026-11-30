@@ -90,6 +90,9 @@ python3 ricebox/cozaic/test/headers/guards.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
 python3 ricebox/cozaic/test/headers/conditions.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
+python3 ricebox/cozaic/test/headers/macros.py \
+  --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
+  --header /path/to/unpacked/ricebox/root/usr/include/linux/iso_fs.h
 COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" OUT_DIR="$out/headers-web" \
   node ricebox/cozaic/test/headers/chrome.cjs
 ```
@@ -148,6 +151,20 @@ not needed is still parsed and may produce syntax or expansion errors.
 The reference test reads actual Ricebox Wayland and pinned musl/Zstd
 condition lines; it does not claim to compile their complete sources.
 
+In ordinary active source text, source-defined function macros accept
+zero to eight named parameters. A bare name is not expanded; an invocation
+with parentheses splits comma-separated arguments at depth zero, expands
+each used argument once, substitutes its tokens, and rescans the result.
+This includes calls formed by putting a function-name argument before
+parentheses in the replacement. Self-references are left unexpanded in
+their disabled contexts; a copied disabled token stays ineligible.
+The admitted definitions and invocations fit on one physical line.
+Repeated definitions must be byte-identical after the name. Function
+macros can be tested for presence but not called in the `#if` grammar or
+defined with `-D`. Invocations that cross the end of a replacement list
+into its surrounding source are rejected. The condition subset and
+ordinary object macro bounds remain unchanged.
+
 Writable and const 32-bit external data use ELF object symbols and
 GOT-relative references. Definitions require an explicit integer literal.
 The tests link GCC and Cozaic definitions and references in both
@@ -157,9 +174,10 @@ Tagged or typedef structures of exactly two `int` / `unsigned` members
 occupy one SysV integer eightbyte. Register and stack calls, return, local
 assignment and member access are tested both directions with GCC.
 
-This does not implement system headers, `-I`, function-like macros,
-arithmetic, bitwise/shift, character constants, `?:`, or the rest of the
-conditional grammar; `#elifdef`/`#elifndef` and recursive includes
+This does not implement system headers, `-I`, variadic macros,
+stringification, token pasting, arithmetic/bitwise/shift/character
+constants/`?:` in conditions, or the rest of the conditional grammar;
+`#elifdef`/`#elifndef` and recursive includes
 (including guarded cycles) are also unsupported. General preprocessing, general aggregate ABI,
 tentative/array data definitions, assembly mode `-S`, linking, and C++
 also remain outside this slice.

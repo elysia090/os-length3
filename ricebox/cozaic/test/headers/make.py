@@ -42,7 +42,7 @@ shutil.copy(case/'main.o',out/'main-after.o')
 checks=[
  ('system','#include <stdio.h>\nunsigned a(void){return 0u;}\n', 'only quoted'),
  ('escaping','#include "../local/defs.h"\nunsigned a(void){return 0u;}\n','within the root'),
- ('function','#define PICK(x) 10\nunsigned a(void){return 0u;}\n','object-like'),
+ ('function','#define PICK(x,...) 10\nunsigned a(void){return 0u;}\n','variadic macros'),
  ('condition','#if 1 << 2\n#endif\nunsigned a(void){return 0u;}\n','unsupported conditional expression token'),
  ('missing','#include "none.h"\nunsigned a(void){return 0u;}\n','open local source'),
  ('cycle','#include "cycle.h"\nunsigned a(void){return 0u;}\n','include cycle'),
@@ -88,6 +88,9 @@ shutil.copy(case/'otherwise.o',out/'otherwise.o')
 observed(str(runner),'-c','conditions.c','-MMD')
 assert (case/'conditions.d').read_bytes()==b'conditions.o: conditions.c local/mode.h\n'
 shutil.copy(case/'conditions.o',out/'conditions.o')
+observed(str(runner),'-c','macros.c','-MMD')
+assert (case/'macros.d').read_bytes()==b'macros.o: macros.c local/range.h\n'
+shutil.copy(case/'macros.o',out/'macros.o')
 r['diagnostics']=diag;r['retainedOutputs']=True
 r['objects']={'before':first,'after':sh('main.o')}
 (out/'native.json').write_text(json.dumps(r,indent=2)+'\n')

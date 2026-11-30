@@ -641,3 +641,105 @@ Existing supported objects compare byte-for-byte. Full C/C++,
 implicit macro predefines, ordinary macro replacement beyond the
 existing bounds, live compiler extensions and warning recovery,
 and end-to-end wall-time deltas are outside this witness.
+
+## Function macro prescan without staging the substituted text
+
+**Contract and workload.** This slice supports same-line fixed-arity
+source macros in ordinary active text. For CPP semantics it follows
+GCC's [argument prescan](https://gcc.gnu.org/onlinedocs/cpp/Argument-Prescan.html)
+and [context/disable rules](https://gcc.gnu.org/onlinedocs/cppinternals/Macro-Expansion.html):
+the function is disabled during the body rescan, not during its own
+argument prescan. A token blocked by a disabled binding remains
+ineligible on another scan. A name without parentheses is not invoked.
+Only preprocessing-token equivalence, not GCC's whitespace or exact
+diagnostic wording, is promised here.
+
+The actual workload extracts the Linux UAPI `ISODCL` definition and
+`iso_volume_descriptor.id` endpoints from `linux/iso_fs.h`. The test
+uses that expression in a quoted header and existing scalar C grammar
+rather than pretending to compile the entire system header. It also
+checks a higher-order call, a repeated argument, nested same-name
+calls, recursion suppression, and an ignored argument containing a
+wrong-arity macro call.
+
+**Substitution and traffic model.** Let `A_i` be an actual argument,
+`m_i` its number of occurrences in the fixed plan, `E_i` its token
+prescan under the enclosing active set, and `B` the number of literal
+plan tokens. The pre-rescan input is a cursor over the plan: a literal
+token is read directly, and an occurrence of parameter `i` points to
+the same `E_i`. Its virtual length is `B + Σ m_i·|E_i|`. The cursor
+never builds that equivalent concatenated token array or renders it
+to a byte buffer. A recursive call can borrow its already-tokenized
+argument slices from a cursor.
+
+Finding top-level delimiters still requires looking through arguments,
+including unused ones: a parenthesis or a quote can change where the
+invocation closes. Local expansion need not preserve or prescan an
+unused argument: changing its macro bindings or introducing an
+otherwise invalid macro call cannot affect the selected output.
+The root splitter consumes each lexical token once and only stores
+references belonging to used arguments. For a used argument, the
+prescan must recover the distinguishable expansion, not replay it
+`m_i` times. For example, `F(F(1))` cannot disable the outer macro
+before finding the inner expansion. And `APPLY(F, 1)` must then
+rescan the substituted `F(1)` to distinguish a macro call from an
+ordinary C call. A separate textual substitution is not needed to
+observe either distinction.
+
+With an initially unspecified compiler-input buffer and a retained-text
+interface, every final byte has to be defined there. The final sink
+writes token spellings directly to that buffer, inserting separators
+where fusion can occur (conservative for some punctuator sequences).
+Plans and argument tapes store metadata, not spelling bytes. Joining
+touching source-map spans is exact when their maps are continuous
+linear offsets, or when both map to the same constant invocation
+offset. Consecutive spans with those maps need not be stored twice.
+The bound is for these copies, prescan distinctions and span joins.
+It is not an instruction or memory minimum over all token encodings,
+lexers, or consumers; this implementation still stores descriptors
+for used argument tokens and does ordinary identifier lookups.
+
+**Declared boundaries.** No variadics, stringification, pasting,
+function calls in preprocessing conditions, multiline macro
+invocations, or function calls assembled across the end of a
+replacement and its surrounding stream. These unsupported forms are
+diagnosed rather than passed to a second compiler. Limits are eight
+parameters, 160 tokens per template, 16,384 template tokens per
+translation unit, 8,192 token references per top-level expansion, and
+32 nested expansion frames. The 88-byte dense macro record is retained.
+Full C/C++, system include search, and GCC wall time are not implied.
+
+**Observed work and emitted instructions.** On the real CLI fixture,
+the five rescan entries and six used-argument prescans are unchanged
+across the optimization. The root lexer observes 19 tokens including
+closing delimiters; 8 are retained, and the unused wrong-arity
+argument has 0 retained tokens and 0 prescans. With the intermediate
+“tokenize then split” implementation as the control, tape appends
+fall from 35 to 24 and source-map record initializations from 47 to
+29 (`gcov -bc`, both builds). A linker wrap at `pp_macro_emit` counts
+31 calls, delivering exactly 31 bytes directly to the shared
+output buffer for this expansion. This is not a count of total
+file reads, allocator bytes, or wall time.
+
+The uninstrumented GCC 14.2 `-O2` x86-64 build uses
+`0f a3 d8` (`bt`) / `73 e6` (skip) before the used-argument
+prescan call. The linked Clang 19.1.5-wasi-sdk binary uses
+`i32.shr_u; i32.and; i32.eqz; br_if` to bypass the call, and
+stores only the 32-bit tape head (`36 02 00`) for that argument.
+Avoiding unused result-slot initialization and the unused tail
+fields reduces the Wasm substitute frame from 144 to 112 bytes;
+other scratch storage remains bounded and is not proved minimal.
+The Wasm module grows from 86,004 to 94,413 B with this feature
+(96,172 B in the same-feature intermediate). These comparisons
+do not equate instruction bytes and time.
+
+With pinned GCC 16.2.0 and GNU Make 4.4.1, the real-header fixture
+records only `local/range.h`, has the same no-op decision, and
+changes linked output from `10 7` to `18 7` after a header-only
+edit. The test also compares 192 generated nested inputs as
+tokens and preserves both existing target artifacts on rejected
+forms. Native and Chrome 142 Worker compile the same browser
+fixture to identical 936-byte ELFs with no module imports. The
+worker reports the original header location on failure and can
+compile a valid file again. UBSan and byte equality of seven
+previous fixture ELFs pass.

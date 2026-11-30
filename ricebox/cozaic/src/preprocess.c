@@ -3,7 +3,7 @@
 #include "preprocess.h"
 #include "condition.h"
 unsigned char *compiler_input(void);
-enum { CAP=128*1024, RAW=256*1024, FILES=PP_FILES, DEPTH=16, GROUPS=64, MAP=4096, MAC=128, MAC_NAME=64 };
+enum { CAP=128*1024, RAW=256*1024, FILES=PP_FILES, DEPTH=16, GROUPS=64, MAP=4096, MAC=PP_MACRO_CAP, MAC_NAME=64 };
 #define NO_FILE ((U32)-1)
 enum { SKIP_TAKEN=128, SKIP_LEVEL=127 };
 enum Predicate { NO_PREDICATE, TEST_DEFINED, TEST_UNDEFINED, TEST_EXPRESSION };
@@ -43,13 +43,18 @@ static void put(const U8 *p,U32 n,U32 file,U32 off,int literal){
     if(!n||err)return;
     if(n>CAP-nout){error(file,off,"expanded source exceeds 128 KiB");return;}
     Span *s=ns?spans+ns-1:0;
-    if(s&&literal&&s->literal&&s->file==file&&s->off+s->hi-s->lo==off)s->hi+=n;
+    if(s&&s->file==file&&s->literal==literal&&s->off+(literal?s->hi-s->lo:0)==off)s->hi+=n;
     else {
         if(ns==MAP){error(file,off,"too many source locations");return;}
         spans[ns++]=(Span){nout,nout+n,file,off,literal};
     }
     copy(compiler_input()+nout,p,n);nout+=n;
 }
+int pp_macro_emit(const U8 *p,U32 n,U32 file,U32 off,int literal){
+    put(p,n,file,off,literal);
+    return !err;
+}
+void pp_macro_error(U32 file,U32 off,const char *reason){error(file,off,reason);}
 static int by_name(const U8 *p,U32 n){
     for(U32 i=0;i<nmac;i++)if(macros[i].name_n==n&&equal(macros[i].name,p,n))return (int)i;
     return -1;
@@ -64,7 +69,10 @@ static void forget_macro(const U8*p,U32 n){
     const U32 tail=--nmac;
     /* Lookup order is not part of the macro map. The vacated tail is
      * outside the live prefix and is replaced if a name is added. */
-    if((U32)hit!=tail)macros[hit]=macros[tail];
+    if((U32)hit!=tail){
+        macros[hit]=macros[tail];
+        if(pp_is_function(&macros[hit].replacement))macros[hit].replacement.fn.slot=(U8)hit;
+    }
 }
 static int is_end(const U8*p,U32 a,U32 end){
     a=space(p,a,end);return a==end||line_comment(p,a,end);
@@ -83,14 +91,36 @@ static int macro_integer(const U8*p,U32 n){
     if(a<n&&(p[a]=='u'||p[a]=='U'))a++;
     return a==n;
 }
-static void define_object(const U8*p,U32 a,U32 end,U32 file){
+static void define_function(const U8*p,U32 start,U32 a,U32 end,U32 file){
+    const U32 size=PP_FUNCTION|(end-a);
+    const int prior=by_name(p+start,a-start);
+    if(prior>=0){
+        const Replacement *r=&macros[prior].replacement;
+        if(r->size!=size||!equal(raw+r->fn.definition,p+a,end-a))
+            error(file,start,"conflicting macro definition");
+        return;
+    }
+    if(nmac==MAC){error(file,start,"too many macros");return;}
+    Function fn;
+    U32 bad=a;
+    const char *why=pp_macro_define(p,a,end,&fn,&bad);
+    if(why){error(file,bad,why);return;}
+    fn.definition=(U32)(p-raw)+a;
+    fn.slot=(U8)nmac;
+    Macro *m=macros+nmac++;
+    m->name_n=a-start;copy(m->name,p+start,m->name_n);
+    m->replacement.fn=fn;m->replacement.size=size;
+}
+static void define_macro(const U8*p,U32 a,U32 end,U32 file){
     const U32 start=space(p,a,end);
     a=name_end(p,start,end);
     if(a==start){error(file,a,"expected object-like macro name");return;}
     U32 name_n=a-start;
     if(token(p,start,a,"defined")){error(file,start,"defined cannot be a macro name");return;}
-    if(name_n>=MAC_NAME||(a<end&&!horizontal(p[a])&&!is_end(p,a,end))){
-        error(file,a,"only bounded object-like macros are supported");return;
+    if(name_n>=MAC_NAME){error(file,start,"macro name exceeds capacity");return;}
+    if(file!=NO_FILE&&a<end&&p[a]=='('){define_function(p,start,a,end,file);return;}
+    if(a<end&&!horizontal(p[a])&&!is_end(p,a,end)){
+        error(file,a,"only bounded object-like macros are supported in this position");return;
     }
     a=space(p,a,end);U32 value=a;
     while(a<end&&(ident(p[a])||dec(p[a])))a++;
@@ -239,18 +269,31 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled){
             while(a<end&&(ident(p[a])||dec(p[a])))a++;
             int ix=by_name(p+id,a-id);
             if(ix>=0){
-                const Macro*m=macros+ix;
+                const Replacement *r=&macros[ix].replacement;
+                if(pp_is_function(r)){
+                    U32 open;
+                    int invocation=pp_macro_open(p,a,end,files[q->file].n,&open);
+                    if(!invocation)continue;
+                    if(invocation<0){error(q->file,id,"multiline function macro invocation is unsupported");break;}
+                    static const U8 gap=' ';
+                    put(p+base,id-base,q->file,base,1);
+                    if(id>line_start&&!horizontal(p[id-1]))put(&gap,1,q->file,id,0);
+                    if(err||!pp_macro_expand(r,p,open,end,files[q->file].n,q->file,id,&a))break;
+                    if(a<end&&!horizontal(p[a]))put(&gap,1,q->file,id,0);
+                    base=a;
+                    continue;
+                }
                 put(p+base,id-base,q->file,base,1);
                 /* Preserve preprocessing token separation at the replacement
                  * boundaries (no token-pasting extension). */
                 static const U8 gap=' ';
-                if(!m->replacement.size){
+                if(!r->size){
                     if(id>line_start&&a<end&&!horizontal(p[id-1])&&!horizontal(p[a]))
                         put(&gap,1,q->file,id,0);
                 }else{
-                    const U8 last=m->replacement.bytes[m->replacement.size-1];
+                    const U8 last=r->bytes[r->size-1];
                     if(id&&p[id-1]=='.')put(&gap,1,q->file,id,0);
-                    put(m->replacement.bytes,m->replacement.size,q->file,id,0);
+                    put(r->bytes,r->size,q->file,id,0);
                     if(a<end&&(p[a]=='.'||((p[a]=='+'||p[a]=='-')&&
                        (last=='e'||last=='E'||last=='p'||last=='P'))))
                         put(&gap,1,q->file,id,0);
@@ -333,7 +376,7 @@ static U32 advance(void){
                 put(&newline,1,q->file,sharp,0);
                 if(!err)include_file(p,x,end,q->file,sharp);
             }else if(token(p,ci,x,"define")){
-                define_object(p,x,end,q->file);put(&newline,1,q->file,sharp,0);
+                define_macro(p,x,end,q->file);put(&newline,1,q->file,sharp,0);
             }else if(token(p,ci,x,"undef")){
                 undef_macro(p,x,end,q->file);put(&newline,1,q->file,sharp,0);
             }else if(token(p,ci,x,"pragma")){
@@ -351,6 +394,7 @@ static U32 advance(void){
 }
 U8 *pp_root(void){return needed;}
 U32 pp_begin(U32 n){
+    pp_macro_reset();
     nfile=nraw=nf=ns=nout=nmac=0;err=0;diag_file=NO_FILE;diag_off=0;
     status=PP_NEED;
     if(!n||n>=PP_PATH_CAP){error(NO_FILE,0,"bad root source name");return status;}
@@ -380,7 +424,7 @@ int pp_define(const char *definition,U32 n){
         if(n+2>sizeof input){error(NO_FILE,0,"invalid command-line integer macro");return 0;}
         input[n++]=' ';input[n++]='1';
     }else input[equals]=' ';
-    define_object(input,0,n,NO_FILE);
+    define_macro(input,0,n,NO_FILE);
     return !err;
 }
 int pp_undef(const char *name,U32 n){

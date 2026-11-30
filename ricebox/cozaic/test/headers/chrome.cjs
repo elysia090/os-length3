@@ -114,10 +114,27 @@ async function main(){
   cp.execFileSync(process.env.CC||'cc',[condDriver,condObject,'-o',verifyCond]);
   cp.execFileSync(verifyCond);
   results.conditions={sha:h(condBytes),deps:conditioned.dependencies,bytes:condBytes.length,actual:'4 7'};
+  const macro=await req('macros.c',sources);
+  if(macro.kind!=='object'||macro.dependencies.join('|')!=='macros.c|local/range.h')
+   throw Error(JSON.stringify(macro));
+  const macroBytes=Buffer.from(macro.object);
+  if(!macroBytes.equals(fs.readFileSync(p.join(HEADER_NATIVE,'macros.o'))))
+   throw Error('unmatched native/browser function macro object');
+  const macroObject=p.join(out,'macros.o'), macroDriver=p.join(out,'macro-driver.c'), verifyMacro=p.join(out,'verify-macro');
+  fs.writeFileSync(macroObject,macroBytes);
+  fs.writeFileSync(macroDriver,
+   'int range_width(void), dropped(void);\nint main(void) {return range_width()!=10 || dropped()!=7;}\n');
+  cp.execFileSync(process.env.CC||'cc',[macroDriver,macroObject,'-o',verifyMacro]);
+  cp.execFileSync(verifyMacro);
+  results.macros={sha:h(macroBytes),deps:macro.dependencies,bytes:macroBytes.length,actual:'10 7'};
   const variants={
    system:[[['main.c','#include <stdio.h>\n']],'only quoted'],
    escape:[[['main.c','#include "../nonexistent"\n']],'within the root'],
-   argMacro:[[['main.c','#define F(x) 1\n']],'object-like'],
+   argMacro:[[['main.c','#define F(x,...) 1\n']],'variadic macros'],
+   macroArg:[[['main.c','#include "bad.h"\n'],['bad.h','#define F(x) x\nF(1,2)\n']],
+             'too many function macro arguments',{file:'bad.h',line:2,column:6}],
+   macroRescan:[[['main.c','#define F(x) x\n#define A() F\nA()(1)\n']],
+               'crossing a replacement boundary',{file:'main.c',line:3,column:1}],
    cycle:[[['main.c','#include "nested.h"\n'],['nested.h','#include "nested.h"\n']],'include cycle'],
    missing:[[['main.c','#include "not-provided.h"\n']],'missing supplied'],
    diag:[[['main.c','#include "bad.h"\n'],['bad.h','#define Y 4u\nunsigned f(void){return J;}']],
@@ -146,6 +163,9 @@ async function main(){
     throw Error('bad original source map '+JSON.stringify(res));
    diagnostics[k]=res.diagnostic;
   }
+  const repeatMacro=await req('macros.c',sources);
+  if(repeatMacro.kind!=='object'||h(Buffer.from(repeatMacro.object))!==results.macros.sha)
+   throw Error('stale macro state after rejected input');
   const repeatCond=await req('conditions.c',sources);
   if(repeatCond.kind!=='object'||h(Buffer.from(repeatCond.object))!==results.conditions.sha)
    throw Error('stale conditional expression state after rejected input');
