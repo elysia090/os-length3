@@ -1288,7 +1288,7 @@ local to that invocation, and slot moves after `#undef` update the
 stored slot. There can be at most 128 aliased edges in one walk.
 A single hop to a terminal needs no stop-set clear or entry mark.
 
-This is not a general hideset implementation. A repeated name
+This baseline (`da2f50a`) is not a general hideset implementation. A repeated name
 will not be presented to any second rescan: the plain source sink
 emits it immediately, and the condition sink turns its identifier
 into zero. Function-macro destinations and alias expansions
@@ -1305,7 +1305,7 @@ literal prefix is not eligible as an alias name; a retained
 identifier that would fuse with a following literal is
 separated using the existing literal-prefix rule.
 
-**Measured boundaries.** Native coverage records zero resolver
+**Measured boundaries at `da2f50a`.** Native coverage records zero resolver
 entries for direct integers and for an unused definition. One
 single-hop alias in each of the ordinary and condition sinks
 records two lookups total and no stop-set clear. The 128-slot
@@ -1331,6 +1331,77 @@ and native produce identical 968-byte ELF linking to
 `"A"`, `A_tail`, `L 'a'`, and `L'a'`, and source locations
 for generated words and original quotes. Cross-sink rejection
 preserves old outputs and leaves subsequent requests usable.
+
+## Scalar alias terminals in the existing function rescan
+
+**Admitted case.** An eligible alias traversed during ordinary
+argument prescan or replacement rescan may now end in an integer
+or empty object replacement. Linux `capability.h`'s `cap_valid`
+body uses `CAP_LAST_CAP` to name the current numeric limit.
+`linux/soundcard.h` passes a scalar alias to `MIXER_READ`, and
+`ncurses_dll.h`'s ordinary import marker is an alias to an empty
+replacement inside `NCURSES_EXPORT`. These are extracted
+consumers, not complete header builds.
+
+**Substitution.** At a rescan point let `t` be the input token
+and `M` the fixed explicit macro table for that invocation.
+The existing eligibility test (`t.kind` is identifier and no
+`BLOCKED` flag) is unchanged. For an eligible alias, the existing
+walker returns `(raw_span, length, kind)`. If the terminal is an
+integer or empty, substitute its span and length into the
+same transition as a direct object literal. Both numeric paths
+produce a `NUMBER` with the original `t.origin` and the same
+padding composition. Both empty paths compose the same erasure
+boundary and append nothing. No new token representation,
+expansion tape, lexer, or alias walker is needed.
+
+In this admitted case the walk only enters object slots and
+completes before the surrounding cursor continues. Its result
+cannot leave an identifier that might later become eligible or
+stay blocked: a numeric preprocessing token starts with a digit,
+and an empty result is not a token. The current function-disabled
+set is neither consulted by the object-only walk nor modified by
+it. An actual blocked function name keeps the existing
+`BLOCKED` flag. Residual undefined and cyclic names and function
+terminals, including currently disabled functions, still reject.
+No general hideset claim is made.
+
+By [WG14 N1570 §6.10.3.1–§6.10.3.4](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf),
+raw stringification and paste operands see the original spelling
+before any such prescan. An identifier *newly formed by paste*
+is an eligible token to examine after that operation, not a
+residual of its contributing alias. The differential case
+`NEST(A1)` first expands `A1` to 1, passes that value to a
+paste of `A` and 1, and resolves the new `A1` to 1 again.
+A raw quote of `A1` instead produces `"A1"`, while a quote
+after forwarding prescan produces `"1"`. This distinguishes
+the required observation point; unconditional early resolution
+or an alias-disabled residue would change the result.
+
+**Actual path and costs.** Native coverage sees no alias walker
+call for a direct integer or raw stringification; exactly one
+call and one target lookup for a one-hop alias in either a
+prescanned argument or a replacement body; and two for the
+paste that forms the eligible name again. The empty case
+takes the existing erasure path. `SELF` left by a recursive
+function with an aliased scalar argument is still blocked.
+The x86-64 direct-number guard is `0xb77e`; the alias-only call
+at `0xbbd3` joins its scalar transition at `0xbbeb`. Wasm's
+corresponding guard is `0x17b2e`, the alias-only call
+`0x1829c`, and the shared transition `0x182e1`. This shows
+one existing tag check on the direct scalar path and no alias
+lookup there, not unchanged total instructions or wall time.
+
+Strict pinned GCC 16.2 agrees on all three extracted macro
+consumers and the admitted raw/ordinary/pasted cases. Make
+changes the actual capability limit from 40 to 41 and rebuilds
+only its fixture unit and app. Native and actual Chrome emit
+the identical 1048-byte ELF that links to `40 1 0 12`.
+Their matching preprocessing outputs map the generated body
+numeric token to its invocation (2:42), and the prescanned
+numeric token to its original argument (3:46). Rejected
+cross-sink cases retain old outputs and do not poison the
+next compiler request.
 
 ## Function macro prescan without staging the substituted text
 

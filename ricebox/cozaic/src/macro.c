@@ -661,32 +661,41 @@ static int expand(Context *c,Cursor r,Sink *out,U32 depth){
         if(may_call(t)){
             const Replacement *v=pp_replacement(t.text,t.length);
             if(v){
-                if(!(v->size&PP_SPECIAL)){
-                    t.pads=then_pad(t.pads,pad(t.flags&SPACE));
-                    if(!v->size){
-                        out->pads=then_pad(out->pads,then_pad(t.pads,PAD_FENCE));
-                        continue;
+                const U8 *text=v->bytes;
+                U32 length=v->size;
+                if(length&PP_SPECIAL){
+                    if(pp_is_function(v)){
+                        const U32 slot=v->fn.slot;
+                        if(disabled[slot>>5]&(1u<<(slot&31u)))t.flags|=BLOCKED;
+                        else if(consume_open(&r)){
+                            const U32 before=out->count;
+                            out->pads=then_pad(out->pads,then_pad(t.pads,pad(t.flags&SPACE)));
+                            if(!call(c,&v->fn,&r,t,out,depth))return 0;
+                            out->pads=then_pad(out->pads,PAD_FENCE);
+                            Cursor look=r;
+                            if(out->count!=before&&may_call(out->last)&&consume_open(&look)&&!boundary(c,out->last))return 0;
+                            continue;
+                        }
+                        goto emit_current; /* bare or actually disabled name */
                     }
-                    t.text=v->bytes;t.length=v->size;t.kind=NUMBER;t.flags=0;
-                }else if(pp_is_function(v)){
-                    const U32 slot=v->fn.slot;
-                    if(disabled[slot>>5]&(1u<<(slot&31u)))t.flags|=BLOCKED;
-                    else if(consume_open(&r)){
-                        const U32 before=out->count;
-                        out->pads=then_pad(out->pads,then_pad(t.pads,pad(t.flags&SPACE)));
-                        if(!call(c,&v->fn,&r,t,out,depth))return 0;
-                        out->pads=then_pad(out->pads,PAD_FENCE);
-                        Cursor look=r;
-                        if(out->count!=before&&may_call(out->last)&&consume_open(&look)&&!boundary(c,out->last))return 0;
-                        continue;
+                    /* Only a scalar or no token can use the ordinary
+                     * sink without carrying identifier eligibility. */
+                    const AliasToken scalar=pp_alias_token(v);
+                    if(scalar.kind!=ALIAS_NUMBER){
+                        fail(c,t.origin,"object alias expansion inside function macros requires an integer or empty terminal");
+                        return 0;
                     }
-                }else{
-                    /* Raw #/## observations precede rescan. Do not
-                     * invent cross-cursor alias eligibility here. */
-                    fail(c,t.origin,"object alias expansion inside function macros is unsupported");return 0;
+                    text=scalar.text;length=scalar.length;
                 }
+                t.pads=then_pad(t.pads,pad(t.flags&SPACE));
+                if(!length){
+                    out->pads=then_pad(out->pads,then_pad(t.pads,PAD_FENCE));
+                    continue;
+                }
+                t.text=text;t.length=length;t.kind=NUMBER;t.flags=0;
             }
         }
+emit_current:
         if(!emit(c,out,t))return 0;
     }
     if(r.remaining)out->pads=then_pad(out->pads,r.pads);

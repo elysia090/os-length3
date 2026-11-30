@@ -121,7 +121,9 @@ async function main(){
    ['wide_character','wide_character','32 7','int wide_character_value(void), wide_character_order(void);\n'+
     'int main(void) {return wide_character_value()!=32 || wide_character_order()!=7;}\n'],
    ['alias','alias','41 7 7','int alias_value(void), alias_late_value(void), alias_call(void);\n'+
-    'int main(void) {return alias_value()!=41 || alias_late_value()!=7 || alias_call()!=7;}\n']
+    'int main(void) {return alias_value()!=41 || alias_late_value()!=7 || alias_call()!=7;}\n'],
+   ['function_alias','function_alias','40 1 0 12','int function_alias_valid(int), function_alias_value(void), function_alias_empty(void);\n'+
+    'int main(void) {return function_alias_value()!=40 || function_alias_valid(40)!=1 || function_alias_valid(41)!=0 || function_alias_empty()!=12;}\n']
   ];
   for(const [stem,header,actual,driver] of conditionalCases){
    const conditioned=await req(stem+'.c',sources), deps=[stem+'.c','local/'+header+'.h'];
@@ -206,9 +208,9 @@ async function main(){
    return {sha:h(Buffer.from(continued)),bytes:Buffer.byteLength(continued),deps,locations};
   };
   results.continuedPreprocessed=await checkContinued();
-  const checkAliasSpelling=async(stem,picks)=>{
+  const checkAliasSpelling=async(stem,picks,header)=>{
    const file=stem+'.c', text=fs.readFileSync(p.join(HEADER_NATIVE,stem+'.i'),'utf8');
-   const deps=stem==='alias'?[file,'local/alias.h']:[file];
+   const deps=header?[file,'local/'+header+'.h']:[file];
    const raw=sources.get(file).split('\n');
    const offsets=picks.map(([s,delta])=>{
     const at=text.indexOf(s);
@@ -230,8 +232,10 @@ async function main(){
    ['"A"',1,5,'RAW_SPELL',0],['A_tail',0,6,'RAW_JOIN',0],
    ["L 'a'",0,8,'ALIAS_PREFIX',0],["L 'a'",2,8,"'",0],["L'a'",1,10,"L'a'",1]
   ];
-  results.aliasPreprocessed=await checkAliasSpelling('alias',aliasPicks);
+  const functionAliasPicks=[['<=40',2,2,'cap_valid',0],['return 40',7,3,'CAP_LAST_CAP',0]];
+  results.aliasPreprocessed=await checkAliasSpelling('alias',aliasPicks,'alias');
   results.aliasRaw=await checkAliasSpelling('alias_raw',rawAliasPicks);
+  results.functionAliasPreprocessed=await checkAliasSpelling('function_alias',functionAliasPicks,'function_alias');
   const cut=String.fromCharCode(92)+'\n', cutCRLF=String.fromCharCode(92)+'\r\n';
   const variants={
    system:[[['main.c','#include <stdio.h>\n']],'only quoted'],
@@ -326,6 +330,10 @@ async function main(){
                  'object alias expansion inside function macros',{file:'main.c',line:3,column:4}],
    aliasAfterPaste:[[['main.c','#define ALIAS B\n#define CAT(a,b) a##b\nCAT(AL,IAS)\n']],
                     'object alias expansion inside function macros',{file:'main.c',line:3,column:1}],
+   scalarAliasCycle:[[['main.c','#define A B\n#define B A\n#define F() A\nF()\n']],
+                     'requires an integer or empty terminal',{file:'main.c',line:4,column:1}],
+   scalarAliasToDisabled:[[['main.c','#define A SELF\n#define SELF(x) A\nSELF(1)(2)\n']],
+                         'requires an integer or empty terminal',{file:'main.c',line:3,column:1}],
    maskedElifAfterElse:[[['main.c','#if 0\n#if 0\n#else\n#elif 1\n#endif\n#endif\n']],
                         '#elif after #else',{file:'main.c',line:4,column:1}],
   };
@@ -349,8 +357,9 @@ async function main(){
   }
   await checkQuote();
   await checkContinued();
-  await checkAliasSpelling('alias',aliasPicks);
+  await checkAliasSpelling('alias',aliasPicks,'alias');
   await checkAliasSpelling('alias_raw',rawAliasPicks);
+  await checkAliasSpelling('function_alias',functionAliasPicks,'function_alias');
   for(const [stem] of conditionalCases){
    const repeatCond=await req(stem+'.c',sources);
    if(repeatCond.kind!=='object'||h(Buffer.from(repeatCond.object))!==results[stem].sha)

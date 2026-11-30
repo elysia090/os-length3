@@ -131,9 +131,10 @@ defined. An undefined or first repeated identifier survives in the
 ordinary output and becomes zero in a condition. The `defined`
 operator observes the named binding without following it. This does
 not introduce implicit predefines, `_Pragma`, or command-line aliases.
-Expansion of an alias to a function macro or while rescanning a
-function macro is unsupported; raw spelling for `#` and `##` is
-not eagerly followed.
+Function-macro argument prescan and rescan also accept aliases that
+end in an integer or empty replacement. They do not accept residual
+undefined/cyclic identifiers or function-macro destinations. Raw
+spelling for `#` and `##` is not eagerly followed.
 Ordinary repeated include guards using `#ifndef NAME`, `#define NAME`,
 and `#endif` work. `#if`, `#ifdef` and `#ifndef` nest up to 64
 groups per file. They admit `#elif` before a single optional `#else`.
