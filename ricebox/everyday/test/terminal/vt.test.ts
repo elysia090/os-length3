@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {css, F, LineState, Parser, Screen, sgr, PLAIN, width, type Row, type Run} from './vt.ts';
+import {css, F, LineState, Parser, Screen, sgr, PLAIN, width, type Row, type Run} from '../../terminal/vt.ts';
 
 // The terminal's screen (vt.ts), fed what programs write.
 
