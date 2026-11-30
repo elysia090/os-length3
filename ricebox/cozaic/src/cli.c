@@ -22,10 +22,15 @@ unsigned compiler_run(unsigned n);
 enum { OUTPUT_CAP = 512 * 1024, PATH_CAP = 4096 };
 
 typedef struct {
+    const char *text;
+    bool undefine;
+} MacroOption;
+
+typedef struct {
     const char *input, *object, *dep, *rule_target;
     bool mmd, preprocess, no_markers, language_c;
-    unsigned ndefs;
-    const char *defs[128];
+    unsigned nmacro_opts;
+    MacroOption macro_opts[128];
     char object_name[PATH_CAP], dep_name[PATH_CAP];
 } Options;
 
@@ -39,7 +44,7 @@ typedef struct {
 } Target;
 
 static void usage(void) {
-    fputs("usage: cozaic -c input.c [-DNAME[=INTEGER]] [-o file.o] [-MMD [-MF file.d] [-MT target.o]]\n       cozaic -E -P [-DNAME[=INTEGER]] [-x c] FILE.c|-\n", stderr);
+    fputs("usage: cozaic -c input.c [-DNAME[=INTEGER]] [-UNAME] [-o file.o] [-MMD [-MF file.d] [-MT target.o]]\n       cozaic -E -P [-DNAME[=INTEGER]] [-UNAME] [-x c] FILE.c|-\n", stderr);
 }
 static bool badarg(const char *s) {
     fprintf(stderr, "cozaic: %s\n", s);
@@ -101,11 +106,15 @@ static bool options(int argc, char **argv, Options *o) {
         } else if (strcmp(a,"-x")==0) {
             if(o->language_c||++i>=argc||strcmp(argv[i],"c")!=0)return badarg("-x requires c");
             o->language_c=true;
-        } else if (a[0]=='-'&&a[1]=='D') {
-            if(o->ndefs==128)return badarg("too many command-line macros");
-            if(a[2])o->defs[o->ndefs++]=a+2;
-            else if(++i<argc&&*argv[i])o->defs[o->ndefs++]=argv[i];
-            else return badarg("-D needs a macro name");
+        } else if (a[0]=='-'&&(a[1]=='D'||a[1]=='U')) {
+            const bool undefine=a[1]=='U';
+            if(o->nmacro_opts==128)return badarg("too many command-line macro options");
+            const char *value=a+2;
+            if(!*value){
+                if(++i>=argc||!*argv[i])return badarg(undefine?"-U needs a macro name":"-D needs a macro name");
+                value=argv[i];
+            }
+            o->macro_opts[o->nmacro_opts++]=(MacroOption){value,undefine};
         } else if (strcmp(a,"-MMD")==0) {
             if (o->mmd) return badarg("duplicate -MMD");
             o->mmd=true;
@@ -405,10 +414,11 @@ int main(int argc, char **argv) {
     }
     memcpy(pp_root(),root,root_n);
     unsigned state=pp_begin((unsigned)root_n);
-    for(unsigned i=0;i<opt.ndefs;i++){
-        size_t len=strlen(opt.defs[i]);
-        if(len>PATH_CAP||!pp_define(opt.defs[i],(unsigned)len)){
-            emit_diag(prefix,opt.input,pp_error()?pp_error():"invalid command-line integer macro");
+    for(unsigned i=0;i<opt.nmacro_opts;i++){
+        const MacroOption *op=opt.macro_opts+i;
+        size_t len=strlen(op->text);
+        if(len>PATH_CAP||!(op->undefine?pp_undef(op->text,(unsigned)len):pp_define(op->text,(unsigned)len))){
+            emit_diag(prefix,opt.input,pp_error()?pp_error():(op->undefine?"invalid command-line macro name for -U":"invalid command-line integer macro"));
             goto end;
         }
     }

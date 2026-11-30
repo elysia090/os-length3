@@ -84,6 +84,8 @@ python3 ricebox/cozaic/test/headers/dep_target.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
 python3 ricebox/cozaic/test/headers/literal_file.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
+python3 ricebox/cozaic/test/headers/undef.py \
+  --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
 COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" OUT_DIR="$out/headers-web" \
   node ricebox/cozaic/test/headers/chrome.cjs
 ```
@@ -100,8 +102,12 @@ Default targets and prerequisites keep their existing escaping.
 
 `-DNAME`
 sets a macro to `1`; `-DNAME=INTEGER` (also `-D NAME=INTEGER`) seeds the
-same bounded integer macro table as source definitions. Other replacement
-lists and conflicting redefinitions are rejected. The sidecar lists the
+same bounded integer macro table as source definitions. `-UNAME` or
+`-U NAME` removes a name, if present. The driver folds these flags in
+their given order before the first file is read. In source, `#undef NAME`
+updates the same map for later use, including when read from a header.
+There are no implicit compiler macros. Other replacement lists and
+conflicting redefinitions without removal are rejected. The sidecar lists the
 root source and the local headers actually read, not the flags. If a Make
 recipe stores `CPPFLAGS` in a file, that recipe needs an explicit file
 prerequisite to rebuild when the flags change.
@@ -128,6 +134,6 @@ macros, general preprocessing or aggregate ABI, tentative/array data definitions
 assembly mode `-S`, linking, or C++.
 
 The narrow `-E -P` mode emits preprocessed source from the same state
-machine with optional `-DNAME[=INTEGER]`. Its standard-input form requires
+machine with optional `-DNAME[=INTEGER]` and `-UNAME`. Its standard-input form requires
 `-x c -`; standard input cannot request other files. This promise covers
 the admitted tokens, not GCC's exact whitespace or unimplemented directives.

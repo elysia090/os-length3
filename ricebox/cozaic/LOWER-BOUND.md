@@ -283,3 +283,65 @@ lookup. Nor does it prove an instruction minimum for the append copy,
 the distinct-buffer API versus a borrow, the compiler's own lexing, or
 end-to-end wall time including browser startup. Each needs a separate
 contract and witness before further changes.
+
+## Removing one object-like macro
+
+The observable state is a finite map `M : identifier → integer token`.
+Neither source preprocessing nor the CLI exposes table order. At a
+source `#undef T` (or command-line `-U T` before reading the root),
+substitute `remove(M,T)=M \ {T}` at that point in the sequence. Bytes
+already expanded keep their values; subsequent lookup sees the new map.
+In particular, `define(T,7); remove(T); define(T,8)` maps `T` to `8`,
+whereas `define(T,7); remove(T)` leaves it unbound. A command-line
+set/clear batch that loses ordering cannot implement both semantics.
+
+With the current dense, unordered live prefix `[0,k)`, a miss does
+not change either prefix or count. For a hit at `i`, substitute
+`k'=k-1`: if `i=k'`, no live record moves; otherwise `M[i]←M[k']`
+fills the one hole. The old slot outside the prefix is no longer
+observable, and a later insertion overwrites it. Under this
+representation a hit before the tail must fill at least one live slot
+inside the reduced prefix. The minimal number of **record moves** is
+therefore exactly zero on a miss or tail hit, and one otherwise. An
+arbitrary table representation or minimal stores within an inline
+record would be a different proof.
+
+The operations are folded into command-line seeding or the original
+directive traversal. Removal does not replay directives, reprocess
+already emitted bytes, clear the dead record, or shift a suffix.
+The incremental file passes needed for removal are zero. This bound
+excludes the requisite identifier parse and lookup, and does not
+assert a wall-time or full-preprocessor minimum.
+
+**Instruction witness.** In the real x86-64 GCC 14.2.0 `-O2` driver,
+`forget_macro` tests the lookup result with `83 f8 ff` and skips all
+stores on the miss. The hit stores `k-1`; `39 c2` compares it to the
+found index and the following `74 54` skips the move on a tail hit.
+Otherwise five 16-byte load/store pairs and one 8-byte pair copy one
+88-byte record, with destinations all in the single hole. This is
+not a claim that copying the unused capacity within that record is
+byte-optimal. In the actual Clang 19.1.5-wasi-sdk `-O2` Wasm,
+`pp_feed` inlines the mutation: `i32.lt_s; br_if` exits on a miss,
+`i32.store` writes the decremented count, then `i32.eq; br_if`
+skips the same-slot copy. The reachable middle-hit arm passes
+`41 d8 00` (`i32.const 88`) to the module's own `memcpy` (function
+14 in this build). It is not an import, compiler fallback, or loop
+over the remaining records.
+
+One `gcov -bc` run through the real CLI built
+`test/headers/fixture/undef.c` with an added `-DDEAD=99 -UDEAD`.
+It observed three removals: tail `DEAD`, middle `VALUE` and absent
+`UNSET`; two live-prefix decrements and one move, with two file
+feeds (root and header). The resulting 960-byte ELF equaled the
+Chrome 142 Worker object without the cancelling flags. Its
+`before` function still contains `b8 07 00 00 00` (`mov eax,7`)
+at `.text+0xb` after the header removed and redefined the name.
+
+`test/headers/undef.py` drives GNU Make 4.4.1 and GCC 16.2.0 against
+the real Cozaic CLI: editing the ordered flags changes the linked
+result from `7 11 45` to `8 11 45`, with an unchanged dependency
+rule and no-op on unchanged inputs. It also checks stdin expansion,
+reuse after a full table, and fail-closed I/O and diagnostics.
+The Chrome fixture covers source/header directives, not native
+CLI argument parsing. Compiler-provided macros, conditionals and
+full C preprocessing are outside this slice.

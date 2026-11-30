@@ -64,6 +64,19 @@ async function main(){
    if(actual!==expected)throw Error('runtime output: '+actual);
    results[lane]={sha:h(bytes),deps,bytes:bytes.length,actual};
   }
+  const removed=await req('undef.c',sources);
+  if(removed.kind!=='object'||removed.dependencies.join('|')!=='undef.c|local/undef.h')
+   throw Error(JSON.stringify(removed));
+  const removedBytes=Buffer.from(removed.object);
+  if(!removedBytes.equals(fs.readFileSync(p.join(HEADER_NATIVE,'undef.o'))))
+   throw Error('unmatched native/browser #undef object');
+  const removedObject=p.join(out,'undef.o'), removedDriver=p.join(out,'undef-driver.c'), verifyRemoved=p.join(out,'verify-undef');
+  fs.writeFileSync(removedObject,removedBytes);
+  fs.writeFileSync(removedDriver,
+   'int before(void), unexpanded(void), after(void);\nint main(void) {return before()!=7 || unexpanded()!=11 || after()!=45;}\n');
+  cp.execFileSync(process.env.CC||'cc',[removedDriver,removedObject,'-o',verifyRemoved]);
+  cp.execFileSync(verifyRemoved);
+  results.undef={sha:h(removedBytes),deps:removed.dependencies,bytes:removedBytes.length,actual:'7 11 45'};
   const variants={
    system:[[['main.c','#include <stdio.h>\n']],'only quoted'],
    escape:[[['main.c','#include "../nonexistent"\n']],'within the root'],
@@ -76,6 +89,8 @@ async function main(){
                 'C keyword outside',{file:'bad.h',line:2,column:4}],
    validateBeforeInclude:[[['main.c','#include "not-provided.h"\n \0\n']],
                           'source must be non-NUL ASCII',{file:'main.c',line:2,column:2}],
+   malformedUndef:[[['main.c','#include "bad.h"\n'],['bad.h','// preceding line\n#undef VALUE extra\n']],
+                   '#undef requires one bounded macro name',{file:'bad.h',line:2,column:8}],
   };
  for(const [k,[f,msg,location]] of Object.entries(variants)){
    const res=await req('main.c',f);

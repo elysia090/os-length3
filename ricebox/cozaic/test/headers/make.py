@@ -76,6 +76,9 @@ saved=[sh('limit.o'),sh('limit.d')]
 with (case/'limit.c').open('ab') as f:f.write(b' ')
 assert limit_call().returncode!=0 and saved==[sh('limit.o'),sh('limit.d')]
 r['plain128KiBAndRejectPlusOne']=True
+observed(str(runner),'-c','undef.c','-MMD')
+assert (case/'undef.d').read_bytes()==b'undef.o: undef.c local/undef.h\n'
+shutil.copy(case/'undef.o',out/'undef.o')
 r['diagnostics']=diag;r['retainedOutputs']=True
 r['objects']={'before':first,'after':sh('main.o')}
 (out/'native.json').write_text(json.dumps(r,indent=2)+'\n')

@@ -26,6 +26,11 @@ static void copy(U8*dst,const U8*src,U32 n){for(U32 i=0;i<n;i++)dst[i]=src[i];}
 static int equal(const U8*a,const U8*b,U32 n){for(U32 i=0;i<n;i++)if(a[i]!=b[i])return 0;return 1;}
 static int ident(U32 c){return c=='_'||((c|32u)-'a'<=25u);}
 static int dec(U32 c){return c-'0'<=9u;}
+static U32 name_end(const U8*p,U32 a,U32 end){
+    if(a==end||!ident(p[a]))return a;
+    while(++a<end&&(ident(p[a])||dec(p[a]))){}
+    return a;
+}
 static int hex(U32 c){return dec(c)||((c|32u)-'a'<=5u);}
 static int horizontal(U32 c){return c==' '||c=='\t'||c=='\r'||c=='\f'||c=='\v';}
 static U32 space(const U8*p,U32 at,U32 end){while(at<end&&horizontal(p[at]))at++;return at;}
@@ -49,6 +54,14 @@ static int by_name(const U8 *p,U32 n){
     for(U32 i=0;i<nmac;i++)if(macros[i].name_n==n&&equal(macros[i].name,p,n))return (int)i;
     return -1;
 }
+static void forget_macro(const U8*p,U32 n){
+    const int hit=by_name(p,n);
+    if(hit<0)return;
+    const U32 tail=--nmac;
+    /* Lookup order is not part of the macro map. The vacated tail is
+     * outside the live prefix and is replaced if a name is added. */
+    if((U32)hit!=tail)macros[hit]=macros[tail];
+}
 static int is_end(const U8*p,U32 a,U32 end){
     a=space(p,a,end);return a==end||(p[a]=='/'&&a+1<end&&p[a+1]=='/');
 }
@@ -67,9 +80,9 @@ static int macro_integer(const U8*p,U32 n){
     return a==n;
 }
 static void define_integer(const U8*p,U32 a,U32 end,U32 file){
-    a=space(p,a,end);U32 start=a;
-    if(a==end||!ident(p[a])){error(file,a,"expected object-like macro name");return;}
-    a++;while(a<end&&(ident(p[a])||dec(p[a])))a++;
+    const U32 start=space(p,a,end);
+    a=name_end(p,start,end);
+    if(a==start){error(file,a,"expected object-like macro name");return;}
     U32 name_n=a-start;
     if(a==end||!horizontal(p[a])||name_n>=MAC_NAME){error(file,a,"only bounded object-like integer macros are supported");return;}
     a=space(p,a,end);U32 value=a;
@@ -87,6 +100,13 @@ static void define_integer(const U8*p,U32 a,U32 end,U32 file){
     if(nmac==MAC){error(file,start,"too many object-like macros");return;}
     Macro*m=macros+nmac++;m->name_n=name_n;m->value_n=value_n;
     copy(m->name,p+start,name_n);copy(m->value,p+value,value_n);
+}
+static void undef_macro(const U8*p,U32 a,U32 end,U32 file){
+    const U32 start=space(p,a,end), stop=name_end(p,start,end);
+    if(stop==start||stop-start>=MAC_NAME||!is_end(p,stop,end)){
+        error(file,start,"#undef requires one bounded macro name");return;
+    }
+    forget_macro(p+start,stop-start);
 }
 static void frame(U32 file,U32 from,U32 off){
     if(files[file].once)return;
@@ -201,6 +221,8 @@ static U32 advance(void){
                 if(!err)include_file(p,x,end,q->file,sharp);
             }else if(token(p,ci,x,"define")){
                 define_integer(p,x,end,q->file);put(&newline,1,q->file,sharp,0);
+            }else if(token(p,ci,x,"undef")){
+                undef_macro(p,x,end,q->file);put(&newline,1,q->file,sharp,0);
             }else if(token(p,ci,x,"pragma")){
                 x=space(p,x,end);U32 w=x;while(x<end&&ident(p[x]))x++;
                 if(!token(p,w,x,"once")||!is_end(p,x,end))error(q->file,w,"only #pragma once is supported");
@@ -246,6 +268,14 @@ int pp_define(const char *definition,U32 n){
     }else input[equals]=' ';
     define_integer(input,0,n,NO_FILE);
     return !err;
+}
+int pp_undef(const char *name,U32 n){
+    const U8 *p=(const U8*)name;
+    if(status!=PP_NEED||nfile||!n||n>=MAC_NAME||name_end(p,0,n)!=n){
+        error(NO_FILE,0,"invalid command-line macro name for -U");return 0;
+    }
+    forget_macro(p,n);
+    return 1;
 }
 const char *pp_needed(void){return (const char*)needed;}
 U8 *pp_dst(void){return raw+nraw;}
