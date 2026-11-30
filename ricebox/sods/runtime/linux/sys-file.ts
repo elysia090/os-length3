@@ -667,10 +667,20 @@ function readv(p: Proc, d: Description, address: bigint, count: bigint, offset: 
   }
   // What it will be put in is the guest's memory before anything is taken: what a pipe or a socket gave up and could
   // not be put there would be lost. Every part; of a pipe's read, as far as what the pipe holds reaches (Linux's).
-  let need = piped(d) ? Math.min(total, pipeOf(d).size) : total;
+  const pipe = piped(d) ? pipeOf(d) : null;
+  const available = pipe ? Math.min(total, pipe.size) : total;
+  let need = available;
   for (const [b, l] of parts) { if (need <= 0) break; const k = Math.min(l, need); whole(p, b, k); need -= k; }
+  const most = Math.min(available, 1 << 20);
+  if (pipe) {
+    if (d.flags & O_PATH) fail(E.BADF);
+    if (!total || !readablePipe(d, pipe)) return 0;
+    // As before, validate the entire available prefix before taking any byte, even at the per-call cap.
+    // The iovec snapshot remains independent of output addresses, which may overwrite the descriptor array.
+    return pipe.readIntoRanges(p.bytes, parts, most);
+  }
   // (No more is taken at once than such a one holds.)
-  const most = Math.min(total, 1 << 20), buf = new Uint8Array(most);
+  const buf = new Uint8Array(most);
   const n = readTo(p, d, buf, 0, most);
   let at = 0;
   for (const [b, l] of parts) { if (at >= n) break; const k = Math.min(l, n - at); p.bytes.set(buf.subarray(at, at + k), b); at += k; }
@@ -1037,8 +1047,7 @@ function pipe(p: Proc, address: bigint, flags: bigint): number {
   return 0;
 }
 
-function readablePipe(d: Description): Pipe | null {
-  const pipe = pipeOf(d);
+function readablePipe(d: Description, pipe = pipeOf(d)): Pipe | null {
   if (pipe.size) return pipe;
   if (!pipe.writers) return null;
   if (d.flags & O.NONBLOCK) fail(E.AGAIN);

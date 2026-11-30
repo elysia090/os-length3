@@ -88,6 +88,23 @@ export class Pipe {
   }
   /** Take up to `n` bytes into `into` at `at` (a Uint8Array); how many. */
   readInto(into: Uint8Array, at: number, n: number): number {
+    return this.#publishRead(this.#take(into, at, n));
+  }
+  /** Scatter a single read into validated spans, publishing one change for the entire call. */
+  readIntoRanges(into: Uint8Array, parts: readonly (readonly [number, number])[], limit: number): number {
+    let done = 0;
+    for (const [at, length] of parts) {
+      if (done === limit) break;
+      const n = Math.min(limit - done, length);
+      if (n) done += this.#take(into, at, n);
+    }
+    return this.#publishRead(done);
+  }
+  #publishRead(n: number): number {
+    if (n) { this.size -= n; this.changes++; }
+    return n;
+  }
+  #take(into: Uint8Array, at: number, n: number): number {
     let done = 0;
     while (done < n && this.pages.length) {
       const p = this.pages[0], k = Math.min(n - done, p.end - p.start);
@@ -96,8 +113,6 @@ export class Pipe {
       done += k;
       if (p.start === p.end) { this.pages.shift(); if (this.spare.length < 4) this.spare.push(p.buf); }
     }
-    this.size -= done;
-    if (done) this.changes++;
     return done;
   }
   read(n: number): Uint8Array {
