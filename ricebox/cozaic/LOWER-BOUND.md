@@ -3215,3 +3215,79 @@ copy and rebuilds only its object and the executable. LF/CRLF
 real-entry controls cover consecutive cross-line comments,
 masked directives, no include on closing-line junk, preserved
 outputs and fresh source coordinates after the close.
+
+## More bindings without a second copy of each macro name
+
+The exact pinned musl bits/errno.h has 134 simultaneous macro bindings,
+including three one-token aliases. All its replacement forms were
+supported; the preceding build stops on binding 129 at EKEYREVOKED.
+This change admits the intact platform constant table as a quoted file.
+Neither syscall behavior, the public errno access interface nor
+the grammar of any replacement is part of this change.
+
+**Hand bound.** At the end of the include, every name `s_i` may
+be tested by `defined(s_i)` or subsequently expanded. Removing only
+`s_i` or changing its value can change that observation while other
+bindings are unchanged. Thus the live table must preserve all 134
+identities and their replacements. This is a logical bound, not
+a minimum number of bytes over all dictionary representations.
+
+For a name at stable address `p` with length `n`, substitute
+`name[i] = p[i]` for the previous copy at each `0 <= i < n`.
+The existing length-and-byte lookup sees exactly the same sequence.
+With names already retained by the input contract, the lower bound on
+additional *name spelling bytes copied at insertion* is zero and the
+borrowed span attains it. Source frames may return, but raw input is
+append-only until the next `pp_begin`. Worker requests are serial and
+all names become unreachable when the live count is reset, before the
+raw storage is reused. The sole native seed caller passes an immutable
+slice of the original argv string; its transient normalized seed buffer
+is never borrowed. Its replacement bytes remain owned as before.
+The bound excludes input admission and name lookup. In particular,
+the equal-length case now loads one name pointer and the search
+remains linear in the number of live entries.
+
+In the dense prefix `[0,nmac)`, test capacity before insertion; each
+new slot is initialized before it becomes observable by the next
+lookup. A miss remains the signed lookup result -1. The count may be
+256, but a valid slot is at most 255; it fits the existing byte in
+both function and alias metadata. For slot 255, the existing bitmap
+coordinates are word `255 >> 5 = 7` and mask `1u << 31`.
+Replacement and removal never observe a stale slot. In a non-tail
+removal the one tail move copies the span and replacement, and fixes
+the moved alias or function's slot. The unused prefix tail is outside
+all walks. There is no need to copy the pointed-to name during that move.
+Both native and Wasm entrypoints observe state only between calls;
+this is not a concurrent publication algorithm.
+
+**Replay.** The old 128 rows of 88 bytes occupied 11,264 bytes.
+Actual native ELF symbol sizes show 256 rows of 32 bytes (8,192);
+the Clang/lld 19.1.7 Wasm link map shows 256 rows of 28 bytes (7,168).
+The function-disabled bitmap grows from 16 to 32 bytes in each,
+and the invocation-local alias cycle bitmap has the same growth.
+Capacity checks do not truncate the count. GCC 14.2 native emits the
+old name-copy load/store loop at 0x55d5–0x55e5, replaced by the
+name-pointer store at 0x558b (object) or 0x5ece (function).
+The non-tail move is two 16-byte load/store pairs at 0x4636–0x4645
+rather than a copy of 88 bytes. Lookup uses the pointer load at
+0x45d1. In the actual Wasm, 0x1214d–0x12150 test the count against 256,
+and 0x121c5 and 0x1256d store the borrowed name addresses;
+replacement bytes have their separate original copy path.
+Coverage on the same accepted first 128 lines and same emitted object
+observes 128 inserts in each build and 939 source-name bytes copied
+before, zero after. The native binary size is unchanged; the Wasm file
+is 314 bytes smaller. These are representation and emitted-operation
+measurements, not wall-time or all-dictionary optimality claims.
+
+Strict pinned GCC 16.2 and Make 4.4.1 verify all 134 original names.
+Native and actual sandboxed Chrome output the same 5,736-byte
+object as the numeric-spelling twin. One edit changes EAGAIN from
+11 to 12 and therefore changes that value and its EWOULDBLOCK alias,
+rebuilding only the dependent object and executable. The retained
+tests exercise 255/256/257 entries, slot-255 cycle and disable bits,
+moving a live row and reusing its old slot, then an unrelated Worker
+request and an exact replay after a capacity failure. Native also
+retains prior outputs on the failure and checks 128 long argv
+names alongside 128 source names. The command-line option limit,
+generated-code shape checks, and prior output/diagnostic contracts
+remain unchanged.

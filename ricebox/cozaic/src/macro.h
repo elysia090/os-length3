@@ -2,7 +2,7 @@
 #define COZAIC_MACRO_H
 #include "pp_lex.h"
 
-enum { PP_MACRO_TEXT=16, PP_MACRO_CAP=128, PP_TEXT_CAP=128*1024 };
+enum { PP_MACRO_TEXT=16, PP_MACRO_CAP=256, PP_TEXT_CAP=128*1024 };
 #define PP_FUNCTION (1u<<31)
 #define PP_ALIAS (1u<<30)
 #define PP_GROUP (1u<<29)
@@ -12,6 +12,7 @@ enum { PP_MACRO_TEXT=16, PP_MACRO_CAP=128, PP_TEXT_CAP=128*1024 };
 enum { PP_CHARACTER_VALUE_SHIFT=8, PP_CHARACTER_LENGTH_MASK=255 };
 _Static_assert(PP_MACRO_TEXT<=PP_CHARACTER_LENGTH_MASK+1,
                "owned character spelling length fits its tagged word");
+_Static_assert(PP_MACRO_CAP<=256, "all live function and alias slot indices fit one byte");
 typedef struct {
     U32 definition;
     unsigned short first,used,quoted,pasted;

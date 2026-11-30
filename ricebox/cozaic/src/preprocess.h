@@ -4,6 +4,8 @@
 enum { PP_ERROR, PP_NEED, PP_READY, PP_PATH_CAP=512, PP_FILES=64 };
 unsigned char *pp_root(void);
 unsigned pp_begin(unsigned name_size);
+/* Native seed only. Keep the option's name bytes valid and immutable until
+ * the next pp_begin (the CLI's original argv satisfies this). */
 int pp_define(const char *definition, unsigned size);
 int pp_undef(const char *name, unsigned size);
 const char *pp_needed(void);

@@ -20,9 +20,11 @@ typedef struct { U32 pos; U8 file,groups,skip,comment,alternate[GROUPS/8]; } Fra
 _Static_assert(FILES<=256&&GROUPS%8==0&&(unsigned)GROUPS<=SKIP_LEVEL,"bounded frame indices and flags");
 _Static_assert(sizeof(Frame)==16,"one frame per included file");
 typedef struct { U32 lo,hi,file,off; int literal; } Span;
-typedef struct { U8 name[MAC_NAME]; U32 name_n; Replacement replacement; } Macro;
+/* Names borrow immutable bytes from raw or from the native driver's argv.
+ * Scratch normalization of an option supplies only its owned value. */
+typedef struct { const U8 *name; U32 name_n; Replacement replacement; } Macro;
 
-_Static_assert(sizeof(Macro)==88,"keep the dense macro record size");
+_Static_assert(sizeof(Macro)==sizeof(void*)+24,"one borrowed name and tagged replacement");
 
 static U8 raw[RAW], needed[PP_PATH_CAP];
 static File files[FILES];
@@ -232,11 +234,12 @@ static void define_function(const U8*p,U32 start,U32 a,U32 end,U32 file){
     if(why){error(file,bad,why);return;}
     fn.definition=(U32)(p-raw)+a;
     fn.slot=(U8)nmac;
-    Macro *m=macros+nmac++;
-    m->name_n=a-start;copy(m->name,p+start,m->name_n);
+    Macro *m=macros+nmac;
+    m->name=p+start;m->name_n=a-start;
     m->replacement.fn=fn;m->replacement.size=size;
+    ++nmac;
 }
-static void define_macro(const U8*p,U32 a,U32 end,Frame *q){
+static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source){
     const U32 file=q?q->file:NO_FILE;
     const U32 start=space(p,a,end);
     a=name_end(p,start,end);
@@ -308,12 +311,12 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q){
         return;
     }
     if(nmac==MAC){error(file,start,"too many object-like macros");return;}
-    const U32 slot=nmac++;
-    Macro*m=macros+slot;m->name_n=name_n;m->replacement.size=size;
-    copy(m->name,p+start,name_n);
+    const U32 slot=nmac;
+    Macro*m=macros+slot;m->name=name_source+start;m->name_n=name_n;m->replacement.size=size;
     if(grouped)m->replacement.group=group;
     else if(alias)m->replacement.alias=(Alias){(U32)(p-raw)+value,(U8)slot};
     else copy(m->replacement.bytes,p+value,n);
+    ++nmac;
 }
 static void undef_macro(const U8*p,U32 a,U32 end,U32 file){
     const U32 start=space(p,a,end), stop=name_end(p,start,end);
@@ -699,7 +702,7 @@ static U32 advance(void){
                 put(&newline,1,q->file,sharp,0);
                 if(!err)include_file(p,x,end,q->file,sharp);
             }else if(token(p,ci,x,"define")){
-                define_macro(p,x,end,q);put(&newline,1,q->file,sharp,0);
+                define_macro(p,x,end,q,p);put(&newline,1,q->file,sharp,0);
             }else if(token(p,ci,x,"undef")){
                 undef_macro(p,x,end,q->file);put(&newline,1,q->file,sharp,0);
             }else if(token(p,ci,x,"pragma")){
@@ -747,7 +750,7 @@ int pp_define(const char *definition,U32 n){
         if(n+2>sizeof input){error(NO_FILE,0,"invalid command-line integer macro");return 0;}
         input[n++]=' ';input[n++]='1';
     }else input[equals]=' ';
-    define_macro(input,0,n,0);
+    define_macro(input,0,n,0,(const U8*)definition);
     return !err;
 }
 int pp_undef(const char *name,U32 n){

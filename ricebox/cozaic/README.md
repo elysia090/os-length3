@@ -86,7 +86,8 @@ python3 ricebox/cozaic/test/headers/literal_file.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --elf-results "$out/elf"
 python3 ricebox/cozaic/test/headers/undef.py \
-  --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
+  --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
+  --errno-results "$out/errno"
 python3 ricebox/cozaic/test/headers/guards.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --results "$out/compat"
@@ -97,7 +98,8 @@ python3 ricebox/cozaic/test/headers/macros.py \
   --header /path/to/unpacked/ricebox/root/usr/include/linux/iso_fs.h --ftp-results "$out/ftp"
 COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   COMPAT_ORACLE_ARTIFACTS="$out/compat" FTP_ORACLE_ARTIFACTS="$out/ftp" \
-  ELF_ORACLE_ARTIFACTS="$out/elf" OUT_DIR="$out/headers-web" \
+  ELF_ORACLE_ARTIFACTS="$out/elf" ERRNO_ORACLE_ARTIFACTS="$out/errno" \
+  OUT_DIR="$out/headers-web" \
   node ricebox/cozaic/test/headers/chrome.cjs
 ```
 
@@ -110,7 +112,7 @@ values without enumerator storage, signed/unsigned divide and shift, and
 exact PLT32/GOTPCREL call and load sites. For example, `037777777777` is
 `2^32-1`, and shifting `0xfffffff0` right by three gives `0xfffffffe`
 under the pinned signed profile but `0x1ffffffe` as unsigned. A four-byte
-PC-relative operand starting at `P) is relative to `P+4` when executed,
+PC-relative operand starting at `P` is relative to `P+4` when executed,
 so the audit checks that its relocation uses addend `-4`. The native
 entry builds two valid source edits that change a value or signedness and
 must be rejected by the shape audit.
@@ -253,6 +255,14 @@ Bare aliases to function macros, calls crossing rescan cursors, and
 function-macro alias destinations in conditions are unsupported. Raw
 spelling for `#` and `##` is not eagerly followed; a genuine paste
 creates a new token for rescan.
+The table holds at most 256 simultaneous bindings, including explicit
+native seeds and source definitions. The CLI still accepts at most
+128 `-D` or `-U` options. A source name borrows bytes from the current
+translation unit's append-only input arena; a command-line name borrows
+the CLI's original argument bytes, not its normalized scratch buffer.
+The complete pinned musl `bits/errno.h` constant table, including all
+three aliases, works as a quoted file. This does not add system-header
+search or the public `<errno.h>` pointer interface.
 Ordinary repeated include guards using `#ifndef NAME`, `#define NAME`,
 and `#endif` work. `#if`, `#ifdef` and `#ifndef` nest up to 64
 groups per file. They admit `#elif` before a single optional `#else`.

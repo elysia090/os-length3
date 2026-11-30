@@ -779,6 +779,47 @@ async function main(){
    if(replay.kind!=='object'||h(Buffer.from(replay.object))!==results.elfFlags.raw.sha)
     throw Error('stale numeric tail state after negative requests');
   }
+  if(process.env.ERRNO_ORACLE_ARTIFACTS){
+   const artifact=process.env.ERRNO_ORACLE_ARTIFACTS;
+   const read=(file,encoding)=>fs.readFileSync(p.join(artifact,file),encoding);
+   const checked={};
+   for(const [label,header] of [['raw','errno.h'],['edited','edited.h']]){
+    const result=await req('errno.c',[['errno.c',read('errno.c','utf8')],['bits/errno.h',read(header,'utf8')]]);
+    if(result.kind!=='object'||result.dependencies.join('|')!=='errno.c|bits/errno.h')
+     throw Error(JSON.stringify(result));
+    const bytes=Buffer.from(result.object);
+    if(!bytes.equals(read(label+'.o')))throw Error('unmatched errno object '+label);
+    const obj=p.join(out,'errno-'+label+'.o'), exe=p.join(out,'verify-errno-'+label);
+    fs.writeFileSync(obj,bytes);
+    cp.execFileSync(process.env.CC||'cc',[p.join(artifact,'driver.c'),obj,'-o',exe]);
+    if(!cp.execFileSync(exe).equals(read(label+'.out')))throw Error('unmatched errno values '+label);
+    checked[label]={sha:h(bytes),bytes:bytes.length,deps:result.dependencies};
+   }
+   const raw=read('pressure.c','utf8'), expanded=read('pressure.i','utf8');
+   const anchor='int after_alias(void){return HIGH_ALIAS;}';
+   const locate=expanded.indexOf('return 17;')+'return '.length;
+   const pressure=async()=>{
+    const x=await req('pressure.c',[['pressure.c',raw]],[locate]);
+    const loc=x.locations?.[0];
+    if(x.kind!=='preprocessed'||x.dependencies.join('|')!=='pressure.c'||x.text!==expanded||
+       loc?.file!=='pressure.c'||loc.line!==raw.split('\n').indexOf(anchor)+1||
+       loc.column!==anchor.indexOf('HIGH_ALIAS')+1)
+     throw Error('pressure replay or provenance mismatch: '+JSON.stringify(x));
+   };
+   await pressure();
+   const rejected=await req('reject.c',[['reject.c',read('reject.c','utf8')]]);
+   const diag=rejected.diagnostic;
+   if(rejected.kind!=='reject'||diag?.reason!=='too many object-like macros'||diag.file!=='reject.c'||
+      diag.line!==257||diag.column!==9)
+    throw Error(JSON.stringify(rejected));
+   for(const name of ['fresh','almost']){
+    const file=name+'.c', x=await req(file,[[file,read(file,'utf8')]]);
+    if(x.kind!=='object'||x.dependencies.join('|')!==file||!Buffer.from(x.object).equals(read(name+'.o')))
+     throw Error('stale or unmatched macro table: '+JSON.stringify(x));
+   }
+   await pressure();
+   results.macroNames={...checked,bindings:134,rejectedAt:257,freshAndReplay:true};
+  }
   const repeat=await req('main.c',sources);
   if(repeat.kind!=='object'||h(Buffer.from(repeat.object))!==results.before.sha)throw Error('stale preprocessor state');
   console.log(JSON.stringify({chrome:b.version(),moduleBytes:q['/cozaic.wasm'][1].length,
