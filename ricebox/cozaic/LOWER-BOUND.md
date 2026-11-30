@@ -2684,3 +2684,76 @@ a nontrivia token after a closed comment, an overlapping opener and
 a multiline suffix. The actual Chrome Worker emits an identical guard
 object before and after adding the comments; it checks original
 diagnostic offsets and replays the healthy request after rejection.
+
+## Anonymous file-scope integer enumerators
+
+The observable declaration is an ordinary scoped name associated with
+a C11 int, not storage with an enum object type. This slice accepts a
+standalone anonymous file-scope declaration, with a trailing comma
+allowed. An explicit initializer is one existing integer/ordinary
+character token or an already visible enumerator, optionally with a
+unary sign. No general integer constant expressions or enum types
+are introduced. File-scope functions, data, typedefs and enumerators
+share the ordinary namespace; tags and members do not. Local names
+take precedence over these file-scope values, including in array
+declarators, where a shadowing variable does not become a fixed length.
+
+**Derivation.** Let R_i be the bindings before item i. If its initializer
+is explicit, interpret the typed atom in R_i, apply unary sign at its
+32-bit type, and require a value representable as int. Unsigned unary
+minus is modular, but a remaining value greater than INT_MAX is not
+an admitted enumerator. If no initializer is supplied, the first
+value is zero and any later value is the previous value plus one,
+with overflow checked at that successor. Substitute this recurrence:
+only the previous value and the binding used by the current atom are
+needed. INT_MAX at the end is valid, as is an explicit reset after it;
+an implicit successor there is not. A changed explicit seed changes
+the subsequent implicit values, and changing whether an initializer
+is present after INT_MAX can change acceptance. Keep the name and
+value only after processing the current initializer; reject a reference
+to a future binding even though function bodies are compiled later.
+
+The in-compiler binding table borrows the existing declaration name
+span. For a bucket j carrying one-based entry i, its active predicate
+is 1 ≤ i ≤ count and the current entry's backpointer equals j.
+Substituting count = 0 makes every bucket vacant on a new request.
+When an index is reused, only its newly inserted bucket can satisfy
+that backpointer. Thus reset writes a single scalar and performs zero
+table-clear writes, and insertion writes one record and one bucket.
+There are always spare buckets; full spelling comparison, not the
+hash alone, decides identity. This is not a minimum-complexity or
+collision-free lookup claim.
+
+Substitute the resolved int and rvalue into the existing constant
+emitter. This requires no additional target instruction, symbol,
+relocation or storage byte relative to the identical typed literal:
+the differences cannot be negative at this binding seam, and no
+other emitter is invoked for the enumerator. In particular it cannot
+be assigned to even though a local object could have the same spelling.
+The bound does not apply to the code that consumes the constant or
+to the total cost of compiling the source.
+
+**Replay.** A native coverage witness with two groups observes eight
+record/bucket insertions, four visits to the implicit rule (one initial
+zero and three increments), one count reset and one typed constant
+use. Native GCC 14.2's compiler resets the count at 0x1911e and
+compares the bucket's backpointer at 0xfe6c; in Clang/lld 19.1.7
+Wasm the common lookup begins at 0x8212. The generated witness
+uses the same 824-byte ELF and b8 ff ff ff ff immediate as its
+cast-typed numeric predecessor, with no relocations. The capacity and
+collision controls require exact spelling, and a later request
+with a different enum cannot see names from a previous one.
+
+The fixture uses real Ricebox DFA names and toolchain octal flags.
+Pinned GCC 16.2 checks the int type and value of all 304 selected
+constants. The complete sunrpc/debug.h is supplied unmodified through
+the quoted-header path. The 296 SNMP declarations are extracted with
+GCC -E, not claimed as a raw header success: raw linux/snmp.h is still
+rejected at its line 104 column 27 numeric define with block trivia.
+Cozaic parses and evaluates those enum declarations. The combined
+11,784-byte object matches the previous compiler's numeric spelling
+and contains no enumerator symbols or relocations. GNU Make 4.4.1
+rebuilds only its dependent unit and application after changing the
+raw header's seed; the eight derived values move by one. The actual
+Chrome Worker emits the same ELF, and the linked verifier checks all
+304 values. No wall-time speedup is measured or asserted.

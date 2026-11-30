@@ -15,6 +15,8 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
 #define LIM_DATA 128u
 #define LIM_PAIR 16u
 #define LIM_TYPE_ALIASES (LIM_PAIR+32u)
+#define LIM_ENUM 384u
+#define ENUM_BUCKETS 512u
 #define LIM_LOCAL 96u
 #define ABI_REG_ARGS 6u
 #define LIM_ARGS 16u
@@ -24,7 +26,7 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
 enum { TY_INT=0,TY_UINT=1,TY_VOID=2,TY_PAIR=3 };
 enum { T_END=0,T_ID=256,T_NUMBER,T_INT,T_UNSIGNED,T_VOID,T_RETURN,T_IF,T_ELSE,T_WHILE,T_FOR,T_CONST,
        T_BREAK,T_CONTINUE,T_EXTERN,T_TYPEDEF,T_STRUCT,T_LOG_AND,T_LOG_OR,T_EQ,T_NE,T_LE,T_GE,T_SHL,T_SHR,T_INC,T_DEC,
-       T_ADD_EQ,T_SUB_EQ,T_MUL_EQ,T_DIV_EQ,T_REM_EQ,T_AND_EQ,T_OR_EQ,T_XOR_EQ,T_SHL_EQ,T_SHR_EQ };
+       T_ADD_EQ,T_SUB_EQ,T_MUL_EQ,T_DIV_EQ,T_REM_EQ,T_AND_EQ,T_OR_EQ,T_XOR_EQ,T_SHL_EQ,T_SHR_EQ,T_ENUM };
 typedef struct {U32 offset,value; U16 len,kind; U8 uns;} Tok;
 typedef struct {U32 n,cap; U8 *p;} Buf;
 static U8 source[LIM_INPUT+1], output[LIM_OUT], code[LIM_CODE];
@@ -63,8 +65,9 @@ static U32 word(U32 a,U32 n){
     if(isword(a,n,"extern"))return T_EXTERN;
     if(isword(a,n,"typedef"))return T_TYPEDEF;
     if(isword(a,n,"struct"))return T_STRUCT;
+    if(isword(a,n,"enum"))return T_ENUM;
     static const char *const reserved[]={
-        "auto","case","char","default","do","double","enum","float","goto",
+        "auto","case","char","default","do","double","float","goto",
         "inline","long","register","restrict","short","signed","sizeof","static",
         "switch","union","volatile","_Alignas","_Alignof","_Atomic","_Bool",
         "_Complex","_Generic","_Imaginary","_Noreturn","_Static_assert","_Thread_local"
@@ -255,6 +258,45 @@ typedef struct { U32 name,ty,value,offset; int readonly,defined,used; } Data;
 static Data data[LIM_DATA];
 static U32 nd;
 
+typedef struct {U32 name,bits,bucket;} Enumerator;
+static Enumerator enumerators[LIM_ENUM];
+static U16 enum_indices[ENUM_BUCKETS];
+static U32 nenum;
+_Static_assert(ENUM_BUCKETS>LIM_ENUM&&!(ENUM_BUCKETS&(ENUM_BUCKETS-1u)),
+               "enum lookup requires spare buckets and a power-of-two capacity");
+/* One-based bucket index plus the current entry's backpointer. Stale
+ * buckets are vacant without clearing a table or carrying a generation. */
+static U32 enum_slot(U32 name,const Enumerator **found){
+    U32 h=2166136261u;
+    const U32 end=tok[name].offset+tok[name].len;
+    for(U32 i=tok[name].offset;i<end;i++)h=(h^source[i])*16777619u;
+    U32 slot=h&(ENUM_BUCKETS-1u);
+    for(;;slot=(slot+1u)&(ENUM_BUCKETS-1u)){
+        const U32 index=enum_indices[slot];
+        if(!index||index>nenum||enumerators[index-1u].bucket!=slot){*found=0;return slot;}
+        const Enumerator *e=&enumerators[index-1u];
+        if(names(name,e->name)){*found=e;return slot;}
+    }
+}
+static int enum_value(U32 name,U32 *bits){
+    if(!nenum)return 0;
+    const Enumerator *e;
+    enum_slot(name,&e);
+    if(!e||e->name>=name)return 0;
+    if(bits)*bits=e->bits;
+    return 1;
+}
+static int scalar_constant(U32 use,U32 *bits,U32 *uns){
+    if(tok[use].kind==T_NUMBER){
+        *bits=tok[use].value;
+        if(uns)*uns=tok[use].uns;
+        return 1;
+    }
+    if(tok[use].kind!=T_ID||!enum_value(use,bits))return 0;
+    if(uns)*uns=0;
+    return 1;
+}
+
 static int findfn(U32 name){for(U32 i=0;i<nf;++i)if(names(name,fn[i].name))return (int)i;return -1;}
 static int finddata(U32 name){
     for(U32 i=0;i<nd;i++)if(names(name,data[i].name))return (int)i;
@@ -262,6 +304,7 @@ static int finddata(U32 name){
 }
 static void data_decl(U32 name,U32 ty,int readonly,int ext){
     if(alias_type(name)!=NO_TYPE){fail(tok[name].offset,"typedef conflicts with an ordinary declaration");return;}
+    if(enum_value(name,0)){fail(tok[name].offset,"enumerator conflicts with an ordinary declaration");return;}
     if(ty>TY_UINT||findfn(name)>=0){
         fail(tok[name].offset,"only int/unsigned scalar global data is supported");return;
     }
@@ -276,11 +319,14 @@ static void data_decl(U32 name,U32 ty,int readonly,int ext){
     if(ext&&take(';'))return;
     if(d->defined){fail(tok[name].offset,"duplicate scalar data definition");return;}
     need('=',"scalar data definitions require explicit literal initialization");
+    if(errmsg)return;
     int minus=take('-');if(!minus)take('+');
-    U32 n=need(T_NUMBER,"expected scalar integer initializer");
+    U32 bits;
+    if(!scalar_constant(pos,&bits,0)){fail(tok[pos].offset,"expected scalar integer initializer");return;}
+    ++pos;
     need(';',"expected ; after scalar data");
     if(errmsg)return;
-    d->value=minus?0u-tok[n].value:tok[n].value;
+    d->value=minus?0u-bits:bits;
     d->defined=1;
 }
 static void bind_alias(U32 name,U32 ty){
@@ -289,7 +335,7 @@ static void bind_alias(U32 name,U32 ty){
         if(old!=ty)fail(tok[name].offset,"conflicting typedef types");
         return;
     }
-    if(findfn(name)>=0||finddata(name)>=0){
+    if(findfn(name)>=0||finddata(name)>=0||enum_value(name,0)){
         fail(tok[name].offset,"typedef conflicts with an ordinary declaration");return;
     }
     if(naliases==LIM_TYPE_ALIASES){fail(tok[name].offset,"too many typedef names");return;}
@@ -331,9 +377,47 @@ static void declare_pair(int alias_required){
     if(alias)bind_alias(alias,TY_PAIR+ntypes);
     if(!errmsg)pair[ntypes++]=p;
 }
+static void declare_enum(void){
+    need('{',"only anonymous file-scope enum declarations are supported");
+    U32 previous=0;
+    int first=1;
+    while(!errmsg){
+        const U32 name=need(T_ID,"expected enumerator name");
+        if(errmsg)return;
+        const Enumerator *existing;
+        const U32 slot=enum_slot(name,&existing);
+        if(existing||alias_type(name)!=NO_TYPE||findfn(name)>=0||finddata(name)>=0){
+            fail(tok[name].offset,"enumerator conflicts with an ordinary declaration");return;
+        }
+        if(nenum==LIM_ENUM){fail(tok[name].offset,"too many enumerators");return;}
+        U32 bits;
+        if(take('=')){
+            const U32 at=tok[pos].offset;
+            const int minus=take('-');if(!minus)take('+');
+            U32 uns;
+            if(!scalar_constant(pos,&bits,&uns)){fail(at,"expected one integer or earlier enumerator");return;}
+            ++pos;
+            if(minus){
+                if(!uns&&bits==0x80000000u){fail(at,"enumerator negation overflows int");return;}
+                bits=0u-bits;
+            }
+            if(uns&&bits>0x7fffffffu){fail(at,"enumerator value is outside int");return;}
+        }else{
+            if(!first&&previous==0x7fffffffu){fail(tok[name].offset,"implicit enumerator overflows int");return;}
+            bits=first?0:previous+1u;
+        }
+        enumerators[nenum]=(Enumerator){name,bits,slot};
+        enum_indices[slot]=(U16)++nenum;
+        previous=bits;first=0;
+        if(!take(',')||cur()=='}')break;
+    }
+    need('}',"expected } after enum constants");
+    need(';',"expected ; after anonymous enum");
+}
 static void declarations(void){
-    pos=nf=nd=ntypes=naliases=0;
+    pos=nf=nd=ntypes=naliases=nenum=0;
     while(cur()!=T_END&&!errmsg){
+        if(take(T_ENUM)){declare_enum();continue;}
         if(take(T_TYPEDEF)){
             if(cur()==T_STRUCT)declare_pair(1);
             else declare_scalar_typedef();
@@ -344,7 +428,7 @@ static void declarations(void){
         U32 ty=type(1),name=need(T_ID,"expected declaration name");
         if(errmsg)break;
         if(!take('(')){data_decl(name,ty,readonly,ext);continue;}
-        if(readonly||finddata(name)>=0||alias_type(name)!=NO_TYPE){fail(tok[name].offset,"invalid or conflicting function declaration");break;}
+        if(readonly||finddata(name)>=0||alias_type(name)!=NO_TYPE||enum_value(name,0)){fail(tok[name].offset,"invalid or conflicting function declaration");break;}
         U32 n=0,pn[LIM_ARGS],pt[LIM_ARGS];
         if(cur()==T_VOID&&tok[pos+1].kind==')')++pos;
         else if(cur()==')'){fail(tok[pos].offset,"use (void) for a zero-argument prototype");break;}
@@ -471,9 +555,13 @@ static U32 primary(Build*x){
         }else{
             int i=varno(x,k);
             if(i<0){
-                int g=finddata(k);
-                if(g<0){fail(tok[k].offset,"unknown variable");return 0;}
-                n=leaf(A_DATA,data[g].ty,(U32)g);
+                U32 bits;
+                if(enum_value(k,&bits))n=leaf(A_CONST,TY_INT,bits);
+                else{
+                    int g=finddata(k);
+                    if(g<0){fail(tok[k].offset,"unknown variable");return 0;}
+                    n=leaf(A_DATA,data[g].ty,(U32)g);
+                }
             }else{
             Var*v=&x->v[i];
             if(v->array_count){
@@ -762,8 +850,11 @@ static void decl_stmt(Build*x,Buf*b,U32 base,U32 hint){
         U32 name=need(T_ID,"expected variable name"),count=0;
         if(errmsg||!unshadowed(name))return;
         if(take('[')){
-            U32 len=need(T_NUMBER,"expected constant array length");
-            count=tok[len].value;if(!count)fail(tok[len].offset,"zero-length arrays are not supported");
+            const U32 len=pos;
+            if((cur()==T_ID&&varno(x,len)>=0)||!scalar_constant(len,&count,0)){
+                fail(tok[len].offset,"expected constant array length");return;
+            }
+            ++pos;if(!count)fail(tok[len].offset,"zero-length arrays are not supported");
             need(']',"expected ] after array length");
         }
         U32 val=define(x,name,ty,count,base);
@@ -795,6 +886,7 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
         decl_stmt(x,b,scope_base,hint);return;
     }
     if(cur()==T_TYPEDEF){fail(tok[pos].offset,"only file-scope typedef declarations are supported");return;}
+    if(cur()==T_ENUM){fail(tok[pos].offset,"only anonymous file-scope enum declarations are supported");return;}
     if(take(T_RETURN)){
         if(x->f->ty!=TY_VOID){na=0;U32 n=expression(x,1);matches(n,x->f->ty);emit(x,b,n,0);}
         need(';',"expected ; after return");end_function(b);return;

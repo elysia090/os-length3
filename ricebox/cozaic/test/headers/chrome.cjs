@@ -175,7 +175,9 @@ async function main(){
     'p.lo!=-2 || p.hi!=9u || t.lo!=-7 || t.hi!=11u || typedef_fixed!=-7 || typedef_mutable!=4294967295u;}\n'],
    ['cast_words','cast_words','cast checks: 1',fs.readFileSync(p.join(__dirname,'cast_driver.c'),'utf8')],
    ['character_words','character_words','record escape: -1',
-    fs.readFileSync(p.join(__dirname,'character_words_driver.c'),'utf8')]
+    fs.readFileSync(p.join(__dirname,'character_words_driver.c'),'utf8')],
+   ['enum_words','enum_words','Ricebox enum values and scopes',
+    fs.readFileSync(p.join(__dirname,'enum_words_driver.c'),'utf8')]
   ];
   for(const [stem,header,actual,driver] of conditionalCases){
    const conditioned=await req(stem+'.c',sources), deps=[stem+'.c','local/'+header+'.h'];
@@ -191,6 +193,27 @@ async function main(){
    cp.execFileSync(verifyCond);
    results[stem]={sha:h(condBytes),deps,bytes:condBytes.length,actual};
   }
+  const checkEnumHeader=async()=>{
+   const artifacts=process.env.ENUM_ORACLE_ARTIFACTS;
+   if(!artifacts)return;
+   const files=['enum-full.c','local/sunrpc-debug.h','local/snmp-enums.h'];
+   const f=files.map(file=>[file,fs.readFileSync(p.join(artifacts,file),'utf8')]);
+   const r=await req(files[0],f);
+   if(r.kind!=='object'||r.dependencies.join('|')!==files.join('|'))throw Error(JSON.stringify(r));
+   const bytes=Buffer.from(r.object);
+   if(!bytes.equals(fs.readFileSync(p.join(artifacts,'enum-full.o'))))
+    throw Error('unmatched native/browser pinned enum object');
+   const object=p.join(out,'enum-full.o'), app=p.join(out,'verify-enum-full');
+   fs.writeFileSync(object,bytes);
+   cp.execFileSync(process.env.CC||'cc',[p.join(artifacts,'enum-full-driver.c'),object,'-o',app]);
+   const actual=cp.execFileSync(app,{encoding:'utf8'}).trim();
+   if(actual!=='304 enum constants')throw Error(actual);
+   const stale=await req('main.c',[['main.c','enum { Fresh=9 };\nint f(void){return CTL_RPCDEBUG;}\n']]);
+   if(stale.kind!=='reject'||!stale.diagnostic.reason.includes('unknown variable'))throw Error(JSON.stringify(stale));
+   return {sha:h(bytes),bytes:bytes.length,deps:r.dependencies,actual,stale:stale.diagnostic};
+  };
+  const enumHeader=await checkEnumHeader();
+  if(enumHeader)results.enumHeader=enumHeader;
   const macro=await req('macros.c',sources);
   if(macro.kind!=='object'||macro.dependencies.join('|')!=='macros.c|local/range.h')
    throw Error(JSON.stringify(macro));
@@ -531,6 +554,16 @@ async function main(){
                              '#endif takes no argument',{file:'main.c',line:2,column:8}],
    endifMultilineStillOut:[[['main.c','#if 0\n#endif /* c\n*/\n']],
                            '#endif takes no argument',{file:'main.c',line:2,column:8}],
+   enumForwardRead:[[['main.c','#include "bad.h"\n'],['bad.h','int f(void){return Later;}\nenum { Later=1 };\n']],
+                    'unknown variable',{file:'bad.h',line:1,column:20}],
+   enumImplicitOverflow:[[['main.c','enum { High=2147483647, Next };\n']],
+                          'implicit enumerator overflows int',{file:'main.c',line:1,column:25}],
+   enumDoubleName:[[['main.c','enum { Taken=5 }; enum { Taken=5 };\n']],
+                    'enumerator conflicts with an ordinary declaration'],
+   enumNotWritable:[[['main.c','enum { A=1 }; int f(void){A=2;return A;}\n']],
+                    'assignment needs a writable lvalue'],
+   enumShadowedArray:[[['main.c','enum { A=4 }; int f(int A){int n[A];return 0;}\n']],
+                      'expected constant array length'],
    maskedElifAfterElse:[[['main.c','#if 0\n#if 0\n#else\n#elif 1\n#endif\n#endif\n']],
                         '#elif after #else',{file:'main.c',line:4,column:1}],
   };
@@ -542,6 +575,7 @@ async function main(){
    diagnostics[k]=res.diagnostic;
   }
   await checkEndifTrivia();
+  await checkEnumHeader();
   const repeatMacro=await req('macros.c',sources);
   if(repeatMacro.kind!=='object'||h(Buffer.from(repeatMacro.object))!==results.macros.sha)
    throw Error('stale macro state after rejected input');
