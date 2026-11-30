@@ -127,10 +127,25 @@ async function main(){
   cp.execFileSync(process.env.CC||'cc',[macroDriver,macroObject,'-o',verifyMacro]);
   cp.execFileSync(verifyMacro);
   results.macros={sha:h(macroBytes),deps:macro.dependencies,bytes:macroBytes.length,actual:'10 7'};
+  const va=await req('variadic.c',sources);
+  if(va.kind!=='object'||va.dependencies.join('|')!=='variadic.c|local/variadic.h')
+   throw Error(JSON.stringify(va));
+  const vaBytes=Buffer.from(va.object), vaObject=p.join(out,'variadic.o');
+  if(!vaBytes.equals(fs.readFileSync(p.join(HEADER_NATIVE,'variadic.o'))))
+   throw Error('unmatched native/browser variadic function macro object');
+  fs.writeFileSync(vaObject,vaBytes);
+  const vaDriver=p.join(out,'variadic-driver.c'), verifyVa=p.join(out,'verify-variadic');
+  fs.writeFileSync(vaDriver,'unsigned variadic_value(void); int main(void){return variadic_value()!=35u;}\n');
+  cp.execFileSync(process.env.CC||'cc',[vaDriver,vaObject,'-o',verifyVa]);
+  cp.execFileSync(verifyVa);
+  results.variadic={sha:h(vaBytes),deps:va.dependencies,bytes:vaBytes.length,actual:35};
   const variants={
    system:[[['main.c','#include <stdio.h>\n']],'only quoted'],
    escape:[[['main.c','#include "../nonexistent"\n']],'within the root'],
-   argMacro:[[['main.c','#define F(x,...) 1\n']],'variadic macros'],
+   argMacro:[[['main.c','#include "bad.h"\n'],['bad.h','#define F(x,...) (x)\nF(7)\n']],
+             'C11 variadic macro requires an explicit variable argument',{file:'bad.h',line:2,column:4}],
+   vaOpt:[[['main.c','#define F(...) __VA_OPT__(1)\n']],'__VA_OPT__ is unsupported',
+           {file:'main.c',line:1,column:16}],
    macroArg:[[['main.c','#include "bad.h"\n'],['bad.h','#define F(x) x\nF(1,2)\n']],
              'too many function macro arguments',{file:'bad.h',line:2,column:6}],
    macroRescan:[[['main.c','#define F(x) x\n#define A() F\nA()(1)\n']],
@@ -166,6 +181,9 @@ async function main(){
   const repeatMacro=await req('macros.c',sources);
   if(repeatMacro.kind!=='object'||h(Buffer.from(repeatMacro.object))!==results.macros.sha)
    throw Error('stale macro state after rejected input');
+  const repeatVa=await req('variadic.c',sources);
+  if(repeatVa.kind!=='object'||h(Buffer.from(repeatVa.object))!==results.variadic.sha)
+   throw Error('stale variadic state after rejected input');
   const repeatCond=await req('conditions.c',sources);
   if(repeatCond.kind!=='object'||h(Buffer.from(repeatCond.object))!==results.conditions.sha)
    throw Error('stale conditional expression state after rejected input');

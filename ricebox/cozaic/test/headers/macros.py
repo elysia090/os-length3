@@ -41,7 +41,7 @@ else:
     gcc = [os.environ.get('CC_ORACLE', 'gcc')]
     version = run([*gcc, '-dumpfullversion']).stdout.strip().decode()
     make = shutil.which('make')
-gcc += ['-std=c11']
+gcc += ['-std=c11', '-pedantic-errors']
 oracle = os.environ.get('CC_LINKER', 'cc')
 flags = ['-E', '-P', '-x', 'c', '-']
 
@@ -127,6 +127,84 @@ def term(depth):
 for _ in range(6):
     same(definitions+(''.join(term(4)+'\n' for _ in range(32))).encode())
 
+variadic_definitions = b"""#define PACK(...) __VA_ARGS__
+#define FORWARD(f, ...) f(__VA_ARGS__)
+#define KEEP(x, ...) x
+#define DOUBLE(...) [__VA_ARGS__] [__VA_ARGS__]
+#define CAPACITY(a,b,c,d,e,f,g,h,...) h __VA_ARGS__
+#define SIMPLE(x) [(x)]
+#define NUMBER 7u
+"""
+same(variadic_definitions+b"""PACK() PACK(,) PACK(,,)
+PACK((1,2), '(', "a,b)")
+PACK(PACK(1,2),3)
+DOUBLE(,NUMBER,, PACK((4,5),6))
+FORWARD(SIMPLE, (NUMBER,2))
+FORWARD(PACK, FORWARD(PACK,1,2),3)
+FORWARD(PACK,)
+KEEP(7, /* explicit empty argument */ )
+KEEP(7, SIMPLE(1,2), FORWARD(PACK))
+KEEP(,)
+CAPACITY(0,1,2,3,4,5,6,NUMBER, PACK(8,9))
+#define LOOP(...) __VA_ARGS__ LOOP
+LOOP(LOOP)(2)
+#define A(...) B(__VA_ARGS__)
+#define B(...) A(__VA_ARGS__)
+A((0,1),2)
+#define OMIT()
+#define OMIT_VA(...)
+OMIT() OMIT_VA()
+FORWARD(PACK, OMIT_VA())
+#define AFFIX(...) ~ __VA_ARGS__ ~
+AFFIX()
+#ifdef PACK
+found
+#endif
+#undef PACK
+#define PACK(...) [__VA_ARGS__]
+PACK(9,)
+""")
+
+def pack(depth):
+    if not depth or rng.randrange(3) == 0:
+        return rng.choice(('', '1u', 'NUMBER', '(1, 3)', "'('", '"foo,bar)"'))
+    tail = ','.join(pack(depth-1) for _ in range(rng.randrange(1,4)))
+    return rng.choice(('PACK(%s)', 'FORWARD(PACK,%s)', 'DOUBLE(%s)', 'KEEP(7,%s)')) % tail
+
+for _ in range(4):
+    same(variadic_definitions+(''.join(pack(3)+'\n' for _ in range(32))).encode())
+
+# The package's variadic-only definition is real CPP input, not a
+# claim to compile the surrounding header or the resulting attribute.
+if a.reference_root:
+    fortify = (root/'usr/include/fortify/fortify-headers.h').read_bytes()
+    source = re.findall(rb'^#define __fortify_access\(\.\.\.\) [^\n]+', fortify, re.M)
+    assert len(source) == 1
+    same(source[0]+b'\n__fortify_access(read_only,1,2)\n')
+
+# Delimiter validation still sees an ignored tail. It uses no tape
+# storage, so this succeeds even past the retained-token capacity.
+wide=b'0 '*9000
+ignored=b'#define KEEP(x,...) x\nKEEP(7,'+wide+b')\n'
+same(ignored)
+at=len(ignored)//2
+changed=ignored[:at]+ignored[at:].replace(b'0',b'(',1)
+assert len(changed)==len(ignored) and changed!=ignored
+r=run(cozaic+flags, data=changed, status=1, settings=clean)
+assert not r.stdout and b'unterminated function macro invocation on this line' in r.stderr
+r=run(cozaic+flags, data=b'#define PACK(...) __VA_ARGS__\nPACK('+wide+b')\n', status=1, settings=clean)
+assert not r.stdout and b'function macro token capacity exceeded' in r.stderr
+
+for invalid in (
+    b'#define F(x,...) x\nF(7)\n',
+    b'#define F(x,...) x\n#define WRAP(...) F(__VA_ARGS__)\nWRAP(7)\n',
+    b'#define F(x,args...) x\n',
+    b'#define F(...,x) x\n',
+    b'#define F(...) __VA_OPT__(1)\n',
+    b'#define F(x) __VA_ARGS__\n',
+):
+    run(gcc+flags, data=invalid, status=1)
+
 # Use the real system/UAPI macro and the actual iso volume identifier
 # bounds. This is not a claim to compile the whole system header.
 uapi = a.header.read_text()
@@ -136,20 +214,23 @@ field = re.search(r'char id\[ISODCL\((\d+),(\d+)\)\]', uapi)
 assert field, a.header
 lo, hi = map(int, field.groups())
 fixture = Path(__file__).resolve().parent/'fixture'
-makefile = '''app: macros.o driver.o
+makefile = '''app: macros.o variadic.o driver.o
 	$(LINKER) -o $@ $^
 macros.o: macros.c
 	$(COMPILER) -c $< -MMD
+variadic.o: variadic.c
+	$(COMPILER) -c $< -MMD
 driver.o: driver.c
 	$(LINKER) -c $< -o $@
--include macros.d
+-include macros.d variadic.d
 '''
 epoch = 1700000000
 with tempfile.TemporaryDirectory(prefix='cozaic-function-macro-') as tmp:
     for name, cc in (('candidate', cozaic), ('reference', gcc)):
         w = Path(tmp)/name
         (w/'local').mkdir(parents=True)
-        shutil.copyfile(fixture/'macros.c', w/'macros.c')
+        for rel in ('macros.c', 'variadic.c', 'local/variadic.h'):
+            shutil.copyfile(fixture/rel, w/rel)
         initial = (fixture/'local/range.h').read_text()
         revised = re.sub(r'^#define WIDTH\(from, to\).*$', line[0]+
                          '\n#define WIDTH(from, to) ISODCL((from),(to))',
@@ -161,31 +242,58 @@ with tempfile.TemporaryDirectory(prefix='cozaic-function-macro-') as tmp:
         (w/'Makefile').write_text(makefile)
         (w/'driver.c').write_text(r'''#include <stdio.h>
 int range_width(void), dropped(void);
-int main(void) { printf("%d %d\n", range_width(), dropped()); }
+unsigned variadic_value(void);
+int main(void) { printf("%d %d %u\n", range_width(), dropped(), variadic_value()); }
 ''')
-        for file in ('macros.c', 'local/range.h', 'driver.c'):
+        for file in ('macros.c', 'local/range.h', 'variadic.c', 'local/variadic.h', 'driver.c'):
             os.utime(w/file, (epoch, epoch))
         cmd = [make, '-rR', '--no-print-directory', 'app',
                'COMPILER='+shlex.join(cc), 'LINKER='+oracle]
         run(cmd, w)
         assert (w/'macros.d').read_bytes() == b'macros.o: macros.c local/range.h\n'
-        assert run(['./app'], w).stdout == f'{2*(hi-lo+1)} 7\n'.encode()
+        assert (w/'variadic.d').read_bytes() == b'variadic.o: variadic.c local/variadic.h\n'
+        assert run(['./app'], w).stdout == f'{2*(hi-lo+1)} 7 35\n'.encode()
         run([*cmd, '-q'], w)
-        for file in ('macros.o', 'driver.o', 'app'):
+        for file in ('macros.o', 'variadic.o', 'driver.o', 'app'):
             os.utime(w/file, (epoch+1, epoch+1))
         h = w/'local/range.h'
         h.write_text(h.read_text().replace(f'#define UPPER {hi}', f'#define UPPER {hi+4}'))
         os.utime(h, (epoch+2, epoch+2))
         run([*cmd, '-q'], w, status=1)
+        assert b'variadic.c' not in run([*cmd, '-n'], w).stdout
         run(cmd, w)
         run([*cmd, '-q'], w)
         assert (w/'macros.d').read_bytes() == b'macros.o: macros.c local/range.h\n'
-        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7\n'.encode()
+        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 35\n'.encode()
+        for file in ('macros.o', 'variadic.o', 'driver.o', 'app'):
+            os.utime(w/file, (epoch+3, epoch+3))
+        h = w/'local/variadic.h'
+        h.write_text(h.read_text().replace('#define VA_BIAS 6u', '#define VA_BIAS 10u'))
+        os.utime(h, (epoch+4, epoch+4))
+        run([*cmd, '-q'], w, status=1)
+        recipes = run([*cmd, '-n'], w).stdout
+        assert b' -c variadic.c ' in recipes and b' -c macros.c ' not in recipes, recipes
+        run(cmd, w)
+        run([*cmd, '-q'], w)
+        assert (w/'variadic.d').read_bytes() == b'variadic.o: variadic.c local/variadic.h\n'
+        assert run(['./app'], w).stdout == f'{2*(hi-lo+5)} 7 39\n'.encode()
 
     w = Path(tmp)/'candidate'
     previous = [(w/n).read_bytes() for n in ('macros.o', 'macros.d')]
     for data, expected in (
-        (b'#define F(x,...) (x)\n', b'variadic macros'),
+        (b'#define F(x,...) (x)\nF(7)\n', b'C11 variadic macro requires an explicit variable argument'),
+        (b'#define F(x,y,...) (x)\nF(7)\n', b'too few function macro arguments'),
+        (b'#define F(x,...) x\n#define WRAP(...) F(__VA_ARGS__)\nWRAP(7)\n',
+         b'C11 variadic macro requires an explicit variable argument'),
+        (b'#define F(x,args...) x\n', b'GNU named variadic macro parameters'),
+        (b'#define F(...,x) x\n', b"expected ')' after variadic macro ellipsis"),
+        (b'#define F(...) __VA_OPT__(1)\n', b'__VA_OPT__ is unsupported in C11 mode'),
+        (b'#define F(x) __VA_ARGS__\n', b'__VA_ARGS__ requires a variadic macro replacement'),
+        (b'#define F(x,...) x , ## __VA_ARGS__\n', b'stringification and token pasting'),
+        (b'__VA_ARGS__\n', b'__VA_ARGS__ requires a variadic macro replacement'),
+        (b'#if defined(__VA_ARGS__)\n#endif\n', b'__VA_ARGS__ requires a variadic macro replacement'),
+        (b'#ifdef __VA_ARGS__\n#endif\n', b'__VA_ARGS__ requires a variadic macro replacement'),
+        (b'#define DROP(...) 0\nDROP(__VA_ARGS__)\n', b'__VA_ARGS__ requires a variadic macro replacement'),
         (b'#define F(x) #x\n', b'stringification and token pasting'),
         (b'#define F(x) x ## x\n', b'stringification and token pasting'),
         (b'#define F(x,x) x\n', b'duplicate function macro parameter'),
@@ -205,5 +313,5 @@ int main(void) { printf("%d %d\n", range_width(), dropped()); }
         assert [(w/n).read_bytes() for n in ('macros.o', 'macros.d')] == previous
     assert not list(w.rglob('.cozaic-*.tmp'))
 
-print(f'PASS: GCC {version} tokens, 192 nested probes, actual ISODCL Make rebuild '
-      f'{2*(hi-lo+1)}→{2*(hi-lo+5)}, and rejection preserves outputs')
+print(f'PASS: GCC {version} C11 tokens, 192 fixed/128 variadic nested probes; '
+      f'Make rebuilds ISODCL {2*(hi-lo+1)}→{2*(hi-lo+5)} and variadic 35→39; rejection preserves outputs')

@@ -42,7 +42,7 @@ shutil.copy(case/'main.o',out/'main-after.o')
 checks=[
  ('system','#include <stdio.h>\nunsigned a(void){return 0u;}\n', 'only quoted'),
  ('escaping','#include "../local/defs.h"\nunsigned a(void){return 0u;}\n','within the root'),
- ('function','#define PICK(x,...) 10\nunsigned a(void){return 0u;}\n','variadic macros'),
+ ('function','#define PICK(x,...) (x)\nunsigned a(void){return PICK(1u);}\n','C11 variadic macro requires an explicit variable argument'),
  ('condition','#if 1 << 2\n#endif\nunsigned a(void){return 0u;}\n','unsupported conditional expression token'),
  ('missing','#include "none.h"\nunsigned a(void){return 0u;}\n','open local source'),
  ('cycle','#include "cycle.h"\nunsigned a(void){return 0u;}\n','include cycle'),
@@ -91,6 +91,9 @@ shutil.copy(case/'conditions.o',out/'conditions.o')
 observed(str(runner),'-c','macros.c','-MMD')
 assert (case/'macros.d').read_bytes()==b'macros.o: macros.c local/range.h\n'
 shutil.copy(case/'macros.o',out/'macros.o')
+observed(str(runner),'-c','variadic.c','-MMD')
+assert (case/'variadic.d').read_text()=='variadic.o: variadic.c local/variadic.h\n'
+shutil.copy(case/'variadic.o',out/'variadic.o')
 r['diagnostics']=diag;r['retainedOutputs']=True
 r['objects']={'before':first,'after':sh('main.o')}
 (out/'native.json').write_text(json.dumps(r,indent=2)+'\n')

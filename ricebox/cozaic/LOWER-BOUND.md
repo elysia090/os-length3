@@ -743,3 +743,79 @@ fixture to identical 936-byte ELFs with no module imports. The
 worker reports the original header location on failure and can
 compile a valid file again. UBSan and byte equality of seven
 previous fixture ELFs pass.
+
+## C11 variadic arguments without a merge pass
+
+**Scope.** Source-defined same-line function macros may have up to
+eight named parameters and a final `...`. In [WG14 N1570 §6.10.3](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf),
+an invocation supplies more arguments than there are named
+parameters; a supplied argument may have no tokens. Thus
+`F(7,)` is valid for `F(x,...)` but `F(7)` is not, and
+`V()` for `V(...)` supplies an empty pack. No GNU named/omitted
+pack, comma swallowing, C23 `__VA_OPT__`, stringification, or
+token pasting is implied.
+
+**Required information.** Suppose the body of `KEEP(x,...)`
+does not refer to its pack. `KEEP(7,)` and `KEEP(7)`
+still differ in validity. A correct split must distinguish the
+separator, and it has to know whether the template is variadic
+even when its body is identical to a fixed-arity template.
+In an unindexed ignored pack of one-byte zero tokens separated
+by spaces, changing any one zero to `(` changes the final
+close into a nested close and leaves the invocation unterminated.
+Failing to observe information about such a position would make
+the two inputs indistinguishable. This is a worst-case
+information bound, not one CPU instruction per byte nor a
+separate pass if the same information is already trusted.
+There is no lower bound on expanding an ignored argument:
+the body can discard a pack containing an otherwise invalid
+macro call.
+
+**Attaining construction.** For named count `m`, concatenate
+the remaining argument token ranges with their original commas:
+`A_m || "," || A_(m+1) || … || A_k`. This is exactly the
+original interval after the last named separator and before the
+balanced close, or after the open when `m = 0`. The shared
+split/arity operation follows this substitution by retaining
+commas as content once all named slots are assigned. No second
+join pass or spelling copy is required. The raw delimiter
+traversal retains references only for used slots; an ignored
+pack needs zero retained tokens and zero prescans. A used pack
+is expanded once and referenced by every substituting occurrence.
+This is not a claim that the entire tape or instruction sequence
+is globally minimal. The mask fits the existing 16-byte union.
+
+**Native instruction/accounting witness.** The actual CLI in
+`-E -P` uses this input:
+
+```c
+#define PASS(...) __VA_ARGS__
+#define DUP(...) [ __VA_ARGS__ ] [ __VA_ARGS__ ]
+#define DROP(head, ...) head
+#define ONE(x) x
+DUP(PASS(3,4),5)
+DROP(6,ONE(0,1),7)
+```
+
+Pinned GCC 16.2 strict C11 agrees on `[3,4,5][3,4,5]`
+and `6`. A separate `-O0 --coverage` CLI plus wrapped
+`pp_macro_emit` records 20 raw and four nested observations
+including delimiters, nine retained raw references and 18
+total tape appends, three used prescans, and 15 final macro
+bytes. The eight ignored-tail content tokens retain nothing.
+The uninstrumented GCC 14.2 x86-64 host build takes
+`0f 83 86 fe ff ff` (`jae`, `0xa7b8`) to keep a pack comma
+as content. At `0xa644`/`0xa647`, `test r10d,r10d; je`
+bypasses raw tape writes for an unused slot. No wall-time
+or instruction-count optimum follows from these observations.
+
+**Regression.** `test/headers/macros.py` compares strict tokens
+including the real `__fortify_access` from the pinned headers,
+192 fixed and 128 variadic seeded cases, a distinguishing byte
+change in a 9,000-token ignored tail, and native artifact
+retention on failure. GNU Make 4.4.1 recompiles only the required
+object when its local header changes: 35→39 for the variadic
+witness. The shared browser fixture uses the real Worker
+preprocessor, compares the ELF and dependencies with the native
+CLI, checks omission diagnostics at the original header location,
+and repeats the valid request after rejection.

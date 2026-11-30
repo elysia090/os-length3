@@ -15,4 +15,17 @@ static inline U32 space(const U8*p,U32 at,U32 end){while(at<end&&horizontal(p[at
 static inline int line_comment(const U8*p,U32 at,U32 end){
     return at<end&&p[at]=='/'&&at+1<end&&p[at+1]=='/';
 }
+/* Only __VA_ARGS__ in a variadic replacement is admitted. __VA_OPT__
+ * needs a separate C23 contract; do not leave it as an ordinary token. */
+enum PpVa { PP_NOT_VA, PP_VA_ARGS, PP_VA_OPT };
+static inline enum PpVa pp_va_word(const U8*p,U32 n){
+    if((n!=11&&n!=10)||p[0]!='_'||p[1]!='_')return PP_NOT_VA;
+    const char *s=n==11?"__VA_ARGS__":"__VA_OPT__";
+    for(U32 i=2;i<n;i++)if(p[i]!=(U8)s[i])return PP_NOT_VA;
+    return n==11?PP_VA_ARGS:PP_VA_OPT;
+}
+static inline const char *pp_va_error(enum PpVa v){
+    return v==PP_VA_ARGS?"__VA_ARGS__ requires a variadic macro replacement":
+        v==PP_VA_OPT?"__VA_OPT__ is unsupported in C11 mode":0;
+}
 #endif

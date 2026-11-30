@@ -152,9 +152,14 @@ The reference test reads actual Ricebox Wayland and pinned musl/Zstd
 condition lines; it does not claim to compile their complete sources.
 
 In ordinary active source text, source-defined function macros accept
-zero to eight named parameters. A bare name is not expanded; an invocation
-with parentheses splits comma-separated arguments at depth zero, expands
-each used argument once, substitutes its tokens, and rescans the result.
+zero to eight named parameters and one optional ISO C11 variadic pack.
+A bare name is not expanded. A parenthesized invocation separates the
+named arguments at depth zero and retains the original commas in the
+pack. With a named parameter, `F(7,)` supplies an empty pack, but
+`F(7)` omits it and is rejected. `V()` for a variadic-only macro
+supplies an empty pack. `__VA_ARGS__` refers to that pack only in a
+variadic replacement. The expander expands each used argument or pack
+once, substitutes its tokens, and rescans the result.
 This includes calls formed by putting a function-name argument before
 parentheses in the replacement. Self-references are left unexpanded in
 their disabled contexts; a copied disabled token stays ineligible.
@@ -174,7 +179,8 @@ Tagged or typedef structures of exactly two `int` / `unsigned` members
 occupy one SysV integer eightbyte. Register and stack calls, return, local
 assignment and member access are tested both directions with GCC.
 
-This does not implement system headers, `-I`, variadic macros,
+This does not implement system headers, `-I`, GNU named or omitted
+variadic arguments, GNU comma elision, C23 `__VA_OPT__`,
 stringification, token pasting, arithmetic/bitwise/shift/character
 constants/`?:` in conditions, or the rest of the conditional grammar;
 `#elifdef`/`#elifndef` and recursive includes

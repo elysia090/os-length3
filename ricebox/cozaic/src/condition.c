@@ -90,6 +90,8 @@ static void scan(Expr *e){
         if(ident(c)){
             e->next=name_end(p,a,end);
             const U32 n=e->next-a;
+            e->error=pp_va_error(pp_va_word(p+a,n));
+            if(e->error){e->token=END;return;}
             if(defined_word(p+a,n)){e->token=DEFINED;return;}
             const Replacement *replacement=pp_replacement(p+a,n);
             if(replacement&&pp_is_function(replacement)){
@@ -142,6 +144,8 @@ static Value defined_operand(Expr *e,int needed){
     if(paren)a=space(p,a+1,e->end);
     U32 stop=name_end(p,a,e->end);
     if(stop==a){e->at=a;e->error="defined requires a macro name";return (Value){0,0};}
+    e->error=pp_va_error(pp_va_word(p+a,stop-a));
+    if(e->error){e->at=a;return (Value){0,0};}
     e->next=stop;
     if(paren){
         U32 close=space(p,stop,e->end);

@@ -1,8 +1,9 @@
-/* Fixed-arity argument prescan and replacement rescan over token references.
+/* Argument prescan and replacement rescan over token references.
  * The raw source and replacement plan live for the translation unit. Only
  * used argument results need a token tape; final text goes to pp_macro_emit. */
 #include "macro.h"
-enum { PARAMS=8, BODY_TOKENS=160, PLAN_TOKENS=16384, TAPE_TOKENS=8192, EXP_DEPTH=32 };
+enum { NAMED_PARAMS=8, ARG_SLOTS=NAMED_PARAMS+1, BODY_TOKENS=160,
+       PLAN_TOKENS=16384, TAPE_TOKENS=8192, EXP_DEPTH=32 };
 enum Kind { IDENTIFIER, NUMBER, LITERAL, PUNCT };
 
 typedef struct {
@@ -32,7 +33,8 @@ static Node tape[TAPE_TOKENS];
 static U32 ntape;
 static U32 disabled[PP_MACRO_CAP/32];
 
-_Static_assert(sizeof(Function)<=PP_MACRO_TEXT&&BODY_TOKENS<256&&PP_MACRO_CAP%32==0,
+_Static_assert(sizeof(Function)<=PP_MACRO_TEXT&&ARG_SLOTS<=16&&
+               BODY_TOKENS<256&&PP_MACRO_CAP%32==0,
                "fixed template and active-set representation");
 
 static void fail(Context *c,U32 at,const char *why){
@@ -43,6 +45,10 @@ static int equal(const U8 *a,const U8 *b,U32 n){
     return 1;
 }
 static int punct(Token t,U32 p){return t.length==1&&t.text[0]==p;}
+static int ellipsis(Token t){
+    return t.kind==PUNCT&&t.length==3&&t.text[0]=='.'&&t.text[1]=='.'&&t.text[2]=='.';
+}
+static U32 argument_slots(const Function *fn){return fn->named+fn->variadic;}
 static int block(const U8 *p,U32 a,U32 end){
     return a+1<end&&p[a]=='/'&&p[a+1]=='*';
 }
@@ -137,7 +143,7 @@ void pp_macro_reset(void){
 }
 const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad){
     Function f={.first=nplans};
-    Name params[PARAMS];
+    Name params[NAMED_PARAMS];
     const U32 first=a;
     ++a;
     Context c={0};
@@ -147,19 +153,26 @@ const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad){
     }
     if(!punct(t,')')){
         for(;;){
-            if(f.arity==PARAMS){*bad=t.origin;return "function macro admits at most eight parameters";}
-            if(t.length==3&&t.text[0]=='.'&&t.text[1]=='.'&&t.text[2]=='.'){
-                *bad=t.origin;return "variadic macros are unsupported";
+            if(ellipsis(t)){
+                if(!raw_token(&c,p,&a,end,&t)){
+                    *bad=c.reason?c.bad:a;return c.reason?c.reason:"expected ')' after variadic macro ellipsis";
+                }
+                if(!punct(t,')')){*bad=t.origin;return "expected ')' after variadic macro ellipsis";}
+                f.variadic=1;break;
             }
+            if(f.named==NAMED_PARAMS){*bad=t.origin;return "function macro admits at most eight named parameters";}
             if(t.kind!=IDENTIFIER){*bad=t.origin;return "expected function macro parameter name";}
-            for(U32 i=0;i<f.arity;i++)if(params[i].length==t.length&&equal(params[i].text,t.text,t.length)){
+            const char *why=pp_va_error(pp_va_word(t.text,t.length));
+            if(why){*bad=t.origin;return why;}
+            for(U32 i=0;i<f.named;i++)if(params[i].length==t.length&&equal(params[i].text,t.text,t.length)){
                 *bad=t.origin;return "duplicate function macro parameter";
             }
-            params[f.arity++]=(Name){t.text,t.length};
+            params[f.named++]=(Name){t.text,t.length};
             if(!raw_token(&c,p,&a,end,&t)){
                 *bad=c.reason?c.bad:a;return c.reason?c.reason:"expected ')' after function macro parameters";
             }
             if(punct(t,')'))break;
+            if(ellipsis(t)){*bad=t.origin;return "GNU named variadic macro parameters are unsupported";}
             if(!punct(t,',')){*bad=t.origin;return "expected ',' or ')' after function macro parameter";}
             if(!raw_token(&c,p,&a,end,&t)){
                 *bad=c.reason?c.bad:a;return c.reason?c.reason:"expected function macro parameter name";
@@ -175,8 +188,12 @@ const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad){
         }
         U32 param=0;
         if(t.kind==IDENTIFIER){
-            for(U32 i=0;i<f.arity;i++)if(params[i].length==t.length&&
-               equal(params[i].text,t.text,t.length)){param=i+1;f.used|=1u<<i;break;}
+            const enum PpVa special=pp_va_word(t.text,t.length);
+            if(special==PP_VA_ARGS&&f.variadic)param=f.named+1u;
+            else if(special!=PP_NOT_VA){fail(&c,t.origin,pp_va_error(special));break;}
+            else for(U32 i=0;i<f.named;i++)if(params[i].length==t.length&&
+               equal(params[i].text,t.text,t.length)){param=i+1u;break;}
+            if(param)f.used|=1u<<(param-1u);
         }
         plans[nplans++]=(Plan){t.text,t.length,t.kind,(U8)param};
         f.count++;
@@ -258,40 +275,53 @@ static int emit(Context*c,Sink*s,Token t){
 }
 static int expand(Context *c,Cursor r,Sink *out,U32 depth);
 enum Split { CONTENT, COMMA, CLOSE };
-static enum Split split(Token t,U32 *depth){
+static enum Split split(Token t,U32 *depth,const Function *fn,U32 arg){
     if(punct(t,'('))++*depth;
     else if(punct(t,')')){
         if(!*depth)return CLOSE;
         --*depth;
-    }else if(!*depth&&punct(t,','))return COMMA;
+    }else if(!*depth&&punct(t,',')){
+        /* Only the first named fields are separated. The pack is one
+         * argument including the original comma tokens in its tail. */
+        if(!fn->variadic||arg<fn->named)return COMMA;
+    }
     return CONTENT;
 }
-static int collect(Context*c,Cursor *r,Cursor args[PARAMS],const Function *fn,U32 origin){
-    const U32 arity=fn->arity;
+/* -1 rejects, 0 accepts a fixed zero-parameter empty invocation, and 1
+ * saves this slot. A named-plus-pack form gets a tail slot only after
+ * the delimiter ending its last named argument, even if the tail is empty. */
+static int complete(Context*c,const Function *fn,U32 arg,U32 n,enum Split event,U32 at){
+    const U32 slots=argument_slots(fn);
+    if(event==CLOSE&&!slots&&!arg&&!n)return 0;
+    if(arg==slots){fail(c,at,"too many function macro arguments");return -1;}
+    if(event==CLOSE&&arg+1u!=slots){
+        fail(c,at,fn->variadic&&arg+1u==fn->named?"C11 variadic macro requires an explicit variable argument":
+             "too few function macro arguments");
+        return -1;
+    }
+    return 1;
+}
+static int collect(Context*c,Cursor *r,Cursor args[ARG_SLOTS],const Function *fn,U32 origin){
     Cursor start=*r;
     U32 depth=0,n=0,arg=0;
     Token t;
     while(read(r,&t)){
-        const enum Split event=split(t,&depth);
+        const enum Split event=split(t,&depth,fn,arg);
         if(event==CONTENT){n++;continue;}
-        if(!arg&&!n&&event==CLOSE&&!arity)return 1;
-        if(arg==arity){fail(c,t.origin,"too many function macro arguments");return 0;}
+        const int save=complete(c,fn,arg,n,event,t.origin);
+        if(save<=0)return !save;
         if(fn->used&(1u<<arg)){args[arg]=start;args[arg].remaining=n;}
-        arg++;
-        if(event==CLOSE){
-            if(arg==arity)return 1;
-            fail(c,t.origin,"too few function macro arguments");return 0;
-        }
-        start=*r;n=0;
+        if(event==CLOSE)return 1;
+        arg++;start=*r;n=0;
     }
     fail(c,origin,"unterminated function macro invocation on this line");return 0;
 }
-static int substitute(Context*c,const Function *fn,const Cursor args[PARAMS],
+static int substitute(Context*c,const Function *fn,const Cursor args[ARG_SLOTS],
                       U32 origin,Sink *out,U32 depth){
     /* The plan only references set bits. No other result slots or
      * initial token need construction; the first emit sets the tail. */
-    U32 expanded[PARAMS];
-    for(U32 i=0;i<fn->arity;i++)if(fn->used&(1u<<i)){
+    U32 expanded[ARG_SLOTS];
+    for(U32 i=0;i<argument_slots(fn);i++)if(fn->used&(1u<<i)){
         Sink arg;
         arg.tape=(List){0};arg.count=0;arg.final=0;
         if(!expand(c,args[i],&arg,depth+1))return 0;
@@ -309,7 +339,7 @@ static int substitute(Context*c,const Function *fn,const Cursor args[PARAMS],
 }
 static int call(Context*c,const Function *fn,Cursor *r,Token name,Sink *out,U32 depth){
     if(depth==EXP_DEPTH){fail(c,name.origin,"function macro expansion nesting exceeds 32");return 0;}
-    Cursor args[PARAMS];
+    Cursor args[ARG_SLOTS];
     return collect(c,r,args,fn,name.origin)&&substitute(c,fn,args,name.origin,out,depth);
 }
 static int expand(Context *c,Cursor r,Sink *out,U32 depth){
@@ -339,27 +369,27 @@ static int expand(Context *c,Cursor r,Sink *out,U32 depth){
     return !c->reason;
 }
 static int collect_raw(Context*c,const Function *fn,const U8*p,U32 *pos,U32 end,
-                       U32 origin,Cursor args[PARAMS]){
+                       U32 origin,Cursor args[ARG_SLOTS]){
     U32 depth=0,arg=0,n=0;
     List list={0};
     Token t;
     while(raw_token(c,p,pos,end,&t)){
-        const enum Split event=split(t,&depth);
-        const int used=arg<fn->arity&&(fn->used&(1u<<arg));
+        if(t.kind==IDENTIFIER){
+            const char *why=pp_va_error(pp_va_word(t.text,t.length));
+            if(why){fail(c,t.origin,why);return 0;}
+        }
+        const enum Split event=split(t,&depth,fn,arg);
+        const int used=(fn->used&(1u<<arg))!=0;
         if(event==CONTENT){
             if(used&&!push(c,&list,t))return 0;
             n++;
             continue;
         }
-        if(!arg&&!n&&event==CLOSE&&!fn->arity)return 1;
-        if(arg==fn->arity){fail(c,t.origin,"too many function macro arguments");return 0;}
+        const int save=complete(c,fn,arg,n,event,t.origin);
+        if(save<=0)return !save;
         if(used)args[arg]=(Cursor){.node=list.head,.remaining=n};
-        arg++;
-        if(event==CLOSE){
-            if(arg==fn->arity)return 1;
-            fail(c,t.origin,"too few function macro arguments");return 0;
-        }
-        list=(List){0};n=0;
+        if(event==CLOSE)return 1;
+        arg++;list=(List){0};n=0;
     }
     fail(c,origin,"unterminated function macro invocation on this line");return 0;
 }
@@ -368,7 +398,7 @@ int pp_macro_expand(const Replacement *r,const U8*p,U32 open,U32 end,U32 limit,
     ntape=0;
     Context c={.file=file};
     U32 pos=open+1;
-    Cursor args[PARAMS];
+    Cursor args[ARG_SLOTS];
     if(collect_raw(&c,&r->fn,p,&pos,end,origin,args)){
         Sink output;
         output.count=0;output.final=1;

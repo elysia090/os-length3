@@ -116,6 +116,8 @@ static void define_macro(const U8*p,U32 a,U32 end,U32 file){
     a=name_end(p,start,end);
     if(a==start){error(file,a,"expected object-like macro name");return;}
     U32 name_n=a-start;
+    const char *why=pp_va_error(pp_va_word(p+start,name_n));
+    if(why){error(file,start,why);return;}
     if(token(p,start,a,"defined")){error(file,start,"defined cannot be a macro name");return;}
     if(name_n>=MAC_NAME){error(file,start,"macro name exceeds capacity");return;}
     if(file!=NO_FILE&&a<end&&p[a]=='('){define_function(p,start,a,end,file);return;}
@@ -125,6 +127,8 @@ static void define_macro(const U8*p,U32 a,U32 end,U32 file){
     a=space(p,a,end);U32 value=a;
     while(a<end&&(ident(p[a])||dec(p[a])))a++;
     U32 value_n=a-value;
+    why=pp_va_error(pp_va_word(p+value,value_n));
+    if(why){error(file,value,why);return;}
     if(value_n>=PP_MACRO_TEXT||(value_n&&!macro_integer(p+value,value_n))||!is_end(p,a,end)){
         error(file,value,"macro value must be a single integer token or empty");return;
     }
@@ -143,6 +147,8 @@ static void undef_macro(const U8*p,U32 a,U32 end,U32 file){
     if(stop==start||stop-start>=MAC_NAME||!is_end(p,stop,end)){
         error(file,start,"#undef requires one bounded macro name");return;
     }
+    const char *why=pp_va_error(pp_va_word(p+start,stop-start));
+    if(why){error(file,start,why);return;}
     if(token(p,start,stop,"defined")){error(file,start,"defined cannot be a macro name");return;}
     forget_macro(p+start,stop-start);
 }
@@ -166,6 +172,8 @@ static void open_group(Frame*q,const U8*p,U32 a,U32 end,U32 at,enum Predicate pr
     if(stop==start||stop-start>=MAC_NAME||!is_end(p,stop,end)){
         error(q->file,start,"conditional requires one bounded macro name");return;
     }
+    const char *why=pp_va_error(pp_va_word(p+start,stop-start));
+    if(why){error(q->file,start,why);return;}
     if((by_name(p+start,stop-start)>=0)!=(predicate==TEST_DEFINED))q->skip=q->groups;
 }
 static U8 *group_flag(Frame *q,U32 i,U8 *bit){
@@ -267,6 +275,8 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled){
         }else if(ident(c)){
             U32 id=a++;
             while(a<end&&(ident(p[a])||dec(p[a])))a++;
+            const char *why=pp_va_error(pp_va_word(p+id,a-id));
+            if(why){error(q->file,id,why);break;}
             int ix=by_name(p+id,a-id);
             if(ix>=0){
                 const Replacement *r=&macros[ix].replacement;
@@ -432,6 +442,8 @@ int pp_undef(const char *name,U32 n){
     if(status!=PP_NEED||nfile||!n||n>=MAC_NAME||name_end(p,0,n)!=n){
         error(NO_FILE,0,"invalid command-line macro name for -U");return 0;
     }
+    const char *why=pp_va_error(pp_va_word(p,n));
+    if(why){error(NO_FILE,0,why);return 0;}
     if(token(p,0,n,"defined")){error(NO_FILE,0,"defined cannot be a macro name");return 0;}
     forget_macro(p,n);
     return 1;
@@ -465,7 +477,9 @@ U32 pp_feed(U32 n){
         }
         /* The next byte is needed only after a slash. False positives in
          * quotes/comments are fine; a missing opening pair is not. */
-        if(c=='#'||(c=='/'&&i+1<n&&p[i+1]=='*'))structured=1;
+        /* Possible reserved macro tokens must reach the active scanner. */
+        if(c=='#'||(c=='/'&&i+1<n&&p[i+1]=='*')||
+           (c=='_'&&i+9<n&&p[i+1]=='_'&&p[i+2]=='V'&&p[i+3]=='A'))structured=1;
     }
     s->structured=structured;
     frame(file,diag_file,diag_off);
