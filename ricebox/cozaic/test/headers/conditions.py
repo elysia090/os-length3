@@ -129,6 +129,13 @@ for major, minor, api, want in (
                          f'-D__GNUC_MINOR__={minor}', f'-DOPENSSL_API_LEVEL={api}',
                          '-DOPENSSL_VERSION_MAJOR=3', '-DOPENSSL_VERSION_MINOR=5'])
 
+ssl_alignment = condition(headers/'openssl/ssl3.h', b'if', b'& (SSL3_ALIGN_PAYLOAD - 1)')
+probe = ssl_alignment+b'\ninvalid\n#else\nunchanged\n#endif\n'
+for value, want in (('0', b'unchanged'), ('1', b'unchanged'), ('3', b'invalid'),
+                    ('8', b'unchanged'), ('12', b'invalid'), ('16u', b'unchanged'),
+                    ('255u', b'invalid'), ('256u', b'unchanged')):
+    compare(probe, [want], ['-DSSL3_ALIGN_PAYLOAD='+value])
+
 positives = (
     ('1 || 0 && 0', True), ('(1 || 0) && 0', False), ('0 == 1 < 2', False),
     ('0 == 1 == 0', True), ('2 < 1 < 3', True), ('!2 == 0', True),
@@ -161,6 +168,14 @@ positives = (
     ('1 || (9223372036854775807L * 2)', True),
     ('1 || ((-9223372036854775807L - 1) % -1)', True),
     ('3*2/2 == 3 // trailing line comment', True),
+    ('2 & 0 == 0', False), ('(2 & 0) == 0', True),
+    ('1 | 2 ^ 3', True), ('(1 | 2) ^ 3', False),
+    ('2 ^ 1 & 0', True), ('(2 ^ 1) & 0', False),
+    ('0 && 0 | 1', False), ('(0 && 0) | 1', True),
+    ('(~1L == -2 && ~1U > 0) || 0', True),
+    ('~~5L == 5 && ~~5U == 5U', True),
+    ('(-1 | 0U) > 0 && !((-1 | 0L) > 0)', True),
+    ('1 || (0 & (1/0))', True), ('0 && (1 | (1/0))', False),
     ('('*64+'1'+')'*64, True),
 )
 data = b''.join(f'#if {expr}\nyes\n#else\nno\n#endif\n'.encode() for expr, _ in positives)
@@ -183,6 +198,14 @@ words += [(x, True) for x in (0, 1, high-1, high, mask)]
 def c_word(x, uns):
     return (f'(-{high-1}L - 1)' if not uns and x == -high else
             f'({x}{"U" if uns else "L"})')
+
+def word_check(expr, result, uns):
+    # Check both the word and the tag: a high word differs at < 0.
+    # A low word differs at < -1 due to the unsigned conversion.
+    bound = 0 if result & high else -1
+    check = int(result < (bound & mask if uns else bound))
+    return (f'#if (({expr}) == {c_word(result,uns)}) && (({expr}) < ({bound})) == {check}\n'
+            'pass\n#else\nwrong\n#endif\n')
 
 matrix = []
 rejected = []
@@ -216,14 +239,33 @@ for aa, au in words:
             elif not -high <= result < high:
                 rejected.append((expr, b'integer overflow', True))
                 continue
-            # Use both the bit result and a following comparison that
-            # promotes -1 only if the result carries unsigned type.
-            check = int(result < (mask if uns else -1))
-            matrix.append(f'#if (({expr}) == {c_word(result,uns)}) && (({expr}) < -1) == {check}\n'
-                          'pass\n#else\nwrong\n#endif\n')
-for i in range(0,len(matrix),96): # stay inside the existing source cap
-    part = matrix[i:i+96]
-    compare(''.join(part).encode(), [b'pass']*len(part))
+            matrix.append(word_check(expr,result,uns))
+
+bitwise = []
+for aa, au in words:
+    a_word = c_word(aa,au)
+    bitwise.append(word_check(f'~{a_word}', mask-aa if au else -1-aa, au))
+    for bb, bu in words:
+        uns = au or bu
+        x, y = (aa & mask, bb & mask) if uns else (aa, bb)
+        for op, r in (('&', x & y), ('^', x ^ y), ('|', x | y)):
+            bitwise.append(word_check(f'{a_word} {op} {c_word(bb,bu)}', r, uns))
+
+# Distinguish every bit of either result domain, including bit 63.
+for i in range(64):
+    b = 1 << i
+    for x, uns in ((b, True), (b if b < high else -high, False)):
+        tok = c_word(x,uns)
+        for expr in (f'{tok} & -1L', f'0L | {tok}', f'{tok} ^ 0L'):
+            bitwise.append(word_check(expr,x,uns))
+        bitwise.append(word_check(f'~{tok}', mask-x if uns else -1-x, uns))
+
+for cases in (matrix, bitwise):
+    for i in range(0,len(cases),96): # stay inside the existing source cap
+        part = cases[i:i+96]
+        compare(''.join(part).encode(), [b'pass']*len(part))
+rejected += [(expr, b'division by zero', True) for expr in ('0 & (1/0)', '1 | (1/0)', '0 ^ (1/0)')]
+rejected.append(('-~9223372036854775807L', b'integer overflow', True))
 for expr, reason, gcc_rejects in rejected:
     data = f'#if {expr}\nyes\n#endif\n'.encode()
     native = run([cozaic, *pp], source=data, status=1, settings=no_path)
@@ -241,7 +283,7 @@ compare(deep, [b'last'])
 rng = random.Random(349831)
 atoms = ('0', '1', '-1', '010', '5L', '0x9999999999999999',
          '18446744073709551615ULL', 'VALUE', 'UNDEFINED', 'defined EMPTY')
-operators = ('&&', '||', '==', '!=', '<', '<=', '>', '>=', '+', '-', '*')
+operators = ('&&', '||', '==', '!=', '<', '<=', '>', '>=', '+', '-', '*', '&', '^', '|')
 
 def expression(depth):
     if not depth or rng.randrange(3) == 0:
@@ -272,7 +314,7 @@ for _ in range(8):
     compare(tree, expected, flags)
 
 epoch = 1700000000
-makefile = '''app: conditions.o additive.o multiplicative.o driver.o
+makefile = '''app: conditions.o additive.o multiplicative.o bitwise.o driver.o
 	$(LINKER) -o $@ $^
 conditions.o: conditions.c
 	$(COMPILE) -c $< -MMD
@@ -280,15 +322,19 @@ additive.o: additive.c
 	$(COMPILE) -c $< -MMD
 multiplicative.o: multiplicative.c
 	$(COMPILE) -c $< -MMD
+bitwise.o: bitwise.c
+	$(COMPILE) -c $< -MMD
 driver.o: driver.c
 	$(LINKER) -c $< -o $@
--include conditions.d additive.d multiplicative.d
+-include conditions.d additive.d multiplicative.d bitwise.d
 '''
-fixture_headers = {'conditions':'mode', 'additive':'additive', 'multiplicative':'multiplicative'}
+fixture_headers = {'conditions':'mode', 'additive':'additive',
+                   'multiplicative':'multiplicative', 'bitwise':'bitwise'}
 updates = (
-    ('conditions', '#define MODE 3\n', b'3 7 64 7 303 7\n'),
-    ('additive', '#define FILE_BITS 32\n', b'3 7 32 7 303 7\n'),
-    ('multiplicative', '#define VERSION_MAJOR 3\n#define VERSION_MINOR 2\n', b'3 7 32 7 302 7\n'),
+    ('conditions', '#define MODE 3\n', b'3 7 64 7 303 7 8 7\n'),
+    ('additive', '#define FILE_BITS 32\n', b'3 7 32 7 303 7 8 7\n'),
+    ('multiplicative', '#define VERSION_MAJOR 3\n#define VERSION_MINOR 2\n', b'3 7 32 7 302 7 8 7\n'),
+    ('bitwise', '#define PAYLOAD_ALIGNMENT 12\n', b'3 7 32 7 302 7 0 7\n'),
 )
 with tempfile.TemporaryDirectory(prefix='cozaic-condition-') as tmp:
     for name, compiler in (('cozaic', [cozaic]), ('gcc', gcc)):
@@ -297,10 +343,10 @@ with tempfile.TemporaryDirectory(prefix='cozaic-condition-') as tmp:
         (work/'Makefile').write_text(makefile)
         (work/'driver.c').write_text(r'''#include <stdio.h>
 int selected(void), already_selected(void), additive_value(void), additive_order(void);
-int multiplicative_version(void), multiplicative_division(void);
+int multiplicative_version(void), multiplicative_division(void), bitwise_alignment(void), bitwise_order(void);
 int main(void) {
-    printf("%d %d %d %d %d %d\n", selected(), already_selected(), additive_value(),
-           additive_order(), multiplicative_version(), multiplicative_division());
+    printf("%d %d %d %d %d %d %d %d\n", selected(), already_selected(), additive_value(),
+           additive_order(), multiplicative_version(), multiplicative_division(), bitwise_alignment(), bitwise_order());
 }
 ''')
         units = {stem+'.c' for stem in fixture_headers} | {'driver.c'}
@@ -315,7 +361,7 @@ int main(void) {
         deps = {stem+'.d':f'{stem}.o: {stem}.c local/{header}.h\n'
                 for stem, header in fixture_headers.items()}
         assert {f:(work/f).read_text() for f in deps} == deps
-        assert run(['./app'], work).stdout == b'4 7 64 7 303 7\n'
+        assert run(['./app'], work).stdout == b'4 7 64 7 303 7 8 7\n'
         run([*cmd, '-q'], work)
         outputs = [stem+'.o' for stem in (*fixture_headers, 'driver')] + ['app']
         for i, (stem, header_text, expected) in enumerate(updates):
@@ -358,6 +404,12 @@ int main(void) {
         (b'#if (-9223372036854775807L - 1) % -1\n#endif\n', b'signed integer overflow'),
         (b'#if 1 || (2 *)\n#endif\n', b'expected conditional operand'),
         (b'#if 1 %= 2\n#endif\n', b'unsupported conditional expression token'),
+        (b'#if 1 &= 2\n#endif\n', b'1:7: error: unsupported conditional expression token'),
+        (b'#if 1 ^= 2\n#endif\n', b'1:7: error: unsupported conditional expression token'),
+        (b'#if 1 |= 2\n#endif\n', b'1:7: error: unsupported conditional expression token'),
+        (b'#if 1 || (1 &)\n#endif\n', b'1:14: error: expected conditional operand'),
+        (b'#if 0 & (1 / 0)\n#endif\n', b'1:12: error: division by zero'),
+        (b'#if -~9223372036854775807L\n#endif\n', b'1:5: error: signed integer overflow'),
         (b'#if 1 /* not admitted */\n#endif\n', b'unsupported conditional expression token'),
         (b'#if 1 << 2\n#endif\n', b'unsupported conditional expression token'),
         (b'#if '+b'('*65+b'1'+b')'*65+b'\n#endif\n', b'conditional expression nesting exceeds 64'),
@@ -370,6 +422,6 @@ int main(void) {
         assert [(w/n).read_bytes() for n in ('conditions.o', 'conditions.d')] == saved
     assert not list(w.rglob('.cozaic-*.tmp'))
 
-print(f'PASS: real Wayland/musl/Zstd/zlib/curses/OpenSSL conditions, {len(matrix)} arithmetic pairs '
-      f'plus {len(rejected)} rejects (including one intentional C11/GCC UB difference), '
-      'GCC 16.2.0 + Make 4.4.1 isolated 4→3, 64→32, 303→302 rebuilds, lazy #elif and retained artifacts')
+print(f'PASS: real Wayland/musl/Zstd/zlib/curses/OpenSSL conditions, {len(matrix)} arithmetic '
+      f'and {len(bitwise)} bitwise results plus {len(rejected)} rejects (one intentional C11/GCC UB difference), '
+      'GCC 16.2.0 + Make 4.4.1 isolated 4→3, 64→32, 303→302 and 8→0 rebuilds, lazy #elif and retained artifacts')

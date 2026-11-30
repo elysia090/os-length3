@@ -1,6 +1,6 @@
-/* The admitted #if grammar: integer primaries and defined, unary +/-/!,
- * integer arithmetic, relation, equality, && and ||. No AST,
- * rescanned substitution text, or host-dependent signed casts.
+/* The admitted #if grammar: integer primaries and defined, unary +/-/!/~,
+ * arithmetic, relations, equality, bitwise and logical operators.
+ * No AST, rescanned substitution text, or host-dependent signed casts.
  * Keep syntax valid even in a dead operand. */
 #include "condition.h"
 #include <limits.h>
@@ -15,6 +15,7 @@ enum { EXPR_DEPTH=64 };
 enum Token {
     END, NUMBER, DEFINED, OPEN, CLOSE, POS, NEG, NOT,
     OR, AND, EQ, NE, LT, LE, GT, GE, MUL, DIV, REM,
+    BIT_OR, BIT_XOR, BIT_AND, COMPLEMENT,
 };
 typedef struct { U64 bits; int uns; } Value;
 typedef struct {
@@ -136,6 +137,10 @@ static void scan(Expr *e){
             return;
         case '&':case '|':
             if(other==c){e->token=c=='&'?AND:OR;++e->next;return;}
+            if(other!='='){e->token=c=='&'?BIT_AND:BIT_OR;return;}
+            break;
+        case '^':case '~':
+            if(other!='='){e->token=c=='^'?BIT_XOR:COMPLEMENT;return;}
             break;
         }
         e->error="unsupported conditional expression token";
@@ -175,7 +180,7 @@ static Value primary(Expr *e,U32 depth,int needed){
     if(e->error)return value;
     if(op==NUMBER){value=e->value;scan(e);return value;}
     if(op==DEFINED)return defined_operand(e,needed);
-    if(op!=OPEN&&op!=POS&&op!=NEG&&op!=NOT){
+    if(op!=OPEN&&op!=POS&&op!=NEG&&op!=NOT&&op!=COMPLEMENT){
         e->error="expected conditional operand";
         return value;
     }
@@ -190,7 +195,8 @@ static Value primary(Expr *e,U32 depth,int needed){
         value=primary(e,depth+1,needed);
         if(needed&&!e->error){
             if(op==NOT)value=(Value){!value.bits,0};
-            if(op==NEG){
+            else if(op==COMPLEMENT)value.bits=~value.bits;
+            else if(op==NEG){
                 if(!value.uns&&value.bits==HIGH)overflow(e,at);
                 else value.bits=0ull-value.bits;
             }
@@ -202,10 +208,13 @@ static unsigned precedence(enum Token t){
     switch(t){
     case OR:return 1;
     case AND:return 2;
-    case EQ:case NE:return 3;
-    case LT:case LE:case GT:case GE:return 4;
-    case POS:case NEG:return 5;
-    case MUL:case DIV:case REM:return 6;
+    case BIT_OR:return 3;
+    case BIT_XOR:return 4;
+    case BIT_AND:return 5;
+    case EQ:case NE:return 6;
+    case LT:case LE:case GT:case GE:return 7;
+    case POS:case NEG:return 8;
+    case MUL:case DIV:case REM:return 9;
     default:return 0;
     }
 }
@@ -253,6 +262,9 @@ static Value apply(Expr *e,enum Token op,U32 at,Value a,Value b){
     const int u=a.uns||b.uns;
     int yes;
     switch(op){
+    case BIT_OR:return (Value){a.bits|b.bits,u};
+    case BIT_XOR:return (Value){a.bits^b.bits,u};
+    case BIT_AND:return (Value){a.bits&b.bits,u};
     case MUL:return multiply(e,at,a.bits,b.bits,u);
     case DIV:case REM:return division(e,at,op,a.bits,b.bits,u);
     case POS:case NEG:{

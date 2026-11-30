@@ -94,7 +94,7 @@ shutil.copy(case/'macros.o',out/'macros.o')
 observed(str(runner),'-c','variadic.c','-MMD')
 assert (case/'variadic.d').read_text()=='variadic.o: variadic.c local/variadic.h\n'
 shutil.copy(case/'variadic.o',out/'variadic.o')
-for stem in ('paste','paste_chain','additive','multiplicative'):
+for stem in ('paste','paste_chain','additive','multiplicative','bitwise'):
  observed(str(runner),'-c',stem+'.c','-MMD')
  assert (case/(stem+'.d')).read_text()==f'{stem}.o: {stem}.c local/{stem}.h\n'
  shutil.copy(case/(stem+'.o'),out/(stem+'.o'))

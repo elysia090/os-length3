@@ -138,8 +138,9 @@ standalone ABI harness also checks the raw compiler buffer entry point.
 
 The C11 conditional-expression subset is for feature flags and version
 gates: `defined name` or `defined(name)`, integers, defined and undefined
-identifier replacement, parentheses, unary `!` / `+` / `-`, binary
-`*` / `/` / `%` / `+` / `-`, relational, equality, `&&`, and `||`.
+identifier replacement, parentheses, unary `!` / `+` / `-` / `~`,
+arithmetic `*` / `/` / `%` / `+` / `-`, relational, equality,
+bitwise `&` / `^` / `|`, and logical `&&` / `||`.
 Empty replacements disappear; remaining
 undefined identifiers are zero. Decimal, octal and hexadecimal literals
 with C11 integer suffixes are supported **inside conditions**. The target
@@ -152,7 +153,8 @@ This does not extend the language compiled from ordinary source text, or
 the existing bounded syntax of replacement macros. Nesting of parentheses
 and unary operators is limited to 64. A logical operand whose value is
 not needed is still parsed and may produce syntax or expansion errors,
-but its arithmetic is not evaluated.
+but its reductions are not evaluated. Bitwise operands are not
+short-circuited by the bitwise operator.
 The reference test reads actual Ricebox Wayland and pinned musl,
 Zstd, zlib, curses, and OpenSSL condition lines; it does not claim
 to compile their complete sources.
@@ -210,7 +212,7 @@ assignment and member access are tested both directions with GCC.
 
 This does not implement system headers, `-I`, GNU named or omitted
 variadic arguments, GNU comma elision, C23 `__VA_OPT__`,
-bitwise operators, shifts, character constants or `?:` in conditions;
+shifts, character constants or `?:` in conditions;
 `#elifdef`/`#elifndef` and recursive includes
 (including guarded cycles) are also unsupported. General preprocessing, general aggregate ABI,
 tentative/array data definitions, assembly mode `-S`, linking, and C++

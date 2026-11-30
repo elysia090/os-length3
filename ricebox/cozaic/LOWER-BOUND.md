@@ -810,6 +810,69 @@ and linked output `303 7`, rejects both bad arithmetic and dead
 syntax, and replays exactly after rejection. No existing fixture
 object or preprocessed stringification output changes.
 
+## Bitwise conditions without an extra value representation
+
+**Scope and target.** The precise predicate from pinned OpenSSL
+`ssl3.h`, `(x & (x - 1)) != 0`, admits zero as well as single-bit
+words; do not replace it by a "positive power of two" convenience
+predicate. This slice admits `&`, `^`, `|` and unary `~` in
+conditional expressions, not system-header inclusion or extra
+ordinary C operators. It follows [WG14 N1570 §6.5.3.3, §6.5.10–14,
+and §6.10.1](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf)
+under the existing 64-bit signed/unsigned representation.
+
+**Hand bound.** For corresponding bit positions `aᵢ,bᵢ`,
+AND, XOR and OR produce respectively `aᵢ∧bᵢ`, `aᵢ≠bᵢ` and
+`aᵢ∨bᵢ`. Substituting either input's value after conversion
+with the other input set to all ones (AND) or zero (XOR, OR)
+changes the identical output position. Equality can observe any
+of those changes. The complement is an involution on all 64 bits:
+substitute `(~a)ᵢ=1-aᵢ`. Negative and unsigned words use the same
+result bits; binary combinations use `a.uns OR b.uns` and unary
+complement preserves the promoted tag. In particular
+`(-1 | 0U)>0` and `(-1 | 0L)>0` differ with identical result
+bits. The same 65-bit semantic summary remains necessary.
+Outside constant/identity specializations, forwarding either
+input without a word operation cannot compute the generic binary
+result; a direct word operation suffices on both targets. This
+is not a bound on dispatch, constants, storage or wall time.
+
+**One existing traversal.** The existing precedence parser puts
+`|` below `^` below `&`, between logical AND and equality, and
+places `~` with the existing unary operators. `2 & 0 == 0`,
+`2 ^ 1 & 0`, `1 | 2 ^ 3` and `0 && 0 | 1` distinguish adjacent
+ranks from plausible incorrect orders. It consumes the same
+single lookahead and retains no extra intermediate text or tree.
+A dead logical operand permits zero bitwise reductions but
+not skipping syntax: `1 || (1 &)` still fails at its missing
+operand. A bitwise operator itself cannot suppress an operand's
+evaluation: `0 & (1/0)` must reject even though valid results
+would always be zero. `0 && (1/0)` does not. Compounds such as
+`|=` remain rejected, including their source location.
+
+**Actual instructions and entry points.** Native CLI block
+coverage on `(((~0U & 15) ^ 14U) | 2U) == 3U` and a duplicate
+subtree under `1 || ...` records one block execution per
+operator, not two. In a separate invalid CLI run `0 & (1/0)`
+enters division once, makes no AND result, reports the slash,
+and writes no stdout. The GCC 14.2 native value instructions are
+`0x8890 not`, `0x8c10 and`, `0x8d19 or` and `0x8d32 xor`.
+Clang/lld 19.1.7 Wasm uses `i64.or`/`i64.xor`/`i64.and` at
+`0x13b27`/`0x13b35`/`0x13b43`, and loads all ones at
+`0x14559` before complement's `i64.xor` at `0x1455b`.
+These are build-specific witnesses, not a claim about Chrome's
+native JIT or measured wall time.
+
+The pinned GCC 16.2 oracle runs the actual header line at eight
+inputs and an independent 1,396-case typed word matrix with
+isolated bits through bit 63. Make changes only the new unit
+and app when the header changes from alignment 8 to 12
+(fixture result 8→0). The real Chrome Worker returns the same
+888-byte ELF as native with ordered dependencies and linked
+result `8 7`. Eager rejection and dead-syntax failures preserve
+prior artifacts; all retained fixtures and repeat compilation
+after rejection remain exact.
+
 ## Function macro prescan without staging the substituted text
 
 **Contract and workload.** This slice supports same-line fixed-arity

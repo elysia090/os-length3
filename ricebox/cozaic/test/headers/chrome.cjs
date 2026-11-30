@@ -107,7 +107,9 @@ async function main(){
    ['additive','additive','64 7','int additive_value(void), additive_order(void);\n'+
     'int main(void) {return additive_value()!=64 || additive_order()!=7;}\n'],
    ['multiplicative','multiplicative','303 7','int multiplicative_version(void), multiplicative_division(void);\n'+
-    'int main(void) {return multiplicative_version()!=303 || multiplicative_division()!=7;}\n']
+    'int main(void) {return multiplicative_version()!=303 || multiplicative_division()!=7;}\n'],
+   ['bitwise','bitwise','8 7','int bitwise_alignment(void), bitwise_order(void);\n'+
+    'int main(void) {return bitwise_alignment()!=8 || bitwise_order()!=7;}\n']
   ];
   for(const [stem,header,actual,driver] of conditionalCases){
    const conditioned=await req(stem+'.c',sources), deps=[stem+'.c','local/'+header+'.h'];
@@ -233,6 +235,12 @@ async function main(){
                                'signed integer overflow',{file:'bad.h',line:1,column:33}],
    deadMultiplySyntax:[[['main.c','#include "bad.h"\n'],['bad.h','#if 1 || (2 *)\n#endif\n']],
                        'expected conditional operand',{file:'bad.h',line:1,column:14}],
+   eagerBitAnd:[[['main.c','#include "bad.h"\n'],['bad.h','#if 0 & (1 / 0)\n#endif\n']],
+                 'division by zero',{file:'bad.h',line:1,column:12}],
+   deadBitwiseSyntax:[[['main.c','#include "bad.h"\n'],['bad.h','#if 1 || (1 &)\n#endif\n']],
+                       'expected conditional operand',{file:'bad.h',line:1,column:14}],
+   bitwiseAssignment:[[['main.c','#include "bad.h"\n'],['bad.h','#if 1 |= 2\n#endif\n']],
+                       'unsupported conditional expression token',{file:'bad.h',line:1,column:7}],
    maskedElifAfterElse:[[['main.c','#if 0\n#if 0\n#else\n#elif 1\n#endif\n#endif\n']],
                         '#elif after #else',{file:'main.c',line:4,column:1}],
   };
