@@ -66,7 +66,7 @@ export function todoPlans(ctx: Context) {
   };
 
   const mount = (td: Todo, item: HTMLElement, title: HTMLInputElement, memo: HTMLTextAreaElement,
-    detail: {read(): string; write(text: string, hasPlan: boolean): void; hasStarter(): boolean; fit(): void; opened(): void}) => {
+    detail: {read(): string; write(text: string, hasPlan: boolean): void; hasStarter(): boolean; fit(): void; opened(): void; advance(): void}) => {
     const tools = h('div', {class: 'home-todo-tools', hidden: ''});
     const edit = button('home-todo-plan-edit', t('Details'));
     edit.setAttribute('aria-keyshortcuts', 'Shift+Enter');
@@ -95,6 +95,7 @@ export function todoPlans(ctx: Context) {
     attached.setAttribute('aria-controls', pick.element.id);
     attached.setAttribute('aria-expanded', 'false');
     memo.placeholder = t('Add a note…');
+    memo.setAttribute('enterkeyhint', 'next');
     memo.addEventListener('input', detail.fit);
     const panel = h('div', {class: 'home-todo-plan-panel', hidden: ''}, memo,
       h('div', {class: 'home-todo-plan-line'}, h('label', {for: 'home-todo-plan-day-' + td.id}, t('When')), when),
@@ -164,18 +165,20 @@ export function todoPlans(ctx: Context) {
     };
     edit.addEventListener('click', () => open(edit));
     cancel.addEventListener('click', () => { held = undefined; returnFromDetails(); });
-    save.addEventListener('click', () => {
+    const commit = (advance = false) => {
       held = undefined;
       close();
       detail.write(memo.value, !!(when.value || draft));
       write(td.id, {day: when.value, place: draft});
-      if (item.hidden) later.focus(); else title.focus();
-    });
+      if (advance) detail.advance();
+      else if (item.hidden) later.focus();
+      else title.focus();
+    };
+    save.addEventListener('click', () => commit());
     memo.addEventListener('keydown', (e) => {
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.key !== 'Enter' ||
-        (!e.ctrlKey && !e.metaKey) || e.shiftKey || e.altKey) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.key !== 'Enter' || e.shiftKey || e.altKey) return;
       e.preventDefault(); e.stopPropagation();
-      if (!e.repeat) save.click();
+      if (!e.repeat) commit(!e.ctrlKey && !e.metaKey);
     });
     panel.addEventListener('keydown', (e) => {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.key !== 'Escape' ||

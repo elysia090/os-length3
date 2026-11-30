@@ -2,7 +2,7 @@ import type {Locator} from '@playwright/test';
 import {expect, test} from './fixtures.ts';
 
 // Home's TODO: a first line named like an issue (Kind：title), Shift+Enter for the
-// detail. In the detail, Enter writes a line; the action saves without completing the task.
+// detail. In the detail, Shift+Enter breaks a line and Enter saves and starts the next task.
 
 test('a TODO is written as Kind: title, Shift+Enter for its detail, and done strikes it', async ({app}) => {
   await app.rail.go('home');
@@ -18,8 +18,8 @@ test('a TODO is written as Kind: title, Shift+Enter for its detail, and done str
   await app.home.title(item).press('Shift+Enter');
   await expect(app.home.detail(item)).toBeFocused();
   await app.home.detail(item).pressSequentially('Seam by the door');
-  await app.home.detail(item).press('Enter');
-  await app.home.detail(item).press('Enter');
+  await app.home.detail(item).press('Shift+Enter');
+  await app.home.detail(item).press('Shift+Enter');
   await expect(app.home.detail(item)).toBeFocused();
   await expect(app.home.detail(item)).toHaveValue('Seam by the door\n\n');
   await item.getByRole('button', {name: 'Save', exact: true}).click();
@@ -194,7 +194,6 @@ test('Home offers optional starters and Enter adds without opening details', asy
   await expect(title).toBeFocused();
   await expect(title).toHaveValue('fix(): ');
   await expect(menu).toBeHidden();
-  await title.press('Enter');
   await expect(app.home.items).toHaveCount(1);
   await expect(app.home.mark(item)).toBeDisabled();
   await title.pressSequentially('Inspect the build');
@@ -239,6 +238,77 @@ test('Home TODO accepts the first starter immediately and returns to writing wit
   await expect(title).not.toBeFocused();
 });
 
+test('Home TODO Enter accepts a starter, opens Details, then saves and starts the next task', async ({app}) => {
+  await app.rail.go('home');
+  const row = app.home.items.first(), title = app.home.title(row), detail = app.home.detail(row);
+  const keys = app.page.keyboard;
+  await title.click();
+  await expect(row.getByRole('option', {name: 'fix():'})).toHaveAttribute('aria-selected', 'true');
+  await keys.press('Enter');
+  await expect(title).toHaveValue('fix(): ');
+  await expect(title).toBeFocused();
+
+  await keys.press('Enter');
+  await expect(detail).toBeFocused();
+  await keys.type('First line');
+  await keys.press('Shift+Enter');
+  await keys.type('Second line');
+  await expect(detail).toHaveValue('First line\nSecond line');
+  await keys.press('Escape');
+  await expect(title).toBeFocused();
+  await expect(title).toHaveValue('fix(): ');
+  await expect(app.home.mark(row)).toBeDisabled();
+  await expect(app.home.items).toHaveCount(1);
+  await keys.press('Enter');
+  await expect(detail).toBeFocused();
+  await expect(detail).toHaveValue('First line\nSecond line');
+  await keys.press('Enter');
+  await expect(detail).toBeHidden();
+  await expect(app.home.title(app.home.items.nth(1))).toBeFocused();
+  await expect(app.home.mark(row)).toHaveAttribute('aria-pressed', 'false');
+  await expect(app.home.todo).toContainText('1 of 1 remaining');
+  await title.press('Shift+Enter');
+  await expect(detail).toHaveValue('First line\nSecond line');
+});
+
+test('Home TODO Enter on empty starter details resets the draft without adding a blank task', async ({app}) => {
+  await app.rail.go('home');
+  const row = app.home.items.first(), title = app.home.title(row), detail = app.home.detail(row);
+  await title.focus();
+  const keys = app.page.keyboard;
+  await keys.press('Enter');
+  await keys.press('Enter');
+  await expect(detail).toBeFocused();
+  await keys.press('Enter');
+  await expect(title).toBeFocused();
+  await expect(title).toHaveValue('');
+  await expect(row.getByRole('option', {name: 'fix():'})).toHaveAttribute('aria-selected', 'true');
+  await expect(app.home.mark(row)).toBeDisabled();
+  await expect(app.home.items).toHaveCount(1);
+});
+
+test('Home TODO Enter saves a middle note and opens a fresh line immediately below it', async ({app}) => {
+  await app.rail.go('home');
+  const first = app.home.items.first(), title = app.home.title(first), note = app.home.detail(first);
+  await title.fill('First task');
+  await app.home.title(app.home.items.nth(1)).fill('Existing second task');
+  await title.press('Shift+Enter');
+  await note.fill('First task notes');
+  const keys = app.page.keyboard;
+  await keys.down('Enter');
+  await keys.down('Enter');
+  await keys.up('Enter');
+
+  const inserted = app.home.items.nth(1), next = app.home.title(inserted);
+  await expect(next).toBeFocused();
+  await expect(next).toHaveValue('');
+  await expect(inserted.getByRole('option', {name: 'fix():'})).toHaveAttribute('aria-selected', 'true');
+  await expect(app.home.title(app.home.items.nth(2))).toHaveValue('Existing second task');
+  await keys.type('Inserted task');
+  await expect(app.home.title(app.home.items.nth(2))).toHaveValue('Existing second task');
+  await expect(app.home.todo).toContainText('3 of 3 remaining');
+});
+
 test('Home offers Details immediately after choosing a starter', async ({app}) => {
   await app.rail.go('home');
   const row = app.home.items.first(), title = app.home.title(row), note = app.home.detail(row);
@@ -248,7 +318,7 @@ test('Home offers Details immediately after choosing a starter', async ({app}) =
   await title.press('Enter');
   await expect(title).toHaveValue('fix(): ');
   await expect(details).toHaveCSS('opacity', '1');
-  await expect(app.home.todo.locator('.todo-key-hint')).toBeHidden();
+  await expect(app.home.todo.locator('.todo-key-hint')).toHaveText('↵ Details');
   await expect(app.home.mark(row)).toBeDisabled();
   await title.press('Shift+Enter');
   await expect(note).toBeFocused();
@@ -290,7 +360,7 @@ test('Home TODO goes from starter to a saved multiline note without losing the t
   await app.page.keyboard.press('Shift+Enter');
   await expect(detail).toBeFocused();
   await app.page.keyboard.type('First check');
-  await app.page.keyboard.press('Enter');
+  await app.page.keyboard.press('Shift+Enter');
   await app.page.keyboard.type('Then retry');
   await app.page.keyboard.press('ArrowLeft');
   await app.page.keyboard.press('Escape');
