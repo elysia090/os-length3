@@ -238,7 +238,6 @@ body:has(> #page[data-place='home'] > .home-portrait) > :is(.rail, .door) { disp
 .home-repos > .gear-card > .repo-gear-pop {
   --ink: var(--nighthawks-paper); --sub: var(--nighthawks-desk-quiet);
   --paper: var(--forge-work-face);
-  --home-repo-delete: #f87b78;
   --home-repo-delete-hover: color-mix(in srgb, var(--forge-work-grain) 95%, var(--forge-work-ink));
   --ground: var(--paper); --raised: var(--nighthawks-dot); --slot: var(--raised);
   --rule: var(--nighthawks-desk-disabled); --edge: var(--rule);
@@ -251,7 +250,7 @@ body:has(> #page[data-place='home'] > .home-portrait) > :is(.rail, .door) { disp
 }
 .home-repos .home-repo-menu-name {
   min-width: 0; margin: 0 var(--s3) var(--s1); color: var(--sub);
-  font: 600 var(--t-word)/var(--u) var(--mono); overflow-wrap: anywhere;
+  font: 700 var(--t-word)/var(--u) var(--mono); overflow-wrap: anywhere;
 }
 .home-repos .repo-gear-pop .pop-item {
   min-inline-size: 0; min-block-size: calc(var(--u) + var(--s2)); margin-inline: var(--s1);
