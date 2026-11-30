@@ -125,11 +125,12 @@ external function calls, SysV stack alignment and nonvolatile registers.
 The shared preprocessor accepts nested quoted headers rooted beside the
 source, `#pragma once`, and bounded object-like macros. A replacement
 can be empty, an integer or, in a source `#define`, one identifier
-of at most 63 bytes or one parenthesized integer with optional
-horizontal whitespace. The same 15-byte integer spelling limit
-and unsigned suffix rules apply inside parentheses. Signs, nested
-parentheses, comment trivia inside the group, other token lists
-and grouped command-line macros are unsupported. An identifier
+of at most 63 bytes or one parenthesized integer with an optional
+single unary minus and horizontal whitespace. The same 15-byte
+integer spelling limit and unsigned suffix rules apply. A unary
+plus, repeated signs, nested parentheses, comment trivia inside
+the group, other token lists and grouped command-line macros are
+unsupported. An identifier
 alias follows the current explicit
 macro table when used in ordinary source or `#if`/`#elif`, not when
 defined. An undefined or first repeated identifier survives in the

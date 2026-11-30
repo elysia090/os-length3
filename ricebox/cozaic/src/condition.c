@@ -21,6 +21,7 @@ enum Token {
     END, NUMBER, DEFINED, OPEN, CLOSE, POS, NEG, NOT,
     OR, AND, EQ, NE, LT, LE, GT, GE, MUL, DIV, REM,
     BIT_OR, BIT_XOR, BIT_AND, COMPLEMENT, QUESTION, COLON, CHARACTER, WIDE_CHARACTER,
+    NEGATED_NUMBER, /* definition already validated one closed (-N) */
 };
 /* Only EVALUATE may inspect result bits. An unselected choice operand
  * needs a type, unlike a short-circuited logical operand. */
@@ -236,10 +237,11 @@ static void scan(Expr *e){
                     return; /* a bare name is not substituted */
                 }
 grouped_primary:
-                /* Closed parentheses around one integer have the same
-                 * NUMBER primary, including type and CHECK_ONLY syntax. */
-                text=pp_group_text(&replacement->group)+replacement->group.inner;
-                length=replacement->group.number_n;
+                /* The validated group is one primary. Its optional
+                 * minus is evaluated by the same demand-aware rule. */
+                text=pp_group_number(replacement);
+                length=pp_group_length(replacement);
+                if(replacement->size&GROUP_NEG)e->token=NEGATED_NUMBER;
             }
 integer_primary:
             if(!length)continue;
@@ -314,12 +316,23 @@ static Value parse(Expr *e,unsigned min,U32 depth,enum Demand want);
 static void overflow(Expr *e,U32 at){
     e->at=at;e->error="signed integer overflow in preprocessing condition";
 }
+static inline Value negated(Expr *e,U32 at,Value value){
+    if(!value.uns&&value.bits==HIGH)overflow(e,at);
+    else value.bits=0ull-value.bits;
+    return value;
+}
 static Value primary(Expr *e,U32 depth,enum Demand want){
     const enum Token op=e->token;
     const U32 at=e->at;
     Value value={0,0};
     if(e->error)return value;
     if(op==NUMBER){value=e->literal.number;scan(e);return value;}
+    if(op==NEGATED_NUMBER){
+        value=e->literal.number;
+        if(want==EVALUATE)value=negated(e,at,value);
+        if(!e->error)scan(e);
+        return value;
+    }
     if(op==CHARACTER||op==WIDE_CHARACTER){
         if(want==EVALUATE){
             /* Exact-width signed views give the two's-complement word,
@@ -345,10 +358,7 @@ static Value primary(Expr *e,U32 depth,enum Demand want){
         if(want==EVALUATE&&!e->error){
             if(op==NOT)value=(Value){!value.bits,0};
             else if(op==COMPLEMENT)value.bits=~value.bits;
-            else if(op==NEG){
-                if(!value.uns&&value.bits==HIGH)overflow(e,at);
-                else value.bits=0ull-value.bits;
-            }
+            else if(op==NEG)value=negated(e,at,value);
         }else if(op==NOT&&want==TYPE_ONLY)value.uns=0;
     }
     return value;

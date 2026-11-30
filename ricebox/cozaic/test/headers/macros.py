@@ -301,6 +301,56 @@ assert len(run(cozaic+flags,data=wide_group,settings=clean).stdout)<64
 invalid_group_flag = run(cozaic+['-DG=(7)']+flags,data=b'G\n',status=1,settings=clean)
 assert not invalid_group_flag.stdout and b'invalid command-line integer macro' in invalid_group_flag.stderr
 
+same(b"""#define PAD0 (-3)
+#define PAD1 ( -3)
+#define PAD2 (- 3)
+#define PAD3 (-3 )
+#define PAD4 ( - 3 )
+#define N ( - 001U )
+#define A N
+#define RAW(x) #x
+#define FORWARD(x) RAW(x)
+#define ID(x) x
+#define PASTE_(a,b) a##b
+#define PASTE(a,b) PASTE_(a,b)
+FORWARD(PAD0)
+FORWARD(PAD1)
+FORWARD(PAD2)
+FORWARD(PAD3)
+FORWARD(PAD4)
+RAW(N)
+FORWARD(A)
+PASTE_(N,_tail)
+PASTE(N,)
+PASTE(,N)
+#if defined(N) && !(A < 0) && !( (1 ? -1 : N) < 0 ) && A + 1 == 0
+unsigned_group
+#endif
+#if -(A) == 1
+primary_group
+#endif
+N-N
+#define N (   -  001U   )
+FORWARD(A)
+#undef N
+#define N (-1)
+#if (1 ? -1 : A) < 0 && A == -1
+signed_group
+#endif
+-A
+FORWARD(A)
+#undef N
+#define N 7
+A
+ID(A)
+""", [b'"(-3)"', b'"( -3)"', b'"(- 3)"', b'"(-3 )"', b'"( - 3 )"',
+       b'"N"', b'"( - 001U )"', b'N_tail',
+       b'(',b'-',b'001U',b')',b'(',b'-',b'001U',b')',
+       b'unsigned_group',b'primary_group',b'(',b'-',b'001U',b')',b'-',b'(',b'-',b'001U',b')',
+       b'"( - 001U )"',b'signed_group',b'-',b'(',b'-',b'1',b')',b'"(-1)"',b'7',b'7'])
+invalid_signed_group_flag = run(cozaic+['-DG=(-1)']+flags,data=b'G\n',status=1,settings=clean)
+assert not invalid_signed_group_flag.stdout and b'invalid command-line integer macro' in invalid_signed_group_flag.stderr
+
 rescan_alias_outside = (
     (b'#define A B\n#define B A\n#define F() A\nF()\n', [b'A'], b'cyclic object alias'),
     (b'#define F(x) x\n#define A F\nA\n', [b'F'], b'same token cursor'),
@@ -378,12 +428,29 @@ FORWARD(UINT_LEAST32_MAX)
     assert token.findall(b'\n'.join(full.strip().splitlines()[-3:])) == want
     same(grouped_defs+grouped_use,want)
     grouped_outside = [
-        line('ncurses.h',b'#define ERR ',b'(-1)'),
         line(stdint,b'#define INT32_MIN ',b'(-1-0x7fffffff)'),
         line(stdint,b'#define INT64_MAX ',b'(0x7fffffffffffffff)'),
     ]
     for definition in grouped_outside:
         run(gcc+flags,data=definition+definition.split()[1]+b'\n')
+
+    signed_err = line('ncurses.h',b'#define ERR ',b'(-1)')
+    signed_bad = line('eti.h',b'#define\tE_BAD_ARGUMENT',b'(-2)')
+    signed_thread = line('pthread.h',b'#define PTHREAD_BARRIER_SERIAL_THREAD ',b'(-1)')
+    signed_use = b"""#if ERR == -1 && E_BAD_ARGUMENT == -2 && PTHREAD_BARRIER_SERIAL_THREAD == -1
+negative_values
+#endif
+#define RAW(x) #x
+#define FORWARD(x) RAW(x)
+FORWARD(ERR)
+FORWARD(E_BAD_ARGUMENT)
+FORWARD(PTHREAD_BARRIER_SERIAL_THREAD)
+"""
+    full_signed = run(gcc+system+flags,
+                      data=b'#include <ncurses.h>\n#include <eti.h>\n#include <pthread.h>\n'+signed_use).stdout
+    want_signed = [b'negative_values',b'"(-1)"',b'"(-2)"',b'"(-1)"']
+    assert token.findall(b'\n'.join(full_signed.strip().splitlines()[-4:])) == want_signed
+    same(signed_err+signed_bad+signed_thread+signed_use,want_signed)
 
     evp = 'openssl/evp.h'
     callable_defs = line(evp,b'#define EVP_MD_CTX_get_type(',b'EVP_MD_get_type')
@@ -433,7 +500,7 @@ FORWARD(UINT_LEAST32_MAX)
     same(curses_defs+b'NCURSES_EXPORT(int) value;\n', [b'int',b'NCURSES_API',b'value',b';'])
 else:
     capability_defs = dump_alias = callable_defs = grouped_defs = b''
-    grouped_outside = [b'#define ERR (-1)\n']
+    grouped_outside = [b'#define INT32_MIN (-1-0x7fffffff)\n']
 
 
 definitions = b'''#define ID(x) x
@@ -1051,17 +1118,84 @@ int main(void) {
         *((data, b'grouped object macro requires one parenthesized integer') for data in grouped_outside),
         *((b'#define GROUP '+value+b'\n', b'grouped object macro requires one parenthesized integer')
           for value in (b'(1+2)', b'(1U << 1)', b'((1))', b'(1UL)', b'(1.0)', b'(0x)', b'(NAME)',
-                        b'(1,2)', b'(1) trailing', b'()', b'(2', b'(1 /* trivia */)')),
+                        b'(1,2)', b'(1) trailing', b'()', b'(2', b'(1 /* trivia */)',
+                        b'(+1)', b'(--1)', b'(- -1)', b'(-1-2)', b'(-0x)', b'(-)',
+                        b'(-1UL)', b'(-NAME)', b'(- /* trivia */ 1)')),
         (b'#define G (1)\n#define G ( 1 )\n', b'conflicting macro definition'),
         (b'#define G (01U)\n#define G (1U)\n', b'conflicting macro definition'),
         (b'#define G (1)\n#if G 2\n#endif\n', b'unexpected conditional expression token'),
         (b'#define G (09)\n#if 0 && G\n#endif\n', b'invalid conditional integer token'),
+        (b'#define G (-09)\n#if 0 && G\n#endif\n', b'invalid conditional integer token'),
+        (b'#define G (-1)\n#define G ( -1)\n', b'conflicting macro definition'),
+        (b'#define G (-1)\n#define G (- 1)\n', b'conflicting macro definition'),
+        (b'#define G (-1)\n#define G (1)\n', b'conflicting macro definition'),
+        (b'#define G (-1)\n#if G 2\n#endif\n', b'unexpected conditional expression token'),
     ):
         (w/'macros.c').write_bytes(data)
         r = run(cozaic+['-c','macros.c','-MMD'], w, status=1, settings=clean)
         assert expected in r.stderr, (data, expected, r.stderr)
         assert [(w/n).read_bytes() for n in ('macros.o', 'macros.d')] == previous
     assert not list(w.rglob('.cozaic-*.tmp'))
+
+# The actual macro-only eti.h is within the admitted grammar. Read it
+# unchanged as a full quoted include and let its own .d edge drive Make.
+with tempfile.TemporaryDirectory(prefix='cozaic-signed-group-') as tmp:
+    for lane, cc in (('candidate',cozaic),('reference',gcc)):
+        w = Path(tmp)/lane
+        (w/'local').mkdir(parents=True)
+        for path in ('signed_group.c','local/signed_group.h'):
+            shutil.copyfile(fixture/path,w/path)
+        grouped_header = w/'local/signed_group.h'
+        edited_header = grouped_header
+        deps = b'signed_group.o: signed_group.c local/signed_group.h'
+        if a.reference_root:
+            edited_header = w/'local/eti.h'
+            shutil.copyfile(root/'usr/include/eti.h',edited_header)
+            wrappers = grouped_header.read_bytes().split(b'#define NEGATIVE_ALIAS',1)[1]
+            grouped_header.write_bytes(b'#include "eti.h"\n'+signed_err+signed_thread+
+                                       b'#define NEGATIVE_ALIAS'+wrappers)
+            deps += b' local/eti.h'
+        for path in w.rglob('*'):
+            if path.is_file():os.utime(path,(epoch,epoch))
+        (w/'other.c').write_text('int unrelated(void) { return 6; }\n')
+        (w/'driver.c').write_text(r"""#include <stdio.h>
+int signed_group_err(void), signed_group_bad_argument(void), signed_group_case(void), unrelated(void);
+unsigned signed_group_unsigned(void);
+int main(void) {
+    printf("%d %d %d %u %d\n", signed_group_err(), signed_group_bad_argument(),
+           signed_group_case(), signed_group_unsigned(), unrelated());
+}
+""")
+        (w/'Makefile').write_text("""app: signed_group.o other.o driver.o
+	$(LINKER) -o $@ $^
+signed_group.o: signed_group.c
+	$(COMPILER) -c $< -MMD
+other.o: other.c
+	$(LINKER) -c $< -o $@
+driver.o: driver.c
+	$(LINKER) -c $< -o $@
+-include signed_group.d
+""")
+        cmd = [make,'-rR','--no-print-directory','app',
+               'COMPILER='+shlex.join(cc),'LINKER='+oracle]
+        run(cmd,w)
+        assert (w/'signed_group.d').read_bytes()==deps+b'\n'
+        assert run(['./app'],w).stdout==b'-1 -2 4 4294967295 6\n'
+        run([*cmd,'-q'],w)
+        produced = ('signed_group.o','other.o','driver.o','app')
+        for file in produced:os.utime(w/file,(epoch+1,epoch+1))
+        for file in ('other.c','driver.c'):os.utime(w/file,(epoch,epoch))
+        updated,n = re.subn(rb'(?m)^(#define[ \t]+E_BAD_ARGUMENT[ \t]+)\(-2\)$',
+                            rb'\g<1>(-3)',edited_header.read_bytes())
+        assert n==1
+        edited_header.write_bytes(updated)
+        os.utime(edited_header,(epoch+2,epoch+2))
+        run([*cmd,'-q'],w,status=1)
+        run(cmd,w)
+        assert {file for file in produced if (w/file).stat().st_mtime_ns!= (epoch+1)*10**9}=={'signed_group.o','app'}
+        assert (w/'signed_group.d').read_bytes()==deps+b'\n'
+        assert run(['./app'],w).stdout==b'-1 -3 8 4294967295 6\n'
+        run([*cmd,'-q'],w)
 
 # Exercise an actual Make PP pipeline without presuming Cozaic can
 # lower C string values. The linked values use the external C compiler.
@@ -1101,5 +1235,5 @@ print(f'PASS: GCC {version} C11 tokens, 192 fixed/128 variadic/192 quoted/192 pa
       f'Make rebuilds ISODCL {2*(hi-lo+1)}→{2*(hi-lo+5)}, variadic 35→39, spelling 7u→9u, '
       'pasting 71→79, chains 155→159 and aliases 41→42; '
       '192 seeded alias starts, 128-slot cycle and pinned libevent/musl/lzma predicates; '
-      'scalar/name/callable aliases and pinned stdint grouped integers, exact Make edits; '
+      'scalar/name/callable aliases, stdint groups and full eti.h signed groups with exact Make edits; '
       'rejection preserves outputs')

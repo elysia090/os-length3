@@ -1663,6 +1663,94 @@ fixture only yields byte-identical artifacts on the parent
 compiler; it is not a token-equivalence claim for stringification.
 Failing cases preserve the prior object and dependency pair.
 
+## A single unary minus inside the grouped replacement
+
+**Boundary.** The pinned headers define `ncurses.h`'s `ERR (-1)`,
+`eti.h`'s `E_BAD_ARGUMENT (-2)`, and `pthread.h`'s
+`PTHREAD_BARRIER_SERIAL_THREAD (-1)`. Permit one leading
+`-` before the same bounded integer token inside the proved
+group. There is no unary plus, repeated sign, identifier,
+inner comment, nested expression, or driver-flag extension.
+The whole macro-only pinned `eti.h` is an actual consumer;
+the larger ncurses and pthread headers are reference-CPP
+witnesses, not whole-program Cozaic claims.
+
+**Necessary spelling and metadata.** The minus is a separate
+punctuator. A normalized numeric value alone cannot reproduce
+`"(-1)"`, `"( -1)"`, `"(- 1)"` and `"(-1 )"` after forwarding
+to stringification, or preserve a sign before the original
+unsigned/octal spelling. For any fixed valid numeric spelling
+the positive group has four separator patterns and the minus
+group has eight. Thus the sign and three separator bits
+distinguish all twelve shapes with four bits, and require no
+trivia bytes at use. Pack those bits and the already bounded
+length in the old size word; retain only the borrowed number
+offset from the immutable source. The previous grouped raw
+span/inner-offset record and its gap-reconstruction path are
+removed. Neither macro records nor alias results grow.
+Redefinition compares the packed shape and original numeric
+spelling; new spacing amounts can agree, changed spacing sites
+or a different sign cannot.
+
+The alias walker still returns this single replacement. A
+negative group has four logical tokens and the existing
+intermediate token tape can carry the fixed minus and its
+separator like the two parentheses. Raw `#` and `##` still
+see the original argument; forwarding and placemarkers
+preserve the separately observed punctuator. At the distinct
+final-byte boundary the compact signed spelling requires
+`n+3` bytes and zero temporary spelling copies. The shared
+positive/negative emitter takes one ordinary allocator
+reservation and writes the extra `'-'` only when present.
+A positive group retains `n+2` bytes. Fixed punctuation and
+the number share the original occurrence's source position.
+
+**Typed condition substitution.** Let `v=decode(N)=(bits,uns)`
+be the result of the ordinary bounded integer decoder. The
+proved group has no continuation tokens before its closing
+parenthesis, so `primary((-N), demand) = negated(v, demand)`
+followed by the same outer token. The scanner borrows only
+`N` for this one decode; a synthetic primary tag records the
+proved minus. For EVALUATE the shared unary-minus helper
+preserves `uns` and computes `0 - bits (mod 2^64)`, with the
+same signed-overflow guard as explicit unary minus. The bound
+on `N` makes that overflow unreachable here, not for the
+general textual unary operator. TYPE_ONLY retains the type
+without negation and CHECK_ONLY still checks syntax without
+it. In particular the unselected `(-1U)` affects a conditional
+common type, and a checked `(-09)` still diagnoses invalid
+octal syntax. There is no second evaluator or expression
+cursor. This 64-bit preprocessor rule is distinct from a
+normal `unsigned` return value on the C target.
+
+**Operation and entry witnesses.** Coverage observes one
+final emitter call per direct, alias and body terminal; a
+prescanned group contributes four token nodes. The live
+condition uses one decoder and one negation, and type-only
+and dead cases execute zero negations. In emitted native
+code the allocator call is `0x5a00`, and left, conditional
+minus, spelling bytes and close stores are `0x5a0a`,
+`0x5a50`, `0x5a34` and `0x5a40`. The Wasm counterparts
+are `0xf2fe`, `0xf317`, `0xf36d–0xf39d` / `0xf3d1`,
+and `0xf3f4`. The typed subtraction is native `neg`
+at `0xa09a` or Wasm `i64.sub` at `0x15bf7` only under
+the live demand. These are per-path instruction/byte
+witnesses, not a whole-program or wall-time bound.
+
+GCC 16.2 agrees on the full pinned headers, extracted
+definitions, all separator placements, raw/prescan and
+placemarker cases, and signed/unsigned condition typing.
+The unchanged full `eti.h` is compiled through a quoted
+include by the native CLI. Changing only `E_BAD_ARGUMENT`
+in that file from `(-2)` to `(-3)` rebuilds only its object
+and the app under Make 4.4.1, leaving the unrelated unit
+untouched. Native and sandboxed Chrome 142 yield the same
+1032-byte ELF and negative token source coordinates. A
+separate Worker replay with the full actual `eti.h` also
+matches the object, expanded text and three dependencies.
+Unsupported forms retain the prior object/sidecar and the
+next request still succeeds.
+
 ## Function macro prescan without staging the substituted text
 
 **Contract and workload.** This slice supports same-line fixed-arity

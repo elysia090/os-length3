@@ -572,26 +572,30 @@ static int emit(Context*c,Sink*s,Token t){
     return 1;
 }
 static int emit_group(Context *c,Sink *out,Token name,const Replacement *r){
-    const Group *g=&r->group;
-    static const U8 right=')';
+    static const U8 left='(',minus='-',right=')';
+    const U32 shape=r->size,negative=(shape&GROUP_NEG)!=0;
     Token close={.text=&right,.length=1,.origin=name.origin,.kind=PUNCT};
     if(out->final){
-        /* The outer tokens cannot join neighbours, and all three share
-         * one origin. Write the final spelling without interior padding. */
-        if(!pp_group_emit(g,c->file,name.origin)){
+        /* The outer tokens cannot join neighbours. All tokens share
+         * one origin, so write the final spelling without padding. */
+        if(!pp_group_emit(r,c->file,name.origin)){
             fail(c,name.origin,"function macro output exceeds capacity");return 0;
         }
-        out->last=close;out->count+=3;out->pads=0;
+        out->last=close;out->count+=3+negative;out->pads=0;
         return 1;
     }
-    const U8 *text=pp_group_text(g);
-    const U8 gaps=pp_group_gaps(pp_group_size(r),g->inner,g->number_n);
-    const Token open={.text=text,.length=1,.origin=name.origin,.kind=PUNCT,
+    const Token open={.text=&left,.length=1,.origin=name.origin,.kind=PUNCT,
                       .pads=then_pad(name.pads,pad(name.flags&SPACE))};
-    const Token number={.text=text+g->inner,.length=g->number_n,.origin=name.origin,
-                        .kind=NUMBER,.flags=(gaps&1)?SPACE:0};
-    close.flags=(gaps&2)?SPACE:0;
-    return emit(c,out,open)&&emit(c,out,number)&&emit(c,out,close);
+    if(!emit(c,out,open))return 0;
+    if(negative){
+        const Token sign={.text=&minus,.length=1,.origin=name.origin,.kind=PUNCT,
+                          .flags=(shape&GROUP_OPEN_SPACE)?SPACE:0};
+        if(!emit(c,out,sign))return 0;
+    }
+    const Token number={.text=pp_group_number(r),.length=pp_group_length(r),.origin=name.origin,
+                        .kind=NUMBER,.flags=(shape&(negative?GROUP_NEG_SPACE:GROUP_OPEN_SPACE))?SPACE:0};
+    close.flags=(shape&GROUP_CLOSE_SPACE)?SPACE:0;
+    return emit(c,out,number)&&emit(c,out,close);
 }
 static int expand(Context *c,Cursor r,Sink *out,U32 depth);
 enum Split { CONTENT, COMMA, CLOSE };

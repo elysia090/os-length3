@@ -72,13 +72,15 @@ const Replacement *pp_replacement(const U8 *name,U32 length){
     const int hit=by_name(name,length);
     return hit<0?0:&macros[hit].replacement;
 }
-const U8 *pp_group_text(const Group *group){return raw+group->offset;}
-int pp_group_emit(const Group *group,U32 file,U32 origin){
-    U8 *out=append(group->number_n+2,file,origin,0);
+const U8 *pp_group_number(const Replacement *r){return raw+r->group_number;}
+int pp_group_emit(const Replacement *r,U32 file,U32 origin){
+    const U32 n=pp_group_length(r),negative=(r->size&GROUP_NEG)!=0;
+    U8 *out=append(n+2+negative,file,origin,0);
     if(!out)return 0;
-    out[0]='(';
-    copy(out+1,pp_group_text(group)+group->inner,group->number_n);
-    out[group->number_n+1]=')';
+    *out++='(';
+    if(negative)*out++='-';
+    copy(out,pp_group_number(r),n);
+    out[n]=')';
     return 1;
 }
 static inline const Replacement *alias_edge(const Replacement *r,const U8 **text,U32 *length){
@@ -173,38 +175,43 @@ static void define_macro(const U8*p,U32 a,U32 end,U32 file){
     }
     a=space(p,a,end);const U32 value=a;
     const int grouped=file!=NO_FILE&&a<end&&p[a]=='(';
-    if(grouped)a=space(p,a+1,end);
+    U32 shape=0;
+    if(grouped){
+        a=space(p,a+1,end);
+        if(a>value+1)shape|=GROUP_OPEN_SPACE;
+        if(a<end&&p[a]=='-'){
+            const U32 after=a+1;
+            a=space(p,after,end);
+            shape|=GROUP_NEG;
+            if(a>after)shape|=GROUP_NEG_SPACE;
+        }
+    }
     const U32 first=a;
     while(a<end&&(ident(p[a])||dec(p[a])))a++;
     const U32 value_n=a-first;
     why=pp_va_error(pp_va_word(p+first,value_n));
     if(why){error(file,first,why);return;}
     const int alias=!grouped&&file!=NO_FILE&&value_n&&ident(p[first]);
-    U32 span=value_n;
     if(grouped){
         const U32 close=space(p,a,end);
         if(!value_n||value_n>=PP_MACRO_TEXT||!macro_integer(p+first,value_n)||
            close==end||p[close]!=')'||!is_end(p,close+1,end)){
-            error(file,value,"grouped object macro requires one parenthesized integer token");
+            error(file,value,"grouped object macro requires one parenthesized integer token with optional '-'");
             return;
         }
-        span=close+1-value;
+        if(close>a)shape|=GROUP_CLOSE_SPACE;
     }else if(!is_end(p,a,end)||(alias?value_n>=MAC_NAME:
              value_n>=PP_MACRO_TEXT||(value_n&&!macro_integer(p+first,value_n)))){
         error(file,value,file==NO_FILE?"macro value must be a single integer token or empty":
               "macro value must be a single integer or identifier token, or empty");return;
     }
     if(alias&&token(p,first,a,"defined")){error(file,value,"object alias to defined is unsupported");return;}
-    const U32 size=(grouped?PP_GROUP:alias?PP_ALIAS:0)|span;
+    const U32 size=(grouped?PP_GROUP|shape:alias?PP_ALIAS:0)|value_n;
     int prior=by_name(p+start,name_n);
     if(prior>=0){
         const Replacement *r=&macros[prior].replacement;
-        if(grouped){
-            if(!pp_is_group(r)||r->group.number_n!=value_n||
-               pp_group_gaps(pp_group_size(r),r->group.inner,value_n)!=pp_group_gaps(span,first-value,value_n)||
-               !equal(pp_group_text(&r->group)+r->group.inner,p+first,value_n))
-                error(file,start,"conflicting macro definition");
-        }else if(r->size!=size||!equal(alias?raw+r->alias.offset:r->bytes,p+value,value_n))
+        if(r->size!=size||!equal(grouped?pp_group_number(r):alias?raw+r->alias.offset:r->bytes,
+                                p+first,value_n))
             error(file,start,"conflicting macro definition");
         return;
     }
@@ -212,7 +219,7 @@ static void define_macro(const U8*p,U32 a,U32 end,U32 file){
     const U32 slot=nmac++;
     Macro*m=macros+slot;m->name_n=name_n;m->replacement.size=size;
     copy(m->name,p+start,name_n);
-    if(grouped)m->replacement.group=(Group){(U32)(p-raw)+value,first-value,value_n};
+    if(grouped)m->replacement.group_number=(U32)(p-raw)+first;
     else if(alias)m->replacement.alias=(Alias){(U32)(p-raw)+value,(U8)slot};
     else copy(m->replacement.bytes,p+value,value_n);
 }
@@ -406,7 +413,7 @@ grouped_object:
                     /* Neither outer parenthesis can fuse with an adjacent
                      * preprocessing token. Emit just the grouped spelling. */
                     put(p+base,id-base,q->file,base,1);
-                    if(!pp_group_emit(&callee->group,q->file,id))break;
+                    if(!pp_group_emit(callee,q->file,id))break;
                     base=a;
                     continue;
                 }
