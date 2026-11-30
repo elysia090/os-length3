@@ -138,6 +138,12 @@ int main(void) { printf("%d\\n", grouped(3)); }
         r, g = [run(cmd, d, stdin=data).stdout for cmd in compare]
         assert r.split() == g.split(), (data, r, g)
 
+    # Only the closing directive's same-line tail gains block trivia.
+    for close in (b'#endif/**/', b'#endif /* text * / * */ /* second */ // last',
+                  b'#endif /* ### */\r', b'#endif // old line-comment tail'):
+        text = b'#if 1\n#if 0\nhidden\n' + close + b'\nkept\n' + close+b'\nend\n'
+        r, g = [run(cmd, d, stdin=text).stdout for cmd in compare]
+        assert r.split() == g.split() == [b'kept', b'end'], (close, r, g)
     # GCC rejects a duplicate even if an outer group is not active.
     duplicate = b'#ifdef OUTER\n#ifdef INNER\n#else\n#else\n#endif\n#endif\n'
     assert b"'#else' after '#else'" in run([*gcc, *pp[1:]], d, stdin=duplicate, status=1).stderr
@@ -148,6 +154,9 @@ int main(void) { printf("%d\\n", grouped(3)); }
         (b'#ifdef UNKNOWN\n', b'guards.c:2:1: error: unterminated preprocessing conditional'),
         (b'#ifdef\n#endif\n', b'guards.c:1:7: error: conditional requires one bounded macro name'),
         (b'#ifdef UNKNOWN\n#endif extra\n', b'guards.c:2:8: error: #endif takes no argument'),
+        (b'#if 0\n#endif /* c */ extra\n', b'guards.c:2:16: error: #endif takes no argument'),
+        (b'#if 0\n#endif /*/\n', b'guards.c:2:8: error: #endif takes no argument'),
+        (b'#if 0\n#endif /* c\n*/\n', b'guards.c:2:8: error: #endif takes no argument'),
         (b'#else\n', b'guards.c:1:1: error: #else has no matching conditional'),
         (b'#ifdef UNKNOWN\n#else extra\n#endif\n', b'guards.c:2:7: error: #else takes no argument'),
         (duplicate, b'guards.c:4:1: error: #else after #else'),

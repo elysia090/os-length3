@@ -89,6 +89,15 @@ async function main(){
   cp.execFileSync(process.env.CC||'cc',[guardDriver,guardObject,'-o',verifyGuard]);
   cp.execFileSync(verifyGuard);
   results.guards={sha:h(guardedBytes),deps:guarded.dependencies,bytes:guardedBytes.length,actual:11};
+  const checkEndifTrivia=async()=>{
+   const files=new Map(sources), header='local/guard.h';
+   files.set(header,sources.get(header).replace(/^#endif$/gm,'#endif/* kept */ /* another */ // rest'));
+   const r=await req('guards.c',files);
+   if(r.kind!=='object'||r.dependencies.join('|')!==guarded.dependencies.join('|')||
+      !Buffer.from(r.object).equals(guardedBytes))throw Error(JSON.stringify(r));
+   return {sha:h(guardedBytes),deps:r.dependencies};
+  };
+  results.endifTrivia=await checkEndifTrivia();
   const otherwise=await req('otherwise.c',sources);
   if(otherwise.kind!=='object'||otherwise.dependencies.join('|')!=='otherwise.c|local/otherwise.h')
    throw Error(JSON.stringify(otherwise));
@@ -516,6 +525,12 @@ async function main(){
                             'expected one ASCII character',{file:'main.c',line:1,column:20}],
    objectWideStillExcluded:[[['main.c',"int f(void){return L'\\0';}\n"]],
                             'unknown variable',{file:'main.c',line:1,column:20}],
+   endifExtraAfterComment:[[['main.c','#include "bad.h"\n'],['bad.h','#if 0\n#endif /* c */ extra\n']],
+                           '#endif takes no argument',{file:'bad.h',line:2,column:16}],
+   endifUnterminatedComment:[[['main.c','#if 0\n#endif /*/\n']],
+                             '#endif takes no argument',{file:'main.c',line:2,column:8}],
+   endifMultilineStillOut:[[['main.c','#if 0\n#endif /* c\n*/\n']],
+                           '#endif takes no argument',{file:'main.c',line:2,column:8}],
    maskedElifAfterElse:[[['main.c','#if 0\n#if 0\n#else\n#elif 1\n#endif\n#endif\n']],
                         '#elif after #else',{file:'main.c',line:4,column:1}],
   };
@@ -526,6 +541,7 @@ async function main(){
     throw Error('bad original source map '+JSON.stringify(res));
    diagnostics[k]=res.diagnostic;
   }
+  await checkEndifTrivia();
   const repeatMacro=await req('macros.c',sources);
   if(repeatMacro.kind!=='object'||h(Buffer.from(repeatMacro.object))!==results.macros.sha)
    throw Error('stale macro state after rejected input');

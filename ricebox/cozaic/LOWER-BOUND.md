@@ -2654,3 +2654,33 @@ native CLI yield the same 2,056-byte object and the linked driver
 matches the pinned reference. A host build with -funsigned-char
 generates the same object. No total instruction-count or wall-time
 claim is made.
+
+## Same-line block trivia after #endif
+
+The raw closing directive still takes no argument. Its tail may now
+contain horizontal separators, closed same-physical-line block comments,
+and the existing line comment. Only this directive changes. Multiline
+tail comments, phase-2 splicing and changes to other directive grammars
+are not admitted here.
+
+A valid prefix and a valid first comment do not establish an empty
+tail: appending a token changes acceptance. Also, the first closing
+delimiter matters. In a tail with interior slashes, changing a byte
+before an interior slash to '*' can close the comment there, revealing
+ordinary tokens before the original closer. An exact recognizer must
+distinguish those boundary observations. Substituting the existing
+comment-end cursor into the tail scan advances immediately to the next
+possible comment or extra token; the opener's '*' is not a closer.
+No comment bytes or replacement spaces need emitting on the removed
+directive. The conditional stack is not updated before validation.
+This is a scanning and ownership argument, not an instruction-count
+or wall-time claim.
+
+The prior CLI rejected the full pinned linux/sunrpc/debug.h closing
+line. This prerequisite now preprocesses the unchanged header token for
+token against pinned GCC 16.2; ordinary enum parsing is a separate step.
+The native guards suite distinguishes nested, adjacent and CRLF trivia,
+a nontrivia token after a closed comment, an overlapping opener and
+a multiline suffix. The actual Chrome Worker emits an identical guard
+object before and after adding the comments; it checks original
+diagnostic offsets and replays the healthy request after rejection.

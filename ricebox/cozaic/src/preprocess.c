@@ -326,7 +326,13 @@ static int alternate_group(Frame*q,const U8*p,U32 a,U32 end,U32 at){
 static int close_group(Frame*q,const U8*p,U32 a,U32 end,U32 at){
     const U32 d=q->groups;
     if(!d){error(q->file,at,"#endif has no matching conditional");return 0;}
-    if(!is_end(p,a,end)){error(q->file,space(p,a,end),"#endif takes no argument");return 0;}
+    a=space(p,a,end);
+    while(block_comment(p,a,end)){
+        const U32 next=comment_end(p,a,end);
+        if(!next)break;
+        a=space(p,next,end);
+    }
+    if(a!=end&&!line_comment(p,a,end)){error(q->file,a,"#endif takes no argument");return 0;}
     const U32 next=d-1u,s=q->skip;
     U8 bit;U8 *flag=group_flag(q,next,&bit);
     const U8 seen=*flag;
