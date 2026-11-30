@@ -138,18 +138,23 @@ standalone ABI harness also checks the raw compiler buffer entry point.
 
 The C11 conditional-expression subset is for feature flags and version
 gates: `defined name` or `defined(name)`, integers, defined and undefined
-identifier replacement, parentheses, unary `!` / `+` / `-`, relational,
-equality, `&&`, and `||`. Empty replacements disappear; remaining
+identifier replacement, parentheses, unary `!` / `+` / `-`, binary
+`+` / `-`, relational, equality, `&&`, and `||`.
+Empty replacements disappear; remaining
 undefined identifiers are zero. Decimal, octal and hexadecimal literals
 with C11 integer suffixes are supported **inside conditions**. The target
 preprocessor evaluates signed/unsigned 64-bit values and rejects decimal
 literals above signed range without `U`, and values above unsigned range.
+Unsigned addition/negation/subtraction wrap at 64 bits; a live signed
+overflow rejects at its operator.
 This does not extend the language compiled from ordinary source text, or
 the existing bounded syntax of replacement macros. Nesting of parentheses
 and unary operators is limited to 64. A logical operand whose value is
-not needed is still parsed and may produce syntax or expansion errors.
-The reference test reads actual Ricebox Wayland and pinned musl/Zstd
-condition lines; it does not claim to compile their complete sources.
+not needed is still parsed and may produce syntax or expansion errors,
+but its arithmetic is not evaluated.
+The reference test reads actual Ricebox Wayland and pinned
+musl/Zstd/zlib/curses condition lines; it does not claim to compile
+their complete sources.
 
 In ordinary active source text, source-defined function macros accept
 zero to eight named parameters and one optional ISO C11 variadic pack.
@@ -204,8 +209,8 @@ assignment and member access are tested both directions with GCC.
 
 This does not implement system headers, `-I`, GNU named or omitted
 variadic arguments, GNU comma elision, C23 `__VA_OPT__`,
-arithmetic/bitwise/shift/character
-constants/`?:` in conditions, or the rest of the conditional grammar;
+multiplication, division, remainder, bitwise operators, shifts,
+character constants or `?:` in conditions;
 `#elifdef`/`#elifndef` and recursive includes
 (including guarded cycles) are also unsupported. General preprocessing, general aggregate ABI,
 tentative/array data definitions, assembly mode `-S`, linking, and C++

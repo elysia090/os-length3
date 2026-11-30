@@ -101,19 +101,26 @@ async function main(){
   cp.execFileSync(process.env.CC||'cc',[altDriver,altObject,'-o',verifyAlt]);
   cp.execFileSync(verifyAlt);
   results.otherwise={sha:h(altBytes),deps:otherwise.dependencies,bytes:altBytes.length,actual:20};
-  const conditioned=await req('conditions.c',sources);
-  if(conditioned.kind!=='object'||conditioned.dependencies.join('|')!=='conditions.c|local/mode.h')
-   throw Error(JSON.stringify(conditioned));
-  const condBytes=Buffer.from(conditioned.object);
-  if(!condBytes.equals(fs.readFileSync(p.join(HEADER_NATIVE,'conditions.o'))))
-   throw Error('unmatched native/browser conditional object');
-  const condObject=p.join(out,'conditions.o'), condDriver=p.join(out,'cond-driver.c'), verifyCond=p.join(out,'verify-cond');
-  fs.writeFileSync(condObject,condBytes);
-  fs.writeFileSync(condDriver,
-   'int selected(void), already_selected(void);\nint main(void) {return selected()!=4 || already_selected()!=7;}\n');
-  cp.execFileSync(process.env.CC||'cc',[condDriver,condObject,'-o',verifyCond]);
-  cp.execFileSync(verifyCond);
-  results.conditions={sha:h(condBytes),deps:conditioned.dependencies,bytes:condBytes.length,actual:'4 7'};
+  const conditionalCases=[
+   ['conditions','mode','4 7','int selected(void), already_selected(void);\n'+
+    'int main(void) {return selected()!=4 || already_selected()!=7;}\n'],
+   ['additive','additive','64 7','int additive_value(void), additive_order(void);\n'+
+    'int main(void) {return additive_value()!=64 || additive_order()!=7;}\n']
+  ];
+  for(const [stem,header,actual,driver] of conditionalCases){
+   const conditioned=await req(stem+'.c',sources), deps=[stem+'.c','local/'+header+'.h'];
+   if(conditioned.kind!=='object'||conditioned.dependencies.join('|')!==deps.join('|'))
+    throw Error(JSON.stringify(conditioned));
+   const condBytes=Buffer.from(conditioned.object), condObject=p.join(out,stem+'.o');
+   if(!condBytes.equals(fs.readFileSync(p.join(HEADER_NATIVE,stem+'.o'))))
+    throw Error('unmatched native/browser conditional object '+stem);
+   const condDriver=p.join(out,stem+'-driver.c'), verifyCond=p.join(out,'verify-'+stem);
+   fs.writeFileSync(condObject,condBytes);
+   fs.writeFileSync(condDriver,driver);
+   cp.execFileSync(process.env.CC||'cc',[condDriver,condObject,'-o',verifyCond]);
+   cp.execFileSync(verifyCond);
+   results[stem]={sha:h(condBytes),deps,bytes:condBytes.length,actual};
+  }
   const macro=await req('macros.c',sources);
   if(macro.kind!=='object'||macro.dependencies.join('|')!=='macros.c|local/range.h')
    throw Error(JSON.stringify(macro));
@@ -212,6 +219,10 @@ async function main(){
                           '#else after #else',{file:'main.c',line:4,column:1}],
    badCondition:[[['main.c','#include "bad.h"\n'],['bad.h','#if 1 || (\n#endif\n']],
                 'expected conditional operand',{file:'bad.h',line:1,column:11}],
+   additiveOverflow:[[['main.c','#include "bad.h"\n'],['bad.h','#if 9223372036854775807L + 1\n#endif\n']],
+                     'signed integer overflow',{file:'bad.h',line:1,column:26}],
+   deadAdditiveSyntax:[[['main.c','#include "bad.h"\n'],['bad.h','#if 1 || (2 +)\n#endif\n']],
+                       'expected conditional operand',{file:'bad.h',line:1,column:14}],
    maskedElifAfterElse:[[['main.c','#if 0\n#if 0\n#else\n#elif 1\n#endif\n#endif\n']],
                         '#elif after #else',{file:'main.c',line:4,column:1}],
   };
@@ -234,9 +245,11 @@ async function main(){
     throw Error('stale token paste state after rejected input '+stem);
   }
   await checkQuote();
-  const repeatCond=await req('conditions.c',sources);
-  if(repeatCond.kind!=='object'||h(Buffer.from(repeatCond.object))!==results.conditions.sha)
-   throw Error('stale conditional expression state after rejected input');
+  for(const [stem] of conditionalCases){
+   const repeatCond=await req(stem+'.c',sources);
+   if(repeatCond.kind!=='object'||h(Buffer.from(repeatCond.object))!==results[stem].sha)
+    throw Error('stale conditional expression state after rejected input '+stem);
+  }
   const repeatAlt=await req('otherwise.c',sources);
   if(repeatAlt.kind!=='object'||h(Buffer.from(repeatAlt.object))!==results.otherwise.sha)
    throw Error('stale conditional state after duplicate error');

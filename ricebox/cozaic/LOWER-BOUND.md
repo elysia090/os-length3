@@ -642,6 +642,92 @@ implicit macro predefines, ordinary macro replacement beyond the
 existing bounds, live compiler extensions and warning recovery,
 and end-to-end wall-time deltas are outside this witness.
 
+## Additive conditions without a second evaluation pass
+
+**Contract.** Extend the existing conditional parser with binary
+`+` and `-` at one left-associative rank above relation and below
+unary signs. This matches five actual feature gates in pinned
+zlib `zconf.h` and ncurses `curses.h`, not the complete headers.
+`8 - 3 - 2 == 3` distinguishes association, and `1 + 2 < 3`
+distinguishes precedence. Signed calculations use a 64-bit
+intmax model; unsigned ones wrap at 64 bits. See
+[WG14 N1570 §6.5.6, §6.6 and §6.10.1](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf).
+Live signed overflow is rejected, including negation of the
+newly reachable signed minimum. A dead logical operand needs
+syntax and macro substitution but no arithmetic evaluation.
+
+**Required state.** Let `H=2^63` and `M=2^64`. To resume
+an arbitrary admitted continuation without re-reading its operand,
+the result must convey all `M` words and a signedness bit. Two
+different words are separated by equality with a suitable unsigned
+literal. For equal words with different tags, compare with `< 0`
+when the high bit is set; otherwise compare with `< -1`, which
+converts the other operand to `M-1` only in the unsigned case.
+Every state is reachable using integer literals and signs, with
+`(-9223372036854775807L - 1)` for signed minimum. Thus a
+standalone compositional value summary without recomputation
+requires 65 logical bits. The existing `Value` already carries that
+information. This is not a limit on storage size, padding, registers,
+or whole-expression formulas that avoid materializing results.
+
+**Substitution and attainer.** A mixed expression converts signed
+operands modulo `M`: substitute `u=a.uns OR b.uns` and take the
+word result `r=(a.bits ± b.bits) mod M`. For a signed addition,
+opposite operand signs cannot overflow; for equal signs overflow
+is exactly `sign(r)≠sign(a)`. For signed subtraction the candidate
+sign pairs are opposite instead. Thus only the high bit of
+`(a XOR r) AND (b XOR r)` for addition, or
+`(a XOR r) AND (a XOR b)` for subtraction, is needed for range
+validation. This avoids signed host arithmetic and invalid signed
+casts. Negation is `0 - a`, with its special signed case
+`a.bits=H` the sole overflow. For a live generic pair, the local
+result cannot be supplied from one operand alone, since changing
+the other changes its observed word. The attainer computes one
+value-producing word addition or subtraction and checks signed
+range only when necessary, with no AST, second source scan, or
+substitution-text output. Given a decisive `&&` or `||`,
+substituting the known result makes the RHS value irrelevant:
+zero reductions is attainable even for a would-overflow RHS.
+`0 && (1 +)` still diagnoses invalid syntax.
+
+**Instruction witness.** The actual native `-E -P -x c -` entry
+consumes these guards:
+
+```text
+#if (8 - 3 - 2 == 3) && (-1 + 0U > 0)
+#if 0 && (9223372036854775807L + 1)
+#if 1 || (-9223372036854775807L - 2)
+#elif (18446744073709551615ULL + 1 == 0)  [after #if 0]
+```
+
+The instrumented CLI executes four of the six binary arithmetic
+nodes and the signed-range path for only two. The two live unsigned
+nodes never check signed overflow. The other two nodes are parsed
+but execute no binary reduction. In the uninstrumented GCC 14.2
+x86-64 build the value instructions are `0x8b67 add` and
+`0x8a40 sub`, with the signed sign-test edge at `0x8a57 test` /
+`0x8a5a js` after the appropriate XORs. In the authenticated
+Clang/lld 19.1.7 Wasm module the analogous instructions are
+`0x13a90 i64.add`, `0x13aa2 i64.sub`; the signed-only block
+uses `i64.xor`, `i64.and` and `i64.le_s` at `0x13ab6` through
+`0x13abf`. The arithmetic reduction attains one word operation;
+these particular emitted overflow checks are not asserted to be
+instruction-optimal. For example, native hardware has its own
+overflow flag. No wall-time claim is made.
+
+**Independent checks.** The GCC 16.2 C11 oracle exercises the
+actual header lines (including absent, empty and zero feature flags)
+and agrees with 263 representable/mixed integer cases and 25
+overflow rejects from a separate mathematical matrix. GNU Make
+4.4.1 rebuilds only the additive translation unit and dependent app
+on the new header edit, changing 64 to 32. The real Chrome Worker
+produces the same 888-byte ELF as the native CLI with the same
+ordered dependencies; the independently linked object returns
+`64 7`. It rejects overflow at the source operator and rejects
+malformed dead syntax, then recompiles the same source exactly.
+Before this extension, the prior fixture artifacts already in use
+were byte-identical; they remain so afterwards.
+
 ## Function macro prescan without staging the substituted text
 
 **Contract and workload.** This slice supports same-line fixed-arity

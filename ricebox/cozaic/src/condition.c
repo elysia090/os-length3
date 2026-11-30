@@ -1,6 +1,7 @@
 /* The admitted #if grammar: integer primaries and defined, unary +/-/!,
- * relation, equality, && and ||. No AST, rescanned substitution text, or
- * host-dependent signed casts. Keep syntax valid even in a dead operand. */
+ * addition/subtraction, relation, equality, && and ||. No AST,
+ * rescanned substitution text, or host-dependent signed casts.
+ * Keep syntax valid even in a dead operand. */
 #include "condition.h"
 #include <limits.h>
 
@@ -159,8 +160,12 @@ static Value defined_operand(Expr *e,int needed){
     return value;
 }
 static Value parse(Expr *e,unsigned min,U32 depth,int needed);
+static void overflow(Expr *e,U32 at){
+    e->at=at;e->error="signed integer overflow in preprocessing condition";
+}
 static Value primary(Expr *e,U32 depth,int needed){
     const enum Token op=e->token;
+    const U32 at=e->at;
     Value value={0,0};
     if(e->error)return value;
     if(op==NUMBER){value=e->value;scan(e);return value;}
@@ -178,9 +183,12 @@ static Value primary(Expr *e,U32 depth,int needed){
         scan(e);
     }else{
         value=primary(e,depth+1,needed);
-        if(needed){
+        if(needed&&!e->error){
             if(op==NOT)value=(Value){!value.bits,0};
-            if(op==NEG)value.bits=0ull-value.bits;
+            if(op==NEG){
+                if(!value.uns&&value.bits==HIGH)overflow(e,at);
+                else value.bits=0ull-value.bits;
+            }
         }
     }
     return value;
@@ -191,6 +199,7 @@ static unsigned precedence(enum Token t){
     case AND:return 2;
     case EQ:case NE:return 3;
     case LT:case LE:case GT:case GE:return 4;
+    case POS:case NEG:return 5;
     default:return 0;
     }
 }
@@ -199,10 +208,21 @@ static I64 as_signed(U64 bits){
      * re-interpretation without a host-defined unsigned-to-signed cast. */
     return bits<HIGH?(I64)bits:-1-(I64)~bits;
 }
-static Value apply(enum Token op,Value a,Value b){
+static Value apply(Expr *e,enum Token op,U32 at,Value a,Value b){
     const int u=a.uns||b.uns;
     int yes;
     switch(op){
+    case POS:case NEG:{
+        /* Do the modulo reduction in unsigned C even for a signed
+         * expression. An add can overflow for equal operand signs,
+         * a subtract for different signs, both when the left sign flips. */
+        const U64 r=op==POS?a.bits+b.bits:a.bits-b.bits;
+        if(!u){
+            const U64 other=op==POS?b.bits^r:a.bits^b.bits;
+            if((other&(a.bits^r))&HIGH)overflow(e,at);
+        }
+        return (Value){r,u};
+    }
     case EQ:yes=a.bits==b.bits;break;
     case NE:yes=a.bits!=b.bits;break;
     case LT:yes=u?a.bits<b.bits:as_signed(a.bits)<as_signed(b.bits);break;
@@ -218,14 +238,15 @@ static Value parse(Expr *e,unsigned min,U32 depth,int needed){
         const enum Token op=e->token;
         const unsigned rank=precedence(op);
         if(rank<min)break;
+        const U32 at=e->at;
         const int need_rhs=needed&&(op==AND?lhs.bits!=0:op==OR?lhs.bits==0:1);
         scan(e);
         Value rhs=parse(e,rank+1,depth,need_rhs);
-        if(needed){
+        if(needed&&!e->error){
             /* A live logical RHS implies a nondecisive LHS; substitute
              * the already-known truth value instead of testing it again. */
             if(op==AND||op==OR)lhs=(Value){need_rhs?rhs.bits!=0:op==OR,0};
-            else lhs=apply(op,lhs,rhs);
+            else lhs=apply(e,op,at,lhs,rhs);
         }
     }
     return lhs;
