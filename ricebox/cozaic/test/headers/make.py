@@ -82,6 +82,9 @@ shutil.copy(case/'undef.o',out/'undef.o')
 observed(str(runner),'-c','guards.c','-MMD')
 assert (case/'guards.d').read_bytes()==b'guards.o: guards.c local/guard.h\n'
 shutil.copy(case/'guards.o',out/'guards.o')
+observed(str(runner),'-c','otherwise.c','-MMD')
+assert (case/'otherwise.d').read_bytes()==b'otherwise.o: otherwise.c local/otherwise.h\n'
+shutil.copy(case/'otherwise.o',out/'otherwise.o')
 r['diagnostics']=diag;r['retainedOutputs']=True
 r['objects']={'before':first,'after':sh('main.o')}
 (out/'native.json').write_text(json.dumps(r,indent=2)+'\n')

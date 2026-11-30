@@ -8,10 +8,11 @@ enum { CAP=128*1024, RAW=256*1024, FILES=PP_FILES, DEPTH=16, GROUPS=64, MAP=4096
 #define NO_FILE ((U32)-1)
 
 typedef struct { U8 name[PP_PATH_CAP]; U32 start,n; int once,structured; } File;
-/* The two bounded group counters fit beside the comment bit in the
- * previous frame footprint; there is no per-condition stack. */
-typedef struct { U32 file,pos; U8 groups,skip,comment; } Frame;
-_Static_assert(sizeof(Frame)==3*sizeof(U32),"frame should retain its footprint");
+/* Alternate branches need one "else seen" bit per open level. File
+ * indices are bounded, so the counters and comment occupy one word. */
+typedef struct { U32 pos; U8 file,groups,skip,comment,alternate[GROUPS/8]; } Frame;
+_Static_assert(FILES<=256&&GROUPS%8==0,"bounded frame indices and flags");
+_Static_assert(sizeof(Frame)==16,"one frame per included file");
 typedef struct { U32 lo,hi,file,off; int literal; } Span;
 typedef struct { U8 name[MAC_NAME],value[MAC_VALUE]; U32 name_n,value_n; } Macro;
 
@@ -125,17 +126,45 @@ static void open_group(Frame*q,const U8*p,U32 a,U32 end,U32 at,int ifdef){
     }
     if((by_name(p+start,stop-start)>=0)!=ifdef)q->skip=q->groups;
 }
-static void close_group(Frame*q,const U8*p,U32 a,U32 end,U32 at){
-    if(!q->groups){error(q->file,at,"#endif has no matching conditional");return;}
-    if(!is_end(p,a,end)){error(q->file,space(p,a,end),"#endif takes no argument");return;}
-    if(q->skip==q->groups)q->skip=0;
-    --q->groups;
+static U8 *group_flag(Frame *q,U32 i,U8 *bit){
+    *bit=(U8)(1u<<(i&7u));
+    return q->alternate+(i>>3);
+}
+static int alternate_group(Frame*q,const U8*p,U32 a,U32 end,U32 at){
+    const U32 d=q->groups;
+    if(!d){error(q->file,at,"#else has no matching conditional");return 0;}
+    if(!is_end(p,a,end)){error(q->file,space(p,a,end),"#else takes no argument");return 0;}
+    U8 bit;U8 *flag=group_flag(q,d-1u,&bit);
+    const U8 seen=*flag;
+    if(seen&bit){error(q->file,at,"#else after #else");return 0;}
+    const U32 s=q->skip;
+    *flag=seen|bit;
+    /* The current group's condition already ran. Switch its arm only
+     * if the first inactive group is this one, or there is none. */
+    if(s&&s!=d)return 0;
+    q->skip=(U8)(d-s);
+    return 1; /* exactly one adjacent arm admits output */
+}
+static int close_group(Frame*q,const U8*p,U32 a,U32 end,U32 at){
+    const U32 d=q->groups;
+    if(!d){error(q->file,at,"#endif has no matching conditional");return 0;}
+    if(!is_end(p,a,end)){error(q->file,space(p,a,end),"#endif takes no argument");return 0;}
+    const U32 next=d-1u,s=q->skip;
+    U8 bit;U8 *flag=group_flag(q,next,&bit);
+    const U8 seen=*flag;
+    if(seen&bit)*flag=seen^bit;
+    q->groups=(U8)next;
+    if(s==d){
+        q->skip=0;
+        return 1;
+    }
+    return !s;
 }
 static void frame(U32 file,U32 from,U32 off){
     if(files[file].once)return;
     for(U32 i=0;i<nf;i++)if(f[i].file==file){error(from,off,"quoted include cycle");return;}
     if(nf==DEPTH){error(from,off,"quoted include depth exceeded");return;}
-    f[nf++]=(Frame){.file=file};
+    f[nf++]=(Frame){.file=(U8)file};
 }
 static void include_file(const U8*p,U32 a,U32 end,U32 file,U32 off){
     a=space(p,a,end);
@@ -256,13 +285,14 @@ static U32 advance(void){
                 if(enabled)put(&newline,1,q->file,sharp,0);
                 else plain_line(q,p,a,end,0);
             }else if(token(p,ci,x,"endif")){
-                close_group(q,p,x,end,sharp);
-                if(!q->skip)put(&newline,1,q->file,sharp,0);
+                if(close_group(q,p,x,end,sharp))put(&newline,1,q->file,sharp,0);
+            }else if(token(p,ci,x,"else")){
+                if(alternate_group(q,p,x,end,sharp))put(&newline,1,q->file,sharp,0);
             }else if(!enabled){
                 /* Unknown conditional transitions cannot be ignored:
                  * they would change which matching directive ends this
                  * group. Nonconditional directives do not run at all. */
-                if(token(p,ci,x,"if")||token(p,ci,x,"else")||token(p,ci,x,"elif")||
+                if(token(p,ci,x,"if")||token(p,ci,x,"elif")||
                    token(p,ci,x,"elifdef")||token(p,ci,x,"elifndef"))
                     error(q->file,ci,"unsupported preprocessing directive");
                 else plain_line(q,p,a,end,0);

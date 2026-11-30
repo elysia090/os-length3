@@ -89,6 +89,18 @@ async function main(){
   cp.execFileSync(process.env.CC||'cc',[guardDriver,guardObject,'-o',verifyGuard]);
   cp.execFileSync(verifyGuard);
   results.guards={sha:h(guardedBytes),deps:guarded.dependencies,bytes:guardedBytes.length,actual:11};
+  const otherwise=await req('otherwise.c',sources);
+  if(otherwise.kind!=='object'||otherwise.dependencies.join('|')!=='otherwise.c|local/otherwise.h')
+   throw Error(JSON.stringify(otherwise));
+  const altBytes=Buffer.from(otherwise.object);
+  if(!altBytes.equals(fs.readFileSync(p.join(HEADER_NATIVE,'otherwise.o'))))
+   throw Error('unmatched native/browser alternate-branch object');
+  const altObject=p.join(out,'otherwise.o'), altDriver=p.join(out,'alt-driver.c'), verifyAlt=p.join(out,'verify-alt');
+  fs.writeFileSync(altObject,altBytes);
+  fs.writeFileSync(altDriver,'int otherwise(void);\nint main(void) {return otherwise()!=20;}\n');
+  cp.execFileSync(process.env.CC||'cc',[altDriver,altObject,'-o',verifyAlt]);
+  cp.execFileSync(verifyAlt);
+  results.otherwise={sha:h(altBytes),deps:otherwise.dependencies,bytes:altBytes.length,actual:20};
   const variants={
    system:[[['main.c','#include <stdio.h>\n']],'only quoted'],
    escape:[[['main.c','#include "../nonexistent"\n']],'within the root'],
@@ -105,6 +117,10 @@ async function main(){
                    '#undef requires one bounded macro name',{file:'bad.h',line:2,column:8}],
    foreignEndif:[[['main.c','#define YES\n#ifdef YES\n#include "bad.h"\n#endif\n'],['bad.h','#endif\n']],
                  '#endif has no matching conditional',{file:'bad.h',line:1,column:1}],
+   foreignElse:[[['main.c','#ifndef NO\n#include "bad.h"\n#endif\n'],['bad.h','#else\n']],
+                '#else has no matching conditional',{file:'bad.h',line:1,column:1}],
+   inactiveDuplicateElse:[[['main.c','#ifdef OUTER\n#ifdef INNER\n#else\n#else\n#endif\n#endif\n']],
+                          '#else after #else',{file:'main.c',line:4,column:1}],
   };
  for(const [k,[f,msg,location]] of Object.entries(variants)){
    const res=await req('main.c',f);
@@ -113,6 +129,9 @@ async function main(){
     throw Error('bad original source map '+JSON.stringify(res));
    diagnostics[k]=res.diagnostic;
   }
+  const repeatAlt=await req('otherwise.c',sources);
+  if(repeatAlt.kind!=='object'||h(Buffer.from(repeatAlt.object))!==results.otherwise.sha)
+   throw Error('stale conditional state after duplicate error');
   const repeat=await req('main.c',sources);
   if(repeat.kind!=='object'||h(Buffer.from(repeat.object))!==results.before.sha)throw Error('stale preprocessor state');
   console.log(JSON.stringify({chrome:b.version(),moduleBytes:q['/cozaic.wasm'][1].length,

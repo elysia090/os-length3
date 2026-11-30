@@ -120,8 +120,10 @@ external function calls, SysV stack alignment and nonvolatile registers.
 The shared preprocessor accepts nested quoted headers rooted beside the
 source, `#pragma once`, and empty or single-integer object-like macros.
 Ordinary repeated include guards using `#ifndef NAME`, `#define NAME`,
-and `#endif` work. `#ifdef` and `#ifndef` nest up to 64 groups per file;
-groups never extend into an included file. Directive markers must begin
+and `#endif` work. `#ifdef` and `#ifndef` nest up to 64 groups per file
+and admit a single optional `#else`. The alternative switches the
+original decision; it does not consult the macro map again. Groups
+never extend into an included file. Directive markers must begin
 a line apart from horizontal whitespace, and the admitted trailing
 comment form on directives is `//`. Inactive groups do not request
 includes or expand ordinary text. The browser harness supplies an explicit map of file bytes;
@@ -138,7 +140,7 @@ occupy one SysV integer eightbyte. Register and stack calls, return, local
 assignment and member access are tested both directions with GCC.
 
 This does not implement system headers, `-I`, function-like macros,
-conditional expressions, `#else` or `#elif`, or recursive includes
+conditional expressions, `#elif`, or recursive includes
 (including guarded cycles). General preprocessing, general aggregate ABI,
 tentative/array data definitions, assembly mode `-S`, linking, and C++
 also remain outside this slice.

@@ -419,7 +419,113 @@ directive interface and that a header cannot close an outer
 file's group.
 
 Membership lookup cost, stronger lexical/line handling, exact
-GCC diagnostic wording and location, conditional expressions and
-alternative branches, and guarded include cycles remain separate
-work. The EOF error reports the file's end, not the origin of
-each unclosed group. It does not require storing opening locations.
+GCC diagnostic wording and location, conditional expressions, and
+guarded include cycles remain separate work. The EOF error reports
+the file's end, not the origin of each unclosed group. It does not
+require storing opening locations.
+
+## One alternative arm without re-evaluating a predicate
+
+The next subset admits one optional `#else` per `#ifdef` or
+`#ifndef`, including the duplicate-else error inside an inactive
+outer arm. Ignore line offsets in this structural proof; diagnostics
+still use the original file and directive position. Let `E` be the
+set of open levels whose alternative has already been consumed.
+Keep the previous meaning of `d` and `s`. At `#else`, a nonempty
+group and `d ∉ E` are required. Then substitute
+
+```text
+E' = E ∪ {d}
+s' = d - s,  if s=0 or s=d
+     s,      if 0<s<d
+```
+
+If all groups were active, the alternative disables the current one
+(`s'=d`). If only the current group was the first inactive one, the
+alternative enables it (`s'=0`). An earlier inactive group masks
+either arm. In none of these cases does macro membership need
+another lookup: a `#define` or `#undef` in the first arm cannot change
+that group's original choice. Entering a new depth inherits an
+unused bit, and closing `d` removes it before that level can be
+reused. No step rereads a predicate or makes another source pass.
+
+Under the same single-pass, no-prefix-revisit contract, for each
+open depth `d` every pair `(s,E)` with `0≤s≤d` and
+`E⊆{1,…,d}` is reachable: to make an active level with a used
+alternative, enter on false and switch; to make an inactive level
+with a used alternative, enter on true and switch. To leave the
+bit clear, enter directly with the desired result. Below the first
+inactive level the chosen predicate cannot matter, but an alternative
+can still be consumed. The same two preset macro names (present and
+absent) suffice for all prefixes.
+
+All these structural states are distinguishable by a future suffix:
+
+- For unequal depths, close the larger depth and reach EOF; the
+  shallower state rejects an unmatched closer.
+- For unequal `E` at equal depth, close down to any level with
+  different history and try its `#else`. Exactly one rejects the
+  duplicate, even if both are inactive there.
+- For equal mask and unequal `s`, an ordinary marker distinguishes
+  an already active state. Otherwise close just the deeper first
+  inactive level without closing the shallower one, then emit the
+  marker.
+
+So the number of structural states is
+`Σ(d+1)·2^d = D·2^(D+1)+1` for `0≤d≤D`, by substituting
+`(d+1)·2^d = d·2^(d+1) − (d−1)·2^d` and canceling adjacent terms.
+At `D=64` this is `2^71+1`: at least 72 bits of information.
+This is an observable state count, not a claim of minimum physical
+storage or minimum instruction count over alternate encodings.
+
+The implementation adds eight flag bytes to hold the direct bit
+indices and narrows the verified 64-entry file index. A frame is 16
+bytes (256 B for 16 frames), versus 12 bytes before. A successful
+alternative tests and sets one current-level bit. A closer changes
+a flag byte only if the occupied bit was set; no flag writes occur
+on ordinary guard closes apart from frame initialization. Clearing
+could be delayed with another representation; this proof does not
+require an eager store at a particular instruction.
+
+In addition, substitute the transition into the separator decision:
+`(s=0) ∨ (s'=0)` is exactly `s=0 ∨ s=d`. The transition now returns
+that result, so its caller neither reloads the new skip state nor
+checks the same condition twice. Closing a group likewise returns
+whether it left the file active. Error arms return no separator;
+the former caller would have attempted a `put` that immediately
+saw the recorded error.
+
+**Actual code and count witness.** Native GCC 14.2.0 at `-O2`
+inlines the alternate in `pp_feed`: `84 d0` / `75 32` test and
+branch on the previous flag, `09 d0 88 06` sets it with one byte
+store, and the unmasked arm uses `44 2b 4c 24 18` (subtract)
+before `45 88 4d 06` (one skip byte store). In the actual linked
+Clang 19.1.5-wasi-sdk module the corresponding update is
+`72 3a 00 00` (`i32.or; i32.store8` at `0x105be`), with
+`i32.ne; br_if` jumping over the `6b 3a 00 00` (`i32.sub;
+i32.store8`) update when an outer group masks it. The compiled
+intermediate with separate transition and separator decisions had
+a second predicate at `0x1059c` after writing skip:
+`local.get; i32.eqz; local.get; local.get; i32.ne; i32.xor;
+br_if` (7 operators, 11 bytes in that path). The final code
+reaches the emitter directly after storing the new skip at
+`0x105de`, without that second predicate. The new functionality
+nevertheless grows the whole module from 80,031 to 80,543 bytes.
+These are emitted operations, not Chrome JIT cycles or wall time.
+
+With `test/headers/fixture/otherwise.c` and its header, the traced
+CLI sees five accepted alternatives, four skip-byte updates, one
+masked alternative, five used-bit closes, four live opener lookups
+and two file feeds. No alternate queries the macro map. The
+existing ordinary guard fixture enters six closers and takes zero
+flag-byte clear branches. The linked object returns 20, retains
+its original macro decision after `#undef`, and records exactly
+one local header prerequisite, matching GCC 16.2.0. The Chrome
+Worker produces the same 992-byte ELF as the native CLI, reports
+the original location for a duplicate under an inactive parent
+and for a header trying to switch its includer's group, and can
+compile again after a rejected input. Existing fixture ELFs are
+unchanged; 100 seeded nested inputs and the 64-level bit reuse
+case match GCC's emitted tokens. Trailing block comments on
+directives, `#if` expressions, `#elif`, and full C/C++ are not
+covered by this bound.
