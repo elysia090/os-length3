@@ -229,8 +229,9 @@ body:has(> #page[data-place='home'] > .home-portrait) > :is(.rail, .door) { disp
   background: none; color: var(--nighthawks-rule);
 }
 .home-repos > .gear-card > .repo-gear > button:is(:hover, :focus-visible, [aria-expanded='true']) {
-  background: var(--nighthawks-dot); color: var(--nighthawks-paper);
+  color: var(--nighthawks-paper);
 }
+.home-repos > .gear-card > .repo-gear > button[aria-expanded='true'] { background: var(--nighthawks-dot); }
 .home-repos > .gear-card > .repo-gear > button .mark { width: 16px; height: 16px; stroke-width: 3; }
 @media (hover: hover) and (pointer: fine) {
   .home-repos > .gear-card:not(:hover, :focus-within) .repo-gear-button[aria-expanded='false'] { opacity: 0; }
