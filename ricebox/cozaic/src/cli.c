@@ -39,7 +39,7 @@ typedef struct {
 } Target;
 
 static void usage(void) {
-    fputs("usage: cozaic -c input.c [-o file.o] [-MMD [-MF file.d]]\n       cozaic -E -P [-DNAME[=INTEGER]] [-x c] FILE.c|-\n", stderr);
+    fputs("usage: cozaic -c input.c [-DNAME[=INTEGER]] [-o file.o] [-MMD [-MF file.d]]\n       cozaic -E -P [-DNAME[=INTEGER]] [-x c] FILE.c|-\n", stderr);
 }
 static bool badarg(const char *s) {
     fprintf(stderr, "cozaic: %s\n", s);
@@ -123,7 +123,7 @@ static bool options(int argc, char **argv, Options *o) {
     if(o->preprocess){
         if(c_opt||!o->no_markers||o->object||o->dep||o->mmd)return badarg("-E requires -P and cannot be combined with object output");
         if(strcmp(o->input,"-")==0)return o->language_c||badarg("standard input requires -x c");
-    }else if(!c_opt||o->no_markers||o->language_c||o->ndefs){
+    }else if(!c_opt||o->no_markers||o->language_c){
         return badarg("-c and one named C source are required for object output");
     }
     const char *base=basename_of(o->input);

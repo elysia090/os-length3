@@ -79,3 +79,31 @@ instruction slices with a semantic regression and a matched wall-time
 measurement. Compare the same start/end events and cache state. A
 proved access or instruction bound does not imply a fixed elapsed
 time or end-to-end speedup.
+
+## Object-mode integer `CPPFLAGS`
+
+Consider a fresh CLI invocation and the same source containing
+`int configured(void) { return CLI_NUMBER; }`. The two legal requests
+`-DCLI_NUMBER=7` and `-DCLI_NUMBER=8` differ in one argument byte.
+The linked caller must see 7 and 8 respectively. If the invocation
+does not obtain information distinguishing those values, its state
+and result cannot differ. This is an input-information bound, not
+one extra machine instruction or one separate source visit per macro.
+In the tested objects, `configured`'s actual `mov eax,imm32` at `.text`
+offset `0xb` changes from `b8 07 00 00 00` to `b8 08 00 00 00`.
+The encoding is a witness, not an ABI requirement.
+
+Let `A` be the admitted arguments and `S` the source and headers.
+The object route is `emit(PP(S, seed(A)))`: `pp_begin` clears the old
+macro namespace, `pp_define` seeds it before the first `pp_feed`, and
+the existing feed and `compiler_run` produce the object. `-E -P`
+publishes `PP(S, seed(A))` instead. Neither branch invokes the other.
+The additional number of source-processing passes needed to admit `A`
+is therefore **zero**, a tight bound on that count. The existing
+argument tokenizer, macro table work and normal file passes remain.
+A trace of both `-D` spellings on a source and one header observed
+one `pp_begin`, one `pp_define`, two `pp_feed`, and one `compiler_run`;
+the control with the value defined in source visited the same two files.
+`test/headers/compile_defines.py` tests the linked witness against GCC,
+the unchanged depfile, a Make config prerequisite, and preservation
+of old outputs on rejected definitions. No elapsed-time claim follows.

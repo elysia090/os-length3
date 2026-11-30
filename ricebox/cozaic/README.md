@@ -78,13 +78,20 @@ sh ricebox/cozaic/test/abi/pair/run.sh "$out/chrome/aggregate.o"
 python3 ricebox/cozaic/test/abi/data/run.py --objects "$out/chrome"
 python3 ricebox/cozaic/test/headers/make.py \
   --compiler "$out/bin/cozaic" --results "$out/headers-native"
+python3 ricebox/cozaic/test/headers/compile_defines.py \
+  --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
 COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" OUT_DIR="$out/headers-web" \
   node ricebox/cozaic/test/headers/chrome.cjs
 ```
 
 The native driver admits one source per invocation: `-c input.c`,
-optional `-o output.o`, and `-MMD` with optional `-MF file.d`. The
-sidecar lists the root source and the local headers actually read.
+optional `-o output.o`, and `-MMD` with optional `-MF file.d`. `-DNAME`
+sets a macro to `1`; `-DNAME=INTEGER` (also `-D NAME=INTEGER`) seeds the
+same bounded integer macro table as source definitions. Other replacement
+lists and conflicting redefinitions are rejected. The sidecar lists the
+root source and the local headers actually read, not the flags. If a Make
+recipe stores `CPPFLAGS` in a file, that recipe needs an explicit file
+prerequisite to rebuild when the flags change.
 The first ABI gate covers 32-bit integer / unsigned / void functions,
 up to sixteen scalar arguments (six registers plus ordered stack slots),
 external function calls, SysV stack alignment and nonvolatile registers.
