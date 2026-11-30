@@ -176,6 +176,38 @@ probe = b'#if 0\nwrong\n'+lzma_test+b'\nlzma_gate\n#endif\n'
 for minor, want in ((2, []),(3,[b'lzma_gate'])):
     compare(probe, want, ['-U__GNUC__','-U__GNUC_MINOR__','-D__GNUC__=3',f'-D__GNUC_MINOR__={minor}'])
 
+# Test the actual byte-order alternatives, including Linux AIO's reversed
+# branch order, and the strict/GNU split from both pinned GCC headers.
+for relative, left, right, second_kind in (
+    ('linux/acct.h','BIG','LITTLE',b'elif'), ('linux/aio_abi.h','LITTLE','BIG',b'elif'),
+    ('linux/raid/md_p.h','BIG','LITTLE',b'elif'), ('sound/asound.h','BIG','LITTLE',b'if'),
+):
+    first, second = (condition(headers/relative, kind, f'? __BYTE_ORDER == __{end}_ENDIAN'.encode())
+                     for kind, end in ((b'if', left), (second_kind, right)))
+    independent = second_kind == b'if'
+    probe = first+b'\n'+left.encode()+b'\n'+(b'#endif\n' if independent else b'')
+    probe += second+b'\n'+right.encode()+b'\n'+(b'' if independent else b'#else\nother\n')+b'#endif\n'
+    both = ['__BIG_ENDIAN=4321','__LITTLE_ENDIAN=1234']
+    neither = [] if independent else [b'other']
+    legacy = [b'BIG',b'LITTLE'] if independent else [left.encode()]
+    for defines, want in (
+        ([], neither), (['__BIG_ENDIAN'], [b'BIG']), (['__LITTLE_ENDIAN'], [b'LITTLE']),
+        (both, legacy), (['__BYTE_ORDER=4321', *both], [b'BIG']),
+        (['__BYTE_ORDER=1234', *both], [b'LITTLE']), (['__BYTE_ORDER=42', *both], neither),
+    ):
+        compare(probe, want, ['-U__BYTE_ORDER','-U__BIG_ENDIAN','-U__LITTLE_ENDIAN',
+                                *['-D'+d for d in defines]])
+for subdir in ('include','install-tools/include'):
+    limit = root/f'usr/lib/gcc/{target}/{ver}/{subdir}/limits.h'
+    first = condition(limit, b'if', b'? defined (__USE_GNU)')
+    probe = first+b'\nexternal\n#else\nstrict\n#endif\n'
+    for defines, want in (
+        ([], b'external'), (['__STRICT_ANSI__'], b'strict'),
+        (['__GNU_LIBRARY__'], b'strict'), (['__GNU_LIBRARY__','__USE_GNU'], b'external'),
+    ):
+        compare(probe, [want], ['-U__STRICT_ANSI__','-U__GNU_LIBRARY__','-U__USE_GNU',
+                                *['-D'+d for d in defines]])
+
 positives = (
     ('1 || 0 && 0', True), ('(1 || 0) && 0', False), ('0 == 1 < 2', False),
     ('0 == 1 == 0', True), ('2 < 1 < 3', True), ('!2 == 0', True),
@@ -223,6 +255,15 @@ positives = (
     ('EMPTY/**/1/**/EMPTY/**/', True),
     ('1 || (/**/1/0/* unevaluated, but lexically valid */)', True),
     ('('*64+'1'+')'*64, True),
+    ('1 || 0 ? 0 : 1', False), ('1 || (0 ? 0 : 1)', True),
+    ('1 ? 0 : 1 ? 1 : 1', False), ('(1 ? 0 : 1) ? 1 : 1', True),
+    ('1 ? 0 ? 1 : 0 : 1', False), ('0 ? 1 : 1 ? 1 : 0', True),
+    ('-1 < (1U ? 0L : 1L)', True), ('(0 ? 1U : -1L) < 0', False),
+    ('1 ? defined(EMPTY) : (1 / 0)', True),
+    ('0 ? (-9223372036854775807L - 2) : 1', True),
+    ('0 && (1 ? (1 / 0) : (5 % 0))', False),
+    ('1 || (1 ? 0 : (1U / 0))', True),
+    ('0 ? 0 : '*64+'1', True),
 )
 data = b''.join(f'#if {expr}\nyes\n#else\nno\n#endif\n'.encode() for expr, _ in positives)
 compare(data, [b'yes' if yes else b'no' for _, yes in positives],
@@ -281,6 +322,7 @@ for merged in (b'1'+cut+b'2', b'1 &'+cut+b'& 1', b'1 /'+cut+b'* omitted */'):
     assert run([*gcc,*pp], source=src).stdout.split() == [b'merged']
     bad = run([cozaic,*pp], source=src, status=1, settings=no_path)
     assert not bad.stdout and b'retained whitespace' in bad.stderr
+compare(b'#if 1 ? /* selected */ 1 : '+cut+b' (1 / 0)\nchoice\n#endif\n', [b'choice'])
 
 # Independent integer arithmetic determines both expected value and
 # overflow on a Cartesian matrix around sign, word and limb boundaries.
@@ -355,12 +397,40 @@ for i in range(64):
             bitwise.append(word_check(expr,x,uns))
         bitwise.append(word_check(f'~{tok}', mask-x if uns else -1-x, uns))
 
-for cases in (matrix, bitwise):
+selection = []
+for yes, yu in words:
+    for no, nu in words:
+        uns = yu or nu
+        for selector, selected in ((0, no), (1, yes)):
+            selection.append(word_check(f'{selector} ? {c_word(yes,yu)} : {c_word(no,nu)}',
+                                        selected & mask if uns else selected, uns))
+
+# The dead operand determines type, not value. Both type-preserving
+# and type-erasing syntax must work without evaluating the zero divides.
+for dead, uns in (
+    ('1U / 0', True), ('1U % 0', True), ('-(1U / 0)', True), ('+(1U / 0)', True),
+    ('1 + 1U / 0', True), ('1U - 1 / 0', True), ('1U * (1 / 0)', True),
+    ('1U & (1 / 0)', True), ('1 ^ (1U / 0)', True), ('1U | (1 / 0)', True),
+    ('~(1U / 0)', True), ('!(1U / 0)', False),
+    ('1U / 0 || 1', False), ('1 && (1U / 0)', False), ('1 < (1U / 0)', False),
+    ('1U == 1 / 0', False), ('defined(EMPTY)', False),
+    ('(1 / 0) ? (2 / 0) : (3U / 0)', True),
+    ('(1 / 0) ? (2U / 0) : (3 / 0)', True),
+    ('(1U / 0) ? (2 / 0) : (3 / 0)', False),
+):
+    selected = mask if uns else -1
+    selection += [word_check(f'1 ? -1 : ({dead})', selected, uns),
+                  word_check(f'0 ? ({dead}) : -1', selected, uns)]
+
+for cases in (matrix, bitwise, selection):
     for i in range(0,len(cases),96): # stay inside the existing source cap
         part = cases[i:i+96]
         compare(''.join(part).encode(), [b'pass']*len(part))
 rejected += [(expr, b'division by zero', True) for expr in ('0 & (1/0)', '1 | (1/0)', '0 ^ (1/0)')]
 rejected.append(('-~9223372036854775807L', b'integer overflow', True))
+rejected += [('0 ? 1 : (7 / 0)', b'division by zero', True),
+             ('1 ? (7 / 0) : 1', b'division by zero', True),
+             ('1 ? 9223372036854775807L + 1 : 0', b'integer overflow', True)]
 for expr, reason, gcc_rejects in rejected:
     data = f'#if {expr}\nyes\n#endif\n'.encode()
     native = run([cozaic, *pp], source=data, status=1, settings=no_path)
@@ -369,6 +439,20 @@ for expr, reason, gcc_rejects in rejected:
         assert reason in run([*gcc, *pp], source=data, status=1).stderr
     else:
         assert not run([*gcc, *pp], source=data).stdout.strip()
+
+for expr, reason in (
+    ('1 ? 2 3', b"expected ':' in conditional expression"),
+    ('0 ? (1 +) : 2', b'expected conditional operand'),
+    ('1 ? 1 : (2 +)', b'expected conditional operand'),
+    ('1 ? /* omitted */ : 2', b'expected conditional operand'),
+    ('1 ? 1 :> 2', b'unsupported conditional expression token'),
+    ('1 ? 1, 2 : 3', b'unsupported conditional expression token'),
+    ('1 || (1 ? 1 : (1 +))', b'expected conditional operand'),
+):
+    data = f'#if {expr}\nwrong\n#endif\n'.encode()
+    bad = run([cozaic,*pp], source=data, status=1, settings=no_path)
+    assert not bad.stdout and reason in bad.stderr, (expr, bad.stderr)
+    run([*gcc,*pp], source=data, status=1) # GCC may have streamed output before diagnosing.
 
 # The two skip flags may occupy both bits at the maximum group level.
 deep = b'#if 1\n'*64 + b'last\n#elif 1 / 0\nwrong\n#else\nwrong\n'
@@ -408,6 +492,16 @@ for _ in range(8):
     expected = run([*gcc, *flags, *pp], source=tree).stdout.split()
     compare(tree, expected, flags)
 
+for _ in range(3):
+    probes = []
+    for i in range(32):
+        x,y,a,b,c = (f'({expression(2)})' for _ in range(5))
+        expr = f'{x} ? {a} : {y} ? {b} : {c}' if i&1 else f'{x} ? {y} ? {a} : {b} : {c}'
+        probes.append(f'#if {expr}\nyes\n#else\nno\n#endif\n')
+    tree = ''.join(probes).encode()
+    flags = ['-DVALUE=4', '-DEMPTY=']
+    compare(tree, run([*gcc, *flags, *pp], source=tree).stdout.split(), flags)
+
 gap_rng = random.Random(167202)
 parts = ('defined','(','EMPTY',')','&&','(', '3','+', '5','==','8',')', '||','0')
 for _ in range(4):
@@ -418,7 +512,7 @@ for _ in range(4):
     compare(''.join(text).encode(), [b'comment_case']*48, ['-DEMPTY='])
 
 epoch = 1700000000
-makefile = '''app: conditions.o additive.o multiplicative.o bitwise.o comments.o continued.o driver.o
+makefile = '''app: conditions.o additive.o multiplicative.o bitwise.o comments.o continued.o selection.o driver.o
 	$(LINKER) -o $@ $^
 conditions.o: conditions.c
 	$(COMPILE) -c $< -MMD
@@ -432,13 +526,15 @@ comments.o: comments.c
 	$(COMPILE) -c $< -MMD
 continued.o: continued.c
 	$(COMPILE) -c $< -MMD
+selection.o: selection.c
+	$(COMPILE) -c $< -MMD
 driver.o: driver.c
 	$(LINKER) -c $< -o $@
--include conditions.d additive.d multiplicative.d bitwise.d comments.d continued.d
+-include conditions.d additive.d multiplicative.d bitwise.d comments.d continued.d selection.d
 '''
 fixture_headers = {'conditions':'mode', 'additive':'additive',
                    'multiplicative':'multiplicative', 'bitwise':'bitwise',
-                   'comments':'comments', 'continued':'continued'}
+                   'comments':'comments', 'continued':'continued', 'selection':'selection'}
 updates = (
     ('conditions', '#define MODE 3\n', 3),
     ('additive', '#define FILE_BITS 32\n', 32),
@@ -446,6 +542,7 @@ updates = (
     ('bitwise', '#define PAYLOAD_ALIGNMENT 12\n', 0),
     ('comments', '#undef COMMENT_CONTROL\n', 0),
     ('continued', '#define CONTINUED_MODE 2\n', 0),
+    ('selection', '#define SELECTION_ORDER 42\n', 0),
 )
 with tempfile.TemporaryDirectory(prefix='cozaic-condition-') as tmp:
     for name, compiler in (('cozaic', [cozaic]), ('gcc', gcc)):
@@ -457,11 +554,12 @@ int selected(void), already_selected(void), additive_value(void), additive_order
 int multiplicative_version(void), multiplicative_division(void), bitwise_alignment(void), bitwise_order(void);
 int comment_value(void), comment_spacing(void);
 int continued_value(void), continued_order(void);
+int selection_value(void), selection_order(void);
 int main(void) {
-    printf("%d %d %d %d %d %d %d %d %d %d %d %d\n", selected(), already_selected(), additive_value(),
+    printf("%d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", selected(), already_selected(), additive_value(),
            additive_order(), multiplicative_version(), multiplicative_division(),
            bitwise_alignment(), bitwise_order(), comment_value(), comment_spacing(),
-           continued_value(), continued_order());
+           continued_value(), continued_order(), selection_value(), selection_order());
 }
 ''')
         units = {stem+'.c' for stem in fixture_headers} | {'driver.c'}
@@ -476,7 +574,7 @@ int main(void) {
         deps = {stem+'.d':f'{stem}.o: {stem}.c local/{header}.h\n'
                 for stem, header in fixture_headers.items()}
         assert {f:(work/f).read_text() for f in deps} == deps
-        expected = [4,7,64,7,303,7,8,7,1,7,3,7]
+        expected = [4,7,64,7,303,7,8,7,1,7,3,7,4,7]
         assert list(map(int, run(['./app'], work).stdout.split())) == expected
         run([*cmd, '-q'], work)
         outputs = [stem+'.o' for stem in (*fixture_headers, 'driver')] + ['app']
@@ -543,6 +641,10 @@ int main(void) {
          b'3:7: error: line splicing is supported only'),
         (b'#if 1 << 2\n#endif\n', b'unsupported conditional expression token'),
         (b'#if '+b'('*65+b'1'+b')'*65+b'\n#endif\n', b'conditional expression nesting exceeds 64'),
+        (b'#if 1 ? 2 3\n#endif\n', b"1:11: error: expected ':' in conditional expression"),
+        (b'#if 1 ? 1 : '+cut+b' (2 +)\n#endif\n', b'2:6: error: expected conditional operand'),
+        (b'#if 0 ? 1 : 7 / 0\n#endif\n', b'1:15: error: division by zero'),
+        (b'#if '+b'0 ? 0 : '*65+b'1\n#endif\n', b'conditional expression nesting exceeds 64'),
         (b'#define defined 1\n', b'defined cannot be a macro name'),
     )
     for data, message in errors:
@@ -552,9 +654,11 @@ int main(void) {
         assert [(w/n).read_bytes() for n in ('conditions.o', 'conditions.d')] == saved
     assert not list(w.rglob('.cozaic-*.tmp'))
 
-print(f'PASS: real Wayland/musl/Zstd/zlib/curses/OpenSSL conditions, {len(matrix)} arithmetic '
-      f'and {len(bitwise)} bitwise results plus {len(rejected)} rejects (one intentional C11/GCC UB difference), '
+print(f'PASS: real Wayland/musl/Zstd/zlib/curses/OpenSSL conditions, {len(matrix)} arithmetic, '
+      f'{len(bitwise)} bitwise and {len(selection)} choice results, plus {len(rejected)} value rejects '
+      '(one intentional C11/GCC UB difference), '
       'pinned ncurses comments + 192 seeded cases and the 64k one-byte twin; '
       'pinned musl/libevent/liblzma continuations, LF/CRLF, '
-      'GCC 16.2.0 + Make 4.4.1 isolated 4→3, 64→32, 303→302, 8→0, 1→0 and 3→0 rebuilds; '
+      'pinned Linux/ALSA/GCC choice predicates; GCC 16.2.0 + Make 4.4.1 isolated '
+      '4→3, 64→32, 303→302, 8→0, 1→0, 3→0 and choice 4→0 rebuilds; '
       'lazy #elif and retained artifacts')

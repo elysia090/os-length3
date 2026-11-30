@@ -1,5 +1,5 @@
 /* The admitted #if grammar: integer primaries and defined, unary +/-/!/~,
- * arithmetic, relations, equality, bitwise and logical operators.
+ * arithmetic, relations, equality, bitwise, logical and choice operators.
  * No AST, rescanned substitution text, or host-dependent signed casts.
  * Keep syntax valid even in a dead operand. */
 #include "condition.h"
@@ -15,8 +15,12 @@ enum { EXPR_DEPTH=64 };
 enum Token {
     END, NUMBER, DEFINED, OPEN, CLOSE, POS, NEG, NOT,
     OR, AND, EQ, NE, LT, LE, GT, GE, MUL, DIV, REM,
-    BIT_OR, BIT_XOR, BIT_AND, COMPLEMENT,
+    BIT_OR, BIT_XOR, BIT_AND, COMPLEMENT, QUESTION, COLON,
 };
+/* Only EVALUATE may inspect result bits. An unselected choice operand
+ * needs a type, unlike a short-circuited logical operand. */
+enum { VALUE_BIT=1 };
+enum Demand { CHECK_ONLY=0, TYPE_ONLY=2, EVALUATE=TYPE_ONLY|VALUE_BIT };
 typedef struct { U64 bits; int uns; } Value;
 typedef struct {
     const U8 *p;
@@ -141,6 +145,10 @@ static void scan(Expr *e){
         switch(c){
         case '(':e->token=OPEN;return;
         case ')':e->token=CLOSE;return;
+        case '?':e->token=QUESTION;return;
+        case ':':
+            if(other!='>'){e->token=COLON;return;} /* not the :> digraph */
+            break;
         case '+':case '-':
             if(other!=c&&other!='='){e->token=c=='+'?POS:NEG;return;}
             break;
@@ -194,17 +202,17 @@ static Value defined_operand(Expr *e,int needed){
     scan(e);
     return value;
 }
-static Value parse(Expr *e,unsigned min,U32 depth,int needed);
+static Value parse(Expr *e,unsigned min,U32 depth,enum Demand want);
 static void overflow(Expr *e,U32 at){
     e->at=at;e->error="signed integer overflow in preprocessing condition";
 }
-static Value primary(Expr *e,U32 depth,int needed){
+static Value primary(Expr *e,U32 depth,enum Demand want){
     const enum Token op=e->token;
     const U32 at=e->at;
     Value value={0,0};
     if(e->error)return value;
     if(op==NUMBER){value=e->value;scan(e);return value;}
-    if(op==DEFINED)return defined_operand(e,needed);
+    if(op==DEFINED)return defined_operand(e,want==EVALUATE);
     if(op!=OPEN&&op!=POS&&op!=NEG&&op!=NOT&&op!=COMPLEMENT){
         e->error="expected conditional operand";
         return value;
@@ -212,34 +220,39 @@ static Value primary(Expr *e,U32 depth,int needed){
     if(depth==EXPR_DEPTH){e->error="conditional expression nesting exceeds 64";return value;}
     scan(e);
     if(op==OPEN){
-        value=parse(e,1,depth+1,needed);
+        value=parse(e,1,depth+1,want);
         if(e->error)return value;
         if(e->token!=CLOSE){e->error="expected ')' in conditional expression";return value;}
         scan(e);
     }else{
-        value=primary(e,depth+1,needed);
-        if(needed&&!e->error){
+        value=primary(e,depth+1,op==NOT&&want==TYPE_ONLY?CHECK_ONLY:want);
+        if(want==EVALUATE&&!e->error){
             if(op==NOT)value=(Value){!value.bits,0};
             else if(op==COMPLEMENT)value.bits=~value.bits;
             else if(op==NEG){
                 if(!value.uns&&value.bits==HIGH)overflow(e,at);
                 else value.bits=0ull-value.bits;
             }
-        }
+        }else if(op==NOT&&want==TYPE_ONLY)value.uns=0;
     }
     return value;
 }
-static unsigned precedence(enum Token t){
+enum { COMMON_TYPE=16, RANK_MASK=COMMON_TYPE-1 };
+/* One binding rule both orders each operator and records whether its
+ * result type reflects the operand types. Relations and logic are
+ * always signed even if they compare unsigned values. */
+static unsigned binding(enum Token t){
     switch(t){
-    case OR:return 1;
-    case AND:return 2;
-    case BIT_OR:return 3;
-    case BIT_XOR:return 4;
-    case BIT_AND:return 5;
-    case EQ:case NE:return 6;
-    case LT:case LE:case GT:case GE:return 7;
-    case POS:case NEG:return 8;
-    case MUL:case DIV:case REM:return 9;
+    case QUESTION:return 1;
+    case OR:return 2;
+    case AND:return 3;
+    case BIT_OR:return 4|COMMON_TYPE;
+    case BIT_XOR:return 5|COMMON_TYPE;
+    case BIT_AND:return 6|COMMON_TYPE;
+    case EQ:case NE:return 7;
+    case LT:case LE:case GT:case GE:return 8;
+    case POS:case NEG:return 9|COMMON_TYPE;
+    case MUL:case DIV:case REM:return 10|COMMON_TYPE;
     default:return 0;
     }
 }
@@ -312,29 +325,53 @@ static Value apply(Expr *e,enum Token op,U32 at,Value a,Value b){
     }
     return (Value){yes,0};
 }
-static Value parse(Expr *e,unsigned min,U32 depth,int needed){
-    Value lhs=primary(e,depth,needed);
+static Value choice(Expr *e,Value test,U32 depth,enum Demand want){
+    if(depth==EXPR_DEPTH){
+        e->error="conditional expression nesting exceeds 64";return (Value){0};
+    }
+    /* Keep the type bit on both paths. Route the (possibly absent)
+     * value bit to exactly one operand with a single predicate. */
+    const unsigned true_value=(want&VALUE_BIT)&&test.bits!=0;
+    const enum Demand true_want=(want&TYPE_ONLY)|true_value, false_want=want^true_value;
+    scan(e);
+    Value yes=parse(e,1,depth+1,true_want);
+    if(e->error)return yes;
+    if(e->token!=COLON){e->error="expected ':' in conditional expression";return yes;}
+    scan(e);
+    const Value no=parse(e,1,depth+1,false_want);
+    if(false_want&VALUE_BIT)yes.bits=no.bits;
+    if(want!=CHECK_ONLY)yes.uns|=no.uns;
+    return yes;
+}
+static Value parse(Expr *e,unsigned min,U32 depth,enum Demand want){
+    Value lhs=primary(e,depth,want);
     while(!e->error){
         const enum Token op=e->token;
-        const unsigned rank=precedence(op);
+        const unsigned rule=binding(op),rank=rule&RANK_MASK;
         if(rank<min)break;
+        /* The alternative recurses at the same rank. Everything still
+         * at that rank belongs to it, not to a left-associative chain. */
+        if(op==QUESTION)return choice(e,lhs,depth,want);
         const U32 at=e->at;
-        const int need_rhs=needed&&(op==AND?lhs.bits!=0:op==OR?lhs.bits==0:1);
+        const enum Demand rhs_want=want==EVALUATE?
+            ((op==AND&&!lhs.bits)||(op==OR&&lhs.bits)?CHECK_ONLY:EVALUATE):
+            (rule&COMMON_TYPE?want:CHECK_ONLY);
         scan(e);
-        Value rhs=parse(e,rank+1,depth,need_rhs);
-        if(needed&&!e->error){
+        const Value rhs=parse(e,rank+1,depth,rhs_want);
+        if(e->error)break;
+        if(want==EVALUATE){
             /* A live logical RHS implies a nondecisive LHS; substitute
              * the already-known truth value instead of testing it again. */
-            if(op==AND||op==OR)lhs=(Value){need_rhs?rhs.bits!=0:op==OR,0};
+            if(op==AND||op==OR)lhs=(Value){rhs_want==EVALUATE?rhs.bits!=0:op==OR,0};
             else lhs=apply(e,op,at,lhs,rhs);
-        }
+        }else if(want==TYPE_ONLY)lhs.uns=(rule&COMMON_TYPE)?lhs.uns|rhs.uns:0;
     }
     return lhs;
 }
 int pp_condition(const U8 *p,U32 start,U32 end,U32 *at,const char **reason){
     Expr e={.p=p,.next=start,.end=end};
     scan(&e);
-    const Value value=parse(&e,1,0,1);
+    const Value value=parse(&e,1,0,EVALUATE);
     if(!e.error&&e.token!=END)e.error="unexpected conditional expression token";
     if(e.error){*at=e.at;*reason=e.error;return -1;}
     return value.bits!=0;

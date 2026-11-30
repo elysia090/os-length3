@@ -113,7 +113,9 @@ async function main(){
    ['comments','comments','1 7','int comment_value(void), comment_spacing(void);\n'+
     'int main(void) {return comment_value()!=1 || comment_spacing()!=7;}\n'],
    ['continued','continued','3 7','int continued_value(void), continued_order(void);\n'+
-    'int main(void) {return continued_value()!=3 || continued_order()!=7;}\n']
+    'int main(void) {return continued_value()!=3 || continued_order()!=7;}\n'],
+   ['selection','selection','4 7','int selection_value(void), selection_order(void);\n'+
+    'int main(void) {return selection_value()!=4 || selection_order()!=7;}\n']
   ];
   for(const [stem,header,actual,driver] of conditionalCases){
    const conditioned=await req(stem+'.c',sources), deps=[stem+'.c','local/'+header+'.h'];
@@ -270,6 +272,12 @@ async function main(){
                 'retained whitespace',{file:'main.c',line:1,column:6}],
    hiddenContinuation:[[['main.c','#include "missing.h"\n/*\n#if 1 '+cut+' && 1\n*/\n']],
                          'line splicing is supported only',{file:'main.c',line:3,column:7}],
+   deadChoiceSyntax:[[['main.c','#include "bad.h"\n'],['bad.h','#if 1 ? 1 : '+cutCRLF+' (2 +)\r\n#endif\r\n']],
+                     'expected conditional operand',{file:'bad.h',line:2,column:6}],
+   choiceColon:[[['main.c','#include "bad.h"\n'],['bad.h','#if 1 ? 2 3\n#endif\n']],
+                "expected ':' in conditional expression",{file:'bad.h',line:1,column:11}],
+   liveChoiceDivision:[[['main.c','#include "bad.h"\n'],['bad.h','#if 0 ? 1 : 7 / 0\n#endif\n']],
+                       'division by zero',{file:'bad.h',line:1,column:15}],
    maskedElifAfterElse:[[['main.c','#if 0\n#if 0\n#else\n#elif 1\n#endif\n#endif\n']],
                         '#elif after #else',{file:'main.c',line:4,column:1}],
   };

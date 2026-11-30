@@ -1014,6 +1014,92 @@ header 3:3. The fake `#if` in a comment is rejected before a
 preceding missing include can be requested. Prior output
 artifacts remain unchanged. No wall-time bound is claimed.
 
+## Conditional choice with a routed value demand
+
+**Contract.** Add ISO C11 `?:` to the bounded preprocessing-expression
+grammar, not the ordinary C compiler. Linux `acct.h`, `aio_abi.h` and
+`raid/md_p.h` use it for byte-order alternatives, ALSA `asound.h`
+uses two independent byte-order gates, and pinned GCC's two
+`limits.h` copies use it for strict/GNU mode selection. The test
+extracts all ten predicates from the actual packaged headers.
+GNU omitted-middle `?:`, comma expressions, and existing
+unsupported tokens remain outside this corridor.
+
+**Necessary observations and representation.** [WG14 N1570
+§6.5.15, §6.10.1](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf)
+require the usual arithmetic result type of both arms and the value of
+only the selected arm, using the preprocessing `intmax_t`/`uintmax_t`
+model. Distinguish three demands at the existing expression boundary:
+syntax only, syntax plus type, or syntax plus type and value. A malformed
+unselected arm, for example `1 ? 1 : (2 +)`, still makes the condition
+invalid. Equal length and a common selected value also do not suffice:
+`(1 ? -1 : 1 ) < 0` is true but `(1 ? -1 : 1U) < 0` is false. In an
+enclosing value comparison, changing just the selected arm or changing
+the selector can change the result. By contrast the valid
+`1 ? 1 : 1 / 0` cannot require a valid quotient from its other arm.
+These are dependence lower bounds at the local expression interface,
+not claims about the instruction count of arbitrary whole expressions.
+
+For already parsed children, write a value `(w,u)` where `w` is the
+word modulo 2^64 and `u` is the unsigned flag. The common type is
+`u_true | u_false`. Signed-to-unsigned conversion at this width maps
+a negative integer `x` to `2^64 + x`, exactly the word already held;
+there is no additional result-word conversion. Thus forward the
+selected word and OR the two type bits once. In this uncompressed
+interface the unknown flags both matter; the single OR realizes
+their required combine. This does not claim that an enclosing
+comparison cannot eliminate it, or that ABI traffic is free.
+
+**Construction by substitution.** Let `t` be the type flag in a demand
+and `v` its value flag. Valid states are `(0,0)`, `(1,0)` and `(1,1)`.
+For selector truth `q`, substitute `v_true = v & q` and
+`v_false = v ^ v_true`. If `v=0` both arms have no value demand;
+otherwise exactly the selected arm has it. Both retain `t`, and
+`v_false` also controls forwarding the false word; no second selector
+test is necessary. Type-only arithmetic preserves the common type
+without computing values. Relations, equality, logical operators,
+`!`, and `defined` have signed result type. Where the parser already
+knows a child's type will be discarded (for example a short-circuited
+logical RHS), it requests syntax only. This is a local streaming rule
+and does not require discovering future type erasure before seeing the
+following operator.
+
+The question mark binds below logical OR. Parsing the false arm again
+at that same rank places any following choice inside it; parsing the
+middle at that rank finds its paired colon, including after a nested
+choice. The comma/assignment forms of the full middle-operand grammar
+are outside this subset. Each arm uses the same existing forward
+scanner and precedence evaluator, including gap and source-offset
+handling. An induction over the admitted grammar equates syntax
+acceptance, type when demanded, and value when demanded with the rules
+above. There is no AST, copied arm or second type pass.
+
+**Actual native and Wasm paths.** Exact CLI coverage with
+`SELECTOR ? 14L / 2 : 8U * 2` records one division and no multiplication
+when `SELECTOR=1`, and no division and one multiplication when
+`SELECTOR=0`. The negative signed-vs-unsigned distinction using
+`1 ? -1 : (1U / (0 / 0))` still observes the unsigned arm type and
+executes neither divide. A choice inside a short-circuited logical RHS
+executes no arm arithmetic and does not demand its merged type.
+
+GCC 14.2 x86-64 emits one selector `test` at `0x910c`, false-demand
+`xor` at `0x9383`, selected-word `cmovne` at `0x93ab` and type `or`
+at `0x93b2` before the conditional type write-back. Clang/lld 19.1.7 Wasm
+had two selector comparisons in the direct guard formulation; the
+routed bit version emits one `i64.ne` at `0x1413b`, `i32.xor` at
+`0x14183`, and the type `i32.or` at `0x141b2`. The word is forwarded
+under the false-demand bit, without an integer conversion. These are
+instruction witnesses for this binary; harmless speculative metadata
+operations can remain even when no source operand value is needed.
+
+Pinned GCC 16.2 agrees on the extracted predicates, 618 independently
+specified typed outcomes and 96 seeded nested choices. Actual Make
+rebuilds only the affected unit and application on the 4→0 edit.
+Actual Chrome and native produce the same 888-byte ELF linking to
+`4 7`. A missing colon, invalid unselected arm after CRLF splicing,
+and selected division by zero retain original offsets and do not
+clobber prior outputs. No wall-time or whole-parser optimum is claimed.
+
 ## Function macro prescan without staging the substituted text
 
 **Contract and workload.** This slice supports same-line fixed-arity

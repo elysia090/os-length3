@@ -148,7 +148,7 @@ The C11 conditional-expression subset is for feature flags and version
 gates: `defined name` or `defined(name)`, integers, defined and undefined
 identifier replacement, parentheses, unary `!` / `+` / `-` / `~`,
 arithmetic `*` / `/` / `%` / `+` / `-`, relational, equality,
-bitwise `&` / `^` / `|`, and logical `&&` / `||`.
+bitwise `&` / `^` / `|`, logical `&&` / `||`, and C11 `?:`.
 Empty replacements disappear; remaining
 undefined identifiers are zero. Decimal, octal and hexadecimal literals
 with C11 integer suffixes are supported **inside conditions**. The target
@@ -158,14 +158,16 @@ Unsigned arithmetic wraps at 64 bits. A live overflow or division
 by zero rejects at its operator. Both signed `INTMAX_MIN / -1`
 and `INTMAX_MIN % -1` reject (their quotient is unrepresentable).
 This does not extend the language compiled from ordinary source text, or
-the existing bounded syntax of replacement macros. Nesting of parentheses
-and unary operators is limited to 64. A logical operand whose value is
-not needed is still parsed and may produce syntax or expansion errors,
-but its reductions are not evaluated. Bitwise operands are not
-short-circuited by the bitwise operator.
+the existing bounded syntax of replacement macros. Parentheses,
+unary operators and choices share a nesting limit of 64. A
+short-circuited logical or choice operand is still parsed and can
+produce syntax or expansion errors, but its arithmetic is not
+evaluated. In `?:`, both arm types determine the result type and
+only the selected arm supplies the value. Bitwise operands are
+not short-circuited by the bitwise operator.
 The reference test reads actual Ricebox Wayland and pinned musl,
-Zstd, zlib, curses, and OpenSSL condition lines; it does not claim
-to compile their complete sources.
+Zstd, zlib, curses, OpenSSL, Linux UAPI, ALSA, and GCC condition lines;
+it does not claim to compile their complete sources.
 
 In ordinary active source text, source-defined function macros accept
 zero to eight named parameters and one optional ISO C11 variadic pack.
@@ -220,7 +222,8 @@ assignment and member access are tested both directions with GCC.
 
 This does not implement system headers, `-I`, GNU named or omitted
 variadic arguments, GNU comma elision, C23 `__VA_OPT__`,
-shifts, character constants or `?:` in conditions;
+shifts or character constants in conditions, or GNU omitted-middle
+`?:` and comma expressions in conditions;
 `#elifdef`/`#elifndef` and recursive includes
 (including guarded cycles) are also unsupported. General preprocessing, general aggregate ABI,
 tentative/array data definitions, assembly mode `-S`, linking, and C++
