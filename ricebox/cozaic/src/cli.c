@@ -22,7 +22,7 @@ unsigned compiler_run(unsigned n);
 enum { OUTPUT_CAP = 512 * 1024, PATH_CAP = 4096 };
 
 typedef struct {
-    const char *input, *object, *dep;
+    const char *input, *object, *dep, *rule_target;
     bool mmd, preprocess, no_markers, language_c;
     unsigned ndefs;
     const char *defs[128];
@@ -39,7 +39,7 @@ typedef struct {
 } Target;
 
 static void usage(void) {
-    fputs("usage: cozaic -c input.c [-DNAME[=INTEGER]] [-o file.o] [-MMD [-MF file.d]]\n       cozaic -E -P [-DNAME[=INTEGER]] [-x c] FILE.c|-\n", stderr);
+    fputs("usage: cozaic -c input.c [-DNAME[=INTEGER]] [-o file.o] [-MMD [-MF file.d] [-MT target.o]]\n       cozaic -E -P [-DNAME[=INTEGER]] [-x c] FILE.c|-\n", stderr);
 }
 static bool badarg(const char *s) {
     fprintf(stderr, "cozaic: %s\n", s);
@@ -83,6 +83,10 @@ static bool make_path_ok(const char *s) {
     }
     return true;
 }
+static bool object_rule_name(const char *s) {
+    const char *leaf=basename_of(s);
+    return leaf[0]!='.' && suffix(leaf,".o") && make_path_ok(s);
+}
 static bool options(int argc, char **argv, Options *o) {
     bool c_opt = false;
     for (int i=1; i<argc; ++i) {
@@ -105,6 +109,15 @@ static bool options(int argc, char **argv, Options *o) {
         } else if (strcmp(a,"-MMD")==0) {
             if (o->mmd) return badarg("duplicate -MMD");
             o->mmd=true;
+        } else if (strncmp(a,"-MT",3)==0) {
+            if(o->rule_target)return badarg("multiple -MT targets not supported");
+            const char *t=a+3;
+            if(!*t)t=++i<argc?argv[i]:NULL;
+            /* GCC -MT is raw Make syntax, unlike implicit output names or
+             * -MQ. Admit just one literal token for which quoting is identity. */
+            if(!t||!path_ok(t)||!object_rule_name(t)||strpbrk(t," #"))
+                return badarg("-MT needs one literal, non-hidden .o target");
+            o->rule_target=t;
         } else if (strcmp(a,"-o")==0 || strcmp(a,"-MF")==0) {
             const bool dep=strcmp(a,"-MF")==0;
             const char **slot = dep ? &o->dep : &o->object;
@@ -120,6 +133,7 @@ static bool options(int argc, char **argv, Options *o) {
         }
     }
     if (!o->input) return badarg("one C source file is required");
+    if(o->rule_target&&!o->mmd)return badarg("-MT requires -MMD");
     if(o->preprocess){
         if(c_opt||!o->no_markers||o->object||o->dep||o->mmd)return badarg("-E requires -P and cannot be combined with object output");
         if(strcmp(o->input,"-")==0)return o->language_c||badarg("standard input requires -x c");
@@ -139,8 +153,7 @@ static bool options(int argc, char **argv, Options *o) {
     if (o->mmd) {
         /* Require an .o target in a dependency sidecar: no accidental Make
          * special target (.PHONY/.DEFAULT/etc.), even through ./ components. */
-        if (basename_of(o->object)[0]=='.' || !suffix(basename_of(o->object),".o") ||
-            !make_path_ok(o->object) || !make_path_ok(o->input)) {
+        if (!object_rule_name(o->object) || !make_path_ok(o->input)) {
             return badarg("-MMD needs a non-hidden .o target and literal Make-safe source/target paths");
         }
         if (!o->dep) {
@@ -438,11 +451,15 @@ int main(int argc, char **argv) {
     if(opt.mmd){
         /* Each byte grows by at most 2 in Make escaping; dependency
          * names were bounded and screened before any output is staged. */
-        size_t cap=2*strlen(opt.object)+3;
+        const size_t raw=opt.rule_target?strlen(opt.rule_target):0;
+        size_t cap=(raw?raw:2*strlen(opt.object))+2; /* ':' and newline */
         for(unsigned i=0;i<loaded;i++)cap+=1+2*(pre+strlen(pp_dep(i)));
         unsigned char *line=malloc(cap);
         if(!line){fputs("cozaic: no memory to stage dependency file\n",stderr);goto end;}
-        size_t j=make_token(line,opt.object);line[j++]=':';
+        size_t j=raw;
+        if(raw)memcpy(line,opt.rule_target,raw);
+        else j=make_token(line,opt.object);
+        line[j++]=':';
         for(unsigned i=0;i<loaded;i++){
             strcpy(shown,prefix);strcpy(shown+pre,pp_dep(i));line[j++]=' ';
             j+=make_token(line+j,shown);

@@ -108,6 +108,74 @@ the control with the value defined in source visited the same two files.
 the unchanged depfile, a Make config prerequisite, and preservation
 of old outputs on rejected definitions. No elapsed-time claim follows.
 
+## Make's explicit dependency target: sidecar only
+
+Scope: one local CLI `-c -MMD` invocation; an optional single `-MT`
+names an ordinary literal `.o` rule target. The object and sidecar are
+newly staged regular files. Let `S` be source bytes, `A` compile flags,
+`O` the file passed to `-o`, and `P=(p₁…pₙ)` the ordered prerequisite
+paths the preprocessor actually read. `Q` is the existing Make encoding:
+in the admitted path alphabet only spaces and `#` acquire a backslash.
+Writing concatenation as `||`, substitute in this order:
+
+1. `(body,P) = PP(S,A)`; `E = ELF(body)`. Neither expression contains
+   the rule target. Selecting a different target does not change `E`, the
+   destination `O`, or the default sidecar name derived from `O`.
+2. The rule prefix is `Q(O)` without an override. GCC's `-MT T` is
+   **verbatim**, not `-MQ`. Validate the single-token subset first. On
+   that domain `Q(T)=T`, so substitute the already supplied bytes, not an
+   escaped or reparsed string. This specializes only the target. The
+   existing prerequisite encoder is still necessary.
+3. The sidecar is
+   `D(T)=T || ":" || concat(" " || Q(pᵢ)) || "\n"`.
+   For this serialization its exact logical output length is
+   `|T| + 2 + Σ(1 + |pᵢ| + count_space_or_hash(pᵢ))`.
+   A fresh sequential byte sink must receive this many logical bytes; a
+   byte-copy loop, one instruction per byte, or any fixed physical I/O
+   time is **not** an ABI lower bound. The payload is produced once.
+
+**Distinguishing witness.** Hold everything but `-MTbuild/a.o` versus
+`-MTbuild/b.o` fixed. A correct observer must distinguish the target
+and publish at least one differing byte in this pair; otherwise the two
+different Make rule names would be identical. In the live CLI the sole
+change is `.d[6]`: hex `61 → 62`. Both sidecars are exactly 32 bytes:
+`9 + 2 + (1+6) + (1+13)`. All 824 bytes of the Cozaic ELF are equal,
+including `.text+0xb: b8 07 00 00 00` (`mov eax,7`). The pinned GCC
+16.2.0 objects are likewise unchanged *within that compiler*. ELF byte
+identity *between* the compilers is not required. With the staged object
+renamed to a final target, GNU Make 4.4.1 leaves the object alone on
+no-op and rebuilds it after a prerequisite header edit (linked value
+`7 → 8`); the deliberate no-`-MT` control leaves the final object at `7`.
+
+**Actual native driver window,** Linux x86-64, GCC 14.2.0 `-O2`, static
+disassembly, not a CPU-cycle measurement. On the explicit arm `r13` is
+the validated positive target length, `rbx` the sidecar buffer. The
+linkage call and delimiter store (register allocation is build-specific):
+
+```text
+4d 85 ed                    test r13,r13
+0f 84 0c 02 00 00           je   <implicit-target encoder>
+48 8b b4 24 d8 6b 00 00     mov  rsi,[rsp+0x6bd8]  ; target
+4c 89 ea                    mov  rdx,r13           ; length
+48 89 c7                    mov  rdi,rax           ; buffer
+e8 85 ec ff ff              call memcpy@plt
+4c 8b 74 24 10              mov  r14,[rsp+0x10]    ; unrelated path prefix
+42 c6 04 2b 3a              mov  byte [rbx+r13],0x3a
+```
+
+The `dep_target.py` regression exercises the unmodified release CLI, then
+builds a diagnostic CLI with delegated application-call wrappers. One
+source and header feed (59 and 16 bytes) and one 824-byte compiler
+result were observed for both arms. Actual returned write lengths were
+824/30 bytes for implicit `stage.o` and 824/32 for explicit `build/a.o`.
+Hence **zero additional source passes, zero additional ELF builds** are
+needed for this option, both tight incremental counts. The wrapper is
+not a kernel tracer. Argument validation, allocations, short writes,
+fsync and publication are separate costs. This is a host Make contract,
+not new behavior in the browser Worker; the rebuilt Wasm was byte
+identical. The old CLI rejected `-MT`, so there is no same-contract
+before/after wall-time speedup to claim.
+
 ## One-shot browser object publication
 
 The browser proof Worker uses the same one-request/one-result boundary as

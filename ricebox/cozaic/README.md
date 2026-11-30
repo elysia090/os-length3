@@ -80,12 +80,23 @@ python3 ricebox/cozaic/test/headers/make.py \
   --compiler "$out/bin/cozaic" --results "$out/headers-native"
 python3 ricebox/cozaic/test/headers/compile_defines.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
+python3 ricebox/cozaic/test/headers/dep_target.py \
+  --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
 COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" OUT_DIR="$out/headers-web" \
   node ricebox/cozaic/test/headers/chrome.cjs
 ```
 
 The native driver admits one source per invocation: `-c input.c`,
-optional `-o output.o`, and `-MMD` with optional `-MF file.d`. `-DNAME`
+optional `-o output.o`, and `-MMD` with optional `-MF file.d`. With
+`-MMD`, `-MT build/final.o` (or `-MTbuild/final.o`) names the target
+in the generated Make rule, not the file to write. For instance, with
+`-o stage.o -MMD -MT build/final.o`, the CLI writes `stage.o` and
+`stage.d`; the rule begins with `build/final.o:`. Only one literal,
+non-hidden `.o` target needing no Make quoting is admitted. Repeated
+`-MT`, Make expressions, whitespace, `#` and `-MQ` are not supported.
+Default targets and prerequisites keep their existing escaping.
+
+`-DNAME`
 sets a macro to `1`; `-DNAME=INTEGER` (also `-D NAME=INTEGER`) seeds the
 same bounded integer macro table as source definitions. Other replacement
 lists and conflicting redefinitions are rejected. The sidecar lists the
