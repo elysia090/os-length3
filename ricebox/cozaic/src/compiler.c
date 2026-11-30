@@ -12,7 +12,8 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
 #define LIM_AST 8192u
 #define LIM_FN 128u
 #define LIM_LOCAL 96u
-#define LIM_ARGS 6u
+#define ABI_REG_ARGS 6u
+#define LIM_ARGS 16u
 #define LIM_DEPTH 96u
 #define LIM_RELOC 32768u
 
@@ -401,15 +402,35 @@ static void address(Build*x,Buf*b,U32 id,U32 depth){
     else op3(b,0x48,0x8d,0x95);
     le32(b,v->offset); /* lea rdx,[rbp (+rax*4) + disp32] */
 }
+/* AMD64 integer stack calls use eight-byte slots. We reserve once before
+ * evaluating, keep the established source-order evaluation, and then pop the
+ * assigned register slots, leaving the spilled args at increasing addresses. */
+static void call_stack(Build*x,Buf*b,U32 words,int reserve){
+    if(!words)return;
+    U32 n=8u*words;
+    op2(b,0x48,n<=127u?0x83:0x81);put(b,reserve?0xec:0xc4);
+    if(n<=127u)put(b,n);else le32(b,n);
+    if(reserve)x->sp+=words;
+    else if(x->sp>=words)x->sp-=words;
+    else fail(0,"unbalanced outgoing call frame");
+}
 static void call(Build*x,Buf*b,const N*n,U32 depth){
-    for(U32 i=0;i<n->narg;i++){emit(x,b,n->args[i],depth+1);push(x,b,0);}
-    for(U32 i=n->narg;i>0;i--)pop(x,b,abi_reg(i-1));
-    U32 pad=x->sp&1u;
-    if(pad)op4(b,0x48,0x83,0xec,8);
+    const U32 saved=x->sp;
+    const U32 in_reg=n->narg<ABI_REG_ARGS?n->narg:ABI_REG_ARGS;
+    const U32 on_stack=n->narg-in_reg;
+    const U32 pad=(saved+on_stack)&1u;
+    call_stack(x,b,n->narg+pad,1);
+    for(U32 i=0;i<n->narg;i++){
+        emit(x,b,n->args[i],depth+1);
+        if(i==0)op4(b,0x48,0x89,0x04,0x24);  /* mov [rsp],rax */
+        else{op4(b,0x48,0x89,0x44,0x24);put(b,8u*i);}
+    }
+    for(U32 i=0;i<in_reg;i++)pop(x,b,abi_reg(i));
     if(nr>=LIM_RELOC){fail(tok[pos].offset,"call relocation capacity exceeded");return;}
     put(b,0xe8);rel[nr++]=(Rel){b->n,n->value};le32(b,0);
     fn[n->value].used=1;
-    if(pad)op4(b,0x48,0x83,0xc4,8);
+    call_stack(x,b,on_stack+pad,0);
+    if(x->sp!=saved)fail(0,"incorrect outgoing call frame");
 }
 static void emit(Build*x,Buf*b,U32 id,U32 depth){
     if(errmsg)return;
@@ -576,7 +597,11 @@ static void body(Fn*f){
     op4(b,0x55,0x48,0x89,0xe5);op3(b,0x48,0x81,0xec);U32 frame=hole(b);
     for(U32 i=0;i<f->nparam;i++){
         U32 v=define(&x,f->param[i],f->pty[i],0,0);
-        frame_store(b,abi_reg(i),x.v[v].offset);
+        if(i<ABI_REG_ARGS)frame_store(b,abi_reg(i),x.v[v].offset);
+        else {
+            op2(b,0x8b,0x85);le32(b,16u+8u*(i-ABI_REG_ARGS));
+            frame_store(b,0,x.v[v].offset);
+        }
     }
     statement(&x,b,0,0,0);
     if(pos!=f->end||x.sp)fail(tok[pos].offset,"incomplete function body");

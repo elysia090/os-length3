@@ -62,15 +62,18 @@ out="$(mktemp -d)"
 WASI_SDK=/path/to/wasi-sdk sh ricebox/cozaic/build.sh "$out/bin"
 PYTHONDONTWRITEBYTECODE=1 python3 ricebox/cozaic/test/abi/run.py   --cozaic "$out/bin/cozaic" --report "$out/abi"
 python3 ricebox/cozaic/test/cli/test_cli.py --core ricebox/cozaic/src/compiler.c
-COZAIC_WASM="$out/bin/cozaic.wasm" COZAIC_CLI="$out/bin/cozaic" OUT_DIR="$out/chrome"   node ricebox/cozaic/test/browser/prove.cjs ricebox/cozaic/test/abi/fixture/{core,peer}.c
+sh ricebox/cozaic/test/abi/stack/run.sh "$out/bin/cozaic"
+COZAIC_WASM="$out/bin/cozaic.wasm" COZAIC_CLI="$out/bin/cozaic" OUT_DIR="$out/chrome"   node ricebox/cozaic/test/browser/prove.cjs ricebox/cozaic/test/abi/fixture/core.c \
+  ricebox/cozaic/test/abi/fixture/peer.c ricebox/cozaic/test/abi/stack/stack.c
 PYTHONDONTWRITEBYTECODE=1 python3 ricebox/cozaic/test/abi/link_objects.py   --objects "$out/chrome" --report "$out/browser-abi"
+sh ricebox/cozaic/test/abi/stack/run.sh "$out/chrome/stack.o"
 ```
 
 The native driver admits one source per invocation: `-c input.c`,
 optional `-o output.o`, and source-only `-MMD` with optional `-MF file.d`.
 The first ABI gate covers 32-bit integer / unsigned / void functions,
-up to six register arguments, external function calls, SysV stack
-alignment and nonvolatile registers. It does not implement headers or
-macros, the seventh stack argument, aggregate ABI, external data,
+up to sixteen scalar arguments (six registers plus ordered stack slots),
+external function calls, SysV stack alignment and nonvolatile registers.
+It does not implement headers or macros, aggregate ABI, external data,
 `-E`, `-S`, linking, or C++. The browser Worker test uses the compiler
 buffer API rather than the Linux CLI or a virtual filesystem.
