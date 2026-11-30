@@ -40,6 +40,14 @@ distinct from the compiled program's x86-64 instructions in an ELF object.
   second pass over sections whose offsets are already known. If output is
   forced to a forward-only stream, establish the ordering again under
   that stronger interface rather than carrying it into the buffer API.
+- **Independent linking.** A particular x86-64 PC-relative call or
+  GOT load cannot encode a reference to an independently laid-out symbol
+  before link time. With the displacement at P and the eventual target
+  (or GOT slot) T, the hardware uses P+4+d; solving gives d=T-P-4.
+  That is why a linker record for this encoding carries addend -4.
+  Linking two different valid definitions in a compatible position is a
+  distinguishing test. The record in this representation is necessary;
+  neither the instruction encoding nor this object layout is universal.
 - **Emitted instructions.** Capture matching native and browser runs of
   the independent compiler on the same source, not the generated
   program, old dependency, or future fallback. Record x86-64 compiler

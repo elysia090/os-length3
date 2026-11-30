@@ -64,12 +64,15 @@ PYTHONDONTWRITEBYTECODE=1 python3 ricebox/cozaic/test/abi/run.py \
   --cozaic "$out/bin/cozaic" --header --report "$out/abi"
 python3 ricebox/cozaic/test/cli/test_cli.py --core ricebox/cozaic/src/compiler.c
 sh ricebox/cozaic/test/abi/stack/run.sh "$out/bin/cozaic"
+python3 ricebox/cozaic/test/abi/data/run.py --compiler "$out/bin/cozaic"
 COZAIC_WASM="$out/bin/cozaic.wasm" COZAIC_CLI="$out/bin/cozaic" OUT_DIR="$out/chrome" \
   node ricebox/cozaic/test/browser/prove.cjs ricebox/cozaic/test/abi/fixture/core.c \
-  ricebox/cozaic/test/abi/fixture/peer.c ricebox/cozaic/test/abi/stack/stack.c
+  ricebox/cozaic/test/abi/fixture/peer.c ricebox/cozaic/test/abi/stack/stack.c \
+  ricebox/cozaic/test/abi/data/consume.c ricebox/cozaic/test/abi/data/define.c
 PYTHONDONTWRITEBYTECODE=1 python3 ricebox/cozaic/test/abi/link_objects.py \
   --objects "$out/chrome" --report "$out/browser-abi"
 sh ricebox/cozaic/test/abi/stack/run.sh "$out/chrome/stack.o"
+python3 ricebox/cozaic/test/abi/data/run.py --objects "$out/chrome"
 python3 ricebox/cozaic/test/headers/make.py \
   --compiler "$out/bin/cozaic" --results "$out/headers-native"
 COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" OUT_DIR="$out/headers-web" \
@@ -88,6 +91,11 @@ integer token. The browser harness supplies an explicit map of file bytes;
 it does not grant a virtual filesystem or invoke the Linux CLI. The
 standalone ABI harness also checks the raw compiler buffer entry point.
 
+Writable and const 32-bit external data use ELF object symbols and
+GOT-relative references. Definitions require an explicit integer literal.
+The tests link GCC and Cozaic definitions and references in both
+directions, in an ordinary PIE and a shared library.
+
 This does not implement system headers, include guards, `-I`, function-like
-macros, general preprocessing, aggregate ABI, external data, `-E`,
+macros, general preprocessing, aggregate ABI, tentative/array data definitions, `-E`,
 `-S`, linking, or C++.

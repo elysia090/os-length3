@@ -11,6 +11,7 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
 #define LIM_TOKENS 48000u
 #define LIM_AST 8192u
 #define LIM_FN 128u
+#define LIM_DATA 128u
 #define LIM_LOCAL 96u
 #define ABI_REG_ARGS 6u
 #define LIM_ARGS 16u
@@ -172,13 +173,43 @@ typedef struct {
     U32 start,code_end,used;
 } Fn;
 static Fn fn[LIM_FN];
+typedef struct { U32 name,ty,value,offset; int readonly,defined,used; } Data;
+static Data data[LIM_DATA];
+static U32 nd;
 static int names(U32 a,U32 b){return same(tok[a].offset,tok[a].len,tok[b].offset,tok[b].len);}
 static int findfn(U32 name){for(U32 i=0;i<nf;++i)if(names(name,fn[i].name))return (int)i;return -1;}
+static int finddata(U32 name){
+    for(U32 i=0;i<nd;i++)if(names(name,data[i].name))return (int)i;
+    return -1;
+}
+static void data_decl(U32 name,U32 ty,int readonly,int ext){
+    if(ty==TY_VOID||findfn(name)>=0){fail(tok[name].offset,"invalid or conflicting scalar data declaration");return;}
+    int prior=finddata(name);
+    if(prior<0){
+        if(nd>=LIM_DATA){fail(tok[name].offset,"too many global scalar symbols");return;}
+        prior=(int)nd++;
+        data[prior]=(Data){.name=name,.ty=ty,.readonly=readonly};
+    }
+    Data *d=data+prior;
+    if(d->ty!=ty||d->readonly!=readonly){fail(tok[name].offset,"conflicting scalar data type");return;}
+    if(ext&&take(';'))return;
+    if(d->defined){fail(tok[name].offset,"duplicate scalar data definition");return;}
+    need('=',"scalar data definitions require explicit literal initialization");
+    int minus=take('-');if(!minus)take('+');
+    U32 n=need(T_NUMBER,"expected scalar integer initializer");
+    need(';',"expected ; after scalar data");
+    if(errmsg)return;
+    d->value=minus?0u-tok[n].value:tok[n].value;
+    d->defined=1;
+}
 static void declarations(void){
-    pos=nf=0;
+    pos=nf=nd=0;
     while(cur()!=T_END&&!errmsg){
-        take(T_EXTERN);
-        U32 ty=type(1),name=need(T_ID,"expected function name");need('(',"expected function parameter list");
+        int ext=take(T_EXTERN),readonly=take(T_CONST);
+        U32 ty=type(1),name=need(T_ID,"expected declaration name");
+        if(errmsg)break;
+        if(!take('(')){data_decl(name,ty,readonly,ext);continue;}
+        if(readonly||finddata(name)>=0){fail(tok[name].offset,"invalid or conflicting function declaration");break;}
         U32 n=0,pn[LIM_ARGS],pt[LIM_ARGS];
         if(cur()==T_VOID&&tok[pos+1].kind==')')++pos;
         else if(cur()==')'){fail(tok[pos].offset,"use (void) for a zero-argument prototype");break;}
@@ -203,10 +234,10 @@ static void declarations(void){
         if(depth){fail(tok[pos].offset,"unclosed function body");break;}
         f->end=pos;
     }
-    if(!nf&&!errmsg)fail(0,"no functions");
+    if(!(nf||nd)&&!errmsg)fail(0,"empty translation unit");
 }
 
-enum { A_CONST=1,A_VAR,A_INDEX,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE };
+enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE };
 typedef struct {U32 kind,ty,op,ast1,ast2,ast3,value,narg,args[LIM_ARGS];} N;
 static N ast[LIM_AST];
 static U32 na;
@@ -234,7 +265,10 @@ static U32 define(Build*x,U32 name,U32 ty,U32 count,U32 base){
     return x->vn++;
 }
 static void integer(U32 n){if(n&&ast[n].ty==TY_VOID)fail(tok[pos].offset,"expected an integer value");}
-static int lvalue(U32 n){return ast[n].kind==A_VAR||ast[n].kind==A_INDEX;}
+static int writable(U32 n){
+    N *v=ast+n;
+    return v->kind==A_VAR||v->kind==A_INDEX||(v->kind==A_DATA&&!data[v->value].readonly);
+}
 static U32 convert(U32 a,U32 b){return a==TY_UINT||b==TY_UINT?TY_UINT:TY_INT;}
 static U32 expression(Build*,U32);
 static U32 primary(Build*x){
@@ -254,18 +288,23 @@ static U32 primary(Build*x){
             n=leaf(A_CALL,fn[f].ty,(U32)f);ast[n].narg=ac;for(U32 i=0;i<ac;i++)ast[n].args[i]=a[i];
         }else{
             int i=varno(x,k);
-            if(i<0){fail(tok[k].offset,"unknown variable");return 0;}
+            if(i<0){
+                int g=finddata(k);
+                if(g<0){fail(tok[k].offset,"unknown variable");return 0;}
+                n=leaf(A_DATA,data[g].ty,(U32)g);
+            }else{
             Var*v=&x->v[i];
             if(v->array_count){
                 need('[',"arrays only support scalar subscripting");
                 U32 arg=expression(x,1);integer(arg);need(']',"expected ]");
                 n=op_ast(A_INDEX,0,v->ty,arg,0,0);ast[n].value=(U32)i;
             }else n=leaf(A_VAR,v->ty,(U32)i);
+            }
         }
     }else {fail(tok[pos].offset,"unsupported or missing expression");return 0;}
     if(cur()==T_INC||cur()==T_DEC){
         U32 k=pos++;
-        if(!lvalue(n)){fail(tok[k].offset,"increment needs a scalar lvalue");return 0;}
+        if(!writable(n)){fail(tok[k].offset,"increment needs a writable scalar lvalue");return 0;}
         n=op_ast(A_CHANGE,tok[k].kind,ast[n].ty,n,0,0);ast[n].value=1;
     }
     return n;
@@ -276,7 +315,7 @@ static U32 unary(Build*x){
     if(k=='+'||k=='-'||k=='!'||k=='~'||k==T_INC||k==T_DEC){
         ++pos;U32 a=unary(x);integer(a);
         if(k==T_INC||k==T_DEC){
-            if(!lvalue(a))fail(tok[pos].offset,"increment needs a scalar lvalue");
+            if(!writable(a))fail(tok[pos].offset,"increment needs a writable scalar lvalue");
             n=op_ast(A_CHANGE,k,ast[a].ty,a,0,0);
         }else if(k=='+')n=a;else n=op_ast(A_UNARY,k,k=='!'?TY_INT:ast[a].ty,a,0,0);
     }else n=primary(x);
@@ -308,7 +347,7 @@ static U32 expression(Build*x,U32 min){
             integer(a);integer(b);n=op_ast(A_CHOICE,k,convert(ast[a].ty,ast[b].ty),n,a,b);continue;
         }
         U32 b=expression(x,p+(p!=1));integer(b);
-        if(p==1){if(!lvalue(n))fail(tok[pos].offset,"assignment needs a scalar lvalue");
+        if(p==1){if(!writable(n))fail(tok[pos].offset,"assignment needs a writable scalar lvalue");
             n=op_ast(A_ASSIGN,k,ast[n].ty,n,b,0);
         }else{U32 ty=(p>=8&&p<=9)||(p==3||p==4)?TY_INT:(p==10?ast[n].ty:convert(ast[n].ty,ast[b].ty));
             n=op_ast(A_BINARY,k,ty,n,b,0);}
@@ -320,7 +359,8 @@ static U32 expression(Build*x,U32 min){
 /* Machine bytes emitted here are target x86-64, not compiler-host instructions.
  * Temporaries are words on the run-time stack, counted separately from fixed
  * frame bytes. Emit expressions to EAX; RDX carries one lvalue address. */
-typedef struct {U32 address,fn;} Rel;
+enum { REL_PLT32=4, REL_GOTPCREL=9 };
+typedef struct {U32 address,index,kind;} Rel;
 static Rel rel[LIM_RELOC];
 static U32 nr;
 static void le16(Buf*b,U32 a){put(b,a);put(b,a>>8);}
@@ -396,8 +436,17 @@ static void binop(Buf*b,U32 k,int uns){
     op2(b,0x39,0xc1);boolcc(b,condition);
 }
 static void emit(Build*,Buf*,U32,U32);
+static void emit_ref(Buf*b,U32 index,U32 kind){
+    if(nr>=LIM_RELOC){fail(tok[pos].offset,"text relocation capacity exceeded");return;}
+    rel[nr++]=(Rel){b->n,index,kind};le32(b,0);
+}
 static void address(Build*x,Buf*b,U32 id,U32 depth){
-    const N*n=&ast[id];const Var*v=&x->v[n->value];
+    const N*n=&ast[id];
+    if(n->kind==A_DATA){
+        op3(b,0x48,0x8b,0x15); /* mov rdx,[rip+disp32] to obtain global address */
+        emit_ref(b,n->value,REL_GOTPCREL);data[n->value].used=1;return;
+    }
+    const Var*v=&x->v[n->value];
     if(n->kind==A_INDEX){emit(x,b,n->ast1,depth+1);op4(b,0x48,0x8d,0x94,0x85);}
     else op3(b,0x48,0x8d,0x95);
     le32(b,v->offset); /* lea rdx,[rbp (+rax*4) + disp32] */
@@ -426,8 +475,7 @@ static void call(Build*x,Buf*b,const N*n,U32 depth){
         else{op4(b,0x48,0x89,0x44,0x24);put(b,8u*i);}
     }
     for(U32 i=0;i<in_reg;i++)pop(x,b,abi_reg(i));
-    if(nr>=LIM_RELOC){fail(tok[pos].offset,"call relocation capacity exceeded");return;}
-    put(b,0xe8);rel[nr++]=(Rel){b->n,n->value};le32(b,0);
+    put(b,0xe8);emit_ref(b,n->value,REL_PLT32);
     fn[n->value].used=1;
     call_stack(x,b,on_stack+pad,0);
     if(x->sp!=saved)fail(0,"incorrect outgoing call frame");
@@ -439,7 +487,7 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
     switch(n->kind){
     case A_CONST:imm(b,n->value);return;
     case A_VAR:op2(b,0x8b,0x85);le32(b,x->v[n->value].offset);return;
-    case A_INDEX:address(x,b,id,depth);op2(b,0x8b,0x02);return;
+    case A_INDEX:case A_DATA:address(x,b,id,depth);op2(b,0x8b,0x02);return;
     case A_CALL:call(x,b,n,depth);return;
     case A_UNARY:
         emit(x,b,a,depth+1);
@@ -612,9 +660,13 @@ static void body(Fn*f){
     f->code_end=b->n;
 }
 
-enum { SH_NULL, SH_TEXT, SH_RELA, SH_SYM, SH_STR, SH_STACK, SH_SHSTR, SH_COUNT };
+enum { SH_NULL, SH_TEXT, SH_RELA, SH_SYM, SH_STR, SH_DATA, SH_RODATA, SH_STACK, SH_SHSTR, SH_COUNT };
 typedef struct {U32 name,type,flags,offset,size,link,info,align,stride;} Section;
-static const U8 shstr[]="\0.text\0.rela.text\0.symtab\0.strtab\0.note.GNU-stack\0.shstrtab";
+enum { N_TEXT=1, N_RELA=N_TEXT+sizeof ".text", N_SYM=N_RELA+sizeof ".rela.text",
+       N_STR=N_SYM+sizeof ".symtab", N_DATA=N_STR+sizeof ".strtab",
+       N_RODATA=N_DATA+sizeof ".data", N_STACK=N_RODATA+sizeof ".rodata",
+       N_SHSTR=N_STACK+sizeof ".note.GNU-stack" };
+static const U8 shstr[]="\0.text\0.rela.text\0.symtab\0.strtab\0.data\0.rodata\0.note.GNU-stack\0.shstrtab";
 static void shdr(Buf*b,const Section*s){
     le32(b,s->name);le32(b,s->type);le64(b,s->flags);le64(b,0);
     le64(b,s->offset);le64(b,s->size);le32(b,s->link);le32(b,s->info);le64(b,s->align);le64(b,s->stride);
@@ -622,20 +674,35 @@ static void shdr(Buf*b,const Section*s){
 static void symbol(Buf*b,U32 name,U32 info,U32 sh,U32 val,U32 sz){
     le32(b,name);op2(b,info,0);le16(b,sh);le64(b,val);le64(b,sz);
 }
+static void data_section(Buf*b,Section*s,int readonly){
+    align(b,4);s->offset=b->n;
+    for(U32 i=0;i<nd&&!errmsg;i++)if(data[i].defined&&data[i].readonly==readonly){
+        data[i].offset=b->n-s->offset;le32(b,data[i].value);
+    }
+    s->size=b->n-s->offset;
+}
+static void string_symbol(Buf*b,U32 name){
+    const Tok*n=tok+name;bytes(b,source+n->offset,n->len);put(b,0);
+}
 static U32 build_elf(void){
     Buf b={0,LIM_OUT,output};
     Section s[SH_COUNT]={
         {0,0,0,0,0,0,0,0,0},
-        {1,1,6,0,0,0,0,16,0},
-        {7,4,0,0,0,SH_SYM,SH_TEXT,8,24},
-        {18,2,0,0,0,SH_STR,2,8,24},
-        {26,3,0,0,0,0,0,1,0},
-        {34,1,0,0,0,0,0,1,0},
-        {50,3,0,0,0,0,0,1,0},
+        {N_TEXT,1,6,0,0,0,0,16,0},
+        {N_RELA,4,0,0,0,SH_SYM,SH_TEXT,8,24},
+        {N_SYM,2,0,0,0,SH_STR,2,8,24},
+        {N_STR,3,0,0,0,0,0,1,0},
+        {N_DATA,1,3,0,0,0,0,4,0},
+        {N_RODATA,1,2,0,0,0,0,4,0},
+        {N_STACK,1,0,0,0,0,0,1,0},
+        {N_SHSTR,3,0,0,0,0,0,1,0},
     };
-    U32 indexes[LIM_FN]={0},str_ofs[LIM_FN]={0},nsym=2,ns=1;
+    U32 fi[LIM_FN]={0},fo[LIM_FN]={0},di[LIM_DATA]={0},dso[LIM_DATA]={0},nsym=2,ns=1;
     for(U32 i=0;i<nf;i++)if(fn[i].declared||fn[i].used){
-        indexes[i]=nsym++;str_ofs[i]=ns;ns+=tok[fn[i].name].len+1u;
+        fi[i]=nsym++;fo[i]=ns;ns+=tok[fn[i].name].len+1u;
+    }
+    for(U32 i=0;i<nd;i++)if(data[i].defined||data[i].used){
+        di[i]=nsym++;dso[i]=ns;ns+=tok[data[i].name].len+1u;
     }
     bytes(&b,(const U8[]){0x7f,'E','L','F',2,1,1,0,0,0,0,0,0,0,0,0},16);
     le16(&b,1);le16(&b,62);le32(&b,1);le64(&b,0);le64(&b,0);
@@ -643,28 +710,35 @@ static U32 build_elf(void){
     le32(&b,0);le16(&b,64);le16(&b,0);le16(&b,0);le16(&b,64);le16(&b,SH_COUNT);le16(&b,SH_SHSTR);
     align(&b,16u);s[SH_TEXT].offset=b.n;s[SH_TEXT].size=compiled_code.n;
     bytes(&b,code,compiled_code.n);
+    data_section(&b,s+SH_DATA,0);data_section(&b,s+SH_RODATA,1);
     align(&b,8u);s[SH_RELA].offset=b.n;
     for(U32 i=0;i<nr&&!errmsg;i++){
-        le64(&b,rel[i].address);le64(&b,(U64)indexes[rel[i].fn]<<32|4u);
-        le64(&b,~(U64)3); /* R_X86_64_PLT32, A=-4, P=disp32 address */
+        const Rel*r=rel+i;
+        U32 index=r->kind==REL_PLT32?fi[r->index]:di[r->index];
+        le64(&b,r->address);le64(&b,(U64)index<<32|r->kind);
+        le64(&b,~(U64)3); /* A=-4, P at the disp32 */
     }
     s[SH_RELA].size=b.n-s[SH_RELA].offset;
     align(&b,8u);s[SH_SYM].offset=b.n;
     symbol(&b,0,0,SH_NULL,0,0);symbol(&b,0,3,SH_TEXT,0,0);
-    for(U32 i=0;i<nf&&!errmsg;i++)if(indexes[i]){
+    for(U32 i=0;i<nf&&!errmsg;i++)if(fi[i]){
         const Fn*f=fn+i;
-        symbol(&b,str_ofs[i],0x12,f->declared?SH_TEXT:SH_NULL,
+        symbol(&b,fo[i],0x12,f->declared?SH_TEXT:SH_NULL,
                f->declared?f->start:0,f->declared?f->code_end-f->start:0);
+    }
+    for(U32 i=0;i<nd&&!errmsg;i++)if(di[i]){
+        const Data*d=data+i;
+        symbol(&b,dso[i],0x11,d->defined?(d->readonly?SH_RODATA:SH_DATA):SH_NULL,
+               d->defined?d->offset:0,d->defined?4u:0);
     }
     s[SH_SYM].size=b.n-s[SH_SYM].offset;
     s[SH_STR].offset=b.n;put(&b,0);
-    for(U32 i=0;i<nf&&!errmsg;i++)if(indexes[i]){
-        const Tok*n=&tok[fn[i].name];bytes(&b,source+n->offset,n->len);put(&b,0);
-    }
+    for(U32 i=0;i<nf&&!errmsg;i++)if(fi[i])string_symbol(&b,fn[i].name);
+    for(U32 i=0;i<nd&&!errmsg;i++)if(di[i])string_symbol(&b,data[i].name);
     s[SH_STR].size=b.n-s[SH_STR].offset;
     s[SH_STACK].offset=b.n;
     s[SH_SHSTR].offset=b.n;bytes(&b,shstr,sizeof shstr);s[SH_SHSTR].size=sizeof shstr;
-    align(&b,8u);patch32(&b,shoff,b.n); /* high half is 0; buffer is < 2^32 bytes */
+    align(&b,8u);patch32(&b,shoff,b.n);
     for(U32 i=0;i<SH_COUNT&&!errmsg;i++)shdr(&b,s+i);
     return b.n;
 }
