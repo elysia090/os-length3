@@ -1997,6 +1997,83 @@ the object. Prior 38 native artifacts stay byte-identical,
 and negative syntax/overflow cases preserve the existing
 object and dependency pair.
 
+## A file-scope name for an existing scalar type
+
+**Boundary.** The real Ricebox word header defines
+`typedef unsigned int u32;`. Cozaic's own sources declare
+`typedef unsigned U32;` and `typedef int I32;`. The
+pinned musl declarations of `uint32_t`, `mode_t` and
+`pid_t` use the same two types. Take those exact declarations
+through the existing quoted include, not LP64 types or full
+system-header discovery. Single file-scope declarators of
+`int`, `unsigned [int]` and their earlier scalar aliases
+are admitted. Pointer, array, comma, block and shadowing
+cases are outside this slice. Existing inline pair typedefs
+remain supported. The full `bits/alltypes.h` header is not
+yet admitted, notably its long literal predefinition.
+
+**Necessary facts and order.** A type use must distinguish
+whether its name is already bound, the canonical type of that
+binding, and ordinary vs tag namespace. For example, changing
+an underlying typedef from `int` to `unsigned` changes the
+comparison of a defined 32-bit local with zero; the same name
+can also denote a separate struct tag after `struct`. A future
+file-scope typedef must not change parsing of an earlier body.
+Bind the ordinary name once to the canonical type at its
+declarator, not a chain to another typedef declaration. With
+single-name declarators its visibility is the strict token
+test `declaration_name < use`. The body pass uses that
+order even though the declaration pass already filled the
+table. A matching redefinition needs no record; conflicts
+with a different type, function or data name reject.
+
+There is one ordinary typedef table for both scalar and pair
+names, replacing the old alias field on pair layouts. Tags
+keep their separate table semantics. An ambiguous type start
+can pass its resolved type to the same type consumer without
+another name probe. No extra name observation is needed
+during target lowering. This claims neither an optimal
+dictionary lookup algorithm nor full C scoping.
+
+**Zero emitted cost.** Substitute each admitted typedef
+use by its canonical type, leaving its ordinary/tag names
+and other tokens unchanged. By induction on the declaration
+and expression readers, the same type codes reach the
+parameter/return records, locals, pair members, operations
+and object storage. The typedef itself allocates no target
+object or symbol, and no codegen step consumes the typedef
+table. Thus zero emitted bytes or instructions for this
+distinction is attainable, including across mixed object
+calls. This does not erase physical source dependencies or
+assert zero cost to compile lookup.
+
+**Operation and entry witnesses.** In native code the name/type
+stores are `0x103d5/0x103d9` and the type consumer advances
+the cursor and returns the already-resolved code at
+`0x12987/0x1298d`. Wasm counterparts are
+`0x8507/0x8515` and `0x99bf/0x99c6`.
+A two-name chain plus identical redeclaration installs
+two records and consumes six alias type occurrences; a direct
+fixture installs and consumes none with identical target bytes.
+A future name is not observed by an earlier body even when its
+record exists. The signed/unsigned output retains `idiv` and
+`div` at object offsets `0x24` and `0x50`;
+neither is an alias conversion.
+
+GCC 16.2 confirms the exact public typedef types and the
+mixed executable's signed division, unsigned division,
+ordinary/tag coexistence, aggregates, data and linked calls.
+The alias and direct-spelling sources yield the same 1720-byte
+ELF even against the preceding compiler on direct spelling.
+Native and real Chrome 142 also agree on expanded text and
+source locations. Make 4.4.1 changes only one local typedef
+from unsigned to signed; only its object and app rebuild and
+the comparison changes from 0 to 1. Conflicts, shadowing,
+future use and a 49th distinct ordinary type name reject
+without replacing the prior object and dependency pair.
+Existing ABI/codegen gates and 40 previous artifacts are
+unchanged. No compile wall time was measured here.
+
 ## Function macro prescan without staging the substituted text
 
 **Contract and workload.** This slice supports same-line fixed-arity

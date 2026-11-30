@@ -13,6 +13,7 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
 #define LIM_FN 128u
 #define LIM_DATA 128u
 #define LIM_PAIR 16u
+#define LIM_TYPE_ALIASES (LIM_PAIR+32u)
 #define LIM_LOCAL 96u
 #define ABI_REG_ARGS 6u
 #define LIM_ARGS 16u
@@ -187,40 +188,55 @@ static void lex(void){
 static U32 cur(void){return tok[pos].kind;}
 static int take(U32 k){if(cur()==k){++pos;return 1;}return 0;}
 static U32 need(U32 k,const char*s){const U32 i=pos;if(!take(k))fail(tok[pos].offset,s);return i;}
-typedef struct { U32 tag,alias,field[2],scalar[2]; } Pair;
+typedef struct { U32 tag,field[2],scalar[2]; } Pair;
+typedef struct { U32 name,type; } TypeAlias;
 static Pair pair[LIM_PAIR];
-static U32 ntypes;
+static TypeAlias aliases[LIM_TYPE_ALIASES];
+static U32 ntypes,naliases;
+#define NO_TYPE ((U32)-1)
+#define TYPE_KEYWORD ((U32)-2)
 static int agg(U32 type){return type>=TY_PAIR;}
 static int names(U32 a,U32 b){return same(tok[a].offset,tok[a].len,tok[b].offset,tok[b].len);}
-static int pair_lookup(U32 name,int is_tag){
+static int pair_tag(U32 use){
     for(U32 i=0;i<ntypes;i++){
-        U32 other=is_tag?pair[i].tag:pair[i].alias;
-        /* token index zero can be the leading typedef/struct keyword,
-         * never an alias or tag name position */
-        if(other&&names(name,other))return (int)i;
+        const U32 tag=pair[i].tag;
+        if(tag&&tag<use&&names(use,tag))return (int)i;
     }
     return -1;
 }
-static U32 type(int allow_void){
-    if(take(T_CONST)){fail(tok[pos-1].offset,"const-qualified automatic/parameter types outside subset");return TY_INT;}
-    if(take(T_INT))return TY_INT;
-    if(take(T_UNSIGNED)){take(T_INT);return TY_UINT;}
-    if(allow_void&&take(T_VOID))return TY_VOID;
-    if(take(T_STRUCT)){
-        U32 name=need(T_ID,"expected pair struct tag");
-        int i=pair_lookup(name,1);
-        if(i<0){fail(tok[name].offset,"unknown pair struct tag");return TY_INT;}
-        return TY_PAIR+(U32)i;
+static U32 alias_type(U32 use){
+    /* Bodies are parsed after file declarations. Token order, not
+     * existence in the finished table, determines visibility. */
+    for(U32 i=naliases;i>0;--i){
+        const TypeAlias *a=&aliases[i-1];
+        if(a->name<use&&names(use,a->name))return a->type;
     }
-    if(cur()==T_ID){
-        int i=pair_lookup(pos,0);
-        if(i>=0){++pos;return TY_PAIR+(U32)i;}
-    }
-    fail(tok[pos].offset,"expected int, unsigned int, or declared pair type");return TY_INT;
+    return NO_TYPE;
 }
-static int is_type(U32 k){
-    return k==T_INT||k==T_UNSIGNED||k==T_CONST||k==T_VOID||k==T_STRUCT||
-           (k==T_ID&&pair_lookup(pos,0)>=0);
+static U32 type_using(int allow_void,U32 hint){
+    if(hint!=TYPE_KEYWORD){
+        if(hint!=NO_TYPE){++pos;return hint;}
+    }else{
+        if(take(T_CONST)){fail(tok[pos-1].offset,"const-qualified automatic/parameter types outside subset");return TY_INT;}
+        if(take(T_INT))return TY_INT;
+        if(take(T_UNSIGNED)){take(T_INT);return TY_UINT;}
+        if(allow_void&&take(T_VOID))return TY_VOID;
+        if(take(T_STRUCT)){
+            U32 name=need(T_ID,"expected pair struct tag");
+            int i=pair_tag(name);
+            if(i<0){fail(tok[name].offset,"unknown pair struct tag");return TY_INT;}
+            return TY_PAIR+(U32)i;
+        }
+    }
+    fail(tok[pos].offset,"expected int, unsigned int, or declared type name");return TY_INT;
+}
+static U32 type(int allow_void){
+    return type_using(allow_void,cur()==T_ID?alias_type(pos):TYPE_KEYWORD);
+}
+static U32 type_hint(void){
+    const U32 k=cur();
+    if(k==T_INT||k==T_UNSIGNED||k==T_CONST||k==T_VOID||k==T_STRUCT)return TYPE_KEYWORD;
+    return k==T_ID?alias_type(pos):NO_TYPE;
 }
 
 typedef struct {
@@ -238,7 +254,8 @@ static int finddata(U32 name){
     return -1;
 }
 static void data_decl(U32 name,U32 ty,int readonly,int ext){
-    if(ty>TY_UINT||findfn(name)>=0||pair_lookup(name,0)>=0){
+    if(alias_type(name)!=NO_TYPE){fail(tok[name].offset,"typedef conflicts with an ordinary declaration");return;}
+    if(ty>TY_UINT||findfn(name)>=0){
         fail(tok[name].offset,"only int/unsigned scalar global data is supported");return;
     }
     int prior=finddata(name);
@@ -259,8 +276,32 @@ static void data_decl(U32 name,U32 ty,int readonly,int ext){
     d->value=minus?0u-tok[n].value:tok[n].value;
     d->defined=1;
 }
+static void bind_alias(U32 name,U32 ty){
+    const U32 old=alias_type(name);
+    if(old!=NO_TYPE){
+        if(old!=ty)fail(tok[name].offset,"conflicting typedef types");
+        return;
+    }
+    if(findfn(name)>=0||finddata(name)>=0){
+        fail(tok[name].offset,"typedef conflicts with an ordinary declaration");return;
+    }
+    if(naliases==LIM_TYPE_ALIASES){fail(tok[name].offset,"too many typedef names");return;}
+    aliases[naliases++]=(TypeAlias){name,ty};
+}
+static int unshadowed(U32 name){
+    if(alias_type(name)==NO_TYPE)return 1;
+    fail(tok[name].offset,"a typedef name cannot be shadowed in this subset");
+    return 0;
+}
+static void declare_scalar_typedef(void){
+    const U32 ty=type(0),name=need(T_ID,"expected scalar typedef name");
+    need(';',"expected ; after scalar typedef");
+    if(errmsg)return;
+    if(ty>TY_UINT){fail(tok[name].offset,"this typedef requires a 32-bit scalar type");return;}
+    bind_alias(name,ty);
+}
 static void declare_pair(int alias_required){
-    need(T_STRUCT,"only typedef of a two-integer struct is supported");
+    need(T_STRUCT,"expected two-integer struct");
     Pair p={0};
     if(cur()==T_ID)p.tag=pos++;
     if(!alias_required&&!p.tag){fail(tok[pos].offset,"expected pair struct tag");return;}
@@ -271,34 +312,40 @@ static void declare_pair(int alias_required){
     p.field[1]=need(T_ID,"expected second pair member");
     need(';',"expected ; after second pair member");
     need('}',"a pair is exactly two 32-bit integer members");
-    if(alias_required)p.alias=need(T_ID,"expected pair typedef name");
+    const U32 alias=alias_required?need(T_ID,"expected pair typedef name"):0;
     need(';',"expected ; after pair definition");
     if(errmsg)return;
     if(p.scalar[0]>TY_UINT||p.scalar[1]>TY_UINT||names(p.field[0],p.field[1])){
         fail(tok[p.field[0]].offset,"pair members must be two differently named int/unsigned fields");return;
     }
-    if(ntypes==LIM_PAIR||(p.tag&&pair_lookup(p.tag,1)>=0)||
-       (p.alias&&(pair_lookup(p.alias,0)>=0||findfn(p.alias)>=0||finddata(p.alias)>=0))){
-        fail(tok[p.alias?p.alias:p.tag].offset,"conflicting or excessive pair types");return;
+    if(ntypes==LIM_PAIR||(p.tag&&pair_tag(p.tag)>=0)){
+        fail(tok[alias?alias:p.tag].offset,"conflicting or excessive pair types");return;
     }
-    pair[ntypes++]=p;
+    if(alias)bind_alias(alias,TY_PAIR+ntypes);
+    if(!errmsg)pair[ntypes++]=p;
 }
 static void declarations(void){
-    pos=nf=nd=ntypes=0;
+    pos=nf=nd=ntypes=naliases=0;
     while(cur()!=T_END&&!errmsg){
-        if(take(T_TYPEDEF)){declare_pair(1);continue;}
+        if(take(T_TYPEDEF)){
+            if(cur()==T_STRUCT)declare_pair(1);
+            else declare_scalar_typedef();
+            continue;
+        }
         if(cur()==T_STRUCT&&tok[pos+1].kind==T_ID&&tok[pos+2].kind=='{'){declare_pair(0);continue;}
         int ext=take(T_EXTERN),readonly=take(T_CONST);
         U32 ty=type(1),name=need(T_ID,"expected declaration name");
         if(errmsg)break;
         if(!take('(')){data_decl(name,ty,readonly,ext);continue;}
-        if(readonly||finddata(name)>=0||pair_lookup(name,0)>=0){fail(tok[name].offset,"invalid or conflicting function declaration");break;}
+        if(readonly||finddata(name)>=0||alias_type(name)!=NO_TYPE){fail(tok[name].offset,"invalid or conflicting function declaration");break;}
         U32 n=0,pn[LIM_ARGS],pt[LIM_ARGS];
         if(cur()==T_VOID&&tok[pos+1].kind==')')++pos;
         else if(cur()==')'){fail(tok[pos].offset,"use (void) for a zero-argument prototype");break;}
         else do{
             if(n>=LIM_ARGS){fail(tok[pos].offset,"too many parameters");break;}
-            pt[n]=type(0);pn[n]=cur()==T_ID?pos++:0;++n;
+            pt[n]=type(0);pn[n]=cur()==T_ID?pos++:0;
+            if(!errmsg&&pn[n]&&!unshadowed(pn[n]))break;
+            ++n;
         }while(!errmsg&&take(','));
         need(')',"expected closing parenthesis");if(errmsg)break;
         int found=findfn(name);if(found<0){
@@ -341,7 +388,6 @@ static int varno(Build *x,U32 n){for(U32 j=x->vn;j>0;--j)if(names(x->v[j-1].name
 static U32 define(Build*x,U32 name,U32 ty,U32 count,U32 base){
     if(x->vn>=LIM_LOCAL){fail(tok[name].offset,"too many live variables");return 0;}
     for(U32 j=base;j<x->vn;j++)if(names(x->v[j].name,name)){fail(tok[name].offset,"duplicate variable");return 0;}
-    if(pair_lookup(name,0)>=0){fail(tok[name].offset,"the pair typedef name is reserved");return 0;}
     if(agg(ty)&&count){fail(tok[name].offset,"arrays of pairs are not supported");return 0;}
     U32 words=count?count:agg(ty)?2u:1u;
     if(words>2048u||x->frame+words*4u>32768u){fail(tok[name].offset,"automatic array frame exceeds capacity");return 0;}
@@ -373,8 +419,9 @@ static U32 pair_values(Build*x,U32 ty){
 static U32 primary(Build*x){
     U32 n=0;
     if(take('(')){
-        if(is_type(cur())){
-            U32 ty=type(0);need(')',"expected ) after pair type");
+        const U32 hint=type_hint();
+        if(hint!=NO_TYPE){
+            U32 ty=type_using(0,hint);need(')',"expected ) after pair type");
             if(!agg(ty)){fail(tok[pos].offset,"only compound pair literals are supported after a type");return 0;}
             n=pair_values(x,ty);
         }else{n=expression(x,1);need(')',"expected )");}
@@ -678,11 +725,11 @@ static void resolve(Buf*b,U32 head,U32 at){
         U32 next=read32(b->p+head);branch_to(b,head,at);head=next;
     }
 }
-static void decl_stmt(Build*x,Buf*b,U32 base){
-    const U32 ty=type(0);
+static void decl_stmt(Build*x,Buf*b,U32 base,U32 hint){
+    const U32 ty=type_using(0,hint);
     do {
         U32 name=need(T_ID,"expected variable name"),count=0;
-        if(errmsg)return;
+        if(errmsg||!unshadowed(name))return;
         if(take('[')){
             U32 len=need(T_NUMBER,"expected constant array length");
             count=tok[len].value;if(!count)fail(tok[len].offset,"zero-length arrays are not supported");
@@ -711,10 +758,12 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
         while(cur()!='}'&&cur()!=T_END&&!errmsg)statement(x,b,depth+1,1,base);
         need('}',"expected }");x->vn=restore;return;
     }
-    if(is_type(cur())){
+    const U32 hint=type_hint();
+    if(hint!=NO_TYPE){
         if(!allow_decl){fail(tok[pos].offset,"use a block for declarations");return;}
-        decl_stmt(x,b,scope_base);return;
+        decl_stmt(x,b,scope_base,hint);return;
     }
+    if(cur()==T_TYPEDEF){fail(tok[pos].offset,"only file-scope typedef declarations are supported");return;}
     if(take(T_RETURN)){
         if(x->f->ty!=TY_VOID){na=0;U32 n=expression(x,1);matches(n,x->f->ty);emit(x,b,n,0);}
         need(';',"expected ; after return");end_function(b);return;
@@ -734,7 +783,8 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
         U32 restore=x->vn;
         need('(',"expected loop header");
         if(for_loop){
-            if(is_type(cur()))decl_stmt(x,b,restore);
+            const U32 init=type_hint();
+            if(init!=NO_TYPE)decl_stmt(x,b,restore,init);
             else{if(cur()!=';')expr_stmt(x,b);need(';',"expected first ; in for");}
         }
         U32 cond_at=b->n,skip=NO_PATCH;

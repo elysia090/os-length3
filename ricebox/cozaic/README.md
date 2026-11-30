@@ -130,6 +130,13 @@ suffixes are rejected. This is separate
 from the 64-bit preprocessing-condition rules. Octal flags from the
 complete pinned `bits/fcntl.h` work through the existing quoted
 include, not system header discovery.
+One file-scope `typedef` declarator can name an existing 32-bit
+`int` or `unsigned int` type or an earlier scalar typedef. Uses
+resolve only declarations that precede them. Identical redeclarations
+are allowed, and the 48-entry ordinary typedef table is shared with
+the existing pair aliases; struct tags are separate. Block typedefs,
+shadowing, pointer/array declarators and wider types are outside
+this subset. Typedef spelling does not change the generated ABI.
 The shared preprocessor accepts nested quoted headers rooted beside the
 source, `#pragma once`, and bounded object-like macros. A replacement
 can be empty, one integer spelling of at most 15 bytes or, in a

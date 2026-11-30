@@ -1641,6 +1641,143 @@ fcntl_bits.o: fcntl_bits.c
         assert run(['./app'],w).stdout==b'65536 0 1 1 4294967295 1 6\n'
         run([*cmd,'-q'],w)
 
+# Use the existing production and pinned-header declarations exactly,
+# without introducing a dependency on LP64 headers or system lookup.
+scalar_header=(fixture/'local/scalar_types.h').read_bytes()
+for rel,line in (
+    ('toolchain/word.h',b'typedef unsigned int u32;'),
+    ('cozaic/src/compiler.c',b'typedef unsigned U32;'),
+    ('cozaic/src/compiler.c',b'typedef int I32;'),
+):
+    assert line in (fixture.parents[3]/rel).read_bytes().splitlines()
+    assert line in scalar_header.splitlines()
+if a.reference_root:
+    source_lines=(root/'usr/include/bits/alltypes.h').read_bytes().splitlines()
+    for line in scalar_header.splitlines()[-3:]:
+        assert line in source_lines,line
+    with tempfile.TemporaryDirectory(prefix='cozaic-typedef-gcc-headers-') as tmp:
+        run(gcc+system+['-x','c','-c','-','-o',str(Path(tmp)/'types.o')],data=b"""#include <stdint.h>
+#include <sys/types.h>
+_Static_assert(_Generic((uint32_t)0,unsigned int:1,default:0),"uint32_t");
+_Static_assert(_Generic((mode_t)0,unsigned int:1,default:0),"mode_t");
+_Static_assert(_Generic((pid_t)0,int:1,default:0),"pid_t");
+""")
+
+scalar_bindings={
+    b'u32':b'unsigned int',b'U32':b'unsigned int',b'I32':b'int',b'uint32_t':b'unsigned int',
+    b'mode_t':b'unsigned int',b'pid_t':b'int',b'SignedWord':b'int',b'UnsignedWord':b'unsigned int',
+    b'DecisionWord':b'unsigned int',
+}
+type_tokens=re.compile(rb'\bstruct UnsignedWord\b|\b('+b'|'.join(scalar_bindings)+rb')\b')
+driver=r"""#include <stdio.h>
+typedef struct TypedPair {int lo; unsigned hi;} TypedPair;
+struct UnsignedWord {int lo; unsigned hi;};
+int typedef_signed(int), typedef_local(int), typedef_loop(int), typedef_mode(unsigned), typedef_extern(unsigned);
+unsigned typedef_unsigned(unsigned);
+TypedPair typedef_pair(int, unsigned);
+struct UnsignedWord typedef_tag(unsigned);
+extern const int typedef_fixed;
+extern unsigned typedef_mutable;
+int unrelated(void);
+int typedef_provider(unsigned x) {return x==4294967295u ? 9 : 0;}
+int main(void) {
+    TypedPair p=typedef_pair(-2,9);
+    struct UnsignedWord t=typedef_tag(11);
+    printf("%d %u %d %d %d %d %d %u %d %u %d %u %d\n",typedef_signed(-9),typedef_unsigned(4294967295u),
+           typedef_local(-1),typedef_loop(3),typedef_mode(0040755),typedef_extern(4294967295u),
+           p.lo,p.hi,t.lo,t.hi,typedef_fixed,typedef_mutable,unrelated());
+}
+"""
+with tempfile.TemporaryDirectory(prefix='cozaic-scalar-typedef-') as tmp:
+    for name,cc in (('candidate',cozaic),('reference',gcc)):
+        w=Path(tmp)/name
+        (w/'local').mkdir(parents=True)
+        for path in ('scalar_types.c','local/scalar_types.h'):
+            shutil.copyfile(fixture/path,w/path)
+        (w/'other.c').write_text('int unrelated(void) {return 6;}\n')
+        (w/'driver.c').write_text(driver)
+        (w/'Makefile').write_text("""app: scalar_types.o driver.o other.o
+	$(LINKER) -o $@ $^
+scalar_types.o: scalar_types.c
+	$(COMPILER) -c $< -MMD
+%.o: %.c
+	$(LINKER) -c $<
+-include scalar_types.d
+""")
+        for path in w.rglob('*'):
+            if path.is_file():os.utime(path,(epoch,epoch))
+        cmd=[make,'-rR','--no-print-directory','app','COMPILER='+shlex.join(cc),'LINKER='+oracle]
+        deps=b'scalar_types.o: scalar_types.c local/scalar_types.h\n'
+        run(cmd,w)
+        assert (w/'scalar_types.d').read_bytes()==deps
+        assert run(['./app'],w).stdout==b'-3 1431655765 0 18 1 10 -2 9 -7 11 -7 4294967295 6\n'
+        run([*cmd,'-q'],w)
+        if name=='candidate':
+            pp=run(cozaic+['-E','-P','scalar_types.c'],w,settings=clean).stdout
+            normalized=re.sub(rb'(?m)^typedef (?!struct )[^;\n]*[;]\n', b'', pp)
+            normalized=type_tokens.sub(lambda m:scalar_bindings[m[1]] if m[1] else m[0],normalized)
+            (w/'direct.c').write_bytes(normalized)
+            run(cozaic+['-c','direct.c'],w,settings=clean)
+            assert (w/'direct.o').read_bytes()==(w/'scalar_types.o').read_bytes()
+        outputs=('scalar_types.o','driver.o','other.o','app')
+        for file in outputs:os.utime(w/file,(epoch+1,epoch+1))
+        header=w/'local/scalar_types.h'
+        updated,count=re.subn(rb'(?m)^typedef unsigned U32;$',b'typedef int U32;',header.read_bytes())
+        assert count==1
+        header.write_bytes(updated)
+        os.utime(header,(epoch+2,epoch+2))
+        run([*cmd,'-q'],w,status=1)
+        run(cmd,w)
+        assert {file for file in outputs if (w/file).stat().st_mtime_ns!=(epoch+1)*10**9}=={'scalar_types.o','app'}
+        assert (w/'scalar_types.d').read_bytes()==deps
+        assert run(['./app'],w).stdout==b'-3 1431655765 1 18 1 10 -2 9 -7 11 -7 4294967295 6\n'
+        run([*cmd,'-q'],w)
+
+with tempfile.TemporaryDirectory(prefix='cozaic-typedef-boundary-') as tmp:
+    w=Path(tmp)
+    seed=(b'typedef int A0;\n'+b''.join(f'typedef A{i-1} A{i};\n'.encode() for i in range(1,48))+
+          b'typedef int A47;\n'*64+b'int f(A47 x){return x;}\n' )
+    use_future_name=b'int f(void){int Future=7;return Future;}\ntypedef int Future;\n'
+    (w/'canonical.c').write_bytes(b'int f(int x){return x;}\n')
+    (w/'t.c').write_bytes(seed)
+    run(cozaic+['-c','t.c','-MMD'],w,settings=clean)
+    run(cozaic+['-c','canonical.c'],w,settings=clean)
+    assert (w/'t.o').read_bytes()==(w/'canonical.o').read_bytes()
+    (w/'future.c').write_bytes(use_future_name)
+    run(cozaic+['-c','future.c'],w,settings=clean)
+    run(gcc+['-c','future.c','-o','future-ref.o'],w)
+    kept=[(w/file).read_bytes() for file in ('t.o','t.d')]
+    failures=[
+        (seed+b'typedef int Overflow;\n',b'too many typedef names',0),
+        (b'typedef int T;\ntypedef unsigned T;\nint f(void){return 0;}\n',b'conflicting typedef types',1),
+        (b'int T=1;\ntypedef int T;\n',b'typedef conflicts with an ordinary declaration',1),
+        (b'int T(void){return 1;}\ntypedef int T;\n',b'typedef conflicts with an ordinary declaration',1),
+        (b'typedef int T;\nint T=1;\n',b'typedef conflicts with an ordinary declaration',1),
+        (b'typedef int T;\nint T(void){return 1;}\n',b'invalid or conflicting function',1),
+        (b'typedef int T;\ntypedef struct {int a,b;} T;\nint f(void){return 0;}\n',b'conflicting typedef types',1),
+        (b'typedef struct {int a,b;} T;\ntypedef int T;\nint f(void){return 0;}\n',b'conflicting typedef types',1),
+        (b'typedef int T;\nint f(void){int T=1;return T;}\n',b'cannot be shadowed',0),
+        (b'typedef int T;\nint f(int T){return T;}\n',b'cannot be shadowed',0),
+        (b'typedef int T;\nint f(int T);\nint g(void){return 0;}\n',b'cannot be shadowed',0),
+        (b'int f(void){typedef int T;T a=1;return a;}\n',b'only file-scope typedef',0),
+        (b'int f(void){Later x=1;return x;}\ntypedef int Later;\n',b'unknown variable',1),
+        (b'int f(void){Later x={1,2};return x.a;}\ntypedef struct {int a,b;} Later;\n',b'unknown variable',1),
+        (b'int f(void){struct Later x={1,2};return x.a;}\nstruct Later{int a,b;};\n',b'unknown pair struct tag',1),
+        (b'typedef unsigned *T;\nint f(void){return 0;}\n',b'expected scalar typedef name',0),
+        (b'typedef int T[3];\nint f(void){return 0;}\n',b'expected ; after scalar typedef',0),
+        (b'typedef int A,B;\nint f(void){return 0;}\n',b'expected ; after scalar typedef',0),
+        (b'typedef void T;\nint f(void){return 0;}\n',b'expected int, unsigned',0),
+        (b'typedef long T;\nint f(void){return 0;}\n',b'C keyword outside',0),
+        (b'typedef struct {int a,b;} A;\ntypedef A B;\nint f(void){return 0;}\n',b'requires a 32-bit scalar',0),
+    ]
+    for data,reason,ref_status in failures:
+        (w/'t.c').write_bytes(data)
+        failed=run(cozaic+['-c','t.c','-MMD'],w,status=1,settings=clean)
+        assert reason in failed.stderr,(data,failed.stderr)
+        assert kept==[(w/file).read_bytes() for file in ('t.o','t.d')]
+        run(gcc+['-c','t.c','-o','reference.o'],w,status=ref_status)
+    assert not list(w.rglob('.cozaic-*.tmp'))
+
 # Exercise an actual Make PP pipeline without presuming Cozaic can
 # lower C string values. The linked values use the external C compiler.
 with tempfile.TemporaryDirectory(prefix='cozaic-stringification-') as tmp:
@@ -1683,4 +1820,5 @@ print(f'PASS: GCC {version} C11 tokens, 192 fixed/128 variadic/192 quoted/192 pa
       f'32 difference shapes, {len(matrix_want)} typed differences; '
       f'complete iso646.h, {seam_cases} minimal operator seams; '
       f'{len(octal_cases)} C octal/hex ELF and GCC type cases, full fcntl bits and actual open/fcntl; '
+      'scalar typedef substitution, Make-only local typing change, namespace and source-order boundaries; '
       'rejection preserves outputs')

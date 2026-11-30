@@ -152,7 +152,18 @@ async function main(){
     'int main(void) {int flags=fcntl_directory_flags(),fd=open(".",flags); if(fd<0)return 2;\n'+
     'int state=fcntl(fd,fcntl_getfd_request()); if(close(fd)!=0 || state<0)return 3;\n'+
     'return flags!=589824 || !(state&FD_CLOEXEC) || fcntl_nonblocking()!=1 ||\n'+
-    'fcntl_directory_mode(0040755)!=1 || fcntl_uint_max()!=4294967295u || fcntl_literal_types()!=1;}\n']
+    'fcntl_directory_mode(0040755)!=1 || fcntl_uint_max()!=4294967295u || fcntl_literal_types()!=1;}\n'],
+   ['scalar_types','scalar_types','-3 1431655765 0 18 1 10 -2 9 -7 11 -7 4294967295',
+    'typedef struct TypedPair {int lo; unsigned hi;} TypedPair;\n'+
+    'struct UnsignedWord {int lo; unsigned hi;};\n'+
+    'int typedef_signed(int), typedef_local(int), typedef_loop(int), typedef_mode(unsigned), typedef_extern(unsigned);\n'+
+    'unsigned typedef_unsigned(unsigned); TypedPair typedef_pair(int,unsigned); struct UnsignedWord typedef_tag(unsigned);\n'+
+    'extern const int typedef_fixed; extern unsigned typedef_mutable;\n'+
+    'int typedef_provider(unsigned n){return n==4294967295u ? 9 : 0;}\n'+
+    'int main(void){TypedPair p=typedef_pair(-2,9); struct UnsignedWord t=typedef_tag(11);\n'+
+    'return typedef_signed(-9)!=-3 || typedef_unsigned(4294967295u)!=1431655765u || typedef_local(-1)!=0 ||\n'+
+    'typedef_loop(3)!=18 || typedef_mode(0040755)!=1 || typedef_extern(4294967295u)!=10 ||\n'+
+    'p.lo!=-2 || p.hi!=9u || t.lo!=-7 || t.hi!=11u || typedef_fixed!=-7 || typedef_mutable!=4294967295u;}\n']
   ];
   for(const [stem,header,actual,driver] of conditionalCases){
    const conditioned=await req(stem+'.c',sources), deps=[stem+'.c','local/'+header+'.h'];
@@ -321,6 +332,11 @@ async function main(){
    ['04000 == 04000',0,4,'O_NDELAY',0]
   ];
   results.fcntlBitsPreprocessed=await checkAliasSpelling('fcntl_bits',fcntlPicks,'fcntl_bits');
+  const typedefPicks=[
+   ['typedef I32 SignedWord;',8,3,'I32',0],['DecisionWord t=base;',0,16,'DecisionWord',0],
+   ['I32 typedef_mode(mode_t',18,24,'mode_t',1]
+  ];
+  results.scalarTypesPreprocessed=await checkAliasSpelling('scalar_types',typedefPicks,'scalar_types');
   const cut=String.fromCharCode(92)+'\n', cutCRLF=String.fromCharCode(92)+'\r\n';
   const variants={
    system:[[['main.c','#include <stdio.h>\n']],'only quoted'],
@@ -465,6 +481,14 @@ async function main(){
                    'integer literal outside 32-bit subset',{file:'main.c',line:1,column:20}],
    octalLongSuffix:[[['main.c','int f(void){return 0777UL;}\n']],
                      'integer literal outside 32-bit subset',{file:'main.c',line:1,column:20}],
+   typedefConflict:[[['main.c','#include "bad.h"\n'],['bad.h','typedef int T;\ntypedef unsigned T;\n']],
+                     'conflicting typedef types',{file:'bad.h',line:2,column:18}],
+   typedefShadow:[[['main.c','typedef int T;\nint f(void){int T=1;return T;}\n']],
+                   'cannot be shadowed',{file:'main.c',line:2,column:17}],
+   typedefFuture:[[['main.c','#include "bad.h"\n'],['bad.h','int f(void){Later x=1;return x;}\ntypedef int Later;\n']],
+                   'unknown variable',{file:'bad.h',line:1,column:13}],
+   typedefRequestReset:[[['main.c','int f(void){u32 x=1;return x;}\n']],
+                         'unknown variable',{file:'main.c',line:1,column:13}],
    maskedElifAfterElse:[[['main.c','#if 0\n#if 0\n#else\n#elif 1\n#endif\n#endif\n']],
                         '#elif after #else',{file:'main.c',line:4,column:1}],
   };
@@ -500,6 +524,7 @@ async function main(){
   await checkAliasSpelling('iso646',iso646Picks,'iso646');
   await checkOperatorSeams();
   await checkAliasSpelling('fcntl_bits',fcntlPicks,'fcntl_bits');
+  await checkAliasSpelling('scalar_types',typedefPicks,'scalar_types');
   for(const [stem] of conditionalCases){
    const repeatCond=await req(stem+'.c',sources);
    if(repeatCond.kind!=='object'||h(Buffer.from(repeatCond.object))!==results[stem].sha)
