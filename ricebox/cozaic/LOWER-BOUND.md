@@ -3435,3 +3435,67 @@ tail placement and failure atomicity. A separate matched replay compares
 native exit status, stdout and stderr with the predecessor on 3,372
 source cases and 286 command-line option cases. No generated language
 behavior, ABI, or new limits are claimed.
+
+## Dispatch fixed C keywords by the known identifier length
+
+**Boundary.** Only the ordinary C lexer, after maximal munch has found an
+identifier-shaped span. Preserve exactly the existing 15 token mappings,
+the 29 recognized-but-unsupported words and their first error position,
+and the ordinary identifier result for all other spellings. The
+preprocessor, the identifier scan and capacity checks, and the special
+return from a function named exactly `main` keep their contracts.
+
+**Derivation.** Let `w` be the already-delimited source span of length
+`n` and `K_n = { k in K : |k| = n }` for the fixed repertoire `K`.
+Whole-word recognition is `|k| = n && bytes_equal(k,w,n)`. Substituting
+the known length selects only `K_n`; candidates outside that set give
+false without observing spelling bytes. Where `K_n` is empty, zero
+candidate comparisons is both necessary and sufficient. Otherwise
+there are at most nine candidate comparisons, each bounded by `n`,
+not a scan of all 44 entries. Compile-time checks tie each spelling to
+its bucket length. The comparison reads precisely within the two
+spans, can stop at a mismatch, and needs no extra terminator read.
+
+For an exact matching spelling, replacing any unobserved byte with an
+allowed identifier character can make an ordinary nonkeyword of the
+same length: even the first position has more permitted characters
+than the largest bucket. Thus the observation must distinguish every
+byte of the successful spelling. This does not require the candidate's
+linear tests within a bucket to attain the minimum number of byte
+loads; some positions may be reused or re-read. No general trie,
+dictionary or hardware optimality is claimed.
+
+**Replay.** Instrumented native classifier calls on the complete
+pinned bits/errno.h consumer and the existing `core`, `peer`, `stack`
+and `aggregate` translation units leave their objects byte-identical.
+The 1,214 classifier entries are unchanged. Counting one candidate
+trial per equality invocation, and one source byte per compared pair
+(including mismatches), their trial counts are 31,192 to 1,584 and
+their source-byte comparison counts are 34,195 to 4,134. For the
+134-binding errno consumer alone: 411 classifier entries, 7,249 to
+283 trials and 8,217 to 1,111 byte comparisons. These are stage
+counters, not the lexer's earlier span scan, engine instructions,
+cache traffic or elapsed time.
+
+Actual GCC 14.2 native output replaces the reserved spelling pointer
+sweep (0x1ad64, source comparison 0x1ada4, next entry 0x1adca–0x1add1)
+with a length subtraction, bound and dispatch at 0x18ba1–0x18bb7.
+Actual Clang/lld 19.1.7 Wasm removes the shared sentinel comparator
+whose old source load was at 0x8409, and dispatches on the length at
+0x53f. Some buckets are further specialized by that compiler; for
+two-byte `if`, it reuses the first byte and checks the second at
+0x80b–0x811 before selecting its token. The full native executable
+goes from 159,376 to 155,168 bytes; the full Wasm module goes from
+134,094 to 134,408 bytes. The Wasm code/data sections change by
++723/-400 bytes. These are emitted code witnesses and size tradeoffs,
+not a measured browser JIT or wall-time improvement.
+
+The native Make harness and actual sandboxed Chrome Worker cover all
+15 admitted word uses, exact original location of all 29 unsupported
+spellings, 122 ordinary adjacent identifiers, native old-output
+preservation and clean positive replay. Pinned GCC 16.2 in strict C11
+mode independently compiles and links the positive behavior and
+rejects all 29 unsupported words used as identifiers. A separate
+38,807-input UBSan lexical replay covers single-byte edits, prefixes
+and length fences. The prior header objects and generated-word
+conformance checks pass.

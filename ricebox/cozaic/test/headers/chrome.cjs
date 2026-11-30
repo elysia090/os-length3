@@ -739,6 +739,36 @@ async function main(){
     throw Error('bad original source map '+JSON.stringify(res));
    diagnostics[k]=res.diagnostic;
   }
+  const keywordCases=JSON.parse(fs.readFileSync(p.join(HEADER_NATIVE,'native.json'),'utf8')).keywords;
+  const keywordObjects={};
+  for(const stem of ['keywords','keyword-identifiers']){
+   const root=stem+'.c';
+   const files=stem==='keywords'?sources:[[root,fs.readFileSync(p.join(HEADER_NATIVE,root),'utf8')]];
+   const candidate=await req(root,files);
+   if(candidate.kind!=='object'||candidate.dependencies.join('|')!==root)throw Error(JSON.stringify(candidate));
+   const bytes=Buffer.from(candidate.object), name=stem+'.o', object=p.join(out,name);
+   if(!bytes.equals(fs.readFileSync(p.join(HEADER_NATIVE,name))))throw Error('unmatched '+stem+' object');
+   fs.writeFileSync(object,bytes);
+   keywordObjects[stem]=h(bytes);
+  }
+  const keywordFlow=p.join(out,'keyword-flow');
+  cp.execFileSync(process.env.CC||'cc',[p.join(out,'keywords.o'),'-o',keywordFlow]);
+  cp.execFileSync(keywordFlow);
+  for(const word of keywordCases.reserved){
+   const candidate=await req('bad-keyword.c',[
+    ['bad-keyword.c','#include "bad-keyword.h"\n'],
+    ['bad-keyword.h','// preceding\r\n  int '+word+'=1;\r\n'],
+   ]);
+   const at=candidate.diagnostic;
+   if(candidate.kind!=='reject'||candidate.object||at.file!=='bad-keyword.h'||
+      at.line!==2||at.column!==7||at.reason!=='C keyword outside the implemented grammar')
+    throw Error(word+' '+JSON.stringify(candidate));
+  }
+  const keywordReplay=await req('keywords.c',sources);
+  if(keywordReplay.kind!=='object'||h(Buffer.from(keywordReplay.object))!==keywordObjects.keywords)
+   throw Error('stale keyword diagnostic state');
+  results.keywords={admitted:keywordCases.admitted,reserved:keywordCases.reserved.length,
+                    identifiers:keywordCases.identifiers,objects:keywordObjects};
   await checkDirectiveTrivia('guards.c','local/guard.h','endif',guarded,guardedBytes);
   await checkDirectiveTrivia('otherwise.c','local/otherwise.h','else',otherwise,altBytes);
   await checkEnumHeader();

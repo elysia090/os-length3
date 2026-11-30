@@ -104,6 +104,38 @@ for stem in ('paste','paste_chain','additive','multiplicative','bitwise','commen
 (out/'continued.i').write_text(observed(str(runner),'-E','-P','continued.c'))
 for stem in ('alias','alias_raw','function_alias','function_name_alias','callable_alias','grouped','signed_group','minimum_group','iso646','fcntl_bits','scalar_types','cast_words','character_words','enum_words'):
  (out/(stem+'.i')).write_text(observed(str(runner),'-E','-P',stem+'.c'))
+# These lists are the acceptance contract, independent of the compiler's
+# bucket layout. Exercise the 15 admitted tokens in keywords.c.
+admitted='int unsigned void return if else while for const break continue extern typedef struct enum'.split()
+reserved=('auto case char default do double float goto inline long register restrict short signed sizeof static '
+          'switch union volatile _Alignas _Alignof _Atomic _Bool _Complex _Generic _Imaginary '
+          '_Noreturn _Static_assert _Thread_local').split()
+keywords=set(admitted+reserved)
+neighbors=set()
+for w in keywords:
+ if w.startswith('_'):
+  # Use ordinary user identifiers, not implementation-reserved names.
+  neighbors.update(('x'+w, 'x'+w[1:]))
+ else:
+  neighbors.update((w[:-1], w+'7', w[0].upper()+w[1:]))
+neighbors=sorted(neighbors-keywords)
+names='keyword-identifiers.c'
+(case/names).write_text(''.join(f'int {w}={i};\n' for i,w in enumerate(neighbors)))
+shutil.copy(case/names,out/names)
+for stem in ('keywords','keyword-identifiers'):
+ observed(str(runner),'-c',stem+'.c','-MMD')
+ assert (case/(stem+'.d')).read_text()==f'{stem}.o: {stem}.c\n'
+ shutil.copy(case/(stem+'.o'),out/(stem+'.o'))
+run(os.getenv('CC','cc'),'keywords.o','-o','keyword-flow')
+run('./keyword-flow')
+keyword_outputs=[sh('keywords.o'),sh('keywords.d')]
+(case/'bad-keyword.c').write_text('#include "bad-keyword.h"\n')
+for w in reserved:
+ (case/'bad-keyword.h').write_bytes(f'// preceding\r\n  int {w}=1;\r\n'.encode())
+ x=run(str(runner),'-c','bad-keyword.c','-MMD','-o','keywords.o',check=False)
+ assert x.returncode==1 and x.stderr=='bad-keyword.h:2:7: error: C keyword outside the implemented grammar\n',(w,x)
+ assert keyword_outputs==[sh('keywords.o'),sh('keywords.d')],w
+r['keywords']={'admitted':len(admitted),'reserved':reserved,'identifiers':len(neighbors)}
 r['generatedWords']=json.loads(observed(sys.executable,str(src.parent.parent/'abi'/'words.py'),
                                        '--objects',str(out),'--compiler',str(runner)))
 r['diagnostics']=diag;r['retainedOutputs']=True

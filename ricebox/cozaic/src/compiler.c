@@ -48,33 +48,42 @@ static int same(U32 a,U32 an,U32 b,U32 bn){
     for(U32 i=0;i<an;++i)if(source[a+i]!=source[b+i])return 0;
     return 1;
 }
-static int isword(U32 a,U32 n,const char *s){
-    U32 k=0;while(k<n&&s[k]&&source[a+k]==(U8)s[k])++k;return k==n&&!s[k];
+/* The lexer has already found the exact span. A fixed-length comparison
+ * observes only the requested bytes and does not scan for a sentinel. */
+static int word_equal(const U8 *text,const char *spelling,U32 n){
+    for(U32 i=0;i<n;++i)if(text[i]!=(U8)spelling[i])return 0;
+    return 1;
 }
-static U32 word(U32 a,U32 n){
-    if(isword(a,n,"int"))return T_INT;
-    if(isword(a,n,"unsigned"))return T_UNSIGNED;
-    if(isword(a,n,"void"))return T_VOID;
-    if(isword(a,n,"return"))return T_RETURN;
-    if(isword(a,n,"if"))return T_IF;
-    if(isword(a,n,"else"))return T_ELSE;
-    if(isword(a,n,"while"))return T_WHILE;
-    if(isword(a,n,"for"))return T_FOR;
-    if(isword(a,n,"const"))return T_CONST;
-    if(isword(a,n,"break"))return T_BREAK;
-    if(isword(a,n,"continue"))return T_CONTINUE;
-    if(isword(a,n,"extern"))return T_EXTERN;
-    if(isword(a,n,"typedef"))return T_TYPEDEF;
-    if(isword(a,n,"struct"))return T_STRUCT;
-    if(isword(a,n,"enum"))return T_ENUM;
-    static const char *const reserved[]={
-        "auto","case","char","default","do","double","float","goto",
-        "inline","long","register","restrict","short","signed","sizeof","static",
-        "switch","union","volatile","_Alignas","_Alignof","_Atomic","_Bool",
-        "_Complex","_Generic","_Imaginary","_Noreturn","_Static_assert","_Thread_local"
-    };
-    for(U32 j=0;j<sizeof reserved/sizeof *reserved;j++)if(isword(a,n,reserved[j])){
-        fail(a,"C keyword outside the implemented grammar");return 0;}
+static U32 word(const U8 *text,U32 n){
+    /* T_END is the reserved-word rejection, not an ordinary identifier. */
+#define WORD(w,k) \
+    _Static_assert(sizeof(#w)==length+1u,"keyword in wrong length bucket"); \
+    if(word_equal(text,#w,length))return k
+#define RESERVED(w) WORD(w,T_END)
+#define KEYWORDS(n, ...) case n: { enum {length=n}; __VA_ARGS__; break; }
+    switch(n){
+        KEYWORDS(2, WORD(if,T_IF); RESERVED(do))
+        KEYWORDS(3, WORD(int,T_INT); WORD(for,T_FOR))
+        KEYWORDS(4, WORD(void,T_VOID); WORD(else,T_ELSE); WORD(enum,T_ENUM);
+                    RESERVED(auto); RESERVED(case); RESERVED(char); RESERVED(goto); RESERVED(long))
+        KEYWORDS(5, WORD(while,T_WHILE); WORD(const,T_CONST); WORD(break,T_BREAK);
+                    RESERVED(float); RESERVED(short); RESERVED(union); RESERVED(_Bool))
+        KEYWORDS(6, WORD(return,T_RETURN); WORD(extern,T_EXTERN); WORD(struct,T_STRUCT);
+                    RESERVED(double); RESERVED(inline); RESERVED(signed);
+                    RESERVED(sizeof); RESERVED(static); RESERVED(switch))
+        KEYWORDS(7, WORD(typedef,T_TYPEDEF); RESERVED(default); RESERVED(_Atomic))
+        KEYWORDS(8, WORD(unsigned,T_UNSIGNED); WORD(continue,T_CONTINUE);
+                    RESERVED(register); RESERVED(restrict); RESERVED(volatile);
+                    RESERVED(_Alignas); RESERVED(_Alignof); RESERVED(_Complex); RESERVED(_Generic))
+        KEYWORDS(9, RESERVED(_Noreturn))
+        KEYWORDS(10, RESERVED(_Imaginary))
+        KEYWORDS(13, RESERVED(_Thread_local))
+        KEYWORDS(14, RESERVED(_Static_assert))
+        default:break;
+    }
+#undef KEYWORDS
+#undef RESERVED
+#undef WORD
     return T_ID;
 }
 /* Actual callable lexical kernel of this compiler. Caller guarantees one
@@ -128,7 +137,8 @@ static void lex(void){
         }
         if(letter(c)){
             while(letter(source[s])||digit(source[s]))++s;
-            k=word(a,s-a);
+            k=word(source+a,s-a);
+            if(k==T_END)fail(a,"C keyword outside the implemented grammar");
         }else if(digit(c)){
             U64 n;
             const U32 after_zero=c=='0'?source[s]:0;
@@ -1023,7 +1033,7 @@ static void body(Fn*f){
     statement(&x,b,0,0,0);
     if(pos!=f->end||x.sp)fail(tok[pos].offset,"incomplete function body");
     if(f->ty==TY_VOID)end_function(b);
-    else if(isword(tok[f->name].offset,tok[f->name].len,"main")){imm(b,0);end_function(b);}
+    else if(tok[f->name].len==4&&word_equal(source+tok[f->name].offset,"main",4)){imm(b,0);end_function(b);}
     else op2(b,0x0f,0x0b); /* Missing required value, if executed, is outside contract. */
     patch32(b,frame,(x.frame+15u)&~15u);
     f->code_end=b->n;
