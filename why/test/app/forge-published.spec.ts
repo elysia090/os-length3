@@ -1,11 +1,10 @@
-import {existsSync, readFileSync} from 'node:fs';
+import {readFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import type {BrowserContext, Page} from '@playwright/test';
 import {expect, test} from './fixtures.ts';
 import type {App} from './app.ts';
 import {aotObjects} from '../../../ricebox/distribution/format/aot-frames.ts';
-import {readReleaseIndex} from '../../../ricebox/distribution/format/manifest.ts';
-import {WEBROOT_MANIFEST} from './paths.ts';
+import {stagedRootIndex, WEBROOT_MANIFEST} from './paths.ts';
 
 type Message = {type: string; worker: number; kept: boolean; message?: string; generation?: string; translator: boolean; root: boolean; muk: boolean; executables?: number; executableList: boolean; rehearse: boolean};
 type Recorded = {inbox: Message[]; outbox: Message[]};
@@ -15,12 +14,7 @@ const command = "cd /tmp; printf '%s\\n' '" + source +
   "rc=$?; if test -f probe.o; then printf 'PROBE_SHA_'; sha256sum probe.o; fi; printf 'PROBE_DONE_%d\\n' \"$rc\"";
 const log = (page: Page) => page.evaluate(() => (globalThis as typeof globalThis & {aotRecord: Recorded}).aotRecord);
 const webroot = dirname(WEBROOT_MANIFEST);
-const readPublished = () => {
-  if (!existsSync(WEBROOT_MANIFEST)) return;
-  const about = JSON.parse(readFileSync(WEBROOT_MANIFEST, 'utf8'));
-  return readReleaseIndex(readFileSync(join(webroot, about.index.path)), about).execution;
-};
-const published = readPublished();
+const published = stagedRootIndex()?.execution;
 const assembler = published?.programs.find(program => program.path === '/usr/bin/as');
 const asObject = () => {
   if (!assembler) throw new Error('Published test root has no assembler inventory entry');
