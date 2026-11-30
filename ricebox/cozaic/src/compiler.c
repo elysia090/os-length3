@@ -367,7 +367,7 @@ static void declarations(void){
     if(!(nf||nd)&&!errmsg)fail(0,"empty translation unit");
 }
 
-enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE,A_MEMBER,A_PAIR };
+enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE,A_MEMBER,A_PAIR,A_CAST };
 typedef struct {U32 kind,ty,op,ast1,ast2,ast3,value,narg,args[LIM_ARGS];} N;
 static N ast[LIM_AST];
 static U32 na;
@@ -409,6 +409,27 @@ static int writable(U32 n){
 }
 static U32 convert(U32 a,U32 b){return a==TY_UINT||b==TY_UINT?TY_UINT:TY_INT;}
 static U32 expression(Build*,U32);
+static U32 unary(Build*);
+static U32 scalar_cast(Build*x,U32 ty,U32 at){
+    if(cur()=='{'){fail(at,"scalar compound literals are not supported");return 0;}
+    const U32 operand=unary(x);
+    if(errmsg||!operand)return 0;
+    N *n=ast+operand;
+    if(n->ty>TY_UINT){fail(at,"scalar cast requires an int or unsigned operand");return 0;}
+    switch(n->kind){
+    case A_CAST:
+        /* This root has not been attached to another expression.
+         * Adjacent views reduce to the outer type, with one rvalue. */
+        n->ty=ty;return operand;
+    case A_CONST:case A_VAR:case A_INDEX:case A_DATA:case A_MEMBER:
+    case A_UNARY:case A_BINARY:case A_CHANGE:
+        /* These scalar producers finish with an established EAX
+         * value, including extraction of a word from a pair. */
+        return op_ast(A_CAST,0,ty,operand,0,0);
+    default:
+        fail(at,"scalar cast operand has no established 32-bit result");return 0;
+    }
+}
 static U32 pair_values(Build*x,U32 ty){
     need('{',"expected pair initializer");
     U32 a=expression(x,1);integer(a);need(',',"expected second pair value");
@@ -421,8 +442,10 @@ static U32 primary(Build*x){
     if(take('(')){
         const U32 hint=type_hint();
         if(hint!=NO_TYPE){
-            U32 ty=type_using(0,hint);need(')',"expected ) after pair type");
-            if(!agg(ty)){fail(tok[pos].offset,"only compound pair literals are supported after a type");return 0;}
+            const U32 at=tok[pos-1].offset,ty=type_using(0,hint);
+            need(')',agg(ty)?"expected ) after pair type":"expected ) after type");
+            if(errmsg)return 0;
+            if(ty<=TY_UINT)return scalar_cast(x,ty,at);
             n=pair_values(x,ty);
         }else{n=expression(x,1);need(')',"expected )");}
     }
@@ -654,6 +677,7 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
     const N*n=&ast[id];const U32 a=n->ast1,c=n->ast2,k=n->op;
     switch(n->kind){
     case A_CONST:imm(b,n->value);return;
+    case A_CAST:emit(x,b,a,depth);return; /* same word, no target operation */
     case A_VAR:
         if(agg(n->ty))put(b,0x48);
         op2(b,0x8b,0x85);le32(b,x->v[n->value].offset);return;

@@ -1778,6 +1778,104 @@ with tempfile.TemporaryDirectory(prefix='cozaic-typedef-boundary-') as tmp:
         run(gcc+['-c','t.c','-o','reference.o'],w,status=ref_status)
     assert not list(w.rglob('.cozaic-*.tmp'))
 
+# Differential C front-end test, not full compilation of the extracted headers.
+if a.reference_root:
+    header=(root/'usr/include/linux/typelimits.h').read_bytes()
+    assert b'#define __KERNEL_INT_MAX ((int)(~0U >> 1))' in header.splitlines()
+    with tempfile.TemporaryDirectory(prefix='cozaic-cast-gcc-header-') as tmp:
+        w=Path(tmp)
+        run(gcc+system+['-x','c','-c','-','-o',str(w/'reference.o')],data=b"""#include <linux/typelimits.h>
+_Static_assert(__KERNEL_INT_MAX == 2147483647,"kernel int bound");
+""")
+        (w/'fragment.c').write_text('int bound(void){return ((int)(~0U >> 1));}\n')
+        run(cozaic+['-c','fragment.c'],w,settings=clean)
+        (w/'direct.c').write_text('int bound(void){return ((~0U >> 1));}\n')
+        run(cozaic+['-c','direct.c'],w,settings=clean)
+        assert (w/'fragment.o').read_bytes()==(w/'direct.o').read_bytes()
+
+cast_src=(fixture/'cast_words.c').read_bytes()
+for file, spelling in (
+    ('ignore.h',b'return (int)an - (int)bn;'),
+    ('wide.h',b'printed |= (int)(len & 1);'),
+):
+    assert spelling in (fixture.parents[3]/'you/src/rg'/file).read_bytes()
+    assert spelling in cast_src
+driver=(fixture.parent/'cast_driver.c').read_text()
+# Erase only casts whose bits and consuming operations stay the same.
+# Keep the signedness-sensitive comparisons and shifts as separate tests.
+unchanged_rows={
+    b'order',b'printed',b'constant',b'unary',b'nested',b'global',b'once',b'short',
+    b'slot',b'member',b'config',
+}
+erased=re.sub(rb'(?m)^.*?\bcast_([a-z]+)\(.*?$',lambda m:
+              re.sub(rb'\((?:int|unsigned int)\)',b'',m[0]) if m[1] in unchanged_rows else m[0],cast_src)
+assert erased!=cast_src
+with tempfile.TemporaryDirectory(prefix='cozaic-cast-words-') as tmp:
+    for name,cc in (('candidate',cozaic),('reference',gcc)):
+        w=Path(tmp)/name
+        (w/'local').mkdir(parents=True)
+        for path in ('cast_words.c','local/cast_words.h'):
+            shutil.copyfile(fixture/path,w/path)
+        (w/'other.c').write_text('int unrelated(void){return 6;}\n')
+        (w/'driver.c').write_text(driver)
+        (w/'Makefile').write_text("""app: cast_words.o driver.o other.o
+	$(LINKER) -o $@ $^
+cast_words.o: cast_words.c
+	$(COMPILER) -c $< -MMD
+%.o: %.c
+	$(LINKER) -c $<
+-include cast_words.d
+""")
+        for path in w.rglob('*'):
+            if path.is_file():os.utime(path,(epoch,epoch))
+        cmd=[make,'-rR','--no-print-directory','app','COMPILER='+shlex.join(cc),'LINKER='+oracle]
+        deps=b'cast_words.o: cast_words.c local/cast_words.h\n'
+        run(cmd,w)
+        assert (w/'cast_words.d').read_bytes()==deps
+        assert run(['./app'],w).stdout==b'cast checks: 1\n'
+        run([*cmd,'-q'],w)
+        if name=='candidate':
+            (w/'erased.c').write_bytes(erased)
+            run(cozaic+['-c','erased.c'],w,settings=clean)
+            assert (w/'cast_words.o').read_bytes()==(w/'erased.o').read_bytes()
+        outputs=('cast_words.o','driver.o','other.o','app')
+        for file in outputs:os.utime(w/file,(epoch+1,epoch+1))
+        header=w/'local/cast_words.h'
+        header.write_text(header.read_text().replace('CAST_MASK 1','CAST_MASK 0'))
+        os.utime(header,(epoch+2,epoch+2))
+        run([*cmd,'-q'],w,status=1)
+        run(cmd,w)
+        assert {file for file in outputs if (w/file).stat().st_mtime_ns!=(epoch+1)*10**9}=={'cast_words.o','app'}
+        assert (w/'cast_words.d').read_bytes()==deps
+        assert run(['./app','edited'],w).stdout==b'cast checks: 0\n'
+        run([*cmd,'-q'],w)
+
+with tempfile.TemporaryDirectory(prefix='cozaic-cast-boundary-') as tmp:
+    w=Path(tmp)
+    (w/'t.c').write_bytes(b'int f(int x){(x)=1;return (int)x;}\n')
+    run(cozaic+['-c','t.c','-MMD'],w,settings=clean)
+    kept=[(w/file).read_bytes() for file in ('t.o','t.d')]
+    failures=[
+        (b'int f(int x){((int)x)=1;return x;}',b'assignment needs a writable lvalue',1),
+        (b'int f(int x){return ++(int)x;}',b'increment needs a writable scalar lvalue',1),
+        (b'int f(int x){return ((int)x)++;}',b'increment needs a writable scalar lvalue',1),
+        (b'int normal(int x){return x;}\nint f(int x){return (int)normal(x);}',b'no established 32-bit result',0),
+        (b'int f(int x){return (int)(x=2);}',b'no established 32-bit result',0),
+        (b'int f(int x){return (int)(x?1:2);}',b'no established 32-bit result',0),
+        (b'int f(void){return (int){3};}',b'scalar compound literals are not supported',0),
+        (b'int f(int x){return (int*)0!=0;}',b'expected ) after type',0),
+        (b'int f(int x){return (long)x!=0;}',b'C keyword outside the implemented grammar',0),
+        (b'int f(int x){(void)x;return 0;}',b'expected int, unsigned int, or declared type name',0),
+        (b'struct P{int a,b;};\nint f(void){struct P p={1,2};return (int)p;}',b'cast requires an int or unsigned operand',1),
+    ]
+    for data,reason,ref_status in failures:
+        (w/'t.c').write_bytes(data+b'\n')
+        failed=run(cozaic+['-c','t.c','-MMD'],w,status=1,settings=clean)
+        assert reason in failed.stderr,(data,failed.stderr)
+        assert kept==[(w/file).read_bytes() for file in ('t.o','t.d')]
+        run(gcc+['-c','t.c','-o','reference.o'],w,status=ref_status)
+    assert not list(w.rglob('.cozaic-*.tmp'))
+
 # Exercise an actual Make PP pipeline without presuming Cozaic can
 # lower C string values. The linked values use the external C compiler.
 with tempfile.TemporaryDirectory(prefix='cozaic-stringification-') as tmp:
@@ -1821,4 +1919,4 @@ print(f'PASS: GCC {version} C11 tokens, 192 fixed/128 variadic/192 quoted/192 pa
       f'complete iso646.h, {seam_cases} minimal operator seams; '
       f'{len(octal_cases)} C octal/hex ELF and GCC type cases, full fcntl bits and actual open/fcntl; '
       'scalar typedef substitution, Make-only local typing change, namespace and source-order boundaries; '
-      'rejection preserves outputs')
+      'scalar word casts, cast-neutral ELF, Make edit, rvalue and fail-closed boundaries; rejection preserves outputs')

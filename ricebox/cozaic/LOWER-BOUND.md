@@ -2509,3 +2509,79 @@ The new 888-byte object from the browser Worker matches all
 native bytes and links to 155, then Make recompiles only its
 dependent translation unit and links to 159 after the header edit.
 Earlier fixture objects and the quoted PP result stay identical.
+
+## Ordinary 32-bit scalar casts with an established result word
+
+**Scope.** Keep the existing x86-64 ABI and accepted 32-bit producer
+semantics. The cast type is `int`, `unsigned [int]` or a supported
+scalar typedef. An admitted operand has one of the already supported
+scalar literal, load, member, unary, binary, or change roots. Follow the
+producer's last write: integer immediates, loads, arithmetic, shifts and
+changes write EAX; comparisons and logical operations leave an EAX
+Boolean (or write an immediate in the skipped branch). A member extraction
+either loads/retains EAX for the low word or uses `shr rax,32` for the high
+word. Each ends with zero in the upper half. The proof does not assume
+that a bare call, assignment, conditional merge, or future operation
+establishes that state. Those roots are not admitted, and the cast does
+not repair or change them. Pointer, void, wide, aggregate and scalar
+compound-literal cases are outside this corridor.
+
+**Derivation.** Let a successful evaluation of the operand produce
+`(w, S', e)`: the 32-bit word, successor state, and ordered effects.
+Treat any nonreturning evaluation as the same prefix under the cast.
+Unsigned interpretation is `U(w)=w`; the signed interpretation on this
+GCC/x86-64 profile is `I(w)=w` below `2^31`, and `w-2^32`
+otherwise. Thus `I(w) mod 2^32 = U(w) mod 2^32 = w`. C gives the
+unsigned congruence; the out-of-range conversion to signed is
+implementation-defined and this choice is pinned by the GCC oracle.
+Substitute into each admitted conversion: it keeps `(w,S',e)`, changes
+the type for consuming operations, and always yields an rvalue. For
+adjacent casts `C_T(C_S(E))`, the inner result substituted as the
+outer operand is already `(w,S',e)` and cannot be written through.
+The outer type supersedes the inner type; neither conversion can add
+state changes nor require a second evaluation.
+
+The consumer must distinguish `(int)x < 0` from `(unsigned)x < 0`
+at `x=UINT_MAX`, and the parser must distinguish `(x)=1` from
+`((int)x)=1` even when both words would otherwise be identical.
+Neither the original lvalue nor a mere lexical erasure is sufficient.
+One view in the existing AST keeps these two facts; adjacent casts
+update the type in that same view. All parsed type names still obey their
+normal grammar and declaration visibility. In emission, delegate
+once to the original operand. The difference in the target instruction
+sequence for the conversion itself is zero: operation count cannot
+be negative, the register/state is already the required one, and no
+conversion instruction is emitted. A different consumer instruction
+(`sar` vs `shr`, for example) implements the newly exposed type, not a
+conversion instruction. This is a bound on added target instructions
+and effects at the cast seam, not on overall generated code, compiler
+instruction count, cache use, or wall time.
+
+**Instruction and integration witness.** In the GCC 14.2 host build,
+the cast arm of the emitter at `0x16050` moves the child index into
+the current slot and jumps to the same dispatch; it writes no target
+bytes. In the actual Clang/lld 19.1.7 Wasm build, the child is loaded
+at `0xa93b`, the cast-kind check at `0xa950` branches back at
+`0xa953`, and an existing inner view updates its type at `0xef94`.
+These are static compiler-code locations for these builds, not
+browser engine instruction counts. An instrumented native run of
+`return (int)(unsigned int)(int)global++;` observes one new view,
+two type updates and one emit delegation; its entire 888-byte ELF
+equals the previous compiler's ELF for `return global++;`.
+The two extracted ripgrep operations also match their 952-byte
+cast-free predecessor object on the defined comparison domain.
+
+The sandboxed Chrome Worker and native CLI compile the same
+`cast_words.c` fixture to an identical 2,160-byte ELF. Its signed and
+unsigned shifts use `d3 f8` and `d3 e8` respectively, and its postfix
+witness has one load, one increment, one store and one restore of the
+old result. The same driver linked with the GCC 16.2, native Cozaic
+and browser Cozaic objects checks high-bit signed conversion, shifts,
+ordinary parentheses, member extraction and once-only mutation,
+including a skipped short-circuit branch. The exact
+`linux/typelimits.h` RHS is also tested as a fragment, not as a claim
+that Cozaic supports the whole header. The GNU Make 4.4.1 rebuild
+changes only the dependent object and application after the quoted
+header changes. Native rejection preserves the existing object and
+depfile; the Worker checks original locations and replays the good
+input unchanged after rejection.

@@ -163,7 +163,8 @@ async function main(){
     'int main(void){TypedPair p=typedef_pair(-2,9); struct UnsignedWord t=typedef_tag(11);\n'+
     'return typedef_signed(-9)!=-3 || typedef_unsigned(4294967295u)!=1431655765u || typedef_local(-1)!=0 ||\n'+
     'typedef_loop(3)!=18 || typedef_mode(0040755)!=1 || typedef_extern(4294967295u)!=10 ||\n'+
-    'p.lo!=-2 || p.hi!=9u || t.lo!=-7 || t.hi!=11u || typedef_fixed!=-7 || typedef_mutable!=4294967295u;}\n']
+    'p.lo!=-2 || p.hi!=9u || t.lo!=-7 || t.hi!=11u || typedef_fixed!=-7 || typedef_mutable!=4294967295u;}\n'],
+   ['cast_words','cast_words','cast checks: 1',fs.readFileSync(p.join(__dirname,'cast_driver.c'),'utf8')]
   ];
   for(const [stem,header,actual,driver] of conditionalCases){
    const conditioned=await req(stem+'.c',sources), deps=[stem+'.c','local/'+header+'.h'];
@@ -489,6 +490,20 @@ async function main(){
                    'unknown variable',{file:'bad.h',line:1,column:13}],
    typedefRequestReset:[[['main.c','int f(void){u32 x=1;return x;}\n']],
                          'unknown variable',{file:'main.c',line:1,column:13}],
+   castAssignment:[[['main.c','#include "bad.h"\n'],['bad.h','int f(int x){((int)x)=1;return x;}\n']],
+                   'assignment needs a writable lvalue',{file:'bad.h',line:1,column:24}],
+   castPreIncrement:[[['main.c','int f(int x){return ++(int)x;}\n']],
+                     'increment needs a writable scalar lvalue',{file:'main.c',line:1,column:29}],
+   castPostIncrement:[[['main.c','int f(int x){return ((int)x)++;}\n']],
+                      'increment needs a writable scalar lvalue',{file:'main.c',line:1,column:29}],
+   castCall:[[['main.c','int normal(int x){return x;}\nint f(int x){return (int)normal(x);}\n']],
+             'no established 32-bit result',{file:'main.c',line:2,column:21}],
+   castAssignmentValue:[[['main.c','int f(int x){return (int)(x=2);}\n']],
+                        'no established 32-bit result',{file:'main.c',line:1,column:21}],
+   castChoice:[[['main.c','int f(int x){return (int)(x?1:2);}\n']],
+               'no established 32-bit result',{file:'main.c',line:1,column:21}],
+   castNotCompoundLiteral:[[['main.c','int f(void){return (int){3};}\n']],
+                           'scalar compound literals are not supported',{file:'main.c',line:1,column:20}],
    maskedElifAfterElse:[[['main.c','#if 0\n#if 0\n#else\n#elif 1\n#endif\n#endif\n']],
                         '#elif after #else',{file:'main.c',line:4,column:1}],
   };

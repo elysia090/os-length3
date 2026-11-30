@@ -137,6 +137,15 @@ are allowed, and the 48-entry ordinary typedef table is shared with
 the existing pair aliases; struct tags are separate. Block typedefs,
 shadowing, pointer/array declarators and wider types are outside
 this subset. Typedef spelling does not change the generated ABI.
+Explicit `(int)`, `(unsigned [int])`, and scalar-typedef casts
+can reinterpret a previously supported 32-bit expression whose producer
+already establishes the result word: literals, scalar loads or member
+reads, unary/binary operations and increments/decrements. The cast
+sets the type for consuming operations, evaluates its operand once and
+is not an lvalue. It does not change the word on the pinned x86-64
+profile. Direct call, assignment and conditional-expression results
+are outside this cast corridor, as are pointer, wider, void and
+aggregate conversions and scalar compound literals.
 The shared preprocessor accepts nested quoted headers rooted beside the
 source, `#pragma once`, and bounded object-like macros. A replacement
 can be empty, one integer spelling of at most 15 bytes or, in a
