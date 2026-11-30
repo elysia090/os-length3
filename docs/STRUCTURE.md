@@ -13,6 +13,7 @@ translate a program with Sods independently of Why.
 | `why/shipto/` | Why's Remote clients and synchronization adapters. The hosted service in `why/shipto/remote/` shares SSH scope values and release pins with the product. The clients and service do not import each other’s implementations. |
 | `ricebox/distribution/` | The neutral distribution: package recipes, native archive, web layers, and their execution and delivery adapters. See the [distribution guide](../ricebox/distribution/README.md). |
 | `ricebox/sods/` | The translator and its ABI, the guest Linux services, and porting interfaces. See the [public entry points and target table](../ricebox/sods/README.md). |
+| `ricebox/cozaic/` | A limited-C compiler boundary, targeting Linux x86-64 ELF from a native or browser host; it does not execute the artifact. |
 | `ricebox/muk/` | The native Linux OCI runner. Its external interface is an OCI bundle and a process, not a library or a root distribution. |
 | `ricebox/you/` | Directory history and tree search commands. |
 | `ricebox/otter/` | Command help and pinned package acquisition. Catalogs and downloads are independent of distribution assembly. |
