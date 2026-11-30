@@ -174,6 +174,57 @@ def pack(depth):
 for _ in range(4):
     same(variadic_definitions+(''.join(pack(3)+'\n' for _ in range(32))).encode())
 
+stringify_definitions = b"""#define S(x) #x
+#define X(x) S(x)
+#define V(...) #__VA_ARGS__
+#define VX(...) V(__VA_ARGS__)
+#define TWOS(x) #x #x
+#define MIX(x) #x x #x
+#define ID(x) x
+#define PASS(x) ID(#x)
+#define NEST(x) S(#x)
+#define DIG(x) %:x
+#define SEP(a,b) S(a+b)
+#define NSEP(x) SEP(x,3)
+#define E()
+#define P() z E()
+#define Z
+#define N 7u
+#define ARGWRONG(x) x
+#define DISCARD(x) 6
+#define LAZY(x) DISCARD(#x)
+"""
+same(stringify_definitions+br"""S(N) X(N) TWOS(N) MIX(N)
+S(/**/ /* empty */) S(  a/**/+  b  )
+S( "a  b\\c\"" '\n' '"' L'a' u8"tag" )
+S("\u03B1") S(##) DIG(a=b) DIG()
+S(ARGWRONG(1,2)) LAZY(S(BAD(1,2)))
+V() V(,) V(a , b, c) V(a/**/,/**/b)
+#define T(x,...) #x #__VA_ARGS__
+T( x , ) T( , (b,c), d)
+PASS("p") NEST(a/**/+b) X(V()) VX(N, X(N))
+X(a E()+b) X(a+E() b) X(a+Z+b) X(a+P()+b)
+SEP(P(),3) NSEP(P()) SEP(E() x E(), 3)
+X(P() E()P()) X(ID(E() x E())+b)
+#if 0
+#define REJECT(x) # nonparam
+#endif
+""")
+
+def spelled(depth):
+    if not depth or rng.randrange(4) == 0:
+        return rng.choice(('E()', 'P()', 'Z', 'N', '7u', 'beta', '"a  b"', "'('", 'call(1,2)'))
+    x = spelled(depth-1)
+    if rng.randrange(3) == 0:
+        return rng.choice(('ID(%s)', 'PASS(%s)', 'NEST(%s)', 'MIX(%s)', '(%s)')) % x
+    y = spelled(depth-1)
+    a, b = (rng.choice(('', ' ', '\t', '/**/', '/**/  ')) for _ in range(2))
+    return rng.choice(('(%s+%s)', 'SEP(%s,%s)', 'VX(%s,%s)', 'V(%s,%s)')) % (x+a,b+y)
+
+for _ in range(6):
+    same(stringify_definitions+(''.join(rng.choice(('X(%s)\n','V(%s)\n','VX(%s)\n','NEST(%s)\n'))
+                               % spelled(3) for _ in range(32))).encode())
+
 # The package's variadic-only definition is real CPP input, not a
 # claim to compile the surrounding header or the resulting attribute.
 if a.reference_root:
@@ -181,6 +232,10 @@ if a.reference_root:
     source = re.findall(rb'^#define __fortify_access\(\.\.\.\) [^\n]+', fortify, re.M)
     assert len(source) == 1
     same(source[0]+b'\n__fortify_access(read_only,1,2)\n')
+    ssl = (root/'usr/include/openssl/macros.h').read_bytes()
+    source = re.findall(rb'^#define OPENSSL_MSTR(?:_HELPER)?\(x\) [^\n]+', ssl, re.M)
+    assert len(source) == 2
+    same(b'\n'.join(source)+b'\n#define VERSION 0x301u\nOPENSSL_MSTR(VERSION) OPENSSL_MSTR_HELPER(VERSION)\n')
 
 # Delimiter validation still sees an ignored tail. It uses no tape
 # storage, so this succeeds even past the retained-token capacity.
@@ -194,6 +249,16 @@ r=run(cozaic+flags, data=changed, status=1, settings=clean)
 assert not r.stdout and b'unterminated function macro invocation on this line' in r.stderr
 r=run(cozaic+flags, data=b'#define PACK(...) __VA_ARGS__\nPACK('+wide+b')\n', status=1, settings=clean)
 assert not r.stdout and b'function macro token capacity exceeded' in r.stderr
+long_argument=b'"'+b'a'*72000+b'"'
+same(stringify_definitions+b'LAZY('+long_argument+b')\n')
+single = run(cozaic+flags, data=stringify_definitions+b'S('+long_argument+b')\n', settings=clean).stdout.strip()
+assert single==b'"\\"'+long_argument[1:-1]+b'\\""'
+for body, expected in (
+    (b'#define BIG(x) #x #x\nBIG(', b'expanded source exceeds 128 KiB'),
+    (b'#define BIG(x) ID(#x) ID(S(#x))\nBIG(', b'intermediate stringification exceeds 128 KiB'),
+):
+    r = run(cozaic+flags, data=stringify_definitions+body+long_argument+b')\n', status=1, settings=clean)
+    assert not r.stdout and expected in r.stderr, r.stderr
 
 for invalid in (
     b'#define F(x,...) x\nF(7)\n',
@@ -202,6 +267,9 @@ for invalid in (
     b'#define F(...,x) x\n',
     b'#define F(...) __VA_OPT__(1)\n',
     b'#define F(x) __VA_ARGS__\n',
+    b'#define S(x) #\n',
+    b'#define S(x) %: nonparam\n',
+    b'#define S(x) #(x)\n',
 ):
     run(gcc+flags, data=invalid, status=1)
 
@@ -289,13 +357,17 @@ int main(void) { printf("%d %d %u\n", range_width(), dropped(), variadic_value()
         (b'#define F(...,x) x\n', b"expected ')' after variadic macro ellipsis"),
         (b'#define F(...) __VA_OPT__(1)\n', b'__VA_OPT__ is unsupported in C11 mode'),
         (b'#define F(x) __VA_ARGS__\n', b'__VA_ARGS__ requires a variadic macro replacement'),
-        (b'#define F(x,...) x , ## __VA_ARGS__\n', b'stringification and token pasting'),
+        (b'#define F(x,...) x , ## __VA_ARGS__\n', b'macro token pasting is unsupported'),
         (b'__VA_ARGS__\n', b'__VA_ARGS__ requires a variadic macro replacement'),
         (b'#if defined(__VA_ARGS__)\n#endif\n', b'__VA_ARGS__ requires a variadic macro replacement'),
         (b'#ifdef __VA_ARGS__\n#endif\n', b'__VA_ARGS__ requires a variadic macro replacement'),
         (b'#define DROP(...) 0\nDROP(__VA_ARGS__)\n', b'__VA_ARGS__ requires a variadic macro replacement'),
-        (b'#define F(x) #x\n', b'stringification and token pasting'),
-        (b'#define F(x) x ## x\n', b'stringification and token pasting'),
+        (b'#define F(x) # not_a_parameter\n', b"macro '#' must precede a parameter"),
+        (b'#define F(x) #\n', b"macro '#' must precede a parameter"),
+        (b'#define F(x) x ## x\n', b'macro token pasting is unsupported'),
+        (b'#define F(x) x %:%: x\n', b'macro token pasting is unsupported'),
+        (br'#define F(x) #x'+b'\n'+br'F(\n)'+b'\n', b'backslash outside a literal in a stringified argument is unsupported'),
+        (b'#define F(x) #x\nint f(void){return F(alpha);}\n', b'character outside limited-C token grammar'),
         (b'#define F(x,x) x\n', b'duplicate function macro parameter'),
         (b'#define F(x,y) x\nF(1)\n', b'too few function macro arguments'),
         (b'#define F(x) x\nF(1,2)\n', b'too many function macro arguments'),
@@ -313,5 +385,40 @@ int main(void) { printf("%d %d %u\n", range_width(), dropped(), variadic_value()
         assert [(w/n).read_bytes() for n in ('macros.o', 'macros.d')] == previous
     assert not list(w.rglob('.cozaic-*.tmp'))
 
-print(f'PASS: GCC {version} C11 tokens, 192 fixed/128 variadic nested probes; '
-      f'Make rebuilds ISODCL {2*(hi-lo+1)}→{2*(hi-lo+5)} and variadic 35→39; rejection preserves outputs')
+# Exercise an actual Make PP pipeline without presuming Cozaic can
+# lower C string values. The linked values use the external C compiler.
+with tempfile.TemporaryDirectory(prefix='cozaic-stringification-') as tmp:
+    for name, cc in (('candidate', cozaic), ('reference', gcc)):
+        w = Path(tmp)/name
+        (w/'local').mkdir(parents=True)
+        for rel in ('stringify.c', 'local/stringify.h'):
+            shutil.copyfile(fixture/rel, w/rel)
+            os.utime(w/rel, (epoch, epoch))
+        (w/'Makefile').write_text('''labels: labels.i verify.c
+	$(LINKER) -o $@ -x cpp-output $< -x c verify.c
+labels.i: stringify.c local/stringify.h
+	$(COMPILER) -E -P $< > $@
+''')
+        (w/'verify.c').write_text('''#include <stdio.h>
+extern const char *const labels[];
+int main(void) { puts(labels[0]); puts(labels[1]); }
+''')
+        os.utime(w/'verify.c', (epoch, epoch))
+        cmd = [make, '-rR', '--no-print-directory', 'labels',
+               'COMPILER='+shlex.join(cc), 'LINKER='+oracle]
+        run(cmd, w)
+        run([*cmd, '-q'], w)
+        assert run(['./labels'], w).stdout == b'LABEL_NUMBER\n7u\n'
+        for file in ('labels.i', 'labels'):
+            os.utime(w/file, (epoch+1, epoch+1))
+        header = w/'local/stringify.h'
+        header.write_text(header.read_text().replace('LABEL_NUMBER 7u','LABEL_NUMBER 9u'))
+        os.utime(header, (epoch+2, epoch+2))
+        run([*cmd, '-q'], w, status=1)
+        run(cmd, w)
+        run([*cmd, '-q'], w)
+        assert run(['./labels'], w).stdout == b'LABEL_NUMBER\n9u\n'
+
+print(f'PASS: GCC {version} C11 tokens, 192 fixed/128 variadic/192 stringified nested probes; '
+      f'Make rebuilds ISODCL {2*(hi-lo+1)}→{2*(hi-lo+5)}, variadic 35→39 and spelling 7u→9u; '
+      'rejection preserves outputs')

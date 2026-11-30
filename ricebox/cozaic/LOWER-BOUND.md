@@ -819,3 +819,106 @@ witness. The shared browser fixture uses the real Worker
 preprocessor, compares the ELF and dependencies with the native
 CLI, checks omission diagnostics at the original header location,
 and repeats the valid request after rejection.
+
+## C11 stringification to the owned output
+
+**Observation and distinction.** Within the existing one-line
+ASCII grammar, `#` and `%:` take a named parameter or
+`__VA_ARGS__` and produce one ordinary string-literal
+preprocessing token. See [WG14 N1570 §6.10.3.2](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf)
+and [GCC stringizing](https://gcc.gnu.org/onlinedocs/cpp/Stringizing.html).
+If `N` expands to `7u`, the direct quote `S(N)` gives
+`"N"`, but a wrapper with ordinary substitution gives
+`"7u"`. A quote-only argument requires zero normal prescans,
+and can contain an otherwise invalid invocation. Exact
+spelling matters independently of the later token value:
+`S(7)` and `S(07)` differ. The same-length inputs
+`S(a+x   )` and `S(a+ x  )` have the same preprocessing
+tokens but different quoted text. A cold exact observer must
+distinguish each independently variable spelling byte and
+gap, not retain every comment byte or inspect already
+indexed data a second time.
+
+**Construction.** Keep separate quote and ordinary-use masks
+inside the same replacement record. Retain the original cursor
+for quotes and prescan only ordinary occurrences. Trim leading
+and trailing boundary events; inside the string, collapse every
+actual whitespace/comment run to one space. Synthetic printer
+spacing is not whitespace evidence: an empty replacement can
+leave `"a++b"` from `X(a+Z+b)` even though the printer would
+separate two `+` tokens outside a quote.
+
+Carry virtual spacing as a small boundary map: states 0, 1,
+2 mean unset, selected no-gap, and selected gap. A boundary
+selects only from unset; a fence clears selected no-gap, not
+selected gap. The generating maps are
+`I=(0,1,2)`, `N=(1,1,2)`, `Y=(2,1,2)`,
+and `F=(0,0,2)`, with closure adding `Y;F=(2,0,2)` and
+`F;Y=(2,2,2)`. This suffices to compose segment effects;
+when still unset use the next token's lexical spacing. Only
+two non-absorbing output states need encoding. Distinct maps
+can be distinguished by entering a state where they differ
+and consuming a token with lexical gap 0 or 1. This makes
+no claim of minimal instructions.
+
+**Byte bound and attainer.** A contiguous owned final span
+has exactly `M = 2 + Σ spelling bytes + Σ internal gaps + Σ escapes`
+logical bytes, where escapes count quotes/backslashes in
+string or character tokens. The span must define all M bytes;
+the bound is scoped to this textual output, not physical
+instructions or a different borrowed representation. For
+nested escaping before a quote or backslash, the count
+`k_(j+1) = 2*k_j + 1` with `k_0 = 0` yields
+`k_j = 2^j - 1`. Emit that run directly rather than constructing
+each inner string and copying it again. The first final-only
+render writes the actual compiler-output tail and commits its
+source span; repeated references reuse the completed spelling.
+A quoted token retained past its producing frame can require
+one stable intermediate spelling in the existing contiguous
+tape contract, occupying bounded 128 KiB scratch space with
+no per-invocation clearing. A dropped generated token needs
+zero spelling stores. Parsing, metadata, and source-map work
+remain distinct. No wall-time claim is made.
+
+**Witness.** The actual native `-E -P` entry uses:
+
+```c
+#define Q(x) #x
+#define R(x) Q(#x)
+#define D(x) #x #x
+#define ID(x) x
+#define F(x) ID(#x)
+#define KEEP(x) 6
+#define LAZY(x) KEEP(#x)
+Q(a/**/+ "b\\c" '\n')
+R(x)
+D(N)
+F(z)
+LAZY(ignored)
+```
+
+The first interval has 12 original spelling bytes, three gaps,
+five added backslashes and two delimiters: 22 bytes. The
+second writes seven final bytes without an intermediate.
+`D(N)` emits two three-byte strings and spells once;
+`F(z)` uses three intermediate and three final bytes.
+The discarded quote generates no string, and its parent
+emits only the one-byte `6`. Native coverage and emit/span
+wrappers see direct commits 22/7/3, normal emits 3/3/1,
+five render entries, 35 freshly rendered bytes (32 final,
+three intermediate) and seven additional emitted bytes.
+In the uninstrumented GCC 14.2 native build, the fresh route
+calls the destination, renderer and commit at
+`0xa462`, `0xa4af` and `0xa4f4`; the escape-run shift is
+at `0x8eb0`, and the run is filled by the write at `0x8ed1`
+before the ending-byte store at `0x8e7a`.
+
+Strict pinned GCC compares fixed/variadic raw and expanded
+spellings, 192 seeded quote cases and real OpenSSL macro
+bodies. The Make PP pipeline keeps the unexpanded label
+and changes the expanded value 7u→9u; the external linker
+and compiler consume the CPP result. The browser harness
+uses the existing preprocessor exports and checks the same
+bytes, locations and dependencies as the CLI. It also checks
+that the later C parser still rejects a generated string
+in object mode at its invocation.

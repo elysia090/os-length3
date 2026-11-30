@@ -170,6 +170,17 @@ defined with `-D`. Invocations that cross the end of a replacement list
 into its surrounding source are rejected. The condition subset and
 ordinary object macro bounds remain unchanged.
 
+In a function macro replacement, `#parameter` (or `%:parameter`)
+produces one ordinary string-literal preprocessing token from the
+unexpanded argument. A wrapper may expand through ordinary substitution
+before stringifying. The same rule applies to `#__VA_ARGS__` and
+preserves its separating commas. The string has no surrounding
+whitespace, one space per internal run of whitespace/comments, and
+quotes/backslashes in embedded literals escaped. An operator without
+a parameter or a standalone backslash in rendered input is rejected.
+The generated token maps to the invocation, not to new source columns.
+This is shared preprocessing support, not C string-value code generation.
+
 Writable and const 32-bit external data use ELF object symbols and
 GOT-relative references. Definitions require an explicit integer literal.
 The tests link GCC and Cozaic definitions and references in both
@@ -181,7 +192,7 @@ assignment and member access are tested both directions with GCC.
 
 This does not implement system headers, `-I`, GNU named or omitted
 variadic arguments, GNU comma elision, C23 `__VA_OPT__`,
-stringification, token pasting, arithmetic/bitwise/shift/character
+token pasting, arithmetic/bitwise/shift/character
 constants/`?:` in conditions, or the rest of the conditional grammar;
 `#elifdef`/`#elifndef` and recursive includes
 (including guarded cycles) are also unsupported. General preprocessing, general aggregate ABI,

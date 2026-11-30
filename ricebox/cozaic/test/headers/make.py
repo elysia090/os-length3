@@ -94,6 +94,7 @@ shutil.copy(case/'macros.o',out/'macros.o')
 observed(str(runner),'-c','variadic.c','-MMD')
 assert (case/'variadic.d').read_text()=='variadic.o: variadic.c local/variadic.h\n'
 shutil.copy(case/'variadic.o',out/'variadic.o')
+(out/'stringify.i').write_text(observed(str(runner),'-E','-P','stringify.c'))
 r['diagnostics']=diag;r['retainedOutputs']=True
 r['objects']={'before':first,'after':sh('main.o')}
 (out/'native.json').write_text(json.dumps(r,indent=2)+'\n')

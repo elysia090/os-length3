@@ -3,7 +3,7 @@
 #include "preprocess.h"
 #include "condition.h"
 unsigned char *compiler_input(void);
-enum { CAP=128*1024, RAW=256*1024, FILES=PP_FILES, DEPTH=16, GROUPS=64, MAP=4096, MAC=PP_MACRO_CAP, MAC_NAME=64 };
+enum { CAP=PP_TEXT_CAP, RAW=256*1024, FILES=PP_FILES, DEPTH=16, GROUPS=64, MAP=4096, MAC=PP_MACRO_CAP, MAC_NAME=64 };
 #define NO_FILE ((U32)-1)
 enum { SKIP_TAKEN=128, SKIP_LEVEL=127 };
 enum Predicate { NO_PREDICATE, TEST_DEFINED, TEST_UNDEFINED, TEST_EXPRESSION };
@@ -39,21 +39,29 @@ static void error(U32 file,U32 off,const char *msg){
     if(!err){diag_file=file;diag_off=off;err=msg;}
     status=PP_ERROR;
 }
-static void put(const U8 *p,U32 n,U32 file,U32 off,int literal){
-    if(!n||err)return;
-    if(n>CAP-nout){error(file,off,"expanded source exceeds 128 KiB");return;}
+static U8 *append(U32 n,U32 file,U32 off,int literal){
+    if(!n||err)return 0;
+    if(n>CAP-nout){error(file,off,"expanded source exceeds 128 KiB");return 0;}
     Span *s=ns?spans+ns-1:0;
     if(s&&s->file==file&&s->literal==literal&&s->off+(literal?s->hi-s->lo:0)==off)s->hi+=n;
     else {
-        if(ns==MAP){error(file,off,"too many source locations");return;}
+        if(ns==MAP){error(file,off,"too many source locations");return 0;}
         spans[ns++]=(Span){nout,nout+n,file,off,literal};
     }
-    copy(compiler_input()+nout,p,n);nout+=n;
+    U8 *start=compiler_input()+nout;
+    nout+=n;
+    return start;
+}
+static void put(const U8 *p,U32 n,U32 file,U32 off,int literal){
+    U8 *start=append(n,file,off,literal);
+    if(start)copy(start,p,n);
 }
 int pp_macro_emit(const U8 *p,U32 n,U32 file,U32 off,int literal){
     put(p,n,file,off,literal);
     return !err;
 }
+U8 *pp_macro_output(U32 *room){*room=CAP-nout;return compiler_input()+nout;}
+int pp_macro_commit(U32 n,U32 file,U32 off){return append(n,file,off,0)!=0;}
 void pp_macro_error(U32 file,U32 off,const char *reason){error(file,off,reason);}
 static int by_name(const U8 *p,U32 n){
     for(U32 i=0;i<nmac;i++)if(macros[i].name_n==n&&equal(macros[i].name,p,n))return (int)i;

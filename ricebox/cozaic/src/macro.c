@@ -1,29 +1,35 @@
 /* Argument prescan and replacement rescan over token references.
- * The raw source and replacement plan live for the translation unit. Only
- * used argument results need a token tape; final text goes to pp_macro_emit. */
+ * Ordinary uses consume expanded tokens; # observes the unexpanded view. */
 #include "macro.h"
 enum { NAMED_PARAMS=8, ARG_SLOTS=NAMED_PARAMS+1, BODY_TOKENS=160,
        PLAN_TOKENS=16384, TAPE_TOKENS=8192, EXP_DEPTH=32 };
-enum Kind { IDENTIFIER, NUMBER, LITERAL, PUNCT };
+enum Kind { IDENTIFIER, NUMBER, LITERAL, PUNCT, STRINGIFIED };
+enum Flag { VERBATIM=1, BLOCKED=2, SPACE=4 };
 
+typedef struct Quote Quote;
 typedef struct {
-    const U8 *text;
+    union { const U8 *text; Quote *quote; };
     U32 length,origin;
-    U8 kind,literal,blocked;
+    U8 kind,flags,pads;
 } Token;
 typedef struct {
     const U8 *text;
     U32 length;
-    U8 kind,param; /* zero for a literal body token; otherwise one-based */
+    U8 kind,param,space; /* param is zero for an unbound body token */
 } Plan;
 typedef struct { Token tok; U32 next; } Node;
 typedef struct { U32 head,tail; } List; /* indices are one-based */
+typedef struct { U32 head; U8 trailing; } Expanded;
 typedef struct {
     const Function *fn; /* null for a bounded slice of one token tape */
-    const U32 *expanded;
+    const Expanded *expanded;
+    Quote *quotes;
     U32 pos,node,remaining,origin;
+    U8 pads,after_arg,trim;
 } Cursor;
-typedef struct { List tape; Token last; U32 count; int final; } Sink;
+struct Quote { const Cursor *raw; const U8 *text; U32 length; };
+typedef struct { List tape; Token last; U32 count; U8 final,pads; } Sink;
+typedef struct { U8 *p; U32 room; } Writer;
 typedef struct { const U8 *text; U32 length; } Name;
 typedef struct { U32 file,bad; const char *reason; } Context;
 
@@ -31,11 +37,30 @@ static Plan plans[PLAN_TOKENS];
 static U32 nplans;
 static Node tape[TAPE_TOKENS];
 static U32 ntape;
+static U8 quoted_bytes[PP_TEXT_CAP];
+static U32 nquoted;
 static U32 disabled[PP_MACRO_CAP/32];
 
 _Static_assert(sizeof(Function)<=PP_MACRO_TEXT&&ARG_SLOTS<=16&&
                BODY_TOKENS<256&&PP_MACRO_CAP%32==0,
                "fixed template and active-set representation");
+_Static_assert(sizeof(Token)<=2*sizeof(void*)+8&&sizeof(Plan)<=sizeof(void*)+8,
+               "gap provenance fits existing token and template records");
+
+/* A boundary can select a gap, or release a selected no-gap.
+ * The selected gap is absorbing. The two other outputs XOR with
+ * their input states to encode the identity map by zero. */
+enum { NO_PAD, NO_GAP, GAP, PAD_FENCE=4 };
+static U8 pad(U8 gap){return gap?GAP:NO_GAP;}
+static U8 apply_pad(U8 map,U8 state){
+    return state==GAP?GAP:state^((map>>(2u*state))&3u);
+}
+static U8 then_pad(U8 a,U8 b){
+    if(!a)return b;
+    if(!b)return a;
+    return apply_pad(b,apply_pad(a,NO_PAD))|
+           ((apply_pad(b,apply_pad(a,NO_GAP))^NO_GAP)<<2);
+}
 
 static void fail(Context *c,U32 at,const char *why){
     if(!c->reason){c->bad=at;c->reason=why;}
@@ -44,7 +69,7 @@ static int equal(const U8 *a,const U8 *b,U32 n){
     for(U32 i=0;i<n;i++)if(a[i]!=b[i])return 0;
     return 1;
 }
-static int punct(Token t,U32 p){return t.length==1&&t.text[0]==p;}
+static int punct(Token t,U32 p){return t.kind==PUNCT&&t.length==1&&t.text[0]==p;}
 static int ellipsis(Token t){
     return t.kind==PUNCT&&t.length==3&&t.text[0]=='.'&&t.text[1]=='.'&&t.text[2]=='.';
 }
@@ -107,7 +132,8 @@ static U32 punct_size(const U8 *p,U32 a,U32 end){
     return 1;
 }
 static int raw_token(Context *c,const U8*p,U32*pos,U32 end,Token*out){
-    U32 a=*pos;
+    const U32 start=*pos;
+    U32 a=start;
     for(;;){
         a=space(p,a,end);
         if(a==end||line_comment(p,a,end)){*pos=end;return 0;}
@@ -134,7 +160,8 @@ static int raw_token(Context *c,const U8*p,U32*pos,U32 end,Token*out){
     }else stop=a+punct_size(p,a,end);
     if(!stop){fail(c,a,"unterminated literal in macro tokens");return 0;}
     *pos=stop;
-    *out=(Token){.text=p+a,.length=stop-a,.origin=a,.kind=(U8)kind,.literal=1};
+    *out=(Token){.text=p+a,.length=stop-a,.origin=a,.kind=(U8)kind,
+                 .flags=VERBATIM|(a!=start?SPACE:0)};
     return 1;
 }
 void pp_macro_reset(void){
@@ -180,8 +207,15 @@ const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad){
         }
     }
     while(raw_token(&c,p,&a,end,&t)){
-        if(t.text[0]=='#'||(t.length>=2&&t.text[0]=='%'&&t.text[1]==':')){
-            fail(&c,t.origin,"macro stringification and token pasting are unsupported");break;
+        const int digraph=t.kind==PUNCT&&t.text[0]=='%'&&t.length>=2&&t.text[1]==':';
+        if((t.kind==PUNCT&&t.text[0]=='#'&&t.length==2)||(digraph&&t.length==4)){
+            fail(&c,t.origin,"macro token pasting is unsupported");break;
+        }
+        const U32 op=t.origin;
+        const U8 before=f.count?(t.flags&SPACE):0;
+        const int quote=punct(t,'#')||digraph;
+        if(quote&&!raw_token(&c,p,&a,end,&t)){
+            fail(&c,op,"macro '#' must precede a parameter");break;
         }
         if(f.count==BODY_TOKENS||nplans==PLAN_TOKENS){
             fail(&c,first,"function macro template capacity exceeded");break;
@@ -193,9 +227,13 @@ const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad){
             else if(special!=PP_NOT_VA){fail(&c,t.origin,pp_va_error(special));break;}
             else for(U32 i=0;i<f.named;i++)if(params[i].length==t.length&&
                equal(params[i].text,t.text,t.length)){param=i+1u;break;}
-            if(param)f.used|=1u<<(param-1u);
         }
-        plans[nplans++]=(Plan){t.text,t.length,t.kind,(U8)param};
+        if(quote&&!param){fail(&c,op,"macro '#' must precede a parameter");break;}
+        if(param){
+            const U32 bit=1u<<(param-1u);
+            if(quote)f.quoted|=bit;else f.used|=bit;
+        }
+        plans[nplans++]=(Plan){t.text,t.length,quote?STRINGIFIED:t.kind,(U8)param,before};
         f.count++;
     }
     if(c.reason){nplans=f.first;*bad=c.bad;return c.reason;}
@@ -213,17 +251,34 @@ static U32 push(Context *c,List *list,Token t){
 }
 static int read(Cursor *r,Token *out){
     if(!r->remaining)return 0;
+    U8 before;
     for(;;){
         if(r->node){
             const Node *n=tape+r->node-1;
-            *out=n->tok;r->node=n->next;break;
+            *out=n->tok;r->node=n->next;
+            before=r->pads;r->pads=r->node?0:r->after_arg;
+            break;
         }
         if(!r->fn||r->pos==r->fn->count)return 0;
         const Plan *p=plans+r->fn->first+r->pos++;
-        if(p->param){r->node=r->expanded[p->param-1];continue;}
-        *out=(Token){.text=p->text,.length=p->length,.origin=r->origin,.kind=p->kind};
+        if(p->kind==STRINGIFIED){
+            *out=(Token){.quote=r->quotes+p->param-1,.origin=r->origin,
+                         .kind=STRINGIFIED,.flags=p->space};
+        }else if(p->param){
+            const Expanded *arg=r->expanded+p->param-1;
+            r->pads=then_pad(r->pads,pad(p->space));
+            r->after_arg=then_pad(arg->trailing,PAD_FENCE);
+            r->node=arg->head;
+            if(!r->node)r->pads=then_pad(r->pads,r->after_arg);
+            continue;
+        }else *out=(Token){.text=p->text,.length=p->length,.origin=r->origin,
+                          .kind=p->kind,.flags=p->space};
+        before=r->pads;r->pads=0;
         break;
     }
+    /* Argument windows exclude leading/trailing boundary events. */
+    out->pads=r->trim?0:then_pad(before,out->pads);
+    r->trim=0;
     r->remaining--;
     return 1;
 }
@@ -234,7 +289,7 @@ static int consume_open(Cursor *r){
     *r=next;
     return 1;
 }
-static int may_call(Token t){return t.kind==IDENTIFIER&&!t.blocked;}
+static int may_call(Token t){return t.kind==IDENTIFIER&&!(t.flags&BLOCKED);}
 static int boundary(Context*c,Token t){
     const Replacement *r=pp_replacement(t.text,t.length);
     if(!r||!pp_is_function(r))return 1;
@@ -242,7 +297,7 @@ static int boundary(Context*c,Token t){
     return 0;
 }
 static int needs_gap(Token a,Token b){
-    const U32 u=a.text[a.length-1],v=b.text[0];
+    const U32 u=a.text[a.length-1],v=b.kind==STRINGIFIED?'"':b.text[0];
     if(a.kind==IDENTIFIER){
         return ident(v)||dec(v)||
                ((v=='"'||v=='\'')&&literal_prefix(a.text,a.length,(U8)v));
@@ -262,14 +317,92 @@ static int needs_gap(Token a,Token b){
     for(U32 i=0;i<b.length&&n<sizeof(sample);i++)sample[n++]=b.text[i];
     return punct_size(sample,0,n)>a.length;
 }
+static int write_span(Writer *w,const U8 *p,U32 n){
+    if(n>w->room)return 0;
+    for(U32 i=0;i<n;i++)w->p[i]=p[i];
+    w->p+=n;w->room-=n;
+    return 1;
+}
+static int write_byte(Writer *w,U8 c,U32 layers){
+    /* A quote or backslash gains 2^k-1 backslashes after k layers.
+     * Write the composed escapes without intermediate text. */
+    if(!w->room||layers>=32)return 0;
+    const U32 n=c=='\\'||c=='"'?1u<<layers:1;
+    if(n>w->room)return 0;
+    U8 *p=w->p;
+    for(U32 i=1;i<n;i++)p[i-1]='\\';
+    p[n-1]=c;
+    w->p=p+n;w->room-=n;
+    return 1;
+}
+static int write_literal(Writer *w,const U8 *p,U32 n,U32 layers){
+    for(U32 i=0;i<n;i++)if(!write_byte(w,p[i],layers))return 0;
+    return 1;
+}
+static int write_quote(Context *c,Writer *w,Cursor r,U32 layers){
+    if(!write_byte(w,'"',layers))return 0;
+    Token t;
+    int first=1;
+    while(read(&r,&t)){
+        const U8 selected=apply_pad(t.pads,NO_PAD);
+        if(!first&&(selected==GAP||(selected==NO_PAD&&(t.flags&SPACE)))&&
+           !write_byte(w,' ',0))return 0;
+        first=0;
+        if(t.kind==STRINGIFIED){
+            const Quote *nested=t.quote;
+            if(nested->text){
+                if(!write_literal(w,nested->text,nested->length,layers+1))return 0;
+            }else if(!write_quote(c,w,*nested->raw,layers+1))return 0;
+        }else if(t.kind==LITERAL){
+            if(!write_literal(w,t.text,t.length,layers+1))return 0;
+        }else {
+            if(punct(t,'\\')){
+                fail(c,t.origin,"backslash outside a literal in a stringified argument is unsupported");
+                return 0;
+            }
+            if(!write_span(w,t.text,t.length))return 0;
+        }
+    }
+    return write_byte(w,'"',layers);
+}
+static int quote_token(Context *c,Token *t,int final){
+    Quote *q=t->quote;
+    const int fresh=!q->text;
+    if(fresh){
+        Writer w;
+        if(final)w.p=pp_macro_output(&w.room);
+        else w=(Writer){quoted_bytes+nquoted,PP_TEXT_CAP-nquoted};
+        U8 *const start=w.p;
+        const U32 room=w.room;
+        if(!write_quote(c,&w,*q->raw,0)){
+            fail(c,t->origin,final?"expanded source exceeds 128 KiB":"intermediate stringification exceeds 128 KiB");
+            return 0;
+        }
+        q->text=start;q->length=room-w.room;
+        if(!final)nquoted+=q->length;
+    }
+    t->text=q->text;t->length=q->length;t->kind=LITERAL;
+    if(!final)return 1;
+    return fresh?pp_macro_commit(t->length,c->file,t->origin):
+                 pp_macro_emit(t->text,t->length,c->file,t->origin,0);
+}
 static int emit(Context*c,Sink*s,Token t){
-    if(s->final){
-        static const U8 gap=' ';
-        if((s->count&&needs_gap(s->last,t)&&!pp_macro_emit(&gap,1,c->file,t.origin,0))||
-           !pp_macro_emit(t.text,t.length,c->file,t.origin,t.literal)){
+    static const U8 gap=' ';
+    if(s->final&&s->count&&needs_gap(s->last,t)&&!pp_macro_emit(&gap,1,c->file,t.origin,0)){
+        fail(c,t.origin,"function macro output exceeds capacity");return 0;
+    }
+    if(t.kind==STRINGIFIED){
+        if(!quote_token(c,&t,s->final)){
             fail(c,t.origin,"function macro output exceeds capacity");return 0;
         }
-    }else if(!push(c,&s->tape,t))return 0;
+    }else if(s->final&&!pp_macro_emit(t.text,t.length,c->file,t.origin,(t.flags&VERBATIM)!=0)){
+        fail(c,t.origin,"function macro output exceeds capacity");return 0;
+    }
+    if(!s->final){
+        t.pads=then_pad(s->pads,t.pads);
+        if(!push(c,&s->tape,t))return 0;
+    }
+    s->pads=0;
     s->last=t;s->count++;
     return 1;
 }
@@ -310,7 +443,9 @@ static int collect(Context*c,Cursor *r,Cursor args[ARG_SLOTS],const Function *fn
         if(event==CONTENT){n++;continue;}
         const int save=complete(c,fn,arg,n,event,t.origin);
         if(save<=0)return !save;
-        if(fn->used&(1u<<arg)){args[arg]=start;args[arg].remaining=n;}
+        if((fn->used|fn->quoted)&(1u<<arg)){
+            args[arg]=start;args[arg].remaining=n;args[arg].trim=1;
+        }
         if(event==CLOSE)return 1;
         arg++;start=*r;n=0;
     }
@@ -318,21 +453,25 @@ static int collect(Context*c,Cursor *r,Cursor args[ARG_SLOTS],const Function *fn
 }
 static int substitute(Context*c,const Function *fn,const Cursor args[ARG_SLOTS],
                       U32 origin,Sink *out,U32 depth){
-    /* The plan only references set bits. No other result slots or
-     * initial token need construction; the first emit sets the tail. */
-    U32 expanded[ARG_SLOTS];
-    for(U32 i=0;i<argument_slots(fn);i++)if(fn->used&(1u<<i)){
-        Sink arg;
-        arg.tape=(List){0};arg.count=0;arg.final=0;
-        if(!expand(c,args[i],&arg,depth+1))return 0;
-        expanded[i]=arg.tape.head;
+    /* Only ordinary uses are prescanned. A quote retains the original
+     * cursor and is serialized upon an actual spelling observation. */
+    Expanded expanded[ARG_SLOTS];
+    Quote quotes[ARG_SLOTS];
+    for(U32 i=0;i<argument_slots(fn);i++){
+        const U32 bit=1u<<i;
+        if(fn->quoted&bit)quotes[i]=(Quote){.raw=args+i};
+        if(fn->used&bit){
+            Sink arg={0};
+            if(!expand(c,args[i],&arg,depth+1))return 0;
+            expanded[i]=(Expanded){arg.tape.head,arg.pads};
+        }
     }
     /* Do not disable the callee until its arguments are prescanned: a
      * same-name call in an argument remains independently eligible. */
     const U32 bit=1u<<(fn->slot&31u);
     U32 *set=disabled+(fn->slot>>5);
     *set|=bit;
-    Cursor body={.fn=fn,.expanded=expanded,.remaining=(U32)-1,.origin=origin};
+    Cursor body={.fn=fn,.expanded=expanded,.quotes=quotes,.remaining=(U32)-1,.origin=origin};
     const int ok=expand(c,body,out,depth+1);
     *set^=bit;
     return ok;
@@ -345,18 +484,24 @@ static int call(Context*c,const Function *fn,Cursor *r,Token name,Sink *out,U32 
 static int expand(Context *c,Cursor r,Sink *out,U32 depth){
     Token t;
     while(!c->reason&&read(&r,&t)){
-        if(t.kind==IDENTIFIER&&!t.blocked){
+        if(may_call(t)){
             const Replacement *v=pp_replacement(t.text,t.length);
             if(v){
                 if(!pp_is_function(v)){
-                    if(!v->size)continue;
-                    t.text=v->bytes;t.length=v->size;t.kind=NUMBER;t.literal=0;
+                    t.pads=then_pad(t.pads,pad(t.flags&SPACE));
+                    if(!v->size){
+                        out->pads=then_pad(out->pads,then_pad(t.pads,PAD_FENCE));
+                        continue;
+                    }
+                    t.text=v->bytes;t.length=v->size;t.kind=NUMBER;t.flags=0;
                 }else{
                     const U32 slot=v->fn.slot;
-                    if(disabled[slot>>5]&(1u<<(slot&31u)))t.blocked=1;
+                    if(disabled[slot>>5]&(1u<<(slot&31u)))t.flags|=BLOCKED;
                     else if(consume_open(&r)){
                         const U32 before=out->count;
+                        out->pads=then_pad(out->pads,then_pad(t.pads,pad(t.flags&SPACE)));
                         if(!call(c,&v->fn,&r,t,out,depth))return 0;
+                        out->pads=then_pad(out->pads,PAD_FENCE);
                         Cursor look=r;
                         if(out->count!=before&&may_call(out->last)&&consume_open(&look)&&!boundary(c,out->last))return 0;
                         continue;
@@ -366,6 +511,7 @@ static int expand(Context *c,Cursor r,Sink *out,U32 depth){
         }
         if(!emit(c,out,t))return 0;
     }
+    if(r.remaining)out->pads=then_pad(out->pads,r.pads);
     return !c->reason;
 }
 static int collect_raw(Context*c,const Function *fn,const U8*p,U32 *pos,U32 end,
@@ -379,15 +525,15 @@ static int collect_raw(Context*c,const Function *fn,const U8*p,U32 *pos,U32 end,
             if(why){fail(c,t.origin,why);return 0;}
         }
         const enum Split event=split(t,&depth,fn,arg);
-        const int used=(fn->used&(1u<<arg))!=0;
+        const int kept=((fn->used|fn->quoted)&(1u<<arg))!=0;
         if(event==CONTENT){
-            if(used&&!push(c,&list,t))return 0;
+            if(kept&&!push(c,&list,t))return 0;
             n++;
             continue;
         }
         const int save=complete(c,fn,arg,n,event,t.origin);
         if(save<=0)return !save;
-        if(used)args[arg]=(Cursor){.node=list.head,.remaining=n};
+        if(kept)args[arg]=(Cursor){.node=list.head,.remaining=n};
         if(event==CLOSE)return 1;
         arg++;list=(List){0};n=0;
     }
@@ -395,13 +541,12 @@ static int collect_raw(Context*c,const Function *fn,const U8*p,U32 *pos,U32 end,
 }
 int pp_macro_expand(const Replacement *r,const U8*p,U32 open,U32 end,U32 limit,
                     U32 file,U32 origin,U32 *after){
-    ntape=0;
+    ntape=nquoted=0;
     Context c={.file=file};
     U32 pos=open+1;
     Cursor args[ARG_SLOTS];
     if(collect_raw(&c,&r->fn,p,&pos,end,origin,args)){
-        Sink output;
-        output.count=0;output.final=1;
+        Sink output={.final=1};
         if(substitute(&c,&r->fn,args,origin,&output,0)&&output.count&&may_call(output.last)){
             U32 next;
             if(pp_macro_open(p,pos,end,limit,&next)!=0)boundary(&c,output.last);

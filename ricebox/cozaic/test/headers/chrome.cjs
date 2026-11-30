@@ -41,7 +41,7 @@ async function main(){
     w.postMessage(msg);
    });
   });
-  const req=(root,files)=>page.evaluate(m=>call(m),{root,files:files&&[...files]});
+  const req=(root,files,locate)=>page.evaluate(m=>call(m),{root,files:files&&[...files],locate});
   const ready=await req();
   if(ready.kind!=='ready')throw Error(JSON.stringify(ready));
   const results={}, diagnostics={};
@@ -139,6 +139,23 @@ async function main(){
   cp.execFileSync(process.env.CC||'cc',[vaDriver,vaObject,'-o',verifyVa]);
   cp.execFileSync(verifyVa);
   results.variadic={sha:h(vaBytes),deps:va.dependencies,bytes:vaBytes.length,actual:35};
+  const pp=fs.readFileSync(p.join(HEADER_NATIVE,'stringify.i'),'utf8');
+  const label='"alpha += beta"', at=pp.indexOf(label);
+  if(at<0)throw Error('missing literal');
+  const offsets=[at,at+1,at+label.length-1,pp.indexOf(',',at)];
+  const quoteDeps=['stringify.c','local/stringify.h'];
+  const sourceLine=sources.get('stringify.c').split('\n')[4];
+  const wantLocations=[5,5,5,sourceLine.lastIndexOf(',')+1]
+   .map(column=>({file:'stringify.c',line:5,column}));
+  const checkQuote=async()=>{
+   const quoted=await req('stringify.c',sources,offsets);
+   if(quoted.kind!=='preprocessed'||quoted.text!==pp||
+      quoted.dependencies.join('|')!==quoteDeps.join('|')||
+      JSON.stringify(quoted.locations)!==JSON.stringify(wantLocations))
+    throw Error(JSON.stringify(quoted));
+   return {sha:h(Buffer.from(pp)),bytes:Buffer.byteLength(pp),deps:quoteDeps,locations:quoted.locations};
+  };
+  results.stringify=await checkQuote();
   const variants={
    system:[[['main.c','#include <stdio.h>\n']],'only quoted'],
    escape:[[['main.c','#include "../nonexistent"\n']],'within the root'],
@@ -150,6 +167,10 @@ async function main(){
              'too many function macro arguments',{file:'bad.h',line:2,column:6}],
    macroRescan:[[['main.c','#define F(x) x\n#define A() F\nA()(1)\n']],
                'crossing a replacement boundary',{file:'main.c',line:3,column:1}],
+   malformedStringify:[[['main.c','#include "bad.h"\n'],['bad.h','#define STR(x) # nope\n']],
+                       "macro '#' must precede a parameter",{file:'bad.h',line:1,column:16}],
+   stringOutsideC:[[['main.c','#include "bad.h"\n'],['bad.h','#define STR(x) #x\nint f(void){ return STR(alpha); }\n']],
+                   'character outside limited-C token grammar',{file:'bad.h',line:2,column:21}],
    cycle:[[['main.c','#include "nested.h"\n'],['nested.h','#include "nested.h"\n']],'include cycle'],
    missing:[[['main.c','#include "not-provided.h"\n']],'missing supplied'],
    diag:[[['main.c','#include "bad.h"\n'],['bad.h','#define Y 4u\nunsigned f(void){return J;}']],
@@ -184,6 +205,7 @@ async function main(){
   const repeatVa=await req('variadic.c',sources);
   if(repeatVa.kind!=='object'||h(Buffer.from(repeatVa.object))!==results.variadic.sha)
    throw Error('stale variadic state after rejected input');
+  await checkQuote();
   const repeatCond=await req('conditions.c',sources);
   if(repeatCond.kind!=='object'||h(Buffer.from(repeatCond.object))!==results.conditions.sha)
    throw Error('stale conditional expression state after rejected input');
