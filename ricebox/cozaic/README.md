@@ -134,7 +134,8 @@ a line apart from horizontal whitespace. `#if` and `#elif`
 expressions also accept `/* ... */` comments that close on their
 logical line, including inside `defined` syntax. They act as token
 separators. Exact backslash-LF or backslash-CRLF may continue a
-`#if` or `#elif` expression after a complete directive head, provided
+`#if` or `#elif` expression after a complete directive head and
+outside a character literal, provided
 horizontal whitespace survives immediately on at least one side of
 each cut. Joining two tokens, splicing other directives or ordinary
 source, and crossing an unspliced newline in an active comment
@@ -145,8 +146,9 @@ it does not grant a virtual filesystem or invoke the Linux CLI. The
 standalone ABI harness also checks the raw compiler buffer entry point.
 
 The C11 conditional-expression subset is for feature flags and version
-gates: `defined name` or `defined(name)`, integers, defined and undefined
-identifier replacement, parentheses, unary `!` / `+` / `-` / `~`,
+gates: `defined name` or `defined(name)`, integers, ordinary byte
+character constants, defined and undefined identifier replacement,
+parentheses, unary `!` / `+` / `-` / `~`,
 arithmetic `*` / `/` / `%` / `+` / `-`, relational, equality,
 bitwise `&` / `^` / `|`, logical `&&` / `||`, and C11 `?:`.
 Empty replacements disappear; remaining
@@ -154,6 +156,11 @@ undefined identifiers are zero. Decimal, octal and hexadecimal literals
 with C11 integer suffixes are supported **inside conditions**. The target
 preprocessor evaluates signed/unsigned 64-bit values and rejects decimal
 literals above signed range without `U`, and values above unsigned range.
+An ordinary character literal here is one printable ASCII character
+or C11 simple, octal, or hexadecimal byte escape. Its value uses the
+fixed x86-64 ASCII/signed-char target profile, so `'\xff'` is `-1`.
+It cannot contain a line splice and is not an ordinary-source
+compiler or macro replacement extension.
 Unsigned arithmetic wraps at 64 bits. A live overflow or division
 by zero rejects at its operator. Both signed `INTMAX_MIN / -1`
 and `INTMAX_MIN % -1` reject (their quotient is unrepresentable).
@@ -222,8 +229,9 @@ assignment and member access are tested both directions with GCC.
 
 This does not implement system headers, `-I`, GNU named or omitted
 variadic arguments, GNU comma elision, C23 `__VA_OPT__`,
-shifts or character constants in conditions, or GNU omitted-middle
-`?:` and comma expressions in conditions;
+shifts, prefixed or multi-character literals, universal character names,
+GNU omitted-middle `?:`, and comma expressions in conditions;
+alternate execution character sets or signed-char flags are not supported.
 `#elifdef`/`#elifndef` and recursive includes
 (including guarded cycles) are also unsupported. General preprocessing, general aggregate ABI,
 tentative/array data definitions, assembly mode `-S`, linking, and C++

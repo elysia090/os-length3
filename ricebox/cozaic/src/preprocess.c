@@ -339,8 +339,9 @@ static Line framed_line(const U8 *p,U32 start,U32 first,U32 n,U32 *bad){
     Line line={first,head};
     for(U32 cut=head;cut!=line.end;){
         const U32 next=line.end+1;
-        /* At least one separator survives deletion. This keeps tokens
-         * and phase-3 comment delimiters contiguous in the raw view. */
+        /* At least one horizontal byte survives deletion. That
+         * prevents joins in token gaps; the condition scanner
+         * separately rejects cuts inside character literals. */
         if(bad&&(next==n||(!horizontal(p[next])&&
                          (cut==start||!horizontal(p[cut-1]))))){
             *bad=cut;

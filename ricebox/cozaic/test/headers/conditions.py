@@ -208,6 +208,18 @@ for subdir in ('include','install-tools/include'):
         compare(probe, [want], ['-U__STRICT_ANSI__','-U__GNU_LIBRARY__','-U__USE_GNU',
                                 *['-D'+d for d in defines]])
 
+# The musl contract explicitly branches on target plain-char signedness.
+# Preserve the real predicate and change one byte to distinguish its twin.
+char_gate = condition(headers/'limits.h', b'if', rb"'\xff' > 0")
+assert char_gate.count(rb'\xff') == 1
+probe = char_gate+b'\nunsigned_byte\n#else\nsigned_byte\n#endif\n'
+compare(probe, [b'signed_byte'])
+twin = probe.replace(rb'\xff', rb'\x7f')
+assert len(twin) == len(probe) and sum(a!=b for a,b in zip(twin,probe))==1
+compare(twin, [b'unsigned_byte'])
+assert run([*gcc, '-funsigned-char', *pp], source=probe).stdout.split() == [b'unsigned_byte']
+run([cozaic, '-funsigned-char', *pp], source=probe, status=2, settings=no_path)
+
 positives = (
     ('1 || 0 && 0', True), ('(1 || 0) && 0', False), ('0 == 1 < 2', False),
     ('0 == 1 == 0', True), ('2 < 1 < 3', True), ('!2 == 0', True),
@@ -264,6 +276,11 @@ positives = (
     ('0 && (1 ? (1 / 0) : (5 % 0))', False),
     ('1 || (1 ? 0 : (1U / 0))', True),
     ('0 ? 0 : '*64+'1', True),
+    (r"'\x80' == -128 && '\377' == -1 && '\000' == 0", True),
+    (r"(1 ? -1 : ('\xff' / 0)) < 0", True),
+    (r"1 || ('\xff' / 0)", True),
+    (r"'?'?('\t' == 9):'\x80'", True),
+    (r"'(' == 40 && ')' == 41 && ':' == 58 && '/' == 47", True),
 )
 data = b''.join(f'#if {expr}\nyes\n#else\nno\n#endif\n'.encode() for expr, _ in positives)
 compare(data, [b'yes' if yes else b'no' for _, yes in positives],
@@ -323,6 +340,20 @@ for merged in (b'1'+cut+b'2', b'1 &'+cut+b'& 1', b'1 /'+cut+b'* omitted */'):
     bad = run([cozaic,*pp], source=src, status=1, settings=no_path)
     assert not bad.stdout and b'retained whitespace' in bad.stderr
 compare(b'#if 1 ? /* selected */ 1 : '+cut+b' (1 / 0)\nchoice\n#endif\n', [b'choice'])
+compare(rb"#if L 'a' == 97"+b'\nchar_token\n#endif\n', [b'char_token'], ['-DL='])
+compare(b'#if '+cut+b" '\\x7f' > 0\nchar_after_cut\n#endif\n", [b'char_after_cut'])
+long_head = b"#if '\\x"
+long_hex = long_head+b'0'*32768+b"80' == -128\nlong_hex\n#endif\n"
+compare(long_hex, [b'long_hex'])
+long_twin = long_head+b'1'+long_hex[len(long_head)+1:]
+bad = run([cozaic, *pp], source=long_twin, status=1, settings=no_path)
+assert not bad.stdout and b'character escape exceeds one byte' in bad.stderr
+run([*gcc, *pp], source=long_twin, status=1)
+for spaced in (b"'"+cut+b" '", b"' "+cut+b"'"):
+    data = b'#if '+spaced+b' == 32\nchar_inside_cut\n#endif\n'
+    assert run([*gcc, *pp], source=data).stdout.split() == [b'char_inside_cut']
+    bad = run([cozaic, *pp], source=data, status=1, settings=no_path)
+    assert not bad.stdout and b'splicing inside conditional character constants' in bad.stderr
 
 # Independent integer arithmetic determines both expected value and
 # overflow on a Cartesian matrix around sign, word and limb boundaries.
@@ -422,7 +453,18 @@ for dead, uns in (
     selection += [word_check(f'1 ? -1 : ({dead})', selected, uns),
                   word_check(f'0 ? ({dead}) : -1', selected, uns)]
 
-for cases in (matrix, bitwise, selection):
+characters = []
+for b in range(256):
+    wanted = b if b < 128 else b-256
+    spellings = [f"'\\x{b:02X}'", f"'\\{b:03o}'"]
+    if 0x20 <= b <= 0x7e and chr(b) not in "'\\":
+        spellings.append(f"'{chr(b)}'")
+    characters += [word_check(s, wanted, False) for s in spellings]
+for letter,b in (('a',7),('b',8),('f',12),('n',10),('r',13),('t',9),('v',11),
+                 ("'",39),('"',34),('?',63),('\\',92)):
+    characters.append(word_check(f"'\\{letter}'", b, False))
+
+for cases in (matrix, bitwise, selection, characters):
     for i in range(0,len(cases),96): # stay inside the existing source cap
         part = cases[i:i+96]
         compare(''.join(part).encode(), [b'pass']*len(part))
@@ -453,6 +495,27 @@ for expr, reason in (
     bad = run([cozaic,*pp], source=data, status=1, settings=no_path)
     assert not bad.stdout and reason in bad.stderr, (expr, bad.stderr)
     run([*gcc,*pp], source=data, status=1) # GCC may have streamed output before diagnosing.
+
+for literal, reason, gcc_status in (
+    ("''", b'empty conditional character constant', 1),
+    ("'x", b'unterminated conditional character constant', 1),
+    (r"'\x'", b'character escape requires a digit', 1),
+    (r"'\x100'", b'character escape exceeds one byte', 1),
+    (r"'\400'", b'character escape exceeds one byte', 1),
+    (r"'\8'", b'unsupported conditional character escape', 1),
+    (r"'\e'", b'unsupported conditional character escape', 1),
+    (r"'\u00e9'", b'unsupported conditional character escape', 0),
+    ("'ab'", b'character constant must contain one byte', 0),
+    (r"'\1234'", b'character constant must contain one byte', 0),
+    (r"L'\0'", b'prefixed character constants', 0),
+    (r"u'\0'", b'prefixed character constants', 0),
+    (r"U'\0'", b'prefixed character constants', 0),
+):
+    test = literal if literal == "'x" else f'1 || ({literal})'
+    data = f'#if {test}\nkept\n#endif\n'.encode()
+    bad = run([cozaic,*pp], source=data, status=1, settings=no_path)
+    assert not bad.stdout and reason in bad.stderr, (literal, bad.stderr)
+    run([*gcc,*pp], source=data, status=gcc_status)
 
 # The two skip flags may occupy both bits at the maximum group level.
 deep = b'#if 1\n'*64 + b'last\n#elif 1 / 0\nwrong\n#else\nwrong\n'
@@ -512,7 +575,7 @@ for _ in range(4):
     compare(''.join(text).encode(), [b'comment_case']*48, ['-DEMPTY='])
 
 epoch = 1700000000
-makefile = '''app: conditions.o additive.o multiplicative.o bitwise.o comments.o continued.o selection.o driver.o
+makefile = '''app: conditions.o additive.o multiplicative.o bitwise.o comments.o continued.o selection.o character.o driver.o
 	$(LINKER) -o $@ $^
 conditions.o: conditions.c
 	$(COMPILE) -c $< -MMD
@@ -528,13 +591,16 @@ continued.o: continued.c
 	$(COMPILE) -c $< -MMD
 selection.o: selection.c
 	$(COMPILE) -c $< -MMD
+character.o: character.c
+	$(COMPILE) -c $< -MMD
 driver.o: driver.c
 	$(LINKER) -c $< -o $@
--include conditions.d additive.d multiplicative.d bitwise.d comments.d continued.d selection.d
+-include conditions.d additive.d multiplicative.d bitwise.d comments.d continued.d selection.d character.d
 '''
 fixture_headers = {'conditions':'mode', 'additive':'additive',
                    'multiplicative':'multiplicative', 'bitwise':'bitwise',
-                   'comments':'comments', 'continued':'continued', 'selection':'selection'}
+                   'comments':'comments', 'continued':'continued', 'selection':'selection',
+                   'character':'character'}
 updates = (
     ('conditions', '#define MODE 3\n', 3),
     ('additive', '#define FILE_BITS 32\n', 32),
@@ -543,6 +609,7 @@ updates = (
     ('comments', '#undef COMMENT_CONTROL\n', 0),
     ('continued', '#define CONTINUED_MODE 2\n', 0),
     ('selection', '#define SELECTION_ORDER 42\n', 0),
+    ('character', (fixture/'local/character.h').read_text().replace(r'\xff',r'\x7f'), 0),
 )
 with tempfile.TemporaryDirectory(prefix='cozaic-condition-') as tmp:
     for name, compiler in (('cozaic', [cozaic]), ('gcc', gcc)):
@@ -555,11 +622,13 @@ int multiplicative_version(void), multiplicative_division(void), bitwise_alignme
 int comment_value(void), comment_spacing(void);
 int continued_value(void), continued_order(void);
 int selection_value(void), selection_order(void);
+int character_value(void), character_order(void);
 int main(void) {
-    printf("%d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", selected(), already_selected(), additive_value(),
+    printf("%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", selected(), already_selected(), additive_value(),
            additive_order(), multiplicative_version(), multiplicative_division(),
            bitwise_alignment(), bitwise_order(), comment_value(), comment_spacing(),
-           continued_value(), continued_order(), selection_value(), selection_order());
+           continued_value(), continued_order(), selection_value(), selection_order(),
+           character_value(), character_order());
 }
 ''')
         units = {stem+'.c' for stem in fixture_headers} | {'driver.c'}
@@ -574,7 +643,7 @@ int main(void) {
         deps = {stem+'.d':f'{stem}.o: {stem}.c local/{header}.h\n'
                 for stem, header in fixture_headers.items()}
         assert {f:(work/f).read_text() for f in deps} == deps
-        expected = [4,7,64,7,303,7,8,7,1,7,3,7,4,7]
+        expected = [4,7,64,7,303,7,8,7,1,7,3,7,4,7,128,7]
         assert list(map(int, run(['./app'], work).stdout.split())) == expected
         run([*cmd, '-q'], work)
         outputs = [stem+'.o' for stem in (*fixture_headers, 'driver')] + ['app']
@@ -645,6 +714,9 @@ int main(void) {
         (b'#if 1 ? 1 : '+cut+b' (2 +)\n#endif\n', b'2:6: error: expected conditional operand'),
         (b'#if 0 ? 1 : 7 / 0\n#endif\n', b'1:15: error: division by zero'),
         (b'#if '+b'0 ? 0 : '*65+b'1\n#endif\n', b'conditional expression nesting exceeds 64'),
+        (b"#if 1 || "+cut+b" ('\\x100' / 0)\n#endif\n", b'2:3: error: conditional character escape exceeds one byte'),
+        (b"#if L'\\0'-1 > 0\n#endif\n", b'1:5: error: prefixed character constants'),
+        (b"#if '"+cut+b" ' == 32\n#endif\n", b'1:5: error: splicing inside conditional character constants'),
         (b'#define defined 1\n', b'defined cannot be a macro name'),
     )
     for data, message in errors:
@@ -655,10 +727,12 @@ int main(void) {
     assert not list(w.rglob('.cozaic-*.tmp'))
 
 print(f'PASS: real Wayland/musl/Zstd/zlib/curses/OpenSSL conditions, {len(matrix)} arithmetic, '
-      f'{len(bitwise)} bitwise and {len(selection)} choice results, plus {len(rejected)} value rejects '
+      f'{len(bitwise)} bitwise, {len(selection)} choice and {len(characters)} character results, '
+      f'plus {len(rejected)} arithmetic rejects '
       '(one intentional C11/GCC UB difference), '
       'pinned ncurses comments + 192 seeded cases and the 64k one-byte twin; '
       'pinned musl/libevent/liblzma continuations, LF/CRLF, '
       'pinned Linux/ALSA/GCC choice predicates; GCC 16.2.0 + Make 4.4.1 isolated '
-      '4→3, 64→32, 303→302, 8→0, 1→0, 3→0 and choice 4→0 rebuilds; '
+      '4→3, 64→32, 303→302, 8→0, 1→0, 3→0, choice 4→0 and byte 128→0 rebuilds; '
+      'musl limits predicate and 32KiB leading-zero character escape; '
       'lazy #elif and retained artifacts')

@@ -1,21 +1,24 @@
-/* The admitted #if grammar: integer primaries and defined, unary +/-/!/~,
- * arithmetic, relations, equality, bitwise, logical and choice operators.
+/* The admitted #if grammar: integer and byte character primaries, defined,
+ * unary +/-/!/~, arithmetic, relations, equality, bitwise, logic and choice.
  * No AST, rescanned substitution text, or host-dependent signed casts.
  * Keep syntax valid even in a dead operand. */
 #include "condition.h"
 #include <limits.h>
+#include <stdint.h>
 
 typedef unsigned long long U64;
 typedef long long I64;
 _Static_assert(ULLONG_MAX==18446744073709551615ull&&LLONG_MIN==-9223372036854775807ll-1,
                "preprocessor requires 64-bit two's-complement intmax and uintmax");
+_Static_assert(INT8_MIN==-128&&INT8_MAX==127&&UINT8_MAX==255,
+               "preprocessor requires exact-width byte types");
 #define HIGH (1ull<<63)
 #define MAX_UINT (~0ull)
 enum { EXPR_DEPTH=64 };
 enum Token {
     END, NUMBER, DEFINED, OPEN, CLOSE, POS, NEG, NOT,
     OR, AND, EQ, NE, LT, LE, GT, GE, MUL, DIV, REM,
-    BIT_OR, BIT_XOR, BIT_AND, COMPLEMENT, QUESTION, COLON,
+    BIT_OR, BIT_XOR, BIT_AND, COMPLEMENT, QUESTION, COLON, CHARACTER,
 };
 /* Only EVALUATE may inspect result bits. An unselected choice operand
  * needs a type, unlike a short-circuited logical operand. */
@@ -26,7 +29,7 @@ typedef struct {
     const U8 *p;
     U32 next,end,at;
     enum Token token;
-    Value value;
+    union { Value number; uint8_t byte; int8_t signed_byte; } literal;
     const char *error;
 } Expr;
 
@@ -78,6 +81,60 @@ static const char *integer(const U8 *p,U32 *stop,U32 end,Value *value){
     *stop=a;
     return 0;
 }
+/* One ordinary C11 character with a byte spelling. Decode and find the
+ * closing quote together; the raw character cannot span a phase-2 cut. */
+static const char *character(const U8 *p,U32 *stop,U32 end,uint8_t *value){
+    U32 a=*stop+1;
+    if(a==end)return "unterminated conditional character constant";
+    U32 byte=p[a++];
+    if(byte=='\'')return "empty conditional character constant";
+    if(byte=='\\'){
+        if(splice_after(p,a-1,end))return "splicing inside conditional character constants is unsupported";
+        if(a==end)return "unterminated conditional character constant";
+        const U32 esc=p[a++];
+        switch(esc){
+        case '\'':case '"':case '?':case '\\':byte=esc;break;
+        case 'a':byte=7;break;
+        case 'b':byte=8;break;
+        case 'f':byte=12;break;
+        case 'n':byte=10;break;
+        case 'r':byte=13;break;
+        case 't':byte=9;break;
+        case 'v':byte=11;break;
+        case 'x':{
+            const U32 first=a;
+            byte=0;
+            for(;a<end;++a){
+                const U32 d=digit(p[a]);
+                if(d>=16)break;
+                if(byte>15)return "conditional character escape exceeds one byte";
+                byte=(byte<<4)|d;
+            }
+            if(a==first)return "hexadecimal conditional character escape requires a digit";
+            break;
+        }
+        default:
+            byte=esc-'0';
+            if(byte>=8)return "unsupported conditional character escape";
+            for(U32 n=1;n<3&&a<end;++n){
+                const U32 d=p[a]-'0';
+                if(d>=8)break;
+                if(byte>31)return "conditional character escape exceeds one byte";
+                byte=(byte<<3)|d;
+                ++a;
+            }
+        }
+    }else if(byte<0x20||byte>0x7e)return "conditional character must be printable ASCII or a byte escape";
+    if(a==end)return "unterminated conditional character constant";
+    if(p[a]!='\''){
+        if(p[a]=='\\'&&splice_after(p,a,end))
+            return "splicing inside conditional character constants is unsupported";
+        return "conditional character constant must contain one byte";
+    }
+    *value=(uint8_t)byte;
+    *stop=a+1;
+    return 0;
+}
 static U32 condition_space(Expr *e,U32 a){
     const U8 *p=e->p;
     const U32 end=e->end;
@@ -112,13 +169,23 @@ static void scan(Expr *e){
         const U32 c=p[a];
         if(dec(c)){
             e->token=NUMBER;
-            e->error=integer(p,&a,end,&e->value);
+            e->error=integer(p,&a,end,&e->literal.number);
+            e->next=a;
+            return;
+        }
+        if(c=='\''){
+            e->token=CHARACTER;
+            e->error=character(p,&a,end,&e->literal.byte);
             e->next=a;
             return;
         }
         if(ident(c)){
             e->next=name_end(p,a,end);
             const U32 n=e->next-a;
+            if(n==1&&(c=='L'||c=='u'||c=='U')&&e->next<end&&p[e->next]=='\''){
+                e->error="prefixed character constants in preprocessing conditions are unsupported";
+                e->token=END;return;
+            }
             e->error=pp_va_error(pp_va_word(p+a,n));
             if(e->error){e->token=END;return;}
             if(defined_word(p+a,n)){e->token=DEFINED;return;}
@@ -126,16 +193,16 @@ static void scan(Expr *e){
             if(replacement&&pp_is_function(replacement)){
                 const U32 next=e->next=condition_space(e,e->next);
                 if(next<end&&p[next]=='(')e->error="function macro calls in preprocessing conditions are unsupported";
-                e->token=NUMBER;e->value=(Value){0,0}; /* a bare name is not substituted */
+                e->token=NUMBER;e->literal.number=(Value){0,0}; /* a bare name is not substituted */
                 return;
             }
             const U32 length=replacement?replacement->size:0;
             if(replacement&&!length)continue;
             e->token=NUMBER;
-            e->value=(Value){0,0};
+            e->literal.number=(Value){0,0};
             if(replacement){
                 U32 pos=0;
-                e->error=integer(replacement->bytes,&pos,length,&e->value);
+                e->error=integer(replacement->bytes,&pos,length,&e->literal.number);
                 if(!e->error&&pos!=length)e->error="invalid conditional integer token";
             }
             return;
@@ -211,7 +278,16 @@ static Value primary(Expr *e,U32 depth,enum Demand want){
     const U32 at=e->at;
     Value value={0,0};
     if(e->error)return value;
-    if(op==NUMBER){value=e->value;scan(e);return value;}
+    if(op==NUMBER){value=e->literal.number;scan(e);return value;}
+    if(op==CHARACTER){
+        if(want==EVALUATE){
+            /* C11 union view of an exact-width byte: int8_t has no
+             * padding or trap and uses two's complement. The load gives
+             * (b^128)-128, independent of plain char signedness. */
+            value.bits=(U64)e->literal.signed_byte;
+        }
+        scan(e);return value;
+    }
     if(op==DEFINED)return defined_operand(e,want==EVALUATE);
     if(op!=OPEN&&op!=POS&&op!=NEG&&op!=NOT&&op!=COMPLEMENT){
         e->error="expected conditional operand";

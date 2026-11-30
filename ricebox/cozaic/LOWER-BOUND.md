@@ -954,11 +954,13 @@ file offsets.
 **Boundary proof.** In [WG14 N1570 §5.1.1.2](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf),
 phase 2 removes the backslash/newline before phase 3 observes
 tokens or comments. For a cut `L + marker + R`, substitute
-`L + R`. If either neighbouring byte is a retained horizontal
-separator, the cut cannot extend a token or create a split
+`L + R`. Outside a character literal, if either neighbouring byte
+is a retained horizontal separator, the cut cannot extend a token or split a
 `/*`, `*/`, or `//` pair. The old contiguous token scanner
 is therefore sufficient; its gap cursor advances by the
-marker width, with no inserted byte. By contrast the exact
+marker width, with no inserted byte. Inside a character literal,
+a horizontal byte is not a token separator, and the later byte
+decoder requires a contiguous raw spelling. By contrast the exact
 pair in `1\` followed by a physical line starting with `2`
 can form `12`; the admitted path must not silently parse it as
 two tokens. Distinct bytes at the last physical boundary can
@@ -1099,6 +1101,76 @@ Actual Chrome and native produce the same 888-byte ELF linking to
 `4 7`. A missing colon, invalid unselected arm after CRLF splicing,
 and selected division by zero retain original offsets and do not
 clobber prior outputs. No wall-time or whole-parser optimum is claimed.
+
+## Ordinary character constants on the fixed signed-byte target
+
+**Contract.** Let an ordinary conditional character constant contain
+one printable ASCII character, one C11 simple escape, or one octal
+or hexadecimal escape with a value in `0…255`. The token occupies a
+single raw physical span. [WG14 N1570 §6.4.4.4, §6.10.1](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf)
+specify the escape bounds and the preprocessing character-value model.
+The admitted profile is the pinned default x86-64 GCC target, not the
+host C compiler's plain-char choice. Musl's actual `limits.h` uses
+`#if '\xff' > 0`; pinned GCC takes the negative branch by default
+and the other branch with `-funsigned-char`, an option Cozaic does not
+implement. Wide/prefixed and multi-character literals, UCNs, other
+execution encodings, and splices inside the literal remain unsupported.
+This does not widen ordinary C or macro replacement operands.
+
+**Necessary observations.** In the exact musl predicate, replacing the
+first hex digit of `'\xff'` with `7` preserves input length but
+changes the selected arm. The digit and the quote boundary also matter
+when the branch is unselected: a missing quote or out-of-range escape
+must still reject. More generally, use a valid same-width sequence of
+zero hex digits in `#if ('\x000…0' == 0)`. Changing any digit to 1,
+with all other input identical, changes the result or exceeds the byte
+range. Every digit and the quote boundary must be observed on that
+instance, irrespective of implementation. That counts distinguishable
+token bytes, not instructions; one wider load could observe several.
+
+**Attaining traversal.** The scanner does not first find the closing
+quote with the opaque macro lexer. In the numerical case, for a
+base of `2^s`, substitute digit `d` into the next prefix
+`b'=(b<<s)|d`. With `0≤d<2^s`, `b'≤255` iff
+`b≤255>>s`. If the next digit would violate that bound, no later
+digit can make it valid. Otherwise one forward traversal keeps the
+bounded byte and raw cursor, requiring at least one digit for hex
+and admitting at most three for octal. An earlier close is also
+checked by the same decoder. It writes no staged source, and on
+completion hands off one validated byte via the existing token slot,
+not a copied token or numeric value parse.
+
+The character token fixes its signed type. A demanded word is
+`(b^128)-128` modulo `2^64`: for `b<128` this is `b`, and
+otherwise it is `b-256`. The existing literal slot holds an explicit
+`uint8_t` with an `int8_t` signed view. [WG14 N1570 §6.5.2.3,
+§7.20.1.1, §7.20.2.1](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf)
+allow reading the other union member's representation and require
+the exact-width type and complete two's-complement range here, so
+all input bit patterns denote values; no out-of-range signed cast
+or plain-char assumption is involved. Just checking syntax or type
+does not need this representation load.
+
+**Actual native and Wasm paths.** In the production artifacts, GCC
+14.2 x86-64 emits the guarded signed-byte load `movsbq` at `0x94a8`
+and Clang/lld 19.1.7 emits `i64.load8_s` at `0x14e07`. The latter
+fuses the byte load and word projection. Both skip it for an integer
+token or a character token without value demand. CLI coverage of a
+six-digit hex spelling in live, type-only, and syntax-only arms
+records one decoder entry and six digit updates in each, but one,
+zero, and zero signed-word projections respectively. The actual
+compiler rebuilt with host `-funsigned-char` keeps these results.
+
+Pinned GCC and Cozaic agree on the musl predicate and its one-byte
+twin, every byte in both hexadecimal and octal spelling, printable
+ASCII and simple escapes (616 typed results total), and a 32 KiB
+leading-zero run and its overflow twin. The Make edit from hex
+`ff` to `7f` rebuilds only the character unit and application and
+changes 128→0. Actual Chrome and native produce identical 888-byte
+ELF linking to `128 7`. A malformed escape in an unselected arm
+after a CRLF continuation retains original header location 2:3 and
+preserves old artifacts. This bounds only the stated byte
+observations and value projection, not total parsing work or wall time.
 
 ## Function macro prescan without staging the substituted text
 
