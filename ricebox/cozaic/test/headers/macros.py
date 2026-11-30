@@ -2009,6 +2009,53 @@ with tempfile.TemporaryDirectory(prefix='cozaic-ordinary-character-matrix-') as 
         run(gcc+['-c','byte.c','-o','reference.o'],w,status=ref_status)
     assert not list(w.rglob('.cozaic-*.tmp'))
 
+# A closed tail does not change the replacement, its ordinary/conditional
+# type, or inactive branches. Only the one-number source path opts in.
+numeric_tail_program=b"""#define VALUE 0x2au/**/ /* #endif */ // ignored
+#define VALUE 0x2au /* different description */
+#define OCTAL 052/* one comment * / closes here */
+#if 0
+#define VALUE 2u /**/ unsupported extra tokens which stay inactive
+#endif
+#if VALUE == OCTAL && VALUE == 42
+unsigned selected(void){return VALUE;}
+#else
+unsigned selected(void){return 1u;}
+#endif
+"""
+same(numeric_tail_program)
+with tempfile.TemporaryDirectory(prefix='cozaic-closed-numeric-tail-') as tmp:
+    w=Path(tmp)
+    (w/'t.c').write_bytes(numeric_tail_program)
+    (w/'literal.c').write_text('unsigned selected(void){return 42u;}\n')
+    run(cozaic+['-c','t.c','-MMD'],w,settings=clean)
+    run(cozaic+['-c','literal.c'],w,settings=clean)
+    kept=[(w/f).read_bytes() for f in ('t.o','t.d')]
+    assert kept[0]==(w/'literal.o').read_bytes()
+    failures=[
+        (b'#define N 1/* old */\n#define N 01/**/\n',b'conflicting macro definition',1),
+        (b'#define N 1/**/u\n',b'macro value must be a single integer or identifier token',0),
+        (b'#define N 1/*/\n',b'macro value must be a single integer or identifier token',1),
+        (b'#define N 1/* a\n*/\n',b'macro value must be a single integer or identifier token',0),
+        (b'#define N 1 /* a\\\nb */\n',b'line splicing is supported only in #if or #elif',0),
+        (b'#define N /* prefix */ 1\n',b'macro value must be a single integer or identifier token',0),
+        (b'#define N /**/\n',b'macro value must be a single integer or identifier token',0),
+        (b'#define N OTHER /**/\n',b'macro value must be a single integer or identifier token',0),
+        (b'#define N (1) /**/\n',b'grouped object macro requires one parenthesized integer',0),
+        (b'#define N & /**/\n',b'operator macro requires one bounded',0),
+    ]
+    for source,reason,ref_status in failures:
+        (w/'t.c').write_bytes(source+b'unsigned selected(void){return 42u;}\n')
+        result=run(cozaic+['-c','t.c','-MMD'],w,status=1,settings=clean)
+        assert reason in result.stderr and not result.stdout,(source,result.stderr)
+        assert kept==[(w/f).read_bytes() for f in ('t.o','t.d')]
+        run(gcc+flags,data=source,status=ref_status)
+    (w/'t.c').write_text('unsigned selected(void){return 42u;}\n')
+    result=run(cozaic+['-DN=1 /* command line */','-c','t.c','-MMD'],w,status=1,settings=clean)
+    assert b'invalid command-line integer macro' in result.stderr
+    assert kept==[(w/f).read_bytes() for f in ('t.o','t.d')]
+    assert not list(w.rglob('.cozaic-*.tmp'))
+
 # Exercise an actual Make PP pipeline without presuming Cozaic can
 # lower C string values. The linked values use the external C compiler.
 with tempfile.TemporaryDirectory(prefix='cozaic-stringification-') as tmp:
@@ -2053,4 +2100,5 @@ print(f'PASS: GCC {version} C11 tokens, 192 fixed/128 variadic/192 quoted/192 pa
       f'{len(octal_cases)} C octal/hex ELF and GCC type cases, full fcntl bits and actual open/fcntl; '
       'scalar typedef substitution, Make-only local typing change, namespace and source-order boundaries; '
       'scalar word casts, cast-neutral ELF, Make edit, rvalue and fail-closed boundaries; '
-      'ordinary character words, 616 spellings, numeric ELF and strict GCC/Make; rejection preserves outputs')
+      'ordinary character words, 616 spellings, numeric ELF and strict GCC/Make; '
+      'numeric defines keep exact redefinition/branch semantics with closed tails; rejection preserves outputs')

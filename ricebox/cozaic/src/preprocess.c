@@ -138,6 +138,17 @@ static void forget_macro(const U8*p,U32 n){
 static int is_end(const U8*p,U32 a,U32 end){
     a=space(p,a,end);return a==end||line_comment(p,a,end);
 }
+/* Opt-in tail grammar after a complete token or a closing directive.
+ * Return the first nontrivia byte (or an unclosed opener), or end. */
+static U32 closed_comment_tail(const U8*p,U32 a,U32 end){
+    a=space(p,a,end);
+    while(block_comment(p,a,end)){
+        const U32 next=comment_end(p,a,end);
+        if(!next)return a;
+        a=space(p,next,end);
+    }
+    return line_comment(p,a,end)?end:a;
+}
 static U32 macro_integer_end(const U8*p,U32 a,U32 end){
     /* Exactly one C integer preprocessing token; representation/type is
      * still validated by the ordinary C lexer, not by a parallel evaluator. */
@@ -244,8 +255,8 @@ static void define_macro(const U8*p,U32 a,U32 end,U32 file){
         why=pp_va_error(pp_va_word(p+value,n));
         if(why){error(file,value,why);return;}
         const int alias=file!=NO_FILE&&n&&ident(p[value]);
-        if(!is_end(p,a,end)||(alias?n>=MAC_NAME:
-           n>=PP_MACRO_TEXT||(n&&macro_integer_end(p,value,a)!=a))){
+        if((alias?n>=MAC_NAME:n>=PP_MACRO_TEXT||(n&&macro_integer_end(p,value,a)!=a))||
+           (file!=NO_FILE&&n&&!alias?closed_comment_tail(p,a,end)!=end:!is_end(p,a,end))){
             error(file,value,file==NO_FILE?"macro value must be a single integer token or empty":
                   "macro value must be a single integer or identifier token, or empty");return;
         }
@@ -326,13 +337,8 @@ static int alternate_group(Frame*q,const U8*p,U32 a,U32 end,U32 at){
 static int close_group(Frame*q,const U8*p,U32 a,U32 end,U32 at){
     const U32 d=q->groups;
     if(!d){error(q->file,at,"#endif has no matching conditional");return 0;}
-    a=space(p,a,end);
-    while(block_comment(p,a,end)){
-        const U32 next=comment_end(p,a,end);
-        if(!next)break;
-        a=space(p,next,end);
-    }
-    if(a!=end&&!line_comment(p,a,end)){error(q->file,a,"#endif takes no argument");return 0;}
+    a=closed_comment_tail(p,a,end);
+    if(a!=end){error(q->file,a,"#endif takes no argument");return 0;}
     const U32 next=d-1u,s=q->skip;
     U8 bit;U8 *flag=group_flag(q,next,&bit);
     const U8 seen=*flag;

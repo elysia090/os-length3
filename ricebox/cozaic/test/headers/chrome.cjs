@@ -196,7 +196,7 @@ async function main(){
   const checkEnumHeader=async()=>{
    const artifacts=process.env.ENUM_ORACLE_ARTIFACTS;
    if(!artifacts)return;
-   const files=['enum-full.c','local/sunrpc-debug.h','local/snmp-enums.h'];
+   const files=['enum-full.c','local/sunrpc-debug.h','local/snmp.h'];
    const f=files.map(file=>[file,fs.readFileSync(p.join(artifacts,file),'utf8')]);
    const r=await req(files[0],f);
    if(r.kind!=='object'||r.dependencies.join('|')!==files.join('|'))throw Error(JSON.stringify(r));
@@ -207,11 +207,23 @@ async function main(){
    fs.writeFileSync(object,bytes);
    cp.execFileSync(process.env.CC||'cc',[p.join(artifacts,'enum-full-driver.c'),object,'-o',app]);
    const actual=cp.execFileSync(app,{encoding:'utf8'}).trim();
-   if(actual!=='304 enum constants')throw Error(actual);
+   if(actual!=='304 enum constants; ICMP limits 512 512')throw Error(actual);
    const stale=await req('main.c',[['main.c','enum { Fresh=9 };\nint f(void){return CTL_RPCDEBUG;}\n']]);
    if(stale.kind!=='reject'||!stale.diagnostic.reason.includes('unknown variable'))throw Error(JSON.stringify(stale));
    return {sha:h(bytes),bytes:bytes.length,deps:r.dependencies,actual,stale:stale.diagnostic};
   };
+  const checkNumericTail=async()=>{
+   const file='numeric-tail.c';
+   const text='#define COUNT 0x2au/**/ /* description */ // leftover\n'+
+              '#define COUNT 0x2au /* same token */\n#if 0\n#define COUNT 0 /* ignored */ junk\n#endif\n'+
+              '#if COUNT == 42\nunsigned selected(void){return COUNT;}\n#endif\n';
+   const fromMacro=await req(file,[[file,text]]), fromLiteral=await req(file,[[file,'unsigned selected(void){return 42u;}\n']]);
+   if(fromMacro.kind!=='object'||fromLiteral.kind!=='object'||fromMacro.dependencies.join('|')!==file||
+      !Buffer.from(fromMacro.object).equals(Buffer.from(fromLiteral.object)))
+    throw Error(JSON.stringify([fromMacro,fromLiteral]));
+   return {sha:h(Buffer.from(fromMacro.object)),deps:fromMacro.dependencies};
+  };
+  results.numericTail=await checkNumericTail();
   const enumHeader=await checkEnumHeader();
   if(enumHeader)results.enumHeader=enumHeader;
   const macro=await req('macros.c',sources);
@@ -564,6 +576,12 @@ async function main(){
                     'assignment needs a writable lvalue'],
    enumShadowedArray:[[['main.c','enum { A=4 }; int f(int A){int n[A];return 0;}\n']],
                       'expected constant array length'],
+   numericTailExtra:[[['main.c','#include "bad.h"\n'],['bad.h','#define N 1/**/u\n']],
+                     'macro value must be a single integer or identifier token',{file:'bad.h',line:1,column:11}],
+   numericTailSpellingConflict:[[['main.c','#define N 1/* old */\n#define N 01/**/\n']],
+                                 'conflicting macro definition',{file:'main.c',line:2,column:9}],
+   numericTailOpenAcrossLine:[[['main.c','#define N 1/* a\n*/\n']],
+                              'macro value must be a single integer or identifier token',{file:'main.c',line:1,column:11}],
    maskedElifAfterElse:[[['main.c','#if 0\n#if 0\n#else\n#elif 1\n#endif\n#endif\n']],
                         '#elif after #else',{file:'main.c',line:4,column:1}],
   };
@@ -576,6 +594,7 @@ async function main(){
   }
   await checkEndifTrivia();
   await checkEnumHeader();
+  await checkNumericTail();
   const repeatMacro=await req('macros.c',sources);
   if(repeatMacro.kind!=='object'||h(Buffer.from(repeatMacro.object))!==results.macros.sha)
    throw Error('stale macro state after rejected input');

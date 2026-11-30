@@ -2747,8 +2747,8 @@ with a different enum cannot see names from a previous one.
 The fixture uses real Ricebox DFA names and toolchain octal flags.
 Pinned GCC 16.2 checks the int type and value of all 304 selected
 constants. The complete sunrpc/debug.h is supplied unmodified through
-the quoted-header path. The 296 SNMP declarations are extracted with
-GCC -E, not claimed as a raw header success: raw linux/snmp.h is still
+the quoted-header path. At this enum milestone, the 296 SNMP declarations are extracted with
+GCC -E, not claimed as a raw header success: raw linux/snmp.h was
 rejected at its line 104 column 27 numeric define with block trivia.
 Cozaic parses and evaluates those enum declarations. The combined
 11,784-byte object matches the previous compiler's numeric spelling
@@ -2757,3 +2757,54 @@ rebuilds only its dependent unit and application after changing the
 raw header's seed; the eight derived values move by one. The actual
 Chrome Worker emits the same ELF, and the linked verifier checks all
 304 values. No wall-time speedup is measured or asserted.
+
+## Closed same-line trivia after a numeric source #define
+
+**Boundary.** After the existing scanner accepts a nonempty single
+integer replacement token in a source file, only its remaining physical
+tail gains closed block comments. It may contain horizontal separators,
+zero or more closed same-line block comments, and an optional existing
+line comment. The token itself, its spelling budget and its validation
+at consumption are unchanged. No comment before/inside the token,
+non-numeric replacement form, command-line definition, multiline tail
+or phase-2 extension follows from this change.
+
+**Substitution and observations.** Substitute the existing token
+end into the already used closing-directive trivia cursor. For each
+block opener, advance to its first legal closer; then inspect the
+residual tail. It is not enough to know there is a later closer:
+changing a byte just before an interior slash to '*' can expose
+ordinary trailing tokens. A following 'u' in 1/**/u must remain a
+separate token and is outside this macro corridor. The same
+comment_end and tail routine serves #endif and the numeric definition;
+no comment string is staged, copied, or emitted. Validate the whole
+tail before comparing or installing the single unchanged replacement
+span. Two identical spellings with different comments denote the
+same replacement, but 1 and 01 do not, even though their values
+coincide. The surrounding inactive-branch rule still prevents the
+definition from running.
+
+**Replay.** Instrumented ordinary CLI on N=7 with two closed
+three-letter comments, followed by the same N=7 with one comment,
+observes two tail calls, three closer scans and 15 comment-body/closer
+byte observations in the existing loop. Only the first definition
+writes the one replacement byte; no comment bytes reach the map.
+The 816-byte generated ELF is identical to the predecessor's
+numeric 7 object. Native GCC 14.2 compiler calls at 0x57c4 and
+0x8627 use the same routine at 0x4ca0; Clang/lld 19.1.7 Wasm
+calls at 0x11747 and 0x13ce3 use its one routine at 0x126b7.
+
+The complete hash-pinned linux/snmp.h and linux/sunrpc/debug.h now
+run as raw quoted headers, without GCC preprocessing in the
+candidate. The strict GCC 16.2 oracle checks the 296 SNMP values,
+eight SunRPC values and two ICMP size definitions; the candidate
+and native numeric equivalent emit the same 11,896-byte ELF.
+The previous 11,784-byte selector is also unchanged when switched
+from the formerly extracted SNMP declarations to the raw header.
+Make 4.4.1 changes the IPv4 limit 512 to 513 with no change to the
+IPv6 limit or any enumerator, rebuilding just its dependent object
+and application. The sandboxed Chrome Worker matches native ELF and
+dependencies and replays after rejected extra tokens, duplicate
+spelling mismatch and multiline trivia. These are scoped
+observations and byte identities, not a total compiler or
+wall-time lower bound.

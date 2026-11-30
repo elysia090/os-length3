@@ -66,47 +66,42 @@ assert len(names)==len(set(names))==304
 include = b'#include "local/sunrpc-debug.h"\n#include "local/snmp.h"\n#include "local/sunrpc-debug.h"\n'
 select = b'int enum_header_value(int n){\n'+b''.join(
     b'    if(n==%d)return %s;\n'%(i,name) for i,name in enumerate(names))+b'    return -1;\n}\n'
+limits=(b'__ICMPMSG_MIB_MAX',b'__ICMP6MSG_MIB_MAX')
+select+=b'int icmp_limit(void){return __ICMPMSG_MIB_MAX;}\nint icmp6_limit(void){return __ICMP6MSG_MIB_MAX;}\n'
 with tempfile.TemporaryDirectory(prefix='cozaic-enum-ref-') as tmp:
     w = Path(tmp)
     shutil.copytree(out/'local',w/'local')
+    pinned=[*names,*limits]
     (w/'values.c').write_bytes(include+b''.join(
-        b'_Static_assert(_Generic(%s,int:1,default:0),"int enum");\n'%name for name in names)+
-        b'const int expected[]={'+b','.join(names)+b'};\n')
+        b'_Static_assert(_Generic(%s,int:1,default:0),"int constant");\n'%name for name in pinned)+
+        b'const int expected[]={'+b','.join(pinned)+b'};\n')
     (w/'driver.c').write_text('#include <stdio.h>\nextern const int expected[];\n'
-                             'int main(void){for(int i=0;i<304;i++)printf("%d\\n",expected[i]);}\n')
+                             'int main(void){for(int i=0;i<306;i++)printf("%d\\n",expected[i]);}\n')
     run(gcc+['-c','values.c','-o','values.o'],w)
     run([host,'driver.c','values.o','-o','dump'],w)
     values = [int(v) for v in run(['./dump'],w).stdout.split()]
-    assert len(values)==304 and values[:8]==list(range(1,9))
-    # Do not claim Cozaic can preprocess raw SNMP: its two numeric macro
-    # endings need a separate grammar change. GCC only preprocesses
-    # these extracted enum bodies; Cozaic evaluates every enumerator.
-    (w/'raw-snmp.c').write_text('#include "local/snmp.h"\nint marker(void){return 1;}\n')
-    blocked=run(cc+['-E','-P','raw-snmp.c'],w,status=1,settings=clean)
-    assert not blocked.stdout and b'local/snmp.h:104:27: error: macro value must be' in blocked.stderr
-    extracted=run(gcc+['-E','-P','-x','c','local/snmp.h'],w).stdout
-    assert len(re.findall(rb'\benum\s*\{',extracted))==8
-    (out/'local/snmp-enums.h').write_bytes(extracted)
+    assert len(values)==306 and values[:8]==list(range(1,9)) and values[-2:]==[512,512]
 
-source=include.replace(b'local/snmp.h',b'local/snmp-enums.h')+select
+source=include+select
 (out/'enum-full.c').write_bytes(source)
 
-table = dict(zip(names,values))
+table = dict(zip(pinned,values))
 canonical = re.sub(rb'\b[A-Za-z_]\w*\b',lambda m:str(table[m[0]]).encode() if m[0] in table else m[0],select)
 driver = f"""#include <stdio.h>
-int enum_header_value(int);
-static const int expected[]={{ {','.join(map(str,values))} }};
+int enum_header_value(int), icmp_limit(void), icmp6_limit(void);
+static const int expected[]={{ {','.join(map(str,values[:-2]))} }};
 int main(int argc, char **argv){{
     (void)argv;
-    for(int i=0;i<304;i++)if(enum_header_value(i)!=expected[i]+(argc!=1 && i<8))return 1;
+    for(int i=0;i<304;i++)if(enum_header_value(i)!=expected[i])return 1;
     if(enum_header_value(-1)!=-1 || enum_header_value(304)!=-1)return 2;
-    puts("304 enum constants");
+    if(icmp_limit()!={values[-2]}+(argc!=1) || icmp6_limit()!={values[-1]})return 3;
+    printf("304 enum constants; ICMP limits %d %d\\n",icmp_limit(),icmp6_limit());
     return 0;
 }}
 """
 (out/'enum-full-driver.c').write_text(driver)
 epoch = 1700000000
-deps = b'enum-full.o: enum-full.c local/sunrpc-debug.h local/snmp-enums.h\n'
+deps = b'enum-full.o: enum-full.c local/sunrpc-debug.h local/snmp.h\n'
 with tempfile.TemporaryDirectory(prefix='cozaic-enum-make-') as tmp:
     for lane,compiler in (('candidate',cc),('reference',gcc)):
         w=Path(tmp)/lane
@@ -128,7 +123,7 @@ enum-full.o: enum-full.c
         cmd=[make,'-rR','--no-print-directory','app','COMPILER='+shlex.join(compiler),'LINKER='+host]
         run(cmd,w)
         assert (w/'enum-full.d').read_bytes()==deps
-        assert run(['./app'],w).stdout==b'304 enum constants\n'
+        assert run(['./app'],w).stdout==b'304 enum constants; ICMP limits 512 512\n'
         run([*cmd,'-q'],w)
         before=(w/'enum-full.o').read_bytes()
         if lane=='candidate':
@@ -143,9 +138,9 @@ enum-full.o: enum-full.c
             assert b'There are no relocations' in run(['readelf','-Wr','enum-full.o'],w).stdout
         outputs=('enum-full.o','driver.o','other.o','app')
         for f in outputs:os.utime(w/f,(epoch+1,epoch+1))
-        changed=w/'local/sunrpc-debug.h'
+        changed=w/'local/snmp.h'
         raw=changed.read_bytes()
-        text,n=re.subn(rb'(CTL_RPCDEBUG\s*=\s*)1,',rb'\g<1>2,',raw)
+        text,n=re.subn(rb'(?m)^(#define[ \t]+__ICMPMSG_MIB_MAX[ \t]+)512(?=[ \t]*/\*)',rb'\g<1>513',raw)
         assert n==1
         changed.write_bytes(text)
         os.utime(changed,(epoch+2,epoch+2))
@@ -153,7 +148,7 @@ enum-full.o: enum-full.c
         run(cmd,w)
         assert {f for f in outputs if (w/f).stat().st_mtime_ns!=(epoch+1)*10**9}=={'enum-full.o','app'}
         assert (w/'enum-full.o').read_bytes()!=before and (w/'enum-full.d').read_bytes()==deps
-        assert run(['./app','edited'],w).stdout==b'304 enum constants\n'
+        assert run(['./app','edited'],w).stdout==b'304 enum constants; ICMP limits 513 512\n'
         run([*cmd,'-q'],w)
 
 repo=fix.parents[3]
@@ -232,6 +227,6 @@ with tempfile.TemporaryDirectory(prefix='cozaic-enum-boundaries-') as tmp:
         run(gcc+['-c','t.c','-o','reference-bounds.o'],w,status=status)
     assert not list(w.rglob('.cozaic-*.tmp'))
 
-print('PASS: GCC 16.2 strict C11 values/types for 304 names, full raw sunrpc and GCC-preprocessed SNMP; '
-      'literal ELF identity, no enum symbols or relocs, Make 4.4.1 eight-value edit, '
+print('PASS: GCC 16.2 strict C11 values/types for 304 names and both MIB limits from full raw sunrpc/SNMP; '
+      'literal ELF identity, no enum symbols or relocs, Make 4.4.1 one numeric macro edit, '
       'Ricebox consumers, capacity/collision and fail-closed scope boundaries')
