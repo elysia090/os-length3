@@ -149,8 +149,13 @@ Standalone file-scope enum definitions, anonymous or tagged, introduce
 signed 32-bit `int` constants, not object types or linker symbols. Their
 initializers
 use a supported integer or one-byte character literal or an earlier
-enumerator, with optional unary sign. A flat `|` chain of those atoms
-uses 32-bit C arithmetic conversions and must finally fit `int`.
+enumerator, with optional unary sign. A term can be one such atom
+or exactly `(atom << atom)`. The shift count must be 0 through 31,
+and the left atom alone determines whether the shift uses signed
+validity or unsigned wrap. A flat `|` chain of these terms uses
+32-bit C arithmetic conversions and must finally fit `int`.
+Other parentheses, unparenthesized or chained shifts, right shift
+and general integer constant expressions are not admitted here.
 Without an initializer, the first value is zero and subsequent values
 increment within `int`.
 The constants follow ordinary lexical scope and can be used in scalar

@@ -292,15 +292,18 @@ static int enum_value(U32 name,U32 *bits){
     return 1;
 }
 static U32 convert(U32 a,U32 b){return a==TY_UINT||b==TY_UINT?TY_UINT:TY_INT;}
-static int scalar_constant(U32 use,U32 *bits,U32 *uns){
-    if(tok[use].kind==T_NUMBER){
+static inline int scalar_constant_kind(U32 use,U32 kind,U32 *bits,U32 *uns){
+    if(kind==T_NUMBER){
         *bits=tok[use].value;
         if(uns)*uns=tok[use].uns;
         return 1;
     }
-    if(tok[use].kind!=T_ID||!enum_value(use,bits))return 0;
+    if(kind!=T_ID||!enum_value(use,bits))return 0;
     if(uns)*uns=0;
     return 1;
+}
+static int scalar_constant(U32 use,U32 *bits,U32 *uns){
+    return scalar_constant_kind(use,tok[use].kind,bits,uns);
 }
 
 static int findfn(U32 name){for(U32 i=0;i<nf;++i)if(names(name,fn[i].name))return (int)i;return -1;}
@@ -385,18 +388,47 @@ static void declare_pair(int alias_required){
     if(tag)tags[ntags++]=(Tag){tag,TY_PAIR+ntypes};
     pair[ntypes++]=p;
 }
-static int enumerator_atom(U32 *bits,U32 *ty){
-    const U32 at=tok[pos].offset;
-    const int minus=take('-');if(!minus)take('+');
+static U32 enumerator_atom(U32 *bits,U32 start,U32 kind){
+    U32 use=start;
+    const int minus=kind=='-';
+    if(minus||kind=='+')kind=tok[++use].kind;
     U32 uns;
-    if(!scalar_constant(pos,bits,&uns)){fail(at,"expected one integer or earlier enumerator");return 0;}
-    ++pos;
-    *ty=uns?TY_UINT:TY_INT;
+    if(!scalar_constant_kind(use,kind,bits,&uns)){
+        fail(tok[start].offset,"expected one integer or earlier enumerator");return NO_TYPE;
+    }
+    pos=use+1;
     if(minus){
-        if(!uns&&*bits==0x80000000u){fail(at,"enumerator negation overflows int");return 0;}
+        if(!uns&&*bits==0x80000000u){fail(tok[start].offset,"enumerator negation overflows int");return NO_TYPE;}
         *bits=0u-*bits;
     }
-    return 1;
+    return uns?TY_UINT:TY_INT;
+}
+/* The opening parenthesis has already been consumed. Keep this frame
+ * out of the ordinary atom path. */
+__attribute__((noinline)) static U32 enumerator_shift(U32 *bits){
+    const U32 left_start=pos;
+    const U32 ty=enumerator_atom(bits,left_start,tok[left_start].kind);
+    if(ty==NO_TYPE)return NO_TYPE;
+    if(!take(T_SHL)){fail(tok[pos].offset,"expected << in parenthesized enumerator shift");return NO_TYPE;}
+    const U32 count_start=pos;
+    U32 count;
+    if(enumerator_atom(&count,count_start,tok[count_start].kind)==NO_TYPE)return NO_TYPE;
+    if(!take(')')){fail(tok[pos].offset,"expected ) after enumerator shift");return NO_TYPE;}
+    /* Negative signed count bits are also out of range. One exact
+     * product tests signed validity and supplies the low result bits. */
+    if(count>=32){fail(tok[count_start].offset,"enumerator shift count is outside 0..31");return NO_TYPE;}
+    const U64 product=(U64)*bits<<count;
+    if(ty==TY_INT&&product>0x7fffffffu){
+        fail(tok[left_start].offset,"signed enumerator shift is outside int");return NO_TYPE;
+    }
+    *bits=(U32)product;
+    return ty;
+}
+static inline U32 enumerator_term(U32 *bits){
+    const U32 start=pos,kind=tok[start].kind;
+    if(kind!='(')return enumerator_atom(bits,start,kind);
+    pos=start+1;
+    return enumerator_shift(bits);
 }
 static void declare_enum(void){
     const U32 tag=cur()==T_ID?pos++:0;
@@ -418,16 +450,17 @@ static void declare_enum(void){
         if(nenum==LIM_ENUM){fail(tok[name].offset,"too many enumerators");return;}
         U32 bits;
         if(take('=')){
-            const U32 at=tok[pos].offset;
-            U32 ty;
-            if(!enumerator_atom(&bits,&ty))return;
+            const U32 start=pos;
+            U32 ty=enumerator_term(&bits);
+            if(ty==NO_TYPE)return;
             /* Even an all-ones word must observe the remaining types. */
             while(take('|')){
-                U32 rhs,right_ty;
-                if(!enumerator_atom(&rhs,&right_ty))return;
+                U32 rhs;
+                const U32 right_ty=enumerator_term(&rhs);
+                if(right_ty==NO_TYPE)return;
                 bits|=rhs;ty=convert(ty,right_ty);
             }
-            if(ty==TY_UINT&&bits>0x7fffffffu){fail(at,"enumerator value is outside int");return;}
+            if(ty==TY_UINT&&bits>0x7fffffffu){fail(tok[start].offset,"enumerator value is outside int");return;}
         }else{
             if(!first&&previous==0x7fffffffu){fail(tok[name].offset,"implicit enumerator overflows int");return;}
             bits=first?0:previous+1u;

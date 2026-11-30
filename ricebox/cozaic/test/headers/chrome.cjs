@@ -196,7 +196,8 @@ async function main(){
   const checkEnumHeader=async()=>{
    const artifacts=process.env.ENUM_ORACLE_ARTIFACTS;
    if(!artifacts)return;
-   const files=['enum-full.c','local/sunrpc-debug.h','local/snmp.h','local/hw_breakpoint.h','local/vesa.h'];
+   const files=['enum-full.c','local/sunrpc-debug.h','local/snmp.h','local/hw_breakpoint.h','local/vesa.h',
+                'local/membarrier.h'];
    const f=files.map(file=>[file,fs.readFileSync(p.join(artifacts,file),'utf8')]);
    const r=await req(files[0],f);
    if(r.kind!=='object'||r.dependencies.join('|')!==files.join('|'))throw Error(JSON.stringify(r));
@@ -207,30 +208,26 @@ async function main(){
    fs.writeFileSync(object,bytes);
    cp.execFileSync(process.env.CC||'cc',[p.join(artifacts,'enum-full-driver.c'),object,'-o',app]);
    const actual=cp.execFileSync(app,{encoding:'utf8'}).trim();
-   if(actual!=='323 enum constants; ICMP limits 512 512')throw Error(actual);
+   if(actual!=='336 enum constants; ICMP limits 512 512')throw Error(actual);
+   const checkWords=async(stem)=>{
+    const file=stem+'.c', response=await req(file,[[file,fs.readFileSync(p.join(artifacts,file),'utf8')]]);
+    if(response.kind!=='object'||response.dependencies.join('|')!==file)throw Error(JSON.stringify(response));
+    const wordBytes=Buffer.from(response.object);
+    if(!wordBytes.equals(fs.readFileSync(p.join(artifacts,stem+'.o'))))
+     throw Error('unmatched native/browser '+stem+' object');
+    const wordObject=p.join(out,stem+'.o'), wordApp=p.join(out,'verify-'+stem);
+    fs.writeFileSync(wordObject,wordBytes);
+    cp.execFileSync(process.env.CC||'cc',[p.join(artifacts,stem+'-driver.c'),wordObject,'-o',wordApp]);
+    cp.execFileSync(wordApp);
+    return {sha:h(wordBytes),bytes:wordBytes.length};
+   };
    // The new request uses the preceding enum tag as a struct tag.
-   const tag='enum-tag.c', tb=await req(tag,[[tag,fs.readFileSync(p.join(artifacts,tag),'utf8')]]);
-   if(tb.kind!=='object'||tb.dependencies.join('|')!==tag)throw Error(JSON.stringify(tb));
-   const tagBytes=Buffer.from(tb.object);
-   if(!tagBytes.equals(fs.readFileSync(p.join(artifacts,'enum-tag.o'))))
-    throw Error('unmatched tag namespace object');
-   const tagObject=p.join(out,'enum-tag.o'), tagApp=p.join(out,'verify-enum-tag');
-   fs.writeFileSync(tagObject,tagBytes);
-   cp.execFileSync(process.env.CC||'cc',[p.join(artifacts,'enum-tag-driver.c'),tagObject,'-o',tagApp]);
-   cp.execFileSync(tagApp);
+   const tags=await checkWords('enum-tag');
    const stale=await req('main.c',[['main.c','enum { Fresh=9 };\nint f(void){return CTL_RPCDEBUG;}\n']]);
    if(stale.kind!=='reject'||!stale.diagnostic.reason.includes('unknown variable'))throw Error(JSON.stringify(stale));
-   const mask='enum-or.c', m=await req(mask,[[mask,fs.readFileSync(p.join(artifacts,mask),'utf8')]]);
-   if(m.kind!=='object'||m.dependencies.join('|')!==mask)throw Error(JSON.stringify(m));
-   const maskBytes=Buffer.from(m.object);
-   if(!maskBytes.equals(fs.readFileSync(p.join(artifacts,'enum-or.o'))))
-    throw Error('unmatched native/browser typed mask object');
-   const maskObject=p.join(out,'enum-or.o'), maskApp=p.join(out,'verify-enum-or');
-   fs.writeFileSync(maskObject,maskBytes);
-   cp.execFileSync(process.env.CC||'cc',[p.join(artifacts,'enum-or-driver.c'),maskObject,'-o',maskApp]);
-   cp.execFileSync(maskApp);
-   return {sha:h(bytes),bytes:bytes.length,deps:r.dependencies,actual,stale:stale.diagnostic,
-           masks:{sha:h(maskBytes),bytes:maskBytes.length,typedCases:7},tags:{sha:h(tagBytes),bytes:tagBytes.length}};
+   const masks={...await checkWords('enum-or'),typedCases:7};
+   const shifts={...await checkWords('enum-shift'),typedCases:11};
+   return {sha:h(bytes),bytes:bytes.length,deps:r.dependencies,actual,stale:stale.diagnostic,masks,tags,shifts};
   };
   const checkNumericTail=async()=>{
    const file='numeric-tail.c';
@@ -608,6 +605,20 @@ async function main(){
                           'expected one integer or earlier enumerator'],
    enumOrNotLogical:[[['main.c','enum { A=1 || 2 };\n']],
                       'expected } after enum constants'],
+   enumShiftCount:[[['main.c','#include "bad.h"\n'],['bad.h','enum { Name=(0 << 32) };\n']],
+                    'enumerator shift count is outside 0..31',{file:'bad.h',line:1,column:19}],
+   enumShiftNegativeCount:[[['main.c','enum { Name=(1 << -1) };\n']],
+                            'enumerator shift count is outside 0..31'],
+   enumShiftNegativeLeft:[[['main.c','enum { Name=(-1 << 0) };\n']],
+                          'signed enumerator shift is outside int'],
+   enumShiftIndependentCountType:[[['main.c','enum { Name=(1 << 31u) };\n']],
+                                   'signed enumerator shift is outside int'],
+   enumShiftUnsignedRange:[[['main.c','enum { Name=(1u << 31) };\n']],
+                            'enumerator value is outside int'],
+   enumShiftNotChained:[[['main.c','enum { Name=(1 << 1 << 1) };\n']],
+                         'expected ) after enumerator shift'],
+   enumShiftNotRight:[[['main.c','enum { Name=(1 >> 1) };\n']],
+                       'expected << in parenthesized enumerator shift'],
    enumTagAfterStruct:[[['main.c','#include "bad.h"\n'],['bad.h','struct Clash{int a,b;};\nenum Clash { E=1 };\n']],
                        'enum tag conflicts with an existing tag',{file:'bad.h',line:2,column:6}],
    enumTagBeforeStruct:[[['main.c','enum Clash { E=1 }; struct Clash{int a,b;};\n']],

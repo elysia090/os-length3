@@ -50,6 +50,8 @@ headers = (
      '7685eac93f14fc7dad4bcec61bb0dcda4630409dfd9acf3be4ffd31c4df43223'),
     ('linux/vesa.h','local/vesa.h',5,
      '9b6bc38f673ae57bbaa4e6a360ec6a44cb9c4163fbdb1db434a9548cbf9bad04'),
+    ('linux/membarrier.h','local/membarrier.h',13,
+     '138e30501d671c8d2679d2e3f9acdb9adf86b63fee7f61823b15f8a8b0d9af6c'),
 )
 names = []
 out.mkdir(parents=True,exist_ok=True)
@@ -66,11 +68,11 @@ for path,dest,count,digest in headers:
                if (match := re.fullmatch(rb'\s*([A-Za-z_]\w*)(?:\s*=\s*[^,]+)?\s*',clause))]
     assert len(current)==count,(path,len(current))
     names.extend(current)
-assert len(names)==len(set(names))==323
+assert len(names)==len(set(names))==336
 count_names=len(names)
 
-include = (b'#include "local/sunrpc-debug.h"\n#include "local/snmp.h"\n'
-           b'#include "local/hw_breakpoint.h"\n#include "local/vesa.h"\n#include "local/sunrpc-debug.h"\n')
+include = (b''.join(f'#include "{dest}"\n'.encode() for _,dest,_,_ in headers)+
+           b'#include "local/sunrpc-debug.h"\n')
 select = b'int enum_header_value(int n){\n'+b''.join(
     b'    if(n==%d)return %s;\n'%(i,name) for i,name in enumerate(names))+b'    return -1;\n}\n'
 limits=(b'__ICMPMSG_MIB_MAX',b'__ICMP6MSG_MIB_MAX')
@@ -83,7 +85,7 @@ with tempfile.TemporaryDirectory(prefix='cozaic-enum-ref-') as tmp:
         b'_Static_assert(_Generic(%s,int:1,default:0),"int constant");\n'%name for name in pinned)+
         b'const int expected[]={'+b','.join(pinned)+b'};\n')
     (w/'driver.c').write_text('#include <stdio.h>\nextern const int expected[];\n'
-                             'int main(void){for(int i=0;i<325;i++)printf("%d\\n",expected[i]);}\n')
+                             f'int main(void){{for(int i=0;i<{len(pinned)};i++)printf("%d\\n",expected[i]);}}\n')
     run(gcc+['-c','values.c','-o','values.o'],w)
     run([host,'driver.c','values.o','-o','dump'],w)
     values = [int(v) for v in run(['./dump'],w).stdout.split()]
@@ -99,6 +101,9 @@ mask= ' || '.join(f'i=={names.index(name)}' for name in mask_changes)
 vesa_changes=(b'VESA_HSYNC_SUSPEND',b'VESA_POWERDOWN',b'VESA_BLANK_MAX')
 assert [table[name] for name in vesa_changes]==[2,3,3]
 vesa= ' || '.join(f'i=={names.index(name)}' for name in vesa_changes)
+shift_changes=(b'MEMBARRIER_CMD_GLOBAL',b'MEMBARRIER_CMD_SHARED')
+assert [table[name] for name in shift_changes]==[1,1]
+shift=' || '.join(f'i=={names.index(name)}' for name in shift_changes)
 canonical = re.sub(rb'\b[A-Za-z_]\w*\b',lambda m:str(table[m[0]]).encode() if m[0] in table else m[0],select)
 driver = f"""#include <stdio.h>
 int enum_header_value(int), icmp_limit(void), icmp6_limit(void);
@@ -107,18 +112,19 @@ int main(int argc, char **argv){{
     (void)argv;
     for(int i=0;i<{count_names};i++){{
         const int mask_delta=(argc>=3 && ({mask}))?6:0;
-        const int vesa_delta=(argc==4 && ({vesa}))?2:0;
-        if(enum_header_value(i)!=expected[i]+mask_delta+vesa_delta)return 1;
+        const int vesa_delta=(argc>=4 && ({vesa}))?2:0;
+        const int shift_delta=(argc==5 && ({shift}))?1023:0;
+        if(enum_header_value(i)!=expected[i]+mask_delta+vesa_delta+shift_delta)return 1;
     }}
     if(enum_header_value(-1)!=-1 || enum_header_value({count_names})!=-1)return 2;
     if(icmp_limit()!={values[-2]}+(argc!=1) || icmp6_limit()!={values[-1]})return 3;
-    printf("323 enum constants; ICMP limits %d %d\\n",icmp_limit(),icmp6_limit());
+    printf("{count_names} enum constants; ICMP limits %d %d\\n",icmp_limit(),icmp6_limit());
     return 0;
 }}
 """
 (out/'enum-full-driver.c').write_text(driver)
 epoch = 1700000000
-deps = b'enum-full.o: enum-full.c local/sunrpc-debug.h local/snmp.h local/hw_breakpoint.h local/vesa.h\n'
+deps = ('enum-full.o: enum-full.c '+' '.join(dest for _,dest,_,_ in headers)+'\n').encode()
 
 def verify_deps(contents, lane):
     if lane=='candidate':
@@ -147,7 +153,7 @@ enum-full.o: enum-full.c
         cmd=[make,'-rR','--no-print-directory','app','COMPILER='+shlex.join(compiler),'LINKER='+host]
         run(cmd,w)
         verify_deps((w/'enum-full.d').read_bytes(),lane)
-        assert run(['./app'],w).stdout==b'323 enum constants; ICMP limits 512 512\n'
+        assert run(['./app'],w).stdout==f'{count_names} enum constants; ICMP limits 512 512\n'.encode()
         run([*cmd,'-q'],w)
         before=(w/'enum-full.o').read_bytes()
         if lane=='candidate':
@@ -160,6 +166,7 @@ enum-full.o: enum-full.c
                 assert (w/'baseline.o').read_bytes()==before
             assert all(name+b'\0' not in before for name in names)
             assert b'vesa_blank_mode\0' not in before
+            assert b'membarrier_cmd\0' not in before and b'membarrier_cmd_flag\0' not in before
             assert b'There are no relocations' in run(['readelf','-Wr','enum-full.o'],w).stdout
         outputs=('enum-full.o','driver.o','other.o','app')
         edits=(
@@ -167,6 +174,8 @@ enum-full.o: enum-full.c
             # Change the primitive write bit only; both masks derive it.
             ('local/hw_breakpoint.h',rb'(?m)^([ \t]*HW_BREAKPOINT_W[ \t]*=[ \t]*)2,',rb'\g<1>8,',['icmp','mask']),
             ('local/vesa.h',rb'(?m)^([ \t]*VESA_HSYNC_SUSPEND[ \t]*=[ \t]*)2,',rb'\g<1>4,',['icmp','mask','vesa']),
+            ('local/membarrier.h',rb'(?m)^([ \t]*MEMBARRIER_CMD_GLOBAL[ \t]*=[ \t]*\(1 << )0(\),)',
+             rb'\g<1>10\2',['icmp','mask','vesa','shift']),
         )
         for turn,(header,pattern,replacement,args) in enumerate(edits):
             stamp=epoch+2*turn+1
@@ -183,7 +192,7 @@ enum-full.o: enum-full.c
             after=(w/'enum-full.o').read_bytes()
             assert before!=after
             verify_deps((w/'enum-full.d').read_bytes(),lane)
-            assert run(['./app',*args],w).stdout==b'323 enum constants; ICMP limits 513 512\n'
+            assert run(['./app',*args],w).stdout==f'{count_names} enum constants; ICMP limits 513 512\n'.encode()
             run([*cmd,'-q'],w)
             before=after
 
@@ -194,7 +203,47 @@ for line in example.splitlines()[:2]:
 assert b'O_CLOEXEC = 02000000' in example and b'O_CLOEXEC = 02000000' in (repo/'toolchain/sys.h').read_bytes()
 assert b'ONTO = 4 /* MOVE_MOUNT_F_EMPTY_PATH */ | 0x10' in (repo/'muk/src/muk.c').read_bytes()
 
-# Typed OR witness, kept separate so all previous fixtures stay byte-for-byte.
+# Typed witnesses remain separate so prior target bytes do not change.
+def check_words(stem, prefix, function, atoms):
+    ids=[f'{prefix}{i}'.encode() for i in range(len(atoms))]
+    decls=b'enum {\n'+b''.join(b'    %s = %s,\n'%(name,expr) for name,(expr,_) in zip(ids,atoms))+b'};\n'
+    def body(words):
+        return (f'int {function}(int n){{\n'.encode()+b''.join(
+            b'    if(n==%d)return %s;\n'%(i,word) for i,word in enumerate(words))+b'    return -7;\n}\n')
+    literal=lambda n: str(n).encode() if n>=0 else b'(int)0x%08xU'%(n&0xffffffff)
+    source=decls+body(ids)
+    plain=body(literal(n) for _,n in atoms)
+    driver=f"""int {function}(int);
+int main(void){{
+    static const int want[]={{{','.join(str(n) for _,n in atoms)}}};
+    for(int i=0;i<{len(atoms)};i++)if({function}(i)!=want[i])return 1;
+    return {function}({len(atoms)})!=-7;
+}}
+"""
+    (out/(stem+'.c')).write_bytes(source)
+    (out/(stem+'-driver.c')).write_text(driver)
+    with tempfile.TemporaryDirectory(prefix=f'cozaic-{stem}-') as tmp:
+        w=Path(tmp)
+        (w/'source.c').write_bytes(source)
+        (w/'reference.c').write_bytes(source+b''.join(
+            b'_Static_assert(_Generic(%s,int:1,default:0),"int constant");\n'%name for name in ids))
+        (w/'plain.c').write_bytes(plain)
+        (w/'driver.c').write_text(driver)
+        run(cc+['-c','source.c','-o','native.o'],w,settings=clean)
+        run(gcc+['-c','reference.c','-o','reference.o'],w)
+        run(cc+['-c','plain.c','-o','literal.o'],w,settings=clean)
+        native=(w/'native.o').read_bytes()
+        assert native==(w/'literal.o').read_bytes()
+        assert b'There are no relocations' in run(['readelf','-Wr','native.o'],w).stdout
+        if a.baseline:
+            run([str(a.baseline.resolve()),'-c','plain.c','-o','baseline.o'],w,settings=clean)
+            assert native==(w/'baseline.o').read_bytes()
+        for obj in ('native.o','reference.o'):
+            run([host,'driver.c',obj,'-o','verify'],w)
+            run(['./verify'],w)
+        (out/(stem+'.o')).write_bytes(native)
+
+
 mask_atoms=(
     (b'4 | 0x10',20),
     (b'1u | 2',3),
@@ -204,38 +253,23 @@ mask_atoms=(
     (b'-4294967295u | 2',3),
     (b'0x7fffffffu | 0u',2147483647),
 )
-mask_decls=b'enum {\n'+b''.join(b'    Mask%d = %s,\n'%(i,spelling) for i,(spelling,_) in enumerate(mask_atoms))+b'};\n'
-body = lambda values: (b'int enum_mask_word(int n){\n'+b''.join(
-    b'    if(n==%d)return %s;\n'%(i,spelling) for i,spelling in enumerate(values))+b'    return -7;\n}\n')
-mask_literal=lambda n: str(n).encode() if n>=0 else b'(int)0x%08xU'%(n&0xffffffff)
-mask_source=mask_decls+body(b'Mask%d'%i for i in range(len(mask_atoms)))
-mask_plain=body(mask_literal(n) for _,n in mask_atoms)
-mask_driver="""int enum_mask_word(int);
-int main(void){
-    static const int want[]={20,3,31,-5,-1,3,2147483647};
-    for(int i=0;i<7;i++)if(enum_mask_word(i)!=want[i])return 1;
-    return enum_mask_word(7)!=-7;
-}
-"""
-(out/'enum-or.c').write_bytes(mask_source)
-(out/'enum-or-driver.c').write_text(mask_driver)
-with tempfile.TemporaryDirectory(prefix='cozaic-enum-or-') as tmp:
-    w=Path(tmp)
-    (w/'mask.c').write_bytes(mask_source)
-    (w/'plain.c').write_bytes(mask_plain)
-    (w/'driver.c').write_text(mask_driver)
-    run(cc+['-c','mask.c','-o','native.o'],w,settings=clean)
-    run(gcc+['-c','mask.c','-o','reference.o'],w)
-    run(cc+['-c','plain.c','-o','literal.o'],w,settings=clean)
-    native=(w/'native.o').read_bytes()
-    assert native==(w/'literal.o').read_bytes()
-    if a.baseline:
-        run([str(a.baseline.resolve()),'-c','plain.c','-o','baseline.o'],w,settings=clean)
-        assert native==(w/'baseline.o').read_bytes()
-    for obj in ('native.o','reference.o'):
-        run([host,'driver.c',obj,'-o','verify'],w)
-        run(['./verify'],w)
-    (out/'enum-or.o').write_bytes(native)
+check_words('enum-or','Mask','enum_mask_word',mask_atoms)
+
+shift_atoms=(
+    (b'(0 << 31)',0),
+    (b'(1 << 30u)',1073741824),
+    (b'(0x80000000u << 1) | 5',5),
+    (b'(Shift2 << +1u) | 1',11),
+    # Converting the left operand using the RHS type would reject this.
+    (b'2 | (2 << 1u) | -1',-1),
+    (b'(0x7fffffffu << 0) | 0',2147483647),
+    (b'(-4294967295u << +3) | (Shift2 << 0)',13),
+    (b'(2u << 31) | (0 << 31)',0),
+    (b'(1 << -0)',1),
+    (b"(2 << '\\001')",4),
+    (b'(Shift3 << +Shift2)',352),
+)
+check_words('enum-shift','Shift','enum_shift_word',shift_atoms)
 
 # Test the two namespaces with a pair tag, an ordinary type and an
 # enumerator. This pair name deliberately matches the preceding Worker
@@ -318,7 +352,22 @@ with tempfile.TemporaryDirectory(prefix='cozaic-enum-boundaries-') as tmp:
         (b'enum { High=-1 | Later, Later=1 };',b'expected one integer or earlier enumerator',1),
         (b'enum { Name=1 | };',b'expected one integer or earlier enumerator',1),
         (b'enum { Name=1 || 2 };',b'expected } after enum constants',0),
-        (b'enum { Name=1 | (2 | 4) };',b'expected one integer or earlier enumerator',0),
+        (b'enum { Name=1 | (2 | 4) };',b'expected << in parenthesized enumerator shift',0),
+        (b'enum { Name=(0 << 32) };',b'enumerator shift count is outside 0..31',1),
+        (b'enum { Name=(1 << -1) };',b'enumerator shift count is outside 0..31',1),
+        (b'enum { Name=(1 << 0x80000000u) };',b'enumerator shift count is outside 0..31',1),
+        (b'enum { Name=(-1 << 0) };',b'signed enumerator shift is outside int',1),
+        (b'enum { Name=(1 << 31u) };',b'signed enumerator shift is outside int',1),
+        (b'enum { Name=(1u << 31) };',b'enumerator value is outside int',1),
+        (b'enum { Name=(0xffffffffu << 31) };',b'enumerator value is outside int',1),
+        (b'enum { Name=-1 | (1 << 32) };',b'enumerator shift count is outside 0..31',1),
+        (b'enum { Name=(1 << Later), Later=0 };',b'expected one integer or earlier enumerator',1),
+        (b'enum { Name=(1 << ) };',b'expected one integer or earlier enumerator',1),
+        (b'enum { Name=(1 << 1 };',b'expected ) after enumerator shift',1),
+        (b'enum { Name=(1 >> 1) };',b'expected << in parenthesized enumerator shift',0),
+        (b'enum { Name=(1 << 1 << 1) };',b'expected ) after enumerator shift',0),
+        (b'enum { Name=((1 << 1)) };',b'expected one integer or earlier enumerator',0),
+        (b'enum { Name=(1) };',b'expected << in parenthesized enumerator shift',0),
         (b'enum { First=-1u };',b'enumerator value is outside int',1),
         (b'enum { Same=1, Same=1 };',b'enumerator conflicts',1),
         (b'enum { Name=1 }; enum { Name=1 };',b'enumerator conflicts',1),
@@ -346,7 +395,7 @@ with tempfile.TemporaryDirectory(prefix='cozaic-enum-boundaries-') as tmp:
         (b'int f(void){struct Later p={1,2};return p.a;} struct Later{int a,b;};',b'unknown pair struct tag',1),
         (b''.join(f'enum Tag{i} {{ E{i} }};\n'.encode() for i in range(49)),b'too many file-scope tags',0),
         (b'enum { Name=1 } x; int f(void){return Name;}',b'expected ; after anonymous enum',0),
-        (b'enum { Name=(1<<2) }; int f(void){return Name;}',b'expected one integer or earlier enumerator',0),
+        (b'enum { Name=1<<2 }; int f(void){return Name;}',b'expected } after enum constants',0),
         (b'enum { }; int f(void){return 0;}',b'expected enumerator name',1),
         (body+b'enum { Extra }; int f(void){return 0;}',b'too many enumerators',0),
     ]
@@ -358,6 +407,6 @@ with tempfile.TemporaryDirectory(prefix='cozaic-enum-boundaries-') as tmp:
         run(gcc+['-c','t.c','-o','reference-bounds.o'],w,status=status)
     assert not list(w.rglob('.cozaic-*.tmp'))
 
-print('PASS: GCC 16.2 strict C11 values/types for 323 names and both MIB limits from four full raw headers; '
-      'literal ELF identity, no enum symbols or relocs, Make 4.4.1 numeric macro, derived mask and tagged enum edits, '
-      'Ricebox consumers, capacity/collision and fail-closed scope boundaries')
+print(f'PASS: GCC 16.2 strict C11 values/types for {count_names} names and both MIB limits from five full raw headers; '
+      'literal ELF identity, no enum symbols or relocs, Make 4.4.1 numeric macro and derived enum edits, '
+      'typed OR and shifts, Ricebox consumers, capacity/collision and fail-closed scope boundaries')

@@ -2930,3 +2930,75 @@ and no accidental enum types. A later Worker request reuses the
 old enum spelling as a struct tag successfully and replays the
 original good inputs after rejection. No wall-time speed claim
 is made.
+
+## Parenthesized enum left-shift terms
+
+**Boundary.** On the existing 32-bit word profile, permit exactly
+`(atom << atom)` as a term in the existing flat enum OR fold. The
+atoms retain the literal, optional sign and earlier-enumerator
+rules. There is no general grouping, chained or unparenthesized
+shift, right shift, change to the preprocessor, or enum object type.
+The complete unmodified pinned Linux `membarrier.h` uses this form
+eleven times in two file-scope definitions. Tests consume only the
+thirteen numeric declarations, not any system call.
+
+**Derivation.** Let `x` be the left atom's unsigned word and `k`
+the right atom's unsigned word. Signed negative counts encode at
+least 2³¹, so for either right type the test `k < 32` is equivalent
+to the C count constraint. Both atom types already have integer rank
+at least `int`. The result's type is that of the left atom, never a
+join with the count's type. For a signed left term the necessary
+condition is nonnegative input and `left × 2ᵏ ≤ INT_MAX`, which
+equals `x ≤ INT_MAX >> k` in this word model.
+
+Substitute the exact product `p = (u64)x << k` (strictly below 2⁶³).
+Since `2ᵏ ≥ 1`, `p ≤ INT_MAX` implies that the left word is
+nonnegative and that the signed result fits. The converse follows
+by multiplying the threshold by `2ᵏ`. For unsigned left, the result
+is `p mod 2³²`; this is also the signed result when it fits. Thus
+one product supplies the signed check and output; computing a
+separate right-shifted threshold is unnecessary. The existing
+per-OR conversion and single final int range check stay at their
+original boundaries.
+
+The operands, left type, operator, closing delimiter and count
+validity are independent observations at this parser boundary:
+`(1 << 1)` and `(2 << 1)` differ in value, while `(0 << 31)` and
+`(0 << 32)` differ in validity despite the zero left. The result of
+`(2 << 1u) | -1` fits as signed int; making the left unsigned makes
+the whole word fail the final enum range. Changing `<<` to `>>` or
+removing the closing delimiter changes acceptance independently of
+the operands. These give necessity for the semantic observations,
+not a claim of minimum host instructions. The parser consumes
+each shift's two atoms and delimiters once, binds the resulting
+word once and stages no token or AST copy for it. A bare atom
+reuses the first kind already loaded for the opening-token
+distinction and does not enter the shift frame.
+
+**Replay.** Native coverage on the five-header unit records eleven
+shift entries, 22 atom parses inside them, eleven count guards and
+eleven products. The same candidate on the previous four-header
+unit enters no shift frame and emits its original ELF. The native
+GCC 14.2 build checks the count at 0x107cd, computes its only
+semantic product at 0x107d6 and checks its signed range at 0x107df.
+The Clang/lld 19.1.7 Wasm checks `i32.lt_u` at 0x9720, uses a single
+`i64.shl` at 0x976b, checks `i64.lt_u` at 0x977c and keeps only the
+low word with `i64.store32` at 0x97c3. These measure the compiler,
+not the generated program. The target's minimum added instructions,
+storage and relocations are zero for this constant evaluation: the
+new 13,048-byte full ELF and 1,232-byte typed fixture are identical
+to their numeric counterparts on the predecessor and current
+compiler. The typed fixture simply emits, for example,
+`b8 00 00 00 40` for 1 shifted left 30, with no relocation.
+
+Strict pinned GCC 16.2 checks the types and values of all 336 enum
+constants and the two preceding ICMP limits; actual sandboxed
+Chrome 142 emits the same bytes as the native candidate and
+checks the invalid shift diagnostics. An isolated GNU Make 4.4.1 edit
+changes only the shift count in `MEMBARRIER_CMD_GLOBAL` from 0 to
+10, raising that constant and its alias from 1 to 1024; only
+the dependent object and executable rebuild. Invalid counts
+(including signed negative and unsigned oversized), signed-left
+overflow, unsigned final range, missing tokens and unsupported
+syntax preserve previous outputs. This is not a wall-time or an
+all-ISA lower bound.
