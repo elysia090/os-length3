@@ -723,7 +723,7 @@ static U32 declarations(void){
 }
 
 enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE,A_MEMBER,A_PAIR,A_CAST,A_CONST64,
-       A_WIDTH_CAST,A_CTZ };
+       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX };
 typedef struct {U32 kind,ty,op,ast1,ast2,ast3,value,narg,args[LIM_ARGS];} N;
 static N ast[LIM_AST];
 static U32 na;
@@ -811,7 +811,7 @@ static U32 unary(Build*);
 static int establishes_eax(U32 kind){
     switch(kind){
     case A_CAST:case A_WIDTH_CAST:case A_CTZ:case A_CONST:case A_VAR:case A_INDEX:case A_DATA:case A_MEMBER:
-    case A_UNARY:case A_BINARY:case A_CHANGE:return 1;
+    case A_UNARY:case A_BINARY:case A_CHANGE:case A_BYTE_INDEX:return 1;
     default:return 0;
     }
 }
@@ -916,10 +916,19 @@ static U32 primary(Build*x){
                 }
             }else{
                 const Var*v=&x->v[i];
-                if(v->mode==VAR_ARRAY){
-                    need('[',"arrays only support scalar subscripting");
-                    U32 arg=expression(x,1);integer32(arg);need(']',"expected ]");
-                    n=op_ast(A_INDEX,0,v->ty,arg,0,0);ast[n].value=(U32)i;
+                const int array=v->mode==VAR_ARRAY;
+                if(array||(v->ty==TY_PCONST_UCHAR&&take('['))){
+                    if(array)need('[',"arrays only support scalar subscripting");
+                    const U32 arg=expression(x,1);
+                    if(array)integer32(arg);
+                    else if(arg&&ast[arg].ty!=TY_UINT)
+                        fail(tok[pos].offset,"byte read requires an unsigned int index");
+                    need(']',"expected ]");
+                    /* A byte read has the promoted int value, but no
+                     * writable address. Reuse the resolved base slot.
+                     * LOWER-BOUND.md, Borrowed unsigned byte reads. */
+                    n=op_ast(array?A_INDEX:A_BYTE_INDEX,0,array?v->ty:TY_INT,arg,0,0);
+                    ast[n].value=(U32)i;
                 }else{
                     n=leaf(A_VAR,v->ty,(U32)i);
                     /* A_VAR reads ignore op; the shared writability
@@ -1155,8 +1164,11 @@ static void emit_as(Build*x,Buf*b,U32 id,U32 to,U32 depth,int word_result){
     emit(x,b,id,depth);
     if(errmsg)return;
     if(widen){
-        if(from==TY_INT)op3(b,0x48,0x63,0xc0); /* movsxd rax,eax */
-        else if(!establishes_eax(n->kind)&&
+        if(from==TY_INT){
+            /* The direct byte root already sets zero high bits and
+             * the signed int value cannot be negative. */
+            if(n->kind!=A_BYTE_INDEX)op3(b,0x48,0x63,0xc0); /* movsxd rax,eax */
+        }else if(!establishes_eax(n->kind)&&
                 !(n->kind==A_ASSIGN&&n->op=='='&&wide_integer(ast[n->ast2].ty)))
             op2(b,0x89,0xc0); /* explicit projection of a low-only producer */
     }else if(word_result&&narrow&&n->kind!=A_CONST){
@@ -1253,6 +1265,16 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         emit(x,b,c,depth+1);op4(b,0x48,0xc1,0xe0,32);
         pop(x,b,1);op3(b,0x48,0x09,0xc8);return;
     case A_INDEX:case A_DATA:address(x,b,id,depth);op2(b,0x8b,0x02);return;
+    case A_BYTE_INDEX:
+        /* Canonicalize the unsigned index before addressing. Its
+         * evaluation may call out, so load the base afterwards.
+         * One byte operand, without an intermediate address.
+         * LOWER-BOUND.md, Borrowed unsigned byte reads. */
+        emit_as(x,b,a,TY_ULONG,depth+1,0);
+        if(errmsg)return;
+        op3(b,0x48,0x8b,0x95);le32(b,x->v[n->value].offset); /* mov rdx,[rbp+disp32] */
+        op4(b,0x0f,0xb6,0x04,0x02); /* movzx eax,byte [rdx+rax] */
+        return;
     case A_CALL:call(x,b,n,depth);return;
     case A_CTZ:
         /* On the nonzero unsigned-word domain, baseline BSF needs

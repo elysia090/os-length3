@@ -6001,3 +6001,85 @@ native and Worker pointer suite to check historical output,
 same-size typedef edit/missing/restore and Make dependency
 behavior. This does not run the real `say_n` implementation or
 its call to a `const void *` parameter.
+
+## Borrowed unsigned byte reads
+
+**Observation and type.** A subscript on a directly named
+pointer-to-const-unsigned-char parameter, with an existing expression
+of exact type unsigned int, produces a nonaddressable expression
+value in this subset. Its C lvalue-to-rvalue result is a byte, and
+integer promotion yields an int in 0–255. At integer initialization,
+transfer, arithmetic, conditional/Boolean and explicit integer casts
+the promoted value preserves the required observation. The target
+must not infer unsigned int from EAX: at byte zero,
+p[i]-1 is negative. No write, address-taking, type introspection
+or narrow-object context is admitted. This proof is for defined
+operations on live byte arrays; it does not promise bounds checks.
+
+**One parse and one node.** The visible binding and bracket token
+distinguish this operation from forwarding or old array access.
+The existing bracket parser acquires the index once and retains one
+child and the resolved base ordinal in an existing-size AST entry.
+No separate address tree, scope row, new storage or extra lookup is
+needed. The nominal base, exact index type and delimiter must still
+be checked; conflating either the base with an integer carrier or
+the index with a signed dword would admit a different contract.
+The old array type rule, array address path and ordinary error
+precedence remain in the shared parser. Once the new prefix is
+recognized, errors can instead point to its index or the now-parsed
+operation. Earlier sticky PP/lex errors do not move. This is a
+construction and state bound, not a lower bound on all front-end
+instructions.
+
+**Substitution in the fixed frame model.** Let P be the full
+pointer in its existing frame home and i the uint32 index after
+its single evaluation (including effects). If a low-only
+producer leaves h*2^32+i in RAX, writing EAX to itself projects
+i exactly for every h. An index load or another established
+dword producer has already done that projection. Evaluate the
+index first: an index call may mutate the selected byte and
+clobber RDX. The source cannot change the named parameter
+binding. Read its full home into RDX after the index, then use
+MOVZX EAX, byte [RDX+RAX] to compute the scaled-by-one address
+and read/promote the byte together. No intermediate address
+spill or architecturally widened load. This also establishes the
+full zero-extended result. Widening this direct root alone needs
+no MOVSXD because sign-extension equals zero-extension on 0–255;
+its source type remains signed int.
+
+For a demanded value, no guaranteed cached facts, two separate
+frame homes and ordinary scalar one-memory-operand instructions,
+two different bases can select distinct arrays at the same index;
+two indices can select different bytes of the same array; and a
+pair of arrays can differ only at the selected byte. Each of
+these three independent observations is necessary. For an index
+already homed as a dword the sequence attains three memory
+observations in three instructions (6-byte dword frame load,
+7-byte qword frame load, 4-byte indexed MOVZX, 17 bytes total). An already-established index
+does not need its own frame load; a low-only call adds its own
+projection. This is neither a global target optimizer bound nor
+a statement about cache traffic, host/Worker cost or elapsed
+time. Existing scopes may avoid the load on an unselected edge;
+a general optimizer could also remove unobserved or known bytes.
+
+**Falsification and replay.** The test extracts the exact Ricebox
+skip_class routine with its typedefs and a single export bridge.
+Nine emitted byte operands and two local E8 sites are checked
+against instruction boundaries and ELF symbols, without helper
+relocations. A separate typed probe checks low-only call →
+projection → full base load → byte operand and distinguishes
+the promoted signed result from an unsigned value. Pinned GCC
+16.2 O0/O2 objects, native Cozaic objects and the unchanged
+Chrome Worker adapter's objects are independently linked.
+The test covers 79 bounded class cases through depth 64, byte
+values 0/127/128/255, a valid byte-changing index callback
+called exactly once on each live edge, index narrowing and
+selection, scope restoration, valid wrong-source controls,
+CRLF provenance, held outputs and Make's dependent-only
+header rebuild. The index and length of each executed case
+are bounded by a real allocated extent; no invalid access is
+run. GCC O2 can use live ABI registers or fold a Boolean byte
+load into a comparison, so the three-instruction kernel is not
+a global minimum. This is a single routine's slice, not all of
+the regex parser. See test/headers/byte_index.py and the
+BYTE_INDEX_ORACLE_ARTIFACTS replay in README.md.

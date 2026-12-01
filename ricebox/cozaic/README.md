@@ -177,6 +177,9 @@ python3 ricebox/cozaic/test/headers/pointer_carrier.py \
   --local-baseline /path/to/pre-local-pointer-carrier/cozaic \
   --uchar-baseline /path/to/pre-unsigned-char-pointer/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/pointer-carrier"
+python3 ricebox/cozaic/test/headers/byte_index.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-byte-index/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --results "$out/byte-index"
 python3 ricebox/cozaic/test/headers/lp64_unary_sign.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --results "$out/lp64-unary-sign"
@@ -206,6 +209,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   STATIC_INLINE_ORACLE_ARTIFACTS="$out/static-inline" \
   STATIC_DEFINITIONS_ORACLE_ARTIFACTS="$out/static-definitions" \
   POINTER_CARRIER_ORACLE_ARTIFACTS="$out/pointer-carrier" \
+  BYTE_INDEX_ORACLE_ARTIFACTS="$out/byte-index" \
   LP64_LONG_LONG_ORACLE_ARTIFACTS="$out/lp64-long-long" \
   LP64_UNARY_ORACLE_ARTIFACTS="$out/lp64-unary-sign" \
   ELF_ORACLE_ARTIFACTS="$out/elf" ERRNO_ORACLE_ARTIFACTS="$out/errno" \
@@ -366,13 +370,24 @@ parameter `const char *` or `const unsigned char *` in the existing public
 declaration and `static` definition forms, including `static inline`.
 The latter also accepts `const` followed by a visible scalar typedef
 for `unsigned char`, then `*`. These are distinct pointer types, not
-new narrow integer value types. A parameter value can only be forwarded
-to an exactly matching parameter of a named function with a
-visible declaration. The same SysV eight-byte carrier works through
-registers and stack, independently of the compiler host, without giving
-the pointer an integer rank or conversion. A native caller can supply a
-real pointer or null. There is no pointer literal, dereference, arithmetic,
-comparison, assignment, other pointer declarator or pointer result.
+new narrow integer value types. A parameter can be forwarded to an
+exactly matching parameter of a named function with a visible declaration.
+The same SysV eight-byte carrier works through registers and stack,
+independently of the compiler host, without giving the pointer an integer
+rank or conversion. A native caller can supply a real pointer or null for
+forwarding. There is no pointer literal, standalone dereference or
+arithmetic, comparison, assignment, other pointer declarator or pointer
+result.
+
+A directly named unsigned-char pointer parameter can also be read as
+a byte with an expression of type unsigned int inside square brackets.
+The result is used only as the promoted int value (0–255), not a writable
+or addressable object. The caller must supply a live byte at the selected
+index, as in C; no bounds checks are added. The unchanged Ricebox
+`skip_class` definition links against a pinned GCC caller, including nested
+bracket classes and high bytes. Plain-char pointers remain forwarding
+only. A grouped or computed base, writes through a pointer and general
+pointer/array subscripting are outside this slice.
 This admits the unchanged `pp_macro_error` forwarding body with an
 external test bridge, not the whole preprocessor module. The unchanged
 `warn` definition from Ricebox's rg options also works with its helper
