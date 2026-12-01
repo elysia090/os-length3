@@ -4454,3 +4454,97 @@ chosen payload. Whole unmodified event2/keyvalq_struct.h remains an
 unchanged earlier gate. LF/CRLF, logical overlap, hidden contexts,
 early and late gap diagnostics, checking-only syntax, physical
 origin and held output in the same Worker are checked separately.
+
+## Join fixed formal names with borrowed physical spans
+
+**Boundary.** Any existing fixed parameter position of a continued
+function-like source macro can have one exact LF or CRLF cut inside
+its identifier. Start with a contiguous directive, macro name and
+opening parenthesis. Both name fragments are nonempty: the first
+starts an ASCII identifier; the second can start with a digit.
+The resulting maximal identifier must be followed by the old comma
+or close after accepted signature trivia. If the delimiter lies
+past a subsequent unsupported cut, the first name cut has no such
+certificate and remains the first failure. A subsequent old
+retained-whitespace gap does not prevent the certificate. Independent names may
+have their own cuts, up to the old eight fixed names. A second cut
+within one identifier is not certified. Body identifiers, macro names,
+invocations, literal and number joins are not added. Definition
+redefinition still compares the exact raw extent; logically equal
+names do not make all physical definitions interchangeable.
+
+**Proof before effects.** Raw framing only nominates a possible
+name cut from adjacent bytes. One signature-only reader recognizes
+the same parameter positions for active definitions and for this
+proof. In proof mode it reads no body, performs no semantic binding,
+allocates no plans, and publishes no errors. It records a sorted
+stack list of at most eight certified slash offsets. The existing
+inactive quote/comment walk matches these offsets once in order.
+Its old hidden comment/quote checks take priority at their physical
+slashes; an unapproved possible name cut still fails before an
+include request. The framing stop on other unsupported cuts remains
+authoritative after any earlier hidden or unapproved cut. No complete
+second preprocessing pass and no new work on noncandidate frames
+to classify their signatures. Duplicate/reserved-name checks still
+belong to active parsing; a skipped definition does not bind or
+reserve anything.
+
+**Substitution and ownership.** At physical coordinates a < b < c < d,
+the two surviving ranges are [a,b) and [c,d) in the same raw file,
+and the cut [b,c) has width 2 or 3. A cursor that continues at d and
+carries the original origin a has the same grammatical effect as
+lexing their concatenation. For length n, equal split/contiguous
+spellings must match both ordered slices of that length. For two
+split spellings with head lengths h and k, take i=min(h,k) and
+j=max(h,k). Equal length plus equality on the disjoint intervals
+[0,i), [i,j), [j,n) is exactly whole-name equality. This covers
+duplicate detection when the cuts appear at different places.
+The ordinary body-token matcher uses the contiguous counterpart
+directly. Reserved-name spellings use the same comparisons and
+canonical reserved strings. Only existing parameter indices are
+committed to plan records. Neither signature descriptors nor
+untruthful contiguous pointers escape. The old invocation origin,
+argument rules, stringification, token paste and plan limits hold.
+
+In a fresh stage without retained lexical facts, an unread relevant
+name/delimiter byte can distinguish an admitted split from a
+different logical name or a wrong boundary. At most w relevant
+bytes per probe requires at least ceil(k/w) probes for k unknown
+relevant bytes in a worst case. Exact comparison of two held ranges
+needs zero spelling stores, which this scheme attains. The bounded
+certificates and active descriptors are metadata, not normalization.
+Some raw bytes are re-observed between the preflight and active
+signature phases; there is no claim this is an all-stage lower
+bound or that adding durable remembered facts would have no cost.
+
+GCC 14.2 native calls the same linked signature reader (0xc720)
+from proof at 0xf949 and active definition at 0xfa23. It checks
+the slash/newline at 0xc963, 0xc97d and 0xc9a1, and the bounded
+right identifier at 0xc9c3/0xc9f9. Clang/lld 19.1.7 Wasm uses the
+same reader from 0x19f51 and 0x1ae36, with the corresponding
+bounded byte reads at 0x1a14a/0x1a17e/0x1a1b7 and
+0x1a1e5/0x1a224, cursor store at 0x1a25e, and a certificate
+offset store at 0x1a71c. Neither path writes a joined spelling.
+The native plan table is still 262,144 bytes; the Wasm plan stride
+is still 12 bytes. Wasm's active definition frame grows from
+112 to 192 bytes (including local descriptor and call layout),
+and the module from 139,075 to 141,191 bytes, with unchanged
+61 initial pages, 20 exports, zero imports and the same features.
+This is linked bytecode and layout, not a browser-JIT or wall bound.
+
+**Replay.** Pass the pre-formals compiler to test/headers/macro_splices.py
+using --formal-baseline and supply its formal-joins directory as
+FORMAL_JOIN_ARTIFACTS in the existing Chrome test. Strict pinned
+GCC 16.2/Make 4.4.1 match the original untouched libevent
+keyvalq_struct.h (45 tokens) and derivatives splitting first,
+later, or both formal names in its existing macros. The original
+location 59:2 remains unchanged; inserting a physical cut before
+that invocation moves the same generated token's source to 60:2.
+Neither a compiled structure ABI claim nor arbitrary template
+joins follow. LF/CRLF, all eight positions, duplicate and
+reserved names, distinct split extents, hidden/earliest gaps,
+fixed/body/total template capacities and held native/Worker
+artifacts are replayed separately. A same-size split header edit
+rebinds the ordinary scalar fixture from argument 3 to object 7,
+changes exactly the dependent object and link, and preserves its
+old owned outputs across edited/rejected/restored Worker requests.

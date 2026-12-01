@@ -102,6 +102,7 @@ python3 ricebox/cozaic/test/headers/macros.py \
   --ftp-results "$out/ftp" --cpio-results "$out/cpio"
 python3 ricebox/cozaic/test/headers/macro_splices.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
+  --formal-baseline /path/to/pre-formals/cozaic \
   --results "$out/macro-splices"
 python3 ricebox/cozaic/test/headers/lp64_transport.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
@@ -137,6 +138,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   COMPAT_ORACLE_ARTIFACTS="$out/compat" FTP_ORACLE_ARTIFACTS="$out/ftp" \
   CPIO_ORACLE_ARTIFACTS="$out/cpio" \
   SPLICE_ORACLE_ARTIFACTS="$out/macro-splices" \
+  FORMAL_JOIN_ARTIFACTS="$out/macro-splices/formal-joins" \
   CONDITIONAL_JOIN_ARTIFACTS="$out/conditional-joins" \
   LP64_ORACLE_ARTIFACTS="$out/lp64" \
   LP64_COMPARE_ORACLE_ARTIFACTS="$out/lp64-compare" \
@@ -387,6 +389,11 @@ each cut, or one exact cut links the two bytes of an isolated raw
 `&&` or `||` outside a comment or quoted token. A source function-style
 macro definition can also use whitespace-preserving continuations
 after the contiguous directive, name and opening parenthesis.
+Each of its existing eight fixed parameter slots can contain a name
+with one exact cut between two identifier fragments. Both fragments
+stay in their original file; the next signature token must be a comma
+or closing parenthesis. This does not admit joined identifier tokens
+in the macro body, function name, or invocation.
 The logical-space cursor advances over gaps; the condition cursor
 consumes a joined pair without rewriting or losing raw locations.
 A continued function definition may not splice inside a quoted token

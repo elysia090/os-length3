@@ -34,10 +34,13 @@ static inline int pp_operator_head(U32 c){
 static inline int pp_operator_tail(U32 c,U32 d){
     return (d=='='&&c!='~')||(d==c&&(c=='&'||c=='|'));
 }
-static inline U32 name_end(const U8*p,U32 a,U32 end){
-    if(a==end||!ident(p[a]))return a;
-    while(++a<end&&(ident(p[a])||dec(p[a]))){}
+static inline int name_byte(U32 c){return ident(c)||dec(c);}
+static inline U32 name_tail(const U8*p,U32 a,U32 end){
+    while(a<end&&name_byte(p[a]))++a;
     return a;
+}
+static inline U32 name_end(const U8*p,U32 a,U32 end){
+    return a<end&&ident(p[a])?name_tail(p,a+1,end):a;
 }
 static inline int literal_prefix(const U8 *p,U32 n,U8 quote){
     return (n==1&&(p[0]=='L'||p[0]=='u'||p[0]=='U'))||
@@ -115,11 +118,18 @@ static inline U32 comment_end(const U8*p,U32 at,U32 end){
 /* Only __VA_ARGS__ in a variadic replacement is admitted. __VA_OPT__
  * needs a separate C23 contract; do not leave it as an ordinary token. */
 enum PpVa { PP_NOT_VA, PP_VA_ARGS, PP_VA_OPT };
+static inline enum PpVa pp_va_sized(U32 n){
+    return n==11?PP_VA_ARGS:n==10?PP_VA_OPT:PP_NOT_VA;
+}
+static inline const U8 *pp_va_spelling(enum PpVa v){
+    return (const U8*)(v==PP_VA_ARGS?"__VA_ARGS__":"__VA_OPT__");
+}
 static inline enum PpVa pp_va_word(const U8*p,U32 n){
-    if((n!=11&&n!=10)||p[0]!='_'||p[1]!='_')return PP_NOT_VA;
-    const char *s=n==11?"__VA_ARGS__":"__VA_OPT__";
-    for(U32 i=2;i<n;i++)if(p[i]!=(U8)s[i])return PP_NOT_VA;
-    return n==11?PP_VA_ARGS:PP_VA_OPT;
+    const enum PpVa v=pp_va_sized(n);
+    if(v==PP_NOT_VA||p[0]!='_'||p[1]!='_')return PP_NOT_VA;
+    const U8 *s=pp_va_spelling(v);
+    for(U32 i=2;i<n;i++)if(p[i]!=s[i])return PP_NOT_VA;
+    return v;
 }
 static inline const char *pp_va_error(enum PpVa v){
     return v==PP_VA_ARGS?"__VA_ARGS__ requires a variadic macro replacement":

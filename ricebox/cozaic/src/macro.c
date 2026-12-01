@@ -1,7 +1,7 @@
 /* Argument prescan and replacement rescan over token references.
  * Ordinary uses consume expanded tokens; # and ## see unexpanded tokens. */
 #include "macro.h"
-enum { NAMED_PARAMS=8, ARG_SLOTS=NAMED_PARAMS+1, BODY_TOKENS=160,
+enum { NAMED_PARAMS=PP_NAMED_PARAMS, ARG_SLOTS=NAMED_PARAMS+1, BODY_TOKENS=160,
        PLAN_TOKENS=16384, TAPE_TOKENS=8192, EXP_DEPTH=32, PASTE_SITES=8,
        NAMED_MASK=15, VARIADIC=16 };
 enum Kind { IDENTIFIER, NUMBER, LITERAL, PUNCT, STRINGIFIED };
@@ -41,7 +41,9 @@ typedef struct { Cursor raw; List pasted; } Argument;
 struct Quote { const Cursor *raw; const U8 *text; U32 length; };
 typedef struct { List tape; Token last; U32 count; U8 final,pads; } Sink;
 typedef struct { U8 *p; U32 room; } Writer;
-typedef struct { const U8 *text; U32 length; } Name;
+/* Local to signature binding. Both physical spans refer to the same
+ * file; length==head means it is an ordinary contiguous token. */
+typedef struct { U32 start,length,head,tail; } Formal;
 typedef struct { U32 file,bad; const char *reason; } Context;
 
 static Plan plans[PLAN_TOKENS];
@@ -79,6 +81,30 @@ static void fail(Context *c,U32 at,const char *why){
 static int equal(const U8 *a,const U8 *b,U32 n){
     for(U32 i=0;i<n;i++)if(a[i]!=b[i])return 0;
     return 1;
+}
+static inline Formal contiguous_formal(U32 start,U32 n){
+    return (Formal){.start=start,.length=n,.head=n};
+}
+static inline int formal_matches(const U8 *p,Formal a,const U8 *text,U32 n){
+    return a.length==n&&equal(p+a.start,text,a.head)&&
+           (a.head==n||equal(p+a.tail,text+a.head,n-a.head));
+}
+static int same_formal(const U8 *p,Formal a,Formal b){
+    if(a.length!=b.length)return 0;
+    if(a.head>b.head){
+        Formal form=a;a=b;b=form;
+    }
+    /* Partition both spellings at the union of their cut boundaries. */
+    const U32 middle=b.head-a.head,tail=a.length-b.head;
+    return equal(p+a.start,p+b.start,a.head)&&
+           (!middle||equal(p+a.tail,p+b.start+a.head,middle))&&
+           (!tail||equal(p+a.tail+middle,p+b.tail,tail));
+}
+static enum PpVa formal_va(const U8 *p,Formal name){
+    if(name.head==name.length)return pp_va_word(p+name.start,name.length);
+    const enum PpVa v=pp_va_sized(name.length);
+    return v!=PP_NOT_VA&&formal_matches(p,name,pp_va_spelling(v),name.length)?
+        v:PP_NOT_VA;
 }
 static int punct(Token t,U32 p){return t.kind==PUNCT&&t.length==1&&t.text[0]==p;}
 static int ellipsis(Token t){
@@ -154,6 +180,83 @@ static int raw_token(Context *c,const U8*p,U32*pos,U32 end,Token*out,int logical
                  .flags=VERBATIM|(a!=start?SPACE:0)};
     return 1;
 }
+static Formal read_formal(const U8 *p,Token t,U32 *a,U32 end,int logical){
+    Formal name=contiguous_formal(t.origin,t.length);
+    if(logical&&*a<end&&p[*a]=='\\'){
+        const U32 tail=splice_after(p,*a,end);
+        if(tail&&tail<end&&name_byte(p[tail])){
+            const U32 stop=name_tail(p,tail+1,end);
+            name.tail=tail;
+            name.length+=stop-tail;
+            *a=stop;
+        }
+    }
+    return name;
+}
+/* Both owners read the same header, stopping before the body. Ingress
+ * only certifies a positioned split with a real following delimiter.
+ * Names, duplicate/reserved checks and the signature are active only. */
+static int read_signature(Context *c,const U8*p,U32 *cursor,U32 end,int logical,
+                          Formal *params,U8 *signature,PpFormalCuts *cuts){
+    U32 a=*cursor+1,named=0;
+    int variadic_mode=0;
+    Token t;
+    if(!raw_token(c,p,&a,end,&t,logical)){
+        fail(c,a,"expected ')' after function macro parameters");return 0;
+    }
+    if(!punct(t,')'))for(;;){
+        if(ellipsis(t)){
+            if(!raw_token(c,p,&a,end,&t,logical)){
+                fail(c,a,"expected ')' after variadic macro ellipsis");return 0;
+            }
+            if(!punct(t,')')){
+                fail(c,t.origin,"expected ')' after variadic macro ellipsis");return 0;
+            }
+            variadic_mode=VARIADIC;break;
+        }
+        if(named==NAMED_PARAMS){
+            fail(c,t.origin,"function macro admits at most eight named parameters");return 0;
+        }
+        if(t.kind!=IDENTIFIER){
+            fail(c,t.origin,"expected function macro parameter name");return 0;
+        }
+        const U32 cut=a;
+        const Formal name=read_formal(p,t,&a,end,logical);
+        if(params){
+            const char *why=pp_va_error(formal_va(p,name));
+            if(why){fail(c,t.origin,why);return 0;}
+            for(U32 i=0;i<named;i++)if(same_formal(p,params[i],name)){
+                fail(c,t.origin,"duplicate function macro parameter");return 0;
+            }
+            params[named]=name;
+        }
+        ++named;
+        if(!raw_token(c,p,&a,end,&t,logical)){
+            fail(c,a,"expected ')' after function macro parameters");return 0;
+        }
+        if(punct(t,')')||punct(t,',')){
+            /* Two cuts in the same identifier cannot supply this
+             * delimiter after just the first right-hand span. */
+            if(cuts&&name.head!=name.length)cuts->at[cuts->count++]=cut;
+            if(punct(t,')'))break;
+        }else{
+            fail(c,t.origin,ellipsis(t)?"GNU named variadic macro parameters are unsupported":
+                                      "expected ',' or ')' after function macro parameter");
+            return 0;
+        }
+        if(!raw_token(c,p,&a,end,&t,logical)){
+            fail(c,a,"expected function macro parameter name");return 0;
+        }
+    }
+    if(signature)*signature=(U8)(named|variadic_mode);
+    *cursor=a;
+    return 1;
+}
+void pp_macro_formal_cuts(const U8 *p,U32 open,U32 end,PpFormalCuts *cuts){
+    Context c={0};
+    cuts->count=0;
+    (void)read_signature(&c,p,&open,end,1,0,0,cuts);
+}
 void pp_macro_reset(void){
     nplans=0;
     for(U32 i=0;i<PP_MACRO_CAP/32;i++)disabled[i]=0;
@@ -167,41 +270,12 @@ static void classify_use(Function *f,const Plan *p){
 }
 const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad,int logical){
     Function f={.first=nplans};
-    Name params[NAMED_PARAMS];
+    Formal params[NAMED_PARAMS];
     const U32 first=a;
-    ++a;
     Context c={0};
     Token t;
-    if(!raw_token(&c,p,&a,end,&t,logical)){
-        *bad=c.reason?c.bad:a;return c.reason?c.reason:"expected ')' after function macro parameters";
-    }
-    if(!punct(t,')')){
-        for(;;){
-            if(ellipsis(t)){
-                if(!raw_token(&c,p,&a,end,&t,logical)){
-                    *bad=c.reason?c.bad:a;return c.reason?c.reason:"expected ')' after variadic macro ellipsis";
-                }
-                if(!punct(t,')')){*bad=t.origin;return "expected ')' after variadic macro ellipsis";}
-                f.signature|=VARIADIC;break;
-            }
-            if(named_count(&f)==NAMED_PARAMS){*bad=t.origin;return "function macro admits at most eight named parameters";}
-            if(t.kind!=IDENTIFIER){*bad=t.origin;return "expected function macro parameter name";}
-            const char *why=pp_va_error(pp_va_word(t.text,t.length));
-            if(why){*bad=t.origin;return why;}
-            for(U32 i=0;i<named_count(&f);i++)if(params[i].length==t.length&&equal(params[i].text,t.text,t.length)){
-                *bad=t.origin;return "duplicate function macro parameter";
-            }
-            params[f.signature++]=(Name){t.text,t.length}; /* variadic bit not yet set */
-            if(!raw_token(&c,p,&a,end,&t,logical)){
-                *bad=c.reason?c.bad:a;return c.reason?c.reason:"expected ')' after function macro parameters";
-            }
-            if(punct(t,')'))break;
-            if(ellipsis(t)){*bad=t.origin;return "GNU named variadic macro parameters are unsupported";}
-            if(!punct(t,',')){*bad=t.origin;return "expected ',' or ')' after function macro parameter";}
-            if(!raw_token(&c,p,&a,end,&t,logical)){
-                *bad=c.reason?c.bad:a;return c.reason?c.reason:"expected function macro parameter name";
-            }
-        }
+    if(!read_signature(&c,p,&a,end,logical,params,&f.signature,0)){
+        *bad=c.bad;return c.reason;
     }
     U32 pending=0,tail_paste=0,sites=0;
     while(raw_token(&c,p,&a,end,&t,logical)){
@@ -238,8 +312,9 @@ const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad,int
             const enum PpVa special=pp_va_word(t.text,t.length);
             if(special==PP_VA_ARGS&&variadic(&f))param=argument_slots(&f);
             else if(special!=PP_NOT_VA){fail(&c,t.origin,pp_va_error(special));break;}
-            else for(U32 i=0;i<named_count(&f);i++)if(params[i].length==t.length&&
-               equal(params[i].text,t.text,t.length)){param=i+1u;break;}
+            else for(U32 i=0;i<named_count(&f);i++)if(formal_matches(p,params[i],t.text,t.length)){
+                param=i+1u;break;
+            }
         }
         if(quote&&!param){fail(&c,op,"macro '#' must precede a parameter");break;}
         if(pending&&variadic(&f)&&param==argument_slots(&f)){

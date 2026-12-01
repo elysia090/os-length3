@@ -1153,6 +1153,20 @@ async function main(){
     throw Error('joined operator result did not survive resident Worker requests');
    results.conditionalJoins={fixtures:cases.length,physicalLocation:true,reused:true};
   }
+  const formal=process.env.FORMAL_JOIN_ARTIFACTS;
+  if(formal){
+   const {cases,replay}=preprocessingCases(formal), byName=new Map(cases.map(x=>[x.name,x]));
+   for(const x of cases)await replay(x);
+   const initial=byName.get('crlf-object'), held=await replay(initial);
+   const edited=await replay(byName.get('crlf-edit'));
+   await replay(byName.get('crlf-same-size-reject'));
+   const restored=await replay(initial);
+   if(held.text===edited.text||held.text!==restored.text||
+      Buffer.from(held.owned).equals(Buffer.from(edited.owned))||
+      !Buffer.from(held.owned).equals(Buffer.from(restored.owned)))
+    throw Error('split-formal output changed after resident Worker reuse');
+   results.formalJoins={fixtures:cases.length,fixedSlots:8,physicalLocation:true,reused:true};
+  }
   const repeat=await req('main.c',sources);
   if(repeat.kind!=='object'||h(Buffer.from(repeat.object))!==results.before.sha)throw Error('stale preprocessor state');
   console.log(JSON.stringify({chrome:b.version(),moduleBytes:q['/cozaic.wasm'][1].length,
