@@ -109,10 +109,11 @@ for stem in ('alias','alias_raw','function_alias','function_name_alias','callabl
 # lp64_transport.c, without changing any original fixture's object.
 admitted='int unsigned void return if else while for const break continue extern typedef struct enum long'.split()
 type_specifiers=['signed','short','char']
-reserved=('auto case default do double float goto inline register restrict sizeof static '
+storage_specifiers=['inline','static']
+reserved=('auto case default do double float goto register restrict sizeof '
           'switch union volatile _Alignas _Alignof _Atomic _Bool _Complex _Generic _Imaginary '
           '_Noreturn _Static_assert _Thread_local').split()
-keywords=set(admitted+reserved+type_specifiers)
+keywords=set(admitted+reserved+type_specifiers+storage_specifiers)
 neighbors=set()
 for w in keywords:
  if w.startswith('_'):
@@ -132,14 +133,14 @@ run(os.getenv('CC','cc'),'keywords.o','-o','keyword-flow')
 run('./keyword-flow')
 keyword_outputs=[sh('keywords.o'),sh('keywords.d')]
 (case/'bad-keyword.c').write_text('#include "bad-keyword.h"\n')
-for w in reserved+type_specifiers:
+for w in reserved+type_specifiers+storage_specifiers:
  (case/'bad-keyword.h').write_bytes(f'// preceding\r\n  int {w}=1;\r\n'.encode())
  x=run(str(runner),'-c','bad-keyword.c','-MMD','-o','keywords.o',check=False)
- reason='expected declaration name' if w in type_specifiers else 'C keyword outside the implemented grammar'
+ reason='expected declaration name' if w in type_specifiers+storage_specifiers else 'C keyword outside the implemented grammar'
  assert x.returncode==1 and x.stderr==f'bad-keyword.h:2:7: error: {reason}\n',(w,x)
  assert keyword_outputs==[sh('keywords.o'),sh('keywords.d')],w
 r['keywords']={'admitted':len(admitted)+len(type_specifiers),'reserved':reserved,
-               'typeSpecifiers':type_specifiers,'identifiers':len(neighbors)}
+               'typeSpecifiers':type_specifiers,'storageSpecifiers':storage_specifiers,'identifiers':len(neighbors)}
 observed(str(runner),'-c','token_words.c','-MMD')
 assert (case/'token_words.d').read_text()=='token_words.o: token_words.c\n'
 shutil.copy(case/'token_words.o',out/'token_words.o')

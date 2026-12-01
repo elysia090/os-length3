@@ -5427,3 +5427,94 @@ preprocessor feed, begin and leaf bodies are unchanged. The added
 suffix and type choices change linked compiler code (native text
 162034 to 162440 bytes, Wasm 153338 to 153523 bytes); these counts
 are not generated-program timings or a compiler wall bound.
+
+## File-scope static inline definitions
+
+**Contract.** Admit the leading specifiers static inline on a file-scope
+function definition with existing integer scalar parameters and scalar
+or void return. Nothing changes about the caller/callee ABI. Reject
+other specifier arrangements, static objects, prototype-only declarations
+and every redeclaration of an internal function in this slice. Some of
+these combinations are valid in general C; this is a subset rule.
+An existing Fn definition field holds public/internal/none without
+growing the row. Lookup of a local function also observes declaration
+visibility: a later prescanned definition cannot justify an earlier
+call, while a definition's own name is visible in its body. Old
+ordinary prototypes and forward-call behavior are unchanged.
+
+**Lower bound and attaining construction.** In a retained out-of-line
+ELF model, calling the right body isn't enough: the final object must
+not define an interposable symbol of that spelling. Two units with
+different local rotl definitions, plus a third global rotl, separate
+local binding from any global wrapper. Each retained definition
+contributes one four-byte CALL displacement per direct call site and,
+in the stated named-symbol contract, one 24-byte FUNC symbol record.
+For the field byte position p and the eventually emitted callee start s,
+both in .text, encode s-(p+4). Moving the whole section by B cancels B.
+The 384-KiB section bound keeps the difference in signed 32 bits.
+An earlier public prototype can order a caller before its lexically
+visible local callee; zero is a valid function start, not a readiness
+marker. Resolve all private sites after the successful body sweep.
+
+The old 32,768-row Rel array now has two cursors. Outgoing ELF rows
+occupy [0,E); private call fixes occupy [32768-K,32768). One collision
+check observes E+K at the same append point as the old cap. Private
+sites have disjoint four-byte fields; reverse discovery order is safe.
+Every accepted local call records and fixes its one site in this path,
+not a choice between direct, PLT and PC32 alternatives. Finalization
+visits only K rows, no repeated outgoing scan or compaction. The output
+has E linker-visible records, the same order/type/addend as before;
+there are zero required local records in this same-section model.
+A PC32 representation could delegate identical arithmetic to the
+linker but would publish another 24 bytes per call. The independent
+density witness has 7,600 private calls and 7,600 outgoing data uses
+and produces a 365,696-byte linked-layout object. The corresponding
+modeled PC32 artifact would be 548,096 bytes, above the existing
+512-KiB output cap. No PC32 candidate is shipped or used in tests.
+
+The first two reserved local symbol rows and .text stay unchanged.
+With L internal definitions, the existing function and data index
+arrays assign two stable partitions; first global in .symtab is 2+L.
+Local rows have STB_LOCAL/STT_FUNC and positive .text ranges. The
+string table may preserve original traversal order because offsets,
+not name order, identify rows. A no-local input skips the local
+symbol scan and fixup loop; E is then the original row count and
+the section bytes, relocations, names and publication prefixes are
+identical. With locals, there is an additional bounded scan of up
+to 128 function rows to write the local partition. Existing error
+and raw ownership rules apply: early failure skips output, a late
+failure can leave only its serialized raw prefix, and no new
+published object is returned on either error.
+
+**Replay.** The original zoxide rotate definition and u64 typedef
+pass all valid rotate counts in both cross-GCC directions and object
+orders. An independent same-name local differs, an extern-only
+consumer cannot use either local symbol, and a separate real global
+supplies that consumer without steering the two local calls. Inspect
+the real forward displacement, the backward and offset-zero recursive
+sites, mixed outgoing PLT32/GOTPCREL mapping, all-local sh_info, and
+retained unused local definition. GNU ld -r preserves distinct locals
+and needs no relocation at their calls. Pinned Make rebuilds only its
+dependent object and app after editing the rotate header. Native and
+actual Chrome Worker objects match and run the separate pinned GCC
+drivers; early failures/reuse preserve the older owned object.
+
+The raw native and actual-browser tests also compare the full 512-KiB
+window: unchanged prefix for a no-local late failure, untouched old
+bytes after an early failure following a valid local call, and an
+independent x86/ELF prefix for a newly admitted late cap failure with
+a local fixup. The new state is one tail cursor, not an extra ledger,
+cap increase or output path. These are scoped production operation
+and artifact bounds, not universal instruction minima, elapsed time or
+an optimizer/inlining guarantee.
+
+In linked artifacts only the four-byte tail cursor is new static state;
+the function and relocation tables remain 20,992 and 393,216 bytes.
+Native data/BSS sizes and Wasm's initial 61 pages, 22 exports and zero
+imports are unchanged; there is no memory.grow instruction. Native
+text grows from 162,440 to 164,072 bytes and Wasm from 153,523 to
+154,855 bytes. Existing callers also see the tail-aware capacity
+check and reset. This is real extra compiler work, not part of the
+byte-for-byte old generated-object claim. Linked preprocessing and
+digit-scan instruction sequences retain their operations with relocated
+static addresses and identical referenced diagnostic strings.

@@ -153,6 +153,10 @@ python3 ricebox/cozaic/test/headers/lp64_long_long.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-long-long/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
   --results "$out/lp64-long-long"
+python3 ricebox/cozaic/test/headers/static_inline.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-static-inline/cozaic \
+  --baseline-core /path/to/pre-static-inline/src/compiler.c \
+  --reference-root /path/to/unpacked/ricebox/root --results "$out/static-inline"
 python3 ricebox/cozaic/test/headers/lp64_unary_sign.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --results "$out/lp64-unary-sign"
@@ -175,6 +179,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   LP64_MULTIPLY_ORACLE_ARTIFACTS="$out/lp64-multiply" \
   LP64_DIVISION_ORACLE_ARTIFACTS="$out/lp64-division" \
   LP64_LITERAL_ORACLE_ARTIFACTS="$out/lp64-literal-suffix" \
+  STATIC_INLINE_ORACLE_ARTIFACTS="$out/static-inline" \
   LP64_LONG_LONG_ORACLE_ARTIFACTS="$out/lp64-long-long" \
   LP64_UNARY_ORACLE_ARTIFACTS="$out/lp64-unary-sign" \
   ELF_ORACLE_ARTIFACTS="$out/elf" ERRNO_ORACLE_ARTIFACTS="$out/errno" \
@@ -315,6 +320,19 @@ are allowed, and the 48-entry ordinary typedef table is shared with
 the existing pair aliases; struct tags are separate. Block typedefs,
 shadowing, pointer/array declarators and other integer types are outside
 this subset. Typedef spelling does not change the generated ABI.
+
+File-scope `static inline` definitions now use the existing scalar
+integer and void function ABI. Calls must see the definition, including
+self calls from its body. The compiler emits an out-of-line body and a
+local ELF function symbol; it patches same-file direct calls without
+publishing local relocations. Two object files may retain different
+definitions with the same local spelling, with or without an independent
+public definition of that name. This admits the unchanged scalar
+`rotl` definition from Ricebox's zoxide source, not the whole source
+file. Plain `static`, other `inline` arrangements, static objects,
+local-function prototypes or redeclarations, aggregate signatures,
+function pointers, and local `const` semantics are separate. No inlining
+or unused-body elimination is guaranteed.
 
 The first LP64 corridor matches the `u64` and `i64` declarations
 in Ricebox's `toolchain/word.h`. It admits their canonical spellings

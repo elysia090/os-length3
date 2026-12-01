@@ -969,13 +969,14 @@ async function main(){
   const keywordFlow=p.join(out,'keyword-flow');
   cp.execFileSync(process.env.CC||'cc',[p.join(out,'keywords.o'),'-o',keywordFlow]);
   cp.execFileSync(keywordFlow);
-  for(const word of [...keywordCases.reserved,...keywordCases.typeSpecifiers]){
+  const specialKeywords=[...keywordCases.typeSpecifiers,...(keywordCases.storageSpecifiers||[])];
+  for(const word of [...keywordCases.reserved,...specialKeywords]){
    const candidate=await req('bad-keyword.c',[
     ['bad-keyword.c','#include "bad-keyword.h"\n'],
     ['bad-keyword.h','// preceding\r\n  int '+word+'=1;\r\n'],
    ]);
    const at=candidate.diagnostic;
-   const why=keywordCases.typeSpecifiers.includes(word)?'expected declaration name':'C keyword outside the implemented grammar';
+   const why=specialKeywords.includes(word)?'expected declaration name':'C keyword outside the implemented grammar';
    if(candidate.kind!=='reject'||candidate.object||at.file!=='bad-keyword.h'||
       at.line!==2||at.column!==7||at.reason!==why)
     throw Error(word+' '+JSON.stringify(candidate));
@@ -1184,6 +1185,82 @@ async function main(){
    }
    results.fullHexLiterals={fixtures:cases.length,headerTokens:46,oldObjectOwned:true,
                             linkedLimitsAndRank:true,finitePhysicalExtent:true,sha:h(old)};
+  }
+  const staticInline=process.env.STATIC_INLINE_ORACLE_ARTIFACTS;
+  if(staticInline){
+   const {cases,replay}=preprocessingCases(staticInline), byName=new Map(cases.map(x=>[x.name,x]));
+   const runCase=name=>replay(byName.get(name));
+   for(const c of cases)if(c.name!=='dense-direct')await replay(c);
+   const stock=await replay(byName.get('stock'),true);
+   const edit=await runCase('edited');
+   await runCase('earlier-use');
+   await runCase('late-body');
+   await runCase('never-declared');
+   const publicUse=await runCase('public-reuse');
+   const restored=await runCase('stock');
+   const held=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+   if(!held.equals(Buffer.from(stock.owned))||!held.equals(Buffer.from(restored.owned))||
+      held.equals(Buffer.from(edit.owned))||held.equals(Buffer.from(publicUse.owned)))
+    throw Error('static inline binding stayed stale or a previously owned object changed');
+   const second=await runCase('second-tu'),mixed=await runCase('mixed'),dense=await runCase('dense-direct');
+   const object=(name,result)=>{
+    const file=p.join(out,'local-'+name+'.o');fs.writeFileSync(file,Buffer.from(result.owned));return file;
+   };
+   const a=object('stock',restored),b=object('second',second),m=object('mixed',mixed),e=object('edited',edit);
+   const denseObject=object('dense',dense);
+   for(const [driver,objects,args] of [
+       ['rot-driver',[a,b],[]],['rot-driver',[b,a],[]],['rot-driver',[e,b],['edited']],
+       ['rot-override-driver',[a,b,p.join(staticInline,'override.o')],[]],['mixed-driver',[m],[]],
+       ['dense-driver',[denseObject],[]]]){
+    const exe=p.join(out,'verify-static-inline');
+    cp.execFileSync(process.env.CC||'cc',[p.join(staticInline,driver+'.o'),...objects,'-o',exe]);
+    cp.execFileSync(exe,args);
+   }
+   // The Worker path above tests published ownership. The same module
+   // exports also let us compare every byte of the borrowed raw window.
+   const rawNames=['valid','early','old-cap','local-cap','reset'];
+   const src=Object.fromEntries(rawNames.map(n=>[n,fs.readFileSync(p.join(staticInline,'raw-'+n+'.c'),'utf8')]));
+   const raw=await page.evaluate(async src=>{
+    const {instance}=await WebAssembly.instantiateStreaming(fetch('/cozaic.wasm'));
+    const x=instance.exports, mem=new Uint8Array(x.memory.buffer), enc=new TextEncoder(),dec=new TextDecoder();
+    const addr=x.compiler_output(), input=x.compiler_input(), size=512*1024;
+    const hash=async(n)=>{
+     const d=await crypto.subtle.digest('SHA-256',mem.slice(addr,addr+n));
+     return [...new Uint8Array(d)].map(b=>b.toString(16).padStart(2,'0')).join('');
+    };
+    const call=src=>{
+     const bytes=enc.encode(src);mem.set(bytes,input);
+     const n=x.compiler_run(bytes.length);
+     if(x.compiler_output()!==addr||x.compiler_input()!==input||x.memory.buffer!==mem.buffer)
+      throw Error('raw compiler memory changed');
+     const s=x.compiler_error();
+     return {n,reason:s?dec.decode(mem.subarray(s,mem.indexOf(0,s))):null,at:x.compiler_error_at()};
+    };
+    const good=call(src.valid);
+    if(!good.n||good.reason)throw Error('valid static inline raw request failed');
+    const goodBytes=await hash(good.n), held=await hash(size);
+    const early=call(src.early);
+    if(early.n||early.reason!=='unsupported or missing expression'||early.at!==src.early.indexOf('+;')+1||
+       await hash(size)!==held)throw Error('early error touched prior raw object');
+    const reset=call(src.reset);
+    if(!reset.n||reset.reason)throw Error('raw public reuse failed');
+    const publicBytes=await hash(reset.n);
+    const prefixes=[];
+    for(const key of ['old-cap','local-cap']){
+     const err=call(src[key]);
+     if(err.n||err.reason!=='module exceeds output capacity'||err.at)throw Error('raw cap: '+key);
+     prefixes.push(await hash(size));
+    }
+    const restored=call(src.valid);
+    if(restored.n!==good.n||restored.reason||await hash(restored.n)!==goodBytes)
+      throw Error('raw recovery failed');
+    return {good:goodBytes,publicObject:publicBytes,prefixes};
+   },src);
+   const native=JSON.parse(fs.readFileSync(p.join(staticInline,'native.json'),'utf8'));
+   if(raw.good!==h(held)||raw.publicObject!==h(Buffer.from(publicUse.owned))||
+      raw.prefixes.join()!==[native.rawOldPrefix,native.rawLocalPrefix].join())
+    throw Error('unmatched complete raw prefix or ordinary reset on browser');
+   results.staticInline={...native,workerLinked:true,rawBrowser:true};
   }
   const longLong=process.env.LP64_LONG_LONG_ORACLE_ARTIFACTS;
   if(longLong){
