@@ -225,7 +225,12 @@ wraps at the result width; signed results are specified only when
 representable in their common type, as in C. Shifts take their
 result type from the left, with a separately typed count in range.
 Signed negative right shift is arithmetic on the pinned x86-64
-profile. Long compound assignments, other arithmetic and explicit
+profile. A wide shift with an in-range literal or enumerator
+count uses no count register or value spill: zero leaves the
+value alone, one uses the one-count encoding, and other counts
+use an immediate.
+Dynamic and dword shifts retain the existing lowering.
+Long compound assignments, other arithmetic and explicit
 casts remain unsupported, as do long conditional
 result arms, wide literals, globals, arrays, aggregate fields and
 other type spellings. This does not compile all of `word.h`.

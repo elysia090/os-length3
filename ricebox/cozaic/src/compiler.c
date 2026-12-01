@@ -830,6 +830,7 @@ static U32 compound(U32 k){
     case T_SHR_EQ:return T_SHR;default:return 0;
     }
 }
+static U32 shift_operand(U32 k,int uns){return k==T_SHL?0xe0:uns?0xe8:0xf8;}
 /* Input ECX/EAX or RCX/RAX. A wide value result is RAX; a
  * comparison always yields EAX. Preserves an already spilled lvalue. */
 static void binop(Buf*b,U32 k,int uns,int wide){
@@ -851,7 +852,7 @@ static void binop(Buf*b,U32 k,int uns,int wide){
     case T_SHL:case T_SHR:
         if(wide)put(b,0x48);
         put(b,0x91); /* exchange at left width, so CL is shift count */
-        word_op(b,0xd3,k==T_SHL?0xe0:uns?0xe8:0xf8,wide);return;
+        word_op(b,0xd3,shift_operand(k,uns),wide);return;
     case T_EQ:condition=0x94;break;
     case T_NE:condition=0x95;break;
     case '<':condition=uns?0x92:0x9c;break;
@@ -984,6 +985,16 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         const int wide=long_scalar(shift?n->ty:common);
         const int reconcile=wide&&!shift;
         if(reconcile)emit_as(x,b,a,common,depth+1,0);else emit(x,b,a,depth+1);
+        if(shift&&wide&&ast[c].kind==A_CONST&&ast[c].value<64u){
+            /* A pure, in-range count needs neither CL nor an LHS spill.
+             * Substitute it with RAX still holding the left value. */
+            const U32 count=ast[c].value;
+            if(!errmsg&&count){
+                word_op(b,count==1u?0xd1:0xc1,shift_operand(k,n->ty==TY_ULONG),1);
+                if(count!=1u)put(b,count);
+            }
+            return;
+        }
         if(k==T_LOG_AND||k==T_LOG_OR){
             U32 shorted=jump_if(b,k==T_LOG_AND?0x84:0x85,ast[a].ty);
             emit(x,b,c,depth+1);test_zero(b,ast[c].ty);boolcc(b,0x95);

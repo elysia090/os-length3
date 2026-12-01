@@ -420,6 +420,7 @@ async function main(){
    const {receipts,record}=await replayLP64(shift,'lp64_shift');
    results.lp64Shift={...receipts,pairs:record.typePairs,evaluations:record.definedEvaluations,
                       excludedCounts:record.excludedInvalidCounts,excludedSignedLeft:record.excludedSignedLeft,
+                      immediateTails:record.immediateTails,immediateEvaluations:record.immediateEvaluations,
                       operationWidths:record.opWidths};
   }
   const checkEnumHeader=async()=>{

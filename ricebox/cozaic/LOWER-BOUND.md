@@ -4040,7 +4040,7 @@ defined count is supplied by a long. The hardware mask is exact
 on the stated domain, not a definition of invalid C shifts. This
 is a shifted-word observation bound, not whole-function optimality.
 
-**Replay.** The dynamic mask tail from `word.h`'s `lower8` and
+**Replay.** The mask tail from `word.h`'s `lower8` and
 the expression from `you/src/zoxide.c`'s `rotl` run as ordinary
 value-only functions. The rotate fixture uses representative
 counts in 1 through 63, not a modulo-count promise. GCC 16.2, the model and the two
@@ -4055,3 +4055,45 @@ a long count. Native/actual Chrome objects match, Make rebuilds
 only the dependent object and link, and old dword and LP64
 receipts retain their bytes. Long literals, compound shifts,
 division and new address semantics remain out. No time claim is made.
+
+**Known-count substitution.** The wide result can remain in RAX
+when the count is already a pure AST integer leaf `k` with
+`0 <= k < 64`. Parens and unary plus on a leaf need no
+evaluation; a variable, cast or arithmetic expression is not
+made constant here. From the same evaluated left value `x`,
+the former suffix was
+`push rax; mov eax,k; pop rcx; xchg rax,rcx; shift rax,cl`.
+Substituting its intermediate
+states gives `RAX = x` and `CL & 63 = k` immediately before
+the shift. RCX and the private temporary are not observed by
+any C continuation. Both paths evaluate the left producer
+once with the same incoming stack and leave the stack depth
+unchanged. The opcode group still observes left signedness.
+The immediate form uses the same effective count and defined
+flag behavior; zero writes neither the value nor flags.
+
+On this fixed-RAX suffix, zero instructions suffice for the
+identity. For a nonidentity transfer a distinguishing input
+requires at least one value-changing instruction; the immediate
+or implicit-one shift attains that bound. For example, left at
+`x = 1` wherever representable, unsigned right at `x = 1UL << k`, and
+signed right at `x = -2` distinguish the result from the input.
+Signed left at `k = 63` is defined only for zero, so the bound
+is not a C-domain optimality claim for that case; the emitter
+uses the same exact hardware transfer there. Invalid counts are
+outside the substitution, including values that hardware would
+mask to an in-range count. This is not constant folding or an
+all-context minimum over allocations, byte encodings or wall time.
+
+The observed suffix changes from five instructions / twelve
+bytes to zero / zero for `k = 0`, one / three (`48 d1 /n`)
+for `k = 1`, and one / four (`48 c1 /n imm8`) otherwise.
+In the real `word.h` mask tail, the last case is
+`48 c1 e8 02` (`shr rax,2`). The dynamic register-count
+and dword forms are byte-identical on the unchanged inputs.
+The replay checks all 256 constant suffixes and 1,755 defined
+values against GCC 16.2 and the independent integer model. A
+zero-count external call still evaluates once. The exact
+pre-substitution compiler can be supplied to `lp64_shift.py`
+as `--immediate-baseline` to replay the old encodings and compare
+the complete dword and dynamic-only objects.
