@@ -4675,3 +4675,74 @@ normal/masked definitions, raw #/##, both digraphs, empty and
 three-way paste, and before-I/O nonbinding/hidden/adjacency
 failures on LF and CRLF. This is not libevent structure codegen
 or a general preprocessing token join.
+
+## One explicit user include root
+
+**Contract.** Admit one literal user include directory inside the current
+project, on a named root source leaf. No implicit path, special header
+name, system classification, macro-expanded include name, or change to
+phase-2/3 trivia. For a normalized selected file, reuse the same exact
+path identity, immutable raw extent, include/cycle/once rules and
+first-discovery dependency order as before. The Worker adapter's Map
+is the only browser provider. Neither it nor the native adapter makes
+CPP search decisions.
+
+**Necessity.** Let D/H concatenate a directory with the literal relative
+header name, or just H for an empty directory. An angle is one
+candidate, the configured D/H. A quote orders parent(current)/H before
+it, omitting an exactly equal second name. Fix all other sources and the
+configured root. Change only whether the first candidate is empty but
+present, or absent. The first world sees no definitions from the second
+root, the second can; resolution must learn the first candidate's
+presence. With that candidate absent, change only whether the second
+exists. This requires an observation unless the current request has
+already loaded that same identity. A provider fault is neither outcome.
+Positive cache entries are knowledge; this does not require redundant
+reads of those bytes or a separate stat and open.
+
+**Construction.** Offer one normalized path at a time in the existing
+request buffer. An old raw caller can still inspect that key on a
+cached hit or count error; forming those bytes is not a provider probe.
+The first-miss record borrows the name in the suspended raw input and
+pins its include site independently of diagnostic queries. A feed
+commits one admitted identity and extent before existing physical
+validation; a definite miss commits neither. Never probe after a
+winner. At the file limit an uncached first choice is offered only if
+its absence could reach a distinct cached second choice. Compare the
+possible second key in directory and spelling ranges, without first
+writing a speculative name. The owners only observe presence on that
+offer; they do not read file bytes or feed a new slot. If neither
+route is cached, the old count failure precedes provider I/O. With no
+raw-byte capacity but a free file slot, a real empty file can still feed
+length zero.
+
+Configuration stages the directory in the vacant ingress pointer
+before the root, copies validated bytes once to fixed request metadata,
+and appends the separator there. No source is copied by configuration.
+A dedicated write pointer could remove this small bounded copy at the
+cost of another ABI entry; this is not a universal zero-copy claim. Only
+the configuration and explicit miss operations are new. The configured
+native provider reports only a descriptor-relative ENOENT without
+intervening provider failure. Ordinary feed, stable file checking and
+publication checks retain their behavior. The Worker reports only
+missing Map entries. Reset clears eligibility and retry before reusing
+inputs. This does not add raw memory quota, imports or memory growth.
+The observation count and linked instruction shapes make no claim
+about wall time.
+
+**Replay.** Run test/headers/include_roots.py with the candidate,
+native baseline and pinned GCC 16.2 / Make 4.4.1. Pass its directory
+as INCLUDE_ROOT_ARTIFACTS to test/headers/chrome.cjs. Optional fixture
+include_root_trace.c wraps actual open, feed and miss calls. Verify
+the unchanged musl features.h, named local shadow, empty versus absent,
+nested quote versus angle, and exact file and raw-byte frontiers.
+Adding an unlisted previously missing local header alone is not
+a Make invalidation event: the next requested compile sees it and changes
+its dependency. GCC can print the same canonical path twice through
+different requested spellings; this is one path and the same Make
+prerequisite set, not exact duplicate text parity. Browser tests keep
+an earlier transferred ELF through edits and rejection, exercise the
+old unconfigured/raw callers, and retain the unshared memory buffer.
+This slice neither compiles full stdint.h (next: the wide object
+value in bits/alltypes.h) nor accepts the trailing block comment
+on the nested include in limits.h.

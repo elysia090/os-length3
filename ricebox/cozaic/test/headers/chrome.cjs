@@ -3,6 +3,7 @@ const p=require('node:path'), fs=require('node:fs'), http=require('node:http'), 
 const {createHash}=require('node:crypto');
 const {chromium}=require(process.env.PLAYWRIGHT||'playwright');
 const {COZAIC_WASM, HEADER_NATIVE, OUT_DIR}=process.env;
+const includeRootCases=process.env.INCLUDE_ROOT_ARTIFACTS;
 if(!COZAIC_WASM||!HEADER_NATIVE||!OUT_DIR)throw Error('set COZAIC_WASM, HEADER_NATIVE and OUT_DIR');
 const fixture=p.join(__dirname,'fixture'), out=p.resolve(OUT_DIR);
 fs.mkdirSync(out,{recursive:true});
@@ -21,7 +22,11 @@ for(const v of files){
 async function main(){
  const server=http.createServer((req,res)=>{
   const route=q[req.url];
-  res.writeHead(route?200:404,{'Content-Type':route?.[0]||'text/plain'});res.end(route?.[1]||'');
+  const headers={'Content-Type':route?.[0]||'text/plain'};
+  if(includeRootCases)Object.assign(headers,{
+   'Cross-Origin-Opener-Policy':'same-origin','Cross-Origin-Embedder-Policy':'require-corp',
+  });
+  res.writeHead(route?200:404,headers);res.end(route?.[1]||'');
  });
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
  let b;
@@ -34,14 +39,18 @@ async function main(){
    const w=new Worker('/worker.js',{type:'module'});
    window.call=msg=>new Promise((resolve,reject)=>{
     const t=setTimeout(()=>{w.terminate();reject(Error('timeout'));},20000);
-    w.onmessage=({data})=>{clearTimeout(t);resolve({...data,object:data.object?[...data.object]:undefined});};
+    w.onmessage=({data})=>{
+     clearTimeout(t);
+     if(msg.holdObject&&data.object)globalThis.heldObject=data.object;
+     resolve({...data,object:data.object?[...data.object]:undefined});
+    };
     w.onerror=e=>{clearTimeout(t);reject(Error(e.message));};
     const enc=new TextEncoder();
-    if(msg.files)msg.files=msg.files.map(([k,s])=>[k,enc.encode(s)]);
+    if(msg.files)msg.files=msg.files.map(([k,s])=>[k,typeof s==='string'?enc.encode(s):s]);
     w.postMessage(msg);
    });
   });
-  const req=(root,files,locate)=>page.evaluate(m=>call(m),{root,files:files&&[...files],locate});
+  const req=(root,files,locate,options)=>page.evaluate(m=>call(m),{root,files:files&&[...files],locate,...options});
   const ready=await req();
   if(ready.kind!=='ready')throw Error(JSON.stringify(ready));
   const results={}, diagnostics={};
@@ -1104,20 +1113,21 @@ async function main(){
    const replay=async x=>{
     const read=(k,enc)=>fs.readFileSync(p.join(dir,x.name,k),enc);
     const files=x.inputs.map(k=>[k,read(k,'utf8')]);
-    const r=await req('unit.c',files,x.phase==='object'?undefined:x.locate||[]);
+    const options={includeRoot:x.includeRoot}, deps=(x.deps||x.inputs).join('|');
+    const r=await req('unit.c',files,x.phase==='object'?undefined:x.locate||[],options);
     if(x.error){
      if(r.kind!=='reject'||r.object!==undefined||r.text!==undefined||
         JSON.stringify(r.diagnostic)!==JSON.stringify(x.error))
       throw Error(x.name+': '+JSON.stringify(r));
     }else{
      if(r.kind!=='preprocessed'||r.text!==read(x.pp,'utf8')||
-        r.dependencies.join('|')!==x.inputs.join('|')||
+        r.dependencies.join('|')!==deps||
         JSON.stringify(r.locations)!==JSON.stringify(x.locations||[]))
       throw Error(x.name+' PP/physical locations');
      if(x.object){
-      const linked=await req('unit.c',files);
+      const linked=await req('unit.c',files,undefined,options);
       if(linked.kind!=='object'||!Buffer.from(linked.object).equals(read(x.object))||
-         linked.dependencies.join('|')!==x.inputs.join('|'))
+         linked.dependencies.join('|')!==deps)
        throw Error(x.name+' owned object/dependencies');
       r.owned=linked.object;
      }
@@ -1167,6 +1177,63 @@ async function main(){
   if(body){
    const fixtures=await pairedSplice(body,joinedKeys);
    results.bodyJoins={fixtures,physicalLocation:true,reused:true};
+  }
+  if(includeRootCases){
+   const {cases,replay}=preprocessingCases(includeRootCases);
+   const byName=new Map(cases.map(x=>[x.name,x]));
+   const first=byName.get('owned-first');
+   const pf=first.inputs.map(k=>[k,fs.readFileSync(p.join(includeRootCases,first.name,k),'utf8')]);
+   const held=await req('unit.c',pf,undefined,{includeRoot:first.includeRoot,holdObject:true});
+   if(held.kind!=='object')throw Error('missing owned Worker object');
+   for(const x of cases)await replay(x);
+   const kept=await page.evaluate(()=>[...globalThis.heldObject]);
+   if(!Buffer.from(held.object).equals(Buffer.from(kept)))
+    throw Error('resident include edits changed an earlier owned object');
+   const malformed=await page.evaluate(async()=>{
+    if(!crossOriginIsolated)throw Error('shared-view control needs an isolated origin');
+    const base={root:'unit.c',files:[['unit.c','int stable(void){return 0;}\n']]};
+    return [
+     await call({...base,includeRoot:['inc']}),
+     await call({...base,includeRoot:'a'.repeat(512)}),
+     await call({...base,includeRoot:'inc',files:[[42,'int stable(void){return 0;}\n']]}),
+     await call({...base,includeRoot:'inc',files:[['unit.c',new Uint8Array(new SharedArrayBuffer(16))]]}),
+    ].map(r=>[r.kind,r.error]);
+   });
+   const expected=['bad user include directory','bad user include directory',
+                   'configured source names must be strings','configured sources must be unshared'];
+   if(JSON.stringify(malformed)!==JSON.stringify(expected.map(s=>['error','Error: '+s])))
+    throw Error('bad configured provider metadata: '+JSON.stringify(malformed));
+   const raw=await page.evaluate(async()=>{
+    const {instance}=await WebAssembly.instantiateStreaming(fetch('/cozaic.wasm'));
+    const e=instance.exports, buf=e.memory.buffer, mem=new Uint8Array(buf), enc=new TextEncoder();
+    const str=p=>new TextDecoder().decode(mem.subarray(p,mem.indexOf(0,p)));
+    const begin=()=>{
+     const name=enc.encode('unit.c');
+     mem.set(name,e.pp_root());return e.pp_begin(name.length);
+    };
+    const configure=s=>{const b=enc.encode(s);mem.set(b,e.pp_dst());return e.pp_set_user_include(b.length);};
+    const feed=s=>{const b=enc.encode(s);mem.set(b,e.pp_dst());return e.pp_feed(b.length);};
+    if(begin()!==1||feed('#include "a.h"\n#include "b.h"\n#include "a.h"\n')!==1||
+       str(e.pp_needed())!=='a.h'||feed('')!==1||str(e.pp_needed())!=='b.h'||
+       feed('')!==2||str(e.pp_needed())!=='a.h'||e.pp_deps()!==3)
+     throw Error('old raw caller or cached requested name changed');
+    if(begin()!==1||configure('-')!==0||e.pp_deps()!==0)throw Error('raw invalid directory');
+    if(begin()!==1||configure('inc')!==1||feed('#include "x.h"\n')!==1||
+       str(e.pp_needed())!=='x.h'||e.pp_deps()!==1)
+     throw Error('raw configured first candidate');
+    const room=e.pp_limit();
+    e.pp_locate(0);
+    if(e.pp_miss()!==1||str(e.pp_needed())!=='inc/x.h'||e.pp_deps()!==1||
+       e.pp_limit()!==room||feed('')!==2||e.pp_deps()!==2||str(e.pp_dep(1))!=='inc/x.h')
+     throw Error('raw absence confused with source bytes or location');
+    if(begin()!==1||feed('#include <x.h>\n')!==0||
+       str(e.pp_error())!=='only quoted project-local includes are supported'||e.memory.buffer!==buf)
+     throw Error('raw reset or stable memory contract changed');
+    return {oldCaller:true,missPreservedRaw:true,noGrowth:true,pages:buf.byteLength/65536};
+   });
+   if(raw.pages!==61)throw Error('configured Worker initial memory pages changed');
+   results.includeRoots={fixtures:cases.length,configuredInputRejections:expected.length,
+                        reused:true,priorOwned:true,raw};
   }
   const repeat=await req('main.c',sources);
   if(repeat.kind!=='object'||h(Buffer.from(repeat.object))!==results.before.sha)throw Error('stale preprocessor state');

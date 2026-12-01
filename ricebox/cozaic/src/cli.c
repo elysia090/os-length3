@@ -22,7 +22,7 @@ typedef struct {
 } MacroOption;
 
 typedef struct {
-    const char *input, *object, *dep, *rule_target;
+    const char *input, *object, *dep, *rule_target, *include_dir;
     bool mmd, preprocess, no_markers, language_c;
     unsigned nmacro_opts;
     MacroOption macro_opts[128];
@@ -110,6 +110,12 @@ static bool options(int argc, char **argv, Options *o) {
                 value=argv[i];
             }
             o->macro_opts[o->nmacro_opts++]=(MacroOption){value,undefine};
+        } else if (a[0]=='-'&&a[1]=='I') {
+            if(o->include_dir)return badarg("one -I directory is supported");
+            const char *d=a+2;
+            if(!*d)d=++i<argc?argv[i]:NULL;
+            if(!d||!*d)return badarg("-I requires one project-relative include directory");
+            o->include_dir=d;
         } else if (strcmp(a,"-MMD")==0) {
             if (o->mmd) return badarg("duplicate -MMD");
             o->mmd=true;
@@ -137,6 +143,8 @@ static bool options(int argc, char **argv, Options *o) {
         }
     }
     if (!o->input) return badarg("one C source file is required");
+    if(o->include_dir&&(strcmp(o->input,"-")==0||strchr(o->input,'/')))
+        return badarg("-I requires a project-root source leaf in the working directory");
     if(o->rule_target&&!o->mmd)return badarg("-MT requires -MMD");
     if(o->preprocess){
         if(c_opt||!o->no_markers||o->object||o->dep||o->mmd)return badarg("-E requires -P and cannot be combined with object output");
@@ -180,7 +188,7 @@ static bool same_snapshot(const struct stat *a, const struct stat *b) {
 /* The root directory handle is obtained from the user-provided root path.
  * Each following traversal uses one checked, non-symlink relative component;
  * the state machine excludes absolute paths, . and .. components. */
-static int source_fd(int dir,const char *relative) {
+static int source_fd(int dir,const char *relative,bool *missing) {
     int f=dup(dir);
     if(f<0)return -1;
     while(*relative){
@@ -194,17 +202,34 @@ static int source_fd(int dir,const char *relative) {
         int next=openat(f,comp,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|
                        (slash?O_DIRECTORY:O_NONBLOCK));
         const int saved=errno;
-        close(f);
-        if(next<0){errno=saved;return -1;}
+        if(close(f)<0&&missing){
+            /* An intermediate provider failure is not a missing name,
+             * even when the open attempt itself returned ENOENT. */
+            const int closed=errno;
+            if(next>=0)close(next);
+            errno=closed;return -1;
+        }
+        if(next<0){if(missing)*missing=saved==ENOENT;errno=saved;return -1;}
         if(!slash)return next;
         f=next;relative=slash+1;
     }
     close(f);errno=EINVAL;return -1;
 }
-static int read_source(int dir,const char *relative,const char *shown,unsigned char *dst,
-                       unsigned cap,unsigned *count,struct stat *meta) {
-    int f=source_fd(dir,relative);
-    if(f<0){syserr("open local source",shown);return -1;}
+enum SourceRead { SOURCE_ERROR=-1, SOURCE_BYTES, SOURCE_ABSENT, SOURCE_PRESENT };
+static enum SourceRead read_source(int dir,const char *relative,const char *shown,unsigned char *dst,
+                                  unsigned cap,unsigned *count,struct stat *meta,bool allow_miss) {
+    bool missing=false;
+    int f=source_fd(dir,relative,allow_miss?&missing:NULL);
+    if(f<0){
+        if(missing)return SOURCE_ABSENT;
+        syserr("open local source",shown);return SOURCE_ERROR;
+    }
+    if(!meta){
+        /* At the File limit this request can only distinguish a present
+         * first candidate from absence; do not read or reserve bytes. */
+        if(close(f)<0){syserr("close source",shown);return SOURCE_ERROR;}
+        return SOURCE_PRESENT;
+    }
     bool ok=false;
     struct stat after;
     if(fstat(f,meta)<0)syserr("inspect source",shown);
@@ -228,8 +253,8 @@ static int read_source(int dir,const char *relative,const char *shown,unsigned c
             n+=(size_t)got;
         }
     }
-    if(close(f)<0&&ok){syserr("close source",shown);return -1;}
-    return ok?0:-1;
+    if(close(f)<0&&ok){syserr("close source",shown);return SOURCE_ERROR;}
+    return ok?SOURCE_BYTES:SOURCE_ERROR;
 }
 /* Return 1 if it exists, 0 if absent, -1 for any other error. */
 static int target_stat(const Target *t, struct stat *v) {
@@ -409,6 +434,12 @@ int main(int argc, char **argv) {
     }
     memcpy(pp_root(),root,root_n);
     unsigned state=pp_begin((unsigned)root_n);
+    if(opt.include_dir&&state==PP_NEED){
+        const size_t n=strnlen(opt.include_dir,PP_PATH_CAP);
+        if(n==PP_PATH_CAP){fputs("cozaic: -I include directory is too long\n",stderr);goto end;}
+        memcpy(pp_dst(),opt.include_dir,n);
+        if(!pp_set_user_include((unsigned)n)){emit_diag(prefix,opt.input,pp_error());goto end;}
+    }
     for(unsigned i=0;i<opt.nmacro_opts;i++){
         const MacroOption *op=opt.macro_opts+i;
         size_t len=strlen(op->text);
@@ -419,7 +450,8 @@ int main(int argc, char **argv) {
     }
     while(state==PP_NEED){
         const char *relative=pp_needed();
-        if(loaded>=PP_FILES||pre+strlen(relative)>=sizeof shown){fputs("cozaic: source dependency path or count exceeds limit\n",stderr);goto end;}
+        const bool full=loaded==PP_FILES,allow_miss=opt.include_dir&&loaded;
+        if((full&&!allow_miss)||pre+strlen(relative)>=sizeof shown){fputs("cozaic: source dependency path or count exceeds limit\n",stderr);goto end;}
         strcpy(shown,prefix);strcpy(shown+pre,relative);
         if(opt.mmd&&!make_path_ok(shown)){fputs("cozaic: dependency path is not literal Make-safe\n",stderr);goto end;}
         unsigned count=0;
@@ -427,7 +459,13 @@ int main(int argc, char **argv) {
             if(loaded){fputs("cozaic: standard input cannot request local headers\n",stderr);goto end;}
             count=(unsigned)fread(pp_dst(),1,pp_limit(),stdin);
             if(fgetc(stdin)!=EOF||ferror(stdin)){fputs("cozaic: standard input exceeds capacity or could not be read\n",stderr);goto end;}
-        }else if(read_source(dir,relative,shown,pp_dst(),pp_limit(),&count,in+loaded)<0)goto end;
+        }else{
+            const enum SourceRead got=read_source(dir,relative,shown,full?NULL:pp_dst(),
+                full?0:pp_limit(),&count,full?NULL:in+loaded,allow_miss);
+            if(got==SOURCE_ABSENT){state=pp_miss();continue;}
+            if(got==SOURCE_PRESENT){emit_diag(prefix,opt.input,"too many included files");goto end;}
+            if(got!=SOURCE_BYTES)goto end;
+        }
         ++loaded;
         state=pp_feed(count);
     }

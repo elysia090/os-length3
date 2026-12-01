@@ -96,6 +96,9 @@ python3 ricebox/cozaic/test/headers/conditions.py \
 python3 ricebox/cozaic/test/headers/conditional_joins.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-join/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/conditional-joins"
+python3 ricebox/cozaic/test/headers/include_roots.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-include-root/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --results "$out/include-roots"
 python3 ricebox/cozaic/test/headers/macros.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --header /path/to/unpacked/ricebox/root/usr/include/linux/iso_fs.h \
@@ -142,6 +145,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   FORMAL_JOIN_ARTIFACTS="$out/macro-splices/formal-joins" \
   BODY_JOIN_ARTIFACTS="$out/macro-splices/body-joins" \
   CONDITIONAL_JOIN_ARTIFACTS="$out/conditional-joins" \
+  INCLUDE_ROOT_ARTIFACTS="$out/include-roots" \
   LP64_ORACLE_ARTIFACTS="$out/lp64" \
   LP64_COMPARE_ORACLE_ARTIFACTS="$out/lp64-compare" \
   LP64_TRUTH_ORACLE_ARTIFACTS="$out/lp64-truth" \
@@ -186,6 +190,29 @@ in the generated Make rule, not the file to write. For instance, with
 non-hidden `.o` target needing no Make quoting is admitted. Repeated
 `-MT`, Make expressions, whitespace, `#` and `-MQ` are not supported.
 Default targets and prerequisites keep their existing escaping.
+
+`-I dir` or `-Idir` adds one explicit user include directory inside the
+project. This option requires the source to be a named leaf in the
+current directory, not a path to a source in another directory or stdin.
+An angle include looks only there. A quoted include looks beside the
+including file first, and tries `dir` only if the first path is absent.
+For instance, with `-I inc`, `<h.h>` and `"inc/h.h"` from the root
+resolve to the same file, while `"h.h"` first tries the root's `h.h`.
+An empty file is present; provider, path, and capacity errors do not
+trigger a retry. There is no directory search beyond these bounds,
+system-header classification, or implicit path. Without `-I`, angle
+includes are still refused.
+
+The browser test Worker accepts optional `includeRoot: "inc"` for the
+same logical project root in its supplied file map. The shared native
+and Wasm core own resolution; the owners only answer precise file
+requests. Configured map keys must be strings and their source views
+must have unshared backing buffers. Neither mode opens paths outside
+the explicitly provided project. This is not a browser UI integration
+or a claim to accept complete `<stdint.h>` or `<limits.h>`. The
+untouched pinned musl `features.h` passes under the tested C11 profile;
+its consumers still require separate replacement and include-trivia
+coverage.
 
 `-DNAME`
 sets a macro to `1`; `-DNAME=INTEGER` (also `-D NAME=INTEGER`) supplies
