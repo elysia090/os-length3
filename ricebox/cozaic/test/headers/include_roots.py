@@ -222,20 +222,20 @@ row('raw-full-present',{'unit.c':raw_full,**big,'end.h':b'\n','inc/end.h':b''},
     error='exceeds input capacity',
     worker_error={'file':'unit.c','line':2,'column':1,'reason':'source capacity exceeded: end.h'})
 
-for stem,path,source,pos,reason in (
-    ('stdint','inc/stdint.h',b'#include <stdint.h>\n',('inc/bits/alltypes.h',6,20),
-     'macro value must be a single integer or identifier token, or empty'),
-    ('limits','inc/limits.h',b'#include <limits.h>\n',('inc/bits/alltypes.h',6,20),
-     'macro value must be a single integer or identifier token, or empty')):
+group_reason='grouped object macro requires one parenthesized integer or a bounded (-N-M) replacement'
+limits_pos=('inc/limits.h',28,18)
+for stem,path,source,pos in (
+    ('stdint','inc/stdint.h',b'#include <stdint.h>\n',('inc/stdint.h',88,19)),
+    ('limits','inc/limits.h',b'#include <limits.h>\n',limits_pos)):
     w,x=row(stem,{'unit.c':source,pinned:features,path:(root/'usr/include'/Path(path).name).read_bytes(),
-       'inc/bits/alltypes.h':(root/'usr/include/bits/alltypes.h').read_bytes()},error=reason,site=pos)
+       'inc/bits/alltypes.h':(root/'usr/include/bits/alltypes.h').read_bytes()},error=group_reason,site=pos)
 
 # Same-width blanks are an independent prior-route oracle, not a
 # preprocessor fallback. Only the named, already-proven suffix is changed.
-def tail_twin(name,files,path,comment,*,opts=(),value=None,error=None):
+def tail_twin(name,files,path,comment,*,opts=(),value=None,error=None,former_error=None):
     assert files[path].count(comment)==1
     twin=case_dir(name+'-blank',{**files,path:files[path].replace(comment,b' '*len(comment))})
-    reference=tail_old or cozaic
+    reference=cozaic if former_error else (tail_old or cozaic)
     g=run([reference,*opts,'-E','-P','unit.c'],twin,status=bool(error))
     w=out/name
     if error:
@@ -248,6 +248,10 @@ def tail_twin(name,files,path,comment,*,opts=(),value=None,error=None):
     if tail_old:
         original=run([tail_old,*opts,'-E','-P','unit.c'],w,status=1)
         assert b'invalid quoted include path' in original.stderr or b'invalid angle include path' in original.stderr
+        if former_error:
+            # A later independent token admission moves the downstream
+            # error, not the preceding include-tail boundary.
+            assert run([tail_old,*opts,'-E','-P','unit.c'],twin,status=1).stderr == former_error
 
 limits=(root/'usr/include/limits.h').read_bytes()
 assert hashlib.sha256(limits).hexdigest()=='d6fb743478f7a8dd27f057db844a806165709641b0d0e78fbf0cabf5c88f1e12'
@@ -256,8 +260,10 @@ assert lim_comment in limits.splitlines()[5]
 alltypes=(root/'usr/include/bits/alltypes.h').read_bytes()
 limfiles={'unit.c':b'#include <limits.h>\n',pinned:features,'inc/limits.h':limits,
           'inc/bits/alltypes.h':alltypes}
-wide_reason='macro value must be a single integer or identifier token, or empty'
-tail_twin('limits',limfiles,'inc/limits.h',lim_comment,opts=('-I','inc'),error=wide_reason)
+former_wide_error=(b'inc/bits/alltypes.h:6:20: error: '
+                  b'macro value must be a single integer or identifier token, or empty\n')
+tail_twin('limits',limfiles,'inc/limits.h',lim_comment,opts=('-I','inc'),error=group_reason,
+          former_error=former_wide_error)
 zparent=(root/'usr/include/zstd.h').read_bytes()
 assert hashlib.sha256(zparent).hexdigest()=='9b4bc8245565c98ccfc61c07749928b57e7c0f6fddb0530c4f6aa1971893d88b'
 zline=zparent.splitlines(keepends=True)[17]
@@ -276,8 +282,9 @@ for label,eol in [('lf',b'\n'),('crlf',b'\r\n')]:
     tail_twin(x['name'],f,'inc/decl.h',b'/* list of errors */')
     if label=='crlf':
         f=physical(limfiles)
-        _,x=row('tail-crlf-limits',f,error=wide_reason,site=('inc/bits/alltypes.h',6,20))
-        tail_twin(x['name'],f,'inc/limits.h',lim_comment,opts=('-I','inc'),error=wide_reason)
+        _,x=row('tail-crlf-limits',f,error=group_reason,site=limits_pos)
+        tail_twin(x['name'],f,'inc/limits.h',lim_comment,opts=('-I','inc'),error=group_reason,
+                  former_error=former_wide_error)
     for form,dirarg,config,path in [('quote',b'"x.h"',None,'x.h'),('angle',b'<x.h>','inc','inc/x.h')]:
         n='tail-'+label+'-'+form
         prefix=b'#include '+dirarg
@@ -349,7 +356,7 @@ for kind,header in (('nonregular','candidate.h'),('nofollow','candidate.h'),('no
     assert b'open local source' in why or b'not a regular file' in why,why
     assert [(w/k).read_bytes() for k in ('unit.o','unit.d')]==keep
 
-def make_pair(tag,selected,mkdir_files):
+def make_pair(tag,selected,mkdir_files,*,header=pinned,initial=features,changed=edited):
     with tempfile.TemporaryDirectory(prefix='cozaic-include-make-') as d:
         dest=Path(d)
         files={**mkdir_files,'selected.c':selected,
@@ -369,10 +376,11 @@ def make_pair(tag,selected,mkdir_files):
             for key in ('app','selected.o','selected.d','other.o','other.d'):
                 (dest/key).unlink(missing_ok=True)
             if tag=='discovery':(dest/'features.h').unlink(missing_ok=True)
-            (dest/pinned).write_bytes(features);os.utime(dest/pinned,(1700000000,)*2)
+            (dest/header).write_bytes(initial);os.utime(dest/header,(1700000000,)*2)
             cmd=[make,'-rR','--no-print-directory','app','LINKER='+local_cc,'COMPILER='+shlex.join(map(str,compiler))]
             run(cmd,dest);run(['./app'],dest);run([*cmd,'-q'],dest)
-            assert (dest/'selected.d').read_bytes()==b'selected.o: selected.c inc/features.h\n'
+            expected=f'selected.o: selected.c {header}\n'.encode()
+            assert (dest/'selected.d').read_bytes()==expected
             for key in ('app','selected.o','other.o'):
                 os.utime(dest/key,(1700000001,)*2)
             held=(dest/'other.o').read_bytes()
@@ -383,9 +391,12 @@ def make_pair(tag,selected,mkdir_files):
                 run(['./app'],dest);run([*cmd,'-W','selected.c'],dest);run(['./app','edit'],dest)
                 assert (dest/'selected.d').read_bytes()==b'selected.o: selected.c features.h\n'
             else:
-                (dest/pinned).write_bytes(edited);os.utime(dest/pinned,(1700000002,)*2)
-                run([*cmd,'-q'],dest,status=1);run(cmd,dest);run(['./app','edit'],dest)
-                assert (dest/'selected.d').read_bytes()==b'selected.o: selected.c inc/features.h\n'
+                (dest/header).write_bytes(changed);os.utime(dest/header,(1700000002,)*2)
+                run([*cmd,'-q'],dest,status=1)
+                rebuilt=run(cmd,dest).stdout
+                assert b'-c selected.c' in rebuilt and b'-c other.c' not in rebuilt
+                run(['./app','edit'],dest)
+                assert (dest/'selected.d').read_bytes()==expected
             run([*cmd,'-q'],dest)
             assert (dest/'other.o').read_bytes()==held
             assert (dest/'other.o').stat().st_mtime_ns==1700000001*10**9
@@ -400,6 +411,19 @@ int result(void){return 11;}
 int result(void){return 19;}
 #endif
 ''',{pinned:features})
+alltypes_path='inc/bits/alltypes.h'
+signed_limit=b'#define __LONG_MAX 0x7fffffffffffffffL'
+assert alltypes.count(signed_limit)==1
+changed_limit=signed_limit.replace(b'7fffffffffffffff',b'8000000000000000')
+assert len(signed_limit)==len(changed_limit)
+make_pair('long',b'''#include <bits/alltypes.h>
+#if ~__LONG_MAX < 0
+int result(void){return 11;}
+#else
+int result(void){return 19;}
+#endif
+''',{alltypes_path:alltypes},header=alltypes_path,initial=alltypes,
+          changed=alltypes.replace(signed_limit,changed_limit))
 
 if a.trace:
     trace=a.trace.resolve()

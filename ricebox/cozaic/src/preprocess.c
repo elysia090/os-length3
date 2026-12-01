@@ -201,9 +201,9 @@ static U32 closed_comment_tail(const U8*p,U32 a,U32 end){
     return (U32)comment_tail(p,a,end,end);
 }
 static U32 macro_integer_end(const U8*p,U32 a,U32 end,U32 *source_number){
-    /* A source-only hexadecimal ULL token uses the same spelling scan
-     * and maximal-munch boundary as the compact integer lane. No value,
-     * C rank or conversion is computed when defining a macro. */
+    /* Borrow bounded hexadecimal L or ULL spellings after the same
+     * maximal-munch check. The source definition records only a span,
+     * never a value or rank (LOWER-BOUND.md, Borrowed hex single L). */
     const U32 start=a;
     if(a==end||!dec(p[a]))return start;
     U32 digits=0;
@@ -215,7 +215,7 @@ static U32 macro_integer_end(const U8*p,U32 a,U32 end,U32 *source_number){
     }else while(++a<end&&dec(p[a])){}
     const PpIntegerSuffix suffix=pp_integer_suffix(p,a,end,source_number&&digits&&digits<=WIDE_HEX_DIGITS);
     a=suffix.end;
-    if(suffix.longs&&(suffix.longs!=2||!suffix.uns))return start;
+    if(suffix.longs&&suffix.longs!=1u+suffix.uns)return start;
     if(a<end&&pp_number_tail(p[a-1],p[a]))return start;
     if(suffix.longs)*source_number=PP_SOURCE_NUMBER;
     return a;

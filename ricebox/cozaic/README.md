@@ -100,6 +100,10 @@ python3 ricebox/cozaic/test/headers/include_roots.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-include-root/cozaic \
   --tail-baseline /path/to/pre-include-tail/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/include-roots"
+python3 ricebox/cozaic/test/headers/word_preprocess.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-word-pp/cozaic \
+  --long-baseline /path/to/pre-source-long/cozaic --tokenizer /path/to/clang \
+  --reference-root /path/to/unpacked/ricebox/root --results "$out/source-numbers"
 python3 ricebox/cozaic/test/headers/macros.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --header /path/to/unpacked/ricebox/root/usr/include/linux/iso_fs.h \
@@ -147,6 +151,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   BODY_JOIN_ARTIFACTS="$out/macro-splices/body-joins" \
   CONDITIONAL_JOIN_ARTIFACTS="$out/conditional-joins" \
   INCLUDE_ROOT_ARTIFACTS="$out/include-roots" \
+  WORD_PREPROCESS_ARTIFACTS="$out/source-numbers" \
   LP64_ORACLE_ARTIFACTS="$out/lp64" \
   LP64_COMPARE_ORACLE_ARTIFACTS="$out/lp64-compare" \
   LP64_TRUTH_ORACLE_ARTIFACTS="$out/lp64-truth" \
@@ -215,9 +220,18 @@ requests. Configured map keys must be strings and their source views
 must have unshared backing buffers. Neither mode opens paths outside
 the explicitly provided project. This is not a browser UI integration
 or a claim to accept complete `<stdint.h>` or `<limits.h>`. The
-untouched pinned musl `features.h` passes under the tested C11 profile;
-untouched `limits.h` can now request `bits/alltypes.h`, where the
-unsupported wide replacement spelling still stops preprocessing.
+untouched pinned musl `features.h` and `bits/alltypes.h` (empty and
+the `stdint.h` request list) preprocess in the tested C11 profiles.
+The full headers still stop at unsupported grouped replacements
+(`WCHAR_MAX` in `stdint.h`, `LONG_MIN` in `limits.h`).
+
+A source object macro can borrow the original spelling of one
+contiguous hexadecimal token with 1 to 16 digits and one `L`/`l`,
+or the existing unsigned long-long suffix in either supported order.
+The replacement is not evaluated at definition. The existing
+preprocessing condition and ordinary C literal consumers keep their
+own limits. This does not widen grouped replacements, `-D`, or
+ordinary C wide literals.
 
 `-DNAME`
 sets a macro to `1`; `-DNAME=INTEGER` (also `-D NAME=INTEGER`) supplies

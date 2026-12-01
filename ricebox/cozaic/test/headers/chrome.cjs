@@ -1147,7 +1147,22 @@ async function main(){
    if(held.text!==fs.readFileSync(p.join(wordPP,'word','word.i'),'utf8'))
     throw Error('previously owned word.h output changed');
    for(const name of ['rescan','fresh','condition','word'])await askWord(byName.get(name));
-   results.wordPreprocess={fixtures:cases.length,rawHeaderTokens:874,reused:true,spellingLifecycle:true};
+   const longs=cases.filter(x=>x.name.startsWith('hex-l-'));
+   results.wordPreprocess={fixtures:cases.length-longs.length,rawHeaderTokens:874,reused:true,spellingLifecycle:true};
+   if(longs.length){
+    const owned=await askWord(byName.get('hex-l-owned-initial'),true);
+    const edited=await askWord(byName.get('hex-l-owned-edited'));
+    const removed=await askWord(byName.get('hex-l-owned-removed'));
+    await askWord(byName.get('hex-l-wide-codegen-refused'));
+    const restored=await askWord(byName.get('hex-l-owned-restored'));
+    const kept=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+    const same=(a,b)=>Buffer.from(a.owned).equals(Buffer.from(b.owned));
+    if(owned.text===edited.text||owned.text===removed.text||owned.text!==restored.text||
+       same(owned,edited)||same(owned,removed)||!same(owned,restored)||
+       !Buffer.from(owned.owned).equals(kept))
+     throw Error('borrowed number changed an earlier owned object or retained a stale binding');
+    results.borrowedHexLong={fixtures:longs.length,reused:true,physicalLocation:true,oldObjectOwned:true};
+   }
   }
   const pairedSplice=async(dir,keys)=>{
    const {cases,replay}=preprocessingCases(dir), byName=new Map(cases.map(x=>[x.name,x]));

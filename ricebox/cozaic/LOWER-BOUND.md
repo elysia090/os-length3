@@ -4792,3 +4792,75 @@ locates both child tokens and subsequent source at their original
 physical positions. The suite also covers both line endings, EOF,
 quote bytes, a planted early closer, unchanged splice preflight,
 and actual old, configured, and resident-owned browser outcomes.
+
+## Borrowed hex single L
+
+**Contract.** A source-backed object replacement can contain one
+contiguous `0[xX]` token with 1–16 hex digits and one `L` or `l`.
+For a parsed long suffix, `u` is the existing boolean U flag and
+`l` is its long-letter count. Accept `l = 1 + u`: this adds
+`(l,u) = (1,0)` and retains exactly `(2,1)`, including both existing
+orders of U and the same-case LL pair. The shared lexer still checks
+the next pp-number byte and the directive tail. The longest new
+spelling is 19 bytes inside the existing 22-byte bounded scan
+window (21-byte maximum old spelling plus one boundary byte).
+No decimal or octal L, UL/LU, bare LL, phase-2 cut, grouped spellings,
+command-line `-D`, or ordinary literal grammar is added.
+
+**Necessity and construction.** With no cached per-position lexical
+classification, changing any of the k hex digits to a non-hex
+identifier byte, or appending such a byte at the candidate terminator,
+can change acceptance. Replacing L by l preserves the number but
+changes an observable forwarded spelling. For the validity check,
+the digit edits give a `ceil(k/w)` observation lower bound in a
+model that reads at most w source bytes per probe; whole-source
+preflight does not retain those classifications. This is not a
+requirement to reload a classification already available, or a lower
+bound on all machine instructions. Reuse the single existing digit,
+suffix and boundary scan. The spelling is already in the immutable
+physical frame inside `raw`. A tagged length and offset attain zero
+intermediate spelling writes; no type or parsed value is stored.
+Rescan, expanded text, and forwarded `#`/`##` ask for the same original
+span; materialization at their existing observable destinations still
+happens. Raw `#`/`##` see the original argument spelling instead.
+There is no additional source scan, buffer or substitute resolver.
+
+A definition comparison still precedes the live macro limit. Raw
+bytes and their extent survive cached frames and dense macro-slot
+relocation, and `pp_begin` discards the table before reusing input.
+The source map retains the expansion use site, not the raw storage
+address. In a condition use only, the existing integer parser
+computes `b = sum(d_i * 16^i)`. With this spelling and the existing
+LP64 preprocessing model, `b < 2^63` remains signed intmax_t and
+the high-bit nondecimal case remains uintmax_t. Thus `~x < 0` and
+`-1 < x` both distinguish the low and high examples. No new
+conversion or type inference is done by the admission test.
+
+**Linked check.** The native and Wasm compiler both compare the
+parsed count with the U flag plus one, then take the old
+boundary-and-tag route. In the pinned Wasm, only the scanner's decoded
+body changes (765 to 767 bytes, ten byte-load sites in both);
+the definition, condition, reset and feed bodies are unchanged.
+The tag is still the same single i32 metadata write. The native
+scanner is 643 to 650 bytes, with the same linked definition body
+and static data reservation. Wasm still reserves 61 pages, has
+the same 22 exports, and has no imports or memory growth.
+These are compiler instruction and storage observations, not a
+wall-time measurement or an all-ISA lower bound.
+
+**Replay.** The source-number test with `--long-baseline` gains the
+untouched pinned `bits/alltypes.h` in both the no-request and exact
+`stdint.h` lines 4–18 request profiles. An unused, same-width old ULL
+definition permits a separate direct-L spelling control; it is never
+the type oracle. Compare complete GCC token streams, not whitespace
+formatting. Check macro relocation and redefinition, same physical
+line ends, suffix limits and maximal-munch twins, both sides of the
+conditional type cut, and earlier owned ELF across edit, removal,
+refusal, and restoration in the same actual Chrome Worker. Compiling a
+small expanded L literal still gives the exact old direct-spelling
+object; the full-width one is refused by that same ordinary lexer.
+The existing include-root Make fixture additionally exercises a
+same-length edit of the actual header: only its dependent object and
+link rebuild. Unmodified `stdint.h` and `limits.h` stop later at
+`88:19` (`WCHAR_MAX`) and `28:18` (`LONG_MIN`) respectively; this is
+not full libc header support.

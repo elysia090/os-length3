@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""C1: exact word.h preprocessing; no ordinary C integer-typing expansion."""
+"""Exact borrowed source numbers; no ordinary C integer-typing expansion."""
 from pathlib import Path
 import argparse
 import hashlib
@@ -10,6 +10,7 @@ import subprocess
 p = argparse.ArgumentParser()
 p.add_argument('--compiler', type=Path, required=True)
 p.add_argument('--baseline', type=Path, required=True)
+p.add_argument('--long-baseline', type=Path, help='also test single L against the pre-L CLI')
 p.add_argument('--reference-root', type=Path, required=True)
 p.add_argument('--tokenizer', type=Path, required=True, help='Clang token dumper for existing preprocessed text')
 p.add_argument('--results', type=Path, required=True)
@@ -34,7 +35,7 @@ version = run([target_gcc, '-dumpfullversion'], tool_env=env).stdout.decode().st
 target = run([target_gcc, '-dumpmachine'], tool_env=env).stdout.decode().strip()
 assert version == '16.2.0' and target.startswith('x86_64-')
 gcc = [target_gcc, f'-B{ref}/usr/libexec/gcc/{target}/{version}/', f'-B{ref}/usr/bin/',
-       '-std=c17', '-pedantic-errors']
+       '-std=c11', '-pedantic-errors']
 flags = ['-E', '-P']
 
 def files(name, inputs):
@@ -54,41 +55,48 @@ def tokens(cpp, cwd):
     assert all(b'\tLoc=<' in s for s in lines)
     return [s.split(b'\t', 1)[0] for s in lines if not s.startswith(b'eof ')]
 
-def accepted(name, inputs, *, pp=True, legacy=False, no_lf=False):
+def accepted(name, inputs, *, pp=True, legacy=False, no_lf=False, include=(), previous=baseline):
     cwd = files(name, inputs)
-    r = run([compiler, *flags, 'unit.c'], cwd)
+    args = [*flags, *include, 'unit.c']
+    r = run([compiler, *args], cwd)
     assert not r.stderr
     if legacy:
-        old = run([baseline, *flags, 'unit.c'], cwd)
+        old = run([previous, *args], cwd)
         assert (r.stdout, r.stderr) == (old.stdout, old.stderr)
     if pp:
-        ref_out = run([*gcc, *flags, 'unit.c'], cwd, tool_env=env)
+        ref_out = run([*gcc, '-nostdinc', *args], cwd, tool_env=env)
         assert not ref_out.stderr
         assert tokens(r.stdout, cwd) == tokens(ref_out.stdout, cwd)
     worker_pp = r.stdout[:-1] if no_lf else r.stdout
     (cwd/'word.i').write_bytes(worker_pp)
     case = dict(name=name, inputs=list(inputs), pp='word.i')
+    if include:
+        case['includeRoot'] = include[1]
     cases.append(case)
     return cwd, case, r.stdout
 
-def rejected(name, inputs, line, col, reason, *, phase='pp', old=False, file='unit.c'):
+def rejected(name, inputs, line, col, reason, *, phase='pp', old=False, file='unit.c',
+             include=(), previous=baseline):
     cwd = files(name, inputs)
     (cwd/'old.o').write_bytes(b'prior object')
     (cwd/'old.d').write_bytes(b'prior dependencies')
-    argv = ['-c', 'unit.c', '-o', 'old.o', '-MMD']
+    argv = [*include, '-c', 'unit.c', '-o', 'old.o', '-MMD']
     r = run([compiler, *argv], cwd, ok=False)
     expected = f'{file}:{line}:{col}: error: {reason}\n'.encode()
     assert r.stderr == expected and not r.stdout, (name, r.stderr)
     if phase == 'pp':
-        r = run([compiler, *flags, 'unit.c'], cwd, ok=False)
+        r = run([compiler, *flags, *include, 'unit.c'], cwd, ok=False)
         assert r.stderr == expected and not r.stdout
     if old:
-        other = run([baseline, *argv], cwd, ok=False)
+        other = run([previous, *argv], cwd, ok=False)
         assert other.stderr == expected and not other.stdout
     assert (cwd/'old.o').read_bytes() == b'prior object'
     assert (cwd/'old.d').read_bytes() == b'prior dependencies'
-    cases.append(dict(name=name, inputs=list(inputs), phase=phase,
-                      error=dict(file=file, line=line, column=col, reason=reason)))
+    case = dict(name=name, inputs=list(inputs), phase=phase,
+                error=dict(file=file, line=line, column=col, reason=reason))
+    if include:
+        case['includeRoot'] = include[1]
+    cases.append(case)
 
 header = (Path(__file__).resolve().parents[3]/'toolchain/word.h').read_bytes()
 assert hashlib.sha256(header).hexdigest() == 'b797227cd10c09d0ddd567576cd7ce4815e961772c3e6c5f6684e66590bf70c0'
@@ -230,5 +238,197 @@ msg = old.stderr.decode().split(': error: ', 1)[1].strip()
 rejected('ordinary-type-unchanged', {'unit.c': b'#define V '+spelling+b'\nint f(void){return V;}\n'},
          2, 20, msg, phase='object')
 
+def single_long(previous):
+    """The pinned alltypes.h spelling and the existing consumers of that byte span."""
+    includes = ('-I', 'inc')
+    path = 'inc/bits/alltypes.h'
+    alltypes = (ref/'usr/include/bits/alltypes.h').read_bytes()
+    assert hashlib.sha256(alltypes).hexdigest() == 'a8990c268ef62ec2e6963e757a0efad856ed4fd3611f6c28e7df17962697cc4c'
+    low, high = b'0x7fffffffffffffffL', b'0x8000000000000000L'
+    directive = b'#define __LONG_MAX '+low
+    assert alltypes.count(directive) == 1 and len(low) == len(high)
+    removed = alltypes.replace(directive, b' '*len(directive))
+    edited = alltypes.replace(directive, b'#define __LONG_MAX '+high)
+    # Replace the unused directive in the direct-token control without
+    # changing its contribution to dense PP output. ULL is not a type oracle.
+    direct_header = alltypes.replace(low,b'0x7fffffffffffffULL')
+    assert alltypes.count(low) == 1 and len(removed) == len(edited) == len(direct_header) == len(alltypes)
+    stdint = (ref/'usr/include/stdint.h').read_bytes()
+    requests = b''.join(stdint.splitlines(keepends=True)[3:18])
+    assert sum(l.startswith(b'#define __NEED_') for l in requests.splitlines()) == 12
+    entry = b'#include <bits/alltypes.h>\n'
+
+    def check(name, fs, **kw):
+        return accepted('hex-l-'+name, fs, include=includes, previous=previous, **kw)
+
+    def reject(name, fs, line, col, why, **kw):
+        return rejected('hex-l-'+name, fs, line, col, why, include=includes, previous=previous, **kw)
+
+    def source_site(case, text, fs, file, source, output):
+        at = fs[file].index(source)
+        start = text.index(output)
+        loc = dict(file=file,line=fs[file][:at].count(b'\n')+1,
+                   column=at-fs[file].rfind(b'\n',0,at))
+        case.update(locate=[start,start+len(output)-1], locations=[loc,loc])
+
+    for label, preamble, want in [('no-need', b'', (17,1)), ('stdint-requests', requests, (76,60))]:
+        unit = preamble+entry+b'#include <bits/stdint.h>\nINTPTR_MAX\n'
+        w, _, actual = check(label, {'unit.c': unit, path: alltypes,
+                                    'inc/bits/stdint.h': (ref/'usr/include/bits/stdint.h').read_bytes()})
+        vec = tokens(actual,w)
+        assert len(vec) == want[0] and vec[-1] == b"identifier 'INT64_MAX'"
+        assert (b"identifier 'int64_t'" in vec) == bool(preamble)
+        before = run([previous,*flags,*includes,'unit.c'],w,ok=False)
+        assert not before.stdout and before.stderr == f'{path}:6:20: error: {reason}\n'.encode()
+        unit = preamble+entry+b'__LONG_MAX\n'
+        fs = {'unit.c': unit, path: alltypes}
+        w, row, actual = check(label+'-spelling', fs)
+        assert len(tokens(actual,w)) == want[1]
+        source_site(row,actual,fs,'unit.c',b'__LONG_MAX',low)
+        direct = files('direct-'+label, {'unit.c':preamble+entry+low+b'\n', path:direct_header})
+        assert actual == run([previous,*flags,*includes,'unit.c'],direct).stdout
+        # The header has not become a named source option.
+        for opt in ([], ['-x','c']):
+            args = [*flags,*opt,path]
+            x,y = (run([exe,*args],w,ok=False) for exe in (previous,compiler))
+            assert x.returncode == y.returncode == 2 and x.stderr == y.stderr and not (x.stdout or y.stdout)
+
+    aliased = b'''#define PAD 7
+#define N MID
+#define MID __LONG_MAX
+#define RAW(x) #x
+#define FWD(x) RAW(x)
+#define CAT(a,b) a ## b
+#define JOIN(a,b) CAT(a,b)
+#include "bridge/wrap.h"
+#undef PAD
+#include "same.h"
+#if defined(N) && defined(__LONG_MAX)
+N __LONG_MAX
+RAW(N) FWD(N)
+CAT(pre_,N) JOIN(pre_,N)
+#endif
+'''
+    # Scope and storage come from another physical frame, and #undef
+    # relocates the newly borrowed last live macro into PAD's slot.
+    header = b'#define __LONG_MAX '+low+b' /* retained */\n'
+    fs = {'unit.c':aliased, 'bridge/wrap.h':b'#include "deep/value.h"\n',
+          'bridge/deep/value.h':header, 'same.h':b'#define __LONG_MAX '+low+b'\n'}
+    for ending in (b'\n',b'\r\n'):
+        k = 'lf' if ending == b'\n' else 'crlf'
+        phys = {p:x.replace(b'\n',ending) for p,x in fs.items()}
+        w,row,actual = check('alias-'+k,phys)
+        assert actual.count(low) == 4 and b'"N" "'+low+b'"' in actual
+        assert b'pre_N pre_'+low in actual
+        source_site(row,actual,phys,'unit.c',b'N __LONG_MAX',low)
+        reject('case-conflict-'+k, {**phys,'same.h':b'#define __LONG_MAX '+low[:-1]+b'l'+ending},
+               1,9,'conflicting macro definition',file='same.h')
+
+    # Reaching the same use-site integer parser is not installing a new
+    # type: unsuffixed-in-U high hexadecimal bits remain uintmax_t here.
+    evaluate = b'''#if ~LO < 0 && -1 < LO
+2
+#else
+1
+#endif
+#if ~HI < 0 || -1 < HI
+7
+#else
+8
+#endif
+'''
+    w,_,actual = check('condition-use',{'unit.c':b'#define HI '+high+b'\n#define LO '+low+b'\n'+evaluate})
+    direct = files('direct-condition-use',{'unit.c':evaluate.replace(b'LO',low).replace(b'HI',high)})
+    direct_text = run([previous,*flags,'unit.c'],direct).stdout
+    assert actual.split() == direct_text.split() == [b'2',b'8']
+
+    for label,token in [
+        ('lower',b'0x1l'),('upper',b'0X1L'),('leading16',b'0x0000000000000001L'),
+        ('max',b'0xffffffffffffffffL'),('legacy-ull',b'0x12345678uLL'),
+        ('legacy-llu',b'0XABCDEF255LLu'),('compact',b'0x0eU'),
+    ]:
+        _,_,text = check(label, {'unit.c':b'#define T '+token+b'\nT\n'},
+                         legacy=label.startswith('legacy-') or label=='compact')
+        assert text.strip() == token
+    # At E the sign continues the pp-number. At L it is a
+    # separate token, but neither spelling is one supported integer.
+    for label,token in [
+        ('above-width',b'0x00000000000000001L'),('no-digits',b'0xL'),('adj-name',b'0x1Lfoo'),
+        ('adj-digit',b'0x1L0'),('adj-dot',b'0x1L.'),('unsigned-first',b'0x1uL'),
+        ('unsigned-last',b'0x1LU'),('ll',b'0x1LL'),('mixed-ll',b'0x1Ll'),
+        ('decimal',b'12L'),('octal',b'012L'),('legacy-exponent',b'0xE+12'),('last-e',b'0xEL+12'),
+    ]:
+        reject(label,{'unit.c':b'#define T '+token+b'\nT\n'},1,11,reason,old=True)
+    for k,token in [('plain',b'(0x1L)'),('rhs',b'(-1-0x1L)')]:
+        reject('group-'+k,{'unit.c':b'#define T '+token+b'\n'},1,11,
+               'grouped object macro requires one parenthesized integer or a bounded (-N-M) replacement',old=True)
+    reject('splice',{'unit.c':b'#define T 0x123'+b'\\\nL\nT\n'},1,16,
+           'line splicing is supported only in #if or #elif expressions',old=True)
+    reject('closing-line-token',{'unit.c':b'#define T '+low+b' /* x\n*/ extra\n'},2,4,reason)
+    for exe in (previous, compiler):
+        opt = run([exe,*flags,'-DT=0x1L','-x','c','-'],data=b'T\n',ok=False)
+        assert opt.returncode == 1 and not opt.stdout
+        assert opt.stderr == b'-:1:1: error: macro value must be a single integer token or empty\n'
+
+    cap_header = b'#define N '+low
+    frame = {'unit.c':b'#include "h.h"\nN\n','h.h':cap_header}
+    reject('past-frame', {**frame,'h.h':cap_header+b'x'},1,11,reason,file='h.h',old=True)
+    check('exact-frame',frame)
+    dense = b''.join(f'#define P{i} {i}\n'.encode() for i in range(255))+cap_header+b'\n'
+    check('equal-at-cap', {'unit.c':dense+b'#include "h.h"\n#undef P0\n#define F N\nF\n',
+                           'h.h':cap_header+b'\n'})
+    reject('new-at-cap',{'unit.c':dense+b'#define N '+low+b'\n#define NEXT 7\n'},258,9,
+           'too many object-like macros')
+    near = 128*1024-2-len(low)
+    unit = b'#include "h.h"\n'+b' '*near
+    _,_,text=check('dense-fit',{'unit.c':unit+b'N','h.h':cap_header+b'\n'},no_lf=True)
+    assert text == b'\n\n'+b' '*near+low+b'\n'
+    reject('dense-over',{'unit.c':unit+b' N','h.h':cap_header+b'\n'},2,near+2,
+           'expanded source exceeds 128 KiB')
+
+    # Existing ordinary-C lexer remains authoritative after expansion.
+    func=b'long scalar(void){return '
+    simple = {'unit.c':b'#define K 0x1l\n'+func+b'K;}\n'}
+    w,row,_=check('old-width-compile',simple)
+    same = files('direct-old-width',{'unit.c':b'              \n'+func+b'0x1l;}\n'})
+    run([compiler,*includes,'-c','unit.c','-MMD'],w)
+    run([previous,'-c','unit.c','-MMD'],same)
+    assert all((w/f).read_bytes() == (same/f).read_bytes() for f in ('unit.o','unit.d'))
+    row['object']='unit.o'
+    wide=files('direct-wide-refused',{'unit.c':func+low+b';}\n'})
+    err='integer literal outside 32-bit subset'
+    diag=run([previous,'-c','unit.c'],wide,ok=False)
+    assert diag.stderr == f'unit.c:1:{len(func)+1}: error: {err}\n'.encode()
+    reject('wide-codegen-refused', {'unit.c':b'#define K '+low+b'\n'+func+b'K;}\n'},2,len(func)+1,err,
+           phase='object')
+
+    root = b'''#define LIMIT __LONG_MAX
+#include <bits/alltypes.h>
+#if defined(__LONG_MAX)
+#if ~LIMIT < 0
+int result(void){return 11;}
+#else
+int result(void){return 19;}
+#endif
+#else
+int result(void){return 23;}
+#endif
+'''
+    for label, data, value in [('initial',alltypes,11),('edited',edited,19),
+                               ('removed',removed,23),('restored',alltypes,11)]:
+        w,row,_=check('owned-'+label,{'unit.c':root,path:data})
+        row['object']='unit.o'
+        driver=f'int result(void);int main(void){{return result()!={value};}}\n'
+        (w/'driver.c').write_text(driver)
+        for cc,obj in (([compiler],'unit.o'),([*gcc,'-nostdinc'],'oracle.o')):
+            run([*cc,*includes,'-c','unit.c','-MMD','-MF',obj+'.d','-MT','unit.o','-o',obj],w,tool_env=env)
+            assert (w/(obj+'.d')).read_bytes()==f'unit.o: unit.c {path}\n'.encode()
+            run(['cc','driver.c',obj,'-o','app'],w,tool_env=env);run(['./app'],w)
+
+original = len(cases)
+if a.long_baseline:
+    single_long(a.long_baseline.resolve())
 (results/'manifest.json').write_text(json.dumps(cases, indent=2)+'\n')
-print(f'Pinned GCC {version}: unchanged word.h 874 tokens, 5 exact ONES uses, {len(cases)} native/Worker cases')
+print(f'Pinned GCC {version}: unchanged word.h 874 tokens, 5 exact ONES uses, {original} native/Worker cases')
+if a.long_baseline:
+    print(f'Pinned GCC {version}: {len(cases)-original} borrowed hex L native/Worker cases')
