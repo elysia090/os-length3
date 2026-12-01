@@ -149,6 +149,10 @@ python3 ricebox/cozaic/test/headers/lp64_literal_suffix.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --hex-baseline /path/to/pre-full-width-hex/cozaic --tokenizer /path/to/clang \
   --results "$out/lp64-literal-suffix"
+python3 ricebox/cozaic/test/headers/lp64_long_long.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-long-long/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
+  --results "$out/lp64-long-long"
 python3 ricebox/cozaic/test/headers/lp64_unary_sign.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --results "$out/lp64-unary-sign"
@@ -171,6 +175,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   LP64_MULTIPLY_ORACLE_ARTIFACTS="$out/lp64-multiply" \
   LP64_DIVISION_ORACLE_ARTIFACTS="$out/lp64-division" \
   LP64_LITERAL_ORACLE_ARTIFACTS="$out/lp64-literal-suffix" \
+  LP64_LONG_LONG_ORACLE_ARTIFACTS="$out/lp64-long-long" \
   LP64_UNARY_ORACLE_ARTIFACTS="$out/lp64-unary-sign" \
   ELF_ORACLE_ARTIFACTS="$out/elf" ERRNO_ORACLE_ARTIFACTS="$out/errno" \
   OUT_DIR="$out/headers-web" \
@@ -235,10 +240,9 @@ headers. The untouched pinned musl `features.h`, `bits/alltypes.h`
 preprocess in the tested C11 profiles. The latter includes
 `WCHAR_MAX`/`WCHAR_MIN` and the existing `*_C` paste macros.
 The complete pinned `limits.h` also works in the tested base and
-POSIX C11 profiles, along with all six long and long-long bounds in
-preprocessing conditions. Ordinary C compilation of the scalar
-fixture that includes it does not enable the ordinary `long long`
-literal or type grammar.
+POSIX C11 profiles. Independent clients use all six long and
+long-long bounds in preprocessing conditions and in ordinary scalar
+compilation, with linked value checks and header dependency replay.
 The complete pinned `inttypes.h` and its 55 two-token format macros
 preprocess in the explicit C11 LP64 profile, with all 256 macro slots
 in use. The reference fixture supplies missing C11/strict-mode names
@@ -274,20 +278,16 @@ Ordinary C integer literals admit decimal, octal and hexadecimal within
 the existing nonnegative payload range up to `UINT32_MAX`. Without
 `L`, an explicit `U` or a nondecimal value above `INT_MAX` gives
 `unsigned int`; unsuffixed decimal must still fit `int`.
-One explicit `L` makes a `long`, or an `unsigned long` with one
-`U` before or after it, independently of case or base. These suffixes
-apply to ordinary expression literals; signs remain operators.
-Ordinary hexadecimal literals with one explicit `L` (optionally one
-`U` in either order) can also carry a full 64-bit value in an
-expression, using at most 16 hex digits in the wider-than-32-bit
-case. On LP64, `L` alone selects signed long up to LONG_MAX and
-unsigned long for the high-bit hexadecimal case. Real ordinary
-clients of the pinned `limits.h` use LONG_MAX, LONG_MIN and
-ULONG_MAX with the existing scalar arithmetic and ABI.
-This does not add `LL`, larger decimal/octal/unsuffixed magnitudes,
-wide data initializers, or a wider enum or array expression grammar.
-This is separate
-from the 64-bit preprocessing-condition rules. Octal flags from the
+One explicit `L` makes a `long`; same-case `LL` or `ll` makes
+a `long long`. One `U`/`u` before or after selects the corresponding
+unsigned type. These suffixes apply to expression literals; signs
+remain operators. Hexadecimal literals with one of those wide suffixes
+can carry all 64 bits using at most 16 digits when above UINT32_MAX.
+Without `U`, the hexadecimal high-bit case selects the unsigned type
+of the same rank; lower wide values select the signed type. This does not
+add larger decimal/octal/unsuffixed magnitudes, wide data initializers,
+or a wider enum or array expression grammar, and is separate from
+preprocessing-condition evaluation. Octal flags from the
 complete pinned `bits/fcntl.h` work through the existing quoted
 include, not system header discovery.
 Ordinary unprefixed character constants also accept the C11 simple
@@ -299,13 +299,13 @@ existing raw-byte, wide-literal and value-demand rules. Prefixed,
 multi-character and universal-escape literals remain outside ordinary
 C, and this does not add any macro replacement grammar.
 One file-scope `typedef` declarator can name `int`, `unsigned int`,
-`long`, `unsigned long`, or an earlier scalar typedef. Explicit
-sign-first signed spellings of `int` and `long` name the same
-existing types. File-scope scalar typedefs can also record distinct
+`long`, `unsigned long`, `long long`, `unsigned long long`, or an
+earlier scalar typedef. The admitted sign-first and optional trailing
+`int` spellings name the same identity at each rank. File-scope scalar typedefs can also record distinct
 signed/unsigned `char` and `short` types, including alias chains.
 Those narrow types cannot be used for values, objects, parameters,
 returns, casts or aggregate fields. This does not add plain `char`,
-narrow layouts or promotions, or `long long`. The complete pinned
+narrow layouts or promotions. The complete pinned
 `stdint.h` now compiles a real client using its existing-width
 `uint32_t`, `uint64_t` and integer constant macros, with unchanged
 32/64-bit SysV behavior. This is not compilation of every client or
@@ -324,9 +324,12 @@ signatures and arguments to prototyped calls. It handles initialization,
 64-bit `long` in either signedness under the pinned GCC x86-64 rule.
 Both word widths occupy one SysV INTEGER slot, but only the long
 types transport all 64 bits and use eight aligned bytes per local
-object. The six equality and relational operators accept all mixtures
-of these four scalar types. Rank and representable range determine
-the common type; the result is still an `int`. Both widths can
+object. `long long` and `unsigned long long` use that same carrier
+as `long` but have distinct, higher C ranks and distinct declaration
+identities. The six equality and relational operators accept all
+mixtures of the six scalar integer types. Rank and representable
+range determine the common type; the result is still an `int`.
+Both widths can
 also be tested directly in `if`, `while`, `for`, `!`, logical
 `&&`/`||`, and the test of a dword-result conditional expression.
 Truth uses each operand's own width, with the existing short-circuit

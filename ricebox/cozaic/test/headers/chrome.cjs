@@ -853,7 +853,7 @@ async function main(){
                     'invalid digit in octal integer literal',{file:'bad.h',line:2,column:20}],
    octalOverflow:[[['main.c','int f(void){return 040000000000;}\n']],
                    'integer literal outside 32-bit subset',{file:'main.c',line:1,column:20}],
-   octalLongSuffix:[[['main.c','int f(void){return 0777ULL;}\n']],
+   octalLongSuffix:[[['main.c','int f(void){return 0777ULl;}\n']],
                      'integer literal outside 32-bit subset',{file:'main.c',line:1,column:20}],
    typedefConflict:[[['main.c','#include "bad.h"\n'],['bad.h','typedef int T;\ntypedef unsigned T;\n']],
                      'conflicting typedef types',{file:'bad.h',line:2,column:18}],
@@ -1184,6 +1184,33 @@ async function main(){
    }
    results.fullHexLiterals={fixtures:cases.length,headerTokens:46,oldObjectOwned:true,
                             linkedLimitsAndRank:true,finitePhysicalExtent:true,sha:h(old)};
+  }
+  const longLong=process.env.LP64_LONG_LONG_ORACLE_ARTIFACTS;
+  if(longLong){
+   const {cases,replay}=preprocessingCases(longLong), byName=new Map(cases.map(x=>[x.name,x]));
+   const runCase=name=>replay(byName.get(name));
+   for(const x of cases)await replay(x);
+   const stock=await replay(byName.get('posix'),true);
+   const edited=await runCase('edited');
+   await runCase('typedef-conflict');
+   await runCase('pp-expanded-diagnostic');
+   await runCase('member-take');
+   const restored=await runCase('posix');
+   const held=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+   if(!held.equals(Buffer.from(stock.owned))||!held.equals(Buffer.from(restored.owned))||
+      held.equals(Buffer.from(edited.owned))||stock.text!==restored.text)
+    throw Error('long-long typing or output stayed stale across Worker requests');
+   for(const [tag,data,driver,args] of [
+       ['limits-base',await runCase('base'),'limits-driver',[]],
+       ['limits-posix',restored,'limits-driver',[]],['limits-edited',edited,'limits-driver',['edited']],
+       ['matrix',await runCase('matrix'),'matrix-driver',[]]]){
+    const object=p.join(out,'long-long-'+tag+'.o'), exe=p.join(out,'verify-long-long-'+tag);
+    fs.writeFileSync(object,Buffer.from(data.owned));
+    cp.execFileSync(process.env.CC||'cc',[p.join(longLong,driver+'.o'),object,'-o',exe]);
+    cp.execFileSync(exe,args);
+   }
+   const record=JSON.parse(fs.readFileSync(p.join(longLong,'native.json'),'utf8'));
+   results.longLongRanks={...record,oldObjectOwned:true,linkedLimitsAndMatrix:true,physicalRejections:true};
   }
   const wordPP=process.env.WORD_PREPROCESS_ARTIFACTS;
   if(wordPP){

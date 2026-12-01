@@ -23,17 +23,21 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
 #define LIM_DEPTH 96u
 #define LIM_RELOC 32768u
 
-/* Target LP64 types, independent of the C host compiling this file.
- * Narrow identities are declaration-only and disjoint from every pair. */
-enum { TY_INT=0,TY_UINT=1,TY_LONG=2,TY_ULONG=3,TY_VOID=4,TY_PAIR=5,
+/* Target LP64, independent of the C host. Runtime integers encode
+ * (rank << 1) | unsigned; long and long long share width, not identity.
+ * Pairs and declaration-only narrow identities occupy disjoint ranges. */
+enum { TY_INT=0,TY_UINT,TY_LONG,TY_ULONG,TY_LLONG,TY_ULLONG,TY_VOID,TY_PAIR,
        TY_S8=TY_PAIR+LIM_PAIR,TY_U8,TY_S16,TY_U16 };
 enum { T_END=0,T_ID=256,T_NUMBER,T_INT,T_UNSIGNED,T_VOID,T_RETURN,T_IF,T_ELSE,T_WHILE,T_FOR,T_CONST,
        T_BREAK,T_CONTINUE,T_EXTERN,T_TYPEDEF,T_STRUCT,T_LOG_AND,T_LOG_OR,T_EQ,T_NE,T_LE,T_GE,T_SHL,T_SHR,T_INC,T_DEC,
        T_ADD_EQ,T_SUB_EQ,T_MUL_EQ,T_DIV_EQ,T_REM_EQ,T_AND_EQ,T_OR_EQ,T_XOR_EQ,T_SHL_EQ,T_SHR_EQ,T_ENUM,
-       T_UNSIGNED_NUMBER,T_LONG,T_LONG_NUMBER,T_ULONG_NUMBER,T_SIGNED,T_SHORT,T_CHAR };
-/* Tagged hex literal shape: one rank block, eight digit-count choices
- * (9..16), and zero through four validated digits not yet folded. */
-enum { T_HEX64=512, HEX64_DIGIT_CHOICES=8, HEX64_RANK_STRIDE=64, T_HEX64_END=T_HEX64+2*HEX64_RANK_STRIDE };
+       T_UNSIGNED_NUMBER,T_LONG,T_LONG_NUMBER,T_ULONG_NUMBER,T_LLONG_NUMBER,T_ULLONG_NUMBER,
+       T_SIGNED,T_SHORT,T_CHAR };
+/* Tagged hex literal shape: one block per wide integer type, eight
+ * digit-count choices (9..16), and zero through four deferred digits. */
+enum { WIDE_TYPES=TY_ULLONG-TY_LONG+1, T_HEX64=512, HEX64_DIGIT_CHOICES=8, HEX64_RANK_STRIDE=64,
+       T_HEX64_END=T_HEX64+WIDE_TYPES*HEX64_RANK_STRIDE };
+_Static_assert(T_ULLONG_NUMBER-T_LONG_NUMBER+1==WIDE_TYPES,"wide literal token types are contiguous");
 /* A numeric kind already distinguishes type without widening its value.
  * Only the full-width hex class uses len as the high 16 bits of its
  * retained prefix. A spelling reader must always hold a T_ID. */
@@ -160,7 +164,7 @@ static inline int append_token(U32 a,U32 width,U32 kind,U32 value,U32 len){
     tok[nt++]=(Tok){a,value,(U16)len,(U16)kind};
     return 1;
 }
-static int hex64_kind(U32 kind){return kind-T_HEX64<2u*HEX64_RANK_STRIDE;}
+static int hex64_kind(U32 kind){return kind-T_HEX64<T_HEX64_END-T_HEX64;}
 static void lex(void){
     U32 s=0;nt=0;
     while(s<source_len&&!errmsg){
@@ -200,22 +204,28 @@ static void lex(void){
             }
             const int leading_u=(look|32u)=='u';
             if(leading_u)look=source[++s];
-            const int wide=(look|32u)=='l';
-            if(wide){
-                look=source[++s];u=leading_u; /* do not inherit the dword base rule */
+            U32 longs=0;
+            if((look|32u)=='l'){
+                const U32 first=look;
+                look=source[++s];longs=1;u=leading_u; /* do not inherit the dword base rule */
+                if(look==first){look=source[++s];longs=2;} /* LL or ll, never mixed */
                 if(!u&&(look|32u)=='u'){look=source[++s];u=1;}
             }else if(leading_u)u=1;
-            if((wide_digits?!wide:n>0xffffffffull)||(!wide&&!u&&n>0x7fffffffull)||
-               letter(look)||digit(look)||(wide&&look=='.')){
+            if((wide_digits?!longs:n>0xffffffffull)||(!longs&&!u&&n>0x7fffffffull)||
+               letter(look)||digit(look)||(longs&&look=='.')){
                 fail(a,"integer literal outside 32-bit subset");break;
             }
             if(wide_digits){
-                const int uns=u||(wide_tail==4&&(n>>47));
-                k=T_HEX64+(uns?HEX64_RANK_STRIDE:0)+wide_tail*HEX64_DIGIT_CHOICES+wide_digits-9;
+                const U32 uns=u||(wide_tail==4&&(n>>47));
+                /* Preserve rank in the existing token kind; a second L
+                 * changes type, not the magnitude or its retained bytes.
+                 * LOWER-BOUND.md, Distinct LP64 long-long ranks. */
+                const U32 block=2u*(longs-1u)+uns;
+                k=T_HEX64+block*HEX64_RANK_STRIDE+wide_tail*HEX64_DIGIT_CHOICES+wide_digits-9;
                 if(!append_token(a,s-a,k,(U32)n,(U32)(n>>32)))break;
                 continue;
             }
-            k=wide?(u?T_ULONG_NUMBER:T_LONG_NUMBER):(u?T_UNSIGNED_NUMBER:T_NUMBER);v=(U32)n;
+            k=longs?T_LONG_NUMBER+2u*(longs-1u)+u:(u?T_UNSIGNED_NUMBER:T_NUMBER);v=(U32)n;
         }else if(c=='\''){
             const CharLiteral literal=read_char_literal(source,s,source_len,UINT8_MAX,1,0x7f);
             if(literal.error){
@@ -277,9 +287,11 @@ static U32 ntypes,naliases,ntags;
 #define NO_TYPE ((U32)-1)
 #define TYPE_KEYWORD ((U32)-2)
 #define TAG_ENUM ((U32)-3) /* tag kind only, not an object type */
-static int agg(U32 type){return type>=TY_PAIR;}
-static int long_scalar(U32 type){return type==TY_LONG||type==TY_ULONG;}
-static int qword_object(U32 type){return long_scalar(type)||agg(type);}
+static int agg(U32 type){return type-TY_PAIR<LIM_PAIR;}
+static int value_integer(U32 type){return type<=TY_ULLONG;}
+static int wide_integer(U32 type){return type-TY_LONG<WIDE_TYPES;}
+static int unsigned_integer(U32 type){return type&1u;} /* admitted integer only */
+static int qword_object(U32 type){return wide_integer(type)||agg(type);}
 static int names(U32 a,U32 b){return same(tok[a].offset,tok[a].len,tok[b].offset,tok[b].len);}
 static U32 tag_type(U32 use){
     for(U32 i=0;i<ntags;i++){
@@ -314,9 +326,10 @@ static U32 scalar_type(U32 k,U32 start){
         return uns?TY_U8:TY_S8;
     }
     if(k==T_SHORT||k==T_LONG){
-        ++pos;take(T_INT);
-        if(k==T_SHORT)return uns?TY_U16:TY_S16;
-        return uns?TY_ULONG:TY_LONG;
+        ++pos;
+        const U32 ty=k==T_SHORT?TY_S16:take(T_LONG)?TY_LLONG:TY_LONG;
+        take(T_INT);
+        return ty+uns;
     }
     take(T_INT);
     return uns?TY_UINT:TY_INT;
@@ -395,12 +408,14 @@ static int enum_value(U32 name,U32 *bits){
     if(bits)*bits=e->bits;
     return 1;
 }
+/* These callers admit only the two dword types. */
 static U32 convert(U32 a,U32 b){return a==TY_UINT||b==TY_UINT?TY_UINT:TY_INT;}
-/* int/unsigned int and long/unsigned long only. Long can hold every
- * dword value, so at different ranks the wider type wins. At one rank
- * the low type bit is unsignedness and the higher one is rank. */
+/* At a higher signed rank, all lower unsigned values fit iff the
+ * higher width is greater. Otherwise set the high rank's unsigned bit.
+ * LOWER-BOUND.md, Distinct LP64 long-long ranks. */
 static U32 usual_integer_type(U32 a,U32 b){
-    return ((a^b)&2u)?(a>b?a:b):(a|b);
+    const U32 hi=a>b?a:b,lo=a>b?b:a;
+    return hi|(unsigned_integer(lo)&&wide_integer(hi)==wide_integer(lo));
 }
 static inline int scalar_constant_kind(U32 use,U32 kind,U32 *bits,U32 *uns){
     if(number_kind(kind)){
@@ -469,7 +484,7 @@ static void declare_scalar_typedef(void){
     const U32 ty=type(TYPE_SCALAR_TYPEDEF),name=need(T_ID,"expected scalar typedef name");
     need(';',"expected ; after scalar typedef");
     if(errmsg)return;
-    if(ty>TY_ULONG&&!narrow_scalar(ty)){fail(tok[name].offset,"this typedef requires an integer scalar type");return;}
+    if(!value_integer(ty)&&!narrow_scalar(ty)){fail(tok[name].offset,"this typedef requires an integer scalar type");return;}
     bind_alias(name,ty);
 }
 static void declare_pair(int alias_required){
@@ -652,7 +667,7 @@ static U32 hex64_leaf(void){
     U64 n=(U64)t->len<<32|t->value;
     const U8 *p=source+t->offset+2+digits-tail;
     for(;tail;--tail)n=(n<<4)|hex_digit(*p++,0);
-    const U32 id=leaf(A_CONST64,shape>=HEX64_RANK_STRIDE?TY_ULONG:TY_LONG,(U32)n);
+    const U32 id=leaf(A_CONST64,TY_LONG+shape/HEX64_RANK_STRIDE,(U32)n);
     if(id)ast[id].ast1=(U32)(n>>32); /* high limb, not a child */
     return id;
 }
@@ -662,9 +677,9 @@ static U32 define(Build*x,U32 name,U32 ty,U32 count,U32 base){
     if(x->vn>=LIM_LOCAL){fail(tok[name].offset,"too many live variables");return 0;}
     for(U32 j=base;j<x->vn;j++)if(names(x->v[j].name,name)){fail(tok[name].offset,"duplicate variable");return 0;}
     if(agg(ty)&&count){fail(tok[name].offset,"arrays of pairs are not supported");return 0;}
-    if(long_scalar(ty)&&count){fail(tok[name].offset,"arrays of 64-bit integers are outside scalar transport");return 0;}
+    if(wide_integer(ty)&&count){fail(tok[name].offset,"arrays of 64-bit integers are outside scalar transport");return 0;}
     const U32 words=count?count:qword_object(ty)?2u:1u;
-    const U32 frame=long_scalar(ty)?(x->frame+7u)&~7u:x->frame;
+    const U32 frame=wide_integer(ty)?(x->frame+7u)&~7u:x->frame;
     if(words>2048u||frame+words*4u>32768u){fail(tok[name].offset,"automatic array frame exceeds capacity");return 0;}
     x->frame=frame+words*4u;
     x->v[x->vn]=(Var){name,ty,count,0u-x->frame};
@@ -675,11 +690,11 @@ static U32 define(Build*x,U32 name,U32 ty,U32 count,U32 base){
  * way to admit a binary/unary operator without a typed lowering. */
 static void integer32(U32 n){
     if(n&&ast[n].ty>TY_UINT)
-        fail(tok[pos].offset,long_scalar(ast[n].ty)?
+        fail(tok[pos].offset,wide_integer(ast[n].ty)?
              "64-bit integer operation outside scalar transport":"expected an integer value");
 }
 static void integer_scalar(U32 n){
-    if(n&&ast[n].ty>TY_ULONG)fail(tok[pos].offset,"expected an integer value");
+    if(n&&!value_integer(ast[n].ty))fail(tok[pos].offset,"expected an integer value");
 }
 static void matches(U32 n,U32 ty){
     if(!n)return;
@@ -709,7 +724,7 @@ static U32 scalar_cast(Build*x,U32 ty,U32 at){
     const U32 operand=unary(x);
     if(errmsg||!operand)return 0;
     N *n=ast+operand;
-    if(long_scalar(n->ty)){fail(at,"64-bit integer casts are outside scalar transport");return 0;}
+    if(wide_integer(n->ty)){fail(at,"64-bit integer casts are outside scalar transport");return 0;}
     if(n->ty>TY_UINT){fail(at,"scalar cast requires an int or unsigned operand");return 0;}
     if(n->kind==A_CAST){
         /* This root has not been attached to another expression.
@@ -741,13 +756,13 @@ static U32 primary(Build*x){
             need(')',agg(ty)?"expected ) after pair type":"expected ) after type");
             if(errmsg)return 0;
             if(ty<=TY_UINT)return scalar_cast(x,ty,at);
-            if(long_scalar(ty)){fail(at,"64-bit integer casts are outside scalar transport");return 0;}
+            if(wide_integer(ty)){fail(at,"64-bit integer casts are outside scalar transport");return 0;}
             n=pair_values(x,ty);
         }else{n=expression(x,1);need(')',"expected )");}
     }
     else if(number_kind(kind))n=leaf(A_CONST,kind==T_UNSIGNED_NUMBER?TY_UINT:TY_INT,tok[pos++].value);
-    else if(kind==T_LONG_NUMBER||kind==T_ULONG_NUMBER)
-        n=leaf(A_CONST,kind==T_LONG_NUMBER?TY_LONG:TY_ULONG,tok[pos++].value);
+    else if(kind-T_LONG_NUMBER<WIDE_TYPES)
+        n=leaf(A_CONST,TY_LONG+kind-T_LONG_NUMBER,tok[pos++].value);
     else if(hex64_kind(kind))n=hex64_leaf();
     else if(kind==T_ID){
         U32 k=pos++;
@@ -862,7 +877,7 @@ static U32 expression(Build*x,U32 min){
             }else{
                 const U32 common=errmsg?TY_INT:usual_integer_type(left,right);
                 n=op_ast(A_BINARY,k,p==8||p==9?TY_INT:common,n,b,0);
-                if(!errmsg&&long_scalar(common))ast[n].value=common;
+                if(!errmsg&&wide_integer(common))ast[n].value=common;
             }
         }
     }
@@ -899,7 +914,7 @@ static void branch_to(Buf*b,U32 at,U32 target){patch32(b,at,target-(at+4u));}
 static U32 jump(Buf*b){put(b,0xe9);return hole(b);}
 /* Truth observes the operand's own width, not a common arithmetic type. */
 static void test_zero(Buf*b,U32 ty){
-    word_op(b,0x85,0xc0,long_scalar(ty));
+    word_op(b,0x85,0xc0,wide_integer(ty));
 }
 static U32 jump_if(Buf*b,U32 opcode,U32 ty){
     test_zero(b,ty);
@@ -982,8 +997,8 @@ static void emit_as(Build*x,Buf*b,U32 id,U32 to,U32 depth,int word_result){
     if(!id||depth>LIM_DEPTH){emit(x,b,id,depth);return;}
     const N*n=ast+id;
     const U32 from=n->ty;
-    const int widen=long_scalar(to)&&from<=TY_UINT;
-    const int narrow=long_scalar(from)&&to<=TY_UINT;
+    const int widen=wide_integer(to)&&from<=TY_UINT;
+    const int narrow=wide_integer(from)&&to<=TY_UINT;
     /* Low projection of our nonvolatile slot is a dword load. Fold
      * widening into that same load: MOV zero-extends, MOVSXD sign-extends. */
     if((widen||narrow)&&n->kind==A_VAR){
@@ -1001,7 +1016,7 @@ static void emit_as(Build*x,Buf*b,U32 id,U32 to,U32 depth,int word_result){
     if(widen){
         if(from==TY_INT)op3(b,0x48,0x63,0xc0); /* movsxd rax,eax */
         else if(!establishes_eax(n->kind)&&
-                !(n->kind==A_ASSIGN&&n->op=='='&&long_scalar(ast[n->ast2].ty)))
+                !(n->kind==A_ASSIGN&&n->op=='='&&wide_integer(ast[n->ast2].ty)))
             op2(b,0x89,0xc0); /* explicit projection of a low-only producer */
     }else if(word_result&&narrow&&n->kind!=A_CONST){
         op2(b,0x89,0xc0); /* expose the projected result, not the incoming long */
@@ -1089,7 +1104,7 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
     case A_UNARY:
         emit(x,b,a,depth+1);
         if(k=='!'){test_zero(b,ast[a].ty);boolcc(b,0x94);}
-        else word_op(b,0xf7,k=='-'?0xd8:0xd0,long_scalar(n->ty));
+        else word_op(b,0xf7,k=='-'?0xd8:0xd0,wide_integer(n->ty));
         return;
     case A_CHOICE:{
         emit(x,b,a,depth+1);U32 otherwise=jump_if(b,0x84,ast[a].ty);
@@ -1100,7 +1115,7 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
     case A_BINARY:{
         const U32 common=n->value; /* zero unless conversions choose a wide type */
         const int shift=k==T_SHL||k==T_SHR;
-        const int wide=long_scalar(shift?n->ty:common);
+        const int wide=wide_integer(shift?n->ty:common);
         const int reconcile=wide&&!shift;
         if(reconcile)emit_as(x,b,a,common,depth+1,0);else emit(x,b,a,depth+1);
         if(shift&&wide&&ast[c].kind==A_CONST&&ast[c].value<64u){
@@ -1108,7 +1123,7 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
              * Substitute it with RAX still holding the left value. */
             const U32 count=ast[c].value;
             if(!errmsg&&count){
-                word_op(b,count==1u?0xd1:0xc1,shift_operand(k,n->ty==TY_ULONG),1);
+                word_op(b,count==1u?0xd1:0xc1,shift_operand(k,unsigned_integer(n->ty)),1);
                 if(count!=1u)put(b,count);
             }
             return;
@@ -1129,7 +1144,7 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         }
         pop(x,b,1);
         const U32 ty=shift?n->ty:wide?common:convert(ast[a].ty,ast[c].ty);
-        binop(b,k,ty==TY_UINT||ty==TY_ULONG,wide);
+        binop(b,k,unsigned_integer(ty),wide);
         return;
     }
     case A_ASSIGN:{
@@ -1190,7 +1205,7 @@ typedef struct {U32 ty,opcode;} BranchTest;
 static BranchTest condition(Build*x,Buf*b){
     na=0;const U32 n=expression(x,1);integer_scalar(n);
     const N *v=&ast[n];
-    const int invert=v->kind==A_UNARY&&v->op=='!'&&long_scalar(ast[v->ast1].ty);
+    const int invert=v->kind==A_UNARY&&v->op=='!'&&wide_integer(ast[v->ast1].ty);
     const U32 operand=invert?v->ast1:n;
     /* The statement consumes only the false edge, not the Boolean:
      * (!x)==0 iff x!=0. Keep the operand at the unary child's depth. */

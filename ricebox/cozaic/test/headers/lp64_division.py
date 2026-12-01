@@ -262,7 +262,7 @@ unsigned lp_rem_dword_assign(unsigned x,unsigned y){x%=y;return x;}
     for snippet,msg,gcc_status in (
         ('long f(long x){x/=2;return x;}', 'outside scalar transport',0),
         ('unsigned long f(unsigned long x){x%=3;return x;}', 'outside scalar transport',0),
-        ('long f(long x){return x/2LL;}', 'integer literal outside',0),
+        ('long f(long x){return x/4294967296LL;}', 'integer literal outside',0),
         ('void v(void);int f(void){return 7/v();}', 'expected an integer value',1),
     ):
         (w/'boundary.c').write_text(snippet+'\n')

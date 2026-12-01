@@ -5346,3 +5346,84 @@ slot still holds one token. Replaying unchanged old objects,
 compiler ABI/caps, and native/Wasm linked work remains distinct
 from these emitted-instruction tests. No compile-wall or
 whole `word.h` claim follows.
+
+## Distinct LP64 long-long ranks
+
+**Contract.** Ordinary sign-first long long, with optional int and the
+signed/unsigned specifiers, joins the existing scalar call/return,
+automatic-object and operator corridor. Long and long long have the
+same 64-bit storage and SysV INTEGER representation on this target,
+not the same type. Distinguish incompatible declarations even when
+both machine representations are identical. Type codes for signed and
+unsigned int, long, and long long are the ordered six values
+(rank << 1) | unsigned. The integer, void, pair and typedef-only narrow
+ranges are disjoint. Global data, cast, aggregate, array, enum,
+wide-result choice, compound-update and narrow-runtime fences do not
+move. No CPP or Make protocol changes.
+
+For h=max(type(a), type(b)) and l=min(...), either both have the same
+signedness or h is unsigned, in which case h wins; or h is signed and
+l is unsigned at lower rank. The signed higher rank can hold the other
+operand's full domain exactly when its width is larger. Otherwise the
+common type is unsigned at the higher rank. Thus
+h | (unsigned(l) && wide(h)==wide(l)) on this ordered domain. It
+reduces to the previous four-type result. LL with uint remains signed LL;
+LL with unsigned long becomes unsigned LL despite the higher signed
+rank. The shift result still uses its independently promoted left type,
+regardless of the rank or signedness of its count. Two's-complement
+qword payloads require no extra instruction merely to carry distinct
+same-width nominal types. Signed 32-bit widening and unsigned 32-bit
+widening still differ, as do selected signed/unsigned compare, divide
+and right-shift instructions.
+
+**Scoped lower bound and construction.** A typedef or prototype cannot
+treat long and long long as interchangeable. Holding every other token
+fixed while replacing its type by the equal-width alternative witnesses
+the new observation. In a retained-code model without rereading
+spelling, six observations need six distinguishable states (at least
+three bits in an isolated encoding). They fit the existing type fields.
+The ordinary lexer has already observed the first L/l and must at a
+minimum distinguish a second same-case byte from end/U/invalid tails.
+A valid second L changes the type, not the folded value. Continue on
+that byte and the already required lookahead, recording the rank in the
+same kind. No extra source pass, normalized spelling or value table.
+
+Exact same-case LL/ll, optionally U/u in either order, admits the
+existing up-to-32-bit magnitudes in three bases, plus the previous
+full-width bounded hex carrier. Untyped wider decimal, octal or
+unsuffixed literals stay outside the corridor. For hexadecimal LL
+without U, the C11 candidate order is signed then unsigned long long;
+signed fits iff the high bit is clear. Large and small paths keep the
+same physical extent checks as their earlier L forms. Extend the
+existing wide kind to four blocks (L, UL, LL, ULL) and the low constant
+kinds to the same four types. In a wide block retain digit count D, at
+most four deferred digits q, and the same 48-bit prefix. The largest
+tag offset is 3*64+4*8+7=231 and fits the previous 16-bit kind lane.
+The crossing digit, tail proof and T_ID-only spelling reads do not
+change. No new token row, variable, AST node, function cell, type arena,
+or transport storage. The incumbent carrier equality is checked
+separately from type validity, not used as an oracle for nominal types.
+
+**Replay.** The native and actual Chrome Worker paths use exactly the
+unmodified pinned musl limits.h and its transitive prereqs for
+LLONG_MAX, LLONG_MIN and ULLONG_MAX, including the actual small 2ULL
+inside the latter. The base and POSIX cases match 50 reference CPP
+tokens and link the same emitted bytes against a pinned GCC driver.
+A same-size changed bound rebuilds only its object and link under
+pinned Make, and cannot alter earlier owned output. The oracle checks
+all 36 ordered conversion types; execute independently calculated
+values including high halves and the nominal/type-conflict controls.
+The object audit observes signed/unsigned SETcc, SAR/SHR, CQO/IDIV and
+unsigned DIV, qword stack/call transport, and the existing one external
+PLT32. The admitted inputs avoid signed overflow or undefined shifts.
+No static inline, local const, general C type coverage, throughput
+or elapsed-time claim follows.
+
+The pinned linked native and Wasm compiler comparison preserves all
+writable/static symbol sizes, 12-byte Tok and 96-byte AST rows,
+the Wasm initial 61 pages, 22 exports and zero imports, with no
+memory.grow. Linked Wasm prefix folding, decimal scanning and the
+preprocessor feed, begin and leaf bodies are unchanged. The added
+suffix and type choices change linked compiler code (native text
+162034 to 162440 bytes, Wasm 153338 to 153523 bytes); these counts
+are not generated-program timings or a compiler wall bound.

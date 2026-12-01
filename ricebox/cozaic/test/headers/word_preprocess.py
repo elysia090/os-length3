@@ -231,13 +231,19 @@ assert dense == b'\n\n'+b' '*padding+spelling+b'\n'
 rejected('cap-over', {'unit.c': prefix+b' '*(padding+1)+b'V', **hdr}, 2, padding+2,
          'expanded source exceeds 128 KiB')
 
-# Phase 7 is deliberately not widened. Use incumbent direct spelling to
-# anchor the diagnostic, then the new macro path to prove caller provenance.
+# The historical pre-ULL compiler still refuses the direct ordinary
+# spelling. The current lexer gets the same token by either ingress.
 cwd = files('ordinary-probe', {'unit.c': b'int f(void){return '+spelling+b';}\n'})
-old = run([baseline, '-c', 'unit.c'], cwd, ok=False)
-msg = old.stderr.decode().split(': error: ', 1)[1].strip()
-rejected('ordinary-type-unchanged', {'unit.c': b'#define V '+spelling+b'\nint f(void){return V;}\n'},
-         2, 20, msg, phase='object')
+before = run([baseline, '-c', 'unit.c'], cwd, ok=False)
+assert before.stderr == b'unit.c:1:20: error: integer literal outside 32-bit subset\n'
+run([compiler, '-c', 'unit.c'], cwd)
+w, row, text = accepted('ordinary-ull-codegen',
+                       {'unit.c': b'#define V '+spelling+b'\nint f(void){return V;}\n'})
+run([compiler, '-c', 'unit.c'], w)
+assert (w/'unit.o').read_bytes() == (cwd/'unit.o').read_bytes()
+offset = text.index(spelling)
+row.update(object='unit.o', locate=[offset, offset+len(spelling)-1],
+           locations=[dict(file='unit.c', line=2, column=20)]*2)
 
 def single_long(previous):
     """The pinned alltypes.h spelling and the existing consumers of that byte span."""
@@ -481,8 +487,12 @@ matched
     unit=b'int value(void){return 0x1LL;}\n'
     w=files('direct-bare-ll-codegen',{'unit.c':unit})
     assert run([previous,'-c','unit.c'],w,ok=False).stderr==b'unit.c:1:24: error: integer literal outside 32-bit subset\n'
-    rejected('hex-ll-ordinary-refused',{'unit.c':b'#define W 0x1LL\n'+unit.replace(b'0x1LL',b'W')},
-             2,24,'integer literal outside 32-bit subset',phase='object')
+    run([compiler,'-c','unit.c'],w)
+    expanded=b'#define W 0x1LL\n'+unit.replace(b'0x1LL',b'W')
+    q,row,_=accepted('hex-ll-ordinary-codegen',{'unit.c':expanded})
+    run([compiler,'-c','unit.c'],q)
+    assert (q/'unit.o').read_bytes()==(w/'unit.o').read_bytes()
+    row['object']='unit.o'
 
 original = len(cases)
 if a.long_baseline:

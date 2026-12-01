@@ -207,7 +207,7 @@ driver.o: driver.c
     run([cozaic,'-c','boundary.c','-MMD'],w,settings=strict)
     saved=[(w/x).read_bytes() for x in ('boundary.o','boundary.d')]
     refused=[]
-    literal_errors=[(s,0) for s in ('4294967296L','040000000000LU','1LL','1ULL','2147483648')]
+    literal_errors=[(s,0) for s in ('4294967296L','040000000000LU','4294967296LL','4294967296ULL','2147483648')]
     literal_errors+=[(s,1) for s in ('1lL','1Ulu','1LLuL','1LU.0','1L2','1LUname')]
     for snippet,msg,gcc_status in (
         *[(f'long f(void){{return {s};}}','integer literal outside 32-bit subset',ref_status)
@@ -420,7 +420,7 @@ int main(void){
     refusal='integer literal outside 32-bit subset'
     for tag,text,status in [
         ('missing-L',b'0x100000000',0),('only-U',b'0x100000000u',0),
-        ('ULL',b'0x100000000ULL',0),('LL',b'0x100000000LL',0),
+        ('ULL',b'0x00000000100000000ULL',0),('LL',b'0x00000000100000000LL',0),
         ('over-64',b'0x10000000000000000L',1),('extra-zero',b'0x00000000100000000L',0),
         ('adjacent-name',b'0x100000000Lx',1),('adjacent-dot',b'0x100000000L.0',1),
         ('adjacent-digit',b'0x100000000L1',1),('exponent-tail',b'0x10000000E+1L',1)]:
