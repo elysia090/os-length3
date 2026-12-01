@@ -5821,3 +5821,57 @@ name and macro outcomes, physical diagnostics, limits, ownership
 and GNU Make. No zero-input intrinsic or invalid source is
 executed; GCC's reserved-name declarations are not used as
 the parity oracle for incumbent Cozaic ordinary bindings.
+
+## File-scope static definitions
+
+**Observation.** An already admitted file-scope scalar integer or
+void function definition may omit `inline` after `static`.
+Both spellings have internal linkage, definition-before-use and
+the same typed body, calls and symbol. This adds no static object,
+prototype, extra storage/attribute spelling, aggregate/pointer
+signature, redeclaration or static main.
+
+**Substitution.** Insert the optional token in the plain definition
+to obtain its previously admitted twin. For an insertion at
+token index p, i maps to i + (i >= p); physical byte offsets shift
+by seven at the equivalent insertion point. This preserves every
+spelling and relative declaration/use ordering, including local
+calls before or after the position of the caller's prototype and
+the function's own recursive reference. Everything after the
+prefix resolves to the same `FN_LOCAL_DEF` and its existing
+type/frame/ELF path. Induction over the same ordered body
+instructions gives the same call site P and symbol target T,
+hence the same local `T-(P+5)` displacement. Output ELF contains
+the symbol spelling and machine bytes, not the source offsets.
+The preprocessing output and physical locations remain distinct
+for the two input spellings.
+
+**Compiler work and failure.** The next token distinguishes the
+optional marker from the type that follows, so blindly skipping
+it or never consuming it is not equivalent. One existing
+`take(T_INLINE)` per local header and no retained distinction
+suffice. The same header parser and metadata avoid any source
+rescan or layout/emission fork. On a terminal header error only,
+the adjacent token at `type_at-1` is either STATIC (plain) or
+INLINE (old). Project a rejected plain header to the previous
+legacy diagnostic at STATIC. The declaration loop entered with
+no error, so this cannot replace an earlier preprocessor,
+lexer or declaration diagnostic. The old inline and ordinary
+errors retain their first location. A newly accepted plain
+header can now expose ordinary later body/use or declaration
+errors, matching its explicit-inline twin at the related token
+rather than pretending the valid header itself failed.
+
+**Replay.** `test/headers/static_definitions.py` and
+`STATIC_DEFINITIONS_ORACLE_ARTIFACTS` in the sandboxed Chrome Worker
+harness check unchanged zoxide `small`, original typedef and a
+public wrapper. Produced objects exactly match the old compiler's
+`inline` twin; the original source and its same-length one-word
+control also run with pinned GCC O0/O2 and a pinned driver.
+The 66,053 results cover all 16-bit inputs plus explicit and
+deterministic high words; this is not general Unicode case
+folding. The separate test cases check local ABI, true PLT32 and
+same-text fixups, collision/early use, unsupported headers,
+diagnostic precedence, prior-owned outputs and pinned Make's
+selective rebuild. This is one grammar/cursor bound, not a
+compiler-host instruction or elapsed-time minimum.

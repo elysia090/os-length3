@@ -611,34 +611,31 @@ static U32 declarations(void){
             continue;
         }
         if(cur()==T_STRUCT&&tok[pos+1].kind==T_ID&&tok[pos+2].kind=='{'){declare_pair(0);continue;}
-        const U32 start=pos;
         const int local=take(T_STATIC);
-        if(local&&!take(T_INLINE)){
-            fail(tok[start].offset,"only file-scope static inline function definitions are supported");break;
-        }
+        if(local)(void)take(T_INLINE);
         const int ext=!local&&take(T_EXTERN),readonly=!local&&take(T_CONST);
-        const U32 storage=cur();
+        const U32 type_at=pos,storage=cur();
         if(storage==T_INLINE||(local&&(storage==T_EXTERN||storage==T_CONST||storage==T_STATIC))){
-            fail(tok[pos].offset,"only file-scope static inline function definitions are supported");break;
+            fail(tok[pos].offset,"only file-scope static inline function definitions are supported");goto reject_head;
         }
-        const U32 type_at=pos,ty=type(TYPE_VALUE_OR_VOID),name=need(T_ID,"expected declaration name");
-        if(errmsg)break;
+        const U32 ty=type(TYPE_VALUE_OR_VOID),name=need(T_ID,"expected declaration name");
+        if(errmsg)goto reject_head;
         if(!take('(')){
-            if(local){fail(tok[name].offset,"static inline requires a function definition");break;}
+            if(local){fail(tok[name].offset,"static inline requires a function definition");goto reject_head;}
             data_decl(name,ty,readonly,ext);continue;
         }
         if(local){
             if(ty!=TY_VOID&&!value_integer(ty)){
-                fail(tok[type_at].offset,"static inline functions require a scalar or void return");break;
+                fail(tok[type_at].offset,"static inline functions require a scalar or void return");goto reject_head;
             }
             if(tok[name].len==4&&word_equal(source+tok[name].offset,"main",4)){
-                fail(tok[name].offset,"static inline main is outside subset");break;
+                fail(tok[name].offset,"static inline main is outside subset");goto reject_head;
             }
         }
-        if(readonly||finddata(name)>=0||alias_type(name)!=NO_TYPE||enum_value(name,0)){fail(tok[name].offset,"invalid or conflicting function declaration");break;}
+        if(readonly||finddata(name)>=0||alias_type(name)!=NO_TYPE||enum_value(name,0)){fail(tok[name].offset,"invalid or conflicting function declaration");goto reject_head;}
         U32 n=0,pn[LIM_ARGS],pt[LIM_ARGS];
         if(cur()==T_VOID&&tok[pos+1].kind==')')++pos;
-        else if(cur()==')'){fail(tok[pos].offset,"use (void) for a zero-argument prototype");break;}
+        else if(cur()==')'){fail(tok[pos].offset,"use (void) for a zero-argument prototype");goto reject_head;}
         else do{
             if(n>=LIM_ARGS){fail(tok[pos].offset,"too many parameters");break;}
             const U32 param_at=pos;
@@ -649,30 +646,44 @@ static U32 declarations(void){
             if(!errmsg&&pn[n]&&!unshadowed(pn[n]))break;
             ++n;
         }while(!errmsg&&take(','));
-        need(')',"expected closing parenthesis");if(errmsg)break;
+        need(')',"expected closing parenthesis");if(errmsg)goto reject_head;
         int found=findfn(name);
         if(found>=0&&(local||fn[found].definition==FN_LOCAL_DEF)){
-            fail(tok[name].offset,"redeclaration of a static inline function is outside subset");break;
+            fail(tok[name].offset,"redeclaration of a static inline function is outside subset");goto reject_head;
         }
         if(found<0){
-            if(nf==LIM_FN){fail(tok[name].offset,"too many functions");break;}
+            if(nf==LIM_FN){fail(tok[name].offset,"too many functions");goto reject_head;}
             found=(int)nf++;fn[found]=(Fn){0};fn[found].name=name;fn[found].nparam=n;fn[found].ty=ty;for(U32 i=0;i<n;++i)fn[found].pty[i]=pt[i];
         }
-        Fn*f=&fn[found];if(f->ty!=ty||f->nparam!=n){fail(tok[name].offset,"conflicting function declaration");break;}
+        Fn*f=&fn[found];if(f->ty!=ty||f->nparam!=n){fail(tok[name].offset,"conflicting function declaration");goto reject_head;}
         for(U32 i=0;i<n;++i)if(pt[i]!=f->pty[i])fail(tok[name].offset,"conflicting parameter type");
         if(cur()==';'){
-            if(local){fail(tok[pos].offset,"static inline requires a function definition");break;}
+            if(local){fail(tok[pos].offset,"static inline requires a function definition");goto reject_head;}
             ++pos;continue;
         }
-        if(f->definition){fail(tok[name].offset,"duplicate function definition");break;}
-        if(cur()!='{'){fail(tok[pos].offset,"expected function body");break;}
-        for(U32 i=0;i<n;++i){if(!pn[i])fail(tok[name].offset,"parameter of a definition needs a name");f->param[i]=pn[i];}
+        if(f->definition){fail(tok[name].offset,"duplicate function definition");goto reject_head;}
+        if(cur()!='{'){fail(tok[pos].offset,"expected function body");goto reject_head;}
+        for(U32 i=0;i<n;++i){
+            if(!pn[i]){fail(tok[pos].offset,"parameter of a definition needs a name");goto reject_head;}
+            f->param[i]=pn[i];
+        }
         f->definition=local?FN_LOCAL_DEF:FN_PUBLIC_DEF;f->begin=pos++;
         nlocal+=local;
         U32 depth=1;
         while(cur()!=T_END&&depth&&!errmsg){U32 k=cur();++pos;if(k=='{')++depth;else if(k=='}')--depth;if(depth>LIM_DEPTH)fail(tok[pos-1].offset,"block nesting too deep");}
         if(depth){fail(tok[pos].offset,"unclosed function body");break;}
         f->end=pos;
+        continue;
+    reject_head:
+        /* The loop entered without a prior error. Only a rejected
+         * plain static header keeps the old prefix diagnostic; body
+         * and earlier-phase errors never pass through this projection.
+         * LOWER-BOUND.md, File-scope static definitions. */
+        if(local&&tok[type_at-1].kind==T_STATIC){
+            errmsg="only file-scope static inline function definitions are supported";
+            at_error=tok[type_at-1].offset;
+        }
+        break;
     }
     if(!(nf||nd)&&!errmsg)fail(0,"empty translation unit");
     return nlocal;

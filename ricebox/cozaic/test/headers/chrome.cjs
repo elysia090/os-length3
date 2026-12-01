@@ -1377,6 +1377,36 @@ async function main(){
     throw Error('unmatched complete raw prefix or ordinary reset on browser');
    results.staticInline={...native,workerLinked:true,rawBrowser:true};
   }
+  const staticDefinitions=process.env.STATIC_DEFINITIONS_ORACLE_ARTIFACTS;
+  if(staticDefinitions){
+   const {cases,replay}=preprocessingCases(staticDefinitions), byName=new Map(cases.map(x=>[x.name,x]));
+   const initial=await replay(byName.get('header'),true), objects=new Map();
+   for(const c of cases){
+    if(c.name==='header')continue;
+    const r=await replay(c);
+    if(!r.owned)continue;
+    const path=p.join(out,'static-def-'+c.name+'.o'), bytes=Buffer.from(r.owned);
+    fs.writeFileSync(path,bytes);
+    objects.set(c.name,{path,bytes});
+   }
+   const restored=await replay(byName.get('header'));
+   const held=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+   if(!held.equals(Buffer.from(initial.owned))||!held.equals(Buffer.from(restored.owned))||
+      !held.equals(objects.get('small').bytes)||held.equals(objects.get('edited').bytes)||
+      initial.text!==restored.text)
+    throw Error('static definition replay lost a prior object or retained stale bytes');
+   const links=JSON.parse(fs.readFileSync(p.join(staticDefinitions,'links.json'),'utf8'));
+   for(const {cases:names,driver,stdout} of links){
+    const exe=p.join(out,'verify-static-def-'+names.join('-'));
+    cp.execFileSync(process.env.CC||'cc',[p.join(staticDefinitions,driver+'.o'),
+       ...names.map(name=>objects.get(name).path),'-o',exe]);
+    const r=cp.execFileSync(exe,{timeout:10000,maxBuffer:1024*1024});
+    if(stdout&&!r.equals(fs.readFileSync(p.join(staticDefinitions,stdout))))
+     throw Error('linked static scalar values differ: '+names.join(','));
+   }
+   const record=JSON.parse(fs.readFileSync(p.join(staticDefinitions,'native.json'),'utf8'));
+   results.staticDefinitions={...record,workerLinked:true,heldAcrossRejectAndRestore:true};
+  }
   const longLong=process.env.LP64_LONG_LONG_ORACLE_ARTIFACTS;
   if(longLong){
    const {cases,replay}=preprocessingCases(longLong), byName=new Map(cases.map(x=>[x.name,x]));

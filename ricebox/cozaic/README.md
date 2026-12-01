@@ -169,6 +169,9 @@ python3 ricebox/cozaic/test/headers/static_inline.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-static-inline/cozaic \
   --baseline-core /path/to/pre-static-inline/src/compiler.c \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/static-inline"
+python3 ricebox/cozaic/test/headers/static_definitions.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-plain-static/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --results "$out/static-definitions"
 python3 ricebox/cozaic/test/headers/lp64_unary_sign.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --results "$out/lp64-unary-sign"
@@ -196,6 +199,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   WIDTH_CASTS_ORACLE_ARTIFACTS="$out/width-casts" \
   CTZ_ORACLE_ARTIFACTS="$out/ctz" \
   STATIC_INLINE_ORACLE_ARTIFACTS="$out/static-inline" \
+  STATIC_DEFINITIONS_ORACLE_ARTIFACTS="$out/static-definitions" \
   LP64_LONG_LONG_ORACLE_ARTIFACTS="$out/lp64-long-long" \
   LP64_UNARY_ORACLE_ARTIFACTS="$out/lp64-unary-sign" \
   ELF_ORACLE_ARTIFACTS="$out/elf" ERRNO_ORACLE_ARTIFACTS="$out/errno" \
@@ -337,15 +341,16 @@ the existing pair aliases; struct tags are separate. Block typedefs,
 shadowing, pointer/array declarators and other integer types are outside
 this subset. Typedef spelling does not change the generated ABI.
 
-File-scope `static inline` definitions now use the existing scalar
+File-scope `static` definitions, with optional `inline` after
+`static`, use the existing scalar
 integer and void function ABI. Calls must see the definition, including
 self calls from its body. The compiler emits an out-of-line body and a
 local ELF function symbol; it patches same-file direct calls without
 publishing local relocations. Two object files may retain different
 definitions with the same local spelling, with or without an independent
 public definition of that name. This admits the unchanged scalar
-`rotl` definition from Ricebox's zoxide source, not the whole source
-file. Plain `static`, other `inline` arrangements, static objects,
+`rotl` and `small` definitions from Ricebox's zoxide source,
+not the whole source file. Other `inline` arrangements, static objects,
 local-function prototypes or redeclarations, aggregate signatures,
 and function pointers are outside that linkage slice. No inlining
 or unused-body elimination is guaranteed.

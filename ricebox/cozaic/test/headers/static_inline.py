@@ -257,7 +257,8 @@ scope = 'only file-scope static inline function definitions are supported'
 redecl = 'redeclaration of a static inline function is outside subset'
 function_def = 'static inline requires a function definition'
 checks = [
-    ('plain-static','@static int f(void){return 1;}',scope,0),
+    # static_definitions.py replays the retired plain-static case
+    # against the exact old compiler and checks the same input now.
     ('bare-inline','@inline int f(void){return 1;}',scope,0),
     ('extern-inline','extern @inline int f(void){return 1;}',scope,0),
     ('reordered','@inline static int f(void){return 1;}',scope,0),
