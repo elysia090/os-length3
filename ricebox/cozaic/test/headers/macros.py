@@ -1774,7 +1774,7 @@ with tempfile.TemporaryDirectory(prefix='cozaic-typedef-boundary-') as tmp:
         (b'typedef int T[3];\nint f(void){return 0;}\n',b'expected ; after scalar typedef',0),
         (b'typedef int A,B;\nint f(void){return 0;}\n',b'expected ; after scalar typedef',0),
         (b'typedef void T;\nint f(void){return 0;}\n',b'expected int, unsigned',0),
-        (b'typedef short T;\nint f(void){return 0;}\n',b'C keyword outside',0),
+        (b'typedef char T;\nint f(void){return 0;}\n',b'plain char is outside',0),
         (b'typedef struct {int a,b;} A;\ntypedef A B;\nint f(void){return 0;}\n',b'requires an integer scalar type',0),
     ]
     for data,reason,ref_status in failures:
@@ -2041,7 +2041,9 @@ driver.o: driver.c
                         assert (w/'numeric.o').read_bytes()==obj
                     assert b'There are no relocations' in run(['readelf','-Wr','ftp-record.o'],w).stdout
                     failed=run(cozaic+['-DFTP_NAMES',*args],w,status=1,settings=clean)
-                    assert b'local/ftp.h:30:1: error: C keyword outside the implemented grammar' in failed.stderr
+                    # The declaration's char token is known now, but the
+                    # lexer still rejects the first optional table string.
+                    assert b'local/ftp.h:30:23: error: character outside limited-C token grammar' in failed.stderr
                     assert [(w/f).read_bytes() for f in ('ftp-record.o','ftp-record.d')]==[obj,deps]
                     if a.ftp_results:
                         (out/'ftp-record.o').write_bytes(obj)

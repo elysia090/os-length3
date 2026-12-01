@@ -162,7 +162,7 @@ async function main(){
    }
    const optional=await req(ftpRoot,ftpFiles(false,'#define FTP_NAMES 1\n'));
    if(optional.kind!=='reject'||optional.diagnostic.file!==ftpHeader||optional.diagnostic.line!==30||
-      optional.diagnostic.column!==1||!optional.diagnostic.reason.includes('C keyword outside'))
+      optional.diagnostic.column!==23||optional.diagnostic.reason!=='character outside limited-C token grammar')
     throw Error(JSON.stringify(optional));
    results.ftpRecord.optional=optional.diagnostic;
   }
@@ -722,7 +722,7 @@ async function main(){
    missing:[[['main.c','#include "not-provided.h"\n']],'missing supplied'],
    diag:[[['main.c','#include "bad.h"\n'],['bad.h','#define Y 4u\nunsigned f(void){return J;}']],
          'unknown variable',{file:'bad.h',line:2}],
-   literalDiag:[[['main.c','#include "bad.h"\n'],['bad.h','// comment\r\n   short off;\r\n']],
+   literalDiag:[[['main.c','#include "bad.h"\n'],['bad.h','// comment\r\n   float off;\r\n']],
                 'C keyword outside',{file:'bad.h',line:2,column:4}],
    validateBeforeInclude:[[['main.c','#include "not-provided.h"\n \0\n']],
                           'source must be non-NUL ASCII',{file:'main.c',line:2,column:2}],
@@ -914,7 +914,7 @@ async function main(){
                          ['bad.h','#define N 1/* a\n#include "must-not-read.h"\n']],
                         'macro value must be a single integer',{file:'bad.h',line:1,column:11}],
    numericTailNextOrigin:[[['main.c','#include "bad.h"\n'],
-                           ['bad.h','#define N 1/* a\r\n*/\r\n   short not_in_this_subset;\r\n']],
+                           ['bad.h','#define N 1/* a\r\n*/\r\n   float not_in_this_subset;\r\n']],
                           'C keyword outside the implemented grammar',{file:'bad.h',line:3,column:4}],
    enumOrUnsignedRange:[[['main.c','#include "bad.h"\n'],['bad.h','enum { A=-1 | 0u };\n']],
                          'enumerator value is outside int',{file:'bad.h',line:1,column:10}],
@@ -969,14 +969,15 @@ async function main(){
   const keywordFlow=p.join(out,'keyword-flow');
   cp.execFileSync(process.env.CC||'cc',[p.join(out,'keywords.o'),'-o',keywordFlow]);
   cp.execFileSync(keywordFlow);
-  for(const word of keywordCases.reserved){
+  for(const word of [...keywordCases.reserved,...keywordCases.typeSpecifiers]){
    const candidate=await req('bad-keyword.c',[
     ['bad-keyword.c','#include "bad-keyword.h"\n'],
     ['bad-keyword.h','// preceding\r\n  int '+word+'=1;\r\n'],
    ]);
    const at=candidate.diagnostic;
+   const why=keywordCases.typeSpecifiers.includes(word)?'expected declaration name':'C keyword outside the implemented grammar';
    if(candidate.kind!=='reject'||candidate.object||at.file!=='bad-keyword.h'||
-      at.line!==2||at.column!==7||at.reason!=='C keyword outside the implemented grammar')
+      at.line!==2||at.column!==7||at.reason!==why)
     throw Error(word+' '+JSON.stringify(candidate));
   }
   const keywordReplay=await req('keywords.c',sources);
@@ -1137,6 +1138,28 @@ async function main(){
    };
    return {cases,replay};
   };
+  const declaredTypes=lp64&&p.join(lp64,'scalar-typedefs');
+  if(declaredTypes&&fs.existsSync(p.join(declaredTypes,'manifest.json'))){
+   const {cases,replay}=preprocessingCases(declaredTypes), byName=new Map(cases.map(x=>[x.name,x]));
+   for(const x of cases)await replay(x);
+   const stock=await replay(byName.get('stock'),true);
+   const edit=await replay(byName.get('edited'));
+   await replay(byName.get('stock-live-narrow'));
+   await replay(byName.get('future-typedef'));
+   const restored=await replay(byName.get('stock'));
+   const held=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+   if(!Buffer.from(stock.owned).equals(held)||!Buffer.from(restored.owned).equals(held)||
+      Buffer.from(edit.owned).equals(held)||stock.text!==restored.text)
+    throw Error('scalar typedef reload changed earlier owned output or kept stale typing');
+   for(const [label,observed] of [['stock',stock],['edited',edit]]){
+    const object=p.join(out,'stdint-'+label+'.o'), exe=p.join(out,'verify-stdint-'+label);
+    fs.writeFileSync(object,Buffer.from(observed.owned));
+    cp.execFileSync(process.env.CC||'cc',[p.join(declaredTypes,'driver.o'),object,'-o',exe]);
+    cp.execFileSync(exe,label==='edited'?['edited']:[]);
+   }
+   results.scalarTypedefs={fixtures:cases.length,headerDeclarations:28,oldDirectBytes:held.length,
+                           sha:h(held),nativeLinked:true,physicalRejections:true,reused:true};
+  }
   const wordPP=process.env.WORD_PREPROCESS_ARTIFACTS;
   if(wordPP){
    const {cases,replay:askWord}=preprocessingCases(wordPP);

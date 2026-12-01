@@ -122,6 +122,7 @@ python3 ricebox/cozaic/test/headers/macro_splices.py \
   --results "$out/macro-splices"
 python3 ricebox/cozaic/test/headers/lp64_transport.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
+  --typedef-baseline /path/to/pre-scalar-typedefs/cozaic \
   --results "$out/lp64"
 python3 ricebox/cozaic/test/headers/lp64_compare.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
@@ -289,7 +290,17 @@ existing raw-byte, wide-literal and value-demand rules. Prefixed,
 multi-character and universal-escape literals remain outside ordinary
 C, and this does not add any macro replacement grammar.
 One file-scope `typedef` declarator can name `int`, `unsigned int`,
-`long`, `unsigned long`, or an earlier scalar typedef. Uses
+`long`, `unsigned long`, or an earlier scalar typedef. Explicit
+sign-first signed spellings of `int` and `long` name the same
+existing types. File-scope scalar typedefs can also record distinct
+signed/unsigned `char` and `short` types, including alias chains.
+Those narrow types cannot be used for values, objects, parameters,
+returns, casts or aggregate fields. This does not add plain `char`,
+narrow layouts or promotions, or `long long`. The complete pinned
+`stdint.h` now compiles a real client using its existing-width
+`uint32_t`, `uint64_t` and integer constant macros, with unchanged
+32/64-bit SysV behavior. This is not compilation of every client or
+of the whole Ricebox `word.h`. Uses of the existing value aliases
 resolve only declarations that precede them. Identical redeclarations
 are allowed, and the 48-entry ordinary typedef table is shared with
 the existing pair aliases; struct tags are separate. Block typedefs,

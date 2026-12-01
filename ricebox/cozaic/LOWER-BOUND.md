@@ -5186,3 +5186,80 @@ column grows from 158878 to 159886 bytes. New branches on the
 old compound/leaf paths are work, not elapsed improvements.
 These are static compiler-code observations, not a browser-JIT
 measurement or a global lower bound.
+
+## Scalar typedef identities
+
+**Scope.** In the target LP64 profile, explicit sign-first signed
+forms of int and long denote the same existing 32-/64-bit scalar
+types. A file-scope scalar typedef may also bind signed or unsigned
+char (8 bits) and short (16 bits), including default-signed short
+and an optional int after short. These four narrow types are
+declaration identities only. Plain char is a different type even
+under an equal-width representation, and is not admitted here.
+Neither new specifier orders, qualifiers, long long nor any narrow
+value/ABI rule is inferred from these spellings.
+
+**Necessary facts and attainable work.** These pairs have the same
+name, but different observations:
+
+- `typedef signed short T; typedef short T;` repeats one identity.
+- Changing the second spelling to unsigned short or signed char
+  conflicts. Following an earlier typedef must not erase either
+  distinction.
+
+An identity function that cannot distinguish signedness and width
+cannot implement both equality and conflict, even when T is unused
+at runtime. The existing lexer already supplies the specifier token
+kinds. Normalize once in the type resolver; bind the result in the
+same alias row and compare codes after the existing ordinary-name
+lookup. There is no source-spelling re-scan, widened record, or new
+name table. A repeated equal binding is checked before capacity.
+The existing token-order lookup keeps the point of declaration,
+even when a later alias has already been recorded in the
+translation unit. Ordinary declarations still share the typedef
+namespace and tags are independent.
+
+The four narrow identities lie beyond the old maximum pair ID.
+Only the scalar typedef declaration consumes the corresponding
+resolver mode. All runtime consumers, including the alias branch,
+casts, aggregate member declarations and for initializers, stop
+at the same type-use guard before a narrow code can reach layout
+or emission. An already validated struct tag supplies an existing
+pair ID, never a narrow scalar. No runtime operation contains a
+narrow type under this invariant. Deleting the new declarations
+from an admitted object's runtime program therefore preserves its
+existing typed operations, and zero new storage, relocations or
+machine instructions are needed for the declarations themselves.
+This is not a proof that the lexer or alias lookup is minimal.
+
+**Replay and implementation cost.** The actual pinned `stdint.h`
+and its two transitive files introduce 28 typedefs. In the tested
+C11 LP64 profile, a client uses genuine `UINT64_C` and
+`UINT32_MAX`, a dynamic high-half argument and a cross-object
+call. Native and actual Chrome emit the same 960-byte object as
+the predecessor's direct spellings, including the one PLT32
+relocation to the existing provider. Pinned GCC links and checks
+both calling directions, and pinned Make relinks only after the
+dependent object is rebuilt. A same-length bound edit changes
+that result and a failed narrow use cannot replace older native
+or owned Worker output. Test duplicate and distinct identities,
+shadow/visibility/cap limits, and raw-type and alias-type
+refusals in every admitted old value context.
+
+Recognizing these three specifier keywords can change the first
+error in a previously rejected translation unit: lexing the
+whole file still precedes type-use checks. For example, after
+recognizing an earlier short, a later still-unsupported float
+remains the lexer's error; the optional FTP header string table
+is still rejected at its first string. Keep original offsets,
+absence of publication, and unchanged diagnoses for unaffected
+sources, not a duplicate lexer to preserve obsolete error order.
+
+The linked compiler adds classification/guard work, not target
+instructions for typedef metadata. Token rows remain 12 bytes,
+alias rows 8 bytes and the table stays at 48 names. Native
+static data/BSS and Wasm's initial 61 pages and 22 exports are
+unchanged. The compiler's Wasm grows from 151364 to 151938 bytes
+and native text from 159886 to 160514 bytes. These are static
+compiler effects, not an elapsed measurement or a narrow ABI
+claim.

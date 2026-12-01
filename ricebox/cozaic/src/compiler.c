@@ -23,16 +23,18 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
 #define LIM_DEPTH 96u
 #define LIM_RELOC 32768u
 
-/* Target LP64 types, independent of the C host compiling this file. */
-enum { TY_INT=0,TY_UINT=1,TY_LONG=2,TY_ULONG=3,TY_VOID=4,TY_PAIR=5 };
+/* Target LP64 types, independent of the C host compiling this file.
+ * Narrow identities are declaration-only and disjoint from every pair. */
+enum { TY_INT=0,TY_UINT=1,TY_LONG=2,TY_ULONG=3,TY_VOID=4,TY_PAIR=5,
+       TY_S8=TY_PAIR+LIM_PAIR,TY_U8,TY_S16,TY_U16 };
 enum { T_END=0,T_ID=256,T_NUMBER,T_INT,T_UNSIGNED,T_VOID,T_RETURN,T_IF,T_ELSE,T_WHILE,T_FOR,T_CONST,
        T_BREAK,T_CONTINUE,T_EXTERN,T_TYPEDEF,T_STRUCT,T_LOG_AND,T_LOG_OR,T_EQ,T_NE,T_LE,T_GE,T_SHL,T_SHR,T_INC,T_DEC,
        T_ADD_EQ,T_SUB_EQ,T_MUL_EQ,T_DIV_EQ,T_REM_EQ,T_AND_EQ,T_OR_EQ,T_XOR_EQ,T_SHL_EQ,T_SHR_EQ,T_ENUM,
-       T_UNSIGNED_NUMBER,T_LONG,T_LONG_NUMBER,T_ULONG_NUMBER };
+       T_UNSIGNED_NUMBER,T_LONG,T_LONG_NUMBER,T_ULONG_NUMBER,T_SIGNED,T_SHORT,T_CHAR };
 /* A numeric kind already distinguishes type without widening its value.
  * No out-of-line flag or decoding on the other token kinds. */
 typedef struct {U32 offset,value; U16 len,kind;} Tok;
-_Static_assert(sizeof(Tok)==12&&T_ULONG_NUMBER<=0xffffu,"direct token fields fit 12 bytes");
+_Static_assert(sizeof(Tok)==12&&T_CHAR<=0xffffu,"direct token fields fit 12 bytes");
 typedef struct {U32 n,cap; U8 *p;} Buf;
 static U8 source[COZAIC_INPUT_CAP+1], output[COZAIC_OUTPUT_CAP], code[LIM_CODE];
 static Tok tok[LIM_TOKENS];
@@ -69,11 +71,11 @@ static U32 word(const U8 *text,U32 n){
         KEYWORDS(2, WORD(if,T_IF); RESERVED(do))
         KEYWORDS(3, WORD(int,T_INT); WORD(for,T_FOR))
         KEYWORDS(4, WORD(void,T_VOID); WORD(else,T_ELSE); WORD(enum,T_ENUM);
-                    WORD(long,T_LONG); RESERVED(auto); RESERVED(case); RESERVED(char); RESERVED(goto))
+                    WORD(long,T_LONG); RESERVED(auto); RESERVED(case); WORD(char,T_CHAR); RESERVED(goto))
         KEYWORDS(5, WORD(while,T_WHILE); WORD(const,T_CONST); WORD(break,T_BREAK);
-                    RESERVED(float); RESERVED(short); RESERVED(union); RESERVED(_Bool))
+                    RESERVED(float); WORD(short,T_SHORT); RESERVED(union); RESERVED(_Bool))
         KEYWORDS(6, WORD(return,T_RETURN); WORD(extern,T_EXTERN); WORD(struct,T_STRUCT);
-                    RESERVED(double); RESERVED(inline); RESERVED(signed);
+                    RESERVED(double); RESERVED(inline); WORD(signed,T_SIGNED);
                     RESERVED(sizeof); RESERVED(static); RESERVED(switch))
         KEYWORDS(7, WORD(typedef,T_TYPEDEF); RESERVED(default); RESERVED(_Atomic))
         KEYWORDS(8, WORD(unsigned,T_UNSIGNED); WORD(continue,T_CONTINUE);
@@ -224,6 +226,7 @@ static int take(U32 k){if(cur()==k){++pos;return 1;}return 0;}
 static U32 need(U32 k,const char*s){const U32 i=pos;if(!take(k))fail(tok[pos].offset,s);return i;}
 typedef struct { U32 field[2],scalar[2]; } Pair;
 typedef struct { U32 name,type; } TypeAlias;
+_Static_assert(sizeof(TypeAlias)==8,"type identities fit the existing alias row");
 static Pair pair[LIM_PAIR];
 static TypeAlias aliases[LIM_TYPE_ALIASES];
 typedef struct { U32 name,type; } Tag;
@@ -252,19 +255,42 @@ static U32 alias_type(U32 use){
     }
     return NO_TYPE;
 }
-static U32 type_using(int allow_void,U32 hint){
+static int narrow_scalar(U32 ty){return ty-TY_S8<=TY_U16-TY_S8;}
+static int scalar_head(U32 k){
+    return k==T_INT||k==T_UNSIGNED||k==T_LONG||k==T_SIGNED||k==T_SHORT||k==T_CHAR;
+}
+/* Normalize the existing sign-first scalar spelling once. Identical
+ * declarations compare type codes; no qualifier, promotion or storage
+ * choice is implied by a narrow typedef (LOWER-BOUND.md, Scalar typedef identities). */
+static U32 scalar_type(U32 k,U32 start){
+    if(k==T_INT){++pos;return TY_INT;}
+    const int uns=k==T_UNSIGNED, sign=uns||k==T_SIGNED;
+    if(sign){++pos;k=cur();}
+    if(k==T_CHAR){
+        ++pos;
+        if(!sign){fail(tok[start].offset,"plain char is outside the admitted scalar types");return TY_INT;}
+        return uns?TY_U8:TY_S8;
+    }
+    if(k==T_SHORT||k==T_LONG){
+        ++pos;take(T_INT);
+        if(k==T_SHORT)return uns?TY_U16:TY_S16;
+        return uns?TY_ULONG:TY_LONG;
+    }
+    take(T_INT);
+    return uns?TY_UINT:TY_INT;
+}
+enum TypeUse { TYPE_VALUE, TYPE_VALUE_OR_VOID, TYPE_SCALAR_TYPEDEF };
+static U32 type_using(enum TypeUse use,U32 hint){
+    const U32 start=pos;
+    U32 target=NO_TYPE;
     if(hint!=TYPE_KEYWORD){
-        if(hint!=NO_TYPE){++pos;return hint;}
+        if(hint!=NO_TYPE){++pos;target=hint;}
     }else{
         if(take(T_CONST)){fail(tok[pos-1].offset,"const-qualified automatic/parameter types outside subset");return TY_INT;}
-        if(take(T_INT))return TY_INT;
-        if(take(T_UNSIGNED)){
-            const U32 ty=take(T_LONG)?TY_ULONG:TY_UINT;
-            take(T_INT);return ty;
-        }
-        if(take(T_LONG)){take(T_INT);return TY_LONG;}
-        if(allow_void&&take(T_VOID))return TY_VOID;
-        if(take(T_STRUCT)){
+        const U32 k=cur();
+        if(scalar_head(k))target=scalar_type(k,start);
+        else if(use==TYPE_VALUE_OR_VOID&&take(T_VOID))return TY_VOID;
+        else if(take(T_STRUCT)){
             U32 name=need(T_ID,"expected pair struct tag");
             const U32 tag=tag_type(name);
             if(tag==NO_TYPE){fail(tok[name].offset,"unknown pair struct tag");return TY_INT;}
@@ -272,14 +298,20 @@ static U32 type_using(int allow_void,U32 hint){
             return tag;
         }
     }
-    fail(tok[pos].offset,"expected int, unsigned int, or declared type name");return TY_INT;
+    if(target==NO_TYPE){fail(tok[pos].offset,"expected int, unsigned int, or declared type name");return TY_INT;}
+    /* Neither raw narrow specifiers nor narrow aliases may enter the
+     * old value/layout/ABI type range through any caller of this parser. */
+    if(use!=TYPE_SCALAR_TYPEDEF&&narrow_scalar(target)){
+        fail(tok[start].offset,"narrow integer types are supported only in scalar typedef declarations");return TY_INT;
+    }
+    return target;
 }
-static U32 type(int allow_void){
-    return type_using(allow_void,cur()==T_ID?alias_type(pos):TYPE_KEYWORD);
+static U32 type(enum TypeUse use){
+    return type_using(use,cur()==T_ID?alias_type(pos):TYPE_KEYWORD);
 }
 static U32 type_hint(void){
     const U32 k=cur();
-    if(k==T_INT||k==T_UNSIGNED||k==T_LONG||k==T_CONST||k==T_VOID||k==T_STRUCT)return TYPE_KEYWORD;
+    if(scalar_head(k)||k==T_CONST||k==T_VOID||k==T_STRUCT)return TYPE_KEYWORD;
     return k==T_ID?alias_type(pos):NO_TYPE;
 }
 
@@ -391,10 +423,10 @@ static int unshadowed(U32 name){
     return 0;
 }
 static void declare_scalar_typedef(void){
-    const U32 ty=type(0),name=need(T_ID,"expected scalar typedef name");
+    const U32 ty=type(TYPE_SCALAR_TYPEDEF),name=need(T_ID,"expected scalar typedef name");
     need(';',"expected ; after scalar typedef");
     if(errmsg)return;
-    if(ty>TY_ULONG){fail(tok[name].offset,"this typedef requires an integer scalar type");return;}
+    if(ty>TY_ULONG&&!narrow_scalar(ty)){fail(tok[name].offset,"this typedef requires an integer scalar type");return;}
     bind_alias(name,ty);
 }
 static void declare_pair(int alias_required){
@@ -403,9 +435,9 @@ static void declare_pair(int alias_required){
     Pair p={0};
     if(!alias_required&&!tag){fail(tok[pos].offset,"expected pair struct tag");return;}
     need('{',"expected inline pair definition");
-    p.scalar[0]=type(0);p.field[0]=need(T_ID,"expected first pair member");
+    p.scalar[0]=type(TYPE_VALUE);p.field[0]=need(T_ID,"expected first pair member");
     if(take(','))p.scalar[1]=p.scalar[0];
-    else{need(';',"expected ; after first pair member");p.scalar[1]=type(0);}
+    else{need(';',"expected ; after first pair member");p.scalar[1]=type(TYPE_VALUE);}
     p.field[1]=need(T_ID,"expected second pair member");
     need(';',"expected ; after second pair member");
     need('}',"a pair is exactly two 32-bit integer members");
@@ -520,7 +552,7 @@ static void declarations(void){
         }
         if(cur()==T_STRUCT&&tok[pos+1].kind==T_ID&&tok[pos+2].kind=='{'){declare_pair(0);continue;}
         int ext=take(T_EXTERN),readonly=take(T_CONST);
-        U32 ty=type(1),name=need(T_ID,"expected declaration name");
+        U32 ty=type(TYPE_VALUE_OR_VOID),name=need(T_ID,"expected declaration name");
         if(errmsg)break;
         if(!take('(')){data_decl(name,ty,readonly,ext);continue;}
         if(readonly||finddata(name)>=0||alias_type(name)!=NO_TYPE||enum_value(name,0)){fail(tok[name].offset,"invalid or conflicting function declaration");break;}
@@ -529,7 +561,7 @@ static void declarations(void){
         else if(cur()==')'){fail(tok[pos].offset,"use (void) for a zero-argument prototype");break;}
         else do{
             if(n>=LIM_ARGS){fail(tok[pos].offset,"too many parameters");break;}
-            pt[n]=type(0);pn[n]=cur()==T_ID?pos++:0;
+            pt[n]=type(TYPE_VALUE);pn[n]=cur()==T_ID?pos++:0;
             if(!errmsg&&pn[n]&&!unshadowed(pn[n]))break;
             ++n;
         }while(!errmsg&&take(','));
@@ -650,7 +682,7 @@ static U32 primary(Build*x){
         ++pos;
         const U32 hint=type_hint();
         if(hint!=NO_TYPE){
-            const U32 at=tok[pos-1].offset,ty=type_using(0,hint);
+            const U32 at=tok[pos-1].offset,ty=type_using(TYPE_VALUE,hint);
             need(')',agg(ty)?"expected ) after pair type":"expected ) after type");
             if(errmsg)return 0;
             if(ty<=TY_UINT)return scalar_cast(x,ty,at);
@@ -1068,7 +1100,7 @@ static void resolve(Buf*b,U32 head,U32 at){
     }
 }
 static void decl_stmt(Build*x,Buf*b,U32 base,U32 hint){
-    const U32 ty=type_using(0,hint);
+    const U32 ty=type_using(TYPE_VALUE,hint);
     do {
         U32 name=need(T_ID,"expected variable name"),count=0;
         if(errmsg||!unshadowed(name))return;

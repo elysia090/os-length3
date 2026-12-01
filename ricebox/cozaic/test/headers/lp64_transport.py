@@ -14,6 +14,7 @@ p=argparse.ArgumentParser(description=__doc__)
 for name in ('compiler','reference-root','results'):
     p.add_argument('--'+name,type=Path,required=True)
 p.add_argument('--baseline',type=Path)
+p.add_argument('--typedef-baseline',type=Path,help='also check complete pinned stdint.h with the pre-change compiler')
 args=p.parse_args()
 cozaic,root,out=map(Path.resolve,(args.compiler,args.reference_root,args.results))
 env={**os.environ,'LC_ALL':'C'}
@@ -174,3 +175,184 @@ driver.o: driver.c
                 prototypeAndGrammarRefusals=len(negatives),validSourceMutationExit=5)
     (out/'native.json').write_text(json.dumps(result,indent=2)+'\n')
     print(json.dumps(result))
+
+def scalar_typedefs(previous):
+    bundle=out/'scalar-typedefs'
+    names=['unit.c','inc/stdint.h','inc/bits/alltypes.h','inc/bits/stdint.h']
+    pinned={name:(root/'usr/include'/name[4:]).read_bytes() for name in names[1:]}
+    assert hashlib.sha256(pinned[names[1]]).hexdigest()=='b6e77f1611e56cf499233172cab8bc09c0f7d937f3daa5ad552e1712fc6663e5'
+    seeds=b'''#ifndef __STDC_VERSION__
+#define __STDC_VERSION__ 201112
+#endif
+#ifndef __STRICT_ANSI__
+#define __STRICT_ANSI__ 1
+#endif
+'''
+    unit=seeds+b'''#include <stdint.h>
+extern uint64_t peer(uint64_t);
+uint64_t shifted(uint64_t x){return peer((x >> UINT64_C(2)) ^ UINT64_C(17));}
+uint32_t high(void){return UINT32_MAX;}
+'''
+    plain=b'''typedef unsigned long uint64_t;
+typedef unsigned int uint32_t;
+extern uint64_t peer(uint64_t);
+uint64_t shifted(uint64_t x){return peer((x >> 2UL) ^ 17UL);}
+uint32_t high(void){return (0xffffffffu);}
+'''
+    driver=b'''unsigned long shifted(unsigned long);
+unsigned int high(void);
+unsigned long peer(unsigned long x){return x ^ 0x8000000000000017UL;}
+int main(int argc,char **argv){(void)argv;unsigned long v=0xf10000000000000cUL;
+return shifted(v) != (((v >> 2) ^ 17UL) ^ 0x8000000000000017UL)
+       || high() != (argc==1 ? 0xffffffffU : 0xfffffffeU);}
+'''
+    options=['-Iinc']
+    system=[*ref,'-nostdinc','-undef']
+    results=[]
+    def inputs(w,files):
+        for k,v in files.items():
+            f=w/k;f.parent.mkdir(parents=True,exist_ok=True);f.write_bytes(v)
+    def record(name,src,extra=None,include=False):
+        paths={'unit.c':src,**(extra or {})}
+        w=bundle/name
+        inputs(w,paths)
+        row=dict(name=name,inputs=list(paths))
+        if include:row.update(includeRoot='inc',deps=list(paths))
+        return w,row,(options if include else [])
+    def accepted(name,src,extra=None,include=False):
+        w,row,opts=record(name,src,extra,include)
+        pp=run([cozaic,*opts,'-E','-P','unit.c'],w,settings=strict).stdout
+        (w/'unit.i').write_bytes(pp)
+        run([cozaic,*opts,'-c','unit.c','-MMD'],w,settings=strict)
+        run([*system,*opts,'-c','unit.c','-o','gcc.o','-MMD','-MT','unit.o'],w)
+        dep=('unit.o: '+' '.join(row['inputs'])+'\n').encode()
+        assert (w/'unit.d').read_bytes()==dep and (w/'gcc.d').read_bytes().replace(b'\\\n',b' ').split()==dep.split()
+        row.update(pp='unit.i',object='unit.o')
+        results.append(row)
+        return w
+    stock=accepted('stock',unit,pinned,True)
+    before=run([previous,*options,'-c','unit.c'],stock,expected=1,settings=strict)
+    assert before.stderr==b'inc/bits/alltypes.h:96:9: error: C keyword outside the implemented grammar\n'
+    (stock/'direct.c').write_bytes(plain)
+    run([previous,'-c','direct.c'],stock,settings=strict)
+    original=(stock/'unit.o').read_bytes()
+    dep=(stock/'unit.d').read_bytes()
+    assert original==(stock/'direct.o').read_bytes() and len(original)==960
+    assert hashlib.sha256(original).hexdigest()=='138f77dc7af9b0b062cf35b2637ba6c442003426ab4cc6d37410c0b27455f994'
+    assert sum(line.startswith(b'typedef') for line in (stock/'unit.i').read_bytes().splitlines())==28
+    (bundle/'driver.c').write_bytes(driver)
+    run([*ref,'-c','driver.c','-o','driver.o'],bundle)
+    def link(w,extra):
+        for tag,obj in [('cozaic','unit.o'),('gcc','gcc.o')]:
+            run([host,bundle/'driver.o',obj,'-o',tag],w)
+            run(['./'+tag]+(extra or []),w)
+    link(stock,[])
+
+    raw=pinned[names[1]]
+    edit=raw.replace(b'#define UINT32_MAX (0xffffffffu)',b'#define UINT32_MAX (0xfffffffeu)')
+    assert len(edit)==len(raw) and edit!=raw
+    edited=accepted('edited',unit,{**pinned,names[1]:edit},True)
+    assert original!=(edited/'unit.o').read_bytes()
+    link(edited,['edited'])
+    with tempfile.TemporaryDirectory(prefix='cozaic-stdint-make-') as tmp:
+        w=Path(tmp)
+        inputs(w,{'unit.c':unit,**pinned,'driver.c':driver})
+        (w/'Makefile').write_text('''app: unit.o driver.o
+	$(LINKER) -o $@ $^
+unit.o: unit.c
+	$(COZAIC) -Iinc -c $< -MMD
+driver.o: driver.c
+	$(REFERENCE) -c $< -o $@
+-include unit.d
+''')
+        epoch=1700000000
+        for f in w.rglob('*'):
+            if f.is_file():os.utime(f,(epoch,epoch))
+        cmd=[make,'-rR','--no-print-directory','app','COZAIC='+str(cozaic),
+             'LINKER='+host,'REFERENCE='+' '.join(map(str,ref))]
+        run(cmd,w);run(['./app'],w);run([*cmd,'-q'],w)
+        assert (w/'unit.o').read_bytes()==original and (w/'unit.d').read_bytes()==dep
+        for f in ('app','unit.o','driver.o'):os.utime(w/f,(epoch+1,epoch+1))
+        (w/names[1]).write_bytes(edit);os.utime(w/names[1],(epoch+2,epoch+2))
+        run([*cmd,'-q'],w,expected=1);run(cmd,w);run(['./app','edited'],w);run([*cmd,'-q'],w)
+        assert (w/'unit.o').read_bytes()==(edited/'unit.o').read_bytes() and (w/'unit.d').read_bytes()==dep
+        assert [(w/f).stat().st_mtime!=epoch+1 for f in ('app','unit.o','driver.o')]==[True,True,False]
+
+    wide_spell=b'signed f(signed x){signed int y=x;return y;}\nsigned long g(signed long int x){return x;}\n'
+    w=accepted('signed-synonyms',wide_spell)
+    (w/'direct.c').write_bytes(wide_spell.replace(b'signed f',b'int f').replace(b'signed x',b'int x')
+                               .replace(b'signed int',b'int').replace(b'signed long',b'long'))
+    run([previous,'-c','direct.c'],w,settings=strict)
+    assert (w/'unit.o').read_bytes()==(w/'direct.o').read_bytes()
+    code=b'int result(void){return 7;}\n'
+    table=b'typedef signed short N0;\n'+b''.join(f'typedef N{i-1} N{i};\n'.encode() for i in range(1,48))
+    w=accepted('full-equal-typedefs',table+b'typedef short int N47;\n'*3+code)
+    (w/'direct.c').write_bytes(code)
+    run([previous,'-c','direct.c'],w,settings=strict)
+    assert (w/'unit.o').read_bytes()==(w/'direct.o').read_bytes()
+    accepted('aliases-and-tag',b'typedef signed char N; typedef N M; typedef signed char M;\n'
+             b'struct N {int N, other;};\nint local(void){struct N a={7,9};return a.N;}\n')
+    accepted('future-typedef',b'int f(void){int Future=7;return Future;}\ntypedef short Future;\n')
+
+    narrow='narrow integer types are supported only in scalar typedef declarations'
+    def reject(name,marked,why,gstatus=0,extra=None,include=False,header=False):
+        mark=marked.index(b'@')
+        where='types.h' if header else 'unit.c'
+        line=marked[:mark].count(b'\n')+1
+        col=mark-marked.rfind(b'\n',0,mark)
+        data=marked.replace(b'@',b'')
+        if header:
+            src=b'#include "types.h"\n'
+            extra={'types.h':data,**(extra or {})}
+        else:src=data
+        w,row,opts=record(name,src,extra,include)
+        inputs(w,{'unit.o':original,'unit.d':dep})
+        bad=run([cozaic,*opts,'-c','unit.c','-MMD'],w,expected=1,settings=strict)
+        assert not bad.stdout and bad.stderr==f'{where}:{line}:{col}: error: {why}\n'.encode(),(name,bad.stderr)
+        assert (w/'unit.o').read_bytes()==original and (w/'unit.d').read_bytes()==dep
+        assert not list(w.glob('.cozaic-*.tmp'))
+        run([*system,*opts,'-fsyntax-only','unit.c'],w,expected=gstatus)
+        row.update(phase='object',error=dict(file=where,line=line,column=col,reason=why))
+        results.append(row)
+        return w
+    declared=b'typedef unsigned short N;\r\n'
+    for name,sample in [
+        ('return',b'@TYPE f(void){return 1;}'),('argument',b'int f(@TYPE n){return n;}'),
+        ('prototype',b'int f(@TYPE);'),('global',b'@TYPE data=1;'),
+        ('array',b'int f(void){@TYPE a[2];a[0]=7;return a[0];}'),
+        ('local',b'int f(void){@TYPE a=1;return a;}'),
+        ('for-init',b'int f(void){for(@TYPE i=0;i<1;++i){}return 0;}'),
+        ('cast',b'int f(void){return (@TYPE)7;}'),
+        ('pair-comma',b'struct T {@TYPE x,y;};int f(void){return 0;}'),
+        ('pair-second',b'struct T {int x;@TYPE y;};int f(void){return 0;}')]:
+        for label,spelling in [('alias',b'N'),('raw',b'unsigned short')]:
+            reject(name+'-'+label,declared+sample.replace(b'TYPE',spelling)+b'\r\n',narrow,header=True)
+    reject('stock-live-narrow',unit+b'@uint16_t bad(void){return 1;}\n',narrow,extra=pinned,include=True)
+    reject('full-new-typedef',table+b'typedef unsigned short @More;\n'+code,'too many typedef names')
+    for tag,spelling in [('sign',b'unsigned char'),('width',b'signed short')]:
+        reject('conflict-'+tag,b'typedef signed char N;\ntypedef '+spelling+b' @N;\n'+code,
+               'conflicting typedef types',1)
+    reject('forward-alias',b'typedef @Later T;\ntypedef short Later;\n'+code,
+           'expected int, unsigned int, or declared type name',1)
+    reject('ordinary-function',b'int N(void){return 1;}\ntypedef short @N;\n',
+           'typedef conflicts with an ordinary declaration',1)
+    reject('ordinary-object',b'typedef short N;\nint @N=1;\n',
+           'typedef conflicts with an ordinary declaration',1)
+    reject('ordinary-enum',b'typedef short N;\nenum {@N=1};\n'+code,
+           'enumerator conflicts with an ordinary declaration',1)
+    reject('local-shadow',b'typedef short N;\nint f(void){int @N=7;return N;}\n',
+           'a typedef name cannot be shadowed in this subset')
+    reject('plain-char',b'typedef @char N;\n'+code,'plain char is outside the admitted scalar types')
+    reject('duplicate-sign',b'typedef signed @unsigned char N;\n'+code,'expected scalar typedef name',1)
+    reject('extra-rank',b'typedef unsigned char @int N;\n'+code,'expected scalar typedef name',1)
+    # The lexer runs before type checking. A still-unrecognized keyword
+    # keeps its physical diagnostic even if an earlier narrow value would fail.
+    w=reject('lexical-precedence',b'int f(void){short x;@float y;return 0;}\n',
+             'C keyword outside the implemented grammar')
+    pre=run([previous,'-c','unit.c'],w,expected=1,settings=strict)
+    assert pre.stderr==b'unit.c:1:13: error: C keyword outside the implemented grammar\n'
+    (bundle/'manifest.json').write_text(json.dumps(results,indent=2)+'\n')
+    print(f'PASS {len(results)} scalar typedef cases; untouched stdint.h and exact 960-byte LP64 client')
+
+if args.typedef_baseline:
+    scalar_typedefs(args.typedef_baseline.resolve())
