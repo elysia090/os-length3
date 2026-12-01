@@ -745,10 +745,10 @@ static U32 expression(Build*x,U32 min){
             n=op_ast(A_ASSIGN,k,ast[n].ty,n,b,0);
         }else{
             const U32 left=ast[n].ty,right=ast[b].ty;
-            if(p>=5&&p<=9){ /* bitwise and comparison operators */
+            if((p>=5&&p<=9)||p==11){ /* bitwise, comparison, additive */
                 integer_scalar(n);integer_scalar(b);
                 const U32 common=errmsg?TY_INT:usual_integer_type(left,right);
-                n=op_ast(A_BINARY,k,p>=8?TY_INT:common,n,b,0);
+                n=op_ast(A_BINARY,k,p==8||p==9?TY_INT:common,n,b,0);
                 if(!errmsg&&long_scalar(common))ast[n].value=common;
             }else if(p==3||p==4){
                 integer_scalar(n);integer_scalar(b);
@@ -825,12 +825,12 @@ static U32 compound(U32 k){
     case T_SHR_EQ:return T_SHR;default:return 0;
     }
 }
-/* Input ECX/EAX or RCX/RAX. A wide bitwise result is RAX; a
+/* Input ECX/EAX or RCX/RAX. A wide value result is RAX; a
  * comparison always yields EAX. Preserves an already spilled lvalue. */
 static void binop(Buf*b,U32 k,int uns,int wide){
     U32 condition=0;
     switch(k){
-    case '+':op2(b,0x01,0xc8);return;
+    case '+':word_op(b,0x01,0xc8,wide);return;
     case '-':op4(b,0x29,0xc1,0x89,0xc8);return;
     case '*':op3(b,0x0f,0xaf,0xc1);return;
     case '&':word_op(b,0x21,0xc8,wide);return;
@@ -984,6 +984,12 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         }
         push(x,b,0);
         if(wide)emit_as(x,b,c,common,depth+1,0);else emit(x,b,c,depth+1);
+        if(wide&&k=='-'){
+            /* RHS is RAX; LHS is the already-owned top temporary.
+             * Subtract into that slot and pop the result, not a copy. */
+            op4(b,0x48,0x29,0x04,0x24); /* sub [rsp],rax */
+            pop(x,b,0);return;
+        }
         pop(x,b,1);
         binop(b,k,wide?common==TY_ULONG:
               (k==T_SHL||k==T_SHR?ast[a].ty:convert(ast[a].ty,ast[c].ty))==TY_UINT,wide);

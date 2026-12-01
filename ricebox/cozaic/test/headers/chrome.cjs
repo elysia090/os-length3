@@ -409,6 +409,12 @@ async function main(){
    results.lp64Bitwise={...receipts,pairs:record.typePairs,observations:record.valueObservations,
                        operationWidths:record.opWidths};
   }
+  const addsub=process.env.LP64_ADDSUB_ORACLE_ARTIFACTS;
+  if(addsub){
+   const {receipts,record}=await replayLP64(addsub,'lp64_addsub');
+   results.lp64AddSub={...receipts,pairs:record.typePairs,evaluations:record.definedEvaluations,
+                      excludedSignedOverflows:record.signedOverflowsNotExecuted,operationWidths:record.opWidths};
+  }
   const checkEnumHeader=async()=>{
    const artifacts=process.env.ENUM_ORACLE_ARTIFACTS;
    if(!artifacts)return;

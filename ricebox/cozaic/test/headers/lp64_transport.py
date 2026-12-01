@@ -131,7 +131,7 @@ driver.o: driver.c
     controls=(
         ('long-cast','long f(int x){return @(long)x;}',cast,0),
         ('narrow-cast','int f(long x){return @(int)x;}',cast,0),
-        ('add','long f(long x){return x+1@;}',operator,0),
+        ('divide','long f(long x){return x/1@;}',operator,0),
         ('multiply','long f(long x){return x*1@;}',operator,0),
         ('unary-minus','long f(long x){return -x@;}',operator,0),
         ('compound-left','void f(long x){x+=1@;}',operator,0),

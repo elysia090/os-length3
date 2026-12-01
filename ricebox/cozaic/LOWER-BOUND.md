@@ -3952,3 +3952,57 @@ operand once. Make 4.4.1 recompiles only the dependent object and
 link after a header edit. Prior long transport/comparison/truth
 objects and the separate dword-only fixture are byte-identical.
 No JIT, whole-routine or wall-time result is inferred.
+
+### LP64 additive values
+
+**Scope and semantics.** The same usual arithmetic conversions
+select the result type for binary `+` and `-`. At result width
+`w`, unsigned results are `(a ± b) mod 2^w`. For signed results
+the mathematical value must be in `[-2^(w-1), 2^(w-1)-1]`.
+On the pinned two's-complement target the low `w` result bits
+encode the mathematical value exactly in that defined domain.
+This makes no claim about a signed overflow evaluation,
+including any particular diagnostic, trap or wrap. It also
+does not change the separate preprocessing expression rules.
+
+**Necessity and placement.** Substituting zero for the other
+operand shows that retaining only the low halves cannot
+implement the full operation. Even where both inputs are
+dwords in magnitude, `0xffffffff + 1` on long operands must
+produce a high bit. A borrow from `0x100000000 - 1`
+likewise affects the whole output word. The present emitter
+evaluates each converted operand once in its existing order.
+With left and right in RCX and RAX, one `ADD rax,rcx`
+(`48 01 c8`) supplies the exact additive result.
+
+For subtraction the left value is already in an owned
+top-of-stack temporary and the right is in RAX after its
+temporary frame has been released. Substitute
+`[rsp] ← [rsp] - rax; rax ← pop([rsp])` for the separately
+popped left, register subtraction and result copy.
+The observed instruction bytes are `48 29 04 24 58`: one
+full-width arithmetic operation followed by the required
+pop in the incumbent staging. This does introduce one private
+slot write; the slot has no source-level alias or observer.
+It proves the arithmetic transfer at that boundary, not that
+this allocation is globally optimal or faster than a different
+register/stack arrangement.
+
+**Replay.** With a dynamic `low7` argument the full value
+expression of `word.h`'s `zeros` is admitted. The signed
+`i-8` window of the same header uses a separate ordinary
+statement guard, not a newly admitted wide conditional result.
+GCC 16.2, the defined-domain mathematical model and both
+Cozaic entries agree on 1,487 evaluations across all 16
+type pairings. The model excludes all 81 signed-overflow
+cases before executing either binary. A nested right-hand
+call and addition preserve the old left spill and evaluate
+each producer once. ELF decode checks 24 qword and eight
+dword add/subtract operations. Valid same-signature
+counterexamples independently change carry width, subtraction
+order and the common-type sign. The native and actual Chrome
+artifacts match; Make 4.4.1 rebuilds only the dependent object
+and final link. Dword, bitwise, transport, comparison and
+truth artifacts retain their bytes. Unary long negation, wide
+compound assignments, literals, division and new address
+semantics stay out. No elapsed result is inferred.
