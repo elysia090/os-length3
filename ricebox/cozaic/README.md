@@ -98,6 +98,7 @@ python3 ricebox/cozaic/test/headers/conditional_joins.py \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/conditional-joins"
 python3 ricebox/cozaic/test/headers/include_roots.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-include-root/cozaic \
+  --tail-baseline /path/to/pre-include-tail/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/include-roots"
 python3 ricebox/cozaic/test/headers/macros.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
@@ -202,6 +203,10 @@ An empty file is present; provider, path, and capacity errors do not
 trigger a retry. There is no directory search beyond these bounds,
 system-header classification, or implicit path. Without `-I`, angle
 includes are still refused.
+After a valid literal include name, the suffix may contain horizontal
+space, closed block comments on that same physical line, and the
+existing optional line comment. Unclosed or multiline active tail
+comments, extra tokens, and splices remain outside this subset.
 
 The browser test Worker accepts optional `includeRoot: "inc"` for the
 same logical project root in its supplied file map. The shared native
@@ -211,8 +216,8 @@ must have unshared backing buffers. Neither mode opens paths outside
 the explicitly provided project. This is not a browser UI integration
 or a claim to accept complete `<stdint.h>` or `<limits.h>`. The
 untouched pinned musl `features.h` passes under the tested C11 profile;
-its consumers still require separate replacement and include-trivia
-coverage.
+untouched `limits.h` can now request `bits/alltypes.h`, where the
+unsupported wide replacement spelling still stops preprocessing.
 
 `-DNAME`
 sets a macro to `1`; `-DNAME=INTEGER` (also `-D NAME=INTEGER`) supplies

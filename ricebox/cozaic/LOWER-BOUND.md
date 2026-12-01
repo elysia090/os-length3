@@ -4743,6 +4743,52 @@ different requested spellings; this is one path and the same Make
 prerequisite set, not exact duplicate text parity. Browser tests keep
 an earlier transferred ELF through edits and rejection, exercise the
 old unconfigured/raw callers, and retain the unshared memory buffer.
-This slice neither compiles full stdint.h (next: the wide object
-value in bits/alltypes.h) nor accepts the trailing block comment
-on the nested include in limits.h.
+At this stage, neither full stdint.h nor the commented nested include
+in limits.h was supported. The next slice only removes the latter
+lexical barrier.
+
+## Same-line block trivia after a literal include
+
+**Contract.** After the literal header name and closing delimiter are
+valid, accept horizontal space, complete block comments on the same
+physical line, and the existing optional line comment. Do not admit a
+leading comment, a splice, a multiline active tail comment or a token
+after the trivia. Retain the existing invalid-include site at the closing
+delimiter. Masked directives and whole-file input validation keep their
+own sequencing and diagnostics.
+
+**Need and construction.** In a raw block whose payload contains k
+disjoint `*xp` groups and whose first closer is at its end, replace just
+one x by a slash. The block ends there and exposes p as a nontrivia
+token. A validator with no cached lexical facts must distinguish each
+possible position in the accepted input. This is a scoped probe bound
+(at least ceil(k/w) for at most w bytes per probe), not one mandatory
+reload of every physical byte at each stage or a machine-global
+instruction lower bound. The same forward first-closer scan already
+used for other directive tails attains a linear walk. It keeps one
+previous-star bit inside the block, and records no tail payload. The
+include parser supplies the same physical end as both end and limit,
+so even a present close on the next line cannot be seen. There is a
+shared call/guard cost versus the old inlined suffix check; no speed
+claim follows.
+
+The existing append of the directive newline precedes validation as
+before. Once the suffix is proven, the logical header, relative path
+base, request slot, continuation and exact physical origin are unchanged
+from a same-width blank suffix. There is no second lookup or new
+output append, and a retry on definite absence does not see these
+trivia again. A bad suffix never enters the resolver. Existing public
+and private failure boundaries are kept.
+
+**Replay.** The include-roots tests add the exact line 18 directive
+extracted from pinned zstd.h as an equivalent same-directory quoted
+wrapper. It preprocesses all 158 tokens of unchanged zstd_errors.h
+in the explicit empty-visibility fixture profile. This is not whole
+zstd.h or ordinary C code generation for that header. Unmodified
+limits.h now reaches the existing failure at bits/alltypes.h:6:20
+rather than its own include-tail diagnostic at 6:26. Same-width
+blanks on the predecessor compare exact PP/ELF/dep bytes. The browser
+locates both child tokens and subsequent source at their original
+physical positions. The suite also covers both line endings, EOF,
+quote bytes, a planted early closer, unchanged splice preflight,
+and actual old, configured, and resident-owned browser outcomes.

@@ -525,7 +525,9 @@ static void include_file(const U8*p,U32 a,U32 end,U32 file,U32 off){
         }
         ++a;
     }
-    if(a==end||!path_segment(p,seg,a)||!is_end(p,a+1,end)){
+    /* Share the bounded directive tail proof before any file request.
+     * Keep the delimiter's diagnostic site; see LOWER-BOUND.md. */
+    if(a==end||!path_segment(p,seg,a)||closed_comment_tail(p,a+1,end)!=end){
         error(file,a,angle?"invalid angle include path":"invalid quoted include path");return;
     }
     if(angle){include_request(user_prefix,user_prefix_length,file,from,a-from,off,0);return;}

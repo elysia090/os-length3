@@ -1110,7 +1110,7 @@ async function main(){
   }
   const preprocessingCases=dir=>{
    const cases=JSON.parse(fs.readFileSync(p.join(dir,'manifest.json'),'utf8'));
-   const replay=async x=>{
+   const replay=async(x,holdObject=false)=>{
     const read=(k,enc)=>fs.readFileSync(p.join(dir,x.name,k),enc);
     const files=x.inputs.map(k=>[k,read(k,'utf8')]);
     const options={includeRoot:x.includeRoot}, deps=(x.deps||x.inputs).join('|');
@@ -1125,7 +1125,7 @@ async function main(){
         JSON.stringify(r.locations)!==JSON.stringify(x.locations||[]))
       throw Error(x.name+' PP/physical locations');
      if(x.object){
-      const linked=await req('unit.c',files,undefined,options);
+      const linked=await req('unit.c',files,undefined,{...options,holdObject});
       if(linked.kind!=='object'||!Buffer.from(linked.object).equals(read(x.object))||
          linked.dependencies.join('|')!==deps)
        throw Error(x.name+' owned object/dependencies');
@@ -1189,6 +1189,15 @@ async function main(){
    const kept=await page.evaluate(()=>[...globalThis.heldObject]);
    if(!Buffer.from(held.object).equals(Buffer.from(kept)))
     throw Error('resident include edits changed an earlier owned object');
+   const firstTail=await replay(byName.get('tail-owned-initial'),true);
+   const editedTail=await replay(byName.get('tail-owned-edited'));
+   await replay(byName.get('tail-owned-bad'));
+   const restoredTail=await replay(byName.get('tail-owned-restored'));
+   const heldTail=await page.evaluate(()=>[...globalThis.heldObject]);
+   if(!Buffer.from(firstTail.owned).equals(Buffer.from(heldTail))||
+      !Buffer.from(firstTail.owned).equals(Buffer.from(restoredTail.owned))||
+      Buffer.from(firstTail.owned).equals(Buffer.from(editedTail.owned)))
+    throw Error('resident include tails did not preserve prior owned result');
    const malformed=await page.evaluate(async()=>{
     if(!crossOriginIsolated)throw Error('shared-view control needs an isolated origin');
     const base={root:'unit.c',files:[['unit.c','int stable(void){return 0;}\n']]};
@@ -1229,7 +1238,13 @@ async function main(){
     if(begin()!==1||feed('#include <x.h>\n')!==0||
        str(e.pp_error())!=='only quoted project-local includes are supported'||e.memory.buffer!==buf)
      throw Error('raw reset or stable memory contract changed');
-    return {oldCaller:true,missPreservedRaw:true,noGrowth:true,pages:buf.byteLength/65536};
+    if(begin()!==1||feed('#include "x.h" /**/ /* close */\n')!==1||
+       str(e.pp_needed())!=='x.h'||e.pp_size()!==1||feed('')!==2||e.pp_size()!==1)
+     throw Error('raw tail introduced an extra output or request');
+    if(begin()!==1||feed('#include "x.h" /**/ extra\n')!==0||
+       str(e.pp_needed())!=='unit.c'||e.pp_size()!==1||e.pp_deps()!==1)
+     throw Error('raw invalid tail changed old failed prefix');
+    return {oldCaller:true,missPreservedRaw:true,noGrowth:true,pages:buf.byteLength/65536,tailPrefix:true};
    });
    if(raw.pages!==61)throw Error('configured Worker initial memory pages changed');
    results.includeRoots={fixtures:cases.length,configuredInputRejections:expected.length,

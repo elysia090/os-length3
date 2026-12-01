@@ -14,8 +14,10 @@ p=argparse.ArgumentParser(description=__doc__)
 for key in ('compiler','baseline','reference-root','results'):
     p.add_argument('--'+key,type=Path,required=True)
 p.add_argument('--trace',type=Path,help='optional CLI linked with include_root_trace.c')
+p.add_argument('--tail-baseline',type=Path,help='C2-I compiler before same-line block tails')
 a=p.parse_args()
 cozaic,old,root,out=map(Path.resolve,(a.compiler,a.baseline,a.reference_root,a.results))
+tail_old=a.tail_baseline.resolve() if a.tail_baseline else None
 env={**os.environ,'LC_ALL':'C'}
 for key in ('CPATH','C_INCLUDE_PATH','CPLUS_INCLUDE_PATH','LIBRARY_PATH','COMPILER_PATH','GCC_EXEC_PREFIX',
             'MAKEFLAGS','MFLAGS','MAKEOVERRIDES','GNUMAKEFLAGS','MAKEFILES'):
@@ -56,7 +58,7 @@ def diagnostic(message):
     return dict(file=file.decode(),line=int(line),column=int(col),reason=reason.decode())
 
 def row(name,files,*,include='inc',deps=None,value=None,oracle=True,error=None,site=None,
-        worker_error=None,inline=None):
+        worker_error=None,inline=None,locate=()):
     opts=[] if include is None else ['-I',include]
     w=case_dir(name,files)
     p=run([cozaic,*opts,'-E','-P','unit.c'],w,status=bool(error))
@@ -70,6 +72,14 @@ def row(name,files,*,include='inc',deps=None,value=None,oracle=True,error=None,s
         deps=deps or list(files)
         x.update(deps=deps,pp='unit.i')
         (w/x['pp']).write_bytes(p.stdout)
+        if locate:
+            x['locate']=[]; x['locations']=[]
+            for needle,path in locate:
+                assert p.stdout.count(needle)==files[path].count(needle)==1
+                at=files[path].index(needle)
+                x['locate'].append(p.stdout.index(needle))
+                x['locations'].append(dict(file=path,line=files[path][:at].count(b'\n')+1,
+                                           column=at-files[path].rfind(b'\n',0,at)))
         if oracle:
             g=run([*ref,*opts,'-E','-P','unit.c'],w)
             assert tokens(p.stdout)==tokens(g.stdout),(name,p.stdout[:300],g.stdout[:300])
@@ -162,8 +172,8 @@ assert (w/'unit.d').read_bytes()==b'unit.o: unit.c inc/features.h\n'
 row('inactive',{'unit.c':b'#if 0\n#include <missing.h>\n#endif\nint result(void){return 0;}\n'},value=0)
 row('line-comment-tail',{'unit.c':b'#include <x.h> // kept grammar\nint result(void){return V;}\n',
     'inc/x.h':b'#define V 17\n'},value=17)
-row('block-comment-tail',{'unit.c':b'#include <x.h> /* still outside this slice */\n','inc/x.h':b''},
-    error='invalid angle include path')
+# Retain the exact old refusal input as a positive.
+row('block-comment-tail',{'unit.c':b'#include <x.h> /* still outside this slice */\n','inc/x.h':b''})
 row('missing-angle',{'unit.c':b'#include <missing.h>\n'},error='included file was not found',site=('unit.c',1,1))
 row('missing-both',{'unit.c':b'#include "missing.h"\n','inc/kept.h':b''},
     error='included file was not found',site=('unit.c',1,1))
@@ -215,10 +225,114 @@ row('raw-full-present',{'unit.c':raw_full,**big,'end.h':b'\n','inc/end.h':b''},
 for stem,path,source,pos,reason in (
     ('stdint','inc/stdint.h',b'#include <stdint.h>\n',('inc/bits/alltypes.h',6,20),
      'macro value must be a single integer or identifier token, or empty'),
-    ('limits','inc/limits.h',b'#include <limits.h>\n',None,'invalid angle include path')):
+    ('limits','inc/limits.h',b'#include <limits.h>\n',('inc/bits/alltypes.h',6,20),
+     'macro value must be a single integer or identifier token, or empty')):
     w,x=row(stem,{'unit.c':source,pinned:features,path:(root/'usr/include'/Path(path).name).read_bytes(),
        'inc/bits/alltypes.h':(root/'usr/include/bits/alltypes.h').read_bytes()},error=reason,site=pos)
-    if stem=='limits':assert (x['error']['file'],x['error']['line'])==('inc/limits.h',6)
+
+# Same-width blanks are an independent prior-route oracle, not a
+# preprocessor fallback. Only the named, already-proven suffix is changed.
+def tail_twin(name,files,path,comment,*,opts=(),value=None,error=None):
+    assert files[path].count(comment)==1
+    twin=case_dir(name+'-blank',{**files,path:files[path].replace(comment,b' '*len(comment))})
+    reference=tail_old or cozaic
+    g=run([reference,*opts,'-E','-P','unit.c'],twin,status=bool(error))
+    w=out/name
+    if error:
+        assert g.stderr==run([cozaic,*opts,'-E','-P','unit.c'],w,status=1).stderr
+    else:
+        assert g.stdout==(w/'unit.i').read_bytes()
+        if value is not None:
+            run([reference,*opts,'-c','unit.c','-MMD'],twin)
+            assert all((w/k).read_bytes()==(twin/k).read_bytes() for k in ('unit.o','unit.d'))
+    if tail_old:
+        original=run([tail_old,*opts,'-E','-P','unit.c'],w,status=1)
+        assert b'invalid quoted include path' in original.stderr or b'invalid angle include path' in original.stderr
+
+limits=(root/'usr/include/limits.h').read_bytes()
+assert hashlib.sha256(limits).hexdigest()=='d6fb743478f7a8dd27f057db844a806165709641b0d0e78fbf0cabf5c88f1e12'
+lim_comment=b'/* __LONG_MAX */'
+assert lim_comment in limits.splitlines()[5]
+alltypes=(root/'usr/include/bits/alltypes.h').read_bytes()
+limfiles={'unit.c':b'#include <limits.h>\n',pinned:features,'inc/limits.h':limits,
+          'inc/bits/alltypes.h':alltypes}
+wide_reason='macro value must be a single integer or identifier token, or empty'
+tail_twin('limits',limfiles,'inc/limits.h',lim_comment,opts=('-I','inc'),error=wide_reason)
+zparent=(root/'usr/include/zstd.h').read_bytes()
+assert hashlib.sha256(zparent).hexdigest()=='9b4bc8245565c98ccfc61c07749928b57e7c0f6fddb0530c4f6aa1971893d88b'
+zline=zparent.splitlines(keepends=True)[17]
+zerrors=(root/'usr/include/zstd_errors.h').read_bytes()
+assert hashlib.sha256(zerrors).hexdigest()=='66a8c3f71d12ea6e797e4f622f31f3f8f81c41b36f48cad4f5de7d8bfb6aac0a'
+zroot=b'#define ZSTDERRORLIB_VISIBLE\n#define ZSTDERRORLIB_HIDDEN\n#include "inc/decl.h"\n'
+scalar=b'int result(void){return tail_leaf();}\n'
+leaf=b'#pragma once\nint tail_leaf(void){return 17;}\n'
+notes=b'/* "retained" */\t/**/'
+for label,eol in [('lf',b'\n'),('crlf',b'\r\n')]:
+    def physical(files):
+        return {k:v.replace(b'\n',eol) for k,v in files.items()}
+    f=physical({'unit.c':zroot,'inc/decl.h':zline,'inc/zstd_errors.h':zerrors})
+    w,x=row('tail-'+label+'-zstd',f,include=None)
+    assert len(tokens((w/'unit.i').read_bytes()))==158
+    tail_twin(x['name'],f,'inc/decl.h',b'/* list of errors */')
+    if label=='crlf':
+        f=physical(limfiles)
+        _,x=row('tail-crlf-limits',f,error=wide_reason,site=('inc/bits/alltypes.h',6,20))
+        tail_twin(x['name'],f,'inc/limits.h',lim_comment,opts=('-I','inc'),error=wide_reason)
+    for form,dirarg,config,path in [('quote',b'"x.h"',None,'x.h'),('angle',b'<x.h>','inc','inc/x.h')]:
+        n='tail-'+label+'-'+form
+        prefix=b'#include '+dirarg
+        opts=() if config is None else ('-I',config)
+        original=physical({'unit.c':prefix+notes+b' // old line trivia\n'+scalar,path:leaf})
+        value=17
+        _,x=row(n,original,include=config,value=value,
+                locate=((b'tail_leaf(void)',path),(b'result','unit.c')))
+        tail_twin(x['name'],original,'unit.c',notes,opts=opts,value=value)
+        eof=physical({'unit.c':prefix+b'/**/',path:leaf})
+        _,x=row(n+'-eof',eof,include=config)
+        tail_twin(x['name'],eof,'unit.c',b'/**/',opts=opts)
+        err='invalid quoted include path' if config is None else 'invalid angle include path'
+        for suffix,tail,oracle_ok in (
+                ('junk',b'/* allowed */ extra\n',False),('unclosed',b'/* open\n',False),
+                ('multiline',b'/* open\n close */\n',True),('exposed-quote',b'/* " */ "junk"\n',False)):
+            data=physical({'unit.c':prefix+tail,path:leaf})
+            row(n+'-'+suffix,data,include=config,error=err)
+            g=run([*ref,*opts,'-E','-P','unit.c'],out/(n+'-'+suffix),status=0 if oracle_ok else 1)
+            if not oracle_ok:assert g.stderr
+        miss=physical({'unit.c':prefix+b'/* valid */\n'})
+        reason='open local source' if config is None else 'included file was not found'
+        w,x=row(n+'-missing',miss,include=config,error=reason,
+                worker_error={'file':'unit.c','line':1,'column':1,'reason':'missing supplied file: x.h'} if config is None else None)
+        tail_twin(x['name'],miss,'unit.c',b'/* valid */',opts=opts,error=reason)
+    # Whole-file lexical preflight still precedes provider I/O.
+    unsafe=b'#include "missing.h"\n#include "x.h" /* A '+bytes([92])+b'\n B */\n'
+    row('tail-'+label+'-raw-splice',physical({'unit.c':unsafe}),error=
+        'line splicing is supported only in #if or #elif expressions',site=('unit.c',2,21))
+    for suffix,tail in [('masked-junk',b'/* A */ extra\n'),('masked-multiline',b'/* A\n B */\n')]:
+        row('tail-'+label+'-'+suffix,physical({'unit.c':b'#if 0\n#include <missing.h> '+tail+
+            b'#endif\nint result(void){return 0;}\n'}),value=0)
+
+long=b'/*'+b'*xp'*129+b'*/'
+root_tail=b'#include <x.h>'
+row('tail-long',{'unit.c':root_tail+long+b'\n'+scalar,'inc/x.h':leaf},value=17)
+for k in (0,61,128):
+    aturn=3+3*k
+    assert long[aturn:aturn+1]==b'x'
+    row(f'tail-closer-{k}',{'unit.c':root_tail+long[:aturn]+b'/'+long[aturn+1:]+b'\n',
+                         'inc/x.h':leaf},error='invalid angle include path')
+for label,tail,header,v in [('initial',notes,leaf,17),('edited',notes,leaf.replace(b'17',b'19'),19),
+                            ('bad',notes+b' junk',leaf,0),('restored',notes,leaf,17)]:
+    args=dict(value=v) if v else dict(error='invalid quoted include path')
+    row('tail-owned-'+label,{'unit.c':b'#include "x.h" '+tail+b'\n'+scalar,'inc/x.h':header},**args)
+row('tail-no-config-angle',{'unit.c':root_tail+b'/**/\n','inc/x.h':leaf},include=None,
+    error='only quoted project-local includes are supported',site=('unit.c',1,10))
+row('tail-leading-not-in-scope',{'unit.c':b'#include /**/ <x.h>\n','inc/x.h':leaf},
+    error='expected literal quoted or angle include',site=('unit.c',1,10))
+w=case_dir('tail-unpublished-reject',{'unit.c':(out/'tail-owned-initial/unit.c').read_bytes(),'inc/x.h':leaf})
+run([cozaic,'-Iinc','-c','unit.c','-MMD'],w)
+kept=[(w/k).read_bytes() for k in ('unit.o','unit.d')]
+(w/'unit.c').write_bytes((out/'tail-owned-bad/unit.c').read_bytes())
+assert b'invalid quoted include path' in run([cozaic,'-Iinc','-c','unit.c','-MMD'],w,status=1).stderr
+assert [(w/k).read_bytes() for k in ('unit.o','unit.d')]==kept
 
 # Real provider errors are not absence. Keep outputs published on an
 # earlier successful call even though a valid fallback is also supplied.
@@ -277,6 +391,8 @@ def make_pair(tag,selected,mkdir_files):
             assert (dest/'other.o').stat().st_mtime_ns==1700000001*10**9
 
 make_pair('edit',raw,{pinned:features,'features.h':shadow})
+make_pair('tail',raw.replace(b'#include <features.h>\n',b'#include <features.h> /* selected profile */\n'),
+          {pinned:features,'features.h':shadow})
 make_pair('discovery',base+b'''#include "features.h"
 #if _BSD_SOURCE
 int result(void){return 11;}
@@ -289,10 +405,15 @@ if a.trace:
     trace=a.trace.resolve()
     for name,opened,miss,feeds,ok in (
         ('canonical-once',['unit.c','inc','only.h'],0,2,True),
+        ('tail-lf-angle',['unit.c','inc','x.h'],0,2,True),('tail-lf-angle-junk',['unit.c'],0,1,False),
+        ('tail-lf-quote',['unit.c','x.h'],0,2,True),('tail-lf-quote-junk',['unit.c'],0,1,False),
+        ('tail-owned-initial',['unit.c','x.h','inc','x.h'],1,2,True),
+        ('tail-lf-raw-splice',['unit.c'],0,1,False),
         ('missing-both',['unit.c','missing.h','inc','missing.h'],2,1,False),
         ('full-absent-cached',['only.h'],1,64,True),('full-present',['only.h'],0,64,False),
         ('full-no-possible-hit',[],0,64,False)):
-        r=run([trace,'-Iinc','-E','-P','unit.c'],out/name,status=not ok)
+        opts=[] if name.startswith('tail-lf-quote') else ['-Iinc']
+        r=run([trace,*opts,'-E','-P','unit.c'],out/name,status=not ok)
         lines=r.stderr.decode().splitlines()
         attempts=[s.split(' ',2)[1] for s in lines if s.startswith('open ')]
         if name.startswith('full'):
