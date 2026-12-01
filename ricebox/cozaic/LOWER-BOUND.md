@@ -5878,7 +5878,8 @@ compiler-host instruction or elapsed-time minimum.
 
 ## Opaque const char pointer parameters
 
-**Observation.** A public non-entry function with a fixed arity can
+**Observation.** A public non-entry function with a fixed arity or
+an admitted file-scope static definition can
 receive `const char *` and forward an existing parameter to an exactly
 compatible positional argument of a source-visible direct call. The
 observer sees the pointer's identity, the neighboring argument values
@@ -5887,8 +5888,8 @@ convert, compute with, overwrite, return or otherwise consume it. A
 native caller may supply a valid pointer or null; the compiler does not
 need the object's extent, lifetime metadata or string contents.
 
-**Discriminator.** The old qualifier test is reused in the one public
-parameter context. Both `const long *` and `const char p` distinguish
+**Discriminator.** The old qualifier test is reused in the one
+parameter grammar context. Both `const long *` and `const char p` distinguish
 relevant tokens, and an extra `*`, `[` or `const` after the head makes
 early acceptance unsound. One bounded lookahead on the live token range
 decides the admitted shape without a new scan or spelling buffer.
@@ -5933,3 +5934,30 @@ argument slot, shadow/restoration, same-width incompatible types,
 physical errors, held outputs and pinned Make's selective header
 rebuild. Actual Worker-produced objects are independently linked and
 checked on Linux, not executed in the browser.
+
+**Local composition.** The same parameter grammar and exact nominal
+type apply to the existing `static` and `static inline` definition
+path, not to a new declarator, return type or static prototype.
+The local parameter test adds just that type; pairs still fail.
+Scope, pointer sinks, frame transfer and local symbols are unchanged.
+The local call must see the definition, even when another public
+prototype changes the order in which function bodies are emitted.
+For the chosen direct x86 out-of-line call at opcode address `P`
+with target `T`, the five-byte E8 encodes `T-(P+5)`. The range is
+bounded by the existing .text cap. The existing private relocation
+row and one backpatch suffice; no local RELA or new metadata. The
+two forwarding legs preserve the same identity with one backing
+slot read per occurrence in the established frame model. This is
+not an optimizer bound: GCC O2 removes the local call from this
+witness and tail-jumps to the external function.
+
+The local regression uses the intact rg `warn` definition and
+an external test bridge matching `warn_as`, not the real diagnostic
+body or a whole rg build. A typed peer checks high32 identities,
+signed tags, flag zero and exactly one call per input; a separate
+local inline witness checks stack slot seven and its scalar neighbors.
+Native and Worker objects check both direct-call displacement signs,
+one external PLT32 relocation, local/public name collision, exact
+static/inline twins and header edit/restore. The prior two refused
+static examples keep their historical failures and held files, and
+their identical sources now pass as positive tests.

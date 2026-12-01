@@ -337,7 +337,7 @@ static U32 scalar_type(U32 k,U32 start){
     take(T_INT);
     return uns?TY_UINT:TY_INT;
 }
-enum TypeUse { TYPE_VALUE, TYPE_VALUE_OR_VOID, TYPE_SCALAR_TYPEDEF, TYPE_PUBLIC_PARAMETER };
+enum TypeUse { TYPE_VALUE, TYPE_VALUE_OR_VOID, TYPE_SCALAR_TYPEDEF, TYPE_FUNCTION_PARAMETER };
 static U32 type_using(enum TypeUse use,U32 hint){
     const U32 start=pos;
     U32 target=NO_TYPE;
@@ -348,7 +348,7 @@ static U32 type_using(enum TypeUse use,U32 hint){
             /* A proven char/star and optional-name boundary admits only a
              * parameter head. Each lookahead follows a live token.
              * LOWER-BOUND.md, Opaque const char pointer parameters. */
-            if(use==TYPE_PUBLIC_PARAMETER&&cur()==T_CHAR&&tok[pos+1].kind=='*'){
+            if(use==TYPE_FUNCTION_PARAMETER&&cur()==T_CHAR&&tok[pos+1].kind=='*'){
                 const U32 next=pos+2;
                 U32 tail=tok[next].kind;
                 if(tail==T_ID)tail=tok[next+1].kind;
@@ -653,11 +653,11 @@ static U32 declarations(void){
         else do{
             if(n>=LIM_ARGS){fail(tok[pos].offset,"too many parameters");break;}
             const U32 param_at=pos;
-            pt[n]=type(local?TYPE_VALUE:TYPE_PUBLIC_PARAMETER);pn[n]=cur()==T_ID?pos++:0;
+            pt[n]=type(TYPE_FUNCTION_PARAMETER);pn[n]=cur()==T_ID?pos++:0;
             if(pt[n]==TY_PCONST_CHAR&&tok[name].len==4&&word_equal(source+tok[name].offset,"main",4)){
                 fail(tok[param_at].offset,"const char * parameters are outside the main entry-point subset");break;
             }
-            if(local&&!value_integer(pt[n])){
+            if(local&&!value_integer(pt[n])&&pt[n]!=TY_PCONST_CHAR){
                 fail(tok[param_at].offset,"static inline functions require scalar parameters");break;
             }
             if(!errmsg&&pn[n]&&!unshadowed(pn[n]))break;

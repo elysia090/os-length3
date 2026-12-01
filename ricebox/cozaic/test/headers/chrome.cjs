@@ -1432,6 +1432,14 @@ async function main(){
       held.equals(Buffer.from(edited.owned))||initial.text!==restored.text||
       !Buffer.from(scalar.owned).equals(fs.readFileSync(objects.get('original'))))
     throw Error('pointer carrier replay lost an owned object or stale type/origin state');
+   const local=await replay(byName.get('local-header'),true);
+   await replay(byName.get('local-late'));
+   const localEdit=await replay(byName.get('local-edited'));
+   const localRestore=await replay(byName.get('local-header'));
+   const localHeld=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+   if(!localHeld.equals(Buffer.from(local.owned))||!localHeld.equals(Buffer.from(localRestore.owned))||
+      localHeld.equals(Buffer.from(localEdit.owned))||local.text!==localRestore.text)
+    throw Error('local pointer carrier replay lost prior owned output or retained stale origin');
    const links=JSON.parse(fs.readFileSync(p.join(pointerCarrier,'links.json'),'utf8'));
    for(const {name,cases:names,references,driver,args,status,stdout} of links){
     const exe=p.join(out,'verify-pointer-'+name);
@@ -1443,7 +1451,12 @@ async function main(){
      throw Error('linked pointer carrier differs: '+name);
    }
    const record=JSON.parse(fs.readFileSync(p.join(pointerCarrier,'native.json'),'utf8'));
-   results.pointerCarrier={...record,workerLinked:links.length,heldAcrossRejectAndRestore:true};
+   const localLinks=links.filter(x=>x.driver==='local-driver').length;
+   if(cases.length!==record.fixtures+record.local.fixtures||
+      localLinks!==record.local.workerPlannedLinks||links.length-localLinks!==record.linkCombinations)
+    throw Error('pointer carrier proof coverage differs');
+   results.pointerCarrier={...record,workerLinked:links.length-localLinks,
+    heldAcrossRejectAndRestore:true,local:{...record.local,workerLinked:localLinks,heldAcrossRejectAndRestore:true}};
   }
   const longLong=process.env.LP64_LONG_LONG_ORACLE_ARTIFACTS;
   if(longLong){

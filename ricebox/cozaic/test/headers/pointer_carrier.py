@@ -17,10 +17,11 @@ from elfcheck import read_et_rel, section_bytes
 from words import decode_text
 
 p=argparse.ArgumentParser(description=__doc__)
-for name in ('compiler','baseline','reference-root','results'):
+for name in ('compiler','baseline','local-baseline','reference-root','results'):
     p.add_argument('--'+name,required=True,type=Path)
 a=p.parse_args()
-cli,old,root,out=(getattr(a,k).resolve() for k in ('compiler','baseline','reference_root','results'))
+cli,old,public_old,root,out=(getattr(a,k).resolve() for k in
+                            ('compiler','baseline','local_baseline','reference_root','results'))
 out.mkdir(parents=True,exist_ok=True)
 env={**os.environ,'LC_ALL':'C','SOURCE_DATE_EPOCH':'1700000000'}
 for k in ('CPATH','C_INCLUDE_PATH','DEPENDENCIES_OUTPUT','MAKEFLAGS','MAKEFILES','MFLAGS',
@@ -64,7 +65,7 @@ full_output=b'64 RDX pointers, 256 register/stack swaps, 256 scalar effects, hig
 actual={}
 
 
-def admit(name,files,*,modes=(0,),locate=None):
+def admit(name,files,*,modes=(0,),locate=None,reference_flags=()):
     d=out/name
     write(d,files)
     pp=run([cli,'-E','-P','unit.c'],d,settings=strict).stdout
@@ -74,7 +75,7 @@ def admit(name,files,*,modes=(0,),locate=None):
     dep=('unit.o: '+' '.join(files)+'\n').encode()
     assert read(d,'unit.d')==dep
     for mode in modes:
-        run([*ref,f'-O{mode}','-Wall','-Wextra','-Werror',*opts,
+        run([*ref,f'-O{mode}','-Wall','-Wextra','-Werror',*reference_flags,*opts,
              '-MT','unit.o','-MF','ref.d','-o',f'gcc{mode}.o'],d)
         assert read(d,'ref.d')==dep
     # These old integer objects are byte/shape references only. Never link
@@ -103,6 +104,7 @@ def instructions(d,observed,relocation_names):
     assert [(syms[info>>32]['name'],info&0xffffffff,add) for _,info,add in rels]==[
         (key,4,-4) for key in relocation_names]
     assert all(code[off-1]==0xe8 for off,_,_ in rels)
+    return code,secs,syms,rels,ops
 
 
 src=here.parent.parent/'src'
@@ -225,30 +227,40 @@ for mode in (0,2):
     link('gcc-edge-'+str(mode),[],[f'cap-visible-shadow/gcc{mode}.o'],
          driver='edge',stdout='empty.stdout',worker=False)
 
-with tempfile.TemporaryDirectory(prefix='cozaic-pointer-make-') as temp:
-    d=Path(temp)
-    write(d,{'unit.c':quoted,'subject.h':header(0),'stack.c':stack,
-             'driver.o':read(out,'driver.o')})
-    (d/'Makefile').write_text('''app: unit.o stack.o driver.o
+def make_rebuild(header,stack,driver,expected,first,edited,peer=None):
+    with tempfile.TemporaryDirectory(prefix='cozaic-pointer-make-') as temp:
+        d=Path(temp)
+        files={'unit.c':quoted,'subject.h':header(0),'stack.c':stack,
+               'driver.o':read(out,driver+'.o')}
+        deps='unit.o stack.o driver.o'
+        if peer:
+            files['peer.o']=read(out,peer)
+            deps+=' peer.o'
+        write(d,files)
+        (d/'Makefile').write_text(f'''app: {deps}
 	$(LINKER) -o $@ $^
 %.o: %.c
 	$(COZAIC) -MMD -c $<
 -include unit.d stack.d
 ''')
-    for f in d.iterdir():os.utime(f,(1700000000,1700000000))
-    cmd=[make,'-rR','--no-print-directory','app','COZAIC='+str(cli),'LINKER='+ld]
-    run(cmd,d);assert run(['./app'],d).stdout==full_output;run([*cmd,'-q'],d)
-    for i,salt in ((1,1),(3,0)):
-        t=1700000000+i
-        products=('app','unit.o','stack.o','driver.o')
-        for f in products:os.utime(d/f,(t,t))
-        (d/'subject.h').write_bytes(header(salt));os.utime(d/'subject.h',(t+1,t+1))
-        run([*cmd,'-q'],d,status=1);run(cmd,d)
-        assert run(['./app',*(['edited'] if salt else [])],d).stdout==full_output
-        run([*cmd,'-q'],d)
-        assert {f for f in products if (d/f).stat().st_mtime_ns!=t*10**9}=={'unit.o','app'}
-        assert read(d,'unit.o')==actual['edited' if salt else 'header']
-        assert read(d,'unit.d')==b'unit.o: unit.c subject.h\n'
+        for f in d.iterdir():os.utime(f,(1700000000,1700000000))
+        cmd=[make,'-rR','--no-print-directory','app','COZAIC='+str(cli),'LINKER='+ld]
+        run(cmd,d);assert run(['./app'],d).stdout==expected;run([*cmd,'-q'],d)
+        assert read(d,'unit.o')==first
+        for i,salt in ((1,1),(3,0)):
+            t=1700000000+i
+            products=('app',*deps.split())
+            for f in products:os.utime(d/f,(t,t))
+            (d/'subject.h').write_bytes(header(salt));os.utime(d/'subject.h',(t+1,t+1))
+            run([*cmd,'-q'],d,status=1);run(cmd,d)
+            assert run(['./app',*(['edited'] if salt else [])],d).stdout==expected
+            run([*cmd,'-q'],d)
+            assert {f for f in products if (d/f).stat().st_mtime_ns!=t*10**9}=={'unit.o','app'}
+            assert read(d,'unit.o')==(edited if salt else first)
+            assert read(d,'unit.d')==b'unit.o: unit.c subject.h\n'
+
+
+make_rebuild(header,stack,'driver',full_output,actual['header'],actual['edited'])
 
 def body_of(s):return 'void f(const char *p){'+s+'}'
 
@@ -270,8 +282,6 @@ unchanged=[
  ('pointer-member','struct P{@const char *p;int q;};',legacy),
  ('pointer-local','void f(void){const @char *p;}','plain char is outside the admitted scalar types'),
  ('pointer-cast-target','unsigned long f(unsigned long x){return (@const char *)x;}',legacy),
- ('static','@static void f(const char *p){}','only file-scope static inline function definitions are supported'),
- ('static-inline','static inline void f(@const char *p){}',legacy),
  ('lex-first','void f(const char *p){@float x;}','C keyword outside the implemented grammar'),
  ('pp-first','void f(const char *p){}\n#@error sentinel','unsupported preprocessing directive'),
 ]
@@ -322,7 +332,7 @@ new=[
  ('parameter-cap','void f('+params+',@const char *last);','too many parameters'),
  ('argument-cap','void g('+types+');'+body_of('@g('+','.join(['p']*17)+');'),'too many call arguments'),
 ]
-for name,marked,reason in unchanged+new:
+def rejected(name,marked,reason,*,compiler=cli,exact_old=None,ref_reject=False):
     assert marked.count('@')==1
     at=marked.index('@'); line=2+marked[:at].count('\n');col=at-marked.rfind('\n',0,at)
     files={'unit.c':b'#include "bad.h"\r\n',
@@ -331,23 +341,190 @@ for name,marked,reason in unchanged+new:
     held=b'unit.o: unit.c held.h\n'
     write(d,{**files,'unit.o':actual['original'],'unit.d':held})
     expected=f'bad.h:{line}:{col}: error: {reason}\n'.encode()
-    reject=run([cli,*opts],d,settings=strict,status=1)
+    reject=run([compiler,*opts],d,settings=strict,status=1)
     assert not reject.stdout and reject.stderr==expected,(name,reject.stderr,expected)
-    if (name,marked,reason) in unchanged:
-        before=run([old,*opts],d,settings=strict,status=1)
+    if exact_old:
+        before=run([exact_old,*opts],d,settings=strict,status=1)
         assert not before.stdout and before.stderr==expected,(name,before.stderr,expected)
-    if name.startswith('prototype-'):
+    if ref_reject:
         run([*ref,'-fsyntax-only','unit.c'],d,status=1)
     assert read(d,'unit.o')==actual['original'] and read(d,'unit.d')==held
     assert not list(d.glob('.cozaic-*.tmp'))
-    rows.append(dict(name=name,inputs=list(files),phase='object',
-                     error=dict(file='bad.h',line=line,column=col,reason=reason)))
+    return files,dict(name=name,inputs=list(files),phase='object',
+                      error=dict(file='bad.h',line=line,column=col,reason=reason))
 
-record=dict(fixtures=len(rows),rejects=len(unchanged)+len(new),exactOldRejections=len(unchanged),
+for name,marked,reason in unchanged+new:
+    _,row=rejected(name,marked,reason,exact_old=old if (name,marked,reason) in unchanged else None,
+                   ref_reject=name.startswith('prototype-'))
+    rows.append(row)
+
+# Exact previous CRLF sources still reproduce their old failures with a
+# retained .o/.d pair. Compile those very same bytes as new positive cases.
+old_static='only file-scope static inline function definitions are supported'
+for name,marked,reason,source_hash in (
+    ('static','@static void f(const char *p){}',old_static,
+     'caa026153b561341f9d4c1e8005b996ca5c58725afd99201de2442678d2d7b05'),
+    ('static-inline','static inline void f(@const char *p){}',legacy,
+     '7cf5a66168ce99d610f983052950b9df841c071d3e477658e5684e7d6c3afe1b'),
+):
+    files,row=rejected(name,marked,reason,compiler=public_old,exact_old=old)
+    assert sha(files['bad.h'])==source_hash
+    d=out/name
+    assert sha(read(d,'unit.c'))=='768fb1b78b3345201fca7be13fbc7816a2cc1df2718955e12176461f3555634a'
+    assert sha(read(d,'unit.d'))=='ef344d4e389229fe45266a9f15ad00939370e019ead4fb397976a8ac781e0033'
+    loc=row['error']
+    (d/'old.err').write_text(f"bad.h:{loc['line']}:{loc['column']}: error: {reason}\n")
+    admit('migrated-'+name,files,reference_flags=('-Wno-unused-parameter','-Wno-unused-function'))
+assert actual['migrated-static']==actual['migrated-static-inline']
+
+start_rows,start_links=len(rows),len(links)
+rg=(here.parents[2]/'you/src/rg/options.h').read_bytes()
+word=(here.parents[2]/'toolchain/word.h').read_bytes()
+local_type=b'typedef long i64;\n'
+local_bridge=b'void warn_as(const char *path, i64 e, int named)'
+local_body=b'static void warn(const char *path, i64 e) { warn_as(path, e, 0); }\n'
+entry=b'void warn_entry(const char *path, i64 e)'
+assert rg.count(b'static '+local_bridge+b' {')==rg.count(local_body)==word.count(local_type)==1
+pre=local_type+local_bridge+b';\n'
+body=entry+b' { warn(path, e); }\n'
+original=pre+local_body+body
+assert len(original)==195 and sha(original)=='1558d1391620179b4152a0081693aaa813c6f2a74554a9afba0a9b27b3170695'
+past=out/'local-predecessor'
+write(past,{'unit.c':original})
+refusal=run([public_old,*opts],past,settings=strict,status=1)
+assert not refusal.stdout and refusal.stderr==f'unit.c:3:1: error: {old_static}\n'.encode()
+assert not list(past.glob('unit.[od]'))
+(past/'old.err').write_bytes(refusal.stderr)
+loc=admit('local-original',{'unit.c':original},modes=(0,2),locate=(b'static void warn','unit.c',3,1))
+inline=original.replace(b'static void warn(',b'static inline void warn(')
+admit('local-inline',{'unit.c':inline})
+assert len(actual['local-original'])==1024
+assert sha(actual['local-original'])=='f1f60383b6af81b54627cbd085954c8ee3cf959e77fcf0e7884fccc1139d761a'
+assert actual['local-original']==actual['local-inline']
+ofs=admit('local-order',{'unit.c':pre+entry+b';\n'+local_body+body})
+assert sha(actual['local-order'])=='c92ecbe3c6e419352f5b6c7143f0ddec13c0f70c60d0593dd623cfb4499e6b1b'
+
+def local_edge(d,caller,site,target,external,reloc,trace):
+    code,secs,syms,rels,ops=instructions(d,trace,[external])
+    text=next(s['index'] for s in secs if s['name']=='.text')
+    assert next(s['info'] for s in secs if s['name']=='.symtab')==3
+    bindings=[(s['name'],s['bind'],s['section']) for s in syms[2:]]
+    assert bindings[0]==('warn',0,text) and len(bindings)==3
+    assert set(bindings[1:])=={(external,1,0),(caller,1,text)}
+    assert syms[2]['type']==2 and syms[2]['value']==target and rels[0][0]==reloc
+    displacement=int.from_bytes(code[site+1:site+5],'little',signed=True)
+    assert ops[site][0]==5 and code[site]==0xe8 and site+5+displacement==target
+    return dict(site=site,target=target,displacement=displacement,externalRelocation=reloc)
+
+local_calls=[local_edge(loc,'warn_entry',0x7e,0,'warn_as',0x42,{
+    0x1d:'48 8b 85 f8 ff ff ff',0x65:'48 8b 85 f8 ff ff ff',
+    0x7e:'e8 7d ff ff ff',
+}),local_edge(ofs,'warn_entry',0x36,0x3d,'warn_as',0x7f,{0x36:'e8 02 00 00 00'})]
+local_stack=b'''void warn_as_stack(int a,unsigned b,long c,int d,unsigned long e,int f,const char *path);
+static inline void warn(int a,unsigned b,long c,int d,unsigned long e,int f,const char *path){
+  warn_as_stack(a,b,c,d,e,f,((path)));
+}
+void warn_other(const char *path,long code){
+  warn(113,0xfabc1234u,code,-57,0x9000000000000001UL,31,path);
+}
+'''
+spilled=admit('local-stack',{'unit.c':local_stack},modes=(0,2))
+assert sha(actual['local-stack'])=='09433e0a7a990ac995f92dea5f3bdc611780421eda0e132c53eb62ced6e9fb70'
+local_calls.append(local_edge(spilled,'warn_other',0x11b,0,'warn_as_stack',0x9c,{
+    0x32:'48 8b 85 10 00 00 00',0x87:'48 8b 85 d0 ff ff ff',
+    0x107:'48 8b 85 f8 ff ff ff',0x10e:'48 89 44 24 30',0x11b:'e8 e0 fe ff ff',
+}))
+admit('local-recursive',{'unit.c':pre+b'''static void recur(const char *path,i64 e,int n){
+  if(n)recur(path,e,n-1);else warn_as(path,e,0);
+}
+'''+entry+b' { recur(path, e, 2); }\n'})
+admit('local-peer',{'unit.c':b'''extern void warn_as(const char *,long,int);
+void warn(const char *path,long e){warn_as(path,e,1);}
+'''})
+local_salted=original.replace(b'warn_as(path, e, 0)',b'warn_as(path, e, NAMED)')
+def local_header(edit):
+    return f'#define NAMED {3 if edit else 0}\r\n'.encode()+local_salted.replace(b'\n',b'\r\n')
+admit('local-header',{'unit.c':quoted,'subject.h':local_header(False)},
+      locate=(b'static void warn','subject.h',4,1))
+admit('local-edited',{'unit.c':quoted,'subject.h':local_header(True)},
+      locate=(b'static void warn','subject.h',4,1))
+assert actual['local-header']==actual['local-original']
+edited_bytes=actual['local-edited']
+changes=[(i,a,b) for i,(a,b) in enumerate(zip(actual['local-header'],edited_bytes)) if a!=b]
+assert len(edited_bytes)==len(actual['local-header']) and changes==[(0x40+0x35,0,3)]
+wrong_tag=original.replace(b'warn_as(path, e, 0)',b'warn_as(path, e, 1)')
+assert wrong_tag!=original
+admit('local-wrong-tag',{'unit.c':wrong_tag})
+local_output=b'28 original forwards, 28 local slot-seven forwards, 28 public-name collisions; high32, identities, tags and once OK\n'
+(out/'local.stdout').write_bytes(local_output)
+run([*ref,'-O2','-Wall','-Wextra','-Werror','-c',here/'pointer_local_driver.c','-o','local-driver.o'])
+peer='local-peer/gcc0.o'
+for i,j in itertools.product(('unit.o','gcc0.o','gcc2.o'),repeat=2):
+    picks=[('local-original',i),('local-stack',j)]
+    cases=[name for name,o in picks if o=='unit.o']
+    refs=[name+'/'+o for name,o in picks if o!='unit.o']
+    link('local-mix-'+i[:-2]+'-'+j[:-2],cases,[*refs,peer],worker=bool(cases),
+         driver='local-driver',stdout='local.stdout')
+for label in ('local-inline','local-order','local-recursive','local-header','local-edited','local-wrong-tag'):
+    wrong_case=label=='local-wrong-tag'
+    link(label,[label,'local-stack'],[peer],driver='local-driver',
+         stdout='empty.stdout' if wrong_case else 'local.stdout',status=5 if wrong_case else 0,
+         args=['edited'] if label=='local-edited' else [])
+link('all-compiled-local-peer',['local-original','local-stack','local-peer'],driver='local-driver',stdout='local.stdout')
+link('gcc-wrong-tag',[],['local-wrong-tag/gcc0.o','local-stack/gcc0.o',peer],
+     driver='local-driver',stdout='empty.stdout',status=5,worker=False)
+make_rebuild(local_header,local_stack,'local-driver',local_output,actual['local-header'],edited_bytes,peer)
+
+local_refusals=[
+ ('local-late','void go(const char *p){@f(p);} static void f(const char *p){}',
+  'static inline function is not yet visible',False),
+ ('local-wrong-type','static void f(const char *p){} void go(long p){f(p@);}',wrong,False),
+ ('local-shadow','static void f(const char *p){} void go(const char *f){@f(f);}',
+  'a local scalar cannot be called',False),
+ ('local-duplicate-param','static void f(const char *p,const char *@p){}','duplicate variable',False),
+ ('local-typedef-name','typedef long T;static inline void f(const char *@T){}',
+  'a typedef name cannot be shadowed in this subset',False),
+ ('local-unnamed','static inline void f(const char *)@{}','parameter of a definition needs a name',False),
+ ('local-redeclaration','void f(const char *);static inline void @f(const char *p){}',
+  'redeclaration of a static inline function is outside subset',False),
+ ('local-first-decl','static inline void f(const char *p){} void @f(const char *);',
+  'redeclaration of a static inline function is outside subset',False),
+ ('local-repeat','static inline void f(const char *p){} static inline void @f(const char *p){}',
+  'redeclaration of a static inline function is outside subset',False),
+ ('local-inline-proto','static inline void f(const char *p)@;',
+  'static inline requires a function definition',False),
+ ('local-static-proto','@static void f(const char *p);',old_static,True),
+ ('local-array','static inline void f(@const char *p[2]){}',legacy,True),
+ ('local-dbl-pointer','static inline void f(@const char **p){}',legacy,True),
+ ('local-other-pointer','static inline void f(@const unsigned char *p){}',legacy,True),
+ ('local-main','static inline int @main(const char *p){return 0;}','static inline main is outside subset',True),
+ ('local-old-pair','struct P{int x,y;};static inline void f(@struct P p){}',
+  'static inline functions require scalar parameters',True),
+ ('local-ptr-and-pair','struct P{int x,y;};static inline void f(const char *p,@struct P q){}',
+  'static inline functions require scalar parameters',False),
+ ('local-pair-return','struct P{int x,y;};static inline @struct P f(const char *p){}',
+  'static inline functions require a scalar or void return',True),
+ ('local-pointer-return','@static const char *f(void){}',old_static,True),
+ ('local-not-writable','static void f(const char *p){p=1@;}',writable,False),
+ ('local-discard','static void f(const char *p){p@;}',discard,False),
+ ('local-early-lex','static inline void f(const char *p){@float x;}',
+  'C keyword outside the implemented grammar',True),
+ ('local-early-pp','static void f(const char *p){}\n#@error sentinel','unsupported preprocessing directive',True),
+]
+for name,marked,reason,same in local_refusals:
+    _,row=rejected(name,marked,reason,exact_old=public_old if same else None)
+    rows.append(row)
+local_result=dict(fixtures=len(rows)-start_rows,rejects=len(local_refusals),historicalAdmissions=2,
+                  source=sha(original),object=sha(actual['local-original']),stack=sha(actual['local-stack']),
+                  originForwards=28,localSlotSeven=28,publicCollisions=28,exactInlineTwin=True,
+                  localCalls=local_calls,workerPlannedLinks=len(links)-start_links,oneByteHeaderEdit=True)
+
+record=dict(fixtures=start_rows,rejects=len(unchanged)+len(new),exactOldRejections=len(unchanged),
             original=sha(source),object=sha(actual['original']),stack=sha(actual['stack']),
             rdx=64,registerStackPairs=256,scalarEffects=256,distinctLiveEqualBytes=True,
             high32Present=True,acceptsIncomingNull=True,linkCombinations=9,oldShapeEqual=True,
-            swapDetected=True,make='4.4.1',gcc=version,stackCap=16,selectiveHeaderRebuild=True)
+            swapDetected=True,make='4.4.1',gcc=version,stackCap=16,selectiveHeaderRebuild=True,
+            local=local_result)
 for filename,content in (('native.json',record),('manifest.json',rows),('links.json',links)):
     (out/filename).write_text(json.dumps(content,indent=2)+'\n')
 print(json.dumps(record))
