@@ -5518,3 +5518,81 @@ check and reset. This is real extra compiler work, not part of the
 byte-for-byte old generated-object claim. Linked preprocessing and
 digit-scan instruction sequences retain their operations with relocated
 static addresses and identical referenced diagnostic strings.
+
+## Initialized automatic const scalars
+
+**Contract.** A prefix const on a block or for-init declaration binds an
+initialized object of an already supported scalar integer type. Resolve
+a spelling or alias after the prefix, with the same value type rules.
+Every comma declarator requires initialization. The old lvalue reads,
+value widths, conversions, ordinary scope, frame size and call ABI
+remain. No const array/Pair, parameter, cast, typedef, pointers or new
+constant-expression grammar; file-scope const data is unchanged.
+
+**Information bound and construction.** Hold the declared width, name
+and value fixed, and compare a mutable and a const binding at the
+same attempted assignment. Exactly one write is admitted. Distinct
+live qualifications must therefore be distinguishable until use, or
+the compiler must reobserve the declaration. Allocation still consumes
+the true array extent. Subsequently we only need scalar, array or
+readonly scalar; all three modes fit the previous extent field without
+a new row, pass or allocation. On every binding, including parameters
+and reused scope slots, write the complete mode. Primary distinguishes
+exactly the array mode from a scalar; an allocated readonly A_VAR
+sets the existing op lane. Reads use the existing A_VAR carrier and
+ignore that marker. The existing predicate tests nonzero op on every
+write, including parentheses and unary-plus forms, and AST allocation
+still clears stale flags. No address/member bypass is added.
+
+Bind the readonly name before its initializer; marking afterwards
+would incorrectly permit a self-write inside that initializer. The
+initializer evaluates and transfers once into the original frame slot
+using the declaration's existing store, not an assignment exception.
+Every expression update still passes the same writability test.
+Preserve RHS-first errors and the incumbent width check before prefix
+increments; postfix still checks writable first. The existing block
+and for scope restore removes shadowing before the deferred update is
+parsed, so a mutable body shadow cannot make the readonly initializer
+binding writable. There is no extra scope, parameter or type data.
+
+A defined program which only reads these bindings has the same target
+types, frame offsets, initializer evaluations and loads as its
+qualifier-erased twin. Its emitted ELF requires zero extra instructions,
+storage, marker, section or relocation for the qualifier. This is
+observable byte equality under this construction, not a compiler wall
+bound or a claim to fold or remove the initializer. The compiler
+itself still branches on the prefix/mode and carries the one
+read-only marker on admitted uses.
+
+**Replay.** Test the exact unchanged word.h u64/ONES and lower8/zeros
+definition bytes, each with only its independent external test wrapper.
+For b in one byte, a=b&127, neither a+63 nor a+37 carries between
+lanes. Their high bits signal a>=65 and a>=91. Excluding original
+high-bit bytes and shifting the selected bit down by two adds 0x20
+exactly for ASCII A..Z. For zeros, a+127<=254, and the high bit of
+(a+127)|b|127 is clear iff b=0, so complement marks precisely zeros.
+An independently written byte oracle tests all 256 values in every
+lane and 513 mixed words per routine, with native/actual Chrome
+object parity and linked pinned-GCC reference drivers. Local symbols,
+call displacement and lack of local relocations come from the existing
+file-local construction. The exact older const-erased twins emit the
+same full bytes. An isolated edit and restore of a disposable header
+rebuild only its recorded dependent object and app under pinned GNU
+Make and exercise a changed low-byte mask.
+
+Scoped tests cover all six scalar identities, all assignment and
+increment/decrement forms, effectful comma initializers in order,
+nested mode/array/parameter reuse, post-block and for restoration, old
+error order and held results through failure. Independent 96-binding
+and 32-KiB frame frontiers remain unchanged, tested at fit and one
+past fit. Full previous native/browser/ABI/regression and nonrecovering
+UBSan replays remain distinct from these new behavior gates. No
+whole-header ordinary C, optimization or speed claim follows.
+
+The linked native MOV into the AST op lane and Wasm i32.const 266 /
+i32.store in the inlined primary path show the same guarded marker,
+not emitted target data. No new writable symbols or reserved data,
+61 initial Wasm pages, 22 exports, zero imports and no memory.grow.
+Native text changes from 164,072 to 164,285 bytes and Wasm from
+154,855 to 155,274. Prefix checks and mode handling are compiler work;
+the zero-cost statement above concerns the generated program only.

@@ -682,7 +682,8 @@ enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,
 typedef struct {U32 kind,ty,op,ast1,ast2,ast3,value,narg,args[LIM_ARGS];} N;
 static N ast[LIM_AST];
 static U32 na;
-typedef struct {U32 name,ty,array_count,offset;} Var;
+enum VarMode { VAR_SCALAR, VAR_ARRAY, VAR_READONLY };
+typedef struct {U32 name,ty,mode,offset;} Var;
 typedef struct {
     Fn *f;
     Var v[LIM_LOCAL];
@@ -708,7 +709,7 @@ static U32 hex64_leaf(void){
 }
 static U32 op_ast(U32 kind,U32 op,U32 ty,U32 a,U32 b,U32 c){U32 n=allocast(kind);ast[n].ty=ty;ast[n].op=op;ast[n].ast1=a;ast[n].ast2=b;ast[n].ast3=c;return n;}
 static int varno(Build *x,U32 n){for(U32 j=x->vn;j>0;--j)if(names(x->v[j-1].name,n))return (int)(j-1);return -1;}
-static U32 define(Build*x,U32 name,U32 ty,U32 count,U32 base){
+static U32 define(Build*x,U32 name,U32 ty,U32 count,U32 base,int readonly){
     if(x->vn>=LIM_LOCAL){fail(tok[name].offset,"too many live variables");return 0;}
     for(U32 j=base;j<x->vn;j++)if(names(x->v[j].name,name)){fail(tok[name].offset,"duplicate variable");return 0;}
     if(agg(ty)&&count){fail(tok[name].offset,"arrays of pairs are not supported");return 0;}
@@ -717,7 +718,11 @@ static U32 define(Build*x,U32 name,U32 ty,U32 count,U32 base){
     const U32 frame=wide_integer(ty)?(x->frame+7u)&~7u:x->frame;
     if(words>2048u||frame+words*4u>32768u){fail(tok[name].offset,"automatic array frame exceeds capacity");return 0;}
     x->frame=frame+words*4u;
-    x->v[x->vn]=(Var){name,ty,count,0u-x->frame};
+    /* The extent is no longer needed after allocation. Store the
+     * complete mode even when this binding reuses a metadata slot.
+     * LOWER-BOUND.md, Initialized automatic const scalars. */
+    const U32 mode=count?VAR_ARRAY:readonly?VAR_READONLY:VAR_SCALAR;
+    x->v[x->vn]=(Var){name,ty,mode,0u-x->frame};
     return x->vn++;
 }
 /* Existing integer operators have a dword contract, not an implicit
@@ -826,12 +831,17 @@ static U32 primary(Build*x){
                     n=leaf(A_DATA,data[g].ty,(U32)g);
                 }
             }else{
-            Var*v=&x->v[i];
-            if(v->array_count){
-                need('[',"arrays only support scalar subscripting");
-                U32 arg=expression(x,1);integer32(arg);need(']',"expected ]");
-                n=op_ast(A_INDEX,0,v->ty,arg,0,0);ast[n].value=(U32)i;
-            }else n=leaf(A_VAR,v->ty,(U32)i);
+                const Var*v=&x->v[i];
+                if(v->mode==VAR_ARRAY){
+                    need('[',"arrays only support scalar subscripting");
+                    U32 arg=expression(x,1);integer32(arg);need(']',"expected ]");
+                    n=op_ast(A_INDEX,0,v->ty,arg,0,0);ast[n].value=(U32)i;
+                }else{
+                    n=leaf(A_VAR,v->ty,(U32)i);
+                    /* A_VAR reads ignore op; the shared writability
+                     * predicate observes it before any update. */
+                    if(n&&v->mode==VAR_READONLY)ast[n].op=T_CONST;
+                }
             }
         }
     }else {fail(tok[pos].offset,"unsupported or missing expression");return 0;}
@@ -1227,11 +1237,16 @@ static void resolve(Buf*b,U32 head,U32 at){
     }
 }
 static void decl_stmt(Build*x,Buf*b,U32 base,U32 hint){
-    const U32 ty=type_using(TYPE_VALUE,hint);
+    const int readonly=hint==TYPE_KEYWORD&&take(T_CONST);
+    const U32 type_at=pos,ty=readonly?type(TYPE_VALUE):type_using(TYPE_VALUE,hint);
+    if(readonly&&!value_integer(ty)){
+        fail(tok[type_at].offset,"const local requires a scalar integer type");return;
+    }
     do {
         U32 name=need(T_ID,"expected variable name"),count=0;
         if(errmsg||!unshadowed(name))return;
         if(take('[')){
+            if(readonly){fail(tok[pos-1].offset,"const local arrays are outside subset");return;}
             const U32 len=pos;
             if((cur()==T_ID&&varno(x,len)>=0)||!scalar_constant(len,&count,0)){
                 fail(tok[len].offset,"expected constant array length");return;
@@ -1239,11 +1254,15 @@ static void decl_stmt(Build*x,Buf*b,U32 base,U32 hint){
             ++pos;if(!count)fail(tok[len].offset,"zero-length arrays are not supported");
             need(']',"expected ] after array length");
         }
-        U32 val=define(x,name,ty,count,base);
+        /* Bind before parsing the initializer. Its one frame store
+         * initializes the slot; expression writes still use writable. */
+        U32 val=define(x,name,ty,count,base,readonly);
         if(take('=')){
             if(count){fail(tok[name].offset,"array initializers are not supported");return;}
             na=0;U32 n=agg(ty)&&cur()=='{'?pair_values(x,ty):expression(x,1);matches(n,ty);
             emit_as(x,b,n,ty,0,0);frame_store(b,0,x->v[val].offset,qword_object(ty));
+        }else if(readonly){
+            fail(tok[name].offset,"const local requires an initializer");return;
         }
     }while(!errmsg&&take(','));
     need(';',"expected ; after declaration");
@@ -1344,7 +1363,7 @@ static void body(Fn*f){
     Buf*b=&compiled_code;f->start=b->n;
     op4(b,0x55,0x48,0x89,0xe5);op3(b,0x48,0x81,0xec);U32 frame=hole(b);
     for(U32 i=0;i<f->nparam;i++){
-        U32 v=define(&x,f->param[i],f->pty[i],0,0);
+        U32 v=define(&x,f->param[i],f->pty[i],0,0,0);
         const int full=qword_object(f->pty[i]);
         if(i<ABI_REG_ARGS)frame_store(b,abi_reg(i),x.v[v].offset,full);
         else {

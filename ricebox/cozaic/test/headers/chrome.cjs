@@ -1186,6 +1186,34 @@ async function main(){
    results.fullHexLiterals={fixtures:cases.length,headerTokens:46,oldObjectOwned:true,
                             linkedLimitsAndRank:true,finitePhysicalExtent:true,sha:h(old)};
   }
+  const localConst=process.env.LOCAL_CONST_ORACLE_ARTIFACTS;
+  if(localConst){
+   const {cases,replay}=preprocessingCases(localConst), byName=new Map(cases.map(x=>[x.name,x]));
+   const ask=name=>replay(byName.get(name));
+   for(const c of cases)await replay(c);
+   const stock=await replay(byName.get('zeros-header'),true);
+   const edited=await ask('zeros-edited');
+   await ask('self-init');
+   await ask('for-update');
+   await ask('live-over');
+   await ask('frame-over');
+   const restored=await ask('zeros-header');
+   const lower=await ask('lower8'),zeros=await ask('zeros'),scope=await ask('scopes');
+   const held=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+   if(!held.equals(Buffer.from(stock.owned))||!held.equals(Buffer.from(restored.owned))||
+      !held.equals(Buffer.from(zeros.owned))||held.equals(Buffer.from(edited.owned)))
+    throw Error('readonly binding or previously owned object changed across requests');
+   for(const [tag,data,driver,argv] of [
+       ['lower8',lower,'lower8-driver',[]],['zeros',zeros,'zeros-driver',[]],
+       ['zeros-edited',edited,'zeros-driver',['edited']],['scopes',scope,'scope-driver',[]]]){
+    const object=p.join(out,'const-'+tag+'.o'),exe=p.join(out,'verify-const-'+tag);
+    fs.writeFileSync(object,Buffer.from(data.owned));
+    cp.execFileSync(process.env.CC||'cc',[p.join(localConst,driver+'.o'),object,'-o',exe]);
+    cp.execFileSync(exe,argv);
+   }
+   const record=JSON.parse(fs.readFileSync(p.join(localConst,'native.json'),'utf8'));
+   results.localConst={...record,workerLinked:true,heldAcrossRejectAndRestore:true};
+  }
   const staticInline=process.env.STATIC_INLINE_ORACLE_ARTIFACTS;
   if(staticInline){
    const {cases,replay}=preprocessingCases(staticInline), byName=new Map(cases.map(x=>[x.name,x]));
