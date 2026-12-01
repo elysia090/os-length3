@@ -723,7 +723,7 @@ static U32 declarations(void){
 }
 
 enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE,A_MEMBER,A_PAIR,A_CAST,A_CONST64,
-       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX };
+       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY8 };
 typedef struct {U32 kind,ty,op,ast1,ast2,ast3,value,narg,args[LIM_ARGS];} N;
 static N ast[LIM_AST];
 static U32 na;
@@ -859,6 +859,43 @@ static U32 ctz_argument(Build*x,U32 name){
     }
     return op_ast(A_CTZ,0,TY_INT,child,0,0);
 }
+static const char copy8_discard[]="fixed byte copy requires a discarded expression statement";
+static int copy8_place(Build*x,int dst){
+    const char *error=dst?"fixed byte copy requires & of a mutable unsigned long local":
+                          "fixed byte copy requires a const unsigned char * parameter";
+    if(dst&&!take('&')){fail(tok[pos].offset,error);return -1;}
+    const U32 name=need(T_ID,error);
+    if(errmsg)return -1;
+    const int i=varno(x,name);
+    /* Parameters are the first live slots; scope rewinds drop only
+     * later bindings. A place is not a source-valued pointer. */
+    if(i<0||((U32)i>=x->f->nparam)!=dst||x->v[i].mode!=VAR_SCALAR||
+       x->v[i].ty!=(dst?TY_ULONG:TY_PCONST_UCHAR)){
+        fail(tok[name].offset,error);return -1;
+    }
+    return i;
+}
+static U32 copy8_arguments(Build*x,U32 name){
+    const int dst=copy8_place(x,1);
+    if(dst<0)return 0;
+    if(!take(',')){fail(tok[pos].offset,"expected , after fixed byte copy destination");return 0;}
+    const int src=copy8_place(x,0);
+    if(src<0)return 0;
+    if(!take(',')){fail(tok[pos].offset,"expected , after fixed byte copy source");return 0;}
+    const Tok *size=tok+pos;
+    const U32 kind=size->kind;
+    /* Only complete literal payloads: the T_HEX64 prefix is not a value. */
+    if((!number_kind(kind)&&kind-T_LONG_NUMBER>=WIDE_TYPES)||size->value!=8){
+        fail(size->offset,"fixed byte copy requires literal size 8");return 0;
+    }
+    ++pos;
+    if(!take(')')){fail(tok[pos].offset,"expected ) after fixed byte copy arguments");return 0;}
+    /* TY_VOID is only a nonvalue fence. The C builtin returns a pointer,
+     * which this statement-only effect never computes or exposes. */
+    const U32 n=op_ast(A_COPY8,0,TY_VOID,(U32)src,name,0);
+    if(n)ast[n].value=(U32)dst;
+    return n;
+}
 static U32 primary(Build*x){
     U32 n=0;
     const U32 kind=cur();
@@ -886,12 +923,15 @@ static U32 primary(Build*x){
                 const Tok *name=tok+k;
                 /* Intrinsics do not reserve tokens or override the
                  * ordinary identifier lookup and visibility rules. */
-                if(name->len!=sizeof "__builtin_ctz"-1u ||
-                   !word_equal(source+name->offset,"__builtin_ctz",name->len) ||
-                   finddata(k)>=0 || alias_type(k)!=NO_TYPE || enum_value(k,0)){
+                const U8 *text=source+name->offset;
+                const U32 intrinsic=
+                    name->len==sizeof "__builtin_ctz"-1u&&word_equal(text,"__builtin_ctz",name->len)?A_CTZ:
+                    name->len==sizeof "__builtin_memcpy"-1u&&word_equal(text,"__builtin_memcpy",name->len)?A_COPY8:0;
+                if(!intrinsic||finddata(k)>=0||alias_type(k)!=NO_TYPE||enum_value(k,0)){
                     fail(name->offset,"unknown function");return 0;
                 }
-                n=ctz_argument(x,k);if(!n)return 0;
+                n=intrinsic==A_CTZ?ctz_argument(x,k):copy8_arguments(x,k);
+                if(!n)return 0;
             }else{
                 /* Fn order comes from the declaration pass; a later local
                  * definition is not a declaration visible at this use. */
@@ -1275,6 +1315,7 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         op3(b,0x48,0x8b,0x95);le32(b,x->v[n->value].offset); /* mov rdx,[rbp+disp32] */
         op4(b,0x0f,0xb6,0x04,0x02); /* movzx eax,byte [rdx+rax] */
         return;
+    case A_COPY8:fail(tok[c].offset,copy8_discard);return;
     case A_CALL:call(x,b,n,depth);return;
     case A_CTZ:
         /* On the nonzero unsigned-word domain, baseline BSF needs
@@ -1410,13 +1451,28 @@ static BranchTest condition(Build*x,Buf*b){
     emit(x,b,operand,(U32)invert);
     return (BranchTest){ast[operand].ty,invert?0x85u:0x84u};
 }
-static void expr_stmt(Build*x,Buf*b){
-    na=0;U32 n=expression(x,1);
+static void expr_stmt(Build*x,Buf*b,int statement_end){
+    na=0;const U32 n=expression(x,1);
+    if(n&&ast[n].kind==A_COPY8){
+        const N *effect=ast+n;
+        if(!statement_end){fail(tok[effect->ast2].offset,copy8_discard);return;}
+        need(';',"expected ; after expression");
+        if(errmsg)return;
+        /* All eight bytes initialize the ordinary local home. No
+         * alignment assumption about the borrowed source and no
+         * address/returned-pointer materialization or staging.
+         * LOWER-BOUND.md, Fixed eight-byte local initialization. */
+        frame_load(b,x->v[effect->ast1].offset,1,0);
+        op3(b,0x48,0x8b,0x00); /* mov rax,[rax] */
+        frame_store(b,0,x->v[effect->value].offset,1);
+        return;
+    }
     if(n&&opaque_pointer(ast[n].ty))
         fail(tok[pos].offset,ast[n].ty==TY_PCONST_CHAR?
              "const char * values may only be forwarded as call arguments":
              "const unsigned char * values may only be forwarded as call arguments");
     emit(x,b,n,0);
+    if(statement_end)need(';',"expected ; after expression");
 }
 static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
     if(errmsg)return;
@@ -1454,7 +1510,7 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
         if(for_loop){
             const U32 init=type_hint();
             if(init!=NO_TYPE)decl_stmt(x,b,restore,init);
-            else{if(cur()!=';')expr_stmt(x,b);need(';',"expected first ; in for");}
+            else{if(cur()!=';')expr_stmt(x,b,0);need(';',"expected first ; in for");}
         }
         U32 cond_at=b->n,skip=NO_PATCH;
         if(!for_loop||cur()!=';'){
@@ -1479,7 +1535,7 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
         if(for_loop){
             resolve(b,x->continue_patch[level],b->n);
             U32 end=pos;pos=update;
-            if(update!=update_end){expr_stmt(x,b);if(pos!=update_end)fail(tok[pos].offset,"invalid for update");}
+            if(update!=update_end){expr_stmt(x,b,0);if(pos!=update_end)fail(tok[pos].offset,"invalid for update");}
             pos=end;
         }else resolve(b,x->continue_patch[level],cond_at);
         U32 back=jump(b);branch_to(b,back,cond_at);
@@ -1493,7 +1549,7 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
         need(';',"expected ; after loop jump");pend(b,head+x->loops-1);return;
     }
     if(take(';'))return;
-    expr_stmt(x,b);need(';',"expected ; after expression");
+    expr_stmt(x,b,1);
 }
 static void body(Fn*f){
     Build x={0};x.f=f;pos=f->begin;

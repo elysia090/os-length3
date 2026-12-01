@@ -1536,6 +1536,78 @@ async function main(){
     throw Error('byte read proof coverage differs');
    results.byteIndex={...record,workerLinked:links.length,heldAcrossRejectAndRestore:true,raw};
   }
+  const ld64Copy=process.env.LD64_COPY_ORACLE_ARTIFACTS;
+  if(ld64Copy){
+   const {cases,replay}=preprocessingCases(ld64Copy);
+   const byName=new Map(cases.map(x=>[x.name,x])),objectPaths=new Map();
+   const request=(key,hold=false)=>replay(byName.get(key),hold);
+   const stock=await request('header',true);
+   for(const row of cases){
+    if(row.name==='header')continue;
+    const r=await replay(row);
+    if(!r.owned)continue;
+    const path=p.join(out,'ld64-copy-'+row.name+'.o');
+    fs.writeFileSync(path,Buffer.from(r.owned));objectPaths.set(row.name,path);
+   }
+   await request('header-invalid');
+   await request('no-semi');
+   const restored=await request('header');
+   const held=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+   if(!held.equals(Buffer.from(stock.owned))||!held.equals(Buffer.from(restored.owned))||
+      !held.equals(fs.readFileSync(objectPaths.get('ld64')))||
+      held.equals(fs.readFileSync(objectPaths.get('edited')))||stock.text!==restored.text)
+    throw Error('fixed copy kept stale binding/source or lost earlier owned output');
+   const links=JSON.parse(fs.readFileSync(p.join(ld64Copy,'links.json'),'utf8'));
+   const expected=fs.readFileSync(p.join(ld64Copy,'expected.stdout'));
+   for(const {name,parts,args,status} of links){
+    const exe=p.join(out,'verify-ld64-copy-'+name);
+    cp.execFileSync(process.env.CC||'cc',[p.join(ld64Copy,'driver.o'),
+       ...parts.map(([c,o])=>o==='unit.o'?objectPaths.get(c):p.join(ld64Copy,c,o)),'-o',exe]);
+    const r=cp.spawnSync(exe,args,{timeout:10000});
+    if(r.error||r.status!==status||r.stderr.length||
+       !r.stdout.equals(status?Buffer.alloc(0):expected))
+     throw Error('linked fixed copy differs: '+name);
+   }
+   const source=Object.fromEntries([
+    ['good','ld64','unit.c'],['wrongSize','header-invalid','subject.h'],
+    ['noSemicolon','no-semi','unit.c'],['old','old-call-and-ctz','unit.c'],
+   ].map(([key,c,f])=>[key,fs.readFileSync(p.join(ld64Copy,c,f),'utf8')]));
+   const raw=await page.evaluate(async src=>{
+    const {instance}=await WebAssembly.instantiateStreaming(fetch('/cozaic.wasm'));
+    const e=instance.exports,buffer=e.memory.buffer,mem=new Uint8Array(buffer);
+    const inAt=e.compiler_input(),outAt=e.compiler_output(),cap=512*1024;
+    const enc=new TextEncoder(),dec=new TextDecoder();
+    const call=text=>{const bytes=enc.encode(text);mem.set(bytes,inAt);return e.compiler_run(bytes.length);};
+    const hash=async n=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',mem.slice(outAt,outAt+n)))]
+                           .map(b=>b.toString(16).padStart(2,'0')).join('');
+    const n=call(src.good);
+    if(!n||e.compiler_error())throw Error('raw fixed copy did not compile');
+    const sha=await hash(n),all=await hash(cap);
+    for(const [text,where,reason] of [
+      [src.wrongSize,src.wrongSize.indexOf(', 7)')+2,'fixed byte copy requires literal size 8'],
+      [src.noSemicolon,src.noSemicolon.indexOf('return v'),'expected ; after expression'],
+    ]){
+     if(call(text)!==0||e.compiler_error_at()!==where)
+      throw Error('invalid raw fixed copy accepted or wrong position');
+     const err=e.compiler_error();
+     if(!err||dec.decode(mem.subarray(err,mem.indexOf(0,err)))!==reason||await hash(cap)!==all)
+      throw Error('bad raw fixed copy changed previous bytes or the first error');
+    }
+    const old=call(src.old);
+    if(!old||e.compiler_error())throw Error('old ordinary name resolution failed');
+    const oldSha=await hash(old);
+    if(call(src.good)!==n||e.compiler_error()||await hash(n)!==sha||
+       e.memory.buffer!==buffer||e.compiler_input()!==inAt||e.compiler_output()!==outAt)
+     throw Error('raw fixed copy restoration or public view changed');
+    return {sha,oldSha,pages:buffer.byteLength/65536,retained:cap};
+   },source);
+   if(raw.sha!==h(held)||raw.oldSha!==h(fs.readFileSync(objectPaths.get('old-call-and-ctz')))||raw.pages!==61)
+    throw Error('raw fixed copy/old name artifacts differ from Worker/CLI');
+   const record=JSON.parse(fs.readFileSync(p.join(ld64Copy,'native.json'),'utf8'));
+   if(cases.length!==record.fixtures||links.length!==record.workerLinks)
+    throw Error('fixed copy proof coverage differs');
+   results.fixedLocalCopy={...record,workerLinked:links.length,heldAcrossRejectAndRestore:true,raw};
+  }
   const longLong=process.env.LP64_LONG_LONG_ORACLE_ARTIFACTS;
   if(longLong){
    const {cases,replay}=preprocessingCases(longLong), byName=new Map(cases.map(x=>[x.name,x]));

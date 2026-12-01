@@ -180,6 +180,9 @@ python3 ricebox/cozaic/test/headers/pointer_carrier.py \
 python3 ricebox/cozaic/test/headers/byte_index.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-byte-index/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/byte-index"
+python3 ricebox/cozaic/test/headers/ld64_copy.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-ld64-copy/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --results "$out/ld64-copy"
 python3 ricebox/cozaic/test/headers/lp64_unary_sign.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --results "$out/lp64-unary-sign"
@@ -210,6 +213,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   STATIC_DEFINITIONS_ORACLE_ARTIFACTS="$out/static-definitions" \
   POINTER_CARRIER_ORACLE_ARTIFACTS="$out/pointer-carrier" \
   BYTE_INDEX_ORACLE_ARTIFACTS="$out/byte-index" \
+  LD64_COPY_ORACLE_ARTIFACTS="$out/ld64-copy" \
   LP64_LONG_LONG_ORACLE_ARTIFACTS="$out/lp64-long-long" \
   LP64_UNARY_ORACLE_ARTIFACTS="$out/lp64-unary-sign" \
   ELF_ORACLE_ARTIFACTS="$out/elf" ERRNO_ORACLE_ARTIFACTS="$out/errno" \
@@ -388,7 +392,19 @@ index, as in C; no bounds checks are added. The unchanged Ricebox
 bracket classes and high bytes. Plain-char pointers remain forwarding
 only. A grouped or computed base, writes through a pointer and general
 pointer/array subscripting are outside this slice.
-This admits the unchanged `pp_macro_error` forwarding body with an
+
+One fixed-size builtin effect also accepts the form
+`__builtin_memcpy(&local, parameter, 8)` as a whole discarded expression
+statement. The named destination must be a mutable `unsigned long`
+automatic local, the named source an existing `const unsigned char`
+pointer parameter, and the size one supported literal token of value 8.
+It initializes that local from eight readable live bytes, even with
+an unaligned source. No general address-taking, pointer result,
+computed size, other destination or iteration over arbitrarily sized
+buffers is admitted. No runtime copy library is involved. This builds
+the intact `ld64` definition from Ricebox `word.h`, not the whole header.
+
+The opaque forwarding slice admits the unchanged `pp_macro_error` body with an
 external test bridge, not the whole preprocessor module. The unchanged
 `warn` definition from Ricebox's rg options also works with its helper
 replaced by an exactly typed observation stub. The local function must
