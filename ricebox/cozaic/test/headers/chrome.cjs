@@ -1160,6 +1160,31 @@ async function main(){
    results.scalarTypedefs={fixtures:cases.length,headerDeclarations:28,oldDirectBytes:held.length,
                            sha:h(held),nativeLinked:true,physicalRejections:true,reused:true};
   }
+  const hexLiterals=literal&&p.join(literal,'hex-literals');
+  if(hexLiterals&&fs.existsSync(p.join(hexLiterals,'manifest.json'))){
+   const {cases,replay}=preprocessingCases(hexLiterals), byName=new Map(cases.map(x=>[x.name,x]));
+   for(const x of cases)await replay(x);
+   const posix=await replay(byName.get('posix'),true);
+   const edit=await replay(byName.get('edited'));
+   await replay(byName.get('adjacent-name'));
+   await replay(byName.get('member-take'));
+   const matrix=await replay(byName.get('matrix'));
+   const restore=await replay(byName.get('posix'));
+   const old=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+   if(!old.equals(Buffer.from(posix.owned))||!old.equals(Buffer.from(restore.owned))||
+      old.equals(Buffer.from(edit.owned))||restore.text!==posix.text)
+    throw Error('full-width literal reuse changed a previous owned result');
+   for(const [tag,data,driver,argv] of [
+       ['limits-posix',posix,'limits-driver',[]],['limits-edited',edit,'limits-driver',['edited']],
+       ['hex-matrix',matrix,'matrix-driver',[]]]){
+    const object=p.join(out,tag+'.o'), exe=p.join(out,'verify-'+tag);
+    fs.writeFileSync(object,Buffer.from(data.owned));
+    cp.execFileSync(process.env.CC||'cc',[p.join(hexLiterals,driver+'.o'),object,'-o',exe]);
+    cp.execFileSync(exe,argv);
+   }
+   results.fullHexLiterals={fixtures:cases.length,headerTokens:46,oldObjectOwned:true,
+                            linkedLimitsAndRank:true,finitePhysicalExtent:true,sha:h(old)};
+  }
   const wordPP=process.env.WORD_PREPROCESS_ARTIFACTS;
   if(wordPP){
    const {cases,replay:askWord}=preprocessingCases(wordPP);
@@ -1180,7 +1205,7 @@ async function main(){
     const owned=await askWord(byName.get('hex-l-owned-initial'),true);
     const edited=await askWord(byName.get('hex-l-owned-edited'));
     const removed=await askWord(byName.get('hex-l-owned-removed'));
-    await askWord(byName.get('hex-l-wide-codegen-refused'));
+    await askWord(byName.get('hex-l-wide-codegen'));
     const restored=await askWord(byName.get('hex-l-owned-restored'));
     const kept=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
     const same=(a,b)=>Buffer.from(a.owned).equals(Buffer.from(b.owned));

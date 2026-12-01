@@ -147,6 +147,7 @@ python3 ricebox/cozaic/test/headers/lp64_division.py \
   --results "$out/lp64-division"
 python3 ricebox/cozaic/test/headers/lp64_literal_suffix.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
+  --hex-baseline /path/to/pre-full-width-hex/cozaic --tokenizer /path/to/clang \
   --results "$out/lp64-literal-suffix"
 python3 ricebox/cozaic/test/headers/lp64_unary_sign.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
@@ -276,8 +277,16 @@ the existing nonnegative payload range up to `UINT32_MAX`. Without
 One explicit `L` makes a `long`, or an `unsigned long` with one
 `U` before or after it, independently of case or base. These suffixes
 apply to ordinary expression literals; signs remain operators.
-Larger magnitudes, `LL`, malformed suffixes and wider literal contexts
-are not admitted here. This is separate
+Ordinary hexadecimal literals with one explicit `L` (optionally one
+`U` in either order) can also carry a full 64-bit value in an
+expression, using at most 16 hex digits in the wider-than-32-bit
+case. On LP64, `L` alone selects signed long up to LONG_MAX and
+unsigned long for the high-bit hexadecimal case. Real ordinary
+clients of the pinned `limits.h` use LONG_MAX, LONG_MIN and
+ULONG_MAX with the existing scalar arithmetic and ABI.
+This does not add `LL`, larger decimal/octal/unsuffixed magnitudes,
+wide data initializers, or a wider enum or array expression grammar.
+This is separate
 from the 64-bit preprocessing-condition rules. Octal flags from the
 complete pinned `bits/fcntl.h` work through the existing quoted
 include, not system header discovery.

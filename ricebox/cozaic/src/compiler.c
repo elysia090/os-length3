@@ -31,10 +31,14 @@ enum { T_END=0,T_ID=256,T_NUMBER,T_INT,T_UNSIGNED,T_VOID,T_RETURN,T_IF,T_ELSE,T_
        T_BREAK,T_CONTINUE,T_EXTERN,T_TYPEDEF,T_STRUCT,T_LOG_AND,T_LOG_OR,T_EQ,T_NE,T_LE,T_GE,T_SHL,T_SHR,T_INC,T_DEC,
        T_ADD_EQ,T_SUB_EQ,T_MUL_EQ,T_DIV_EQ,T_REM_EQ,T_AND_EQ,T_OR_EQ,T_XOR_EQ,T_SHL_EQ,T_SHR_EQ,T_ENUM,
        T_UNSIGNED_NUMBER,T_LONG,T_LONG_NUMBER,T_ULONG_NUMBER,T_SIGNED,T_SHORT,T_CHAR };
+/* Tagged hex literal shape: one rank block, eight digit-count choices
+ * (9..16), and zero through four validated digits not yet folded. */
+enum { T_HEX64=512, HEX64_DIGIT_CHOICES=8, HEX64_RANK_STRIDE=64, T_HEX64_END=T_HEX64+2*HEX64_RANK_STRIDE };
 /* A numeric kind already distinguishes type without widening its value.
- * No out-of-line flag or decoding on the other token kinds. */
+ * Only the full-width hex class uses len as the high 16 bits of its
+ * retained prefix. A spelling reader must always hold a T_ID. */
 typedef struct {U32 offset,value; U16 len,kind;} Tok;
-_Static_assert(sizeof(Tok)==12&&T_CHAR<=0xffffu,"direct token fields fit 12 bytes");
+_Static_assert(sizeof(Tok)==12&&(U32)T_CHAR<T_HEX64&&T_HEX64_END<=0xffffu,"direct token fields fit 12 bytes");
 typedef struct {U32 n,cap; U8 *p;} Buf;
 static U8 source[COZAIC_INPUT_CAP+1], output[COZAIC_OUTPUT_CAP], code[LIM_CODE];
 static Tok tok[LIM_TOKENS];
@@ -48,6 +52,12 @@ static void bytes(Buf *b,const U8 *x,U32 n){
 }
 static int letter(U32 x){return x=='_' || (x|32u)-'a'<=25u;}
 static int digit(U32 x){return x>='0'&&x<='9';}
+static inline U32 hex_digit(U32 c,int check){
+    const U32 d=c-'0';
+    if(d<10)return d;
+    const U32 h=(c|32u)-'a';
+    return check&&h>=6?16:h+10;
+}
 static int ws(U32 c){return c==' '||c=='\t'||c=='\r'||c=='\n'||c=='\v'||c=='\f';}
 static int same(U32 a,U32 an,U32 b,U32 bn){
     if(an!=bn)return 0;
@@ -115,21 +125,42 @@ static inline U64 scan_power_integer(const U8 *p,U32 *cursor,U32 *look,U32 shift
     U32 i=*cursor,c=*look,bits=0;
     const U32 base=1u<<shift,bound=0xffffffffu>>shift;
     for(;;){
-        U32 d=c-'0';
-        if(shift==4&&d>=10){
-            const U32 h=(c|32u)-'a';
-            d=h<6?h+10:16;
-        }
+        const U32 d=shift==4?hex_digit(c,1):c-'0';
         if(d>=base)break;
         if(bits>bound){
-            /* An out-of-range prefix is sticky in either base. */
-            *cursor=i;*look=c;return 1ull<<32;
+            *cursor=i;*look=c;
+            /* Octal keeps its old overflow result. Hex carries the
+             * exact prefix and the already classified crossing digit. */
+            return shift==4?((U64)(d+1)<<32)|bits:1ull<<32;
         }
         bits=bits*base+d; /* the shifted low bits are disjoint from d */
         c=p[++i];
     }
     *cursor=i;*look=c;return bits;
 }
+/* Continue only the old overflowing hex path. Fold a 48-bit prefix
+ * once; at most four admitted tail digits are left for the one
+ * materialization. No shadow value table (LOWER-BOUND.md, Full-width hex single L). */
+__attribute__((noinline)) static U32 continue_hex(const U8 *p,U32 start,U32 *cursor,U32 *look,U64 *prefix){
+    U32 i=*cursor,c,d=(U32)(*prefix>>32)-1,tail=0;
+    U64 n=(U32)*prefix;
+    const U32 limit=start+16;
+    do {
+        if(i>=limit)return 0;
+        if(tail||n>0xfffffffffffULL)++tail; /* another digit would exceed 48 bits */
+        else n=(n<<4)|d;
+        c=p[++i];
+        d=hex_digit(c,1);
+    }while(d<16);
+    *cursor=i;*look=c;*prefix=n;
+    return tail+1; /* zero denotes refusal */
+}
+static inline int append_token(U32 a,U32 width,U32 kind,U32 value,U32 len){
+    if(width>65535||nt+1>=LIM_TOKENS){fail(a,"token capacity exceeded");return 0;}
+    tok[nt++]=(Tok){a,value,(U16)len,(U16)kind};
+    return 1;
+}
+static int hex64_kind(U32 kind){return kind-T_HEX64<2u*HEX64_RANK_STRIDE;}
 static void lex(void){
     U32 s=0;nt=0;
     while(s<source_len&&!errmsg){
@@ -148,11 +179,16 @@ static void lex(void){
         }else if(digit(c)){
             U64 n;
             const U32 after_zero=c=='0'?source[s]:0;
-            U32 look,u=0;
+            U32 look,u=0,wide_digits=0,wide_tail=0;
             if((after_zero|32u)=='x'){
                 const U32 begin=++s;look=source[s];
                 n=scan_power_integer(source,&s,&look,4);
                 if(s==begin){fail(a,"expected hex digits");break;}
+                if(n>0xffffffffull){
+                    const U32 continuation=continue_hex(source,begin,&s,&look,&n);
+                    if(!continuation){fail(a,"integer literal outside 32-bit subset");break;}
+                    wide_digits=s-begin;wide_tail=continuation-1;
+                }
                 u=n>0x7fffffffull;
             }else if(digit(after_zero)){
                 look=after_zero;
@@ -169,8 +205,15 @@ static void lex(void){
                 look=source[++s];u=leading_u; /* do not inherit the dword base rule */
                 if(!u&&(look|32u)=='u'){look=source[++s];u=1;}
             }else if(leading_u)u=1;
-            if(n>0xffffffffull||(!wide&&!u&&n>0x7fffffffull)||letter(look)||digit(look)||(wide&&look=='.')){
+            if((wide_digits?!wide:n>0xffffffffull)||(!wide&&!u&&n>0x7fffffffull)||
+               letter(look)||digit(look)||(wide&&look=='.')){
                 fail(a,"integer literal outside 32-bit subset");break;
+            }
+            if(wide_digits){
+                const int uns=u||(wide_tail==4&&(n>>47));
+                k=T_HEX64+(uns?HEX64_RANK_STRIDE:0)+wide_tail*HEX64_DIGIT_CHOICES+wide_digits-9;
+                if(!append_token(a,s-a,k,(U32)n,(U32)(n>>32)))break;
+                continue;
             }
             k=wide?(u?T_ULONG_NUMBER:T_LONG_NUMBER):(u?T_UNSIGNED_NUMBER:T_NUMBER);v=(U32)n;
         }else if(c=='\''){
@@ -215,8 +258,7 @@ static void lex(void){
                 ++s;if((k==T_SHL||k==T_SHR)&&source[s]=='='){++s;k=k==T_SHL?T_SHL_EQ:T_SHR_EQ;}
             }
         }
-        if(s-a>65535||nt+1>=LIM_TOKENS){fail(a,"token capacity exceeded");break;}
-        tok[nt++]=(Tok){a,v,(U16)(s-a),(U16)k};
+        if(!append_token(a,s-a,k,v,s-a))break;
     }
     tok[nt]=(Tok){source_len,0,0,T_END};
 }
@@ -291,7 +333,8 @@ static U32 type_using(enum TypeUse use,U32 hint){
         if(scalar_head(k))target=scalar_type(k,start);
         else if(use==TYPE_VALUE_OR_VOID&&take(T_VOID))return TY_VOID;
         else if(take(T_STRUCT)){
-            U32 name=need(T_ID,"expected pair struct tag");
+            const U32 name=pos;
+            if(!take(T_ID)){fail(tok[name].offset,"expected pair struct tag");return TY_INT;}
             const U32 tag=tag_type(name);
             if(tag==NO_TYPE){fail(tok[name].offset,"unknown pair struct tag");return TY_INT;}
             if(tag==TAG_ENUM){fail(tok[name].offset,"enum tag does not name a pair struct");return TY_INT;}
@@ -585,7 +628,7 @@ static void declarations(void){
     if(!(nf||nd)&&!errmsg)fail(0,"empty translation unit");
 }
 
-enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE,A_MEMBER,A_PAIR,A_CAST };
+enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE,A_MEMBER,A_PAIR,A_CAST,A_CONST64 };
 typedef struct {U32 kind,ty,op,ast1,ast2,ast3,value,narg,args[LIM_ARGS];} N;
 static N ast[LIM_AST];
 static U32 na;
@@ -601,6 +644,18 @@ static U32 allocast(U32 kind){
     ast[na]=(N){0};ast[na].kind=kind;return na;
 }
 static U32 leaf(U32 kind,U32 ty,U32 value){U32 n=allocast(kind);ast[n].ty=ty;ast[n].value=value;return n;}
+static U32 hex64_leaf(void){
+    const Tok *t=tok+pos++;
+    const U32 shape=t->kind-T_HEX64, extent=shape%HEX64_RANK_STRIDE;
+    U32 tail=extent/HEX64_DIGIT_CHOICES;
+    const U32 digits=9+extent%HEX64_DIGIT_CHOICES;
+    U64 n=(U64)t->len<<32|t->value;
+    const U8 *p=source+t->offset+2+digits-tail;
+    for(;tail;--tail)n=(n<<4)|hex_digit(*p++,0);
+    const U32 id=leaf(A_CONST64,shape>=HEX64_RANK_STRIDE?TY_ULONG:TY_LONG,(U32)n);
+    if(id)ast[id].ast1=(U32)(n>>32); /* high limb, not a child */
+    return id;
+}
 static U32 op_ast(U32 kind,U32 op,U32 ty,U32 a,U32 b,U32 c){U32 n=allocast(kind);ast[n].ty=ty;ast[n].op=op;ast[n].ast1=a;ast[n].ast2=b;ast[n].ast3=c;return n;}
 static int varno(Build *x,U32 n){for(U32 j=x->vn;j>0;--j)if(names(x->v[j-1].name,n))return (int)(j-1);return -1;}
 static U32 define(Build*x,U32 name,U32 ty,U32 count,U32 base){
@@ -693,6 +748,7 @@ static U32 primary(Build*x){
     else if(number_kind(kind))n=leaf(A_CONST,kind==T_UNSIGNED_NUMBER?TY_UINT:TY_INT,tok[pos++].value);
     else if(kind==T_LONG_NUMBER||kind==T_ULONG_NUMBER)
         n=leaf(A_CONST,kind==T_LONG_NUMBER?TY_LONG:TY_ULONG,tok[pos++].value);
+    else if(hex64_kind(kind))n=hex64_leaf();
     else if(kind==T_ID){
         U32 k=pos++;
         if(take('(')){
@@ -725,7 +781,8 @@ static U32 primary(Build*x){
         }
     }else {fail(tok[pos].offset,"unsupported or missing expression");return 0;}
     while(!errmsg&&take('.')){
-        U32 name=need(T_ID,"expected pair member name");
+        const U32 name=pos;
+        if(!take(T_ID)){fail(tok[name].offset,"expected pair member name");return 0;}
         if(!agg(ast[n].ty)){fail(tok[name].offset,"member access requires a pair");return 0;}
         const Pair*p=&pair[ast[n].ty-TY_PAIR];
         U32 which=names(name,p->field[0])?0:names(name,p->field[1])?1:2;
@@ -938,6 +995,7 @@ static void emit_as(Build*x,Buf*b,U32 id,U32 to,U32 depth,int word_result){
         }else imm(b,n->value); /* nonnegative or unsigned imm32 -> eax */
         return;
     }
+    if(narrow&&n->kind==A_CONST64){imm(b,n->value);return;}
     emit(x,b,id,depth);
     if(errmsg)return;
     if(widen){
@@ -1004,6 +1062,13 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
     const N*n=&ast[id];const U32 a=n->ast1,c=n->ast2,k=n->op;
     switch(n->kind){
     case A_CONST:imm(b,n->value);return;
+    case A_CONST64:
+        if(a==0xffffffffu&&(n->value>>31)){
+            op3(b,0x48,0xc7,0xc0);le32(b,n->value);
+        }else{
+            op2(b,0x48,0xb8);le64(b,(U64)a<<32|n->value);
+        }
+        return;
     case A_CAST:emit(x,b,a,depth);return; /* same word, no target operation */
     case A_VAR:
         frame_load(b,x->v[n->value].offset,qword_object(n->ty),0);return;

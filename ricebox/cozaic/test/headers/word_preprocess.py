@@ -400,8 +400,11 @@ CAT(pre_,N) JOIN(pre_,N)
     err='integer literal outside 32-bit subset'
     diag=run([previous,'-c','unit.c'],wide,ok=False)
     assert diag.stderr == f'unit.c:1:{len(func)+1}: error: {err}\n'.encode()
-    reject('wide-codegen-refused', {'unit.c':b'#define K '+low+b'\n'+func+b'K;}\n'},2,len(func)+1,err,
-           phase='object')
+    w,row,_=check('wide-codegen',{'unit.c':b'#define K '+low+b'\n'+func+b'K;}\n'})
+    run([compiler,*includes,'-c','unit.c','-MMD'],w)
+    run([compiler,'-c','unit.c','-MMD'],wide)
+    assert (w/'unit.o').read_bytes()==(wide/'unit.o').read_bytes()
+    row['object']='unit.o'
 
     root = b'''#define LIMIT __LONG_MAX
 #include <bits/alltypes.h>

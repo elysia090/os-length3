@@ -5263,3 +5263,86 @@ unchanged. The compiler's Wasm grows from 151364 to 151938 bytes
 and native text from 159886 to 160514 bytes. These are static
 compiler effects, not an elapsed measurement or a narrow ABI
 claim.
+
+## Full-width hex single L
+
+**Contract.** The new ordinary-C width is only a hexadecimal
+literal above UINT32_MAX with 9–16 physical hex digits and exactly
+one L/l, with optional U/u in either order. Preserve the old
+smaller-payload route, including more leading zeros there. Preserve
+the old wider decimal/octal, suffix, LL/ULL and ordinary constant
+initializer refusals. On LP64 the unsuffixed-in-U hexadecimal L
+candidate order is signed long, then unsigned long: b fits the
+first iff b <= LONG_MAX. An explicit U chooses unsigned long.
+This adds no rank or change to conditional preprocessing, where
+number tokens have the separate intmax/uintmax model.
+
+**Attaining bounded representation.** At the first old 32-bit
+hex overflow, carry the already folded prefix and classified
+crossing nibble. Continue on the same source until a 48-bit
+prefix would overflow. Thereafter validate at most q=4 tail
+digits without folding them. At that split, the prefix took
+at least 12 physical digits; the full token can have at most
+16 in the new width. The other old number paths are not
+subjected to that extent restriction. Record P in the existing
+value/len lanes of the tagged token, and the physical digit
+count D, q and type in its disjoint kind. The original offset
+is unchanged. No extra row, intermediate spelling write or
+shadow numeric table is required.
+
+At materialization, the one constant node needs
+`b = (P << (4*q)) | fold16(tail)`. The tail begins at the
+original token offset + 2 + D - q, within the already admitted
+span. No nibble already folded is converted again. The lexical
+handoff carries the crossing nibble instead of loading or
+classifying it again. For q=4, P and the type can be held fixed
+while four unseen nibbles independently change the required
+value. With no additional cache and the stated prefix
+representation, a one-byte-probe consumer must inspect those
+four bytes in the worst case, and this construction does so.
+A model allowing w contiguous byte observations per probe
+needs ceil(q/w) for that witness. This is scoped to the
+chosen retention model: a different payload encoding or earlier
+retained value can change the bound, and lexical and payload
+observations are not one total elapsed lower bound. With only
+L the top bit is set iff q=4 and P >= 2^47.
+
+The length lane of this new token is not an input extent.
+Every spelling reader holds a validated T_ID. In particular
+the struct-tag and pair-member paths now stop at a failed ID
+take before a spelling lookup, preserving the first error.
+The remaining name comparisons, enum hashes and recorded symbol
+spans already have the explicit or inductively validated ID
+guard. Error offsets and the ordinary lexer continue to observe
+the real offset, and token-capacity bookkeeping uses the real
+physical length before storing the new view.
+
+**Target witness.** A distinct full-width constant node uses a
+previously unused limb and leaves the existing low constant and
+shift-immediate rules unchanged. The direct one-instruction MOV
+families into arbitrary RAX are: EAX imm32 (5 bytes, zero extends)
+for a low value, REX.W sign-extended imm32 (7 bytes) when the high
+word is all ones and the low sign bit is one, MOVABS (10 bytes)
+otherwise. The folded raw value is not stored as an ELF symbol
+or relocated data. For a supported unsigned dword result only the
+low projection is observable, so it can use the existing dword
+immediate. This is an encoding comparison for unpooled MOV, not
+an all-ISA minimum; no general constant folding or new data,
+array, or enum semantics is implied.
+
+**Replay.** The unmodified pinned `limits.h` base and POSIX
+profiles compile actual LONG_MAX, LONG_MIN and ULONG_MAX uses.
+They match 46 preprocessing tokens and execute against independent
+pinned GCC high-half drivers. A same-width header edit rebuilds
+only the dependent object and link. The rank twin compares
+runtime signed x=-1 on the left against signed 0x7fff...L and
+unsigned 0x8000...L and observes true then false. Check all
+five payload split classes, leading-zero boundaries, exact MOV
+forms and the high literal passing through a real pinned GCC
+call; test the numeric relocation-free data plus the existing
+PLT32 call. The source position/old ownership checks run through
+the same actual Chrome Worker and native path; the last token
+slot still holds one token. Replaying unchanged old objects,
+compiler ABI/caps, and native/Wasm linked work remains distinct
+from these emitted-instruction tests. No compile-wall or
+whole `word.h` claim follows.

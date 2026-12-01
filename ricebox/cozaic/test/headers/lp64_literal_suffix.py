@@ -19,6 +19,8 @@ from words import decode_text, includes
 p=argparse.ArgumentParser(description=__doc__)
 for name in ('compiler','baseline','reference-root','results'):
     p.add_argument('--'+name,type=Path,required=name!='baseline')
+p.add_argument('--hex-baseline',type=Path,help='also replay the exact pre-full-width hex compiler')
+p.add_argument('--tokenizer',type=Path,help='Clang PP token comparison for the whole-header hex gate')
 a=p.parse_args()
 cozaic,root,out=map(Path.resolve,(a.compiler,a.reference_root,a.results))
 env={**os.environ,'LC_ALL':'C'}
@@ -205,7 +207,7 @@ driver.o: driver.c
     run([cozaic,'-c','boundary.c','-MMD'],w,settings=strict)
     saved=[(w/x).read_bytes() for x in ('boundary.o','boundary.d')]
     refused=[]
-    literal_errors=[(s,0) for s in ('4294967296L','0x100000000ul','040000000000LU','1LL','1ULL','2147483648')]
+    literal_errors=[(s,0) for s in ('4294967296L','040000000000LU','1LL','1ULL','2147483648')]
     literal_errors+=[(s,1) for s in ('1lL','1Ulu','1LLuL','1LU.0','1L2','1LUname')]
     for snippet,msg,gcc_status in (
         *[(f'long f(void){{return {s};}}','integer literal outside 32-bit subset',ref_status)
@@ -231,3 +233,215 @@ record=dict(referenceGCC=version,literalForms=len(forms),valueAndTypeChecks=2*le
             object=hashlib.sha256((out/(stem+'.o')).read_bytes()).hexdigest())
 (out/'native.json').write_text(json.dumps(record,indent=2)+'\n')
 print(json.dumps(record))
+
+def full_hex(previous,tokenizer):
+    bundle=out/'hex-literals'
+    paths=['inc/limits.h','inc/features.h','inc/bits/alltypes.h','inc/bits/limits.h']
+    headers={name:(root/'usr/include'/name[4:]).read_bytes() for name in paths}
+    assert hashlib.sha256(headers[paths[0]]).hexdigest()=='d6fb743478f7a8dd27f057db844a806165709641b0d0e78fbf0cabf5c88f1e12'
+    system=[*ref,'-nostdinc','-undef']
+    seeds=b'''#ifndef __STDC_VERSION__
+#define __STDC_VERSION__ 201112
+#endif
+#ifndef __STRICT_ANSI__
+#define __STRICT_ANSI__ 1
+#endif
+'''
+    use=b'''#include <limits.h>
+long upper(void){return LONG_MAX;}
+long lower(void){return LONG_MIN;}
+unsigned long all(unsigned long x){return x^ULONG_MAX;}
+'''
+    base=seeds+use
+    posix=seeds+b'#define _POSIX_SOURCE 1\n'+use
+    driver=b'''long upper(void),lower(void);
+unsigned long all(unsigned long);
+int main(int argc,char **argv){(void)argv;
+    long max=0x7fffffffffffffffL-(argc>1);
+    unsigned long x=0x812345679abcdef0UL;
+    return upper()!=max || lower()!=(-max-1) || all(x)!=(x^(2UL*max+1UL));
+}
+'''
+    rows=[]
+    def write(w,files):
+        for path,data in files.items():
+            f=w/path;f.parent.mkdir(parents=True,exist_ok=True);f.write_bytes(data)
+    def setup(stem,src,extra,deps):
+        w=bundle/stem
+        files={'unit.c':src,**extra}
+        write(w,files)
+        row=dict(name=stem,inputs=list(files))
+        opts=[]
+        if deps is not None:
+            opts=['-Iinc'];row.update(includeRoot='inc',deps=['unit.c',*deps])
+        return w,row,opts
+    def tokens(data,cwd):
+        result=subprocess.run([tokenizer,'-fsyntax-only','-x','cpp-output','-Xclang','-dump-tokens','-'],
+                              input=data,cwd=cwd,env=env,capture_output=True,check=True,timeout=10)
+        lex=result.stderr.splitlines()
+        assert lex and all(b'\tLoc=<' in line for line in lex),lex
+        return [line.split(b'\t',1)[0] for line in lex if not line.startswith(b'eof ')]
+    def accept(stem,src,extra=None,deps=None):
+        w,row,opts=setup(stem,src,extra or {},deps)
+        pp=[*opts,'-E','-P','unit.c']
+        actual=run([cozaic,*pp],w,settings=strict).stdout
+        oracle=run([*system,*pp],w).stdout
+        observed=tokens(actual,w)
+        assert observed==tokens(oracle,w),stem
+        (w/'unit.i').write_bytes(actual)
+        run([cozaic,*opts,'-c','unit.c','-MMD'],w,settings=strict)
+        run([*system,*opts,'-c','unit.c','-o','gcc.o','-MMD','-MT','unit.o'],w)
+        exact=('unit.o: '+' '.join(row.get('deps',row['inputs']))+'\n').encode()
+        assert (w/'unit.d').read_bytes()==exact
+        assert (w/'gcc.d').read_bytes().replace(b'\\\n',b' ').split()==exact.split()
+        row.update(pp='unit.i',object='unit.o')
+        rows.append(row)
+        return w,row,len(observed)
+    def link(w,name,args=()):
+        for o in ('unit.o','gcc.o'):
+            run([host,bundle/(name+'.o'),o,'-o','app-'+o],w)
+            run(['./app-'+o,*args],w)
+    write(bundle,{'limits-driver.c':driver})
+    run([*ref,'-c','limits-driver.c'],bundle)
+    for name,src,depends in [('base',base,paths[:-1]),('posix',posix,paths)]:
+        w,row,count=accept(name,src,headers,depends)
+        assert count==46
+        keep=(w/'unit.o').read_bytes()
+        before=run([previous,'-Iinc','-c','unit.c'],w,expected=1,settings=strict)
+        location=8+(name=='posix')
+        assert before.stderr==f'unit.c:{location}:25: error: integer literal outside 32-bit subset\n'.encode()
+        assert (w/'unit.o').read_bytes()==keep
+        link(w,'limits-driver')
+        expanded=(w/'unit.i').read_bytes()
+        val=expanded.index(b'0x7fffffffffffffffL')
+        loc=dict(file='unit.c',line=location,column=25)
+        row.update(locate=[val,val+18],locations=[loc,loc])
+    stock=bundle/'posix'
+    stock_object=(stock/'unit.o').read_bytes()
+    dep=(stock/'unit.d').read_bytes()
+    assert stock_object==(bundle/'base/unit.o').read_bytes()
+    old=b'#define __LONG_MAX 0x7fffffffffffffffL'
+    new=old.replace(b'ffL',b'feL')
+    alltypes=paths[2]
+    edit={**headers,alltypes:headers[alltypes].replace(old,new)}
+    assert headers[alltypes].count(old)==1 and len(edit[alltypes])==len(headers[alltypes])
+    changed,_,_=accept('edited',posix,edit,paths)
+    assert (changed/'unit.o').read_bytes()!=stock_object
+    link(changed,'limits-driver',['edited'])
+    with tempfile.TemporaryDirectory(prefix='cozaic-hex-make-') as tmp:
+        w=Path(tmp)
+        write(w,{'unit.c':posix,**headers,'driver.c':driver})
+        (w/'Makefile').write_text('''app: unit.o driver.o
+	$(LINKER) -o $@ $^
+unit.o: unit.c
+	$(COZAIC) -Iinc -c $< -MMD
+driver.o: driver.c
+	$(REFERENCE) -c $< -o $@
+-include unit.d
+''')
+        for f in w.rglob('*'):
+            if f.is_file():os.utime(f,(1700000000,1700000000))
+        cmd=[make,'-rR','--no-print-directory','app','COZAIC='+str(cozaic),
+             'LINKER='+host,'REFERENCE='+' '.join(map(str,ref))]
+        run(cmd,w);run(['./app'],w);run([*cmd,'-q'],w)
+        assert (w/'unit.o').read_bytes()==stock_object and (w/'unit.d').read_bytes()==dep
+        for f in ('app','unit.o','driver.o'):os.utime(w/f,(1700000001,1700000001))
+        (w/alltypes).write_bytes(edit[alltypes]);os.utime(w/alltypes,(1700000002,1700000002))
+        run([*cmd,'-q'],w,expected=1);run(cmd,w);run(['./app','edited'],w);run([*cmd,'-q'],w)
+        assert (w/'unit.o').read_bytes()==(changed/'unit.o').read_bytes() and (w/'unit.d').read_bytes()==dep
+        assert [(w/f).stat().st_mtime!=1700000001 for f in ('app','unit.o','driver.o')]==[True,True,False]
+
+    # Test every retained/pending split, source-count boundaries and
+    # suffix order/case. The reference independently checks types.
+    magnitudes=['100000000','1abcdefabcdef','12aaa88d00fefe','12345abcdef6789',
+                '7123456789abcdef','8123456789abcdef','0000000100000000',
+                '0123456789abcdef','ffffffff7fffffff','ffffffff80000000','ffffffffffffffff']
+    samples=[('0x' if i%2 else '0X')+m+suffixes[i%len(suffixes)] for i,m in enumerate(magnitudes)]
+    samples+=['0x100000000ul','0xffffffffL','0x'+'0'*24+'7L']
+    values=[int(n.rstrip('uUlL'),16) for n in samples]
+    assert {max(0,len(format(v,'x'))-12) for v in values}=={0,1,2,3,4}
+    rank='''int below_signed(long x){return x < 0x7fffffffffffffffL;}
+int below_unsigned(long x){return x < 0x8000000000000000L;}
+unsigned int low_only(void){return 0x1122334455667788UL;}
+unsigned long hex_peer(unsigned long);
+unsigned long argument(void){return hex_peer(0x8123456789abcdefUL);}
+'''
+    matrix=''.join(f'unsigned long payload_{i}(void){{return {s};}}\n' for i,s in enumerate(samples))+rank
+    main=''.join(f'unsigned long payload_{i}(void);\n' for i in range(len(samples)))
+    for s,v in zip(samples,values):
+        ty='unsigned long' if 'u' in s.lower() or v>=2**63 else 'long'
+        main+=f'_Static_assert(_Generic({s},{ty}:1,default:0),"literal type");\n'
+    main+='''int below_signed(long),below_unsigned(long);
+unsigned int low_only(void);
+unsigned long argument(void);
+unsigned long hex_peer(unsigned long x){return x^0x1000000000000000UL;}
+int main(void){
+    if(below_signed(-1L)!=1 || below_unsigned(-1L)!=0)return 1;
+    if(argument()!=0x9123456789abcdefUL || low_only()!=0x55667788U)return 2;
+'''
+    main+=''.join(f'if(payload_{i}()!=0x{v:x}UL)return 3;\n' for i,v in enumerate(values))+'return 0;}\n'
+    w,_,_=accept('matrix',matrix.encode())
+    write(bundle,{'matrix-driver.c':main.encode()})
+    run([*ref,'-c','matrix-driver.c'],bundle)
+    link(w,'matrix-driver')
+    raw,sections,symbols,relocs=read_et_rel(w/'unit.o')
+    text=next(s for s in sections if s['name']=='.text')
+    code=section_bytes(raw,text)
+    decoded=decode_text(w/'unit.o',code)
+    syms={f['name']:f for f in symbols}
+    def one_mov(name,shape):
+        hits=[at for at,(width,_) in decoded.items() if includes(syms[name],at,width)
+              and code[at:at+width]==shape]
+        assert len(hits)==1,(name,shape.hex(),hits)
+    for i,v in enumerate(values):
+        if v<=0xffffffff:shape=b'\xb8'+v.to_bytes(4,'little')
+        elif v>=0xffffffff80000000:shape=b'\x48\xc7\xc0'+(v&0xffffffff).to_bytes(4,'little')
+        else:shape=b'\x48\xb8'+v.to_bytes(8,'little')
+        one_mov(f'payload_{i}',shape)
+    one_mov('low_only',bytes.fromhex('b8 88 77 66 55'))
+    assert len(relocs)==1
+    offset,info,addend=relocs[0]
+    assert info&0xffffffff==4 and symbols[info>>32]['name']=='hex_peer' and addend==-4
+    assert includes(syms['argument'],offset-1,5) and code[offset-1]==0xe8
+
+    def reject(stem,marked,reason,ref_status=0):
+        k=marked.index(b'@')
+        line=marked[:k].count(b'\n')+1
+        col=k-marked.rfind(b'\n',0,k)
+        w,row,opts=setup(stem,marked.replace(b'@',b''),{},None)
+        write(w,{'unit.o':stock_object,'unit.d':dep})
+        bad=run([cozaic,*opts,'-c','unit.c','-MMD'],w,expected=1,settings=strict)
+        assert not bad.stdout and bad.stderr==f'unit.c:{line}:{col}: error: {reason}\n'.encode(),(stem,bad.stderr)
+        assert (w/'unit.o').read_bytes()==stock_object and (w/'unit.d').read_bytes()==dep
+        assert not list(w.glob('.cozaic-*.tmp'))
+        run([*system,'-fsyntax-only','unit.c'],w,expected=ref_status)
+        row.update(phase='object',error=dict(file='unit.c',line=line,column=col,reason=reason))
+        rows.append(row)
+    refusal='integer literal outside 32-bit subset'
+    for tag,text,status in [
+        ('missing-L',b'0x100000000',0),('only-U',b'0x100000000u',0),
+        ('ULL',b'0x100000000ULL',0),('LL',b'0x100000000LL',0),
+        ('over-64',b'0x10000000000000000L',1),('extra-zero',b'0x00000000100000000L',0),
+        ('adjacent-name',b'0x100000000Lx',1),('adjacent-dot',b'0x100000000L.0',1),
+        ('adjacent-digit',b'0x100000000L1',1),('exponent-tail',b'0x10000000E+1L',1)]:
+        reject(tag,b'long f(void){return @'+text+b';}\r\n',refusal,status)
+    reject('word-global',b'unsigned int x=@0x1ffffffffL;\n','expected scalar integer initializer')
+    reject('wide-global',b'long @x=0x100000000L;\n','only int/unsigned scalar global data is supported')
+    reject('enum',b'enum E {Name=@0x100000000L};int f(void){return 0;}\n',
+           'expected one integer or earlier enumerator',1)
+    reject('array-expr',b'int f(void){int a[@0x100000000L>>32];return 0;}\n','expected constant array length')
+    # Short, ordinary malformed-name controls exercise the two exact
+    # takes that guarantee the payload view never feeds a name reader.
+    reject('tag-take',b'struct Good {int a,b;};struct @0x155550000L x;\n','expected pair struct tag',1)
+    reject('member-take',b'struct Good {int a,b;};int f(void){struct Good s={1,2};return s. @0x155550000L;}\n',
+           'expected pair member name',1)
+    semis=b';'*(47999-11)
+    cap=b'unsigned long cap(void){\n'+semis+b'\nreturn 0x100000000UL;'
+    accept('token-last-slot',cap+b'}\n')
+    reject('token-past-last-slot',cap+b';@}\n','token capacity exceeded')
+    (bundle/'manifest.json').write_text(json.dumps(rows,indent=2)+'\n')
+    print(f'PASS {len(rows)} full-width hex cases; pristine limits ABI, rank twins, and exact MOV shapes')
+
+if a.hex_baseline:
+    assert a.tokenizer, '--hex-baseline requires --tokenizer'
+    full_hex(a.hex_baseline.resolve(),a.tokenizer.resolve())
