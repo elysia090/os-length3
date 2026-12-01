@@ -5596,3 +5596,79 @@ not emitted target data. No new writable symbols or reserved data,
 Native text changes from 164,072 to 164,285 bytes and Wasm from
 154,855 to 155,274. Prefix checks and mode handling are compiler work;
 the zero-cost statement above concerns the generated program only.
+
+## Bounded automatic qword compound updates
+
+**Retained observation.** For an existing modifiable scalar `A_VAR` of
+type long, unsigned long, long long or unsigned long long, admit `^=`
+and `*=` with an already admitted integer RHS. Read the old LHS value,
+evaluate the RHS with its effects, update the selected slot and
+produce the assigned value (not an lvalue). Keep the emitter's
+existing evaluation order; it is not an order guarantee for unrelated
+C implementations. No other qword compound, dword target with a wide
+RHS, pointer, increment, array, global, aggregate or const write is
+admitted. The old first diagnostic wins on a bad target, a failing
+RHS parse or a non-integer RHS; old dword operations use their original
+narrow typing and emit the same bytes.
+
+**Substitution.** Let `A` be the captured address, `x = load64(A)`,
+and `y` the one RHS evaluation. Choose common type `T = UAC(L,R)`
+with the existing six integer identities. Both `T` and `L` have 64
+bits. Conversion of a dword RHS sign-extends signed `int` (the value
+must remain its signed value modulo 2^64), or zero-extends unsigned
+`int`. Conversion of either qword operand is bit-identical at this
+width. XOR is the pointwise XOR of the converted bits. For product,
+writing the converted mathematical operands as `X = a + k·2^64`
+and `Y = b + j·2^64` gives
+`XY = ab + (aj+bk+kj·2^64)·2^64`; the observed low 64 bits are
+`ab mod 2^64`. Signed multiplication has a C result only in the
+representable range. Tests do not execute signed overflow or rely
+on out-of-range conversion to a signed LHS. On the pinned two's
+complement target the stored word and the result word are identical
+at this width; the result still has **LHS type**. A signed-long
+result compared with `-1L` distinguishes that from an erroneous
+unsigned common result even when the result is only `8` or `9`.
+
+**Work model and witness.** For an arbitrary dynamic slot in the
+current frame model, an implementation which never consumes its
+old value cannot distinguish two executions differing in a bit of
+`x`: fixed XOR preserves every changed bit, and multiplication by
+an odd RHS permutes the words modulo 2^64. An old nonzero/odd value
+provides the same RHS discriminator; omitting or duplicating an
+independent RHS call also changes an observed call count. Unless the
+new value is published to the slot, a later read can still distinguish
+an update whose result differs from `x`. This gives one necessary
+old-value acquisition, one RHS evaluation with its effects, and one
+logical update under the stated model. It does not require a machine
+load if the value is already held, mandate spilling, or rule out
+an instruction combining memory read and update.
+
+The parser retains the common type in the already-zeroed
+`A_ASSIGN.value` only on admitted qword nodes. It needs no extra
+token, AST node, lookup, scan, or expanded RHS. The emitter shares
+one `A_ASSIGN` capture/update path and existing conversion and
+binary op. In the current register convention the acquired
+`48 8b 02` loads RAX from the saved designator; `48 31 c8` or
+`48 0f af c1` updates in RAX after restoring the old value in RCX;
+`48 89 02` stores RAX at the restored address. No qword store
+is duplicated to produce the assignment result. The two `h >> 32`
+source expressions in `mix` have their own RHS reads; the single
+captured LHS load is not a claim that these RHS reads were eliminated.
+The new admission predicate and field update add bounded compiler
+work. Neither this obligation nor the target encodings prove a
+global instruction count or compiler/runtime wall-time gain.
+
+**Replay.** Run `test/headers/qword_updates.py` and the existing Chrome
+Worker harness using `QWORD_UPDATES_ORACLE_ARTIFACTS` as in the README.
+The fixture seals the 107 unchanged source bytes from zoxide's
+`mix`, the original `u64` declaration, and the appended wrapper
+separately. Pinned GCC 16.2 validates linked values and GNU Make
+4.4.1 verifies the quoted-header edit/restore rebuild set. Independent
+integer oracles and decoded ELF check the local direct call (no
+relocation), all 64 one-hot inputs and mixed words, 48
+typed operator/operand combinations, once-only nested and peer
+effects, signed/unsigned dword transfer, and stores/results. Ordinary
+dword compound/index evaluation uses an exact predecessor ELF
+control; refusal fixtures check prior concrete diagnostics and
+preserve the previous CLI object/depfile and owned Worker bytes.
+This is not compilation of the entire zoxide translation unit.

@@ -230,7 +230,6 @@ driver.o: driver.c word.h
     for snippet,msg,gcc_status in (
         ('long f(long x){x/=7;return x;}', 'outside scalar transport',0),
         ('unsigned long f(unsigned long x){x%=3;return x;}', 'outside scalar transport',0),
-        ('unsigned long f(unsigned long x){x*=2;return x;}', 'outside scalar transport',0),
         ('unsigned long f(unsigned long x){return x*4294967296ULL;}', 'integer literal outside',0),
         ('void v(void);int f(void){return v()*1;}', 'expected an integer value',1),
     ):

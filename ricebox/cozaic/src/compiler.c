@@ -910,11 +910,18 @@ static U32 expression(Build*x,U32 min){
         }
         U32 b=expression(x,p+(p!=1));
         if(p==1){
+            const U32 ty=ast[n].ty;
             if(!writable(n))fail(tok[pos].offset,"assignment needs a writable lvalue");
-            if(agg(ast[n].ty)&&k!='=')fail(tok[pos].offset,"compound assignment only for integers");
-            if(k!='='){integer32(n);integer32(b);}
-            matches(b,ast[n].ty);
-            n=op_ast(A_ASSIGN,k,ast[n].ty,n,b,0);
+            if(agg(ty)&&k!='=')fail(tok[pos].offset,"compound assignment only for integers");
+            const int wide=(k==T_XOR_EQ||k==T_MUL_EQ)&&ast[n].kind==A_VAR&&wide_integer(ty)&&
+                           b&&value_integer(ast[b].ty);
+            if(!wide){
+                if(k!='='){integer32(n);integer32(b);}
+                matches(b,ty);
+            }
+            const U32 common=wide&&!errmsg?usual_integer_type(ty,ast[b].ty):0;
+            n=op_ast(A_ASSIGN,k,ty,n,b,0);
+            if(n&&common)ast[n].value=common;
         }else{
             const U32 left=ast[n].ty,right=ast[b].ty;
             integer_scalar(n);integer_scalar(b);
@@ -1205,15 +1212,22 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         return;
     }
     case A_ASSIGN:{
+        /* A wide ^= or *= retains the common operand type, not a
+         * second assignment tree. Capture the slot and old value
+         * once, then store at the LHS width after the shared binop.
+         * LOWER-BOUND.md, Bounded automatic qword compound updates. */
+        const U32 common=n->value;
+        const int wide=common!=0;
         address(x,b,a,depth);push(x,b,2);
-        if(k!='='){op2(b,0x8b,0x02);push(x,b,0);}
-        if(k=='=')emit_as(x,b,c,n->ty,depth+1,1);
+        if(k!='='){word_op(b,0x8b,0x02,wide);push(x,b,0);}
+        if(k=='='||wide)emit_as(x,b,c,wide?common:n->ty,depth+1,k=='=');
         else emit(x,b,c,depth+1);
         if(k!='='){
-            U32 op=compound(k);
-            pop(x,b,1);binop(b,op,(op==T_SHL||op==T_SHR?ast[a].ty:convert(ast[a].ty,ast[c].ty))==TY_UINT,0);
+            const U32 op=compound(k);
+            const U32 ty=op==T_SHL||op==T_SHR?ast[a].ty:wide?common:convert(ast[a].ty,ast[c].ty);
+            pop(x,b,1);binop(b,op,unsigned_integer(ty),wide);
         }
-        pop(x,b,2);if(qword_object(n->ty))put(b,0x48);op2(b,0x89,0x02);
+        pop(x,b,2);word_op(b,0x89,0x02,qword_object(n->ty));
         return;
     }
     case A_CHANGE:

@@ -1214,6 +1214,37 @@ async function main(){
    const record=JSON.parse(fs.readFileSync(p.join(localConst,'native.json'),'utf8'));
    results.localConst={...record,workerLinked:true,heldAcrossRejectAndRestore:true};
   }
+  const qwordUpdates=process.env.QWORD_UPDATES_ORACLE_ARTIFACTS;
+  if(qwordUpdates){
+   const {cases,replay}=preprocessingCases(qwordUpdates), byName=new Map(cases.map(x=>[x.name,x]));
+   const ask=(name,hold=false)=>replay(byName.get(name),hold);
+   const base=await ask('header',true), resultsByName=new Map();
+   for(const c of cases)if(c.name!=='header')resultsByName.set(c.name,await replay(c));
+   const restored=await ask('header'), read=name=>Buffer.from(resultsByName.get(name).owned);
+   const held=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+   if(!held.equals(Buffer.from(base.owned))||!held.equals(Buffer.from(restored.owned))||
+      !held.equals(read('mix'))||held.equals(read('edited'))||base.text!==restored.text)
+    throw Error('qword update replay lost a prior object or retained a stale header');
+   for(const [name,driver,args] of [
+       ['mix','mix-driver',[]],['edited','mix-driver',['edited']],['matrix','matrix-driver',[]],
+       ['effects','effect-driver',[]],['dword','dword-driver',[]],['double','double-driver',[]]]){
+    const object=p.join(out,'qword-'+name+'.o'), exe=p.join(out,'verify-qword-'+name);
+    fs.writeFileSync(object,read(name));
+    cp.execFileSync(process.env.CC||'cc',[p.join(qwordUpdates,driver+'.o'),object,'-o',exe]);
+    cp.execFileSync(exe,args);
+    if(name==='edited'){
+     const wrong=cp.spawnSync(exe,[]);
+     if(wrong.status!==1)throw Error('valid source edit was not detected by stock mix oracle');
+    }
+   }
+   const relay=p.join(out,'qword-relay.o'), reverse=p.join(out,'verify-qword-reverse');
+   fs.writeFileSync(relay,read('relay'));
+   cp.execFileSync(process.env.CC||'cc',[p.join(qwordUpdates,'reverse-driver.o'),relay,
+      p.join(qwordUpdates,'mix','gcc.o'),'-o',reverse]);
+   cp.execFileSync(reverse);
+   const record=JSON.parse(fs.readFileSync(p.join(qwordUpdates,'native.json'),'utf8'));
+   results.qwordUpdates={...record,workerLinked:true,heldAcrossRejectAndRestore:true};
+  }
   const staticInline=process.env.STATIC_INLINE_ORACLE_ARTIFACTS;
   if(staticInline){
    const {cases,replay}=preprocessingCases(staticInline), byName=new Map(cases.map(x=>[x.name,x]));

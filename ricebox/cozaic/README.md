@@ -156,6 +156,9 @@ python3 ricebox/cozaic/test/headers/lp64_long_long.py \
 python3 ricebox/cozaic/test/headers/local_const.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-local-const/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/local-const"
+python3 ricebox/cozaic/test/headers/qword_updates.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-qword-updates/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --results "$out/qword-updates"
 python3 ricebox/cozaic/test/headers/static_inline.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-static-inline/cozaic \
   --baseline-core /path/to/pre-static-inline/src/compiler.c \
@@ -183,6 +186,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   LP64_DIVISION_ORACLE_ARTIFACTS="$out/lp64-division" \
   LP64_LITERAL_ORACLE_ARTIFACTS="$out/lp64-literal-suffix" \
   LOCAL_CONST_ORACLE_ARTIFACTS="$out/local-const" \
+  QWORD_UPDATES_ORACLE_ARTIFACTS="$out/qword-updates" \
   STATIC_INLINE_ORACLE_ARTIFACTS="$out/static-inline" \
   LP64_LONG_LONG_ORACLE_ARTIFACTS="$out/lp64-long-long" \
   LP64_UNARY_ORACLE_ARTIFACTS="$out/lp64-unary-sign" \
@@ -389,8 +393,13 @@ For a defined input, the quotient truncates toward zero and the
 remainder is the dividend minus the quotient times the divisor.
 Zero divisors and the signed minimum divided by minus one are not
 defined for either operator. Negating the signed minimum is also
-outside defined C. Long compound assignments, increments/decrements
-and explicit casts remain unsupported, as do long conditional
+outside defined C. Modifiable automatic qword scalars (including
+parameters) admit `^=` and `*=` with an existing integer RHS. Each
+uses the usual arithmetic conversions and returns the converted
+LHS value, not an lvalue. The test compiles the unchanged `mix`
+definition extracted from `ricebox/you/src/zoxide.c`. Other long
+compound assignments, increments/decrements and explicit casts remain
+unsupported, as do long conditional
 result arms, wider literal payloads, globals, arrays, aggregate fields and
 other type spellings. This does not compile all of `word.h`.
 
