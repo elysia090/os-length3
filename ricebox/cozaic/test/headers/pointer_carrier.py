@@ -17,11 +17,11 @@ from elfcheck import read_et_rel, section_bytes
 from words import decode_text
 
 p=argparse.ArgumentParser(description=__doc__)
-for name in ('compiler','baseline','local-baseline','reference-root','results'):
+for name in ('compiler','baseline','local-baseline','uchar-baseline','reference-root','results'):
     p.add_argument('--'+name,required=True,type=Path)
 a=p.parse_args()
-cli,old,public_old,root,out=(getattr(a,k).resolve() for k in
-                            ('compiler','baseline','local_baseline','reference_root','results'))
+cli,old,public_old,local_old,root,out=(getattr(a,k).resolve() for k in
+    ('compiler','baseline','local_baseline','uchar_baseline','reference_root','results'))
 out.mkdir(parents=True,exist_ok=True)
 env={**os.environ,'LC_ALL':'C','SOURCE_DATE_EPOCH':'1700000000'}
 for k in ('CPATH','C_INCLUDE_PATH','DEPENDENCIES_OUTPUT','MAKEFLAGS','MAKEFILES','MFLAGS',
@@ -61,11 +61,12 @@ rows,links=[],[]
 opts=['-MMD','-c','unit.c']
 read=lambda d,k:(d/k).read_bytes()
 erase=lambda src:re.sub(rb'\bconst\s+char\s*\*',b'unsigned long ',src)
+char_shape=lambda src:re.sub(rb'\bconst\s+(?:unsigned\s+char|u8|leaf)\s*\*',b'const char *',src)
 full_output=b'64 RDX pointers, 256 register/stack swaps, 256 scalar effects, high distinct same-content buffers and null OK\n'
 actual={}
 
 
-def admit(name,files,*,modes=(0,),locate=None,reference_flags=()):
+def admit(name,files,*,modes=(0,),locate=None,reference_flags=(),shape=erase,shape_compiler=old):
     d=out/name
     write(d,files)
     pp=run([cli,'-E','-P','unit.c'],d,settings=strict).stdout
@@ -78,11 +79,11 @@ def admit(name,files,*,modes=(0,),locate=None,reference_flags=()):
         run([*ref,f'-O{mode}','-Wall','-Wextra','-Werror',*reference_flags,*opts,
              '-MT','unit.o','-MF','ref.d','-o',f'gcc{mode}.o'],d)
         assert read(d,'ref.d')==dep
-    # These old integer objects are byte/shape references only. Never link
-    # them to a pointer prototype or execute them as pointer programs.
+    # Permute only the ABI carrier's source spelling in this old shape
+    # reference. Never link it to an incompatible prototype.
     carrier=d/'unlinked-carrier'
-    write(carrier,{k:erase(v) for k,v in files.items()})
-    run([old,*opts],carrier,settings=strict)
+    write(carrier,{k:shape(v) for k,v in files.items()})
+    run([shape_compiler,*opts],carrier,settings=strict)
     assert read(d,'unit.o')==read(carrier,'unit.o') and read(carrier,'unit.d')==dep
     row=dict(name=name,inputs=list(files),pp='unit.i',object='unit.o')
     if locate:
@@ -496,7 +497,6 @@ local_refusals=[
  ('local-static-proto','@static void f(const char *p);',old_static,True),
  ('local-array','static inline void f(@const char *p[2]){}',legacy,True),
  ('local-dbl-pointer','static inline void f(@const char **p){}',legacy,True),
- ('local-other-pointer','static inline void f(@const unsigned char *p){}',legacy,True),
  ('local-main','static inline int @main(const char *p){return 0;}','static inline main is outside subset',True),
  ('local-old-pair','struct P{int x,y;};static inline void f(@struct P p){}',
   'static inline functions require scalar parameters',True),
@@ -514,17 +514,199 @@ local_refusals=[
 for name,marked,reason,same in local_refusals:
     _,row=rejected(name,marked,reason,exact_old=public_old if same else None)
     rows.append(row)
+promoted,row=rejected('local-other-pointer','static inline void f(@const unsigned char *p){}',
+                      legacy,compiler=local_old,exact_old=public_old)
+assert sha(promoted['bad.h'])=='6f233d6fbe8e299e14974952f1142a2ddd20f0327d0a6b5d88dc7dc83b56678b'
+assert sha(promoted['unit.c'])=='768fb1b78b3345201fca7be13fbc7816a2cc1df2718955e12176461f3555634a'
+assert sha(read(out/'local-other-pointer','unit.d'))=='ef344d4e389229fe45266a9f15ad00939370e019ead4fb397976a8ac781e0033'
+assert row['error']==dict(file='bad.h',line=2,column=22,reason=legacy)
+(out/'local-other-pointer'/'old.err').write_text(f'bad.h:2:22: error: {legacy}\n')
+admit('migrated-local-other-pointer',promoted,shape=char_shape,shape_compiler=local_old,
+      reference_flags=('-Wno-unused-parameter','-Wno-unused-function'))
 local_result=dict(fixtures=len(rows)-start_rows,rejects=len(local_refusals),historicalAdmissions=2,
                   source=sha(original),object=sha(actual['local-original']),stack=sha(actual['local-stack']),
                   originForwards=28,localSlotSeven=28,publicCollisions=28,exactInlineTwin=True,
                   localCalls=local_calls,workerPlannedLinks=len(links)-start_links,oneByteHeaderEdit=True)
 
+uchar_rows,uchar_links=len(rows),len(links)
+uchar_shape=dict(shape=char_shape,shape_compiler=local_old)
+otter=(here.parents[2]/'otter/src/otter.c').read_bytes()
+typedefs=(b'typedef unsigned long u64;\n'
+          b'typedef unsigned int u32;\n'
+          b'typedef unsigned char u8;\n')
+forward=b'static void first_line(const u8 *s, u64 n, u32 k) { if (!k) say_n(s, n); }\n'
+typed_bridge=b'void say_n(const u8 *s, u64 n)'
+assert all(word.count(line)==1 for line in typedefs.splitlines(keepends=True))
+assert otter.count(forward)==otter.count(b'static '+typed_bridge+b' { put(s, n); }')==1
+# Authentic first_line only. The bridge is a typed observer, not put.
+uchar_original=typedefs+typed_bridge+b';\n'+forward+b'''void line_entry(const u8 *s, u64 n, u32 k) { first_line(s, n, k); }
+'''
+assert len(uchar_original)==254 and sha(uchar_original)=='262140caab2065ed04184352fc742e5beda1d004d9b65496863bedd21afbd6bc'
+raw_source=uchar_original.replace(b'const u8 *',b'const unsigned char *')
+alias_source=(typedefs+b'typedef u8 byte;\ntypedef byte leaf;\n'+uchar_original[len(typedefs):]).replace(
+    b'const u8 *',b'const leaf *')
+for name,fixture,line,key in (
+    ('uchar-original',uchar_original,4,b'const u8 *s'),
+    ('uchar-raw',raw_source,4,b'const unsigned char *s'),
+    ('uchar-alias',alias_source,6,b'const leaf *s'),
+):
+    d=out/(name+'-old')
+    write(d,{'unit.c':fixture})
+    r=run([local_old,*opts],d,settings=strict,status=1)
+    assert not r.stdout and r.stderr==f'unit.c:{line}:12: error: {legacy}\n'.encode()
+    assert not list(d.glob('unit.[od]'))
+    (d/'old.err').write_bytes(r.stderr)
+    new_d=admit(name,{'unit.c':fixture},modes=(0,2),locate=(key,'unit.c',line,12),**uchar_shape)
+    assert read(new_d,'unit.i')==fixture
+stock_obj=actual['uchar-original']
+assert len(stock_obj)==1056 and sha(stock_obj)=='94f8f0a9ae0a41b714dc207acacb475f227c3bfd0453d79879b63921ce5079b7'
+assert stock_obj==actual['uchar-raw']==actual['uchar-alias']
+code,secs,syms,rels,ops=instructions(out/'uchar-original',{
+    0x1f:'8b 85 ec ff ff ff',0x2f:'0f 84 22 00 00 00',
+    0x39:'48 8b 85 f8 ff ff ff',0x44:'48 8b 85 f0 ff ff ff',
+    0x52:'e8 00 00 00 00',0x7c:'48 8b 85 f8 ff ff ff',
+    0x87:'48 8b 85 f0 ff ff ff',0xa1:'e8 5a ff ff ff',
+},['say_n'])
+assert next(s['info'] for s in secs if s['name']=='.symtab')==3
+assert [(s['name'],s['bind'],s['value']) for s in syms[2:]]==[
+    ('first_line',0,0),('say_n',1,0),('line_entry',1,0x59)]
+assert rels[0][0]==0x53
+
+uchar_derivative=uchar_original.replace(b'say_n(s, n);',b'say_n(s, n+ADDITION);')
+def uchar_header(edit):
+    return f'#define ADDITION {3 if edit else 0}u\r\n'.encode()+uchar_derivative.replace(b'\n',b'\r\n')
+for name,edit in (('uchar-header',False),('uchar-edited',True)):
+    admit(name,{'unit.c':quoted,'subject.h':uchar_header(edit)},
+          locate=(b'const u8 *s','subject.h',5,12),**uchar_shape)
+h0,h1=actual['uchar-header'],actual['uchar-edited']
+assert len(h0)==len(h1) and [(x,y) for x,y in zip(h0,h1) if x!=y]==[(0,3)]
+admit('uchar-wrong-branch',{'unit.c':uchar_original.replace(b'if (!k)',b'if (k)')},**uchar_shape)
+admit('uchar-wrong-length',{'unit.c':uchar_original.replace(b') say_n(s, n);',b') say_n(s, n+1UL);')},**uchar_shape)
+
+# Both nominal types in one signature; raw spelling agrees with its
+# compatible leaf typedef, not with a different opaque pointer.
+admit('uchar-dual',{'unit.c':typedefs+b'''void observe_plain(const char *, u64);
+void observe_byte(const u8 *, u64);
+void observe_both(const unsigned char *,const char *,u64);
+void observe_both(const u8 *a,const char *b,u64 n){
+    observe_byte((a),n);
+    observe_plain((b),n);
+}
+'''},modes=(0,2),**uchar_shape)
+(out/'uchar-dual-driver.c').write_text('''void observe_both(const unsigned char *,const char *,unsigned long);
+static const unsigned char u[]={0xfa,0};
+static const char c[]="c";
+static int hits,err;
+void observe_byte(const unsigned char *p,unsigned long n){
+  if(p!=u||n!=0xf234abcdef054321UL||hits++!=0)++err;
+}
+void observe_plain(const char *p,unsigned long n){
+  if(p!=c||n!=0xf234abcdef054321UL||hits++!=1)++err;
+}
+int main(void){observe_both(u,c,0xf234abcdef054321UL);return err||hits!=2;}
+''')
+run([*ref,'-O2','-Wall','-Wextra','-Werror','-c',out/'uchar-dual-driver.c'])
+run([*ref,'-O2','-Wall','-Wextra','-Werror','-c',here/'pointer_uchar_driver.c','-o','uchar-driver.o'])
+uchar_output=b'28 calls and 112 skips; live high32 equal-byte distinct unsigned-char pointers, null, and full u64 tags OK\n'
+(out/'uchar.stdout').write_bytes(uchar_output)
+for label in ('uchar-original','uchar-raw','uchar-alias','uchar-header','uchar-edited'):
+    link(label,[label],driver='uchar-driver',stdout='uchar.stdout',args=['edited'] if label=='uchar-edited' else [])
+    if label in ('uchar-original','uchar-raw','uchar-alias'):
+        for mode in (0,2):
+            link(f'{label}-gcc{mode}',[],[f'{label}/gcc{mode}.o'],driver='uchar-driver',
+                 stdout='uchar.stdout',worker=False)
+for label in ('uchar-wrong-branch','uchar-wrong-length'):
+    link(label,[label],driver='uchar-driver',stdout='empty.stdout',status=5)
+    link(label+'-gcc',[],[f'{label}/gcc0.o'],driver='uchar-driver',stdout='empty.stdout',status=5,worker=False)
+link('uchar-dual',['uchar-dual'],driver='uchar-dual-driver',stdout='empty.stdout')
+for mode in (0,2):
+    link(f'uchar-dual-gcc{mode}',[],[f'uchar-dual/gcc{mode}.o'],driver='uchar-dual-driver',stdout='empty.stdout',worker=False)
+make_rebuild(uchar_header,b'int unrelated(void){return 7;}\n','uchar-driver',uchar_output,h0,h1)
+
+uarg='expected matching const unsigned char * argument'
+uchar_refusals=[
+ ('uchar-char-prototype','void f(const char *);void @f(const unsigned char *);','conflicting parameter type',False,True),
+ ('uchar-byte-prototype','typedef unsigned char u8;void f(const u8 *);void @f(const char *);',
+  'conflicting parameter type',False,True),
+ ('uchar-to-char','void g(const char *);void f(const unsigned char *p){g(p@);}',wrong,False,True),
+ ('uchar-from-char','void g(const unsigned char *);void f(const char *p){g(p@);}',uarg,False,True),
+ ('uchar-from-long','void g(const unsigned char *);void f(unsigned long p){g(p@);}',uarg,False,True),
+ ('uchar-from-null-constant','void g(const unsigned char *);void f(void){g(0UL@);}',uarg,False,False),
+ ('uchar-from-pair','struct P{int a,b;};void g(const unsigned char *);void f(struct P p){g(p@);}',uarg,False,True),
+ ('uchar-to-int','void g(unsigned long);void f(const unsigned char *p){g(p@);}',integer,False,True),
+ ('uchar-signed','void f(@const signed char *p);',legacy,True,False),
+ ('uchar-signed-alias','typedef signed char u8;void f(@const u8 *p);',legacy,True,False),
+ ('uchar-short','void f(@const unsigned short *p);',legacy,True,False),
+ ('uchar-short-alias','typedef unsigned short u8;void f(@const u8 *p);',legacy,True,False),
+ ('uchar-long-alias','typedef unsigned long u8;void f(@const u8 *p);',legacy,True,False),
+ ('uchar-pair-alias','typedef struct P{int x,y;} u8;void f(@const u8 *p);',legacy,True,False),
+ ('uchar-alias-late','void f(@const u8 *p);typedef unsigned char u8;',legacy,True,True),
+ ('uchar-ordinary','int u8=1;void f(@const u8 *p);',legacy,True,True),
+ ('uchar-cannot-shadow-typedef','typedef unsigned char u8;void f(const u8 *@u8){}',
+  'a typedef name cannot be shadowed in this subset',False,False),
+ ('uchar-void','void f(@const void *p);',legacy,True,False),
+ ('uchar-array','void f(@const unsigned char *p[2]);',legacy,True,False),
+ ('uchar-outer-const','void f(@const unsigned char *const p);',legacy,True,False),
+ ('uchar-star','void f(@const unsigned char **p);',legacy,True,False),
+ ('uchar-local-proto','static inline void f(const unsigned char *p)@;',
+  'static inline requires a function definition',False,False),
+ ('uchar-main','int main(@const unsigned char *p){return 0;}',
+  'const unsigned char * parameters are outside the main entry-point subset',False,False),
+ ('uchar-late-callee','void f(const unsigned char *p){@g(p);} void g(const unsigned char *p){}',
+  'pointer forwarding requires a visible function declaration',False,True),
+ ('uchar-write','void f(const unsigned char *p){p=1@;}',writable,False,False),
+ ('uchar-discard','void f(const unsigned char *p){(p)@;}',
+  'const unsigned char * values may only be forwarded as call arguments',False,False),
+ ('uchar-deref','void f(const unsigned char *p){@*p;}','unsupported or missing expression',False,False),
+ ('uchar-truth','void f(const unsigned char *p){if(p@)return;}',integer,False,False),
+ ('uchar-return','unsigned long f(const unsigned char *p){return p@;}',integer,False,True),
+ ('uchar-return-type','const @unsigned char *f(void);',
+  'narrow integer types are supported only in scalar typedef declarations',True,False),
+ ('uchar-cast-target','typedef unsigned char u8;unsigned long f(unsigned long x){return (@const u8 *)x;}',
+  legacy,True,False),
+ ('uchar-lex-first','void f(const unsigned char *p){@float x;}',
+  'C keyword outside the implemented grammar',True,False),
+ ('uchar-pp-first','void f(const unsigned char *p){}\n#@error sentinel',
+  'unsupported preprocessing directive',True,False),
+]
+uchar_refusals.extend((f'uchar-end-{i}',prefix+'void f(@'+tail,legacy,True,False)
+ for i,(prefix,tail) in enumerate((
+     ('','const'),('','const unsigned'),('','const unsigned char'),('','const unsigned char *'),
+     ('','const unsigned char *p'),('typedef unsigned char u8;','const u8 *p'),
+ )))
+for name,marked,reason,same,refusal in uchar_refusals:
+    _,row=rejected(name,marked,reason,exact_old=local_old if same else None,ref_reject=refusal)
+    rows.append(row)
+
+# Same path, same length, same use coordinates: terminal type or presence
+# of the typedef is authoritative, never a retained previous decision.
+head=uchar_header(False)
+needle=b'typedef unsigned char u8;'
+for name,replacement in (('uchar-rebound-signed',b'typedef signed   char u8;'),
+                         ('uchar-rebound-absent',b' '*len(needle))):
+    bad=head.replace(needle,replacement)
+    assert bad!=head and len(bad)==len(head) and bad.index(b'const u8 *s')==head.index(b'const u8 *s')
+    d=out/name
+    dep=b'unit.o: unit.c subject.h\n'
+    files={'unit.c':quoted,'subject.h':bad}
+    write(d,{**files,'unit.o':h0,'unit.d':dep})
+    reject=run([cli,*opts],d,settings=strict,status=1)
+    assert not reject.stdout and reject.stderr==f'subject.h:5:12: error: {legacy}\n'.encode()
+    assert read(d,'unit.o')==h0 and read(d,'unit.d')==dep
+    assert not list(d.glob('.cozaic-*.tmp'))
+    rows.append(dict(name=name,inputs=list(files),phase='object',
+                     error=dict(file='subject.h',line=5,column=12,reason=legacy)))
+
+uchar_result=dict(fixtures=len(rows)-uchar_rows,rejects=len(uchar_refusals)+2,historicalAdmissions=1,
+                  source=sha(uchar_original),object=sha(stock_obj),invocations=140,selectedCalls=28,
+                  skips=112,fullLengthTags=7,distinctLiveHigh32=True,exactRawAliasTwins=True,
+                  bothWrongValueControls=True,workerPlannedLinks=len(links)-uchar_links)
 record=dict(fixtures=start_rows,rejects=len(unchanged)+len(new),exactOldRejections=len(unchanged),
             original=sha(source),object=sha(actual['original']),stack=sha(actual['stack']),
             rdx=64,registerStackPairs=256,scalarEffects=256,distinctLiveEqualBytes=True,
             high32Present=True,acceptsIncomingNull=True,linkCombinations=9,oldShapeEqual=True,
             swapDetected=True,make='4.4.1',gcc=version,stackCap=16,selectiveHeaderRebuild=True,
-            local=local_result)
+            local=local_result,uchar=uchar_result)
 for filename,content in (('native.json',record),('manifest.json',rows),('links.json',links)):
     (out/filename).write_text(json.dumps(content,indent=2)+'\n')
 print(json.dumps(record))

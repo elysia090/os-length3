@@ -1440,6 +1440,15 @@ async function main(){
    if(!localHeld.equals(Buffer.from(local.owned))||!localHeld.equals(Buffer.from(localRestore.owned))||
       localHeld.equals(Buffer.from(localEdit.owned))||local.text!==localRestore.text)
     throw Error('local pointer carrier replay lost prior owned output or retained stale origin');
+   const uchar=await replay(byName.get('uchar-header'),true);
+   for(const name of ['uchar-rebound-signed','uchar-rebound-absent'])await replay(byName.get(name));
+   const ucharEdit=await replay(byName.get('uchar-edited'));
+   const ucharRestore=await replay(byName.get('uchar-header'));
+   await replay(byName.get('local-original')); // plain char after restored U8
+   const ucharHeld=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+   if(!ucharHeld.equals(Buffer.from(uchar.owned))||!ucharHeld.equals(Buffer.from(ucharRestore.owned))||
+      ucharHeld.equals(Buffer.from(ucharEdit.owned))||uchar.text!==ucharRestore.text)
+    throw Error('unsigned-char pointer replay retained a stale typedef or lost an owned result');
    const links=JSON.parse(fs.readFileSync(p.join(pointerCarrier,'links.json'),'utf8'));
    for(const {name,cases:names,references,driver,args,status,stdout} of links){
     const exe=p.join(out,'verify-pointer-'+name);
@@ -1452,11 +1461,15 @@ async function main(){
    }
    const record=JSON.parse(fs.readFileSync(p.join(pointerCarrier,'native.json'),'utf8'));
    const localLinks=links.filter(x=>x.driver==='local-driver').length;
-   if(cases.length!==record.fixtures+record.local.fixtures||
-      localLinks!==record.local.workerPlannedLinks||links.length-localLinks!==record.linkCombinations)
+   const ucharLinks=links.filter(x=>x.driver.startsWith('uchar-')).length;
+   if(cases.length!==record.fixtures+record.local.fixtures+record.uchar.fixtures||
+      localLinks!==record.local.workerPlannedLinks||ucharLinks!==record.uchar.workerPlannedLinks||
+      links.length-localLinks-ucharLinks!==record.linkCombinations)
     throw Error('pointer carrier proof coverage differs');
-   results.pointerCarrier={...record,workerLinked:links.length-localLinks,
-    heldAcrossRejectAndRestore:true,local:{...record.local,workerLinked:localLinks,heldAcrossRejectAndRestore:true}};
+   results.pointerCarrier={...record,workerLinked:links.length-localLinks-ucharLinks,
+    heldAcrossRejectAndRestore:true,
+    local:{...record.local,workerLinked:localLinks,heldAcrossRejectAndRestore:true},
+    uchar:{...record.uchar,workerLinked:ucharLinks,heldAcrossRejectAndRestore:true}};
   }
   const longLong=process.env.LP64_LONG_LONG_ORACLE_ARTIFACTS;
   if(longLong){

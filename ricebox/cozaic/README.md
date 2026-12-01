@@ -175,6 +175,7 @@ python3 ricebox/cozaic/test/headers/static_definitions.py \
 python3 ricebox/cozaic/test/headers/pointer_carrier.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-pointer-carrier/cozaic \
   --local-baseline /path/to/pre-local-pointer-carrier/cozaic \
+  --uchar-baseline /path/to/pre-unsigned-char-pointer/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/pointer-carrier"
 python3 ricebox/cozaic/test/headers/lp64_unary_sign.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
@@ -360,11 +361,13 @@ local-function prototypes or redeclarations, aggregate signatures,
 and function pointers are outside that linkage slice. No inlining
 or unused-body elimination is guaranteed.
 
-A file-scope fixed-arity function other than `main` can declare a parameter
-with the exact type spelling `const char *` in the existing public
+A file-scope fixed-arity function other than `main` can declare an opaque
+parameter `const char *` or `const unsigned char *` in the existing public
 declaration and `static` definition forms, including `static inline`.
-Its value can only be
-forwarded to an exactly matching parameter of a named function with a
+The latter also accepts `const` followed by a visible scalar typedef
+for `unsigned char`, then `*`. These are distinct pointer types, not
+new narrow integer value types. A parameter value can only be forwarded
+to an exactly matching parameter of a named function with a
 visible declaration. The same SysV eight-byte carrier works through
 registers and stack, independently of the compiler host, without giving
 the pointer an integer rank or conversion. A native caller can supply a
@@ -376,6 +379,9 @@ external test bridge, not the whole preprocessor module. The unchanged
 replaced by an exactly typed observation stub. The local function must
 be defined before use; its direct call and ELF local symbol use the
 existing internal-linkage route. This is not a build of all rg.
+The unchanged Otter `first_line` with its ordinary `u8` typedef works
+against a typed `say_n` observation stub. This does not include the
+real `say_n` body, `put` or its `const void *` conversion.
 
 One prefix `const` is supported on initialized automatic scalar integer
 declarations in a block or `for` initializer. Every comma declarator

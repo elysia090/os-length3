@@ -5961,3 +5961,43 @@ one external PLT32 relocation, local/public name collision, exact
 static/inline twins and header edit/restore. The prior two refused
 static examples keep their historical failures and held files, and
 their identical sources now pass as positive tests.
+
+**Unsigned-char pointee identity.** A second distinct opaque
+parameter type admits only `const unsigned char *` or `const` plus
+a visible `unsigned char` scalar typedef and `*`. A raw `char`,
+raw `unsigned char`, and typedef candidate have one shared
+star/name/delimiter proof. Each lookahead follows an already live
+token. Only a fully shaped typedef candidate needs a binding
+lookup: `const T *` must distinguish the same visible name bound
+to `unsigned char` versus `signed char`, a different width or a
+missing type. Reuse the existing terminal typedef identity once,
+with no new scan, copy, cache or retained row. Raw forms need no
+typedef lookup. The fixed candidate shape and existing table
+are not claims of an optimal symbol-table lookup algorithm.
+
+The two types have the same frame/argument width and the same
+blocked operations, but nominal equality is exact. In particular
+`const char *` and `const unsigned char *` cannot substitute for
+one another in an ordinary call or prototype. The family check applies to the carrier and fences,
+not integer rank or return/storage permissions. Neither the
+frontend grammar nor the emitted object creates a pointer
+conversion or reads pointed-to data.
+
+The exact Otter `first_line` definition forwards `(p,n)` to
+the test peer iff `k=0`. Without an established fact about bit
+`j` of `k`, discarding it cannot distinguish zero from `2^j`.
+The existing dword guard skips the selected-arm loads and
+external call for any nonzero `k`; on the selected edge the
+two full frame words supply pointer identity and length.
+Observed ABI words, prologue/staging, and elapsed time remain
+separate. The compiled original, raw-spelling twin and chained
+typedef twin match one prior *unlinked* plain-char shape
+object; none of those unlike prototypes enter an actual link.
+Typed GCC peers test exact identity and lengths with both
+pointer kinds, live distinct equal-byte buffers, null, full
+u64, and 28 calls/112 skips per main witness. Valid wrong
+branch and length mutations are both detected. Use the same
+native and Worker pointer suite to check historical output,
+same-size typedef edit/missing/restore and Make dependency
+behavior. This does not run the real `say_n` implementation or
+its call to a `const void *` parameter.

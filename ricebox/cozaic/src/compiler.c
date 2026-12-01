@@ -25,10 +25,10 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
 
 /* Target LP64, independent of the C host. Runtime integers encode
  * (rank << 1) | unsigned; long and long long share width, not identity.
- * Pairs, declaration-only narrow identities and the opaque parameter
- * type occupy disjoint ranges. */
+ * Pairs, declaration-only narrow identities and the two opaque
+ * parameter types occupy disjoint ranges. */
 enum { TY_INT=0,TY_UINT,TY_LONG,TY_ULONG,TY_LLONG,TY_ULLONG,TY_VOID,TY_PAIR,
-       TY_S8=TY_PAIR+LIM_PAIR,TY_U8,TY_S16,TY_U16,TY_PCONST_CHAR };
+       TY_S8=TY_PAIR+LIM_PAIR,TY_U8,TY_S16,TY_U16,TY_PCONST_CHAR,TY_PCONST_UCHAR };
 enum { T_END=0,T_ID=256,T_NUMBER,T_INT,T_UNSIGNED,T_VOID,T_RETURN,T_IF,T_ELSE,T_WHILE,T_FOR,T_CONST,
        T_BREAK,T_CONTINUE,T_EXTERN,T_TYPEDEF,T_STRUCT,T_LOG_AND,T_LOG_OR,T_EQ,T_NE,T_LE,T_GE,T_SHL,T_SHR,T_INC,T_DEC,
        T_ADD_EQ,T_SUB_EQ,T_MUL_EQ,T_DIV_EQ,T_REM_EQ,T_AND_EQ,T_OR_EQ,T_XOR_EQ,T_SHL_EQ,T_SHR_EQ,T_ENUM,
@@ -292,8 +292,9 @@ static int agg(U32 type){return type-TY_PAIR<LIM_PAIR;}
 static int value_integer(U32 type){return type<=TY_ULLONG;}
 static int wide_integer(U32 type){return type-TY_LONG<WIDE_TYPES;}
 static int unsigned_integer(U32 type){return type&1u;} /* admitted integer only */
+static int opaque_pointer(U32 type){return type-TY_PCONST_CHAR<=TY_PCONST_UCHAR-TY_PCONST_CHAR;}
 /* SysV carrier width does not give a pointer integer rank or operations. */
-static int qword_scalar(U32 type){return wide_integer(type)||type==TY_PCONST_CHAR;}
+static int qword_scalar(U32 type){return wide_integer(type)||opaque_pointer(type);}
 static int qword_object(U32 type){return qword_scalar(type)||agg(type);}
 static int names(U32 a,U32 b){return same(tok[a].offset,tok[a].len,tok[b].offset,tok[b].len);}
 static U32 tag_type(U32 use){
@@ -337,6 +338,24 @@ static U32 scalar_type(U32 k,U32 start){
     take(T_INT);
     return uns?TY_UINT:TY_INT;
 }
+static U32 const_pointer_parameter(void){
+    const U32 base=pos,k=cur();
+    U32 at=base,ty=TY_PCONST_UCHAR;
+    if(k==T_CHAR)ty=TY_PCONST_CHAR;
+    else if(k==T_UNSIGNED){
+        if(tok[++at].kind!=T_CHAR)return NO_TYPE;
+    }else if(k!=T_ID)return NO_TYPE;
+    /* One tail proof, each lookahead after a live token. Resolve only
+     * a shaped typedef candidate using its existing visible binding.
+     * LOWER-BOUND.md, Opaque const char pointer parameters. */
+    if(tok[++at].kind!='*')return NO_TYPE;
+    const U32 next=at+1;
+    U32 tail=tok[next].kind;
+    if(tail==T_ID)tail=tok[next+1].kind;
+    if(tail!=','&&tail!=')')return NO_TYPE;
+    if(k==T_ID&&alias_type(base)!=TY_U8)return NO_TYPE;
+    pos=next;return ty;
+}
 enum TypeUse { TYPE_VALUE, TYPE_VALUE_OR_VOID, TYPE_SCALAR_TYPEDEF, TYPE_FUNCTION_PARAMETER };
 static U32 type_using(enum TypeUse use,U32 hint){
     const U32 start=pos;
@@ -345,14 +364,9 @@ static U32 type_using(enum TypeUse use,U32 hint){
         if(hint!=NO_TYPE){++pos;target=hint;}
     }else{
         if(take(T_CONST)){
-            /* A proven char/star and optional-name boundary admits only a
-             * parameter head. Each lookahead follows a live token.
-             * LOWER-BOUND.md, Opaque const char pointer parameters. */
-            if(use==TYPE_FUNCTION_PARAMETER&&cur()==T_CHAR&&tok[pos+1].kind=='*'){
-                const U32 next=pos+2;
-                U32 tail=tok[next].kind;
-                if(tail==T_ID)tail=tok[next+1].kind;
-                if(tail==','||tail==')'){pos=next;return TY_PCONST_CHAR;}
+            if(use==TYPE_FUNCTION_PARAMETER){
+                target=const_pointer_parameter();
+                if(target!=NO_TYPE)return target;
             }
             fail(tok[start].offset,"const-qualified automatic/parameter types outside subset");return TY_INT;
         }
@@ -654,10 +668,12 @@ static U32 declarations(void){
             if(n>=LIM_ARGS){fail(tok[pos].offset,"too many parameters");break;}
             const U32 param_at=pos;
             pt[n]=type(TYPE_FUNCTION_PARAMETER);pn[n]=cur()==T_ID?pos++:0;
-            if(pt[n]==TY_PCONST_CHAR&&tok[name].len==4&&word_equal(source+tok[name].offset,"main",4)){
-                fail(tok[param_at].offset,"const char * parameters are outside the main entry-point subset");break;
+            if(opaque_pointer(pt[n])&&tok[name].len==4&&word_equal(source+tok[name].offset,"main",4)){
+                fail(tok[param_at].offset,pt[n]==TY_PCONST_CHAR?
+                     "const char * parameters are outside the main entry-point subset":
+                     "const unsigned char * parameters are outside the main entry-point subset");break;
             }
-            if(local&&!value_integer(pt[n])&&pt[n]!=TY_PCONST_CHAR){
+            if(local&&!value_integer(pt[n])&&!opaque_pointer(pt[n])){
                 fail(tok[param_at].offset,"static inline functions require scalar parameters");break;
             }
             if(!errmsg&&pn[n]&&!unshadowed(pn[n]))break;
@@ -773,16 +789,18 @@ static void matches(U32 n,U32 ty){
 }
 static void matches_argument(U32 n,const Fn*f,U32 i,U32 call_site){
     const U32 ty=f->pty[i];
-    if(ty!=TY_PCONST_CHAR){matches(n,ty);return;}
+    if(!opaque_pointer(ty)){matches(n,ty);return;}
     if(!n||errmsg)return;
     /* The completed Fn table alone does not establish source visibility.
      * Matching the nominal type requires no conversion or extra value read. */
     if(f->name>call_site)fail(tok[call_site].offset,"pointer forwarding requires a visible function declaration");
-    else if(ast[n].ty!=ty)fail(tok[pos].offset,"expected matching const char * argument");
+    else if(ast[n].ty!=ty)fail(tok[pos].offset,ty==TY_PCONST_CHAR?
+                             "expected matching const char * argument":
+                             "expected matching const unsigned char * argument");
 }
 static int writable(U32 n){
     const N *v=ast+n;
-    return !v->op&&v->ty!=TY_PCONST_CHAR&&(v->kind==A_VAR||v->kind==A_INDEX||
+    return !v->op&&!opaque_pointer(v->ty)&&(v->kind==A_VAR||v->kind==A_INDEX||
            (v->kind==A_DATA&&!data[v->value].readonly)||
            (v->kind==A_MEMBER&&ast[v->ast1].kind==A_VAR));
 }
@@ -1372,7 +1390,10 @@ static BranchTest condition(Build*x,Buf*b){
 }
 static void expr_stmt(Build*x,Buf*b){
     na=0;U32 n=expression(x,1);
-    if(n&&ast[n].ty==TY_PCONST_CHAR)fail(tok[pos].offset,"const char * values may only be forwarded as call arguments");
+    if(n&&opaque_pointer(ast[n].ty))
+        fail(tok[pos].offset,ast[n].ty==TY_PCONST_CHAR?
+             "const char * values may only be forwarded as call arguments":
+             "const unsigned char * values may only be forwarded as call arguments");
     emit(x,b,n,0);
 }
 static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
