@@ -125,11 +125,11 @@ static U32 punct_size(const U8 *p,U32 a,U32 end){
     }
     return 1;
 }
-static int raw_token(Context *c,const U8*p,U32*pos,U32 end,Token*out){
+static int raw_token(Context *c,const U8*p,U32*pos,U32 end,Token*out,int logical){
     const U32 start=*pos;
     U32 a=start;
     for(;;){
-        a=space(p,a,end);
+        a=logical?logical_space(p,a,end):space(p,a,end);
         if(a==end||line_comment(p,a,end)){*pos=end;return 0;}
         if(!block_comment(p,a,end))break;
         const U32 stop=comment_end(p,a,end);
@@ -165,20 +165,20 @@ static void classify_use(Function *f,const Plan *p){
     else if(p->kind==STRINGIFIED)f->quoted|=bit;
     else f->used|=bit;
 }
-const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad){
+const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad,int logical){
     Function f={.first=nplans};
     Name params[NAMED_PARAMS];
     const U32 first=a;
     ++a;
     Context c={0};
     Token t;
-    if(!raw_token(&c,p,&a,end,&t)){
+    if(!raw_token(&c,p,&a,end,&t,logical)){
         *bad=c.reason?c.bad:a;return c.reason?c.reason:"expected ')' after function macro parameters";
     }
     if(!punct(t,')')){
         for(;;){
             if(ellipsis(t)){
-                if(!raw_token(&c,p,&a,end,&t)){
+                if(!raw_token(&c,p,&a,end,&t,logical)){
                     *bad=c.reason?c.bad:a;return c.reason?c.reason:"expected ')' after variadic macro ellipsis";
                 }
                 if(!punct(t,')')){*bad=t.origin;return "expected ')' after variadic macro ellipsis";}
@@ -192,19 +192,19 @@ const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad){
                 *bad=t.origin;return "duplicate function macro parameter";
             }
             params[f.signature++]=(Name){t.text,t.length}; /* variadic bit not yet set */
-            if(!raw_token(&c,p,&a,end,&t)){
+            if(!raw_token(&c,p,&a,end,&t,logical)){
                 *bad=c.reason?c.bad:a;return c.reason?c.reason:"expected ')' after function macro parameters";
             }
             if(punct(t,')'))break;
             if(ellipsis(t)){*bad=t.origin;return "GNU named variadic macro parameters are unsupported";}
             if(!punct(t,',')){*bad=t.origin;return "expected ',' or ')' after function macro parameter";}
-            if(!raw_token(&c,p,&a,end,&t)){
+            if(!raw_token(&c,p,&a,end,&t,logical)){
                 *bad=c.reason?c.bad:a;return c.reason?c.reason:"expected function macro parameter name";
             }
         }
     }
     U32 pending=0,tail_paste=0,sites=0;
-    while(raw_token(&c,p,&a,end,&t)){
+    while(raw_token(&c,p,&a,end,&t,logical)){
         const U32 op=t.origin;
         const int digraph=t.kind==PUNCT&&t.text[0]=='%'&&t.length>=2&&t.text[1]==':';
         if((t.kind==PUNCT&&t.text[0]=='#'&&t.length==2)||(digraph&&t.length==4)){
@@ -227,7 +227,7 @@ const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad){
         const U8 before=f.count?(t.flags&SPACE):0;
         const int quote=punct(t,'#')||digraph;
         if(quote&&pending){fail(&c,op,"direct '#' and '##' composition is unsupported");break;}
-        if(quote&&!raw_token(&c,p,&a,end,&t)){
+        if(quote&&!raw_token(&c,p,&a,end,&t,logical)){
             fail(&c,op,"macro '#' must precede a parameter");break;
         }
         if(f.count==BODY_TOKENS||nplans==PLAN_TOKENS){
@@ -440,7 +440,7 @@ static int write_operand(Context *c,Writer *w,Token t){
 static int lex_join(Context *c,const U8 *p,U32 length,U32 origin,Token *out){
     U32 pos=0;
     Context lexer={0}; /* arena offsets are not source offsets */
-    if(!raw_token(&lexer,p,&pos,length,out)||out->origin||pos!=length){
+    if(!raw_token(&lexer,p,&pos,length,out,0)||out->origin||pos!=length){
         fail(c,origin,"macro token paste must form exactly one preprocessing token");return 0;
     }
     if(out->kind==IDENTIFIER){
@@ -776,7 +776,7 @@ static int collect_raw(Context*c,const Function *fn,const U8*p,U32 *pos,U32 end,
     U32 depth=0,arg=0,n=0;
     List list={0};
     Token t;
-    while(raw_token(c,p,pos,end,&t)){
+    while(raw_token(c,p,pos,end,&t,0)){
         if(t.kind==IDENTIFIER){
             const char *why=pp_va_error(pp_va_word(t.text,t.length));
             if(why){fail(c,t.origin,why);return 0;}

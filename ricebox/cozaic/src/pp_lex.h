@@ -51,6 +51,17 @@ static inline U32 splice_after(const U8*p,U32 at,U32 end){
     if(p[at+1]=='\r'&&at+2<end&&p[at+2]=='\n')return at+3;
     return 0;
 }
+/* Only callers with a validated logical line may cross a cut here.
+ * Each token still occupies one contiguous physical source span. */
+static inline U32 logical_space(const U8*p,U32 a,U32 end){
+    for(;;){
+        a=space(p,a,end);
+        if(a==end||p[a]!='\\')return a;
+        const U32 next=splice_after(p,a,end);
+        if(!next)return a;
+        a=next;
+    }
+}
 static inline int line_comment(const U8*p,U32 at,U32 end){
     return at<end&&p[at]=='/'&&at+1<end&&p[at+1]=='/';
 }

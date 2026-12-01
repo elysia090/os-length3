@@ -3625,3 +3625,79 @@ to both the raw-header output and a numeric twin on the predecessor.
 Plain ASCII payload, 15/16-byte, original prefixed-token seams,
 mixed character/string rebinding, invalid form, condition and
 unsupported code-generation controls exercise the boundaries.
+
+## Continue a function macro by skipping validated raw token gaps
+
+**Boundary.** Only exact LF or CRLF cuts after a contiguous
+`#define`, macro name and immediate opening parenthesis are new.
+There must be a continued physical line and retained horizontal
+whitespace on at least one side of each cut. A cut inside quoted
+tokens or either comment form is outside this corridor. The existing
+conditions and their diagnostics retain their previous grammar.
+Macro invocations, other directives, joined tokens, and non-identical
+raw layouts of repeated definitions do not get broader support.
+
+**Derivation.** Let the disjoint cuts in a physical source frame be
+`[s_i,e_i)`, of widths two or three. At a surviving physical byte
+`x`, its logical coordinate is
+`L(x) = x - sum(e_i - s_i for e_i <= x)`. A new seam may not
+remove the last separator: `foo` followed by a cut and `bar`
+would form one name without surviving whitespace, but two with it.
+Cuts inside a quote can change its spelling and a continued line
+comment can hide an apparent directive. Therefore all continued
+frames must establish which cuts belong to token gaps, not just
+whether the physical spelling contains a backslash.
+
+For an admitted cut, each token interval lies entirely in one
+surviving span. Substituting `cursor = e_i` at the gap gives the
+same sequence as physically contracting the input, while token
+length and original origin stay in the already borrowed physical
+span. The same logical-space primitive is used by the old conditions
+and by the macro lexer when it is reading a validated continued
+definition. There is no normalized source buffer, per-byte map,
+joined token, or copied template spelling. Existing final output,
+explicit macro paste operations and source-map writes still occur.
+
+An unindexed reader must distinguish each relevant splice from an
+ordinary newline; otherwise one edit can move the following token
+out of the definition. Keeping only normalized content would lose
+the original line of a later parser error. The same inactive lexical
+walk used during preflight checks the affected prefix; no macro
+definition or include runs there. It sees an earlier hidden cut
+even if framing finds a later invalid gap. Escape scanning also
+checks the second byte it skips. Forward cursors advance through
+the frame; validating multiple cuts does not rescan the prefix from
+the start for each cut.
+
+**Replay.** The original pinned `event2/keyvalq_struct.h` previously
+failed at line 38, column 32. Preprocessing the unchanged header
+now yields all 45 non-comment tokens of pinned GCC 16.2, using eight
+raw continuation cuts. Chrome verifies the exact expanded bytes
+and maps one generated member back to the invocation at header
+line 59, column 2. This is not compilation of the pointer/structure
+declarations in that header.
+
+An instrumented run of the actual native entry records 2,637
+raw-file validation iterations including the root, eight preflight
+framing cuts, eight live framing cuts and eight logical token-gap
+skips. The independent numeric fixture records 388 raw validation
+iterations and three cuts in each of those three later stages.
+These scopes distinguish repeated observations in separate stages,
+not an optimal total count of byte loads. The actual GCC 14.2
+macro lexer tests the raw backslash and newline at 0xb7a3–0xb7be
+and advances the cursor on the CRLF path at 0xb995. Clang/lld
+19.1.7 Wasm checks the delimiter at 0x19e5c and uses the +2 and
++3 cursor alternatives at 0x19e88–0x19eb0. These cursor blocks
+read source bytes and update the index, not a second text buffer.
+Native file size is unchanged; the Wasm module grows by 1,267
+bytes. No wall-time or browser-machine-code claim is made.
+
+Pinned GCC, Make 4.4.1 and native/actual sandboxed Chrome exercise
+a continued formal list, body and existing three-token paste.
+Both raw LF and CRLF emit the exact predecessor inline object and
+preprocessed bytes. A header-only edit rebuilds only its object and
+the final link (result 5 to 6). Nine shared controls cover joins,
+hidden cuts, absent continued text, and original parser positions;
+invalid cuts are caught before a preceding missing include and
+previous outputs are preserved. Prior conditional, generated-code
+and ABI receipts remain unchanged.

@@ -58,7 +58,7 @@ _Static_assert(sizeof(AliasToken)==sizeof(void*)+2*sizeof(U32),
  * NUMBER with length 0 means empty. Distinguish an absent name from a cycle. */
 AliasToken pp_alias_token(const Replacement *r);
 void pp_macro_reset(void);
-const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad);
+const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad,int logical);
 int pp_macro_open(const U8 *p,U32 a,U32 end,U32 limit,U32 *open);
 int pp_macro_expand(const Replacement *r,const U8 *p,U32 open,U32 end,U32 limit,
                     U32 file,U32 origin,U32 *after);

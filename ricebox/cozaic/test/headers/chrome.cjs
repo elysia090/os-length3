@@ -186,6 +186,33 @@ async function main(){
     results.cpio[lane]={object:h(Buffer.from(mode.object)),preprocessed:h(Buffer.from(pp.text)),origin:pp.locations[0]};
    }
   }
+  const spliceProof=process.env.SPLICE_ORACLE_ARTIFACTS;
+  if(spliceProof){
+   const entry='event2-preprocess.c',header='local/keyvalq_struct.h';
+   const read=name=>fs.readFileSync(p.join(spliceProof,name),'utf8');
+   const pp=read('event2-preprocess.i'), word=pp.indexOf('tqe_next');
+   if(word<0)throw Error('missing generated libevent member');
+   const observed=await req(entry,[[entry,read(entry)],[header,read(header)]],[word+2]);
+   const at=observed.locations?.[0];
+   if(observed.kind!=='preprocessed'||observed.text!==pp||observed.dependencies.join('|')!==[entry,header].join('|')||
+      at?.file!==header||at?.line!==59||at?.column!==2)throw Error('bad libevent splice source map '+JSON.stringify(observed));
+   const crlf=new Map(sources);
+   const local='local/macro_continued.h';
+   crlf.set(local,sources.get(local).replace(/\n/g,'\r\n'));
+   const positive=await req('macro_continued.c',crlf);
+   if(positive.kind!=='object'||positive.dependencies.join('|')!=='macro_continued.c|'+local||
+      !Buffer.from(positive.object).equals(fs.readFileSync(p.join(HEADER_NATIVE,'macro_continued.o'))))
+    throw Error('CRLF macro continuation differs '+JSON.stringify(positive));
+   const controls=JSON.parse(read('macro-cut-negatives.json'));
+   for(const {source,line,column,reason} of controls){
+    const result=await req('bad.c',[['bad.c',source]]);
+    const pos=result.diagnostic;
+    if(result.kind!=='reject'||result.object||pos.file!=='bad.c'||pos.line!==line||pos.column!==column||
+       !pos.reason.includes(reason))throw Error(JSON.stringify(result));
+   }
+   results.macroSplices={originalTokensSha:h(Buffer.from(pp)),origin:at,
+                         crlfObjectSha:h(Buffer.from(positive.object)),rejected:controls.length};
+  }
   const elf=process.env.ELF_ORACLE_ARTIFACTS, elfRoot='elf-flags.c', elfHeader='local/elf-em.h';
   const elfFiles=edited=>[
    [elfRoot,fs.readFileSync(p.join(elf,elfRoot),'utf8')],
@@ -233,6 +260,9 @@ async function main(){
     'static int calls; void seqbuf_dump(void) { calls += 7; }\n'+
     'void alias_name_argument(void), alias_name_body(void);\n'+
     'int main(void) {alias_name_argument(); alias_name_body(); return calls!=14;}\n'],
+   ['macro_continued','macro_continued','5 8',
+    'int macro_continued(int); unsigned macro_continued_paste(void);\n'+
+    'int main(void) {return macro_continued(2)!=5 || macro_continued_paste()!=8u;}\n'],
    ['callable_alias','callable_alias','16 19',
     'int EVP_MD_CTX_get0_md(int x) {return x+2;} int EVP_MD_get_type(int x) {return x*3+1;}\n'+
     'int callable_alias_direct(int), callable_alias_body(int);\n'+

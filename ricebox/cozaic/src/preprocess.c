@@ -165,6 +165,11 @@ static U32 physical_end(const U8 *p,U32 at,U32 n){
     while(at<n&&p[at]!='\n')++at;
     return at;
 }
+static U32 line_cut(const U8 *p,U32 start,U32 end,U32 n){
+    if(end==start||end==n)return end;
+    U32 slash=end-(p[end-1]=='\r');
+    return slash>start&&p[slash-1]=='\\'?slash-1:end;
+}
 /* One emitted forward tail scanner. Fixed-line callers bound the close search
  * to end. Single-integer source definitions may cross a line inside
  * a block comment only. Return (physical end, first unconsumed byte)
@@ -236,7 +241,7 @@ static int same_group(const Replacement *old,const Group *group){
     return equal(pp_group_number(old,0),raw+group->number[0],n)&&
            (!m||equal(pp_group_number(old,1),raw+group->number[1],m));
 }
-static void define_function(const U8*p,U32 start,U32 a,U32 end,U32 file){
+static void define_function(const U8*p,U32 start,U32 a,U32 end,U32 file,int logical){
     const U32 size=PP_FUNCTION|(end-a);
     const U8 *name=p+start;
     const U32 key=name_key(name,a-start);
@@ -250,7 +255,7 @@ static void define_function(const U8*p,U32 start,U32 a,U32 end,U32 file){
     if(nmac==MAC){error(file,start,"too many macros");return;}
     Function fn;
     U32 bad=a;
-    const char *why=pp_macro_define(p,a,end,&fn,&bad);
+    const char *why=pp_macro_define(p,a,end,&fn,&bad,logical);
     if(why){error(file,bad,why);return;}
     fn.definition=(U32)(p-raw)+a;
     fn.slot=(U8)nmac;
@@ -259,7 +264,7 @@ static void define_function(const U8*p,U32 start,U32 a,U32 end,U32 file){
     m->replacement.fn=fn;m->replacement.size=size;
     ++nmac;
 }
-static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source){
+static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source,int logical){
     const U32 file=q?q->file:NO_FILE;
     const U32 start=space(p,a,end);
     a=name_end(p,start,end);
@@ -269,7 +274,7 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
     if(why){error(file,start,why);return;}
     if(token(p,start,a,"defined")){error(file,start,"defined cannot be a macro name");return;}
     if(name_n>=MAC_NAME){error(file,start,"macro name exceeds capacity");return;}
-    if(file!=NO_FILE&&a<end&&p[a]=='('){define_function(p,start,a,end,file);return;}
+    if(file!=NO_FILE&&a<end&&p[a]=='('){define_function(p,start,a,end,file,logical);return;}
     if(a<end&&!horizontal(p[a])&&!is_end(p,a,end)){
         error(file,a,"only bounded object-like macros are supported in this position");return;
     }
@@ -468,19 +473,33 @@ static void include_file(const U8*p,U32 a,U32 end,U32 file,U32 off){
     status=PP_NEED;
     diag_file=file;diag_off=off; /* request origin used if owner has no file */
 }
-static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled){
+static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled,int gap_cuts){
     const U32 line_start=a;
     U32 base=a,single_end=~0u;
     while(a<end&&!err){
         unsigned c=p[a];
         if(q->comment){
+            if(gap_cuts&&c=='\\'&&splice_after(p,a,end))goto hidden_cut;
             if(c=='*'&&a+1<end&&p[a+1]=='/'){q->comment=0;a+=2;}else a++;
         }else if(c=='/'&&a+1<end&&p[a+1]=='*'){q->comment=1;a+=2;}
-        else if(c=='/'&&a+1<end&&p[a+1]=='/')break;
-        else if(c=='\''||c=='"'){
+        else if(c=='/'&&a+1<end&&p[a+1]=='/'){
+            if(gap_cuts){
+                const U32 first=physical_end(p,a,end);
+                /* A nonfinal physical line in this frame ends in a cut. */
+                if(first<end){a=line_cut(p,a,first,end);goto hidden_cut;}
+            }
+            break;
+        }else if(c=='\''||c=='"'){
             a++;while(a<end){
                 if(p[a]==c){a++;break;}
-                if(p[a]=='\\'&&a+1<end)a+=2;else a++;
+                if(p[a]=='\\'&&a+1<end){
+                    if(gap_cuts){
+                        if(splice_after(p,a,end))goto hidden_cut;
+                        /* Escape scanning also skips its second byte. */
+                        if(p[a+1]=='\\'&&splice_after(p,a+1,end)){++a;goto hidden_cut;}
+                    }
+                    a+=2;
+                }else a++;
             }
         }else if(!enabled){
             /* A block comment starting in skipped text can cover a
@@ -616,14 +635,13 @@ scalar_object:
         }else a++;
     }
     if(enabled)put(p+base,end-base,q->file,base,1);
+    return;
+hidden_cut:
+    error(q->file,a,"function macro line splicing must stay outside quoted tokens and comments");
+
 }
 typedef struct { U32 end,cut; } Line;
 typedef struct { U32 sharp,name,args; } Directive;
-static U32 line_cut(const U8 *p,U32 start,U32 end,U32 n){
-    if(end==start||end==n)return end;
-    U32 slash=end-(p[end-1]=='\r');
-    return slash>start&&p[slash-1]=='\\'?slash-1:end;
-}
 static Line framed_line(const U8 *p,U32 start,U32 first,U32 n,U32 *bad){
     const U32 head=line_cut(p,start,first,n);
     Line line={first,head};
@@ -655,22 +673,35 @@ static inline Directive directive(const U8 *p,U32 a,U32 end,int comment){
 static int check_splices(const U8 *p,U32 n,U32 last,U32 file){
     /* Before any include request, check the affected prefix once.
      * Reuse the inactive lexical traversal, not the expression parser. */
-    Frame probe={0};
+    Frame probe={.file=(U8)file};
     for(U32 a=0;a<=last;){
         U32 bad=n;
         const U32 first=physical_end(p,a,n);
         const Line l=framed_line(p,a,first,n,&bad);
+        int macro=0;
         if(l.cut!=first){
             const Directive d=directive(p,a,first,probe.comment);
-            if(d.args>l.cut||(!token(p,d.name,d.args,"if")&&!token(p,d.name,d.args,"elif"))){
+            if(d.args<=l.cut&&token(p,d.name,d.args,"define")){
+                /* The directive, name and immediate '(' are contiguous.
+                 * The existing template parser handles everything after it. */
+                const U32 name=space(p,d.args,l.cut),open=name_end(p,name,l.cut);
+                macro=open>name&&open<l.cut&&p[open]=='(';
+            }
+            if(!macro&&(d.args>l.cut||(!token(p,d.name,d.args,"if")&&!token(p,d.name,d.args,"elif")))){
                 error(file,l.cut,"line splicing is supported only in #if or #elif expressions");return 0;
             }
-            if(bad!=n){
+            if(bad!=n&&!macro){
                 error(file,bad,"conditional line splicing requires a continued line and retained whitespace");return 0;
             }
         }
-        if(l.end>last)break; /* no later line needs the comment state */
-        plain_line(&probe,p,a,l.end,0);
+        if(!macro&&l.end>last)break; /* no later line needs the comment state */
+        /* If framing stopped at a bad macro cut, include its newline so
+         * the same traversal can still diagnose an earlier hidden cut. */
+        plain_line(&probe,p,a,l.end+(bad!=n&&l.end<n),0,macro);
+        if(err)return 0;
+        if(bad!=n){
+            error(file,bad,"function macro line splicing requires a continued line and retained whitespace");return 0;
+        }
         a=l.end+(l.end<n);
     }
     return 1;
@@ -689,7 +720,7 @@ static int elif_group(Frame*q,const U8*p,U32 start,U32 a,U32 end,U32 at){
     if(!s)q->skip=(U8)(d|SKIP_TAKEN);
     /* A skipped test still belongs to the raw/comment traversal, but
      * neither its tokens nor macro expansions need interpretation. */
-    plain_line(q,p,start,end,0);
+    plain_line(q,p,start,end,0,0);
     return !s;
 }
 static U32 advance(void){
@@ -728,7 +759,7 @@ static U32 advance(void){
             if(predicate!=NO_PREDICATE){
                 open_group(q,p,x,end,sharp,predicate);
                 if(enabled)put(&newline,1,q->file,sharp,0);
-                else plain_line(q,p,a,end,0);
+                else plain_line(q,p,a,end,0,0);
             }else if(token(p,ci,x,"endif")){
                 if(close_group(q,p,x,end,sharp))put(&newline,1,q->file,sharp,0);
             }else if(token(p,ci,x,"else")){
@@ -741,12 +772,12 @@ static U32 advance(void){
                  * directives do not run at all. */
                 if(token(p,ci,x,"elifdef")||token(p,ci,x,"elifndef"))
                     error(q->file,ci,"unsupported preprocessing directive");
-                else plain_line(q,p,a,end,0);
+                else plain_line(q,p,a,end,0,0);
             }else if(token(p,ci,x,"include")){
                 put(&newline,1,q->file,sharp,0);
                 if(!err)include_file(p,x,end,q->file,sharp);
             }else if(token(p,ci,x,"define")){
-                define_macro(p,x,end,q,p);put(&newline,1,q->file,sharp,0);
+                define_macro(p,x,end,q,p,end!=first);put(&newline,1,q->file,sharp,0);
             }else if(token(p,ci,x,"undef")){
                 undef_macro(p,x,end,q->file);put(&newline,1,q->file,sharp,0);
             }else if(token(p,ci,x,"pragma")){
@@ -756,7 +787,7 @@ static U32 advance(void){
             }else error(q->file,ci,"unsupported preprocessing directive");
         }else{
             const int enabled=!q->skip;
-            plain_line(q,p,a,end,enabled);
+            plain_line(q,p,a,end,enabled,0);
             if(enabled&&end<s->n)put(p+end,1,q->file,end,1);
         }
     }
@@ -794,7 +825,7 @@ int pp_define(const char *definition,U32 n){
         if(n+2>sizeof input){error(NO_FILE,0,"invalid command-line integer macro");return 0;}
         input[n++]=' ';input[n++]='1';
     }else input[equals]=' ';
-    define_macro(input,0,n,0,(const U8*)definition);
+    define_macro(input,0,n,0,(const U8*)definition,0);
     return !err;
 }
 int pp_undef(const char *name,U32 n){

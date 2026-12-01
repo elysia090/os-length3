@@ -142,15 +142,9 @@ static const char *character(Expr *e,U32 quote,int wide){
 static U32 condition_space(Expr *e,U32 a){
     const U8 *p=e->p;
     const U32 end=e->end;
-    while(a<end){
-        const U32 c=p[a];
-        if(horizontal(c)){++a;continue;}
-        if(c=='\\'){
-            /* The file framer checked that this cut preserves a separator. */
-            const U32 next=splice_after(p,a,end);
-            if(next){a=next;continue;}
-        }
-        if(c!='/'||a+1==end||p[a+1]!='*')break;
+    for(;;){
+        a=logical_space(p,a,end);
+        if(!block_comment(p,a,end))break;
         const U32 next=comment_end(p,a,end);
         if(!next){
             e->at=a;e->error="block comment must close on the same preprocessing condition line";
