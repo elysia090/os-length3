@@ -14,6 +14,7 @@ typedef struct {
     U32 body,named;
 } PpMacroCutProof;
 #define PP_MACRO_GAP "function macro line splicing requires a continued line and retained whitespace"
+#define PP_GROUP_LEAF_ERROR "grouped macro name must resolve to one integer token or an ordinary unbound identifier"
 #define PP_BAD_BODY_JOIN ((U32)-1)
 #define PP_FUNCTION (1u<<31)
 #define PP_ALIAS (1u<<30)
@@ -45,7 +46,7 @@ enum GroupShape {
     GROUP_CLOSE_SPACE=1u<<15,
     /* This disjoint view uses number[0] as the raw start offset and
      * the low byte as the physical extent (including parentheses). */
-    GROUP_SOURCE=1u<<16, GROUP_SOURCE_MASK=255, GROUP_SOURCE_CAP=128,
+    GROUP_SOURCE=1u<<16, GROUP_NAMES=1u<<17, GROUP_SOURCE_MASK=255, GROUP_SOURCE_CAP=128,
 };
 _Static_assert(GROUP_NUMBER_CAP<=GROUP_LENGTH_MASK&&GROUP_SOURCE_CAP<=GROUP_SOURCE_MASK&&
                sizeof(Group)<=PP_MACRO_TEXT, "both Group views fit the tagged replacement");
@@ -56,6 +57,7 @@ typedef struct {
 const U8 *pp_group_number(const Replacement *r,U32 part);
 static inline const U8 *pp_group_source(const Replacement *r){return pp_group_number(r,0);}
 int pp_group_emit(const Replacement *r,U32 file,U32 origin);
+int pp_group_emit_named(const Replacement *r,U32 source,U32 file,U32 origin);
 int pp_group_tokens_equal(const U8 *p,U32 n,const U8 *q,U32 m);
 const U8 *pp_source_number(const Replacement *r);
 static inline U32 pp_spelling_size(const Replacement *r){return r->size&~PP_SOURCE_NUMBER;}
@@ -82,6 +84,9 @@ _Static_assert(sizeof(AliasToken)==sizeof(void*)+2*sizeof(U32),
  * Borrow the spelling, or the terminal function/group/quoted-token record.
  * NUMBER with length 0 means empty. Distinguish an absent name from a cycle. */
 AliasToken pp_alias_token(const Replacement *r);
+/* For a name-bearing Group, resolve only a nonempty number spelling or
+ * ordinary unbound identifier. Zero length is the unsupported terminal. */
+AliasToken pp_group_leaf(const U8 *name,U32 length);
 void pp_macro_reset(void);
 /* Structural signature view for an already-candidate definition.
  * No active binding, body parsing or plan writes. */
@@ -115,4 +120,5 @@ static inline U32 pp_group_source_length(const Replacement*r){
     return (r->size&(PP_GROUP|GROUP_SOURCE))==(PP_GROUP|GROUP_SOURCE)?
            r->size&GROUP_SOURCE_MASK:0;
 }
+static inline int pp_group_has_names(const Replacement*r){return (r->size&GROUP_NAMES)!=0;}
 #endif

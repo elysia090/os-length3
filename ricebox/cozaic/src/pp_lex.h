@@ -42,6 +42,9 @@ static inline U32 name_tail(const U8*p,U32 a,U32 end){
 static inline U32 name_end(const U8*p,U32 a,U32 end){
     return a<end&&ident(p[a])?name_tail(p,a+1,end):a;
 }
+static inline int pp_reserved_name(const U8 *p,U32 n){
+    return n>1&&p[0]=='_'&&(p[1]=='_'||(U32)p[1]-'A'<=25u);
+}
 static inline int literal_prefix_bytes(U32 first,U32 second,U32 n,U8 quote){
     return (n==1&&(first=='L'||first=='u'||first=='U'))||
            (n==2&&first=='u'&&second=='8'&&quote=='"');

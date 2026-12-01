@@ -1148,7 +1148,10 @@ async function main(){
     throw Error('previously owned word.h output changed');
    for(const name of ['rescan','fresh','condition','word'])await askWord(byName.get(name));
    const longs=cases.filter(x=>x.name.startsWith('hex-l-'));
-   results.wordPreprocess={fixtures:cases.length-longs.length,rawHeaderTokens:874,reused:true,spellingLifecycle:true};
+   const doubleLongs=cases.filter(x=>x.name.startsWith('hex-ll-'));
+   results.wordPreprocess={fixtures:cases.length-longs.length-doubleLongs.length,rawHeaderTokens:874,reused:true,spellingLifecycle:true};
+   if(doubleLongs.length)
+    results.borrowedHexLongLong={fixtures:doubleLongs.length,physicalLocation:true,actualDefinitions:3};
    if(longs.length){
     const owned=await askWord(byName.get('hex-l-owned-initial'),true);
     const edited=await askWord(byName.get('hex-l-owned-edited'));
@@ -1194,6 +1197,7 @@ async function main(){
    results.bodyJoins={fixtures,physicalLocation:true,reused:true};
   }
   const groups=process.env.GROUP_SOURCE_ARTIFACTS;
+  let namedGroups=false;
   if(groups){
    const {cases,replay}=preprocessingCases(groups);
    for(const x of cases)await replay(x);
@@ -1212,8 +1216,23 @@ async function main(){
       equal(first,edited)||equal(first,removed)||!equal(first,restored)||
       !Buffer.from(first.owned).equals(kept))
     throw Error('closed-group source shadow or earlier owned result');
-   results.borrowedLiteralGroups={fixtures:cases.length,rawHeaderTokens:123,withProbes:130,
+   const names=cases.filter(x=>x.name.startsWith('named-'));
+   namedGroups=!!names.length;
+   results.borrowedLiteralGroups={fixtures:cases.length-names.length,rawHeaderTokens:123,withProbes:130,
                                   reused:true,physicalLocation:true,oldObjectOwned:true};
+   if(namedGroups){
+    const saved=await take('named-owned-first',true);
+    const edit=await take('named-owned-edit');
+    const gone=await take('named-owned-removed');
+    await take('named-owned-reject');
+    const reset=await take('named-owned-restored');
+    const copy=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+    if(saved.text===edit.text||saved.text===gone.text||saved.text!==reset.text||
+       equal(saved,edit)||equal(saved,gone)||!equal(saved,reset)||!Buffer.from(saved.owned).equals(copy))
+     throw Error('late limits retained stale leaves or lost earlier owned output');
+    results.lateLimitsGroups={fixtures:names.length,rawForwardSpellings:6,scalarTokens:10,
+                              base:true,posix:true,reused:true,oldObjectOwned:true};
+   }
   }
   if(includeRootCases){
    const {cases,replay}=preprocessingCases(includeRootCases);
@@ -1249,7 +1268,7 @@ async function main(){
                    'configured source names must be strings','configured sources must be unshared'];
    if(JSON.stringify(malformed)!==JSON.stringify(expected.map(s=>['error','Error: '+s])))
     throw Error('bad configured provider metadata: '+JSON.stringify(malformed));
-   const raw=await page.evaluate(async checkGroups=>{
+   const raw=await page.evaluate(async ({checkGroups,checkNames})=>{
     const {instance}=await WebAssembly.instantiateStreaming(fetch('/cozaic.wasm'));
     const e=instance.exports, buf=e.memory.buffer, mem=new Uint8Array(buf), enc=new TextEncoder();
     const str=p=>new TextDecoder().decode(mem.subarray(p,mem.indexOf(0,p)));
@@ -1296,8 +1315,23 @@ async function main(){
         str(e.pp_error())!=='expanded source exceeds 128 KiB'||e.memory.buffer!==buf)
       throw Error('raw closed-span overflow published a partial group or changed ownership');
     }
+    if(checkNames){
+     const cap=128*1024,written='(0x7fffffffffffffffL+0xE -1)';
+     const header='#define N 0xE\n#define G (0x7fffffffffffffffL+N-1)\n';
+     const pad=' '.repeat(cap-3-written.length),root='#include "g.h"\n'+pad;
+     if(begin()!==1||feed(root+'G')!==1||feed(header)!==2||e.pp_size()!==cap||
+        new TextDecoder().decode(mem.subarray(e.compiler_input()+cap-written.length,e.compiler_input()+cap))!==written)
+      throw Error('late group lexical fence or dense limit');
+     if(begin()!==1||feed(root+' G')!==1||feed(header)!==0||e.pp_size()!==cap||
+        e.pp_line()!==2||e.pp_col()!==pad.length+2||str(e.pp_error())!=='expanded source exceeds 128 KiB'||
+        e.pp_feed(0)!==0)
+      throw Error('late group raw prefix must reject at the invocation, not become ready');
+     if(begin()!==1||feed('#define N 7\n#define Q "abc"\n#define H (N+Q)\nH\n')!==0||
+        e.pp_size()!==6||e.pp_line()!==4||e.pp_col()!==1||e.memory.buffer!==buf)
+      throw Error('late group later unsupported leaf changed raw prefix or memory lifetime');
+    }
     return {oldCaller:true,missPreservedRaw:true,noGrowth:true,pages:buf.byteLength/65536,tailPrefix:true};
-   },!!groups);
+   },{checkGroups:!!groups,checkNames:namedGroups});
    if(raw.pages!==61)throw Error('configured Worker initial memory pages changed');
    results.includeRoots={fixtures:cases.length,configuredInputRejections:expected.length,
                         reused:true,priorOwned:true,raw};

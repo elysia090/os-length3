@@ -31,7 +31,7 @@ typedef struct { U64 bits; int uns; } Value;
 typedef struct {
     const U8 *p;
     U32 next,end,at;
-    enum Token token;
+    U8 token,leaf_names;
     union {
         Value number;
         struct { U64 left,right; U8 types; } difference;
@@ -41,6 +41,7 @@ typedef struct {
     } literal;
     const char *error;
 } Expr;
+_Static_assert(SOURCE_GROUP<=UINT8_MAX,"conditional token and leaf mode fit existing cursor word");
 
 static int defined_word(const U8 *p,U32 n){
     static const U8 word[]="defined";
@@ -182,6 +183,15 @@ static void scan(Expr *e){
             }
             e->error=pp_va_error(pp_va_word(p+a,n));
             if(e->error){e->token=END;return;}
+            if(e->leaf_names){
+                const AliasToken leaf=pp_group_leaf(p+a,n);
+                e->token=NUMBER;
+                e->literal.number=(Value){0,0};
+                if(!leaf.length)e->error=PP_GROUP_LEAF_ERROR;
+                else if(leaf.kind==ALIAS_NUMBER)
+                    e->error=integer_token(leaf.text,leaf.length,&e->literal.number);
+                return;
+            }
             if(defined_word(p+a,n)){e->token=DEFINED;return;}
             const Replacement *replacement=pp_replacement(p+a,n);
             e->token=NUMBER;
@@ -320,13 +330,15 @@ static Value defined_operand(Expr *e,int needed){
     return value;
 }
 static Value parse(Expr *e,unsigned min,U32 depth,enum Demand want);
-/* Borrow the sealed identifier-free range and let its actual '('
- * charge depth. No evaluated primary or shadow expression is stored.
+/* Borrow the sealed closed range and let its actual '(' charge depth.
+ * Optional names resolve only to scalar leaves. No evaluated primary
+ * or shadow expression is stored.
  * A child's error is at this invocation; the caller owns its own
  * subsequent lookahead. Keep the child frame off the old path. */
 __attribute__((noinline)) static Value source_group(Expr *e,U32 depth,enum Demand want){
     const Replacement *r=e->literal.group;
-    Expr child={.p=pp_group_source(r),.end=pp_group_source_length(r)};
+    Expr child={.p=pp_group_source(r),.end=pp_group_source_length(r),
+                .leaf_names=pp_group_has_names(r)};
     scan(&child);
     const Value value=parse(&child,1,depth,want);
     if(child.error)e->error=child.error;

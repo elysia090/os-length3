@@ -222,8 +222,8 @@ row('raw-full-present',{'unit.c':raw_full,**big,'end.h':b'\n','inc/end.h':b''},
     error='exceeds input capacity',
     worker_error={'file':'unit.c','line':2,'column':1,'reason':'source capacity exceeded: end.h'})
 
-group_reason='grouped object macro requires one parenthesized integer or a bounded (-N-M) replacement'
-limits_pos=('inc/limits.h',28,18)
+missing_limits='included file was not found'
+limits_pos=('inc/limits.h',40,1)
 alltypes=(root/'usr/include/bits/alltypes.h').read_bytes()
 # Keep the old supplied-input set: the new group corridor reaches the
 # missing second architecture header. The full corpus supplies it separately.
@@ -232,7 +232,7 @@ row('stdint',{'unit.c':b'#include <stdint.h>\n',pinned:features,
               'inc/bits/alltypes.h':alltypes},error='included file was not found',site=('inc/stdint.h',95,1))
 row('limits',{'unit.c':b'#include <limits.h>\n',pinned:features,
                'inc/limits.h':(root/'usr/include/limits.h').read_bytes(),
-               'inc/bits/alltypes.h':alltypes},error=group_reason,site=limits_pos)
+               'inc/bits/alltypes.h':alltypes},error=missing_limits,site=limits_pos)
 
 # Same-width blanks are an independent prior-route oracle, not a
 # preprocessor fallback. Only the named, already-proven suffix is changed.
@@ -265,7 +265,7 @@ limfiles={'unit.c':b'#include <limits.h>\n',pinned:features,'inc/limits.h':limit
           'inc/bits/alltypes.h':alltypes}
 former_wide_error=(b'inc/bits/alltypes.h:6:20: error: '
                   b'macro value must be a single integer or identifier token, or empty\n')
-tail_twin('limits',limfiles,'inc/limits.h',lim_comment,opts=('-I','inc'),error=group_reason,
+tail_twin('limits',limfiles,'inc/limits.h',lim_comment,opts=('-I','inc'),error=missing_limits,
           former_error=former_wide_error)
 zparent=(root/'usr/include/zstd.h').read_bytes()
 assert hashlib.sha256(zparent).hexdigest()=='9b4bc8245565c98ccfc61c07749928b57e7c0f6fddb0530c4f6aa1971893d88b'
@@ -285,8 +285,8 @@ for label,eol in [('lf',b'\n'),('crlf',b'\r\n')]:
     tail_twin(x['name'],f,'inc/decl.h',b'/* list of errors */')
     if label=='crlf':
         f=physical(limfiles)
-        _,x=row('tail-crlf-limits',f,error=group_reason,site=limits_pos)
-        tail_twin(x['name'],f,'inc/limits.h',lim_comment,opts=('-I','inc'),error=group_reason,
+        _,x=row('tail-crlf-limits',f,error=missing_limits,site=limits_pos)
+        tail_twin(x['name'],f,'inc/limits.h',lim_comment,opts=('-I','inc'),error=missing_limits,
                   former_error=former_wide_error)
     for form,dirarg,config,path in [('quote',b'"x.h"',None,'x.h'),('angle',b'<x.h>','inc','inc/x.h')]:
         n='tail-'+label+'-'+form
@@ -359,7 +359,7 @@ for kind,header in (('nonregular','candidate.h'),('nofollow','candidate.h'),('no
     assert b'open local source' in why or b'not a regular file' in why,why
     assert [(w/k).read_bytes() for k in ('unit.o','unit.d')]==keep
 
-def make_pair(tag,selected,mkdir_files,*,header=pinned,initial=features,changed=edited):
+def make_pair(tag,selected,mkdir_files,*,header=pinned,initial=features,changed=edited,dependencies=None):
     with tempfile.TemporaryDirectory(prefix='cozaic-include-make-') as d:
         dest=Path(d)
         files={**mkdir_files,'selected.c':selected,
@@ -382,8 +382,12 @@ def make_pair(tag,selected,mkdir_files,*,header=pinned,initial=features,changed=
             (dest/header).write_bytes(initial);os.utime(dest/header,(1700000000,)*2)
             cmd=[make,'-rR','--no-print-directory','app','LINKER='+local_cc,'COMPILER='+shlex.join(map(str,compiler))]
             run(cmd,dest);run(['./app'],dest);run([*cmd,'-q'],dest)
-            expected=f'selected.o: selected.c {header}\n'.encode()
-            assert (dest/'selected.d').read_bytes()==expected
+            expected=('selected.o: selected.c '+' '.join(dependencies or [header])+'\n').encode()
+            def check_deps():
+                dependency=(dest/'selected.d').read_bytes()
+                if label=='cozaic':assert dependency==expected
+                else:assert dependency.replace(bytes([92,10]),b' ').split()==expected.split()
+            check_deps()
             for key in ('app','selected.o','other.o'):
                 os.utime(dest/key,(1700000001,)*2)
             held=(dest/'other.o').read_bytes()
@@ -399,7 +403,7 @@ def make_pair(tag,selected,mkdir_files,*,header=pinned,initial=features,changed=
                 rebuilt=run(cmd,dest).stdout
                 assert b'-c selected.c' in rebuilt and b'-c other.c' not in rebuilt
                 run(['./app','edit'],dest)
-                assert (dest/'selected.d').read_bytes()==expected
+                check_deps()
             run([*cmd,'-q'],dest)
             assert (dest/'other.o').read_bytes()==held
             assert (dest/'other.o').stat().st_mtime_ns==1700000001*10**9
@@ -437,6 +441,29 @@ int result(void){return 19;}
 #endif
 ''',{arithmetic_path:arithmetic},header=arithmetic_path,initial=arithmetic,
           changed=arithmetic.replace(br"L'\0'",br"L'\1'"))
+
+# This is the whole, unchanged limits dependency tree on the initial
+# build, not an extracted macro or a shape-control derivative.
+bits_limits='inc/bits/limits.h'
+limits_edit=limits.replace(b'0x7fffffffffffffffLL',b'0x7ffffffffffffffeLL')
+assert len(limits_edit)==len(limits) and limits_edit!=limits
+make_pair('limits',b'''#ifndef __STRICT_ANSI__
+#define __STRICT_ANSI__ 1
+#endif
+#ifndef __STDC_VERSION__
+#define __STDC_VERSION__ 201112
+#endif
+#define _POSIX_SOURCE 1
+#include <limits.h>
+#if LLONG_MAX == LONG_MAX
+int result(void){return 11;}
+#else
+int result(void){return 19;}
+#endif
+''',{k:v for k,v in limfiles.items() if k!='unit.c'}|
+    {bits_limits:(root/'usr/include/bits/limits.h').read_bytes()},
+    header='inc/limits.h',initial=limits,changed=limits_edit,
+    dependencies=['inc/limits.h',pinned,'inc/bits/alltypes.h',bits_limits])
 
 if a.trace:
     trace=a.trace.resolve()

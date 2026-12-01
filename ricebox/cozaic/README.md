@@ -102,10 +102,12 @@ python3 ricebox/cozaic/test/headers/include_roots.py \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/include-roots"
 python3 ricebox/cozaic/test/headers/word_preprocess.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-word-pp/cozaic \
-  --long-baseline /path/to/pre-source-long/cozaic --tokenizer /path/to/clang \
+  --long-baseline /path/to/pre-source-long/cozaic \
+  --ll-baseline /path/to/pre-limits/cozaic --tokenizer /path/to/clang \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/source-numbers"
 python3 ricebox/cozaic/test/headers/grouped_objects.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-borrowed-groups/cozaic \
+  --limits-baseline /path/to/pre-limits/cozaic \
   --tokenizer /path/to/clang --reference-root /path/to/unpacked/ricebox/root \
   --results "$out/source-groups"
 python3 ricebox/cozaic/test/headers/macros.py \
@@ -229,11 +231,16 @@ headers. The untouched pinned musl `features.h`, `bits/alltypes.h`
 (empty and the `stdint.h` request list) and complete `stdint.h`
 preprocess in the tested C11 profiles. The latter includes
 `WCHAR_MAX`/`WCHAR_MIN` and the existing `*_C` paste macros.
-Full `limits.h` still stops at the name-bearing `LONG_MIN` replacement.
+The complete pinned `limits.h` also works in the tested base and
+POSIX C11 profiles, along with all six long and long-long bounds in
+preprocessing conditions. Ordinary C compilation of the scalar
+fixture that includes it does not enable the ordinary `long long`
+literal or type grammar.
 
 A source object macro can borrow the original spelling of one
 contiguous hexadecimal token with 1 to 16 digits and one `L`/`l`,
-or the existing unsigned long-long suffix in either supported order.
+one same-case `LL`/`ll`, or the existing unsigned long-long suffix
+in either supported order.
 The replacement is not evaluated at definition. The existing
 preprocessing condition and ordinary C literal consumers keep their
 own limits. This suffix admission does not widen grouped number spellings, `-D`, or
@@ -396,9 +403,19 @@ or `L`-prefixed character token. The new form borrows the closed span
 unchanged for ordinary expansion and uses the same conditional
 parser when needed in `#if`/`#elif`. Grouped literal types and
 arithmetic are not evaluated at definition. This does not broaden
-ordinary C literal types, operators, or ABI. Identifiers as terms,
-extra operators or repeated signs, nested parentheses, interior
-comments, splices and grouped command-line macros remain unsupported.
+ordinary C literal types, operators, or ABI. A bounded group that
+contains an identifier term can also use multiplication and the
+spelled long suffixes needed by the tested limit macros. Resolve
+each identifier only when the group is expanded. The terminal must
+be one nonempty integer spelling or an ordinary unbound identifier.
+The latter survives as a token in ordinary preprocessing and is zero
+in a condition. Empty, operator, quoted, function, grouped and
+recursive name terminals, other operators, repeated signs, nested
+parentheses, interior comments, splices and grouped command-line
+macros remain outside this lane. Definition, `defined`, and raw
+`#`/`##` do not resolve these names. A rejected named expansion may
+leave a progressive prefix observable to raw `pp_size`, but it
+never becomes ready or publishes an object or dependency file.
 A source definition
 can also contain exactly one of the eleven C11 `<iso646.h>` operator
 spellings: `&`, `|`, `^`, `~`, `!`, `&&`, `||`, `!=`, `&=`, `|=`, or `^=`.
@@ -555,7 +572,7 @@ Tagged or typedef structures of exactly two `int` / `unsigned` members
 occupy one SysV integer eightbyte. Register and stack calls, return, local
 assignment and member access are tested both directions with GCC.
 
-This does not implement system headers, `-I`, GNU named or omitted
+This does not implement implicit system-header search, GNU named or omitted
 variadic arguments, GNU comma elision, C23 `__VA_OPT__`,
 shifts, `u`/`U`-prefixed or multi-character literals, universal character names,
 GNU omitted-middle `?:`, and comma expressions in conditions;

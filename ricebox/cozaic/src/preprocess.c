@@ -111,7 +111,10 @@ const U8 *pp_group_number(const Replacement *r,U32 part){return raw+r->group.num
 const U8 *pp_source_number(const Replacement *r){return raw+r->number_offset;}
 int pp_group_emit(const Replacement *r,U32 file,U32 origin){
     const U32 source=pp_group_source_length(r);
-    if(source)return pp_macro_emit(pp_group_source(r),source,file,origin,0);
+    if(source){
+        if(pp_group_has_names(r))return pp_group_emit_named(r,source,file,origin);
+        return pp_macro_emit(pp_group_source(r),source,file,origin,0);
+    }
     const U32 n=pp_group_length(r,0),m=pp_group_length(r,1),negative=(r->size&GROUP_NEG)!=0;
     const U8 *left=pp_group_number(r,0);
     /* The validated integer grammar excludes a bare p/P ending.
@@ -162,6 +165,21 @@ AliasToken pp_alias_token(const Replacement *r){
     }
     return (AliasToken){.text=pp_spelling(next),.length=pp_spelling_size(next),.kind=ALIAS_NUMBER};
 }
+AliasToken pp_group_leaf(const U8 *p,U32 n){
+    const Replacement *r=pp_replacement(p,n);
+    AliasToken leaf;
+    if(!r)leaf=(AliasToken){.text=p,.length=n,.kind=ALIAS_UNBOUND};
+    else if(pp_is_alias(r))leaf=pp_alias_token(r);
+    else if(!(r->size&PP_SPECIAL))
+        leaf=(AliasToken){.text=pp_spelling(r),.length=pp_spelling_size(r),.kind=ALIAS_NUMBER};
+    else return (AliasToken){0};
+    /* An active wrapper path would end at a Group (or a function),
+     * never at either admitted leaf. Reject rather than flatten that
+     * unsupported path to an incorrect spelling. */
+    if((leaf.kind==ALIAS_NUMBER&&leaf.length)||
+       (leaf.kind==ALIAS_UNBOUND&&!pp_reserved_name(leaf.text,leaf.length)))return leaf;
+    return (AliasToken){0};
+}
 static void forget_macro(const U8*p,U32 n){
     const int hit=by_name(p,n);
     if(hit<0)return;
@@ -203,25 +221,54 @@ __attribute__((noinline)) static uint64_t comment_tail(const U8*p,U32 a,U32 end,
 static U32 closed_comment_tail(const U8*p,U32 a,U32 end){
     return (U32)comment_tail(p,a,end,end);
 }
-static U32 macro_integer_end(const U8*p,U32 a,U32 end,U32 *source_number){
-    /* Borrow bounded hexadecimal L or ULL spellings after the same
-     * maximal-munch check. The source definition records only a span,
-     * never a value or rank (LOWER-BOUND.md, Borrowed hex single L). */
+static inline U32 macro_integer_digits(const U8*p,U32 a,U32 end,U32 *digits){
     const U32 start=a;
     if(a==end||!dec(p[a]))return start;
-    U32 digits=0;
     if(p[a]=='0'&&a+1<end&&(p[a+1]|32u)=='x'){
         a+=2;const U32 first=a;
         while(a<end&&hex(p[a]))++a;
-        digits=a-first;
-        if(!digits)return start;
+        *digits=a-first;
+        if(!*digits)return start;
     }else while(++a<end&&dec(p[a])){}
+    return a;
+}
+static U32 macro_integer_end(const U8*p,U32 a,U32 end,U32 *source_number){
+    /* Borrow bounded hexadecimal L, LL or ULL spellings after the same
+     * maximal-munch check. The source definition records only a span,
+     * never a value or rank (LOWER-BOUND.md, Borrowed hex single L). */
+    const U32 start=a;
+    U32 digits=0;
+    a=macro_integer_digits(p,a,end,&digits);
+    if(a==start)return start;
     const PpIntegerSuffix suffix=pp_integer_suffix(p,a,end,source_number&&digits&&digits<=WIDE_HEX_DIGITS);
     a=suffix.end;
-    if(suffix.longs&&suffix.longs!=1u+suffix.uns)return start;
+    if(suffix.longs==1&&suffix.uns)return start;
     if(a<end&&pp_number_tail(p[a-1],p[a]))return start;
     if(suffix.longs)*source_number=PP_SOURCE_NUMBER;
     return a;
+}
+enum GroupAtomKind { GROUP_BAD_ATOM,GROUP_NUMBER_ATOM,GROUP_LONG_ATOM,GROUP_NAME_ATOM,GROUP_CHAR_ATOM };
+typedef struct { U32 end; enum GroupAtomKind kind; } GroupAtom;
+static GroupAtom group_atom(const U8*p,U32 a,U32 end){
+    if(a==end)return (GroupAtom){0};
+    if(dec(p[a])){
+        U32 digits=0;
+        const U32 after=macro_integer_digits(p,a,end,&digits);
+        if(after==a)return (GroupAtom){0};
+        const PpIntegerSuffix suffix=pp_integer_suffix(p,after,end,1);
+        if(suffix.end-a>GROUP_NUMBER_CAP||
+           (suffix.end<end&&pp_number_tail(p[suffix.end-1],p[suffix.end])))return (GroupAtom){0};
+        return (GroupAtom){suffix.end,suffix.longs?GROUP_LONG_ATOM:GROUP_NUMBER_ATOM};
+    }
+    const PpAtom atom=pp_raw_atom(p,a,end);
+    if(atom.kind==PP_ATOM_NAME)return (GroupAtom){atom.end,GROUP_NAME_ATOM};
+    if(atom.kind!=PP_ATOM_QUOTE||p[atom.end]!='\''||
+       (atom.end!=a&&(atom.end!=a+1||p[a]!='L')))return (GroupAtom){0};
+    const U32 after=quoted_end(p,atom.end,end,0);
+    return after?(GroupAtom){after,GROUP_CHAR_ATOM}:(GroupAtom){0};
+}
+static int group_name(const U8*p,U32 a,U32 end){
+    return end-a<MAC_NAME&&pp_va_word(p+a,end-a)==PP_NOT_VA&&!token(p,a,end,"defined");
 }
 static U32 group_definition(const U8*p,U32 open,U32 end,U32 file,Group *group,int logical){
     U32 a=space(p,open+1,end);
@@ -231,55 +278,56 @@ static U32 group_definition(const U8*p,U32 open,U32 end,U32 file,Group *group,in
         a=space(p,after,end);
         shape|=GROUP_NEG|(a>after?GROUP_NEG_SPACE:0);
     }
-    const U32 first=a;
-    a=macro_integer_end(p,first,end,0);
-    const U32 n=a-first;
-    if(!n||n>GROUP_NUMBER_CAP){
-        const U32 name=name_end(p,first,end);
-        const char *why=pp_va_error(pp_va_word(p+first,name-first));
+    const U32 first=a,cap=open+GROUP_SOURCE_CAP<end?open+GROUP_SOURCE_CAP:end;
+    const GroupAtom lead=group_atom(p,first,end);
+    if(lead.kind==GROUP_BAD_ATOM||lead.kind==GROUP_CHAR_ATOM)goto invalid;
+    int names=lead.kind==GROUP_NAME_ATOM,named_only=lead.kind==GROUP_LONG_ATOM;
+    if(names&&!group_name(p,first,lead.end)){
+        const char *why=pp_va_error(pp_va_word(p+first,lead.end-first));
         if(why){error(file,first,why);return 0;}
         goto invalid;
     }
-    U32 close=space(p,a,end),second=first,m=0,limit=end;
-    int compact=1;
-    const U32 cap=open+GROUP_SOURCE_CAP<end?open+GROUP_SOURCE_CAP:end;
-    /* The original prefix proves the same first number for both views.
-     * Keep the compact shape whenever it completes; otherwise continue
-     * forward to one bounded, comment-free span. No expression is
-     * evaluated or copied here (LOWER-BOUND.md, Borrowed literal groups). */
-    for(U32 terms=0;close<limit&&p[close]!=')';++terms){
-        const U32 op=p[close],after=close+1;
-        if(terms==2||(op!='-'&&op!='+')||pp_punct_size(p,close,limit)!=1)goto invalid;
-        compact=terms==0&&(shape&GROUP_NEG)&&op=='-';
+    int compact=lead.kind==GROUP_NUMBER_ATOM;
+    U32 limit=compact?end:cap,second=first,m=0,terms=0;
+    a=lead.end;
+    if(a>limit)goto invalid;
+    const U32 n=a-first;
+    U32 close=space(p,a,limit);
+    /* Classify one forward spelling cursor. Compact groups keep their
+     * exact format; new names and wide suffixes are lexical facts,
+     * not bound values (LOWER-BOUND.md, Late leaves in closed groups). */
+    for(;close<limit&&p[close]!=')';++terms){
+        const U32 op=p[close],after=close+1,prior=a;
+        if(terms==2||(op!='-'&&op!='+'&&op!='*')||pp_punct_size(p,close,limit)!=1)goto invalid;
+        compact=compact&&terms==0&&(shape&GROUP_NEG)&&op=='-';
         limit=compact?end:cap;
         if(after>=limit)goto invalid;
         const U32 operand=space(p,after,limit);
-        if(operand==limit)goto invalid;
-        a=macro_integer_end(p,operand,limit,0);
-        if(a!=operand){
-            if(a-operand>GROUP_NUMBER_CAP)goto invalid;
-            if(compact){
-                shape|=(close>first+n?GROUP_BEFORE_SUB_SPACE:0)|
-                       (operand>after?GROUP_AFTER_SUB_SPACE:0);
-                second=operand;m=a-operand;
-            }
+        const GroupAtom term=group_atom(p,operand,limit);
+        if(term.kind==GROUP_BAD_ATOM)goto invalid;
+        if(term.kind==GROUP_NAME_ATOM){
+            if(!group_name(p,operand,term.end))goto invalid;
+            names=1;
+        }
+        named_only|=op=='*'||term.kind==GROUP_LONG_ATOM;
+        compact=compact&&term.kind==GROUP_NUMBER_ATOM;
+        a=term.end;
+        if(compact){
+            shape|=(close>prior?GROUP_BEFORE_SUB_SPACE:0)|
+                   (operand>after?GROUP_AFTER_SUB_SPACE:0);
+            second=operand;m=a-operand;
         }else{
-            compact=0;limit=cap;
-            if(operand>=limit)goto invalid;
-            const PpAtom atom=pp_raw_atom(p,operand,limit);
-            if(atom.kind!=PP_ATOM_QUOTE||p[atom.end]!='\''||
-               (atom.end!=operand&&(atom.end!=operand+1||p[operand]!='L')))goto invalid;
-            a=quoted_end(p,atom.end,limit,0);
-            if(!a)goto invalid;
+            limit=cap;
+            if(a>limit)goto invalid;
         }
         close=space(p,a,limit);
     }
     if(close==limit||!is_end(p,close+1,end))goto invalid;
     const U32 base=(U32)(p-raw);
     if(!compact){
-        if(logical)goto invalid;
+        if(logical||!terms||(named_only&&!names))goto invalid;
         *group=(Group){.number={base+open,0}};
-        return PP_GROUP|GROUP_SOURCE|(close+1-open);
+        return PP_GROUP|GROUP_SOURCE|(names?GROUP_NAMES:0)|(close+1-open);
     }
     *group=(Group){.number={base+first,base+second}};
     return shape|(close>a?GROUP_CLOSE_SPACE:0)|n|(m<<GROUP_RHS_SHIFT);

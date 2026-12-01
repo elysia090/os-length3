@@ -4977,3 +4977,123 @@ and restoration, and the raw ABI checks a whole-span append at
 the limit, without a partial group on overflow. The dependent
 Make witness uses a valid ordinary int result selected by the
 new conditional use, not a new -E dependency-file mode.
+
+## Borrowed hex bare LL
+
+The existing source-number classifier has a parsed count of long
+letters and a U flag. Its hexadecimal digit walk and suffix lexer have
+already excluded repeated punctuation and mixed-case long pairs. Refuse
+one long letter with U, as before. This admits exactly the additional
+pair (two long letters, no U); a new spelling needs at most 20 bytes,
+within the previous 21-byte maximum plus the next-byte boundary check.
+The pre-existing cached-fact model and worst-case digit distinguishing
+inputs from **Borrowed hex single L** still apply. Reuse that lexical
+walk and record the same borrowed span, with zero intermediate
+spelling writes and no value/rank field. The spelling is available to
+ordinary output, rescan and forwarded stringify/paste. Decimal, octal,
+mixed-case LL, argv and ordinary literal parsing do not change.
+
+Pinned GCC replays the exact `limits.h` literal and two extracted
+`linux/ethtool.h` definitions as spellings. The latter does not make
+the complete ethtool header admissible. The owning condition consumer
+continues to distinguish signed and unsigned values using the existing
+preprocessor rules; ordinary C may refuse those same spelled values
+or suffixes. Source-map ownership and comparison-before-cap behavior
+still come from the same raw-span view.
+
+## Late leaves in closed groups
+
+**Contract.** The earlier compact groups have priority, including their
+space shape, source origins, and acceptance when their physical text is
+longer than 128 bytes. The earlier identifier-free additive view also
+keeps its exact grammar and output. In a source group of at most 128
+physical bytes, allow identifier terms with the existing bounded
+ordinary spelling; do not admit `defined` or the variadic operators as
+leaves. When a name occurs, a later operator may be `+`, `-`, or
+`*`. There are at most two binary operators, the leading term can
+have one minus, and lexical integer terms accept bounded C11 suffix
+spellings. No nested expression, function invocation, comment payload,
+general replacement-list interpreter, or value evaluation is stored.
+Raw or forwarded spelling, macro presence, ordered rebinding, precise
+invocation diagnostics and dependency/output publication are observable.
+
+**Necessity and attaining construction.** The digit/separator alternatives
+in **Borrowed literal groups** still distinguish a worst-case valid
+definition without cached lexical facts. The classifier shares its
+digit, suffix, raw-token and quote operations, handles each atom in
+one forward walk and stops within the applicable old or raw limit.
+It decides only shape: replacing a name by its definition cannot be
+sound. For example, define `MIN_L` as `(-MAX_L-1)`, use it after
+defining `MAX_L` to 7, then 9 via an alias, then with `MAX_L` unbound.
+The observations are `(-7-1)`, `(-9-1)`, and `(-MAX_L-1)`.
+An algorithm with no current binding fact must distinguish the maps at
+each differing leaf in that example; it may reuse an available valid
+fact, so this does not require one fresh table lookup per repeated
+occurrence or give an all-ISA bound. Dormant definitions and a raw
+argument under `#`/`##` must not consult the leaves. A bare presence
+test queries the outer binding only.
+
+During expansion keep one immutable current macro map. Let `A` be any
+wrapper alias path to the active group. If a leaf's chain touches any
+member of `A`, it ends at the group, not at a numeric terminal or an
+unbound name. Admit only the latter two terminals and reject all other
+live chains. Thus flattening *an admitted leaf* cannot forget a required
+active identifier. In contrast, if `A -> V` and `V -> (A+1)`,
+pinned GCC distinguishes expansion starting at `A` from one starting
+at `V`; neither is admitted here. Clearing/redefining a binding cannot
+be masked by a previous expansion. Borrow the already retained source
+span and reuse a spare shape bit. This attains zero intermediate
+spelling writes at definition and needs no cache or new payload arena.
+
+Substitute one terminal token at each identifier position and preserve
+the operators, parentheses and original semantic gap flags. The
+existing dense and reference-tape emitter both perform this same
+stream. A dense separation byte is necessary when removing it would
+retokenize the output: e.g. `(-0xE -1)` cannot become one pp-number
+near `E-1`. Forwarded stringify sees `"(-0xE-1)"` when the
+original token gaps were empty. It must not inherit the output-only
+fence byte. Raw paste sees the outer spelling; the existing paste
+operation also preserves whole-token order when one operand is empty.
+The full dense output still must be written to its observable buffer,
+and the tape still needs its own actual token references. Neither is
+an intermediate normalized spelling. A refusal in the new incremental
+dense mode can expose an already produced prefix via the raw
+`pp_size()` export. It never reports READY, publishes no object or
+dependency file, and does not change already owned Worker results.
+Prior literal-group append/cap behavior is unchanged.
+
+The same terminal decision, not the same dense string, drives a
+condition. The existing condition parser scans the actual borrowed open
+and close at the inherited depth and demand. An ordinary unbound token
+becomes zero; a numeric spelling enters the existing intmax/uintmax
+parser. Even check-only parses validate terminal shape, while dead
+arithmetic keeps its existing value-demand rules. An operand failure
+maps to the invocation; the following original token is still scanned
+only by the caller. C compiled from dense output keeps its own typing.
+For example, `TOP = 0xffffffffu` and `WIDTH_VALUE = (TOP + 1u)`
+produce 0x100000000 in the preprocessor and wrap to 0 as an ordinary
+unsigned int on the pinned target. The latter has the exact old
+direct-spelling object.
+
+**Linked and replay boundaries.** The linked Wasm has one
+`stream_group` loop for dense and tape, and that loop and the
+condition scanner call the same `pp_group_leaf`. It calls the
+existing emitter, not a spelling formatter. Existing literal-only
+dense expansion still uses the old single checked copy; a new
+discriminator/call is not zero added work. The child condition cursor
+still reserves 64 bytes in Wasm and 88 native local bytes excluding
+saved registers. Wasm keeps 61 initial pages, 22 exports, zero imports
+and no memory.grow; native static data and BSS sizes are unchanged.
+The linked Wasm grows from 148156 to 150601 bytes. These are static
+instruction and storage witnesses, not elapsed or browser-JIT evidence.
+
+The source-number and grouped-object replays in the README compare
+complete unmodified pinned `limits.h` in both the base and POSIX
+profiles against GCC 16.2, plus all six bound values in conditions
+and their authentic spellings. Raw API and same-worker edit/remove/
+reject/restore checks retain earlier copies. A valid ordinary int
+chosen by those conditions compiles to a byte-identical direct
+object; the POSIX dependency fixture rebuilds only its own object and
+link after a same-width header edit. This is not whole-libc or ordinary
+long-long code generation, a new Make/CLI surface, general macro
+recursion, or a global compiler lower-bound claim.

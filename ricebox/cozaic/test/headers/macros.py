@@ -648,9 +648,8 @@ FORWARD(UINT64_MAX)
         want = [b'"'+value+b'"']
         assert token.findall(full.strip().splitlines()[-1]) == want
         same(line(header,b'#define '+key+b' ',value)+use,want)
-    grouped_outside = [line('limits.h',b'#define LONG_MIN ',b'(-LONG_MAX-1)')]
-    for definition in grouped_outside:
-        run(gcc+flags,data=definition+definition.split()[1]+b'\n')
+    named_limit = line('limits.h',b'#define LONG_MIN ',b'(-LONG_MAX-1)')
+    same(named_limit+b'#define LONG_MAX 7\n'+min_forward+b'FORWARD(LONG_MIN)\n',[b'"(-7-1)"'])
 
     signed_err = line('ncurses.h',b'#define ERR ',b'(-1)')
     signed_bad = line('eti.h',b'#define\tE_BAD_ARGUMENT',b'(-2)')
@@ -718,7 +717,7 @@ FORWARD(PTHREAD_BARRIER_SERIAL_THREAD)
     same(curses_defs+b'NCURSES_EXPORT(int) value;\n', [b'int',b'NCURSES_API',b'value',b';'])
 else:
     capability_defs = dump_alias = callable_defs = grouped_defs = b''
-    grouped_outside = [b'#define LONG_MIN (-LONG_MAX-1)\n']
+
 
 
 definitions = b'''#define ID(x) x
@@ -1333,13 +1332,12 @@ int main(void) {
         (b'#define A __LINE__\n#define ID(x) x\nID(A)\n', b'unbound reserved identifier'),
         (b'#define A _Pragma\n#define ID(x) x\nID(A)("STDC FENV_ACCESS ON")\n', b'unbound reserved identifier'),
         *((data, rejection) for data,_,rejection in rescan_alias_outside),
-        *((data, b'grouped object macro requires one parenthesized integer') for data in grouped_outside),
         *((b'#define GROUP '+value+b'\n', b'grouped object macro requires one parenthesized integer')
           for value in (b'(1*2)', b'(1U << 1)', b'((1))', b'(1UL)', b'(1.0)', b'(0x)', b'(NAME)',
                         b'(1,2)', b'(1) trailing', b'()', b'(2', b'(1 /* trivia */)',
                         b'(+1)', b'(--1)', b'(- -1)', b'(-1-2-3-4)', b'(-0x)', b'(-)',
                         b'(-1UL)', b'(-NAME)', b'(- /* trivia */ 1)', b'(-1- /* trivia */ 1)',
-                        b'(-1*2)', b'(-1-NAME)', b'(-1--2)', b'(-1-2L)', b'(-0xE-1)',
+                        b'(-1*2)', b'(-1-defined)', b'(-1--2)', b'(-1-2L)', b'(-0xE-1)',
                         b'(-1-)', b'(-'+b'0'*25+b'-1)', b'(-1-'+b'0'*25+b')')),
         *((b'#define OP '+value+b'\n', b'operator macro requires one bounded')
           for value in (b'& &',b'&||',b'&&&',b'||=',b'~=',b'!= 1',b'^&',b'!a')),

@@ -10,6 +10,7 @@ import subprocess
 ap=argparse.ArgumentParser(description=__doc__)
 for key in ('compiler','baseline','reference-root','tokenizer','results'):
     ap.add_argument('--'+key,type=Path,required=True)
+ap.add_argument('--limits-baseline',type=Path,help='also test the complete late-binding limits package')
 a=ap.parse_args()
 co,old,root,clang,out=map(Path.resolve,(a.compiler,a.baseline,a.reference_root,a.tokenizer,a.results))
 env={**os.environ,'LC_ALL':'C'}
@@ -91,7 +92,9 @@ def check(stem,unit,extra=None,*,error=None,legacy=False,oracle=0,phase='pp',
             want=('unit.o: '+' '.join(deps or src)+'\n').encode()
             for tool,obj in (([co],'unit.o'),(ref,'reference.o')):
                 run([*tool,*opts,'-c','unit.c','-o',obj,'-MMD','-MF',obj+'.d','-MT','unit.o'],w)
-                assert (w/(obj+'.d')).read_bytes()==want
+                dependency=(w/(obj+'.d')).read_bytes()
+                if obj=='unit.o':assert dependency==want
+                else:assert dependency.replace(bytes([92,10]),b' ').split()==want.split()
                 run(['cc','driver.c',obj,'-o','checker'],w);run(['./checker'],w)
         cases.append(row)
         return w,row,actual
@@ -137,9 +140,11 @@ for label,unit,n in (('standard',stdinc,123),('standard-use',stdinc+probe,130)):
         row['locations']=[dict(file='unit.c',line=unit[:site].count(b'\n')+1,
                                column=site-unit.rfind(b'\n',0,site))]
 
-reject('limits-not-admitted',b'#include <limits.h>\n',28,18,file='inc/limits.h',legacy=True,include='inc',
-       extra={'inc/limits.h':pin('limits.h'),'inc/bits/limits.h':pin('bits/limits.h'),
-              'inc/bits/alltypes.h':pin('bits/alltypes.h'),'inc/features.h':pin('features.h')})
+check('limits-shared-forms',b'#include <limits.h>\n',
+      {'inc/limits.h':pin('limits.h'),'inc/bits/limits.h':pin('bits/limits.h'),
+       'inc/bits/alltypes.h':pin('bits/alltypes.h'),'inc/features.h':pin('features.h')},
+      include='inc',deps=['unit.c','inc/limits.h','inc/features.h','inc/bits/alltypes.h','inc/bits/limits.h'])
+
 
 body=br"""#define L 77
 #define G (0xE + L'\0' + 1)
@@ -189,8 +194,8 @@ for name,g in [('plus',b'(1+2)'),('negative-plus',b'(-1+2)'),('three-terms',b'(-
                ('unary-not-needed',b'(1-2+3)'),('protected-slash',br"(1+L'/'-1)")]:
     check(name,b'#define G '+g+b' // tail payload not emitted\nG\n')
 
-for name,g in [('multiply',b'(1*2)'),('four-terms',b'(-1-2-3-4)'),('macro-name',b'(OTHER+1)'),
-               ('macro-after-sign',b'(1+OTHER)'),('split-char-prefix',br"(1+L '\0')"),
+for name,g in [('multiply',b'(1*2)'),('four-terms',b'(-1-2-3-4)'),('unaccompanied-name',b'(OTHER)'),
+               ('defined-operator',b'(1+defined)'),('split-char-prefix',br"(1+L '\0')"),
                ('empty',b'()'),('long-suffix',b'(1+2L)'),('post-increment',b'(1++2)'),
                ('exponent-join',b'(0xE+1)'),('nested',b'(1+(2))'),('comma',b'(1+2,3)'),
                ('string',b'(1+"0")'),('internal-block-comment',b'(1 /* scope */ +2)'),
@@ -278,5 +283,182 @@ check('resident-quote-shadow',choose,shadow,include='inc',deps=['unit.c','value.
 check('resident-angle-select',choose.replace(b'"value.h"',b'<value.h>'),shadow,include='inc',
       deps=['unit.c',pth],value=11)
 
+def late_limits(previous):
+    reason='grouped macro name must resolve to one integer token or an ordinary unbound identifier'
+    def ok(name,unit,extra=None,**kw):
+        return check('named-'+name,unit,extra,**kw)
+    def bad(name,unit,line,col,why=reason,**kw):
+        return reject('named-'+name,unit,line,col,why,**kw)
+
+    limits=pin('limits.h')
+    assert hashlib.sha256(limits).hexdigest()=='d6fb743478f7a8dd27f057db844a806165709641b0d0e78fbf0cabf5c88f1e12'
+    path='inc/limits.h'
+    deps=['unit.c',path,'inc/features.h','inc/bits/alltypes.h','inc/bits/limits.h']
+    system={x:pin(x[4:]) for x in deps[1:]}
+    pre=b'''#ifndef __STRICT_ANSI__
+#define __STRICT_ANSI__ 1
+#endif
+#ifndef __STDC_VERSION__
+#define __STDC_VERSION__ 201112
+#endif
+'''
+    base=pre+b'#include <limits.h>\n'
+    posix=pre+b'#define _POSIX_SOURCE 1\n#include <limits.h>\n'
+    widths=b'''#if LONG_MAX != 0x7fffffffffffffffL || LLONG_MAX != 0x7fffffffffffffffLL
+#error bad max
+#endif
+#if LONG_MIN != (-0x7fffffffffffffffL-1) || LLONG_MIN != (-0x7fffffffffffffffLL-1)
+#error bad min
+#endif
+#if ULONG_MAX != 0xffffffffffffffffUL || ULLONG_MAX != 0xffffffffffffffffULL
+#error bad unsigned max
+#endif
+#if ~(LONG_MAX) >= 0 || ~(LLONG_MAX) >= 0 || -1 < ULONG_MAX || -1 < ULLONG_MAX
+#error bad signedness
+#endif
+'''
+    form=quotes+b'''RAW(LONG_MIN) FWD(LONG_MIN) FWD(ULONG_MAX)
+RAW(LLONG_MIN) FWD(LLONG_MIN) FWD(ULLONG_MAX)
+'''
+    expected=b'''"LONG_MIN" "(-0x7fffffffffffffffL-1)" "(2UL*0x7fffffffffffffffL+1)"
+"LLONG_MIN" "(-0x7fffffffffffffffLL-1)" "(2ULL*0x7fffffffffffffffLL+1)"'''
+    posix_gate=b'#if LONG_BIT != 64 || PAGESIZE != 4096 || SSIZE_MAX != LONG_MAX\n#error POSIX\n#endif\n'
+    direct=files('named-direct-object-control',{'unit.c':b'int result(void){return 17;}\n'})
+    run([previous,'-c','unit.c'],direct)
+    for label,preamble,order in (('base',base,deps[:-1]),('posix',posix+posix_gate,deps)):
+        w,_,text=ok(label+'-spellings',preamble+widths+form,system,include='inc',deps=order)
+        assert len(tokens(text,w))==6
+        assert b'\n'.join(line.strip() for line in text.splitlines() if line.lstrip().startswith(b'"'))==expected
+        assert run([previous,'-I','inc',*pp,'unit.c'],w,status=1).stderr==(
+               f'{path}:28:18: error: {group_reason}\n'.encode())
+        w,_,text=ok(label+'-linked',preamble+widths+b'int result(void){return 17;}\n',
+                    system,include='inc',deps=order,value=17)
+        assert len(tokens(text,w))==10
+        assert (w/'unit.o').read_bytes()==(direct/'unit.o').read_bytes()
+
+    bindings=b'#define MIN_L (-MAX_L-1)\n#define A MIN_L\n'
+    rebound=bindings+quotes+pastes+b'''#if A != -1
+#error unbound name must be zero only here
+#endif
+#define MAX_L 7
+#if A != -8
+#error first value
+#endif
+MIN_L RAW(MIN_L) FWD(MIN_L) JOIN(,MIN_L)
+#undef MAX_L
+#define CURRENT 9
+#define VALUE CURRENT
+#define MAX_L VALUE
+#if A != -10
+#error rebound value
+#endif
+MIN_L RAW(MIN_L) FWD(MIN_L) JOIN(MIN_L,)
+#undef MAX_L
+#define MAX_L UNBOUND
+MIN_L RAW(MIN_L) FWD(MIN_L)
+#undef MAX_L
+MIN_L RAW(MIN_L) FWD(MIN_L)
+#define MAX_L 0xE
+#if A != -15
+#error token boundary/value
+#endif
+MIN_L FWD(MIN_L) JOIN(,MIN_L)
+'''
+    for label,eol in [('lf',b'\n'),('crlf',b'\r\n')]:
+        unit=rebound.replace(b'\n',eol)
+        _,item,text=ok('rebound-'+label,unit)
+        assert b'"(-7-1)"' in text and b'"(-9-1)"' in text
+        assert b'"(-UNBOUND-1)"' in text and b'"(-MAX_L-1)"' in text
+        assert b'(-0xE -1) "(-0xE-1)"' in text
+        at=unit.rindex(b'MIN_L FWD(MIN_L)')
+        atout=text.rindex(b'(-0xE -1) "')
+        loc=dict(file='unit.c',line=unit[:at].count(b'\n')+1,column=1)
+        item.update(locate=[atout,atout+len(b'(-0xE -1)')-1],locations=[loc,loc])
+    ok('three-independent-operands',b'#define A 7\n#define B 9\n#define C 3\n#define G (A+B*C)\n'
+       b'#if G != 34\n#error precedence\n#endif\nG\n')
+    # The same tokens use uintmax_t in #if and the existing unsigned
+    # int wrap in ordinary C. No C grammar or conversions were changed.
+    w,_,_=ok('preprocessing-versus-c-width',b'''#define TOP 0xffffffffu
+#define WIDTH_VALUE (TOP + 1u)
+#if WIDTH_VALUE != 0x100000000ULL
+#error preprocessing width
+#endif
+int result(void){return WIDTH_VALUE!=0;}
+''',value=0)
+    plain=files('named-direct-u32-control',{'unit.c':b'int result(void){return (0xffffffffu+1u)!=0;}\n'})
+    run([previous,'-c','unit.c'],plain)
+    assert (w/'unit.o').read_bytes()==(plain/'unit.o').read_bytes()
+    bad('integer-syntax-check-only',bindings+b'#define MAX_L 09\n#if 0 && A\n#endif\n',4,10,
+        'invalid conditional integer token',oracle=1)
+    bad('caller-after-leaf',bindings+b'#define MAX_L 1\n#if A + 08\n#endif\n',4,9,
+        'invalid conditional integer token',oracle=1)
+    maximum=b'#define MAX_L 0x7fffffffffffffffL\n#define G (MAX_L+1)\n'
+    ok('overflow-demand-suppressed',maximum+b'#if 0 && G\nwrong\n#endif\nG\n')
+    bad('overflow-demanded',maximum+b'#if G\nwrong\n#endif\n',3,5,overflow,oracle=1)
+
+    cycle=b'#define A V\n#define V (A+1)\n'
+    for name in (b'A',b'V'):
+        bad('active-'+name.decode(),cycle+name+b'\n',3,1)
+        bad('active-check-only-'+name.decode(),cycle+b'#if 0 && '+name+b'\n#endif\n',3,10)
+    ok('dormant-active',cycle+quotes+pastes+b'#if defined(V)\npresent\n#endif\nRAW(V) CAT(pre_,V)\n')
+    dormant=b'#define N "abc"\n#define G (1+N)\n'
+    ok('dormant-quoted',dormant+quotes+pastes+b'#ifdef G\npresent\n#endif\nRAW(G) CAT(pre_,G)\n')
+    bad('future-quoted',dormant+b'G\n',3,1)
+    past=quotes+b'#define G (1+N)\n#define N 7\nG\n#undef N\n#define Q "abc"\n#define N Q\n'
+    bad('rebound-to-quote-through-alias',past+b'FWD(G)\n',9,5)
+    for tag,definition in [
+        ('empty',b'#define N\n'),('operator',b'#define N ~\n'),
+        ('function',b'#define N(x) x\n'),('closed-group',b'#define N (2)\n'),
+        ('alias-cycle',b'#define N C\n#define C N\n'),('reserved-unbound',b'#define N __MISSING\n')]:
+        prefix=definition+b'#define G (1+N)\n'
+        bad('terminal-'+tag,prefix+b'G\n',prefix.count(b'\n')+1,1)
+    bad('forward-invalid-paste',pastes+b'#define N 7\n#define G (1+N)\nJOIN(pre_,G)\n',5,1,
+        'macro token paste must form exactly one preprocessing token',oracle=1)
+
+    live=b'#define R 1\n#define G (R +2)\n'
+    full=b''.join(f'#define U{i} {i}\n'.encode() for i in range(254))+live
+    ok('live-cap-equal-rebind',full+b'#include "equal.h"\n#undef U0\n#undef R\n#define R 7\nG\n',
+       {'equal.h':b'#define G (R   +2)\n'})
+    for n in (128,129):
+        frame=b'('+b' '*(n-len(b'(N+1)'))+b'N+1)'
+        src=b'#include "cap.h"\nG\n'
+        hdr=b'#define N 7\n#define G '+frame
+        if n==128:ok('source-cap-fit',src,{'cap.h':hdr})
+        else:bad('source-cap-over',src,2,11,group_reason,file='cap.h',extra={'cap.h':hdr})
+    front=b'#define N 0xE\n#define G (0x7fffffffffffffffL+N-1)\n'
+    expected=b'(0x7fffffffffffffffL+0xE -1)'
+    capacity=128*1024
+    pad=capacity-3-len(expected)
+    start=b'#include "extent.h"\n'+b' '*pad
+    _,_,output=ok('dense-fit',start+b'G',{'extent.h':front},limit_lf=True)
+    assert output==b'\n\n\n'+b' '*pad+expected+b'\n'
+    bad('dense-over',start+b' G',2,pad+2,'expanded source exceeds 128 KiB',extra={'extent.h':front})
+
+    # Same named byte extent and first offset across Worker requests,
+    # then dormant, invalid, and restoration on the actual full header.
+    ll=b'#define LLONG_MAX  0x7fffffffffffffffLL'
+    edited=limits.replace(ll,ll.replace(b'fffLL',b'ffeLL'))
+    removed=limits.replace(ll,b' '*len(ll))
+    invalid=limits.replace(ll,ll[:-1]+b'X')
+    assert len({len(limits),len(edited),len(removed),len(invalid)})==1
+    choose=posix+b'''#if !defined(LLONG_MAX)
+int result(void){return 23;}
+#elif LLONG_MAX == LONG_MAX
+int result(void){return 11;}
+#else
+int result(void){return 19;}
+#endif
+'''
+    for label,hdr,val in [('owned-first',limits,11),('owned-edit',edited,19),('owned-removed',removed,23),
+                          ('owned-restored',limits,11)]:
+        ok(label,choose,{**system,path:hdr},include='inc',deps=deps,value=val)
+    bad('owned-reject',choose,32,20,'macro value must be a single integer or identifier token, or empty',
+        file=path,include='inc',extra={**system,path:invalid},oracle=1)
+
+closed_cases=len(cases)
+if a.limits_baseline:
+    late_limits(a.limits_baseline.resolve())
 (out/'manifest.json').write_text(json.dumps(cases,indent=2)+'\n')
-print(f'PASS {len(cases)} closed-group native cases and unchanged pinned stdint.h (123/130 tokens)')
+print(f'PASS {closed_cases} closed-group native cases and unchanged pinned stdint.h (123/130 tokens)')
+if a.limits_baseline:
+    print(f'PASS {len(cases)-closed_cases} late-leaf cases and complete pristine limits.h base/POSIX CPP/ELF')

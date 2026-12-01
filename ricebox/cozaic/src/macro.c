@@ -662,9 +662,38 @@ static int emit(Context*c,Sink*s,Token t){
     s->last=t;s->count++;
     return 1;
 }
+static int stream_group(Context *c,Sink *out,Token name,const Replacement *r,U32 source){
+    const U8 *p=pp_group_source(r);
+    const int names=pp_group_has_names(r);
+    Token t;
+    for(U32 at=0;raw_token(c,p,&at,source,&t,0);){
+        if(!t.origin)t.pads=then_pad(name.pads,pad(name.flags&SPACE));
+        t.origin=name.origin;t.flags&=SPACE; /* expansion, not literal source */
+        if(names&&t.kind==IDENTIFIER){
+            const AliasToken leaf=pp_group_leaf(t.text,t.length);
+            if(!leaf.length){fail(c,name.origin,PP_GROUP_LEAF_ERROR);return 0;}
+            t.text=leaf.text;t.length=leaf.length;
+            if(leaf.kind==ALIAS_UNBOUND)t.flags|=NO_LOOKUP;
+            else t.kind=NUMBER;
+        }
+        /* Semantic SPACE is left intact. Only the dense sink adds a
+         * lexical separator, for example after 0xE before a minus. */
+        if(!emit(c,out,t))return 0;
+    }
+    if(c->reason)c->bad=name.origin;
+    return !c->reason;
+}
+int pp_group_emit_named(const Replacement *r,U32 source,U32 file,U32 origin){
+    Context c={.file=file};
+    Sink out={.final=1};
+    if(stream_group(&c,&out,(Token){.origin=origin},r,source))return 1;
+    pp_macro_error(file,c.bad,c.reason);
+    return 0;
+}
 static int emit_group(Context *c,Sink *out,Token name,const Replacement *r){
     static const U8 left='(',minus='-',right=')';
     const U32 source=pp_group_source_length(r);
+    if(source&&pp_group_has_names(r))return stream_group(c,out,name,r,source);
     const U32 shape=r->size,negative=(shape&GROUP_NEG)!=0;
     const U32 rhs=pp_group_length(r,1);
     Token close={.text=&right,.length=1,.origin=name.origin,.kind=PUNCT};
@@ -679,17 +708,7 @@ static int emit_group(Context *c,Sink *out,Token name,const Replacement *r){
         out->last=close;out->count+=source?1:3+negative+2*(rhs!=0);out->pads=0;
         return 1;
     }
-    if(source){
-        const U8 *p=pp_group_source(r);
-        Token t;
-        for(U32 at=0;raw_token(c,p,&at,source,&t,0);){
-            if(!t.origin)t.pads=then_pad(name.pads,pad(name.flags&SPACE));
-            t.origin=name.origin;t.flags&=SPACE; /* expansion, not literal source */
-            if(!emit(c,out,t))return 0;
-        }
-        if(c->reason)c->bad=name.origin;
-        return !c->reason;
-    }
+    if(source)return stream_group(c,out,name,r,source);
     const Token open={.text=&left,.length=1,.origin=name.origin,.kind=PUNCT,
                       .pads=then_pad(name.pads,pad(name.flags&SPACE))};
     if(!emit(c,out,open))return 0;
@@ -818,8 +837,7 @@ static int expand(Context *c,Cursor r,Sink *out,U32 depth){
                         case ALIAS_UNBOUND:
                             /* Do not silently treat unknown implementation
                              * spellings (e.g. __LINE__, _Pragma) as C names. */
-                            if(terminal.length>1&&terminal.text[0]=='_'&&
-                               (terminal.text[1]=='_'||(U32)terminal.text[1]-'A'<=25u)){
+                            if(pp_reserved_name(terminal.text,terminal.length)){
                                 fail(c,t.origin,"object alias to an unbound reserved identifier is unsupported");
                                 return 0;
                             }

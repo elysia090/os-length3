@@ -11,6 +11,7 @@ p = argparse.ArgumentParser()
 p.add_argument('--compiler', type=Path, required=True)
 p.add_argument('--baseline', type=Path, required=True)
 p.add_argument('--long-baseline', type=Path, help='also test single L against the pre-L CLI')
+p.add_argument('--ll-baseline', type=Path, help='also test bare LL against its exact predecessor')
 p.add_argument('--reference-root', type=Path, required=True)
 p.add_argument('--tokenizer', type=Path, required=True, help='Clang token dumper for existing preprocessed text')
 p.add_argument('--results', type=Path, required=True)
@@ -194,7 +195,7 @@ for flags_ in (['-DN=0x1ull'], ['-DN=31u']):
 
 reason = 'macro value must be a single integer or identifier token, or empty'
 for name, token in (
-    ('long-rank-only', b'0x1LL'), ('mixed-rank', b'0x1uLl'), ('overlong', b'0x10101010101010101ull'),
+    ('repeated-long-rank', b'0x1LLL'), ('mixed-rank', b'0x1uLl'), ('overlong', b'0x10101010101010101ull'),
     ('duplicate-u', b'0x1LLUu'), ('decimal-rank', b'1ull'), ('trailing-id', spelling+b'X'),
     ('trailing-digit', spelling+b'0'), ('trailing-dot', spelling+b'.0'), ('joined-exponent', b'0x1e+1ull'), ('legacy-joined-exponent', b'0xE+12'), ('no-hex-digits', b'0xull'),
     ('old-long-inline', b'0x1010101010101010u'),
@@ -355,7 +356,7 @@ CAT(pre_,N) JOIN(pre_,N)
     for label,token in [
         ('above-width',b'0x00000000000000001L'),('no-digits',b'0xL'),('adj-name',b'0x1Lfoo'),
         ('adj-digit',b'0x1L0'),('adj-dot',b'0x1L.'),('unsigned-first',b'0x1uL'),
-        ('unsigned-last',b'0x1LU'),('ll',b'0x1LL'),('mixed-ll',b'0x1Ll'),
+        ('unsigned-last',b'0x1LU'),('ll-repeat',b'0x1llL'),('mixed-ll',b'0x1Ll'),
         ('decimal',b'12L'),('octal',b'012L'),('legacy-exponent',b'0xE+12'),('last-e',b'0xEL+12'),
     ]:
         reject(label,{'unit.c':b'#define T '+token+b'\nT\n'},1,11,reason,old=True)
@@ -425,10 +426,70 @@ int result(void){return 23;}
             assert (w/(obj+'.d')).read_bytes()==f'unit.o: unit.c {path}\n'.encode()
             run(['cc','driver.c',obj,'-o','app'],w,tool_env=env);run(['./app'],w)
 
+def bare_ll(previous):
+    limit = (ref/'usr/include/limits.h').read_bytes()
+    eth = (ref/'usr/include/linux/ethtool.h').read_bytes()
+    assert hashlib.sha256(limit).hexdigest() == 'd6fb743478f7a8dd27f057db844a806165709641b0d0e78fbf0cabf5c88f1e12'
+    exact = limit.splitlines(keepends=True)[31]
+    assert exact == b'#define LLONG_MAX  0x7fffffffffffffffLL\n'
+    pair = eth.splitlines(keepends=True)[1428:1430]
+    assert pair == [b'#define ETHTOOL_RX_FLOW_SPEC_RING\t0x00000000FFFFFFFFLL\n',
+                    b'#define ETHTOOL_RX_FLOW_SPEC_RING_VF\t0x000000FF00000000LL\n']
+    quote=b'#define RAW(x) #x\n#define FWD(x) RAW(x)\n'
+    paste=b'#define CAT(a,b) a ## b\n#define JOIN(a,b) CAT(a,b)\n'
+    use=b'#include "only.h"\n'+quote+paste+b'''LLONG_MAX RAW(LLONG_MAX) FWD(LLONG_MAX)
+CAT(pre_,LLONG_MAX) JOIN(pre_,LLONG_MAX)
+#if ~LLONG_MAX<0
+signed_limit
+#endif
+'''
+    w,row,text=accepted('hex-ll-limits',{'unit.c':use,'only.h':b'\n'*31+exact})
+    out=b'0x7fffffffffffffffLL'
+    assert len(tokens(text,w))==6 and b'"LLONG_MAX" "'+out+b'"' in text
+    assert b'pre_LLONG_MAX pre_'+out in text
+    assert run([previous,*flags,'unit.c'],w,ok=False).stderr==f'only.h:32:20: error: {reason}\n'.encode()
+    call=use.index(b'LLONG_MAX RAW')
+    off=text.index(out)
+    loc=dict(file='unit.c',line=use[:call].count(b'\n')+1,column=call-use.rfind(b'\n',0,call))
+    row.update(locate=[off,off+len(out)-1],locations=[loc,loc])
+    unit=b'#include "only.h"\nETHTOOL_RX_FLOW_SPEC_RING ETHTOOL_RX_FLOW_SPEC_RING_VF\n'
+    w,_,text=accepted('hex-ll-ethtool-extract',{'unit.c':unit,'only.h':b'\n'*1428+b''.join(pair)})
+    assert text.split()==[b'0x00000000FFFFFFFFLL',b'0x000000FF00000000LL']
+    assert run([previous,*flags,'unit.c'],w,ok=False).stderr==f'only.h:1429:35: error: {reason}\n'.encode()
+    typed=b'''#if (~LO<0) && (-1<LO) && !(~HI<0) && !(-1<HI)
+matched
+#endif
+'''
+    high=b'0x8000000000000000ll'
+    _,_,text=accepted('hex-ll-use-type',{'unit.c':b'#define LO '+out+b'\n#define HI '+high+b'\n'+typed})
+    direct=files('direct-bare-ll-type',{'unit.c':typed.replace(b'LO',out).replace(b'HI',high)})
+    assert text.split()==run([previous,*flags,'unit.c'],direct).stdout.split()==[b'matched']
+    for tag,spelling in [('short-lower',b'0x1ll'),('hex-cap',b'0XFFFFFFFFFFFFFFFFLL'),
+                         ('width-16',b'0x0000000000000001ll')]:
+        accepted('hex-ll-'+tag,{'unit.c':b'#define W '+spelling+b'\nW\n'})
+    for tag,spelling in [('mixed',b'0x1lL'),('17-digits',b'0x00000000000000001LL'),
+                         ('decimal',b'1LL'),('octal',b'012LL'),('dot',b'0x1LL.0'),
+                         ('name',b'0x1LLnew'),('extra-token',b'0xELL+1'),('no-hex',b'0xLL')]:
+        rejected('hex-ll-'+tag,{'unit.c':b'#define W '+spelling+b'\nW\n'},1,11,reason,
+                 old=True,previous=previous)
+    for exe in previous,compiler:
+        r=run([exe,*flags,'-DW=0x1LL','-x','c','-'],data=b'W\n',ok=False)
+        assert r.returncode==1 and r.stderr==b'-:1:1: error: macro value must be a single integer token or empty\n'
+    unit=b'int value(void){return 0x1LL;}\n'
+    w=files('direct-bare-ll-codegen',{'unit.c':unit})
+    assert run([previous,'-c','unit.c'],w,ok=False).stderr==b'unit.c:1:24: error: integer literal outside 32-bit subset\n'
+    rejected('hex-ll-ordinary-refused',{'unit.c':b'#define W 0x1LL\n'+unit.replace(b'0x1LL',b'W')},
+             2,24,'integer literal outside 32-bit subset',phase='object')
+
 original = len(cases)
 if a.long_baseline:
     single_long(a.long_baseline.resolve())
+single_count = len(cases) - original
+if a.ll_baseline:
+    bare_ll(a.ll_baseline.resolve())
 (results/'manifest.json').write_text(json.dumps(cases, indent=2)+'\n')
 print(f'Pinned GCC {version}: unchanged word.h 874 tokens, 5 exact ONES uses, {original} native/Worker cases')
 if a.long_baseline:
-    print(f'Pinned GCC {version}: {len(cases)-original} borrowed hex L native/Worker cases')
+    print(f'Pinned GCC {version}: {single_count} borrowed hex L native/Worker cases')
+if a.ll_baseline:
+    print(f'Pinned GCC {version}: {len(cases)-original-single_count} borrowed hex LL native/Worker cases')
