@@ -182,6 +182,10 @@ python3 ricebox/cozaic/test/headers/pointer_carrier.py \
 python3 ricebox/cozaic/test/headers/byte_index.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-byte-index/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/byte-index"
+python3 ricebox/cozaic/test/headers/byte_offset.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-direct-byte-offset/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
+  --results "$out/byte-offset"
 python3 ricebox/cozaic/test/headers/ld64_copy.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-ld64-copy/cozaic \
   --ld32-baseline /path/to/pre-ld32-copy/cozaic \
@@ -218,6 +222,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   STATIC_DEFINITIONS_ORACLE_ARTIFACTS="$out/static-definitions" \
   POINTER_CARRIER_ORACLE_ARTIFACTS="$out/pointer-carrier" \
   BYTE_INDEX_ORACLE_ARTIFACTS="$out/byte-index" \
+  BYTE_OFFSET_ORACLE_ARTIFACTS="$out/byte-offset" \
   LD64_COPY_ORACLE_ARTIFACTS="$out/ld64-copy" \
   LP64_LONG_LONG_ORACLE_ARTIFACTS="$out/lp64-long-long" \
   LP64_UNARY_ORACLE_ARTIFACTS="$out/lp64-unary-sign" \
@@ -386,9 +391,19 @@ exactly matching parameter of a named function with a visible declaration.
 The same SysV eight-byte carrier works through registers and stack,
 independently of the compiler host, without giving the pointer an integer
 rank or conversion. A native caller can supply a real pointer or null for
-forwarding. There is no pointer literal, standalone dereference or
-arithmetic, comparison, assignment, other pointer declarator or pointer
-result.
+forwarding. Outside the scoped byte cases below, there is no pointer
+literal, standalone dereference or arithmetic, comparison, assignment,
+other pointer declarator or pointer result.
+
+A direct positional argument may add an unsigned int byte offset to
+a bound const or mutable unsigned-char pointer parameter. The already
+visible function declaration must expect that exact pointer identity.
+The compiler evaluates the index once; the caller provides live
+same-array positions and the callee's required spans. Whole-argument
+grouping of the offset, other pointer sinks, chained arithmetic and
+derived builtin places remain refused. This admits the original
+Ricebox `lower` loop with its `lower8` and fixed-copy callees;
+it is not support for the whole header.
 
 A directly named const unsigned-char pointer parameter can be read as
 a byte with an expression of type unsigned int inside square brackets.

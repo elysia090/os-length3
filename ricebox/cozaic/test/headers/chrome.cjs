@@ -1536,6 +1536,69 @@ async function main(){
     throw Error('byte read proof coverage differs');
    results.byteIndex={...record,workerLinked:links.length,heldAcrossRejectAndRestore:true,raw};
   }
+  const byteOffset=process.env.BYTE_OFFSET_ORACLE_ARTIFACTS;
+  if(byteOffset){
+   const {cases,replay}=preprocessingCases(byteOffset), byName=new Map(cases.map(x=>[x.name,x]));
+   const objects=new Map(), ask=(name,hold=false)=>replay(byName.get(name),hold);
+   const first=await ask('header',true);
+   for(const row of cases){
+    if(row.name==='header')continue;
+    const result=await replay(row);
+    if(!result.owned)continue;
+    const path=p.join(out,'byte-offset-'+row.name+'.o');
+    fs.writeFileSync(path,Buffer.from(result.owned));objects.set(row.name,path);
+   }
+   const restored=await ask('header');
+   const owned=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+   if(!owned.equals(Buffer.from(first.owned))||!owned.equals(Buffer.from(restored.owned))||
+      !owned.equals(fs.readFileSync(objects.get('original')))||
+      owned.equals(fs.readFileSync(objects.get('edited')))||first.text!==restored.text)
+    throw Error('direct byte offset lost a prior owned object or retained a stale source');
+   const links=JSON.parse(fs.readFileSync(p.join(byteOffset,'links.json'),'utf8'));
+   const expected=fs.readFileSync(p.join(byteOffset,'expected.stdout'));
+   for(const {name,parts,args,status} of links){
+    const exe=p.join(out,'verify-byte-offset-'+name);
+    cp.execFileSync(process.env.CC||'cc',[p.join(byteOffset,'driver.o'),
+       ...parts.map(([c,o])=>o==='unit.o'?objects.get(c):p.join(byteOffset,c,o)),'-o',exe]);
+    const r=cp.spawnSync(exe,args,{timeout:10000});
+    if(r.error||r.status!==status||r.stderr.length||
+       !r.stdout.equals(status?Buffer.alloc(0):expected))
+     throw Error('linked byte offset differs: '+name);
+   }
+   const source=Object.fromEntries([
+    ['good','original','unit.i'],['bad','chain','subject.h'],['old','hold','unit.i']
+   ].map(([k,c,f])=>[k,fs.readFileSync(p.join(byteOffset,c,f),'utf8')]));
+   const raw=await page.evaluate(async src=>{
+    const {instance}=await WebAssembly.instantiateStreaming(fetch('/cozaic.wasm'));
+    const e=instance.exports,buffer=e.memory.buffer,mem=new Uint8Array(buffer);
+    const inAt=e.compiler_input(),outAt=e.compiler_output(),cap=512*1024;
+    const enc=new TextEncoder(),dec=new TextDecoder();
+    const call=text=>{const bytes=enc.encode(text);mem.set(bytes,inAt);return e.compiler_run(bytes.length);};
+    const hash=async n=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',mem.slice(outAt,outAt+n)))]
+                         .map(b=>b.toString(16).padStart(2,'0')).join('');
+    const n=call(src.good);
+    if(!n||e.compiler_error())throw Error('raw direct offset did not compile');
+    const sha=await hash(n),all=await hash(cap);
+    const chain=src.bad.indexOf('p+i+2u')+3;
+    if(call(src.bad)!==0||e.compiler_error_at()!==chain)
+     throw Error('raw pointer chain accepted or wrong first error');
+    const why=e.compiler_error();
+    if(!why||dec.decode(mem.subarray(why,mem.indexOf(0,why)))!=='expected an integer value'||await hash(cap)!==all)
+     throw Error('raw invalid offset touched prior bytes');
+    const m=call(src.old);
+    if(!m||e.compiler_error())throw Error('old halfword copy no longer compiles');
+    const oldSha=await hash(m);
+    if(call(src.good)!==n||e.compiler_error()||await hash(n)!==sha||
+       e.memory.buffer!==buffer||e.compiler_input()!==inAt||e.compiler_output()!==outAt)
+     throw Error('raw offset replay lost an old handle, view or owned product');
+    return {sha,oldSha,pages:buffer.byteLength/65536,retained:cap};
+   },source);
+   const record=JSON.parse(fs.readFileSync(p.join(byteOffset,'native.json'),'utf8'));
+   if(raw.sha!==record.objectSHA||raw.sha!==h(owned)||raw.oldSha!==h(fs.readFileSync(objects.get('hold')))||
+      raw.pages!==61||cases.length!==record.fixtures||links.length!==record.workerLinks)
+    throw Error('byte offset release proof, artifact or counts differ');
+   results.byteOffset={...record,workerLinked:links.length,heldAcrossRejectAndRestore:true,raw};
+  }
   const ld64Copy=process.env.LD64_COPY_ORACLE_ARTIFACTS;
   if(ld64Copy){
    const {cases,replay}=preprocessingCases(ld64Copy);

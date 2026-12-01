@@ -751,7 +751,7 @@ static U32 declarations(void){
 }
 
 enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE,A_MEMBER,A_PAIR,A_CAST,A_CONST64,
-       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED };
+       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED,A_BYTE_OFFSET };
 typedef struct {U32 kind,ty,op,ast1,ast2,ast3,value,narg,args[LIM_ARGS];} N;
 static N ast[LIM_AST];
 static U32 na;
@@ -821,13 +821,12 @@ static void matches(U32 n,U32 ty){
         if(ast[n].ty!=ty)fail(tok[pos].offset,ty==TY_U16?half_match:"expected matching pair type");
     }else integer_scalar(n);
 }
-static void matches_argument(U32 n,const Fn*f,U32 i,U32 call_site){
-    const U32 ty=f->pty[i];
+static void matches_argument(U32 n,U32 ty,int visible,U32 call_site){
     if(ty!=TY_U16&&!opaque_pointer(ty)){matches(n,ty);return;}
     if(!n||errmsg)return;
     /* The completed Fn table alone does not establish source visibility.
      * Matching the nominal type requires no conversion or extra value read. */
-    if(f->name>call_site)
+    if(!visible)
         fail(tok[call_site].offset,ty==TY_U16?half_visible:"pointer forwarding requires a visible function declaration");
     else if(ast[n].ty!=ty)fail(tok[pos].offset,ty==TY_U16?half_match:ty==TY_PCONST_CHAR?
                              "expected matching const char * argument":
@@ -840,7 +839,8 @@ static int writable(U32 n){
            (v->kind==A_DATA&&!data[v->value].readonly)||
            (v->kind==A_MEMBER&&ast[v->ast1].kind==A_VAR));
 }
-static U32 expression(Build*,U32);
+static U32 expression_in(Build*,U32,U32);
+static U32 expression(Build*x,U32 min){return expression_in(x,min,NO_TYPE);}
 static U32 unary(Build*);
 /* For a proven dword result, these producers also establish zero
  * in the upper half. Not a claim about a separate routine or a merge. */
@@ -982,19 +982,31 @@ static U32 primary(Build*x){
                 n=intrinsic==A_CTZ?ctz_argument(x,k):copy_arguments(x,k);
                 if(!n)return 0;
             }else{
-                /* Fn order comes from the declaration pass; a later local
-                 * definition is not a declaration visible at this use. */
-                if(fn[f].name>k){
-                    if(fn[f].definition==FN_LOCAL_DEF){
+                /* The declaration pass already found this Fn, but
+                 * only a preceding declaration grants a typed offset.
+                 * Reuse visibility and each formal for the type match.
+                 * LOWER-BOUND.md, Borrowed byte offsets at calls. */
+                const Fn *target=fn+f;
+                const int visible=target->name<=k;
+                if(!visible){
+                    if(target->definition==FN_LOCAL_DEF){
                         fail(tok[k].offset,"static inline function is not yet visible");return 0;
                     }
-                    if(fn[f].ty==TY_U16){fail(tok[k].offset,half_visible);return 0;}
+                    if(target->ty==TY_U16){fail(tok[k].offset,half_visible);return 0;}
                 }
                 U32 a[LIM_ARGS],ac=0;
-                if(!take(')')){do{if(ac==LIM_ARGS){fail(tok[k].offset,"too many call arguments");break;}a[ac]=expression(x,1);if(ac<fn[f].nparam)matches_argument(a[ac],fn+f,ac,k);++ac;}while(!errmsg&&take(','));
-                    need(')',"expected ) after arguments");}
-                if(ac!=fn[f].nparam){fail(tok[k].offset,"wrong number of call arguments");return 0;}
-                n=leaf(A_CALL,fn[f].ty,(U32)f);ast[n].narg=ac;for(U32 i=0;i<ac;i++)ast[n].args[i]=a[i];
+                if(!take(')')){
+                    do{
+                        if(ac==LIM_ARGS){fail(tok[k].offset,"too many call arguments");break;}
+                        const U32 formal=ac<target->nparam?target->pty[ac]:NO_TYPE;
+                        a[ac]=expression_in(x,1,visible?formal:NO_TYPE);
+                        if(formal!=NO_TYPE)matches_argument(a[ac],formal,visible,k);
+                        ++ac;
+                    }while(!errmsg&&take(','));
+                    need(')',"expected ) after arguments");
+                }
+                if(ac!=target->nparam){fail(tok[k].offset,"wrong number of call arguments");return 0;}
+                n=leaf(A_CALL,target->ty,(U32)f);ast[n].narg=ac;for(U32 i=0;i<ac;i++)ast[n].args[i]=a[i];
             }
         }else{
             int i=varno(x,k);
@@ -1082,7 +1094,7 @@ static U32 prec(U32 k){
     default:return 0;
     }
 }
-static U32 expression(Build*x,U32 min){
+static U32 expression_in(Build*x,U32 min,U32 formal){
     if(errmsg)return 0;
     if(++count_depth>LIM_DEPTH){fail(tok[pos].offset,"expression nesting too deep");--count_depth;return 0;}
     U32 n=unary(x);
@@ -1109,6 +1121,18 @@ static U32 expression(Build*x,U32 min){
             if(n&&common)ast[n].value=common;
         }else{
             const U32 left=ast[n].ty,right=ast[b].ty;
+            if(!errmsg&&n&&b&&k=='+'&&left==formal&&right==TY_UINT&&
+               (formal==TY_PCONST_UCHAR||formal==TY_PUCHAR)&&
+               ast[n].kind==A_VAR&&ast[n].value<x->f->nparam){
+                const U32 end=cur();
+                if(end==','||end==')'){
+                    /* Only the root of this direct argument can
+                     * keep an address. Its unattached variable node
+                     * already holds the exact home and nominal type.
+                     * LOWER-BOUND.md, Borrowed byte offsets at calls. */
+                    ast[n].kind=A_BYTE_OFFSET;ast[n].ast1=b;break;
+                }
+            }
             integer_scalar(n);integer_scalar(b);
             if(p==10){
                 /* Independently promoted operands. The count's type
@@ -1379,6 +1403,13 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         if(errmsg)return;
         op3(b,0x48,0x8b,0x95);le32(b,x->v[n->value].offset); /* mov rdx,[rbp+disp32] */
         op4(b,0x0f,0xb6,0x04,0x02); /* movzx eax,byte [rdx+rax] */
+        return;
+    case A_BYTE_OFFSET:
+        /* The index may call; then add the immutable full home
+         * to its canonical unsigned value in one instruction.
+         * LOWER-BOUND.md, Borrowed byte offsets at calls. */
+        emit_as(x,b,a,TY_ULONG,depth+1,0);
+        if(!errmsg){op3(b,0x48,0x03,0x85);le32(b,x->v[n->value].offset);}
         return;
     case A_COPY_FIXED:fail(tok[c].offset,copy_discard);return;
     case A_CALL:call(x,b,n,depth);return;

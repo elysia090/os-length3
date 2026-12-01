@@ -6311,3 +6311,103 @@ or diagnostic transition. Pinned Make rebuilds the one
 dependent object and successful same-Worker edit/reject/
 restore replays hold earlier bytes. No whole-header,
 signed narrow, generic ABI, promotions or arithmetic claim.
+## Borrowed byte offsets at calls
+
+The exact `lower` routine uses `st64(d + i, lower8(ld64(s + i)))`
+for an unsigned 32-bit byte index i. The unchanged `ld64`, `st64`,
+`lower8` and `lower` bodies, their original typedefs/ONES and a
+typed test wrapper are 735 source bytes. The old compiler reached
+its integer-type guard at the comma after the first offset; removing
+both offsets only isolates that boundary and is not equivalent code.
+
+**One typed root.** An ordinary direct call already has one resolved
+Fn. By token order, only a visible declaration supplies an offset's
+nominal expected type. Read that formal once for this positional
+argument and reuse it (and visibility) for matching. The existing
+Pratt expression parser receives that expectation only at the root
+of this direct argument. Other expressions, recursive operands,
+casts and whole-argument grouping use its ordinary mode. The only
+enabled node is `p + i` at the argument's comma or closing parenthesis:
+p is a resolved bound unsigned-byte parameter A_VAR, with exactly
+the visible formal's const or mutable type; i is an existing exact
+unsigned int expression. Grouping either operand is fine; grouping
+the entire offset as `sink((p+i))` does not enable the mode. No
+pointer conversions, lvalue, chained address, result, general
+subscript/dereference, arithmetic or computed memory builtin places.
+
+The unattached A_VAR already holds the bound pointer slot and
+type. Changing its tag and setting its single index child needs no
+extra node, copied address, name lookup, parser pass or layout
+field. If the token after the canonical RHS is another operator
+or an invalid tail, the original integer guard wins at that token,
+rather than admitting a provisional pointer and inspecting later
+operators. A fully admitted argument followed by a bad argument
+count is still rejected, but may report the later error; its exact
+historical bytes and error are archived. The original copy/byte
+read and plain forwarding remain on their existing paths.
+A nested ordinary call can independently check its own direct
+argument, not pass this expectation into an arbitrary expression.
+No successfully built A_BYTE_OFFSET reaches outside typed call
+argument evaluation.
+
+**Fixed-home observation and substitution.** For valid C live-array
+positions, let P be the full borrowed byte parameter value and u
+the once-evaluated unsigned 32-bit index. The expected pointer is
+P+zext64(u) (one byte per element); no memory behind P is accessed
+by this expression. Canonicalize u through the existing typed
+transfer to RAX. The original unsigned dword home load writes EAX;
+a low-only typed call result uses the existing `mov eax,eax`
+projection. No unspecified high register bits can change the
+address. Fetching the pointer *after* index evaluation is valid:
+the by-value home is not assignable or source-addressable, while
+that index may invoke an ordinary call. Preserve existing call
+staging order and once-only effects; C does not require argument
+evaluation in that order.
+
+Given this RAX value and P only in its fixed frame home, choosing
+between two different valid arrays with the same contents and index
+requires one observation of that full home. One ordinary instruction
+attains the observation and addition together, `add rax,qword
+[rbp+disp32]` (REX.W/opcode/modrm/disp32 = seven bytes in the
+existing encoding family). No separate RDX load, LEA, live
+register across the index call or intermediate spill is needed.
+Flags are dead at this argument value boundary. In the actual
+unchanged lower object, d+i at 0x1a8 and s+i at 0x1c1 use
+`48 03 85 f8 ff ff ff` and `48 03 85 f0 ff ff ff`; each
+follows `8b 85 e8 ff ff ff` for canonicalizing the index from
+its original dword home. The 7-byte count excludes producing
+u as a value, the existing ABI prologue/call staging and all memory
+in the called copies. A short displacement or a live-register
+allocator is a different model; this is neither a global x86
+bound nor any compiler or target elapsed-time claim.
+
+**Execution and replay.** Actual GCC -O0/-O2 and Cozaic objects
+link with the typed independent driver. All reached loads and
+stores act on defined full eight-byte chunks of live allocated
+ranges, n=0 does nothing, caller slack is present even in the
+last partial chunk, and the existing per-iteration read-before-
+write behavior is preserved for disjoint, same or overlapping
+ranges. This is not memmove. High-byte input bytes are not
+folded as ASCII. The actual fixed loop and conversion body,
+not a substitute helper, are checked on 455 such cases.
+A separate typed bridge checks 64 pairs of addresses with
+nonzero high bits, 128 index call effects and a seventh
+argument with its preceding tags, without injecting register
+bits or exercising undefined memory behavior. GNU Make
+rebuilds just its dependent object and executable on header
+edit/restoration; a valid changed conversion is distinguished.
+The actual sandboxed Chrome Worker returns the same ELF,
+retains old owned output through rejection/restore, and its x86
+objects are linked and executed by the native test driver.
+
+Native and target/Wasm dimensions are kept distinct. The
+735-byte source produces a 1520-byte x86 ELF, .text 600,
+four resolved local CALLs and no relocation. In the linked
+compiler itself native .text is 136599→137431 bytes,
+.rodata 21112 unchanged, Wasm 162714→163046 bytes. The
+Wasm Pratt body 3407→3614 B and argument matching
+341→320 B are compiler bytecode sizes, not instruction
+counts for the emitted x86 or a speed measurement. Existing
+mutable-state extents and Wasm 61 pages, 22 exports, no imports
+or memory growth are unchanged. See `test/headers/byte_offset.py`
+and its existing Worker replay in README.md; no whole word.h claim.
