@@ -750,12 +750,17 @@ static U32 expression(Build*x,U32 min){
                 const U32 common=errmsg?TY_INT:usual_integer_type(left,right);
                 n=op_ast(A_BINARY,k,p==8||p==9?TY_INT:common,n,b,0);
                 if(!errmsg&&long_scalar(common))ast[n].value=common;
+            }else if(p==10){
+                /* Independently promoted operands. The count's type
+                 * never participates in choosing the shifted type. */
+                integer_scalar(n);integer_scalar(b);
+                n=op_ast(A_BINARY,k,left,n,b,0);
             }else if(p==3||p==4){
                 integer_scalar(n);integer_scalar(b);
                 n=op_ast(A_BINARY,k,TY_INT,n,b,0);
             }else{
                 integer32(n);integer32(b);
-                const U32 ty=p==10?left:convert(left,right);
+                const U32 ty=convert(left,right);
                 n=op_ast(A_BINARY,k,ty,n,b,0);
             }
         }
@@ -844,8 +849,9 @@ static void binop(Buf*b,U32 k,int uns,int wide){
         if(k=='%')op2(b,0x89,0xd0);
         return;
     case T_SHL:case T_SHR:
-        put(b,0x91); /* xchg eax,ecx, so CL is shift count */
-        op2(b,0xd3,k==T_SHL?0xe0:uns?0xe8:0xf8);return;
+        if(wide)put(b,0x48);
+        put(b,0x91); /* exchange at left width, so CL is shift count */
+        word_op(b,0xd3,k==T_SHL?0xe0:uns?0xe8:0xf8,wide);return;
     case T_EQ:condition=0x94;break;
     case T_NE:condition=0x95;break;
     case '<':condition=uns?0x92:0x9c;break;
@@ -974,8 +980,10 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
     }
     case A_BINARY:{
         const U32 common=n->value; /* set only for two wide operands after conversion */
-        const int wide=long_scalar(common);
-        if(wide)emit_as(x,b,a,common,depth+1,0);else emit(x,b,a,depth+1);
+        const int shift=k==T_SHL||k==T_SHR;
+        const int wide=long_scalar(shift?n->ty:common);
+        const int reconcile=wide&&!shift;
+        if(reconcile)emit_as(x,b,a,common,depth+1,0);else emit(x,b,a,depth+1);
         if(k==T_LOG_AND||k==T_LOG_OR){
             U32 shorted=jump_if(b,k==T_LOG_AND?0x84:0x85,ast[a].ty);
             emit(x,b,c,depth+1);test_zero(b,ast[c].ty);boolcc(b,0x95);
@@ -983,7 +991,7 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
             branch_to(b,end,b->n);return;
         }
         push(x,b,0);
-        if(wide)emit_as(x,b,c,common,depth+1,0);else emit(x,b,c,depth+1);
+        if(reconcile)emit_as(x,b,c,common,depth+1,0);else emit(x,b,c,depth+1);
         if(wide&&k=='-'){
             /* RHS is RAX; LHS is the already-owned top temporary.
              * Subtract into that slot and pop the result, not a copy. */
@@ -991,8 +999,8 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
             pop(x,b,0);return;
         }
         pop(x,b,1);
-        binop(b,k,wide?common==TY_ULONG:
-              (k==T_SHL||k==T_SHR?ast[a].ty:convert(ast[a].ty,ast[c].ty))==TY_UINT,wide);
+        const U32 ty=shift?n->ty:wide?common:convert(ast[a].ty,ast[c].ty);
+        binop(b,k,ty==TY_UINT||ty==TY_ULONG,wide);
         return;
     }
     case A_ASSIGN:{

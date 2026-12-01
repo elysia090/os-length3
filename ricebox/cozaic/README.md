@@ -115,6 +115,9 @@ python3 ricebox/cozaic/test/headers/lp64_bitwise.py \
 python3 ricebox/cozaic/test/headers/lp64_addsub.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --results "$out/lp64-addsub"
+python3 ricebox/cozaic/test/headers/lp64_shift.py \
+  --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
+  --results "$out/lp64-shift"
 COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   COMPAT_ORACLE_ARTIFACTS="$out/compat" FTP_ORACLE_ARTIFACTS="$out/ftp" \
   CPIO_ORACLE_ARTIFACTS="$out/cpio" \
@@ -124,6 +127,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   LP64_TRUTH_ORACLE_ARTIFACTS="$out/lp64-truth" \
   LP64_BITWISE_ORACLE_ARTIFACTS="$out/lp64-bitwise" \
   LP64_ADDSUB_ORACLE_ARTIFACTS="$out/lp64-addsub" \
+  LP64_SHIFT_ORACLE_ARTIFACTS="$out/lp64-shift" \
   ELF_ORACLE_ARTIFACTS="$out/elf" ERRNO_ORACLE_ARTIFACTS="$out/errno" \
   OUT_DIR="$out/headers-web" \
   node ricebox/cozaic/test/headers/chrome.cjs
@@ -218,8 +222,11 @@ temporary Boolean; value-producing and dword negations are unchanged.
 Binary `& | ^ + -` use that same integer common type and return it,
 and unary `~` preserves the operand's type. Unsigned arithmetic
 wraps at the result width; signed results are specified only when
-representable in their common type, as in C. Long shifts, compound
-assignments, other arithmetic and explicit casts remain unsupported, as do long conditional
+representable in their common type, as in C. Shifts take their
+result type from the left, with a separately typed count in range.
+Signed negative right shift is arithmetic on the pinned x86-64
+profile. Long compound assignments, other arithmetic and explicit
+casts remain unsupported, as do long conditional
 result arms, wide literals, globals, arrays, aggregate fields and
 other type spellings. This does not compile all of `word.h`.
 

@@ -4006,3 +4006,52 @@ and final link. Dword, bitwise, transport, comparison and
 truth artifacts retain their bytes. Unary long negation, wide
 compound assignments, literals, division and new address
 semantics stay out. No elapsed result is inferred.
+
+### LP64 shifts
+
+**Scope and result.** Both operands undergo integer promotion
+independently. In the admitted `int`, `unsigned int`, `long`,
+and `unsigned long` domain no operand is below `int` rank.
+The result type is the promoted left type, irrespective of the
+right type. With left width `w`, the defined count satisfies
+`0 <= k < w`. Unsigned left shift multiplies by `2^k`
+modulo `2^w`. Signed left shift additionally requires a
+nonnegative left value and a representable mathematical product.
+For right shift, unsigned and nonnegative signed values use the
+ordinary quotient; negative signed values follow the pinned
+GCC x86-64 arithmetic shift. The compiler does not promise
+behavior for an invalid dynamic count or signed-left overflow.
+The preprocessor's separate conditional arithmetic is unchanged.
+
+**Register operation.** For an unsigned input equal to one, each
+defined count produces its own bit position. This requires five
+count bits at width 32 and six at width 64; `k=32` is a live
+discriminator for a long and is not a dword test case. A
+high-half-only left value distinguishes full from dword
+operation, and a negative signed right-shift subject distinguishes
+`SAR` from `SHR`. Evaluating the independent count still occurs
+once with all its source effects; no further widening of the
+resulting count is necessary. With the existing register placement,
+the exchange at left width puts the value in EAX/RAX and the
+defined count in CL. For wide values `48 91 48 d3` plus the
+ModR/M byte emits one exchange and one `SHL`/`SHR`/`SAR`.
+For dwords the prefix-free sequence is unchanged, even if a
+defined count is supplied by a long. The hardware mask is exact
+on the stated domain, not a definition of invalid C shifts. This
+is a shifted-word observation bound, not whole-function optimality.
+
+**Replay.** The dynamic mask tail from `word.h`'s `lower8` and
+the expression from `you/src/zoxide.c`'s `rotl` run as ordinary
+value-only functions. The rotate fixture uses representative
+counts in 1 through 63, not a modulo-count promise. GCC 16.2, the model and the two
+Cozaic entries agree on 1,184 defined evaluations across 16
+type pairings; 640 invalid-count and 192 invalid signed-left
+cases are excluded before a function call. Decoding checks sixteen
+qword and sixteen dword operations, and one independent effectful
+operand fixture evaluates value and count exactly once. Three
+same-signature valid edits distinguish the sixth count bit, the
+signed right-fill behavior and the rank of a dword subject with
+a long count. Native/actual Chrome objects match, Make rebuilds
+only the dependent object and link, and old dword and LP64
+receipts retain their bytes. Long literals, compound shifts,
+division and new address semantics remain out. No time claim is made.
