@@ -154,6 +154,19 @@ static int raw_token(Context *c,const U8*p,U32*pos,U32 end,Token*out,int logical
                  .flags=VERBATIM|(a!=start?SPACE:0)};
     return 1;
 }
+int pp_group_tokens_equal(const U8 *p,U32 n,const U8 *q,U32 m){
+    if(p==q&&n==m)return 1; /* same immutable physical extent */
+    Context c={0};
+    U32 a=0,b=0;
+    Token x,y;
+    /* Compare the validated views without copying or comparing amounts
+     * of horizontal space. A previously absent gap is significant. */
+    while(raw_token(&c,p,&a,n,&x,0)){
+        if(!raw_token(&c,q,&b,m,&y,0)||(x.flags&SPACE)!=(y.flags&SPACE)||
+           x.length!=y.length||!equal(x.text,y.text,x.length))return 0;
+    }
+    return !c.reason&&b==m;
+}
 static Formal joined_formal(const U8 *p,U32 a,U32 *end_of_name,U32 end){
     const U32 cut=*end_of_name;
     Formal name=contiguous_formal(a,cut-a);
@@ -651,6 +664,7 @@ static int emit(Context*c,Sink*s,Token t){
 }
 static int emit_group(Context *c,Sink *out,Token name,const Replacement *r){
     static const U8 left='(',minus='-',right=')';
+    const U32 source=pp_group_source_length(r);
     const U32 shape=r->size,negative=(shape&GROUP_NEG)!=0;
     const U32 rhs=pp_group_length(r,1);
     Token close={.text=&right,.length=1,.origin=name.origin,.kind=PUNCT};
@@ -660,8 +674,21 @@ static int emit_group(Context *c,Sink *out,Token name,const Replacement *r){
         if(!pp_group_emit(r,c->file,name.origin)){
             fail(c,name.origin,"function macro output exceeds capacity");return 0;
         }
-        out->last=close;out->count+=3+negative+2*(rhs!=0);out->pads=0;
+        /* The final sink observes only empty or newly appended, not
+         * atom count. The borrowed span is a single nonempty append. */
+        out->last=close;out->count+=source?1:3+negative+2*(rhs!=0);out->pads=0;
         return 1;
+    }
+    if(source){
+        const U8 *p=pp_group_source(r);
+        Token t;
+        for(U32 at=0;raw_token(c,p,&at,source,&t,0);){
+            if(!t.origin)t.pads=then_pad(name.pads,pad(name.flags&SPACE));
+            t.origin=name.origin;t.flags&=SPACE; /* expansion, not literal source */
+            if(!emit(c,out,t))return 0;
+        }
+        if(c->reason)c->bad=name.origin;
+        return !c->reason;
     }
     const Token open={.text=&left,.length=1,.origin=name.origin,.kind=PUNCT,
                       .pads=then_pad(name.pads,pad(name.flags&SPACE))};

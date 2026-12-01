@@ -224,11 +224,15 @@ row('raw-full-present',{'unit.c':raw_full,**big,'end.h':b'\n','inc/end.h':b''},
 
 group_reason='grouped object macro requires one parenthesized integer or a bounded (-N-M) replacement'
 limits_pos=('inc/limits.h',28,18)
-for stem,path,source,pos in (
-    ('stdint','inc/stdint.h',b'#include <stdint.h>\n',('inc/stdint.h',88,19)),
-    ('limits','inc/limits.h',b'#include <limits.h>\n',limits_pos)):
-    w,x=row(stem,{'unit.c':source,pinned:features,path:(root/'usr/include'/Path(path).name).read_bytes(),
-       'inc/bits/alltypes.h':(root/'usr/include/bits/alltypes.h').read_bytes()},error=group_reason,site=pos)
+alltypes=(root/'usr/include/bits/alltypes.h').read_bytes()
+# Keep the old supplied-input set: the new group corridor reaches the
+# missing second architecture header. The full corpus supplies it separately.
+row('stdint',{'unit.c':b'#include <stdint.h>\n',pinned:features,
+              'inc/stdint.h':(root/'usr/include/stdint.h').read_bytes(),
+              'inc/bits/alltypes.h':alltypes},error='included file was not found',site=('inc/stdint.h',95,1))
+row('limits',{'unit.c':b'#include <limits.h>\n',pinned:features,
+               'inc/limits.h':(root/'usr/include/limits.h').read_bytes(),
+               'inc/bits/alltypes.h':alltypes},error=group_reason,site=limits_pos)
 
 # Same-width blanks are an independent prior-route oracle, not a
 # preprocessor fallback. Only the named, already-proven suffix is changed.
@@ -257,7 +261,6 @@ limits=(root/'usr/include/limits.h').read_bytes()
 assert hashlib.sha256(limits).hexdigest()=='d6fb743478f7a8dd27f057db844a806165709641b0d0e78fbf0cabf5c88f1e12'
 lim_comment=b'/* __LONG_MAX */'
 assert lim_comment in limits.splitlines()[5]
-alltypes=(root/'usr/include/bits/alltypes.h').read_bytes()
 limfiles={'unit.c':b'#include <limits.h>\n',pinned:features,'inc/limits.h':limits,
           'inc/bits/alltypes.h':alltypes}
 former_wide_error=(b'inc/bits/alltypes.h:6:20: error: '
@@ -424,6 +427,16 @@ int result(void){return 19;}
 #endif
 ''',{alltypes_path:alltypes},header=alltypes_path,initial=alltypes,
           changed=alltypes.replace(signed_limit,changed_limit))
+arithmetic_path='inc/arithmetic.h'
+arithmetic=br"#define VALUE (3+L'\0')"+b'\n'
+make_pair('arithmetic',b'''#include <arithmetic.h>
+#if VALUE == 3
+int result(void){return 11;}
+#else
+int result(void){return 19;}
+#endif
+''',{arithmetic_path:arithmetic},header=arithmetic_path,initial=arithmetic,
+          changed=arithmetic.replace(br"L'\0'",br"L'\1'"))
 
 if a.trace:
     trace=a.trace.resolve()

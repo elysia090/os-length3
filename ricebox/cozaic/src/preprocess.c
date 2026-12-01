@@ -74,7 +74,8 @@ static void put(const U8 *p,U32 n,U32 file,U32 off,int literal){
     U8 *start=append(n,file,off,literal);
     if(start)copy(start,p,n);
 }
-int pp_macro_emit(const U8 *p,U32 n,U32 file,U32 off,int literal){
+/* Share the checked append/copy with the borrowed group branch. */
+__attribute__((noinline)) int pp_macro_emit(const U8 *p,U32 n,U32 file,U32 off,int literal){
     put(p,n,file,off,literal);
     return !err;
 }
@@ -109,6 +110,8 @@ const Replacement *pp_replacement(const U8 *name,U32 length){
 const U8 *pp_group_number(const Replacement *r,U32 part){return raw+r->group.number[part];}
 const U8 *pp_source_number(const Replacement *r){return raw+r->number_offset;}
 int pp_group_emit(const Replacement *r,U32 file,U32 origin){
+    const U32 source=pp_group_source_length(r);
+    if(source)return pp_macro_emit(pp_group_source(r),source,file,origin,0);
     const U32 n=pp_group_length(r,0),m=pp_group_length(r,1),negative=(r->size&GROUP_NEG)!=0;
     const U8 *left=pp_group_number(r,0);
     /* The validated integer grammar excludes a bare p/P ending.
@@ -220,7 +223,7 @@ static U32 macro_integer_end(const U8*p,U32 a,U32 end,U32 *source_number){
     if(suffix.longs)*source_number=PP_SOURCE_NUMBER;
     return a;
 }
-static U32 group_definition(const U8*p,U32 open,U32 end,U32 file,Group *group){
+static U32 group_definition(const U8*p,U32 open,U32 end,U32 file,Group *group,int logical){
     U32 a=space(p,open+1,end);
     U32 shape=PP_GROUP|(a>open+1?GROUP_OPEN_SPACE:0);
     if(a<end&&p[a]=='-'){
@@ -237,25 +240,60 @@ static U32 group_definition(const U8*p,U32 open,U32 end,U32 file,Group *group){
         if(why){error(file,first,why);return 0;}
         goto invalid;
     }
-    U32 close=space(p,a,end),second=first,m=0;
-    if((shape&GROUP_NEG)&&close<end&&p[close]=='-'){
-        const U32 after=close+1;
-        second=space(p,after,end);
-        shape|=(close>a?GROUP_BEFORE_SUB_SPACE:0)|(second>after?GROUP_AFTER_SUB_SPACE:0);
-        a=macro_integer_end(p,second,end,0);
-        m=a-second;
-        if(!m||m>GROUP_NUMBER_CAP)goto invalid;
-        close=space(p,a,end);
+    U32 close=space(p,a,end),second=first,m=0,limit=end;
+    int compact=1;
+    const U32 cap=open+GROUP_SOURCE_CAP<end?open+GROUP_SOURCE_CAP:end;
+    /* The original prefix proves the same first number for both views.
+     * Keep the compact shape whenever it completes; otherwise continue
+     * forward to one bounded, comment-free span. No expression is
+     * evaluated or copied here (LOWER-BOUND.md, Borrowed literal groups). */
+    for(U32 terms=0;close<limit&&p[close]!=')';++terms){
+        const U32 op=p[close],after=close+1;
+        if(terms==2||(op!='-'&&op!='+')||pp_punct_size(p,close,limit)!=1)goto invalid;
+        compact=terms==0&&(shape&GROUP_NEG)&&op=='-';
+        limit=compact?end:cap;
+        if(after>=limit)goto invalid;
+        const U32 operand=space(p,after,limit);
+        if(operand==limit)goto invalid;
+        a=macro_integer_end(p,operand,limit,0);
+        if(a!=operand){
+            if(a-operand>GROUP_NUMBER_CAP)goto invalid;
+            if(compact){
+                shape|=(close>first+n?GROUP_BEFORE_SUB_SPACE:0)|
+                       (operand>after?GROUP_AFTER_SUB_SPACE:0);
+                second=operand;m=a-operand;
+            }
+        }else{
+            compact=0;limit=cap;
+            if(operand>=limit)goto invalid;
+            const PpAtom atom=pp_raw_atom(p,operand,limit);
+            if(atom.kind!=PP_ATOM_QUOTE||p[atom.end]!='\''||
+               (atom.end!=operand&&(atom.end!=operand+1||p[operand]!='L')))goto invalid;
+            a=quoted_end(p,atom.end,limit,0);
+            if(!a)goto invalid;
+        }
+        close=space(p,a,limit);
     }
-    if(close==end||p[close]!=')'||!is_end(p,close+1,end))goto invalid;
+    if(close==limit||!is_end(p,close+1,end))goto invalid;
     const U32 base=(U32)(p-raw);
+    if(!compact){
+        if(logical)goto invalid;
+        *group=(Group){.number={base+open,0}};
+        return PP_GROUP|GROUP_SOURCE|(close+1-open);
+    }
     *group=(Group){.number={base+first,base+second}};
     return shape|(close>a?GROUP_CLOSE_SPACE:0)|n|(m<<GROUP_RHS_SHIFT);
 invalid:
     error(file,open,"grouped object macro requires one parenthesized integer or a bounded (-N-M) replacement");
     return 0;
 }
-static int same_group(const Replacement *old,const Group *group){
+static int same_group(const Replacement *old,const Group *group,U32 size){
+    if(size&GROUP_SOURCE){
+        const U32 n=pp_group_source_length(old);
+        return n&&pp_group_tokens_equal(pp_group_source(old),n,
+                                     raw+group->number[0],size&GROUP_SOURCE_MASK);
+    }
+    if(old->size!=size)return 0;
     const U32 n=pp_group_length(old,0),m=pp_group_length(old,1);
     return equal(pp_group_number(old,0),raw+group->number[0],n)&&
            (!m||equal(pp_group_number(old,1),raw+group->number[1],m));
@@ -302,7 +340,7 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
     Group group;
     U32 size,n=0;
     if(grouped){
-        size=group_definition(p,value,end,file,&group);
+        size=group_definition(p,value,end,file,&group,logical);
         if(!size)return;
     }else if(file!=NO_FILE&&a<end&&pp_operator_head(p[a])){
         n=1+(a+1<end&&pp_operator_tail(p[a],p[a+1]));
@@ -374,8 +412,8 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
     const int prior=by_key(name,key,nmac);
     if(prior>=0){
         const Replacement *r=&macros[prior].replacement;
-        if(r->size!=size||(grouped?!same_group(r,&group):
-           !equal(alias?raw+r->alias.offset:pp_spelling(r),p+value,n)))
+        if(grouped?!same_group(r,&group,size):
+           (r->size!=size||!equal(alias?raw+r->alias.offset:pp_spelling(r),p+value,n)))
             error(file,start,"conflicting macro definition");
         return;
     }
@@ -683,7 +721,11 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled,const CutCh
                         if(a<end&&(p[a]=='\''||p[a]=='"')&&literal_prefix(p+id,a-id,p[a]))continue;
                         goto quoted_object;
                     }
-                    if(pp_is_group(r))goto grouped_object;
+                    if(pp_is_group(r)){
+                        if(pp_group_source_length(r)&&a<end&&(p[a]=='\''||p[a]=='"')&&
+                           literal_prefix(p+id,a-id,p[a]))continue;
+                        goto grouped_object;
+                    }
 function_object: {
                         U32 open;
                         const int invocation=pp_macro_open(p,a,end,files[q->file].n,&open);

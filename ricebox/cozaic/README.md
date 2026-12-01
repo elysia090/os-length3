@@ -104,6 +104,10 @@ python3 ricebox/cozaic/test/headers/word_preprocess.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-word-pp/cozaic \
   --long-baseline /path/to/pre-source-long/cozaic --tokenizer /path/to/clang \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/source-numbers"
+python3 ricebox/cozaic/test/headers/grouped_objects.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-borrowed-groups/cozaic \
+  --tokenizer /path/to/clang --reference-root /path/to/unpacked/ricebox/root \
+  --results "$out/source-groups"
 python3 ricebox/cozaic/test/headers/macros.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --header /path/to/unpacked/ricebox/root/usr/include/linux/iso_fs.h \
@@ -152,6 +156,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   CONDITIONAL_JOIN_ARTIFACTS="$out/conditional-joins" \
   INCLUDE_ROOT_ARTIFACTS="$out/include-roots" \
   WORD_PREPROCESS_ARTIFACTS="$out/source-numbers" \
+  GROUP_SOURCE_ARTIFACTS="$out/source-groups" \
   LP64_ORACLE_ARTIFACTS="$out/lp64" \
   LP64_COMPARE_ORACLE_ARTIFACTS="$out/lp64-compare" \
   LP64_TRUTH_ORACLE_ARTIFACTS="$out/lp64-truth" \
@@ -219,18 +224,19 @@ and Wasm core own resolution; the owners only answer precise file
 requests. Configured map keys must be strings and their source views
 must have unshared backing buffers. Neither mode opens paths outside
 the explicitly provided project. This is not a browser UI integration
-or a claim to accept complete `<stdint.h>` or `<limits.h>`. The
-untouched pinned musl `features.h` and `bits/alltypes.h` (empty and
-the `stdint.h` request list) preprocess in the tested C11 profiles.
-The full headers still stop at unsupported grouped replacements
-(`WCHAR_MAX` in `stdint.h`, `LONG_MIN` in `limits.h`).
+or a claim to compile all the ordinary C types in the standard
+headers. The untouched pinned musl `features.h`, `bits/alltypes.h`
+(empty and the `stdint.h` request list) and complete `stdint.h`
+preprocess in the tested C11 profiles. The latter includes
+`WCHAR_MAX`/`WCHAR_MIN` and the existing `*_C` paste macros.
+Full `limits.h` still stops at the name-bearing `LONG_MIN` replacement.
 
 A source object macro can borrow the original spelling of one
 contiguous hexadecimal token with 1 to 16 digits and one `L`/`l`,
 or the existing unsigned long-long suffix in either supported order.
 The replacement is not evaluated at definition. The existing
 preprocessing condition and ordinary C literal consumers keep their
-own limits. This does not widen grouped replacements, `-D`, or
+own limits. This suffix admission does not widen grouped number spellings, `-D`, or
 ordinary C wide literals.
 
 `-DNAME`
@@ -382,12 +388,18 @@ Each grouped number may
 borrow up to 24 bytes with the same optional `u`/`U` suffix. The two
 operands must be separate preprocessing tokens: use `(-0xE -1)`
 instead of `(-0xE-1)`. Forwarded stringification observes separator
-locations, not their widths. Grouped values follow the existing
-64-bit conditional rules in `#if`/`#elif`; the ordinary C compiler
-and driver do not gain 64-bit C values. Additional binary or unary
-operators, identifiers inside a group, repeated signs, nested
-parentheses, comment trivia inside the group, other token lists
-and grouped command-line macros are unsupported. A source definition
+locations, not their widths. In addition to the compact forms, one
+source group of up to 128 physical bytes may start with a number
+(optionally preceded by a single minus) and take one or two binary
+`+` or `-` terms. Each later term can be a number or a delimited byte
+or `L`-prefixed character token. The new form borrows the closed span
+unchanged for ordinary expansion and uses the same conditional
+parser when needed in `#if`/`#elif`. Grouped literal types and
+arithmetic are not evaluated at definition. This does not broaden
+ordinary C literal types, operators, or ABI. Identifiers as terms,
+extra operators or repeated signs, nested parentheses, interior
+comments, splices and grouped command-line macros remain unsupported.
+A source definition
 can also contain exactly one of the eleven C11 `<iso646.h>` operator
 spellings: `&`, `|`, `^`, `~`, `!`, `&&`, `||`, `!=`, `&=`, `|=`, or `^=`.
 The complete pinned header works through a quoted include.
@@ -401,7 +413,7 @@ ordinary output and becomes zero in a condition. The `defined`
 operator observes the named binding without following it. This does
 not introduce implicit predefines, `_Pragma`, or command-line aliases.
 Function-macro argument prescan and rescan also accept aliases that
-end in a plain or grouped integer, one supported quoted token or
+end in a plain integer, supported group, one supported quoted token or
 operator, empty replacement, or ordinary identifier unbound in the
 current explicit macro table. Unknown double-underscore and
 underscore-uppercase names and cycles still reject there. A one-token

@@ -4864,3 +4864,116 @@ same-length edit of the actual header: only its dependent object and
 link rebuild. Unmodified `stdint.h` and `limits.h` stop later at
 `88:19` (`WCHAR_MAX`) and `28:18` (`LONG_MIN`) respectively; this is
 not full libc header support.
+
+## Borrowed literal groups
+
+**Contract.** Keep exact compact forms first. A separate Group view
+can borrow at most 128 physical bytes beginning with an opening
+parenthesis, an optionally negated integer, one or two binary
+plus/minus terms, and the closing parenthesis. Each later operand
+is one integer in the same spelling lane or one delimited byte or
+L-prefixed character token. A prefixed quote is not a name. There
+are no identifiers, other operators, strings, nested groups,
+interior comments, splices, or new numeric suffixes. Horizontal
+gaps are retained in the new span; the old trailing space and
+line-comment rule does not put the tail into it. This is source
+preprocessing only, not a change to command-line or ordinary
+C literal typing.
+
+**Need and construction.** With no cached lexical information,
+changing any of k controlling digit, operator, or quote-boundary
+positions can change admission or the observed token spelling.
+A reader of at most w bytes per probe needs ceil(k/w) such
+observations in a worst-case valid span. Whole-file validation
+does not retain these classifications. A single forward
+definition cursor shares the old first-number scan, then consumes
+the additive suffix without restarting at the opening delimiter.
+For example, e immediately before a plus can form part of the
+same pp-number; it cannot be normalized into a binary operator.
+The argument is about the available lexical facts and a linear
+construction, not an assertion of a globally minimal instruction
+count or a requirement to observe any cached fact again.
+
+Retain the shape and both numeric offsets for the exact old
+groups, regardless of their physical whitespace extent. The new
+tag and length fit the existing size word; the first old offset
+word holds the raw start. This attains zero new payload writes at
+definition. At a dense output boundary a different destination
+must receive the admitted bytes. Both group views use the same
+output entry; the new view needs just one checked copy of the
+already admissible span via the existing emitter. It needs no
+additional formatter. Interior comments cannot leak into that
+copy because they are not admitted; comment-shaped characters
+inside a literal are part of that token. Adjacent bytes cannot
+join the parentheses into a different preprocessing token. A
+source-group name that is already the prefix of a raw quote
+must not be expanded. Use the shared prefix test only for the
+new direct path, retaining the documented inherited legacy
+mismatch as an exact prior-output control.
+
+At argument prescan the observable is the ordered token view
+with gaps, not a dense buffer. The existing token reader and
+sink stream the new span into the old reference tape without
+copying its bytes. Only emptiness or strictly greater progress
+is observed for the final sink count; a whole source-group
+append advances it once, with the closing parenthesis as its
+last token. Argument tape nodes still record each actual token.
+Raw #/## sees the original name; forward # normalizes horizontal
+gap widths and escapes literal spelling, while the old paste
+procedure keeps either placemarker edge or rejects a non-token
+concatenation. Original macro redefinition equivalence in the
+new view is token spelling and gap presence, not exact raw byte
+length or arithmetic value. Compare only on redefinition,
+before the live-table cap; keep the first spelling. Compact
+group equality and output normalization are unchanged.
+
+**Conditional substitution.** During one invocation, for every
+fixed macro map and set of disabled names, expansion of a
+certified group's interior returns its same tokens, since no
+identifier token occurs. This makes a flattened alias to this
+terminal sound without accepting names inside it. Replace the
+name by its actual closed parenthesized sequence. The old
+parser's OPEN rule consumes exactly that enclosed expression;
+its result is independent of surrounding operator precedence.
+A borrowed child cursor can run that same rule at the inherited
+depth and demand before resuming the caller. It does not assume
+atomic numeric bits, skip OPEN's level, store normalized text,
+or eagerly evaluate. Short-circuited expressions still check
+literal syntax; a type-only choice arm still contributes
+signedness without computing its value. Map failures in the
+borrowed range to the invocation; resume the original scanner
+only on success, so an error in a later physical token keeps
+its own position.
+
+**Linked witness.** The native new branch tail-jumps into the
+existing checked emitter, and the Wasm group entry has one call
+to the old emitter, whose decoded body is unchanged. The
+out-of-line selection keeps one emitted copy routine; this is
+not a measured wall-time improvement. Only a source-group
+operand allocates the new child cursor frame (64 bytes in Wasm,
+88 bytes of native local reservation excluding saved registers),
+and it calls the existing parser once. The older group paths
+gain discrimination branches; their work is not asserted to
+be instruction-identical. Native static data/BSS are unchanged;
+Wasm keeps 61 pages, 22 exports, zero imports and no memory.grow.
+There are no new macro, plan, tape or source-byte arenas.
+The Wasm file grows from 146154 to 148156 bytes. These are static
+storage and instruction facts, not browser JIT or elapsed claims.
+
+**Replay.** Run grouped_objects.py with the exact pre-source-group
+compiler and pinned GCC 16.2. The untouched pinned stdint.h and
+its two actual included headers match 123 tokens, or 130 with
+the signed WCHAR_MAX/WCHAR_MIN probes, exact quoted spellings
+and all four *_C paste uses. This is not ordinary C type
+compilation of that header. The same reader still rejects
+name-bearing LONG_MIN in untouched limits.h. The corpus covers
+legacy raw formatting and >128-byte spacing, 128/129 for the
+new span, parenthesized-expression depth 64/65, true use-site
+error order, live and dead evaluation, alias and quote-prefix
+routes, paste boundaries, table and expanded-text capacity.
+The existing Chrome Worker keeps the earlier owned ELF through
+edit, removal, rejection, configured quote shadow versus angle,
+and restoration, and the raw ABI checks a whole-span append at
+the limit, without a partial group on overflow. The dependent
+Make witness uses a valid ordinary int result selected by the
+new conditional use, not a new -E dependency-file mode.

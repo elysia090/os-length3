@@ -1335,11 +1335,11 @@ int main(void) {
         *((data, rejection) for data,_,rejection in rescan_alias_outside),
         *((data, b'grouped object macro requires one parenthesized integer') for data in grouped_outside),
         *((b'#define GROUP '+value+b'\n', b'grouped object macro requires one parenthesized integer')
-          for value in (b'(1+2)', b'(1U << 1)', b'((1))', b'(1UL)', b'(1.0)', b'(0x)', b'(NAME)',
+          for value in (b'(1*2)', b'(1U << 1)', b'((1))', b'(1UL)', b'(1.0)', b'(0x)', b'(NAME)',
                         b'(1,2)', b'(1) trailing', b'()', b'(2', b'(1 /* trivia */)',
-                        b'(+1)', b'(--1)', b'(- -1)', b'(-1-2-3)', b'(-0x)', b'(-)',
+                        b'(+1)', b'(--1)', b'(- -1)', b'(-1-2-3-4)', b'(-0x)', b'(-)',
                         b'(-1UL)', b'(-NAME)', b'(- /* trivia */ 1)', b'(-1- /* trivia */ 1)',
-                        b'(-1+2)', b'(-1-NAME)', b'(-1--2)', b'(-1-2L)', b'(-0xE-1)',
+                        b'(-1*2)', b'(-1-NAME)', b'(-1--2)', b'(-1-2L)', b'(-0xE-1)',
                         b'(-1-)', b'(-'+b'0'*25+b'-1)', b'(-1-'+b'0'*25+b')')),
         *((b'#define OP '+value+b'\n', b'operator macro requires one bounded')
           for value in (b'& &',b'&||',b'&&&',b'||=',b'~=',b'!= 1',b'^&',b'!a')),

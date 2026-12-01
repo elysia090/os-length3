@@ -820,7 +820,7 @@ async function main(){
                             'active function macro',{file:'main.c',line:3,column:1}],
    groupedPlus:[[['main.c','#include "bad.h"\n'],['bad.h','#define G (+1)\n']],
                     'requires one parenthesized integer',{file:'bad.h',line:1,column:11}],
-   groupedList:[[['main.c','#define G (1+2)\n']],
+   groupedList:[[['main.c','#define G (1*2)\n']],
                 'requires one parenthesized integer',{file:'main.c',line:1,column:11}],
    groupedSuffix:[[['main.c','#define G (1)\n#if G 2\n#endif\n']],
                   'unexpected conditional expression token',{file:'main.c',line:2,column:7}],
@@ -830,7 +830,7 @@ async function main(){
                            'invalid conditional integer token',{file:'main.c',line:2,column:10}],
    signedGroupTwoSigns:[[['main.c','#define G (- -1)\n']],
                          'requires one parenthesized integer',{file:'main.c',line:1,column:11}],
-   signedGroupExtraToken:[[['main.c','#define G (-1-2-3)\n']],
+   signedGroupExtraToken:[[['main.c','#define G (-1-2-3-4)\n']],
                            'requires one parenthesized integer',{file:'main.c',line:1,column:11}],
    differenceNumberJoin:[[['main.c','#define G (-0xE-1)\n']],
                          'requires one parenthesized integer',{file:'main.c',line:1,column:11}],
@@ -1193,6 +1193,28 @@ async function main(){
    const fixtures=await pairedSplice(body,joinedKeys);
    results.bodyJoins={fixtures,physicalLocation:true,reused:true};
   }
+  const groups=process.env.GROUP_SOURCE_ARTIFACTS;
+  if(groups){
+   const {cases,replay}=preprocessingCases(groups);
+   for(const x of cases)await replay(x);
+   const byName=new Map(cases.map(x=>[x.name,x]));
+   const take=(name,hold=false)=>replay(byName.get(name),hold);
+   const first=await take('owned-first',true);
+   const edited=await take('owned-edit');
+   const removed=await take('owned-removed');
+   await take('owned-bad');
+   await take('resident-quote-shadow');
+   await take('resident-angle-select');
+   const restored=await take('owned-restored');
+   const kept=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+   const equal=(a,b)=>Buffer.from(a.owned).equals(Buffer.from(b.owned));
+   if(first.text===edited.text||first.text===removed.text||first.text!==restored.text||
+      equal(first,edited)||equal(first,removed)||!equal(first,restored)||
+      !Buffer.from(first.owned).equals(kept))
+    throw Error('closed-group source shadow or earlier owned result');
+   results.borrowedLiteralGroups={fixtures:cases.length,rawHeaderTokens:123,withProbes:130,
+                                  reused:true,physicalLocation:true,oldObjectOwned:true};
+  }
   if(includeRootCases){
    const {cases,replay}=preprocessingCases(includeRootCases);
    const byName=new Map(cases.map(x=>[x.name,x]));
@@ -1227,7 +1249,7 @@ async function main(){
                    'configured source names must be strings','configured sources must be unshared'];
    if(JSON.stringify(malformed)!==JSON.stringify(expected.map(s=>['error','Error: '+s])))
     throw Error('bad configured provider metadata: '+JSON.stringify(malformed));
-   const raw=await page.evaluate(async()=>{
+   const raw=await page.evaluate(async checkGroups=>{
     const {instance}=await WebAssembly.instantiateStreaming(fetch('/cozaic.wasm'));
     const e=instance.exports, buf=e.memory.buffer, mem=new Uint8Array(buf), enc=new TextEncoder();
     const str=p=>new TextDecoder().decode(mem.subarray(p,mem.indexOf(0,p)));
@@ -1259,8 +1281,23 @@ async function main(){
     if(begin()!==1||feed('#include "x.h" /**/ extra\n')!==0||
        str(e.pp_needed())!=='unit.c'||e.pp_size()!==1||e.pp_deps()!==1)
      throw Error('raw invalid tail changed old failed prefix');
+    if(checkGroups){
+     const span=String.raw`(0x7fffffff + L'\0' + 7)`,cap=128*1024;
+     const pad=' '.repeat(cap-2-span.length),root='#include "g.h"\n'+pad;
+     const header='#define G '+span+'\n';
+     if(begin()!==1||feed(root+'G')!==1||str(e.pp_needed())!=='g.h'||
+        feed(header)!==2||e.pp_size()!==cap||e.pp_deps()!==2)
+      throw Error('raw closed span must fit exactly once');
+     e.pp_locate(cap-1);
+     if(str(e.pp_file())!=='unit.c'||e.pp_line()!==2||e.pp_col()!==pad.length+1)
+      throw Error('raw closed span source origin at output boundary');
+     if(begin()!==1||feed(root+' G')!==1||feed(header)!==0||
+        e.pp_size()!==cap-span.length+1||e.pp_line()!==2||e.pp_col()!==pad.length+2||
+        str(e.pp_error())!=='expanded source exceeds 128 KiB'||e.memory.buffer!==buf)
+      throw Error('raw closed-span overflow published a partial group or changed ownership');
+    }
     return {oldCaller:true,missPreservedRaw:true,noGrowth:true,pages:buf.byteLength/65536,tailPrefix:true};
-   });
+   },!!groups);
    if(raw.pages!==61)throw Error('configured Worker initial memory pages changed');
    results.includeRoots={fixtures:cases.length,configuredInputRejections:expected.length,
                         reused:true,priorOwned:true,raw};

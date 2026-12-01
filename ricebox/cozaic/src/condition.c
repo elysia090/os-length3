@@ -21,6 +21,7 @@ enum Token {
     OR, AND, EQ, NE, LT, LE, GT, GE, MUL, DIV, REM,
     BIT_OR, BIT_XOR, BIT_AND, COMPLEMENT, QUESTION, COLON, CHARACTER, WIDE_CHARACTER,
     NEGATED_NUMBER, NEGATIVE_DIFFERENCE, /* definition already validated the closed group */
+    SOURCE_GROUP,
 };
 /* Only EVALUATE may inspect result bits. An unselected choice operand
  * needs a type, unlike a short-circuited logical operand. */
@@ -34,6 +35,7 @@ typedef struct {
     union {
         Value number;
         struct { U64 left,right; U8 types; } difference;
+        const Replacement *group;
         CharByte byte;
         uint32_t wide; int32_t signed_wide;
     } literal;
@@ -222,8 +224,12 @@ static void scan(Expr *e){
                     return; /* a bare name is not substituted */
                 }
 grouped_primary:
-                /* A proved closed group occupies one primary. Decode
-                 * all numeric tokens now, even for an unevaluated use. */
+                if(pp_group_source_length(replacement)){
+                    e->token=SOURCE_GROUP;
+                    e->literal.group=replacement;
+                    return;
+                }
+                /* Keep the compact numeric views' existing decode. */
                 read_group(e,replacement);
                 return;
             }
@@ -314,6 +320,20 @@ static Value defined_operand(Expr *e,int needed){
     return value;
 }
 static Value parse(Expr *e,unsigned min,U32 depth,enum Demand want);
+/* Borrow the sealed identifier-free range and let its actual '('
+ * charge depth. No evaluated primary or shadow expression is stored.
+ * A child's error is at this invocation; the caller owns its own
+ * subsequent lookahead. Keep the child frame off the old path. */
+__attribute__((noinline)) static Value source_group(Expr *e,U32 depth,enum Demand want){
+    const Replacement *r=e->literal.group;
+    Expr child={.p=pp_group_source(r),.end=pp_group_source_length(r)};
+    scan(&child);
+    const Value value=parse(&child,1,depth,want);
+    if(child.error)e->error=child.error;
+    else if(child.token!=END)e->error="unexpected conditional expression token";
+    else scan(e);
+    return value;
+}
 static void overflow(Expr *e,U32 at){
     e->at=at;e->error="signed integer overflow in preprocessing condition";
 }
@@ -362,6 +382,7 @@ static Value primary(Expr *e,U32 depth,enum Demand want){
         if(!e->error)scan(e);
         return value;
     }
+    if(op==SOURCE_GROUP)return source_group(e,depth,want);
     if(op==CHARACTER||op==WIDE_CHARACTER){
         if(want==EVALUATE){
             /* Exact-width signed views give the two's-complement word,

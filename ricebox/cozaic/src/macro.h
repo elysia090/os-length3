@@ -43,15 +43,20 @@ enum GroupShape {
     GROUP_NEG=1u<<10, GROUP_OPEN_SPACE=1u<<11, GROUP_NEG_SPACE=1u<<12,
     GROUP_BEFORE_SUB_SPACE=1u<<13, GROUP_AFTER_SUB_SPACE=1u<<14,
     GROUP_CLOSE_SPACE=1u<<15,
+    /* This disjoint view uses number[0] as the raw start offset and
+     * the low byte as the physical extent (including parentheses). */
+    GROUP_SOURCE=1u<<16, GROUP_SOURCE_MASK=255, GROUP_SOURCE_CAP=128,
 };
-_Static_assert(GROUP_NUMBER_CAP<=GROUP_LENGTH_MASK&&sizeof(Group)<=PP_MACRO_TEXT,
-               "grouped numbers fit the tagged replacement");
+_Static_assert(GROUP_NUMBER_CAP<=GROUP_LENGTH_MASK&&GROUP_SOURCE_CAP<=GROUP_SOURCE_MASK&&
+               sizeof(Group)<=PP_MACRO_TEXT, "both Group views fit the tagged replacement");
 typedef struct {
     union { U8 bytes[PP_MACRO_TEXT]; Function fn; Alias alias; Group group; U32 number_offset; };
     U32 size;
 } Replacement;
 const U8 *pp_group_number(const Replacement *r,U32 part);
+static inline const U8 *pp_group_source(const Replacement *r){return pp_group_number(r,0);}
 int pp_group_emit(const Replacement *r,U32 file,U32 origin);
+int pp_group_tokens_equal(const U8 *p,U32 n,const U8 *q,U32 m);
 const U8 *pp_source_number(const Replacement *r);
 static inline U32 pp_spelling_size(const Replacement *r){return r->size&~PP_SOURCE_NUMBER;}
 static inline const U8 *pp_spelling(const Replacement *r){
@@ -105,5 +110,9 @@ static inline U32 pp_quoted_length(const Replacement*r){return r->size&PP_QUOTED
 static inline U8 pp_character_bits(const Replacement*r){return (U8)(r->size>>PP_CHARACTER_VALUE_SHIFT);}
 static inline U32 pp_group_length(const Replacement*r,U32 part){
     return (r->size>>(part*GROUP_RHS_SHIFT))&GROUP_LENGTH_MASK;
+}
+static inline U32 pp_group_source_length(const Replacement*r){
+    return (r->size&(PP_GROUP|GROUP_SOURCE))==(PP_GROUP|GROUP_SOURCE)?
+           r->size&GROUP_SOURCE_MASK:0;
 }
 #endif
