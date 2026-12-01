@@ -1539,6 +1539,7 @@ async function main(){
   const ld64Copy=process.env.LD64_COPY_ORACLE_ARTIFACTS;
   if(ld64Copy){
    const {cases,replay}=preprocessingCases(ld64Copy);
+   const {word,...record}=JSON.parse(fs.readFileSync(p.join(ld64Copy,'native.json'),'utf8'));
    const byName=new Map(cases.map(x=>[x.name,x])),objectPaths=new Map();
    const request=(key,hold=false)=>replay(byName.get(key),hold);
    const stock=await request('header',true);
@@ -1557,11 +1558,24 @@ async function main(){
       !held.equals(fs.readFileSync(objectPaths.get('ld64')))||
       held.equals(fs.readFileSync(objectPaths.get('edited')))||stock.text!==restored.text)
     throw Error('fixed copy kept stale binding/source or lost earlier owned output');
+   if(word){
+    const first=await request('header32',true);
+    await request('word-uint-eight');
+    await request('word-uint-missing-semi');
+    const edit32=await request('edited32');
+    await request('ld64');
+    const restored32=await request('header32');
+    const held32=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+    if(!held32.equals(Buffer.from(first.owned))||!held32.equals(Buffer.from(restored32.owned))||
+       !held32.equals(fs.readFileSync(objectPaths.get('ld32')))||
+       held32.equals(Buffer.from(edit32.owned))||first.text!==restored32.text)
+     throw Error('fixed word copy held an old width or lost a previous owned result');
+   }
    const links=JSON.parse(fs.readFileSync(p.join(ld64Copy,'links.json'),'utf8'));
-   const expected=fs.readFileSync(p.join(ld64Copy,'expected.stdout'));
-   for(const {name,parts,args,status} of links){
+   for(const {name,parts,args,status,driver='driver.o',stdout='expected.stdout'} of links){
     const exe=p.join(out,'verify-ld64-copy-'+name);
-    cp.execFileSync(process.env.CC||'cc',[p.join(ld64Copy,'driver.o'),
+    const expected=fs.readFileSync(p.join(ld64Copy,stdout));
+    cp.execFileSync(process.env.CC||'cc',[p.join(ld64Copy,driver),
        ...parts.map(([c,o])=>o==='unit.o'?objectPaths.get(c):p.join(ld64Copy,c,o)),'-o',exe]);
     const r=cp.spawnSync(exe,args,{timeout:10000});
     if(r.error||r.status!==status||r.stderr.length||
@@ -1572,6 +1586,10 @@ async function main(){
     ['good','ld64','unit.c'],['wrongSize','header-invalid','subject.h'],
     ['noSemicolon','no-semi','unit.c'],['old','old-call-and-ctz','unit.c'],
    ].map(([key,c,f])=>[key,fs.readFileSync(p.join(ld64Copy,c,f),'utf8')]));
+   if(word){
+    source.word=fs.readFileSync(p.join(ld64Copy,'ld32/unit.c'),'utf8');
+    source.wordMismatch=fs.readFileSync(p.join(ld64Copy,'word-uint-eight/subject.h'),'utf8');
+   }
    const raw=await page.evaluate(async src=>{
     const {instance}=await WebAssembly.instantiateStreaming(fetch('/cozaic.wasm'));
     const e=instance.exports,buffer=e.memory.buffer,mem=new Uint8Array(buffer);
@@ -1599,14 +1617,38 @@ async function main(){
     if(call(src.good)!==n||e.compiler_error()||await hash(n)!==sha||
        e.memory.buffer!==buffer||e.compiler_input()!==inAt||e.compiler_output()!==outAt)
      throw Error('raw fixed copy restoration or public view changed');
-    return {sha,oldSha,pages:buffer.byteLength/65536,retained:cap};
+    const receipt={sha,oldSha,pages:buffer.byteLength/65536,retained:cap};
+    if(src.word){
+     const count=call(src.word);
+     if(!count||e.compiler_error())throw Error('raw width bridge failed');
+     const accepted=await hash(count),wordBytes=await hash(cap);
+     if(call(src.wordMismatch)!==0||e.compiler_error_at()!==src.wordMismatch.indexOf('&v')+1)
+      throw Error('raw opposite-width failure lost its first place');
+     const at=e.compiler_error();
+     if(!at||dec.decode(mem.subarray(at,mem.indexOf(0,at)))!==
+              'fixed byte copy requires & of a mutable unsigned long local'||await hash(cap)!==wordBytes)
+      throw Error('raw opposite-width failure changed old output');
+     if(call(src.good)!==n||await hash(n)!==sha||call(src.word)!==count||e.compiler_error()||
+        await hash(count)!==accepted||e.memory.buffer!==buffer||
+        e.compiler_input()!==inAt||e.compiler_output()!==outAt)
+      throw Error('raw mixed-width replay lost old bindings/views');
+     receipt.word={sha:accepted,retained:cap,mixedWidths:true};
+    }
+    return receipt;
    },source);
    if(raw.sha!==h(held)||raw.oldSha!==h(fs.readFileSync(objectPaths.get('old-call-and-ctz')))||raw.pages!==61)
     throw Error('raw fixed copy/old name artifacts differ from Worker/CLI');
-   const record=JSON.parse(fs.readFileSync(p.join(ld64Copy,'native.json'),'utf8'));
-   if(cases.length!==record.fixtures||links.length!==record.workerLinks)
+   const wordLinks=links.filter(x=>x.driver==='word-driver.o').length;
+   if(cases.length!==record.fixtures+(word?.fixtures||0)||
+      links.length-wordLinks!==record.workerLinks||wordLinks!==(word?.workerLinks||0))
     throw Error('fixed copy proof coverage differs');
-   results.fixedLocalCopy={...record,workerLinked:links.length,heldAcrossRejectAndRestore:true,raw};
+   const {word:wordRaw,...previousRaw}=raw;
+   results.fixedLocalCopy={...record,workerLinked:record.workerLinks,heldAcrossRejectAndRestore:true,raw:previousRaw};
+   if(word){
+    if(wordRaw.sha!==h(fs.readFileSync(objectPaths.get('ld32'))))
+     throw Error('raw word object differs from actual Worker/CLI');
+    results.fixedWordCopy={...word,workerLinked:wordLinks,heldAcrossRejectAndRestore:true,raw:wordRaw};
+   }
   }
   const longLong=process.env.LP64_LONG_LONG_ORACLE_ARTIFACTS;
   if(longLong){

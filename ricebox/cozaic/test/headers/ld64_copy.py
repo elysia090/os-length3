@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exact ld64, bound places, discarded copy effects and x86 object witnesses."""
+"""Exact ld64 and ld32, bound local copy effects and x86 object witnesses."""
 from argparse import ArgumentParser
 from hashlib import sha256
 import itertools
@@ -19,6 +19,7 @@ from words import decode_text, includes
 p=ArgumentParser(description=__doc__)
 for key in ('compiler','baseline','reference-root','results'):
     p.add_argument('--'+key,type=Path,required=True)
+p.add_argument('--ld32-baseline',type=Path)
 a=p.parse_args()
 cli,old,root,out=(p.resolve() for p in (a.compiler,a.baseline,a.reference_root,a.results))
 out.mkdir(parents=True,exist_ok=True)
@@ -167,14 +168,15 @@ assert [(symbols[info>>32]['name'],info&0xffffffff,add) for _,info,add in rels]=
 run([*ref,'-O2','-c',here/'ld64_copy_driver.c','-o','driver.o'])
 expected=b'1057 defined u64 results: all bits, sixteen offsets, full extent and high-address source; named branches and scopes\n'
 write(out,{'expected.stdout':expected})
-def link(name,unit,other,*,argv=(),status=0):
-    comps=[unit,other]
+def link(name,*comps,argv=(),status=0,driver='driver.o',stdout='expected.stdout'):
     exe=out/('app-'+name)
-    run([linker,'driver.o',*['/'.join(x) for x in comps],'-o',exe])
+    run([linker,driver,*['/'.join(x) for x in comps],'-o',exe])
     r=run([exe,*argv],status=status)
-    assert r.stdout==(b'' if status else expected) and not r.stderr
+    assert r.stdout==(b'' if status else read(out,stdout)) and not r.stderr
     if any(f=='unit.o' for _,f in comps):
-        links.append(dict(name=name,parts=comps,args=argv,status=status))
+        row=dict(name=name,parts=comps,args=argv,status=status)
+        if driver!='driver.o':row.update(driver=driver,stdout=stdout)
+        links.append(row)
 
 for u,v in itertools.product(('unit.o','gcc0.o','gcc2.o'),repeat=2):
     link(f'matrix-{u}-{v}',('ld64',u),('places',v))
@@ -183,7 +185,7 @@ link('wrong-edit',('edited','unit.o'),('places','unit.o'),status=5)
 link('wrong-word',('wrong-word','unit.o'),('places','unit.o'),status=5)
 link('wrong-word-gcc',('wrong-word','gcc2.o'),('places','gcc2.o'),status=5)
 
-def reject(name,source,line,col,reason,*,mapped=False,same=False):
+def reject(name,source,line,col,reason,*,mapped=False,same=False,previous=None):
     d=out/name
     file='subject.h' if mapped else 'unit.c'
     files={'unit.c':quote,'subject.h':crlf(source)} if mapped else {'unit.c':source}
@@ -193,9 +195,11 @@ def reject(name,source,line,col,reason,*,mapped=False,same=False):
     r=run([cli,*compile_unit],d,opts=strict,status=1)
     assert not r.stdout and r.stderr==f'{file}:{line}:{col}: error: {reason}\n'.encode(),(name,r.stderr)
     assert read(d,'unit.o')==objects['ld64'] and read(d,'unit.d')==dep
-    if same:
-        prev=run([old,*compile_unit],d,opts=strict,status=1)
-        assert prev.stderr==r.stderr and not prev.stdout
+    if same or previous:
+        prev=run([previous or old,*compile_unit],d,opts=strict,status=1)
+        assert not prev.stdout and prev.stderr
+        if same:assert prev.stderr==r.stderr
+        else:write(d,{'old.err':prev.stderr})
         assert read(d,'unit.o')==objects['ld64'] and read(d,'unit.d')==dep
     write(d,{'diagnostic.txt':r.stderr})
     rows.append(dict(name=name,inputs=list(files),phase='object',
@@ -277,38 +281,148 @@ for name,program,line,col,reason in (
 ):
     reject(name,program,line,col,reason,same=True)
 
-with tempfile.TemporaryDirectory(prefix='cozaic-ld64-make-') as temp:
-    d=Path(temp)
-    write(d,{'unit.c':quote,'subject.h':crlf(real),'places.c':places,'driver.o':read(out,'driver.o')})
-    (d/'Makefile').write_text('''app: unit.o places.o driver.o
+def make_rebuild(stock,revision,peer,first,changed,driver,stdout):
+    with tempfile.TemporaryDirectory(prefix='cozaic-ld64-make-') as temp:
+        d=Path(temp)
+        write(d,{'unit.c':quote,'subject.h':crlf(stock),'places.c':peer,'driver.o':read(out,driver)})
+        (d/'Makefile').write_text('''app: unit.o places.o driver.o
 	$(LINKER) -o $@ $^
 %.o: %.c
 	$(COZAIC) -MMD -c $<
 -include unit.d places.d
 ''')
-    for f in d.iterdir():os.utime(f,(1700000000,1700000000))
-    cmd=[make,'-rR','--no-print-directory','app',f'COZAIC={cli}',f'LINKER={linker}']
-    run(cmd,d)
-    assert run(['./app'],d).stdout==expected and read(d,'unit.o')==objects['header']
-    for ep,edited in ((1700000001,True),(1700000003,False)):
-        products=('app','unit.o','places.o','driver.o')
-        for name in products:os.utime(d/name,(ep,ep))
-        run([*cmd,'-q'],d)
-        write(d,{'subject.h':crlf(edit if edited else real)})
-        os.utime(d/'subject.h',(ep+1,ep+1))
-        run([*cmd,'-q'],d,status=1)
+        for f in d.iterdir():os.utime(f,(1700000000,1700000000))
+        cmd=[make,'-rR','--no-print-directory','app',f'COZAIC={cli}',f'LINKER={linker}']
         run(cmd,d)
-        run([*cmd,'-q'],d)
-        assert run(['./app',*(['edited'] if edited else [])],d).stdout==expected
-        assert {n for n in products if (d/n).stat().st_mtime_ns!=ep*10**9}=={'app','unit.o'}
-        assert read(d,'unit.o')==objects['edited' if edited else 'header']
-        assert read(d,'unit.d')==b'unit.o: unit.c subject.h\n'
+        assert run(['./app'],d).stdout==read(out,stdout) and read(d,'unit.o')==objects[first]
+        for ep,edited in ((1700000001,True),(1700000003,False)):
+            products=('app','unit.o','places.o','driver.o')
+            for name in products:os.utime(d/name,(ep,ep))
+            run([*cmd,'-q'],d)
+            write(d,{'subject.h':crlf(revision if edited else stock)})
+            os.utime(d/'subject.h',(ep+1,ep+1))
+            run([*cmd,'-q'],d,status=1)
+            run(cmd,d)
+            run([*cmd,'-q'],d)
+            assert run(['./app',*(['edited'] if edited else [])],d).stdout==read(out,stdout)
+            assert {n for n in products if (d/n).stat().st_mtime_ns!=ep*10**9}=={'app','unit.o'}
+            assert read(d,'unit.o')==objects[changed if edited else first]
+            assert read(d,'unit.d')==b'unit.o: unit.c subject.h\n'
+
+make_rebuild(real,edit,places,'header','edited','driver.o','expected.stdout')
 
 record=dict(fixtures=len(rows),rejects=sum('error' in row for row in rows),
             originalBytes=len(real),originalSHA=hash_of(real),original=observed,
             definedResults=1057,offsets=16,libcCopyCalls=0,workerLinks=len(links),
             linkMatrix=9,pureGcc=4,sameCodeSizeSpellings=9,definedWrongSources=2,
             conditionalAndScope=True,selectiveMake=True)
+
+def word_gate(previous):
+    start_rows,start_links=len(rows),len(links)
+    real32=word[11]+word[13]+word[16]+b'u32 load32_entry(const u8 *p) { return ld32(p); }\n'
+    assert len(real32)==187 and hash_of(real32)=='0f2429f15bb8788e78188dff465e8bdadf4c1455657dbb81a192c76bd593e386'
+    old_dst='fixed byte copy requires & of a mutable unsigned long local'
+    history32=out/'predecessor32'
+    write(history32,{'unit.c':real32})
+    before=run([previous,*compile_unit],history32,opts=strict,status=1)
+    assert not before.stdout and before.stderr==f'unit.c:3:64: error: {old_dst}\n'.encode()
+    assert not (history32/'unit.o').exists() and not (history32/'unit.d').exists()
+    old_pp=run([previous,'-E','-P','unit.c'],history32,opts=strict).stdout
+    assert old_pp==real32
+    write(history32,{'old.err':before.stderr,'unit.i':old_pp})
+    edit32=real32.replace(b'return ld32(p);',b'return ld32(p)^0x80000000u;')
+    admit('ld32',{'unit.c':real32},modes=(0,2))
+    admit('header32',{'unit.c':quote,'subject.h':crlf(real32)},modes=(2,),loc=True)
+    admit('edited32',{'unit.c':quote,'subject.h':crlf(edit32)},modes=(2,),loc=True)
+    assert objects['ld32']==objects['header32']!=objects['edited32']
+    for name,form in [('octal',b'04'),('hex',b'0x4'),('ulong',b'4UL'),
+                      ('ulonglong',b'4ULL'),('character',br"'\4'")]:
+        admit('size32-'+name,{'unit.c':real32.replace(b', 4)',b', '+form+b')')},modes=(2,))
+        assert objects['size32-'+name]==objects['ld32']
+    places32=word[9]+word[11]+word[13]+b'''
+u64 copy_both_widths(const u8 *p,const unsigned char *q){
+    u64 whole;
+    u32 neighbor=0xdecafbadu;
+    u32 bits;
+    __builtin_memcpy(&whole,q,8UL);
+    (__builtin_memcpy(&bits,p,4u));
+    return whole^bits^neighbor;
+}
+'''
+    admit('word-places',{'unit.c':places32},modes=(0,2))
+    assert objects['ld64']==(out/'ld64'/'unit.o').read_bytes()
+    prev64=out/'previous64'
+    write(prev64,{'unit.c':real})
+    run([previous,*compile_unit],prev64,opts=strict)
+    assert read(prev64,'unit.o')==objects['ld64'] and read(prev64,'unit.d')==b'unit.o: unit.c\n'
+
+    raw32,text32,syms32,rels32,fn32,body32=elf('ld32')
+    assert not rels32 and not any(s['name']=='__builtin_memcpy' for s in syms32)
+    assert (fn32['ld32']['bind'],fn32['load32_entry']['bind'])==(0,1)
+    at32={at:(b,op) for at,b,op in body32['ld32']}
+    shape32={0x12:'48 8b 85 f8 ff ff ff',0x19:'8b 00',
+             0x1b:'89 85 f4 ff ff ff',0x21:'8b 85 f4 ff ff ff'}
+    assert all(at32[at][0]==bytes.fromhex(bs) for at,bs in shape32.items())
+    assert at32[0x19][1]=='mov eax,DWORD PTR [rax]'
+    loc32=[(at,b) for body in body32.values() for at,b,_ in body if b[:1]==b'\xe8']
+    assert len(loc32)==1 and loc32[0][0]+5+int.from_bytes(loc32[0][1][1:],'little',signed=True)==fn32['ld32']['value']
+    obs32=dict(bytes=len(raw32),text=len(text32),sha=hash_of(raw32),copyBytes=15,
+               copyInstructions=3,localCallSites=1,relocations=0)
+    _,_,_,relm,_,bodym=elf('word-places')
+    assert not relm
+    enc=[b.hex() for _,b,_ in bodym['copy_both_widths']]
+    def chain(items):
+        return any(enc[i:i+len(items)]==items for i in range(len(enc)-len(items)+1))
+    assert chain(['488b85f0ffffff','488b00','488985e8ffffff'])
+    assert chain(['488b85f8ffffff','8b00','8985e0ffffff'])
+    assert '8985e4ffffff' in enc   # Neighbor slot at destination offset + 4.
+    assert '8b85e4ffffff' in enc  # It is later observed, not a dead spill.
+
+    argv=dict(driver='word-driver.o',stdout='word-expected.stdout')
+    run([*ref,'-O2','-c',here/'ld32_copy_driver.c','-o',argv['driver']])
+    write(out,{argv['stdout']:b'545 defined u32 results: all bits, sixteen offsets, four-byte extent; u64 and adjacent local unchanged\n'})
+    for a,b in itertools.product(('unit.o','gcc0.o','gcc2.o'),repeat=2):
+        composed='unit.o' if 'unit.o' in (a,b) else 'gcc2.o'
+        link(f'word-matrix-{a}-{b}',('ld32',a),('ld64',b),('word-places',composed),**argv)
+    link('word-edited',('edited32','unit.o'),('ld64','unit.o'),('word-places','unit.o'),
+         argv=('edited',),**argv)
+    link('word-wrong-edit',('edited32','unit.o'),('ld64','unit.o'),('word-places','unit.o'),
+         status=5,**argv)
+
+    def dword_arg(to):
+        return real32.replace(b'&v, p, 4)',to)
+    for key,program,line,col,reason,mapped in (
+        ('word-uint-eight',dword_arg(b'&v, p, 8)'),3,64,old_dst,True),
+        ('word-ulong-four',real.replace(b', 8)',b', 4)'),3,70,size,False),
+        ('word-uint-lexprefix',dword_arg(b'&v, p, 0x100000004UL)'),3,64,old_dst,False),
+        ('word-uint-missing-close',dword_arg(b'&v, p, 4'),3,64,old_dst,False),
+        ('word-uint-wrong-source',dword_arg(b'&v, 0, 4)'),3,64,old_dst,False),
+        ('word-uint-bad-comma',dword_arg(b'&v p, 4)'),3,64,old_dst,False),
+        ('word-signed-local',real32.replace(b'u32 v;',b'int v;'),3,64,old_dst,False),
+        ('word-readonly-local',real32.replace(b'u32 v;',b'const u32 v=0u;'),3,73,old_dst,False),
+        ('word-uint-nonnumeric-size',b'enum { Count=4 };\n'+dword_arg(b'&v, p, Count)'),4,64,old_dst,False),
+        ('word-ulong-source-first',real.replace(b'&v, p, 8)',b'&v, 0, 4)'),3,67,src,False),
+    ):
+        reject(key,program,line,col,reason,mapped=mapped,same=True,previous=previous)
+    for key,program,newcol,reason,oldcol in (
+        ('word-uint-missing-semi',real32.replace(b'4); return v',b'4) return v'),73,semi,64),
+        ('word-uint-assigned',real32.replace(b'; __builtin_memcpy',b'; v=__builtin_memcpy'),74,integer,66),
+        ('word-uint-for-clause',real32.replace(b'; __builtin_memcpy(&v, p, 4);',
+                    b'; for(__builtin_memcpy(&v, p, 4);0;){}'),50,discard,68),
+    ):
+        reject(key,program,3,newcol,reason,previous=previous)
+        assert read(out/key,'old.err')==f'unit.c:3:{oldcol}: error: {old_dst}\n'.encode()
+    # Entire unchanged old copy body is just a dependency-independent peer here.
+    make_rebuild(real32,edit32,places32+real[len(types):],'header32','edited32',
+                 argv['driver'],argv['stdout'])
+    return dict(fixtures=len(rows)-start_rows,rejects=sum('error' in r for r in rows[start_rows:]),
+                original=obs32,originalBytes=len(real32),definedResults=545,offsets=16,
+                workerLinks=len(links)-start_links,matrix=9,pureGcc=4,adjacentLocal=True,
+                oldLd64Artifact=True,selectiveMake=True,oldPrefixRejections=10,contextArchives=3)
+
+if a.ld32_baseline:
+    record['word']=word_gate(a.ld32_baseline.resolve())
+
 for name,payload in [('native',record),('manifest',rows),('links',links)]:
     write(out,{name+'.json':(json.dumps(payload,indent=2)+'\n').encode()})
 print(json.dumps(record))

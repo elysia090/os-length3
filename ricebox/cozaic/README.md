@@ -182,6 +182,7 @@ python3 ricebox/cozaic/test/headers/byte_index.py \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/byte-index"
 python3 ricebox/cozaic/test/headers/ld64_copy.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-ld64-copy/cozaic \
+  --ld32-baseline /path/to/pre-ld32-copy/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/ld64-copy"
 python3 ricebox/cozaic/test/headers/lp64_unary_sign.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
@@ -393,16 +394,17 @@ bracket classes and high bytes. Plain-char pointers remain forwarding
 only. A grouped or computed base, writes through a pointer and general
 pointer/array subscripting are outside this slice.
 
-One fixed-size builtin effect also accepts the form
-`__builtin_memcpy(&local, parameter, 8)` as a whole discarded expression
-statement. The named destination must be a mutable `unsigned long`
-automatic local, the named source an existing `const unsigned char`
-pointer parameter, and the size one supported literal token of value 8.
-It initializes that local from eight readable live bytes, even with
-an unaligned source. No general address-taking, pointer result,
-computed size, other destination or iteration over arbitrarily sized
-buffers is admitted. No runtime copy library is involved. This builds
-the intact `ld64` definition from Ricebox `word.h`, not the whole header.
+One fixed-width builtin effect also accepts the form
+`__builtin_memcpy(&local, parameter, width)` as a whole discarded
+expression statement. The named destination must be a mutable
+`unsigned int` local paired with literal size 4, or a mutable
+`unsigned long` local paired with literal size 8. The named source
+must be an existing `const unsigned char *` parameter. It initializes
+the whole local from the exact number of live readable bytes,
+including unaligned input. No general address-taking, pointer
+result, computed length, extra width, other destination or runtime
+copy library is admitted. This builds the intact `ld32` and `ld64`
+definitions from Ricebox `word.h`, not the whole header.
 
 The opaque forwarding slice admits the unchanged `pp_macro_error` body with an
 external test bridge, not the whole preprocessor module. The unchanged
