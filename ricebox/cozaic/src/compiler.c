@@ -678,7 +678,8 @@ static U32 declarations(void){
     return nlocal;
 }
 
-enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE,A_MEMBER,A_PAIR,A_CAST,A_CONST64 };
+enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE,A_MEMBER,A_PAIR,A_CAST,A_CONST64,
+       A_WIDTH_CAST };
 typedef struct {U32 kind,ty,op,ast1,ast2,ast3,value,narg,args[LIM_ARGS];} N;
 static N ast[LIM_AST];
 static U32 na;
@@ -750,21 +751,27 @@ static int writable(U32 n){
 }
 static U32 expression(Build*,U32);
 static U32 unary(Build*);
-/* Dword-result producers which also establish zero in the upper half.
- * Not a claim about a separately compiled routine or a merge. */
+/* For a proven dword result, these producers also establish zero
+ * in the upper half. Not a claim about a separate routine or a merge. */
 static int establishes_eax(U32 kind){
     switch(kind){
-    case A_CAST:case A_CONST:case A_VAR:case A_INDEX:case A_DATA:case A_MEMBER:
+    case A_CAST:case A_WIDTH_CAST:case A_CONST:case A_VAR:case A_INDEX:case A_DATA:case A_MEMBER:
     case A_UNARY:case A_BINARY:case A_CHANGE:return 1;
     default:return 0;
     }
 }
 static U32 scalar_cast(Build*x,U32 ty,U32 at){
-    if(cur()=='{'){fail(at,"scalar compound literals are not supported");return 0;}
+    const int wide=wide_integer(ty);
+    if(cur()=='{'){
+        fail(at,wide?"64-bit integer casts are outside scalar transport":"scalar compound literals are not supported");
+        return 0;
+    }
     const U32 operand=unary(x);
     if(errmsg||!operand)return 0;
     N *n=ast+operand;
-    if(wide_integer(n->ty)){fail(at,"64-bit integer casts are outside scalar transport");return 0;}
+    if(wide?n->ty<=TY_UINT:wide_integer(n->ty))
+        return op_ast(A_WIDTH_CAST,0,ty,operand,0,0);
+    if(wide){fail(at,"64-bit integer casts are outside scalar transport");return 0;}
     if(n->ty>TY_UINT){fail(at,"scalar cast requires an int or unsigned operand");return 0;}
     if(n->kind==A_CAST){
         /* This root has not been attached to another expression.
@@ -795,8 +802,7 @@ static U32 primary(Build*x){
             const U32 at=tok[pos-1].offset,ty=type_using(TYPE_VALUE,hint);
             need(')',agg(ty)?"expected ) after pair type":"expected ) after type");
             if(errmsg)return 0;
-            if(ty<=TY_UINT)return scalar_cast(x,ty,at);
-            if(wide_integer(ty)){fail(at,"64-bit integer casts are outside scalar transport");return 0;}
+            if(value_integer(ty))return scalar_cast(x,ty,at);
             n=pair_values(x,ty);
         }else{n=expression(x,1);need(')',"expected )");}
     }
@@ -1149,6 +1155,11 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         }
         return;
     case A_CAST:emit(x,b,a,depth);return; /* same word, no target operation */
+    case A_WIDTH_CAST:
+        /* Interpret the child at its own type, exactly once. A
+         * cross-width chain must retain each intermediate value.
+         * LOWER-BOUND.md, Explicit integer width casts. */
+        emit_as(x,b,a,n->ty,depth,1);return;
     case A_VAR:
         frame_load(b,x->v[n->value].offset,qword_object(n->ty),0);return;
     case A_MEMBER:

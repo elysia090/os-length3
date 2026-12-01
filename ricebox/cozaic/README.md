@@ -159,6 +159,9 @@ python3 ricebox/cozaic/test/headers/local_const.py \
 python3 ricebox/cozaic/test/headers/qword_updates.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-qword-updates/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/qword-updates"
+python3 ricebox/cozaic/test/headers/width_casts.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-width-casts/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --results "$out/width-casts"
 python3 ricebox/cozaic/test/headers/static_inline.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-static-inline/cozaic \
   --baseline-core /path/to/pre-static-inline/src/compiler.c \
@@ -187,6 +190,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   LP64_LITERAL_ORACLE_ARTIFACTS="$out/lp64-literal-suffix" \
   LOCAL_CONST_ORACLE_ARTIFACTS="$out/local-const" \
   QWORD_UPDATES_ORACLE_ARTIFACTS="$out/qword-updates" \
+  WIDTH_CASTS_ORACLE_ARTIFACTS="$out/width-casts" \
   STATIC_INLINE_ORACLE_ARTIFACTS="$out/static-inline" \
   LP64_LONG_LONG_ORACLE_ARTIFACTS="$out/lp64-long-long" \
   LP64_UNARY_ORACLE_ARTIFACTS="$out/lp64-unary-sign" \
@@ -398,10 +402,16 @@ parameters) admit `^=` and `*=` with an existing integer RHS. Each
 uses the usual arithmetic conversions and returns the converted
 LHS value, not an lvalue. The test compiles the unchanged `mix`
 definition extracted from `ricebox/you/src/zoxide.c`. Other long
-compound assignments, increments/decrements and explicit casts remain
-unsupported, as do long conditional
+compound assignments and increments/decrements remain unsupported.
+Explicit scalar casts between an admitted 32-bit and an admitted
+64-bit integer use the shared integer transfer rules. Widening uses
+the source signedness; narrowing projects the low 32 bits, including
+the pinned x86-64 GCC choice for out-of-range conversion to signed
+`int`. A cross-width cast produces a value, not an lvalue. Explicit
+same-width qword casts, long conditional
 result arms, wider literal payloads, globals, arrays, aggregate fields and
-other type spellings. This does not compile all of `word.h`.
+other type spellings remain unsupported. This does not compile all of
+`word.h`.
 
 Standalone file-scope enum definitions, anonymous or tagged, introduce
 signed 32-bit `int` constants, not object types or linker symbols. Their

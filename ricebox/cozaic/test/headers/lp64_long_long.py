@@ -337,7 +337,6 @@ checks = [
     ('enum', 'enum E {Name=@1LL}; int f(void){return Name;}', 'expected one integer or earlier enumerator', 0),
     ('array', 'long long f(void){long long @a[2];return 0;}', 'arrays of 64-bit integers are outside scalar transport', 0),
     ('array-size', 'int f(void){int a[@2LL];return 0;}', 'expected constant array length', 0),
-    ('cast', 'long long f(int x){return @(long long)x;}', '64-bit integer casts are outside scalar transport', 0),
     ('compound', 'void f(long long x){x+=1@;}', '64-bit integer operation outside scalar transport', 0),
     ('pair', 'struct P {long long @a;int b;}; int f(void){return 0;}', 'pair members must be two differently named int/unsigned fields', 0),
     ('tag-take', 'struct Good { int a,b; }; struct @0xa00000000ULL x;', 'expected pair struct tag', 1),

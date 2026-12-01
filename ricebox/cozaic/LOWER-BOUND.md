@@ -5672,3 +5672,75 @@ dword compound/index evaluation uses an exact predecessor ELF
 control; refusal fixtures check prior concrete diagnostics and
 preserve the previous CLI object/depfile and owned Worker bytes.
 This is not compilation of the entire zoxide translation unit.
+
+## Explicit integer width casts
+
+**Observation.** Between the already admitted 32- and 64-bit integer
+types, evaluate the operand once at its actual type, keep its effects,
+and return a non-lvalue of the exact destination type. This includes
+either nominal qword rank and existing aliases, but not same-width
+qword casts, qualified, narrow, pointer, void or aggregate casts,
+or scalar compound literals. The legacy dword-only cast path is
+unchanged; in particular its direct call, assignment or conditional
+operand is still not an established canonical word.
+
+**Substitution.** At width 64, a negative signed int as unsigned is
+its value modulo 2^64, represented by the same sign extension as
+signed widening; an unsigned int fits either qword signedness and
+zero-extends. At width 32, project modulo 2^32 for unsigned int.
+In-range signed int is unchanged. The pinned GCC x86-64 choice for
+an out-of-range conversion to signed int is the projected low bits
+interpreted in two's complement, not a portable ISO C guarantee.
+The result type is the destination (e.g. for the next signed compare),
+not the source or an untyped RAX value. Two opposite width casts
+are not generally removable: the defined unsigned round trips
+0x100000000 and 0x1ffffffff become 0 and 0xffffffff, distinct from
+the original words. Likewise (-1) widened directly to unsigned long
+is not (-1) first converted to unsigned int and then widened.
+
+**Lower bound and production correspondence.** Two possible returns
+from an effectful operand distinguish ignoring its result from
+evaluating it, and counters distinguish dropped or duplicated calls.
+One dword bit string can encode either -1 (signed) or UINT_MAX
+(unsigned), requiring the source type or an equivalent proven
+extension choice; the rvalue and comparison witnesses independently
+require the destination type. The existing AST already retains both.
+The extra kind uses the same node and one transfer dispatch, leaving
+the old canonical dword view as its separate zero-op delegation.
+No repeated parse, token/source read, second AST for the conversion
+or new persistent state is needed in this model.
+
+In the existing fixed RAX/EAX carrier, a dynamic wrong upper half
+with correct low bits requires some representation-changing operation.
+One is sufficient: `48 63 c0` sign-extends EAX for a signed return;
+`89 c0` zero-projects a separately compiled dword call or a qword
+return being narrowed. A sufficient observation of a nonvolatile
+little-endian frame slot is one fused dword MOVSXD or MOV; a proven
+canonical producer needs no extra normalization. These are local
+conversion bounds, not a lower bound for all allocation, fusion or
+consumer strategies. The compiler-host tag and branch work is
+separate from those emitted encodings and does not imply elapsed time.
+
+The wide target previously refused before inspecting any RHS.
+Malformed target and compound literal, same-wide, and well-formed
+void or pair operands still refuse as before. An unknown or missing
+operand after a well-formed wide target now reports the visited
+operand's actual error; nothing resets a sticky diagnostic to force
+historic precedence. A successfully narrowed node guarantees canonical
+EAX for either a legacy dword view or a later conversion, not for
+unchecked low-only producers at the old cast boundary.
+
+**Replay.** `test/headers/width_casts.py` and the existing sandboxed
+Chrome Worker harness (`WIDTH_CASTS_ORACLE_ARTIFACTS`) check the
+unchanged extracted `mix` and `sum_of` definitions from zoxide. The
+only appended source is a public calling wrapper, not a rewrite of
+either routine. Both same-section calls directly resolve with no
+relocations; two dword-to-qword loads feed the defined shifts,
+and the returned qword projects once. A pinned GCC oracle and an
+independent integer model check every input bit basis and mixed
+vectors, including the harmless high 16 bits of `n`. The same replay
+checks all sixteen ordered cross-width type pairs, separate portable
+and pinned signed cases, runtime calls across GCC, exact legacy
+dword/implicit-transport objects, both depth and AST capacity,
+retained output and the GNU Make edit/restore boundary. This is not
+whole-translation-unit support or a speed claim.

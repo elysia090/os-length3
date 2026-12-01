@@ -1871,7 +1871,6 @@ with tempfile.TemporaryDirectory(prefix='cozaic-cast-boundary-') as tmp:
         (b'int f(int x){return (int)(x?1:2);}',b'no established 32-bit result',0),
         (b'int f(void){return (int){3};}',b'scalar compound literals are not supported',0),
         (b'int f(int x){return (int*)0!=0;}',b'expected ) after type',0),
-        (b'int f(int x){return (long)x!=0;}',b'64-bit integer casts are outside scalar transport',0),
         (b'int f(int x){(void)x;return 0;}',b'expected int, unsigned int, or declared type name',0),
         (b'struct P{int a,b;};\nint f(void){struct P p={1,2};return (int)p;}',b'cast requires an int or unsigned operand',1),
     ]

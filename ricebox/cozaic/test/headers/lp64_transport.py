@@ -128,10 +128,8 @@ driver.o: driver.c
 
     # All source lines are ASCII and @ marks the expected physical byte.
     operator='64-bit integer operation outside scalar transport'
-    cast='64-bit integer casts are outside scalar transport'
+    # width_casts.py archives the old explicit cross-width refusals.
     controls=(
-        ('long-cast','long f(int x){return @(long)x;}',cast,0),
-        ('narrow-cast','int f(long x){return @(int)x;}',cast,0),
         ('divide-assign','void f(long x){x/=1@;}',operator,0),
         ('remainder-assign','void f(long x){x%=2@;}',operator,0),
         ('prefix-change','void f(long x){++x@;}',operator,0),
