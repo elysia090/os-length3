@@ -430,6 +430,14 @@ async function main(){
                          excludedSignedOverflows:record.signedOverflowsNotExecuted,
                          lower8Words:record.lower8Words,operationWidths:record.opWidths};
   }
+  const div=process.env.LP64_DIVISION_ORACLE_ARTIFACTS;
+  if(div){
+   const {receipts,record}=await replayLP64(div,'lp64_division');
+   results.lp64Division={...receipts,pairs:record.typePairs,evaluations:record.definedEvaluations,
+                         excludedZeroDivisorPairs:record.zeroDivisorPairsNotExecuted,
+                         excludedSignedOverflowPairs:record.signedOverflowPairsNotExecuted,
+                         ageCases:record.ageCases,turnCases:record.turnCases,operationWidths:record.opWidths};
+  }
   const checkEnumHeader=async()=>{
    const artifacts=process.env.ENUM_ORACLE_ARTIFACTS;
    if(!artifacts)return;

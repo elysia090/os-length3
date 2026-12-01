@@ -4144,4 +4144,66 @@ width, extension, and rank. Make rebuilds only the dependent
 object and link; the native and Chrome Worker objects match.
 Each effectful operand is called once. Dword-only code is
 byte-identical to the original compiler's output.
-Wide `/`, `%`, `*=`, and literals are not admitted here.
+This multiplication slice did not add division, remainder, compound
+assignment, or wide literals.
+
+### LP64 quotient and remainder
+
+**Typed inputs and defined domain.** The usual conversions give the
+same common type as multiplication, retaining signed long when mixed
+with unsigned int. Convert *each* operand before dividing; reducing a
+signed quotient modulo the word would not implement unsigned division.
+For nonzero divisor `d`, take `q = trunc(n/d)` with exact integers and
+`r = n - q*d`. Then `abs(r) < abs(d)`, and a nonzero signed remainder
+has the dividend's sign. Signed minimum with divisor `-1` is excluded
+for both operators: the quotient is not representable, even though a
+standalone calculation of `r` would give zero. Tests never call an
+excluded pair at either width. No new run-time undefined-input check
+or division strength reduction is introduced.
+
+**One divide in the existing register placement.** After the two
+ordinary once-only evaluations, the dividend is in RCX and the divisor
+in RAX. `48 91` exchanges them without an additional spill.
+Let `B = 2^64` and let `U` be the dividend's word. Unsigned
+division needs RDX equal to zero; `31 d2` makes it zero through
+the dword write, so the concatenation is `0*B + U`. Signed
+division uses `48 99` (CQO): the high word is zero when `U` denotes
+a nonnegative signed integer, or `B-1` otherwise. In the latter
+case the signed 128-bit value is `(B-1)*B + U - B^2 = U - B`,
+the original dividend. Leaving a stale unsigned high word of one
+would turn `7` into `B+7`; using zero instead of a signed extension
+would turn `-7` into `B-7`. Either gives the wrong quotient with
+divisor three. `48 f7 f1` (DIV RCX) or `48 f7 f9` (IDIV RCX)
+gives the required quotient in RAX and remainder in RDX. `%`
+copies the latter to RAX with `48 89 d0`.
+Any pending assignment owns its address on the separate temporary
+stack, not in RDX across these instructions.
+
+After this fixed placement, exchanging the roles, making the 128-bit
+dividend and performing the divide are the three steps of this
+DIV/IDIV lowering. A high dividend such as `(3UL << 32) + 7`
+with divisor `3` distinguishes a dword projection, and divisor
+`(1UL << 32) + 1` with dividend `(2UL << 32) + 5`
+distinguishes narrowing the divisor. `-7 / 3` and `-7 % 3` check
+truncation and signed remainder; `unsigned int` divisors of
+negative `long` values additionally check the common type.
+The observed target suffix is three instructions / seven bytes for
+quotient, or four / ten for remainder, not a minimum over word
+placements, library algorithms, multiple expressions or elapsed
+time. The previously admitted dword bytes remain unchanged.
+
+**Ordinary payloads.** The arithmetic expressions `rank * keep /
+total` from `you/src/zoxide.c` and `i % n` from
+`you/src/rg/wide.h` use dynamic quantities. The latter projects to
+`u32` with a nonzero `u32` divisor, so implicit return narrowing has
+the same value as the source cast. The replay checks extracted
+arithmetic only, not either complete program, storage or system calls.
+It checks 1,338 defined quotient/remainder values across 16 type
+pairings, plus five rank-scaling and twenty turn cases. It excludes
+112 zero-divisor pairs and three signed-overflow pairs before either
+oracle or candidate receives them. Four legal mutations distinguish
+the dividend, divisor, widening and common-type signedness. The
+separate lvalue fixture checks both operand effects exactly once.
+Pinned GCC, Make, native and actual Chrome Worker replay agree.
+Long compound assignments, explicit casts, and wide literals remain
+separate.

@@ -231,7 +231,7 @@ driver.o: driver.c
     refused=[]
     for source_text,msg,gcc_status in (
         ('unsigned long f(unsigned long x){x|=1;return x;}', 'outside scalar transport',0),
-        ('unsigned long f(unsigned long x){return x%7;}', 'outside scalar transport',0),
+        ('unsigned long f(unsigned long x){x%=7;return x;}', 'outside scalar transport',0),
         ('void v(void);int f(void){return ~v();}', 'expected an integer value',1),
         ('struct P{int a,b;};int f(struct P x){return x&1;}','expected an integer value',1),
     ):

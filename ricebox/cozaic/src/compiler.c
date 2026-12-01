@@ -745,23 +745,17 @@ static U32 expression(Build*x,U32 min){
             n=op_ast(A_ASSIGN,k,ast[n].ty,n,b,0);
         }else{
             const U32 left=ast[n].ty,right=ast[b].ty;
-            if((p>=5&&p<=9)||p==11||k=='*'){ /* bitwise, comparison, + - * */
-                integer_scalar(n);integer_scalar(b);
+            integer_scalar(n);integer_scalar(b);
+            if(p==10){
+                /* Independently promoted operands. The count's type
+                 * never participates in choosing the shifted type. */
+                n=op_ast(A_BINARY,k,left,n,b,0);
+            }else if(p==3||p==4){
+                n=op_ast(A_BINARY,k,TY_INT,n,b,0);
+            }else{
                 const U32 common=errmsg?TY_INT:usual_integer_type(left,right);
                 n=op_ast(A_BINARY,k,p==8||p==9?TY_INT:common,n,b,0);
                 if(!errmsg&&long_scalar(common))ast[n].value=common;
-            }else if(p==10){
-                /* Independently promoted operands. The count's type
-                 * never participates in choosing the shifted type. */
-                integer_scalar(n);integer_scalar(b);
-                n=op_ast(A_BINARY,k,left,n,b,0);
-            }else if(p==3||p==4){
-                integer_scalar(n);integer_scalar(b);
-                n=op_ast(A_BINARY,k,TY_INT,n,b,0);
-            }else{
-                integer32(n);integer32(b);
-                const U32 ty=convert(left,right);
-                n=op_ast(A_BINARY,k,ty,n,b,0);
             }
         }
     }
@@ -845,11 +839,18 @@ static void binop(Buf*b,U32 k,int uns,int wide){
     case '|':word_op(b,0x09,0xc8,wide);return;
     case '^':word_op(b,0x31,0xc8,wide);return;
     case '/':case '%':
-        op3(b,0x41,0x89,0xc0); /* divisor -> r8d */
-        op2(b,0x89,0xc8); /* dividend -> eax */
-        if(uns)op2(b,0x31,0xd2);else put(b,0x99); /* cdq */
-        op3(b,0x41,0xf7,uns?0xf0:0xf8);
-        if(k=='%')op2(b,0x89,0xd0);
+        if(wide)op2(b,0x48,0x91); /* dividend -> rax, divisor -> rcx */
+        else{
+            op3(b,0x41,0x89,0xc0); /* divisor -> r8d */
+            op2(b,0x89,0xc8); /* dividend -> eax */
+        }
+        if(uns)op2(b,0x31,0xd2); /* zero entire rdx */
+        else{
+            if(wide)put(b,0x48);
+            put(b,0x99); /* cqo or cdq */
+        }
+        op3(b,wide?0x48:0x41,0xf7,(uns?0xf0:0xf8)+(wide?1u:0u));
+        if(k=='%')word_op(b,0x89,0xd0,wide);
         return;
     case T_SHL:case T_SHR:
         if(wide)put(b,0x48);

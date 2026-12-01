@@ -121,6 +121,9 @@ python3 ricebox/cozaic/test/headers/lp64_shift.py \
 python3 ricebox/cozaic/test/headers/lp64_multiply.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --results "$out/lp64-multiply"
+python3 ricebox/cozaic/test/headers/lp64_division.py \
+  --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
+  --results "$out/lp64-division"
 COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   COMPAT_ORACLE_ARTIFACTS="$out/compat" FTP_ORACLE_ARTIFACTS="$out/ftp" \
   CPIO_ORACLE_ARTIFACTS="$out/cpio" \
@@ -132,6 +135,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   LP64_ADDSUB_ORACLE_ARTIFACTS="$out/lp64-addsub" \
   LP64_SHIFT_ORACLE_ARTIFACTS="$out/lp64-shift" \
   LP64_MULTIPLY_ORACLE_ARTIFACTS="$out/lp64-multiply" \
+  LP64_DIVISION_ORACLE_ARTIFACTS="$out/lp64-division" \
   ELF_ORACLE_ARTIFACTS="$out/elf" ERRNO_ORACLE_ARTIFACTS="$out/errno" \
   OUT_DIR="$out/headers-web" \
   node ricebox/cozaic/test/headers/chrome.cjs
@@ -223,7 +227,7 @@ Truth uses each operand's own width, with the existing short-circuit
 order and void return behavior. A direct negated long statement
 condition branches on the original value without producing a
 temporary Boolean; value-producing and dword negations are unchanged.
-Binary `& | ^ + - *` use that same integer common type and return it,
+Binary `& | ^ + - * / %` use that same integer common type and return it,
 and unary `~` preserves the operand's type. Unsigned arithmetic
 wraps at the result width; signed results are specified only when
 representable in their common type, as in C. Shifts take their
@@ -236,7 +240,11 @@ use an immediate. Dynamic and dword shifts retain the existing lowering.
 Multiplication evaluates each operand once and returns the low word of
 the converted product. The full `lower8` arithmetic body can be tested
 by passing its `high` and `ONES` values as parameters.
-Long division, remainder and compound assignments, unary negation and explicit
+Division and remainder use the signedness of the common type.
+For a defined input, the quotient truncates toward zero and the
+remainder is the dividend minus the quotient times the divisor.
+Zero divisors and the signed minimum divided by minus one are not
+defined for either operator. Long compound assignments, unary negation and explicit
 casts remain unsupported, as do long conditional
 result arms, wide literals, globals, arrays, aggregate fields and
 other type spellings. This does not compile all of `word.h`.
