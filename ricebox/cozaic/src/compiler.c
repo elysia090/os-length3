@@ -1210,9 +1210,37 @@ enum { N_TEXT=1, N_RELA=N_TEXT+sizeof ".text", N_SYM=N_RELA+sizeof ".rela.text",
        N_RODATA=N_DATA+sizeof ".data", N_STACK=N_RODATA+sizeof ".rodata",
        N_SHSTR=N_STACK+sizeof ".note.GNU-stack" };
 static const U8 shstr[]="\0.text\0.rela.text\0.symtab\0.strtab\0.data\0.rodata\0.note.GNU-stack\0.shstrtab";
-static void shdr(Buf*b,const Section*s){
-    le32(b,s->name);le32(b,s->type);le64(b,s->flags);le64(b,0);
-    le64(b,s->offset);le64(b,s->size);le32(b,s->link);le32(b,s->info);le64(b,s->align);le64(b,s->stride);
+/* Reserve the section table once, not once per byte or record: same
+ * bounded publication, lower resident compile wall on the matched native
+ * and Worker fixtures. Keep the observable short prefix (test/perf/elf.md). */
+enum { SH_BYTES=64 };
+static void write32(U8 *p,U32 x){
+    p[0]=(U8)x;p[1]=(U8)(x>>8);p[2]=(U8)(x>>16);p[3]=(U8)(x>>24);
+}
+static void field64(U8 *p,U32 lo,U32 hi){
+    write32(p,lo);write32(p+4,hi);
+}
+static void pack_shdr(U8 *p,const Section *s){
+    field64(p,s->name,s->type);field64(p+8,s->flags,0);
+    field64(p+16,0,0);field64(p+24,s->offset,0);
+    field64(p+32,s->size,0);field64(p+40,s->link,s->info);
+    field64(p+48,s->align,0);field64(p+56,s->stride,0);
+}
+static void short_shdr(Buf *b,const Section *s,U32 remaining){
+    if(remaining){
+        U8 record[SH_BYTES];pack_shdr(record,s);
+        for(U32 i=0;i<remaining;i++)b->p[b->n+i]=record[i];
+        b->n+=remaining;
+    }
+    fail(0,"module exceeds output capacity");
+}
+static void section_headers(Buf *b,const Section *s){
+    const U32 available=b->cap-b->n;
+    const U32 whole=available<SH_BYTES*SH_COUNT?available/SH_BYTES:SH_COUNT;
+    U8 *out=b->p+b->n;
+    for(U32 i=0;i<whole;i++)pack_shdr(out+i*SH_BYTES,s+i);
+    b->n+=whole*SH_BYTES;
+    if(whole!=SH_COUNT)short_shdr(b,s+whole,available%SH_BYTES);
 }
 static void symbol(Buf*b,U32 name,U32 info,U32 sh,U32 val,U32 sz){
     le32(b,name);op2(b,info,0);le16(b,sh);le64(b,val);le64(b,sz);
@@ -1282,7 +1310,7 @@ static U32 build_elf(void){
     s[SH_STACK].offset=b.n;
     s[SH_SHSTR].offset=b.n;bytes(&b,shstr,sizeof shstr);s[SH_SHSTR].size=sizeof shstr;
     align(&b,8u);patch32(&b,shoff,b.n);
-    for(U32 i=0;i<SH_COUNT&&!errmsg;i++)shdr(&b,s+i);
+    if(!errmsg)section_headers(&b,s);
     return b.n;
 }
 
