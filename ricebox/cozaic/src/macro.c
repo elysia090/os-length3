@@ -686,8 +686,8 @@ static int expand(Context *c,Cursor r,Sink *out,U32 depth){
         if(may_call(t)){
             const Replacement *v=pp_replacement(t.text,t.length);
             if(v){
-                const U8 *text=v->bytes;
-                U32 length=v->size;
+                const U8 *text=pp_spelling(v);
+                U32 length=pp_spelling_size(v);
                 U8 kind=NUMBER, flags=0;
                 if(length&PP_SPECIAL){
                     const Replacement *callee=v;

@@ -4305,3 +4305,63 @@ compiled expressions without the unary plus. Width and rank
 mutations separately fail. The unchanged dword object,
 ten atomic refusals, Make header edit, and native/actual Chrome
 ELF parity guard this scope.
+
+## Borrowed wide hexadecimal spelling in source object macros
+
+The complete unmodified toolchain/word.h preprocessing workload previously
+stopped at the definition of ONES. Admit a source-only spelling consisting
+of 0x or 0X, 1–16 hexadecimal digits, and U with same-case LL/ll in either
+order. This is a bounded single-integer pp-token corridor, not the full
+pp-number grammar, an ordinary C type, or an extension of -D or grouped
+replacement syntax. Use one digit walk and the common integer-suffix
+spelling reader; the existing pp-number-tail rule still rejects a following
+identifier/digit/dot or a sign that continues a pp-number. Invalid input
+and subsequent definition trivia use the incumbent order and origins.
+
+**Definition boundary.** In a fresh lexical validation with no cached
+facts about unknown spelling bytes, changing one such byte to a character
+outside its accepted position (or the boundary to a continuing character)
+can flip admission. At most w relevant byte observations per probe implies
+at least ceil(k/w) probes in that worst case for k unknown relevant bytes.
+The scanner crosses the input once, with a finite suffix and a bounded
+final lookahead: at most 21 bytes of new spelling and one byte to
+distinguish its boundary. This is not an exact lower bound on every
+source load, the preceding raw input validation, ISA instructions, or
+wall time.
+
+The source cursor and spelling length describe a contiguous slice within
+this defining file, with frame end checked before each lookahead. A macro
+table record already stores a tagged length. Borrow its start as a raw
+arena offset, rather than staging the spelling or decoding an integer.
+The accepted projection therefore requires zero intermediate payload
+bytes copied at the definition. Only source-file definitions get this
+flag: pp_begin resets the live table before reusing the raw arena, and
+the transient -D normalization array still uses owned compact bytes.
+The macro-table record size is unchanged. The linked native and Wasm
+definition branch stores the offset and skips the ordinary copy loop;
+the lookup reconstructs raw + offset with no reparsing. Equal
+redefinition compares the exact spelling before charging a live slot.
+The representation is independent of the table index, including slot
+compaction after #undef.
+
+**Observation boundary.** Ordinary substitution and function-argument
+rescan consume the same spelling and length, without changing use-site
+origin or raw #/##. Aliases resolve through the existing terminal
+path. If a consumer interprets the token in #if, the existing intmax/
+uintmax parser still does that work; no typed numeric value is stored.
+The ordinary C lexer and its support boundary are unchanged. When
+materializing the result, the prior stable dense input view makes the
+new expanded bytes observable; the existing one-span copy publishes them.
+None of this proves a need for new output copies or a speedup per request.
+
+**Replay.** Use test/headers/word_preprocess.py with built incumbent and
+candidate CLIs, pinned GCC root and Clang tokenizer, then pass its result
+directory as WORD_PREPROCESS_ARTIFACTS to test/headers/chrome.cjs.
+The quoted wrapper and existing stdin mode compare all 874 tokens,
+including five original 21-byte ONES spellings, with pinned GCC 16.2.
+A named .h operand is not added to the CLI. Replay the physical EOF
+sentinel, nested sibling/redefinition/capacity, raw vs forwarded
+stringification/paste, high-bit conditional, dense fit and reject,
+unchanged ordinary type failure, and same-size header edit/removal while
+the Worker retains the earlier owned result. Full header preprocessing
+does not imply full header compilation.

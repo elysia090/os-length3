@@ -1099,6 +1099,41 @@ async function main(){
    await pressure();
    results.macroNames={...checked,bindings:134,rejectedAt:257,freshAndReplay:true};
   }
+  const wordPP=process.env.WORD_PREPROCESS_ARTIFACTS;
+  if(wordPP){
+   const cases=JSON.parse(fs.readFileSync(p.join(wordPP,'manifest.json'),'utf8'));
+   const askWord=async x=>{
+    const read=(k,enc)=>fs.readFileSync(p.join(wordPP,x.name,k),enc);
+    const files=x.inputs.map(k=>[k,read(k,'utf8')]);
+    const r=await req('unit.c',files,x.phase==='object'?undefined:x.locate||[]);
+    if(x.error){
+     if(r.kind!=='reject'||r.object!==undefined||r.text!==undefined||
+        JSON.stringify(r.diagnostic)!==JSON.stringify(x.error))
+      throw Error(x.name+': '+JSON.stringify(r));
+    }else{
+     if(r.kind!=='preprocessed'||r.text!==read(x.pp,'utf8')||
+        r.dependencies.join('|')!==x.inputs.join('|')||
+        JSON.stringify(r.locations)!==JSON.stringify(x.locations||[]))
+      throw Error(x.name+' PP/physical locations');
+     if(x.object){
+      const linked=await req('unit.c',files);
+      if(linked.kind!=='object'||!Buffer.from(linked.object).equals(read(x.object))||
+         linked.dependencies.join('|')!==x.inputs.join('|'))
+       throw Error(x.name+' owned object/dependencies');
+     }
+    }
+    return r;
+   };
+   for(const x of cases)await askWord(x);
+   const byName=new Map(cases.map(x=>[x.name,x]));
+   const held=await askWord(byName.get('word'));
+   await askWord(byName.get('word-edited'));
+   await askWord(byName.get('word-undefined'));
+   if(held.text!==fs.readFileSync(p.join(wordPP,'word','word.i'),'utf8'))
+    throw Error('previously owned word.h output changed');
+   for(const name of ['rescan','fresh','condition','word'])await askWord(byName.get(name));
+   results.wordPreprocess={fixtures:cases.length,rawHeaderTokens:874,reused:true,spellingLifecycle:true};
+  }
   const repeat=await req('main.c',sources);
   if(repeat.kind!=='object'||h(Buffer.from(repeat.object))!==results.before.sha)throw Error('stale preprocessor state');
   console.log(JSON.stringify({chrome:b.version(),moduleBytes:q['/cozaic.wasm'][1].length,

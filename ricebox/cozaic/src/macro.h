@@ -9,6 +9,8 @@ enum { PP_MACRO_TEXT=16, PP_MACRO_CAP=256, PP_TEXT_CAP=128*1024 };
 #define PP_OPERATOR (1u<<28)
 #define PP_QUOTED (1u<<27)
 #define PP_STRING (1u<<26)
+/* Storage flag, not part of PP_SPECIAL: this still expands as a number. */
+#define PP_SOURCE_NUMBER (1u<<25)
 #define PP_SPECIAL (PP_FUNCTION|PP_ALIAS|PP_GROUP|PP_OPERATOR|PP_QUOTED)
 enum { PP_CHARACTER_VALUE_SHIFT=8, PP_QUOTED_LENGTH_MASK=255 };
 _Static_assert(PP_MACRO_TEXT<=PP_QUOTED_LENGTH_MASK+1,
@@ -33,16 +35,22 @@ enum GroupShape {
 _Static_assert(GROUP_NUMBER_CAP<=GROUP_LENGTH_MASK&&sizeof(Group)<=PP_MACRO_TEXT,
                "grouped numbers fit the tagged replacement");
 typedef struct {
-    union { U8 bytes[PP_MACRO_TEXT]; Function fn; Alias alias; Group group; };
+    union { U8 bytes[PP_MACRO_TEXT]; Function fn; Alias alias; Group group; U32 number_offset; };
     U32 size;
 } Replacement;
 const U8 *pp_group_number(const Replacement *r,U32 part);
 int pp_group_emit(const Replacement *r,U32 file,U32 origin);
+const U8 *pp_source_number(const Replacement *r);
+static inline U32 pp_spelling_size(const Replacement *r){return r->size&~PP_SOURCE_NUMBER;}
+static inline const U8 *pp_spelling(const Replacement *r){
+    return r->size&PP_SOURCE_NUMBER?pp_source_number(r):r->bytes;
+}
 
 /* Lookup alone is also used by defined: it never follows an alias.
  * Plain object sizes include empty (0); the tag selects function,
  * alias, group, operator spelling or one quoted token. Characters
- * pack a decoded byte next to the length. Strings keep only spelling. */
+ * pack a decoded byte next to the length. Strings keep only spelling.
+ * The source-number storage flag borrows spelling without a numeric type. */
 const Replacement *pp_replacement(const U8 *name,U32 length);
 enum AliasKind { ALIAS_NUMBER, ALIAS_UNBOUND, ALIAS_CYCLE, ALIAS_FUNCTION, ALIAS_GROUP, ALIAS_OPERATOR,
                  ALIAS_QUOTED };

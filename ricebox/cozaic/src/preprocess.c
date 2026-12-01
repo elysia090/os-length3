@@ -10,6 +10,7 @@ _Static_assert(PP_TEXT_CAP <= COZAIC_INPUT_CAP, "expanded text must fit compiler
 #define NO_FILE ((U32)-1)
 enum { SKIP_TAKEN=128, SKIP_LEVEL=127 };
 enum { STRUCTURED=1, SPLICED=2 };
+enum { WIDE_HEX_DIGITS=16, WIDE_HEX_TEXT=2+WIDE_HEX_DIGITS+3 };
 enum Predicate { NO_PREDICATE, TEST_DEFINED, TEST_UNDEFINED, TEST_EXPRESSION };
 
 typedef struct { U8 name[PP_PATH_CAP]; U32 start,n; int once,structured; } File;
@@ -96,6 +97,7 @@ const Replacement *pp_replacement(const U8 *name,U32 length){
     return hit<0?0:&macros[hit].replacement;
 }
 const U8 *pp_group_number(const Replacement *r,U32 part){return raw+r->group.number[part];}
+const U8 *pp_source_number(const Replacement *r){return raw+r->number_offset;}
 int pp_group_emit(const Replacement *r,U32 file,U32 origin){
     const U32 n=pp_group_length(r,0),m=pp_group_length(r,1),negative=(r->size&GROUP_NEG)!=0;
     const U8 *left=pp_group_number(r,0);
@@ -145,7 +147,7 @@ AliasToken pp_alias_token(const Replacement *r){
         if(pp_is_quoted(next))return (AliasToken){.replacement=next,.kind=ALIAS_QUOTED};
         return (AliasToken){.replacement=next,.kind=pp_is_function(next)?ALIAS_FUNCTION:ALIAS_GROUP};
     }
-    return (AliasToken){.text=next->bytes,.length=next->size,.kind=ALIAS_NUMBER};
+    return (AliasToken){.text=pp_spelling(next),.length=pp_spelling_size(next),.kind=ALIAS_NUMBER};
 }
 static void forget_macro(const U8*p,U32 n){
     const int hit=by_name(p,n);
@@ -188,18 +190,24 @@ __attribute__((noinline)) static uint64_t comment_tail(const U8*p,U32 a,U32 end,
 static U32 closed_comment_tail(const U8*p,U32 a,U32 end){
     return (U32)comment_tail(p,a,end,end);
 }
-static U32 macro_integer_end(const U8*p,U32 a,U32 end){
-    /* Exactly one C integer preprocessing token; representation/type is
-     * still validated by the ordinary C lexer, not by a parallel evaluator. */
+static U32 macro_integer_end(const U8*p,U32 a,U32 end,U32 *source_number){
+    /* A source-only hexadecimal ULL token uses the same spelling scan
+     * and maximal-munch boundary as the compact integer lane. No value,
+     * C rank or conversion is computed when defining a macro. */
     const U32 start=a;
     if(a==end||!dec(p[a]))return start;
+    U32 digits=0;
     if(p[a]=='0'&&a+1<end&&(p[a+1]|32u)=='x'){
-        a+=2;const U32 digits=a;
+        a+=2;const U32 first=a;
         while(a<end&&hex(p[a]))++a;
-        if(a==digits)return start;
+        digits=a-first;
+        if(!digits)return start;
     }else while(++a<end&&dec(p[a])){}
-    if(a<end&&(p[a]|32u)=='u')++a;
+    const PpIntegerSuffix suffix=pp_integer_suffix(p,a,end,source_number&&digits&&digits<=WIDE_HEX_DIGITS);
+    a=suffix.end;
+    if(suffix.longs&&(suffix.longs!=2||!suffix.uns))return start;
     if(a<end&&pp_number_tail(p[a-1],p[a]))return start;
+    if(suffix.longs)*source_number=PP_SOURCE_NUMBER;
     return a;
 }
 static U32 group_definition(const U8*p,U32 open,U32 end,U32 file,Group *group){
@@ -211,7 +219,7 @@ static U32 group_definition(const U8*p,U32 open,U32 end,U32 file,Group *group){
         shape|=GROUP_NEG|(a>after?GROUP_NEG_SPACE:0);
     }
     const U32 first=a;
-    a=macro_integer_end(p,first,end);
+    a=macro_integer_end(p,first,end,0);
     const U32 n=a-first;
     if(!n||n>GROUP_NUMBER_CAP){
         const U32 name=name_end(p,first,end);
@@ -224,7 +232,7 @@ static U32 group_definition(const U8*p,U32 open,U32 end,U32 file,Group *group){
         const U32 after=close+1;
         second=space(p,after,end);
         shape|=(close>a?GROUP_BEFORE_SUB_SPACE:0)|(second>after?GROUP_AFTER_SUB_SPACE:0);
-        a=macro_integer_end(p,second,end);
+        a=macro_integer_end(p,second,end,0);
         m=a-second;
         if(!m||m>GROUP_NUMBER_CAP)goto invalid;
         close=space(p,a,end);
@@ -318,19 +326,20 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
     }else{
         const U32 lead=a<end?p[a]:0;
         const int name=ident(lead), number=dec(lead);
+        U32 source_number=0;
         if(name){
             a=name_end(p,a,end);
             why=pp_va_error(pp_va_word(p+value,a-value));
             if(why){error(file,value,why);return;}
         }else if(number){
-            /* A shorter numeral still has its boundary inside this
-             * window; reaching the source cap already determines failure. */
-            const U32 cap=value+PP_MACRO_TEXT;
-            a=macro_integer_end(p,value,q&&cap<end?cap:end);
+            /* Include one byte past the longest supported spelling to
+             * distinguish an exact bound from a continued pp-number. */
+            const U32 cap=value+WIDE_HEX_TEXT+1u;
+            a=macro_integer_end(p,value,q&&cap<end?cap:end,q?&source_number:0);
         }
         n=a-value;
         const int alias=q&&name;
-        int bad=name?(!alias||n>=MAC_NAME):number&&(!n||n>=PP_MACRO_TEXT);
+        int bad=name?(!alias||n>=MAC_NAME):number&&(!n||(!source_number&&n>=PP_MACRO_TEXT));
         U32 extent=end,at=value;
         if(!bad){
             if(q&&number){
@@ -347,7 +356,7 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
         }
         if(alias&&token(p,value,a,"defined")){error(file,value,"object alias to defined is unsupported");return;}
         if(extent!=end)q->pos=extent+(extent<files[file].n);
-        size=(alias?PP_ALIAS:0)|n;
+        size=(alias?PP_ALIAS:source_number)|n;
     }
     const int alias=(size&PP_ALIAS)!=0;
     const U8 *name=name_source+start;
@@ -356,7 +365,7 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
     if(prior>=0){
         const Replacement *r=&macros[prior].replacement;
         if(r->size!=size||(grouped?!same_group(r,&group):
-           !equal(alias?raw+r->alias.offset:r->bytes,p+value,n)))
+           !equal(alias?raw+r->alias.offset:pp_spelling(r),p+value,n)))
             error(file,start,"conflicting macro definition");
         return;
     }
@@ -365,6 +374,9 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
     Macro*m=macros+slot;m->name=name;m->key=key;m->replacement.size=size;
     if(grouped)m->replacement.group=group;
     else if(alias)m->replacement.alias=(Alias){(U32)(p-raw)+value,(U8)slot};
+    /* The verified [value,a) spelling lies inside this frame's source.
+     * Raw bytes persist until pp_begin; the -D normalizer never borrows. */
+    else if(size&PP_SOURCE_NUMBER)m->replacement.number_offset=(U32)(p-raw)+value;
     else copy(m->replacement.bytes,p+value,n);
     ++nmac;
 }
@@ -524,8 +536,8 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled,int gap_cut
             if(ix>=0){
                 const Replacement *r=&macros[ix].replacement;
                 static const U8 gap=' ';
-                const U8 *text=r->bytes;
-                U32 length=r->size;
+                const U8 *text=pp_spelling(r);
+                U32 length=pp_spelling_size(r);
                 if(length&PP_SPECIAL){
                     const Replacement *callee=r;
                     if(pp_is_alias(r)){

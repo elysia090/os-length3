@@ -68,15 +68,9 @@ static const char *integer(const U8 *p,U32 *stop,U32 end,Value *value){
         a++;
     }
     if(a==first)return "invalid conditional integer token";
-    int uns=0,lon=0;
-    for(U32 i=0;i<2&&a<end;i++){
-        U32 c=p[a];
-        if(!uns&&(c|32u)=='u'){uns=1;++a;}
-        else if(!lon&&(c|32u)=='l'){
-            lon=1;++a;
-            if(a<end&&p[a]==c)++a;
-        }else break;
-    }
+    const PpIntegerSuffix suffix=pp_integer_suffix(p,a,end,1);
+    a=suffix.end;
+    int uns=suffix.uns;
     if(a<end&&pp_number_tail(p[a-1],p[a]))
         return "invalid conditional integer token";
     if(bits>=HIGH&&!uns){
@@ -191,8 +185,8 @@ static void scan(Expr *e){
             e->token=NUMBER;
             e->literal.number=(Value){0,0};
             if(!replacement)return;
-            U32 length=replacement->size;
-            const U8 *text=replacement->bytes;
+            U32 length=pp_spelling_size(replacement);
+            const U8 *text=pp_spelling(replacement);
             if(length&PP_SPECIAL){
                 if(pp_is_alias(replacement)){
                     const AliasToken t=pp_alias_token(replacement);

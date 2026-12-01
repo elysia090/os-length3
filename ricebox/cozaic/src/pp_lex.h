@@ -11,6 +11,21 @@ static inline int pp_number_tail(U32 prior,U32 next){
     return ident(next)||dec(next)||next=='.'||
            ((next=='+'||next=='-')&&((prior|32u)=='e'||(prior|32u)=='p'));
 }
+/* Spelling only. The context owns integer range, type and token-boundary
+ * checks. The two bytes of a long-long suffix must have the same case. */
+typedef struct { U32 end; U8 uns,longs; } PpIntegerSuffix;
+static inline PpIntegerSuffix pp_integer_suffix(const U8 *p,U32 a,U32 end,int allow_long){
+    U8 uns=0,longs=0;
+    for(U32 i=0;i<(allow_long?2u:1u)&&a<end;i++){
+        const U32 c=p[a];
+        if(!uns&&(c|32u)=='u'){uns=1;++a;}
+        else if(allow_long&&!longs&&(c|32u)=='l'){
+            longs=1;++a;
+            if(a<end&&p[a]==c){longs=2;++a;}
+        }else break;
+    }
+    return (PpIntegerSuffix){a,uns,longs};
+}
 /* Exactly the one- and two-byte bitwise/logical spellings in C11
  * <iso646.h>, not a general object replacement token list. */
 static inline int pp_operator_head(U32 c){
