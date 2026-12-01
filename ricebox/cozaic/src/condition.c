@@ -184,7 +184,7 @@ static void scan(Expr *e){
             e->error=pp_va_error(pp_va_word(p+a,n));
             if(e->error){e->token=END;return;}
             if(e->leaf_names){
-                const AliasToken leaf=pp_group_leaf(p+a,n);
+                const AliasToken leaf=pp_source_leaf(p+a,n,LEAF_INTEGER);
                 e->token=NUMBER;
                 e->literal.number=(Value){0,0};
                 if(!leaf.length)e->error=PP_GROUP_LEAF_ERROR;
@@ -215,9 +215,9 @@ static void scan(Expr *e){
                     case ALIAS_FUNCTION:
                         e->error="object alias to a function macro is unsupported";
                         return;
-                    case ALIAS_GROUP:
+                    case ALIAS_COMPOUND:
                         replacement=t.replacement;
-                        goto grouped_primary;
+                        goto compound_primary;
                     case ALIAS_QUOTED:
                         replacement=t.replacement;
                         goto quoted_primary;
@@ -233,8 +233,9 @@ static void scan(Expr *e){
                     if(next<end&&p[next]=='(')e->error="function macro calls in preprocessing conditions are unsupported";
                     return; /* a bare name is not substituted */
                 }
-grouped_primary:
-                if(pp_group_source_length(replacement)){
+compound_primary:
+                if(pp_source_has_string_tail(replacement))goto string_primary;
+                if(pp_compound_source_length(replacement)){
                     e->token=SOURCE_GROUP;
                     e->literal.group=replacement;
                     return;
@@ -252,14 +253,14 @@ operator_primary:
             c=text[0];other=length==2?text[1]:0;
             goto punctuation;
 quoted_primary:
-            if(pp_is_string(replacement)){
-                e->error="string literals are not allowed in preprocessing conditions";return;
-            }
+            if(pp_is_string(replacement))goto string_primary;
             /* The source definition already validated exactly one
              * byte token. Keep the cursor past the original name. */
             e->token=CHARACTER;
             e->literal.byte.bits=pp_character_bits(replacement);
             return;
+string_primary:
+            e->error="string literals are not allowed in preprocessing conditions";return;
         }
         other=a+1<end?p[a+1]:0;
         extra=1;
@@ -337,8 +338,8 @@ static Value parse(Expr *e,unsigned min,U32 depth,enum Demand want);
  * subsequent lookahead. Keep the child frame off the old path. */
 __attribute__((noinline)) static Value source_group(Expr *e,U32 depth,enum Demand want){
     const Replacement *r=e->literal.group;
-    Expr child={.p=pp_group_source(r),.end=pp_group_source_length(r),
-                .leaf_names=pp_group_has_names(r)};
+    Expr child={.p=pp_compound_source(r),.end=pp_compound_source_length(r),
+                .leaf_names=pp_source_has_names(r)};
     scan(&child);
     const Value value=parse(&child,1,depth,want);
     if(child.error)e->error=child.error;

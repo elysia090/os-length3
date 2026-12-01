@@ -5097,3 +5097,92 @@ object; the POSIX dependency fixture rebuilds only its own object and
 link after a same-width header edit. This is not whole-libc or ordinary
 long-long code generation, a new Make/CLI surface, general macro
 recursion, or a global compiler lower-bound claim.
+
+## Quoted tails in borrowed replacements
+
+**Contract.** Admit one source identifier followed by one existing
+unprefixed ASCII string token, with its raw gap if present. The
+identifier must fit the existing name grammar, and the literal's
+closed spelling must fit the existing 15-byte limit. The borrowed
+span fits 128 physical bytes in its defining frame. A raw prefix
+such as `L"x"` is a single token, not an identifier and a string.
+No interior comments, splices, additional tokens, alternate
+encodings or command-line spelling enter this lane. Use the same
+closed same-line tail check as for the single quoted macro.
+The fixed string tail makes live conditional use invalid, even
+if arithmetic would be short-circuited; the existing quoted-token
+diagnostic applies at the name. A completely skipped predicate,
+raw argument, or presence test still does not expand it.
+
+**What has to be distinguished.** Replacing any of k ordinary
+interior quote bytes by an early closing delimiter can expose junk
+and invalidate a definition. The spelling used in forwarded
+stringification cannot be inferred from its character value or
+from an eager lookup, and an internal gap's presence can change
+that observation. For a definition without cached classifications,
+at least ceil(k/w) probes are needed on the validity witnesses
+when each probe covers at most w bytes. This does not require
+re-reading facts already proved, or bound the final instruction
+count. Reuse the existing name extent and one forward quote/tail
+check. The unchanged raw bytes already provide the ordered
+spelling and gap. One offset, length, and semantic shape fit the
+old compound replacement row. The construction makes zero
+intermediate spelling writes and requires no more macro slots.
+
+For one fixed definition, use its prefix when it is absent,
+directly bound to `"l"`, changed to `""`, then an alias to
+a different string, then absent again. The observable sequence
+changes without any edit to that definition. Absent a current
+binding fact, no complete computation can select the correct
+terminal without observing that map distinction. This is not a
+lower bound on repeated table probes or alias-walk implementation.
+Resolve at use with the current read-only table and the existing
+alias walk. A chain reaching an active wrapper ends at a
+compound replacement, not a permitted leaf. Accept one quoted
+terminal or a genuinely ordinary unbound name, and reject other
+kinds at use instead of flattening a recursive or active chain.
+There is no callable boundary: the lead is followed by a literal
+and the last token is itself a literal.
+
+**One stream and two observations.** The numeric-group and
+quoted-tail shapes share the source cursor, terminal classifier,
+gap logic and final/reference-tape emitter. Their leaf policies
+are distinct; a flat quoted list never enters the arithmetic
+parser. A dense sink must write the final bytes; a tape keeps
+separate token references and semantic spacing. For `A -> L`
+(unbound) and a raw pair `A"d"`, dense output needs
+`L "d"`; without the separator it would be one prefixed
+token. The forwarded # spelling has no semantic gap and observes
+`L"d"` before quote escaping. The same span with `A -> "l"`
+produces two distinct literal tokens without needing that lexical
+fence. Raw #/## sees the argument name, not these replacements.
+Forwarded paste uses the existing facing-token/placemarker rules,
+including a legal `L` + first string; it does not merge the rest.
+Observe byte spellings and raw gap presence on redefinition before
+checking the live table limit, even when current prefix values
+happen to agree. No intermediate concatenation is needed or
+performed.
+
+**Replay boundary.** The unchanged pinned musl `inttypes.h`
+and all four transitive files yield 216 declaration tokens, or
+326 with all 55 affected format macros. The controlled explicit
+C11 LP64 profile fills all 256 Cozaic slots; an additional binding
+fails without changing capacity. Native and the actual Chrome
+Worker replay quoted, unbound and refused cases, both line endings,
+edited/removed/restored input and old owned output, and exact use
+positions. The raw dense fit/overflow tests reach the output limit
+using source files below the ingress limit. A rejected stream can
+observe the first literal through raw `pp_size()`; it is not READY,
+publishes no output file, and retains existing Worker ownership.
+Pinned GCC/Make tests for prior native capabilities still run;
+this is CPP only, not new -E dependency files or C string codegen.
+
+The current linked compiler adds the semantic dispatch and one
+shared source stream, not a second arena or parser. Old literal
+groups retain their single checked copy. Native static data and
+BSS sizes and Wasm's initial 61 pages and 22 exports are unchanged.
+The Wasm file grows from 150601 to 151364 bytes; the native text
+column grows from 158878 to 159886 bytes. New branches on the
+old compound/leaf paths are work, not elapsed improvements.
+These are static compiler-code observations, not a browser-JIT
+measurement or a global lower bound.

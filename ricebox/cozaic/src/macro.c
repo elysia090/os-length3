@@ -154,7 +154,7 @@ static int raw_token(Context *c,const U8*p,U32*pos,U32 end,Token*out,int logical
                  .flags=VERBATIM|(a!=start?SPACE:0)};
     return 1;
 }
-int pp_group_tokens_equal(const U8 *p,U32 n,const U8 *q,U32 m){
+int pp_source_tokens_equal(const U8 *p,U32 n,const U8 *q,U32 m){
     if(p==q&&n==m)return 1; /* same immutable physical extent */
     Context c={0};
     U32 a=0,b=0;
@@ -662,45 +662,55 @@ static int emit(Context*c,Sink*s,Token t){
     s->last=t;s->count++;
     return 1;
 }
-static int stream_group(Context *c,Sink *out,Token name,const Replacement *r,U32 source){
-    const U8 *p=pp_group_source(r);
-    const int names=pp_group_has_names(r);
+static int stream_source(Context *c,Sink *out,Token name,const Replacement *r,U32 source){
+    const U8 *p=pp_compound_source(r);
+    const int names=pp_source_has_names(r);
+    const enum SourceLeaf want=pp_source_has_string_tail(r)?LEAF_STRING:LEAF_INTEGER;
     Token t;
     for(U32 at=0;raw_token(c,p,&at,source,&t,0);){
         if(!t.origin)t.pads=then_pad(name.pads,pad(name.flags&SPACE));
         t.origin=name.origin;t.flags&=SPACE; /* expansion, not literal source */
         if(names&&t.kind==IDENTIFIER){
-            const AliasToken leaf=pp_group_leaf(t.text,t.length);
-            if(!leaf.length){fail(c,name.origin,PP_GROUP_LEAF_ERROR);return 0;}
-            t.text=leaf.text;t.length=leaf.length;
-            if(leaf.kind==ALIAS_UNBOUND)t.flags|=NO_LOOKUP;
-            else t.kind=NUMBER;
+            const AliasToken leaf=pp_source_leaf(t.text,t.length,want);
+            if(!leaf.length){
+                fail(c,name.origin,want==LEAF_INTEGER?PP_GROUP_LEAF_ERROR:
+                    "quoted-tail macro prefix must resolve to one string token or an ordinary unbound identifier");
+                return 0;
+            }
+            t.length=leaf.length;
+            if(leaf.kind==ALIAS_QUOTED){
+                t.text=leaf.replacement->bytes;t.kind=LITERAL;
+            }else{
+                t.text=leaf.text;
+                if(leaf.kind==ALIAS_UNBOUND)t.flags|=NO_LOOKUP;
+                else t.kind=NUMBER;
+            }
         }
-        /* Semantic SPACE is left intact. Only the dense sink adds a
-         * lexical separator, for example after 0xE before a minus. */
+        /* The tape sees semantic SPACE, not the lexical fence the
+         * dense sink may need after 0xE or an unbound literal prefix. */
         if(!emit(c,out,t))return 0;
     }
     if(c->reason)c->bad=name.origin;
     return !c->reason;
 }
-int pp_group_emit_named(const Replacement *r,U32 source,U32 file,U32 origin){
+int pp_source_emit(const Replacement *r,U32 source,U32 file,U32 origin){
     Context c={.file=file};
     Sink out={.final=1};
-    if(stream_group(&c,&out,(Token){.origin=origin},r,source))return 1;
+    if(stream_source(&c,&out,(Token){.origin=origin},r,source))return 1;
     pp_macro_error(file,c.bad,c.reason);
     return 0;
 }
-static int emit_group(Context *c,Sink *out,Token name,const Replacement *r){
+static int emit_compound(Context *c,Sink *out,Token name,const Replacement *r){
     static const U8 left='(',minus='-',right=')';
-    const U32 source=pp_group_source_length(r);
-    if(source&&pp_group_has_names(r))return stream_group(c,out,name,r,source);
+    const U32 source=pp_compound_source_length(r);
+    if(source&&pp_source_has_names(r))return stream_source(c,out,name,r,source);
     const U32 shape=r->size,negative=(shape&GROUP_NEG)!=0;
     const U32 rhs=pp_group_length(r,1);
     Token close={.text=&right,.length=1,.origin=name.origin,.kind=PUNCT};
     if(out->final){
         /* The outer tokens cannot join neighbours. All tokens share
          * one origin, so write the final spelling without padding. */
-        if(!pp_group_emit(r,c->file,name.origin)){
+        if(!pp_compound_emit(r,c->file,name.origin)){
             fail(c,name.origin,"function macro output exceeds capacity");return 0;
         }
         /* The final sink observes only empty or newly appended, not
@@ -708,7 +718,7 @@ static int emit_group(Context *c,Sink *out,Token name,const Replacement *r){
         out->last=close;out->count+=source?1:3+negative+2*(rhs!=0);out->pads=0;
         return 1;
     }
-    if(source)return stream_group(c,out,name,r,source);
+    if(source)return stream_source(c,out,name,r,source);
     const Token open={.text=&left,.length=1,.origin=name.origin,.kind=PUNCT,
                       .pads=then_pad(name.pads,pad(name.flags&SPACE))};
     if(!emit(c,out,open))return 0;
@@ -848,9 +858,9 @@ static int expand(Context *c,Cursor r,Sink *out,U32 depth){
                         case ALIAS_FUNCTION:
                             callee=terminal.replacement;
                             goto function_terminal;
-                        case ALIAS_GROUP:
+                        case ALIAS_COMPOUND:
                             callee=terminal.replacement;
-                            goto group_terminal;
+                            goto compound_terminal;
                         case ALIAS_QUOTED:
                             callee=terminal.replacement;
                             goto quoted_terminal;
@@ -862,7 +872,7 @@ static int expand(Context *c,Cursor r,Sink *out,U32 depth){
                         length=pp_operator_length(v);kind=PUNCT;
                         goto object_terminal;
                     }
-                    if(pp_is_group(v))goto group_terminal;
+                    if(pp_is_compound(v))goto compound_terminal;
                     if(pp_is_quoted(v))goto quoted_terminal;
 function_terminal: {
                         const Function *fn=&callee->fn;
@@ -887,8 +897,8 @@ function_terminal: {
                         }
                         goto emit_current; /* bare or actually disabled direct name */
                     }
-group_terminal:
-                    if(!emit_group(c,out,t,callee))return 0;
+compound_terminal:
+                    if(!emit_compound(c,out,t,callee))return 0;
                     continue;
 quoted_terminal:
                     text=callee->bytes;length=pp_quoted_length(callee);kind=LITERAL;

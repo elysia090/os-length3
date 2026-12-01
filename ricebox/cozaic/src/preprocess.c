@@ -107,13 +107,13 @@ const Replacement *pp_replacement(const U8 *name,U32 length){
     const int hit=by_name(name,length);
     return hit<0?0:&macros[hit].replacement;
 }
-const U8 *pp_group_number(const Replacement *r,U32 part){return raw+r->group.number[part];}
+const U8 *pp_group_number(const Replacement *r,U32 part){return raw+r->compound.offset[part];}
 const U8 *pp_source_number(const Replacement *r){return raw+r->number_offset;}
-int pp_group_emit(const Replacement *r,U32 file,U32 origin){
-    const U32 source=pp_group_source_length(r);
+int pp_compound_emit(const Replacement *r,U32 file,U32 origin){
+    const U32 source=pp_compound_source_length(r);
     if(source){
-        if(pp_group_has_names(r))return pp_group_emit_named(r,source,file,origin);
-        return pp_macro_emit(pp_group_source(r),source,file,origin,0);
+        if(pp_source_has_names(r))return pp_source_emit(r,source,file,origin);
+        return pp_macro_emit(pp_compound_source(r),source,file,origin,0);
     }
     const U32 n=pp_group_length(r,0),m=pp_group_length(r,1),negative=(r->size&GROUP_NEG)!=0;
     const U8 *left=pp_group_number(r,0);
@@ -138,6 +138,16 @@ static inline const Replacement *alias_edge(const Replacement *r,const U8 **text
     *length=r->size&~PP_ALIAS;
     return pp_replacement(*text,*length);
 }
+static inline AliasToken object_terminal(const Replacement *r,const U8 *text,U32 length){
+    if(!r)return (AliasToken){.text=text,.length=length,.kind=ALIAS_UNBOUND};
+    if(r->size&PP_SPECIAL){
+        if(pp_is_operator(r))return (AliasToken){.text=r->bytes,
+            .length=pp_operator_length(r),.kind=ALIAS_OPERATOR};
+        if(pp_is_quoted(r))return (AliasToken){.replacement=r,.kind=ALIAS_QUOTED};
+        return (AliasToken){.replacement=r,.kind=pp_is_function(r)?ALIAS_FUNCTION:ALIAS_COMPOUND};
+    }
+    return (AliasToken){.text=pp_spelling(r),.length=pp_spelling_size(r),.kind=ALIAS_NUMBER};
+}
 AliasToken pp_alias_token(const Replacement *r){
     const U8 *text;
     U32 length;
@@ -156,28 +166,19 @@ AliasToken pp_alias_token(const Replacement *r){
             next=alias_edge(next,&text,&length);
         }while(next&&pp_is_alias(next));
     }
-    if(!next)return (AliasToken){.text=text,.length=length,.kind=ALIAS_UNBOUND};
-    if(next->size&PP_SPECIAL){
-        if(pp_is_operator(next))return (AliasToken){.text=next->bytes,
-            .length=pp_operator_length(next),.kind=ALIAS_OPERATOR};
-        if(pp_is_quoted(next))return (AliasToken){.replacement=next,.kind=ALIAS_QUOTED};
-        return (AliasToken){.replacement=next,.kind=pp_is_function(next)?ALIAS_FUNCTION:ALIAS_GROUP};
-    }
-    return (AliasToken){.text=pp_spelling(next),.length=pp_spelling_size(next),.kind=ALIAS_NUMBER};
+    return object_terminal(next,text,length);
 }
-AliasToken pp_group_leaf(const U8 *p,U32 n){
+AliasToken pp_source_leaf(const U8 *p,U32 n,enum SourceLeaf want){
     const Replacement *r=pp_replacement(p,n);
-    AliasToken leaf;
-    if(!r)leaf=(AliasToken){.text=p,.length=n,.kind=ALIAS_UNBOUND};
-    else if(pp_is_alias(r))leaf=pp_alias_token(r);
-    else if(!(r->size&PP_SPECIAL))
-        leaf=(AliasToken){.text=pp_spelling(r),.length=pp_spelling_size(r),.kind=ALIAS_NUMBER};
-    else return (AliasToken){0};
-    /* An active wrapper path would end at a Group (or a function),
-     * never at either admitted leaf. Reject rather than flatten that
-     * unsupported path to an incorrect spelling. */
-    if((leaf.kind==ALIAS_NUMBER&&leaf.length)||
-       (leaf.kind==ALIAS_UNBOUND&&!pp_reserved_name(leaf.text,leaf.length)))return leaf;
+    AliasToken leaf=r&&pp_is_alias(r)?pp_alias_token(r):object_terminal(r,p,n);
+    if(leaf.kind==ALIAS_UNBOUND&&!pp_reserved_name(leaf.text,leaf.length))return leaf;
+    if(want==LEAF_INTEGER&&leaf.kind==ALIAS_NUMBER)return leaf;
+    if(want==LEAF_STRING&&leaf.kind==ALIAS_QUOTED&&pp_is_string(leaf.replacement)){
+        leaf.length=pp_quoted_length(leaf.replacement);
+        return leaf;
+    }
+    /* A chain touching an active wrapper would end at a compound
+     * replacement, not an admitted leaf. Do not flatten that path. */
     return (AliasToken){0};
 }
 static void forget_macro(const U8*p,U32 n){
@@ -220,6 +221,10 @@ __attribute__((noinline)) static uint64_t comment_tail(const U8*p,U32 a,U32 end,
 }
 static U32 closed_comment_tail(const U8*p,U32 a,U32 end){
     return (U32)comment_tail(p,a,end,end);
+}
+static inline U32 source_string_end(const U8 *p,U32 a,U32 end){
+    const U32 cap=a+PP_MACRO_TEXT-1;
+    return quoted_end(p,a,end<cap?end:cap,1);
 }
 static inline U32 macro_integer_digits(const U8*p,U32 a,U32 end,U32 *digits){
     const U32 start=a;
@@ -270,15 +275,15 @@ static GroupAtom group_atom(const U8*p,U32 a,U32 end){
 static int group_name(const U8*p,U32 a,U32 end){
     return end-a<MAC_NAME&&pp_va_word(p+a,end-a)==PP_NOT_VA&&!token(p,a,end,"defined");
 }
-static U32 group_definition(const U8*p,U32 open,U32 end,U32 file,Group *group,int logical){
+static U32 group_definition(const U8*p,U32 open,U32 end,U32 file,Compound *group,int logical){
     U32 a=space(p,open+1,end);
-    U32 shape=PP_GROUP|(a>open+1?GROUP_OPEN_SPACE:0);
+    U32 shape=PP_COMPOUND|(a>open+1?GROUP_OPEN_SPACE:0);
     if(a<end&&p[a]=='-'){
         const U32 after=a+1;
         a=space(p,after,end);
         shape|=GROUP_NEG|(a>after?GROUP_NEG_SPACE:0);
     }
-    const U32 first=a,cap=open+GROUP_SOURCE_CAP<end?open+GROUP_SOURCE_CAP:end;
+    const U32 first=a,cap=open+COMPOUND_SOURCE_CAP<end?open+COMPOUND_SOURCE_CAP:end;
     const GroupAtom lead=group_atom(p,first,end);
     if(lead.kind==GROUP_BAD_ATOM||lead.kind==GROUP_CHAR_ATOM)goto invalid;
     int names=lead.kind==GROUP_NAME_ATOM,named_only=lead.kind==GROUP_LONG_ATOM;
@@ -326,25 +331,26 @@ static U32 group_definition(const U8*p,U32 open,U32 end,U32 file,Group *group,in
     const U32 base=(U32)(p-raw);
     if(!compact){
         if(logical||!terms||(named_only&&!names))goto invalid;
-        *group=(Group){.number={base+open,0}};
-        return PP_GROUP|GROUP_SOURCE|(names?GROUP_NAMES:0)|(close+1-open);
+        *group=(Compound){.offset={base+open,0}};
+        return PP_COMPOUND|COMPOUND_SOURCE|(names?SOURCE_NAMES:0)|(close+1-open);
     }
-    *group=(Group){.number={base+first,base+second}};
+    *group=(Compound){.offset={base+first,base+second}};
     return shape|(close>a?GROUP_CLOSE_SPACE:0)|n|(m<<GROUP_RHS_SHIFT);
 invalid:
     error(file,open,"grouped object macro requires one parenthesized integer or a bounded (-N-M) replacement");
     return 0;
 }
-static int same_group(const Replacement *old,const Group *group,U32 size){
-    if(size&GROUP_SOURCE){
-        const U32 n=pp_group_source_length(old);
-        return n&&pp_group_tokens_equal(pp_group_source(old),n,
-                                     raw+group->number[0],size&GROUP_SOURCE_MASK);
+static int same_compound(const Replacement *old,const Compound *group,U32 size){
+    if(size&COMPOUND_SOURCE){
+        const U32 n=pp_compound_source_length(old);
+        return n&&!(SOURCE_KIND_MASK&(old->size^size))&&
+               pp_source_tokens_equal(pp_compound_source(old),n,
+                                      raw+group->offset[0],size&COMPOUND_SOURCE_MASK);
     }
     if(old->size!=size)return 0;
     const U32 n=pp_group_length(old,0),m=pp_group_length(old,1);
-    return equal(pp_group_number(old,0),raw+group->number[0],n)&&
-           (!m||equal(pp_group_number(old,1),raw+group->number[1],m));
+    return equal(pp_group_number(old,0),raw+group->offset[0],n)&&
+           (!m||equal(pp_group_number(old,1),raw+group->offset[1],m));
 }
 static void define_function(const U8*p,U32 start,U32 a,U32 end,U32 file,int logical){
     const U32 size=PP_FUNCTION|(end-a);
@@ -385,10 +391,10 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
     }
     a=space(p,a,end);const U32 value=a;
     const int grouped=file!=NO_FILE&&a<end&&p[a]=='(';
-    Group group;
+    Compound compound;
     U32 size,n=0;
     if(grouped){
-        size=group_definition(p,value,end,file,&group,logical);
+        size=group_definition(p,value,end,file,&compound,logical);
         if(!size)return;
     }else if(file!=NO_FILE&&a<end&&pp_operator_head(p[a])){
         n=1+(a+1<end&&pp_operator_tail(p[a],p[a+1]));
@@ -397,13 +403,13 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
         }
         size=PP_OPERATOR|n;
     }else if(file!=NO_FILE&&a<end&&(p[a]=='\''||p[a]=='"')){
-        const U32 cap=a+PP_MACRO_TEXT-1,limit=end<cap?end:cap;
         const int string=p[a]=='"';
         U32 next,bits;
         if(string){
-            next=quoted_end(p,a,limit,1);
+            next=source_string_end(p,a,end);
             bits=PP_STRING;
         }else{
+            const U32 cap=a+PP_MACRO_TEXT-1,limit=end<cap?end:cap;
             const CharLiteral literal=read_char_literal(p,a+1,limit,UINT8_MAX,0x20,0x7e);
             next=literal.error?0:literal.cursor;
             bits=literal.unit<<PP_CHARACTER_VALUE_SHIFT;
@@ -435,8 +441,9 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
         }
         n=a-value;
         const int alias=q&&name;
+        const int defined=alias&&token(p,value,a,"defined");
         int bad=name?(!alias||n>=MAC_NAME):number&&(!n||(!source_number&&n>=PP_MACRO_TEXT));
-        U32 extent=end,at=value;
+        U32 extent=end,at=value,quoted_tail=0;
         if(!bad){
             if(q&&number){
                 const uint64_t state=comment_tail(p,a,end,files[file].n);
@@ -444,23 +451,40 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
                 extent=(U32)(state>>32);
                 bad=tail!=extent;
                 if(bad&&extent!=end)at=tail;
-            }else bad=!is_end(p,a,end);
+            }else{
+                const U32 rest=space(p,a,end);
+                bad=rest!=end&&!line_comment(p,rest,end);
+                if(bad&&alias&&!defined&&!logical&&p[rest]=='"'&&
+                   (rest!=a||!literal_prefix(p+value,n,'"'))){
+                    const U32 cap=value+COMPOUND_SOURCE_CAP;
+                    const U32 limit=end<cap?end:cap;
+                    /* Reuse the name extent and bounded quote scan.
+                     * Borrow both atoms, not their current expansion
+                     * (LOWER-BOUND.md, Quoted tails in borrowed replacements). */
+                    if(rest<limit)quoted_tail=source_string_end(p,rest,limit);
+                    if(quoted_tail&&closed_comment_tail(p,quoted_tail,end)==end)bad=0;
+                }
+            }
         }
         if(bad){
             error(file,at,file==NO_FILE?"macro value must be a single integer token or empty":
                   "macro value must be a single integer or identifier token, or empty");return;
         }
-        if(alias&&token(p,value,a,"defined")){error(file,value,"object alias to defined is unsupported");return;}
+        if(defined){error(file,value,"object alias to defined is unsupported");return;}
         if(extent!=end)q->pos=extent+(extent<files[file].n);
-        size=(alias?PP_ALIAS:source_number)|n;
+        if(quoted_tail){
+            compound=(Compound){.offset={(U32)(p-raw)+value,0}};
+            size=PP_COMPOUND|COMPOUND_SOURCE|SOURCE_NAMES|SOURCE_STRING_TAIL|(quoted_tail-value);
+        }else size=(alias?PP_ALIAS:source_number)|n;
     }
     const int alias=(size&PP_ALIAS)!=0;
+    const int composite=(size&PP_COMPOUND)!=0;
     const U8 *name=name_source+start;
     const U32 key=name_key(name,name_n);
     const int prior=by_key(name,key,nmac);
     if(prior>=0){
         const Replacement *r=&macros[prior].replacement;
-        if(grouped?!same_group(r,&group,size):
+        if(composite?!same_compound(r,&compound,size):
            (r->size!=size||!equal(alias?raw+r->alias.offset:pp_spelling(r),p+value,n)))
             error(file,start,"conflicting macro definition");
         return;
@@ -468,7 +492,7 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
     if(nmac==MAC){error(file,start,"too many object-like macros");return;}
     const U32 slot=nmac;
     Macro*m=macros+slot;m->name=name;m->key=key;m->replacement.size=size;
-    if(grouped)m->replacement.group=group;
+    if(composite)m->replacement.compound=compound;
     else if(alias)m->replacement.alias=(Alias){(U32)(p-raw)+value,(U8)slot};
     /* The verified [value,a) spelling lies inside this frame's source.
      * Raw bytes persist until pp_begin; the -D normalizer never borrows. */
@@ -752,9 +776,9 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled,const CutCh
                         case ALIAS_FUNCTION:
                             callee=t.replacement;
                             goto function_object;
-                        case ALIAS_GROUP:
+                        case ALIAS_COMPOUND:
                             callee=t.replacement;
-                            goto grouped_object;
+                            goto compound_object;
                         case ALIAS_QUOTED:
                             callee=t.replacement;
                             goto quoted_object;
@@ -769,10 +793,10 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled,const CutCh
                         if(a<end&&(p[a]=='\''||p[a]=='"')&&literal_prefix(p+id,a-id,p[a]))continue;
                         goto quoted_object;
                     }
-                    if(pp_is_group(r)){
-                        if(pp_group_source_length(r)&&a<end&&(p[a]=='\''||p[a]=='"')&&
+                    if(pp_is_compound(r)){
+                        if(pp_compound_source_length(r)&&a<end&&(p[a]=='\''||p[a]=='"')&&
                            literal_prefix(p+id,a-id,p[a]))continue;
-                        goto grouped_object;
+                        goto compound_object;
                     }
 function_object: {
                         U32 open;
@@ -790,11 +814,12 @@ function_object: {
                         base=a;
                         continue;
                     }
-grouped_object:
-                    /* Neither outer parenthesis can fuse with an adjacent
-                     * preprocessing token. Emit just the grouped spelling. */
+compound_object:
+                    /* Both compound shapes have a fenced outer edge:
+                     * parentheses, or a quote tail and name/quote head.
+                     * The source stream supplies any separator inside. */
                     put(p+base,id-base,q->file,base,1);
-                    if(!pp_group_emit(callee,q->file,id))break;
+                    if(!pp_compound_emit(callee,q->file,id))break;
                     base=a;
                     continue;
 quoted_object:

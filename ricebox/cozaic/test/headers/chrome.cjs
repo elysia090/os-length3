@@ -42,6 +42,7 @@ async function main(){
     w.onmessage=({data})=>{
      clearTimeout(t);
      if(msg.holdObject&&data.object)globalThis.heldObject=data.object;
+     if(msg.holdText&&typeof data.text==='string')globalThis.heldText=data.text;
      resolve({...data,object:data.object?[...data.object]:undefined});
     };
     w.onerror=e=>{clearTimeout(t);reject(Error(e.message));};
@@ -1110,10 +1111,10 @@ async function main(){
   }
   const preprocessingCases=dir=>{
    const cases=JSON.parse(fs.readFileSync(p.join(dir,'manifest.json'),'utf8'));
-   const replay=async(x,holdObject=false)=>{
+   const replay=async(x,holdObject=false,holdText=false)=>{
     const read=(k,enc)=>fs.readFileSync(p.join(dir,x.name,k),enc);
     const files=x.inputs.map(k=>[k,read(k,'utf8')]);
-    const options={includeRoot:x.includeRoot}, deps=(x.deps||x.inputs).join('|');
+    const options={includeRoot:x.includeRoot,holdText}, deps=(x.deps||x.inputs).join('|');
     const r=await req('unit.c',files,x.phase==='object'?undefined:x.locate||[],options);
     if(x.error){
      if(r.kind!=='reject'||r.object!==undefined||r.text!==undefined||
@@ -1197,7 +1198,7 @@ async function main(){
    results.bodyJoins={fixtures,physicalLocation:true,reused:true};
   }
   const groups=process.env.GROUP_SOURCE_ARTIFACTS;
-  let namedGroups=false;
+  let namedGroups=false, formatGroups=false;
   if(groups){
    const {cases,replay}=preprocessingCases(groups);
    for(const x of cases)await replay(x);
@@ -1217,8 +1218,10 @@ async function main(){
       !Buffer.from(first.owned).equals(kept))
     throw Error('closed-group source shadow or earlier owned result');
    const names=cases.filter(x=>x.name.startsWith('named-'));
+   const formats=cases.filter(x=>x.name.startsWith('format-'));
    namedGroups=!!names.length;
-   results.borrowedLiteralGroups={fixtures:cases.length-names.length,rawHeaderTokens:123,withProbes:130,
+   formatGroups=!!formats.length;
+   results.borrowedLiteralGroups={fixtures:cases.length-names.length-formats.length,rawHeaderTokens:123,withProbes:130,
                                   reused:true,physicalLocation:true,oldObjectOwned:true};
    if(namedGroups){
     const saved=await take('named-owned-first',true);
@@ -1232,6 +1235,21 @@ async function main(){
      throw Error('late limits retained stale leaves or lost earlier owned output');
     results.lateLimitsGroups={fixtures:names.length,rawForwardSpellings:6,scalarTokens:10,
                               base:true,posix:true,reused:true,oldObjectOwned:true};
+   }
+   if(formatGroups){
+    const old=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+    const stockCase=byName.get('format-stock-all');
+    const stock=await replay(stockCase,false,true);
+    const edit=await take('format-stock-edited');
+    const gone=await take('format-stock-removed');
+    await take('format-stock-live-removed');
+    const restored=await replay(stockCase);
+    const held=await page.evaluate(()=>({text:globalThis.heldText,object:[...globalThis.heldObject]}));
+    if(stock.text===edit.text||stock.text===gone.text||stock.text!==restored.text||
+       stock.text!==held.text||!old.equals(Buffer.from(held.object)))
+     throw Error('quoted-tail reuse lost a previous owned result or returned stale source');
+    results.quotedTailFormats={fixtures:formats.length,headerTokens:216,withAll55Uses:326,
+                              liveSlots:256,reused:true,oldTextAndObjectOwned:true};
    }
   }
   if(includeRootCases){
@@ -1268,7 +1286,7 @@ async function main(){
                    'configured source names must be strings','configured sources must be unshared'];
    if(JSON.stringify(malformed)!==JSON.stringify(expected.map(s=>['error','Error: '+s])))
     throw Error('bad configured provider metadata: '+JSON.stringify(malformed));
-   const raw=await page.evaluate(async ({checkGroups,checkNames})=>{
+   const raw=await page.evaluate(async ({checkGroups,checkNames,checkFormats})=>{
     const {instance}=await WebAssembly.instantiateStreaming(fetch('/cozaic.wasm'));
     const e=instance.exports, buf=e.memory.buffer, mem=new Uint8Array(buf), enc=new TextEncoder();
     const str=p=>new TextDecoder().decode(mem.subarray(p,mem.indexOf(0,p)));
@@ -1330,8 +1348,21 @@ async function main(){
         e.pp_size()!==6||e.pp_line()!==4||e.pp_col()!==1||e.memory.buffer!==buf)
       throw Error('late group later unsupported leaf changed raw prefix or memory lifetime');
     }
+    if(checkFormats){
+     const cap=128*1024, first='"abcdefghijklm"', second='"nopqrstuvwxyz"', written=first+second;
+     const pad=' '.repeat(cap-3-written.length), root='#include "q.h"\n'+pad;
+     const head='#define X '+first+'\n#define PAIR X '+second+'\n';
+     if(begin()!==1||feed(root+'PAIR')!==1||feed(head)!==2||e.pp_size()!==cap||
+        new TextDecoder().decode(mem.subarray(e.compiler_input()+cap-written.length,e.compiler_input()+cap))!==written)
+      throw Error('quoted tail does not reach the exact output cap');
+     if(begin()!==1||feed(root+' PAIR')!==1||feed(head)!==0||e.pp_size()!==cap-second.length+1||
+        new TextDecoder().decode(mem.subarray(e.compiler_input()+e.pp_size()-first.length,e.compiler_input()+e.pp_size()))!==first||
+        e.pp_line()!==2||e.pp_col()!==pad.length+2||str(e.pp_error())!=='expanded source exceeds 128 KiB'||
+        e.pp_feed(0)!==0||e.memory.buffer!==buf)
+      throw Error('quoted-tail raw prefix must reject, not publish or invalidate memory');
+    }
     return {oldCaller:true,missPreservedRaw:true,noGrowth:true,pages:buf.byteLength/65536,tailPrefix:true};
-   },{checkGroups:!!groups,checkNames:namedGroups});
+   },{checkGroups:!!groups,checkNames:namedGroups,checkFormats:formatGroups});
    if(raw.pages!==61)throw Error('configured Worker initial memory pages changed');
    results.includeRoots={fixtures:cases.length,configuredInputRejections:expected.length,
                         reused:true,priorOwned:true,raw};

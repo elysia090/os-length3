@@ -18,13 +18,13 @@ typedef struct {
 #define PP_BAD_BODY_JOIN ((U32)-1)
 #define PP_FUNCTION (1u<<31)
 #define PP_ALIAS (1u<<30)
-#define PP_GROUP (1u<<29)
+#define PP_COMPOUND (1u<<29)
 #define PP_OPERATOR (1u<<28)
 #define PP_QUOTED (1u<<27)
 #define PP_STRING (1u<<26)
 /* Storage flag, not part of PP_SPECIAL: this still expands as a number. */
 #define PP_SOURCE_NUMBER (1u<<25)
-#define PP_SPECIAL (PP_FUNCTION|PP_ALIAS|PP_GROUP|PP_OPERATOR|PP_QUOTED)
+#define PP_SPECIAL (PP_FUNCTION|PP_ALIAS|PP_COMPOUND|PP_OPERATOR|PP_QUOTED)
 enum { PP_CHARACTER_VALUE_SHIFT=8, PP_QUOTED_LENGTH_MASK=255 };
 _Static_assert(PP_MACRO_TEXT<=PP_QUOTED_LENGTH_MASK+1,
                "owned quoted spelling length fits its tagged word");
@@ -35,30 +35,32 @@ typedef struct {
     U8 count,signature,slot,first_paste;
 } Function;
 typedef struct { U32 offset; U8 slot; } Alias;
-typedef struct { U32 number[2]; } Group;
-/* Grouped objects borrow numeric spelling. The largest canonical
+typedef struct { U32 offset[2]; } Compound;
+/* Compact groups borrow numeric spelling. The largest canonical
  * uintmax token is leading-zero octal with U (24 bytes); standalone
  * macros continue to use the existing short inline storage. */
-enum GroupShape {
+enum CompoundShape {
     GROUP_NUMBER_CAP=24, GROUP_LENGTH_MASK=31, GROUP_RHS_SHIFT=5,
     GROUP_NEG=1u<<10, GROUP_OPEN_SPACE=1u<<11, GROUP_NEG_SPACE=1u<<12,
     GROUP_BEFORE_SUB_SPACE=1u<<13, GROUP_AFTER_SUB_SPACE=1u<<14,
     GROUP_CLOSE_SPACE=1u<<15,
-    /* This disjoint view uses number[0] as the raw start offset and
-     * the low byte as the physical extent (including parentheses). */
-    GROUP_SOURCE=1u<<16, GROUP_NAMES=1u<<17, GROUP_SOURCE_MASK=255, GROUP_SOURCE_CAP=128,
+    /* A borrowed view uses offset[0] as raw start and the low byte as
+     * physical extent. A quoted tail is a list, not a numeric group. */
+    COMPOUND_SOURCE=1u<<16, SOURCE_NAMES=1u<<17, SOURCE_STRING_TAIL=1u<<18,
+    SOURCE_KIND_MASK=SOURCE_NAMES|SOURCE_STRING_TAIL,
+    COMPOUND_SOURCE_MASK=255, COMPOUND_SOURCE_CAP=128,
 };
-_Static_assert(GROUP_NUMBER_CAP<=GROUP_LENGTH_MASK&&GROUP_SOURCE_CAP<=GROUP_SOURCE_MASK&&
-               sizeof(Group)<=PP_MACRO_TEXT, "both Group views fit the tagged replacement");
+_Static_assert(GROUP_NUMBER_CAP<=GROUP_LENGTH_MASK&&COMPOUND_SOURCE_CAP<=COMPOUND_SOURCE_MASK&&
+               sizeof(Compound)<=PP_MACRO_TEXT, "compound views fit the tagged replacement");
 typedef struct {
-    union { U8 bytes[PP_MACRO_TEXT]; Function fn; Alias alias; Group group; U32 number_offset; };
+    union { U8 bytes[PP_MACRO_TEXT]; Function fn; Alias alias; Compound compound; U32 number_offset; };
     U32 size;
 } Replacement;
 const U8 *pp_group_number(const Replacement *r,U32 part);
-static inline const U8 *pp_group_source(const Replacement *r){return pp_group_number(r,0);}
-int pp_group_emit(const Replacement *r,U32 file,U32 origin);
-int pp_group_emit_named(const Replacement *r,U32 source,U32 file,U32 origin);
-int pp_group_tokens_equal(const U8 *p,U32 n,const U8 *q,U32 m);
+static inline const U8 *pp_compound_source(const Replacement *r){return pp_group_number(r,0);}
+int pp_compound_emit(const Replacement *r,U32 file,U32 origin);
+int pp_source_emit(const Replacement *r,U32 source,U32 file,U32 origin);
+int pp_source_tokens_equal(const U8 *p,U32 n,const U8 *q,U32 m);
 const U8 *pp_source_number(const Replacement *r);
 static inline U32 pp_spelling_size(const Replacement *r){return r->size&~PP_SOURCE_NUMBER;}
 static inline const U8 *pp_spelling(const Replacement *r){
@@ -67,11 +69,11 @@ static inline const U8 *pp_spelling(const Replacement *r){
 
 /* Lookup alone is also used by defined: it never follows an alias.
  * Plain object sizes include empty (0); the tag selects function,
- * alias, group, operator spelling or one quoted token. Characters
+ * alias, compound replacement, operator spelling or one quoted token. Characters
  * pack a decoded byte next to the length. Strings keep only spelling.
  * The source-number storage flag borrows spelling without a numeric type. */
 const Replacement *pp_replacement(const U8 *name,U32 length);
-enum AliasKind { ALIAS_NUMBER, ALIAS_UNBOUND, ALIAS_CYCLE, ALIAS_FUNCTION, ALIAS_GROUP, ALIAS_OPERATOR,
+enum AliasKind { ALIAS_NUMBER, ALIAS_UNBOUND, ALIAS_CYCLE, ALIAS_FUNCTION, ALIAS_COMPOUND, ALIAS_OPERATOR,
                  ALIAS_QUOTED };
 typedef struct {
     union { const U8 *text; const Replacement *replacement; };
@@ -81,12 +83,14 @@ typedef struct {
 _Static_assert(sizeof(AliasToken)==sizeof(void*)+2*sizeof(U32),
                "alias terminals retain one borrowed pointer and two words");
 /* Follow a source-defined alias against the current macro map.
- * Borrow the spelling, or the terminal function/group/quoted-token record.
+ * Borrow the spelling, or the terminal function/compound/quoted-token record.
  * NUMBER with length 0 means empty. Distinguish an absent name from a cycle. */
 AliasToken pp_alias_token(const Replacement *r);
-/* For a name-bearing Group, resolve only a nonempty number spelling or
- * ordinary unbound identifier. Zero length is the unsupported terminal. */
-AliasToken pp_group_leaf(const U8 *name,U32 length);
+enum SourceLeaf { LEAF_INTEGER, LEAF_STRING };
+/* In a borrowed span, accept the required spelled terminal or an ordinary
+ * unbound name. Successful quoted leaves retain their record and length.
+ * Zero length means unsupported here, not an empty replacement. */
+AliasToken pp_source_leaf(const U8 *name,U32 length,enum SourceLeaf want);
 void pp_macro_reset(void);
 /* Structural signature view for an already-candidate definition.
  * No active binding, body parsing or plan writes. */
@@ -106,7 +110,7 @@ U8 *pp_macro_output(U32 *room);
 int pp_macro_commit(U32 size,U32 file,U32 offset);
 static inline int pp_is_function(const Replacement*r){return (r->size&PP_FUNCTION)!=0;}
 static inline int pp_is_alias(const Replacement*r){return (r->size&PP_ALIAS)!=0;}
-static inline int pp_is_group(const Replacement*r){return (r->size&PP_GROUP)!=0;}
+static inline int pp_is_compound(const Replacement*r){return (r->size&PP_COMPOUND)!=0;}
 static inline int pp_is_operator(const Replacement*r){return (r->size&PP_OPERATOR)!=0;}
 static inline U32 pp_operator_length(const Replacement*r){return r->size&~PP_OPERATOR;}
 static inline int pp_is_quoted(const Replacement*r){return (r->size&PP_QUOTED)!=0;}
@@ -116,9 +120,10 @@ static inline U8 pp_character_bits(const Replacement*r){return (U8)(r->size>>PP_
 static inline U32 pp_group_length(const Replacement*r,U32 part){
     return (r->size>>(part*GROUP_RHS_SHIFT))&GROUP_LENGTH_MASK;
 }
-static inline U32 pp_group_source_length(const Replacement*r){
-    return (r->size&(PP_GROUP|GROUP_SOURCE))==(PP_GROUP|GROUP_SOURCE)?
-           r->size&GROUP_SOURCE_MASK:0;
+static inline U32 pp_compound_source_length(const Replacement*r){
+    return (r->size&(PP_COMPOUND|COMPOUND_SOURCE))==(PP_COMPOUND|COMPOUND_SOURCE)?
+           r->size&COMPOUND_SOURCE_MASK:0;
 }
-static inline int pp_group_has_names(const Replacement*r){return (r->size&GROUP_NAMES)!=0;}
+static inline int pp_source_has_names(const Replacement*r){return (r->size&SOURCE_NAMES)!=0;}
+static inline int pp_source_has_string_tail(const Replacement*r){return (r->size&SOURCE_STRING_TAIL)!=0;}
 #endif

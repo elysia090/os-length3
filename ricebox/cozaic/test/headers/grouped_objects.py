@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Closed literal source groups: full pinned CPP, exact legacy and invocation-bound effects."""
+"""Borrowed source replacements: whole pinned CPP and exact legacy/late-bound behavior."""
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 
 ap=argparse.ArgumentParser(description=__doc__)
 for key in ('compiler','baseline','reference-root','tokenizer','results'):
     ap.add_argument('--'+key,type=Path,required=True)
 ap.add_argument('--limits-baseline',type=Path,help='also test the complete late-binding limits package')
+ap.add_argument('--format-baseline',type=Path,help='also test the whole quoted-tail format header')
 a=ap.parse_args()
 co,old,root,clang,out=map(Path.resolve,(a.compiler,a.baseline,a.reference_root,a.tokenizer,a.results))
 env={**os.environ,'LC_ALL':'C'}
@@ -48,7 +50,7 @@ def tokens(data,cwd):
     return [row.split(b'\t',1)[0] for row in rows if not row.startswith(b'eof ')]
 
 def check(stem,unit,extra=None,*,error=None,legacy=False,oracle=0,phase='pp',
-          include=None,deps=None,limit_lf=False,value=None):
+          include=None,deps=None,limit_lf=False,value=None,ref_options=()):
     src={'unit.c':unit,**(extra or {})}
     w=files(stem,src)
     opts=[] if include is None else ['-I',include]
@@ -59,7 +61,7 @@ def check(stem,unit,extra=None,*,error=None,legacy=False,oracle=0,phase='pp',
     if deps is not None:
         row['deps']=deps
     if oracle is not None:
-        g=run([*ref,*args],w,status=oracle)
+        g=run([*ref,*ref_options,*args],w,status=oracle)
         (w/'reference.i').write_bytes(g.stdout)
     if error:
         where,line,col,why=error
@@ -455,10 +457,168 @@ int result(void){return 19;}
     bad('owned-reject',choose,32,20,'macro value must be a single integer or identifier token, or empty',
         file=path,include='inc',extra={**system,path:invalid},oracle=1)
 
+def format_macros(previous):
+    definition='macro value must be a single integer or identifier token, or empty'
+    leaf='quoted-tail macro prefix must resolve to one string token or an ordinary unbound identifier'
+    def ok(name,unit,extra=None,**kw):
+        return check('format-'+name,unit,extra,ref_options=('-undef',),**kw)
+    def bad(name,unit,line,col,why=leaf,**kw):
+        return reject('format-'+name,unit,line,col,why,ref_options=('-undef',),**kw)
+    path='inc/inttypes.h'
+    header=pin('inttypes.h')
+    assert hashlib.sha256(header).hexdigest()=='01a5b59471e351039310fc1cfb8bf8cf89e53ef957236118876ea20aea743bfb'
+    deps=['unit.c',path,'inc/features.h','inc/stdint.h','inc/bits/alltypes.h','inc/bits/stdint.h']
+    profiles={x:pin(x[4:]) for x in deps[1:]}
+    # GCC already supplies these. Both values are used only by the
+    # tested existing conditions; Cozaic does not synthesize predefines.
+    seeds=b'''#ifndef __STDC_VERSION__
+#define __STDC_VERSION__ 201112
+#endif
+#ifndef __STRICT_ANSI__
+#define __STRICT_ANSI__ 1
+#endif
+'''
+    root_unit=seeds+b'#include <inttypes.h>\n'
+    formats=re.findall(rb'^#define (\w+)\s+(__PRI64|__PRIPTR)\s+("[^"\\]*")$',header,re.M)
+    assert len(formats)==55 and sum(x[1]==b'__PRI64' for x in formats)==44
+    use=root_unit+b''.join(name+b'\n' for name,_,_ in formats)
+    pre=dict(include='inc',deps=deps)
+    for tag,unit,count in [('stock',root_unit,216),('stock-all',use,326)]:
+        w,item,text=ok(tag,unit,profiles,**pre)
+        assert len(tokens(text,w))==count
+        old=run([previous,'-Iinc',*pp,'unit.c'],w,status=1)
+        assert not old.stdout and old.stderr==f'{path}:36:16: error: {definition}\n'.encode()
+        if tag=='stock-all':
+            emitted=[line for line in text.splitlines() if line.startswith(b'"')]
+            assert emitted==[b'"l"'+suffix for _,_,suffix in formats]
+            start=text.index(b'"l""d"')
+            site=unit.index(b'PRId64')
+            location=dict(file='unit.c',line=unit[:site].count(b'\n')+1,column=1)
+            item.update(locate=[start,start+3,start+5],locations=[location]*3)
+
+    # At full capacity, an equal replacement is checked before allocation.
+    redef=b'#define PRId64 __PRI64 \t "d"\n'
+    n=root_unit.count(b'\n')
+    ok('full-redefine',root_unit+redef+b'PRId64\n',profiles,**pre)
+    bad('full-gap-conflict',root_unit+redef.replace(b'64 \t "',b'64"'),n+1,9,
+        'conflicting macro definition',extra=profiles,oracle=1,**pre)
+    bad('full-plus-one',b'#define EXTRA 1\n'+root_unit,222,9,'too many object-like macros',
+        extra=profiles,file=path,oracle=0,**pre)
+
+    wrappers=b''.join(b'#undef '+k+b'\n' for k in
+                      (b'PRId8',b'PRId16',b'PRId32',b'PRIi8',b'PRIi16'))
+    actual=root_unit+wrappers+quotes+pastes+b'''PRId64 RAW(PRId64) FWD(PRId64) CAT(pre_,PRId64)
+CAT(,PRId64) CAT(PRId64,) JOIN(L,PRId64)
+#undef __PRI64
+#define __PRI64 ""
+PRId64 FWD(PRId64)
+#undef __PRI64
+#define PREFIX "zz"
+#define __PRI64 PREFIX
+PRId64 FWD(PRId64)
+'''
+    _,_,text=ok('authentic-sinks',actual,profiles,**pre)
+    assert br'''"PRId64" "\"l\" \"d\"" pre_PRId64''' in text
+    assert b'L"l""d"' in text and br'''"\"\" \"d\""''' in text
+    assert br'''"zz""d" "\"zz\" \"d\""''' in text
+    for tag,arg in [('before',b'JOIN(1,PRId64)'),('after',b'JOIN(PRId64,"z")')]:
+        unit=root_unit+wrappers+pastes+arg+b'\n'
+        bad('authentic-paste-'+tag,unit,unit.count(b'\n'),1,
+            'macro token paste must form exactly one preprocessing token',extra=profiles,oracle=1,**pre)
+
+    # Same extent and the same defining offsets in successive Worker requests.
+    first=b'#define __PRI64  "l"'
+    edit=header.replace(first,first.replace(b'"l"',b'"q"'))
+    gone=header.replace(first,b' '*len(first))
+    assert first in header and len({len(header),len(edit),len(gone)})==1 and edit!=header
+    _,_,text=ok('stock-edited',use,{**profiles,path:edit},**pre)
+    emitted=[line for line in text.splitlines() if line.startswith(b'"')]
+    assert emitted==[(b'"q"' if k==b'__PRI64' else b'"l"')+s for _,k,s in formats]
+    ok('stock-removed',root_unit,{**profiles,path:gone},**pre)
+    bad('stock-live-removed',use,n+1,1,extra={**profiles,path:gone},oracle=0,**pre)
+
+    body=b'''#define ALIAS L
+#define PAIR ALIAS"d"
+PAIR FWD(PAIR)
+#undef ALIAS
+#define ALIAS "l"
+PAIR FWD(PAIR)
+#undef ALIAS
+PAIR FWD(PAIR)
+'''
+    imm=b'#include "pair.h"\nPAIR\n'
+    for mode,eol in [('lf',b'\n'),('crlf',b'\r\n')]:
+        _,_,text=ok('late-gap-'+mode,(quotes+body).replace(b'\n',eol))
+        assert br'''L "d" "L\"d\""''' in text
+        assert br'''"l""d" "\"l\"\"d\""''' in text
+        assert br'''ALIAS"d" "ALIAS\"d\""''' in text
+        h=b'#define PREFIX "l"\n#define PAIR PREFIX "d" /* kept tail */ // end'
+        ok('same-line-eof-'+mode,imm.replace(b'\n',eol),{'pair.h':h.replace(b'\n',eol)})
+        bad('included-failure-'+mode,imm.replace(b'\n',eol),3,1,
+            extra={'pair.h':b'#define P 1\n#define PAIR P "d"\nPAIR\n'.replace(b'\n',eol)},
+            file='pair.h',oracle=0)
+
+    withheld=b'#define PAIR X "d"\n'
+    for tag,prefix in [
+        ('reserved',b'#define X __UNKNOWN\n'),('numeric',b'#define X 1\n'),
+        ('character',b"#define X 'a'\n"),('empty',b'#define X\n'),
+        ('operator',b'#define X ~\n'),('function',b'#define X(a) a\n'),
+        ('compound',b'#define X (1)\n'),('other-list',b'#define X Y "q"\n'),
+        ('alias-cycle',b'#define X Y\n#define Y X\n'),('active-list',b'#define X PAIR\n')]:
+        unit=withheld+prefix
+        ok('dormant-'+tag,unit+quotes+pastes+b'#if defined(PAIR)\nRAW(PAIR) CAT(pre_,PAIR)\n#endif\n')
+        bad('live-'+tag,unit+b'PAIR\n',unit.count(b'\n')+1,1)
+    quoted=withheld+b'#define X "l"\n#define ALIAS PAIR\n'
+    for token in (b'PAIR',b'ALIAS'):
+        bad('condition-'+token.decode(),quoted+b'#if 0 && '+token+b'\n#endif\n',4,10,
+            'string literals are not allowed in preprocessing conditions',oracle=1)
+    ok('masked-use',quoted+b'#if 0\n#if PAIR\nwrong\n#endif\n#define N M "x" "outside"\n#endif\n')
+
+    for prefix in (b'L',b'u',b'U',b'u8'):
+        tag=prefix.decode()
+        w,_,_=bad('old-refusal-prefix-'+tag,b'#define PAIR '+prefix+b'"d"\n',1,14,definition,oracle=0)
+        assert run([previous,*pp,'unit.c'],w,status=1).stderr==f'unit.c:1:14: error: {definition}\n'.encode()
+        ok('explicit-gap-prefix-'+tag,b'#define PAIR '+prefix+b' "d"\nPAIR\n')
+    ok('original-literal-prefix',b'#define X "l"\n#define L X "d"\n'+quotes+
+       b'L"unused" L FWD(L"unused") FWD(L)\n')
+    for tag,spell in [('character',b"X 'd'"),
+                      ('escaped',br'X "a\"b"'),('three',b'X "d" "e"'),
+                      ('comment-middle',b'X /* old unsupported gap */ "d"'),
+                      ('junk',b'X "d" /* tail */ x'),('block-across',b'X "d" /*\nclosed */'),
+                      ('too-wide',b'X "12345678901234"'),('overlong-name',b'A'*64+b' "d"')]:
+        w,_,_=bad('old-refusal-'+tag,b'#define PAIR '+spell+b'\n',1,14,definition,oracle=0)
+        assert run([previous,*pp,'unit.c'],w,status=1).stderr==f'unit.c:1:14: error: {definition}\n'.encode()
+    ok('short-byte-bounds',b'#define PAIR '+b'A'*63+b' "1234567890123"\nPAIR\n')
+    for extent in (128,129):
+        span=b'X'+b' '*(extent-4)+b'"d"'
+        unit=b'#define PAIR '+span+b'\nPAIR\n'
+        if extent==128:ok('raw-span-128',unit)
+        else:bad('raw-span-129',unit,1,14,definition,oracle=0)
+    left,right=b'"abcdefghijklm"',b'"nopqrstuvwxyz"'
+    p64=b'#define X '+left+b'\n#define PAIR X '+right+b'\n'
+    cap=128*1024
+    pad=cap-3-len(left+right)
+    start=b'#include "extent.h"\n'+b' '*pad
+    _,_,text=ok('dense-fit',start+b'PAIR',{'extent.h':p64},limit_lf=True)
+    assert text==b'\n\n\n'+b' '*pad+left+right+b'\n'
+    bad('dense-over',start+b' PAIR',2,pad+2,'expanded source exceeds 128 KiB',
+        extra={'extent.h':p64})
+
+    http=pin('openssl/http.h')
+    extract=b'\n'.join(http.splitlines()[24:28])+b'\n'
+    assert extract.startswith(b'#define OSSL_HTTP_NAME "http"\n') and b'OSSL_HTTPS_NAME "://"' in extract
+    ok('other-real-format-spelling',b'#include "other.h"\nOSSL_HTTP_PREFIX OSSL_HTTPS_PREFIX\n',
+       {'other.h':extract})
+
 closed_cases=len(cases)
 if a.limits_baseline:
     late_limits(a.limits_baseline.resolve())
+limit_cases=len(cases)-closed_cases
+if a.format_baseline:
+    format_macros(a.format_baseline.resolve())
 (out/'manifest.json').write_text(json.dumps(cases,indent=2)+'\n')
 print(f'PASS {closed_cases} closed-group native cases and unchanged pinned stdint.h (123/130 tokens)')
 if a.limits_baseline:
-    print(f'PASS {len(cases)-closed_cases} late-leaf cases and complete pristine limits.h base/POSIX CPP/ELF')
+    print(f'PASS {limit_cases} late-leaf cases and complete pristine limits.h base/POSIX CPP/ELF')
+if a.format_baseline:
+    print(f'PASS {len(cases)-closed_cases-limit_cases} quoted-tail cases; pristine inttypes.h (216/326 tokens, 256 live slots)')

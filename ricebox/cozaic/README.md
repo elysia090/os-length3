@@ -108,6 +108,7 @@ python3 ricebox/cozaic/test/headers/word_preprocess.py \
 python3 ricebox/cozaic/test/headers/grouped_objects.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-borrowed-groups/cozaic \
   --limits-baseline /path/to/pre-limits/cozaic \
+  --format-baseline /path/to/pre-quoted-tails/cozaic \
   --tokenizer /path/to/clang --reference-root /path/to/unpacked/ricebox/root \
   --results "$out/source-groups"
 python3 ricebox/cozaic/test/headers/macros.py \
@@ -236,6 +237,12 @@ POSIX C11 profiles, along with all six long and long-long bounds in
 preprocessing conditions. Ordinary C compilation of the scalar
 fixture that includes it does not enable the ordinary `long long`
 literal or type grammar.
+The complete pinned `inttypes.h` and its 55 two-token format macros
+preprocess in the explicit C11 LP64 profile, with all 256 macro slots
+in use. The reference fixture supplies missing C11/strict-mode names
+at the root; it does not add implicit Cozaic predefines. Adjacent
+quoted tokens remain separate preprocessing tokens. This is not
+ordinary C string typing, concatenation or code generation.
 
 A source object macro can borrow the original spelling of one
 contiguous hexadecimal token with 1 to 16 digits and one `L`/`l`,
@@ -416,6 +423,16 @@ macros remain outside this lane. Definition, `defined`, and raw
 `#`/`##` do not resolve these names. A rejected named expansion may
 leave a progressive prefix observable to raw `pp_size`, but it
 never becomes ready or publishes an object or dependency file.
+A bounded source replacement can also borrow one identifier followed
+by one unprefixed unescaped ASCII string token (at most 15 spelling
+bytes), with the same 128-byte physical span limit. The first token
+can resolve at use to an existing source string or an ordinary
+unbound name, including through a current alias. Unsupported terminals
+reject only on use; the fixed trailing string makes the replacement
+invalid in a condition. This preserves raw and forwarded spellings,
+including necessary token separation, without composing a C string.
+No interior comments, splices, nested lists or new `-D` spelling
+are accepted here.
 A source definition
 can also contain exactly one of the eleven C11 `<iso646.h>` operator
 spellings: `&`, `|`, `^`, `~`, `!`, `&&`, `||`, `!=`, `&=`, `|=`, or `^=`.
