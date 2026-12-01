@@ -66,8 +66,27 @@ static inline U32 splice_after(const U8*p,U32 at,U32 end){
     if(p[at+1]=='\r'&&at+2<end&&p[at+2]=='\n')return at+3;
     return 0;
 }
-/* Only callers with a validated logical line may cross a cut here.
- * Each token still occupies one contiguous physical source span. */
+static inline int logic_leader(U32 c){return c=='&'||c=='|';}
+/* The caller has read c and its following backslash. Return the raw
+ * cursor after one isolated && or ||, without a normalized spelling.
+ * Preflight may stop end at a later invalid cut: only the right-neighbor
+ * proof can look further, stopping at the first surviving byte in limit. */
+static inline U32 joined_logic_end(const U8*p,U32 a,U32 end,U32 limit,U32 c){
+    const U32 right=splice_after(p,a+1,end);
+    if(!right||right>=end||p[right]!=c||(a&&p[a-1]==c))return 0;
+    const U32 next=right+1;
+    for(U32 look=next;look<limit;){
+        const U32 d=p[look];
+        if(d==c)return 0;
+        if(d!='\\')break;
+        const U32 after=splice_after(p,look,limit);
+        if(!after)break;
+        look=after;
+    }
+    return next;
+}
+/* Only callers with a validated logical line may cross a gap here.
+ * The token reader itself consumes any admitted token-internal cut. */
 static inline U32 logical_space(const U8*p,U32 a,U32 end){
     for(;;){
         a=space(p,a,end);

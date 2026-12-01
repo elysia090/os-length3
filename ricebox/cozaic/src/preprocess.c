@@ -12,6 +12,8 @@ enum { SKIP_TAKEN=128, SKIP_LEVEL=127 };
 enum { STRUCTURED=1, SPLICED=2 };
 enum { WIDE_HEX_DIGITS=16, WIDE_HEX_TEXT=2+WIDE_HEX_DIGITS+3 };
 enum Predicate { NO_PREDICATE, TEST_DEFINED, TEST_UNDEFINED, TEST_EXPRESSION };
+enum CutProof { NO_CUT_PROOF, MACRO_GAPS, LOGIC_PAIRS };
+static const char conditional_gap[]="conditional line splicing requires a continued line and retained whitespace";
 
 typedef struct { U8 name[PP_PATH_CAP]; U32 start,n; int once,structured; } File;
 /* Alternate branches need one "else seen" bit per open level. File
@@ -486,37 +488,61 @@ static void include_file(const U8*p,U32 a,U32 end,U32 file,U32 off){
     status=PP_NEED;
     diag_file=file;diag_off=off; /* request origin used if owner has no file */
 }
-static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled,int gap_cuts){
+/* Raw adjacency is only a candidate. The existing inactive traversal
+ * must consume its actual pair before reaching this backslash. */
+static int possible_logic_cut(const U8*p,U32 cut,U32 next,U32 end){
+    return cut&&next<end&&logic_leader(p[cut-1])&&p[next]==p[cut-1];
+}
+static int unconsumed_logic_cut(const U8*p,U32 cut,U32 end){
+    const U32 next=splice_after(p,cut,end);
+    return next&&possible_logic_cut(p,cut,next,end);
+}
+static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled,enum CutProof proof){
     const U32 line_start=a;
     U32 base=a,single_end=~0u;
     while(a<end&&!err){
         unsigned c=p[a];
         if(q->comment){
-            if(gap_cuts&&c=='\\'&&splice_after(p,a,end))goto hidden_cut;
+            if(c=='\\'){
+                if(proof==MACRO_GAPS&&splice_after(p,a,end))goto hidden_cut;
+                if(proof==LOGIC_PAIRS&&unconsumed_logic_cut(p,a,end))goto hidden_logic;
+            }
             if(c=='*'&&a+1<end&&p[a+1]=='/'){q->comment=0;a+=2;}else a++;
         }else if(c=='/'&&a+1<end&&p[a+1]=='*'){q->comment=1;a+=2;}
         else if(c=='/'&&a+1<end&&p[a+1]=='/'){
-            if(gap_cuts){
+            if(proof==MACRO_GAPS){
                 const U32 first=physical_end(p,a,end);
                 /* A nonfinal physical line in this frame ends in a cut. */
                 if(first<end){a=line_cut(p,a,first,end);goto hidden_cut;}
-            }
+            }else if(proof==LOGIC_PAIRS)
+                for(;a<end;a++)if(p[a]=='\\'&&unconsumed_logic_cut(p,a,end))goto hidden_logic;
             break;
         }else if(c=='\''||c=='"'){
             a++;while(a<end){
                 if(p[a]==c){a++;break;}
                 if(p[a]=='\\'&&a+1<end){
-                    if(gap_cuts){
+                    if(proof==MACRO_GAPS){
                         if(splice_after(p,a,end))goto hidden_cut;
                         /* Escape scanning also skips its second byte. */
                         if(p[a+1]=='\\'&&splice_after(p,a+1,end)){++a;goto hidden_cut;}
-                    }
+                    }else if(proof==LOGIC_PAIRS&&unconsumed_logic_cut(p,a,end))goto hidden_logic;
                     a+=2;
                 }else a++;
             }
         }else if(!enabled){
             /* A block comment starting in skipped text can cover a
              * directive on a later line; tokens themselves are inert. */
+            if(proof==LOGIC_PAIRS){
+                if(c=='\\'&&unconsumed_logic_cut(p,a,end))goto hidden_logic;
+                if(logic_leader(c)&&a+1<end){
+                    const U32 second=p[a+1];
+                    if(second==c){a+=2;continue;}
+                    if(second=='\\'){
+                        const U32 joined=joined_logic_end(p,a,end,files[q->file].n,c);
+                        if(joined){a=joined;continue;}
+                    }
+                }
+            }
             a++;
         }else if(dec(c)){
             /* Do not expand a substring of a preprocessor number. */
@@ -651,22 +677,24 @@ scalar_object:
     return;
 hidden_cut:
     error(q->file,a,"function macro line splicing must stay outside quoted tokens and comments");
-
+    return;
+hidden_logic:
+    error(q->file,a,conditional_gap);
 }
 typedef struct { U32 end,cut; } Line;
 typedef struct { U32 sharp,name,args; } Directive;
-static Line framed_line(const U8 *p,U32 start,U32 first,U32 n,U32 *bad){
-    const U32 head=line_cut(p,start,first,n);
-    Line line={first,head};
-    for(U32 cut=head;cut!=line.end;){
+static Line framed_line(const U8 *p,U32 start,U32 n,Line line,U32 *bad,int *pairs){
+    for(U32 cut=line.cut;cut!=line.end;){
         const U32 next=line.end+1;
-        /* At least one horizontal byte survives deletion. That
-         * prevents joins in token gaps; the condition scanner
-         * separately rejects cuts inside character literals. */
+        /* A retained gap cannot join tokens. The only exception is
+         * a condition pair whose normal context still needs proof. */
         if(bad&&(next==n||(!horizontal(p[next])&&
                          (cut==start||!horizontal(p[cut-1]))))){
-            *bad=cut;
-            return line;
+            if(pairs&&cut>start&&possible_logic_cut(p,cut,next,n))*pairs=1;
+            else {
+                *bad=cut;
+                return line;
+            }
         }
         start=next;
         line.end=physical_end(p,start,n);
@@ -690,30 +718,33 @@ static int check_splices(const U8 *p,U32 n,U32 last,U32 file){
     for(U32 a=0;a<=last;){
         U32 bad=n;
         const U32 first=physical_end(p,a,n);
-        const Line l=framed_line(p,a,first,n,&bad);
-        int macro=0;
-        if(l.cut!=first){
+        const Line head={first,line_cut(p,a,first,n)};
+        int macro=0,conditional=0,pairs=0;
+        if(head.cut!=first){
             const Directive d=directive(p,a,first,probe.comment);
-            if(d.args<=l.cut&&token(p,d.name,d.args,"define")){
+            if(d.args<=head.cut&&token(p,d.name,d.args,"define")){
                 /* The directive, name and immediate '(' are contiguous.
                  * The existing template parser handles everything after it. */
-                const U32 name=space(p,d.args,l.cut),open=name_end(p,name,l.cut);
-                macro=open>name&&open<l.cut&&p[open]=='(';
+                const U32 name=space(p,d.args,head.cut),open=name_end(p,name,head.cut);
+                macro=open>name&&open<head.cut&&p[open]=='(';
             }
-            if(!macro&&(d.args>l.cut||(!token(p,d.name,d.args,"if")&&!token(p,d.name,d.args,"elif")))){
-                error(file,l.cut,"line splicing is supported only in #if or #elif expressions");return 0;
-            }
-            if(bad!=n&&!macro){
-                error(file,bad,"conditional line splicing requires a continued line and retained whitespace");return 0;
+            conditional=d.args<=head.cut&&(token(p,d.name,d.args,"if")||token(p,d.name,d.args,"elif"));
+            if(!macro&&!conditional){
+                error(file,head.cut,"line splicing is supported only in #if or #elif expressions");return 0;
             }
         }
-        if(!macro&&l.end>last)break; /* no later line needs the comment state */
-        /* If framing stopped at a bad macro cut, include its newline so
-         * the same traversal can still diagnose an earlier hidden cut. */
-        plain_line(&probe,p,a,l.end+(bad!=n&&l.end<n),0,macro);
+        const Line l=framed_line(p,a,n,head,&bad,conditional?&pairs:0);
+        if(bad!=n&&!macro&&!pairs){error(file,bad,conditional_gap);return 0;}
+        if(!macro&&!pairs&&l.end>last)break; /* no later line needs the comment state */
+        /* Include a stopped line's newline for the old hidden macro cut
+         * check. A possible condition pair before it must also be proven
+         * first, without running that directive or any include. */
+        plain_line(&probe,p,a,l.end+(bad!=n&&l.end<n),0,
+                   macro?MACRO_GAPS:pairs?LOGIC_PAIRS:NO_CUT_PROOF);
         if(err)return 0;
         if(bad!=n){
-            error(file,bad,"function macro line splicing requires a continued line and retained whitespace");return 0;
+            error(file,bad,macro?"function macro line splicing requires a continued line and retained whitespace":
+                            conditional_gap);return 0;
         }
         a=l.end+(l.end<n);
     }
@@ -733,7 +764,7 @@ static int elif_group(Frame*q,const U8*p,U32 start,U32 a,U32 end,U32 at){
     if(!s)q->skip=(U8)(d|SKIP_TAKEN);
     /* A skipped test still belongs to the raw/comment traversal, but
      * neither its tokens nor macro expansions need interpretation. */
-    plain_line(q,p,start,end,0,0);
+    plain_line(q,p,start,end,0,NO_CUT_PROOF);
     return !s;
 }
 static U32 advance(void){
@@ -760,7 +791,8 @@ static U32 advance(void){
             continue;
         }
         const U32 a=q->pos,first=physical_end(p,a,s->n);
-        const U32 end=(s->structured&SPLICED)?framed_line(p,a,first,s->n,0).end:first;
+        const U32 end=(s->structured&SPLICED)?
+            framed_line(p,a,s->n,(Line){first,line_cut(p,a,first,s->n)},0,0).end:first;
         q->pos=end+(end<s->n);
         const Directive d=directive(p,a,first,q->comment);
         if(d.sharp<first){
@@ -772,7 +804,7 @@ static U32 advance(void){
             if(predicate!=NO_PREDICATE){
                 open_group(q,p,x,end,sharp,predicate);
                 if(enabled)put(&newline,1,q->file,sharp,0);
-                else plain_line(q,p,a,end,0,0);
+                else plain_line(q,p,a,end,0,NO_CUT_PROOF);
             }else if(token(p,ci,x,"endif")){
                 if(close_group(q,p,x,end,sharp))put(&newline,1,q->file,sharp,0);
             }else if(token(p,ci,x,"else")){
@@ -785,7 +817,7 @@ static U32 advance(void){
                  * directives do not run at all. */
                 if(token(p,ci,x,"elifdef")||token(p,ci,x,"elifndef"))
                     error(q->file,ci,"unsupported preprocessing directive");
-                else plain_line(q,p,a,end,0,0);
+                else plain_line(q,p,a,end,0,NO_CUT_PROOF);
             }else if(token(p,ci,x,"include")){
                 put(&newline,1,q->file,sharp,0);
                 if(!err)include_file(p,x,end,q->file,sharp);
@@ -800,7 +832,7 @@ static U32 advance(void){
             }else error(q->file,ci,"unsupported preprocessing directive");
         }else{
             const int enabled=!q->skip;
-            plain_line(q,p,a,end,enabled,0);
+            plain_line(q,p,a,end,enabled,NO_CUT_PROOF);
             if(enabled&&end<s->n)put(p+end,1,q->file,end,1);
         }
     }

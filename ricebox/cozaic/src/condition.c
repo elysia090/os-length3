@@ -274,6 +274,10 @@ punctuation:
             e->next+=other=='=';
             return;
         case '&':case '|':
+            if(extra&&other=='\\'){
+                const U32 joined=joined_logic_end(p,a,end,end,c);
+                if(joined){other=c;extra=joined-e->next;}
+            }
             if(other==c){e->token=c=='&'?AND:OR;e->next+=extra;return;}
             if(other!='='){e->token=c=='&'?BIT_AND:BIT_OR;return;}
             break;

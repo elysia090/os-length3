@@ -353,7 +353,8 @@ for data, want in spaced_cuts:
         compare(data.replace(b'\n',ending), want, ['-DEMPTY='])
 compare(b'#if 1'+(b' && '+cut+b' 1')*200+b'\nmany\n#endif\n', [b'many'])
 
-for merged in (b'1'+cut+b'2', b'1 &'+cut+b'& 1', b'1 /'+cut+b'* omitted */'):
+compare(b'#if 1 &'+cut+b'& 1\nmerged\n#endif\n', [b'merged'])
+for merged in (b'1'+cut+b'2', b'1 /'+cut+b'* omitted */'):
     src = b'#if '+merged+b'\nmerged\n#endif\n'
     assert run([*gcc,*pp], source=src).stdout.split() == [b'merged']
     bad = run([cozaic,*pp], source=src, status=1, settings=no_path)

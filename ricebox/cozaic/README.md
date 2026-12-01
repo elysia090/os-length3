@@ -93,6 +93,9 @@ python3 ricebox/cozaic/test/headers/guards.py \
   --results "$out/compat"
 python3 ricebox/cozaic/test/headers/conditions.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
+python3 ricebox/cozaic/test/headers/conditional_joins.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-join/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --results "$out/conditional-joins"
 python3 ricebox/cozaic/test/headers/macros.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --header /path/to/unpacked/ricebox/root/usr/include/linux/iso_fs.h \
@@ -134,6 +137,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   COMPAT_ORACLE_ARTIFACTS="$out/compat" FTP_ORACLE_ARTIFACTS="$out/ftp" \
   CPIO_ORACLE_ARTIFACTS="$out/cpio" \
   SPLICE_ORACLE_ARTIFACTS="$out/macro-splices" \
+  CONDITIONAL_JOIN_ARTIFACTS="$out/conditional-joins" \
   LP64_ORACLE_ARTIFACTS="$out/lp64" \
   LP64_COMPARE_ORACLE_ARTIFACTS="$out/lp64-compare" \
   LP64_TRUTH_ORACLE_ARTIFACTS="$out/lp64-truth" \
@@ -379,18 +383,20 @@ separators. Exact backslash-LF or backslash-CRLF may continue a
 `#if` or `#elif` expression after a complete directive head and
 outside a character literal, provided
 horizontal whitespace survives immediately on at least one side of
-each cut. A source function-style macro definition can also use those
-whitespace-preserving continuations after the contiguous directive,
-name and opening parenthesis. The same logical-space cursor advances
-over a cut without rewriting the raw file or losing its locations.
+each cut, or one exact cut links the two bytes of an isolated raw
+`&&` or `||` outside a comment or quoted token. A source function-style
+macro definition can also use whitespace-preserving continuations
+after the contiguous directive, name and opening parenthesis.
+The logical-space cursor advances over gaps; the condition cursor
+consumes a joined pair without rewriting or losing raw locations.
 A continued function definition may not splice inside a quoted token
 or comment. The complete pinned `event2/keyvalq_struct.h` can now be
 preprocessed; its pointer-and-structure declarations are not yet a
 Cozaic C code-generation claim. Exact raw redefinition checks remain
 bounded; this does not make alternate layouts of the same replacement
-interchangeable. Joining tokens, splicing other directives or ordinary
-source, and crossing an unspliced newline in an active comment are
-not supported. A conditional `//` covers the remaining logical line.
+interchangeable. Other token joins, splicing other directives or
+ordinary source, and crossing an unspliced newline in an active comment
+are not supported. A conditional `//` covers the remaining logical line.
 Inactive groups do not request includes or expand ordinary text.
 The browser harness supplies an explicit map of file bytes;
 it does not grant a virtual filesystem or invoke the Linux CLI. The

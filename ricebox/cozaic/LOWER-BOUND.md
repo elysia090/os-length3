@@ -4365,3 +4365,92 @@ stringification/paste, high-bit conditional, dense fit and reject,
 unchanged ordinary type failure, and same-size header edit/removal while
 the Worker retains the earlier owned result. Full header preprocessing
 does not imply full header compilation.
+
+## Join one isolated logical operator in a continued condition
+
+**Contract.** After a contiguous source `#if` or `#elif` head,
+exactly one backslash-LF or backslash-CRLF may divide the bytes of an
+isolated raw `&&` or `||` in normal source context. Disjoint pairs
+in one expression are permitted. A run of three or more matching
+survivors does not become an admitted pair, even across successive
+cuts. A cut inside a comment or quote, a macro-origin token, a
+different operator or identifier, an ordinary source line or another
+directive does not use the new corridor. Prior retained-whitespace
+cuts keep their meaning; the new pair is a token, not a whitespace
+or an alias expansion.
+
+**Substitution.** At physical offset `a`, the leading byte `c`
+and a cut of size `q` (2 or 3) are followed by the same `c`.
+The phase-2 projection removes exactly those `q` bytes. With no
+matching surviving neighbor outside the pair, maximal munch yields
+the old logical-AND or logical-OR token. Keep its origin `a` and
+replace the old token-end addition by `(a + 1 + q) + 1`. The
+conditional evaluator consequently receives the same kind and retains
+its old type, binding, branching and checking-only RHS behavior.
+It never materializes the two-byte spelling. Later diagnostics still
+use their own physical cursors, including the original LF or CRLF.
+
+**Ingress proof.** Framing can only nominate a raw twin. Before
+any include request, the existing inactive quote/comment traversal
+must consume it as a single pair in normal context. That traversal
+consumes existing contiguous pairs first. If an earlier admitted
+cut is a gap, its surviving whitespace separates this pair's logical
+left neighbor. If it belonged to another joined pair, the traversal
+already consumed its right byte; the previous pair's right-neighbor
+check would reject any adjacent same leader through further deleted
+cuts. A prior unrelated unsupported cut stops the proof. Thus the
+direct physical left-byte check cannot hide an earlier matching
+logical neighbor. On the right, skip consecutive exact cuts for the
+neighbor proof only. Stop at the first survivor, an unspliced
+newline or the defining file's extent, even when framing has
+stopped at a later inadmissible cut. The token's end itself does
+not move past the right byte. This distinguishes `&&` that
+ends before a subsequent disallowed cut from a logical triple whose
+first cut is the refusal. An unconsumed raw twin, including one
+under an escaped quote or either comment kind, reports its own
+backslash before a later invalid cut or include. Neither preflight
+nor skipped conditionals evaluate operands.
+
+**Scoped work.** In the fresh raw-cursor model, with leading
+byte and backslash already held, changing either the unread newline
+delimiter or right-hand survivor can flip the token's eligibility.
+Changing an unread neighbor to the same leader can turn it into the
+excluded run. Thus exact admission needs those observations unless
+an earlier stage supplies them. A scalar branch checks the remaining
+one LF byte or two CR/LF bytes, the second operator byte, and the two
+applicable outside neighbors; only a run of further backslash
+sequences extends the neighbor lookahead. Each such step advances
+to the next physical cut end. Payload staging needs zero writes and
+the cursor construction attains zero; only existing token/cursor and
+output state is written. This does not give a whole-preprocessor
+pass lower bound, nor assert that all current preflight byte reads
+or processor instructions are indispensable.
+
+The linked GCC 14.2 native scanner tests the cut delimiter at
+0x9edc/0x9efb, the survivor at 0x9f13, previous byte at 0x9f27
+and right-neighbor loop at 0x9f40. It commits the physical cursor
+and existing token at 0x9f72/0x9f7b without staging bytes.
+In linked Clang/lld 19.1.7 Wasm the same helper is called by
+the inactive walker at 0x161d1 and the condition lexer at 0x187be.
+The helper reads physical bytes at 0x19462/0x19498, 0x194c0,
+0x194db and 0x19500, returning only the raw end. The scanner
+writes the existing enum and cursor at 0x1888e/0x1889b.
+No new module memory pages, exports, imports or target features.
+The Wasm file grows from 137,373 to 139,075 bytes. These are
+linked instructions and layout, not browser JIT instructions or
+a wall-time claim.
+
+**Replay.** Use test/headers/conditional_joins.py with pinned
+GCC 16.2 / Make 4.4.1 and pre-join/candidate CLIs; pass its result
+directory as CONDITIONAL_JOIN_ARTIFACTS to test/headers/chrome.cjs.
+The unchanged pinned linux/libc-compat.h is the same-line twin.
+Two inserted cuts produce identical expected preprocessing tokens
+in all three profiles and byte-identical Cozaic PP/ELF/dependency
+outputs against the matching-ending twin. A same-size operator
+edit changes the selected output and only the Make dependent/link.
+The selected libevent visibility directive retains its original
+spaced cut beside a new joined one; replay the source map for its
+chosen payload. Whole unmodified event2/keyvalq_struct.h remains an
+unchanged earlier gate. LF/CRLF, logical overlap, hidden contexts,
+early and late gap diagnostics, checking-only syntax, physical
+origin and held output in the same Worker are checked separately.

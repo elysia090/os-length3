@@ -1099,11 +1099,10 @@ async function main(){
    await pressure();
    results.macroNames={...checked,bindings:134,rejectedAt:257,freshAndReplay:true};
   }
-  const wordPP=process.env.WORD_PREPROCESS_ARTIFACTS;
-  if(wordPP){
-   const cases=JSON.parse(fs.readFileSync(p.join(wordPP,'manifest.json'),'utf8'));
-   const askWord=async x=>{
-    const read=(k,enc)=>fs.readFileSync(p.join(wordPP,x.name,k),enc);
+  const preprocessingCases=dir=>{
+   const cases=JSON.parse(fs.readFileSync(p.join(dir,'manifest.json'),'utf8'));
+   const replay=async x=>{
+    const read=(k,enc)=>fs.readFileSync(p.join(dir,x.name,k),enc);
     const files=x.inputs.map(k=>[k,read(k,'utf8')]);
     const r=await req('unit.c',files,x.phase==='object'?undefined:x.locate||[]);
     if(x.error){
@@ -1120,10 +1119,16 @@ async function main(){
       if(linked.kind!=='object'||!Buffer.from(linked.object).equals(read(x.object))||
          linked.dependencies.join('|')!==x.inputs.join('|'))
        throw Error(x.name+' owned object/dependencies');
+      r.owned=linked.object;
      }
     }
     return r;
    };
+   return {cases,replay};
+  };
+  const wordPP=process.env.WORD_PREPROCESS_ARTIFACTS;
+  if(wordPP){
+   const {cases,replay:askWord}=preprocessingCases(wordPP);
    for(const x of cases)await askWord(x);
    const byName=new Map(cases.map(x=>[x.name,x]));
    const held=await askWord(byName.get('word'));
@@ -1133,6 +1138,20 @@ async function main(){
     throw Error('previously owned word.h output changed');
    for(const name of ['rescan','fresh','condition','word'])await askWord(byName.get(name));
    results.wordPreprocess={fixtures:cases.length,rawHeaderTokens:874,reused:true,spellingLifecycle:true};
+  }
+  const joined=process.env.CONDITIONAL_JOIN_ARTIFACTS;
+  if(joined){
+   const {cases,replay}=preprocessingCases(joined), byName=new Map(cases.map(x=>[x.name,x]));
+   for(const x of cases)await replay(x);
+   const initial=byName.get('crlf-neither'), held=await replay(initial);
+   const edited=await replay(byName.get('crlf-edited'));
+   await replay(byName.get('crlf-later-number'));
+   const restored=await replay(initial);
+   if(held.text===edited.text||held.text!==restored.text||
+      Buffer.from(held.owned).equals(Buffer.from(edited.owned))||
+      !Buffer.from(held.owned).equals(Buffer.from(restored.owned)))
+    throw Error('joined operator result did not survive resident Worker requests');
+   results.conditionalJoins={fixtures:cases.length,physicalLocation:true,reused:true};
   }
   const repeat=await req('main.c',sources);
   if(repeat.kind!=='object'||h(Buffer.from(repeat.object))!==results.before.sha)throw Error('stale preprocessor state');
