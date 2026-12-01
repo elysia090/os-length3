@@ -5744,3 +5744,80 @@ and pinned signed cases, runtime calls across GCC, exact legacy
 dword/implicit-transport objects, both depth and AST capacity,
 retained output and the GNU Make edit/restore boundary. This is not
 whole-translation-unit support or a speed claim.
+
+## Unsigned-word trailing zeros
+
+**Observation.** After preprocessing, only an otherwise-unbound
+direct call spelled `__builtin_ctz` gains one typed expression.
+A local object, ordinary function or visible ordinary nonfunction
+binding uses the old resolution/error semantics. The builtin's
+single child uses the ordinary expression parser; no new lexical
+keyword, function symbol or address, integer constant expression
+or related builtin is introduced. See
+[GCC Bit Operation Builtins](https://gcc.gnu.org/onlinedocs/gcc/Bit-Operation-Builtins.html)
+for the effective `int (unsigned int)` contract.
+
+Evaluate the child once with the original effects. If its value is
+v, substitute u = v mod 2^32. The defined input is u != 0, not v !=
+0 before conversion. The result is the least index of a set bit
+in u, as a non-lvalue `int`. Signed input -8 yields 3 after the
+unsigned conversion. No promise, fresh trap or normalization is
+added for a zero word. A skipped expression under ordinary
+short-circuit control is not evaluated.
+
+**Local bound.** If dynamic u already occupies EAX, no additional
+register or flags are observed, and the consumer needs a canonical
+int in EAX/RAX, zero transforming instructions leave u unchanged
+(e.g. 4 rather than 2). Baseline `0f bc c0` (BSF EAX,EAX) reaches
+one; a defined 32-bit write also clears the upper half. For
+i<31 the distinct nonzero words `2^(i+1)` and `2^(i+1)|2^i`
+have different answers; the top operand bit need not independently
+be distinguished if all lower bits are zero and nonzero is already
+promised. This is not an arbitrary instruction or memory-read
+bound for a statically known input, fused memory operand, or
+whole expression.
+
+A BMI1 decoder reads `f3 0f bc c0` as TZCNT; absent receiver
+support it is BSF. On the specified nonzero inputs the result
+agrees, but the flags differ (for 1, BSF clears ZF while TZCNT
+sets it), and zero behavior is deliberately not used. See
+[Intel SDM Vol. 2](https://cdrdv2-public.intel.com/835757/325383-sdm-vol-2abcd.pdf).
+GCC's pinned O0/O2 output for the authentic witness uses a
+prefixed encoding and zeroes a separate destination. Our
+receiver EAX is already the true input, so a possible
+dependency on the old destination is not a second independent
+producer in this register form. The unprefixed encoding needs
+one fewer byte here and no feature switch or zero guard. Neither
+trace establishes pipeline cost or elapsed time.
+
+**Compiler work.** Reuse the existing maximal identifier span
+and exact match only after the old local/function lookups.
+Without precomputed exact name metadata, each of the 13 spelling
+bytes can distinguish a same-length ordinary identifier from
+the builtin in a byte-inspection model. This does not imply 13
+memory instructions. Visible nonfunction checks are specific
+extra work only for the exact unresolved spelling. The appended
+AST kind uses one existing record, type and child. Transfer once
+to the low word with the existing typed emitter: a wide
+nonvolatile frame slot need not read its high half; a call
+returning RAX needs no canonicalization before a scan of EAX.
+The emitter does not re-read the name, re-evaluate the input,
+populate a synthetic Fn, retain additional call state or
+emit a builtin helper relocation. Native/Wasm compiler
+layout and backend switch size are distinct from these work
+counts and from the produced x86 opcode.
+
+**Replay.** Run `test/headers/builtin_ctz.py` and the existing
+sandboxed Chrome Worker harness with `CTZ_ORACLE_ARTIFACTS`,
+as in the README. The 242-byte witness includes unchanged
+typedefs and `tree_slot` plus only a public wrapper. For
+slots = 2^k, 1 <= k <= 31, its independent oracle takes
+the high k bits of `h * 0x9e3779b97f4a7c15 mod 2^64`;
+the genuine code still evaluates `64 - __builtin_ctz(slots)`.
+The suite checks every legal exponent, hash bit bases, mixed
+words, true independent GCC references, actual returned ELF
+and relocations, six source integer types, effect/order/skip, old
+name and macro outcomes, physical diagnostics, limits, ownership
+and GNU Make. No zero-input intrinsic or invalid source is
+executed; GCC's reserved-name declarations are not used as
+the parity oracle for incumbent Cozaic ordinary bindings.

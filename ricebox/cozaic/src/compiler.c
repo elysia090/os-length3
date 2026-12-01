@@ -679,7 +679,7 @@ static U32 declarations(void){
 }
 
 enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE,A_MEMBER,A_PAIR,A_CAST,A_CONST64,
-       A_WIDTH_CAST };
+       A_WIDTH_CAST,A_CTZ };
 typedef struct {U32 kind,ty,op,ast1,ast2,ast3,value,narg,args[LIM_ARGS];} N;
 static N ast[LIM_AST];
 static U32 na;
@@ -755,7 +755,7 @@ static U32 unary(Build*);
  * in the upper half. Not a claim about a separate routine or a merge. */
 static int establishes_eax(U32 kind){
     switch(kind){
-    case A_CAST:case A_WIDTH_CAST:case A_CONST:case A_VAR:case A_INDEX:case A_DATA:case A_MEMBER:
+    case A_CAST:case A_WIDTH_CAST:case A_CTZ:case A_CONST:case A_VAR:case A_INDEX:case A_DATA:case A_MEMBER:
     case A_UNARY:case A_BINARY:case A_CHANGE:return 1;
     default:return 0;
     }
@@ -792,6 +792,18 @@ static U32 pair_values(Build*x,U32 ty){
     need('}',"expected closing pair initializer brace");
     return op_ast(A_PAIR,0,ty,a,b,0);
 }
+static U32 ctz_argument(Build*x,U32 name){
+    const U32 child=cur()==')'?0:expression(x,1);
+    if(errmsg)return 0;
+    if(!child||cur()==','){
+        fail(tok[name].offset,"__builtin_ctz requires exactly one argument");return 0;
+    }
+    if(!take(')')){fail(tok[pos].offset,"expected ) after builtin argument");return 0;}
+    if(!value_integer(ast[child].ty)){
+        fail(tok[name].offset,"__builtin_ctz requires an integer argument");return 0;
+    }
+    return op_ast(A_CTZ,0,TY_INT,child,0,0);
+}
 static U32 primary(Build*x){
     U32 n=0;
     const U32 kind=cur();
@@ -815,17 +827,28 @@ static U32 primary(Build*x){
         if(take('(')){
             if(varno(x,k)>=0){fail(tok[k].offset,"a local scalar cannot be called");return 0;}
             int f=findfn(k);
-            if(f<0){fail(tok[k].offset,"unknown function");return 0;}
-            /* Fn order comes from the declaration pass; a later local
-             * definition is not a declaration visible at this use. */
-            if(fn[f].definition==FN_LOCAL_DEF&&fn[f].name>k){
-                fail(tok[k].offset,"static inline function is not yet visible");return 0;
+            if(f<0){
+                const Tok *name=tok+k;
+                /* Intrinsics do not reserve tokens or override the
+                 * ordinary identifier lookup and visibility rules. */
+                if(name->len!=sizeof "__builtin_ctz"-1u ||
+                   !word_equal(source+name->offset,"__builtin_ctz",name->len) ||
+                   finddata(k)>=0 || alias_type(k)!=NO_TYPE || enum_value(k,0)){
+                    fail(name->offset,"unknown function");return 0;
+                }
+                n=ctz_argument(x,k);if(!n)return 0;
+            }else{
+                /* Fn order comes from the declaration pass; a later local
+                 * definition is not a declaration visible at this use. */
+                if(fn[f].definition==FN_LOCAL_DEF&&fn[f].name>k){
+                    fail(tok[k].offset,"static inline function is not yet visible");return 0;
+                }
+                U32 a[LIM_ARGS],ac=0;
+                if(!take(')')){do{if(ac==LIM_ARGS){fail(tok[k].offset,"too many call arguments");break;}a[ac]=expression(x,1);if(ac<fn[f].nparam)matches(a[ac],fn[f].pty[ac]);++ac;}while(!errmsg&&take(','));
+                    need(')',"expected ) after arguments");}
+                if(ac!=fn[f].nparam){fail(tok[k].offset,"wrong number of call arguments");return 0;}
+                n=leaf(A_CALL,fn[f].ty,(U32)f);ast[n].narg=ac;for(U32 i=0;i<ac;i++)ast[n].args[i]=a[i];
             }
-            U32 a[LIM_ARGS],ac=0;
-            if(!take(')')){do{if(ac==LIM_ARGS){fail(tok[k].offset,"too many call arguments");break;}a[ac]=expression(x,1);if(ac<fn[f].nparam)matches(a[ac],fn[f].pty[ac]);++ac;}while(!errmsg&&take(','));
-                need(')',"expected ) after arguments");}
-            if(ac!=fn[f].nparam){fail(tok[k].offset,"wrong number of call arguments");return 0;}
-            n=leaf(A_CALL,fn[f].ty,(U32)f);ast[n].narg=ac;for(U32 i=0;i<ac;i++)ast[n].args[i]=a[i];
         }else{
             int i=varno(x,k);
             if(i<0){
@@ -1176,6 +1199,13 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         pop(x,b,1);op3(b,0x48,0x09,0xc8);return;
     case A_INDEX:case A_DATA:address(x,b,id,depth);op2(b,0x8b,0x02);return;
     case A_CALL:call(x,b,n,depth);return;
+    case A_CTZ:
+        /* On the nonzero unsigned-word domain, baseline BSF needs
+         * only EAX and returns a canonical int; no separate projection
+         * or runtime call. LOWER-BOUND.md, Unsigned-word trailing zeros. */
+        emit_as(x,b,a,TY_UINT,depth+1,0);
+        if(!errmsg)op3(b,0x0f,0xbc,0xc0);
+        return;
     case A_UNARY:
         emit(x,b,a,depth+1);
         if(k=='!'){test_zero(b,ast[a].ty);boolcc(b,0x94);}

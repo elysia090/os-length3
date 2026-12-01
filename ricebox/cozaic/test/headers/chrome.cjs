@@ -1273,6 +1273,34 @@ async function main(){
    const record=JSON.parse(fs.readFileSync(p.join(widthCasts,'native.json'),'utf8'));
    results.widthCasts={...record,workerLinked:true,heldAcrossRejectAndRestore:true};
   }
+  const builtinCtz=process.env.CTZ_ORACLE_ARTIFACTS;
+  if(builtinCtz){
+   const {cases,replay}=preprocessingCases(builtinCtz), byName=new Map(cases.map(x=>[x.name,x]));
+   const initial=await replay(byName.get('header'),true), objects=new Map();
+   for(const c of cases){
+    if(c.name==='header')continue;
+    const r=await replay(c);
+    if(!r.owned)continue;
+    const path=p.join(out,'ctz-'+c.name+'.o'), bytes=Buffer.from(r.owned);
+    fs.writeFileSync(path,bytes);
+    objects.set(c.name,{path,bytes});
+   }
+   const restored=await replay(byName.get('header'));
+   const held=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+   if(!held.equals(Buffer.from(initial.owned))||!held.equals(Buffer.from(restored.owned))||
+      !held.equals(objects.get('tree-slot').bytes)||held.equals(objects.get('edited').bytes)||
+      initial.text!==restored.text)
+    throw Error('ctz replay lost a prior object or retained stale bytes');
+   const links=JSON.parse(fs.readFileSync(p.join(builtinCtz,'links.json'),'utf8'));
+   for(const {case:name,driver,argv,status} of links){
+    const exe=p.join(out,'verify-ctz-'+name);
+    cp.execFileSync(process.env.CC||'cc',[p.join(builtinCtz,driver+'.o'),objects.get(name).path,'-o',exe]);
+    const r=cp.spawnSync(exe,argv,{timeout:10000});
+    if(r.status!==status)throw Error(name+' linked ctz witness failed: '+JSON.stringify(r));
+   }
+   const record=JSON.parse(fs.readFileSync(p.join(builtinCtz,'native.json'),'utf8'));
+   results.builtinCtz={...record,workerLinked:true,heldAcrossRejectAndRestore:true};
+  }
   const staticInline=process.env.STATIC_INLINE_ORACLE_ARTIFACTS;
   if(staticInline){
    const {cases,replay}=preprocessingCases(staticInline), byName=new Map(cases.map(x=>[x.name,x]));

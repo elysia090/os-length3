@@ -162,6 +162,9 @@ python3 ricebox/cozaic/test/headers/qword_updates.py \
 python3 ricebox/cozaic/test/headers/width_casts.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-width-casts/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/width-casts"
+python3 ricebox/cozaic/test/headers/builtin_ctz.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-ctz/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --results "$out/ctz"
 python3 ricebox/cozaic/test/headers/static_inline.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-static-inline/cozaic \
   --baseline-core /path/to/pre-static-inline/src/compiler.c \
@@ -191,6 +194,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   LOCAL_CONST_ORACLE_ARTIFACTS="$out/local-const" \
   QWORD_UPDATES_ORACLE_ARTIFACTS="$out/qword-updates" \
   WIDTH_CASTS_ORACLE_ARTIFACTS="$out/width-casts" \
+  CTZ_ORACLE_ARTIFACTS="$out/ctz" \
   STATIC_INLINE_ORACLE_ARTIFACTS="$out/static-inline" \
   LP64_LONG_LONG_ORACLE_ARTIFACTS="$out/lp64-long-long" \
   LP64_UNARY_ORACLE_ARTIFACTS="$out/lp64-unary-sign" \
@@ -412,6 +416,16 @@ same-width qword casts, long conditional
 result arms, wider literal payloads, globals, arrays, aggregate fields and
 other type spellings remain unsupported. This does not compile all of
 `word.h`.
+
+Direct, otherwise-unbound `__builtin_ctz(x)` accepts one already
+admitted integer expression. It evaluates `x` once, converts
+to `unsigned int` and returns the trailing-zero count as `int`.
+The converted word must be nonzero for a defined result. Ordinary
+declarations and macro expansion still take precedence. No other
+builtin spellings, integer constant expression forms or builtin
+addresses are added. This admits the original extracted
+`tree_slot` definition from Ricebox's `sods/lib/tree.h`,
+not the complete header.
 
 Standalone file-scope enum definitions, anonymous or tagged, introduce
 signed 32-bit `int` constants, not object types or linker symbols. Their
