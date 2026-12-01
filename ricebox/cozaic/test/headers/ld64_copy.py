@@ -21,6 +21,7 @@ for key in ('compiler','baseline','reference-root','results'):
     p.add_argument('--'+key,type=Path,required=True)
 p.add_argument('--ld32-baseline',type=Path)
 p.add_argument('--store-baseline',type=Path)
+p.add_argument('--half-baseline',type=Path)
 a=p.parse_args()
 cli,old,root,out=(p.resolve() for p in (a.compiler,a.baseline,a.reference_root,a.results))
 out.mkdir(parents=True,exist_ok=True)
@@ -594,6 +595,226 @@ void forward_mutable(u8 *p,u64 tag){observe_mutable((p),tag);}
 
 if a.store_baseline:
     record['store']=store_gate(a.store_baseline.resolve())
+
+
+def half_gate(previous):
+    # Bind all four source lines to the header; wrappers only expose
+    # the actual static payload for typed independent linking.
+    start_rows,start_links=len(rows),len(links)
+    types16=word[12]+word[13]
+    real16=types16+word[17]+word[20]+b'''u16 load16_entry(const u8 *p) { return ld16(p); }
+void store16_entry(u8 *p, u16 v) { st16(p,v); }
+'''
+    assert (len(real16),hash_of(real16))==(307,'a44db886409551e97633c06738e2acc3e555189a4928db8fe65ac948a7acba59')
+    history=out/'pre-half'
+    write(history,{'unit.c':real16})
+    narrow='narrow integer types are supported only in scalar typedef declarations'
+    old_failure=f'unit.c:3:15: error: {narrow}\n'.encode()
+    r=run([previous,*compile_unit],history,opts=strict,status=1)
+    assert not r.stdout and r.stderr==old_failure and not list(history.glob('unit.[od]'))
+    assert run([previous,'-E','-P','unit.c'],history,opts=strict).stdout==real16
+    held=objects['ld64']
+    dep=read(out/'header','unit.d')
+    write(history,{'unit.o':held,'unit.d':dep,'old.err':r.stderr,'unit.i':real16})
+    r=run([previous,*compile_unit],history,opts=strict,status=1)
+    assert r.stderr==old_failure and read(history,'unit.o')==held and read(history,'unit.d')==dep
+
+    admit('half-original',{'unit.c':real16},modes=(0,2))
+    body16=real16[len(types16):]
+    raw16=types16+body16.replace(b'u16 ',b'unsigned short int ')
+    alias16=types16+b'typedef u16 Narrow;\n'+body16.replace(b'u16 ',b'Narrow ')
+    admit('half-raw',{'unit.c':raw16},modes=(2,))
+    admit('half-alias',{'unit.c':alias16},modes=(2,))
+    loc=(b'u16 ld16',3,15)
+    admit('half-header',{'unit.c':quote,'subject.h':crlf(real16)},modes=(2,),loc=loc)
+    # Keep the edit within Cozaic's current grammar. It makes the
+    # copy unreachable with a constant condition, without evaluating
+    # or converting a narrow operand.
+    revised=real16.replace(b'{ st16(p,v); }',b'{ if(0)st16(p,v); }')
+    assert revised!=real16
+    admit('half-edited',{'unit.c':quote,'subject.h':crlf(revised)},modes=(2,),loc=loc)
+    key_bytes=objects['half-original']
+    assert all(objects['half-'+n]==key_bytes for n in ('raw','alias','header'))
+    assert objects['half-edited']!=key_bytes
+    for label,lit in (('octal',b'02'),('hex',b'0x2'),('unsigned',b'2u'),
+                      ('wide',b'2ULL'),('character',br"'\2'")):
+        program=real16.replace(b', 2)',b', '+lit+b')')
+        assert program!=real16
+        admit('half-size-'+label,{'unit.c':program},modes=(2,))
+        assert objects['half-size-'+label]==key_bytes
+
+    bridge=types16+word[9]+word[11]+b'''
+u16 load16_entry(const u8 *p);
+void store16_entry(u8 *p, u16 v);
+u16 peer16(u16 value);
+unsigned short peer16(unsigned short value);
+void peer_effect16(u16 value);
+void peer_reg16(u64,u32,u16,u16,u16,u16);
+void peer_stack16(u64,u32,u64,u32,u64,u32,u16,u16);
+u16 reg16(u64 a, u32 b, u16 c, u16 d, u16 e, u16 f) {
+    peer_reg16(a,b,c,d,e,f);
+    peer_effect16(e);
+    return peer16((f));
+}
+u16 stack16(u64 a, u32 b, u64 c, u32 d, u64 e, u32 f,
+            u16 g, u16 h, const u8 *p, u8 *q) {
+    peer_stack16(a,b,c,d,e,f,g,h);
+    peer_effect16(g);
+    store16_entry(q, peer16(h));
+    return peer16(load16_entry(p));
+}
+u16 locals16(const u8 *p, const u8 *q, u8 *r) {
+    u16 a, b;
+    u32 guard = 0x690183b2u;
+    u16 c;
+    u64 wide = 0x89abcdef12345678UL;
+    __builtin_memcpy(&a,p,2);
+    __builtin_memcpy(&b,q,2);
+    __builtin_memcpy(&c,q,2);
+    if (wide == 0x89abcdef12345678UL && guard == 0x690183b2u) {
+        peer_effect16(a);
+        store16_entry(r,b);
+        return c;
+    }
+    return peer16(a);
+}
+'''
+    admit('half-bridge',{'unit.c':bridge},modes=(0,2))
+    raw,text,syms,rs,fn,body=elf('half-original')
+    assert not rs and not any(s['name']=='__builtin_memcpy' for s in syms)
+    assert {k:fn[k]['bind'] for k in fn}==dict(ld16=0,st16=0,load16_entry=1,store16_entry=1)
+    ordered=[s['name'] for s in syms]
+    assert max(ordered.index(k) for k in ('ld16','st16'))<min(ordered.index(k) for k in ('load16_entry','store16_entry'))
+    shape={
+        'ld16':{0x12:'48 8b 85 f8 ff ff ff',0x19:'0f b7 00',
+                0x1c:'66 89 85 f6 ff ff ff',0x23:'0f b7 85 f6 ff ff ff'},
+        'st16':{0x40:'66 89 b5 f6 ff ff ff',0x47:'0f b7 85 f6 ff ff ff',
+                0x4e:'48 8b 95 f8 ff ff ff',0x55:'66 89 02'},
+    }
+    for f,atvals in shape.items():
+        at={i:(b,op) for i,b,op in body[f]}
+        assert all(at[i][0]==bytes.fromhex(bs) for i,bs in atvals.items())
+    for outer,inner in (('load16_entry','ld16'),('store16_entry','st16')):
+        (at,b),=[(at,b) for at,b,_ in body[outer] if len(b)==5 and b[0]==0xe8]
+        assert at+5+int.from_bytes(b[1:],'little',signed=True)==fn[inner]['value']
+    _,_,syms,rs,_,code=elf('half-bridge')
+    assert '__builtin_memcpy' not in [s['name'] for s in syms]
+    assert [(syms[info>>32]['name'],info&0xffffffff,add) for _,info,add in rs].count(('peer_stack16',4,-4))==1
+    encoded=lambda f:[b.hex() for _,b,_ in code[f]]
+    assert {'668995f2ffffff','66898df0ffffff','66448985eeffffff','6644898decffffff'}<=set(encoded('reg16'))
+    stack=encoded('stack16')
+    assert {'0fb78510000000','0fb78518000000','668985d2ffffff','668985d0ffffff',
+            '4889442438','4889442430'}<=set(stack)
+    local=set(encoded('locals16'))
+    assert {'668985e6ffffff','668985e4ffffff','8985e0ffffff',
+            '668985deffffff','488985d0ffffff'}<=local
+
+    driver='half-driver.o'
+    stdout='half-expected.stdout'
+    flags=dict(driver=driver,stdout=stdout)
+    run([*ref,'-O2','-c',here/'fixed_half_driver.c','-o',driver])
+    write(out,{stdout:b'65536 exact-value round trips, 288 offset pairs, 256 typed register/stack/frame/effect tuples; adjacent bytes, overlap and by-value alias OK\n'})
+    for a,b in itertools.product(('unit.o','gcc0.o','gcc2.o'),repeat=2):
+        link(f'half-{a}-{b}',('half-original',a),('half-bridge',b),**flags)
+    link('half-edited',('half-edited','unit.o'),('half-bridge','unit.o'),
+         argv=('edited',),**flags)
+    link('half-edit-detected',('half-edited','unit.o'),('half-bridge','unit.o'),status=2,**flags)
+    wrong_store=real16.replace(b'__builtin_memcpy(p, &v, 2)',b'__builtin_memcpy(p, &v, 1)')
+    write(out/'half-defined-short-store',{'unit.c':wrong_store})
+    run([*ref,'-O2','-c','unit.c','-o','gcc2.o'],out/'half-defined-short-store')
+    link('half-defined-short-store',('half-defined-short-store','gcc2.o'),
+         ('half-bridge','unit.o'),status=2,**flags)
+
+    make_rebuild(real16,revised,bridge,'half-header','half-edited',driver,stdout)
+    fit=b'int frame(void){int a[2048],b[2048],c[2048],d[2047];unsigned short x,y;return 7;}\n'
+    admit('half-frame-fit',{'unit.c':fit})
+    _,_,_,_,_,fit_decoded=elf('half-frame-fit')
+    assert '4881ec00800000' in [b.hex() for _,b,_ in fit_decoded['frame']]
+
+    def refused(name,marked,why,*,same=False,mapped=False):
+        before,after=marked.split(b'@')
+        line=before.count(b'\n')+1
+        col=len(before)-before.rfind(b'\n')
+        reject('half-'+name,before+after,line,col,why,mapped=mapped,same=same,previous=previous)
+
+    match='expected matching unsigned short value'
+    visible='unsigned short transport requires a visible function declaration'
+    unused='unsigned short values require an exact argument or return context'
+    syntax=[
+        ('signed-result',b'@short f(void){return 0;}\n',narrow),
+        ('signed-parameter',b'int f(@signed short n){return n;}\n',narrow),
+        ('byte-parameter',b'int f(@unsigned char n){return n;}\n',narrow),
+        ('byte-local',b'int f(void){@unsigned char n;return 0;}\n',narrow),
+        ('byte-result',b'@unsigned char f(void){return 0;}\n',narrow),
+        ('not-a-pointer',b'int f(@unsigned short *n);\n',narrow),
+        ('not-an-array-param',b'int f(@unsigned short n[4]);\n',narrow),
+        ('not-a-global',b'@unsigned short g;\n',narrow),
+        ('not-a-field',b'struct S {@unsigned short a,b;};int f(void){return 0;}\n',narrow),
+        ('not-a-cast',b'int f(void){return (@unsigned short)1;}\n',narrow),
+        ('not-readonly',b'int f(void){const @unsigned short v=1;return 0;}\n',narrow),
+        ('not-qualified-result',b'const @unsigned short f(void);\n',narrow),
+        ('not-a-narrow-pointer-result',b'@unsigned short *f(void);\n',narrow),
+        ('not-main-result',b'@unsigned short main(void){return 0;}\n',narrow),
+        ('not-main-arg',b'int main(@unsigned short v){return 0;}\n',narrow),
+        ('not-a-local-array',b'int f(void){@unsigned short a[2];return 0;}\n',narrow),
+        ('not-a-local-init',b'int f(void){@unsigned short a=1;return 0;}\n',narrow),
+        ('not-comma-init',b'int f(void){@unsigned short a,b=1;return 0;}\n',narrow),
+        ('not-for-decl',b'int f(void){for(@unsigned short n;0;){}return 0;}\n',narrow),
+        ('unsupported-qualifier',b'int f(@const unsigned short v){return 7;}\n',
+           'const-qualified automatic/parameter types outside subset'),
+        ('later-typedef',b'@U f(U v){return v;}\ntypedef unsigned short U;\n',
+           'expected int, unsigned int, or declared type name'),
+    ]
+    for key,marked,why in syntax:refused(key,marked,why,same=True)
+
+    def read_case(s):
+        return b'unsigned short f(const unsigned char *p){unsigned short v;'+s+b'return v;}\n'
+    def write_case(s):
+        return b'void f(unsigned char *p,unsigned short v){'+s+b'}\n'
+    size2='fixed byte copy requires literal size 2'
+    for key,marked,why in [
+        ('literal-as-result',b'unsigned short f(void){return 1@;}\n',match),
+        ('not-widened',b'int f(unsigned short v){return v@;}\n',integer),
+        ('width-into-parameter',b'void g(unsigned short);void f(unsigned v){g(v@);}\n',match),
+        ('width-out-of-parameter',b'void g(unsigned);void f(unsigned short v){g(v@);}\n',integer),
+        ('assignment',b'unsigned short f(unsigned short v){v=v@;return v;}\n','assignment needs a writable lvalue'),
+        ('compound',b'unsigned short f(unsigned short v){v+=v@;return v;}\n','assignment needs a writable lvalue'),
+        ('increment',b'int f(unsigned short v){v@++;return 0;}\n','increment needs a writable scalar lvalue'),
+        ('unary',b'int f(unsigned short v){return -v@;}\n',integer),
+        ('addition',b'int f(unsigned short v){return v+1@;}\n',integer),
+        ('conditional',b'unsigned short f(unsigned short v){return 1?v:v@;}\n',integer),
+        ('truth',b'int f(unsigned short v){if(v@)return 1;return 0;}\n',integer),
+        ('standalone',b'void f(unsigned short v){v@;}\n',unused),
+        ('for-value',b'void f(unsigned short v){for(v@;0;){};}\n',unused),
+        ('narrow-result-order',b'unsigned short f(void){return @g();}\nunsigned short g(void);\n',visible),
+        ('narrow-arg-order',b'void f(unsigned short a){@g(a);}\nvoid g(unsigned short);\n',visible),
+        ('narrow-static-order',b'unsigned short f(unsigned short a){return @g(a);}\n'
+           b'static unsigned short g(unsigned short a){return a;}\n','static inline function is not yet visible'),
+        ('incompatible-result',b'unsigned short f(void);int @f(void);\n','conflicting function declaration'),
+        ('incompatible-arg',b'void f(unsigned short);void @f(unsigned int);\n','conflicting parameter type'),
+        ('scope-shadow',b'unsigned short f(unsigned short v){unsigned short @v;return v;}\n','duplicate variable'),
+        ('frame-over',fit.replace(b'x,y;',b'x,y,@z;'),'automatic array frame exceeds capacity'),
+        ('wrong-load-width',read_case(b'__builtin_memcpy(&v,p,@4);'),size2),
+        ('wrong-store-width',write_case(b'__builtin_memcpy(p,&v,@8);'),size2),
+        ('low-prefix',read_case(b'__builtin_memcpy(&v,p,@0x100000002UL);'),size2),
+        ('source-role',b'void f(unsigned char *p){unsigned short v;__builtin_memcpy(p,&@v,2);}\n',
+           'fixed byte store requires & of an unsigned scalar parameter'),
+        ('dest-role',b'unsigned short f(const unsigned char *p,unsigned short v){__builtin_memcpy(&@v,p,2);return v;}\n',
+           'fixed byte copy requires & of a mutable unsigned long local'),
+        ('missing-semicolon',write_case(b'__builtin_memcpy(p,&v,2)')[:-2]+b'@}\n',semi),
+    ]:
+        refused(key,marked,why,mapped=key=='wrong-load-width')
+
+    return dict(fixtures=len(rows)-start_rows,rejects=sum('error'in row for row in rows[start_rows:]),
+                unchangedRejections=len(syntax),rawBytes=len(real16),rawSHA=hash_of(real16),
+                objectSHA=hash_of(raw),objectBytes=len(raw),textBytes=len(text),copyBytes=17,
+                bothCopyInstructions=3,localCalls=2,relocations=0,returnReloadSeparate=True,
+                definedValuePairs=65536,offsetPairs=288,transportTuples=256,registersAndStack=True,
+                fullFrameAndNeighbors=True,selectiveMake=True,workerLinks=len(links)-start_links,
+                matrix=9,pureGcc=4,definedWrongStore=True)
+
+if a.half_baseline:
+    record['half']=half_gate(a.half_baseline.resolve())
 
 for name,payload in [('native',record),('manifest',rows),('links',links)]:
     write(out,{name+'.json':(json.dumps(payload,indent=2)+'\n').encode()})

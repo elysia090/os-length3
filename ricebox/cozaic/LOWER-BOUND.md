@@ -5193,8 +5193,10 @@ measurement or a global lower bound.
 forms of int and long denote the same existing 32-/64-bit scalar
 types. A file-scope scalar typedef may also bind signed or unsigned
 char (8 bits) and short (16 bits), including default-signed short
-and an optional int after short. These four narrow types are
-declaration identities only. Plain char is a different type even
+and an optional int after short. At this stage the four narrow
+types were declaration identities only. Later guarded byte
+pointers and the separate unsigned-short transfer below do not
+follow from the alias proof. Plain char is a different type even
 under an equal-width representation, and is not admitted here.
 Neither new specifier orders, qualifiers, long long nor any narrow
 value/ABI rule is inferred from these spellings.
@@ -5220,8 +5222,9 @@ translation unit. Ordinary declarations still share the typedef
 namespace and tags are independent.
 
 The four narrow identities lie beyond the old maximum pair ID.
-Only the scalar typedef declaration consumes the corresponding
-resolver mode. All runtime consumers, including the alias branch,
+At this admission boundary only the scalar typedef declaration
+consumed the corresponding resolver mode. The original runtime
+consumers, including the alias branch,
 casts, aggregate member declarations and for initializers, stop
 at the same type-use guard before a narrow code can reach layout
 or emission. An already validated struct tag supplies an existing
@@ -6107,11 +6110,12 @@ builtin. One effect chooses between two explicit ordered pairs:
 Resolve each direct identifier once in its own scope. Required
 parameter prefix or local suffix, scalar mode and exact identity
 are checked before constructing the single node. In both
-directions the scalar is nominal unsigned int and literal 4, or
-nominal unsigned long and literal 8. The pointer must be exactly
-the direction's byte type. Matching carriers with distinct types
-does not suffice. No role is itself an address expression.
-W = 4 << full uses the target scalar identity, not host sizeof(long).
+directions the scalar is nominal unsigned short and literal 2,
+unsigned int and literal 4, or unsigned long and literal 8.
+The pointer must be exactly the direction's byte type. Matching
+carriers with distinct types does not suffice. No role is itself
+an address expression. W follows the target object identity,
+not the host's sizeof or the target's ABI argument carrier.
 Only complete already-decoded literal tokens are checked, not
 a low payload, folded expression or runtime size.
 
@@ -6160,19 +6164,20 @@ must be replaced when it differs, and no adjacent bytes
 may change. Each direction has three mandatory observations
 in this model (two reads and one write), attained without
 preclear, LEA, temporary staging or helper call. Load reads the
-full pointer home and one m32/m64 caller value, then stores its
-frame home. Store reads the scalar home into EAX/RAX, the full
-pointer home into RDX and writes one m32/m64 value at RDX.
+full pointer home and one m16/m32/m64 caller value, then stores
+its frame home. Store reads the scalar home into EAX/RAX, the
+full pointer home into RDX and writes one exact m16/m32/m64
+value at RDX.
 One host emitter selects exact width and direction, with no
-extra target branch. Existing disp32 helpers give 15 bytes
-for four-byte copies and 17 bytes for eight-byte copies in
-either direction. Prologues, ABI calls and later load return
+extra target branch. With the disp32 helpers, four-byte
+copies take 15 bytes and two- and eight-byte copies take
+17 bytes in either direction. Prologues, ABI calls and later load return
 reads are separate. Pinned GCC -O0 may use short displacements;
 -O2 inlines the authentic routines and uses the live ABI
 registers for one memory operation before ret. No all-encoding,
 optimizer, host-instruction or wall-time lower bound follows.
 
-**Replay.** test/headers/ld64_copy.py extracts all four actual
+**Replay.** test/headers/ld64_copy.py extracts all six actual
 word.h routines, each existing typedef and typed wrappers, and
 runs strict pinned GCC and actual Chrome Worker objects linked
 against an independent receiver. Preserved ld32/64 objects
@@ -6185,3 +6190,124 @@ protocol or runtime copy. Pinned Make validates dependent-only
 header rebuilds. The failures check preserved owned/raw bytes,
 physical diagnostics and exact previously admitted artifacts.
 See README.md for the predecessor binaries and Worker replay.
+
+## Unsigned short transport and byte copies
+
+The exact `ld16` and `st16` definitions in Ricebox `word.h`
+require both real 2-byte objects and same-nominal arguments
+and returns. No arithmetic or conversion is needed in either
+body or its typed test wrappers. The original 307 bytes, which
+include two actual typedefs and two wrappers, previously failed
+at the first return type. A broader byte or signed-short lane
+does not follow.
+
+**Context before type rank.** Reuse the declared TY_U16 identity
+and existing type/alias resolution. Admit it only for a proven
+function head (not main or a qualified result), a bounded
+parameter/name/delimiter shape, and the ordinary unqualified
+automatic declaration of a scalar without an initializer.
+The existing block/comma and namespace/duplicate rules apply.
+Casts, array/aggregate/global/const/for declarations, ordinary
+assignments, changes and significant operator/statement sinks
+remain closed. The existing arithmetic rank predicates remain
+unchanged. After transparent grouping, the only accepted value
+producers are an already bound A_VAR or an A_CALL with a visible
+exact narrow signature. Exact positional argument and return
+consumers preserve that identity, not all same-width types or
+any assignment conversion. A case such as `return 1;` in a
+short-returning function needs conversion and is still refused.
+C's prototype rules accept ordinary assignment conversion, and
+integer promotions would give signed int for a real U16 operand
+on this target. Neither rule is implemented more broadly by
+this slice. See [WG14 N1570](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf),
+6.3.1.1, 6.5.2.2 and 6.8.6.4.
+
+**Storage and ABI are separate.** Given the existing occupied
+downward frame F, object alignment a and extent e, normalize
+first to F0 = F + ((-F) & (a-1)), then set F' = F0 + e and
+home offset -F'. This is the least extent with the existing
+ordered fixed homes: a smaller padding does not align the
+new home, and a smaller extent does not hold its complete 2, 4
+or 8 bytes. The occupied interval [RBP-F', RBP-F0) is disjoint
+from earlier homes and naturally aligned. Old pair alignment
+is 4; old ordinary dword/arrays remain multiples of four;
+qwords round to eight. If no U16 is stored, F mod 4 is zero
+at every step and these equations reduce exactly to the old
+home and frame sizes, including the fixed cap. Local binding
+rows, resolved storage metadata, outgoing slot count, ABI
+stack alignment and frame cap are unchanged.
+
+Per [x86-64 psABI](https://gitlab.com/x86-psABIs/x86-64-ABI/-/blob/master/x86-64-ABI/low-level-sys-info.tex),
+U16 occupies one INTEGER argument position (the usual six
+registers, then eightbyte stack slots) or the return register.
+Only the low 16 bits belong to the value. The in-register home
+store consumes its exact low 16 bits, and MOVZX reads just m16
+from an incoming stack slot or from a bound home. MOVZX to EAX
+also zeroes the hardware upper bits with no separate mask.
+A same-type call result forwarded without a home is low16-only,
+not a new upper-bit guarantee; the existing outgoing eightbyte
+staging may hold unspecified excess bits and the consumer never
+requires them. No register poisoning or malformed mixed ABI
+tests are used.
+
+**Copy and lower-bound models.** Apply the shared fixed copy
+effect with W=2, not an extra memcpy routine, general address
+operand or result. Load from two defined caller bytes into
+x=b0+256*b1, store its low 16 bits to the exact local; later
+reload or return observes x. Store from the current by-value
+U16 home: write b0=x mod 256, b1=x div 256 to the two defined
+destination bytes with no adjacent store. Change b1 with b0
+fixed, or change the pointer with x fixed, to distinguish each
+required read/write. With current private homes and the
+ordinary explicit single-memory-operand instructions, each
+direction needs two reads and one whole write. Exact target
+witness in the authentic 1096-byte object:
+
+- ld16: `48 8b 85 f8 ff ff ff / 0f b7 00 / 66 89 85 f6 ff ff ff`
+  (17 bytes), then a separate `0f b7 85 f6 ff ff ff` return
+  reload from the chosen home.
+- st16: `0f b7 85 f6 ff ff ff / 48 8b 95 f8 ff ff ff / 66 89 02`
+  (17 bytes). The preceding home store consumes SI, not ESI.
+
+These are architectural two-byte accesses even to a valid
+unaligned caller span. No assumption about cache traffic,
+private-home optimization, runtime speed or compiler wall
+time. With live ABI registers and no externally observed
+private home, pinned GCC -O2 reaches a different floor:
+`movzx eax,WORD PTR [rdi]` for load, `mov WORD PTR [rdi],si`
+for store, then ret. So three is not an unconditional runtime
+instruction minimum. Neither direction extends or reads more
+than its proved object or incoming source. A separate caller
+object may provide both an address and by-value argument,
+or sequential destination ranges may overlap; the callee
+home is distinct and no restrict or address-escape premise
+is needed.
+
+**Production correspondence and replay.** One existing
+binding/type/AST/call path, exact-width frame/load/store
+helpers and the same two resolved copy places. No retained
+type/AST payload field, size normalization pass, second
+lookup path or old fallback for this effect. Compile-time
+checks and emitted host code size do change: this linked
+native build has .text 136302→136599 and .rodata
+20808→21112 bytes; Wasm 163310→162714 bytes (including
+shared emitted helper layout changes). Reserved state,
+61 initial pages, 22 exports and zero imports/growth
+remain unchanged. None of this establishes a compiler
+elapsed-time improvement.
+
+The fixed-copy gate checks exact real source, old CLI and
+actual sandboxed Chrome Worker refusal/held outputs, new
+native/Browser ELF equality and pinned GCC 16.2 links in
+both directions. Replay all 65536 uint16 values with true
+two-byte arrays, offsets and sentinels, narrow ABI register
+and stack slots 7/8, exact adjacent and aligned frame homes,
+effects of nested calls, and defined overlap and by-value
+caller alias. Only the existing compiler declaration scopes
+and value-transfer gates open. Historical separate raw/alias
+prototype cases and conversion rejections retain exact old
+input/receipt, and demonstrate the intentional admission
+or diagnostic transition. Pinned Make rebuilds the one
+dependent object and successful same-Worker edit/reject/
+restore replays hold earlier bytes. No whole-header,
+signed narrow, generic ABI, promotions or arithmetic claim.

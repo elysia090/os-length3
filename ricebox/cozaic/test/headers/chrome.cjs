@@ -1539,7 +1539,7 @@ async function main(){
   const ld64Copy=process.env.LD64_COPY_ORACLE_ARTIFACTS;
   if(ld64Copy){
    const {cases,replay}=preprocessingCases(ld64Copy);
-   const {word,store,...record}=JSON.parse(fs.readFileSync(p.join(ld64Copy,'native.json'),'utf8'));
+   const {word,store,half,...record}=JSON.parse(fs.readFileSync(p.join(ld64Copy,'native.json'),'utf8'));
    const byName=new Map(cases.map(x=>[x.name,x])),objectPaths=new Map();
    const request=(key,hold=false)=>replay(byName.get(key),hold);
    const stock=await request('header',true);
@@ -1585,6 +1585,21 @@ async function main(){
        heldStore.equals(Buffer.from(editStore.owned))||first.text!==restoreStore.text)
      throw Error('fixed store retained stale type/value or lost a prior owned result');
    }
+   if(half){
+    const first=await request('half-header',true);
+    await request('half-wrong-load-width');
+    await request('half-missing-semicolon');
+    await request('half-not-widened');
+    const editHalf=await request('half-edited');
+    await request('ld32');
+    await request('store64');
+    const restoreHalf=await request('half-header');
+    const heldHalf=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+    if(!heldHalf.equals(Buffer.from(first.owned))||!heldHalf.equals(Buffer.from(restoreHalf.owned))||
+       !heldHalf.equals(fs.readFileSync(objectPaths.get('half-original')))||
+       heldHalf.equals(Buffer.from(editHalf.owned))||first.text!==restoreHalf.text)
+     throw Error('fixed halfword lost earlier owned bytes or retained a stale type/value');
+   }
    const links=JSON.parse(fs.readFileSync(p.join(ld64Copy,'links.json'),'utf8'));
    for(const {name,parts,args,status,driver='driver.o',stdout='expected.stdout'} of links){
     const exe=p.join(out,'verify-ld64-copy-'+name);
@@ -1608,6 +1623,11 @@ async function main(){
     source.store=fs.readFileSync(p.join(ld64Copy,'store64/unit.c'),'utf8');
     source.storeWidth=fs.readFileSync(p.join(ld64Copy,'store-invalid-header/subject.h'),'utf8');
     source.storeSemi=fs.readFileSync(p.join(ld64Copy,'store-missing-semicolon/unit.c'),'utf8');
+   }
+   if(half){
+    source.half=fs.readFileSync(p.join(ld64Copy,'half-original/unit.c'),'utf8');
+    source.halfWidth=fs.readFileSync(p.join(ld64Copy,'half-wrong-load-width/subject.h'),'utf8');
+    source.halfSemi=fs.readFileSync(p.join(ld64Copy,'half-missing-semicolon/unit.c'),'utf8');
    }
    const raw=await page.evaluate(async src=>{
     const {instance}=await WebAssembly.instantiateStreaming(fetch('/cozaic.wasm'));
@@ -1653,25 +1673,27 @@ async function main(){
       throw Error('raw mixed-width replay lost old bindings/views');
      receipt.word={sha:accepted,retained:cap,mixedWidths:true};
     }
-    if(src.store){
-     const m=call(src.store);
-     if(!m||e.compiler_error())throw Error('raw store did not compile');
-     const storeHash=await hash(m),stored=await hash(cap);
+    for(const [key,sizeToken,width] of [['store',', 4)',8],['half',',4)',2]]){
+     if(!src[key])continue;
+     const m=call(src[key]);
+     if(!m||e.compiler_error())throw Error('raw copy did not compile: '+key);
+     const accepted=await hash(m),stored=await hash(cap);
+     const wrong=src[key+'Width'],semi=src[key+'Semi'];
      for(const [text,where,reason] of [
-      [src.storeWidth,src.storeWidth.indexOf(', 4)')+2,'fixed byte copy requires literal size 8'],
-      [src.storeSemi,src.storeSemi.lastIndexOf('}'),'expected ; after expression'],
+      [wrong,wrong.indexOf(sizeToken)+sizeToken.length-2,'fixed byte copy requires literal size '+width],
+      [semi,semi.lastIndexOf('}'),'expected ; after expression'],
      ]){
       if(call(text)!==0||e.compiler_error_at()!==where)
-       throw Error('raw store accepted bad syntax or lost first position');
+       throw Error('raw copy accepted bad syntax or lost first position: '+key);
       const at=e.compiler_error();
       if(!at||dec.decode(mem.subarray(at,mem.indexOf(0,at)))!==reason||await hash(cap)!==stored)
-       throw Error('raw store lost previous bytes or changed error');
+       throw Error('raw copy lost previous bytes or changed error: '+key);
      }
      if(call(src.good)!==n||e.compiler_error()||await hash(n)!==sha||
-        call(src.store)!==m||e.compiler_error()||await hash(m)!==storeHash||
+        call(src[key])!==m||e.compiler_error()||await hash(m)!==accepted||
         e.memory.buffer!==buffer||e.compiler_input()!==inAt||e.compiler_output()!==outAt)
-      throw Error('raw load/store replay lost previous object or stable views');
-     receipt.store={sha:storeHash,retained:cap,loadStoreRestored:true};
+      throw Error('raw mixed-width replay lost previous object or stable views: '+key);
+     receipt[key]={sha:accepted,retained:cap,loadStoreRestored:true};
     }
     return receipt;
    },source);
@@ -1679,11 +1701,12 @@ async function main(){
     throw Error('raw fixed copy/old name artifacts differ from Worker/CLI');
    const wordLinks=links.filter(x=>x.driver==='word-driver.o').length;
    const storeLinks=links.filter(x=>x.driver==='store-driver.o').length;
-   if(cases.length!==record.fixtures+(word?.fixtures||0)+(store?.fixtures||0)||
-      links.length-wordLinks-storeLinks!==record.workerLinks||
-      wordLinks!==(word?.workerLinks||0)||storeLinks!==(store?.workerLinks||0))
+   const halfLinks=links.filter(x=>x.driver==='half-driver.o').length;
+   if(cases.length!==record.fixtures+(word?.fixtures||0)+(store?.fixtures||0)+(half?.fixtures||0)||
+      links.length-wordLinks-storeLinks-halfLinks!==record.workerLinks||
+      wordLinks!==(word?.workerLinks||0)||storeLinks!==(store?.workerLinks||0)||halfLinks!==(half?.workerLinks||0))
     throw Error('fixed copy proof coverage differs');
-   const {word:wordRaw,store:storeRaw,...previousRaw}=raw;
+   const {word:wordRaw,store:storeRaw,half:halfRaw,...previousRaw}=raw;
    results.fixedLocalCopy={...record,workerLinked:record.workerLinks,heldAcrossRejectAndRestore:true,raw:previousRaw};
    if(word){
     if(wordRaw.sha!==h(fs.readFileSync(objectPaths.get('ld32'))))
@@ -1694,6 +1717,11 @@ async function main(){
     if(storeRaw.sha!==h(fs.readFileSync(objectPaths.get('store64'))))
      throw Error('raw store object differs from actual Worker/CLI');
     results.fixedStore={...store,workerLinked:storeLinks,heldAcrossRejectAndRestore:true,raw:storeRaw};
+   }
+   if(half){
+    if(halfRaw.sha!==h(fs.readFileSync(objectPaths.get('half-original'))))
+     throw Error('raw halfword object differs from actual Worker/CLI');
+    results.fixedHalfCopy={...half,workerLinked:halfLinks,heldAcrossRejectAndRestore:true,raw:halfRaw};
    }
   }
   const longLong=process.env.LP64_LONG_LONG_ORACLE_ARTIFACTS;

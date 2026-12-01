@@ -123,6 +123,7 @@ python3 ricebox/cozaic/test/headers/macro_splices.py \
 python3 ricebox/cozaic/test/headers/lp64_transport.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --typedef-baseline /path/to/pre-scalar-typedefs/cozaic \
+  --half-baseline /path/to/pre-unsigned-short-transport/cozaic \
   --results "$out/lp64"
 python3 ricebox/cozaic/test/headers/lp64_compare.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
@@ -185,6 +186,7 @@ python3 ricebox/cozaic/test/headers/ld64_copy.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-ld64-copy/cozaic \
   --ld32-baseline /path/to/pre-ld32-copy/cozaic \
   --store-baseline /path/to/pre-fixed-store/cozaic \
+  --half-baseline /path/to/pre-unsigned-short-transport/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/ld64-copy"
 python3 ricebox/cozaic/test/headers/lp64_unary_sign.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
@@ -345,9 +347,10 @@ One file-scope `typedef` declarator can name `int`, `unsigned int`,
 earlier scalar typedef. The admitted sign-first and optional trailing
 `int` spellings name the same identity at each rank. File-scope scalar typedefs can also record distinct
 signed/unsigned `char` and `short` types, including alias chains.
-Those narrow types cannot be used for values, objects, parameters,
-returns, casts or aggregate fields. This does not add plain `char`,
-narrow layouts or promotions. The complete pinned
+Separate from the bounded unsigned-short transport below, these
+are typedef-only identities. None of the narrow types is admitted
+for casts or aggregate fields, and there are no narrow arithmetic
+promotions or plain `char` scalar objects. The complete pinned
 `stdint.h` now compiles a real client using its existing-width
 `uint32_t`, `uint64_t` and integer constant macros, with unchanged
 32/64-bit SysV behavior. This is not compilation of every client or
@@ -403,14 +406,22 @@ places as a whole discarded expression statement. For a load,
 local from an exact `const unsigned char *` parameter. For a store,
 `__builtin_memcpy(parameter, &scalar, width)` writes through an
 exact `unsigned char *` parameter from a by-value scalar
-parameter. In both directions the scalar is an `unsigned int`
-paired with a literal 4, or an `unsigned long` paired with a
-literal 8. The caller supplies exactly that many live readable
-or writable bytes, including unaligned input. No general
-address-taking, pointer result, computed length, other width,
-arbitrary write or runtime copy library is admitted.
-This builds the intact `ld32`, `ld64`, `st32` and `st64` definitions
-from Ricebox `word.h`, not the whole header.
+parameter. In both directions the scalar is `unsigned short`
+with literal 2, `unsigned int` with literal 4, or `unsigned long`
+with literal 8. The caller supplies at least that many live
+readable or writable bytes, including at unaligned addresses.
+No general address-taking, pointer result, computed length,
+other width, arbitrary write or runtime copy library is admitted.
+The exact `ld16`, `ld32`, `ld64`, `st16`, `st32` and `st64`
+definitions compile, not the whole Ricebox `word.h`.
+
+`unsigned short` can also be used as an unqualified uninitialized
+automatic scalar and in a declared, exact same-type argument or
+return (not `main`). It occupies a real two-byte object and uses
+only the low 16 bits of its existing SysV argument/result carrier.
+Initializers, casts, promotions, assignments, binary/unary operators,
+for declarations and arbitrary value contexts for that type remain
+outside this slice.
 
 The opaque forwarding slice admits the unchanged `pp_macro_error` body with an
 external test bridge, not the whole preprocessor module. The unchanged

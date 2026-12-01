@@ -15,6 +15,7 @@ for name in ('compiler','reference-root','results'):
     p.add_argument('--'+name,type=Path,required=True)
 p.add_argument('--baseline',type=Path)
 p.add_argument('--typedef-baseline',type=Path,help='also check complete pinned stdint.h with the pre-change compiler')
+p.add_argument('--half-baseline',type=Path,help='preserve exact pre-U16 typedef-only controls')
 args=p.parse_args()
 cozaic,root,out=map(Path.resolve,(args.compiler,args.reference_root,args.results))
 env={**os.environ,'LC_ALL':'C'}
@@ -313,6 +314,24 @@ driver.o: driver.c
         row.update(phase='object',error=dict(file=where,line=line,column=col,reason=why))
         results.append(row)
         return w
+    def old_half(w,old_marked,*,where='types.h',include=False):
+        prior=w/'pre-half'
+        orig=old_marked.replace(b'@',b'')
+        assert (w/where).read_bytes()==orig
+        files={where:orig,'unit.o':original,'unit.d':dep}
+        if where=='types.h':files['unit.c']=(w/'unit.c').read_bytes()
+        if include:files.update(pinned)
+        inputs(prior,files)
+        mark=old_marked.index(b'@')
+        line=old_marked[:mark].count(b'\n')+1
+        col=mark-old_marked.rfind(b'\n',0,mark)
+        result=run([args.half_baseline.resolve(),*(options if include else []),'-c','unit.c','-MMD'],
+                   prior,expected=1,settings=strict)
+        assert not result.stdout and result.stderr==f'{where}:{line}:{col}: error: {narrow}\n'.encode()
+        assert (prior/'unit.o').read_bytes()==original and (prior/'unit.d').read_bytes()==dep
+        assert not list(prior.glob('.cozaic-*.tmp'))
+        (prior/'old.err').write_bytes(result.stderr)
+
     declared=b'typedef unsigned short N;\r\n'
     for name,sample in [
         ('return',b'@TYPE f(void){return 1;}'),('argument',b'int f(@TYPE n){return n;}'),
@@ -324,8 +343,26 @@ driver.o: driver.c
         ('pair-comma',b'struct T {@TYPE x,y;};int f(void){return 0;}'),
         ('pair-second',b'struct T {int x;@TYPE y;};int f(void){return 0;}')]:
         for label,spelling in [('alias',b'N'),('raw',b'unsigned short')]:
-            reject(name+'-'+label,declared+sample.replace(b'TYPE',spelling)+b'\r\n',narrow,header=True)
-    reject('stock-live-narrow',unit+b'@uint16_t bad(void){return 1;}\n',narrow,extra=pinned,include=True)
+            name_id=name+'-'+label
+            old_marked=declared+sample.replace(b'TYPE',spelling)+b'\r\n'
+            if args.half_baseline and name in ('return','argument','prototype'):
+                data=old_marked.replace(b'@',b'')
+                if name=='prototype':
+                    w=accepted(name_id,b'#include "types.h"\n',{'types.h':data})
+                else:
+                    marked=data.replace(b';}',b'@;}')
+                    reason='expected matching unsigned short value' if name=='return' else 'expected an integer value'
+                    w=reject(name_id,marked,reason,header=True)
+                old_half(w,old_marked)
+            else:
+                reject(name_id,old_marked,narrow,header=True)
+    old_stock=unit+b'@uint16_t bad(void){return 1;}\n'
+    if args.half_baseline:
+        w=reject('stock-live-narrow',unit+b'uint16_t bad(void){return 1@;}\n',
+                 'expected matching unsigned short value',extra=pinned,include=True)
+        old_half(w,old_stock,where='unit.c',include=True)
+    else:
+        reject('stock-live-narrow',old_stock,narrow,extra=pinned,include=True)
     reject('full-new-typedef',table+b'typedef unsigned short @More;\n'+code,'too many typedef names')
     for tag,spelling in [('sign',b'unsigned char'),('width',b'signed short')]:
         reject('conflict-'+tag,b'typedef signed char N;\ntypedef '+spelling+b' @N;\n'+code,

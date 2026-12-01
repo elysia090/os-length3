@@ -25,8 +25,8 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
 
 /* Target LP64, independent of the C host. Runtime integers encode
  * (rank << 1) | unsigned; long and long long share width, not identity.
- * Pairs, declaration-only narrow identities and the opaque
- * parameter types occupy disjoint ranges. */
+ * Pairs, narrow identities and opaque parameter types occupy
+ * disjoint ranges; unsigned short has exact transport only. */
 enum { TY_INT=0,TY_UINT,TY_LONG,TY_ULONG,TY_LLONG,TY_ULLONG,TY_VOID,TY_PAIR,
        TY_S8=TY_PAIR+LIM_PAIR,TY_U8,TY_S16,TY_U16,TY_PCONST_CHAR,TY_PCONST_UCHAR,TY_PUCHAR };
 enum { T_END=0,T_ID=256,T_NUMBER,T_INT,T_UNSIGNED,T_VOID,T_RETURN,T_IF,T_ELSE,T_WHILE,T_FOR,T_CONST,
@@ -296,7 +296,11 @@ static int opaque_pointer(U32 type){return type-TY_PCONST_CHAR<=TY_PUCHAR-TY_PCO
 /* SysV carrier width does not give a pointer integer rank or operations. */
 static int qword_scalar(U32 type){return wide_integer(type)||opaque_pointer(type);}
 static int qword_object(U32 type){return qword_scalar(type)||agg(type);}
+static U32 object_bytes(U32 type){return type==TY_U16?2u:4u<<qword_object(type);}
 static int names(U32 a,U32 b){return same(tok[a].offset,tok[a].len,tok[b].offset,tok[b].len);}
+static int main_name(U32 name){
+    return tok[name].len==4&&word_equal(source+tok[name].offset,"main",4);
+}
 static U32 tag_type(U32 use){
     for(U32 i=0;i<ntags;i++){
         const U32 tag=tags[i].name;
@@ -338,15 +342,16 @@ static U32 scalar_type(U32 k,U32 start){
     take(T_INT);
     return uns?TY_UINT:TY_INT;
 }
-/* One bounded tail for both qualified and unqualified parameters.
- * Each lookahead follows a live token; no star at the sentinel.
+/* Each lookahead follows a live token. Share the same bounded
+ * optional name/delimiter with both pointer and halfword parameters.
  * LOWER-BOUND.md, Opaque byte pointer parameters. */
+static int plain_parameter_tail(U32 at){
+    U32 tail=tok[at].kind;
+    if(tail==T_ID)tail=tok[at+1].kind;
+    return tail==','||tail==')';
+}
 static U32 pointer_parameter_tail(U32 star){
-    if(tok[star].kind!='*')return 0;
-    const U32 next=star+1;
-    U32 tail=tok[next].kind;
-    if(tail==T_ID)tail=tok[next+1].kind;
-    return tail==','||tail==')'?next:0;
+    return tok[star].kind=='*'&&plain_parameter_tail(star+1)?star+1:0;
 }
 static U32 const_pointer_parameter(void){
     const U32 base=pos,k=cur();
@@ -360,7 +365,10 @@ static U32 const_pointer_parameter(void){
     if(k==T_ID&&alias_type(base)!=TY_U8)return NO_TYPE;
     pos=next;return ty;
 }
-enum TypeUse { TYPE_VALUE, TYPE_VALUE_OR_VOID, TYPE_SCALAR_TYPEDEF, TYPE_FUNCTION_PARAMETER };
+static const char narrow_decl[]="narrow integer types are supported only in scalar typedef declarations";
+static const char half_match[]="expected matching unsigned short value";
+static const char half_visible[]="unsigned short transport requires a visible function declaration";
+enum TypeUse { TYPE_VALUE, TYPE_VALUE_OR_VOID, TYPE_SCALAR_TYPEDEF, TYPE_FUNCTION_PARAMETER, TYPE_LOCAL_OBJECT };
 static U32 type_using(enum TypeUse use,U32 hint){
     const U32 start=pos;
     U32 target=NO_TYPE;
@@ -387,14 +395,21 @@ static U32 type_using(enum TypeUse use,U32 hint){
         }
     }
     if(target==NO_TYPE){fail(tok[pos].offset,"expected int, unsigned int, or declared type name");return TY_INT;}
-    /* Keep narrow values out of the ABI. The exact U8 scalar identity
-     * may form an opaque parameter only with the shared pointer tail. */
+    /* U16 opens only an exact typed result/parameter or an automatic
+     * object. It never enters the arithmetic integer rank domain.
+     * U8 still only forms an opaque parameter with the shared tail.
+     * LOWER-BOUND.md, Unsigned short transport and byte copies. */
     if(use!=TYPE_SCALAR_TYPEDEF&&narrow_scalar(target)){
-        if(use==TYPE_FUNCTION_PARAMETER&&target==TY_U8){
+        if(target==TY_U16){
+            if(use==TYPE_LOCAL_OBJECT||
+               (use==TYPE_FUNCTION_PARAMETER&&plain_parameter_tail(pos))||
+               (use==TYPE_VALUE_OR_VOID&&cur()==T_ID&&tok[pos+1].kind=='('))
+                return target;
+        }else if(use==TYPE_FUNCTION_PARAMETER&&target==TY_U8){
             const U32 next=pointer_parameter_tail(pos);
             if(next){pos=next;return TY_PUCHAR;}
         }
-        fail(tok[start].offset,"narrow integer types are supported only in scalar typedef declarations");return TY_INT;
+        fail(tok[start].offset,narrow_decl);return TY_INT;
     }
     return target;
 }
@@ -656,15 +671,18 @@ static U32 declarations(void){
         }
         const U32 ty=type(TYPE_VALUE_OR_VOID),name=need(T_ID,"expected declaration name");
         if(errmsg)goto reject_head;
+        if(ty==TY_U16&&(readonly||main_name(name))){
+            fail(tok[type_at].offset,narrow_decl);goto reject_head;
+        }
         if(!take('(')){
             if(local){fail(tok[name].offset,"static inline requires a function definition");goto reject_head;}
             data_decl(name,ty,readonly,ext);continue;
         }
         if(local){
-            if(ty!=TY_VOID&&!value_integer(ty)){
+            if(ty!=TY_VOID&&ty!=TY_U16&&!value_integer(ty)){
                 fail(tok[type_at].offset,"static inline functions require a scalar or void return");goto reject_head;
             }
-            if(tok[name].len==4&&word_equal(source+tok[name].offset,"main",4)){
+            if(main_name(name)){
                 fail(tok[name].offset,"static inline main is outside subset");goto reject_head;
             }
         }
@@ -676,14 +694,14 @@ static U32 declarations(void){
             if(n>=LIM_ARGS){fail(tok[pos].offset,"too many parameters");break;}
             const U32 param_at=pos;
             pt[n]=type(TYPE_FUNCTION_PARAMETER);pn[n]=cur()==T_ID?pos++:0;
-            if(opaque_pointer(pt[n])&&tok[name].len==4&&word_equal(source+tok[name].offset,"main",4)){
-                fail(tok[param_at].offset,pt[n]==TY_PCONST_CHAR?
+            if((pt[n]==TY_U16||opaque_pointer(pt[n]))&&main_name(name)){
+                fail(tok[param_at].offset,pt[n]==TY_U16?narrow_decl:pt[n]==TY_PCONST_CHAR?
                      "const char * parameters are outside the main entry-point subset":
                      pt[n]==TY_PCONST_UCHAR?
                      "const unsigned char * parameters are outside the main entry-point subset":
                      "unsigned char * parameters are outside the main entry-point subset");break;
             }
-            if(local&&!value_integer(pt[n])&&!opaque_pointer(pt[n])){
+            if(local&&pt[n]!=TY_U16&&!value_integer(pt[n])&&!opaque_pointer(pt[n])){
                 fail(tok[param_at].offset,"static inline functions require scalar parameters");break;
             }
             if(!errmsg&&pn[n]&&!unshadowed(pn[n]))break;
@@ -769,10 +787,16 @@ static U32 define(Build*x,U32 name,U32 ty,U32 count,U32 base,int readonly){
     for(U32 j=base;j<x->vn;j++)if(names(x->v[j].name,name)){fail(tok[name].offset,"duplicate variable");return 0;}
     if(agg(ty)&&count){fail(tok[name].offset,"arrays of pairs are not supported");return 0;}
     if(wide_integer(ty)&&count){fail(tok[name].offset,"arrays of 64-bit integers are outside scalar transport");return 0;}
-    const U32 words=count?count:qword_object(ty)?2u:1u;
-    const U32 frame=qword_scalar(ty)?(x->frame+7u)&~7u:x->frame;
-    if(words>2048u||frame+words*4u>32768u){fail(tok[name].offset,"automatic array frame exceeds capacity");return 0;}
-    x->frame=frame+words*4u;
+    const U32 width=object_bytes(ty);
+    const U32 mask=qword_scalar(ty)?7u:width==2u?1u:3u;
+    const U32 frame=(x->frame+mask)&~mask;
+    /* F and the extent give one naturally aligned, disjoint home.
+     * No halfword means F stays 4-aligned, hence the old locations.
+     * LOWER-BOUND.md, Unsigned short transport and byte copies. */
+    if(count>2048u||frame+(count?count*4u:width)>32768u){
+        fail(tok[name].offset,"automatic array frame exceeds capacity");return 0;
+    }
+    x->frame=frame+(count?count*4u:width);
     /* The extent is no longer needed after allocation. Store the
      * complete mode even when this binding reuses a metadata slot.
      * LOWER-BOUND.md, Initialized automatic const scalars. */
@@ -793,25 +817,26 @@ static void integer_scalar(U32 n){
 }
 static void matches(U32 n,U32 ty){
     if(!n)return;
-    if(agg(ty)){
-        if(ast[n].ty!=ty)fail(tok[pos].offset,"expected matching pair type");
+    if(ty==TY_U16||agg(ty)){
+        if(ast[n].ty!=ty)fail(tok[pos].offset,ty==TY_U16?half_match:"expected matching pair type");
     }else integer_scalar(n);
 }
 static void matches_argument(U32 n,const Fn*f,U32 i,U32 call_site){
     const U32 ty=f->pty[i];
-    if(!opaque_pointer(ty)){matches(n,ty);return;}
+    if(ty!=TY_U16&&!opaque_pointer(ty)){matches(n,ty);return;}
     if(!n||errmsg)return;
     /* The completed Fn table alone does not establish source visibility.
      * Matching the nominal type requires no conversion or extra value read. */
-    if(f->name>call_site)fail(tok[call_site].offset,"pointer forwarding requires a visible function declaration");
-    else if(ast[n].ty!=ty)fail(tok[pos].offset,ty==TY_PCONST_CHAR?
+    if(f->name>call_site)
+        fail(tok[call_site].offset,ty==TY_U16?half_visible:"pointer forwarding requires a visible function declaration");
+    else if(ast[n].ty!=ty)fail(tok[pos].offset,ty==TY_U16?half_match:ty==TY_PCONST_CHAR?
                              "expected matching const char * argument":
                              ty==TY_PCONST_UCHAR?"expected matching const unsigned char * argument":
                              "expected matching unsigned char * argument");
 }
 static int writable(U32 n){
     const N *v=ast+n;
-    return !v->op&&!opaque_pointer(v->ty)&&(v->kind==A_VAR||v->kind==A_INDEX||
+    return !v->op&&v->ty!=TY_U16&&!opaque_pointer(v->ty)&&(v->kind==A_VAR||v->kind==A_INDEX||
            (v->kind==A_DATA&&!data[v->value].readonly)||
            (v->kind==A_MEMBER&&ast[v->ast1].kind==A_VAR));
 }
@@ -879,7 +904,7 @@ static int copy_place(Build*x,int local,U32 pointer){
      * later bindings. A place is not a source-valued pointer. */
     if(i<0||((U32)i>=x->f->nparam)!=local||x->v[i].mode!=VAR_SCALAR)return -1;
     const U32 ty=x->v[i].ty;
-    if(pointer==NO_TYPE?(ty!=TY_UINT&&ty!=TY_ULONG):ty!=pointer)return -1;
+    if(pointer==NO_TYPE?(ty!=TY_U16&&ty!=TY_UINT&&ty!=TY_ULONG):ty!=pointer)return -1;
     ++pos;
     return i;
 }
@@ -904,13 +929,14 @@ static U32 copy_arguments(Build*x,U32 name){
     const int src=copy_place(x,0,load?TY_PCONST_UCHAR:NO_TYPE);
     if(src<0)return copy_failure(prior,source_error);
     if(!take(','))return copy_failure(prior,"expected , after fixed byte copy source");
-    const int full=x->v[load?dst:src].ty==TY_ULONG;
+    const U32 width=object_bytes(x->v[load?dst:src].ty);
     const Tok *size=tok+pos;
     const U32 kind=size->kind;
     /* Only complete literal payloads: the T_HEX64 prefix is not a value. */
-    if((!number_kind(kind)&&kind-T_LONG_NUMBER>=WIDE_TYPES)||size->value!=(4u<<full))
-        return copy_failure(prior,full?"fixed byte copy requires literal size 8":
-                                       "fixed byte copy requires literal size 4");
+    if((!number_kind(kind)&&kind-T_LONG_NUMBER>=WIDE_TYPES)||size->value!=width)
+        return copy_failure(prior,width==8u?"fixed byte copy requires literal size 8":
+                                  width==4u?"fixed byte copy requires literal size 4":
+                                            "fixed byte copy requires literal size 2");
     ++pos;
     if(!take(')'))return copy_failure(prior,"expected ) after fixed byte copy arguments");
     /* TY_VOID is only a nonvalue fence. The C builtin returns a pointer,
@@ -958,8 +984,11 @@ static U32 primary(Build*x){
             }else{
                 /* Fn order comes from the declaration pass; a later local
                  * definition is not a declaration visible at this use. */
-                if(fn[f].definition==FN_LOCAL_DEF&&fn[f].name>k){
-                    fail(tok[k].offset,"static inline function is not yet visible");return 0;
+                if(fn[f].name>k){
+                    if(fn[f].definition==FN_LOCAL_DEF){
+                        fail(tok[k].offset,"static inline function is not yet visible");return 0;
+                    }
+                    if(fn[f].ty==TY_U16){fail(tok[k].offset,half_visible);return 0;}
                 }
                 U32 a[LIM_ARGS],ac=0;
                 if(!take(')')){do{if(ac==LIM_ARGS){fail(tok[k].offset,"too many call arguments");break;}a[ac]=expression(x,1);if(ac<fn[f].nparam)matches_argument(a[ac],fn+f,ac,k);++ac;}while(!errmsg&&take(','));
@@ -1140,13 +1169,25 @@ static void pop(Build*x,Buf*b,U32 r){
     put(b,0x58+(r&7u));
     if(!x->sp)fail(0,"unbalanced internal stack");else --x->sp;
 }
-static void frame_store(Buf*b,U32 r,U32 disp,int full){
-    if(full||r>=8u)put(b,0x40u|(full?8u:0u)|(r>=8u?4u:0u));
-    op2(b,0x89,0x85|((r&7u)<<3));le32(b,disp);
+/* The homes and fixed byte effects share exact architectural widths.
+ * A halfword read sets EAX without reading a neighboring byte; the
+ * operand-size prefix precedes any register-extension prefix.
+ * LOWER-BOUND.md, Unsigned short transport and byte copies. */
+static void scalar_store(Buf*b,U32 r,U32 operand,U32 width){
+    if(width==2u)put(b,0x66);
+    if(width==8u||r>=8u)put(b,0x40u|(width==8u?8u:0u)|(r>=8u?4u:0u));
+    op2(b,0x89,operand|((r&7u)<<3));
 }
-static void frame_load(Buf*b,U32 disp,int full,int sign){
-    if(full||sign)put(b,0x48);
-    op2(b,sign?0x63:0x8b,0x85);le32(b,disp);
+static void accumulator_load(Buf*b,U32 operand,U32 width,int sign){
+    if(width==2u){op3(b,0x0f,0xb7,operand);return;}
+    if(width==8u||sign)put(b,0x48);
+    op2(b,sign?0x63:0x8b,operand);
+}
+static void frame_store(Buf*b,U32 r,U32 disp,U32 width){
+    scalar_store(b,r,0x85,width);le32(b,disp);
+}
+static void frame_load(Buf*b,U32 disp,U32 width,int sign){
+    accumulator_load(b,0x85,width,sign);le32(b,disp);
 }
 static U32 abi_reg(U32 i){static const U8 regs[]={7,6,2,1,8,9};return regs[i];}
 static void boolcc(Buf*b,U32 k){op3(b,0x0f,k,0xc0);op3(b,0x0f,0xb6,0xc0);}
@@ -1215,7 +1256,7 @@ static void emit_as(Build*x,Buf*b,U32 id,U32 to,U32 depth,int word_result){
     /* Low projection of our nonvolatile slot is a dword load. Fold
      * widening into that same load: MOV zero-extends, MOVSXD sign-extends. */
     if((widen||narrow)&&n->kind==A_VAR){
-        frame_load(b,x->v[n->value].offset,0,widen&&from==TY_INT);return;
+        frame_load(b,x->v[n->value].offset,4,widen&&from==TY_INT);return;
     }
     if(widen&&n->kind==A_CONST){
         if(from==TY_INT&&(n->value>>31)){
@@ -1264,9 +1305,10 @@ static void address(Build*x,Buf*b,U32 id,U32 depth){
     else op3(b,0x48,0x8d,0x95);
     le32(b,v->offset); /* lea rdx,[rbp (+rax*4) + disp32] */
 }
-/* AMD64 integer stack calls use eight-byte slots. We reserve once before
- * evaluating, keep the established source-order evaluation, and then pop the
- * assigned register slots, leaving the spilled args at increasing addresses. */
+/* AMD64 integer stack calls use eight-byte slots. Reserve once, evaluate
+ * in the established order, and pop the register slots. A narrow result
+ * forwarded as the same type needs only the specified low bits, even
+ * when this carrier reserves a whole slot. */
 static void call_stack(Build*x,Buf*b,U32 words,int reserve){
     if(!words)return;
     U32 n=8u*words;
@@ -1314,7 +1356,7 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
          * LOWER-BOUND.md, Explicit integer width casts. */
         emit_as(x,b,a,n->ty,depth,1);return;
     case A_VAR:
-        frame_load(b,x->v[n->value].offset,qword_object(n->ty),0);return;
+        frame_load(b,x->v[n->value].offset,object_bytes(n->ty),0);return;
     case A_MEMBER:
         if(ast[a].kind==A_VAR){address(x,b,id,depth);op2(b,0x8b,0x02);}
         else{
@@ -1432,14 +1474,19 @@ static void resolve(Buf*b,U32 head,U32 at){
         U32 next=read32(b->p+head);branch_to(b,head,at);head=next;
     }
 }
-static void decl_stmt(Build*x,Buf*b,U32 base,U32 hint){
+static void decl_stmt(Build*x,Buf*b,U32 base,U32 hint,enum TypeUse use){
     const int readonly=hint==TYPE_KEYWORD&&take(T_CONST);
-    const U32 type_at=pos,ty=readonly?type(TYPE_VALUE):type_using(TYPE_VALUE,hint);
+    const U32 type_at=pos,ty=readonly?type(TYPE_VALUE):type_using(use,hint);
     if(readonly&&!value_integer(ty)){
         fail(tok[type_at].offset,"const local requires a scalar integer type");return;
     }
     do {
-        U32 name=need(T_ID,"expected variable name"),count=0;
+        U32 name=pos,count=0;
+        if(!take(T_ID)){
+            fail(ty==TY_U16?tok[type_at].offset:tok[name].offset,
+                 ty==TY_U16?narrow_decl:"expected variable name");return;
+        }
+        if(ty==TY_U16&&cur()!=','&&cur()!=';'){fail(tok[type_at].offset,narrow_decl);return;}
         if(errmsg||!unshadowed(name))return;
         if(take('[')){
             if(readonly){fail(tok[pos-1].offset,"const local arrays are outside subset");return;}
@@ -1456,7 +1503,7 @@ static void decl_stmt(Build*x,Buf*b,U32 base,U32 hint){
         if(take('=')){
             if(count){fail(tok[name].offset,"array initializers are not supported");return;}
             na=0;U32 n=agg(ty)&&cur()=='{'?pair_values(x,ty):expression(x,1);matches(n,ty);
-            emit_as(x,b,n,ty,0,0);frame_store(b,0,x->v[val].offset,qword_object(ty));
+            emit_as(x,b,n,ty,0,0);frame_store(b,0,x->v[val].offset,object_bytes(ty));
         }else if(readonly){
             fail(tok[name].offset,"const local requires an initializer");return;
         }
@@ -1486,17 +1533,19 @@ static void expr_stmt(Build*x,Buf*b,int statement_end){
          * to the caller's bytes. LOWER-BOUND.md, Fixed-width byte copies. */
         const Var *dst=x->v+effect->value,*src=x->v+effect->ast1;
         const int store=dst->ty==TY_PUCHAR;
-        const int full=(store?src:dst)->ty==TY_ULONG;
-        frame_load(b,src->offset,store?full:1,0);
+        const U32 width=object_bytes((store?src:dst)->ty);
+        frame_load(b,src->offset,store?width:8u,0);
         if(store){
             op3(b,0x48,0x8b,0x95);le32(b,dst->offset); /* mov rdx,[rbp+disp32] */
-            word_op(b,0x89,0x02,full); /* mov [rdx],eax/rax */
+            scalar_store(b,0,0x02,width); /* mov [rdx],ax/eax/rax */
         }else{
-            word_op(b,0x8b,0x00,full); /* mov eax/rax,[rax] */
-            frame_store(b,0,dst->offset,full);
+            accumulator_load(b,0x00,width,0);
+            frame_store(b,0,dst->offset,width);
         }
         return;
     }
+    if(n&&ast[n].ty==TY_U16)
+        fail(tok[pos].offset,"unsigned short values require an exact argument or return context");
     if(n&&opaque_pointer(ast[n].ty))
         fail(tok[pos].offset,ast[n].ty==TY_PCONST_CHAR?
              "const char * values may only be forwarded as call arguments":
@@ -1517,7 +1566,7 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
     const U32 hint=type_hint();
     if(hint!=NO_TYPE){
         if(!allow_decl){fail(tok[pos].offset,"use a block for declarations");return;}
-        decl_stmt(x,b,scope_base,hint);return;
+        decl_stmt(x,b,scope_base,hint,TYPE_LOCAL_OBJECT);return;
     }
     if(cur()==T_TYPEDEF){fail(tok[pos].offset,"only file-scope typedef declarations are supported");return;}
     if(cur()==T_ENUM){fail(tok[pos].offset,"only file-scope enum definitions are supported");return;}
@@ -1541,7 +1590,7 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
         need('(',"expected loop header");
         if(for_loop){
             const U32 init=type_hint();
-            if(init!=NO_TYPE)decl_stmt(x,b,restore,init);
+            if(init!=NO_TYPE)decl_stmt(x,b,restore,init,TYPE_VALUE);
             else{if(cur()!=';')expr_stmt(x,b,0);need(';',"expected first ; in for");}
         }
         U32 cond_at=b->n,skip=NO_PATCH;
@@ -1589,17 +1638,17 @@ static void body(Fn*f){
     op4(b,0x55,0x48,0x89,0xe5);op3(b,0x48,0x81,0xec);U32 frame=hole(b);
     for(U32 i=0;i<f->nparam;i++){
         U32 v=define(&x,f->param[i],f->pty[i],0,0,0);
-        const int full=qword_object(f->pty[i]);
-        if(i<ABI_REG_ARGS)frame_store(b,abi_reg(i),x.v[v].offset,full);
+        const U32 width=object_bytes(f->pty[i]);
+        if(i<ABI_REG_ARGS)frame_store(b,abi_reg(i),x.v[v].offset,width);
         else {
-            frame_load(b,16u+8u*(i-ABI_REG_ARGS),full,0);
-            frame_store(b,0,x.v[v].offset,full);
+            frame_load(b,16u+8u*(i-ABI_REG_ARGS),width,0);
+            frame_store(b,0,x.v[v].offset,width);
         }
     }
     statement(&x,b,0,0,0);
     if(pos!=f->end||x.sp)fail(tok[pos].offset,"incomplete function body");
     if(f->ty==TY_VOID)end_function(b);
-    else if(tok[f->name].len==4&&word_equal(source+tok[f->name].offset,"main",4)){imm(b,0);end_function(b);}
+    else if(main_name(f->name)){imm(b,0);end_function(b);}
     else op2(b,0x0f,0x0b); /* Missing required value, if executed, is outside contract. */
     patch32(b,frame,(x.frame+15u)&~15u);
     f->code_end=b->n;
