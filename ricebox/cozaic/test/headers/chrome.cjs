@@ -438,6 +438,12 @@ async function main(){
                          excludedSignedOverflowPairs:record.signedOverflowPairsNotExecuted,
                          ageCases:record.ageCases,turnCases:record.turnCases,operationWidths:record.opWidths};
   }
+  const literal=process.env.LP64_LITERAL_ORACLE_ARTIFACTS;
+  if(literal){
+   const {receipts,record}=await replayLP64(literal,'lp64_literal_suffix');
+   results.lp64LiteralSuffix={...receipts,forms:record.literalForms,checks:record.valueAndTypeChecks,
+                              alignCases:record.alignCases,dfaCases:record.dfaCases};
+  }
   const checkEnumHeader=async()=>{
    const artifacts=process.env.ENUM_ORACLE_ARTIFACTS;
    if(!artifacts)return;
@@ -831,7 +837,7 @@ async function main(){
                     'invalid digit in octal integer literal',{file:'bad.h',line:2,column:20}],
    octalOverflow:[[['main.c','int f(void){return 040000000000;}\n']],
                    'integer literal outside 32-bit subset',{file:'main.c',line:1,column:20}],
-   octalLongSuffix:[[['main.c','int f(void){return 0777UL;}\n']],
+   octalLongSuffix:[[['main.c','int f(void){return 0777ULL;}\n']],
                      'integer literal outside 32-bit subset',{file:'main.c',line:1,column:20}],
    typedefConflict:[[['main.c','#include "bad.h"\n'],['bad.h','typedef int T;\ntypedef unsigned T;\n']],
                      'conflicting typedef types',{file:'bad.h',line:2,column:18}],

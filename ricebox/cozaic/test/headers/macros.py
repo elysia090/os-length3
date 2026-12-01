@@ -1582,7 +1582,7 @@ int main(void) {{
     assert (w/'flag.o').read_bytes()==(w/'literal.o').read_bytes()
     kept=[(w/file).read_bytes() for file in ('base8.o','base8.d')]
     invalid_octal=('08','09U','000900U','0778','089u')
-    wider_octal=('040000000000','0777l','0777ul','01LL','010UL')
+    wider_octal=('040000000000','040000000000l','040000000000ul','01LL','010ULL')
     for lit in (*invalid_octal,*wider_octal,'040000000000'+'7'*32768,'0x100000000'):
         (w/'base8.c').write_text(f'unsigned bad(void){{return {lit};}}\n')
         x=run(cozaic+['-c','base8.c','-MMD'],w,status=1,settings=clean)

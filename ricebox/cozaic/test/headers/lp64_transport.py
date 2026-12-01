@@ -142,7 +142,7 @@ driver.o: driver.c
         ('array','long f(long x){long @a[2];return x;}', 'arrays of 64-bit integers',0),
         ('global','long @x=1;', 'only int/unsigned scalar global data is supported',0),
         ('pair','struct Words { long @wide; int narrow; };', 'pair members must be two',0),
-        ('suffix','long f(void){return @1L;}', 'integer literal outside 32-bit subset',0),
+        ('suffix','long f(void){return @1LL;}', 'integer literal outside 32-bit subset',0),
         ('long-long','long @long f(void){return 1;}', 'expected declaration name',0),
         ('keyword','int @long=1;', 'expected declaration name',1),
         ('parameter-type','long f(unsigned long);long @f(long x){return x;}',

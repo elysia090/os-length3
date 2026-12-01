@@ -29,11 +29,11 @@ enum { TY_INT=0,TY_UINT=1,TY_LONG=2,TY_ULONG=3,TY_VOID=4,TY_PAIR=5 };
 enum { T_END=0,T_ID=256,T_NUMBER,T_INT,T_UNSIGNED,T_VOID,T_RETURN,T_IF,T_ELSE,T_WHILE,T_FOR,T_CONST,
        T_BREAK,T_CONTINUE,T_EXTERN,T_TYPEDEF,T_STRUCT,T_LOG_AND,T_LOG_OR,T_EQ,T_NE,T_LE,T_GE,T_SHL,T_SHR,T_INC,T_DEC,
        T_ADD_EQ,T_SUB_EQ,T_MUL_EQ,T_DIV_EQ,T_REM_EQ,T_AND_EQ,T_OR_EQ,T_XOR_EQ,T_SHL_EQ,T_SHR_EQ,T_ENUM,
-       T_UNSIGNED_NUMBER,T_LONG };
-/* A numeric kind already distinguishes the signed and unsigned cases.
+       T_UNSIGNED_NUMBER,T_LONG,T_LONG_NUMBER,T_ULONG_NUMBER };
+/* A numeric kind already distinguishes type without widening its value.
  * No out-of-line flag or decoding on the other token kinds. */
 typedef struct {U32 offset,value; U16 len,kind;} Tok;
-_Static_assert(sizeof(Tok)==12&&T_LONG<=0xffffu,"direct token fields fit 12 bytes");
+_Static_assert(sizeof(Tok)==12&&T_ULONG_NUMBER<=0xffffu,"direct token fields fit 12 bytes");
 typedef struct {U32 n,cap; U8 *p;} Buf;
 static U8 source[LIM_INPUT+1], output[LIM_OUT], code[LIM_CODE];
 static Tok tok[LIM_TOKENS];
@@ -161,9 +161,17 @@ static void lex(void){
             }else{
                 s=a;n=scan_decimal(source,&s);look=source[s];
             }
-            if((look|32u)=='u'){look=source[++s];u=1;}
-            if(n>0xffffffffull||(!u&&n>0x7fffffffull)||letter(look)||digit(look)){fail(a,"integer literal outside 32-bit subset");break;}
-            k=u?T_UNSIGNED_NUMBER:T_NUMBER;v=(U32)n;
+            const int leading_u=(look|32u)=='u';
+            if(leading_u)look=source[++s];
+            const int wide=(look|32u)=='l';
+            if(wide){
+                look=source[++s];u=leading_u; /* do not inherit the dword base rule */
+                if(!u&&(look|32u)=='u'){look=source[++s];u=1;}
+            }else if(leading_u)u=1;
+            if(n>0xffffffffull||(!wide&&!u&&n>0x7fffffffull)||letter(look)||digit(look)||(wide&&look=='.')){
+                fail(a,"integer literal outside 32-bit subset");break;
+            }
+            k=wide?(u?T_ULONG_NUMBER:T_LONG_NUMBER):(u?T_UNSIGNED_NUMBER:T_NUMBER);v=(U32)n;
         }else if(c=='\''){
             const CharLiteral literal=read_char_literal(source,s,source_len,UINT8_MAX,1,0x7f);
             if(literal.error){
@@ -651,6 +659,8 @@ static U32 primary(Build*x){
         }else{n=expression(x,1);need(')',"expected )");}
     }
     else if(number_kind(kind))n=leaf(A_CONST,kind==T_UNSIGNED_NUMBER?TY_UINT:TY_INT,tok[pos++].value);
+    else if(kind==T_LONG_NUMBER||kind==T_ULONG_NUMBER)
+        n=leaf(A_CONST,kind==T_LONG_NUMBER?TY_LONG:TY_ULONG,tok[pos++].value);
     else if(kind==T_ID){
         U32 k=pos++;
         if(take('(')){
@@ -895,7 +905,7 @@ static void emit_as(Build*x,Buf*b,U32 id,U32 to,U32 depth,int word_result){
         else if(!establishes_eax(n->kind)&&
                 !(n->kind==A_ASSIGN&&n->op=='='&&long_scalar(ast[n->ast2].ty)))
             op2(b,0x89,0xc0); /* explicit projection of a low-only producer */
-    }else if(word_result&&narrow){
+    }else if(word_result&&narrow&&n->kind!=A_CONST){
         op2(b,0x89,0xc0); /* expose the projected result, not the incoming long */
     }
 }

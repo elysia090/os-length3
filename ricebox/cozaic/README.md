@@ -124,6 +124,9 @@ python3 ricebox/cozaic/test/headers/lp64_multiply.py \
 python3 ricebox/cozaic/test/headers/lp64_division.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --results "$out/lp64-division"
+python3 ricebox/cozaic/test/headers/lp64_literal_suffix.py \
+  --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
+  --results "$out/lp64-literal-suffix"
 COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   COMPAT_ORACLE_ARTIFACTS="$out/compat" FTP_ORACLE_ARTIFACTS="$out/ftp" \
   CPIO_ORACLE_ARTIFACTS="$out/cpio" \
@@ -136,6 +139,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   LP64_SHIFT_ORACLE_ARTIFACTS="$out/lp64-shift" \
   LP64_MULTIPLY_ORACLE_ARTIFACTS="$out/lp64-multiply" \
   LP64_DIVISION_ORACLE_ARTIFACTS="$out/lp64-division" \
+  LP64_LITERAL_ORACLE_ARTIFACTS="$out/lp64-literal-suffix" \
   ELF_ORACLE_ARTIFACTS="$out/elf" ERRNO_ORACLE_ARTIFACTS="$out/errno" \
   OUT_DIR="$out/headers-web" \
   node ricebox/cozaic/test/headers/chrome.cjs
@@ -187,10 +191,14 @@ The first ABI gate covers 32-bit integer / unsigned / void functions,
 up to sixteen scalar arguments (six registers plus ordered stack slots),
 external function calls, SysV stack alignment and nonvolatile registers.
 Ordinary C integer literals admit decimal, octal and hexadecimal within
-this 32-bit subset and one optional `u`/`U` suffix. Unsuffixed
-nondecimal values above `INT_MAX` become unsigned; unsuffixed decimal
-must still fit `int`. Invalid octal digits, wider literals and long
-suffixes are rejected. This is separate
+the existing nonnegative payload range up to `UINT32_MAX`. Without
+`L`, an explicit `U` or a nondecimal value above `INT_MAX` gives
+`unsigned int`; unsuffixed decimal must still fit `int`.
+One explicit `L` makes a `long`, or an `unsigned long` with one
+`U` before or after it, independently of case or base. These suffixes
+apply to ordinary expression literals; signs remain operators.
+Larger magnitudes, `LL`, malformed suffixes and wider literal contexts
+are not admitted here. This is separate
 from the 64-bit preprocessing-condition rules. Octal flags from the
 complete pinned `bits/fcntl.h` work through the existing quoted
 include, not system header discovery.
@@ -246,7 +254,7 @@ remainder is the dividend minus the quotient times the divisor.
 Zero divisors and the signed minimum divided by minus one are not
 defined for either operator. Long compound assignments, unary negation and explicit
 casts remain unsupported, as do long conditional
-result arms, wide literals, globals, arrays, aggregate fields and
+result arms, wider literal payloads, globals, arrays, aggregate fields and
 other type spellings. This does not compile all of `word.h`.
 
 Standalone file-scope enum definitions, anonymous or tagged, introduce

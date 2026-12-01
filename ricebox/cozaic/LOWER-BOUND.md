@@ -4207,3 +4207,54 @@ separate lvalue fixture checks both operand effects exactly once.
 Pinned GCC, Make, native and actual Chrome Worker replay agree.
 Long compound assignments, explicit casts, and wide literals remain
 separate.
+
+### Explicit long suffix on a dword-valued literal
+
+**Token split.** Admit a decimal, octal, or hexadecimal numeral whose
+nonnegative value `v` fits in `UINT32_MAX`, followed by exactly one
+`L` or `l`. An optional single `U` or `u` can precede or follow
+it. In LP64 every value in this range fits signed long, so the
+type is `long` without explicit `U`, otherwise `unsigned long`.
+In particular, `0xffffffffL` is still signed long even though
+`0xffffffff` is unsigned int in the same target. This is not a
+width inference for unsuffixed literals, a new preprocessing macro
+rule, or a representation for larger magnitudes and `LL`.
+Enumerators, fixed array extents and scalar global definitions keep
+their existing literal corridor. A leading sign is analyzed by the
+separate unary grammar, not stored as part of a literal.
+
+For each base the previously checked digit scan already constructs
+`v` and identifies the first following byte. Substituting that
+lookahead into the suffix decoder observes one successor byte per
+consumed suffix letter, including the necessary ending boundary.
+It does not redo the digit scan or remove the legacy decimal
+scanner/caller lookahead reacquisition. Replacing `L` by `U`,
+adding an explicit `U`, or appending a second `L` can change the
+program even for unchanged digits. Stopping before the distinguishing
+suffix byte or its boundary would conflate these cases. The existing `U32` field
+already holds all possible payloads; two new type tags in the same
+`U16` kind field preserve the 12-byte token record. No per-token
+enlargement, side table or re-decoding is needed for this domain.
+
+**Value versus type.** A bounded literal, signed or unsigned, is
+nonnegative, so its 64-bit carrier is exactly `zero_extend_32(v)`.
+The existing `b8 imm32` writes EAX and establishes that full
+RAX value on x86-64 in one instruction. Narrowing a constant
+after this write does not require a second dword projection.
+Under arbitrary incoming RAX, a different literal result requires
+at least one value-establishing action; this one instruction attains
+that bound at the existing register boundary, not a universal byte
+minimum. The result type still controls the *next* operation:
+`1L << 32` is a full-width shift; `~0xffffffffL` is negative
+and `~0xffffffffUL` is not.
+
+The scalar alignment expression `(n + 7) & ~7ul` from
+`you/src/rg/ignore.h` and allocation-size arithmetic
+`512 + (4ul << p2) * max` from `you/src/re/dfa.h` exercise
+that actual difference. They do not bring the surrounding memory
+or I/O paths into the subset. Old dword-only and LP64 artifacts
+retain their bytes. GCC checks the nominal types of all thirty
+base/case/order spellings; independent values and native/Chrome
+objects exercise sixty value/type cases, nine alignment cases,
+and twenty-eight allocation arithmetic cases. The Make edge, two
+legal width/rank mutations and eighteen atomic refusals are replayed.
