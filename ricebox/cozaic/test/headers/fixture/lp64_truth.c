@@ -30,6 +30,15 @@ int lp_truth_for(i64 x) {
     for (; x; x = 0) ++steps;
     return steps;
 }
+int lp_truth_not_for(i64 x) {
+    int steps = 0;
+    for (; !x; x = 7) ++steps;
+    return steps;
+}
+int lp_truth_branch(int mode) {
+    if (!lp_truth_right(mode)) return 17;
+    return 31;
+}
 void lp_truth_void(u64 a, i64 b) {
     if (a) return;
     if (b) lp_truth_note(2); else lp_truth_note(3);

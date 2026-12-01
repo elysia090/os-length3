@@ -1041,8 +1041,16 @@ static void decl_stmt(Build*x,Buf*b,U32 base,U32 hint){
     }while(!errmsg&&take(','));
     need(';',"expected ; after declaration");
 }
-static U32 condition(Build*x,Buf*b){
-    na=0;U32 n=expression(x,1);integer_scalar(n);emit(x,b,n,0);return ast[n].ty;
+typedef struct {U32 ty,opcode;} BranchTest;
+static BranchTest condition(Build*x,Buf*b){
+    na=0;const U32 n=expression(x,1);integer_scalar(n);
+    const N *v=&ast[n];
+    const int invert=v->kind==A_UNARY&&v->op=='!'&&long_scalar(ast[v->ast1].ty);
+    const U32 operand=invert?v->ast1:n;
+    /* The statement consumes only the false edge, not the Boolean:
+     * (!x)==0 iff x!=0. Keep the operand at the unary child's depth. */
+    emit(x,b,operand,(U32)invert);
+    return (BranchTest){ast[operand].ty,invert?0x85u:0x84u};
 }
 static void expr_stmt(Build*x,Buf*b){
     na=0;U32 n=expression(x,1);emit(x,b,n,0);
@@ -1067,8 +1075,8 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
         need(';',"expected ; after return");end_function(b);return;
     }
     if(take(T_IF)){
-        need('(',"expected ( after if");const U32 ty=condition(x,b);need(')',"expected ) after if");
-        U32 skip=jump_if(b,0x84,ty);
+        need('(',"expected ( after if");const BranchTest test=condition(x,b);need(')',"expected ) after if");
+        U32 skip=jump_if(b,test.opcode,test.ty);
         statement(x,b,depth+1,0,0);
         if(take(T_ELSE)){
             U32 end=jump(b);branch_to(b,skip,b->n);statement(x,b,depth+1,0,0);
@@ -1086,7 +1094,9 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
             else{if(cur()!=';')expr_stmt(x,b);need(';',"expected first ; in for");}
         }
         U32 cond_at=b->n,skip=NO_PATCH;
-        if(!for_loop||cur()!=';'){const U32 ty=condition(x,b);skip=jump_if(b,0x84,ty);}
+        if(!for_loop||cur()!=';'){
+            const BranchTest test=condition(x,b);skip=jump_if(b,test.opcode,test.ty);
+        }
         U32 update=0,update_end=0;
         if(for_loop){
             need(';',"expected second ; in for");

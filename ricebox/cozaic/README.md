@@ -204,7 +204,10 @@ the common type; the result is still an `int`. Both widths can
 also be tested directly in `if`, `while`, `for`, `!`, logical
 `&&`/`||`, and the test of a dword-result conditional expression.
 Truth uses each operand's own width, with the existing short-circuit
-order and void return behavior. Arithmetic and explicit casts
+order and void return behavior. A direct negated long statement
+condition branches on the original value without producing a
+temporary Boolean; value-producing and dword negations are unchanged.
+Arithmetic and explicit casts
 involving long values remain unsupported, as do long conditional
 result arms, wide literals, globals, arrays, aggregate fields and
 other type spellings. This does not compile all of `word.h`.

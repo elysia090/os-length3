@@ -400,7 +400,8 @@ async function main(){
   if(truth){
    const {receipts,record}=await replayLP64(truth,'lp64_truth');
    results.lp64Truth={...receipts,shortCircuitCases:record.shortCircuitCases,
-                     wideTests:record.wideTests,dwordTests:record.dwordTests};
+                     wideTests:record.wideTests,dwordTests:record.dwordTests,
+                     fusedBodies:record.fusedBodies};
   }
   const checkEnumHeader=async()=>{
    const artifacts=process.env.ENUM_ORACLE_ARTIFACTS;

@@ -3877,15 +3877,32 @@ exact left/right call effects, loop termination, void branches
 and one selected conditional arm. Two independent valid-source
 edits replace a full observation with a dword one or evaluate
 the right side unconditionally; the driver catches both. The
-decoded target object has fourteen qword and four dword TESTs.
+current fixture decodes sixteen qword and three dword TESTs.
 In each of four logical routines the decoded JE/JNE target
 crosses the actual right-call relocation. The native CLI and
 actual Chrome Worker emit identical bytes. Make rebuilds the
 dependent object and link after the one-header edit; a standalone
 dword-only control object is byte-identical to its predecessor.
 
-This is an observation/evaluation bound at the stated boundary,
-not a minimum for all compiled conditions or wall time. For
-example, the incumbent `while (!z)` composition materializes
-`!z` as an int and subsequently tests that Boolean. Fusing a
-branch-only consumer with its producer is a separate rewrite.
+**Branch-only negation.** A statement root `if (!x)`,
+`while (!x)` or `for (; !x; ...)` needs only the edge.
+The old path produced a Boolean and branched on `(!x)==0`.
+Substituting `!x = [x==0]` gives the same edge as `x!=0`.
+The subject is still evaluated once at the same expression depth,
+before the branch, and neither successor observes the discarded
+temporary Boolean or the old flags. Thus a full test and reversed
+condition use `48 85 c0 0f 85`, instead of
+`48 85 c0 0f 94 c0 0f b6 c0 85 c0 0f 84`.
+The three removed instructions and eight target bytes per
+affected routine are checked against the same source compiled
+by the immediate unfused predecessor. Every other function body
+is identical, including `return !x;` where the Boolean is observed.
+The fused if condition evaluates a separately compiled effectful
+producer exactly once for zero, positive high-only and negative
+high-only values. A valid same-signature source change that
+reverses the condition is caught by the driver and decodes the
+opposite branch. Dword tests and nonstatement Boolean consumers
+are unchanged. In the tested build the compiler's native text
+grows by 136 bytes and its Wasm module by 151 bytes, with unchanged
+native BSS. This is a local target observation/evaluation bound, not
+a minimum for arbitrary condition code or wall time.

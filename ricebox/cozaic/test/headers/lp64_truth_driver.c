@@ -7,6 +7,7 @@ int lp_not_u(u64), lp_not_s(i64);
 int lp_truth_and(int, int), lp_truth_or(int, int);
 int lp_truth_mixed_and(int, int), lp_truth_mixed_or(int, int);
 int lp_truth_while(u64), lp_truth_for(i64), lp_truth_choice(i64), lp_truth_stamp(u64);
+int lp_truth_not_for(i64), lp_truth_branch(int);
 void lp_truth_void(u64, i64);
 
 static unsigned int trace;
@@ -55,5 +56,12 @@ int main(int argc, char **argv) {
     if (lp_truth_choice(-0x100000000L)!=11 || trace!=1) return 61;
     if (lp_truth_choice(0)!=12 || trace!=12) return 62;
     if (lp_truth_stamp(0)!=0 || lp_truth_stamp(0x100000000UL)!=(argc==2?14:13)) return 63;
+    trace=0;
+    if (lp_truth_branch(0)!=17 || trace!=2) return 64;
+    trace=0;
+    if (lp_truth_branch(1)!=31 || trace!=2) return 65;
+    trace=0;
+    if (lp_truth_branch(-1)!=31 || trace!=2) return 66;
+    if (lp_truth_not_for(0)!=1 || lp_truth_not_for(-0x100000000L)!=0) return 67;
     return 0;
 }
