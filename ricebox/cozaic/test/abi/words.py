@@ -36,6 +36,22 @@ CODE = {
         'cast_logshift': ('shr eax,cl',),
         'cast_arshift': ('sar eax,cl',),
     },
+    'lp64_transport': {
+        'lp_copy': ('mov DWORD PTR [rbp-0x4],edi', 'mov QWORD PTR [rbp-0x10],rsi',
+                    'mov QWORD PTR [rdx],rax', 'mov rax,QWORD PTR [rbp-0x28]'),
+        'lp_widen_signed': ('movsxd rax,DWORD PTR [rbp-0x4]',),
+        'lp_widen_unsigned': ('mov eax,DWORD PTR [rbp-0x4]',),
+        'lp_project': ('mov QWORD PTR [rbp-0x8],rdi', 'mov eax,DWORD PTR [rbp-0x8]'),
+        'lp_assignment': ('mov eax,DWORD PTR [rbp-0x8]', 'mov DWORD PTR [rdx],eax'),
+        'lp_constant_negative': ('mov rax,0xffffffffffffffff',),
+        'lp_receive': ('mov rax,QWORD PTR [rbp+0x10]', 'mov QWORD PTR [rbp-0x30],rax'),
+        'lp_forward': ('mov QWORD PTR [rsp+0x30],rax',),
+        'lp_inject': ('mov eax,DWORD PTR [rbp-0xc]', 'movsxd rax,DWORD PTR [rbp-0x8]',
+                      'movsxd rax,DWORD PTR [rbp-0x8]', 'mov QWORD PTR [rsp+0x30],rax'),
+        'lp_project_call': ('mov eax,eax',),
+        'lp_widen_call': ('mov eax,eax',),
+        'lp_widen_signed_call': ('movsxd rax,eax',),
+    },
 }
 DATA = {
     'character_words': {
@@ -53,6 +69,11 @@ RELOC = {
         'typedef_extern': (PLT32, 'typedef_provider'), 'typedef_tag': (GOTPCREL, 'typedef_fixed'),
     },
     'cast_words': {name: (GOTPCREL, 'cast_touch') for name in ('cast_global', 'cast_once', 'cast_short')},
+    'lp64_transport': {
+        **{name: (PLT32, 'lp_peer') for name in ('lp_forward', 'lp_inject', 'lp_project_call')},
+        'lp_widen_call': (PLT32, 'lp_peer_word'),
+        'lp_widen_signed_call': (PLT32, 'lp_peer_signed_word'),
+    },
 }
 ENV = {**os.environ, 'LC_ALL': 'C'}
 INSTRUCTION = re.compile(r'\s*([0-9a-f]+):\t([0-9a-f]{2}(?: [0-9a-f]{2})* *)\t(.+)')
@@ -143,6 +164,9 @@ def verify_mutations(compiler):
          'fcntl_uint_max', 'mov eax,0xffffffff', 'mov eax,0xfffffffe'),
         ('cast_words', b'return ((int)x) >> 3;', b'return ((unsigned int)x) >> 3;',
          'cast_arshift', 'sar eax,cl', 'shr eax,cl'),
+        ('lp64_transport', b'lp_widen_signed(int x) { return x; }',
+         b'lp_widen_signed(int x) { unsigned int v = x; return v; }',
+         'lp_widen_signed', 'movsxd rax,DWORD PTR [rbp-0x4]', 'mov eax,DWORD PTR [rbp-0x8]'),
     ):
         with tempfile.TemporaryDirectory(prefix='cozaic-words-mutation-') as d:
             work = Path(d)

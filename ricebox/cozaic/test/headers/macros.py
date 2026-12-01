@@ -1776,8 +1776,8 @@ with tempfile.TemporaryDirectory(prefix='cozaic-typedef-boundary-') as tmp:
         (b'typedef int T[3];\nint f(void){return 0;}\n',b'expected ; after scalar typedef',0),
         (b'typedef int A,B;\nint f(void){return 0;}\n',b'expected ; after scalar typedef',0),
         (b'typedef void T;\nint f(void){return 0;}\n',b'expected int, unsigned',0),
-        (b'typedef long T;\nint f(void){return 0;}\n',b'C keyword outside',0),
-        (b'typedef struct {int a,b;} A;\ntypedef A B;\nint f(void){return 0;}\n',b'requires a 32-bit scalar',0),
+        (b'typedef short T;\nint f(void){return 0;}\n',b'C keyword outside',0),
+        (b'typedef struct {int a,b;} A;\ntypedef A B;\nint f(void){return 0;}\n',b'requires an integer scalar type',0),
     ]
     for data,reason,ref_status in failures:
         (w/'t.c').write_bytes(data)
@@ -1873,7 +1873,7 @@ with tempfile.TemporaryDirectory(prefix='cozaic-cast-boundary-') as tmp:
         (b'int f(int x){return (int)(x?1:2);}',b'no established 32-bit result',0),
         (b'int f(void){return (int){3};}',b'scalar compound literals are not supported',0),
         (b'int f(int x){return (int*)0!=0;}',b'expected ) after type',0),
-        (b'int f(int x){return (long)x!=0;}',b'C keyword outside the implemented grammar',0),
+        (b'int f(int x){return (long)x!=0;}',b'64-bit integer casts are outside scalar transport',0),
         (b'int f(int x){(void)x;return 0;}',b'expected int, unsigned int, or declared type name',0),
         (b'struct P{int a,b;};\nint f(void){struct P p={1,2};return (int)p;}',b'cast requires an int or unsigned operand',1),
     ]

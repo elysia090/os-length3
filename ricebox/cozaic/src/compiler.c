@@ -24,15 +24,16 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
 #define LIM_DEPTH 96u
 #define LIM_RELOC 32768u
 
-enum { TY_INT=0,TY_UINT=1,TY_VOID=2,TY_PAIR=3 };
+/* Target LP64 types, independent of the C host compiling this file. */
+enum { TY_INT=0,TY_UINT=1,TY_LONG=2,TY_ULONG=3,TY_VOID=4,TY_PAIR=5 };
 enum { T_END=0,T_ID=256,T_NUMBER,T_INT,T_UNSIGNED,T_VOID,T_RETURN,T_IF,T_ELSE,T_WHILE,T_FOR,T_CONST,
        T_BREAK,T_CONTINUE,T_EXTERN,T_TYPEDEF,T_STRUCT,T_LOG_AND,T_LOG_OR,T_EQ,T_NE,T_LE,T_GE,T_SHL,T_SHR,T_INC,T_DEC,
        T_ADD_EQ,T_SUB_EQ,T_MUL_EQ,T_DIV_EQ,T_REM_EQ,T_AND_EQ,T_OR_EQ,T_XOR_EQ,T_SHL_EQ,T_SHR_EQ,T_ENUM,
-       T_UNSIGNED_NUMBER };
+       T_UNSIGNED_NUMBER,T_LONG };
 /* A numeric kind already distinguishes the signed and unsigned cases.
  * No out-of-line flag or decoding on the other token kinds. */
 typedef struct {U32 offset,value; U16 len,kind;} Tok;
-_Static_assert(sizeof(Tok)==12&&T_UNSIGNED_NUMBER<=0xffffu,"direct token fields fit 12 bytes");
+_Static_assert(sizeof(Tok)==12&&T_LONG<=0xffffu,"direct token fields fit 12 bytes");
 typedef struct {U32 n,cap; U8 *p;} Buf;
 static U8 source[LIM_INPUT+1], output[LIM_OUT], code[LIM_CODE];
 static Tok tok[LIM_TOKENS];
@@ -69,7 +70,7 @@ static U32 word(const U8 *text,U32 n){
         KEYWORDS(2, WORD(if,T_IF); RESERVED(do))
         KEYWORDS(3, WORD(int,T_INT); WORD(for,T_FOR))
         KEYWORDS(4, WORD(void,T_VOID); WORD(else,T_ELSE); WORD(enum,T_ENUM);
-                    RESERVED(auto); RESERVED(case); RESERVED(char); RESERVED(goto); RESERVED(long))
+                    WORD(long,T_LONG); RESERVED(auto); RESERVED(case); RESERVED(char); RESERVED(goto))
         KEYWORDS(5, WORD(while,T_WHILE); WORD(const,T_CONST); WORD(break,T_BREAK);
                     RESERVED(float); RESERVED(short); RESERVED(union); RESERVED(_Bool))
         KEYWORDS(6, WORD(return,T_RETURN); WORD(extern,T_EXTERN); WORD(struct,T_STRUCT);
@@ -225,6 +226,8 @@ static U32 ntypes,naliases,ntags;
 #define TYPE_KEYWORD ((U32)-2)
 #define TAG_ENUM ((U32)-3) /* tag kind only, not an object type */
 static int agg(U32 type){return type>=TY_PAIR;}
+static int long_scalar(U32 type){return type==TY_LONG||type==TY_ULONG;}
+static int qword_object(U32 type){return long_scalar(type)||agg(type);}
 static int names(U32 a,U32 b){return same(tok[a].offset,tok[a].len,tok[b].offset,tok[b].len);}
 static U32 tag_type(U32 use){
     for(U32 i=0;i<ntags;i++){
@@ -248,7 +251,11 @@ static U32 type_using(int allow_void,U32 hint){
     }else{
         if(take(T_CONST)){fail(tok[pos-1].offset,"const-qualified automatic/parameter types outside subset");return TY_INT;}
         if(take(T_INT))return TY_INT;
-        if(take(T_UNSIGNED)){take(T_INT);return TY_UINT;}
+        if(take(T_UNSIGNED)){
+            const U32 ty=take(T_LONG)?TY_ULONG:TY_UINT;
+            take(T_INT);return ty;
+        }
+        if(take(T_LONG)){take(T_INT);return TY_LONG;}
         if(allow_void&&take(T_VOID))return TY_VOID;
         if(take(T_STRUCT)){
             U32 name=need(T_ID,"expected pair struct tag");
@@ -265,7 +272,7 @@ static U32 type(int allow_void){
 }
 static U32 type_hint(void){
     const U32 k=cur();
-    if(k==T_INT||k==T_UNSIGNED||k==T_CONST||k==T_VOID||k==T_STRUCT)return TYPE_KEYWORD;
+    if(k==T_INT||k==T_UNSIGNED||k==T_LONG||k==T_CONST||k==T_VOID||k==T_STRUCT)return TYPE_KEYWORD;
     return k==T_ID?alias_type(pos):NO_TYPE;
 }
 
@@ -374,7 +381,7 @@ static void declare_scalar_typedef(void){
     const U32 ty=type(0),name=need(T_ID,"expected scalar typedef name");
     need(';',"expected ; after scalar typedef");
     if(errmsg)return;
-    if(ty>TY_UINT){fail(tok[name].offset,"this typedef requires a 32-bit scalar type");return;}
+    if(ty>TY_ULONG){fail(tok[name].offset,"this typedef requires an integer scalar type");return;}
     bind_alias(name,ty);
 }
 static void declare_pair(int alias_required){
@@ -555,18 +562,27 @@ static U32 define(Build*x,U32 name,U32 ty,U32 count,U32 base){
     if(x->vn>=LIM_LOCAL){fail(tok[name].offset,"too many live variables");return 0;}
     for(U32 j=base;j<x->vn;j++)if(names(x->v[j].name,name)){fail(tok[name].offset,"duplicate variable");return 0;}
     if(agg(ty)&&count){fail(tok[name].offset,"arrays of pairs are not supported");return 0;}
-    U32 words=count?count:agg(ty)?2u:1u;
-    if(words>2048u||x->frame+words*4u>32768u){fail(tok[name].offset,"automatic array frame exceeds capacity");return 0;}
-    x->frame+=words*4u;
+    if(long_scalar(ty)&&count){fail(tok[name].offset,"arrays of 64-bit integers are outside scalar transport");return 0;}
+    const U32 words=count?count:qword_object(ty)?2u:1u;
+    const U32 frame=long_scalar(ty)?(x->frame+7u)&~7u:x->frame;
+    if(words>2048u||frame+words*4u>32768u){fail(tok[name].offset,"automatic array frame exceeds capacity");return 0;}
+    x->frame=frame+words*4u;
     x->v[x->vn]=(Var){name,ty,count,0u-x->frame};
     return x->vn++;
 }
-static void integer(U32 n){if(n&&ast[n].ty>TY_UINT)fail(tok[pos].offset,"expected an integer value");}
+/* Existing integer operators have a dword contract, not an implicit
+ * conversion from a long operand. Widening is a transfer, never a
+ * way to admit a binary/unary operator without a typed lowering. */
+static void integer32(U32 n){
+    if(n&&ast[n].ty>TY_UINT)
+        fail(tok[pos].offset,long_scalar(ast[n].ty)?
+             "64-bit integer operation outside scalar transport":"expected an integer value");
+}
 static void matches(U32 n,U32 ty){
     if(!n)return;
     if(agg(ty)){
         if(ast[n].ty!=ty)fail(tok[pos].offset,"expected matching pair type");
-    }else integer(n);
+    }else if(ast[n].ty>TY_ULONG)fail(tok[pos].offset,"expected an integer value");
 }
 static int writable(U32 n){
     N *v=ast+n;
@@ -575,30 +591,38 @@ static int writable(U32 n){
 }
 static U32 expression(Build*,U32);
 static U32 unary(Build*);
+/* Dword-result producers which also establish zero in the upper half.
+ * Not a claim about a separately compiled routine or a merge. */
+static int establishes_eax(U32 kind){
+    switch(kind){
+    case A_CAST:case A_CONST:case A_VAR:case A_INDEX:case A_DATA:case A_MEMBER:
+    case A_UNARY:case A_BINARY:case A_CHANGE:return 1;
+    default:return 0;
+    }
+}
 static U32 scalar_cast(Build*x,U32 ty,U32 at){
     if(cur()=='{'){fail(at,"scalar compound literals are not supported");return 0;}
     const U32 operand=unary(x);
     if(errmsg||!operand)return 0;
     N *n=ast+operand;
+    if(long_scalar(n->ty)){fail(at,"64-bit integer casts are outside scalar transport");return 0;}
     if(n->ty>TY_UINT){fail(at,"scalar cast requires an int or unsigned operand");return 0;}
-    switch(n->kind){
-    case A_CAST:
+    if(n->kind==A_CAST){
         /* This root has not been attached to another expression.
          * Adjacent views reduce to the outer type, with one rvalue. */
         n->ty=ty;return operand;
-    case A_CONST:case A_VAR:case A_INDEX:case A_DATA:case A_MEMBER:
-    case A_UNARY:case A_BINARY:case A_CHANGE:
+    }
+    if(establishes_eax(n->kind)){
         /* These scalar producers finish with an established EAX
          * value, including extraction of a word from a pair. */
         return op_ast(A_CAST,0,ty,operand,0,0);
-    default:
-        fail(at,"scalar cast operand has no established 32-bit result");return 0;
     }
+    fail(at,"scalar cast operand has no established 32-bit result");return 0;
 }
 static U32 pair_values(Build*x,U32 ty){
     need('{',"expected pair initializer");
-    U32 a=expression(x,1);integer(a);need(',',"expected second pair value");
-    U32 b=expression(x,1);integer(b);take(',');
+    U32 a=expression(x,1);integer32(a);need(',',"expected second pair value");
+    U32 b=expression(x,1);integer32(b);take(',');
     need('}',"expected closing pair initializer brace");
     return op_ast(A_PAIR,0,ty,a,b,0);
 }
@@ -613,6 +637,7 @@ static U32 primary(Build*x){
             need(')',agg(ty)?"expected ) after pair type":"expected ) after type");
             if(errmsg)return 0;
             if(ty<=TY_UINT)return scalar_cast(x,ty,at);
+            if(long_scalar(ty)){fail(at,"64-bit integer casts are outside scalar transport");return 0;}
             n=pair_values(x,ty);
         }else{n=expression(x,1);need(')',"expected )");}
     }
@@ -642,7 +667,7 @@ static U32 primary(Build*x){
             Var*v=&x->v[i];
             if(v->array_count){
                 need('[',"arrays only support scalar subscripting");
-                U32 arg=expression(x,1);integer(arg);need(']',"expected ]");
+                U32 arg=expression(x,1);integer32(arg);need(']',"expected ]");
                 n=op_ast(A_INDEX,0,v->ty,arg,0,0);ast[n].value=(U32)i;
             }else n=leaf(A_VAR,v->ty,(U32)i);
             }
@@ -659,6 +684,7 @@ static U32 primary(Build*x){
     if(cur()==T_INC||cur()==T_DEC){
         U32 k=pos++;
         if(!writable(n)||agg(ast[n].ty)){fail(tok[k].offset,"increment needs a writable scalar lvalue");return 0;}
+        integer32(n);
         n=op_ast(A_CHANGE,tok[k].kind,ast[n].ty,n,0,0);ast[n].value=1;
     }
     return n;
@@ -667,7 +693,7 @@ static U32 unary(Build*x){
     if(++count_depth>LIM_DEPTH){fail(tok[pos].offset,"expression nesting too deep");--count_depth;return 0;}
     U32 k=cur(),n=0;
     if(k=='+'||k=='-'||k=='!'||k=='~'||k==T_INC||k==T_DEC){
-        ++pos;U32 a=unary(x);integer(a);
+        ++pos;U32 a=unary(x);integer32(a);
         if(k==T_INC||k==T_DEC){
             if(!writable(a))fail(tok[pos].offset,"increment needs a writable scalar lvalue");
             n=op_ast(A_CHANGE,k,ast[a].ty,a,0,0);
@@ -696,17 +722,18 @@ static U32 expression(Build*x,U32 min){
     while(!errmsg){
         U32 k=cur(),p=prec(k);if(!p||p<min)break;++pos;
         if(k=='?'){
-            integer(n);
+            integer32(n);
             U32 a=expression(x,1);need(':',"expected : in conditional");U32 b=expression(x,p);
-            integer(a);integer(b);n=op_ast(A_CHOICE,k,convert(ast[a].ty,ast[b].ty),n,a,b);continue;
+            integer32(a);integer32(b);n=op_ast(A_CHOICE,k,convert(ast[a].ty,ast[b].ty),n,a,b);continue;
         }
         U32 b=expression(x,p+(p!=1));
         if(p==1){
             if(!writable(n))fail(tok[pos].offset,"assignment needs a writable lvalue");
             if(agg(ast[n].ty)&&k!='=')fail(tok[pos].offset,"compound assignment only for integers");
+            if(k!='='){integer32(n);integer32(b);}
             matches(b,ast[n].ty);
             n=op_ast(A_ASSIGN,k,ast[n].ty,n,b,0);
-        }else{integer(n);integer(b);U32 ty=(p>=8&&p<=9)||(p==3||p==4)?TY_INT:(p==10?ast[n].ty:convert(ast[n].ty,ast[b].ty));
+        }else{integer32(n);integer32(b);U32 ty=(p>=8&&p<=9)||(p==3||p==4)?TY_INT:(p==10?ast[n].ty:convert(ast[n].ty,ast[b].ty));
             n=op_ast(A_BINARY,k,ty,n,b,0);}
     }
     --count_depth;return n;
@@ -715,7 +742,7 @@ static U32 expression(Build*x,U32 min){
 
 /* Machine bytes emitted here are target x86-64, not compiler-host instructions.
  * Temporaries are words on the run-time stack, counted separately from fixed
- * frame bytes. Emit expressions to EAX; RDX carries one lvalue address. */
+ * frame bytes. Scalars use EAX (int) or RAX (long); RDX is an address. */
 enum { REL_PLT32=4, REL_GOTPCREL=9 };
 typedef struct {U32 address,index,kind;} Rel;
 static Rel rel[LIM_RELOC];
@@ -750,6 +777,10 @@ static void pop(Build*x,Buf*b,U32 r){
 static void frame_store(Buf*b,U32 r,U32 disp,int full){
     if(full||r>=8u)put(b,0x40u|(full?8u:0u)|(r>=8u?4u:0u));
     op2(b,0x89,0x85|((r&7u)<<3));le32(b,disp);
+}
+static void frame_load(Buf*b,U32 disp,int full,int sign){
+    if(full||sign)put(b,0x48);
+    op2(b,sign?0x63:0x8b,0x85);le32(b,disp);
 }
 static U32 abi_reg(U32 i){static const U8 regs[]={7,6,2,1,8,9};return regs[i];}
 static void boolcc(Buf*b,U32 k){op3(b,0x0f,k,0xc0);op3(b,0x0f,0xb6,0xc0);}
@@ -793,6 +824,38 @@ static void binop(Buf*b,U32 k,int uns){
     op2(b,0x39,0xc1);boolcc(b,condition);
 }
 static void emit(Build*,Buf*,U32,U32);
+/* One typed transfer for initializers, '=', call arguments and returns.
+ * A dword store/argument observes only its low half. A narrowed assignment
+ * or Cozaic return also produces a canonical dword for subsequent code. */
+static void emit_as(Build*x,Buf*b,U32 id,U32 to,U32 depth,int word_result){
+    if(errmsg)return;
+    if(!id||depth>LIM_DEPTH){emit(x,b,id,depth);return;}
+    const N*n=ast+id;
+    const U32 from=n->ty;
+    const int widen=long_scalar(to)&&from<=TY_UINT;
+    const int narrow=long_scalar(from)&&to<=TY_UINT;
+    /* Low projection of our nonvolatile slot is a dword load. Fold
+     * widening into that same load: MOV zero-extends, MOVSXD sign-extends. */
+    if((widen||narrow)&&n->kind==A_VAR){
+        frame_load(b,x->v[n->value].offset,0,widen&&from==TY_INT);return;
+    }
+    if(widen&&n->kind==A_CONST){
+        if(from==TY_INT&&(n->value>>31)){
+            op3(b,0x48,0xc7,0xc0);le32(b,n->value); /* signed imm32 -> rax */
+        }else imm(b,n->value); /* nonnegative or unsigned imm32 -> eax */
+        return;
+    }
+    emit(x,b,id,depth);
+    if(errmsg)return;
+    if(widen){
+        if(from==TY_INT)op3(b,0x48,0x63,0xc0); /* movsxd rax,eax */
+        else if(!establishes_eax(n->kind)&&
+                !(n->kind==A_ASSIGN&&n->op=='='&&long_scalar(ast[n->ast2].ty)))
+            op2(b,0x89,0xc0); /* explicit projection of a low-only producer */
+    }else if(word_result&&narrow){
+        op2(b,0x89,0xc0); /* expose the projected result, not the incoming long */
+    }
+}
 static void emit_ref(Buf*b,U32 index,U32 kind){
     if(nr>=LIM_RELOC){fail(tok[pos].offset,"text relocation capacity exceeded");return;}
     rel[nr++]=(Rel){b->n,index,kind};le32(b,0);
@@ -832,7 +895,7 @@ static void call(Build*x,Buf*b,const N*n,U32 depth){
     const U32 pad=(saved+on_stack)&1u;
     call_stack(x,b,n->narg+pad,1);
     for(U32 i=0;i<n->narg;i++){
-        emit(x,b,n->args[i],depth+1);
+        emit_as(x,b,n->args[i],fn[n->value].pty[i],depth+1,0);
         if(i==0)op4(b,0x48,0x89,0x04,0x24);  /* mov [rsp],rax */
         else{op4(b,0x48,0x89,0x44,0x24);put(b,8u*i);}
     }
@@ -850,8 +913,7 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
     case A_CONST:imm(b,n->value);return;
     case A_CAST:emit(x,b,a,depth);return; /* same word, no target operation */
     case A_VAR:
-        if(agg(n->ty))put(b,0x48);
-        op2(b,0x8b,0x85);le32(b,x->v[n->value].offset);return;
+        frame_load(b,x->v[n->value].offset,qword_object(n->ty),0);return;
     case A_MEMBER:
         if(ast[a].kind==A_VAR){address(x,b,id,depth);op2(b,0x8b,0x02);}
         else{
@@ -892,12 +954,13 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
     case A_ASSIGN:{
         address(x,b,a,depth);push(x,b,2);
         if(k!='='){op2(b,0x8b,0x02);push(x,b,0);}
-        emit(x,b,c,depth+1);
+        if(k=='=')emit_as(x,b,c,n->ty,depth+1,1);
+        else emit(x,b,c,depth+1);
         if(k!='='){
             U32 op=compound(k);
             pop(x,b,1);binop(b,op,(op==T_SHL||op==T_SHR?ast[a].ty:convert(ast[a].ty,ast[c].ty))==TY_UINT);
         }
-        pop(x,b,2);if(agg(n->ty))put(b,0x48);op2(b,0x89,0x02);
+        pop(x,b,2);if(qword_object(n->ty))put(b,0x48);op2(b,0x89,0x02);
         return;
     }
     case A_CHANGE:
@@ -937,13 +1000,13 @@ static void decl_stmt(Build*x,Buf*b,U32 base,U32 hint){
         if(take('=')){
             if(count){fail(tok[name].offset,"array initializers are not supported");return;}
             na=0;U32 n=agg(ty)&&cur()=='{'?pair_values(x,ty):expression(x,1);matches(n,ty);
-            emit(x,b,n,0);frame_store(b,0,x->v[val].offset,agg(ty));
+            emit_as(x,b,n,ty,0,0);frame_store(b,0,x->v[val].offset,qword_object(ty));
         }
     }while(!errmsg&&take(','));
     need(';',"expected ; after declaration");
 }
 static void condition(Build*x,Buf*b){
-    na=0;U32 n=expression(x,1);integer(n);emit(x,b,n,0);
+    na=0;U32 n=expression(x,1);integer32(n);emit(x,b,n,0);
 }
 static void expr_stmt(Build*x,Buf*b){
     na=0;U32 n=expression(x,1);emit(x,b,n,0);
@@ -964,7 +1027,7 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
     if(cur()==T_TYPEDEF){fail(tok[pos].offset,"only file-scope typedef declarations are supported");return;}
     if(cur()==T_ENUM){fail(tok[pos].offset,"only file-scope enum definitions are supported");return;}
     if(take(T_RETURN)){
-        if(x->f->ty!=TY_VOID){na=0;U32 n=expression(x,1);matches(n,x->f->ty);emit(x,b,n,0);}
+        if(x->f->ty!=TY_VOID){na=0;U32 n=expression(x,1);matches(n,x->f->ty);emit_as(x,b,n,x->f->ty,0,1);}
         need(';',"expected ; after return");end_function(b);return;
     }
     if(take(T_IF)){
@@ -1029,11 +1092,10 @@ static void body(Fn*f){
     op4(b,0x55,0x48,0x89,0xe5);op3(b,0x48,0x81,0xec);U32 frame=hole(b);
     for(U32 i=0;i<f->nparam;i++){
         U32 v=define(&x,f->param[i],f->pty[i],0,0);
-        const int full=agg(f->pty[i]);
+        const int full=qword_object(f->pty[i]);
         if(i<ABI_REG_ARGS)frame_store(b,abi_reg(i),x.v[v].offset,full);
         else {
-            if(full)put(b,0x48);
-            op2(b,0x8b,0x85);le32(b,16u+8u*(i-ABI_REG_ARGS));
+            frame_load(b,16u+8u*(i-ABI_REG_ARGS),full,0);
             frame_store(b,0,x.v[v].offset,full);
         }
     }

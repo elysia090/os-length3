@@ -303,7 +303,9 @@ async function main(){
    ['character_words','character_words','record escape: -1',
     fs.readFileSync(p.join(__dirname,'character_words_driver.c'),'utf8')],
    ['enum_words','enum_words','Ricebox enum values and scopes',
-    fs.readFileSync(p.join(__dirname,'enum_words_driver.c'),'utf8')]
+    fs.readFileSync(p.join(__dirname,'enum_words_driver.c'),'utf8')],
+   ['lp64_transport','lp64_transport','LP64 scalar values, 6 registers and 7th stack argument',
+    fs.readFileSync(p.join(__dirname,'lp64_driver.c'),'utf8')]
   ];
   for(const [stem,header,actual,driver] of conditionalCases){
    const conditioned=await req(stem+'.c',sources), deps=[stem+'.c','local/'+header+'.h'];
@@ -321,6 +323,45 @@ async function main(){
   }
   results.generatedWords=JSON.parse(cp.execFileSync('python3',[p.join(__dirname,'../abi/words.py'),
    '--objects',out],{encoding:'utf8'}));
+  const lp64=process.env.LP64_ORACLE_ARTIFACTS;
+  if(lp64){
+   const stem='lp64_transport', root=stem+'.c', header='local/'+stem+'.h',
+    read=name=>fs.readFileSync(p.join(lp64,name));
+   const verify=(object,argv,expected)=>{
+    const path=p.join(out,'verify-'+p.basename(object,'.o')+'-pinned');
+    cp.execFileSync(process.env.CC||'cc',[p.join(lp64,'driver.o'),object,'-o',path]);
+    const run=cp.spawnSync(path,argv,{encoding:'utf8',timeout:10000});
+    if(run.status!==expected)throw Error('pinned LP64 driver: '+JSON.stringify(run));
+   };
+   const base=p.join(out,stem+'.o');
+   if(!fs.readFileSync(base).equals(read(stem+'.o')))throw Error('pinned LP64 object differs');
+   verify(base,[],0);
+   const extra={};
+   for(const [lane,which,argv,expected] of [
+    ['lp64-edited',header,['edited'],0],['mutant',root,[],5]
+   ]){
+    const f=new Map(sources);
+    f.set(which,read(lane+(which===header?'.h':'.c')).toString());
+    const res=await req(root,f), bytes=Buffer.from(res.object||[]);
+    if(res.kind!=='object'||res.dependencies.join('|')!==[root,header].join('|')||
+       !bytes.equals(read(lane+'.o')))throw Error('browser LP64 failure in '+lane);
+    const object=p.join(out,lane+'.o');
+    fs.writeFileSync(object,bytes);
+    verify(object,argv,expected);
+    extra[lane]={sha:h(bytes),pinnedDriverExit:expected};
+   }
+   const controls=JSON.parse(read('lp64-negatives.json'));
+   for(const {name,header:body,line,column,reason} of controls){
+    const r=await req('boundary.c',[['boundary.c','#include "boundary.h"\n'],['boundary.h',body]]);
+    const pos=r.diagnostic;
+    if(r.kind!=='reject'||r.object||pos.file!=='boundary.h'||pos.line!==line||
+       pos.column!==column||!pos.reason.includes(reason))throw Error(name+' '+JSON.stringify(r));
+   }
+   const repeat=await req(root,sources);
+   if(repeat.kind!=='object'||!Buffer.from(repeat.object).equals(read(stem+'.o')))
+    throw Error('stale LP64 state after refused inputs');
+   results.lp64Pinned={...extra,refusals:controls.length,replayed:true};
+  }
   const checkEnumHeader=async()=>{
    const artifacts=process.env.ENUM_ORACLE_ARTIFACTS;
    if(!artifacts)return;
@@ -583,7 +624,7 @@ async function main(){
    missing:[[['main.c','#include "not-provided.h"\n']],'missing supplied'],
    diag:[[['main.c','#include "bad.h"\n'],['bad.h','#define Y 4u\nunsigned f(void){return J;}']],
          'unknown variable',{file:'bad.h',line:2}],
-   literalDiag:[[['main.c','#include "bad.h"\n'],['bad.h','// comment\r\n   long off;\r\n']],
+   literalDiag:[[['main.c','#include "bad.h"\n'],['bad.h','// comment\r\n   short off;\r\n']],
                 'C keyword outside',{file:'bad.h',line:2,column:4}],
    validateBeforeInclude:[[['main.c','#include "not-provided.h"\n \0\n']],
                           'source must be non-NUL ASCII',{file:'main.c',line:2,column:2}],
@@ -775,7 +816,7 @@ async function main(){
                          ['bad.h','#define N 1/* a\n#include "must-not-read.h"\n']],
                         'macro value must be a single integer',{file:'bad.h',line:1,column:11}],
    numericTailNextOrigin:[[['main.c','#include "bad.h"\n'],
-                           ['bad.h','#define N 1/* a\r\n*/\r\n   long not_in_this_subset;\r\n']],
+                           ['bad.h','#define N 1/* a\r\n*/\r\n   short not_in_this_subset;\r\n']],
                           'C keyword outside the implemented grammar',{file:'bad.h',line:3,column:4}],
    enumOrUnsignedRange:[[['main.c','#include "bad.h"\n'],['bad.h','enum { A=-1 | 0u };\n']],
                          'enumerator value is outside int',{file:'bad.h',line:1,column:10}],

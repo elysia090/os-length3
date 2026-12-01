@@ -100,27 +100,32 @@ python3 ricebox/cozaic/test/headers/macros.py \
 python3 ricebox/cozaic/test/headers/macro_splices.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --results "$out/macro-splices"
+python3 ricebox/cozaic/test/headers/lp64_transport.py \
+  --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
+  --results "$out/lp64"
 COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   COMPAT_ORACLE_ARTIFACTS="$out/compat" FTP_ORACLE_ARTIFACTS="$out/ftp" \
   CPIO_ORACLE_ARTIFACTS="$out/cpio" \
   SPLICE_ORACLE_ARTIFACTS="$out/macro-splices" \
+  LP64_ORACLE_ARTIFACTS="$out/lp64" \
   ELF_ORACLE_ARTIFACTS="$out/elf" ERRNO_ORACLE_ARTIFACTS="$out/errno" \
   OUT_DIR="$out/headers-web" \
   node ricebox/cozaic/test/headers/chrome.cjs
 ```
 
-Both header test entries audit the emitted x86-64 ET_REL objects for five
+Both header test entries audit the emitted x86-64 ET_REL objects for six
 ordinary language fixtures. The shared test reads ELF symbol ranges,
 storage and relocation fields directly and uses GNU objdump to decode
 instructions inside those ranges. It checks selected current lowering
 shapes: octal immediates and masks, signed byte materialization, enum
-values without enumerator storage, signed/unsigned divide and shift, and
+values without enumerator storage, signed/unsigned divide and shift,
+full-width scalar transport and width conversion, and
 exact PLT32/GOTPCREL call and load sites. For example, `037777777777` is
 `2^32-1`, and shifting `0xfffffff0` right by three gives `0xfffffffe`
 under the pinned signed profile but `0x1ffffffe` as unsigned. A four-byte
 PC-relative operand starting at `P` is relative to `P+4` when executed,
 so the audit checks that its relocation uses addend `-4`. The native
-entry builds two valid source edits that change a value or signedness and
+entry builds three valid source edits that change a value or signedness and
 must be rejected by the shape audit.
 
 The linked fixture checks and pinned GCC/Make tests independently check
@@ -169,13 +174,27 @@ remain accepted. Conditions use the same spelling decoder with their
 existing raw-byte, wide-literal and value-demand rules. Prefixed,
 multi-character and universal-escape literals remain outside ordinary
 C, and this does not add any macro replacement grammar.
-One file-scope `typedef` declarator can name an existing 32-bit
-`int` or `unsigned int` type or an earlier scalar typedef. Uses
+One file-scope `typedef` declarator can name `int`, `unsigned int`,
+`long`, `unsigned long`, or an earlier scalar typedef. Uses
 resolve only declarations that precede them. Identical redeclarations
 are allowed, and the 48-entry ordinary typedef table is shared with
 the existing pair aliases; struct tags are separate. Block typedefs,
-shadowing, pointer/array declarators and wider types are outside
+shadowing, pointer/array declarators and other integer types are outside
 this subset. Typedef spelling does not change the generated ABI.
+
+The first LP64 corridor matches the `u64` and `i64` declarations
+in Ricebox's `toolchain/word.h`. It admits their canonical spellings
+with optional trailing `int` in nonarray automatic objects, function
+signatures and arguments to prototyped calls. It handles initialization,
+`=` and return, including implicit transfer between 32-bit `int` and
+64-bit `long` in either signedness under the pinned GCC x86-64 rule.
+Both word widths occupy one SysV INTEGER slot, but only the long
+types transport all 64 bits and use eight aligned bytes per local
+object. Comparison, arithmetic, tests and explicit casts involving
+long values remain unsupported, as do wide literals, globals, arrays,
+aggregate fields and other type spellings. This does not compile all
+of `word.h` or add the usual arithmetic conversions for long.
+
 Standalone file-scope enum definitions, anonymous or tagged, introduce
 signed 32-bit `int` constants, not object types or linker symbols. Their
 initializers

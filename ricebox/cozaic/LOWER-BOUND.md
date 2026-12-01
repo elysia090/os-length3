@@ -3701,3 +3701,85 @@ hidden cuts, absent continued text, and original parser positions;
 invalid cuts are caught before a preceding missing include and
 previous outputs are preserved. Prior conditional, generated-code
 and ABI receipts remain unchanged.
+
+### LP64 scalar transport
+
+**Observation.** In this corridor the two declarations from
+`toolchain/word.h` name the x86-64 target's signed and unsigned
+64-bit word, independent of the compiler host's own `long`. A
+transfer initializes or assigns an ordinary nonvolatile scalar or
+converts a prototyped argument or return. Each expression is evaluated
+once, in the existing order. The position and result of the external
+call and all required low or full value bits remain observable.
+Signed/unsigned declarations must still compare as distinct types.
+This does not admit long operators, other storage or explicit casts.
+
+**Necessity and construction.** A typed identity on a long must
+distinguish `0` from `0x100000000`, and every pair of distinct
+64-bit inputs likewise. A private slot that can contain any such
+value needs at least 64 bits (eight eight-bit bytes). With the
+existing disjoint slots, ordered allocation and stack base aligned,
+the first permitted start after occupied size `F` is
+`ceil(F/8)*8`; the next end is that start plus eight. Old dword
+objects retain four-byte slots, and pair layout is unchanged.
+A required full read or write of an existing private slot transfers
+all eight bytes with one qword MOV. Omitting the access under this
+slot boundary leaves an independent input bit unobserved or an
+independent old value unchanged. This does not require every private
+slot in a different register allocator.
+
+Let `L = x mod 2^32` and `b = L >> 31`. If a 32-bit signed
+source widens, its representation is `L + b*(2^64-2^32)` modulo
+`2^64`, for either long destination. An unsigned source widens
+to `L`. No-op sign extension fails for `L = 0xffffffff`.
+Zero extension is free once the producer wrote a dword register;
+otherwise the upper bits are not known and must be cleared. At a
+register-result boundary, MOVSXD establishes signed extension in
+one instruction, and a dword register write establishes zero
+extension in one. At a local-load boundary, substituting the load
+into either formula gives one `MOVSXD rax, m32` or one
+`MOV eax, m32` instead of load-plus-convert. A known dword
+constant chooses the immediate form with the correct extension.
+For narrowing, `lo(load64(A)) = load32(A)` in little-endian
+ordinary storage, so projecting a nonvolatile local reads four
+bytes, not eight, in one dword MOV. A dword destination of a
+materialized RAX value needs no separate conversion to consume the
+low half. Where Cozaic consumes a canonically projected word after
+a narrowed assignment or return, a dword write clears the rest if
+not already established. Same-width signedness changes no target
+bits. Out-of-range signed destinations use
+[GCC's integer representation rule](https://gcc.gnu.org/onlinedocs/gcc/Integers-implementation.html),
+not a portable C promise about all implementations.
+
+**Calls and replay.** The existing
+[SysV AMD64 ABI](https://gitlab.com/x86-psABIs/x86-64-ABI/-/blob/master/x86-64-ABI/low-level-sys-info.tex)
+GP order and stack spacing apply. With stack slot `j >= 6` (zero
+based), the entry frame reads it at `rbp + 16 + 8*(j-6)`; an
+integer long occupies one whole slot and returns in RAX. Dword
+values still observe only their specified low bits at the ABI.
+The normal GCC-built C driver exercises eight 64-bit and seven
+32-bit inputs, same-low/different-high pairs, signed boundaries,
+distinct live neighbors and selected values from register and
+stack calls in both directions. A valid signed-to-unsigned producer
+edit maintains the declared signature but changes widening at
+`-1`; the independent behavior check and targeted opcode check
+both reject the old expectation. The same driver checks only the
+dependent object and final link rebuild after a header edit.
+
+Native CLI and the actual Chrome Worker emit identical ELF objects.
+Decoded target instructions include `48 8b 85 10 00 00 00`
+for the full first stack argument, `48 63 85 fc ff ff ff` for
+the fused signed local load, `8b 85 f8 ff ff ff` for projection
+of a long at `rbp-8`, and `48 89 02` for a wide assignment.
+These are target instructions, not Wasm code or browser-machine
+instructions. In the actual Clang/lld 19.1.7 Wasm compiler, the
+`frame_load` block at 0xb493–0xb4c1 stores the 0x48 prefix only
+for full-width or sign-extending loads, and 0xb528–0xb531 selects
+0x63 or 0x8b and writes that opcode. The native compiler's BSS is
+unchanged; its executable is 4,160 bytes larger and the Wasm
+module is 1,493 bytes larger. These are artifact sizes, not memory
+traffic or timing. The generated instructions attain only the
+stated transfer/slot boundary,
+not the total function floor: the incumbent private frame, outgoing
+staging, prologue/epilogue and repeated expressions still cost
+instructions. No whole-compiler or elapsed lower bound is claimed.

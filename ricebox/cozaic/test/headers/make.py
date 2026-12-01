@@ -96,7 +96,7 @@ assert (case/'variadic.d').read_text()=='variadic.o: variadic.c local/variadic.h
 shutil.copy(case/'variadic.o',out/'variadic.o')
 for stem in ('paste','paste_chain','additive','multiplicative','bitwise','comments','continued',
              'selection','character','wide_character','macro_continued','alias','function_alias','function_name_alias',
-             'callable_alias','grouped','signed_group','minimum_group','iso646','fcntl_bits','scalar_types','cast_words','character_words','enum_words'):
+             'callable_alias','grouped','signed_group','minimum_group','iso646','fcntl_bits','scalar_types','cast_words','character_words','enum_words','lp64_transport'):
  observed(str(runner),'-c',stem+'.c','-MMD')
  assert (case/(stem+'.d')).read_text()==f'{stem}.o: {stem}.c local/{stem}.h\n'
  shutil.copy(case/(stem+'.o'),out/(stem+'.o'))
@@ -105,9 +105,10 @@ for stem in ('paste','paste_chain','additive','multiplicative','bitwise','commen
 for stem in ('alias','alias_raw','function_alias','function_name_alias','callable_alias','grouped','signed_group','minimum_group','iso646','fcntl_bits','scalar_types','cast_words','character_words','enum_words'):
  (out/(stem+'.i')).write_text(observed(str(runner),'-E','-P',stem+'.c'))
 # These lists are the acceptance contract, independent of the compiler's
-# bucket layout. Exercise the 15 admitted tokens in keywords.c.
-admitted='int unsigned void return if else while for const break continue extern typedef struct enum'.split()
-reserved=('auto case char default do double float goto inline long register restrict short signed sizeof static '
+# bucket layout. Exercise the original types in keywords.c and long in
+# lp64_transport.c, without changing any original fixture's object.
+admitted='int unsigned void return if else while for const break continue extern typedef struct enum long'.split()
+reserved=('auto case char default do double float goto inline register restrict short signed sizeof static '
           'switch union volatile _Alignas _Alignof _Atomic _Bool _Complex _Generic _Imaginary '
           '_Noreturn _Static_assert _Thread_local').split()
 keywords=set(admitted+reserved)
