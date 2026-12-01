@@ -106,12 +106,16 @@ python3 ricebox/cozaic/test/headers/lp64_transport.py \
 python3 ricebox/cozaic/test/headers/lp64_compare.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --results "$out/lp64-compare"
+python3 ricebox/cozaic/test/headers/lp64_truth.py \
+  --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
+  --results "$out/lp64-truth"
 COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   COMPAT_ORACLE_ARTIFACTS="$out/compat" FTP_ORACLE_ARTIFACTS="$out/ftp" \
   CPIO_ORACLE_ARTIFACTS="$out/cpio" \
   SPLICE_ORACLE_ARTIFACTS="$out/macro-splices" \
   LP64_ORACLE_ARTIFACTS="$out/lp64" \
   LP64_COMPARE_ORACLE_ARTIFACTS="$out/lp64-compare" \
+  LP64_TRUTH_ORACLE_ARTIFACTS="$out/lp64-truth" \
   ELF_ORACLE_ARTIFACTS="$out/elf" ERRNO_ORACLE_ARTIFACTS="$out/errno" \
   OUT_DIR="$out/headers-web" \
   node ricebox/cozaic/test/headers/chrome.cjs
@@ -196,11 +200,14 @@ Both word widths occupy one SysV INTEGER slot, but only the long
 types transport all 64 bits and use eight aligned bytes per local
 object. The six equality and relational operators accept all mixtures
 of these four scalar types. Rank and representable range determine
-the common type; the result is still an `int` that can be used by
-an existing conditional. Direct truth tests, arithmetic and explicit
-casts involving long values remain unsupported, as do wide literals,
-globals, arrays, aggregate fields and other type spellings. This
-does not compile all of `word.h` or add other long operators.
+the common type; the result is still an `int`. Both widths can
+also be tested directly in `if`, `while`, `for`, `!`, logical
+`&&`/`||`, and the test of a dword-result conditional expression.
+Truth uses each operand's own width, with the existing short-circuit
+order and void return behavior. Arithmetic and explicit casts
+involving long values remain unsupported, as do long conditional
+result arms, wide literals, globals, arrays, aggregate fields and
+other type spellings. This does not compile all of `word.h`.
 
 Standalone file-scope enum definitions, anonymous or tagged, introduce
 signed 32-bit `int` constants, not object types or linker symbols. Their

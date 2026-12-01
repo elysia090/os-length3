@@ -3840,3 +3840,52 @@ object and link after the header edit. The original dword-only
 comparison object and prior transport object are byte-identical.
 Native and Chrome Worker output is identical, not a claim about
 browser JIT instructions or elapsed performance.
+
+### LP64 truth and short circuit
+
+**Observation.** Truth is `t(x) = [x != 0]` in the operand's own
+scalar type. There is no usual arithmetic conversion between
+logical operands. For each bit `j` of a long, inputs `0` and
+`2^j` require different answers (the sign-bit pattern is negative
+for signed long). Testing only EAX therefore fails on a real long
+whose only nonzero bits are in the high half. Given the already
+produced value in RAX and no pre-established flags, a test must
+depend on those bits; one `TEST rax,rax` establishes the exact ZF
+without writing the value. The same helper uses `TEST eax,eax`
+for an existing dword. A branch can consume ZF; a demanded `!`
+or logical result is a canonical zero/one `int`.
+
+**Conditional acquisition.** If the left side is false for
+`&&` or true for `||`, substituting its truth determines the
+result before observing the right side. The abstract execution
+must have no right-side effects on that path. Otherwise two
+possible right-side values distinguish the result, and externally
+observable right-side evaluation must occur once after the left.
+The existing conditional jump skips the right-call relocation
+and Boolean producer on the short path. On the live path it
+evaluates that expression once and tests its own width. Similarly
+only a selected arm of a dword-result conditional expression
+executes. There is no requirement to add a long result type to
+that expression. A `void` routine can branch or return early;
+`void` is still not admitted as a logical operand.
+
+**Replay and scope.** The bounded fixture uses the `while (!z)`
+and direct `if(c)` shapes of `toolchain/word.h`, not its pointer
+operations. A separate pinned GCC-built driver verifies zero,
+high-half-only and negative long inputs, 36 logical cases with
+exact left/right call effects, loop termination, void branches
+and one selected conditional arm. Two independent valid-source
+edits replace a full observation with a dword one or evaluate
+the right side unconditionally; the driver catches both. The
+decoded target object has fourteen qword and four dword TESTs.
+In each of four logical routines the decoded JE/JNE target
+crosses the actual right-call relocation. The native CLI and
+actual Chrome Worker emit identical bytes. Make rebuilds the
+dependent object and link after the one-header edit; a standalone
+dword-only control object is byte-identical to its predecessor.
+
+This is an observation/evaluation bound at the stated boundary,
+not a minimum for all compiled conditions or wall time. For
+example, the incumbent `while (!z)` composition materializes
+`!z` as an int and subsequently tests that Boolean. Fusing a
+branch-only consumer with its producer is a separate rewrite.

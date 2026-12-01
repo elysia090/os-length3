@@ -219,7 +219,7 @@ driver.o: driver.c
         negative=run([cozaic,'-c','no.c','-o','kept.o'],w,expected=1,settings=strict)
         assert b'expected an integer value' in negative.stderr
         run([*ref,'-c','no.c','-o','ref-unsupported.o'],w,expected=1)
-        refused.append(source_text+'\n')
+        refused.append([source_text+'\n','expected an integer value'])
 
 record=dict(referenceGCC=version,typePairs=len(pairs),valueComparisons=observations,
             compareWidths=shapes,validMutations=controls,refused=refused,

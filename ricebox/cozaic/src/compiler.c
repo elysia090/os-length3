@@ -702,7 +702,8 @@ static U32 unary(Build*x){
     if(++count_depth>LIM_DEPTH){fail(tok[pos].offset,"expression nesting too deep");--count_depth;return 0;}
     U32 k=cur(),n=0;
     if(k=='+'||k=='-'||k=='!'||k=='~'||k==T_INC||k==T_DEC){
-        ++pos;U32 a=unary(x);integer32(a);
+        ++pos;U32 a=unary(x);
+        if(k=='!')integer_scalar(a);else integer32(a);
         if(k==T_INC||k==T_DEC){
             if(!writable(a))fail(tok[pos].offset,"increment needs a writable scalar lvalue");
             n=op_ast(A_CHANGE,k,ast[a].ty,a,0,0);
@@ -731,7 +732,7 @@ static U32 expression(Build*x,U32 min){
     while(!errmsg){
         U32 k=cur(),p=prec(k);if(!p||p<min)break;++pos;
         if(k=='?'){
-            integer32(n);
+            integer_scalar(n);
             U32 a=expression(x,1);need(':',"expected : in conditional");U32 b=expression(x,p);
             integer32(a);integer32(b);n=op_ast(A_CHOICE,k,convert(ast[a].ty,ast[b].ty),n,a,b);continue;
         }
@@ -749,9 +750,12 @@ static U32 expression(Build*x,U32 min){
                 n=op_ast(A_BINARY,k,TY_INT,n,b,0);
                 if(!errmsg&&(long_scalar(left)||long_scalar(right)))
                     ast[n].value=comparison_common(left,right);
+            }else if(p==3||p==4){
+                integer_scalar(n);integer_scalar(b);
+                n=op_ast(A_BINARY,k,TY_INT,n,b,0);
             }else{
                 integer32(n);integer32(b);
-                const U32 ty=p==3||p==4?TY_INT:p==10?left:convert(left,right);
+                const U32 ty=p==10?left:convert(left,right);
                 n=op_ast(A_BINARY,k,ty,n,b,0);
             }
         }
@@ -783,8 +787,13 @@ static void align(Buf*b,U32 a){while(!errmsg&&b->n%a)put(b,0);}
 static U32 hole(Buf*b){U32 at=b->n;le32(b,0);return at;}
 static void branch_to(Buf*b,U32 at,U32 target){patch32(b,at,target-(at+4u));}
 static U32 jump(Buf*b){put(b,0xe9);return hole(b);}
-static U32 jump_if(Buf*b,U32 opcode){
-    op2(b,0x85,0xc0); /* test eax,eax */
+/* Truth observes the operand's own width, not a common arithmetic type. */
+static void test_zero(Buf*b,U32 ty){
+    if(long_scalar(ty))put(b,0x48);
+    op2(b,0x85,0xc0);
+}
+static U32 jump_if(Buf*b,U32 opcode,U32 ty){
+    test_zero(b,ty);
     op2(b,0x0f,opcode);return hole(b);
 }
 static void imm(Buf*b,U32 k){put(b,0xb8);le32(b,k);}
@@ -952,11 +961,11 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
     case A_CALL:call(x,b,n,depth);return;
     case A_UNARY:
         emit(x,b,a,depth+1);
-        if(k=='!'){op2(b,0x85,0xc0);boolcc(b,0x94);}
+        if(k=='!'){test_zero(b,ast[a].ty);boolcc(b,0x94);}
         else op2(b,0xf7,k=='-'?0xd8:0xd0);
         return;
     case A_CHOICE:{
-        emit(x,b,a,depth+1);U32 otherwise=jump_if(b,0x84);
+        emit(x,b,a,depth+1);U32 otherwise=jump_if(b,0x84,ast[a].ty);
         emit(x,b,c,depth+1);U32 end=jump(b);
         branch_to(b,otherwise,b->n);emit(x,b,n->ast3,depth+1);
         branch_to(b,end,b->n);return;
@@ -966,8 +975,8 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         const int wide_cmp=long_scalar(common);
         if(wide_cmp)emit_as(x,b,a,common,depth+1,0);else emit(x,b,a,depth+1);
         if(k==T_LOG_AND||k==T_LOG_OR){
-            U32 shorted=jump_if(b,k==T_LOG_AND?0x84:0x85);
-            emit(x,b,c,depth+1);op2(b,0x85,0xc0);boolcc(b,0x95);
+            U32 shorted=jump_if(b,k==T_LOG_AND?0x84:0x85,ast[a].ty);
+            emit(x,b,c,depth+1);test_zero(b,ast[c].ty);boolcc(b,0x95);
             U32 end=jump(b);branch_to(b,shorted,b->n);imm(b,k==T_LOG_OR);
             branch_to(b,end,b->n);return;
         }
@@ -1032,8 +1041,8 @@ static void decl_stmt(Build*x,Buf*b,U32 base,U32 hint){
     }while(!errmsg&&take(','));
     need(';',"expected ; after declaration");
 }
-static void condition(Build*x,Buf*b){
-    na=0;U32 n=expression(x,1);integer32(n);emit(x,b,n,0);
+static U32 condition(Build*x,Buf*b){
+    na=0;U32 n=expression(x,1);integer_scalar(n);emit(x,b,n,0);return ast[n].ty;
 }
 static void expr_stmt(Build*x,Buf*b){
     na=0;U32 n=expression(x,1);emit(x,b,n,0);
@@ -1058,8 +1067,8 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
         need(';',"expected ; after return");end_function(b);return;
     }
     if(take(T_IF)){
-        need('(',"expected ( after if");condition(x,b);need(')',"expected ) after if");
-        U32 skip=jump_if(b,0x84);
+        need('(',"expected ( after if");const U32 ty=condition(x,b);need(')',"expected ) after if");
+        U32 skip=jump_if(b,0x84,ty);
         statement(x,b,depth+1,0,0);
         if(take(T_ELSE)){
             U32 end=jump(b);branch_to(b,skip,b->n);statement(x,b,depth+1,0,0);
@@ -1077,7 +1086,7 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
             else{if(cur()!=';')expr_stmt(x,b);need(';',"expected first ; in for");}
         }
         U32 cond_at=b->n,skip=NO_PATCH;
-        if(!for_loop||cur()!=';'){condition(x,b);skip=jump_if(b,0x84);}
+        if(!for_loop||cur()!=';'){const U32 ty=condition(x,b);skip=jump_if(b,0x84,ty);}
         U32 update=0,update_end=0;
         if(for_loop){
             need(';',"expected second ; in for");

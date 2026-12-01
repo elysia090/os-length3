@@ -362,13 +362,12 @@ async function main(){
     throw Error('stale LP64 state after refused inputs');
    results.lp64Pinned={...extra,refusals:controls.length,replayed:true};
   }
-  const cmp=process.env.LP64_COMPARE_ORACLE_ARTIFACTS;
-  if(cmp){
-   const root='lp64_compare.c', header='local/lp64_transport.h',
-    read=name=>fs.readFileSync(p.join(cmp,name));
+  const replayLP64=async(artifacts,stem)=>{
+   const root=stem+'.c', header='local/lp64_transport.h',
+    read=name=>fs.readFileSync(p.join(artifacts,name));
    const record=JSON.parse(read('native.json')), receipts={};
    for(const [lane,c,headerSource,obj,argv,expected] of [
-    ['base',root,'original.h','lp64_compare.o',[],0],
+    ['base',root,'original.h',stem+'.o',[],0],
     ['edited',root,'edited.h','edited.o',['edited'],0],
     ...Object.entries(record.validMutations).map(([variant,exit])=>[
      variant,variant+'.c','original.h',variant+'.o',[],exit])
@@ -376,21 +375,32 @@ async function main(){
     const result=await req(root,[[root,read(c).toString()],[header,read(headerSource).toString()]]);
     const bytes=Buffer.from(result.object||[]);
     if(result.kind!=='object'||result.dependencies.join('|')!==[root,header].join('|')||
-       !bytes.equals(read(obj)))throw Error('browser compare object differs: '+lane);
-    const object=p.join(out,'compare-'+lane+'.o');
+       !bytes.equals(read(obj)))throw Error('browser '+stem+' object differs: '+lane);
+    const object=p.join(out,stem+'-'+lane+'.o');
     fs.writeFileSync(object,bytes);
-    verifyPinnedLP64(cmp,object,argv,expected);
+    verifyPinnedLP64(artifacts,object,argv,expected);
     receipts[lane]={sha:h(bytes),pinnedDriverExit:expected};
    }
-   for(const text of record.refused){
+   for(const [text,reason] of record.refused){
     const bad=await req('unsupported.c',[['unsupported.c',text]]);
-    if(bad.kind!=='reject'||bad.object||!bad.diagnostic.reason.includes('expected an integer value'))
+    if(bad.kind!=='reject'||bad.object||!bad.diagnostic.reason.includes(reason))
      throw Error(JSON.stringify(bad));
    }
    const retry=await req(root,[[root,read(root).toString()],[header,read('original.h').toString()]]);
-   if(retry.kind!=='object'||!Buffer.from(retry.object).equals(read('lp64_compare.o')))
-    throw Error('stale LP64 comparison state after refusal');
+   if(retry.kind!=='object'||!Buffer.from(retry.object).equals(read(stem+'.o')))
+    throw Error('stale '+stem+' state after refusal');
+   return {receipts,record};
+  };
+  const cmp=process.env.LP64_COMPARE_ORACLE_ARTIFACTS;
+  if(cmp){
+   const {receipts,record}=await replayLP64(cmp,'lp64_compare');
    results.lp64Compare={...receipts,pairs:record.typePairs,observations:record.valueComparisons};
+  }
+  const truth=process.env.LP64_TRUTH_ORACLE_ARTIFACTS;
+  if(truth){
+   const {receipts,record}=await replayLP64(truth,'lp64_truth');
+   results.lp64Truth={...receipts,shortCircuitCases:record.shortCircuitCases,
+                     wideTests:record.wideTests,dwordTests:record.dwordTests};
   }
   const checkEnumHeader=async()=>{
    const artifacts=process.env.ENUM_ORACLE_ARTIFACTS;
