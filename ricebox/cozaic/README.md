@@ -176,6 +176,7 @@ python3 ricebox/cozaic/test/headers/pointer_carrier.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-pointer-carrier/cozaic \
   --local-baseline /path/to/pre-local-pointer-carrier/cozaic \
   --uchar-baseline /path/to/pre-unsigned-char-pointer/cozaic \
+  --mutable-baseline /path/to/pre-fixed-store/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/pointer-carrier"
 python3 ricebox/cozaic/test/headers/byte_index.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-byte-index/cozaic \
@@ -183,6 +184,7 @@ python3 ricebox/cozaic/test/headers/byte_index.py \
 python3 ricebox/cozaic/test/headers/ld64_copy.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-ld64-copy/cozaic \
   --ld32-baseline /path/to/pre-ld32-copy/cozaic \
+  --store-baseline /path/to/pre-fixed-store/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/ld64-copy"
 python3 ricebox/cozaic/test/headers/lp64_unary_sign.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
@@ -371,11 +373,12 @@ and function pointers are outside that linkage slice. No inlining
 or unused-body elimination is guaranteed.
 
 A file-scope fixed-arity function other than `main` can declare an opaque
-parameter `const char *` or `const unsigned char *` in the existing public
-declaration and `static` definition forms, including `static inline`.
-The latter also accepts `const` followed by a visible scalar typedef
-for `unsigned char`, then `*`. These are distinct pointer types, not
-new narrow integer value types. A parameter can be forwarded to an
+parameter `const char *`, `const unsigned char *` or `unsigned char *`
+in the existing public declaration and `static` definition forms,
+including `static inline`. The two unsigned-char identities also
+accept a visible scalar typedef for `unsigned char` in the same
+position. These are distinct pointers, not new narrow integer
+value types or implicit pointer conversions. A parameter can be forwarded to an
 exactly matching parameter of a named function with a visible declaration.
 The same SysV eight-byte carrier works through registers and stack,
 independently of the compiler host, without giving the pointer an integer
@@ -384,27 +387,30 @@ forwarding. There is no pointer literal, standalone dereference or
 arithmetic, comparison, assignment, other pointer declarator or pointer
 result.
 
-A directly named unsigned-char pointer parameter can also be read as
+A directly named const unsigned-char pointer parameter can be read as
 a byte with an expression of type unsigned int inside square brackets.
 The result is used only as the promoted int value (0–255), not a writable
 or addressable object. The caller must supply a live byte at the selected
 index, as in C; no bounds checks are added. The unchanged Ricebox
 `skip_class` definition links against a pinned GCC caller, including nested
 bracket classes and high bytes. Plain-char pointers remain forwarding
-only. A grouped or computed base, writes through a pointer and general
+only. A grouped or computed base, subscript writes and general
 pointer/array subscripting are outside this slice.
 
-One fixed-width builtin effect also accepts the form
-`__builtin_memcpy(&local, parameter, width)` as a whole discarded
-expression statement. The named destination must be a mutable
-`unsigned int` local paired with literal size 4, or a mutable
-`unsigned long` local paired with literal size 8. The named source
-must be an existing `const unsigned char *` parameter. It initializes
-the whole local from the exact number of live readable bytes,
-including unaligned input. No general address-taking, pointer
-result, computed length, extra width, other destination or runtime
-copy library is admitted. This builds the intact `ld32` and `ld64`
-definitions from Ricebox `word.h`, not the whole header.
+One fixed-width builtin effect accepts a pair of directly named
+places as a whole discarded expression statement. For a load,
+`__builtin_memcpy(&local, parameter, width)` initializes a mutable
+local from an exact `const unsigned char *` parameter. For a store,
+`__builtin_memcpy(parameter, &scalar, width)` writes through an
+exact `unsigned char *` parameter from a by-value scalar
+parameter. In both directions the scalar is an `unsigned int`
+paired with a literal 4, or an `unsigned long` paired with a
+literal 8. The caller supplies exactly that many live readable
+or writable bytes, including unaligned input. No general
+address-taking, pointer result, computed length, other width,
+arbitrary write or runtime copy library is admitted.
+This builds the intact `ld32`, `ld64`, `st32` and `st64` definitions
+from Ricebox `word.h`, not the whole header.
 
 The opaque forwarding slice admits the unchanged `pp_macro_error` body with an
 external test bridge, not the whole preprocessor module. The unchanged

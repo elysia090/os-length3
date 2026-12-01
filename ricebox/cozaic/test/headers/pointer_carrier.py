@@ -17,11 +17,11 @@ from elfcheck import read_et_rel, section_bytes
 from words import decode_text
 
 p=argparse.ArgumentParser(description=__doc__)
-for name in ('compiler','baseline','local-baseline','uchar-baseline','reference-root','results'):
+for name in ('compiler','baseline','local-baseline','uchar-baseline','mutable-baseline','reference-root','results'):
     p.add_argument('--'+name,required=True,type=Path)
 a=p.parse_args()
-cli,old,public_old,local_old,root,out=(getattr(a,k).resolve() for k in
-    ('compiler','baseline','local_baseline','uchar_baseline','reference_root','results'))
+cli,old,public_old,local_old,mutable_old,root,out=(getattr(a,k).resolve() for k in
+    ('compiler','baseline','local_baseline','uchar_baseline','mutable_baseline','reference_root','results'))
 out.mkdir(parents=True,exist_ok=True)
 env={**os.environ,'LC_ALL':'C','SOURCE_DATE_EPOCH':'1700000000'}
 for k in ('CPATH','C_INCLUDE_PATH','DEPENDENCIES_OUTPUT','MAKEFLAGS','MAKEFILES','MFLAGS',
@@ -355,9 +355,18 @@ def rejected(name,marked,reason,*,compiler=cli,exact_old=None,ref_reject=False):
                       error=dict(file='bad.h',line=line,column=col,reason=reason))
 
 for name,marked,reason in unchanged+new:
-    _,row=rejected(name,marked,reason,exact_old=old if (name,marked,reason) in unchanged else None,
-                   ref_reject=name.startswith('prototype-'))
-    rows.append(row)
+    crossing=name=='unsigned-char'
+    files,row=rejected(name,marked,reason,compiler=mutable_old if crossing else cli,
+                       exact_old=old if (name,marked,reason) in unchanged else None,
+                       ref_reject=name.startswith('prototype-'))
+    if crossing:
+        # Same archived CRLF bytes, not removal of the historical check.
+        loc=row['error']
+        (out/name/'old.err').write_text(f"bad.h:{loc['line']}:{loc['column']}: error: {reason}\n")
+        admit('migrated-unsigned-char',files,
+              shape=lambda src:src.replace(b'unsigned char *',b'const unsigned char *'),
+              shape_compiler=mutable_old)
+    else:rows.append(row)
 
 # Exact previous CRLF sources still reproduce their old failures with a
 # retained .o/.d pair. Compile those very same bytes as new positive cases.
@@ -701,7 +710,8 @@ uchar_result=dict(fixtures=len(rows)-uchar_rows,rejects=len(uchar_refusals)+2,hi
                   source=sha(uchar_original),object=sha(stock_obj),invocations=140,selectedCalls=28,
                   skips=112,fullLengthTags=7,distinctLiveHigh32=True,exactRawAliasTwins=True,
                   bothWrongValueControls=True,workerPlannedLinks=len(links)-uchar_links)
-record=dict(fixtures=start_rows,rejects=len(unchanged)+len(new),exactOldRejections=len(unchanged),
+record=dict(fixtures=start_rows,rejects=len(unchanged)+len(new)-1,
+            exactOldRejections=len(unchanged)-1,mutablePrototypeAdmission=True,
             original=sha(source),object=sha(actual['original']),stack=sha(actual['stack']),
             rdx=64,registerStackPairs=256,scalarEffects=256,distinctLiveEqualBytes=True,
             high32Present=True,acceptsIncomingNull=True,linkCombinations=9,oldShapeEqual=True,

@@ -5876,7 +5876,7 @@ diagnostic precedence, prior-owned outputs and pinned Make's
 selective rebuild. This is one grammar/cursor bound, not a
 compiler-host instruction or elapsed-time minimum.
 
-## Opaque const char pointer parameters
+## Opaque byte pointer parameters
 
 **Observation.** A public non-entry function with a fixed arity or
 an admitted file-scope static definition can
@@ -6084,84 +6084,104 @@ a global minimum. This is a single routine's slice, not all of
 the regex parser. See test/headers/byte_index.py and the
 BYTE_INDEX_ORACLE_ARTIFACTS replay in README.md.
 
-## Fixed-width local initialization
+**Unqualified unsigned-byte parameter.** A third nominal identity
+uses the same star/name/delimiter proof and existing known U8 scalar
+identity only in parameter mode. The unqualified raw spelling and
+visible scalar typedef need no second scanner or binding. It has
+the same SysV carrier, yet does not match either const identity,
+nor become writable as an integer or pointer object. It admits
+only same-type named forwarding and the fixed-size destination
+below. A syntax-only prior refusal of the raw unqualified prototype
+is archived before accepting those exact bytes. Bare subscript,
+load substitution or general pointer syntax remain refused.
 
-**Contract and binding.** The existing resolver handles visible
-ordinary callables and their diagnostics before intrinsic dispatch.
-Only the unbound __builtin_memcpy shape is special. Resolve each
-direct identifier once in its actual scope. The destination must
-name a mutable scalar automatic local after the parameter prefix,
-and the source must name an exact const unsigned char pointer in
-that prefix. The admitted pairs are nominal unsigned int with
-literal 4 and nominal unsigned long with literal 8. A same-carrier
-signed scalar, parameter, readonly, array or aggregate does not
-suffice. Width is a property of the target type: 4 << full, with
-full set only for unsigned long, not sizeof(long) in the host.
-A size token must hold the already-complete value in an admitted
-literal type; an enum valued 4 and 0x100000004UL cannot enter.
+## Fixed-width byte copies
 
-The same cursor parses both widths once, with one tag retaining
-the two local ordinals and call origin, not a pointer, operand AST
-or new retained width field. An unsigned-int destination is still
-provisional until the full operand list closes; a bad later operand
-before closure reports the former destination error at its original
-token (including unsigned int paired with 8). For unsigned long,
-the old source/size precedence and location remain (including
-rejection of 4). The projection is local to planning, not a rewrite
-or replay of sticky errors. A fully valid four-byte operand list can
-now reach the old context or semicolon check, which may produce
-a later diagnostic while still rejecting. The tests keep those
-before/after pairs. The consumer validates the semicolon before
-any new instruction emission. Only a complete discarded expression
-statement may lower the effect, possibly with transparent outer
-parentheses. The returned pointer of GCC's real builtin is never
-computed or exposed; the internal nonvalue tag does not add a C
-void signature or a usable source pointer value.
+**Contracts and binding.** The existing call resolver handles
+ordinary callables and diagnostics before recognizing the unbound
+builtin. One effect chooses between two explicit ordered pairs:
 
-**Defined semantics.** On the x86-64 Linux LP64 target, both admitted
-unsigned representations have exactly 8W value bits, where W is
-their size/alignment in bytes, no padding or trap representations.
-Eight-bit byte arrays may have any alignment; the caller supplies
-exactly the required readable live extent or more, without races.
-The private destination frame home and pointer home are disjoint.
-No admitted operation can have escaped the callee's automatic
-destination address. An executed copy initializes all bytes of
-that local and no adjacent objects; no preclear or reading of
-earlier indeterminate bytes. It is not a definite-assignment
-analysis for paths that skip the copy. For W bytes b_i at P, the
-result X = sum_i b_i * 2^(8i) is preserved by little-endian LOAD_W
-and STORE_W(X). A dword load observes exactly four architectural
-bytes, also defining EAX; a qword load observes eight. No C typed
-dereference of unaligned bytes, overread or alignment promise
-beyond the chosen ordinary x86-64 operations. Hardware traffic
-and elapsed time are distinct from these memory operands.
+    load:  & mutable scalar local, const-byte parameter, literal W
+    store: mutable-byte parameter, & by-value scalar parameter, literal W
 
-**Three operations at the chosen fixed homes.** With the current
-fixed homes, no cached facts and ordinary scalar one-memory-operand
-instructions, differing admissible bases and any chosen input bit
-can change the required value. The correct destination home must
-then get the whole new value without observing old bytes. One full
-pointer frame load, one width-specific MOV EAX/RAX,[RAX], and an
-existing width-specific frame store attain these three observations.
-Existing disp32 helpers use 7+2+6 = 15 bytes for four-byte copies
-and 7+3+7 = 17 for eight-byte copies. Both use the same emitter
-and an instruction prefix selected from the destination, not a new
-target branch. No LEA, copy library or staging. A later return and
-the prologue remain separate. Pinned GCC -O0 can use short
-displacements, and -O2 can inline away the whole home protocol
-and read directly from the live RDI before ret. Neither static
-byte length, all-program instruction minimum nor wall time follows
-from this fixed-home result.
+Resolve each direct identifier once in its own scope. Required
+parameter prefix or local suffix, scalar mode and exact identity
+are checked before constructing the single node. In both
+directions the scalar is nominal unsigned int and literal 4, or
+nominal unsigned long and literal 8. The pointer must be exactly
+the direction's byte type. Matching carriers with distinct types
+does not suffice. No role is itself an address expression.
+W = 4 << full uses the target scalar identity, not host sizeof(long).
+Only complete already-decoded literal tokens are checked, not
+a low payload, folded expression or runtime size.
 
-**Replay.** test/headers/ld64_copy.py extracts both real routines,
-their typedefs and typed wrapper. The emitted x86 instruction shapes,
-all-bit and exact-extent independent typed GCC link oracles,
-physical diagnostics, old artifacts, raw held results and actual
-Chrome Worker copies are checked. Beyond the isolated routines,
-one actual translation unit uses both widths, with a declared
-observable neighbor exactly four bytes above the dword destination;
-the width-specific stores, live neighbor read and linked value all
-verify. Same-Worker reuse alternates widths, attempts an incompatible
-copy, edits and restores the header. Pinned Make validates a
-dependent-only rebuild for each. See README.md for both sealed
-predecessor binaries and the actual Worker replay.
+Keep the first failure for an unproved former loader prefix:
+a provisional dword local projects its earlier place diagnostic
+until valid operands close; the old qword source/size ordering
+is unchanged. Base failures outside the new nominal parameter
+remain old. Accepted store type syntax can reach its own later
+place, size and context errors. PP/lex or ordinary name failures
+still win earlier. A single effect tag carries the two local
+ordinals and origin, no operand AST, address, result or retained
+direction field. Only a complete discarded ordinary statement,
+optionally grouped, is allowed; it must consume the semicolon
+before emitting any of the copy. For clauses and all value
+consumers reject. The implementation does not expose the C
+builtin's returned pointer or add a general void expression.
+
+**Defined effect.** The x86-64 Linux LP64 target has no padding or
+traps for these W-byte, 8W-value-bit unsigned representations.
+The caller supplies at least W valid readable bytes for load or
+W valid writable bytes for store. The private callee object
+cannot be reached through that incoming pointer: its local or
+by-value parameter home did not exist in the caller and no
+allowed expression exposes it. The caller's destination can be
+the same object supplying an argument value; its by-value callee
+copy is still separate. Two subsequent destination ranges can
+overlap, with ordinary source order and no restrict assumption.
+There is no invalid/non-live/racy access in this contract.
+A load fills the whole scalar local, not a definite-assignment
+check on paths that skip it. A store takes the scalar parameter's
+current value, including permitted earlier changes to it.
+
+For load, X = sum_i b_i * 2^(8i) from the W caller bytes, then
+STORE_W(X) into the exact destination home. For store, use X
+from the scalar home and set b_i = (X >> (8i)) mod 256 only at
+the caller destination. Little-endian MOV gives these exact
+architectural reads and writes, even for unaligned ordinary
+caller bytes; it does not add a typed C dereference. No claim
+about physical cache traffic or elapsed time.
+
+**Fixed-home floor and instruction witness.** With fixed private
+homes, unknown values and ordinary scalar one-memory-operand
+instructions, different live pointer bases and any observed
+input bit can change the required output. The whole destination
+must be replaced when it differs, and no adjacent bytes
+may change. Each direction has three mandatory observations
+in this model (two reads and one write), attained without
+preclear, LEA, temporary staging or helper call. Load reads the
+full pointer home and one m32/m64 caller value, then stores its
+frame home. Store reads the scalar home into EAX/RAX, the full
+pointer home into RDX and writes one m32/m64 value at RDX.
+One host emitter selects exact width and direction, with no
+extra target branch. Existing disp32 helpers give 15 bytes
+for four-byte copies and 17 bytes for eight-byte copies in
+either direction. Prologues, ABI calls and later load return
+reads are separate. Pinned GCC -O0 may use short displacements;
+-O2 inlines the authentic routines and uses the live ABI
+registers for one memory operation before ret. No all-encoding,
+optimizer, host-instruction or wall-time lower bound follows.
+
+**Replay.** test/headers/ld64_copy.py extracts all four actual
+word.h routines, each existing typedef and typed wrappers, and
+runs strict pinned GCC and actual Chrome Worker objects linked
+against an independent receiver. Preserved ld32/64 objects
+check an adjacent live frame local. st32/64 probes check every
+bit in a real writable extent, full pointer/stack carriers and
+all sentinel bytes, including unaligned, overlapping and
+caller-object/by-value-parameter cases. Read and write lanes
+alternate in the same Worker without a new exported type
+protocol or runtime copy. Pinned Make validates dependent-only
+header rebuilds. The failures check preserved owned/raw bytes,
+physical diagnostics and exact previously admitted artifacts.
+See README.md for the predecessor binaries and Worker replay.

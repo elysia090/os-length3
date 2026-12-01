@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exact ld64 and ld32, bound local copy effects and x86 object witnesses."""
+"""Fixed-width byte-copy receipts on exact word.h routines and linked objects."""
 from argparse import ArgumentParser
 from hashlib import sha256
 import itertools
@@ -20,6 +20,7 @@ p=ArgumentParser(description=__doc__)
 for key in ('compiler','baseline','reference-root','results'):
     p.add_argument('--'+key,type=Path,required=True)
 p.add_argument('--ld32-baseline',type=Path)
+p.add_argument('--store-baseline',type=Path)
 a=p.parse_args()
 cli,old,root,out=(p.resolve() for p in (a.compiler,a.baseline,a.reference_root,a.results))
 out.mkdir(parents=True,exist_ok=True)
@@ -86,7 +87,8 @@ def admit(name,files,*,modes=(),loc=False,same=False):
         assert read(d,'old.o')==blobs and read(d,'old.d')==dep
     row=dict(name=name,inputs=list(files),pp='unit.i',object='unit.o')
     if loc:
-        row.update(locate=[pp.index(b'__builtin_memcpy')],locations=[dict(file='subject.h',line=3,column=46)])
+        token,line,column=(b'__builtin_memcpy',3,46) if loc is True else loc
+        row.update(locate=[pp.index(token)],locations=[dict(file='subject.h',line=line,column=column)])
     rows.append(row)
 
 edit=real.replace(b'return ld64(p);', b'return ld64(p)^0x8000000000000000UL;')
@@ -422,6 +424,176 @@ u64 copy_both_widths(const u8 *p,const unsigned char *q){
 
 if a.ld32_baseline:
     record['word']=word_gate(a.ld32_baseline.resolve())
+
+
+def store_gate(previous):
+    start_rows,start_links=len(rows),len(links)
+    store64=types+word[18]+b'void store_entry(u8 *p, u64 v) { st64(p,v); }\n'
+    store32=word[11]+word[13]+word[19]+b'void store32_entry(u8 *p, u32 v) { st32(p,v); }\n'
+    assert (len(store64),hash_of(store64))==(169,'0227abf07fe4012b980a3487963c839c2cec5763acf9ab22f9c06496cae8cc24')
+    assert (len(store32),hash_of(store32))==(170,'26bfd2e54875f1b26d0b6f84617d9bae605f2e9b722d57e9863ac324068dddbc')
+    narrow='narrow integer types are supported only in scalar typedef declarations'
+    for label,program in (('64',store64),('32',store32)):
+        history=out/('pre-store'+label)
+        write(history,{'unit.c':program})
+        r=run([previous,*compile_unit],history,opts=strict,status=1)
+        assert r.stderr==f'unit.c:3:25: error: {narrow}\n'.encode() and not r.stdout
+        assert not list(history.glob('unit.[od]'))
+        pp=run([previous,'-E','-P','unit.c'],history,opts=strict).stdout
+        assert pp==program
+        write(history,{'old.err':r.stderr,'unit.i':pp})
+    admit('store64',{'unit.c':store64},modes=(0,2))
+    admit('store32',{'unit.c':store32},modes=(0,2))
+    admit('store-raw',{'unit.c':store64.replace(b'u8 *',b'unsigned char *')},modes=(2,))
+    admit('store-alias',{'unit.c':store64.replace(b'static inline void st64',
+          b'typedef u8 Leaf;\nstatic inline void st64').replace(b'u8 *',b'Leaf *')},modes=(2,))
+    revised=store64.replace(b'{ __builtin_memcpy(p, &v, 8); }',
+              b'{ v^=0x8000000000000000UL; __builtin_memcpy(p, &v, 8); }')
+    assert revised!=store64
+    param_location=(b'u8 *p',3,25)
+    admit('store-header',{'unit.c':quote,'subject.h':crlf(store64)},modes=(2,),loc=param_location)
+    admit('store-edited',{'unit.c':quote,'subject.h':crlf(revised)},modes=(2,),loc=param_location)
+    assert objects['store64']==objects['store-raw']==objects['store-alias']==objects['store-header']
+    assert objects['store-edited']!=objects['store64']
+    places=types+word[11]+b'''
+void store_order(u8 *p,unsigned char *q,u64 v,u32 w){
+    v^=0x0102030405060708UL;
+    __builtin_memcpy(p,&v,8UL);
+    (__builtin_memcpy(q,&w,04u));
+}
+void store_stack(unsigned a,unsigned b,unsigned c,unsigned d,unsigned e,unsigned f,u8 *p,u64 v){
+    if(a+b+c+d+e+f==21u)__builtin_memcpy(p,&v,010);
+}
+void observe_mutable(unsigned char *,u64);
+void forward_mutable(u8 *p,u64 tag){observe_mutable((p),tag);}
+'''
+    admit('store-places',{'unit.c':places},modes=(0,2))
+
+    shapes={}
+    for name,inner,outer,label,atvals,op,nbytes in (
+        ('store64','st64','store_entry','qword',
+         {0x19:'48 8b 85 f0 ff ff ff',0x20:'48 8b 95 f8 ff ff ff',0x27:'48 89 02'},
+         'mov QWORD PTR [rdx],rax',17),
+        ('store32','st32','store32_entry','dword',
+         {0x18:'8b 85 f4 ff ff ff',0x1e:'48 8b 95 f8 ff ff ff',0x25:'89 02'},
+         'mov DWORD PTR [rdx],eax',15),
+    ):
+        raw,text,syms,rs,fn,body=elf(name)
+        assert not rs and not any(s['name']=='__builtin_memcpy' for s in syms)
+        assert (fn[inner]['bind'],fn[outer]['bind'])==(0,1)
+        got={at:(b,asm) for at,b,asm in body[inner]}
+        assert all(got[at][0]==bytes.fromhex(v) for at,v in atvals.items())
+        assert got[max(atvals)][1]==op
+        local=[(at,b) for part in body.values() for at,b,_ in part if b[:1]==b'\xe8']
+        assert len(local)==1 and local[0][0]+5+int.from_bytes(local[0][1][1:],'little',signed=True)==fn[inner]['value']
+        shapes[label]=dict(bytes=len(raw),text=len(text),sha=hash_of(raw),instructions=3,storeBytes=nbytes,
+                           localCalls=1,relocations=0)
+    _,_,sym,rel,_,body=elf('store-places')
+    assert [(sym[info>>32]['name'],info&0xffffffff,add) for _,info,add in rel]==[
+        ('observe_mutable',4,-4)]
+    stack_encoding={b.hex() for _,b,_ in body['store_stack']}
+    # Slot 7 and slot 8 reads, then typed private home and caller store.
+    assert {'488b8510000000','488b8518000000','488b85d8ffffff','488b95e0ffffff','488902'}<=stack_encoding
+
+    driver='store-driver.o'
+    stdout='store-expected.stdout'
+    flags=dict(driver=driver,stdout=stdout)
+    run([*ref,'-O2','-c',here/'fixed_store_driver.c','-o',driver])
+    write(out,{stdout:b'1057 eight-byte and 545 four-byte stores; sentinels, caller alias, overlap, slots and forwarding OK\n'})
+    for a,b in itertools.product(('unit.o','gcc0.o','gcc2.o'),repeat=2):
+        composition='unit.o' if 'unit.o' in (a,b) else 'gcc2.o'
+        link(f'store-{a}-{b}',('store64',a),('store32',b),('store-places',composition),**flags)
+    link('store-edited',('store-edited','unit.o'),('store32','unit.o'),('store-places','unit.o'),
+          argv=('edited',),**flags)
+    link('store-wrong-edit',('store-edited','unit.o'),('store32','unit.o'),('store-places','unit.o'),
+          status=5,**flags)
+
+    make_rebuild(store64,revised,places+store32[len(word[11]+word[13]):],
+                 'store-header','store-edited',driver,stdout)
+
+    def func(s):
+        return f'void f(unsigned char *p,unsigned long v){{{s}}}\n'.encode()
+    effect='__builtin_memcpy(p,&v,8)'
+    role='fixed byte store requires & of an unsigned scalar parameter'
+    old_dst='fixed byte copy requires & of a mutable unsigned long local'
+    pointer='expected matching unsigned char * argument'
+    old_source='fixed byte copy requires a const unsigned char * parameter'
+    expr='unsupported or missing expression'
+    unchanged=(
+        ('no-star',b'void f(unsigned char p);\n',1,8,narrow),
+        ('double-star',b'void f(unsigned char **p);\n',1,8,narrow),
+        ('array',b'void f(unsigned char *p[2]);\n',1,8,narrow),
+        ('pointer-qualifier',b'void f(unsigned char *const p);\n',1,8,narrow),
+        ('wrong-alias',b'typedef signed char u8;\nvoid f(u8 *p);\n',2,8,narrow),
+        ('late-alias',b'void f(u8 *p);\ntypedef unsigned char u8;\n',1,8,'expected int, unsigned int, or declared type name'),
+        ('global',b'extern unsigned char *p;\n',1,8,narrow),
+        ('local',b'void f(void){unsigned char *p;}\n',1,14,narrow),
+        ('pointer-return',b'unsigned char *f(void);\n',1,1,narrow),
+        ('pointer-typedef',b'typedef unsigned char *P;\n',1,23,'expected scalar typedef name'),
+        ('const-destination',func(effect+';').replace(b'unsigned char *',b'const unsigned char *'),1,65,old_dst),
+        ('integer-destination',b'void f(unsigned long p,unsigned long v){'+effect.encode()+b';}\n',1,58,old_dst),
+        ('pp-first',func(effect+';')+b'#error sentinel\n',2,2,'unsupported preprocessing directive'),
+        ('lex-first',func(effect+';')+b'float bad;\n',2,1,'C keyword outside the implemented grammar'),
+    )
+    for name,source,line,col,reason in unchanged:
+        reject('store-'+name,source,line,col,reason,same=True,previous=previous)
+
+    refused=(
+        ('main',b'int main(unsigned char *p){return 0;}\n',1,10,'unsigned char * parameters are outside the main entry-point subset'),
+        ('const-to-mutable',b'void g(unsigned char *);\nvoid f(const unsigned char *p){g(p);}\n',2,35,pointer),
+        ('mutable-to-const',b'void g(const unsigned char *);\nvoid f(unsigned char *p){g(p);}\n',2,29,'expected matching const unsigned char * argument'),
+        ('const-prototype',b'void g(unsigned char *);\nvoid g(const unsigned char *);\n',2,6,'conflicting parameter type'),
+        ('late-callee',b'void f(unsigned char *p){g(p);}\nvoid g(unsigned char *p){}\n',1,26,'pointer forwarding requires a visible function declaration'),
+        ('null-literal',b'void g(unsigned char *);\nvoid f(void){g(0);}\n',2,17,pointer),
+        ('integer-argument',b'void g(unsigned char *);\nvoid f(unsigned long p){g(p);}\n',2,28,pointer),
+        ('write-index',func('p[0u]=1;'),1,43,'unsigned char * values may only be forwarded or used in fixed stores'),
+        ('read-index',b'int f(unsigned char *p){return p[0u];}\n',1,33,integer),
+        ('deref',func('*p=1;'),1,42,expr),
+        ('assign-ptr',func('p=0;'),1,45,'assignment needs a writable lvalue'),
+        ('pointer-add',func('p+1;'),1,45,integer),
+        ('pointer-truth',func('if(p)return;'),1,46,integer),
+        ('pointer-cast',func('(unsigned long)p;'),1,42,'64-bit integer casts are outside scalar transport'),
+        ('take-address',func('&p;'),1,42,expr),
+        ('used-as-load',b'unsigned long f(unsigned char *p){unsigned long v;__builtin_memcpy(&v,p,8);return v;}\n',1,71,old_source),
+        ('destination-shadow',func('{unsigned long p=0UL;'+effect+';}'),1,80,old_dst),
+        ('source-shadow',func('{unsigned long v=0UL;'+effect+';}'),1,83,role),
+        ('source-local',b'void f(unsigned char *p){unsigned long v=0UL;'+effect.encode()+b';}\n',1,66,role),
+        ('source-signed',func(effect+';').replace(b'unsigned long v',b'long v'),1,53,role),
+        ('source-other-rank',func(effect+';').replace(b'unsigned long v',b'unsigned long long v'),1,67,role),
+        ('source-no-address',func('__builtin_memcpy(p,v,8);'),1,61,role),
+        ('address-destination',func('__builtin_memcpy(&p,&v,8);'),1,60,old_dst),
+        ('computed-destination',func('__builtin_memcpy(p+1,&v,8);'),1,60,'expected , after fixed byte copy destination'),
+        ('computed-source',func('__builtin_memcpy(p,&v+1,8);'),1,63,'expected , after fixed byte copy source'),
+        ('grouped-source',func('__builtin_memcpy(p,&(v),8);'),1,62,role),
+        ('width64-4',func('__builtin_memcpy(p,&v,4);'),1,64,size),
+        ('width32-8',func(effect+';').replace(b'unsigned long v',b'unsigned v'),1,59,'fixed byte copy requires literal size 4'),
+        ('wide-extent',func('__builtin_memcpy(p,&v,0x100000008UL);'),1,64,size),
+        ('dynamic-extent',func('unsigned n=8u;__builtin_memcpy(p,&v,n);'),1,78,size),
+        ('enum-extent',b'enum { Count=8 };\n'+func('__builtin_memcpy(p,&v,Count);'),2,64,size),
+        ('missing-close',func('__builtin_memcpy(p,&v,8;'),1,65,close),
+        ('missing-semicolon',func(effect),1,66,semi),
+        ('for-clause',func('for('+effect+';0;){}'),1,46,discard),
+        ('for-update',func('for(;0;'+effect+'){}'),1,49,discard),
+        ('branch',func('if('+effect+')return;'),1,69,integer),
+        ('value',func('v='+effect+';'),1,68,integer),
+        ('return-value',b'unsigned long f(unsigned char *p,unsigned long v){return '+effect.encode()+b';}\n',1,82,integer),
+        ('pointer-result',b'void g(unsigned char *);\n'+func('g('+effect+');'),2,68,pointer),
+        ('outer-group-missing-semi',func('('+effect+')'),1,68,semi),
+    )
+    for name,source,line,col,reason in refused:
+        reject('store-'+name,source,line,col,reason,previous=previous)
+
+    wrong_header=store64.replace(b', 8)',b', 4)')
+    col=wrong_header.splitlines()[2].index(b', 4)')+3
+    reject('store-invalid-header',wrong_header,3,col,size,mapped=True,previous=previous)
+    return dict(fixtures=len(rows)-start_rows,rejects=len(unchanged)+len(refused)+1,
+                workerLinks=len(links)-start_links,original64SHA=hash_of(store64),original32SHA=hash_of(store32),
+                shapes=shapes,defined64=1057,defined32=545,offsets=16,matrix=9,pureGcc=4,
+                unchangedRejections=len(unchanged),nominalAndScope=True,overlapAndAdjacency=True,
+                stackAndForward=True,selectiveMake=True)
+
+if a.store_baseline:
+    record['store']=store_gate(a.store_baseline.resolve())
 
 for name,payload in [('native',record),('manifest',rows),('links',links)]:
     write(out,{name+'.json':(json.dumps(payload,indent=2)+'\n').encode()})

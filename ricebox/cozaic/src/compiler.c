@@ -25,10 +25,10 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
 
 /* Target LP64, independent of the C host. Runtime integers encode
  * (rank << 1) | unsigned; long and long long share width, not identity.
- * Pairs, declaration-only narrow identities and the two opaque
+ * Pairs, declaration-only narrow identities and the opaque
  * parameter types occupy disjoint ranges. */
 enum { TY_INT=0,TY_UINT,TY_LONG,TY_ULONG,TY_LLONG,TY_ULLONG,TY_VOID,TY_PAIR,
-       TY_S8=TY_PAIR+LIM_PAIR,TY_U8,TY_S16,TY_U16,TY_PCONST_CHAR,TY_PCONST_UCHAR };
+       TY_S8=TY_PAIR+LIM_PAIR,TY_U8,TY_S16,TY_U16,TY_PCONST_CHAR,TY_PCONST_UCHAR,TY_PUCHAR };
 enum { T_END=0,T_ID=256,T_NUMBER,T_INT,T_UNSIGNED,T_VOID,T_RETURN,T_IF,T_ELSE,T_WHILE,T_FOR,T_CONST,
        T_BREAK,T_CONTINUE,T_EXTERN,T_TYPEDEF,T_STRUCT,T_LOG_AND,T_LOG_OR,T_EQ,T_NE,T_LE,T_GE,T_SHL,T_SHR,T_INC,T_DEC,
        T_ADD_EQ,T_SUB_EQ,T_MUL_EQ,T_DIV_EQ,T_REM_EQ,T_AND_EQ,T_OR_EQ,T_XOR_EQ,T_SHL_EQ,T_SHR_EQ,T_ENUM,
@@ -292,7 +292,7 @@ static int agg(U32 type){return type-TY_PAIR<LIM_PAIR;}
 static int value_integer(U32 type){return type<=TY_ULLONG;}
 static int wide_integer(U32 type){return type-TY_LONG<WIDE_TYPES;}
 static int unsigned_integer(U32 type){return type&1u;} /* admitted integer only */
-static int opaque_pointer(U32 type){return type-TY_PCONST_CHAR<=TY_PCONST_UCHAR-TY_PCONST_CHAR;}
+static int opaque_pointer(U32 type){return type-TY_PCONST_CHAR<=TY_PUCHAR-TY_PCONST_CHAR;}
 /* SysV carrier width does not give a pointer integer rank or operations. */
 static int qword_scalar(U32 type){return wide_integer(type)||opaque_pointer(type);}
 static int qword_object(U32 type){return qword_scalar(type)||agg(type);}
@@ -338,6 +338,16 @@ static U32 scalar_type(U32 k,U32 start){
     take(T_INT);
     return uns?TY_UINT:TY_INT;
 }
+/* One bounded tail for both qualified and unqualified parameters.
+ * Each lookahead follows a live token; no star at the sentinel.
+ * LOWER-BOUND.md, Opaque byte pointer parameters. */
+static U32 pointer_parameter_tail(U32 star){
+    if(tok[star].kind!='*')return 0;
+    const U32 next=star+1;
+    U32 tail=tok[next].kind;
+    if(tail==T_ID)tail=tok[next+1].kind;
+    return tail==','||tail==')'?next:0;
+}
 static U32 const_pointer_parameter(void){
     const U32 base=pos,k=cur();
     U32 at=base,ty=TY_PCONST_UCHAR;
@@ -345,14 +355,8 @@ static U32 const_pointer_parameter(void){
     else if(k==T_UNSIGNED){
         if(tok[++at].kind!=T_CHAR)return NO_TYPE;
     }else if(k!=T_ID)return NO_TYPE;
-    /* One tail proof, each lookahead after a live token. Resolve only
-     * a shaped typedef candidate using its existing visible binding.
-     * LOWER-BOUND.md, Opaque const char pointer parameters. */
-    if(tok[++at].kind!='*')return NO_TYPE;
-    const U32 next=at+1;
-    U32 tail=tok[next].kind;
-    if(tail==T_ID)tail=tok[next+1].kind;
-    if(tail!=','&&tail!=')')return NO_TYPE;
+    const U32 next=pointer_parameter_tail(at+1);
+    if(!next)return NO_TYPE;
     if(k==T_ID&&alias_type(base)!=TY_U8)return NO_TYPE;
     pos=next;return ty;
 }
@@ -383,9 +387,13 @@ static U32 type_using(enum TypeUse use,U32 hint){
         }
     }
     if(target==NO_TYPE){fail(tok[pos].offset,"expected int, unsigned int, or declared type name");return TY_INT;}
-    /* Neither raw narrow specifiers nor narrow aliases may enter the
-     * old value/layout/ABI type range through any caller of this parser. */
+    /* Keep narrow values out of the ABI. The exact U8 scalar identity
+     * may form an opaque parameter only with the shared pointer tail. */
     if(use!=TYPE_SCALAR_TYPEDEF&&narrow_scalar(target)){
+        if(use==TYPE_FUNCTION_PARAMETER&&target==TY_U8){
+            const U32 next=pointer_parameter_tail(pos);
+            if(next){pos=next;return TY_PUCHAR;}
+        }
         fail(tok[start].offset,"narrow integer types are supported only in scalar typedef declarations");return TY_INT;
     }
     return target;
@@ -671,7 +679,9 @@ static U32 declarations(void){
             if(opaque_pointer(pt[n])&&tok[name].len==4&&word_equal(source+tok[name].offset,"main",4)){
                 fail(tok[param_at].offset,pt[n]==TY_PCONST_CHAR?
                      "const char * parameters are outside the main entry-point subset":
-                     "const unsigned char * parameters are outside the main entry-point subset");break;
+                     pt[n]==TY_PCONST_UCHAR?
+                     "const unsigned char * parameters are outside the main entry-point subset":
+                     "unsigned char * parameters are outside the main entry-point subset");break;
             }
             if(local&&!value_integer(pt[n])&&!opaque_pointer(pt[n])){
                 fail(tok[param_at].offset,"static inline functions require scalar parameters");break;
@@ -723,7 +733,7 @@ static U32 declarations(void){
 }
 
 enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE,A_MEMBER,A_PAIR,A_CAST,A_CONST64,
-       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_LOCAL };
+       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED };
 typedef struct {U32 kind,ty,op,ast1,ast2,ast3,value,narg,args[LIM_ARGS];} N;
 static N ast[LIM_AST];
 static U32 na;
@@ -796,7 +806,8 @@ static void matches_argument(U32 n,const Fn*f,U32 i,U32 call_site){
     if(f->name>call_site)fail(tok[call_site].offset,"pointer forwarding requires a visible function declaration");
     else if(ast[n].ty!=ty)fail(tok[pos].offset,ty==TY_PCONST_CHAR?
                              "expected matching const char * argument":
-                             "expected matching const unsigned char * argument");
+                             ty==TY_PCONST_UCHAR?"expected matching const unsigned char * argument":
+                             "expected matching unsigned char * argument");
 }
 static int writable(U32 n){
     const N *v=ast+n;
@@ -861,14 +872,14 @@ static U32 ctz_argument(Build*x,U32 name){
 }
 static const char copy_destination[]="fixed byte copy requires & of a mutable unsigned long local";
 static const char copy_discard[]="fixed byte copy requires a discarded expression statement";
-static int copy_place(Build*x,int dst){
+static int copy_place(Build*x,int local,U32 pointer){
     if(cur()!=T_ID)return -1;
     const int i=varno(x,pos);
     /* Parameters are the first live slots; scope rewinds drop only
      * later bindings. A place is not a source-valued pointer. */
-    if(i<0||((U32)i>=x->f->nparam)!=dst||x->v[i].mode!=VAR_SCALAR)return -1;
+    if(i<0||((U32)i>=x->f->nparam)!=local||x->v[i].mode!=VAR_SCALAR)return -1;
     const U32 ty=x->v[i].ty;
-    if(dst?(ty!=TY_UINT&&ty!=TY_ULONG):ty!=TY_PCONST_UCHAR)return -1;
+    if(pointer==NO_TYPE?(ty!=TY_UINT&&ty!=TY_ULONG):ty!=pointer)return -1;
     ++pos;
     return i;
 }
@@ -878,29 +889,33 @@ static U32 copy_failure(const Tok *prior,const char *error){
 }
 static U32 copy_arguments(Build*x,U32 name){
     if(errmsg)return 0;
-    if(!take('&'))return copy_failure(0,copy_destination);
+    const int load=take('&');
     const Tok *dest=tok+pos;
-    const int dst=copy_place(x,1);
+    const int dst=copy_place(x,load,load?NO_TYPE:TY_PUCHAR);
     if(dst<0)return copy_failure(0,copy_destination);
-    const int full=x->v[dst].ty==TY_ULONG;
-    /* A dword destination is provisional through the closing ')'.
-     * Until then preserve its old first failure, without re-parsing.
-     * LOWER-BOUND.md, Fixed-width local initialization. */
-    const Tok *prior=full?0:dest;
+    /* A dword local destination is provisional through the closing
+     * ')'. Preserve its first failure without re-parsing.
+     * LOWER-BOUND.md, Fixed-width byte copies. */
+    const Tok *prior=load&&x->v[dst].ty==TY_UINT?dest:0;
     if(!take(','))return copy_failure(prior,"expected , after fixed byte copy destination");
-    const int src=copy_place(x,0);
-    if(src<0)return copy_failure(prior,"fixed byte copy requires a const unsigned char * parameter");
+    const char *source_error=load?"fixed byte copy requires a const unsigned char * parameter":
+                                  "fixed byte store requires & of an unsigned scalar parameter";
+    if(!load&&!take('&'))return copy_failure(0,source_error);
+    const int src=copy_place(x,0,load?TY_PCONST_UCHAR:NO_TYPE);
+    if(src<0)return copy_failure(prior,source_error);
     if(!take(','))return copy_failure(prior,"expected , after fixed byte copy source");
+    const int full=x->v[load?dst:src].ty==TY_ULONG;
     const Tok *size=tok+pos;
     const U32 kind=size->kind;
     /* Only complete literal payloads: the T_HEX64 prefix is not a value. */
     if((!number_kind(kind)&&kind-T_LONG_NUMBER>=WIDE_TYPES)||size->value!=(4u<<full))
-        return copy_failure(prior,"fixed byte copy requires literal size 8");
+        return copy_failure(prior,full?"fixed byte copy requires literal size 8":
+                                       "fixed byte copy requires literal size 4");
     ++pos;
     if(!take(')'))return copy_failure(prior,"expected ) after fixed byte copy arguments");
     /* TY_VOID is only a nonvalue fence. The C builtin returns a pointer,
      * which this statement-only effect never computes or exposes. */
-    const U32 n=op_ast(A_COPY_LOCAL,0,TY_VOID,(U32)src,name,0);
+    const U32 n=op_ast(A_COPY_FIXED,0,TY_VOID,(U32)src,name,0);
     if(n)ast[n].value=(U32)dst;
     return n;
 }
@@ -934,7 +949,7 @@ static U32 primary(Build*x){
                 const U8 *text=source+name->offset;
                 const U32 intrinsic=
                     name->len==sizeof "__builtin_ctz"-1u&&word_equal(text,"__builtin_ctz",name->len)?A_CTZ:
-                    name->len==sizeof "__builtin_memcpy"-1u&&word_equal(text,"__builtin_memcpy",name->len)?A_COPY_LOCAL:0;
+                    name->len==sizeof "__builtin_memcpy"-1u&&word_equal(text,"__builtin_memcpy",name->len)?A_COPY_FIXED:0;
                 if(!intrinsic||finddata(k)>=0||alias_type(k)!=NO_TYPE||enum_value(k,0)){
                     fail(name->offset,"unknown function");return 0;
                 }
@@ -1323,7 +1338,7 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         op3(b,0x48,0x8b,0x95);le32(b,x->v[n->value].offset); /* mov rdx,[rbp+disp32] */
         op4(b,0x0f,0xb6,0x04,0x02); /* movzx eax,byte [rdx+rax] */
         return;
-    case A_COPY_LOCAL:fail(tok[c].offset,copy_discard);return;
+    case A_COPY_FIXED:fail(tok[c].offset,copy_discard);return;
     case A_CALL:call(x,b,n,depth);return;
     case A_CTZ:
         /* On the nonzero unsigned-word domain, baseline BSF needs
@@ -1461,25 +1476,33 @@ static BranchTest condition(Build*x,Buf*b){
 }
 static void expr_stmt(Build*x,Buf*b,int statement_end){
     na=0;const U32 n=expression(x,1);
-    if(n&&ast[n].kind==A_COPY_LOCAL){
+    if(n&&ast[n].kind==A_COPY_FIXED){
         const N *effect=ast+n;
         if(!statement_end){fail(tok[effect->ast2].offset,copy_discard);return;}
         need(';',"expected ; after expression");
         if(errmsg)return;
-        /* Width follows the proven destination; the pointer home
-         * stays full-sized. No extra read, address or result.
-         * LOWER-BOUND.md, Fixed-width local initialization. */
-        const Var *dst=x->v+effect->value;
-        const int full=dst->ty==TY_ULONG;
-        frame_load(b,x->v[effect->ast1].offset,1,0);
-        word_op(b,0x8b,0x00,full); /* mov eax/rax,[rax] */
-        frame_store(b,0,dst->offset,full);
+        /* Width follows the proven scalar place, not the direction
+         * or pointer carrier. Both directions use one exact access
+         * to the caller's bytes. LOWER-BOUND.md, Fixed-width byte copies. */
+        const Var *dst=x->v+effect->value,*src=x->v+effect->ast1;
+        const int store=dst->ty==TY_PUCHAR;
+        const int full=(store?src:dst)->ty==TY_ULONG;
+        frame_load(b,src->offset,store?full:1,0);
+        if(store){
+            op3(b,0x48,0x8b,0x95);le32(b,dst->offset); /* mov rdx,[rbp+disp32] */
+            word_op(b,0x89,0x02,full); /* mov [rdx],eax/rax */
+        }else{
+            word_op(b,0x8b,0x00,full); /* mov eax/rax,[rax] */
+            frame_store(b,0,dst->offset,full);
+        }
         return;
     }
     if(n&&opaque_pointer(ast[n].ty))
         fail(tok[pos].offset,ast[n].ty==TY_PCONST_CHAR?
              "const char * values may only be forwarded as call arguments":
-             "const unsigned char * values may only be forwarded as call arguments");
+             ast[n].ty==TY_PCONST_UCHAR?
+             "const unsigned char * values may only be forwarded as call arguments":
+             "unsigned char * values may only be forwarded or used in fixed stores");
     emit(x,b,n,0);
     if(statement_end)need(';',"expected ; after expression");
 }
