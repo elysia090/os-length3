@@ -444,6 +444,12 @@ async function main(){
    results.lp64LiteralSuffix={...receipts,forms:record.literalForms,checks:record.valueAndTypeChecks,
                               alignCases:record.alignCases,dfaCases:record.dfaCases};
   }
+  const unary=process.env.LP64_UNARY_ORACLE_ARTIFACTS;
+  if(unary){
+   const {receipts,record}=await replayLP64(unary,'lp64_unary_sign');
+   results.lp64UnarySign={...receipts,plusValues:record.plusValues,minusValues:record.minusValues,
+                          excludedSignedMin:record.excludedSignedMin,errnoCases:record.errnoCases};
+  }
   const checkEnumHeader=async()=>{
    const artifacts=process.env.ENUM_ORACLE_ARTIFACTS;
    if(!artifacts)return;

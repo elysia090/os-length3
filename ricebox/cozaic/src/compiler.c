@@ -602,9 +602,10 @@ static void matches(U32 n,U32 ty){
     }else integer_scalar(n);
 }
 static int writable(U32 n){
-    N *v=ast+n;
-    return v->kind==A_VAR||v->kind==A_INDEX||(v->kind==A_DATA&&!data[v->value].readonly)||
-           (v->kind==A_MEMBER&&ast[v->ast1].kind==A_VAR);
+    const N *v=ast+n;
+    return !v->op&&(v->kind==A_VAR||v->kind==A_INDEX||
+           (v->kind==A_DATA&&!data[v->value].readonly)||
+           (v->kind==A_MEMBER&&ast[v->ast1].kind==A_VAR));
 }
 static U32 expression(Build*,U32);
 static U32 unary(Build*);
@@ -713,11 +714,19 @@ static U32 unary(Build*x){
     U32 k=cur(),n=0;
     if(k=='+'||k=='-'||k=='!'||k=='~'||k==T_INC||k==T_DEC){
         ++pos;U32 a=unary(x);
-        if(k=='!'||k=='~')integer_scalar(a);else integer32(a);
         if(k==T_INC||k==T_DEC){
+            integer32(a);
             if(!writable(a))fail(tok[pos].offset,"increment needs a writable scalar lvalue");
             n=op_ast(A_CHANGE,k,ast[a].ty,a,0,0);
-        }else if(k=='+')n=a;else n=op_ast(A_UNARY,k,k=='!'?TY_INT:ast[a].ty,a,0,0);
+        }else{
+            integer_scalar(a);
+            if(k=='+'){
+                /* The root is not shared. Keep its value carrier and
+                 * mark its otherwise unused op if it was writable. */
+                n=a;
+                if(!errmsg&&writable(n))ast[n].op='+';
+            }else n=op_ast(A_UNARY,k,k=='!'?TY_INT:ast[a].ty,a,0,0);
+        }
     }else n=primary(x);
     --count_depth;return n;
 }

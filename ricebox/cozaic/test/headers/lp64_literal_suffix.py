@@ -211,7 +211,7 @@ driver.o: driver.c
         *[(f'long f(void){{return {s};}}','integer literal outside 32-bit subset',ref_status)
           for s,ref_status in literal_errors],
         ('long f(void){return 08L;}', 'invalid digit in octal integer literal',1),
-        ('long f(void){return -1L;}', 'outside scalar transport',0),
+        ('long f(void){return -4294967296L;}', 'integer literal outside 32-bit subset',0),
         ('enum { A=1L };int f(void){return A;}', 'expected one integer or earlier enumerator',0),
         ('int d=1L;', 'expected scalar integer initializer',0),
         ('int f(void){int a[2L];return 0;}', 'expected constant array length',0),

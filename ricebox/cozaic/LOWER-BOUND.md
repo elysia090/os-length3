@@ -4258,3 +4258,50 @@ base/case/order spellings; independent values and native/Chrome
 objects exercise sixty value/type cases, nine alignment cases,
 and twenty-eight allocation arithmetic cases. The Make edge, two
 legal width/rank mutations and eighteen atomic refusals are replayed.
+
+### LP64 unary plus and minus
+
+**Promotion and category.** `int`, `unsigned int`, `long` and
+`unsigned long` are already promoted in the scalar subset.
+Neither unary sign changes type. Unary plus is identity on the
+evaluated word, not a writable lvalue. Its just-parsed root has
+not been attached to another expression. On a writable carrier
+the existing unused operator field can record `+` without a
+new node or change to the carrier kind. The writability predicate
+therefore refuses the result while the emitter sees the original
+value producer: no second load, call, or representation. Ordinary
+parentheses alone still preserve writability. This also retains
+the old constant-count shift and folded local-load carriers.
+
+**Register suffix.** With the evaluated word in EAX or RAX,
+identity needs zero instructions; the existing value is the result.
+Negation is `0-U mod 2^w`, where `U` is the operand's bit
+pattern. In unsigned C this is the specified result. In signed
+C, replacing a negative `U` by `U-2^w` changes the mathematical
+negative by a multiple of `2^w`, leaving the same output bits
+when representable. The signed minimum has no representable
+negative and is not executed by the replay. A general in-register
+operand equal to one distinguishes minus from identity and forces
+a result-changing instruction; `48 f7 d8` (NEG RAX) attains one.
+The dword form stays `f7 d8`. This count starts after evaluation,
+does not charge or optimize a literal's materialization, and is
+not a function-wide or elapsed-time bound.
+
+The replay uses the scalar `-e` in `you/src/rg/options.h` both
+for its signed value and for the unsigned magnitude (implicit
+return conversion, not a new cast). It does not implement the
+surrounding switch, formatting, or I/O. The suffix examples
+`-1L` and `-1UL` illustrate why the same negation bits may produce
+different later comparisons. Prior valid dword encodings stay
+unchanged. The only writability correction is rejection of
+previously misadmitted unary-plus targets.
+
+Thirty plus and twenty-eight defined minus values replay across
+the four scalar types, plus seven signed and unsigned
+error-magnitude inputs. The signed minima are used for identity,
+not negated. The plus function bodies and three transparent
+projection/shift/call examples are byte-identical to independently
+compiled expressions without the unary plus. Width and rank
+mutations separately fail. The unchanged dword object,
+ten atomic refusals, Make header edit, and native/actual Chrome
+ELF parity guard this scope.

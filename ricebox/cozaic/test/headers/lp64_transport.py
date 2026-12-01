@@ -133,7 +133,7 @@ driver.o: driver.c
         ('narrow-cast','int f(long x){return @(int)x;}',cast,0),
         ('divide-assign','void f(long x){x/=1@;}',operator,0),
         ('remainder-assign','void f(long x){x%=2@;}',operator,0),
-        ('unary-minus','long f(long x){return -x@;}',operator,0),
+        ('prefix-change','void f(long x){++x@;}',operator,0),
         ('compound-left','void f(long x){x+=1@;}',operator,0),
         ('compound-right','void f(int x,long y){x+=y@;}',operator,0),
         ('postfix','void f(long x){x++@;}',operator,0),

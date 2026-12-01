@@ -225,7 +225,7 @@ driver.o: driver.c
     saved=[(w/x).read_bytes() for x in ('boundary.o','boundary.d')]
     refused=[]
     for source_text,msg,gcc_status in (
-        ('long f(long x){return -x;}', 'outside scalar transport',0),
+        ('long f(long x){return --x;}', 'outside scalar transport',0),
         ('unsigned long f(unsigned long x){x-=1;return x;}', 'outside scalar transport',0),
         ('unsigned long f(unsigned long x){x/=7;return x;}', 'outside scalar transport',0),
         ('void v(void);int f(void){return v()+1;}', 'expected an integer value',1),
