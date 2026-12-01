@@ -323,19 +323,19 @@ async function main(){
   }
   results.generatedWords=JSON.parse(cp.execFileSync('python3',[p.join(__dirname,'../abi/words.py'),
    '--objects',out],{encoding:'utf8'}));
+  const verifyPinnedLP64=(artifacts,object,argv,expected)=>{
+   const path=p.join(out,'verify-'+p.basename(object,'.o')+'-pinned');
+   cp.execFileSync(process.env.CC||'cc',[p.join(artifacts,'driver.o'),object,'-o',path]);
+   const run=cp.spawnSync(path,argv,{encoding:'utf8',timeout:10000});
+   if(run.status!==expected)throw Error('pinned LP64 driver: '+JSON.stringify(run));
+  };
   const lp64=process.env.LP64_ORACLE_ARTIFACTS;
   if(lp64){
    const stem='lp64_transport', root=stem+'.c', header='local/'+stem+'.h',
     read=name=>fs.readFileSync(p.join(lp64,name));
-   const verify=(object,argv,expected)=>{
-    const path=p.join(out,'verify-'+p.basename(object,'.o')+'-pinned');
-    cp.execFileSync(process.env.CC||'cc',[p.join(lp64,'driver.o'),object,'-o',path]);
-    const run=cp.spawnSync(path,argv,{encoding:'utf8',timeout:10000});
-    if(run.status!==expected)throw Error('pinned LP64 driver: '+JSON.stringify(run));
-   };
    const base=p.join(out,stem+'.o');
    if(!fs.readFileSync(base).equals(read(stem+'.o')))throw Error('pinned LP64 object differs');
-   verify(base,[],0);
+   verifyPinnedLP64(lp64,base,[],0);
    const extra={};
    for(const [lane,which,argv,expected] of [
     ['lp64-edited',header,['edited'],0],['mutant',root,[],5]
@@ -347,7 +347,7 @@ async function main(){
        !bytes.equals(read(lane+'.o')))throw Error('browser LP64 failure in '+lane);
     const object=p.join(out,lane+'.o');
     fs.writeFileSync(object,bytes);
-    verify(object,argv,expected);
+    verifyPinnedLP64(lp64,object,argv,expected);
     extra[lane]={sha:h(bytes),pinnedDriverExit:expected};
    }
    const controls=JSON.parse(read('lp64-negatives.json'));
@@ -361,6 +361,36 @@ async function main(){
    if(repeat.kind!=='object'||!Buffer.from(repeat.object).equals(read(stem+'.o')))
     throw Error('stale LP64 state after refused inputs');
    results.lp64Pinned={...extra,refusals:controls.length,replayed:true};
+  }
+  const cmp=process.env.LP64_COMPARE_ORACLE_ARTIFACTS;
+  if(cmp){
+   const root='lp64_compare.c', header='local/lp64_transport.h',
+    read=name=>fs.readFileSync(p.join(cmp,name));
+   const record=JSON.parse(read('native.json')), receipts={};
+   for(const [lane,c,headerSource,obj,argv,expected] of [
+    ['base',root,'original.h','lp64_compare.o',[],0],
+    ['edited',root,'edited.h','edited.o',['edited'],0],
+    ...Object.entries(record.validMutations).map(([variant,exit])=>[
+     variant,variant+'.c','original.h',variant+'.o',[],exit])
+   ]){
+    const result=await req(root,[[root,read(c).toString()],[header,read(headerSource).toString()]]);
+    const bytes=Buffer.from(result.object||[]);
+    if(result.kind!=='object'||result.dependencies.join('|')!==[root,header].join('|')||
+       !bytes.equals(read(obj)))throw Error('browser compare object differs: '+lane);
+    const object=p.join(out,'compare-'+lane+'.o');
+    fs.writeFileSync(object,bytes);
+    verifyPinnedLP64(cmp,object,argv,expected);
+    receipts[lane]={sha:h(bytes),pinnedDriverExit:expected};
+   }
+   for(const text of record.refused){
+    const bad=await req('unsupported.c',[['unsupported.c',text]]);
+    if(bad.kind!=='reject'||bad.object||!bad.diagnostic.reason.includes('expected an integer value'))
+     throw Error(JSON.stringify(bad));
+   }
+   const retry=await req(root,[[root,read(root).toString()],[header,read('original.h').toString()]]);
+   if(retry.kind!=='object'||!Buffer.from(retry.object).equals(read('lp64_compare.o')))
+    throw Error('stale LP64 comparison state after refusal');
+   results.lp64Compare={...receipts,pairs:record.typePairs,observations:record.valueComparisons};
   }
   const checkEnumHeader=async()=>{
    const artifacts=process.env.ENUM_ORACLE_ARTIFACTS;

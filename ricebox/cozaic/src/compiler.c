@@ -314,6 +314,12 @@ static int enum_value(U32 name,U32 *bits){
     return 1;
 }
 static U32 convert(U32 a,U32 b){return a==TY_UINT||b==TY_UINT?TY_UINT:TY_INT;}
+/* int/unsigned int and long/unsigned long only. Long can hold every
+ * dword value, so at different ranks the wider type wins. At one rank
+ * the low type bit is unsignedness and the higher one is rank. */
+static U32 comparison_common(U32 a,U32 b){
+    return ((a^b)&2u)?(a>b?a:b):(a|b);
+}
 static inline int scalar_constant_kind(U32 use,U32 kind,U32 *bits,U32 *uns){
     if(number_kind(kind)){
         *bits=tok[use].value;
@@ -578,11 +584,14 @@ static void integer32(U32 n){
         fail(tok[pos].offset,long_scalar(ast[n].ty)?
              "64-bit integer operation outside scalar transport":"expected an integer value");
 }
+static void integer_scalar(U32 n){
+    if(n&&ast[n].ty>TY_ULONG)fail(tok[pos].offset,"expected an integer value");
+}
 static void matches(U32 n,U32 ty){
     if(!n)return;
     if(agg(ty)){
         if(ast[n].ty!=ty)fail(tok[pos].offset,"expected matching pair type");
-    }else if(ast[n].ty>TY_ULONG)fail(tok[pos].offset,"expected an integer value");
+    }else integer_scalar(n);
 }
 static int writable(U32 n){
     N *v=ast+n;
@@ -733,8 +742,19 @@ static U32 expression(Build*x,U32 min){
             if(k!='='){integer32(n);integer32(b);}
             matches(b,ast[n].ty);
             n=op_ast(A_ASSIGN,k,ast[n].ty,n,b,0);
-        }else{integer32(n);integer32(b);U32 ty=(p>=8&&p<=9)||(p==3||p==4)?TY_INT:(p==10?ast[n].ty:convert(ast[n].ty,ast[b].ty));
-            n=op_ast(A_BINARY,k,ty,n,b,0);}
+        }else{
+            const U32 left=ast[n].ty,right=ast[b].ty;
+            if(p==8||p==9){
+                integer_scalar(n);integer_scalar(b);
+                n=op_ast(A_BINARY,k,TY_INT,n,b,0);
+                if(!errmsg&&(long_scalar(left)||long_scalar(right)))
+                    ast[n].value=comparison_common(left,right);
+            }else{
+                integer32(n);integer32(b);
+                const U32 ty=p==3||p==4?TY_INT:p==10?left:convert(left,right);
+                n=op_ast(A_BINARY,k,ty,n,b,0);
+            }
+        }
     }
     --count_depth;return n;
 }
@@ -793,8 +813,9 @@ static U32 compound(U32 k){
     case T_SHR_EQ:return T_SHR;default:return 0;
     }
 }
-/* Input ECX lhs, EAX rhs. Output EAX. Preserves already spilled lvalue. */
-static void binop(Buf*b,U32 k,int uns){
+/* Input ECX/EAX, or RCX/RAX only for a wide comparison. Output EAX.
+ * Preserves an already spilled lvalue. */
+static void binop(Buf*b,U32 k,int uns,int wide_cmp){
     U32 condition=0;
     switch(k){
     case '+':op2(b,0x01,0xc8);return;
@@ -821,6 +842,7 @@ static void binop(Buf*b,U32 k,int uns){
     case T_GE:condition=uns?0x93:0x9d;break;
     default:fail(0,"invalid internal binary operation");return;
     }
+    if(wide_cmp)put(b,0x48);
     op2(b,0x39,0xc1);boolcc(b,condition);
 }
 static void emit(Build*,Buf*,U32,U32);
@@ -940,15 +962,20 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         branch_to(b,end,b->n);return;
     }
     case A_BINARY:{
-        emit(x,b,a,depth+1);
+        const U32 common=n->value; /* set only for comparisons needing longs */
+        const int wide_cmp=long_scalar(common);
+        if(wide_cmp)emit_as(x,b,a,common,depth+1,0);else emit(x,b,a,depth+1);
         if(k==T_LOG_AND||k==T_LOG_OR){
             U32 shorted=jump_if(b,k==T_LOG_AND?0x84:0x85);
             emit(x,b,c,depth+1);op2(b,0x85,0xc0);boolcc(b,0x95);
             U32 end=jump(b);branch_to(b,shorted,b->n);imm(b,k==T_LOG_OR);
             branch_to(b,end,b->n);return;
         }
-        push(x,b,0);emit(x,b,c,depth+1);pop(x,b,1);
-        binop(b,k,(k==T_SHL||k==T_SHR?ast[a].ty:convert(ast[a].ty,ast[c].ty))==TY_UINT);
+        push(x,b,0);
+        if(wide_cmp)emit_as(x,b,c,common,depth+1,0);else emit(x,b,c,depth+1);
+        pop(x,b,1);
+        binop(b,k,wide_cmp?common==TY_ULONG:
+              (k==T_SHL||k==T_SHR?ast[a].ty:convert(ast[a].ty,ast[c].ty))==TY_UINT,wide_cmp);
         return;
     }
     case A_ASSIGN:{
@@ -958,7 +985,7 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         else emit(x,b,c,depth+1);
         if(k!='='){
             U32 op=compound(k);
-            pop(x,b,1);binop(b,op,(op==T_SHL||op==T_SHR?ast[a].ty:convert(ast[a].ty,ast[c].ty))==TY_UINT);
+            pop(x,b,1);binop(b,op,(op==T_SHL||op==T_SHR?ast[a].ty:convert(ast[a].ty,ast[c].ty))==TY_UINT,0);
         }
         pop(x,b,2);if(qword_object(n->ty))put(b,0x48);op2(b,0x89,0x02);
         return;

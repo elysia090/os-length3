@@ -3783,3 +3783,60 @@ stated transfer/slot boundary,
 not the total function floor: the incumbent private frame, outgoing
 staging, prologue/epilogue and repeated expressions still cost
 instructions. No whole-compiler or elapsed lower bound is claimed.
+
+### LP64 comparisons
+
+**Observation.** For `< <= > >= == !=`, two ordinary scalar
+operands must retain their side effects, be compared in the
+common type required by C11 §6.3.1.8, and produce an `int` equal
+to zero or one. All operands are already at least `int` rank,
+so integer promotions change neither. At equal rank any unsigned
+operand makes the pair unsigned. At different ranks, signed long
+can represent every dword value, while unsigned long already
+outranks both dword types. Thus the wider type wins at different
+ranks. For the tags `int=0, unsigned int=1, long=2, unsigned long=3`
+these cases substitute to:
+
+```text
+common(a,b) = (a | b)    if (a >> 1) = (b >> 1)
+              max(a,b)   otherwise
+```
+
+Applying unsignedness without checking rank would make the signed
+long value `-1` compare greater than `UINT_MAX`, where it is actually
+less. In the same 64-bit rank, signed `-1` versus unsigned `1`
+does require unsigned comparison and is not less. Testing only the
+low words cannot distinguish `0` from `0x1_00000000`. The three
+distinguishing requirements are independent.
+
+**Construction.** The comparison uses the existing transport
+for each operand once at the required type. Given two independently
+variable values in RCX and RAX and no prior relation in flags, work
+that ignores either value cannot distinguish all pairs. One full
+`REX.W CMP rcx,rax` produces the necessary flags: ZF tests
+equality, CF gives unsigned less, and `SF xor OF` gives signed
+less. Remaining relations follow from these predicates and their
+negations. The shared SETcc and MOVZX materialize an ordinary
+dword result. For both operands dwords there is no REX.W or
+conversion. This is a lower bound on the condition-establishing
+operation at the two-register/flags boundary, not on complete
+Boolean materialization, stack work, or a whole routine.
+
+**Replay.** The signed comparisons `i > 0` and `i > 8` and the
+full-width unsigned inequality reflect real use in `toolchain/word.h`,
+not compilation of the header's pointer bodies. A range-based
+oracle, pinned GCC 16.2 and each Cozaic entry check 4,704 predicate
+results across all 16 ordered type pairs. Decoded ELF contains
+72 qword and 24 dword matrix CMPs with the expected signed and
+unsigned conditions and an established EAX result. The three
+distinguishing functions each use `48 39 c1` for the comparison,
+then `0f 9c c0` (signed less), `0f 92 c0` (unsigned less), or
+`0f 95 c0` (not equal), followed by `0f b6 c0`. Three
+same-signature, valid source edits change separately the rank,
+comparison sign and high half; the driver catches each with a
+distinct result. Two external producer calls are each evaluated
+once per comparison. Make 4.4.1 rebuilds only the dependent
+object and link after the header edit. The original dword-only
+comparison object and prior transport object are byte-identical.
+Native and Chrome Worker output is identical, not a claim about
+browser JIT instructions or elapsed performance.

@@ -103,11 +103,15 @@ python3 ricebox/cozaic/test/headers/macro_splices.py \
 python3 ricebox/cozaic/test/headers/lp64_transport.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --results "$out/lp64"
+python3 ricebox/cozaic/test/headers/lp64_compare.py \
+  --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
+  --results "$out/lp64-compare"
 COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   COMPAT_ORACLE_ARTIFACTS="$out/compat" FTP_ORACLE_ARTIFACTS="$out/ftp" \
   CPIO_ORACLE_ARTIFACTS="$out/cpio" \
   SPLICE_ORACLE_ARTIFACTS="$out/macro-splices" \
   LP64_ORACLE_ARTIFACTS="$out/lp64" \
+  LP64_COMPARE_ORACLE_ARTIFACTS="$out/lp64-compare" \
   ELF_ORACLE_ARTIFACTS="$out/elf" ERRNO_ORACLE_ARTIFACTS="$out/errno" \
   OUT_DIR="$out/headers-web" \
   node ricebox/cozaic/test/headers/chrome.cjs
@@ -190,10 +194,13 @@ signatures and arguments to prototyped calls. It handles initialization,
 64-bit `long` in either signedness under the pinned GCC x86-64 rule.
 Both word widths occupy one SysV INTEGER slot, but only the long
 types transport all 64 bits and use eight aligned bytes per local
-object. Comparison, arithmetic, tests and explicit casts involving
-long values remain unsupported, as do wide literals, globals, arrays,
-aggregate fields and other type spellings. This does not compile all
-of `word.h` or add the usual arithmetic conversions for long.
+object. The six equality and relational operators accept all mixtures
+of these four scalar types. Rank and representable range determine
+the common type; the result is still an `int` that can be used by
+an existing conditional. Direct truth tests, arithmetic and explicit
+casts involving long values remain unsupported, as do wide literals,
+globals, arrays, aggregate fields and other type spellings. This
+does not compile all of `word.h` or add other long operators.
 
 Standalone file-scope enum definitions, anonymous or tagged, introduce
 signed 32-bit `int` constants, not object types or linker symbols. Their
