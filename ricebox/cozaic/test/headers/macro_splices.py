@@ -15,6 +15,7 @@ for name in ('compiler','reference-root','results'):
     p.add_argument('--'+name,type=Path,required=True)
 p.add_argument('--baseline',type=Path,help='also check the original refusal and equivalent inline object on the predecessor')
 p.add_argument('--formal-baseline',type=Path,help='run the joined-formal gate against the preceding gap-only macro parser')
+p.add_argument('--body-baseline',type=Path,help='run the joined fixed-reference gate against the preceding declaration-only parser')
 args=p.parse_args()
 cozaic,root,out=map(Path.resolve,(args.compiler,args.reference_root,args.results))
 baseline=args.baseline.resolve() if args.baseline else None
@@ -154,17 +155,12 @@ driver.o: driver.c
     (out/'macro-cut-negatives.json').write_text(json.dumps(negatives,indent=2)+'\n')
 print('PASS GCC 16.2/Make 4.4.1: 45 original libevent header tokens, 5→6 isolated rebuild, exact inline ELF/PP, CRLF and failure coordinates')
 
-def check_formals(prior):
-    """Exact two-span binding, not arbitrary joined template spellings."""
+def splice_cases(prior, proof):
+    """Reuse the same owned artifact, GCC and diagnostic checks."""
     root_name='unit.c'
-    proof=out/'formal-joins'
     cases=[]
-    cut=b'\\\n'
-    gap='function macro line splicing requires a continued line and retained whitespace'
-    hidden='function macro line splicing must stay outside quoted tokens and comments'
     pp_flags=['-E','-P',root_name]
     host=env.get('CC_LINKER','cc')
-    epoch=1700000000
 
     def files(name, inputs):
         target=proof/name
@@ -177,15 +173,17 @@ def check_formals(prior):
     def position(file, data, at):
         return dict(file=file,line=data[:at].count(b'\n')+1,column=at-data.rfind(b'\n',0,at))
 
-    def accepted(name, inputs, *, text=None, tokens=None, mapped=None, old=False, value=None):
+    def accepted(name, inputs, *, text=None, tokens=None, mapped=None, old=False, value=None, match_gcc=True):
         w=files(name,inputs)
         candidate=run([cozaic,*pp_flags],w,settings=strict)
-        gcc_pp=run([*ref,*pp_flags],w)
         pp=candidate.stdout
-        assert not candidate.stderr and not gcc_pp.stderr
-        assert record_tokens(pp)==record_tokens(gcc_pp.stdout),(name,pp,gcc_pp.stdout)
+        assert not candidate.stderr
+        if match_gcc:
+            gcc_pp=run([*ref,*pp_flags],w)
+            assert not gcc_pp.stderr and record_tokens(pp)==record_tokens(gcc_pp.stdout),(name,pp,gcc_pp.stdout)
+            if text is not None:assert gcc_pp.stdout.strip()==text,(name,gcc_pp.stdout,text)
         if text is not None:
-            assert pp.strip()==gcc_pp.stdout.strip()==text,(name,pp,gcc_pp.stdout,text)
+            assert pp.strip()==text,(name,pp,text)
         if tokens is not None:
             assert record_tokens(pp)==tokens,(name,pp,tokens)
         if old:
@@ -225,6 +223,49 @@ def check_formals(prior):
                 assert (w/'old.o').read_bytes()==b'old object' and (w/'old.d').read_bytes()==b'old dependency'
         cases.append(dict(name=name,inputs=list(inputs),error=diag))
 
+    return cases,files,accepted,rejected
+
+def check_make_edit(root_name,root_source,include,source,edit,before,after):
+    epoch=1700000000
+    host=env.get('CC_LINKER','cc')
+    with tempfile.TemporaryDirectory(prefix='cozaic-splice-make-') as temp:
+        w=Path(temp)
+        (w/include).parent.mkdir(parents=True,exist_ok=True)
+        (w/root_name).write_bytes(root_source)
+        (w/include).write_bytes(source)
+        (w/'driver.c').write_text(
+            f'int bound(void); int main(int argc,char **argv){{(void)argv;return bound()!=(argc==1?{before}:{after});}}\n')
+        (w/'Makefile').write_text('''app: unit.o driver.o
+	$(LINKER) -o $@ $^
+unit.o: unit.c
+	$(COMPILER) -c $< -MMD
+driver.o: driver.c
+	$(LINKER) -c $< -o $@
+-include unit.d
+''')
+        for name in (root_name,include,'driver.c','Makefile'):
+            os.utime(w/name,(epoch,epoch))
+        cmd=[make,'-rR','--no-print-directory','app','COMPILER='+str(cozaic),'LINKER='+host]
+        run(cmd,w);run(['./app'],w);run([*cmd,'-q'],w)
+        old_result=(w/'unit.o').read_bytes()
+        outputs=('app','unit.o','driver.o')
+        for name in outputs:os.utime(w/name,(epoch+1,epoch+1))
+        (w/include).write_bytes(edit);os.utime(w/include,(epoch+2,epoch+2))
+        run([*cmd,'-q'],w,expected=1)
+        run(cmd,w);run(['./app','edit'],w);run([*cmd,'-q'],w)
+        assert (w/'unit.o').read_bytes()!=old_result
+        assert (w/'unit.d').read_bytes()==f'unit.o: unit.c {include}\n'.encode()
+        assert {name for name in outputs if (w/name).stat().st_mtime_ns!=(epoch+1)*10**9}=={'unit.o','app'}
+
+def check_formals(prior):
+    """Exact two-span declaration binding."""
+    root_name='unit.c'
+    proof=out/'formal-joins'
+    cut=b'\\\n'
+    gap='function macro line splicing requires a continued line and retained whitespace'
+    hidden='function macro line splicing must stay outside quoted tokens and comments'
+    pp_flags=['-E','-P',root_name]
+    cases,files,accepted,rejected=splice_cases(prior,proof)
     inc=b'#include "local/keyvalq_struct.h"\n'
     shape=b'#define TAILQ_ENTRY(type)'
     head=b'#define TAILQ_HEAD(name, type)'
@@ -252,12 +293,10 @@ def check_formals(prior):
             assert w.joinpath('unit.i').read_bytes()==old.joinpath('unit.i').read_bytes()
             prior_r=run([prior,*pp_flags],w,expected=1,settings=strict)
             assert not prior_r.stdout and gap.encode() in prior_r.stderr
-        for label, replacement, marker in (
-            ('body-reference',b'struct ty'+cut+b'pe *tqe_next;',physical_cut+b'pe *tqe_next;'),
-            ('body-free',b'struct type *tqe_'+cut+b'next;',physical_cut+b'next;'),
-        ):
-            data=physical(raw.replace(body,replacement))
-            rejected(tag+'-event-'+label,{root_name:inc,header:data},header,data.index(marker),gap,gcc_status=0)
+        # The bound body-reference case now belongs to the body gate.
+        data=physical(raw.replace(body,b'struct type *tqe_'+cut+b'next;'))
+        rejected(tag+'-event-body-free',{root_name:inc,header:data},header,
+                 data.index(physical_cut+b'next;'),gap,gcc_status=0)
 
         plain=[f'name{i}'.encode() for i in range(8)]
         value=b'10 11 12 13 14 15 16 17'
@@ -348,34 +387,166 @@ def check_formals(prior):
     rejected('plan-cap-over',{root_name:plans+extra},root_name,len(plans)+extra.index(b'('),
              'function macro template capacity exceeded',old=False)
 
-    with tempfile.TemporaryDirectory(prefix='cozaic-formal-make-') as temp:
-        w=Path(temp)
-        (w/'local').mkdir()
-        (w/root_name).write_bytes(obj_root)
-        (w/obj_header).write_bytes(definition)
-        (w/'driver.c').write_text('int bound(void); int main(int argc,char **argv){(void)argv;return bound()!=(argc==1?3:7);}\n')
-        (w/'Makefile').write_text('''app: unit.o driver.o
-	$(LINKER) -o $@ $^
-unit.o: unit.c
-	$(COMPILER) -c $< -MMD
-driver.o: driver.c
-	$(LINKER) -c $< -o $@
--include unit.d
-''')
-        for name in (root_name,obj_header,'driver.c','Makefile'):
-            os.utime(w/name,(epoch,epoch))
-        cmd=[make,'-rR','--no-print-directory','app','COMPILER='+str(cozaic),'LINKER='+host]
-        run(cmd,w);run(['./app'],w);run([*cmd,'-q'],w)
-        old_result=(w/'unit.o').read_bytes()
-        outputs=('app','unit.o','driver.o')
-        for name in outputs:os.utime(w/name,(epoch+1,epoch+1))
-        (w/obj_header).write_bytes(changed);os.utime(w/obj_header,(epoch+2,epoch+2))
-        run([*cmd,'-q'],w,expected=1)
-        run(cmd,w);run(['./app','edit'],w);run([*cmd,'-q'],w)
-        assert (w/'unit.o').read_bytes()!=old_result and (w/'unit.d').read_bytes()==b'unit.o: unit.c local/formal.h\n'
-        assert {name for name in outputs if (w/name).stat().st_mtime_ns!=(epoch+1)*10**9}=={'unit.o','app'}
+    check_make_edit(root_name,obj_root,obj_header,definition,changed,3,7)
     (proof/'manifest.json').write_text(json.dumps(cases,indent=2)+'\n')
     print(f'PASS GCC16.2/Make4.4.1: {len(cases)} joined-formal cases, all eight slots, physical origins, exact PP/ELF/dependencies')
 
+def check_body_refs(prior):
+    """Only joined fixed references in an existing replacement list."""
+    entry='unit.c'
+    proof=out/'body-joins'
+    cases,files,accepted,rejected=splice_cases(prior,proof)
+    cut=b'\\\n'
+    gap='function macro line splicing requires a continued line and retained whitespace'
+    hidden='function macro line splicing must stay outside quoted tokens and comments'
+    body=b'struct type *tqe_next;'
+    seam=b'ty'+cut+b'pe'
+    inc=b'#include "local/keyvalq_struct.h"\n'
+    assert raw.count(body)==1
+    joined=raw.replace(body,b'struct '+seam+b' *tqe_next;')
+    head=b'#define TAILQ_ENTRY(type)'
+    both=raw.replace(head,b'#define TAILQ_ENTRY(t'+cut+b'ype)').replace(body,b'struct typ'+cut+b'e *tqe_next;')
+    free=raw.replace(body,b'struct type *tqe_'+cut+b'next;')
+    defs=b'#define type 73\n#define VALUE 41\n'
+    obj_header='local/body.h'
+    obj_root=b'#include "local/body.h"\nint bound(void){return APPLY(VALUE,7);}\n'
+    start=defs+b'#define APPLY(type,tyqe) ('+seam+b')\n'
+    edit=start.replace(cut+b'pe',cut+b'qe')
+    broken=start.replace(cut+b'pe',cut+b'ze')
+    assert len(start)==len(edit)==len(broken) and start!=edit!=broken
+    pp_flags=['-E','-P',entry]
+
+    for label,eol in (('lf',b'\n'),('crlf',b'\r\n')):
+        def physical(x):return x.replace(b'\n',eol)
+        slash=physical(cut)
+        original=physical(raw)
+        twin=accepted(label+'-event-original',{entry:inc,header:original},old=True,
+                      tokens=record_tokens(pp),
+                      mapped=(b'tqe_next',header,original.index(b'TAILQ_ENTRY(evkeyval)')))
+        for name,data in (('body-reference',joined),('body-and-formal',both)):
+            raw_header=physical(data)
+            w=accepted(label+'-event-'+name,{entry:inc,header:raw_header},tokens=record_tokens(pp),
+                       mapped=(b'tqe_next',header,raw_header.index(b'TAILQ_ENTRY(evkeyval)')))
+            assert (w/'unit.i').read_bytes()==(twin/'unit.i').read_bytes()
+            previous=run([prior,*pp_flags],w,expected=1,settings=strict)
+            assert not previous.stdout and gap.encode() in previous.stderr
+        data=physical(free)
+        rejected(label+'-event-free',{entry:inc,header:data},header,data.index(slash+b'next;'),gap,gcc_status=0)
+
+        collision=defs+b'#define F(type) '+seam+b'\nF(VALUE)\n'
+        accepted(label+'-collision',{entry:physical(collision)},text=b'41')
+        accepted(label+'-collision-twin',{entry:physical(collision.replace(seam,b'type'))},text=b'41',old=True)
+        for name,source,text in (
+            ('hex-boundary',b'#define F(type) 0xA+'+seam+b'\nF(7)\n',None),
+            ('utf8-separated',b'#define F(u8) u'+cut+b'8 "x"\nF(7)\n',None),
+            ('quote',b'#define F(type) #'+seam+b'\n#define ARG 3\nF(ARG)\n',b'"ARG"'),
+            ('digraph-quote',b'#define F(type) %:'+seam+b'\n#define ARG 3\nF(ARG)\n',b'"ARG"'),
+            ('paste',b'#define F(lkey,rkey) lk'+cut+b'ey##rk'+cut+b'ey\nF(pr,ef)\n',b'pref'),
+            ('digraph-paste',b'#define F(lkey,rkey) lk'+cut+b'ey %:%: rk'+cut+b'ey\nF(pr,ef)\n',b'pref'),
+            ('empty-paste',b'#define F(lkey,rkey) lk'+cut+b'ey##rk'+cut+b'ey\nF(,tail)\n',b'tail'),
+            ('chained-middle',b'#define F(a,middle,z) a##mid'+cut+b'dle##z\nF(,core,tail)\nF(head,core,)\n',None),
+            ('digraph-chained-middle',b'#define F(a,middle,z) a%:%:mid'+cut+b'dle%:%:z\n'
+             b'F(,core,tail)\nF(head,core,)\nF(head,one two three,tail)\n',None),
+            ('retained-right-gap',b'#define F(type) '+seam+cut+b' + 1\nF(7)\n',None),
+            ('fixed-with-variadic',b'#define F(type,...) '+seam+b' __VA_ARGS__\nF(7,8)\n',b'7 8'),
+            ('masked-paste',b'#if 0\n#define F(type) '+seam+b' ##\n#endif\nok\n',b'ok'),
+            ('masked-duplicate',b'#if 0\n#define F(type,type) '+seam+b'\n#endif\nok\n',b'ok'),
+            ('same-raw-definition',b'#define F(type) '+seam+b'\n#define F(type) '+seam+b'\nF(7)\n',b'7'),
+            ('undef-rebind',b'#define F(type) '+seam+b'\nF(1)\n#undef F\n#define F(tyqe) ty'+cut+b'qe\nF(2)\n',None),
+        ):
+            encoded=physical(source)
+            w=accepted(label+'-'+name,{entry:encoded},text=text)
+            inline=files(label+'-'+name+'-inline',{entry:splice.sub(b'',encoded)})
+            assert run([prior,*pp_flags],inline,settings=strict).stdout==(w/'unit.i').read_bytes()
+        for name,model,result in (('object',start,41),('edit',edit,7)):
+            w=accepted(label+'-'+name,{entry:obj_root,obj_header:physical(model)},value=result)
+            old=files(label+'-'+name+'-inline',{entry:obj_root,obj_header:physical(splice.sub(b'',model))})
+            assert run([prior,*pp_flags],old,settings=strict).stdout==(w/'unit.i').read_bytes()
+            run([prior,'-c',entry,'-MMD'],old,settings=strict)
+            assert all((w/f).read_bytes()==(old/f).read_bytes() for f in ('unit.o','unit.d'))
+        data=physical(broken)
+        rejected(label+'-same-size-reject',{entry:obj_root,obj_header:data},obj_header,data.index(slash),gap)
+
+        for name,body_,ctx in (
+            ('number-tail',b'0xE+'+seam,b'type'),
+            ('dot-number',b'.0e+'+seam,b'type'),
+            ('prefixed-literal',b'u'+cut+b'8"x"',b'u8'),
+            ('extend-name',seam+cut+b'X',b'type,typeX'),
+            ('second-hard-boundary',seam+cut+b'+1',b'type'),
+            ('free',b'OT'+cut+b'HER',b'type'),
+            ('variadic-special',b'__VA'+cut+b'_ARGS__',b'...'),
+            ('split-operator',b'#'+cut+b'# '+seam,b'type'),
+        ):
+            source=physical(b'#define OTHER type\n#define F('+ctx+b') '+body_+b'\n')
+            rejected(label+'-'+name,{entry:source},entry,source.index(slash),gap)
+        for mode,open_,close in (('active',b'',b''),('masked',b'#if 0\n',b'#endif\n')):
+            for name,body_,reason in (
+                ('free',b'%:fr'+cut+b'ee',gap),
+                ('hidden',b'"'+seam+b'"',hidden),
+                ('comment',b'0 /* '+seam+b' */',hidden),
+            ):
+                source=physical(b'#include "missing.h"\n'+open_+b'#define F(type) '+body_+b'\n'+close)
+                rejected('-'.join((label,mode,name,'before-io')),{entry:source},entry,source.index(slash),reason)
+            for name,definition in (
+                ('right',b'#define F(type) '+seam+b'\\u03B1\n'),
+                ('left',b'#define F(u03B1type) \\u03B1'+seam+b'\n'),
+            ):
+                for missing,prefix in (('local',b''),('before-io',b'#include "missing.h"\n')):
+                    source=physical(prefix+open_+definition+close+b'ok\n')
+                    rejected('-'.join((label,mode,'ucn',name,missing)),{entry:source},entry,
+                             source.index(slash),gap)
+        # A separated excluded spelling can retain exactly its existing
+        # behavior. Only compare to the uncut A, not GCC Unicode semantics.
+        for name,body_ in (
+            ('right-spaced',seam+b' \\u03B1'),
+            ('left-spaced',b'\\u03B1 '+seam),
+            ('right-retained',seam+cut+b' + \\u03B1'),
+            ('left-retained',b'\\u03B1 +'+cut+b' '+seam),
+        ):
+            data=physical(b'#define F(type) '+body_+b'\nF(7)\n')
+            w=accepted(label+'-ucn-'+name,{entry:data},match_gcc=False)
+            old=files(label+'-ucn-'+name+'-inline',{entry:splice.sub(b'',data)})
+            assert run([prior,*pp_flags],old,settings=strict).stdout==(w/'unit.i').read_bytes()
+        for name,definition in (
+            ('ucn-left-hard',b'#define F(u03B1type) \\'+cut+b'u03B1'+seam+b'\n'),
+            ('ucn-right-hard',b'#define F(type) '+seam+cut+b'\\u03B1\n'),
+        ):
+            data=physical(definition)
+            rejected(label+'-'+name,{entry:data},entry,data.index(slash),gap)
+        for name,body_ in (('raw-left',b'\xce\xb1'+seam),('raw-right',seam+b'\xce\xb1')):
+            data=physical(b'#define F(type) '+body_+b'\n')
+            rejected(label+'-utf8-'+name,{entry:data},entry,data.index(b'\xce'),
+                     'source must be non-NUL ASCII')
+        for name,tail,reason in (
+            ('later-free',b' foo'+cut+b'bar',gap),
+            ('later-hidden',b' "escaped \\" '+cut+b' hidden"',hidden),
+            ('later-comment',b' // trailing '+cut+b' hidden',hidden),
+        ):
+            source=physical(b'#include "missing.h"\n#define F(type) '+seam+tail+b'\n')
+            at=list(splice.finditer(source))[1].start()
+            rejected(label+'-'+name,{entry:source},entry,at,reason,old=False)
+        for name,source,marker,reason,gs in (
+            ('active-paste',b'#define F(type) '+seam+b' ##\nok\n',b'##',
+             "macro '##' requires an operand on each side",1),
+            ('active-duplicate',b'#define F(type,type) '+seam+b'\n',b',type',
+             'duplicate function macro parameter',1),
+            ('raw-conflict',b'#define F(type) '+seam+b'\n#define F(type) t'+cut+b'ype\n',b'F(type)',
+             'conflicting macro definition',0),
+        ):
+            data=physical(source)
+            at=data.rindex(marker) if name=='raw-conflict' else data.index(marker)+(marker[0:1]==b',')
+            rejected(label+'-'+name,{entry:data},entry,at,reason,old=False,gcc_status=gs)
+
+    capped=b'#define F(type) '+b' '.join([seam]*160)+b'\n'
+    accepted('body-cap',{entry:capped},text=b'')
+    cap_over=capped[:-1]+b' '+seam+b'\n'
+    rejected('body-cap-over',{entry:cap_over},entry,cap_over.index(b'('),
+             'function macro template capacity exceeded',old=False)
+    check_make_edit(entry,obj_root,obj_header,start,edit,41,7)
+    (proof/'manifest.json').write_text(json.dumps(cases,indent=2)+'\n')
+    print(f'PASS GCC16.2/Make4.4.1: {len(cases)} joined body-reference cases, raw #/##, physical coordinates and exact scalar ELF')
+
 if args.formal_baseline:
     check_formals(args.formal_baseline.resolve())
+if args.body_baseline:
+    check_body_refs(args.body_baseline.resolve())

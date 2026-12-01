@@ -1139,33 +1139,34 @@ async function main(){
    for(const name of ['rescan','fresh','condition','word'])await askWord(byName.get(name));
    results.wordPreprocess={fixtures:cases.length,rawHeaderTokens:874,reused:true,spellingLifecycle:true};
   }
+  const pairedSplice=async(dir,keys)=>{
+   const {cases,replay}=preprocessingCases(dir), byName=new Map(cases.map(x=>[x.name,x]));
+   for(const x of cases)await replay(x);
+   const initial=byName.get(keys[0]), held=await replay(initial);
+   const edited=await replay(byName.get(keys[1]));
+   await replay(byName.get(keys[2]));
+   const restored=await replay(initial);
+   if(held.text===edited.text||held.text!==restored.text||
+      Buffer.from(held.owned).equals(Buffer.from(edited.owned))||
+      !Buffer.from(held.owned).equals(Buffer.from(restored.owned)))
+    throw Error('owned splice result changed after resident Worker reuse: '+dir);
+   return cases.length;
+  };
   const joined=process.env.CONDITIONAL_JOIN_ARTIFACTS;
   if(joined){
-   const {cases,replay}=preprocessingCases(joined), byName=new Map(cases.map(x=>[x.name,x]));
-   for(const x of cases)await replay(x);
-   const initial=byName.get('crlf-neither'), held=await replay(initial);
-   const edited=await replay(byName.get('crlf-edited'));
-   await replay(byName.get('crlf-later-number'));
-   const restored=await replay(initial);
-   if(held.text===edited.text||held.text!==restored.text||
-      Buffer.from(held.owned).equals(Buffer.from(edited.owned))||
-      !Buffer.from(held.owned).equals(Buffer.from(restored.owned)))
-    throw Error('joined operator result did not survive resident Worker requests');
-   results.conditionalJoins={fixtures:cases.length,physicalLocation:true,reused:true};
+   const fixtures=await pairedSplice(joined,['crlf-neither','crlf-edited','crlf-later-number']);
+   results.conditionalJoins={fixtures,physicalLocation:true,reused:true};
   }
+  const joinedKeys=['crlf-object','crlf-edit','crlf-same-size-reject'];
   const formal=process.env.FORMAL_JOIN_ARTIFACTS;
   if(formal){
-   const {cases,replay}=preprocessingCases(formal), byName=new Map(cases.map(x=>[x.name,x]));
-   for(const x of cases)await replay(x);
-   const initial=byName.get('crlf-object'), held=await replay(initial);
-   const edited=await replay(byName.get('crlf-edit'));
-   await replay(byName.get('crlf-same-size-reject'));
-   const restored=await replay(initial);
-   if(held.text===edited.text||held.text!==restored.text||
-      Buffer.from(held.owned).equals(Buffer.from(edited.owned))||
-      !Buffer.from(held.owned).equals(Buffer.from(restored.owned)))
-    throw Error('split-formal output changed after resident Worker reuse');
-   results.formalJoins={fixtures:cases.length,fixedSlots:8,physicalLocation:true,reused:true};
+   const fixtures=await pairedSplice(formal,joinedKeys);
+   results.formalJoins={fixtures,fixedSlots:8,physicalLocation:true,reused:true};
+  }
+  const body=process.env.BODY_JOIN_ARTIFACTS;
+  if(body){
+   const fixtures=await pairedSplice(body,joinedKeys);
+   results.bodyJoins={fixtures,physicalLocation:true,reused:true};
   }
   const repeat=await req('main.c',sources);
   if(repeat.kind!=='object'||h(Buffer.from(repeat.object))!==results.before.sha)throw Error('stale preprocessor state');

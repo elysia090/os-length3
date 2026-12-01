@@ -13,9 +13,9 @@ enum { STRUCTURED=1, SPLICED=2 };
 enum { WIDE_HEX_DIGITS=16, WIDE_HEX_TEXT=2+WIDE_HEX_DIGITS+3 };
 enum Predicate { NO_PREDICATE, TEST_DEFINED, TEST_UNDEFINED, TEST_EXPRESSION };
 enum CutProof { NO_CUT_PROOF, MACRO_GAPS, LOGIC_PAIRS };
-typedef struct { enum CutProof mode; const PpFormalCuts *formals; } CutCheck;
+typedef struct { enum CutProof mode; const PpMacroCutProof *macro; U32 last; } CutCheck;
 static const char conditional_gap[]="conditional line splicing requires a continued line and retained whitespace";
-static const char macro_gap[]="function macro line splicing requires a continued line and retained whitespace";
+static const char macro_gap[]=PP_MACRO_GAP;
 
 typedef struct { U8 name[PP_PATH_CAP]; U32 start,n; int once,structured; } File;
 /* Alternate branches need one "else seen" bit per open level. File
@@ -499,12 +499,12 @@ static int unconsumed_logic_cut(const U8*p,U32 cut,U32 end){
     const U32 next=splice_after(p,cut,end);
     return next&&possible_logic_cut(p,cut,next,end);
 }
-static int possible_formal_cut(const U8*p,U32 cut,U32 next,U32 end){
+static int possible_name_cut(const U8*p,U32 cut,U32 next,U32 end){
     return cut&&next<end&&name_byte(p[cut-1])&&name_byte(p[next]);
 }
 static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled,const CutCheck *check){
     const enum CutProof proof=check?check->mode:NO_CUT_PROOF;
-    const PpFormalCuts *formals=check?check->formals:0;
+    const PpMacroCutProof *macro=check?check->macro:0;
     const U32 line_start=a;
     U32 base=a,single_end=~0u,certified=0;
     while(a<end&&!err){
@@ -539,12 +539,26 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled,const CutCh
         }else if(!enabled){
             /* A block comment starting in skipped text can cover a
              * directive on a later line; tokens themselves are inert. */
-            if(formals&&c=='\\'){
+            if(macro&&c=='\\'){
                 const U32 next=splice_after(p,a,end);
-                if(next&&possible_formal_cut(p,a,next,end)){
-                    if(certified==formals->count||formals->at[certified]!=a)goto hard_macro_cut;
+                if(next&&possible_name_cut(p,a,next,end)){
+                    if(certified==macro->declaration.count||macro->declaration.at[certified]!=a)
+                        goto hard_macro_cut;
                     ++certified;
                 }
+            }
+            if(macro&&macro->named&&a>=macro->body&&a<=check->last){
+                /* In the same forward context walk, share maximal atom
+                 * extents with the template reader. A prefixed quote
+                 * stops at its quote for the hidden-cut checks above. */
+                const PpAtom atom=pp_raw_atom(p,a,end);
+                U32 next=atom.end;
+                if(atom.kind==PP_ATOM_NAME&&next<end&&p[next]=='\\'){
+                    const U32 slot=pp_macro_body_slot(p,a,atom.end,end,macro->names,macro->named,&next);
+                    if(slot==PP_BAD_BODY_JOIN){a=atom.end;goto hard_macro_cut;}
+                }
+                a=next;
+                continue;
             }
             if(proof==LOGIC_PAIRS){
                 if(c=='\\'&&unconsumed_logic_cut(p,a,end))goto hidden_logic;
@@ -698,9 +712,15 @@ hidden_logic:
 hard_macro_cut:
     error(q->file,a,macro_gap);
 }
+static void check_macro_cuts(Frame *q,const U8 *p,U32 a,U32 end,U32 open,U32 last){
+    PpMacroCutProof macro;
+    pp_macro_cut_proof(p,open,end,&macro);
+    const CutCheck check={.mode=MACRO_GAPS,.macro=&macro,.last=last};
+    plain_line(q,p,a,end,0,&check);
+}
 typedef struct { U32 end,cut; } Line;
 typedef struct { U32 sharp,name,args; } Directive;
-typedef struct { int formals,seen; } Candidates;
+typedef struct { int macro; U32 last; } Candidates;
 static Line framed_line(const U8 *p,U32 start,U32 n,Line line,U32 *bad,Candidates *maybe){
     for(U32 cut=line.cut;cut!=line.end;){
         const U32 next=line.end+1;
@@ -708,8 +728,8 @@ static Line framed_line(const U8 *p,U32 start,U32 n,Line line,U32 *bad,Candidate
          * signature's contextual proof still needs this exact cut. */
         if(bad&&(next==n||(!horizontal(p[next])&&
                          (cut==start||!horizontal(p[cut-1]))))){
-            if(maybe&&cut>start&&(maybe->formals?
-                    possible_formal_cut(p,cut,next,n):possible_logic_cut(p,cut,next,n)))maybe->seen=1;
+            if(maybe&&cut>start&&(maybe->macro?
+                    possible_name_cut(p,cut,next,n):possible_logic_cut(p,cut,next,n)))maybe->last=cut;
             else {
                 *bad=cut;
                 return line;
@@ -753,20 +773,19 @@ static int check_splices(const U8 *p,U32 n,U32 last,U32 file){
                 error(file,head.cut,"line splicing is supported only in #if or #elif expressions");return 0;
             }
         }
-        Candidates maybe={.formals=macro};
+        Candidates maybe={.macro=macro,.last=n};
         const Line l=framed_line(p,a,n,head,&bad,macro||conditional?&maybe:0);
-        if(bad!=n&&!macro&&!maybe.seen){error(file,bad,conditional_gap);return 0;}
-        if(!macro&&!maybe.seen&&l.end>last)break; /* no later line needs the comment state */
+        const int seen=maybe.last!=n;
+        if(bad!=n&&!macro&&!seen){error(file,bad,conditional_gap);return 0;}
+        if(!macro&&!seen&&l.end>last)break; /* no later line needs the comment state */
         /* Include a stopped line's newline for the old hidden macro cut
          * check. Check candidates in order before running any directive. */
         const U32 checked_end=l.end+(bad!=n&&l.end<n);
-        CutCheck check={.mode=macro?MACRO_GAPS:maybe.seen?LOGIC_PAIRS:NO_CUT_PROOF};
-        PpFormalCuts cuts;
-        if(macro&&maybe.seen){
-            pp_macro_formal_cuts(p,open,checked_end,&cuts);
-            check.formals=&cuts;
+        if(macro&&seen)check_macro_cuts(&probe,p,a,checked_end,open,maybe.last);
+        else {
+            const CutCheck check={.mode=macro?MACRO_GAPS:seen?LOGIC_PAIRS:NO_CUT_PROOF};
+            plain_line(&probe,p,a,checked_end,0,check.mode?&check:0);
         }
-        plain_line(&probe,p,a,checked_end,0,check.mode?&check:0);
         if(err)return 0;
         if(bad!=n){
             error(file,bad,macro?macro_gap:conditional_gap);return 0;

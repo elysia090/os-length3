@@ -42,9 +42,50 @@ static inline U32 name_tail(const U8*p,U32 a,U32 end){
 static inline U32 name_end(const U8*p,U32 a,U32 end){
     return a<end&&ident(p[a])?name_tail(p,a+1,end):a;
 }
+static inline int literal_prefix_bytes(U32 first,U32 second,U32 n,U8 quote){
+    return (n==1&&(first=='L'||first=='u'||first=='U'))||
+           (n==2&&first=='u'&&second=='8'&&quote=='"');
+}
 static inline int literal_prefix(const U8 *p,U32 n,U8 quote){
-    return (n==1&&(p[0]=='L'||p[0]=='u'||p[0]=='U'))||
-           (n==2&&p[0]=='u'&&p[1]=='8'&&quote=='"');
+    return n&&n<=2&&literal_prefix_bytes(p[0],n==2?p[1]:0,n,quote);
+}
+static inline U32 pp_punct_size(const U8 *p,U32 a,U32 end){
+    const U32 c=p[a];
+    if(end-a<2)return 1;
+    const U32 d=p[a+1],f=end-a>=3?p[a+2]:0;
+    if((c=='<'||c=='>')&&c==d)return f=='='?3:2;
+    if(c=='.'&&d=='.'&&f=='.')return 3;
+    if(c=='%'&&d==':')return f=='%'&&end-a>=4&&p[a+3]==':'?4:2;
+    if((c=='+'&&d=='+')||(c=='-'&&(d=='-'||d=='>'))||
+       (c=='&'&&d=='&')||(c=='|'&&d=='|')||(c=='#'&&d=='#')||
+       (c=='<'&&(d==':'||d=='%'))||(c==':'&&d=='>')||(c=='%'&&d=='>'))
+        return 2;
+    if(d=='=')switch(c){
+        case '<':case '>':case '!':case '=':case '+':case '-':case '*':
+        case '/':case '%':case '&':case '|':case '^':return 2;
+    }
+    return 1;
+}
+enum PpAtomKind { PP_ATOM_NAME, PP_ATOM_NUMBER, PP_ATOM_QUOTE, PP_ATOM_PUNCT };
+typedef struct { U32 end; enum PpAtomKind kind; } PpAtom;
+/* The caller has already handled gaps and comments. A quote atom
+ * points to the opening quote so each owner can keep its delimiter
+ * and hidden-cut diagnostic policy. Other atoms give a raw end. */
+static inline PpAtom pp_raw_atom(const U8 *p,U32 a,U32 end){
+    const U32 ch=p[a];
+    if(ident(ch)){
+        const U32 stop=name_end(p,a,end);
+        if(stop<end&&(p[stop]=='\''||p[stop]=='"')&&literal_prefix(p+a,stop-a,p[stop]))
+            return (PpAtom){stop,PP_ATOM_QUOTE};
+        return (PpAtom){stop,PP_ATOM_NAME};
+    }
+    if(ch=='"'||ch=='\'')return (PpAtom){a,PP_ATOM_QUOTE};
+    if(dec(ch)||(ch=='.'&&a+1<end&&dec(p[a+1]))){
+        U32 stop=a+1;
+        while(stop<end&&pp_number_tail(p[stop-1],p[stop]))++stop;
+        return (PpAtom){stop,PP_ATOM_NUMBER};
+    }
+    return (PpAtom){a+pp_punct_size(p,a,end),PP_ATOM_PUNCT};
 }
 /* Return the exclusive end of the existing quoted token spelling.
  * The plain source-object corridor refuses escapes and control bytes;

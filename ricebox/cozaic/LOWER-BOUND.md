@@ -4548,3 +4548,130 @@ artifacts are replayed separately. A same-size split header edit
 rebinds the ordinary scalar fixture from argument 3 to object 7,
 changes exactly the dependent object and link, and preserves its
 old owned outputs across edited/rejected/restored Worker requests.
+
+## Join a fixed reference without making a new body spelling
+
+**Boundary.** In an otherwise admitted function-macro replacement
+list, exactly one LF or CRLF cut can connect two nonempty pieces of
+an existing fixed parameter's identifier. Use the raw name before
+expansion, not an object macro or an alias that later spells the
+parameter. Independent references may have their own cuts.
+The older signature, literal, number, free identifier, invocation
+and variadic special-token contracts do not broaden. The former
+body-reference refusal witnesses move from the declaration suite
+to this suite, while the adjacent free-member examples remain
+refused.
+
+**Preflight.** Raw neighbors can nominate a candidate, not a token.
+One bounded atom primitive gives the same maximal raw identifier,
+pp-number, quote-prefix and punctuator extents (including digraphs)
+to the original token reader and the candidate region of the
+existing inactive context walk. An exact backslash in a quoted
+token or comment is still handled by the old hidden-cut checks.
+The shared signature reader gives a temporary view of at most
+eight fixed names and the established declaration-cut offsets.
+It certifies body positions only after a structural close.
+There are no macro expansions, semantic parameter diagnostics,
+template writes, or I/O in this phase. The existing monotone
+walk uses atom extents only from that body start through the
+last possible name cut, not a second pass or a list of body
+certificates. Declaration-only and noncandidate frames do not
+walk their bodies a second time.
+
+The prefix of a number is not a separate name: both 0xE+ty and
+.0e+ty reach the cut as pp-numbers, where 0xA+ty exposes an
+identifier. Joining u and 8 directly before a double quote
+would instead make a literal prefix; it is not certified as
+the parameter u8. An adjacent raw literal backslash is not
+proof of a separator, since it can introduce a universal
+character name on either side. Reject that adjacency at the
+cut without decoding it. A following exact cut is allowed as
+a boundary only if the old retained horizontal gap proves it;
+do not look beyond a stopped frame or certify a multi-cut name.
+Earlier unsupported cuts prevent a surviving backslash crossing
+the left boundary; any earlier accepted gap retains separation.
+Spaced old spellings elsewhere keep their exact prior behavior,
+not a new Unicode claim. The incumbent whole-file ASCII and
+intact-trigraph checks still precede this step; phase-2 adjacency
+does not create a phase-1 trigraph.
+
+The walk consumes an eligible cut as part of its actual atom or
+diagnoses its physical slash. Therefore a later free name or
+hidden cut after a valid reference wins at its own offset, before
+any earlier unresolved include. A candidate whose own boundary
+lies across a hard cut is itself unproven. Ignored definitions
+still validate raw seams, but never execute operator semantics.
+Active duplicate/reserved-name/capacity failures and exact raw
+redefinition checks remain in the original places.
+
+**Substitution and work.** For [a,b) and [c,d) around the exact
+cut [b,c), compare their logical concatenation to the available
+fixed names with the existing two-span equality. The partition
+at the union of the cut positions covers both split and unsplit
+declarations, without copying either spelling. Preserve physical
+origin a and the old leading space flag; substitute next = d.
+The active body parser and its stringify-operand read use this
+same slot check. Only the old parameter index and flags go into
+the plan, with null text and zero length. Ordinary substitution
+reads the prescanned argument. Stringification via # or %:
+reads the raw quote argument, and ## or %:%: reads raw argument
+tape edges, including empty operands and the supported chains.
+Only the unbound path reads the plan's text or the punctuation
+guard inspects a comma; a fixed reference cannot be that case.
+No layout, argument mode or expansion-time code path is added.
+
+For a fresh stage with no retained lexical facts, one unknown
+relevant name byte can change the fixed slot or eligibility,
+and one boundary byte can change atom class. At most w relevant
+bytes per probe gives a worst-case lower bound of ceil(k/w)
+probes for k such unknown bytes. The construction attains zero
+joined spelling stores using borrowed spans and the fixed index.
+Metadata, normal output/argument materialization, earlier reads
+and wall time are separate. No extra unconditional pass is not
+zero work: the active token retrieval has a logical-template
+guard even for old tokens, the before-I/O view uses bounded
+stack metadata, and candidate regions use the shared extent
+checks. Neither instruction count nor elapsed improvement is
+claimed for the full compiler or browser JIT.
+
+The linked GCC 14.2 native cut walk calls the slot reader at
+0x5b1b and the two template reads at 0x10e80 and 0x10fc6.
+The reader tests the left/right boundary at 0x10081 and 0x10112,
+calls fixed-name equality at 0x100e1 and stores only the raw
+cursor at 0x100f3. The active per-token logical guard is at
+0x1045c. Clang/lld 19.1.7 Wasm calls the same slot reader from
+0x171a8, 0x1b724 and 0x1b9e1, reads the two outside bytes at
+0x1a446/0x1a465 and stores the cursor at 0x1a5d8. Outputs
+outside this scoped reader may still write their existing
+text and plan metadata. The native plan table is unchanged
+at 262,144 bytes and the Wasm plan stride at 12 bytes.
+
+The linked files grow from 163,736 to 168,016 bytes native
+and from 141,191 to 143,737 bytes Wasm. Wasm still has 61
+initial pages, 20 exports, no imports and unchanged features.
+Local Wasm stack reservations are 64 to 208 bytes in pp_feed,
+32 to 96 in read_signature, with 192 unchanged in the active
+definition and 80 in the new slot reader. Native sub-rsp
+reservations (excluding pushes and callees) are 328 unchanged
+in the active definition, 168 to 200 in read_signature, and
+40 in the new slot reader; pp_feed goes 152 to 56 with a
+separate 264-byte check_splices frame. These are linked frame
+sizes, not peak stack across the call tree or timing claims.
+
+**Replay.** Use --body-baseline in test/headers/macro_splices.py
+and BODY_JOIN_ARTIFACTS in the unchanged Worker test. Strict
+GCC 16.2 matches all 45 original libevent tokens after inserting
+a cut into its bound type reference, alone or with a differently
+split declaration. Both physical endings map the generated
+member through the same original invocation; an earlier inserted
+line only shifts the physical coordinate. The adjacent free
+member still rejects. A fixed name type returns its argument
+VALUE=41, not the outer type=73 macro. The same-size second-slot
+edit changes that scalar value to 7, compiles to the same PP,
+ELF and dependency bytes as the old uncut twin, rebuilds only
+the dependent/link, and preserves the earlier owned Worker
+output on failure and restoration. The case suite exercises
+normal/masked definitions, raw #/##, both digraphs, empty and
+three-way paste, and before-I/O nonbinding/hidden/adjacency
+failures on LF and CRLF. This is not libevent structure codegen
+or a general preprocessing token join.

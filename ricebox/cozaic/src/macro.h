@@ -5,6 +5,16 @@
 enum { PP_MACRO_TEXT=16, PP_MACRO_CAP=256, PP_TEXT_CAP=128*1024 };
 enum { PP_NAMED_PARAMS=8 };
 typedef struct { U32 at[PP_NAMED_PARAMS], count; } PpFormalCuts;
+/* Borrowed offsets within one raw file, valid only during a
+ * signature/context walk. length==head means no right span. */
+typedef struct { U32 start,length,head,tail; } PpFormal;
+typedef struct {
+    PpFormalCuts declaration;
+    PpFormal names[PP_NAMED_PARAMS];
+    U32 body,named;
+} PpMacroCutProof;
+#define PP_MACRO_GAP "function macro line splicing requires a continued line and retained whitespace"
+#define PP_BAD_BODY_JOIN ((U32)-1)
 #define PP_FUNCTION (1u<<31)
 #define PP_ALIAS (1u<<30)
 #define PP_GROUP (1u<<29)
@@ -68,9 +78,12 @@ _Static_assert(sizeof(AliasToken)==sizeof(void*)+2*sizeof(U32),
  * NUMBER with length 0 means empty. Distinguish an absent name from a cycle. */
 AliasToken pp_alias_token(const Replacement *r);
 void pp_macro_reset(void);
-/* Examine only a candidate continued definition's signature. This
- * structural proof does not bind names or allocate template records. */
-void pp_macro_formal_cuts(const U8 *p,U32 open,U32 end,PpFormalCuts *cuts);
+/* Structural signature view for an already-candidate definition.
+ * No active binding, body parsing or plan writes. */
+void pp_macro_cut_proof(const U8 *p,U32 open,U32 end,PpMacroCutProof *proof);
+/* a..cut is the name atom; cut points to a raw backslash. Zero is
+ * not a split name, bad is unsupported, otherwise return a fixed slot. */
+U32 pp_macro_body_slot(const U8 *p,U32 a,U32 cut,U32 end,const PpFormal *names,U32 named,U32 *after);
 const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad,int logical);
 int pp_macro_open(const U8 *p,U32 a,U32 end,U32 limit,U32 *open);
 int pp_macro_expand(const Replacement *r,const U8 *p,U32 open,U32 end,U32 limit,
