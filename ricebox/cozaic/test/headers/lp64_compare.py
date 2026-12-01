@@ -15,6 +15,7 @@ here=Path(__file__).resolve().parent
 sys.path.insert(0,str(here.parent/'abi'))
 from elfcheck import read_et_rel, section_bytes
 from words import decode_text, includes
+from lp64_values import ctype, model, types
 
 p=argparse.ArgumentParser(description=__doc__)
 for name in ('compiler','baseline','reference-root','results'):
@@ -45,32 +46,12 @@ host=env.get('CC_LINKER','cc')
 source='lp64_compare.c'
 header='local/lp64_transport.h'
 original=(here/'fixture'/header).read_bytes()
-types={
-    'i':('int',32,True,(0,1,-1,-2**31,2**31-1,8)),
-    'u':('unsigned int',32,False,(0,1,8,2**31,2**32-1,2**31-1)),
-    'l':('i64',64,True,(0,1,-1,-2**63,2**63-1,2**32,-2**32,8)),
-    'w':('u64',64,False,(0,1,8,2**32,2**63,2**64-1,2**32-1,2**32+1)),
-}
 ops=('<','<=','>','>=','==','!=')
 pairs=list(itertools.product(types,repeat=2))
-
-def model(lt,rt):
-    # Derive from the representable ranges, not Cozaic's type encoding.
-    _,l,ls,_=types[lt]
-    _,r,rs,_=types[rt]
-    if ls==rs:return max(l,r),ls
-    s,u=(l,r) if ls else (r,l)
-    return (s,True) if 2**(s-1)-1>=2**u-1 else (max(l,r),False)
 
 def mask(x,y,n,signed):
     if not signed:x,y=x%2**n,y%2**n
     return sum(flag<<k for k,flag in enumerate((x<y,x<=y,x>y,x>=y,x==y,x!=y)))
-
-def ctype(k,value):
-    _,n,signed,_=types[k]
-    suffix=('' if signed else 'U')+('L' if n==64 else '')
-    if signed and value==-2**(n-1):return f'(-{2**(n-1)-1}{suffix}-1{suffix})'
-    return str(value)+suffix
 
 def declaration(l,r):
     return f'int lp_cmp_{l}{r}({types[l][0]} x,{types[r][0]} y)'

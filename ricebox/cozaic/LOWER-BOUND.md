@@ -3906,3 +3906,49 @@ are unchanged. In the tested build the compiler's native text
 grows by 136 bytes and its Wasm module by 151 bytes, with unchanged
 native BSS. This is a local target observation/evaluation bound, not
 a minimum for arbitrary condition code or wall time.
+
+### LP64 bitwise values
+
+**Observation.** For `& | ^`, C11 uses the usual arithmetic
+conversions for the four admitted scalar types. Substituting the
+same range/rank argument as for comparisons gives the exact
+common type. This time the result has that type, not `int`.
+Operands of unary `~` are already at least `int`, so promotion
+does not change their type. The target is the pinned GCC
+two's-complement profile. For width `w`, each result bit at
+`j < w` is the corresponding Boolean function of the converted
+bit(s) at `j`. No limbs, overflow intermediate or extra pass
+are needed.
+
+For AND, fixing the other bit to one distinguishes the two
+possible input bits; for OR and XOR, fixing it to zero does.
+Complement always distinguishes them. In particular independent
+high-only values distinguish the full-width result from any
+dword lowering. Common-type signedness is also observable with
+identical bit patterns: `(-0x100000000L | 1U) < 0` is true, whereas
+the same right value typed `unsigned long` makes it false.
+The existing transfer helper evaluates each dynamic operand
+once and applies its type conversion. Given converted RAX and
+RCX, one full-width AND/OR/XOR (or NOT of RAX alone) attains
+the necessary target word operation. The shared prefix writer
+emits `48 21 c8`, `48 09 c8`, `48 31 c8` or `48 f7 d0`;
+the dword instructions do not acquire a prefix. This is a
+register-operation bound, not a bound on the rest of evaluation
+or a portable signed-representation promise.
+
+**Replay.** The `x & ~high` and the mask tail of `zeros` in
+the pinned `toolchain/word.h` use these operations with dynamic
+values. Its addition is performed only by the external
+reference driver when preparing an input. Wide literals,
+shifts and compound assignments are not part of this change.
+The range model and GCC 16.2 agree with native and actual
+Chrome Worker on 2,380 typed value observations across all
+ordered type pairings and four unary types. ELF decoding checks
+38 qword and 14 dword operations and the two signedness-sensitive
+comparison consumers. Three valid same-signature edits
+distinctly change rank, resulting comparison sign and a
+high-half value. A separate effectful fixture observes each
+operand once. Make 4.4.1 recompiles only the dependent object and
+link after a header edit. Prior long transport/comparison/truth
+objects and the separate dword-only fixture are byte-identical.
+No JIT, whole-routine or wall-time result is inferred.

@@ -403,6 +403,12 @@ async function main(){
                      wideTests:record.wideTests,dwordTests:record.dwordTests,
                      fusedBodies:record.fusedBodies};
   }
+  const bits=process.env.LP64_BITWISE_ORACLE_ARTIFACTS;
+  if(bits){
+   const {receipts,record}=await replayLP64(bits,'lp64_bitwise');
+   results.lp64Bitwise={...receipts,pairs:record.typePairs,observations:record.valueObservations,
+                       operationWidths:record.opWidths};
+  }
   const checkEnumHeader=async()=>{
    const artifacts=process.env.ENUM_ORACLE_ARTIFACTS;
    if(!artifacts)return;

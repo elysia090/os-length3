@@ -317,7 +317,7 @@ static U32 convert(U32 a,U32 b){return a==TY_UINT||b==TY_UINT?TY_UINT:TY_INT;}
 /* int/unsigned int and long/unsigned long only. Long can hold every
  * dword value, so at different ranks the wider type wins. At one rank
  * the low type bit is unsignedness and the higher one is rank. */
-static U32 comparison_common(U32 a,U32 b){
+static U32 usual_integer_type(U32 a,U32 b){
     return ((a^b)&2u)?(a>b?a:b):(a|b);
 }
 static inline int scalar_constant_kind(U32 use,U32 kind,U32 *bits,U32 *uns){
@@ -703,7 +703,7 @@ static U32 unary(Build*x){
     U32 k=cur(),n=0;
     if(k=='+'||k=='-'||k=='!'||k=='~'||k==T_INC||k==T_DEC){
         ++pos;U32 a=unary(x);
-        if(k=='!')integer_scalar(a);else integer32(a);
+        if(k=='!'||k=='~')integer_scalar(a);else integer32(a);
         if(k==T_INC||k==T_DEC){
             if(!writable(a))fail(tok[pos].offset,"increment needs a writable scalar lvalue");
             n=op_ast(A_CHANGE,k,ast[a].ty,a,0,0);
@@ -745,11 +745,11 @@ static U32 expression(Build*x,U32 min){
             n=op_ast(A_ASSIGN,k,ast[n].ty,n,b,0);
         }else{
             const U32 left=ast[n].ty,right=ast[b].ty;
-            if(p==8||p==9){
+            if(p>=5&&p<=9){ /* bitwise and comparison operators */
                 integer_scalar(n);integer_scalar(b);
-                n=op_ast(A_BINARY,k,TY_INT,n,b,0);
-                if(!errmsg&&(long_scalar(left)||long_scalar(right)))
-                    ast[n].value=comparison_common(left,right);
+                const U32 common=errmsg?TY_INT:usual_integer_type(left,right);
+                n=op_ast(A_BINARY,k,p>=8?TY_INT:common,n,b,0);
+                if(!errmsg&&long_scalar(common))ast[n].value=common;
             }else if(p==3||p==4){
                 integer_scalar(n);integer_scalar(b);
                 n=op_ast(A_BINARY,k,TY_INT,n,b,0);
@@ -777,6 +777,10 @@ static void le64(Buf*b,U64 a){le32(b,(U32)a);le32(b,(U32)(a>>32));}
 static void op2(Buf*b,U32 a,U32 c){put(b,a);put(b,c);}
 static void op3(Buf*b,U32 a,U32 c,U32 d){put(b,a);put(b,c);put(b,d);}
 static void op4(Buf*b,U32 a,U32 c,U32 d,U32 e){op3(b,a,c,d);put(b,e);}
+static void word_op(Buf*b,U32 opcode,U32 operands,int wide){
+    if(wide)put(b,0x48);
+    op2(b,opcode,operands);
+}
 static U32 read32(const U8*p){return (U32)p[0]|(U32)p[1]<<8|(U32)p[2]<<16|(U32)p[3]<<24;}
 static void patch32(Buf*b,U32 where,U32 a){
     if(errmsg)return;
@@ -789,8 +793,7 @@ static void branch_to(Buf*b,U32 at,U32 target){patch32(b,at,target-(at+4u));}
 static U32 jump(Buf*b){put(b,0xe9);return hole(b);}
 /* Truth observes the operand's own width, not a common arithmetic type. */
 static void test_zero(Buf*b,U32 ty){
-    if(long_scalar(ty))put(b,0x48);
-    op2(b,0x85,0xc0);
+    word_op(b,0x85,0xc0,long_scalar(ty));
 }
 static U32 jump_if(Buf*b,U32 opcode,U32 ty){
     test_zero(b,ty);
@@ -822,17 +825,17 @@ static U32 compound(U32 k){
     case T_SHR_EQ:return T_SHR;default:return 0;
     }
 }
-/* Input ECX/EAX, or RCX/RAX only for a wide comparison. Output EAX.
- * Preserves an already spilled lvalue. */
-static void binop(Buf*b,U32 k,int uns,int wide_cmp){
+/* Input ECX/EAX or RCX/RAX. A wide bitwise result is RAX; a
+ * comparison always yields EAX. Preserves an already spilled lvalue. */
+static void binop(Buf*b,U32 k,int uns,int wide){
     U32 condition=0;
     switch(k){
     case '+':op2(b,0x01,0xc8);return;
     case '-':op4(b,0x29,0xc1,0x89,0xc8);return;
     case '*':op3(b,0x0f,0xaf,0xc1);return;
-    case '&':op2(b,0x21,0xc8);return;
-    case '|':op2(b,0x09,0xc8);return;
-    case '^':op2(b,0x31,0xc8);return;
+    case '&':word_op(b,0x21,0xc8,wide);return;
+    case '|':word_op(b,0x09,0xc8,wide);return;
+    case '^':word_op(b,0x31,0xc8,wide);return;
     case '/':case '%':
         op3(b,0x41,0x89,0xc0); /* divisor -> r8d */
         op2(b,0x89,0xc8); /* dividend -> eax */
@@ -851,8 +854,7 @@ static void binop(Buf*b,U32 k,int uns,int wide_cmp){
     case T_GE:condition=uns?0x93:0x9d;break;
     default:fail(0,"invalid internal binary operation");return;
     }
-    if(wide_cmp)put(b,0x48);
-    op2(b,0x39,0xc1);boolcc(b,condition);
+    word_op(b,0x39,0xc1,wide);boolcc(b,condition);
 }
 static void emit(Build*,Buf*,U32,U32);
 /* One typed transfer for initializers, '=', call arguments and returns.
@@ -962,7 +964,7 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
     case A_UNARY:
         emit(x,b,a,depth+1);
         if(k=='!'){test_zero(b,ast[a].ty);boolcc(b,0x94);}
-        else op2(b,0xf7,k=='-'?0xd8:0xd0);
+        else word_op(b,0xf7,k=='-'?0xd8:0xd0,long_scalar(n->ty));
         return;
     case A_CHOICE:{
         emit(x,b,a,depth+1);U32 otherwise=jump_if(b,0x84,ast[a].ty);
@@ -971,9 +973,9 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         branch_to(b,end,b->n);return;
     }
     case A_BINARY:{
-        const U32 common=n->value; /* set only for comparisons needing longs */
-        const int wide_cmp=long_scalar(common);
-        if(wide_cmp)emit_as(x,b,a,common,depth+1,0);else emit(x,b,a,depth+1);
+        const U32 common=n->value; /* set only for two wide operands after conversion */
+        const int wide=long_scalar(common);
+        if(wide)emit_as(x,b,a,common,depth+1,0);else emit(x,b,a,depth+1);
         if(k==T_LOG_AND||k==T_LOG_OR){
             U32 shorted=jump_if(b,k==T_LOG_AND?0x84:0x85,ast[a].ty);
             emit(x,b,c,depth+1);test_zero(b,ast[c].ty);boolcc(b,0x95);
@@ -981,10 +983,10 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
             branch_to(b,end,b->n);return;
         }
         push(x,b,0);
-        if(wide_cmp)emit_as(x,b,c,common,depth+1,0);else emit(x,b,c,depth+1);
+        if(wide)emit_as(x,b,c,common,depth+1,0);else emit(x,b,c,depth+1);
         pop(x,b,1);
-        binop(b,k,wide_cmp?common==TY_ULONG:
-              (k==T_SHL||k==T_SHR?ast[a].ty:convert(ast[a].ty,ast[c].ty))==TY_UINT,wide_cmp);
+        binop(b,k,wide?common==TY_ULONG:
+              (k==T_SHL||k==T_SHR?ast[a].ty:convert(ast[a].ty,ast[c].ty))==TY_UINT,wide);
         return;
     }
     case A_ASSIGN:{

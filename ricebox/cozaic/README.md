@@ -109,6 +109,9 @@ python3 ricebox/cozaic/test/headers/lp64_compare.py \
 python3 ricebox/cozaic/test/headers/lp64_truth.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --results "$out/lp64-truth"
+python3 ricebox/cozaic/test/headers/lp64_bitwise.py \
+  --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
+  --results "$out/lp64-bitwise"
 COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   COMPAT_ORACLE_ARTIFACTS="$out/compat" FTP_ORACLE_ARTIFACTS="$out/ftp" \
   CPIO_ORACLE_ARTIFACTS="$out/cpio" \
@@ -116,6 +119,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   LP64_ORACLE_ARTIFACTS="$out/lp64" \
   LP64_COMPARE_ORACLE_ARTIFACTS="$out/lp64-compare" \
   LP64_TRUTH_ORACLE_ARTIFACTS="$out/lp64-truth" \
+  LP64_BITWISE_ORACLE_ARTIFACTS="$out/lp64-bitwise" \
   ELF_ORACLE_ARTIFACTS="$out/elf" ERRNO_ORACLE_ARTIFACTS="$out/errno" \
   OUT_DIR="$out/headers-web" \
   node ricebox/cozaic/test/headers/chrome.cjs
@@ -207,8 +211,9 @@ Truth uses each operand's own width, with the existing short-circuit
 order and void return behavior. A direct negated long statement
 condition branches on the original value without producing a
 temporary Boolean; value-producing and dword negations are unchanged.
-Arithmetic and explicit casts
-involving long values remain unsupported, as do long conditional
+Binary `& | ^` use that same integer common type and return it, and
+unary `~` preserves the operand's type. Long shifts, compound
+assignments, arithmetic and explicit casts remain unsupported, as do long conditional
 result arms, wide literals, globals, arrays, aggregate fields and
 other type spellings. This does not compile all of `word.h`.
 
