@@ -4097,3 +4097,51 @@ zero-count external call still evaluates once. The exact
 pre-substitution compiler can be supplied to `lp64_shift.py`
 as `--immediate-baseline` to replay the old encodings and compare
 the complete dword and dynamic-only objects.
+
+### LP64 multiplication
+
+**Convert before multiplying.** Each operand is already at least
+`int` rank. At equal rank a single unsigned type makes the result
+unsigned. At different ranks signed long can hold every unsigned
+dword, so the higher-rank type is the common type. Widening an
+`int` sign-extends, even when the target is unsigned long;
+widening `unsigned int` zero-extends. The product is still of that
+common type and can be observed by a subsequent signed or unsigned
+comparison. No new type or conversion path is involved.
+
+**One low-product step.** Write the converted words as `U,V` and
+`B = 2^64`. Interpreting either as signed changes it to `U-aB`
+or `V-bB` for an appropriate `a,b` in `{0,1}`. Expanding the
+product leaves `UV - B(aV+bU) + abB^2`, congruent to `UV`
+modulo `B`. Thus the two-operand `IMUL` encoding supplies exactly
+the signed representable result or the unsigned reduced result.
+Signed overflow is outside the C contract; the tests omit all
+such calls rather than assert wrapping for them.
+
+After the existing once-only evaluations and conversions, the
+left operand is in RCX and the right in RAX. A result that differs
+from either resident word (for example `3*4`) needs at least one
+result-changing instruction. Commutativity permits using RAX as
+the two-operand destination; `48 0f af c1` attains that one-step
+bound without exposing a high product or flags. A high input
+multiplied by three detects an input truncation; two inputs equal
+to 65536 require a high result even though both values fit in a
+dword. The unchanged dword encoding is `0f af c1`. This is a
+register-transfer proof, not an optimal operand schedule, compiler
+size limit or elapsed-time claim.
+
+**Replay.** Lift only `high` and `ONES` into parameters of
+`lower8` and retain the whole arithmetic body from `word.h`;
+the raw `ull` macro and its `u64` replacement have the same
+unsigned width on pinned LP64, and both resulting sums are stored
+in `u64`. The independent driver compares the extracted body
+with the unchanged header under pinned GCC and a bytewise ASCII
+calculation on 256 words that cover all byte values in every lane.
+This does not compile the unchanged header with Cozaic. The type
+matrix checks 714 defined values across 16 operand pairings and
+four legal mutations independently exercise input width, product
+width, extension, and rank. Make rebuilds only the dependent
+object and link; the native and Chrome Worker objects match.
+Each effectful operand is called once. Dword-only code is
+byte-identical to the original compiler's output.
+Wide `/`, `%`, `*=`, and literals are not admitted here.

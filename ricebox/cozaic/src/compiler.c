@@ -745,7 +745,7 @@ static U32 expression(Build*x,U32 min){
             n=op_ast(A_ASSIGN,k,ast[n].ty,n,b,0);
         }else{
             const U32 left=ast[n].ty,right=ast[b].ty;
-            if((p>=5&&p<=9)||p==11){ /* bitwise, comparison, additive */
+            if((p>=5&&p<=9)||p==11||k=='*'){ /* bitwise, comparison, + - * */
                 integer_scalar(n);integer_scalar(b);
                 const U32 common=errmsg?TY_INT:usual_integer_type(left,right);
                 n=op_ast(A_BINARY,k,p==8||p==9?TY_INT:common,n,b,0);
@@ -838,7 +838,9 @@ static void binop(Buf*b,U32 k,int uns,int wide){
     switch(k){
     case '+':word_op(b,0x01,0xc8,wide);return;
     case '-':op4(b,0x29,0xc1,0x89,0xc8);return;
-    case '*':op3(b,0x0f,0xaf,0xc1);return;
+    case '*':
+        if(wide)put(b,0x48); /* only the low word is observed, for either sign */
+        op3(b,0x0f,0xaf,0xc1);return;
     case '&':word_op(b,0x21,0xc8,wide);return;
     case '|':word_op(b,0x09,0xc8,wide);return;
     case '^':word_op(b,0x31,0xc8,wide);return;
@@ -980,7 +982,7 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         branch_to(b,end,b->n);return;
     }
     case A_BINARY:{
-        const U32 common=n->value; /* set only for two wide operands after conversion */
+        const U32 common=n->value; /* zero unless conversions choose a wide type */
         const int shift=k==T_SHL||k==T_SHR;
         const int wide=long_scalar(shift?n->ty:common);
         const int reconcile=wide&&!shift;

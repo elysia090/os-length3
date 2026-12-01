@@ -423,6 +423,13 @@ async function main(){
                       immediateTails:record.immediateTails,immediateEvaluations:record.immediateEvaluations,
                       operationWidths:record.opWidths};
   }
+  const mul=process.env.LP64_MULTIPLY_ORACLE_ARTIFACTS;
+  if(mul){
+   const {receipts,record}=await replayLP64(mul,'lp64_multiply');
+   results.lp64Multiply={...receipts,pairs:record.typePairs,evaluations:record.definedEvaluations,
+                         excludedSignedOverflows:record.signedOverflowsNotExecuted,
+                         lower8Words:record.lower8Words,operationWidths:record.opWidths};
+  }
   const checkEnumHeader=async()=>{
    const artifacts=process.env.ENUM_ORACLE_ARTIFACTS;
    if(!artifacts)return;
