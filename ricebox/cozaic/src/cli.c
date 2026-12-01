@@ -11,15 +11,10 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include "compiler.h"
 #include "preprocess.h"
 
-unsigned char *compiler_input(void);
-const unsigned char *compiler_output(void);
-const char *compiler_error(void);
-unsigned compiler_error_at(void);
-unsigned compiler_run(unsigned n);
-
-enum { OUTPUT_CAP = 512 * 1024, PATH_CAP = 4096 };
+enum { PATH_CAP = 4096 };
 
 typedef struct {
     const char *text;
@@ -382,7 +377,7 @@ static bool aliases_prerequisite(const Target *target,const struct stat *all,uns
     return false;
 }
 static bool x86_64_object(const unsigned char *p, unsigned n) {
-    return p && n>=sizeof(Elf64_Ehdr) && n<=OUTPUT_CAP && memcmp(p,ELFMAG,SELFMAG)==0 &&
+    return p && n>=sizeof(Elf64_Ehdr) && n<=COZAIC_OUTPUT_CAP && memcmp(p,ELFMAG,SELFMAG)==0 &&
            p[EI_CLASS]==ELFCLASS64 && p[EI_DATA]==ELFDATA2LSB && p[EI_VERSION]==EV_CURRENT &&
            (p[16]|(unsigned)p[17]<<8)==ET_REL && (p[18]|(unsigned)p[19]<<8)==EM_X86_64;
 }

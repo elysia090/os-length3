@@ -1,0 +1,21 @@
+#ifndef COZAIC_COMPILER_H
+#define COZAIC_COMPILER_H
+
+/* Per-instance raw compiler ABI. The caller fills the first n input bytes;
+ * the compiler owns the storage and its private terminator. */
+#define COZAIC_INPUT_CAP  (128u * 1024u)
+#define COZAIC_OUTPUT_CAP (512u * 1024u)
+
+unsigned char *compiler_input(void);
+unsigned compiler_run(unsigned n);
+
+/* A positive result is the length of the current object. Both addresses
+ * stay stable; the object borrows reusable storage, so copy before the
+ * next run if it must survive. Zero means no new object: an early failure
+ * leaves old bytes and a failure during serialization may leave a prefix.
+ * Only the diagnostic, not an output span, belongs to that failed run. */
+const unsigned char *compiler_output(void);
+const char *compiler_error(void);
+unsigned compiler_error_at(void);
+
+#endif

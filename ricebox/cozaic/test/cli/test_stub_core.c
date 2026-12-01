@@ -1,6 +1,7 @@
 /* A deliberately tiny fake API used only by test_cli.py; not shipped in CLI. */
 #include <string.h>
-static unsigned char in[128*1024],out[128];
+#include "../../src/compiler.h"
+static unsigned char in[COZAIC_INPUT_CAP],out[128];
 static unsigned at;
 static const char *err;
 unsigned char *compiler_input(void){return in;}
@@ -13,7 +14,7 @@ unsigned compiler_run(unsigned n){
         if(memcmp(in+i,"FAIL",4)==0){err="stub rejected token";at=i;return 0;}
     }
     if(n>=7&&memcmp(in,"EOFDIAG",7)==0){err="unterminated form";at=n;return 0;}
-    if(n>=5&&memcmp(in,"LARGE",5)==0)return 512*1024+1;
+    if(n>=5&&memcmp(in,"LARGE",5)==0)return COZAIC_OUTPUT_CAP+1;
     if(n>=3&&memcmp(in,"LIE",3)==0){out[0]=0;return sizeof out;}
     memset(out,0,sizeof out);
     out[0]=0x7f;out[1]='E';out[2]='L';out[3]='F';out[4]=2;out[5]=1;out[6]=1;

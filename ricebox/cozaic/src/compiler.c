@@ -1,13 +1,12 @@
 /* Cozaic: independent C subset to x86-64 Linux ELF relocatable objects. */
 #include "character.h"
+#include "compiler.h"
 typedef unsigned char U8;
 typedef unsigned short U16;
 typedef unsigned U32;
 typedef unsigned long long U64;
 typedef int I32;
 _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long long needed");
-#define LIM_INPUT (128u*1024u)
-#define LIM_OUT (512u*1024u)
 #define LIM_CODE (384u*1024u)
 #define LIM_TOKENS 48000u
 #define LIM_AST 8192u
@@ -35,7 +34,7 @@ enum { T_END=0,T_ID=256,T_NUMBER,T_INT,T_UNSIGNED,T_VOID,T_RETURN,T_IF,T_ELSE,T_
 typedef struct {U32 offset,value; U16 len,kind;} Tok;
 _Static_assert(sizeof(Tok)==12&&T_ULONG_NUMBER<=0xffffu,"direct token fields fit 12 bytes");
 typedef struct {U32 n,cap; U8 *p;} Buf;
-static U8 source[LIM_INPUT+1], output[LIM_OUT], code[LIM_CODE];
+static U8 source[COZAIC_INPUT_CAP+1], output[COZAIC_OUTPUT_CAP], code[LIM_CODE];
 static Tok tok[LIM_TOKENS];
 static U32 pos,nt,nf,at_error,count_depth,source_len;
 static const char *errmsg;
@@ -1256,7 +1255,7 @@ static void string_symbol(Buf*b,U32 name){
     const Tok*n=tok+name;bytes(b,source+n->offset,n->len);put(b,0);
 }
 static U32 build_elf(void){
-    Buf b={0,LIM_OUT,output};
+    Buf b={0,COZAIC_OUTPUT_CAP,output};
     Section s[SH_COUNT]={
         {0,0,0,0,0,0,0,0,0},
         {N_TEXT,1,6,0,0,0,0,16,0},
@@ -1320,7 +1319,7 @@ const char *compiler_error(void){return errmsg;}
 U32 compiler_error_at(void){return at_error;}
 U32 compiler_run(U32 n){
     errmsg=0;at_error=count_depth=0;
-    if(n>LIM_INPUT){fail(0,"source exceeds 128 KiB");return 0;}
+    if(n>COZAIC_INPUT_CAP){fail(0,"source exceeds 128 KiB");return 0;}
     source_len=n;source[n]=0;lex();if(errmsg)return 0;
     declarations();if(errmsg)return 0;
     compiled_code=(Buf){0,LIM_CODE,code};nr=0;
