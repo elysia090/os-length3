@@ -25,9 +25,10 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
 
 /* Target LP64, independent of the C host. Runtime integers encode
  * (rank << 1) | unsigned; long and long long share width, not identity.
- * Pairs and declaration-only narrow identities occupy disjoint ranges. */
+ * Pairs, declaration-only narrow identities and the opaque parameter
+ * type occupy disjoint ranges. */
 enum { TY_INT=0,TY_UINT,TY_LONG,TY_ULONG,TY_LLONG,TY_ULLONG,TY_VOID,TY_PAIR,
-       TY_S8=TY_PAIR+LIM_PAIR,TY_U8,TY_S16,TY_U16 };
+       TY_S8=TY_PAIR+LIM_PAIR,TY_U8,TY_S16,TY_U16,TY_PCONST_CHAR };
 enum { T_END=0,T_ID=256,T_NUMBER,T_INT,T_UNSIGNED,T_VOID,T_RETURN,T_IF,T_ELSE,T_WHILE,T_FOR,T_CONST,
        T_BREAK,T_CONTINUE,T_EXTERN,T_TYPEDEF,T_STRUCT,T_LOG_AND,T_LOG_OR,T_EQ,T_NE,T_LE,T_GE,T_SHL,T_SHR,T_INC,T_DEC,
        T_ADD_EQ,T_SUB_EQ,T_MUL_EQ,T_DIV_EQ,T_REM_EQ,T_AND_EQ,T_OR_EQ,T_XOR_EQ,T_SHL_EQ,T_SHR_EQ,T_ENUM,
@@ -291,7 +292,9 @@ static int agg(U32 type){return type-TY_PAIR<LIM_PAIR;}
 static int value_integer(U32 type){return type<=TY_ULLONG;}
 static int wide_integer(U32 type){return type-TY_LONG<WIDE_TYPES;}
 static int unsigned_integer(U32 type){return type&1u;} /* admitted integer only */
-static int qword_object(U32 type){return wide_integer(type)||agg(type);}
+/* SysV carrier width does not give a pointer integer rank or operations. */
+static int qword_scalar(U32 type){return wide_integer(type)||type==TY_PCONST_CHAR;}
+static int qword_object(U32 type){return qword_scalar(type)||agg(type);}
 static int names(U32 a,U32 b){return same(tok[a].offset,tok[a].len,tok[b].offset,tok[b].len);}
 static U32 tag_type(U32 use){
     for(U32 i=0;i<ntags;i++){
@@ -334,14 +337,25 @@ static U32 scalar_type(U32 k,U32 start){
     take(T_INT);
     return uns?TY_UINT:TY_INT;
 }
-enum TypeUse { TYPE_VALUE, TYPE_VALUE_OR_VOID, TYPE_SCALAR_TYPEDEF };
+enum TypeUse { TYPE_VALUE, TYPE_VALUE_OR_VOID, TYPE_SCALAR_TYPEDEF, TYPE_PUBLIC_PARAMETER };
 static U32 type_using(enum TypeUse use,U32 hint){
     const U32 start=pos;
     U32 target=NO_TYPE;
     if(hint!=TYPE_KEYWORD){
         if(hint!=NO_TYPE){++pos;target=hint;}
     }else{
-        if(take(T_CONST)){fail(tok[pos-1].offset,"const-qualified automatic/parameter types outside subset");return TY_INT;}
+        if(take(T_CONST)){
+            /* A proven char/star and optional-name boundary admits only a
+             * parameter head. Each lookahead follows a live token.
+             * LOWER-BOUND.md, Opaque const char pointer parameters. */
+            if(use==TYPE_PUBLIC_PARAMETER&&cur()==T_CHAR&&tok[pos+1].kind=='*'){
+                const U32 next=pos+2;
+                U32 tail=tok[next].kind;
+                if(tail==T_ID)tail=tok[next+1].kind;
+                if(tail==','||tail==')'){pos=next;return TY_PCONST_CHAR;}
+            }
+            fail(tok[start].offset,"const-qualified automatic/parameter types outside subset");return TY_INT;
+        }
         const U32 k=cur();
         if(scalar_head(k))target=scalar_type(k,start);
         else if(use==TYPE_VALUE_OR_VOID&&take(T_VOID))return TY_VOID;
@@ -639,7 +653,10 @@ static U32 declarations(void){
         else do{
             if(n>=LIM_ARGS){fail(tok[pos].offset,"too many parameters");break;}
             const U32 param_at=pos;
-            pt[n]=type(TYPE_VALUE);pn[n]=cur()==T_ID?pos++:0;
+            pt[n]=type(local?TYPE_VALUE:TYPE_PUBLIC_PARAMETER);pn[n]=cur()==T_ID?pos++:0;
+            if(pt[n]==TY_PCONST_CHAR&&tok[name].len==4&&word_equal(source+tok[name].offset,"main",4)){
+                fail(tok[param_at].offset,"const char * parameters are outside the main entry-point subset");break;
+            }
             if(local&&!value_integer(pt[n])){
                 fail(tok[param_at].offset,"static inline functions require scalar parameters");break;
             }
@@ -727,7 +744,7 @@ static U32 define(Build*x,U32 name,U32 ty,U32 count,U32 base,int readonly){
     if(agg(ty)&&count){fail(tok[name].offset,"arrays of pairs are not supported");return 0;}
     if(wide_integer(ty)&&count){fail(tok[name].offset,"arrays of 64-bit integers are outside scalar transport");return 0;}
     const U32 words=count?count:qword_object(ty)?2u:1u;
-    const U32 frame=wide_integer(ty)?(x->frame+7u)&~7u:x->frame;
+    const U32 frame=qword_scalar(ty)?(x->frame+7u)&~7u:x->frame;
     if(words>2048u||frame+words*4u>32768u){fail(tok[name].offset,"automatic array frame exceeds capacity");return 0;}
     x->frame=frame+words*4u;
     /* The extent is no longer needed after allocation. Store the
@@ -754,9 +771,18 @@ static void matches(U32 n,U32 ty){
         if(ast[n].ty!=ty)fail(tok[pos].offset,"expected matching pair type");
     }else integer_scalar(n);
 }
+static void matches_argument(U32 n,const Fn*f,U32 i,U32 call_site){
+    const U32 ty=f->pty[i];
+    if(ty!=TY_PCONST_CHAR){matches(n,ty);return;}
+    if(!n||errmsg)return;
+    /* The completed Fn table alone does not establish source visibility.
+     * Matching the nominal type requires no conversion or extra value read. */
+    if(f->name>call_site)fail(tok[call_site].offset,"pointer forwarding requires a visible function declaration");
+    else if(ast[n].ty!=ty)fail(tok[pos].offset,"expected matching const char * argument");
+}
 static int writable(U32 n){
     const N *v=ast+n;
-    return !v->op&&(v->kind==A_VAR||v->kind==A_INDEX||
+    return !v->op&&v->ty!=TY_PCONST_CHAR&&(v->kind==A_VAR||v->kind==A_INDEX||
            (v->kind==A_DATA&&!data[v->value].readonly)||
            (v->kind==A_MEMBER&&ast[v->ast1].kind==A_VAR));
 }
@@ -855,7 +881,7 @@ static U32 primary(Build*x){
                     fail(tok[k].offset,"static inline function is not yet visible");return 0;
                 }
                 U32 a[LIM_ARGS],ac=0;
-                if(!take(')')){do{if(ac==LIM_ARGS){fail(tok[k].offset,"too many call arguments");break;}a[ac]=expression(x,1);if(ac<fn[f].nparam)matches(a[ac],fn[f].pty[ac]);++ac;}while(!errmsg&&take(','));
+                if(!take(')')){do{if(ac==LIM_ARGS){fail(tok[k].offset,"too many call arguments");break;}a[ac]=expression(x,1);if(ac<fn[f].nparam)matches_argument(a[ac],fn+f,ac,k);++ac;}while(!errmsg&&take(','));
                     need(')',"expected ) after arguments");}
                 if(ac!=fn[f].nparam){fail(tok[k].offset,"wrong number of call arguments");return 0;}
                 n=leaf(A_CALL,fn[f].ty,(U32)f);ast[n].narg=ac;for(U32 i=0;i<ac;i++)ast[n].args[i]=a[i];
@@ -984,7 +1010,7 @@ static U32 expression(Build*x,U32 min){
 
 /* Machine bytes emitted here are target x86-64, not compiler-host instructions.
  * Temporaries are words on the run-time stack, counted separately from fixed
- * frame bytes. Scalars use EAX (int) or RAX (long); RDX is an address. */
+ * frame bytes. Scalars use EAX or RAX by width; RDX is an lvalue address. */
 enum { REF_LOCAL_CALL=0, REL_PLT32=4, REL_GOTPCREL=9 };
 typedef struct {U32 address,index,kind;} Rel;
 static Rel rel[LIM_RELOC];
@@ -1345,7 +1371,9 @@ static BranchTest condition(Build*x,Buf*b){
     return (BranchTest){ast[operand].ty,invert?0x85u:0x84u};
 }
 static void expr_stmt(Build*x,Buf*b){
-    na=0;U32 n=expression(x,1);emit(x,b,n,0);
+    na=0;U32 n=expression(x,1);
+    if(n&&ast[n].ty==TY_PCONST_CHAR)fail(tok[pos].offset,"const char * values may only be forwarded as call arguments");
+    emit(x,b,n,0);
 }
 static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
     if(errmsg)return;

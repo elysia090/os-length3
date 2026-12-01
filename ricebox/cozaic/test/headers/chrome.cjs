@@ -1407,6 +1407,44 @@ async function main(){
    const record=JSON.parse(fs.readFileSync(p.join(staticDefinitions,'native.json'),'utf8'));
    results.staticDefinitions={...record,workerLinked:true,heldAcrossRejectAndRestore:true};
   }
+  const pointerCarrier=process.env.POINTER_CARRIER_ORACLE_ARTIFACTS;
+  if(pointerCarrier){
+   const {cases,replay}=preprocessingCases(pointerCarrier), byName=new Map(cases.map(x=>[x.name,x]));
+   const objects=new Map();
+   const keep=(name,r)=>{
+    const path=p.join(out,'pointer-'+name+'.o');
+    fs.writeFileSync(path,Buffer.from(r.owned));objects.set(name,path);
+   };
+   const initial=await replay(byName.get('header'),true);
+   keep('header',initial);
+   for(const c of cases){
+    if(['header','edited','old-lane'].includes(c.name))continue;
+    const r=await replay(c);
+    if(r.owned)keep(c.name,r);
+   }
+   const edited=await replay(byName.get('edited'));
+   keep('edited',edited);
+   const restored=await replay(byName.get('header'));
+   const scalar=await replay(byName.get('old-lane'));
+   keep('old-lane',scalar);
+   const held=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+   if(!held.equals(Buffer.from(initial.owned))||!held.equals(Buffer.from(restored.owned))||
+      held.equals(Buffer.from(edited.owned))||initial.text!==restored.text||
+      !Buffer.from(scalar.owned).equals(fs.readFileSync(objects.get('original'))))
+    throw Error('pointer carrier replay lost an owned object or stale type/origin state');
+   const links=JSON.parse(fs.readFileSync(p.join(pointerCarrier,'links.json'),'utf8'));
+   for(const {name,cases:names,references,driver,args,status,stdout} of links){
+    const exe=p.join(out,'verify-pointer-'+name);
+    cp.execFileSync(process.env.CC||'cc',[p.join(pointerCarrier,driver+'.o'),
+       ...names.map(n=>objects.get(n)),...references.map(n=>p.join(pointerCarrier,n)),'-o',exe]);
+    const r=cp.spawnSync(exe,args,{timeout:10000,maxBuffer:1024*1024});
+    if(r.error||r.status!==status||r.stderr.length||
+       !r.stdout.equals(fs.readFileSync(p.join(pointerCarrier,stdout))))
+     throw Error('linked pointer carrier differs: '+name);
+   }
+   const record=JSON.parse(fs.readFileSync(p.join(pointerCarrier,'native.json'),'utf8'));
+   results.pointerCarrier={...record,workerLinked:links.length,heldAcrossRejectAndRestore:true};
+  }
   const longLong=process.env.LP64_LONG_LONG_ORACLE_ARTIFACTS;
   if(longLong){
    const {cases,replay}=preprocessingCases(longLong), byName=new Map(cases.map(x=>[x.name,x]));

@@ -5875,3 +5875,61 @@ same-text fixups, collision/early use, unsupported headers,
 diagnostic precedence, prior-owned outputs and pinned Make's
 selective rebuild. This is one grammar/cursor bound, not a
 compiler-host instruction or elapsed-time minimum.
+
+## Opaque const char pointer parameters
+
+**Observation.** A public non-entry function with a fixed arity can
+receive `const char *` and forward an existing parameter to an exactly
+compatible positional argument of a source-visible direct call. The
+observer sees the pointer's identity, the neighboring argument values
+and the ordered effects of the call. The subject cannot dereference,
+convert, compute with, overwrite, return or otherwise consume it. A
+native caller may supply a valid pointer or null; the compiler does not
+need the object's extent, lifetime metadata or string contents.
+
+**Discriminator.** The old qualifier test is reused in the one public
+parameter context. Both `const long *` and `const char p` distinguish
+relevant tokens, and an extra `*`, `[` or `const` after the head makes
+early acceptance unsound. One bounded lookahead on the live token range
+decides the admitted shape without a new scan or spelling buffer.
+Scope and type are independent of machine width: `unsigned long` has
+the same carrier but must not match a pointer prototype or call. Reuse
+the existing type slots with a distinct nominal code, disjoint from
+integer, pair and narrow declaration types. Ordinary scalar/aggregate
+matching, ranks, name resolution and first failure rules are unchanged
+on old inputs. The only new value is the bound parameter root; the
+ordinary type and writability checks, plus the discard check, leave
+exact forwarding as its only successful sink. No AST kind, memory
+area, target metadata or cross-TU linker type check is added.
+
+**Substitution.** Freeze the current frame-home lowering, with no
+cached carrier promised at expression evaluation. Let the existing
+aligned eight-byte slot `S` hold the incoming representation `r`.
+Ignoring the slot cannot distinguish two admissible values; a dword
+load followed by zero extension loses a live high-address value.
+One qword load reaches the one-source-read bound in this model:
+`RAX := M64[S]; outgoing[i] := RAX = r`. For zero-based `i<6` the
+existing register pop delivers the stage; for `i>=6` six pops leave
+it at `rsp+8(i-6)` (`rbp+16+8(i-6)` in the callee after its prologue).
+Existing slot padding keeps call alignment; old integer widths, pair
+alignment and stack restoration stay unchanged. There is no
+conversion or pointee access. The prologue spill, outgoing stage and
+register pop are separate work. This is not a global ABI or
+instruction minimum: pinned GCC O2 tail-jumps in the exact forwarding
+witness without a stack frame. No elapsed claim.
+
+**Replay.** Run `test/headers/pointer_carrier.py` and the unchanged
+Chrome Worker adapter with `POINTER_CARRIER_ORACLE_ARTIFACTS`.
+The 152-byte source combines the original typedef and forwarding
+definition with an external bridge matching the internal signature.
+Its emitted ELF and a register/stack swap exactly match the previous
+compiler's *unlinked* unsigned-long shape controls, including REX.W
+frame loads and the same PLT32 calls. Separate legal GCC O0/O2 mixed
+links use real pointers and verify two simultaneously live equal-byte
+buffers with different identities and nonzero high bits, null values,
+64 RDX forwardings, 256 register/stack pairs and 256 scalar effects.
+A valid wrong permutation fails the observer. Also check the last
+argument slot, shadow/restoration, same-width incompatible types,
+physical errors, held outputs and pinned Make's selective header
+rebuild. Actual Worker-produced objects are independently linked and
+checked on Linux, not executed in the browser.

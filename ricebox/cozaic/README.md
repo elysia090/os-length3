@@ -172,6 +172,9 @@ python3 ricebox/cozaic/test/headers/static_inline.py \
 python3 ricebox/cozaic/test/headers/static_definitions.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-plain-static/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/static-definitions"
+python3 ricebox/cozaic/test/headers/pointer_carrier.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-pointer-carrier/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --results "$out/pointer-carrier"
 python3 ricebox/cozaic/test/headers/lp64_unary_sign.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --results "$out/lp64-unary-sign"
@@ -200,6 +203,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   CTZ_ORACLE_ARTIFACTS="$out/ctz" \
   STATIC_INLINE_ORACLE_ARTIFACTS="$out/static-inline" \
   STATIC_DEFINITIONS_ORACLE_ARTIFACTS="$out/static-definitions" \
+  POINTER_CARRIER_ORACLE_ARTIFACTS="$out/pointer-carrier" \
   LP64_LONG_LONG_ORACLE_ARTIFACTS="$out/lp64-long-long" \
   LP64_UNARY_ORACLE_ARTIFACTS="$out/lp64-unary-sign" \
   ELF_ORACLE_ARTIFACTS="$out/elf" ERRNO_ORACLE_ARTIFACTS="$out/errno" \
@@ -355,11 +359,22 @@ local-function prototypes or redeclarations, aggregate signatures,
 and function pointers are outside that linkage slice. No inlining
 or unused-body elimination is guaranteed.
 
+A public fixed-arity function other than `main` can declare a parameter
+with the exact type spelling `const char *`. Its value can only be
+forwarded to an exactly matching parameter of a named function with a
+visible declaration. The same SysV eight-byte carrier works through
+registers and stack, independently of the compiler host, without giving
+the pointer an integer rank or conversion. A native caller can supply a
+real pointer or null. There is no pointer literal, dereference, arithmetic,
+comparison, assignment, other pointer declarator or pointer result.
+This admits the unchanged `pp_macro_error` forwarding body with an
+external test bridge, not the whole preprocessor module.
+
 One prefix `const` is supported on initialized automatic scalar integer
 declarations in a block or `for` initializer. Every comma declarator
 must initialize its object. Users can read those values through the
 ordinary scalar operations, but cannot write through the qualified
-binding. This does not add qualified parameters, pointer/array or
+binding. This does not add top-level parameter qualifiers, pointer/array or
 aggregate qualification, const typedefs or integer constant expressions
 from const objects. The scalar `lower8` and `zeros` routines from
 Ricebox's `toolchain/word.h` compile with their unchanged definitions,
