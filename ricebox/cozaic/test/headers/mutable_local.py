@@ -232,7 +232,7 @@ admit('reused-home',{'unit.c':b'void see(unsigned char *);\n'
                               b'unsigned char *p=q;return p;}\n'},
       prior=incumbent(2,37))
 assert words.count(b' : 0;')==1
-reject('actual-words-of',words.replace(b'e++;',b'e++@;',1),'64-bit integer operation outside scalar transport',
+reject('actual-words-of',words.replace(b'(const char *)p',b'(@const char *)p',1),'const-qualified automatic/parameter types outside subset',
        prior=incumbent(11,3),raw=True,gcc_status=0)
 old_exact=(
  ('without-init',b'void f(void){@unsigned char *p;}\n',narrow),
@@ -418,7 +418,7 @@ for epoch,edit in ((1700000001,True),(1700000003,False)):
     assert read(fixture,'unit.d')==make_dep and read(fixture,'local/word.h')==word
     assert read(fixture,'pressure.o')==blobs['pressure'] and read(fixture,'control.o')==hold
 record=dict(fixtures=len(rows),rejects=sum('error' in row for row in rows),
-    tokens=pp_counts['word-route'],untouchedWordHeader=digest(word),wordsOfFirst='17:38',
+    tokens=pp_counts['word-route'],untouchedWordHeader=digest(word),wordsOfFirst='20:52',
     mixedNativeLinks=36,workerLinks=len(links),selectiveMake=True,wrongTagExit=12,
     exactOldFences=len(old_exact)+1,sourceUbTrap=True,objects={k:digest(v) for k,v in blobs.items()},
     runtime=want.decode().strip(),decoded=decoded)

@@ -960,6 +960,7 @@ static int automatic_byte_cursor(Build*x,const N*n){
     return n->kind==A_VAR&&!n->op&&n->ty==TY_PCONST_UCHAR&&
            n->value>=x->f->nparam&&n->value<x->vn&&x->v[n->value].mode==VAR_SCALAR;
 }
+enum { STEP_ULONG_INC=128 }; /* Disjoint from old INC 0 and ADD 1..127. */
 static U32 byte_step(U32 n,U32 imm){
     ast[n].kind=A_BYTE_STEP;ast[n].ty=TY_VOID;ast[n].op=imm;
     return n;
@@ -1244,10 +1245,17 @@ static U32 primary(Build*x,int statement_root){
         /* No inherited context or lvalue/result from a discarded
          * step. Zero distinguishes ++ from the old for += 1…127.
          * LOWER-BOUND.md, Plain-char reads and discarded increments. */
-        if(statement_root&&kind==T_ID&&tok[k].kind==T_INC&&!errmsg&&n&&ast[n].kind==A_VAR&&
-           !ast[n].op&&plain_char_param(x,ast[n].value)&&(cur()==','||cur()==';'))
+        const int bare_post=statement_root&&kind==T_ID&&tok[k].kind==T_INC&&!errmsg&&n&&
+                            ast[n].kind==A_VAR&&!ast[n].op;
+        if(bare_post&&plain_char_param(x,ast[n].value)&&(cur()==','||cur()==';'))
             return byte_step(n,0);
         if(!writable(n)||agg(ast[n].ty)){fail(tok[k].offset,"increment needs a writable scalar lvalue");return 0;}
+        /* A comma before this bare ID is the old char-step list,
+         * not a first discarded root. Reuse the resolved home row.
+         * LOWER-BOUND.md, Discarded unsigned-long increment. */
+        if(bare_post&&ast[n].ty==TY_ULONG&&ast[n].value>=x->f->nparam&&
+           cur()==';'&&k>=2u&&tok[k-2].kind!=',')
+            return byte_step(n,STEP_ULONG_INC);
         integer32(n);
         n=op_ast(A_CHANGE,tok[k].kind,ast[n].ty,n,0,0);ast[n].value=1;
     }
@@ -1941,16 +1949,14 @@ static U32 skip_nonnull_home(Build*x,Buf*b,U32 slot){
 }
 static void emit_byte_step(Build*x,Buf*b,U32 slot,U32 stride){
     const U32 disp=x->v[slot].offset;
-    /* One full home RMW, never a pointee access. The zero tag
-     * is INC on a formal; only an automatic home may need disp32.
-     * Branches set their own flags. LOWER-BOUND.md, Aligned byte cursors. */
-    if(!stride)op4(b,0x48,0xff,0x45,disp);
-    else{
-        const int compact=disp>=0u-128u;
-        op3(b,0x48,0x83,compact?0x45:0x85);
-        if(compact)put(b,disp);else le32(b,disp);
-        put(b,stride);
-    }
+    /* One full home RMW; a formal INC is always compact, but the
+     * discarded scalar home may be deeper. Branches set their flags.
+     * LOWER-BOUND.md, Discarded unsigned-long increment. */
+    const int increment=!stride||stride==STEP_ULONG_INC;
+    const int compact=!stride||disp>=0u-128u;
+    op3(b,0x48,increment?0xff:0x83,compact?0x45:0x85);
+    if(compact)put(b,disp);else le32(b,disp);
+    if(!increment)put(b,stride);
 }
 enum Discarded { DISCARD_STATEMENT, DISCARD_FOR_INIT, DISCARD_FOR_UPDATE };
 static void expr_stmt(Build*x,Buf*b,enum Discarded mode){
@@ -1970,6 +1976,11 @@ static void expr_stmt(Build*x,Buf*b,enum Discarded mode){
     }
     if(n&&ast[n].kind==A_BYTE_STEP){
         if(!statement_end){emit_byte_step(x,b,ast[n].value,ast[n].op);return;}
+        if(ast[n].op==STEP_ULONG_INC){
+            need(';',"expected ; after expression");
+            if(!errmsg)emit_byte_step(x,b,ast[n].value,STEP_ULONG_INC);
+            return;
+        }
         if(ast[n].op){
             /* One leading automatic cursor step may precede only
              * one named automatic scalar assignment. Validate the

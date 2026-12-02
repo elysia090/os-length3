@@ -7623,3 +7623,77 @@ declared locals. Token/AST storage, Wasm 61 pages, 22 exports
 and zero imports are unchanged. The checks do add compiler work
 on reachable paths; these are linked representation observations,
 not a speed characterization.
+
+## Discarded unsigned-long increment
+
+The exact Otter line scan initializes an unsigned-long e and executes
+the standalone statement e++ in the while body. Its observed state
+change is x' = (x + 1) mod 2^64 under the current LP64 profile; the
+postfix old value is discarded. ULONG_MAX becomes zero, without
+signed overflow or carrying a result to an enclosing expression.
+This enables bare complete ID++ statements for the nearest writable
+nonformal automatic binding of that nominal type (including typedef
+aliases). It does not enable postfix as an integer value, prefix or
+decrement, another rank, grouped targets, data, indexed/member
+lvalues, comma items or any for-header expression.
+
+The existing primary has already resolved a bare ID and has its
+type, slot, live mode and readonly marker. Reuse the old successful
+writable decision and validate the semicolon rather than accept a
+prefix of a value-consuming expression. The ordinary statement
+context is also reused by the old homogeneous char-step list; its
+literal preceding comma distinguishes the later list item under this
+exact bare-ID layout. The failed new guard leaves the old width
+diagnostic and its origin in place. No new name resolution, raw input
+pass, copied spelling, AST row or auxiliary arena is necessary or
+added. Re-tag the resolved void home-step row: 128 cannot overlap the
+old implicit char INC 0 or cursor ADD immediate 1 through 127. Only
+the first complete ordinary statement consumes the new tag and
+validates its semicolon before emitting. Added type/context and
+dispatch work are real compiler operations, not a speed claim.
+
+In the fixed uncached RBP frame, a later observation of the updated
+home distinguishes both the old 64-bit input and the required state
+change. A dword increment cannot carry x=0xffffffff to 0x100000000.
+One ordinary m64 INC performs that logical read-modify-write, with
+no spill of the discarded old value and no loaded intermediate
+address. The exact direct encodings are 48 ff 45 disp8 (four bytes)
+and 48 ff 85 disp32 (seven). The home displacement is 0u minus the
+bounded frame size, so -128 fits and -136 needs disp32. The existing
+tag 0 uses the same proved compact formal home; old pointer ADD
+preserves its opcode, displacement and immediate. This is a lower
+bound for the stipulated fixed home and live observation, not for
+dead/cached/registered values, frame policies, all x86 encodings,
+physical memory transfers, atomicity or elapsed time.
+
+All live return/branch conditions compute their own flags. A statement
+begins after the adjacent TEST/Jcc, or CMP/Jcc on the pointer test;
+its loop backedge jumps to condition evaluation, not a previous
+flag consumer. INC changes arithmetic flags except CF, and none
+become a C value or survive into a required flags use. The existing
+compatible out-pointer call can lend an unsigned-long home; later
+observers see the new value in that same location, without calls
+inside the increment.
+
+The paired header gate uses the genuine scan/JA-to-EN fragment with
+pristine word.h and defined, padded typed peers. It independently
+checks newline positions, no-newline and high start indices whose
+bounds skip access, scalar carries/wrap, surrounding frame data,
+inner/outer scope, old versus new home observations, and exact
+decoded condition/INC/backedge and both displacement sizes. Valid
+narrowing and doubled-increment mutations fail the typed native
+oracle. The unchanged complete words_of and historical exact old
+failure are retained: the current first refusal is the independent
+const-char cast, not an object. No claim of whole Otter or general C4.
+Replay test/headers/qword_postfix.py and the matching README Worker
+entrypoint with pinned GCC and Make. Normal/native UBSan and actual
+Worker/trapping Wasm evidence are separate from static instruction
+and compiler memory facts.
+
+In the linked compiler, the native file and section sizes are unchanged
+(.text 149583, .rodata 23336, .data 16, .bss 3878632 bytes). Individual
+functions differ: the compiled shared step helper is 786→598 bytes,
+the statement routine 2661→2685, and the actual inlined unary path
+9036→9186. Wasm CODE increases 256 bytes (160852→161108) with the
+same DATA size; token/AST storage is unchanged. These are differences
+in the compiler, not code speed or the runtime cost of a lowered INC.

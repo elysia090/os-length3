@@ -244,6 +244,10 @@ python3 ricebox/cozaic/test/headers/local_byte_index.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-local-byte-index/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
   --results "$out/local-byte-index"
+python3 ricebox/cozaic/test/headers/qword_postfix.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-qword-postfix/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
+  --results "$out/qword-postfix"
 python3 ricebox/cozaic/test/headers/ld64_copy.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-ld64-copy/cozaic \
   --ld32-baseline /path/to/pre-ld32-copy/cozaic \
@@ -294,6 +298,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   POINTER_IF_ORACLE_ARTIFACTS="$out/pointer-if" \
   POINTER_ASSIGN_ORACLE_ARTIFACTS="$out/pointer-assign" \
   LOCAL_BYTE_INDEX_ORACLE_ARTIFACTS="$out/local-byte-index" \
+  QWORD_POSTFIX_ORACLE_ARTIFACTS="$out/qword-postfix" \
   LD64_COPY_ORACLE_ARTIFACTS="$out/ld64-copy" \
   LP64_LONG_LONG_ORACLE_ARTIFACTS="$out/lp64-long-long" \
   LP64_UNARY_ORACLE_ARTIFACTS="$out/lp64-unary-sign" \
