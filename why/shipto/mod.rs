@@ -43,7 +43,7 @@ mod home;
 mod lines;
 
 pub use self::http::{ask, Asked, Failure, forget_failure, last_detail, last_failure};
-pub(crate) use self::http::{Client, refused_in, Reply};
+pub(crate) use self::http::{Client, refused_in, Reply, with_failure};
 pub use self::local::{BLOB_LIMIT, held_open, Local, local_tree, local_tree_fresh, Modes, Tree};
 pub use self::login::{Account, account, app_origin, connect, device_finish, device_page_ok, device_start, DeviceCode, valid_url};
 pub use self::merge::{beside, beside_as, device_tag, Plan, plan};
