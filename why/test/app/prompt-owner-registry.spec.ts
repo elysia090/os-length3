@@ -169,3 +169,28 @@ for (const entry of ['gear delete','card discard'] as const) test(entry + ': a s
   expect(await page.evaluate(async()=>[...await window.ownerFixture.store.bytes('fixture','kept.bin')])).toEqual([6,2,1]);
   expect(await page.evaluate(()=>window.ownerFixture.count())).toBe(1);
 });
+
+test('a signed-out repo keeps its sign-in reason; the active Agent holds only its otherwise-freeable resources',async ({page})=>{
+  const result=await page.evaluate(async()=>{
+    const {owner,store,start,free}=window.ownerFixture;
+    const path='/why/device/space.ts';
+    const {readSpace}=await import(path) as typeof import('../../device/space.ts');
+    const bytes=new TextEncoder();
+    await store.put('fixture','package.json',bytes.encode('{}'));
+    await store.put('fixture','node_modules/pkg/index.js',bytes.encode('held bytes'));
+    const held=()=>owner.heldPromptRepos();
+    const rows=async()=>Object.fromEntries((await readSpace(held(),true)).items
+      .filter(i=>i.id==='repo:fixture'||i.id==='derived:fixture').map(i=>[i.id,[i.room,i.why]]));
+    const before=await rows();
+    start('agent');
+    const during=await rows();
+    const refused=(await free(['derived:fixture'],held)).kept;
+    await owner.stopPrompt('fixture',true);
+    return {before,during,refused,after:await rows()};
+  });
+  const keep=['Keep','Sign in to Remote to delete'];
+  expect(result.before).toMatchObject({'repo:fixture':keep,'derived:fixture':['Free',expect.any(String)]});
+  expect(result.during).toEqual({'repo:fixture':keep,'derived:fixture':['Keep','Locked by an active Prompt']});
+  expect(result.refused).toEqual([['derived:fixture','Locked by an active Prompt']]);
+  expect(result.after).toEqual(result.before);
+});

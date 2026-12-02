@@ -16,12 +16,17 @@ import {t, tn} from '../text/i18n.ts';
 /** `open`: repos a Prompt has open in this page (the app knows its own); `fresh`: every figure measured now, not as
  *  last measured (what a page draws at once, then asks for afresh when `kept` says it may be older than now). */
 export async function readSpace(open: string[] = [], fresh = false): Promise<Space> {
-  const s = await core<Space>('space', {fresh, open});
+  // Desktop's core combines native and page owners. In a browser use the intrinsic storage
+  // decision first: signing in (or fixing an unsendable file) is still necessary after a
+  // Prompt stops. free() separately checks the current owners at the actual mutation.
+  const s = await core<Space>('space', isNative ? {fresh, open} : {fresh});
   if (isNative) return s;
-  // In a browser the core holds the repos; the host is the origin's storage, as the browser estimates it. A repo the
-  // core would let go is kept while a Prompt here has it open; one it keeps already says its own reason (no Remote
-  // to free it to), not the Prompt.
-  const items: Item[] = s.items.map((i) => (open.includes(i.what) && i.id.startsWith('repo:') && i.room !== 'Keep' ? {...i, room: 'Keep', why: t('Locked by an active Prompt')} : i));
+  // The page knows which repos its Prompts use. A hold covers the repo, its tool output,
+  // environment and caches, never unrelated rows sharing its display name.
+  const held = new Set(open);
+  const items: Item[] = s.items.map(i =>
+    i.room !== 'Keep' && held.has(i.what) && /^(repo|derived|env|cache):/.test(i.id)
+      ? {...i, room: 'Keep', why: t('Locked by an active Prompt')} : i);
   // What why keeps of itself for the Prompt (its index, the translator, the hot programs): the why every Prompt runs on,
   // so it is kept, not freed (issue #46), here and in Free all alike; the app keeps its own the same (why/device/storage/).
   // Read from why's own module only when asked: the Prompt's machine is no part of a page that only lists what is kept.
