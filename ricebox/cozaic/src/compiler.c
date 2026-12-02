@@ -29,7 +29,7 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
  * Pairs, narrow identities and bounded byte pointers occupy
  * disjoint ranges; unsigned short has exact transport only. */
 enum { TY_INT=0,TY_UINT,TY_LONG,TY_ULONG,TY_LLONG,TY_ULLONG,TY_VOID,TY_PAIR,
-       TY_S8=TY_PAIR+LIM_PAIR,TY_U8,TY_S16,TY_U16,TY_PCONST_CHAR,TY_PCONST_UCHAR,TY_PUCHAR };
+       TY_S8=TY_PAIR+LIM_PAIR,TY_U8,TY_S16,TY_U16,TY_PCONST_CHAR,TY_PCONST_UCHAR,TY_PUCHAR,TY_PULONG };
 enum { T_END=0,T_ID=256,T_NUMBER,T_INT,T_UNSIGNED,T_VOID,T_RETURN,T_IF,T_ELSE,T_WHILE,T_FOR,T_CONST,
        T_BREAK,T_CONTINUE,T_EXTERN,T_TYPEDEF,T_STRUCT,T_LOG_AND,T_LOG_OR,T_EQ,T_NE,T_LE,T_GE,T_SHL,T_SHR,T_INC,T_DEC,
        T_ADD_EQ,T_SUB_EQ,T_MUL_EQ,T_DIV_EQ,T_REM_EQ,T_AND_EQ,T_OR_EQ,T_XOR_EQ,T_SHL_EQ,T_SHR_EQ,T_ENUM,
@@ -314,12 +314,12 @@ static int agg(U32 type){return type-TY_PAIR<LIM_PAIR;}
 static int value_integer(U32 type){return type<=TY_ULLONG;}
 static int wide_integer(U32 type){return type-TY_LONG<WIDE_TYPES;}
 static int unsigned_integer(U32 type){return type&1u;} /* admitted integer only */
-static int opaque_pointer(U32 type){return type-TY_PCONST_CHAR<=TY_PUCHAR-TY_PCONST_CHAR;}
+static int opaque_pointer(U32 type){return type-TY_PCONST_CHAR<=TY_PULONG-TY_PCONST_CHAR;}
 /* A borrowed callback is void (const unsigned char *, integer, integer).
  * The two independent ranks fit in existing type rows, not in pointer
  * bits. Their narrower tag is not a value or an object type. */
 enum { CALLBACK_TAG=0x100u, CALLBACK_RANK_BITS=3u, CALLBACK_RANK_MASK=7u };
-_Static_assert((U32)TY_ULLONG<=CALLBACK_RANK_MASK&&(U32)TY_PUCHAR<CALLBACK_TAG,
+_Static_assert((U32)TY_ULLONG<=CALLBACK_RANK_MASK&&(U32)TY_PULONG<CALLBACK_TAG,
                "borrowed callback type code is disjoint");
 static int callback_type(U32 type){return type-CALLBACK_TAG<64u;}
 static void callback_parameters(U32 type,U32 formals[3]){
@@ -782,7 +782,16 @@ static U32 declarations(void){
             const U32 param_at=pos;
             if(cur()==T_VOID&&tok[pos+1].kind=='('&&tok[pos+2].kind=='*')
                 pt[n]=callback_formal(&pn[n]);
-            else {pt[n]=type(TYPE_FUNCTION_PARAMETER);pn[n]=cur()==T_ID?pos++:0;}
+            else {
+                pt[n]=type(TYPE_FUNCTION_PARAMETER);
+                if(pt[n]==TY_ULONG&&!local&&!errmsg){
+                    const U32 next=pointer_parameter_tail(pos);
+                    /* Only an ordinary external formal, never an
+                     * inner callback type or a main parameter. */
+                    if(next&&!main_name(name)){pos=next;pt[n]=TY_PULONG;}
+                }
+                pn[n]=cur()==T_ID?pos++:0;
+            }
             if(errmsg)break;
             const int callback=callback_type(pt[n]);
             if((pt[n]==TY_U16||opaque_pointer(pt[n])||callback)&&main_name(name)){
@@ -843,7 +852,7 @@ static U32 declarations(void){
 }
 
 enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE,A_MEMBER,A_PAIR,A_CAST,A_CONST64,
-       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED,A_BYTE_OFFSET,A_CLZLL,A_BYTE_STEP,A_CHAR_BYTE,A_CTZLL,A_STRING,A_CALLBACK };
+       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED,A_BYTE_OFFSET,A_CLZLL,A_BYTE_STEP,A_CHAR_BYTE,A_CTZLL,A_STRING,A_CALLBACK,A_WORD_ADDRESS };
 typedef struct {U32 kind,ty,op,ast1,ast2,ast3,value,narg,args[LIM_ARGS];} N;
 static N ast[LIM_AST];
 static U32 na;
@@ -926,7 +935,8 @@ static void matches_argument(U32 n,U32 ty,int visible,U32 call_site){
     else if(ast[n].ty!=ty)fail(tok[pos].offset,ty==TY_U16?half_match:ty==TY_PCONST_CHAR?
                              "expected matching const char * argument":
                              ty==TY_PCONST_UCHAR?"expected matching const unsigned char * argument":
-                             "expected matching unsigned char * argument");
+                             ty==TY_PUCHAR?"expected matching unsigned char * argument":
+                             "expected matching unsigned long * argument");
 }
 static int writable(U32 n){
     const N *v=ast+n;
@@ -1031,14 +1041,14 @@ static U32 bit_count_argument(Build*x,U32 name,U32 kind){
 }
 static const char copy_destination[]="fixed byte copy requires & of a mutable unsigned long local";
 static const char copy_discard[]="fixed byte copy requires a discarded expression statement";
-static int copy_place(Build*x,int local,U32 pointer){
+static int copy_place(Build*x,int local,U32 exact_type){
     if(cur()!=T_ID)return -1;
     const int i=varno(x,pos);
     /* Parameters are the first live slots; scope rewinds drop only
      * later bindings. A place is not a source-valued pointer. */
     if(i<0||((U32)i>=x->f->nparam)!=local||x->v[i].mode!=VAR_SCALAR)return -1;
     const U32 ty=x->v[i].ty;
-    if(pointer==NO_TYPE?(ty!=TY_U16&&ty!=TY_UINT&&ty!=TY_ULONG):ty!=pointer)return -1;
+    if(exact_type==NO_TYPE?(ty!=TY_U16&&ty!=TY_UINT&&ty!=TY_ULONG):ty!=exact_type)return -1;
     ++pos;
     return i;
 }
@@ -1272,7 +1282,15 @@ static U32 unary_in(Build*x,U32 context){
             }else n=op_ast(A_UNARY,k,k=='!'?TY_INT:ast[a].ty,a,0,0);
         }
     }else if(k=='*')n=char_byte(x);
-    else if(k==T_STRING){
+    else if(k=='&'&&context==TY_PULONG){
+        const U32 start=pos++;
+        /* The visible formal and closed tail authorize just one live
+         * place lookup. No address operator in nested expressions.
+         * LOWER-BOUND.md, Borrowed unsigned-long out parameters. */
+        const int slot=plain_parameter_tail(pos)?copy_place(x,1,TY_ULONG):-1;
+        if(slot<0)fail(tok[start].offset,"word out argument requires & of a mutable unsigned long local");
+        else n=leaf(A_WORD_ADDRESS,TY_PULONG,(U32)slot);
+    }else if(k==T_STRING){
         /* Only a complete argument with the visible exact formal can
          * decay the static array. Do not give it a general C value.
          * LOWER-BOUND.md, Direct ordinary string arguments. */
@@ -1558,6 +1576,9 @@ static void literal_address(Buf*b,U32 index){
     tok[index].value=literal_head;
     literal_head=index;
 }
+static void frame_address(Buf*b,U32 reg,U32 offset){
+    op3(b,0x48,0x8d,0x85|(reg<<3));le32(b,offset); /* LEA reg,[rbp+disp32] */
+}
 static void address(Build*x,Buf*b,U32 id,U32 depth){
     const N*n=&ast[id];
     if(n->kind==A_MEMBER){
@@ -1577,9 +1598,10 @@ static void address(Build*x,Buf*b,U32 id,U32 depth){
         return;
     }
     const Var*v=&x->v[n->value];
-    if(n->kind==A_INDEX){emit(x,b,n->ast1,depth+1);op4(b,0x48,0x8d,0x94,0x85);}
-    else op3(b,0x48,0x8d,0x95);
-    le32(b,v->offset); /* lea rdx,[rbp (+rax*4) + disp32] */
+    if(n->kind==A_INDEX){
+        emit(x,b,n->ast1,depth+1);op4(b,0x48,0x8d,0x94,0x85);
+        le32(b,v->offset); /* lea rdx,[rbp+rax*4+disp32] */
+    }else frame_address(b,2,v->offset);
 }
 /* AMD64 integer stack calls use eight-byte slots. Reserve once, evaluate
  * in the established order, and pop the register slots. A narrow result
@@ -1649,6 +1671,9 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         emit_as(x,b,a,n->ty,depth,1);return;
     case A_VAR:
         frame_load(b,x->v[n->value].offset,object_bytes(n->ty),0);return;
+    case A_WORD_ADDRESS:
+        /* Direct RAX address; this does not read the local's bytes. */
+        frame_address(b,0,x->v[n->value].offset);return;
     case A_MEMBER:
         if(ast[a].kind==A_VAR){address(x,b,id,depth);op2(b,0x8b,0x02);}
         else{
@@ -1951,7 +1976,8 @@ static void expr_stmt(Build*x,Buf*b,enum Discarded mode){
              "const char * values may only be forwarded as call arguments":
              ast[n].ty==TY_PCONST_UCHAR?
              "const unsigned char * values may only be forwarded as call arguments":
-             "unsigned char * values may only be forwarded or used in fixed stores");
+             ast[n].ty==TY_PUCHAR?"unsigned char * values may only be forwarded or used in fixed stores":
+             "unsigned long * values may only be forwarded as call arguments");
     emit(x,b,n,0);
     if(statement_end)need(';',"expected ; after expression");
 }

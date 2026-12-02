@@ -1531,15 +1531,14 @@ async function main(){
    results.staticData={...JSON.parse(fs.readFileSync(p.join(staticData,'native.json'),'utf8')),
                        workerLinks:links.length,rawReuse:checks};
   }
-  const mutableResults=process.env.MUTABLE_RESULT_ORACLE_ARTIFACTS;
-  if(mutableResults){
-   const read=(name,enc)=>fs.readFileSync(p.join(mutableResults,name),enc);
-   const {cases,replay}=preprocessingCases(mutableResults),byName=new Map(cases.map(c=>[c.name,c]));
+  const replayBorrowedPointer=async(dir,tag)=>{
+   const read=(name,enc)=>fs.readFileSync(p.join(dir,name),enc);
+   const {cases,replay}=preprocessingCases(dir),byName=new Map(cases.map(c=>[c.name,c]));
    const base=await replay(byName.get('word-route'),true), objects=new Map();
    for(const c of cases){
     const r=await replay(c);
     if(!r.owned)continue;
-    const obj=p.join(out,'mutable-result-'+c.name+'.o');
+    const obj=p.join(out,tag+'-'+c.name+'.o');
     fs.writeFileSync(obj,Buffer.from(r.owned));
     objects.set(c.name,obj);
    }
@@ -1547,26 +1546,26 @@ async function main(){
    const held=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
    if(!held.equals(Buffer.from(base.owned))||!held.equals(Buffer.from(restored.owned))||
       held.equals(fs.readFileSync(objects.get('edited')))||base.text!==restored.text)
-    throw Error('mutable result edit or reject changed an earlier owned object');
+    throw Error('typed pointer edit or reject changed an earlier owned object');
    const raw=await page.evaluate(async ({text,checks})=>{
     const {instance,module}=await WebAssembly.instantiateStreaming(fetch('/cozaic.wasm'));
     const e=instance.exports,view=e.memory.buffer,mem=new Uint8Array(view),enc=new TextEncoder(),dec=new TextDecoder();
     const input=e.compiler_input(),output=e.compiler_output(),capacity=512*1024;
     const compile=s=>{const b=enc.encode(s);mem.set(b,input);return e.compiler_run(b.length);};
     const n=compile(text),owned=mem.slice(output,output+capacity);
-    if(!n||e.compiler_error())throw Error('mutable byte result raw initial object');
+    if(!n||e.compiler_error())throw Error('typed pointer raw initial object');
     const verifyView=()=>{
      if(e.memory.buffer!==view||e.compiler_output()!==output||e.compiler_input()!==input||
-        !owned.every((v,i)=>v===mem[output+i]))throw Error('raw mutable result changed held output or view');
+        !owned.every((v,i)=>v===mem[output+i]))throw Error('raw typed pointer changed held output or view');
     };
     for(const row of checks){
      if(compile(row.source)||!e.compiler_error()||e.compiler_error_at()!==row.offset)
-      throw Error('mutable result raw offset: '+row.name);
+      throw Error('typed pointer raw offset: '+row.name);
      const at=e.compiler_error(),why=dec.decode(mem.subarray(at,mem.indexOf(0,at)));
-     if(why!==row.why)throw Error('mutable result raw diagnostic: '+row.name+' '+why);
+     if(why!==row.why)throw Error('typed pointer raw diagnostic: '+row.name+' '+why);
      verifyView();
     }
-    if(compile(text)!==n||e.compiler_error())throw Error('mutable result raw restore');
+    if(compile(text)!==n||e.compiler_error())throw Error('typed pointer raw restore');
     verifyView();
     const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',owned.subarray(0,n)));
     return {checks:checks.length,pages:view.byteLength/65536,ownedBytes:owned.length,
@@ -1574,26 +1573,30 @@ async function main(){
      sha:[...hash].map(b=>b.toString(16).padStart(2,'0')).join('')};
    },{text:base.text,checks:JSON.parse(read('raw.json','utf8'))});
    if(raw.pages!==61||raw.imports!==0||raw.exports!==22||raw.ownedBytes!==524288||raw.sha!==h(held))
-    throw Error('mutable result raw memory or import/export contract');
+    throw Error('typed pointer raw memory or import/export contract');
    const oracle=read('reference-root.txt','utf8').trim();
    const gcc=p.join(oracle,'usr/bin/gcc'),triplet='x86_64-alpine-linux-musl',version='16.2.0';
    if(cp.execFileSync(gcc,['-dumpmachine'],{encoding:'utf8'}).trim()!==triplet||
       cp.execFileSync(gcc,['-dumpfullversion'],{encoding:'utf8'}).trim()!==version)
-    throw Error('unpinned mutable result linker');
+    throw Error('unpinned typed pointer linker');
    const links=JSON.parse(read('links.json','utf8'));
    for(const {names,parts,driver,pie,status,args} of links){
-    const exe=p.join(out,'mutable-result-linked');
+    const exe=p.join(out,tag+'-linked');
     cp.execFileSync(gcc,['--sysroot='+oracle,'-B'+p.join(oracle,'usr/libexec/gcc',triplet,version)+'/',
-       '-B'+p.join(oracle,'usr/bin')+'/','-'+pie,p.join(mutableResults,'driver'+driver+'.o'),
-       ...names.map((n,i)=>parts[i]==='unit.o'?objects.get(n):p.join(mutableResults,n,parts[i])),
+       '-B'+p.join(oracle,'usr/bin')+'/','-'+pie,p.join(dir,'driver'+driver+'.o'),
+       ...names.map((n,i)=>parts[i]==='unit.o'?objects.get(n):p.join(dir,n,parts[i])),
        '-o',exe]);
     const r=cp.spawnSync(exe,args,{timeout:10000});
     const want=status?Buffer.alloc(0):read('expected.stdout');
     if(r.status!==status||!r.stdout.equals(want)||r.stderr.length)
-     throw Error('linked mutable result: '+names.join(',')+' '+r.status);
+     throw Error('linked typed pointer: '+names.join(',')+' '+r.status);
    }
-   results.mutableResults={...JSON.parse(read('native.json','utf8')),workerLinks:links.length,rawReuse:raw};
-  }
+   return {...JSON.parse(read('native.json','utf8')),workerLinks:links.length,rawReuse:raw};
+  };
+  const mutableResults=process.env.MUTABLE_RESULT_ORACLE_ARTIFACTS;
+  if(mutableResults)results.mutableResults=await replayBorrowedPointer(mutableResults,'mutable-result');
+  const wordOut=process.env.WORD_OUT_ORACLE_ARTIFACTS;
+  if(wordOut)results.wordOut=await replayBorrowedPointer(wordOut,'word-out');
   const pointerCarrier=process.env.POINTER_CARRIER_ORACLE_ARTIFACTS;
   if(pointerCarrier){
    const {cases,replay}=preprocessingCases(pointerCarrier), byName=new Map(cases.map(x=>[x.name,x]));

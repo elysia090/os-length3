@@ -7248,3 +7248,49 @@ store pointer-result prototype bytes now compile, and unchanged
 object or depfile publication. The tested early failures, including a
 truncated head and a mismatched return, do not write the previous
 raw output extent or replace published bytes.
+
+## Borrowed unsigned-long out parameters
+
+The unchanged Otter caller supplies the concrete `u64 *` page formal and
+`&n` call shape. The acceptance program uses the pristine whole
+`word.h`, its real `lower`, and authored typed memory peers; it does not
+run Otter's file provider or pretend to accept all of `words_of`.
+
+**Nominal and lexical bounds.** Only the ordinary external function
+prototype/definition parameter slot can add this nominal type. Its
+exact existing unsigned-long scalar alias or spelling and one guarded
+pointer tail are required. Private formals, main, callback inner formals,
+declaration/result/local objects and other ranks do not change. The
+existing source-visible positional context is the only direct `&ID`
+producer: the next token after the ID must close the argument, then the
+shared place lookup must find a live mutable nonparameter unsigned-long
+scalar. Grouped, computed, readonly, parameter and unbound objects are
+not reinterpretations of that place. The same exact opaque formal may
+also be forwarded to a visible matching slot. No qualification,
+arithmetic, generic address, cast, pointer result, value-to-null or
+dereference changes. A caller still owes a live compatible C object;
+the compiler does not certify foreign borrow duration or initialization.
+
+**Selected fixed-frame lower bound.** In the current SysV LP64 frame
+model the slot displacement is known but the active frame base is not
+a constant: same source/different active recursion frames need distinct
+addresses. If it is not already represented in the carrier, one
+frame-dependent acquisition is necessary. The shared disp32 LEA emits
+directly to RAX for the argument and reads zero bytes of the object.
+Loading its word instead would compute the wrong value. The old RDX
+and array address sequences stay byte-identical. A borrowed parameter
+relay uses the existing full-width pointer home; neither route reads
+pointee bytes. The usual stack stores and valid callee writes are
+separate. There is no whole-ISA byte, compiler-runtime, or elapsed
+lower bound. Added type-tail and closure checks reuse the token rows,
+existing lookup, one leaf and existing slot metadata.
+
+Replay `test/headers/word_out.py` and `WORD_OUT_ORACLE_ARTIFACTS`
+(README): whole header, pair alias and live shadow, typed reentry,
+observed defined high-half and seventh/sixteenth identities, exact
+LEA versus relay transport, mutable lengths and legal null result only
+on absence/zero length. The scoped historical :3:42 out-formal refusal
+is preserved against the prior executable; the same actual source
+advances to its independent :11:3 byte-local refusal, never publishes
+an object or depfile. Early failures preserve the old raw output
+extent and actual Worker-owned bytes; they are not successful outputs.
