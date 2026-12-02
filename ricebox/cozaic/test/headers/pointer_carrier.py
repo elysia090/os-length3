@@ -711,7 +711,19 @@ uchar_refusals.extend((f'uchar-end-{i}',prefix+'void f(@'+tail,legacy,True,False
      ('','const unsigned char *p'),('typedef unsigned char u8;','const u8 *p'),
  )))
 for name,marked,reason,same,refusal in uchar_refusals:
-    _,row=rejected(name,marked,reason,exact_old=local_old if same else None,ref_reject=refusal)
+    if name=='uchar-cast-target':
+        # Recognizing the exact cast target does not permit returning
+        # that pointer as an integer. Preserve the previous CRLF
+        # diagnostic and held products for this same later refusal.
+        _,previous=rejected(name,marked,reason,compiler=local_old)
+        d=out/name
+        diag=previous['error']
+        write(d/'pre-cursor-cast',{k:read(d,k) for k in (*previous['inputs'],'unit.o','unit.d')})
+        write(d/'pre-cursor-cast',{'old.err':
+              f"{diag['file']}:{diag['line']}:{diag['column']}: error: {diag['reason']}\n".encode()})
+        _,row=rejected(name,marked.replace('@','').replace('*)x;','*)x@;'),integer)
+    else:
+        _,row=rejected(name,marked,reason,exact_old=local_old if same else None,ref_reject=refusal)
     rows.append(row)
 
 # Same path, same length, same use coordinates: terminal type or presence

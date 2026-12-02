@@ -6823,3 +6823,134 @@ memory growth. The discarded statement's prior inline ADD is now
 in the one shared step sink (linked Wasm 581 B, both encodings);
 the signed-read case is in value emission. These are static linked
 code measurements, not instruction execution counts or timings.
+
+## Aligned byte cursors
+
+**Carriers and scope.** The whole unmodified Ricebox word.h is
+the acceptance fixture. The addition is one initialized automatic
+const-unsigned-char pointer per declarator statement, with the
+existing visible unsigned-char alias spelling as well as raw type.
+The pointee is const, not the private binding. The parameter,
+local and cast type heads share existing tokens, with respective
+closed tails before alias lookup. Existing typedef order and
+unshadowed checks apply: an earlier visible file typedef cannot
+be the name of an admitted parameter or local; a later typedef
+cannot be seen at an earlier token. Thus no second variable
+lookup is needed at the type head. A live initializer-binding
+name must hide an outer same name; reading its value early would
+read an uninitialized home, not the outer address. The existing
+mode field has a pending state until successful initialization;
+all paths needing a value reject pending and scope/reuse assigns
+the complete next mode. One existing 8-byte aligned frame home
+and ordinary emission of the initializer produce one store,
+without a new retained row or pass.
+
+The exact value can be forwarded to a prior visible matching
+formal, through the existing carrier. A different in-array pointer
+or a distinct equal-content live array distinguishes a wrong
+full-width pointer observation at a typed receiver. The new
+views from a named const-char formal to ULONG or const-unsigned-
+char pointer, and from an ULONG address expression to the latter,
+keep the same 64 bits. This is the pinned x86-64 LP64 address
+interpretation, not a general ISO C provenance theorem. The
+integer-origin view refuses direct constant leaves (including the
+two limb full literal), not all constant expressions. No implicit
+integer/null conversion, arbitrary type compatibility, address
+validation or pointer homes that escape. Any exercised read or
+arithmetic must satisfy its pointee/range contract. Existing
+parameter-only offset, subscript and copy places do not extend
+to the local just because it has the same nominal forwarding type.
+
+**Signed difference and views.** A matching byte pointer pair
+can subtract when at least one root is an initialized named
+automatic cursor. For live elements of one array (or valid
+one-past) and a representable offset, element size one makes
+the complete address difference exactly signed LP64 ptrdiff_t.
+Both input values independently matter, and a zero-operation
+identity cannot produce their difference in the fixed uncached
+uncomputed-result model. The checked pair uses the existing
+wide subtract lowering, including its temporary, not the
+arithmetic-conversion rule on pointer operands. The old
+formal-only subtraction still refuses. LONG to ULONG explicitly
+converts modulo 2^64; a held qword needs zero *additional target*
+instructions, but the typed rvalue must not be lost. A negative
+signed difference compared to zero, and the logical right shift
+of the unsigned view of that same value, distinguish wrong type
+with otherwise correct address bits. No other same-width views
+or pointer comparisons.
+
+**Discarded step.** One complete ordinary statement admits
+automatic cursor += with an existing pure dword leaf 1..127,
+alone or with one final existing writable named automatic
+integer scalar assignment. No step result or generic comma.
+Validate the final assignment and semicolon before either new
+effect, then perform the private home addition before the scalar
+RHS. This can be observed by a typed call in the RHS. The parser
+keeps only slot and stride across its existing expression arena
+reset; an invalid arbitrary initializer/tail is not interpreted
+as an assignment child. Fixed-copy, old parameter for-update
+and old plain-char postincrement are still separate closed
+contexts. Holding a pointer cannot expose or mutate its home
+within an ordinary value expression.
+
+Bounded RBP homes end in signed offsets -32768..-8; existing
+formals always fit signed disp8 (at most 16x8), new locals can
+need disp32. With the bound private slot and immediate, a
+following observer can distinguish before vs after, so one
+home RMW is necessary in this concrete model. A single x86
+m64 ADD achieves it: 48 83 45 disp8 imm8 is 5 bytes, or
+48 83 85 disp32 imm8 is 8. The actual authentic slen uses
+-16 and the 16-formal stress fixture uses -136. Old parameter
+strides and postincrement packets stay byte-exact. No later
+conditional branch observes a step's flags: the backedge goes
+to a fresh value load and TEST+Jcc; the scalar RHS likewise
+forms its own conditions. This is not a minimum over register
+allocations, compiler instructions or elapsed execution.
+
+**CTZ64.** Only exact fallback __builtin_ctzll uses the existing
+bit-count argument/visibility route, after ordinary lookup.
+Convert once to unsigned long long, require nonzero for defined
+execution, and return signed int. BSF64 on RAX writes the first
+set bit index 0..63 to the full register, already canonical in
+EAX. A nonidentity map (e.g. RAX=2 must produce 1) requires at
+least one operation in the fixed unknown nonzero RAX operand
+model. The single 48 0f bc c0 achieves it without a BMI feature
+or software fallback. No guarantee or evaluation of the builtin
+at zero. The old dword CTZ and CLZ64 shapes stay unchanged.
+
+**Composed caller contract.** Let s be a char view of byte a
+in a live initialized 8-aligned byte array. There is a first
+NUL at a+n. Every aligned word covering the range from a to
+a+n is completely live and readable, including any bytes before
+s or after that NUL within the first/last words. Reconstruct
+alignment only under the pinned little-endian address model,
+same array and representable delta. With r=a mod 8, the first
+block starts at a-r. Count 8r≤56, so (1ull << (8r))-1 sets its
+first r lanes to FF (ignoring any preceding zero). The zeros
+low-seven-bit add has no carry between lanes and leaves just a
+high bit for each zero byte. Subsequent iterations advance 8
+then load one whole block. At the first nonzero mask, ctzll is
+8k+7 and its signed int right shift gives the first zero lane k.
+The signed byte difference d=p-s may be negative (including
+n=0); casting and adding gives (d+k) mod 2^64 = n. An unread
+earlier block can conceal an earlier zero; an unread terminal
+block can conceal that its supposed first zero is nonzero, with
+another live zero later. Thus in the fixed aligned-block model,
+the subclass with padding for that alternative needs at least
+floor((r+n)/8)+1 caller-word observations without cached facts;
+this code takes exactly that many. Not a bound for
+unaligned/SIMD/gather paths, or for private stack traffic.
+
+Run test/headers/slen.py and SLEN_ORACLE_ARTIFACTS through the
+existing Chrome runner (README). The actual pristine 3,908 B
+header and exact 641 B extract match pinned GCC's 1,170/212
+tokens and typed x86 behavior for 5,040 padded lengths each.
+The test-only blank of slen proves unchanged prior sibling
+code (rel32 calls resolved by symbol); it is never a substitute
+for compiling and executing the intact extract and header.
+Test view bits/identity, signed versus unsigned difference,
+ordered effects and reuse, nonzero high-bit scans, original
+refusals, one changed defined shift through Make, and repeated
+Chrome objects/diagnostics/retained output. The worker compiles
+to x86 ELF; its output is linked with native oracle drivers.
+No inference about arbitrary pointers, unsafe inputs or time.

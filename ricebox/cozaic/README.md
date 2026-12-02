@@ -200,6 +200,10 @@ python3 ricebox/cozaic/test/headers/plain_char.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-plain-char/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
   --results "$out/plain-char"
+python3 ricebox/cozaic/test/headers/slen.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-byte-cursors/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
+  --results "$out/slen"
 python3 ricebox/cozaic/test/headers/ld64_copy.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-ld64-copy/cozaic \
   --ld32-baseline /path/to/pre-ld32-copy/cozaic \
@@ -240,6 +244,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   LAST_SLASH_ORACLE_ARTIFACTS="$out/last-slash" \
   FOR_UPDATE_ORACLE_ARTIFACTS="$out/for-update" \
   PLAIN_CHAR_ORACLE_ARTIFACTS="$out/plain-char" \
+  SLEN_ORACLE_ARTIFACTS="$out/slen" \
   LD64_COPY_ORACLE_ARTIFACTS="$out/ld64-copy" \
   LP64_LONG_LONG_ORACLE_ARTIFACTS="$out/lp64-long-long" \
   LP64_UNARY_ORACLE_ARTIFACTS="$out/lp64-unary-sign" \
@@ -375,8 +380,8 @@ for casts or aggregate fields, and there are no narrow arithmetic
 promotions or plain `char` scalar objects. The complete pinned
 `stdint.h` now compiles a real client using its existing-width
 `uint32_t`, `uint64_t` and integer constant macros, with unchanged
-32/64-bit SysV behavior. This is not compilation of every client or
-of the whole Ricebox `word.h`. Uses of the existing value aliases
+32/64-bit SysV behavior. This is not compilation of every client.
+Uses of the existing value aliases
 resolve only declarations that precede them. Identical redeclarations
 are allowed, and the 48-entry ordinary typedef table is shared with
 the existing pair aliases; struct tags are separate. Block typedefs,
@@ -423,7 +428,7 @@ derived builtin places remain refused. The `lower` loop uses the
 unsigned offset; `last_slash` uses the signed offset. Negative positions
 are defined only within the same array relative to the supplied base.
 
-Only the third clause of `for` permits a comma-separated list of nonempty
+The third clause of `for` permits a comma-separated list of nonempty
 discarded items. Each item completes before the next, and `continue`
 starts at the first item. This does not add general comma expressions.
 A complete update item can advance a directly bound `const unsigned char *`
@@ -432,8 +437,7 @@ parameter by an already resolved `int` or `unsigned int` constant leaf in
 pointee. The caller must keep the resulting position in the same live
 array or at one-past, and provide any span used later. This is not
 a general assignment or pointer-valued expression. It closes the
-original `eq` and `eqi` bodies with their existing helpers, not all
-of `word.h`.
+original `eq` and `eqi` bodies with their existing helpers.
 
 A directly named `const char *` parameter supports `*p` as a
 promoted signed `int` value. It reads one live byte; plain char is
@@ -446,6 +450,33 @@ a general comma expression and cannot include a copy. Positions must
 stay within the same live array or at one-past, with no read at one-past.
 The unmodified `same` body then works with ordinary live NUL-terminated
 inputs, without requiring padding after the terminator.
+
+An ordinary automatic declaration can initialize one named
+`const unsigned char *` cursor, including the existing unsigned-char
+typedef spelling. Its exact-type value can be initialized and passed
+to visible matching formals. It cannot read its own initializer.
+Explicit views from a named `const char *` parameter to `unsigned long`
+or `const unsigned char *`, and from an `unsigned long` address
+expression to the cursor type, preserve address bits in the pinned
+x86-64 LP64 model. The integer-origin cast excludes direct literal
+leaves; it is not a constant-expression, null or validity checker.
+Two matching const unsigned-char byte pointers can be subtracted
+when at least one is a named automatic cursor. The result is signed
+`long`; defined execution requires a representable difference in
+one live array, including valid one-past positions.
+
+In a discarded ordinary statement, that automatic binding can
+advance by the same 1…127 constant-leaf `+=` range. At most one
+ordinary assignment to a writable named automatic integer scalar
+may follow after a comma, and the semicolon must close both.
+The assignment observes the updated home. No general pointer
+assignments, cursor subscripts, additional pointer-return forms
+or mixing with the old standalone copy or postincrement list.
+The pristine `ricebox/toolchain/word.h` now compiles through a
+quoted include, including its actual `slen`. The latter's pinned
+contract requires valid address reconstruction and entire
+initialized aligned 8-byte blocks covering the first NUL;
+alignment alone does not grant access outside an allocation.
 
 A directly named const unsigned-char pointer parameter can be read as
 a byte with an expression of type unsigned int inside square brackets.
@@ -470,7 +501,7 @@ readable or writable bytes, including at unaligned addresses.
 No general address-taking, pointer result, computed length,
 other width, arbitrary write or runtime copy library is admitted.
 The exact `ld16`, `ld32`, `ld64`, `st16`, `st32` and `st64`
-definitions compile, not the whole Ricebox `word.h`.
+definitions use these same effects in the whole Ricebox `word.h`.
 
 `unsigned short` can also be used as an unqualified uninitialized
 automatic scalar and in a declared, exact same-type argument or
@@ -556,18 +587,20 @@ Explicit scalar casts between an admitted 32-bit and an admitted
 64-bit integer use the shared integer transfer rules. Widening uses
 the source signedness; narrowing projects the low 32 bits, including
 the pinned x86-64 GCC choice for out-of-range conversion to signed
-`int`. A cross-width cast produces a value, not an lvalue. Explicit
-same-width qword casts, wider literal payloads, globals, arrays,
-aggregate fields and
-other type spellings remain unsupported. This does not compile all of
-`word.h`.
+`int`. A cross-width cast produces a value, not an lvalue.
+The byte-cursor slice also uses an explicit signed `long` to
+`unsigned long` view: same bits, unsigned modulo type, no lvalue.
+Other same-width qword casts and out-of-profile literal payloads,
+globals, arrays, aggregate fields and type spellings stay unsupported.
 
-Direct, otherwise-unbound `__builtin_ctz(x)` and `__builtin_clzll(x)`
+Direct, otherwise-unbound `__builtin_ctz(x)`, `__builtin_ctzll(x)`,
+and `__builtin_clzll(x)`
 each accept one admitted integer expression and evaluate it once.
-The former converts to `unsigned int` and counts trailing zeros;
-the latter converts to `unsigned long long` and counts leading zeros.
-Both return `int` and require a nonzero converted operand for a defined
-result. Ordinary declarations and macro expansion still take precedence.
+`ctz` converts to `unsigned int`; the two long-long forms convert
+to `unsigned long long`. The `ctz` forms count trailing zeros and
+`clzll` counts leading zeros. All return `int` and require a nonzero
+converted operand for a defined result. Ordinary declarations and
+macro expansion still take precedence.
 No other bit-count spellings, constant-expression forms or builtin
 addresses are added. The unchanged extracted `tree_slot` and
 `last_slash` definitions compile, not their whole headers.

@@ -363,7 +363,6 @@ unchanged=[
  ('enum','enum {__builtin_ctz=2}; int f(void){return @__builtin_ctz(1u);}','unknown function'),
  ('bare','int f(void){return @__builtin_ctz;}','unknown variable'),
  ('ctzl','int f(void){return @__builtin_ctzl(8UL);}','unknown function'),
- ('ctzll','int f(void){return @__builtin_ctzll(8ULL);}','unknown function'),
  ('unrelated','int f(void){return @other(8u);}','unknown function'),
 ]
 word_name='__builtin_ctz'
@@ -405,6 +404,23 @@ for name,marked,reason,gcc_status in [*(x+(None,) for x in unchanged),*changes]:
     assert not list(d.glob('.cozaic-*.tmp'))
     manifest.append(dict(name=name,inputs=list(files),phase='object',
                          error=dict(file='bad.h',line=2,column=index,reason=reason)))
+
+# Keep the earlier exact rejection and held result, then test these
+# same CRLF bytes as an admitted CTZ64 leaf.
+ctz64_source=b'int f(void){return __builtin_ctzll(8ULL);}'
+ctz64_root=b'#include "bad.h"\r\n'
+ctz64_header=b'// locale\r\n'+ctz64_source+b'\r\n'
+past=out/'ctzll/pre-admission'
+write(past,{'unit.c':ctz64_root,'bad.h':ctz64_header,'unit.o':stock_o,'unit.d':(b0/'unit.d').read_bytes()})
+r=run([old,'-MMD','-c','unit.c'],past,status=1,settings=strict)
+assert not r.stdout and r.stderr==b'bad.h:2:20: error: unknown function\n'
+assert (past/'unit.o').read_bytes()==stock_o and (past/'unit.d').read_bytes()==(b0/'unit.d').read_bytes()
+assert not list(past.glob('.cozaic-*.tmp'))
+write(past,{'old.err':r.stderr})
+d=admit('ctzll',ctz64_root,{'bad.h':ctz64_header},gcc_opts=('-O0','-O2'))
+write(out,{'ctz64-driver.c':b'int f(void);int main(void){return f()!=3;}\n'})
+run([*ref,'-O2','-c','ctz64-driver.c'])
+link(d,'ctz64-driver',reference=(0,2))
 
 result=dict(fixtures=len(manifest),rejected=len(unchanged)+len(changes),
             exactPriorRefusals=len(unchanged),ordinaryELFParity=len(old_cases),

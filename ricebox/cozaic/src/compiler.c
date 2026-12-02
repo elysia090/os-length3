@@ -25,7 +25,7 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
 
 /* Target LP64, independent of the C host. Runtime integers encode
  * (rank << 1) | unsigned; long and long long share width, not identity.
- * Pairs, narrow identities and opaque parameter types occupy
+ * Pairs, narrow identities and bounded byte pointers occupy
  * disjoint ranges; unsigned short has exact transport only. */
 enum { TY_INT=0,TY_UINT,TY_LONG,TY_ULONG,TY_LLONG,TY_ULLONG,TY_VOID,TY_PAIR,
        TY_S8=TY_PAIR+LIM_PAIR,TY_U8,TY_S16,TY_U16,TY_PCONST_CHAR,TY_PCONST_UCHAR,TY_PUCHAR };
@@ -353,15 +353,24 @@ static int plain_parameter_tail(U32 at){
 static U32 pointer_parameter_tail(U32 star){
     return tok[star].kind=='*'&&plain_parameter_tail(star+1)?star+1:0;
 }
-static U32 const_pointer_parameter(void){
-    const U32 base=pos,k=cur();
+enum PointerUse { POINTER_PARAMETER, POINTER_LOCAL, POINTER_CAST };
+static U32 const_pointer(U32 base,enum PointerUse use){
+    const U32 k=tok[base].kind;
     U32 at=base,ty=TY_PCONST_UCHAR;
-    if(k==T_CHAR)ty=TY_PCONST_CHAR;
+    if(k==T_CHAR){
+        if(use!=POINTER_PARAMETER)return NO_TYPE;
+        ty=TY_PCONST_CHAR;
+    }
     else if(k==T_UNSIGNED){
         if(tok[++at].kind!=T_CHAR)return NO_TYPE;
     }else if(k!=T_ID)return NO_TYPE;
-    const U32 next=pointer_parameter_tail(at+1);
-    if(!next)return NO_TYPE;
+    if(tok[at+1].kind!='*')return NO_TYPE;
+    const U32 next=at+2,tail=tok[next].kind;
+    /* Each mode has a closed tail before lookup or cursor advance.
+     * LOWER-BOUND.md, Aligned byte cursors. */
+    if(use==POINTER_PARAMETER?!plain_parameter_tail(next):
+       use==POINTER_CAST?tail!=')':tail!=T_ID||tok[next+1].kind!='=')
+        return NO_TYPE;
     if(k==T_ID&&alias_type(base)!=TY_U8)return NO_TYPE;
     pos=next;return ty;
 }
@@ -377,7 +386,7 @@ static U32 type_using(enum TypeUse use,U32 hint){
     }else{
         if(take(T_CONST)){
             if(use==TYPE_FUNCTION_PARAMETER){
-                target=const_pointer_parameter();
+                target=const_pointer(pos,POINTER_PARAMETER);
                 if(target!=NO_TYPE)return target;
             }
             fail(tok[start].offset,"const-qualified automatic/parameter types outside subset");return TY_INT;
@@ -751,11 +760,11 @@ static U32 declarations(void){
 }
 
 enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE,A_MEMBER,A_PAIR,A_CAST,A_CONST64,
-       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED,A_BYTE_OFFSET,A_CLZLL,A_BYTE_STEP,A_CHAR_BYTE };
+       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED,A_BYTE_OFFSET,A_CLZLL,A_BYTE_STEP,A_CHAR_BYTE,A_CTZLL };
 typedef struct {U32 kind,ty,op,ast1,ast2,ast3,value,narg,args[LIM_ARGS];} N;
 static N ast[LIM_AST];
 static U32 na;
-enum VarMode { VAR_SCALAR, VAR_ARRAY, VAR_READONLY };
+enum VarMode { VAR_SCALAR, VAR_ARRAY, VAR_READONLY, VAR_POINTER_PENDING };
 typedef struct {U32 name,ty,mode,offset;} Var;
 typedef struct {
     Fn *f;
@@ -841,13 +850,17 @@ static int writable(U32 n){
 }
 /* These contexts are disjoint from types and never inherited by operands. */
 #define FOR_UPDATE_ROOT ((U32)-4)
-#define POST_STEP_ROOT ((U32)-5)
+#define STATEMENT_ROOT ((U32)-5)
 static U32 expression_in(Build*,U32,U32);
 static U32 expression(Build*x,U32 min){return expression_in(x,min,NO_TYPE);}
 static U32 unary_in(Build*,int);
 static U32 unary(Build*x){return unary_in(x,0);}
 static int plain_char_param(Build*x,U32 slot){
     return slot<x->f->nparam&&x->v[slot].ty==TY_PCONST_CHAR;
+}
+static int automatic_byte_cursor(Build*x,const N*n){
+    return n->kind==A_VAR&&!n->op&&n->ty==TY_PCONST_UCHAR&&
+           n->value>=x->f->nparam&&n->value<x->vn&&x->v[n->value].mode==VAR_SCALAR;
 }
 static U32 byte_step(U32 n,U32 imm){
     ast[n].kind=A_BYTE_STEP;ast[n].ty=TY_VOID;ast[n].op=imm;
@@ -857,20 +870,32 @@ static U32 byte_step(U32 n,U32 imm){
  * in the upper half. Not a claim about a separate routine or a merge. */
 static int establishes_eax(U32 kind){
     switch(kind){
-    case A_CAST:case A_WIDTH_CAST:case A_CTZ:case A_CLZLL:case A_CONST:case A_VAR:case A_INDEX:case A_DATA:case A_MEMBER:
+    case A_CAST:case A_WIDTH_CAST:case A_CTZ:case A_CLZLL:case A_CTZLL:case A_CONST:case A_VAR:case A_INDEX:case A_DATA:case A_MEMBER:
     case A_UNARY:case A_BINARY:case A_CHANGE:case A_BYTE_INDEX:case A_CHAR_BYTE:return 1;
     default:return 0;
     }
 }
-static U32 scalar_cast(Build*x,U32 ty,U32 at){
+static U32 value_cast(Build*x,U32 ty,U32 at){
     const int wide=wide_integer(ty);
+    const char *pointer_error="const unsigned char * cast requires a byte address or const char * parameter";
     if(cur()=='{'){
-        fail(at,wide?"64-bit integer casts are outside scalar transport":"scalar compound literals are not supported");
+        fail(at,ty==TY_PCONST_UCHAR?pointer_error:wide?
+             "64-bit integer casts are outside scalar transport":"scalar compound literals are not supported");
         return 0;
     }
     const U32 operand=unary(x);
     if(errmsg||!operand)return 0;
     N *n=ast+operand;
+    if(ty==TY_ULONG||ty==TY_PCONST_UCHAR){
+        const int named_char=n->kind==A_VAR&&plain_char_param(x,n->value);
+        const int address_value=n->ty==TY_ULONG&&n->kind!=A_CONST&&n->kind!=A_CONST64;
+        /* Same bits, distinct rvalue type. No pointer-to-integer
+         * conversion through the ordinary arithmetic rules.
+         * LOWER-BOUND.md, Aligned byte cursors. */
+        if(named_char||(ty==TY_ULONG?n->ty==TY_LONG:address_value))
+            return op_ast(A_CAST,0,ty,operand,0,0);
+        if(ty==TY_PCONST_UCHAR){fail(at,pointer_error);return 0;}
+    }
     if(wide?n->ty<=TY_UINT:wide_integer(n->ty))
         return op_ast(A_WIDTH_CAST,0,ty,operand,0,0);
     if(wide){fail(at,"64-bit integer casts are outside scalar transport");return 0;}
@@ -894,16 +919,26 @@ static U32 pair_values(Build*x,U32 ty){
     need('}',"expected closing pair initializer brace");
     return op_ast(A_PAIR,0,ty,a,b,0);
 }
+static U32 long_bit_count(U32 len,const U8*text){
+    const U32 split=sizeof "__builtin_c"-1u;
+    if(len!=sizeof "__builtin_clzll"-1u)return 0;
+    const U32 direction=text[split];
+    if(direction!='l'&&direction!='t')return 0;
+    if(!word_equal(text,"__builtin_c",split)||!word_equal(text+split+1,"zll",3))return 0;
+    return direction=='l'?A_CLZLL:A_CTZLL;
+}
 static U32 bit_count_argument(Build*x,U32 name,U32 kind){
     const U32 child=cur()==')'?0:expression(x,1);
     if(errmsg)return 0;
     if(!child||cur()==','){
         fail(tok[name].offset,kind==A_CTZ?"__builtin_ctz requires exactly one argument":
+                                         kind==A_CTZLL?"__builtin_ctzll requires exactly one argument":
                                          "__builtin_clzll requires exactly one argument");return 0;
     }
     if(!take(')')){fail(tok[pos].offset,"expected ) after builtin argument");return 0;}
     if(!value_integer(ast[child].ty)){
         fail(tok[name].offset,kind==A_CTZ?"__builtin_ctz requires an integer argument":
+                                         kind==A_CTZLL?"__builtin_ctzll requires an integer argument":
                                          "__builtin_clzll requires an integer argument");return 0;
     }
     return op_ast(kind,0,TY_INT,child,0,0);
@@ -965,10 +1000,12 @@ static U32 primary(Build*x,int post_step){
         ++pos;
         const U32 hint=type_hint();
         if(hint!=NO_TYPE){
-            const U32 at=tok[pos-1].offset,ty=type_using(TYPE_VALUE,hint);
+            const U32 at=tok[pos-1].offset;
+            U32 ty=cur()==T_CONST?const_pointer(pos+1,POINTER_CAST):NO_TYPE;
+            if(ty==NO_TYPE)ty=type_using(TYPE_VALUE,hint);
             need(')',agg(ty)?"expected ) after pair type":"expected ) after type");
             if(errmsg)return 0;
-            if(value_integer(ty))return scalar_cast(x,ty,at);
+            if(value_integer(ty)||ty==TY_PCONST_UCHAR)return value_cast(x,ty,at);
             n=pair_values(x,ty);
         }else{n=expression(x,1);need(')',"expected )");}
     }
@@ -989,7 +1026,7 @@ static U32 primary(Build*x,int post_step){
                 const U32 intrinsic=
                     name->len==sizeof "__builtin_ctz"-1u&&word_equal(text,"__builtin_ctz",name->len)?A_CTZ:
                     name->len==sizeof "__builtin_memcpy"-1u&&word_equal(text,"__builtin_memcpy",name->len)?A_COPY_FIXED:
-                    name->len==sizeof "__builtin_clzll"-1u&&word_equal(text,"__builtin_clzll",name->len)?A_CLZLL:0;
+                    long_bit_count(name->len,text);
                 if(!intrinsic||finddata(k)>=0||alias_type(k)!=NO_TYPE||enum_value(k,0)){
                     fail(name->offset,"unknown function");return 0;
                 }
@@ -1034,8 +1071,11 @@ static U32 primary(Build*x,int post_step){
                 }
             }else{
                 const Var*v=&x->v[i];
+                if(v->mode==VAR_POINTER_PENDING){
+                    fail(tok[k].offset,"byte cursor cannot read its own initializer");return 0;
+                }
                 const int array=v->mode==VAR_ARRAY;
-                if(array||(v->ty==TY_PCONST_UCHAR&&take('['))){
+                if(array||(v->ty==TY_PCONST_UCHAR&&(U32)i<x->f->nparam&&take('['))){
                     if(array)need('[',"arrays only support scalar subscripting");
                     const U32 arg=expression(x,1);
                     if(array)integer32(arg);
@@ -1133,7 +1173,7 @@ static U32 prec(U32 k){
 static U32 expression_in(Build*x,U32 min,U32 context){
     if(errmsg)return 0;
     if(++count_depth>LIM_DEPTH){fail(tok[pos].offset,"expression nesting too deep");--count_depth;return 0;}
-    U32 n=unary_in(x,context==POST_STEP_ROOT);
+    U32 n=unary_in(x,context==STATEMENT_ROOT);
     while(!errmsg){
         U32 k=cur(),p=prec(k);if(!p||p<min)break;++pos;
         if(k=='?'){
@@ -1150,15 +1190,18 @@ static U32 expression_in(Build*x,U32 min,U32 context){
         }
         U32 b=expression(x,p+(p!=1));
         if(p==1){
-            const U32 ty=ast[n].ty;
-            if(context==FOR_UPDATE_ROOT&&k==T_ADD_EQ&&!errmsg&&n&&b&&ty==TY_PCONST_UCHAR&&
-               ast[n].kind==A_VAR&&!ast[n].op&&ast[n].value<x->f->nparam&&
-               ast[b].kind==A_CONST&&ast[b].ty<=TY_UINT&&ast[b].value-1u<127u&&
-               (cur()==','||cur()==')')){
-                /* Reuse the named home, not a writable pointer
-                 * value. This complete update item has no result.
-                 * LOWER-BOUND.md, Sequenced for updates and borrowed steps. */
-                n=byte_step(n,ast[b].value);break;
+            const N *lhs=ast+n;
+            const U32 ty=lhs->ty;
+            if(k==T_ADD_EQ&&!errmsg&&n&&b&&ty==TY_PCONST_UCHAR&&
+               lhs->kind==A_VAR&&!lhs->op&&
+               ast[b].kind==A_CONST&&ast[b].ty<=TY_UINT&&ast[b].value-1u<127u){
+                const U32 end=cur();
+                const int formal=context==FOR_UPDATE_ROOT&&lhs->value<x->f->nparam&&(end==','||end==')');
+                const int local=context==STATEMENT_ROOT&&(end==','||end==';')&&automatic_byte_cursor(x,lhs);
+                /* Only a complete discarded root can update the
+                 * private binding, not expose a writable pointer.
+                 * LOWER-BOUND.md, Aligned byte cursors. */
+                if(formal||local){n=byte_step(n,ast[b].value);break;}
             }
             if(!writable(n))fail(tok[pos].offset,"assignment needs a writable lvalue");
             if(agg(ty)&&k!='=')fail(tok[pos].offset,"compound assignment only for integers");
@@ -1173,6 +1216,15 @@ static U32 expression_in(Build*x,U32 min,U32 context){
             if(n&&common)ast[n].value=common;
         }else{
             const U32 left=ast[n].ty,right=ast[b].ty;
+            if(k=='-'&&!errmsg&&n&&b&&left==TY_PCONST_UCHAR&&right==TY_PCONST_UCHAR&&
+               (automatic_byte_cursor(x,ast+n)||automatic_byte_cursor(x,ast+b))){
+                /* Byte stride is one. In one live allocation the
+                 * full address delta is the signed LP64 difference.
+                 * LOWER-BOUND.md, Aligned byte cursors. */
+                n=op_ast(A_BINARY,k,TY_LONG,n,b,0);
+                if(n)ast[n].value=TY_LONG; /* subtraction carrier, not integer conversions of pointer types */
+                continue;
+            }
             if(!errmsg&&n&&b&&k=='+'&&left==context&&(right==TY_UINT||right==TY_LONG)&&
                (context==TY_PCONST_UCHAR||context==TY_PUCHAR)&&
                ast[n].kind==A_VAR&&ast[n].value<x->f->nparam){
@@ -1429,7 +1481,7 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
             op2(b,0x48,0xb8);le64(b,(U64)a<<32|n->value);
         }
         return;
-    case A_CAST:emit(x,b,a,depth);return; /* same word, no target operation */
+    case A_CAST:emit(x,b,a,depth);return; /* representation-preserving view */
     case A_WIDTH_CAST:
         /* Interpret the child at its own type, exactly once. A
          * cross-width chain must retain each intermediate value.
@@ -1476,16 +1528,17 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         return;
     case A_COPY_FIXED:fail(tok[c].offset,copy_discard);return;
     case A_CALL:call(x,b,n,depth);return;
-    case A_CTZ:case A_CLZLL:{
+    case A_CTZ:case A_CLZLL:case A_CTZLL:{
         const int leading=n->kind==A_CLZLL;
-        emit_as(x,b,a,leading?TY_ULLONG:TY_UINT,depth+1,0);
+        const int full=n->kind!=A_CTZ;
+        emit_as(x,b,a,full?TY_ULLONG:TY_UINT,depth+1,0);
         if(errmsg)return;
-        /* On nonzero inputs, BSF32 already returns a canonical int.
+        /* On nonzero inputs, BSF at its input width returns a canonical int.
          * BSR64 returns an index m in [0,63] in full RAX, so XOR AL
          * changes only the low six bits to 63-m. No LZCNT or helper.
-         * LOWER-BOUND.md, Backward byte search and scalar operations. */
+         * LOWER-BOUND.md, Aligned byte cursors and Backward byte search. */
         if(leading){op4(b,0x48,0x0f,0xbd,0xc0);op2(b,0x34,0x3f);}
-        else op3(b,0x0f,0xbc,0xc0);
+        else{if(full)put(b,0x48);op3(b,0x0f,0xbc,0xc0);}
         return;
     }
     case A_UNARY:
@@ -1580,8 +1633,11 @@ static void resolve(Buf*b,U32 head,U32 at){
     }
 }
 static void decl_stmt(Build*x,Buf*b,U32 base,U32 hint,enum TypeUse use){
-    const int readonly=hint==TYPE_KEYWORD&&take(T_CONST);
-    const U32 type_at=pos,ty=readonly?type(TYPE_VALUE):type_using(use,hint);
+    const int qualified=hint==TYPE_KEYWORD&&take(T_CONST);
+    const U32 type_at=pos;
+    const int cursor=qualified&&use==TYPE_LOCAL_OBJECT&&const_pointer(pos,POINTER_LOCAL)==TY_PCONST_UCHAR;
+    const int readonly=qualified&&!cursor;
+    const U32 ty=cursor?TY_PCONST_UCHAR:readonly?type(TYPE_VALUE):type_using(use,hint);
     if(readonly&&!value_integer(ty)){
         fail(tok[type_at].offset,"const local requires a scalar integer type");return;
     }
@@ -1607,8 +1663,21 @@ static void decl_stmt(Build*x,Buf*b,U32 base,U32 hint,enum TypeUse use){
         U32 val=define(x,name,ty,count,base,readonly);
         if(take('=')){
             if(count){fail(tok[name].offset,"array initializers are not supported");return;}
-            na=0;U32 n=agg(ty)&&cur()=='{'?pair_values(x,ty):expression(x,1);matches(n,ty);
+            if(cursor){
+                if(errmsg)return;
+                /* The name now hides any outer binding; the existing
+                 * slot is not a usable value until its one initializer.
+                 * LOWER-BOUND.md, Aligned byte cursors. */
+                x->v[val].mode=VAR_POINTER_PENDING;
+            }
+            na=0;U32 n=agg(ty)&&cur()=='{'?pair_values(x,ty):expression(x,1);
+            if(cursor){
+                if(n&&ast[n].ty!=ty)fail(tok[pos].offset,"byte cursor requires a matching pointer initializer");
+                need(';',"expected ; after byte cursor declaration");
+                if(errmsg)return;
+            }else matches(n,ty);
             emit_as(x,b,n,ty,0,0);frame_store(b,0,x->v[val].offset,object_bytes(ty));
+            if(cursor){if(!errmsg)x->v[val].mode=VAR_SCALAR;return;}
         }else if(readonly){
             fail(tok[name].offset,"const local requires an initializer");return;
         }
@@ -1626,29 +1695,58 @@ static BranchTest condition(Build*x,Buf*b){
     emit(x,b,operand,(U32)invert);
     return (BranchTest){ast[operand].ty,invert?0x85u:0x84u};
 }
-static void emit_byte_step(Build*x,Buf*b,const N*step){
-    const U32 disp=x->v[step->value].offset;
-    /* One full home RMW, never a pointee access. INC flags are
-     * dead at this discarded boundary; condition branches test anew.
-     * LOWER-BOUND.md, Plain-char reads and discarded increments. */
-    if(!step->op)op4(b,0x48,0xff,0x45,disp);
-    else{op3(b,0x48,0x83,0x45);op2(b,disp,step->op);}
+static void emit_byte_step(Build*x,Buf*b,U32 slot,U32 stride){
+    const U32 disp=x->v[slot].offset;
+    /* One full home RMW, never a pointee access. The zero tag
+     * is INC on a formal; only an automatic home may need disp32.
+     * Branches set their own flags. LOWER-BOUND.md, Aligned byte cursors. */
+    if(!stride)op4(b,0x48,0xff,0x45,disp);
+    else{
+        const int compact=disp>=0u-128u;
+        op3(b,0x48,0x83,compact?0x45:0x85);
+        if(compact)put(b,disp);else le32(b,disp);
+        put(b,stride);
+    }
 }
 enum Discarded { DISCARD_STATEMENT, DISCARD_FOR_INIT, DISCARD_FOR_UPDATE };
 static void expr_stmt(Build*x,Buf*b,enum Discarded mode){
     const int statement_end=mode==DISCARD_STATEMENT;
-    const U32 root=statement_end?POST_STEP_ROOT:mode==DISCARD_FOR_UPDATE?FOR_UPDATE_ROOT:NO_TYPE;
+    const U32 root=statement_end?STATEMENT_ROOT:mode==DISCARD_FOR_UPDATE?FOR_UPDATE_ROOT:NO_TYPE;
     na=0;U32 n=expression_in(x,1,root);
     if(n&&ast[n].kind==A_BYTE_STEP){
-        if(!statement_end){emit_byte_step(x,b,ast+n);return;}
+        if(!statement_end){emit_byte_step(x,b,ast[n].value,ast[n].op);return;}
+        if(ast[n].op){
+            /* One leading automatic cursor step may precede only
+             * one named automatic scalar assignment. Validate the
+             * whole statement before either effect, then the new home
+             * is visible to the assignment. No generic comma value.
+             * LOWER-BOUND.md, Aligned byte cursors. */
+            const U32 slot=ast[n].value,stride=ast[n].op;
+            U32 tail=0;
+            if(take(',')){
+                const U32 start=pos;
+                na=0;tail=expression(x,1);
+                const N *t=ast+tail;
+                if(errmsg)return;
+                if(t->kind!=A_ASSIGN||t->op!='='||!value_integer(t->ty)||
+                   ast[t->ast1].kind!=A_VAR||ast[t->ast1].value<x->f->nparam){
+                    fail(tok[start].offset,"expected an automatic scalar assignment after byte cursor step");return;
+                }
+            }
+            need(';',"expected ; after expression");
+            if(errmsg)return;
+            emit_byte_step(x,b,slot,stride);
+            if(tail)emit(x,b,tail,0);
+            return;
+        }
         while(!errmsg){
-            emit_byte_step(x,b,ast+n);
+            emit_byte_step(x,b,ast[n].value,0);
             if(!take(',')){need(';',"expected ; after expression");break;}
             const U32 start=pos;
             na=0;n=expression_in(x,1,root);
             /* Only more steps may enter this list. In particular,
              * never dispatch a fixed copy as an item. */
-            if(!n||ast[n].kind!=A_BYTE_STEP){
+            if(!n||ast[n].kind!=A_BYTE_STEP||ast[n].op){
                 fail(tok[start].offset,"expected discarded const char * postincrement");
                 break;
             }

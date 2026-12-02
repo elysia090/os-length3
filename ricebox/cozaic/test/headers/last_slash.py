@@ -280,12 +280,26 @@ new=(
      b'int f(unsigned long long a){return __builtin_clzll(a);}\n', (1,36,unknown)),
     ('clz-macro-alias',
      b'#define LEADING __builtin_clzll\nint f(unsigned long long a){return LEADING(a);}\n', (2,36,unknown)),
+    ('ctz-other-width',
+     b'int f(unsigned long long a){return __builtin_ctzll(a);}\n', (1,36,unknown)),
 )
 for name,source,before in new:
     files={'unit.c':source}
     hist=out/name/'pre-admission'
     write(hist,{'old.err':refused(hist,old,files,before),'unit.i':pp(old,hist)})
-    admitted(name,files)
+    if name=='ctz-other-width':
+        admitted(name,files,modes=(0,2))
+        d=out/name
+        write(d,{'ctz64-driver.c':b'''int f(unsigned long long);
+int main(void){return f(8ULL)!=3 || f(1ULL<<63)!=63 || f(1ULL<<32)!=32;}
+'''})
+        run([*ref,'-O2','-c','ctz64-driver.c'],d)
+        for part in ('unit.o','gcc0.o','gcc2.o'):
+            run([linker,'ctz64-driver.o',part,'-o','ctz64-proof'],d)
+            run(['./ctz64-proof'],d)
+        rows[-1]['driver']='ctz64-driver.o'
+    else:
+        admitted(name,files)
 
 rejects=(
     ('choice-ptr-arm',
@@ -331,8 +345,6 @@ rejects=(
      b'typedef unsigned char u8;\nint sink(const u8 *);\nint f(const u8 *p,long n){return p[n];}\n', (3,37,'byte read requires an unsigned int index')),
     ('clz-other-width',
      b'int f(unsigned long long a){return __builtin_clzl(a);}\n', (1,36,unknown)),
-    ('ctz-other-width',
-     b'int f(unsigned long long a){return __builtin_ctzll(a);}\n', (1,36,unknown)),
     ('clz-typo',
      b'int f(unsigned long long a){return __builtin_clzllx(a);}\n', (1,36,unknown)),
     ('clz-same-length-typo',
@@ -419,7 +431,7 @@ report=dict(originalBytes=len(real),rawSHA=digest(real),ppTokens=210,elfBytes=le
             clzAddress=last[bit][0],clzBytes=len(BSR)+len(XOR),clzInstructions=2,localCalls=3,relocations=0,
             definedSlash=39081,typedChoices=2048,sameArrayOffsets=134,clzEffects=1088,
             fixtures=len(rows),oldExactRejections=len(rejects)-archived,
-            archivedRejections=archived,archivedAdmissions=len(new)+2+len(legacy_cases),workerLinks=len(links)+len(legacy_cases),
+            archivedRejections=archived,archivedAdmissions=len(new)+2+len(legacy_cases),workerLinks=len(links)+len(legacy_cases)+1,
             linkMatrix=9,pureGcc=4,selectiveMake=True,definedMutation=True)
 for k,v in [('manifest',rows),('links',links),('native',report)]:
     write(out,{k+'.json':(json.dumps(v,indent=2)+'\n').encode()})

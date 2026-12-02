@@ -1856,6 +1856,66 @@ async function main(){
     throw Error('actual plain char proof count, scope or object mismatch');
    results.plainChar={...record,workerLinked:links.length,heldAcrossRejectAndRestore:true,raw};
   }
+  const slen=process.env.SLEN_ORACLE_ARTIFACTS;
+  if(slen){
+   const {cases,replay}=preprocessingCases(slen), objects=new Map();
+   const read=(file,encoding)=>fs.readFileSync(p.join(slen,file),encoding);
+   const whole=cases.find(row=>row.name==='whole');
+   const before=await replay(whole,true);
+   for(const row of cases){
+    const r=row===whole?before:await replay(row);
+    if(!r.owned)continue;
+    const path=p.join(out,'slen-'+row.name+'.o');
+    fs.writeFileSync(path,Buffer.from(r.owned));objects.set(row.name,path);
+   }
+   const restored=await replay(whole);
+   const owned=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+   if(!owned.equals(Buffer.from(before.owned))||!owned.equals(Buffer.from(restored.owned))||
+      owned.equals(fs.readFileSync(objects.get('edited')))||before.text!==restored.text)
+    throw Error('slen Worker edit/reject/restore or prior owned result mismatch');
+   const links=JSON.parse(read('links.json','utf8'));
+   for(const {name,driver,args,status} of links){
+    const app=p.join(out,'verify-slen-'+name+'-'+status);
+    cp.execFileSync(process.env.CC||'cc',[p.join(slen,driver),objects.get(name),'-o',app]);
+    const r=cp.spawnSync(app,args,{timeout:10000});
+    const expected=status?Buffer.alloc(0):read(name==='bridge'?'bridge.stdout':'length.stdout');
+    if(r.error||r.status!==status||r.stderr.length||!r.stdout.equals(expected))
+     throw Error('linked pristine word.h or typed cursor proof differs: '+name);
+   }
+   const inputs=Object.fromEntries([['good','whole'],['bad','local-tail-wide'],['old','blank-control']]
+       .map(([k,v])=>[k,read(v+'/unit.i','utf8')]));
+   inputs.rejection=JSON.parse(read('raw-rejection.json','utf8'));
+   const raw=await page.evaluate(async({good,bad,old,rejection})=>{
+    const {instance}=await WebAssembly.instantiateStreaming(fetch('/cozaic.wasm'));
+    const e=instance.exports,buf=e.memory.buffer,mem=new Uint8Array(buf);
+    const inAt=e.compiler_input(),outAt=e.compiler_output(),cap=512*1024;
+    const enc=new TextEncoder(),dec=new TextDecoder();
+    const compile=text=>{const bytes=enc.encode(text);mem.set(bytes,inAt);return e.compiler_run(bytes.length);};
+    const hash=async n=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',mem.slice(outAt,outAt+n)))]
+            .map(b=>b.toString(16).padStart(2,'0')).join('');
+    const n=compile(good);
+    if(!n||e.compiler_error())throw Error('raw whole word.h did not compile');
+    const sha=await hash(n),held=mem.slice(outAt,outAt+cap);
+    if(compile(bad)!==0||e.compiler_error_at()!==rejection.offset)
+     throw Error('raw cursor rejected tail or offset mismatch');
+    const why=e.compiler_error();
+    if(!why||dec.decode(mem.subarray(why,mem.indexOf(0,why)))!==rejection.reason||
+       !held.every((v,i)=>v===mem[outAt+i]))
+     throw Error('refused cursor tail altered earlier product or first reason');
+    const m=compile(old);
+    if(!m||e.compiler_error())throw Error('raw prior word.h control did not compile');
+    const oldSha=await hash(m);
+    if(compile(good)!==n||e.compiler_error()||await hash(n)!==sha||e.memory.buffer!==buf||
+       e.compiler_input()!==inAt||e.compiler_output()!==outAt)
+     throw Error('raw pristine object or memory view did not restore');
+    return {sha,oldSha,pages:buf.byteLength/65536,retained:cap};
+   },inputs);
+   const record=JSON.parse(read('native.json','utf8'));
+   if(raw.sha!==record.wholeObject||raw.sha!==h(owned)||raw.oldSha!==h(fs.readFileSync(objects.get('blank-control')))||
+      raw.pages!==61||cases.length!==record.fixtures||links.length!==record.workerLinks)
+    throw Error('slen expected scope, linked count or raw artifact mismatch');
+   results.slen={...record,heldAcrossRejectAndRestore:true,raw};
+  }
   const ld64Copy=process.env.LD64_COPY_ORACLE_ARTIFACTS;
   if(ld64Copy){
    const {cases,replay}=preprocessingCases(ld64Copy);
