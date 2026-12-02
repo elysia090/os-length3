@@ -1730,6 +1730,69 @@ async function main(){
     throw Error('actual last slash proof count, scope or object mismatch');
    results.lastSlash={...record,workerLinked:record.workerLinks,heldAcrossRejectAndRestore:true,raw};
   }
+  const forUpdate=process.env.FOR_UPDATE_ORACLE_ARTIFACTS;
+  if(forUpdate){
+   const {cases,replay}=preprocessingCases(forUpdate), byName=new Map(cases.map(row=>[row.name,row]));
+   const objects=new Map(), ask=(name,hold=false)=>replay(byName.get(name),hold);
+   const original=await ask('header',true);
+   for(const row of cases){
+    if(row.name==='header')continue;
+    const r=await replay(row);
+    if(!r.owned)continue;
+    const path=p.join(out,'for-update-'+row.name+'.o');
+    fs.writeFileSync(path,Buffer.from(r.owned));objects.set(row.name,path);
+   }
+   const restored=await ask('header'), owned=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+   if(!owned.equals(Buffer.from(original.owned))||!owned.equals(Buffer.from(restored.owned))||
+      !owned.equals(fs.readFileSync(objects.get('original')))||
+      owned.equals(fs.readFileSync(objects.get('edited')))||original.text!==restored.text)
+    throw Error('for update edit/reject/restore lost old output or reused stale input');
+   const links=JSON.parse(fs.readFileSync(p.join(forUpdate,'links.json'),'utf8'));
+   const expected=fs.readFileSync(p.join(forUpdate,'expected.stdout'));
+   for(const {name,parts,args,status} of links){
+    const app=p.join(out,'verify-for-update-'+name);
+    cp.execFileSync(process.env.CC||'cc',[p.join(forUpdate,'driver.o'),
+       ...parts.map(([c,o])=>o==='unit.o'?objects.get(c):p.join(forUpdate,c,o)),'-o',app]);
+    const r=cp.spawnSync(app,args,{timeout:10000});
+    if(r.error||r.status!==status||r.stderr.length||!r.stdout.equals(status?Buffer.alloc(0):expected))
+     throw Error('linked for update differs: '+name);
+   }
+   const source=Object.fromEntries([
+    ['good','original'],['bad','one-128'],['old','hold']
+   ].map(([key,c])=>[key,fs.readFileSync(p.join(forUpdate,c,'unit.i'),'utf8')]));
+   const raw=await page.evaluate(async src=>{
+    const {instance}=await WebAssembly.instantiateStreaming(fetch('/cozaic.wasm'));
+    const e=instance.exports,buffer=e.memory.buffer,mem=new Uint8Array(buffer);
+    const inAt=e.compiler_input(),outAt=e.compiler_output(),cap=512*1024;
+    const enc=new TextEncoder(),dec=new TextDecoder();
+    const call=text=>{const bytes=enc.encode(text);mem.set(bytes,inAt);return e.compiler_run(bytes.length);};
+    const hash=async n=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',mem.slice(outAt,outAt+n)))]
+                         .map(b=>b.toString(16).padStart(2,'0')).join('');
+    const n=call(src.good);
+    if(!n||e.compiler_error())throw Error('raw for update did not compile');
+    const sha=await hash(n),whole=await hash(cap);
+    const tail=src.bad.indexOf('p+=128)')+'p+=128'.length;
+    if(tail<6||call(src.bad)!==0||e.compiler_error_at()!==tail)
+     throw Error('raw out-of-profile stride accepted or wrong first error');
+    const why=e.compiler_error();
+    if(!why||dec.decode(mem.subarray(why,mem.indexOf(0,why)))!=='assignment needs a writable lvalue'||
+       await hash(cap)!==whole)
+     throw Error('raw refused byte step touched prior output');
+    const m=call(src.old);
+    if(!m||e.compiler_error())throw Error('old slash scan no longer compiles');
+    const oldSha=await hash(m);
+    if(call(src.good)!==n||e.compiler_error()||await hash(n)!==sha||
+       e.memory.buffer!==buffer||e.compiler_input()!==inAt||e.compiler_output()!==outAt)
+     throw Error('raw for update did not restore previous view and bytes');
+    return {sha,oldSha,pages:buffer.byteLength/65536,retained:cap};
+   },source);
+   const record=JSON.parse(fs.readFileSync(p.join(forUpdate,'native.json'),'utf8'));
+   if(raw.sha!==record.objectSHA||raw.sha!==h(owned)||
+      raw.oldSha!==h(fs.readFileSync(objects.get('hold')))||raw.pages!==61||
+      cases.length!==record.fixtures||links.length!==record.workerLinks)
+    throw Error('actual for update proof count, scope or object mismatch');
+   results.forUpdate={...record,workerLinked:links.length,heldAcrossRejectAndRestore:true,raw};
+  }
   const ld64Copy=process.env.LD64_COPY_ORACLE_ARTIFACTS;
   if(ld64Copy){
    const {cases,replay}=preprocessingCases(ld64Copy);

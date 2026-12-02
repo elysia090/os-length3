@@ -751,7 +751,7 @@ static U32 declarations(void){
 }
 
 enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE,A_MEMBER,A_PAIR,A_CAST,A_CONST64,
-       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED,A_BYTE_OFFSET,A_CLZLL };
+       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED,A_BYTE_OFFSET,A_CLZLL,A_BYTE_STEP };
 typedef struct {U32 kind,ty,op,ast1,ast2,ast3,value,narg,args[LIM_ARGS];} N;
 static N ast[LIM_AST];
 static U32 na;
@@ -839,6 +839,7 @@ static int writable(U32 n){
            (v->kind==A_DATA&&!data[v->value].readonly)||
            (v->kind==A_MEMBER&&ast[v->ast1].kind==A_VAR));
 }
+#define FOR_UPDATE_ROOT ((U32)-4) /* disjoint from call formal types */
 static U32 expression_in(Build*,U32,U32);
 static U32 expression(Build*x,U32 min){return expression_in(x,min,NO_TYPE);}
 static U32 unary(Build*);
@@ -1097,7 +1098,7 @@ static U32 prec(U32 k){
     default:return 0;
     }
 }
-static U32 expression_in(Build*x,U32 min,U32 formal){
+static U32 expression_in(Build*x,U32 min,U32 context){
     if(errmsg)return 0;
     if(++count_depth>LIM_DEPTH){fail(tok[pos].offset,"expression nesting too deep");--count_depth;return 0;}
     U32 n=unary(x);
@@ -1118,6 +1119,16 @@ static U32 expression_in(Build*x,U32 min,U32 formal){
         U32 b=expression(x,p+(p!=1));
         if(p==1){
             const U32 ty=ast[n].ty;
+            if(context==FOR_UPDATE_ROOT&&k==T_ADD_EQ&&!errmsg&&n&&b&&ty==TY_PCONST_UCHAR&&
+               ast[n].kind==A_VAR&&!ast[n].op&&ast[n].value<x->f->nparam&&
+               ast[b].kind==A_CONST&&ast[b].ty<=TY_UINT&&ast[b].value-1u<127u&&
+               (cur()==','||cur()==')')){
+                /* Reuse the named home, not a writable pointer
+                 * value. This complete update item has no result.
+                 * LOWER-BOUND.md, Sequenced for updates and borrowed steps. */
+                ast[n].kind=A_BYTE_STEP;ast[n].ty=TY_VOID;ast[n].op=ast[b].value;
+                break;
+            }
             if(!writable(n))fail(tok[pos].offset,"assignment needs a writable lvalue");
             if(agg(ty)&&k!='=')fail(tok[pos].offset,"compound assignment only for integers");
             const int wide=(k==T_XOR_EQ||k==T_MUL_EQ||k==T_AND_EQ)&&ast[n].kind==A_VAR&&wide_integer(ty)&&
@@ -1131,8 +1142,8 @@ static U32 expression_in(Build*x,U32 min,U32 formal){
             if(n&&common)ast[n].value=common;
         }else{
             const U32 left=ast[n].ty,right=ast[b].ty;
-            if(!errmsg&&n&&b&&k=='+'&&left==formal&&(right==TY_UINT||right==TY_LONG)&&
-               (formal==TY_PCONST_UCHAR||formal==TY_PUCHAR)&&
+            if(!errmsg&&n&&b&&k=='+'&&left==context&&(right==TY_UINT||right==TY_LONG)&&
+               (context==TY_PCONST_UCHAR||context==TY_PUCHAR)&&
                ast[n].kind==A_VAR&&ast[n].value<x->f->nparam){
                 const U32 end=cur();
                 if(end==','||end==')'){
@@ -1415,9 +1426,9 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         op4(b,0x0f,0xb6,0x04,0x02); /* movzx eax,byte [rdx+rax] */
         return;
     case A_BYTE_OFFSET:
-        /* The index may call; then add the immutable full home
-         * to the zero-extended word or full signed long in one
-         * instruction. Only same-array source additions are defined.
+        /* Use the current full home after index evaluation.
+         * Only a separate discarded for-update item may change
+         * it; the private binding cannot escape into the index.
          * LOWER-BOUND.md, Borrowed byte offsets at calls. */
         emit_as(x,b,a,TY_ULONG,depth+1,0);
         if(!errmsg){op3(b,0x48,0x03,0x85);le32(b,x->v[n->value].offset);}
@@ -1574,8 +1585,19 @@ static BranchTest condition(Build*x,Buf*b){
     emit(x,b,operand,(U32)invert);
     return (BranchTest){ast[operand].ty,invert?0x85u:0x84u};
 }
-static void expr_stmt(Build*x,Buf*b,int statement_end){
-    na=0;const U32 n=expression(x,1);
+enum Discarded { DISCARD_STATEMENT, DISCARD_FOR_INIT, DISCARD_FOR_UPDATE };
+static void expr_stmt(Build*x,Buf*b,enum Discarded mode){
+    const int statement_end=mode==DISCARD_STATEMENT;
+    na=0;const U32 n=expression_in(x,1,mode==DISCARD_FOR_UPDATE?FOR_UPDATE_ROOT:NO_TYPE);
+    if(n&&ast[n].kind==A_BYTE_STEP){
+        /* Parameter homes come first and occupy at most eight
+         * bytes each including alignment. A signed disp8 and the
+         * positive imm8 give one full home RMW, not a pointee access.
+         * LOWER-BOUND.md, Sequenced for updates and borrowed steps. */
+        _Static_assert(LIM_ARGS*8u<=128u,"parameter homes fit a signed byte displacement");
+        op3(b,0x48,0x83,0x45);op2(b,x->v[ast[n].value].offset,ast[n].op);
+        return;
+    }
     if(n&&ast[n].kind==A_COPY_FIXED){
         const N *effect=ast+n;
         if(!statement_end){fail(tok[effect->ast2].offset,copy_discard);return;}
@@ -1644,7 +1666,7 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
         if(for_loop){
             const U32 init=type_hint();
             if(init!=NO_TYPE)decl_stmt(x,b,restore,init,TYPE_VALUE);
-            else{if(cur()!=';')expr_stmt(x,b,0);need(';',"expected first ; in for");}
+            else{if(cur()!=';')expr_stmt(x,b,DISCARD_FOR_INIT);need(';',"expected first ; in for");}
         }
         U32 cond_at=b->n,skip=NO_PATCH;
         if(!for_loop||cur()!=';'){
@@ -1669,7 +1691,17 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
         if(for_loop){
             resolve(b,x->continue_patch[level],b->n);
             U32 end=pos;pos=update;
-            if(update!=update_end){expr_stmt(x,b,0);if(pos!=update_end)fail(tok[pos].offset,"invalid for update");}
+            /* Each item owns the existing expression arena in
+             * turn. Continue targets the first, and the backedge
+             * follows the last; separators emit no operations. */
+            while(pos!=update_end&&!errmsg){
+                expr_stmt(x,b,DISCARD_FOR_UPDATE);
+                if(errmsg||pos==update_end)break;
+                const U32 separator=pos;
+                if(pos>update_end||!take(',')||pos==update_end||cur()==','){
+                    fail(tok[separator].offset,"invalid for update");break;
+                }
+            }
             pos=end;
         }else resolve(b,x->continue_patch[level],cond_at);
         U32 back=jump(b);branch_to(b,back,cond_at);
@@ -1683,7 +1715,7 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
         need(';',"expected ; after loop jump");pend(b,head+x->loops-1);return;
     }
     if(take(';'))return;
-    expr_stmt(x,b,1);
+    expr_stmt(x,b,DISCARD_STATEMENT);
 }
 static void body(Fn*f){
     Build x={0};x.f=f;pos=f->begin;

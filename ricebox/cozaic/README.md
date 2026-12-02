@@ -191,6 +191,10 @@ python3 ricebox/cozaic/test/headers/last_slash.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-last-slash/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
   --results "$out/last-slash"
+python3 ricebox/cozaic/test/headers/for_update.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-for-update/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
+  --results "$out/for-update"
 python3 ricebox/cozaic/test/headers/ld64_copy.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-ld64-copy/cozaic \
   --ld32-baseline /path/to/pre-ld32-copy/cozaic \
@@ -229,6 +233,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   BYTE_INDEX_ORACLE_ARTIFACTS="$out/byte-index" \
   BYTE_OFFSET_ORACLE_ARTIFACTS="$out/byte-offset" \
   LAST_SLASH_ORACLE_ARTIFACTS="$out/last-slash" \
+  FOR_UPDATE_ORACLE_ARTIFACTS="$out/for-update" \
   LD64_COPY_ORACLE_ARTIFACTS="$out/ld64-copy" \
   LP64_LONG_LONG_ORACLE_ARTIFACTS="$out/lp64-long-long" \
   LP64_UNARY_ORACLE_ARTIFACTS="$out/lp64-unary-sign" \
@@ -411,6 +416,18 @@ grouping of the offset, other pointer sinks, chained arithmetic and
 derived builtin places remain refused. The `lower` loop uses the
 unsigned offset; `last_slash` uses the signed offset. Negative positions
 are defined only within the same array relative to the supplied base.
+
+Only the third clause of `for` permits a comma-separated list of nonempty
+discarded items. Each item completes before the next, and `continue`
+starts at the first item. This does not add general comma expressions.
+A complete update item can advance a directly bound `const unsigned char *`
+parameter by an already resolved `int` or `unsigned int` constant leaf in
+1…127 using `+=`. It changes the private parameter binding, not the
+pointee. The caller must keep the resulting position in the same live
+array or at one-past, and provide any span used later. There is no
+pointer assignment in any value expression, initializer, or standalone
+statement. This closes the original `eq` and `eqi` bodies and their
+existing helpers, not all of `word.h`.
 
 A directly named const unsigned-char pointer parameter can be read as
 a byte with an expression of type unsigned int inside square brackets.

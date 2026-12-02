@@ -6102,8 +6102,10 @@ producer leaves h*2^32+i in RAX, writing EAX to itself projects
 i exactly for every h. An index load or another established
 dword producer has already done that projection. Evaluate the
 index first: an index call may mutate the selected byte and
-clobber RDX. The source cannot change the named parameter
-binding. Read its full home into RDX after the index, then use
+clobber RDX. This value expression cannot change the private
+parameter binding, even though a separate for-update item can
+change it before the read. Read the current home into RDX after
+the index, then use
 MOVZX EAX, byte [RDX+RAX] to compute the scaled-by-one address
 and read/promote the byte together. No intermediate address
 spill or architecturally widened load. This also establishes the
@@ -6422,8 +6424,10 @@ transfer to RAX. The original unsigned dword home load writes EAX;
 a low-only typed call result uses the existing `mov eax,eax`
 projection. No unspecified high register bits can change the
 address. Fetching the pointer *after* index evaluation is valid:
-the by-value home is not assignable or source-addressable, while
-that index may invoke an ordinary call. Preserve existing call
+the by-value home is not source-addressable or assignable during
+that value expression, while the index may invoke an ordinary call.
+A separate checked for-update item can change the home between
+expressions; do not cache it across those items. Preserve existing call
 staging order and once-only effects; C does not require argument
 evaluation in that order.
 
@@ -6575,3 +6579,121 @@ pipeline. Compiler-host binary costs are separate: native
 163052→163748 B in the pinned build. No added static mutable
 storage, imports, exports or memory pages (61), and no
 elapsed-time claim.
+
+## Sequenced for updates and borrowed steps
+
+**Exact contract.** The 1039-byte test unit extracts the original
+`eq`, `eqi`, `ld64`, `lower8`, their typedefs and ONES from
+`ricebox/toolchain/word.h` and adds two test entries. It changes
+neither body or any header language. The old compiler rejected
+the update list at line 14, column 24. Removing both pointer
+updates compiles but fails the independent byte oracle on valid
+buffers. Do not replace or modify the original as a compilation
+strategy.
+
+**Update ordering.** In the existing physically framed third
+`for` clause only, admit nonempty top-level comma-separated
+discarded items. If `E_j` is the jth item, the observed state
+transition is `S_(j+1)=eval_discard(E_j,S_j)`. Each independent
+effect can observe that the prior item completed. Skipping,
+reordering or re-evaluating an item can change the trace even
+when none of the result values is used. Emit each item once in
+the same deferred slot after the body. The existing continue
+edge targets the first update, the backedge follows the last,
+and a break, return or false condition bypasses the updates.
+No list AST, storage or runtime work for the comma itself.
+One bounded re-entry per item uses the existing expression
+arena. Keep the original parenthesis scan, body-first error
+precedence, name scopes and for initializer/test. Call commas
+are still consumed inside ordinary call parsing. A nested
+comma operator and a fixed-copy statement effect in this
+clause remain rejected. A newly recognized separator can
+expose a later diagnostic; retain every prior error before
+it rather than translating or masking the new first error.
+
+**One private home RMW.** Only a complete discarded update
+root can admit `p += k` with a bound const unsigned-char
+parameter and an already parsed pure int or unsigned int
+constant leaf k in 1…127. This type gives a const pointee,
+not a const binding. No arbitrary compile-time folding,
+general pointer assignment/value, other pointer type or non-update
+clause is added. For p=&A[q] in a live L-byte array and
+0≤q+k≤L, C assigns &A[q+k] to this binding. The machine's
+full-address addition agrees on that defined domain; no
+pointee is touched. Even an ordinary one-past result is
+only forwarded for identity, not read. A nonzero step
+changes the old pointer. Independent bindings and a later
+observation of the updated home require observing and
+updating the full scalar in this fixed-home model. A valid
+aligned-array witness crosses a low-byte boundary, so just
+changing the low byte is incorrect. This is not an
+information bound on physical byte traffic. The side effect
+has no expression result and reuses its unattached name
+node. `writable()`, the per-function frame and general
+value emission never gain a pointer assignment case.
+
+Install parameters first. With F_0=0, slot widths ≤8 and
+alignment dividing 8, F_j≤8j implies the next aligned start
+is ≤8j and F_(j+1)≤8(j+1). With at most 16 parameters the
+eight-byte pointer home at negative frame end is therefore
+at −128…−8. Later locals do not move it. The current pointer
+and given immediate need no register materialization,
+temporary home or spill: `48 83 45 disp8 imm8`, 5 bytes,
+is one non-atomic m64 ADD in the fixed RBP/immediate family.
+The sixteenth-slot test really decodes `48 83 45 80 7f`;
+0x80 means −128, not +128. No claim about another register
+allocation or all-ISA instruction lengths (e.g. INC for a
+specialized stride 1). This step never exposes the private
+binding address. It may change between items, but not
+inside a value expression that reads it, even if an index
+calls out. An ordinary nested direct argument offset uses
+the current home, not a value cached across updates.
+
+**Composition.** For n=8Q+R with 0≤R<8, each input supplies
+8(Q+[R>0]) live initialized bytes, including any required
+tail padding. Chunk j begins with n−8j remaining and both
+bases advanced by 8j. A mismatch returns before updating.
+On success the exact n subtraction and two pointer updates
+take the next state in order. At R=0, `!n ||` skips the
+tail reads and would-be shift by 64; the bases may be
+one-past, or n=0 may have been passed with null. At nonzero
+R, 64−8R is 8…56 and the mask checks exactly the first R
+bytes of the live final word. The existing lower8 folds
+only ASCII uppercase bytes in the first input of eqi
+without cross-byte carry. No claim for volatile, missing required padding,
+or out-of-range inputs.
+
+In a separate max-eight-byte observation model for two
+disjoint input spans with no cached facts, each unseen
+logical byte can distinguish otherwise equal inputs. For
+eqi, lowercase equal letters and one different letter
+witness that necessity as well. Thus at least ceil(n/8)
+probes per side are needed on the equal path, which the
+original source reaches in this model. Not a statement
+about aliases, SIMD, the compiler's own work or elapsed time.
+
+**Replay.** Native CLI and the actual Chrome Worker adapter
+return the same 2096-byte x86 ELF (.text 1140); pinned GCC
+has the same 348 preprocessed tokens, not necessarily the
+same ELF. Independent decoding finds four 5-byte home
+updates at 0x1c6/0x1cb and 0x31a/0x31f, twelve direct local
+calls and no relocations. Continue targets the first item;
+the zero-remainder jumps skip tail calls. On pinned GCC O0/O2
+and mixed typed link combinations the byte oracle checks
+36,420 comparisons plus 197 loop traces and 1,469 address
+events, including signed displacement, an ordinary 16th
+argument, one-past values and visible low-byte carry. Actual
+Worker objects link under the same driver. Make rebuilds
+only the affected object and executable on a one-byte
+header edit and restore; folding B…Z instead of A…Z is
+a defined, independently distinguished mutation. See
+`test/headers/for_update.py` and README for the replay.
+
+The linked compiler adds host conditions, not zero work.
+In this build native .text 138327→138999 B and .rodata
+21208→21216 B; Wasm 163748→164385 B, with no added mutable
+static state, pages (61), imports, exports or memory growth.
+The generic emitter's Wasm body size stays 3000 B; the
+discarded-statement body 1022→1285 B contains the new
+single-step byte emission. These are static compiler
+sizes, distinct from source-machine operations or timings.
