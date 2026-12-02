@@ -5,7 +5,7 @@ import {h} from '../../ui/dom.ts';
 import {bytes} from '../../../text/format.ts';
 import {core, promptOpen, rootFetch, rootHere, rootStatus, type Holding, type Stopped} from '../../../api/host.ts';
 import {currentLang, onLang, t, tn} from '../../../text/i18n.ts';
-import {retireRootWorker, aheadFor, BOX, executionRoot, hearAhead, holdAhead, translateAhead, keepReached, keepTranslation, keptNow, promptWorker, usedKept, watchLoad, type Box, type PreparedRoot, type Stage} from '../../../prompt/userland.ts';
+import {retireRootWorker, watchRootWorkerFailure, aheadFor, BOX, executionRoot, hearAhead, holdAhead, translateAhead, keepReached, keepTranslation, keptNow, promptWorker, usedKept, watchLoad, type Box, type PreparedRoot, type Stage} from '../../../prompt/userland.ts';
 import {every} from '../../../api/runs.ts';
 import {errorText} from '../../../api/errors.ts';
 import {still} from '../../ui/glide.ts';
@@ -96,7 +96,7 @@ const boxOf = (repo: string, more: [string, string][] = []) => core<Box>('prompt
   lent: {root: '/', written: true, uid: 0, gid: 0, console: '/dev/pts/0'}, dir: BOX,
 });
 /** A start rehearsed in a Worker readied ahead (readyPrompt): the same shell in the same box, in no repo yet, with no key. */
-const readyNext = (webroot: PreparedRoot) => boxOf('').then((box) => executionRoot.readyWorker(webroot, box), () => { /* the start itself says what is wrong */ });
+const readyNext = (webroot: PreparedRoot) => boxOf('').then((box) => executionRoot.readyWorker(webroot, box)).catch(() => { /* optional rehearsal; the actual start reports its own failure */ });
 
 /**
  * What a browser's Prompt's Worker is told to start with: why, the repo's copy (`copy`), what was kept of why, and the
@@ -137,6 +137,8 @@ export class Session implements Prompt {
   /** The prompt line put at the foot for a shell not yet started (a line the Agent ran, shown): its own takes its place. */
   private standIn = '';
   private worker: Worker | null = null;
+  private detachWorker: (() => void) | null = null;
+  private unwatchStarting: (() => void) | null = null;
   private readonly consumption = new Consumption();
   private consumptionBoundary: Promise<ConsumptionResult> | null = null;
   private repo: string;
@@ -585,13 +587,25 @@ export class Session implements Prompt {
     this.measuring = every(3000, () => this.measure());
   }
 
+  /** Bind messages and host errors before warming. A queued callback from an old Worker has no owner here. */
+  private ownWorker(worker: Worker) {
+    this.detachWorker?.();
+    this.worker = worker;
+    const hear = ({data}: MessageEvent) => { if (this.worker === worker && !this.ended) this.fromWorker(data); };
+    const host = watchRootWorkerFailure(worker, error => {
+      if (this.worker === worker && !this.ended) this.end(() => t('Halted: {message}', {message: error.message}));
+    });
+    worker.onmessage = hear;
+    this.detachWorker = () => { host(); if (worker.onmessage === hear) worker.onmessage = null; };
+  }
+
   /** In a browser: why's root in a Worker, given the repo's copy. */
   private async startWebroot() {
     this.on = 'why';
     // While why comes, the status says how far it is and what it is doing.
     // (Ready, it is starting: what loading said goes, and starting is said only if it takes a while, as a start at once
     // says nothing.)
-    const unwatch = watchLoad((s) => {
+    const unwatch = this.unwatchStarting = watchLoad((s) => {
       if (s.at !== 'ready') { this.status.textContent = loadWords(s); return; }
       this.status.textContent = '';
       this.sayStarting();
@@ -601,26 +615,26 @@ export class Session implements Prompt {
     // what to run, rather than after.
     let ready = executionRoot.takeReady();
     let worker = ready?.worker ?? promptWorker();
-    this.worker = worker;
+    this.ownWorker(worker);
     if (!ready) worker.postMessage({type: 'warm'});
-    worker.onmessage = ({data}) => this.fromWorker(data);
     const loading = executionRoot.load();
     const [webroot, copy, kept, box] = await Promise.all([loading, snapshot(this.repo), loading.then(keptNow).catch(() => null),
       // The Agent's key, if one is kept on this device, under its maker's variable, as the app's Prompts have it.
       agentUse(false).then((use) => boxOf(this.repo, use ? [[use.variable, use.key]] : []))]).finally(unwatch);
+    if (this.unwatchStarting === unwatch) this.unwatchStarting = null;
     // Stopped while it came: it stays stopped.
     if (this.worker !== worker) return;
     if (ready && ready.generation !== webroot.generation) {
       // A rehearsed kernel belongs to exactly one release. Retirement closes admission;
       // it does not prove host shutdown or permit recycling its resources.
-      worker.onmessage = null;
+      this.detachWorker?.();
+      this.detachWorker = null;
       const retired = await retireRootWorker(worker);
       if (retired.failures.length) this.retirementFailures.push(new AggregateError(retired.failures.map(f => f.error), 'Stale Worker retirement failed'));
       if (this.worker !== worker) return;
       ready = null;
       worker = promptWorker();
-      this.worker = worker;
-      worker.onmessage = ({data}) => this.fromWorker(data);
+      this.ownWorker(worker);
       worker.postMessage({type: 'warm'});
     }
     this.webrootOf = webroot;
@@ -819,14 +833,17 @@ export class Session implements Prompt {
     this.why = why;
     this.activity.end();
     clearTimeout(this.startingSaid);
+    this.unwatchStarting?.();
+    this.unwatchStarting = null;
     this.unwatch?.();
     this.unwatch = null;
     this.unhear?.();
     this.unhear = null;
     const worker = this.worker;
     this.worker = null; // No more input/hot updates, including during retirement callbacks.
+    this.detachWorker?.();
+    this.detachWorker = null;
     if (worker) {
-      worker.onmessage = null; // Closing remains abort-style; do not mutate the ended session from late messages.
       void retireRootWorker(worker).then(result => {
         if (!result.failures.length) return;
         const failure = new AggregateError(result.failures.map(f => f.error), 'Worker retirement failed');
