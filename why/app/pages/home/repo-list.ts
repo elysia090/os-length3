@@ -8,7 +8,7 @@ import {bring, onSync, remoteOnly, repoState} from '../../../shipto/lifecycle.ts
 import {free, readSpace} from '../../../device/space.ts';
 import {syncWord} from '../remote/repo-card.ts';
 import {repoGear} from '../remote/repo-gear.ts';
-import {allSessions} from '../bench/sessions.ts';
+import {heldPromptRepos} from '../bench/sessions.ts';
 import type {Context} from '../kit/context.ts';
 import {errorText} from '../../../api/errors.ts';
 
@@ -27,7 +27,7 @@ const whenOnly: Said = (_, modified) => ago(modified);
  * (space.ts). A Prompt waiting at its prompt line does not keep it: the gear stops it first, saying so.
  */
 async function whyKept(name: string): Promise<string | null> {
-  const u = await readSpace(allSessions().filter(([, s]) => s.running && s.runs.at(-1)?.ms === null).map(([repo]) => repo));
+  const u = await readSpace(heldPromptRepos());
   const it = u.items.find((i) => i.id === `repo:${name}`);
   return !it ? t('Remote-only: no local storage to free') : it.room === 'Keep' ? it.why : null;
 }
@@ -56,7 +56,7 @@ function gearCard(ctx: Context, name: string, lines: Node[], away: boolean, agai
     pinned,
     why: () => whyKept(name),
     free: async () => {
-      const r = await free([`repo:${name}`]);
+      const r = await free([`repo:${name}`], heldPromptRepos);
       if (r.kept.length) throw new Error(r.kept[0][1]);
     },
     // Gone from here, or renamed: drawn again (freed, its card now the Remote's: Only on the Remote).

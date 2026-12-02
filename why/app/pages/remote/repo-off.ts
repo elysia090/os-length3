@@ -1,3 +1,4 @@
+import {heldPromptRepos, repoPromptGuard} from '../bench/sessions.ts';
 import {h} from '../../ui/dom.ts';
 import {t} from '../../../text/i18n.ts';
 import {flush, look, remoteAll} from '../../../shipto/lifecycle.ts';
@@ -29,21 +30,21 @@ const turningOff = (repo: string): Ask => ({
   act: (typed) => account.turnOff(repo, typed),
 });
 /** Discarding, which takes it from the Remote now, for good; `here`, with the copy on this device. */
-const discarding = (repo: string, here: boolean): Ask => ({
+const discarding = (repo: string, here: boolean, check: () => void): Ask => ({
   verb: t('Delete permanently'),
   what: [t('Permanently deleted from Remote with full history. Cannot be undone.'), ...(here ? [t('Local copy will also be deleted.')] : [])],
   // The copy here first: one holding what the Remote lacks is kept, and nothing is discarded.
-  act: async (typed) => { if (here) await freeOff(repo); await account.discard(repo, typed); },
+  act: async (typed) => { if (here) await freeOff(repo, heldPromptRepos); check(); await account.discard(repo, typed); },
 });
 
 /**
  * Deleting, from a list's gear: what is not on the Remote yet is sent, then it is turned off (kept 30 days, so a hand
  * that slipped can bring it back), then `after` takes what is here of it.
  */
-const deleting = (repo: string, after: () => Promise<void>): Ask => ({
+const deleting = (repo: string, after: () => Promise<void>, check: () => void): Ask => ({
   verb: t('Delete'),
   what: [t('Removes from device and Remote (held 30 days on Remote before final deletion).')],
-  act: async (typed) => { await flush(); await account.turnOff(repo, typed); await after(); },
+  act: async (typed) => { await flush(); check(); await account.turnOff(repo, typed); await after(); },
 });
 
 /**
@@ -51,10 +52,11 @@ const deleting = (repo: string, after: () => Promise<void>): Ask => ({
  * card, on the web all of it, in the app as far as the browser, where the passkey is. Deleting, `after` takes what is
  * here of it once the Remote has turned it off.
  */
-export function askFirst(el: HTMLElement, from: Element, repo: string, kind: Deed, here: boolean, w: AskWays, after: () => Promise<void> = async () => {}) {
-  const ask = kind === 'off' ? turningOff(repo) : kind === 'discard' ? discarding(repo, here) : deleting(repo, after);
-  if (account.deedsHere()) void confirm(el, from, repo, ask, w);
-  else inTheBrowser(el, from, repo, kind, ask, w.ended, after);
+export function askFirst(el: HTMLElement, from: Element, repo: string, kind: Deed, here: boolean, w: AskWays, after: () => Promise<void> = async () => {},
+    check = here && kind !== 'off' ? repoPromptGuard(repo).check : () => {}) {
+  const ask = kind === 'off' ? turningOff(repo) : kind === 'discard' ? discarding(repo, here, check) : deleting(repo, after, check);
+  if (account.deedsHere()) void confirm(el, from, repo, ask, w, check);
+  else inTheBrowser(el, from, repo, kind, ask, w.ended, after, check);
 }
 
 /** Whether `kind` is done to `repo` as the Remote was last read: off (deleted from a list is turned off there), or gone. */
@@ -101,7 +103,7 @@ function settled(b: HTMLButtonElement, error: HTMLElement, f: () => Promise<void
  * switch at the right, 廃棄 at the left), so each step on to it comes under the pointer, and Not now on the other. An
  * account with no passkey yet makes one there and then (with it, nothing else is ever asked of them to turn off).
  */
-async function confirm(el: HTMLElement, from: Element, repo: string, ask: Ask, w: AskWays) {
+async function confirm(el: HTMLElement, from: Element, repo: string, ask: Ask, w: AskWays, check: () => void) {
   const cancel = button(t('Cancel'), 'small-button');
   const c = inCard(el, from, repo, cancel, w.done);
   cancel.addEventListener('click', () => void w.done().then(() => backToSwitch(repo)));
@@ -111,8 +113,10 @@ async function confirm(el: HTMLElement, from: Element, repo: string, ask: Ask, w
   const go = deedButton(ask.verb, c.from);
   settled(go, error, async () => {
     if (which.value !== repo) { which.focus(); throw new Error(t('Enter "{repo}" exactly as shown.', {repo})); }
+    check();
     // Made once: pressed again after the passkey step was stopped, the passkey made is the one used.
     if (none) { await account.addPasskey(); none = false; w.keyed(); }
+    check();
     await ask.act(which.value);
     await look();
     await c.done();
@@ -129,7 +133,7 @@ async function confirm(el: HTMLElement, from: Element, repo: string, ask: Ask, w
  * the rest. Waiting, the card says so; when the window comes back, what the Remote holds is read again, and the
  * cards are drawn as they are now once the deed is done there (deleted from a list, `after` first: what is here goes).
  */
-function inTheBrowser(el: HTMLElement, from: Element, repo: string, kind: Deed, ask: Ask, done: () => Promise<void>, after: () => Promise<void>) {
+function inTheBrowser(el: HTMLElement, from: Element, repo: string, kind: Deed, ask: Ask, done: () => Promise<void>, after: () => Promise<void>, check: () => void) {
   const cancel = button(t('Cancel'), 'small-button');
   const c = inCard(el, from, repo, cancel, done);
   const error = h('p', {class: 'error', role: 'alert'});
@@ -140,13 +144,16 @@ function inTheBrowser(el: HTMLElement, from: Element, repo: string, kind: Deed, 
     await look().catch(() => {});
     if (!el.isConnected || !doneTo(repo, kind)) return;
     removeEventListener('focus', came);
-    if (kind === 'delete') await after().catch((e: unknown) => { error.textContent = errorText(e); });
+    if (kind === 'delete') {
+      try { await after(); } catch (e) { error.textContent = errorText(e); return; }
+    }
     await done();
     backToSwitch(repo);
   };
   cancel.addEventListener('click', () => { removeEventListener('focus', came); void done().then(() => backToSwitch(repo)); });
   go.addEventListener('click', () => void pressing(go, error, async () => {
     // Deleted from a list, it is turned off there; what is here goes once the window comes back to it done.
+    check();
     await account.askBrowser(kind === 'delete' ? 'off' : kind, repo);
     addEventListener('focus', came);
     lead.textContent = t('Opened in browser: confirm there and return. Status will update here.');

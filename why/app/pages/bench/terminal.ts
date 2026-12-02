@@ -803,8 +803,7 @@ export class Session implements Prompt {
     if (this.restarting) return;
     this.restarting = true;
     void this.stop().then(() => {
-      if (this.side ? !forgetPrompt(this.repo, this.side, this) : agents.get(this.repo) !== this) return;
-      if (!this.side) agents.delete(this.repo);
+      if (!forgetPrompt(this.repo, this.side ?? 'agent', this)) return;
       const next = this.side ? sessionFor(this.repo, this.side) : agentSessionFor(this.repo);
       next.begin();
       switchOver(this.element, next.element, () => this.tell());
@@ -894,7 +893,7 @@ if (typeof addEventListener === 'function') addEventListener('keydown', () => {
   const now = performance.now();
   if (now - typedAt < 400) return;
   typedAt = now;
-  for (const s of [...allSessions().map(([, prompt]) => prompt), ...agents.values()]) if (s instanceof Session) s.typing();
+  for (const [, s] of allSessions()) if (s instanceof Session) s.typing();
 }, {capture: true, passive: true});
 
 /** The repo's session, made if it has none (made, it is not started: writing to it starts it). */
@@ -906,14 +905,14 @@ export function sessionFor(repo: string, side: TerminalSide = 'left'): Session {
   return made;
 }
 
-/** The Agent's own Prompt in each repo: never on screen, what it runs shown after in the repo's Prompt (shown). */
-const agents = new Map<string, Session>();
-
-/** The Agent's Prompt in `repo`, made if it has none: it runs at once, whatever the screen is playing. */
+/** Its command runs separately from either visible Prompt. Ownership is shared with Runtime
+ * and repo maintenance, but the Agent still cannot write the user's clipboard. */
 export function agentSessionFor(repo: string): Session {
-  let s = agents.get(repo);
-  if (!s || s.ended) agents.set(repo, s = new Session(repo, {clipboard: false}));
-  return s;
+  const existing = sessionIfAny(repo, 'agent');
+  if (existing instanceof Session && (!existing.ended || existing.stopped?.left)) return existing;
+  const session = new Session(repo, {clipboard:false});
+  keepPrompt(repo, 'agent', session);
+  return session;
 }
 
 /**

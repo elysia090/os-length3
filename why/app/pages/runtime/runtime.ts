@@ -9,7 +9,7 @@ import {parts} from '../kit/common.ts';
 import {deskSearch, placesMenu} from '../kit/places.ts';
 import type {Context} from '../kit/context.ts';
 import {purpose} from '../../host/purposes.ts';
-import {allSessions} from '../bench/sessions.ts';
+import {heldPromptRepos} from '../bench/sessions.ts';
 import {errorText} from '../../../api/errors.ts';
 import {device} from './device.ts';
 import {prompts} from './prompts.ts';
@@ -70,7 +70,7 @@ export function runtime(ctx: Context): Node[] {
     clearTimeout(waiting);
     const defer = () => { waiting = setTimeout(() => { if (holder.isConnected) read(fresh); }, 350); };
     if (holder.isConnected && inHand()) { defer(); return; }
-    void readSpace(allSessions().filter(([, s]) => s.running).map(([repo]) => repo), fresh).then((u) => {
+    void readSpace(heldPromptRepos(), fresh).then((u) => {
       if (g !== generation) return;
       if (holder.isConnected && inHand()) { defer(); return; }
       const now = deviceStateKey(u, last, u.items.map((i) => i.id.startsWith('repo:') ? repoState(i.what) : undefined), remoteOnly(), !!connection());

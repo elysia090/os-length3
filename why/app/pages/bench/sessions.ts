@@ -48,27 +48,35 @@ export interface Prompt {
 /** Fixed positions on Forge's Prompt rail, not names or identities of worker processes. */
 export const TERMINAL_SIDES = ['left', 'right'] as const;
 export type TerminalSide = typeof TERMINAL_SIDES[number];
-const sessions = new Map<string, Map<TerminalSide, Prompt>>();
+/** The Agent owns a shell, not a position on the user's rail. */
+export type PromptOwner = TerminalSide | 'agent';
+const sessions = new Map<string, Map<PromptOwner, Prompt>>();
+const listeners = new Set<() => void>();
+export function watchPromptOwners(fn: () => void): () => void { listeners.add(fn); return () => listeners.delete(fn); }
+function changed() { for (const fn of listeners) fn(); }
 
-/** Every user's session in this window, including ones becoming ready or ending. */
+/** Every owned session in this window, including ones becoming ready or ending. */
 export const allSessions = (): [string, Prompt][] => [...sessions].flatMap(([repo, bySide]) =>
   [...bySide.values()].map((prompt): [string, Prompt] => [repo, prompt]));
 
 /** The left Prompt is the one other work pages have always shown. */
-export const sessionIfAny = (repo: string, side: TerminalSide = 'left'): Prompt | undefined => sessions.get(repo)?.get(side);
+export const sessionIfAny = (repo: string, side: PromptOwner = 'left'): Prompt | undefined => sessions.get(repo)?.get(side);
 
-export function keepPrompt(repo: string, side: TerminalSide, prompt: Prompt) {
+export function keepPrompt(repo: string, side: PromptOwner, prompt: Prompt) {
   let bySide = sessions.get(repo);
   if (!bySide) sessions.set(repo, bySide = new Map());
+  if (bySide.get(side) === prompt) return;
   bySide.set(side, prompt);
+  changed();
 }
 
 /** Never remove a successor in the same slot on account of its predecessor. */
-export function forgetPrompt(repo: string, side: TerminalSide, prompt: Prompt): boolean {
+export function forgetPrompt(repo: string, side: PromptOwner, prompt: Prompt): boolean {
   const bySide = sessions.get(repo);
   if (!bySide || bySide.get(side) !== prompt) return false;
   bySide.delete(side);
   if (!bySide.size) sessions.delete(repo);
+  changed();
   return true;
 }
 
@@ -87,6 +95,22 @@ export function promptHolds(repo: string, side?: TerminalSide): 'busy' | 'idle' 
   }
   return waiting ? 'idle' : null;
 }
+
+/** Only names cross the core boundary, once each even if three owners hold one repo. */
+export const heldPromptRepos = (): string[] => [...sessions.keys()].filter(repo => promptHolds(repo) !== null);
+
+/** A confirmation to stop idle shells applies to those actual owners, not to the next shell
+ * which happens to open the same repo. Recheck again at the destructive/password boundary. */
+export function repoPromptGuard(repo: string) {
+  const owners = new Set([...sessions.get(repo)?.values() ?? []].filter(active));
+  const holds = promptHolds(repo);
+  const check = () => {
+    const now = [...sessions.get(repo)?.values() ?? []];
+    if (promptHolds(repo) === 'busy' || now.some(s => active(s) && !owners.has(s))) throw Error(t('Locked by an active Prompt'));
+  };
+  return {holds, check, async release(gone = false) { check(); await stopPrompt(repo, gone); }};
+}
+export type RepoPromptGuard = ReturnType<typeof repoPromptGuard>;
 
 /** A repo-wide deed stops every side, including a side that is still being started. */
 export async function stopPrompt(repo: string, gone = false) {
