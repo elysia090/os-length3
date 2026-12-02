@@ -139,8 +139,7 @@ export function createRoot(config: RootConfig) {
       used(url);
       return parts.map((p, k) => ({module: modules[k], bytes: p.bytes, base: p.base}));
     } catch {
-      await c.delete(url).catch(() => false);
-      gone(c, url);
+      if (await c.delete(url).catch(() => false)) gone(c, url);
       return [];
     }
   }
