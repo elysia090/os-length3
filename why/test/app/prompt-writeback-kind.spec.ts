@@ -235,3 +235,84 @@ test.describe('Prompt recovery receipts', () => {
     expect(final).toEqual({done:'newer', gone:'recreated', put:'from prompt', dir:'dir', removed:true, journals:0});
   });
 });
+
+test.describe('Prompt writeback budget', () => {
+  test('2,001 continuous one-byte saves reach IndexedDB in order and survive reload', async ({page}) => {
+    test.setTimeout(180_000);
+    await page.goto(origin + '/writeback-fixture');
+    const received = await page.evaluate(async () => {
+      const load = (path: string) => import(path);
+      const {store} = await load('/why/repo/repos.ts') as typeof import('../../repo/repos.ts');
+      const {WriteBack} = await load('/why/app/pages/bench/repo-copy.ts') as typeof import('../../app/pages/bench/repo-copy.ts');
+      await store.create('fixture', 'empty');
+      const notes: string[] = [], back = new WriteBack('fixture', 'prompt', n => notes.push(n));
+      const burst = Array.from({length:2001}, (_, i) => back.write({dirs:[],removed:[],
+        files:[{path:'same.bin', existed:i !== 0, bytes:Uint8Array.of(i % 251)}]}));
+      const countBeforeYield = Object.keys(sessionStorage).filter(k => k.startsWith('why.os.writeback.')).length;
+      return {refused:(await Promise.all(burst)).filter(r => !r.storeAccepted).length, notes, countBeforeYield};
+    });
+    await page.reload();
+    const final = await page.evaluate(async () => {
+      const load = (path: string) => import(path);
+      const {store} = await load('/why/repo/repos.ts') as typeof import('../../repo/repos.ts');
+      return [...await store.bytes('fixture', 'same.bin')];
+    });
+    expect({received, final}).toEqual({received:{refused:0, notes:[], countBeforeYield:2001}, final:[2000 % 251]});
+  });
+
+  test('a later small edit is in the reload journal before a blocked live queue drains', async ({page}) => {
+    test.setTimeout(180_000);
+    await page.goto(origin + '/writeback-fixture');
+    await page.evaluate(async () => {
+      const load = (path: string) => import(path);
+      const {store} = await load('/why/repo/repos.ts') as typeof import('../../repo/repos.ts');
+      const {WriteBack} = await load('/why/app/pages/bench/repo-copy.ts') as typeof import('../../app/pages/bench/repo-copy.ts');
+      await store.create('fixture', 'empty');
+      const back = new WriteBack('fixture', 'prompt', () => {});
+      // One genuine Mirror-shaped batch fills every resident file slot. It is still small enough
+      // to be journaled. The edit to a path IN it must follow, not replace/reorder that batch.
+      const files = Array.from({length:2000}, (_, i) => ({path:'f' + i, existed:false, bytes:Uint8Array.of(i % 251)}));
+      void back.write({dirs:[],files,removed:[]});
+      void back.write({dirs:[],files:[{path:'f0',existed:true,bytes:Uint8Array.of(219)}],removed:[]});
+    });
+    // No receipt was awaited. The replacement page opens a new real Wasm Worker over the same IDB.
+    await page.reload();
+    const result = await page.evaluate(async () => {
+      const load = (path: string) => import(path);
+      const {store} = await load('/why/repo/repos.ts') as typeof import('../../repo/repos.ts');
+      const {writeLeftBack} = await load('/why/app/pages/bench/repo-copy.ts') as typeof import('../../app/pages/bench/repo-copy.ts');
+      await writeLeftBack();
+      const files = (await store.tree('fixture', '')).map(e => e.name).sort();
+      const expected = ['README.md', ...Array.from({length:2000}, (_, i) => 'f' + i)].sort();
+      return {latest:[...await store.bytes('fixture', 'f0')], last:[...await store.bytes('fixture', 'f1999')],
+        namesMatch:files.length === expected.length && files.every((n, i) => n === expected[i]), left:Object.keys(sessionStorage).filter(k => k.startsWith('why.os.writeback.')).length};
+    });
+    expect(result).toEqual({latest:[219], last:[1999 % 251], namesMatch:true, left:0});
+  });
+
+  test('33 MiB of updates to one MiB of live data keep the newest file across a fresh Worker', async ({page}) => {
+    test.setTimeout(120_000);
+    await page.goto(origin + '/writeback-fixture');
+    const count = await page.evaluate(async () => {
+      const load = (path: string) => import(path);
+      const {store} = await load('/why/repo/repos.ts') as typeof import('../../repo/repos.ts');
+      const {WriteBack} = await load('/why/app/pages/bench/repo-copy.ts') as typeof import('../../app/pages/bench/repo-copy.ts');
+      await store.create('fixture', 'empty');
+      const back = new WriteBack('fixture', 'prompt', () => {}), b = new Uint8Array(1 << 20);
+      let saved = 0;
+      for (let i = 0; i < 33; ++i) {
+        b[0] = i; b[b.length - 1] = 255 - i;
+        if ((await back.write({dirs:[],removed:[],files:[{path:'long.bin',existed:i !== 0,bytes:b}]})).storeAccepted) ++saved;
+      }
+      return saved;
+    });
+    expect(count).toBe(33); await page.reload();
+    const file = await page.evaluate(async () => {
+      const load = (path: string) => import(path);
+      const {store} = await load('/why/repo/repos.ts') as typeof import('../../repo/repos.ts');
+      const b = await store.bytes('fixture', 'long.bin');
+      return [b.length, b[0], b[b.length - 1]];
+    });
+    expect(file).toEqual([1 << 20, 32, 223]);
+  });
+});

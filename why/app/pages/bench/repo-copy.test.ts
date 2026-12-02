@@ -130,22 +130,85 @@ test('failed writes keep their recovery journal and later writes cannot be repla
   assert.equal(skipped.length, 1);
 });
 
-test('pending writes stay bounded, and successful batches leave no journal', async (t) => {
+test('a burst exceeding the live file allowance spools complete ordered changes, not dropped paths', async t => {
   const kept = journal(t);
-  let release!: () => void, written = 0;
-  const gate = new Promise<void>((r) => { release = r; });
-  t.mock.method(store, 'put', async () => { await gate; written++; return 1; });
-  const skipped: string[] = [];
-  const copy = new WriteBack('bounded', 'shell', (s) => skipped.push(s));
-  for (let i = 0; i < 2001; i++) copy.write(changed());
-  release();
-  await settled();
-  assert.equal(written, 2000);
-  assert.equal(skipped.length, 1);
+  const sent: number[] = [], notes: string[] = [];
+  t.mock.method(store, 'put', async (_r: string, _p: string, b: Uint8Array) => { sent.push(b[0]); return 1; });
+  const back = new WriteBack('burst', 'shell', note => notes.push(note));
+  const receipts = Array.from({length: 2001}, (_, i) => back.write(changed(Uint8Array.of(i % 251))));
+  assert.equal(Object.keys(kept).length, 2001, 'the last edit must be in tab storage before JS yields');
+  assert.ok((await Promise.all(receipts)).every(r => r.storeAccepted));
+  assert.deepEqual(sent, Array.from({length: 2001}, (_, i) => i % 251));
+  assert.deepEqual(notes, []);
   assert.equal(Object.keys(kept).length, 0);
-  copy.write(changed());
-  await settled();
-  assert.equal(written, 2001);
+});
+
+test('a full live byte budget can spool a following change; another repo need not wait for it', async t => {
+  const kept = journal(t), sent: string[] = [];
+  const big = new Uint8Array(32 << 20);
+  let release!: () => void;
+  const gate = new Promise<void>(r => { release = r; });
+  t.mock.method(store, 'put', async (r: string, p: string, b: Uint8Array) => {
+    if (b === big) await gate;
+    sent.push(r + ':' + p + ':' + b.length); return 1;
+  });
+  const notes: string[] = [], back = new WriteBack('byte-burst', 'a', n => notes.push(n));
+  const first = back.write(changed(big)), second = back.write(changed(Uint8Array.of(20)));
+  assert.equal(Object.keys(kept).length, 1, 'bounded spill stores the waiting byte, not another 32 MiB');
+  const other = new WriteBack('other-burst', 'b', () => {});
+  assert.equal((await other.write(changed())).storeAccepted, true);
+  release();
+  assert.deepEqual((await Promise.all([first, second])).map(r => r.storeAccepted), [true, true]);
+  assert.deepEqual(sent, ['other-burst:same.txt:1','byte-burst:same.txt:33554432','byte-burst:same.txt:1']);
+  assert.deepEqual(notes, []);
+});
+
+test('the key-only spool is bounded too and releases its slots after draining', async t => {
+  const kept = journal(t), notes: string[] = [];
+  t.mock.method(store, 'put', async () => 1);
+  const back = new WriteBack('bounded-spill', 'shell', n => notes.push(n));
+  const first = back.write(changed(new Uint8Array(32 << 20)));
+  const pending = Array.from({length:2000}, (_, i) => back.write(changed(Uint8Array.of(i % 251))));
+  const noRoom = back.write(changed(Uint8Array.of(99)));
+  assert.equal(Object.keys(kept).length, 2000);
+  const refusal = await noRoom;
+  assert.equal(refusal.storeAccepted, false); assert.equal(refusal.journalCreated, false);
+  assert.match(notes.join(' '), /keep.*open/i);
+  assert.ok((await Promise.all([first, ...pending])).every(r => r.storeAccepted));
+  assert.ok((await back.write(changed(Uint8Array.of(99)))).storeAccepted);
+  assert.equal(Object.keys(kept).length, 0);
+});
+
+test('an exhausted physical tab journal refuses overflow honestly; explicit re-save still works', async t => {
+  const kept = journal(t), sent: number[] = [], notes: string[] = [];
+  const big = new Uint8Array(32 << 20);
+  const back = new WriteBack('spool-denied', 'shell', n => notes.push(n));
+  Object.defineProperty(globalThis, 'sessionStorage', {configurable:true, value: {
+    getItem: () => null, setItem: () => { throw Error('quota'); }, removeItem: () => {},
+  }});
+  t.mock.method(store, 'put', async (_r: string, _p: string, b: Uint8Array) => { sent.push(b.length); return 1; });
+  const first = back.write(changed(big)), second = back.write(changed(Uint8Array.of(2)));
+  assert.equal((await first).storeAccepted, true);
+  const refusal = await second;
+  assert.equal(refusal.storeAccepted, false); assert.equal(refusal.journalCreated, false);
+  assert.deepEqual(refusal.skipped, ['same.txt']); assert.match(notes.join(' '), /keep.*open/i);
+  Object.defineProperty(globalThis, 'sessionStorage', {configurable:true, value:kept});
+  assert.equal((await back.write(changed(Uint8Array.of(3)))).storeAccepted, true);
+  assert.deepEqual(sent, [big.length, 1]);
+});
+
+test('loss of a spill key cannot publish empty bytes or block a later explicit save forever', async t => {
+  const kept = journal(t), sent: number[] = [], notes: string[] = [];
+  t.mock.method(store, 'put', async (_r: string, _p: string, b: Uint8Array) => { sent.push(b[0]); return 1; });
+  const back = new WriteBack('spool-cleared', 'shell', n => notes.push(n));
+  const first = back.write(changed(new Uint8Array(32 << 20)));
+  const second = back.write(changed(Uint8Array.of(2)));
+  const [key] = Object.keys(kept); assert.ok(key); delete kept[key];
+  assert.equal((await first).storeAccepted, true);
+  assert.equal((await second).storeAccepted, false);
+  assert.match(notes.join(' '), /keep.*open/i);
+  assert.equal((await back.write(changed(Uint8Array.of(3)))).storeAccepted, true);
+  assert.deepEqual(sent, [0,3]);
 });
 
 test('recovery ordering is shared by simultaneous shells of the same repo, not unrelated repos', async (t) => {

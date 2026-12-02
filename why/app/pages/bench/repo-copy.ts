@@ -133,6 +133,28 @@ const writeQueues = new Map<string, Promise<void>>();
 function encoded(repo: string, by: string, b: Batch, journal: string): Kept {
   return {repo, by, journal, dirs: b.dirs, files: b.files.map(f => ({path: f.path, b64: base64(f.bytes)})), removed: b.removed};
 }
+function parseKept(raw: string): Kept {
+  try {
+    const k = JSON.parse(raw) as Kept;
+    if (k && typeof k.repo === 'string' && typeof k.by === 'string' && Array.isArray(k.dirs)
+      && Array.isArray(k.files) && Array.isArray(k.removed)) return k;
+  } catch { /* preserve the only copy below */ }
+  throw Error(t('Unrecognized Prompt recovery data. The original is still in this tab.'));
+}
+function unpack(k: Kept): Batch {
+  return {dirs: k.dirs, files: k.files.map(f => ({path: f.path, bytes: unbase64(f.b64)})), removed: k.removed};
+}
+const copyOut = () => t('Keep this Prompt open. Copy unsaved changes out or save them again.');
+function readSpill(key: LocalJournal, repo: string, by: string): Batch {
+  try {
+    const raw = sessionStorage.getItem(key.key);
+    if (raw !== null) {
+      const k = parseKept(raw);
+      if (k.journal === key.journal && k.repo === repo && k.by === by) return unpack(k);
+    }
+  } catch (cause) { throw Error(copyOut(), {cause}); }
+  throw Error(copyOut());
+}
 function remainder(b: Batch, skipped: string[]): Batch {
   const refused = new Set(skipped);
   return {dirs: b.dirs.filter(d => refused.has(d + '/')), files: b.files.filter(f => refused.has(f.path)),
@@ -176,17 +198,15 @@ async function writeLeft(): Promise<void> {
     throw Error(t('This tab could not check for unsaved Prompt changes.'));
   }
   // Capture both before yielding. New writes wait for this turn rather than racing our replay.
+  // A cleared journal cannot replay bytes. Clear only flags that existed at this recovery boundary;
+  // a later explicit save must not remain blocked by a key that no longer exists.
+  const seen = new Set(replayRepos);
   await Promise.allSettled([...writeQueues.values()]);
-  const seen = new Set<string>(), blocked = new Map<string, string>();
+  const blocked = new Map<string, string>();
   for (const key of keys) {
     const raw = sessionStorage.getItem(key);
     if (raw === null) continue; // An in-flight owner finished before this recovery.
-    let kept: Kept;
-    try {
-      kept = JSON.parse(raw) as Kept;
-      if (!kept || typeof kept.repo !== 'string' || typeof kept.by !== 'string' || !Array.isArray(kept.dirs)
-        || !Array.isArray(kept.files) || !Array.isArray(kept.removed)) throw Error();
-    } catch { throw Error(t('Unrecognized Prompt recovery data. The original is still in this tab.')); }
+    const kept = parseKept(raw);
     seen.add(kept.repo);
     if (blocked.has(kept.repo)) continue;
     if (!validJournal(kept.journal)) {
@@ -194,7 +214,7 @@ async function writeLeft(): Promise<void> {
       kept.journal = journalId(); sessionStorage.setItem(key, JSON.stringify(kept));
     }
     const journal = kept.journal;
-    let left: Batch = {dirs: kept.dirs, files: kept.files.map(f => ({path: f.path, bytes: unbase64(f.b64)})), removed: kept.removed};
+    let left = unpack(kept);
     let last = '';
     for (let tries = 0; ; tries++) {
       try {
@@ -238,6 +258,9 @@ export class WriteBack {
   readonly #skipped: (said: string) => void;
   /** Bound outstanding writes, not the total edits made during a session. */
   #budget = {files: LIMIT_FILES, bytes: LIMIT_BYTES};
+  // Under pressure the FIFO owns only keys, not another copy of the waiting bytes. Bound both key
+  // count and logical payload; the tab can of course refuse a journal well before either limit.
+  #spill = {batches: 0, files: 0, bytes: 0};
 
   constructor(repo: string, by: string, skipped: (said: string) => void) {
     this.#repo = repo;
@@ -254,19 +277,16 @@ export class WriteBack {
     const repo = this.#repo, by = this.#by, skipped: string[] = [];
     let excluded = 0;
     const allowed = (path: string): boolean => { if (repoPath(path)) return true; excluded++; return false; };
-    const files = c.files.filter((f) => {
+    // Apply hard per-batch limits independently from momentary queue pressure. A single
+    // oversized file is still refused even when the resident queue is empty.
+    let leftFiles = LIMIT_FILES, leftBytes = LIMIT_BYTES;
+    const files = c.files.filter(f => {
       if (!allowed(f.path)) return false;
-      if (this.#budget.files <= 0 || this.#budget.bytes < f.bytes.length) return !skipped.push(f.path);
-      this.#budget.files--;
-      this.#budget.bytes -= f.bytes.length;
+      if (leftFiles === 0 || leftBytes < f.bytes.length) { skipped.push(f.path); return false; }
+      leftFiles--; leftBytes -= f.bytes.length;
       return true;
     });
-    const reservedBytes = files.reduce((n, f) => n + f.bytes.length, 0);
-    const release = (): void => {
-      this.#budget.files += files.length;
-      this.#budget.bytes += reservedBytes;
-    };
-    let batch: Batch = {dirs: c.dirs.filter(allowed), files, removed: c.removed.filter(allowed)};
+    let batch: Batch | null = {dirs: c.dirs.filter(allowed), files, removed: c.removed.filter(allowed)};
     if (skipped.length && c.removed.length) {
       const roots = replacements(c), blocked = new Set<string>();
       for (const p of skipped) { const root = under(roots, p); if (root) blocked.add(root); }
@@ -280,33 +300,57 @@ export class WriteBack {
     // An earlier failed write can be retried without a reload. Start that recovery
     // before creating this key so it cannot also consume this queued request.
     const recovery = leftBack ?? (replayRepos.has(repo) ? writeLeftBack() : null);
-    let kept: LocalJournal | null;
-    try { kept = keep(repo, by, batch); }
-    catch (error) { release(); throw error; } // Not accepted into the repo queue.
+    const hardRefusal = skipped.length > 0;
+    const count = batch.files.length, bytes = batch.files.reduce((n, f) => n + f.bytes.length, 0);
+    // After the first spill, keep following items on disk until this FIFO drains. Thus the current
+    // spill decodes only after all earlier resident reservations were returned, not beside 32 MiB
+    // of newly reserved later writes. The key is assigned NOW, before yielding or returning.
+    const spill = this.#spill.batches > 0 || count > this.#budget.files || bytes > this.#budget.bytes;
+    const room = !spill || (this.#spill.batches < LIMIT_FILES && this.#spill.files + count <= LIMIT_FILES
+      && this.#spill.bytes + bytes <= LIMIT_BYTES);
+    const kept = room ? keep(repo, by, batch) : null;
+    if (spill && !kept) {
+      for (const d of batch.dirs) skipped.push(d + '/');
+      for (const f of batch.files) skipped.push(f.path);
+      for (const p of batch.removed) skipped.push(p);
+      const receipt: WriteReceipt = {storeAccepted: false, excluded, skipped, journalCreated: false};
+      try { this.#skipped(t('Failed to sync back to repo: {list}', {list: skipped.slice(0, 5).join(', ')}) + ' ' + copyOut()); }
+      catch (error) { receipt.notificationFailure = error; }
+      return Promise.resolve(receipt);
+    }
+    if (spill) {
+      this.#spill.batches++; this.#spill.files += count; this.#spill.bytes += bytes;
+      batch = null; // The queued closure must not retain the guest's byte views.
+    } else { this.#budget.files -= count; this.#budget.bytes -= bytes; }
     const queue = (writeQueues.get(repo) ?? Promise.resolve()).then(async () => {
       if (recovery) await recovery.catch(() => {}); // A blocked *other* repo is not this one's failure.
       if (replayRepos.has(repo)) {
         throw Error(t('Earlier Prompt changes in {repo} are waiting to be saved.', {repo}));
       }
+      const current = batch ?? readSpill(kept!, repo, by);
       const failed: string[] = [];
-      try { await writeBatch(repo, by, batch, failed, kept ? {journal: kept.journal} : undefined); }
+      try { await writeBatch(repo, by, current, failed, kept ? {journal: kept.journal} : undefined); }
       finally { skipped.push(...failed); }
       if (!kept) return;
       if (failed.length) {
         replayRepos.add(repo);
-        checkpoint(kept.key, repo, by, remainder(batch, failed), kept.journal);
+        checkpoint(kept.key, repo, by, remainder(current, failed), kept.journal);
       } else unkeep(kept.key, kept.journal);
     });
     writeQueues.set(repo, queue);
     const finish = (failure?: {error: unknown}): WriteReceipt => {
-      release();
+      if (spill) { this.#spill.batches--; this.#spill.files -= count; this.#spill.bytes -= bytes; }
+      else { this.#budget.files += count; this.#budget.bytes += bytes; }
       if (writeQueues.get(repo) === queue) writeQueues.delete(repo);
       if (failure && kept) replayRepos.add(repo); // Unknown partial progress must not erase recovery.
       const result: WriteReceipt = {storeAccepted: !failure && !skipped.length, excluded,
         skipped, journalCreated: kept !== null, ...(failure ? {failure: failure.error} : {})};
       try {
         if (failure) this.#skipped(t('Failed to sync back to repo: {list}', {list: String(failure.error)}));
-        else if (skipped.length) this.#skipped(t('Failed to sync back to repo: {list}', {list: `${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? ' …' : ''}`}));
+        else if (skipped.length) {
+          const list = skipped.slice(0, 5).join(', ') + (skipped.length > 5 ? ' …' : '');
+          this.#skipped(t('Failed to sync back to repo: {list}', {list}) + (hardRefusal || !kept ? ' ' + copyOut() : ''));
+        }
       } catch (error) { result.notificationFailure = error; }
       return result;
     };

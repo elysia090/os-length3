@@ -256,6 +256,7 @@ export default {
   'This tab could not check for unsaved Prompt changes.': 'このタブの Prompt に未保存の変更があるか確認できませんでした。',
   'Unrecognized Prompt recovery data. The original is still in this tab.': 'Prompt の復元データを読み取れません。元データはこのタブに残っています。',
   'Retry saving': '保存を再試行',
+  'Keep this Prompt open. Copy unsaved changes out or save them again.': 'この Prompt を開いたまま、未保存の変更をコピーして取り出すか、もう一度保存してください。',
   'Failed to sync back to repo: {list}': 'repo に反映されなかった項目：{list}',
   'Exited with code {code}': '終了しました（終了コード：{code}）',
   'Halted: {message}': '停止しました：{message}',
