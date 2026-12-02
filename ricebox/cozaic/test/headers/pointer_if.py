@@ -248,14 +248,14 @@ macro=b'#define VIEW p\n'+pre+b'if (!VIEW@) return 1u; return 2u; }\n'
 admit('expanded-name',{'unit.c':macro.replace(b'@',b'')},prior=old_at(macro))
 assert blobs['direct']==blobs['quoted-crlf']==blobs['expanded-name']
 
-tail=b'  if (!p) p = page(name, "en", &n)'
-assert words.count(tail)==1
-reject('actual-words-of',words.replace(tail,tail+b'@',1),assign,
+# pointer_assign.py separately archives the exact newer :12:35
+# failures on both of these bodies against the immediate predecessor.
+assert words.count(b'p[e]')==1
+reject('actual-words-of',words.replace(b'p[e]',b'p@[e]',1),integer,
        prior=at(12,9),raw=True,gcc_status=0)
 next_only=words.replace(b'  if (!p) p = page',b'  if (!0) p = page',1)
-m=tail.replace(b'!p',b'!0')
-reject('diagnostic-only-next-assignment',next_only.replace(m,m+b'@',1),assign,
-       same=True,raw=True,gcc_status=0)
+reject('diagnostic-only-next-assignment',next_only.replace(b'p[e]',b'p@[e]',1),integer,
+       prior=at(12,35,assign),raw=True,gcc_status=0)
 for label,s,why,g in (
     ('whole-parenthesized',pre+b'if ((!p@)) return 1u; return 2u; }\n',integer,0),
     ('parenthesized-operand',pre+b'if (!(p)@) return 1u; return 2u; }\n',integer,0),
@@ -446,7 +446,7 @@ for epoch,edit in ((1700000001,True),(1700000003,False)):
     assert read(fixture,'unit.d')==make_dep and read(fixture,'local/word.h')==word
     assert read(fixture,'pressure.o')==blobs['pressure'] and read(fixture,'control.o')==hold
 record=dict(fixtures=len(rows),rejects=sum('error' in r for r in rows),tokens=pp_counts['word-route'],
-    untouchedWordHeader=digest(word),wordsOfFirst='12:35',mixedNativeLinks=36,nativeElfTypes={'dyn':18,'exec':18},
+    untouchedWordHeader=digest(word),wordsOfFirst='17:22',mixedNativeLinks=36,nativeElfTypes={'dyn':18,'exec':18},
     mappedHighLinks=6,wrongWidthExit=73,wrongDemandExit=93,workerLinks=len(links),
     selectiveMake=True,sourceUbTrap=True,objects={k:digest(v) for k,v in blobs.items()},
     runtime=want.decode().strip(),highRuntime=want_high.decode().strip(),decoded=decoded)

@@ -7463,3 +7463,80 @@ Native file grows 72 bytes; the .rodata, .data, .bss and token/AST
 array sizes are unchanged, as is the 61-page Worker import/export
 contract. The linked
 compiler has real added root guards; these sizes are not timings.
+
+## Discarded mutable byte local rebinding
+
+Otter's unchanged `if (!p) p = page(name, "en", &n);` uses
+an earlier initialized automatic mutable byte pointer and an already
+declared exact pointer result. This is one ordinary discarded statement,
+not general pointer assignment expression support. Its bare named
+destination has no runtime address-computation or old-value-read
+requirement, even if the ordinary RHS itself does read its old value.
+C17's exact-compatible assignment conversion is identity; the store
+is sequenced after operand value computations. The real semicolon
+is consumed before any new emission. An already typed null returned
+by a legitimate peer is a value, not a new null-literal conversion.
+
+**Scope and compiler work.** In the incumbent post-parse model the
+same exact nominal carrier can denote a formal or an automatic slot.
+One has no admission here. A grouped left root can have the same
+leaf, and a legacy postincrement comma item can use the same
+statement mode. The two preceding in-bounds token kind tests
+distinguish those cases without a new grammar traversal: the leaf
+ends in an identifier and no consumed comma precedes that target.
+The new statement also needs exact type on both operands, no earlier
+error, a live unmarked local leaf, and a real semicolon. Under the
+current callers, recursive operands/call arguments do not inherit
+the statement mode. The maintained root is an unattached variable
+row, retagged with the existing slot and RHS child. It cannot create
+an assignment value or reach generic writable/address lowering.
+Reusing the original occurrence lookup, tokens, leaf and transfer
+attains zero added name resolutions, raw source passes or auxiliary
+AST rows for this effect; none can be negative. The guard observations,
+temporary operator ordinal and retagging are real work. This is a
+representation/resource bound, not a compiler instruction or
+elapsed-time lower bound.
+
+**Fixed target frame.** The RHS runs once, with its old ABI and
+effect ordering, yielding full RAX. The left home has not escaped
+and is fixed relative to the current RBP. Legitimate reentry gives
+a different frame; it cannot modify the original binding. Choosing
+different legitimate same-content pointer objects, including one
+with low dword zero and nonzero upper bits, distinguishes the full
+address from truncation or the unchanged old slot. In the current
+canonical register/home model, with no retained alternative copy and
+the obligation to observe the exact new home later, at least one
+full-width update is needed. Existing `48 89 85 disp32` satisfies it
+with one seven-byte instruction and no additional target address
+calculation, spill, pointee observation, or relocation. Smaller
+displacements can have four-byte encodings in another policy;
+changing the common store is not this slice. Caller setup and
+current or later reads of any value are counted separately. There
+is no global code-size/ISA or wall-time claim.
+
+Replay `test/headers/pointer_assign.py` and
+`POINTER_ASSIGN_ORACLE_ARTIFACTS` (README) for the pristine whole
+`word.h` with the authentic four-line Otter fallback prefix and an
+authored typed in-memory peer. Observe selected/skipped provider
+effects, old versus new identity, reentry and nearest home, padded
+lowering, and preserved bytes on early failed requests. The independent
+strict C17 GCC oracle links both true ET_DYN and true ET_EXEC (checked
+in ELF; bare `-no-pie` is insufficient for this pinned GCC).
+A real 48-byte RW segment at 0x100000000 makes width observable.
+Make edit/revert, actual Chrome Worker/UBSan and independent
+wrong-store/double-RHS controls exercise the distinct requirements.
+The original complete excerpt's archived `12:35` refusal advances
+to the unsupported byte-subscript at `17:22` with no .o/.d. Its
+old diagnostics and old owned bytes still replay. This tests the
+real fallback, not all of Otter, C4 or C17.
+
+In the linked pinned compiler, native .text is 148751 to 149487 bytes
+(+736), .rodata +8 and the executable size is unchanged. Wasm CODE
+and file size both grow by 671 bytes. Compiler AST/token storage and
+the Wasm 61 pages, 22 exports, zero imports are unchanged. Native
+`expression_in` reserves 0x28 rather than 0x18 prologue bytes with
+the same six saved registers; `expr_stmt` stays at 0x18. The shipped
+Wasm has one extra declared i32 local in each of those two functions;
+the two lookbehinds and retag are present in linked code, not inferred
+from source alone. These are actual static costs and layout facts,
+not measurements of elapsed time or RSS.

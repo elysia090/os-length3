@@ -852,7 +852,7 @@ static U32 declarations(void){
 }
 
 enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE,A_MEMBER,A_PAIR,A_CAST,A_CONST64,
-       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED,A_BYTE_OFFSET,A_CLZLL,A_BYTE_STEP,A_CHAR_BYTE,A_CTZLL,A_STRING,A_CALLBACK,A_WORD_ADDRESS };
+       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED,A_BYTE_OFFSET,A_CLZLL,A_BYTE_STEP,A_CHAR_BYTE,A_CTZLL,A_STRING,A_CALLBACK,A_WORD_ADDRESS,A_MUTABLE_ASSIGN };
 typedef struct {U32 kind,ty,op,ast1,ast2,ast3,value,narg,args[LIM_ARGS];} N;
 static N ast[LIM_AST];
 static U32 na;
@@ -1329,7 +1329,8 @@ static U32 expression_in(Build*x,U32 min,U32 context){
     if(++count_depth>LIM_DEPTH){fail(tok[pos].offset,"expression nesting too deep");--count_depth;return 0;}
     U32 n=unary_in(x,context);
     while(!errmsg){
-        U32 k=cur(),p=prec(k);if(!p||p<min)break;++pos;
+        U32 k=cur(),p=prec(k);if(!p||p<min)break;
+        const U32 site=pos++;
         if(k=='?'){
             integer_scalar(n);
             U32 a=expression(x,1);need(':',"expected : in conditional");U32 b=expression(x,p);
@@ -1354,7 +1355,7 @@ static U32 expression_in(Build*x,U32 min,U32 context){
         }
         U32 b=expression(x,p+(p!=1));
         if(p==1){
-            const N *lhs=ast+n;
+            N *lhs=ast+n;
             const U32 ty=lhs->ty;
             if(k==T_ADD_EQ&&!errmsg&&n&&b&&ty==TY_PCONST_UCHAR&&
                lhs->kind==A_VAR&&!lhs->op&&
@@ -1366,6 +1367,15 @@ static U32 expression_in(Build*x,U32 min,U32 context){
                  * private binding, not expose a writable pointer.
                  * LOWER-BOUND.md, Aligned byte cursors. */
                 if(formal||local){n=byte_step(n,ast[b].value);break;}
+            }
+            if(k=='='&&context==STATEMENT_ROOT&&!errmsg&&n&&b&&ty==TY_PUCHAR&&
+               ast[b].ty==ty&&lhs->kind==A_VAR&&!lhs->op&&lhs->value>=x->f->nparam&&
+               cur()==';'&&site>=2u&&tok[site-1].kind==T_ID&&tok[site-2].kind!=','){
+                /* The resolved leaf is live. Its ID ends a bare target;
+                 * a preceding comma means the old char-step item. Reuse
+                 * this unattached row without making an assignment value.
+                 * LOWER-BOUND.md, Discarded mutable byte local rebinding. */
+                lhs->kind=A_MUTABLE_ASSIGN;lhs->ty=TY_VOID;lhs->ast1=b;break;
             }
             if(!writable(n))fail(tok[pos].offset,"assignment needs a writable lvalue");
             if(agg(ty)&&k!='=')fail(tok[pos].offset,"compound assignment only for integers");
@@ -1945,6 +1955,17 @@ static void expr_stmt(Build*x,Buf*b,enum Discarded mode){
     const int statement_end=mode==DISCARD_STATEMENT;
     const U32 root=statement_end?STATEMENT_ROOT:mode==DISCARD_FOR_UPDATE?FOR_UPDATE_ROOT:NO_TYPE;
     na=0;U32 n=expression_in(x,1,root);
+    if(statement_end&&n&&ast[n].kind==A_MUTABLE_ASSIGN){
+        const N *effect=ast+n;
+        need(';',"expected ; after expression");
+        if(errmsg)return;
+        /* The fixed home does not need an address or spill across the
+         * RHS. Keep the old value live until its exact result is in RAX.
+         * LOWER-BOUND.md, Discarded mutable byte local rebinding. */
+        emit_as(x,b,effect->ast1,TY_PUCHAR,1,0);
+        if(!errmsg)frame_store(b,0,x->v[effect->value].offset,8u);
+        return;
+    }
     if(n&&ast[n].kind==A_BYTE_STEP){
         if(!statement_end){emit_byte_step(x,b,ast[n].value,ast[n].op);return;}
         if(ast[n].op){

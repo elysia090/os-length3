@@ -236,6 +236,10 @@ python3 ricebox/cozaic/test/headers/pointer_if.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-pointer-if/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
   --results "$out/pointer-if"
+python3 ricebox/cozaic/test/headers/pointer_assign.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-pointer-assign/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
+  --results "$out/pointer-assign"
 python3 ricebox/cozaic/test/headers/ld64_copy.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-ld64-copy/cozaic \
   --ld32-baseline /path/to/pre-ld32-copy/cozaic \
@@ -284,6 +288,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   MUTABLE_LOCAL_ORACLE_ARTIFACTS="$out/mutable-local" \
   POINTER_CHOICE_ORACLE_ARTIFACTS="$out/pointer-choice" \
   POINTER_IF_ORACLE_ARTIFACTS="$out/pointer-if" \
+  POINTER_ASSIGN_ORACLE_ARTIFACTS="$out/pointer-assign" \
   LD64_COPY_ORACLE_ARTIFACTS="$out/ld64-copy" \
   LP64_LONG_LONG_ORACLE_ARTIFACTS="$out/lp64-long-long" \
   LP64_UNARY_ORACLE_ARTIFACTS="$out/lp64-unary-sign" \
@@ -455,6 +460,18 @@ rank or conversion. A native caller can supply a real pointer or null for
 forwarding. Outside the scoped byte cases below, there is no pointer
 literal, standalone dereference or arithmetic, comparison, assignment,
 other pointer declarator or pointer result.
+
+An initialized automatic mutable unsigned-char pointer may be rebound
+by one complete standalone `ID = E;` statement, where the bare name
+is not a formal and the existing RHS produces the same exact pointer
+type. Evaluate the RHS once, then update only that binding. No pointer
+value is exposed by the assignment; grouped targets, assignments
+inside another expression, comma lists, loop headers, pointer casts,
+pointee writes and implicit null or qualification conversions stay
+outside this slice. A legitimate already typed null value can be
+transported just like another exact value. Otter's real page fallback
+now reaches its next independent byte-subscript refusal, not a
+successful whole-`words_of` object.
 
 A direct positional argument may add an exact `unsigned int` or
 signed `long` byte offset to a bound const or mutable unsigned-char

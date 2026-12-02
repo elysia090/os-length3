@@ -150,7 +150,7 @@ def old_failure(d,expect):
     assert r.stderr==expect and not r.stdout,(d,r.stderr,expect)
     write(d,{'old.err':r.stderr})
 
-def admit(name,files,*,prior=None,unchanged=False,ref_obj=False,origin=None):
+def admit(name,files,*,prior=None,unchanged=False,ref_obj=False,origin=None,gcc_syntax_args=()):
     d=out/name;write(d,files)
     pp,count=preprocessed(d)
     if prior:
@@ -170,7 +170,7 @@ def admit(name,files,*,prior=None,unchanged=False,ref_obj=False,origin=None):
             run([*ref,f'-O{opt}','-fPIE','-MMD','-MT','unit.o','-MF','gcc.d','-c','unit.c','-o',f'gcc{opt}.o'],d)
             assert read(d,'gcc.d')==dep
     else:
-        run([*ref,'-fsyntax-only','unit.c'],d)
+        run([*ref,*gcc_syntax_args,'-fsyntax-only','unit.c'],d)
     row=dict(name=name,inputs=list(files),pp='unit.i',object='unit.o')
     if origin:
         phrase,source,line,col=origin
@@ -232,7 +232,7 @@ admit('reused-home',{'unit.c':b'void see(unsigned char *);\n'
                               b'unsigned char *p=q;return p;}\n'},
       prior=incumbent(2,37))
 assert words.count(b' : 0;')==1
-reject('actual-words-of',words.replace(b'  if (!p) p = page(name, "en", &n)',b'  if (!p) p = page(name, "en", &n)@',1),'assignment needs a writable lvalue',
+reject('actual-words-of',words.replace(b'p[e]',b'p@[e]',1),'expected an integer value',
        prior=incumbent(11,3),raw=True,gcc_status=0)
 old_exact=(
  ('without-init',b'void f(void){@unsigned char *p;}\n',narrow),
@@ -288,15 +288,18 @@ for name,s,why,p in init_cases:
 # Keep the original exact crossing as a positive; pointer_choice.py archives
 # the prior 11:40 gate and its small exact conditional counterpart.
 admit('conditional',{'unit.c':prefix+b'1?q:0;}\n'},prior=incumbent(1,26))
+# The exact later assignment refusal is archived by pointer_assign.py.
+# These same bytes now rebind the already initialized named home.
+admit('assignment',{'unit.c':prefix+b'q;p=q;}\n'},prior=incumbent(1,26),
+      gcc_syntax_args=('-Wno-unused-but-set-variable',))
 uses=(
- ('assignment',b'p=q@;}', 'assignment needs a writable lvalue'),
  ('truth',b'if(p@)return;}',integer),
  ('bytes',b'@*p=1u;}',expr),
  ('discard',b'p@;}','unsigned char * values may only be forwarded or used in fixed stores'),
  ('change',b'p@++;}','increment needs a writable scalar lvalue'),
 )
 for name,s,why in uses:
-    reject(name,prefix+b'q;'+s+b'\n',why,prior=incumbent(1,26),raw=name in {'assignment','truth'})
+    reject(name,prefix+b'q;'+s+b'\n',why,prior=incumbent(1,26),raw=name=='truth')
 reject('index',b'unsigned char *f(unsigned char *q){unsigned char *p=q;return p@[0u];}\n',
        'expected ; after return',prior=incumbent(1,36))
 reject('const-target',b'void take(const unsigned char *);\n'+prefix+b'q;take(p@);}\n',
@@ -414,7 +417,7 @@ for epoch,edit in ((1700000001,True),(1700000003,False)):
     assert read(fixture,'unit.d')==make_dep and read(fixture,'local/word.h')==word
     assert read(fixture,'pressure.o')==blobs['pressure'] and read(fixture,'control.o')==hold
 record=dict(fixtures=len(rows),rejects=sum('error' in row for row in rows),
-    tokens=pp_counts['word-route'],untouchedWordHeader=digest(word),wordsOfFirst='12:35',
+    tokens=pp_counts['word-route'],untouchedWordHeader=digest(word),wordsOfFirst='17:22',
     mixedNativeLinks=36,workerLinks=len(links),selectiveMake=True,wrongTagExit=12,
     exactOldFences=len(old_exact)+1,sourceUbTrap=True,objects={k:digest(v) for k,v in blobs.items()},
     runtime=want.decode().strip(),decoded=decoded)

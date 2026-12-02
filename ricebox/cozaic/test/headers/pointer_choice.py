@@ -243,7 +243,7 @@ wrong=unit.replace(b'ja = mode;',b'ja = mode == 0;')
 assert wrong!=unit
 admit('wrong-selection',{'unit.c':wrong,**opts},prior=at(10,40),ref_obj=True)
 
-reject('actual-words-of',words.replace(b'  if (!p) p = page(name, "en", &n)',b'  if (!p) p = page(name, "en", &n)@',1),'assignment needs a writable lvalue',
+reject('actual-words-of',words.replace(b'p[e]',b'p@[e]',1),'expected an integer value',
        prior=at(11,40),raw=True,gcc_status=0)
 for name,expr,args,status in (
     ('two-pointers',b'c ? s : v@',b'int c, unsigned char *s, unsigned char *v',0),
@@ -427,7 +427,7 @@ for epoch,edit in ((1700000001,True),(1700000003,False)):
     assert read(fixture,'unit.d')==make_dep and read(fixture,'local/word.h')==word
     assert read(fixture,'reverse.o')==blobs['reverse'] and read(fixture,'control.o')==hold
 record=dict(fixtures=len(rows),rejects=sum('error' in row for row in rows),tokens=pp_counts['word-route'],
-    untouchedWordHeader=digest(word),wordsOfFirst='12:35',mixedNativeLinks=36,workerLinks=len(links),
+    untouchedWordHeader=digest(word),wordsOfFirst='17:22',mixedNativeLinks=36,workerLinks=len(links),
     selectiveMake=True,wrongSelectionExit=31,wrongWideExit=33,payloadRankOriented=12,
     sourceUbTrap=True,objects={k:digest(v) for k,v in blobs.items()},runtime=want.decode().strip(),decoded=decoded)
 for n,v in (('manifest',rows),('native',record),('links',links),('raw',raw_rows)):
