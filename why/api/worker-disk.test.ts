@@ -18,7 +18,7 @@ const make = new Function('state', `
   const locked = f => f();
   const current = async () => { state.reloads++; if (state.noDb) return null; seen = state.generation; state.memory = state.disk; return {}; };
   const readInRepos = async () => {};
-  const run = async (name) => { state.observed.push(state.memory); if (name === 'write' || name === 'state_set') { state.memory = 'changed'; state.dirty = true; } return {ok: state.memory}; };
+  const run = async (name) => { state.observed.push(state.memory); if (name === 'repo_replace_kind' && state.partial) { state.memory = 'staged'; state.dirty = true; return {error: 'cannot install'}; } if (name === 'write' || name === 'state_set') { state.memory = 'changed'; state.dirty = true; } return {ok: state.memory}; };
   const keep = async () => { if (state.failWrite) { state.failWrite = false; throw new Error('commit failed'); } state.disk = state.memory; state.generation++; };
   const read = async () => { throw new Error('not used'); };
   ${code}
@@ -53,4 +53,26 @@ test('single and batched Home writes require durable storage before even changin
   assert.deepEqual(await worker.call('state_set', {}), {ok: 'changed'});
   assert.equal(state.disk, 'changed');
   assert.equal(state.generation, 1);
+});
+
+test('single and batched Prompt replacements never erase an original on a temporary filesystem', async () => {
+  const state = {memory: 'old', disk: 'old', generation: 0, reloads: 0, dirty: false, noDb: true, observed: []};
+  const worker = make(state);
+  assert.match((await worker.call('repo_replace_kind', {})).error, /IndexedDB/);
+  const [denied, read] = await worker.calls([{name: 'repo_replace_kind'}, {name: 'read'}]);
+  assert.match(denied.error, /IndexedDB/);
+  assert.equal(read.ok, 'old');
+  assert.deepEqual(state.observed, ['old']); // Only the read reached the core.
+  assert.equal(state.disk, 'old');
+  assert.equal(state.dirty, false);
+});
+
+
+test('a rejected staged replacement is discarded, not persisted as a partial filesystem', async () => {
+  const state = {memory: 'old', disk: 'old', generation: 0, reloads: 0, dirty: false, partial: true, observed: []};
+  const worker = make(state);
+  assert.match((await worker.call('repo_replace_kind', {})).error, /cannot install/);
+  assert.equal(worker.seen(), -1);
+  assert.equal(state.disk, 'old');
+  assert.equal(state.generation, 0);
 });

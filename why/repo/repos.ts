@@ -35,7 +35,11 @@ export type Template = string;
  */
 export const EDIT_LIMIT = 256 * 1024;
 
+export interface Replacement { previous: string[]; dirs: string[]; files: {path: string; bytes: Uint8Array}[] }
+
 export interface RepoStore {
+  /** One wholly staged file↔folder replacement; names in shape are relative to path. */
+  replaceKind(repo: string, path: string, shape: Replacement): Promise<void>;
   /** Each repo with its size and when it last changed, as last counted; `fresh`: each walked now to say so. */
   list(fresh?: boolean): Promise<RepoSummary[]>;
   /** The repos' names, in order, and nothing walked: what only names them, or looks for one, asks. */
@@ -98,6 +102,9 @@ export function validName(name: string): boolean {
 }
 
 class CoreStore implements RepoStore {
+  replaceKind(repo: string, path: string, shape: Replacement) {
+    return core<void>('repo_replace_kind', {repo, path, shape: {previous: shape.previous, dirs: shape.dirs, files: shape.files.map(f => [f.path, base64(f.bytes)])}});
+  }
   list(fresh = false) { return core<RepoSummary[]>('repo_list', {fresh}); }
   names() { return core<string[]>('repo_names'); }
   create(name: string, template: Template) { return core<RepoSummary>('repo_create', {name, template}); }
@@ -205,6 +212,11 @@ export class Observed implements RepoStore {
     const n = await this.inner.put(repo, path, bytes);
     await this.made(repo, path, by);
     return n;
+  }
+  async replaceKind(repo: string, path: string, shape: Replacement, by?: string) {
+    await this.inner.replaceKind(repo, path, shape);
+    this.tell({repo, path, what: 'removed', by});
+    await this.made(repo, path, by);
   }
   async mkdir(repo: string, path: string, by?: string) {
     await this.inner.mkdir(repo, path);

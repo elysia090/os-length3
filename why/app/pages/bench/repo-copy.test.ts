@@ -248,3 +248,21 @@ test('unexpected partial failure and blocked successor return outcomes without r
   assert.equal((await copy.write(changed())).storeAccepted, true);
   assert.deepEqual(calls, ['first', 'second', 'same.txt']);
 });
+
+test('an over-budget replacement never becomes a deletion or partial tree in a journal', async t => {
+  const kept = journal(t), touched: string[] = [];
+  for (const name of ['replaceKind', 'put', 'mkdir', 'remove'] as const) {
+    t.mock.method(store, name, async (_repo: string, path: string) => { touched.push(path); });
+  }
+  const bytes = new Uint8Array((32 << 20) + 1);
+  const copy = new WriteBack('over-budget-kind', 'shell', () => {});
+  const empty = new Uint8Array();
+  const result = await copy.write({dirs: ['as-dir'], files: [
+    {path: 'as-file', bytes, existed: false}, {path: 'as-dir/huge', bytes, existed: false},
+    {path: 'as-dir/small', bytes: empty, existed: false}, {path: 'ordinary', bytes: empty, existed: false},
+  ], removed: ['as-file', 'as-file/old', 'as-dir']});
+  assert.equal(result.storeAccepted, false);
+  assert.ok(result.skipped.includes('as-file') && result.skipped.includes('as-dir'));
+  assert.deepEqual(touched, ['ordinary']);
+  assert.deepEqual(Object.keys(kept), []);
+});

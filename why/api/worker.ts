@@ -390,10 +390,13 @@ async function persist(db: IDBDatabase | null, answer: Answer): Promise<Answer> 
   return answer;
 }
 
-/** A Home state acknowledgement lets the page discard its last persistent copy. */
+/** Do not acknowledge a recoverable Home or Prompt write on temporary memory alone. */
 async function writeBack(db: IDBDatabase | null, name: string, args: unknown): Promise<Answer> {
   if (!db && name === 'state_set') return {error: 'The browser cannot save Home state without IndexedDB'};
+  if (!db && name === 'repo_replace_kind') return {error: 'The browser cannot save a Prompt replacement without IndexedDB'};
   const answer = await run(name, args);
+  // No intermediate filesystem changes from a rejected staged replacement may become durable.
+  if (name === 'repo_replace_kind' && 'error' in answer && fs.dirty) { seen = -1; return answer; }
   // Other operations can still use a temporary filesystem. Do not suddenly
   // restore over such a write if storage returns: that tab remains temporary.
   if (!db && fs.dirty && !READS.has(name)) database = Promise.resolve(null);

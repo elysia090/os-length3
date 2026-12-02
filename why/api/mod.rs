@@ -21,7 +21,7 @@ pub const READ_LIMIT: u64 = 256 * 1024;
 
 /// The commands that write a repo's files or Home's state: a host runs them in the order the page sent them
 /// (the app on its window's thread), never side by side with each other.
-pub const WRITES: &[&str] = &["repo_create", "repo_write", "repo_put", "repo_add", "repo_mkdir", "repo_remove", "repo_move", "repo_rename",
+pub const WRITES: &[&str] = &["repo_create", "repo_write", "repo_put", "repo_replace_kind", "repo_add", "repo_mkdir", "repo_remove", "repo_move", "repo_rename",
     "repo_delete", "state_set", "dotfile_set", "dotfiles_take"];
 
 /// The answer as a host passes it on: `{"ok": …}` or `{"error": "…"}`.

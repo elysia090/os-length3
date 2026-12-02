@@ -8,6 +8,9 @@ use std::path::{Component, Path, PathBuf};
 
 
 pub use crate::Result;
+#[path = "replace-kind.rs"]
+mod replace_kind;
+pub use replace_kind::Shape;
 use crate::{repo::issues, repo::templates, tr};
 use crate::text::i18n::io_error;
 use crate::text::names::{is_git_name, valid_name};

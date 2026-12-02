@@ -54,11 +54,57 @@ interface Changes { dirs: string[]; files: {path: string; bytes: Uint8Array; exi
 /** A batch as it is written: the folders made, the files put, the paths removed. */
 interface Batch { dirs: string[]; files: {path: string; bytes: Uint8Array}[]; removed: string[] }
 
-/** `b` written to the repo `repo` as `by`, in its order; each path that could not be is pushed to `skipped`. */
+/** Mirror describes a change of kind as both created and removed at the same path.
+ * Group its whole subtree, including the inventory of old children the Mirror saw. */
+function replacements(b: Batch): Set<string> {
+  const roots = new Set<string>();
+  if (!b.removed.length) return roots;
+  const gone = new Set(b.removed);
+  for (const p of b.dirs) if (gone.has(p) && repoPath(p)) roots.add(p);
+  for (const f of b.files) if (gone.has(f.path) && repoPath(f.path)) roots.add(f.path);
+  return roots;
+}
+function under(roots: Set<string>, path: string): string | undefined {
+  if (!roots.size) return;
+  let slash = path.indexOf('/');
+  while (slash >= 0) {
+    const part = path.slice(0, slash);
+    if (roots.has(part)) return part;
+    slash = path.indexOf('/', slash + 1);
+  }
+  return roots.has(path) ? path : undefined;
+}
+
+/** Unrelated paths keep their normal ordering. A replacement is staged as one store operation;
+ * never perform its removal alone, even after a partial failure or a journal replay. */
 async function writeBatch(repo: string, by: string, b: Batch, skipped: string[]) {
-  for (const d of b.dirs.filter(repoPath)) await store.mkdir(repo, d, by).catch(() => skipped.push(`${d}/`));
-  for (const f of b.files.filter((f) => repoPath(f.path))) await store.put(repo, f.path, f.bytes, by).catch(() => skipped.push(f.path));
-  for (const r of b.removed.filter(repoPath)) await store.remove(repo, r, by).catch(() => skipped.push(r));
+  const roots = replacements(b), groups = new Map<string, Batch>();
+  const group = (p: string) => {
+    const r = under(roots, p);
+    if (!r) return;
+    if (!groups.has(r)) groups.set(r, {dirs: [], files: [], removed: []});
+    return groups.get(r)!;
+  };
+  for (const d of b.dirs.filter(repoPath)) {
+    const g = group(d);
+    if (g) g.dirs.push(d); else await store.mkdir(repo, d, by).catch(() => skipped.push(`${d}/`));
+  }
+  for (const f of b.files.filter(f => repoPath(f.path))) {
+    const g = group(f.path);
+    if (g) g.files.push(f); else await store.put(repo, f.path, f.bytes, by).catch(() => skipped.push(f.path));
+  }
+  for (const r of b.removed.filter(repoPath)) {
+    const g = group(r);
+    if (g) g.removed.push(r); else await store.remove(repo, r, by).catch(() => skipped.push(r));
+  }
+  for (const [root, g] of groups) {
+    const rel = (path: string) => path === root ? '' : path.slice(root.length + 1);
+    try { await store.replaceKind(repo, root, {previous: g.removed.map(rel), dirs: g.dirs.map(rel), files: g.files.map(f => ({path: rel(f.path), bytes: f.bytes}))}, by); }
+    catch {
+      // All operands stay together when writeLeftBack narrows a failed batch.
+      skipped.push(...g.dirs.map(d => d + '/'), ...g.files.map(f => f.path), ...g.removed);
+    }
+  }
 }
 
 // Each batch is kept in this tab's storage as it comes (a synchronous write) until the store has it: a page reloaded
@@ -164,7 +210,17 @@ export class WriteBack {
       this.#budget.files += files.length;
       this.#budget.bytes += reservedBytes;
     };
-    const batch = {dirs: c.dirs.filter(allowed), files, removed: c.removed.filter(allowed)};
+    let batch: Batch = {dirs: c.dirs.filter(allowed), files, removed: c.removed.filter(allowed)};
+    if (skipped.length && c.removed.length) {
+      const roots = replacements(c), blocked = new Set<string>();
+      for (const p of skipped) { const root = under(roots, p); if (root) blocked.add(root); }
+      // A missing file payload must not turn a change of kind into an ordinary deletion.
+      if (blocked.size) {
+        batch = {dirs: batch.dirs.filter(p => !under(blocked, p)), files: files.filter(f => !under(blocked, f.path)),
+          removed: batch.removed.filter(p => !under(blocked, p))};
+        for (const root of blocked) if (!skipped.includes(root)) skipped.push(root);
+      }
+    }
     let key: string | null;
     try { key = keep(repo, by, batch); }
     catch (error) { release(); throw error; } // Not accepted into the repo queue.

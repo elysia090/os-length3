@@ -35,6 +35,7 @@ pub fn call(name: &str, args: &Value) -> crate::Result<Value> {
             let bytes = base64::engine::general_purpose::STANDARD.decode(a.s("bytes")?).map_err(|e| format!("bytes: {e}"))?;
             to(repos()?.put(&a.s("repo")?, &a.s("path")?, bytes, u64::MAX, true)?.0)
         }
+        "repo_replace_kind" => to(seen()?.replace_kind(&a.s("repo")?, &a.s("path")?, a.get("shape")?)?),
         "repo_add" => to(seen()?.add(&a.s("repo")?, &a.s("dir")?, &a.s("name")?, &a.s("text")?, READ_LIMIT)?),
         "repo_mkdir" => to(seen()?.mkdir(&a.s("repo")?, &a.s("path")?)?),
         "repo_remove" => to(seen()?.remove(&a.s("repo")?, &a.s("path")?)?),
