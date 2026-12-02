@@ -579,6 +579,9 @@ jobs:
           cp "target/release/why$ext" "why/desktop/binaries/why-$TARGET$ext"
           "target/release/why$ext" root check
           npx tauri build --bundles "$BUNDLES" --config '{"build": {"beforeBuildCommand": "npx vite build --config why/app/vite.config.ts"}, "bundle": {"externalBin": ["binaries/why"]}}'
+      - name: Check Linux native Prompt input ownership
+        if: runner.os == 'Linux'
+        run: cargo test --locked --release -p why-desktop --test prompt-owner
 
   # The .deb's AppArmor profile (why/desktop/deb) on stock Ubuntu 24.04: /usr/bin/muk, beside /usr/bin/why, can make
   # user namespaces after postinst installs it, and cannot after postrm removes it.

@@ -50,5 +50,6 @@ test('both real bundler resolvers substitute only the designated host modules', 
 test('the web adapter names no desktop window and clearly rejects desktop-only actions', async () => {
   await web.setWindowTitle('already the tab title');
   await assert.rejects(web.invoke('fixture'), /Only the desktop app/);
+  await assert.rejects(web.writePromptInput(1, 'test'), /Only the desktop app/);
   await assert.rejects(web.listen('fixture', () => {}), /Only the desktop app/);
 });

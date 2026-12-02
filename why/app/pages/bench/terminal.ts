@@ -8,6 +8,7 @@ import {currentLang, onLang, t, tn} from '../../../text/i18n.ts';
 import {retireRootWorker, watchRootWorkerFailure, aheadFor, BOX, executionRoot, hearAhead, holdAhead, translateAhead, keepReached, keepTranslation, keptNow, promptWorker, usedKept, watchLoad, type Box, type PreparedRoot, type Stage} from '../../../prompt/userland.ts';
 import {every} from '../../../api/runs.ts';
 import {errorText} from '../../../api/errors.ts';
+import type {InputRefusal} from '../../../api/tauri.ts';
 import {still} from '../../ui/glide.ts';
 import {Activity} from './activity.ts';
 import {endLine, goDark, jolt, switchOver} from './ending.ts';
@@ -295,11 +296,34 @@ export class Session implements Prompt {
 
   /** `text` given to the program in front as it is (a conversion confirmed, a paste: bracketed where it asked). */
   typeIn(text: string, pasted = false) {
-    if (!this.live || !text) return;
+    if (!this.live || this.nativeClosing || !text) return;
     const said = pasted && this.out.bracketed ? `\x1b[200~${text}\x1b[201~` : text;
-    if (this.native) { void this.native.input(said).catch(() => {}); return; }
+    if (this.native) { this.nativeInput(said); return; }
     const bytes = new TextEncoder().encode(said);
     this.worker?.postMessage({type: 'input', bytes}, [bytes.buffer]);
+  }
+
+  private inputNotice: {attempt: number; text: string} | null = null;
+  private inputAttempt = 0;
+  private nativeInput(text: string, refused?: (error: InputRefusal | undefined) => void) {
+    const native = this.native!;
+    const attempt = ++this.inputAttempt;
+    void native.input(text).then(() => {
+      const notice = this.inputNotice;
+      if (this.native !== native || !notice || notice.attempt >= attempt) return;
+      if (this.status.textContent === notice.text) this.status.textContent = '';
+      this.inputNotice = null;
+    }, (e: unknown) => {
+      if (this.native !== native || this.nativeClosing) return;
+      const r = e as Partial<InputRefusal> | null;
+      const error = r && typeof r.kind === 'string' && typeof r.message === 'string' && typeof r.written === 'number'
+        ? r as InputRefusal : undefined;
+      const why = error?.message ?? errorText(e);
+      const said = error?.written ? t('{why} (some input was already sent)', {why}) : why;
+      this.inputNotice = {attempt, text: said};
+      this.status.textContent = said;
+      refused?.(error);
+    });
   }
 
   /** Keys pressed on the page: its kernel waits for them to be still before work that would hold up the page (ricebox/distribution/runtime/worker.ts). */
@@ -307,7 +331,7 @@ export class Session implements Prompt {
 
   /** `sig` to what runs in front (a key that makes a signal). */
   private signal(sig: number) {
-    if (this.native) { void this.native.interrupt(); return; }
+    if (this.native) { void this.native.interrupt().catch(() => {}); return; }
     this.worker?.postMessage({type: 'interrupt', sig, ...this.flush()});
   }
 
@@ -401,7 +425,7 @@ export class Session implements Prompt {
   send(text: string): boolean { return this.write(text, asOne); }
 
   private write(text: string, group: (s: string) => string): boolean {
-    if (this.ended) return false;
+    if (this.ended || this.nativeClosing) return false;
     this.begin();
     const lines = text.endsWith('\n') ? text : `${text}\n`;
     // Coming up, or up but the shell has not yet said the prompt line it waits at (a cold start is some seconds): the
@@ -415,11 +439,24 @@ export class Session implements Prompt {
     // Sent at the prompt line, several lines go as one, run whole (prompt-line.ts asOne); what is shown and kept is
     // what was written. To a program still running, they go as they are, its input.
     const atPrompt = this.canStartCommand(), wire = atPrompt ? group(lines) : lines;
+    const ready = this.readyLine, legacy = this.legacyPrompt;
     if (atPrompt) { this.readyLine = this.legacyPrompt = null; }
-    // The shell has the line before anything is drawn for it: what it prints comes back a frame sooner (drawn first, it
-    // came back after the frame that showed the line sent, the page putting frames before messages just after a key,
-    // and was drawn a frame after that, Enter to answer 30 ms).
-    if (this.native) void this.native.input(wire).catch(() => this.end(() => t('Not running')));
+    // Put the line on its way before drawing it. Only a confirmed refusal before any
+    // byte was sent lets us reuse the old prompt; a partial write is not a completed run.
+    let run: Run | undefined;
+    if (this.native) this.nativeInput(wire, error => {
+      if (!run || this.activeRun !== run) return;
+      run.ms = Date.now() - run.started;
+      run.status = null;
+      if (error?.written === 0 && (error.kind === 'full' || error.kind === 'tooLarge')) {
+        this.activeRun = undefined;
+        if (this.promptText === null && this.readyLine === null) { this.readyLine = ready; this.legacyPrompt = legacy; }
+      }
+      // Otherwise keep this command's place until a real shell completion or exit.
+      // We no longer wait for its result, but cannot safely send a second Agent command.
+      this.follow();
+      this.tell();
+    });
     else { const bytes = new TextEncoder().encode(wire); this.worker!.postMessage({type: 'input', bytes}, [bytes.buffer]); }
     if (atPrompt) this.out.fold();
     // Typed out of sight (a password): not shown, as a terminal echoes nothing, and never kept among the runs the pane
@@ -427,8 +464,8 @@ export class Session implements Prompt {
     if (!this.hushed) {
       this.out.sent(lines);
       if (atPrompt) {
-        this.activeRun = {line: lines.trimEnd(), output: '', started: Date.now(), ms: null};
-        this.runs.push(this.activeRun);
+        run = this.activeRun = {line: lines.trimEnd(), output: '', started: Date.now(), ms: null};
+        this.runs.push(run);
         if (this.runs.length > RUNS) this.runs.shift();
       }
     }
@@ -819,7 +856,7 @@ export class Session implements Prompt {
       this.activity.cut();
       jolt(this.element, this.out.element);
     }
-    if (this.native) { void this.native.interrupt(); return; }
+    if (this.native) { void this.native.interrupt().catch(() => {}); return; }
     this.worker?.postMessage({type: 'interrupt', ...this.flush()});
     this.activity.inputWait = false;
     this.activity.sleepsUntil = 0;
@@ -830,8 +867,8 @@ export class Session implements Prompt {
    * ends; at the prompt line, the shell, as a terminal's does), and reads on after it.
    */
   endOfInput() {
-    if (!this.live) return;
-    if (this.native) { void this.native.input('\x04').catch(() => {}); return; }
+    if (!this.live || this.nativeClosing) return;
+    if (this.native) { this.nativeInput('\x04'); return; }
     // (Nothing to read, once: a read of no bytes, the end.)
     this.worker?.postMessage({type: 'input', bytes: new Uint8Array(0)});
   }
@@ -921,6 +958,7 @@ export class Session implements Prompt {
     this.measuring = null;
     this.native?.forget();
     this.native = null;
+    this.inputNotice = null;
     this.live = false;
     this.memory = 0;
     this.processes = 0;

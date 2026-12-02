@@ -4,7 +4,7 @@
 
 import {ask, type Answer, type Ask} from './client.ts';
 import {RemoteError} from './errors.ts';
-import {invoke, listen} from './tauri.ts';
+import {invoke, listen, writePromptInput} from './tauri.ts';
 
 interface Capacity {
   /** Bytes this origin may hold in total. */
@@ -144,7 +144,7 @@ export async function promptOpen(repo: string, on: {output(text: string): void; 
   for (const p of early) if (p.id === id) deliver(p);
   return {
     id,
-    input: (text) => call('prompt_input', {id, text}),
+    input: (text) => writePromptInput(id, text),
     interrupt: () => call('prompt_interrupt', {id}),
     held: () => call<Holding | null>('prompt_held', {id}),
     close: () => call<Stopped>('prompt_close', {id}),
