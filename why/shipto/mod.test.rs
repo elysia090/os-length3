@@ -229,3 +229,38 @@ fn the_tree_leaves_out_git_and_links_and_says_so() {
     assert_ne!(local_tree(&d).tree["src/a.bin"], before);
     let _ = fs::remove_dir_all(&d);
 }
+
+#[test]
+fn an_incomplete_scan_protects_the_real_subtree_but_not_similarly_named_siblings() {
+    let mut here = Local::default();
+    here.unsynced.push(("a/b".into(), "cannot be read".into()));
+    here.unsynced.push(("opaque".into(), "cannot be listed".into()));
+    let unseen = here.unseen();
+    for path in ["a", "a/b", "a/b/c", "opaque", "opaque/file"] { assert!(unseen.affects(path), "{path}"); }
+    for path in ["a/bb", "a/c", "a-b", "opaquely", "separate"] { assert!(!unseen.affects(path), "{path}"); }
+
+    let d = crate::fs::testing::dir("why-unreadable-root");
+    let path = d.join("file");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(&path, b"not a directory").unwrap();
+    let unreadable = local_tree_fresh(&path);
+    assert!(unreadable.unsynced.iter().any(|(path, _)| path.is_empty()));
+    assert!(unreadable.unseen().affects("a/previously/agreed/path"));
+    fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_deferred_common_entry_preserves_absence_directory_file_and_mode_on_disk() {
+    let common = t(&[("dir",None),("file",Some("old")),("same",Some("same"))]);
+    let modes = Modes::from([("file".into(),0o755)]);
+    let current = t(&[("new",Some("new")),("file",Some("new")),("same",Some("same"))]);
+    let mut hidden = Local::default();
+    hidden.unsynced.push((String::new(),"not listed".into()));
+    let waiting = super::base::deferred(&common,&modes,&current,Some(&Modes::new()),&hidden.unseen());
+    assert_eq!(waiting.len(),3);
+    let base = Base {tree:current, deferred:waiting, ..Base::default()};
+    let reopened: Base = serde_json::from_slice(&serde_json::to_vec(&base).unwrap()).unwrap();
+    let (before, before_modes) = reopened.common();
+    assert_eq!(before.as_ref(),&common);
+    assert_eq!(before_modes.as_ref(),&modes);
+}
