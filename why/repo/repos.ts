@@ -2,7 +2,7 @@
 // app's own or the same built for the web, over the files this browser keeps (api/client.ts). Either way
 // a repo is the same thing, read and written by the same code.
 
-import {core} from '../api/host.ts';
+import {core, isNative} from '../api/host.ts';
 import {home, onElsewhere} from '../api/client.ts';
 import shared from './templates.json' with {type: 'json'};
 
@@ -35,11 +35,20 @@ export type Template = string;
  */
 export const EDIT_LIMIT = 256 * 1024;
 
+/** Only journaled Web Prompt operations use this marker. Ordinary repo calls remain unchanged. */
+export interface PromptWrite {journal: string; replay?: boolean}
+const diskHere = () => !isNative && typeof indexedDB !== 'undefined' && typeof Worker !== 'undefined';
+export const completedPromptWrites = (journal: string, repo: string): Promise<string[]> =>
+  diskHere() ? core('prompt_write_status', {journal, repo}) : Promise.resolve([]);
+export const forgetPromptWrites = (journal: string): void => {
+  try { if (diskHere()) void core('prompt_write_forget', {journal}).catch(() => {}); } catch { /* housekeeping only */ }
+};
+
 export interface Replacement { previous: string[]; dirs: string[]; files: {path: string; bytes: Uint8Array}[] }
 
 export interface RepoStore {
   /** One wholly staged file↔folder replacement; names in shape are relative to path. */
-  replaceKind(repo: string, path: string, shape: Replacement): Promise<void>;
+  replaceKind(repo: string, path: string, shape: Replacement, by?: string, write?: PromptWrite): Promise<void>;
   /** Each repo with its size and when it last changed, as last counted; `fresh`: each walked now to say so. */
   list(fresh?: boolean): Promise<RepoSummary[]>;
   /** The repos' names, in order, and nothing walked: what only names them, or looks for one, asks. */
@@ -52,16 +61,16 @@ export interface RepoStore {
   /** Make a new file `name` in the existing directory `dir`; never replaces one. */
   add(repo: string, dir: string, name: string, text: string): Promise<number>;
   /** Make a directory (and its parents) inside the repo. */
-  mkdir(repo: string, path: string): Promise<void>;
+  mkdir(repo: string, path: string, by?: string, write?: PromptWrite): Promise<void>;
   /** Remove a file, or a directory with all it holds, inside the repo (never the repo or its .git). */
-  remove(repo: string, path: string): Promise<void>;
+  remove(repo: string, path: string, by?: string, write?: PromptWrite): Promise<void>;
   /**
    * Give a file or folder a new name, or a new place in the repo: `to` is its path from the repo's top, each part
    * plain as a new file's name, the folders on its way made; never replaces what is there.
    */
   move(repo: string, path: string, to: string): Promise<void>;
   /** Write `path` whole as these bytes, of any size or kind, its folders made (what a Prompt wrote back). */
-  put(repo: string, path: string, bytes: Uint8Array): Promise<number>;
+  put(repo: string, path: string, bytes: Uint8Array, by?: string, write?: PromptWrite): Promise<number>;
   /**
    * Name the repo itself `to` on this device, with what this device keeps of it by its name; only one no Remote has
    * (core's remote::rename_repo). `open`: repos a Prompt has open in this page, which are never renamed.
@@ -102,8 +111,8 @@ export function validName(name: string): boolean {
 }
 
 class CoreStore implements RepoStore {
-  replaceKind(repo: string, path: string, shape: Replacement) {
-    return core<void>('repo_replace_kind', {repo, path, shape: {previous: shape.previous, dirs: shape.dirs, files: shape.files.map(f => [f.path, base64(f.bytes)])}});
+  replaceKind(repo: string, path: string, shape: Replacement, _by?: string, write?: PromptWrite) {
+    return core<void>('repo_replace_kind', {...write, repo, path, shape: {previous: shape.previous, dirs: shape.dirs, files: shape.files.map(f => [f.path, base64(f.bytes)])}});
   }
   list(fresh = false) { return core<RepoSummary[]>('repo_list', {fresh}); }
   names() { return core<string[]>('repo_names'); }
@@ -112,10 +121,10 @@ class CoreStore implements RepoStore {
   read(repo: string, path: string) { return core<Contents>('repo_read', {repo, path}); }
   write(repo: string, path: string, text: string) { return core<number>('repo_write', {repo, path, text}); }
   add(repo: string, dir: string, name: string, text: string) { return core<number>('repo_add', {repo, dir, name, text}); }
-  mkdir(repo: string, path: string) { return core<void>('repo_mkdir', {repo, path}); }
-  remove(repo: string, path: string) { return core<void>('repo_remove', {repo, path}); }
+  mkdir(repo: string, path: string, _by?: string, write?: PromptWrite) { return core<void>('repo_mkdir', {...write, repo, path}); }
+  remove(repo: string, path: string, _by?: string, write?: PromptWrite) { return core<void>('repo_remove', {...write, repo, path}); }
   move(repo: string, path: string, to: string) { return core<void>('repo_move', {repo, path, to}); }
-  put(repo: string, path: string, bytes: Uint8Array) { return core<number>('repo_put', {repo, path, bytes: base64(bytes)}); }
+  put(repo: string, path: string, bytes: Uint8Array, _by?: string, write?: PromptWrite) { return core<number>('repo_put', {...write, repo, path, bytes: base64(bytes)}); }
   renameRepo(repo: string, to: string, open: string[]) { return core<void>('repo_rename', {repo, to, open}); }
   deleteRepo(repo: string, open: string[]) { return core<void>('repo_delete', {repo, open}); }
   async bytes(repo: string, path: string) { return unbase64(await core<string>('repo_bytes', {repo, path})); }
@@ -208,22 +217,22 @@ export class Observed implements RepoStore {
     this.tell({repo, path: dir ? `${dir}/${name}` : name, what: 'file', text, by});
     return n;
   }
-  async put(repo: string, path: string, bytes: Uint8Array, by?: string) {
-    const n = await this.inner.put(repo, path, bytes);
+  async put(repo: string, path: string, bytes: Uint8Array, by?: string, write?: PromptWrite) {
+    const n = await this.inner.put(repo, path, bytes, by, write);
     await this.made(repo, path, by);
     return n;
   }
-  async replaceKind(repo: string, path: string, shape: Replacement, by?: string) {
-    await this.inner.replaceKind(repo, path, shape);
+  async replaceKind(repo: string, path: string, shape: Replacement, by?: string, write?: PromptWrite) {
+    await this.inner.replaceKind(repo, path, shape, by, write);
     this.tell({repo, path, what: 'removed', by});
     await this.made(repo, path, by);
   }
-  async mkdir(repo: string, path: string, by?: string) {
-    await this.inner.mkdir(repo, path);
+  async mkdir(repo: string, path: string, by?: string, write?: PromptWrite) {
+    await this.inner.mkdir(repo, path, by, write);
     this.tell({repo, path, what: 'dir', by});
   }
-  async remove(repo: string, path: string, by?: string) {
-    await this.inner.remove(repo, path);
+  async remove(repo: string, path: string, by?: string, write?: PromptWrite) {
+    await this.inner.remove(repo, path, by, write);
     this.tell({repo, path, what: 'removed', by});
   }
   /**

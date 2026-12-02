@@ -105,3 +105,9 @@ a { color: var(--ink); }
 /* What a place's icon encloses is what lies under its key (--under: the ground, the slot of the place one is in, paper
    under the hand), whole: the desk's dots do not show through it as a part of it, and no grey is made between. */
 .icon > .icon-in { stroke: none; fill: var(--under, var(--ground)); }
+
+/* Only when the previous Prompt could not be saved. Do not cover or replace the desk. */
+.prompt-recovery { position: fixed; z-index: 40; inset-inline-end: var(--u); bottom: var(--u); max-width: min(34rem, 90vw);
+  display: flex; align-items: center; gap: var(--u); padding: .65rem .9rem; border: 1px solid var(--edge);
+  border-radius: var(--r-key); background: var(--raised); color: var(--ink); overflow-wrap: anywhere; }
+.prompt-recovery button { flex: none; }

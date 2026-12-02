@@ -17,6 +17,7 @@
 import coreWasm from 'virtual:why-core.wasm?url';
 import {Core, type Answer, type Send} from './abi.ts';
 import {MemoryFS, WASI, type Changes, type Entry} from './wasi.ts';
+import {completed, forget, recordFor, recorded, validJournal} from './prompt-receipts.ts';
 import {asked, finished, whole, commit as commitDisk} from './indexeddb.ts';
 import {ASKED, DATA, GENERATION, META, NAME, NODES, READ, TOO_BIG, VERSION, stand} from './kept.ts';
 
@@ -204,8 +205,8 @@ async function readAll(db: IDBDatabase): Promise<{entries: Entry[]; generation: 
  */
 let keeping: Promise<void> = Promise.resolve();
 
-async function keep(db: IDBDatabase, changes: Changes, g: number) {
-  const done = commitDisk(db, {nodes: NODES, data: DATA, meta: META, generation: GENERATION}, changes, g - 1);
+async function keep(db: IDBDatabase, changes: Changes, g: number, receipt?: {key: IDBValidKey; value: Answer}) {
+  const done = commitDisk(db, {nodes: NODES, data: DATA, meta: META, generation: GENERATION}, changes, g - 1, receipt);
   keeping = done.then(() => {}, () => {});
   await done;
 }
@@ -374,12 +375,12 @@ async function run(name: string, args: unknown): Promise<Answer> {
 }
 
 /** Keep what the last call changed, and tell the other tabs each path; under the lock. */
-async function persist(db: IDBDatabase | null, answer: Answer): Promise<Answer> {
-  if (!fs.dirty) return answer;
+async function persist(db: IDBDatabase | null, answer: Answer, key?: string[]): Promise<Answer> {
+  if (!fs.dirty && !key) return answer;
   try {
     const changes = fs.flush();
     if (!db) return answer;
-    await keep(db, changes, seen + 1);
+    await keep(db, changes, seen + 1, key ? {key, value: answer} : undefined);
     seen++;
     channel.postMessage({changed: true, from: tab, paths: [...changes.put.map((e) => e.path), ...changes.removed]});
   } catch (e) {
@@ -392,15 +393,29 @@ async function persist(db: IDBDatabase | null, answer: Answer): Promise<Answer> 
 
 /** Do not acknowledge a recoverable Home or Prompt write on temporary memory alone. */
 async function writeBack(db: IDBDatabase | null, name: string, args: unknown): Promise<Answer> {
+  if (name === 'prompt_write_status' || name === 'prompt_write_forget') {
+    const a = args as {journal?: string; repo?: string} | undefined;
+    if (!db || !validJournal(a?.journal)) return {error: 'Cannot read the Prompt recovery receipt'};
+    if (name === 'prompt_write_forget') { await forget(db, META, a.journal); return {ok: null}; }
+    return {ok: typeof a.repo === 'string' ? await completed(db, META, a.journal, a.repo) : []};
+  }
+  const receipt = recordFor(name, args);
+  if (receipt) {
+    if (!db) return {error: 'The browser cannot save journaled Prompt changes without IndexedDB'};
+    if (receipt.replay) {
+      const prior = await recorded(db, META, receipt.key);
+      if (prior) return prior;
+    }
+  }
   if (!db && name === 'state_set') return {error: 'The browser cannot save Home state without IndexedDB'};
   if (!db && name === 'repo_replace_kind') return {error: 'The browser cannot save a Prompt replacement without IndexedDB'};
   const answer = await run(name, args);
   // No intermediate filesystem changes from a rejected staged replacement may become durable.
-  if (name === 'repo_replace_kind' && 'error' in answer && fs.dirty) { seen = -1; return answer; }
+  if ((receipt || name === 'repo_replace_kind') && 'error' in answer && fs.dirty) { seen = -1; return answer; }
   // Other operations can still use a temporary filesystem. Do not suddenly
   // restore over such a write if storage returns: that tab remains temporary.
   if (!db && fs.dirty && !READS.has(name)) database = Promise.resolve(null);
-  return persist(db, answer);
+  return persist(db, answer, 'ok' in answer ? receipt?.key : undefined);
 }
 
 /** Under the lock: this tab's files as the last write (of any tab) left them. */

@@ -1,6 +1,7 @@
 import {t} from '../../../text/i18n.ts';
-import {base64, inPieces, onChange, store, unbase64, walkRepo} from '../../../repo/repos.ts';
-import type {Change} from '../../../repo/repos.ts';
+import {base64, completedPromptWrites, forgetPromptWrites, inPieces, onChange, store, unbase64, walkRepo} from '../../../repo/repos.ts';
+import {operation, validJournal} from '../../../api/prompt-receipts.ts';
+import type {Change, PromptWrite} from '../../../repo/repos.ts';
 
 // The repo in a browser's Prompt is the repo (terminal.ts): copied in for the shell as it starts, what the shell
 // changes under /root/<repo> written back through the store, and what is saved elsewhere (Forge, Git, why on the host…
@@ -77,7 +78,7 @@ function under(roots: Set<string>, path: string): string | undefined {
 
 /** Unrelated paths keep their normal ordering. A replacement is staged as one store operation;
  * never perform its removal alone, even after a partial failure or a journal replay. */
-async function writeBatch(repo: string, by: string, b: Batch, skipped: string[]) {
+async function writeBatch(repo: string, by: string, b: Batch, skipped: string[], write?: PromptWrite, done?: Set<string>) {
   const roots = replacements(b), groups = new Map<string, Batch>();
   const group = (p: string) => {
     const r = under(roots, p);
@@ -87,19 +88,20 @@ async function writeBatch(repo: string, by: string, b: Batch, skipped: string[])
   };
   for (const d of b.dirs.filter(repoPath)) {
     const g = group(d);
-    if (g) g.dirs.push(d); else await store.mkdir(repo, d, by).catch(() => skipped.push(`${d}/`));
+    if (g) g.dirs.push(d); else if (!done?.has(operation('repo_mkdir', d))) await store.mkdir(repo, d, by, write).catch(() => skipped.push(`${d}/`));
   }
   for (const f of b.files.filter(f => repoPath(f.path))) {
     const g = group(f.path);
-    if (g) g.files.push(f); else await store.put(repo, f.path, f.bytes, by).catch(() => skipped.push(f.path));
+    if (g) g.files.push(f); else if (!done?.has(operation('repo_put', f.path))) await store.put(repo, f.path, f.bytes, by, write).catch(() => skipped.push(f.path));
   }
   for (const r of b.removed.filter(repoPath)) {
     const g = group(r);
-    if (g) g.removed.push(r); else await store.remove(repo, r, by).catch(() => skipped.push(r));
+    if (g) g.removed.push(r); else if (!done?.has(operation('repo_remove', r))) await store.remove(repo, r, by, write).catch(() => skipped.push(r));
   }
   for (const [root, g] of groups) {
+    if (done?.has(operation('repo_replace_kind', root))) continue;
     const rel = (path: string) => path === root ? '' : path.slice(root.length + 1);
-    try { await store.replaceKind(repo, root, {previous: g.removed.map(rel), dirs: g.dirs.map(rel), files: g.files.map(f => ({path: rel(f.path), bytes: f.bytes}))}, by); }
+    try { await store.replaceKind(repo, root, {previous: g.removed.map(rel), dirs: g.dirs.map(rel), files: g.files.map(f => ({path: rel(f.path), bytes: f.bytes}))}, by, write); }
     catch {
       // All operands stay together when writeLeftBack narrows a failed batch.
       skipped.push(...g.dirs.map(d => d + '/'), ...g.files.map(f => f.path), ...g.removed);
@@ -110,53 +112,107 @@ async function writeBatch(repo: string, by: string, b: Batch, skipped: string[])
 // Each batch is kept in this tab's storage as it comes (a synchronous write) until the store has it: a page reloaded
 // while the store still writes (a trip to the core for each file, a batch of many some seconds) loses none of it,
 // and the next start writes what is left (writeLeftBack) before anything is shown. sessionStorage, as a reload keeps
-// it and another tab never reads it (that tab's batches, older, would be written over newer). A batch past JOURNAL
+// it for this tab. The disk receipts prevent committed edits from being replayed. A batch past JOURNAL
 // bytes is not kept so: the tab's storage holds a few megabytes.
 const JOURNAL = 1 << 20, KEPT = 'why.os.writeback.';
-interface Kept { repo: string; by: string; dirs: string[]; files: {path: string; b64: string}[]; removed: string[] }
-let batches = 0;
-// Once a repo has an uncommitted batch, later batches must stay in the journal too.
-// Otherwise a reload could replay an older failed value over a newer successful one.
+interface Kept { repo: string; by: string; journal?: string; dirs: string[]; files: {path: string; b64: string}[]; removed: string[] }
+interface LocalJournal {key: string; journal: string}
+let lastOrder = 0;
+function journalId(): string {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  // getRandomValues also works where a non-secure local origin lacks randomUUID.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64; bytes[8] = (bytes[8] & 63) | 128;
+  const hex = [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
+}
+// Once a repo has uncommitted changes, later batches stay behind them, not merely in a log
+// of edits already applied out of order. Other repos can keep working independently.
 const replayRepos = new Set<string>();
 const writeQueues = new Map<string, Promise<void>>();
-/** `b` kept under a key that sorts in the order it came; null when it is not kept (too large, or no storage). */
-function keep(repo: string, by: string, b: Batch): string | null {
-  if (b.files.reduce((n, f) => n + f.bytes.length, 0) > JOURNAL) return null;
-  const key = `${KEPT}${Date.now().toString().padStart(15, '0')}.${String(batches++).padStart(6, '0')}`;
-  const kept: Kept = {repo, by, dirs: b.dirs, files: b.files.map((f) => ({path: f.path, b64: base64(f.bytes)})), removed: b.removed};
-  try { sessionStorage.setItem(key, JSON.stringify(kept)); return key; } catch { return null; }
+function encoded(repo: string, by: string, b: Batch, journal: string): Kept {
+  return {repo, by, journal, dirs: b.dirs, files: b.files.map(f => ({path: f.path, b64: base64(f.bytes)})), removed: b.removed};
 }
-const unkeep = (key: string | null) => { if (key) try { sessionStorage.removeItem(key); } catch { /* gone with the tab */ } };
+function remainder(b: Batch, skipped: string[]): Batch {
+  const refused = new Set(skipped);
+  return {dirs: b.dirs.filter(d => refused.has(d + '/')), files: b.files.filter(f => refused.has(f.path)),
+    removed: b.removed.filter(r => refused.has(r))};
+}
+function keep(repo: string, by: string, b: Batch): LocalJournal | null {
+  if (b.files.reduce((n, f) => n + f.bytes.length, 0) > JOURNAL) return null;
+  try {
+    if (lastOrder === 0) for (const prior of Object.keys(sessionStorage)) {
+      if (!prior.startsWith(KEPT)) continue;
+      const stamp = prior.slice(KEPT.length).split('.')[0];
+      if (/^\d{15}$/.test(stamp)) lastOrder = Math.max(lastOrder, Number(stamp));
+    }
+    // A restored tab or a backwards wall clock cannot put a newer edit before its predecessor.
+    lastOrder = Math.max(Date.now(), lastOrder + 1);
+    const journal = journalId(), key = `${KEPT}${String(lastOrder).padStart(15, '0')}.${journal}`;
+    sessionStorage.setItem(key, JSON.stringify(encoded(repo, by, b, journal)));
+    return {key, journal};
+  } catch { return null; }
+}
+/** The same key preserves order. A failed smaller checkpoint cannot erase the old bytes;
+ * durable receipts still distinguish its committed operations on the next attempt. */
+function checkpoint(key: string, repo: string, by: string, b: Batch, journal: string) {
+  sessionStorage.setItem(key, JSON.stringify(encoded(repo, by, b, journal)));
+}
+function unkeep(key: string, journal: string) {
+  sessionStorage.removeItem(key);
+  forgetPromptWrites(journal);
+}
 
-/**
- * What a page reloaded before the store had all of its shell's changes left kept: written now, in the order it came,
- * once (asked again, it is the same writing, to be waited for: the app's start asks, and so does each copy of a
- * repo taken for a shell). A batch is let go only once the store has all of it: what the store refuses is tried again
- * a few times, a moment apart; still refused, the batch stays kept for the next start, and what came after it waits
- * behind it, so nothing later is written under something earlier.
- */
-export function writeLeftBack(): Promise<void> { return leftBack ??= writeLeft(); }
+/** Share a running recovery, not a completed or failed result. A retry is possible in the same tab. */
+export function writeLeftBack(): Promise<void> {
+  return leftBack ??= writeLeft().finally(() => { leftBack = null; });
+}
 let leftBack: Promise<void> | null = null;
 async function writeLeft(): Promise<void> {
   let keys: string[];
-  try { keys = Object.keys(sessionStorage).filter((k) => k.startsWith(KEPT)).sort(); } catch { return; }
+  try { keys = Object.keys(sessionStorage).filter(k => k.startsWith(KEPT)).sort(); }
+  catch {
+    if (typeof window === 'undefined' && typeof sessionStorage === 'undefined') return;
+    throw Error(t('This tab could not check for unsaved Prompt changes.'));
+  }
+  // Capture both before yielding. New writes wait for this turn rather than racing our replay.
+  await Promise.allSettled([...writeQueues.values()]);
+  const seen = new Set<string>(), blocked = new Map<string, string>();
   for (const key of keys) {
-    let kept: Kept | null;
-    try { kept = JSON.parse(sessionStorage.getItem(key) ?? 'null') as Kept | null; } catch { kept = null; }
-    // (One not kept whole is not written.)
-    if (!kept) { unkeep(key); continue; }
-    let left: Batch = {dirs: kept.dirs, files: kept.files.map((f) => ({path: f.path, bytes: unbase64(f.b64)})), removed: kept.removed};
+    const raw = sessionStorage.getItem(key);
+    if (raw === null) continue; // An in-flight owner finished before this recovery.
+    let kept: Kept;
+    try {
+      kept = JSON.parse(raw) as Kept;
+      if (!kept || typeof kept.repo !== 'string' || typeof kept.by !== 'string' || !Array.isArray(kept.dirs)
+        || !Array.isArray(kept.files) || !Array.isArray(kept.removed)) throw Error();
+    } catch { throw Error(t('Unrecognized Prompt recovery data. The original is still in this tab.')); }
+    seen.add(kept.repo);
+    if (blocked.has(kept.repo)) continue;
+    if (!validJournal(kept.journal)) {
+      // Upgrade an older tab journal before issuing its first identified disk write.
+      kept.journal = journalId(); sessionStorage.setItem(key, JSON.stringify(kept));
+    }
+    const journal = kept.journal;
+    let left: Batch = {dirs: kept.dirs, files: kept.files.map(f => ({path: f.path, bytes: unbase64(f.b64)})), removed: kept.removed};
+    let last = '';
     for (let tries = 0; ; tries++) {
-      const skipped: string[] = [];
-      await writeBatch(kept.repo, kept.by, left, skipped);
-      if (!skipped.length) { unkeep(key); break; }
-      // Only what was refused is tried again (what was written is the store's already).
-      const again = new Set(skipped);
-      left = {dirs: left.dirs.filter((d) => again.has(`${d}/`)), files: left.files.filter((f) => again.has(f.path)), removed: left.removed.filter((r) => again.has(r))};
-      if (tries >= LEFT_TRIES) return;
-      await new Promise((r) => setTimeout(r, LEFT_WAIT_MS * (tries + 1)));
+      try {
+        const done = new Set(await completedPromptWrites(journal, kept.repo));
+        const skipped: string[] = [];
+        await writeBatch(kept.repo, kept.by, left, skipped, {journal, replay: true}, done);
+        if (!skipped.length) { unkeep(key, journal); break; }
+        left = remainder(left, skipped);
+        checkpoint(key, kept.repo, kept.by, left, journal);
+        last = skipped.slice(0, 5).join(', ');
+      } catch (error) { last = error instanceof Error ? error.message : String(error); }
+      if (tries >= LEFT_TRIES) { blocked.set(kept.repo, last); replayRepos.add(kept.repo); break; }
+      await new Promise(r => setTimeout(r, LEFT_WAIT_MS * (tries + 1)));
     }
   }
+  for (const repo of seen) if (!blocked.has(repo)) replayRepos.delete(repo);
+  if (blocked.size) throw Error(t('Unsaved Prompt changes: {list}. Kept in this tab for retry.', {
+    list: [...blocked].map(([repo, detail]) => repo + ': ' + detail).join('; ')}));
 }
 /** How often a batch left kept is tried again at a start, and how long between (longer each time). */
 const LEFT_TRIES = 5, LEFT_WAIT_MS = 60;
@@ -221,23 +277,33 @@ export class WriteBack {
         for (const root of blocked) if (!skipped.includes(root)) skipped.push(root);
       }
     }
-    let key: string | null;
-    try { key = keep(repo, by, batch); }
+    // An earlier failed write can be retried without a reload. Start that recovery
+    // before creating this key so it cannot also consume this queued request.
+    const recovery = leftBack ?? (replayRepos.has(repo) ? writeLeftBack() : null);
+    let kept: LocalJournal | null;
+    try { kept = keep(repo, by, batch); }
     catch (error) { release(); throw error; } // Not accepted into the repo queue.
     const queue = (writeQueues.get(repo) ?? Promise.resolve()).then(async () => {
+      if (recovery) await recovery.catch(() => {}); // A blocked *other* repo is not this one's failure.
+      if (replayRepos.has(repo)) {
+        throw Error(t('Earlier Prompt changes in {repo} are waiting to be saved.', {repo}));
+      }
       const failed: string[] = [];
-      try { await writeBatch(repo, by, batch, failed); }
+      try { await writeBatch(repo, by, batch, failed, kept ? {journal: kept.journal} : undefined); }
       finally { skipped.push(...failed); }
-      if (failed.length && key) replayRepos.add(repo);
-      if (!failed.length && !replayRepos.has(repo)) unkeep(key);
+      if (!kept) return;
+      if (failed.length) {
+        replayRepos.add(repo);
+        checkpoint(kept.key, repo, by, remainder(batch, failed), kept.journal);
+      } else unkeep(kept.key, kept.journal);
     });
     writeQueues.set(repo, queue);
     const finish = (failure?: {error: unknown}): WriteReceipt => {
       release();
       if (writeQueues.get(repo) === queue) writeQueues.delete(repo);
-      if (failure && key) replayRepos.add(repo); // Unknown partial progress must not erase recovery.
+      if (failure && kept) replayRepos.add(repo); // Unknown partial progress must not erase recovery.
       const result: WriteReceipt = {storeAccepted: !failure && !skipped.length, excluded,
-        skipped, journalCreated: key !== null, ...(failure ? {failure: failure.error} : {})};
+        skipped, journalCreated: kept !== null, ...(failure ? {failure: failure.error} : {})};
       try {
         if (failure) this.#skipped(t('Failed to sync back to repo: {list}', {list: String(failure.error)}));
         else if (skipped.length) this.#skipped(t('Failed to sync back to repo: {list}', {list: `${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? ' …' : ''}`}));

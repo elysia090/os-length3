@@ -12,6 +12,7 @@ const code = stripTypeScriptTypes(between('async function persist(', '/** Under 
 const make = new Function('state', `
   let seen = 0, reader = false, behind = false, database, tab = 'test';
   const READS = new Set(['read']);
+  const recordFor = () => undefined;
   const fs = {get dirty() { return state.dirty; }, flush() { if (state.flushError) throw new Error('lazy read failed'); state.dirty = false; return {put: [], removed: []}; }};
   const channel = {postMessage() {}};
   const said = e => e.message;

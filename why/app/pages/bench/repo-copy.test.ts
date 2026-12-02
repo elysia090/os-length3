@@ -78,7 +78,7 @@ test('what was saved after a file being read again does not reach the copy befor
 
 // Writeback is a why repo adapter, not an implicit persistent disk in ricebox.
 import {store} from '../../../repo/repos.ts';
-import {WriteBack} from './repo-copy.ts';
+import {WriteBack, writeLeftBack} from './repo-copy.ts';
 
 function journal(t: import('node:test').TestContext) {
   const before = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
@@ -124,9 +124,9 @@ test('failed writes keep their recovery journal and later writes cannot be repla
   copy.write(changed(new Uint8Array([1])));
   await settled();
   assert.equal(Object.keys(kept).length, 1, 'the failed write must survive a reload');
-  copy.write(changed(new Uint8Array([2])));
-  await settled();
-  assert.equal(Object.keys(kept).length, 2, 'retain later values too so replay cannot restore the older value last');
+  assert.equal((await copy.write(changed(new Uint8Array([2])))).storeAccepted, true);
+  assert.equal(calls, 3, 'the failed edit was retried before the newer one was written');
+  assert.equal(Object.keys(kept).length, 0, 'both confirmed edits leave the journal in order');
   assert.equal(skipped.length, 1);
 });
 
@@ -150,20 +150,22 @@ test('pending writes stay bounded, and successful batches leave no journal', asy
 
 test('recovery ordering is shared by simultaneous shells of the same repo, not unrelated repos', async (t) => {
   const kept = journal(t);
-  let fail = true;
-  t.mock.method(store, 'put', async () => { if (fail) throw new Error('refused'); return 1; });
+  let fail = true; const calls: string[] = [];
+  t.mock.method(store, 'put', async (repo: string, _path: string, bytes: Uint8Array) => {
+    calls.push(repo + ':' + bytes[0]); if (repo === 'shared' && fail) throw new Error('refused'); return 1;
+  });
   const a = new WriteBack('shared', 'shell-a', () => {});
   const b = new WriteBack('shared', 'shell-b', () => {});
   const other = new WriteBack('unrelated', 'shell-c', () => {});
   a.write(changed());
   await settled();
+  // Another repo proceeds without touching the failed repo's bytes.
+  assert.equal((await other.write(changed())).storeAccepted, true);
+  assert.deepEqual(Object.values(kept).map(v => JSON.parse(v).repo), ['shared']);
   fail = false;
-  b.write(changed(new Uint8Array([2])));
-  other.write(changed());
-  await settled();
-  const journals = Object.values(kept).map((v) => JSON.parse(v));
-  assert.deepEqual(journals.map((j) => j.repo), ['shared', 'shared']);
-  assert.deepEqual(journals.map((j) => j.files[0].b64), ['AQ==', 'Ag==']);
+  assert.equal((await b.write(changed(new Uint8Array([2])))).storeAccepted, true);
+  assert.deepEqual(calls, ['shared:1','unrelated:1','shared:1','shared:2']);
+  assert.equal(Object.keys(kept).length, 0);
 });
 
 test('two shells serialize writes to the same repo before acknowledging their journals', async (t) => {
@@ -184,8 +186,12 @@ test('two shells serialize writes to the same repo before acknowledging their jo
   assert.deepEqual(calls, [1]);
   release();
   await settled();
-  assert.deepEqual(calls, [1, 2]);
+  assert.deepEqual(calls, [1], 'a later shell may not publish over its uncommitted predecessor');
   assert.equal(Object.keys(kept).length, 2);
+  t.mock.method(store, 'put', async (_repo: string, _path: string, bytes: Uint8Array) => {calls.push(bytes[0]); return 1;});
+  await writeLeftBack();
+  assert.deepEqual(calls, [1, 1, 2]);
+  assert.equal(Object.keys(kept).length, 0);
 });
 
 test('why excludes git metadata in both directions without imposing that policy on sods', async (t) => {
@@ -244,9 +250,11 @@ test('unexpected partial failure and blocked successor return outcomes without r
   assert.deepEqual(calls, ['first', 'second']);
   assert.ok(results.every(result => !result.storeAccepted && result.failure === failure));
   assert.equal(Object.keys(kept).length, 2);
-  // The drained queue can accept a new batch, while recovery journals remain.
+  // A later write waits for both earlier journals, then proceeds after recovery.
+  t.mock.method(store, 'put', async (_repo: string, path: string) => { calls.push(path); return 1; });
   assert.equal((await copy.write(changed())).storeAccepted, true);
-  assert.deepEqual(calls, ['first', 'second', 'same.txt']);
+  assert.deepEqual(calls, ['first', 'second', 'first', 'second', 'third', 'same.txt', 'same.txt']);
+  assert.equal(Object.keys(kept).length, 0);
 });
 
 test('an over-budget replacement never becomes a deletion or partial tree in a journal', async t => {
@@ -265,4 +273,29 @@ test('an over-budget replacement never becomes a deletion or partial tree in a j
   assert.ok(result.skipped.includes('as-file') && result.skipped.includes('as-dir'));
   assert.deepEqual(touched, ['ordinary']);
   assert.deepEqual(Object.keys(kept), []);
+});
+
+
+test('journal replay order follows accepted edits when the wall clock goes backwards', async t => {
+  const kept = journal(t);
+  let now = Date.now(), release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(store, 'put', async () => { await gate; return 1; });
+  const copy = new WriteBack('clock-order', 'shell', () => {});
+  const first = copy.write(changed(new Uint8Array([1])));
+  now -= 5000;
+  const second = copy.write(changed(new Uint8Array([2])));
+  try {
+    assert.deepEqual(Object.keys(kept).sort().map(key => atob(JSON.parse(kept[key]).files[0].b64).charCodeAt(0)), [1, 2]);
+  } finally { release(); await Promise.all([first, second]); }
+});
+
+test('malformed recovery data is reported and the only journal copy remains unchanged', async t => {
+  const kept = journal(t), key = 'why.os.writeback.legacy';
+  kept[key] = 'not a complete journal';
+  await assert.rejects(writeLeftBack(), /Unrecognized Prompt recovery/);
+  assert.equal(kept[key], 'not a complete journal');
+  delete kept[key];
+  await assert.doesNotReject(writeLeftBack());
 });
