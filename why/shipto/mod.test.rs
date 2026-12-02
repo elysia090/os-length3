@@ -143,12 +143,12 @@ fn a_link_planted_where_a_file_is_written_is_not_written_through() {
     // Where the writer used to put its temporary, and where it puts it now.
     std::os::unix::fs::symlink(&outside, d.join(format!("repo/.why-{pid}-a.txt"))).unwrap();
     for n in 0..8 { std::os::unix::fs::symlink(&outside, d.join(format!("repo/.a.txt.why-{pid}-{n}"))).unwrap(); }
-    write_file(&d.join("repo/a.txt"), b"from the Remote").unwrap();
+    write_file_as(&d.join("repo/a.txt"), b"from the Remote", None).unwrap();
     assert_eq!(fs::read_to_string(&outside).unwrap(), "the person's own file");
     assert_eq!(fs::read_to_string(d.join("repo/a.txt")).unwrap(), "from the Remote");
     // A link at the file's own name is refused, not followed.
     std::os::unix::fs::symlink(&outside, d.join("repo/b.txt")).unwrap();
-    assert!(write_file(&d.join("repo/b.txt"), b"x").is_err());
+    assert!(write_file_as(&d.join("repo/b.txt"), b"x", None).is_err());
     assert_eq!(fs::read_to_string(&outside).unwrap(), "the person's own file");
     let _ = fs::remove_dir_all(&d);
 }
@@ -263,4 +263,35 @@ fn a_deferred_common_entry_preserves_absence_directory_file_and_mode_on_disk() {
     let (before, before_modes) = reopened.common();
     assert_eq!(before.as_ref(),&common);
     assert_eq!(before_modes.as_ref(),&modes);
+}
+
+#[test]
+fn two_writers_that_both_saw_a_free_tag_never_replace_one_another() {
+    use std::sync::Barrier;
+    let d = crate::fs::testing::dir("why-conflict-two-writers");
+    fs::create_dir_all(&d).unwrap();
+    let first = "a (other device).md";
+    fs::write(d.join(first), "existing").unwrap();
+    let met = Barrier::new(2);
+    // Even an incoming canonical name not yet on this disk has first claim (also as an implicit directory).
+    let p = Plan { take: vec![("a (other device 2).md/child".into(), Some(Some("sha".into())))], ..Plan::default() };
+    let mut names = std::thread::scope(|scope| {
+        let jobs: Vec<_> = ["one", "two"].into_iter().map(|body| {
+            let (dir, met, p) = (&d, &met, &p);
+            scope.spawn(move || {
+                let mut first_try = true;
+                let name = fresh_beside(dir, "a.md", "other device", p, |at| {
+                    if std::mem::take(&mut first_try) { met.wait(); }
+                    crate::fs::write::create(at, body.as_bytes(), crate::fs::write::How::RECORD)
+                }).unwrap();
+                assert_eq!(fs::read_to_string(dir.join(&name)).unwrap(), body);
+                name
+            })
+        }).collect();
+        jobs.into_iter().map(|job| job.join().unwrap()).collect::<Vec<_>>()
+    });
+    names.sort();
+    assert_eq!(names, ["a (other device 3).md", "a (other device 4).md"]);
+    assert_eq!(fs::read_to_string(d.join(first)).unwrap(), "existing");
+    fs::remove_dir_all(d).unwrap();
 }

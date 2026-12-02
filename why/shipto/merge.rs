@@ -71,22 +71,68 @@ pub(super) fn tag_of(raw: &str) -> String {
     if tag.is_empty() { "this device".into() } else { tag }
 }
 
-/// A path inside `dir`, its folders made, refusing any part that is .git or a link.
-pub(super) fn place(dir: &Path, rel: &str) -> Result<PathBuf> {
-    let parts: Vec<&str> = rel.split('/').collect();
-    if parts.iter().any(|p| p.is_empty() || *p == "." || *p == ".." || is_git_name(p)) {
-        return Err(crate::tr!("{}: cannot be written here", "{}：ここには書けません", rel));
-    }
-    let mut at = dir.to_path_buf();
-    for p in &parts[..parts.len() - 1] {
-        at.push(p);
-        match fs::symlink_metadata(&at) {
-            Ok(m) if m.is_dir() => {}
-            Ok(_) => return Err(crate::tr!("{}: a part of the way is not a folder", "{}：途中がフォルダーではありません", rel)),
-            Err(_) => fs::create_dir(&at).map_err(|e| crate::tr!("{}: {}", "{}：{}", at.display(), e))?,
+/// A path inside the repo; identify the first obstructing component, not just the top-level folder.
+enum PlaceError<'a> { Blocked(&'a str), Other(String) }
+
+impl PlaceError<'_> {
+    fn message(self) -> String {
+        match self {
+            PlaceError::Blocked(path) => crate::tr!("{}: a part of the way is not a folder", "{}：途中がフォルダーではありません", path),
+            PlaceError::Other(e) => e,
         }
     }
-    Ok(at.join(parts[parts.len() - 1]))
+}
+
+fn locate<'a>(dir: &Path, rel: &'a str) -> std::result::Result<PathBuf, PlaceError<'a>> {
+    if rel.split('/').any(|p| p.is_empty() || p == "." || p == ".." || is_git_name(p)) {
+        return Err(PlaceError::Other(crate::tr!("{}: cannot be written here", "{}：ここには書けません", rel)));
+    }
+    let mut at = dir.to_path_buf();
+    let mut start = 0;
+    for (i, _) in rel.match_indices('/') {
+        at.push(&rel[start..i]);
+        start = i + 1;
+        let other = |e| PlaceError::Other(crate::tr!("{}: {}", "{}：{}", at.display(), e));
+        match fs::symlink_metadata(&at) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => return Err(PlaceError::Blocked(&rel[..i])),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => match fs::create_dir(&at) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if !fs::symlink_metadata(&at).map_err(other)?.is_dir() { return Err(PlaceError::Blocked(&rel[..i])); }
+                }
+                Err(e) => return Err(other(e)),
+            },
+            Err(e) => return Err(other(e)),
+        }
+    }
+    Ok(at.join(&rel[start..]))
+}
+
+pub(super) fn place(dir: &Path, rel: &str) -> Result<PathBuf> { locate(dir, rel).map_err(PlaceError::message) }
+
+/// Try a numbered name by *creating* it. A prior check is only a shortcut for occupied names;
+/// even another writer claiming the name immediately afterwards cannot be replaced.
+pub(super) fn fresh_beside(dir: &Path, path: &str, who: &str, plan: &Plan,
+    mut create: impl FnMut(&Path) -> std::io::Result<()>) -> Result<String> {
+    for n in 1..=u32::MAX {
+        let rel = beside_as(path, who, n);
+        // Incoming canonical names, even a folder implicit in a later path, also have first claim.
+        let needed = |p: &str| p == rel || p.strip_prefix(&rel).is_some_and(|rest| rest.starts_with('/'));
+        if plan.take.iter().any(|(p, _)| needed(p)) || plan.both.iter().any(|(p, _)| needed(p)) { continue; }
+        let at = place(dir, &rel)?;
+        if fs::symlink_metadata(&at).is_ok() { continue; }
+        match create(&at) {
+            Ok(()) => return Ok(rel),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(crate::tr!("{}: {}", "{}：{}", at.display(), e)),
+        }
+    }
+    Err(crate::tr!("{}: no free name", "{}：空いている名前がありません", path))
+}
+
+fn new_file(at: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result<()> {
+    crate::fs::write::create(at, bytes, crate::fs::write::How { mode, ..crate::fs::write::How::RECORD })
 }
 
 /// Write `bytes` to `path` whole (device/fs/write.rs): never through what is already
@@ -94,23 +140,24 @@ pub(super) fn place(dir: &Path, rel: &str) -> Result<PathBuf> {
 /// repo, and writing through it would reach any file the person can write.
 /// Durable before the base that records it is (set_base): a file the base
 /// says came from the Remote but a crash took back would be sent as a change.
-pub(super) fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    write_file_as(path, bytes, None)
-}
-
-/// As write_file, with its mode: Some(Some(bits)) those, Some(None) a plain file's (as the umask makes one),
-/// None (a Remote that keeps no modes says nothing) the mode the file had here, if it was here.
-fn write_file_as(path: &Path, bytes: &[u8], mode: Option<Option<u32>>) -> Result<()> {
+/// `mode`: an explicit mode, a plain file (Some(None)), or None to preserve this device's executable mode.
+pub(super) fn write_file_as(path: &Path, bytes: &[u8], mode: Option<Option<u32>>) -> Result<()> {
     let was = fs::symlink_metadata(path);
     if was.as_ref().is_ok_and(|m| !m.is_file()) {
         return Err(crate::tr!("{}: something that is not a file is there", "{}：ファイルではないものがあります", path.display()));
     }
-    #[cfg(unix)]
-    let kept = { use std::os::unix::fs::PermissionsExt; was.ok().map(|m| m.permissions().mode() & 0o777).filter(|m| m & 0o111 != 0) };
-    #[cfg(not(unix))]
-    let kept: Option<u32> = None;
-    let how = crate::fs::write::How { mode: mode.unwrap_or(kept), ..crate::fs::write::How::RECORD };
+    let how = crate::fs::write::How { mode: mode.unwrap_or_else(|| was.as_ref().ok().and_then(executable_mode)), ..crate::fs::write::How::RECORD };
     crate::fs::write::replace(path, bytes, how).map_err(|e| crate::tr!("{}: {}", "{}：{}", path.display(), e))
+}
+
+/// Only an executable has a mode in a sync tree. Other files use this device's ordinary umask.
+fn executable_mode(meta: &fs::Metadata) -> Option<u32> {
+    #[cfg(unix)] {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode() & 0o777;
+        (mode & 0o111 != 0).then_some(mode)
+    }
+    #[cfg(not(unix))] { let _ = meta; None }
 }
 
 /// The modes the Remote changed and this device did not, for files whose bytes are as agreed: taken, as
@@ -205,23 +252,39 @@ pub(super) fn apply(client: &Client, dir: &Path, here: &Tree, p: &Plan, modes: O
     let mode_of = |path: &str| modes.map(|m| m.get(path).copied());
     let mut bring = Bring::new(client, dir, here, p);
     let mut aside = Vec::new();
-    let unwritable = |path: &str| crate::tr!("{}: could not be written", "{}：書けませんでした", path);
-    let put_beside = |path: &str, bytes: &[u8]| -> Result<()> {
-        let at = place(dir, &beside(path)).map_err(|_| unwritable(path))?;
-        write_file(&at, bytes)
+    let put_beside = |path: &str, who: &str, bytes: &[u8], mode| {
+        fresh_beside(dir, path, who, p, |at| new_file(at, bytes, mode))
     };
+    // All children behind one obstruction are kept together in a fresh directory, never mixed into
+    // an older fallback that might already contain entirely unrelated files.
+    let mut moved_dirs: HashMap<&str, String> = HashMap::new();
     for (path, what) in &p.take {
-        // What a derived directory holds here is made here; the Remote's word on it is not taken.
         if crate::repo::derived::within_derived(dir, path) { continue; }
-        let Ok(at) = place(dir, path) else {
-            if let Some(Some(sha)) = what {
-                let bytes = bring.get(sha)?;
-                let top = path.split('/').next().unwrap_or(path);
-                let moved = format!("{}{}", beside(top), &path[top.len()..]);
-                write_file(&place(dir, &moved).map_err(|_| unwritable(path))?, &bytes)?;
+        let at = match locate(dir, path) {
+            Ok(at) => at,
+            Err(_) if what.is_none() => continue,
+            Err(PlaceError::Blocked(block)) => {
+                use std::collections::hash_map::Entry;
+                let root = match moved_dirs.entry(block) {
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(e) => e.insert(fresh_beside(dir, block, "other device", p, |at| fs::create_dir(at))?),
+                };
+                let moved = format!("{root}{}", &path[block.len()..]);
+                let at = place(dir, &moved)?;
+                let bytes = what.as_ref().and_then(|sha| sha.as_deref()).map(|sha| bring.get(sha)).transpose()?;
+                let create = |at: &Path| match &bytes {
+                    Some(bytes) => new_file(at, bytes, mode_of(path).flatten()),
+                    None => fs::create_dir(at),
+                };
+                match create(&at) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => { fresh_beside(dir, &moved, "other device", p, create)?; }
+                    Err(e) => return Err(crate::tr!("{}: {}", "{}：{}", at.display(), e)),
+                }
                 aside.push(path.clone());
+                continue;
             }
-            continue;
+            Err(e) => return Err(e.message()),
         };
         if here.contains_key(path) && !still(&at, here.get(path)) {
             continue;
@@ -240,7 +303,7 @@ pub(super) fn apply(client: &Client, dir: &Path, here: &Tree, p: &Plan, modes: O
             Some(Some(sha)) => {
                 let bytes = bring.get(sha)?;
                 if write_file_as(&at, &bytes, mode_of(path)).is_err() {
-                    put_beside(path, &bytes)?;
+                    put_beside(path, "other device", &bytes, mode_of(path).flatten())?;
                     aside.push(path.clone());
                 }
             }
@@ -251,21 +314,15 @@ pub(super) fn apply(client: &Client, dir: &Path, here: &Tree, p: &Plan, modes: O
         let bytes = bring.get(sha)?;
         // The Remote's keeps the name (it got there first); this device's is kept beside it first, under
         // this device's name, so neither is lost if writing the other fails, and the name says whose it is everywhere.
-        let at = place(dir, path).map_err(|_| unwritable(path))?;
+        let at = place(dir, path)?;
         match fs::read(&at) {
             Ok(mine) => {
-                let who = device_tag();
-                let mut n = 1;
-                let mut keep = place(dir, &beside_as(path, &who, n)).map_err(|_| unwritable(path))?;
-                while fs::symlink_metadata(&keep).is_ok() {
-                    n += 1;
-                    keep = place(dir, &beside_as(path, &who, n)).map_err(|_| unwritable(path))?;
-                }
-                write_file_as(&keep, &mine, None)?;
+                let mode = fs::symlink_metadata(&at).ok().as_ref().and_then(executable_mode);
+                put_beside(path, &device_tag(), &mine, mode)?;
                 write_file_as(&at, &bytes, mode_of(path))?;
             }
             // Not a file here any more: the Remote's goes beside what is in its way.
-            Err(_) => put_beside(path, &bytes)?,
+            Err(_) => { put_beside(path, "other device", &bytes, mode_of(path).flatten())?; }
         }
         aside.push(path.clone());
     }
