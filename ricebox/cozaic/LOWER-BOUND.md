@@ -6954,3 +6954,116 @@ refusals, one changed defined shift through Make, and repeated
 Chrome objects/diagnostics/retained output. The worker compiles
 to x86 ELF; its output is linked with native oracle drivers.
 No inference about arbitrary pointers, unsafe inputs or time.
+
+## Direct ordinary string arguments
+
+The admitted leaf is one unprefixed double-quoted token in a
+complete positional argument of a visible direct call, with exact
+const char * formal and comma/close immediately after the token.
+The ordinary array is char[n+1], static duration; it decays to the
+same object's address and adds pointee const in this context.
+The existing direct-call sequence transports that full address
+without an intermediate runtime copy or helper. No reading of
+padding, mutation of the array, pointer arithmetic with the
+literal, other pointer/vararg context, phase-6 concatenation,
+numeric escapes or alternate execution encoding. C does not
+promise different addresses for different literal sites; the
+current layout allocates separate arrays and promises a stable
+address for a given site during one execution, not across builds.
+
+**Spelling and origin.** One 12-byte Tok holds the offset and exact
+extent; no payload arena. Ordinary printable ASCII, the C11 simple
+escape map shared with character literals, and the closing quote
+must be certified before parser use. Without prior validated
+facts, an unseen interior byte or escape can change admissibility
+or extent; e.g. replacing an ordinary byte with a quote changes
+the first close, an invalid escape changes acceptance. In the
+scalar byte-query model this requires covering those bytes. The
+forward scanner observes each byte up to that boundary once in
+its C source traversal, not a universal lower bound on linked
+loads, native instructions or cycles. The raw compiler consumes
+already-preprocessed source; original-file pp_feed still rejects
+intact trigraphs and unsupported splices before include I/O.
+
+Original L/u/U/u8 adjacent to a double quote is not a name to
+expand. Older plain-line replacements (including an empty
+macro) could erase that fact. Check the same maximal name and
+shared literal-prefix predicate before acting on a matched macro;
+no new scan on a name miss, and do not touch old single quotes.
+Macro argument/body/rescan and paste already preserve an actual
+prefixed quote as one token, and emit a gap for independent
+name and quote. The direct compiler lexer independently rejects
+the prefix at its opening quote, only after the old ID row's
+capacity check. A separate white/comment gap allows an actual
+name macro to vanish; # creates a new ordinary token, not an
+excuse to drop the old prefix. Existing no-expansion/old PP
+grammar and physical mapping apply. This is not general CPP
+lexing or different object-macro, conditional or phase-2 syntax.
+
+**One live emit and final bytes.** The admission context cannot
+pass through generic subtree recursion and the delimiter leaves
+no second operator over this leaf. Each node belongs to one call,
+each call visitor evaluates its argument subtree once, and
+separate definitions/statement arms have separate token
+occurrences. The declaration and for-update boundary sweeps
+neither parse nor emit this leaf; the actual update parses and
+emits once after the body. This is compile-time ownership, not
+how often a loop uses an address at runtime. The new T_STRING
+row's unused value links it to the prior live site only after
+both the shared Rel limit and complete seven-byte emit succeed.
+The head is reset before subsequent body emission; re-lex writes
+every admitted row again. There is no index arena or read of a
+failed or stale row.
+
+Final ELF serialization extends the existing .rodata after old
+readonly words, walking only the live sites. The representation
+doesn't cache decoded content: an equal-size change from \\n
+to \\t is invisible in the span fields but changes the payload.
+Read the retained bytes to decode directly into the final
+section, not as a second search for a delimiter or an intermediate
+decoded buffer. Under an arbitrary old destination, an unshared
+array needs n decoded byte cells plus one terminal NUL. This
+does not count whole target memory stores, require no sharing
+between sites, or prove a full compiler/cold/repeat latency bound.
+Old alignment outside the section is not literal storage.
+Only a completely written array converts its old live link to
+the section offset. Early refusal preserves raw output; failure
+during final serialization may leave a raw prefix, never a
+published .o/.d or Worker-owned object. The latter's previous
+owned result survives both error phases.
+
+**Target packet and relationship.** With arbitrary incoming RAX
+and the existing result carrier, zero operations cannot always
+establish the linked address. One 48 8d 05 disp32 LEA suffices
+without a payload read or flag effect. The sections' separate
+link locations are unknown when compiling; unlike a private CALL
+within .text, a fixed compile-time displacement in the hole
+fails in a legal layout with a different .rodata placement. One
+existing front-side Rela references an anonymous STB_LOCAL
+STT_SECTION symbol only when literals occur, after old local
+function symbols and before the global boundary. There is no
+new section or name. For local section address S, literal offset
+d and disp32 field at P, R_X86_64_PC32 writes S+(d-4)-P; RIP=P+4,
+so the computed address is S+d in the same linked object.
+Require signed-disp32 reach in the existing x86-64 small layout
+(also normal PIE); no arbitrary large model, symbol interposition,
+global encoding optimum, or instruction-count-to-wall claim.
+No-literal objects keep old section indexes, symbol order and
+old PLT/GOT/private-call bytes. The compiler adds a scalar head
+and some bounded branches, not a zero-host-overhead claim.
+
+Reproduce with test/headers/string_arguments.py and
+STRING_ARGUMENT_ORACLE_ARTIFACTS in the actual Chrome runner
+(README). The authentic unchanged Otter callback definition has
+one exact nine-byte array, one PC32 relocation, two PLT32 rows
+and a private .text call from the test wrapper. Independent
+readers observe bounded payload/terminator, address lifetime and
+call order, not unpadded use of the product slen. Additional
+outputs distinguish nonzero addends and old data/symbol rows,
+seven-argument registers/stack, nested and loop sites, a
+different payload of the same byte count through pinned Make,
+old prefix/source-coordinate/cap outcomes and reused Worker
+ownership. The optional FTP_NAMES still refuses its plain-char
+array; passing the new lexer now reaches that earlier parser
+site, rather than the old first quote. No indirect callback or
+full Otter support is claimed.

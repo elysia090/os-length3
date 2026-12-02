@@ -383,7 +383,7 @@ with tempfile.TemporaryDirectory(prefix='cozaic-static-inline-raw-') as tmp:
     def open_core(source,label):
         q=d/label
         q.mkdir()
-        for n in ('compiler.c','compiler.h','character.h'):
+        for n in ('compiler.c','compiler.h','character.h','pp_lex.h'):
             (q/n).write_bytes((source.parent/n).read_bytes())
         return Core(q/'compiler.c')
     # Distinct names for the dynamic loader are set by source directory.

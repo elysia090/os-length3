@@ -19,6 +19,21 @@ static inline uint32_t char_hex(uint32_t c){
     const uint32_t d=c-'0',h=(c|32u)-'a';
     return d<=9?d:h<=5?h+10:16;
 }
+/* A simple escape never denotes NUL. Numeric escapes belong to the
+ * spelling reader, not this shared execution-byte map. */
+static inline uint32_t simple_char_escape(uint32_t c){
+    switch(c){
+    case '\'':case '"':case '?':case '\\':return c;
+    case 'a':return 7;
+    case 'b':return 8;
+    case 'f':return 12;
+    case 'n':return 10;
+    case 'r':return 13;
+    case 't':return 9;
+    case 'v':return 11;
+    default:return 0;
+    }
+}
 /* a is one past the opening quote. max is 2^w-1 for w=8 or w=32. A
  * numeric loop retains its first non-digit for the closing-quote check. */
 static inline CharLiteral read_char_literal(const unsigned char *p,uint32_t a,uint32_t end,
@@ -29,18 +44,9 @@ static inline CharLiteral read_char_literal(const unsigned char *p,uint32_t a,ui
     if(unit=='\\'){
         if(a==end)return char_error(CHAR_NO_ESCAPE,a);
         const uint32_t esc=p[a++];
-        switch(esc){
-        case '\'':case '"':case '?':case '\\':unit=esc;break;
-        case 'a':unit=7;break;
-        case 'b':unit=8;break;
-        case 'f':unit=12;break;
-        case 'n':unit=10;break;
-        case 'r':unit=13;break;
-        case 't':unit=9;break;
-        case 'v':unit=11;break;
-        case 'x':{
+        unit=simple_char_escape(esc);
+        if(esc=='x'){
             const uint32_t first=a;
-            unit=0;
             for(;a<end;++a){
                 close=p[a];
                 const uint32_t d=char_hex(close);
@@ -52,8 +58,7 @@ static inline CharLiteral read_char_literal(const unsigned char *p,uint32_t a,ui
                 unit=(unit<<4)|d;
             }
             return char_error(a==first?CHAR_NO_HEX_DIGIT:CHAR_NO_CLOSE,a);
-        }
-        default:
+        }else if(!unit){
             unit=esc-'0';
             if(unit>=8)return char_error(CHAR_BAD_ESCAPE,a-2);
             for(uint32_t n=1;n<3&&a<end;++n){

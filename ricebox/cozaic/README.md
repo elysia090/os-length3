@@ -204,6 +204,10 @@ python3 ricebox/cozaic/test/headers/slen.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-byte-cursors/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
   --results "$out/slen"
+python3 ricebox/cozaic/test/headers/string_arguments.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-string-arguments/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
+  --results "$out/string-arguments"
 python3 ricebox/cozaic/test/headers/ld64_copy.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-ld64-copy/cozaic \
   --ld32-baseline /path/to/pre-ld32-copy/cozaic \
@@ -244,7 +248,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   LAST_SLASH_ORACLE_ARTIFACTS="$out/last-slash" \
   FOR_UPDATE_ORACLE_ARTIFACTS="$out/for-update" \
   PLAIN_CHAR_ORACLE_ARTIFACTS="$out/plain-char" \
-  SLEN_ORACLE_ARTIFACTS="$out/slen" \
+  SLEN_ORACLE_ARTIFACTS="$out/slen" STRING_ARGUMENT_ORACLE_ARTIFACTS="$out/string-arguments" \
   LD64_COPY_ORACLE_ARTIFACTS="$out/ld64-copy" \
   LP64_LONG_LONG_ORACLE_ARTIFACTS="$out/lp64-long-long" \
   LP64_UNARY_ORACLE_ARTIFACTS="$out/lp64-unary-sign" \
@@ -477,6 +481,15 @@ quoted include, including its actual `slen`. The latter's pinned
 contract requires valid address reconstruction and entire
 initialized aligned 8-byte blocks covering the first NUL;
 alignment alone does not grant access outside an allocation.
+
+One unprefixed ordinary string token may be passed directly to a
+visible same-position const char * parameter. Printable ASCII and C11
+simple escapes are supported, not numeric escapes, concatenation, casts,
+other pointer contexts or wider strings. The addressed read-only array
+has static duration with exactly one terminal NUL; callers may not rely
+on readable padding. The unchanged Otter line_described callback body
+works through a test adapter with correctly typed inert readers. This
+does not yet compile an indirect call or the complete Otter module.
 
 A directly named const unsigned-char pointer parameter can be read as
 a byte with an expression of type unsigned int inside square brackets.

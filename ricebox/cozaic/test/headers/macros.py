@@ -2040,9 +2040,10 @@ driver.o: driver.c
                         assert (w/'numeric.o').read_bytes()==obj
                     assert b'There are no relocations' in run(['readelf','-Wr','ftp-record.o'],w).stdout
                     failed=run(cozaic+['-DFTP_NAMES',*args],w,status=1,settings=clean)
-                    # The declaration's char token is known now, but the
-                    # lexer still rejects the first optional table string.
-                    assert b'local/ftp.h:30:23: error: character outside limited-C token grammar' in failed.stderr
+                    # Exact pre-literal evidence is kept separately:
+                    # lexing reached the first quote at :30:23. New tokens
+                    # do not admit the optional plain-char array type.
+                    assert failed.stderr==b'local/ftp.h:30:1: error: plain char is outside the admitted scalar types\n'
                     assert [(w/f).read_bytes() for f in ('ftp-record.o','ftp-record.d')]==[obj,deps]
                     if a.ftp_results:
                         (out/'ftp-record.o').write_bytes(obj)

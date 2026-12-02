@@ -746,6 +746,12 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled,const CutCh
             if(why){error(q->file,id,why);break;}
             int ix=by_name(p+id,a-id);
             if(ix>=0){
+                const U8 right=a<end?p[a]:0;
+                /* An original double-quote prefix is part of the token,
+                 * even when a same-name macro is empty. Preserve it for
+                 * the bounded C consumer, without changing single quotes.
+                 * LOWER-BOUND.md, Direct ordinary string arguments. */
+                if(right=='"'&&literal_prefix(p+id,a-id,right))continue;
                 const Replacement *r=&macros[ix].replacement;
                 static const U8 gap=' ';
                 const U8 *text=pp_spelling(r);
@@ -753,11 +759,10 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled,const CutCh
                 if(length&PP_SPECIAL){
                     const Replacement *callee=r;
                     if(pp_is_alias(r)){
-                        const U8 right=a<end?p[a]:0;
                         const int quote=right=='\''||right=='"';
                         /* An original literal's prefix was never a standalone
                          * name. An emitted name must not become such a prefix. */
-                        if(quote&&literal_prefix(p+id,a-id,right))continue;
+                        if(right=='\''&&literal_prefix(p+id,a-id,right))continue;
                         const AliasToken t=pp_alias_token(r);
                         switch(t.kind){
                         case ALIAS_NUMBER:
@@ -785,17 +790,16 @@ static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled,const CutCh
                         }
                     }
                     if(pp_is_operator(r)){
-                        if(a<end&&(p[a]=='\''||p[a]=='"')&&literal_prefix(p+id,a-id,p[a]))continue;
+                        if(right=='\''&&literal_prefix(p+id,a-id,right))continue;
                         length=pp_operator_length(r);
                         goto operator_object;
                     }
                     if(pp_is_quoted(r)){
-                        if(a<end&&(p[a]=='\''||p[a]=='"')&&literal_prefix(p+id,a-id,p[a]))continue;
+                        if(right=='\''&&literal_prefix(p+id,a-id,right))continue;
                         goto quoted_object;
                     }
                     if(pp_is_compound(r)){
-                        if(pp_compound_source_length(r)&&a<end&&(p[a]=='\''||p[a]=='"')&&
-                           literal_prefix(p+id,a-id,p[a]))continue;
+                        if(pp_compound_source_length(r)&&right=='\''&&literal_prefix(p+id,a-id,right))continue;
                         goto compound_object;
                     }
 function_object: {

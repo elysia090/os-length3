@@ -162,7 +162,7 @@ async function main(){
    }
    const optional=await req(ftpRoot,ftpFiles(false,'#define FTP_NAMES 1\n'));
    if(optional.kind!=='reject'||optional.diagnostic.file!==ftpHeader||optional.diagnostic.line!==30||
-      optional.diagnostic.column!==23||optional.diagnostic.reason!=='character outside limited-C token grammar')
+      optional.diagnostic.column!==1||optional.diagnostic.reason!=='plain char is outside the admitted scalar types')
     throw Error(JSON.stringify(optional));
    results.ftpRecord.optional=optional.diagnostic;
   }
@@ -1915,6 +1915,72 @@ async function main(){
       raw.pages!==61||cases.length!==record.fixtures||links.length!==record.workerLinks)
     throw Error('slen expected scope, linked count or raw artifact mismatch');
    results.slen={...record,heldAcrossRejectAndRestore:true,raw};
+  }
+  const literalArguments=process.env.STRING_ARGUMENT_ORACLE_ARTIFACTS;
+  if(literalArguments){
+   const {cases,replay}=preprocessingCases(literalArguments);
+   const read=(file,encoding)=>fs.readFileSync(p.join(literalArguments,file),encoding);
+   const byName=new Map(cases.map(row=>[row.name,row]));
+   const stock=byName.get('quoted'), before=await replay(stock,true), objects=new Map();
+   for(const row of cases){
+    const result=row===stock?before:await replay(row);
+    if(!result.owned||!['original','quoted','edited','bridge'].includes(row.name))continue;
+    const path=p.join(out,'string-args-'+row.name+'.o');
+    fs.writeFileSync(path,Buffer.from(result.owned));objects.set(row.name,path);
+   }
+   const after=await replay(stock), owned=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+   if(!owned.equals(Buffer.from(before.owned))||!owned.equals(Buffer.from(after.owned))||
+      owned.equals(read('edited/unit.o'))||before.text!==after.text)
+    throw Error('literal kept stale source or changed a prior owned object');
+   const links=JSON.parse(read('links.json','utf8'));
+   for(const [i,{name,driver,placement,args,status}] of links.entries()){
+    const app=p.join(out,'verify-string-args-'+i);
+    cp.execFileSync(process.env.CC||'cc',['-'+placement,p.join(literalArguments,driver),objects.get(name),'-o',app]);
+    const r=cp.spawnSync(app,args,{timeout:10000});
+    const expected=status?Buffer.alloc(0):read(name==='bridge'?'bridge.stdout':'original.stdout');
+    if(r.error||r.status!==status||r.stderr.length||!r.stdout.equals(expected))
+     throw Error('linked literal argument bytes, identity or effects mismatch: '+name);
+   }
+   const proof=JSON.parse(read('raw.json','utf8'));
+   proof.late.text=read('serialize-over/unit.c','utf8');
+   const raw=await page.evaluate(async({proof,before,noLiteral})=>{
+    const {instance}=await WebAssembly.instantiateStreaming(fetch('/cozaic.wasm'));
+    const e=instance.exports,buf=e.memory.buffer,mem=new Uint8Array(buf),cap=512*1024;
+    const input=e.compiler_input(),output=e.compiler_output();
+    const enc=new TextEncoder(),dec=new TextDecoder();
+    const check=(ok,label)=>{if(!ok)throw Error(label);};
+    const run=text=>{const given=enc.encode(text);mem.set(given,input);return e.compiler_run(given.length);};
+    const sha=async length=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',mem.slice(output,output+length)))]
+        .map(b=>b.toString(16).padStart(2,'0')).join('');
+    const why=()=>{
+     const p=e.compiler_error();return p?dec.decode(mem.subarray(p,mem.indexOf(0,p))):null;
+    };
+    const n=run(before);
+    check(n>0&&!why(),'raw original literal');
+    const original=await sha(n),held=mem.slice(output,output+cap);
+    for(const cell of proof.early) {
+     check(run(cell.text)===0&&e.compiler_error_at()===cell.at&&why()===cell.why,
+           'raw early literal cap or scope: '+cell.name);
+     check(held.every((b,i)=>b===mem[output+i]),'raw early changed prior bytes: '+cell.name);
+    }
+    const m=run(proof.phase4.text);
+    check(m>0&&!why()&&await sha(m)===proof.phase4.objectSHA,'raw consumes already-preprocessed text');
+    const beforeLate=mem.slice(output,output+cap);
+    const late=proof.late;
+    check(run(late.text)===0&&e.compiler_error_at()===late.at&&why()===late.why,'raw serialization failure');
+    const latePrefixVisible=beforeLate.some((b,i)=>b!==mem[output+i]);
+    const l=run(noLiteral);
+    check(l>0&&!why(),'raw no-literal after serialization error');
+    const old=await sha(l);
+    check(run(before)===n&&!why()&&await sha(n)===original&&e.memory.buffer===buf&&
+          e.compiler_input()===input&&e.compiler_output()===output,'raw literal-view restore');
+    return {original,old,early:proof.early.length,latePrefixVisible,retained:cap,pages:buf.byteLength/65536};
+   },{proof,before:read('quoted/unit.i','utf8'),noLiteral:read('hold/unit.i','utf8')});
+   const verified=JSON.parse(read('native.json','utf8'));
+   if(raw.original!==verified.objectSHA||raw.old!==verified.heldSHA||raw.early!==verified.rawEarly||
+      raw.pages!==61||!raw.latePrefixVisible||cases.length!==verified.fixtures||links.length!==verified.workerLinks)
+    throw Error('literal exact native/Worker ownership or stage gate');
+   results.stringArguments={...verified,heldAcrossRejectAndRestore:true,raw};
   }
   const ld64Copy=process.env.LD64_COPY_ORACLE_ARTIFACTS;
   if(ld64Copy){

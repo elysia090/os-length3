@@ -1,6 +1,7 @@
 /* Cozaic: independent C subset to x86-64 Linux ELF relocatable objects. */
 #include "character.h"
 #include "compiler.h"
+#include "pp_lex.h"
 typedef unsigned char U8;
 typedef unsigned short U16;
 typedef unsigned U32;
@@ -33,7 +34,7 @@ enum { T_END=0,T_ID=256,T_NUMBER,T_INT,T_UNSIGNED,T_VOID,T_RETURN,T_IF,T_ELSE,T_
        T_BREAK,T_CONTINUE,T_EXTERN,T_TYPEDEF,T_STRUCT,T_LOG_AND,T_LOG_OR,T_EQ,T_NE,T_LE,T_GE,T_SHL,T_SHR,T_INC,T_DEC,
        T_ADD_EQ,T_SUB_EQ,T_MUL_EQ,T_DIV_EQ,T_REM_EQ,T_AND_EQ,T_OR_EQ,T_XOR_EQ,T_SHL_EQ,T_SHR_EQ,T_ENUM,
        T_UNSIGNED_NUMBER,T_LONG,T_LONG_NUMBER,T_ULONG_NUMBER,T_LLONG_NUMBER,T_ULLONG_NUMBER,
-       T_SIGNED,T_SHORT,T_CHAR,T_STATIC,T_INLINE };
+       T_SIGNED,T_SHORT,T_CHAR,T_STATIC,T_INLINE,T_STRING };
 /* Tagged hex literal shape: one block per wide integer type, eight
  * digit-count choices (9..16), and zero through four deferred digits. */
 enum { WIDE_TYPES=TY_ULLONG-TY_LONG+1, T_HEX64=512, HEX64_DIGIT_CHOICES=8, HEX64_RANK_STRIDE=64,
@@ -43,12 +44,13 @@ _Static_assert(T_ULLONG_NUMBER-T_LONG_NUMBER+1==WIDE_TYPES,"wide literal token t
  * Only the full-width hex class uses len as the high 16 bits of its
  * retained prefix. A spelling reader must always hold a T_ID. */
 typedef struct {U32 offset,value; U16 len,kind;} Tok;
-_Static_assert(sizeof(Tok)==12&&(U32)T_INLINE<T_HEX64&&T_HEX64_END<=0xffffu,"direct token fields fit 12 bytes");
+_Static_assert(sizeof(Tok)==12&&(U32)T_STRING<T_HEX64&&T_HEX64_END<=0xffffu,"direct token fields fit 12 bytes");
 typedef struct {U32 n,cap; U8 *p;} Buf;
 static U8 source[COZAIC_INPUT_CAP+1], output[COZAIC_OUTPUT_CAP], code[LIM_CODE];
 static Tok tok[LIM_TOKENS];
 static U32 pos,nt,nf,at_error,count_depth,source_len;
 static const char *errmsg;
+static const char outside_token[]="character outside limited-C token grammar";
 static Buf compiled_code;
 static void fail(U32 at,const char *msg){if(!errmsg){errmsg=msg;at_error=at;}}
 static void put(Buf *b,U32 x){if(b->n<b->cap)b->p[b->n++]=(U8)x;else fail(0,"module exceeds output capacity");}
@@ -166,6 +168,16 @@ static inline int append_token(U32 a,U32 width,U32 kind,U32 value,U32 len){
     return 1;
 }
 static int hex64_kind(U32 kind){return kind-T_HEX64<T_HEX64_END-T_HEX64;}
+static U32 ordinary_string_end(U32 a){
+    while(a<source_len){
+        const U32 c=source[a++];
+        if(c=='"')return a;
+        if(c=='\\'){
+            if(a==source_len||!simple_char_escape(source[a++]))return 0;
+        }else if(c-0x20u>0x5eu)return 0;
+    }
+    return 0;
+}
 static void lex(void){
     U32 s=0;nt=0;
     while(s<source_len&&!errmsg){
@@ -179,6 +191,12 @@ static void lex(void){
         }
         if(letter(c)){
             while(letter(source[s])||digit(source[s]))++s;
+            if(source[s]=='"'&&literal_prefix(source+a,s-a,'"')){
+                /* Each prefix used to occupy an ID row before its
+                 * quote failed. Keep that capacity error first. */
+                if(append_token(a,s-a,T_ID,0,s-a))fail(s,outside_token);
+                break;
+            }
             k=word(source+a,s-a);
             if(k==T_END)fail(a,"C keyword outside the implemented grammar");
         }else if(digit(c)){
@@ -246,6 +264,10 @@ static void lex(void){
             }
             const CharByte byte={.bits=(uint8_t)literal.unit};
             s=literal.cursor;k=T_NUMBER;v=(U32)byte.signed_value;
+        }else if(c=='"'){
+            const U32 end=ordinary_string_end(s);
+            if(!end){fail(a,"unsupported or unterminated ordinary string literal");break;}
+            s=end;k=T_STRING;
         }else{
             U32 d=source[s];
             switch(c){
@@ -263,7 +285,7 @@ static void lex(void){
                 case '^':if(d=='=')k=T_XOR_EQ;break;
                 case '(' :case ')' :case '{' :case '}' :case '[' :case ']' :
                 case ';' :case ',' :case '~' : case '?':case ':':case '.':break;
-                default:fail(a,"character outside limited-C token grammar");break;
+                default:fail(a,outside_token);break;
             }
             if(k!=c){
                 ++s;if((k==T_SHL||k==T_SHR)&&source[s]=='='){++s;k=k==T_SHL?T_SHL_EQ:T_SHR_EQ;}
@@ -760,7 +782,7 @@ static U32 declarations(void){
 }
 
 enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE,A_MEMBER,A_PAIR,A_CAST,A_CONST64,
-       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED,A_BYTE_OFFSET,A_CLZLL,A_BYTE_STEP,A_CHAR_BYTE,A_CTZLL };
+       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED,A_BYTE_OFFSET,A_CLZLL,A_BYTE_STEP,A_CHAR_BYTE,A_CTZLL,A_STRING };
 typedef struct {U32 kind,ty,op,ast1,ast2,ast3,value,narg,args[LIM_ARGS];} N;
 static N ast[LIM_AST];
 static U32 na;
@@ -853,8 +875,8 @@ static int writable(U32 n){
 #define STATEMENT_ROOT ((U32)-5)
 static U32 expression_in(Build*,U32,U32);
 static U32 expression(Build*x,U32 min){return expression_in(x,min,NO_TYPE);}
-static U32 unary_in(Build*,int);
-static U32 unary(Build*x){return unary_in(x,0);}
+static U32 unary_in(Build*,U32);
+static U32 unary(Build*x){return unary_in(x,NO_TYPE);}
 static int plain_char_param(Build*x,U32 slot){
     return slot<x->f->nparam&&x->v[slot].ty==TY_PCONST_CHAR;
 }
@@ -1134,7 +1156,7 @@ static U32 char_byte(Build*x){
     }
     fail(tok[pos].offset,"unsupported or missing expression");return 0;
 }
-static U32 unary_in(Build*x,int post_step){
+static U32 unary_in(Build*x,U32 context){
     if(++count_depth>LIM_DEPTH){fail(tok[pos].offset,"expression nesting too deep");--count_depth;return 0;}
     U32 k=cur(),n=0;
     if(k=='+'||k=='-'||k=='!'||k=='~'||k==T_INC||k==T_DEC){
@@ -1153,7 +1175,14 @@ static U32 unary_in(Build*x,int post_step){
             }else n=op_ast(A_UNARY,k,k=='!'?TY_INT:ast[a].ty,a,0,0);
         }
     }else if(k=='*')n=char_byte(x);
-    else n=primary(x,post_step);
+    else if(k==T_STRING){
+        /* Only a complete argument with the visible exact formal can
+         * decay the static array. Do not give it a general C value.
+         * LOWER-BOUND.md, Direct ordinary string arguments. */
+        const U32 end=tok[pos+1].kind;
+        if(context==TY_PCONST_CHAR&&(end==','||end==')'))n=leaf(A_STRING,TY_PCONST_CHAR,pos++);
+        else fail(tok[pos].offset,outside_token);
+    }else n=primary(x,context==STATEMENT_ROOT);
     --count_depth;return n;
 }
 static U32 prec(U32 k){
@@ -1173,7 +1202,7 @@ static U32 prec(U32 k){
 static U32 expression_in(Build*x,U32 min,U32 context){
     if(errmsg)return 0;
     if(++count_depth>LIM_DEPTH){fail(tok[pos].offset,"expression nesting too deep");--count_depth;return 0;}
-    U32 n=unary_in(x,context==STATEMENT_ROOT);
+    U32 n=unary_in(x,context);
     while(!errmsg){
         U32 k=cur(),p=prec(k);if(!p||p<min)break;++pos;
         if(k=='?'){
@@ -1258,10 +1287,10 @@ static U32 expression_in(Build*x,U32 min,U32 context){
 /* Machine bytes emitted here are target x86-64, not compiler-host instructions.
  * Temporaries are words on the run-time stack, counted separately from fixed
  * frame bytes. Scalars use EAX or RAX by width; RDX is an lvalue address. */
-enum { REF_LOCAL_CALL=0, REL_PLT32=4, REL_GOTPCREL=9 };
+enum { REF_LOCAL_CALL=0, REL_PC32_LITERAL=2, REL_PLT32=4, REL_GOTPCREL=9 };
 typedef struct {U32 address,index,kind;} Rel;
 static Rel rel[LIM_RELOC];
-static U32 nr,local_tail;
+static U32 nr,local_tail,literal_head;
 static void le16(Buf*b,U32 a){put(b,a);put(b,a>>8);}
 static void le32(Buf*b,U32 a){le16(b,a);le16(b,a>>16);}
 static void le64(Buf*b,U64 a){le32(b,(U32)a);le32(b,(U32)(a>>32));}
@@ -1421,6 +1450,17 @@ static void emit_ref(Buf*b,U32 index,U32 kind){
     else rel[nr++]=row;
     le32(b,0);
 }
+static void literal_address(Buf*b,U32 index){
+    if(b->cap-b->n<7u){fail(0,"module exceeds output capacity");return;}
+    op3(b,0x48,0x8d,0x05); /* lea rax,[rip+disp32] */
+    emit_ref(b,index,REL_PC32_LITERAL);
+    if(errmsg)return;
+    /* Each argument occurrence is emitted once. Its borrowed token
+     * threads the live sites; there is no other payload or index
+     * buffer. LOWER-BOUND.md, Direct ordinary string arguments. */
+    tok[index].value=literal_head;
+    literal_head=index;
+}
 static void address(Build*x,Buf*b,U32 id,U32 depth){
     const N*n=&ast[id];
     if(n->kind==A_MEMBER){
@@ -1474,6 +1514,7 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
     const N*n=&ast[id];const U32 a=n->ast1,c=n->ast2,k=n->op;
     switch(n->kind){
     case A_CONST:imm(b,n->value);return;
+    case A_STRING:literal_address(b,n->value);return;
     case A_CONST64:
         if(a==0xffffffffu&&(n->value>>31)){
             op3(b,0x48,0xc7,0xc0);le32(b,n->value);
@@ -1946,12 +1987,35 @@ static void data_section(Buf*b,Section*s,int readonly){
     }
     s->size=b->n-s->offset;
 }
+static void literal_data(Buf*b,Section*s){
+    for(U32 i=literal_head;i!=NO_TYPE&&!errmsg;){
+        Tok *t=tok+i;
+        const U32 next=t->value, d=b->n-s->offset;
+        U32 a=t->offset+1u;
+        const U32 end=t->offset+t->len-1u;
+        /* Lexing certified each escape and the closing quote. Decode
+         * directly into the owning section; no second delimiter scan
+         * or temporary. Reuse the link as an offset only on success. */
+        while(a<end&&!errmsg){
+            U32 c=source[a++];
+            if(c=='\\')c=simple_char_escape(source[a++]);
+            put(b,c);
+        }
+        if(errmsg)return;
+        put(b,0);
+        if(errmsg)return;
+        t->value=d;
+        i=next;
+    }
+    s->size=b->n-s->offset;
+}
 static void string_symbol(Buf*b,U32 name){
     const Tok*n=tok+name;bytes(b,source+n->offset,n->len);put(b,0);
 }
 static U32 build_elf(U32 nlocal){
     Buf b={0,COZAIC_OUTPUT_CAP,output};
-    const U32 first_global=2u+nlocal;
+    const int has_literals=literal_head!=NO_TYPE;
+    const U32 literal_sym=2u+nlocal,first_global=literal_sym+has_literals;
     Section s[SH_COUNT]={
         {0,0,0,0,0,0,0,0,0},
         {N_TEXT,1,6,0,0,0,0,16,0},
@@ -1978,12 +2042,15 @@ static U32 build_elf(U32 nlocal){
     align(&b,16u);s[SH_TEXT].offset=b.n;s[SH_TEXT].size=compiled_code.n;
     bytes(&b,code,compiled_code.n);
     data_section(&b,s+SH_DATA,0);data_section(&b,s+SH_RODATA,1);
+    if(has_literals&&!errmsg)literal_data(&b,s+SH_RODATA);
     align(&b,8u);s[SH_RELA].offset=b.n;
     for(U32 i=0;i<nr&&!errmsg;i++){
         const Rel*r=rel+i;
-        U32 index=r->kind==REL_PLT32?fi[r->index]:di[r->index];
+        const int literal=r->kind==REL_PC32_LITERAL;
+        const U32 index=literal?literal_sym:r->kind==REL_PLT32?fi[r->index]:di[r->index];
         le64(&b,r->address);le64(&b,(U64)index<<32|r->kind);
-        le64(&b,~(U64)3); /* A=-4, P at the disp32 */
+        /* A=d-4 and RIP=P+4 yields the local section plus d. */
+        le64(&b,(literal?(U64)tok[r->index].value:0u)-4u);
     }
     s[SH_RELA].size=b.n-s[SH_RELA].offset;
     align(&b,8u);s[SH_SYM].offset=b.n;
@@ -1993,6 +2060,7 @@ static U32 build_elf(U32 nlocal){
         const Fn*f=fn+i;
         symbol(&b,fo[i],0x02,SH_TEXT,f->start,f->code_end-f->start);
     }
+    if(has_literals&&!errmsg)symbol(&b,0,3,SH_RODATA,0,0);
     for(U32 i=0;i<nf&&!errmsg;i++)if(fi[i]>=first_global){
         const Fn*f=fn+i;
         symbol(&b,fo[i],0x12,f->definition?SH_TEXT:SH_NULL,
@@ -2024,7 +2092,7 @@ U32 compiler_run(U32 n){
     if(n>COZAIC_INPUT_CAP){fail(0,"source exceeds 128 KiB");return 0;}
     source_len=n;source[n]=0;lex();if(errmsg)return 0;
     const U32 nlocal=declarations();if(errmsg)return 0;
-    compiled_code=(Buf){0,LIM_CODE,code};nr=0;local_tail=LIM_RELOC;
+    compiled_code=(Buf){0,LIM_CODE,code};nr=0;local_tail=LIM_RELOC;literal_head=NO_TYPE;
     for(U32 i=0;i<nf&&!errmsg;i++)if(fn[i].definition)body(&fn[i]);
     if(errmsg)return 0;
     /* An early prototype can order the caller's body before a visible
