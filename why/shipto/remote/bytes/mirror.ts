@@ -100,20 +100,27 @@ export async function mirror(pins: Pinned[], store: Store, source: Source, log: 
   const work = mkdtempSync(join(tmpdir(), 'why-mirror-'));
   try {
     for (const p of pins) {
+      let file: string | undefined;
       try {
         if (await store.has(p)) { kept.push(p.key); continue; }
         // Asked before anything is fetched or put: R2's puts and the bytes it holds are the Worker's budget too.
         await allow(p);
-        const file = join(work, p.sha256);
+        file = join(work, p.sha256);
         const got = await keep(await asset(source, p), file, p.bytes);
         if (got.sha256 !== p.sha256 || got.bytes !== p.bytes)
           throw new Error(`${p.file} from ${p.tag} is sha256 ${got.sha256} (${got.bytes} bytes); this tree pins ${p.sha256} (${p.bytes} bytes)`);
         await store.put(p, file);
-        rmSync(file, {force: true});
         put.push(p.key);
         log(`${p.key}: put (${p.file}, ${p.bytes} bytes)`);
       } catch (e) {
         failed.push(`${p.key}: ${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        // The pipeline and put have settled. A failed pin must not leave bytes
+        // occupying staging space for a different, still eligible pin.
+        if (file !== undefined) {
+          try { rmSync(file, {force: true}); }
+          catch (e) { failed.push(`${p.key}: removing staged file: ${e instanceof Error ? e.message : String(e)}`); }
+        }
       }
     }
   } finally {
