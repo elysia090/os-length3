@@ -57,24 +57,46 @@ export const unreadable = (): ReadonlyMap<Key, string> => unread;
 export const settingName = (key: Key): string => ({profile: t('Profile'), todo: 'TODO', band: t('The band'), remote: t('Sign-in'),
   sync: t('Repo status'), lang: t('Language'), dotfiles: t('Dotfiles'), network: t('Network'), trusted: t('Dotfiles active in this environment')})[key];
 
+/** Keep a failed migration readable only for Home's editable drafts. Never
+ * activate settings, trust, or credentials from an unconfirmed page copy. */
+function unconfirmed(key: Key, json: string, error: unknown) {
+  unread.set(key, errorText(error));
+  if (!HELD.includes(key)) return;
+  try { JSON.parse(json); cache.set(key, json); } catch { /* preserve invalid bytes, not a broken view */ }
+}
+
 /** Read every key (or these) into memory; a value only the page's storage had is moved to its file once. */
 export async function loadState(keys: readonly Key[] = KEYS): Promise<void> {
   for (const key of keys) {
     let value: string | null;
     // What was written here and not yet the core's when the page went: kept first, so it is what is read.
     const waiting = held(key);
-    if (waiting !== null) { try { await core('state_set', {key, json: waiting}); release(key, waiting); } catch { /* still held: tried again at the next read */ } }
+    if (waiting !== null) {
+      try { await core('state_set', {key, json: waiting}); release(key, waiting); }
+      catch (e) {
+        unconfirmed(key, held(key) ?? waiting, e);
+        continue; // An earlier copy, durable or legacy, must not hide the unsent edit.
+      }
+    }
     try { value = await core<string | null>('state_get', {key}); } catch (e) {
       unread.set(key, errorText(e));
       continue;
     }
     unread.delete(key);
-    // What this device runs was never kept by a page, and is never taken from one.
-    const old = key === 'trusted' ? null : local(key);
+    // A page never imports permissions to run dotfiles or to select a Remote.
+    const old = key === 'trusted' || key === 'remote' ? null : local(key);
     if (value === null && old !== null) {
-      await core('state_set', {key, json: old});
-      value = old;
-      try { localStorage.removeItem(STORAGE[key]); } catch { /* moved; the leftover is never read again natively */ }
+      try {
+        value = await core<string>('state_set', {key, json: old, ifAbsent: true});
+      } catch (e) {
+        unconfirmed(key, local(key) ?? old, e);
+        continue; // Still readable here, but not acknowledged as durably moved.
+      }
+      // Another tab may have updated either side during the migration. A failed
+      // cleanup can leave an extra copy, but cannot invalidate a durable write.
+      if (value === old && local(key) === old) {
+        try { localStorage.removeItem(STORAGE[key]); } catch { /* both copies remain */ }
+      }
     }
     // None yet (a device from before it was kept): what this device ran until now is what it trusts, so the core
     // is asked to keep that first (why/home/dotfiles.rs keep_trust), and it is read as it kept it.

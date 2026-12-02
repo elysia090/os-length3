@@ -55,7 +55,15 @@ pub fn call(name: &str, args: &Value) -> crate::Result<Value> {
             let key = a.s("key")?;
             if key == "trusted" { return Err(crate::tr!("What runs here is changed by writing a dotfile or taking one", "ここで動くものは、dotfile を書くか取り込むかで変わります")); }
             if key == "remote" { return Err(crate::tr!("Which Remote this device is on is changed by signing in or out", "どの Remote につなぐかは、サインインかサインアウトで変わります")); }
-            to(home::set(&key, &a.s("json")?)?)
+            let json = a.s("json")?;
+            // A page migrating a legacy value must not overwrite a newer writer
+            // between state_get and this call. The host holds its write lock here.
+            if a.opt::<bool>("ifAbsent")? == Some(true) {
+                if let Some(kept) = home::get(&key)? { return to(kept); }
+                home::set(&key, &json)?;
+                return to(json);
+            }
+            to(home::set(&key, &json)?)
         }
         // A dotfile written here (`text` null: removed) runs here at once; one changed elsewhere runs here once taken
         // (`names`, or every one waiting). home/dotfiles.rs dotfiles_in_effect.

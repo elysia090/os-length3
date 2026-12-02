@@ -157,7 +157,9 @@ function open(): Promise<IDBDatabase | null> {
     await carry(db).catch((e) => console.warn('why: what an earlier build kept was not carried over', e));
     return db;
   }).catch((e) => {
-    // A browser that keeps nothing (a private window may refuse): the files last as long as this worker.
+    // A temporary refusal is not a durable store. Retry on the next call, unless
+    // this Worker has since accepted a session-only mutation (see writeBack).
+    database = undefined;
     console.warn('why: IndexedDB is not available; nothing is kept past this tab', e);
     return null;
   });
@@ -388,6 +390,16 @@ async function persist(db: IDBDatabase | null, answer: Answer): Promise<Answer> 
   return answer;
 }
 
+/** A Home state acknowledgement lets the page discard its last persistent copy. */
+async function writeBack(db: IDBDatabase | null, name: string, args: unknown): Promise<Answer> {
+  if (!db && name === 'state_set') return {error: 'The browser cannot save Home state without IndexedDB'};
+  const answer = await run(name, args);
+  // Other operations can still use a temporary filesystem. Do not suddenly
+  // restore over such a write if storage returns: that tab remains temporary.
+  if (!db && fs.dirty && !READS.has(name)) database = Promise.resolve(null);
+  return persist(db, answer);
+}
+
 /** Under the lock: this tab's files as the last write (of any tab) left them. */
 async function current(): Promise<IDBDatabase | null> {
   const db = await open();
@@ -411,7 +423,7 @@ async function call(name: string, args: unknown): Promise<Answer> {
   return locked(async () => {
     const db = await current();
     await readInRepos(db, [{name, args}]);
-    return persist(db, await run(name, args));
+    return writeBack(db, name, args);
   });
 }
 
@@ -453,7 +465,7 @@ async function calls(list: {name: string; args: unknown}[]): Promise<Answer[]> {
       // A rejected disk commit invalidates the memory snapshot. Later calls in the same batch must reload too,
       // not continue writing from the rejected generation until the next message arrives.
       if (seen < 0) { db = await current(); await readInRepos(db, [c]); }
-      out.push(await persist(db, await run(c.name, c.args)));
+      out.push(await writeBack(db, c.name, c.args));
     }
     return out;
   });
