@@ -175,6 +175,8 @@ jobs:
           path: ${{ runner.temp }}
       - name: Unpack web root
         run: tar --zstd -xf "$RUNNER_TEMP/ci-webroot.tar.zst" -C why/app/public
+      - name: Verify native Prompt ownership with two real PTYs
+        run: node --test ricebox/distribution/verification/test/prompt-owner.integration.ts
       - name: Run the release shell with the shipped Muk
         env:
           RICEBOX_RELEASE_DIR: why/app/public/webroot
