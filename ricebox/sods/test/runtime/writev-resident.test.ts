@@ -6,7 +6,7 @@ import {Description} from '../../runtime/linux/fd.ts';
 import {Made} from '../../runtime/linux/made.ts';
 
 const AT = 0x1000, DATA = 0x2000, END = 0x10000;
-const INVALID = 0xffff_ffff_ffff_ffffn;
+const EMPTY_BASE = 0x100_0000_0000n; // admissible user address, unmapped in this guest
 const enc = new TextEncoder(), dec = new TextDecoder();
 const string = (file: File) => dec.decode(file.bytes());
 
@@ -49,7 +49,7 @@ test('resident writev borrows one lane, publishes one final write and advances t
   assert.equal(p.fds.get(other), d);
   assert.equal(call(p, 8, fd, 1, 0), 1n);
   p.bytes.set(enc.encode('ab'), DATA);
-  pair(p, DATA, 2, INVALID, 0);
+  pair(p, DATA, 2, EMPTY_BASE, 0);
   const rev = f.version, changes = counted.changes, cursor = d.offsetRevision;
   observed(p, f, copies => {
     assert.equal(call(p, 20, other, AT, 2), 2n);
@@ -62,7 +62,7 @@ test('resident writev borrows one lane, publishes one final write and advances t
   d.flags &= ~0x400;
   assert.equal(call(p, 8, other, 1, 0), 1n);
   observed(p, f, copies => {
-    assert.equal(call(p, 20, fd, pair(p, INVALID, 0, DATA, 2), 2), 2n);
+    assert.equal(call(p, 20, fd, pair(p, EMPTY_BASE, 0, DATA, 2), 2), 2n);
     assert.deepEqual(copies, [{borrowed: true, bytes: 2}]);
   });
   assert.equal(string(f), 'sabrtab'); assert.equal(d.offset, 3);
@@ -73,16 +73,16 @@ test('both writev descriptors are decoded before writing; first fault and a vali
   p.bytes.set(enc.encode('ab'), END - 2);
   const rev = f.version, changes = counted.changes, cursor = d.offsetRevision;
   observed(p, f, copies => {
-    assert.equal(call(p, 20, fd, pair(p, END - 2, 2, INVALID, -1), 2), -22n);
+    assert.equal(call(p, 20, fd, pair(p, END - 2, 2, EMPTY_BASE, -1), 2), -22n);
     const edge = END - 16;
     p.view.setBigUint64(edge, BigInt(DATA), true); p.view.setBigInt64(edge + 8, 2n, true);
     assert.equal(call(p, 20, fd, edge, 2), -14n);
-    assert.equal(call(p, 20, fd, pair(p, END, 3, INVALID, 0), 2), -14n);
+    assert.equal(call(p, 20, fd, pair(p, END, 3, EMPTY_BASE, 0), 2), -14n);
     assert.deepEqual(copies, []); assert.equal(f.version, rev);
     assert.equal(counted.changes, changes); assert.equal(d.offsetRevision, cursor);
     assert.equal(string(f), 'start');
     p.bytes.set(enc.encode('ab'), END - 2);
-    assert.equal(call(p, 20, fd, pair(p, END - 2, 50, INVALID, 0), 2), 2n);
+    assert.equal(call(p, 20, fd, pair(p, END - 2, 50, EMPTY_BASE, 0), 2), 2n);
     assert.deepEqual(copies, [{borrowed: true, bytes: 2}]);
   });
   assert.equal(string(f), 'abart'); assert.equal(d.offset, 2);
@@ -91,7 +91,7 @@ test('both writev descriptors are decoded before writing; first fault and a vali
 
 test('writev can source the iovec table itself without changing its bytes', () => {
   const p = guest(), f = new File(), [fd] = opened(p, f);
-  pair(p, AT + 8, 16, INVALID, 0);
+  pair(p, AT + 8, 16, EMPTY_BASE, 0);
   const before = p.bytes.slice(AT, AT + 32);
   observed(p, f, copies => {
     assert.equal(call(p, 20, fd, AT, 2), 16n);
@@ -105,7 +105,7 @@ test('positional, multiple-live-vector, and special-descriptor semantics still u
   const p = guest(), f = new File(enc.encode('start')), [fd, d] = opened(p, f);
   p.bytes.set(enc.encode('ab'), DATA);
   observed(p, f, copies => {
-    assert.equal(call(p, 296, fd, pair(p, DATA, 2, INVALID, 0), 2, 1), 2n);
+    assert.equal(call(p, 296, fd, pair(p, DATA, 2, EMPTY_BASE, 0), 2, 1), 2n);
     assert.equal(d.offset, 0); assert.equal(string(f), 'sabrt');
     assert.equal(call(p, 20, fd, pair(p, DATA, 1, DATA + 1, 1), 2), 2n);
     assert.equal(d.offset, 2); assert.equal(string(f), 'abbrt');
@@ -113,7 +113,7 @@ test('positional, multiple-live-vector, and special-descriptor semantics still u
   });
   const m = new Memfd(false), [memfd] = opened(p, m);
   observed(p, m, copies => {
-    assert.equal(call(p, 20, memfd, pair(p, DATA, 2, INVALID, 0), 2), 2n);
+    assert.equal(call(p, 20, memfd, pair(p, DATA, 2, EMPTY_BASE, 0), 2), 2n);
     assert.deepEqual(copies, [{borrowed: false, bytes: 2}]); assert.equal(string(m), 'ab');
   });
   const [ro, readonly] = opened(p, new File(enc.encode('ro')), 0);
@@ -127,7 +127,7 @@ test('lazy loader may change guest payload; resident retained and mapped files d
   });
   const [fd] = opened(p, f);
   p.bytes.set(enc.encode('ab'), DATA);
-  pair(p, DATA, 2, INVALID, 0);
+  pair(p, DATA, 2, EMPTY_BASE, 0);
   observed(p, f, copies => {
     assert.equal(call(p, 20, fd, AT, 2), 2n);
     assert.deepEqual(copies, [{borrowed: false, bytes: 2}]);
@@ -157,14 +157,14 @@ test('guest-buffer aliases and shared-backed views cannot enter the loan', () =>
   const f = new File(p.bytes.subarray(DATA, DATA + 6)), [fd, d] = opened(p, f);
   d.offset = 1;
   observed(p, f, copies => {
-    assert.equal(call(p, 20, fd, pair(p, DATA, 3, INVALID, 0), 2), 3n);
+    assert.equal(call(p, 20, fd, pair(p, DATA, 3, EMPTY_BASE, 0), 2), 3n);
     assert.deepEqual(copies, [{borrowed: false, bytes: 3}]);
     assert.equal(string(f), 'aabcef');
   });
   const s = guest(true), t = new File(enc.encode('start')), [sh] = opened(s, t);
   s.bytes.set(enc.encode('ab'), DATA);
   observed(s, t, copies => {
-    assert.equal(call(s, 20, sh, pair(s, DATA, 2, INVALID, 0), 2), 2n);
+    assert.equal(call(s, 20, sh, pair(s, DATA, 2, EMPTY_BASE, 0), 2), 2n);
     assert.deepEqual(copies, [{borrowed: false, bytes: 2}]);
     assert.equal(string(t), 'abart');
   });
@@ -181,7 +181,7 @@ test('delegated proc-style snapshots are not ordinary resident File writes', () 
   special.canBorrowWriteBytes = () => { throw new Error('delegated snapshot admitted as ordinary file'); };
   p.bytes.set(enc.encode('ab'), DATA);
   const rev = special.version, changes = counted.changes;
-  assert.equal(call(p, 20, fd, pair(p, DATA, 2, INVALID, 0), 2), 2n);
+  assert.equal(call(p, 20, fd, pair(p, DATA, 2, EMPTY_BASE, 0), 2), 2n);
   assert.deepEqual(given, ['ab']);
   assert.equal(string(special), 'status'); assert.equal(d.offset, 0);
   assert.equal(special.version, rev); assert.equal(counted.changes, changes);
@@ -234,4 +234,29 @@ test('a loader invalidating guest memory still retires a pending two-entry write
   assert.throws(() => call(p, 20, fd, pair(p, DATA, 1, 1, 0), 2),
     /lost its process, memory or offset identity/);
   assert.equal(string(f), 'original'); assert.equal(f.version, rev); assert.equal(d.offsetRevision, cursor);
+});
+
+test('ordinary two-entry writev validates raw address ranges before copying or publishing', () => {
+  const p = guest(), f = new File(enc.encode('old')), [fd, d] = opened(p, f);
+  const top = 0x7fff_ffff_f000n, beyond = top + 1n, high = 0xffff_ffff_ffff_ffffn;
+  const rev = f.version, changes = counted.changes, cursor = d.offsetRevision;
+  p.bytes[DATA] = 120;
+  const write = (a: bigint | number, l: bigint | number, b: bigint | number, m: bigint | number) =>
+    call(p, 20, fd, pair(p, a, l, b, m, AT + 1), 2);
+  for (const bad of [beyond, high]) {
+    assert.equal(write(DATA, 1, bad, 0), -14n);
+    assert.equal(write(bad, 0, DATA, 1), -14n);
+    assert.equal(write(bad, 0, 0, 0), -14n);
+  }
+  assert.equal(write(high, 0, DATA, -1), -22n); // All signed lengths are checked first.
+  assert.equal(write(END - 1, 0x7fff_f000, top, 1), -14n); // The clipped-away second span still counts.
+  assert.equal(write(DATA, top - BigInt(DATA) + 1n, 0, 0), -14n); // Raw length, not its clipped prefix.
+  assert.equal(string(f), 'old'); assert.equal(f.version, rev); assert.equal(counted.changes, changes);
+  assert.equal(d.offsetRevision, cursor);
+  assert.equal(write(top, 0, DATA, 1), 1n);
+  assert.equal(write(DATA, 1, top, 0), 1n);
+  assert.equal(write(DATA, 1, EMPTY_BASE, 1), 1n); // Later actual copy faults after the first byte.
+  assert.equal(write(EMPTY_BASE, 1, DATA, 1), -14n); // The same fault first returns no bytes.
+  assert.equal(string(f), 'xxx'); assert.equal(d.offset, 3);
+  assert.equal(f.version - rev, 3); assert.equal(counted.changes - changes, 3);
 });

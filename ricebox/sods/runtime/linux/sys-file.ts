@@ -689,20 +689,28 @@ function writev(p: Proc, d: Description, address: bigint, count: bigint, offset:
     // Keep the complete fixed table in four scalar locals, in the usual
     // validation order, before touching a file or calling a loader. Even an
     // empty vector has a base word. No array escapes the resident write.
-    const raw0 = view.getBigInt64(table + 8, true);
-    if (raw0 < 0n) fail(E.INVAL);
-    const n0 = Math.min(Number(raw0), MAX_RW_COUNT);
+    const raw0 = Number(view.getBigInt64(table + 8, true));
+    if (raw0 < 0) fail(E.INVAL);
+    const n0 = Math.min(raw0, MAX_RW_COUNT);
     const b0 = Number(view.getBigUint64(table, true));
-    const raw1 = view.getBigInt64(table + 24, true);
-    if (raw1 < 0n) fail(E.INVAL);
-    const n1 = Math.min(Number(raw1), MAX_RW_COUNT - n0);
+    const raw1 = Number(view.getBigInt64(table + 24, true));
+    if (raw1 < 0) fail(E.INVAL);
+    const n1 = Math.min(raw1, MAX_RW_COUNT - n0);
     const b1 = Number(view.getBigUint64(table + 16, true));
-    if ((n0 > 0) !== (n1 > 0) && d.kind === 'file' && d.node instanceof File &&
-        (d.flags & 3) && !(d.flags & O_PATH) && !d.timer && !madeOf(d.node)) {
-      const from = p.bytes;
-      if (d.node.canBorrowWriteBytes(from)) {
-        const base = n0 ? b0 : b1, n = reach(p, d, base, n0 || n1);
-        return writeFileBytes(d, d.node, from.subarray(base, base + n), null);
+    const file = d.node;
+    if (d.kind === 'file' && file instanceof File && Object.getPrototypeOf(file) === File.prototype &&
+        (d.flags & 3) && !(d.flags & O_PATH) && !d.timer && !('of' in file)) {
+      // Linux validates the original user address range of every imported span
+      // before clipping or moving data, even if the eventual length is zero.
+      // TASK_SIZE fits exactly in Number; an in-range but unmapped address is
+      // a later copy fault, not a failed address-range check.
+      if (b0 > TASK_SIZE - raw0 || b1 > TASK_SIZE - raw1) fail(E.FAULT);
+      if ((n0 > 0) !== (n1 > 0)) {
+        const from = p.bytes;
+        if (file.canBorrowWriteBytes(from)) {
+          const base = n0 ? b0 : b1, n = reach(p, d, base, n0 || n1);
+          return writeFileBytes(d, file, from.subarray(base, base + n), null);
+        }
       }
     }
     parts = [[b0, n0], [b1, n1]];

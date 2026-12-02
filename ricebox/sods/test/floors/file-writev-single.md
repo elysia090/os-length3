@@ -67,3 +67,37 @@ distinct import witnesses for each vector are its signed length and its raw
 base: an empty span does not dereference its pointer, but x86 Linux can still
 reject its address. It is not valid to assert that three descriptor words
 suffice for a Linux-compatible result.
+
+
+**Linux address validation on this boundary.** A second, independent change
+handles writable ordinary (not delegated) regular files on the implicit-offset
+two-entry fixed-guest route. Import both signed lengths / unsigned bases.
+A negative length rejects the whole metadata import. For each raw pair
+`(b,l)` with nonnegative length, reject `b > TASK_SIZE - l` with EFAULT before
+the first payload byte or file effect. This tests the original length, even
+when that lane contributes zero after MAX_RW_COUNT clipping. In this x86
+address model all in-range values fit exactly in Number. A rounded input
+outside Number's exact integers is already larger than TASK_SIZE.
+
+An empty admissible range needs no backing page; an inadmissible empty
+address still gives EFAULT. In contrast, a later nonempty admissible but
+unmapped range can fault during the copy and return the already written
+prefix. The file write and offset/notification commit stay shared. This
+matches the two-stage import of [Linux 6.18](https://github.com/torvalds/linux/blob/v6.18/lib/iov_iter.c#L1195-L1217)
+and its [raw-range check before clipping](https://github.com/torvalds/linux/blob/v6.18/lib/iov_iter.c#L1282-L1326).
+Positional calls, other counts, shared or mapped guests, devices, delegated
+files and negative table addresses are not covered by this compatibility fix.
+
+The [native/translated guest test](../programs/writev_ranges.c) previously
+committed one byte on a Linux EFAULT and now agrees with the native ELF.
+The [syscall tests](../runtime/writev-resident.test.ts) also check unaligned
+tables, both range-boundary endpoints, short copies, offset identity and
+notifications. In the same-ELF #221 replay, native Linux and Chromium
+142.0.7444.59 returned the same 32 files (32,768 lines, 1,673,216 bytes;
+ordered concatenation SHA-256
+`0ef204ee3d3d970ca1462cd0939da49a892c51b6590b678adf1217e974ba037d`).
+The 30,720 [51,0] and 2,048 [52,0] calls consumed 131,072 descriptor words
+in all arms. Before/after the representation change, a collector observed
+65,536 / 0 tuple pushes in those calls; the outer metadata list per call
+also disappears from the new successful route. These are boundary counts,
+not statements about a JIT's heap, instructions or timing.
