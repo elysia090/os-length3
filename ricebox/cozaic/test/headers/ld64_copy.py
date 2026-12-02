@@ -188,16 +188,21 @@ link('wrong-edit',('edited','unit.o'),('places','unit.o'),status=5)
 link('wrong-word',('wrong-word','unit.o'),('places','unit.o'),status=5)
 link('wrong-word-gcc',('wrong-word','gcc2.o'),('places','gcc2.o'),status=5)
 
-def reject(name,source,line,col,reason,*,mapped=False,same=False,previous=None):
+def reject(name,source,line,col,reason,*,mapped=False,same=False,previous=None,archive=None):
     d=out/name
     file='subject.h' if mapped else 'unit.c'
     files={'unit.c':quote,'subject.h':crlf(source)} if mapped else {'unit.c':source}
     write(d,files)
     dep=read(out/'header','unit.d')
     write(d,{'unit.o':objects['ld64'],'unit.d':dep})
-    r=run([cli,*compile_unit],d,opts=strict,status=1)
+    r=run([archive or cli,*compile_unit],d,opts=strict,status=1)
     assert not r.stdout and r.stderr==f'{file}:{line}:{col}: error: {reason}\n'.encode(),(name,r.stderr)
     assert read(d,'unit.o')==objects['ld64'] and read(d,'unit.d')==dep
+    if archive:
+        # Retain the exact original bytes and held artifact against the
+        # historical compiler; the new full gate reuses the same input.
+        write(d,{'diagnostic.txt':r.stderr})
+        return
     if same or previous:
         prev=run([previous or old,*compile_unit],d,opts=strict,status=1)
         assert not prev.stdout and prev.stderr
@@ -529,7 +534,6 @@ void forward_mutable(u8 *p,u64 tag){observe_mutable((p),tag);}
         ('late-alias',b'void f(u8 *p);\ntypedef unsigned char u8;\n',1,8,'expected int, unsigned int, or declared type name'),
         ('global',b'extern unsigned char *p;\n',1,8,narrow),
         ('local',b'void f(void){unsigned char *p;}\n',1,14,narrow),
-        ('pointer-return',b'unsigned char *f(void);\n',1,1,narrow),
         ('pointer-typedef',b'typedef unsigned char *P;\n',1,23,'expected scalar typedef name'),
         ('const-destination',func(effect+';').replace(b'unsigned char *',b'const unsigned char *'),1,65,old_dst),
         ('integer-destination',b'void f(unsigned long p,unsigned long v){'+effect.encode()+b';}\n',1,58,old_dst),
@@ -538,6 +542,7 @@ void forward_mutable(u8 *p,u64 tag){observe_mutable((p),tag);}
     )
     for name,source,line,col,reason in unchanged:
         reject('store-'+name,source,line,col,reason,same=True,previous=previous)
+    reject('store-pointer-return',b'unsigned char *f(void);\n',1,1,narrow,archive=previous)
 
     refused=(
         ('main',b'int main(unsigned char *p){return 0;}\n',1,10,'unsigned char * parameters are outside the main entry-point subset'),

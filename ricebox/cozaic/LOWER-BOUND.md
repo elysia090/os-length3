@@ -7197,3 +7197,54 @@ refusal to its independent pointer result refusal; it publishes no
 object. Early failures preserve the old raw output span. An independent
 serializer-overflow model checks the exact partial prefix for valid
 private-dword source, but this late failure has no published object.
+
+## Mutable byte pointer results
+
+The genuine Otter use starts at the declaration of a page provider.
+A separate small adapter returns the actual destination of the unchanged
+`word.h` `lower` routine, and can relay a source-visible, correctly typed
+provider immediately to a destination. The pristine header and genuine
+Otter definitions identify the workload, not the accepted names.
+
+**Type and source order.** The sole new result is an externally linked
+unsigned-char pointer function written with the existing exact byte
+type (or a visible scalar alias), one star, a direct name and ordinary
+formal list. The guarded local lookahead separates this head from an
+object or truncated declarator without reading past the `Tok` sentinel.
+`Fn` already stores the nominal result and first declaration ordinal.
+Same-width unsigned long is not an interchangeable result type. A call
+to a later declaration cannot obtain a pointer result by whole-unit
+name discovery alone. The existing exact matching positional argument
+path admits the result unchanged, as does the exact declared return.
+No other pointer result, object, conversion, address construction,
+untagged integer null constant, truth, pointer operation or discarded
+statement path follows from this gate. A valid typed null value may
+be passed or returned without accessing its pointee.
+
+**Target observations in the existing carrier model.** On the chosen
+x86-64 SysV LP64 target the saved pointer home and RAX result are
+full width. With an independently varying pointer home and no other
+copy of the value, an implementation ignoring that home cannot
+distinguish two possible addresses. A dword projection alone cannot
+preserve all values. The incumbent selected qword MOV reads exactly
+one home, with no pointee read. A called function returning the exact
+nominal type already provides its complete RAX value. Its consumer
+needs zero extra conversion or memory observation solely for that
+type; the old stack and epilogue instructions leave RAX intact.
+The ordinary seventh/sixteenth parameter, outgoing stack, local
+same-section call fixup, and public PLT32 paths are unchanged.
+This is not an all-ISA encoding, register allocation, total compile
+work or elapsed lower bound. No new token, type ID, AST, frame or
+serialized metadata is needed; the scoped guards do add decisions.
+
+Replay `test/headers/mutable_results.py` and `MUTABLE_RESULT_ORACLE_ARTIFACTS`
+(README). The pinned subject and known mixed GCC peers test exact
+same-content distinct identities, actual high-half pointers, defined
+overlap and SLACK bounds, no access for null and one-past on zero length,
+and once-only provider calls. Actual Worker-issued ELF is linked
+separately. Two crossed history cases remain auditable: the previous
+store pointer-result prototype bytes now compile, and unchanged
+`words_of` advances to its independent `u64 *` formal at 3:42 without
+object or depfile publication. The tested early failures, including a
+truncated head and a mismatched return, do not write the previous
+raw output extent or replace published bytes.

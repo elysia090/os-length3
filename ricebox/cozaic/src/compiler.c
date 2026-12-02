@@ -440,17 +440,24 @@ static U32 type_using(enum TypeUse use,U32 hint){
     if(target==NO_TYPE){fail(tok[pos].offset,"expected int, unsigned int, or declared type name");return TY_INT;}
     /* U16 opens only an exact typed result/parameter or an automatic
      * object. It never enters the arithmetic integer rank domain.
-     * U8 still only forms an opaque parameter with the shared tail.
-     * LOWER-BOUND.md, Unsigned short transport and byte copies. */
+     * U8 still needs a closed pointer parameter or direct result head.
+     * LOWER-BOUND.md, Mutable byte pointer results. */
     if(use!=TYPE_SCALAR_TYPEDEF&&narrow_scalar(target)){
         if(target==TY_U16){
             if(use==TYPE_LOCAL_OBJECT||
                (use==TYPE_FUNCTION_PARAMETER&&plain_parameter_tail(pos))||
                (use==TYPE_VALUE_OR_VOID&&cur()==T_ID&&tok[pos+1].kind=='('))
                 return target;
-        }else if(use==TYPE_FUNCTION_PARAMETER&&target==TY_U8){
-            const U32 next=pointer_parameter_tail(pos);
-            if(next){pos=next;return TY_PUCHAR;}
+        }else if(target==TY_U8){
+            if(use==TYPE_FUNCTION_PARAMETER){
+                const U32 next=pointer_parameter_tail(pos);
+                if(next){pos=next;return TY_PUCHAR;}
+            }else if(use==TYPE_VALUE_OR_VOID&&cur()=='*'&&
+                     tok[pos+1].kind==T_ID&&tok[pos+2].kind=='('){
+                /* A result head cannot be a pointer object. Only the
+                 * proven star advances; the ordinary parser owns ID (. */
+                ++pos;return TY_PUCHAR;
+            }
         }
         fail(tok[start].offset,narrow_decl);return TY_INT;
     }
@@ -747,7 +754,8 @@ static U32 declarations(void){
         }
         const U32 ty=type(TYPE_VALUE_OR_VOID),name=need(T_ID,"expected declaration name");
         if(errmsg)goto reject_head;
-        if(ty==TY_U16&&(readonly||main_name(name))){
+        if((ty==TY_U16&&(readonly||main_name(name)))||
+           (ty==TY_PUCHAR&&(local||readonly||main_name(name)))){
             fail(tok[type_at].offset,narrow_decl);goto reject_head;
         }
         if(!take('(')){
@@ -1149,8 +1157,8 @@ static U32 primary(Build*x,int statement_root){
                 if(!n)return 0;
             }else{
                 /* The declaration pass already found this Fn, but
-                 * only a preceding declaration grants a typed offset.
-                 * Reuse visibility and each formal for the type match.
+                 * only a preceding declaration grants a typed offset
+                 * or a mutable byte pointer result. Reuse its ordinal.
                  * LOWER-BOUND.md, Borrowed byte offsets at calls. */
                 const Fn *target=fn+f;
                 const int visible=target->name<=k;
@@ -1159,6 +1167,9 @@ static U32 primary(Build*x,int statement_root){
                         fail(tok[k].offset,"static inline function is not yet visible");return 0;
                     }
                     if(target->ty==TY_U16){fail(tok[k].offset,half_visible);return 0;}
+                    if(target->ty==TY_PUCHAR){
+                        fail(tok[k].offset,"pointer result requires a visible function declaration");return 0;
+                    }
                 }
                 n=call_arguments(x,k,A_CALL,(U32)f,target->ty,target->pty,target->nparam,visible);
                 if(!n)return 0;
@@ -1960,7 +1971,16 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
     if(cur()==T_TYPEDEF){fail(tok[pos].offset,"only file-scope typedef declarations are supported");return;}
     if(cur()==T_ENUM){fail(tok[pos].offset,"only file-scope enum definitions are supported");return;}
     if(take(T_RETURN)){
-        if(x->f->ty!=TY_VOID){na=0;U32 n=expression(x,1);matches(n,x->f->ty);emit_as(x,b,n,x->f->ty,0,1);}
+        const U32 ty=x->f->ty;
+        if(ty!=TY_VOID){
+            na=0;const U32 n=expression(x,1);
+            /* The exact pointer value is already a qword home or a
+             * call result in RAX, not an integer conversion. */
+            if(ty==TY_PUCHAR){
+                if(n&&ast[n].ty!=ty)fail(tok[pos].offset,"expected matching unsigned char * return value");
+            }else matches(n,ty);
+            emit_as(x,b,n,ty,0,1);
+        }
         need(';',"expected ; after return");end_function(b);return;
     }
     if(take(T_IF)){

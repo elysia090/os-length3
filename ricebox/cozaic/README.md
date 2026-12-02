@@ -216,6 +216,10 @@ python3 ricebox/cozaic/test/headers/static_data.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-static-data/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
   --results "$out/static-data"
+python3 ricebox/cozaic/test/headers/mutable_results.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-mutable-result/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
+  --results "$out/mutable-results"
 python3 ricebox/cozaic/test/headers/ld64_copy.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-ld64-copy/cozaic \
   --ld32-baseline /path/to/pre-ld32-copy/cozaic \
@@ -259,6 +263,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   SLEN_ORACLE_ARTIFACTS="$out/slen" STRING_ARGUMENT_ORACLE_ARTIFACTS="$out/string-arguments" \
   BORROWED_CALLBACK_ORACLE_ARTIFACTS="$out/borrowed-callbacks" \
   STATIC_DATA_ORACLE_ARTIFACTS="$out/static-data" \
+  MUTABLE_RESULT_ORACLE_ARTIFACTS="$out/mutable-results" \
   LD64_COPY_ORACLE_ARTIFACTS="$out/ld64-copy" \
   LP64_LONG_LONG_ORACLE_ARTIFACTS="$out/lp64-long-long" \
   LP64_UNARY_ORACLE_ARTIFACTS="$out/lp64-unary-sign" \
