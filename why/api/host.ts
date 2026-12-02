@@ -127,15 +127,29 @@ export async function rootUse(id: string, progress: (got: number, of: number, re
 
 const call = native;
 
-/** A Prompt on the root: what it prints, and how it ends. */
-export async function promptOpen(repo: string, on: {output(text: string): void; exit(code: number): void}): Promise<{
+export interface NativePromptExit { code: number; why: string }
+
+/** A Prompt on the root: what it prints, and how it ends. The close reply is not an output boundary. */
+export async function promptOpen(repo: string, on: {output(text: string): void; exit(ended: NativePromptExit): void}): Promise<{
   id: number; input(text: string): Promise<void>; interrupt(): Promise<void>; held(): Promise<Holding | null>; close(): Promise<Stopped>; forget(): void;
+  readonly exit: NativePromptExit | null; finished: Promise<NativePromptExit>;
 }> {
-  type Event = {id: number; kind: string; text: string; code: number};
+  type Event = {id: number; kind: string; text: string; code: number; why?: string};
   let id = -1;
+  let exit: NativePromptExit | null = null;
+  let finish!: (ended: NativePromptExit) => void;
+  const finished = new Promise<NativePromptExit>(resolve => { finish = resolve; });
   // What arrives before the id is known is held, then handed on in order.
   const early: Event[] = [];
-  const deliver = (p: Event) => { if (p.kind === 'output') on.output(p.text); else on.exit(p.code); };
+  const deliver = (p: Event) => {
+    if (exit) return; // one terminal marker; no later output belongs to it
+    if (p.kind === 'output') on.output(p.text);
+    else if (p.kind === 'exit') {
+      exit = {code: p.code, why: p.why ?? ''};
+      finish(exit);
+      on.exit(exit);
+    }
+  };
   const unlisten = await listen<Event>('prompt', (e) => {
     if (id < 0) { early.push(e.payload); return; }
     if (e.payload.id === id) deliver(e.payload);
@@ -148,6 +162,8 @@ export async function promptOpen(repo: string, on: {output(text: string): void; 
     interrupt: () => call('prompt_interrupt', {id}),
     held: () => call<Holding | null>('prompt_held', {id}),
     close: () => call<Stopped>('prompt_close', {id}),
+    get exit() { return exit; },
+    finished,
     forget: unlisten,
   };
 }

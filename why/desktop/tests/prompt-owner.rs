@@ -3,6 +3,10 @@
 // No webview, shell commands from a browser, or user repo is involved in this fixture.
 #[path = "../src/shells/owner.rs"]
 mod owner;
+#[path = "../src/shells/output.rs"]
+mod output;
+#[path = "prompt-owner/lifetime.rs"]
+mod lifetime;
 
 use owner::{Answer, Owner, Reaper, Refused, INPUT_BYTES, INPUT_ITEMS};
 use std::fs::File;

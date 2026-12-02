@@ -7,7 +7,6 @@
 
 use why_core::{fs::paths, prompt::running, roots, storage};
 use std::collections::HashMap;
-use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,6 +14,7 @@ use std::time::Duration;
 use tauri::{ipc::Channel, AppHandle, Emitter, State};
 
 mod owner;
+mod output;
 use owner::{Owner, Refused};
 
 struct Shell {
@@ -49,19 +49,8 @@ struct Event {
     kind: &'static str,
     text: String,
     code: i32,
-}
-
-/// UTF-8 that may arrive cut in the middle of a character.
-fn decode(pending: &mut Vec<u8>, chunk: &[u8]) -> String {
-    pending.extend_from_slice(chunk);
-    let good = match std::str::from_utf8(pending) {
-        Ok(_) => pending.len(),
-        Err(e) if e.error_len().is_none() => e.valid_up_to(),
-        Err(_) => pending.len(),
-    };
-    let text = String::from_utf8_lossy(&pending[..good]).into_owned();
-    pending.drain(..good);
-    text
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
 }
 
 /// Run `f` off the window's thread: a command without `async` runs on it (Tauri 2), and the window draws
@@ -84,7 +73,7 @@ fn open(app: AppHandle, repo: String) -> Result<u32, String> {
     // Said plainly when it is not here, rather than as why's "which repo?".
     why_core::repo::store::Repos::open()?.dir(&repo)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let (mut reader, writer) = std::io::pipe().map_err(|e| e.to_string())?;
+    let (reader, writer) = std::io::pipe().map_err(|e| e.to_string())?;
     // One pipe for both, so what it prints keeps its order. The repo is named by WHY_REPO from the data
     // directory, never as a word: why reads a word against its forms first, so a repo called ls or stop was
     // `why prompt ls` (the list) or `why prompt stop`, and one called --network a flag.
@@ -102,26 +91,17 @@ fn open(app: AppHandle, repo: String) -> Result<u32, String> {
     shells.open.lock().unwrap().insert(id, Shell { repo, owner });
     let window = app.clone();
     if let Err(e) = std::thread::Builder::new().name("prompt-output".into()).spawn(move || {
-        let mut buf = [0u8; 16 * 1024];
-        let mut pending = Vec::new();
-        loop {
-            match reader.read(&mut buf) {
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    let text = decode(&mut pending, &buf[..n]);
-                    // An emit fails only when no window is left to hear it.
-                    if !text.is_empty() {
-                        let _ = window.emit("prompt", Event { id, kind: "output", text, code: 0 });
-                    }
+        output::watch(reader, reaper, |event| {
+            let event = match event {
+                output::Event::Text(text) => Event { id, kind: "output", text, code: 0, why: None },
+                output::Event::Exit { code, read_error } => {
+                    tauri::Manager::state::<Shells>(&window).open.lock().unwrap().remove(&id);
+                    let why = read_error.map(|e| why_core::tr!("Some Prompt output could not be read: {}", "Prompt の出力の一部を読み取れませんでした：{}", e));
+                    Event { id, kind: "exit", text: String::new(), code, why }
                 }
-            }
-        }
-        // The process may close output before it exits. Wait without a registry lock; Stop
-        // can still signal the very same process during this interval.
-        let code = reaper.wait().ok().and_then(|status| status.code()).unwrap_or(-1);
-        tauri::Manager::state::<Shells>(&window).open.lock().unwrap().remove(&id);
-        let _ = window.emit("prompt", Event { id, kind: "exit", text: String::new(), code });
+            };
+            let _ = window.emit("prompt", event);
+        });
     }) {
         // Dropping the unspawned reader's closure also dropped its Reaper.
         shells.open.lock().unwrap().remove(&id);

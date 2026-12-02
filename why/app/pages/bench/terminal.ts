@@ -3,7 +3,7 @@ import {agentUse} from '../../../device/agent-key.ts';
 import {store} from '../../../repo/repos.ts';
 import {h} from '../../ui/dom.ts';
 import {bytes} from '../../../text/format.ts';
-import {core, promptOpen, rootFetch, rootHere, rootStatus, type Holding, type Stopped} from '../../../api/host.ts';
+import {core, promptOpen, rootFetch, rootHere, rootStatus, type Holding, type NativePromptExit, type Stopped} from '../../../api/host.ts';
 import {currentLang, onLang, t, tn} from '../../../text/i18n.ts';
 import {retireRootWorker, watchRootWorkerFailure, aheadFor, BOX, executionRoot, hearAhead, holdAhead, translateAhead, keepReached, keepTranslation, keptNow, promptWorker, usedKept, watchLoad, type Box, type PreparedRoot, type Stage} from '../../../prompt/userland.ts';
 import {every} from '../../../api/runs.ts';
@@ -654,22 +654,13 @@ export class Session implements Prompt {
   }
 
   private async openRoot() {
-    let exited: number | null = null;
     const native = await promptOpen(this.repo, {
       output: (text) => { if (!this.ended) { this.activity.heard = Date.now(); this.received(text); } },
-      exit: (code) => { exited = code; if (this.live) this.end(() => t('Exited with code {code}', {code}), '', true); },
+      exit: (ended) => { if (this.live && !this.nativeClosing) this.nativeExited(ended); },
     });
-    if (this.ended || exited !== null) {
-      // A stop while the IPC id was in flight still owns the shell it created.
-      try {
-        if (exited === null) {
-          this.stopped = await native.close();
-          if (this.stopped.left) {
-            this.end(() => t('The Prompt has processes remaining'));
-            throw new Error(t('The Prompt has processes remaining'));
-          }
-        } else if (!this.ended) this.end(() => t('Exited with code {code}', {code: exited!}), '', true);
-      } finally { native.forget(); }
+    if (native.exit) {
+      if (!this.ended) this.nativeExited(native.exit);
+      native.forget();
       return;
     }
     this.native = native;
@@ -679,6 +670,11 @@ export class Session implements Prompt {
     this.status.textContent = '';
     void this.measure();
     this.measuring = every(3000, () => this.measure());
+  }
+
+  private nativeExited(ended: NativePromptExit) {
+    const why = [ended.why, this.stopped?.left ? t('The Prompt has processes remaining') : ''].filter(Boolean).join('\n');
+    this.end(() => t('Exited with code {code}', {code: ended.code}), why, true);
   }
 
   /** Bind messages and host errors before warming. A queued callback from an old Worker has no owner here. */
@@ -815,21 +811,48 @@ export class Session implements Prompt {
   stop(): Promise<void> {
     if (this.nativeClosing) return this.nativeClosing;
     if (!this.native) {
+      if (this.nativeOpening) {
+        // A Stop while its id is in flight must reach that same owner. In particular a
+        // timeout is not an early end or a reason to discard its output listener.
+        return this.nativeOpening.then(() => {
+          if (this.native) return this.stop();
+        });
+      }
       if (this.stopped?.left) return Promise.reject(new Error(t('The Prompt has processes remaining')));
       if (!this.ended) this.end(() => t('Stopped'), '', true);
-      return this.nativeOpening ?? Promise.resolve();
+      return Promise.resolve();
     }
-    // On the root: a failed IPC is not a successful stop.
     const n = this.native;
-    return this.nativeClosing = n.close().then((s) => {
+    const close = async () => {
+      let s: Stopped;
+      try { s = await n.close(); }
+      catch (err) {
+        // The registry can retire before a concurrent close, but only a delivered
+        // terminal marker allows this caller to accept that the owner did exit.
+        if (n.exit) return;
+        throw err;
+      }
       this.stopped = s;
+      if (s.left) {
+        this.status.textContent = tn('Stopping ({n} process remaining)', 'Stopping ({n} processes remaining)', s.left);
+        this.tell();
+        throw new Error(t('The Prompt has processes remaining'));
+      }
+      // IPC may acknowledge before queued output, or after the final event. Requester
+      // and receiver rendezvous here, so neither loses the tail or ends the UI twice.
+      const ended = await n.finished;
+      if (this.ended || this.native !== n) return;
       this.end(() => {
         const back = s.before.memory ? t('Freed {size}', {size: bytes(s.before.memory)}) : '';
-        return s.left ? tn('Stopping ({n} process remaining)', 'Stopping ({n} processes remaining)', s.left)
-          : back ? t('Stopped (freed {back} · {ms} ms)', {back, ms: String(s.ms)}) : t('Stopped');
-      }, '', true);
-      if (s.left) throw new Error(t('The Prompt has processes remaining'));
-    }, (err) => { if (!this.ended) throw err; }).finally(() => { this.nativeClosing = null; });
+        return back ? t('Stopped (freed {back} · {ms} ms)', {back, ms: String(s.ms)}) : t('Stopped');
+      }, ended.why, true);
+    };
+    return this.nativeClosing = close().finally(() => {
+      this.nativeClosing = null;
+      // If timeout/rejection and a real exit crossed, it was received while this job
+      // owned finalization. Otherwise leave the listener and session for the later exit.
+      if (n.exit && this.native === n && !this.ended) this.nativeExited(n.exit);
+    });
   }
 
   /** While a line runs, say what it is doing, once it has taken a moment (activity.ts). */

@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::mem::size_of;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::process::{Child, ChildStdin, ExitStatus};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -103,8 +103,8 @@ fn fd(n: libc::c_long) -> io::Result<OwnedFd> {
     else { Ok(unsafe { OwnedFd::from_raw_fd(n as RawFd) }) }
 }
 
-fn nonblocking(fd: RawFd) -> io::Result<()> {
-    // SAFETY: fd belongs to ChildStdin and the write end has its own open file description.
+pub(super) fn nonblocking(fd: RawFd) -> io::Result<()> {
+    // SAFETY: the descriptor outlives this call. The pipe's other end has its own open file description.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
         return Err(io::Error::last_os_error());
@@ -112,7 +112,7 @@ fn nonblocking(fd: RawFd) -> io::Result<()> {
     Ok(())
 }
 
-fn poll(fds: &mut [libc::pollfd], timeout: i32) -> io::Result<()> {
+pub(super) fn poll(fds: &mut [libc::pollfd], timeout: i32) -> io::Result<()> {
     loop {
         // SAFETY: poll mutates only these live records, and their owners outlive the call.
         let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
@@ -244,6 +244,8 @@ impl Owner {
 }
 
 impl Reaper {
+    pub(super) fn identity(&self) -> BorrowedFd<'_> { self.owner.identity.as_fd() }
+
     pub(super) fn wait(mut self) -> io::Result<ExitStatus> {
         let status = self.child.wait()?;
         self.finish();
