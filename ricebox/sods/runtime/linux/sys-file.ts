@@ -685,10 +685,10 @@ function readv(p: Proc, d: Description, address: bigint, count: bigint, offset: 
 function writev(p: Proc, d: Description, address: bigint, count: bigint, offset: number | null = null): number {
   const table = N(address), view = offset === null && N(count) === 2 && table >= 0 ? p.view : null;
   let parts: [number, number][];
-  if (view && view.buffer instanceof ArrayBuffer && !view.buffer.resizable) {
-    // Keep the complete fixed table in four scalar locals, in the usual
-    // validation order, before touching a file or calling a loader. Even an
-    // empty vector has a base word. No array escapes the resident write.
+  if (view) {
+    // Import the complete table in order, on inline and Worker-backed guests,
+    // before touching a file or calling a loader. The syscall does not yield
+    // or grow guest memory during these reads. Even an empty lane has a base.
     const raw0 = Number(view.getBigInt64(table + 8, true));
     if (raw0 < 0) fail(E.INVAL);
     const n0 = Math.min(raw0, MAX_RW_COUNT);
@@ -705,7 +705,8 @@ function writev(p: Proc, d: Description, address: bigint, count: bigint, offset:
       // TASK_SIZE fits exactly in Number; an in-range but unmapped address is
       // a later copy fault, not a failed address-range check.
       if (b0 > TASK_SIZE - raw0 || b1 > TASK_SIZE - raw1) fail(E.FAULT);
-      if ((n0 > 0) !== (n1 > 0)) {
+      // A shared or resizable source still takes the staged payload path.
+      if ((n0 > 0) !== (n1 > 0) && view.buffer instanceof ArrayBuffer && !view.buffer.resizable) {
         const from = p.bytes;
         if (file.canBorrowWriteBytes(from)) {
           const base = n0 ? b0 : b1, n = reach(p, d, base, n0 || n1);

@@ -71,7 +71,9 @@ suffice for a Linux-compatible result.
 
 **Linux address validation on this boundary.** A second, independent change
 handles writable ordinary (not delegated) regular files on the implicit-offset
-two-entry fixed-guest route. Import both signed lengths / unsigned bases.
+two-entry static-memory route, whether inline or Worker-backed. Import both
+signed lengths / unsigned bases; eligibility to borrow a fixed payload does
+not decide validity. Shared or resizable payloads are still staged.
 A negative length rejects the whole metadata import. For each raw pair
 `(b,l)` with nonnegative length, reject `b > TASK_SIZE - l` with EFAULT before
 the first payload byte or file effect. This tests the original length, even
@@ -85,11 +87,12 @@ unmapped range can fault during the copy and return the already written
 prefix. The file write and offset/notification commit stay shared. This
 matches the two-stage import of [Linux 6.18](https://github.com/torvalds/linux/blob/v6.18/lib/iov_iter.c#L1195-L1217)
 and its [raw-range check before clipping](https://github.com/torvalds/linux/blob/v6.18/lib/iov_iter.c#L1282-L1326).
-Positional calls, other counts, shared or mapped guests, devices, delegated
-files and negative table addresses are not covered by this compatibility fix.
+Positional calls, other counts, checked mapped code, devices, delegated files
+and negative table addresses are not covered by this compatibility fix.
 
 The [native/translated guest test](../programs/writev_ranges.c) previously
-committed one byte on a Linux EFAULT and now agrees with the native ELF.
+committed one byte on a Linux EFAULT and now agrees with the native ELF on
+both backends.
 The [syscall tests](../runtime/writev-resident.test.ts) also check unaligned
 tables, both range-boundary endpoints, short copies, offset identity and
 notifications. In the same-ELF #221 replay, native Linux and Chromium

@@ -236,8 +236,8 @@ test('a loader invalidating guest memory still retires a pending two-entry write
   assert.equal(string(f), 'original'); assert.equal(f.version, rev); assert.equal(d.offsetRevision, cursor);
 });
 
-test('ordinary two-entry writev validates raw address ranges before copying or publishing', () => {
-  const p = guest(), f = new File(enc.encode('old')), [fd, d] = opened(p, f);
+for (const shared of [false, true]) test(`ordinary two-entry writev validates raw ranges before copying or publishing (shared=${shared})`, () => {
+  const p = guest(shared), f = new File(enc.encode('old')), [fd, d] = opened(p, f);
   const top = 0x7fff_ffff_f000n, beyond = top + 1n, high = 0xffff_ffff_ffff_ffffn;
   const rev = f.version, changes = counted.changes, cursor = d.offsetRevision;
   p.bytes[DATA] = 120;
