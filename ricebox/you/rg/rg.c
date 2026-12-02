@@ -44,7 +44,7 @@ static long rg_writev(struct iovec *v, unsigned k); /* (rg/wide.h: to standard o
 #include "re/pike.h"
 #include "re/dfa.h"
 #include "re/grep.h"
-#include "rg/types.h"
+#include "types.h"
 
 enum { SYS_munmap = 11, SYS_ioctl = 16, SYS_openat = 257 };
 #define O_DIRECTORY 0200000
@@ -53,10 +53,10 @@ enum { SYS_munmap = 11, SYS_ioctl = 16, SYS_openat = 257 };
 #define DT_REG 8
 #define DT_LNK 10
 #define DT_UNKNOWN 0
-#include "rg/options.h"
-#include "rg/ignore.h"
-#include "rg/wide.h"
-#include "rg/print.h"
+#include "options.h"
+#include "ignore.h"
+#include "wide.h"
+#include "print.h"
 
 /* -L: whether the directory a link at `path` leads to (`to`) is one the walk is in already, said as ripgrep says it (the
  * paths as the walk has them: ./ before them where the root was not named). */
