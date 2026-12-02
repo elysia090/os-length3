@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay bounded qword compound assignment on the original zoxide mix."""
+"""Replay bounded qword compound assignment on actual mix and line routines."""
 import argparse
 import hashlib
 import itertools
@@ -19,7 +19,11 @@ from words import decode_text, includes
 p = argparse.ArgumentParser(description=__doc__)
 for opt in ('compiler', 'baseline', 'reference-root', 'results'):
     p.add_argument('--' + opt, required=True, type=Path)
+p.add_argument('--and-baseline', type=Path)
+p.add_argument('--tokenizer', type=Path)
 a = p.parse_args()
+if a.and_baseline and not a.tokenizer:
+    p.error('--and-baseline requires --tokenizer for pinned CPP token parity')
 cli, old, root, out = (getattr(a, k).resolve() for k in
                        ('compiler', 'baseline', 'reference_root', 'results'))
 out.mkdir(parents=True, exist_ok=True)
@@ -102,7 +106,8 @@ def text(path):
 def audit_updates(path, by_function):
     code, decoded, funcs, _, _, _ = text(path)
     updates = {'^': ('xor rax,rcx', b'\x48\x31\xc8'),
-               '*': ('imul rax,rcx', b'\x48\x0f\xaf\xc1')}
+               '*': ('imul rax,rcx', b'\x48\x0f\xaf\xc1'),
+               '&': ('and rax,rcx', b'\x48\x21\xc8')}
     counts = {'^': 0, '*': 0}
     for name, expected in by_function.items():
         ops = [(at, n, op) for at, (n, op) in decoded.items() if includes(funcs[name], at, n)]
@@ -124,7 +129,7 @@ def audit_updates(path, by_function):
             k, = [k for k, (instruction, encoding) in updates.items()
                   if op == instruction and code[at:at+n] == encoding]
             observed.append(k)
-            counts[k] += 1
+            counts[k] = counts.get(k, 0) + 1
         assert ''.join(observed) == expected, (name, observed, expected)
     return counts
 
@@ -462,8 +467,21 @@ for name, marked, reason, gcc_status in [*checks, new_invalid]:
     # Reuse an already supported quote include and physical CRLF.
     files = {'unit.c': b'#include "bad.h"\r\n', 'bad.h': b'// mapped\r\n' + body + b'\r\n'}
     d = out / name
-    write(d, {**files, 'unit.o': held, 'unit.d': held_dep})
     args = ['-c', '-MMD', 'unit.c']
+    if a.and_baseline and name == 'other-4':
+        archive = d / 'pre-and'
+        write(archive, {**files, 'unit.o': held, 'unit.d': held_dep})
+        before = run([a.and_baseline.resolve(), *args], archive, status=1, settings=strict)
+        assert not before.stdout and before.stderr == f'bad.h:2:{at+1}: error: {reason}\n'.encode()
+        assert (archive / 'unit.o').read_bytes() == held and (archive / 'unit.d').read_bytes() == held_dep
+        write(archive, {'old.err': before.stderr})
+        crossing = admit(name, files['unit.c'], {'bad.h': files['bad.h']})
+        assert audit_updates(crossing / 'unit.o', {'f': '&'}) == {'^':0, '*':0, '&':1}
+        write(out, {'and-crossing-driver.c': b'long f(long);int main(void){return f(0x100000003L)!=2||f(0x100000001L)!=0;}\n'})
+        run([*ref, '-O2', '-c', 'and-crossing-driver.c'])
+        link(crossing, 'and-crossing-driver')
+        continue
+    write(d, {**files, 'unit.o': held, 'unit.d': held_dep})
     diag = run([cli, *args], d, status=1, settings=strict)
     assert not diag.stdout
     if name != new_invalid[0]:
@@ -478,7 +496,8 @@ for name, marked, reason, gcc_status in [*checks, new_invalid]:
     rows.append(dict(name=name, inputs=list(files), phase='object',
                      error=dict(file=f, line=int(line), column=int(col), reason=found[8:])))
 
-receipt = dict(fixtures=len(rows), rejected=len(checks)+1, exactPriorRejections=len(checks),
+admissions = int(bool(a.and_baseline))
+receipt = dict(fixtures=len(rows), rejected=len(checks)+1-admissions, exactPriorRejections=len(checks)-admissions,
                rankOperatorPairs=len(function_updates), definedMatrixCases=defined,
                omitted=omitted, originalSource=digest(authentic), originalMixELF=digest(stock_bits),
                editedMixELF=digest(change_bits), testedMixWords=len(words), oneHot=64, mixed=513,
@@ -486,6 +505,172 @@ receipt = dict(fixtures=len(rows), rejected=len(checks)+1, exactPriorRejections=
                localDirectCall=dict(offset=direct, displacement=disp, callee=local_target),
                retainedDwordELF=digest((narrow / 'unit.o').read_bytes()),
                mixedGCCDirections=True, make='4.4.1', pinnedGCC=version)
+
+def line_gate(previous, tokenizer):
+    initial = len(rows)
+    w = word.splitlines(keepends=True)
+    line_real = b''.join(w[i-1] for i in (10,12,14,16,23,*range(28,32),*range(82,90))) +\
+        b'int line_entry(const u8 *p, u32 n) { return line_in(p,n); }\n'
+    assert (len(line_real),digest(line_real)) == (637,'5a39b89727d75c57874d0f7cadd75d85b209daaedf88db6c92559f4719a92f08')
+    args = ['-MMD','-c','unit.c']
+    prior = out/'line-predecessor'
+    write(prior, {'unit.c':line_real})
+    err = run([previous,*args],prior,status=1,settings=strict)
+    assert not err.stdout and err.stderr == f'unit.c:13:52: error: {limit}\n'.encode()
+    assert not list(prior.glob('unit.[od]'))
+    write(prior,{'old.err':err.stderr,'unit.o':held,'unit.d':held_dep})
+    assert run([previous,*args],prior,status=1,settings=strict).stderr==err.stderr
+    assert (prior/'unit.o').read_bytes()==held and (prior/'unit.d').read_bytes()==held_dep
+    q = b'#include "subject.h"\r\n'
+    crlf = lambda b:b.replace(b'\n',b'\r\n')
+    location = (b'u64 w = ld64', 'subject.h', 12, 5)
+    left = admit('line-original',line_real)
+    assert (left/'unit.i').read_bytes()==run([previous,'-E','-P','unit.c'],prior,settings=strict).stdout
+    header = admit('line-header',q,{'subject.h':crlf(line_real)},locate=location)
+    edit = line_real.replace(b'c &= ~0ull >> (64 - 8 * (n - i));',b'{}')
+    assert edit!=line_real
+    revised = admit('line-edited',q,{'subject.h':crlf(edit)},locate=location)
+    line_elf = (left/'unit.o').read_bytes()
+    assert line_elf==(header/'unit.o').read_bytes()!=(revised/'unit.o').read_bytes()
+    def tokens(raw):
+        write(prior,{'tokens.i':raw})
+        r=run([tokenizer,'-fsyntax-only','-x','cpp-output','-Xclang','-dump-tokens','tokens.i'],prior)
+        vec=r.stderr.splitlines()
+        assert all(b'\tLoc=<' in t for t in vec)
+        return [t.split(b'\t',1)[0] for t in vec if not t.startswith(b'eof ')]
+    native_tokens=tokens((left/'unit.i').read_bytes())
+    assert len(native_tokens)==199 and native_tokens==tokens(run([*ref,'-E','-P','unit.c'],left).stdout)
+    assert audit_updates(left/'unit.o',{'line_in':'&'})=={'^':0,'*':0,'&':1}
+    code, decoded, funcs, sections, syms, rel = text(left/'unit.o')
+    assert next(s for s in sections if s['name']=='.symtab')['info']==5
+    assert not rel and [(s['name'],s['bind']) for s in syms if s['type']==2]==[
+        ('ld64',0),('zeros',0),('line_in',0),('line_entry',1)]
+    def targets(name):
+        return [at+5+int.from_bytes(code[at+1:at+5],'little',signed=True)
+                for at,(n,_) in decoded.items() if n==5 and code[at]==0xe8 and includes(funcs[name],at,n)]
+    assert targets('line_in')==[funcs[k]['value'] for k in ('ld64','zeros','zeros')]
+    assert targets('line_entry')==[funcs['line_in']['value']]
+    and_at,=[at for at,(n,op) in decoded.items() if n==3 and op=='and rax,rcx' and includes(funcs['line_in'],at,n)]
+
+    bridge=b'''
+typedef unsigned long u64;
+typedef unsigned int u32;
+u32 provided_mask(u32);
+u64 and_u32(u64 x,u32 mask){return x &= mask;}
+long long and_i32(long long x,int mask){return (x &= mask);}
+int and_rank(long x,unsigned long long mask,long long probe){
+    return (x &= mask) < probe;
+}
+u64 and_nested(u64 x,u64 y,u32 m){
+    x &= (y ^= provided_mask(m));
+    return x ^ y;
+}
+'''
+    distinct=admit('line-bridge',bridge)
+    assert audit_updates(distinct/'unit.o',{'and_u32':'&','and_i32':'&','and_rank':'&','and_nested':'^&'})=={'^':1,'*':0,'&':4}
+    _, ops, funcs2, _, syms2, rel2=text(distinct/'unit.o')
+    assert [(syms2[info>>32]['name'],info&0xffffffff,add) for _,info,add in rel2]==[('provided_mask',4,-4)]
+    for name,op in (('and_i32','movsxd rax,DWORD PTR'),('and_rank','setl al'),('and_nested','mov eax,eax')):
+        assert any(a.startswith(op) and includes(funcs2[name],pc,n) for pc,(n,a) in ops.items()), (name,op)
+
+    driver='line-driver.o'
+    run([*ref,f'--sysroot={root}','-O2','-Wall','-Wextra','-Werror','-c',here/'line_in_driver.c','-o',driver])
+    stdout=b'76342 defined line cases, 256 typed mask/effect tuples; all bytes and aliases OK\n'
+    write(out,{'line-expected.stdout':stdout})
+    for d in (left,distinct):
+        run([*ref,'-O2','-Wall','-Wextra','-Werror','-c','unit.c','-o','gcc2.o'],d)
+    links=[]
+    def line_link(name,first,second,*,argv=(),status=0):
+        parts=[first,second]
+        exe=out/('app-line-'+name)
+        run([ld,driver,*['/'.join(x) for x in parts],'-o',exe])
+        r=run([exe,*argv],status=status)
+        assert not r.stderr and r.stdout==(b'' if status else stdout)
+        if any(f=='unit.o' for _,f in parts):
+            links.append(dict(name=name,parts=parts,args=argv,status=status))
+    for x,y in itertools.product(('unit.o','gcc.o','gcc2.o'),repeat=2):
+        line_link(f'{x}-{y}',('line-original',x),('line-bridge',y))
+    line_link('edited',('line-edited','unit.o'),('line-bridge','unit.o'),argv=('edited',))
+    line_link('defined-mutation',('line-edited','unit.o'),('line-bridge','unit.o'),status=5)
+    write(out,{'line-links.json':(json.dumps(links,indent=2)+'\n').encode()})
+    with tempfile.TemporaryDirectory(prefix='cozaic-line-in-') as tmp:
+        d=Path(tmp)
+        write(d,{'unit.c':q,'subject.h':crlf(line_real),'bridge.c':bridge,driver:(out/driver).read_bytes()})
+        (d/'Makefile').write_text('''app: unit.o bridge.o line-driver.o
+	$(LINKER) -o $@ $^
+%.o: %.c
+	$(COZAIC) -MMD -c $<
+-include unit.d bridge.d
+''')
+        for f in d.iterdir():os.utime(f,(1700000000,1700000000))
+        cmd=[make,'-rR','--no-print-directory','app',f'COZAIC={cli}',f'LINKER={ld}']
+        products=('app','unit.o','bridge.o','line-driver.o')
+        run(cmd,d)
+        assert run(['./app'],d).stdout==stdout
+        for ep,changed in ((1700000001,True),(1700000003,False)):
+            for name in products:os.utime(d/name,(ep,ep))
+            run([*cmd,'-q'],d)
+            write(d,{'subject.h':crlf(edit if changed else line_real)})
+            os.utime(d/'subject.h',(ep+1,ep+1))
+            run([*cmd,'-q'],d,status=1)
+            run(cmd,d);run([*cmd,'-q'],d)
+            assert run(['./app',*(['edited'] if changed else [])],d).stdout==stdout
+            assert {n for n in products if (d/n).stat().st_mtime_ns!=ep*10**9}=={'app','unit.o'}
+            assert (d/'unit.d').read_bytes()==b'unit.o: unit.c subject.h\n'
+            assert (d/'unit.o').read_bytes()==((revised if changed else left)/'unit.o').read_bytes()
+
+    def fail(name,marked,reason,*,now=None):
+        d=out/('line-'+name)
+        body=marked.replace('@','')
+        file=b'// mapped\r\n'+body.encode()+b'\r\n'
+        files={'unit.c':b'#include "bad.h"\r\n','bad.h':file}
+        write(d,{**files,'unit.o':held,'unit.d':held_dep})
+        before = (marked.index('@')+1,reason)
+        after = (now.index('@')+1,writable) if now else before
+        assert not now or now.replace('@','')==body
+        for comp,(col,msg),name in ((previous,before,'old.err'),(cli,after,'new.err')):
+            err=run([comp,*args],d,status=1,settings=strict)
+            assert not err.stdout and err.stderr==f'bad.h:2:{col}: error: {msg}\n'.encode(),(d,err.stderr)
+            assert (d/'unit.o').read_bytes()==held and (d/'unit.d').read_bytes()==held_dep
+            assert not list(d.glob('.cozaic-*.tmp'))
+            write(d,{name:err.stderr})
+        rows.append(dict(name=d.name,inputs=list(files),phase='object',
+                         error=dict(file='bad.h',line=2,column=after[0],reason=after[1])))
+    cases=[
+     ('const','long f(long y){const long x=8;(x)&=y@;return x;}',writable),
+     ('non-lvalue','long f(long x){(x+1L)&=3@;return x;}',writable),
+     ('void','void supply(void);long f(long h){h&=supply()@;return h;}',limit),
+     ('pair','struct P{int a,b;};struct P supply(void);long f(long h){h&=supply()@;return h;}',limit),
+     ('pointer','long f(long h,const unsigned char *p){h&=p@;return h;}',limit),
+     ('u16','long f(long h,unsigned short p){h&=p@;return h;}',limit),
+     ('first-rhs','long f(long x){const long y=x;y&=@unknown;return y;}','unknown variable'),
+     ('missing-rhs','long f(long x){x&=@;return x;}','unsupported or missing expression'),
+     ('narrow-lhs','int f(int x,long y){x&=y@;return x;}',limit),
+     ('narrow-index','int f(int i,long y){int x[2];x[0]=7;x[i]&=y@;return x[0];}',limit),
+     ('wide-array','long f(int i){long @x[1];x[i]&=7;return x[i];}','arrays of 64-bit integers are outside scalar transport'),
+     ('wide-global','long @x;long f(void){x&=1L;return x;}','only int/unsigned scalar global data is supported'),
+     ('wide-ptr','long f(long @*p){*p&=7;return *p;}','expected closing parenthesis'),
+     ('wide-cast','long f(long x){x&=@(long)x;return x;}','64-bit integer casts are outside scalar transport'),
+     ('wide-restricted-or','long f(long x){x|=2@;return x;}',limit),
+     ('wide-restricted-div','long f(long x){x/=3@;return x;}',limit),
+     ('non-lvalue-result','long f(long x){(x&=2@)=3;return x;}',limit),
+    ]
+    for name,src,why in cases:
+        if name=='non-lvalue-result':
+            fail(name,src,why,now='long f(long x){(x&=2)=3@;return x;}')
+        else:
+            fail(name,src,why)
+    return dict(fixtures=len(rows)-initial,rejections=len(cases),originalBytes=len(line_real),
+                sourceSHA=digest(line_real),ppTokens=len(native_tokens),objectSHA=digest(line_elf),
+                elfBytes=len(line_elf),textBytes=len(code),localCalls=4,relocations=len(rel),
+                andOffset=and_at,andBytes=3,andInstructions=1,definedLine=76342,
+                typedEffects=256,linkMatrix=9,pureGcc=4,workerLinks=len(links),
+                oldExact=len(cases)-1,archivedNonLvalue=True,oldNegativeAdmission=True,
+                selectiveMake=True,definedMutation=True)
+
+if a.and_baseline:
+    receipt['line']=line_gate(a.and_baseline.resolve(),a.tokenizer.resolve())
+
 (out / 'manifest.json').write_text(json.dumps(rows, indent=2)+'\n')
 (out / 'native.json').write_text(json.dumps(receipt, indent=2)+'\n')
 print(json.dumps(receipt))

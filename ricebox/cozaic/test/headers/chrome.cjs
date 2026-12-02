@@ -1242,8 +1242,71 @@ async function main(){
    cp.execFileSync(process.env.CC||'cc',[p.join(qwordUpdates,'reverse-driver.o'),relay,
       p.join(qwordUpdates,'mix','gcc.o'),'-o',reverse]);
    cp.execFileSync(reverse);
-   const record=JSON.parse(fs.readFileSync(p.join(qwordUpdates,'native.json'),'utf8'));
+   const {line,...record}=JSON.parse(fs.readFileSync(p.join(qwordUpdates,'native.json'),'utf8'));
    results.qwordUpdates={...record,workerLinked:true,heldAcrossRejectAndRestore:true};
+   if(line){
+    const first=await ask('line-header',true);
+    await ask('line-void');
+    await ask('line-non-lvalue-result');
+    const editLine=await ask('line-edited');
+    await ask('mix');
+    const restore=await ask('line-header');
+    const owned=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+    if(!owned.equals(Buffer.from(first.owned))||!owned.equals(Buffer.from(restore.owned))||
+       !owned.equals(read('line-original'))||owned.equals(Buffer.from(editLine.owned))||first.text!==restore.text)
+     throw Error('line-mask replay lost a prior owned object or retained stale source');
+    const paths=new Map();
+    for(const name of ['line-original','line-bridge','line-edited','other-4']){
+     const path=p.join(out,'qword-'+name+'.o');
+     fs.writeFileSync(path,read(name));paths.set(name,path);
+    }
+    const crossed=p.join(out,'verify-and-crossing');
+    cp.execFileSync(process.env.CC||'cc',[p.join(qwordUpdates,'and-crossing-driver.o'),paths.get('other-4'),'-o',crossed]);
+    cp.execFileSync(crossed);
+    const links=JSON.parse(fs.readFileSync(p.join(qwordUpdates,'line-links.json'),'utf8'));
+    const expected=fs.readFileSync(p.join(qwordUpdates,'line-expected.stdout'));
+    for(const {name,parts,args,status} of links){
+     const exe=p.join(out,'verify-line-'+name);
+     cp.execFileSync(process.env.CC||'cc',[p.join(qwordUpdates,'line-driver.o'),
+        ...parts.map(([c,o])=>o==='unit.o'?paths.get(c):p.join(qwordUpdates,c,o)),'-o',exe]);
+     const r=cp.spawnSync(exe,args,{timeout:20000});
+     if(r.error||r.status!==status||r.stderr.length||
+        !r.stdout.equals(status?Buffer.alloc(0):expected))
+      throw Error('linked bounded line-mask differs: '+name);
+    }
+    const source=Object.fromEntries([
+     ['good','line-original','unit.i'],['bad','line-void','bad.h'],['old','mix','unit.i']
+    ].map(([k,c,f])=>[k,fs.readFileSync(p.join(qwordUpdates,c,f),'utf8')]));
+    const raw=await page.evaluate(async src=>{
+     const {instance}=await WebAssembly.instantiateStreaming(fetch('/cozaic.wasm'));
+     const e=instance.exports,buffer=e.memory.buffer,mem=new Uint8Array(buffer);
+     const inAt=e.compiler_input(),outAt=e.compiler_output(),cap=512*1024;
+     const enc=new TextEncoder(),dec=new TextDecoder();
+     const call=text=>{const bytes=enc.encode(text);mem.set(bytes,inAt);return e.compiler_run(bytes.length);};
+     const hash=async n=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',mem.slice(outAt,outAt+n)))]
+                          .map(b=>b.toString(16).padStart(2,'0')).join('');
+     const n=call(src.good);
+     if(!n||e.compiler_error())throw Error('raw line mask did not compile');
+     const sha=await hash(n),all=await hash(cap),lhs='h&=supply()';
+     if(call(src.bad)!==0||e.compiler_error_at()!==src.bad.indexOf(lhs)+lhs.length)
+      throw Error('raw invalid width lost its first diagnostic');
+     const why=e.compiler_error();
+     if(!why||dec.decode(mem.subarray(why,mem.indexOf(0,why)))!=='64-bit integer operation outside scalar transport'||
+        await hash(cap)!==all)
+      throw Error('raw invalid qword-and changed prior bytes or reason');
+     const m=call(src.old);
+     if(!m||e.compiler_error())throw Error('raw prior xor/multiply no longer compiles');
+     const oldSha=await hash(m);
+     if(call(src.good)!==n||e.compiler_error()||await hash(n)!==sha||
+        e.memory.buffer!==buffer||e.compiler_input()!==inAt||e.compiler_output()!==outAt)
+      throw Error('raw qword-and replay lost a view or held product');
+     return {sha,oldSha,pages:buffer.byteLength/65536,retained:cap};
+    },source);
+    if(raw.sha!==line.objectSHA||raw.sha!==h(owned)||raw.oldSha!==h(read('mix'))||raw.pages!==61||
+       cases.length!==record.fixtures+line.fixtures||links.length!==line.workerLinks)
+     throw Error('line-mask object or coverage changed');
+    results.qwordLine={...line,workerLinked:links.length,heldAcrossRejectAndRestore:true,raw};
+   }
   }
   const widthCasts=process.env.WIDTH_CASTS_ORACLE_ARTIFACTS;
   if(widthCasts){

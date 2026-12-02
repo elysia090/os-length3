@@ -5603,8 +5603,8 @@ the zero-cost statement above concerns the generated program only.
 ## Bounded automatic qword compound updates
 
 **Retained observation.** For an existing modifiable scalar `A_VAR` of
-type long, unsigned long, long long or unsigned long long, admit `^=`
-and `*=` with an already admitted integer RHS. Read the old LHS value,
+type long, unsigned long, long long or unsigned long long, admit
+`^=`, `*=` and `&=` with an already admitted integer RHS. Read the old LHS value,
 evaluate the RHS with its effects, update the selected slot and
 produce the assigned value (not an lvalue). Keep the emitter's
 existing evaluation order; it is not an order guarantee for unrelated
@@ -5620,7 +5620,8 @@ with the existing six integer identities. Both `T` and `L` have 64
 bits. Conversion of a dword RHS sign-extends signed `int` (the value
 must remain its signed value modulo 2^64), or zero-extends unsigned
 `int`. Conversion of either qword operand is bit-identical at this
-width. XOR is the pointwise XOR of the converted bits. For product,
+width. XOR and AND are the pointwise operations on the converted bits.
+For product,
 writing the converted mathematical operands as `X = a + k·2^64`
 and `Y = b + j·2^64` gives
 `XY = ab + (aj+bk+kj·2^64)·2^64`; the observed low 64 bits are
@@ -5651,8 +5652,9 @@ The parser retains the common type in the already-zeroed
 token, AST node, lookup, scan, or expanded RHS. The emitter shares
 one `A_ASSIGN` capture/update path and existing conversion and
 binary op. In the current register convention the acquired
-`48 8b 02` loads RAX from the saved designator; `48 31 c8` or
-`48 0f af c1` updates in RAX after restoring the old value in RCX;
+`48 8b 02` loads RAX from the saved designator; `48 31 c8`,
+`48 0f af c1` or `48 21 c8` updates in RAX after restoring the old
+value in RCX;
 `48 89 02` stores RAX at the restored address. No qword store
 is duplicated to produce the assignment result. The two `h >> 32`
 source expressions in `mix` have their own RHS reads; the single
@@ -5675,6 +5677,65 @@ dword compound/index evaluation uses an exact predecessor ELF
 control; refusal fixtures check prior concrete diagnostics and
 preserve the previous CLI object/depfile and owned Worker bytes.
 This is not compilation of the entire zoxide translation unit.
+
+### Exact AND update and the original line tail
+
+The same wide selector now includes `&=` and otherwise keeps the
+exact guards, nominal result and capture route above. The bitwise
+operation after UAC is simply `bits_T(x) & bits_T(y)`. Each raw bit
+can distinguish the value when the other input bit is one. At the
+existing stage with independently live RCX and RAX and a full qword
+result required in RAX, one combining operation is necessary and
+`48 21 c8` (`and rax,rcx`) attains it. For the authentic line
+mask with an active upper byte, a dword operation would erase a
+possible result. A statically zero-high RHS is a different model:
+the actual pinned GCC -O2 uses a dword AND for the independent U32
+RHS case, and it can keep unescaped values in registers. This is
+not a bound for the address, loads, RHS, spills, store, full
+function, shorter encodings or elapsed time.
+
+The authentic `line_in` uses an unsigned long slot and an unsigned
+long long mask. UAC preserves both 64-bit carriers; assignment
+keeps the exact unsigned-long type. The signed-result probe masks
+a nonnegative signed long by an unsigned long long and compares
+the result to signed -1LL. Its value always fits, so interpreting
+the result as unsigned is tested without an out-of-range
+conversion. Both signed negative and unsigned high dword
+arguments verify the existing extension rules. A nested RHS
+changes a different qword using the original XOR update and one
+ordinary call; no unsequenced same-object updates are tested.
+
+On each reached short tail let `r = n-i`, so `1 <= r <= 7`.
+The shift count `64-8*r` is in 8..56, and shifting the all-ones
+qword yields exactly `2^(8*r)-1`: only the logical low r bytes
+are kept. `zeros` normalizes each byte by its low seven bits;
+adding 127 cannot carry into another byte and sets the top
+bit unless those seven bits are zero. OR with the full input
+byte then excludes both high-bit bytes and nonzero low bits.
+The OR of two zero-mask results detects exactly LF and CR.
+Only the tail AND masks out candidates in the readable padding.
+The caller provides complete eight-byte reads, even on a short
+tail. A deliberately defined no-mask mutation (with all bytes
+still readable) changes the oracle when the marker is outside
+n. No invalid access, fault or fabricated ABI state is used.
+
+The exact 637-byte gate contains untouched Ricebox `ld64`,
+`zeros`, `line_in` and their actual typedefs/ONES, plus one
+typed public wrapper. It is not the whole header. The formerly
+refused exact `x&=2` fixture is archived, then compiled from
+the same bytes and linked as a positive. A newly reachable
+same-type non-lvalue diagnostic stays a refusal with the old
+exact error and held outputs recorded. Other operators and
+bad target/RHS contexts retain their original checks. Pinned
+GCC 16.2, GNU Make and actual Chrome Worker return/relink
+exercise 76,342 defined line cases and 256 typed mask/effect
+tuples. The actual native/Worker ELF is 1488 B, .text 587,
+four local CALLs, no relocation, with the shared AND at 0x1cc
+and one existing qword store. Only the selector is new; the
+linked compiler has no new persistent data or fields. Its
+native .text is 137431→137271 B and Wasm 163046→163052 B,
+unchanged 61 pages/22 exports/no imports or growth. These
+are compiler artifact dimensions, not a timing claim.
 
 ## Explicit integer width casts
 

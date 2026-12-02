@@ -159,6 +159,7 @@ python3 ricebox/cozaic/test/headers/local_const.py \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/local-const"
 python3 ricebox/cozaic/test/headers/qword_updates.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-qword-updates/cozaic \
+  --and-baseline /path/to/pre-qword-and/cozaic --tokenizer /path/to/clang \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/qword-updates"
 python3 ricebox/cozaic/test/headers/width_casts.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-width-casts/cozaic \
@@ -500,11 +501,14 @@ remainder is the dividend minus the quotient times the divisor.
 Zero divisors and the signed minimum divided by minus one are not
 defined for either operator. Negating the signed minimum is also
 outside defined C. Modifiable automatic qword scalars (including
-parameters) admit `^=` and `*=` with an existing integer RHS. Each
-uses the usual arithmetic conversions and returns the converted
-LHS value, not an lvalue. The test compiles the unchanged `mix`
-definition extracted from `ricebox/you/src/zoxide.c`. Other long
-compound assignments and increments/decrements remain unsupported.
+parameters) admit `^=`, `*=` and `&=` with an existing integer RHS.
+Each uses the usual arithmetic conversions and produces the assigned
+value of the LHS type, not an lvalue. The tests compile the unchanged
+`mix` from `ricebox/you/src/zoxide.c` and the unchanged `line_in` and
+its dependencies from `ricebox/toolchain/word.h`. The latter has
+caller-supplied readable padding and ignores bytes beyond the logical
+length. Other wide compound assignments and increments/decrements
+remain unsupported.
 Explicit scalar casts between an admitted 32-bit and an admitted
 64-bit integer use the shared integer transfer rules. Widening uses
 the source signedness; narrowing projects the low 32 bits, including

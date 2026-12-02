@@ -1110,7 +1110,7 @@ static U32 expression_in(Build*x,U32 min,U32 formal){
             const U32 ty=ast[n].ty;
             if(!writable(n))fail(tok[pos].offset,"assignment needs a writable lvalue");
             if(agg(ty)&&k!='=')fail(tok[pos].offset,"compound assignment only for integers");
-            const int wide=(k==T_XOR_EQ||k==T_MUL_EQ)&&ast[n].kind==A_VAR&&wide_integer(ty)&&
+            const int wide=(k==T_XOR_EQ||k==T_MUL_EQ||k==T_AND_EQ)&&ast[n].kind==A_VAR&&wide_integer(ty)&&
                            b&&value_integer(ast[b].ty);
             if(!wide){
                 if(k!='='){integer32(n);integer32(b);}
@@ -1467,9 +1467,9 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         return;
     }
     case A_ASSIGN:{
-        /* A wide ^= or *= retains the common operand type, not a
-         * second assignment tree. Capture the slot and old value
-         * once, then store at the LHS width after the shared binop.
+        /* Wide ^=, *= and &= carry only the common operand type.
+         * Capture one slot and old value; the shared binop is
+         * followed by a store at the LHS width.
          * LOWER-BOUND.md, Bounded automatic qword compound updates. */
         const U32 common=n->value;
         const int wide=common!=0;
