@@ -799,8 +799,9 @@ self.onmessage = async ({data}: MessageEvent<Posted>) => {
       };
       // The release inventory is the sole source of installed program images.
       // Pre-cutover roots still use their explicitly separate receipt reader.
-      const workspaceExec = deployment && data.mirror === data.cwd ? {
-        directory: data.cwd, compiler: {whole: translate.whole, sha256: translate.sha256, notProgram: translate.notProgram},
+      const workspaceExec = deployment ? {
+        directory: data.mirror === data.cwd ? data.cwd : undefined, privateTmpMaker: deployment.maker.source,
+        compiler: {whole: translate.whole, sha256: translate.sha256, notProgram: translate.notProgram},
         publishedSources: [...deployment.programs.values()].map(value => value.source),
       } : undefined;
       const published = deployment

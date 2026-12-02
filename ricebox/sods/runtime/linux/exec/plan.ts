@@ -16,7 +16,7 @@ export interface StaticExecOwner<I extends Program> extends ExecSourceOwner {
   readonly kernel: ExecSourceOwner['kernel'] & {
     translated(node: File): boolean;
     keptFor(node: File): boolean;
-    image(node: File, wait: boolean, at: ExecSource['at']): I;
+    image(node: File, wait: boolean, at: ExecSource['at'], space: object): I;
   };
 }
 
@@ -62,7 +62,7 @@ export function planStaticExec<I extends Program>(process: StaticExecOwner<I>, r
       continue;
     }
     let image: I;
-    try { image = kernel.image(node, !!process.call, source.at); }
+    try { image = kernel.image(node, !!process.call, source.at, process.ns.mnt); }
     finally { source.check(); }
     const exe = source.describe(), entry = BigInt(image.facts.entry);
     const stack = staticStack(image.facts, argv, env);

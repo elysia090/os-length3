@@ -49,5 +49,7 @@ export async function localPublished(w: ReturnType<typeof openDistribution>, sha
     }
   };
   const published = deployedCode(programs, base, shared, ready, () => ({release() {}}), get);
-  return {vfs, published, executables: [{key, source: sources.get(key)!, module, segments, shared}]};
+  const source = sources.get(key)!;
+  return {vfs, published, privateTmpMaker: source, publishedSources: [...programs.values()].map(program => program.source),
+    executables: [{key, source, module, segments, shared}]};
 }

@@ -444,7 +444,8 @@ export class Kernel implements Kern {
   #starting = false;
   readonly #published?: Keeper<WholeImage>;
   readonly #workspaceImages?: WorkspaceImages;
-  declare readonly noteWorkspaceFile?: (file: File, parent: Dir) => void;
+  declare readonly noteWorkspaceFile?: (file: File, parent: Dir, mount?: Mount, space?: object) => void;
+  declare readonly notePrivateTmp?: (proc: Proc, mount: Mount) => void;
   #mappedTurn?: Task;
   #mappedTaskCall?: MappedTaskCall;
   #failedMapped?: MappedTaskOwnershipError;
@@ -508,7 +509,8 @@ export class Kernel implements Kern {
     if (workspaceExec) {
       if (!published) throw new TypeError('Workspace output requires published execution');
       const workspace = this.#workspaceImages = new WorkspaceImages(vfs, workspaceExec);
-      this.noteWorkspaceFile = (file, parent) => workspace.created(file, parent);
+      this.noteWorkspaceFile = (file, parent, mount, space) => workspace.created(file, parent, mount, space);
+      if (workspaceExec.privateTmpMaker) this.notePrivateTmp = (proc, mount) => workspace.mounted(proc, mount);
     }
     // The x87 its threads run (x87.ts), made when the first is.
     this.x87Module = x87 ?? translate?.module ?? null;
@@ -594,9 +596,9 @@ export class Kernel implements Kern {
    * The image for an executable file, translating it once per version. `wait`: inside a call, which may wait for a
    * translation kept from an earlier run to be read (Wait is thrown, and the call is made again once it is).
    */
-  image(node: File, wait = false, at?: Found): Image {
+  image(node: File, wait = false, at?: Found, space?: object): Image {
     const workspace = this.#workspaceImages;
-    if (workspace?.owns(node)) return this.#workspaceImage(workspace, node, at);
+    if (workspace?.owns(node)) return this.#workspaceImage(workspace, node, at, space);
     if (this.#published) return this.#publishedImage(this.#published, node, wait);
     if (node.maps) node.settle(); // Normal mapping observation precedes the source revision.
     const revision = node.version;
@@ -704,15 +706,15 @@ export class Kernel implements Kern {
     return image;
   }
 
-  #workspaceImage(workspace: WorkspaceImages, node: File, at: Found | undefined): Image {
-    workspace.checkLocation(node, at);
-    if (node.maps) { node.settle(); workspace.checkLocation(node, at); }
+  #workspaceImage(workspace: WorkspaceImages, node: File, at: Found | undefined, space: object | undefined): Image {
+    workspace.checkLocation(node, at, space);
+    if (node.maps) { node.settle(); workspace.checkLocation(node, at, space); }
     const revision = node.version, cached = this.images.get(node);
     if (cached?.version === revision) {
       cached.used = ++this.uses;
       return cached.image;
     }
-    const check = () => { sourceRevision(node, revision); workspace.checkLocation(node, at); };
+    const check = () => { sourceRevision(node, revision); workspace.checkLocation(node, at, space); };
     let bytes: Uint8Array, compiled: WebAssembly.Module, made: ReturnType<Kernel['prepare']>;
     try { bytes = node.share(); }
     finally { check(); }

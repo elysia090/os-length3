@@ -333,7 +333,7 @@ function openAt(p: Proc, dirfd: bigint, address: bigint, flags: bigint, mode: bi
     const dir = making(p, r);
     const file = owned(p, dir, new File(undefined, N(mode) & ~p.umask & 0o7777));
     dir.entries.set(r.name, node = file);
-    p.kernel.noteWorkspaceFile?.(file, dir);
+    p.kernel.noteWorkspaceFile?.(file, dir, r.up, p.ns.mnt);
     made = true;
   } else if ((f & O.CREAT) && (f & O.EXCL)) {
     fail(E.EXIST);
@@ -1006,7 +1006,7 @@ function makeNode(p: Proc, dirfd: bigint, address: bigint, mode: bigint, dev: bi
     }
   }
   dir.entries.set(r.name, owned(p, dir, node));
-  if (node instanceof File) p.kernel.noteWorkspaceFile?.(node, dir);
+  if (node instanceof File) p.kernel.noteWorkspaceFile?.(node, dir, r.up, p.ns.mnt);
   return 0;
 }
 

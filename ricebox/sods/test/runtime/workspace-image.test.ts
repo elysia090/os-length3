@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {test} from 'node:test';
-import {Vfs, E, FsError, type File} from '../../runtime/linux/fs.ts';
-import {Kernel, ImageSourceChangedError, type Keeper} from '../../runtime/linux/process.ts';
+import {Dir, E, File, FsError, MNT, Mount, Super, Vfs} from '../../runtime/linux/fs.ts';
+import {captureExecutableSource} from '../../runtime/linux/executable-source.ts';
+import {copySpace, put, take} from '../../runtime/linux/mount.ts';
+import {Kernel, Process, ImageSourceChangedError, type Keeper} from '../../runtime/linux/process.ts';
 import type {WholeImage} from '../../runtime/translation/share.ts';
 
 const quiet = {write() {}, read: () => new Uint8Array(0)};
@@ -153,5 +155,72 @@ test('one published attach leaves no source, reached fragments or second read on
     file.version++;
     assert.throws(() => image('/published'), noexec);
     assert.deepEqual(calls, {take: 1, read: 0});
+  } finally { kernel.halt(); }
+});
+
+test('private output belongs to the original maker-mounted tmpfs and its namespace, not to the name /tmp', () => {
+  const vfs = new Vfs(), maker = vfs.writeFile('/maker', wasm, 0o755);
+  maker.origin = 'test-maker';
+  const token = captureExecutableSource(vfs, '/maker', {origin: maker.origin, size: maker.size});
+  const canonical = elf(80);
+  let translations = 0;
+  const kernel = new Kernel({vfs, console: quiet, published: {has: () => false, take: () => null},
+    workspaceExec: {privateTmpMaker: token, publishedSources: [{size: canonical.length, sha256: digest(canonical).toString('hex')}],
+      compiler: {whole() { translations++; return wasm; }, sha256: b => Uint8Array.from(digest(b)), notProgram: () => false}}});
+  const namespace = copySpace(kernel.spaces.mnt, kernel.spaces.mnt.owner);
+  const space = namespace.space, base = namespace.made.get(kernel.root.mnt)!;
+  const proc = new Process(kernel, null, false, false, {...kernel.spaces, mnt: space}, null, false);
+  const point = vfs.dir('/tmp'), outside = vfs.mkdirp('/other');
+  let sequence = 0;
+  const temp = (where: Dir) => {
+    const dir = new Dir(0o1777), sb = new Super('tmpfs', 0x01021994, dir);
+    sb.owner = proc.cred.ns;
+    const mount = new Mount(sb, dir, MNT.NODEV | MNT.NOSUID);
+    assert.equal(put(mount, {mnt: base, node: where}, vfs.root, where.name ?? ''), 0);
+    kernel.notePrivateTmp!(proc, mount);
+    return {dir, mount};
+  };
+  const create = (where: ReturnType<typeof temp>, bytes = elf(1), notify = true) => {
+    const name = 'file' + ++sequence, file = new File(bytes, 0o755);
+    where.dir.entries.set(name, file);
+    if (notify) kernel.noteWorkspaceFile!(file, where.dir, where.mount, space);
+    return {mnt: where.mount, up: where.mount, parent: where.dir, name, node: file};
+  };
+  const lookup = (at: ReturnType<typeof create>, ns: object = space) => kernel.image(at.node, true, at, ns);
+  try {
+    // A guest-created mount without the configured maker and a mount made by
+    // that maker at a different directory both establish no source grant.
+    const before = temp(point), beforeFile = create(before);
+    assert.throws(() => lookup(beforeFile), noexec);
+    assert.equal(take(before.mount, true), 0);
+    proc.exeAt = {mnt: base, node: maker, dir: vfs.root, name: 'maker'};
+    const other = temp(outside);
+    assert.throws(() => lookup(create(other)), noexec);
+
+    const original = temp(point), at = create(original);
+    const im = lookup(at);
+    assert.equal(im.source, null);
+    assert.equal(lookup(at), im);
+    assert.throws(() => lookup(at, kernel.spaces.mnt), noexec);
+    // An overlay did not come from guest open(O_CREAT); a copy of a release
+    // image cannot become a workspace program either.
+    assert.throws(() => lookup(create(original, elf(2), false)), noexec);
+    assert.throws(() => lookup(create(original, canonical.slice())), noexec);
+    at.node.write(176, Uint8Array.of(2));
+    assert.notEqual(lookup(at), im);
+    const alias = create(other);
+    other.dir.entries.set(alias.name, at.node);
+    assert.throws(() => lookup({...alias, node: at.node}), noexec);
+
+    // Namespace cloning doesn't promote a bind/copy to the issuing mount.
+    const clone = copySpace(space, space.owner), cloned = clone.made.get(original.mount)!;
+    assert.throws(() => lookup({...at, mnt: cloned, up: cloned}, clone.space), noexec);
+    // A replacement at the same spelling is not the granted mount. A held
+    // dentry and its cached image cease to authorize execution upon removal.
+    assert.equal(take(original.mount, true), 0);
+    assert.throws(() => lookup(at), noexec);
+    const replacement = temp(point);
+    assert.throws(() => lookup(create(replacement)), noexec);
+    assert.equal(translations, 2);
   } finally { kernel.halt(); }
 });

@@ -1,28 +1,54 @@
 // Authority for fresh, named executables produced in a guest workspace.
 // The release inventory and the guest workspace never share a source grant.
-import {Dir, E, File, FsError, type Found, type Vfs} from '../fs.ts';
+import {Dir, down, E, File, FsError, MNT, type Found, type Mount, type Vfs} from '../fs.ts';
+import {executableSourceFor, unchangedExecutableSource, type ExecutableSource} from '../executable-source.ts';
+import type {Proc} from '../parts.ts';
 import type {Translate} from '../../translation/translator.ts';
 
 export interface WorkspaceExec {
-  readonly directory: string;
+  /** Workspace originally supplied by the mirror, if any. */
+  readonly directory?: string;
+  /** Only this verified box maker may establish the original private /tmp. */
+  readonly privateTmpMaker?: ExecutableSource;
   readonly compiler: Pick<Translate, 'whole' | 'notProgram' | 'sha256'>;
   readonly publishedSources: Iterable<{readonly sha256: string; readonly size: number}>;
 }
 
-/** Only named regular files created inside the original workspace directory. */
+/** Two disjoint birthplaces: a mirrored directory, or the private tmpfs the
+ * authenticated maker actually mounts. Neither a pathname nor an arbitrary
+ * tmpfs implies executable-source authority. */
+function below(dir: Dir, root: Dir): boolean {
+  for (let at: Dir | undefined = dir, steps = 0; at && steps < 4096; steps++, at = at.parent) {
+    if (at.lies === false) return false;
+    if (at === root) return true;
+  }
+  return false;
+}
+
 export class WorkspaceImages {
-  readonly #directory: Dir;
-  readonly #guestCreated = new WeakSet<File>();
+  readonly #directory?: Dir;
+  readonly #maker?: ReturnType<typeof executableSourceFor>;
+  readonly #tmpPoint?: Dir;
+  // Authority must not keep the private guest namespace and its files alive.
+  #private?: {mount: WeakRef<Mount>; revision: number};
+  readonly #guestCreated = new WeakMap<File, 'mirror' | 'private'>();
   readonly #published = new Map<number, Set<string>>();
   readonly compiler: WorkspaceExec['compiler'];
 
-  constructor(vfs: Vfs, {directory, compiler, publishedSources}: WorkspaceExec) {
-    if (!directory.startsWith('/') || directory.slice(1).split('/').some(p => !p || p === '.' || p === '..')) {
-      throw new TypeError('Workspace execution requires a canonical named directory');
+  constructor(vfs: Vfs, {directory, privateTmpMaker, compiler, publishedSources}: WorkspaceExec) {
+    if (directory !== undefined) {
+      if (!directory.startsWith('/') || directory.slice(1).split('/').some(p => !p || p === '.' || p === '..')) {
+        throw new TypeError('Workspace execution requires a canonical named directory');
+      }
+      const {node} = vfs.resolve(directory, '/', false);
+      if (!(node instanceof Dir)) throw new TypeError('Workspace execution requires an existing directory');
+      this.#directory = node;
     }
-    const {node} = vfs.resolve(directory, '/', false);
-    if (!(node instanceof Dir)) throw new TypeError('Workspace execution requires an existing directory');
-    this.#directory = node;
+    if (privateTmpMaker) {
+      this.#maker = executableSourceFor(privateTmpMaker, vfs);
+      const point = vfs.root.entries.get('tmp');
+      if (point instanceof Dir) this.#tmpPoint = point;
+    }
     this.compiler = compiler;
     for (const {sha256, size} of publishedSources) {
       const matches = this.#published.get(size) ?? new Set<string>();
@@ -31,23 +57,40 @@ export class WorkspaceImages {
     }
   }
 
-  #inWorkspace(dir: Dir): boolean {
-    let at: Dir | undefined = dir;
-    for (let steps = 0; at && steps < 4096; steps++, at = at.parent) {
-      if (at.lies === false) return false;
-      if (at === this.#directory) return true;
-    }
-    return false;
+  /** Called only after a new tmpfs was attached (never for bind, move or
+   * remount). Capture once, by original mountpoint and maker inode, in the
+   * maker's child namespace. A replacement mount cannot mint a second grant. */
+  mounted(p: Proc, mount: Mount): void {
+    const maker = this.#maker, point = this.#tmpPoint;
+    if (this.#private || !maker || !point || p.exeAt?.node !== maker.node || !unchangedExecutableSource(maker) ||
+        mount.point !== point || p.kernel.vfs.root.entries.get('tmp') !== point ||
+        mount.space !== p.ns.mnt || p.ns.mnt === p.kernel.spaces.mnt ||
+        !mount.parent || mount.group || mount.master || mount.sb.kind !== 'tmpfs' || mount.sb.owner !== p.cred.ns ||
+        mount.root !== mount.sb.root || !(mount.root instanceof Dir) ||
+        (mount.flags & (MNT.NOEXEC | MNT.RDONLY | MNT.NODEV | MNT.NOSUID)) !== (MNT.NODEV | MNT.NOSUID)) return;
+    this.#private = {mount: new WeakRef(mount), revision: mount.execRevision};
   }
 
-  created(file: File, dir: Dir): void {
-    if (file.origin === undefined && this.#inWorkspace(dir)) this.#guestCreated.add(file);
+  #privateAt(dir: Dir, mnt?: Mount, space?: object): boolean {
+    const grant = this.#private;
+    return !!grant && !!mnt && !!space && mnt === grant.mount.deref() && mnt.space === space &&
+      mnt.execRevision === grant.revision && !!mnt.parent && !!mnt.point &&
+      down(mnt.parent, mnt.point).mnt === mnt && mnt.root instanceof Dir && below(dir, mnt.root);
+  }
+
+  created(file: File, dir: Dir, mnt?: Mount, space?: object): void {
+    if (file.origin !== undefined) return;
+    if (this.#directory && below(dir, this.#directory)) this.#guestCreated.set(file, 'mirror');
+    else if (this.#privateAt(dir, mnt, space)) this.#guestCreated.set(file, 'private');
   }
 
   owns(file: File): boolean { return this.#guestCreated.has(file); }
 
-  checkLocation(file: File, at: Found | undefined): void {
-    if (file.origin !== undefined || at?.node !== file || at.parent.entries.get(at.name) !== file || !this.#inWorkspace(at.parent)) {
+  checkLocation(file: File, at: Found | undefined, space?: object): void {
+    const kind = this.#guestCreated.get(file);
+    if (file.origin !== undefined || at?.node !== file || at.parent.entries.get(at.name) !== file ||
+        !(kind === 'mirror' ? this.#directory && below(at.parent, this.#directory)
+                            : kind === 'private' && at.up === at.mnt && this.#privateAt(at.parent, at.mnt, space))) {
       throw new FsError(E.NOEXEC);
     }
   }

@@ -218,6 +218,22 @@ test('published Forge can compile and run an optimized floating-point program', 
   expect(await out.textContent()).toMatch(/^FLOAT_LINK_0\n87\.6\nFLOAT_RUN_0$/m);
 });
 
+test('published Forge runs its own private temporary GCC output', async ({app}) => {
+  test.setTimeout(130_000);
+  await watch(app.page.context());
+  await app.page.reload();
+  await app.settled();
+  await app.newRepo.openInForge();
+  await requirePrompt(app);
+  await app.forge.run("cd /tmp && printf '%s\\n' 'int main(void){return 37;}' > scratch.c && " +
+    "cc -O2 -c scratch.c -o scratch.o && gcc scratch.o -o scratch && (./scratch; printf 'TMP_RUN_%d\\n' \"$?\"); " +
+    "test -f scratch.o && printf 'TMP_OBJECT_OK\\n'");
+  const out = app.forge.prompt.locator('.term-out');
+  await expect(out).toContainText(/^TMP_OBJECT_OK$/m, {timeout: 85_000});
+  await expect(out).toContainText(/^TMP_RUN_37$/m);
+  expect((await log(app.page)).outbox.filter(m => m.type === 'kept' || m.type === 'hot' || m.type === 'executables')).toHaveLength(0);
+});
+
 test('published Forge can round-trip a ZIP and start OpenSSH without a network connection', async ({app}) => {
   test.setTimeout(130_000);
   await watch(app.page.context());

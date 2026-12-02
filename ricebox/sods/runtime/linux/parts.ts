@@ -395,7 +395,9 @@ export interface Far {
 export interface Kern {
   readonly vfs: Vfs;
   /** Called only when a guest creates a new regular inode. */
-  noteWorkspaceFile?(file: File, parent: Dir): void;
+  noteWorkspaceFile?(file: File, parent: Dir, mount?: Mount, space?: object): void;
+  /** A new tmpfs was attached, not copied or looked up by name. */
+  notePrivateTmp?(proc: Proc, mount: Mount): void;
   readonly machine: Machine;
   readonly console: Console;
   /** What lies past the machine's network, where it was given one (sys-net.ts). */

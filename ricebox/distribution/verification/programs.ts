@@ -170,7 +170,8 @@ async function runChild(w: ReturnType<typeof openDistribution>, {path, args, tra
     }};
     // As a cross-origin isolated page runs it: each thread in a Worker of its own (SODS_INLINE=1: all in turn here).
     const k = kernel = released
-      ? preparedLinux({...options, x87: translate.module, published: released.published, executables: released.executables}).kernel
+      ? preparedLinux({...options, x87: translate.module, published: released.published, executables: released.executables,
+        workspaceExec: {privateTmpMaker: released.privateTmpMaker, publishedSources: released.publishedSources, compiler: translate}}).kernel
       : linux({...options, translate, keeper: kept});
     // As the kernel runs them (its memory shared, where threads run apart).
     for (const r of ready) { const {wasm, segments} = k.prepare(r.wasm); k.prebuilt(vfs.file(r.path), new WebAssembly.Module(wasm), segments); }
