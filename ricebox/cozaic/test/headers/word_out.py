@@ -255,8 +255,8 @@ void relay(word *p){write_word(p);}
 '''},prior=incumbent(3,22))
 fns=b''.join(f'int a{i}(void);\n'.encode() for i in range(127))
 admit('fn-cap',{'unit.c':fns+b'void wout(unsigned long *);\nvoid wout(unsigned long *);\n'},prior=incumbent(128,25))
-reject('actual-words-of',words.replace(b'p[e]',b'p@[e]',1),
-       'expected an integer value',prior=incumbent(3,42),raw=True,gcc_status=0)
+reject('actual-words-of',words.replace(b'e++;',b'e++@;',1),
+       '64-bit integer operation outside scalar transport',prior=incumbent(3,42),raw=True,gcc_status=0)
 old_exact=(
  ('main',b'int main(unsigned long @*p){return 0;}\n',end),
  ('word-result',b'unsigned long @*result(void);\n','expected declaration name'),
@@ -454,7 +454,7 @@ for epoch,edit in ((1700000001,True),(1700000003,False)):
     assert read(fixture,'unit.d')==make_dep and read(fixture,'local/word.h')==word
     assert read(fixture,'pressure.o')==blobs['pressure'] and read(fixture,'control.o')==hold
 record=dict(fixtures=len(rows),rejects=sum('error' in row for row in rows),
-    tokens=pp_counts['word-route'],untouchedWordHeader=digest(word),wordsOfFirst='17:22',
+    tokens=pp_counts['word-route'],untouchedWordHeader=digest(word),wordsOfFirst='17:38',
     mixedNativeLinks=36,workerLinks=len(links),selectiveMake=True,wrongLengthExit=12,
     exactOldFences=len(old_exact)+5,sourceUbTrap=True,objects={k:digest(v) for k,v in blobs.items()},
     runtime=want.decode().strip(),decoded=decoded)

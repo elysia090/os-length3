@@ -240,6 +240,10 @@ python3 ricebox/cozaic/test/headers/pointer_assign.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-pointer-assign/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
   --results "$out/pointer-assign"
+python3 ricebox/cozaic/test/headers/local_byte_index.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-local-byte-index/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
+  --results "$out/local-byte-index"
 python3 ricebox/cozaic/test/headers/ld64_copy.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-ld64-copy/cozaic \
   --ld32-baseline /path/to/pre-ld32-copy/cozaic \
@@ -289,6 +293,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   POINTER_CHOICE_ORACLE_ARTIFACTS="$out/pointer-choice" \
   POINTER_IF_ORACLE_ARTIFACTS="$out/pointer-if" \
   POINTER_ASSIGN_ORACLE_ARTIFACTS="$out/pointer-assign" \
+  LOCAL_BYTE_INDEX_ORACLE_ARTIFACTS="$out/local-byte-index" \
   LD64_COPY_ORACLE_ARTIFACTS="$out/ld64-copy" \
   LP64_LONG_LONG_ORACLE_ARTIFACTS="$out/lp64-long-long" \
   LP64_UNARY_ORACLE_ARTIFACTS="$out/lp64-unary-sign" \
@@ -562,6 +567,15 @@ index, as in C; no bounds checks are added. The unchanged Ricebox
 bracket classes and high bytes. Plain-char pointers do not gain
 this subscript form. A grouped or computed base, subscript writes and general
 pointer/array subscripting are outside this slice.
+
+A bare initialized automatic mutable unsigned-char pointer can also be
+indexed for its byte value with an exact `unsigned long` expression.
+The existing index expression executes once, and the byte is then read
+through the current live binding. This is a value-use slice, not
+assignable or addressable indexing, arbitrary pointer arithmetic,
+additional accepted pointer/index classes, or a runtime bounds
+check. The unchanged Otter `words_of` reaches the separate
+unsigned-long postfix increment refusal; it does not yet emit an object.
 
 One fixed-width builtin effect accepts a pair of directly named
 places as a whole discarded expression statement. For a load,

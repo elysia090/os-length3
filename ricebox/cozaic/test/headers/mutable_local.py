@@ -232,7 +232,7 @@ admit('reused-home',{'unit.c':b'void see(unsigned char *);\n'
                               b'unsigned char *p=q;return p;}\n'},
       prior=incumbent(2,37))
 assert words.count(b' : 0;')==1
-reject('actual-words-of',words.replace(b'p[e]',b'p@[e]',1),'expected an integer value',
+reject('actual-words-of',words.replace(b'e++;',b'e++@;',1),'64-bit integer operation outside scalar transport',
        prior=incumbent(11,3),raw=True,gcc_status=0)
 old_exact=(
  ('without-init',b'void f(void){@unsigned char *p;}\n',narrow),
@@ -300,8 +300,9 @@ uses=(
 )
 for name,s,why in uses:
     reject(name,prefix+b'q;'+s+b'\n',why,prior=incumbent(1,26),raw=name=='truth')
-reject('index',b'unsigned char *f(unsigned char *q){unsigned char *p=q;return p@[0u];}\n',
-       'expected ; after return',prior=incumbent(1,36))
+# local_byte_index.py archives the exact earlier ignored-bracket error.
+reject('index',b'unsigned char *f(unsigned char *q){unsigned char *p=q;return p[0u@];}\n',
+       'byte read requires an unsigned long index',prior=incumbent(1,36))
 reject('const-target',b'void take(const unsigned char *);\n'+prefix+b'q;take(p@);}\n',
        'expected matching const unsigned char * argument',prior=incumbent(2,26))
 reject('old-offset',b'void take(unsigned char *);\n'+prefix+b'q;take(p+1u@);}\n',
@@ -417,7 +418,7 @@ for epoch,edit in ((1700000001,True),(1700000003,False)):
     assert read(fixture,'unit.d')==make_dep and read(fixture,'local/word.h')==word
     assert read(fixture,'pressure.o')==blobs['pressure'] and read(fixture,'control.o')==hold
 record=dict(fixtures=len(rows),rejects=sum('error' in row for row in rows),
-    tokens=pp_counts['word-route'],untouchedWordHeader=digest(word),wordsOfFirst='17:22',
+    tokens=pp_counts['word-route'],untouchedWordHeader=digest(word),wordsOfFirst='17:38',
     mixedNativeLinks=36,workerLinks=len(links),selectiveMake=True,wrongTagExit=12,
     exactOldFences=len(old_exact)+1,sourceUbTrap=True,objects={k:digest(v) for k,v in blobs.items()},
     runtime=want.decode().strip(),decoded=decoded)

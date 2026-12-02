@@ -7540,3 +7540,86 @@ Wasm has one extra declared i32 local in each of those two functions;
 the two lookbehinds and retag are present in linked code, not inferred
 from source alone. These are actual static costs and layout facts,
 not measurements of elapsed time or RSS.
+
+## Indexed reads from mutable byte locals
+
+Otter's unchanged `e < n && p[e] != '\n'` first needs a read
+through the already initialized mutable byte-pointer local. Its
+`u64` index and the subsequent `i + 1` have the existing nominal
+`unsigned long` type. This slice admits that exact type on a bare
+live mutable byte local, not the same-width signed or long-long
+types, lower ranks, another pointer type, a mutable formal, or
+a computed base. The previous const-unsigned-char formal still
+requires exactly unsigned int; scalar/array lookup and parsing
+are unchanged.
+
+**Scope and transfer.** After ordinary lookup, the existing array
+lane retains priority and the pending initializer check remains
+first. The shared bracket parser checks the exact type and closing
+bracket, parses the index expression once and gives the existing
+`A_BYTE_INDEX` node that child and the already resolved slot. Its
+byte value promotes to signed int in the admitted evaluated numeric
+contexts: 0x80/0xff become 128/255, and at zero `p[e] - 1` is
+negative. This is not a statement that the C lvalue itself has type
+int. There is no writable or addressable node, no index assignment,
+compound, increment, dereference, arbitrary pointer expression,
+qualifier conversion, narrow-object transport or type introspection.
+When the previously ignored bracket is now inspected for this one
+exact local, the first error can intentionally advance to its
+index name/type, the close or the later value-only restriction.
+Other earlier PP/lex/scope errors and established diagnostics hold.
+
+**Fixed-frame work.** Define the observation for a demanded byte
+with live array storage at the actually evaluated index. Two inputs
+that differ only in that byte cannot be distinguished without its
+observation; two distinct base homes can select different bytes at
+the same index. If no prior summary or register holds either, the
+canonical scalar frame model needs the current full base and the
+selected byte. An index homed as an arbitrary qword needs its existing
+full index read too, independently of either. Existing `emit_as`
+reuses the qword RAX result with no truncation; `MOV RDX,[RBP+disp32]`
+then observes the private current home and
+`MOVZX EAX,byte [RDX+RAX]` fuses scale-one addressing and the
+one architectural byte observation. A nominal unsigned-long
+index call can mutate that byte and clobber RDX before this load.
+It cannot change the private binding during the index expression:
+the binding's address does not escape, its rebind is a different
+complete statement, and legitimate reentry has a different frame.
+Under these conditions the chosen order keeps source effects.
+A short-circuited edge acquires neither index nor pointee. No
+intermediate address/spill or additional widening is needed for a
+direct promoted result: writing EAX gives RAX the same 0–255 value.
+
+With the existing disp32 policy this is 7 bytes for the base load
+and 4 for MOVZX, plus a 7-byte qword load for a homed index.
+The compiler reaches zero extra base resolutions, auxiliary
+AST rows, new arena bytes or repeated source passes. Binding/type,
+delimiter and evaluation are still checked; neither this model nor
+observed code size is an elapsed, hardware traffic, universal
+instruction or whole-program lower bound. Known values, live
+registers or another frame policy can reduce work.
+
+Replay `test/headers/local_byte_index.py` and the matching
+README Worker gate. The real four-line Otter fallback and genuine
+read conditions are used in a typed in-memory adapter with the
+untouched whole `word.h` and an independently bounded padded lower
+operation. The complete unchanged function now stops at its
+separate unsigned-long postfix increment at `17:38`, not a
+successful object. GCC C17 typed O0/O2, Make selective edit/revert,
+native/actual Chrome/transferred-byte ownership, fixed-frame ELF
+opcodes, complete earlier output and normal/UBSan parity are
+separate checks. A genuine high base is a small live mapped RW
+section; the high-index immediate is compile-only, not executed
+against small or split arrays. The admitted run cases always use
+real initialized allocated bytes and supported nominal types.
+
+In the actual pinned compiler native .text is 149487→149583 bytes
+(+96), .rodata +64, file size and .data/.bss unchanged. The linked
+native `unary_in.part.0` holds the new nominal branch on a path
+shared with other local bindings and keeps its six saved registers
+and 0x38 frame reservation. The linked Wasm core grows by 64 CODE
+and 48 DATA bytes, +112 total. Its `primary` needs no added
+declared locals. Token/AST storage, Wasm 61 pages, 22 exports
+and zero imports are unchanged. The checks do add compiler work
+on reachable paths; these are linked representation observations,
+not a speed characterization.

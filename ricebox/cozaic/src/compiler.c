@@ -1207,16 +1207,18 @@ static U32 primary(Build*x,int statement_root){
                          "byte cursor cannot read its own initializer");return 0;
                 }
                 const int array=v->mode==VAR_ARRAY;
-                if(array||(v->ty==TY_PCONST_UCHAR&&(U32)i<x->f->nparam&&take('['))){
+                if(array||(((v->ty==TY_PCONST_UCHAR&&(U32)i<x->f->nparam)||
+                             (v->ty==TY_PUCHAR&&(U32)i>=x->f->nparam&&v->mode==VAR_SCALAR))&&take('['))){
                     if(array)need('[',"arrays only support scalar subscripting");
                     const U32 arg=expression(x,1);
                     if(array)integer32(arg);
-                    else if(arg&&ast[arg].ty!=TY_UINT)
-                        fail(tok[pos].offset,"byte read requires an unsigned int index");
+                    else if(arg&&ast[arg].ty!=(v->ty==TY_PUCHAR?TY_ULONG:TY_UINT))
+                        fail(tok[pos].offset,v->ty==TY_PUCHAR?"byte read requires an unsigned long index":
+                             "byte read requires an unsigned int index");
                     need(']',"expected ]");
-                    /* A byte read has the promoted int value, but no
-                     * writable address. Reuse the resolved base slot.
-                     * LOWER-BOUND.md, Borrowed unsigned byte reads. */
+                    /* Both byte reads reuse the resolved slot and the
+                     * promoted value node; neither has a writable address.
+                     * LOWER-BOUND.md, Indexed reads from mutable byte locals. */
                     n=op_ast(array?A_INDEX:A_BYTE_INDEX,0,array?v->ty:TY_INT,arg,0,0);
                     ast[n].value=(U32)i;
                 }else{

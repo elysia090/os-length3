@@ -1626,6 +1626,8 @@ async function main(){
   if(pointerIf)results.pointerIf=await replayBorrowedPointer(pointerIf,'pointer-if',true);
   const pointerAssign=process.env.POINTER_ASSIGN_ORACLE_ARTIFACTS;
   if(pointerAssign)results.pointerAssign=await replayBorrowedPointer(pointerAssign,'pointer-assign',true);
+  const localByteIndex=process.env.LOCAL_BYTE_INDEX_ORACLE_ARTIFACTS;
+  if(localByteIndex)results.localByteIndex=await replayBorrowedPointer(localByteIndex,'local-byte-index',true);
   const pointerCarrier=process.env.POINTER_CARRIER_ORACLE_ARTIFACTS;
   if(pointerCarrier){
    const {cases,replay}=preprocessingCases(pointerCarrier), byName=new Map(cases.map(x=>[x.name,x]));
