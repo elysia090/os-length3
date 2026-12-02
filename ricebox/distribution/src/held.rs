@@ -155,48 +155,100 @@ fn private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Put the root `bundle` holds in place under `system`, by the digest `pin` says it has: unpacked into a directory
-/// aside, the bundle hashed as it is read (once: what is checked is what was unpacked, through the one handle),
-/// `ready` given the tree to make it fit (another distribution's settings), then moved into place in one rename
-/// once all of it is on the disk. A bundle that is not what its pin says, or holds no root, leaves nothing. Held
-/// already, it is only said. It is not made the one in use (point_current).
+/// The private tree a single install is writing. Never remove an old tree at a guessed name.
+struct Staging { path: PathBuf, owned: bool }
+
 #[cfg(target_os = "linux")]
-pub fn put(system: &Path, bundle: impl Read, pin: Pin, form: Form, said: About, ready: impl FnOnce(&Path) -> io::Result<()>) -> Result<Installed, Error> {
-    private_dir(system)?;
-    let dir = system.join(pin.sha256);
-    if let Some(had) = about(&dir) { return Ok(had); }
-    static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let aside = system.join(format!(".{}.{}-{}", pin.sha256, std::process::id(), MADE.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
-    let _ = fs::remove_dir_all(&aside);
-    fs::create_dir(&aside)?;
-    let made = (|| -> Result<Installed, Error> {
-        let mut hashed = Hashed::new(bundle);
-        let counted = match form {
-            Form::Release => crate::read::Frames::new(&mut hashed).and_then(|frames| crate::unpack::unpack(frames, &aside)),
-            Form::TarGz => fs::create_dir(aside.join("root")).and_then(|()| crate::unpack::unpack(flate2::read::MultiGzDecoder::new(io::BufReader::with_capacity(1 << 20, &mut hashed)), &aside.join("root"))),
-        }.map_err(Error::Unpack)?;
-        let (sha256, bytes) = hashed.finish()?;
-        if sha256 != pin.sha256 || bytes != pin.bytes { return Err(Error::NotPinned { sha256, bytes }); }
-        if fs::symlink_metadata(aside.join("root/bin/sh")).is_err() { return Err(Error::NoShell); }
-        ready(&aside.join("root"))?;
-        let what = Installed { name: said.name.into(), version: said.version.into(), sha256, files: counted.files, bytes: counted.bytes,
-            allocated: Some(allocated(&aside)), distro: said.distro.map(String::from) };
-        fs::write(aside.join("installed.json"), serde_json::to_string(&what).map_err(io::Error::other)?)?;
-        // installed.json says the root is whole, and nothing checks it again: the tree is on the disk before it is
-        // renamed into place, or a crash soon after could leave a root that says so with empty files.
-        rustix::fs::syncfs(fs::File::open(&aside)?).map_err(io::Error::from)?;
-        let _ = fs::remove_dir_all(&dir);
-        fs::rename(&aside, &dir)?;
-        Ok(what)
-    })();
-    if made.is_err() { let _ = fs::remove_dir_all(&aside); }
-    made
+impl Staging {
+    fn new(system: &Path, sha: &str) -> io::Result<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let dir = system.join(format!(".{sha}.{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            match fs::create_dir(&dir) {
+                Ok(()) => return Ok(Self { path: dir, owned: true }),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
 }
 
-/// A bundle is unpacked on Linux only: a root runs nowhere else.
+impl Drop for Staging {
+    fn drop(&mut self) { if self.owned { let _ = fs::remove_dir_all(&self.path); } }
+}
+
+/// An install ready to publish: either a complete, verified private tree, or a digest that was already here.
+/// Keep it outside the device lock: unpacking, flushing, and discarding a losing tree may all be long.
+pub struct Prepared {
+    dir: PathBuf,
+    stage: Option<(Staging, Installed)>,
+}
+
+impl Prepared {
+    /// This digest is published once. Two racing installs see the same winner; neither unlinks it.
+    /// A caller selecting this root takes its device lock before calling and holds it through selection.
+    #[cfg(target_os = "linux")]
+    pub fn publish(&mut self) -> Result<Installed, Error> {
+        use rustix::fs::{renameat_with, RenameFlags, CWD};
+        if let Some((stage, what)) = &mut self.stage {
+            match renameat_with(CWD, &stage.path, CWD, &self.dir, RenameFlags::NOREPLACE) {
+                Ok(()) => {
+                    let winner = what.clone();
+                    stage.owned = false; // this private path is no longer ours to remove
+                    self.stage = None;
+                    return Ok(winner);
+                }
+                Err(rustix::io::Errno::EXIST) => {
+                    // A complete winning install is authoritative. Do not destroy even an unrecognised tree.
+                    return about(&self.dir).ok_or_else(|| Error::Io(io::Error::new(io::ErrorKind::AlreadyExists,
+                        "root destination is occupied but has no valid installation record")));
+                }
+                Err(e) => return Err(Error::Io(e.into())),
+            }
+        }
+        // Free could have run between the cheap initial look and the caller taking its device lock.
+        about(&self.dir).ok_or(Error::NotHeld)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn publish(&mut self) -> Result<Installed, Error> { Err(Error::NotHere) }
+}
+
+/// Read the bundle once through the handle being hashed, unpack and check its pin, make the root ready, then
+/// flush its complete private tree. Nothing under the published digest is changed by this operation.
+#[cfg(target_os = "linux")]
+pub fn prepare(system: &Path, bundle: impl Read, pin: Pin, form: Form, said: About, ready: impl FnOnce(&Path) -> io::Result<()>) -> Result<Prepared, Error> {
+    private_dir(system)?;
+    let dir = system.join(pin.sha256);
+    if about(&dir).is_some() { return Ok(Prepared { dir, stage: None }); }
+    let stage = Staging::new(system, pin.sha256)?;
+    let aside = &stage.path;
+    let mut hashed = Hashed::new(bundle);
+    let counted = match form {
+        Form::Release => crate::read::Frames::new(&mut hashed).and_then(|frames| crate::unpack::unpack(frames, aside)),
+        Form::TarGz => fs::create_dir(aside.join("root")).and_then(|()| crate::unpack::unpack(flate2::read::MultiGzDecoder::new(io::BufReader::with_capacity(1 << 20, &mut hashed)), &aside.join("root"))),
+    }.map_err(Error::Unpack)?;
+    let (sha256, bytes) = hashed.finish()?;
+    if sha256 != pin.sha256 || bytes != pin.bytes { return Err(Error::NotPinned { sha256, bytes }); }
+    if fs::symlink_metadata(aside.join("root/bin/sh")).is_err() { return Err(Error::NoShell); }
+    ready(&aside.join("root"))?;
+    let what = Installed { name: said.name.into(), version: said.version.into(), sha256, files: counted.files, bytes: counted.bytes,
+        allocated: Some(allocated(aside)), distro: said.distro.map(String::from) };
+    fs::write(aside.join("installed.json"), serde_json::to_string(&what).map_err(io::Error::other)?)?;
+    // installed.json says the root is whole: the tree reaches disk before publication.
+    rustix::fs::syncfs(fs::File::open(aside)?).map_err(io::Error::from)?;
+    Ok(Prepared { dir, stage: Some((stage, what)) })
+}
+
 #[cfg(not(target_os = "linux"))]
-pub fn put(_: &Path, _: impl Read, _: Pin, _: Form, _: About, _: impl FnOnce(&Path) -> io::Result<()>) -> Result<Installed, Error> {
+pub fn prepare(_: &Path, _: impl Read, _: Pin, _: Form, _: About, _: impl FnOnce(&Path) -> io::Result<()>) -> Result<Prepared, Error> {
     Err(Error::NotHere)
+}
+
+/// Install without selecting the root (a standalone Ricebox consumer).
+pub fn put(system: &Path, bundle: impl Read, pin: Pin, form: Form, said: About, ready: impl FnOnce(&Path) -> io::Result<()>) -> Result<Installed, Error> {
+    prepare(system, bundle, pin, form, said, ready)?.publish()
 }
 
 #[cfg(test)]

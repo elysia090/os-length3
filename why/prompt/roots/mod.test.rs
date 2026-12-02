@@ -90,3 +90,73 @@ fn a_root_comes_from_the_remote_then_the_publishers_then_the_release_channel() {
     // A device on the publisher's Remote asks it once.
     assert_eq!(sources(crate::shipto::DEFAULT_URL, r), [ours, github_url(r)]);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn late_install_with_a_registered_prompt_keeps_the_same_inode_through_switch_and_free() {
+    use std::os::unix::fs::MetadataExt;
+    use std::{process::{Command, Stdio}, thread, time::{Duration, Instant}};
+    const CHILD_DATA: &str = "WHY_TEST_LATE_ROOT_INSTALL";
+    fn wait(path: &Path) {
+        let until = Instant::now() + Duration::from_secs(12);
+        while !path.is_file() {
+            assert!(Instant::now() < until, "timed out: {}", path.display());
+            thread::sleep(Duration::from_millis(3));
+        }
+    }
+    let child = std::env::var_os(CHILD_DATA);
+    let data = child.as_ref().map(PathBuf::from).unwrap_or_else(|| fresh("put-with-live-prompt"));
+    let system = system_dir(&data);
+    let repos = data.join("repos");
+    let staged = |content: &[u8], version: &str| {
+        let t = tar(&[("bin", b'5', b"", ""), ("bin/sh", b'0', content, "")]);
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(&t).unwrap();
+        let bytes = gz.finish().unwrap();
+        let (sha, n) = ricebox::digest_of(&bytes[..]).unwrap();
+        let root = ricebox::prepare(&system, &bytes[..], Pin { sha256: &sha, bytes: n }, Form::TarGz,
+            About { name: "fixture", version, distro: None }, |_| Ok(())).unwrap();
+        (root, sha)
+    };
+    if child.is_some() {
+        let (b, sha) = staged(b"first pinned shell", "loser");
+        fs::write(data.join("second.ready"), b"").unwrap();
+        wait(&data.join("second.go"));
+        assert_eq!(finish_install(&data, &sha, b).unwrap().version, "winner");
+        return;
+    }
+    // A and B are actual OS processes. Both passed the absence check before either may publish.
+    let (a, sha) = staged(b"first pinned shell", "winner");
+    let mut b = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "roots::tests::late_install_with_a_registered_prompt_keeps_the_same_inode_through_switch_and_free"])
+        .env(CHILD_DATA, &data).stdin(Stdio::null()).spawn().unwrap();
+    wait(&data.join("second.ready"));
+    assert_eq!(finish_install(&data, &sha, a).unwrap().version, "winner");
+    let root = current(&data).unwrap().0;
+    let handle = fs::File::open(root.join("bin/sh")).unwrap();
+    let ino = handle.metadata().unwrap().ino();
+    // Actual native Prompt registration and Free, including the preparing and running record states.
+    let mut prompt = crate::prompt::running::record(&data, "fixture", false, &root).unwrap();
+    let (other, other_sha) = staged(b"a different pinned shell", "other");
+    let id = format!("root:{sha}");
+    finish_install(&data, &other_sha, other).unwrap();
+    for state in ["preparing", "running"] {
+        if state == "running" { prompt.ready().unwrap(); }
+        let freed = crate::storage::free(&data, &repos, std::slice::from_ref(&id), &[]);
+        assert!(freed.removed.is_empty() && freed.kept.iter().any(|(k, _)| k == &id), "{state}: {freed:?}");
+    }
+    fs::write(data.join("second.go"), b"").unwrap();
+    assert!(b.wait().unwrap().success());
+    assert_eq!(current(&data).unwrap().1.sha256, sha);
+    assert_eq!(fs::metadata(root.join("bin/sh")).unwrap().ino(), ino);
+    assert!(handle.metadata().unwrap().nlink() > 0);
+    drop(prompt);
+    // A cheap 'already installed' result must be rechecked at commit if a different root won and Free ran.
+    let (before_free, _) = staged(b"first pinned shell", "ignored");
+    use_held(&data, &other_sha).unwrap();
+    let freed = crate::storage::free(&data, &repos, std::slice::from_ref(&id), &[]);
+    assert_eq!(freed.removed, [id]);
+    assert!(finish_install(&data, &sha, before_free).is_err());
+    assert_eq!(current(&data).unwrap().1.sha256, other_sha);
+    fs::remove_dir_all(data).unwrap();
+}

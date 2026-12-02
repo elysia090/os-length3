@@ -87,11 +87,20 @@ pub fn identify(bundle: &Path) -> Result<&'static Release, String> {
     RELEASES.iter().find(|r| r.sha256 == sha && r.bytes == n).ok_or_else(|| not_pinned(&sha, n))
 }
 
-/// A release's bundle put in place by its pin and made current. The root before stays, as the one to go back to.
+/// Commit one install and select its root as a single device operation.
+fn finish_install(data: &Path, sha256: &str, mut prepared: ricebox::Prepared) -> Result<Installed, String> {
+    // Only publication and selection need exclusion with Free and Prompt registration. The caller already
+    // flushed the private tree; the losing private tree is dropped after this guard, never under the lock.
+    let _still = crate::fs::lock::lock(data).map_err(|e| e.to_string())?;
+    prepared.publish().map_err(said)?;
+    ricebox::point_current(&system_dir(data), sha256).map_err(said)
+}
+
+/// A release's bundle put in place by its pin and made current.
 fn put_release(data: &Path, r: &Release, bundle: &Path) -> Result<Installed, String> {
     let file = std::fs::File::open(bundle).map_err(|e| format!("{}: {e}", bundle.display()))?;
-    ricebox::put(&system_dir(data), file, Pin { sha256: r.sha256, bytes: r.bytes }, Form::Release, About { name: r.name, version: r.version, distro: None }, |_| Ok(())).map_err(said)?;
-    point_current(data, r.sha256)
+    let prepared = ricebox::prepare(&system_dir(data), file, Pin { sha256: r.sha256, bytes: r.bytes }, Form::Release, About { name: r.name, version: r.version, distro: None }, |_| Ok(())).map_err(said)?;
+    finish_install(data, r.sha256, prepared)
 }
 
 /// Install a release bundle a person has as a file: it is one why pins (by its digest), or it is refused; then
@@ -118,8 +127,8 @@ fn ready_for_a_prompt(tree: &Path) -> std::io::Result<()> {
 /// it is unpacked, through the one handle.
 pub fn install_distro(data: &Path, d: &Distro, archive: &Path) -> Result<Installed, String> {
     let file = std::fs::File::open(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
-    ricebox::put(&system_dir(data), file, Pin { sha256: d.sha256, bytes: d.bytes }, Form::TarGz, About { name: d.name, version: d.version, distro: Some(d.id) }, ready_for_a_prompt).map_err(said)?;
-    point_current(data, d.sha256)
+    let prepared = ricebox::prepare(&system_dir(data), file, Pin { sha256: d.sha256, bytes: d.bytes }, Form::TarGz, About { name: d.name, version: d.version, distro: Some(d.id) }, ready_for_a_prompt).map_err(said)?;
+    finish_install(data, d.sha256, prepared)
 }
 
 #[cfg(test)]

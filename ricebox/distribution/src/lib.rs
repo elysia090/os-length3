@@ -42,7 +42,7 @@ pub mod run;
 #[cfg(target_os = "linux")]
 mod unpack;
 
-pub use held::{current, held, list, point_current, put, About, Entry, Form, Installed, Pin};
+pub use held::{current, held, list, point_current, prepare, put, Prepared, About, Entry, Form, Installed, Pin};
 pub use read::digest_of;
 #[cfg(target_os = "linux")]
 pub use unpack::{unpack, Unpacked};
