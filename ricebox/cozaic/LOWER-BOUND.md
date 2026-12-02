@@ -7337,6 +7337,68 @@ peers for two live same-byte high-half addresses, reentry, nested
 shadowing, large 7th/16th slot homes, valid overlap/padding, typed zero
 length and dependent Make rebuild. The original local refusal at
 11:3 is archived against the exact predecessor. The identical original
-now stops at 11:40 in its still-unsupported pointer conditional, not a
-successful output. Early rejection and reuse preserve already held
+then stopped at 11:40 at the pointer conditional, not a successful
+output. Early rejection and reuse preserve already held
 object/dependency and raw/Worker-owned bytes.
+
+## Closed mutable pointer choices
+
+Otter's original `u8 *p = ja ? page(name, "ja", &n) : 0;` needs one
+exact pointer-or-null join inside an already supported mutable byte
+local. The declared pointer name is pending across both parsed arms;
+only a single root choice at its real semicolon can enter the new
+type. The condition is an existing integer value; exactly one arm
+has the existing mutable byte-pointer identity and the other is
+an integer, character or resolved enumerator `A_CONST` of value
+zero, including ordinary parentheses and unary plus preserving that
+node. This proves a C17 integer constant expression of value zero,
+not every computed ICE, runtime zero, wide-payload low limb, or a
+general implicit pointer conversion. Either orientation is supported.
+Whole grouped/nested choices, other pointer types and other consumer
+or declaration contexts still use the original diagnostics.
+
+**Compiler work.** After existing operand parsing, changing the
+nominal pointer kind, constant origin or actual zero value can
+change eligibility with other facts unchanged. So can moving the
+same operands into a return or argument, or replacing the closing
+semicolon with a comma. The decision needs those facts or a prior
+equivalent summary. Obtain them from the already supplied root
+mode, existing AST metadata and one closing token check; no source
+rescan, second parse, extra name lookup, retained AST row, buffer or
+rewrite is needed relative to the existing choice construction.
+The semantic checks are actual work; this is not a per-load, host
+instruction-count or elapsed-time minimum. Existing syntax, demand,
+wide/narrow arithmetic choice and sticky error order are retained.
+The pending-slot matcher and semicolon consumer still precede
+emission, and only successful initialization makes the slot live.
+
+**Emitted choice.** The selected pointer arm produces exact RAX
+or the selected zero leaf writes EAX, setting full RAX to zero,
+the null-pointer representation of this pinned x86-64 GNU SysV
+target. The existing choice's integer-width test selects one arm
+after its condition. No new lowering, tag, pointer integer operation,
+intermediate store or synthetic conversion. The old m64 home store
+receives either value. Test a high-only nonzero condition and two
+distinct live same-byte high-half addresses to distinguish a dword
+test or truncating pointer home; an effectful provider returning NULL
+still runs if selected. These are architectural facts about this
+fixed emitter/carrier, not optimum byte counts or speed.
+
+Replay `test/headers/pointer_choice.py` and
+`POINTER_CHOICE_ORACLE_ARTIFACTS` (README) for the untouched
+`word.h` route with the two original Otter initializer lines and
+typed in-memory test peer. Pinned GCC/Make, mixed defined native
+and actual unchanged Worker links, ELF branch target and full home
+checks, edit/revert and held-output negatives distinguish both
+orientations and old scalar outputs. The full unchanged `words_of`
+fixture advances from its archived 11:40 refusal to the independent
+pointer truth at 12:9 and still publishes no object or dependency.
+
+In the pinned compiler build, the linked native context guard
+appears in `expression_in.part.0` and the Wasm guard in
+`expression_in`. Native .text is 147631→147823 bytes and Wasm
+CODE and file size grow by 291 bytes. Native file size, .rodata,
+.data, .bss, token/AST arena bytes and the Worker contract
+(61 pages, 22 exports, 0 imports) are unchanged. These are
+compiler representation costs, not measurements of compilation
+or target execution time.

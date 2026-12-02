@@ -255,7 +255,7 @@ void relay(word *p){write_word(p);}
 '''},prior=incumbent(3,22))
 fns=b''.join(f'int a{i}(void);\n'.encode() for i in range(127))
 admit('fn-cap',{'unit.c':fns+b'void wout(unsigned long *);\nvoid wout(unsigned long *);\n'},prior=incumbent(128,25))
-reject('actual-words-of',words.replace(b' : 0;',b' : 0@;',1),
+reject('actual-words-of',words.replace(b'  if (!p) p = page',b'  if (!p@) p = page',1),
        integer,prior=incumbent(3,42),raw=True,gcc_status=0)
 old_exact=(
  ('main',b'int main(unsigned long @*p){return 0;}\n',end),
@@ -454,7 +454,7 @@ for epoch,edit in ((1700000001,True),(1700000003,False)):
     assert read(fixture,'unit.d')==make_dep and read(fixture,'local/word.h')==word
     assert read(fixture,'pressure.o')==blobs['pressure'] and read(fixture,'control.o')==hold
 record=dict(fixtures=len(rows),rejects=sum('error' in row for row in rows),
-    tokens=pp_counts['word-route'],untouchedWordHeader=digest(word),wordsOfFirst='11:40',
+    tokens=pp_counts['word-route'],untouchedWordHeader=digest(word),wordsOfFirst='12:9',
     mixedNativeLinks=36,workerLinks=len(links),selectiveMake=True,wrongLengthExit=12,
     exactOldFences=len(old_exact)+5,sourceUbTrap=True,objects={k:digest(v) for k,v in blobs.items()},
     runtime=want.decode().strip(),decoded=decoded)

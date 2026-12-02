@@ -1599,6 +1599,8 @@ async function main(){
   if(wordOut)results.wordOut=await replayBorrowedPointer(wordOut,'word-out');
   const mutableLocal=process.env.MUTABLE_LOCAL_ORACLE_ARTIFACTS;
   if(mutableLocal)results.mutableLocal=await replayBorrowedPointer(mutableLocal,'mutable-local');
+  const pointerChoice=process.env.POINTER_CHOICE_ORACLE_ARTIFACTS;
+  if(pointerChoice)results.pointerChoice=await replayBorrowedPointer(pointerChoice,'pointer-choice');
   const pointerCarrier=process.env.POINTER_CARRIER_ORACLE_ARTIFACTS;
   if(pointerCarrier){
    const {cases,replay}=preprocessingCases(pointerCarrier), byName=new Map(cases.map(x=>[x.name,x]));

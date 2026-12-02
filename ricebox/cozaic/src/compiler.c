@@ -947,6 +947,7 @@ static int writable(U32 n){
 /* These contexts are disjoint from types and never inherited by operands. */
 #define FOR_UPDATE_ROOT ((U32)-4)
 #define STATEMENT_ROOT ((U32)-5)
+#define MUTABLE_INIT_ROOT ((U32)-6)
 static U32 expression_in(Build*,U32,U32);
 static U32 expression(Build*x,U32 min){return expression_in(x,min,NO_TYPE);}
 static U32 unary_in(Build*,U32);
@@ -1325,6 +1326,16 @@ static U32 expression_in(Build*x,U32 min,U32 context){
             integer_scalar(n);
             U32 a=expression(x,1);need(':',"expected : in conditional");U32 b=expression(x,p);
             const U32 left=ast[a].ty,right=ast[b].ty;
+            if(context==MUTABLE_INIT_ROOT&&!errmsg&&a&&b){
+                const U32 zero=left==TY_PUCHAR?b:right==TY_PUCHAR?a:0;
+                /* A_CONST carries only integer, character or enum
+                 * atoms. At this closed root, EAX zero and a full
+                 * pointer already share the old choice's RAX result.
+                 * LOWER-BOUND.md, Closed mutable pointer choices. */
+                if(zero&&ast[zero].kind==A_CONST&&!ast[zero].value&&cur()==';'){
+                    n=op_ast(A_CHOICE,k,TY_PUCHAR,n,a,b);break;
+                }
+            }
             /* The selected value uses the common type of both
              * arms, not the width or signedness of the control.
              * LOWER-BOUND.md, Backward byte search and scalar operations. */
@@ -1864,7 +1875,8 @@ static void decl_stmt(Build*x,Buf*b,U32 base,U32 hint,enum TypeUse use){
                  * LOWER-BOUND.md, Initialized mutable byte locals. */
                 x->v[val].mode=VAR_POINTER_PENDING;
             }
-            na=0;U32 n=agg(ty)&&cur()=='{'?pair_values(x,ty):expression(x,1);
+            na=0;U32 n=agg(ty)&&cur()=='{'?pair_values(x,ty):
+                expression_in(x,1,ty==TY_PUCHAR?MUTABLE_INIT_ROOT:NO_TYPE);
             if(pointer_local){
                 if(n&&ast[n].ty!=ty)fail(tok[pos].offset,cursor?
                      "byte cursor requires a matching pointer initializer":"mutable byte local requires a matching pointer initializer");

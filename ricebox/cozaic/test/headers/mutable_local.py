@@ -232,7 +232,7 @@ admit('reused-home',{'unit.c':b'void see(unsigned char *);\n'
                               b'unsigned char *p=q;return p;}\n'},
       prior=incumbent(2,37))
 assert words.count(b' : 0;')==1
-reject('actual-words-of',words.replace(b' : 0;',b' : 0@;'),integer,
+reject('actual-words-of',words.replace(b'  if (!p) p = page',b'  if (!p@) p = page',1),integer,
        prior=incumbent(11,3),raw=True,gcc_status=0)
 old_exact=(
  ('without-init',b'void f(void){@unsigned char *p;}\n',narrow),
@@ -274,7 +274,6 @@ init_cases=(
  ('shadow-through-call',b'unsigned char *observe(unsigned char *);\n'
                        b'void f(unsigned char *q){{unsigned char *q=observe(@q);}}\n',
   pending,incumbent(2,27)),
- ('conditional',prefix+b'1?q:0@;}\n',integer,incumbent(1,26)),
  ('missing-rhs',prefix+b'@;}\n',expr,incumbent(1,26)),
  ('list',prefix+b'q@,*r=q;}\n',end,incumbent(1,26)),
  ('no-semi',prefix+b'q@}\n',end,incumbent(1,26)),
@@ -285,7 +284,10 @@ init_cases=(
 )
 for name,s,why,p in init_cases:
     reject(name,s,why,prior=p,raw=name in {'const-value','word-out-value','self','pending-shadow',
-                                          'shadow-through-call','conditional','list','no-semi','late-callee'})
+                                          'shadow-through-call','list','no-semi','late-callee'})
+# Keep the original exact crossing as a positive; pointer_choice.py archives
+# the prior 11:40 gate and its small exact conditional counterpart.
+admit('conditional',{'unit.c':prefix+b'1?q:0;}\n'},prior=incumbent(1,26))
 uses=(
  ('assignment',b'p=q@;}', 'assignment needs a writable lvalue'),
  ('truth',b'if(p@)return;}',integer),
@@ -412,7 +414,7 @@ for epoch,edit in ((1700000001,True),(1700000003,False)):
     assert read(fixture,'unit.d')==make_dep and read(fixture,'local/word.h')==word
     assert read(fixture,'pressure.o')==blobs['pressure'] and read(fixture,'control.o')==hold
 record=dict(fixtures=len(rows),rejects=sum('error' in row for row in rows),
-    tokens=pp_counts['word-route'],untouchedWordHeader=digest(word),wordsOfFirst='11:40',
+    tokens=pp_counts['word-route'],untouchedWordHeader=digest(word),wordsOfFirst='12:9',
     mixedNativeLinks=36,workerLinks=len(links),selectiveMake=True,wrongTagExit=12,
     exactOldFences=len(old_exact)+1,sourceUbTrap=True,objects={k:digest(v) for k,v in blobs.items()},
     runtime=want.decode().strip(),decoded=decoded)
