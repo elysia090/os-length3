@@ -13,7 +13,7 @@ import {Activity} from './activity.ts';
 import {endLine, goDark, jolt, switchOver} from './ending.ts';
 import {TerminalControls, type ControlSink} from '../../../prompt/terminal/controls.ts';
 import {Output, strip} from './output.ts';
-import {asOne, FirstPrompt, waitsAt} from './prompt-line.ts';
+import {asOne, asOneRun, FirstPrompt, waitsAt} from './prompt-line.ts';
 import {mirror, snapshot, WriteBack} from './repo-copy.ts';
 import {allSessions, forgetPrompt, keepPrompt, sessionIfAny, type Prompt, type Run, type TerminalSide} from './sessions.ts';
 import {Consumption, type ConsumptionResult} from './consumption.ts';
@@ -144,6 +144,10 @@ export class Session implements Prompt {
   private repo: string;
   /** What was run here, newest last. */
   readonly runs: Run[] = [];
+  // A completed Agent run can be mirrored into this history while the human shell still owns stdin.
+  // Capture the actual shell command, never whichever history entry happened to be appended last.
+  private activeRun?: Run;
+  get commandPending(): boolean { return !this.ended && this.activeRun !== undefined; }
   private watchers = new Set<() => void>();
   /** Bytes it holds, as the worker or the host last said (in a browser: guest memory, translations, the translator and root files read). */
   memory = 0;
@@ -179,10 +183,37 @@ export class Session implements Prompt {
   /** "Starting…", to be said if the shell has not said its first line by then. */
   private startingSaid = 0;
   private readonly controls = new TerminalControls();
+  private shellSignals = false;
+  private framedPrompt = false;
+  private legacyPrompt: string | null = null;
+  private readyLine: string | null = null;
+  private promptText: string | null = null;
+  private agentTurn: Promise<unknown> = Promise.resolve();
   private readonly controlSink: ControlSink = {
+    text: (s) => this.visible(s),
     status: (status) => {
-      const run = this.runs.at(-1);
-      if (run && run.ms === null && run.status === undefined) run.status = status;
+      this.shellSignals = true;
+      this.legacyPrompt = this.framedPrompt ? null : '';
+      this.readyLine = null;
+      const run = this.activeRun;
+      if (!run) return;
+      this.activeRun = undefined;
+      run.status = status;
+      run.ms = Date.now() - run.started;
+      this.follow();
+      if (this.native) { store.changedOutside(this.repo, this.id); void this.measure(); }
+      this.tell();
+    },
+    prompt: (edge) => {
+      this.shellSignals = this.framedPrompt = true;
+      this.legacyPrompt = null;
+      if (edge === 'start') { this.readyLine = null; this.promptText = ''; }
+      else if (this.promptText !== null) {
+        this.readyLine = this.promptText.split('\n').at(-1) ?? '';
+        this.promptText = null;
+        this.firstHeard(true);
+        this.tell();
+      }
     },
   };
 
@@ -312,8 +343,8 @@ export class Session implements Prompt {
 
   /** The prompt line the shell waits at (`garden $ `), or nothing while a line runs or it is not running. */
   get promptLine(): string {
-    if (!this.live || this.runs.at(-1)?.ms === null) return '';
-    return waitsAt(this.out.lastLine);
+    if (!this.live || this.commandPending) return '';
+    return this.shellSignals ? this.readyLine ?? '' : waitsAt(this.out.lastLine);
   }
 
   /** Hear when a run starts, grows or ends; returns how to stop. */
@@ -332,25 +363,44 @@ export class Session implements Prompt {
 
   /**
    * `line` run here as a line typed is (the Agent's: it runs, and is seen, as the person's would), and what it printed
-   * and how it ended once its prompt line is back: its status as the root's shrc says it (OSC 133 D), null where the
-   * root does not, or the Prompt ended first.
+   * and its shell-reported exit status (OSC 133 D), independently of PS1. Without a completion marker,
+   * return an unknown status only when the Prompt ends.
    */
   run(line: string): Promise<{output: string; status: number | null}> {
-    const since = Date.now(), typed = line.trim();
-    if (!this.send(typed)) return Promise.resolve({output: '', status: null});
-    return new Promise((resolve) => {
-      const look = () => {
-        const r = this.runs.find((x) => x.started >= since && x.line === typed);
-        if (r && r.ms !== null) { stop(); resolve({output: r.output, status: r.status ?? null}); }
-        else if (this.ended) { stop(); resolve({output: r?.output ?? '', status: null}); }
-      };
-      const stop = this.watch(look);
-      look();
+    this.begin();
+    const turn = async () => {
+      const unknown = {output: '', status: null};
+      const typed = line.trim();
+      if (!typed) return unknown;
+      // An Agent submits shell commands, never input to the current program. Ordinary terminal input is
+      // still sent by send/typeIn. Match this actual run, not a time and spelling shared by two requests.
+      while (!this.ended && !this.canStartCommand()) await this.when(() => this.canStartCommand());
+      if (this.ended || this.hushed || !this.write(typed, asOneRun)) return unknown;
+      const run = this.activeRun;
+      if (!run) return unknown;
+      await this.when(() => run.ms !== null);
+      return {output: run.output, status: run.status ?? null};
+    };
+    const result = this.agentTurn.then(turn);
+    this.agentTurn = result.catch(() => {});
+    return result;
+  }
+
+  private when(ready: () => boolean): Promise<void> {
+    if (this.ended || ready()) return Promise.resolve();
+    return new Promise(resolve => {
+      const off = this.watch(() => { if (this.ended || ready()) { off(); resolve(); } });
     });
   }
 
+  private canStartCommand(): boolean {
+    return this.running && !this.commandPending && (this.shellSignals ? this.readyLine !== null : this.first.waited);
+  }
+
   /** Type `text` into the shell, one line per line, starting it if it was not yet. False once it has ended. */
-  send(text: string): boolean {
+  send(text: string): boolean { return this.write(text, asOne); }
+
+  private write(text: string, group: (s: string) => string): boolean {
     if (this.ended) return false;
     this.begin();
     const lines = text.endsWith('\n') ? text : `${text}\n`;
@@ -364,7 +414,8 @@ export class Session implements Prompt {
     // running goes on under what that program said.
     // Sent at the prompt line, several lines go as one, run whole (prompt-line.ts asOne); what is shown and kept is
     // what was written. To a program still running, they go as they are, its input.
-    const atPrompt = !!this.promptLine, wire = atPrompt ? asOne(lines) : lines;
+    const atPrompt = this.canStartCommand(), wire = atPrompt ? group(lines) : lines;
+    if (atPrompt) { this.readyLine = this.legacyPrompt = null; }
     // The shell has the line before anything is drawn for it: what it prints comes back a frame sooner (drawn first, it
     // came back after the frame that showed the line sent, the page putting frames before messages just after a key,
     // and was drawn a frame after that, Enter to answer 30 ms).
@@ -375,8 +426,11 @@ export class Session implements Prompt {
     // lists.
     if (!this.hushed) {
       this.out.sent(lines);
-      this.runs.push({line: lines.trimEnd(), output: '', started: Date.now(), ms: null});
-      if (this.runs.length > RUNS) this.runs.shift();
+      if (atPrompt) {
+        this.activeRun = {line: lines.trimEnd(), output: '', started: Date.now(), ms: null};
+        this.runs.push(this.activeRun);
+        if (this.runs.length > RUNS) this.runs.shift();
+      }
     }
     this.activity.inputWait = false;
     this.activity.sleepsUntil = 0;
@@ -423,19 +477,13 @@ export class Session implements Prompt {
     else this.out.print(`${at ? '\n' : ''}${line}`);
   }
 
-  /** Output goes on screen and into the run in progress, which ends at the next prompt. */
-  private received(piece: string) {
-    const s = this.controls.feed(piece, this.controlSink);
-    if (!s) return;
-    clearTimeout(this.startingSaid);
-    if (this.status.textContent === t('Starting…')) this.status.textContent = '';
-    if (this.standIn) { this.out.takeBack(this.standIn); this.standIn = ''; }
-    this.out.print(s);
-    const waits = !!waitsAt(this.out.lastLine);
-    this.first.heard(waits, (held) => { if (this.live) this.send(held); });
+  /** Visible bytes and shell controls take effect in wire order, even in one transport message. */
+  private received(piece: string) { this.controls.feed(piece, this.controlSink); }
+
+  private warmAfterPrompt() {
     // Its first prompt line: up. What the Prompts after it are given ahead of time (why's translation) comes a moment later, quietly,
     // so it takes nothing from the first line run.
-    if (this.webroot && waits) {
+    if (this.webroot) {
       const webroot = this.webroot;
       const worker = this.worker;
       this.webroot = null;
@@ -459,13 +507,36 @@ export class Session implements Prompt {
         void translateAhead(webroot, aheadFor(webroot.index));
       }, 3000);
     }
-    const run = this.runs.at(-1);
+  }
+
+  private firstHeard(waits: boolean) {
+    this.first.heard(waits, held => { if (this.live) this.send(held); }, () => this.tell());
+    if (waits && this.webroot) this.warmAfterPrompt();
+  }
+
+  private visible(s: string) {
+    clearTimeout(this.startingSaid);
+    if (this.status.textContent === t('Starting…')) this.status.textContent = '';
+    if (this.standIn) { this.out.takeBack(this.standIn); this.standIn = ''; }
+    this.out.print(s);
+    if (this.promptText !== null) this.promptText = (this.promptText + strip(s)).slice(-4096);
+    // Older roots put D at the start of PS1, without A/B. D alone closes the run. Wait for the
+    // following prompt text before the next automated command; framed roots require the actual B.
+    if (this.legacyPrompt !== null) {
+      this.legacyPrompt = (this.legacyPrompt + strip(s)).slice(-4096);
+      const last = this.legacyPrompt.split('\n').at(-1) ?? '';
+      if (last.trim()) this.readyLine = last;
+    }
+    const waits = this.shellSignals ? this.readyLine !== null : !!waitsAt(this.out.lastLine);
+    if (!this.shellSignals || waits) this.firstHeard(waits);
+    const run = this.activeRun;
     // Waiting at a prompt line it had not shown yet (its first, or after output of its own): watchers hear.
     if (!run || run.ms !== null) { if (this.promptLine !== this.toldLine) this.tell(); return; }
-    this.into(run, s, waits);
-    // A run ended is told at once; one growing, once a frame however many pieces came in it (a flood comes in
-    // thousands, and each watcher, the pane's rows among them, would look again at each).
-    if (run.ms !== null) this.tell(); else this.tellSoon();
+    if (!this.shellSignals || this.promptText === null) {
+      run.output += strip(s);
+      if (run.output.length > 100_000) run.output = run.output.slice(-80_000);
+    }
+    this.tellSoon();
   }
 
   /** Output taken in, said to the kernel once a frame: it lets what writes to the terminal go on only as fast as the
@@ -495,20 +566,6 @@ export class Session implements Prompt {
     this.telling ||= requestAnimationFrame(() => { this.telling = 0; this.tell(); });
   }
   private telling = 0;
-
-  /** What came (`s`) goes into the run in progress; at the prompt line (`waits`), the run is over. */
-  private into(run: Run, s: string, waits: boolean) {
-    run.output += strip(s);
-    // (A run's output starts on a line of its own, after the line sent: its last line is the screen's.)
-    if (waits) {
-      run.output = run.output.slice(0, Math.max(0, run.output.lastIndexOf('\n')));
-      run.ms = Date.now() - run.started;
-      this.follow();
-      // On the root the shell wrote the repo itself: everyone reads it again.
-      if (this.native) { store.changedOutside(this.repo, this.id); void this.measure(); }
-    }
-    else if (run.output.length > 100_000) run.output = run.output.slice(-80_000);
-  }
 
   /** On the root, what the Prompt's processes hold, read from the host. */
   private async measure() {
@@ -692,7 +749,7 @@ export class Session implements Prompt {
   private waiting(data: {memory?: number; held?: {spare: number}; for: string; ms: number}) {
     this.memory = data.memory ?? 0;
     this.spare = data.held?.spare ?? 0;
-    const open = this.runs.at(-1)?.ms === null;
+    const open = this.commandPending;
     // ('read': a program's kept translation is being read, and it goes on by itself once it is.)
     this.activity.inputWait = open && data.for === 'input';
     this.activity.sleepsUntil = open && data.for === 'time' ? Date.now() + data.ms : 0;
@@ -739,7 +796,7 @@ export class Session implements Prompt {
   }
 
   /** While a line runs, say what it is doing, once it has taken a moment (activity.ts). */
-  private follow() { this.activity.follow(this.runs.at(-1)); }
+  private follow() { this.activity.follow(this.activeRun); }
 
   /** Ctrl-Z: what runs in front of the shell stops, a job the shell holds (fg, bg, jobs); false at the prompt line,
    * where nothing runs (the key is the box's then: its undo), and on a device, whose shell has no terminal to stop
@@ -757,7 +814,7 @@ export class Session implements Prompt {
     // Said where the run is cut, as a terminal says it; the screen jolts as it is cut, at once (it answers the hand).
     // Whatever runs in front, as a terminal echoes the key: a line sent while the one before still ran is read by the
     // shell only after it, its run here ended by the prompt line that came between, and what it runs is cut all the same.
-    if (this.runs.at(-1)?.ms === null || !waitsAt(this.out.lastLine)) {
+    if (this.commandPending || !this.promptLine) {
       this.out.print('^C');
       this.activity.cut();
       jolt(this.element, this.out.element);

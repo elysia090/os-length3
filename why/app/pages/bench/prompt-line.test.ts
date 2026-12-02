@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
 import {test} from 'node:test';
-import {asOne, waitsAt} from './prompt-line.ts';
+import {asOne, asOneRun, waitsAt} from './prompt-line.ts';
 
 test('the prompt line waited at is one line, however many times the shell said it', () => {
   assert.equal(waitsAt('test $ '), 'test $ ');
@@ -45,3 +45,13 @@ test('run as one, the lines do what they do read one at a time', { skip: !hasBas
 function hasBash(): boolean {
   try { execFileSync('bash', ['-c', 'true']); return true; } catch { return false; }
 }
+
+test('a long submitted command is one shell evaluation without truncating literal input lines', {skip: !hasBash()}, () => {
+  const body = ["str='" + '語'.repeat(3000) + "'", 'printf %s "${#str}"', 'false'].join('\n');
+  const grouped = asOneRun(body + '\n');
+  assert.ok(grouped.split('\n').every(l => Buffer.byteLength(l) < 4096));
+  const run = (script:string) => spawnSync('bash',['--norc','--noprofile'],{input:script,encoding:'utf8'});
+  const plain=run(body), compact=run(grouped);
+  assert.equal(compact.stdout,plain.stdout);
+  assert.equal(compact.status,1);
+});

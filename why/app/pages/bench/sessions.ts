@@ -16,6 +16,8 @@ export interface Run {
 export interface Prompt {
   readonly element: HTMLElement;
   readonly runs: Run[];
+  /** The command this actual shell still owns, independently of mirrored history. */
+  readonly commandPending: boolean;
   readonly running: boolean;
   readonly begun: boolean;
   /** Where it runs: the root's, or why alone (a browser's, or the app's before the root is here); null before it starts. */
@@ -90,7 +92,7 @@ export function promptHolds(repo: string, side?: TerminalSide): 'busy' | 'idle' 
   let waiting = false;
   for (const [there, s] of bySide) {
     if ((side && there !== side) || !active(s)) continue;
-    if (s.stopped?.left || !s.running || s.runs.at(-1)?.ms === null) return 'busy';
+    if (s.stopped?.left || !s.running || s.commandPending) return 'busy';
     waiting = true;
   }
   return waiting ? 'idle' : null;
