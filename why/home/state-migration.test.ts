@@ -13,7 +13,10 @@ async function page(t: TestContext, shelf: Map<string, string>, ask: Ask) {
   }});
   t.after(() => { if (prior) Object.defineProperty(globalThis, 'localStorage', prior); else Reflect.deleteProperty(globalThis, 'localStorage'); });
   useCore(ask);
-  const url = new URL('./state.ts', import.meta.url); url.searchParams.set('instance', String(++instance));
+  // A reload needs fresh state, but its imports must keep this suite's injected core.
+  const url = new URL('./state.ts', import.meta.url);
+  url.search = new URL(import.meta.url).search;
+  url.searchParams.set('instance', String(++instance));
   return await import(url.href) as typeof import('./state.ts');
 }
 

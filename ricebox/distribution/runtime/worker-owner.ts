@@ -14,9 +14,9 @@ export function watchRootWorkerFailure(worker: Worker, failed: (error: Error) =>
   const error = (event: ErrorEvent) => {
     if (!active) return;
     event.preventDefault();
-    report(event.message || 'The kernel Worker failed to load or run');
+    report(event.message || 'The kernel failed to load or run');
   };
-  const unreadable = () => report('A kernel Worker message could not be read');
+  const unreadable = () => report('A message from the kernel could not be read');
   worker.addEventListener('error', error);
   worker.addEventListener('messageerror', unreadable);
   return stop;
