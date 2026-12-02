@@ -1531,7 +1531,7 @@ async function main(){
    results.staticData={...JSON.parse(fs.readFileSync(p.join(staticData,'native.json'),'utf8')),
                        workerLinks:links.length,rawReuse:checks};
   }
-  const replayBorrowedPointer=async(dir,tag)=>{
+  const replayBorrowedPointer=async(dir,tag,verifyELF=false)=>{
    const read=(name,enc)=>fs.readFileSync(p.join(dir,name),enc);
    const {cases,replay}=preprocessingCases(dir),byName=new Map(cases.map(c=>[c.name,c]));
    const base=await replay(byName.get('word-route'),true), objects=new Map();
@@ -1579,19 +1579,40 @@ async function main(){
    if(cp.execFileSync(gcc,['-dumpmachine'],{encoding:'utf8'}).trim()!==triplet||
       cp.execFileSync(gcc,['-dumpfullversion'],{encoding:'utf8'}).trim()!==version)
     throw Error('unpinned typed pointer linker');
-   const links=JSON.parse(read('links.json','utf8'));
-   for(const {names,parts,driver,pie,status,args} of links){
+   const links=JSON.parse(read('links.json','utf8')), elfTypes={dyn:0,exec:0};
+   let mapped=0;
+   for(const {names,parts,driver,pie,status,args,high=false} of links){
     const exe=p.join(out,tag+'-linked');
+    const flags=verifyELF&&pie==='no-pie'?['-static','-no-pie']:['-'+pie];
+    if(high&&(!verifyELF||pie!=='no-pie'))throw Error('invalid mapped test link');
+    if(verifyELF)flags.push('-Wl,-z,text');
+    if(high)flags.push('-Wl,--section-start=.proof_high=0x100000000');
     cp.execFileSync(gcc,['--sysroot='+oracle,'-B'+p.join(oracle,'usr/libexec/gcc',triplet,version)+'/',
-       '-B'+p.join(oracle,'usr/bin')+'/','-'+pie,p.join(dir,'driver'+driver+'.o'),
+       '-B'+p.join(oracle,'usr/bin')+'/',...flags,p.join(dir,(high?'high':'driver')+driver+'.o'),
        ...names.map((n,i)=>parts[i]==='unit.o'?objects.get(n):p.join(dir,n,parts[i])),
        '-o',exe]);
+    if(verifyELF){
+     const img=fs.readFileSync(exe),dyn=pie==='pie';
+     if(!img.subarray(0,6).equals(Buffer.from('7f454c460201','hex'))||
+        img.readUInt16LE(16)!==(dyn?3:2)||img.readUInt16LE(18)!==62)
+       throw Error('unexpected ELF type for '+pie);
+     elfTypes[dyn?'dyn':'exec']++;
+     if(high){
+      const info=cp.execFileSync(p.join(oracle,'usr/bin/readelf'),['-W','-S','-l','-d',exe],{encoding:'utf8'});
+      if(img.length>=128*1024||info.includes('TEXTREL')||!/GNU_STACK .* RW\s+/.test(info)||
+         !/\.proof_high\s+PROGBITS\s+0*100000000\s+[0-9a-f]+\s+0*30\s+/.test(info)||
+         !/LOAD\s+0x[0-9a-f]+\s+0x0*100000000\s+0x0*100000000\s+0x0*30\s+0x0*30\s+RW\s+/.test(info))
+        throw Error('unexpected high address test segment');
+      mapped++;
+     }
+    }
     const r=cp.spawnSync(exe,args,{timeout:10000});
-    const want=status?Buffer.alloc(0):read('expected.stdout');
+    const want=status?Buffer.alloc(0):read(high?'expected-high.stdout':'expected.stdout');
     if(r.status!==status||!r.stdout.equals(want)||r.stderr.length)
      throw Error('linked typed pointer: '+names.join(',')+' '+r.status);
    }
-   return {...JSON.parse(read('native.json','utf8')),workerLinks:links.length,rawReuse:raw};
+   return {...JSON.parse(read('native.json','utf8')),workerLinks:links.length,rawReuse:raw,
+           ...(verifyELF?{workerElfTypes:elfTypes,workerMappedHigh:mapped}:{})};
   };
   const mutableResults=process.env.MUTABLE_RESULT_ORACLE_ARTIFACTS;
   if(mutableResults)results.mutableResults=await replayBorrowedPointer(mutableResults,'mutable-result');
@@ -1601,6 +1622,8 @@ async function main(){
   if(mutableLocal)results.mutableLocal=await replayBorrowedPointer(mutableLocal,'mutable-local');
   const pointerChoice=process.env.POINTER_CHOICE_ORACLE_ARTIFACTS;
   if(pointerChoice)results.pointerChoice=await replayBorrowedPointer(pointerChoice,'pointer-choice');
+  const pointerIf=process.env.POINTER_IF_ORACLE_ARTIFACTS;
+  if(pointerIf)results.pointerIf=await replayBorrowedPointer(pointerIf,'pointer-if',true);
   const pointerCarrier=process.env.POINTER_CARRIER_ORACLE_ARTIFACTS;
   if(pointerCarrier){
    const {cases,replay}=preprocessingCases(pointerCarrier), byName=new Map(cases.map(x=>[x.name,x]));

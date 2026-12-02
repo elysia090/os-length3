@@ -948,6 +948,7 @@ static int writable(U32 n){
 #define FOR_UPDATE_ROOT ((U32)-4)
 #define STATEMENT_ROOT ((U32)-5)
 #define MUTABLE_INIT_ROOT ((U32)-6)
+#define IF_CONDITION_ROOT ((U32)-7)
 static U32 expression_in(Build*,U32,U32);
 static U32 expression(Build*x,U32 min){return expression_in(x,min,NO_TYPE);}
 static U32 unary_in(Build*,U32);
@@ -1269,11 +1270,18 @@ static U32 unary_in(Build*x,U32 context){
     if(++count_depth>LIM_DEPTH){fail(tok[pos].offset,"expression nesting too deep");--count_depth;return 0;}
     U32 k=cur(),n=0;
     if(k=='+'||k=='-'||k=='!'||k=='~'||k==T_INC||k==T_DEC){
-        ++pos;U32 a=unary(x);
+        const U32 operand=++pos;U32 a=unary(x);
         if(k==T_INC||k==T_DEC){
             integer32(a);
             if(!writable(a))fail(tok[pos].offset,"increment needs a writable scalar lvalue");
             n=op_ast(A_CHANGE,k,ast[a].ty,a,0,0);
+        }else if(context==IF_CONDITION_ROOT&&k=='!'&&!errmsg&&a&&
+                 pos==operand+1u&&cur()==')'&&ast[a].kind==A_VAR&&!ast[a].op&&
+                 ast[a].ty==TY_PUCHAR&&ast[a].value>=x->f->nparam){
+            /* The single resolved name is already live. Only the
+             * closing if can consume this isolated leaf directly.
+             * LOWER-BOUND.md, Closed mutable local null tests. */
+            ast[a].op='!';n=a;
         }else{
             integer_scalar(a);
             if(k=='+'){
@@ -1442,9 +1450,11 @@ static U32 jump(Buf*b){put(b,0xe9);return hole(b);}
 static void test_zero(Buf*b,U32 ty){
     word_op(b,0x85,0xc0,wide_integer(ty));
 }
-static U32 jump_if(Buf*b,U32 opcode,U32 ty){
-    test_zero(b,ty);
+static U32 jump_flags(Buf*b,U32 opcode){
     op2(b,0x0f,opcode);return hole(b);
+}
+static U32 jump_if(Buf*b,U32 opcode,U32 ty){
+    test_zero(b,ty);return jump_flags(b,opcode);
 }
 static void imm(Buf*b,U32 k){put(b,0xb8);le32(b,k);}
 static void push(Build*x,Buf*b,U32 r){put(b,0x50+r);++x->sp;}
@@ -1891,16 +1901,31 @@ static void decl_stmt(Build*x,Buf*b,U32 base,U32 hint,enum TypeUse use){
     }while(!errmsg&&take(','));
     need(';',"expected ; after declaration");
 }
-typedef struct {U32 ty,opcode;} BranchTest;
-static BranchTest condition(Build*x,Buf*b){
-    na=0;const U32 n=expression(x,1);integer_scalar(n);
+enum { BRANCH_NONNULL_HOME=0 };
+/* subject is an integer type, or one home slot for the if-only sentinel. */
+typedef struct {U32 subject,opcode;} BranchTest;
+static BranchTest condition(Build*x,Buf*b,U32 context){
+    na=0;const U32 n=expression_in(x,1,context);
     const N *v=&ast[n];
+    if(context==IF_CONDITION_ROOT&&!errmsg&&n&&v->kind==A_VAR&&v->op=='!')
+        return (BranchTest){v->value,BRANCH_NONNULL_HOME};
+    integer_scalar(n);
     const int invert=v->kind==A_UNARY&&v->op=='!'&&wide_integer(ast[v->ast1].ty);
     const U32 operand=invert?v->ast1:n;
     /* The statement consumes only the false edge, not the Boolean:
      * (!x)==0 iff x!=0. Keep the operand at the unary child's depth. */
     emit(x,b,operand,(U32)invert);
     return (BranchTest){ast[operand].ty,invert?0x85u:0x84u};
+}
+static U32 skip_nonnull_home(Build*x,Buf*b,U32 slot){
+    const U32 disp=x->v[slot].offset;
+    const int compact=disp>=0u-128u;
+    /* Compare the full initialized home, not the pointee. Only
+     * nonnull takes the false edge of the branch-only negation. */
+    op3(b,0x48,0x83,compact?0x7d:0xbd);
+    if(compact)put(b,disp);else le32(b,disp);
+    put(b,0);
+    return jump_flags(b,0x85u);
 }
 static void emit_byte_step(Build*x,Buf*b,U32 slot,U32 stride){
     const U32 disp=x->v[slot].offset;
@@ -2025,8 +2050,14 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
         need(';',"expected ; after return");end_function(b);return;
     }
     if(take(T_IF)){
-        need('(',"expected ( after if");const BranchTest test=condition(x,b);need(')',"expected ) after if");
-        U32 skip=jump_if(b,test.opcode,test.ty);
+        need('(',"expected ( after if");
+        const BranchTest test=condition(x,b,IF_CONDITION_ROOT);
+        need(')',"expected ) after if");
+        U32 skip;
+        if(test.opcode==BRANCH_NONNULL_HOME){
+            if(errmsg)return;
+            skip=skip_nonnull_home(x,b,test.subject);
+        }else skip=jump_if(b,test.opcode,test.subject);
         statement(x,b,depth+1,0,0);
         if(take(T_ELSE)){
             U32 end=jump(b);branch_to(b,skip,b->n);statement(x,b,depth+1,0,0);
@@ -2045,7 +2076,7 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
         }
         U32 cond_at=b->n,skip=NO_PATCH;
         if(!for_loop||cur()!=';'){
-            const BranchTest test=condition(x,b);skip=jump_if(b,test.opcode,test.ty);
+            const BranchTest test=condition(x,b,NO_TYPE);skip=jump_if(b,test.opcode,test.subject);
         }
         U32 update=0,update_end=0;
         if(for_loop){

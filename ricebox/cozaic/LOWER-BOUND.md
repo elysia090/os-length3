@@ -7391,8 +7391,8 @@ typed in-memory test peer. Pinned GCC/Make, mixed defined native
 and actual unchanged Worker links, ELF branch target and full home
 checks, edit/revert and held-output negatives distinguish both
 orientations and old scalar outputs. The full unchanged `words_of`
-fixture advances from its archived 11:40 refusal to the independent
-pointer truth at 12:9 and still publishes no object or dependency.
+fixture then advanced from its archived 11:40 refusal to the independent
+pointer truth at 12:9 and still published no object or dependency.
 
 In the pinned compiler build, the linked native context guard
 appears in `expression_in.part.0` and the Wasm guard in
@@ -7402,3 +7402,64 @@ CODE and file size grow by 291 bytes. Native file size, .rodata,
 (61 pages, 22 exports, 0 imports) are unchanged. These are
 compiler representation costs, not measurements of compilation
 or target execution time.
+
+## Closed mutable local null tests
+
+The first `if (!p)` in Otter's unmodified `words_of` needs a false
+edge for an existing initialized automatic mutable byte pointer,
+not a pointer Boolean value. On the pinned x86-64 GNU SysV target,
+the false edge is exactly nonnull. The named local must be resolved
+and live, not a formal or another nominal pointer, and its single
+operand token must be followed by the real closing parenthesis in
+the if-root context. No bare pointer condition, grouped operand
+or root, broader logical operator, comparison, assignment, loop,
+argument, return, or pointer-value coercion is implied.
+
+**Compiler work.** Existing parsing has already determined the
+scope, leaf, and resolved type. Changing the context, the same
+identifier's binding or the close changes eligibility while other
+facts can remain equal: e.g. a formal of the same type, a shadow,
+or an adjoining logical-and instead of the close. Reuse the token
+cursor, existing A_VAR leaf, private if context, and one spare
+leaf marker; no second lookup or parse, source rescan, new arena
+row, or intermediate integer AST needed by this branch. The old
+delimiter consumer completes before new emission. The reused
+two-word branch descriptor is disjoint: an old type/Jcc or the
+resolved home for this one branch. Checks still cost work; this
+is not a host load, code-size or wall-time lower bound.
+
+**Fixed target emitter.** A genuine live address 0x100000000 and
+NULL agree in the low dword and take different edges. Hence a low
+32-bit observation alone cannot implement this unknown home test.
+One m64 CMP against imm8 zero supplies the needed distinguishing
+information; no pointee read or value materialization. A negative
+RBP-relative home fits the compact encoding at −128, but not
+at −136: `48 83 7d disp8 00` vs `48 83 bd disp32 00`, 5/8 bytes
+in this chosen family. Its flags are used by the adjacent existing
+near JNE/patch for the false edge. Existing scalar short circuit
+inside a chosen substatement retains effect order and demand.
+This description assumes the present private home and emitter,
+not a global instruction, architecture, or elapsed optimum.
+
+Replay `test/headers/pointer_if.py` and
+`POINTER_IF_ORACLE_ARTIFACTS` (README). The genuine initializer/if
+prefix with the whole untouched `word.h` and a typed in-memory
+peer exercises real padded `lower` on nonnull, and the existing
+integer short circuit inside the nil branch. Exact
+ELF branch targets, ordinary ABI, native and actual Worker return
+objects, fixed high addresses, Make selective edits and early
+held-output refusals are checked. The high witness is an ordinary
+48-byte RW section in verified non-PIE ET_EXEC with independent
+GCC large PIC driver and no textrel bypass. On the pinned GCC,
+bare `-no-pie` still injects static PIE; this gate independently
+checks e_type and uses `-static -no-pie` for true ET_EXEC.
+The full unchanged `words_of` now first rejects the independent
+pointer assignment at 12:35 and still publishes no object or
+dependency. Its exact previous 12:9 diagnostic is archived.
+
+In the pinned compiler build native .text is 147823→148751 bytes
+(+928); Wasm CODE grows 1072 bytes and the file 1093 bytes.
+Native file grows 72 bytes; the .rodata, .data, .bss and token/AST
+array sizes are unchanged, as is the 61-page Worker import/export
+contract. The linked
+compiler has real added root guards; these sizes are not timings.

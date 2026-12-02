@@ -224,9 +224,9 @@ admit('scope-twin',{'unit.c':b'unsigned char *f(unsigned char *p){{int p=1;if(p)
 head=b''.join(f'int p{i}(void);\n'.encode() for i in range(127))
 admit('fn-cap',{'unit.c':head+b'unsigned char *pick(void);\nunsigned char *pick(void);\n'},prior=oldtype(128,1))
 assert pp_counts['word-route']==1041 and pp_counts['pressure']==216
-# The unchanged source still stops at its independent pointer truth.
+# The unchanged source still stops at its independent pointer assignment.
 # The separately admitted out-formal and local retain their own histories.
-reject('unchanged-words-of',words.replace(b'  if (!p) p = page',b'  if (!p@) p = page',1),integer,
+reject('unchanged-words-of',words.replace(b'  if (!p) p = page(name, "en", &n)',b'  if (!p) p = page(name, "en", &n)@',1),'assignment needs a writable lvalue',
        prior=oldtype(3,1),raw=True,gcc_status=0)
 old_exact=(
  ('pointer-object',b'extern @unsigned char *x;\n',narrow),
@@ -410,7 +410,7 @@ for epoch,edit in ((1700000001,True),(1700000003,False)):
     assert read(fixture,'unit.d')==make_dep and read(fixture,'local/word.h')==word
     assert read(fixture,'pressure.o')==blobs['pressure'] and read(fixture,'control.o')==hold
 record=dict(fixtures=len(rows),rejects=sum('error' in row for row in rows),
-    tokens=pp_counts['word-route'],untouchedWordHeader=digest(word),wordsOfFirst='12:9',
+    tokens=pp_counts['word-route'],untouchedWordHeader=digest(word),wordsOfFirst='12:35',
     mixedNativeLinks=36,workerLinks=len(links),selectiveMake=True,wrongSelectorExit=22,
     exactOldFences=len(old_exact)+4,sourceUbTrap=True,objects={k:digest(v) for k,v in blobs.items()},
     runtime=want.decode().strip(),decoded=decoded)
