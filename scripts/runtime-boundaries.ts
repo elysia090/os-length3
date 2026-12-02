@@ -14,6 +14,7 @@ const hostImports: Record<string, readonly string[]> = {
   'ricebox/distribution/verification/language-cases.ts': ['node:fs'],
   'ricebox/distribution/verification/distribution.ts': ['node:fs','node:path'],
   'ricebox/distribution/verification/programs.ts': ['node:child_process','node:crypto','node:fs','node:os','node:path','node:url'],
+  'ricebox/distribution/verification/published-local.ts': ['node:fs','node:fs/promises','node:path','node:stream','node:url'],
   'ricebox/distribution/verification/commands.ts': ['node:child_process','node:fs','node:os','node:url','node:util'],
   'ricebox/distribution/host/node/hash.ts': ['node:crypto'],
   'ricebox/distribution/host/node/tar.ts': ['node:fs','node:zlib','node:stream'],
