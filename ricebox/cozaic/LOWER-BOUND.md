@@ -7294,3 +7294,49 @@ is preserved against the prior executable; the same actual source
 advances to its independent :11:3 byte-local refusal, never publishes
 an object or depfile. Early failures preserve the old raw output
 extent and actual Worker-owned bytes; they are not successful outputs.
+
+## Initialized mutable byte locals
+
+This cut gives one automatic binding to the result of an already typed
+producer. The genuine Otter caller first needs `u8 *p`; an authored
+compatible page peer and the whole pristine `word.h` demonstrate the
+useful route without assuming Otter's file provider or a new pointer
+conditional. Existing unsigned-char scalar spellings and visible
+typedefs use a complete guarded `* ID =` in the automatic block route.
+Other declarators, static storage, loop-initializer type paths and
+general pointer operations are unchanged.
+
+**Scope before production.** The single name occupies the existing
+aligned Var slot before the RHS and hides an outer binding. The shared
+pending mode, already used by aligned const cursors, prevents reading
+that slot (including inside a call) before initialization. Parse the
+ordinary RHS once: exact mutable-byte pointer type only, no propagation
+into another operator, and close with the semicolon before emission.
+Successful storage makes the slot live. The existing scope unwind and
+complete slot initialization are the only lifetime metadata. The same
+visible argument and return fences consume the value. A typed pointer
+value can be NULL when the legitimate caller/peer provides it; no null
+constant, dereference, index, address of the local, assignment or
+pointer truth/choice follows from admitting this binding.
+
+**Fixed-frame observations.** With an intervening call and a newly
+captured pointer not otherwise retained, two live addresses can point
+to identical bytes. Keeping only a low dword in the chosen frame home,
+or reading pointee data, cannot preserve both values. One full m64
+store from the exact producer and the incumbent full-width leaf load
+materialize and recover the pointer needed by the existing typed sink.
+Neither is a pointee access or a conversion. A general optimizer may
+keep other copies or eliminate homes; the result is scoped to the
+incumbent frame/ABI state, not a byte-, program-, or wall-time minimum.
+No extra persistent compiler row or buffer. Existing qword call/return
+and array/fixed-copy operand proof remain separate.
+
+Replay `test/headers/mutable_local.py` and `MUTABLE_LOCAL_ORACLE_ARTIFACTS`
+(README). Native and actual Worker-issued objects use exact typed GCC
+peers for two live same-byte high-half addresses, reentry, nested
+shadowing, large 7th/16th slot homes, valid overlap/padding, typed zero
+length and dependent Make rebuild. The original local refusal at
+11:3 is archived against the exact predecessor. The identical original
+now stops at 11:40 in its still-unsupported pointer conditional, not a
+successful output. Early rejection and reuse preserve already held
+object/dependency and raw/Worker-owned bytes.

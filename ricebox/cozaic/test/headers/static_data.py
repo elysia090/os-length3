@@ -202,16 +202,16 @@ for n,s,reason,same,gstat,raw in (
      'unknown function',True,None,True),
 ):
     refused(n,s,reason,unchanged=same,gcc_status=gstat,raw=raw)
-# The unchanged function still refuses its independent byte local.
-# The exact historical pointer-result and out-formal refusals are also
-# replayed in mutable_results.py and word_out.py.
+# Keep the original source while it reaches the still-unsupported
+# conditional. The earlier result, out-formal and local refusals are
+# replayed against their own predecessor in the corresponding gates.
 words=(b'typedef unsigned char u8; typedef unsigned int u32; typedef unsigned long u64;\n'
        b'static int ja;\nu8 *page(const char *, const char *, u64 *);\n'+
        b''.join(otter[34:38])+b'\n'+b''.join(otter[191:209])+
        b'\nu32 word_page_entry(int mode, const char *s, void (*callback)(const u8 *,u64,u32)) { ja=mode;return words_of(s,callback); }\n')
 assert sha(words)=='46d31e01a266e0d30f918189e3705d7e9121634e89dd397f018650c161d034ca'
-refused('words-of',words.decode().rstrip('\n').replace('  u8 *p = ja','  @u8 *p = ja',1),
-        'narrow integer types are supported only in scalar typedef declarations',
+refused('words-of',words.decode().rstrip('\n').replace(' : 0;',' : 0@;',1),
+        'expected an integer value',
         previous=f'unit.c:2:1: error: {legacy}\n'.encode(),gcc_status=0,raw=True)
 cap=''.join(f'static unsigned row{i};\n' for i in range(128))
 admitted('data-cap',{'unit.c':(cap+'static unsigned row127=4;\nstatic unsigned row127;\n'

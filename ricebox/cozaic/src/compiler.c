@@ -440,8 +440,8 @@ static U32 type_using(enum TypeUse use,U32 hint){
     if(target==NO_TYPE){fail(tok[pos].offset,"expected int, unsigned int, or declared type name");return TY_INT;}
     /* U16 opens only an exact typed result/parameter or an automatic
      * object. It never enters the arithmetic integer rank domain.
-     * U8 still needs a closed pointer parameter or direct result head.
-     * LOWER-BOUND.md, Mutable byte pointer results. */
+     * U8 still needs a closed pointer parameter, result or initialized
+     * local head. LOWER-BOUND.md, Initialized mutable byte locals. */
     if(use!=TYPE_SCALAR_TYPEDEF&&narrow_scalar(target)){
         if(target==TY_U16){
             if(use==TYPE_LOCAL_OBJECT||
@@ -452,10 +452,10 @@ static U32 type_using(enum TypeUse use,U32 hint){
             if(use==TYPE_FUNCTION_PARAMETER){
                 const U32 next=pointer_parameter_tail(pos);
                 if(next){pos=next;return TY_PUCHAR;}
-            }else if(use==TYPE_VALUE_OR_VOID&&cur()=='*'&&
-                     tok[pos+1].kind==T_ID&&tok[pos+2].kind=='('){
-                /* A result head cannot be a pointer object. Only the
-                 * proven star advances; the ordinary parser owns ID (. */
+            }else if((use==TYPE_VALUE_OR_VOID||use==TYPE_LOCAL_OBJECT)&&cur()=='*'&&
+                     tok[pos+1].kind==T_ID&&tok[pos+2].kind==(use==TYPE_LOCAL_OBJECT?'=':'(')){
+                /* Only the proven star advances. The ordinary parser
+                 * owns the name and the closed head's delimiter. */
                 ++pos;return TY_PUCHAR;
             }
         }
@@ -1201,7 +1201,8 @@ static U32 primary(Build*x,int statement_root){
                 const Var*v=&x->v[i];
                 if(callback_type(v->ty)){fail(tok[k].offset,borrowed_callback_statement);return 0;}
                 if(v->mode==VAR_POINTER_PENDING){
-                    fail(tok[k].offset,"byte cursor cannot read its own initializer");return 0;
+                    fail(tok[k].offset,v->ty==TY_PUCHAR?"mutable byte local cannot read its own initializer":
+                         "byte cursor cannot read its own initializer");return 0;
                 }
                 const int array=v->mode==VAR_ARRAY;
                 if(array||(v->ty==TY_PCONST_UCHAR&&(U32)i<x->f->nparam&&take('['))){
@@ -1830,6 +1831,7 @@ static void decl_stmt(Build*x,Buf*b,U32 base,U32 hint,enum TypeUse use){
     const int cursor=qualified&&use==TYPE_LOCAL_OBJECT&&const_pointer(pos,POINTER_LOCAL)==TY_PCONST_UCHAR;
     const int readonly=qualified&&!cursor;
     const U32 ty=cursor?TY_PCONST_UCHAR:readonly?type(TYPE_VALUE):type_using(use,hint);
+    const int pointer_local=cursor||ty==TY_PUCHAR;
     if(readonly&&!value_integer(ty)){
         fail(tok[type_at].offset,"const local requires a scalar integer type");return;
     }
@@ -1855,21 +1857,22 @@ static void decl_stmt(Build*x,Buf*b,U32 base,U32 hint,enum TypeUse use){
         U32 val=define(x,name,ty,count,base,readonly);
         if(take('=')){
             if(count){fail(tok[name].offset,"array initializers are not supported");return;}
-            if(cursor){
+            if(pointer_local){
                 if(errmsg)return;
-                /* The name now hides any outer binding; the existing
-                 * slot is not a usable value until its one initializer.
-                 * LOWER-BOUND.md, Aligned byte cursors. */
+                /* The new slot hides any outer binding but cannot be
+                 * read before its one exact initializer completes.
+                 * LOWER-BOUND.md, Initialized mutable byte locals. */
                 x->v[val].mode=VAR_POINTER_PENDING;
             }
             na=0;U32 n=agg(ty)&&cur()=='{'?pair_values(x,ty):expression(x,1);
-            if(cursor){
-                if(n&&ast[n].ty!=ty)fail(tok[pos].offset,"byte cursor requires a matching pointer initializer");
-                need(';',"expected ; after byte cursor declaration");
+            if(pointer_local){
+                if(n&&ast[n].ty!=ty)fail(tok[pos].offset,cursor?
+                     "byte cursor requires a matching pointer initializer":"mutable byte local requires a matching pointer initializer");
+                need(';',cursor?"expected ; after byte cursor declaration":"expected ; after mutable byte pointer declaration");
                 if(errmsg)return;
             }else matches(n,ty);
             emit_as(x,b,n,ty,0,0);frame_store(b,0,x->v[val].offset,object_bytes(ty));
-            if(cursor){if(!errmsg)x->v[val].mode=VAR_SCALAR;return;}
+            if(pointer_local){if(!errmsg)x->v[val].mode=VAR_SCALAR;return;}
         }else if(readonly){
             fail(tok[name].offset,"const local requires an initializer");return;
         }
