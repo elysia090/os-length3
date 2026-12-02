@@ -129,7 +129,7 @@ driver.o: driver.c
 
     # All source lines are ASCII and @ marks the expected physical byte.
     operator='64-bit integer operation outside scalar transport'
-    # width_casts.py archives the old explicit cross-width refusals.
+    # width_casts.py and last_slash.py archive the prior cast and choice refusals.
     controls=(
         ('divide-assign','void f(long x){x/=1@;}',operator,0),
         ('remainder-assign','void f(long x){x%=2@;}',operator,0),
@@ -137,7 +137,6 @@ driver.o: driver.c
         ('compound-left','void f(long x){x+=1@;}',operator,0),
         ('compound-right','void f(int x,long y){x+=y@;}',operator,0),
         ('postfix','void f(long x){x++@;}',operator,0),
-        ('choice','long f(int q,long x){return q?x:1@;}',operator,0),
         ('index','int f(long x){int a[2];a[1]=7;return a[x@];}',operator,0),
         ('array','long f(long x){long @a[2];return x;}', 'arrays of 64-bit integers',0),
         ('global','long @x=1;', 'only int/unsigned scalar global data is supported',0),

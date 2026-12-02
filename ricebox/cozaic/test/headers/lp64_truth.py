@@ -187,13 +187,13 @@ void narrow_void(int n){if(n)return;else done(n);}
     (w/'boundary.c').write_text('int f(void){return 17;}\n')
     run([cozaic,'-c','boundary.c','-MMD'],w,settings=strict)
     saved=[(w/x).read_bytes() for x in ('boundary.o','boundary.d')]
+    # last_slash.py replays the original non-dword choice, now admitted.
     refused=[]
     for source_text,msg,gcc_status in (
         ('void v(void);int f(void){return !v();}', 'expected an integer value',1),
         ('void v(void);int f(void){return 0&&v();}', 'expected an integer value',1),
         ('struct P{int a,b;};int f(struct P x){if(x)return 1;return 0;}',
          'expected an integer value',1),
-        ('long f(long q,long a){return q?a:0;}','outside scalar transport',0),
     ):
         (w/'boundary.c').write_text(source_text+'\n')
         negative=run([cozaic,'-c','boundary.c','-MMD'],w,expected=1,settings=strict)

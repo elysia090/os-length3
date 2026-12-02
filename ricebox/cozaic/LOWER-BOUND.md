@@ -6391,7 +6391,9 @@ casts and whole-argument grouping use its ordinary mode. The only
 enabled node is `p + i` at the argument's comma or closing parenthesis:
 p is a resolved bound unsigned-byte parameter A_VAR, with exactly
 the visible formal's const or mutable type; i is an existing exact
-unsigned int expression. Grouping either operand is fine; grouping
+unsigned int expression in the original lower corridor.
+The signed-long case below keeps this same root and fixed home.
+Grouping either operand is fine; grouping
 the entire offset as `sink((p+i))` does not enable the mode. No
 pointer conversions, lvalue, chained address, result, general
 subscript/dereference, arithmetic or computed memory builtin places.
@@ -6472,3 +6474,104 @@ counts for the emitted x86 or a speed measurement. Existing
 mutable-state extents and Wasm 61 pages, 22 exports, no imports
 or memory growth are unchanged. See `test/headers/byte_offset.py`
 and its existing Worker replay in README.md; no whole word.h claim.
+
+## Backward byte search and scalar operations
+
+**Accept the unchanged code.** The 681-byte test unit extracts the
+original `last_slash`, `ld64`, `zeros`, four typedefs and ONES
+from `ricebox/toolchain/word.h`, with only a test wrapper. Three
+narrow closures remove its independent old refusals: the qword
+arm of `i > 8 ? i - 8 : 0`, the exact signed-long direct call
+argument in `ld64(p+s)`, and a direct unbound `__builtin_clzll(c)`.
+No test-only source translation, linked stand-in, alternate compiler
+or claim about the whole header.
+
+**Choice.** If both arms have admitted integer ranks and one is
+64-bit, use their common type T, regardless of the condition's
+type and value. On LP64, (long, unsigned int) chooses long
+because long represents all unsigned int values; (long long,
+unsigned long) chooses unsigned long long because their widths
+are equal, with the greater rank belonging to long long. The
+existing branch evaluates its condition once at its own width and
+executes one arm. Lower each arm with the existing `emit_as(T)`
+in its own branch. From a dword, extend signed with sign and
+unsigned with zero, including the modulo-2^64 view of a signed
+value selecting an unsigned T. A full-width arm already
+supplies every bit. No new runtime tag, store or merge temporary
+is needed, and no lvalue is produced. A high-only condition
+distinguishes dword truth from correct truth, and independently
+observable calls in the two arms prohibit running both.
+Zero-extending a selected signed −1 or sign-extending unsigned
+0x80000000 produces the wrong result. This holds at the
+branch/value interface, not a fixed instruction count for all
+possible branch implementations. Old dword arms take the exact
+old path; disallowed types retain the old first diagnostic.
+
+**Offset.** The original direct typed argument guard now also
+accepts an exact signed long index, not another integer rank or
+expression context. If p is the q-th position in a live
+L-byte array and r is the signed index, defined C requires
+0≤q+r≤L and the consumer may not read a one-past result.
+At this boundary the x86 address is `(p+r) mod 2^64`; keeping
+the full signed-long bits yields that address for every valid
+position, including a negative r. Evaluating r first cannot
+change the private pointer home, even when r calls. One
+observation of the full home and one addition are required:
+same r in two live arrays, or unequal valid r in one array,
+can give unequal results. With r in RAX, the existing
+`48 03 85 disp32` fuses the home read and the add.
+The authentic object has this seven-byte ADD at 0x124,
+after the ordinary full-width read of s. No new AST row or
+projection, and no new pointer sink or storage.
+
+**Leading zeros.** The exact no-ordinary-binding spelling
+`__builtin_clzll(x)` uses the same one-argument parser as CTZ.
+The child is evaluated once and converted to unsigned long
+long, then the result is int. For a nonzero converted input
+x, BSR64 gives the top index m in [0,63]. Therefore
+`63−m = m XOR 63`; the full RAX value was already in [0,63],
+so XOR on AL leaves canonical EAX/RAX. A bare BSR or BSF fails
+on x=1 (correct result 63); an AL-only operation cannot
+observe high bits. In the fixed accumulator bit-scan plus
+immediate-complement family, BSR64 requires four bytes and
+`xor al,0x3f` two. Both execute here, at 0x1c6/0x1ca:
+`48 0f bd c0 34 3f`. The ensuing source subtraction remains
+a separate operation. Pinned GCC O0 uses BSR plus XOR with
+a full destination; GCC O2 folds the surrounding 63−CLZ
+consumer. Neither an optional LZCNT nor that fusion is
+required or added here. No guarantee for zero inputs, all
+instruction sequences, CPU throughput or elapsed time.
+
+**Composition and replay.** If n>0 the caller supplies at
+least max(n,8) initialized readable bytes, arbitrary alignment.
+While i>0, s=max(i−8,0), so [s,s+8) is in that allocation
+and d=i−s is 1…8. The count 64−8d is 0…56 and the mask
+keeps only the lower d bytes. For each byte the `zeros`
+low-seven-bit sum is at most 254, with no cross-byte carry;
+after XOR with the slash word, flags at bit 8j+7 correspond
+exactly to slashes. `if(c)` guarantees nonzero CLZ.
+The highest flag divided by eight identifies the last slash
+in that window. Windows move left until such a flag or i=0.
+Nothing is read at n=0. A slash at index 0 and no match
+both return 0, so even in a fixed max-eight-byte probe model
+the whole worst-case search is not claimed tight.
+
+Run `test/headers/last_slash.py` and the real Worker replay
+from README. The emitted x86 object is 1472 bytes, .text 574,
+with three direct local CALLs and no relocations. Native and
+Chrome emit the same bytes and 210 PP tokens match pinned GCC.
+Independent typed GCC/Cozaic mixed links check 39,081 defined
+buffer searches, 2,048 choice values/effects, 134 same-array
+addresses and 1,088 CLZ/effect cases. GNU Make selectively
+rebuilds and restores one changed header consumer; valid
+changed delimiter and mask-less variants are distinguished.
+Old admission boundaries, first diagnostics, CTZ/copy and
+dword outputs are checked against the actual predecessor;
+the same Worker retains its owned output through edits and
+refusals. The new host checks and two simple target opcodes
+reuse the current AST and output/storage paths, not a second
+pipeline. Compiler-host binary costs are separate: native
+.text 137271→138327 B, .rodata 21112→21208 B and Wasm
+163052→163748 B in the pinned build. No added static mutable
+storage, imports, exports or memory pages (61), and no
+elapsed-time claim.

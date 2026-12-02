@@ -187,6 +187,10 @@ python3 ricebox/cozaic/test/headers/byte_offset.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-direct-byte-offset/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
   --results "$out/byte-offset"
+python3 ricebox/cozaic/test/headers/last_slash.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-last-slash/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
+  --results "$out/last-slash"
 python3 ricebox/cozaic/test/headers/ld64_copy.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-ld64-copy/cozaic \
   --ld32-baseline /path/to/pre-ld32-copy/cozaic \
@@ -224,6 +228,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   POINTER_CARRIER_ORACLE_ARTIFACTS="$out/pointer-carrier" \
   BYTE_INDEX_ORACLE_ARTIFACTS="$out/byte-index" \
   BYTE_OFFSET_ORACLE_ARTIFACTS="$out/byte-offset" \
+  LAST_SLASH_ORACLE_ARTIFACTS="$out/last-slash" \
   LD64_COPY_ORACLE_ARTIFACTS="$out/ld64-copy" \
   LP64_LONG_LONG_ORACLE_ARTIFACTS="$out/lp64-long-long" \
   LP64_UNARY_ORACLE_ARTIFACTS="$out/lp64-unary-sign" \
@@ -396,15 +401,16 @@ forwarding. Outside the scoped byte cases below, there is no pointer
 literal, standalone dereference or arithmetic, comparison, assignment,
 other pointer declarator or pointer result.
 
-A direct positional argument may add an unsigned int byte offset to
-a bound const or mutable unsigned-char pointer parameter. The already
+A direct positional argument may add an exact `unsigned int` or
+signed `long` byte offset to a bound const or mutable unsigned-char
+pointer parameter. The already
 visible function declaration must expect that exact pointer identity.
 The compiler evaluates the index once; the caller provides live
 same-array positions and the callee's required spans. Whole-argument
 grouping of the offset, other pointer sinks, chained arithmetic and
-derived builtin places remain refused. This admits the original
-Ricebox `lower` loop with its `lower8` and fixed-copy callees;
-it is not support for the whole header.
+derived builtin places remain refused. The `lower` loop uses the
+unsigned offset; `last_slash` uses the signed offset. Negative positions
+are defined only within the same array relative to the supplied base.
 
 A directly named const unsigned-char pointer parameter can be read as
 a byte with an expression of type unsigned int inside square brackets.
@@ -475,7 +481,9 @@ mixtures of the six scalar integer types. Rank and representable
 range determine the common type; the result is still an `int`.
 Both widths can
 also be tested directly in `if`, `while`, `for`, `!`, logical
-`&&`/`||`, and the test of a dword-result conditional expression.
+`&&`/`||`, and the test of an integer conditional expression.
+For `?:` with integer arms, the usual arithmetic conversions determine
+the result type; only the chosen arm is evaluated and converted.
 Truth uses each operand's own width, with the existing short-circuit
 order and void return behavior. A direct negated long statement
 condition branches on the original value without producing a
@@ -514,20 +522,22 @@ Explicit scalar casts between an admitted 32-bit and an admitted
 the source signedness; narrowing projects the low 32 bits, including
 the pinned x86-64 GCC choice for out-of-range conversion to signed
 `int`. A cross-width cast produces a value, not an lvalue. Explicit
-same-width qword casts, long conditional
-result arms, wider literal payloads, globals, arrays, aggregate fields and
+same-width qword casts, wider literal payloads, globals, arrays,
+aggregate fields and
 other type spellings remain unsupported. This does not compile all of
 `word.h`.
 
-Direct, otherwise-unbound `__builtin_ctz(x)` accepts one already
-admitted integer expression. It evaluates `x` once, converts
-to `unsigned int` and returns the trailing-zero count as `int`.
-The converted word must be nonzero for a defined result. Ordinary
-declarations and macro expansion still take precedence. No other
-builtin spellings, integer constant expression forms or builtin
-addresses are added. This admits the original extracted
-`tree_slot` definition from Ricebox's `sods/lib/tree.h`,
-not the complete header.
+Direct, otherwise-unbound `__builtin_ctz(x)` and `__builtin_clzll(x)`
+each accept one admitted integer expression and evaluate it once.
+The former converts to `unsigned int` and counts trailing zeros;
+the latter converts to `unsigned long long` and counts leading zeros.
+Both return `int` and require a nonzero converted operand for a defined
+result. Ordinary declarations and macro expansion still take precedence.
+No other bit-count spellings, constant-expression forms or builtin
+addresses are added. The unchanged extracted `tree_slot` and
+`last_slash` definitions compile, not their whole headers.
+For `last_slash`, positive lengths require at least `max(n,8)`
+readable initialized bytes; zero length reads nothing.
 
 Standalone file-scope enum definitions, anonymous or tagged, introduce
 signed 32-bit `int` constants, not object types or linker symbols. Their

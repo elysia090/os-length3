@@ -751,7 +751,7 @@ static U32 declarations(void){
 }
 
 enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE,A_MEMBER,A_PAIR,A_CAST,A_CONST64,
-       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED,A_BYTE_OFFSET };
+       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED,A_BYTE_OFFSET,A_CLZLL };
 typedef struct {U32 kind,ty,op,ast1,ast2,ast3,value,narg,args[LIM_ARGS];} N;
 static N ast[LIM_AST];
 static U32 na;
@@ -846,7 +846,7 @@ static U32 unary(Build*);
  * in the upper half. Not a claim about a separate routine or a merge. */
 static int establishes_eax(U32 kind){
     switch(kind){
-    case A_CAST:case A_WIDTH_CAST:case A_CTZ:case A_CONST:case A_VAR:case A_INDEX:case A_DATA:case A_MEMBER:
+    case A_CAST:case A_WIDTH_CAST:case A_CTZ:case A_CLZLL:case A_CONST:case A_VAR:case A_INDEX:case A_DATA:case A_MEMBER:
     case A_UNARY:case A_BINARY:case A_CHANGE:case A_BYTE_INDEX:return 1;
     default:return 0;
     }
@@ -883,17 +883,19 @@ static U32 pair_values(Build*x,U32 ty){
     need('}',"expected closing pair initializer brace");
     return op_ast(A_PAIR,0,ty,a,b,0);
 }
-static U32 ctz_argument(Build*x,U32 name){
+static U32 bit_count_argument(Build*x,U32 name,U32 kind){
     const U32 child=cur()==')'?0:expression(x,1);
     if(errmsg)return 0;
     if(!child||cur()==','){
-        fail(tok[name].offset,"__builtin_ctz requires exactly one argument");return 0;
+        fail(tok[name].offset,kind==A_CTZ?"__builtin_ctz requires exactly one argument":
+                                         "__builtin_clzll requires exactly one argument");return 0;
     }
     if(!take(')')){fail(tok[pos].offset,"expected ) after builtin argument");return 0;}
     if(!value_integer(ast[child].ty)){
-        fail(tok[name].offset,"__builtin_ctz requires an integer argument");return 0;
+        fail(tok[name].offset,kind==A_CTZ?"__builtin_ctz requires an integer argument":
+                                         "__builtin_clzll requires an integer argument");return 0;
     }
-    return op_ast(A_CTZ,0,TY_INT,child,0,0);
+    return op_ast(kind,0,TY_INT,child,0,0);
 }
 static const char copy_destination[]="fixed byte copy requires & of a mutable unsigned long local";
 static const char copy_discard[]="fixed byte copy requires a discarded expression statement";
@@ -975,11 +977,12 @@ static U32 primary(Build*x){
                 const U8 *text=source+name->offset;
                 const U32 intrinsic=
                     name->len==sizeof "__builtin_ctz"-1u&&word_equal(text,"__builtin_ctz",name->len)?A_CTZ:
-                    name->len==sizeof "__builtin_memcpy"-1u&&word_equal(text,"__builtin_memcpy",name->len)?A_COPY_FIXED:0;
+                    name->len==sizeof "__builtin_memcpy"-1u&&word_equal(text,"__builtin_memcpy",name->len)?A_COPY_FIXED:
+                    name->len==sizeof "__builtin_clzll"-1u&&word_equal(text,"__builtin_clzll",name->len)?A_CLZLL:0;
                 if(!intrinsic||finddata(k)>=0||alias_type(k)!=NO_TYPE||enum_value(k,0)){
                     fail(name->offset,"unknown function");return 0;
                 }
-                n=intrinsic==A_CTZ?ctz_argument(x,k):copy_arguments(x,k);
+                n=intrinsic==A_COPY_FIXED?copy_arguments(x,k):bit_count_argument(x,k,intrinsic);
                 if(!n)return 0;
             }else{
                 /* The declaration pass already found this Fn, but
@@ -1103,7 +1106,14 @@ static U32 expression_in(Build*x,U32 min,U32 formal){
         if(k=='?'){
             integer_scalar(n);
             U32 a=expression(x,1);need(':',"expected : in conditional");U32 b=expression(x,p);
-            integer32(a);integer32(b);n=op_ast(A_CHOICE,k,convert(ast[a].ty,ast[b].ty),n,a,b);continue;
+            const U32 left=ast[a].ty,right=ast[b].ty;
+            /* The selected value uses the common type of both
+             * arms, not the width or signedness of the control.
+             * LOWER-BOUND.md, Backward byte search and scalar operations. */
+            const int wide=(wide_integer(left)||wide_integer(right))&&
+                           !errmsg&&a&&b&&value_integer(left)&&value_integer(right);
+            if(!wide){integer32(a);integer32(b);}
+            n=op_ast(A_CHOICE,k,wide?usual_integer_type(left,right):convert(left,right),n,a,b);continue;
         }
         U32 b=expression(x,p+(p!=1));
         if(p==1){
@@ -1121,7 +1131,7 @@ static U32 expression_in(Build*x,U32 min,U32 formal){
             if(n&&common)ast[n].value=common;
         }else{
             const U32 left=ast[n].ty,right=ast[b].ty;
-            if(!errmsg&&n&&b&&k=='+'&&left==formal&&right==TY_UINT&&
+            if(!errmsg&&n&&b&&k=='+'&&left==formal&&(right==TY_UINT||right==TY_LONG)&&
                (formal==TY_PCONST_UCHAR||formal==TY_PUCHAR)&&
                ast[n].kind==A_VAR&&ast[n].value<x->f->nparam){
                 const U32 end=cur();
@@ -1406,29 +1416,41 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         return;
     case A_BYTE_OFFSET:
         /* The index may call; then add the immutable full home
-         * to its canonical unsigned value in one instruction.
+         * to the zero-extended word or full signed long in one
+         * instruction. Only same-array source additions are defined.
          * LOWER-BOUND.md, Borrowed byte offsets at calls. */
         emit_as(x,b,a,TY_ULONG,depth+1,0);
         if(!errmsg){op3(b,0x48,0x03,0x85);le32(b,x->v[n->value].offset);}
         return;
     case A_COPY_FIXED:fail(tok[c].offset,copy_discard);return;
     case A_CALL:call(x,b,n,depth);return;
-    case A_CTZ:
-        /* On the nonzero unsigned-word domain, baseline BSF needs
-         * only EAX and returns a canonical int; no separate projection
-         * or runtime call. LOWER-BOUND.md, Unsigned-word trailing zeros. */
-        emit_as(x,b,a,TY_UINT,depth+1,0);
-        if(!errmsg)op3(b,0x0f,0xbc,0xc0);
+    case A_CTZ:case A_CLZLL:{
+        const int leading=n->kind==A_CLZLL;
+        emit_as(x,b,a,leading?TY_ULLONG:TY_UINT,depth+1,0);
+        if(errmsg)return;
+        /* On nonzero inputs, BSF32 already returns a canonical int.
+         * BSR64 returns an index m in [0,63] in full RAX, so XOR AL
+         * changes only the low six bits to 63-m. No LZCNT or helper.
+         * LOWER-BOUND.md, Backward byte search and scalar operations. */
+        if(leading){op4(b,0x48,0x0f,0xbd,0xc0);op2(b,0x34,0x3f);}
+        else op3(b,0x0f,0xbc,0xc0);
         return;
+    }
     case A_UNARY:
         emit(x,b,a,depth+1);
         if(k=='!'){test_zero(b,ast[a].ty);boolcc(b,0x94);}
         else word_op(b,0xf7,k=='-'?0xd8:0xd0,wide_integer(n->ty));
         return;
     case A_CHOICE:{
+        const int wide=wide_integer(n->ty);
         emit(x,b,a,depth+1);U32 otherwise=jump_if(b,0x84,ast[a].ty);
-        emit(x,b,c,depth+1);U32 end=jump(b);
-        branch_to(b,otherwise,b->n);emit(x,b,n->ast3,depth+1);
+        /* Convert in each selected edge, not before the fork or
+         * after losing the source type at the merge. Keep dword
+         * joins unchanged. LOWER-BOUND.md, Backward byte search and scalar operations. */
+        if(wide)emit_as(x,b,c,n->ty,depth+1,0);else emit(x,b,c,depth+1);
+        U32 end=jump(b);
+        branch_to(b,otherwise,b->n);
+        if(wide)emit_as(x,b,n->ast3,n->ty,depth+1,0);else emit(x,b,n->ast3,depth+1);
         branch_to(b,end,b->n);return;
     }
     case A_BINARY:{
