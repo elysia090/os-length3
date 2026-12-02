@@ -291,7 +291,7 @@ assert text(simple)[3]['info']==3 and list(text(simple)[2])==['f']
 # as before. Accepted headers followed by body/use errors get the
 # same semantic token as their old explicit-inline twins.
 headers=[
- ('data','@static int x=1;int f(void){return x;}',0),
+ # File-scope scalar data is replayed against the exact historical input in static_data.py.
  ('arrays','@static int x[3];int f(void){return 1;}',0),
  ('prototype','@static int f(int x);',0),
  ('preferred-conflict','int f(void);@static int f(void){return 1;}',1),

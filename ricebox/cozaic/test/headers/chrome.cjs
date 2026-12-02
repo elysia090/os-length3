@@ -1470,6 +1470,67 @@ async function main(){
    const record=JSON.parse(fs.readFileSync(p.join(staticDefinitions,'native.json'),'utf8'));
    results.staticDefinitions={...record,workerLinked:true,heldAcrossRejectAndRestore:true};
   }
+  const staticData=process.env.STATIC_DATA_ORACLE_ARTIFACTS;
+  if(staticData){
+   const {cases,replay}=preprocessingCases(staticData),byName=new Map(cases.map(c=>[c.name,c])),objects=new Map();
+   const original=await replay(byName.get('quoted'),true);
+   for(const c of cases){
+    const r=await replay(c);
+    if(!r.owned)continue;
+    const obj=p.join(out,'static-data-'+c.name+'.o');
+    fs.writeFileSync(obj,Buffer.from(r.owned));
+    objects.set(c.name,obj);
+   }
+   const restored=await replay(byName.get('quoted'));
+   const held=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+   if(!held.equals(Buffer.from(original.owned))||!held.equals(Buffer.from(restored.owned))||
+      held.equals(fs.readFileSync(objects.get('edited')))||original.text!==restored.text)
+    throw Error('static data edit or reject left stale object ownership');
+   const raw=JSON.parse(fs.readFileSync(p.join(staticData,'raw.json'),'utf8'));
+   const late=fs.readFileSync(p.join(staticData,'serialize-over.c'),'utf8');
+   const checks=await page.evaluate(async({valid,rows,late})=>{
+    const e=(await WebAssembly.instantiateStreaming(fetch('/cozaic.wasm'))).instance.exports;
+    const view=e.memory.buffer,mem=new Uint8Array(view),enc=new TextEncoder(),dec=new TextDecoder();
+    const input=e.compiler_input(),output=e.compiler_output(),capacity=512*1024;
+    const compile=s=>{const b=enc.encode(s);mem.set(b,input);return e.compiler_run(b.length);};
+    const n=compile(valid),owned=mem.slice(output,output+capacity);
+    if(!n||e.compiler_error())throw Error('initial static data raw object');
+    for(const row of rows){
+     if(compile(row.source)||!e.compiler_error()||e.compiler_error_at()!==row.offset||
+        !owned.every((v,i)=>v===mem[output+i]))throw Error('raw static data refusal/ownership '+row.name);
+     const p=e.compiler_error(),reason=dec.decode(mem.subarray(p,mem.indexOf(0,p)));
+     if(reason!==row.why)throw Error(row.name+' diagnostic '+reason);
+    }
+    if(compile(valid)!==n||e.compiler_error()||view!==e.memory.buffer||
+       input!==e.compiler_input()||output!==e.compiler_output()||
+       !owned.every((v,i)=>v===mem[output+i]))throw Error('raw reused static data state');
+    if(compile(late)||!e.compiler_error()||e.compiler_error_at())
+     throw Error('static data late serialization must fail without object');
+    const diag=e.compiler_error(),reason=dec.decode(mem.subarray(diag,mem.indexOf(0,diag)));
+    if(reason!=='module exceeds output capacity')throw Error(reason);
+    const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',mem.subarray(output,output+capacity)));
+    const prefix=[...bytes].map(v=>v.toString(16).padStart(2,'0')).join('');
+    if(compile(valid)!==n||e.compiler_error()||view!==e.memory.buffer||
+       !owned.subarray(0,n).every((v,i)=>v===mem[output+i]))
+     throw Error('static data raw object not restored after late failure');
+    return {rows:rows.length,pages:view.byteLength/65536,bytes:capacity,prefix};
+   },{valid:fs.readFileSync(p.join(staticData,'quoted','unit.i'),'utf8'),rows:raw,late});
+   if(checks.prefix!==h(fs.readFileSync(p.join(staticData,'serialize-prefix.bin'))))
+    throw Error('static data serializer prefix differs from independent native model');
+   const links=JSON.parse(fs.readFileSync(p.join(staticData,'links.json'),'utf8'));
+   for(const {names,parts,driver,pie,status=0,args=[]} of links){
+    const exe=p.join(out,'static-data-linked');
+    cp.execFileSync(process.env.CC||'cc',['-'+pie,p.join(staticData,'driver'+driver+'.o'),
+       ...names.map((n,i)=>!parts||parts[i]==='unit.o'?objects.get(n):p.join(staticData,n,parts[i])),
+       '-o',exe]);
+    const r=cp.spawnSync(exe,args,{timeout:10000});
+    const want=status?Buffer.alloc(0):fs.readFileSync(p.join(staticData,'expected.stdout'));
+    if(r.status!==status||!r.stdout.equals(want)||r.stderr.length)
+     throw Error('linked static data: '+names.join(',')+' '+r.status);
+   }
+   results.staticData={...JSON.parse(fs.readFileSync(p.join(staticData,'native.json'),'utf8')),
+                       workerLinks:links.length,rawReuse:checks};
+  }
   const pointerCarrier=process.env.POINTER_CARRIER_ORACLE_ARTIFACTS;
   if(pointerCarrier){
    const {cases,replay}=preprocessingCases(pointerCarrier), byName=new Map(cases.map(x=>[x.name,x]));

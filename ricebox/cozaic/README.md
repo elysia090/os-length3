@@ -212,6 +212,10 @@ python3 ricebox/cozaic/test/headers/borrowed_callbacks.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-callbacks/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
   --results "$out/borrowed-callbacks"
+python3 ricebox/cozaic/test/headers/static_data.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-static-data/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
+  --results "$out/static-data"
 python3 ricebox/cozaic/test/headers/ld64_copy.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-ld64-copy/cozaic \
   --ld32-baseline /path/to/pre-ld32-copy/cozaic \
@@ -254,6 +258,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   PLAIN_CHAR_ORACLE_ARTIFACTS="$out/plain-char" \
   SLEN_ORACLE_ARTIFACTS="$out/slen" STRING_ARGUMENT_ORACLE_ARTIFACTS="$out/string-arguments" \
   BORROWED_CALLBACK_ORACLE_ARTIFACTS="$out/borrowed-callbacks" \
+  STATIC_DATA_ORACLE_ARTIFACTS="$out/static-data" \
   LD64_COPY_ORACLE_ARTIFACTS="$out/ld64-copy" \
   LP64_LONG_LONG_ORACLE_ARTIFACTS="$out/lp64-long-long" \
   LP64_UNARY_ORACLE_ARTIFACTS="$out/lp64-unary-sign" \
@@ -902,3 +907,18 @@ The narrow `-E -P` mode emits preprocessed source from the same state
 machine with the same ordered `-D` and `-U` options. Its standard-input form requires
 `-x c -`; standard input cannot request other files. This promise covers
 the admitted tokens, not GCC's exact whitespace or unimplemented directives.
+
+### File-scope private dword data
+
+An exact mutable file-scope `static int` or `static unsigned int`,
+including a visible scalar typedef of the same type, has one local
+object in `.data`. An uninitialized tentative form starts at zero;
+repeated compatible tentatives keep the same object, and at most one
+explicit initializer supplies its value. Initializers use the existing
+scalar constant subset. Uses have ordinary local shadowing and require
+a preceding declaration. The supported declarations do not combine
+different linkage spellings or allow static const, arrays, function
+prototypes, wider data or a general C initializer. The generated ELF
+symbol is local; the incumbent public GOT and readonly paths are
+unchanged. See
+[File-scope private dword data](LOWER-BOUND.md#file-scope-private-dword-data).

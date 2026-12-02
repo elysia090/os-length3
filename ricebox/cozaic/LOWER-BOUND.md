@@ -7135,3 +7135,65 @@ callbacks and rechecks observable prefix/byte/order effects, typed
 rank, ordinal and high-width pressure, cap and first diagnostics,
 owned bytes and old artifact equality. No claim of whole Otter,
 words_of, all C4 or elapsed gains.
+
+## File-scope private dword data
+
+The real LP64 truth calibration has `static unsigned int trace;`
+and six unchanged effect producers; the Otter witness retains the
+actual `ja`, `screen` and `width` declarations and range-clamp
+statement in an authored bounded state adapter. Neither fixture
+establishes arbitrary C storage declarations or a complete Otter build.
+
+**Declaration state.** Work in the current one-row-per-spelling,
+whole-translation-unit parse/body-lowering model. A public declaration
+or definition, and a private tentative or explicit definition, are
+observably distinct: they determine the section, binding and whether
+another definition is still permitted. A row with and one without an
+explicit zero agree on value bytes yet differ on a following explicit
+initializer. These four states require two information bits in this
+model. Reuse the existing Data definition field. Its first ordinal
+survives repeated tentatives and explicit initialization. A later private
+name, including one matching a compiler intrinsic, is not visible to
+an earlier body occurrence. Keep the incumbent public veto and
+ordinary lookup paths. Reusing the compiler writes the full new Data
+row before use, without a separate visibility cache.
+
+**Owned bytes and binding.** The current `.data` PROGBITS serializer
+writes the four little-endian value bytes once. A fresh tentative
+contributes four logical zero bytes; a repeated one does not reset a
+previous value or reserve another row. A defined `STB_LOCAL|STT_OBJECT`
+of size four identifies its section offset. Local functions and
+objects precede the optional local literal section symbol and all
+globals, with `sh_info` at the first global. A separate translation
+unit with a same-named exported object cannot interpose. This is not
+a global ELF-size or materialization bound: NOBITS, elimination and
+other compiler layouts are outside the choice.
+
+**Target operations.** A private dword can change between uses.
+Two valid states with distinct bits must be distinguishable by a
+value read, regardless of initialization. In the incumbent EAX
+result scalar target model, one `mov eax,[rip+disp32]` performs the
+data observation without a GOT load or temporary. For an lvalue
+consumer, one `lea rdx,[rip+disp32]` obtains the storage address.
+The existing consumer uses it for the read, assignment or effect;
+LEA does not observe the object bytes. For a named local object the
+ELF `R_X86_64_PC32` addend is −4: `S−4−P` plus machine RIP `P+4`
+gives its address `S`. The literal section addend remains `d−4`.
+Private function same-.text backpatch and public GOT are distinct.
+These are scoped emitted operations, not general instruction/byte,
+compiler-side work or elapsed minima.
+
+Replay `test/headers/static_data.py` with the pinned release
+GCC/Make and Clang tokenizer, and its manifest in the ordinary
+Chrome Worker gate. It checks symbol/section/relocation roles,
+private and exported same-name translation-unit identities, a
+defined initializer mutation, mixed typed links incl. PIE/no-PIE,
+exact old consumer and former refusal, physical errors, held
+outputs and selective Make edit/revert. No broad ABI, hosted C17
+closure, or browser execution of generated x86-64 ELF is claimed.
+
+The unchanged Otter function witness moves from the static declaration
+refusal to its independent pointer result refusal; it publishes no
+object. Early failures preserve the old raw output span. An independent
+serializer-overflow model checks the exact partial prefix for valid
+private-dword source, but this late failure has no published object.

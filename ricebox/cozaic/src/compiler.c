@@ -493,9 +493,12 @@ typedef struct {
     U32 start,code_end,used;
 } Fn;
 static Fn fn[LIM_FN];
+enum { DATA_DECLARED, DATA_DEFINED, DATA_LOCAL_ZERO, DATA_LOCAL_VALUE };
 typedef struct { U32 name,ty,value,offset; int readonly,defined,used; } Data;
 static Data data[LIM_DATA];
 static U32 nd;
+static int local_data(const Data*d){return d->defined>=DATA_LOCAL_ZERO;}
+static int later_local_data(const Data*d,U32 at){return local_data(d)&&d->name>=at;}
 
 typedef struct {U32 name,bits,bucket;} Enumerator;
 static Enumerator enumerators[LIM_ENUM];
@@ -553,7 +556,7 @@ static int finddata(U32 name){
     for(U32 i=0;i<nd;i++)if(names(name,data[i].name))return (int)i;
     return -1;
 }
-static void data_decl(U32 name,U32 ty,int readonly,int ext){
+static void data_decl(U32 name,U32 ty,int readonly,int ext,int local,U32 *nlocal){
     if(alias_type(name)!=NO_TYPE){fail(tok[name].offset,"typedef conflicts with an ordinary declaration");return;}
     if(enum_value(name,0)){fail(tok[name].offset,"enumerator conflicts with an ordinary declaration");return;}
     if(ty>TY_UINT||findfn(name)>=0){
@@ -563,12 +566,20 @@ static void data_decl(U32 name,U32 ty,int readonly,int ext){
     if(prior<0){
         if(nd>=LIM_DATA){fail(tok[name].offset,"too many global scalar symbols");return;}
         prior=(int)nd++;
-        data[prior]=(Data){.name=name,.ty=ty,.readonly=readonly};
+        data[prior]=(Data){.name=name,.ty=ty,.readonly=readonly,
+                           .defined=local?DATA_LOCAL_ZERO:DATA_DECLARED};
+        *nlocal+=(U32)local;
     }
     Data *d=data+prior;
+    if(local!=local_data(d)){fail(tok[name].offset,"conflicting scalar data linkage");return;}
     if(d->ty!=ty||d->readonly!=readonly){fail(tok[name].offset,"conflicting scalar data type");return;}
-    if(ext&&take(';'))return;
-    if(d->defined){fail(tok[name].offset,"duplicate scalar data definition");return;}
+    /* A later tentative declaration does not reset an initializer.
+     * The first row keeps its source visibility and four zero bytes
+     * until a successful explicit definition. See LOWER-BOUND.md. */
+    if((ext||local)&&take(';'))return;
+    if(d->defined&&d->defined!=DATA_LOCAL_ZERO){
+        fail(tok[name].offset,"duplicate scalar data definition");return;
+    }
     need('=',"scalar data definitions require explicit literal initialization");
     if(errmsg)return;
     int minus=take('-');if(!minus)take('+');
@@ -578,7 +589,7 @@ static void data_decl(U32 name,U32 ty,int readonly,int ext){
     need(';',"expected ; after scalar data");
     if(errmsg)return;
     d->value=minus?0u-bits:bits;
-    d->defined=1;
+    d->defined=local?DATA_LOCAL_VALUE:DATA_DEFINED;
 }
 static void bind_alias(U32 name,U32 ty){
     const U32 old=alias_type(name);
@@ -740,8 +751,11 @@ static U32 declarations(void){
             fail(tok[type_at].offset,narrow_decl);goto reject_head;
         }
         if(!take('(')){
-            if(local){fail(tok[name].offset,"static inline requires a function definition");goto reject_head;}
-            data_decl(name,ty,readonly,ext);continue;
+            if(local&&(tok[type_at-1].kind!=T_STATIC||ty>TY_UINT||main_name(name)||
+                       (cur()!=';'&&cur()!='='))){
+                fail(tok[name].offset,"static inline requires a function definition");goto reject_head;
+            }
+            data_decl(name,ty,readonly,ext,local,&nlocal);continue;
         }
         if(local){
             if(ty!=TY_VOID&&ty!=TY_U16&&!value_integer(ty)){
@@ -1126,7 +1140,9 @@ static U32 primary(Build*x,int statement_root){
                     name->len==sizeof "__builtin_ctz"-1u&&word_equal(text,"__builtin_ctz",name->len)?A_CTZ:
                     name->len==sizeof "__builtin_memcpy"-1u&&word_equal(text,"__builtin_memcpy",name->len)?A_COPY_FIXED:
                     long_bit_count(name->len,text);
-                if(!intrinsic||finddata(k)>=0||alias_type(k)!=NO_TYPE||enum_value(k,0)){
+                const int object=intrinsic?finddata(k):-1;
+                if(!intrinsic||(object>=0&&!later_local_data(data+object,k))||
+                   alias_type(k)!=NO_TYPE||enum_value(k,0)){
                     fail(name->offset,"unknown function");return 0;
                 }
                 n=intrinsic==A_COPY_FIXED?copy_arguments(x,k):bit_count_argument(x,k,intrinsic);
@@ -1155,6 +1171,9 @@ static U32 primary(Build*x,int statement_root){
                 else{
                     int g=finddata(k);
                     if(g<0){fail(tok[k].offset,"unknown variable");return 0;}
+                    if(later_local_data(data+g,k)){
+                        fail(tok[k].offset,"static scalar data is not yet visible");return 0;
+                    }
                     n=leaf(A_DATA,data[g].ty,(U32)g);
                 }
             }else{
@@ -1354,7 +1373,7 @@ static U32 expression_in(Build*x,U32 min,U32 context){
 /* Machine bytes emitted here are target x86-64, not compiler-host instructions.
  * Temporaries are words on the run-time stack, counted separately from fixed
  * frame bytes. Scalars use EAX or RAX by width; RDX is an lvalue address. */
-enum { REF_LOCAL_CALL=0, REL_PC32_LITERAL=2, REL_PLT32=4, REL_GOTPCREL=9 };
+enum { REF_LOCAL_CALL=0, REF_STATIC_DATA=1, REL_PC32_LITERAL=2, REL_PLT32=4, REL_GOTPCREL=9 };
 typedef struct {U32 address,index,kind;} Rel;
 static Rel rel[LIM_RELOC];
 static U32 nr,local_tail,literal_head;
@@ -1536,8 +1555,15 @@ static void address(Build*x,Buf*b,U32 id,U32 depth){
         return;
     }
     if(n->kind==A_DATA){
-        op3(b,0x48,0x8b,0x15); /* mov rdx,[rip+disp32] to obtain global address */
-        emit_ref(b,n->value,REL_GOTPCREL);data[n->value].used=1;return;
+        Data *d=data+n->value;
+        if(local_data(d)){
+            op3(b,0x48,0x8d,0x15); /* lea rdx,[rip+disp32] in this object */
+            emit_ref(b,n->value,REF_STATIC_DATA);
+        }else{
+            op3(b,0x48,0x8b,0x15); /* mov rdx,[rip+disp32] to obtain global address */
+            emit_ref(b,n->value,REL_GOTPCREL);d->used=1;
+        }
+        return;
     }
     const Var*v=&x->v[n->value];
     if(n->kind==A_INDEX){emit(x,b,n->ast1,depth+1);op4(b,0x48,0x8d,0x94,0x85);}
@@ -1624,7 +1650,14 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         emit(x,b,a,depth+1);op2(b,0x89,0xc0);push(x,b,0);
         emit(x,b,c,depth+1);op4(b,0x48,0xc1,0xe0,32);
         pop(x,b,1);op3(b,0x48,0x09,0xc8);return;
-    case A_INDEX:case A_DATA:address(x,b,id,depth);op2(b,0x8b,0x02);return;
+    case A_DATA:
+        if(local_data(data+n->value)){
+            /* One m32 value observation, no address-table load.
+             * LOWER-BOUND.md, File-scope private dword data. */
+            op2(b,0x8b,0x05);emit_ref(b,n->value,REF_STATIC_DATA);return;
+        }
+        /* fall through */
+    case A_INDEX:address(x,b,id,depth);op2(b,0x8b,0x02);return;
     case A_CHAR_BYTE:
         /* One full home load, then one signed byte into EAX.
          * No wider read or unsigned byte range assumption.
@@ -2110,12 +2143,15 @@ static U32 build_elf(U32 nlocal){
         {N_SHSTR,3,0,0,0,0,0,1,0},
     };
     U32 fi[LIM_FN]={0},fo[LIM_FN]={0},di[LIM_DATA]={0},dso[LIM_DATA]={0},nsym=first_global,ns=1;
-    for(U32 i=0,local=2;i<nf;i++)if(fn[i].definition||fn[i].used){
+    U32 local=2;
+    for(U32 i=0;i<nf;i++)if(fn[i].definition||fn[i].used){
         fi[i]=fn[i].definition==FN_LOCAL_DEF?local++:nsym++;
         fo[i]=ns;ns+=tok[fn[i].name].len+1u;
     }
+    const U32 file_objects=local;
     for(U32 i=0;i<nd;i++)if(data[i].defined||data[i].used){
-        di[i]=nsym++;dso[i]=ns;ns+=tok[data[i].name].len+1u;
+        di[i]=local_data(data+i)?local++:nsym++;
+        dso[i]=ns;ns+=tok[data[i].name].len+1u;
     }
     bytes(&b,(const U8[]){0x7f,'E','L','F',2,1,1,0,0,0,0,0,0,0,0,0},16);
     le16(&b,1);le16(&b,62);le32(&b,1);le64(&b,0);le64(&b,0);
@@ -2130,17 +2166,22 @@ static U32 build_elf(U32 nlocal){
         const Rel*r=rel+i;
         const int literal=r->kind==REL_PC32_LITERAL;
         const U32 index=literal?literal_sym:r->kind==REL_PLT32?fi[r->index]:di[r->index];
-        le64(&b,r->address);le64(&b,(U64)index<<32|r->kind);
-        /* A=d-4 and RIP=P+4 yields the local section plus d. */
+        const U32 kind=r->kind==REF_STATIC_DATA?REL_PC32_LITERAL:r->kind;
+        le64(&b,r->address);le64(&b,(U64)index<<32|kind);
+        /* A=d-4 is a section-relative literal, A=-4 a named object. */
         le64(&b,(literal?(U64)tok[r->index].value:0u)-4u);
     }
     s[SH_RELA].size=b.n-s[SH_RELA].offset;
     align(&b,8u);s[SH_SYM].offset=b.n;
     symbol(&b,0,0,SH_NULL,0,0);symbol(&b,0,3,SH_TEXT,0,0);
     /* Symbol order is by binding, not the order of name bytes. */
-    if(nlocal)for(U32 i=0;i<nf&&!errmsg;i++)if(fn[i].definition==FN_LOCAL_DEF){
+    if(file_objects!=2u)for(U32 i=0;i<nf&&!errmsg;i++)if(fn[i].definition==FN_LOCAL_DEF){
         const Fn*f=fn+i;
         symbol(&b,fo[i],0x02,SH_TEXT,f->start,f->code_end-f->start);
+    }
+    if(local!=file_objects)for(U32 i=0;i<nd&&!errmsg;i++)if(di[i]&&di[i]<literal_sym){
+        const Data*d=data+i;
+        symbol(&b,dso[i],0x01,SH_DATA,d->offset,4);
     }
     if(has_literals&&!errmsg)symbol(&b,0,3,SH_RODATA,0,0);
     for(U32 i=0;i<nf&&!errmsg;i++)if(fi[i]>=first_global){
@@ -2148,7 +2189,7 @@ static U32 build_elf(U32 nlocal){
         symbol(&b,fo[i],0x12,f->definition?SH_TEXT:SH_NULL,
                f->definition?f->start:0,f->definition?f->code_end-f->start:0);
     }
-    for(U32 i=0;i<nd&&!errmsg;i++)if(di[i]){
+    for(U32 i=0;i<nd&&!errmsg;i++)if(di[i]>=first_global){
         const Data*d=data+i;
         symbol(&b,dso[i],0x11,d->defined?(d->readonly?SH_RODATA:SH_DATA):SH_NULL,
                d->defined?d->offset:0,d->defined?4u:0);
