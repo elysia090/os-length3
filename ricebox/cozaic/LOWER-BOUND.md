@@ -6697,3 +6697,129 @@ The generic emitter's Wasm body size stays 3000 B; the
 discarded-statement body 1022→1285 B contains the new
 single-step byte emission. These are static compiler
 sizes, distinct from source-machine operations or timings.
+
+## Plain-char reads and discarded increments
+
+The test compiles the 178-byte `same` extraction from
+`ricebox/toolchain/word.h`, with only a typed public test
+wrapper. The old compiler refused its first star at 2:10;
+a scratch-only read-call stand-in reaches the other blocker,
+pointer postincrement. Neither the stand-in nor a source
+rewrite is used to build the authentic object.
+
+**A demanded signed byte.** A direct `*ID` can read only a
+named formal of exact `const char *` type, using the current
+scope and one byte. Check the live identifier before its
+successor and do not accept a postfix prefix such as `*p++`
+or `*p[i]`. This path produces a promoted `int` for already
+admitted integer value contexts, not a char lvalue, pointer,
+addressable object, bare discarded read or new narrow ABI.
+Grouped or unary-plus forms of a bare discarded read remain
+rejected. In this x86-64 signed-char profile, byte b means
+b below 128 and b−256 otherwise; zero-extended data would
+look equivalent in `same`'s truth/equality but not in the
+signed-value checks. Writing all of EAX leaves the high half of RAX
+zero; a real long conversion of this int still needs the
+ordinary signed extension. The old unsigned-byte nonnegative
+rule does not apply here. Explicit unsigned-int then long
+views retain their projected unsigned bits.
+
+With the pointer only in its private RBP home and no cached
+address/data facts, distinguish two valid home values that
+select different arrays, and two possible data bytes at
+the same home. The selected scalar-accumulator construction
+must read the full home and then the chosen byte; one ordinary
+memory operand cannot indirect a loaded address by itself.
+The existing at-most-16 parameter/8-byte-alignment proof
+places each borrowed home at signed displacement −128…−8.
+`48 8b 45 disp8` and `0f be 00` do the two observations in
+seven bytes, yielding the signed byte in EAX. No wider
+pointee access or new scratch carrier. This is a fixed-state
+read bound; a register-held pointer, a separately demanded
+wide result, or a context observing only the zero predicate
+can have a different encoding (pinned GCC O2 uses such
+freedoms). It is not a global speed or byte-length claim.
+
+**A discarded binding effect.** Only direct `p++` on an exact
+named plain-char pointer parameter, as a complete ordinary
+statement item, updates the private by-value pointer home.
+All other uses, including inside value expressions and for
+init/condition/update, lack that context. The C postincrement
+result is discarded; only &A[q+1] replaces &A[q] in the
+binding on the defined same-array/one-past domain. The home
+cannot escape or be assigned during evaluation of any value
+expression, although a separate completed statement item
+can change it. A later read uses the current home; no data
+behind the pointer is written.
+
+A standalone postincrement can be followed by more of the
+same exact effect at commas, in source order, with a mandatory
+semicolon. No heterogeneous or value-producing comma list.
+The old fixed memcpy still requires its semicolon before
+emission; a fixed copy in a later step slot is rejected
+before calling its emitter. There is one shared home-step
+sink with the old for-update form. Its previously unused
+step immediate zero distinguishes the new implicit increment;
+old `+= 1` still emits the prior five-byte ADD.
+
+Two different live pointer states and a subsequent user of
+the new value distinguish omitting the home observation or
+update, and 255→256 within an aligned live array distinguishes
+a low-byte-only change. For the specified current RBP home
+and no already materialized pointer, `48 ff 45 disp8` is a
+four-byte m64 INC, one ordinary logical home RMW. At the
+sixteenth parameter it really uses displacement byte 0x80.
+The adjacent INCs for two distinct homes follow the source
+order. No universal byte bound, physical traffic guarantee,
+or assertion that pure commuting or repeated updates could
+not be combined in another implementation.
+
+INC leaves CF unchanged, unlike ADD; this is harmless here.
+A `jump_if` emits its own adjacent TEST and Jcc; no step
+can occur between them. Fused negated-long statements still
+call that helper. SETcc, ternary and short-circuit flag
+consumers are inside the value expressions where the new
+effect cannot appear. The exiting loop and else edges jump
+unconditionally or recompute their condition. Each subsequent
+step itself does not use CF. The admitted C/ABI has no
+flag-as-value observation. The real object has INCs at
+0x5a/0x5e, an unconditional backedge to the new condition
+read, fresh TEST/JE at 0x20/0x22 and 0x52/0x54, and five actual
+signed one-byte reads. No live flag is carried across either step.
+
+**Equality and control checks.** Both actual input views are
+live NUL-terminated arrays. Equal nonzero bytes are consumed in
+pairs; either zero or the first mismatch stops the loop, and
+the final equality uses only the two then-current live bytes.
+An exactly one-byte empty array is valid. In a separate
+arbitrary, disjoint, byte-probe model, each unseen byte of
+an equal n-byte pair through its terminating zero can be
+altered (choose an allocation with a spare later zero),
+so 2(n+1) input observations are needed in that model.
+The existing unoptimized routine can repeat reads; neither
+full-loop optimality nor elapsed improvement is asserted.
+
+Pinned GCC and mixed typed links compare 6,438 defined
+string cases, all 256 signed bytes across 1,536 value/view
+checks, and 22 step/control traces with no invalid memory
+or nonstandard register assumptions. Native and the actual
+Chrome Worker return the same 1032-byte ELF (.text 194);
+64 preprocessed tokens match the GCC oracle. Make rebuilds
+only the edited header consumer and executable, and restores
+the original object; a valid same-length comparison edit
+is separately observed. See `test/headers/plain_char.py`
+and its existing worker integration in README. Tests keep
+the old unsigned read, fixed-copy and for `+= 1` objects
+exact, and replay the new diagnostics from an owned object.
+A narrow old test changes status only for its exact discarded CRLF
+`p++;` source; the exact old naked `*p;` stays refused at the now
+understood statement boundary. Both previous histories retain their
+source, diagnostic and held products.
+
+For the compiler itself, native .text is 138999→140407 B and .rodata
+21216→21312 B, with unchanged mutable state. The linked Wasm grows
+164385→165721 B; it retains 61 pages, 22 exports, no imports or
+memory growth. The discarded statement's prior inline ADD is now
+in the one shared step sink (linked Wasm 581 B, both encodings);
+the signed-read case is in value emission. These are static linked
+code measurements, not instruction execution counts or timings.

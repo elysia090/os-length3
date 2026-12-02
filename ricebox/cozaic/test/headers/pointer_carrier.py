@@ -17,11 +17,12 @@ from elfcheck import read_et_rel, section_bytes
 from words import decode_text
 
 p=argparse.ArgumentParser(description=__doc__)
-for name in ('compiler','baseline','local-baseline','uchar-baseline','mutable-baseline','reference-root','results'):
+for name in ('compiler','baseline','local-baseline','uchar-baseline','mutable-baseline',
+             'plain-baseline','reference-root','results'):
     p.add_argument('--'+name,required=True,type=Path)
 a=p.parse_args()
-cli,old,public_old,local_old,mutable_old,root,out=(getattr(a,k).resolve() for k in
-    ('compiler','baseline','local_baseline','uchar_baseline','mutable_baseline','reference_root','results'))
+cli,old,public_old,local_old,mutable_old,plain_old,root,out=(getattr(a,k).resolve() for k in
+    ('compiler','baseline','local_baseline','uchar_baseline','mutable_baseline','plain_baseline','reference_root','results'))
 out.mkdir(parents=True,exist_ok=True)
 env={**os.environ,'LC_ALL':'C','SOURCE_DATE_EPOCH':'1700000000'}
 for k in ('CPATH','C_INCLUDE_PATH','DEPENDENCIES_OUTPUT','MAKEFLAGS','MAKEFILES','MFLAGS',
@@ -81,10 +82,11 @@ def admit(name,files,*,modes=(0,),locate=None,reference_flags=(),shape=erase,sha
         assert read(d,'ref.d')==dep
     # Permute only the ABI carrier's source spelling in this old shape
     # reference. Never link it to an incompatible prototype.
-    carrier=d/'unlinked-carrier'
-    write(carrier,{k:shape(v) for k,v in files.items()})
-    run([shape_compiler,*opts],carrier,settings=strict)
-    assert read(d,'unit.o')==read(carrier,'unit.o') and read(carrier,'unit.d')==dep
+    if shape is not None:
+        carrier=d/'unlinked-carrier'
+        write(carrier,{k:shape(v) for k,v in files.items()})
+        run([shape_compiler,*opts],carrier,settings=strict)
+        assert read(d,'unit.o')==read(carrier,'unit.o') and read(carrier,'unit.d')==dep
     row=dict(name=name,inputs=list(files),pp='unit.i',object='unit.o')
     if locate:
         token,file,line,column=locate
@@ -354,7 +356,32 @@ def rejected(name,marked,reason,*,compiler=cli,exact_old=None,ref_reject=False):
     return files,dict(name=name,inputs=list(files),phase='object',
                       error=dict(file='bad.h',line=line,column=col,reason=reason))
 
+# The exact old CRLF pointer barriers now have two scoped outcomes.
+# Keep their actual previous diagnostics and held products before
+# using the same input in the current native/Worker corpus.
+plain_sources={
+    'postfix':'82def45c988e76669c6973a50df2e1748d4680a858103183e63531592b06e547',
+    'deref':'20b5d40d4f09001d53a3e84b7c31ce37bd829fb88b76b6d54b229b5e176eb898',
+}
 for name,marked,reason in unchanged+new:
+    if name in plain_sources:
+        files,row=rejected(name,marked,reason,compiler=plain_old)
+        d=out/name
+        assert sha(files['bad.h'])==plain_sources[name]
+        loc=row['error']
+        historical=f"bad.h:{loc['line']}:{loc['column']}: error: {reason}\n".encode()
+        write(d/'pre-plain-char',{**files,'unit.o':read(d,'unit.o'),'unit.d':read(d,'unit.d'),'old.err':historical})
+        if name=='postfix':
+            # This is a new effect, not the old unlinked integer-carrier
+            # shape. Check its actual full-home INC below instead.
+            admit(name,files,shape=None,reference_flags=('-Wno-unused-but-set-parameter',))
+            instructions(d,{0x12:'48ff45f8'},[])
+        else:
+            moved,new_row=rejected(name,marked.replace('@*p;','*p@;'),
+                                   'plain char read requires an integer value context')
+            assert moved==files
+            rows.append(new_row)
+        continue
     crossing=name=='unsigned-char'
     files,row=rejected(name,marked,reason,compiler=mutable_old if crossing else cli,
                        exact_old=old if (name,marked,reason) in unchanged else None,
@@ -710,7 +737,7 @@ uchar_result=dict(fixtures=len(rows)-uchar_rows,rejects=len(uchar_refusals)+2,hi
                   source=sha(uchar_original),object=sha(stock_obj),invocations=140,selectedCalls=28,
                   skips=112,fullLengthTags=7,distinctLiveHigh32=True,exactRawAliasTwins=True,
                   bothWrongValueControls=True,workerPlannedLinks=len(links)-uchar_links)
-record=dict(fixtures=start_rows,rejects=len(unchanged)+len(new)-1,
+record=dict(fixtures=start_rows,rejects=len(unchanged)+len(new)-2,
             exactOldRejections=len(unchanged)-1,mutablePrototypeAdmission=True,
             original=sha(source),object=sha(actual['original']),stack=sha(actual['stack']),
             rdx=64,registerStackPairs=256,scalarEffects=256,distinctLiveEqualBytes=True,

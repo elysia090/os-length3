@@ -751,7 +751,7 @@ static U32 declarations(void){
 }
 
 enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE,A_MEMBER,A_PAIR,A_CAST,A_CONST64,
-       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED,A_BYTE_OFFSET,A_CLZLL,A_BYTE_STEP };
+       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED,A_BYTE_OFFSET,A_CLZLL,A_BYTE_STEP,A_CHAR_BYTE };
 typedef struct {U32 kind,ty,op,ast1,ast2,ast3,value,narg,args[LIM_ARGS];} N;
 static N ast[LIM_AST];
 static U32 na;
@@ -839,16 +839,26 @@ static int writable(U32 n){
            (v->kind==A_DATA&&!data[v->value].readonly)||
            (v->kind==A_MEMBER&&ast[v->ast1].kind==A_VAR));
 }
-#define FOR_UPDATE_ROOT ((U32)-4) /* disjoint from call formal types */
+/* These contexts are disjoint from types and never inherited by operands. */
+#define FOR_UPDATE_ROOT ((U32)-4)
+#define POST_STEP_ROOT ((U32)-5)
 static U32 expression_in(Build*,U32,U32);
 static U32 expression(Build*x,U32 min){return expression_in(x,min,NO_TYPE);}
-static U32 unary(Build*);
+static U32 unary_in(Build*,int);
+static U32 unary(Build*x){return unary_in(x,0);}
+static int plain_char_param(Build*x,U32 slot){
+    return slot<x->f->nparam&&x->v[slot].ty==TY_PCONST_CHAR;
+}
+static U32 byte_step(U32 n,U32 imm){
+    ast[n].kind=A_BYTE_STEP;ast[n].ty=TY_VOID;ast[n].op=imm;
+    return n;
+}
 /* For a proven dword result, these producers also establish zero
  * in the upper half. Not a claim about a separate routine or a merge. */
 static int establishes_eax(U32 kind){
     switch(kind){
     case A_CAST:case A_WIDTH_CAST:case A_CTZ:case A_CLZLL:case A_CONST:case A_VAR:case A_INDEX:case A_DATA:case A_MEMBER:
-    case A_UNARY:case A_BINARY:case A_CHANGE:case A_BYTE_INDEX:return 1;
+    case A_UNARY:case A_BINARY:case A_CHANGE:case A_BYTE_INDEX:case A_CHAR_BYTE:return 1;
     default:return 0;
     }
 }
@@ -948,7 +958,7 @@ static U32 copy_arguments(Build*x,U32 name){
     if(n)ast[n].value=(U32)dst;
     return n;
 }
-static U32 primary(Build*x){
+static U32 primary(Build*x,int post_step){
     U32 n=0;
     const U32 kind=cur();
     if(kind=='('){
@@ -1056,14 +1066,35 @@ static U32 primary(Build*x){
         n=op_ast(A_MEMBER,0,p->scalar[which],n,0,0);ast[n].value=which*4u;
     }
     if(cur()==T_INC||cur()==T_DEC){
-        U32 k=pos++;
+        const U32 k=pos++;
+        /* No inherited context or lvalue/result from a discarded
+         * step. Zero distinguishes ++ from the old for += 1…127.
+         * LOWER-BOUND.md, Plain-char reads and discarded increments. */
+        if(post_step&&kind==T_ID&&tok[k].kind==T_INC&&!errmsg&&n&&ast[n].kind==A_VAR&&
+           !ast[n].op&&plain_char_param(x,ast[n].value)&&(cur()==','||cur()==';'))
+            return byte_step(n,0);
         if(!writable(n)||agg(ast[n].ty)){fail(tok[k].offset,"increment needs a writable scalar lvalue");return 0;}
         integer32(n);
         n=op_ast(A_CHANGE,tok[k].kind,ast[n].ty,n,0,0);ast[n].value=1;
     }
     return n;
 }
-static U32 unary(Build*x){
+static U32 char_byte(Build*x){
+    if(tok[pos+1].kind==T_ID){
+        /* Only a live ID licenses the second lookahead. Do not
+         * take a prefix of *p++, *p[i], or another postfix form.
+         * LOWER-BOUND.md, Plain-char reads and discarded increments. */
+        const U32 tail=tok[pos+2].kind;
+        if(tail!='('&&tail!='['&&tail!='.'&&tail!=T_INC&&tail!=T_DEC){
+            const int slot=varno(x,pos+1);
+            if(slot>=0&&plain_char_param(x,(U32)slot)){
+                pos+=2;return leaf(A_CHAR_BYTE,TY_INT,(U32)slot);
+            }
+        }
+    }
+    fail(tok[pos].offset,"unsupported or missing expression");return 0;
+}
+static U32 unary_in(Build*x,int post_step){
     if(++count_depth>LIM_DEPTH){fail(tok[pos].offset,"expression nesting too deep");--count_depth;return 0;}
     U32 k=cur(),n=0;
     if(k=='+'||k=='-'||k=='!'||k=='~'||k==T_INC||k==T_DEC){
@@ -1081,7 +1112,8 @@ static U32 unary(Build*x){
                 if(!errmsg&&writable(n))ast[n].op='+';
             }else n=op_ast(A_UNARY,k,k=='!'?TY_INT:ast[a].ty,a,0,0);
         }
-    }else n=primary(x);
+    }else if(k=='*')n=char_byte(x);
+    else n=primary(x,post_step);
     --count_depth;return n;
 }
 static U32 prec(U32 k){
@@ -1101,7 +1133,7 @@ static U32 prec(U32 k){
 static U32 expression_in(Build*x,U32 min,U32 context){
     if(errmsg)return 0;
     if(++count_depth>LIM_DEPTH){fail(tok[pos].offset,"expression nesting too deep");--count_depth;return 0;}
-    U32 n=unary(x);
+    U32 n=unary_in(x,context==POST_STEP_ROOT);
     while(!errmsg){
         U32 k=cur(),p=prec(k);if(!p||p<min)break;++pos;
         if(k=='?'){
@@ -1126,8 +1158,7 @@ static U32 expression_in(Build*x,U32 min,U32 context){
                 /* Reuse the named home, not a writable pointer
                  * value. This complete update item has no result.
                  * LOWER-BOUND.md, Sequenced for updates and borrowed steps. */
-                ast[n].kind=A_BYTE_STEP;ast[n].ty=TY_VOID;ast[n].op=ast[b].value;
-                break;
+                n=byte_step(n,ast[b].value);break;
             }
             if(!writable(n))fail(tok[pos].offset,"assignment needs a writable lvalue");
             if(agg(ty)&&k!='=')fail(tok[pos].offset,"compound assignment only for integers");
@@ -1228,6 +1259,10 @@ static void accumulator_load(Buf*b,U32 operand,U32 width,int sign){
     if(width==8u||sign)put(b,0x48);
     op2(b,sign?0x63:0x8b,operand);
 }
+/* Parameter homes come first. The signed short displacement
+ * bound applies only to the already checked parameter slots.
+ * LOWER-BOUND.md, Sequenced for updates and borrowed steps. */
+_Static_assert(LIM_ARGS*8u<=128u,"parameter homes fit a signed byte displacement");
 static void frame_store(Buf*b,U32 r,U32 disp,U32 width){
     scalar_store(b,r,0x85,width);le32(b,disp);
 }
@@ -1415,6 +1450,12 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         emit(x,b,c,depth+1);op4(b,0x48,0xc1,0xe0,32);
         pop(x,b,1);op3(b,0x48,0x09,0xc8);return;
     case A_INDEX:case A_DATA:address(x,b,id,depth);op2(b,0x8b,0x02);return;
+    case A_CHAR_BYTE:
+        /* One full home load, then one signed byte into EAX.
+         * No wider read or unsigned byte range assumption.
+         * LOWER-BOUND.md, Plain-char reads and discarded increments. */
+        op4(b,0x48,0x8b,0x45,x->v[n->value].offset);
+        op3(b,0x0f,0xbe,0x00);return;
     case A_BYTE_INDEX:
         /* Canonicalize the unsigned index before addressing. Its
          * evaluation may call out, so load the base afterwards.
@@ -1585,18 +1626,37 @@ static BranchTest condition(Build*x,Buf*b){
     emit(x,b,operand,(U32)invert);
     return (BranchTest){ast[operand].ty,invert?0x85u:0x84u};
 }
+static void emit_byte_step(Build*x,Buf*b,const N*step){
+    const U32 disp=x->v[step->value].offset;
+    /* One full home RMW, never a pointee access. INC flags are
+     * dead at this discarded boundary; condition branches test anew.
+     * LOWER-BOUND.md, Plain-char reads and discarded increments. */
+    if(!step->op)op4(b,0x48,0xff,0x45,disp);
+    else{op3(b,0x48,0x83,0x45);op2(b,disp,step->op);}
+}
 enum Discarded { DISCARD_STATEMENT, DISCARD_FOR_INIT, DISCARD_FOR_UPDATE };
 static void expr_stmt(Build*x,Buf*b,enum Discarded mode){
     const int statement_end=mode==DISCARD_STATEMENT;
-    na=0;const U32 n=expression_in(x,1,mode==DISCARD_FOR_UPDATE?FOR_UPDATE_ROOT:NO_TYPE);
+    const U32 root=statement_end?POST_STEP_ROOT:mode==DISCARD_FOR_UPDATE?FOR_UPDATE_ROOT:NO_TYPE;
+    na=0;U32 n=expression_in(x,1,root);
     if(n&&ast[n].kind==A_BYTE_STEP){
-        /* Parameter homes come first and occupy at most eight
-         * bytes each including alignment. A signed disp8 and the
-         * positive imm8 give one full home RMW, not a pointee access.
-         * LOWER-BOUND.md, Sequenced for updates and borrowed steps. */
-        _Static_assert(LIM_ARGS*8u<=128u,"parameter homes fit a signed byte displacement");
-        op3(b,0x48,0x83,0x45);op2(b,x->v[ast[n].value].offset,ast[n].op);
+        if(!statement_end){emit_byte_step(x,b,ast+n);return;}
+        while(!errmsg){
+            emit_byte_step(x,b,ast+n);
+            if(!take(',')){need(';',"expected ; after expression");break;}
+            const U32 start=pos;
+            na=0;n=expression_in(x,1,root);
+            /* Only more steps may enter this list. In particular,
+             * never dispatch a fixed copy as an item. */
+            if(!n||ast[n].kind!=A_BYTE_STEP){
+                fail(tok[start].offset,"expected discarded const char * postincrement");
+                break;
+            }
+        }
         return;
+    }
+    if(n&&ast[n].kind==A_CHAR_BYTE){
+        fail(tok[pos].offset,"plain char read requires an integer value context");return;
     }
     if(n&&ast[n].kind==A_COPY_FIXED){
         const N *effect=ast+n;

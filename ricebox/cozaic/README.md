@@ -179,6 +179,7 @@ python3 ricebox/cozaic/test/headers/pointer_carrier.py \
   --local-baseline /path/to/pre-local-pointer-carrier/cozaic \
   --uchar-baseline /path/to/pre-unsigned-char-pointer/cozaic \
   --mutable-baseline /path/to/pre-fixed-store/cozaic \
+  --plain-baseline /path/to/pre-plain-char/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/pointer-carrier"
 python3 ricebox/cozaic/test/headers/byte_index.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-byte-index/cozaic \
@@ -195,6 +196,10 @@ python3 ricebox/cozaic/test/headers/for_update.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-for-update/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
   --results "$out/for-update"
+python3 ricebox/cozaic/test/headers/plain_char.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-plain-char/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
+  --results "$out/plain-char"
 python3 ricebox/cozaic/test/headers/ld64_copy.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-ld64-copy/cozaic \
   --ld32-baseline /path/to/pre-ld32-copy/cozaic \
@@ -234,6 +239,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   BYTE_OFFSET_ORACLE_ARTIFACTS="$out/byte-offset" \
   LAST_SLASH_ORACLE_ARTIFACTS="$out/last-slash" \
   FOR_UPDATE_ORACLE_ARTIFACTS="$out/for-update" \
+  PLAIN_CHAR_ORACLE_ARTIFACTS="$out/plain-char" \
   LD64_COPY_ORACLE_ARTIFACTS="$out/ld64-copy" \
   LP64_LONG_LONG_ORACLE_ARTIFACTS="$out/lp64-long-long" \
   LP64_UNARY_ORACLE_ARTIFACTS="$out/lp64-unary-sign" \
@@ -424,10 +430,22 @@ A complete update item can advance a directly bound `const unsigned char *`
 parameter by an already resolved `int` or `unsigned int` constant leaf in
 1…127 using `+=`. It changes the private parameter binding, not the
 pointee. The caller must keep the resulting position in the same live
-array or at one-past, and provide any span used later. There is no
-pointer assignment in any value expression, initializer, or standalone
-statement. This closes the original `eq` and `eqi` bodies and their
-existing helpers, not all of `word.h`.
+array or at one-past, and provide any span used later. This is not
+a general assignment or pointer-valued expression. It closes the
+original `eq` and `eqi` bodies with their existing helpers, not all
+of `word.h`.
+
+A directly named `const char *` parameter supports `*p` as a
+promoted signed `int` value. It reads one live byte; plain char is
+signed on this target. No naked discarded read, writable or
+addressable byte, computed pointer, `*p++` or general indirection is
+added. In an ordinary discarded statement, direct `p++` may advance
+that private parameter binding by one position. A comma may join only
+more of these same postincrements, ending in a semicolon; it is not
+a general comma expression and cannot include a copy. Positions must
+stay within the same live array or at one-past, with no read at one-past.
+The unmodified `same` body then works with ordinary live NUL-terminated
+inputs, without requiring padding after the terminator.
 
 A directly named const unsigned-char pointer parameter can be read as
 a byte with an expression of type unsigned int inside square brackets.
@@ -435,8 +453,8 @@ The result is used only as the promoted int value (0–255), not a writable
 or addressable object. The caller must supply a live byte at the selected
 index, as in C; no bounds checks are added. The unchanged Ricebox
 `skip_class` definition links against a pinned GCC caller, including nested
-bracket classes and high bytes. Plain-char pointers remain forwarding
-only. A grouped or computed base, subscript writes and general
+bracket classes and high bytes. Plain-char pointers do not gain
+this subscript form. A grouped or computed base, subscript writes and general
 pointer/array subscripting are outside this slice.
 
 One fixed-width builtin effect accepts a pair of directly named
