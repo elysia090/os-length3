@@ -186,3 +186,52 @@ test('delegated proc-style snapshots are not ordinary resident File writes', () 
   assert.equal(string(special), 'status'); assert.equal(d.offset, 0);
   assert.equal(special.version, rev); assert.equal(counted.changes, changes);
 });
+
+test('two-entry writev imports the full table before file effects on fixed memory', () => {
+  const p = guest(), f = new File(), [fd] = opened(p, f);
+  const v = p.view, words: number[] = [];
+  const length = v.getBigInt64.bind(v), base = v.getBigUint64.bind(v);
+  v.getBigInt64 = (at, little) => { words.push(at - AT); return length(at, little); };
+  v.getBigUint64 = (at, little) => { words.push(at - AT); return base(at, little); };
+  const probes = (result: bigint, expected: number[]) => {
+    assert.equal(call(p, 20, fd, AT, 2), result);
+    assert.deepEqual(words.splice(0), expected);
+  };
+  p.bytes.set(enc.encode('xy'), END - 2);
+  pair(p, END - 2, 1, 1, 0); probes(1n, [8, 0, 24, 16]);
+  pair(p, 1, 0, END - 1, 1); probes(1n, [8, 0, 24, 16]);
+  pair(p, END - 2, 1, END - 1, 1); probes(2n, [8, 0, 24, 16]);
+  const changes = counted.changes, rev = f.version;
+  pair(p, 1, 0, 1, 0); probes(0n, [8, 0, 24, 16]);
+  assert.equal(f.version, rev + 1); assert.equal(counted.changes, changes + 1);
+  pair(p, END - 2, 0x7fff_f007, 1, 2); probes(2n, [8, 0, 24, 16]);
+  pair(p, END - 2, 0x7fff_f007, 1, -1); probes(-22n, [8, 0, 24]);
+  assert.equal(string(f), 'xyxyxy');
+});
+
+test('writev preserves table fault ordering and still checks the file on empty writes', () => {
+  const p = guest(), f = new File(), [fd, d] = opened(p, f), [path] = opened(p, f, 0x20_0000);
+  const rev = f.version, cursor = d.offsetRevision;
+  p.view.setBigInt64(0, 0n, true);
+  assert.equal(call(p, 20, fd, -8, 2), -14n); // L0 exists but B0 is before the table.
+  p.view.setBigInt64(0, -1n, true);
+  assert.equal(call(p, 20, fd, -8, 2), -22n);
+  p.view.setBigInt64(END - 8, -1n, true); // L0 fails before absent L1.
+  assert.equal(call(p, 20, fd, END - 16, 2), -22n);
+  p.view.setBigInt64(END - 8, 0n, true);
+  assert.equal(call(p, 20, fd, END - 16, 2), -14n);
+  assert.equal(call(p, 20, path, pair(p, 1, 0, 1, 0), 2), -9n);
+  assert.equal(f.version, rev); assert.equal(d.offsetRevision, cursor);
+});
+
+test('a loader invalidating guest memory still retires a pending two-entry writev', () => {
+  const p = guest(), f = new File(new Uint8Array(), 0o644, () => {
+    p.memory!.grow(0);
+    return enc.encode('original');
+  });
+  const [fd, d] = opened(p, f), rev = f.version, cursor = d.offsetRevision;
+  p.bytes.set(enc.encode('x'), DATA);
+  assert.throws(() => call(p, 20, fd, pair(p, DATA, 1, 1, 0), 2),
+    /lost its process, memory or offset identity/);
+  assert.equal(string(f), 'original'); assert.equal(f.version, rev); assert.equal(d.offsetRevision, cursor);
+});

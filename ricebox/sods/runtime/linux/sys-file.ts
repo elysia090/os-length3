@@ -683,23 +683,31 @@ function readv(p: Proc, d: Description, address: bigint, count: bigint, offset: 
 
 /** writev: what the vectors hold, as one write (a pipe takes it whole or waits, as Linux does). */
 function writev(p: Proc, d: Description, address: bigint, count: bigint, offset: number | null = null): number {
-  const parts = vectors(p, address, count);
-  // libc's stdio may supply an empty vector beside one contiguous write. Both
-  // descriptors have already been checked; the empty address asks nothing.
-  if (offset === null && parts.length === 2 && d.kind === 'file' && d.node instanceof File &&
-      (d.flags & 3) && !(d.flags & O_PATH) && !d.timer && !madeOf(d.node)) {
-    const [a, b] = parts;
-    const only = !a[1] ? b : !b[1] ? a : null;
-    if (only?.[1]) {
+  const table = N(address), view = offset === null && N(count) === 2 && table >= 0 ? p.view : null;
+  let parts: [number, number][];
+  if (view && view.buffer instanceof ArrayBuffer && !view.buffer.resizable) {
+    // Keep the complete fixed table in four scalar locals, in the usual
+    // validation order, before touching a file or calling a loader. Even an
+    // empty vector has a base word. No array escapes the resident write.
+    const raw0 = view.getBigInt64(table + 8, true);
+    if (raw0 < 0n) fail(E.INVAL);
+    const n0 = Math.min(Number(raw0), MAX_RW_COUNT);
+    const b0 = Number(view.getBigUint64(table, true));
+    const raw1 = view.getBigInt64(table + 24, true);
+    if (raw1 < 0n) fail(E.INVAL);
+    const n1 = Math.min(Number(raw1), MAX_RW_COUNT - n0);
+    const b1 = Number(view.getBigUint64(table + 16, true));
+    if ((n0 > 0) !== (n1 > 0) && d.kind === 'file' && d.node instanceof File &&
+        (d.flags & 3) && !(d.flags & O_PATH) && !d.timer && !madeOf(d.node)) {
       const from = p.bytes;
       if (d.node.canBorrowWriteBytes(from)) {
-        const [base, length] = only;
-        const n = reach(p, d, base, length);
-        // A resident owner cannot reenter through a loader here. The
-        // ordinary write and offset commit remain the same.
+        const base = n0 ? b0 : b1, n = reach(p, d, base, n0 || n1);
         return writeFileBytes(d, d.node, from.subarray(base, base + n), null);
       }
     }
+    parts = [[b0, n0], [b1, n1]];
+  } else {
+    parts = vectors(p, address, count);
   }
   const total = parts.reduce((n, [, l]) => n + l, 0);
   // What each part reaches is gathered before anything is written: a part outside the memory is EFAULT with nothing

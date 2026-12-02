@@ -53,3 +53,17 @@ allocations and 1,673,216 payload-destination bytes to zero. The
 1,673,216 final output bytes and separate backing growth are unchanged.
 This is not a claim that eliminating this copy closes the browser wall
 time gap.
+
+
+**Two-entry descriptor representation.** With a nonnegative table address in
+fixed, nonshared guest memory, the unpositioned call imports both signed lengths
+and both base words in their original order. Its successful resident one-span
+route consumes the four scalar locals directly. There are no metadata array
+literals or pushes on this route (formerly one list and two two-element arrays
+per call). Other shapes use the general write processing, with no second
+metadata import after a file hook. No source-level count of arrays proves V8
+heap allocations, physical instructions, or wall-time improvement. The two
+distinct import witnesses for each vector are its signed length and its raw
+base: an empty span does not dereference its pointer, but x86 Linux can still
+reject its address. It is not valid to assert that three descriptor words
+suffice for a Linux-compatible result.
