@@ -7067,3 +7067,71 @@ ownership. The optional FTP_NAMES still refuses its plain-char
 array; passing the new lexer now reaches that earlier parser
 site, rather than the old first quote. No indirect callback or
 full Otter support is claimed.
+
+## Borrowed typed callback calls
+
+A named parameter may describe a borrowed compatible nonvariadic
+void function target with an existing const-unsigned-byte pointer
+first, followed by two existing integer ranks (I/U/L/UL/LL/ULL).
+Use the existing parameter type reader and scope. No inner parameter
+names, general declarator/typedef, storage, return, cast, address
+formation, forwarding or other pointer/value use. Resolve a bare
+statement call to the innermost lexical binding; an ordinary scalar
+shadow keeps its previous rejection and a callback shadow never
+looks up the global name. The semicolon must close the invocation
+before emission. A callback has no ordinary A_VAR producer; even a
+valid-looking integer actual to a declared callback formal fails.
+This is a typed incoming callable ABI, not callback creation in C.
+
+An unseen source type can change one tail rank but not its carrier
+width, as UL vs ULL. The canonical 36 signatures require at least
+six payload bits if they are retained without re-reading syntax or
+receiving external facts. Two 3-bit fields attain that count in the
+existing U32 type tag; it is not a numeric code-pointer value. The
+tag remains disjoint from integer and byte operation domains. The
+existing Fn type equality compares complete nominal rank identity
+and the shared argument view transfers each input exactly once.
+There is no signature table or new frame row. This does not prove
+a bound for arbitrary lexers, lookup or elapsed compiler work.
+
+The 64-bit function pointer occupies an incoming INTEGER argument
+and the existing private aligned formal home. For outgoing actuals
+m, r=min(m,6), k=m-r and prior temporary words s, keeping k+pad
+words after popping r gives even s+k+pad with pad=(s+k)&1. No new
+stack convention, and existing argument evaluation/order is used.
+The first argument is a matching byte view, not an integer cast;
+the two others use the ordinary target-type conversions. In this
+three-argument function type the callback receives its actuals in
+registers; the 7th and 16th incoming slots refer to its pointer in
+the caller being compiled, not a broader callback arity.
+
+Each formal adds at most an aligned eight-byte piece: after i the
+frame prefix is at most 8*i. With at most 16 formals, the callback
+home fits signed disp8 (including -128). Incoming slot i (zero based,
+i>=6) is RBP+16+8*(i-6), giving +16 and +88 for the pressure cases.
+The private binding cannot be reassigned or escape, so nested
+argument evaluation cannot change this invocation's target home.
+Passing the byte array separately does not expose that home.
+
+Two valid executions can agree on all arguments yet differ only in
+their unknown compatible target pointers and observable effects.
+A path which never acquires this private target cannot implement
+both; the non-inlined invocation also needs one dynamic transfer.
+In the fixed home/register/continuation model one FF 55 disp8 is a
+64-bit memory near CALL and does both, no separate load, symbol,
+Rela, new runtime helper or callback-name relocation. The ordinary
+save of the incoming word and loads needed for stack ingress are
+separate costs. A different register allocator, devirtualization,
+tail calls, CPU timing and arbitrary callback types/ABIs are not
+part of the bound. Do not invoke null, incorrectly typed code,
+malformed ABI inputs or views outside valid arrays.
+
+Replay borrowed_callbacks.py and BORROWED_CALLBACK_ORACLE_ARTIFACTS
+(README). The complete header is pristine; the small test dispatcher
+uses real line_in plus the exact original Otter line_described peer
+without touching slen on an unpadded literal. Mixed PIE/non-PIE
+native and actual Worker-produced ELF reaches alternate genuine
+callbacks and rechecks observable prefix/byte/order effects, typed
+rank, ordinal and high-width pressure, cap and first diagnostics,
+owned bytes and old artifact equality. No claim of whole Otter,
+words_of, all C4 or elapsed gains.

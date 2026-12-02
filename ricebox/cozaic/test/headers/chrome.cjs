@@ -1916,6 +1916,63 @@ async function main(){
     throw Error('slen expected scope, linked count or raw artifact mismatch');
    results.slen={...record,heldAcrossRejectAndRestore:true,raw};
   }
+  const callbacks=process.env.BORROWED_CALLBACK_ORACLE_ARTIFACTS;
+  if(callbacks){
+   const {cases,replay}=preprocessingCases(callbacks);
+   const read=(f,encoding)=>fs.readFileSync(p.join(callbacks,f),encoding);
+   const subjects=new Map(cases.map(row=>[row.name,row])), objects=new Map();
+   const stock=subjects.get('dispatch'), before=await replay(stock,true);
+   for(const row of cases){
+    const result=row===stock?before:await replay(row);
+    if(!result.owned)continue;
+    const path=p.join(out,'callback-'+row.name+'.o');
+    fs.writeFileSync(path,Buffer.from(result.owned));objects.set(row.name,path);
+   }
+   const restored=await replay(stock);
+   const held=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
+   if(!held.equals(Buffer.from(before.owned))||!held.equals(Buffer.from(restored.owned))||
+      held.equals(read('edited/unit.o'))||before.text!==restored.text)
+    throw Error('callback request reuse kept a stale dispatch or changed prior owned bytes');
+   const links=JSON.parse(read('links.json','utf8'));
+   for(const [i,{name,driver,peer,abi,args,status}] of links.entries()){
+    const app=p.join(out,'verify-borrowed-callback-'+i);
+    const peers=!peer?[]:[peer==='unit.o'?objects.get('peer'):p.join(callbacks,'peer',peer)];
+    cp.execFileSync(process.env.CC||'cc',['-'+abi,p.join(callbacks,driver),objects.get(name),...peers,'-o',app]);
+    const r=cp.spawnSync(app,args,{timeout:10000});
+    const expected=status?Buffer.alloc(0):read(name==='pressure'?'pressure.stdout':'line.stdout');
+    if(r.error||r.status!==status||r.stderr.length||!r.stdout.equals(expected))
+     throw Error('typed Worker callback/link evidence differs: '+i);
+   }
+   const raw=await page.evaluate(async({before,noCallback,cases})=>{
+    const {instance}=await WebAssembly.instantiateStreaming(fetch('/cozaic.wasm'));
+    const e=instance.exports,buffer=e.memory.buffer,mem=new Uint8Array(buffer),cap=512*1024;
+    const input=e.compiler_input(),out=e.compiler_output(),enc=new TextEncoder(),dec=new TextDecoder();
+    const check=(ok,s)=>{if(!ok)throw Error(s);};
+    const compile=s=>{const bytes=enc.encode(s);mem.set(bytes,input);return e.compiler_run(bytes.length);};
+    const sha=async n=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',mem.slice(out,out+n)))]
+        .map(b=>b.toString(16).padStart(2,'0')).join('');
+    const n=compile(before);
+    check(n>0&&!e.compiler_error(),'raw callback dispatch');
+    const original=await sha(n), held=mem.slice(out,out+cap);
+    for(const row of cases){
+     const result=compile(row.text), error=e.compiler_error();
+     check(!result&&e.compiler_error_at()===row.at&&
+           dec.decode(mem.subarray(error,mem.indexOf(0,error)))===row.why,'raw callback first position: '+row.name);
+     check(held.every((v,i)=>v===mem[out+i]),'raw callback failure lost a previous output: '+row.name);
+    }
+    const m=compile(noCallback);
+    check(m>0&&!e.compiler_error(),'raw noncallback peer after refusals');
+    const peer=await sha(m);
+    check(compile(before)===n&&!e.compiler_error()&&await sha(n)===original&&
+          buffer===e.memory.buffer&&input===e.compiler_input()&&out===e.compiler_output(),'raw callback restore');
+    return {original,peer,early:cases.length,retained:cap,pages:buffer.byteLength/65536};
+   },{before:read('dispatch/unit.i','utf8'),noCallback:read('peer/unit.i','utf8'),cases:JSON.parse(read('raw.json','utf8'))});
+   const verified=JSON.parse(read('native.json','utf8'));
+   if(raw.original!==verified.dispatchSHA||raw.peer!==verified.peerSHA||raw.pages!==61||
+       cases.length!==verified.fixtures||links.length!==verified.workerLinks)
+    throw Error('native/Worker callback scope, ABI or retention mismatch');
+   results.borrowedCallbacks={...verified,heldAcrossRejectAndRestore:true,raw};
+  }
   const literalArguments=process.env.STRING_ARGUMENT_ORACLE_ARTIFACTS;
   if(literalArguments){
    const {cases,replay}=preprocessingCases(literalArguments);

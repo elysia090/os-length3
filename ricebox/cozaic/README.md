@@ -208,6 +208,10 @@ python3 ricebox/cozaic/test/headers/string_arguments.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-string-arguments/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
   --results "$out/string-arguments"
+python3 ricebox/cozaic/test/headers/borrowed_callbacks.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-callbacks/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
+  --results "$out/borrowed-callbacks"
 python3 ricebox/cozaic/test/headers/ld64_copy.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-ld64-copy/cozaic \
   --ld32-baseline /path/to/pre-ld32-copy/cozaic \
@@ -249,6 +253,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   FOR_UPDATE_ORACLE_ARTIFACTS="$out/for-update" \
   PLAIN_CHAR_ORACLE_ARTIFACTS="$out/plain-char" \
   SLEN_ORACLE_ARTIFACTS="$out/slen" STRING_ARGUMENT_ORACLE_ARTIFACTS="$out/string-arguments" \
+  BORROWED_CALLBACK_ORACLE_ARTIFACTS="$out/borrowed-callbacks" \
   LD64_COPY_ORACLE_ARTIFACTS="$out/ld64-copy" \
   LP64_LONG_LONG_ORACLE_ARTIFACTS="$out/lp64-long-long" \
   LP64_UNARY_ORACLE_ARTIFACTS="$out/lp64-unary-sign" \
@@ -489,7 +494,17 @@ other pointer contexts or wider strings. The addressed read-only array
 has static duration with exactly one terminal NUL; callers may not rely
 on readable padding. The unchanged Otter line_described callback body
 works through a test adapter with correctly typed inert readers. This
-does not yet compile an indirect call or the complete Otter module.
+does not compile the complete Otter module.
+
+A named function formal can borrow a compatible callback of type
+void (*)(const unsigned char *, integer, integer), with the existing
+32- or 64-bit integer ranks. It can call the callback only as a
+complete bare statement. The typed caller supplies a live function
+pointer. Cozaic does not yet form, forward, store, compare or cast
+callback values. The dedicated mixed-object test dispatches bounded
+line records using pristine word.h, and one target is the original
+Otter line_described body behind a typed test wrapper. Neither
+words_of nor general callback syntax is admitted.
 
 A directly named const unsigned-char pointer parameter can be read as
 a byte with an expression of type unsigned int inside square brackets.

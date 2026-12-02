@@ -315,8 +315,20 @@ static int value_integer(U32 type){return type<=TY_ULLONG;}
 static int wide_integer(U32 type){return type-TY_LONG<WIDE_TYPES;}
 static int unsigned_integer(U32 type){return type&1u;} /* admitted integer only */
 static int opaque_pointer(U32 type){return type-TY_PCONST_CHAR<=TY_PUCHAR-TY_PCONST_CHAR;}
+/* A borrowed callback is void (const unsigned char *, integer, integer).
+ * The two independent ranks fit in existing type rows, not in pointer
+ * bits. Their narrower tag is not a value or an object type. */
+enum { CALLBACK_TAG=0x100u, CALLBACK_RANK_BITS=3u, CALLBACK_RANK_MASK=7u };
+_Static_assert((U32)TY_ULLONG<=CALLBACK_RANK_MASK&&(U32)TY_PUCHAR<CALLBACK_TAG,
+               "borrowed callback type code is disjoint");
+static int callback_type(U32 type){return type-CALLBACK_TAG<64u;}
+static void callback_parameters(U32 type,U32 formals[3]){
+    formals[0]=TY_PCONST_UCHAR;
+    formals[1]=(type>>CALLBACK_RANK_BITS)&CALLBACK_RANK_MASK;
+    formals[2]=type&CALLBACK_RANK_MASK;
+}
 /* SysV carrier width does not give a pointer integer rank or operations. */
-static int qword_scalar(U32 type){return wide_integer(type)||opaque_pointer(type);}
+static int qword_scalar(U32 type){return wide_integer(type)||opaque_pointer(type)||callback_type(type);}
 static int qword_object(U32 type){return qword_scalar(type)||agg(type);}
 static U32 object_bytes(U32 type){return type==TY_U16?2u:4u<<qword_object(type);}
 static int names(U32 a,U32 b){return same(tok[a].offset,tok[a].len,tok[b].offset,tok[b].len);}
@@ -446,6 +458,28 @@ static U32 type_using(enum TypeUse use,U32 hint){
 }
 static U32 type(enum TypeUse use){
     return type_using(use,cur()==T_ID?alias_type(pos):TYPE_KEYWORD);
+}
+/* Selected only where the spelling starts with the three live
+ * tokens void ( *. Inner parameter names are outside this corridor. */
+static U32 callback_formal(U32 *name){
+    pos+=3;
+    *name=need(T_ID,"expected a borrowed callback parameter name");
+    need(')',"expected ) after borrowed callback name");
+    need('(',"expected borrowed callback's parameter types");
+    if(errmsg)return TY_INT;
+    const U32 first=pos;
+    if(type(TYPE_FUNCTION_PARAMETER)!=TY_PCONST_UCHAR)
+        fail(tok[first].offset,"borrowed callback requires a const unsigned char * first parameter");
+    need(',',"expected , after borrowed callback byte view");
+    if(errmsg)return TY_INT;
+    const U32 second=pos,a=type(TYPE_FUNCTION_PARAMETER);
+    if(!value_integer(a))fail(tok[second].offset,"borrowed callback requires an integer second parameter");
+    need(',',"expected , after borrowed callback second parameter");
+    if(errmsg)return TY_INT;
+    const U32 third=pos,b=type(TYPE_FUNCTION_PARAMETER);
+    if(!value_integer(b))fail(tok[third].offset,"borrowed callback requires an integer third parameter");
+    need(')',"expected ) after three borrowed callback parameter types");
+    return errmsg?TY_INT:CALLBACK_TAG|(a<<CALLBACK_RANK_BITS)|b;
 }
 static U32 type_hint(void){
     const U32 k=cur();
@@ -724,15 +758,20 @@ static U32 declarations(void){
         else do{
             if(n>=LIM_ARGS){fail(tok[pos].offset,"too many parameters");break;}
             const U32 param_at=pos;
-            pt[n]=type(TYPE_FUNCTION_PARAMETER);pn[n]=cur()==T_ID?pos++:0;
-            if((pt[n]==TY_U16||opaque_pointer(pt[n]))&&main_name(name)){
+            if(cur()==T_VOID&&tok[pos+1].kind=='('&&tok[pos+2].kind=='*')
+                pt[n]=callback_formal(&pn[n]);
+            else {pt[n]=type(TYPE_FUNCTION_PARAMETER);pn[n]=cur()==T_ID?pos++:0;}
+            if(errmsg)break;
+            const int callback=callback_type(pt[n]);
+            if((pt[n]==TY_U16||opaque_pointer(pt[n])||callback)&&main_name(name)){
                 fail(tok[param_at].offset,pt[n]==TY_U16?narrow_decl:pt[n]==TY_PCONST_CHAR?
                      "const char * parameters are outside the main entry-point subset":
                      pt[n]==TY_PCONST_UCHAR?
                      "const unsigned char * parameters are outside the main entry-point subset":
+                     callback?"borrowed callbacks are outside the main entry-point subset":
                      "unsigned char * parameters are outside the main entry-point subset");break;
             }
-            if(local&&pt[n]!=TY_U16&&!value_integer(pt[n])&&!opaque_pointer(pt[n])){
+            if(local&&pt[n]!=TY_U16&&!value_integer(pt[n])&&!opaque_pointer(pt[n])&&!callback){
                 fail(tok[param_at].offset,"static inline functions require scalar parameters");break;
             }
             if(!errmsg&&pn[n]&&!unshadowed(pn[n]))break;
@@ -782,7 +821,7 @@ static U32 declarations(void){
 }
 
 enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE,A_MEMBER,A_PAIR,A_CAST,A_CONST64,
-       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED,A_BYTE_OFFSET,A_CLZLL,A_BYTE_STEP,A_CHAR_BYTE,A_CTZLL,A_STRING };
+       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED,A_BYTE_OFFSET,A_CLZLL,A_BYTE_STEP,A_CHAR_BYTE,A_CTZLL,A_STRING,A_CALLBACK };
 typedef struct {U32 kind,ty,op,ast1,ast2,ast3,value,narg,args[LIM_ARGS];} N;
 static N ast[LIM_AST];
 static U32 na;
@@ -853,6 +892,9 @@ static void matches(U32 n,U32 ty){
     }else integer_scalar(n);
 }
 static void matches_argument(U32 n,U32 ty,int visible,U32 call_site){
+    if(callback_type(ty)){
+        fail(tok[call_site].offset,"passing a callback argument is outside the subset");return;
+    }
     if(ty!=TY_U16&&!opaque_pointer(ty)){matches(n,ty);return;}
     if(!n||errmsg)return;
     /* The completed Fn table alone does not establish source visibility.
@@ -1015,7 +1057,30 @@ static U32 copy_arguments(Build*x,U32 name){
     if(n)ast[n].value=(U32)dst;
     return n;
 }
-static U32 primary(Build*x,int post_step){
+static const char borrowed_callback_statement[]="borrowed callback requires a complete discarded call statement";
+static U32 call_arguments(Build*x,U32 site,U32 kind,U32 target,U32 result,
+                          const U32 *types,U32 count,int visible){
+    U32 a[LIM_ARGS],ac=0;
+    if(!take(')')){
+        do{
+            if(ac==LIM_ARGS){fail(tok[site].offset,"too many call arguments");break;}
+            const U32 formal=ac<count?types[ac]:NO_TYPE;
+            a[ac]=expression_in(x,1,visible?formal:NO_TYPE);
+            if(formal!=NO_TYPE)matches_argument(a[ac],formal,visible,site);
+            ++ac;
+        }while(!errmsg&&take(','));
+        need(')',"expected ) after arguments");
+    }
+    if(ac!=count){fail(tok[site].offset,"wrong number of call arguments");return 0;}
+    if(kind==A_CALLBACK){
+        if(errmsg)return 0;
+        if(cur()!=';'){fail(tok[pos].offset,borrowed_callback_statement);return 0;}
+    }
+    const U32 n=leaf(kind,result,target);
+    ast[n].narg=ac;for(U32 i=0;i<ac;i++)ast[n].args[i]=a[i];
+    return n;
+}
+static U32 primary(Build*x,int statement_root){
     U32 n=0;
     const U32 kind=cur();
     if(kind=='('){
@@ -1038,7 +1103,19 @@ static U32 primary(Build*x,int post_step){
     else if(kind==T_ID){
         U32 k=pos++;
         if(take('(')){
-            if(varno(x,k)>=0){fail(tok[k].offset,"a local scalar cannot be called");return 0;}
+            const int slot=varno(x,k);
+            if(slot>=0){
+                const U32 ty=x->v[slot].ty;
+                if((U32)slot>=x->f->nparam||!callback_type(ty)){
+                    fail(tok[k].offset,"a local scalar cannot be called");return 0;
+                }
+                if(!statement_root){fail(tok[k].offset,borrowed_callback_statement);return 0;}
+                U32 types[3];callback_parameters(ty,types);
+                /* Only the checked formal slot enters the shared call;
+                 * the delimiter excludes value and loop-update uses.
+                 * LOWER-BOUND.md, Borrowed typed callback calls. */
+                return call_arguments(x,k,A_CALLBACK,(U32)slot,TY_VOID,types,3,1);
+            }
             int f=findfn(k);
             if(f<0){
                 const Tok *name=tok+k;
@@ -1067,19 +1144,8 @@ static U32 primary(Build*x,int post_step){
                     }
                     if(target->ty==TY_U16){fail(tok[k].offset,half_visible);return 0;}
                 }
-                U32 a[LIM_ARGS],ac=0;
-                if(!take(')')){
-                    do{
-                        if(ac==LIM_ARGS){fail(tok[k].offset,"too many call arguments");break;}
-                        const U32 formal=ac<target->nparam?target->pty[ac]:NO_TYPE;
-                        a[ac]=expression_in(x,1,visible?formal:NO_TYPE);
-                        if(formal!=NO_TYPE)matches_argument(a[ac],formal,visible,k);
-                        ++ac;
-                    }while(!errmsg&&take(','));
-                    need(')',"expected ) after arguments");
-                }
-                if(ac!=target->nparam){fail(tok[k].offset,"wrong number of call arguments");return 0;}
-                n=leaf(A_CALL,target->ty,(U32)f);ast[n].narg=ac;for(U32 i=0;i<ac;i++)ast[n].args[i]=a[i];
+                n=call_arguments(x,k,A_CALL,(U32)f,target->ty,target->pty,target->nparam,visible);
+                if(!n)return 0;
             }
         }else{
             int i=varno(x,k);
@@ -1093,6 +1159,7 @@ static U32 primary(Build*x,int post_step){
                 }
             }else{
                 const Var*v=&x->v[i];
+                if(callback_type(v->ty)){fail(tok[k].offset,borrowed_callback_statement);return 0;}
                 if(v->mode==VAR_POINTER_PENDING){
                     fail(tok[k].offset,"byte cursor cannot read its own initializer");return 0;
                 }
@@ -1132,7 +1199,7 @@ static U32 primary(Build*x,int post_step){
         /* No inherited context or lvalue/result from a discarded
          * step. Zero distinguishes ++ from the old for += 1…127.
          * LOWER-BOUND.md, Plain-char reads and discarded increments. */
-        if(post_step&&kind==T_ID&&tok[k].kind==T_INC&&!errmsg&&n&&ast[n].kind==A_VAR&&
+        if(statement_root&&kind==T_ID&&tok[k].kind==T_INC&&!errmsg&&n&&ast[n].kind==A_VAR&&
            !ast[n].op&&plain_char_param(x,ast[n].value)&&(cur()==','||cur()==';'))
             return byte_step(n,0);
         if(!writable(n)||agg(ast[n].ty)){fail(tok[k].offset,"increment needs a writable scalar lvalue");return 0;}
@@ -1491,20 +1558,35 @@ static void call_stack(Build*x,Buf*b,U32 words,int reserve){
     else fail(0,"unbalanced outgoing call frame");
 }
 static void call(Build*x,Buf*b,const N*n,U32 depth){
+    U32 borrowed_types[3];
+    const int borrowed=n->kind==A_CALLBACK;
+    const U32 *types;
+    if(borrowed){
+        callback_parameters(x->v[n->value].ty,borrowed_types);
+        types=borrowed_types;
+    }else types=fn[n->value].pty;
     const U32 saved=x->sp;
     const U32 in_reg=n->narg<ABI_REG_ARGS?n->narg:ABI_REG_ARGS;
     const U32 on_stack=n->narg-in_reg;
     const U32 pad=(saved+on_stack)&1u;
     call_stack(x,b,n->narg+pad,1);
     for(U32 i=0;i<n->narg;i++){
-        emit_as(x,b,n->args[i],fn[n->value].pty[i],depth+1,0);
+        emit_as(x,b,n->args[i],types[i],depth+1,0);
         if(i==0)op4(b,0x48,0x89,0x04,0x24);  /* mov [rsp],rax */
         else{op4(b,0x48,0x89,0x44,0x24);put(b,8u*i);}
     }
     for(U32 i=0;i<in_reg;i++)pop(x,b,abi_reg(i));
-    put(b,0xe8);
-    emit_ref(b,n->value,fn[n->value].definition==FN_LOCAL_DEF?REF_LOCAL_CALL:REL_PLT32);
-    fn[n->value].used=1;
+    if(borrowed){
+        /* Each of at most 16 aligned formal homes adds at most 8
+         * bytes to its prefix's 8*i bound. The private home cannot
+         * change during argument calls. One m64 read/transfer, no
+         * relocation. LOWER-BOUND.md, Borrowed typed callback calls. */
+        op3(b,0xff,0x55,x->v[n->value].offset); /* call [rbp+disp8] */
+    }else{
+        put(b,0xe8);
+        emit_ref(b,n->value,fn[n->value].definition==FN_LOCAL_DEF?REF_LOCAL_CALL:REL_PLT32);
+        fn[n->value].used=1;
+    }
     call_stack(x,b,on_stack+pad,0);
     if(x->sp!=saved)fail(0,"incorrect outgoing call frame");
 }
@@ -1568,7 +1650,7 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         if(!errmsg){op3(b,0x48,0x03,0x85);le32(b,x->v[n->value].offset);}
         return;
     case A_COPY_FIXED:fail(tok[c].offset,copy_discard);return;
-    case A_CALL:call(x,b,n,depth);return;
+    case A_CALL:case A_CALLBACK:call(x,b,n,depth);return;
     case A_CTZ:case A_CLZLL:case A_CTZLL:{
         const int leading=n->kind==A_CLZLL;
         const int full=n->kind!=A_CTZ;
