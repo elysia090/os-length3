@@ -7839,3 +7839,81 @@ mutant fails. The unchanged Otter `words_of` now passes its cast at
 20:52 but stops at 20:38 (the `j++` for-update is parsed after the
 inline body); it still publishes no object. The synthetic adapter is
 not an implementation of all Otter, general C4 or general C17.
+
+
+## Discarded unsigned-long for updates
+
+**Exact scope.** Extend the existing third-clause list to a complete
+bare `ID++` item, with its actual top-level comma or closing parenthesis.
+The nearest binding must be a writable nonformal automatic of the
+nominal LP64 type `unsigned long`, whether spelled directly or through
+a typedef. A for initializer's binding lives through its test, body
+and update; a same-named binding inside the body does not live in the
+update. This slice does not infer initialization: for defined C
+execution the object must already have a value whenever the item runs.
+It does not admit prefix, decrement, grouped/consumed postfix, other
+ranks, globals/formals, or postfix in the initializer/test. Older
+ordinary qword statements and the two byte-pointer effects retain
+their old boundaries.
+
+**Semantics.** If the incoming value is x, postfix computes and
+discards its old result and stores (x+1) mod 2^64. In particular
+0xffffffff carries into bit 32, and ULONG_MAX wraps to 0. A following
+item may read the updated value or observe it through a valid borrowed
+pointer to the same home. A preceding such call can write the home.
+Use the current memory value at the item's exact position, not a
+value cached before the body or earlier item. Body fallthrough and
+continue enter the first update, each item finishes before the next,
+and the backedge jumps to the test after the last item. A false test,
+break or return does not enter the update. No comma operation or
+old-value result appears in the emitted loop. Condition branches
+produce and consume their own flags; INC need not preserve arithmetic
+flags across any required flags use.
+
+**Compiler work.** A bare closed item is not determined by the
+identifier alone: replacing the postfix kind, its delimiter, or the
+nearest declaration can change that decision. The existing lexer
+already classifies the operator. Reuse the parsed token and one
+nearest-binding resolution (including the existing qualification
+marker); no additional scan, lookup, AST row, name copy or side table.
+In an unindexed scope with the matching declaration at depth L, a
+later overlooked row can shadow it, so worst-case L row observations
+remain in the existing lookup, not an unconditional bound for other
+scope tables. Only the current, noninherited for-update root grants
+the new tail; its existing framing still governs separators, body-first
+diagnostics and name scopes. Re-tag the existing unshared variable
+leaf with the same closed STEP_ULONG_INC effect. The compiler has real
+additional guard work; a source query count is not CPU loads, a bound
+on all architectures, or a wall-time improvement. In the pinned
+compiler builds, native .text is 150447 → 150415 bytes with the same
+data and BSS; Wasm CODE is 161773 → 161814 bytes with all other
+section sizes unchanged. These are linked byte sizes, not a timing
+or machine-instruction ratio.
+
+**Emitted operation.** With the RBP home as the authoritative uncached
+location and a later value observer, a zero-memory-access sequence
+cannot change that home. Any fixed narrower operation fails at some
+carry (in particular a low-dword increment at 0xffffffff). One direct
+64-bit INC at that location attains one memory-operand instruction:
+`48 ff 45 disp8` for homes through -128, `48 ff 85 disp32` below that.
+The home fits the existing signed displacement bound. Within these
+fixed-RBP direct encodings, no register materialization, other address,
+temporary, old-value save, immediate or relocation is needed. This
+counts one architectural read-modify-write instruction, not physical
+traffic, micro-operations, throughput or elapsed time. A cached,
+register-allocated or dead value is a different cost model.
+
+**Replay.** `test/headers/qword_for_update.py` uses the pristine
+`word.h` and exact Otter marker-search line but tests independent names,
+scopes, placements and observer traces. It checks zero iterations,
+end/begin/sibling comma positions, unsigned carry/wrap, frame
+displacements -128/-136, typed calls that read and write the home,
+source-origin diagnostics, retained objects/dependencies, and a Make
+header-only edit/rebuild. GCC 16.2 O0/O2 peers link and run both
+ET_DYN and ET_EXEC; the oracle rejects truncation, reordering and
+continue-to-break mutations. The link-source and host UBSan builds
+and actual Chrome Worker checks are separate from the instruction
+argument. The unchanged complete `words_of` advances from 20:38 to
+21:29, at the second plus in `each(p + i + 2, ...)`; no object is
+published for that body. This is one C4 cut, not general C17, C4
+completion, or a speed claim.

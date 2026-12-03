@@ -244,8 +244,7 @@ for name,body in (
  ('short-circuit',b'if(1 && x++@) return 1UL;'),
  ('while-value',b'while(x++@) break;'),
  ('for-init',b'for(x++@;0;) break;'),
- ('for-update',b'for(;0;x++@) break;'),
- ('for-tail',b'for(;0;start=start,x++@) break;'),
+ # Newly supported closed updates have their own exact predecessor gate.
  ('for-test',b'for(;x++@;) break;'),
  ('comma-first',b'x++@, start++;'),
  ('value-comma',b'if((x++@,1)) return 1UL;'),

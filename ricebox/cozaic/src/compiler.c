@@ -1115,7 +1115,8 @@ static U32 call_arguments(Build*x,U32 site,U32 kind,U32 target,U32 result,
     ast[n].narg=ac;for(U32 i=0;i<ac;i++)ast[n].args[i]=a[i];
     return n;
 }
-static U32 primary(Build*x,int statement_root){
+static U32 primary(Build*x,U32 context){
+    const int statement_root=context==STATEMENT_ROOT;
     U32 n=0;
     const U32 kind=cur();
     if(kind=='('){
@@ -1240,24 +1241,26 @@ static U32 primary(Build*x,int statement_root){
         if(which>1){fail(tok[name].offset,"unknown pair member");return 0;}
         n=op_ast(A_MEMBER,0,p->scalar[which],n,0,0);ast[n].value=which*4u;
     }
-    if(cur()==T_INC||cur()==T_DEC){
+    const U32 post=cur();
+    if(post==T_INC||post==T_DEC){
         const U32 k=pos++;
-        /* No inherited context or lvalue/result from a discarded
-         * step. Zero distinguishes ++ from the old for += 1…127.
-         * LOWER-BOUND.md, Plain-char reads and discarded increments. */
-        const int bare_post=statement_root&&kind==T_ID&&tok[k].kind==T_INC&&!errmsg&&n&&
+        const int update_root=context==FOR_UPDATE_ROOT;
+        const int bare_post=(statement_root||update_root)&&kind==T_ID&&post==T_INC&&!errmsg&&n&&
                             ast[n].kind==A_VAR&&!ast[n].op;
-        if(bare_post&&plain_char_param(x,ast[n].value)&&(cur()==','||cur()==';'))
+        if(statement_root&&bare_post&&plain_char_param(x,ast[n].value)&&(cur()==','||cur()==';'))
             return byte_step(n,0);
         if(!writable(n)||agg(ast[n].ty)){fail(tok[k].offset,"increment needs a writable scalar lvalue");return 0;}
-        /* A comma before this bare ID is the old char-step list,
-         * not a first discarded root. Reuse the resolved home row.
-         * LOWER-BOUND.md, Discarded unsigned-long increment. */
-        if(bare_post&&ast[n].ty==TY_ULONG&&ast[n].value>=x->f->nparam&&
-           cur()==';'&&k>=2u&&tok[k-2].kind!=',')
-            return byte_step(n,STEP_ULONG_INC);
+        if(bare_post&&ast[n].ty==TY_ULONG&&ast[n].value>=x->f->nparam){
+            const U32 tail=cur();
+            /* The for list owns its delimiters. A preceding comma in
+             * an ordinary statement still denotes the old char-step list.
+             * Reuse the bound home; never compute the discarded old value.
+             * LOWER-BOUND.md, Discarded unsigned-long for updates. */
+            if(update_root?(tail==')'||tail==','):(tail==';'&&k>=2u&&tok[k-2].kind!=','))
+                return byte_step(n,STEP_ULONG_INC);
+        }
         integer32(n);
-        n=op_ast(A_CHANGE,tok[k].kind,ast[n].ty,n,0,0);ast[n].value=1;
+        n=op_ast(A_CHANGE,post,ast[n].ty,n,0,0);ast[n].value=1;
     }
     return n;
 }
@@ -1307,7 +1310,7 @@ static U32 char_view_argument(Build*x){
     if(n){ast[n].ty=TY_PCONST_CHAR;ast[n].value=(U32)base;ast[n].ast1=idx;}
     return n;
 other:
-    return primary(x,0);
+    return primary(x,NO_TYPE);
 }
 static U32 unary_in(Build*x,U32 context){
     if(++count_depth>LIM_DEPTH){fail(tok[pos].offset,"expression nesting too deep");--count_depth;return 0;}
@@ -1351,7 +1354,7 @@ static U32 unary_in(Build*x,U32 context){
         if(context==TY_PCONST_CHAR&&(end==','||end==')'))n=leaf(A_STRING,TY_PCONST_CHAR,pos++);
         else fail(tok[pos].offset,outside_token);
     }else if(k=='('&&context==TY_PCONST_CHAR)n=char_view_argument(x);
-    else n=primary(x,context==STATEMENT_ROOT);
+    else n=primary(x,context);
     --count_depth;return n;
 }
 static U32 prec(U32 k){

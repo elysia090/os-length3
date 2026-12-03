@@ -256,6 +256,10 @@ python3 ricebox/cozaic/test/headers/char_view_offset.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-char-view-offset/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
   --results "$out/char-view-offset"
+python3 ricebox/cozaic/test/headers/qword_for_update.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-qword-for-update/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
+  --results "$out/qword-for-update"
 python3 ricebox/cozaic/test/headers/ld64_copy.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-ld64-copy/cozaic \
   --ld32-baseline /path/to/pre-ld32-copy/cozaic \
@@ -308,6 +312,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   LOCAL_BYTE_INDEX_ORACLE_ARTIFACTS="$out/local-byte-index" \
   QWORD_POSTFIX_ORACLE_ARTIFACTS="$out/qword-postfix" \
   CONST_CHAR_VIEW_ORACLE_ARTIFACTS="$out/const-char-view" \
+  QWORD_FOR_UPDATE_ORACLE_ARTIFACTS="$out/qword-for-update" \
   CHAR_VIEW_OFFSET_ORACLE_ARTIFACTS="$out/char-view-offset" \
   LD64_COPY_ORACLE_ARTIFACTS="$out/ld64-copy" \
   LP64_LONG_LONG_ORACLE_ARTIFACTS="$out/lp64-long-long" \
@@ -514,6 +519,18 @@ pointee. The caller must keep the resulting position in the same live
 array or at one-past, and provide any span used later. This is not
 a general assignment or pointer-valued expression. It closes the
 original `eq` and `eqi` bodies with their existing helpers.
+
+A complete update item can also use a bare postfix `x++` on a writable
+nonparameter automatic `unsigned long`, including an existing typedef
+or a binding declared by the for initializer. Only the named value is
+updated, modulo 2^64; the old expression result is not exposed. The
+normal backedge and `continue` execute it in item order; `break`,
+`return` or a false test bypass it. This adds neither grouped/consumed
+postfix, another rank, a formal, nor a for initializer or condition
+operator. The original Otter marker-search loop now compiles with its
+existing `starts` helper. The untouched `words_of` still first refuses
+the distinct callback byte-view argument at 21:29 in the extracted
+test unit.
 
 A directly named `const char *` parameter supports `*p` as a
 promoted signed `int` value. It reads one live byte; plain char is

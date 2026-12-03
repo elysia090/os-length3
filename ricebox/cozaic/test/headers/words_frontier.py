@@ -1,12 +1,12 @@
-"""Shared current first refusal of the frozen, unmodified Otter body.
+"""Shared first refusal in the frozen, unmodified Otter body.
 
-Keep each historical test's explicit predecessor diagnostic. All current
-expectations refer to this same surviving for-update, not to 21 special cases.
+Historical predecessors keep their own diagnostics. The next identity
+is the mutable byte offset in the callback's first argument.
 """
-reason = "64-bit integer operation outside scalar transport"
-position = "20:38"
+reason = "expected an integer value"
+position = "21:29"
 
 def marked(source):
-    needle = b"j++) if (starts("
+    needle = b"each(p + i + 2,"
     assert source.count(needle) == 1
-    return source.replace(needle, b"j++@) if (starts(", 1)
+    return source.replace(needle, b"each(p + i @+ 2,", 1)

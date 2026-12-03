@@ -120,7 +120,7 @@ def rejected(name,body,old_why=msg,new_why=None,*,mapped=False,raw_ok=True,any_p
     assert (d/'unit.o').read_bytes()==objects['word-route'] and (d/'unit.d').read_bytes()==b'prior.o: prior.h\n'
     assert not list(d.glob('.cozaic-*.tmp'))
     if body==authentic:
-        assert (past['line'],past['column'])==(20,52) and (failure['line'],failure['column'])==(20,38)
+        assert (past['line'],past['column'])==(20,52) and f"{failure['line']}:{failure['column']}"==frontier.position
     rows.append(dict(name=name,inputs=list(files),phase='object',error=failure))
     if raw_ok and not mapped:
         assert pp==body
