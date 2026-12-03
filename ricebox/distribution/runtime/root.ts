@@ -40,8 +40,7 @@ export interface RootConfig {
 
 /** A box as it is written for muk (../src/bundle.rs): config.json, and the words muk is run with. */
 export interface Box { config: string; words: string[] }
-/** Where a page's bundle is, in the tree its Worker's kernel is given: under the tmpfs the box has at /run. */
-export const BOX = '/run/box';
+export {BOX} from './guest-box.ts';
 
 /** Load and run a distribution using the embedding host's release and startup choices. */
 export function createRoot(config: RootConfig) {

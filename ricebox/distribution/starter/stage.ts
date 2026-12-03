@@ -162,6 +162,7 @@ async function stage(config: string | undefined, destination: string | AbortSign
       '<meta charset="utf-8">\n<meta id="ricebox-activation" content="' + launch.activation.sha256 + '">') : html));
     store('shell.css', readFileSync(new URL('shell.css', import.meta.url)));
     for (const name of ['distribution/starter/shell.js', 'distribution/starter/plan.js',
+      'distribution/runtime/staged-worker.js', 'distribution/format/worker-route.js',
       'everyday/terminal/vt.js', 'everyday/terminal/vt-view.js']) {
       store('ricebox-js/' + name, readFileSync(new URL('../../' + name, import.meta.url)));
     }

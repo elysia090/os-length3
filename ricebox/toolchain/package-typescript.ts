@@ -38,3 +38,31 @@ export function packageBrowserManifest(out: string, entry: string, display: stri
   const compiler = fileURLToPath(new URL('./package-browser-manifest.ts', import.meta.url));
   execFileSync(process.execPath, ['--experimental-vm-modules', compiler, out, webEntry(entry), webEntry(display)], {stdio: 'inherit'});
 }
+
+/** Audit literal child Worker edges in emitted source (never infer a computed URL). */
+export function browserWorkerURLs(source: string, path: string): string[] {
+  // Packaged browser code uses direct literal module Worker URLs; don't
+  // silently guess a URL for qualified, bracketed, or aliased constructors.
+  const direct = /\bnew\s+Worker\s*\(\s*new\s+URL\(\s*(['"])([^'"\n]+)\1\s*,\s*import\.meta\.url\s*\)\s*,\s*\{\s*type:\s*['"]module['"]\s*,?\s*\}\s*\)/g;
+  const urls = [...source.matchAll(direct)].map(match => match[2]);
+  let rest = source.replace(direct, '');
+
+  // Allow the existing feature probe and the explicitly guarded Node adapter.
+  const probe = 'if (going || typeof Worker !== \'function\') return;';
+  const nodeAdapter = 'const NodeWorker = (await nodeThreads())?.Worker ?? null;';
+  if (path === 'distribution/runtime/pretranslate.js' || path === 'sods/runtime/linux/remote.js') {
+    const allowed = path === 'distribution/runtime/pretranslate.js' ? probe : nodeAdapter;
+    rest = rest.split('\n').filter(line => line.trim() !== allowed).join('\n');
+  }
+
+  // Inert multiword diagnostic literals are not constructor references. Do
+  // not strip arbitrary strings or exclude code inside template expressions.
+  rest = rest.replace(/(\bnew (?:Error\(\s*|AggregateError\(\s*[\w$]+\s*,\s*)|^[\t ]*error:\s*)(['"])([^'"\n]+)\2(?=\s*[,)}])/gm,
+    (whole: string, context: string, _quote: string, words: string) => words.includes(' ') ? context : whole);
+  // This is a source convention, not data-flow analysis: computing a global
+  // name that doesn't spell Worker (for example, from inputs) is unsupported.
+  if (/\b(?:Worker|SharedWorker)\b/.test(rest)) {
+    throw new Error(`ricebox: unsupported Worker reference in ${path}; use a direct literal module Worker URL`);
+  }
+  return urls;
+}

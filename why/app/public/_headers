@@ -29,6 +29,10 @@
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
 
+# The shared browser Worker and its child modules use stable, not hashed names.
+/ricebox-js/*
+  Cache-Control: no-cache
+
 # The web root (ricebox/distribution/build/distribution.ts): every file but webroot.json is named by its digest, so it never changes under its name and
 # is kept a year; the Worker's Range requests into a pack are answered from what the browser has of it.
 # webroot.json says which why this build carries: asked again each time.
@@ -38,6 +42,8 @@
 /webroot/muk.json
   Cache-Control: no-cache
 /webroot/index-*
+  Cache-Control: public, max-age=31536000, immutable
+/webroot/namespace/*
   Cache-Control: public, max-age=31536000, immutable
 /webroot/packs/*
   Cache-Control: public, max-age=31536000, immutable

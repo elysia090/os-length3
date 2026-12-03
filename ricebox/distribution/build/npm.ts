@@ -11,6 +11,7 @@ import {parseArgs} from 'node:util';
 import {sha256} from '../host/node/hash.ts';
 import {prepareDistribution} from './prepare.ts';
 import {releaseVersion} from './version.ts';
+import {buildPublishedWorker, packagePublishedWorker} from './published-worker.ts';
 
 const repository = fileURLToPath(new URL('../../../', import.meta.url));
 const version = releaseVersion();
@@ -18,7 +19,7 @@ const entry = 'ricebox/distribution/runtime/root.ts';
 const display = 'ricebox/everyday/src/surface.ts';
 const assets = 'ricebox/distribution/deployment/assets.ts';
 
-function buildPackage(out: string, bundled: boolean) {
+async function buildPackage(out: string, bundled: boolean) {
   const modules = packageTypeScript(repository, out, [
     entry, display, assets, 'ricebox/distribution/integrations/vite.ts', 'ricebox/distribution/build/prepare.ts',
     'ricebox/distribution/starter/stage.ts', 'ricebox/distribution/starter/shell.ts',
@@ -31,6 +32,7 @@ function buildPackage(out: string, bundled: boolean) {
     }
   });
   packageBrowserManifest(out, entry, display);
+  packagePublishedWorker(out, await buildPublishedWorker(repository, out));
   // Shell and data inputs are not TypeScript graph edges.
   for (const path of ['RELEASE', 'build/assemble.sh', 'etc/os-release', 'pins/sources.env', 'starter/index.html', 'starter/shell.css']) {
     const name = 'ricebox/distribution/' + path;
@@ -107,7 +109,7 @@ try {
     };
     writeFileSync(join(starter, 'ricebox.json'), JSON.stringify({guest}, null, 2) + '\n');
   }
-  const modules = buildPackage(out, !!packageCache);
+  const modules = await buildPackage(out, !!packageCache);
   requireNewDestination();
   renameSync(out, destination);
   console.log(`ricebox: ${modules} modules${packageCache ? ' and standalone guest' : ''}; npm pack ${destination}`);

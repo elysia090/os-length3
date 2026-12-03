@@ -9,12 +9,13 @@ import {chromium, expect} from '@playwright/test';
 import {legacyBrowserEntries} from '../../deployment/assets.ts';
 import {aotObjects} from '../../format/aot-frames.ts';
 import {readLaunch, type PublishedActivation} from '../../format/activation.ts';
+import {publishedCpuPath, publishedWorkerPath} from '../../format/worker-route.ts';
 
 const types: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
 };
 const unavailable = new Set(['ricebox/webroot.json', 'ricebox/muk.json', ...legacyBrowserEntries.map(name => 'ricebox-js/' + name)]);
-const publishedWorker = 'ricebox-js/distribution/runtime/published-worker.js';
+const publishedWorker = publishedWorkerPath;
 type Case = 'valid' | 'old' | 'missing' | 'mixed' | 'generation' | 'missing-image' | 'corrupt-index' | 'retire';
 const cases = new Set<Case>(['valid', 'old', 'missing', 'mixed', 'generation', 'missing-image', 'corrupt-index', 'retire']);
 
@@ -42,7 +43,9 @@ test('the installed published Starter owns activation and real TTY without a pri
     const respond = (status: number, headers: Record<string, number | string> = {}) => {
       requests.push({mode, trial: trial as Case, path, status, range: req.headers.range});
       if (mode === 'shared') res.setHeader('Cross-Origin-Opener-Policy', 'same-origin').setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
-      return res.writeHead(status, {'Cache-Control': 'no-store', ...headers});
+      return res.writeHead(status, {'Cache-Control': 'no-store',
+        'Content-Security-Policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; object-src 'none'; base-uri 'none'",
+        ...headers});
     };
     if (req.method !== 'GET' || unavailable.has(path) || (trial === 'missing-image' && path === 'ricebox/' + firstBody)) {
       respond(404).end(); return;
@@ -84,6 +87,19 @@ test('the installed published Starter owns activation and real TTY without a pri
     try {
       for (const mode of ['inline', 'shared']) {
         const page = await browser.newPage();
+        await page.addInitScript(entry => {
+          const flags: boolean[] = [];
+          Object.assign(globalThis,{__riceboxSharedWitness:flags});
+          const RealWorker = Worker;
+          globalThis.Worker = class extends RealWorker {
+            constructor(resource: string | URL, options?: WorkerOptions) {
+              super(resource,options);
+              if (new URL(resource,location.href).pathname.endsWith('/'+entry)) {
+                this.addEventListener('message', ({data}) => {if (data?.type==='threads') flags.push(data.apart);});
+              }
+            }
+          };
+        }, publishedWorker);
         try {
           const url = (trial: Case) => origin + '/' + mode + '/' + trial + '/';
           const input = page.locator('#line'), status = page.locator('#status');
@@ -118,6 +134,15 @@ test('the installed published Starter owns activation and real TTY without a pri
           await expect(row(/^ACT_FRESH *$/)).toHaveCount(1);
           await page.getByRole('button', {name: 'End guest'}).click();
           await expect(status).toHaveText('Guest admission closed.');
+
+          const actual = await page.evaluate(() => (globalThis as typeof globalThis & {__riceboxSharedWitness: boolean[]}).__riceboxSharedWitness);
+          assert.ok(actual.length > 0 && actual.every(value=>value===(mode==='shared')), JSON.stringify(actual));
+          assert.equal(requests.some(r=>r.mode===mode && r.trial==='valid' && r.path===publishedCpuPath && r.status===200),
+            mode === 'shared', 'the nested site serves its real CPU Worker only in the shared profile');
+          const validRequests = requests.filter(r=>r.mode===mode && r.trial==='valid').map(r=>r.path);
+          for (const absent of ['guest-worker.js','published-activation.js','indexed-tree.js']) {
+            assert.ok(!validRequests.includes('ricebox-js/distribution/runtime/'+absent), 'unbundled graph request: '+absent);
+          }
 
           for (const trial of ['old', 'missing', 'mixed', 'generation', 'missing-image', 'corrupt-index'] as const) {
             await page.goto(url(trial), {waitUntil: 'domcontentloaded'});

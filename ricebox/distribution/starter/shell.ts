@@ -1,7 +1,8 @@
 // A single guest owner and one bounded terminal attachment. The staged plan is data,
 // never a visitor command, a host shell, or a second guest.
 import type {Box, createRoot} from '../runtime/root.ts';
-import {publishedWorker, type ActivationStart} from '../runtime/published-client.ts';
+import type {ActivationStart} from '../runtime/published-client.ts';
+import {stagedPublishedWorker} from '../runtime/staged-worker.ts';
 import {retireRootWorker} from '../runtime/retire-worker.ts';
 import {stagedPlan} from './plan.ts';
 import {guestScreen} from '../../everyday/terminal/vt.ts';
@@ -246,7 +247,7 @@ async function start(automatic = false) {
     if (plan.v === 3) {
       current.stage = 'published activation';
       phase('loading', 'Checking guest assets…');
-      worker = publishedWorker();
+      worker = stagedPublishedWorker(site);
       message = {type: 'activate', activation: plan.activation, base, ...foreground} satisfies ActivationStart;
     } else {
       // This branch is only for an earlier, explicitly non-published root.

@@ -2,12 +2,14 @@
 // No bundler, composition or execution dependency; the caller owns the returned bytes.
 import {readFileSync, lstatSync} from 'node:fs';
 import {visitDistributionAssets} from './local.ts';
+import {sha256} from '../host/node/hash.ts';
+import {cpuModulePath, packedWorker, packedWorkerManifest, publishedCpuPath, publishedWorkerPath, workerAssets} from '../format/worker-route.ts';
 
 // BrowserModules is also a documented generic/dev packaging API, which
 // still owns the explicit older loader. A stage with a published pin cannot
 // select it, and does not expose these standalone entries to the browser.
 export const legacyBrowserEntries = Object.freeze([
-  'distribution/runtime/root.js', 'distribution/runtime/worker.js',
+  'distribution/runtime/root.js', 'distribution/runtime/worker.js', 'distribution/runtime/published-client.js',
   'distribution/runtime/execution-profile.js', 'distribution/runtime/check.worker.js',
   'distribution/runtime/pretranslate.js', 'distribution/runtime/translate.worker.js',
 ]);
@@ -32,9 +34,26 @@ export function browserModules({display = false, published = false}: {display?: 
   if (paths.some(path => typeof path !== 'string' || !browser.test(path)) || new Set(paths).size !== paths.length ||
       !core.includes('distribution/runtime/root.js') || core.some(path => path.startsWith('everyday/')) ||
       !optional.includes('everyday/src/surface.js')) throw new Error('ricebox: invalid browser module manifest paths');
-  const wanted = (display === true ? paths : core).filter((path: string) => !published || !legacyBrowserEntries.includes(path));
-  if (published && !wanted.includes('distribution/runtime/published-worker.js')) throw new Error('ricebox: published Worker missing from browser package');
-  return new Map(wanted.map((path: string) => [`ricebox-js/${path}`, read(path)]));
+  if (!published) return new Map((display ? paths : core).map((path: string) => [workerAssets + path, read(path)]));
+  const {v: version, files} = JSON.parse(read(packedWorkerManifest).toString('utf8'));
+  if (version !== 1 || !Array.isArray(files)) throw new Error('ricebox: invalid published Worker manifest');
+  const assets = new Map<string, Buffer>();
+  for (const row of files) {
+    if (!row || typeof row.path !== 'string' || assets.has(row.path) ||
+        (row.path !== publishedWorkerPath && !cpuModulePath.test(row.path)) ||
+        !Number.isSafeInteger(row.size) || row.size <= 0 ||
+        typeof row.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(row.sha256)) {
+      throw new Error('ricebox: invalid published Worker asset');
+    }
+    const bytes = read(row.path === publishedWorkerPath ? packedWorker : row.path.slice(workerAssets.length));
+    if (bytes.length !== row.size || sha256(bytes) !== row.sha256) throw new Error('ricebox: wrong published Worker asset: ' + row.path);
+    assets.set(row.path, bytes);
+  }
+  if (!assets.has(publishedWorkerPath) || !assets.has(publishedCpuPath)) throw new Error('ricebox: missing published Worker entry');
+  for (const path of ['distribution/runtime/retire-worker.js', ...(display ? optional : [])]) {
+    assets.set(workerAssets + path, read(path));
+  }
+  return assets;
 }
 
 export function distributionAssets(directory: string, options: {base?: string; maxAssetBytes?: number} = {}) {

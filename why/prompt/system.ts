@@ -9,6 +9,7 @@
 import {devices, madeBy, treeOf, type TreeEntry} from '../../ricebox/distribution/runtime/directory-tree.ts';
 import {native, rootHere} from '../api/host.ts';
 import {t} from '../text/i18n.ts';
+import type {ArchiveRoot} from './browser-root.ts';
 import {shownTree, store} from '../repo/repos.ts';
 
 export type Origin = 'distribution' | 'kernel' | 'repos' | 'empty';
@@ -36,9 +37,8 @@ const join = (dir: string, name: string) => (dir === '/' ? `/${name}` : `${dir}/
 
 /** Every entry of the root under each directory, from its index (the root this build carries; none without one). */
 let distribution: Promise<Map<string, SystemEntry[]>> | null = null;
-async function root(): Promise<Map<string, SystemEntry[]>> {
-  // The root's own module, brought when it is first listed: the tree of / is drawn without the Prompt's machine.
-  const index = await (await import('./userland.ts')).whyIndex();
+async function root(profile: ArchiveRoot): Promise<Map<string, SystemEntry[]>> {
+  const index = await profile.root.rootIndex();
   if (!index) throw new Error(t('Distribution not fetched'));
   return treeOf(index);
 }
@@ -64,8 +64,14 @@ export async function list(path: string): Promise<SystemEntry[]> {
     if (path === '/') return [{name: 'root', kind: 'dir' as const, path: '/root'}];
     throw e;
   }));
-  // In a browser, why's root as its index has it: the same tree as the app's.
-  distribution ??= root().catch((e) => { distribution = null; throw e; });
+  // The file view follows the build's selected root, never another response's inventory.
+  const profile = (await import('./userland.ts')).browserRoot();
+  if (profile.kind === 'indexed') {
+    const entries = profile.list(path);
+    return origins(path, path === '/' ? await entries.catch(() => [{name: 'root', kind: 'dir' as const, path: '/root'}]) : await entries);
+  }
+  // The existing archive build keeps its original directory view.
+  distribution ??= root(profile).catch((e) => { distribution = null; throw e; });
   // Its index not here yet (offline, or why still on its way): "/" still has /root, the repos, which are this
   // device's own; the rest of the tree comes with why.
   const entries = path === '/' ? await distribution.then((d) => d.get('/') ?? [], () => [{name: 'root', kind: 'dir' as const, path: '/root'}])
