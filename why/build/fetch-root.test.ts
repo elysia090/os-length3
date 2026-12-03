@@ -111,7 +111,7 @@ test('native cache reuses exact bytes, repairs bad entries, and publishes no unp
     else process.env.WHY_RELEASES = previous;
   });
   let reply = valid, requests = 0;
-  t.mock.method(globalThis, 'fetch', async url => {
+  t.mock.method(globalThis, 'fetch', async (url: Parameters<typeof fetch>[0]) => {
     assert.equal(url, 'https://fixture.test/releases/v1/' + file);
     requests++;
     return new Response(reply);
