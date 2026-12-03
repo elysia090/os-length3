@@ -28,12 +28,13 @@
  */
 #include "unicode.h"
 
-enum { RE_ICASE = 1, RE_MULTILINE = 2, RE_LINES = 4, RE_CAPTURE = 8, RE_SMART = 16 };
+enum { RE_ICASE = 1, RE_MULTILINE = 2, RE_LINES = 4, RE_CAPTURE = 8, RE_SMART = 16, RE_BYTES = 32 };
 
 /* A state: one byte of a set (SET), a choice of two (SPLIT, `out` first), a jump (JUMP), an assertion (ASSERT),
  * the match (MATCH), or where a group begins or ends (SAVE: slot `a`, 2 a group; a jump to all but re_captures). */
 enum { S_SET, S_SPLIT, S_JUMP, S_ASSERT, S_MATCH, S_SAVE };
-enum { A_BOL, A_EOL, A_BOT, A_EOT, A_WORD, A_NOTWORD };
+enum { A_BOL, A_EOL, A_BOT, A_EOT, A_WORD, A_NOTWORD, A_WORD_BYTE, A_NOTWORD_BYTE };
+enum { WORD_ASCII = 1, WORD_UNICODE = 2 };
 struct rstate { u8 op, a; u16 set; u32 out, out1; };
 /* A fragment as it is built: its first state and the list of its dangling exits (each an out to patch, threaded
  * through the outs themselves: the patch list). */
@@ -76,7 +77,7 @@ struct re {
 static const char *re_error;
 static const u8 *rp, *rend;
 static struct re *R;
-static int icase, multiline, lines, capture;
+static int icase, multiline, unicode, lines, capture;
 
 static u32 state(u8 op, u8 a, u16 set, u32 out, u32 out1) {
   if (R->n == R->cap) {

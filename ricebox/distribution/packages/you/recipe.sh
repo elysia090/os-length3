@@ -10,7 +10,7 @@ inputs="../toolchain/word.h ../toolchain/sys.h ../toolchain/io.h ../toolchain/ar
   ../you/src/re/literal.h ../you/src/re/reverse.h ../you/src/re/word.h ../you/src/re/find.h ../you/src/re/pike.h
   ../you/src/re/dfa.h ../you/src/re/grep.h ../you/src/rg/options.h ../you/src/rg/ignore.h ../you/src/rg/wide.h ../you/src/rg/print.h
   ../you/src/rg/types.h ../you/test/you.sh ../you/test/you-stress.sh ../you/test/regex.sh
-  ../you/test/regex-corpus.txt ../you/test/regex-patterns.txt ../you/test/rg.sh ../you/test/smart-case.sh"
+  ../you/test/regex-corpus.txt ../you/test/regex-patterns.txt ../you/test/rg.sh ../you/test/smart-case.sh ../you/test/byte-mode.sh"
 build() {
   mkdir -p "$dest/usr/bin"
   sh "$here/../toolchain/build.sh" "$here/../you/src/zoxide.c" "$dest/usr/bin/you"
@@ -24,5 +24,6 @@ check() {
   mkdir -p you-rg
   sh "$here/../toolchain/build.sh" "$here/../you/src/rg.c" you-rg/rg
   sh "$here/../you/test/smart-case.sh" "$deps/usr/bin/rg" "$PWD/you-rg/rg"
+  sh "$here/../you/test/byte-mode.sh" "$deps/usr/bin/rg" "$PWD/you-rg/rg"
   sh "$here/../you/test/rg.sh" "$deps/usr/bin/rg" "$PWD/you-rg/rg"
 }
