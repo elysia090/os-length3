@@ -3,18 +3,23 @@
 set -eu
 . "$(dirname "$0")/../fetch-sources.sh"
 work=$(mktemp -d)
-trap 'rm -f "$work/file" "$work/file.part" "$work/calls"; rmdir "$work"' EXIT
-sleep() { :; }
+trap 'rm -f "$work/file" "$work/file.part" "$work/calls" "$work/sleeps" "$work/policy"; rmdir "$work"' EXIT
+sleep() { printf '%s\n' "$1" >> "$work/sleeps"; }
 good='the exact archive pinned'
 sum=$(printf '%s' "$good" | sha256sum | cut -d' ' -f1)
 url=https://ftp.gnu.org/gnu/ncurses/ncurses-6.6.tar.gz
 mirror=https://mirror.csclub.uwaterloo.ca/gnu/ncurses/ncurses-6.6.tar.gz
 rsync=https://download.samba.org/pub/rsync/src/rsync-3.5.2.tar.gz
 rsync_release=https://github.com/RsyncProject/rsync/releases/download/v3.5.2/rsync-3.5.2.tar.gz
+musl=https://musl.libc.org/releases/musl-1.2.6.tar.gz
 curl() {
-  output=
+  output=; retries=; deadline=
   while [ "$#" -gt 0 ]; do
-    case $1 in -o) output=$2; shift ;; esac
+    case $1 in
+      -o) output=$2; shift ;;
+      --retry) retries=$2; shift ;;
+      --max-time) deadline=$2; shift ;;
+    esac
     at=$1; shift
   done
   printf '%s\n' "$at" >> "$work/calls"
@@ -34,10 +39,23 @@ curl() {
       [ "$at" = "$rsync_release" ] || return 22
       if [ "$mode" = rsync_fallback ]; then printf '%s' "$good" > "$output"
       else printf 'wrong archive' > "$output"; fi ;;
+    musl_transient|musl_exhausted|musl_corrupt)
+      [ "$at" = "$musl" ] || return 22
+      printf '%s %s\n' "$retries" "$deadline" >> "$work/policy"
+      if [ "$retries" = 2 ] || [ "$mode" = musl_exhausted ]; then
+        printf 'partial' > "$output"
+        return 28
+      fi
+      if [ "$mode" = musl_transient ]; then printf '%s' "$good" > "$output"
+      else printf 'wrong archive' > "$output"; fi ;;
+    musl_http) printf 'partial' > "$output"; return 22 ;;
     good) printf '%s' "$good" > "$output" ;;
   esac
 }
-reset() { rm -f "$work/file" "$work/file.part"; : > "$work/calls"; }
+reset() {
+  rm -f "$work/file" "$work/file.part"
+  : > "$work/calls"; : > "$work/sleeps"; : > "$work/policy"
+}
 
 # A directory and its query keep their complete path; unrelated hosts are never rewritten.
 [ "$(source_urls https://ftp.gnu.org/gnu/bash/bash-5.3-patches/ | head -n 1)" = https://ftpmirror.gnu.org/bash/bash-5.3-patches/ ]
@@ -98,4 +116,50 @@ if fetch_source "$rsync" "$work/file" "$sum" sha256; then echo 'accepted an unpi
 [ ! -e "$work/file.part" ]
 [ "$(cat "$work/calls")" = "$(printf '%s\n' "$rsync" "$rsync_release" "$rsync_release" "$rsync_release")" ]
 
-echo 'source fallback, partial transfers, cache and digest checks passed'
+# Only the exact pinned musl URL gets one delayed request after curl's
+# normal retry burst fails with status 28. Its bytes still take the same gate.
+reset
+mode=musl_transient
+fetch_source "$musl" "$work/file" "$sum" sha256
+[ "$(cat "$work/file")" = "$good" ]
+[ ! -e "$work/file.part" ]
+[ "$(cat "$work/policy")" = "$(printf '2 600\n0 90')" ]
+[ "$(cat "$work/sleeps")" = 30 ]
+[ "$(cat "$work/calls")" = "$(printf '%s\n' "$musl" "$musl")" ]
+
+for mode in musl_exhausted musl_corrupt musl_http bad; do
+  reset
+  printf 'old invalid cache' > "$work/file"
+  if fetch_source "$musl" "$work/file" "$sum" sha256; then
+    echo "accepted $mode for musl" >&2; exit 1
+  fi
+  [ "$(cat "$work/file")" = 'old invalid cache' ]
+  [ ! -e "$work/file.part" ]
+  case $mode in
+    musl_exhausted)
+      [ "$(cat "$work/policy")" = "$(printf '2 600\n0 90')" ]
+      [ "$(cat "$work/sleeps")" = 30 ] ;;
+    musl_corrupt)
+      [ "$(cat "$work/policy")" = "$(printf '2 600\n0 90\n2 600')" ]
+      [ "$(cat "$work/sleeps")" = "$(printf '30\n5')" ] ;;
+    musl_http)
+      [ "$(cat "$work/calls")" = "$musl" ]
+      [ ! -s "$work/sleeps" ] ;;
+    bad)
+      [ "$(wc -l < "$work/calls")" -eq 3 ]
+      [ "$(cat "$work/sleeps")" = "$(printf '5\n5')" ] ;;
+  esac
+done
+
+for at in "$musl.asc" 'https://musl.libc.org/releases/musl-1.2.5.tar.gz' \
+    'https://musl.libc.org.example/releases/musl-1.2.6.tar.gz'; do
+  reset
+  mode=offline
+  if fetch_source "$at" "$work/file" "$sum" sha256; then
+    echo "accepted timeout for $at" >&2; exit 1
+  fi
+  [ "$(cat "$work/calls")" = "$at" ]
+  [ ! -s "$work/sleeps" ]
+done
+
+echo 'source fallback, bounded timeout recovery, partial transfers, cache and digest checks passed'
