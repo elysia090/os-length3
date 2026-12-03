@@ -33,6 +33,7 @@ agent-key
 /why-web.zip.sha256
 /.wrangler/
 /why/test/app/.dist/
+/why/test/app/.dist-indexed/
 /why/test/app/.logs/
 /why/test/app/.results/
 /why/test/app/.report/

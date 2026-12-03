@@ -2,7 +2,7 @@
 // Remote of its own. Before the first test:
 //
 //   1. the app is built for a Remote on its own origin (VITE_LENGTH3_REMOTE=''),
-//      into why/test/app/.dist, unless that build is newer than every source;
+//      into why/test/app/.dist (or a fresh .dist-indexed for the verified profile);
 //   2. a fresh Remote (why/shipto/remote/serve/dev.ts) starts on a free port, its data in a
 //      new temporary directory: PGlite, blobs, mail.log, nothing kept (off
 //      CI, its database a copy of an empty one made once, in why/test/app/.pg);
@@ -38,7 +38,8 @@ import {createServer} from 'node:net';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import type {FullConfig} from '@playwright/test';
-import {OS, OUT, LOGS, WEBROOT_MANIFEST} from './paths.ts';
+import {OS, OUT, LOGS, WEBROOT_MANIFEST, BROWSER_PROFILE} from './paths.ts';
+import {previewEnvironment} from './browser-profile.ts';
 import {BROWSER_INPUTS} from './build-inputs.ts';
 import {scratch} from '../../../scripts/scratch.ts';
 
@@ -75,12 +76,14 @@ const STAMP = join(OUT, '.built');
 /** What the build carries besides the sources: the browser's Prompt, when the app has a web root to serve. */
 const carries = () => JSON.stringify({prompt: existsSync(WEBROOT_MANIFEST)});
 
-/** Build unless why/test/app/.dist is newer than everything it is made from, and carries the same. */
+/** The ordinary archive selftest reuses its fresh build. An explicit indexed run always qualifies its actual input. */
 async function build() {
-  const made = existsSync(STAMP) ? statSync(STAMP).mtimeMs : 0;
-  const changed = Math.max(...SOURCES.map((s) => newest(join(OS, s))));
-  if (made > changed && readFileSync(STAMP, 'utf8') === carries()) { console.log('selftest: the build in why/test/app/.dist is fresh'); return; }
-  console.log('selftest: building the app for a Remote on its own origin');
+  if (BROWSER_PROFILE.kind === 'archive') {
+    const made = existsSync(STAMP) ? statSync(STAMP).mtimeMs : 0;
+    const changed = Math.max(...SOURCES.map((s) => newest(join(OS, s))));
+    if (made > changed && readFileSync(STAMP, 'utf8') === carries()) { console.log('selftest: the build in why/test/app/.dist is fresh'); return; }
+  }
+  console.log(`selftest: building the ${BROWSER_PROFILE.kind} app for a Remote on its own origin`);
   const status = await new Promise<number | null>((resolve, reject) => {
     const c = spawn(process.execPath, [join(OS, 'node_modules/vite/bin/vite.js'), 'build', '--config', join(OS, 'why/app/vite.config.ts'), '--outDir', OUT, '--logLevel', 'warn'],
       {cwd: OS, stdio: 'inherit', env: {...process.env, VITE_LENGTH3_REMOTE: ''}});
@@ -88,7 +91,7 @@ async function build() {
     c.once('close', resolve);
   });
   if (status !== 0) throw new Error('selftest: the build failed');
-  writeFileSync(STAMP, carries());
+  if (BROWSER_PROFILE.kind === 'archive') writeFileSync(STAMP, carries());
 }
 
 /** Where an empty Remote's database is kept between runs, made once for what it is made from (`emptyDatabase`). */
@@ -152,9 +155,9 @@ function copyDir(from: string, to: string): Promise<void> {
 const LOAD = pathToFileURL(join(OS, 'scripts', 'tests-load.ts')).href;
 
 /** Start `args` with node, its output in logs/<name>.log. */
-function start(name: string, args: string[], env: NodeJS.ProcessEnv = {}): ChildProcess {
+function start(name: string, args: string[], env: NodeJS.ProcessEnv): ChildProcess {
   const log = createWriteStream(join(LOGS, `${name}.log`));
-  const child = spawn(process.execPath, args, {cwd: OS, env: {...process.env, ...env}, stdio: ['ignore', 'pipe', 'pipe']});
+  const child = spawn(process.execPath, args, {cwd: OS, env, stdio: ['ignore', 'pipe', 'pipe']});
   child.stdout!.pipe(log);
   child.stderr!.pipe(log);
   return child;
@@ -227,8 +230,9 @@ export default async function globalSetup(_config: FullConfig) {
   // and they waited for it. A preview needs only its directory until a page is asked for.
   mkdirSync(OUT, {recursive: true});
   const built = build();
-  // Said where it is waited for, below, once the servers are stopped.
-  built.catch(() => {});
+  // Refuse an unverified indexed input before starting even the local Remotes or preview.
+  if (BROWSER_PROFILE.kind === 'indexed') await built;
+  else built.catch(() => {}); // Said below, after the ordinary parallel startup has stopped.
   const empty = process.env.CI ? null : await emptyDatabase();
   const data = scratch('why-selftest-data-');
   const [remotePort, appPort, planRemotePort, planAppPort] = await freePorts(4);
@@ -246,7 +250,7 @@ export default async function globalSetup(_config: FullConfig) {
   const pair = async (name: string, dir: string, rPort: number, aPort: number, env: NodeJS.ProcessEnv = {}) => {
     // The preview first: it waits for nothing.
     children.push(start(`preview${name}`, [join(OS, 'node_modules/vite/bin/vite.js'), 'preview', '--config', join(OS, 'why/app/vite.config.ts'), '--outDir', OUT,
-      '--host', '127.0.0.1', '--port', String(aPort), '--strictPort'], {WHY_DEV_REMOTE: `http://127.0.0.1:${rPort}`}));
+      '--host', '127.0.0.1', '--port', String(aPort), '--strictPort'], previewEnvironment({...process.env, WHY_DEV_REMOTE: `http://127.0.0.1:${rPort}`})));
     if (empty) {
       mkdirSync(join(data, dir));
       await copyDir(empty, join(data, dir, 'pg'));
@@ -255,7 +259,7 @@ export default async function globalSetup(_config: FullConfig) {
     // The Remote's own name is localhost too, so the session it sets on sign-in is the app's. It loads its modules as
     // npm test's processes do (scripts/tests-load.ts: their types stripped once, their code compiled once, for every
     // run): a fifth less of the CPU its start took, which every run waited for.
-    children.push(start(`remote${name}`, ['--import', LOAD, 'why/shipto/remote/serve/dev.ts', join(data, dir), String(rPort), at], {WHY_DEV_BASE: `http://localhost:${rPort}`, ...env}));
+    children.push(start(`remote${name}`, ['--import', LOAD, 'why/shipto/remote/serve/dev.ts', join(data, dir), String(rPort), at], {...process.env, WHY_DEV_BASE: `http://localhost:${rPort}`, ...env}));
     // Through the preview, so both are up and the one passes to the other. (Between the servers and
     // from here, the address itself: what localhost names first, ::1 or 127.0.0.1, is the system's.)
     return ready(`http://127.0.0.1:${aPort}/v1/about`, children);

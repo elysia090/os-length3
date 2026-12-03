@@ -3,23 +3,24 @@ import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
 import {existsSync, readFileSync} from 'node:fs';
 import {readReleaseIndex, type Index} from '../../../ricebox/distribution/format/manifest.ts';
+import {browserProfile} from './browser-profile.ts';
 
 /** The repository's root, where the app, the Remote and their package are. */
 export const OS = fileURLToPath(new URL('../../..', import.meta.url));
 /** The selftest's own build of the app (for a Remote on its own origin). */
-export const OUT = join(OS, 'why', 'test', 'app', '.dist');
+export const BROWSER_PROFILE = browserProfile(OS, process.env);
+export const OUT = BROWSER_PROFILE.out;
 /** What the Remote and the preview printed, for a failure to be read by. */
 export const LOGS = join(OS, 'why', 'test', 'app', '.logs');
 
-/** The web root staged beside the app's static files, before bundling. */
-const WEBROOT = fileURLToPath(new URL('../../app/public/webroot/', import.meta.url));
-export const WEBROOT_MANIFEST = join(WEBROOT, 'webroot.json');
+/** The input root of this build, not a manifest synthesized into an indexed artifact. */
+export const WEBROOT_MANIFEST = join(BROWSER_PROFILE.root, 'webroot.json');
 
 /** The real root staged for this build, when present. */
 export function stagedRootIndex(): Index | null {
   if (!existsSync(WEBROOT_MANIFEST)) return null;
   const about = JSON.parse(readFileSync(WEBROOT_MANIFEST, 'utf8'));
-  return readReleaseIndex(readFileSync(join(WEBROOT, about.index.path)), about);
+  return readReleaseIndex(readFileSync(join(BROWSER_PROFILE.root, about.index.path)), about);
 }
 
 /**

@@ -1,5 +1,5 @@
 import {defineConfig} from '@playwright/test';
-import {BROWSER} from './paths.ts';
+import {BROWSER, BROWSER_PROFILE} from './paths.ts';
 
 // `npm run selftest`: global-setup.ts builds the app and starts a fresh
 // Remote and the preview on free ports, then every *.spec.ts here runs
@@ -10,6 +10,8 @@ const CI = !!process.env.CI;
 export default defineConfig({
   testDir: '.',
   testMatch: '*.spec.ts',
+  // Absent from the default run, so a directly requested indexed gate without the input cannot silently skip green.
+  testIgnore: BROWSER_PROFILE.kind === 'archive' ? '**/indexed-prompt.spec.ts' : [],
   outputDir: '.results',
   globalSetup: './global-setup.ts',
   fullyParallel: true,
