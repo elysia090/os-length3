@@ -449,3 +449,39 @@ fn refused_prompt_replacements_keep_the_original_and_do_not_follow_special_entri
     }
     assert_eq!(fs::read_dir(r.root()).unwrap().count(), 1, "unused staging is not left behind");
 }
+
+#[test]
+fn observes_a_name_without_listing_siblings_or_confusing_failed_contents() {
+    use ObservedKind::{Dir, Missing, Present};
+    let r = scratch("observed-kind");
+    r.create("a", "standard").unwrap();
+    assert_eq!(r.observed_kind("a", "README.md").unwrap(), Present);
+    assert_eq!(r.observed_kind("a", "docs").unwrap(), Dir);
+    assert_eq!(r.observed_kind("a", "docs/absent.md").unwrap(), Missing);
+    assert_eq!(r.observed_kind("a", "no-parent/deeper/leaf").unwrap(), Missing);
+    assert_eq!(r.observed_kind("a", "README.md/no-child").unwrap(), Missing);
+    assert!(r.observed_kind("a", "../outside").is_err());
+    assert!(r.observed_kind("a", ".git/missing").is_err());
+    assert!(r.observed_kind("no-repo", "leaf").is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn observed_kind_preserves_links_and_never_claims_a_name_outside_the_repo() {
+    use ObservedKind::{Dir, Present};
+    use std::os::unix::fs::symlink;
+    let r = scratch("observed-links");
+    r.create("a", "standard").unwrap();
+    r.create("other", "empty").unwrap();
+    let a = r.root.join("a");
+    symlink("docs", a.join("dir-link")).unwrap();
+    symlink("README.md", a.join("file-link")).unwrap();
+    symlink("missing-target", a.join("dangling")).unwrap();
+    symlink(r.root.join("other"), a.join("elsewhere")).unwrap();
+    assert_eq!(r.observed_kind("a", "dir-link").unwrap(), Dir);
+    assert_eq!(r.observed_kind("a", "file-link").unwrap(), Present);
+    assert_eq!(r.observed_kind("a", "dangling").unwrap(), Present);
+    assert!(r.observed_kind("a", "dangling/child").is_err());
+    assert!(r.observed_kind("a", "elsewhere").is_err());
+    assert!(r.observed_kind("a", "elsewhere/absent").is_err());
+}

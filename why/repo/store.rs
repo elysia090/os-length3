@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 
@@ -42,6 +42,15 @@ pub struct Entry {
     /// "dir", "file" or "link".
     pub kind: &'static str,
     pub size: u64,
+}
+
+/// A metadata observation only. An error is deliberately not a missing name.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ObservedKind { Dir, Present, Missing }
+
+fn no_entry(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
 }
 
 #[derive(Serialize, Debug)]
@@ -137,10 +146,7 @@ impl Repos {
         self.inside(repo, "")
     }
 
-    /// A path inside `repo`; `..`, absolute paths, symlinks that lead out of
-    /// the repo, and anything in its `.git` (by name or through a symlink)
-    /// are refused.
-    fn inside(&self, repo: &str, relative: &str) -> Result<PathBuf> {
+    fn joined(&self, repo: &str, relative: &str) -> Result<(PathBuf, PathBuf)> {
         let base = self.place(repo)?;
         let mut path = base.clone();
         for c in Path::new(relative).components() {
@@ -150,15 +156,78 @@ impl Repos {
                 _ => return Err(tr!("{} leaves the repo", "{} は repo の外です", shown(repo, relative))),
             }
         }
-        let real = path.canonicalize().map_err(|e| io_error(shown(repo, relative), &e))?;
-        let real_base = base.canonicalize().map_err(|e| io_error(repo, &e))?;
-        let Ok(within) = real.strip_prefix(&real_base) else {
+        Ok((base, path))
+    }
+
+    fn check_within(base: &Path, real: &Path, repo: &str, relative: &str) -> Result<()> {
+        let Ok(within) = real.strip_prefix(base) else {
             return Err(tr!("{} leads outside the repo", "{} は repo の外につながっています", shown(repo, relative)));
         };
         if touches_git(Path::new(relative)) || touches_git(within) {
             return Err(tr!("{} is in the repo's .git", "{} は repo の .git の中です", shown(repo, relative)));
         }
+        Ok(())
+    }
+
+    /// A path inside `repo`; `..`, absolute paths, symlinks that lead out of
+    /// the repo, and anything in its `.git` (by name or through a symlink)
+    /// are refused.
+    fn inside(&self, repo: &str, relative: &str) -> Result<PathBuf> {
+        let (base, path) = self.joined(repo, relative)?;
+        let real = path.canonicalize().map_err(|e| io_error(shown(repo, relative), &e))?;
+        let real_base = base.canonicalize().map_err(|e| io_error(repo, &e))?;
+        Self::check_within(&real_base, &real, repo, relative)?;
         Ok(real)
+    }
+
+    /// Is this name present? Don't list its siblings or infer deletion from
+    /// a failed content read. For a missing parent, climb to the nearest
+    /// resolvable directory or file: only lookup of the first absent name
+    /// under the checked prefix can certify that the whole path is gone.
+    pub fn observed_kind(&self, repo: &str, relative: &str) -> Result<ObservedKind> {
+        use ObservedKind::{Dir, Missing, Present};
+        let (base, path) = self.joined(repo, relative)?;
+        let root = base.canonicalize().map_err(|e| io_error(repo, &e))?;
+        Self::check_within(&root, &root, repo, relative)?;
+        let at = shown(repo, relative);
+        let observed = |e: io::Error| io_error(&at, &e);
+        if path == base {
+            return Ok(if fs::metadata(&root).map_err(observed)?.is_dir() { Dir } else { Present });
+        }
+
+        let mut branch = path.as_path();
+        loop {
+            // Each branch here was made by a Normal path component below base.
+            let parent = branch.parent().expect("joined path is below its repo");
+            let parent_real = if parent == base { root.clone() } else {
+                match parent.canonicalize() {
+                    Ok(p) => p,
+                    Err(e) if no_entry(&e) => { branch = parent; continue; }
+                    Err(e) => return Err(observed(e)),
+                }
+            };
+            Self::check_within(&root, &parent_real, repo, relative)?;
+            let leaf = parent_real.join(branch.file_name().expect("joined path has a name"));
+            let meta = match fs::symlink_metadata(&leaf) {
+                Ok(m) => m,
+                Err(e) if no_entry(&e) => return Ok(Missing),
+                Err(e) => return Err(observed(e)),
+            };
+            if branch != path {
+                // An unresolved link or a directory that arrived meanwhile
+                // is not evidence of a missing intermediate name.
+                if !meta.is_dir() && !meta.file_type().is_symlink() { return Ok(Missing); }
+                return Err(tr!("{} could not be checked", "{} を確認できませんでした", at));
+            }
+            if !meta.file_type().is_symlink() { return Ok(if meta.is_dir() { Dir } else { Present }); }
+            let target = match leaf.canonicalize() {
+                Ok(p) => p,
+                Err(e) if no_entry(&e) => return Ok(Present), // a dangling link is still an entry
+                Err(e) => return Err(observed(e)),
+            };
+            Self::check_within(&root, &target, repo, relative)?;
+            return Ok(if fs::metadata(target).map_err(observed)?.is_dir() { Dir } else { Present });
+        }
     }
 
     /// Whether `relative` in `repo` is a link to nothing: the link is there, what it names is not.

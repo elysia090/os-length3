@@ -21,6 +21,9 @@ export interface Entry {
   size: number;
 }
 
+/** An authoritative metadata lookup; a refusal rejects, it is not missing. */
+type ObservedKind = 'dir' | 'present' | 'missing';
+
 export interface Contents {
   text: string | null;
   size: number;
@@ -55,6 +58,7 @@ export interface RepoStore {
   names(): Promise<string[]>;
   create(name: string, template: Template): Promise<RepoSummary>;
   tree(repo: string, path: string): Promise<Entry[]>;
+  kind(repo: string, path: string): Promise<ObservedKind>;
   read(repo: string, path: string): Promise<Contents>;
   /** Replace the text of an existing file; returns its new size in bytes. */
   write(repo: string, path: string, text: string): Promise<number>;
@@ -118,6 +122,7 @@ class CoreStore implements RepoStore {
   names() { return core<string[]>('repo_names'); }
   create(name: string, template: Template) { return core<RepoSummary>('repo_create', {name, template}); }
   tree(repo: string, path: string) { return core<Entry[]>('repo_tree', {repo, path}); }
+  kind(repo: string, path: string) { return core<ObservedKind>('repo_kind', {repo, path}); }
   read(repo: string, path: string) { return core<Contents>('repo_read', {repo, path}); }
   write(repo: string, path: string, text: string) { return core<number>('repo_write', {repo, path, text}); }
   add(repo: string, dir: string, name: string, text: string) { return core<number>('repo_add', {repo, dir, name, text}); }
@@ -200,6 +205,7 @@ export class Observed implements RepoStore {
   list(fresh = false) { return this.inner.list(fresh); }
   names() { return this.inner.names(); }
   tree(repo: string, path: string) { return this.inner.tree(repo, path); }
+  kind(repo: string, path: string) { return this.inner.kind(repo, path); }
   read(repo: string, path: string) { return this.inner.read(repo, path); }
   bytes(repo: string, path: string) { return this.inner.bytes(repo, path); }
   async create(name: string, template: Template, by?: string) {
@@ -295,6 +301,7 @@ export class Observed implements RepoStore {
     });
     // Readers that can write must hear what changed before this classification reads it, not after.
     this.changes.dispatchEvent(new CustomEvent('paths-changing', {detail: {repo, paths}}));
+    let uncertain = false;
     for (const {path, check} of notices) {
       const latest = () => this.probing.get(repo) === pending && pending.get(path) === check;
       if (!latest()) continue;
@@ -302,11 +309,18 @@ export class Observed implements RepoStore {
         const c = await this.inner.read(repo, path).catch(() => null);
         if (!latest()) continue;
         if (c) { this.tell(this.file(repo, path, c, undefined, by)); continue; }
-        const dir = await this.inner.tree(repo, path).then(() => true, () => false);
-        if (latest()) this.tell({repo, path, what: dir ? 'dir' : 'removed', by});
+        // A denied read and a non-directory error say nothing about whether
+        // a name still exists. Only the checked metadata result can remove it.
+        const kind = await this.inner.kind(repo, path).catch(() => null);
+        if (!latest()) continue;
+        if (kind === null) uncertain = true;
+        else this.tell({repo, path, what: kind === 'missing' ? 'removed' : kind === 'dir' ? 'dir' : 'unread', by});
       } finally { if (latest()) pending.delete(path); }
     }
-    if (!pending.size && this.probing.get(repo) === pending) this.probing.delete(repo);
+    if (this.probing.get(repo) !== pending) return;
+    if (!pending.size) this.probing.delete(repo);
+    // Keep any existing copy on uncertainty; watchers may read again.
+    if (uncertain) this.tell({repo, path: '', what: 'repo', by});
   }
 }
 /** Who wrote, when it was another tab of this browser. */

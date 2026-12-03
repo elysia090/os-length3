@@ -22,6 +22,7 @@ pub fn call(name: &str, args: &Value) -> crate::Result<Value> {
         "repo_names" => to(repos()?.names()?),
         "repo_create" => to(repos()?.create(&a.s("name")?, &a.s("template")?)?),
         "repo_tree" => to(seen()?.tree(&a.s("repo")?, &a.s("path")?)?),
+        "repo_kind" => to(seen()?.observed_kind(&a.s("repo")?, &a.s("path")?)?),
         "repo_read" => to(seen()?.read(&a.s("repo")?, &a.s("path")?, READ_LIMIT)?),
         "repo_write" => to(seen()?.write(&a.s("repo")?, &a.s("path")?, &a.s("text")?, READ_LIMIT)?),
         // A file's bytes for a browser's Prompt (as base64), of any kind, up to what one Prompt copies in all.
