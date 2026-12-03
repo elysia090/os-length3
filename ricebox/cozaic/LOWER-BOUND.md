@@ -5219,6 +5219,85 @@ link after a same-width header edit. This is not whole-libc or ordinary
 long-long code generation, a new Make/CLI surface, general macro
 recursion, or a global compiler lower-bound claim.
 
+## Shift-bearing closed integer object replacements
+
+**Boundary.** Use the same 128-byte borrowed spelling record for a
+closed source object replacement containing an actual `<<` or `>>`
+token. Parentheses can nest. The extension accepts the bounded
+integer, character and ordinary-name atoms, a unary minus, and the
+single-byte arithmetic/bitwise tokens `+ - * & ^ |`. No function
+invocation, interior comment, logical splice, additional replacement
+tokens, non-scalar terminal or shift-assignment is admitted here.
+Older flat/compact encodings retain their existing range and output.
+An old refusal without a shift remains a refusal.
+
+**Definition and rescan.** Before the extension starts, depth is one
+and all consumed tokens are a valid flat prefix up to the next atom
+or operator. Pass that cursor and its state, not another copy of the
+prefix. At an operand accept a new opening group, the optional minus,
+or a complete atom. At an operator accept a complete binary punctuator
+or close a nonempty group. In no state can two adjacent atoms or a
+call, unmatched delimiter or trailing operator stand for an expression.
+The number of open groups and the expected token class suffice;
+no value, precedence table, environment lookup, stack of partial
+expressions or normalized text is stored at definition. The actual
+operator spelling distinguishes shifts from `< <`, `> >`, `<<=` and
+`>>=`. Physical gaps remain in the old immutable source.
+
+Without a previously proved prefix, changing any unobserved payload
+position to `;` in an otherwise valid padded expression can make the
+definition invalid. Observing only the operator or its calculated
+value would also lose the real parentheses/gaps needed by a forwarded
+stringification. The borrowed representation matches the forward
+observation bound in this model, up to bounded recognition lookahead
+at token boundaries. It makes zero intermediate spelling writes.
+At use the existing dense and reference-tape consumers resolve the
+current scalar terminal, preserving the original token and origin.
+Rebinding `_IOC_NRBITS` to an alias changes `_IOC_NRMASK` without
+changing its definition; bare `defined(G)` still does not expand G.
+An ordinary unbound terminal survives in the token stream, and the
+condition interprets it as zero. An active wrapper or non-scalar leaf
+cannot be flattened through this corridor.
+
+**Conditional semantics.** C17 6.10.1 uses the effective
+intmax_t/uintmax_t operands; 6.5.7 makes the result type that of the
+promoted left operand, not the usual arithmetic common type. Bind a
+shift between additive and relational terms and associate left.
+For example `(1 << 1U) - 3 < 0` is true, and a dead typed shift arm
+still supplies its left type to `?:`. A dead operand retains syntax
+and literal checks, but does not execute the value shift or its count
+check. An evaluated unsigned representation of count less than 64
+is equivalent to a legal count: every signed negative count maps to
+a word above that bound. For signed left shift, nonnegative and
+representable is exactly `x <= INTMAX_MAX >> k` in the unsigned word
+representation, so one threshold checks both failures. Then the
+ordinary unsigned shift supplies the bits at the old width. For
+signed negative right shift, write the signed operand as `-m`: its
+bitwise complement is `m-1`, and
+`floor(-m/2^k) = -1 - floor((m-1)/2^k)`.
+Thus complement/logical shift/complement gives the pinned arithmetic
+result for every legal `k` without relying on a host signed shift.
+
+GCC 14.2 native emits one count comparison before the shift; the
+unsigned left edge reaches one `shl`, signed left adds a shifted
+bound comparison, and negative right takes `not; shr; not`. The
+portable negative-right formula is not a claim of a one-instruction
+machine minimum. The checked scope is the raw/token/binding model
+and the observed lowering, not browser tiers or elapsed time.
+
+**Replay.** The unchanged pinned PMU include chain advances from
+`asm-generic/ioctl.h:39:21` to the first independent unsupported
+unshifted singleton `IOCSIZE_SHIFT` at `103:23`. With only that one
+line masked in a private positive fixture, the actual four _IOC mask
+definitions give `255, 255, 16383, 3` in the condition and in the mixed
+linked object. Only the dependent object and executable rebuild when
+the first input changes; the new result is 127. Strict GCC 16.2/C17
+is the reference for the defined cases. The LF/CRLF replay covers
+all legal counts, result type, short circuit and exact token width,
+raw/forwarded definition text, the 128-byte boundary, unchanged
+diagnostics and prior-output retention. No full PMU/general CPP
+or wall-time claim follows from this slice.
+
 ## Quoted tails in borrowed replacements
 
 **Contract.** Admit one source identifier followed by one existing

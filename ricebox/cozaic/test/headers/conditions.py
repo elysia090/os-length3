@@ -756,7 +756,7 @@ int main(void) {
         (b'#define F '+cut+b' 1\nint x;\n', b'1:11: error: line splicing is supported only'),
         (b'#include "missing.h"\n/*\n#if 1 '+cut+b' && 1\n*/\n',
          b'3:7: error: line splicing is supported only'),
-        (b'#if 1 << 2\n#endif\n', b'unsupported conditional expression token'),
+        (b'#if 1 <<= 2\n#endif\n', b'unsupported conditional expression token'),
         (b'#if '+b'('*65+b'1'+b')'*65+b'\n#endif\n', b'conditional expression nesting exceeds 64'),
         (b'#if 1 ? 2 3\n#endif\n', b"1:11: error: expected ':' in conditional expression"),
         (b'#if 1 ? 1 : '+cut+b' (2 +)\n#endif\n', b'2:6: error: expected conditional operand'),

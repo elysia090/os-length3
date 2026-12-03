@@ -18,7 +18,7 @@ _Static_assert(INT32_MIN==-2147483647-1&&INT32_MAX==2147483647&&UINT32_MAX==4294
 enum { EXPR_DEPTH=64 };
 enum Token {
     END, NUMBER, DEFINED, OPEN, CLOSE, POS, NEG, NOT,
-    OR, AND, EQ, NE, LT, LE, GT, GE, MUL, DIV, REM,
+    OR, AND, EQ, NE, LT, LE, GT, GE, SHIFT_LEFT, SHIFT_RIGHT, MUL, DIV, REM,
     BIT_OR, BIT_XOR, BIT_AND, COMPLEMENT, QUESTION, COLON, CHARACTER, WIDE_CHARACTER,
     NEGATED_NUMBER, NEGATIVE_DIFFERENCE, /* definition already validated the closed group */
     SOURCE_GROUP,
@@ -286,7 +286,12 @@ punctuation:
             if(c=='!'){e->token=NOT;return;}
             break;
         case '<':case '>':
-            if(other==c)break;
+            if(other==c){
+                if(extra&&a+2<end&&p[a+2]=='=')break;
+                e->token=c=='<'?SHIFT_LEFT:SHIFT_RIGHT;
+                e->next+=extra;
+                return;
+            }
             e->token=other=='='?(c=='<'?LE:GE):(c=='<'?LT:GT);
             e->next+=other=='=';
             return;
@@ -426,10 +431,9 @@ static Value primary(Expr *e,U32 depth,enum Demand want){
     }
     return value;
 }
-enum { COMMON_TYPE=16, RANK_MASK=COMMON_TYPE-1 };
-/* One binding rule both orders each operator and records whether its
- * result type reflects the operand types. Relations and logic are
- * always signed even if they compare unsigned values. */
+enum { COMMON_TYPE=16, LEFT_TYPE=32, RANK_MASK=COMMON_TYPE-1 };
+/* A binding also chooses the result type: both operands, only the
+ * promoted left operand for a shift, or signed intmax_t for a test. */
 static unsigned binding(enum Token t){
     switch(t){
     case QUESTION:return 1;
@@ -440,8 +444,9 @@ static unsigned binding(enum Token t){
     case BIT_AND:return 6|COMMON_TYPE;
     case EQ:case NE:return 7;
     case LT:case LE:case GT:case GE:return 8;
-    case POS:case NEG:return 9|COMMON_TYPE;
-    case MUL:case DIV:case REM:return 10|COMMON_TYPE;
+    case SHIFT_LEFT:case SHIFT_RIGHT:return 9|LEFT_TYPE;
+    case POS:case NEG:return 10|COMMON_TYPE;
+    case MUL:case DIV:case REM:return 11|COMMON_TYPE;
     default:return 0;
     }
 }
@@ -485,6 +490,26 @@ static Value division(Expr *e,U32 at,enum Token op,U64 a,U64 b,int u){
     const I64 x=as_signed(a),y=as_signed(b);
     return (Value){(U64)(op==DIV?x/y:x%y),0};
 }
+static Value shift(Expr *e,U32 at,enum Token op,Value a,U64 count){
+    /* In the unsigned representation this also excludes negative
+     * signed counts, before Wasm/x86 can mask an out-of-range count. */
+    if(count>=64){
+        e->at=at;e->error="conditional shift count is outside 0..63";
+        return (Value){0};
+    }
+    if(op==SHIFT_LEFT){
+        if(!a.uns&&a.bits>((HIGH-1)>>count)){
+            overflow(e,at);
+            return (Value){0};
+        }
+        a.bits<<=count;
+    }else{
+        /* For a negative left operand, complement-shift-complement
+         * supplies sign extension without a host signed shift. */
+        a.bits=a.uns||a.bits<HIGH?a.bits>>count:~(~a.bits>>count);
+    }
+    return a;
+}
 static Value apply(Expr *e,enum Token op,U32 at,Value a,Value b){
     const int u=a.uns||b.uns;
     int yes;
@@ -495,6 +520,7 @@ static Value apply(Expr *e,enum Token op,U32 at,Value a,Value b){
     case MUL:return multiply(e,at,a.bits,b.bits,u);
     case DIV:case REM:return division(e,at,op,a.bits,b.bits,u);
     case POS:case NEG:return additive(e,at,a,b,op==NEG);
+    case SHIFT_LEFT:case SHIFT_RIGHT:return shift(e,at,op,a,b.bits);
     case EQ:yes=a.bits==b.bits;break;
     case NE:yes=a.bits!=b.bits;break;
     case LT:yes=u?a.bits<b.bits:as_signed(a.bits)<as_signed(b.bits);break;
@@ -543,7 +569,7 @@ static Value parse(Expr *e,unsigned min,U32 depth,enum Demand want){
              * the already-known truth value instead of testing it again. */
             if(op==AND||op==OR)lhs=(Value){rhs_want==EVALUATE?rhs.bits!=0:op==OR,0};
             else lhs=apply(e,op,at,lhs,rhs);
-        }else if(want==TYPE_ONLY)lhs.uns=(rule&COMMON_TYPE)?lhs.uns|rhs.uns:0;
+        }else if(want==TYPE_ONLY&&!(rule&LEFT_TYPE))lhs.uns=(rule&COMMON_TYPE)?lhs.uns|rhs.uns:0;
     }
     return lhs;
 }

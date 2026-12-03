@@ -275,6 +275,43 @@ static GroupAtom group_atom(const U8*p,U32 a,U32 end){
 static int group_name(const U8*p,U32 a,U32 end){
     return end-a<MAC_NAME&&pp_va_word(p+a,end-a)==PP_NOT_VA&&!token(p,a,end,"defined");
 }
+enum { GROUP_NEEDS_ATOM=1, GROUP_HAS_NAMES=2 };
+/* Continue at the first token outside the compact/flat grammar.
+ * The prefix is already balanced to the outer opening parenthesis.
+ * No precedence or binding information is needed at definition time. */
+static U32 shifted_group_tail(const U8*p,U32 open,U32 a,U32 end,U32 flags){
+    const U32 limit=open+COMPOUND_SOURCE_CAP<end?open+COMPOUND_SOURCE_CAP:end;
+    U32 depth=1;
+    int atom=flags&GROUP_NEEDS_ATOM,names=flags&GROUP_HAS_NAMES,minus=0,shift=0;
+    while(a<limit){
+        const U32 c=p[a];
+        if(atom){
+            if(c=='('){++a;++depth;minus=0;}
+            else if(c=='-'&&!minus&&pp_punct_size(p,a,limit)==1){++a;minus=1;}
+            else {
+                const GroupAtom t=group_atom(p,a,limit);
+                if(t.kind==GROUP_BAD_ATOM)return 0;
+                if(t.kind==GROUP_NAME_ATOM){
+                    if(!group_name(p,a,t.end))return 0;
+                    names=1;
+                }
+                a=t.end;atom=0;
+            }
+        }else if(c==')'){
+            ++a;
+            if(!--depth)
+                return shift&&is_end(p,a,end)?
+                    PP_COMPOUND|COMPOUND_SOURCE|(names?SOURCE_NAMES:0)|(a-open):0;
+        }else{
+            const U32 n=pp_punct_size(p,a,limit);
+            if(n==2&&(c=='<'||c=='>')&&p[a+1]==c)shift=1;
+            else if(n!=1||(c!='+'&&c!='-'&&c!='*'&&c!='&'&&c!='^'&&c!='|'))return 0;
+            a+=n;atom=1;minus=0;
+        }
+        a=space(p,a,limit);
+    }
+    return 0;
+}
 static U32 group_definition(const U8*p,U32 open,U32 end,U32 file,Compound *group,int logical){
     U32 a=space(p,open+1,end);
     U32 shape=PP_COMPOUND|(a>open+1?GROUP_OPEN_SPACE:0);
@@ -284,9 +321,17 @@ static U32 group_definition(const U8*p,U32 open,U32 end,U32 file,Compound *group
         shape|=GROUP_NEG|(a>after?GROUP_NEG_SPACE:0);
     }
     const U32 first=a,cap=open+COMPOUND_SOURCE_CAP<end?open+COMPOUND_SOURCE_CAP:end;
+    U32 extension=first,mode=GROUP_NEEDS_ATOM;
     const GroupAtom lead=group_atom(p,first,end);
-    if(lead.kind==GROUP_BAD_ATOM||lead.kind==GROUP_CHAR_ATOM)goto invalid;
     int names=lead.kind==GROUP_NAME_ATOM,named_only=lead.kind==GROUP_LONG_ATOM;
+    if(lead.kind==GROUP_BAD_ATOM){
+        if(first<cap&&p[first]=='(')goto shifted;
+        goto invalid;
+    }
+    if(lead.kind==GROUP_CHAR_ATOM){
+        if(lead.end>=cap)goto invalid;
+        extension=space(p,lead.end,cap);mode=0;goto shifted;
+    }
     if(names&&!group_name(p,first,lead.end)){
         const char *why=pp_va_error(pp_va_word(p+first,lead.end-first));
         if(why){error(file,first,why);return 0;}
@@ -303,13 +348,18 @@ static U32 group_definition(const U8*p,U32 open,U32 end,U32 file,Compound *group
      * not bound values (LOWER-BOUND.md, Late leaves in closed groups). */
     for(;close<limit&&p[close]!=')';++terms){
         const U32 op=p[close],after=close+1,prior=a;
-        if(terms==2||(op!='-'&&op!='+'&&op!='*')||pp_punct_size(p,close,limit)!=1)goto invalid;
+        if(terms==2||(op!='-'&&op!='+'&&op!='*')||pp_punct_size(p,close,limit)!=1){
+            extension=close;mode=0;goto shifted;
+        }
         compact=compact&&terms==0&&(shape&GROUP_NEG)&&op=='-';
         limit=compact?end:cap;
         if(after>=limit)goto invalid;
         const U32 operand=space(p,after,limit);
         const GroupAtom term=group_atom(p,operand,limit);
-        if(term.kind==GROUP_BAD_ATOM)goto invalid;
+        if(term.kind==GROUP_BAD_ATOM){
+            if(operand==limit||(p[operand]!='('&&p[operand]!='-'))goto invalid;
+            extension=operand;mode=GROUP_NEEDS_ATOM;goto shifted;
+        }
         if(term.kind==GROUP_NAME_ATOM){
             if(!group_name(p,operand,term.end))goto invalid;
             names=1;
@@ -336,6 +386,14 @@ static U32 group_definition(const U8*p,U32 open,U32 end,U32 file,Compound *group
     }
     *group=(Compound){.offset={base+first,base+second}};
     return shape|(close>a?GROUP_CLOSE_SPACE:0)|n|(m<<GROUP_RHS_SHIFT);
+shifted:
+    if(!logical){
+        const U32 size=shifted_group_tail(p,open,extension,end,mode|(names?GROUP_HAS_NAMES:0));
+        if(size){
+            *group=(Compound){.offset={(U32)(p-raw)+open,0}};
+            return size;
+        }
+    }
 invalid:
     error(file,open,"grouped object macro requires one parenthesized integer or a bounded (-N-M) replacement");
     return 0;
