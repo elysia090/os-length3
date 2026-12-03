@@ -111,7 +111,7 @@ admitted='int unsigned void return if else while for const break continue extern
 type_specifiers=['signed','short','char']
 storage_specifiers=['inline','static']
 reserved=('auto case default do double float goto register restrict sizeof '
-          'switch union volatile _Alignas _Alignof _Atomic _Bool _Complex _Generic _Imaginary '
+          'switch union volatile _Alignas _Alignof _Atomic _Complex _Generic _Imaginary '
           '_Noreturn _Static_assert _Thread_local').split()
 keywords=set(admitted+reserved+type_specifiers+storage_specifiers)
 neighbors=set()

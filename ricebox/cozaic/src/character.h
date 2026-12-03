@@ -34,9 +34,9 @@ static inline uint32_t simple_char_escape(uint32_t c){
     default:return 0;
     }
 }
-/* a is one past the opening quote. max is 2^w-1 for w=8 or w=32. A
- * numeric loop retains its first non-digit for the closing-quote check. */
-static inline CharLiteral read_char_literal(const unsigned char *p,uint32_t a,uint32_t end,
+/* Decode one unit after the opening quote. Numeric escapes leave the
+ * first non-digit for the caller. */
+static inline CharLiteral read_char_unit(const unsigned char *p,uint32_t a,uint32_t end,
                                             uint32_t max,uint32_t raw_min,uint32_t raw_max){
     if(a==end)return char_error(CHAR_NO_UNIT,a);
     uint32_t unit=p[a++],close;
@@ -74,8 +74,14 @@ static inline CharLiteral read_char_literal(const unsigned char *p,uint32_t a,ui
         return (CharLiteral){a-1,unit,CHAR_RAW_RANGE};
     }
     if(a==end)return char_error(CHAR_NO_CLOSE,a);
-    close=p[a];
 finish:
-    return close=='\''?(CharLiteral){a+1,unit,CHAR_OK}:char_error(CHAR_BAD_CLOSE,a);
+    return (CharLiteral){a,unit,CHAR_OK};
+}
+static inline CharLiteral read_char_literal(const unsigned char *p,uint32_t a,uint32_t end,
+                                            uint32_t max,uint32_t raw_min,uint32_t raw_max){
+    const CharLiteral unit=read_char_unit(p,a,end,max,raw_min,raw_max);
+    if(unit.error)return unit;
+    return p[unit.cursor]=='\''?(CharLiteral){unit.cursor+1,unit.unit,CHAR_OK}:
+                                  char_error(CHAR_BAD_CLOSE,unit.cursor);
 }
 #endif
