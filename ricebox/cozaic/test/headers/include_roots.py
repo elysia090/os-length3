@@ -314,9 +314,9 @@ for label,eol in [('lf',b'\n'),('crlf',b'\r\n')]:
                 worker_error={'file':'unit.c','line':1,'column':1,'reason':'missing supplied file: x.h'} if config is None else None)
         tail_twin(x['name'],miss,'unit.c',b'/* valid */',opts=opts,error=reason)
     # Whole-file lexical preflight still precedes provider I/O.
-    unsafe=b'#include "missing.h"\n#include "x.h" /* A '+bytes([92])+b'\n B */\n'
+    unsafe=b'#include "missing.h"\n#include "x.h" /* A '+bytes([92])+b' \n B */\n'
     row('tail-'+label+'-raw-splice',physical({'unit.c':unsafe}),error=
-        'line splicing is supported only in #if or #elif expressions',site=('unit.c',2,21))
+        'line splicing with trailing whitespace is not supported',site=('unit.c',2,21))
     for suffix,tail in [('masked-junk',b'/* A */ extra\n'),('masked-multiline',b'/* A\n B */\n')]:
         row('tail-'+label+'-'+suffix,physical({'unit.c':b'#if 0\n#include <missing.h> '+tail+
             b'#endif\nint result(void){return 0;}\n'}),value=0)

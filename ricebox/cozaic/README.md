@@ -120,6 +120,9 @@ python3 ricebox/cozaic/test/headers/macro_splices.py \
   --formal-baseline /path/to/pre-formals/cozaic \
   --body-baseline /path/to/pre-body-reference/cozaic \
   --results "$out/macro-splices"
+python3 ricebox/cozaic/test/headers/phase2.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-phase2/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --results "$out/phase2"
 python3 ricebox/cozaic/test/headers/lp64_transport.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --typedef-baseline /path/to/pre-scalar-typedefs/cozaic \
@@ -273,6 +276,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   COMPAT_ORACLE_ARTIFACTS="$out/compat" FTP_ORACLE_ARTIFACTS="$out/ftp" \
   CPIO_ORACLE_ARTIFACTS="$out/cpio" \
   SPLICE_ORACLE_ARTIFACTS="$out/macro-splices" \
+  PHASE2_ORACLE_ARTIFACTS="$out/phase2" \
   FORMAL_JOIN_ARTIFACTS="$out/macro-splices/formal-joins" \
   BODY_JOIN_ARTIFACTS="$out/macro-splices/body-joins" \
   CONDITIONAL_JOIN_ARTIFACTS="$out/conditional-joins" \
@@ -364,9 +368,8 @@ trigger a retry. There is no directory search beyond these bounds,
 system-header classification, or implicit path. Without `-I`, angle
 includes are still refused.
 After a valid literal include name, the suffix may contain horizontal
-space, closed block comments on that same physical line, and the
-existing optional line comment. Unclosed or multiline active tail
-comments, extra tokens, and splices remain outside this subset.
+space, closed block comments on that same logical line, and the
+optional line comment. The suffix must end before the next logical line.
 
 The browser test Worker accepts optional `includeRoot: "inc"` for the
 same logical project root in its supplied file map. The shared native
@@ -760,15 +763,15 @@ aggregate conversions and scalar compound literals.
 The shared preprocessor accepts nested quoted headers rooted beside the
 source, `#pragma once`, and bounded object-like macros. `#else`, `#endif`
 and source definitions of one integer or byte character token accept
-closed block comments at the end of the same physical line. A comment
+closed block comments at the end of the same logical line. A comment
 does not join tokens, change conditional state or become part of the
 replacement. Only the tail of a source definition of one integer may
-cross physical lines inside a block comment. The comment must close
+cross logical lines inside a block comment. The comment must close
 in the same file; its closing line must end in trivia, and parsing
-resumes on the following physical line. This admits the complete
+resumes on the following logical line. This admits the complete
 pinned `linux/elf-em.h` constants, without changing the x86-64 target.
-Other directive tails, comment positions, source splices and command-line
-definitions do not gain multiline comments.
+A block comment spanning logical lines is accepted in ordinary source
+or in this integer-macro tail position.
 A replacement
 can be empty, one integer spelling of at most 15 bytes or, in a
 source `#define`, one identifier of at most 63 bytes, one unprefixed
@@ -794,7 +797,7 @@ borrow up to 24 bytes with the same optional `u`/`U` suffix. The two
 operands must be separate preprocessing tokens: use `(-0xE -1)`
 instead of `(-0xE-1)`. Forwarded stringification observes separator
 locations, not their widths. In addition to the compact forms, one
-source group of up to 128 physical bytes may start with a number
+source group of up to 128 logical bytes may start with a number
 (optionally preceded by a single minus) and take one or two binary
 `+` or `-` terms. Each later term can be a number or a delimited byte
 or `L`-prefixed character token. The new form borrows the closed span
@@ -809,20 +812,20 @@ be one nonempty integer spelling or an ordinary unbound identifier.
 The latter survives as a token in ordinary preprocessing and is zero
 in a condition. Empty, operator, quoted, function, grouped and
 recursive name terminals, other operators, repeated signs, nested
-parentheses, interior comments, splices and grouped command-line
+parentheses, interior comments and grouped command-line
 macros remain outside this lane. Definition, `defined`, and raw
 `#`/`##` do not resolve these names. A rejected named expansion may
 leave a progressive prefix observable to raw `pp_size`, but it
 never becomes ready or publishes an object or dependency file.
 A bounded source replacement can also borrow one identifier followed
 by one unprefixed unescaped ASCII string token (at most 15 spelling
-bytes), with the same 128-byte physical span limit. The first token
+bytes), with the same 128-byte logical span limit. The first token
 can resolve at use to an existing source string or an ordinary
 unbound name, including through a current alias. Unsupported terminals
 reject only on use; the fixed trailing string makes the replacement
 invalid in a condition. This preserves raw and forwarded spellings,
 including necessary token separation, without composing a C string.
-No interior comments, splices, nested lists or new `-D` spelling
+No interior comments, nested lists or new `-D` spelling
 are accepted here.
 A source definition
 can also contain exactly one of the eleven C11 `<iso646.h>` operator
@@ -844,7 +847,7 @@ current explicit macro table. Unknown double-underscore and
 underscore-uppercase names and cycles still reject there. A one-token
 alias to a function macro is admitted in ordinary source and rescan
 only when its target is enabled and its complete invocation is in
-the same token cursor (same physical source line at top level).
+the same token cursor (same logical source line at top level).
 Bare aliases to function macros, calls crossing rescan cursors, and
 function-macro alias destinations in conditions are unsupported. Raw
 spelling for `#` and `##` is not eagerly followed; a genuine paste
@@ -852,7 +855,7 @@ creates a new token for rescan.
 The table holds at most 256 simultaneous bindings, including explicit
 native seeds and source definitions. The CLI still accepts at most
 128 `-D` or `-U` options. A source name borrows bytes from the current
-translation unit's append-only input arena; a command-line name borrows
+translation unit's input arena after line splicing. A command-line name borrows
 the CLI's original argument bytes, not its normalized scratch buffer.
 The complete pinned musl `bits/errno.h` constant table, including all
 three aliases, works as a quoted file. This does not add system-header
@@ -862,35 +865,27 @@ and `#endif` work. `#if`, `#ifdef` and `#ifndef` nest up to 64
 groups per file. They admit `#elif` before a single optional `#else`.
 After a branch succeeds, later tests in that group are not evaluated;
 nested tests under an inactive arm are also ignored. Groups never
-extend into an included file. Directive markers must begin
-a line apart from horizontal whitespace. `#if` and `#elif`
-expressions also accept `/* ... */` comments that close on their
-logical line, including inside `defined` syntax. They act as token
-separators. Exact backslash-LF or backslash-CRLF may continue a
-`#if` or `#elif` expression after a complete directive head and
-outside a character literal, provided
-horizontal whitespace survives immediately on at least one side of
-each cut, or one exact cut links the two bytes of an isolated raw
-`&&` or `||` outside a comment or quoted token. A source function-style
-macro definition can also use whitespace-preserving continuations
-after the contiguous directive, name and opening parenthesis.
-Each of its existing eight fixed parameter slots can contain a name
-with one exact cut between two identifier fragments. Both fragments
-stay in their original file; the next signature token must be a comma
-or closing parenthesis. A body reference to an existing fixed
-parameter can also have one cut inside its raw ASCII identifier.
-Other joined identifiers, literals, numbers, and operators in the
-body, and joins in macro names or invocations, remain unsupported.
-The logical-space cursor advances over gaps; the condition cursor
-consumes a joined pair without rewriting or losing raw locations.
-A continued function definition may not splice inside a quoted token
-or comment. The complete pinned `event2/keyvalq_struct.h` can now be
-preprocessed; its pointer-and-structure declarations are not yet a
-Cozaic C code-generation claim. Exact raw redefinition checks remain
-bounded; this does not make alternate layouts of the same replacement
-interchangeable. Other token joins, splicing other directives or
-ordinary source, and crossing an unspliced newline in an active comment
-are not supported. A conditional `//` covers the remaining logical line.
+extend into an included file. Directive markers may follow horizontal
+space or closed block comments at the start of a logical line. Closed
+block comments may also follow the marker before the directive name.
+`#if` and `#elif` accept block comments as token separators on
+the same logical line, including inside `defined`. A `//` comment
+covers the remaining logical line.
+
+Each root or included file is validated before it can request another
+include. The preprocessor removes exact backslash-LF and backslash-CRLF
+pairs before recognizing comments, directives, and preprocessing tokens,
+following the ordering in C17 §5.1.1.2. A splice can join identifiers,
+numbers, punctuators, literal contents and comment delimiters in ordinary
+source and in supported directives. Diagnostics and Worker source locations
+refer to the original physical file, line and byte column. File limits count
+the physical input bytes. The input profile rejects non-ASCII bytes, NUL,
+lone CR, intact trigraphs, a terminal splice, and backslashes with trailing
+horizontal whitespace before an LF or CRLF.
+
+The full pinned `event2/keyvalq_struct.h` preprocesses. Code generation
+for its pointer-and-structure declarations remains outside the current
+subset.
 Inactive groups do not request includes or expand ordinary text.
 The browser harness supplies an explicit map of file bytes;
 it does not grant a virtual filesystem or invoke the Linux CLI. The
@@ -900,7 +895,7 @@ The C11 conditional-expression subset is for feature flags and version
 gates: `defined name` or `defined(name)`, integers, fixed-width
 character constants, defined and undefined identifier replacement,
 parentheses, unary `!` / `+` / `-` / `~`,
-arithmetic `*` / `/` / `%` / `+` / `-`, relational, equality,
+arithmetic `*` / `/` / `%` / `+` / `-`, shifts, relational, equality,
 bitwise `&` / `^` / `|`, logical `&&` / `||`, and C11 `?:`.
 Empty replacements disappear; remaining
 undefined identifiers are zero. Decimal, octal and hexadecimal literals
@@ -912,8 +907,7 @@ simple, octal, or hexadecimal escape. The fixed x86-64 profile
 interprets an ordinary literal as a signed byte and an `L`-prefixed
 literal as a signed 32-bit `wchar_t` code unit, independent of the
 host compiler's ABI. Thus `'\xff'` is `-1`, `L'\xff'` is `255`,
-and `L'\xffffffff'` is `-1`. It cannot contain a line splice and
-does not extend ordinary-source or macro replacement operands.
+and `L'\xffffffff'` is `-1`.
 Unsigned arithmetic wraps at 64 bits. A live overflow or division
 by zero rejects at its operator. Both signed `INTMAX_MIN / -1`
 and `INTMAX_MIN % -1` reject (their quotient is unrepresentable).
@@ -941,8 +935,9 @@ once, substitutes its tokens, and rescans the result.
 This includes calls formed by putting a function-name argument before
 parentheses in the replacement. Self-references are left unexpanded in
 their disabled contexts; a copied disabled token stays ineligible.
-The admitted definitions and invocations fit on one physical line.
-Repeated definitions must be byte-identical after the name. Function
+The admitted definitions and invocations fit on one logical line.
+Repeated definitions must be byte-identical after the name in the
+logical source. Function
 macros can be tested for presence but not called in the `#if` grammar or
 defined with `-D`. Invocations that cross the end of a replacement list
 into its surrounding source are rejected. The condition subset and
@@ -982,7 +977,7 @@ assignment and member access are tested both directions with GCC.
 
 This does not implement implicit system-header search, GNU named or omitted
 variadic arguments, GNU comma elision, C23 `__VA_OPT__`,
-shifts, `u`/`U`-prefixed or multi-character literals, universal character names,
+`u`/`U`-prefixed or multi-character literals, universal character names,
 GNU omitted-middle `?:`, and comma expressions in conditions;
 alternate execution character sets, signed-char flags, or
 `-fshort-wchar` are not supported.

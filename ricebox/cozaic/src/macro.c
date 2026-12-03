@@ -44,7 +44,7 @@ typedef struct { Cursor raw; List pasted; } Argument;
 struct Quote { const Cursor *raw; const U8 *text; U32 length; };
 typedef struct { List tape; Token last; U32 count; U8 final,pads; } Sink;
 typedef struct { U8 *p; U32 room; } Writer;
-typedef PpFormal Formal;
+typedef struct { const U8 *text; U32 length; } Formal;
 typedef struct { U32 file,bad; const char *reason; } Context;
 
 static Plan plans[PLAN_TOKENS];
@@ -92,29 +92,8 @@ static int equal(const U8 *a,const U8 *b,U32 n){
     for(U32 i=0;i<n;i++)if(a[i]!=b[i])return 0;
     return 1;
 }
-static inline Formal contiguous_formal(U32 start,U32 n){
-    return (Formal){.start=start,.length=n,.head=n};
-}
-static inline int formal_matches(const U8 *p,Formal a,const U8 *text,U32 n){
-    return a.length==n&&equal(p+a.start,text,a.head)&&
-           (a.head==n||equal(p+a.tail,text+a.head,n-a.head));
-}
-static int same_formal(const U8 *p,Formal a,Formal b){
-    if(a.length!=b.length)return 0;
-    if(a.head>b.head){
-        Formal form=a;a=b;b=form;
-    }
-    /* Partition both spellings at the union of their cut boundaries. */
-    const U32 middle=b.head-a.head,tail=a.length-b.head;
-    return equal(p+a.start,p+b.start,a.head)&&
-           (!middle||equal(p+a.tail,p+b.start+a.head,middle))&&
-           (!tail||equal(p+a.tail+middle,p+b.tail,tail));
-}
-static enum PpVa formal_va(const U8 *p,Formal name){
-    if(name.head==name.length)return pp_va_word(p+name.start,name.length);
-    const enum PpVa v=pp_va_sized(name.length);
-    return v!=PP_NOT_VA&&formal_matches(p,name,pp_va_spelling(v),name.length)?
-        v:PP_NOT_VA;
+static inline int formal_matches(Formal name,const U8 *text,U32 n){
+    return name.length==n&&equal(name.text,text,n);
 }
 static int punct(Token t,U32 p){return t.kind==PUNCT&&t.length==1&&t.text[0]==p;}
 static int ellipsis(Token t){
@@ -144,11 +123,11 @@ int pp_macro_open(const U8 *p,U32 a,U32 end,U32 limit,U32 *open){
     }
     return 0;
 }
-static int raw_token(Context *c,const U8*p,U32*pos,U32 end,Token*out,int logical){
+static int raw_token(Context *c,const U8*p,U32*pos,U32 end,Token*out){
     const U32 start=*pos;
     U32 a=start;
     for(;;){
-        a=logical?logical_space(p,a,end):space(p,a,end);
+        a=space(p,a,end);
         if(a==end||line_comment(p,a,end)){*pos=end;return 0;}
         if(!block_comment(p,a,end))break;
         const U32 stop=comment_end(p,a,end);
@@ -170,65 +149,23 @@ int pp_source_tokens_equal(const U8 *p,U32 n,const U8 *q,U32 m){
     Token x,y;
     /* Compare the validated views without copying or comparing amounts
      * of horizontal space. A previously absent gap is significant. */
-    while(raw_token(&c,p,&a,n,&x,0)){
-        if(!raw_token(&c,q,&b,m,&y,0)||(x.flags&SPACE)!=(y.flags&SPACE)||
+    while(raw_token(&c,p,&a,n,&x)){
+        if(!raw_token(&c,q,&b,m,&y)||(x.flags&SPACE)!=(y.flags&SPACE)||
            x.length!=y.length||!equal(x.text,y.text,x.length))return 0;
     }
     return !c.reason&&b==m;
 }
-static Formal joined_formal(const U8 *p,U32 a,U32 *end_of_name,U32 end){
-    const U32 cut=*end_of_name;
-    Formal name=contiguous_formal(a,cut-a);
-    const U32 tail=splice_after(p,cut,end);
-    if(tail&&tail<end&&name_byte(p[tail])){
-        const U32 stop=name_tail(p,tail+1,end);
-        name.tail=tail;
-        name.length+=stop-tail;
-        *end_of_name=stop;
-    }
-    return name;
-}
-U32 pp_macro_body_slot(const U8 *p,U32 a,U32 cut,U32 end,const PpFormal *names,U32 named,U32 *after){
-    U32 stop=cut;
-    const Formal name=joined_formal(p,a,&stop,end);
-    if(name.head==name.length)return 0;
-    /* A literal backslash may start an out-of-scope universal
-     * character name touching either end. Do not certify a suffix
-     * of it or silently classify it as a separate token. */
-    if(a&&p[a-1]=='\\')return PP_BAD_BODY_JOIN;
-    /* The right boundary itself may not rely on another hard cut.
-     * Here the left byte is a name byte, so an old gap requires
-     * surviving horizontal space on the right. */
-    if(stop<end){
-        const U8 right=p[stop];
-        if(right=='\\'){
-            const U32 next=splice_after(p,stop,end);
-            if(!next||next>=end||!horizontal(p[next]))return PP_BAD_BODY_JOIN;
-        }
-        if(name.length==2&&(right=='\''||right=='"')&&
-           literal_prefix_bytes(p[a],p[name.tail],2,right))return PP_BAD_BODY_JOIN;
-    }
-    if(formal_va(p,name)!=PP_NOT_VA)return PP_BAD_BODY_JOIN;
-    for(U32 i=0;i<named;i++)if(same_formal(p,names[i],name)){
-        *after=stop;
-        return i+1;
-    }
-    return PP_BAD_BODY_JOIN;
-}
-/* Both owners read the same header, stopping before the body. Ingress
- * only certifies a positioned split with a real following delimiter.
- * Active-only duplicate/reserved checks precede committing the plan. */
-static int read_signature(Context *c,const U8*p,U32 *cursor,U32 end,int logical,
-                          Formal *params,U8 *signature,PpFormalCuts *cuts){
+static int read_signature(Context *c,const U8*p,U32 *cursor,U32 end,
+                          Formal *params,U8 *signature){
     U32 a=*cursor+1,named=0;
     int variadic_mode=0;
     Token t;
-    if(!raw_token(c,p,&a,end,&t,logical)){
+    if(!raw_token(c,p,&a,end,&t)){
         fail(c,a,"expected ')' after function macro parameters");return 0;
     }
     if(!punct(t,')'))for(;;){
         if(ellipsis(t)){
-            if(!raw_token(c,p,&a,end,&t,logical)){
+            if(!raw_token(c,p,&a,end,&t)){
                 fail(c,a,"expected ')' after variadic macro ellipsis");return 0;
             }
             if(!punct(t,')')){
@@ -242,46 +179,28 @@ static int read_signature(Context *c,const U8*p,U32 *cursor,U32 end,int logical,
         if(t.kind!=IDENTIFIER){
             fail(c,t.origin,"expected function macro parameter name");return 0;
         }
-        const U32 cut=a;
-        const Formal name=logical&&a<end&&p[a]=='\\'?
-            joined_formal(p,t.origin,&a,end):contiguous_formal(t.origin,t.length);
-        if(!cuts){
-            const char *why=pp_va_error(formal_va(p,name));
-            if(why){fail(c,t.origin,why);return 0;}
-            for(U32 i=0;i<named;i++)if(same_formal(p,params[i],name)){
-                fail(c,t.origin,"duplicate function macro parameter");return 0;
-            }
+        const char *why=pp_va_error(pp_va_word(t.text,t.length));
+        if(why){fail(c,t.origin,why);return 0;}
+        for(U32 i=0;i<named;i++)if(formal_matches(params[i],t.text,t.length)){
+            fail(c,t.origin,"duplicate function macro parameter");return 0;
         }
-        params[named]=name;
-        ++named;
-        if(!raw_token(c,p,&a,end,&t,logical)){
+        params[named++]=(Formal){t.text,t.length};
+        if(!raw_token(c,p,&a,end,&t)){
             fail(c,a,"expected ')' after function macro parameters");return 0;
         }
-        if(punct(t,')')||punct(t,',')){
-            /* Two cuts in the same identifier cannot supply this
-             * delimiter after just the first right-hand span. */
-            if(cuts&&name.head!=name.length)cuts->at[cuts->count++]=cut;
-            if(punct(t,')'))break;
-        }else{
+        if(punct(t,')'))break;
+        if(!punct(t,',')){
             fail(c,t.origin,ellipsis(t)?"GNU named variadic macro parameters are unsupported":
                                       "expected ',' or ')' after function macro parameter");
             return 0;
         }
-        if(!raw_token(c,p,&a,end,&t,logical)){
+        if(!raw_token(c,p,&a,end,&t)){
             fail(c,a,"expected function macro parameter name");return 0;
         }
     }
-    if(signature)*signature=(U8)(named|variadic_mode);
+    *signature=(U8)(named|variadic_mode);
     *cursor=a;
     return 1;
-}
-void pp_macro_cut_proof(const U8 *p,U32 open,U32 end,PpMacroCutProof *proof){
-    Context c={0};
-    U8 signature=0;
-    proof->declaration.count=0;
-    const int complete=read_signature(&c,p,&open,end,1,proof->names,&signature,&proof->declaration);
-    proof->body=complete?open:end;
-    proof->named=complete?signature&NAMED_MASK:0;
 }
 void pp_macro_reset(void){
     nplans=0;
@@ -294,29 +213,18 @@ static void classify_use(Function *f,const Plan *p){
     else if(p->kind==STRINGIFIED)f->quoted|=bit;
     else f->used|=bit;
 }
-static int template_token(Context *c,const U8*p,U32 *a,U32 end,Token *t,int logical,
-                          const Formal *params,U32 named,U32 *joined){
-    *joined=0;
-    if(!raw_token(c,p,a,end,t,logical))return 0;
-    if(logical&&t->kind==IDENTIFIER&&*a<end&&p[*a]=='\\'){
-        const U32 slot=pp_macro_body_slot(p,t->origin,*a,end,params,named,a);
-        if(slot==PP_BAD_BODY_JOIN){fail(c,*a,PP_MACRO_GAP);return 0;}
-        *joined=slot;
-    }
-    return 1;
-}
-const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad,int logical){
+const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad){
     Function f={.first=nplans};
     Formal params[NAMED_PARAMS];
     const U32 first=a;
     Context c={0};
     Token t;
-    if(!read_signature(&c,p,&a,end,logical,params,&f.signature,0)){
+    if(!read_signature(&c,p,&a,end,params,&f.signature)){
         *bad=c.bad;return c.reason;
     }
-    U32 pending=0,tail_paste=0,sites=0,joined;
+    U32 pending=0,tail_paste=0,sites=0;
     const U32 named=named_count(&f);
-    while(template_token(&c,p,&a,end,&t,logical,params,named,&joined)){
+    while(raw_token(&c,p,&a,end,&t)){
         const U32 op=t.origin;
         const int digraph=t.kind==PUNCT&&t.text[0]=='%'&&t.length>=2&&t.text[1]==':';
         if((t.kind==PUNCT&&t.text[0]=='#'&&t.length==2)||(digraph&&t.length==4)){
@@ -339,18 +247,18 @@ const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad,int
         const U8 before=f.count?(t.flags&SPACE):0;
         const int quote=punct(t,'#')||digraph;
         if(quote&&pending){fail(&c,op,"direct '#' and '##' composition is unsupported");break;}
-        if(quote&&!template_token(&c,p,&a,end,&t,logical,params,named,&joined)){
+        if(quote&&!raw_token(&c,p,&a,end,&t)){
             fail(&c,op,"macro '#' must precede a parameter");break;
         }
         if(f.count==BODY_TOKENS||nplans==PLAN_TOKENS){
             fail(&c,first,"function macro template capacity exceeded");break;
         }
-        U32 param=joined;
-        if(!param&&t.kind==IDENTIFIER){
+        U32 param=0;
+        if(t.kind==IDENTIFIER){
             const enum PpVa special=pp_va_word(t.text,t.length);
             if(special==PP_VA_ARGS&&variadic(&f))param=argument_slots(&f);
             else if(special!=PP_NOT_VA){fail(&c,t.origin,pp_va_error(special));break;}
-            else for(U32 i=0;i<named;i++)if(formal_matches(p,params[i],t.text,t.length)){
+            else for(U32 i=0;i<named;i++)if(formal_matches(params[i],t.text,t.length)){
                 param=i+1u;break;
             }
         }
@@ -364,8 +272,7 @@ const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad,int
         /* Delay use classification until the following token has decided
          * whether this record is a left operand. No second plan pass. */
         if(f.count)classify_use(&f,plans+nplans-1);
-        /* A joined reference needs only the existing parameter slot. */
-        plans[nplans++]=(Plan){joined?0:t.text,joined?0:t.length,quote?STRINGIFIED:t.kind,(U8)param,
+        plans[nplans++]=(Plan){t.text,t.length,quote?STRINGIFIED:t.kind,(U8)param,
                               before|(pending?PASTE_RIGHT:0),0};
         pending=0;
         f.count++;
@@ -554,7 +461,7 @@ static int write_operand(Context *c,Writer *w,Token t){
 static int lex_join(Context *c,const U8 *p,U32 length,U32 origin,Token *out){
     U32 pos=0;
     Context lexer={0}; /* arena offsets are not source offsets */
-    if(!raw_token(&lexer,p,&pos,length,out,0)||out->origin||pos!=length){
+    if(!raw_token(&lexer,p,&pos,length,out)||out->origin||pos!=length){
         fail(c,origin,"macro token paste must form exactly one preprocessing token");return 0;
     }
     if(out->kind==IDENTIFIER){
@@ -678,7 +585,7 @@ static int stream_source(Context *c,Sink *out,Token name,const Replacement *r,U3
     const enum SourceLeaf want=pp_source_has_string_tail(r)?LEAF_STRING:LEAF_INTEGER;
     int compound_seen=0;
     Token t;
-    for(U32 at=0;raw_token(c,p,&at,source,&t,0);){
+    for(U32 at=0;raw_token(c,p,&at,source,&t);){
         if(!t.origin)t.pads=then_pad(name.pads,pad(name.flags&SPACE));
         t.origin=name.origin;t.flags&=SPACE; /* expansion, not literal source */
         if(names&&t.kind==IDENTIFIER){
@@ -949,7 +856,7 @@ static int collect_raw(Context*c,const Function *fn,const U8*p,U32 *pos,U32 end,
     U32 depth=0,arg=0,n=0;
     List list={0};
     Token t;
-    while(raw_token(c,p,pos,end,&t,0)){
+    while(raw_token(c,p,pos,end,&t)){
         if(t.kind==IDENTIFIER){
             const char *why=pp_va_error(pp_va_word(t.text,t.length));
             if(why){fail(c,t.origin,why);return 0;}

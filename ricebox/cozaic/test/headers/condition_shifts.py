@@ -234,6 +234,8 @@ for label,nl in [('lf',b'\n'),('crlf',b'\r\n')]:
         examples=b'#define N 2\n'+examples+b'#define G '+sized+b'\n#if G == 3\nyes\n#endif\n'
         source(w,'unit.c',phys(examples))
         assert cpp(cc,w).stdout.split()==run([*ref,*pp],w).stdout.split()==[b'yes']*(len(prefixes)+1)
+        source(w,'unit.c',phys(b'#if 1 <'+bytes([92,10])+b'< 2 == 4\nyes\n#endif\n'))
+        assert cpp(cc,w).stdout.split()==run([*ref,*pp],w).stdout.split()==[b'yes']
 
         paths=[w/'unit.o',w/'unit.d']
         held=[stamp(f) for f in paths]
@@ -246,8 +248,6 @@ for label,nl in [('lf',b'\n'),('crlf',b'\r\n')]:
             ('signed-overflow',b'#if 1LL << 63U\n#endif\n',b'<<',overflow,False),
             ('negative-left-zero-count',b'#if (-1LL << 0)\n#endif\n',b'<<',overflow,False),
             ('next-shift-count',b'#if 1 << (0-1)\n#endif\n',b'<<',count_error,False),
-            ('next-logical-cut',b'#if 1 <'+bytes([92,10])+b'< 2\n#endif\n',bytes([92]),
-             b'conditional line splicing requires a continued line and retained whitespace',True),
         )
         for name_,src,look,reason,unchanged in malformed:
             data=phys(src)

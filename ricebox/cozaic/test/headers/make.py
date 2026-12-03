@@ -43,12 +43,13 @@ checks=[
  ('system','#include <stdio.h>\nunsigned a(void){return 0u;}\n', 'only quoted'),
  ('escaping','#include "../local/defs.h"\nunsigned a(void){return 0u;}\n','within the root'),
  ('function','#define PICK(x,...) (x)\nunsigned a(void){return PICK(1u);}\n','C11 variadic macro requires an explicit variable argument'),
- ('condition','#if 1 << 2\n#endif\nunsigned a(void){return 0u;}\n','unsupported conditional expression token'),
+ ('condition','#if 1 <<= 2\n#endif\nunsigned a(void){return 0u;}\n','unsupported conditional expression token'),
  ('missing','#include "none.h"\nunsigned a(void){return 0u;}\n','open local source'),
  ('cycle','#include "cycle.h"\nunsigned a(void){return 0u;}\n','include cycle'),
  ('broken','#include "broken.h"\nunsigned a(void){return 0u;}\n','broken.h:2:'),
  ('symlink','#include "link.h"\nunsigned a(void){return 0u;}\n','open local source'),
- ('splice','// assert continued comment? \\\nunsigned z(void){return 1u;}\n','line splicing'),
+ ('splice','// trailing whitespace after backslash \\\t\nunsigned z(void){return 1u;}\n',
+  'line splicing with trailing whitespace'),
 ]
 (case/'cycle.h').write_text('#include "cycle.h"\n')
 (case/'broken.h').write_text('#define OK 11u\nunsigned broken(void){return X;}\n')

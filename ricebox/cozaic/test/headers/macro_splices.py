@@ -128,14 +128,10 @@ driver.o: driver.c
     kept=[(w/f).read_bytes() for f in ('bad.o','bad.d')]
     # Each case is a complete root. Column counts are physical bytes.
     candidates=[
-        (b'#define F() foo\\\nbar\n',1,16,'retained whitespace'),
-        (b'#define F() "inner \\\n text"\n',1,20,'outside quoted tokens and comments'),
-        (b'#define F() "inner'+b'\\\\'+b'\r\n text"\r\n',1,20,'outside quoted tokens and comments'),
-        (b'#define F() 0 /* comment \\\n comment */\n',1,26,'outside quoted tokens and comments'),
-        (b'#define F() 0 // comment \\\n #define HIDDEN 2\n',1,26,'outside quoted tokens and comments'),
-        (b'#define F() 0 // comment \\\n x\\\ny\n',1,26,'outside quoted tokens and comments'),
+        (b'#define F() foo\\ \nbar\n',1,16,'line splicing with trailing whitespace'),
+        (b'#define F() 0 /* comment \\\t\r\n comment */\r\n',1,26,'line splicing with trailing whitespace'),
+        (b'#define F() 0 // comment \\\n x\\ \ny\n',2,3,'line splicing with trailing whitespace'),
         (b'#define F(x) x \\\n',1,16,'requires a continued line'),
-        (b'#define F \\\n (a)\n',1,11,'line splicing is supported only in #if or #elif expressions'),
     ]
     negatives=[]
     for text,line,col,reason in candidates:
@@ -145,6 +141,20 @@ driver.o: driver.c
         assert diag.stderr.startswith(f'bad.c:{line+1}:{col}: error: '.encode()) and reason.encode() in diag.stderr,(b,diag.stderr)
         assert not diag.stdout and kept==[(w/f).read_bytes() for f in ('bad.o','bad.d')]
         negatives.append({'source':b.decode(),'line':line+1,'column':col,'reason':reason})
+    for data in (
+        b'#define F() foo\\\nbar\nF()\n',
+        b'#define F() "inner \\\n text"\nF()\n',
+        b'#define F() 0 /* comment \\\n comment */\nF()\n',
+        b'#define F() 0 // comment \\\n #define HIDDEN 2\nF() HIDDEN\n',
+        b'#define F() 0 // comment \\\n x\\\ny\nF()\n',
+        b'#define F \\\n (1)\nF\n',
+    ):
+        (w/'bad.c').write_bytes(data)
+        pp_flags=['-E','-P','bad.c']
+        actual=run([cozaic,*pp_flags],w,settings=strict).stdout
+        assert record_tokens(actual)==record_tokens(run([*ref,*pp_flags],w).stdout), data
+        (w/'bad.c').write_bytes(splice.sub(b'',data))
+        assert run([cozaic,*pp_flags],w,settings=strict).stdout==actual, data
     # Parser-owned diagnostics still point into the original continuation.
     a=b'#define F(x, \\\r\n  7) x\r\n'
     (w/'bad.c').write_bytes(a)
@@ -173,7 +183,8 @@ def splice_cases(prior, proof):
     def position(file, data, at):
         return dict(file=file,line=data[:at].count(b'\n')+1,column=at-data.rfind(b'\n',0,at))
 
-    def accepted(name, inputs, *, text=None, tokens=None, mapped=None, old=False, value=None, match_gcc=True):
+    def accepted(name, inputs, *, text=None, tokens=None, mapped=None, old=False,
+                 inline=False, value=None, match_gcc=True):
         w=files(name,inputs)
         candidate=run([cozaic,*pp_flags],w,settings=strict)
         pp=candidate.stdout
@@ -189,6 +200,10 @@ def splice_cases(prior, proof):
         if old:
             o=run([prior,*pp_flags],w,settings=strict)
             assert (o.stdout,o.stderr)==(pp,candidate.stderr)
+        if inline:
+            twin=files(name+'-inline',{file:splice.sub(b'',data) for file,data in inputs.items()})
+            o=run([prior,*pp_flags],twin,settings=strict)
+            assert (o.stdout,o.stderr)==(pp,candidate.stderr),name
         (w/'unit.i').write_bytes(pp)
         case=dict(name=name,inputs=list(inputs),pp='unit.i')
         if mapped:
@@ -258,12 +273,11 @@ driver.o: driver.c
         assert {name for name in outputs if (w/name).stat().st_mtime_ns!=(epoch+1)*10**9}=={'unit.o','app'}
 
 def check_formals(prior):
-    """Exact two-span declaration binding."""
+    """Parameter binding across physical lines."""
     root_name='unit.c'
     proof=out/'formal-joins'
     cut=b'\\\n'
     gap='function macro line splicing requires a continued line and retained whitespace'
-    hidden='function macro line splicing must stay outside quoted tokens and comments'
     pp_flags=['-E','-P',root_name]
     cases,files,accepted,rejected=splice_cases(prior,proof)
     inc=b'#include "local/keyvalq_struct.h"\n'
@@ -293,10 +307,8 @@ def check_formals(prior):
             assert w.joinpath('unit.i').read_bytes()==old.joinpath('unit.i').read_bytes()
             prior_r=run([prior,*pp_flags],w,expected=1,settings=strict)
             assert not prior_r.stdout and gap.encode() in prior_r.stderr
-        # The bound body-reference case now belongs to the body gate.
         data=physical(raw.replace(body,b'struct type *tqe_'+cut+b'next;'))
-        rejected(tag+'-event-body-free',{root_name:inc,header:data},header,
-                 data.index(physical_cut+b'next;'),gap,gcc_status=0)
+        accepted(tag+'-event-body-free',{root_name:inc,header:data},tokens=record_tokens(pp),inline=True)
 
         plain=[f'name{i}'.encode() for i in range(8)]
         value=b'10 11 12 13 14 15 16 17'
@@ -318,8 +330,16 @@ def check_formals(prior):
             ('undef',b'#define F(a'+cut+b'bc) abc\nF(6)\n#undef F\n#define F(ab'+cut+b'd) abd\nF(7)\n',None),
             ('skipped',b'#if 0\n#define F(__VA'+cut+b'_ARGS__,__VA_ARGS__) no\n#endif\nstill\n',b'still'),
             ('exact-duplicate',b'#define F(a'+cut+b'bc) abc\n#define F(a'+cut+b'bc) abc\nF(6)\n',b'6'),
+            ('equivalent-duplicate',b'#define F(a'+cut+b'bc) abc\n#define F(ab'+cut+b'c) abc\nF(6)\n',b'6'),
+            ('several-cuts',b'#define F(t'+cut+b'yp'+cut+b'e) type\nF(4)\n',b'4'),
+            ('comment-before',b'#define F(/* hi '+cut+b'there */ ty'+cut+b'pe) type\nF(4)\n',b'4'),
+            ('comment-after',b'#define F(ty'+cut+b'pe) 1 // hidden '+cut+b'still\nF(4)\n',b'1'),
+            ('continued-literal',b'#define F(ty'+cut+b'pe) "escaped \\" and '+cut+b' still quoted"\nF(4)\n',None),
+            ('free-body-name',b'#define F(ty'+cut+b'pe) foo'+cut+b'bar\nF(4)\n',b'foobar'),
+            ('second-formal',b'#define F(ty'+cut+b'pe,ab'+cut+b'cd'+cut+b'ef) type abcdef\nF(4,5)\n',b'4 5'),
+            ('cut-before-comma',b'#define F(ty'+cut+b'pe'+cut+b', x) type x\nF(4,5)\n',b'4 5'),
         ):
-            accepted(tag+'-'+label,{root_name:physical(source)},text=expected)
+            accepted(tag+'-'+label,{root_name:physical(source)},text=expected,inline=True)
         long_name=b'long_'+b't'*4096
         accepted(tag+'-long',{root_name:physical(b'#define F('+long_name[:17]+cut+long_name[17:]+
                  b') '+long_name+b'\nF(4)\n')},text=b'4')
@@ -334,26 +354,19 @@ def check_formals(prior):
         broken=physical(definition.replace(cut+b'ck',cut+b'+k'))
         assert len(broken)==len(physical(definition))
         rejected(tag+'-same-size-reject',{root_name:obj_root,obj_header:broken},obj_header,
-                 broken.index(physical_cut),gap)
+                 broken.index(b'+k'),'expected \',\' or \')\' after function macro parameter',old=False,gcc_status=1)
 
-        before=b'#include "missing.h"\n'
-        for label, tail, which, reason, same in (
-            ('wrong-delimiter',b'#define F(ty'+cut+b'pe +) 1\n',0,gap,True),
-            ('number-formal',b'#define F(12'+cut+b'3) 1\n',0,gap,True),
-            ('several-cuts',b'#define F(t'+cut+b'yp'+cut+b'e) type\n',0,gap,True),
-            ('literal-prefix',b'#define F(u'+cut+b'8"a") 1\n',0,gap,True),
-            ('earliest-argument',b'#define F(,ty'+cut+b'pe) type\n',0,gap,True),
-            ('hidden-before',b'#define F(/* hi '+cut+b'there */ ty'+cut+b'pe) type\n',0,hidden,True),
-            ('hidden-after',b'#define F(ty'+cut+b'pe) 1 // hidden '+cut+b'still\n',1,hidden,False),
-            ('hidden-escaped',b'#define F(ty'+cut+b'pe) "escaped \\" and '+cut+b' still quoted"\n',1,hidden,False),
-            ('bad-after',b'#define F(ty'+cut+b'pe) foo'+cut+b'bar\n',1,gap,False),
-            ('invalid-next',b'#define F(ty'+cut+b'pe,ab'+cut+b'cd'+cut+b'ef) type\n',1,gap,False),
-            ('comma-past-hard-gap',b'#define F(ty'+cut+b'pe'+cut+b', x) type\n',0,gap,True),
-            ('terminal-cut',b'#define F(t'+cut,0,gap,True),
+        parameter='expected function macro parameter name'
+        for label, tail, marker, reason, gcc_status in (
+            ('number-formal',b'#define F(12'+cut+b'3) 1\n',b'12',parameter,1),
+            ('literal-prefix',b'#define F(u'+cut+b'8"a") 1\n',b'u',parameter,1),
+            ('earliest-argument',b'#define F(,ty'+cut+b'pe) type\n',b',',parameter,1),
+            ('terminal-cut',b'#include "missing.h"\n#define F(t'+cut,cut,
+             'line splicing requires a continued line',None),
         ):
-            source=physical(before+tail)
-            at=list(splice.finditer(source))[which].start()
-            rejected(tag+'-'+label,{root_name:source},root_name,at,reason,old=same)
+            source=physical(tail)
+            rejected(tag+'-'+label,{root_name:source},root_name,source.index(physical(marker)),reason,
+                     old=False,gcc_status=gcc_status)
         for label, source, marker, reason, gs in (
             ('duplicate-plain',b'#define F(ty'+cut+b'pe,type) type\n',b',type',
              'duplicate function macro parameter',1),
@@ -367,7 +380,7 @@ def check_formals(prior):
              'function macro admits at most eight named parameters',None),
             ('trailing-comma',b'#define F(na'+cut+b'me,) 1\n',b',)',
              'expected function macro parameter name',1),
-            ('layout-conflict',b'#define F(a'+cut+b'bc) abc\n#define F(ab'+cut+b'c) abc\n',b'F(ab',
+            ('layout-conflict',b'#define F(a'+cut+b'bc) abc\n#define F(ab'+cut+b'c)  abc\n',b'F(ab',
              'conflicting macro definition',0),
         ):
             data=physical(source)
@@ -392,13 +405,12 @@ def check_formals(prior):
     print(f'PASS GCC16.2/Make4.4.1: {len(cases)} joined-formal cases, all eight slots, physical origins, exact PP/ELF/dependencies')
 
 def check_body_refs(prior):
-    """Only joined fixed references in an existing replacement list."""
+    """Replacement-list token boundaries across physical lines."""
     entry='unit.c'
     proof=out/'body-joins'
     cases,files,accepted,rejected=splice_cases(prior,proof)
     cut=b'\\\n'
     gap='function macro line splicing requires a continued line and retained whitespace'
-    hidden='function macro line splicing must stay outside quoted tokens and comments'
     body=b'struct type *tqe_next;'
     seam=b'ty'+cut+b'pe'
     inc=b'#include "local/keyvalq_struct.h"\n'
@@ -418,7 +430,6 @@ def check_body_refs(prior):
 
     for label,eol in (('lf',b'\n'),('crlf',b'\r\n')):
         def physical(x):return x.replace(b'\n',eol)
-        slash=physical(cut)
         original=physical(raw)
         twin=accepted(label+'-event-original',{entry:inc,header:original},old=True,
                       tokens=record_tokens(pp),
@@ -431,7 +442,7 @@ def check_body_refs(prior):
             previous=run([prior,*pp_flags],w,expected=1,settings=strict)
             assert not previous.stdout and gap.encode() in previous.stderr
         data=physical(free)
-        rejected(label+'-event-free',{entry:inc,header:data},header,data.index(slash+b'next;'),gap,gcc_status=0)
+        accepted(label+'-event-free',{entry:inc,header:data},tokens=record_tokens(pp),inline=True)
 
         collision=defs+b'#define F(type) '+seam+b'\nF(VALUE)\n'
         accepted(label+'-collision',{entry:physical(collision)},text=b'41')
@@ -452,89 +463,73 @@ def check_body_refs(prior):
             ('masked-paste',b'#if 0\n#define F(type) '+seam+b' ##\n#endif\nok\n',b'ok'),
             ('masked-duplicate',b'#if 0\n#define F(type,type) '+seam+b'\n#endif\nok\n',b'ok'),
             ('same-raw-definition',b'#define F(type) '+seam+b'\n#define F(type) '+seam+b'\nF(7)\n',b'7'),
+            ('equivalent-definition',b'#define F(type) '+seam+b'\n#define F(type) t'+cut+b'ype\nF(7)\n',b'7'),
             ('undef-rebind',b'#define F(type) '+seam+b'\nF(1)\n#undef F\n#define F(tyqe) ty'+cut+b'qe\nF(2)\n',None),
         ):
-            encoded=physical(source)
-            w=accepted(label+'-'+name,{entry:encoded},text=text)
-            inline=files(label+'-'+name+'-inline',{entry:splice.sub(b'',encoded)})
-            assert run([prior,*pp_flags],inline,settings=strict).stdout==(w/'unit.i').read_bytes()
+            accepted(label+'-'+name,{entry:physical(source)},text=text,inline=True)
         for name,model,result in (('object',start,41),('edit',edit,7)):
             w=accepted(label+'-'+name,{entry:obj_root,obj_header:physical(model)},value=result)
             old=files(label+'-'+name+'-inline',{entry:obj_root,obj_header:physical(splice.sub(b'',model))})
             assert run([prior,*pp_flags],old,settings=strict).stdout==(w/'unit.i').read_bytes()
             run([prior,'-c',entry,'-MMD'],old,settings=strict)
             assert all((w/f).read_bytes()==(old/f).read_bytes() for f in ('unit.o','unit.d'))
-        data=physical(broken)
-        rejected(label+'-same-size-reject',{entry:obj_root,obj_header:data},obj_header,data.index(slash),gap)
+        inputs={entry:obj_root,obj_header:physical(broken)}
+        accepted(label+'-same-size-unknown',inputs,inline=True)
+        bad=files(label+'-same-size-reject',inputs)
+        expected=[(w/f).read_bytes() for f in ('unit.o','unit.d')]
+        for filename, value in zip(('unit.o','unit.d'),expected):
+            (bad/filename).write_bytes(value)
+        observed=run([cozaic,'-c',entry,'-MMD'],bad,expected=1,settings=strict)
+        assert observed.stderr==b'unit.c:2:24: error: unknown variable\n', observed.stderr
+        assert [(bad/f).read_bytes() for f in ('unit.o','unit.d')]==expected
+        cases.append(dict(name=bad.name,inputs=list(inputs),phase='object',
+                          error=dict(file=entry,line=2,column=24,reason='unknown variable')))
 
-        for name,body_,ctx in (
-            ('number-tail',b'0xE+'+seam,b'type'),
-            ('dot-number',b'.0e+'+seam,b'type'),
-            ('prefixed-literal',b'u'+cut+b'8"x"',b'u8'),
-            ('extend-name',seam+cut+b'X',b'type,typeX'),
-            ('second-hard-boundary',seam+cut+b'+1',b'type'),
-            ('free',b'OT'+cut+b'HER',b'type'),
-            ('variadic-special',b'__VA'+cut+b'_ARGS__',b'...'),
-            ('split-operator',b'#'+cut+b'# '+seam,b'type'),
+        for name,body_,ctx,call in (
+            ('number-tail',b'0xE+'+seam,b'type',b'F(7)'),
+            ('dot-number',b'.0e+'+seam,b'type',b'F(7)'),
+            ('prefixed-literal',b'u'+cut+b'8"x"',b'u8',b'F(7)'),
+            ('extend-name',seam+cut+b'X',b'type,typeX',b'F(7,9)'),
+            ('second-hard-boundary',seam+cut+b'+1',b'type',b'F(7)'),
+            ('free',b'OT'+cut+b'HER',b'type',b'F(7)'),
+            ('variadic-special',b'__VA'+cut+b'_ARGS__',b'...',b'F(7)'),
         ):
-            source=physical(b'#define OTHER type\n#define F('+ctx+b') '+body_+b'\n')
-            rejected(label+'-'+name,{entry:source},entry,source.index(slash),gap)
-        for mode,open_,close in (('active',b'',b''),('masked',b'#if 0\n',b'#endif\n')):
-            for name,body_,reason in (
-                ('free',b'%:fr'+cut+b'ee',gap),
-                ('hidden',b'"'+seam+b'"',hidden),
-                ('comment',b'0 /* '+seam+b' */',hidden),
-            ):
-                source=physical(b'#include "missing.h"\n'+open_+b'#define F(type) '+body_+b'\n'+close)
-                rejected('-'.join((label,mode,name,'before-io')),{entry:source},entry,source.index(slash),reason)
-            for name,definition in (
-                ('right',b'#define F(type) '+seam+b'\\u03B1\n'),
-                ('left',b'#define F(u03B1type) \\u03B1'+seam+b'\n'),
-            ):
-                for missing,prefix in (('local',b''),('before-io',b'#include "missing.h"\n')):
-                    source=physical(prefix+open_+definition+close+b'ok\n')
-                    rejected('-'.join((label,mode,'ucn',name,missing)),{entry:source},entry,
-                             source.index(slash),gap)
-        # A separated excluded spelling can retain exactly its existing
-        # behavior. Only compare to the uncut A, not GCC Unicode semantics.
-        for name,body_ in (
-            ('right-spaced',seam+b' \\u03B1'),
-            ('left-spaced',b'\\u03B1 '+seam),
-            ('right-retained',seam+cut+b' + \\u03B1'),
-            ('left-retained',b'\\u03B1 +'+cut+b' '+seam),
+            source=physical(b'#define OTHER type\n#define F('+ctx+b') '+body_+b'\n'+call+b'\n')
+            accepted(label+'-'+name,{entry:source},inline=True)
+        masked=physical(b'#if 0\n#define F(type) %:fr'+cut+b'ee\n#endif\nok\n')
+        accepted(label+'-masked-invalid-template',{entry:masked},text=b'ok',inline=True)
+        quoted=physical(b'#define F(type) "'+seam+b'" /* '+seam+b' */\nF(7)\n')
+        accepted(label+'-quote-and-comment',{entry:quoted},text=b'"type"',inline=True)
+        # Universal character names retain the existing ASCII-token behavior
+        # here. Compare to the same spelling with the physical cuts removed.
+        for name,ctx,body_ in (
+            ('right-adjacent',b'type',seam+b'\\u03B1'),
+            ('left-adjacent',b'u03B1type',b'\\u03B1'+seam),
+            ('right-spaced',b'type',seam+b' \\u03B1'),
+            ('left-spaced',b'type',b'\\u03B1 '+seam),
+            ('right-retained',b'type',seam+cut+b' + \\u03B1'),
+            ('left-retained',b'type',b'\\u03B1 +'+cut+b' '+seam),
+            ('left-hard',b'u03B1type',b'\\'+cut+b'u03B1'+seam),
+            ('right-hard',b'type',seam+cut+b'\\u03B1'),
         ):
-            data=physical(b'#define F(type) '+body_+b'\nF(7)\n')
-            w=accepted(label+'-ucn-'+name,{entry:data},match_gcc=False)
-            old=files(label+'-ucn-'+name+'-inline',{entry:splice.sub(b'',data)})
-            assert run([prior,*pp_flags],old,settings=strict).stdout==(w/'unit.i').read_bytes()
-        for name,definition in (
-            ('ucn-left-hard',b'#define F(u03B1type) \\'+cut+b'u03B1'+seam+b'\n'),
-            ('ucn-right-hard',b'#define F(type) '+seam+cut+b'\\u03B1\n'),
-        ):
-            data=physical(definition)
-            rejected(label+'-'+name,{entry:data},entry,data.index(slash),gap)
+            data=physical(b'#define F('+ctx+b') '+body_+b'\nF(7)\n')
+            accepted(label+'-ucn-'+name,{entry:data},inline=True,match_gcc=False)
         for name,body_ in (('raw-left',b'\xce\xb1'+seam),('raw-right',seam+b'\xce\xb1')):
             data=physical(b'#define F(type) '+body_+b'\n')
             rejected(label+'-utf8-'+name,{entry:data},entry,data.index(b'\xce'),
                      'source must be non-NUL ASCII')
-        for name,tail,reason in (
-            ('later-free',b' foo'+cut+b'bar',gap),
-            ('later-hidden',b' "escaped \\" '+cut+b' hidden"',hidden),
-            ('later-comment',b' // trailing '+cut+b' hidden',hidden),
-        ):
-            source=physical(b'#include "missing.h"\n#define F(type) '+seam+tail+b'\n')
-            at=list(splice.finditer(source))[1].start()
-            rejected(label+'-'+name,{entry:source},entry,at,reason,old=False)
         for name,source,marker,reason,gs in (
             ('active-paste',b'#define F(type) '+seam+b' ##\nok\n',b'##',
              "macro '##' requires an operand on each side",1),
+            ('split-paste-without-left-operand',b'#define F(type) #'+cut+b'# '+seam+b'\n',b'#'+cut,
+             "macro '##' requires an operand on each side",1),
+            ('split-stringify-missing-parameter',b'#define F(type) %:fr'+cut+b'ee\n',b'%:',
+             "macro '#' must precede a parameter",1),
             ('active-duplicate',b'#define F(type,type) '+seam+b'\n',b',type',
              'duplicate function macro parameter',1),
-            ('raw-conflict',b'#define F(type) '+seam+b'\n#define F(type) t'+cut+b'ype\n',b'F(type)',
-             'conflicting macro definition',0),
         ):
             data=physical(source)
-            at=data.rindex(marker) if name=='raw-conflict' else data.index(marker)+(marker[0:1]==b',')
+            at=data.index(physical(marker))+(marker[0:1]==b',')
             rejected(label+'-'+name,{entry:data},entry,at,reason,old=False,gcc_status=gs)
 
     capped=b'#define F(type) '+b' '.join([seam]*160)+b'\n'

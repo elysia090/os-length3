@@ -356,9 +356,9 @@ compare(b'#if 1'+(b' && '+cut+b' 1')*200+b'\nmany\n#endif\n', [b'many'])
 compare(b'#if 1 &'+cut+b'& 1\nmerged\n#endif\n', [b'merged'])
 for merged in (b'1'+cut+b'2', b'1 /'+cut+b'* omitted */'):
     src = b'#if '+merged+b'\nmerged\n#endif\n'
-    assert run([*gcc,*pp], source=src).stdout.split() == [b'merged']
-    bad = run([cozaic,*pp], source=src, status=1, settings=no_path)
-    assert not bad.stdout and b'retained whitespace' in bad.stderr
+    compare(src, [b'merged'])
+compare(b'#i'+cut+b'f 1\nhead\n#endif\n', [b'head'])
+compare(b'#define F '+cut+b' 1\nF\n', [b'1'])
 compare(b'#if 1 ? /* selected */ 1 : '+cut+b' (1 / 0)\nchoice\n#endif\n', [b'choice'])
 compare(rb"#if L 'a' == 97"+b'\nchar_token\n#endif\n', [b'char_token'], ['-DL='])
 compare(rb"#if L'a' == 97"+b'\nprefixed_token\n#endif\n', [b'prefixed_token'], ['-DL=0'])
@@ -380,9 +380,7 @@ assert not bad.stdout and b'wide character escape exceeds 32 bits' in bad.stderr
 run([*gcc, *pp], source=wide_twin, status=1)
 for spaced in (b"'"+cut+b" '", b"' "+cut+b"'", b"L'"+cut+b" '"):
     data = b'#if '+spaced+b' == 32\nchar_inside_cut\n#endif\n'
-    assert run([*gcc, *pp], source=data).stdout.split() == [b'char_inside_cut']
-    bad = run([cozaic, *pp], source=data, status=1, settings=no_path)
-    assert not bad.stdout and b'splicing inside conditional character constants' in bad.stderr
+    compare(data, [b'char_inside_cut'])
 
 # Independent integer arithmetic determines both expected value and
 # overflow on a Cartesian matrix around sign, word and limb boundaries.
@@ -749,13 +747,11 @@ int main(void) {
          b'2:5: error: function macro calls in preprocessing conditions are unsupported'),
         (b'#if defined(EM/**/PTY)\n#endif\n', b"expected ')' after defined operand"),
         (b'#if (1 + '+cut+b' 2 * '+cut+b'  )\n#endif\n', b'3:3: error: expected conditional operand'),
-        (b'#if 1'+cut+b'2\n#endif\n', b'1:6: error: conditional line splicing requires'),
-        (b'#if 1 '+cut, b'1:7: error: conditional line splicing requires'),
+        (b'#if 0'+cut+b'8\n#endif\n', b'1:5: error: invalid conditional integer token'),
+        (b'#if 1 '+cut, b'1:7: error: line splicing requires a continued line'),
         (b'#if 1 '+cut[:1]+b' \n && 1\n#endif\n', b'1:7: error: line splicing with trailing whitespace'),
-        (b'#i'+cut+b'f 1\n#endif\n', b'1:3: error: line splicing is supported only'),
-        (b'#define F '+cut+b' 1\nint x;\n', b'1:11: error: line splicing is supported only'),
-        (b'#include "missing.h"\n/*\n#if 1 '+cut+b' && 1\n*/\n',
-         b'3:7: error: line splicing is supported only'),
+        (b'#include "missing.h"\n/*\n#if 1 '+cut[:1]+b' \n && 1\n*/\n',
+         b'3:7: error: line splicing with trailing whitespace'),
         (b'#if 1 <<= 2\n#endif\n', b'unsupported conditional expression token'),
         (b'#if '+b'('*65+b'1'+b')'*65+b'\n#endif\n', b'conditional expression nesting exceeds 64'),
         (b'#if 1 ? 2 3\n#endif\n', b"1:11: error: expected ':' in conditional expression"),
@@ -766,8 +762,8 @@ int main(void) {
         (b"#if u'\\0'-1 > 0\n#endif\n", b'1:5: error: u/U-prefixed character constants'),
         (b"#if 1 || "+cut+b" (L'\\x100000000' / 0)\n#endif\n",
          b'2:3: error: conditional wide character escape exceeds 32 bits'),
-        (b"#if L'"+cut+b" ' == 32\n#endif\n", b'1:5: error: splicing inside conditional character constants'),
-        (b"#if '"+cut+b" ' == 32\n#endif\n", b'1:5: error: splicing inside conditional character constants'),
+        (b"#if L'\\x10000000"+cut+b"0'\n#endif\n", b'1:5: error: conditional wide character escape exceeds 32 bits'),
+        (b"#if '\\x10"+cut+b"0'\n#endif\n", b'1:5: error: conditional character escape exceeds one byte'),
         (b'#define defined 1\n', b'defined cannot be a macro name'),
     )
     for data, message in errors:

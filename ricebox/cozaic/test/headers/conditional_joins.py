@@ -56,7 +56,7 @@ def tokens(text):
     # These witnesses emit only identifiers, decimal atoms and these
     # punctuators. Assert lexical completeness rather than ignoring bytes.
     stripped = re.sub(rb'/\*.*?\*/|//[^\n]*', b' ', text, flags=re.S)
-    grammar = rb'[A-Za-z_][A-Za-z_0-9]*|[0-9]+|[(){};]'
+    grammar = rb'[A-Za-z_][A-Za-z_0-9]*|[0-9]+|&&|[(){};]'
     assert not re.sub(grammar, b'', stripped).strip(), stripped
     return re.findall(grammar, stripped)
 
@@ -96,17 +96,16 @@ def accepted(name, inputs, expected, *, values=None, mapped=None):
 gap = 'conditional line splicing requires a continued line and retained whitespace'
 
 
-def rejected(name, data, at, reason=gap, *, old=True):
+def rejected(name, data, at, reason):
     cwd = dir_for(name, {'unit.c': data})
     diag = {**location('unit.c', data, at), 'reason': reason}
     text = f'unit.c:{diag["line"]}:{diag["column"]}: error: {reason}\n'.encode()
-    for cc in (compiler, baseline) if old else (compiler,):
-        for cmd in (flags, ['-c', 'unit.c', '-o', 'keep.o', '-MMD']):
-            for artifact in ('keep.o', 'keep.d'):
-                (cwd/artifact).write_text(artifact)
-            r = run([cc, *cmd], cwd, status=1)
-            assert not r.stdout and r.stderr == text, (name, r.stderr, text)
-            assert all((cwd/i).read_text() == i for i in ('keep.o', 'keep.d'))
+    for cmd in (flags, ['-c', 'unit.c', '-o', 'keep.o', '-MMD']):
+        for artifact in ('keep.o', 'keep.d'):
+            (cwd/artifact).write_text(artifact)
+        r = run([compiler, *cmd], cwd, status=1)
+        assert not r.stdout and r.stderr == text, (name, r.stderr, text)
+        assert all((cwd/i).read_text() == i for i in ('keep.o', 'keep.d'))
     cases.append(dict(name=name, inputs=['unit.c'], error=diag))
 
 
@@ -191,53 +190,44 @@ for label, ending in (('lf', b'\n'), ('crlf', b'\r\n')):
     accept('elif-skipped', b'#if 1\nwinner\n#elif 1 '+split_and+b' (1/0)\nwrong\n#endif\n', b'winner')
     accept('hidden-evaluation-skipped', b'#if 0\n#if 1 '+split_and+b' (1/0)\nwrong\n#endif\n#endif\nafter\n', b'after')
 
-    before = b'#include "missing.h"\n#if 1 '
     for name, expr_ in (
-        ('triple-left', b'&'+split_and+b' 1'),
-        ('left-run', b'&&'+split_and+b' 1'),
-        ('triple-right', split_and+b'& 1'),
-        ('overlap', split_and+cut+b'& 1'),
-        ('overlap-two-cuts', split_or+cut+cut+b'| 1'),
-        ('opposite', b'&'+cut+b'| 1'),
         ('line-comment', b'// hidden '+split_or+b' 1'),
         ('block-comment', b'/* hidden '+split_and+b' 1 */'),
-        ('hidden-before-later-bad', b'/* '+split_and+b' */ 1'+cut+b'2'),
-        ('quoted', b"'"+split_and+b"'"),
-        ('escape-quote', b'"old \\" literal '+split_or+b'"'),
-        ('old-gap-before-pair', b'1'+cut+b'2 '+split_and+b' 1'),
+        ('later-number', split_and+b' 1'+cut+b'2'),
+        ('later-adjacent', split_and+cut+b'+1'),
+        ('before-pair', b'2'+cut+b'3 '+split_and+b' 1'),
+        ('quoted', b"== '&"+cut+b"' - 37"),
     ):
-        data = physical(before+expr_+b'\n#endif\n', ending)
-        rejected(label+'-'+name, data, data.index(b'\\'+ending))
-    # A proven earlier pair is not the first disallowed gap.
-    for name, data0 in (
-        ('later-number', before+split_and+b' 1'+cut+b'2\n#endif\n'),
-        ('later-other', before+split_and+cut+b' + 1\n#endif\n#if 1'+cut+b'2\n#endif\n'),
-        ('later-adjacent', before+split_and+cut+b'+1\n#endif\n'),
+        lead = b'' if name=='before-pair' else b'1 '
+        accept(name, b'#if '+lead+expr_+b'\nyes\n#endif\n', b'yes')
+    accept('masked-comment', b'#if 0\n#if 1 /* '+split_and+b' */\nno\n#endif\n#endif\nyes\n', b'yes')
+    accept('directive-head', b'#i'+cut+b'f 1\nhead\n#endif\n', b'head')
+    accepted(label+'-macro-body', {'unit.c': physical(b'#define F(x) ((x) '+split_and+b' (x))\nF(1)\n', ending)},
+             b'( ( 1 ) && ( 1 ) )'.split())
+    accept('covered-directive', b'/*\n#if 1 '+split_and+b' 1\n*/\nseen\n', b'seen')
+
+    expected_operand = 'expected conditional operand'
+    for name, expr_, operand_prefix, reason in (
+        ('bad-at-leader', split_and+b' 1', b'', expected_operand),
+        ('triple-left', b'1 &'+split_and+b' 1', b'1 &&'+cut, expected_operand),
+        ('left-run', b'1 &&'+split_and+b' 1', b'1 &&', expected_operand),
+        ('triple-right', b'1 '+split_and+b'& 1', b'1 '+split_and, expected_operand),
+        ('overlap', b'1 '+split_and+cut+b'& 1', b'1 '+split_and+cut, expected_operand),
+        ('overlap-two-cuts', b'1 '+split_or+cut+cut+b'| 1', b'1 '+split_or+cut+cut, expected_operand),
+        ('opposite', b'1 &'+cut+b'| 1', b'1 &'+cut, expected_operand),
+        ('live-rhs', b'1 '+split_and+b' (1/0)', b'1 '+split_and+b' (1', 'division by zero in preprocessing condition'),
+        ('checked-rhs', b'1 '+split_or+b' (2+)', b'1 '+split_or+b' (2+', expected_operand),
+        ('later-invalid-number', b'1 '+split_and+b' 0'+cut+b'8', b'1 '+split_and+b' ',
+         'invalid conditional integer token'),
     ):
-        data = physical(data0, ending)
-        at = [m.start() for m in re.finditer(rb'\\\r?\n', data)][1 if name!='later-other' else 2]
-        rejected(label+'-'+name, data, at, old=False)
-    masked = physical(b'#if 0\n#if 1 /* '+split_and+b' */\nno\n#endif\n#endif\n', ending)
-    rejected(label+'-masked-hidden', masked, masked.index(b'\\'))
-    for name, expr_, at, reason in (
-        ('bad-at-leader', split_and+b' 1', b'&', 'expected conditional operand'),
-        ('live-rhs', b'1 '+split_and+b' (1/0)', b'/', 'division by zero in preprocessing condition'),
-        ('checked-rhs', b'1 '+split_or+b' (2+)', b')', 'expected conditional operand'),
-    ):
+        assert expr_.startswith(operand_prefix)
         data = physical(b'#if '+expr_+b'\n#endif\n', ending)
-        rejected(label+'-'+name, data, data.index(at), reason, old=False)
+        rejected(label+'-'+name, data, len(physical(b'#if '+operand_prefix, ending)), reason)
         run([*oracle, *flags], results/(label+'-'+name), host=True, status=1)
-    for name, data0, reason in (
-        ('directive-head', b'#i'+cut+b'f 1\n#endif\n', 'line splicing is supported only in #if or #elif expressions'),
-        ('ordinary', b'int f(int a){return a '+split_and+b' 1;}\n',
-         'line splicing is supported only in #if or #elif expressions'),
-        ('macro-body', b'#define F(x) ((x) '+split_and+b' (x))\n',
-         'function macro line splicing requires a continued line and retained whitespace'),
-        ('covered-directive', b'/*\n#if 1 '+split_and+b' 1\n*/\n',
-         'line splicing is supported only in #if or #elif expressions'),
-    ):
-        data = physical(b'#include "missing.h"\n'+data0, ending)
-        rejected(label+'-'+name, data, data.index(b'\\'+ending), reason)
+    before = b'#include "missing.h"\n#if 1 /* '+split_and+b' */ '
+    unsafe = physical(before+b'\\ \n#endif\n', ending)
+    rejected(label+'-invalid-physical-before-io', unsafe, len(physical(before, ending)),
+             'line splicing with trailing whitespace is not supported')
 
 # Make consumes the same exact dependency file for joined and inlined
 # spelling. Change only the header's first operator in place.

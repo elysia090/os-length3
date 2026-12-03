@@ -55,6 +55,37 @@ async function main(){
   const ready=await req();
   if(ready.kind!=='ready')throw Error(JSON.stringify(ready));
   const results={}, diagnostics={};
+  const phase2=process.env.PHASE2_ORACLE_ARTIFACTS;
+  if(phase2){
+   const expected=JSON.parse(fs.readFileSync(p.join(phase2,'manifest.json'),'utf8'));
+   for(const test of expected.objects){
+    const observed=await req('unit.c',test.files,undefined,{holdObject:true});
+    const bytes=fs.readFileSync(p.join(phase2,test.object));
+    if(observed.kind!=='object'||!Buffer.from(observed.object).equals(bytes)||
+       observed.dependencies.join('|')!==test.dependencies.join('|'))throw Error('phase 2 object '+test.name);
+   }
+   const last=expected.objects.at(-1);
+   for(const test of expected.preprocessed){
+    const observed=await req('unit.c',test.files,test.offsets);
+    if(observed.kind!=='preprocessed'||observed.text!==test.text||
+       observed.dependencies.join('|')!==test.dependencies.join('|')||
+       JSON.stringify(observed.locations)!==JSON.stringify(test.locations))
+     throw Error('phase 2 source locations '+JSON.stringify(observed));
+   }
+   for(const test of expected.rejects){
+    const observed=await req('unit.c',test.files);
+    if(observed.kind!=='reject'||observed.object||
+       JSON.stringify(observed.diagnostic)!==JSON.stringify(test.diagnostic))
+     throw Error('phase 2 diagnostic '+test.name+' '+JSON.stringify(observed));
+   }
+   const bytes=fs.readFileSync(p.join(phase2,last.object));
+   const earlier=await page.evaluate(()=>[...globalThis.heldObject]);
+   const replay=await req('unit.c',last.files);
+   if(!Buffer.from(earlier).equals(bytes)||replay.kind!=='object'||!Buffer.from(replay.object).equals(bytes))
+    throw Error('phase 2 retry changed a published object');
+   results.phase2={objects:expected.objects.length,preprocessed:expected.preprocessed.length,
+    rejects:expected.rejects.length,retained:true};
+  }
   for(const [lane,body,expected] of [['before',null,'22 3'],['after','#define SCALE 4u\n','44 3']]) {
    const f=new Map(sources);
    if(body)f.set('local/deep/params.h',body);
@@ -779,10 +810,10 @@ async function main(){
                          'function macro calls in preprocessing conditions',{file:'bad.h',line:2,column:5}],
    continuedSyntax:[[['main.c','#include "bad.h"\n'],['bad.h','#if (1 + '+cutCRLF+' 2 * '+cutCRLF+'  )\r\n#endif\r\n']],
                     'expected conditional operand',{file:'bad.h',line:3,column:3}],
-   tokenSplit:[[['main.c','#if 1'+cut+'2\n#endif\n']],
-                'retained whitespace',{file:'main.c',line:1,column:6}],
-   hiddenContinuation:[[['main.c','#include "missing.h"\n/*\n#if 1 '+cut+' && 1\n*/\n']],
-                         'line splicing is supported only',{file:'main.c',line:3,column:7}],
+   joinedInvalidNumber:[[['main.c','#if 0'+cut+'8\n#endif\n']],
+                        'invalid conditional integer token',{file:'main.c',line:1,column:5}],
+   invalidPhysicalContinuation:[[['main.c','#include "missing.h"\n/*\n#if 1 '+cut[0]+' \n && 1\n*/\n']],
+                                'line splicing with trailing whitespace',{file:'main.c',line:3,column:7}],
    deadChoiceSyntax:[[['main.c','#include "bad.h"\n'],['bad.h','#if 1 ? 1 : '+cutCRLF+' (2 +)\r\n#endif\r\n']],
                      'expected conditional operand',{file:'bad.h',line:2,column:6}],
    choiceColon:[[['main.c','#include "bad.h"\n'],['bad.h','#if 1 ? 2 3\n#endif\n']],
@@ -795,8 +826,8 @@ async function main(){
                  'prefixed character constants',{file:'bad.h',line:1,column:5}],
    wideCharacterEscape:[[['main.c','#include "bad.h"\n'],['bad.h',"#if 1 || "+cutCRLF+" (L'\\x100000000' / 0)\r\n#endif\r\n"]],
                          'wide character escape exceeds 32 bits',{file:'bad.h',line:2,column:3}],
-   splitCharacter:[[['main.c',"#if '"+cut+" ' == 32\n#endif\n"]],
-                   'splicing inside conditional character constants',{file:'main.c',line:1,column:5}],
+   joinedOverflowingCharacter:[[['main.c',"#if '\\x10"+cut+"0'\n#endif\n"]],
+                                'character escape exceeds one byte',{file:'main.c',line:1,column:5}],
    callableAliasBare:[[['main.c','#include "bad.h"\n'],['bad.h','#define F(x) x\n#define A F\nA\n']],
                       'same token cursor',{file:'bad.h',line:3,column:1}],
    callableAliasMultiline:[[['main.c','#define F(x) x\n#define A F\nA\n(7)\n']],
@@ -2454,19 +2485,23 @@ async function main(){
   const pairedSplice=async(dir,keys)=>{
    const {cases,replay}=preprocessingCases(dir), byName=new Map(cases.map(x=>[x.name,x]));
    for(const x of cases)await replay(x);
-   const initial=byName.get(keys[0]), held=await replay(initial);
+   const initial=byName.get(keys[0]), reject=byName.get(keys[2]);
+   if(!reject?.error)throw Error('missing rejected splice case: '+keys[2]);
+   const held=await replay(initial,true);
    const edited=await replay(byName.get(keys[1]));
-   await replay(byName.get(keys[2]));
+   await replay(reject);
    const restored=await replay(initial);
+   const earlier=Buffer.from(await page.evaluate(()=>[...globalThis.heldObject]));
    if(held.text===edited.text||held.text!==restored.text||
       Buffer.from(held.owned).equals(Buffer.from(edited.owned))||
+      !Buffer.from(held.owned).equals(earlier)||
       !Buffer.from(held.owned).equals(Buffer.from(restored.owned)))
     throw Error('owned splice result changed after resident Worker reuse: '+dir);
    return cases.length;
   };
   const joined=process.env.CONDITIONAL_JOIN_ARTIFACTS;
   if(joined){
-   const fixtures=await pairedSplice(joined,['crlf-neither','crlf-edited','crlf-later-number']);
+   const fixtures=await pairedSplice(joined,['crlf-neither','crlf-edited','crlf-later-invalid-number']);
    results.conditionalJoins={fixtures,physicalLocation:true,reused:true};
   }
   const joinedKeys=['crlf-object','crlf-edit','crlf-same-size-reject'];

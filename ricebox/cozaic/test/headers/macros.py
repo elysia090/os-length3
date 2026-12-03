@@ -73,6 +73,8 @@ def same(data, expected=None):
 
 fixture = Path(__file__).resolve().parent/'fixture'
 same((fixture/'alias_raw.c').read_bytes(), [b'"A"', b'A_tail', b'L', b"'a'", b"L'a'"])
+same(b'#define GROUP (1U << 1)\n#define NAME 2\n#define NAMED (NAME)\n'
+     b'#if GROUP == NAMED\nsame_value\n#endif\n', [b'same_value'])
 same(b'#define F(x) x\n#define A F\n#if defined(A)\nhas_alias\n#endif\n', [b'has_alias'])
 invalid_cli_alias = run(cozaic+['-DA=B']+flags, data=b'A\n', status=1, settings=clean)
 assert not invalid_cli_alias.stdout and b'macro value must be a single integer token or empty' in invalid_cli_alias.stderr
@@ -1333,7 +1335,7 @@ int main(void) {
         (b'#define A _Pragma\n#define ID(x) x\nID(A)("STDC FENV_ACCESS ON")\n', b'unbound reserved identifier'),
         *((data, rejection) for data,_,rejection in rescan_alias_outside),
         *((b'#define GROUP '+value+b'\n', b'grouped object macro requires one parenthesized integer')
-          for value in (b'(1*2)', b'(1U << 1)', b'((1))', b'(1UL)', b'(1.0)', b'(0x)', b'(NAME)',
+          for value in (b'(1*2)', b'(1U <<= 1)', b'((1))', b'(1UL)', b'(1.0)', b'(0x)',
                         b'(1,2)', b'(1) trailing', b'()', b'(2', b'(1 /* trivia */)',
                         b'(+1)', b'(--1)', b'(- -1)', b'(-1-2-3-4)', b'(-0x)', b'(-)',
                         b'(-1UL)', b'(-NAME)', b'(- /* trivia */ 1)', b'(-1- /* trivia */ 1)',
@@ -2368,6 +2370,7 @@ unsigned selected(void){return 1u;}
 #endif
 """
 same(numeric_tail_program)
+same(b'#define N 1 /* a\\\nb */\nN\n')
 with tempfile.TemporaryDirectory(prefix='cozaic-closed-numeric-tail-') as tmp:
     w=Path(tmp)
     (w/'t.c').write_bytes(numeric_tail_program)
@@ -2384,7 +2387,6 @@ with tempfile.TemporaryDirectory(prefix='cozaic-closed-numeric-tail-') as tmp:
         (b'#define N 1/* old */\n#define N 01/**/\n',b'conflicting macro definition',1),
         (b'#define N 1/**/u\n',b'macro value must be a single integer or identifier token',0),
         (b'#define N 1/*/\n',b'macro value must be a single integer or identifier token',1),
-        (b'#define N 1 /* a\\\nb */\n',b'line splicing is supported only in #if or #elif',0),
         (b'#define N /* prefix */ 1\n',b'macro value must be a single integer or identifier token',0),
         (b'#define N /**/\n',b'macro value must be a single integer or identifier token',0),
         (b'#define N OTHER /**/\n',b'macro value must be a single integer or identifier token',0),

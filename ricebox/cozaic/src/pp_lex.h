@@ -73,7 +73,7 @@ enum PpAtomKind { PP_ATOM_NAME, PP_ATOM_NUMBER, PP_ATOM_QUOTE, PP_ATOM_PUNCT };
 typedef struct { U32 end; enum PpAtomKind kind; } PpAtom;
 /* The caller has already handled gaps and comments. A quote atom
  * points to the opening quote so each owner can keep its delimiter
- * and hidden-cut diagnostic policy. Other atoms give a raw end. */
+ * and diagnostic policy. Other atoms give a token end. */
 static inline PpAtom pp_raw_atom(const U8 *p,U32 a,U32 end){
     const U32 ch=p[a];
     if(ident(ch)){
@@ -105,44 +105,6 @@ static inline U32 quoted_end(const U8*p,U32 a,U32 end,int plain){
 }
 static inline int horizontal(U32 c){return c==' '||c=='\t'||c=='\r'||c=='\f'||c=='\v';}
 static inline U32 space(const U8*p,U32 at,U32 end){while(at<end&&horizontal(p[at]))at++;return at;}
-/* Caller has read the backslash. Strict phase 2 permits no trailing
- * horizontal space before LF; CRLF is one physical source ending. */
-static inline U32 splice_after(const U8*p,U32 at,U32 end){
-    if(at+1>=end)return 0;
-    if(p[at+1]=='\n')return at+2;
-    if(p[at+1]=='\r'&&at+2<end&&p[at+2]=='\n')return at+3;
-    return 0;
-}
-static inline int logic_leader(U32 c){return c=='&'||c=='|';}
-/* The caller has read c and its following backslash. Return the raw
- * cursor after one isolated && or ||, without a normalized spelling.
- * Preflight may stop end at a later invalid cut: only the right-neighbor
- * proof can look further, stopping at the first surviving byte in limit. */
-static inline U32 joined_logic_end(const U8*p,U32 a,U32 end,U32 limit,U32 c){
-    const U32 right=splice_after(p,a+1,end);
-    if(!right||right>=end||p[right]!=c||(a&&p[a-1]==c))return 0;
-    const U32 next=right+1;
-    for(U32 look=next;look<limit;){
-        const U32 d=p[look];
-        if(d==c)return 0;
-        if(d!='\\')break;
-        const U32 after=splice_after(p,look,limit);
-        if(!after)break;
-        look=after;
-    }
-    return next;
-}
-/* Only callers with a validated logical line may cross a gap here.
- * The token reader itself consumes any admitted token-internal cut. */
-static inline U32 logical_space(const U8*p,U32 a,U32 end){
-    for(;;){
-        a=space(p,a,end);
-        if(a==end||p[a]!='\\')return a;
-        const U32 next=splice_after(p,a,end);
-        if(!next)return a;
-        a=next;
-    }
-}
 static inline int line_comment(const U8*p,U32 at,U32 end){
     return at<end&&p[at]=='/'&&at+1<end&&p[at+1]=='/';
 }

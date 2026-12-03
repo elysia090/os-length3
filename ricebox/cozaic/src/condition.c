@@ -131,18 +131,13 @@ static const char *character(Expr *e,U32 quote,int wide){
     case CHAR_NO_UNIT:case CHAR_NO_ESCAPE:case CHAR_NO_CLOSE:
         return "unterminated conditional character constant";
     case CHAR_EMPTY:return "empty conditional character constant";
-    case CHAR_BAD_ESCAPE:
-        if(splice_after(p,literal.cursor,e->end))
-            return "splicing inside conditional character constants is unsupported";
-        return "unsupported conditional character escape";
+    case CHAR_BAD_ESCAPE:return "unsupported conditional character escape";
     case CHAR_NO_HEX_DIGIT:return "hexadecimal conditional character escape requires a digit";
     case CHAR_UNIT_OVERFLOW:return wide?"conditional wide character escape exceeds 32 bits":
                                        "conditional character escape exceeds one byte";
     case CHAR_RAW_RANGE:return wide?"conditional wide character must be printable ASCII or a supported escape":
                                     "conditional character must be printable ASCII or a byte escape";
     default:
-        if(p[literal.cursor]=='\\'&&splice_after(p,literal.cursor,e->end))
-            return "splicing inside conditional character constants is unsupported";
         return wide?"conditional wide character constant must contain one code unit":
                     "conditional character constant must contain one byte";
     }
@@ -151,7 +146,7 @@ static U32 condition_space(Expr *e,U32 a){
     const U8 *p=e->p;
     const U32 end=e->end;
     for(;;){
-        a=logical_space(p,a,end);
+        a=space(p,a,end);
         if(!block_comment(p,a,end))break;
         const U32 next=comment_end(p,a,end);
         if(!next){
@@ -306,10 +301,6 @@ punctuation:
             e->next+=other=='=';
             return;
         case '&':case '|':
-            if(extra&&other=='\\'){
-                const U32 joined=joined_logic_end(p,a,end,end,c);
-                if(joined){other=c;extra=joined-e->next;}
-            }
             if(other==c){e->token=c=='&'?AND:OR;e->next+=extra;return;}
             if(other!='='){e->token=c=='&'?BIT_AND:BIT_OR;return;}
             break;

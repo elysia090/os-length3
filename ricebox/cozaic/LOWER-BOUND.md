@@ -8186,3 +8186,38 @@ argument. The unchanged complete `words_of` advances from 20:38 to
 21:29, at the second plus in `each(p + i + 2, ...)`; no object is
 published for that body. This is one C4 cut, not general C17, C4
 completion, or a speed claim.
+
+## Line splicing at file intake
+
+C17 §5.1.1.2 orders line splicing before preprocessing-token and comment
+recognition. For the ASCII LF/CRLF input profile, `pp_feed` validates the
+physical bytes and compacts each file in its input slot before any consumer
+borrows a spelling. The write cursor follows the read cursor and stores once
+per surviving byte after the first splice. Files without splices use the
+received bytes directly. The read cursor advances in the original byte stream
+so deletion cannot manufacture another removable pair or a phase-1
+trigraph. Includes, directive names, conditional operands, and macro
+definitions and invocations use the same logical source. The earlier
+per-context continuation checks in this document describe their historical
+implementations.
+
+The input arena charges every file by its physical length. Each splice
+frees at least two bytes. Store a two-byte record for it in the resulting
+tail of the file. Each record encodes the CRLF flag and the starting
+offset within its 32 KiB physical block. Four per-file counters delimit
+the blocks. The intake scratch holds at most 128 KiB of records and its
+lifetime ends before preprocessing the file.
+
+A file's logical length bounds token access. For a diagnostic or
+`pp_locate`, the location scan advances across surviving bytes until the
+requested position. Each intervening record advances one physical line
+without consuming a logical byte. Expanded tokens use their invocation
+origins. The README lists the input profile and the comment and macro
+limits.
+
+`test/headers/phase2.py` compares 322 physical LF/CRLF insertions against
+unspliced output, exercises the original combined input limit and verifies
+GCC 16.2 mixed links and artifact retention. The existing Chrome Worker
+consumes native ELF, dependency and location records from the same test.
+A Clang 23.1.3 wasm32 build has 171,151 module bytes, down from
+178,496 at `9bc369cc`, with 61 initial Wasm pages in both builds.

@@ -206,8 +206,7 @@ for name,g in [('multiply',b'(1*2)'),('four-terms',b'(-1-2-3-4)'),('lone-unary-n
     reject(name,b'#define G '+g+b'\n',legacy=True,oracle=int(name=='unclosed-literal'))
 check('exponent-separated',b'#define G (0xE +1)\n#if G==15\nG\n#endif\n')
 splice=b'#define G (1+'+bytes([92,10])+br"L'\0')"+b'\n'
-reject('unsupported-physical-cut',splice,1,14,'line splicing is supported only in #if or #elif expressions',
-       legacy=True)
+check('physical-cut',splice+b'#if G==1\nG\n#endif\n')
 for tool in (old,co):
     cmd=run([tool,*pp,'-DG=(1+2)','-x','c','-'],status=1,data=b'G\n')
     assert cmd.stderr==b'-:1:1: error: invalid command-line integer macro\n'
