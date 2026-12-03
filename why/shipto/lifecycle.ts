@@ -202,9 +202,13 @@ export async function flush(): Promise<void> {
   const admitted = [...sends];
   const waiting = [...timers.keys()];
   for (const r of waiting) clearTimeout(timers.get(r));
-  const settings = [...homeTimers.keys()];
-  for (const k of settings) { clearTimeout(homeTimers.get(k)); homeTimers.delete(k); }
-  await Promise.all([...admitted, ...waiting.map(run), ...settings.map((k) => agreeHome(k).catch(away))]);
+  const homeAdmitted = [...homeRunning.values()];
+  const homeWaiting = [...homeTimers.keys()];
+  for (const k of homeWaiting) { clearTimeout(homeTimers.get(k)); homeTimers.delete(k); }
+  await Promise.all([
+    ...admitted, ...waiting.map(run),
+    ...homeAdmitted.map((p) => p.catch(away)), ...homeWaiting.map((k) => agreeHome(k).catch(away)),
+  ]);
 }
 
 // ---- Home's settings: each agreed with the Remote one at a time ----
@@ -226,7 +230,7 @@ const homeMade = new Map<settings.HomeKey, number>(), homeTaken = new Map<settin
  * one that ran as they were taken off put the profile and the TODO back, there for whoever used the browser next).
  */
 let homeHeld = false;
-/** Each setting's agreement under way, to be waited for before what it agrees is taken off. */
+/** The latest admitted agreement per key waits for its predecessor, but not a call admitted after it. */
 const homeRunning = new Map<settings.HomeKey, Promise<void>>();
 
 function agreeHome(k: settings.HomeKey): Promise<void> {
