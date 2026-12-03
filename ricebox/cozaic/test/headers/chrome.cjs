@@ -59,7 +59,8 @@ async function main(){
    ['phase2',process.env.PHASE2_ORACLE_ARTIFACTS],
    ['sourcePhases',process.env.SOURCE_PHASE_ORACLE_ARTIFACTS],
    ['objectReplacements',process.env.OBJECT_REPLACEMENT_ORACLE_ARTIFACTS],
-   ['cpp',process.env.CPP_ORACLE_ARTIFACTS]
+   ['cpp',process.env.CPP_ORACLE_ARTIFACTS],
+   ['integerModel',process.env.INTEGER_ORACLE_ARTIFACTS]
   ]){
    if(!dir)continue;
    const expected=JSON.parse(fs.readFileSync(p.join(dir,'manifest.json'),'utf8'));
@@ -819,8 +820,6 @@ async function main(){
                          'invalid conditional integer token',{file:'bad.h',line:2,column:10}],
    differenceOverflow:[[['main.c','#include "bad.h"\n'],['bad.h','#define G (-9223372036854775807-2)\n#if G\n#endif\n']],
                         'signed integer overflow',{file:'bad.h',line:2,column:5}],
-   differenceOutsideC:[[['main.c','#define G (-1-0x7fffffffffffffff)\nint f(void){return G;}\n']],
-                        'integer literal outside 32-bit subset',{file:'main.c',line:2,column:20}],
    operatorInCondition:[[['main.c','#include "bad.h"\n'],['bad.h','#define OP !=\n#define A OP\n#if A\n#endif\n']],
                         'expected conditional operand',{file:'bad.h',line:3,column:5}],
    assignmentInCondition:[[['main.c','#include "bad.h"\n'],['bad.h','#define OP &=\n#define A OP\n#if 1 || (1 A 2)\n#endif\n']],
@@ -829,10 +828,8 @@ async function main(){
                 'invalid digit in octal integer literal',{file:'bad.h',line:1,column:20}],
    octalMacroDigit:[[['main.c','#include "bad.h"\n'],['bad.h','#define VALUE 09U\nint f(void){return VALUE;}\n']],
                     'invalid digit in octal integer literal',{file:'bad.h',line:2,column:20}],
-   octalOverflow:[[['main.c','int f(void){return 040000000000;}\n']],
-                   'integer literal outside 32-bit subset',{file:'main.c',line:1,column:20}],
    octalLongSuffix:[[['main.c','int f(void){return 0777ULl;}\n']],
-                     'integer literal outside 32-bit subset',{file:'main.c',line:1,column:20}],
+                     'invalid integer literal spelling or suffix',{file:'main.c',line:1,column:20}],
    typedefConflict:[[['main.c','#include "bad.h"\n'],['bad.h','typedef int T;\ntypedef unsigned T;\n']],
                      'conflicting typedef types',{file:'bad.h',line:2,column:18}],
    typedefShadow:[[['main.c','typedef int T;\nint f(void){int T=1;return T;}\n']],

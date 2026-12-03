@@ -35,16 +35,17 @@ enum { T_END=0,T_ID=256,T_NUMBER,T_INT,T_UNSIGNED,T_VOID,T_RETURN,T_IF,T_ELSE,T_
        T_ADD_EQ,T_SUB_EQ,T_MUL_EQ,T_DIV_EQ,T_REM_EQ,T_AND_EQ,T_OR_EQ,T_XOR_EQ,T_SHL_EQ,T_SHR_EQ,T_ENUM,
        T_UNSIGNED_NUMBER,T_LONG,T_LONG_NUMBER,T_ULONG_NUMBER,T_LLONG_NUMBER,T_ULLONG_NUMBER,
        T_SIGNED,T_SHORT,T_CHAR,T_STATIC,T_INLINE,T_STRING };
-/* Tagged hex literal shape: one block per wide integer type, eight
- * digit-count choices (9..16), and zero through four deferred digits. */
-enum { WIDE_TYPES=TY_ULLONG-TY_LONG+1, T_HEX64=512, HEX64_DIGIT_CHOICES=8, HEX64_RANK_STRIDE=64,
-       T_HEX64_END=T_HEX64+WIDE_TYPES*HEX64_RANK_STRIDE };
-_Static_assert(T_ULLONG_NUMBER-T_LONG_NUMBER+1==WIDE_TYPES,"wide literal token types are contiguous");
-/* A numeric kind already distinguishes type without widening its value.
- * Only the full-width hex class uses len as the high 16 bits of its
- * retained prefix. A spelling reader must always hold a T_ID. */
+/* One token row holds a full integer magnitude. Numeric spellings do
+ * not use the name length. The high 16 value bits fit in the part of
+ * the source offset beyond the 128 KiB input and two tag bits. IDs and
+ * string tokens retain their original offset and length. */
+enum { WIDE_TYPES=TY_ULLONG-TY_LONG+1, T_FULL_INTEGER=1u<<15,
+       TOKEN_SITE_BITS=18, TOKEN_SITE_MASK=(1u<<TOKEN_SITE_BITS)-1,
+       TOKEN_VALUE_HIGH_BITS=32-TOKEN_SITE_BITS };
 typedef struct {U32 offset,value; U16 len,kind;} Tok;
-_Static_assert(sizeof(Tok)==12&&(U32)T_STRING<T_HEX64&&T_HEX64_END<=0xffffu,"direct token fields fit 12 bytes");
+_Static_assert(sizeof(Tok)==12&&COZAIC_INPUT_CAP<=TOKEN_SITE_MASK&&(U32)T_STRING<T_FULL_INTEGER&&TY_ULLONG<8,
+               "numeric payload and source site fit the token");
+_Static_assert(T_ULLONG_NUMBER-T_LONG_NUMBER+1==WIDE_TYPES,"wide literal token types are contiguous");
 typedef struct {U32 n,cap; U8 *p;} Buf;
 static U8 source[COZAIC_INPUT_CAP+1], output[COZAIC_OUTPUT_CAP], code[LIM_CODE];
 static Tok tok[LIM_TOKENS];
@@ -52,19 +53,13 @@ static U32 pos,nt,nf,at_error,count_depth,source_len;
 static const char *errmsg;
 static const char outside_token[]="character outside limited-C token grammar";
 static Buf compiled_code;
-static void fail(U32 at,const char *msg){if(!errmsg){errmsg=msg;at_error=at;}}
+static void fail(U32 at,const char *msg){if(!errmsg){errmsg=msg;at_error=at&TOKEN_SITE_MASK;}}
 static void put(Buf *b,U32 x){if(b->n<b->cap)b->p[b->n++]=(U8)x;else fail(0,"module exceeds output capacity");}
 static void bytes(Buf *b,const U8 *x,U32 n){
     for(U32 k=0;k<n&&!errmsg;++k)put(b,x[k]);
 }
 static int letter(U32 x){return x=='_' || (x|32u)-'a'<=25u;}
 static int digit(U32 x){return x>='0'&&x<='9';}
-static inline U32 hex_digit(U32 c,int check){
-    const U32 d=c-'0';
-    if(d<10)return d;
-    const U32 h=(c|32u)-'a';
-    return check&&h>=6?16:h+10;
-}
 static int ws(U32 c){return c==' '||c=='\t'||c=='\r'||c=='\n'||c=='\v'||c=='\f';}
 static int same(U32 a,U32 an,U32 b,U32 bn){
     if(an!=bn)return 0;
@@ -109,65 +104,58 @@ static U32 word(const U8 *text,U32 n){
 #undef WORD
     return T_ID;
 }
-/* Actual callable lexical kernel of this compiler. Caller guarantees one
- * sentinel byte at byte length, and starts at a decimal digit. Only scans
- * up through the single lookahead which proved the token final. */
-__attribute__((noinline)) static U64 scan_decimal(const U8 *p,U32 *cursor){
-    U32 i=*cursor;
-    U64 x=0;
-    U32 c=(U32)p[i]-48u;
-    while(c<=9u){
-        x=x*10u+c;
-        ++i;
-        /* Sticky overflow: leave oversized token for lexer to reject. */
-        if(x>0xffffffffull){do{c=(U32)p[i++]-48u;}while(c<=9u);--i;break;}
-        c=(U32)p[i]-48u;
+/* The lexer selects the first C17 candidate for the magnitude, base
+ * and suffix. LP64 makes long and long long equal in width but keeps
+ * them distinct ranks. The bound is checked before each digit. */
+static U32 integer_literal(U32 start,U32 *cursor,U64 *out){
+    U32 a=start,base=10;
+    U64 limit=~0ull/10;
+    U32 last=5;
+    if(source[a]=='0'){
+        if((source[a+1]|32u)=='x'){
+            a+=2;base=16;limit=~0ull>>4;last=15;
+            if(char_hex(source[a])>=16){fail(start,"expected hex digits");return T_NUMBER;}
+        }else{base=8;limit=~0ull>>3;last=7;}
     }
-    *cursor=i;return x;
-}
-/* A leading zero or hexadecimal prefix is already consumed. The
- * caller's lookahead starts the first digit and receives the final
- * boundary byte. Constant shifts specialize this one kernel. */
-static inline U64 scan_power_integer(const U8 *p,U32 *cursor,U32 *look,U32 shift){
-    U32 i=*cursor,c=*look,bits=0;
-    const U32 base=1u<<shift,bound=0xffffffffu>>shift;
-    for(;;){
-        const U32 d=shift==4?hex_digit(c,1):c-'0';
+    U64 bits=0;
+    while(a<source_len){
+        const U32 d=char_hex(source[a]);
         if(d>=base)break;
-        if(bits>bound){
-            *cursor=i;*look=c;
-            /* Octal keeps its old overflow result. Hex carries the
-             * exact prefix and the already classified crossing digit. */
-            return shift==4?((U64)(d+1)<<32)|bits:1ull<<32;
+        if(bits>limit||(bits==limit&&d>last)){
+            fail(start,"integer literal exceeds 64 bits");return T_NUMBER;
         }
-        bits=bits*base+d; /* the shifted low bits are disjoint from d */
-        c=p[++i];
+        bits=bits*base+d;++a;
     }
-    *cursor=i;*look=c;return bits;
-}
-/* Continue only the old overflowing hex path. Fold a 48-bit prefix
- * once; at most four admitted tail digits are left for the one
- * materialization. No shadow value table (LOWER-BOUND.md, Full-width hex single L). */
-__attribute__((noinline)) static U32 continue_hex(const U8 *p,U32 start,U32 *cursor,U32 *look,U64 *prefix){
-    U32 i=*cursor,c,d=(U32)(*prefix>>32)-1,tail=0;
-    U64 n=(U32)*prefix;
-    const U32 limit=start+16;
-    do {
-        if(i>=limit)return 0;
-        if(tail||n>0xfffffffffffULL)++tail; /* another digit would exceed 48 bits */
-        else n=(n<<4)|d;
-        c=p[++i];
-        d=hex_digit(c,1);
-    }while(d<16);
-    *cursor=i;*look=c;*prefix=n;
-    return tail+1; /* zero denotes refusal */
+    if(base==8&&digit(source[a])){
+        fail(start,"invalid digit in octal integer literal");return T_NUMBER;
+    }
+    const PpIntegerSuffix suffix=pp_integer_suffix(source,a,source_len,1);
+    if(pp_number_step(source,suffix.end,source_len)||
+       (suffix.end==a&&a==start)){
+        fail(start,"invalid integer literal spelling or suffix");return T_NUMBER;
+    }
+    if(base==10&&!suffix.uns&&bits>0x7fffffffffffffffULL){
+        fail(start,"decimal integer literal exceeds signed long long");return T_NUMBER;
+    }
+    *cursor=suffix.end;
+    *out=bits;
+    if(!suffix.longs){
+        if(bits<=0x7fffffffULL&&!suffix.uns)return TY_INT;
+        if(bits<=0xffffffffULL&&(suffix.uns||base!=10))return TY_UINT;
+    }
+    return (suffix.longs==2?TY_LLONG:TY_LONG)+(suffix.uns||bits>0x7fffffffffffffffULL);
 }
 static inline int append_token(U32 a,U32 width,U32 kind,U32 value,U32 len){
     if(width>65535||nt+1>=LIM_TOKENS){fail(a,"token capacity exceeded");return 0;}
     tok[nt++]=(Tok){a,value,(U16)len,(U16)kind};
     return 1;
 }
-static int hex64_kind(U32 kind){return kind-T_HEX64<T_HEX64_END-T_HEX64;}
+static int full_integer(U32 kind){return (kind&T_FULL_INTEGER)!=0;}
+static U64 full_magnitude(const Tok *t){
+    const U64 high=(U64)((t->kind>>3)&3u)<<TOKEN_VALUE_HIGH_BITS|
+                   (t->offset>>TOKEN_SITE_BITS);
+    return high<<48|(U64)t->len<<32|t->value;
+}
 static U32 ordinary_string_end(U32 a){
     while(a<source_len){
         const U32 c=source[a++];
@@ -200,51 +188,18 @@ static void lex(void){
             k=word(source+a,s-a);
             if(k==T_END)fail(a,"C keyword outside the implemented grammar");
         }else if(digit(c)){
-            U64 n;
-            const U32 after_zero=c=='0'?source[s]:0;
-            U32 look,u=0,wide_digits=0,wide_tail=0;
-            if((after_zero|32u)=='x'){
-                const U32 begin=++s;look=source[s];
-                n=scan_power_integer(source,&s,&look,4);
-                if(s==begin){fail(a,"expected hex digits");break;}
-                if(n>0xffffffffull){
-                    const U32 continuation=continue_hex(source,begin,&s,&look,&n);
-                    if(!continuation){fail(a,"integer literal outside 32-bit subset");break;}
-                    wide_digits=s-begin;wide_tail=continuation-1;
-                }
-                u=n>0x7fffffffull;
-            }else if(digit(after_zero)){
-                look=after_zero;
-                n=scan_power_integer(source,&s,&look,3);
-                if(digit(look)&&n<=0xffffffffull){fail(a,"invalid digit in octal integer literal");break;}
-                u=n>0x7fffffffull;
-            }else{
-                s=a;n=scan_decimal(source,&s);look=source[s];
-            }
-            const int leading_u=(look|32u)=='u';
-            if(leading_u)look=source[++s];
-            U32 longs=0;
-            if((look|32u)=='l'){
-                const U32 first=look;
-                look=source[++s];longs=1;u=leading_u; /* do not inherit the dword base rule */
-                if(look==first){look=source[++s];longs=2;} /* LL or ll, never mixed */
-                if(!u&&(look|32u)=='u'){look=source[++s];u=1;}
-            }else if(leading_u)u=1;
-            if((wide_digits?!longs:n>0xffffffffull)||(!longs&&!u&&n>0x7fffffffull)||
-               letter(look)||digit(look)||(longs&&look=='.')){
-                fail(a,"integer literal outside 32-bit subset");break;
-            }
-            if(wide_digits){
-                const U32 uns=u||(wide_tail==4&&(n>>47));
-                /* Preserve rank in the existing token kind; a second L
-                 * changes type, not the magnitude or its retained bytes.
-                 * LOWER-BOUND.md, Distinct LP64 long-long ranks. */
-                const U32 block=2u*(longs-1u)+uns;
-                k=T_HEX64+block*HEX64_RANK_STRIDE+wide_tail*HEX64_DIGIT_CHOICES+wide_digits-9;
-                if(!append_token(a,s-a,k,(U32)n,(U32)(n>>32)))break;
+            U64 bits;
+            const U32 ty=integer_literal(a,&s,&bits);
+            if(errmsg)break;
+            if(bits>0xffffffffULL){
+                const U32 site=a|((U32)(bits>>48)<<TOKEN_SITE_BITS);
+                k=T_FULL_INTEGER|((U32)(bits>>62)<<3)|ty;
+                if(!append_token(site,0,k,(U32)bits,(U32)(bits>>32)))break;
                 continue;
             }
-            k=longs?T_LONG_NUMBER+2u*(longs-1u)+u:(u?T_UNSIGNED_NUMBER:T_NUMBER);v=(U32)n;
+            k=ty==TY_INT?T_NUMBER:ty==TY_UINT?T_UNSIGNED_NUMBER:T_LONG_NUMBER+ty-TY_LONG;
+            if(!append_token(a,0,k,(U32)bits,0))break;
+            continue;
         }else if(c=='\''){
             const CharLiteral literal=read_char_literal(source,s,source_len,UINT8_MAX,1,0x7f);
             if(literal.error){
@@ -869,16 +824,11 @@ static U32 allocast(U32 kind){
     ast[na]=(N){0};ast[na].kind=kind;return na;
 }
 static U32 leaf(U32 kind,U32 ty,U32 value){U32 n=allocast(kind);ast[n].ty=ty;ast[n].value=value;return n;}
-static U32 hex64_leaf(void){
+static U32 full_integer_leaf(void){
     const Tok *t=tok+pos++;
-    const U32 shape=t->kind-T_HEX64, extent=shape%HEX64_RANK_STRIDE;
-    U32 tail=extent/HEX64_DIGIT_CHOICES;
-    const U32 digits=9+extent%HEX64_DIGIT_CHOICES;
-    U64 n=(U64)t->len<<32|t->value;
-    const U8 *p=source+t->offset+2+digits-tail;
-    for(;tail;--tail)n=(n<<4)|hex_digit(*p++,0);
-    const U32 id=leaf(A_CONST64,TY_LONG+shape/HEX64_RANK_STRIDE,(U32)n);
-    if(id)ast[id].ast1=(U32)(n>>32); /* high limb, not a child */
+    const U64 bits=full_magnitude(t);
+    const U32 id=leaf(A_CONST64,t->kind&7u,(U32)bits);
+    if(id)ast[id].ast1=(U32)(bits>>32); /* high limb, not a child */
     return id;
 }
 static U32 op_ast(U32 kind,U32 op,U32 ty,U32 a,U32 b,U32 c){U32 n=allocast(kind);ast[n].ty=ty;ast[n].op=op;ast[n].ast1=a;ast[n].ast2=b;ast[n].ast3=c;return n;}
@@ -1079,7 +1029,7 @@ static U32 copy_arguments(Build*x,U32 name){
     const U32 width=object_bytes(x->v[load?dst:src].ty);
     const Tok *size=tok+pos;
     const U32 kind=size->kind;
-    /* Only complete literal payloads: the T_HEX64 prefix is not a value. */
+    /* The fixed copy size is a literal of one of these small magnitudes. */
     if((!number_kind(kind)&&kind-T_LONG_NUMBER>=WIDE_TYPES)||size->value!=width)
         return copy_failure(prior,width==8u?"fixed byte copy requires literal size 8":
                                   width==4u?"fixed byte copy requires literal size 4":
@@ -1135,7 +1085,7 @@ static U32 primary(Build*x,U32 context){
     else if(number_kind(kind))n=leaf(A_CONST,kind==T_UNSIGNED_NUMBER?TY_UINT:TY_INT,tok[pos++].value);
     else if(kind-T_LONG_NUMBER<WIDE_TYPES)
         n=leaf(A_CONST,TY_LONG+kind-T_LONG_NUMBER,tok[pos++].value);
-    else if(hex64_kind(kind))n=hex64_leaf();
+    else if(full_integer(kind))n=full_integer_leaf();
     else if(kind==T_ID){
         U32 k=pos++;
         if(take('(')){
