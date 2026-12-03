@@ -126,6 +126,9 @@ python3 ricebox/cozaic/test/headers/phase2.py \
 python3 ricebox/cozaic/test/headers/source_phases.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-source-phases/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/source-phases"
+python3 ricebox/cozaic/test/headers/object_replacements.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-object-lists/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --results "$out/object-replacements"
 python3 ricebox/cozaic/test/headers/lp64_transport.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --typedef-baseline /path/to/pre-scalar-typedefs/cozaic \
@@ -281,6 +284,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   SPLICE_ORACLE_ARTIFACTS="$out/macro-splices" \
   PHASE2_ORACLE_ARTIFACTS="$out/phase2" \
   SOURCE_PHASE_ORACLE_ARTIFACTS="$out/source-phases" \
+  OBJECT_REPLACEMENT_ORACLE_ARTIFACTS="$out/object-replacements" \
   FORMAL_JOIN_ARTIFACTS="$out/macro-splices/formal-joins" \
   BODY_JOIN_ARTIFACTS="$out/macro-splices/body-joins" \
   CONDITIONAL_JOIN_ARTIFACTS="$out/conditional-joins" \
@@ -844,8 +848,19 @@ underscore-uppercase names and cycles still reject there. A one-token
 alias to a function macro is admitted in ordinary source and rescan
 only when its target is enabled and its complete invocation is in
 the same token cursor (same logical source line at top level).
+A source object replacement that starts with an identifier followed by
+`(` uses the shared replacement-token plan. Its body may contain
+further tokens. The identifier is resolved at use, and the same-cursor
+rescan expands any call using the current definitions. Recursive
+references to an active object or alias retain their spelling and stay
+ineligible for expansion. Redefinitions in this form compare token
+spellings and the presence of separators. It uses the existing limits
+of 160 body tokens, 32 expansion levels and the shared paste plan.
+The pinned `linux/pmu.h` preprocesses all seven ioctl request macros.
+`PMU_IOC_SLEEP` also compiles as an ordinary scalar expression.
 Bare aliases to function macros, calls crossing rescan cursors, and
-function-macro alias destinations in conditions are unsupported. Raw
+object replacement lists and function-macro alias destinations in
+conditions are unsupported. Raw
 spelling for `#` and `##` is not eagerly followed; a genuine paste
 creates a new token for rescan.
 The table holds at most 256 simultaneous bindings, including explicit

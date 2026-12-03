@@ -147,7 +147,8 @@ int pp_source_tokens_equal(const U8 *p,U32 n,const U8 *q,U32 m){
         if(!raw_token(&c,q,&b,m,&y)||(x.flags&SPACE)!=(y.flags&SPACE)||
            x.length!=y.length||!equal(x.text,y.text,x.length))return 0;
     }
-    return !c.reason&&b==m;
+    if(c.reason)return 0;
+    return !raw_token(&c,q,&b,m,&y)&&!c.reason;
 }
 static int read_signature(Context *c,const U8*p,U32 *cursor,U32 end,
                           Formal *params,U8 *signature){
@@ -207,13 +208,13 @@ static void classify_use(Function *f,const Plan *p){
     else if(p->kind==STRINGIFIED)f->quoted|=bit;
     else f->used|=bit;
 }
-const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad){
+const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad,int function_like){
     Function f={.first=nplans};
     Formal params[NAMED_PARAMS];
     const U32 first=a;
     Context c={0};
     Token t;
-    if(!read_signature(&c,p,&a,end,params,&f.signature)){
+    if(function_like&&!read_signature(&c,p,&a,end,params,&f.signature)){
         *bad=c.bad;return c.reason;
     }
     U32 pending=0,tail_paste=0,sites=0;
@@ -239,13 +240,14 @@ const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad){
             continue;
         }
         const U8 before=f.count?(t.flags&SPACE):0;
-        const int quote=punct(t,'#')||digraph;
+        const int quote=function_like&&(punct(t,'#')||digraph);
         if(quote&&pending){fail(&c,op,"direct '#' and '##' composition is unsupported");break;}
         if(quote&&!raw_token(&c,p,&a,end,&t)){
             fail(&c,op,"macro '#' must precede a parameter");break;
         }
         if(f.count==BODY_TOKENS||nplans==PLAN_TOKENS){
-            fail(&c,first,"function macro template capacity exceeded");break;
+            fail(&c,first,function_like?"function macro template capacity exceeded":
+                                       "object macro template capacity exceeded");break;
         }
         U32 param=0;
         if(t.kind==IDENTIFIER){
@@ -358,6 +360,9 @@ static int boundary(Context*c,Token t){
     if(!r||!pp_is_function(r))return 1;
     fail(c,t.origin,"function macro invocation crossing a replacement boundary is unsupported");
     return 0;
+}
+static int rescan_boundary(Context *c,Cursor rest,const Sink *out,U32 before){
+    return out->count==before||!may_call(out->last)||!consume_open(&rest)||boundary(c,out->last);
 }
 static int needs_gap(Token a,Token b){
     const U32 u=a.text[a.length-1],v=b.kind==STRINGIFIED?'"':b.text[0];
@@ -724,7 +729,7 @@ static int collect(Context*c,Cursor *r,Argument args[ARG_SLOTS],const Function *
     }
     fail(c,origin,"unterminated function macro invocation on this line");return 0;
 }
-static int substitute(Context*c,const Function *fn,const Argument args[ARG_SLOTS],
+static int substitute(Context*c,const Function *fn,const Argument *args,
                       U32 origin,Sink *out,U32 depth){
     /* Only ordinary uses are prescanned. A quote retains the original
      * cursor and is serialized upon an actual spelling observation. */
@@ -757,6 +762,39 @@ static int call(Context*c,const Function *fn,Cursor *r,Token name,Sink *out,U32 
     Argument args[ARG_SLOTS];
     return collect(c,r,args,fn,name.origin)&&substitute(c,fn,args,name.origin,out,depth);
 }
+static int emit_disabled(Context *c,Sink *out,Token name){
+    name.flags|=NO_LOOKUP;
+    return emit(c,out,name);
+}
+static int object_list(Context *c,const Replacement *r,Token name,Sink *out,U32 depth){
+    const U32 slot=r->fn.slot;
+    if(disabled[slot>>5]&(1u<<(slot&31u)))return emit_disabled(c,out,name);
+    if(depth==EXP_DEPTH){
+        fail(c,name.origin,"object macro expansion nesting exceeds 32");return 0;
+    }
+    out->pads=then_pad(out->pads,then_pad(name.pads,pad(name.flags&SPACE)));
+    if(!substitute(c,&r->fn,0,name.origin,out,depth))return 0;
+    out->pads=then_pad(out->pads,PAD_FENCE);
+    return 1;
+}
+/* The terminal lookup already proved an acyclic path to a list.
+ * Keep the alias frames disabled until that list finishes rescanning. */
+static int object_list_alias(Context *c,const Replacement *r,Token name,Sink *out,U32 depth){
+    U32 entered[PP_MACRO_CAP/32]={0};
+    int ok;
+    while(pp_is_alias(r)){
+        const U32 word=r->alias.slot>>5,bit=1u<<(r->alias.slot&31u);
+        if(disabled[word]&bit){ok=emit_disabled(c,out,name);goto leave;}
+        disabled[word]|=bit;
+        entered[word]|=bit;
+        r=pp_alias_target(r,&name.text,&name.length);
+        name.flags&=~VERBATIM;
+    }
+    ok=object_list(c,r,name,out,depth);
+leave:
+    for(U32 i=0;i<PP_MACRO_CAP/32;++i)disabled[i]&=~entered[i];
+    return ok;
+}
 static int expand(Context *c,Cursor r,Sink *out,U32 depth){
     Token t;
     while(!c->reason&&read(&r,&t)){
@@ -787,6 +825,9 @@ static int expand(Context *c,Cursor r,Sink *out,U32 depth){
                         case ALIAS_FUNCTION:
                             callee=terminal.replacement;
                             goto function_terminal;
+                        case ALIAS_OBJECT_LIST:
+                            callee=terminal.replacement;
+                            goto list_terminal;
                         case ALIAS_COMPOUND:
                             callee=terminal.replacement;
                             goto compound_terminal;
@@ -803,6 +844,7 @@ static int expand(Context *c,Cursor r,Sink *out,U32 depth){
                     }
                     if(pp_is_compound(v))goto compound_terminal;
                     if(pp_is_quoted(v))goto quoted_terminal;
+                    if(pp_is_object_list(v))goto list_terminal;
 function_terminal: {
                         const Function *fn=&callee->fn;
                         const int alias=callee!=v;
@@ -817,8 +859,7 @@ function_terminal: {
                             out->pads=then_pad(out->pads,then_pad(t.pads,pad(t.flags&SPACE)));
                             if(!call(c,fn,&r,t,out,depth))return 0;
                             out->pads=then_pad(out->pads,PAD_FENCE);
-                            Cursor look=r;
-                            if(out->count!=before&&may_call(out->last)&&consume_open(&look)&&!boundary(c,out->last))return 0;
+                            if(!rescan_boundary(c,r,out,before))return 0;
                             continue;
                         }else if(alias){
                             fail(c,t.origin,"object alias to a function macro requires a call in the same token cursor");
@@ -826,6 +867,13 @@ function_terminal: {
                         }
                         goto emit_current; /* bare or actually disabled direct name */
                     }
+list_terminal: {
+                    const U32 before=out->count;
+                    const int ok=callee==v?object_list(c,callee,t,out,depth):object_list_alias(c,v,t,out,depth);
+                    if(!ok)return 0;
+                    if(!rescan_boundary(c,r,out,before))return 0;
+                    continue;
+                }
 compound_terminal:
                     if(!emit_compound(c,out,t,callee,1))return 0;
                     continue;
@@ -872,18 +920,24 @@ static int collect_raw(Context*c,const Function *fn,const U8*p,U32 *pos,U32 end,
     }
     fail(c,origin,"unterminated function macro invocation on this line");return 0;
 }
-int pp_macro_expand(const Replacement *r,const U8*p,U32 open,U32 end,U32 limit,
+int pp_macro_expand(const Replacement *binding,const Replacement *r,const U8*p,U32 start,U32 end,U32 limit,
                     U32 file,U32 origin,U32 *after){
     ntape=ngenerated=0;
     Context c={.file=file};
-    U32 pos=open+1;
-    Argument args[ARG_SLOTS];
-    if(collect_raw(&c,&r->fn,p,&pos,end,origin,args)){
-        Sink output={.final=1};
-        if(substitute(&c,&r->fn,args,origin,&output,0)&&output.count&&may_call(output.last)){
-            U32 next;
-            if(pp_macro_open(p,pos,end,limit,&next)!=0)boundary(&c,output.last);
-        }
+    U32 pos=start;
+    Sink output={.final=1};
+    int ok;
+    if(pp_is_object_list(r)){
+        const Token name={.text=p+origin,.length=start-origin,.origin=origin,.kind=IDENTIFIER,.flags=VERBATIM};
+        ok=binding==r?object_list(&c,r,name,&output,0):object_list_alias(&c,binding,name,&output,0);
+    }else{
+        ++pos;
+        Argument args[ARG_SLOTS];
+        ok=collect_raw(&c,&r->fn,p,&pos,end,origin,args)&&substitute(&c,&r->fn,args,origin,&output,0);
+    }
+    if(ok&&output.count&&may_call(output.last)){
+        U32 next;
+        if(pp_macro_open(p,pos,end,limit,&next)!=0)boundary(&c,output.last);
     }
     if(c.reason){pp_macro_error(file,c.bad,c.reason);return 0;}
     *after=pos;return 1;

@@ -136,7 +136,7 @@ int pp_compound_emit(const Replacement *r,U32 file,U32 origin){
     *out=')';
     return 1;
 }
-static inline const Replacement *alias_edge(const Replacement *r,const U8 **text,U32 *length){
+const Replacement *pp_alias_target(const Replacement *r,const U8 **text,U32 *length){
     *text=raw+r->alias.offset;
     *length=r->size&~PP_ALIAS;
     return pp_replacement(*text,*length);
@@ -147,6 +147,7 @@ static inline AliasToken object_terminal(const Replacement *r,const U8 *text,U32
         if(pp_is_operator(r))return (AliasToken){.text=r->bytes,
             .length=pp_operator_length(r),.kind=ALIAS_OPERATOR};
         if(pp_is_quoted(r))return (AliasToken){.replacement=r,.kind=ALIAS_QUOTED};
+        if(pp_is_object_list(r))return (AliasToken){.replacement=r,.kind=ALIAS_OBJECT_LIST};
         return (AliasToken){.replacement=r,.kind=pp_is_function(r)?ALIAS_FUNCTION:ALIAS_COMPOUND};
     }
     return (AliasToken){.text=pp_spelling(r),.length=pp_spelling_size(r),.kind=ALIAS_NUMBER};
@@ -154,7 +155,7 @@ static inline AliasToken object_terminal(const Replacement *r,const U8 *text,U32
 AliasToken pp_alias_token(const Replacement *r){
     const U8 *text;
     U32 length;
-    const Replacement *next=alias_edge(r,&text,&length);
+    const Replacement *next=pp_alias_target(r,&text,&length);
     /* A single hop to a terminal token, empty or undefined name needs no
      * stop-set. Definitions cannot run during a token's rescan. */
     if(next&&pp_is_alias(next)){
@@ -166,7 +167,7 @@ AliasToken pp_alias_token(const Replacement *r){
             U32 *word=seen+(slot>>5);
             if(*word&bit)return (AliasToken){.text=text,.length=length,.kind=ALIAS_CYCLE};
             *word|=bit;
-            next=alias_edge(next,&text,&length);
+            next=pp_alias_target(next,&text,&length);
         }while(next&&pp_is_alias(next));
     }
     return object_terminal(next,text,length);
@@ -193,9 +194,10 @@ static void forget_macro(const U8*p,U32 n){
      * outside the live prefix and is replaced if a name is added. */
     if((U32)hit!=tail){
         macros[hit]=macros[tail];
-        if(pp_is_function(&macros[hit].replacement))macros[hit].replacement.fn.slot=(U8)hit;
-        else if(pp_is_alias(&macros[hit].replacement))macros[hit].replacement.alias.slot=(U8)hit;
-        else if(pp_named_integer_group(&macros[hit].replacement))macros[hit].replacement.compound.offset[1]=(U32)hit;
+        Replacement *m=&macros[hit].replacement;
+        if(pp_is_function(m)||pp_is_object_list(m))m->fn.slot=(U8)hit;
+        else if(pp_is_alias(m))m->alias.slot=(U8)hit;
+        else if(pp_named_integer_group(m))m->compound.offset[1]=(U32)hit;
     }
 }
 static int is_end(const U8*p,U32 a,U32 end){
@@ -411,21 +413,24 @@ static int same_compound(const Replacement *old,const Compound *group,U32 size){
     return equal(pp_group_number(old,0),raw+group->offset[0],n)&&
            (!m||equal(pp_group_number(old,1),raw+group->offset[1],m));
 }
-static void define_function(const U8*p,U32 start,U32 a,U32 end,U32 file){
-    const U32 size=PP_FUNCTION|(end-a);
+static void define_template(const U8*p,U32 start,U32 name_end_at,U32 a,U32 end,U32 file,U32 tag){
+    const U32 size=tag|(end-a);
     const U8 *name=p+start;
-    const U32 key=name_key(name,a-start);
+    const U32 key=name_key(name,name_end_at-start);
     const int prior=by_key(name,key,nmac);
     if(prior>=0){
         const Replacement *r=&macros[prior].replacement;
-        if(r->size!=size||!equal(raw+r->fn.definition,p+a,end-a))
+        const int same=(r->size&PP_SPECIAL)==tag&&
+            (tag==PP_OBJECT_LIST?pp_source_tokens_equal(raw+r->fn.definition,r->size&~tag,p+a,end-a):
+             r->size==size&&equal(raw+r->fn.definition,p+a,end-a));
+        if(!same)
             error(file,start,"conflicting macro definition");
         return;
     }
-    if(nmac==MAC){error(file,start,"too many macros");return;}
+    if(nmac==MAC){error(file,start,tag==PP_FUNCTION?"too many macros":"too many object-like macros");return;}
     Function fn;
     U32 bad=a;
-    const char *why=pp_macro_define(p,a,end,&fn,&bad);
+    const char *why=pp_macro_define(p,a,end,&fn,&bad,tag==PP_FUNCTION);
     if(why){error(file,bad,why);return;}
     fn.definition=(U32)(p-raw)+a;
     fn.slot=(U8)nmac;
@@ -444,7 +449,7 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
     if(why){error(file,start,why);return;}
     if(token(p,start,a,"defined")){error(file,start,"defined cannot be a macro name");return;}
     if(name_n>=MAC_NAME){error(file,start,"macro name exceeds capacity");return;}
-    if(file!=NO_FILE&&a<end&&p[a]=='('){define_function(p,start,a,end,file);return;}
+    if(file!=NO_FILE&&a<end&&p[a]=='('){define_template(p,start,a,a,end,file,PP_FUNCTION);return;}
     const U32 value=q?pp_trivia_end(p,a,end):space(p,a,end);
     if(a<end&&a==value){
         error(file,a,"only bounded object-like macros are supported in this position");return;
@@ -508,6 +513,10 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
             const U32 rest=q?pp_trivia_end(p,a,end):space(p,a,end);
             bad=rest!=end&&!line_comment(p,rest,end);
             if(bad&&q&&number&&line_end(p,a,rest)<rest)at=rest;
+            if(bad&&alias&&!defined&&p[rest]=='('){
+                define_template(p,start,start+name_n,value,end,file,PP_OBJECT_LIST);
+                return;
+            }
             if(bad&&alias&&!defined&&p[rest]=='"'&&
                (rest!=a||!literal_prefix(p+value,n,'"'))){
                 const U32 cap=value+COMPOUND_SOURCE_CAP;
@@ -753,6 +762,7 @@ static void plain_line(Frame *q,const U8*p,U32 line_start,U32 a,U32 end){
                             base=a;
                             continue;
                         case ALIAS_FUNCTION:
+                        case ALIAS_OBJECT_LIST:
                             callee=t.replacement;
                             goto function_object;
                         case ALIAS_COMPOUND:
@@ -770,17 +780,19 @@ static void plain_line(Frame *q,const U8*p,U32 line_start,U32 a,U32 end){
                     if(pp_is_quoted(r))goto quoted_object;
                     if(pp_is_compound(r))goto compound_object;
 function_object: {
-                        U32 open;
-                        const int invocation=pp_macro_open(p,a,end,files[q->file].n,&open);
-                        if(!invocation){
-                            if(callee==r)continue;
-                            error(q->file,id,"object alias to a function macro requires a call in the same token cursor");
-                            break;
+                        U32 open=a;
+                        if(!pp_is_object_list(callee)){
+                            const int invocation=pp_macro_open(p,a,end,files[q->file].n,&open);
+                            if(!invocation){
+                                if(callee==r)continue;
+                                error(q->file,id,"object alias to a function macro requires a call in the same token cursor");
+                                break;
+                            }
+                            if(invocation<0){error(q->file,id,"multiline function macro invocation is unsupported");break;}
                         }
-                        if(invocation<0){error(q->file,id,"multiline function macro invocation is unsupported");break;}
                         put(p+base,id-base,q->file,base,1);
                         if(id>line_start&&!horizontal(p[id-1]))put(&gap,1,q->file,id,0);
-                        if(err||!pp_macro_expand(callee,p,open,end,files[q->file].n,q->file,id,&a))break;
+                        if(err||!pp_macro_expand(r,callee,p,open,end,files[q->file].n,q->file,id,&a))break;
                         if(a<end&&!horizontal(p[a]))put(&gap,1,q->file,id,0);
                         base=a;
                         continue;

@@ -104,12 +104,12 @@ driver = b'int value(void); int main(void){return value()!=212;}\n'
 source(full, 'unit.c', b'#include <linux/pmu.h>\n'+body)
 source(full, 'driver.c', driver)
 pre = b'inc/linux/pmu.h:70:41: error: '+trigraph+b'\n'
-frontier = (b'inc/linux/pmu.h:127:24: error: macro value must be a single integer '
-            b'or identifier token, or empty\n')
 for flags in (pp, obj):
     assert pair(old, full, ['-I', 'inc', *flags], 1).stderr == pre
-    assert pair(cc, full, ['-I', 'inc', *flags], 1).stderr == frontier
-    assert not (full/'unit.o').exists() and not (full/'unit.d').exists()
+assert pair(cc, full, ['-I','inc',*pp]).stdout.endswith(expected_body)
+pair(cc, full, ['-I','inc',*obj])
+assert (full/'unit.d').read_bytes() == b'unit.o: unit.c '+b' '.join(b'inc/'+key.encode() for key in pins)+b'\n'
+assert link_and_run(full, ['unit.o', 'driver.c'], 'cozaic-mixed') == b''
 assert run([*ref, '-I', 'inc', *pp], full).stdout.endswith(expected_body)
 assert link_and_run(full, ['-I', 'inc', 'unit.c', 'driver.c'], 'gcc-only') == b''
 
@@ -181,9 +181,9 @@ source(where, 'unit.c', quoted)
 pair(cc, where, obj)
 assert [f.read_bytes() for f in paths] == [stamp_[0] for stamp_ in held]
 
-report = {'matrix': matrix, 'full_before': pre.decode().strip(), 'full_after': frontier.decode().strip(),
+report = {'matrix': matrix, 'full_before': pre.decode().strip(), 'full_after': 'pristine header and mixed link passed',
           'full_reference_typed_result': 212, 'pins': pins, 'accepted_objects': happy, 'refusals': bad,
           'outputs_held_and_restored': True}
 (out/'manifest.json').write_text(json.dumps(report, indent=2)+'\n')
 print(f'PASS 95 printable tails + LF/CRLF/EOF; {len(bad)} raw error/retention probes; '
-      'pristine PMU frontier, 3 mixed GCC links and 2 all-GCC links')
+      'pristine PMU, 4 mixed GCC links and 2 all-GCC links')

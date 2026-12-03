@@ -221,6 +221,8 @@ static void scan(Expr *e){
                     case ALIAS_FUNCTION:
                         e->error="object alias to a function macro is unsupported";
                         return;
+                    case ALIAS_OBJECT_LIST:
+                        goto object_list;
                     case ALIAS_COMPOUND:
                         replacement=t.replacement;
                         goto compound_primary;
@@ -234,6 +236,7 @@ static void scan(Expr *e){
                     goto operator_primary;
                 }
                 if(pp_is_quoted(replacement))goto quoted_primary;
+                if(pp_is_object_list(replacement))goto object_list;
                 if(pp_is_function(replacement)){
                     const U32 next=e->next=condition_space(e,e->next);
                     if(next<end&&p[next]=='(')e->error="function macro calls in preprocessing conditions are unsupported";
@@ -241,6 +244,9 @@ static void scan(Expr *e){
                 }
 compound_primary:
                 group_primary(e,replacement);
+                return;
+object_list:
+                e->error="object macro replacement lists in preprocessing conditions are unsupported";
                 return;
             }
 integer_primary:

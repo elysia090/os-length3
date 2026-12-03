@@ -8249,3 +8249,29 @@ and link both GCC and Cozaic ELF against the same peer. The existing
 Worker replays the native records, including old object retention.
 `test/headers/word_preprocess.py` and `test/headers/macro_splices.py`
 replay pristine `word.h` and the pinned libevent header.
+
+## Object replacements with a call prefix
+
+An object definition beginning with an identifier and an opening
+parenthesis stores a bounded template with zero formal parameters.
+Each plan entry borrows spelling from the source slot. The ordinary
+expander uses the existing token cursor, paste storage and output
+origin, and resolves the leading identifier when the list is used.
+The current slot of the object is part of its rescan state. Aliases
+on the path to a list are disabled for that rescan and restored on
+return, including after a failure. An encountered disabled token
+retains the spelling at which expansion stopped.
+
+An equivalent redefinition compares the pp-token spellings and
+separator presence under C17 §6.10.3. The table retains one template
+for equivalent replacements. A comment or a longer whitespace run
+can supply the same separator.
+
+`test/headers/object_replacements.py` uses pristine pinned
+`linux/pmu.h` and its three ioctl dependencies. Native and Worker
+compare the preprocessing of all seven request macros. The GCC
+oracle independently evaluates the request values, and the scalar
+sleep request also exercises Cozaic ELF generation and a mixed link.
+The same suite exercises late lookup, raw and forwarded arguments,
+paste, recursive names, redefinition, origin mapping, output
+retention, and a selective Make rebuild.

@@ -20,11 +20,13 @@ void pp_group_leave(U32 parent);
 #define PP_STRING (1u<<26)
 /* Storage flag, not part of PP_SPECIAL: this still expands as a number. */
 #define PP_SOURCE_NUMBER (1u<<25)
-#define PP_SPECIAL (PP_FUNCTION|PP_ALIAS|PP_COMPOUND|PP_OPERATOR|PP_QUOTED)
+#define PP_OBJECT_LIST (1u<<24)
+#define PP_SPECIAL (PP_FUNCTION|PP_ALIAS|PP_COMPOUND|PP_OPERATOR|PP_QUOTED|PP_OBJECT_LIST)
 enum { PP_CHARACTER_VALUE_SHIFT=8, PP_QUOTED_LENGTH_MASK=255 };
 _Static_assert(PP_MACRO_TEXT<=PP_QUOTED_LENGTH_MASK+1,
                "owned quoted spelling length fits its tagged word");
 _Static_assert(PP_MACRO_CAP<=256, "all live function and alias slot indices fit one byte");
+_Static_assert(PP_TEXT_CAP<PP_OBJECT_LIST, "a borrowed source extent fits below replacement tags");
 typedef struct {
     U32 definition;
     unsigned short first,used,quoted,pasted;
@@ -65,12 +67,13 @@ static inline const U8 *pp_spelling(const Replacement *r){
 
 /* Lookup alone is also used by defined: it never follows an alias.
  * Plain object sizes include empty (0); the tag selects function,
- * alias, compound replacement, operator spelling or one quoted token. Characters
+ * object list, alias, compound replacement, operator spelling or one quoted token. Characters
  * pack a decoded byte next to the length. Strings keep only spelling.
  * The source-number storage flag borrows spelling without a numeric type. */
 const Replacement *pp_replacement(const U8 *name,U32 length);
+const Replacement *pp_alias_target(const Replacement *alias,const U8 **text,U32 *length);
 enum AliasKind { ALIAS_NUMBER, ALIAS_UNBOUND, ALIAS_CYCLE, ALIAS_FUNCTION, ALIAS_COMPOUND, ALIAS_OPERATOR,
-                 ALIAS_QUOTED };
+                 ALIAS_QUOTED, ALIAS_OBJECT_LIST };
 typedef struct {
     union { const U8 *text; const Replacement *replacement; };
     U32 length;
@@ -88,9 +91,10 @@ enum SourceLeaf { LEAF_INTEGER, LEAF_STRING };
  * Zero length means unsupported here, not an empty replacement. */
 AliasToken pp_source_leaf(const U8 *name,U32 length,enum SourceLeaf want);
 void pp_macro_reset(void);
-const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad);
+const char *pp_macro_define(const U8 *p,U32 a,U32 end,Function *out,U32 *bad,int function_like);
 int pp_macro_open(const U8 *p,U32 a,U32 end,U32 limit,U32 *open);
-int pp_macro_expand(const Replacement *r,const U8 *p,U32 open,U32 end,U32 limit,
+/* Start is the opening parenthesis of a call or the byte after an object name. */
+int pp_macro_expand(const Replacement *binding,const Replacement *r,const U8 *p,U32 start,U32 end,U32 limit,
                     U32 file,U32 origin,U32 *after);
 void pp_macro_error(U32 file,U32 offset,const char *reason);
 int pp_macro_emit(const U8 *p,U32 size,U32 file,U32 offset,int literal);
@@ -99,6 +103,7 @@ int pp_macro_emit(const U8 *p,U32 size,U32 file,U32 offset,int literal);
 U8 *pp_macro_output(U32 *room);
 int pp_macro_commit(U32 size,U32 file,U32 offset);
 static inline int pp_is_function(const Replacement*r){return (r->size&PP_FUNCTION)!=0;}
+static inline int pp_is_object_list(const Replacement*r){return (r->size&PP_OBJECT_LIST)!=0;}
 static inline int pp_is_alias(const Replacement*r){return (r->size&PP_ALIAS)!=0;}
 static inline int pp_is_compound(const Replacement*r){return (r->size&PP_COMPOUND)!=0;}
 static inline int pp_is_operator(const Replacement*r){return (r->size&PP_OPERATOR)!=0;}

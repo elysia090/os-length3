@@ -62,7 +62,7 @@ def no_header_comments(text):
 def mask_tokens(text):
     # This consumer emits only identifiers, integers and these punctuators.
     text=no_header_comments(text)
-    atom=rb'[a-zA-Z_][a-zA-Z_0-9]*|[0-9]+|<<|==|[-(){};]'
+    atom=rb'[a-zA-Z_][a-zA-Z_0-9]*|[0-9][a-zA-Z_0-9]*|<<|==|[-(){};,=]'
     assert not re.sub(atom,b'',text).strip(),text
     return re.findall(atom,text)
 
@@ -105,7 +105,6 @@ pins={
     'asm-generic/ioctl.h':'c61365a9b4282a9ac583ce3d417e09e8dfce75458b64d45179640c82eafa7eed',
 }
 pre=b'inc/asm-generic/ioctl.h:39:21: error: '+group_error+b'\n'
-frontier=b'inc/linux/pmu.h:127:24: error: macro value must be a single integer or identifier token, or empty\n'
 incdir=['-I','inc']
 masks=b'''int masks(int i){
     if(i==0)return _IOC_NRMASK;
@@ -156,11 +155,15 @@ for label,nl in [('lf',b'\n'),('crlf',b'\r\n')]:
         source(w,'unit.c',phys(b'#include <linux/pmu.h>\n'+pred+masks))
         for opts in (pp,obj):
             assert cpp(old,w,[*incdir,*opts],1).stderr==pre
-            assert cpp(cc,w,[*incdir,*opts],1).stderr==frontier
-            assert not (w/'unit.o').exists() and not (w/'unit.d').exists()
+        full=cpp(cc,w,[*incdir,*pp]).stdout
+        assert mask_tokens(full)==mask_tokens(run([*ref,*incdir,*pp],w).stdout)
+        cpp(cc,w,[*incdir,*obj])
+        assert (w/'unit.d').read_bytes()==b'unit.o: unit.c '+b' '.join(b'inc/'+h.encode() for h in pins)+b'\n'
         source(w,'driver.c',driver)
         run([*ref,*incdir,'-static','-no-pie','-Wl,-z,text','unit.c','driver.c','-o','ref-only'],w)
         run([w/'ref-only'],w)
+        run([*ref,'-static','-no-pie','-Wl,-z,text','unit.o','driver.c','-o','cozaic-mixed'],w)
+        run([w/'cozaic-mixed'],w)
 
         header=w/'inc'/name
         source(w,'inc/'+name,phys(bounded))
@@ -291,7 +294,7 @@ for label,nl in [('lf',b'\n'),('crlf',b'\r\n')]:
         assert [f.read_bytes() for f in paths]==[x[0] for x in held]
 
 (out/'manifest.json').write_text(json.dumps(dict(
-    defined_tests_per_ending=len(checks)+len(prefixes)+1,pins=pins,accepted=accepted,
-    refused=refused,full_before=pre.decode().strip(),full_after=frontier.decode().strip()),indent=2)+'\n')
-print(f'PASS {len(checks)+len(prefixes)+1} defined expressions per ending, {len(refused)} refusal/hold probes; '
-      'real pinned ioctl frontier, mixed GCC ELF and two selective Make rebuilds')
+    defined_tests_per_ending=len(checks)+len(prefixes)+3,pins=pins,accepted=accepted,
+    refused=refused,full_before=pre.decode().strip(),full_after='pristine header and mixed link passed'),indent=2)+'\n')
+print(f'PASS {len(checks)+len(prefixes)+3} defined expressions per ending, {len(refused)} refusal/hold probes; '
+      'pinned ioctl and PMU headers, mixed GCC ELF and two selective Make rebuilds')

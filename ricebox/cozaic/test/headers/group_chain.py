@@ -97,11 +97,12 @@ for ending,nl in [('lf',b'\n'),('crlf',b'\r\n')]:
             f.write_bytes(phys(raw))
         write(b'#include <linux/pmu.h>\nint value(void){return IOCSIZE_SHIFT;}\n')
         before=b'inc/asm-generic/ioctl.h:103:23: error: grouped object macro requires one parenthesized integer or a bounded (-N-M) replacement\n'
-        after=b'inc/linux/pmu.h:127:24: error: macro value must be a single integer or identifier token, or empty\n'
         for flags in (pp,obj):
             assert cli(old,w,[*inc,*flags],1).stderr==before
-            assert cli(cc,w,[*inc,*flags],1).stderr==after
-        assert not (w/'unit.o').exists() and not (w/'unit.d').exists()
+        res=cli(cc,w,[*inc,*pp])
+        assert b'int value(void){return (((0+8)+8));}' in res.stdout, res.stdout[-120:]
+        cli(cc,w,[*inc,*obj])
+        assert (w/'unit.d').read_bytes()==b'unit.o: unit.c '+b' '.join(b'inc/'+h.encode() for h in pins)+b'\n'
         write(real)
         assert lines(cli(cc,w,[*inc,*pp]).stdout)==lines(run([*ref,*inc,*pp],w).stdout)==real_expected
 
