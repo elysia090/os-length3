@@ -1,5 +1,26 @@
 /* ---- Parsing ---- */
 
+#include "uppercase.h"
+
+/* Smart-case observes literal syntax, not bytes in names or escapes.
+ * It uses this parser without emitting an automaton. */
+enum { CASE_LITERAL = 1, CASE_UPPER = 2 };
+static int case_scan, case_facts;
+static void case_literal(u32 c) {
+  case_facts |= CASE_LITERAL;
+  if (case_facts & CASE_UPPER) return;
+  if (c < 0x80) {
+    if (c >= 'A' && c <= 'Z') case_facts |= CASE_UPPER;
+    return;
+  }
+  for (u32 i = 0, at = 0x7f; i < sizeof U_UPPER;) {
+    u32 lo = at + 1 + varint(U_UPPER, &i), hi = lo + varint(U_UPPER, &i);
+    if (c < lo) return;
+    if (c <= hi) { case_facts |= CASE_UPPER; return; }
+    at = hi;
+  }
+}
+
 static void bad(const char *why) { if (!re_error) re_error = why; }
 static int more(void) { return rp < rend; }
 static u32 next_char(void) { /* a character of the pattern, decoded */
@@ -11,14 +32,21 @@ static u32 next_char(void) { /* a character of the pattern, decoded */
   return c;
 }
 
-/* \d \w \s (Unicode's) and their negations, into k. */
+/* Named classes spend bytes or Unicode scalars according to lexical scope. */
+static void fold_case(struct cls *k) { if (unicode) cls_fold(k); else cls_fold_ascii(k); }
+static struct frag class_atom(struct cls *k) { return unicode ? cls_frag(k) : cls_frag_bytes(k); }
+
+/* \d \w \s and their negations, into k. */
 static void cls_named(struct cls *k, u8 name, int neg) {
+  if (case_scan) return;
   struct cls t;
   cls_init(&t);
   switch (name) {
-    case 'd': cls_add(&t, '0', '9'), cls_table(&t, U_DIGIT, sizeof U_DIGIT); break;
-    case 's': cls_add(&t, '\t', '\r'), cls_add(&t, ' ', ' '), cls_table(&t, U_SPACE, sizeof U_SPACE); break;
-    default: cls_add(&t, '0', '9'), cls_add(&t, 'A', 'Z'), cls_add(&t, '_', '_'), cls_add(&t, 'a', 'z'), cls_table(&t, U_WORD, sizeof U_WORD);
+    case 'd': cls_add(&t, '0', '9'); if (unicode) cls_table(&t, U_DIGIT, sizeof U_DIGIT); break;
+    case 's': cls_add(&t, '\t', '\r'), cls_add(&t, ' ', ' '); if (unicode) cls_table(&t, U_SPACE, sizeof U_SPACE); break;
+    default:
+      cls_add(&t, '0', '9'), cls_add(&t, 'A', 'Z'), cls_add(&t, '_', '_'), cls_add(&t, 'a', 'z');
+      if (unicode) cls_table(&t, U_WORD, sizeof U_WORD);
   }
   if (neg) cls_negate(&t);
   for (u32 i = 0; i < t.n; i++) cls_add(k, t.r[2 * i], t.r[2 * i + 1]);
@@ -35,6 +63,7 @@ static int posix_named(struct cls *k) {
   u32 len = (u32)(e - nm), which = 0;
   for (const char *s = names; *s; s += slen(s) + 1, which++) {
     if (slen(s) != len || memcmp(s, nm, len)) continue;
+    if (case_scan) { rp = e + 2; return 1; }
     struct cls t;
     cls_init(&t);
     switch (which) {
@@ -53,7 +82,7 @@ static int posix_named(struct cls *k) {
       case 12: cls_add(&t, '0', '9'), cls_add(&t, 'a', 'z'), cls_add(&t, 'A', 'Z'), cls_add(&t, '_', '_'); break;
       default: cls_add(&t, '0', '9'), cls_add(&t, 'a', 'f'), cls_add(&t, 'A', 'F');
     }
-    if (icase) cls_fold(&t); /* (before it is negated, as the crate does: [[:^alpha:]] takes neither ſ nor s) */
+    if (icase) fold_case(&t); /* (before it is negated, as the crate does: [[:^alpha:]] takes neither ſ nor s) */
     if (neg) cls_negate(&t);
     for (u32 i = 0; i < t.n; i++) cls_add(k, t.r[2 * i], t.r[2 * i + 1]);
     rp = e + 2;
@@ -64,8 +93,8 @@ static int posix_named(struct cls *k) {
 }
 
 /* An escape after \, at rp: a character (its code), or -1 when it was a class added to `k` (if any). */
-static i64 escape(struct cls *k, int *named) {
-  *named = 0;
+static i64 escape(struct cls *k, int *named, int *byte) {
+  *named = *byte = 0;
   if (!more()) { bad("a \\ at the end"); return 0; }
   u8 c = *rp++;
   switch (c) {
@@ -89,6 +118,8 @@ static i64 escape(struct cls *k, int *named) {
       if (brace) { if (more() && *rp == '}') rp++; else bad("\\x{ not closed"); }
       if (!n || (!brace && n < most)) bad("\\x without its digits");
       if (v > 0x10ffff || (v >= 0xd800 && v <= 0xdfff)) bad("\\x of no character");
+      /* In byte mode only the fixed two-hex-digit form names a raw byte. */
+      *byte = !unicode && c == 'x' && !brace && v >= 0x80;
       return v;
     }
     case 'd': case 'D': case 'w': case 'W': case 's': case 'S':
@@ -134,56 +165,68 @@ static void class_set(struct cls *k, int depth) {
   if (depth > 100) { bad("classes too deep"); return; }
   int neg = more() && *rp == '^', op = 0;
   if (neg) rp++;
-  cls_init(k);
+  if (!case_scan) cls_init(k);
   for (int first = 1;; first = 0) {
-    struct cls part;
-    cls_init(&part);
+    struct cls part = {0};
+    if (!case_scan) cls_init(&part);
     for (int lead = first; more() && (lead || *rp != ']') && !set_op() && !re_error; lead = 0) {
       if (*rp == '[') {
         if (posix_named(&part)) continue;
         rp++;
         struct cls sub;
         class_set(&sub, depth + 1);
-        for (u32 x = 0; x < sub.n; x++) cls_add(&part, sub.r[2 * x], sub.r[2 * x + 1]);
+        if (!case_scan)
+          for (u32 x = 0; x < sub.n; x++) cls_add(&part, sub.r[2 * x], sub.r[2 * x + 1]);
         continue;
       }
       i64 lo;
-      int named;
-      if (*rp == '\\') { rp++; lo = escape(&part, &named); if (named) continue; }
+      int named, raw = 0;
+      if (*rp == '\\') { rp++; lo = escape(&part, &named, &raw); if (named) continue; }
       else lo = next_char();
+      if (!unicode && lo > 0x7f && !raw) bad("Unicode not allowed in a byte class");
       i64 hi = lo;
       if (rend - rp >= 2 && rp[0] == '-' && rp[1] != ']' && rp[1] != '-') {
         rp++;
-        if (*rp == '\\') { rp++; hi = escape(0, &named); if (named) bad("a range to a class"); }
+        raw = 0;
+        if (*rp == '\\') { rp++; hi = escape(0, &named, &raw); if (named) bad("a range to a class"); }
         else hi = next_char();
+        if (!unicode && hi > 0x7f && !raw) bad("Unicode not allowed in a byte class");
         if (hi < lo) bad("a range backwards");
       }
-      cls_add(&part, (u32)lo, (u32)hi);
+      if (case_scan) {
+        case_literal((u32)lo);
+        if (hi != lo) case_literal((u32)hi);
+      } else cls_add(&part, (u32)lo, (u32)hi);
     }
-    if (icase) cls_fold(&part); /* (folded, then negated: [^a] with case aside takes neither a nor A) */
-    if (first) for (u32 x = 0; x < part.n; x++) cls_add(k, part.r[2 * x], part.r[2 * x + 1]);
-    else cls_apply(k, &part, op);
+    if (!case_scan) {
+      if (icase) fold_case(&part); /* fold before negating */
+      if (first) for (u32 x = 0; x < part.n; x++) cls_add(k, part.r[2 * x], part.r[2 * x + 1]);
+      else cls_apply(k, &part, op);
+    }
     if (!(op = set_op())) break;
     rp += 2;
   }
   if (!more()) { bad("a [ not closed"); return; }
   rp++;
-  if (neg) cls_negate(k);
+  if (neg && !case_scan) cls_negate(k);
 }
 
 static struct frag bracket(void) {
   struct cls k;
   class_set(&k, 0);
-  if (re_error) return NONE;
-  return cls_frag(&k);
+  if (case_scan || re_error) return NONE;
+  return class_atom(&k);
 }
 
-static struct frag lit_char(u32 c) {
+static struct frag lit_char(u32 c, int raw) {
+  if (case_scan) { case_literal(c); return NONE; }
   struct cls k;
   cls_init(&k);
   cls_add(&k, c, c);
-  if (icase) cls_fold(&k);
-  return cls_frag(&k);
+  if (icase) fold_case(&k);
+  /* A non-ASCII scalar outside a class still matches its UTF-8 spelling
+   * in byte mode; a fixed \\xNN escape explicitly matches one byte. */
+  return raw ? cls_frag_bytes(&k) : cls_frag(&k);
 }
 
 static struct frag alternation(int depth);
@@ -192,7 +235,7 @@ static struct frag atom(int depth) {
   u8 c = *rp;
   if (c == '(') {
     rp++;
-    int save = icase, save_m = multiline;
+    int save = icase, save_m = multiline, save_u = unicode;
     const u8 *name = 0;
     u32 namen = 0;
     int captures = 1;
@@ -212,7 +255,8 @@ static struct frag atom(int depth) {
         if (f == '-') on = 0;
         else if (f == 'i') icase = on;
         else if (f == 'm') multiline = on;
-        else if (f == 's' || f == 'x' || f == 'U' || f == 'u') {} /* (s: . takes \n; here . is one line's) */
+        else if (f == 'u') unicode = on;
+        else if (f == 's' || f == 'x' || f == 'U') {} /* (s: . takes \n; here . is one line's) */
         else { bad("a flag this does not know"); break; }
       }
       if (more() && *rp == ':') group = 1, rp++;
@@ -227,36 +271,43 @@ static struct frag atom(int depth) {
     struct frag f = alternation(depth + 1);
     if (!more() || *rp != ')') bad("a ( not closed");
     else rp++;
-    icase = save, multiline = save_m;
-    if (!capture || !k || k > 127) return f;
+    icase = save, multiline = save_m, unicode = save_u;
+    if (case_scan || !capture || !k || k > 127) return f;
     return cat(cat(one(S_SAVE, (u8)(2 * k), 0), f), one(S_SAVE, (u8)(2 * k + 1), 0));
   }
   rp++;
   switch (c) {
     case '.': {
+      if (case_scan) return NONE;
       struct cls k;
       cls_init(&k);
-      cls_add(&k, 0, '\n' - 1), cls_add(&k, '\n' + 1, 0x10ffff);
-      return cls_frag(&k);
+      cls_add(&k, 0, '\n' - 1), cls_add(&k, '\n' + 1, unicode ? 0x10ffff : 0xff);
+      return class_atom(&k);
     }
     case '[': return bracket();
-    case '^': R->has_ends = 1; return one(S_ASSERT, multiline || lines ? A_BOL : A_BOT, 0);
-    case '$': R->has_ends = 1; return one(S_ASSERT, multiline || lines ? A_EOL : A_EOT, 0);
+    case '^': R->has_ends = 1; return case_scan ? NONE : one(S_ASSERT, multiline || lines ? A_BOL : A_BOT, 0);
+    case '$': R->has_ends = 1; return case_scan ? NONE : one(S_ASSERT, multiline || lines ? A_EOL : A_EOT, 0);
     case '\\': {
       if (more() && (*rp == 'b' || *rp == 'B' || *rp == 'A' || *rp == 'z')) {
         u8 a = *rp++;
-        if (a == 'b' || a == 'B') R->has_word = 1; else R->has_ends = 1;
-        /* (each line is the text when matching lines: \A and \z are its ends) */
-        return one(S_ASSERT, a == 'b' ? A_WORD : a == 'B' ? A_NOTWORD : a == 'A' ? (lines ? A_BOL : A_BOT) : lines ? A_EOL : A_EOT, 0);
+        u8 assertion;
+        if (a == 'b' || a == 'B') {
+          R->has_word |= unicode ? WORD_UNICODE : WORD_ASCII;
+          assertion = unicode ? (a == 'b' ? A_WORD : A_NOTWORD) : (a == 'b' ? A_WORD_BYTE : A_NOTWORD_BYTE);
+        } else {
+          R->has_ends = 1;
+          assertion = a == 'A' ? (lines ? A_BOL : A_BOT) : (lines ? A_EOL : A_EOT);
+        }
+        return case_scan ? NONE : one(S_ASSERT, assertion, 0);
       }
-      struct cls k;
-      cls_init(&k);
-      int named;
-      i64 v = escape(&k, &named);
-      return named ? cls_frag(&k) : lit_char((u32)v);
+      struct cls k = {0};
+      if (!case_scan) cls_init(&k);
+      int named, raw;
+      i64 v = escape(case_scan ? 0 : &k, &named, &raw);
+      return named ? (case_scan ? NONE : class_atom(&k)) : lit_char((u32)v, raw);
     }
     case '*': case '+': case '?': case '{': bad("a repetition of nothing"); return NONE;
-    default: rp--; return lit_char(next_char());
+    default: rp--; return lit_char(next_char(), 0);
   }
 }
 
@@ -270,24 +321,24 @@ static u32 number(void) {
 
 /* The atom at `a0` again, as it was first read (a fresh copy of its states, for a counted repetition). */
 static const u8 *atom_at;
-static int atom_icase, atom_multiline;
+static int atom_icase, atom_multiline, atom_unicode;
 static u32 atom_groups;
 static struct frag atom_again(int depth) {
   const u8 *save = rp, *at = atom_at;
-  int ic = icase, ml = multiline, aic = atom_icase, aml = atom_multiline;
+  int ic = icase, ml = multiline, uc = unicode, aic = atom_icase, aml = atom_multiline, auc = atom_unicode;
   u32 g = R->groups, ag = atom_groups;
   /* Its groups numbered as they were the first time; and what a repetition inside it sets here, put back after (an
    * atom repeated holding one repeated: ((a){2}){3}). */
-  rp = atom_at, icase = atom_icase, multiline = atom_multiline, R->groups = atom_groups;
+  rp = atom_at, icase = atom_icase, multiline = atom_multiline, unicode = atom_unicode, R->groups = atom_groups;
   struct frag f = atom(depth);
-  rp = save, icase = ic, multiline = ml, R->groups = g;
-  atom_at = at, atom_icase = aic, atom_multiline = aml, atom_groups = ag;
+  rp = save, icase = ic, multiline = ml, unicode = uc, R->groups = g;
+  atom_at = at, atom_icase = aic, atom_multiline = aml, atom_unicode = auc, atom_groups = ag;
   return f;
 }
 
 /* f repeated lo to hi times (hi ~0: no end), greedy or lazy: lo copies, then hi - lo optional ones (or a loop). */
 static struct frag repeat(struct frag f, u32 lo, u32 hi, int lazy, int depth) {
-  if (f.start == ~0u) return f;
+  if (case_scan || f.start == ~0u) return f;
   struct frag out = NONE, piece = f;
   for (u32 i = 0; i < lo; i++) {
     out = cat(out, piece);
@@ -312,7 +363,7 @@ static struct frag concatenation(int depth) {
   struct frag f = NONE;
   while (more() && *rp != '|' && *rp != ')' && !re_error) {
     const u8 *a0 = rp;
-    int ic = icase, ml = multiline;
+    int ic = icase, ml = multiline, uc = unicode;
     u32 g0 = R->groups;
     struct frag a = atom(depth);
     while (more() && !re_error && (*rp == '*' || *rp == '+' || *rp == '?' || *rp == '{')) {
@@ -329,7 +380,7 @@ static struct frag concatenation(int depth) {
       }
       int lazy = more() && *rp == '?';
       if (lazy) rp++;
-      atom_at = a0, atom_icase = ic, atom_multiline = ml, atom_groups = g0;
+      atom_at = a0, atom_icase = ic, atom_multiline = ml, atom_unicode = uc, atom_groups = g0;
       a = repeat(a, lo, hi, lazy, depth);
       break; /* one quantifier an atom: another after it is a repetition of nothing, as in Rust's crate */
     }
@@ -343,7 +394,21 @@ static struct frag alternation(int depth) {
   struct frag f = concatenation(depth);
   while (more() && *rp == '|' && !re_error) {
     rp++;
-    f = alt(f, concatenation(depth));
+    struct frag b = concatenation(depth);
+    if (!case_scan) f = alt(f, b);
   }
   return f;
+}
+
+/* Observe each literal in the grammar once, including beneath {0}.
+ * NFA generation follows only once, with the selected case policy. */
+static int smart_case(const u8 *pat, u32 n, int flags) {
+  struct re scratch = {0}, *saved = R;
+  R = &scratch, rp = pat, rend = pat + n, re_error = 0;
+  icase = multiline = lines = capture = 0;
+  unicode = !(flags & RE_BYTES);
+  case_scan = 1, case_facts = 0;
+  (void)alternation(0);
+  case_scan = 0, R = saved;
+  return case_facts == CASE_LITERAL;
 }

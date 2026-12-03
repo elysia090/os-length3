@@ -164,8 +164,7 @@ export function createAssetCache({base, usedKey, oldKeys = [], oldCaches = [], c
     const c0 = await checked(new Uint8Array(await r.arrayBuffer()), false, true).catch(() => null);
     if (!c0) return null;
     if (c0.sha256 === sha256) { used(url); return c0.bytes; }
-    await c.delete(url).catch(() => false);
-    gone(c, url);
+    if (await c.delete(url).catch(() => false)) gone(c, url);
     return null;
   }
 
@@ -176,12 +175,22 @@ export function createAssetCache({base, usedKey, oldKeys = [], oldCaches = [], c
    */
   const keep = (url: string, bytes: Uint8Array): Promise<boolean> => keepParts(url, [bytes], false, false);
 
+  // Quota admission and publication share a ledger. Serialize cache writes within
+  // this loader, not downloads or checks, so two puts cannot spend the same room.
+  let writing = Promise.resolve();
+
   /**
    * Store the joined parts, optionally followed by their digest. The Worker
    * owns this work when available. Transfer buffers only when the caller has
    * no further use for them; otherwise structured clone keeps the originals.
    */
-  async function keepParts(url: string, parts: Uint8Array[], seal: boolean, lend: boolean): Promise<boolean> {
+  function keepParts(url: string, parts: Uint8Array[], seal: boolean, lend: boolean): Promise<boolean> {
+    const result = writing.then(() => store(url, parts, seal, lend));
+    writing = result.then(() => {}, () => {});
+    return result;
+  }
+
+  async function store(url: string, parts: Uint8Array[], seal: boolean, lend: boolean): Promise<boolean> {
     const c = await open();
     if (!c) return false;
     const size = parts.reduce((n, p) => n + p.byteLength, 0) + (seal ? 32 : 0);
@@ -196,41 +205,53 @@ export function createAssetCache({base, usedKey, oldKeys = [], oldCaches = [], c
         const body = await storedParts(parts, seal);
         await c.put(url, new Response(body as BlobPart, {headers: {'content-type': 'application/octet-stream', 'content-length': String(body.length)}}));
       }
-      void sizesOf(c).then((m) => m.set(whole(url), size));
+      // If no inventory has been requested, its first scan will see this put.
+      if (sizes) (await sizes).set(whole(url), size);
       used(url);
       return true;
     } catch { return false; }
   }
 
-  /** Room made for `size` more bytes at `url` (the least recently used going first); whether there is. */
+  /** Make room for the final size at this URL; only its net growth consumes quota. */
   async function roomFor(c: Cache, url: string, size: number): Promise<boolean> {
     const e = await navigator.storage?.estimate?.();
     if (!e?.quota) return true;
     const budget = e.quota * SHARE;
-    let mine = await keptBytes(c);
     if (size > budget) return false;
-    const u = uses();
-    const key = whole(url);
-    const oldest = (await c.keys()).map((r) => r.url).filter(k => k !== key)
-      .sort((a, b) => (u[a] ?? 0) - (u[b] ?? 0));
-    // Successful eviction frees space in both the cache and the origin's
-    // estimate. The actual write remains subject to the browser's quota.
-    let available = e.quota - (e.usage ?? 0);
-    const room = () => Math.min(budget - mine, available);
-    while (room() < size && oldest.length) {
-      const k = oldest.shift()!;
-      const bytes = storedSize(await c.match(k));
-      if (!await c.delete(k)) continue;
-      mine = Math.max(0, mine - bytes);
-      available += bytes;
-      gone(c, k);
+
+    const sizes = await sizesOf(c), key = whole(url);
+    // Another page may have removed or changed a previously seen entry.
+    // Credit its bytes only if this write will actually replace them.
+    let previous = 0;
+    if (sizes.has(key)) {
+      const r = await c.match(key);
+      if (r) { previous = storedSize(r); sizes.set(key, previous); }
+      else sizes.delete(key);
     }
-    return room() >= size;
+    let mine = total(sizes);
+    let available = e.quota - (e.usage ?? 0);
+    const growth = size - previous;
+    const fits = () => growth <= Math.min(budget - mine, available);
+    if (fits()) return true;
+    if (available + mine < size) return false; // Not even abandoning this cache could fit it.
+
+    const u = uses();
+    const oldest = (await c.keys()).map(r => r.url).filter(k => k !== key)
+      .sort((a, b) => (u[a] ?? 0) - (u[b] ?? 0));
+    for (const k of oldest) {
+      const bytes = storedSize(await c.match(k));
+      if (!bytes || !await c.delete(k).catch(() => false)) continue;
+      mine -= sizes.get(k) ?? 0;
+      sizes.delete(k);
+      available += bytes;
+      if (fits()) return true;
+    }
+    return false;
   }
 
-  async function keptBytes(c: Cache): Promise<number> {
+  function total(sizes: ReadonlyMap<string, number>): number {
     let n = 0;
-    for (const v of (await sizesOf(c)).values()) n += v;
+    for (const bytes of sizes.values()) n += bytes;
     return n;
   }
 
@@ -238,14 +259,15 @@ export function createAssetCache({base, usedKey, oldKeys = [], oldCaches = [], c
   async function keptWebroot(): Promise<{bytes: number; files: number}> {
     const c = await open();
     if (!c) return {bytes: 0, files: 0};
-    return {bytes: await keptBytes(c), files: (await sizesOf(c)).size};
+    const sizes = await sizesOf(c);
+    return {bytes: total(sizes), files: sizes.size};
   }
 
   /** Drop cached assets the current release does not use. */
   async function forgetOthers(live: (url: string) => boolean) {
     const c = await open();
     if (!c) return;
-    for (const r of await c.keys()) if (!live(r.url)) { await c.delete(r).catch(() => false); gone(c, r.url); }
+    for (const r of await c.keys()) if (!live(r.url) && await c.delete(r).catch(() => false)) gone(c, r.url);
     try {
       const u = uses();
       for (const k of Object.keys(u)) if (!live(k)) delete u[k];

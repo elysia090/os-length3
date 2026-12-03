@@ -10,7 +10,7 @@ enum {
   SYS_seccomp = 317, SYS_close_range = 436, SYS_mount_setattr = 442, SYS_fchdir = 81, SYS_fstatfs = 138,
   SYS_unshare = 272, SYS_clone3 = 435, SYS_openat2 = 437, SYS_fcntl = 72,
 };
-enum { EPERM = 1, EACCES = 13, ENOTDIR = 20, EAFNOSUPPORT = 97 };
+enum { EPERM = 1, EAGAIN = 11, EACCES = 13, ENOTDIR = 20, EAFNOSUPPORT = 97 };
 enum { O_NOCTTY = 0400, O_DIRECTORY = 0200000, O_PATH = 010000000 };
 enum {
   MS_RDONLY = 1, MS_NOSUID = 2, MS_NODEV = 4, MS_NOEXEC = 8, MS_SYNCHRONOUS = 16, MS_REMOUNT = 32, MS_DIRSYNC = 128,

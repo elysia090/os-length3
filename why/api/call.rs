@@ -22,6 +22,7 @@ pub fn call(name: &str, args: &Value) -> crate::Result<Value> {
         "repo_names" => to(repos()?.names()?),
         "repo_create" => to(repos()?.create(&a.s("name")?, &a.s("template")?)?),
         "repo_tree" => to(seen()?.tree(&a.s("repo")?, &a.s("path")?)?),
+        "repo_kind" => to(seen()?.observed_kind(&a.s("repo")?, &a.s("path")?)?),
         "repo_read" => to(seen()?.read(&a.s("repo")?, &a.s("path")?, READ_LIMIT)?),
         "repo_write" => to(seen()?.write(&a.s("repo")?, &a.s("path")?, &a.s("text")?, READ_LIMIT)?),
         // A file's bytes for a browser's Prompt (as base64), of any kind, up to what one Prompt copies in all.
@@ -35,6 +36,7 @@ pub fn call(name: &str, args: &Value) -> crate::Result<Value> {
             let bytes = base64::engine::general_purpose::STANDARD.decode(a.s("bytes")?).map_err(|e| format!("bytes: {e}"))?;
             to(repos()?.put(&a.s("repo")?, &a.s("path")?, bytes, u64::MAX, true)?.0)
         }
+        "repo_replace_kind" => to(seen()?.replace_kind(&a.s("repo")?, &a.s("path")?, a.get("shape")?)?),
         "repo_add" => to(seen()?.add(&a.s("repo")?, &a.s("dir")?, &a.s("name")?, &a.s("text")?, READ_LIMIT)?),
         "repo_mkdir" => to(seen()?.mkdir(&a.s("repo")?, &a.s("path")?)?),
         "repo_remove" => to(seen()?.remove(&a.s("repo")?, &a.s("path")?)?),
@@ -55,7 +57,15 @@ pub fn call(name: &str, args: &Value) -> crate::Result<Value> {
             let key = a.s("key")?;
             if key == "trusted" { return Err(crate::tr!("What runs here is changed by writing a dotfile or taking one", "ここで動くものは、dotfile を書くか取り込むかで変わります")); }
             if key == "remote" { return Err(crate::tr!("Which Remote this device is on is changed by signing in or out", "どの Remote につなぐかは、サインインかサインアウトで変わります")); }
-            to(home::set(&key, &a.s("json")?)?)
+            let json = a.s("json")?;
+            // A page migrating a legacy value must not overwrite a newer writer
+            // between state_get and this call. The host holds its write lock here.
+            if a.opt::<bool>("ifAbsent")? == Some(true) {
+                if let Some(kept) = home::get(&key)? { return to(kept); }
+                home::set(&key, &json)?;
+                return to(json);
+            }
+            to(home::set(&key, &json)?)
         }
         // A dotfile written here (`text` null: removed) runs here at once; one changed elsewhere runs here once taken
         // (`names`, or every one waiting). home/dotfiles.rs dotfiles_in_effect.

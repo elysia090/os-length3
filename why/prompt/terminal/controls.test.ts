@@ -48,3 +48,17 @@ test('plain, unknown, denied, and slowly fragmented large frames', () => {
   chunks[1]='52;c;';
   assert.deepEqual(read(chunks,false), {text:'done',events:[]});
 });
+
+test('visible output, completion and custom prompt boundaries arrive in wire order at every split', () => {
+  const wire='partial'+A+'133;D;7'+T+A+'133;A'+B+'custom> '+A+'133;B'+T;
+  for(let offset=0;offset<=wire.length;offset++) {
+    const stream=new TerminalControls(), events:(string|number)[]=[];
+    let text='';
+    const flush=()=>{if(text){events.push(text);text='';}};
+    const sink={text:(s:string)=>{text+=s;},status:(n:number|null)=>{flush();events.push(n??-1);},
+      prompt:(edge:'start'|'end')=>{flush();events.push(edge);}};
+    assert.equal(stream.feed(wire.slice(0,offset),sink),'');
+    assert.equal(stream.feed(wire.slice(offset),sink),''); flush();
+    assert.deepEqual(events,['partial',7,'start','custom> ','end']);
+  }
+});

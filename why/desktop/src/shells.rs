@@ -7,17 +7,19 @@
 
 use why_core::{fs::paths, prompt::running, roots, storage};
 use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{ipc::Channel, AppHandle, Emitter, State};
+
+mod owner;
+mod output;
+use owner::{Owner, Refused};
 
 struct Shell {
     repo: String,
-    child: Child,
-    stdin: ChildStdin,
+    owner: Arc<Owner>,
 }
 
 #[derive(Default)]
@@ -27,6 +29,10 @@ pub struct Shells {
 }
 
 impl Shells {
+    fn owner(&self, id: u32) -> Option<Arc<Owner>> {
+        self.open.lock().unwrap().get(&id).map(|s| s.owner.clone())
+    }
+
     /// Repos a Prompt of this window has open now: they stay on the device while it runs. The core reads every
     /// other (each why's, in a terminal too) from its record, with the root it runs on (why/device/storage/).
     pub fn open_repos(&self) -> Vec<String> {
@@ -43,23 +49,12 @@ struct Event {
     kind: &'static str,
     text: String,
     code: i32,
-}
-
-/// UTF-8 that may arrive cut in the middle of a character.
-fn decode(pending: &mut Vec<u8>, chunk: &[u8]) -> String {
-    pending.extend_from_slice(chunk);
-    let good = match std::str::from_utf8(pending) {
-        Ok(_) => pending.len(),
-        Err(e) if e.error_len().is_none() => e.valid_up_to(),
-        Err(_) => pending.len(),
-    };
-    let text = String::from_utf8_lossy(&pending[..good]).into_owned();
-    pending.drain(..good);
-    text
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
 }
 
 /// Run `f` off the window's thread: a command without `async` runs on it (Tauri 2), and the window draws
-/// nothing until it returns. What is typed (prompt_input, prompt_interrupt) stays on it, in order.
+/// nothing until it returns. Only ordered, nonblocking admission and Ctrl-C stay on that thread.
 async fn apart<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
 }
@@ -78,11 +73,11 @@ fn open(app: AppHandle, repo: String) -> Result<u32, String> {
     // Said plainly when it is not here, rather than as why's "which repo?".
     why_core::repo::store::Repos::open()?.dir(&repo)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let (mut reader, writer) = std::io::pipe().map_err(|e| e.to_string())?;
+    let (reader, writer) = std::io::pipe().map_err(|e| e.to_string())?;
     // One pipe for both, so what it prints keeps its order. The repo is named by WHY_REPO from the data
     // directory, never as a word: why reads a word against its forms first, so a repo called ls or stop was
     // `why prompt ls` (the list) or `why prompt stop`, and one called --network a flag.
-    let mut child = Command::new(running::why_path(&exe))
+    let child = Command::new(running::why_path(&exe))
         .arg("prompt")
         .env("WHY_REPO", &repo)
         .current_dir(paths::data_dir())
@@ -91,47 +86,64 @@ fn open(app: AppHandle, repo: String) -> Result<u32, String> {
         .stderr(writer)
         .spawn()
         .map_err(|e| why_core::tr!("Could not start why: {}", "why を起動できませんでした：{}", e))?;
-    let stdin = child.stdin.take().ok_or("stdin")?;
+    let (owner, reaper) = Owner::start(child).map_err(|e| e.to_string())?;
     let id = shells.next.fetch_add(1, Ordering::SeqCst) + 1;
-    shells.open.lock().unwrap().insert(id, Shell { repo, child, stdin });
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 16 * 1024];
-        let mut pending = Vec::new();
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    let text = decode(&mut pending, &buf[..n]);
-                    // An emit fails only when no window is left to hear it.
-                    if !text.is_empty() {
-                        let _ = app.emit("prompt", Event { id, kind: "output", text, code: 0 });
-                    }
+    shells.open.lock().unwrap().insert(id, Shell { repo, owner });
+    let window = app.clone();
+    if let Err(e) = std::thread::Builder::new().name("prompt-output".into()).spawn(move || {
+        output::watch(reader, reaper, |event| {
+            let event = match event {
+                output::Event::Text(text) => Event { id, kind: "output", text, code: 0, why: None },
+                output::Event::Exit { code, read_error } => {
+                    tauri::Manager::state::<Shells>(&window).open.lock().unwrap().remove(&id);
+                    let why = read_error.map(|e| why_core::tr!("Some Prompt output could not be read: {}", "Prompt の出力の一部を読み取れませんでした：{}", e));
+                    Event { id, kind: "exit", text: String::new(), code, why }
                 }
-            }
-        }
-        // Everything that could write has ended: the shell is gone.
-        let shells = tauri::Manager::state::<Shells>(&app);
-        let shell = shells.open.lock().unwrap().remove(&id);
-        let code = shell.map(|mut s| s.child.wait().ok().and_then(|st| st.code()).unwrap_or(-1)).unwrap_or(-1);
-        let _ = app.emit("prompt", Event { id, kind: "exit", text: String::new(), code });
-    });
+            };
+            let _ = window.emit("prompt", event);
+        });
+    }) {
+        // Dropping the unspawned reader's closure also dropped its Reaper.
+        shells.open.lock().unwrap().remove(&id);
+        return Err(e.to_string());
+    }
     Ok(id)
 }
 
-#[tauri::command]
-pub fn prompt_input(shells: State<'_, Shells>, id: u32, text: String) -> Result<(), String> {
-    let mut open = shells.open.lock().unwrap();
-    let s = open.get_mut(&id).ok_or_else(|| why_core::tr!("This Prompt has ended", "この Prompt は終わっています"))?;
-    s.stdin.write_all(text.as_bytes()).and_then(|_| s.stdin.flush()).map_err(|e| e.to_string())
+#[derive(serde::Serialize)]
+pub struct InputRefusal {
+    kind: &'static str,
+    message: String,
+    /// Bytes already accepted by the kernel. Those cannot be recalled from a pipe.
+    written: usize,
 }
 
-/// Ctrl-C: the supervisor hands it to init, init to the shell's group.
+fn refusal(why: Refused, written: usize) -> InputRefusal {
+    let (kind, message) = match why {
+        Refused::TooLarge => ("tooLarge", why_core::tr!("Paste at most 1 MiB at a time", "貼り付けは一度に 1 MiB までです")),
+        Refused::Full => ("full", why_core::tr!("Input is still waiting; try again or press Ctrl-C", "入力がまだ待機中です。再試行するか Ctrl-C を押してください")),
+        Refused::Interrupted => ("interrupted", why_core::tr!("Pending input was interrupted", "待機中の入力を中断しました")),
+        Refused::Ended => ("ended", why_core::tr!("This Prompt has ended or is stopping", "この Prompt は終了済みか停止中です")),
+        Refused::Write(e) => ("write", why_core::tr!("Cannot send input: {}", "入力を送信できません：{}", e)),
+    };
+    InputRefusal { kind, message, written }
+}
+
+// The synchronous command only admits, so IPC input order survives. The writer replies on
+// the channel later: admission alone is not proof that the pipe accepted every byte.
+#[tauri::command]
+pub fn prompt_input(shells: State<'_, Shells>, id: u32, text: String, done: Channel<Option<InputRefusal>>) -> Result<(), InputRefusal> {
+    let owner = shells.owner(id).ok_or_else(|| refusal(Refused::Ended, 0))?;
+    owner.admit(text.into_bytes(), move |answer| {
+        let _ = done.send(answer.err().map(|(why, written)| refusal(why, written)));
+    }).map_err(|why| refusal(why, 0))
+}
+
+/// Ctrl-C goes outside the FIFO. It discards the current unsent input, not bytes already in the pipe.
 #[tauri::command]
 pub fn prompt_interrupt(shells: State<'_, Shells>, id: u32) -> Result<(), String> {
-    let open = shells.open.lock().unwrap();
-    let s = open.get(&id).ok_or_else(|| why_core::tr!("This Prompt has ended", "この Prompt は終わっています"))?;
-    running::signal(s.child.id(), running::Signal::Int);
-    Ok(())
+    let owner = shells.owner(id).ok_or_else(|| refusal(Refused::Ended, 0).message)?;
+    owner.interrupt().map_err(|e| e.to_string())
 }
 
 /// What a Prompt's processes hold now, and whether it is still being prepared (its record says so).
@@ -147,9 +159,11 @@ pub struct Holding {
 #[tauri::command]
 pub async fn prompt_held(app: AppHandle, id: u32) -> Result<Option<Holding>, String> {
     apart(move || {
-        let Some(supervisor) = tauri::Manager::state::<Shells>(&app).open.lock().unwrap().get(&id).map(|s| s.child.id()) else { return Ok(None) };
-        let preparing = running::all(&paths::data_dir()).iter().any(|r| r.pid == supervisor && r.preparing);
-        Ok(running::ns_of(supervisor).map(|ns| Holding { held: running::held(ns), preparing }))
+        let Some(owner) = tauri::Manager::state::<Shells>(&app).owner(id) else { return Ok(None) };
+        Ok(owner.observe(|supervisor| {
+            let preparing = running::all(&paths::data_dir()).iter().any(|r| r.pid == supervisor && r.preparing);
+            running::ns_of(supervisor).map(|ns| Holding { held: running::held(ns), preparing })
+        }).flatten())
     }).await
 }
 
@@ -160,18 +174,14 @@ pub async fn prompt_close(app: AppHandle, id: u32) -> Result<running::Stopped, S
 }
 
 fn close(shells: &Shells, id: u32) -> Result<running::Stopped, String> {
-    let supervisor = {
-        let open = shells.open.lock().unwrap();
-        let s = open.get(&id).ok_or_else(|| why_core::tr!("This Prompt has ended", "この Prompt は終わっています"))?;
-        s.child.id()
-    };
-    // Stopped while it is prepared too: what prepares it ends with its supervisor (launch::set_up).
-    let ns = running::ns_of(supervisor);
-    let before = ns.map(running::held).unwrap_or(running::Held { processes: 0, memory: 0 });
-    running::signal(supervisor, running::Signal::Kill);
-    Ok(match ns {
-        Some(ns) => running::wait_empty(ns, before, Duration::from_secs(3)),
-        None => running::Stopped { before, left: 0, ms: None },
+    let owner = shells.owner(id).ok_or_else(|| refusal(Refused::Ended, 0).message)?;
+    // Close admission before looking at the namespace. Stop does not have to wait for
+    // the pipe, the writer's acknowledgment, or output to finish before signalling.
+    let before = owner.stop(|| owner.observe(|pid| running::ns_of(pid).map(|ns| (ns, running::held(ns)))).flatten())
+        .map_err(|e| e.to_string())?;
+    Ok(match before {
+        Some((ns, before)) => running::wait_empty(ns, before, Duration::from_secs(3)),
+        None => running::Stopped { before: running::Held { processes: 0, memory: 0 }, left: 0, ms: None },
     })
 }
 
