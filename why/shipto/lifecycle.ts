@@ -19,7 +19,7 @@ import {connection, mayAsk, onConnection, onReach, remoteAway, retryAfter} from 
 import {RemoteError} from '../api/errors.ts';
 import {ELSEWHERE, onChange, store} from '../repo/repos.ts';
 import {coalesced, every, jitter, shared} from '../api/runs.ts';
-import {onState} from '../home/state.ts';
+import {onState, stateUnkept} from '../home/state.ts';
 import {othersOpen, prune} from './tabs.ts';
 import {errorText} from '../api/errors.ts';
 
@@ -243,7 +243,8 @@ export function homeChanged(k: settings.HomeKey) {
 }
 
 /** Whether a change to `k` made here is not on the Remote yet. */
-export const homeUnsent = (k: settings.HomeKey): boolean => homeTimers.has(k) || (homeMade.get(k) ?? 0) > (homeTaken.get(k) ?? 0);
+export const homeUnsent = (k: settings.HomeKey): boolean => stateUnkept(k) ||
+  homeTimers.has(k) || (homeMade.get(k) ?? 0) > (homeTaken.get(k) ?? 0);
 
 /**
  * See where every repo here stands, and what the Remote has that is not here.
@@ -349,7 +350,7 @@ export async function begin() {
   begun = true;
   // Every change a person (or a Prompt) makes is sent; sync's own writes are not news, nor another tab's (it sends its own).
   onChange((c) => { if (c.by !== draft.BY && c.by !== ELSEWHERE) schedule(c.repo); else tell(); });
-  // A setting changed here is agreed after a pause; one another tab changed, that tab sends.
+  // A confirmed local save is agreed after a pause; another tab sends its own.
   onState((k, outside) => { if (!outside && (k === 'profile' || k === 'todo' || k === 'dotfiles')) homeChanged(k); });
   // The Remote answers again: what waited for it goes now, not at its next try (up to a minute away).
   onReach(() => { if (remoteAway() || !connection()) return; for (const [r, s] of states) if (s.where === 'offline' && timers.has(r)) schedule(r, 0); });

@@ -83,3 +83,61 @@ test('a refused import preserves but never activates settings or an unreadable d
   assert.equal(shelf.size, 2);
   assert.equal(p.unreadable().size, 2);
 });
+
+test('a failed conditional migration never becomes an unconditional journal replay', async t => {
+  const old = '[1]', other = '[2]', shelf = new Map([['why.os.todo', old]]);
+  let stored: string | null = null;
+  const imported: boolean[] = [];
+  const p = await page(t, shelf, async (name, {json, ifAbsent}) => {
+    if (name === 'state_get') return {ok: stored};
+    imported.push(ifAbsent === true);
+    if (stored === null) return {error:'storage refused'};
+    if (!ifAbsent) stored = String(json);
+    return {ok:stored};
+  });
+  await p.loadState(['todo']);
+  assert.equal(p.getState('todo'), old);
+  assert.equal(p.getKeptState('todo'), undefined);
+  stored = other;
+  await p.loadState(['todo']);
+  assert.equal(p.getKeptState('todo'), other);
+  assert.equal(p.getState('todo'), other);
+  assert.deepEqual(imported, [true]);
+  assert.equal(shelf.get('why.os.todo'), old);
+});
+
+test('a delayed reload does not replace or misreport a locally confirmed save', async t => {
+  const kept = '[1]', latest = '[2]';
+  const delayed = Promise.withResolvers<{ok:string}>();
+  const p = await page(t, new Map(), async (name) => name === 'state_get' ? delayed.promise : {ok:null});
+  const refreshing = p.reloadState(['todo']);
+  await p.setState('todo', latest);
+  delayed.resolve({ok:kept});
+  await refreshing;
+  assert.equal(p.getKeptState('todo'), latest);
+  assert.equal(p.getState('todo'), latest);
+});
+
+test('a volatile draft never replays over a different journal or a newer kept value', async t => {
+  const draft = '[1]', peer = '[2]', journal = 'why.os.unkept.todo';
+  const shelf = new Map<string,string>();
+  const writes: unknown[] = [];
+  let kept: string | null = null;
+  const p = await page(t, shelf, async (name, {json}) => {
+    if (name === 'state_get') return {ok:kept};
+    writes.push(json);
+    return {error:'cannot keep the edit'};
+  });
+  await p.loadState(['todo']);
+  await assert.rejects(p.setState('todo',draft),/cannot keep/);
+  // The page copy is now owned by another tab. Reload may read the
+  // confirmed peer bytes, but must neither replace its copy nor lose ours.
+  shelf.set(journal,peer);
+  kept = peer;
+  await p.reloadState(['todo']);
+  assert.equal(p.getKeptState('todo'),peer);
+  assert.equal(p.getState('todo'),draft);
+  assert.equal(p.stateUnkept('todo'),true);
+  assert.equal(shelf.get(journal),peer);
+  assert.deepEqual(writes,[draft]);
+});
