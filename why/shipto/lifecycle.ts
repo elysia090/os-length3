@@ -53,6 +53,10 @@ const listeners = new Set<() => void>();
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
 /** Every repo send already admitted, including one whose timer has fired. */
 const sends = new Set<Promise<void>>();
+/** Identity shared by the current sends for a name, held only while they run. Forgetting detaches it. */
+type Owner = {running: number};
+const owners = new Map<string, Owner>();
+const owns = (repo: string, owner: Owner) => owners.get(repo) === owner;
 const retry = new Map<string, number>();
 
 /** Hear whenever where a repo stands may have changed. */
@@ -107,31 +111,40 @@ function schedule(repo: string, ms = SOON) {
  * repo a session; a repo with a commit already is left as it is.
  */
 const recorded = new Set<string>();
-async function firstCommit(repo: string) {
+async function firstCommit(repo: string, owner: Owner) {
   if (recorded.has(repo)) return;
   recorded.add(repo);
   try {
-    if ((await log(repo)).length) return;
+    if ((await log(repo)).length || !owns(repo, owner)) return;
     await cut(repo, null, `Feat: ${repo}`, '');
   } catch { /* not recorded: the repo is as it is, and is asked again next session */ }
 }
 
 function run(repo: string): Promise<void> {
-  const p = send(repo);
+  const current = owners.get(repo);
+  const owner = current ?? {running: 0};
+  if (!current) owners.set(repo, owner);
+  owner.running++;
+  const p = send(repo, owner);
   sends.add(p);
-  const done = () => sends.delete(p);
+  const done = () => {
+    sends.delete(p);
+    if (--owner.running === 0 && owns(repo, owner)) owners.delete(repo);
+  };
   void p.then(done, done);
   return p;
 }
 
-async function send(repo: string) {
+async function send(repo: string, owner: Owner) {
   timers.delete(repo);
   try {
     const r = await draft.sync(repo);
+    if (!owns(repo, owner)) return;
     retry.delete(repo);
     states.set(repo, {where: 'synced', changed: 0, both: r.both, unsynced: r.unsynced, elsewhere: states.get(repo)?.elsewhere, agreed: true});
-    await firstCommit(repo);
+    await firstCommit(repo, owner);
   } catch (e) {
+    if (!owns(repo, owner)) return;
     // Turned off on the Remote: nothing more is sent until it is on again.
     if ((e as {status?: number}).status === 410) {
       const s = states.get(repo);
@@ -159,7 +172,7 @@ async function send(repo: string) {
     states.set(repo, {where: 'offline', changed: s?.changed ?? 0, both: [], unsynced: s?.unsynced ?? [], elsewhere: s?.elsewhere, error: errorText(e), agreed: s?.agreed});
     if (connection()) timers.set(repo, setTimeout(() => void run(repo), againIn(e, n)));
   }
-  tell();
+  if (owns(repo, owner)) tell();
 }
 
 /** What a look began and does not wait for (a setting being agreed); `settled` waits for it. A fault in it is still thrown, unheard, as before. */
@@ -174,6 +187,9 @@ export async function settled(): Promise<void> {
 
 /** `repo` is gone from here (deleted, or renamed away): nothing of it waits to be sent, and nothing is said of it. */
 export function forget(repo: string) {
+  // An admitted send stays in the drain, but its completion no longer speaks for this name.
+  owners.delete(repo);
+  recorded.delete(repo);
   clearTimeout(timers.get(repo));
   timers.delete(repo);
   retry.delete(repo);
