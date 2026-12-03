@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {test} from 'node:test';
 import {downloadRoot} from './fetch-root.ts';
@@ -87,4 +88,77 @@ globalThis.fetch = async url => {
   for (const result of downloads) assert.equal(result.stdout.trim(), artifact);
   assert.equal(readFileSync(artifact, 'utf8'), body);
   assert.deepEqual(readdirSync(cache), [file]);
+});
+
+test('native cache reuses exact bytes, repairs bad entries, and publishes no unpinned response', async t => {
+  const work = mkdtempSync(join(tmpdir(), 'why-native-root-cache-'));
+  t.after(() => rmSync(work, {recursive: true, force: true}));
+  for (const file of ['why/build/fetch-root.ts', 'why/shipto/release-pins.ts', 'why/shipto/desktop-releases.json']) {
+    const dest = join(work, file);
+    mkdirSync(dirname(dest), {recursive: true});
+    copyFileSync(new URL('../../' + file, import.meta.url), dest);
+  }
+  const file = 'pinned.tar.zst', valid = 'the exact native release test fixture';
+  const bad = 'x'.repeat(valid.length), digest = createHash('sha256').update(valid).digest('hex');
+  const pins = join(work, 'why/prompt/roots/pins.rs');
+  mkdirSync(dirname(pins), {recursive: true});
+  writeFileSync(pins, `pub const RELEASES: &[Release] = &[Release { name: "fixture", version: "1", sha256: "${digest}", bytes: ${valid.length}, file: "${file}", tag: "v1", web: "", }];`);
+  const {fetchPinnedRoot, selectPinnedRoot} = await import(pathToFileURL(join(work, 'why/build/fetch-root.ts')).href) as typeof import('./fetch-root.ts');
+  const previous = process.env.WHY_RELEASES;
+  process.env.WHY_RELEASES = 'https://fixture.test/releases';
+  t.after(() => {
+    if (previous === undefined) delete process.env.WHY_RELEASES;
+    else process.env.WHY_RELEASES = previous;
+  });
+  let reply = valid, requests = 0;
+  t.mock.method(globalThis, 'fetch', async (url: Parameters<typeof fetch>[0]) => {
+    assert.equal(url, 'https://fixture.test/releases/v1/' + file);
+    requests++;
+    return new Response(reply);
+  });
+  assert.equal(selectPinnedRoot().sha256, digest);
+  assert.equal(selectPinnedRoot('1').file, file);
+  assert.throws(() => selectPinnedRoot('unknown'), /pins no root/);
+
+  const cache = join(work, 'native archive cache'), archive = join(cache, file);
+  const expected = {path: archive, downloaded: true};
+  assert.deepEqual(await fetchPinnedRoot(cache), expected);
+  assert.equal(readFileSync(archive, 'utf8'), valid);
+  assert.deepEqual(readdirSync(cache), [file]);
+  assert.equal(requests, 1);
+  assert.deepEqual(await fetchPinnedRoot(cache), {...expected, downloaded: false});
+  assert.equal(requests, 1);
+
+  writeFileSync(archive, bad);
+  reply = bad;
+  await assert.rejects(fetchPinnedRoot(cache), /this tree pins/);
+  assert.equal(readFileSync(archive, 'utf8'), bad);
+  assert.deepEqual(readdirSync(cache), [file]);
+  assert.equal(requests, 2);
+  const empty = join(work, 'still absent');
+  await assert.rejects(fetchPinnedRoot(empty), /this tree pins/);
+  assert.throws(() => readdirSync(empty), {code: 'ENOENT'});
+  assert.equal(requests, 3);
+
+  reply = valid;
+  assert.deepEqual(await fetchPinnedRoot(cache), expected);
+  assert.equal(readFileSync(archive, 'utf8'), valid);
+  assert.equal(requests, 4);
+  writeFileSync(archive, 'short');
+  assert.deepEqual(await fetchPinnedRoot(cache), expected);
+  assert.equal(readFileSync(archive, 'utf8'), valid);
+  assert.deepEqual(readdirSync(cache), [file]);
+  assert.equal(requests, 5);
+
+  // A restored alias is not a candidate, even if its target has the right bytes.
+  if (process.platform !== 'win32') {
+    const aliased = join(work, 'alias-target');
+    writeFileSync(aliased, valid);
+    rmSync(archive);
+    symlinkSync(aliased, archive);
+    assert.deepEqual(await fetchPinnedRoot(cache), expected);
+    assert.ok(lstatSync(archive).isFile());
+    assert.equal(readFileSync(aliased, 'utf8'), valid);
+    assert.equal(requests, 6);
+  }
 });

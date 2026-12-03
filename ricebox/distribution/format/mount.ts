@@ -23,34 +23,57 @@ export interface Reading { range: (pack: string, at: number, len: number) => Uin
 /** A file given with its bytes (and the root's own, `root`). */
 export interface Given { path: string; bytes: Uint8Array; mode?: number; root?: boolean }
 
-/** The file operations an image consumer lends. No execution engine or node representation crosses this port. */
-export interface MountTarget<F> {
-  directory(path: string, mode: number): void;
-  has(path: string): boolean;
-  symlink(target: string, path: string): void;
-  file(path: string, mode: number, size: number, read: () => Uint8Array, origin: string, ownership?: 'owned'): F;
-  hardlink(file: F, path: string): void;
+/**
+ * The file operations an image consumer lends. D is a directory identity
+ * valid during a synchronous mount; no execution engine or inode layout
+ * crosses the port. Installing one name must not replace any parent.
+ */
+export interface MountTarget<F, D> {
+  directory(path: string, mode: number): D;
+  parent(path: string): D;
+  hasAt(dir: D, name: string): boolean;
+  symlinkAt(dir: D, name: string, target: string): void;
+  fileAt(dir: D, name: string, mode: number, size: number, read: () => Uint8Array, origin: string, ownership?: 'owned'): F;
+  hardlinkAt(dir: D, name: string, file: F): void;
 }
 
 /** Put the pack's tree under `at`; existing names stay. Hard links keep one identity and files stay lazy. */
-export function mountPack<F>(target: MountTarget<F>, index: Packed, {range, decode, sha256}: Reading, at = '/'): void {
+export function mountPack<F, D>(target: MountTarget<F, D>, index: Packed, {range, decode, sha256}: Reading, at = '/'): void {
   if (index.codec !== 'zstd') throw new Error(`root: packs in ${index.codec ?? 'an older form'} are not read here`);
   const base = at === '/' ? '' : at.replace(/\/$/, '');
-  for (const d of index.dirs) target.directory(base + d.path, d.mode);
-  for (const l of index.links) if (!target.has(base + l.path)) target.symlink(l.target, base + l.path);
+  const dirs = new Map<string, D>();
+  for (const d of index.dirs) {
+    const path = base + d.path;
+    dirs.set(path, target.directory(path, d.mode));
+  }
+  const parent = (path: string): D => {
+    const known = dirs.get(path);
+    if (known !== undefined) return known;
+    const dir = target.parent(path);
+    dirs.set(path, dir);
+    return dir;
+  };
+  for (const l of index.links) {
+    const path = base + l.path, at = path.lastIndexOf('/');
+    const dir = parent(path.slice(0, at) || '/'), name = path.slice(at + 1);
+    if (!target.hasAt(dir, name)) target.symlinkAt(dir, name, l.target);
+  }
   const named = new Map<string, F>();
   const read = checkedRange(index, range, sha256);
+  const prefixes = index.packs.map(pack => pack.name.replace(/\.pack$/, ''));
   for (const f of index.files) {
-    const path = base + f.path;
-    if (target.has(path)) continue;
-    const pack = index.packs[f.pack].name;
+    const path = base + f.path, at = path.lastIndexOf('/');
+    const dir = parent(path.slice(0, at) || '/'), name = path.slice(at + 1);
+    if (target.hasAt(dir, name)) continue;
+    const prefix = prefixes[f.pack];
+    if (prefix === undefined) throw new Error('root: file names an absent pack');
     const where = `${f.pack}:${f.at}:${f.len}`;
     const same = f.len ? named.get(where) : undefined;
-    if (same !== undefined) { target.hardlink(same, path); continue; }
-    const file = target.file(path, f.mode, f.size, () => {
+    if (same !== undefined) { target.hardlinkAt(dir, name, same); continue; }
+    const file = target.fileAt(dir, name, f.mode, f.size, () => {
       const stored = read(f.pack, f.at, f.len);
       return f.raw ? new Uint8Array(stored) : decode(stored, f.size);
-    }, `${pack.replace(/\.pack$/, '')}_${f.at}_${f.len}`, 'owned');
+    }, `${prefix}_${f.at}_${f.len}`, 'owned');
     if (f.len) named.set(where, file);
   }
 }

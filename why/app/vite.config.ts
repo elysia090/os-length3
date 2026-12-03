@@ -5,7 +5,8 @@ import {fileURLToPath} from 'node:url';
 import {defineConfig, type Plugin} from 'vite';
 import {bootScript} from '../build/boot.ts';
 import {buildCoreWasm, coreWasmPath} from '../build/core-wasm.ts';
-import {putMuk} from '../../ricebox/distribution/build/muk-artifact.ts';
+import {publishedWebroot} from '../build/published-webroot.ts';
+import {stagePromptMuk} from '../../ricebox/distribution/build/muk-artifact.ts';
 import {DEFAULT_REMOTE, headersOf, webPolicy} from '../shipto/policy.ts';
 import {shipped} from '../shipto/release-pins.ts';
 
@@ -38,6 +39,8 @@ const WEB_POLICY = webPolicy(REMOTE);
 // Which host a build is for, fixed when it is built: the desktop app's (Tauri's CLI sets TAURI_ENV_PLATFORM for the
 // build it runs) or the web's. host.ts reads it as isNative, so a branch for the other host is dropped from the build.
 const HOST: 'native' | 'web' = process.env.TAURI_ENV_PLATFORM ? 'native' : 'web';
+const indexedSource = process.env.WHY_INDEXED_WEBROOT, indexedPin = process.env.WHY_INDEXED_WEBROOT_SHA256;
+const guest = indexedSource === undefined && indexedPin === undefined ? null : publishedWebroot(HOST, indexedSource, indexedPin);
 
 const metaPolicy = (): Plugin => ({
   name: 'why-web-policy',
@@ -89,16 +92,14 @@ const coreWasm = (): Plugin => ({
 });
 
 /**
- * The box's maker beside the web root (ricebox/distribution/build/muk-artifact.ts: muk.json and its blob in why/app/public/webroot), built from this tree
- * when its sources changed, once per dev-server start and per build: a page's Prompt runs the root's programs in a
- * box muk makes, as the app's does on Linux. Only where this build carries a web root (the web's; the desktop app
- * reads the Remote's), which is where muk can be built too.
+ * The box's maker beside the web root. A published root already names its Wasm maker.
+ * Only older roots need a maker staged from this source tree (the desktop reads the Remote's root).
  */
 const muk = (): Plugin => ({
   name: 'why-muk',
   buildStart() {
     const web = resolve(TOP, 'why/app/public', 'webroot');
-    if (HOST === 'web' && existsSync(resolve(web, 'webroot.json'))) putMuk(web);
+    if (HOST === 'web' && existsSync(resolve(web, 'webroot.json'))) stagePromptMuk(web);
   },
 });
 
@@ -199,5 +200,5 @@ export default defineConfig({
   // Most of a build is the core compiled for the browser (coreWasm's buildStart, cargo), which Rolldown would
   // report each time as a plugin's slow callback: it is the build's work, not a plugin's overhead.
   build: {target: 'es2022', outDir: resolve(TOP, ASSETS), emptyOutDir: true, rolldownOptions: {checks: {bundlerTimings: false}}},
-  plugins: [hostOnly(), coreWasm(), muk(), boot(), metaPolicy(), buildStamp(), preloadApp()],
+  plugins: [hostOnly(), coreWasm(), guest ?? muk(), boot(), metaPolicy(), buildStamp(), preloadApp()],
 });

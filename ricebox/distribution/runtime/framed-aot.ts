@@ -62,7 +62,7 @@ class Body {
   }
 }
 
-async function expand(stored: Uint8Array<ArrayBuffer>, size: number, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
+export async function inflateExact(stored: Uint8Array<ArrayBuffer>, size: number, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
   let at = 0;
   // Give the decoder a limited input window as it drains, even for a
   // malformed member with unexpectedly high expansion.
@@ -121,7 +121,7 @@ export async function compileFramedAot(asset: DeployedWasm, shared: boolean,
   async function feed(part: AotFrame, use: boolean) {
     const stored = await frame(part);
     if (use) {
-      const bytes = await expand(stored, part.bytes, signal);
+      const bytes = await inflateExact(stored, part.bytes, signal);
       await writer.write(bytes);
       size += bytes.byteLength;
     }
@@ -140,7 +140,7 @@ export async function compileFramedAot(asset: DeployedWasm, shared: boolean,
     try {
       for (const part of parts) {
         const stored = await frame(part);
-        const decoded = expand(stored, part.bytes, signal);
+        const decoded = inflateExact(stored, part.bytes, signal);
         void decoded.catch(error => stop.abort(error));
         queue.push({part, decoded});
         if (queue.length === 2) await take();
@@ -173,7 +173,7 @@ export async function compileFramedAot(asset: DeployedWasm, shared: boolean,
     if (module.status === 'rejected') throw module.reason;
     if (finished.status === 'rejected') throw finished.reason;
     checkAotAddresses(layout, module.value);
-    return {module: module.value, segments, size, more: []};
+    return {module: module.value, segments, size};
   } finally {
     signal.removeEventListener('abort', disrupt);
     writer.releaseLock();

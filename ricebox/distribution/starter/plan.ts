@@ -1,4 +1,5 @@
 // One author-controlled, build-time declaration, and the normalized data served with its site.
+import type {PublishedActivation} from '../format/activation.ts';
 import {GUEST_SCREEN_LIMITS} from '../../everyday/terminal/vt.ts';
 
 const sha256 = /^[a-f0-9]{64}$/;
@@ -51,11 +52,18 @@ export function authoredPlan(value: unknown, defaultGuest?: ReturnType<typeof gu
 }
 
 export function stagedPlan(value: unknown) {
-  const {v, generation, makerSha256, program, writableHome = false, terminal: requested} =
-    object(value, ['v', 'generation', 'makerSha256', 'program', 'writableHome', 'terminal'], 'staged terminal declaration');
-  if (v !== 1 || !pin(generation) || !pin(makerSha256) || !localText(program) || !program.startsWith('/')) {
+  const {v, generation, makerSha256, program, activation, writableHome = false, terminal: requested} =
+    object(value, ['v', 'generation', 'makerSha256', 'program', 'activation', 'writableHome', 'terminal'], 'staged terminal declaration');
+  if (typeof writableHome !== 'boolean') throw new Error('Invalid staged guest home');
+  const common = {writableHome, terminal: terminal(requested)};
+  if (v === 3 && activation && typeof activation === 'object' &&
+      !('generation' in (value as object)) && !('makerSha256' in (value as object)) && !('program' in (value as object))) {
+    // Full descriptor verification is done by the sole execution owner, not by
+    // a second page-side loader. Never interpret a broken v3 header as v1.
+    return {v: 3 as const, activation: activation as PublishedActivation, ...common};
+  }
+  if (v !== 1 || 'activation' in (value as object) || !pin(generation) || !pin(makerSha256) || !localText(program) || !program.startsWith('/')) {
     throw new Error('Invalid staged guest identity');
   }
-  if (typeof writableHome !== 'boolean') throw new Error('Invalid staged guest home');
-  return {generation, makerSha256, program, writableHome, terminal: terminal(requested)};
+  return {v: 1 as const, generation, makerSha256, program, ...common};
 }

@@ -374,6 +374,7 @@ class Thread {
   }
 
   attach(): void {
+    if (this.attached >= this.modules.length) return;
     const {table} = this.exports;
     const env = this.imports().env;
     for (; this.attached < this.modules.length; this.attached++) {

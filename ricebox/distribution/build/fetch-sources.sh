@@ -13,6 +13,10 @@ source_urls() {
     https://download.samba.org/pub/rsync/src/rsync-3.5.2.tar.gz)
       # The project's uploaded release tarball has the same pin, not the generated tag archive.
       printf '%s\n' 'https://github.com/RsyncProject/rsync/releases/download/v3.5.2/rsync-3.5.2.tar.gz' ;;
+    https://musl.libc.org/releases/musl-1.2.6.tar.gz)
+      # Debian published the exact pinned upstream archive, not its packaging delta:
+      # https://tracker.debian.org/news/1752319/accepted-musl-126-1-source-into-unstable/
+      printf '%s\n' 'https://deb.debian.org/debian/pool/main/m/musl/musl_1.2.6.orig.tar.gz' ;;
   esac
 }
 
@@ -24,8 +28,8 @@ fetch_source() (
   trap 'rm -f "$file.part"' EXIT
   for at in $(source_urls "$url"); do
     for attempt in 1 2 3; do
-      if ! curl -fsSL --connect-timeout 20 --max-time 600 --speed-limit 1024 --speed-time 30 \
-          --retry 2 --retry-delay 5 --retry-max-time 120 -o "$file.part" "$at"; then
+      if ! curl -fsSL --connect-timeout 20 --speed-limit 1024 --speed-time 30 \
+        --max-time 600 --retry 2 --retry-delay 5 --retry-max-time 120 -o "$file.part" "$at"; then
         echo "root-fetch: $at: download failed" >&2
         break
       fi

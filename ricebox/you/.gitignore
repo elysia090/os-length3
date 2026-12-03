@@ -1,4 +1,3 @@
-# What build.sh makes beside its source when not told where.
-/src/you
-/src/rg
-!/src/rg/
+# Local binaries built by the README examples.
+/you
+/rg/rg

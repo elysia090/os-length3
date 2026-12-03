@@ -14,12 +14,14 @@ const hostImports: Record<string, readonly string[]> = {
   'ricebox/distribution/verification/language-cases.ts': ['node:fs'],
   'ricebox/distribution/verification/distribution.ts': ['node:fs','node:path'],
   'ricebox/distribution/verification/programs.ts': ['node:child_process','node:crypto','node:fs','node:os','node:path','node:url'],
+  'ricebox/distribution/verification/published-local.ts': ['node:fs','node:fs/promises','node:path','node:stream','node:url'],
   'ricebox/distribution/verification/commands.ts': ['node:child_process','node:fs','node:os','node:url','node:util'],
   'ricebox/distribution/host/node/hash.ts': ['node:crypto'],
   'ricebox/distribution/host/node/tar.ts': ['node:fs','node:zlib','node:stream'],
   'ricebox/distribution/verification/inventory.ts': ['node:fs','node:path'],
   'ricebox/distribution/deployment/local.ts': ['node:crypto','node:fs','node:path','node:zlib'],
   'ricebox/distribution/build/npm.ts': ['node:fs','node:path','node:url','node:util'],
+  'ricebox/distribution/build/published-worker.ts': ['node:fs','node:os','node:path','esbuild'],
   'ricebox/distribution/build/publish-tree.ts': ['node:fs','node:path','node:url'],
   'ricebox/distribution/build/distribution.ts': ['node:crypto','node:fs','node:path','node:url','node:zlib'],
   'ricebox/distribution/build/compression-pool.ts': ['node:worker_threads'],
@@ -51,7 +53,8 @@ export function allowed(from: string, specifier: string): boolean {
   if (owner === 'ricebox/distribution/integrations') return inside(target, 'ricebox/distribution/build') || inside(target, 'ricebox/distribution/deployment');
   if (owner === 'ricebox/distribution/host/node') return inside(target, 'ricebox/distribution/format');
   if (from === 'ricebox/distribution/build/framed-aot.ts' && target === 'ricebox/sods/runtime/translate.ts') return true;
-  if (from === 'ricebox/distribution/build/npm.ts' && target === 'ricebox/toolchain/package-typescript.ts') return true;
+  if ((from === 'ricebox/distribution/build/npm.ts' || from === 'ricebox/distribution/build/published-worker.ts') &&
+      target === 'ricebox/toolchain/package-typescript.ts') return true;
   if (owner === 'ricebox/distribution/build' || owner === 'ricebox/distribution/deployment') return inside(target, 'ricebox/distribution/format') || inside(target, 'ricebox/distribution/host/node');
   if (owner === 'ricebox/distribution/runtime') return inside(target, 'ricebox/distribution/format') || publicSods.has(target);
   return owner === 'ricebox/cowboy/host' && target === 'ricebox/sods/runtime/linux.ts';

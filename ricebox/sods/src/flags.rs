@@ -179,6 +179,16 @@ impl Fx<'_> {
             }
             return;
         }
+        // A zero branch consuming TEST r,r has no other flag users here.
+        // ZF = ((r & r) == 0) = (r == 0) at the operand width. In
+        // particular, testing EDI is not a test of the full RDI local.
+        if cc == C::e && matches!(size, 4 | 8)
+            && i.op0_kind() == OpKind::Register && i.op1_kind() == OpKind::Register
+            && i.op0_register() == i.op1_register() {
+            operand(self, 0);
+            self.e(if narrow { I32_EQZ } else { I64_EQZ });
+            return;
+        }
         // test: the and of its operands, with CF and OF clear.
         operand(self, 0);
         operand(self, 1);
@@ -301,5 +311,75 @@ impl Fx<'_> {
             self.set(l);
         }
         self.set_flags(Flags::Held);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{elf::Elf, find, image};
+    use wasmparser::{Operator, Parser, Payload};
+
+    fn with_test_and_branch(test: &[u8], reads_flags: &[u8]) -> Vec<u8> {
+        let mut bytes = test.to_vec();
+        // JE past mov eax,1; [flag reader;] xor ecx,ecx; ret.
+        // The xor overwrites the incoming flags before either return.
+        bytes.extend([0x74, 8 + u8::try_from(reads_flags.len()).unwrap()]);
+        bytes.extend([0xb8, 1, 0, 0, 0]);
+        bytes.extend_from_slice(reads_flags);
+        bytes.extend([0x31, 0xc9, 0xc3, 0xb8, 2, 0, 0, 0, 0x31, 0xc9, 0xc3]);
+        let elf = Elf::of_code(0x10000, bytes);
+        let program = find::discover(&elf);
+        let translation = image::translate(&elf, &program, image::Options::default());
+        assert!(translation.report.unsupported.is_empty(), "{:?}", translation.report.unsupported);
+        translation.wasm
+    }
+
+    fn first_guest_ops(wasm: &[u8]) -> Vec<Operator<'_>> {
+        Parser::new(0).parse_all(wasm).filter_map(|payload| match payload.unwrap() {
+            Payload::CodeSectionEntry(body) =>
+                Some(body.get_operators_reader().unwrap().into_iter().map(Result::unwrap).collect()),
+            _ => None,
+        }).nth((crate::abi::FIRST_GUEST - crate::abi::F_MULHU) as usize).unwrap()
+    }
+
+    #[test]
+    fn same_register_test_zero_branch_reads_only_the_tested_width() {
+        for (test, narrow) in [(&[0x85, 0xff][..], true), (&[0x48, 0x85, 0xff][..], false)] {
+            let wasm = with_test_and_branch(test, &[]);
+            let all = first_guest_ops(&wasm);
+            let end = all.iter().position(|op| matches!(op, Operator::BrIf { .. } | Operator::If { .. })).unwrap();
+            let ops = &all[..=end];
+            let small = ops.windows(4).any(|ops| matches!(ops,
+                [Operator::LocalGet { .. }, Operator::I32WrapI64, Operator::I32Eqz,
+                    Operator::BrIf { .. } | Operator::If { .. }]));
+            let full = ops.windows(3).any(|ops| matches!(ops,
+                [Operator::LocalGet { .. }, Operator::I64Eqz,
+                    Operator::BrIf { .. } | Operator::If { .. }]));
+            assert!(if narrow { small } else { full }, "{ops:?}");
+            assert!(!ops.iter().any(|op| matches!(op, Operator::I32And | Operator::I64And)), "{ops:?}");
+        }
+    }
+
+    #[test]
+    fn test_zero_branch_keeps_nonidentity_operands_and_live_flags() {
+        let other = with_test_and_branch(&[0x85, 0xf7], &[]); // test edi,esi
+        assert!(first_guest_ops(&other).iter().any(|op| matches!(op, Operator::I32And)));
+        let loaded = with_test_and_branch(&[0x85, 0x3f], &[]); // test [rdi],edi
+        let loaded_ops = first_guest_ops(&loaded);
+        assert!(loaded_ops.iter().any(|op| matches!(op, Operator::I32Load { .. })));
+        assert!(loaded_ops.iter().any(|op| matches!(op, Operator::I32And)));
+        let live = with_test_and_branch(&[0x85, 0xff], &[0x0f, 0x9a, 0xc1]); // setp cl
+        let live_ops = first_guest_ops(&live);
+        assert!(live_ops.iter().any(|op| matches!(op, Operator::I64Popcnt)), "{live_ops:?}");
+        assert!(live_ops.iter().any(|op| matches!(op, Operator::I64And)), "{live_ops:?}");
+    }
+
+    #[test]
+    fn test_zero_branch_keeps_carry_when_a_successor_reads_it() {
+        let wasm = with_test_and_branch(&[0x85, 0xff], &[0x83, 0xd0, 0]); // adc eax,0
+        let ops = first_guest_ops(&wasm);
+        let branch = ops.iter().position(|op| matches!(op, Operator::BrIf { .. } | Operator::If { .. })).unwrap();
+        let test = &ops[..branch];
+        assert!(test.iter().any(|op| matches!(op, Operator::I64And)), "{test:?}");
     }
 }

@@ -127,3 +127,14 @@ test('the npm script may use the shared emitter, but it is not a runtime depende
   assert.equal(allowed('ricebox/distribution/build/npm.ts', helper), true);
   assert.equal(allowed('ricebox/distribution/runtime/root.ts', helper), false);
 });
+
+test('only the local published verification adapter can open and stream its file URLs', () => {
+  const local = 'ricebox/distribution/verification/published-local.ts';
+  for (const facility of ['node:fs', 'node:fs/promises', 'node:path', 'node:stream', 'node:url']) {
+    assert.equal(allowed(local, facility), true, facility);
+    assert.equal(allowed('ricebox/distribution/runtime/deployed-code.ts', facility), false, facility);
+    assert.equal(allowed('ricebox/distribution/verification/other.ts', facility), false, facility);
+  }
+  for (const other of ['node:net', 'node:child_process']) assert.equal(allowed(local, other), false, other);
+  assert.equal(allowed('ricebox/distribution/runtime/deployed-code.ts', '../verification/published-local.ts'), false);
+});

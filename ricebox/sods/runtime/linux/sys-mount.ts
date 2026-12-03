@@ -196,7 +196,9 @@ function mount(p: Proc, sourceAt: bigint, targetAt: bigint, kindAt: bigint, flag
     made.sb.nodev = p.cred.ns.parent !== null && made.sb.kind !== 'devpts';
   }
   const fresh = new Mount(made.sb, made.root ?? made.sb.root, next);
-  return done(put(fresh, at, r.parent, r.name));
+  const errno = put(fresh, at, r.parent, r.name);
+  if (!errno && made.fresh && name === 'tmpfs') p.kernel.notePrivateTmp?.(p, fresh);
+  return done(errno);
 }
 const done = (errno: number): number => (errno ? fail(errno) : 0);
 

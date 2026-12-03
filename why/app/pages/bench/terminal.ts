@@ -5,7 +5,11 @@ import {h} from '../../ui/dom.ts';
 import {bytes} from '../../../text/format.ts';
 import {core, promptOpen, rootFetch, rootHere, rootStatus, type Holding, type Stopped} from '../../../api/host.ts';
 import {currentLang, onLang, t, tn} from '../../../text/i18n.ts';
-import {retireRootWorker, aheadFor, BOX, executionRoot, hearAhead, holdAhead, translateAhead, keepReached, keepTranslation, keptNow, promptWorker, usedKept, watchLoad, type Box, type PreparedRoot, type Stage} from '../../../prompt/userland.ts';
+import {browserRoot, type Box, type PreparedRoot, type Stage} from '../../../prompt/userland.ts';
+import type {ArchiveRoot, IndexedRoot} from '../../../prompt/browser-root.ts';
+import {BOX} from '../../../../ricebox/distribution/runtime/guest-box.ts';
+import type {ActivationStart} from '../../../../ricebox/distribution/runtime/published-client.ts';
+import {retireRootWorker} from '../../../../ricebox/distribution/runtime/retire-worker.ts';
 import {every} from '../../../api/runs.ts';
 import {errorText} from '../../../api/errors.ts';
 import {still} from '../../ui/glide.ts';
@@ -27,6 +31,8 @@ import {Consumption, type ConsumptionResult} from './consumption.ts';
 // elsewhere (Forge, Git, why on the host… through the store) is put into the
 // shell's copy (repo-copy.ts).
 
+const browser = browserRoot();
+const archive = browser.kind === 'archive' ? browser : null;
 const RUNS = 50;
 /** The terminal's size, as programs are told it. */
 const COLS = 80, ROWS = 24;
@@ -95,20 +101,33 @@ const boxOf = (repo: string, more: [string, string][] = []) => core<Box>('prompt
   lang: currentLang(), told: {term: 'xterm-256color', zone: zone(), more: [['COLORTERM', 'truecolor'], ...more]},
   lent: {root: '/', written: true, uid: 0, gid: 0, console: '/dev/pts/0'}, dir: BOX,
 });
-/** A start rehearsed in a Worker readied ahead (readyPrompt): the same shell in the same box, in no repo yet, with no key. */
-const readyNext = (webroot: PreparedRoot) => boxOf('').then((box) => executionRoot.readyWorker(webroot, box), () => { /* the start itself says what is wrong */ });
+/** Prepare the next Worker. Only the earlier pinned root rehearses a shell and needs a spare box. */
+function readyNext(webroot: PreparedRoot) {
+  if (!archive) return;
+  const executionRoot = archive.root.execution;
+  if (webroot.index.execution) { executionRoot.readyWorker(webroot); return; }
+  return boxOf('').then((box) => executionRoot.readyWorker(webroot, box), () => { /* the start itself says what is wrong */ });
+}
 
 /**
  * What a browser's Prompt's Worker is told to start with: why, the repo's copy (`copy`), what was kept of why, and the
  * Agent's key, if one is kept on this device, under its maker's variable (`key`), as the app's Prompts have it. A
  * Worker readied ahead has the translator, canonical root and prepared executable keys already: only the rest goes.
  */
-export function startMessage(repo: string, webroot: PreparedRoot, copy: Awaited<ReturnType<typeof snapshot>>, kept: unknown, box: Box, givenExecutables: Set<string> | null) {
+export function startMessage(repo: string, webroot: PreparedRoot, copy: Awaited<ReturnType<typeof snapshot>>,
+                             kept: Awaited<ReturnType<ArchiveRoot['root']['keptNow']>>, box: Box, givenExecutables: Set<string> | null) {
   const cwd = `/root/${repo}`;
+  if (!archive) throw new Error('Archive start is not available in this build');
+  const executionRoot = archive.root.execution;
+  const published = webroot.index.execution !== undefined;
+  // A published Ready sent the entire fixed initial inventory for this generation.
+  // Nothing can arrive late, so a resident Start does not even scan the resident keys.
+  const executables = published && givenExecutables ? undefined :
+    executionRoot.executablesNow(webroot).filter((e) => !givenExecutables?.has(e.key));
   return {
     type: 'start', profile: webroot.profile, generation: webroot.generation,
     // Prepared programs name captured canonical sources; only ordinary overlays carry bytes.
-    executables: executionRoot.executablesNow(webroot).filter((e) => !givenExecutables?.has(e.key)),
+    ...(executables === undefined ? {} : {executables}),
     files: [...dotfiles.asFiles(), ...copy.files],
     dirs: copy.dirs,
     // The whole root around them: the same programs, files and links as the app's Prompt, each file read when a program first opens it.
@@ -119,8 +138,8 @@ export function startMessage(repo: string, webroot: PreparedRoot, copy: Awaited<
     screen: true, cols: COLS, rows: ROWS,
     cwd,
     mirror: cwd,
-    // The translations Prompts before it made of the root's programs, read when a program is first run.
-    kept,
+    // Published programs only take prepared images from their index, not a Prompt's translation cache.
+    ...(published ? {} : {kept}),
   };
 }
 
@@ -222,7 +241,8 @@ export class Session implements Prompt {
 
   /** Rehearse only once, and never begin a shell merely by revealing it. */
   warm() {
-    if (this.warmed || this.begun || this.ended) return;
+    if (!archive || this.warmed || this.begun || this.ended) return;
+    const executionRoot = archive.root.execution;
     this.warmed = true;
     void rootHere().then(here => {
       if (!here.native && !this.begun && !this.ended)
@@ -305,7 +325,7 @@ export class Session implements Prompt {
   private holding(on: boolean) {
     if (on === this.held) return;
     this.held = on;
-    holdAhead(on);
+    archive?.root.holdAhead(on);
   }
 
   /** The prompt line the shell waits at (`garden $ `), or nothing while a line runs or it is not running. */
@@ -433,7 +453,8 @@ export class Session implements Prompt {
     this.first.heard(waits, (held) => { if (this.live) this.send(held); });
     // Its first prompt line: up. What the Prompts after it are given ahead of time (why's translation) comes a moment later, quietly,
     // so it takes nothing from the first line run.
-    if (this.webroot && waits) {
+    if (archive && this.webroot && waits) {
+      const {execution: executionRoot, hearAhead, translateAhead} = archive.root;
       const webroot = this.webroot;
       const worker = this.worker;
       this.webroot = null;
@@ -454,7 +475,7 @@ export class Session implements Prompt {
           if (this.worker === worker && this.webrootOf === webroot) worker.postMessage({type: 'kept', at: {[origin]: {main: url, more: null}}});
         });
         this.unhear = () => { hot(); ahead(); };
-        void translateAhead(webroot, aheadFor(webroot.index));
+        void translateAhead(webroot, archive.aheadFor(webroot.index));
       }, 3000);
     }
     const run = this.runs.at(-1);
@@ -588,6 +609,8 @@ export class Session implements Prompt {
   /** In a browser: why's root in a Worker, given the repo's copy. */
   private async startWebroot() {
     this.on = 'why';
+    if (browser.kind === 'indexed') return this.startPublishedWebroot(browser);
+    const {rootWorker: promptWorker, execution: executionRoot, keptNow, watchLoad} = browser.root;
     // While why comes, the status says how far it is and what it is doing.
     // (Ready, it is starting: what loading said goes, and starting is said only if it takes a while, as a start at once
     // says nothing.)
@@ -626,14 +649,38 @@ export class Session implements Prompt {
     this.webrootOf = webroot;
     const start = startMessage(this.repo, webroot, copy, kept, box, ready?.givenExecutables ?? null);
     worker.postMessage(start);
-    this.givenExecutables = new Set([...(ready?.givenExecutables ?? []), ...start.executables.map((e) => e.key)]);
+    this.givenExecutables = new Set([...(ready?.givenExecutables ?? []), ...(start.executables ?? []).map((e) => e.key)]);
     // What is saved elsewhere comes into the shell's copy.
     this.unwatch = mirror(this.repo, this.id, (m) => this.worker?.postMessage(m));
     // Running is the usual state and says nothing; only what is missing is said. Until the shell says its first
     // line (a cold start is some seconds), it is still starting, and says so: not an empty Prompt.
     if (copy.complete) this.sayStarting(); else this.status.textContent = t('Large files and binaries excluded');
     this.live = true;
-    this.webroot = webroot;
+    // Only roots without a published inventory learn and subscribe to more code after the first prompt.
+    this.webroot = webroot.index.execution ? null : webroot;
+    this.tell();
+  }
+
+
+  /** This profile has one admission owner and never retries through an archive. */
+  private async startPublishedWebroot(root: IndexedRoot) {
+    const worker = root.worker();
+    this.worker = worker;
+    worker.onmessage = ({data}) => { if (this.worker === worker) this.fromWorker(data); };
+    worker.onerror = event => { if (this.worker === worker) this.end(() => t('Failed to start'), errorText(event.error ?? event.message)); };
+    worker.onmessageerror = () => { if (this.worker === worker) this.end(() => t('Failed to start'), 'Guest Worker message could not be decoded'); };
+    const [copy, box] = await Promise.all([snapshot(this.repo),
+      agentUse(false).then(use => boxOf(this.repo, use ? [[use.variable, use.key]] : []))]);
+    if (this.worker !== worker) return;
+    const cwd = `/root/${this.repo}`;
+    worker.postMessage({type: 'activate', activation: root.activation, base: new URL(root.base, location.href).href,
+      cwd, mirror: cwd, box, screen: true, cols: COLS, rows: ROWS,
+      files: [...dotfiles.asFiles(), ...copy.files], dirs: copy.dirs} satisfies ActivationStart);
+    // Worker mail is ordered: puts recorded after activate reach the same
+    // owner's startup FIFO even while its authenticated assets are pending.
+    this.unwatch = mirror(this.repo, this.id, m => { if (this.worker === worker) worker.postMessage(m); });
+    if (!copy.complete) this.status.textContent = t('Large files and binaries excluded');
+    this.live = true;
     this.tell();
   }
 
@@ -656,10 +703,10 @@ export class Session implements Prompt {
       case 'output-boundary': this.consumptionBoundary = this.consumption.boundary(data.sentBytes); break;
       // Code its shell reached later, a program of the root it translated and the code that reached later, and what it
       // read of what was kept: kept for the Prompts after it, and counted as used.
-      case 'more': if (this.webrootOf) executionRoot.keepMore(this.webrootOf, data.path, data.from, data.more); break;
-      case 'translated': if (this.webrootOf) keepTranslation(this.webrootOf, data.origin, data.wasm, data.segments); break;
-      case 'reached': if (this.webrootOf) keepReached(this.webrootOf, data.origin, data.from, data.more); break;
-      case 'used': usedKept(data.urls); break;
+      case 'more': if (archive && this.webrootOf) archive.root.execution.keepMore(this.webrootOf, data.path, data.from, data.more); break;
+      case 'translated': if (archive && this.webrootOf) archive.root.keepTranslation(this.webrootOf, data.origin, data.wasm, data.segments); break;
+      case 'reached': if (archive && this.webrootOf) archive.root.keepReached(this.webrootOf, data.origin, data.from, data.more); break;
+      case 'used': archive?.root.usedKept(data.urls); break;
       // Where its threads run: each in a Worker of its own (the page is cross-origin isolated), or in turn in this one.
       case 'threads': this.element.dataset.threads = data.apart ? 'apart' : 'in-turn'; break;
       case 'freed':

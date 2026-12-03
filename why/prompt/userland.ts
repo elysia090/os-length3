@@ -7,7 +7,8 @@ import {isNative} from '../api/host.ts';
 import {REMOTE_URL} from '../shipto/connection.ts';
 import {t} from '../text/i18n.ts';
 export {retireRootWorker, BOX, type Segment, type Blob, type About, type Box, type Index, type Webroot, type PreparedRoot, type More, type Stage} from '../../ricebox/distribution/runtime/root.ts';
-export {aheadFor} from '../../ricebox/distribution/runtime/pretranslate.ts';
+import {aheadFor} from '../../ricebox/distribution/runtime/pretranslate.ts';
+import type {ArchiveRoot, BrowserRoot} from './browser-root.ts';
 
 const root = createRoot({
   base: isNative ? `${REMOTE_URL}/webroot/` : '/webroot/',
@@ -15,8 +16,9 @@ const root = createRoot({
   oldKeys: ['why.l3.used', 'why.l3.start'], oldCaches: ['l3', 'root3-userland', 'webroot'],
   message: t, missing: () => t('Ricebox root missing (run: npm run webroot)'), errorText,
 });
-export const {threadsApart, watchLoad, about, keptWebroot, keepMore, keptNow, originOf, translationKept, keepTranslation, keepReached, usedKept, hearLater, rootIndex: whyIndex, loadWebroot, warmWebroot, filesNow,
-  rootWorker: promptWorker, readyWorker: readyPrompt, takeReady, hearAhead, holdAhead, translateAhead} = root;
+export const {about, keptWebroot, loadWebroot} = root;
+const archive: ArchiveRoot = {kind: 'archive', root, aheadFor};
+export const browserRoot = (): BrowserRoot => archive;
 
-/** Explicit lazy canonical-source execution; the byte-bearing legacy exports above stay unchanged. */
+/** The archive path’s separately tested canonical-source execution. */
 export const executionRoot = root.execution;

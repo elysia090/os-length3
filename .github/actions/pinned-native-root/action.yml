@@ -1,0 +1,51 @@
+name: Acquire the pinned native root
+description: Reuse only the authenticated compressed native release archive.
+outputs:
+  archive:
+    description: Path to the verified archive.
+    value: ${{ steps.root.outputs.archive }}
+runs:
+  using: composite
+  steps:
+    - id: pin
+      shell: bash
+      env:
+        ROOT_CACHE_DIR: ${{ runner.temp }}/ricebox-native-root
+      run: |
+        node --input-type=module <<'JS'
+        import {appendFileSync} from 'node:fs';
+        import {join} from 'node:path';
+        import {selectPinnedRoot} from './why/build/fetch-root.ts';
+        const pin = selectPinnedRoot();
+        appendFileSync(process.env.GITHUB_OUTPUT,
+          'archive=' + join(process.env.ROOT_CACHE_DIR, pin.file) + '\n' +
+          'prefix=ricebox-native-root-v1-' + pin.sha256 + '-' + pin.bytes + '-\n');
+        JS
+    - name: Restore pinned native root candidate
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.pin.outputs.archive }}
+        key: ${{ steps.pin.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: ${{ steps.pin.outputs.prefix }}
+    - name: Authenticate or fetch the pinned native root
+      id: root
+      shell: bash
+      env:
+        ARCHIVE: ${{ steps.pin.outputs.archive }}
+      run: |
+        node --input-type=module <<'JS'
+        import {appendFileSync} from 'node:fs';
+        import {dirname} from 'node:path';
+        import {fetchPinnedRoot} from './why/build/fetch-root.ts';
+        const {path, downloaded} = await fetchPinnedRoot(dirname(process.env.ARCHIVE));
+        if (path !== process.env.ARCHIVE) throw new Error('The selected native root pin changed during acquisition');
+        appendFileSync(process.env.GITHUB_OUTPUT, 'archive=' + path + '\ndownloaded=' + downloaded + '\n');
+        JS
+    # An older key is tried only for this exact pin. A fresh key can replace a
+    # corrupt restored candidate for later runs without re-saving valid hits.
+    - name: Save the freshly authenticated native root
+      if: steps.root.outputs.downloaded == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.root.outputs.archive }}
+        key: ${{ steps.pin.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
