@@ -13,15 +13,14 @@
 //   Mirror           what a program changed under one directory, said to whoever keeps a copy outside
 //   said             a kernel that ran as far as it could: ended, or waiting, and for what
 import {canRunApart, said as told} from './host.ts';
-import {Image, Kernel} from './linux/process.ts';
+import {Kernel, type Image, type SourceBoundExecutable} from './linux/process.ts';
 import {RemoteKernel, type Apart} from './linux/remote.ts';
-import {Vfs, type File} from './linux/fs.ts';
-import {executableSourceFor, type ExecutableSource} from './linux/executable-source.ts';
+import {Vfs} from './linux/fs.ts';
 import type {Segment} from './translation/share.ts';
 export {Vfs, mountTarget, provide, type File} from './linux/fs.ts';
 export {captureExecutableSource, type ExecutableSource} from './linux/executable-source.ts';
 export {Mirror} from './linux/mirror.ts';
-export {ExecCommitError, Kernel, prepareMappedInitial, validConsoleWindow, type HeldMappedTask, type Image, type Pumped} from './linux/process.ts';
+export {ExecCommitError, Kernel, prepareMappedInitial, validConsoleWindow, type HeldMappedTask, type Image, type Pumped, type SourceBoundExecutable} from './linux/process.ts';
 export {captureMappedLibraries, type MappedLibraries} from './linux/mapped-libraries.ts';
 export {capturePreparedMappedCode, type PreparedMappedCode, type PreparedMappedInput} from './linux/exec/prepared-mapped-code.ts';
 export type {DynamicSources} from './linux/exec/dynamic-plan.ts';
@@ -52,18 +51,13 @@ export function linux({translated = [], inline = false, ...made}: Options): Kern
   return k;
 }
 
-/** A trusted artifact paired with a realm-local source captured before overlays. */
-export interface SourceBoundExecutable {
-  key: string;
-  source: ExecutableSource;
-  module: WebAssembly.Module;
-  segments?: Segment[] | null;
-  /** The compiled module's memory-import mode, supplied by its trusted preparer. */
-  shared?: boolean;
-}
 export interface PreparedLinuxOptions extends Omit<Options, 'translated' | 'vfs'> {
   vfs: Vfs;
   executables: readonly SourceBoundExecutable[];
+  /** Move exact private segment buffers only after the whole batch passes
+   * preflight. A later kernel construction or attachment error does not
+   * give the buffers back. Without this option the inputs stay borrowed. */
+  takeSegmentBuffers?: boolean;
 }
 export interface PreparedLinux { kernel: Kernel; attached: ReadonlyMap<string, Image> }
 
@@ -93,33 +87,15 @@ export class PreparedLinuxError extends Error {
  * Workers are disabled/unavailable. Compiled-module import limits are not
  * introspectable here: shared is trusted preparation metadata, not a rewrite.
  */
-export function preparedLinux({vfs, executables, inline = false, ...made}: PreparedLinuxOptions): PreparedLinux {
-  if (!(vfs instanceof Vfs) || !Array.isArray(executables) || 'translated' in made) throw new TypeError('Invalid prepared Linux input');
-  const keys = new Set<string>(), nodes = new Set<File>();
-  const admitted = executables.map(({key, source, module, segments = null, shared = false}) => {
-    if (typeof key !== 'string' || !key || keys.has(key)) throw new TypeError('Duplicate or invalid executable key');
-    keys.add(key);
-    const {node} = executableSourceFor(source, vfs);
-    if (nodes.has(node)) throw new TypeError('Duplicate executable source inode');
-    nodes.add(node);
-    if (!(module instanceof WebAssembly.Module) || typeof shared !== 'boolean') throw new TypeError('Invalid executable artifact');
-    if (segments !== null && (!Array.isArray(segments) || segments.some((s) => !s || !Number.isSafeInteger(s.offset)
-      || s.offset < 0 || !(s.bytes instanceof Uint8Array)))) throw new TypeError('Invalid executable segments');
-    // Exercise the existing Image parser before the backend can start Workers.
-    // This does not prove its facts/segments correspond to the claimed ELF.
-    new Image(module, null, 0, segments);
-    return {key, source, module, segments, shared};
-  });
-  if (admitted.some((p) => p.shared !== admitted[0].shared)) throw new TypeError('Mixed executable memory modes');
-  const shared = admitted.length ? admitted[0].shared : null;
-  const kernel = linux({...made, vfs, inline: inline || shared === false});
-  if (shared === true) kernel.shared = true;
+export function preparedLinux({vfs, executables, inline = false, takeSegmentBuffers = false, ...made}: PreparedLinuxOptions): PreparedLinux {
+  if (!(vfs instanceof Vfs) || !Array.isArray(executables) || typeof takeSegmentBuffers !== 'boolean' || 'translated' in made) {
+    throw new TypeError('Invalid prepared Linux input');
+  }
+  const checked = Kernel.stageSourceImages(vfs, executables, takeSegmentBuffers);
+  const kernel = linux({...made, vfs, inline: inline || checked.shared === false});
+  if (checked.shared === true) kernel.shared = true;
   const attached = new Map<string, Image>();
-  try {
-    for (const p of admitted) {
-      const image = kernel.prebuiltSource(p.source, p.module, p.segments);
-      if (image) attached.set(p.key, image);
-    }
-  } catch (cause) { throw new PreparedLinuxError(cause, kernel, attached); }
+  try { checked.install(kernel, attached); }
+  catch (cause) { throw new PreparedLinuxError(cause, kernel, attached); }
   return {kernel, attached};
 }

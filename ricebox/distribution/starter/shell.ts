@@ -1,6 +1,8 @@
 // A single guest owner and one bounded terminal attachment. The staged plan is data,
 // never a visitor command, a host shell, or a second guest.
-import type {Box, createRoot, retireRootWorker as retire} from '../runtime/root.ts';
+import type {Box, createRoot} from '../runtime/root.ts';
+import {publishedWorker, type ActivationStart} from '../runtime/published-client.ts';
+import {retireRootWorker} from '../runtime/retire-worker.ts';
 import {stagedPlan} from './plan.ts';
 import {guestScreen} from '../../everyday/terminal/vt.ts';
 import {ScreenView} from '../../everyday/terminal/vt-view.ts';
@@ -11,6 +13,7 @@ const output = get('output'), line = get<HTMLInputElement>('line');
 const site = new URL('../../../', import.meta.url);
 const base = new URL('ricebox/', site).href;
 const encode = new TextEncoder();
+const publishedGeneration = document.getElementById('ricebox-activation')?.getAttribute?.('content') ?? null;
 
 type Phase = 'loading' | 'attached' | 'closing' | 'closed' | 'error';
 type Mode = {iflag: number; oflag: number; lflag: number};
@@ -31,9 +34,9 @@ interface Attempt {
   terminal?: ReturnType<typeof terminal>;
 }
 let attempt: Attempt | undefined;
-let retireRootWorker: typeof retire | undefined;
 const pageLifetime = new AbortController();
-let page: {binding: string; root: ReturnType<typeof createRoot>} | undefined;
+let binding: string | undefined;
+let previousRoot: ReturnType<typeof createRoot> | undefined;
 let reloadNeeded = false;
 const ended = 'Guest admission closed.';
 
@@ -188,7 +191,7 @@ async function close(current: Attempt, at: 'closed' | 'error', message: string) 
   try { current.terminal?.close(); }
   catch { at = 'error'; message = 'The guest terminal could not finish drawing.'; }
   end.disabled = true;
-  if (current.worker && retireRootWorker) {
+  if (current.worker) {
     phase('closing', 'Closing the Linux guest…');
     if (current.hear) current.worker.removeEventListener('message', current.hear);
     if (current.failed) {
@@ -197,6 +200,7 @@ async function close(current: Attempt, at: 'closed' | 'error', message: string) 
     }
     const retired = await retireRootWorker(current.worker, 1000);
     if (retired.admission !== 'acknowledged' || retired.failures.length) {
+      reloadNeeded = true;
       phase('error', message + ' Worker retirement was not confirmed. Reload before trying again.');
       return;
     }
@@ -222,38 +226,56 @@ async function start(automatic = false) {
     if (!response.ok) throw new Error(`ricebox-starter.json: ${response.status}`);
     const plan = stagedPlan(await response.json());
     if (attempt !== current) return;
+    if (publishedGeneration !== null
+        ? plan.v !== 2 || plan.activation.release?.index?.sha256 !== publishedGeneration
+        : plan.v !== 1) throw new Error('Guest launch does not match the staged page. Reload the page to use it.');
     if (automatic && !plan.terminal.autoStart) {
       void close(current, 'closed', 'Ready to start a guest.');
       return;
     }
-    current.stage = 'runtime module';
-    phase('loading', 'Loading Ricebox runtime…');
-    const runtime: {createRoot: typeof createRoot; retireRootWorker: typeof retire} = await import('../runtime/root.ts');
-    if (attempt !== current) return;
-    retireRootWorker = runtime.retireRootWorker;
-    current.stage = 'prepared root';
-    phase('loading', 'Checking guest assets…');
-    const binding = JSON.stringify(plan);
-    if (page && page.binding !== binding) {
+    const nextBinding = JSON.stringify(plan);
+    if (binding !== undefined && binding !== nextBinding) {
       reloadNeeded = true;
       throw new Error('The staged declaration changed. Reload the page to use it.');
     }
-    const prefix = 'ricebox-terminal:' + base;
-    const {root} = page ??= {binding, root: runtime.createRoot({base, first: [plan.program],
-      usedKey: prefix + ':used', planKey: prefix + ':plan', checkSignal: pageLifetime.signal, restCheckerAfterLoad: true,
-      message: key => key, missing: () => 'Missing staged guest assets.', errorText: detail})};
-    const ready = await root.execution.load();
-    if (attempt !== current) return;
-    if (ready.generation !== plan.generation || !ready.muk ||
-        [...new Uint8Array(await crypto.subtle.digest('SHA-256', ready.muk as BufferSource))]
-          .map(byte => byte.toString(16).padStart(2, '0')).join('') !== plan.makerSha256) {
-      throw new Error('Guest assets do not match the staged declaration.');
-    }
-    if (attempt !== current) return;
-    current.stage = 'terminal attachment';
-    phase('loading', 'Starting the Linux guest…');
-    const worker = current.worker = root.rootWorker();
+    binding = nextBinding;
     const {argv, cols, rows} = plan.terminal;
+    const foreground = {cwd: '/', box: box(argv, plan.writableHome), screen: true, cols, rows};
+
+    let worker: Worker, message;
+    if (plan.v === 2) {
+      current.stage = 'published activation';
+      phase('loading', 'Checking guest assets…');
+      worker = publishedWorker();
+      message = {type: 'activate', activation: plan.activation, base, ...foreground} satisfies ActivationStart;
+    } else {
+      // This branch is only for an earlier, explicitly non-published root.
+      current.stage = 'runtime module';
+      phase('loading', 'Loading Ricebox runtime…');
+      const runtime = await import('../runtime/root.ts');
+      if (attempt !== current) return;
+      current.stage = 'prepared root';
+      phase('loading', 'Checking guest assets…');
+      const prefix = 'ricebox-terminal:' + base;
+      const root = previousRoot ??= runtime.createRoot({base, first: [plan.program], legacyDeclaration: true,
+        usedKey: prefix + ':used', planKey: prefix + ':plan', checkSignal: pageLifetime.signal, restCheckerAfterLoad: true,
+        message: key => key, missing: () => 'Missing staged guest assets.', errorText: detail});
+      const ready = await root.execution.load();
+      if (attempt !== current) return;
+      if (ready.generation !== plan.generation || !ready.muk ||
+          [...new Uint8Array(await crypto.subtle.digest('SHA-256', ready.muk as BufferSource))]
+            .map(byte => byte.toString(16).padStart(2, '0')).join('') !== plan.makerSha256) {
+        throw new Error('Guest assets do not match the staged declaration.');
+      }
+      if (attempt !== current) return;
+      current.stage = 'terminal attachment';
+      phase('loading', 'Starting the Linux guest…');
+      worker = root.rootWorker();
+      message = {type: 'start', ...foreground, profile: ready.profile, generation: ready.generation,
+        executables: root.execution.executablesNow(ready), translator: ready.translator,
+        muk: ready.muk, root: {index: ready.index, url: ready.url}};
+    }
+    current.worker = worker;
     const view = current.terminal = terminal(current, cols, rows);
     const fail = (message: string) => { void close(current, 'error', message); };
     const failed = current.failed = () => fail('The guest Worker failed.');
@@ -281,9 +303,7 @@ async function start(automatic = false) {
     worker.addEventListener('message', hear);
     worker.addEventListener('error', failed);
     worker.addEventListener('messageerror', failed);
-    worker.postMessage({type: 'start', cwd: '/', box: box(argv, plan.writableHome), screen: true, cols, rows,
-      profile: ready.profile, generation: ready.generation, executables: root.execution.executablesNow(ready),
-      translator: ready.translator, muk: ready.muk, root: {index: ready.index, url: ready.url}});
+    worker.postMessage(message);
   } catch (error) {
     void close(current, 'error', `Could not attach the terminal (${current.stage}): ${detail(error)}`);
   }

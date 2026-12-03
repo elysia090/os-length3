@@ -395,6 +395,16 @@ function readLater(node: File, image: Image): () => Uint8Array {
   };
 }
 
+/** A trusted artifact paired with a realm-local source captured before overlays. */
+export interface SourceBoundExecutable {
+  key: string;
+  source: ExecutableSource;
+  module: WebAssembly.Module;
+  segments?: Segment[] | null;
+  /** The compiled module's memory-import mode, supplied by its trusted preparer. */
+  shared?: boolean;
+}
+
 /** What a kernel asks of the translations kept from earlier runs (keeper.ts gives one). */
 export interface Keeper<T extends WholeImage = Taken> { has(origin: string): boolean; take(origin: string): T | null | undefined }
 
@@ -831,6 +841,66 @@ export class Kernel implements Kern {
     this.remember(node, {version: node.version, image, used: ++this.uses, kept: true});
   }
 
+  /** The factory validates the entire batch before any kernel or CPU Worker exists.
+   * The fresh Image is really the one installed, never exposed by this preflight. */
+  static stageSourceImages(vfs: Vfs, executables: readonly SourceBoundExecutable[], takeSegmentBuffers: boolean) {
+    const keys = new Set<string>(), nodes = new Set<File>(), buffers = new Set<ArrayBuffer>();
+    let shared: boolean | null = null;
+    const images: {key: string; capture: ReturnType<typeof executableSourceFor>; image: Image}[] = [];
+    for (const {key, source, module, segments = null, shared: apart = false} of executables) {
+      if (typeof key !== 'string' || !key || keys.has(key)) throw new TypeError('Duplicate or invalid executable key');
+      keys.add(key);
+      const capture = executableSourceFor(source, vfs);
+      if (nodes.has(capture.node)) throw new TypeError('Duplicate executable source inode');
+      nodes.add(capture.node);
+      if (!(module instanceof WebAssembly.Module) || typeof apart !== 'boolean') throw new TypeError('Invalid executable artifact');
+      if (shared !== null && apart !== shared) throw new TypeError('Mixed executable memory modes');
+      shared = apart;
+      let data: Segment[] | null = null;
+      if (segments !== null) {
+        if (!Array.isArray(segments)) throw new TypeError('Invalid executable segments');
+        data = [];
+        for (const segment of segments) {
+          const {offset, bytes} = segment ?? {};
+          if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || !(bytes instanceof Uint8Array)) {
+            throw new TypeError('Invalid executable segments');
+          }
+          if (takeSegmentBuffers) {
+            const buffer = bytes.buffer;
+            if (!(buffer instanceof ArrayBuffer) || buffer.resizable || buffer.detached ||
+                bytes.byteOffset || bytes.byteLength !== buffer.byteLength || buffers.has(buffer)) {
+              throw new TypeError('Executable segment transfer requires distinct, exact private buffers');
+            }
+            buffers.add(buffer);
+          }
+          data.push({offset, bytes});
+        }
+      }
+      // Image still checks the engine's facts and slot table, not correspondence
+      // of those facts to the ELF (the producer authenticates that association).
+      images.push({key, capture, image: new Image(module, null, 0, data)});
+    }
+    // These initializers may be large. An owning producer moves, rather than
+    // copying, each exact buffer; borrowed input remains the caller's. Neither
+    // an original descriptor nor an original byte view can alter an admitted Image.
+    if (buffers.size) {
+      const data = structuredClone(images.map(p => p.image.segments), {transfer: [...buffers]});
+      for (const [i, p] of images.entries()) p.image.segments = data[i]!;
+    } else if (!takeSegmentBuffers) {
+      for (const {image} of images) if (image.segments) for (const part of image.segments) part.bytes = Uint8Array.from(part.bytes);
+    }
+    let pending: typeof images | null = images;
+    return {shared, install(kernel: Kernel, attached: Map<string, Image>) {
+      if (kernel.vfs !== vfs || !pending) throw new TypeError('Prepared images belong to one kernel admission');
+      const own = pending;
+      pending = null; // even a failed/reentrant settlement cannot replay this batch
+      for (const {key, capture, image} of own) {
+        const attachedImage = kernel.#prebuiltCapture(capture, image);
+        if (attachedImage) attached.set(key, attachedImage);
+      }
+    }};
+  }
+
   /**
    * Attach only to the captured canonical inode, never a path's replacement.
    * Stale metadata declines before touching the source. Mapping observation is
@@ -839,7 +909,11 @@ export class Kernel implements Kern {
    * This is association, not exec authorization or artifact authentication.
    */
   prebuiltSource(source: ExecutableSource, module: WebAssembly.Module, segments: Segment[] | null = null): Image | null {
-    const captured = executableSourceFor(source, this.vfs), {node} = captured;
+    return this.#prebuiltCapture(executableSourceFor(source, this.vfs), module, segments);
+  }
+
+  #prebuiltCapture(captured: ReturnType<typeof executableSourceFor>, ready: Image | WebAssembly.Module, segments: Segment[] | null = null): Image | null {
+    const {node} = captured;
     if (!unchangedExecutableSource(captured)) return null;
     if (node.maps) {
       // Rust-owned lazy files keep source state outside File.load. Residency
@@ -848,7 +922,8 @@ export class Kernel implements Kern {
       node.settle();
       if (!unchangedExecutableSource(captured)) return null;
     }
-    const image = this.makePrebuilt(node, module, segments);
+    const image = ready instanceof Image ? ready : new Image(ready, null, 0, segments);
+    if (!this.#published) image.source = readLater(node, image);
     if (!unchangedExecutableSource(captured)) return null;
     this.rememberPrebuilt(node, image);
     return image;

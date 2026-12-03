@@ -151,5 +151,5 @@ export function visitDistributionAssets(directory: string, {base = 'ricebox', ma
     throw new Error('ricebox: the box maker disagrees with the deployed Wasm index');
   }
   blob(maker);
-  return {descriptor, index, maker};
+  return {about, descriptor, index, maker};
 }

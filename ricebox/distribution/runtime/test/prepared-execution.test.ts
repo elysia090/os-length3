@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {freshGuest} from './guest-worker-fixture.ts';
 import {createHash} from 'node:crypto';
 import {lstatSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -104,7 +105,7 @@ test('actual Worker rejects profile/generation/legacy-hot mismatches with visibl
   const host={onmessage:null as null|((event:{data:unknown})=>Promise<void>),postMessage(message:typeof messages[number]){messages.push(message);}};
   const previous=Object.getOwnPropertyDescriptor(globalThis,'self');Object.defineProperty(globalThis,'self',{value:host,configurable:true});
   try{
-    await import(new URL('../worker.ts?prepared-selection',import.meta.url).href);
+    await freshGuest('prepared-selection');
     await host.onmessage!({data:{type:'ready',profile:'canonical-aot-v1',generation,translator:memoryModule,muk:Uint8Array.of(1),root:{index:r.index,url:'https://unused.test/'},executables:[]}});
     await host.onmessage!({data:{type:'executables',generation:'e'.repeat(64),executables:[]}});
     await host.onmessage!({data:{type:'hot',files:[]}});
@@ -130,7 +131,7 @@ test('actual Worker captures original source before an ordinary overlay and vali
   const messages:{type:string;message?:string}[]=[],host={onmessage:null as null|((event:{data:unknown})=>Promise<void>),postMessage(message:typeof messages[number]){messages.push(message);}};
   const previous=Object.getOwnPropertyDescriptor(globalThis,'self');Object.defineProperty(globalThis,'self',{value:host,configurable:true});
   try{
-    await import(new URL('../worker.ts?prepared-hot-source',import.meta.url).href);
+    await freshGuest('prepared-hot-source');
     await host.onmessage!({data:{type:'ready',profile:'canonical-aot-v1',generation,translator:memoryModule,muk:Uint8Array.of(1),root:{index:r.index,url:'https://unused.test/'},files:[{path:r.t.path,bytes:elf(),mode:0o755}],executables:[]}});
     await host.onmessage!({data:{type:'executables',generation,executables:[executable]}});assert.deepEqual([...messages],[]);
     await host.onmessage!({data:{type:'executables',generation,executables:[{...executable,key:'wrong'}]}});assert.match(messages.at(-1)!.message!,/match/);
@@ -168,7 +169,7 @@ for (const prepared of [false, true]) test(`ready overlays belong to the VFS at 
     throw new Error('Guest entry withheld by test');
   };
   try {
-    await import(new URL(`../worker.ts?ready-overlays-${prepared}`, import.meta.url).href);
+    await freshGuest(`ready-overlays-${prepared}`);
     const profile = prepared ? {profile: 'canonical-aot-v1', generation} : {};
     await host.onmessage!({data: {type: 'ready', ...profile, translator: memoryModule, muk: Uint8Array.of(1), files,
       ...(prepared && {root: {index: r.index, url: 'https://must-not-read-source.test/'}, executables: [aot]})}});
@@ -201,7 +202,7 @@ for(const rehearsed of [false,true])test(`actual prepared Worker runs the real m
   Object.defineProperty(globalThis,'self',{value:host,configurable:true});
   Object.defineProperty(globalThis,'XMLHttpRequest',{value:class {constructor(){sourceRequests++;throw new Error('unexpected canonical source demand');}},configurable:true});
   try{
-    await import(new URL(`../worker.ts?prepared-real-muk-${rehearsed}`,import.meta.url).href);
+    await freshGuest(`prepared-real-muk-${rehearsed}`);
     const preparation={profile:'canonical-aot-v1',generation,translator:readFileSync(translatorPath!),muk:readFileSync(process.env.RICEBOX_MUK_FILE!),root:{index:r.index,url:'https://must-not-read-source.test/'},executables:[executable]};
     if(rehearsed)await host.onmessage!({data:{type:'ready',...preparation,rehearse:box}});
     await host.onmessage!({data:{type:'start',...(rehearsed?{profile:preparation.profile,generation,executables:[]}:preparation),box,cwd:'/'}});
@@ -229,7 +230,7 @@ test('actual prepared Worker cannot reuse a tree after a fatal rehearsal exec', 
     throw new Error('injected irreversible exec allocation failure');
   };
   try {
-    await import(new URL('../worker.ts?prepared-fatal-rehearsal', import.meta.url).href);
+    await freshGuest('prepared-fatal-rehearsal');
     const data = {type: 'start', profile: 'canonical-aot-v1', generation, translator: readFileSync(translatorPath!),
       muk: elf(), root: {index: r.index, url: 'https://must-not-read-source.test/'}, executables: [], rehearse: box, box, cwd: '/'};
     await host.onmessage!({data});
@@ -251,7 +252,7 @@ test('prepared Worker cancellation during asynchronous preparation publishes no 
   const r=root(elf()),generation='f'.repeat(64),messages:{type:string;message?:string;owners?:Record<string,number>}[]=[],host={onmessage:null as null|((event:{data:unknown})=>Promise<void>),postMessage(message:typeof messages[number]){messages.push(message);}};
   const previous=Object.getOwnPropertyDescriptor(globalThis,'self');Object.defineProperty(globalThis,'self',{value:host,configurable:true});
   try{
-    await import(new URL('../worker.ts?prepared-cancel-pending',import.meta.url).href);
+    await freshGuest('prepared-cancel-pending');
     const start=host.onmessage!({data:{type:'start',profile:'canonical-aot-v1',generation,translator:memoryModule,muk:Uint8Array.of(1),root:{index:r.index,url:'https://unused.test/'},executables:[],box:{config:'{}',words:[]},cwd:'/'}});
     await host.onmessage!({data:{type:'start',profile:'canonical-aot-v1',generation,box:{config:'{}',words:[]},cwd:'/'}});
     assert.match(messages.at(-1)!.message!,/one foreground start/);

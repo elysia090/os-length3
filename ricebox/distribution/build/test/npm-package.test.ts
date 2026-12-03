@@ -215,7 +215,7 @@ test('built npm package contains builder dependencies and imports public JS with
       const stages=[];
       api.watchLoad(stage=>stages.push(stage.at))();
       assert.deepEqual(stages,['prepare']);
-      for(const path of [runtime+'worker.js', runtime+'check.worker.js', runtime+'translate.worker.js', 'ricebox-js/sods/runtime/linux/cpu.js']){
+      for(const path of [runtime+'worker.js', runtime+'published-worker.js', runtime+'check.worker.js', runtime+'translate.worker.js', 'ricebox-js/sods/runtime/linux/cpu.js']){
         const messages=[], listeners=[];
         const {context,modules}=await load(path,{
           postMessage(message){messages.push(message.type);},
@@ -223,6 +223,16 @@ test('built npm package contains builder dependencies and imports public JS with
         });
         assert.equal(typeof (context.onmessage ?? listeners[0]),'function',path);
         assert.deepEqual(messages,path.endsWith('/cpu.js')?['up']:[],path);
+        if(path===runtime+'published-worker.js'){
+          for(const type of ['start','ready','hot','warm','kept','executables']){
+            await context.onmessage({data:{type}});
+            assert.equal(messages.pop(),'error','published owner refuses '+type);
+          }
+        }
+        if(path===runtime+'worker.js'){
+          await context.onmessage({data:{type:'activate'}});
+          assert.equal(messages.pop(),'error','older owner cannot admit published activation');
+        }
         if(path.endsWith('/cpu.js'))assert.ok(!modules.has(new URL('ricebox-js/sods/runtime/linux/process.js',origin).href),
           'guest CPU starts without loading the process kernel');
       }

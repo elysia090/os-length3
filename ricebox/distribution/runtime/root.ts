@@ -1,4 +1,5 @@
 export {retireRootWorker, type RootRetirement} from './retire-worker.ts';
+export {publishedWorker, type ActivationStart} from './published-client.ts';
 import {createExecutionProfile} from './execution-profile.ts';
 import {executableKey, canonicalHotSources} from './prepared-executable.ts';
 import {canonicalExecutableSource} from '../format/executable-source.ts';
@@ -30,6 +31,8 @@ export interface RootConfig {
   checkSignal?: AbortSignal;
   /** Let the drained asset-check Worker rest after the prepared root has loaded. */
   restCheckerAfterLoad?: boolean;
+  /** An older staged declaration may not select the published execution loader. */
+  legacyDeclaration?: true;
   message: NonNullable<import('./download.ts').Options['message']>;
   missing(): string;
   errorText(error: unknown): string;
@@ -592,6 +595,7 @@ export function createRoot(config: RootConfig) {
       const a = await loadAbout(), asset = releaseIndexAsset(a);
       const maker = loadMaker();
       const index = readReleaseIndex(await verifiedIndexBytes(asset), a);
+      if (config.legacyDeclaration && index.execution) throw new Fatal('A published distribution needs its staged activation declaration');
       // Check every hot association before source capture or asynchronous image work.
       canonicalHotSources(index);
       const first = (index.execution?.programs ?? index.translations).filter(t => startupPrograms.includes(t.path));

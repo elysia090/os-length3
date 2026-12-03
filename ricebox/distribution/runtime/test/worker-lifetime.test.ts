@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {freshGuest} from './guest-worker-fixture.ts';
 import {test} from 'node:test';
 import {WorkerLifetime} from '../worker-lifetime.ts';
 
@@ -32,7 +33,7 @@ test('actual Worker closes admission before acknowledgement reentry without clai
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'self');
   Object.defineProperty(globalThis, 'self', {value: host, configurable: true});
   try {
-    await import(new URL('../worker.ts?retirement-admission', import.meta.url).href);
+    await freshGuest('retirement-admission');
     await host.onmessage!({data: {type: 'retire'}}); await reentered;
     assert.equal(messages[0].type, 'retiring');
     assert.equal(messages[1].type, 'error'); assert.match(messages[1].message!, /retiring/);
@@ -49,7 +50,7 @@ test('retirement during actual asynchronous preparation prevents a foreground ke
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'self');
   Object.defineProperty(globalThis, 'self', {value: host, configurable: true});
   try {
-    await import(new URL('../worker.ts?retirement-preparing', import.meta.url).href);
+    await freshGuest('retirement-preparing');
     const starting = host.onmessage!({data: {type: 'start', translator: readFileSync(process.env.SODS_TRANSLATOR_WASM!), muk: new Uint8Array([1]), box: {config: '{}', words: []}, cwd: '/'}});
     await host.onmessage!({data: {type: 'retire'}});
     const ack = messages.find(m => m.type === 'retiring')!;
@@ -73,7 +74,7 @@ test('retire reentry from threads publication does not start serve or reject the
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'self');
   Object.defineProperty(globalThis, 'self', {value: host, configurable: true});
   try {
-    await import(new URL('../worker.ts?retirement-threads', import.meta.url).href);
+    await freshGuest('retirement-threads');
     await host.onmessage!({data: {type: 'start', translator: readFileSync(process.env.SODS_TRANSLATOR_WASM!), muk: readFileSync(process.env.RICEBOX_MUK_FILE!), box: {config: '{}', words: []}, cwd: '/'}});
     await retiring;
     assert.ok(messages.some(m => m.type === 'threads'));
@@ -91,7 +92,7 @@ test('a translator completing after retirement publishes no prepared tree', {ski
   let retiring: Promise<void> | undefined;
   Object.defineProperty(globalThis, 'self', {value: host, configurable: true});
   try {
-    await import(new URL('../worker.ts?retirement-translator', import.meta.url).href);
+    await freshGuest('retirement-translator');
     WebAssembly.compile = source => {
       retiring ??= host.onmessage!({data: {type: 'retire'}});
       return compile(source);
@@ -121,7 +122,7 @@ test('actual muk exit publishes one ordered byte boundary before exit and reject
   Object.defineProperty(globalThis, 'self', {value: host, configurable: true});
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await import(new URL('../worker.ts?natural-output-boundary', import.meta.url).href);
+    await freshGuest('natural-output-boundary');
     await host.onmessage!({data: {type: 'start', translator: readFileSync(process.env.SODS_TRANSLATOR_WASM!), muk: readFileSync(process.env.RICEBOX_MUK_FILE!), box: {config: '{}', words: []}, cwd: '/', mirror: '/run/box'}});
     await Promise.race([done, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('guest did not exit')), 10_000); })]);
     const boundaries = messages.filter(m => m.type === 'output-boundary');
@@ -151,7 +152,7 @@ test('output-send reentry cannot establish a boundary before the send commits it
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'self'), inline = process.env.SODS_INLINE;
   Object.defineProperty(globalThis, 'self', {value: host, configurable: true}); process.env.SODS_INLINE = '1';
   try {
-    await import(new URL('../worker.ts?output-send-reentry', import.meta.url).href);
+    await freshGuest('output-send-reentry');
     await host.onmessage!({data: {type: 'start', translator: readFileSync(process.env.SODS_TRANSLATOR_WASM!), muk: readFileSync(process.env.RICEBOX_MUK_FILE!), box: {config: '{}', words: []}, cwd: '/'}});
     await nested;
     assert.equal(reentered, true);
@@ -193,7 +194,7 @@ for (const phase of ['construction', 'capture'] as const) {
     };
     Object.defineProperty(globalThis, 'self', {value: host, configurable: true});
     try {
-      await import(new URL(`../worker.ts?mirror-retirement-${phase}`, import.meta.url).href);
+      await freshGuest(`mirror-retirement-${phase}`);
       // Model a synchronous loader/mapping hook inside the actual Mirror call;
       // no UI, native session or positive host-stop claim is involved.
       if (phase === 'construction') Mirror.prototype.now = function () { const result = now.call(this); retire(); return result; };
@@ -279,7 +280,7 @@ for (const mode of ['inline', 'inline-rehearsal', 'inline-failure', 'inline-prep
     if (mode.startsWith('node')) delete process.env.SODS_INLINE; else process.env.SODS_INLINE = '1';
     Object.defineProperty(globalThis, 'self', {value: host, configurable: true});
     try {
-      await import(new URL(`../worker.ts?foreground-release-${mode}`, import.meta.url).href);
+      await freshGuest(`foreground-release-${mode}`);
       await host.onmessage!({data: {rehearse: mode.endsWith('-rehearsal') ? {config: '{}', words: []} : undefined, type: 'start', translator: readFileSync(process.env.SODS_TRANSLATOR_WASM!), muk: readFileSync(process.env.RICEBOX_MUK_FILE!), box: {config: '{}', words: []}, cwd: '/'}});
       await Promise.race([done, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('guest did not exit')), 10_000); })]);
       assert.ok(messages.some(m => m.type === 'exit'), JSON.stringify(messages));
@@ -336,7 +337,7 @@ test('failed optional rehearsal cannot become successful ownership evidence afte
   process.env.SODS_INLINE = '1';
   Object.defineProperty(globalThis, 'self', {value: host, configurable: true});
   try {
-    await import(new URL('../worker.ts?rehearsal-failure-owner', import.meta.url).href);
+    await freshGuest('rehearsal-failure-owner');
     const box = {config: '{}', words: []};
     await host.onmessage!({data: {type: 'ready', translator: readFileSync(process.env.SODS_TRANSLATOR_WASM!), muk: readFileSync(process.env.RICEBOX_MUK_FILE!), rehearse: box}});
     await host.onmessage!({data: {type: 'start', box, cwd: '/'}});
@@ -375,7 +376,7 @@ test('rehearsal timer stop failure is retained without pretending the pending op
   process.env.SODS_INLINE = '1';
   Object.defineProperty(globalThis, 'self', {value: host, configurable: true});
   try {
-    await import(new URL('../worker.ts?rehearsal-timer-failure', import.meta.url).href);
+    await freshGuest('rehearsal-timer-failure');
     await host.onmessage!({data: {type: 'ready', translator: readFileSync(process.env.SODS_TRANSLATOR_WASM!), muk: readFileSync(process.env.RICEBOX_MUK_FILE!), rehearse: {config: '{}', words: []}}});
     await Promise.race([stopped, new Promise((_, reject) => { timeout = schedule(() => reject(new Error('rehearsal timer did not fire')), 10_000); })]);
     await host.onmessage!({data: {type: 'retire'}});

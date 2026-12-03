@@ -9,6 +9,7 @@ import {parseArgs} from 'node:util';
 import {browserModules} from '../deployment/assets.ts';
 import {visitDistributionAssets} from '../deployment/local.ts';
 import type {Index} from '../format/manifest.ts';
+import {publishedActivation} from '../format/activation.ts';
 import {authoredPlan} from './plan.ts';
 import {preview} from './preview.ts';
 
@@ -124,20 +125,27 @@ async function stage(config: string | undefined, destination: string | AbortSign
       writeFileSync(path, bytes, {flag: 'wx'});
       files.set(name, bytes.length);
     };
-    const {descriptor, index, maker} = visitDistributionAssets(root, {}, (path, bytes) => {
+    const {about, descriptor, index, maker} = visitDistributionAssets(root, {}, (path, bytes) => {
       for (const [name, expected] of pins) if (path === `ricebox/${name}`) checkPin(name, bytes, expected);
       store(path, bytes);
     });
     const program = executable(index, plan.terminal.argv[0]!);
+    const launch = index.execution
+      ? {v: 2, activation: publishedActivation(about, index, program)}
+      : {v: 1, generation: descriptor.sha256, makerSha256: maker.sha256, program};
     store('ricebox-starter.json', Buffer.from(JSON.stringify({
-      v: 1, generation: descriptor.sha256, makerSha256: maker.sha256, program,
-      writableHome: plan.bundled, terminal: plan.terminal,
+      ...launch, writableHome: plan.bundled, terminal: plan.terminal,
     }) + '\n'));
     for (const [name, bytes] of browserModules({display: true})) store(name, bytes);
     const everyday = 'ricebox-js/everyday/src/surface.js';
     if (!files.has(everyday)) throw new Error('Everyday is missing from the browser package.');
     store('everyday.js', Buffer.from(`export * from ${JSON.stringify('./' + everyday)};\n`));
-    for (const name of ['index.html', 'shell.css']) store(name, readFileSync(new URL(name, import.meta.url)));
+    const html = readFileSync(new URL('index.html', import.meta.url), 'utf8');
+    // Keep the selected route and index in the staged document itself.
+    // A missing or substituted no-store declaration cannot select v1.
+    store('index.html', Buffer.from(launch.v === 2 ? html.replace('<meta charset="utf-8">',
+      '<meta charset="utf-8">\n<meta id="ricebox-activation" content="' + descriptor.sha256 + '">') : html));
+    store('shell.css', readFileSync(new URL('shell.css', import.meta.url)));
     for (const name of ['distribution/starter/shell.js', 'distribution/starter/plan.js',
       'everyday/terminal/vt.js', 'everyday/terminal/vt-view.js']) {
       store('ricebox-js/' + name, readFileSync(new URL('../../' + name, import.meta.url)));
