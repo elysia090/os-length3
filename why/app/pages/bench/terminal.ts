@@ -1,10 +1,13 @@
 import * as dotfiles from '../../../home/dotfiles.ts';
 import {agentUse} from '../../../device/agent-key.ts';
-import {store} from '../../../repo/repos.ts';
+import {onChange, store} from '../../../repo/repos.ts';
 import {h} from '../../ui/dom.ts';
 import {bytes} from '../../../text/format.ts';
 import {core, promptOpen, rootFetch, rootHere, rootStatus, type Holding, type Stopped} from '../../../api/host.ts';
 import {currentLang, onLang, t, tn} from '../../../text/i18n.ts';
+import {localRepoRevisionIsCurrent} from '../../../api/client.ts';
+import type {RepoViewRevision} from '../../../api/repo-capture.ts';
+import {repoPath} from '../../../api/repo-view.ts';
 import {browserRoot, type Box, type PreparedRoot, type Stage} from '../../../prompt/userland.ts';
 import type {ArchiveRoot, IndexedRoot} from '../../../prompt/browser-root.ts';
 import {BOX} from '../../../../ricebox/distribution/runtime/guest-box.ts';
@@ -666,22 +669,43 @@ export class Session implements Prompt {
   private async startPublishedWebroot(root: IndexedRoot) {
     const worker = root.worker();
     this.worker = worker;
-    worker.onmessage = ({data}) => { if (this.worker === worker) this.fromWorker(data); };
-    worker.onerror = event => { if (this.worker === worker) this.end(() => t('Failed to start'), errorText(event.error ?? event.message)); };
-    worker.onmessageerror = () => { if (this.worker === worker) this.end(() => t('Failed to start'), 'Guest Worker message could not be decoded'); };
+    const fail = (detail: string) => { if (this.worker === worker) this.end(() => t('Failed to start'), detail); };
+    const stale = () => fail('The local repository changed while the Prompt was starting');
+    let revision: RepoViewRevision | undefined, checking = false;
+    // A whole-repo notice cannot be applied as a file put. Once the copy exists, a precise notice before
+    // publication vetoes it too: a commit after the META read can be noticed before that read's reply.
+    this.unwatch = onChange(c => {
+      if (c.repo === this.repo && (c.what === 'repo' || (revision && repoPath(c.path)))) stale();
+    });
+    worker.onmessage = ({data}) => {
+      if (this.worker !== worker) return;
+      if (data.type !== 'foreground-prepared') { this.fromWorker(data); return; }
+      const captured = revision, token = data.token;
+      if (checking || !captured || typeof token !== 'string' || !token) return;
+      checking = true;
+      void localRepoRevisionIsCurrent(captured).then(current => {
+        if (this.worker !== worker) return;
+        if (!current) { stale(); return; }
+        // The Core read seals the captured epoch; later changes use the existing live mirror.
+        // Swap observers and send the one-use permit in one page turn. Puts on this channel cannot overtake it.
+        this.unwatch?.();
+        this.unwatch = mirror(this.repo, this.id, m => { if (this.worker === worker) worker.postMessage(m); });
+        worker.postMessage({type: 'foreground-permit', token});
+        this.live = true;
+        this.tell();
+      }).catch(error => fail(errorText(error)));
+    };
+    worker.onerror = event => fail(errorText(event.error ?? event.message));
+    worker.onmessageerror = () => fail('Guest Worker message could not be decoded');
     const [copy, box] = await Promise.all([snapshotIndexed(this.repo),
       agentUse(false).then(use => boxOf(this.repo, use ? [[use.variable, use.key]] : []))]);
     if (this.worker !== worker) return;
+    revision = copy.revision;
     const cwd = `/root/${this.repo}`;
     worker.postMessage({type: 'activate', activation: root.activation, base: new URL(root.base, location.href).href,
-      cwd, mirror: cwd, box, screen: true, cols: COLS, rows: ROWS,
+      cwd, mirror: cwd, box, screen: true, cols: COLS, rows: ROWS, foregroundFence: true,
       files: [...dotfiles.asFiles(), ...copy.files], dirs: copy.dirs} satisfies ActivationStart);
-    // Worker mail is ordered: puts recorded after activate reach the same
-    // owner's startup FIFO even while its authenticated assets are pending.
-    this.unwatch = mirror(this.repo, this.id, m => { if (this.worker === worker) worker.postMessage(m); });
     if (!copy.complete) this.status.textContent = t('Large files and binaries excluded');
-    this.live = true;
-    this.tell();
   }
 
   /** What the Worker says. */
