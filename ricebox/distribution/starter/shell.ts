@@ -227,7 +227,7 @@ async function start(automatic = false) {
     const plan = stagedPlan(await response.json());
     if (attempt !== current) return;
     if (publishedGeneration !== null
-        ? plan.v !== 2 || plan.activation.release?.index?.sha256 !== publishedGeneration
+        ? plan.v !== 3 || plan.activation.sha256 !== publishedGeneration
         : plan.v !== 1) throw new Error('Guest launch does not match the staged page. Reload the page to use it.');
     if (automatic && !plan.terminal.autoStart) {
       void close(current, 'closed', 'Ready to start a guest.');
@@ -243,7 +243,7 @@ async function start(automatic = false) {
     const foreground = {cwd: '/', box: box(argv, plan.writableHome), screen: true, cols, rows};
 
     let worker: Worker, message;
-    if (plan.v === 2) {
+    if (plan.v === 3) {
       current.stage = 'published activation';
       phase('loading', 'Checking guest assets…');
       worker = publishedWorker();

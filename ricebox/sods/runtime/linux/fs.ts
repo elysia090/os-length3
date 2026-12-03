@@ -28,7 +28,7 @@ export const counted = {changes: 0, mapped: 0, placed: 0};
  * name there), and one taken out, or written over, that it lies nowhere: so what holds a directory open can find where
  * it is now, however it or what is above it was renamed since (Vfs.where). Each such change is counted (`placed`).
  */
-class Entries extends Map<string, Entry> {
+export class Entries extends Map<string, Entry> {
   declare readonly owner: Dir;
   constructor(owner: Dir) { super(); this.owner = owner; }
   override set(name: string, e: Entry): this {
@@ -49,8 +49,15 @@ class Entries extends Map<string, Entry> {
   }
   override clear(): void {
     if (this.size) counted.changes++;
-    for (const [name, e] of this) if (e instanceof Dir) this.#out(e, name);
+    for (const [name, e] of super.entries()) if (e instanceof Dir) this.#out(e, name);
     super.clear();
+  }
+  /** Expose the existing authenticated base without recording a guest write. */
+  protected reveal(name: string, entry: Entry): Entry {
+    if (entry instanceof Dir) { entry.parent = this.owner; entry.name = name; entry.lies = true; }
+    else if (entry instanceof File) entry.home = this.owner;
+    super.set(name, entry);
+    return entry;
   }
   /** `dir` is no longer here as `name`: it lies nowhere, unless it was put elsewhere first (a rename puts before it takes out). */
   #out(dir: Dir, name: string): void {
@@ -962,8 +969,8 @@ export class Vfs {
   /** What it holds of its files' bytes that their loaders can give again, and who keeps some of them (Loaded). */
   declare readonly loaded: Loaded;
   declare readonly who: Walker;
-  constructor() {
-    this.root = new Dir();
+  constructor(root = new Dir()) {
+    this.root = root;
     this.loaded = this.root.loaded = {files: new Set(), keepers: new Set()};
     this.mount = new Mount(new Super('overlay', 0x794c7630, this.root));
     this.who = {root: {mnt: this.mount, node: this.root}, cred: null};

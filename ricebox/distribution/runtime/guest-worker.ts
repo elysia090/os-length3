@@ -91,17 +91,19 @@ import {requireStandardFileOwner} from '../format/manifest.ts';
 // {type: 'reached', origin, from, more} as code is reached later; and what
 // was read of what is kept, {type: 'used', urls}, for the page to count.
 
-import {validateExecutable, canonicalHotSources, executableKey} from './prepared-executable.ts';
+import {validateExecutable, canonicalHotSources} from './prepared-executable.ts';
 import {compilePublished, deployedCode} from './deployed-code.ts';
 import {digest} from './download.ts';
 import {webExecutableSources} from '../format/executable-source.ts';
 import {validateWebExecution} from '../format/manifest.ts';
 import type {loadPublishedActivation} from './published-activation.ts';
+import {indexedTree} from './indexed-tree.ts';
+import type {ExecutableArtifact} from '../format/manifest.ts';
 import type {PublishedActivation} from '../format/activation.ts';
 import type {Index, PreparedExecutable} from './root-types.ts';
 import {WorkerLifetime} from './worker-lifetime.ts';
 import {canRunApart, rangeNow} from '../../sods/runtime/host.ts';
-import {ExecCommitError, Mirror, RemoteKernel, Vfs, keeper, linux, preparedLinux, PreparedLinuxError, provide, said, warmThreads, validConsoleWindow,
+import {ExecCommitError, Mirror, RemoteKernel, Vfs, keeper, linux, preparedLinux, PreparedLinuxError, provide, said, warmThreads, validConsoleWindow, captureExecutableSource,
   type Console, type File, type Image, type SourceBoundExecutable, type Kept, type Kernel, type Pumped, type RetirableReading, type Said} from '../../sods/runtime/linux.ts';
 import {loadTranslator, type Segment, type Translate} from '../../sods/runtime/translate.ts';
 import {type Given, type Packed} from '../format/mount.ts';
@@ -158,11 +160,14 @@ type Posted =
 /** The tree owns installed bytes. Only legacy needs its original program list to attach path-based translations. */
 type Readied = {translate: Translate; tree: PreparedTree; deployment?: {
   maker: SourceBoundExecutable;
-  programs: ReturnType<typeof webExecutableSources>;
   url: string;
-  /** Only same-owner, fresh compilation outputs can be moved into the kernel. */
-  ownedSegments?: true;
-}} & (
+} & (
+  | {programs: ReturnType<typeof webExecutableSources>; indexed?: never}
+  | {programs: ReadonlyMap<string, {program: ExecutableArtifact}>; indexed: {
+    initial?: SourceBoundExecutable;
+    fingerprints(size: number): readonly string[] | undefined;
+  }}
+)} & (
   | {legacyFiles: Program[]; prepared?: never}
   | {legacyFiles?: never; prepared: {generation: string; index: Index; executables: Map<string, PreparedExecutable>}}
 );
@@ -222,6 +227,7 @@ function addExecutables(r: Readied, values: PreparedExecutable[] = []): void {
 function boundExecutables(r: Readied): SourceBoundExecutable[] {
   const bound: SourceBoundExecutable[] = [];
   if (r.deployment) bound.push(r.deployment.maker);
+  if (r.deployment?.indexed?.initial) bound.push(r.deployment.indexed.initial);
   for (const value of r.prepared?.executables.values() ?? []) {
     bound.push({key: value.key, source: r.tree.sources.get(value.source.origin)!, module: value.module, segments: value.segments, shared: value.shared});
   }
@@ -230,7 +236,7 @@ function boundExecutables(r: Readied): SourceBoundExecutable[] {
 function makePreparedKernel(r: Readied, options: Parameters<typeof linux>[0]) {
   try {
     const result = preparedLinux({...options, vfs: r.tree.vfs, executables: boundExecutables(r),
-      takeSegmentBuffers: r.deployment?.ownedSegments});
+      takeSegmentBuffers: r.deployment?.indexed !== undefined});
     if (!lifetime.accepting) {
       // Freeze may reenter physical/engine preparation. The retirement pass
       // could not see this newly returned owner, so explicitly retain and stop it.
@@ -305,27 +311,27 @@ function packedRoot(root: NonNullable<Ready['root']>, translate: Translate) {
 /** The bytes and modules are this owner's private verified results, not
  * payloads from a ready worker. Mount and bidirectional TTY use the same owner. */
 async function activated(content: Awaited<ReturnType<typeof loadPublishedActivation>>): Promise<Readied> {
-  const {index, programs, generation, base, shared, maker, initial, image} = content;
+  const {base, shared, maker, launch, image, owner} = content;
   const translate = await loadTranslator(content.translator);
   lifetime.check();
-  const makerOrigin = 'maker:' + index.execution!.maker.sha256;
-  const tree = prepareTree({captureSources: [...programs.values()].map(value => value.source),
-    muk: maker.bytes, makerOrigin, root: packedRoot({index, url: base}, translate)});
+  const enc = new TextEncoder(), seed = new Map(Object.entries(launch.seed).map(([key, value]) => [key, enc.encode(value)]));
+  const r = indexedTree(launch.root, maker.bytes, base, translate, owner, rangeNow, seed);
+  const file = r.vfs.file(launch.program);
+  const indexed = file.origin ? r.known.get(file.origin)?.program : undefined;
+  let initial: SourceBoundExecutable | undefined;
+  if (launch.first && image) {
+    if (!indexed || JSON.stringify(indexed) !== JSON.stringify(launch.first)) {
+      throw new Error('The launch executable is not the canonical indexed program');
+    }
+    const {origin, sourceBytes: size} = indexed.association!;
+    const source = captureExecutableSource(r.vfs, indexed.path, {origin, size});
+    initial = {key: origin, source, module: image.module, segments: image.segments, shared};
+  } else if (indexed) throw new Error('Published activation omitted a canonical startup image');
+  const tree = {vfs: r.vfs, sources: new Map()};
   lifetime.observe('prepared-tree', tree);
-  const source = tree.sources.get(makerOrigin);
-  if (!source) throw new Error('No captured published box maker');
-  const executables = new Map<string, PreparedExecutable>();
-  if (initial && image) {
-    const {source, program} = initial;
-    if (!tree.sources.has(source.origin)) throw new Error('No captured published startup executable');
-    const key = executableKey(generation, source, program, index.translator.sha256, shared);
-    executables.set(key, {generation, key, path: source.path, source,
-      artifact: {sha256: program.wasm.sha256, translator: index.translator.sha256, mode: 'whole'}, shared,
-      module: image.module, segments: image.segments});
-  }
-  return {translate, tree, prepared: {generation, index, executables},
-    deployment: {programs, url: base, ownedSegments: true,
-      maker: {key: makerOrigin, source, module: maker.module, segments: maker.segments, shared}}};
+  return {translate, tree, legacyFiles: [], deployment: {programs: r.known, url: base,
+    maker: {key: r.origin, source: r.source, module: maker.module, segments: maker.segments, shared},
+    indexed: {initial, fingerprints: r.fingerprints}}};
 }
 
 /** The translator loaded, `files` written and the root put around them: what every start has the same. */
@@ -894,7 +900,8 @@ async function receive(posted: Posted | ActivationStart): Promise<void> {
       const workspaceExec = deployment ? {
         directory: data.mirror === data.cwd ? data.cwd : undefined, privateTmpMaker: deployment.maker.source,
         compiler: {whole: translate.whole, sha256: translate.sha256, notProgram: translate.notProgram},
-        publishedSources: [...deployment.programs.values()].map(value => value.source),
+        ...(deployment.indexed ? {findFingerprints: deployment.indexed.fingerprints}
+          : {publishedSources: [...deployment.programs.values()].map(value => value.source)}),
       } : undefined;
       const published = deployment
         ? deployedCode(deployment.programs, deployment.url, deployment.maker.shared ?? false, nudge, () => lifetime.enter('deployed-code-read'))

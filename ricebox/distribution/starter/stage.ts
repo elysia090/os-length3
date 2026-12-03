@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Only stage an explicitly trusted prepared environment. No acquisition, execution or publishing.
 import {createHash} from 'node:crypto';
-import {constants, copyFileSync, linkSync, lstatSync, readFileSync, realpathSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
+import {constants, copyFileSync, closeSync, linkSync, lstatSync, openSync, readSync, readFileSync, realpathSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {basename, dirname, join, posix, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -9,7 +9,7 @@ import {parseArgs} from 'node:util';
 import {browserModules} from '../deployment/assets.ts';
 import {visitDistributionAssets} from '../deployment/local.ts';
 import type {Index} from '../format/manifest.ts';
-import {publishedActivation} from '../format/activation.ts';
+import {buildPublishedNamespace, launchPublished} from '../deployment/indexed.ts';
 import {authoredPlan} from './plan.ts';
 import {preview} from './preview.ts';
 
@@ -130,21 +130,36 @@ async function stage(config: string | undefined, destination: string | AbortSign
       store(path, bytes);
     });
     const program = executable(index, plan.terminal.argv[0]!);
-    const launch = index.execution
-      ? {v: 2, activation: publishedActivation(about, index, program)}
-      : {v: 1, generation: descriptor.sha256, makerSha256: maker.sha256, program};
+    let launch;
+    if (index.execution) {
+      const {namespace} = buildPublishedNamespace(about, index, (name, at, len) => {
+        const fd = openSync(join(scratch, 'ricebox/packs', name), 'r');
+        const target = Buffer.alloc(len);
+        try { if (readSync(fd, target, 0, len, at) !== len) throw new Error('Incomplete verified pack table'); }
+        finally { closeSync(fd); }
+        return target;
+      }, (name, bytes) => store('ricebox/' + name, bytes));
+      launch = {v: 3, activation: await launchPublished(namespace, program, plan.terminal.argv[0]!,
+        index.execution.programs.find(x => x.path === program) ?? null, name => readFileSync(join(scratch, 'ricebox', name)))};
+      // These were offline producer inputs only. No old authority is served.
+      for (const name of ['webroot.json','muk.json',descriptor.path]) {
+        const path = 'ricebox/' + name;
+        unlinkSync(join(scratch, path));
+        files.delete(path);
+      }
+    } else launch = {v: 1, generation: descriptor.sha256, makerSha256: maker.sha256, program};
     store('ricebox-starter.json', Buffer.from(JSON.stringify({
       ...launch, writableHome: plan.bundled, terminal: plan.terminal,
     }) + '\n'));
-    for (const [name, bytes] of browserModules({display: true})) store(name, bytes);
+    for (const [name, bytes] of browserModules({display: true, published: launch.v === 3})) store(name, bytes);
     const everyday = 'ricebox-js/everyday/src/surface.js';
     if (!files.has(everyday)) throw new Error('Everyday is missing from the browser package.');
     store('everyday.js', Buffer.from(`export * from ${JSON.stringify('./' + everyday)};\n`));
     const html = readFileSync(new URL('index.html', import.meta.url), 'utf8');
     // Keep the selected route and index in the staged document itself.
     // A missing or substituted no-store declaration cannot select v1.
-    store('index.html', Buffer.from(launch.v === 2 ? html.replace('<meta charset="utf-8">',
-      '<meta charset="utf-8">\n<meta id="ricebox-activation" content="' + descriptor.sha256 + '">') : html));
+    store('index.html', Buffer.from(launch.v === 3 && launch.activation ? html.replace('<meta charset="utf-8">',
+      '<meta charset="utf-8">\n<meta id="ricebox-activation" content="' + launch.activation.sha256 + '">') : html));
     store('shell.css', readFileSync(new URL('shell.css', import.meta.url)));
     for (const name of ['distribution/starter/shell.js', 'distribution/starter/plan.js',
       'everyday/terminal/vt.js', 'everyday/terminal/vt-view.js']) {

@@ -5,14 +5,17 @@ import {executableSourceFor, unchangedExecutableSource, type ExecutableSource} f
 import type {Proc} from '../parts.ts';
 import type {Translate} from '../../translation/translator.ts';
 
-export interface WorkspaceExec {
+interface WorkspaceOwner {
   /** Workspace originally supplied by the mirror, if any. */
   readonly directory?: string;
   /** Only this verified box maker may establish the original private /tmp. */
   readonly privateTmpMaker?: ExecutableSource;
   readonly compiler: Pick<Translate, 'whole' | 'notProgram' | 'sha256'>;
-  readonly publishedSources: Iterable<{readonly sha256: string; readonly size: number}>;
 }
+export type WorkspaceExec = WorkspaceOwner & (
+  | {publishedSources: Iterable<{readonly sha256: string; readonly size: number}>; findFingerprints?: never}
+  | {publishedSources?: never; findFingerprints(size: number): readonly string[] | undefined}
+);
 
 /** Two disjoint birthplaces: a mirrored directory, or the private tmpfs the
  * authenticated maker actually mounts. Neither a pathname nor an arbitrary
@@ -33,9 +36,10 @@ export class WorkspaceImages {
   #private?: {mount: WeakRef<Mount>; revision: number};
   readonly #guestCreated = new WeakMap<File, 'mirror' | 'private'>();
   readonly #published = new Map<number, Set<string>>();
+  readonly #fingerprints: WorkspaceExec['findFingerprints'];
   readonly compiler: WorkspaceExec['compiler'];
 
-  constructor(vfs: Vfs, {directory, privateTmpMaker, compiler, publishedSources}: WorkspaceExec) {
+  constructor(vfs: Vfs, {directory, privateTmpMaker, compiler, publishedSources, findFingerprints}: WorkspaceExec) {
     if (directory !== undefined) {
       if (!directory.startsWith('/') || directory.slice(1).split('/').some(p => !p || p === '.' || p === '..')) {
         throw new TypeError('Workspace execution requires a canonical named directory');
@@ -50,7 +54,8 @@ export class WorkspaceImages {
       if (point instanceof Dir) this.#tmpPoint = point;
     }
     this.compiler = compiler;
-    for (const {sha256, size} of publishedSources) {
+    this.#fingerprints = findFingerprints;
+    for (const {sha256, size} of publishedSources ?? []) {
       const matches = this.#published.get(size) ?? new Set<string>();
       matches.add(sha256);
       this.#published.set(size, matches);
@@ -100,9 +105,10 @@ export class WorkspaceImages {
     // A content-identical copy of an indexed release ELF is still not a new
     // executable. A size miss needs no hash. This is not a general taint tracker.
     const candidates = this.#published.get(bytes.byteLength);
-    if (candidates) {
+    const indexed = this.#fingerprints?.(bytes.byteLength);
+    if (candidates || indexed) {
       const digest = [...this.compiler.sha256(bytes)].map(v => v.toString(16).padStart(2, '0')).join('');
-      if (candidates.has(digest)) throw new FsError(E.NOEXEC);
+      if (candidates?.has(digest) || indexed?.includes(digest)) throw new FsError(E.NOEXEC);
     }
   }
 }

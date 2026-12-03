@@ -56,11 +56,11 @@ export function stagedPlan(value: unknown) {
     object(value, ['v', 'generation', 'makerSha256', 'program', 'activation', 'writableHome', 'terminal'], 'staged terminal declaration');
   if (typeof writableHome !== 'boolean') throw new Error('Invalid staged guest home');
   const common = {writableHome, terminal: terminal(requested)};
-  if (v === 2 && activation && typeof activation === 'object' &&
+  if (v === 3 && activation && typeof activation === 'object' &&
       !('generation' in (value as object)) && !('makerSha256' in (value as object)) && !('program' in (value as object))) {
     // Full descriptor verification is done by the sole execution owner, not by
-    // a second page-side loader. Never interpret a broken v2 header as v1.
-    return {v: 2 as const, activation: activation as PublishedActivation, ...common};
+    // a second page-side loader. Never interpret a broken v3 header as v1.
+    return {v: 3 as const, activation: activation as PublishedActivation, ...common};
   }
   if (v !== 1 || 'activation' in (value as object) || !pin(generation) || !pin(makerSha256) || !localText(program) || !program.startsWith('/')) {
     throw new Error('Invalid staged guest identity');

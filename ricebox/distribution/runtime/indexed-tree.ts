@@ -1,0 +1,112 @@
+// One generation's authenticated, demand-materialized namespace. This reads
+// no whole archive index, pack digest table, or dormant inode at startup.
+import {Dir, File, Link, Vfs, mountTarget, type Entry} from '../../sods/runtime/linux/fs.ts';
+import {IndexedDirectory} from '../../sods/runtime/linux/indexed-dir.ts';
+import {captureExecutableSource} from '../../sods/runtime/linux/executable-source.ts';
+import {epoch, rangeNow} from '../../sods/runtime/host.ts';
+import type {Translate} from '../../sods/runtime/translate.ts';
+import {NamespaceIndex, pagePath, type PublishedNamespace, type DirRow, type FileRow, type Row} from '../format/namespace.ts';
+import type {ExecutableArtifact} from '../format/manifest.ts';
+
+const hex = (m: Uint8Array) => Array.from(m, b => b.toString(16).padStart(2, '0')).join('');
+function nameRow(row: Row): Exclude<Row, {kind:'h'}> {
+  if (row.kind === 'h') throw new Error('Fingerprint metadata cannot name a VFS entry');
+  return row;
+}
+export function indexedTree(root: PublishedNamespace, maker: Uint8Array, base: string,
+    tools: Pick<Translate, 'sha256' | 'unzstd'>, signal: AbortSignal,
+    input: typeof rangeNow = rangeNow, seed: ReadonlyMap<string, Uint8Array> = new Map()) {
+  const once = new Set<string>();
+  function checked(path: string, at: number, len: number, whole: number, digest: string): Uint8Array<ArrayBuffer> {
+    signal.throwIfAborted();
+    let view: Uint8Array<ArrayBuffer>;
+    if (seed.has(digest) && !at && whole === len) {
+      view = seed.get(digest)! as Uint8Array<ArrayBuffer>;
+    } else {
+      const {status, bytes} = input(new URL(path, base).href, at, len);
+      if (status === 206 && bytes.byteLength === len) view = bytes;
+      else if (status === 200 && bytes.byteLength === whole && at <= whole && len <= whole - at) view = bytes.subarray(at, at + len);
+      else throw new Error('Wrong published namespace body or extent: ' + path);
+    }
+    if (view.byteLength !== len || hex(tools.sha256(view)) !== digest) throw new Error('Wrong published namespace digest: ' + path);
+    signal.throwIfAborted();
+    return view;
+  }
+  const index = new NamespaceIndex(ref => {
+    const path = pagePath(ref);
+    if (once.has(path)) throw new Error('Reentrant published namespace acquisition');
+    once.add(path);
+    try { return checked(path, 0, ref.size, ref.size, ref.sha256); }
+    finally { once.delete(path); }
+  });
+  const known = new Map<string, {program: ExecutableArtifact}>();
+  const files = new Map<string, {file: File; row: FileRow}>();
+  const mounted = epoch();
+  let materialized = 0;
+  function checkedNode(row: Row): Entry {
+    materialized++;
+    const entry = nameRow(row);
+    switch (entry.kind) {
+      case 'd': return directory(entry);
+      case 'l': { const link = new Link(entry.target); link.mtime = mounted; return link; }
+      case 'f': {
+        const prior = files.get(entry.origin);
+        if (prior) {
+          if (prior.row.size !== entry.size || prior.row.mode !== entry.mode || prior.row.nlink !== entry.nlink ||
+              prior.row.member?.sha256 !== entry.member?.sha256 ||
+              prior.row.executable?.wasm.sha256 !== entry.executable?.wasm.sha256) throw new Error('Contradictory canonical inode');
+          return prior.file;
+        }
+        const file = new File(undefined, entry.mode, () => {
+          if (!entry.member) return new Uint8Array(0);
+          const {pack, at, len, packBytes, sha256, raw} = entry.member;
+          const stored = checked('packs/' + pack, at, len, packBytes, sha256);
+          // The IO range can borrow its caller's whole response; do not retain that backing store.
+          const bytes = raw ? Uint8Array.from(stored) : tools.unzstd(stored, entry.size);
+          if (bytes.byteLength !== entry.size) throw new Error('Wrong published payload length');
+          return bytes;
+        }, 'owned');
+        file.origin = entry.origin;
+        file.nlink = entry.nlink;
+        file.size = entry.size;
+        file.mtime = mounted;
+        files.set(entry.origin, {file, row: entry});
+        if (entry.executable) known.set(entry.origin, {program: entry.executable});
+        return file;
+      }
+    }
+  }
+  function directory(entry: DirRow): Dir {
+    const {page} = entry;
+    const node = new IndexedDirectory(entry.mode, entry.nlink, {
+      size: entry.count,
+      find(name) {
+        const row = index.find(page, name);
+        return row ? checkedNode(row) : undefined;
+      },
+      *names(after) {
+        for (const row of index.rows(page, after)) yield nameRow(row).name;
+      },
+    });
+    node.mtime = mounted;
+    return node;
+  }
+  const vfs = new Vfs(directory(root.tree));
+  // Kernel devices are real and are not fetched from the archive. A pack's
+  // empty /dev placeholder supplies mode as it did when the eager mount ran.
+  const slot = index.find(root.tree.page, 'dev');
+  if (slot) {
+    if (slot.kind !== 'd' || slot.count !== 0) throw new Error('Published /dev must be an empty mountpoint');
+    vfs.devices.root.mode = (vfs.devices.root.mode & ~0o7777) | slot.mode;
+  }
+  const origin = 'maker:' + root.maker.sha256, path = '/run/box/muk';
+  mountTarget(vfs).file(path, 0o755, maker.byteLength, () => maker, origin);
+  const source = captureExecutableSource(vfs, path, {origin, size: maker.byteLength});
+  const fingerprints = (size: number): readonly string[] | undefined => {
+    const result = index.find(root.fingerprints, String(size));
+    if (!result) return;
+    if (result.kind !== 'h') throw new Error('A namespace row cannot certify generated code');
+    return result.digests;
+  };
+  return {vfs, source, origin, known, fingerprints, materialized: () => materialized};
+}
