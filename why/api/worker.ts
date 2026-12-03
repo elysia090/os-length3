@@ -1,6 +1,7 @@
 // The core in a browser: the very core the app runs (why/api/web), over files kept in memory (wasi.ts) and in
 // IndexedDB. Each tab runs a worker of its own; their calls take turns under one Web Lock, and a worker
 // that finds the files changed by another tab reads them again before it calls.
+// The owning Worker can also be asked for a single readonly repoCapture: a bounded image and its checked revision.
 //
 // Page → worker: {init: {env, tab}} first, then {id, name, args}, or {id, env} to change the environment,
 // or {batch: [{id, name, args}…]}: what the page asked in one go, made one after another under one turn of the
@@ -16,11 +17,12 @@
 
 import coreWasm from 'virtual:why-core.wasm?url';
 import {Core, type Answer, type Send} from './abi.ts';
+import {captureRepoView, type CapturedRepoView} from './repo-capture.ts';
 import {MemoryFS, WASI, type Changes, type Entry} from './wasi.ts';
 import {asked, finished, whole, commit as commitDisk} from './indexeddb.ts';
 import {ASKED, DATA, GENERATION, META, NAME, NODES, READ, TOO_BIG, VERSION, stand} from './kept.ts';
 
-const scope = self as unknown as {postMessage(m: unknown): void; onmessage: ((e: MessageEvent) => void) | null};
+const scope = self as unknown as {postMessage(m: unknown, transfer?: Transferable[]): void; onmessage: ((e: MessageEvent) => void) | null};
 const channel = new BroadcastChannel(NAME);
 /** The tab this worker answers, so it does not hear of its own writes as another's. */
 let tab = '';
@@ -33,6 +35,8 @@ let wasi: WASI | undefined;
 let core: Core | undefined;
 // The generation of what fs holds; -1 until read (or once it can no longer be trusted).
 let seen = -1;
+let volatileGeneration = 0;
+let viewAuthority: {db: IDBDatabase | null; id: string} | undefined;
 // Another tab wrote since this one last read what is kept: the next call reads it again first.
 let behind = true;
 /** This worker is the tab's reader (only READS, never writing). */
@@ -148,7 +152,7 @@ function open(): Promise<IDBDatabase | null> {
     r.onblocked = () => console.warn('why: another tab of an older why* holds what is kept; close it to go on');
     r.onsuccess = () => {
       // A newer page changes how it is kept: this lets go, so that one can, and opens it again when next asked.
-      r.result.onversionchange = () => { r.result.close(); database = undefined; seen = -1; };
+      r.result.onversionchange = () => { r.result.close(); database = undefined; seen = -1; viewAuthority = undefined; };
       resolve(r.result);
     };
     r.onerror = () => reject(r.error);
@@ -376,7 +380,7 @@ async function persist(db: IDBDatabase | null, answer: Answer): Promise<Answer> 
   if (!fs.dirty) return answer;
   try {
     const changes = fs.flush();
-    if (!db) return answer;
+    if (!db) { volatileGeneration++; return answer; }
     await keep(db, changes, seen + 1);
     seen++;
     channel.postMessage({changed: true, from: tab, paths: [...changes.put.map((e) => e.path), ...changes.removed]});
@@ -400,6 +404,40 @@ async function current(): Promise<IDBDatabase | null> {
     core = undefined;
   }
   return db;
+}
+
+/**
+ * A bounded projection in one turn of the writer Core. Reload against the committed volume first, and compare its
+ * generation again after the last possible lazy DATA read. An outside commit makes the whole view stale, not half
+ * old and half new. This does not hold the volume's write lock while the repo is being copied.
+ */
+async function localRepoView(repo: string): Promise<CapturedRepoView> {
+  const db = await current();
+  if (viewAuthority?.db !== db) viewAuthority = {db, id: crypto.randomUUID()};
+  const authority = viewAuthority!;
+  const before = db ? seen : volatileGeneration;
+  if (!Number.isSafeInteger(before) || before < 0) throw new Error('There is no stable local repo revision');
+  try {
+    await keeping;
+    const source = await instance();
+    return await captureRepoView(repo, {authority: authority.id, generation: before, kind: db ? 'committed' : 'volatile'},
+      (name, args) => { readSingly.clear(); return source.call(name, args); },
+      async () => !fs.dirty && (await open()) === db && viewAuthority === authority &&
+        (db ? await generation(db) : volatileGeneration) === before);
+  } catch (error) {
+    // A denied capture may have loaded lazy bytes after an outside commit. Force the next persistent read to reload,
+    // even if that tab's notification has not reached this Worker yet.
+    if (db) seen = -1;
+    core = undefined;
+    throw error;
+  } finally {
+    wasi?.flushOutput();
+    // The read commands must not publish a change. A persistent view is reloaded before it can be used again.
+    if (fs.dirty) {
+      if (db) { seen = -1; core = undefined; }
+      else { fs.flush(); volatileGeneration++; }
+    }
+  }
 }
 
 /** One call, with this tab's files as the last write (of any tab) left them, and what it changed kept. */
@@ -460,13 +498,14 @@ async function calls(list: {name: string; args: unknown}[]): Promise<Answer[]> {
 }
 
 interface Call { id: number; name: string; args?: unknown }
-interface Message { id?: number; init?: {env?: Record<string, string>; tab?: string; reader?: boolean}; env?: Record<string, string>; name?: string; args?: unknown; batch?: Call[] }
+interface Message { id?: number; init?: {env?: Record<string, string>; tab?: string; reader?: boolean}; env?: Record<string, string>; name?: string; args?: unknown; batch?: Call[]; repoCapture?: string }
 
 async function handle(m: Message) {
   if (m.init) {
     env = {...m.init.env};
     tab = m.init.tab ?? '';
     reader = !!m.init.reader;
+    viewAuthority = undefined;
     core = undefined;
     // Compiled, what this browser keeps opened and its loader started, while the page is still drawing, so the first
     // call finds them ready.
@@ -490,8 +529,15 @@ async function handle(m: Message) {
     if (m.env) {
       // The core reads its environment once, when it starts: a new one is a new instance.
       env = {...env, ...m.env};
+      viewAuthority = undefined;
       core = undefined;
       scope.postMessage({id, ok: null});
+      return;
+    }
+    if (m.repoCapture !== undefined) {
+      if (reader || typeof m.repoCapture !== 'string') throw new Error('A repo view needs the owning local Core');
+      const view = await localRepoView(m.repoCapture);
+      scope.postMessage({id, ok: view}, view.files.map(f => f.bytes.buffer).filter(b => b instanceof ArrayBuffer));
       return;
     }
     const answer = reader ? (await read([{name: m.name ?? '', args: m.args}]))[0] : await call(m.name ?? '', m.args);

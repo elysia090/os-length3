@@ -18,7 +18,7 @@ import {endLine, goDark, jolt, switchOver} from './ending.ts';
 import {TerminalControls, type ControlSink} from '../../../prompt/terminal/controls.ts';
 import {Output, strip} from './output.ts';
 import {asOne, FirstPrompt, waitsAt} from './prompt-line.ts';
-import {mirror, snapshot, WriteBack} from './repo-copy.ts';
+import {mirror, snapshot, snapshotIndexed, WriteBack} from './repo-copy.ts';
 import {allSessions, forgetPrompt, keepPrompt, sessionIfAny, type Prompt, type Run, type TerminalSide} from './sessions.ts';
 import {Consumption, type ConsumptionResult} from './consumption.ts';
 
@@ -669,7 +669,7 @@ export class Session implements Prompt {
     worker.onmessage = ({data}) => { if (this.worker === worker) this.fromWorker(data); };
     worker.onerror = event => { if (this.worker === worker) this.end(() => t('Failed to start'), errorText(event.error ?? event.message)); };
     worker.onmessageerror = () => { if (this.worker === worker) this.end(() => t('Failed to start'), 'Guest Worker message could not be decoded'); };
-    const [copy, box] = await Promise.all([snapshot(this.repo),
+    const [copy, box] = await Promise.all([snapshotIndexed(this.repo),
       agentUse(false).then(use => boxOf(this.repo, use ? [[use.variable, use.key]] : []))]);
     if (this.worker !== worker) return;
     const cwd = `/root/${this.repo}`;
