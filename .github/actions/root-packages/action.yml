@@ -19,6 +19,23 @@ runs:
         restore-keys: |
           ${{ steps.key.outputs.key }}-
           root-packages-
+    - id: source-key
+      name: Key pinned source downloads separately
+      shell: bash
+      run: echo "key=root-sources-v1-${{ hashFiles('ricebox/distribution/pins/sources.env') }}" >> "$GITHUB_OUTPUT"
+    - name: Restore source downloads
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: target/root-src
+        key: ${{ steps.source-key.outputs.key }}-${{ github.run_id }}
+        restore-keys: ${{ steps.source-key.outputs.key }}-
+    - id: source-before
+      name: Record restored source files
+      shell: bash
+      run: |
+        state=$(mktemp -d "$RUNNER_TEMP/root-sources.XXXXXX")
+        bash "$GITHUB_ACTION_PATH/source-cache.sh" target/root-src > "$state/before"
+        echo "state=$state" >> "$GITHUB_OUTPUT"
     - name: Drop packages without a recipe
       shell: bash
       run: |
@@ -30,6 +47,23 @@ runs:
     - name: Build on Alpine 3.24
       shell: bash
       run: docker run --rm -v "$GITHUB_WORKSPACE:/w" -e OWNER="$(id -u):$(id -g)" alpine@sha256:c26612752c78b18faacd63c7d50f4592c2e7b0f25e0e20e82bd74e465c57ab0d sh /w/ricebox/distribution/build/packages.sh /w/target/root-packages
+    - id: source-after
+      name: Check for newly downloaded source files
+      if: ${{ !cancelled() && steps.source-before.outcome == 'success' }}
+      shell: bash
+      env:
+        SOURCE_STATE: ${{ steps.source-before.outputs.state }}
+      run: |
+        bash "$GITHUB_ACTION_PATH/source-cache.sh" target/root-src > "$SOURCE_STATE/after"
+        if [ -s "$SOURCE_STATE/after" ] && ! cmp -s "$SOURCE_STATE/before" "$SOURCE_STATE/after"; then
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+        fi
+    - name: Save changed source downloads
+      if: ${{ !cancelled() && steps.source-after.outputs.changed == 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: target/root-src
+        key: ${{ steps.source-key.outputs.key }}-${{ github.run_id }}
     # Saved even on failure or cancel: a package cut short has no key and is rebuilt next time.
     - name: Save packages
       if: ${{ always() }}
