@@ -12,6 +12,7 @@ mirror=https://mirror.csclub.uwaterloo.ca/gnu/ncurses/ncurses-6.6.tar.gz
 rsync=https://download.samba.org/pub/rsync/src/rsync-3.5.2.tar.gz
 rsync_release=https://github.com/RsyncProject/rsync/releases/download/v3.5.2/rsync-3.5.2.tar.gz
 musl=https://musl.libc.org/releases/musl-1.2.6.tar.gz
+musl_orig=https://deb.debian.org/debian/pool/main/m/musl/musl_1.2.6.orig.tar.gz
 curl() {
   output=; retries=; deadline=
   while [ "$#" -gt 0 ]; do
@@ -39,16 +40,15 @@ curl() {
       [ "$at" = "$rsync_release" ] || return 22
       if [ "$mode" = rsync_fallback ]; then printf '%s' "$good" > "$output"
       else printf 'wrong archive' > "$output"; fi ;;
-    musl_transient|musl_exhausted|musl_corrupt)
-      [ "$at" = "$musl" ] || return 22
+    musl_fallback|musl_corrupt|musl_offline)
       printf '%s %s\n' "$retries" "$deadline" >> "$work/policy"
-      if [ "$retries" = 2 ] || [ "$mode" = musl_exhausted ]; then
-        printf 'partial' > "$output"
-        return 28
-      fi
-      if [ "$mode" = musl_transient ]; then printf '%s' "$good" > "$output"
-      else printf 'wrong archive' > "$output"; fi ;;
-    musl_http) printf 'partial' > "$output"; return 22 ;;
+      if [ "$at" = "$musl" ]; then printf 'partial' > "$output"; return 28; fi
+      [ "$at" = "$musl_orig" ] || return 22
+      case $mode in
+        musl_fallback) printf '%s' "$good" > "$output" ;;
+        musl_corrupt) printf 'wrong archive' > "$output" ;;
+        musl_offline) printf 'partial' > "$output"; return 28 ;;
+      esac ;;
     good) printf '%s' "$good" > "$output" ;;
   esac
 }
@@ -116,18 +116,27 @@ if fetch_source "$rsync" "$work/file" "$sum" sha256; then echo 'accepted an unpi
 [ ! -e "$work/file.part" ]
 [ "$(cat "$work/calls")" = "$(printf '%s\n' "$rsync" "$rsync_release" "$rsync_release" "$rsync_release")" ]
 
-# Only the exact pinned musl URL gets one delayed request after curl's
-# normal retry burst fails with status 28. Its bytes still take the same gate.
+# The exact pinned musl release uses its original URL first, then the Debian copy.
+[ "$(source_urls "$musl")" = "$(printf '%s\n' "$musl" "$musl_orig")" ]
 reset
-mode=musl_transient
+mode=good
+fetch_source "$musl" "$work/file" "$sum" sha256
+[ "$(cat "$work/calls")" = "$musl" ]
+
+reset
+mode=musl_fallback
 fetch_source "$musl" "$work/file" "$sum" sha256
 [ "$(cat "$work/file")" = "$good" ]
 [ ! -e "$work/file.part" ]
-[ "$(cat "$work/policy")" = "$(printf '2 600\n0 90')" ]
-[ "$(cat "$work/sleeps")" = 30 ]
-[ "$(cat "$work/calls")" = "$(printf '%s\n' "$musl" "$musl")" ]
+[ "$(cat "$work/policy")" = "$(printf '2 600\n2 600')" ]
+[ ! -s "$work/sleeps" ]
+[ "$(cat "$work/calls")" = "$(printf '%s\n' "$musl" "$musl_orig")" ]
+: > "$work/calls"
+mode=offline
+fetch_source "$musl" "$work/file" "$sum" sha256
+[ ! -s "$work/calls" ]
 
-for mode in musl_exhausted musl_corrupt musl_http bad; do
+for mode in musl_offline musl_corrupt; do
   reset
   printf 'old invalid cache' > "$work/file"
   if fetch_source "$musl" "$work/file" "$sum" sha256; then
@@ -136,22 +145,16 @@ for mode in musl_exhausted musl_corrupt musl_http bad; do
   [ "$(cat "$work/file")" = 'old invalid cache' ]
   [ ! -e "$work/file.part" ]
   case $mode in
-    musl_exhausted)
-      [ "$(cat "$work/policy")" = "$(printf '2 600\n0 90')" ]
-      [ "$(cat "$work/sleeps")" = 30 ] ;;
-    musl_corrupt)
-      [ "$(cat "$work/policy")" = "$(printf '2 600\n0 90\n2 600')" ]
-      [ "$(cat "$work/sleeps")" = "$(printf '30\n5')" ] ;;
-    musl_http)
-      [ "$(cat "$work/calls")" = "$musl" ]
+    musl_offline)
+      [ "$(cat "$work/calls")" = "$(printf '%s\n' "$musl" "$musl_orig")" ]
       [ ! -s "$work/sleeps" ] ;;
-    bad)
-      [ "$(wc -l < "$work/calls")" -eq 3 ]
+    musl_corrupt)
+      [ "$(cat "$work/calls")" = "$(printf '%s\n' "$musl" "$musl_orig" "$musl_orig" "$musl_orig")" ]
       [ "$(cat "$work/sleeps")" = "$(printf '5\n5')" ] ;;
   esac
 done
 
-for at in "$musl.asc" 'https://musl.libc.org/releases/musl-1.2.5.tar.gz' \
+for at in "$musl.asc" "$musl?download=1" 'https://musl.libc.org/releases/musl-1.2.5.tar.gz' \
     'https://musl.libc.org.example/releases/musl-1.2.6.tar.gz'; do
   reset
   mode=offline
@@ -162,4 +165,4 @@ for at in "$musl.asc" 'https://musl.libc.org/releases/musl-1.2.5.tar.gz' \
   [ ! -s "$work/sleeps" ]
 done
 
-echo 'source fallback, bounded timeout recovery, partial transfers, cache and digest checks passed'
+echo 'source fallback, partial transfers, cache and digest checks passed'
