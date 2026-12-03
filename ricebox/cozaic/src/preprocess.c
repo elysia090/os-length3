@@ -1158,6 +1158,15 @@ int pp_undef(const char *name,U32 n){
 const char *pp_needed(void){return (const char*)needed;}
 U8 *pp_dst(void){return raw+nraw;}
 U32 pp_limit(void){U32 left=RAW-nraw;return left>CAP?CAP:left;}
+/* C17 5.2.1.1: a question pair alone has no phase-1 meaning.
+ * This raw guard recognizes but does not translate the nine trigraphs. */
+static inline int trigraph_tail(U32 c){
+    switch(c){
+    case '=':case '/':case '\'':case '(':case ')':
+    case '!':case '<':case '>':case '-':return 1;
+    default:return 0;
+    }
+}
 U32 pp_feed(U32 n){
     if(status!=PP_NEED||n>pp_limit()||nfile==FILES){
         error(diag_file,diag_off,"source file or combined include bytes exceed limit");return status;
@@ -1184,7 +1193,9 @@ U32 pp_feed(U32 n){
                 last_splice=i;
             }
         }
-        if(c=='?'&&i+1<n&&p[i+1]=='?'){
+        /* Here n>0. Bound the existing i+1 by the last index, so
+         * the suffix load needs no second loop induction variable. */
+        if(c=='?'&&i+1<n-1&&p[i+1]=='?'&&trigraph_tail(p[i+2])){
             error(file,i,"trigraph sequences are not supported");return status;
         }
         /* The next byte is needed only after a slash. False positives in

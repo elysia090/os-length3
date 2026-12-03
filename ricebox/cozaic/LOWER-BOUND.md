@@ -1003,6 +1003,61 @@ GCC/musl observes the same preprocessing tokens and value on LF/CRLF.
 It checks previously unsupported compiled inputs, literal-state
 counterexamples, physical operand errors and prior-output retention.
 
+## Raw question pairs are not necessarily trigraphs
+
+**Boundary.** C17 5.2.1.1 defines nine actual trigraphs. Cozaic
+continues to reject them in the raw file, before any include or
+preprocessing decision for that file. Neither paired question
+marks with another suffix nor an incomplete final pair is one
+of those sequences. All admissible bytes remain in their original
+spelling; this is not trigraph replacement, more general splicing,
+an encoding change, or an exception for comments and strings.
+Phase-2 adjacency cannot create a phase-1 triple.
+
+**Derivation.** When the raw cursor is at byte i, 0 <= i < n, so
+n is positive. A three-byte candidate fits exactly when i+1 < n-1.
+Compare the existing next-byte index to the last index, rather
+than introducing an i+2 induction variable. Read the suffix
+only when both marks and their complete physical extent are
+known. Advancing normally after a non-trigraph keeps overlapping
+candidates visible: in three marks followed by '=', the second
+mark starts the true triple. A pair that crosses a file boundary
+has no suffix in that file. Any real triple still sets the same
+error at its first mark before later processing can observe it.
+
+In the raw forward point-query model, for a complete known
+pair, suffix '/' and suffix 'x' are otherwise indistinguishable
+inputs requiring different outcomes. One observation of its
+suffix is therefore necessary and sufficient at that query.
+The existing pass does one such byte lookahead only for a
+complete pair; there is no new scan, staging, copy or stored
+state. The initial i+2<n forms both emitted another per-byte
+index increment on GCC 14.2, including when put behind the
+old pair check. The equivalent bound above is one loop-setup
+LEA and uses the existing induction instead. The rare native
+edge loads the tail once, guards its range and tests a bit in
+the immediate mask 0x7000a38200000000. Clang 19 Wasm uses one
+load8_u, subtracts 33, guards the range and tests a bit in
+0x380051c1. These are inspected compiler instructions and a
+scoped raw-observation bound, not an absolute instruction or
+wall-time minimum.
+
+**Replay.** The pinned untouched Linux pmu.h no longer fails
+at its ordinary question marks (70:41). With the real three
+nested ioctl headers, it still refuses at asm-generic/ioctl.h
+39:21 on an independent grouped-macro limitation. Strict
+GCC 16.2/C17 preprocesses and links the full header's client
+to 212. The separate linked Cozaic constants witness borrows
+only three original definitions, as explicit bounded evidence.
+The replay in test/headers/trigraph_prefixes.py exhausts all 95
+printable ASCII suffixes, tests LF/CRLF/end of file, preservation
+of nine genuine failures and error locations through overlapping,
+quoted, skipped and include-first contexts, and preserves the
+owned ELF/dependency pair on refusal. Ordinary quoted pairs
+produce the prior escaped-spelling ELF and the same bytes when
+linked. Neither full PMU header support nor a timing gain is
+claimed.
+
 ## Continued conditional expressions on borrowed physical spans
 
 **Scope.** The actual pinned musl `locale.h`/`features.h`,
