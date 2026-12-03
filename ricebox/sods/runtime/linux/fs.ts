@@ -2,6 +2,7 @@
 // character devices. Files may be lazy: their bytes arrive from a loader
 // (a host directory, an archive, browser storage) on first read.
 import {epoch, random} from '../host.ts';
+import {DirOrder} from './dir-order.ts';
 
 export const S_IFMT = 0o170000, S_IFDIR = 0o040000, S_IFREG = 0o100000, S_IFLNK = 0o120000, S_IFCHR = 0o020000, S_IFBLK = 0o060000,
   S_IFIFO = 0o010000, S_IFSOCK = 0o140000;
@@ -30,6 +31,12 @@ export const counted = {changes: 0, mapped: 0, placed: 0};
  */
 export class Entries extends Map<string, Entry> {
   declare readonly owner: Dir;
+  #order?: DirOrder;
+  orderedAfter(after?: string): IterableIterator<string> {
+    // One build per ordinary directory, not per open, page, rewind, or EOF.
+    // After it exists, membership changes maintain order in logarithmic work.
+    return (this.#order ??= new DirOrder([...this.keys()])).after(after);
+  }
   constructor(owner: Dir) { super(); this.owner = owner; }
   override set(name: string, e: Entry): this {
     counted.changes++;
@@ -40,17 +47,19 @@ export class Entries extends Map<string, Entry> {
       // A file knows a folder it was put in: by it, the tree that holds its bytes once they are read (File.loaded).
       else if (e instanceof File) e.home = this.owner;
     }
+    if (was === undefined) this.#order?.insert(name);
     return super.set(name, e);
   }
   override delete(name: string): boolean {
     const was = super.get(name), had = super.delete(name);
-    if (had) { counted.changes++; if (was instanceof Dir) this.#out(was, name); }
+    if (had) { counted.changes++; this.#order?.remove(name); if (was instanceof Dir) this.#out(was, name); }
     return had;
   }
   override clear(): void {
     if (this.size) counted.changes++;
     for (const [name, e] of super.entries()) if (e instanceof Dir) this.#out(e, name);
     super.clear();
+    this.#order?.clear();
   }
   /** Expose the existing authenticated base without recording a guest write. */
   protected reveal(name: string, entry: Entry): Entry {
@@ -332,6 +341,19 @@ export class File extends Node {
     this.unholdLoaded();
     return n;
   }
+  /** A syscall may lend one stable guest span to write(), without a payload snapshot.
+   * No loader can call out before the copy, and no existing view shares the backing.
+   * Shared/resizable buffers and other File implementations need their own transfer rules.
+   */
+  canBorrowWriteBytes(source: Uint8Array): boolean {
+    if (Object.getPrototypeOf(this) !== File.prototype || this.#loading ||
+        this.load || this.reload || this.pool || this.shared || this.#maps || this.#readMappings)
+      return false;
+    const from = source.buffer, into = this._data.buffer;
+    return from instanceof ArrayBuffer && !from.resizable && into instanceof ArrayBuffer &&
+      !into.resizable && from !== into && Object.getPrototypeOf(this._data) === Uint8Array.prototype;
+  }
+
   write(at: number, bytes: Uint8Array): number {
     this.materialize();
     this.own();
@@ -365,15 +387,25 @@ export class File extends Node {
     this.checkResize(length);
     if (this.maps) this.settle();
     const was = this.size;
-    this.own();
+    // A retained view cannot back the new inode. Copy the arbitrary live
+    // prefix once into its final zero-tailed array, not through an exact-size
+    // COW array first. Spare capacity in the retained backing is not file data.
+    const detachOnGrowth = this.shared && length > was;
+    if (!detachOnGrowth) this.own();
     const data = this.data;
-    if (length > data.length) {
+    if (detachOnGrowth || length > data.length) {
       let grown: Uint8Array;
-      try { grown = new Uint8Array(length); } catch { return fail(E.NOSPC); }
-      grown.set(data.subarray(0, this.size));
+      try { grown = new Uint8Array(length); } catch {
+        // Keep the old refusal boundary: ownership is resolved before
+        // ENOSPC, and a failure resolving ownership is not masked by it.
+        if (detachOnGrowth) this.own();
+        return fail(E.NOSPC);
+      }
+      grown.set(data.subarray(0, was));
       this._data = grown;
+      if (detachOnGrowth) { this.shared = false; this.own(); }
     } else {
-      data.fill(0, length, this.size);
+      data.fill(0, length, was);
     }
     this.size = length;
     this.mtime = epoch();
@@ -593,6 +625,20 @@ export class Dir extends Node {
   }
   /** What is in it, by name (procfs.ts's are made as they are looked at). */
   get entries(): Map<string, Entry> { return this.#entries; }
+  namesAfter(after?: string): IterableIterator<string> {
+    const entries = this.entries;
+    if (entries === this.#entries) return this.#entries.orderedAfter(after);
+    // A virtual directory computes live names for each observation and does
+    // not yet have the ordinary Entries membership notifications.
+    const names = [...entries.keys()].sort();
+    let lo = 0;
+    if (after !== undefined) for (let hi = names.length; lo < hi;) {
+      const mid = (lo + hi) >> 1;
+      if (names[mid] <= after) lo = mid + 1;
+      else hi = mid;
+    }
+    return (function* () { for (let i = lo; i < names.length; i++) yield names[i]; })();
+  }
 }
 
 export class Link extends Node {

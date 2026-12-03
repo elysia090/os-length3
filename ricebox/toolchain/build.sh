@@ -26,15 +26,38 @@ trap 'rm -rf "$o"' EXIT
   -c -o "$o/$name.o" "$src"
 "${CC:-cc}" -nostdlib -static-pie -Wl,-z,relro,-z,now,-z,noexecstack,--gc-sections,--build-id=none -o "$out" "$o/$name.o"
 bad() { echo "$name: $*" >&2; exit 1; }
+check_report() {
+  finding=$(awk "$1" "$2")
+  [ -z "$finding" ] || bad "$finding"
+}
+# Do not pipe the inspector into awk: under POSIX sh, a partial report
+# followed by an inspector failure must not look like a successful check.
 objdump -d "$out" > "$o/disassembly"
-grep -q 'call.*<__stack_chk_fail>' "$o/disassembly" || bad "no stack protector"
-! grep -q '%fs:' "$o/disassembly" || bad "a read of thread-local storage"
+check_report '
+  /call.*<__stack_chk_fail>/ { protector = 1 }
+  /%fs:/ { tls = 1 }
+  END {
+    if (!protector) print "no stack protector"
+    else if (tls) print "a read of thread-local storage"
+  }' "$o/disassembly"
+
 readelf -hlrdsW "$out" > "$o/headers"
-grep -q 'Type: *DYN' "$o/headers" || bad "not position-independent"
-grep -q 'There are no relocations in this file' "$o/headers" || bad "something to relocate"
-! grep -q 'INTERP' "$o/headers" || bad "asks for a loader"
-! grep -q '(NEEDED)' "$o/headers" || bad "needs a library"
-grep -q GNU_RELRO "$o/headers" && grep -qE 'BIND_NOW|FLAGS_1.*NOW' "$o/headers" || bad "not full RELRO"
-! grep -A1 GNU_STACK "$o/headers" | grep -q RWE || bad "an executable stack"
-awk '$7 == "UND" && $8 != "" {print $8}' "$o/headers" > "$o/undefined"
-[ ! -s "$o/undefined" ] || bad "something left undefined"
+check_report '
+  /Type: *DYN/ { pie = 1 }
+  /There are no relocations in this file/ { no_reloc = 1 }
+  /INTERP/ { loader = 1 }
+  /[(]NEEDED[)]/ { library = 1 }
+  /GNU_RELRO/ { relro = 1 }
+  /BIND_NOW|FLAGS_1.*NOW/ { now = 1 }
+  (previous_stack || /GNU_STACK/) && /RWE/ { exec_stack = 1 }
+  { previous_stack = /GNU_STACK/ }
+  $7 == "UND" && $8 != "" { undefined = 1 }
+  END {
+    if (!pie) print "not position-independent"
+    else if (!no_reloc) print "something to relocate"
+    else if (loader) print "asks for a loader"
+    else if (library) print "needs a library"
+    else if (!relro || !now) print "not full RELRO"
+    else if (exec_stack) print "an executable stack"
+    else if (undefined) print "something left undefined"
+  }' "$o/headers"

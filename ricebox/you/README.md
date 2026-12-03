@@ -5,19 +5,25 @@ one has been, and back to one by a part of its name: zoxide's) and `rg` (a tree 
 expressions of its own). Each prints what the one it stands in for prints, and is checked beside it.
 
 ```
-src/zoxide.c     the places you have been: learnt in five calls, found in four
-src/rg.c         a tree searched: the walk and the run
-src/rg/          what it was asked (options.h), which files it takes (ignore.h, types.h), what it prints (print.h),
-                 a walk by several processes (wide.h)
-src/re/          the regular expressions, a file a step of a pattern's way through them (automaton.h lists them)
-make/            what makes the two tables (rg's kinds of file, Unicode past ASCII) from ripgrep's own answers
-test/            beside ripgrep and zoxide: rg.sh, regex.sh and its corpus, you.sh, you-stress.sh
+zoxide/zoxide.c   the places you have been: learnt in five calls, found in four; built as `you`
+zoxide/           its use and recovery checks (test.sh and stress.sh)
+rg/rg.c           a tree searched: the walk and the run, beside its options, file kinds, printing and parallel walk
+rg/re/            rg's regular expressions, one file per step (automaton.h lists them)
+rg/make/          the type and Unicode tables, made from ripgrep's answers
+rg/test/          differential checks beside ripgrep and the regex corpus
 ```
 
-```
-sh ../toolchain/build.sh src/rg.c rg && sh test/rg.sh RIPGREP ./rg     142 cases, what each prints and how it ends
-sh test/regex.sh RIPGREP                                         124 patterns, nine ways each
-sh ../toolchain/build.sh src/zoxide.c you && sh test/you.sh ./you && sh test/you-stress.sh ./you
+From this directory, with the path to the reference ripgrep binary:
+
+```sh
+RG=/absolute/path/to/ripgrep
+sh ../toolchain/build.sh rg/rg.c rg/rg
+sh rg/test/rg.sh "$RG" "$PWD/rg/rg"  # 142 cases: output and status
+sh rg/test/regex.sh "$RG"            # 124 patterns, nine ways each
+
+sh ../toolchain/build.sh zoxide/zoxide.c you
+sh zoxide/test.sh ./you
+sh zoxide/stress.sh ./you
 ```
 
 ## Why one thread is fast

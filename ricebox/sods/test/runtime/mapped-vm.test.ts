@@ -279,6 +279,37 @@ test('read-only shared mmap retains the file offset, page rights and lifetime', 
   assert.equal(new Uint8Array(memory.buffer, BASE, 1)[0], old);
 });
 
+test('ftruncate under private and shared mappings publishes the new extent without writing through the retained snapshot', () => {
+  const bytes = Uint8Array.from({length: PAGE}, (_, i) => 17 + 31 * i);
+  const vfs = new Vfs(), {file, source} = fixture(vfs, '/table', bytes, () => bytes.slice(), 'owned');
+  const {p, user, open, clean} = processWithVm(vfs, {sources: [source]});
+  const keep = BASE, live = BASE + PAGE, end = 2 * PAGE + 13;
+  try {
+    const fd = open('/table', 2);
+    assert.equal(syscall(p, 9, keep, PAGE, 3, 0x12, fd, 0), BigInt(keep));
+    assert.equal(file.shared, true, 'the production private-file map retained the backing');
+    user().copyOut(keep, Uint8Array.of(77));
+    assert.equal(syscall(p, 9, live, 3 * PAGE, 1, 0x11, fd, 0), BigInt(live));
+    assert.equal(user().prefix(live, 3 * PAGE, 'read'), PAGE);
+    assert.equal(syscall(p, 77, fd, -1), err(E.INVAL));
+    assert.equal(file.size, PAGE); assert.equal(file.shared, true);
+    assert.equal(syscall(p, 77, fd, end), 0n);
+    assert.equal(user().prefix(live, 3 * PAGE, 'read'), 3 * PAGE);
+    const expected = new Uint8Array(end); expected.set(bytes);
+    assert.deepEqual(user().copyIn(live, end), expected);
+    assert.deepEqual(file.read(0, end), expected);
+    user().copyOut(NAME, Uint8Array.of(199));
+    for (const offset of [1, end - 1]) assert.equal(syscall(p, 18, fd, NAME, 1, offset), 1n);
+    assert.deepEqual(user().copyIn(keep, 2), Uint8Array.of(77, bytes[1]));
+    assert.equal(user().copyIn(live + 1, 1)[0], 199);
+    assert.equal(user().copyIn(live + end - 1, 1)[0], 199);
+    assert.equal(syscall(p, 77, fd, PAGE), 0n);
+    assert.equal(user().prefix(live + PAGE, 1, 'read'), 0);
+    assert.equal(syscall(p, 77, fd, end), 0n);
+    assert.equal(user().copyIn(live + end - 1, 1)[0], 0);
+  } finally { clean(); }
+});
+
 test('a read-only alias observes stores made through the existing writable mapping path', () => {
   const vfs = new Vfs(), file = vfs.writeFile('/shared', Uint8Array.of(1));
   const {kernel, p, user, open, clean} = processWithVm(vfs);

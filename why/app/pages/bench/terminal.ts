@@ -15,7 +15,7 @@ import {errorText} from '../../../api/errors.ts';
 import {still} from '../../ui/glide.ts';
 import {Activity} from './activity.ts';
 import {endLine, goDark, jolt, switchOver} from './ending.ts';
-import {clips, heldBack, OSC, RAN} from './osc.ts';
+import {TerminalControls, type ControlSink} from '../../../prompt/terminal/controls.ts';
 import {Output, strip} from './output.ts';
 import {asOne, FirstPrompt, waitsAt} from './prompt-line.ts';
 import {mirror, snapshot, WriteBack} from './repo-copy.ts';
@@ -195,24 +195,28 @@ export class Session implements Prompt {
   private first = new FirstPrompt();
   /** "Starting…", to be said if the shell has not said its first line by then. */
   private startingSaid = 0;
-  /** An OSC begun in the last piece of output and not yet ended (osc.ts): read when it ends. */
-  private oscHeld = '';
+  private readonly controls = new TerminalControls();
+  private readonly controlSink: ControlSink = {
+    status: (status) => {
+      const run = this.runs.at(-1);
+      if (run && run.ms === null && run.status === undefined) run.status = status;
+    },
+  };
+
   /** The prompt line last told to the watchers. */
   private toldLine = '';
   /** How the program in front has the terminal set, as the kernel says (worker.ts 'tty'). */
   private tty = {iflag: ICRNL, lflag: ISIG | ICANON | ECHO | IEXTEN, oflag: OPOST | ONLCR};
   /** Bytes the output decodes a piece at a time: a letter cut between pieces is read whole. */
   private decoder = new TextDecoder();
-  /** Whether what it prints may put text on the clipboard (OSC 52): a person's Prompt, as a terminal lets a program
-   * they run do; never the Agent's own (agentSessionFor), at whose keys nobody is, so nothing a command it chose prints
-   * (a file of the repo it read, an issue's words) changes what the person pastes next. */
-  private readonly clipboard: boolean;
+
   private readonly side: TerminalSide | null;
   private warmed = false;
 
   constructor(repo: string, {clipboard = true, side = null}: {clipboard?: boolean; side?: TerminalSide | null} = {}) {
     this.repo = repo;
-    this.clipboard = clipboard;
+    // Only a person's Prompt may write the clipboard; agent output cannot.
+    if (clipboard) this.controlSink.clipboard = text => { void navigator.clipboard?.writeText(text).catch(() => {}); };
     this.side = side;
     // Nothing to say until it is written to: that starts it.
     this.status = h('p', {class: 'muted small'});
@@ -439,16 +443,7 @@ export class Session implements Prompt {
 
   /** Output goes on screen and into the run in progress, which ends at the next prompt. */
   private received(piece: string) {
-    // What a shell says to its terminal and not to the person (osc.ts) is read whole, however it came in pieces.
-    const {now, held} = heldBack(this.oscHeld, piece);
-    this.oscHeld = held;
-    let s = now;
-    // What it puts on the clipboard (clip, tmux) goes there, as a terminal puts it; it says itself what it sent.
-    if (this.clipboard) for (const text of clips(s)) void navigator.clipboard?.writeText(text).catch(() => {});
-    // How the line run ended, where the shell says it: kept on its run, and none of what it says shown.
-    // (The first it says for a run: the line's own, before the prompt line says the last command's again.)
-    for (const m of s.matchAll(RAN)) { const r = this.runs.at(-1); if (r && r.ms === null && r.status === undefined) r.status = m[1] === undefined ? null : Number(m[1]); }
-    s = s.replace(OSC, '');
+    const s = this.controls.feed(piece, this.controlSink);
     if (!s) return;
     clearTimeout(this.startingSaid);
     if (this.status.textContent === t('Starting…')) this.status.textContent = '';
