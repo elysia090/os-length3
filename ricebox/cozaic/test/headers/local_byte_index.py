@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Value-only unsigned-long indexing from live mutable byte locals."""
 import argparse
+import words_frontier as frontier
 from collections import Counter
 from hashlib import sha256
 from itertools import product
@@ -250,17 +251,16 @@ admit('pressure',{'unit.c':pressure},prior=at(6,13),ref_obj=True)
 publish('high-index-compile-only',high_index,label(high_index,b'[0x100000000UL]'))
 assert pp_counts['word-route']>874
 
-actual=label(words,b'(const char *)p',1)
-assert actual.count(b'(@const char *)p')==1
-reject('words-of',actual,'const-qualified automatic/parameter types outside subset',prior=at(17,22),raw=True,gcc_status=0)
-reject('words-crlf',actual,'const-qualified automatic/parameter types outside subset',prior=at(18,22,file='bad.h'),mapped=True,gcc_status=0)
+actual=frontier.marked(words)
+reject('words-of',actual,frontier.reason,prior=at(17,22),raw=True,gcc_status=0)
+reject('words-crlf',actual,frontier.reason,prior=at(18,22,file='bad.h'),mapped=True,gcc_status=0)
 prior_if=words.replace(b'  if (!p) p = page',b'  if (!0) p = page',1)
 assert digest(prior_if)=='1a65ccc0ea0d42bdab0a2c151d2e7d2ab14d2505ec753647f1e70ce29530df98'
-reject('prior-if-derivative',label(prior_if,b'(const char *)p',1),'const-qualified automatic/parameter types outside subset',prior=at(17,22),raw=True,gcc_status=0)
+reject('prior-if-derivative',frontier.marked(prior_if),frontier.reason,prior=at(17,22),raw=True,gcc_status=0)
 site=b'p = page(name, "en", &n)'
 projected=words.replace(site,b'n = n + 0'.ljust(len(site)),1)
 assert digest(projected)=='29b39c821b5b22c49f496dac5b921a483c6e78dfd026d26be26d7c982acad08e'
-reject('previous-diagnostic-derivative',label(projected,b'(const char *)p',1),'const-qualified automatic/parameter types outside subset',prior=at(17,22),raw=True,gcc_status=0)
+reject('previous-diagnostic-derivative',frontier.marked(projected),frontier.reason,prior=at(17,22),raw=True,gcc_status=0)
 
 base=b'unsigned long f(unsigned char *q,unsigned long i){unsigned char *p=q; '
 rbase=base+b'return '
@@ -519,7 +519,7 @@ for epoch,edit in ((1700000001,True),(1700000003,False)):
     assert read(fixture,'unit.d')==make_dep and read(fixture,'local/word.h')==word_header
     assert read(fixture,'pressure.o')==blobs['pressure'] and read(fixture,'control.o')==hold
 record=dict(fixtures=len(rows),rejects=sum('error' in r for r in rows),tokens=pp_counts['word-route'],
-    untouchedWordHeader=digest(word_header),wordsOfFirst='20:52',mixedNativeLinks=36,nativeElfTypes={'dyn':18,'exec':18},
+    untouchedWordHeader=digest(word_header),wordsOfFirst=frontier.position,mixedNativeLinks=36,nativeElfTypes={'dyn':18,'exec':18},
     mappedHighLinks=6,wrongSignExit=65,wrongEffectExit=64,workerLinks=len(links),
     selectiveMake=True,sourceUbTrap=True,objects={k:digest(v) for k,v in blobs.items()},
     runtime=want.decode().strip(),highRuntime=want_high.decode().strip(),decoded=decoded)

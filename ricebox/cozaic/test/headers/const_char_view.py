@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Closed const-char views of existing automatic mutable byte bases."""
 import argparse
+import words_frontier as frontier
 from hashlib import sha256
 from itertools import product
 import json
@@ -213,9 +214,9 @@ assert counts['word-route']==935 and counts['prefix']==966
 
 cast=b'(const char *)p'
 assert words.count(cast)==1 and location(words,words.index(cast)+1)==(20,52)
-original=marked(words,cast,1)
-reject('words-of',original,const_error,gcc_status=0)
-reject('words-crlf',original,const_error,mapped=True,raw=False,gcc_status=0)
+original=frontier.marked(words)
+reject('words-of',original,frontier.reason,prior=at(20,52),gcc_status=0)
+reject('words-crlf',original,frontier.reason,prior=at(21,52,file='bad.h'),mapped=True,raw=False,gcc_status=0)
 hdr=b'typedef unsigned char u8; int seen(const char *); '
 h=hdr+b'int f(u8 *seed){u8 *p=seed; '
 end=b' return 0;}\n'
@@ -417,7 +418,7 @@ for epoch,change in ((1700000001,True),(1700000003,False)):
     assert read(md,'unit.o')==objects['word-route'] and read(md,'pressure.o')==objects['pressure']
     assert read(md,'word.h')==word
 record=dict(fixtures=len(rows),rejects=sum('error' in r for r in rows),tokens={k:counts[k] for k in ('word-route','prefix')},
-    untouchedWordHeader=digest(word),wordsOfFirst='20:52',mixedNativeLinks=36,nativeElfTypes={'dyn':18,'exec':18},
+    untouchedWordHeader=digest(word),wordsOfFirst=frontier.position,mixedNativeLinks=36,nativeElfTypes={'dyn':18,'exec':18},
     mappedHighLinks=6,wrongIdentityExit=45,workerLinks=len(links),selectiveMake=True,sourceUbTrap=True,
     objects={k:digest(v) for k,v in objects.items()},runtime=want.decode().strip(),
     highRuntime=want_high.decode().strip(),decoded=machine)

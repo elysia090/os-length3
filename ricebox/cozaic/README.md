@@ -252,6 +252,10 @@ python3 ricebox/cozaic/test/headers/const_char_view.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-const-char-view/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
   --results "$out/const-char-view"
+python3 ricebox/cozaic/test/headers/char_view_offset.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-char-view-offset/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --tokenizer /path/to/clang \
+  --results "$out/char-view-offset"
 python3 ricebox/cozaic/test/headers/ld64_copy.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-ld64-copy/cozaic \
   --ld32-baseline /path/to/pre-ld32-copy/cozaic \
@@ -304,6 +308,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   LOCAL_BYTE_INDEX_ORACLE_ARTIFACTS="$out/local-byte-index" \
   QWORD_POSTFIX_ORACLE_ARTIFACTS="$out/qword-postfix" \
   CONST_CHAR_VIEW_ORACLE_ARTIFACTS="$out/const-char-view" \
+  CHAR_VIEW_OFFSET_ORACLE_ARTIFACTS="$out/char-view-offset" \
   LD64_COPY_ORACLE_ARTIFACTS="$out/ld64-copy" \
   LP64_LONG_LONG_ORACLE_ARTIFACTS="$out/lp64-long-long" \
   LP64_UNARY_ORACLE_ARTIFACTS="$out/lp64-unary-sign" \

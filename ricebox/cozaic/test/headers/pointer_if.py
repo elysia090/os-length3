@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Closed mutable local null tests, exact predecessor fences, and typed ELF."""
 import argparse
+import words_frontier as frontier
 from collections import Counter
 from hashlib import sha256
 from itertools import product
@@ -251,10 +252,10 @@ assert blobs['direct']==blobs['quoted-crlf']==blobs['expanded-name']
 # pointer_assign.py separately archives the exact newer :12:35
 # failures on both of these bodies against the immediate predecessor.
 assert words.count(b'p[e]')==1
-reject('actual-words-of',words.replace(b'(const char *)p',b'(@const char *)p',1),'const-qualified automatic/parameter types outside subset',
+reject('actual-words-of',frontier.marked(words),frontier.reason,
        prior=at(12,9),raw=True,gcc_status=0)
 next_only=words.replace(b'  if (!p) p = page',b'  if (!0) p = page',1)
-reject('diagnostic-only-next-assignment',next_only.replace(b'(const char *)p',b'(@const char *)p',1),'const-qualified automatic/parameter types outside subset',
+reject('diagnostic-only-next-assignment',frontier.marked(next_only),frontier.reason,
        prior=at(12,35,assign),raw=True,gcc_status=0)
 for label,s,why,g in (
     ('whole-parenthesized',pre+b'if ((!p@)) return 1u; return 2u; }\n',integer,0),
@@ -446,7 +447,7 @@ for epoch,edit in ((1700000001,True),(1700000003,False)):
     assert read(fixture,'unit.d')==make_dep and read(fixture,'local/word.h')==word
     assert read(fixture,'pressure.o')==blobs['pressure'] and read(fixture,'control.o')==hold
 record=dict(fixtures=len(rows),rejects=sum('error' in r for r in rows),tokens=pp_counts['word-route'],
-    untouchedWordHeader=digest(word),wordsOfFirst='20:52',mixedNativeLinks=36,nativeElfTypes={'dyn':18,'exec':18},
+    untouchedWordHeader=digest(word),wordsOfFirst=frontier.position,mixedNativeLinks=36,nativeElfTypes={'dyn':18,'exec':18},
     mappedHighLinks=6,wrongWidthExit=73,wrongDemandExit=93,workerLinks=len(links),
     selectiveMake=True,sourceUbTrap=True,objects={k:digest(v) for k,v in blobs.items()},
     runtime=want.decode().strip(),highRuntime=want_high.decode().strip(),decoded=decoded)

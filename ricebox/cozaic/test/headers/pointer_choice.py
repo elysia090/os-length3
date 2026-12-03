@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Closed mutable-byte choice initializers, exact predecessor fences, and typed ELF."""
 import argparse
+import words_frontier as frontier
 from collections import Counter
 from hashlib import sha256
 from itertools import product
@@ -243,7 +244,7 @@ wrong=unit.replace(b'ja = mode;',b'ja = mode == 0;')
 assert wrong!=unit
 admit('wrong-selection',{'unit.c':wrong,**opts},prior=at(10,40),ref_obj=True)
 
-reject('actual-words-of',words.replace(b'(const char *)p',b'(@const char *)p',1),'const-qualified automatic/parameter types outside subset',
+reject('actual-words-of',frontier.marked(words),frontier.reason,
        prior=at(11,40),raw=True,gcc_status=0)
 for name,expr,args,status in (
     ('two-pointers',b'c ? s : v@',b'int c, unsigned char *s, unsigned char *v',0),
@@ -427,7 +428,7 @@ for epoch,edit in ((1700000001,True),(1700000003,False)):
     assert read(fixture,'unit.d')==make_dep and read(fixture,'local/word.h')==word
     assert read(fixture,'reverse.o')==blobs['reverse'] and read(fixture,'control.o')==hold
 record=dict(fixtures=len(rows),rejects=sum('error' in row for row in rows),tokens=pp_counts['word-route'],
-    untouchedWordHeader=digest(word),wordsOfFirst='20:52',mixedNativeLinks=36,workerLinks=len(links),
+    untouchedWordHeader=digest(word),wordsOfFirst=frontier.position,mixedNativeLinks=36,workerLinks=len(links),
     selectiveMake=True,wrongSelectionExit=31,wrongWideExit=33,payloadRankOriented=12,
     sourceUbTrap=True,objects={k:digest(v) for k,v in blobs.items()},runtime=want.decode().strip(),decoded=decoded)
 for n,v in (('manifest',rows),('native',record),('links',links),('raw',raw_rows)):

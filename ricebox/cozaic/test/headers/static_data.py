@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Scoped private dwords: source ordinals, GOT separation and typed mixed ELF."""
 import argparse
+import words_frontier as frontier
 import ctypes
 from hashlib import sha256
 from itertools import product
@@ -203,15 +204,15 @@ for n,s,reason,same,gstat,raw in (
 ):
     refused(n,s,reason,unchanged=same,gcc_status=gstat,raw=raw)
 # Keep the original source while it reaches the still-unsupported
-# const-char cast. Earlier declarations are
+# unsigned-long for-update. Earlier declarations are
 # replayed against their own predecessor in the corresponding gates.
 words=(b'typedef unsigned char u8; typedef unsigned int u32; typedef unsigned long u64;\n'
        b'static int ja;\nu8 *page(const char *, const char *, u64 *);\n'+
        b''.join(otter[34:38])+b'\n'+b''.join(otter[191:209])+
        b'\nu32 word_page_entry(int mode, const char *s, void (*callback)(const u8 *,u64,u32)) { ja=mode;return words_of(s,callback); }\n')
 assert sha(words)=='46d31e01a266e0d30f918189e3705d7e9121634e89dd397f018650c161d034ca'
-refused('words-of',words.decode().rstrip('\n').replace('(const char *)p','(@const char *)p',1),
-        'const-qualified automatic/parameter types outside subset',
+refused('words-of',frontier.marked(words).decode().rstrip('\n'),
+        frontier.reason,
         previous=f'unit.c:2:1: error: {legacy}\n'.encode(),gcc_status=0,raw=True)
 cap=''.join(f'static unsigned row{i};\n' for i in range(128))
 admitted('data-cap',{'unit.c':(cap+'static unsigned row127=4;\nstatic unsigned row127;\n'

@@ -1107,8 +1107,8 @@ static U32 call_arguments(Build*x,U32 site,U32 kind,U32 target,U32 result,
         need(')',"expected ) after arguments");
     }
     if(ac!=count){fail(tok[site].offset,"wrong number of call arguments");return 0;}
+    if(errmsg)return 0; /* Never allocate a call after operand/delimiter failure. */
     if(kind==A_CALLBACK){
-        if(errmsg)return 0;
         if(cur()!=';'){fail(tok[pos].offset,borrowed_callback_statement);return 0;}
     }
     const U32 n=leaf(kind,result,target);
@@ -1276,19 +1276,38 @@ static U32 char_byte(Build*x){
     }
     fail(tok[pos].offset,"unsupported or missing expression");return 0;
 }
-static int char_view_place(Build*x){
+static U32 char_view_argument(Build*x){
     const U32 at=pos;
-    /* Each match licenses the next token; the exact argument tail
-     * precedes name resolution. No inner value or offset is admitted.
-     * LOWER-BOUND.md, Closed const-char argument views. */
+    /* Test the whole argument before binding either name. A nonmatch
+     * must still be parsed at the opening parenthesis, including its
+     * original first diagnostic. LOWER-BOUND.md, Named char-view offsets. */
     if(tok[at+1].kind!=T_CONST||tok[at+2].kind!=T_CHAR||
-       tok[at+3].kind!='*'||tok[at+4].kind!=')'||tok[at+5].kind!=T_ID)return -1;
-    const U32 tail=tok[at+6].kind;
-    if(tail!=','&&tail!=')')return -1;
-    const int slot=varno(x,at+5);
-    if(slot<0||(U32)slot<x->f->nparam)return -1;
-    const Var *v=x->v+slot;
-    return v->ty==TY_PUCHAR&&v->mode==VAR_SCALAR?slot:-1;
+       tok[at+3].kind!='*'||tok[at+4].kind!=')'||tok[at+5].kind!=T_ID)goto other;
+    U32 end=at+6;
+    const int offset=tok[end].kind=='+';
+    if(offset){
+        if(tok[end+1].kind!=T_ID)goto other;
+        end+=2;
+    }
+    if(tok[end].kind!=','&&tok[end].kind!=')')goto other;
+    const int base=varno(x,at+5);
+    if(base<0||(U32)base<x->f->nparam||x->v[base].ty!=TY_PUCHAR||x->v[base].mode!=VAR_SCALAR)goto other;
+    if(!offset){pos=end;return leaf(A_VAR,TY_PCONST_CHAR,(U32)base);}
+    const int index=varno(x,end-1);
+    if(index<0||x->v[index].ty!=TY_ULONG||
+       (x->v[index].mode!=VAR_SCALAR&&x->v[index].mode!=VAR_READONLY))goto other;
+    pos=end;
+    /* Only two independent homes are needed. Reuse A_BYTE_OFFSET's
+     * full-width index load and add from the base home; no cast IR.
+     * An exhausted arena is a real failure, never a grammar retry. */
+    const U32 idx=allocast(A_VAR);
+    if(!idx)return 0;
+    ast[idx].ty=TY_ULONG;ast[idx].value=(U32)index;
+    const U32 n=allocast(A_BYTE_OFFSET);
+    if(n){ast[n].ty=TY_PCONST_CHAR;ast[n].value=(U32)base;ast[n].ast1=idx;}
+    return n;
+other:
+    return primary(x,0);
 }
 static U32 unary_in(Build*x,U32 context){
     if(++count_depth>LIM_DEPTH){fail(tok[pos].offset,"expression nesting too deep");--count_depth;return 0;}
@@ -1331,15 +1350,8 @@ static U32 unary_in(Build*x,U32 context){
         const U32 end=tok[pos+1].kind;
         if(context==TY_PCONST_CHAR&&(end==','||end==')'))n=leaf(A_STRING,TY_PCONST_CHAR,pos++);
         else fail(tok[pos].offset,outside_token);
-    }else if(k=='('&&context==TY_PCONST_CHAR){
-        const int slot=char_view_place(x);
-        if(slot<0)n=primary(x,0);
-        else{
-            /* Both nominal types already use the same full-width home.
-             * Only the visible positional argument receives the view. */
-            pos+=6;n=leaf(A_VAR,TY_PCONST_CHAR,(U32)slot);
-        }
-    }else n=primary(x,context==STATEMENT_ROOT);
+    }else if(k=='('&&context==TY_PCONST_CHAR)n=char_view_argument(x);
+    else n=primary(x,context==STATEMENT_ROOT);
     --count_depth;return n;
 }
 static U32 prec(U32 k){

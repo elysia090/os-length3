@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """A bare discarded unsigned-long increment through the existing fixed home."""
 import argparse
+import words_frontier as frontier
 from hashlib import sha256
 from itertools import product
 import json
@@ -223,15 +224,15 @@ admit('pressure',{'unit.c':pressure},prior=old_postfix(pressure))
 
 cast=b'(const char *)p'
 assert original.count(cast)==1 and location(original,original.index(cast)+1)==(20,52)
-same_source=marked(original,cast,1)
-reject('words-of',same_source,const_error,prior=at(17,38),gcc_status=0)
-reject('words-crlf',same_source,const_error,prior=at(18,38,file='bad.h'),mapped=True,raw=False,gcc_status=0)
+same_source=frontier.marked(original)
+reject('words-of',same_source,frontier.reason,prior=at(17,38),gcc_status=0)
+reject('words-crlf',same_source,frontier.reason,prior=at(18,38,file='bad.h'),mapped=True,raw=False,gcc_status=0)
 project=original.replace(b'p = page(name, "en", &n)',b'n = n + 0'.ljust(len(b'p = page(name, "en", &n)')),1)
 fallback=original.replace(b'  if (!p) p = page',b'  if (!0) p = page',1)
 assert digest(project)=='29b39c821b5b22c49f496dac5b921a483c6e78dfd026d26be26d7c982acad08e'
 assert digest(fallback)=='1a65ccc0ea0d42bdab0a2c151d2e7d2ab14d2505ec753647f1e70ce29530df98'
 for name,s in (('previous-diagnostic-derivative',project),('prior-if-derivative',fallback)):
-    reject(name,marked(s,cast,1),const_error,prior=at(17,38),gcc_status=0)
+    reject(name,frontier.marked(s),frontier.reason,prior=at(17,38),gcc_status=0)
 
 h=b'unsigned long f(unsigned long start){ unsigned long x=start; '
 end=b' return x; }\n'
@@ -418,7 +419,7 @@ for epoch,change in ((1700000001,True),(1700000003,False)):
     assert read(bdir,'pressure.o')==objects['pressure'] and read(bdir,'control.o')==objects['control']
     assert read(bdir,'local/word.h')==word
 record=dict(fixtures=len(rows),rejects=sum('error' in x for x in rows),tokens=counts['word-route'],
-    untouchedWordHeader=digest(word),wordsOfFirst='20:52',mixedNativeLinks=36,nativeElfTypes={'dyn':18,'exec':18},
+    untouchedWordHeader=digest(word),wordsOfFirst=frontier.position,mixedNativeLinks=36,nativeElfTypes={'dyn':18,'exec':18},
     wrongNarrowExit=61,wrongDoubleExit=61,workerLinks=len(links),selectiveMake=True,sourceUbTrap=True,
     objects={k:digest(v) for k,v in objects.items()},runtime=want.decode().strip(),decoded=machine)
 for name,x in (('manifest',rows),('native',record),('links',links),('raw',raw_rows)):

@@ -7770,3 +7770,72 @@ Wasm CODE rises 161108→161637 bytes with the same DATA, and the
 actual compiler includes the bounded char_view_place function.
 These are compiler bytecode/ELF facts, not additional target
 cast instructions or wall-time evidence.
+
+## Named char-view offsets
+
+At an ordinary, source-visible function's exact `const char *`
+argument allow `(const char *)base + index` immediately before its real
+comma or closing parenthesis. The nearest base must be an initialized,
+nonformal automatic `unsigned char *`; the nearest index must be an
+existing scalar `unsigned long` home (formals, typedefs and read-only
+scalar bindings included). No source spelling, function name, ABI
+position or Otter-specific shortcut. Integer literals and other ranks,
+grouped or computed indexes, nonlocal bases, dereference, returning or
+assigning a view, general pointer arithmetic and the later loop update
+are separate. The preceding **Closed const-char argument views**
+section records its own historical first refusal, not today's.
+
+**Compiler work.** The destination's type and visibility are already
+established. Keep the original opening token and first error on a
+nonmatch. Observe the five cast/name token kinds, then the tail; only
+a plus licenses the next identifier and then its delimiter. In a
+fixed, unindexed token stream, changing any required kind, the
+delimiter or the nearest binding to an excluded alternative changes
+the decision. A lexical prefix alone cannot decide it. Guard each
+lookahead with a preceding non-END match; do no symbol lookup until
+the complete tail matches. The plus path introduces exactly two more
+token-kind observations than the unoffset path. Use the existing
+nearest-name lookup once per necessary binding; the plain accepted
+case has one, no offset lookup. The existing name table can require
+scanning to a matching slot: *two traversals are not a universal lower
+bound*, and source-level counts are not CPU loads or elapsed time.
+There is no second lex/parse pass, new persistent table, conversion
+node, name copy or fallback emitter. From validated homes create one
+index leaf and one address node; current AST consumes both. Failures
+with no/one available node preserve the first capacity error and must
+not fall back to a different meaning or allocate a call around it.
+
+In the linked Clang 19 wasm32 compiler, `char_view_argument` has the
+eight guarded `i32.load16_u` token observations on a successful offset
+and two existing `varno` calls before checked AST allocation. GCC 14.2
+inlines the recognition into the native unary path. Compared with the
+preceding tree, native .text is 150287 → 150447 bytes, native executable
+size remains 206360 bytes; .rodata, .data and .bss are unchanged.
+Wasm CODE grows by 136 bytes; DATA is unchanged. Opcodes are not a
+count of V8 machine instructions or a wall-time bound.
+
+**Compiled operation, distinct from compiler work.** The cast preserves
+a supported LP64 pointer's address; a character step has stride one.
+This is not a proof of runtime bounds. For well-defined applications
+operate within a live byte array or use one-past only without
+dereference. Both operands are bare already-bound reads without
+intervening effects. Fix a valid offset and vary its base; then fix a
+base and vary a valid offset. A pointer identity observer distinguishes
+each pair, even with identical pointee bytes. In the existing uncached
+independent RBP-home model both observations are necessary.
+`mov rax,[rbp+index_disp32]; add rax,[rbp+base_disp32]` attains them:
+no pointee access, cast instruction, scale, temporary or relocation.
+The two disp32 instructions are 14 bytes *in this encoder*; disp8 homes
+or values already resident in registers can do better. This does not
+claim a shortest encoding, best possible register allocator or speedup.
+
+`test/headers/char_view_offset.py` pins GCC 16.2 musl and Make 4.4.1.
+Native/actual Chrome 142 (normal and Wasm trapping mode) match the
+exact objects, including high-address pointer identity, seventh-argument
+placement, read-only scalar offsets, both delimiters, shadowing, an
+edited source and exact refusal/owned-output behavior. The independent
+reference checks 17,810 defined prefix-at-offset cases; an off-by-one
+mutant fails. The unchanged Otter `words_of` now passes its cast at
+20:52 but stops at 20:38 (the `j++` for-update is parsed after the
+inline body); it still publishes no object. The synthetic adapter is
+not an implementation of all Otter, general C4 or general C17.

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Closed mutable byte-pointer rebinding, exact predecessor fences, and typed ELF."""
 import argparse
+import words_frontier as frontier
 from collections import Counter
 from hashlib import sha256
 from itertools import product
@@ -239,11 +240,10 @@ projected=words.replace(site,mask,1)
 assert digest(projected)=='29b39c821b5b22c49f496dac5b921a483c6e78dfd026d26be26d7c982acad08e'
 prior_if=words.replace(b'  if (!p) p = page',b'  if (!0) p = page',1)
 assert digest(prior_if)=='1a65ccc0ea0d42bdab0a2c151d2e7d2ab14d2505ec753647f1e70ce29530df98'
-const_char_cast='const-qualified automatic/parameter types outside subset'
-reject('words-of',mark(words,20,52),const_char_cast,prior=at(12,35),raw=True,gcc_status=0)
-reject('words-crlf',mark(words,20,52),const_char_cast,prior=at(13,35,file='bad.h'),mapped=True,gcc_status=0)
-reject('diagnostic-only-next',mark(projected,20,52),const_char_cast,prior=at(17,22,integer),raw=True,gcc_status=0)
-reject('prior-if-derivative',mark(prior_if,20,52),const_char_cast,prior=at(12,35),raw=True,gcc_status=0)
+reject('words-of',frontier.marked(words),frontier.reason,prior=at(12,35),raw=True,gcc_status=0)
+reject('words-crlf',frontier.marked(words),frontier.reason,prior=at(13,35,file='bad.h'),mapped=True,gcc_status=0)
+reject('diagnostic-only-next',frontier.marked(projected),frontier.reason,prior=at(17,22,integer),raw=True,gcc_status=0)
+reject('prior-if-derivative',frontier.marked(prior_if),frontier.reason,prior=at(12,35),raw=True,gcc_status=0)
 grammar='C keyword outside the implemented grammar'
 narrow='narrow integer types are supported only in scalar typedef declarations'
 typed=b'typedef unsigned char u8; unsigned char *f(unsigned char *q,unsigned char *r){unsigned char *p=q; '
@@ -503,7 +503,7 @@ for epoch,edit in ((1700000001,True),(1700000003,False)):
     assert read(fixture,'unit.d')==make_dep and read(fixture,'local/word.h')==word
     assert read(fixture,'pressure.o')==blobs['pressure'] and read(fixture,'control.o')==hold
 record=dict(fixtures=len(rows),rejects=sum('error' in r for r in rows),tokens=pp_counts['word-route'],
-    untouchedWordHeader=digest(word),wordsOfFirst='20:52',mixedNativeLinks=36,nativeElfTypes={'dyn':18,'exec':18},
+    untouchedWordHeader=digest(word),wordsOfFirst=frontier.position,mixedNativeLinks=36,nativeElfTypes={'dyn':18,'exec':18},
     mappedHighLinks=6,wrongStoreExit=21,wrongOrderExit=75,workerLinks=len(links),
     selectiveMake=True,sourceUbTrap=True,objects={k:digest(v) for k,v in blobs.items()},
     runtime=want.decode().strip(),highRuntime=want_high.decode().strip(),decoded=decoded)
