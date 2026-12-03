@@ -101,6 +101,7 @@ import {indexedTree} from './indexed-tree.ts';
 import type {ExecutableArtifact} from '../format/manifest.ts';
 import type {PublishedActivation} from '../format/activation.ts';
 import type {Index, PreparedExecutable} from './root-types.ts';
+import {ActivationMirror, type MirrorPut} from './activation-mirror.ts';
 import {WorkerLifetime} from './worker-lifetime.ts';
 import {canRunApart, rangeNow} from '../../sods/runtime/host.ts';
 import {ExecCommitError, Mirror, RemoteKernel, Vfs, keeper, linux, preparedLinux, PreparedLinuxError, provide, said, warmThreads, validConsoleWindow, captureExecutableSource,
@@ -151,7 +152,7 @@ type Posted =
   | {type: 'input'; bytes: Uint8Array}
   | {type: 'eof' | 'typing' | 'free' | 'warm' | 'retire'}
   | {type: 'interrupt'; sig?: number; flush?: number}
-  | {type: 'put'; path: string; what: Uint8Array | null | 'dir'}
+  | MirrorPut
   | {type: 'hot'; files: Program[]}
   | {type: 'executables'; generation: string; executables: PreparedExecutable[]}
   | {type: 'kept'; at: Kept['at']}
@@ -623,6 +624,11 @@ const due = (): void => { if (gatheredBytes && performance.now() - sentAt >= GAT
 
 let loadActivation: typeof loadPublishedActivation | undefined;
 let activation: AbortController | undefined;
+let startupMirror: ActivationMirror | null = null;
+function forgetStartupMirror() {
+  startupMirror?.close();
+  startupMirror = null;
+}
 let servingGuest = false;
 
 /** Each module-Worker entry selects its protocol before receiving input. */
@@ -654,15 +660,19 @@ async function receive(posted: Posted | ActivationStart): Promise<void> {
       }
       const {type: _type, activation: header, base: _base, ...foreground} = posted;
       ordinaryOverlays(foreground.files);
+      if (foreground.mirror) startupMirror = new ActivationMirror();
       const content = await loadActivation(header, base.href, canRunApart(), activation.signal);
+      activation.signal.throwIfAborted();
       lifetime.check();
       const result = await activated(content);
+      activation.signal.throwIfAborted();
       lifetime.check();
       data = {...foreground, type: 'start', profile: 'canonical-aot-v1', generation: content.generation};
       checkSelection(data, true);
       readied = Promise.resolve(result);
     } catch (error) {
-      if (lifetime.accepting) failed(error);
+      forgetStartupMirror();
+      if (lifetime.accepting && !activation.signal.aborted) failed(error);
       return;
     } finally { preparing.release(); }
   } else {
@@ -677,6 +687,7 @@ async function receive(posted: Posted | ActivationStart): Promise<void> {
     if (!lifetime.accepting) { self.postMessage({type: 'retiring', owners: lifetime.snapshot()}); return; }
     lifetime.freeze(); // Before callbacks, including synchronous message reentry.
     activation?.abort();
+    forgetStartupMirror();
     forgetTerminalResize();
     keep?.close(); // Detach late cache notifications; in-flight host reads may remain.
     clearTimeout(idle); clearTimeout(waking);
@@ -812,7 +823,16 @@ async function receive(posted: Posted | ActivationStart): Promise<void> {
       if (sent) nudge();
       return;
     }
-    if (data.type === 'put') { mirror?.put(data.path, data.what); return; }
+    if (data.type === 'put') {
+      if (!startupMirror) mirror?.put(data.path, data.what);
+      else try { startupMirror.offer(data); }
+      catch (error) {
+        forgetStartupMirror();
+        activation?.abort(error);
+        failed(error);
+      }
+      return;
+    }
     if (data.type === 'free') {
       const bytes = packRange?.held() ?? 0;
       packRange?.clear();
@@ -859,6 +879,7 @@ async function receive(posted: Posted | ActivationStart): Promise<void> {
       // Readied before, or now: then this start's files are those readied, put before the root.
       const before = readied !== null;
       const r = await ready(data);
+      activation?.signal.throwIfAborted();
       const {translate, tree: {vfs}, deployment} = r;
       lifetime.check();
       if (deployment && before) {
@@ -927,7 +948,8 @@ async function receive(posted: Posted | ActivationStart): Promise<void> {
       if (prepared && r.prepared && !deployment) followPrepared(r, prepared.attached);
       else if (legacyFiles) for (const f of legacyFiles) if (f.module) follow(k, vfs.file(f.path), f);
       if (data.mirror) {
-        const preparedMirror = new Mirror(vfs, data.mirror);
+        const preparedMirror = new Mirror(vfs, data.mirror, startupMirror?.drain(() => lifetime.check()));
+        startupMirror = null;
         // Construction walks mappings/loaders too; retirement must not be
         // followed by publishing a fresh Mirror or starting its kernel.
         lifetime.check();
@@ -937,6 +959,7 @@ async function receive(posted: Posted | ActivationStart): Promise<void> {
       k.start(run[0], run, [], '/');
       self.postMessage({type: 'threads', apart});
     } catch (e) {
+      forgetStartupMirror();
       failed(e);
       return;
     }
