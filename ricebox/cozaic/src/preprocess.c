@@ -926,7 +926,16 @@ static inline Directive directive(Frame*q,const U8*p,U32 a,U32 end,int unspliced
         miss.scan=sharp=space(p,next,end);
     }
     if(sharp==end)return miss;
-    const U32 name=space(p,sharp+1,end);
+    U32 name=space(p,sharp+1,end);
+    if(unspliced&&block_comment(p,name,end)){
+        const U32 first=closed_comment_tail(p,name,end);
+        if(first<end&&ident(p[first])){
+            /* Completed phase-3 trivia cannot join or be part of the
+             * name. The inactive scanner can start at the real token
+             * too, with the original physical diagnostic coordinates. */
+            name=miss.scan=first;
+        }
+    }
     U32 args=name;
     while(args<end&&(ident(p[args])||dec(p[args])))++args;
     return (Directive){sharp,name,args,miss.scan};

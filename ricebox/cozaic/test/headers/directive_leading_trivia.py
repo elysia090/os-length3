@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay the unspliced C1 directive-leading case and its publication guards."""
+"""Replay unspliced leading directive trivia and its publication guards."""
 import argparse
 from hashlib import sha256
 import json
@@ -66,10 +66,11 @@ int ftp_response(void){return -1;}
 #endif
 """
 prefix=b'\t/**/ /* #undef PRELIM */ '
+post=b'/**/ /* #define PRELIM 999 */ \t'
 driver=out/'driver.c'
 driver.write_bytes(b'int ftp_response(void);\nint main(void){return ftp_response()!=123;}\n')
 run([*ref,'-O2','-c',driver,'-o',out/'driver.o'],out)
-positives,controls,refusals=[],[],[]
+positives,controls,refusals,old_post_rejections=[],[],[],[]
 for label,end in (('lf',b'\n'),('crlf',b'\r\n')):
     work=out/label
     for name,unit,u_variant,h_variant in (
@@ -77,11 +78,22 @@ for label,end in (('lf',b'\n'),('crlf',b'\r\n')):
        ('header-two',plain,plain,header.replace(needle,prefix+needle)),
        ('root-include',plain,prefix+inc+body,header),
        ('active-and-skipped-groups',branch,re.sub(rb'^#(?!error)',prefix+b'#',branch,flags=re.M),header),
+       ('post-header',plain,plain,header.replace(needle,b'#'+post+needle[1:])),
+       ('post-root-include',plain,b'#'+post+inc[1:]+body,header),
+       ('post-both-sides',plain,prefix+b'#'+post+inc[1:]+body,header),
+       ('post-groups',branch,re.sub(rb'^#(?!error)',b'#'+post,branch,flags=re.M),header),
     ):
         clean=pair(work/(name+'-control'),unit,header,end)
         test=pair(work/name,u_variant,h_variant,end)
         baseline=pp(old,clean).stdout
         obj(old,clean)
+        if name.startswith('post-'):
+            before=pp(old,test,1)
+            rejected=obj(old,test,1)
+            assert not before.stdout and (before.stdout,before.stderr)==(rejected.stdout,rejected.stderr)
+            assert b': error: unsupported preprocessing directive' in before.stderr
+            assert not (test/'unit.o').exists() and not (test/'unit.d').exists()
+            old_post_rejections.append({'name':label+'-'+name,'diagnostic':before.stderr.decode().strip()})
         assert pp(cc,test).stdout==baseline
         obj(cc,test)
         assert same_artifacts(test)==same_artifacts(clean)
@@ -120,9 +132,14 @@ for label,end in (('lf',b'\n'),('crlf',b'\r\n')):
         ('after-open-comment',b'/* open\n*/ #define INERT 1\n'+plain),
         ('missing-close',plain+b'/* unfinished\n'),
         ('unproved-splice',prefix+b'#if 1 && '+bytes([92,10])+b' 1\n'+plain+b'#endif\n'),
+        ('post-unclosed',b'# /* open comment\n'+plain),
+        ('post-line-comment',b'# // nothing follows\n'+plain),
+        ('post-empty',b'# /**/ \n'+plain),
+        ('post-no-join',b'#d/**/efine UNUSED 1\n'+plain),
+        ('post-unproved-splice',b'#'+post+b'if 1 && '+bytes([92,10])+b' 1\n'+plain+b'#endif\n'),
     ):
         (d/'unit.c').write_bytes(data.replace(b'\n',end))
-        expect_pp=1 if name in ('missing-close','unproved-splice') else 0
+        expect_pp=0 if name in ('midline-sharp','after-open-comment') else 1
         before=pp(old,d,expect_pp);after=pp(cc,d,expect_pp)
         assert (before.stdout,before.stderr)==(after.stdout,after.stderr)
         if name=='midline-sharp':
@@ -133,17 +150,22 @@ for label,end in (('lf',b'\n'),('crlf',b'\r\n')):
     malformed=b'#if 1 + )\n#endif\n'
     (d/'unit.c').write_bytes(malformed.replace(b'\n',end))
     before=obj(old,d,1)
-    (d/'unit.c').write_bytes((prefix+malformed).replace(b'\n',end))
-    after=obj(cc,d,1)
     match=re.fullmatch(rb'unit.c:1:(\d+): error: (.*)\n',before.stderr)
-    assert match and after.stderr==f'unit.c:1:{int(match[1])+len(prefix)}: error: '.encode()+match[2]+b'\n'
-    assert not after.stdout and [stamp(f) for f in paths]==owned
-    refusals.append({'name':label+'-mapped-new-path','diagnostic':after.stderr.decode().strip()})
+    assert match
+    for name,bad,bias in (
+        ('mapped-new-path',prefix+malformed,len(prefix)),
+        ('mapped-marker-path',b'#'+post+malformed[1:],len(post)),
+    ):
+        (d/'unit.c').write_bytes(bad.replace(b'\n',end))
+        after=obj(cc,d,1)
+        assert after.stderr==f'unit.c:1:{int(match[1])+bias}: error: '.encode()+match[2]+b'\n'
+        assert not after.stdout and [stamp(f) for f in paths]==owned
+        refusals.append({'name':label+'-'+name,'diagnostic':after.stderr.decode().strip()})
     (d/'unit.c').write_bytes(plain.replace(b'\n',end))
     obj(cc,d)
     assert same_artifacts(d)==[x[0] for x in owned]
 
-report=dict(positives=positives,old_byte_exact=controls,refusals=refusals,
+report=dict(positives=positives,old_byte_exact=controls,refusals=refusals,old_post_rejections=old_post_rejections,
             prior_artifacts_held=True,restored=True,gcc_mixed_links=len(positives),gcc_reference_links=len(positives),
             header_sha=sha(header),scope='unspliced, initially outside a comment')
 (out/'manifest.json').write_text(json.dumps(report,indent=2)+'\n')

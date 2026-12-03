@@ -975,6 +975,34 @@ equivalent witnesses preserve typed objects and dependency bytes.
 Inactive groups, physical errors, midline hash tokens and prior-output
 reuse are verified independently.
 
+## Closed block trivia after a directive marker
+
+For the same unspliced physical-line scope, a closed block comment
+between the original sharp and an identifier is trivia, not part of the
+name. Scan only the initial block-comment chain with the existing
+same-line comment tail helper. Start the name at the first identifier
+byte after it; the existing name extent prevents joining a name across
+a comment. Keep the sharp's physical position for directive publication
+and the name and operands' original physical positions for diagnostics.
+
+Every token after the marker is either in a proved closed trivia span
+or begins at the returned cursor. A skipped directive can resume at
+that cursor: the markers and closed comments before it cannot change
+comment state or produce output in an inactive group. An admitted
+leading block-comment body is examined once in this classifier and is
+not copied into another logical source buffer. No persistent state or
+span is added. This is a bounded observation argument, not a wall-clock
+or instruction-count claim. Do not admit a new null directive, an open
+comment, a split name, comment-interior directives, or a new splice
+here; retain the existing checks outside the stated case.
+
+The leading-trivia test also replays actual typed arpa/ftp.h clients with
+post-marker comments in the header, before an include, on both sides
+of the marker, and in active and skipped conditional groups. Pinned
+GCC/musl observes the same preprocessing tokens and value on LF/CRLF.
+It checks previously unsupported compiled inputs, literal-state
+counterexamples, physical operand errors and prior-output retention.
+
 ## Continued conditional expressions on borrowed physical spans
 
 **Scope.** The actual pinned musl `locale.h`/`features.h`,
