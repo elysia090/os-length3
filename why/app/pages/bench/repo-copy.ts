@@ -1,7 +1,7 @@
 import {t} from '../../../text/i18n.ts';
 import {captureLocalRepo} from '../../../api/client.ts';
-import {base64, onChange, store, unbase64} from '../../../repo/repos.ts';
-import {LIMIT_BYTES, LIMIT_FILES, readRepoImage, repoPath} from '../../../repo/view.ts';
+import {LIMIT_BYTES, LIMIT_FILES, readRepoImage, repoPath, unbase64} from '../../../api/repo-view.ts';
+import {base64, onChange, store} from '../../../repo/repos.ts';
 import type {Change} from '../../../repo/repos.ts';
 
 // The repo in a browser's Prompt is the repo (terminal.ts): copied in for the shell as it starts, what the shell

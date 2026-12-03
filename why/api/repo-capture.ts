@@ -1,5 +1,5 @@
 import type {Answer} from './abi.ts';
-import {readRepoImage, unbase64, type Entry, type RepoImage} from '../repo/view.ts';
+import {readRepoImage, unbase64, type Entry, type RepoImage} from './repo-view.ts';
 
 /** A local version, comparable only within the issuing Core Worker's current volume and environment. Not a launch permit. */
 export interface RepoViewRevision {

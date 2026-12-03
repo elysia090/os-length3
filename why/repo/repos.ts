@@ -5,8 +5,7 @@
 import {core} from '../api/host.ts';
 import {home, onElsewhere} from '../api/client.ts';
 import shared from './templates.json' with {type: 'json'};
-import {inPieces, isGitName, unbase64, walkTree, type Entry} from './view.ts';
-export {inPieces, isGitName, unbase64, type Entry};
+import {isGitName, unbase64, walkTree, type Entry} from '../api/repo-view.ts';
 
 export interface RepoSummary {
   name: string;

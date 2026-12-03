@@ -5,7 +5,8 @@ import {cut, keepOut, LAND, nudge, paced, putAway, still} from '../../ui/glide.t
 import {t} from '../../../text/i18n.ts';
 import {complete, pathWord, Recall} from '../../../prompt/recall.ts';
 import {kindOf} from '../../../repo/text.ts';
-import {onChange, onRenamed, shownTree, store, type Entry} from '../../../repo/repos.ts';
+import type {Entry} from '../../../api/repo-view.ts';
+import {onChange, onRenamed, shownTree, store} from '../../../repo/repos.ts';
 import {boxMode, modeHint, modeMenu, modesNow, nextIssue, onBoxMode, pillWords, sendAs, sendInto, sendWord, setBoxMode, turn, type Mode} from './box-modes.ts';
 import type {Rises, ScreenState} from './screen.ts';
 import {agentSessionFor, Session, sessionFor, terminalFor} from './terminal.ts';
