@@ -116,9 +116,7 @@ with tempfile.TemporaryDirectory(prefix='cozaic-literal-') as t:
          b'unit.c:2:2: error: source must be non-NUL ASCII'),
         ({'unit.c': b'// \x80\n'}, b'unit.c:1:4: error: source must be non-NUL ASCII'),
         ({'unit.c': b'ok\rbad\n'}, b'unit.c:1:3: error: only LF or CRLF'),
-        ({'unit.c': b'int ignored\\ \t\nx;\n'}, b'unit.c:1:12: error: line splicing'),
-        ({'unit.c': b'// xx??/ trailing\n'}, b'unit.c:1:6: error: trigraph sequences'),
-        ({'unit.c': b'// comment\n/* never closed'}, b': error: unterminated block comment'),
+        ({'unit.c': b'// comment\n/* never closed'}, b'unit.c:2:1: error: unterminated block comment'),
         ({'unit.c': b'// keep\r\n   float not_allowed;\r\n'},
          b'unit.c:2:4: error: C keyword outside the implemented grammar'),
         ({'unit.c': b'#include "part/diag.h"\n', 'part/diag.h': b'// header\n   float nope;\n'},
@@ -136,7 +134,7 @@ with tempfile.TemporaryDirectory(prefix='cozaic-literal-') as t:
         (d/'keep.d').write_bytes(b'OLD-DEP')
         r = run([cozaic, *cmd], d, accepted=False, path='')
         assert not r.stdout and reason in r.stderr, (i, r)
-        if baseline:
+        if baseline and b'unterminated block comment' not in reason:
             old = run([baseline, *cmd], d, accepted=False, path='')
             assert (r.returncode, r.stderr) == (old.returncode, old.stderr), (i,r,old)
         assert (d/'keep.o').read_bytes() == b'OLD-OBJ'
@@ -182,14 +180,14 @@ with tempfile.TemporaryDirectory(prefix='cozaic-literal-') as t:
             (b'#define VALUE 33 /* first\n*/\n   float still_at_original_line;\n',
              b'part/tail.h:3:4: error: C keyword outside the implemented grammar',True),
             (b'#define VALUE 33 /* no close\n#include "must-not-read.h"\n',
-             b'part/tail.h:1:15: error: macro value must be a single integer',False),
+             b'part/tail.h:1:18: error: unterminated block comment',False),
         )
         for text, reason, gcc_accepts in controls:
             (d/'part/tail.h').write_bytes(text.replace(b'\n',line))
             bad=run([cozaic,'-c','unit.c','-MMD'],d,accepted=False,path='')
             assert not bad.stdout and reason in bad.stderr,(text,reason,bad.stderr)
             assert kept==[(d/f).read_bytes() for f in ('unit.o','unit.d')]
-            if baseline:
+            if baseline and b'unterminated block comment' not in reason:
                 prior=run([baseline,'-c','unit.c','-MMD'],d,accepted=False,path='')
                 assert (prior.returncode,prior.stdout,prior.stderr)==(bad.returncode,bad.stdout,bad.stderr)
                 assert kept==[(d/f).read_bytes() for f in ('unit.o','unit.d')]

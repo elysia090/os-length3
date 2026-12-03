@@ -128,9 +128,9 @@ driver.o: driver.c
     kept=[(w/f).read_bytes() for f in ('bad.o','bad.d')]
     # Each case is a complete root. Column counts are physical bytes.
     candidates=[
-        (b'#define F() foo\\ \nbar\n',1,16,'line splicing with trailing whitespace'),
-        (b'#define F() 0 /* comment \\\t\r\n comment */\r\n',1,26,'line splicing with trailing whitespace'),
-        (b'#define F() 0 // comment \\\n x\\ \ny\n',2,3,'line splicing with trailing whitespace'),
+        (b'#define F() foo\0 \nbar\n',1,16,'source must be non-NUL ASCII'),
+        (b'#define F() 0 /* comment \0\t\r\n comment */\r\n',1,26,'source must be non-NUL ASCII'),
+        (b'#define F() 0 // comment \\\n x\0 \ny\n',2,3,'source must be non-NUL ASCII'),
         (b'#define F(x) x \\\n',1,16,'requires a continued line'),
     ]
     negatives=[]
@@ -500,20 +500,26 @@ def check_body_refs(prior):
         accepted(label+'-masked-invalid-template',{entry:masked},text=b'ok',inline=True)
         quoted=physical(b'#define F(type) "'+seam+b'" /* '+seam+b' */\nF(7)\n')
         accepted(label+'-quote-and-comment',{entry:quoted},text=b'"type"',inline=True)
-        # Universal character names retain the existing ASCII-token behavior
-        # here. Compare to the same spelling with the physical cuts removed.
-        for name,ctx,body_ in (
-            ('right-adjacent',b'type',seam+b'\\u03B1'),
-            ('left-adjacent',b'u03B1type',b'\\u03B1'+seam),
-            ('right-spaced',b'type',seam+b' \\u03B1'),
-            ('left-spaced',b'type',b'\\u03B1 '+seam),
-            ('right-retained',b'type',seam+cut+b' + \\u03B1'),
-            ('left-retained',b'type',b'\\u03B1 +'+cut+b' '+seam),
-            ('left-hard',b'u03B1type',b'\\'+cut+b'u03B1'+seam),
-            ('right-hard',b'type',seam+cut+b'\\u03B1'),
+        # A UCN is part of the same identifier through any physical cut.
+        ucn=b'\\u03B1'
+        ucn_tokens=re.compile(rb'(?:[A-Za-z0-9_]|\\u03B1)+|\+')
+        for name,ctx,body_,text in (
+            ('right-adjacent',b'type',seam+ucn,b'type'+ucn),
+            ('left-adjacent',b'u03B1type',ucn+seam,ucn+b'type'),
+            ('right-spaced',b'type',seam+b' '+ucn,b'7 '+ucn),
+            ('left-spaced',b'type',ucn+b' '+seam,ucn+b' 7'),
+            ('right-retained',b'type',seam+cut+b' + '+ucn,b'7 + '+ucn),
+            ('left-retained',b'type',ucn+b' +'+cut+b' '+seam,ucn+b' + 7'),
+            ('left-hard',b'u03B1type',b'\\'+cut+b'u03B1'+seam,ucn+b'type'),
+            ('right-hard',b'type',seam+cut+ucn,b'type'+ucn),
         ):
             data=physical(b'#define F('+ctx+b') '+body_+b'\nF(7)\n')
-            accepted(label+'-ucn-'+name,{entry:data},inline=True,match_gcc=False)
+            w=accepted(label+'-ucn-'+name,{entry:data},match_gcc=False)
+            actual=(w/'unit.i').read_bytes()
+            oracle=run([*ref,*pp_flags],w).stdout
+            oracle=re.sub(rb'\\(?:u03b1|U000003b1)|\xce\xb1',lambda _:ucn,oracle,flags=re.I)
+            assert ucn_tokens.findall(actual)==ucn_tokens.findall(oracle)==ucn_tokens.findall(text), (
+                name,actual,oracle,text)
         for name,body_ in (('raw-left',b'\xce\xb1'+seam),('raw-right',seam+b'\xce\xb1')):
             data=physical(b'#define F(type) '+body_+b'\n')
             rejected(label+'-utf8-'+name,{entry:data},entry,data.index(b'\xce'),

@@ -74,7 +74,7 @@ static const char *integer(const U8 *p,U32 *stop,U32 end,Value *value){
     const PpIntegerSuffix suffix=pp_integer_suffix(p,a,end,1);
     a=suffix.end;
     int uns=suffix.uns;
-    if(a<end&&pp_number_tail(p[a-1],p[a]))
+    if(pp_number_step(p,a,end))
         return "invalid conditional integer token";
     if(bits>=HIGH&&!uns){
         if(base==10)return "decimal conditional integer exceeds intmax_t without U";
@@ -143,17 +143,10 @@ static const char *character(Expr *e,U32 quote,int wide){
     }
 }
 static U32 condition_space(Expr *e,U32 a){
-    const U8 *p=e->p;
-    const U32 end=e->end;
-    for(;;){
-        a=space(p,a,end);
-        if(!block_comment(p,a,end))break;
-        const U32 next=comment_end(p,a,end);
-        if(!next){
-            e->at=a;e->error="block comment must close on the same preprocessing condition line";
-            return end;
-        }
-        a=next;
+    a=pp_trivia_end(e->p,a,e->end);
+    if(block_comment(e->p,a,e->end)){
+        e->at=a;e->error="unterminated block comment in preprocessing condition";
+        return e->end;
     }
     return a;
 }
@@ -164,7 +157,7 @@ static void scan(Expr *e){
         U32 a=condition_space(e,e->next),end=e->end;
         if(e->error){e->token=END;return;}
         e->at=a;
-        if(a==end||line_comment(p,a,end)){
+        if(a==end){
             e->next=end;e->token=END;return;
         }
         U32 c=p[a],other,extra=0;
@@ -180,8 +173,9 @@ static void scan(Expr *e){
             e->error=character(e,a+wide,wide);
             return;
         }
-        if(ident(c)){
-            e->next=name_end(p,a,end);
+        const U32 name=name_end(p,a,end);
+        if(name!=a){
+            e->next=name;
             const U32 n=e->next-a;
             if(n==1&&(c=='u'||c=='U')&&e->next<end&&p[e->next]=='\''){
                 e->error="u/U-prefixed character constants in preprocessing conditions are unsupported";

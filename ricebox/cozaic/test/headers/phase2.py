@@ -168,8 +168,8 @@ with tempfile.TemporaryDirectory(prefix='cozaic-phase2-') as scratch:
     for name, value, file, line, col, reason in [
         ('largest', b'\\\n'*65532+b'#error \n', root_name, 65533, 2, 'unsupported preprocessing directive'),
         ('block-edges', block_edges, root_name, 5, 3, 'C keyword outside the implemented grammar'),
-        ('physical-first', b'#include "missing.h"\n\\\r\nx\\ \t\n', root_name, 3, 2,
-         'line splicing with trailing whitespace is not supported'),
+        ('physical-first', b'#include "missing.h"\n\\\r\nx\0\n', root_name, 3, 2,
+         'source must be non-NUL ASCII'),
         ('dangling', b'#include "missing.h"\n\\\n', root_name, 2, 1,
          'line splicing requires a continued line'),
         ('mapped-header', b'#include "local/value.h"\n', header, 2, 3,

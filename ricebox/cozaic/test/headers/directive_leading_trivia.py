@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay unspliced leading directive trivia and its publication guards."""
+"""Replay leading directive trivia and its publication guards."""
 import argparse
 from hashlib import sha256
 import json
@@ -70,7 +70,7 @@ post=b'/**/ /* #define PRELIM 999 */ \t'
 driver=out/'driver.c'
 driver.write_bytes(b'int ftp_response(void);\nint main(void){return ftp_response()!=123;}\n')
 run([*ref,'-O2','-c',driver,'-o',out/'driver.o'],out)
-positives,controls,refusals,old_post_rejections=[],[],[],[]
+positives,controls,phase_cases,refusals,old_post_rejections=[],[],[],[],[]
 for label,end in (('lf',b'\n'),('crlf',b'\r\n')):
     work=out/label
     for name,unit,u_variant,h_variant in (
@@ -128,24 +128,38 @@ for label,end in (('lf',b'\n'),('crlf',b'\r\n')):
     paths=[d/f for f in ('unit.o','unit.d')]
     owned=[stamp(f) for f in paths]
     for name,data in (
-        ('midline-sharp',inc+b'int before(void){return PRELIM;} /* comment */ #undef PRELIM\n'+body),
         ('after-open-comment',b'/* open\n*/ #define INERT 1\n'+plain),
-        ('missing-close',plain+b'/* unfinished\n'),
-        ('unproved-splice',prefix+b'#if 1 && '+bytes([92,10])+b' 1\n'+plain+b'#endif\n'),
-        ('post-unclosed',b'# /* open comment\n'+plain),
+        ('leading-splice',prefix+b'#if 1 && '+bytes([92,10])+b' 1\n'+plain+b'#endif\n'),
         ('post-line-comment',b'# // nothing follows\n'+plain),
         ('post-empty',b'# /**/ \n'+plain),
+        ('post-splice',b'#'+post+b'if 1 && '+bytes([92,10])+b' 1\n'+plain+b'#endif\n'),
+    ):
+        ok=pair(work/name,data,header,end)
+        assert tokens(pp(cc,ok).stdout)==tokens(run([*ref,'-E','-P','unit.c'],ok).stdout)
+        obj(cc,ok)
+        assert same_artifacts(ok)==[entry[0] for entry in owned]
+        phase_cases.append(label+'-'+name)
+    for name,data in (
+        ('midline-sharp',inc+b'int before(void){return PRELIM;} /* comment */ #undef PRELIM\n'+body),
+        ('missing-close',plain+b'/* unfinished\n'),
+        ('post-unclosed',b'# /* open comment\n'+plain),
         ('post-no-join',b'#d/**/efine UNUSED 1\n'+plain),
-        ('post-unproved-splice',b'#'+post+b'if 1 && '+bytes([92,10])+b' 1\n'+plain+b'#endif\n'),
     ):
         (d/'unit.c').write_bytes(data.replace(b'\n',end))
-        expect_pp=0 if name in ('midline-sharp','after-open-comment') else 1
+        expect_pp=0 if name=='midline-sharp' else 1
         before=pp(old,d,expect_pp);after=pp(cc,d,expect_pp)
-        assert (before.stdout,before.stderr)==(after.stdout,after.stderr)
+        if name.endswith(('close','unclosed')):
+            at=data.rindex(b'/*')
+            line,col=data[:at].count(b'\n')+1,at-data.rfind(b'\n',0,at)
+            assert after.stderr==f'unit.c:{line}:{col}: error: unterminated block comment in source file\n'.encode()
+        else:
+            assert (before.stdout,before.stderr)==(after.stdout,after.stderr)
         if name=='midline-sharp':
             assert b'#undef 1' in after.stdout and b'return 1*100+2*10+3;' in after.stdout
         before=obj(old,d,1);after=obj(cc,d,1)
-        assert not after.stdout and before.stderr==after.stderr and [stamp(f) for f in paths]==owned
+        assert not after.stdout and [stamp(f) for f in paths]==owned
+        if not name.endswith(('close','unclosed')):
+            assert before.stderr==after.stderr
         refusals.append({'name':label+'-'+name,'diagnostic':after.stderr.decode().strip()})
     malformed=b'#if 1 + )\n#endif\n'
     (d/'unit.c').write_bytes(malformed.replace(b'\n',end))
@@ -166,7 +180,8 @@ for label,end in (('lf',b'\n'),('crlf',b'\r\n')):
     assert same_artifacts(d)==[x[0] for x in owned]
 
 report=dict(positives=positives,old_byte_exact=controls,refusals=refusals,old_post_rejections=old_post_rejections,
+            phase_cases=phase_cases,
             prior_artifacts_held=True,restored=True,gcc_mixed_links=len(positives),gcc_reference_links=len(positives),
-            header_sha=sha(header),scope='unspliced, initially outside a comment')
+            header_sha=sha(header),scope='directive tokens with phase-2 and phase-3 trivia')
 (out/'manifest.json').write_text(json.dumps(report,indent=2)+'\n')
 print(json.dumps(report))

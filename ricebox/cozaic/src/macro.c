@@ -104,7 +104,7 @@ static int variadic(const Function *f){return (f->signature&VARIADIC)!=0;}
 static U32 argument_slots(const Function *f){return named_count(f)+variadic(f);}
 int pp_macro_open(const U8 *p,U32 a,U32 end,U32 limit,U32 *open){
     /* A bare identifier continues to be ordinary C. We still distinguish
-     * an opening token over a physical line break instead of silently
+     * an opening token over a logical line break instead of silently
      * changing a valid but not yet supported CPP invocation into a call. */
     a=space(p,a,end);
     while(a<limit){
@@ -125,15 +125,9 @@ int pp_macro_open(const U8 *p,U32 a,U32 end,U32 limit,U32 *open){
 }
 static int raw_token(Context *c,const U8*p,U32*pos,U32 end,Token*out){
     const U32 start=*pos;
-    U32 a=start;
-    for(;;){
-        a=space(p,a,end);
-        if(a==end||line_comment(p,a,end)){*pos=end;return 0;}
-        if(!block_comment(p,a,end))break;
-        const U32 stop=comment_end(p,a,end);
-        if(!stop){fail(c,a,"multiline comment inside a macro expansion is unsupported");return 0;}
-        a=stop;
-    }
+    const U32 a=pp_trivia_end(p,start,end);
+    if(a==end){*pos=end;return 0;}
+    if(block_comment(p,a,end)){fail(c,a,"unterminated comment in macro tokens");return 0;}
     const PpAtom atom=pp_raw_atom(p,a,end);
     const U32 stop=atom.kind==PP_ATOM_QUOTE?quoted_end(p,atom.end,end,0):atom.end;
     if(!stop){fail(c,a,"unterminated literal in macro tokens");return 0;}
@@ -367,13 +361,15 @@ static int boundary(Context*c,Token t){
 }
 static int needs_gap(Token a,Token b){
     const U32 u=a.text[a.length-1],v=b.kind==STRINGIFIED?'"':b.text[0];
+    const int ucn=b.kind==IDENTIFIER&&v=='\\';
     if(a.kind==IDENTIFIER){
-        return ident(v)||dec(v)||
+        return ident(v)||dec(v)||ucn||
                ((v=='"'||v=='\'')&&literal_prefix(a.text,a.length,(U8)v));
     }
-    if(a.kind==NUMBER)return pp_number_tail(u,v);
+    if(a.kind==NUMBER)return pp_number_tail(u,v)||ucn;
     if(a.kind!=PUNCT)return 0;
     if(a.length==1&&u=='.'&&(dec(v)||v=='.'))return 1; /* decimal or ellipsis */
+    if(a.length==1&&u=='\\'&&b.kind==IDENTIFIER&&pp_ucn_suffix_size(b.text,0,b.length))return 1;
     if(b.kind!=PUNCT)return 0;
     if(a.length==1&&u=='/'&&(v=='*'||v=='/'))return 1;
     if(a.length==2&&a.text[0]=='%'&&u==':'&&v=='%')return 1; /* %:%: */

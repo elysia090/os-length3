@@ -35,12 +35,40 @@ static inline int pp_operator_tail(U32 c,U32 d){
     return (d=='='&&c!='~')||(d==c&&(c=='&'||c=='|'));
 }
 static inline int name_byte(U32 c){return ident(c)||dec(c);}
+/* Recognize the source spelling of a universal character name. Its
+ * meaning and admissibility belong to the consuming token context. */
+static inline U32 pp_ucn_suffix_size(const U8*p,U32 a,U32 end){
+    if(end-a<5)return 0;
+    const U32 kind=p[a],n=kind=='u'?5:kind=='U'?9:0;
+    if(!n||end-a<n)return 0;
+    for(U32 i=1;i<n;++i){
+        const U32 c=p[a+i];
+        if(!dec(c)&&(c|32u)-'a'>5u)return 0;
+    }
+    return n;
+}
+static inline U32 pp_ucn_size(const U8*p,U32 a,U32 end){
+    if(end-a<6||p[a]!='\\')return 0;
+    const U32 n=pp_ucn_suffix_size(p,a+1,end);
+    return n?n+1:0;
+}
 static inline U32 name_tail(const U8*p,U32 a,U32 end){
-    while(a<end&&name_byte(p[a]))++a;
+    while(a<end){
+        if(name_byte(p[a])){++a;continue;}
+        const U32 n=pp_ucn_size(p,a,end);
+        if(!n)break;
+        a+=n;
+    }
     return a;
 }
 static inline U32 name_end(const U8*p,U32 a,U32 end){
-    return a<end&&ident(p[a])?name_tail(p,a+1,end):a;
+    if(a==end)return a;
+    const U32 n=ident(p[a])?1:pp_ucn_size(p,a,end);
+    return n?name_tail(p,a+n,end):a;
+}
+static inline U32 pp_number_step(const U8*p,U32 a,U32 end){
+    if(a==end)return 0;
+    return pp_number_tail(p[a-1],p[a])?1:pp_ucn_size(p,a,end);
 }
 static inline int pp_reserved_name(const U8 *p,U32 n){
     return n>1&&p[0]=='_'&&(p[1]=='_'||(U32)p[1]-'A'<=25u);
@@ -76,16 +104,26 @@ typedef struct { U32 end; enum PpAtomKind kind; } PpAtom;
  * and diagnostic policy. Other atoms give a token end. */
 static inline PpAtom pp_raw_atom(const U8 *p,U32 a,U32 end){
     const U32 ch=p[a];
-    if(ident(ch)){
+    if(ident(ch)||ch=='\\'){
         const U32 stop=name_end(p,a,end);
-        if(stop<end&&(p[stop]=='\''||p[stop]=='"')&&literal_prefix(p+a,stop-a,p[stop]))
-            return (PpAtom){stop,PP_ATOM_QUOTE};
-        return (PpAtom){stop,PP_ATOM_NAME};
+        if(stop!=a){
+            if(stop<end&&(p[stop]=='\''||p[stop]=='"')&&literal_prefix(p+a,stop-a,p[stop]))
+                return (PpAtom){stop,PP_ATOM_QUOTE};
+            return (PpAtom){stop,PP_ATOM_NAME};
+        }
     }
     if(ch=='"'||ch=='\'')return (PpAtom){a,PP_ATOM_QUOTE};
     if(dec(ch)||(ch=='.'&&a+1<end&&dec(p[a+1]))){
-        U32 stop=a+1;
-        while(stop<end&&pp_number_tail(p[stop-1],p[stop]))++stop;
+        U32 stop=a+1,prior=ch;
+        while(stop<end){
+            const U32 c=p[stop];
+            if(pp_number_tail(prior,c)){prior=c;++stop;continue;}
+            const U32 n=pp_ucn_size(p,stop,end);
+            if(!n)break;
+            stop+=n;
+            /* A hex byte inside the UCN spelling is not an exponent marker. */
+            prior=0;
+        }
         return (PpAtom){stop,PP_ATOM_NUMBER};
     }
     return (PpAtom){a+pp_punct_size(p,a,end),PP_ATOM_PUNCT};
@@ -98,8 +136,11 @@ static inline U32 quoted_end(const U8*p,U32 a,U32 end,int plain){
     while(a<end){
         const U32 c=p[a++];
         if(c==q)return a;
-        if(plain&&(c-0x20u>0x5eu||c=='\\'))return 0;
-        if(!plain&&c=='\\'&&a<end)++a;
+        if(c=='\n'||(plain&&(c-0x20u>0x5eu||c=='\\')))return 0;
+        if(!plain&&c=='\\'&&a<end){
+            if(p[a]=='\n')return 0;
+            ++a;
+        }
     }
     return 0;
 }
@@ -120,6 +161,18 @@ static inline U32 comment_end(const U8*p,U32 at,U32 end){
         star=c=='*';
     }
     return 0;
+}
+/* A comment is a gap even when its spelling contains newlines. The
+ * caller supplies an extent ending outside comments and string tokens. */
+static inline U32 pp_trivia_end(const U8*p,U32 a,U32 end){
+    for(;;){
+        a=space(p,a,end);
+        if(!block_comment(p,a,end))break;
+        const U32 next=comment_end(p,a,end);
+        if(!next)break;
+        a=next;
+    }
+    return line_comment(p,a,end)?end:a;
 }
 /* Only __VA_ARGS__ in a variadic replacement is admitted. __VA_OPT__
  * needs a separate C23 contract; do not leave it as an ordinary token. */

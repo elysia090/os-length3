@@ -123,6 +123,9 @@ python3 ricebox/cozaic/test/headers/macro_splices.py \
 python3 ricebox/cozaic/test/headers/phase2.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-phase2/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/phase2"
+python3 ricebox/cozaic/test/headers/source_phases.py \
+  --compiler "$out/bin/cozaic" --baseline /path/to/pre-source-phases/cozaic \
+  --reference-root /path/to/unpacked/ricebox/root --results "$out/source-phases"
 python3 ricebox/cozaic/test/headers/lp64_transport.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --typedef-baseline /path/to/pre-scalar-typedefs/cozaic \
@@ -277,6 +280,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   CPIO_ORACLE_ARTIFACTS="$out/cpio" \
   SPLICE_ORACLE_ARTIFACTS="$out/macro-splices" \
   PHASE2_ORACLE_ARTIFACTS="$out/phase2" \
+  SOURCE_PHASE_ORACLE_ARTIFACTS="$out/source-phases" \
   FORMAL_JOIN_ARTIFACTS="$out/macro-splices/formal-joins" \
   BODY_JOIN_ARTIFACTS="$out/macro-splices/body-joins" \
   CONDITIONAL_JOIN_ARTIFACTS="$out/conditional-joins" \
@@ -367,9 +371,8 @@ An empty file is present; provider, path, and capacity errors do not
 trigger a retry. There is no directory search beyond these bounds,
 system-header classification, or implicit path. Without `-I`, angle
 includes are still refused.
-After a valid literal include name, the suffix may contain horizontal
-space, closed block comments on that same logical line, and the
-optional line comment. The suffix must end before the next logical line.
+A literal include name can follow spaces and block comments. Its suffix
+may contain spaces, block comments, and a final line comment.
 
 The browser test Worker accepts optional `includeRoot: "inc"` for the
 same logical project root in its supplied file map. The shared native
@@ -761,17 +764,11 @@ profile. Direct call, assignment and conditional-expression results
 are outside this cast corridor, as are pointer, wider, void and
 aggregate conversions and scalar compound literals.
 The shared preprocessor accepts nested quoted headers rooted beside the
-source, `#pragma once`, and bounded object-like macros. `#else`, `#endif`
-and source definitions of one integer or byte character token accept
-closed block comments at the end of the same logical line. A comment
-does not join tokens, change conditional state or become part of the
-replacement. Only the tail of a source definition of one integer may
-cross logical lines inside a block comment. The comment must close
-in the same file; its closing line must end in trivia, and parsing
-resumes on the following logical line. This admits the complete
-pinned `linux/elf-em.h` constants, without changing the x86-64 target.
-A block comment spanning logical lines is accepted in ordinary source
-or in this integer-macro tail position.
+source, `#pragma once`, and bounded object-like macros. A complete block
+comment is a whitespace separator in ordinary source, directive operands
+and macro definitions or invocations. Its internal newlines are consumed
+with the comment. A `//` comment extends up to the next newline after
+splicing.
 A replacement
 can be empty, one integer spelling of at most 15 bytes or, in a
 source `#define`, one identifier of at most 63 bytes, one unprefixed
@@ -812,7 +809,7 @@ be one nonempty integer spelling or an ordinary unbound identifier.
 The latter survives as a token in ordinary preprocessing and is zero
 in a condition. Empty, operator, quoted, function, grouped and
 recursive name terminals, other operators, repeated signs, nested
-parentheses, interior comments and grouped command-line
+parentheses and grouped command-line
 macros remain outside this lane. Definition, `defined`, and raw
 `#`/`##` do not resolve these names. A rejected named expansion may
 leave a progressive prefix observable to raw `pp_size`, but it
@@ -825,8 +822,7 @@ unbound name, including through a current alias. Unsupported terminals
 reject only on use; the fixed trailing string makes the replacement
 invalid in a condition. This preserves raw and forwarded spellings,
 including necessary token separation, without composing a C string.
-No interior comments, nested lists or new `-D` spelling
-are accepted here.
+The span contains one identifier and one string preprocessing token.
 A source definition
 can also contain exactly one of the eleven C11 `<iso646.h>` operator
 spellings: `&`, `|`, `^`, `~`, `!`, `&&`, `||`, `!=`, `&=`, `|=`, or `^=`.
@@ -855,7 +851,7 @@ creates a new token for rescan.
 The table holds at most 256 simultaneous bindings, including explicit
 native seeds and source definitions. The CLI still accepts at most
 128 `-D` or `-U` options. A source name borrows bytes from the current
-translation unit's input arena after line splicing. A command-line name borrows
+translation unit's input arena after trigraph conversion and line splicing. A command-line name borrows
 the CLI's original argument bytes, not its normalized scratch buffer.
 The complete pinned musl `bits/errno.h` constant table, including all
 three aliases, works as a quoted file. This does not add system-header
@@ -865,23 +861,24 @@ and `#endif` work. `#if`, `#ifdef` and `#ifndef` nest up to 64
 groups per file. They admit `#elif` before a single optional `#else`.
 After a branch succeeds, later tests in that group are not evaluated;
 nested tests under an inactive arm are also ignored. Groups never
-extend into an included file. Directive markers may follow horizontal
-space or closed block comments at the start of a logical line. Closed
-block comments may also follow the marker before the directive name.
-`#if` and `#elif` accept block comments as token separators on
-the same logical line, including inside `defined`. A `//` comment
-covers the remaining logical line.
+extend into an included file. A directive starts at the first token of
+its preprocessing line. Either `#` or `%:` can introduce the directive,
+and comments may precede or follow the marker. A bare marker followed
+by trivia is a null directive.
 
 Each root or included file is validated before it can request another
-include. The preprocessor removes exact backslash-LF and backslash-CRLF
-pairs before recognizing comments, directives, and preprocessing tokens,
-following the ordering in C17 §5.1.1.2. A splice can join identifiers,
-numbers, punctuators, literal contents and comment delimiters in ordinary
-source and in supported directives. Diagnostics and Worker source locations
-refer to the original physical file, line and byte column. File limits count
-the physical input bytes. The input profile rejects non-ASCII bytes, NUL,
-lone CR, intact trigraphs, a terminal splice, and backslashes with trailing
-horizontal whitespace before an LF or CRLF.
+include. The preprocessor translates all nine C17 trigraphs and removes
+backslash-LF or backslash-CRLF pairs, including pairs whose backslash came
+from a trigraph. It then recognizes comments and finds the longest
+preprocessing token at each token boundary. A splice can join identifiers,
+preprocessing numbers, punctuators, literal contents and comment
+delimiters. The scanner preserves the source spelling of universal
+character names within identifiers and preprocessing numbers. Diagnostics
+and Worker source locations refer to the original physical file, line and
+byte column. File limits count physical input bytes. This input profile
+uses ASCII with LF or CRLF. It diagnoses NUL, other byte encodings, lone
+CR, terminal splices, and unclosed block comments. The driver accepts an
+ordinary final line at EOF.
 
 The full pinned `event2/keyvalq_struct.h` preprocesses. Code generation
 for its pointer-and-structure declarations remains outside the current
@@ -935,7 +932,8 @@ once, substitutes its tokens, and rescans the result.
 This includes calls formed by putting a function-name argument before
 parentheses in the replacement. Self-references are left unexpanded in
 their disabled contexts; a copied disabled token stays ineligible.
-The admitted definitions and invocations fit on one logical line.
+The admitted definitions and invocations fit within one preprocessing
+line, which can contain block comments spanning several physical lines.
 Repeated definitions must be byte-identical after the name in the
 logical source. Function
 macros can be tested for presence but not called in the `#if` grammar or

@@ -301,22 +301,24 @@ for label,eol in [('lf',b'\n'),('crlf',b'\r\n')]:
         _,x=row(n+'-eof',eof,include=config)
         tail_twin(x['name'],eof,'unit.c',b'/**/',opts=opts)
         err='invalid quoted include path' if config is None else 'invalid angle include path'
-        for suffix,tail,oracle_ok in (
-                ('junk',b'/* allowed */ extra\n',False),('unclosed',b'/* open\n',False),
-                ('multiline',b'/* open\n close */\n',True),('exposed-quote',b'/* " */ "junk"\n',False)):
+        for suffix,tail,reason in (
+                ('junk',b'/* allowed */ extra\n',err),
+                ('unclosed',b'/* open\n','unterminated block comment in source file'),
+                ('exposed-quote',b'/* " */ "junk"\n',err)):
             data=physical({'unit.c':prefix+tail,path:leaf})
-            row(n+'-'+suffix,data,include=config,error=err)
-            g=run([*ref,*opts,'-E','-P','unit.c'],out/(n+'-'+suffix),status=0 if oracle_ok else 1)
-            if not oracle_ok:assert g.stderr
+            row(n+'-'+suffix,data,include=config,error=reason)
+            assert run([*ref,*opts,'-E','-P','unit.c'],out/(n+'-'+suffix),status=1).stderr
+        multiline=physical({'unit.c':prefix+b'/* open\n close */\n'+scalar,path:leaf})
+        row(n+'-multiline',multiline,include=config,value=17)
         miss=physical({'unit.c':prefix+b'/* valid */\n'})
         reason='open local source' if config is None else 'included file was not found'
         w,x=row(n+'-missing',miss,include=config,error=reason,
                 worker_error={'file':'unit.c','line':1,'column':1,'reason':'missing supplied file: x.h'} if config is None else None)
         tail_twin(x['name'],miss,'unit.c',b'/* valid */',opts=opts,error=reason)
     # Whole-file lexical preflight still precedes provider I/O.
-    unsafe=b'#include "missing.h"\n#include "x.h" /* A '+bytes([92])+b' \n B */\n'
-    row('tail-'+label+'-raw-splice',physical({'unit.c':unsafe}),error=
-        'line splicing with trailing whitespace is not supported',site=('unit.c',2,21))
+    unsafe=b'#include "missing.h"\n#include "x.h" /* A \0\n B */\n'
+    row('tail-'+label+'-physical-byte',physical({'unit.c':unsafe}),error=
+        'source must be non-NUL ASCII',site=('unit.c',2,21))
     for suffix,tail in [('masked-junk',b'/* A */ extra\n'),('masked-multiline',b'/* A\n B */\n')]:
         row('tail-'+label+'-'+suffix,physical({'unit.c':b'#if 0\n#include <missing.h> '+tail+
             b'#endif\nint result(void){return 0;}\n'}),value=0)
@@ -335,8 +337,7 @@ for label,tail,header,v in [('initial',notes,leaf,17),('edited',notes,leaf.repla
     row('tail-owned-'+label,{'unit.c':b'#include "x.h" '+tail+b'\n'+scalar,'inc/x.h':header},**args)
 row('tail-no-config-angle',{'unit.c':root_tail+b'/**/\n','inc/x.h':leaf},include=None,
     error='only quoted project-local includes are supported',site=('unit.c',1,10))
-row('tail-leading-not-in-scope',{'unit.c':b'#include /**/ <x.h>\n','inc/x.h':leaf},
-    error='expected literal quoted or angle include',site=('unit.c',1,10))
+row('tail-leading-comment',{'unit.c':b'#include /* gap\n*/ <x.h>\n'+scalar,'inc/x.h':leaf},value=17)
 w=case_dir('tail-unpublished-reject',{'unit.c':(out/'tail-owned-initial/unit.c').read_bytes(),'inc/x.h':leaf})
 run([cozaic,'-Iinc','-c','unit.c','-MMD'],w)
 kept=[(w/k).read_bytes() for k in ('unit.o','unit.d')]

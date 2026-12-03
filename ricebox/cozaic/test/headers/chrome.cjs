@@ -55,14 +55,17 @@ async function main(){
   const ready=await req();
   if(ready.kind!=='ready')throw Error(JSON.stringify(ready));
   const results={}, diagnostics={};
-  const phase2=process.env.PHASE2_ORACLE_ARTIFACTS;
-  if(phase2){
-   const expected=JSON.parse(fs.readFileSync(p.join(phase2,'manifest.json'),'utf8'));
+  for(const [suite,dir] of [
+   ['phase2',process.env.PHASE2_ORACLE_ARTIFACTS],
+   ['sourcePhases',process.env.SOURCE_PHASE_ORACLE_ARTIFACTS]
+  ]){
+   if(!dir)continue;
+   const expected=JSON.parse(fs.readFileSync(p.join(dir,'manifest.json'),'utf8'));
    for(const test of expected.objects){
     const observed=await req('unit.c',test.files,undefined,{holdObject:true});
-    const bytes=fs.readFileSync(p.join(phase2,test.object));
+    const bytes=fs.readFileSync(p.join(dir,test.object));
     if(observed.kind!=='object'||!Buffer.from(observed.object).equals(bytes)||
-       observed.dependencies.join('|')!==test.dependencies.join('|'))throw Error('phase 2 object '+test.name);
+       observed.dependencies.join('|')!==test.dependencies.join('|'))throw Error(suite+' object '+test.name);
    }
    const last=expected.objects.at(-1);
    for(const test of expected.preprocessed){
@@ -70,20 +73,20 @@ async function main(){
     if(observed.kind!=='preprocessed'||observed.text!==test.text||
        observed.dependencies.join('|')!==test.dependencies.join('|')||
        JSON.stringify(observed.locations)!==JSON.stringify(test.locations))
-     throw Error('phase 2 source locations '+JSON.stringify(observed));
+     throw Error(suite+' source locations '+test.name+' '+JSON.stringify(observed));
    }
    for(const test of expected.rejects){
     const observed=await req('unit.c',test.files);
     if(observed.kind!=='reject'||observed.object||
        JSON.stringify(observed.diagnostic)!==JSON.stringify(test.diagnostic))
-     throw Error('phase 2 diagnostic '+test.name+' '+JSON.stringify(observed));
+     throw Error(suite+' diagnostic '+test.name+' '+JSON.stringify(observed));
    }
-   const bytes=fs.readFileSync(p.join(phase2,last.object));
+   const bytes=fs.readFileSync(p.join(dir,last.object));
    const earlier=await page.evaluate(()=>[...globalThis.heldObject]);
    const replay=await req('unit.c',last.files);
    if(!Buffer.from(earlier).equals(bytes)||replay.kind!=='object'||!Buffer.from(replay.object).equals(bytes))
-    throw Error('phase 2 retry changed a published object');
-   results.phase2={objects:expected.objects.length,preprocessed:expected.preprocessed.length,
+    throw Error(suite+' retry changed a published object');
+   results[suite]={objects:expected.objects.length,preprocessed:expected.preprocessed.length,
     rejects:expected.rejects.length,retained:true};
   }
   for(const [lane,body,expected] of [['before',null,'22 3'],['after','#define SCALE 4u\n','44 3']]) {
@@ -718,7 +721,7 @@ async function main(){
     ['stringMacroUnclosed','#define S "open\n',1,11,'string macro requires one unescaped ASCII literal'],
     ['stringMacroPrefix','#define S L"x"\n',1,11,'macro value must be a single integer or identifier token'],
     ['stringMacroTokens','#define S "x" "y"\n',1,15,'string macro permits only trivia'],
-    ['stringMacroCrossTail','#define S "x"/* across\n*/\n',1,14,'string macro permits only trivia'],
+    ['stringMacroCrossTail','#define S "x"/* across\n*/ 9\n',2,4,'string macro permits only trivia'],
     ['stringMacroConflict','#define S "new"\n#define S "old"\n',2,9,'conflicting macro definition'],
     ['stringMacroCondition','#define S "bad"\n#if S\n#endif\n',2,5,'string literals are not allowed'],
     ['stringMacroElif','#define S "bad"\n#if 0\n#elif S\n#endif\n',3,7,'string literals are not allowed'],
@@ -770,9 +773,9 @@ async function main(){
    elseTailMasked:[[['main.c','#if 0\n#if 0\n#else /* ok */ extra\n#endif\n#endif\n']],
                    '#else takes no argument',{file:'main.c',line:3,column:16}],
    elseTailUnclosed:[[['main.c','#if 0\n#else /*/\n#endif\n']],
-                      '#else takes no argument',{file:'main.c',line:2,column:7}],
-   elseTailCrossLine:[[['main.c','#if 0\n#else /* across\nlines */\n#endif\n']],
-                       '#else takes no argument',{file:'main.c',line:2,column:7}],
+                      'unterminated block comment',{file:'main.c',line:2,column:7}],
+   elseTailCrossLine:[[['main.c','#if 0\n#else /* across\nlines */ extra\n#endif\n']],
+                       '#else takes no argument',{file:'main.c',line:3,column:10}],
    charMacroOverflow:[[['main.c','#include "bad.h"\n'],['bad.h',"#define C '\\x100'\n"]],
                        'character macro requires one supported',{file:'bad.h',line:1,column:11}],
    charMacroTail:[[['main.c',"#define C 'x'/**/5\n"]],
@@ -802,8 +805,8 @@ async function main(){
                        'expected conditional operand',{file:'bad.h',line:1,column:14}],
    bitwiseAssignment:[[['main.c','#include "bad.h"\n'],['bad.h','#if 1 |= 2\n#endif\n']],
                        'unsupported conditional expression token',{file:'bad.h',line:1,column:7}],
-   multilineConditionComment:[[['main.c','#include "bad.h"\n'],['bad.h','#if 1 || /* open\n*/ 1\n#endif\n']],
-                              'block comment must close',{file:'bad.h',line:1,column:10}],
+   multilineConditionComment:[[['main.c','#include "bad.h"\n'],['bad.h','#if 1 || /* open\n*/ )\n#endif\n']],
+                              'expected conditional operand',{file:'bad.h',line:2,column:4}],
    separatedNumber:[[['main.c','#include "bad.h"\n'],['bad.h','#if 1/**/2\n#endif\n']],
                     'unexpected conditional expression token',{file:'bad.h',line:1,column:10}],
    functionAfterComment:[[['main.c','#include "bad.h"\n'],['bad.h','#define FN(x) x\n#if FN/**/(1)\n#endif\n']],
@@ -812,8 +815,8 @@ async function main(){
                     'expected conditional operand',{file:'bad.h',line:3,column:3}],
    joinedInvalidNumber:[[['main.c','#if 0'+cut+'8\n#endif\n']],
                         'invalid conditional integer token',{file:'main.c',line:1,column:5}],
-   invalidPhysicalContinuation:[[['main.c','#include "missing.h"\n/*\n#if 1 '+cut[0]+' \n && 1\n*/\n']],
-                                'line splicing with trailing whitespace',{file:'main.c',line:3,column:7}],
+   invalidPhysicalContinuation:[[['main.c','#include "missing.h"\n/*\n#if 1 \0\n && 1\n*/\n']],
+                                'source must be non-NUL ASCII',{file:'main.c',line:3,column:7}],
    deadChoiceSyntax:[[['main.c','#include "bad.h"\n'],['bad.h','#if 1 ? 1 : '+cutCRLF+' (2 +)\r\n#endif\r\n']],
                      'expected conditional operand',{file:'bad.h',line:2,column:6}],
    choiceColon:[[['main.c','#include "bad.h"\n'],['bad.h','#if 1 ? 2 3\n#endif\n']],
@@ -921,9 +924,9 @@ async function main(){
    endifExtraAfterComment:[[['main.c','#include "bad.h"\n'],['bad.h','#if 0\n#endif /* c */ extra\n']],
                            '#endif takes no argument',{file:'bad.h',line:2,column:16}],
    endifUnterminatedComment:[[['main.c','#if 0\n#endif /*/\n']],
-                             '#endif takes no argument',{file:'main.c',line:2,column:8}],
-   endifMultilineStillOut:[[['main.c','#if 0\n#endif /* c\n*/\n']],
-                           '#endif takes no argument',{file:'main.c',line:2,column:8}],
+                             'unterminated block comment',{file:'main.c',line:2,column:8}],
+   endifMultilineTail:[[['main.c','#if 0\n#endif /* c\n*/ extra\n']],
+                        '#endif takes no argument',{file:'main.c',line:3,column:4}],
    enumForwardRead:[[['main.c','#include "bad.h"\n'],['bad.h','int f(void){return Later;}\nenum { Later=1 };\n']],
                     'unknown variable',{file:'bad.h',line:1,column:20}],
    enumImplicitOverflow:[[['main.c','enum { High=2147483647, Next };\n']],
@@ -943,7 +946,7 @@ async function main(){
                               'macro value must be a single integer',{file:'bad.h',line:2,column:4}],
    numericTailNoClose:[[['main.c','#include "bad.h"\n'],
                          ['bad.h','#define N 1/* a\n#include "must-not-read.h"\n']],
-                        'macro value must be a single integer',{file:'bad.h',line:1,column:11}],
+                        'unterminated block comment',{file:'bad.h',line:1,column:12}],
    numericTailNextOrigin:[[['main.c','#include "bad.h"\n'],
                            ['bad.h','#define N 1/* a\r\n*/\r\n   float not_in_this_subset;\r\n']],
                           'C keyword outside the implemented grammar',{file:'bad.h',line:3,column:4}],
@@ -980,7 +983,7 @@ async function main(){
   };
  for(const [k,[f,msg,location]] of Object.entries(variants)){
    const res=await req('main.c',f);
-   if(res.kind!=='reject'||!res.diagnostic.reason.includes(msg))throw Error(JSON.stringify(res));
+   if(res.kind!=='reject'||!res.diagnostic.reason.includes(msg))throw Error(k+': '+JSON.stringify(res));
    if(location&&Object.entries(location).some(([a,b])=>res.diagnostic[a]!==b))
     throw Error('bad original source map '+JSON.stringify(res));
    diagnostics[k]=res.diagnostic;

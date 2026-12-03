@@ -48,8 +48,7 @@ checks=[
  ('cycle','#include "cycle.h"\nunsigned a(void){return 0u;}\n','include cycle'),
  ('broken','#include "broken.h"\nunsigned a(void){return 0u;}\n','broken.h:2:'),
  ('symlink','#include "link.h"\nunsigned a(void){return 0u;}\n','open local source'),
- ('splice','// trailing whitespace after backslash \\\t\nunsigned z(void){return 1u;}\n',
-  'line splicing with trailing whitespace'),
+ ('splice','#define NAME 1 \\\n','line splicing requires a continued line'),
 ]
 (case/'cycle.h').write_text('#include "cycle.h"\n')
 (case/'broken.h').write_text('#define OK 11u\nunsigned broken(void){return X;}\n')

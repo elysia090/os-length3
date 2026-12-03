@@ -73,6 +73,9 @@ def same(data, expected=None):
 
 fixture = Path(__file__).resolve().parent/'fixture'
 same((fixture/'alias_raw.c').read_bytes(), [b'"A"', b'A_tail', b'L', b"'a'", b"L'a'"])
+same(b'#define F(x) x\nF /* comment\n*/ (1)\n', [b'1'])
+same(b'#define A (1 /* trivia */)\n#define B (- /* trivia */ 1)\n'
+     b'#define C (-1- /* trivia */ 1)\nA B C\n')
 same(b'#define GROUP (1U << 1)\n#define NAME 2\n#define NAMED (NAME)\n'
      b'#if GROUP == NAMED\nsame_value\n#endif\n', [b'same_value'])
 same(b'#define F(x) x\n#define A F\n#if defined(A)\nhas_alias\n#endif\n', [b'has_alias'])
@@ -1319,7 +1322,6 @@ int main(void) {
         (b'#define F(x) x\nF(1,2)\n', b'too many function macro arguments'),
         (b'#define F() x\nF(1)\n', b'too many function macro arguments'),
         (b'#define F(x) x\nF(\n1)\n', b'unterminated function macro invocation on this line'),
-        (b'#define F(x) x\nF /* comment\n*/ (1)\n', b'multiline function macro invocation'),
         (b'#define F(x) x\n#define A() F\nA()(1)\n', b'crossing a replacement boundary'),
         (b'#define F(x) x\n#if F(1)\n#endif\n', b'function macro calls in preprocessing conditions'),
         (b'#define F(x) x\n#define F(x) 1\n', b'conflicting macro definition'),
@@ -1336,9 +1338,9 @@ int main(void) {
         *((data, rejection) for data,_,rejection in rescan_alias_outside),
         *((b'#define GROUP '+value+b'\n', b'grouped object macro requires one parenthesized integer')
           for value in (b'(1*2)', b'(1U <<= 1)', b'((1))', b'(1UL)', b'(1.0)', b'(0x)',
-                        b'(1,2)', b'(1) trailing', b'()', b'(2', b'(1 /* trivia */)',
+                        b'(1,2)', b'(1) trailing', b'()', b'(2',
                         b'(+1)', b'(--1)', b'(- -1)', b'(-1-2-3-4)', b'(-0x)', b'(-)',
-                        b'(-1UL)', b'(-NAME)', b'(- /* trivia */ 1)', b'(-1- /* trivia */ 1)',
+                        b'(-1UL)', b'(-NAME)',
                         b'(-1*2)', b'(-1-defined)', b'(-1--2)', b'(-1-2L)', b'(-0xE-1)',
                         b'(-1-)', b'(-'+b'0'*25+b'-1)', b'(-1-'+b'0'*25+b')')),
         *((b'#define OP '+value+b'\n', b'operator macro requires one bounded')
@@ -2081,6 +2083,7 @@ same(rb'''#define L "wide"
 L"raw" L "raw" A "" FWD(L"raw") WIDE(A)
 ''',[b'L"raw"',b'"wide"',b'"raw"',b'"wide"',b'""',rb'"L\"raw\""',b'L"wide"'])
 same(b'#define S "kept" // note\n#define S "kept"/**/\nS\n', [b'"kept"'])
+same(b'#define S "kept" /* across\n*/\nS\n', [b'"kept"'])
 same(b'#define S "disabled"\n#if 0\n#if S\n#endif\n#endif\nS\n',[b'"disabled"'])
 
 same(rb"""#define A S
@@ -2108,7 +2111,7 @@ with tempfile.TemporaryDirectory(prefix='cozaic-string-macro-errors-') as tmp:
         (rb'#define S "a\n"'+b'\n',1,11,b'string macro requires one unescaped ASCII literal'),
         (b'#define S "\t"\n',1,11,b'string macro requires one unescaped ASCII literal'),
         (b'#define S "x" "y"\n',1,15,b'string macro permits only trivia'),
-        (b'#define S "x"/* across\n*/\n',1,14,b'string macro permits only trivia'),
+        (b'#define S "x"/* across\n*/ 9\n',2,4,b'string macro permits only trivia'),
         (b'#define S L"x"\n',1,11,b'macro value must be a single integer or identifier token'),
         (b'#define S "new"\n#define S "old"\n',2,9,b'conflicting macro definition'),
         (b'#define S "bad"\n#if S\n#endif\n',2,5,b'string literals are not allowed in preprocessing conditions'),
@@ -2371,6 +2374,8 @@ unsigned selected(void){return 1u;}
 """
 same(numeric_tail_program)
 same(b'#define N 1 /* a\\\nb */\nN\n')
+same(b'#define A /* before */ 1\n#define B /**/\n#define C A /**/\n'
+     b'#define G (1) /**/\n#define O & /**/\nA B C G O\n', [b'1', b'1', b'(', b'1', b')', b'&'])
 with tempfile.TemporaryDirectory(prefix='cozaic-closed-numeric-tail-') as tmp:
     w=Path(tmp)
     (w/'t.c').write_bytes(numeric_tail_program)
@@ -2386,12 +2391,7 @@ with tempfile.TemporaryDirectory(prefix='cozaic-closed-numeric-tail-') as tmp:
     failures=[
         (b'#define N 1/* old */\n#define N 01/**/\n',b'conflicting macro definition',1),
         (b'#define N 1/**/u\n',b'macro value must be a single integer or identifier token',0),
-        (b'#define N 1/*/\n',b'macro value must be a single integer or identifier token',1),
-        (b'#define N /* prefix */ 1\n',b'macro value must be a single integer or identifier token',0),
-        (b'#define N /**/\n',b'macro value must be a single integer or identifier token',0),
-        (b'#define N OTHER /**/\n',b'macro value must be a single integer or identifier token',0),
-        (b'#define N (1) /**/\n',b'grouped object macro requires one parenthesized integer',0),
-        (b'#define N & /**/\n',b'operator macro requires one bounded',0),
+        (b'#define N 1/*/\n',b'unterminated block comment in source file',1),
     ]
     failures += [(b'#define N '+v+b' /* case */\n',b't.c:1:11: error: macro value must be a single integer',0)
                  for v in (b'0'+max_numeric_token,max_numeric_token+b'x',max_numeric_token+b'.0',
@@ -2401,7 +2401,7 @@ with tempfile.TemporaryDirectory(prefix='cozaic-closed-numeric-tail-') as tmp:
         result=run(cozaic+['-c','t.c','-MMD'],w,status=1,settings=clean)
         assert reason in result.stderr and not result.stdout,(source,result.stderr)
         assert kept==[(w/f).read_bytes() for f in ('t.o','t.d')]
-        if baseline:
+        if baseline and b'unterminated block comment' not in reason:
             pred=run(baseline+['-c','t.c','-MMD'],w,status=1,settings=clean)
             assert (pred.stdout,pred.stderr)==(result.stdout,result.stderr)
             assert kept==[(w/f).read_bytes() for f in ('t.o','t.d')]

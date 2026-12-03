@@ -236,6 +236,8 @@ for label,nl in [('lf',b'\n'),('crlf',b'\r\n')]:
         assert cpp(cc,w).stdout.split()==run([*ref,*pp],w).stdout.split()==[b'yes']*(len(prefixes)+1)
         source(w,'unit.c',phys(b'#if 1 <'+bytes([92,10])+b'< 2 == 4\nyes\n#endif\n'))
         assert cpp(cc,w).stdout.split()==run([*ref,*pp],w).stdout.split()==[b'yes']
+        source(w,'unit.c',phys(b'#define G ((1 /* shift\n*/ << 2)-1)\n#if G == 3\nyes\n#endif\n'))
+        assert cpp(cc,w).stdout.split()==run([*ref,*pp],w).stdout.split()==[b'yes']
 
         paths=[w/'unit.o',w/'unit.d']
         held=[stamp(f) for f in paths]
@@ -262,7 +264,6 @@ for label,nl in [('lf',b'\n'),('crlf',b'\r\n')]:
         for name_,spelling in (
             ('lone-unary-name',b'(-N)'),('old-nesting',b'(1+(2))'),('space-inside-shift',b'((1 < < 2)-1)'),
             ('assignment-in-group',b'((1 >>= 2)-1)'),('call',b'((fn(N) << 1)-1)'),
-            ('comment-interior',b'((1 /* still out of scope */ << 2)-1)'),
             ('one-too-wide',sized.replace(b' ',b'  ',1)),('missing-close',b'((1 >> 0)'),
         ):
             data=phys(b'#define N 2\n#define G '+spelling+b'\n')

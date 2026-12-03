@@ -243,14 +243,14 @@ for pref in ('L','u','U','u8'):
         ('alias','#define P '+pref+'\n','P'+q,'outside'),
         ('value-edge','#define W() '+pref+'\n','W()'+q,'outside'),
         ('source-edge','#define W() '+q+'\n',pref+'W()','outside'),
-        ('spliced',d+'\n',pref+'\\\n'+q,'pp-refuse'),
+        ('spliced',d+'\n',pref+'\\\n'+q,'continued-prefix'),
     ):
         payload=lit.encode()+b'\0' if name=='stringify' else b'seed\0'
         cases.append((pref+'-'+name,program(defs,actual),tag,payload))
 cases.extend((
     ('wide-char',b'int probe(void) { return L\'a\'; }\n','legacy',None),
-    ('wide-char-empty',b'#define L\nint probe(void) { return L\'a\'; }\n','legacy',None),
-    ('wide-char-compact',b'#define L (17)\nint probe(void) { return L\'a\'; }\n','legacy',None),
+    ('wide-char-empty',b'#define L\nint probe(void) { return L\'a\'; }\n','wide-prefix',None),
+    ('wide-char-compact',b'#define L (17)\nint probe(void) { return L\'a\'; }\n','wide-prefix',None),
     ('ordinary-object',program('#define S "seed"\n','S'),'payload',b'seed\0'),
     ('escaped-object',program('#define S "\\nseed"\n','S'),'pp-refuse',None),
     ('escaped-function',program('#define W() "\\nseed"\n','W()'),'payload',b'\nseed\0'),
@@ -263,7 +263,7 @@ cases.extend((
     ('digit-escape',program('','"\\0ab"'),'outside',None),
     ('gap-at-tape',program('#define E\n#define I(a,b) a E b\n','I(L,"seed")'),'outside',None),
     ('other-identifier',program('#define Lx\n','Lx"seed"'),'payload',b'seed\0'),
-    ('spliced-in-quote',program('','"se\\\ned"'),'pp-refuse',None),
+    ('spliced-in-quote',program('','"se\\\ned"'),'continued-payload',b'seed\0'),
 ))
 assert 2*len(cases)==168
 for name, source, tag, payload in cases:
@@ -274,20 +274,23 @@ for name, source, tag, payload in cases:
         write(d,files)
         gate=[cli,*ppflags]
         new=run(gate,d,options=empty,status=1 if tag=='pp-refuse' else 0)
-        prev=run([old,*ppflags],d,options=empty,status=new.returncode)
+        continued=tag.startswith('continued-')
+        prev=run([old,*ppflags],d,options=empty,status=1 if continued else new.returncode)
         write(d,{'old.i':prev.stdout})
         refs=run([*ref,*ppflags],d).stdout
         if tag=='pp-refuse':
             assert prev.stderr==new.stderr and not new.stdout
             negative(case,files,previous=True,phase='pp')
             continue
-        assert not new.stderr and not prev.stderr
+        assert not new.stderr
         write(d,{'unit.i':new.stdout})
-        if tag=='fix':
+        if continued:
+            assert not prev.stdout and b'line splicing' in prev.stderr
+        elif tag in ('fix','wide-prefix'):
+            assert not prev.stderr
             assert new.stdout!=prev.stdout and cpp_tokens(d,prev.stdout)!=cpp_tokens(d,refs)
-        else:assert new.stdout==prev.stdout,(case,new.stdout,prev.stdout)
-        if name not in ('wide-char-empty','wide-char-compact'):
-            assert cpp_tokens(d,new.stdout)==cpp_tokens(d,refs),case
+        else:assert not prev.stderr and new.stdout==prev.stdout,(case,new.stdout,prev.stdout)
+        assert cpp_tokens(d,new.stdout)==cpp_tokens(d,refs),case
         if tag=='legacy':
             legacy=run([old,*cdecl,'-o','old.o'],d,options=empty,status=None)
             result=run([cli,*cdecl],d,options=empty,status=legacy.returncode)
@@ -298,7 +301,7 @@ for name, source, tag, payload in cases:
             else:
                 manifest.append(dict(name=case,inputs=list(files),pp='unit.i'))
                 negative(case,files,expected=diag(legacy.stderr),previous=False)
-        elif tag=='payload':
+        elif tag in ('payload','continued-payload'):
             run([*ref,'-c','unit.c','-o','gcc.o'],d)
             compiled(case,files)
             literal_object(d,expected_data=payload,refs=[(2,0),(4,'say')],named=('say','probe'))
@@ -311,10 +314,11 @@ for name, source, tag, payload in cases:
                     pp_row.update(locate=[new.stdout.index(b'"')],locations=[dict(
                         (k,v) for k,v in expect.items() if k!='reason')])
                 negative(case,files,expected=expect)
-            else:negative(case,files)
+            else:negative(case,files,reason=quote_failure if tag=='continued-prefix' else None)
             manifest.append(pp_row)
         coverage[tag]=coverage.get(tag,0)+1
-assert coverage=={'prefix':48,'fix':24,'payload':32,'outside':38,'legacy':6},coverage
+assert coverage=={'prefix':48,'fix':24,'payload':32,'outside':38,'legacy':2,
+                  'wide-prefix':4,'continued-prefix':8,'continued-payload':2},coverage
 
 cli_wire=out/'argv'
 write(cli_wire,{'unit.c':program('','L"seed"')})
@@ -363,12 +367,13 @@ for name,text in (
     actual=negative(name,{'unit.c':source},reason=spelling_failure)
     raw_bad.append(dict(name=name,text=source.decode(),at=source.index(b'"'),why=actual['reason']))
 for mode, cvt in [('lf',lambda b:b),('crlf',crlf)]:
-    for active in (0,1):
-        source=('#if '+str(active)+'\n#define O(x) "pre\\\npost"\n#endif\n').encode()
-        negative(f'preflight-hidden-{mode}-{active}',{'unit.c':cvt(b'#include "missing.h"\n'+source)},
-                 previous=True,phase='pp')
-    negative('preflight-trigraph-'+mode,{'unit.c':cvt(program('','"x??=y"'))},
-             previous=True,phase='pp')
+    source=program('#define O(x) "pre\\\npost"\n','O(0)')
+    direct=compiled('inline-quote-'+mode,{'unit.c':cvt(program('','"prepost"'))})
+    assert compiled('continued-quote-'+mode,{'unit.c':cvt(source)})==direct
+    inactive=program('#if 0\n#define O(x) "pre\\\npost"\n#endif\n','"prepost"')
+    assert compiled('masked-continued-quote-'+mode,{'unit.c':cvt(inactive)})==direct
+    direct=compiled('inline-trigraph-'+mode,{'unit.c':cvt(program('','"x#y"'))})
+    assert compiled('translated-quote-'+mode,{'unit.c':cvt(program('','"x??=y"'))})==direct
 trigraph_file=program('',r'"x\?\?=y"')
 dense_object=compiled('raw-equivalent',{'unit.c':trigraph_file})
 literal_object(out/'raw-equivalent',expected_data=b'x??=y\0',refs=[(2,0),(4,'say')],named=('say','probe'))

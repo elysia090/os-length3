@@ -146,13 +146,15 @@ int main(void) { printf("%d\\n", grouped(3)); }
         bare = run(compare[0], d, stdin=data).stdout
         assert r == bare and r.split() == g.split(), (data, r, g)
 
-    # The no-argument transitions recognize only same-line block trivia.
+    # Comments stay trivia across physical line boundaries.
     for close in (b'#endif/**/', b'#endif /* text * / * */ /* second */ // last',
-                  b'#endif /* ### */\r', b'#endif // old line-comment tail'):
+                  b'#endif /* ### */\r', b'#endif // old line-comment tail',
+                  b'#endif /* first\nclose */'):
         text = b'#if 1\n#if 0\nhidden\n' + close + b'\nkept\n' + close+b'\nend\n'
         r, g = [run(cmd, d, stdin=text).stdout for cmd in compare]
         assert r.split() == g.split() == [b'kept', b'end'], (close, r, g)
-    for tail in (b'/**/', b' /* first * / **/ /* second */ // rest', b'/**/\r', b' // old line comment'):
+    for tail in (b'/**/', b' /* first * / **/ /* second */ // rest', b'/**/\r',
+                 b' // old line comment', b' /* first\nclose */'):
         text = b'#if 0\nwrong\n#else'+tail+b'\nkept\n#endif\n'
         assert all(run(cmd, d, stdin=text).stdout.split()==[b'kept'] for cmd in compare), tail
     # GCC rejects a duplicate even if an outer group is not active.
@@ -162,13 +164,11 @@ int main(void) { printf("%d\\n", grouped(3)); }
         (b'#if 0\n#else /* ok */ extra\n#endif\n', b'2:16: error: #else takes no argument', 1),
         (b'#if 1\n#else/**/extra\n#endif\n', b'2:10: error: #else takes no argument', 1),
         (b'#if 0\n#if 0\n#else /* ok */ extra\n#endif\n#endif\n', b'3:16: error: #else takes no argument', 0),
-        (b'#if 0\n#else /*/\n#endif\n', b'2:7: error: #else takes no argument', 1),
-        (b'#if 0\n#else /* first\nclose */\n#endif\n', b'2:7: error: #else takes no argument', 0),
+        (b'#if 0\n#else /*/\n#endif\n', b'2:7: error: unterminated block comment', 1),
         (b'#else/**/\n', b'1:1: error: #else has no matching conditional', 1),
         (b'#if 0\n#else/**/\n#elif 1\n#endif\n', b'3:1: error: #elif after #else', 1),
     )
-    # GCC accepts cross-line comments and ignores junk at outer-masked
-    # levels; the older bounded Cozaic rejection policy remains.
+    # GCC ignores junk at outer-masked levels in this profile.
     for data, _, status in tails:
         run([*strict_gcc, *pp[1:]], d, stdin=data, status=status)
     saved = [(d/i).read_bytes() for i in ('guards.o', 'guards.d')]
@@ -179,8 +179,7 @@ int main(void) { printf("%d\\n", grouped(3)); }
         (b'#ifdef\n#endif\n', b'guards.c:1:7: error: conditional requires one bounded macro name'),
         (b'#ifdef UNKNOWN\n#endif extra\n', b'guards.c:2:8: error: #endif takes no argument'),
         (b'#if 0\n#endif /* c */ extra\n', b'guards.c:2:16: error: #endif takes no argument'),
-        (b'#if 0\n#endif /*/\n', b'guards.c:2:8: error: #endif takes no argument'),
-        (b'#if 0\n#endif /* c\n*/\n', b'guards.c:2:8: error: #endif takes no argument'),
+        (b'#if 0\n#endif /*/\n', b'guards.c:2:8: error: unterminated block comment'),
         (b'#else\n', b'guards.c:1:1: error: #else has no matching conditional'),
         (b'#ifdef UNKNOWN\n#else extra\n#endif\n', b'guards.c:2:7: error: #else takes no argument'),
         *((data, msg) for data, msg, _ in tails),

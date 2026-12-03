@@ -225,9 +225,9 @@ for label, ending in (('lf', b'\n'), ('crlf', b'\r\n')):
         rejected(label+'-'+name, data, len(physical(b'#if '+operand_prefix, ending)), reason)
         run([*oracle, *flags], results/(label+'-'+name), host=True, status=1)
     before = b'#include "missing.h"\n#if 1 /* '+split_and+b' */ '
-    unsafe = physical(before+b'\\ \n#endif\n', ending)
+    unsafe = physical(before+b'\0\n#endif\n', ending)
     rejected(label+'-invalid-physical-before-io', unsafe, len(physical(before, ending)),
-             'line splicing with trailing whitespace is not supported')
+             'source must be non-NUL ASCII')
 
 # Make consumes the same exact dependency file for joined and inlined
 # spelling. Change only the header's first operator in place.

@@ -10,20 +10,22 @@ _Static_assert(PP_TEXT_CAP <= COZAIC_INPUT_CAP, "expanded text must fit compiler
 #define NO_FILE ((U32)-1)
 enum { SKIP_TAKEN=128, SKIP_LEVEL=127 };
 enum { WIDE_HEX_DIGITS=16, WIDE_HEX_TEXT=2+WIDE_HEX_DIGITS+3 };
-enum { SPLICE_BLOCK=1u<<15, SPLICE_BLOCKS=(CAP+SPLICE_BLOCK-1)/SPLICE_BLOCK };
+/* Three tag bits distinguish a trigraph and the four splice widths.
+ * A source change always frees its two record bytes. */
+enum { ORIGIN_BLOCK=1u<<13, ORIGIN_BLOCKS=(CAP+ORIGIN_BLOCK-1)/ORIGIN_BLOCK };
 enum Predicate { NO_PREDICATE, TEST_DEFINED, TEST_UNDEFINED, TEST_EXPRESSION };
 
 typedef struct {
     U8 name[PP_PATH_CAP];
     U32 start,n;
-    uint16_t splice_count[SPLICE_BLOCKS];
-    U8 once,structured,spliced;
+    uint16_t origin_count[ORIGIN_BLOCKS];
+    U8 once,structured,mapped;
 } File;
 /* Alternate branches need one "else seen" bit per open level. File
  * indices are bounded, so the counters and comment occupy one word.
  * The top skip bit records a previous accepted arm at the first
  * inactive depth, only while that group may still switch branches. */
-typedef struct { U32 pos; U8 file,groups,skip,comment,alternate[GROUPS/8]; } Frame;
+typedef struct { U32 pos; U8 file,groups,skip,alternate[GROUPS/8]; } Frame;
 /* A missing local quote may reuse this spelling in the suspended raw
  * file. A one-based cached index is needed only at the File limit. */
 typedef struct { U32 from,length,site; U8 file,cached; } IncludeRetry;
@@ -197,28 +199,29 @@ static void forget_macro(const U8*p,U32 n){
     }
 }
 static int is_end(const U8*p,U32 a,U32 end){
-    a=space(p,a,end);return a==end||line_comment(p,a,end);
+    return pp_trivia_end(p,a,end)==end;
 }
 static U32 line_end(const U8 *p,U32 at,U32 n){
     while(at<n&&p[at]!='\n')++at;
     return at;
 }
-/* One emitted forward tail scanner. Fixed-line callers bound the close search
- * to end. Single-integer source definitions may cross a line inside
- * a block comment only. Return (logical line end, first unconsumed byte)
- * in one word, without an extent out-pointer or mode-specific body. */
-__attribute__((noinline)) static uint64_t comment_tail(const U8*p,U32 a,U32 end,U32 limit){
-    a=space(p,a,end);
-    while(block_comment(p,a,end)){
-        const U32 next=comment_end(p,a,limit);
-        if(!next)return ((uint64_t)end<<32)|a;
-        if(next>end)end=line_end(p,next,limit);
-        a=space(p,next,end);
+/* Only a newline outside a comment can end a preprocessing line.
+ * Retain comment bytes in the borrowed spelling so existing output
+ * can render ordinary source verbatim and still resolve its origins. */
+static U32 logical_line_end(const U8*p,U32 a,U32 n,U32 file){
+    while(a<n&&p[a]!='\n'){
+        if(block_comment(p,a,n)){
+            const U32 stop=comment_end(p,a,n);
+            if(!stop){error(file,a,"unterminated block comment in source file");return n;}
+            a=stop;
+        }else if(line_comment(p,a,n))return line_end(p,a+2,n);
+        else if(p[a]=='\''||p[a]=='"'){
+            const U32 stop=quoted_end(p,a,n,0);
+            if(!stop)return line_end(p,a+1,n);
+            a=stop;
+        }else ++a;
     }
-    return ((uint64_t)end<<32)|(line_comment(p,a,end)?end:a);
-}
-static U32 closed_comment_tail(const U8*p,U32 a,U32 end){
-    return (U32)comment_tail(p,a,end,end);
+    return a;
 }
 static inline U32 source_string_end(const U8 *p,U32 a,U32 end){
     const U32 cap=a+PP_MACRO_TEXT-1;
@@ -246,7 +249,7 @@ static U32 macro_integer_end(const U8*p,U32 a,U32 end,U32 *source_number){
     const PpIntegerSuffix suffix=pp_integer_suffix(p,a,end,source_number&&digits&&digits<=WIDE_HEX_DIGITS);
     a=suffix.end;
     if(suffix.longs==1&&suffix.uns)return start;
-    if(a<end&&pp_number_tail(p[a-1],p[a]))return start;
+    if(pp_number_step(p,a,end))return start;
     if(suffix.longs)*source_number=PP_SOURCE_NUMBER;
     return a;
 }
@@ -260,7 +263,7 @@ static GroupAtom group_atom(const U8*p,U32 a,U32 end){
         if(after==a)return (GroupAtom){0};
         const PpIntegerSuffix suffix=pp_integer_suffix(p,after,end,1);
         if(suffix.end-a>GROUP_NUMBER_CAP||
-           (suffix.end<end&&pp_number_tail(p[suffix.end-1],p[suffix.end])))return (GroupAtom){0};
+           pp_number_step(p,suffix.end,end))return (GroupAtom){0};
         return (GroupAtom){suffix.end,suffix.longs?GROUP_LONG_ATOM:GROUP_NUMBER_ATOM};
     }
     const PpAtom atom=pp_raw_atom(p,a,end);
@@ -306,16 +309,16 @@ static U32 shifted_group_tail(const U8*p,U32 open,U32 a,U32 end,U32 flags){
             else if(n!=1||(c!='+'&&c!='-'&&c!='*'&&c!='&'&&c!='^'&&c!='|'))return 0;
             a+=n;atom=1;minus=0;
         }
-        a=space(p,a,limit);
+        a=pp_trivia_end(p,a,limit);
     }
     return 0;
 }
 static U32 group_definition(const U8*p,U32 open,U32 end,U32 file,Compound *group){
-    U32 a=space(p,open+1,end);
+    U32 a=pp_trivia_end(p,open+1,end);
     U32 shape=PP_COMPOUND|(a>open+1?GROUP_OPEN_SPACE:0);
     if(a<end&&p[a]=='-'){
         const U32 after=a+1;
-        a=space(p,after,end);
+        a=pp_trivia_end(p,after,end);
         shape|=GROUP_NEG|(a>after?GROUP_NEG_SPACE:0);
     }
     const U32 first=a,cap=open+COMPOUND_SOURCE_CAP<end?open+COMPOUND_SOURCE_CAP:end;
@@ -328,7 +331,7 @@ static U32 group_definition(const U8*p,U32 open,U32 end,U32 file,Compound *group
     }
     if(lead.kind==GROUP_CHAR_ATOM){
         if(lead.end>=cap)goto invalid;
-        extension=space(p,lead.end,cap);mode=0;goto shifted;
+        extension=pp_trivia_end(p,lead.end,cap);mode=0;goto shifted;
     }
     if(names&&!group_name(p,first,lead.end)){
         const char *why=pp_va_error(pp_va_word(p+first,lead.end-first));
@@ -340,7 +343,7 @@ static U32 group_definition(const U8*p,U32 open,U32 end,U32 file,Compound *group
     a=lead.end;
     if(a>limit)goto invalid;
     const U32 n=a-first;
-    U32 close=space(p,a,limit);
+    U32 close=pp_trivia_end(p,a,limit);
     /* Classify one forward spelling cursor. Compact groups keep their
      * exact format; new names and wide suffixes are lexical facts,
      * not bound values (LOWER-BOUND.md, Late leaves in closed groups). */
@@ -352,7 +355,7 @@ static U32 group_definition(const U8*p,U32 open,U32 end,U32 file,Compound *group
         compact=compact&&terms==0&&(shape&GROUP_NEG)&&op=='-';
         limit=compact?end:cap;
         if(after>=limit)goto invalid;
-        const U32 operand=space(p,after,limit);
+        const U32 operand=pp_trivia_end(p,after,limit);
         const GroupAtom term=group_atom(p,operand,limit);
         if(term.kind==GROUP_BAD_ATOM){
             if(operand==limit||(p[operand]!='('&&p[operand]!='-'))goto invalid;
@@ -373,7 +376,7 @@ static U32 group_definition(const U8*p,U32 open,U32 end,U32 file,Compound *group
             limit=cap;
             if(a>limit)goto invalid;
         }
-        close=space(p,a,limit);
+        close=pp_trivia_end(p,a,limit);
     }
     if(close==limit||!is_end(p,close+1,end))goto invalid;
     const U32 base=(U32)(p-raw);
@@ -433,7 +436,7 @@ static void define_function(const U8*p,U32 start,U32 a,U32 end,U32 file){
 }
 static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source){
     const U32 file=q?q->file:NO_FILE;
-    const U32 start=space(p,a,end);
+    const U32 start=q?pp_trivia_end(p,a,end):space(p,a,end);
     a=name_end(p,start,end);
     if(a==start){error(file,a,"expected object-like macro name");return;}
     U32 name_n=a-start;
@@ -442,10 +445,11 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
     if(token(p,start,a,"defined")){error(file,start,"defined cannot be a macro name");return;}
     if(name_n>=MAC_NAME){error(file,start,"macro name exceeds capacity");return;}
     if(file!=NO_FILE&&a<end&&p[a]=='('){define_function(p,start,a,end,file);return;}
-    if(a<end&&!horizontal(p[a])&&!is_end(p,a,end)){
+    const U32 value=q?pp_trivia_end(p,a,end):space(p,a,end);
+    if(a<end&&a==value){
         error(file,a,"only bounded object-like macros are supported in this position");return;
     }
-    a=space(p,a,end);const U32 value=a;
+    a=value;
     const int grouped=file!=NO_FILE&&a<end&&p[a]=='(';
     Compound compound;
     U32 size,n=0;
@@ -474,7 +478,7 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
             error(file,value,string?"string macro requires one unescaped ASCII literal of at most 15 bytes":
                  "character macro requires one supported unprefixed byte literal of at most 15 bytes");return;
         }
-        const U32 tail=closed_comment_tail(p,next,end);
+        const U32 tail=pp_trivia_end(p,next,end);
         if(tail!=end){
             error(file,tail,string?"string macro permits only trivia after the literal":
                  "character macro permits only trivia after the literal");return;
@@ -482,11 +486,11 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
         n=next-value;
         size=PP_QUOTED|bits|n;
     }else{
-        const U32 lead=a<end?p[a]:0;
-        const int name=ident(lead), number=dec(lead);
+        const U32 after_name=name_end(p,a,end);
+        const int name=after_name!=a,number=a<end&&dec(p[a]);
         U32 source_number=0;
         if(name){
-            a=name_end(p,a,end);
+            a=after_name;
             why=pp_va_error(pp_va_word(p+value,a-value));
             if(why){error(file,value,why);return;}
         }else if(number){
@@ -499,27 +503,17 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
         const int alias=q&&name;
         const int defined=alias&&token(p,value,a,"defined");
         int bad=name?(!alias||n>=MAC_NAME):number&&(!n||(!source_number&&n>=PP_MACRO_TEXT));
-        U32 extent=end,at=value,quoted_tail=0;
+        U32 at=value,quoted_tail=0;
         if(!bad){
-            if(q&&number){
-                const uint64_t state=comment_tail(p,a,end,files[file].n);
-                const U32 tail=(U32)state;
-                extent=(U32)(state>>32);
-                bad=tail!=extent;
-                if(bad&&extent!=end)at=tail;
-            }else{
-                const U32 rest=space(p,a,end);
-                bad=rest!=end&&!line_comment(p,rest,end);
-                if(bad&&alias&&!defined&&p[rest]=='"'&&
-                   (rest!=a||!literal_prefix(p+value,n,'"'))){
-                    const U32 cap=value+COMPOUND_SOURCE_CAP;
-                    const U32 limit=end<cap?end:cap;
-                    /* Reuse the name extent and bounded quote scan.
-                     * Borrow both atoms, not their current expansion
-                     * (LOWER-BOUND.md, Quoted tails in borrowed replacements). */
-                    if(rest<limit)quoted_tail=source_string_end(p,rest,limit);
-                    if(quoted_tail&&closed_comment_tail(p,quoted_tail,end)==end)bad=0;
-                }
+            const U32 rest=q?pp_trivia_end(p,a,end):space(p,a,end);
+            bad=rest!=end&&!line_comment(p,rest,end);
+            if(bad&&q&&number&&line_end(p,a,rest)<rest)at=rest;
+            if(bad&&alias&&!defined&&p[rest]=='"'&&
+               (rest!=a||!literal_prefix(p+value,n,'"'))){
+                const U32 cap=value+COMPOUND_SOURCE_CAP;
+                const U32 limit=end<cap?end:cap;
+                if(rest<limit)quoted_tail=source_string_end(p,rest,limit);
+                if(quoted_tail&&pp_trivia_end(p,quoted_tail,end)==end)bad=0;
             }
         }
         if(bad){
@@ -527,7 +521,6 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
                   "macro value must be a single integer or identifier token, or empty");return;
         }
         if(defined){error(file,value,"object alias to defined is unsupported");return;}
-        if(extent!=end)q->pos=extent+(extent<files[file].n);
         if(quoted_tail){
             compound=(Compound){.offset={(U32)(p-raw)+value,0}};
             size=PP_COMPOUND|COMPOUND_SOURCE|SOURCE_NAMES|SOURCE_STRING_TAIL|(quoted_tail-value);
@@ -561,7 +554,7 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
     ++nmac;
 }
 static void undef_macro(const U8*p,U32 a,U32 end,U32 file){
-    const U32 start=space(p,a,end), stop=name_end(p,start,end);
+    const U32 start=pp_trivia_end(p,a,end),stop=name_end(p,start,end);
     if(stop==start||stop-start>=MAC_NAME||!is_end(p,stop,end)){
         error(file,start,"#undef requires one bounded macro name");return;
     }
@@ -586,7 +579,7 @@ static void open_group(Frame*q,const U8*p,U32 a,U32 end,U32 at,enum Predicate pr
         if(!condition(q,p,a,end))q->skip=q->groups;
         return;
     }
-    const U32 start=space(p,a,end), stop=name_end(p,start,end);
+    const U32 start=pp_trivia_end(p,a,end),stop=name_end(p,start,end);
     if(stop==start||stop-start>=MAC_NAME||!is_end(p,stop,end)){
         error(q->file,start,"conditional requires one bounded macro name");return;
     }
@@ -601,7 +594,7 @@ static U8 *group_flag(Frame *q,U32 i,U8 *bit){
 static int alternate_group(Frame*q,const U8*p,U32 a,U32 end,U32 at){
     const U32 d=q->groups;
     if(!d){error(q->file,at,"#else has no matching conditional");return 0;}
-    a=closed_comment_tail(p,a,end);
+    a=pp_trivia_end(p,a,end);
     if(a!=end){error(q->file,a,"#else takes no argument");return 0;}
     U8 bit;U8 *flag=group_flag(q,d-1u,&bit);
     const U8 seen=*flag;
@@ -618,7 +611,7 @@ static int alternate_group(Frame*q,const U8*p,U32 a,U32 end,U32 at){
 static int close_group(Frame*q,const U8*p,U32 a,U32 end,U32 at){
     const U32 d=q->groups;
     if(!d){error(q->file,at,"#endif has no matching conditional");return 0;}
-    a=closed_comment_tail(p,a,end);
+    a=pp_trivia_end(p,a,end);
     if(a!=end){error(q->file,a,"#endif takes no argument");return 0;}
     const U32 next=d-1u,s=q->skip;
     U8 bit;U8 *flag=group_flag(q,next,&bit);
@@ -676,7 +669,7 @@ static void include_request(const U8 *prefix,U32 plen,U32 file,U32 from,U32 leng
     diag_file=file;diag_off=site;
 }
 static void include_file(const U8*p,U32 a,U32 end,U32 file,U32 off){
-    a=space(p,a,end);
+    a=pp_trivia_end(p,a,end);
     const int angle=a<end&&p[a]=='<'&&user_prefix_length;
     if(!angle&&(a==end||p[a]!='"')){
         error(file,a,user_prefix_length?"expected literal quoted or angle include":
@@ -697,7 +690,7 @@ static void include_file(const U8*p,U32 a,U32 end,U32 file,U32 off){
     }
     /* Share the bounded directive tail proof before any file request.
      * Keep the delimiter's diagnostic site; see LOWER-BOUND.md. */
-    if(a==end||!path_segment(p,seg,a)||closed_comment_tail(p,a+1,end)!=end){
+    if(a==end||!path_segment(p,seg,a)||!is_end(p,a+1,end)){
         error(file,a,angle?"invalid angle include path":"invalid quoted include path");return;
     }
     if(angle){include_request(user_prefix,user_prefix_length,file,from,a-from,off,0);return;}
@@ -708,46 +701,32 @@ static void include_file(const U8*p,U32 a,U32 end,U32 file,U32 off){
         (plen!=user_prefix_length||!equal(prefix,user_prefix,plen));
     include_request(prefix,plen,file,from,a-from,off,retry);
 }
-static void plain_line(Frame *q,const U8*p,U32 line_start,U32 a,U32 end,int enabled){
+static void plain_line(Frame *q,const U8*p,U32 line_start,U32 a,U32 end){
     /* A proven trivia prefix is still in the literal output span. */
     U32 base=line_start,single_end=~0u;
     while(a<end&&!err){
-        unsigned c=p[a];
-        if(q->comment){
-            if(c=='*'&&a+1<end&&p[a+1]=='/'){q->comment=0;a+=2;}else a++;
-        }else if(line_comment(p,a,end))break;
-        else if(block_comment(p,a,end)){q->comment=1;a+=2;}
-        else if(c=='\''||c=='"'){
-            a++;while(a<end){
-                if(p[a]==c){a++;break;}
-                if(p[a]=='\\'&&a+1<end)a+=2;
-                else a++;
-            }
-        }else if(!enabled){
-            /* Track comments in skipped text without expanding its tokens. */
-            a++;
-        }else if(dec(c)){
-            /* Do not expand a substring of a preprocessor number. */
-            a++;
-            while(a<end&&pp_number_tail(p[a-1],p[a]))a++;
-        }else if(c=='&'||c=='|'){
-            /* Only a single & or | can absorb the start of an
-             * operator replacement. Scan a run once, left-to-right. */
-            if(a+1<end&&pp_operator_tail(c,p[a+1]))a+=2;
-            else single_end=++a;
-        }else if(ident(c)){
-            U32 id=a++;
-            while(a<end&&(ident(p[a])||dec(p[a])))a++;
+        const U32 c=p[a],id=a;
+        if(horizontal(c)){++a;continue;}
+        if(line_comment(p,a,end))break;
+        if(block_comment(p,a,end)){
+            a=comment_end(p,a,end);
+            continue;
+        }
+        const PpAtom atom=pp_raw_atom(p,a,end);
+        if(atom.kind==PP_ATOM_QUOTE){
+            const U32 stop=quoted_end(p,atom.end,end,0);
+            if(!stop)break;
+            a=stop;
+            continue;
+        }
+        a=atom.end;
+        if(atom.kind==PP_ATOM_PUNCT&&a==id+1&&(c=='&'||c=='|'))single_end=a;
+        if(atom.kind==PP_ATOM_NAME){
             const char *why=pp_va_error(pp_va_word(p+id,a-id));
             if(why){error(q->file,id,why);break;}
             int ix=by_name(p+id,a-id);
             if(ix>=0){
                 const U8 right=a<end?p[a]:0;
-                /* An original double-quote prefix is part of the token,
-                 * even when a same-name macro is empty. Preserve it for
-                 * the bounded C consumer, without changing single quotes.
-                 * LOWER-BOUND.md, Direct ordinary string arguments. */
-                if(right=='"'&&literal_prefix(p+id,a-id,right))continue;
                 const Replacement *r=&macros[ix].replacement;
                 static const U8 gap=' ';
                 const U8 *text=pp_spelling(r);
@@ -756,9 +735,6 @@ static void plain_line(Frame *q,const U8*p,U32 line_start,U32 a,U32 end,int enab
                     const Replacement *callee=r;
                     if(pp_is_alias(r)){
                         const int quote=right=='\''||right=='"';
-                        /* An original literal's prefix was never a standalone
-                         * name. An emitted name must not become such a prefix. */
-                        if(right=='\''&&literal_prefix(p+id,a-id,right))continue;
                         const AliasToken t=pp_alias_token(r);
                         switch(t.kind){
                         case ALIAS_NUMBER:
@@ -770,6 +746,8 @@ static void plain_line(Frame *q,const U8*p,U32 line_start,U32 a,U32 end,int enab
                         case ALIAS_UNBOUND:
                         case ALIAS_CYCLE:
                             put(p+base,id-base,q->file,base,1);
+                            if(id>line_start&&p[id-1]=='\\'&&pp_ucn_suffix_size(t.text,0,t.length))
+                                put(&gap,1,q->file,id,0);
                             put(t.text,t.length,q->file,id,0);
                             if(quote&&literal_prefix(t.text,t.length,right))put(&gap,1,q->file,id,0);
                             base=a;
@@ -786,18 +764,11 @@ static void plain_line(Frame *q,const U8*p,U32 line_start,U32 a,U32 end,int enab
                         }
                     }
                     if(pp_is_operator(r)){
-                        if(right=='\''&&literal_prefix(p+id,a-id,right))continue;
                         length=pp_operator_length(r);
                         goto operator_object;
                     }
-                    if(pp_is_quoted(r)){
-                        if(right=='\''&&literal_prefix(p+id,a-id,right))continue;
-                        goto quoted_object;
-                    }
-                    if(pp_is_compound(r)){
-                        if(pp_compound_source_length(r)&&right=='\''&&literal_prefix(p+id,a-id,right))continue;
-                        goto compound_object;
-                    }
+                    if(pp_is_quoted(r))goto quoted_object;
+                    if(pp_is_compound(r))goto compound_object;
 function_object: {
                         U32 open;
                         const int invocation=pp_macro_open(p,a,end,files[q->file].n,&open);
@@ -862,44 +833,23 @@ scalar_object:
                 }
                 base=a;
             }
-        }else a++;
+        }
     }
-    if(enabled)put(p+base,end-base,q->file,base,1);
+    put(p+base,end-base,q->file,base,1);
 }
 typedef struct { U32 sharp,name,args,scan; } Directive;
-static inline Directive directive(Frame*q,const U8*p,U32 a,U32 end){
-    Directive miss={end,end,end,a};
-    if(q->comment)return miss;
-    U32 sharp=space(p,a,end);
-    while(sharp<end&&p[sharp]!='#'){
-        if(!block_comment(p,sharp,end))return miss;
-        const U32 next=comment_end(p,sharp,end);
-        if(!next){
-            /* The remainder is all comment. Preserve the raw bytes
-             * and the same open-comment state without walking it twice. */
-            q->comment=1;miss.scan=end;return miss;
-        }
-        /* Phase-3 leading trivia is not the first preprocessing token.
-         * Retain its physical origin if this is not a directive, but
-         * do not send its payload through the token walk a second time. */
-        miss.scan=sharp=space(p,next,end);
-    }
-    if(sharp==end)return miss;
-    U32 name=space(p,sharp+1,end);
-    if(block_comment(p,name,end)){
-        const U32 first=closed_comment_tail(p,name,end);
-        if(first<end&&ident(p[first])){
-            /* Completed phase-3 trivia cannot join or be part of the
-             * name. The inactive scanner can start at the real token
-             * too, with the original physical diagnostic coordinates. */
-            name=miss.scan=first;
+static inline Directive directive(const U8*p,U32 a,U32 end){
+    const U32 sharp=pp_trivia_end(p,a,end);
+    if(sharp<end&&(p[sharp]=='#'||p[sharp]=='%')){
+        const U32 n=pp_punct_size(p,sharp,end);
+        if((p[sharp]=='#'&&n==1)||(p[sharp]=='%'&&n==2&&p[sharp+1]==':')){
+            const U32 name=pp_trivia_end(p,sharp+n,end);
+            return (Directive){sharp,name,name_end(p,name,end),sharp};
         }
     }
-    U32 args=name;
-    while(args<end&&(ident(p[args])||dec(p[args])))++args;
-    return (Directive){sharp,name,args,miss.scan};
+    return (Directive){end,end,end,sharp};
 }
-static int elif_group(Frame*q,const U8*p,U32 start,U32 a,U32 end,U32 at){
+static int elif_group(Frame*q,const U8*p,U32 a,U32 end,U32 at){
     const U32 d=q->groups,s=q->skip;
     if(!d){error(q->file,at,"#elif has no matching conditional");return 0;}
     U8 bit;const U8 *flag=group_flag(q,d-1u,&bit);
@@ -911,9 +861,6 @@ static int elif_group(Frame*q,const U8*p,U32 start,U32 a,U32 end,U32 at){
         return 1;
     }
     if(!s)q->skip=(U8)(d|SKIP_TAKEN);
-    /* A skipped test still belongs to the raw/comment traversal, but
-     * neither its tokens nor macro expansions need interpretation. */
-    plain_line(q,p,start,start,end,0);
     return !s;
 }
 static U32 advance(void){
@@ -923,7 +870,6 @@ static U32 advance(void){
         Frame *q=f+nf-1;File *s=files+q->file;
         const U8 *p=raw+s->start;
         if(q->pos>=s->n){
-            if(q->comment){error(q->file,s->n,"unterminated block comment in source file");break;}
             if(q->groups){error(q->file,s->n,"unterminated preprocessing conditional");break;}
             /* An inserted file needs a token separator before its includer
              * resumes. The root is already delimited by the lexer sentinel. */
@@ -939,9 +885,10 @@ static U32 advance(void){
             q->pos=s->n;
             continue;
         }
-        const U32 a=q->pos,end=line_end(p,a,s->n);
+        const U32 a=q->pos,end=logical_line_end(p,a,s->n,q->file);
+        if(err)break;
         q->pos=end+(end<s->n);
-        const Directive d=directive(q,p,a,end);
+        const Directive d=directive(p,a,end);
         if(d.sharp<end){
             const U32 sharp=d.sharp,ci=d.name;
             U32 x=d.args;
@@ -951,20 +898,20 @@ static U32 advance(void){
             if(predicate!=NO_PREDICATE){
                 open_group(q,p,x,end,sharp,predicate);
                 if(enabled)put(&newline,1,q->file,sharp,0);
-                else plain_line(q,p,a,d.scan,end,0);
             }else if(token(p,ci,x,"endif")){
                 if(close_group(q,p,x,end,sharp))put(&newline,1,q->file,sharp,0);
             }else if(token(p,ci,x,"else")){
                 if(alternate_group(q,p,x,end,sharp))put(&newline,1,q->file,sharp,0);
             }else if(token(p,ci,x,"elif")){
-                if(elif_group(q,p,d.scan,x,end,sharp))put(&newline,1,q->file,sharp,0);
+                if(elif_group(q,p,x,end,sharp))put(&newline,1,q->file,sharp,0);
             }else if(!enabled){
                 /* Other conditional transitions cannot be ignored:
                  * they may select a different arm. Nonconditional
                  * directives do not run at all. */
                 if(token(p,ci,x,"elifdef")||token(p,ci,x,"elifndef"))
                     error(q->file,ci,"unsupported preprocessing directive");
-                else plain_line(q,p,a,d.scan,end,0);
+            }else if(ci==end){
+                put(&newline,1,q->file,sharp,0);
             }else if(token(p,ci,x,"include")){
                 put(&newline,1,q->file,sharp,0);
                 if(!err)include_file(p,x,end,q->file,sharp);
@@ -973,14 +920,14 @@ static U32 advance(void){
             }else if(token(p,ci,x,"undef")){
                 undef_macro(p,x,end,q->file);put(&newline,1,q->file,sharp,0);
             }else if(token(p,ci,x,"pragma")){
-                x=space(p,x,end);U32 w=x;while(x<end&&ident(p[x]))x++;
+                const U32 w=pp_trivia_end(p,x,end);
+                x=name_end(p,w,end);
                 if(!token(p,w,x,"once")||!is_end(p,x,end))error(q->file,w,"only #pragma once is supported");
                 else{s->once=1;put(&newline,1,q->file,sharp,0);}
             }else error(q->file,ci,"unsupported preprocessing directive");
-        }else{
-            const int enabled=!q->skip;
-            plain_line(q,p,a,d.scan,end,enabled);
-            if(enabled&&end<s->n)put(p+end,1,q->file,end,1);
+        }else if(!q->skip){
+            plain_line(q,p,a,d.scan,end);
+            if(end<s->n)put(p+end,1,q->file,end,1);
         }
     }
     return err?PP_ERROR:status;
@@ -1070,74 +1017,80 @@ int pp_undef(const char *name,U32 n){
 const char *pp_needed(void){return (const char*)needed;}
 U8 *pp_dst(void){return raw+nraw;}
 U32 pp_limit(void){U32 left=RAW-nraw;return left>CAP?CAP:left;}
-/* C17 5.2.1.1: a question pair alone has no phase-1 meaning.
- * This raw guard recognizes but does not translate the nine trigraphs. */
-static inline int trigraph_tail(U32 c){
+/* C17 5.2.1.1. A question pair alone has no phase-1 meaning. */
+static inline U32 trigraph_char(U32 c){
     switch(c){
-    case '=':case '/':case '\'':case '(':case ')':
-    case '!':case '<':case '>':case '-':return 1;
+    case '=':return '#';
+    case '/':return '\\';
+    case '\'':return '^';
+    case '(':return '[';
+    case ')':return ']';
+    case '!':return '|';
+    case '<':return '{';
+    case '>':return '}';
+    case '-':return '~';
     default:return 0;
     }
 }
-static inline U32 physical_splice_end(const U8*p,U32 at,U32 end){
-    if(at+1>=end)return 0;
-    if(p[at+1]=='\n')return at+2;
-    if(p[at+1]=='\r'&&at+2<end&&p[at+2]=='\n')return at+3;
+static inline U32 physical_newline_end(const U8*p,U32 at,U32 end){
+    if(at==end)return 0;
+    if(p[at]=='\n')return at+1;
+    if(p[at]=='\r'&&at+1<end&&p[at+1]=='\n')return at+2;
     return 0;
 }
-/* The temporary records live only during intake of this one file.
- * Each cut frees at least its two record bytes in the same slot. */
+static inline void record_origin_change(File *file,U8 *record,U32 at,U32 tag){
+    const U32 local=at%ORIGIN_BLOCK;
+    record[0]=(U8)local;
+    record[1]=(U8)((local>>8)|(tag<<5));
+    ++file->origin_count[at/ORIGIN_BLOCK];
+}
+/* The temporary records live only during intake of this one file. */
 __attribute__((noinline)) static void normalize_source(File*s,U32 file,U32 n){
     U8*p=raw+s->start;
     U8 records[CAP];
     U32 out=0,used=0;
     s->structured=0;
-    for(U32 block=0;block<SPLICE_BLOCKS;++block)s->splice_count[block]=0;
-    /* C17 5.1.1.2 phase 2. Compact in the received slot before any
-     * consumer borrows a token. The read cursor never revisits output,
-     * so a splice cannot manufacture another removable backslash/LF. */
+    for(U32 block=0;block<ORIGIN_BLOCKS;++block)s->origin_count[block]=0;
+    /* C17 5.1.1.2 phases 1 and 2. Decode a trigraph before testing
+     * its backslash for splicing. The read cursor stays in the original
+     * input, so no transformation can be triggered by compacted bytes. */
     for(U32 i=0;i<n;){
-        const U32 c=p[i];
+        U32 c=p[i],next=i+1;
         if(!c||c>=128){error(file,out,"source must be non-NUL ASCII");break;}
         if(c=='\r'&&(i+1==n||p[i+1]!='\n')){
             error(file,out,"only LF or CRLF source lines are supported");break;
         }
+        if(c=='?'&&n-i>=3&&p[i+1]=='?'){
+            const U32 decoded=trigraph_char(p[i+2]);
+            if(decoded){c=decoded;next+=2;}
+        }
         if(c=='\\'){
-            const U32 next=physical_splice_end(p,i,n);
-            if(next){
-                if(next==n){error(file,out,"line splicing requires a continued line");break;}
-                const U32 local=i%SPLICE_BLOCK;
-                records[used++]=(U8)local;
-                records[used++]=(U8)((local>>8)|((next-i==3)<<7));
-                ++s->splice_count[i/SPLICE_BLOCK];
-                i=next;
+            const U32 after=physical_newline_end(p,next,n);
+            if(after){
+                if(after==n){error(file,out,"line splicing requires a continued line");break;}
+                record_origin_change(s,records+used,i,after-i-1);
+                used+=2;
+                i=after;
                 continue;
             }
-            U32 j=i+1;while(j<n&&horizontal(p[j]))++j;
-            if(j<n&&p[j]=='\n'){
-                error(file,out,"line splicing with trailing whitespace is not supported");break;
-            }
         }
-        /* Here n>0. Bound the existing i+1 by the last index, so
-         * the suffix load needs no second loop induction variable. */
-        if(c=='?'&&i+1<n-1&&p[i+1]=='?'&&trigraph_tail(p[i+2])){
-            error(file,out,"trigraph sequences are not supported");break;
-        }
+        const int translated=next-i==3;
+        if(translated){record_origin_change(s,records+used,i,0);used+=2;}
         /* The next byte is needed only after a slash. False positives in
          * quotes/comments are fine; a missing opening pair is not. */
         /* Possible reserved macro tokens must reach the active scanner. */
-        if(c=='#'||(c=='/'&&i+1<n&&p[i+1]=='*')||
+        if(c=='#'||(c=='%'&&i+1<n&&p[i+1]==':')||(c=='/'&&i+1<n&&p[i+1]=='*')||
            (c=='_'&&i+9<n&&p[i+1]=='_'&&p[i+2]=='V'&&p[i+3]=='A'))s->structured=1;
-        if(out!=i)p[out]=(U8)c;
+        if(out!=i||translated)p[out]=(U8)c;
         ++out;
-        ++i;
+        i=next;
     }
     s->n=out;
-    s->spliced=used!=0;
+    s->mapped=used!=0;
     copy(p+out,records,used);
     /* Compaction can form a directive, comment or reserved token that
      * was not adjacent in the physical prefix used by the fast path. */
-    s->structured|=s->spliced;
+    s->structured|=s->mapped;
 }
 U32 pp_feed(U32 n){
     if(status!=PP_NEED||n>pp_limit()||nfile==FILES){
@@ -1176,18 +1129,25 @@ static inline void scan_location(SourceLocation *at,const U8 *source,U32 n){
 static SourceLocation input_location(const File *file,U32 offset){
     SourceLocation result={1,1};
     if(offset>file->n)offset=file->n;
-    const U8 *source=raw+file->start,*cut=source+file->n;
+    const U8 *source=raw+file->start,*change=source+file->n;
     U32 physical=0;
-    for(U32 block=0;block<SPLICE_BLOCKS;++block){
-        for(U32 left=file->splice_count[block];left;--left,cut+=2){
-            const U32 at=block*SPLICE_BLOCK+((cut[1]&0x7fu)<<8)+cut[0];
+    for(U32 block=0;block<ORIGIN_BLOCKS;++block){
+        for(U32 left=file->origin_count[block];left;--left,change+=2){
+            const U32 tag=change[1]>>5;
+            const U32 at=block*ORIGIN_BLOCK+((change[1]&31u)<<8)+change[0];
             const U32 run=at-physical;
-            if(offset<run)goto survivors;
+            if(offset<run||(!tag&&offset==run))goto survivors;
             scan_location(&result,source,run);
             source+=run;
             offset-=run;
-            physical=at+2+(cut[1]>>7);
-            ++result.line;result.column=1;
+            if(tag){
+                physical=at+tag+1;
+                ++result.line;result.column=1;
+            }else{
+                physical=at+3;
+                ++source;--offset;
+                result.column+=3;
+            }
         }
     }
 survivors:
@@ -1198,7 +1158,7 @@ U32 pp_line(void){
     U32 line=1;
     if(diag_file<nfile){
         const File*s=files+diag_file;
-        if(s->spliced)return input_location(s,diag_off).line;
+        if(s->mapped)return input_location(s,diag_off).line;
         for(U32 i=0;i<diag_off&&i<s->n;i++)if(raw[s->start+i]=='\n')line++;
     }
     return line;
@@ -1207,7 +1167,7 @@ U32 pp_col(void){
     U32 col=1;
     if(diag_file<nfile){
         const File*s=files+diag_file;
-        if(s->spliced)return input_location(s,diag_off).column;
+        if(s->mapped)return input_location(s,diag_off).column;
         U32 at=diag_off<s->n?diag_off:s->n;
         while(at&&raw[s->start+at-1]!='\n'){col++;at--;}
     }

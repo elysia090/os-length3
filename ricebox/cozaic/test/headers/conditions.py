@@ -332,9 +332,7 @@ for bad in (
     run([*gcc, *pp], source=bad, status=1)
 
 multiline = b'#if 1 /* open\nclose */ && 0\nwrong\n#else\nother\n#endif\n'
-assert run([*gcc, *pp], source=multiline).stdout.split() == [b'other']
-native = run([cozaic, *pp], source=multiline, status=1, settings=no_path)
-assert not native.stdout and b'1:7: error: block comment must close' in native.stderr
+compare(multiline, [b'other'])
 
 spaced_cuts = (
     (b'#if 1 && '+cut+b'1\nleft\n#endif\n', [b'left']),
@@ -740,8 +738,8 @@ int main(void) {
         (b'#if 1 || (1 &)\n#endif\n', b'1:14: error: expected conditional operand'),
         (b'#if 0 & (1 / 0)\n#endif\n', b'1:12: error: division by zero'),
         (b'#if -~9223372036854775807L\n#endif\n', b'1:5: error: signed integer overflow'),
-        (b'#if 1 /*/\n#endif\n', b'1:7: error: block comment must close'),
-        (b'#if 1 || /* across lines\n*/ 1\n#endif\n', b'1:10: error: block comment must close'),
+        (b'#if 1 /*/\n#endif\n', b'1:7: error: unterminated block comment'),
+        (b'#if 1 || /* across lines\n*/ )\n#endif\n', b'2:4: error: expected conditional operand'),
         (b'#if 1/**/2\n#endif\n', b'1:10: error: unexpected conditional expression token'),
         (b'#define FN(x) x\n#if FN/**/(1)\n#endif\n',
          b'2:5: error: function macro calls in preprocessing conditions are unsupported'),
@@ -749,9 +747,9 @@ int main(void) {
         (b'#if (1 + '+cut+b' 2 * '+cut+b'  )\n#endif\n', b'3:3: error: expected conditional operand'),
         (b'#if 0'+cut+b'8\n#endif\n', b'1:5: error: invalid conditional integer token'),
         (b'#if 1 '+cut, b'1:7: error: line splicing requires a continued line'),
-        (b'#if 1 '+cut[:1]+b' \n && 1\n#endif\n', b'1:7: error: line splicing with trailing whitespace'),
-        (b'#include "missing.h"\n/*\n#if 1 '+cut[:1]+b' \n && 1\n*/\n',
-         b'3:7: error: line splicing with trailing whitespace'),
+        (b'#if 1 '+cut[:1]+b' \n && 1\n#endif\n', b'1:7: error: unsupported conditional expression token'),
+        (b'#include "missing.h"\n/*\n#if 1 \0\n && 1\n*/\n',
+         b'3:7: error: source must be non-NUL ASCII'),
         (b'#if 1 <<= 2\n#endif\n', b'unsupported conditional expression token'),
         (b'#if '+b'('*65+b'1'+b')'*65+b'\n#endif\n', b'conditional expression nesting exceeds 64'),
         (b'#if 1 ? 2 3\n#endif\n', b"1:11: error: expected ':' in conditional expression"),

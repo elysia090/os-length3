@@ -369,8 +369,8 @@ CAT(pre_,N) JOIN(pre_,N)
     for k,token in [('plain',b'(0x1L)'),('rhs',b'(-1-0x1L)')]:
         reject('group-'+k,{'unit.c':b'#define T '+token+b'\n'},1,11,
                'grouped object macro requires one parenthesized integer or a bounded (-N-M) replacement',old=True)
-    reject('splice',{'unit.c':b'#define T 0x123'+b'\\\nL\nT\n'},1,16,
-           'line splicing is supported only in #if or #elif expressions',old=True)
+    _,_,text=check('splice',{'unit.c':b'#define T 0x123'+b'\\\nL\nT\n'})
+    assert text.strip()==b'0x123L'
     reject('closing-line-token',{'unit.c':b'#define T '+low+b' /* x\n*/ extra\n'},2,4,reason)
     for exe in (previous, compiler):
         opt = run([exe,*flags,'-DT=0x1L','-x','c','-'],data=b'T\n',ok=False)

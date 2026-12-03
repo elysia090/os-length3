@@ -178,7 +178,7 @@ FWD(L'\0') FWD(L)
         check('source-literal-prefix-'+tag+'-'+label,(definition+prefix).replace(b'\n',eol))
     prefix=b'#define L (1+2)\n'+prefix
     old_prefix=prefix.replace(b'(1+2)',b'(1)')
-    check('legacy-literal-prefix-'+label,old_prefix.replace(b'\n',eol),oracle=None,legacy=True)
+    check('legacy-literal-prefix-'+label,old_prefix.replace(b'\n',eol))
 
 first=br"#define G (0xA + L'\0')"
 w,row,text=check('same-gap',first+b'\n'+first.replace(b' + ',b' \t +   ')+b'\n'+quotes+b'G FWD(G)\n')
@@ -193,15 +193,16 @@ for name,left,right in [('legacy-first',legacy_group,new_group),('source-first',
     reject(name,left+b'\n'+right+b'\nG\n',2,9,'conflicting macro definition',oracle=1)
 
 for name,g in [('plus',b'(1+2)'),('negative-plus',b'(-1+2)'),('three-terms',b'(-1-2-3)'),
-               ('unary-not-needed',b'(1-2+3)'),('protected-slash',br"(1+L'/'-1)")]:
+               ('unary-not-needed',b'(1-2+3)'),('protected-slash',br"(1+L'/'-1)"),
+               ('internal-block-comment',b'(1 /* scope\n*/ +2)')]:
     check(name,b'#define G '+g+b' // tail payload not emitted\nG\n')
+check('tail-block-comment',b'#define G (1+2) /* scope\n*/\nG\n')
 
 for name,g in [('multiply',b'(1*2)'),('four-terms',b'(-1-2-3-4)'),('lone-unary-name',b'(-OTHER)'),
                ('defined-operator',b'(1+defined)'),('split-char-prefix',br"(1+L '\0')"),
                ('empty',b'()'),('long-suffix',b'(1+2L)'),('post-increment',b'(1++2)'),
                ('exponent-join',b'(0xE+1)'),('nested',b'(1+(2))'),('comma',b'(1+2,3)'),
-               ('string',b'(1+"0")'),('internal-block-comment',b'(1 /* scope */ +2)'),
-               ('tail-block-comment',b'(1+2) /* scope */'),('unclosed-literal',br"(1+L'\0)"),
+               ('string',b'(1+"0")'),('unclosed-literal',br"(1+L'\0)"),
                ('unsupported-char-prefix',br"(1+u'\0')")]:
     reject(name,b'#define G '+g+b'\n',legacy=True,oracle=int(name=='unclosed-literal'))
 check('exponent-separated',b'#define G (0xE +1)\n#if G==15\nG\n#endif\n')
@@ -581,10 +582,11 @@ PAIR FWD(PAIR)
         ok('explicit-gap-prefix-'+tag,b'#define PAIR '+prefix+b' "d"\nPAIR\n')
     ok('original-literal-prefix',b'#define X "l"\n#define L X "d"\n'+quotes+
        b'L"unused" L FWD(L"unused") FWD(L)\n')
+    ok('comment-middle',b'#define PAIR X /* gap\n*/ "d"\nPAIR\n')
+    ok('comment-tail',b'#define PAIR X "d" /* gap\n*/\nPAIR\n')
     for tag,spell in [('character',b"X 'd'"),
                       ('escaped',br'X "a\"b"'),('three',b'X "d" "e"'),
-                      ('comment-middle',b'X /* old unsupported gap */ "d"'),
-                      ('junk',b'X "d" /* tail */ x'),('block-across',b'X "d" /*\nclosed */'),
+                      ('junk',b'X "d" /* tail */ x'),
                       ('too-wide',b'X "12345678901234"'),('overlong-name',b'A'*64+b' "d"')]:
         w,_,_=bad('old-refusal-'+tag,b'#define PAIR '+spell+b'\n',1,14,definition,oracle=0)
         assert run([previous,*pp,'unit.c'],w,status=1).stderr==f'unit.c:1:14: error: {definition}\n'.encode()

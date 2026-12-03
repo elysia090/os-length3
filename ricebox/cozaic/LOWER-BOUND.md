@@ -8221,3 +8221,31 @@ GCC 16.2 mixed links and artifact retention. The existing Chrome Worker
 consumes native ELF, dependency and location records from the same test.
 A Clang 23.1.3 wasm32 build has 171,151 module bytes, down from
 178,496 at `9bc369cc`, with 61 initial Wasm pages in both builds.
+
+## C17 trigraphs and preprocessing lines
+
+The phase-1 reader converts all nine trigraphs before checking for a
+phase-2 backslash/newline pair. Both operations advance through the
+physical input, independently of which bytes the write cursor has
+produced. The origin record keeps its two-byte width. An 8 KiB block
+locates each record and the remaining three bits distinguish the
+translated character and the four splice widths. Translation alone
+frees two bytes. A splice frees two to five bytes. A surviving
+translated character maps to the first byte of its trigraph.
+
+The phase-3 framing pass advances to a newline outside comments and
+quoted tokens. The tokenizer consumes a block comment as whitespace
+across physical lines. Ordinary output can retain borrowed comment
+spelling. Conditions, include operands and macro templates consume
+the same gap semantics. The shared preprocessing-token scanner covers
+maximal identifiers and numbers with universal-character-name
+spellings, prefixed literals, and multibyte punctuators.
+
+`test/headers/source_phases.py` checks the nine translations,
+338 trigraph-derived LF/CRLF insertions, comment framing in directive
+and macro positions, token boundaries, and exact physical locations.
+The tests compare whole GCC token streams for the defined witnesses
+and link both GCC and Cozaic ELF against the same peer. The existing
+Worker replays the native records, including old object retention.
+`test/headers/word_preprocess.py` and `test/headers/macro_splices.py`
+replay pristine `word.h` and the pinned libevent header.

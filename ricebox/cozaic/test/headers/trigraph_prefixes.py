@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""C17 raw question pairs, actual UAPI frontier, and compiled ELF controls."""
+"""C17 question pairs and trigraphs, actual UAPI input, and ELF controls."""
 import argparse
 from hashlib import sha256
 import json
@@ -66,16 +66,16 @@ assert run([gcc, '-dumpfullversion'], out).stdout == b'16.2.0\n'
 matrix = []
 work = out/'matrix'
 tails = b"=/'()!<>-"
+mapping = dict(zip(tails, b'#\\^[]|{}~'))
 for suffix in range(32, 127):
     data = literal+bytes([suffix])+b' rest */\n'+unit
     source(work, 'unit.c', data)
     diagnostic = error(data, len(literal)-2)
     assert pair(old, work, status=1).stderr == diagnostic
-    if suffix in tails:
-        assert pair(cc, work, status=1).stderr == diagnostic
-    else:
-        assert pair(cc, work).stdout == data
-        assert run([*ref, *pp], work).stdout == unit
+    translated = (literal[:-2]+bytes([mapping[suffix]])+data[len(literal)+1:]
+                  if suffix in mapping else data)
+    assert pair(cc, work).stdout == translated
+    assert run([*ref, *pp], work).stdout == unit
     matrix.append({'suffix': suffix, 'trigraph': suffix in tails})
 assert sum(r['trigraph'] for r in matrix) == 9
 
@@ -162,23 +162,19 @@ held = [stamp(f) for f in paths]
 bad = []
 for mode, newline in [('lf', b'\n'), ('crlf', b'\r\n')]:
     fixtures = [
-        ('prior-include', b'#include "missing.h"\n// ??/ had to reject\n', b'??/', 0, trigraph),
-        ('skipped', b'#if 0\n/* ??< */\n#endif\n', b'??<', 0, trigraph),
-        ('quoted', base+b'??='+suffix, b'??=', 0, trigraph),
-        ('overlap-one', b'// ???=\n', b'???=', 1, trigraph),
-        ('overlap-two', b'// ????/\n', b'????/', 2, trigraph),
+        ('prior-include', b'#include "missing.h"\n// ??< \0\n', b'\0', 0, b'source must be non-NUL ASCII'),
+        ('skipped', b'#if 0\n/* ??< \xff */\n#endif\n', b'\xff', 0, b'source must be non-NUL ASCII'),
+        ('terminal-overlap', b'// ????/\n', b'????/', 2, b'line splicing requires a continued line'),
         ('nul-after-nontrigraph', b'/* ??a \0 */\n', b'\0', 0, b'source must be non-NUL ASCII'),
         ('nonascii-after-nontrigraph', b'/* ??a \xff */\n', b'\xff', 0, b'source must be non-NUL ASCII'),
         ('cr-after-nontrigraph', b'/* ??a \r */\n', b'\r', 0, b'only LF or CRLF source lines are supported'),
     ]
-    for idx, (label, data, location, bias, reason) in enumerate(fixtures):
+    for label, data, location, bias, reason in fixtures:
         data = data.replace(b'\n', newline)
         expected = error(data, data.index(location)+bias, reason)
         source(where, 'unit.c', data)
         for flags in (pp, obj):
             assert pair(cc, where, flags, 1).stderr == expected
-            if idx < 3:
-                assert pair(old, where, flags, 1).stderr == expected
             assert [stamp(f) for f in paths] == held
         bad.append({'case': label+'-'+mode, 'diagnostic': expected.decode().strip()})
 source(where, 'unit.c', quoted)
@@ -189,5 +185,5 @@ report = {'matrix': matrix, 'full_before': pre.decode().strip(), 'full_after': f
           'full_reference_typed_result': 212, 'pins': pins, 'accepted_objects': happy, 'refusals': bad,
           'outputs_held_and_restored': True}
 (out/'manifest.json').write_text(json.dumps(report, indent=2)+'\n')
-print('PASS 95 printable tails + LF/CRLF/EOF; 16 raw error/retention probes; '
+print(f'PASS 95 printable tails + LF/CRLF/EOF; {len(bad)} raw error/retention probes; '
       'pristine PMU frontier, 3 mixed GCC links and 2 all-GCC links')
