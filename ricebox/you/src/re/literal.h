@@ -273,6 +273,7 @@ static void prefixes(struct re *r) {
 }
 
 static struct re *re_compile(const u8 *pat, u32 n, int flags) {
+  if ((flags & RE_SMART) && smart_case(pat, n)) flags |= RE_ICASE;
   struct re *r = (struct re *)grab(sizeof *r);
   memset(r, 0, sizeof *r);
   r->cap = 64, r->st = (struct rstate *)grab(sizeof *r->st * 64);

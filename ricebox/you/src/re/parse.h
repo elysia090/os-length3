@@ -1,5 +1,26 @@
 /* ---- Parsing ---- */
 
+#include "uppercase.h"
+
+/* Smart-case observes literal syntax, not bytes in names or escapes.
+ * It uses this parser without emitting an automaton. */
+enum { CASE_LITERAL = 1, CASE_UPPER = 2 };
+static int case_scan, case_facts;
+static void case_literal(u32 c) {
+  case_facts |= CASE_LITERAL;
+  if (case_facts & CASE_UPPER) return;
+  if (c < 0x80) {
+    if (c >= 'A' && c <= 'Z') case_facts |= CASE_UPPER;
+    return;
+  }
+  for (u32 i = 0, at = 0x7f; i < sizeof U_UPPER;) {
+    u32 lo = at + 1 + varint(U_UPPER, &i), hi = lo + varint(U_UPPER, &i);
+    if (c < lo) return;
+    if (c <= hi) { case_facts |= CASE_UPPER; return; }
+    at = hi;
+  }
+}
+
 static void bad(const char *why) { if (!re_error) re_error = why; }
 static int more(void) { return rp < rend; }
 static u32 next_char(void) { /* a character of the pattern, decoded */
@@ -13,6 +34,7 @@ static u32 next_char(void) { /* a character of the pattern, decoded */
 
 /* \d \w \s (Unicode's) and their negations, into k. */
 static void cls_named(struct cls *k, u8 name, int neg) {
+  if (case_scan) return;
   struct cls t;
   cls_init(&t);
   switch (name) {
@@ -35,6 +57,7 @@ static int posix_named(struct cls *k) {
   u32 len = (u32)(e - nm), which = 0;
   for (const char *s = names; *s; s += slen(s) + 1, which++) {
     if (slen(s) != len || memcmp(s, nm, len)) continue;
+    if (case_scan) { rp = e + 2; return 1; }
     struct cls t;
     cls_init(&t);
     switch (which) {
@@ -134,17 +157,18 @@ static void class_set(struct cls *k, int depth) {
   if (depth > 100) { bad("classes too deep"); return; }
   int neg = more() && *rp == '^', op = 0;
   if (neg) rp++;
-  cls_init(k);
+  if (!case_scan) cls_init(k);
   for (int first = 1;; first = 0) {
-    struct cls part;
-    cls_init(&part);
+    struct cls part = {0};
+    if (!case_scan) cls_init(&part);
     for (int lead = first; more() && (lead || *rp != ']') && !set_op() && !re_error; lead = 0) {
       if (*rp == '[') {
         if (posix_named(&part)) continue;
         rp++;
         struct cls sub;
         class_set(&sub, depth + 1);
-        for (u32 x = 0; x < sub.n; x++) cls_add(&part, sub.r[2 * x], sub.r[2 * x + 1]);
+        if (!case_scan)
+          for (u32 x = 0; x < sub.n; x++) cls_add(&part, sub.r[2 * x], sub.r[2 * x + 1]);
         continue;
       }
       i64 lo;
@@ -158,27 +182,33 @@ static void class_set(struct cls *k, int depth) {
         else hi = next_char();
         if (hi < lo) bad("a range backwards");
       }
-      cls_add(&part, (u32)lo, (u32)hi);
+      if (case_scan) {
+        case_literal((u32)lo);
+        if (hi != lo) case_literal((u32)hi);
+      } else cls_add(&part, (u32)lo, (u32)hi);
     }
-    if (icase) cls_fold(&part); /* (folded, then negated: [^a] with case aside takes neither a nor A) */
-    if (first) for (u32 x = 0; x < part.n; x++) cls_add(k, part.r[2 * x], part.r[2 * x + 1]);
-    else cls_apply(k, &part, op);
+    if (!case_scan) {
+      if (icase) cls_fold(&part); /* fold before negating */
+      if (first) for (u32 x = 0; x < part.n; x++) cls_add(k, part.r[2 * x], part.r[2 * x + 1]);
+      else cls_apply(k, &part, op);
+    }
     if (!(op = set_op())) break;
     rp += 2;
   }
   if (!more()) { bad("a [ not closed"); return; }
   rp++;
-  if (neg) cls_negate(k);
+  if (neg && !case_scan) cls_negate(k);
 }
 
 static struct frag bracket(void) {
   struct cls k;
   class_set(&k, 0);
-  if (re_error) return NONE;
+  if (case_scan || re_error) return NONE;
   return cls_frag(&k);
 }
 
 static struct frag lit_char(u32 c) {
+  if (case_scan) { case_literal(c); return NONE; }
   struct cls k;
   cls_init(&k);
   cls_add(&k, c, c);
@@ -228,32 +258,33 @@ static struct frag atom(int depth) {
     if (!more() || *rp != ')') bad("a ( not closed");
     else rp++;
     icase = save, multiline = save_m;
-    if (!capture || !k || k > 127) return f;
+    if (case_scan || !capture || !k || k > 127) return f;
     return cat(cat(one(S_SAVE, (u8)(2 * k), 0), f), one(S_SAVE, (u8)(2 * k + 1), 0));
   }
   rp++;
   switch (c) {
     case '.': {
+      if (case_scan) return NONE;
       struct cls k;
       cls_init(&k);
       cls_add(&k, 0, '\n' - 1), cls_add(&k, '\n' + 1, 0x10ffff);
       return cls_frag(&k);
     }
     case '[': return bracket();
-    case '^': R->has_ends = 1; return one(S_ASSERT, multiline || lines ? A_BOL : A_BOT, 0);
-    case '$': R->has_ends = 1; return one(S_ASSERT, multiline || lines ? A_EOL : A_EOT, 0);
+    case '^': R->has_ends = 1; return case_scan ? NONE : one(S_ASSERT, multiline || lines ? A_BOL : A_BOT, 0);
+    case '$': R->has_ends = 1; return case_scan ? NONE : one(S_ASSERT, multiline || lines ? A_EOL : A_EOT, 0);
     case '\\': {
       if (more() && (*rp == 'b' || *rp == 'B' || *rp == 'A' || *rp == 'z')) {
         u8 a = *rp++;
         if (a == 'b' || a == 'B') R->has_word = 1; else R->has_ends = 1;
         /* (each line is the text when matching lines: \A and \z are its ends) */
-        return one(S_ASSERT, a == 'b' ? A_WORD : a == 'B' ? A_NOTWORD : a == 'A' ? (lines ? A_BOL : A_BOT) : lines ? A_EOL : A_EOT, 0);
+        return case_scan ? NONE : one(S_ASSERT, a == 'b' ? A_WORD : a == 'B' ? A_NOTWORD : a == 'A' ? (lines ? A_BOL : A_BOT) : lines ? A_EOL : A_EOT, 0);
       }
-      struct cls k;
-      cls_init(&k);
+      struct cls k = {0};
+      if (!case_scan) cls_init(&k);
       int named;
-      i64 v = escape(&k, &named);
-      return named ? cls_frag(&k) : lit_char((u32)v);
+      i64 v = escape(case_scan ? 0 : &k, &named);
+      return named ? (case_scan ? NONE : cls_frag(&k)) : lit_char((u32)v);
     }
     case '*': case '+': case '?': case '{': bad("a repetition of nothing"); return NONE;
     default: rp--; return lit_char(next_char());
@@ -287,7 +318,7 @@ static struct frag atom_again(int depth) {
 
 /* f repeated lo to hi times (hi ~0: no end), greedy or lazy: lo copies, then hi - lo optional ones (or a loop). */
 static struct frag repeat(struct frag f, u32 lo, u32 hi, int lazy, int depth) {
-  if (f.start == ~0u) return f;
+  if (case_scan || f.start == ~0u) return f;
   struct frag out = NONE, piece = f;
   for (u32 i = 0; i < lo; i++) {
     out = cat(out, piece);
@@ -343,7 +374,20 @@ static struct frag alternation(int depth) {
   struct frag f = concatenation(depth);
   while (more() && *rp == '|' && !re_error) {
     rp++;
-    f = alt(f, concatenation(depth));
+    struct frag b = concatenation(depth);
+    if (!case_scan) f = alt(f, b);
   }
   return f;
+}
+
+/* Observe each literal in the grammar once, including beneath {0}.
+ * NFA generation follows only once, with the selected case policy. */
+static int smart_case(const u8 *pat, u32 n) {
+  struct re scratch = {0}, *saved = R;
+  R = &scratch, rp = pat, rend = pat + n, re_error = 0;
+  icase = multiline = lines = capture = 0;
+  case_scan = 1, case_facts = 0;
+  (void)alternation(0);
+  case_scan = 0, R = saved;
+  return case_facts == CASE_LITERAL;
 }

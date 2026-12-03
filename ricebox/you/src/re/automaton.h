@@ -28,7 +28,7 @@
  */
 #include "unicode.h"
 
-enum { RE_ICASE = 1, RE_MULTILINE = 2, RE_LINES = 4, RE_CAPTURE = 8 };
+enum { RE_ICASE = 1, RE_MULTILINE = 2, RE_LINES = 4, RE_CAPTURE = 8, RE_SMART = 16 };
 
 /* A state: one byte of a set (SET), a choice of two (SPLIT, `out` first), a jump (JUMP), an assertion (ASSERT),
  * the match (MATCH), or where a group begins or ends (SAVE: slot `a`, 2 a group; a jump to all but re_captures). */

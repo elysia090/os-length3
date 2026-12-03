@@ -394,21 +394,19 @@ static struct re *pattern(void) {
   int bare = npats == 1 && !o.whole && !o.word;
   const char *pre = o.whole ? "^(?:" : o.word ? "\\b(?:" : bare ? "" : "(?:";
   for (const char *s = pre; *s; s++) *q++ = (u8)*s;
-  int capital = 0;
   for (u32 i = 0; i < npats; i++) {
     if (i) *q++ = '|';
     if (npats > 1) *q++ = '(', *q++ = '?', *q++ = ':';
     for (const char *s = pats[i]; *s; s++) {
       if (o.fixed && meta(*s)) *q++ = '\\';
-      if (!o.fixed && *s == '\\' && s[1]) { *q++ = (u8)*s++; *q++ = (u8)*s; continue; } /* (\W \S: not capitals) */
-      if (*s >= 'A' && *s <= 'Z') capital = 1;
+      if (!o.fixed && *s == '\\' && s[1]) { *q++ = (u8)*s++; *q++ = (u8)*s; continue; }
       *q++ = (u8)*s;
     }
     if (npats > 1) *q++ = ')';
   }
   const char *post = o.whole ? ")$" : o.word ? ")\\b" : bare ? "" : ")";
   for (const char *s = post; *s; s++) *q++ = (u8)*s;
-  int flags = RE_LINES | (o.kase == 1 || (o.kase == 2 && !capital) ? RE_ICASE : 0) | (o.replace ? RE_CAPTURE : 0);
+  int flags = RE_LINES | (o.kase == 1 ? RE_ICASE : o.kase == 2 ? RE_SMART : 0) | (o.replace ? RE_CAPTURE : 0);
   struct re *r = re_compile(p, (u32)(q - p), flags);
   if (!r) usage("regex parse error: ", re_error);
   return r;
