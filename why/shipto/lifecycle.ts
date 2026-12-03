@@ -51,6 +51,8 @@ let everyThere: draft.RemoteRepo[] = [];
 let reposSeen: string | null = null;
 const listeners = new Set<() => void>();
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
+/** Every repo send already admitted, including one whose timer has fired. */
+const sends = new Set<Promise<void>>();
 const retry = new Map<string, number>();
 
 /** Hear whenever where a repo stands may have changed. */
@@ -114,7 +116,15 @@ async function firstCommit(repo: string) {
   } catch { /* not recorded: the repo is as it is, and is asked again next session */ }
 }
 
-async function run(repo: string) {
+function run(repo: string): Promise<void> {
+  const p = send(repo);
+  sends.add(p);
+  const done = () => sends.delete(p);
+  void p.then(done, done);
+  return p;
+}
+
+async function send(repo: string) {
   timers.delete(repo);
   try {
     const r = await draft.sync(repo);
@@ -171,13 +181,14 @@ export function forget(repo: string) {
   tell();
 }
 
-/** Every change made now goes out at once (leaving the page, or before a step that needs it). */
+/** Start what is scheduled now, and wait for those sends and any already running, not later edits or retries. */
 export async function flush(): Promise<void> {
+  const admitted = [...sends];
   const waiting = [...timers.keys()];
   for (const r of waiting) clearTimeout(timers.get(r));
   const settings = [...homeTimers.keys()];
   for (const k of settings) { clearTimeout(homeTimers.get(k)); homeTimers.delete(k); }
-  await Promise.all([...waiting.map(run), ...settings.map((k) => agreeHome(k).catch(away))]);
+  await Promise.all([...admitted, ...waiting.map(run), ...settings.map((k) => agreeHome(k).catch(away))]);
 }
 
 // ---- Home's settings: each agreed with the Remote one at a time ----
