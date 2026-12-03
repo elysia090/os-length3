@@ -20,7 +20,8 @@ import coreWasm from 'virtual:why-core.wasm?url';
 import {Core, type Answer, type Send} from './abi.ts';
 import {captureRepoView, type CapturedRepoView, type RepoViewRevision} from './repo-capture.ts';
 import {MemoryFS, WASI, type Changes, type Entry} from './wasi.ts';
-import {asked, finished, whole, importPristineVolume, commit as commitDisk} from './indexeddb.ts';
+import {asked, finished, whole, commit as commitDisk} from './indexeddb.ts';
+import {carryLegacyVolume} from './legacy-carry.ts';
 import {ASKED, DATA, GENERATION, META, NAME, NODES, READ, TOO_BIG, VERSION, stand} from './kept.ts';
 
 const scope = self as unknown as {postMessage(m: unknown, transfer?: Transferable[]): void; onmessage: ((e: MessageEvent) => void) | null};
@@ -91,28 +92,7 @@ let database: Promise<IDBDatabase | null> | undefined;
  */
 const lazily = typeof SharedArrayBuffer === 'function' && (self as {crossOriginIsolated?: boolean}).crossOriginIsolated !== false;
 
-/** The name this was kept under while the product was named root3 (kept.ts NAME is its name now). */
-const BEFORE = 'root3-core';
-
 const volume = {nodes: NODES, data: DATA, meta: META, generation: GENERATION};
-
-/** Only a pristine volume can adopt what the old name kept. Leave the source for the person or any older page
- * still using it; neither a failed adoption nor a later retry merges old files into this browser's current work. */
-async function carry(db: IDBDatabase): Promise<void> {
-  const listed = async () => !!(await indexedDB.databases?.())?.some((d) => d.name === BEFORE);
-  if (!await listed() || (await storedGeneration(db)) !== undefined) return;
-  const carried = async () => {
-    if (await importPristineVolume(db, volume, async () => {
-      const request = indexedDB.open(BEFORE);
-      request.onupgradeneeded = () => request.transaction?.abort(); // The old name must not be recreated.
-      const old = await asked(request);
-      if (old.version === VERSION) return old;
-      old.close();
-      return null;
-    })) channel.postMessage({changed: true, from: tab});
-  };
-  await (navigator.locks ? navigator.locks.request(`${NAME}:carry`, carried) : carried());
-}
 
 function open(): Promise<IDBDatabase | null> {
   database ??= new Promise<IDBDatabase>((resolve, reject) => {
@@ -144,7 +124,8 @@ function open(): Promise<IDBDatabase | null> {
     r.onerror = () => reject(r.error);
   }).then(async (db) => {
     // Not carried (a browser out of room, say): what was kept before stays where it was, for the next page to carry.
-    await carry(db).catch((e) => console.warn('why: what an earlier build kept was not carried over', e));
+    await carryLegacyVolume(db, volume, indexedDB, navigator.locks,
+      () => channel.postMessage({changed: true, from: tab})).catch((e) => console.warn('why: what an earlier build kept was not carried over', e));
     return db;
   }).catch((e) => {
     // A browser that keeps nothing (a private window may refuse): the files last as long as this worker.

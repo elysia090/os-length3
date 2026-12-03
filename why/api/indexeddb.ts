@@ -87,46 +87,70 @@ async function pristine(tx: IDBTransaction, layout: Layout): Promise<boolean> {
 
 const LEGACY_NODES = 16_384, LEGACY_BYTES = 64 << 20;
 
-async function legacyEntries(source: IDBDatabase, layout: Layout): Promise<Entry[]> {
-  const tx = source.transaction([layout.nodes, layout.data]);
+async function legacyEntries(source: IDBDatabase, layout: Layout, verifyRetirement: boolean) {
+  const full = volumeStores(layout);
+  let accounted = verifyRetirement && source.objectStoreNames.length === full.length &&
+    full.every(name => source.objectStoreNames.contains(name));
+  const tx = source.transaction(accounted ? full : full.slice(0, 2));
   return complete(tx, async () => {
-    const nodes: Entry[] = await asked(tx.objectStore(layout.nodes).getAll(undefined, LEGACY_NODES + 1));
+    const nodeStore = tx.objectStore(layout.nodes), data = tx.objectStore(layout.data);
+    const nodes: Entry[] = await asked(nodeStore.getAll(undefined, LEGACY_NODES + 1));
     if (nodes.length > LEGACY_NODES) throw new RangeError('legacy volume has too many entries for automatic import');
-    let bytes = 0;
+    let bytes = 0, files = 0;
     for (const node of nodes) {
       if (typeof node.path !== 'string' || !node.path || !['dir', 'file', 'link'].includes(node.kind)) {
         throw new Error('legacy volume contains an invalid node');
       }
+      // The importer preserves opaque node metadata, but does not copy a separate body attached to a node.
+      if (accounted && (!node.path.startsWith('/') || (node.path !== '/' && node.path.slice(1).split('/').some(part =>
+        !part || part === '.' || part === '..' || part.includes('\0'))) ||
+        (node.path === '/' && node.kind !== 'dir') || Object.hasOwn(node, 'data') ||
+        (node.kind === 'link' && typeof (node as Entry & {target?: unknown}).target !== 'string'))) accounted = false;
       if (node.kind !== 'file') continue;
       const size = node.size;
       if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) throw new Error('legacy file has no valid size');
       if (size > LEGACY_BYTES - bytes) throw new RangeError('legacy volume is too large for automatic import');
       bytes += size;
+      files++;
     }
-    // Read only the bodies named by this one source view. No independent old META or orphan value is imported.
-    const data = tx.objectStore(layout.data);
-    return Promise.all(nodes.map(async node => {
+    if (accounted) {
+      const meta = tx.objectStore(layout.meta);
+      const [keys, count] = await Promise.all([asked(meta.getAllKeys(undefined, 2)), asked(data.count())]);
+      // Exactly one DATA row per named file, no orphan values, and no unknown metadata to leave uncopied.
+      // The old generation is accounted for, not portable: the destination starts its own committed generation.
+      accounted = nodeStore.keyPath === 'path' && data.keyPath === 'path' && meta.keyPath === null &&
+        [nodeStore, data, meta].every(store => !store.indexNames.length) && count === files &&
+        (keys.length === 0 || (keys.length === 1 && keys[0] === layout.generation));
+      if (accounted && keys.length) {
+        const old = await asked(meta.get(layout.generation));
+        accounted = Number.isSafeInteger(old) && old >= 0;
+      }
+    }
+    const entries = await Promise.all(nodes.map(async node => {
       if (node.kind !== 'file') return node;
-      const saved: {data?: Uint8Array} | undefined = await asked(data.get(node.path));
+      const saved: {path?: string; data?: Uint8Array} | undefined = await asked(data.get(node.path));
       if (!(saved?.data instanceof Uint8Array) || saved.data.byteLength !== node.size) throw new Error('legacy file bytes do not match its node');
+      if (accounted && (saved.path !== node.path || Object.keys(saved).length !== 2)) accounted = false;
       return {...node, data: saved.data};
     }));
+    return {entries, accounted};
   });
 }
 
 /** Adopt one bounded legacy view into a truly pristine destination. No merging, legacy deletion, or counter copy. */
-export async function importPristineVolume(db: IDBDatabase, layout: Layout, openLegacy: () => Promise<IDBDatabase | null>): Promise<boolean> {
+export async function importPristineVolume(db: IDBDatabase, layout: Layout, openLegacy: () => Promise<IDBDatabase | null>,
+  verifyRetirement = false): Promise<{accounted: boolean} | null> {
   const probe = db.transaction(volumeStores(layout));
-  if (!await complete(probe, () => pristine(probe, layout))) return false;
+  if (!await complete(probe, () => pristine(probe, layout))) return null;
   const source = await openLegacy();
-  if (!source) return false;
-  let entries: Entry[];
-  try { entries = await legacyEntries(source, layout); } finally { source.close(); }
+  if (!source) return null;
+  let snapshot: Awaited<ReturnType<typeof legacyEntries>>;
+  try { snapshot = await legacyEntries(source, layout, verifyRetirement); } finally { source.close(); }
   const tx = db.transaction(volumeStores(layout), 'readwrite', {durability: 'strict'});
   return complete(tx, async () => {
-    if (!await pristine(tx, layout)) return false; // An editor or another opener may have won while we read.
-    applyChanges(tx, layout, {put: entries, removed: []}, false);
+    if (!await pristine(tx, layout)) return null; // An editor or another opener may have won while we read.
+    applyChanges(tx, layout, {put: snapshot.entries, removed: []}, false);
     tx.objectStore(layout.meta).put(1, layout.generation);
-    return true;
+    return {accounted: snapshot.accounted};
   });
 }
