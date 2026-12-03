@@ -2,6 +2,7 @@
 // character devices. Files may be lazy: their bytes arrive from a loader
 // (a host directory, an archive, browser storage) on first read.
 import {epoch, random} from '../host.ts';
+import {DirOrder} from './dir-order.ts';
 
 export const S_IFMT = 0o170000, S_IFDIR = 0o040000, S_IFREG = 0o100000, S_IFLNK = 0o120000, S_IFCHR = 0o020000, S_IFBLK = 0o060000,
   S_IFIFO = 0o010000, S_IFSOCK = 0o140000;
@@ -30,6 +31,12 @@ export const counted = {changes: 0, mapped: 0, placed: 0};
  */
 class Entries extends Map<string, Entry> {
   declare readonly owner: Dir;
+  #order?: DirOrder;
+  orderedAfter(after?: string): IterableIterator<string> {
+    // One build per ordinary directory, not per open, page, rewind, or EOF.
+    // After it exists, membership changes maintain order in logarithmic work.
+    return (this.#order ??= new DirOrder([...this.keys()])).after(after);
+  }
   constructor(owner: Dir) { super(); this.owner = owner; }
   override set(name: string, e: Entry): this {
     counted.changes++;
@@ -40,17 +47,19 @@ class Entries extends Map<string, Entry> {
       // A file knows a folder it was put in: by it, the tree that holds its bytes once they are read (File.loaded).
       else if (e instanceof File) e.home = this.owner;
     }
+    if (was === undefined) this.#order?.insert(name);
     return super.set(name, e);
   }
   override delete(name: string): boolean {
     const was = super.get(name), had = super.delete(name);
-    if (had) { counted.changes++; if (was instanceof Dir) this.#out(was, name); }
+    if (had) { counted.changes++; this.#order?.remove(name); if (was instanceof Dir) this.#out(was, name); }
     return had;
   }
   override clear(): void {
     if (this.size) counted.changes++;
     for (const [name, e] of this) if (e instanceof Dir) this.#out(e, name);
     super.clear();
+    this.#order?.clear();
   }
   /** `dir` is no longer here as `name`: it lies nowhere, unless it was put elsewhere first (a rename puts before it takes out). */
   #out(dir: Dir, name: string): void {
@@ -599,6 +608,20 @@ export class Dir extends Node {
   }
   /** What is in it, by name (procfs.ts's are made as they are looked at). */
   get entries(): Map<string, Entry> { return this.#entries; }
+  namesAfter(after?: string): IterableIterator<string> {
+    const entries = this.entries;
+    if (entries === this.#entries) return this.#entries.orderedAfter(after);
+    // A virtual directory computes live names for each observation and does
+    // not yet have the ordinary Entries membership notifications.
+    const names = [...entries.keys()].sort();
+    let lo = 0;
+    if (after !== undefined) for (let hi = names.length; lo < hi;) {
+      const mid = (lo + hi) >> 1;
+      if (names[mid] <= after) lo = mid + 1;
+      else hi = mid;
+    }
+    return (function* () { for (let i = lo; i < names.length; i++) yield names[i]; })();
+  }
 }
 
 export class Link extends Node {

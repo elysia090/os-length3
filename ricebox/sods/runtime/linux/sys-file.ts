@@ -897,9 +897,7 @@ function getdents(p: Proc, fd: bigint, buf: bigint, count: bigint): number {
   // Linux leaves the order unspecified; name order keeps listings readable. Where it goes on from is the name it gave
   // last (d.after), not how many it gave, so one removed or added meanwhile moves none of the others: each there all
   // along is given once (rm -r removes what it reads as it reads).
-  const names = [...dir.entries.keys()].sort();
-  let i = 0;
-  if (after !== undefined) for (let hi = names.length; i < hi;) { const m = (i + hi) >> 1; if (names[m] <= after) i = m + 1; else hi = m; }
+  const names = dir.namesAfter(after);
   const address = N(buf), asked = user ? mapCopyCount(count) : N(count);
   const output = user ? new Uint8Array(user.prefix(address, asked, 'write')) : p.bytes;
   const view = user ? new DataView(output.buffer) : p.view;
@@ -907,8 +905,8 @@ function getdents(p: Proc, fd: bigint, buf: bigint, count: bigint): number {
   let at = start, nextOffset = offset, nextAfter = after;
   for (;;) {
     const dot = nextOffset < 2;
-    if (!dot && i >= names.length) break;
-    const name = dot ? (nextOffset ? '..' : '.') : names[i];
+    const name = dot ? (nextOffset ? '..' : '.') : names.next().value;
+    if (name === undefined) break;
     const node = dot ? dir : dir.entries.get(name);
     if (!node) break;
     const bytes = enc.encode(name);
@@ -925,7 +923,7 @@ function getdents(p: Proc, fd: bigint, buf: bigint, count: bigint): number {
     output.set(bytes, at + 19);
     output.fill(0, at + 19 + bytes.length, at + reclen);
     at += reclen;
-    if (!dot) nextAfter = names[i++];
+    if (!dot) nextAfter = name;
   }
   if (user) {
     if (p.fds !== table || table.get(N(fd)) !== d || d.closed || d.offset !== offset || d.after !== after) throw new ReadLifetimeError();
