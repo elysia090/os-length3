@@ -21,24 +21,24 @@
     "web-release": "sh why/build/web-release.sh"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.5.17",
+    "@electric-sql/pglite": "^0.6.1",
     "@playwright/test": "1.65.1",
-    "@tauri-apps/cli": "2.12.6",
-    "@types/node": "^26.6.6",
+    "@tauri-apps/cli": "2.13.0",
+    "@types/node": "^26.6.11",
     "drizzle-kit": "^0.31.11",
     "esbuild": "0.28.2",
     "typescript": "7.0.2",
-    "vite": "8.3.8",
-    "wrangler": "4.166.0"
+    "vite": "8.4.0",
+    "wrangler": "4.169.1"
   },
   "dependencies": {
-    "@better-auth/passkey": "^1.7.27",
-    "@neondatabase/serverless": "^1.2.1",
+    "@better-auth/passkey": "^1.7.29",
+    "@neondatabase/serverless": "^1.2.2",
     "@simplewebauthn/browser": "^14.0.0",
-    "@tauri-apps/api": "^2.12.5",
+    "@tauri-apps/api": "^2.13.0",
     "better-auth": "^1.7.25",
     "drizzle-orm": "^0.45.4",
-    "hono": "^4.13.20"
+    "hono": "^4.13.23"
   },
   "overrides": {
     "@esbuild-kit/core-utils": {
