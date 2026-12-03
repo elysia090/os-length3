@@ -3,9 +3,10 @@ import {createHash} from 'node:crypto';
 import {test} from 'node:test';
 import {buildPublishedNamespace, launchPublished} from '../../deployment/indexed.ts';
 import {type About, type Index} from '../../format/manifest.ts';
-import {pagePath} from '../../format/namespace.ts';
+import {pagePath, readNamespacePage, readPublishedNamespace} from '../../format/namespace.ts';
+import {mountPack} from '../../format/mount.ts';
 import {packOf} from '../../format/pack.ts';
-import {indexedMount} from '../../../sods/runtime/linux.ts';
+import {captureExecutableSource, indexedMount, mountTarget, Vfs} from '../../../sods/runtime/linux.ts';
 import {indexedTree} from '../indexed-tree.ts';
 
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -45,6 +46,7 @@ function fixture() {
 
 test('boot spines touch no unrelated directory; an authenticated extent alone loads raw and compressed payloads', async () => {
   const {raw, packed, pack, pages, index, origin, namespace} = fixture();
+  assert.equal(namespace.v, 1);
   const pinned = await launchPublished(namespace, '/bin/program', '/bin/sh',
     index.execution!.programs[0]!, path => pages.get(path)!);
   const body: {seed: Record<string, string>} = JSON.parse(pinned.body);
@@ -149,4 +151,78 @@ test('the release producer rejects changed row bounds and nonempty device mounts
   const {build, index} = fixture();
   assert.throws(() => build({...index, files: index.files.map(f => f.path === '/bin/program' ? {...f, at: f.at + 1} : f)}), /pack (?:extent|table)/);
   assert.throws(() => build({...index, links: [...index.links, {path: '/dev/duplicate', target: '/bin/program'}]}), /empty mountpoint/);
+});
+
+// One immutable blob, three logical package slots: two separately linked
+// inodes plus one singleton. The canonical executable is not in the first slot.
+function repeatedPacks() {
+  const fx = fixture(), i = fx.index;
+  const program = i.files.find(f => f.path === '/bin/program')!, other = i.files.find(f => f.path === '/etc/file')!;
+  const original = i.files.map(f => ({...f, pack: 1}));
+  const copies = [
+    {...program, pack: 0, path: '/usr/bin/other'}, {...program, pack: 0, path: '/etc/other-link'},
+    {...other, pack: 0, path: '/etc/payload0'},
+    {...program, pack: 2, path: '/usr/bin/single'}, {...other, pack: 2, path: '/etc/payload2'},
+  ];
+  const index = {...i, packs: [i.packs[0]!, i.packs[0]!, i.packs[0]!], files: [...copies, ...original]};
+  return {...fx, index};
+}
+
+test('equal stored extents preserve each package inode, its hardlinks and canonical source ownership', () => {
+  const {index, build, pack, pages, raw, origin} = repeatedPacks(), {namespace} = build(index);
+  assert.equal(readPublishedNamespace(namespace).v, 2);
+  assert.throws(() => readPublishedNamespace({...namespace, v: 3}), /boot root/);
+  const seen: string[] = [];
+  const tree = indexedTree(namespace, Uint8Array.of(7), base, {sha256: hash, unzstd: () => raw.slice()},
+    new AbortController().signal, (url, at, len) => {
+      const path = url.slice(base.length); seen.push(path);
+      return {status: 206, bytes: new Uint8Array((path.startsWith('packs/') ? pack.bytes : pages.get(path))!.subarray(at, at + len))};
+    });
+  const native = new Vfs();
+  mountPack(mountTarget(native), index, {range: (_name, at, len) => pack.bytes.subarray(at, at + len), decode: () => raw.slice(), sha256: hash});
+  const paths = ['/usr/bin/single', '/usr/bin/other', '/etc/other-link', '/bin/program', '/usr/bin/alias', '/bin/sh'];
+  assert.equal(tree.retainedLinkGroups(), 0);
+  for (const p of ['/etc/empty','/etc/other-empty','/etc/file','/etc/payload0','/etc/payload2','/usr/bin/single']) tree.vfs.file(p);
+  assert.equal(tree.retainedLinkGroups(), 0, 'singletons need no global intern table');
+  assert.equal(tree.known.size, 0, 'a distinct inode did not publish the canonical executable');
+  const eager = paths.map(p => native.file(p)), actual = paths.map(p => tree.vfs.file(p));
+  assert.equal(tree.retainedLinkGroups(), 2);
+  assert.equal(tree.known.size, 1);
+  for (let i = 0; i < paths.length; i++) {
+    assert.equal(actual[i]!.nlink, eager[i]!.nlink, paths[i]);
+    for (let j = 0; j < paths.length; j++) assert.equal(actual[i]!.ino === actual[j]!.ino, eager[i]!.ino === eager[j]!.ino, paths[i] + ':' + paths[j]);
+  }
+  const [single, second, sibling, canonical, alias] = actual;
+  assert.deepEqual(seen.filter(n => n.startsWith('packs/')), [], 'stat and source capture need no file bodies');
+  assert.equal(canonical!.origin, origin);
+  assert.notEqual(second!.origin, origin);
+  assert.notEqual(single!.origin, second!.origin);
+  assert.ok(captureExecutableSource(tree.vfs, '/bin/program', {origin, size: raw.length}));
+  assert.throws(() => captureExecutableSource(tree.vfs, '/usr/bin/single', {origin, size: raw.length}), /metadata/);
+  assert.throws(() => captureExecutableSource(tree.vfs, '/bin/sh', {origin, size: raw.length}), /regular file/);
+  assert.deepEqual(seen.filter(n => n.startsWith('packs/')), []);
+  const originalMode = canonical!.mode, originalTime = canonical!.mtime, originalCtime = canonical!.ctime;
+  second!.write(0, enc.encode('X'));
+  second!.mode = (second!.mode & ~0o777) | 0o640;
+  second!.mtime = 101; second!.ctime = 102;
+  assert.deepEqual([dec.decode(sibling!.bytes()), sibling!.mode & 0o777, sibling!.mtime, sibling!.ctime], ['Xegin', 0o640, 101, 102]);
+  for (const f of [single!, canonical!, alias!]) {
+    assert.equal(dec.decode(f.bytes()), 'begin');
+    assert.equal(f.mode, originalMode); assert.equal(f.mtime, originalTime); assert.equal(f.ctime, originalCtime);
+    assert.equal(f.version, 0);
+  }
+});
+
+test('logical slots may differ in mode; contradictory hardlink metadata and invalid slot rows are refused', () => {
+  const {index, build, pages} = repeatedPacks();
+  const modes = (files: typeof index.files) => build({...index, files});
+  modes(index.files.map(f => f.pack === 0 ? {...f, mode: 0o640} : f));
+  assert.throws(() => modes(index.files.map(f => f.path === '/etc/other-link' ? {...f, mode: 0o640} : f)), /hardlink metadata/);
+  const rows = [...pages.values()].flatMap(b => JSON.parse(b.toString()).rows ?? []);
+  const original = rows.find(f => f.kind === 'f' && f.executable), empty = rows.find(f => f.kind === 'f' && !f.member);
+  assert.ok(original); assert.ok(empty);
+  const decode = (row: object) => readNamespacePage(enc.encode(JSON.stringify({v: 1, rows: [row]})));
+  for (const slot of [-1, 1.25, '1', null]) assert.throws(() => decode({...original, slot}), /slot/);
+  assert.throws(() => decode({...empty, slot: 0}), /slot/);
+  assert.throws(() => decode({...original, slot: 0}), /association/);
 });

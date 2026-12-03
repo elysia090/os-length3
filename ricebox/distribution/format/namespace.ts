@@ -45,8 +45,10 @@ export interface PackedMember {
 export interface FileRow {
   name: string;
   kind: 'f';
-  // The origin is shared by nonempty hardlinks, never minted by a live overlay.
+  // Physical member identity. Only a collision across logical package slots
+  // needs a discriminator; the canonical executable's group keeps no suffix.
   origin: string;
+  slot?: number;
   nlink: number;
   mode: number;
   size: number;
@@ -59,7 +61,7 @@ export type Row = NameRow | FingerprintRow;
 export type Page = {v: 1; rows: readonly Row[]} | {v: 1; branches: readonly {lo: string; hi: string; ref: PageRef}[]};
 
 export interface PublishedNamespace {
-  v: 1;
+  v: 1 | 2;
   generation: string;
   release: {sha256: string; version: string; name: string; bytes: number; file: string; root: {name: string; profile: string}};
   maker: StoredBlob;
@@ -115,10 +117,12 @@ function row(v: unknown): Row {
   const stored = v.member === null && v.size === 0 ? null : member(v.member, v.size);
   if (stored ? v.origin !== stored.pack.slice(0,-5) + '_' + stored.at + '_' + stored.len :
       !hex(v.origin) || v.nlink !== 1) return fail('inode origin');
+  const slot = v.slot;
+  if (slot !== undefined && (!stored || !uint(slot))) return fail('inode slot');
   const executable = v.executable === undefined ? undefined : namespaceExecutable(v.executable);
-  if (executable && (!stored || executable.association!.origin !== v.origin || executable.association!.sourceBytes !== v.size)) return fail('source association');
+  if (executable && (slot !== undefined || !stored || executable.association!.origin !== v.origin || executable.association!.sourceBytes !== v.size)) return fail('source association');
   return {name: v.name, kind: 'f', origin: v.origin, mode: v.mode, size: v.size, nlink: v.nlink, member: stored,
-    ...(executable && {executable})};
+    ...(slot !== undefined && {slot}), ...(executable && {executable})};
 }
 export function readNamespacePage(bytes: Uint8Array): Page {
   if (bytes.byteLength === 0 || bytes.byteLength > PAGE_MAX_BYTES) return fail('page length');
@@ -145,14 +149,14 @@ export function readNamespacePage(bytes: Uint8Array): Page {
 }
 
 export function readPublishedNamespace(value: unknown): PublishedNamespace {
-  if (!record(value) || value.v !== 1 || !hex(value.generation) || !record(value.release) || !hex(value.release.sha256) ||
+  if (!record(value) || (value.v !== 1 && value.v !== 2) || !hex(value.generation) || !record(value.release) || !hex(value.release.sha256) ||
       typeof value.release.name !== 'string' || typeof value.release.version !== 'string' || !uint(value.release.bytes) ||
       typeof value.release.file !== 'string' || !record(value.release.root) ||
       typeof value.release.root.name !== 'string' || typeof value.release.root.profile !== 'string' ||
       !record(value.tree) || value.tree.name !== '/' || !record(value.translator) ||
       !uint(value.translator.bytes) || value.translator.bytes < 8) return fail('boot root');
   blobAsset(value.maker); blobAsset(value.translator);
-  return {v: 1, generation: value.generation, release: value.release as unknown as PublishedNamespace['release'],
+  return {v: value.v, generation: value.generation, release: value.release as unknown as PublishedNamespace['release'],
     maker: value.maker as unknown as StoredBlob, translator: value.translator as unknown as PublishedNamespace['translator'],
     tree: dir(value.tree), fingerprints: value.fingerprints === null ? null : pageRef(value.fingerprints)};
 }

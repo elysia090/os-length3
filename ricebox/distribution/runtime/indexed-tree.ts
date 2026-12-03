@@ -38,7 +38,9 @@ export function indexedTree(root: PublishedNamespace, maker: Uint8Array, base: s
     finally { once.delete(path); }
   });
   const known = new Map<string, {program: ExecutableArtifact}>();
-  const files = new Map<string, {file: File; row: FileRow}>();
+  // Indexed directory entries already retain their singleton inode. Only
+  // true hardlinks need identity across separately materialized names.
+  let links: Map<string, {file: File; row: FileRow}> | undefined;
   const mounted = epoch();
   let materialized = 0;
   function checkedNode(row: Row) {
@@ -48,14 +50,15 @@ export function indexedTree(root: PublishedNamespace, maker: Uint8Array, base: s
       case 'd': return directory(entry);
       case 'l': return indexedMount.link(entry.target, mounted);
       case 'f': {
-        const prior = files.get(entry.origin);
+        const origin = entry.slot === undefined ? entry.origin : entry.origin + ':' + entry.slot;
+        const prior = entry.nlink > 1 ? links?.get(origin) : undefined;
         if (prior) {
           if (prior.row.size !== entry.size || prior.row.mode !== entry.mode || prior.row.nlink !== entry.nlink ||
               prior.row.member?.sha256 !== entry.member?.sha256 ||
               prior.row.executable?.wasm.sha256 !== entry.executable?.wasm.sha256) throw new Error('Contradictory canonical inode');
           return prior.file;
         }
-        const file = indexedMount.file(entry, mounted, () => {
+        const file = indexedMount.file(entry.slot === undefined ? entry : {...entry, origin}, mounted, () => {
           if (!entry.member) return new Uint8Array(0);
           const {pack, at, len, packBytes, sha256, raw} = entry.member;
           const stored = checked('packs/' + pack, at, len, packBytes, sha256);
@@ -64,7 +67,7 @@ export function indexedTree(root: PublishedNamespace, maker: Uint8Array, base: s
           if (bytes.byteLength !== entry.size) throw new Error('Wrong published payload length');
           return bytes;
         });
-        files.set(entry.origin, {file, row: entry});
+        if (entry.nlink > 1) (links ??= new Map()).set(origin, {file, row: entry});
         if (entry.executable) known.set(entry.origin, {program: entry.executable});
         return file;
       }
@@ -100,5 +103,5 @@ export function indexedTree(root: PublishedNamespace, maker: Uint8Array, base: s
     if (result.kind !== 'h') throw new Error('A namespace row cannot certify generated code');
     return result.digests;
   };
-  return {vfs, source, origin, known, fingerprints, materialized: () => materialized};
+  return {vfs, source, origin, known, fingerprints, materialized: () => materialized, retainedLinkGroups: () => links?.size ?? 0};
 }

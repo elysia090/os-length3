@@ -60,7 +60,10 @@ export function buildPublishedNamespace(about: About, index: Index,
     if (at !== pack.bytes) return fail('pack length');
     tables.push(bytes);
   }
-  const programs = webExecutableSources(index), aliases = new Map<string, FileRow[]>();
+  const programs = webExecutableSources(index), owners = new Map<string, number>();
+  // mountPack keys nonempty hardlinks by logical slot and extent, not by
+  // the content-addressed physical pack. The checked table fixes len at at.
+  const aliases = index.packs.map(() => new Map<number, FileRow[]>());
   for (const file of index.files) {
     const {path, mode, size, pack: pi, at, len, raw = false} = file;
     const [parent, name] = place(path);
@@ -72,19 +75,32 @@ export function buildPublishedNamespace(about: About, index: Index,
     const origin = len ? pack.name.slice(0, -5) + '_' + at + '_' + len : sha256(Buffer.from(path));
     const member = len ? {pack: pack.name, packBytes: pack.bytes, count: entries[pi]!.size, ordinal: hit!.line,
       at, len, sha256: Buffer.from(tables[pi]!.subarray(hit!.line * LINE, (hit!.line+1) * LINE)).toString('hex'), raw} : null;
-    const executable = programs.get(origin)?.program;
-    const row: FileRow = {name, kind: 'f', origin, nlink: 1, mode, size, member, ...(executable && {executable})};
+    const row: FileRow = {name, kind: 'f', origin, nlink: 1, mode, size, member};
     if (len) {
-      const same = aliases.get(origin);
+      const slot = aliases[pi]!, same = slot.get(at);
       if (same) {
         const first = same[0]!;
         if (first.mode !== mode || first.size !== size || first.member?.raw !== raw) return fail('hardlink metadata');
         same.push(row);
-      } else aliases.set(origin, [row]);
+      } else slot.set(at, [row]);
+      // Keep the released executable's physical origin on its exact
+      // canonical inode, even when that slot is not encountered first.
+      if (!owners.has(origin) || programs.get(origin)?.program.path === path) owners.set(origin, pi);
     }
     parent.names.set(name, row);
   }
-  for (const group of aliases.values()) for (const name of group) name.nlink = group.length;
+  // An older reader must reject this namespace instead of silently merging
+  // duplicate slots. Ordinary releases keep exactly the original wire bytes.
+  let version: PublishedNamespace['v'] = 1;
+  for (const [pi, slot] of aliases.entries()) for (const group of slot.values()) {
+    const origin = group[0]!.origin, primary = owners.get(origin) === pi;
+    const executable = primary ? programs.get(origin)?.program : undefined;
+    for (const row of group) {
+      row.nlink = group.length;
+      if (!primary) { version = 2; row.slot = pi; }
+      if (executable) row.executable = executable;
+    }
+  }
   // The overlay mounts its own kernel devices at /dev. Do not stage a
   // release whose archive supplies a second, ambiguous device namespace.
   const dev = root.names.get('dev');
@@ -134,7 +150,7 @@ export function buildPublishedNamespace(about: About, index: Index,
   }
   const tree = finish(root), release = {name: about.name, version: about.version, sha256: about.sha256,
     file: about.file, bytes: about.bytes, root: about.root};
-  const namespace: PublishedNamespace = {v: 1, generation: about.index.sha256, release, maker: index.execution.maker,
+  const namespace: PublishedNamespace = {v: version, generation: about.index.sha256, release, maker: index.execution.maker,
     translator: index.translator, tree, fingerprints: pages([...sizes].map(([size, digests]) =>
       ({name: String(size), kind: 'h', digests: [...digests].sort()})))};
   readPublishedNamespace(namespace);
