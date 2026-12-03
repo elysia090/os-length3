@@ -380,15 +380,25 @@ export class File extends Node {
     this.checkResize(length);
     if (this.maps) this.settle();
     const was = this.size;
-    this.own();
+    // A retained view cannot back the new inode. Copy the arbitrary live
+    // prefix once into its final zero-tailed array, not through an exact-size
+    // COW array first. Spare capacity in the retained backing is not file data.
+    const detachOnGrowth = this.shared && length > was;
+    if (!detachOnGrowth) this.own();
     const data = this.data;
-    if (length > data.length) {
+    if (detachOnGrowth || length > data.length) {
       let grown: Uint8Array;
-      try { grown = new Uint8Array(length); } catch { return fail(E.NOSPC); }
-      grown.set(data.subarray(0, this.size));
+      try { grown = new Uint8Array(length); } catch {
+        // Keep the old refusal boundary: ownership is resolved before
+        // ENOSPC, and a failure resolving ownership is not masked by it.
+        if (detachOnGrowth) this.own();
+        return fail(E.NOSPC);
+      }
+      grown.set(data.subarray(0, was));
       this._data = grown;
+      if (detachOnGrowth) { this.shared = false; this.own(); }
     } else {
-      data.fill(0, length, this.size);
+      data.fill(0, length, was);
     }
     this.size = length;
     this.mtime = epoch();
