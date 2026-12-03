@@ -349,6 +349,69 @@ test('the core runs over these files as the app runs it', {skip: wasm ? false : 
   assert.deepEqual(sent, []);
 });
 
+test('the browser Prompt preserves the selected shell argv and never edits explicit commands', {skip: wasm ? false : 'cargo is not installed, so the core (why/api/web) cannot be built'}, async () => {
+  const core = await Core.start(new WebAssembly.Module(readFileSync(wasm!)), new WASI({fs: new MemoryFS()}), () => {
+    assert.fail('selecting a Prompt command must not ask the network');
+  });
+  const request = {
+    repo: 'notes', lang: 'ja', screen: [132, 43], dir: '/run/box',
+    lent: {root: '/', written: true, console: '/dev/pts/0'},
+    told: {term: 'xterm-256color', zone: 'Asia/Tokyo', more: [
+      ['COLORTERM', 'truecolor'], ['PATH', '/not-the-root-path'], ['SHELL', '/not-the-shell'],
+      ['ENV', '/not-the-rcfile'], ['WHY_REPO', 'not-notes'], ['WHY_LANG', 'en'], ['TASK', 'a\0b'],
+    ]},
+  };
+  const bundle = (overrides: object) => {
+    const answer = core.call('prompt_bundle', {...request, ...overrides});
+    assert.ok('ok' in answer, JSON.stringify(answer));
+    const {config, words} = answer.ok as {config: string; words: string[]};
+    return {process: (JSON.parse(config) as {process: {args: string[]; env: string[]; cwd: string; terminal?: boolean; consoleSize?: object}}).process, words};
+  };
+  const sh = ['/bin/sh', '-i'];
+  const cases = [
+    [false, false, false, sh], [false, false, true, sh], [false, true, false, sh], [false, true, true, sh],
+    [true, false, false, ['/bin/bash', '--noediting', '--rcfile', '/etc/length3/shrc', '-i']],
+    [true, false, true, ['/bin/bash', '--rcfile', '/etc/length3/shrc', '-i']],
+    [true, true, false, sh], [true, true, true, ['/bin/bash', '-i']],
+  ] as const;
+  for (const [bash, other, edits, argv] of cases) {
+    const {process} = bundle({shell: {bash, other, edits}});
+    assert.deepEqual(process.args, argv, JSON.stringify({bash, other, edits}));
+    assert.equal(process.env.find((v) => v.startsWith('SHELL=')), 'SHELL=' + argv[0]);
+  }
+  assert.deepEqual(bundle({}).process.args, sh);
+  assert.deepEqual(bundle({shell: {bash: true}}).process.args, cases[4][3]);
+
+  // The shell policy must not turn explicit argv into a login command, append an rc file, or re-quote an argument.
+  for (const [argv, shell] of [
+    [['/bin/bash', '-lc', 'printf "%s" "$1"', '', 'two words; 日本語'], '/bin/bash'],
+    [['/bin/sh', '-c', 'exit 37'], '/bin/sh'],
+    [['bash', '-c', ':'], '/bin/sh'],
+    [['/usr/bin/printf', '%s', '', 'two words'], '/bin/sh'],
+  ] as const) {
+    const {process} = bundle({argv, shell: {bash: true, edits: true}});
+    assert.deepEqual(process.args, argv);
+    assert.equal(process.env.find((v) => v.startsWith('SHELL=')), 'SHELL=' + shell);
+  }
+
+  const {process, words} = bundle({shell: {bash: true}});
+  assert.equal(process.cwd, '/root/notes');
+  assert.equal(process.terminal, true);
+  assert.deepEqual(process.consoleSize, {height: 43, width: 132});
+  assert.deepEqual(process.env, [
+    'PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', 'HOME=/root', 'USER=root', 'LOGNAME=root',
+    'SHELL=/bin/bash', 'TERM=xterm-256color', 'LANG=C.UTF-8', 'PS1=$PWD $ ', 'ENV=/etc/length3/shrc', 'TZ=Asia/Tokyo',
+    'WHY_REPOS=/root', 'WHY_PROMPT=1', 'WHY_REPO=notes', 'WHY_LANG=ja',
+    'LENGTH3_REPOS=/root', 'L3_PROMPT=1', 'LENGTH3_REPO=notes', 'LENGTH3_LANG=ja', 'COLORTERM=truecolor', 'TASK=ab',
+  ]);
+  assert.deepEqual(words, ['run', '--lend', '/', '--lend', '/dev/pts/0', '--ids', '0-0', '-b', '/run/box', 'box']);
+  const home = bundle({repo: '', lang: 'fr', screen: null, told: {term: 'not a term', zone: '../etc'}}).process;
+  assert.equal(home.cwd, '/root');
+  assert.equal(home.terminal, undefined);
+  assert.ok(home.env.includes('TERM=dumb') && home.env.includes('WHY_LANG=en'));
+  assert.ok(!home.env.some((v) => v.startsWith('TZ=')));
+});
+
 test('the core reaches the network through the page it runs in', {skip: wasm ? false : 'cargo is not installed, so the core (why/api/web) cannot be built'}, async () => {
   const heads: string[] = [];
   const core = await Core.start(new WebAssembly.Module(readFileSync(wasm!)), new WASI({fs: new MemoryFS(), env: {WHY_HOME: '/data'}, out: () => {}}), (head) => {
