@@ -8275,3 +8275,41 @@ sleep request also exercises Cozaic ELF generation and a mixed link.
 The same suite exercises late lookup, raw and forwarded arguments,
 paste, recursive names, redefinition, origin mapping, output
 retention, and a selective Make rebuild.
+
+## Shared replacement stream and include identity
+
+An ordinary source cursor, a replacement plan and a fenced argument
+can all feed the C17 replacement scanner. The scanner tests whether
+the name is disabled before looking for a function-like macro's opening
+parenthesis. It removes exhausted contexts when it advances to the
+next cursor. A token seen under its own disabled binding stays
+ineligible after argument substitution. A real paste produces a new
+token for lookup. These lifetimes implement C17 §6.10.3.1–4 and follow
+the ordering described by the [GCC preprocessing internals](https://gcc.gnu.org/onlinedocs/cppinternals/Macro-Expansion.html).
+Definition, undefinition and include directives run between scans,
+so active cursors never observe a moved plan or slot.
+
+The condition evaluator and computed include parser consume the same
+expanded tokens. `defined` reads its operand directly from that
+stream and queries the binding before ordinary name substitution.
+Include search keys are canonical provider paths. A miss advances
+through the remaining roots, while a cache hit reuses the path's
+identity and source coordinates. Guarded reentry and `#pragma once`
+keep dependencies unique. The native driver uses the selected path
+and system-chain status when writing Make dependencies.
+
+`test/headers/cpp.py` compares complete preprocessing token streams
+and checks SHA-256 for pristine musl `stdint.h`, `limits.h` and their
+four dependencies. GCC 16.2 independently compiles and links the
+header client. GNU Make 4.4.1 checks the three separate local, user
+and system header edits and the no-op builds on each compiler. The
+native cases also cover origin mapping, the source arena and token
+plan reuse, and an existing object and sidecar held through errors.
+`CPP_ORACLE_ARTIFACTS` replays the native manifest in the
+`test/headers/chrome.cjs` Worker suite.
+
+The pre-C2 regression replay matched 576 accepted CPP byte streams
+and 131 object/dependency pairs. The final Worker build uses 61
+Wasm pages and has no imports. Native C2 and logical-source tests
+also pass with nonrecovering UBSan. These are functional and resource
+results.

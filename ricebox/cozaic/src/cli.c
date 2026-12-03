@@ -22,8 +22,8 @@ typedef struct {
 } MacroOption;
 
 typedef struct {
-    const char *input, *object, *dep, *rule_target, *include_dir;
-    bool mmd, preprocess, no_markers, language_c;
+    const char *input, *object, *dep, *rule_target, *include_dir, *sysroot;
+    bool dependencies, system_dependencies, preprocess, no_markers, language_c, target_profile;
     unsigned nmacro_opts;
     MacroOption macro_opts[128];
     char object_name[PATH_CAP], dep_name[PATH_CAP];
@@ -39,7 +39,7 @@ typedef struct {
 } Target;
 
 static void usage(void) {
-    fputs("usage: cozaic -c input.c [-DNAME[=VALUE]] [-UNAME] [-o file.o] [-MMD [-MF file.d] [-MT target.o]]\n       cozaic -E -P [-DNAME[=VALUE]] [-UNAME] [-x c] FILE.c|-\n", stderr);
+    fputs("usage: cozaic -c input.c [-DNAME[=VALUE]] [-UNAME] [-o file.o] [-I dir] [--sysroot dir] [--target=x86_64-linux-musl] [-MD|-MMD [-MF file.d] [-MT target.o]]\n       cozaic -E -P [-DNAME[=VALUE]] [-UNAME] [-I dir] [--sysroot dir] [--target=x86_64-linux-musl] [-x c] FILE.c|-\n", stderr);
 }
 static bool badarg(const char *s) {
     fprintf(stderr, "cozaic: %s\n", s);
@@ -116,9 +116,18 @@ static bool options(int argc, char **argv, Options *o) {
             if(!*d)d=++i<argc?argv[i]:NULL;
             if(!d||!*d)return badarg("-I requires one project-relative include directory");
             o->include_dir=d;
-        } else if (strcmp(a,"-MMD")==0) {
-            if (o->mmd) return badarg("duplicate -MMD");
-            o->mmd=true;
+        } else if (strcmp(a,"--target=x86_64-linux-musl")==0) {
+            if(o->target_profile)return badarg("duplicate target profile");
+            o->target_profile=true;
+        } else if (strcmp(a,"--sysroot")==0||strncmp(a,"--sysroot=",10)==0) {
+            if(o->sysroot)return badarg("one --sysroot directory is supported");
+            const char *d=a[9]=='='?a+10:++i<argc?argv[i]:NULL;
+            if(!d||!*d)return badarg("--sysroot requires one project-relative directory");
+            o->sysroot=d;
+        } else if (strcmp(a,"-MD")==0||strcmp(a,"-MMD")==0) {
+            if(o->dependencies)return badarg("duplicate dependency generation option");
+            o->dependencies=true;
+            o->system_dependencies=a[2]=='D';
         } else if (strncmp(a,"-MT",3)==0) {
             if(o->rule_target)return badarg("multiple -MT targets not supported");
             const char *t=a+3;
@@ -145,9 +154,11 @@ static bool options(int argc, char **argv, Options *o) {
     if (!o->input) return badarg("one C source file is required");
     if(o->include_dir&&(strcmp(o->input,"-")==0||strchr(o->input,'/')))
         return badarg("-I requires a project-root source leaf in the working directory");
-    if(o->rule_target&&!o->mmd)return badarg("-MT requires -MMD");
+    if(o->sysroot&&(strcmp(o->input,"-")==0||strchr(o->input,'/')))
+        return badarg("--sysroot requires a project-root source leaf in the working directory");
+    if(o->rule_target&&!o->dependencies)return badarg("-MT requires -MD or -MMD");
     if(o->preprocess){
-        if(c_opt||!o->no_markers||o->object||o->dep||o->mmd)return badarg("-E requires -P and cannot be combined with object output");
+        if(c_opt||!o->no_markers||o->object||o->dep||o->dependencies)return badarg("-E requires -P and cannot be combined with object output");
         if(strcmp(o->input,"-")==0)return o->language_c||badarg("standard input requires -x c");
     }else if(!c_opt||o->no_markers||o->language_c){
         return badarg("-c and one named C source are required for object output");
@@ -156,17 +167,17 @@ static bool options(int argc, char **argv, Options *o) {
     const size_t len=strlen(base);
     if (len<=2 || !suffix(base,".c")) return badarg("input must have a nonempty name ending in .c");
     if(o->preprocess)return true;
-    if (o->dep&&!o->mmd) return badarg("-MF requires -MMD");
+    if (o->dep&&!o->dependencies) return badarg("-MF requires -MD or -MMD");
     if (!o->object) {
         memcpy(o->object_name,base,len+1);
         o->object_name[len-1]='o';
         o->object=o->object_name;
     }
-    if (o->mmd) {
+    if (o->dependencies) {
         /* Require an .o target in a dependency sidecar: no accidental Make
          * special target (.PHONY/.DEFAULT/etc.), even through ./ components. */
         if (!object_rule_name(o->object) || !make_path_ok(o->input)) {
-            return badarg("-MMD needs a non-hidden .o target and literal Make-safe source/target paths");
+            return badarg("dependency output needs a non-hidden .o target and literal Make-safe source/target paths");
         }
         if (!o->dep) {
             const size_t n=strlen(o->object);
@@ -434,11 +445,17 @@ int main(int argc, char **argv) {
     }
     memcpy(pp_root(),root,root_n);
     unsigned state=pp_begin((unsigned)root_n);
-    if(opt.include_dir&&state==PP_NEED){
-        const size_t n=strnlen(opt.include_dir,PP_PATH_CAP);
-        if(n==PP_PATH_CAP){fputs("cozaic: -I include directory is too long\n",stderr);goto end;}
-        memcpy(pp_dst(),opt.include_dir,n);
-        if(!pp_set_user_include((unsigned)n)){emit_diag(prefix,opt.input,pp_error());goto end;}
+    const char *roots[]={opt.include_dir,opt.sysroot};
+    int (*const set_root[])(unsigned)={pp_set_user_include,pp_set_sysroot};
+    for(unsigned i=0;state==PP_NEED&&i<sizeof roots/sizeof *roots;i++){
+        if(!roots[i])continue;
+        const size_t n=strnlen(roots[i],PP_PATH_CAP);
+        if(n==PP_PATH_CAP){fputs("cozaic: include directory is too long\n",stderr);goto end;}
+        memcpy(pp_dst(),roots[i],n);
+        if(!set_root[i]((unsigned)n)){emit_diag(prefix,opt.input,pp_error());goto end;}
+    }
+    if(opt.target_profile&&state==PP_NEED&&!pp_set_target()){
+        emit_diag(prefix,opt.input,pp_error());goto end;
     }
     for(unsigned i=0;i<opt.nmacro_opts;i++){
         const MacroOption *op=opt.macro_opts+i;
@@ -450,10 +467,10 @@ int main(int argc, char **argv) {
     }
     while(state==PP_NEED){
         const char *relative=pp_needed();
-        const bool full=loaded==PP_FILES,allow_miss=opt.include_dir&&loaded;
+        const bool full=loaded==PP_FILES,allow_miss=(opt.include_dir||opt.sysroot)&&loaded;
         if((full&&!allow_miss)||pre+strlen(relative)>=sizeof shown){fputs("cozaic: source dependency path or count exceeds limit\n",stderr);goto end;}
         strcpy(shown,prefix);strcpy(shown+pre,relative);
-        if(opt.mmd&&!make_path_ok(shown)){fputs("cozaic: dependency path is not literal Make-safe\n",stderr);goto end;}
+        if(opt.dependencies&&!make_path_ok(shown)){fputs("cozaic: dependency path is not literal Make-safe\n",stderr);goto end;}
         unsigned count=0;
         if(from_stdin){
             if(loaded){fputs("cozaic: standard input cannot request local headers\n",stderr);goto end;}
@@ -488,15 +505,16 @@ int main(int argc, char **argv) {
     const unsigned char *bytes=compiler_output();
     if(!x86_64_object(bytes,n)){fputs("cozaic: compiler did not emit an x86-64 ELF relocatable object\n",stderr);goto end;}
     if(!open_target(&obj,opt.object,in)||aliases_prerequisite(&obj,in,loaded))goto end;
-    if(opt.mmd&&(!open_target(&dep,opt.dep,in)||aliases_prerequisite(&dep,in,loaded)))goto end;
-    if(opt.mmd&&same_target(&obj,&dep)){fputs("cozaic: object and dependency outputs must be separate files\n",stderr);goto end;}
-    if(!stage(&obj,opt.mmd?&dep:NULL,bytes,n))goto end;
-    if(opt.mmd){
+    if(opt.dependencies&&(!open_target(&dep,opt.dep,in)||aliases_prerequisite(&dep,in,loaded)))goto end;
+    if(opt.dependencies&&same_target(&obj,&dep)){fputs("cozaic: object and dependency outputs must be separate files\n",stderr);goto end;}
+    if(!stage(&obj,opt.dependencies?&dep:NULL,bytes,n))goto end;
+    if(opt.dependencies){
         /* Each byte grows by at most 2 in Make escaping; dependency
          * names were bounded and screened before any output is staged. */
         const size_t raw=opt.rule_target?strlen(opt.rule_target):0;
         size_t cap=(raw?raw:2*strlen(opt.object))+2; /* ':' and newline */
-        for(unsigned i=0;i<loaded;i++)cap+=1+2*(pre+strlen(pp_dep(i)));
+        for(unsigned i=0;i<loaded;i++)if(opt.system_dependencies||pp_dep_user(i))
+            cap+=1+2*(pre+strlen(pp_dep(i)));
         unsigned char *line=malloc(cap);
         if(!line){fputs("cozaic: no memory to stage dependency file\n",stderr);goto end;}
         size_t j=raw;
@@ -504,6 +522,7 @@ int main(int argc, char **argv) {
         else j=make_token(line,opt.object);
         line[j++]=':';
         for(unsigned i=0;i<loaded;i++){
+            if(!opt.system_dependencies&&!pp_dep_user(i))continue;
             strcpy(shown,prefix);strcpy(shown+pre,pp_dep(i));line[j++]=' ';
             j+=make_token(line+j,shown);
         }
@@ -512,7 +531,7 @@ int main(int argc, char **argv) {
         free(line);
         if(!staged)goto end;
     }
-    if(opt.mmd&&!publish(&dep))goto end;
+    if(opt.dependencies&&!publish(&dep))goto end;
     if(!publish(&obj))goto end;
     done=true;
 end:

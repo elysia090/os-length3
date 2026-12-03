@@ -5,12 +5,10 @@ function str(p) { return p ? dec.decode(mem.subarray(p, mem.indexOf(0,p))) : '';
 function failure(reason, file = str(e.pp_file())) {
   return {kind:'reject', diagnostic:{file:file || null, line:e.pp_line(), column:e.pp_col(), reason}};
 }
-function compile(root, files, locate, includeRoot) {
-  const configured=includeRoot!==undefined;
-  if(configured&&(typeof includeRoot!=='string'||!includeRoot.length||includeRoot.length>=512))
-    throw Error('bad user include directory');
-  const directory=configured?enc.encode(includeRoot):null;
-  if(directory&&directory.length>=512) throw Error('bad user include directory');
+function compile(root, files, locate, includeRoot, sysroot, targetProfile) {
+  const dirs = [[includeRoot, 'pp_set_user_include'], [sysroot, 'pp_set_sysroot']];
+  const configured=dirs.some(([path])=>path!==undefined);
+  if(targetProfile!==undefined&&targetProfile!=='x86_64-linux-musl')throw Error('bad target profile');
   const sources = new Map();
   for (const [path, data] of files) {
     if (sources.has(path) || !ArrayBuffer.isView(data)) throw Error('invalid or duplicate supplied source');
@@ -22,10 +20,17 @@ function compile(root, files, locate, includeRoot) {
   if (!name.length || name.length>=512) throw Error('bad root source name');
   mem.set(name,e.pp_root());
   let status=e.pp_begin(name.length);
-  if(directory&&status===1) {
-    mem.set(directory,e.pp_dst());
-    if(!e.pp_set_user_include(directory.length))return failure(str(e.pp_error()));
+  for(const [path,set] of dirs) {
+    if(path===undefined||status!==1)continue;
+    if(typeof path!=='string'||!path.length||path.length>=512)
+      throw Error(set==='pp_set_user_include'?'bad user include directory':'bad sysroot directory');
+    const bytes=enc.encode(path);
+    if(bytes.length>=512)
+      throw Error(set==='pp_set_user_include'?'bad user include directory':'bad sysroot directory');
+    mem.set(bytes,e.pp_dst());
+    if(!e[set](bytes.length))return failure(str(e.pp_error()));
   }
+  if(targetProfile!==undefined&&status===1&&!e.pp_set_target())return failure(str(e.pp_error()));
   while(status===1) {
     const name=str(e.pp_needed()), src=sources.get(name);
     if(!src) {
@@ -68,7 +73,7 @@ self.onmessage=async({data})=>{
       e=instance.exports; mem=new Uint8Array(e.memory.buffer);
       return postMessage({kind:'ready',imports});
     }
-    const result=compile(data.root,data.files,data.locate,data.includeRoot);
+    const result=compile(data.root,data.files,data.locate,data.includeRoot,data.sysroot,data.targetProfile);
     postMessage(result,result.object?[result.object.buffer]:[]);
   }catch(err){postMessage({kind:'error',error:String(err)});}
 };

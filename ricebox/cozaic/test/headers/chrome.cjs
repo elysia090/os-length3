@@ -58,33 +58,35 @@ async function main(){
   for(const [suite,dir] of [
    ['phase2',process.env.PHASE2_ORACLE_ARTIFACTS],
    ['sourcePhases',process.env.SOURCE_PHASE_ORACLE_ARTIFACTS],
-   ['objectReplacements',process.env.OBJECT_REPLACEMENT_ORACLE_ARTIFACTS]
+   ['objectReplacements',process.env.OBJECT_REPLACEMENT_ORACLE_ARTIFACTS],
+   ['cpp',process.env.CPP_ORACLE_ARTIFACTS]
   ]){
    if(!dir)continue;
    const expected=JSON.parse(fs.readFileSync(p.join(dir,'manifest.json'),'utf8'));
+   const options=test=>({includeRoot:test.includeRoot,sysroot:test.sysroot,targetProfile:test.targetProfile});
    for(const test of expected.objects){
-    const observed=await req('unit.c',test.files,undefined,{holdObject:true,includeRoot:test.includeRoot});
+    const observed=await req(test.root||'unit.c',test.files,undefined,{holdObject:true,...options(test)});
     const bytes=fs.readFileSync(p.join(dir,test.object));
     if(observed.kind!=='object'||!Buffer.from(observed.object).equals(bytes)||
        observed.dependencies.join('|')!==test.dependencies.join('|'))throw Error(suite+' object '+test.name);
    }
    const last=expected.objects.at(-1);
    for(const test of expected.preprocessed){
-    const observed=await req('unit.c',test.files,test.offsets,{includeRoot:test.includeRoot});
+    const observed=await req(test.root||'unit.c',test.files,test.offsets,options(test));
     if(observed.kind!=='preprocessed'||observed.text!==test.text||
        observed.dependencies.join('|')!==test.dependencies.join('|')||
        JSON.stringify(observed.locations)!==JSON.stringify(test.locations))
      throw Error(suite+' source locations '+test.name+' '+JSON.stringify(observed));
    }
    for(const test of expected.rejects){
-    const observed=await req('unit.c',test.files,undefined,{includeRoot:test.includeRoot});
+    const observed=await req(test.root||'unit.c',test.files,undefined,options(test));
     if(observed.kind!=='reject'||observed.object||
        JSON.stringify(observed.diagnostic)!==JSON.stringify(test.diagnostic))
      throw Error(suite+' diagnostic '+test.name+' '+JSON.stringify(observed));
    }
    const bytes=fs.readFileSync(p.join(dir,last.object));
    const earlier=await page.evaluate(()=>[...globalThis.heldObject]);
-   const replay=await req('unit.c',last.files,undefined,{includeRoot:last.includeRoot});
+   const replay=await req(last.root||'unit.c',last.files,undefined,options(last));
    if(!Buffer.from(earlier).equals(bytes)||replay.kind!=='object'||!Buffer.from(replay.object).equals(bytes))
     throw Error(suite+' retry changed a published object');
    results[suite]={objects:expected.objects.length,preprocessed:expected.preprocessed.length,
@@ -1543,7 +1545,7 @@ async function main(){
      imports:WebAssembly.Module.imports(module).length,exports:WebAssembly.Module.exports(module).length,
      sha:[...hash].map(b=>b.toString(16).padStart(2,'0')).join('')};
    },{text:base.text,checks:JSON.parse(read('raw.json','utf8'))});
-   if(raw.pages!==61||raw.imports!==0||raw.exports!==22||raw.ownedBytes!==524288||raw.sha!==h(held))
+   if(raw.pages!==61||raw.imports!==0||raw.exports!==24||raw.ownedBytes!==524288||raw.sha!==h(held))
     throw Error('typed pointer raw memory or import/export contract');
    const oracle=read('reference-root.txt','utf8').trim();
    const gcc=p.join(oracle,'usr/bin/gcc'),triplet='x86_64-alpine-linux-musl',version='16.2.0';

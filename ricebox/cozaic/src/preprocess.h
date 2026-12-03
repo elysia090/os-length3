@@ -4,9 +4,12 @@
 enum { PP_ERROR, PP_NEED, PP_READY, PP_PATH_CAP=512, PP_FILES=64 };
 unsigned char *pp_root(void);
 unsigned pp_begin(unsigned name_size);
-/* Optional user directory, staged in pp_dst() after pp_begin and before
- * the first input. Copies it once. No caller borrows the staging bytes. */
+/* Stage each optional directory in pp_dst() before the first file.
+ * The sysroot's usr/include is searched after the user directory. */
 int pp_set_user_include(unsigned path_size);
+int pp_set_sysroot(unsigned path_size);
+/* Install the x86-64 musl C17 profile before any -D or -U options. */
+int pp_set_target(void);
 /* Native seed only. Keep the option bytes valid and immutable until
  * the next pp_begin (the CLI's original argv satisfies this). */
 int pp_define(const char *definition, unsigned size);
@@ -21,6 +24,7 @@ unsigned pp_miss(void);
 unsigned pp_size(void);
 unsigned pp_deps(void);
 const char *pp_dep(unsigned index);
+int pp_dep_user(unsigned index);
 const char *pp_error(void);
 void pp_locate(unsigned expanded_offset);
 const char *pp_file(void);

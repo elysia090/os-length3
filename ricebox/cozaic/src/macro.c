@@ -643,13 +643,41 @@ __attribute__((noinline)) static int substitute_arguments(Context *c,Stream *s,c
     const Cursor body={.body=fn,.expanded=expanded,.quotes=quotes,.pastes=pastes,.origin=name.origin};
     return rescan(c,s,fn,body,name,out,depth);
 }
+static int builtin_token(Context *c,const Replacement *r,Token name,Sink *out){
+    U8 *const start=generated_bytes+ngenerated;
+    Writer w={start,PP_TEXT_CAP-ngenerated};
+    if(r->builtin==PP_BUILTIN_LINE){
+        U8 digits[10];
+        U32 value=pp_presumed_line(c->file,name.origin),n=0;
+        do {digits[n++]=(U8)('0'+value%10);value/=10;} while(value);
+        while(n)if(!write_byte(&w,digits[--n],0))goto capacity;
+        name.kind=NUMBER;
+    }else {
+        U32 length;
+        const U8 *file=pp_presumed_name(c->file,&length);
+        if(length){
+            if(!write_span(&w,file,length))goto capacity;
+        }else{
+            if(!write_byte(&w,'"',0))goto capacity;
+            for(;*file;file++)if(!write_byte(&w,*file,1))goto capacity;
+            if(!write_byte(&w,'"',0))goto capacity;
+        }
+        name.kind=LITERAL;
+    }
+    name.text=start;name.length=(U32)(w.p-start);name.flags&=SPACE;
+    ngenerated+=name.length;
+    return emit(c,out,name);
+capacity:
+    fail(c,name.origin,"predefined macro spelling exceeds 128 KiB");
+    return 0;
+}
 static int substitute(Context *c,Stream *s,const Replacement *r,Token name,Sink *out,Depth depth){
     if(out->alias_head){
         /* Retain the established exterior spacing for direct invocations
          * and aliases, while the rescan itself has only one lookup path. */
         static const U8 gap=' ';
         const Plan *p=plans+r->first;
-        out->alias_head=!r->signature&&r->count==1&&p->kind==IDENTIFIER;
+        out->alias_head=!r->signature&&!r->builtin&&r->count==1&&p->kind==IDENTIFIER;
         out->padded=(r->signature&PP_FUNCTION)!=0||(r->count>1&&p->kind==IDENTIFIER&&
             p[1].kind==PUNCT&&p[1].length==1&&p[1].text[0]=='(');
         if(out->padded&&out->last.length){
@@ -659,6 +687,7 @@ static int substitute(Context *c,Stream *s,const Replacement *r,Token name,Sink 
             out->last.length=0;
         }
     }
+    if(r->builtin)return builtin_token(c,r,name,out);
     if(out->final&&(r->signature&PP_LITERAL_GROUP)){
         const Plan *first=plans+r->first,*last=first+r->count-1;
         if(!pp_macro_emit(first->text,(U32)(last->text-first->text)+last->length,c->file,name.origin,0)){

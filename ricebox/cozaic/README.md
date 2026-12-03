@@ -52,6 +52,13 @@ insufficient to establish it.
 
 ## Local first slice
 
+For the C2 exit gate, set `c2_before` to the Cozaic binary from
+`bb73ad6b` and `reference_root` to the pinned GCC 16.2/Make 4.4.1
+sysroot. Pass the generated results directory to the header Worker
+runner with `CPP_ORACLE_ARTIFACTS`. Earlier feature-slice tests
+that assert the old preprocessing refusal boundaries use their
+corresponding historical binaries.
+
 On x86-64 Linux with a C11 compiler and GNU Make/binutils, build to a
 separate output directory. Clang with the wasm32 target and wasm-ld also
 build the import-free browser compiler. These are build and reference
@@ -129,6 +136,9 @@ python3 ricebox/cozaic/test/headers/source_phases.py \
 python3 ricebox/cozaic/test/headers/object_replacements.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-object-lists/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/object-replacements"
+python3 ricebox/cozaic/test/headers/cpp.py \
+  --compiler "$out/bin/cozaic" --baseline "$c2_before" \
+  --reference-root "$reference_root" --results "$out/cpp"
 python3 ricebox/cozaic/test/headers/lp64_transport.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --typedef-baseline /path/to/pre-scalar-typedefs/cozaic \
@@ -354,73 +364,42 @@ behavior. The opcode checks do not require whole-object golden bytes,
 GCC's instruction sequence, or optimal code; update the local shape
 expectation when an independently verified equivalent lowering replaces it.
 
-The native driver admits one source per invocation: `-c input.c`,
-optional `-o output.o`, and `-MMD` with optional `-MF file.d`. With
-`-MMD`, `-MT build/final.o` (or `-MTbuild/final.o`) names the target
-in the generated Make rule, not the file to write. For instance, with
-`-o stage.o -MMD -MT build/final.o`, the CLI writes `stage.o` and
-`stage.d`; the rule begins with `build/final.o:`. Only one literal,
-non-hidden `.o` target needing no Make quoting is admitted. Repeated
-`-MT`, Make expressions, whitespace, `#` and `-MQ` are not supported.
-Default targets and prerequisites keep their existing escaping.
+### Preprocessing and dependency files
 
-`-I dir` or `-Idir` adds one explicit user include directory inside the
-project. This option requires the source to be a named leaf in the
-current directory, not a path to a source in another directory or stdin.
-An angle include looks only there. A quoted include looks beside the
-including file first, and tries `dir` only if the first path is absent.
-For instance, with `-I inc`, `<h.h>` and `"inc/h.h"` from the root
-resolve to the same file, while `"h.h"` first tries the root's `h.h`.
-An empty file is present; provider, path, and capacity errors do not
-trigger a retry. There is no directory search beyond these bounds,
-system-header classification, or implicit path. Without `-I`, angle
-includes are still refused.
-A literal include name can follow spaces and block comments. Its suffix
-may contain spaces, block comments, and a final line comment.
+The native driver accepts one input for `-c` or `-E -P`. Object output
+can use `-o file.o`. Either `-MD` or `-MMD` produces the Make sidecar
+and accepts `-MF file.d` and one literal `-MT target.o`. Settings and
+macro spellings do not appear as prerequisites. `-E -P -x c -` reads
+standard input without a file provider.
 
-The browser test Worker accepts optional `includeRoot: "inc"` for the
-same logical project root in its supplied file map. The shared native
-and Wasm core own resolution; the owners only answer precise file
-requests. Configured map keys must be strings and their source views
-must have unshared backing buffers. Neither mode opens paths outside
-the explicitly provided project. This is not a browser UI integration
-or a claim to compile all the ordinary C types in the standard
-headers. The untouched pinned musl `features.h`, `bits/alltypes.h`
-(empty and the `stdint.h` request list) and complete `stdint.h`
-preprocess in the tested C11 profiles. The latter includes
-`WCHAR_MAX`/`WCHAR_MIN` and the existing `*_C` paste macros.
-The complete pinned `limits.h` also works in the tested base and
-POSIX C11 profiles. Independent clients use all six long and
-long-long bounds in preprocessing conditions and in ordinary scalar
-compilation, with linked value checks and header dependency replay.
-The complete pinned `inttypes.h` and its 55 two-token format macros
-preprocess in the explicit C11 LP64 profile, with all 256 macro slots
-in use. The reference fixture supplies missing C11/strict-mode names
-at the root; it does not add implicit Cozaic predefines. Adjacent
-quoted tokens remain separate preprocessing tokens. This is not
-ordinary C string typing, concatenation or code generation.
+`-I dir` and `--sysroot dir` each take one project-relative directory.
+With either option, use a source leaf in the working directory.
+Quoted names are looked up beside the including file, under `-I`,
+then under the sysroot's `usr/include`. Angle names use the last two
+steps. Each canonical path is registered once, and only a definite
+absence advances the search. `-MD` lists all resolved paths.
+`-MMD` lists the root and paths reached outside system include
+chains. Native file and output alias checks cover every loaded file.
+The Worker accepts `includeRoot` and `sysroot` with the same directory
+names in its explicit file map.
 
-A source object macro can borrow the original spelling of one
-contiguous hexadecimal token with 1 to 16 digits and one `L`/`l`,
-one same-case `LL`/`ll`, or the existing unsigned long-long suffix
-in either supported order.
-The replacement is not evaluated at definition. The existing
-preprocessing condition and ordinary C literal consumers keep their
-own limits. This suffix admission does not widen grouped number spellings, `-D`, or
-ordinary C wide literals.
+`--target=x86_64-linux-musl` selects the strict hosted C17 preprocessing
+environment. The Worker selects it with `targetProfile: "x86_64-linux-musl"`.
+It supplies the standard version and hosted flags, the target's LP64,
+integer and character facts, and the standard location and time macros.
+`__FILE__` uses the canonical provider name and `__LINE__` uses the
+invocation's physical line unless `#line` changes the presumed location.
+Diagnostics and source maps still use physical locations. Date and time
+use the deterministic UTC epoch on both hosts. The target setting and the sysroot setting are independent.
+The default invocation starts with an empty macro map and resolves
+quoted headers beside the including file.
 
-`-DNAME`
-sets a macro to `1`; `-DNAME=INTEGER` (also `-D NAME=INTEGER`) supplies
-one integer replacement token and `-DNAME=` supplies an empty replacement.
-They seed the same bounded macro table as source definitions. `-UNAME` or
-`-U NAME` removes a name, if present. The driver folds these flags in
-their given order before the first file is read. In source, `#undef NAME`
-updates the same map for later use, including when read from a header.
-There are no implicit compiler macros. Other replacement lists and
-conflicting redefinitions without removal are rejected. The sidecar lists the
-root source and the local headers actually read, not the flags. If a Make
-recipe stores `CPPFLAGS` in a file, that recipe needs an explicit file
-prerequisite to rebuild when the flags change.
+Native `-DNAME[=TOKENS]` and `-UNAME` apply in command-line order after
+target setup and before the first file. A bare `-DNAME` supplies `1`,
+and `-DNAME=` supplies an empty list. These options define object-like
+macros and share the source definition and redefinition rules. The
+CLI accepts up to 128 macro options.
+
 The first ABI gate covers 32-bit integer / unsigned / void functions,
 up to sixteen scalar arguments (six registers plus ordered stack slots),
 external function calls, SysV stack alignment and nonvolatile registers.
@@ -767,217 +746,64 @@ is not an lvalue. It does not change the word on the pinned x86-64
 profile. Direct call, assignment and conditional-expression results
 are outside this cast corridor, as are pointer, wider, void and
 aggregate conversions and scalar compound literals.
-The shared preprocessor accepts nested quoted headers rooted beside the
-source, `#pragma once`, and bounded object-like macros. A complete block
-comment is a whitespace separator in ordinary source, directive operands
-and macro definitions or invocations. Its internal newlines are consumed
-with the comment. A `//` comment extends up to the next newline after
-splicing.
-A replacement
-can be empty, one integer spelling of at most 15 bytes or, in a
-source `#define`, one identifier of at most 63 bytes, one unprefixed
-character spelling of at most 15 bytes, or a closed integer group
-`(N)`, `(-N)`, or `(-N-M)`. Character replacements accept one printable
-ASCII byte or a supported byte escape and keep the exact spelling.
-Their value is the same signed byte as an ordinary character constant;
-conditions reuse the validated byte. This admits the unmodified
-default `arpa/ftp.h` record constants as a quoted include, not its
-optional `FTP_NAMES` pointer/string tables, wide tokens or command-line
-character definitions. One unprefixed double-quoted token of at most
-15 spelling bytes is also supported in a source definition. Its payload
-can contain unescaped printable ASCII, and only closed same-line trivia
-may follow. Ordinary expansion and forward stringification preserve its
-spelling; raw `#` and `##` still see the unexpanded argument. Such a
-token is not an integer expression for `#if` or `#elif`. This admits
-the full pinned `cpio.h` through a quoted include, with numeric
-mode constants available to the compiler and the magic spelling to
-preprocessing. It does not add C string code generation, escape
-or prefix support for these definitions, or any archive operations.
-Each grouped number may
-borrow up to 24 bytes with the same optional `u`/`U` suffix. The two
-operands must be separate preprocessing tokens: use `(-0xE -1)`
-instead of `(-0xE-1)`. Forwarded stringification observes separator
-locations, not their widths. In addition to the compact forms, one
-source group of up to 128 logical bytes may start with a number
-(optionally preceded by a single minus) and take one or two binary
-`+` or `-` terms. Each later term can be a number or a delimited byte
-or `L`-prefixed character token. The new form borrows the closed span
-unchanged for ordinary expansion and uses the same conditional
-parser when needed in `#if`/`#elif`. Grouped literal types and
-arithmetic are not evaluated at definition. This does not broaden
-ordinary C literal types, operators, or ABI. A bounded group that
-contains an identifier term can also use multiplication and the
-spelled long suffixes needed by the tested limit macros. Resolve
-each identifier only when the group is expanded. The terminal must
-be one nonempty integer spelling or an ordinary unbound identifier.
-The latter survives as a token in ordinary preprocessing and is zero
-in a condition. Empty, operator, quoted, function, grouped and
-recursive name terminals, other operators, repeated signs, nested
-parentheses and grouped command-line
-macros remain outside this lane. Definition, `defined`, and raw
-`#`/`##` do not resolve these names. A rejected named expansion may
-leave a progressive prefix observable to raw `pp_size`, but it
-never becomes ready or publishes an object or dependency file.
-A bounded source replacement can also borrow one identifier followed
-by one unprefixed unescaped ASCII string token (at most 15 spelling
-bytes), with the same 128-byte logical span limit. The first token
-can resolve at use to an existing source string or an ordinary
-unbound name, including through a current alias. Unsupported terminals
-reject only on use; the fixed trailing string makes the replacement
-invalid in a condition. This preserves raw and forwarded spellings,
-including necessary token separation, without composing a C string.
-The span contains one identifier and one string preprocessing token.
-A source definition
-can also contain exactly one of the eleven C11 `<iso646.h>` operator
-spellings: `&`, `|`, `^`, `~`, `!`, `&&`, `||`, `!=`, `&=`, `|=`, or `^=`.
-The complete pinned header works through a quoted include.
-Conditions use their existing grammar, so compound assignment
-is still rejected there. Other punctuation replacements, lists
-and command-line operators are unsupported. An identifier
-alias follows the current explicit
-macro table when used in ordinary source or `#if`/`#elif`, not when
-defined. An undefined or first repeated identifier survives in the
-ordinary output and becomes zero in a condition. The `defined`
-operator observes the named binding without following it. This does
-not introduce implicit predefines, `_Pragma`, or command-line aliases.
-Function-macro argument prescan and rescan also accept aliases that
-end in a plain integer, supported group, one supported quoted token or
-operator, empty replacement, or ordinary identifier unbound in the
-current explicit macro table. Unknown double-underscore and
-underscore-uppercase names and cycles still reject there. A one-token
-alias to a function macro is admitted in ordinary source and rescan
-only when its target is enabled and its complete invocation is in
-the same token cursor (same logical source line at top level).
-A source object replacement that starts with an identifier followed by
-`(` uses the shared replacement-token plan. Its body may contain
-further tokens. The identifier is resolved at use, and the same-cursor
-rescan expands any call using the current definitions. Recursive
-references to an active object or alias retain their spelling and stay
-ineligible for expansion. Redefinitions in this form compare token
-spellings and the presence of separators. It uses the existing limits
-of 160 body tokens, 32 expansion levels and the shared paste plan.
-The pinned `linux/pmu.h` preprocesses all seven ioctl request macros.
-`PMU_IOC_SLEEP` also compiles as an ordinary scalar expression.
-Bare aliases to function macros, calls crossing rescan cursors, and
-object replacement lists and function-macro alias destinations in
-conditions are unsupported. Raw
-spelling for `#` and `##` is not eagerly followed; a genuine paste
-creates a new token for rescan.
-The table holds at most 256 simultaneous bindings, including explicit
-native seeds and source definitions. The CLI still accepts at most
-128 `-D` or `-U` options. A source name borrows bytes from the current
-translation unit's input arena after trigraph conversion and line splicing. A command-line name borrows
-the CLI's original argument bytes, not its normalized scratch buffer.
-The complete pinned musl `bits/errno.h` constant table, including all
-three aliases, works as a quoted file. This does not add system-header
-search or the public `<errno.h>` pointer interface.
-Ordinary repeated include guards using `#ifndef NAME`, `#define NAME`,
-and `#endif` work. `#if`, `#ifdef` and `#ifndef` nest up to 64
-groups per file. They admit `#elif` before a single optional `#else`.
-After a branch succeeds, later tests in that group are not evaluated;
-nested tests under an inactive arm are also ignored. Groups never
-extend into an included file. A directive starts at the first token of
-its preprocessing line. Either `#` or `%:` can introduce the directive,
-and comments may precede or follow the marker. A bare marker followed
-by trivia is a null directive.
+### Preprocessing semantics and limits
 
-Each root or included file is validated before it can request another
-include. The preprocessor translates all nine C17 trigraphs and removes
-backslash-LF or backslash-CRLF pairs, including pairs whose backslash came
-from a trigraph. It then recognizes comments and finds the longest
-preprocessing token at each token boundary. A splice can join identifiers,
-preprocessing numbers, punctuators, literal contents and comment
-delimiters. The scanner preserves the source spelling of universal
-character names within identifiers and preprocessing numbers. Diagnostics
-and Worker source locations refer to the original physical file, line and
-byte column. File limits count physical input bytes. This input profile
-uses ASCII with LF or CRLF. It diagnoses NUL, other byte encodings, lone
-CR, terminal splices, and unclosed block comments. The driver accepts an
-ordinary final line at EOF.
+Source intake translates the nine C17 trigraphs and removes backslash-LF
+and backslash-CRLF pairs before recognizing comments or tokens. The
+ASCII input profile preserves UCN spellings. Equivalent UCNs in macro
+names have the same identity. Source coordinates count the original
+physical bytes.
 
-The full pinned `event2/keyvalq_struct.h` preprocesses. Code generation
-for its pointer-and-structure declarations remains outside the current
-subset.
-Inactive groups do not request includes or expand ordinary text.
-The browser harness supplies an explicit map of file bytes;
-it does not grant a virtual filesystem or invoke the Linux CLI. The
-standalone ABI harness also checks the raw compiler buffer entry point.
+Object-like and function-like macros share one preprocessing-token
+plan. Redefinition compares token spellings and separator presence in
+the replacement, together with the macro kind and ordered parameters.
+The comparison ignores leading and trailing trivia and the width of
+each internal separator. A macro map change takes effect at the next
+source token.
 
-The C11 conditional-expression subset is for feature flags and version
-gates: `defined name` or `defined(name)`, integers, fixed-width
-character constants, defined and undefined identifier replacement,
-parentheses, unary `!` / `+` / `-` / `~`,
-arithmetic `*` / `/` / `%` / `+` / `-`, shifts, relational, equality,
-bitwise `&` / `^` / `|`, logical `&&` / `||`, and C11 `?:`.
-Empty replacements disappear; remaining
-undefined identifiers are zero. Decimal, octal and hexadecimal literals
-with C11 integer suffixes are supported **inside conditions**. The target
-preprocessor evaluates signed/unsigned 64-bit values and rejects decimal
-literals above signed range without `U`, and values above unsigned range.
-A character literal here is one printable ASCII character or C11
-simple, octal, or hexadecimal escape. The fixed x86-64 profile
-interprets an ordinary literal as a signed byte and an `L`-prefixed
-literal as a signed 32-bit `wchar_t` code unit, independent of the
-host compiler's ABI. Thus `'\xff'` is `-1`, `L'\xff'` is `255`,
-and `L'\xffffffff'` is `-1`.
-Unsigned arithmetic wraps at 64 bits. A live overflow or division
-by zero rejects at its operator. Both signed `INTMAX_MIN / -1`
-and `INTMAX_MIN % -1` reject (their quotient is unrepresentable).
-This does not extend the language compiled from ordinary source text, or
-the existing bounded syntax of replacement macros. Parentheses,
-unary operators and choices share a nesting limit of 64. A
-short-circuited logical or choice operand is still parsed and can
-produce syntax or expansion errors, but its arithmetic is not
-evaluated. In `?:`, both arm types determine the result type and
-only the selected arm supplies the value. Bitwise operands are
-not short-circuited by the bitwise operator.
-The reference test reads actual Ricebox Wayland and pinned musl,
-Zstd, zlib, curses, OpenSSL, Linux UAPI, ALSA, and GCC condition lines;
-it does not claim to compile their complete sources.
+Ordinary argument uses are expanded within the argument before
+substitution. The replacement is rescanned with subsequent tokens,
+including across replacement lists and physical lines. A token
+encountered while its macro is disabled stays ineligible in subsequent
+scans. Stringification observes the unexpanded argument, collapses
+whitespace and escapes embedded literal spellings. Token pasting joins
+facing tokens left to right, handles empty arguments as placemarkers
+and rescans the resulting token. Digraph spellings and combinations of
+stringification and pasting use the same plans.
 
-In ordinary active source text, source-defined function macros accept
-zero to eight named parameters and one optional ISO C11 variadic pack.
-A bare name is not expanded. A parenthesized invocation separates the
-named arguments at depth zero and retains the original commas in the
-pack. With a named parameter, `F(7,)` supplies an empty pack, but
-`F(7)` omits it and is rejected. `V()` for a variadic-only macro
-supplies an empty pack. `__VA_ARGS__` refers to that pack only in a
-variadic replacement. The expander expands each used argument or pack
-once, substitutes its tokens, and rescans the result.
-This includes calls formed by putting a function-name argument before
-parentheses in the replacement. Self-references are left unexpanded in
-their disabled contexts; a copied disabled token stays ineligible.
-The admitted definitions and invocations fit within one preprocessing
-line, which can contain block comments spanning several physical lines.
-Repeated definitions must be byte-identical after the name in the
-logical source. Function
-macros can be tested for presence but not called in the `#if` grammar or
-defined with `-D`. Invocations that cross the end of a replacement list
-into its surrounding source are rejected. The condition subset and
-ordinary object macro bounds remain unchanged.
+The same expander handles active `#if` and `#elif` expressions and
+computed `#include` operands. `defined` examines the binding without
+expanding its operand. The expression grammar includes C17 integer
+suffixes, unary and binary operators including shifts, and `?:`.
+Remaining identifiers become zero. Conditions use the target's
+64-bit `intmax_t` and `uintmax_t` rules with short-circuit evaluation.
+Supported character constants are single ASCII units and their simple,
+octal and hexadecimal escapes, with signed byte, signed `L`, or
+unsigned `u`/`U` interpretation. A computed include must produce one
+quoted header name or a bracketed sequence. Literal header names
+retain their spelling. All forms use the same rooted lookup. Only
+active branches expand ordinary text or request files. Later `#elif`
+operands are skipped once an arm has succeeded. Each input file owns
+its conditional groups.
 
-In a function macro replacement, `#parameter` (or `%:parameter`)
-produces one ordinary string-literal preprocessing token from the
-unexpanded argument. A wrapper may expand through ordinary substitution
-before stringifying. The same rule applies to `#__VA_ARGS__` and
-preserves its separating commas. The string has no surrounding
-whitespace, one space per internal run of whitespace/comments, and
-quotes/backslashes in embedded literals escaped. An operator without
-a parameter or a standalone backslash in rendered input is rejected.
-The generated token maps to the invocation, not to new source columns.
-This is shared preprocessing support, not C string-value code generation.
+The limits are 256 simultaneous macros, 160 tokens per replacement,
+16,384 live plan tokens, eight named parameters and a C17 variadic
+pack, and 32 nested argument/paste substitutions. A macro with named
+parameters and a pack requires a final argument even when it is empty. Ordinary object
+chains can use all 256 bindings. Each expansion uses an 8,192-token
+tape. A condition allows 128 expression nesting levels. Each file
+allows 64 nested conditional groups. An invocation can read up to
+64 distinct source files, with 16 active include frames, 256 KiB of
+combined source storage and 128 KiB of expanded text. Include guards
+and `#pragma once` work on reentry within those bounds.
 
-Pairs and three-operand chains of `##` (or `%:%:`) in function
-macro replacements paste only facing tokens of the unexpanded
-operands. An empty argument is an identity; all-empty operands produce
-no token. Reduction is left to right, matching the pinned GCC;
-each intermediate must be one ASCII preprocessing token.
-It then enters ordinary replacement rescan: the result may be a
-macro name, but a generated `##` token is not a new paste site.
-Literal prefixes are recognized in preprocessing mode, without
-adding string-value code generation. Up to eight disjoint sites
-or chains may occur in one definition. Longer chains, object-macro
-pasting, and direct `#`/`##` composition are unsupported in this slice.
+The pinned musl `stdint.h` and `limits.h` are verified unmodified
+with GCC 16.2 in C17 mode. Make 4.4.1 checks the selected identities,
+no-op builds and one-header rebuilds. The same files and results are
+replayed in the Chrome Worker. The backend remains a separately
+bounded C implementation. GNU variadic extensions, C23 directives,
+`_Pragma`, other execution encodings and implicit system directories
+are outside this preprocessing profile.
 
 Writable and const 32-bit external data use ELF object symbols and
 GOT-relative references. Definitions require an explicit integer literal.
@@ -987,22 +813,6 @@ directions, in an ordinary PIE and a shared library.
 Tagged or typedef structures of exactly two `int` / `unsigned` members
 occupy one SysV integer eightbyte. Register and stack calls, return, local
 assignment and member access are tested both directions with GCC.
-
-This does not implement implicit system-header search, GNU named or omitted
-variadic arguments, GNU comma elision, C23 `__VA_OPT__`,
-`u`/`U`-prefixed or multi-character literals, universal character names,
-GNU omitted-middle `?:`, and comma expressions in conditions;
-alternate execution character sets, signed-char flags, or
-`-fshort-wchar` are not supported.
-`#elifdef`/`#elifndef` and recursive includes
-(including guarded cycles) are also unsupported. General preprocessing, general aggregate ABI,
-tentative/array data definitions, assembly mode `-S`, linking, and C++
-also remain outside this slice.
-
-The narrow `-E -P` mode emits preprocessed source from the same state
-machine with the same ordered `-D` and `-U` options. Its standard-input form requires
-`-x c -`; standard input cannot request other files. This promise covers
-the admitted tokens, not GCC's exact whitespace or unimplemented directives.
 
 ### File-scope private dword data
 

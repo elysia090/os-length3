@@ -17,33 +17,40 @@ typedef struct {
     U8 name[PP_PATH_CAP];
     U32 start,n;
     uint16_t origin_count[ORIGIN_BLOCKS];
-    U8 once,structured,mapped;
+    U8 once,structured,mapped,user;
 } File;
 /* Alternate branches need one "else seen" bit per open level. File
  * indices are bounded, so the counters and comment occupy one word.
  * The top skip bit records a previous accepted arm at the first
  * inactive depth, only while that group may still switch branches. */
-typedef struct { U32 pos; U8 file,groups,skip,alternate[GROUPS/8]; } Frame;
-/* A missing local quote may reuse this spelling in the suspended raw
- * file. A one-based cached index is needed only at the File limit. */
-typedef struct { U32 from,length,site; U8 file,cached; } IncludeRetry;
+typedef struct {
+    U32 pos,site;
+    U32 presumed_base,physical_base,presumed_name_length;
+    U8 file,groups,skip,system,alternate[GROUPS/8];
+} Frame;
+typedef struct { const U8 *text; U32 length; U8 system; } IncludeDir;
+typedef struct {
+    U8 name[PP_PATH_CAP];
+    IncludeDir dirs[3];
+    U32 length,from,site,file,next,count;
+} IncludeSearch;
 _Static_assert(FILES<=UINT8_MAX&&GROUPS%8==0&&(unsigned)GROUPS<=SKIP_LEVEL,
-               "bounded frame indices, one-based cached retries and flags");
-_Static_assert(sizeof(Frame)==16,"one frame per included file");
+               "bounded frame indices and flags");
 typedef struct { U32 lo,hi,file,off; int literal; } Span;
 /* Macro names and plans borrow immutable source or option spellings. */
 typedef struct { const U8 *name; U32 key; Replacement replacement; } Macro;
 
 _Static_assert(MAC_NAME<=256,"bounded name length fits below three prefix bytes");
 
-static U8 raw[RAW], needed[PP_PATH_CAP], user_prefix[PP_PATH_CAP];
+static U8 raw[RAW], needed[PP_PATH_CAP], user_prefix[PP_PATH_CAP], system_prefix[PP_PATH_CAP];
 static File files[FILES];
 static Frame f[DEPTH];
 static Span spans[MAP];
 static Macro macros[MAC];
-static U32 nfile,nraw,nf,ns,nout,nmac,status,nucn;
-static U32 user_prefix_length;
-static IncludeRetry include_retry;
+static U32 nfile,nraw,nf,ns,nout,nmac,status,names_low,nucn;
+static int target_profile;
+static U32 user_prefix_length,system_prefix_length;
+static IncludeSearch search;
 static U32 diag_file,diag_off;
 static const char *err;
 
@@ -173,13 +180,25 @@ static void register_macro(const U8 *name,U32 length,const U8 *p,U32 value,U32 e
     macros[nmac++]=(Macro){name,key,r};
     nucn+=has_ucn(name,length);
 }
+static int protected_macro(const U8 *p,U32 start,U32 end,U32 file){
+    static const char *const reserved[]={
+        "__STDC__", "__STDC_HOSTED__", "__STDC_VERSION__", "__DATE__",
+        "__TIME__", "__FILE__", "__LINE__",
+    };
+    if(target_profile)for(U32 i=0;i<sizeof reserved/sizeof *reserved;i++){
+        if(token(p,start,end,reserved[i])){
+            error(file,start,"standard predefined macro cannot be redefined or undefined");return 1;
+        }
+    }
+    return 0;
+}
 static int macro_name(const U8*p,U32 start,U32 end,U32 file){
     if(end==start){error(file,start,"expected object-like macro name");return 0;}
     const char *why=pp_va_error(pp_va_word(p+start,end-start));
     if(why){error(file,start,why);return 0;}
     if(token(p,start,end,"defined")){error(file,start,"defined cannot be a macro name");return 0;}
     if(end-start>=MAC_NAME){error(file,start,"macro name exceeds capacity");return 0;}
-    return 1;
+    return !protected_macro(p,start,end,file);
 }
 static void define_macro(const U8*p,U32 a,U32 end,U32 file){
     const U32 start=pp_trivia_end(p,a,end),stop=name_end(p,start,end);
@@ -199,7 +218,7 @@ static void undef_macro(const U8*p,U32 a,U32 end,U32 file){
     const char *why=pp_va_error(pp_va_word(p+start,stop-start));
     if(why){error(file,start,why);return;}
     if(token(p,start,stop,"defined")){error(file,start,"defined cannot be a macro name");return;}
-    forget_macro(p+start,stop-start);
+    if(!protected_macro(p,start,stop,file))forget_macro(p+start,stop-start);
 }
 static int condition(Frame *q,const U8 *p,U32 a,U32 end){
     const char *why;
@@ -264,82 +283,145 @@ static int close_group(Frame*q,const U8*p,U32 a,U32 end,U32 at){
     }
     return !s;
 }
-static void frame(U32 file,U32 from,U32 off){
+static void frame(U32 file,U32 from,U32 off,int system){
+    files[file].user|=!system;
     if(files[file].once)return;
-    for(U32 i=0;i<nf;i++)if(f[i].file==file){error(from,off,"quoted include cycle");return;}
-    if(nf==DEPTH){error(from,off,"quoted include depth exceeded");return;}
-    f[nf++]=(Frame){.file=(U8)file};
+    if(nf==DEPTH){
+        /* A guarded reentry can finish normally. At the depth bound
+         * report the first repeated edge, if this path contains one. */
+        U32 seen[(FILES+31)/32]={0};
+        for(U32 i=0;i<nf;i++){
+            const U32 index=f[i].file,bit=1u<<(index&31u);
+            if(seen[index>>5]&bit){error(f[i-1].file,f[i].site,"quoted include cycle");return;}
+            seen[index>>5]|=bit;
+        }
+        const int cycle=(seen[file>>5]&(1u<<(file&31u)))!=0;
+        error(from,off,cycle?"quoted include cycle":"quoted include depth exceeded");return;
+    }
+    f[nf++]=(Frame){.file=(U8)file,.system=(U8)system,.site=off};
 }
 static int path_byte(U32 c){return name_byte(c)||c=='.'||c=='-';}
 static int path_segment(const U8 *p,U32 start,U32 end){
     return end!=start&&!token(p,start,end,".")&&!token(p,start,end,"..");
 }
-/* Query by the two parts of the canonical name. The alternate lookup
- * at the File limit does not overwrite the current requested string.
- * See LOWER-BOUND.md, "One explicit user include root". */
-static int cached_path(const U8 *prefix,U32 plen,const U8 *name,U32 length){
+static int cached_path(IncludeDir dir,const U8 *name,U32 length){
     for(U32 i=0;i<nfile;i++){
         const U8 *p=files[i].name;
-        if(slen(p)==plen+length&&(!plen||equal(p,prefix,plen))&&
-           equal(p+plen,name,length))return (int)i;
+        if(slen(p)==dir.length+length&&equal(p,dir.text,dir.length)&&
+           equal(p+dir.length,name,length))return (int)i;
     }
     return -1;
 }
-static void include_request(const U8 *prefix,U32 plen,U32 file,U32 from,U32 length,
-                            U32 site,int retry){
-    const U8 *name=raw+files[file].start+from;
-    if(plen+length>=PP_PATH_CAP){error(file,from,"include path too long");return;}
-    /* Keep the old pp_needed bytes even on a cache hit or count error. */
-    copy(needed,prefix,plen);copy(needed+plen,name,length);needed[plen+length]=0;
-    const int hit=cached_path(0,0,needed,plen+length);
-    if(hit>=0){frame((U32)hit,file,site);return;}
-    U32 cached=0;
-    if(nfile==FILES){
-        /* A first choice can still change the result at capacity, but
-         * only if its definite absence permits an already-loaded file. */
-        const int second=retry&&user_prefix_length+length<PP_PATH_CAP?
-            cached_path(user_prefix,user_prefix_length,name,length):-1;
-        if(second<0){error(file,from,"too many included files");return;}
-        cached=(U32)second+1;
+static void search_dir(const U8 *prefix,U32 length,int system){
+    for(U32 i=0;i<search.count;i++){
+        const IncludeDir *d=search.dirs+i;
+        if(d->length==length&&equal(d->text,prefix,length))return;
     }
-    if(user_prefix_length)
-        include_retry=(IncludeRetry){.from=from,.length=retry?length:0,.site=site,
-            .file=(U8)file,.cached=(U8)cached};
+    search.dirs[search.count++]=(IncludeDir){prefix,length,(U8)system};
+}
+static void include_request(void){
+    const U32 file=search.file,from=search.from,site=search.site;
+    if(search.next==search.count){error(file,site,"included file was not found");return;}
+    const U32 n=search.length;
+    const IncludeDir dir=search.dirs[search.next++];
+    if(dir.length+n>=PP_PATH_CAP){error(file,from,"include path too long");return;}
+    copy(needed,dir.text,dir.length);copy(needed+dir.length,search.name,n);needed[dir.length+n]=0;
+    const int hit=cached_path(dir,search.name,n);
+    if(hit>=0){frame((U32)hit,file,site,dir.system);return;}
+    if(nfile==FILES){
+        /* Probe presence at capacity if a definite miss can still reach
+         * a previously loaded identity. Do not reserve another slot. */
+        U32 i=search.next;
+        while(i<search.count&&cached_path(search.dirs[i],search.name,n)<0)++i;
+        if(i==search.count){error(file,from,"too many included files");return;}
+    }
     status=PP_NEED;
     diag_file=file;diag_off=site;
 }
-static void include_file(const U8*p,U32 a,U32 end,U32 file,U32 off){
-    a=pp_trivia_end(p,a,end);
-    const int angle=a<end&&p[a]=='<'&&user_prefix_length;
-    if(!angle&&(a==end||p[a]!='"')){
-        error(file,a,user_prefix_length?"expected literal quoted or angle include":
-                                        "only quoted project-local includes are supported");return;
-    }
-    const U32 close=angle?'>':'"';
-    U32 from=++a,seg=a;
-    while(a<end&&p[a]!=close){
-        U32 c=p[a];
+static int include_spelling(const U8 *p,U32 a,U32 end,int angle,U32 file,U32 origin,int literal){
+    U32 seg=a;
+    for(U32 i=a;i<end;i++){
+        const U32 c=p[i],at=origin+(literal?i-a:0);
         if(c=='/'){
-            if(!path_segment(p,seg,a)){error(file,a,"include path must stay within the root source directory");return;}
-            seg=a+1;
+            if(!path_segment(p,seg,i)){
+                error(file,at,"include path must stay within the root source directory");return 0;
+            }
+            seg=i+1;
         }else if(!path_byte(c)){
-            error(file,a,angle?"unsupported character in angle include path":
-                               "unsupported character in quoted include path");return;
+            error(file,at,angle?"unsupported character in angle include path":
+                                 "unsupported character in quoted include path");return 0;
         }
-        ++a;
     }
-    /* Share the bounded directive tail proof before any file request.
-     * Keep the delimiter's diagnostic site; see LOWER-BOUND.md. */
-    if(a==end||!path_segment(p,seg,a)||!is_end(p,a+1,end)){
-        error(file,a,angle?"invalid angle include path":"invalid quoted include path");return;
+    if(!path_segment(p,seg,end)){
+        error(file,origin+(literal?end-a:0),angle?"invalid angle include path":"invalid quoted include path");return 0;
     }
-    if(angle){include_request(user_prefix,user_prefix_length,file,from,a-from,off,0);return;}
-    U32 plen=0;
-    const U8 *prefix=files[file].name;
-    for(U32 i=0;prefix[i];i++)if(prefix[i]=='/')plen=i+1;
-    const int retry=user_prefix_length&&
-        (plen!=user_prefix_length||!equal(prefix,user_prefix,plen));
-    include_request(prefix,plen,file,from,a-from,off,retry);
+    if(end-a>=PP_PATH_CAP){error(file,origin,"include path too long");return 0;}
+    copy(search.name,p+a,end-a);
+    search.length=end-a;
+    return 1;
+}
+static int include_angle(const U8 *p,U32 a,U32 end){
+    return a<end&&p[a]=='<'&&pp_punct_size(p,a,end)==1;
+}
+static int include_expanded(const U8 *p,U32 a,U32 end,U32 file,int *angle){
+    U32 head;
+    if(!pp_macro_tokens(p,a,end,file,0,&head))return 0;
+    PpToken t;
+    if(pp_token_next(&head,&t)){
+        if(t.kind==PP_ATOM_QUOTE&&t.text[0]=='"'&&!head)
+            return include_spelling(t.text,1,t.length-1,0,file,t.origin,0);
+        if(t.kind==PP_ATOM_PUNCT&&t.length==1&&t.text[0]=='<'){
+            U8 name[PP_PATH_CAP];
+            U32 n=0;
+            *angle=1;
+            while(pp_token_next(&head,&t)){
+                if(t.kind==PP_ATOM_PUNCT&&t.length==1&&t.text[0]=='>'){
+                    if(!head)return include_spelling(name,0,n,1,file,a,0);
+                    break;
+                }
+                if(t.space){
+                    error(file,t.origin,"unsupported character in angle include path");return 0;
+                }
+                if(t.length>=PP_PATH_CAP-n){error(file,a,"include path too long");return 0;}
+                copy(name+n,t.text,t.length);n+=t.length;
+            }
+        }
+    }
+    error(file,a,user_prefix_length||system_prefix_length?
+          "expected one quoted or angle header name after macro expansion":
+          "only quoted project-local includes are supported");
+    return 0;
+}
+static void include_file(Frame *q,const U8*p,U32 a,U32 end,U32 off){
+    a=pp_trivia_end(p,a,end);
+    const U32 file=q->file;
+    int angle=include_angle(p,a,end);
+    U32 from=a;
+    if(angle||(a<end&&p[a]=='"')){
+        if(angle&&!user_prefix_length&&!system_prefix_length){
+            error(file,a,"only quoted project-local includes are supported");return;
+        }
+        const U32 close=angle?'>':'"';
+        from=++a;
+        while(a<end&&p[a]!=close)++a;
+        if(!include_spelling(p,from,a,angle,file,from,1))return;
+        if(a==end||!is_end(p,a+1,end)){
+            error(file,a,angle?"invalid angle include path":"invalid quoted include path");return;
+        }
+    }else if(!include_expanded(p,a,end,file,&angle))return;
+    if(angle&&!user_prefix_length&&!system_prefix_length){
+        error(file,a,"only quoted project-local includes are supported");return;
+    }
+    search.file=file;search.from=from;search.site=off;search.count=search.next=0;
+    if(!angle){
+        U32 plen=0;
+        const U8 *prefix=files[file].name;
+        for(U32 i=0;prefix[i];i++)if(prefix[i]=='/')plen=i+1;
+        search_dir(prefix,plen,q->system);
+    }
+    if(user_prefix_length)search_dir(user_prefix,user_prefix_length,q->system);
+    if(system_prefix_length)search_dir(system_prefix,system_prefix_length,1);
+    include_request();
 }
 static U32 plain_line(Frame *q,const U8*p,U32 line_start,U32 a,U32 end,U32 limit){
     /* Source outside an invocation retains its bytes and location.
@@ -406,6 +488,35 @@ static int elif_group(Frame*q,const U8*p,U32 a,U32 end,U32 at){
     if(!s)q->skip=(U8)(d|SKIP_TAKEN);
     return !s;
 }
+static U32 source_line(U32 file,U32 offset);
+static void line_control(Frame *q,const U8 *p,U32 start,U32 end){
+    U32 head;
+    if(!pp_macro_tokens(p,start,end,q->file,0,&head))return;
+    PpToken t;
+    U32 line=0;
+    if(!pp_token_next(&head,&t)||t.kind!=PP_ATOM_NUMBER)goto invalid;
+    for(U32 i=0;i<t.length;i++){
+        const U32 d=t.text[i]-'0';
+        if(d>9||line>(INT32_MAX-d)/10u)goto invalid;
+        line=line*10u+d;
+    }
+    if(!line)goto invalid;
+    if(pp_token_next(&head,&t)){
+        if(head||t.kind!=PP_ATOM_QUOTE||t.text[0]!='"'||t.length>=PP_PATH_CAP)goto invalid;
+        /* Active virtual filenames grow down from the end of the same
+         * source arena. Replacing or leaving a frame releases its name. */
+        const U32 high=names_low+q->presumed_name_length;
+        if(t.length>high-nraw){error(q->file,t.origin,"source files and presumed names exceed capacity");return;}
+        names_low=high-t.length;
+        copy(raw+names_low,t.text,t.length);
+        q->presumed_name_length=t.length;
+    }
+    q->physical_base=source_line(q->file,q->pos);
+    q->presumed_base=line;
+    return;
+invalid:
+    error(q->file,pp_trivia_end(p,start,end),"expected a positive decimal line number and optional filename");
+}
 static U32 advance(void){
     static const U8 newline='\n';
     status=PP_READY;
@@ -417,6 +528,7 @@ static U32 advance(void){
             /* An inserted file needs a token separator before its includer
              * resumes. The root is already delimited by the lexer sentinel. */
             if(nf>1&&s->n&&p[s->n-1]!='\n')put(&newline,1,q->file,s->n,0);
+            names_low+=q->presumed_name_length;
             --nf;continue;
         }
         /* No directives, substitutions, or multiline comment state.
@@ -457,11 +569,13 @@ static U32 advance(void){
                 put(&newline,1,q->file,sharp,0);
             }else if(token(p,ci,x,"include")){
                 put(&newline,1,q->file,sharp,0);
-                if(!err)include_file(p,x,end,q->file,sharp);
+                if(!err)include_file(q,p,x,end,sharp);
             }else if(token(p,ci,x,"define")){
                 define_macro(p,x,end,q->file);put(&newline,1,q->file,sharp,0);
             }else if(token(p,ci,x,"undef")){
                 undef_macro(p,x,end,q->file);put(&newline,1,q->file,sharp,0);
+            }else if(target_profile&&token(p,ci,x,"line")){
+                line_control(q,p,x,end);put(&newline,1,q->file,sharp,0);
             }else if(token(p,ci,x,"pragma")){
                 const U32 w=pp_trivia_end(p,x,end);
                 x=name_end(p,w,end);
@@ -479,8 +593,9 @@ static U32 advance(void){
 U8 *pp_root(void){return needed;}
 U32 pp_begin(U32 n){
     pp_macro_reset();
-    nfile=nraw=nf=ns=nout=nmac=nucn=0;err=0;diag_file=NO_FILE;diag_off=0;
-    user_prefix_length=include_retry.length=0;
+    nfile=nraw=nf=ns=nout=nmac=nucn=0;names_low=RAW;err=0;diag_file=NO_FILE;diag_off=0;
+    user_prefix_length=system_prefix_length=search.count=search.next=0;
+    target_profile=0;
     status=PP_NEED;
     if(!n||n>=PP_PATH_CAP){error(NO_FILE,0,"bad root source name");return status;}
     for(U32 i=0;i<n;i++)if(needed[i]=='/'||needed[i]<32||needed[i]==127){
@@ -491,10 +606,9 @@ U32 pp_begin(U32 n){
     }
     needed[n]=0;return status;
 }
-int pp_set_user_include(U32 n){
-    /* The owner stages the directory before the first raw file; only its
-     * checked bytes survive when the root overwrites that scratch. */
-    if(status==PP_NEED&&!nfile&&!user_prefix_length&&n&&n<PP_PATH_CAP&&
+static int set_include(U32 n,U8 *prefix,U32 *prefix_length,const char *tail,const char *message){
+    const U32 extra=slen((const U8*)tail);
+    if(status==PP_NEED&&!nfile&&!*prefix_length&&n&&n<=PP_PATH_CAP-extra&&
        (n!=1||raw[0]!='-')){
         U32 seg=0;
         for(U32 i=0;i<n;i++){
@@ -502,28 +616,29 @@ int pp_set_user_include(U32 n){
             else if(!path_byte(raw[i]))goto invalid;
         }
         if(path_segment(raw,seg,n)){
-            copy(user_prefix,raw,n);user_prefix[n]='/';user_prefix_length=n+1;
+            copy(prefix,raw,n);copy(prefix+n,(const U8*)tail,extra);
+            *prefix_length=n+extra;
             return 1;
         }
     }
 invalid:
-    error(NO_FILE,0,"-I requires one nonempty project-relative include directory");
+    error(NO_FILE,0,message);
     return 0;
 }
+int pp_set_user_include(U32 n){
+    return set_include(n,user_prefix,&user_prefix_length,"/",
+                       "-I requires one nonempty project-relative include directory");
+}
+int pp_set_sysroot(U32 n){
+    return set_include(n,system_prefix,&system_prefix_length,"/usr/include/",
+                       "--sysroot requires one nonempty project-relative directory");
+}
 U32 pp_miss(void){
-    if(status!=PP_NEED||!nfile||!user_prefix_length){
+    if(status!=PP_NEED||!nfile||(!user_prefix_length&&!system_prefix_length)){
         error(diag_file,diag_off,"no configured include request to miss");return status;
     }
-    const IncludeRetry miss=include_retry;
-    include_retry.length=0;
-    if(!miss.length){error(miss.file,miss.site,"included file was not found");return status;}
     status=PP_READY;
-    if(miss.cached){
-        const U8 *name=files[miss.cached-1].name;
-        copy(needed,name,slen(name)+1);
-        frame(miss.cached-1,miss.file,miss.site);
-    }
-    else include_request(user_prefix,user_prefix_length,miss.file,miss.from,miss.length,miss.site,0);
+    include_request();
     return status==PP_READY?advance():status;
 }
 /* The CLI keeps the original option bytes alive through preprocessing. */
@@ -550,12 +665,46 @@ int pp_undef(const char *name,U32 n){
     const char *why=pp_va_error(pp_va_word(p,n));
     if(why){error(NO_FILE,0,why);return 0;}
     if(token(p,0,n,"defined")){error(NO_FILE,0,"defined cannot be a macro name");return 0;}
+    if(protected_macro(p,0,n,NO_FILE))return 0;
     forget_macro(p,n);
     return 1;
 }
+int pp_set_target(void){
+    if(status!=PP_NEED||nfile||target_profile||nmac){
+        error(NO_FILE,0,"configure the C17 x86-64 musl target before input and options");
+        return 0;
+    }
+    /* The exposed target facts also hold for the native and Worker ELF
+     * backend. No compiler-brand or optional language feature claims. */
+    static const char *const seeds[]={
+        "__STDC__=1", "__STDC_HOSTED__=1", "__STDC_VERSION__=201710L", "__STRICT_ANSI__=1",
+        "__DATE__=\"Jan  1 1970\"", "__TIME__=\"00:00:00\"",
+        "__linux__=1", "__unix__=1", "__x86_64__=1", "__LP64__=1", "_LP64=1",
+        "__CHAR_BIT__=8", "__SIZEOF_SHORT__=2", "__SIZEOF_INT__=4",
+        "__SIZEOF_LONG__=8", "__SIZEOF_LONG_LONG__=8", "__SIZEOF_POINTER__=8",
+        "__SIZEOF_SIZE_T__=8", "__SIZEOF_PTRDIFF_T__=8", "__SIZEOF_WCHAR_T__=4",
+        "__INT_MAX__=2147483647", "__LONG_MAX__=9223372036854775807L",
+        "__LONG_LONG_MAX__=9223372036854775807LL", "__WCHAR_MAX__=2147483647",
+        "__WCHAR_MIN__=(-2147483647-1)", "__FLT_EVAL_METHOD__=0",
+    };
+    for(U32 i=0;i<sizeof seeds/sizeof *seeds;i++)if(!pp_define(seeds[i],slen((const U8*)seeds[i])))return 0;
+    static const U8 line[]="__LINE__",file[]="__FILE__";
+    macros[nmac]=(Macro){line,name_key(line,sizeof line-1),
+                        {.slot=(U8)nmac,.builtin=PP_BUILTIN_LINE}};
+    ++nmac;
+    macros[nmac]=(Macro){file,name_key(file,sizeof file-1),
+                        {.slot=(U8)nmac,.builtin=PP_BUILTIN_FILE}};
+    ++nmac;
+    target_profile=1;
+    return 1;
+}
+const U8 *pp_presumed_name(U32 file,U32 *length){
+    *length=f[nf-1].presumed_name_length;
+    return *length?raw+names_low:files[file].name;
+}
 const char *pp_needed(void){return (const char*)needed;}
 U8 *pp_dst(void){return raw+nraw;}
-U32 pp_limit(void){U32 left=RAW-nraw;return left>CAP?CAP:left;}
+U32 pp_limit(void){U32 left=names_low-nraw;return left>CAP?CAP:left;}
 /* C17 5.2.1.1. A question pair alone has no phase-1 meaning. */
 static inline U32 trigraph_char(U32 c){
     switch(c){
@@ -635,20 +784,20 @@ U32 pp_feed(U32 n){
     if(status!=PP_NEED||n>pp_limit()||nfile==FILES){
         error(diag_file,diag_off,"source file or combined include bytes exceed limit");return status;
     }
-    if(user_prefix_length)include_retry.length=0;
     U32 file=nfile++;
     File*s=files+file;
     copy(s->name,needed,slen(needed)+1);
-    s->start=nraw;s->once=0;
+    s->start=nraw;s->once=s->user=0;
     nraw+=n;
     normalize_source(s,file,n);
     if(err)return status;
-    frame(file,diag_file,diag_off);
+    frame(file,diag_file,diag_off,file&&search.dirs[search.next-1].system);
     return status==PP_ERROR?status:advance();
 }
 U32 pp_size(void){return nout;}
 U32 pp_deps(void){return nfile;}
 const char *pp_dep(U32 i){return i<nfile?(const char*)files[i].name:0;}
+int pp_dep_user(U32 i){return i<nfile&&files[i].user;}
 const char *pp_error(void){return err;}
 void pp_locate(U32 at){
     diag_file=nfile?0:NO_FILE;diag_off=nfile?files[0].n:0;
@@ -693,15 +842,19 @@ survivors:
     scan_location(&result,source,offset);
     return result;
 }
-U32 pp_line(void){
+static U32 source_line(U32 file,U32 offset){
+    const File *s=files+file;
+    if(s->mapped)return input_location(s,offset).line;
     U32 line=1;
-    if(diag_file<nfile){
-        const File*s=files+diag_file;
-        if(s->mapped)return input_location(s,diag_off).line;
-        for(U32 i=0;i<diag_off&&i<s->n;i++)if(raw[s->start+i]=='\n')line++;
-    }
+    for(U32 i=0;i<offset&&i<s->n;i++)if(raw[s->start+i]=='\n')line++;
     return line;
 }
+U32 pp_presumed_line(U32 file,U32 offset){
+    const Frame *q=f+nf-1;
+    const U32 line=source_line(file,offset);
+    return q->presumed_base&&line>=q->physical_base?line-q->physical_base+q->presumed_base:line;
+}
+U32 pp_line(void){return diag_file<nfile?source_line(diag_file,diag_off):1;}
 U32 pp_col(void){
     U32 col=1;
     if(diag_file<nfile){
