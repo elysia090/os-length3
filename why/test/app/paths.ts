@@ -10,8 +10,10 @@ export const OS = fileURLToPath(new URL('../../..', import.meta.url));
 /** The selftest's own build of the app (for a Remote on its own origin). */
 export const BROWSER_PROFILE = browserProfile(OS, process.env);
 export const OUT = BROWSER_PROFILE.out;
+/** The indexed CI gate must not overwrite the default shard's diagnostic artifacts. */
+export const TEST_SUFFIX = BROWSER_PROFILE.kind === 'indexed' ? '-indexed' : '';
 /** What the Remote and the preview printed, for a failure to be read by. */
-export const LOGS = join(OS, 'why', 'test', 'app', '.logs');
+export const LOGS = join(OS, 'why', 'test', 'app', '.logs' + TEST_SUFFIX);
 
 /** The input root of this build, not a manifest synthesized into an indexed artifact. */
 export const WEBROOT_MANIFEST = join(BROWSER_PROFILE.root, 'webroot.json');

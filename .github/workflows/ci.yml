@@ -87,6 +87,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       artifact-id: ${{ steps.artifact.outputs.artifact-id }}
+      index-sha256: ${{ steps.browser-index.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -138,6 +139,26 @@ jobs:
           root=${PINNED_NATIVE_ROOT:?Pinned native root was not acquired}
           sh why/build/webroot.sh "$root" why/app/public/webroot
           node ricebox/distribution/verification/distribution.ts "$root" why/app/public/webroot
+      # This is the producer's checked stage (or its exact-input cache), before creating the artifact.
+      # The indexed smoke must not derive its trusted pin from the archive it downloads.
+      - name: Record the indexed browser input identity
+        id: browser-index
+        shell: bash
+        run: |
+          indexed_receipt() {
+            local root=why/app/public/webroot sha name bytes
+            sha=$(jq -er '.index.sha256 | select(type == "string" and test("^[a-f0-9]{64}$"))' "$root/webroot.json") || return 1
+            name="index-$sha.json"
+            bytes=$(stat -c %s "$root/$name") || return 1
+            jq -e --arg name "$name" --argjson bytes "$bytes" \
+              '.index.path == $name and .index.size == $bytes' "$root/webroot.json" >/dev/null || return 1
+            printf '%s  %s\n' "$sha" "$root/$name" | sha256sum --check --status || return 1
+            jq -e '.translations == [] and (.execution.programs | any(.path == "/usr/bin/bash"))' "$root/$name" >/dev/null || return 1
+            printf 'sha256=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+          }
+          if ! indexed_receipt; then
+            echo "::warning::No indexed browser receipt; the indexed smoke will fail after the default shard runs"
+          fi
       # Tar keeps the tree and its metadata intact; the artifact need not compress the zstd stream again.
       - name: Pack web root
         run: tar --zstd -cf "$RUNNER_TEMP/ci-webroot.tar.zst" -C why/app/public webroot
@@ -851,6 +872,27 @@ jobs:
         env:
           SELFTEST_SLOW: '1'
         run: npm run selftest -- --shard=${{ matrix.shard }}/4
+      # Reuse this shard's installed Chromium, Core and same-run checked web root: no second matrix/job.
+      - name: Test the indexed WHY browser entry
+        id: indexed-why
+        if: matrix.shard == 1
+        env:
+          WHY_INDEXED_WEBROOT: ${{ github.workspace }}/why/app/public/webroot
+          WHY_INDEXED_WEBROOT_SHA256: ${{ needs.webroot.outputs.index-sha256 }}
+        run: |
+          : "${WHY_INDEXED_WEBROOT_SHA256:?Web root producer did not attest an indexed root}"
+          npm run selftest -- indexed-prompt.spec.ts
+      - name: Upload indexed WHY report, traces and server logs
+        if: failure() && steps.indexed-why.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: selftest-indexed-why
+          path: |
+            why/test/app/.report-indexed
+            why/test/app/.results-indexed
+            why/test/app/.logs-indexed
+          retention-days: 14
+          include-hidden-files: true
       - name: Upload report, traces and server logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
