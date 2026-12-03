@@ -191,10 +191,6 @@ with tempfile.TemporaryDirectory(prefix='cozaic-object-lists-') as temp:
          'too few function macro arguments'),
         ('bad-paste', b'#define F(a) a\n#define OBJ F(1) + ## /\nOBJ\n', b'OBJ\n',
          'macro token paste must form exactly one preprocessing token'),
-        ('mixed-cursor', b'#define TAKE(x) x\n#define F(x) x\n#define OBJ TAKE(F)\nOBJ(7)\n', b'OBJ(7)',
-         'function macro invocation crossing a replacement boundary is unsupported'),
-        ('condition-cursor', b'#define F(x) x\n#define OBJ F(1)\n#if OBJ\n#endif\n', b'OBJ\n',
-         'object macro replacement lists in preprocessing conditions are unsupported'),
         ('template-capacity', b'#define OBJ F('+b' '.join([b'1']*158)+b')\n', b'F(',
          'object macro template capacity exceeded'),
     ):
@@ -206,6 +202,13 @@ with tempfile.TemporaryDirectory(prefix='cozaic-object-lists-') as temp:
             assert [stamp(cwd/p) for p in ('unit.o','unit.d')] == held
         manifest['rejects'].append(dict(name=name, diagnostic={**location, 'reason': reason},
                                        **inputs({'unit.c': data})))
+    for name, data in (
+        ('mixed-cursor', b'#define TAKE(x) x\n#define F(x) x\n#define OBJ TAKE(F)\nOBJ(7)\n'),
+        ('condition-cursor', b'#define F(x) x\n#define OBJ F(1)\n#if OBJ\nselected\n#endif\n'),
+    ):
+        expanded = {'unit.c': data}
+        write(cwd, expanded)
+        save_pp(name, compare_pp(cwd), expanded)
     capacity = b'#define OBJ F('+b' '.join([b'1']*157)+b')\n#ifdef OBJ\nadmitted\n#endif\n'
     write(cwd, {'unit.c': capacity})
     assert compare_pp(cwd).split() == [b'admitted']

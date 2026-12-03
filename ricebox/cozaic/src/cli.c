@@ -444,7 +444,7 @@ int main(int argc, char **argv) {
         const MacroOption *op=opt.macro_opts+i;
         size_t len=strlen(op->text);
         if(len>PATH_CAP||!(op->undefine?pp_undef(op->text,(unsigned)len):pp_define(op->text,(unsigned)len))){
-            emit_diag(prefix,opt.input,pp_error()?pp_error():(op->undefine?"invalid command-line macro name for -U":"invalid command-line integer macro"));
+            emit_diag(prefix,opt.input,pp_error()?pp_error():(op->undefine?"invalid command-line macro name for -U":"invalid command-line macro definition"));
             goto end;
         }
     }

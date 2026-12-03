@@ -380,12 +380,13 @@ def check_formals(prior):
              'function macro admits at most eight named parameters',None),
             ('trailing-comma',b'#define F(na'+cut+b'me,) 1\n',b',)',
              'expected function macro parameter name',1),
-            ('layout-conflict',b'#define F(a'+cut+b'bc) abc\n#define F(ab'+cut+b'c)  abc\n',b'F(ab',
-             'conflicting macro definition',0),
         ):
             data=physical(source)
             at=data.index(marker)+(marker[:1]==b',')
             rejected(tag+'-'+label,{root_name:data},root_name,at,reason,old=False,gcc_status=gs)
+
+        redefinition = physical(b'#define F(a'+cut+b'bc) abc\n#define F(ab'+cut+b'c)  abc\nF(17)\n')
+        accepted(tag+'-layout-redefinition',{root_name:redefinition},text=b'17')
 
     # Exact token budgets are identical after rebinding.
     fixed=b'#define F(a'+cut+b'rg) '

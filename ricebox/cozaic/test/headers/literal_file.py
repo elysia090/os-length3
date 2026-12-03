@@ -172,11 +172,12 @@ with tempfile.TemporaryDirectory(prefix='cozaic-literal-') as t:
         if baseline:
             run([baseline,'-c','unit.c','-MMD'],d,path='')
             assert kept==[(d/f).read_bytes() for f in ('unit.o','unit.d')]
+        for suffix in (b'extra', b'#include "must-not-read.h"'):
+            (d/'part/tail.h').write_bytes((b'#define VALUE 33 /* first\n*/ '+suffix+b'\n').replace(b'\n',line))
+            expanded=run([cozaic,'-E','-P','unit.c'],d,path='').stdout
+            assert b'33' in expanded and suffix.split()[0] in expanded
+            assert kept==[(d/f).read_bytes() for f in ('unit.o','unit.d')]
         controls=(
-            (b'#define VALUE 33 /* first\n*/ extra\n',
-             b'part/tail.h:2:4: error: macro value must be a single integer',False),
-            (b'#define VALUE 33 /* first\n*/ #include "must-not-read.h"\n',
-             b'part/tail.h:2:4: error: macro value must be a single integer',False),
             (b'#define VALUE 33 /* first\n*/\n   float still_at_original_line;\n',
              b'part/tail.h:3:4: error: C keyword outside the implemented grammar',True),
             (b'#define VALUE 33 /* no close\n#include "must-not-read.h"\n',

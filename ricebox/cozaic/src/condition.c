@@ -1,7 +1,5 @@
-/* The admitted #if grammar: integer and fixed-width character primaries, defined,
- * unary +/-/!/~, arithmetic, relations, equality, bitwise, logic and choice.
- * No AST, rescanned substitution text, or host-dependent signed casts.
- * Keep syntax valid even in a dead operand. */
+/* Evaluate one expanded preprocessing-token stream. The parser checks
+ * dead operands for syntax and types without evaluating their values. */
 #include "condition.h"
 #include "character.h"
 #include <limits.h>
@@ -15,13 +13,11 @@ _Static_assert(INT32_MIN==-2147483647-1&&INT32_MAX==2147483647&&UINT32_MAX==4294
                "preprocessor requires exact-width wide character storage");
 #define HIGH (1ull<<63)
 #define MAX_UINT (~0ull)
-enum { EXPR_DEPTH=64 };
+enum { EXPR_DEPTH=128 };
 enum Token {
-    END, NUMBER, DEFINED, OPEN, CLOSE, POS, NEG, NOT,
+    END, NUMBER, OPEN, CLOSE, POS, NEG, NOT,
     OR, AND, EQ, NE, LT, LE, GT, GE, SHIFT_LEFT, SHIFT_RIGHT, MUL, DIV, REM,
-    BIT_OR, BIT_XOR, BIT_AND, COMPLEMENT, QUESTION, COLON, CHARACTER, WIDE_CHARACTER,
-    NEGATED_NUMBER, NEGATIVE_DIFFERENCE, /* definition already validated the closed group */
-    SOURCE_GROUP,
+    BIT_OR, BIT_XOR, BIT_AND, COMPLEMENT, QUESTION, COLON,
 };
 /* Only EVALUATE may inspect result bits. An unselected choice operand
  * needs a type, unlike a short-circuited logical operand. */
@@ -29,26 +25,12 @@ enum { VALUE_BIT=1 };
 enum Demand { CHECK_ONLY=0, TYPE_ONLY=2, EVALUATE=TYPE_ONLY|VALUE_BIT };
 typedef struct { U64 bits; int uns; } Value;
 typedef struct {
-    const U8 *p;
-    U32 next,end,at;
-    U8 token,leaf_names,group_slot,compound_seen;
-    union {
-        Value number;
-        struct { U64 left,right; U8 types; } difference;
-        const Replacement *group;
-        CharByte byte;
-        uint32_t wide; int32_t signed_wide;
-    } literal;
+    U32 head,end,at;
+    enum Token token;
+    Value number;
     const char *error;
 } Expr;
-_Static_assert(SOURCE_GROUP<=UINT8_MAX,"conditional token and leaf mode fit existing cursor word");
 
-static int defined_word(const U8 *p,U32 n){
-    static const U8 word[]="defined";
-    if(n!=sizeof(word)-1)return 0;
-    for(U32 i=0;i<n;i++)if(p[i]!=word[i])return 0;
-    return 1;
-}
 static U32 digit(U32 c){
     if(dec(c))return c-'0';
     return (c|32u)-'a'<=5u?(c|32u)-'a'+10u:16u;
@@ -89,276 +71,85 @@ static const char *integer_token(const U8 *p,U32 length,Value *value){
     const char *why=integer(p,&stop,length,value);
     return why?why:stop!=length?"invalid conditional integer token":0;
 }
-static void read_group(Expr *e,const Replacement *r){
-    Value left;
-    e->error=integer_token(pp_group_number(r,0),pp_group_length(r,0),&left);
-    if(e->error)return;
-    const U32 n=pp_group_length(r,1);
-    if(!n){
-        e->literal.number=left;
-        if(r->size&GROUP_NEG)e->token=NEGATED_NUMBER;
-        return;
-    }
-    Value right;
-    e->error=integer_token(pp_group_number(r,1),n,&right);
-    if(e->error)return;
-    e->token=NEGATIVE_DIFFERENCE;
-    e->literal.difference.left=left.bits;
-    e->literal.difference.right=right.bits;
-    e->literal.difference.types=(U8)(left.uns|(right.uns<<1));
-}
-static void group_primary(Expr *e,const Replacement *r){
-    if(pp_source_has_string_tail(r)){
-        e->error="string literals are not allowed in preprocessing conditions";
-    }else if(pp_compound_source_length(r)){
-        e->token=SOURCE_GROUP;
-        e->literal.group=r;
-    }else{
-        e->token=NUMBER;
-        read_group(e,r);
-    }
-}
-/* Conditions keep their own raw-span and diagnostic policy. */
-static const char *character(Expr *e,U32 quote,int wide){
-    const U8 *p=e->p;
-    const CharLiteral literal=read_char_literal(p,quote+1,e->end,wide?UINT32_MAX:UINT8_MAX,0x20,0x7e);
+static const char *character(Value *out,PpToken t,U32 quote){
+    const U32 max=!quote?UINT8_MAX:t.text[0]=='u'?UINT16_MAX:UINT32_MAX;
+    const CharLiteral literal=read_char_literal(t.text,quote+1,t.length,max,0x20,0x7e);
     switch(literal.error){
     case CHAR_OK:
-        if(wide)e->literal.wide=literal.unit;
-        else e->literal.byte.bits=(uint8_t)literal.unit;
-        e->next=literal.cursor;
+        if(max==UINT8_MAX){
+            const CharByte byte={.bits=(uint8_t)literal.unit};
+            *out=(Value){(U64)byte.signed_value,0};
+        }else if(t.text[0]=='L'){
+            const U32 unit=literal.unit;
+            *out=(Value){unit<=INT32_MAX?unit:(U64)unit-(1ull<<32),0};
+        }else *out=(Value){literal.unit,1};
         return 0;
     case CHAR_NO_UNIT:case CHAR_NO_ESCAPE:case CHAR_NO_CLOSE:
         return "unterminated conditional character constant";
     case CHAR_EMPTY:return "empty conditional character constant";
     case CHAR_BAD_ESCAPE:return "unsupported conditional character escape";
     case CHAR_NO_HEX_DIGIT:return "hexadecimal conditional character escape requires a digit";
-    case CHAR_UNIT_OVERFLOW:return wide?"conditional wide character escape exceeds 32 bits":
-                                       "conditional character escape exceeds one byte";
-    case CHAR_RAW_RANGE:return wide?"conditional wide character must be printable ASCII or a supported escape":
-                                    "conditional character must be printable ASCII or a byte escape";
+    case CHAR_UNIT_OVERFLOW:return max==UINT32_MAX?"conditional wide character escape exceeds 32 bits":
+               max==UINT16_MAX?"conditional wide character escape exceeds 16 bits":
+                               "conditional character escape exceeds one byte";
+    case CHAR_RAW_RANGE:return quote?"conditional wide character must be printable ASCII or a supported escape":
+                                     "conditional character must be printable ASCII or a byte escape";
     default:
-        return wide?"conditional wide character constant must contain one code unit":
-                    "conditional character constant must contain one byte";
+        return quote?"conditional wide character constant must contain one code unit":
+                     "conditional character constant must contain one byte";
     }
 }
-static U32 condition_space(Expr *e,U32 a){
-    a=pp_trivia_end(e->p,a,e->end);
-    if(block_comment(e->p,a,e->end)){
-        e->at=a;e->error="unterminated block comment in preprocessing condition";
-        return e->end;
+static enum Token punctuation(PpToken t){
+    const U32 c=t.text[0],other=t.length==2?t.text[1]:0;
+    if(t.length==1)switch(c){
+    case '(':return OPEN;
+    case ')':return CLOSE;
+    case '?':return QUESTION;
+    case ':':return COLON;
+    case '+':return POS;
+    case '-':return NEG;
+    case '*':return MUL;
+    case '/':return DIV;
+    case '%':return REM;
+    case '!':return NOT;
+    case '<':return LT;
+    case '>':return GT;
+    case '&':return BIT_AND;
+    case '|':return BIT_OR;
+    case '^':return BIT_XOR;
+    case '~':return COMPLEMENT;
     }
-    return a;
+    switch(c){
+    case '!':if(other=='=')return NE;break;
+    case '=':if(other=='=')return EQ;break;
+    case '<':if(other=='=')return LE;if(other=='<')return SHIFT_LEFT;break;
+    case '>':if(other=='=')return GE;if(other=='>')return SHIFT_RIGHT;break;
+    case '&':if(other=='&')return AND;break;
+    case '|':if(other=='|')return OR;break;
+    }
+    return END;
 }
 static void scan(Expr *e){
-    if(e->error){e->token=END;return;}
-    for(;;){
-        const U8 *p=e->p;
-        U32 a=condition_space(e,e->next),end=e->end;
-        if(e->error){e->token=END;return;}
-        e->at=a;
-        if(a==end){
-            e->next=end;e->token=END;return;
+    PpToken t;
+    e->token=END;
+    if(e->error)return;
+    if(!pp_token_next(&e->head,&t)){e->at=e->end;return;}
+    e->at=t.origin;
+    if(t.kind==PP_ATOM_PUNCT){
+        e->token=punctuation(t);
+        if(e->token==END)e->error="unsupported conditional expression token";
+    }else{
+        e->token=NUMBER;
+        e->number=(Value){0,0};
+        if(t.kind==PP_ATOM_NUMBER)e->error=integer_token(t.text,t.length,&e->number);
+        else if(t.kind==PP_ATOM_QUOTE){
+            const U32 quote=t.text[0]=='\''||t.text[0]=='"'?0:t.text[1]=='8'?2:1;
+            if(t.text[quote]=='\'')e->error=character(&e->number,t,quote);
+            else e->error="string literals are not allowed in preprocessing conditions";
         }
-        U32 c=p[a],other,extra=0;
-        if(dec(c)){
-            e->token=NUMBER;
-            e->error=integer(p,&a,end,&e->literal.number);
-            e->next=a;
-            return;
-        }
-        if(c=='\''||(c=='L'&&a+1<end&&p[a+1]=='\'')){
-            const int wide=c=='L';
-            e->token=wide?WIDE_CHARACTER:CHARACTER;
-            e->error=character(e,a+wide,wide);
-            return;
-        }
-        const U32 name=name_end(p,a,end);
-        if(name!=a){
-            e->next=name;
-            const U32 n=e->next-a;
-            if(n==1&&(c=='u'||c=='U')&&e->next<end&&p[e->next]=='\''){
-                e->error="u/U-prefixed character constants in preprocessing conditions are unsupported";
-                e->token=END;return;
-            }
-            e->error=pp_va_error(pp_va_word(p+a,n));
-            if(e->error){e->token=END;return;}
-            if(e->leaf_names){
-                const AliasToken leaf=pp_source_leaf(p+a,n,LEAF_INTEGER);
-                if(leaf.kind==ALIAS_COMPOUND){
-                    if(e->compound_seen){e->error=PP_GROUP_FANOUT_ERROR;return;}
-                    e->compound_seen=1;
-                    group_primary(e,leaf.replacement);
-                    return;
-                }
-                e->token=NUMBER;
-                e->literal.number=(Value){0,0};
-                if(!leaf.length)e->error=PP_GROUP_LEAF_ERROR;
-                else if(leaf.kind==ALIAS_NUMBER)
-                    e->error=integer_token(leaf.text,leaf.length,&e->literal.number);
-                return;
-            }
-            if(defined_word(p+a,n)){e->token=DEFINED;return;}
-            const Replacement *replacement=pp_replacement(p+a,n);
-            e->token=NUMBER;
-            e->literal.number=(Value){0,0};
-            if(!replacement)return;
-            U32 length=pp_spelling_size(replacement);
-            const U8 *text=pp_spelling(replacement);
-            if(length&PP_SPECIAL){
-                if(pp_is_alias(replacement)){
-                    const AliasToken t=pp_alias_token(replacement);
-                    switch(t.kind){
-                    case ALIAS_NUMBER:
-                        text=t.text;length=t.length;
-                        goto integer_primary;
-                    case ALIAS_OPERATOR:
-                        text=t.text;length=t.length;
-                        goto operator_primary;
-                    case ALIAS_UNBOUND:
-                    case ALIAS_CYCLE:
-                        return; /* identifier, then zero */
-                    case ALIAS_FUNCTION:
-                        e->error="object alias to a function macro is unsupported";
-                        return;
-                    case ALIAS_OBJECT_LIST:
-                        goto object_list;
-                    case ALIAS_COMPOUND:
-                        replacement=t.replacement;
-                        goto compound_primary;
-                    case ALIAS_QUOTED:
-                        replacement=t.replacement;
-                        goto quoted_primary;
-                    }
-                }
-                if(pp_is_operator(replacement)){
-                    length=pp_operator_length(replacement);
-                    goto operator_primary;
-                }
-                if(pp_is_quoted(replacement))goto quoted_primary;
-                if(pp_is_object_list(replacement))goto object_list;
-                if(pp_is_function(replacement)){
-                    const U32 next=e->next=condition_space(e,e->next);
-                    if(next<end&&p[next]=='(')e->error="function macro calls in preprocessing conditions are unsupported";
-                    return; /* a bare name is not substituted */
-                }
-compound_primary:
-                group_primary(e,replacement);
-                return;
-object_list:
-                e->error="object macro replacement lists in preprocessing conditions are unsupported";
-                return;
-            }
-integer_primary:
-            if(!length)continue;
-            e->error=integer_token(text,length,&e->literal.number);
-            return;
-operator_primary:
-            /* Expansion advances the name, not the borrowed spelling. */
-            c=text[0];other=length==2?text[1]:0;
-            goto punctuation;
-quoted_primary:
-            if(pp_is_string(replacement))goto string_primary;
-            /* The source definition already validated exactly one
-             * byte token. Keep the cursor past the original name. */
-            e->token=CHARACTER;
-            e->literal.byte.bits=pp_character_bits(replacement);
-            return;
-string_primary:
-            e->error="string literals are not allowed in preprocessing conditions";return;
-        }
-        other=a+1<end?p[a+1]:0;
-        extra=1;
-        e->next=a+1;
-punctuation:
-        switch(c){
-        case '(':e->token=OPEN;return;
-        case ')':e->token=CLOSE;return;
-        case '?':e->token=QUESTION;return;
-        case ':':
-            if(other!='>'){e->token=COLON;return;} /* not the :> digraph */
-            break;
-        case '+':case '-':
-            if(other!=c&&other!='='){e->token=c=='+'?POS:NEG;return;}
-            break;
-        case '*':case '/':case '%':
-            if(other!='='&&!(c=='/'&&other=='*')&&!(c=='%'&&(other==':'||other=='>'))){
-                e->token=c=='*'?MUL:c=='/'?DIV:REM;return;
-            }
-            break;
-        case '!':case '=':
-            if(other=='='){e->token=c=='!'?NE:EQ;e->next+=extra;return;}
-            if(c=='!'){e->token=NOT;return;}
-            break;
-        case '<':case '>':
-            if(other==c){
-                if(extra&&a+2<end&&p[a+2]=='=')break;
-                e->token=c=='<'?SHIFT_LEFT:SHIFT_RIGHT;
-                e->next+=extra;
-                return;
-            }
-            e->token=other=='='?(c=='<'?LE:GE):(c=='<'?LT:GT);
-            e->next+=other=='=';
-            return;
-        case '&':case '|':
-            if(other==c){e->token=c=='&'?AND:OR;e->next+=extra;return;}
-            if(other!='='){e->token=c=='&'?BIT_AND:BIT_OR;return;}
-            break;
-        case '^':case '~':
-            if(other!='='){e->token=c=='^'?BIT_XOR:COMPLEMENT;return;}
-            break;
-        }
-        e->error="unsupported conditional expression token";
-        e->token=END;
-        return;
     }
-}
-static Value defined_operand(Expr *e,int needed){
-    const U8 *p=e->p;
-    U32 a=condition_space(e,e->next);
-    const int paren=a<e->end&&p[a]=='(';
-    if(paren)a=condition_space(e,a+1);
-    if(e->error)return (Value){0,0};
-    U32 stop=name_end(p,a,e->end);
-    if(stop==a){e->at=a;e->error="defined requires a macro name";return (Value){0,0};}
-    e->error=pp_va_error(pp_va_word(p+a,stop-a));
-    if(e->error){e->at=a;return (Value){0,0};}
-    e->next=stop;
-    if(paren){
-        U32 close=condition_space(e,stop);
-        if(e->error)return (Value){0,0};
-        if(close==e->end||p[close]!=')'){
-            e->at=close;e->error="expected ')' after defined operand";return (Value){0,0};
-        }
-        e->next=close+1;
-    }
-    Value value={needed&&pp_replacement(p+a,stop-a)!=0,0};
-    scan(e);
-    return value;
 }
 static Value parse(Expr *e,unsigned min,U32 depth,enum Demand want);
-/* Borrow the sealed closed range and let its actual '(' charge depth.
- * Names resolve in the current table. No evaluated primary or
- * shadow expression is stored, even for a closed child group.
- * A child's error is at this invocation; the caller owns its own
- * subsequent lookahead. Keep the child frame off the old path. */
-__attribute__((noinline)) static Value source_group(Expr *e,U32 depth,enum Demand want){
-    const Replacement *r=e->literal.group;
-    const int named=pp_named_integer_group(r),mark=named&&e->leaf_names;
-    const U32 slot=named?r->compound.offset[1]:0;
-    if(mark&&!pp_group_enter(e->group_slot,slot)){
-        e->error=PP_GROUP_CYCLE_ERROR;return (Value){0};
-    }
-    Expr child={.p=pp_compound_source(r),.end=pp_compound_source_length(r),
-                .leaf_names=named,.group_slot=(U8)slot};
-    scan(&child);
-    const Value value=parse(&child,1,depth,want);
-    if(mark)pp_group_leave(e->group_slot);
-    if(child.error)e->error=child.error;
-    else if(child.token!=END)e->error="unexpected conditional expression token";
-    else scan(e);
-    return value;
-}
 static void overflow(Expr *e,U32 at){
     e->at=at;e->error="signed integer overflow in preprocessing condition";
 }
@@ -388,40 +179,12 @@ static Value primary(Expr *e,U32 depth,enum Demand want){
     const U32 at=e->at;
     Value value={0,0};
     if(e->error)return value;
-    if(op==NUMBER){value=e->literal.number;scan(e);return value;}
-    if(op==NEGATED_NUMBER){
-        value=e->literal.number;
-        /* A decoded signed literal is nonnegative, so this unary
-         * operator cannot overflow; general unary minus still can. */
-        if(want==EVALUATE)value=negate_word(value);
-        scan(e);
-        return value;
-    }
-    if(op==NEGATIVE_DIFFERENCE){
-        const U32 types=e->literal.difference.types;
-        if(want==EVALUATE){
-            const Value left={e->literal.difference.left,types&1u};
-            const Value right={e->literal.difference.right,types>>1};
-            value=additive(e,at,negate_word(left),right,1);
-        }else if(want==TYPE_ONLY)value.uns=types!=0;
-        if(!e->error)scan(e);
-        return value;
-    }
-    if(op==SOURCE_GROUP)return source_group(e,depth,want);
-    if(op==CHARACTER||op==WIDE_CHARACTER){
-        if(want==EVALUATE){
-            /* Exact-width signed views give the two's-complement word,
-             * independent of the host char or wchar_t ABI. */
-            value.bits=op==CHARACTER?(U64)e->literal.byte.signed_value:(U64)e->literal.signed_wide;
-        }
-        scan(e);return value;
-    }
-    if(op==DEFINED)return defined_operand(e,want==EVALUATE);
+    if(op==NUMBER){value=e->number;scan(e);return value;}
     if(op!=OPEN&&op!=POS&&op!=NEG&&op!=NOT&&op!=COMPLEMENT){
         e->error="expected conditional operand";
         return value;
     }
-    if(depth==EXPR_DEPTH){e->error="conditional expression nesting exceeds 64";return value;}
+    if(depth==EXPR_DEPTH){e->error="conditional expression nesting exceeds 128";return value;}
     scan(e);
     if(op==OPEN){
         value=parse(e,1,depth+1,want);
@@ -539,7 +302,7 @@ static Value apply(Expr *e,enum Token op,U32 at,Value a,Value b){
 }
 static Value choice(Expr *e,Value test,U32 depth,enum Demand want){
     if(depth==EXPR_DEPTH){
-        e->error="conditional expression nesting exceeds 64";return (Value){0};
+        e->error="conditional expression nesting exceeds 128";return (Value){0};
     }
     /* Keep the type bit on both paths. Route the (possibly absent)
      * value bit to exactly one operand with a single predicate. */
@@ -580,8 +343,8 @@ static Value parse(Expr *e,unsigned min,U32 depth,enum Demand want){
     }
     return lhs;
 }
-int pp_condition(const U8 *p,U32 start,U32 end,U32 *at,const char **reason){
-    Expr e={.p=p,.next=start,.end=end};
+int pp_condition(U32 head,U32 end,U32 *at,const char **reason){
+    Expr e={.head=head,.end=end};
     scan(&e);
     const Value value=parse(&e,1,0,EVALUATE);
     if(!e.error&&e.token!=END)e.error="unexpected conditional expression token";

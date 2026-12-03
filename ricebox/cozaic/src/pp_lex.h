@@ -26,14 +26,6 @@ static inline PpIntegerSuffix pp_integer_suffix(const U8 *p,U32 a,U32 end,int al
     }
     return (PpIntegerSuffix){a,uns,longs};
 }
-/* Exactly the one- and two-byte bitwise/logical spellings in C11
- * <iso646.h>, not a general object replacement token list. */
-static inline int pp_operator_head(U32 c){
-    return c=='&'||c=='|'||c=='^'||c=='!'||c=='~';
-}
-static inline int pp_operator_tail(U32 c,U32 d){
-    return (d=='='&&c!='~')||(d==c&&(c=='&'||c=='|'));
-}
 static inline int name_byte(U32 c){return ident(c)||dec(c);}
 /* Recognize the source spelling of a universal character name. Its
  * meaning and admissibility belong to the consuming token context. */
@@ -66,12 +58,27 @@ static inline U32 name_end(const U8*p,U32 a,U32 end){
     const U32 n=ident(p[a])?1:pp_ucn_size(p,a,end);
     return n?name_tail(p,a+n,end):a;
 }
+static inline U32 pp_name_code(const U8 *p,U32 *at,U32 end){
+    U32 a=*at,c=p[a];
+    const U32 n=c=='\\'?pp_ucn_size(p,a,end):0;
+    if(n){
+        c=0;
+        for(U32 i=2;i<n;i++){
+            const U32 h=p[a+i];
+            c=(c<<4)|(dec(h)?h-'0':(h|32u)-'a'+10u);
+        }
+        *at=a+n;
+    }else *at=a+1;
+    return c;
+}
+static inline int pp_same_name(const U8 *p,U32 n,const U8 *q,U32 m){
+    U32 a=0,b=0;
+    while(a<n&&b<m)if(pp_name_code(p,&a,n)!=pp_name_code(q,&b,m))return 0;
+    return a==n&&b==m;
+}
 static inline U32 pp_number_step(const U8*p,U32 a,U32 end){
     if(a==end)return 0;
     return pp_number_tail(p[a-1],p[a])?1:pp_ucn_size(p,a,end);
-}
-static inline int pp_reserved_name(const U8 *p,U32 n){
-    return n>1&&p[0]=='_'&&(p[1]=='_'||(U32)p[1]-'A'<=25u);
 }
 static inline int literal_prefix_bytes(U32 first,U32 second,U32 n,U8 quote){
     return (n==1&&(first=='L'||first=='u'||first=='U'))||
@@ -128,16 +135,14 @@ static inline PpAtom pp_raw_atom(const U8 *p,U32 a,U32 end){
     }
     return (PpAtom){a+pp_punct_size(p,a,end),PP_ATOM_PUNCT};
 }
-/* Return the exclusive end of the existing quoted token spelling.
- * The plain source-object corridor refuses escapes and control bytes;
- * function-token scanning keeps its original escape-aware delimiting. */
-static inline U32 quoted_end(const U8*p,U32 a,U32 end,int plain){
+/* Return the exclusive end of the quoted preprocessing token. */
+static inline U32 quoted_end(const U8*p,U32 a,U32 end){
     const U32 q=p[a++];
     while(a<end){
         const U32 c=p[a++];
         if(c==q)return a;
-        if(c=='\n'||(plain&&(c-0x20u>0x5eu||c=='\\')))return 0;
-        if(!plain&&c=='\\'&&a<end){
+        if(c=='\n')return 0;
+        if(c=='\\'&&a<end){
             if(p[a]=='\n')return 0;
             ++a;
         }

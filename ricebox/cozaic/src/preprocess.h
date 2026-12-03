@@ -7,7 +7,7 @@ unsigned pp_begin(unsigned name_size);
 /* Optional user directory, staged in pp_dst() after pp_begin and before
  * the first input. Copies it once. No caller borrows the staging bytes. */
 int pp_set_user_include(unsigned path_size);
-/* Native seed only. Keep the option's name bytes valid and immutable until
+/* Native seed only. Keep the option bytes valid and immutable until
  * the next pp_begin (the CLI's original argv satisfies this). */
 int pp_define(const char *definition, unsigned size);
 int pp_undef(const char *name, unsigned size);

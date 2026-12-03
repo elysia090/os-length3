@@ -543,8 +543,6 @@ for literal, reason, gcc_status in (
     (r"'\u00e9'", b'unsupported conditional character escape', 0),
     ("'ab'", b'character constant must contain one byte', 0),
     (r"'\1234'", b'character constant must contain one byte', 0),
-    (r"u'\0'", b'prefixed character constants', 0),
-    (r"U'\0'", b'prefixed character constants', 0),
     (r"L'\x'", b'character escape requires a digit', 1),
     (r"L'\x100000000'", b'wide character escape exceeds 32 bits', 1),
     (r"L'\e'", b'unsupported conditional character escape', 1),
@@ -556,6 +554,10 @@ for literal, reason, gcc_status in (
     bad = run([cozaic,*pp], source=data, status=1, settings=no_path)
     assert not bad.stdout and reason in bad.stderr, (literal, bad.stderr)
     run([*gcc,*pp], source=data, status=gcc_status)
+
+compare(br"#if u'\xffff' == 65535 && U'\xffffffff' > 0"+b'\nutf_units\n#endif\n', [b'utf_units'])
+
+compare(b'#define FN(x) x\n#if FN/**/(1)\nfunction_condition\n#endif\n', [b'function_condition'])
 
 # The two skip flags may occupy both bits at the maximum group level.
 deep = b'#if 1\n'*64 + b'last\n#elif 1 / 0\nwrong\n#else\nwrong\n'
@@ -741,8 +743,6 @@ int main(void) {
         (b'#if 1 /*/\n#endif\n', b'1:7: error: unterminated block comment'),
         (b'#if 1 || /* across lines\n*/ )\n#endif\n', b'2:4: error: expected conditional operand'),
         (b'#if 1/**/2\n#endif\n', b'1:10: error: unexpected conditional expression token'),
-        (b'#define FN(x) x\n#if FN/**/(1)\n#endif\n',
-         b'2:5: error: function macro calls in preprocessing conditions are unsupported'),
         (b'#if defined(EM/**/PTY)\n#endif\n', b"expected ')' after defined operand"),
         (b'#if (1 + '+cut+b' 2 * '+cut+b'  )\n#endif\n', b'3:3: error: expected conditional operand'),
         (b'#if 0'+cut+b'8\n#endif\n', b'1:5: error: invalid conditional integer token'),
@@ -751,13 +751,12 @@ int main(void) {
         (b'#include "missing.h"\n/*\n#if 1 \0\n && 1\n*/\n',
          b'3:7: error: source must be non-NUL ASCII'),
         (b'#if 1 <<= 2\n#endif\n', b'unsupported conditional expression token'),
-        (b'#if '+b'('*65+b'1'+b')'*65+b'\n#endif\n', b'conditional expression nesting exceeds 64'),
+        (b'#if '+b'('*129+b'1'+b')'*129+b'\n#endif\n', b'conditional expression nesting exceeds 128'),
         (b'#if 1 ? 2 3\n#endif\n', b"1:11: error: expected ':' in conditional expression"),
         (b'#if 1 ? 1 : '+cut+b' (2 +)\n#endif\n', b'2:6: error: expected conditional operand'),
         (b'#if 0 ? 1 : 7 / 0\n#endif\n', b'1:15: error: division by zero'),
-        (b'#if '+b'0 ? 0 : '*65+b'1\n#endif\n', b'conditional expression nesting exceeds 64'),
+        (b'#if '+b'0 ? 0 : '*129+b'1\n#endif\n', b'conditional expression nesting exceeds 128'),
         (b"#if 1 || "+cut+b" ('\\x100' / 0)\n#endif\n", b'2:3: error: conditional character escape exceeds one byte'),
-        (b"#if u'\\0'-1 > 0\n#endif\n", b'1:5: error: u/U-prefixed character constants'),
         (b"#if 1 || "+cut+b" (L'\\x100000000' / 0)\n#endif\n",
          b'2:3: error: conditional wide character escape exceeds 32 bits'),
         (b"#if L'\\x10000000"+cut+b"0'\n#endif\n", b'1:5: error: conditional wide character escape exceeds 32 bits'),
