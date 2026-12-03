@@ -5,7 +5,7 @@ import {buildPublishedNamespace, launchPublished} from '../../deployment/indexed
 import {type About, type Index} from '../../format/manifest.ts';
 import {pagePath} from '../../format/namespace.ts';
 import {packOf} from '../../format/pack.ts';
-import {indexedNames} from '../../../sods/runtime/linux/indexed-dir.ts';
+import {indexedMount} from '../../../sods/runtime/linux.ts';
 import {indexedTree} from '../indexed-tree.ts';
 
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -122,7 +122,7 @@ test('the overlay keeps whiteouts and order without reading dormant siblings; ol
   const names = root.vfs.dir('/etc/deep').entries;
   assert.equal(names.size, 172);
   const before = reads.length, count = root.materialized();
-  assert.equal(indexedNames(names, 'name-110')!.next().value, 'name-111');
+  assert.equal(indexedMount.namesAfter(names, 'name-110')!.next().value, 'name-111');
   assert.ok(reads.length - before <= 2);
   assert.equal(root.materialized(), count);
   assert.equal(names.delete('name-111'), true);
@@ -131,7 +131,7 @@ test('the overlay keeps whiteouts and order without reading dormant siblings; ol
   const overlay = root.vfs.writeFile('/etc/deep/name-111+', 'overlay');
   assert.equal(names.get('name-111+'), overlay);
   assert.equal(names.size, 172);
-  const next = indexedNames(names, 'name-110')!;
+  const next = indexedMount.namesAfter(names, 'name-110')!;
   assert.equal(next.next().value, 'name-111+'); assert.equal(next.next().value, 'name-112');
   const replace = root.vfs.writeFile('/etc/deep/name-111', 'return');
   assert.equal(names.get('name-111'), replace); assert.equal(names.size, 173);

@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 // Only stage an explicitly trusted prepared environment. No acquisition, execution or publishing.
-import {createHash} from 'node:crypto';
+import {sha256} from '../host/node/hash.ts';
 import {constants, copyFileSync, closeSync, linkSync, lstatSync, openSync, readSync, readFileSync, realpathSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {basename, dirname, join, posix, resolve} from 'node:path';
+import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
 import {browserModules} from '../deployment/assets.ts';
-import {visitDistributionAssets} from '../deployment/local.ts';
+import {guestLinkPath, visitDistributionAssets} from '../deployment/local.ts';
 import type {Index} from '../format/manifest.ts';
 import {buildPublishedNamespace, launchPublished} from '../deployment/indexed.ts';
 import {authoredPlan} from './plan.ts';
@@ -69,7 +69,7 @@ function outputLocation(path: string) {
 }
 
 function checkPin(name: string, bytes: Buffer, expected: string) {
-  if (createHash('sha256').update(bytes).digest('hex') !== expected) {
+  if (sha256(bytes) !== expected) {
     throw new Error(`${name} does not match the trusted release pin.`);
   }
 }
@@ -86,7 +86,7 @@ function executable(index: Index, entry: string): string {
       const link = links.get(alias);
       if (link === undefined) continue;
       if (typeof link !== 'string' || !link || link.includes('\0')) break;
-      path = posix.resolve(posix.dirname(alias), link, ...parts.slice(i));
+      path = guestLinkPath(alias, link, parts.slice(i));
       replaced = true;
       break;
     }

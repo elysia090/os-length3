@@ -1,14 +1,13 @@
 // Index the already verified release once when producing its published site.
 // This path (and the old archive index it reads) never runs in a guest owner.
-import {createHash} from 'node:crypto';
-import {posix} from 'node:path';
+import {sha256} from '../host/node/hash.ts';
+import {guestLinkPath} from './local.ts';
 import {entriesOf, LINE} from '../format/pack.ts';
 import {webExecutableSources} from '../format/executable-source.ts';
 import {absolutePath, PAGE_WIDTH, pagePath, readNamespacePage, readPublishedNamespace,
   type DirRow, type FileRow, type LinkRow, type Page, type PageRef, type PublishedNamespace, type Row} from '../format/namespace.ts';
 import type {About, Index} from '../format/manifest.ts';
 
-const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const fail = (reason: string): never => { throw new Error('Cannot index published root: ' + reason); };
 const modeOk = (x: number) => Number.isSafeInteger(x) && x >= 0 && x <= 0o7777;
 type Made = Directory | LinkRow | FileRow;
@@ -52,7 +51,7 @@ export function buildPublishedNamespace(about: About, index: Index,
   const entries = entriesOf(index), tables: Uint8Array[] = [];
   for (const [i, pack] of index.packs.entries()) {
     const count = entries[i]!.size, bytes = read(pack.name, 0, count * LINE);
-    if (bytes.byteLength !== count * LINE || sha(bytes) + '.pack' !== pack.name) return fail('pack table');
+    if (bytes.byteLength !== count * LINE || sha256(bytes) + '.pack' !== pack.name) return fail('pack table');
     let at = count * LINE;
     for (const [stored, {len}] of entries[i]!) {
       if (at !== stored || len < 1 || !Number.isSafeInteger(len) || len > pack.bytes - at) return fail('pack extent');
@@ -70,7 +69,7 @@ export function buildPublishedNamespace(about: About, index: Index,
     if (!pack) return fail('file pack');
     const hit = entries[pi]!.get(at);
     if (len && (!hit || hit.len !== len || !size || raw && size !== len)) return fail('file extent');
-    const origin = len ? pack.name.slice(0, -5) + '_' + at + '_' + len : sha(Buffer.from(path));
+    const origin = len ? pack.name.slice(0, -5) + '_' + at + '_' + len : sha256(Buffer.from(path));
     const member = len ? {pack: pack.name, packBytes: pack.bytes, count: entries[pi]!.size, ordinal: hit!.line,
       at, len, sha256: Buffer.from(tables[pi]!.subarray(hit!.line * LINE, (hit!.line+1) * LINE)).toString('hex'), raw} : null;
     const executable = programs.get(origin)?.program;
@@ -93,7 +92,7 @@ export function buildPublishedNamespace(about: About, index: Index,
 
   const emitted = new Set<string>();
   function save(page: Page): PageRef {
-    const body = Buffer.from(JSON.stringify(page)), ref = {sha256: sha(body), size: body.length};
+    const body = Buffer.from(JSON.stringify(page)), ref = {sha256: sha256(body), size: body.length};
     // Validate what we emit, not only the shape of the in-memory builder.
     readNamespacePage(body);
     if (!emitted.has(ref.sha256)) { emitted.add(ref.sha256); write(pagePath(ref), body); }
@@ -151,7 +150,7 @@ export async function launchPublished(namespace: PublishedNamespace, program: st
   const seed: Record<string, string> = {};
   const index = new NamespaceIndex(ref => {
     const bytes = readPage(pagePath(ref));
-    if (bytes.length !== ref.size || sha(bytes) !== ref.sha256) return fail('bootstrap page digest');
+    if (bytes.length !== ref.size || sha256(bytes) !== ref.sha256) return fail('bootstrap page digest');
     seed[ref.sha256] = bytes.toString('utf8');
     return bytes;
   });
@@ -162,7 +161,7 @@ export async function launchPublished(namespace: PublishedNamespace, program: st
       for (const [i, part] of parts.entries()) {
         const row = index.find(page, part);
         if (row?.kind === 'l') {
-          alias = posix.resolve('/' + parts.slice(0, i).join('/'), row.target, ...parts.slice(i + 1));
+          alias = guestLinkPath('/' + parts.slice(0, i + 1).join('/'), row.target, parts.slice(i + 1));
           break;
         }
         if (row?.kind !== 'd') return;
@@ -178,5 +177,5 @@ export async function launchPublished(namespace: PublishedNamespace, program: st
   const bytes = Buffer.from(body);
   if (bytes.length > ACTIVATION_MAX) return fail('bootstrap metadata budget');
   readLaunch(body);
-  return {version: 2 as const, sha256: sha(bytes), body};
+  return {version: 2 as const, sha256: sha256(bytes), body};
 }

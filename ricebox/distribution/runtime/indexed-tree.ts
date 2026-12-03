@@ -1,8 +1,6 @@
 // One generation's authenticated, demand-materialized namespace. This reads
 // no whole archive index, pack digest table, or dormant inode at startup.
-import {Dir, File, Link, Vfs, mountTarget, type Entry} from '../../sods/runtime/linux/fs.ts';
-import {IndexedDirectory} from '../../sods/runtime/linux/indexed-dir.ts';
-import {captureExecutableSource} from '../../sods/runtime/linux/executable-source.ts';
+import {Vfs, indexedMount, mountTarget, captureExecutableSource, type File} from '../../sods/runtime/linux.ts';
 import {epoch, rangeNow} from '../../sods/runtime/host.ts';
 import type {Translate} from '../../sods/runtime/translate.ts';
 import {NamespaceIndex, pagePath, type PublishedNamespace, type DirRow, type FileRow, type Row} from '../format/namespace.ts';
@@ -43,12 +41,12 @@ export function indexedTree(root: PublishedNamespace, maker: Uint8Array, base: s
   const files = new Map<string, {file: File; row: FileRow}>();
   const mounted = epoch();
   let materialized = 0;
-  function checkedNode(row: Row): Entry {
+  function checkedNode(row: Row) {
     materialized++;
     const entry = nameRow(row);
     switch (entry.kind) {
       case 'd': return directory(entry);
-      case 'l': { const link = new Link(entry.target); link.mtime = mounted; return link; }
+      case 'l': return indexedMount.link(entry.target, mounted);
       case 'f': {
         const prior = files.get(entry.origin);
         if (prior) {
@@ -57,7 +55,7 @@ export function indexedTree(root: PublishedNamespace, maker: Uint8Array, base: s
               prior.row.executable?.wasm.sha256 !== entry.executable?.wasm.sha256) throw new Error('Contradictory canonical inode');
           return prior.file;
         }
-        const file = new File(undefined, entry.mode, () => {
+        const file = indexedMount.file(entry, mounted, () => {
           if (!entry.member) return new Uint8Array(0);
           const {pack, at, len, packBytes, sha256, raw} = entry.member;
           const stored = checked('packs/' + pack, at, len, packBytes, sha256);
@@ -65,20 +63,16 @@ export function indexedTree(root: PublishedNamespace, maker: Uint8Array, base: s
           const bytes = raw ? Uint8Array.from(stored) : tools.unzstd(stored, entry.size);
           if (bytes.byteLength !== entry.size) throw new Error('Wrong published payload length');
           return bytes;
-        }, 'owned');
-        file.origin = entry.origin;
-        file.nlink = entry.nlink;
-        file.size = entry.size;
-        file.mtime = mounted;
+        });
         files.set(entry.origin, {file, row: entry});
         if (entry.executable) known.set(entry.origin, {program: entry.executable});
         return file;
       }
     }
   }
-  function directory(entry: DirRow): Dir {
+  function directory(entry: DirRow): Vfs['root'] {
     const {page} = entry;
-    const node = new IndexedDirectory(entry.mode, entry.nlink, {
+    return indexedMount.directory(entry, mounted, {
       size: entry.count,
       find(name) {
         const row = index.find(page, name);
@@ -88,8 +82,6 @@ export function indexedTree(root: PublishedNamespace, maker: Uint8Array, base: s
         for (const row of index.rows(page, after)) yield nameRow(row).name;
       },
     });
-    node.mtime = mounted;
-    return node;
   }
   const vfs = new Vfs(directory(root.tree));
   // Kernel devices are real and are not fetched from the archive. A pack's

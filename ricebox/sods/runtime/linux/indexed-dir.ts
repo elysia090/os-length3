@@ -1,8 +1,8 @@
 // A mounted immutable directory and one mutable namespace overlay. Looking
 // through a name is not a change, and opening a directory is not enumeration.
-import {Dir, Entries, type Entry} from './fs.ts';
+import {Dir, Entries, File, Link, type Entry} from './fs.ts';
 
-export interface IndexedNames {
+interface IndexedNames {
   readonly size: number;
   find(name: string): Entry | undefined;
   /** All base names after the cursor, in the Linux facade's JS name order. */
@@ -84,7 +84,7 @@ class IndexedEntries extends Entries {
   }
 }
 
-export class IndexedDirectory extends Dir {
+class IndexedDirectory extends Dir {
   readonly #indexed: IndexedEntries;
   constructor(mode: number, links: number, names: IndexedNames) {
     super(mode);
@@ -94,6 +94,30 @@ export class IndexedDirectory extends Dir {
   override get entries(): Map<string, Entry> { return this.#indexed; }
 }
 
-export function indexedNames(entries: Map<string, Entry>, after?: string): IterableIterator<string> | undefined {
-  return entries instanceof IndexedEntries ? entries.after(after) : undefined;
-}
+/** A reader supplies authenticated metadata and owned file bytes; Sods alone
+ * constructs the inodes and their mutable overlay. Creating a node never asks
+ * the reader for file contents or the rest of a directory. */
+export const indexedMount = {
+  directory({mode, nlink}: {mode: number; nlink: number}, mtime: number, names: IndexedNames): Dir {
+    const dir = new IndexedDirectory(mode, nlink, names);
+    dir.mtime = mtime;
+    return dir;
+  },
+  link(target: string, mtime: number): Link {
+    const link = new Link(target);
+    link.mtime = mtime;
+    return link;
+  },
+  file({mode, nlink, size, origin}: {mode: number; nlink: number; size: number; origin: string},
+      mtime: number, owned: () => Uint8Array): File {
+    const file = new File(undefined, mode, owned, 'owned');
+    file.origin = origin;
+    file.nlink = nlink;
+    file.size = size;
+    file.mtime = mtime;
+    return file;
+  },
+  namesAfter(entries: Map<string, Entry>, after?: string): IterableIterator<string> | undefined {
+    return entries instanceof IndexedEntries ? entries.after(after) : undefined;
+  },
+};

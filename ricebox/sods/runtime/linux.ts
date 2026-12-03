@@ -18,6 +18,7 @@ import {RemoteKernel, type Apart} from './linux/remote.ts';
 import {Vfs} from './linux/fs.ts';
 import type {Segment} from './translation/share.ts';
 export {Vfs, mountTarget, provide, type File} from './linux/fs.ts';
+export {indexedMount} from './linux/indexed-dir.ts';
 export {captureExecutableSource, type ExecutableSource} from './linux/executable-source.ts';
 export {Mirror} from './linux/mirror.ts';
 export {ExecCommitError, Kernel, prepareMappedInitial, validConsoleWindow, type HeldMappedTask, type Image, type Pumped, type SourceBoundExecutable} from './linux/process.ts';

@@ -2,7 +2,7 @@
 // the deployment visitor checks the exact file snapshots it hands off.
 import {createHash} from 'node:crypto';
 import {openSync,readFileSync,readSync,closeSync,statSync,lstatSync} from 'node:fs';
-import {join,resolve} from 'node:path';
+import {join,posix,resolve} from 'node:path';
 import {gunzipSync,zstdDecompressSync} from 'node:zlib';
 import {checkPacks,checkedRange} from '../format/pack.ts';
 import {blobAsset,releaseIndexAsset,readReleaseIndex,type About,type Index,type Blob} from '../format/manifest.ts';
@@ -11,6 +11,12 @@ import {webExecutableSources} from '../format/executable-source.ts';
 import {sha256,digest} from '../host/node/hash.ts';
 
 type IndexFile = Index['files'][number];
+
+/** Resolve an image symlink lexically, never against the build machine's filesystem. */
+export function guestLinkPath(alias: string, target: string, remaining: readonly string[]): string {
+  if (!alias.startsWith('/')) throw new TypeError('Image symlink must have an absolute guest path');
+  return posix.resolve(posix.dirname(alias), target, ...remaining);
+}
 
 /** Decode a typical pack member into one buffer, with a byte for the end
  * check. Cap the initial allocation for larger members. */
