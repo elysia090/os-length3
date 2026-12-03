@@ -6,15 +6,19 @@ use crate::layout::successors;
 use crate::program::{Block, Exit, NO};
 use crate::x86::{Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 /// Cap a guess when no bound for the indexed read can be recovered.
 const TABLE_ENTRIES: u64 = 4096;
+// Bound the work where speculative leaders make several overlapping falls.
+const FALLTHROUGH_PREFIXES: usize = 16;
 
-pub(super) fn switch_targets(elf: &Elf, blocks: &[Block], start: u64, end: u64, precise: bool,
-                             read: &mut Vec<Instruction>, out: &mut Vec<u64>) {
+pub(super) fn switch_targets(elf: &Elf, blocks: &[Block], within: Range<u64>, precise: bool,
+                             references: &[u64], read: &mut Vec<Instruction>, out: &mut Vec<u64>) {
     let mut flow = None;
     let mut falls = None;
     let mut candidates = Vec::new();
+    let mut info = InstructionInfoFactory::new();
     for (k, b) in blocks.iter().enumerate().filter(|(_, b)| b.exit == Exit::IndirectJump) {
         b.decode(elf, read);
         if let Some(indexed) = table_read(read) {
@@ -32,14 +36,24 @@ pub(super) fn switch_targets(elf: &Elf, blocks: &[Block], start: u64, end: u64, 
                 }
                 to
             });
-            for &i in falls.get(&b.start).into_iter().flatten() {
-                let before = &blocks[i];
-                let mut span = b.clone();
-                span.start = before.start;
-                span.len += before.len;
-                span.count += before.count;
-                span.decode(elf, read);
-                if let Some(indexed) = relative_split_table(read) { candidates.push((i, indexed)); }
+            let mut pending = vec![(k, b.clone())];
+            for _ in 0..FALLTHROUGH_PREFIXES {
+                let Some((i, span)) = pending.pop() else { break };
+                if i != k {
+                    span.decode(elf, read);
+                    if let Some(indexed) = relative_split_table(read, &mut info) {
+                        candidates.push((i, indexed));
+                        continue;
+                    }
+                }
+                for &predecessor in falls.get(&span.start).into_iter().flatten() {
+                    let before = &blocks[predecessor];
+                    let mut span = span.clone();
+                    span.start = before.start;
+                    span.len += before.len;
+                    span.count += before.count;
+                    pending.push((predecessor, span));
+                }
             }
         }
         for (head, indexed) in candidates.drain(..) {
@@ -48,7 +62,6 @@ pub(super) fn switch_targets(elf: &Elf, blocks: &[Block], start: u64, end: u64, 
                 IndexBound::Incoming(input) => bound_of(elf, blocks, blocks[head].start, input, head != k, read),
                 IndexBound::Unknown => None,
             };
-            if head != k && bound.is_none() { continue; }
             let mut table = indexed.address;
             if table.is_none() && precise {
                 let (pred, info) = flow.get_or_insert_with(|| (predecessors(blocks), InstructionInfoFactory::new()));
@@ -66,14 +79,25 @@ pub(super) fn switch_targets(elf: &Elf, blocks: &[Block], start: u64, end: u64, 
                         if let Some(targets) = unique_bounded_targets(elf, &bases, entries as usize) { out.extend(targets); }
                         continue;
                     }
+                    if head != k {
+                        let mut targets = bases.into_iter().filter_map(|base| fenced_targets(elf, base, references, &within));
+                        if let Some(first) = targets.next() { if targets.next().is_none() { out.extend(first); } }
+                        continue;
+                    }
                 }
+            }
+            if head != k && bound.is_none() {
+                if let Some(targets) = table.and_then(|base| fenced_targets(elf, base, references, &within)) {
+                    out.extend(targets);
+                }
+                continue;
             }
             let table = table.or_else(|| only_lea(elf, blocks, indexed.base, read));
             let Some(table) = table else { continue };
             for k in 0..bound.unwrap_or(TABLE_ENTRIES) {
                 let target = if indexed.relative { elf.read_i32(table + 4 * k).map(|e| table.wrapping_add(e as i64 as u64)) }
                     else { elf.read_u64(table + 8 * k) };
-                let Some(t) = target.filter(|&t| elf.is_code(t) && (bound.is_some() || (t >= start && t < end))) else { break };
+                let Some(t) = target.filter(|t| elf.is_code(*t) && (bound.is_some() || within.contains(t))) else { break };
                 out.push(t);
             }
         }
@@ -116,32 +140,43 @@ fn table_read(code: &[Instruction]) -> Option<Table> {
     Some(Table {address, base, index: index_bound(&before[..m], index), relative: true})
 }
 
-// The newly recognized split must still be a single straight-line dispatch:
-// T = LEA(RIP); jump T + sext32(load32(T + 4*i)). Do not use inferred global
-// constants or the unbounded in-function scan for a recovered prefix.
-fn relative_split_table(code: &[Instruction]) -> Option<Table> {
-    let [prefix @ .., lea_insn, load, add, jmp] = code else { return None };
-    if prefix.len() > 1 { return None; }
+// Follow the actual writes to the base and target across the fallthrough.
+// Unrelated instructions can be scheduled between the load, add and jump.
+fn relative_split_table(code: &[Instruction], info: &mut InstructionInfoFactory) -> Option<Table> {
+    let (jmp, code) = code.split_last()?;
     let target = jmp.op0_register();
+    if jmp.mnemonic() != Mnemonic::Jmp || jmp.op0_kind() != OpKind::Register || target.size() != 8 { return None; }
+    let add_at = code.iter().rposition(|i| writes_register(info, i, target))?;
+    let add = &code[add_at];
     let base = add.op1_register();
+    if add.mnemonic() != Mnemonic::Add || add.op0_register() != target || add.op1_kind() != OpKind::Register ||
+        base.size() != 8 || target == base { return None; }
+    let load_at = code[..add_at].iter().rposition(|i| writes_register(info, i, target))?;
+    let load = &code[load_at];
     let index = load.memory_index();
-    if target.size() != 8 || base.size() != 8 || index.size() != 8 || target == base || index == base ||
-        load.mnemonic() != Mnemonic::Movsxd || load.op0_register() != target || load.op1_kind() != OpKind::Memory ||
+    if index.size() != 8 || index == base || load.mnemonic() != Mnemonic::Movsxd ||
+        load.op0_register() != target || load.op1_kind() != OpKind::Memory ||
         load.memory_base() != base || load.memory_index_scale() != 4 || load.memory_displacement64() != 0 ||
-        load.segment_prefix() != Register::None ||
-        add.mnemonic() != Mnemonic::Add || add.op0_register() != target || add.op1_kind() != OpKind::Register ||
-        jmp.mnemonic() != Mnemonic::Jmp || jmp.op0_kind() != OpKind::Register {
+        load.segment_prefix() != Register::None {
         return None;
     }
-    if prefix.first().is_some_and(|i| !matches!(i.mnemonic(), Mnemonic::Mov | Mnemonic::Movzx | Mnemonic::And)
-        || !explicit_write(i, index)) { return None; }
-    let address = Some(lea(lea_insn, base)?);
-    let index = match index_bound(prefix, index) {
+    let address = match code[..add_at].iter().rposition(|i| writes_register(info, i, base)) {
+        Some(base_at) if base_at < load_at => Some(lea(&code[base_at], base)?),
+        Some(_) => return None,
+        None => None,
+    };
+    let index = match index_bound(&code[..load_at], index) {
         bound @ IndexBound::Mask(n) if n.is_power_of_two() => bound,
         bound @ IndexBound::Incoming(_) => bound,
-        _ => return None,
+        _ => IndexBound::Unknown,
     };
     Some(Table {address, base, index, relative: true})
+}
+
+fn writes_register(info: &mut InstructionInfoFactory, instruction: &Instruction, register: Register) -> bool {
+    info.info(instruction).used_registers().iter().any(|used|
+        used.register().full_register() == register.full_register() &&
+        matches!(used.access(), OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite))
 }
 
 fn lea(i: &Instruction, register: Register) -> Option<u64> {
@@ -235,9 +270,7 @@ fn reaching_bases(elf: &Elf, blocks: &[Block], pred: &[Vec<usize>], block: usize
         let b = &blocks[k];
         if !preserved && matches!(b.exit, Exit::Call { .. } | Exit::IndirectCall { .. }) { continue; }
         b.decode(elf, read);
-        let definition = read.iter().rev().find(|i| info.info(i).used_registers().iter().any(|used|
-            used.register().full_register() == register &&
-            matches!(used.access(), OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite)));
+        let definition = read.iter().rev().find(|i| writes_register(info, i, register));
         if let Some(i) = definition {
             if let Some(at) = lea(i, register) {
                 if !addresses.contains(&at) { addresses.push(at); }
@@ -253,25 +286,36 @@ fn unique_bounded_targets(elf: &Elf, bases: &[u64], entries: usize) -> Option<Ve
     let mut found = None;
     let mut targets = Vec::new();
     for &base in bases {
-        let bytes = elf.segments.iter().filter(|s| !s.writable).find_map(|s| {
-            let start = usize::try_from(base.checked_sub(s.vaddr)?).ok()?;
-            s.data.get(start..start.checked_add(entries.checked_mul(4)?)?)
-        });
-        let Some(bytes) = bytes else { continue };
+        let Some(table) = read_relative_table(elf, base, entries) else { continue };
         targets.clear();
         targets.reserve(entries);
-        for b in bytes.chunks_exact(4) {
-            let delta = i32::from_le_bytes(b.try_into().unwrap()) as i64;
-            let target = base.wrapping_add(delta as u64);
-            if !elf.is_code(target) { break; }
-            targets.push(target);
-        }
+        targets.extend(table.take_while(|&target| elf.is_code(target)));
         if targets.len() == entries {
             if found.is_some() { return None; }
             found = Some(std::mem::take(&mut targets));
         }
     }
     found
+}
+
+fn read_relative_table(elf: &Elf, base: u64, entries: usize) -> Option<impl Iterator<Item = u64> + '_> {
+    let size = entries.checked_mul(4)?;
+    let bytes = elf.segments.iter().filter(|s| !s.writable).find_map(|s| {
+        let start = usize::try_from(base.checked_sub(s.vaddr)?).ok()?;
+        s.data.get(start..start.checked_add(size)?)
+    })?;
+    Some(bytes.as_chunks::<4>().0.iter().map(move |b| base.wrapping_add_signed(i32::from_le_bytes(*b) as i64)))
+}
+
+// The next referenced object gives an upper bound. An unguarded switch
+// stops at the first target outside this function, even before that bound.
+fn fenced_targets(elf: &Elf, base: u64, references: &[u64], within: &Range<u64>) -> Option<Vec<u64>> {
+    let next = references.partition_point(|&address| address <= base);
+    let bytes = references.get(next)? - base;
+    if bytes > TABLE_ENTRIES * 4 || !bytes.is_multiple_of(4) { return None; }
+    let targets: Vec<_> = read_relative_table(elf, base, (bytes / 4) as usize)?
+        .take_while(|t| within.contains(t) && elf.is_code(*t)).collect();
+    (!targets.is_empty()).then_some(targets)
 }
 
 /// The constant `register` holds where the function puts it in one place only (`lea register, [rip + constant]`) and
@@ -306,9 +350,7 @@ fn bound_of(elf: &Elf, blocks: &[Block], at: u64, input: &IndexInput, verify_wid
                 let zeroed = || {
                     if compared != 4 { return false; }
                     let mut info = InstructionInfoFactory::new();
-                    before.iter().rev().find(|i| info.info(i).used_registers().iter().any(|used|
-                        used.register().full_register() == name.full_register() &&
-                        matches!(used.access(), OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite)))
+                    before.iter().rev().find(|i| writes_register(&mut info, i, *name))
                         .is_some_and(|i| i.op0_register().size() == 4 && matches!(i.mnemonic(),
                             Mnemonic::Sub | Mnemonic::Add | Mnemonic::Xor | Mnemonic::And | Mnemonic::Mov | Mnemonic::Movzx | Mnemonic::Lea))
                 };
@@ -350,13 +392,49 @@ fn a_dispatch_split_at_a_fallthrough_leader_keeps_its_guarded_table() {
     let elf = Elf::of_code(base, code);
     let mut decode = Vec::new();
     let mut targets = Vec::new();
-    switch_targets(&elf, &[guard, prefix.clone(), dispatch.clone()], base, base + 0x2b, true, &mut decode, &mut targets);
+    switch_targets(&elf, &[guard, prefix.clone(), dispatch.clone()], base..base + 0x2b, true, &[], &mut decode, &mut targets);
     assert_eq!(targets, [base + 0x18, base + 0x1e, base + 0x24]);
     targets.clear();
-    switch_targets(&elf, &[narrow_guard, prefix, dispatch], base, base + 0x2b, true, &mut decode, &mut targets);
+    switch_targets(&elf, &[narrow_guard, prefix, dispatch], base..base + 0x2b, true, &[], &mut decode, &mut targets);
     assert!(targets.is_empty(), "a narrow compare alone cannot bound a 64-bit index");
 }
 
+#[cfg(test)]
+#[test]
+fn split_dispatch_stops_before_a_neighboring_tables_targets() {
+    use crate::x86::decode_all;
+
+    let base = 0x8000;
+    let mut code = vec![
+        0x48, 0x8d, 0x15, 0x1d, 0, 0, 0, // lea rdx, [rip + table]
+        0x48, 0x63, 0x04, 0xba, // movsxd rax, [rdx + rdi*4]
+        0x48, 0x01, 0xd0, // add rax, rdx
+        0x48, 0x89, 0x1c, 0x24, // mov [rsp], rbx
+        0xff, 0xe0, // jmp rax
+        0xb8, 1, 0, 0, 0, 0xc3, // first case
+        0xb8, 2, 0, 0, 0, 0xc3, // second case
+        0xc3, 0xcc, 0xcc, 0xcc, // a different function and padding
+    ];
+    let table = code.len();
+    assert_eq!(table, 0x24);
+    for at in [0x14i32, 0x1a, 0x20, 0x14] { code.extend((at - table as i32).to_le_bytes()); }
+    let block = |start: usize, end: usize, exit| Block::of(base + start as u64,
+        &decode_all(&code[start..end], base + start as u64), exit);
+    let blocks = [
+        block(0, 7, Exit::Fall(base + 7)),
+        block(7, 0xb, Exit::Fall(base + 0xb)),
+        block(0xb, 0x12, Exit::Fall(base + 0x12)),
+        block(0x12, 0x14, Exit::IndirectJump),
+    ];
+    let end = base + code.len() as u64;
+    let elf = Elf::of_code(base, code);
+    let mut decode = Vec::new();
+    let mut targets = Vec::new();
+    switch_targets(&elf, &blocks, base..base + 0x20, true, &[], &mut decode, &mut targets);
+    assert!(targets.is_empty());
+    switch_targets(&elf, &blocks, base..base + 0x20, true, &[end], &mut decode, &mut targets);
+    assert_eq!(targets, [base + 0x14, base + 0x1a]);
+}
 
 #[cfg(test)]
 #[test]
@@ -389,7 +467,7 @@ fn bounded_dispatch_selects_only_the_complete_reaching_table() {
     let mut elf = Elf::of_code(base, code);
     let mut decode = Vec::new();
     let mut targets = Vec::new();
-    switch_targets(&elf, &[entry, good, bad, guard, dispatch], base, base + 0x28, true, &mut decode, &mut targets);
+    switch_targets(&elf, &[entry, good, bad, guard, dispatch], base..base + 0x28, true, &[], &mut decode, &mut targets);
     assert_eq!(targets, [base + 0x21, base + 0x22, base + 0x23]);
     elf.segments[0].writable = true;
     assert_eq!(unique_bounded_targets(&elf, &[base + 0x28, base + 0x34], 3), None);

@@ -63,8 +63,10 @@ pub fn discover_whole(elf: &Elf) -> Program {
     targets.sort_unstable();
     targets.dedup();
     let named = elf.symbols.iter().any(|s| s.function && elf.is_code(s.value));
+    let mut starts = elf.go_function_starts();
+    starts.insert(elf.entry);
     let known = BTreeSet::new();
-    find(elf, Find { starts: BTreeSet::from([elf.entry]), targets: &targets, pointed_start: !named, known: &known, budget: usize::MAX, follow: Follow { calls: true, tables: true, taken: true }, symbols: true }, &mut DiscoveryScratch::default())
+    find(elf, Find { starts, targets: &targets, pointed_start: !named, known: &known, budget: usize::MAX, follow: Follow { calls: true, tables: true, taken: true }, symbols: true }, &mut DiscoveryScratch::default())
 }
 
 pub fn discover_from(elf: &Elf, seeds: &[u64], known: &BTreeSet<u64>) -> Program {
@@ -161,12 +163,17 @@ fn find(elf: &Elf, walk: Find, scratch: &mut DiscoveryScratch) -> Program {
         fresh.addresses.clear();
         fresh.interiors.clear();
         let (walked, mut found) = walk_all(elf, &seen, &jobs, collect.then_some(&mut fresh), follow.taken, &mut scratch.walk);
+        if collect {
+            references.extend_from_slice(&fresh.addresses);
+            references.sort_unstable();
+            references.dedup();
+        }
         let mut switches = Vec::new();
         // Not following calls, code it goes on to all the same: what it jumps or runs into past its range.
         if !follow.calls { found.clear(); }
         for (s, blocks) in walked {
             if follow.tables && (guess || follow.taken) {
-                switch_targets(elf, &blocks, s, end(s, after(&starts, s)), follow.taken, &mut scratch.decoded, &mut switches);
+                switch_targets(elf, &blocks, s..end(s, after(&starts, s)), follow.taken, &references, &mut scratch.decoded, &mut switches);
             }
             if !follow.calls { found.extend(continuations(&blocks)); }
             if limited { instructions += count_instructions(&blocks); }
@@ -185,7 +192,6 @@ fn find(elf: &Elf, walk: Find, scratch: &mut DiscoveryScratch) -> Program {
         let mut tables = switches;
         tables.extend_from_slice(&fresh.interiors);
         if follow.tables && !guess {
-            references.extend_from_slice(&fresh.addresses);
             tables.extend(relative_table_targets(elf, &references));
         }
         tables.sort_unstable();

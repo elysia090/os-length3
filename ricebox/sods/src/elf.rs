@@ -9,6 +9,8 @@
 #[cfg(any(test, all(target_arch = "wasm32", feature = "dynamic-load-plan")))]
 pub(crate) mod load;
 
+mod go;
+
 use std::fmt;
 use std::sync::Arc;
 
@@ -174,6 +176,11 @@ impl Elf {
 
     pub fn parse(file: &[u8]) -> Result<Elf, Error> {
         Elf::parse_owned(file.to_vec())
+    }
+
+    pub(crate) fn go_function_starts(&self) -> std::collections::BTreeSet<u64> {
+        self.segments.first().and_then(|segment| go::function_starts(self, &Reader(&segment.data.file)))
+            .unwrap_or_default()
     }
 
     /// Parse a file this ELF then owns: its segments are views into it.
