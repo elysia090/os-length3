@@ -172,13 +172,14 @@ AliasToken pp_source_leaf(const U8 *p,U32 n,enum SourceLeaf want){
     const Replacement *r=pp_replacement(p,n);
     AliasToken leaf=r&&pp_is_alias(r)?pp_alias_token(r):object_terminal(r,p,n);
     if(leaf.kind==ALIAS_UNBOUND&&!pp_reserved_name(leaf.text,leaf.length))return leaf;
-    if(want==LEAF_INTEGER&&leaf.kind==ALIAS_NUMBER)return leaf;
+    if(want==LEAF_INTEGER&&(leaf.kind==ALIAS_NUMBER||
+       (leaf.kind==ALIAS_COMPOUND&&!pp_source_has_string_tail(leaf.replacement))))return leaf;
     if(want==LEAF_STRING&&leaf.kind==ALIAS_QUOTED&&pp_is_string(leaf.replacement)){
         leaf.length=pp_quoted_length(leaf.replacement);
         return leaf;
     }
-    /* A chain touching an active wrapper would end at a compound
-     * replacement, not an admitted leaf. Do not flatten that path. */
+    /* Function calls, alias cycles and quoted tails never enter the
+     * closed integer stream. Compound callers check their active edge. */
     return (AliasToken){0};
 }
 static void forget_macro(const U8*p,U32 n){
@@ -191,6 +192,7 @@ static void forget_macro(const U8*p,U32 n){
         macros[hit]=macros[tail];
         if(pp_is_function(&macros[hit].replacement))macros[hit].replacement.fn.slot=(U8)hit;
         else if(pp_is_alias(&macros[hit].replacement))macros[hit].replacement.alias.slot=(U8)hit;
+        else if(pp_named_integer_group(&macros[hit].replacement))macros[hit].replacement.compound.offset[1]=(U32)hit;
     }
 }
 static int is_end(const U8*p,U32 a,U32 end){
@@ -380,7 +382,8 @@ static U32 group_definition(const U8*p,U32 open,U32 end,U32 file,Compound *group
     if(close==limit||!is_end(p,close+1,end))goto invalid;
     const U32 base=(U32)(p-raw);
     if(!compact){
-        if(logical||!terms||(named_only&&!names))goto invalid;
+        const int singleton=names&&!(shape&GROUP_NEG);
+        if(logical||(!terms&&!singleton)||(named_only&&!names))goto invalid;
         *group=(Compound){.offset={base+open,0}};
         return PP_COMPOUND|COMPOUND_SOURCE|(names?SOURCE_NAMES:0)|(close+1-open);
     }
@@ -550,7 +553,11 @@ static void define_macro(const U8*p,U32 a,U32 end,Frame *q,const U8 *name_source
     if(nmac==MAC){error(file,start,"too many object-like macros");return;}
     const U32 slot=nmac;
     Macro*m=macros+slot;m->name=name;m->key=key;m->replacement.size=size;
-    if(composite)m->replacement.compound=compound;
+    if(composite){
+        /* A source group does not use the compact RHS offset. */
+        if(pp_named_integer_group(&m->replacement))compound.offset[1]=slot;
+        m->replacement.compound=compound;
+    }
     else if(alias)m->replacement.alias=(Alias){(U32)(p-raw)+value,(U8)slot};
     /* The verified [value,a) spelling lies inside this frame's source.
      * Raw bytes persist until pp_begin; the -D normalizer never borrows. */

@@ -5229,7 +5229,8 @@ single-byte arithmetic/bitwise tokens `+ - * & ^ |`. No function
 invocation, interior comment, logical splice, additional replacement
 tokens, non-scalar terminal or shift-assignment is admitted here.
 Older flat/compact encodings retain their existing range and output.
-An old refusal without a shift remains a refusal.
+The shift grammar does not by itself admit a previously refused
+non-shift spelling.
 
 **Definition and rescan.** Before the extension starts, depth is one
 and all consumed tokens are a valid flat prefix up to the next atom
@@ -5297,6 +5298,74 @@ all legal counts, result type, short circuit and exact token width,
 raw/forwarded definition text, the 128-byte boundary, unchanged
 diagnostics and prior-output retention. No full PMU/general CPP
 or wall-time claim follows from this slice.
+
+## Linear late-bound integer group chains
+
+A closed physical `(NAME)` borrows the same bounded source span as
+the other named integer groups. The old integer-token, character,
+operator, splice and quoted-tail admission rules are unchanged. In
+particular `(-NAME)` without an already accepted operator shape is
+still outside this cut. At a use, a name's terminal may now be a
+closed integer compound, reached directly or through the existing
+alias walker. Keep its parentheses and token gaps. This is at most
+one compound *occurrence* per expanded group, not general acyclic
+graph expansion. Two reads of the same child also count as two. A
+compact numeric compound is a valid terminating child.
+
+**Invariant.** Every paused named parent has its slot bit set. The
+only group not represented among its ancestors is the current one.
+To follow a named edge, check its child against the ancestor set and
+the current slot, mark the parent, enter the child using the same
+consumer, then clear the parent before resuming or returning failure.
+The table cannot change while expanding one invocation. The borrowed
+source uses only its first offset for spelling; its second offset
+holds the group slot, updated on the existing `#undef` swap. The old
+compact encoding continues to use a second spelling offset. Group
+and function records have distinct slots, so borrowing the existing
+256-bit disabled set does not alias a function activation. Aliases
+still have their own cycle check. No extra static table, normalized
+spelling, or second expansion pass is needed.
+
+At each step the lexical cursor either advances in its own span or
+suspends once for its closed child. A second compound occurrence is
+rejected before visiting it. Without this check, even the acyclic
+definitions `G0=(N)` and `Gi=(Gprev+Gprev)` need exponentially many
+expanded occurrences; a visited set that skips repeats would change
+the output and is not an alternative here. A chain reuses the dense
+or tape sink for every child; source origins and semantic gaps still
+come from that invocation. A bare `defined(G)` need not inspect the
+replacement. The conditional consumer instead enters the same
+existing primary parser at the current depth and demand. Check-only
+still checks syntax and active bindings, type-only still computes the
+operand type, and neither implies value evaluation of a dead shift
+or divide. The ordinary consumer has a 64-compound nesting cap; the
+conditional parser continues to charge actual parsed parentheses
+against its existing depth limit. Active cycles fail closed rather
+than implementing general CPP recursive suppression.
+
+**Observation bound.** Charge the bytes of visited spans, binding
+observations (including existing alias hops), and tokens/bytes the
+consumer must emit. An unseen replacement byte can invalidate a
+lexical token or change forwarded spelling; an unobserved current
+binding can change the value, type, or exhaust the one-child budget.
+On accepted inputs that preserves the old validation contract, a
+single forward pass plus one active-bit operation set per named edge
+attains the linear observation bound up to bounded token lookahead.
+This is not a bound on the cost of the existing lookup table, machine
+instruction count, or browser wall time. The GCC 14.2 x86-64 replay
+uses one indexed bitmap test and one indexed OR on a successful enter,
+and a rotate-mask/indexed AND on leave; it does not copy the set.
+
+`test/headers/group_chain.py` preserves pinned `asm-generic/ioctl.h`
+as the witness, not the grammar: `IOCSIZE_SHIFT` is 16 and changes
+to 15 after rebinding `_IOC_NRBITS`, with strict GCC C17 parity in
+`#if` and both direct and forwarded stringification. In a mixed
+GCC/Make build a header-only change rebuilds only the dependent object
+and link; LF and CRLF produce the same objects. The pristine nested
+PMU include advances to the separate function-call-shaped object
+replacement, not to full PMU support. Native/UBSan adversaries cover
+fanout, cycles, late slot moves, depth, type and value demand, and
+retention of the previous object and dependency on failure.
 
 ## Quoted tails in borrowed replacements
 

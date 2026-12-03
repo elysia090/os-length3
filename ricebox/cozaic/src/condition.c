@@ -31,7 +31,7 @@ typedef struct { U64 bits; int uns; } Value;
 typedef struct {
     const U8 *p;
     U32 next,end,at;
-    U8 token,leaf_names;
+    U8 token,leaf_names,group_slot,compound_seen;
     union {
         Value number;
         struct { U64 left,right; U8 types; } difference;
@@ -106,6 +106,17 @@ static void read_group(Expr *e,const Replacement *r){
     e->literal.difference.left=left.bits;
     e->literal.difference.right=right.bits;
     e->literal.difference.types=(U8)(left.uns|(right.uns<<1));
+}
+static void group_primary(Expr *e,const Replacement *r){
+    if(pp_source_has_string_tail(r)){
+        e->error="string literals are not allowed in preprocessing conditions";
+    }else if(pp_compound_source_length(r)){
+        e->token=SOURCE_GROUP;
+        e->literal.group=r;
+    }else{
+        e->token=NUMBER;
+        read_group(e,r);
+    }
 }
 /* Conditions keep their own raw-span and diagnostic policy. */
 static const char *character(Expr *e,U32 quote,int wide){
@@ -185,6 +196,12 @@ static void scan(Expr *e){
             if(e->error){e->token=END;return;}
             if(e->leaf_names){
                 const AliasToken leaf=pp_source_leaf(p+a,n,LEAF_INTEGER);
+                if(leaf.kind==ALIAS_COMPOUND){
+                    if(e->compound_seen){e->error=PP_GROUP_FANOUT_ERROR;return;}
+                    e->compound_seen=1;
+                    group_primary(e,leaf.replacement);
+                    return;
+                }
                 e->token=NUMBER;
                 e->literal.number=(Value){0,0};
                 if(!leaf.length)e->error=PP_GROUP_LEAF_ERROR;
@@ -234,14 +251,7 @@ static void scan(Expr *e){
                     return; /* a bare name is not substituted */
                 }
 compound_primary:
-                if(pp_source_has_string_tail(replacement))goto string_primary;
-                if(pp_compound_source_length(replacement)){
-                    e->token=SOURCE_GROUP;
-                    e->literal.group=replacement;
-                    return;
-                }
-                /* Keep the compact numeric views' existing decode. */
-                read_group(e,replacement);
+                group_primary(e,replacement);
                 return;
             }
 integer_primary:
@@ -337,16 +347,22 @@ static Value defined_operand(Expr *e,int needed){
 }
 static Value parse(Expr *e,unsigned min,U32 depth,enum Demand want);
 /* Borrow the sealed closed range and let its actual '(' charge depth.
- * Optional names resolve only to scalar leaves. No evaluated primary
- * or shadow expression is stored.
+ * Names resolve in the current table. No evaluated primary or
+ * shadow expression is stored, even for a closed child group.
  * A child's error is at this invocation; the caller owns its own
  * subsequent lookahead. Keep the child frame off the old path. */
 __attribute__((noinline)) static Value source_group(Expr *e,U32 depth,enum Demand want){
     const Replacement *r=e->literal.group;
+    const int named=pp_named_integer_group(r),mark=named&&e->leaf_names;
+    const U32 slot=named?r->compound.offset[1]:0;
+    if(mark&&!pp_group_enter(e->group_slot,slot)){
+        e->error=PP_GROUP_CYCLE_ERROR;return (Value){0};
+    }
     Expr child={.p=pp_compound_source(r),.end=pp_compound_source_length(r),
-                .leaf_names=pp_source_has_names(r)};
+                .leaf_names=named,.group_slot=(U8)slot};
     scan(&child);
     const Value value=parse(&child,1,depth,want);
+    if(mark)pp_group_leave(e->group_slot);
     if(child.error)e->error=child.error;
     else if(child.token!=END)e->error="unexpected conditional expression token";
     else scan(e);

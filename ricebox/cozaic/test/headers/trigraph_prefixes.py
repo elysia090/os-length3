@@ -104,8 +104,8 @@ driver = b'int value(void); int main(void){return value()!=212;}\n'
 source(full, 'unit.c', b'#include <linux/pmu.h>\n'+body)
 source(full, 'driver.c', driver)
 pre = b'inc/linux/pmu.h:70:41: error: '+trigraph+b'\n'
-frontier = (b'inc/asm-generic/ioctl.h:103:23: error: grouped object macro requires '
-            b'one parenthesized integer or a bounded (-N-M) replacement\n')
+frontier = (b'inc/linux/pmu.h:127:24: error: macro value must be a single integer '
+            b'or identifier token, or empty\n')
 for flags in (pp, obj):
     assert pair(old, full, ['-I', 'inc', *flags], 1).stderr == pre
     assert pair(cc, full, ['-I', 'inc', *flags], 1).stderr == frontier

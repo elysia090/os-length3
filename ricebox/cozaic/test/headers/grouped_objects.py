@@ -196,7 +196,7 @@ for name,g in [('plus',b'(1+2)'),('negative-plus',b'(-1+2)'),('three-terms',b'(-
                ('unary-not-needed',b'(1-2+3)'),('protected-slash',br"(1+L'/'-1)")]:
     check(name,b'#define G '+g+b' // tail payload not emitted\nG\n')
 
-for name,g in [('multiply',b'(1*2)'),('four-terms',b'(-1-2-3-4)'),('unaccompanied-name',b'(OTHER)'),
+for name,g in [('multiply',b'(1*2)'),('four-terms',b'(-1-2-3-4)'),('lone-unary-name',b'(-OTHER)'),
                ('defined-operator',b'(1+defined)'),('split-char-prefix',br"(1+L '\0')"),
                ('empty',b'()'),('long-suffix',b'(1+2L)'),('post-increment',b'(1++2)'),
                ('exponent-join',b'(0xE+1)'),('nested',b'(1+(2))'),('comma',b'(1+2,3)'),
@@ -400,8 +400,9 @@ int result(void){return WIDTH_VALUE!=0;}
 
     cycle=b'#define A V\n#define V (A+1)\n'
     for name in (b'A',b'V'):
-        bad('active-'+name.decode(),cycle+name+b'\n',3,1)
-        bad('active-check-only-'+name.decode(),cycle+b'#if 0 && '+name+b'\n#endif\n',3,10)
+        recursive='recursive grouped macro expansion is unsupported'
+        bad('active-'+name.decode(),cycle+name+b'\n',3,1,recursive)
+        bad('active-check-only-'+name.decode(),cycle+b'#if 0 && '+name+b'\n#endif\n',3,10,recursive)
     ok('dormant-active',cycle+quotes+pastes+b'#if defined(V)\npresent\n#endif\nRAW(V) CAT(pre_,V)\n')
     dormant=b'#define N "abc"\n#define G (1+N)\n'
     ok('dormant-quoted',dormant+quotes+pastes+b'#ifdef G\npresent\n#endif\nRAW(G) CAT(pre_,G)\n')
@@ -410,7 +411,7 @@ int result(void){return WIDTH_VALUE!=0;}
     bad('rebound-to-quote-through-alias',past+b'FWD(G)\n',9,5)
     for tag,definition in [
         ('empty',b'#define N\n'),('operator',b'#define N ~\n'),
-        ('function',b'#define N(x) x\n'),('closed-group',b'#define N (2)\n'),
+        ('function',b'#define N(x) x\n'),('quoted-character',b"#define N 'a'\n"),
         ('alias-cycle',b'#define N C\n#define C N\n'),('reserved-unbound',b'#define N __MISSING\n')]:
         prefix=definition+b'#define G (1+N)\n'
         bad('terminal-'+tag,prefix+b'G\n',prefix.count(b'\n')+1,1)

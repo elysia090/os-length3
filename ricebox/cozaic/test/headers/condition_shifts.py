@@ -105,7 +105,7 @@ pins={
     'asm-generic/ioctl.h':'c61365a9b4282a9ac583ce3d417e09e8dfce75458b64d45179640c82eafa7eed',
 }
 pre=b'inc/asm-generic/ioctl.h:39:21: error: '+group_error+b'\n'
-frontier=b'inc/asm-generic/ioctl.h:103:23: error: '+group_error+b'\n'
+frontier=b'inc/linux/pmu.h:127:24: error: macro value must be a single integer or identifier token, or empty\n'
 incdir=['-I','inc']
 masks=b'''int masks(int i){
     if(i==0)return _IOC_NRMASK;
@@ -260,7 +260,7 @@ for label,nl in [('lf',b'\n'),('crlf',b'\r\n')]:
                 assert [stamp(f) for f in paths]==held
             refused.append(dict(mode=label,case=name_,error=expected.decode().strip()))
         for name_,spelling in (
-            ('alone-name',b'(N)'),('old-nesting',b'(1+(2))'),('space-inside-shift',b'((1 < < 2)-1)'),
+            ('lone-unary-name',b'(-N)'),('old-nesting',b'(1+(2))'),('space-inside-shift',b'((1 < < 2)-1)'),
             ('assignment-in-group',b'((1 >>= 2)-1)'),('call',b'((fn(N) << 1)-1)'),
             ('comment-interior',b'((1 /* still out of scope */ << 2)-1)'),
             ('one-too-wide',sized.replace(b' ',b'  ',1)),('missing-close',b'((1 >> 0)'),
@@ -274,7 +274,7 @@ for label,nl in [('lf',b'\n'),('crlf',b'\r\n')]:
         cyclic=phys(b'#define G ((1 << N)-1)\n#define N G\n#if defined(G)\n#if G\n#endif\n#endif\n')
         source(w,'unit.c',cyclic)
         r=cpp(cc,w,status=1)
-        assert r.stderr.startswith(b'unit.c:4:5: error: grouped macro name must resolve')
+        assert r.stderr==b'unit.c:4:5: error: recursive grouped macro expansion is unsupported\n'
         assert cpp(cc,w,obj,1).stderr==r.stderr and [stamp(f) for f in paths]==held
         refused.append(dict(mode=label,case='late-cycle',error=r.stderr.decode().strip()))
         reserved=phys(quoted.replace(b'#define _IOC_NRBITS MISSING\n',b''))

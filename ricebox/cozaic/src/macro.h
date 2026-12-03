@@ -15,6 +15,13 @@ typedef struct {
 } PpMacroCutProof;
 #define PP_MACRO_GAP "function macro line splicing requires a continued line and retained whitespace"
 #define PP_GROUP_LEAF_ERROR "grouped macro name must resolve to one integer token or an ordinary unbound identifier"
+#define PP_GROUP_FANOUT_ERROR "grouped macro expansion requires at most one compound occurrence"
+#define PP_GROUP_CYCLE_ERROR "recursive grouped macro expansion is unsupported"
+enum { PP_GROUP_DEPTH = 64 };
+/* The shared, invocation-scoped disabled slots also cover closed
+ * group edges. A parent is marked only while descending its child. */
+int pp_group_enter(U32 parent,U32 child);
+void pp_group_leave(U32 parent);
 #define PP_BAD_BODY_JOIN ((U32)-1)
 #define PP_FUNCTION (1u<<31)
 #define PP_ALIAS (1u<<30)
@@ -126,4 +133,8 @@ static inline U32 pp_compound_source_length(const Replacement*r){
 }
 static inline int pp_source_has_names(const Replacement*r){return (r->size&SOURCE_NAMES)!=0;}
 static inline int pp_source_has_string_tail(const Replacement*r){return (r->size&SOURCE_STRING_TAIL)!=0;}
+static inline int pp_named_integer_group(const Replacement*r){
+    const U32 tag=PP_COMPOUND|COMPOUND_SOURCE|SOURCE_NAMES;
+    return (r->size&(tag|SOURCE_STRING_TAIL))==tag;
+}
 #endif
