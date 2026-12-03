@@ -4,7 +4,8 @@
 //
 // Page → worker: {init: {env, tab}} first, then {id, name, args}, or {id, env} to change the environment,
 // or {batch: [{id, name, args}…]}: what the page asked in one go, made one after another under one turn of the
-// lock (one look at what is kept), and answered in one message.
+// lock (one look at what is kept), and answered in one message. A call or batch may carry refresh:true
+// after the page hears that another tab kept changes. The next call checks the durable generation.
 // Worker → page: {id, ok} or {id, error, status?, detail?} (why/api/mod.rs answer), in the order asked; for a
 // batch, {batch: [answer…]} in its order. A change kept is said on BroadcastChannel('why-core') as
 // {changed: true, from: tab, paths}: each file's path.
@@ -490,7 +491,7 @@ async function calls(list: {name: string; args: unknown}[]): Promise<Answer[]> {
 }
 
 interface Call { id: number; name: string; args?: unknown }
-interface Message { id?: number; init?: {env?: Record<string, string>; tab?: string; reader?: boolean}; env?: Record<string, string>; name?: string; args?: unknown; batch?: Call[] }
+interface Message { id?: number; init?: {env?: Record<string, string>; tab?: string; reader?: boolean}; env?: Record<string, string>; name?: string; args?: unknown; batch?: Call[]; refresh?: true }
 
 async function handle(m: Message) {
   if (m.init) {
@@ -505,6 +506,8 @@ async function handle(m: Message) {
     startLoader();
     return;
   }
+  // Within this port's turn, before even a warm read. The independent broadcast may still be in transit.
+  if (m.refresh === true && !reader) behind = true;
   if (m.batch) {
     const list = m.batch;
     try {

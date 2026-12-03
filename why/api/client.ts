@@ -17,6 +17,8 @@ export type Answer = {ok: unknown} | {error: string; status?: number; detail?: R
 export type Ask = (name: string, args: Record<string, unknown>) => Promise<Answer>;
 
 let worker: Worker | null = null;
+// The page can hear of a kept change before its Worker hears the same notice.
+let primaryBehind = false;
 /** This tab, as its worker's word that it wrote names it. */
 const tab = Math.random().toString(36).slice(2);
 let next = 1;
@@ -71,8 +73,13 @@ function take(id: number) {
   return p;
 }
 function post(port: Worker, calls: Call[]) {
-  try { port.postMessage(calls.length === 1 ? calls[0] : {batch: calls}); }
-  catch (e) {
+  const packet = calls.length === 1 ? calls[0] : {batch: calls};
+  const refresh = primaryBehind && port === worker;
+  try {
+    // The port orders this refresh with the requests the notification causes, without another message.
+    port.postMessage(refresh ? {...packet, refresh: true} : packet);
+    if (refresh) primaryBehind = false;
+  } catch (e) {
     // A batch that could not be cloned never left this page; it is not replayed.
     const why = errorOf(e);
     for (const {id} of calls) take(id)?.reject(why);
@@ -142,6 +149,7 @@ function readerOf(): Worker | null {
 function losePrimary(port: Worker, why: Error) {
   if (worker !== port) return;
   worker = null;
+  primaryBehind = false; // A newly started primary has no warmed snapshot.
   retire(port);
   if (reader) retire(reader);
   reader = undefined;
@@ -170,7 +178,10 @@ function started(): Worker {
     try {
       changes = new BroadcastChannel('why-core');
       changes.onmessage = (e: MessageEvent<{from?: string; paths?: string[]}>) => {
-        if (e.data?.from !== tab) { sharing.clear(); for (const fn of [...heard]) fn(e.data?.paths ?? []); }
+        if (e.data?.from === tab) return;
+        primaryBehind = true;
+        sharing.clear();
+        for (const fn of [...heard]) fn(e.data?.paths ?? []);
       };
     } catch { /* Cross-tab notifications are optional. */ }
   }
