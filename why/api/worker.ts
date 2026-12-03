@@ -20,7 +20,7 @@ import coreWasm from 'virtual:why-core.wasm?url';
 import {Core, type Answer, type Send} from './abi.ts';
 import {captureRepoView, type CapturedRepoView, type RepoViewRevision} from './repo-capture.ts';
 import {MemoryFS, WASI, type Changes, type Entry} from './wasi.ts';
-import {asked, finished, whole, commit as commitDisk} from './indexeddb.ts';
+import {asked, finished, whole, importPristineVolume, commit as commitDisk} from './indexeddb.ts';
 import {ASKED, DATA, GENERATION, META, NAME, NODES, READ, TOO_BIG, VERSION, stand} from './kept.ts';
 
 const scope = self as unknown as {postMessage(m: unknown, transfer?: Transferable[]): void; onmessage: ((e: MessageEvent) => void) | null};
@@ -94,37 +94,22 @@ const lazily = typeof SharedArrayBuffer === 'function' && (self as {crossOriginI
 /** The name this was kept under while the product was named root3 (kept.ts NAME is its name now). */
 const BEFORE = 'root3-core';
 
-/**
- * What this browser kept under the name before, carried into `db` and let go there, once: a page of this build opens
- * on the files, the repos and the device a page before it left, not on nothing. One tab carries at a time, and the
- * one after it finds nothing left to carry. A browser that cannot list what it keeps, or one kept as an older page
- * kept it (kept.ts VERSION), is left as it is.
- */
+const volume = {nodes: NODES, data: DATA, meta: META, generation: GENERATION};
+
+/** Only a pristine volume can adopt what the old name kept. Leave the source for the person or any older page
+ * still using it; neither a failed adoption nor a later retry merges old files into this browser's current work. */
 async function carry(db: IDBDatabase): Promise<void> {
   const listed = async () => !!(await indexedDB.databases?.())?.some((d) => d.name === BEFORE);
-  if (!await listed()) return;
+  if (!await listed() || (await storedGeneration(db)) !== undefined) return;
   const carried = async () => {
-    if (!await listed()) return;
-    const old = await asked(indexedDB.open(BEFORE));
-    try {
-      if (old.version !== VERSION) return;
-      for (const store of [NODES, DATA]) {
-        for (let after: string | null = null; ;) {
-          const some = await asked(old.transaction(store).objectStore(store).getAll(after === null ? null : IDBKeyRange.lowerBound(after, true), 64)) as {path: string}[];
-          if (!some.length) break;
-          const tx = db.transaction(store, 'readwrite');
-          for (const one of some) tx.objectStore(store).put(one);
-          await finished(tx);
-          after = some[some.length - 1].path;
-        }
-      }
-      const meta = old.transaction(META).objectStore(META);
-      const [keys, values] = await Promise.all([asked(meta.getAllKeys()), asked(meta.getAll())]);
-      const tx = db.transaction(META, 'readwrite');
-      keys.forEach((k, i) => tx.objectStore(META).put(values[i], k));
-      await finished(tx);
-    } finally { old.close(); }
-    await asked(indexedDB.deleteDatabase(BEFORE));
+    if (await importPristineVolume(db, volume, async () => {
+      const request = indexedDB.open(BEFORE);
+      request.onupgradeneeded = () => request.transaction?.abort(); // The old name must not be recreated.
+      const old = await asked(request);
+      if (old.version === VERSION) return old;
+      old.close();
+      return null;
+    })) channel.postMessage({changed: true, from: tab});
   };
   await (navigator.locks ? navigator.locks.request(`${NAME}:carry`, carried) : carried());
 }
@@ -176,10 +161,12 @@ function open(): Promise<IDBDatabase | null> {
  * as its read of the nodes answered, waited out PATIENCE as the tab's worker kept a change, and a file just written
  * was taken as unreadable).
  */
-async function generation(db: IDBDatabase): Promise<number> {
+function storedGeneration(db: IDBDatabase): Promise<number | undefined> {
   const tx = db.transaction(META);
-  return (await whole(tx, tx.objectStore(META).get(GENERATION)) as number | undefined) ?? 0;
+  return whole(tx, tx.objectStore(META).get(GENERATION));
 }
+
+async function generation(db: IDBDatabase): Promise<number> { return (await storedGeneration(db)) ?? 0; }
 
 /** Every node as kept (a file's bytes left where they are, unless they cannot be read later), and the generation. */
 async function readAll(db: IDBDatabase): Promise<{entries: Entry[]; generation: number}> {
@@ -208,7 +195,7 @@ async function readAll(db: IDBDatabase): Promise<{entries: Entry[]; generation: 
 let keeping: Promise<void> = Promise.resolve();
 
 async function keep(db: IDBDatabase, changes: Changes, g: number) {
-  const done = commitDisk(db, {nodes: NODES, data: DATA, meta: META, generation: GENERATION}, changes, g - 1);
+  const done = commitDisk(db, volume, changes, g - 1);
   keeping = done.then(() => {}, () => {});
   await done;
 }
