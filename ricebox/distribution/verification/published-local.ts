@@ -10,13 +10,17 @@ import {blobAsset} from '../format/manifest.ts';
 import {digest} from '../host/node/hash.ts';
 import {compilePublished, deployedCode} from '../runtime/deployed-code.ts';
 import {prepareTree} from '../runtime/prepared-tree.ts';
+import {observePublished} from './published-observation.ts';
 
-export async function localPublished(w: ReturnType<typeof openDistribution>, shared: boolean, ready: () => void) {
+export async function localPublished(w: ReturnType<typeof openDistribution>, shared: boolean, ready: () => void, report = false) {
   const maker = w.index.execution?.maker;
   if (!maker) throw new Error('Expected a published execution inventory');
   const sidecar = blobAsset(JSON.parse(readFileSync(join(w.dir, 'muk.json'), 'utf8')));
   if (sidecar.path !== maker.path || sidecar.size !== maker.size) throw new Error('The box maker disagrees with its published Wasm descriptor');
-  const muk = w.stored(maker), key = 'maker:' + maker.sha256;
+  const observation = report ? observePublished(w.about.index.sha256) : null;
+  const key = 'maker:' + maker.sha256;
+  observation?.select(key, 'maker', maker.sha256);
+  const muk = w.stored(maker);
   const programs = webExecutableSources(w.index);
   const {vfs, sources} = prepareTree({muk, makerOrigin: key, captureSources: [...programs.values()].map(value => value.source),
     root: {index: w.index, reading: {
@@ -26,6 +30,7 @@ export async function localPublished(w: ReturnType<typeof openDistribution>, sha
     }},
   });
   const {module, segments} = await compilePublished(muk, shared);
+  observation?.verified(key, module);
   const base = pathToFileURL(resolve(w.dir) + sep).href;
   const get: typeof fetch = async (input, init) => {
     const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
@@ -48,8 +53,15 @@ export async function localPublished(w: ReturnType<typeof openDistribution>, sha
       throw error;
     }
   };
-  const published = deployedCode(programs, base, shared, ready, () => ({release() {}}), get);
+  const reader = deployedCode(programs, base, shared, ready, () => ({release() {}}), get);
+  const published = observation ? {...reader, take(origin: string) {
+    const descriptor = programs.get(origin);
+    if (descriptor) observation.select(origin, 'program', descriptor.program.wasm.sha256);
+    const result = reader.take(origin);
+    if (result) observation.verified(origin, result.module);
+    return result;
+  }} : reader;
   const source = sources.get(key)!;
-  return {vfs, published, privateTmpMaker: source, publishedSources: [...programs.values()].map(program => program.source),
+  return {vfs, published, observation, privateTmpMaker: source, publishedSources: [...programs.values()].map(program => program.source),
     executables: [{key, source, module, segments, shared}]};
 }

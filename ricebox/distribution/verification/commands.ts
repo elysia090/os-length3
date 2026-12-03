@@ -25,6 +25,7 @@ import {parseArgs} from 'node:util';
 import {builtMuk, nativeBox, type Asked} from './programs.ts';
 import {openDistribution} from '../deployment/local.ts';
 import {LANGUAGE_LINES} from './language-cases.ts';
+import {formatPublishedReport} from './published-observation.ts';
 
 const OS = fileURLToPath(new URL('../../..', import.meta.url));
 const ENV = ['HOME=/root', 'PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', 'LANG=C.UTF-8', 'TERM=xterm-256color', 'USER=root', 'SHELL=/bin/sh'];
@@ -206,7 +207,7 @@ function run(cmd: string, argv: string[], seconds: number, env: NodeJS.ProcessEn
 }
 
 /** What a line did, natively and here, and whether those are the same. */
-export interface Tried { line: Line; same: boolean; native: Ended; here: Ended & {error: string | null} }
+export interface Tried { line: Line; same: boolean; native: Ended; here: Ended & {error: string | null}; publishedAot?: string }
 
 /** muk for this machine, made once of this tree's source: what makes the box on both sides. */
 let muk: string | null = null;
@@ -215,14 +216,14 @@ let muk: string | null = null;
  * A line in its box natively, then in the same box on sods' Linux (programs.ts: its `bundle` is the box,
  * `muk run` of it its making on both, the same environment in each: what a person's Prompt has).
  */
-async function attempt(line: Line, web: string, root: string, seconds: number): Promise<Tried> {
+async function attempt(line: Line, web: string, root: string, seconds: number, reportPublishedAot: boolean): Promise<Tried> {
   muk ??= builtMuk();
   const there = nativeBox(muk, root, ['/bin/sh', '-c', line.line], ENV);
   const native = await run(there.cmd, there.argv, seconds, {});
   there.done();
-  const asked: Asked = {web, path: '/bin/sh', args: ['-c', line.line], translator: `${OS}ricebox/sods/target/wasm32-unknown-unknown/release/sods.wasm`, fresh: false, kept: null, env: ENV, muk};
+  const asked: Asked = {web, path: '/bin/sh', args: ['-c', line.line], translator: `${OS}ricebox/sods/target/wasm32-unknown-unknown/release/sods.wasm`, fresh: false, kept: null, env: ENV, muk, ...(reportPublishedAot && {reportPublishedAot})};
   const child = await run(process.execPath, [`${OS}ricebox/distribution/verification/programs.ts`, '--child', JSON.stringify(asked)], seconds, {...process.env, SODS_INLINE: '1'});
-  let said: {status: number | null; stdout: string; stderr: string; error: string | null} | null = null;
+  let said: {status: number | null; stdout: string; stderr: string; error: string | null; publishedAot?: unknown} | null = null;
   try { said = JSON.parse(child.stdout); } catch { /* it ended without saying: killed, or the kernel threw */ }
   // A wait status: an exit's code, or 128 and the signal, as a shell says it.
   const status = said?.status ?? null;
@@ -232,7 +233,8 @@ async function attempt(line: Line, web: string, root: string, seconds: number): 
   // The shell names itself by its path natively and by its name here: what it says is otherwise the same.
   const same = !here.error && !here.timedOut && here.code === native.code && here.stdout === native.stdout
     && here.stderr.replace(/^sh: /gm, '/bin/sh: ') === native.stderr;
-  return {line, same, native, here};
+  const publishedAot = reportPublishedAot && !same ? formatPublishedReport(said?.publishedAot) : '';
+  return {line, same, native, here, ...(publishedAot && {publishedAot})};
 }
 
 /** Each command's mark: what was seen of it, and what instead when the root has none. */
@@ -294,11 +296,12 @@ async function main() {
   let next = 0;
   await Promise.all(Array.from({length: jobs}, async () => {
     for (let k = next++; k < lines.length; k = next++) {
-      const t = tried[k] = await attempt(lines[k]!, web, root, seconds);
+      const t = tried[k] = await attempt(lines[k]!, web, root, seconds, values.check === true);
       const show = (s: string) => JSON.stringify(s.length > 200 ? `${s.slice(0, 200)}…` : s);
       if (t.same) console.log(`same   ${t.line.uses.join(" ")}${t.native.code ? `  (ends ${t.native.code}, there as here)` : ""}`);
       else console.log(`DIFFER ${t.line.uses.join(' ')}\n  native ${t.native.code} ${show(t.native.stdout)}${t.native.stderr ? ` err ${show(t.native.stderr)}` : ''}`
-        + `\n  here   ${t.here.code} ${show(t.here.stdout)}${t.here.stderr ? ` err ${show(t.here.stderr)}` : ''}${t.here.error ? ` (${t.here.error})` : ''}`);
+        + `\n  here   ${t.here.code} ${show(t.here.stdout)}${t.here.stderr ? ` err ${show(t.here.stderr)}` : ''}${t.here.error ? ` (${t.here.error})` : ''}`
+         + (t.publishedAot ? `\n  ${t.publishedAot}` : ''));
     }
   }));
   console.log(`${tried.filter((t) => t.same).length} of ${tried.length} lines end here as natively`);

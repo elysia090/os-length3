@@ -38,11 +38,12 @@ import type {Kernel} from '../../sods/runtime/linux.ts';
 import {buildMuk} from '../build/muk-artifact.ts';
 import {openDistribution} from '../deployment/local.ts';
 import type {Index} from '../format/manifest.ts';
+import type {PublishedReport} from './published-observation.ts';
 
 /** What one program run under muk says: its wait status, its output, and how long it took. */
-interface Ran { status: number | null; stdout: string; stderr: string; error: string | null; ms: number }
+interface Ran { status: number | null; stdout: string; stderr: string; error: string | null; ms: number; publishedAot?: PublishedReport }
 /** `muk` is the native maker for earlier roots or explicit fresh diagnostics. A published release names its own maker. */
-export interface Asked { web: string; path: string; args: string[]; translator: string; fresh: boolean; kept: string | null; env?: string[]; muk?: string }
+export interface Asked { web: string; path: string; args: string[]; translator: string; fresh: boolean; kept: string | null; env?: string[]; muk?: string; reportPublishedAot?: boolean }
 
 /** What a userns root may do in a box here: what a container is given by default, less the making of devices. */
 const CAPS = ['CHOWN', 'DAC_OVERRIDE', 'FSETID', 'FOWNER', 'NET_RAW', 'SETGID', 'SETUID', 'SETFCAP', 'SETPCAP', 'NET_BIND_SERVICE', 'SYS_CHROOT', 'KILL', 'AUDIT_WRITE'].map((c) => `CAP_${c}`);
@@ -123,7 +124,7 @@ async function child(request: Asked) {
   finally { w.close(); }
 }
 
-async function runChild(w: ReturnType<typeof openDistribution>, {path, args, translator, fresh, kept: keptDir, env = ENV, muk}: Asked) {
+async function runChild(w: ReturnType<typeof openDistribution>, {path, args, translator, fresh, kept: keptDir, env = ENV, muk, reportPublishedAot = false}: Asked) {
   const {RemoteKernel, keeper, linux, preparedLinux, provide} = await import('../../sods/runtime/linux.ts');
   const {loadTranslator} = await import('../../sods/runtime/translate.ts');
   const {prepareTree} = await import('../runtime/prepared-tree.ts');
@@ -134,7 +135,7 @@ async function runChild(w: ReturnType<typeof openDistribution>, {path, args, tra
   const translate = await loadTranslator(w.index.translator && !fresh ? w.blob(w.index.translator) : readFileSync(translator));
   let kernel: Kernel | null = null;
   const wake = () => { if (kernel instanceof RemoteKernel) kernel.kick(); };
-  const released = sealed ? await (await import('./published-local.ts')).localPublished(w, !process.env.SODS_INLINE && canRunApart(), wake) : null;
+  const released = sealed ? await (await import('./published-local.ts')).localPublished(w, !process.env.SODS_INLINE && canRunApart(), wake, reportPublishedAot) : null;
   try {
     const {vfs} = released ?? prepareTree({muk: muk ? readFileSync(muk) : null, root: {index: w.index, reading: {
       range: (pack, at, len) => { const b = Buffer.alloc(len); w.readRange(pack, at, len, b); return new Uint8Array(b); },
@@ -195,6 +196,10 @@ async function runChild(w: ReturnType<typeof openDistribution>, {path, args, tra
     const ms = Math.round(performance.now() - t);
     store?.save(k);
     const ran: Ran = {status, stdout, stderr, error, ms};
+    if (released?.observation) {
+      function* admitted() { for (const {image} of k.images.values()) yield image.module; }
+      ran.publishedAot = released.observation.report(error !== null ? 'runner-error' : status !== null ? 'wait-status' : 'no-status', admitted(), k.images.size);
+    }
     process.stdout.write(JSON.stringify(ran));
   } finally { released?.published.close(); }
 }
