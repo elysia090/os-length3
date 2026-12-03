@@ -9,7 +9,8 @@ pub mod start;
 pub mod running;
 pub mod writes;
 
-use ricebox::bundle::{self, Lent, Run, Shell, Told};
+use ricebox::bundle::{self, Lent, Run, Told};
+use ricebox::prompt_shell::{self, Shell};
 
 /// What a face asks for a bundle with (api: prompt_bundle), where it starts muk itself (a page, on sods' Linux): the
 /// repo, what to run, and what that host lends. The bundle is ricebox's to write.
@@ -46,7 +47,7 @@ pub fn told(repo: &str, lang: &str, more: &[(String, String)]) -> Vec<(String, S
 
 /// The bundle a face asked for: config.json, and muk's words.
 pub fn asked(a: &Asked) -> (String, Vec<String>) {
-    let argv = if a.argv.is_empty() { bundle::shell(a.shell) } else { a.argv.clone() };
+    let argv = if a.argv.is_empty() { prompt_shell::argv(a.shell) } else { a.argv.clone() };
     let env = bundle::environment(&argv, &Told { more: told(&a.repo, &a.lang, &a.told.more), ..a.told.clone() });
     let cwd = if a.repo.is_empty() { "/root".to_string() } else { format!("/root/{}", a.repo) };
     let b = bundle::bundle(&Run { argv: &argv, env: &env, cwd: &cwd, hostname: "why", screen: a.screen }, &a.lent);

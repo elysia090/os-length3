@@ -18,7 +18,7 @@ const BUILD = ['build', '--profile', PROFILE, '-p', 'why-core-web', '--target', 
 // with: the bundle a page asks it for is ricebox's to write. A part's .json is compiled in (repo/templates.rs
 // include_str!).
 export const CORE_INPUTS = ['why/lib.rs', 'why/Cargo.toml', ...CORE_PARTS.map((part) => `why/${part}`),
-  'ricebox/distribution/src', 'ricebox/distribution/Cargo.toml', 'ricebox/distribution/build.rs',
+  'ricebox/distribution/src', 'ricebox/distribution/Cargo.toml', 'ricebox/distribution/build.rs', 'ricebox/prompt',
   'Cargo.toml', 'Cargo.lock', '.cargo/config.toml'];
 const SOURCES = CORE_INPUTS.map((p) => join(OS, p));
 /** What of a part makes the core: its Rust, what Rust compiles in, a manifest. */

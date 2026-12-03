@@ -48,7 +48,7 @@ jobs:
             'why/**/*.rs', 'why/Cargo.toml', 'why/api/web/Cargo.toml',
             'why/repo/templates.json', 'why/build/core-wasm.ts',
             'ricebox/distribution/src/**', 'ricebox/distribution/Cargo.toml',
-            'ricebox/distribution/build.rs') }}
+            'ricebox/distribution/build.rs', 'ricebox/prompt/**/*.rs') }}
         run: echo "key=core-wasm-$INPUT_HASH" >> "$GITHUB_OUTPUT"
       - id: kept
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
