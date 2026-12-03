@@ -660,11 +660,11 @@ static int unconsumed_logic_cut(const U8*p,U32 cut,U32 end){
 static int possible_name_cut(const U8*p,U32 cut,U32 next,U32 end){
     return cut&&next<end&&name_byte(p[cut-1])&&name_byte(p[next]);
 }
-static void plain_line(Frame *q,const U8*p,U32 a,U32 end,int enabled,const CutCheck *check){
+static void plain_line(Frame *q,const U8*p,U32 line_start,U32 a,U32 end,int enabled,const CutCheck *check){
     const enum CutProof proof=check?check->mode:NO_CUT_PROOF;
     const PpMacroCutProof *macro=check?check->macro:0;
-    const U32 line_start=a;
-    U32 base=a,single_end=~0u,certified=0;
+    /* A proven trivia prefix is still in the literal output span. */
+    U32 base=line_start,single_end=~0u,certified=0;
     while(a<end&&!err){
         unsigned c=p[a];
         if(q->comment){
@@ -883,10 +883,10 @@ static void check_macro_cuts(Frame *q,const U8 *p,U32 a,U32 end,U32 open,U32 las
     PpMacroCutProof macro;
     pp_macro_cut_proof(p,open,end,&macro);
     const CutCheck check={.mode=MACRO_GAPS,.macro=&macro,.last=last};
-    plain_line(q,p,a,end,0,&check);
+    plain_line(q,p,a,a,end,0,&check);
 }
 typedef struct { U32 end,cut; } Line;
-typedef struct { U32 sharp,name,args; } Directive;
+typedef struct { U32 sharp,name,args,scan; } Directive;
 typedef struct { int macro; U32 last; } Candidates;
 static Line framed_line(const U8 *p,U32 start,U32 n,Line line,U32 *bad,Candidates *maybe){
     for(U32 cut=line.cut;cut!=line.end;){
@@ -908,14 +908,28 @@ static Line framed_line(const U8 *p,U32 start,U32 n,Line line,U32 *bad,Candidate
     }
     return line;
 }
-static inline Directive directive(const U8 *p,U32 a,U32 end,int comment){
-    if(comment)return (Directive){end,end,end};
-    const U32 sharp=space(p,a,end);
-    if(sharp==end||p[sharp]!='#')return (Directive){end,end,end};
+static inline Directive directive(Frame*q,const U8*p,U32 a,U32 end,int unspliced){
+    Directive miss={end,end,end,a};
+    if(q->comment)return miss;
+    U32 sharp=space(p,a,end);
+    while(sharp<end&&p[sharp]!='#'){
+        if(!unspliced||!block_comment(p,sharp,end))return miss;
+        const U32 next=comment_end(p,sharp,end);
+        if(!next){
+            /* The remainder is all comment. Preserve the raw bytes
+             * and the same open-comment state without walking it twice. */
+            q->comment=1;miss.scan=end;return miss;
+        }
+        /* Phase-3 leading trivia is not the first preprocessing token.
+         * Retain its physical origin if this is not a directive, but
+         * do not send its payload through the token walk a second time. */
+        miss.scan=sharp=space(p,next,end);
+    }
+    if(sharp==end)return miss;
     const U32 name=space(p,sharp+1,end);
     U32 args=name;
     while(args<end&&(ident(p[args])||dec(p[args])))++args;
-    return (Directive){sharp,name,args};
+    return (Directive){sharp,name,args,miss.scan};
 }
 static int check_splices(const U8 *p,U32 n,U32 last,U32 file){
     /* Before any include request, check the affected prefix once.
@@ -927,7 +941,8 @@ static int check_splices(const U8 *p,U32 n,U32 last,U32 file){
         const Line head={first,line_cut(p,a,first,n)};
         int macro=0,conditional=0;
         if(head.cut!=first){
-            const Directive d=directive(p,a,first,probe.comment);
+            /* Keep the preflight's existing phase-2 admissions. */
+            const Directive d=directive(&probe,p,a,first,0);
             if(d.args<=head.cut&&token(p,d.name,d.args,"define")){
                 /* The directive, name and immediate '(' are contiguous.
                  * The existing template parser handles everything after it. */
@@ -951,7 +966,7 @@ static int check_splices(const U8 *p,U32 n,U32 last,U32 file){
         if(macro&&seen)check_macro_cuts(&probe,p,a,checked_end,open,maybe.last);
         else {
             const CutCheck check={.mode=macro?MACRO_GAPS:seen?LOGIC_PAIRS:NO_CUT_PROOF};
-            plain_line(&probe,p,a,checked_end,0,check.mode?&check:0);
+            plain_line(&probe,p,a,a,checked_end,0,check.mode?&check:0);
         }
         if(err)return 0;
         if(bad!=n){
@@ -975,7 +990,7 @@ static int elif_group(Frame*q,const U8*p,U32 start,U32 a,U32 end,U32 at){
     if(!s)q->skip=(U8)(d|SKIP_TAKEN);
     /* A skipped test still belongs to the raw/comment traversal, but
      * neither its tokens nor macro expansions need interpretation. */
-    plain_line(q,p,start,end,0,0);
+    plain_line(q,p,start,start,end,0,0);
     return !s;
 }
 static U32 advance(void){
@@ -1005,7 +1020,7 @@ static U32 advance(void){
         const U32 end=(s->structured&SPLICED)?
             framed_line(p,a,s->n,(Line){first,line_cut(p,a,first,s->n)},0,0).end:first;
         q->pos=end+(end<s->n);
-        const Directive d=directive(p,a,first,q->comment);
+        const Directive d=directive(q,p,a,first,end==first);
         if(d.sharp<first){
             const U32 sharp=d.sharp,ci=d.name;
             U32 x=d.args;
@@ -1015,20 +1030,20 @@ static U32 advance(void){
             if(predicate!=NO_PREDICATE){
                 open_group(q,p,x,end,sharp,predicate);
                 if(enabled)put(&newline,1,q->file,sharp,0);
-                else plain_line(q,p,a,end,0,0);
+                else plain_line(q,p,a,d.scan,end,0,0);
             }else if(token(p,ci,x,"endif")){
                 if(close_group(q,p,x,end,sharp))put(&newline,1,q->file,sharp,0);
             }else if(token(p,ci,x,"else")){
                 if(alternate_group(q,p,x,end,sharp))put(&newline,1,q->file,sharp,0);
             }else if(token(p,ci,x,"elif")){
-                if(elif_group(q,p,a,x,end,sharp))put(&newline,1,q->file,sharp,0);
+                if(elif_group(q,p,d.scan,x,end,sharp))put(&newline,1,q->file,sharp,0);
             }else if(!enabled){
                 /* Other conditional transitions cannot be ignored:
                  * they may select a different arm. Nonconditional
                  * directives do not run at all. */
                 if(token(p,ci,x,"elifdef")||token(p,ci,x,"elifndef"))
                     error(q->file,ci,"unsupported preprocessing directive");
-                else plain_line(q,p,a,end,0,0);
+                else plain_line(q,p,a,d.scan,end,0,0);
             }else if(token(p,ci,x,"include")){
                 put(&newline,1,q->file,sharp,0);
                 if(!err)include_file(p,x,end,q->file,sharp);
@@ -1043,7 +1058,7 @@ static U32 advance(void){
             }else error(q->file,ci,"unsupported preprocessing directive");
         }else{
             const int enabled=!q->skip;
-            plain_line(q,p,a,end,enabled,0);
+            plain_line(q,p,a,d.scan,end,enabled,0);
             if(enabled&&end<s->n)put(p+end,1,q->file,end,1);
         }
     }

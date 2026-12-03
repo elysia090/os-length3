@@ -937,6 +937,44 @@ linked result `1 7`. It preserves atomic rejection and original
 locations for split numbers, blocked macro calls and the
 multiline limit; all prior fixtures remain byte-identical.
 
+## Leading block-comment trivia before a directive
+
+This slice observes unspliced physical lines that start outside a comment.
+Starting at the physical line start, discard horizontal separators and
+complete block-comment spans as trivia for the first-preprocessing-token
+observation. A sharp starts a directive only if it is that first token.
+Keep the original coordinates of the sharp, name and arguments. Do not
+add comment skipping after the sharp or allow new splice forms. Existing
+preprocessing output may retain a comment on an ordinary line.
+
+The prefix before the classifier's cursor contains no token and all its
+closed comments leave the original outside-comment state. The existing
+comment_end scan advances to the first physical closing pair after a
+verified opener. After each such advance, the next iteration starts at
+the first byte not classified as horizontal space or closed comment.
+If no closing pair occurs within the line, the old ordinary scan would
+reach the same line end in the open-comment state. Record that state
+and the line-end cursor once. For a non-directive, pass the classified
+prefix end to plain_line while keeping the original output base and
+line start. This preserves bytes, insertion boundaries and diagnostic
+origins without re-walking that prefix. The same resumption point is
+valid for an inactive directive.
+
+In an unindexed byte stream, the first live terminator and first surviving
+token are necessary observations. For example, a change to a possible
+slash after a star can leave the following sharp inert instead of active.
+One forward classifier consumes each leading comment body once in this
+pass, with zero additional logical source bytes or stored spans. This is
+not a claim about separate file validation reads, machine instructions,
+wall time, or the full phase-2/3 lower bound. The splice preflight does
+not use this extension.
+
+Replay test/headers/directive_leading_trivia.py with the previous CLI,
+the revised CLI and pinned GCC/musl. A real arpa/ftp.h client plus LF/CRLF
+equivalent witnesses preserve typed objects and dependency bytes.
+Inactive groups, physical errors, midline hash tokens and prior-output
+reuse are verified independently.
+
 ## Continued conditional expressions on borrowed physical spans
 
 **Scope.** The actual pinned musl `locale.h`/`features.h`,
