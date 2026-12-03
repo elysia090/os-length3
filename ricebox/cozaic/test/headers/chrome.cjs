@@ -1630,6 +1630,8 @@ async function main(){
   if(localByteIndex)results.localByteIndex=await replayBorrowedPointer(localByteIndex,'local-byte-index',true);
   const qwordPostfix=process.env.QWORD_POSTFIX_ORACLE_ARTIFACTS;
   if(qwordPostfix)results.qwordPostfix=await replayBorrowedPointer(qwordPostfix,'qword-postfix',true);
+  const constCharView=process.env.CONST_CHAR_VIEW_ORACLE_ARTIFACTS;
+  if(constCharView)results.constCharView=await replayBorrowedPointer(constCharView,'const-char-view',true);
   const pointerCarrier=process.env.POINTER_CARRIER_ORACLE_ARTIFACTS;
   if(pointerCarrier){
    const {cases,replay}=preprocessingCases(pointerCarrier), byName=new Map(cases.map(x=>[x.name,x]));

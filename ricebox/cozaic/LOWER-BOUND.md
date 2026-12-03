@@ -7697,3 +7697,76 @@ the statement routine 2661→2685, and the actual inlined unary path
 9036→9186. Wasm CODE increases 256 bytes (160852→161108) with the
 same DATA size; token/AST storage is unchanged. These are differences
 in the compiler, not code speed or the runtime cost of a lowered INC.
+
+## Closed const-char argument views
+
+An exact visible const-char pointer formal can take the complete
+bare argument (const char *)ID followed immediately by comma or
+close. ID must resolve to the nearest initialized automatic
+nonformal mutable unsigned-byte pointer, not simply a similarly
+sized binding. The cast does not become a C value-producing
+operator in any wider context: no computed/grouped operand, output
+pointer storage/return, const removal, alternate target type or
+spelling, dereference, cast chains, or positional offset.
+
+Read at most six token kind fields after the already known '('
+and formal context. Each match licenses the next lookahead; the
+first sentinel or mismatch stops the predicate. Only a completely
+matched delimiter licenses the same nearest varno lookup. A
+wrong-type/pending/shadowed slot, or a bare matching prefix with
++ j instead of a delimiter, restores no speculative state: the
+old primary sees the same position and preserves its earlier
+diagnostic. This check uses the existing formal visibility and
+argument nominal comparison. Grouped/recursive operands do not
+receive the special exact formal context. An otherwise accepted
+argument in a malformed call still reaches the original arity
+and delimiter checks; it does not publish a result.
+
+The old local carries a full unsigned-char pointer. The pinned
+Linux LP64 SysV carrier for const char * has the same width and
+bits, both pointees have alignment one, and ordinary C permits
+read-only character views of the existing object representation.
+The cast does not read the pointee, promise its extent, change
+ownership, or add a sign extension; the eventual char consumer
+still interprets a byte using pinned plain-char semantics.
+A valid typed null can be passed to a receiver not dereferencing
+it. Existing call staging and type/role checks handle registers
+and stack uniformly with this new exact nominal argument leaf.
+
+Under the existing uncached RBP frame policy, two distinct
+live same-content objects require observing the full current
+home to choose an arbitrary demanded pointer. The existing
+A_VAR/load performs one m64 observation, a 7-byte disp32
+MOV in the chosen carrier. Re-type one normal leaf; no cast
+instruction, second lookup, fresh source/output pass, raw spelling
+copy, new AST row beyond this leaf, or cast-specific relocation,
+spill or retained state is needed. Bounded extra token/type
+checks in the compiler are real work. This is not a global
+instruction, memory traffic, validity or elapsed claim.
+
+The primary verification is the two untouched Otter grab/slurp
+statements with their exact typed in-memory adapters, including
+length out and same-byte unequal pointer identity. An independent
+small, padded adapter uses the whole untouched word.h and
+unchanged Otter starts, never reads past the five-byte comparison
+or the literal's NUL. The predecessor's alternative unsigned-byte
+prototype is a strict unlinked ELF comparison, not a compatible
+replacement for the real typed slurp provider. Tests cover seventh
+argument staging, actual mapped-high and typed-null identities,
+shadowing, edited/reverted Make-dependent prefix and exact
+normal/native UBSan/trap real Worker observations. See
+test/headers/const_char_view.py and the matching README Worker gate.
+
+Unchanged full words_of still refuses at its original const at
+20:52, because the following + j is not a complete argument in
+this slice. No new .o/.d there. Neither the independent cast
+milestone nor matching target bytes proves general C4 or C17.
+
+Actual linked compiler native .text rises 149583→150287 bytes and
+file size 206336→206360, with identical .rodata, .data, .bss and
+token/AST reserve sizes. The toolchain rearranges the generated
+unary/primary bodies; this is not a read or timing attribution.
+Wasm CODE rises 161108→161637 bytes with the same DATA, and the
+actual compiler includes the bounded char_view_place function.
+These are compiler bytecode/ELF facts, not additional target
+cast instructions or wall-time evidence.
