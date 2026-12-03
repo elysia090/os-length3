@@ -17,22 +17,25 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
 #define LIM_TYPE_ALIASES (LIM_PAIR+32u)
 #define LIM_TAGS (LIM_PAIR+32u)
 #define LIM_ENUM 384u
+#define LIM_ENUM_TYPES 64u
 #define ENUM_BUCKETS 512u
 #define LIM_LOCAL 96u
 #define ABI_REG_ARGS 6u
 #define LIM_ARGS 16u
 #define LIM_DEPTH 96u
+/* Parentheses require both an expression and a unary parser frame. */
+#define EXPRESSION_PARSE_DEPTH (2u*LIM_DEPTH)
 #define LIM_RELOC 32768u
 
 /* The promoted LP64 ranks have adjacent signed/unsigned codes.
  * Narrow types keep their own storage and argument type. */
 enum { TY_INT=0,TY_UINT,TY_LONG,TY_ULONG,TY_LLONG,TY_ULLONG,TY_VOID,TY_PAIR,
-       TY_S8=TY_PAIR+LIM_PAIR,TY_U8,TY_S16,TY_U16,TY_CHAR,TY_BOOL,TY_PCONST_CHAR,TY_PCONST_UCHAR,TY_PUCHAR,TY_PULONG };
+       TY_S8=TY_PAIR+LIM_PAIR,TY_U8,TY_S16,TY_U16,TY_CHAR,TY_BOOL,TY_PCONST_CHAR,TY_PCONST_UCHAR,TY_PUCHAR,TY_PULONG, TY_ENUM=64, TY_ARRAY=128 };
 enum { T_END=0,T_ID=256,T_NUMBER,T_INT,T_UNSIGNED,T_VOID,T_RETURN,T_IF,T_ELSE,T_WHILE,T_FOR,T_CONST,
        T_BREAK,T_CONTINUE,T_EXTERN,T_TYPEDEF,T_STRUCT,T_LOG_AND,T_LOG_OR,T_EQ,T_NE,T_LE,T_GE,T_SHL,T_SHR,T_INC,T_DEC,
        T_ADD_EQ,T_SUB_EQ,T_MUL_EQ,T_DIV_EQ,T_REM_EQ,T_AND_EQ,T_OR_EQ,T_XOR_EQ,T_SHL_EQ,T_SHR_EQ,T_ENUM,
        T_UNSIGNED_NUMBER,T_LONG,T_LONG_NUMBER,T_ULONG_NUMBER,T_LLONG_NUMBER,T_ULLONG_NUMBER,
-       T_SIGNED,T_SHORT,T_CHAR,T_BOOL,T_STATIC,T_INLINE,T_U16_NUMBER,T_STRING };
+       T_SIGNED,T_SHORT,T_CHAR,T_BOOL,T_STATIC,T_INLINE,T_SIZEOF,T_ALIGNOF,T_STATIC_ASSERT,T_U16_NUMBER,T_STRING };
 /* One token row holds a full integer magnitude. Numeric spellings do
  * not use the name length. The high 16 value bits fit in the part of
  * the source offset beyond the 128 KiB input and two tag bits. IDs and
@@ -47,7 +50,7 @@ _Static_assert(T_ULLONG_NUMBER-T_LONG_NUMBER+1==WIDE_TYPES,"wide literal token t
 typedef struct {U32 n,cap; U8 *p;} Buf;
 static U8 source[COZAIC_INPUT_CAP+1], output[COZAIC_OUTPUT_CAP], code[LIM_CODE];
 static Tok tok[LIM_TOKENS];
-static U32 pos,nt,nf,at_error,count_depth,source_len;
+static U32 pos,nt,nf,at_error,count_depth,source_len,unevaluated,const_context;
 static const char *errmsg;
 static const char outside_token[]="character outside limited-C token grammar";
 static Buf compiled_code;
@@ -86,15 +89,15 @@ static U32 word(const U8 *text,U32 n){
                     RESERVED(float); WORD(short,T_SHORT); RESERVED(union); WORD(_Bool,T_BOOL))
         KEYWORDS(6, WORD(return,T_RETURN); WORD(extern,T_EXTERN); WORD(struct,T_STRUCT);
                     RESERVED(double); WORD(inline,T_INLINE); WORD(signed,T_SIGNED);
-                    RESERVED(sizeof); WORD(static,T_STATIC); RESERVED(switch))
+                    WORD(sizeof,T_SIZEOF); WORD(static,T_STATIC); RESERVED(switch))
         KEYWORDS(7, WORD(typedef,T_TYPEDEF); RESERVED(default); RESERVED(_Atomic))
         KEYWORDS(8, WORD(unsigned,T_UNSIGNED); WORD(continue,T_CONTINUE);
                     RESERVED(register); RESERVED(restrict); RESERVED(volatile);
-                    RESERVED(_Alignas); RESERVED(_Alignof); RESERVED(_Complex); RESERVED(_Generic))
+                    RESERVED(_Alignas); WORD(_Alignof,T_ALIGNOF); RESERVED(_Complex); RESERVED(_Generic))
         KEYWORDS(9, RESERVED(_Noreturn))
         KEYWORDS(10, RESERVED(_Imaginary))
         KEYWORDS(13, RESERVED(_Thread_local))
-        KEYWORDS(14, RESERVED(_Static_assert))
+        KEYWORDS(14, WORD(_Static_assert,T_STATIC_ASSERT))
         default:break;
     }
 #undef KEYWORDS
@@ -301,6 +304,7 @@ static U32 cur(void){return tok[pos].kind;}
 static int number_kind(U32 k){return k==T_NUMBER||k==T_UNSIGNED_NUMBER;}
 static int take(U32 k){if(cur()==k){++pos;return 1;}return 0;}
 static U32 need(U32 k,const char*s){const U32 i=pos;if(!take(k))fail(tok[pos].offset,s);return i;}
+typedef struct Build Build;
 typedef struct { U32 field[2],scalar[2]; } Pair;
 typedef struct { U32 name,type; } TypeAlias;
 _Static_assert(sizeof(TypeAlias)==8,"type identities fit the existing alias row");
@@ -308,18 +312,26 @@ static Pair pair[LIM_PAIR];
 static TypeAlias aliases[LIM_TYPE_ALIASES];
 typedef struct { U32 name,type; } Tag;
 static Tag tags[LIM_TAGS];
-static U32 ntypes,naliases,ntags;
+static U32 ntypes,naliases,ntags,nenum_types;
+static U8 enum_rep[LIM_ENUM_TYPES];
+_Static_assert(TY_ENUM+LIM_ENUM_TYPES==TY_ARRAY,"enum identities fit the type code");
 #define NO_TYPE ((U32)-1)
 #define TYPE_KEYWORD ((U32)-2)
-#define TAG_ENUM ((U32)-3) /* tag kind only, not an object type */
 static int agg(U32 type){return type-TY_PAIR<LIM_PAIR;}
 static int narrow_integer(U32 ty){return ty-TY_S8<=TY_BOOL-TY_S8;}
-static int value_integer(U32 ty){return ty<=TY_ULLONG||narrow_integer(ty);}
+static int enum_type(U32 ty){return ty-TY_ENUM<LIM_ENUM_TYPES;}
+static U32 representation(U32 ty){return enum_type(ty)?enum_rep[ty-TY_ENUM]:ty;}
+static int compatible_type(U32 a,U32 b){
+    return a==b||(!(enum_type(a)&&enum_type(b))&&representation(a)==representation(b));
+}
+static int complete_enum(U32 ty){return enum_type(ty)&&representation(ty)!=TY_VOID;}
+static int value_integer(U32 ty){return ty<=TY_ULLONG||narrow_integer(ty)||complete_enum(ty);}
 static int wide_integer(U32 ty){return ty-TY_LONG<WIDE_TYPES;}
 static int unsigned_integer(U32 ty){
+    ty=representation(ty);
     return ty<=TY_ULLONG?(int)(ty&1u):ty==TY_U8||ty==TY_U16||ty==TY_BOOL;
 }
-static U32 promote(U32 ty){return narrow_integer(ty)?TY_INT:ty;}
+static U32 promote(U32 ty){return narrow_integer(ty)?TY_INT:representation(ty);}
 static int opaque_pointer(U32 type){return type-TY_PCONST_CHAR<=TY_PULONG-TY_PCONST_CHAR;}
 /* A borrowed callback is void (const unsigned char *, integer, integer).
  * The two independent ranks fit in existing type rows, not in pointer
@@ -354,9 +366,9 @@ static int main_name(U32 name){
     return tok[name].len==4&&word_equal(source+tok[name].offset,"main",4);
 }
 static U32 tag_type(U32 use){
-    for(U32 i=0;i<ntags;i++){
-        const U32 tag=tags[i].name;
-        if(tag<use&&names(use,tag))return tags[i].type;
+    for(U32 i=ntags;i;--i){
+        const U32 tag=tags[i-1].name;
+        if(tag<use&&names(use,tag))return tags[i-1].type;
     }
     return NO_TYPE;
 }
@@ -434,7 +446,10 @@ static U32 const_pointer(U32 base,enum PointerUse use){
 static const char narrow_main[]="narrow integer types are outside the main entry-point subset";
 static const char narrow_visible[]="narrow integer transport requires a visible function declaration";
 enum TypeUse { TYPE_VALUE, TYPE_VALUE_OR_VOID, TYPE_SCALAR_TYPEDEF, TYPE_FUNCTION_PARAMETER, TYPE_LOCAL_OBJECT, TYPE_CAST };
-static U32 type_using(enum TypeUse use,U32 hint,int *readonly){
+static U32 enum_specifier(Build *x);
+static void static_assertion(Build *x);
+static int integer_constant_expression(Build *x,U64 *value,U32 *type,const char *required);
+static U32 type_using(Build *x,enum TypeUse use,U32 hint,int *readonly){
     const U32 start=pos;
     U32 target=NO_TYPE;
     int qualified=0;
@@ -452,12 +467,13 @@ static U32 type_using(enum TypeUse use,U32 hint,int *readonly){
             const U32 k=cur();
             if(scalar_head(k))target=scalar_type(&qualified);
             else if((use==TYPE_VALUE_OR_VOID||use==TYPE_CAST)&&take(T_VOID))target=TY_VOID;
+            else if(k==T_ENUM)target=enum_specifier(x);
             else if(take(T_STRUCT)){
                 const U32 name=pos;
                 if(!take(T_ID)){fail(tok[name].offset,"expected pair struct tag");return TY_INT;}
                 target=tag_type(name);
                 if(target==NO_TYPE){fail(tok[name].offset,"unknown pair struct tag");return TY_INT;}
-                if(target==TAG_ENUM){fail(tok[name].offset,"enum tag does not name a pair struct");return TY_INT;}
+                if(enum_type(target)){fail(tok[name].offset,"enum tag does not name a pair struct");return TY_INT;}
             }
         }
     }
@@ -482,7 +498,7 @@ static U32 type_using(enum TypeUse use,U32 hint,int *readonly){
     return target;
 }
 static U32 type(enum TypeUse use){
-    return type_using(use,cur()==T_ID?alias_type(pos):TYPE_KEYWORD,0);
+    return type_using(0,use,cur()==T_ID?alias_type(pos):TYPE_KEYWORD,0);
 }
 /* Selected only where the spelling starts with the three live
  * tokens void ( *. Inner parameter names are outside this corridor. */
@@ -508,7 +524,7 @@ static U32 callback_formal(U32 *name){
 }
 static U32 type_hint(void){
     const U32 k=cur();
-    if(scalar_head(k)||k==T_CONST||k==T_VOID||k==T_STRUCT)return TYPE_KEYWORD;
+    if(scalar_head(k)||k==T_CONST||k==T_VOID||k==T_STRUCT||k==T_ENUM)return TYPE_KEYWORD;
     return k==T_ID?alias_type(pos):NO_TYPE;
 }
 
@@ -553,8 +569,6 @@ static int enum_value(U32 name,U32 *bits){
     if(bits)*bits=e->bits;
     return 1;
 }
-/* These callers admit only the two dword types. */
-static U32 convert(U32 a,U32 b){return a==TY_UINT||b==TY_UINT?TY_UINT:TY_INT;}
 /* At a higher signed rank, all lower unsigned values fit iff the
  * higher width is greater. Otherwise set the high rank's unsigned bit.
  * LOWER-BOUND.md, Distinct LP64 long-long ranks. */
@@ -563,20 +577,6 @@ static U32 usual_integer_type(U32 a,U32 b){
     const U32 hi=a>b?a:b,lo=a>b?b:a;
     return hi|(unsigned_integer(lo)&&wide_integer(hi)==wide_integer(lo));
 }
-static inline int scalar_constant_kind(U32 use,U32 kind,U32 *bits,U32 *uns){
-    if(number_kind(kind)){
-        *bits=tok[use].value;
-        if(uns)*uns=kind==T_UNSIGNED_NUMBER;
-        return 1;
-    }
-    if(kind!=T_ID||!enum_value(use,bits))return 0;
-    if(uns)*uns=0;
-    return 1;
-}
-static int scalar_constant(U32 use,U32 *bits,U32 *uns){
-    return scalar_constant_kind(use,tok[use].kind,bits,uns);
-}
-
 static int findfn(U32 name){for(U32 i=0;i<nf;++i)if(names(name,fn[i].name))return (int)i;return -1;}
 static int finddata(U32 name){
     for(U32 i=0;i<nd;i++)if(names(name,data[i].name))return (int)i;
@@ -600,8 +600,8 @@ static void data_decl(U32 name,U32 ty,int readonly,int ext,int local,U32 *nlocal
     if(local!=local_data(d)&&!(ext&&local_data(d))){
         fail(tok[name].offset,"conflicting scalar data linkage");return;
     }
-    if(d->ty!=ty||d->readonly!=readonly){fail(tok[name].offset,"conflicting scalar data type");return;}
-    if(take(';')){
+    if(!compatible_type(d->ty,ty)||d->readonly!=readonly){fail(tok[name].offset,"conflicting scalar data type");return;}
+    if(cur()==';'||cur()==','){
         if(!ext&&d->defined==DATA_DECLARED)d->defined=DATA_TENTATIVE;
         return;
     }
@@ -610,34 +610,16 @@ static void data_decl(U32 name,U32 ty,int readonly,int ext,int local,U32 *nlocal
     }
     need('=',"expected integer data initializer");
     if(errmsg)return;
-    const int minus=take('-');if(!minus)take('+');
-    const Tok *t=tok+pos;
-    U32 from=integer_token_type(t->kind);
     U64 bits;
-    if(from!=NO_TYPE)bits=integer_bits(full_integer(t->kind)?full_magnitude(t):t->value,from);
-    else{
-        U32 e;
-        if(t->kind!=T_ID||!enum_value(pos,&e)){fail(t->offset,"expected scalar integer initializer");return;}
-        from=TY_INT;bits=integer_bits(e,from);
-    }
-    ++pos;
-    need(';',"expected ; after scalar data");
-    if(errmsg)return;
-    if(minus){
-        from=promote(from);
-        bits=integer_bits(bits,from);
-        if(!unsigned_integer(from)&&bits==(~(integer_mask(from)>>1))){
-            fail(t->offset,"signed integer overflow in scalar initializer");return;
-        }
-        bits=integer_bits(0ull-bits,from);
-    }
+    if(!integer_constant_expression(0,&bits,0,"expected scalar integer initializer"))return;
+    if(cur()!=','&&cur()!=';'){fail(tok[pos].offset,"expected , or ; after scalar data");return;}
     d->value=integer_bits(bits,ty);
     d->defined=local_data(d)?DATA_LOCAL_VALUE:DATA_DEFINED;
 }
 static void bind_alias(U32 name,U32 ty){
     const U32 old=alias_type(name);
     if(old!=NO_TYPE){
-        if(old!=ty)fail(tok[name].offset,"conflicting typedef types");
+        if(!compatible_type(old,ty))fail(tok[name].offset,"conflicting typedef types");
         return;
     }
     if(findfn(name)>=0||finddata(name)>=0||enum_value(name,0)){
@@ -652,11 +634,15 @@ static int unshadowed(U32 name){
     return 0;
 }
 static void declare_scalar_typedef(void){
-    const U32 ty=type(TYPE_SCALAR_TYPEDEF),name=need(T_ID,"expected scalar typedef name");
-    need(';',"expected ; after scalar typedef");
+    const U32 ty=type(TYPE_SCALAR_TYPEDEF);
     if(errmsg)return;
-    if(!value_integer(ty)){fail(tok[name].offset,"this typedef requires an integer scalar type");return;}
-    bind_alias(name,ty);
+    do{
+        const U32 name=need(T_ID,"expected scalar typedef name");
+        if(errmsg)return;
+        if(!value_integer(ty)){fail(tok[name].offset,"this typedef requires an integer scalar type");return;}
+        bind_alias(name,ty);
+    }while(!errmsg&&take(','));
+    need(';',"expected ; after scalar typedef");
 }
 static void declare_pair(int alias_required){
     need(T_STRUCT,"expected two-integer struct");
@@ -684,97 +670,11 @@ static void declare_pair(int alias_required){
     if(tag)tags[ntags++]=(Tag){tag,TY_PAIR+ntypes};
     pair[ntypes++]=p;
 }
-static U32 enumerator_atom(U32 *bits,U32 start,U32 kind){
-    U32 use=start;
-    const int minus=kind=='-';
-    if(minus||kind=='+')kind=tok[++use].kind;
-    U32 uns;
-    if(!scalar_constant_kind(use,kind,bits,&uns)){
-        fail(tok[start].offset,"expected one integer or earlier enumerator");return NO_TYPE;
-    }
-    pos=use+1;
-    if(minus){
-        if(!uns&&*bits==0x80000000u){fail(tok[start].offset,"enumerator negation overflows int");return NO_TYPE;}
-        *bits=0u-*bits;
-    }
-    return uns?TY_UINT:TY_INT;
-}
-/* The opening parenthesis has already been consumed. Keep this frame
- * out of the ordinary atom path. */
-__attribute__((noinline)) static U32 enumerator_shift(U32 *bits){
-    const U32 left_start=pos;
-    const U32 ty=enumerator_atom(bits,left_start,tok[left_start].kind);
-    if(ty==NO_TYPE)return NO_TYPE;
-    if(!take(T_SHL)){fail(tok[pos].offset,"expected << in parenthesized enumerator shift");return NO_TYPE;}
-    const U32 count_start=pos;
-    U32 count;
-    if(enumerator_atom(&count,count_start,tok[count_start].kind)==NO_TYPE)return NO_TYPE;
-    if(!take(')')){fail(tok[pos].offset,"expected ) after enumerator shift");return NO_TYPE;}
-    /* Negative signed count bits are also out of range. One exact
-     * product tests signed validity and supplies the low result bits. */
-    if(count>=32){fail(tok[count_start].offset,"enumerator shift count is outside 0..31");return NO_TYPE;}
-    const U64 product=(U64)*bits<<count;
-    if(ty==TY_INT&&product>0x7fffffffu){
-        fail(tok[left_start].offset,"signed enumerator shift is outside int");return NO_TYPE;
-    }
-    *bits=(U32)product;
-    return ty;
-}
-static inline U32 enumerator_term(U32 *bits){
-    const U32 start=pos,kind=tok[start].kind;
-    if(kind!='(')return enumerator_atom(bits,start,kind);
-    pos=start+1;
-    return enumerator_shift(bits);
-}
-static void declare_enum(void){
-    const U32 tag=cur()==T_ID?pos++:0;
-    need('{',"only file-scope enum definitions are supported");
-    if(!errmsg&&tag){
-        if(tag_type(tag)!=NO_TYPE){fail(tok[tag].offset,"enum tag conflicts with an existing tag");return;}
-        if(ntags==LIM_TAGS){fail(tok[tag].offset,"too many file-scope tags");return;}
-    }
-    U32 previous=0;
-    int first=1;
-    while(!errmsg){
-        const U32 name=need(T_ID,"expected enumerator name");
-        if(errmsg)return;
-        const Enumerator *existing;
-        const U32 slot=enum_slot(name,&existing);
-        if(existing||alias_type(name)!=NO_TYPE||findfn(name)>=0||finddata(name)>=0){
-            fail(tok[name].offset,"enumerator conflicts with an ordinary declaration");return;
-        }
-        if(nenum==LIM_ENUM){fail(tok[name].offset,"too many enumerators");return;}
-        U32 bits;
-        if(take('=')){
-            const U32 start=pos;
-            U32 ty=enumerator_term(&bits);
-            if(ty==NO_TYPE)return;
-            /* Even an all-ones word must observe the remaining types. */
-            while(take('|')){
-                U32 rhs;
-                const U32 right_ty=enumerator_term(&rhs);
-                if(right_ty==NO_TYPE)return;
-                bits|=rhs;ty=convert(ty,right_ty);
-            }
-            if(ty==TY_UINT&&bits>0x7fffffffu){fail(tok[start].offset,"enumerator value is outside int");return;}
-        }else{
-            if(!first&&previous==0x7fffffffu){fail(tok[name].offset,"implicit enumerator overflows int");return;}
-            bits=first?0:previous+1u;
-        }
-        enumerators[nenum]=(Enumerator){name,bits,slot};
-        enum_indices[slot]=(U16)++nenum;
-        previous=bits;first=0;
-        if(!take(',')||cur()=='}')break;
-    }
-    need('}',"expected } after enum constants");
-    need(';',tag?"expected ; after enum definition":"expected ; after anonymous enum");
-    if(!errmsg&&tag)tags[ntags++]=(Tag){tag,TAG_ENUM};
-}
 static U32 declarations(void){
     U32 nlocal=0;
-    pos=nf=nd=ntypes=naliases=nenum=ntags=0;
+    pos=nf=nd=ntypes=naliases=nenum=ntags=nenum_types=0;
     while(cur()!=T_END&&!errmsg){
-        if(take(T_ENUM)){declare_enum();continue;}
+        if(cur()==T_STATIC_ASSERT){static_assertion(0);continue;}
         if(take(T_TYPEDEF)){
             if(cur()==T_STRUCT)declare_pair(1);
             else declare_scalar_typedef();
@@ -789,7 +689,10 @@ static U32 declarations(void){
         if(storage==T_INLINE||(local&&(storage==T_EXTERN||storage==T_STATIC))){
             fail(tok[pos].offset,"only file-scope static inline function definitions are supported");goto reject_head;
         }
-        const U32 ty=type_using(TYPE_VALUE_OR_VOID,type_hint(),&readonly),name=need(T_ID,"expected declaration name");
+        const U32 ty=type_using(0,TYPE_VALUE_OR_VOID,type_hint(),&readonly);
+        if(errmsg)goto reject_head;
+        if(storage==T_ENUM&&take(';'))continue;
+        U32 name=need(T_ID,"expected declaration name");
         if(errmsg)goto reject_head;
         if((narrow_integer(ty)&&main_name(name))||
            (ty==TY_PUCHAR&&(local||readonly||main_name(name)))){
@@ -798,10 +701,17 @@ static U32 declarations(void){
         }
         if(!take('(')){
             if(local&&(tok[type_at-1].kind!=T_STATIC||!value_integer(ty)||main_name(name)||
-                       (cur()!=';'&&cur()!='='))){
+                       (cur()!=';'&&cur()!=','&&cur()!='='))){
                 fail(tok[name].offset,"static inline requires a function definition");goto reject_head;
             }
-            data_decl(name,ty,readonly,ext,local,&nlocal);continue;
+            for(;;){
+                data_decl(name,ty,readonly,ext,local,&nlocal);
+                if(errmsg||!take(','))break;
+                name=need(T_ID,"expected integer data name");
+                if(errmsg)break;
+            }
+            need(';',"expected ; after scalar data");
+            continue;
         }
         if(local){
             if(ty!=TY_VOID&&!value_integer(ty)){
@@ -855,8 +765,8 @@ static U32 declarations(void){
             if(nf==LIM_FN){fail(tok[name].offset,"too many functions");goto reject_head;}
             found=(int)nf++;fn[found]=(Fn){0};fn[found].name=name;fn[found].nparam=n;fn[found].ty=ty;for(U32 i=0;i<n;++i)fn[found].pty[i]=pt[i];
         }
-        Fn*f=&fn[found];if(f->ty!=ty||f->nparam!=n){fail(tok[name].offset,"conflicting function declaration");goto reject_head;}
-        for(U32 i=0;i<n;++i)if(pt[i]!=f->pty[i])fail(tok[name].offset,"conflicting parameter type");
+        Fn*f=&fn[found];if(!compatible_type(f->ty,ty)||f->nparam!=n){fail(tok[name].offset,"conflicting function declaration");goto reject_head;}
+        for(U32 i=0;i<n;++i)if(!compatible_type(pt[i],f->pty[i]))fail(tok[name].offset,"conflicting parameter type");
         if(cur()==';'){
             if(local){fail(tok[pos].offset,"static inline requires a function definition");goto reject_head;}
             ++pos;continue;
@@ -885,40 +795,60 @@ static U32 declarations(void){
         }
         break;
     }
-    if(!(nf||nd)&&!errmsg)fail(0,"empty translation unit");
+    if(!nt&&!errmsg)fail(0,"empty translation unit");
     return nlocal;
 }
 
 enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE,A_MEMBER,A_PAIR,A_CAST,A_CONST64,
-       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED,A_BYTE_OFFSET,A_CLZLL,A_BYTE_STEP,A_CHAR_BYTE,A_CTZLL,A_STRING,A_CALLBACK,A_WORD_ADDRESS,A_MUTABLE_ASSIGN };
-typedef struct {U32 kind,ty,op,ast1,ast2,ast3,value,narg,args[LIM_ARGS];} N;
+       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED,A_BYTE_OFFSET,A_CLZLL,A_BYTE_STEP,A_CHAR_BYTE,A_CTZLL,A_STRING,A_CALLBACK,A_WORD_ADDRESS,A_MUTABLE_ASSIGN,A_ARRAY };
+typedef struct {
+    U32 kind,ty,op,ast1,ast2,ast3,value;
+    union { U32 narg,site; };
+    U32 args[LIM_ARGS];
+} N;
 static N ast[LIM_AST];
 static U32 na;
-enum VarMode { VAR_SCALAR, VAR_ARRAY, VAR_READONLY, VAR_POINTER_PENDING };
-typedef struct {U32 name,ty,mode,offset;} Var;
-typedef struct {
+enum VarMode { VAR_SCALAR, VAR_ARRAY, VAR_READONLY, VAR_POINTER_PENDING, VAR_ENUM };
+typedef struct {U32 name,ty,mode,offset,count;} Var;
+struct Build {
     Fn *f;
     Var v[LIM_LOCAL];
-    U32 vn,frame,sp,loops;
+    U32 vn,frame,sp,loops,name_scope,tag_scope;
     U32 break_patch[LIM_DEPTH],continue_patch[LIM_DEPTH];
-} Build;
+};
 static U32 allocast(U32 kind){
     if(++na>=LIM_AST){fail(tok[pos].offset,"expression too complex");return 0;}
-    ast[na]=(N){0};ast[na].kind=kind;return na;
+    ast[na]=(N){.kind=kind,.site=tok[pos].offset&TOKEN_SITE_MASK};return na;
 }
 static U32 leaf(U32 kind,U32 ty,U32 value){U32 n=allocast(kind);ast[n].ty=ty;ast[n].value=value;return n;}
-static U32 full_integer_leaf(void){
-    const Tok *t=tok+pos++;
-    const U64 bits=full_magnitude(t);
-    const U32 id=leaf(A_CONST64,t->kind&7u,(U32)bits);
-    if(id)ast[id].ast1=(U32)(bits>>32); /* high limb, not a child */
+static U32 integer_leaf(U32 ty,U64 bits,U32 at){
+    const U32 high=(U32)(bits>>32);
+    const U32 id=leaf(wide_integer(ty)&&high?A_CONST64:A_CONST,ty,(U32)bits);
+    if(id){
+        ast[id].ast1=high; /* a constant's high limb is not a child */
+        ast[id].site=at&TOKEN_SITE_MASK;
+    }
     return id;
 }
 static U32 op_ast(U32 kind,U32 op,U32 ty,U32 a,U32 b,U32 c){U32 n=allocast(kind);ast[n].ty=ty;ast[n].op=op;ast[n].ast1=a;ast[n].ast2=b;ast[n].ast3=c;return n;}
-static int varno(Build *x,U32 n){for(U32 j=x->vn;j>0;--j)if(names(x->v[j-1].name,n))return (int)(j-1);return -1;}
-static U32 define(Build*x,U32 name,U32 ty,U32 count,U32 base,int readonly){
+static U32 operator_ast(U32 kind,U32 op,U32 ty,U32 a,U32 b,U32 c,U32 site){
+    const U32 n=op_ast(kind,op,ty,a,b,c);
+    if(n)ast[n].site=tok[site].offset&TOKEN_SITE_MASK;
+    return n;
+}
+static int varno(Build *x,U32 name){
+    if(x)for(U32 j=x->vn;j>0;--j)if(names(x->v[j-1].name,name))return (int)(j-1);
+    return -1;
+}
+static int bind_local(Build *x,U32 name,U32 base){
     if(x->vn>=LIM_LOCAL){fail(tok[name].offset,"too many live variables");return 0;}
-    for(U32 j=base;j<x->vn;j++)if(names(x->v[j].name,name)){fail(tok[name].offset,"duplicate variable");return 0;}
+    for(U32 j=base;j<x->vn;j++)if(names(x->v[j].name,name)){
+        fail(tok[name].offset,"duplicate variable");return 0;
+    }
+    return 1;
+}
+static U32 define(Build*x,U32 name,U32 ty,U32 count,U32 base,int readonly){
+    if(!bind_local(x,name,base))return 0;
     if(agg(ty)&&count){fail(tok[name].offset,"arrays of pairs are not supported");return 0;}
     if(count&&!value_integer(ty)){fail(tok[name].offset,"arrays require an integer scalar type");return 0;}
     const U32 width=object_bytes(ty);
@@ -932,7 +862,7 @@ static U32 define(Build*x,U32 name,U32 ty,U32 count,U32 base,int readonly){
      * complete mode even when this binding reuses a metadata slot.
      * LOWER-BOUND.md, Initialized automatic const scalars. */
     const U32 mode=count?VAR_ARRAY:readonly?VAR_READONLY:VAR_SCALAR;
-    x->v[x->vn]=(Var){name,ty,mode,0u-x->frame};
+    x->v[x->vn]=(Var){name,ty,mode,0u-x->frame,count};
     return x->vn++;
 }
 /* Existing integer operators have a dword contract, not an implicit
@@ -1135,6 +1065,7 @@ static U32 call_arguments(Build*x,U32 site,U32 kind,U32 target,U32 result,
         if(cur()!=';'){fail(tok[pos].offset,borrowed_callback_statement);return 0;}
     }
     const U32 n=leaf(kind,result,target);
+    ast[n].op=tok[site].offset; /* calls use the site word for argument count */
     ast[n].narg=ac;for(U32 i=0;i<ac;i++)ast[n].args[i]=a[i];
     return n;
 }
@@ -1148,7 +1079,7 @@ static U32 primary(Build*x,U32 context){
         if(hint!=NO_TYPE){
             const U32 at=tok[pos-1].offset;
             U32 ty=cur()==T_CONST?const_pointer(pos+1,POINTER_CAST):NO_TYPE;
-            if(ty==NO_TYPE)ty=type_using(TYPE_CAST,hint,0);
+            if(ty==NO_TYPE)ty=type_using(x,TYPE_CAST,hint,0);
             need(')',agg(ty)?"expected ) after pair type":"expected ) after type");
             if(errmsg)return 0;
             if(value_integer(ty)||ty==TY_PCONST_UCHAR)return value_cast(x,ty,at);
@@ -1156,8 +1087,10 @@ static U32 primary(Build*x,U32 context){
             n=pair_values(x,ty);
         }else{n=expression(x,1);need(')',"expected )");}
     }
-    else if(integer_token_type(kind)!=NO_TYPE)
-        n=full_integer(kind)?full_integer_leaf():leaf(A_CONST,integer_token_type(kind),tok[pos++].value);
+    else if(integer_token_type(kind)!=NO_TYPE){
+        const Tok *t=tok+pos++;
+        n=integer_leaf(integer_token_type(kind),full_integer(kind)?full_magnitude(t):t->value,t->offset);
+    }
     else if(kind==T_ID){
         U32 k=pos++;
         if(take('(')){
@@ -1214,7 +1147,7 @@ static U32 primary(Build*x,U32 context){
             int i=varno(x,k);
             if(i<0){
                 U32 bits;
-                if(enum_value(k,&bits))n=leaf(A_CONST,TY_INT,bits);
+                if(enum_value(k,&bits))n=integer_leaf(TY_INT,bits,tok[k].offset);
                 else{
                     int g=finddata(k);
                     if(g<0){fail(tok[k].offset,"unknown variable");return 0;}
@@ -1222,7 +1155,10 @@ static U32 primary(Build*x,U32 context){
                         fail(tok[k].offset,"static scalar data is not yet visible");return 0;
                     }
                     n=leaf(A_DATA,data[g].ty,(U32)g);
+                    if(n)ast[n].site=tok[k].offset;
                 }
+            }else if(x->v[i].mode==VAR_ENUM){
+                n=integer_leaf(TY_INT,x->v[i].offset,tok[k].offset);
             }else{
                 const Var*v=&x->v[i];
                 if(callback_type(v->ty)){fail(tok[k].offset,borrowed_callback_statement);return 0;}
@@ -1231,6 +1167,11 @@ static U32 primary(Build*x,U32 context){
                          "byte cursor cannot read its own initializer");return 0;
                 }
                 const int array=v->mode==VAR_ARRAY;
+                if(array&&unevaluated&&cur()!='['){
+                    n=leaf(A_ARRAY,TY_ARRAY,v->count);
+                    if(n)ast[n].ast1=v->ty;
+                    return n;
+                }
                 if(array||(((v->ty==TY_PCONST_UCHAR&&(U32)i<x->f->nparam)||
                              (v->ty==TY_PUCHAR&&(U32)i>=x->f->nparam&&v->mode==VAR_SCALAR))&&take('['))){
                     if(array)need('[',"arrays only support scalar subscripting");
@@ -1249,7 +1190,10 @@ static U32 primary(Build*x,U32 context){
                     n=leaf(A_VAR,v->ty,(U32)i);
                     /* A_VAR reads ignore op; the shared writability
                      * predicate observes it before any update. */
-                    if(n&&v->mode==VAR_READONLY)ast[n].op=T_CONST;
+                    if(n){
+                        ast[n].site=tok[k].offset;
+                        if(v->mode==VAR_READONLY)ast[n].op=T_CONST;
+                    }
                 }
             }
         }
@@ -1282,7 +1226,7 @@ static U32 primary(Build*x,U32 context){
                 return byte_step(n,STEP_ULONG_INC);
         }
         integer_scalar(n);
-        n=op_ast(A_CHANGE,post,ast[n].ty,n,0,0);ast[n].value=1;
+        n=operator_ast(A_CHANGE,post,ast[n].ty,n,0,0,k);ast[n].value=1;
     }
     return n;
 }
@@ -1334,15 +1278,70 @@ static U32 char_view_argument(Build*x){
 other:
     return primary(x,NO_TYPE);
 }
+static U32 size_operand(Build *x,U32 site){
+    const int alignment=tok[pos++].kind==T_ALIGNOF;
+    const U32 operand=pos;
+    U32 type=NO_TYPE;
+    U64 extent=1;
+    if(take('(')){
+        const U32 hint=type_hint();
+        if(hint!=NO_TYPE){
+            type=type_using(x,TYPE_CAST,hint,0);
+            /* For size alone a pointer type needs only its ABI width.
+             * Keep this type-name grammar outside ordinary declarators. */
+            while(take('*')){
+                type=TY_PCONST_CHAR;
+                while(take(T_CONST)){}
+            }
+            while(!errmsg&&take('[')){
+                const U32 bound_site=pos;
+                U64 bound;
+                U32 bound_type;
+                if(!integer_constant_expression(x,&bound,&bound_type,"expected constant array type bound"))return 0;
+                need(']',"expected ] after array type bound");
+                if(!bound||(!unsigned_integer(bound_type)&&(bound>>63))){
+                    fail(tok[bound_site].offset,"array type bound must be positive");return 0;
+                }
+                if(bound>0x7fffffffffffffffULL/extent){
+                    fail(tok[bound_site].offset,"array type exceeds the target object size");return 0;
+                }
+                extent*=bound;
+            }
+            need(')',"expected ) after type name");
+        }else pos=operand;
+    }
+    if(type==NO_TYPE){
+        if(alignment){fail(tok[operand].offset,"_Alignof requires a parenthesized type name");return 0;}
+        ++unevaluated;
+        const U32 child=unary(x);
+        --unevaluated;
+        if(errmsg||!child)return 0;
+        type=ast[child].ty;
+        if(type==TY_ARRAY){
+            type=ast[child].ast1;extent=ast[child].value;
+        }
+    }
+    if(errmsg)return 0;
+    if(type==TY_VOID||(enum_type(type)&&!complete_enum(type))){
+        fail(tok[site].offset,"size or alignment requires a complete object type");return 0;
+    }
+    const U32 width=object_bytes(type);
+    if(extent>0x7fffffffffffffffULL/width){
+        fail(tok[site].offset,"array type exceeds the target object size");return 0;
+    }
+    return integer_leaf(TY_ULONG,alignment?object_alignment(type):extent*width,tok[site].offset);
+}
 static U32 unary_in(Build*x,U32 context){
-    if(++count_depth>LIM_DEPTH){fail(tok[pos].offset,"expression nesting too deep");--count_depth;return 0;}
+    if(++count_depth>EXPRESSION_PARSE_DEPTH){fail(tok[pos].offset,"expression nesting too deep");--count_depth;return 0;}
+    const U32 site=pos;
     U32 k=cur(),n=0;
-    if(k=='+'||k=='-'||k=='!'||k=='~'||k==T_INC||k==T_DEC){
+    if(k==T_SIZEOF||k==T_ALIGNOF)n=size_operand(x,site);
+    else if(k=='+'||k=='-'||k=='!'||k=='~'||k==T_INC||k==T_DEC){
         const U32 operand=++pos;U32 a=unary(x);
         if(k==T_INC||k==T_DEC){
             integer_scalar(a);
             if(!writable(a))fail(tok[pos].offset,"increment needs a writable scalar lvalue");
-            n=op_ast(A_CHANGE,k,ast[a].ty,a,0,0);
+            n=operator_ast(A_CHANGE,k,ast[a].ty,a,0,0,site);
         }else if(context==IF_CONDITION_ROOT&&k=='!'&&!errmsg&&a&&
                  pos==operand+1u&&cur()==')'&&ast[a].kind==A_VAR&&!ast[a].op&&
                  ast[a].ty==TY_PUCHAR&&ast[a].value>=x->f->nparam){
@@ -1358,7 +1357,7 @@ static U32 unary_in(Build*x,U32 context){
                 n=a;
                 if(!errmsg&&narrow_integer(ast[a].ty))n=op_ast(A_CAST,0,promote(ast[a].ty),a,0,0);
                 else if(!errmsg&&writable(n))ast[n].op='+';
-            }else n=op_ast(A_UNARY,k,k=='!'?TY_INT:promote(ast[a].ty),a,0,0);
+            }else n=operator_ast(A_UNARY,k,k=='!'?TY_INT:promote(ast[a].ty),a,0,0,site);
         }
     }else if(k=='*')n=char_byte(x);
     else if(k=='&'&&context==TY_PULONG){
@@ -1374,7 +1373,19 @@ static U32 unary_in(Build*x,U32 context){
          * decay the static array. Do not give it a general C value.
          * LOWER-BOUND.md, Direct ordinary string arguments. */
         const U32 end=tok[pos+1].kind;
-        if(context==TY_PCONST_CHAR&&(end==','||end==')'))n=leaf(A_STRING,TY_PCONST_CHAR,pos++);
+        if(unevaluated){
+            U32 count=1;
+            do{
+                const Tok *t=tok+pos++;
+                const U32 close=t->offset+t->len-1;
+                for(U32 i=t->offset+1;i<close;i++){
+                    if(source[i]=='\\')++i;
+                    ++count;
+                }
+            }while(cur()==T_STRING);
+            n=leaf(A_ARRAY,TY_ARRAY,count);
+            if(n)ast[n].ast1=TY_CHAR;
+        }else if(context==TY_PCONST_CHAR&&(end==','||end==')'))n=leaf(A_STRING,TY_PCONST_CHAR,pos++);
         else fail(tok[pos].offset,outside_token);
     }else if(k=='('&&context==TY_PCONST_CHAR)n=char_view_argument(x);
     else n=primary(x,context);
@@ -1394,9 +1405,14 @@ static U32 prec(U32 k){
     default:return 0;
     }
 }
+static U64 binary_constant(const N *n,U64 a,U64 b);
+static int integer_atom(const N *n){return n->kind==A_CONST||n->kind==A_CONST64;}
+static U64 atom_value(const N *n){
+    return integer_bits((n->kind==A_CONST64?(U64)n->ast1<<32:0u)|n->value,n->ty);
+}
 static U32 expression_in(Build*x,U32 min,U32 context){
     if(errmsg)return 0;
-    if(++count_depth>LIM_DEPTH){fail(tok[pos].offset,"expression nesting too deep");--count_depth;return 0;}
+    if(++count_depth>EXPRESSION_PARSE_DEPTH){fail(tok[pos].offset,"expression nesting too deep");--count_depth;return 0;}
     U32 n=unary_in(x,context);
     while(!errmsg){
         U32 k=cur(),p=prec(k);if(!p||p<min)break;
@@ -1419,7 +1435,7 @@ static U32 expression_in(Build*x,U32 min,U32 context){
              * arms, not the width or signedness of the control.
              * LOWER-BOUND.md, Backward byte search and scalar operations. */
             integer_scalar(a);integer_scalar(b);
-            n=op_ast(A_CHOICE,k,errmsg?TY_INT:usual_integer_type(left,right),n,a,b);continue;
+            n=operator_ast(A_CHOICE,k,errmsg?TY_INT:usual_integer_type(left,right),n,a,b,site);continue;
         }
         U32 b=expression(x,p+(p!=1));
         if(p==1){
@@ -1451,7 +1467,7 @@ static U32 expression_in(Build*x,U32 min,U32 context){
             if(k!='=')integer_scalar(n);
             const int shift=k==T_SHL_EQ||k==T_SHR_EQ;
             const U32 common=k=='='||errmsg?ty:shift?promote(ty):usual_integer_type(ty,ast[b].ty);
-            n=op_ast(A_ASSIGN,k,ty,n,b,0);
+            n=operator_ast(A_ASSIGN,k,ty,n,b,0,site);
             if(n)ast[n].value=common;
         }else{
             const U32 left=ast[n].ty,right=ast[b].ty;
@@ -1480,12 +1496,23 @@ static U32 expression_in(Build*x,U32 min,U32 context){
             if(p==10){
                 /* Independently promoted operands. The count's type
                  * never participates in choosing the shifted type. */
-                n=op_ast(A_BINARY,k,promote(left),n,b,0);
+                n=operator_ast(A_BINARY,k,promote(left),n,b,0,site);
             }else if(p==3||p==4){
-                n=op_ast(A_BINARY,k,TY_INT,n,b,0);
+                n=operator_ast(A_BINARY,k,TY_INT,n,b,0,site);
             }else{
                 const U32 common=errmsg?TY_INT:usual_integer_type(left,right);
-                n=op_ast(A_BINARY,k,p==8||p==9?TY_INT:common,n,b,0);
+                /* Pure bitwise constants have no arithmetic errors in
+                 * a dead branch. Retain one node for formerly flat enum
+                 * chains even when the source exceeds the tree capacity. */
+                if(!errmsg&&const_context&&(k=='|'||k=='&'||k=='^')&&
+                   integer_atom(ast+n)&&integer_atom(ast+b)){
+                    const N op={.op=k,.value=common};
+                    const U64 v=binary_constant(&op,atom_value(ast+n),atom_value(ast+b));
+                    na=n-1;
+                    n=integer_leaf(common,v,tok[site].offset);
+                    continue;
+                }
+                n=operator_ast(A_BINARY,k,p==8||p==9?TY_INT:common,n,b,0,site);
                 if(n)ast[n].value=common;
             }
         }
@@ -1493,6 +1520,233 @@ static U32 expression_in(Build*x,U32 min,U32 context){
     --count_depth;return n;
 }
 
+
+/* Required constant contexts use the already typed expression tree.
+ * Dead operands still have to be integer constant expressions, but
+ * are never evaluated for arithmetic errors. All arithmetic here uses
+ * unsigned host values and checks the target's signed range. */
+static U64 shift_constant(const N *n,U64 left,U64 count){
+    const U32 type=n->ty,width=integer_width(type);
+    if(count>=width){fail(ast[n->ast2].site,"constant shift count is outside the left operand width");return 0;}
+    if(n->op==T_SHL){
+        if(!unsigned_integer(type)&&(left>>63||left>(integer_mask(type)>>1)>>count)){
+            fail(ast[n->ast1].site,"signed constant shift is outside the result type");return 0;
+        }
+        return integer_bits(left<<count,type);
+    }
+    U64 value=left>>count;
+    if(count&&!unsigned_integer(type)&&(left>>63))value|=~0ull<<(64u-count);
+    return integer_bits(value,type);
+}
+static U64 constant_overflow(const N *n){
+    fail(n->site,"signed integer overflow in constant expression");
+    return 0;
+}
+static U64 binary_constant(const N *n,U64 a,U64 b){
+    if(n->op==T_SHL||n->op==T_SHR)return shift_constant(n,a,b);
+    const U32 type=n->value;
+    const int sign=!unsigned_integer(type);
+    a=integer_bits(a,type);b=integer_bits(b,type);
+    const U64 high=1ull<<63;
+    const U64 comparison=sign?high:0u;
+    switch(n->op){
+    case T_EQ:return a==b;
+    case T_NE:return a!=b;
+    case '<':return (a^comparison)<(b^comparison);
+    case '>':return (a^comparison)>(b^comparison);
+    case T_LE:return (a^comparison)<=(b^comparison);
+    case T_GE:return (a^comparison)>=(b^comparison);
+    case '&':return a&b;
+    case '|':return a|b;
+    case '^':return a^b;
+    case '+':case '-':{
+        const int subtract=n->op=='-';
+        const U64 result=integer_bits(subtract?a-b:a+b,type);
+        const U64 overflow=(subtract?a^b:a^~b)&(a^result);
+        return sign&&(overflow&high)?constant_overflow(n):result;
+    }
+    case '*':case '/':case '%':{
+        const U64 min=(integer_mask(type)>>1)+1;
+        const int neg_a=sign&&(a&high),neg_b=sign&&(b&high);
+        const U64 x=neg_a?0ull-a:a,y=neg_b?0ull-b:b;
+        if(n->op=='*'){
+            if(sign&&y&&x>(min-((neg_a^neg_b)==0))/y)return constant_overflow(n);
+            return integer_bits(neg_a^neg_b?0ull-x*y:x*y,type);
+        }
+        if(!y){fail(n->site,"division by zero in constant expression");return 0;}
+        if(sign&&x==min&&neg_a&&b==~0ull)return constant_overflow(n);
+        if(n->op=='%')return integer_bits(neg_a?0ull-x%y:x%y,type);
+        return integer_bits(neg_a^neg_b?0ull-x/y:x/y,type);
+    }
+    default:fail(n->site,"unsupported operator in constant expression");return 0;
+    }
+}
+static U64 unary_constant(const N *n,U64 value){
+    if(n->op=='!')return value==0;
+    if(n->op=='~')return integer_bits(~value,n->ty);
+    if(!unsigned_integer(n->ty)&&value==~(integer_mask(n->ty)>>1))return constant_overflow(n);
+    return integer_bits(0ull-value,n->ty);
+}
+typedef struct { U64 left; U32 id; U8 phase,live,select_left; } ConstantFrame;
+_Static_assert(sizeof(ConstantFrame)<=16,"constant evaluation path fits the compiler stack");
+
+/* A long flat expression creates a deep left spine. Walk the typed
+ * tree with one path bounded by the number of nodes in this expression. */
+static U64 evaluate_constant(U32 root,U32 count,const char *required){
+    if(!root||errmsg)return 0;
+    ConstantFrame path[count];
+    U32 depth=1;
+    U64 result=0;
+    path[0]=(ConstantFrame){.id=root,.live=1};
+    while(depth&&!errmsg){
+        ConstantFrame *const frame=path+depth-1;
+        const N *const n=ast+frame->id;
+        const int live=frame->live;
+        int demand=live;
+        U32 child=0;
+        if(!value_integer(n->ty)){
+            fail(n->kind==A_CALL?n->op:n->site,required);break;
+        }
+        switch(n->kind){
+        case A_CONST:case A_CONST64:
+            result=live?atom_value(n):0;
+            break;
+        case A_CAST:case A_WIDTH_CAST:case A_UNARY:
+            if(!frame->phase){
+                frame->phase=1;child=n->ast1;
+            }else result=!live?0:n->kind==A_UNARY?unary_constant(n,result):integer_bits(result,n->ty);
+            break;
+        case A_CHOICE:
+            if(!frame->phase){
+                frame->phase=1;child=n->ast1;
+            }else if(frame->phase==1){
+                frame->phase=2;frame->select_left=result!=0;
+                child=n->ast2;demand=live&&frame->select_left;
+            }else if(frame->phase==2){
+                frame->phase=3;frame->left=result;
+                child=n->ast3;demand=live&&!frame->select_left;
+            }else result=live?integer_bits(frame->select_left?frame->left:result,n->ty):0;
+            break;
+        case A_BINARY:
+            if(!frame->phase){
+                frame->phase=1;child=n->ast1;
+            }else if(frame->phase==1){
+                frame->phase=2;frame->left=result;
+                child=n->ast2;
+                if(n->op==T_LOG_AND)demand=live&&result;
+                else if(n->op==T_LOG_OR)demand=live&&!result;
+            }else if(!live)result=0;
+            else if(n->op==T_LOG_AND)result=frame->left&&result;
+            else if(n->op==T_LOG_OR)result=frame->left||result;
+            else result=binary_constant(n,frame->left,result);
+            break;
+        default:fail(n->kind==A_CALL?n->op:n->site,required);break;
+        }
+        if(!child){--depth;continue;}
+        if(depth==count){fail(n->site,"invalid constant expression tree");break;}
+        path[depth++]=(ConstantFrame){.id=child,.live=(U8)demand};
+    }
+    return result;
+}
+static int integer_constant_expression(Build *x,U64 *value,U32 *type,const char *required){
+    const U32 mark=na;
+    ++const_context;
+    const U32 n=expression(x,2);
+    --const_context;
+    const U64 bits=evaluate_constant(n,na-mark,required);
+    if(type)*type=ast[n].ty;
+    *value=bits;
+    na=mark;
+    return !errmsg;
+}
+static U32 enum_specifier(Build *x){
+    const U32 start=pos++;
+    const U32 tag=cur()==T_ID?pos++:0;
+    if(!take('{')){
+        const U32 type=tag?tag_type(tag):NO_TYPE;
+        if(!complete_enum(type))fail(tok[tag?tag:start].offset,"expected a complete enum type");
+        return errmsg?TY_INT:type;
+    }
+    const U32 scope=x?x->tag_scope:0;
+    U32 type=NO_TYPE;
+    if(tag){
+        for(U32 i=scope;i<ntags;i++)if(names(tag,tags[i].name)){
+            fail(tok[tag].offset,"enum tag conflicts with an existing tag");return TY_INT;
+        }
+        if(ntags==LIM_TAGS){fail(tok[tag].offset,"too many file-scope tags");return TY_INT;}
+        if(nenum_types==LIM_ENUM_TYPES){fail(tok[tag].offset,"too many live enum types");return TY_INT;}
+        /* Register the tag at its declaration point. C17 permits
+         * a tag-only enum specifier after the type is complete. */
+        type=TY_ENUM+nenum_types;
+        enum_rep[nenum_types++]=TY_VOID;
+        tags[ntags++]=(Tag){tag,type};
+    }
+    U32 previous=0,negative=0;
+    int first=1;
+    do{
+        const U32 name=need(T_ID,"expected enumerator name");
+        if(errmsg)return TY_INT;
+        U32 bits;
+        if(take('=')){
+            const U32 expr=pos;
+            U64 value;
+            U32 type;
+            if(!integer_constant_expression(x,&value,&type,"expected integer constant expression for enumerator"))
+                return TY_INT;
+            bits=(U32)value;
+            if((unsigned_integer(type)&&value>0x7fffffffu)||integer_bits(bits,TY_INT)!=value){
+                fail(tok[expr].offset,"enumerator value is outside int");return TY_INT;
+            }
+        }else{
+            if(!first&&previous==0x7fffffffu){
+                fail(tok[name].offset,"implicit enumerator overflows int");return TY_INT;
+            }
+            bits=first?0:previous+1u;
+        }
+        U32 bucket=0;
+        if(x){
+            if(!unshadowed(name)||!bind_local(x,name,x->name_scope))return TY_INT;
+        }else{
+            const Enumerator *existing;
+            bucket=enum_slot(name,&existing);
+            if(existing||alias_type(name)!=NO_TYPE||findfn(name)>=0||finddata(name)>=0){
+                fail(tok[name].offset,"enumerator conflicts with an ordinary declaration");return TY_INT;
+            }
+            if(nenum==LIM_ENUM){fail(tok[name].offset,"too many enumerators");return TY_INT;}
+        }
+        if(x)x->v[x->vn++]=(Var){.name=name,.ty=TY_INT,.mode=VAR_ENUM,.offset=bits};
+        else{
+            enumerators[nenum]=(Enumerator){name,bits,bucket};
+            enum_indices[bucket]=(U16)++nenum;
+        }
+        negative|=bits>>31;
+        previous=bits;first=0;
+    }while(take(',')&&cur()!='}');
+    need('}',"expected } after enum constants");
+    if(errmsg)return TY_INT;
+    /* GCC's x86-64 C17 profile uses int for a negative enumerator and
+     * unsigned int otherwise. The enumerator constants always have int. */
+    const U32 rep=negative?TY_INT:TY_UINT;
+    if(type==NO_TYPE){
+        if(cur()==';')return rep; /* an anonymous list without a declarator */
+        if(nenum_types==LIM_ENUM_TYPES){fail(tok[start].offset,"too many live enum types");return TY_INT;}
+        type=TY_ENUM+nenum_types++;
+    }
+    enum_rep[type-TY_ENUM]=(U8)rep;
+    return type;
+}
+static void static_assertion(Build *x){
+    const U32 at=pos++;
+    need('(',"expected ( after _Static_assert");
+    U64 value;
+    if(!integer_constant_expression(x,&value,0,"expected integer constant expression in static assertion"))return;
+    need(',',"expected , after static assertion expression");
+    need(T_STRING,"expected static assertion message");
+    while(take(T_STRING)){}
+    need(')',"expected ) after static assertion");
+    need(';',"expected ; after static assertion");
+    if(!value)fail(tok[at].offset,"static assertion failed");
+}
 
 /* Machine bytes emitted here are target x86-64, not compiler-host instructions.
  * Temporaries are words on the run-time stack, counted separately from fixed
@@ -1964,7 +2218,8 @@ static void decl_stmt(Build*x,Buf*b,U32 base,U32 hint,enum TypeUse use){
         cursor=const_pointer(pos,POINTER_LOCAL)==TY_PCONST_UCHAR;
         if(!cursor)pos=type_at;
     }
-    const U32 ty=cursor?TY_PCONST_UCHAR:type_using(use,hint,&readonly);
+    const U32 ty=cursor?TY_PCONST_UCHAR:type_using(x,use,hint,&readonly);
+    if(errmsg||(tok[type_at].kind==T_ENUM&&take(';')))return;
     const int pointer_local=cursor||ty==TY_PUCHAR;
     if(readonly&&!value_integer(ty)){
         fail(tok[type_at].offset,"const local requires a scalar integer type");return;
@@ -1976,10 +2231,12 @@ static void decl_stmt(Build*x,Buf*b,U32 base,U32 hint,enum TypeUse use){
         if(take('[')){
             if(readonly){fail(tok[pos-1].offset,"const local arrays are outside subset");return;}
             const U32 len=pos;
-            if((cur()==T_ID&&varno(x,len)>=0)||!scalar_constant(len,&count,0)){
-                fail(tok[len].offset,"expected constant array length");return;
-            }
-            ++pos;if(!count)fail(tok[len].offset,"zero-length arrays are not supported");
+            U64 extent;
+            U32 extent_type;
+            if(!integer_constant_expression(x,&extent,&extent_type,"expected constant array length"))return;
+            if(!extent){fail(tok[len].offset,"zero-length arrays are not supported");return;}
+            if(extent>2048u){fail(tok[len].offset,"automatic array frame exceeds capacity");return;}
+            count=(U32)extent;
             need(']',"expected ] after array length");
         }
         /* Bind before parsing the initializer. Its one frame store
@@ -2146,9 +2403,14 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
     if(errmsg)return;
     if(depth>=LIM_DEPTH){fail(tok[pos].offset,"statement nesting too deep");return;}
     if(take('{')){
-        U32 restore=x->vn,base=depth==0?0:x->vn;
+        const U32 restore=x->vn,base=depth==0?0:x->vn,tags_before=ntags,enums_before=nenum_types;
+        const U32 old_name_scope=x->name_scope,old_tag_scope=x->tag_scope;
+        x->name_scope=base;x->tag_scope=ntags;
         while(cur()!='}'&&cur()!=T_END&&!errmsg)statement(x,b,depth+1,1,base);
-        need('}',"expected }");x->vn=restore;return;
+        need('}',"expected }");
+        x->vn=restore;x->name_scope=old_name_scope;x->tag_scope=old_tag_scope;
+        ntags=tags_before;nenum_types=enums_before;
+        return;
     }
     const U32 hint=type_hint();
     if(hint!=NO_TYPE){
@@ -2156,7 +2418,11 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
         decl_stmt(x,b,scope_base,hint,TYPE_LOCAL_OBJECT);return;
     }
     if(cur()==T_TYPEDEF){fail(tok[pos].offset,"only file-scope typedef declarations are supported");return;}
-    if(cur()==T_ENUM){fail(tok[pos].offset,"only file-scope enum definitions are supported");return;}
+    if(cur()==T_STATIC_ASSERT){
+        if(allow_decl)static_assertion(x);
+        else fail(tok[pos].offset,"use a block for declarations");
+        return;
+    }
     if(take(T_RETURN)){
         const U32 ty=x->f->ty;
         if(ty!=TY_VOID){
@@ -2188,7 +2454,9 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
     }
     if(take(T_WHILE)||take(T_FOR)){
         int for_loop=tok[pos-1].kind==T_FOR;
-        U32 restore=x->vn;
+        const U32 restore=x->vn,tags_before=ntags,enums_before=nenum_types;
+        const U32 old_name_scope=x->name_scope,old_tag_scope=x->tag_scope;
+        if(for_loop){x->name_scope=restore;x->tag_scope=ntags;}
         need('(',"expected loop header");
         if(for_loop){
             const U32 init=type_hint();
@@ -2234,7 +2502,9 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
         U32 back=jump(b);branch_to(b,back,cond_at);
         if(skip!=NO_PATCH)branch_to(b,skip,b->n);
         resolve(b,x->break_patch[level],b->n);
-        --x->loops;x->vn=restore;return;
+        --x->loops;x->vn=restore;x->name_scope=old_name_scope;x->tag_scope=old_tag_scope;
+        ntags=tags_before;nenum_types=enums_before;
+        return;
     }
     if(take(T_BREAK)||take(T_CONTINUE)){
         if(!x->loops){fail(tok[pos-1].offset,"loop jump outside loop");return;}
@@ -2431,7 +2701,7 @@ const U8 *compiler_output(void){return output;}
 const char *compiler_error(void){return errmsg;}
 U32 compiler_error_at(void){return at_error;}
 U32 compiler_run(U32 n){
-    errmsg=0;at_error=count_depth=0;
+    errmsg=0;at_error=count_depth=na=unevaluated=const_context=0;
     if(n>COZAIC_INPUT_CAP){fail(0,"source exceeds 128 KiB");return 0;}
     source_len=n;source[n]=0;lex();if(errmsg)return 0;
     const U32 nlocal=declarations();if(errmsg)return 0;

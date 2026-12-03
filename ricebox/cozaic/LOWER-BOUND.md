@@ -8313,3 +8313,39 @@ and 131 object/dependency pairs. The final Worker build uses 61
 Wasm pages and has no imports. Native C2 and logical-source tests
 also pass with nonrecovering UBSan. These are functional and resource
 results.
+
+## LP64 literal, scalar and constant-expression semantics
+
+The literal scanner checks each digit against the remaining target
+range, then selects the first eligible base/suffix type. Large
+magnitudes use a tagged 12-byte token with the source offset in its
+low 18 bits and the full value stored across the remaining fields.
+Names and strings keep their previous layout. This carries the
+value into parsing without a second scan of the literal.
+
+Promotions, comparison signedness, result types and scalar object
+widths are chosen from the same types. Narrow memory accesses touch
+one or two bytes. Consuming a narrow call result extends its low
+bits at the declared signedness. A fixed argument or return of the
+same type can forward those bits directly. The signed and unsigned
+long ranks retain distinct type identities with the same 64-bit
+representation. See [C17 §§6.3.1 and 6.4.4.1](https://teaching.csse.uwa.edu.au/units/CITS2002/resources/n2176.pdf)
+and the [x86-64 psABI INTEGER carrier clarification](https://gitlab.com/x86-psABIs/x86-64-ABI/-/tree/e1ce0983).
+
+The required constant-expression contexts use the ordinary typed
+expression nodes. Evaluation observes the same promoted width and
+signedness and uses unsigned host operations for signed-range checks.
+It validates the type and syntax of all arms and evaluates only the
+chosen arithmetic. Size and alignment use type and array bounds;
+evaluating them emits no operand code. The enum binders keep the
+constant's `int` type and the object's compatible target type separate.
+See [C17 §§6.5.3.4, 6.6 and 6.7.2.2](https://teaching.csse.uwa.edu.au/units/CITS2002/resources/n2176.pdf).
+
+`test/headers/integer_model.py` checks pinned musl headers and the
+pristine Ricebox `word.h`. GCC 16.2 links each direction of the
+scalar and enum interfaces. Six register arguments and stack
+arguments exercise native widths. A hand-written ELF peer supplies
+nonzero excess bits on narrow returns, and `readelf` checks scalar
+size, alignment and linkage. The same manifest drives the Chrome
+Worker proof. Native replay across the C2 boundary matches 576
+accepted preprocessed byte streams and 131 object/dependency pairs.

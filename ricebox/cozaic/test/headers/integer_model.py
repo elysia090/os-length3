@@ -4,6 +4,8 @@ import argparse
 import hashlib
 import json
 import os
+import random
+import re
 from pathlib import Path
 import subprocess
 
@@ -55,6 +57,19 @@ def record(name, cwd, files, *, object_file='unit.o', root_file='unit.c', deps=N
     (out/artifact).write_bytes((cwd/object_file).read_bytes())
     manifest['objects'].append(dict(name=name, root=root_file, object=artifact,
         dependencies=deps or list(files), files=sources(files), **options))
+
+
+def elf_object_symbols(cwd, obj, expected):
+    inspect = root/'usr/bin/readelf'
+    text = run([inspect, '-SW', obj], cwd).stdout.decode()
+    sections = dict(re.findall(r'\[\s*(\d+)\]\s+(\.\S+)', text))
+    text = run([inspect, '-sW', obj], cwd).stdout.decode()
+    symbols = {fields[7]:fields for line in text.splitlines()
+               if len(fields := line.split()) == 8 and fields[3] == 'OBJECT'}
+    for name, (width, section, binding) in expected.items():
+        fields = symbols[name]
+        assert int(fields[1], 16)%width == 0 and int(fields[2]) == width, fields
+        assert sections[fields[6]] == section and fields[4] == binding, fields
 
 
 def snapshot(path):
@@ -260,10 +275,176 @@ for source in ('defs.c', 'caller.c'):
     assert (scalar_dir/(stem+'.d')).read_bytes().split() == [(stem+'.o:').encode(), *map(str.encode, deps)]
     record('scalar-'+stem, scalar_dir, typed, object_file=stem+'.o',
            root_file=source, deps=deps, **worker_profile)
+elf_object_symbols(scalar_dir, 'defs.o', {
+    'tiny':(1,'.data','GLOBAL'), 'bias':(2,'.data','GLOBAL'), 'ceiling':(8,'.rodata','GLOBAL'),
+    'ready':(1,'.data','GLOBAL'), 'tentative':(8,'.data','GLOBAL'), 'hidden':(2,'.rodata','LOCAL'),
+})
 for callee, caller_object in [('defs.o','caller-gcc.o'), ('defs-gcc.o','caller.o'),
                               ('defs.o','caller.o'), ('defs-gcc.o','caller-gcc.o')]:
     run([*ref, '-static', '-no-pie', callee, caller_object, 'noisy.o', '-o', 'scalar-check'], scalar_dir)
     run(['./scalar-check'], scalar_dir)
+
+ice_header = b'''#ifndef INTEGER_TEST
+#define INTEGER_TEST
+#include "contract.h"
+enum signed_model {
+    NEGATIVE = -1,
+    RIGHT = (128 >> 2 >> 1),
+    WIDTH = (sizeof(uint16_t) << 2) + 1,
+    SAFE = 1 ? ~(~0u << WIDTH) : 1/0
+};
+typedef enum unsigned_model {
+    ZERO, CAPACITY = (sizeof(uint8_t[2][5]) + 11) / 3,
+    INDIRECT = sizeof(void *)
+} unsigned_model;
+enum signed_model signed_echo(enum signed_model);
+unsigned_model unsigned_echo(unsigned_model);
+long long constants(void);
+#endif
+'''
+ice_source = br'''#include "integer.h"
+extern int unevaluated(int);
+_Static_assert(sizeof(char)==1 && _Alignof(short)==2 && _Alignof(long long)==8, "LP64 widths");
+_Static_assert(sizeof(_Bool)==1 && sizeof(+(_Bool)1)==4, "boolean promotion");
+_Static_assert(sizeof(+u'\uffff')==4 && sizeof(u'\uffff')==2 && sizeof(U'\U0001f600')==4, "character types");
+_Static_assert(sizeof(2147483647)==4 && sizeof(2147483648)==8 && sizeof(040000000000)==8, "literal types");
+_Static_assert(sizeof(unevaluated(1))==4 && sizeof(int[3][2])==24 && _Alignof(int **) == 8 && sizeof(enum unsigned_model *) == 8, "type-only forms");
+_Static_assert(INT8_MIN==-128 && UINT16_MAX==65535 && LLONG_MIN<0 && WCHAR_MAX>0, "limits");
+_Static_assert(RIGHT==16 && WIDTH==9 && SAFE==511 && CAPACITY==7 && INDIRECT==8, "integer constant expressions");
+_Static_assert((1 ? -1L : 0ULL)>0 && (0 && (2 << 99))==0 && (1||1/0), "conversions and non-evaluation");
+static const uint64_t mask = (UINT64_C(1) << 44) | (sizeof(uint16_t) + 7),
+                      mask_width = sizeof("xy" "\n");
+const bool mask_nonzero = (UINT64_C(1) << 35);
+int int_min = INT_MIN;
+enum signed_model signed_echo(enum signed_model x) { return x; }
+unsigned_model unsigned_echo(unsigned_model x) { return x; }
+long long constants(void) {
+    enum local { FIRST = WIDTH, LAST = FIRST + 3 };
+    int data[((((LAST-FIRST)*2)|1))];
+    short unsigned counter = CAPACITY;
+    _Static_assert(sizeof(data) == 7 * sizeof(int), "array extent");
+    _Static_assert(sizeof(++counter)==sizeof(uint16_t), "unevaluated operand");
+    data[0]=FIRST; data[1]=LAST;
+    {
+        enum local { FIRST = -19 };
+        enum local value = FIRST;
+        if(value>0||FIRST!=-19)return -1;
+    }
+    if(FIRST!=9||counter!=7||!mask_nonzero||int_min!=INT_MIN||mask_width!=4)return -2;
+    return mask + data[0] + data[1] + sizeof(data);
+}
+'''
+ice_client = b'''#include "integer.h"
+int main(void) {
+    if(signed_echo(NEGATIVE)!=-1 || unsigned_echo((unsigned_model)-1)!=UINT_MAX) return 1;
+    if((long long)signed_echo(NEGATIVE) != -1 || (uint64_t)unsigned_echo((unsigned_model)-1)!=UINT_MAX) return 2;
+    return constants() != (UINT64_C(1) << 44) + 58;
+}
+'''
+ice_files = {'unit.c':ice_source, 'integer.h':ice_header, 'contract.h':contract, **headers}
+ice_dir = files_at('constant-contexts', {**ice_files, 'peer.c':ice_client})
+run([co, *cc_profile, '-c', '-MD', 'unit.c'], ice_dir)
+run([co, *cc_profile, '-c', '-MD', 'peer.c'], ice_dir)
+local_ref = [*ref, '-nostdinc', '-isystem', 'sys/usr/include']
+run([*local_ref, '-c', 'unit.c', '-o', 'unit-gcc.o'], ice_dir)
+run([*local_ref, '-c', 'peer.c', '-o', 'peer-gcc.o'], ice_dir)
+for definition, caller_object in [('unit.o','peer-gcc.o'), ('unit-gcc.o','peer.o'), ('unit-gcc.o','peer-gcc.o')]:
+    run([*ref, '-static', '-no-pie', definition, caller_object, '-o', 'ice-check'], ice_dir)
+    run(['./ice-check'], ice_dir)
+ice_deps = ['unit.c', 'integer.h', 'contract.h', *headers]
+assert (ice_dir/'unit.d').read_bytes().split() == [b'unit.o:', *map(str.encode, ice_deps)]
+record('integer-constant-contexts', ice_dir, ice_files, deps=ice_deps, **worker_profile)
+
+# A typed arithmetic matrix includes full-width wrapping and shifts.
+# The Python value and the independent C17 front end must both agree.
+rng = random.Random(40126)
+assertions = []
+for width, suffix, signed in [(32,'',True),(32,'U',False),(64,'L',True),
+                              (64,'UL',False),(64,'LL',True),(64,'ULL',False)]:
+    mask = (1<<width)-1
+    for _ in range(12):
+        a = rng.randint(-32000, 32000) if signed else rng.getrandbits(width)
+        b = rng.randint(1, 30000) if signed else rng.randint(1, mask)
+        count = rng.randrange(width)
+        ca, cb = f'({a}{suffix})', f'({b}{suffix})'
+        quotient = (-1 if a<0 else 1)*(abs(a)//b)
+        values = [
+            (f'{ca}+{cb}', a+b), (f'{ca}-{cb}', a-b), (f'{ca}*{cb}', a*b),
+            (f'{ca}/{cb}', quotient), (f'{ca}%{cb}', a-quotient*b),
+            (f'{ca}|{cb}', a|b), (f'{ca}&{cb}', a&b), (f'{ca}^{cb}', a^b),
+            (f'{ca}>>{count}', a>>count), (f'{ca}<{cb}', int(a<b)),
+            (f'1 ? {ca} : {cb}', a),
+        ]
+        if not signed:
+            values.append((f'{ca}<<{count}', a<<count))
+        for expr, expected in values:
+            if not signed:
+                expected &= mask
+            assertions.append(f'_Static_assert(({expr}) == ({expected}{suffix}), "constant arithmetic");')
+assertions.append('_Static_assert('+63*'('+'1'+63*')'+', "63 levels");')
+assertions.append('_Static_assert('+360*'0+'+'1, "flat expression");')
+matrix_files = {'unit.c':encode(assertions)}
+matrix_dir = files_at('constant-matrix', matrix_files)
+run([*ref, '-c', 'unit.c', '-o', 'oracle.o'], matrix_dir)
+run([co, '-c', '-MMD', 'unit.c'], matrix_dir)
+record('integer-constant-matrix', matrix_dir, matrix_files)
+
+for name, marking, reason in [
+    ('signed-constant-overflow', 'enum { BAD = 2147483647 @+ 1 };',
+     'signed integer overflow in constant expression'),
+    ('wide-division-overflow', 'long long bad = (-9223372036854775807LL-1LL)@/-1LL;',
+     'signed integer overflow in constant expression'),
+    ('evaluated-division-by-zero', 'enum { BAD = 1 ? 3 @/ 0 : 8 };',
+     'division by zero in constant expression'),
+    ('constant-shift-count', 'enum { BAD = 0u << @32 };',
+     'constant shift count is outside the left operand width'),
+    ('wide-enumerator-range', 'enum { BAD = @0x100000000ULL };', 'enumerator value is outside int'),
+    ('static-assert-false', '@_Static_assert(0, "failed");', 'static assertion failed'),
+    ('nonconstant-enumerator', 'extern int x; enum { BAD = 1 || @x };',
+     'expected integer constant expression for enumerator'),
+    ('nonconstant-array', 'int f(int n){int values[@n];return 0;}',
+     'expected constant array length'),
+    ('not-an-ice-call', 'int callee(void); int value = 0 && @callee();',
+     'expected scalar integer initializer'),
+    ('incomplete-enum-size', 'enum Sample { INVALID=sizeof(enum @Sample) };', 'expected a complete enum type'),
+    ('rank-identity', 'long function(long); long long @function(long);', 'conflicting function declaration'),
+]:
+    mark = marking.index('@')
+    bad = (marking.replace('@', '')+'\n').encode()
+    reject(name, ice_dir, {'unit.c':bad}, reason, 'unit.c', 1, mark+1, cc_profile, **worker_profile)
+chain = b'enum { MASK = '+b' | '.join([b'1']*5000)+b' };\nint value(void){return MASK;}\n'
+chain_dir = files_at('constant-chain', {'unit.c':chain})
+run([old, '-c', '-MMD', 'unit.c'], chain_dir)
+chain_before = (chain_dir/'unit.o').read_bytes()
+run([*ref, '-c', 'unit.c', '-o', 'oracle.o'], chain_dir)
+run([co, '-c', '-MMD', 'unit.c'], chain_dir)
+assert (chain_dir/'unit.o').read_bytes() == chain_before
+record('integer-constant-chain', chain_dir, {'unit.c':chain})
+
+word = (Path(__file__).resolve().parents[3]/'toolchain/word.h').read_bytes()
+assert hashlib.sha256(word).hexdigest() == 'b797227cd10c09d0ddd567576cd7ce4815e961772c3e6c5f6684e66590bf70c0'
+word_files = {
+    'unit.c':b'#include "word.h"\n_Static_assert(sizeof(u16)==2 && sizeof(u64)==8,"word widths");\n'
+             b'u64 word_mask(u64 x){return lower8(x);}\n',
+    'word.h':word,
+}
+sample = b'AZ09[Zx\xff'
+expected = int.from_bytes(sample.lower(), 'little')
+test = int.from_bytes(sample, 'little')
+word_dir = files_at('word-header', {
+    **word_files,
+    'peer.c':f'unsigned long word_mask(unsigned long);\n'
+             f'int main(void){{return word_mask(0x{test:x}UL)!=0x{expected:x}UL;}}\n'.encode(),
+})
+run([co, '-c', '-MMD', 'unit.c'], word_dir)
+run([*ref, '-c', 'unit.c', '-o', 'oracle.o'], word_dir)
+for definition in ('unit.o','oracle.o'):
+    run([*ref, '-static', '-no-pie', 'peer.c', definition, '-o', 'word-check'], word_dir)
+    run(['./word-check'], word_dir)
+assert (word_dir/'unit.d').read_bytes() == b'unit.o: unit.c word.h\n'
+record('integer-word-header', word_dir, word_files)
+
+print(f'PASS {len(assertions)} typed constant expressions, enum representations, and mixed GCC objects')
 
 (out/'manifest.json').write_text(json.dumps(manifest, indent=2)+'\n')
 print('PASS scalar storage and mixed GCC calls across six registers and stack slots')

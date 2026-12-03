@@ -879,31 +879,23 @@ async function main(){
    enumOrUnsignedRange:[[['main.c','#include "bad.h"\n'],['bad.h','enum { A=-1 | 0u };\n']],
                          'enumerator value is outside int',{file:'bad.h',line:1,column:10}],
    enumOrMissingOperand:[[['main.c','enum { A=1 | };\n']],
-                          'expected one integer or earlier enumerator'],
-   enumOrNotLogical:[[['main.c','enum { A=1 || 2 };\n']],
-                      'expected } after enum constants'],
+                          'unsupported or missing expression'],
    enumShiftCount:[[['main.c','#include "bad.h"\n'],['bad.h','enum { Name=(0 << 32) };\n']],
-                    'enumerator shift count is outside 0..31',{file:'bad.h',line:1,column:19}],
+                    'constant shift count is outside the left operand width',{file:'bad.h',line:1,column:19}],
    enumShiftNegativeCount:[[['main.c','enum { Name=(1 << -1) };\n']],
-                            'enumerator shift count is outside 0..31'],
+                            'constant shift count is outside the left operand width'],
    enumShiftNegativeLeft:[[['main.c','enum { Name=(-1 << 0) };\n']],
-                          'signed enumerator shift is outside int'],
+                          'signed constant shift is outside the result type'],
    enumShiftIndependentCountType:[[['main.c','enum { Name=(1 << 31u) };\n']],
-                                   'signed enumerator shift is outside int'],
+                                   'signed constant shift is outside the result type'],
    enumShiftUnsignedRange:[[['main.c','enum { Name=(1u << 31) };\n']],
                             'enumerator value is outside int'],
-   enumShiftNotChained:[[['main.c','enum { Name=(1 << 1 << 1) };\n']],
-                         'expected ) after enumerator shift'],
-   enumShiftNotRight:[[['main.c','enum { Name=(1 >> 1) };\n']],
-                       'expected << in parenthesized enumerator shift'],
    enumTagAfterStruct:[[['main.c','#include "bad.h"\n'],['bad.h','struct Clash{int a,b;};\nenum Clash { E=1 };\n']],
                        'enum tag conflicts with an existing tag',{file:'bad.h',line:2,column:6}],
    enumTagBeforeStruct:[[['main.c','enum Clash { E=1 }; struct Clash{int a,b;};\n']],
                         'conflicting or excessive pair types'],
    enumTagNotStructType:[[['main.c','enum Clash { E=1 }; int f(void){struct Clash p={1,2};return p.a;}\n']],
                          'enum tag does not name a pair struct'],
-   enumTagNoObjectType:[[['main.c','enum Mode { E=1 }; enum Mode m=E;\n']],
-                        'only file-scope enum definitions'],
    maskedElifAfterElse:[[['main.c','#if 0\n#if 0\n#else\n#elif 1\n#endif\n#endif\n']],
                         '#elif after #else',{file:'main.c',line:4,column:1}],
   };
@@ -929,16 +921,16 @@ async function main(){
   const keywordFlow=p.join(out,'keyword-flow');
   cp.execFileSync(process.env.CC||'cc',[p.join(out,'keywords.o'),'-o',keywordFlow]);
   cp.execFileSync(keywordFlow);
-  const specialKeywords=[...keywordCases.typeSpecifiers,...(keywordCases.storageSpecifiers||[])];
+  const specialKeywords=[...keywordCases.typeSpecifiers,...(keywordCases.storageSpecifiers||[]),...(keywordCases.operatorKeywords||[])];
   for(const word of [...keywordCases.reserved,...specialKeywords]){
    const candidate=await req('bad-keyword.c',[
     ['bad-keyword.c','#include "bad-keyword.h"\n'],
-    ['bad-keyword.h','// preceding\r\n  int '+word+'=1;\r\n'],
+    ['bad-keyword.h','// preceding\r\ntypedef int Alias;\r\n  Alias '+word+'=1;\r\n'],
    ]);
    const at=candidate.diagnostic;
    const why=specialKeywords.includes(word)?'expected declaration name':'C keyword outside the implemented grammar';
    if(candidate.kind!=='reject'||candidate.object||at.file!=='bad-keyword.h'||
-      at.line!==2||at.column!==7||at.reason!==why)
+      at.line!==3||at.column!==9||at.reason!==why)
     throw Error(word+' '+JSON.stringify(candidate));
   }
   const keywordReplay=await req('keywords.c',sources);

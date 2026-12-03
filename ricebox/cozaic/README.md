@@ -59,6 +59,12 @@ runner with `CPP_ORACLE_ARTIFACTS`. Earlier feature-slice tests
 that assert the old preprocessing refusal boundaries use their
 corresponding historical binaries.
 
+Use `c3_before` for the binary from `ac84bf99` when running the C3
+integer tests. The Worker runner accepts their manifest through
+`INTEGER_ORACLE_ARTIFACTS`. Earlier integer-slice tests that assert
+historical refusal boundaries use the binary from the corresponding
+slice.
+
 On x86-64 Linux with a C11 compiler and GNU Make/binutils, build to a
 separate output directory. Clang with the wasm32 target and wasm-ld also
 build the import-free browser compiler. These are build and reference
@@ -139,6 +145,9 @@ python3 ricebox/cozaic/test/headers/object_replacements.py \
 python3 ricebox/cozaic/test/headers/cpp.py \
   --compiler "$out/bin/cozaic" --baseline "$c2_before" \
   --reference-root "$reference_root" --results "$out/cpp"
+python3 ricebox/cozaic/test/headers/integer_model.py \
+  --compiler "$out/bin/cozaic" --baseline "$c3_before" \
+  --reference-root "$reference_root" --results "$out/integer-model"
 python3 ricebox/cozaic/test/headers/lp64_transport.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --typedef-baseline /path/to/pre-scalar-typedefs/cozaic \
@@ -400,51 +409,66 @@ and `-DNAME=` supplies an empty list. These options define object-like
 macros and share the source definition and redefinition rules. The
 CLI accepts up to 128 macro options.
 
-The first ABI gate covers 32-bit integer / unsigned / void functions,
-up to sixteen scalar arguments (six registers plus ordered stack slots),
-external function calls, SysV stack alignment and nonvolatile registers.
-Ordinary C integer literals admit decimal, octal and hexadecimal within
-the existing nonnegative payload range up to `UINT32_MAX`. Without
-`L`, an explicit `U` or a nondecimal value above `INT_MAX` gives
-`unsigned int`; unsuffixed decimal must still fit `int`.
-One explicit `L` makes a `long`; same-case `LL` or `ll` makes
-a `long long`. One `U`/`u` before or after selects the corresponding
-unsigned type. These suffixes apply to expression literals; signs
-remain operators. Hexadecimal literals with one of those wide suffixes
-can carry all 64 bits using at most 16 digits when above UINT32_MAX.
-Without `U`, the hexadecimal high-bit case selects the unsigned type
-of the same rank; lower wide values select the signed type. This does not
-add larger decimal/octal/unsuffixed magnitudes, wide data initializers,
-or a wider enum or array expression grammar, and is separate from
-preprocessing-condition evaluation. Octal flags from the
-complete pinned `bits/fcntl.h` work through the existing quoted
-include, not system header discovery.
-Ordinary unprefixed character constants also accept the C11 simple
-escapes and one octal or hexadecimal escape in the byte range. They
-produce a signed 32-bit `int` on the pinned x86-64 profile, including
-negative values for bytes 128–255. The existing direct ASCII forms
-remain accepted. Conditions use the same spelling decoder with their
-existing raw-byte, wide-literal and value-demand rules. Prefixed,
-multi-character and universal-escape literals remain outside ordinary
-C, and this does not add any macro replacement grammar.
-One file-scope `typedef` declarator can name `int`, `unsigned int`,
-`long`, `unsigned long`, `long long`, `unsigned long long`, or an
-earlier scalar typedef. The admitted sign-first and optional trailing
-`int` spellings name the same identity at each rank. File-scope scalar typedefs can also record distinct
-signed/unsigned `char` and `short` types, including alias chains.
-Separate from the bounded unsigned-short transport below, these
-are typedef-only identities. None of the narrow types is admitted
-for casts or aggregate fields, and there are no narrow arithmetic
-promotions or plain `char` scalar objects. The complete pinned
-`stdint.h` now compiles a real client using its existing-width
-`uint32_t`, `uint64_t` and integer constant macros, with unchanged
-32/64-bit SysV behavior. This is not compilation of every client.
-Uses of the existing value aliases
-resolve only declarations that precede them. Identical redeclarations
-are allowed, and the 48-entry ordinary typedef table is shared with
-the existing pair aliases; struct tags are separate. Block typedefs,
-shadowing, pointer/array declarators and other integer types are outside
-this subset. Typedef spelling does not change the generated ABI.
+### LP64 integer model
+
+| Target type | Size and alignment |
+| --- | --- |
+| `_Bool`, `char`, `signed char`, `unsigned char` | 1 byte |
+| `short`, `unsigned short` | 2 bytes |
+| `int`, `unsigned int`, complete enum types | 4 bytes |
+| `long`, `unsigned long`, `long long`, `unsigned long long` | 8 bytes |
+
+Plain `char` is signed and keeps its own declaration identity. The
+four 64-bit types share their width and preserve the distinct ranks
+of `long` and `long long`. A complete enum uses the pinned GCC
+representation, `int` when an enumerator is negative and `unsigned
+int` otherwise. Enumerator constants themselves have type `int`.
+
+Integer literals select the first representable C17 candidate
+according to base and suffix. Decimal, octal and hexadecimal
+magnitudes are checked across the full 64-bit range. Ordinary
+character constants have type `int`. A single ordinary byte follows
+the signed-byte convention. The target uses UTF-8 for ordinary
+universal-character escapes and packs ordinary multicharacter
+constants into the low four bytes. `L`, `u` and `U` character
+constants use `int`, `unsigned short` and `unsigned int` respectively,
+with the last unit used for a multicharacter spelling.
+
+Integer promotions apply before arithmetic, with independent
+promotions of the value and count for shifts. Arithmetic,
+comparisons and the selected value of `?:` use the common C17
+type. Truth observes the operand's own width. Converting to
+`_Bool` produces zero or one from that truth value. Other
+conversions use the source signedness for widening and the low
+bits for narrowing on this target. The same rules apply to
+casts, initializers, simple and compound assignments, and calls
+and returns. Pre- and post-updates work at each integer width.
+
+Automatic objects, fixed local integer arrays and file-scope
+integer definitions use each type's natural width and alignment.
+Integer specifiers can appear in any valid order. Scalar typedefs
+preserve the underlying type and its rank, and complete enum tags
+can be used for objects, casts, typedefs and signatures.
+File-scope integer objects can use explicit initializers or
+tentative definitions. Integer constants with file scope
+use read-only storage when declared `const`; internal and external
+definitions retain their ELF binding.
+
+Fixed-arity SysV calls admit up to sixteen arguments in the
+existing register and stack slots. Incoming narrow carrier values
+are read at their declared width. Consuming a narrow return as
+an integer value extends the declared byte or halfword.
+Forwarding the same type may pass only its low bits.
+
+Integer constant expressions use the typed ordinary expression
+tree in enum initializers, file-scope integer initializers, array
+bounds and `_Static_assert`. The evaluator takes the selected
+branches and checks arithmetic at the promoted target width.
+`sizeof` and `_Alignof` produce `unsigned long` values. The size of
+an object or known array is derived from its type without executing
+the operand. Arithmetic in ordinary run-time expressions uses
+the target register operations. General declarators, variable
+length arrays and floating-value semantics have their own scope.
 
 File-scope `static` definitions, with optional `inline` after
 `static`, use the existing scalar
@@ -455,7 +479,7 @@ publishing local relocations. Two object files may retain different
 definitions with the same local spelling, with or without an independent
 public definition of that name. This admits the unchanged scalar
 `rotl` and `small` definitions from Ricebox's zoxide source,
-not the whole source file. Other `inline` arrangements, static objects,
+not the whole source file. Other `inline` arrangements,
 local-function prototypes or redeclarations, aggregate signatures,
 and function pointers are outside that linkage slice. No inlining
 or unused-body elimination is guaranteed.
@@ -581,8 +605,8 @@ words_of nor general callback syntax is admitted.
 
 A directly named const unsigned-char pointer parameter can be read as
 a byte with an expression of type unsigned int inside square brackets.
-The result is used only as the promoted int value (0–255), not a writable
-or addressable object. The caller must supply a live byte at the selected
+The result has unsigned-char type and promotes to an int in 0–255.
+The caller must supply a live byte at the selected
 index, as in C; no bounds checks are added. The unchanged Ricebox
 `skip_class` definition links against a pinned GCC caller, including nested
 bracket classes and high bytes. Plain-char pointers do not gain
@@ -613,14 +637,6 @@ other width, arbitrary write or runtime copy library is admitted.
 The exact `ld16`, `ld32`, `ld64`, `st16`, `st32` and `st64`
 definitions use these same effects in the whole Ricebox `word.h`.
 
-`unsigned short` can also be used as an unqualified uninitialized
-automatic scalar and in a declared, exact same-type argument or
-return (not `main`). It occupies a real two-byte object and uses
-only the low 16 bits of its existing SysV argument/result carrier.
-Initializers, casts, promotions, assignments, binary/unary operators,
-for declarations and arbitrary value contexts for that type remain
-outside this slice.
-
 The opaque forwarding slice admits the unchanged `pp_macro_error` body with an
 external test bridge, not the whole preprocessor module. The unchanged
 `warn` definition from Ricebox's rg options also works with its helper
@@ -631,77 +647,10 @@ The unchanged Otter `first_line` with its ordinary `u8` typedef works
 against a typed `say_n` observation stub. This does not include the
 real `say_n` body, `put` or its `const void *` conversion.
 
-One prefix `const` is supported on initialized automatic scalar integer
-declarations in a block or `for` initializer. Every comma declarator
-must initialize its object. Users can read those values through the
-ordinary scalar operations, but cannot write through the qualified
-binding. This does not add top-level parameter qualifiers, pointer/array or
-aggregate qualification, const typedefs or integer constant expressions
-from const objects. The scalar `lower8` and `zeros` routines from
-Ricebox's `toolchain/word.h` compile with their unchanged definitions,
-but compiling the whole header still needs pointer/memory/builtin
-work. No constant folding or initializer elimination is implied.
-
-The first LP64 corridor matches the `u64` and `i64` declarations
-in Ricebox's `toolchain/word.h`. It admits their canonical spellings
-with optional trailing `int` in nonarray automatic objects, function
-signatures and arguments to prototyped calls. It handles initialization,
-`=` and return, including implicit transfer between 32-bit `int` and
-64-bit `long` in either signedness under the pinned GCC x86-64 rule.
-Both word widths occupy one SysV INTEGER slot, but only the long
-types transport all 64 bits and use eight aligned bytes per local
-object. `long long` and `unsigned long long` use that same carrier
-as `long` but have distinct, higher C ranks and distinct declaration
-identities. The six equality and relational operators accept all
-mixtures of the six scalar integer types. Rank and representable
-range determine the common type; the result is still an `int`.
-Both widths can
-also be tested directly in `if`, `while`, `for`, `!`, logical
-`&&`/`||`, and the test of an integer conditional expression.
-For `?:` with integer arms, the usual arithmetic conversions determine
-the result type; only the chosen arm is evaluated and converted.
-Truth uses each operand's own width, with the existing short-circuit
-order and void return behavior. A direct negated long statement
-condition branches on the original value without producing a
-temporary Boolean; value-producing and dword negations are unchanged.
-Binary `& | ^ + - * / %` use that same integer common type and return it,
-and unary `+ - ~` preserve the promoted operand's type. Unary plus
-is an rvalue without extra target instructions. Unsigned arithmetic
-wraps at the result width; signed results are specified only when
-representable in their common type, as in C. Shifts take their
-result type from the left, with a separately typed count in range.
-Signed negative right shift is arithmetic on the pinned x86-64
-profile. A wide shift with an in-range literal or enumerator
-count uses no count register or value spill: zero leaves the
-value alone, one uses the one-count encoding, and other counts
-use an immediate. Dynamic and dword shifts retain the existing lowering.
-Multiplication evaluates each operand once and returns the low word of
-the converted product. The earlier multiplication fixture passes
-`high` and `ONES` as parameters; the local-const fixture independently
-checks the unchanged `lower8` definition.
-Division and remainder use the signedness of the common type.
-For a defined input, the quotient truncates toward zero and the
-remainder is the dividend minus the quotient times the divisor.
-Zero divisors and the signed minimum divided by minus one are not
-defined for either operator. Negating the signed minimum is also
-outside defined C. Modifiable automatic qword scalars (including
-parameters) admit `^=`, `*=` and `&=` with an existing integer RHS.
-Each uses the usual arithmetic conversions and produces the assigned
-value of the LHS type, not an lvalue. The tests compile the unchanged
-`mix` from `ricebox/you/src/zoxide.c` and the unchanged `line_in` and
-its dependencies from `ricebox/toolchain/word.h`. The latter has
-caller-supplied readable padding and ignores bytes beyond the logical
-length. Other wide compound assignments and increments/decrements
-remain unsupported.
-Explicit scalar casts between an admitted 32-bit and an admitted
-64-bit integer use the shared integer transfer rules. Widening uses
-the source signedness; narrowing projects the low 32 bits, including
-the pinned x86-64 GCC choice for out-of-range conversion to signed
-`int`. A cross-width cast produces a value, not an lvalue.
-The byte-cursor slice also uses an explicit signed `long` to
-`unsigned long` view: same bits, unsigned modulo type, no lvalue.
-Other same-width qword casts and out-of-profile literal payloads,
-globals, arrays, aggregate fields and type spellings stay unsupported.
+Initialized automatic `const` integer objects can be read through
+the ordinary scalar operations. Their qualifiers forbid writes to
+those objects. Integer constant expressions follow the C rules for
+operands, so an ordinary automatic object remains an object reference.
 
 Direct, otherwise-unbound `__builtin_ctz(x)`, `__builtin_ctzll(x)`,
 and `__builtin_clzll(x)`
@@ -717,35 +666,6 @@ addresses are added. The unchanged extracted `tree_slot` and
 For `last_slash`, positive lengths require at least `max(n,8)`
 readable initialized bytes; zero length reads nothing.
 
-Standalone file-scope enum definitions, anonymous or tagged, introduce
-signed 32-bit `int` constants, not object types or linker symbols. Their
-initializers
-use a supported integer or one-byte character literal or an earlier
-enumerator, with optional unary sign. A term can be one such atom
-or exactly `(atom << atom)`. The shift count must be 0 through 31,
-and the left atom alone determines whether the shift uses signed
-validity or unsigned wrap. A flat `|` chain of these terms uses
-32-bit C arithmetic conversions and must finally fit `int`.
-Other parentheses, unparenthesized or chained shifts, right shift
-and general integer constant expressions are not admitted here.
-Without an initializer, the first value is zero and subsequent values
-increment within `int`.
-The constants follow ordinary lexical scope and can be used in scalar
-expressions, literal global initializers and fixed local array lengths.
-The separate, bounded file-scope tag namespace is shared with pair
-structs; an enum tag records its kind but has no supported type use.
-Forward or block-scope enum declarations, enum objects, parameters,
-typedefs or casts, and general constant expressions are outside the
-subset.
-Explicit `(int)`, `(unsigned [int])`, and scalar-typedef casts
-can reinterpret a previously supported 32-bit expression whose producer
-already establishes the result word: literals, scalar loads or member
-reads, unary/binary operations and increments/decrements. The cast
-sets the type for consuming operations, evaluates its operand once and
-is not an lvalue. It does not change the word on the pinned x86-64
-profile. Direct call, assignment and conditional-expression results
-are outside this cast corridor, as are pointer, wider, void and
-aggregate conversions and scalar compound literals.
 ### Preprocessing semantics and limits
 
 Source intake translates the nine C17 trigraphs and removes backslash-LF
@@ -805,26 +725,6 @@ bounded C implementation. GNU variadic extensions, C23 directives,
 `_Pragma`, other execution encodings and implicit system directories
 are outside this preprocessing profile.
 
-Writable and const 32-bit external data use ELF object symbols and
-GOT-relative references. Definitions require an explicit integer literal.
-The tests link GCC and Cozaic definitions and references in both
-directions, in an ordinary PIE and a shared library.
-
 Tagged or typedef structures of exactly two `int` / `unsigned` members
 occupy one SysV integer eightbyte. Register and stack calls, return, local
 assignment and member access are tested both directions with GCC.
-
-### File-scope private dword data
-
-An exact mutable file-scope `static int` or `static unsigned int`,
-including a visible scalar typedef of the same type, has one local
-object in `.data`. An uninitialized tentative form starts at zero;
-repeated compatible tentatives keep the same object, and at most one
-explicit initializer supplies its value. Initializers use the existing
-scalar constant subset. Uses have ordinary local shadowing and require
-a preceding declaration. The supported declarations do not combine
-different linkage spellings or allow static const, arrays, function
-prototypes, wider data or a general C initializer. The generated ELF
-symbol is local; the incumbent public GOT and readonly paths are
-unchanged. See
-[File-scope private dword data](LOWER-BOUND.md#file-scope-private-dword-data).
