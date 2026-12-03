@@ -1,7 +1,8 @@
 // The core in a browser: the very core the app runs (why/api/web), over files kept in memory (wasi.ts) and in
 // IndexedDB. Each tab runs a worker of its own; their calls take turns under one Web Lock, and a worker
 // that finds the files changed by another tab reads them again before it calls.
-// The owning Worker can also be asked for a single readonly repoCapture: a bounded image and its checked revision.
+// The owning Worker can also answer a read-only repoCapture (a bounded image and checked revision) or
+// repoRevision (is that revision still current at this read?). Neither request calls the Remote.
 //
 // Page → worker: {init: {env, tab}} first, then {id, name, args}, or {id, env} to change the environment,
 // or {batch: [{id, name, args}…]}: what the page asked in one go, made one after another under one turn of the
@@ -17,7 +18,7 @@
 
 import coreWasm from 'virtual:why-core.wasm?url';
 import {Core, type Answer, type Send} from './abi.ts';
-import {captureRepoView, type CapturedRepoView} from './repo-capture.ts';
+import {captureRepoView, type CapturedRepoView, type RepoViewRevision} from './repo-capture.ts';
 import {MemoryFS, WASI, type Changes, type Entry} from './wasi.ts';
 import {asked, finished, whole, commit as commitDisk} from './indexeddb.ts';
 import {ASKED, DATA, GENERATION, META, NAME, NODES, READ, TOO_BIG, VERSION, stand} from './kept.ts';
@@ -414,16 +415,15 @@ async function current(): Promise<IDBDatabase | null> {
 async function localRepoView(repo: string): Promise<CapturedRepoView> {
   const db = await current();
   if (viewAuthority?.db !== db) viewAuthority = {db, id: crypto.randomUUID()};
-  const authority = viewAuthority!;
   const before = db ? seen : volatileGeneration;
   if (!Number.isSafeInteger(before) || before < 0) throw new Error('There is no stable local repo revision');
+  const revision: RepoViewRevision = {authority: viewAuthority!.id, generation: before, kind: db ? 'committed' : 'volatile'};
   try {
     await keeping;
     const source = await instance();
-    return await captureRepoView(repo, {authority: authority.id, generation: before, kind: db ? 'committed' : 'volatile'},
+    return await captureRepoView(repo, revision,
       (name, args) => { readSingly.clear(); return source.call(name, args); },
-      async () => !fs.dirty && (await open()) === db && viewAuthority === authority &&
-        (db ? await generation(db) : volatileGeneration) === before);
+      () => localRepoRevisionIsCurrent(revision));
   } catch (error) {
     // A denied capture may have loaded lazy bytes after an outside commit. Force the next persistent read to reload,
     // even if that tab's notification has not reached this Worker yet.
@@ -438,6 +438,21 @@ async function localRepoView(repo: string): Promise<CapturedRepoView> {
       else { fs.flush(); volatileGeneration++; }
     }
   }
+}
+
+/** A fresh, constant-work observation in the issuing Worker, not a lease on future commits. */
+async function localRepoRevisionIsCurrent(candidate: unknown): Promise<boolean> {
+  const authority = viewAuthority;
+  if (!authority || fs.dirty || !candidate || typeof candidate !== 'object') return false;
+  const {authority: id, kind, generation: expected} = candidate as Partial<RepoViewRevision>;
+  const {db} = authority;
+  if (id !== authority.id || kind !== (db ? 'committed' : 'volatile') ||
+      typeof expected !== 'number' || !Number.isSafeInteger(expected) || expected < 0) return false;
+  if (await open() !== db || viewAuthority !== authority) return false;
+  // Do not reload nodes or bodies here. The single META read is ordered against the commit that changes both.
+  const actual = db ? await generation(db) : volatileGeneration;
+  // `onversionchange` can retire this very handle while the META read is in flight.
+  return viewAuthority === authority && !fs.dirty && actual === expected;
 }
 
 /** One call, with this tab's files as the last write (of any tab) left them, and what it changed kept. */
@@ -498,7 +513,7 @@ async function calls(list: {name: string; args: unknown}[]): Promise<Answer[]> {
 }
 
 interface Call { id: number; name: string; args?: unknown }
-interface Message { id?: number; init?: {env?: Record<string, string>; tab?: string; reader?: boolean}; env?: Record<string, string>; name?: string; args?: unknown; batch?: Call[]; repoCapture?: string }
+interface Message { id?: number; init?: {env?: Record<string, string>; tab?: string; reader?: boolean}; env?: Record<string, string>; name?: string; args?: unknown; batch?: Call[]; repoCapture?: string; repoRevision?: unknown }
 
 async function handle(m: Message) {
   if (m.init) {
@@ -538,6 +553,11 @@ async function handle(m: Message) {
       if (reader || typeof m.repoCapture !== 'string') throw new Error('A repo view needs the owning local Core');
       const view = await localRepoView(m.repoCapture);
       scope.postMessage({id, ok: view}, view.files.map(f => f.bytes.buffer).filter(b => b instanceof ArrayBuffer));
+      return;
+    }
+    if ('repoRevision' in m) {
+      if (reader) throw new Error('A repo revision needs the owning local Core');
+      scope.postMessage({id, ok: await localRepoRevisionIsCurrent(m.repoRevision)});
       return;
     }
     const answer = reader ? (await read([{name: m.name ?? '', args: m.args}]))[0] : await call(m.name ?? '', m.args);

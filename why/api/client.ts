@@ -11,7 +11,7 @@
 // they are kept, so it does not wait for the Remote. What is written always goes to the one worker, in order.
 
 import {coreWorker} from './spawn.ts';
-import type {CapturedRepoView} from './repo-capture.ts';
+import type {CapturedRepoView, RepoViewRevision} from './repo-capture.ts';
 
 /** What the core answers (why/api/mod.rs answer): a value, or why not; a refusal of the Remote's says its status and detail. */
 export type Answer = {ok: unknown} | {error: string; status?: number; detail?: Record<string, unknown>};
@@ -175,17 +175,28 @@ const asked: Ask = (name, args) => new Promise<Answer>((resolve, reject) => {
   if (queued.length + toRead.length === 1) queueMicrotask(send);
 });
 
-/** One owned, readonly view from this tab's existing Core Worker, after already queued writes. */
-export async function captureLocalRepo(repo: string): Promise<CapturedRepoView> {
+function askRepoView(request: {repoCapture: string} | {repoRevision: RepoViewRevision}): Promise<Answer> {
   const w = started();
   send();
   const id = next++;
-  const reply = await new Promise<Answer>((resolve, reject) => {
+  return new Promise((resolve, reject) => {
     waiting.set(id, {resolve, reject});
-    try { w.postMessage({id, repoCapture: repo}); }
+    try { w.postMessage({id, ...request}); }
     catch (error) { waiting.delete(id); reject(error); }
   });
+}
+
+/** One owned, readonly view from this tab's existing Core Worker, after already queued writes. */
+export async function captureLocalRepo(repo: string): Promise<CapturedRepoView> {
+  const reply = await askRepoView({repoCapture: repo});
   if ('ok' in reply) return reply.ok as CapturedRepoView;
+  throw new Error(reply.error);
+}
+
+/** Fresh comparison in the same owning Core, after already queued writes. Not a promise about later commits. */
+export async function localRepoRevisionIsCurrent(revision: RepoViewRevision): Promise<boolean> {
+  const reply = await askRepoView({repoRevision: revision});
+  if ('ok' in reply) return reply.ok === true;
   throw new Error(reply.error);
 }
 

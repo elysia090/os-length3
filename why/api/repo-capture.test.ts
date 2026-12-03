@@ -62,12 +62,16 @@ test('metadata limits exclude oversized bodies before reading and never admit a 
   async () => true), /changed size/);
 });
 
-test('the actual Worker capture refuses an interleaved generation and never identifies a reopened volume as the old one', async () => {
-  const {core, fs} = await local();
-  fs.write('/data/repos/view/a', text.encode('OLD'));
-  fs.write('/data/repos/view/b', text.encode('OLD'));
-  fs.flush();
-  // Keep the same test seam as worker-disk.test.ts: actual worker orchestration, controlled IDB authority, actual Rust reads.
+interface VolumeModel {
+  volume: object;
+  g: number;
+  metaReads: number;
+  afterMetaRead?: (close: () => void) => void | Promise<void>;
+  ask(name: string, args: unknown): Answer;
+}
+
+function modeledWriter(state: VolumeModel) {
+  // The same seam as worker-disk.test.ts: actual Worker code with a controlled storage boundary.
   const source = readFileSync(new URL('./worker.ts', import.meta.url), 'utf8');
   const a = source.indexOf('async function localRepoView(');
   const b = source.indexOf('/** One call, with this tab', a);
@@ -77,14 +81,28 @@ test('the actual Worker capture refuses an interleaved generation and never iden
     const fs = {dirty: false}, keeping = Promise.resolve(), readSingly = new Map();
     const current = async () => { seen = state.g; return state.volume; };
     const open = async () => state.volume;
-    const generation = async () => state.g;
+    const generation = async () => {
+      state.metaReads++;
+      const g = state.g;
+      await state.afterMetaRead?.(() => { viewAuthority = undefined; seen = -1; });
+      return g;
+    };
     const instance = async () => ({call: state.ask});
     ${stripTypeScriptTypes(source.slice(a, b))}
-    return {capture: localRepoView, seen: () => seen};
-  `) as (state: {g: number; volume: object; ask(name: string, args: unknown): Answer},
-    capture: typeof captureRepoView) => {capture(repo: string): Promise<CapturedRepoView>; seen(): number};
-  const state = {
-    g: 7, volume: {}, ask(name: string, args: unknown): Answer {
+    return {capture: localRepoView, check: localRepoRevisionIsCurrent, seen: () => seen};
+  `) as (state: VolumeModel, capture: typeof captureRepoView) => {
+      capture(repo: string): Promise<CapturedRepoView>; check(revision: unknown): Promise<boolean>; seen(): number;
+    };
+  return build(state, captureRepoView);
+}
+
+test('the actual Worker capture refuses interleaved bytes and a volume retired during the final META read', async () => {
+  const {core, fs} = await local();
+  fs.write('/data/repos/view/a', text.encode('OLD'));
+  fs.write('/data/repos/view/b', text.encode('OLD'));
+  fs.flush();
+  const state: VolumeModel = {
+    g: 7, volume: {}, metaReads: 0, ask(name, args) {
       const answer = core.call(name, args);
       if (name === 'repo_bytes' && state.g === 7) {
         fs.write('/data/repos/view/b', text.encode('NEW'));
@@ -94,7 +112,7 @@ test('the actual Worker capture refuses an interleaved generation and never iden
       return answer;
     },
   };
-  const w = build(state, captureRepoView);
+  const w = modeledWriter(state);
   await assert.rejects(w.capture('view'), /changed while it was copied/);
   assert.equal(w.seen(), -1, 'a rejected lazy read must invalidate the cached epoch immediately');
   const accepted = await w.capture('view');
@@ -102,10 +120,34 @@ test('the actual Worker capture refuses an interleaved generation and never iden
   assert.equal(accepted.revision.generation, 8);
   assert.deepEqual(image(accepted), {'/root/view/a': [79, 76, 68], '/root/view/b': [78, 69, 87]});
   assert.deepEqual((await w.capture('view')).revision, accepted.revision);
+  state.afterMetaRead = close => close();
+  await assert.rejects(w.capture('view'), /changed while it was copied/);
+  state.afterMetaRead = undefined;
   state.volume = {};
   const reopened = await w.capture('view');
   assert.equal(reopened.revision.generation, accepted.revision.generation);
   assert.notEqual(reopened.revision.authority, accepted.revision.authority);
+});
+
+test('a fresh revision comparison reads META once, never the repo, and rejects unseen commits or owner changes', async () => {
+  const {core} = await local();
+  const state: VolumeModel = {g: 7, volume: {}, metaReads: 0, ask: (name, args) => core.call(name, args)};
+  const w = modeledWriter(state);
+  const {revision} = await w.capture('view');
+  state.ask = () => assert.fail('a revision check must not call Rust or read repo bytes');
+  state.metaReads = 0;
+  assert.equal(await w.check(revision), true);
+  assert.equal(state.metaReads, 1);
+  for (const invalid of [null, {...revision, authority: 'not-the-owner'}, {...revision, kind: 'volatile'},
+    {...revision, generation: -1}, {...revision, generation: Infinity}]) assert.equal(await w.check(invalid), false);
+  assert.equal(state.metaReads, 1, 'format and issuer failures do not start a transaction');
+  state.g++;
+  assert.equal(await w.check(revision), false);
+  assert.equal(state.metaReads, 2, 'an unseen storage commit is found without any change notice');
+  const next = {...revision, generation: state.g};
+  state.afterMetaRead = close => close();
+  assert.equal(await w.check(next), false, 'matching bytes on a retired volume do not prove it is still current');
+  assert.equal(state.metaReads, 3);
 });
 
 function setGlobal(t: TestContext, key: string, value: unknown) {
@@ -149,7 +191,7 @@ test('the existing client and Core Worker capture serially, with transferable by
   t.after(() => hooks.deregister());
   await import('./worker.ts');
   assert.ok(self.onmessage);
-  const {ask, captureLocalRepo, setEnvironment} = await import('./client.ts');
+  const {ask, captureLocalRepo, localRepoRevisionIsCurrent, setEnvironment} = await import('./client.ts');
   setEnvironment(env);
   assert.ok('ok' in await ask('repo_create', {name: 'view', template: ''}));
   assert.ok('ok' in await ask('repo_add', {repo: 'view', dir: '', name: 'a', text: 'OLD'}));
@@ -157,13 +199,18 @@ test('the existing client and Core Worker capture serially, with transferable by
   assert.equal(old.revision.kind, 'volatile');
   assert.equal(old.revision.generation, 2);
   assert.deepEqual((await captureLocalRepo('view')).revision, old.revision);
+  assert.equal(await localRepoRevisionIsCurrent(old.revision), true);
   const edited = ask('repo_write', {repo: 'view', path: 'a', text: 'NEW'});
+  assert.equal(await localRepoRevisionIsCurrent(old.revision), false, 'queued writes precede the comparison');
   const next = await captureLocalRepo('view');
   assert.ok('ok' in await edited);
   assert.equal(next.revision.authority, old.revision.authority);
   assert.equal(next.revision.generation, 3);
   assert.deepEqual(image(old), {'/root/view/a': [79, 76, 68]});
   assert.deepEqual(image(next), {'/root/view/a': [78, 69, 87]});
+  assert.equal(await localRepoRevisionIsCurrent(next.revision), true);
+  setEnvironment({WHY_DEVICE: 'changed'});
+  assert.equal(await localRepoRevisionIsCurrent(next.revision), false, 'a new Core context cannot accept the old issuer');
   assert.equal(transferred, 3);
   assert.equal(workers, 1);
 });
