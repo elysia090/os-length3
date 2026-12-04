@@ -19,9 +19,9 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
 #define LIM_TAGS 96u
 #define LIM_RECORDS 96u
 #define LIM_MEMBERS 1536u
-#define LIM_ENUM 384u
+#define LIM_FILE_ENUMERATORS 1023u
 #define LIM_ENUM_TYPES 64u
-#define ENUM_BUCKETS 512u
+#define ENUM_BUCKETS 2048u
 #define LIM_ARGS 127u
 #define LIM_BODY_BINDINGS 511u
 #define LIM_LOCAL (LIM_ARGS+LIM_BODY_BINDINGS)
@@ -1123,24 +1123,24 @@ static int readonly_data(const Data *d){
 static int local_data(const Data*d){return d->defined>=DATA_LOCAL_ZERO;}
 static int later_local_data(const Data*d,U32 at){return local_data(d)&&d->name>=at;}
 
-typedef struct {U32 name,bits,bucket;} Enumerator;
-static Enumerator enumerators[LIM_ENUM];
+typedef struct {U32 bits; U16 name,bucket;} Enumerator;
+static Enumerator enumerators[LIM_FILE_ENUMERATORS];
 static U16 enum_indices[ENUM_BUCKETS];
 static U32 nenum;
-_Static_assert(ENUM_BUCKETS>LIM_ENUM&&!(ENUM_BUCKETS&(ENUM_BUCKETS-1u)),
-               "enum lookup requires spare buckets and a power-of-two capacity");
+_Static_assert(sizeof(Enumerator)==8&&LIM_TOKENS<=UINT16_MAX&&
+               ENUM_BUCKETS<=UINT16_MAX+1u&&2u*LIM_FILE_ENUMERATORS<ENUM_BUCKETS&&
+               !(ENUM_BUCKETS&(ENUM_BUCKETS-1u)),
+               "compact enum rows and a half-full power-of-two index");
 /* One-based bucket index plus the current entry's backpointer. Stale
  * buckets are vacant without clearing a table or carrying a generation. */
 static U32 enum_slot(U32 name,const Enumerator **found){
-    U32 h=2166136261u;
-    const U32 end=tok[name].offset+tok[name].len;
-    for(U32 i=tok[name].offset;i<end;i++)h=(h^source[i])*16777619u;
-    U32 slot=h&(ENUM_BUCKETS-1u);
-    for(;;slot=(slot+1u)&(ENUM_BUCKETS-1u)){
+    const U32 hash=name_hash(name);
+    for(U32 slot=hash&(ENUM_BUCKETS-1u);;slot=(slot+1u)&(ENUM_BUCKETS-1u)){
         const U32 index=enum_indices[slot];
-        if(!index||index>nenum||enumerators[index-1u].bucket!=slot){*found=0;return slot;}
+        if(!index||index>nenum){*found=0;return slot;}
         const Enumerator *e=&enumerators[index-1u];
-        if(names(name,e->name)){*found=e;return slot;}
+        if(e->bucket!=slot){*found=0;return slot;}
+        if(name_hash(e->name)==hash&&names(name,e->name)){*found=e;return slot;}
     }
 }
 static int enum_value(U32 name,U32 *bits){
@@ -2766,7 +2766,7 @@ static U32 enum_specifier(Build *x){
             if(existing||alias_type(name)!=NO_TYPE||findfn(name)>=0||finddata(name)>=0){
                 fail(tok[name].offset,"enumerator conflicts with an ordinary declaration");return TY_INT;
             }
-            if(nenum==LIM_ENUM){fail(tok[name].offset,"too many enumerators");return TY_INT;}
+            if(nenum==LIM_FILE_ENUMERATORS){fail(tok[name].offset,"too many enumerators");return TY_INT;}
         }
         if(x){
             const U32 index=x->vn++;
@@ -2774,7 +2774,7 @@ static U32 enum_specifier(Build *x){
             index_local(x,index);
         }
         else{
-            enumerators[nenum]=(Enumerator){name,bits,bucket};
+            enumerators[nenum]=(Enumerator){.bits=bits,.name=(U16)name,.bucket=(U16)bucket};
             enum_indices[bucket]=(U16)++nenum;
         }
         negative|=bits>>31;

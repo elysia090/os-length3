@@ -147,6 +147,7 @@ integer definitions use each type's natural width and alignment.
 Integer specifiers can appear in any valid order. Scalar typedefs
 preserve the underlying type and its rank, and complete enum tags
 can be used for objects, casts, typedefs and signatures.
+A translation unit can declare 1,023 file-scope enumerators.
 File-scope integer objects can use explicit initializers or
 tentative definitions. Integer constants with file scope
 use read-only storage when declared `const`; internal and external

@@ -63,6 +63,7 @@ async function main(){
    ['objectReplacements',process.env.OBJECT_REPLACEMENT_ORACLE_ARTIFACTS],
    ['cpp',process.env.CPP_ORACLE_ARTIFACTS],
    ['integerModel',process.env.INTEGER_ORACLE_ARTIFACTS],
+   ['enumerationCapacity',process.env.ENUMERATION_CAPACITY_ARTIFACTS],
    ['identifierLookup',process.env.IDENTIFIER_LOOKUP_ARTIFACTS],
    ['ordinaryMemory',process.env.ORDINARY_MEMORY_ARTIFACTS],
    ['objectExecution',process.env.OBJECT_EXECUTION_ARTIFACTS],

@@ -102,6 +102,15 @@ python3 ricebox/cozaic/test/language/local-binding-limit.py \
   --compiler "$out/bin/cozaic" --results "$out/local-bindings"
 ```
 
+The enum-capacity gate checks 1,023 file-scope enumerators against GCC,
+including signed values, bucket wraparound and Worker reuse after rejection.
+Set `ENUMERATION_CAPACITY_ARTIFACTS` for Worker replay.
+
+```sh
+python3 ricebox/cozaic/test/language/enumeration-capacity.py \
+  --compiler "$out/bin/cozaic" --results "$out/enumeration-capacity"
+```
+
 ### Hosted release closure
 
 `hosted-release.py` verifies the Distribution zlib archive's SHA-256,
