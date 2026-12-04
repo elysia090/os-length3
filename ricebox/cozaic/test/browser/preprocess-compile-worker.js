@@ -5,7 +5,7 @@ function str(p) { return p ? dec.decode(mem.subarray(p, mem.indexOf(0,p))) : '';
 function failure(reason, file = str(e.pp_file())) {
   return {kind:'reject', diagnostic:{file:file || null, line:e.pp_line(), column:e.pp_col(), reason}};
 }
-function compile(root, files, locate, includeRoot, sysroot, targetProfile) {
+function compile(root, files, locate, includeRoot, sysroot, targetProfile, tlsModel) {
   const dirs = [[includeRoot, 'pp_set_user_include'], [sysroot, 'pp_set_sysroot']];
   const configured=dirs.some(([path])=>path!==undefined);
   if(targetProfile!==undefined&&targetProfile!=='x86_64-linux-musl')throw Error('bad target profile');
@@ -56,6 +56,10 @@ function compile(root, files, locate, includeRoot, sysroot, targetProfile) {
     });
     return {kind:'preprocessed',text,dependencies:deps,locations};
   }
+  if(tlsModel!==undefined||e.compiler_set_tls_model){
+    const models=['global-dynamic','local-dynamic','initial-exec','local-exec'];
+    if(!e.compiler_set_tls_model?.(models.indexOf(tlsModel??models[0])))throw Error('bad TLS model');
+  }
   const n=e.compiler_run(e.pp_size());
   if(!n) {
     e.pp_locate(e.compiler_error_at());
@@ -73,7 +77,7 @@ self.onmessage=async({data})=>{
       e=instance.exports; mem=new Uint8Array(e.memory.buffer);
       return postMessage({kind:'ready',imports});
     }
-    const result=compile(data.root,data.files,data.locate,data.includeRoot,data.sysroot,data.targetProfile);
+    const result=compile(data.root,data.files,data.locate,data.includeRoot,data.sysroot,data.targetProfile,data.tlsModel);
     postMessage(result,result.object?[result.object.buffer]:[]);
   }catch(err){postMessage({kind:'error',error:String(err)});}
 };

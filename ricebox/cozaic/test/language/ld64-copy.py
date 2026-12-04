@@ -275,7 +275,7 @@ bad=real.replace(b', 8)',b', 7)')
 reject('header-invalid',bad,3,70,size,mapped=True)
 for name,program,line,col,reason in (
     ('address-still-closed',suite('&v;'),1,57,'unsupported or missing expression'),
-    ('lex-sticky',suite(effect+';')+b'float bad;\n',2,1,'C keyword outside the implemented grammar'),
+    ('lex-sticky',suite(effect+';')+b'_Atomic int bad;\n',2,1,'C keyword outside the implemented grammar'),
     ('pp-sticky',suite(effect+';')+b'#error old\n',2,2,'unsupported preprocessing directive'),
     ('local-shadow',b'unsigned long f(void){unsigned long __builtin_memcpy=7UL;return __builtin_memcpy(1UL);}\n',
      1,65,'a local scalar cannot be called'),
@@ -538,7 +538,7 @@ void forward_mutable(u8 *p,u64 tag){observe_mutable((p),tag);}
         ('const-destination',func(effect+';').replace(b'unsigned char *',b'const unsigned char *'),1,65,old_dst),
         ('integer-destination',b'void f(unsigned long p,unsigned long v){'+effect.encode()+b';}\n',1,58,old_dst),
         ('pp-first',func(effect+';')+b'#error sentinel\n',2,2,'unsupported preprocessing directive'),
-        ('lex-first',func(effect+';')+b'float bad;\n',2,1,'C keyword outside the implemented grammar'),
+        ('lex-first',func(effect+';')+b'_Atomic int bad;\n',2,1,'C keyword outside the implemented grammar'),
     )
     for name,source,line,col,reason in unchanged:
         reject('store-'+name,source,line,col,reason,same=True,previous=previous)

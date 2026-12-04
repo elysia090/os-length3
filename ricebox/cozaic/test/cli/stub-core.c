@@ -8,6 +8,7 @@ unsigned char *compiler_input(void){return in;}
 const unsigned char *compiler_output(void){return out;}
 const char *compiler_error(void){return err;}
 unsigned compiler_error_at(void){return at;}
+unsigned compiler_set_tls_model(unsigned model){return model<=COZAIC_TLS_LOCAL_EXEC;}
 unsigned compiler_run(unsigned n){
     err=0;at=0;
     for(unsigned i=0;i+4<=n;i++){

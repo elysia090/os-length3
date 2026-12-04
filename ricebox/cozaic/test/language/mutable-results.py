@@ -246,7 +246,7 @@ old_exact=(
  ('main',b'@unsigned char *main(void){return 0;}\n',narrow),
  ('later-alias',b'@byte *f(void);\ntypedef unsigned char byte;\n','expected int, unsigned int, or declared type name'),
  ('old-integer-return',b'unsigned long f(unsigned char *p){return p@;}\n',integer),
- ('earlier-lex',b'unsigned char *f(void);\n@float x;\n','C keyword outside the implemented grammar'),
+ ('earlier-lex',b'unsigned char *f(void);\n@_Atomic int x;\n','C keyword outside the implemented grammar'),
 )
 for name,source,why in old_exact:
     reject(name,source,why,same=True,raw=name in {'pointer-object','star-at-eof','name-at-eof','old-integer-return'})

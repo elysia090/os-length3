@@ -108,12 +108,12 @@ for stem in ('alias','alias_raw','function_alias','function_name_alias','callabl
 # bucket layout. Exercise the original types in keywords.c and long in
 # lp64_transport.c, without changing any original fixture's object.
 admitted='int unsigned void return if else while for const break continue extern typedef struct enum long'.split()
-type_specifiers=['signed','short','char','_Bool','union']
+type_specifiers=['signed','short','char','_Bool','union','float','double']
 operator_keywords=['sizeof','_Alignof','_Static_assert','_Alignas','_Generic']
-storage_specifiers=['inline','static','auto','register']
+storage_specifiers=['inline','static','auto','register','_Thread_local']
 flow_keywords=['do','switch','case','default','goto']
 type_qualifiers=['restrict','volatile']
-reserved=('double float _Atomic _Complex _Imaginary _Noreturn _Thread_local').split()
+reserved=('_Atomic _Complex _Imaginary _Noreturn').split()
 keywords=set(admitted+reserved+type_specifiers+storage_specifiers+operator_keywords+type_qualifiers+flow_keywords)
 neighbors=set()
 for w in keywords:

@@ -1,7 +1,7 @@
 /* Record values occupy memory. The existing eight-byte pair ABI keeps
  * its register representation. RDX carries a place and RAX a value. */
 static int record_in_memory(U32 type){return agg(type)&&!legacy_pair(type);}
-static int address_value(U32 type){return type>=TY_DERIVED&&(array_type(type)||record_in_memory(type));}
+static int address_value(U32 type){return type==TY_LDOUBLE||(type>=TY_DERIVED&&(array_type(type)||record_in_memory(type)));}
 
 static U64 member_offset(const N *n){return (U64)n->ast2<<32|n->value;}
 static void add_member_offset(Buf *b,U64 offset){

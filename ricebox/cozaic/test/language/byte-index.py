@@ -273,7 +273,7 @@ for name,src,at,reason in (
     ('volatile',b'int f(const volatile unsigned char *p,unsigned i){return p[i];}\n',(1,13),keyword),
     ('narrow-return',b'unsigned char f(const unsigned char *p,unsigned i){return p[i];}\n',(1,1),
      'narrow integer types are supported only in scalar typedef declarations'),
-    ('lex-first',body('p[1]')+b'float x;\n',(2,1),keyword),
+    ('lex-first',body('p[1]')+b'_Atomic int x;\n',(2,1),keyword),
     ('pp-first',body('p[1]')+b'#error sentinel\n',(2,2),'unsupported preprocessing directive'),
     ('array-bare',b'int f(void){int p[2]; return p;}\n',(1,31),'arrays only support scalar subscripting'),
     ('array-index-type',b'int f(unsigned long i){int p[2];return p[i];}\n',(1,43),'64-bit integer operation outside scalar transport'),

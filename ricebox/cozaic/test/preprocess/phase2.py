@@ -164,7 +164,7 @@ with tempfile.TemporaryDirectory(prefix='cozaic-phase2-') as scratch:
         diagnostic=dict(file=root_name, line=include_line, column=1, reason='source capacity exceeded: last.h')))
 
     block_edges = b' '*32767 + b'\\\r\n\\\n'
-    block_edges = block_edges.ljust(98303) + b'\\\r\n\\\n  float outside;\n'
+    block_edges = block_edges.ljust(98303) + b'\\\r\n\\\n  _Atomic int outside;\n'
     for name, value, file, line, col, reason in [
         ('largest', b'\\\n'*65532+b'#error \n', root_name, 65533, 2, 'unsupported preprocessing directive'),
         ('block-edges', block_edges, root_name, 5, 3, 'C keyword outside the implemented grammar'),

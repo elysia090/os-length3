@@ -204,7 +204,7 @@ refuse('later-item',h+b'for(;0;x++,@absent()) break;'+end,'unknown function',
 for n,tail in (('trailing-comma',b','),('double-comma',b',,start++')):
     src=h+b'for(;0;x++@'+tail+b') break;'+end
     refuse(n,src,bad_update,previous=src,gcc_ok=False)
-refuse('lex-first',h+b'for(;0;x++) break; @float y=0;'+end,'C keyword outside the implemented grammar',gcc_ok=True)
+refuse('lex-first',h+b'for(;0;x++) break; @_Atomic int y=0;'+end,'C keyword outside the implemented grammar',gcc_ok=True)
 refuse('untouched',frontier.marked(words),frontier.reason,previous=mark(words,b'j++)',3),gcc_ok=True)
 refuse('untouched-crlf',frontier.marked(words),frontier.reason,previous=mark(words,b'j++)',3),gcc_ok=True,mapped=True)
 

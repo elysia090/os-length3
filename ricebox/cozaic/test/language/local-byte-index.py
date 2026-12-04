@@ -334,7 +334,7 @@ for name,src,why,st in (
     ('array-index',b'unsigned long f(unsigned long i){int p[2];return p[i@];}\n',word,0),
     ('size-only',rbase+b'@sizeof(p[i]);}\n',keyword,0),
     ('volatile',b'unsigned long f(@volatile unsigned char *p,unsigned long i){return p[i];}\n',keyword,0),
-    ('older-first-error',typed+b'@float later;\n',keyword,0),
+    ('older-first-error',typed+b'@_Atomic int later;\n',keyword,0),
     ('pending',b'unsigned long f(unsigned long i){unsigned char *p=@p[i];return 0UL;}\n',
      'mutable byte local cannot read its own initializer',1),
 ):

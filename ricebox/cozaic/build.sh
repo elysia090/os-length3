@@ -29,7 +29,7 @@ fi
     -nostdlib -fno-builtin -Wall -Wextra -Werror -c "$base/src/preprocess/macros.c" -o "$temp/pp_macros.o"
 "$wasm_ld" --no-entry --export-memory -z stack-size=262144 \
     --export=compiler_input --export=compiler_output --export=compiler_error \
-    --export=compiler_error_at --export=compiler_run \
+    --export=compiler_error_at --export=compiler_run --export=compiler_set_tls_model \
     --export=pp_root --export=pp_begin --export=pp_needed --export=pp_dst \
     --export=pp_limit --export=pp_feed --export=pp_set_user_include --export=pp_set_sysroot --export=pp_set_target --export=pp_miss --export=pp_size --export=pp_deps \
     --export=pp_dep --export=pp_error --export=pp_locate --export=pp_file \

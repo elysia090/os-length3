@@ -268,7 +268,7 @@ reject('wrong-readonly',b'unsigned long f(unsigned long start){ const unsigned l
 for name,ty in (('signed','long'),('llong','long long'),('ullong','unsigned long long')):
     s=f'{ty} f({ty} v){{ {ty} x=v; x++@;return x;}}\n'.encode()
     reject(name,s,word_error,gcc_status=0)
-reject('lex-first',h+b'x++; @float y=0;'+end,
+reject('lex-first',h+b'x++; @_Atomic int y=0;'+end,
        'C keyword outside the implemented grammar',gcc_status=0)
 reject('mapped-value',h+b'return x++@; }\n',word_error,mapped=True,raw=False,gcc_status=0)
 for name,body in (

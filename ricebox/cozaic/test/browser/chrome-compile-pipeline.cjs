@@ -64,16 +64,24 @@ async function main(){
    ['integerModel',process.env.INTEGER_ORACLE_ARTIFACTS],
    ['identifierLookup',process.env.IDENTIFIER_LOOKUP_ARTIFACTS],
    ['ordinaryMemory',process.env.ORDINARY_MEMORY_ARTIFACTS],
-   ['objectExecution',process.env.OBJECT_EXECUTION_ARTIFACTS]
+   ['objectExecution',process.env.OBJECT_EXECUTION_ARTIFACTS],
+   ['sysvCalls',process.env.SYSV_CALL_ARTIFACTS]
   ]){
    if(!dir)continue;
    const expected=JSON.parse(fs.readFileSync(p.join(dir,'manifest.json'),'utf8'));
-   const options=test=>({includeRoot:test.includeRoot,sysroot:test.sysroot,targetProfile:test.targetProfile});
+   const options=test=>({includeRoot:test.includeRoot,sysroot:test.sysroot,targetProfile:test.targetProfile,
+                         tlsModel:test.tlsModel});
+   const compiled=new Map();
    for(const test of expected.objects){
     const observed=await req(test.root||'unit.c',test.files,undefined,{holdObject:true,...options(test)});
     const bytes=fs.readFileSync(p.join(dir,test.object));
     if(observed.kind!=='object'||!Buffer.from(observed.object).equals(bytes)||
        observed.dependencies.join('|')!==test.dependencies.join('|'))throw Error(suite+' object '+test.name);
+    if(expected.links){
+     const path=p.join(out,suite+'-'+test.name+'.o');
+     fs.writeFileSync(path,Buffer.from(observed.object));
+     compiled.set(test.name,path);
+    }
    }
    const last=expected.objects.at(-1);
    for(const test of expected.preprocessed){
@@ -94,8 +102,18 @@ async function main(){
    const replay=await req(last.root||'unit.c',last.files,undefined,options(last));
    if(!Buffer.from(earlier).equals(bytes)||replay.kind!=='object'||!Buffer.from(replay.object).equals(bytes))
     throw Error(suite+' retry changed a published object');
+   const run=(command,args)=>cp.execFileSync(command,args,{timeout:20000,cwd:dir});
+   for(const link of expected.links??[]){
+    const artifacts=link.objects.map(name=>compiled.get(name)??p.join(dir,name));
+    const app=p.join(out,link.name);
+    if(link.archive)run(expected.compiler,['--archive',expected.archiver,'-o',app,...artifacts]);
+    else run(expected.compiler,['--link',expected.linker,...link.flags,'-o',app,
+                                ...(link.head??[]),...artifacts,...(link.tail??[])]);
+    compiled.set(link.name,app);
+    if(link.run)run(app,link.run.map(arg=>compiled.get(arg)??arg));
+   }
    results[suite]={objects:expected.objects.length,preprocessed:expected.preprocessed.length,
-    rejects:expected.rejects.length,retained:true};
+    rejects:expected.rejects.length,retained:true,...(expected.links?{links:expected.links.length}:{})};
   }
   for(const [lane,body,expected] of [['before',null,'22 3'],['after','#define SCALE 4u\n','44 3']]) {
    const f=new Map(sources);
@@ -745,7 +763,7 @@ async function main(){
    missing:[[['main.c','#include "not-provided.h"\n']],'missing supplied'],
    diag:[[['main.c','#include "bad.h"\n'],['bad.h','#define Y 4u\nunsigned f(void){return J;}']],
          'unknown variable',{file:'bad.h',line:2}],
-   literalDiag:[[['main.c','#include "bad.h"\n'],['bad.h','// comment\r\n   float off;\r\n']],
+   literalDiag:[[['main.c','#include "bad.h"\n'],['bad.h','// comment\r\n   _Atomic int off;\r\n']],
                 'C keyword outside',{file:'bad.h',line:2,column:4}],
    validateBeforeInclude:[[['main.c','#include "not-provided.h"\n \0\n']],
                           'source must be non-NUL ASCII',{file:'main.c',line:2,column:2}],
@@ -878,7 +896,7 @@ async function main(){
                          ['bad.h','#define N 1/* a\n#include "must-not-read.h"\n']],
                         'unterminated block comment',{file:'bad.h',line:1,column:12}],
    numericTailNextOrigin:[[['main.c','#include "bad.h"\n'],
-                           ['bad.h','#define N 1/* a\r\n*/\r\n   float not_in_this_subset;\r\n']],
+                           ['bad.h','#define N 1/* a\r\n*/\r\n   _Atomic int not_in_this_subset;\r\n']],
                           'C keyword outside the implemented grammar',{file:'bad.h',line:3,column:4}],
    enumOrUnsignedRange:[[['main.c','#include "bad.h"\n'],['bad.h','enum { A=-1 | 0u };\n']],
                          'enumerator value is outside int',{file:'bad.h',line:1,column:10}],
@@ -1532,7 +1550,7 @@ async function main(){
      imports:WebAssembly.Module.imports(module).length,exports:WebAssembly.Module.exports(module).length,
      sha:[...hash].map(b=>b.toString(16).padStart(2,'0')).join('')};
    },{text:base.text,checks:JSON.parse(read('raw.json','utf8'))});
-   if(raw.pages>61||raw.imports!==0||raw.exports!==24||raw.ownedBytes!==524288||raw.sha!==h(held))
+   if(raw.pages>61||raw.imports!==0||raw.exports!==25||raw.ownedBytes!==524288||raw.sha!==h(held))
     throw Error('typed pointer raw memory or import/export contract');
    const oracle=read('reference-root.txt','utf8').trim();
    const gcc=p.join(oracle,'usr/bin/gcc'),triplet='x86_64-alpine-linux-musl',version='16.2.0';

@@ -279,7 +279,7 @@ other=(
  ('argument-group-no-mode',b'int sink(unsigned char *);int f(int c,'+P+b's){return sink((c ? s : 0@));}\n',integer,0),
  ('tail-is-comma',P+b'f(int c,'+P+b's){'+P+b'p=c ? s : 0@, *q=p;return q;}\n',integer,0),
  ('tail-is-brace',b'void f(int c,'+P+b's){'+P+b'p=c ? s : 0@}\n',integer,1),
- ('earlier-lex',b'void f(int c,'+P+b's){'+P+b'p=c ? s : 0;}\n@float x;\n','C keyword outside the implemented grammar',0),
+ ('earlier-lex',b'void f(int c,'+P+b's){'+P+b'p=c ? s : 0;}\n@_Atomic int x;\n','C keyword outside the implemented grammar',0),
  ('unknown-unselected',form(b'0 ? @missing() : 0'),'unknown function',1),
  ('missing-colon',form(b'c ? s @0'),'expected : in conditional',1),
  ('empty-right',form(b'c ? s : @'),'unsupported or missing expression',1),

@@ -381,7 +381,7 @@ driver.o: driver.c
     reject('extra-rank',b'typedef unsigned char @int N;\n'+code,'expected scalar typedef name',1)
     # The lexer runs before type checking. A still-unrecognized keyword
     # keeps its physical diagnostic even if an earlier narrow value would fail.
-    w=reject('lexical-precedence',b'int f(void){short x;@float y;return 0;}\n',
+    w=reject('lexical-precedence',b'int f(void){short x;@_Atomic int y;return 0;}\n',
              'C keyword outside the implemented grammar')
     pre=run([previous,'-c','unit.c'],w,expected=1,settings=strict)
     assert pre.stderr==b'unit.c:1:13: error: C keyword outside the implemented grammar\n'

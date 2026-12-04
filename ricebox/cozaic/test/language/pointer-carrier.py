@@ -285,7 +285,7 @@ unchanged=[
  ('pointer-member','struct P{@const char *p;int q;};',legacy),
  ('pointer-local','void f(void){const @char *p;}','plain char is outside the admitted scalar types'),
  ('pointer-cast-target','unsigned long f(unsigned long x){return (@const char *)x;}',legacy),
- ('lex-first','void f(const char *p){@float x;}','C keyword outside the implemented grammar'),
+ ('lex-first','void f(const char *p){@_Atomic int x;}','C keyword outside the implemented grammar'),
  ('pp-first','void f(const char *p){}\n#@error sentinel','unsupported preprocessing directive'),
 ]
 unchanged += [(f'sentinel-{i}','void f(@'+s,legacy)
@@ -543,7 +543,7 @@ local_refusals=[
  ('local-pointer-return','@static const char *f(void){}',old_static,True),
  ('local-not-writable','static void f(const char *p){p=1@;}',writable,False),
  ('local-discard','static void f(const char *p){p@;}',discard,False),
- ('local-early-lex','static inline void f(const char *p){@float x;}',
+ ('local-early-lex','static inline void f(const char *p){@_Atomic int x;}',
   'C keyword outside the implemented grammar',True),
  ('local-early-pp','static void f(const char *p){}\n#@error sentinel','unsupported preprocessing directive',True),
 ]
@@ -700,7 +700,7 @@ uchar_refusals=[
   'narrow integer types are supported only in scalar typedef declarations',True,False),
  ('uchar-cast-target','typedef unsigned char u8;unsigned long f(unsigned long x){return (@const u8 *)x;}',
   legacy,True,False),
- ('uchar-lex-first','void f(const unsigned char *p){@float x;}',
+ ('uchar-lex-first','void f(const unsigned char *p){@_Atomic int x;}',
   'C keyword outside the implemented grammar',True,False),
  ('uchar-pp-first','void f(const unsigned char *p){}\n#@error sentinel',
   'unsupported preprocessing directive',True,False),

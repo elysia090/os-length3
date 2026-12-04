@@ -9,6 +9,13 @@
 unsigned char *compiler_input(void);
 unsigned compiler_run(unsigned n);
 
+enum CozaicTlsModel {
+    COZAIC_TLS_GLOBAL_DYNAMIC, COZAIC_TLS_LOCAL_DYNAMIC,
+    COZAIC_TLS_INITIAL_EXEC, COZAIC_TLS_LOCAL_EXEC
+};
+/* The default is global-dynamic. A successful setting lasts until replaced. */
+unsigned compiler_set_tls_model(unsigned model);
+
 /* A positive result is the length of the current object. Both addresses
  * stay stable; the object borrows reusable storage, so copy before the
  * next run if it must survive. Zero means no new object: an early failure

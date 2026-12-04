@@ -10,6 +10,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include "compiler/core.h"
 #include "preprocess/preprocess.h"
@@ -24,7 +25,8 @@ typedef struct {
 typedef struct {
     const char *input, *object, *dep, *rule_target, *include_dir, *sysroot;
     bool dependencies, system_dependencies, preprocess, no_markers, language_c, target_profile;
-    unsigned nmacro_opts;
+    unsigned nmacro_opts,tls_model;
+    bool tls_model_given;
     MacroOption macro_opts[128];
     char object_name[PATH_CAP], dep_name[PATH_CAP];
 } Options;
@@ -116,6 +118,13 @@ static bool options(int argc, char **argv, Options *o) {
             if(!*d)d=++i<argc?argv[i]:NULL;
             if(!d||!*d)return badarg("-I requires one project-relative include directory");
             o->include_dir=d;
+        } else if (strncmp(a,"-ftls-model=",12)==0) {
+            static const char *const names[]={"global-dynamic","local-dynamic","initial-exec","local-exec"};
+            if(o->tls_model_given)return badarg("duplicate -ftls-model");
+            o->tls_model_given=true;
+            for(o->tls_model=0;o->tls_model<sizeof names/sizeof *names;o->tls_model++)
+                if(strcmp(a+12,names[o->tls_model])==0)break;
+            if(o->tls_model>COZAIC_TLS_LOCAL_EXEC)return badarg("unknown TLS model");
         } else if (strcmp(a,"--target=x86_64-linux-musl")==0) {
             if(o->target_profile)return badarg("duplicate target profile");
             o->target_profile=true;
@@ -158,7 +167,7 @@ static bool options(int argc, char **argv, Options *o) {
         return badarg("--sysroot requires a project-root source leaf in the working directory");
     if(o->rule_target&&!o->dependencies)return badarg("-MT requires -MD or -MMD");
     if(o->preprocess){
-        if(c_opt||!o->no_markers||o->object||o->dep||o->dependencies)return badarg("-E requires -P and cannot be combined with object output");
+        if(c_opt||!o->no_markers||o->object||o->dep||o->dependencies||o->tls_model_given)return badarg("-E requires -P and cannot be combined with object output");
         if(strcmp(o->input,"-")==0)return o->language_c||badarg("standard input requires -x c");
     }else if(!c_opt||o->no_markers||o->language_c){
         return badarg("-c and one named C source are required for object output");
@@ -287,7 +296,7 @@ static bool open_target(Target *t, const char *path, const struct stat *source) 
     int status=target_stat(t,&t->before);
     if(status<0) return syserr("inspect output",path);
     t->existed=status!=0;
-    if(t->existed && (!S_ISREG(t->before.st_mode) || same_node(&t->before,source))) {
+    if(t->existed && (!S_ISREG(t->before.st_mode) || (source&&same_node(&t->before,source)))) {
         fprintf(stderr,"cozaic: refusing to replace '%s': not a regular output or aliases the input\n",path);
         return false;
     }
@@ -387,8 +396,7 @@ static void rollback(Target *t) {
     t->temp_live=true;
     t->retained_old=false;
 }
-static void cleanup(Target *t, bool committed) {
-    if(t->dir<0) return;
+static void remove_staged(Target *t,bool committed) {
     if(t->temp_live && (!t->retained_old||committed)) {
         struct stat at;
         const struct stat *expected=t->retained_old?&t->retained:&t->staged;
@@ -396,8 +404,12 @@ static void cleanup(Target *t, bool committed) {
             fprintf(stderr,"cozaic: warning: staging name '%s%s' changed; left untouched\n",t->parent,t->temp);
         } else if(unlinkat(t->dir,t->temp,0)<0) {
             fprintf(stderr,"cozaic: warning: staged file '%s%s' was not removed: %s\n",t->parent,t->temp,strerror(errno));
-        }
+        } else t->temp_live=false;
     }
+}
+static void cleanup(Target *t, bool committed) {
+    if(t->dir<0)return;
+    remove_staged(t,committed);
     close(t->dir);
 }
 static void emit_diag(const char *prefix,const char *fallback,const char *message) {
@@ -425,7 +437,11 @@ static size_t make_token(unsigned char *d, const char *s) {
     }
     return n;
 }
+#include "link-driver.inc"
+
 int main(int argc, char **argv) {
+    if(argc>1&&(strcmp(argv[1],"--link")==0||strcmp(argv[1],"--archive")==0))
+        return link_driver(argc,argv,strcmp(argv[1],"--archive")==0);
     Options opt={0};
     if(!options(argc,argv,&opt))return 2;
     Target obj={.dir=-1},dep={.dir=-1};
@@ -496,6 +512,7 @@ int main(int argc, char **argv) {
         }
         done=true;goto end;
     }
+    if(opt.tls_model_given)compiler_set_tls_model(opt.tls_model);
     unsigned n=compiler_run(pp_size());
     if(!n){
         pp_locate(compiler_error_at());

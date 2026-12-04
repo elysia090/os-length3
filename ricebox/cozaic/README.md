@@ -190,23 +190,57 @@ and UTF-32 and wide strings use target dwords. Adjacent spellings
 concatenate before the terminal zero, including when an unprefixed
 piece joins a wide string. String objects have static duration.
 
-Direct and indirect integer/pointer calls share the SysV argument
-and result ABI. A prototype admits up to sixteen arguments. An
-empty parameter list on a declaration uses the existing scalar
-carriers and default integer promotions. An indirect call observes
-one callee value and supports register and stack arguments. Local
-function addresses use PC-relative relocations. External addresses
-use GOT references in code. Static pointer initializers carry ELF
-address relocations with their byte addends. Read-only objects with
-address relocations use `.data.rel.ro`.
+Direct and indirect calls use the AMD64 System V ABI with up to sixteen
+arguments. Integers and pointers use general registers. Real
+`float` and `double` use SSE registers, and `long double` uses the
+target's 80-bit format and x87 return register. Decimal and hexadecimal
+constants round to their target format in both the native and browser
+compiler. The real types support arithmetic, comparisons, conversion,
+initialization and object and record layout.
+
+Record arguments share the integer and SSE register sets with scalars.
+If either set cannot carry the full record, the caller places the entire
+argument on its ABI-aligned stack area. Larger record results use the
+caller-provided return buffer. Variadic and unprototyped calls use the
+default argument promotions and pass the vector register count in
+`%al`. The pinned musl `stdarg.h` uses the ABI `va_list` and the
+compiler's `va_start`, `va_arg`, `va_copy` and `va_end` builtins.
 
 The object compiler accepts up to 1,024 derived types, 256 function
 signatures, 1,024 file-scope object type completions and 48
 declarator or initializer nesting levels. One initializer has up to 4,096 entries. An output can hold 2,048 static
 address relocations and 160 KiB of initialized array data. The
 fixed portion of the automatic frame remains bounded at 32 KiB.
-Variadic prototypes and the wider floating-point and aggregate calling
-ABI belong to the ABI milestone.
+
+### Linkage and thread storage
+
+Local addresses use PC-relative relocations, and externally bound
+code and data use the PLT and GOT. Static pointer initializers carry
+ELF address relocations and byte addends. Read-only objects with
+address relocations use `.data.rel.ro`.
+
+File-scope and block static `_Thread_local` definitions use ELF TLS
+symbols and `.tdata` or `.tbss`. Compile with
+`-ftls-model=global-dynamic|local-dynamic|initial-exec|local-exec`.
+The import-free compiler exposes the selection through
+`compiler_set_tls_model`. The default is global-dynamic.
+Local-dynamic addresses resolve within the defining module.
+Initial-exec uses the loader's startup TLS allocation, and local-exec
+uses the executable's fixed offsets.
+
+Use an explicit path to GNU `ar` or `ld` for the native link stage.
+
+```sh
+cozaic --archive "$tools/ar" -o libwork.a work.o
+cozaic --link "$tools/ld" -static -o app \
+  "$crt/crt1.o" "$crt/crti.o" main.o libwork.a "$runtime/libc.a" "$crt/crtn.o"
+```
+
+The driver also accepts `-shared`, `-pie` and `-r` for shared objects,
+PIE executables and relocatable links. Pass explicit CRT and library
+inputs in link order. Linker options include `--dynamic-linker`,
+`--soname`, `-rpath` and archive grouping. Publication occurs after the
+tool exits successfully and the output format has been checked.
 
 The authentic 2-, 4- and 8-byte copies in the unchanged `word.h`
 use one width-matched load or store for the discarded
@@ -255,8 +289,8 @@ and their lexical visibility. File and local type specifiers accept
 interleaved storage, qualifiers and alignment. The compiler can
 choose the linked definition of an external inline function.
 
-The variable-length array profile covers integer, pointer and
-record elements with complete object types, including multidimensional
+The variable-length array profile covers integer, real floating-point,
+pointer and record elements with complete object types, including multidimensional
 parameters and typedefs. Bounds are evaluated once at their scope,
 and size, indexing and pointer differences read the captured stride.
 Variable arrays occupy aligned stack storage that unwinds on

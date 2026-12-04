@@ -277,7 +277,7 @@ for label,s,why,g in (
     ('comparison',pre+b'if (p==0@)return 1u;return 2u;}\n',integer,0),
     ('argument',b'unsigned int sink(int); '+pre+b'return sink(!p@); }\n',integer,0),
     ('conditional-control',pre+b'return !p @? 1u : 2u; }\n',integer,0),
-    ('prefix-sticky',pre+b'if (!p) return 1u; return 2u; }\n@float bad;\n',
+    ('prefix-sticky',pre+b'if (!p) return 1u; return 2u; }\n@_Atomic int bad;\n',
         'C keyword outside the implemented grammar',0),
     ('initializer-pending',b'void f(unsigned char *q){{unsigned char *q=0 ? @q : 0;}}\n',
         'mutable byte local cannot read its own initializer',0),

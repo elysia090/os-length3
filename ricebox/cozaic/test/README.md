@@ -54,6 +54,21 @@ python3 ricebox/cozaic/test/language/object-execution.py \
   --results "$out/object-execution"
 ```
 
+The System V ABI gate rotates pinned GCC and Cozaic definitions and
+callers, checks assembly witnesses, and executes the linked outputs
+with the selected CRT and musl 1.2.6 loader. The loader path is
+supplied separately from the unpacked toolchain root.
+
+```sh
+python3 ricebox/cozaic/test/abi/sysv-calls.py \
+  --compiler "$out/bin/cozaic" --reference-root "$reference_root" \
+  --loader "$reference_loader" --results "$out/sysv-calls"
+```
+
+Pass `SYSV_CALL_ARTIFACTS="$out/sysv-calls"` to the Chrome compile
+pipeline to compare the Worker objects and run the same link plans
+with its output.
+
 On x86-64 Linux with a C11 compiler and GNU Make/binutils, build to a
 separate output directory. Clang with the wasm32 target and wasm-ld also
 build the import-free browser compiler. These are build and reference
