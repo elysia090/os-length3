@@ -296,7 +296,7 @@ static char *bare(const char *prefix, char *name) {
 }
 __attribute__((noreturn, cold)) static void no_name(const char *name) { fail("config.json: no such name: ", name); }
 
-static void process(void) {
+static void process(u8 **console_size) {
   char *k, *k2;
   OBJECT(k) {
     /* (each is handed to the program as a list that ends where it ends: given twice, the second ends where the
@@ -306,13 +306,7 @@ static void process(void) {
     else if (IS("cwd")) c.cwd = string();
     else if (IS("noNewPrivileges")) boolean(); /* (the floor: it gains none, said or not) */
     else if (IS("terminal")) c.terminal = (u8)boolean();
-    else if (IS("consoleSize")) {
-      OBJECT(k2) {
-        if (IS("height")) c.rows = (u16)natural(65535);
-        else if (IS("width")) c.columns = (u16)natural(65535);
-        else undone("process.consoleSize.", k2);
-      }
-    }
+    else if (IS("consoleSize")) *console_size = j, skip();
     else if (IS("user")) {
       OBJECT(k2) {
         if (IS("uid")) c.uid = (u32)natural(ID);
@@ -544,6 +538,7 @@ static void own_dev(struct mount *m) {
 
 static void config(u64 ids_first, u64 ids_last) {
   char *k, *k2;
+  u8 *console_size = 0;
   int version = 0;
   c.umask = -1, c.dev = 1;
   OBJECT(k) {
@@ -556,7 +551,7 @@ static void config(u64 ids_first, u64 ids_last) {
       if (*p || (u64)(p - v) != sl) bad("ociVersion: supported versions are 1.0.x through 1.2.x");
       version = 1;
     } else if (IS("annotations")) { OBJECT(k2) (void)string(); }
-    else if (IS("process")) process();
+    else if (IS("process")) process(&console_size);
     else if (IS("root")) {
       OBJECT(k2) {
         if (IS("path")) c.root = string();
@@ -607,6 +602,17 @@ static void config(u64 ids_first, u64 ids_last) {
   peek();
   if (j != jend) bad("something follows it");
   if (!version) bad("ociVersion: a supported version is required");
+  /* OCI ignores consoleSize without a terminal. The object is unordered:
+   * keep the spelling until the final terminal choice is known. */
+  if (c.terminal && console_size) {
+    j = console_size;
+    OBJECT(k2) {
+      if (IS("height")) c.rows = (u16)natural(65535);
+      else if (IS("width")) c.columns = (u16)natural(65535);
+      else undone("process.consoleSize.", k2);
+    }
+    j = jend;
+  }
   if (!c.nargs) bad("process.args: nothing to run");
   if (!c.cwd || c.cwd[0] != '/') bad("process.cwd: where it runs, a path from the root");
   if (!(c.spaces & CLONE_NEWNS)) bad("linux.namespaces: a box has a mount namespace of its own");

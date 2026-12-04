@@ -269,6 +269,18 @@ has user '/dev/null 20666 1:3'
 begins user 'mount /dev/null '
 has user 'write in / 30'
 
+# OCI ignores consoleSize without a terminal, including sizes outside Linux's winsize range.
+# Place it before terminal, and exercise both an explicit false and the omitted default.
+for mode in false unset; do
+  value=; [ "$mode" != false ] || value='"terminal": false, '
+  sed -e 's@"path": "[^"]*/user/rootfs"@"path": "rootfs"@' \
+      -e 's@"process": {@"process": {"consoleSize": {"height": 65536, "width": 70000}, '"$value"'@' \
+      "$t/user/config.json" | bundle "console-off-$mode"
+  both "console-off-$mode" 0 < /dev/null
+  n=$((n + 1))
+  ! grep -q '^size ' "$t/console-off-$mode.muk" || no "console-off-$mode: a terminal was made"
+done
+
 # The network muk itself is in, lent to a box in a user namespace of its own: the box is in it as it is. Nothing is
 # joined: one who is not root may join no namespace, the one it is in neither, so a box of such a one has the
 # host's network only this way. (Run by muk alone: runc joins by the path, which only root may.)
@@ -355,7 +367,7 @@ shown() { # shown NAME OUT COMMAND...: COMMAND run in NAME's bundle, a taker lis
 }
 bundle console <<JSON
 {"ociVersion": "1.0.2",
- "process": {"terminal": true, "consoleSize": {"height": 31, "width": 97}, "args": ["/probe", "see:/dev/tty", "see:/dev/console", "see:/proc/self/fd/0"],
+ "process": {"consoleSize": {"height": 31, "width": 97}, "terminal": true, "args": ["/probe", "see:/dev/tty", "see:/dev/console", "see:/proc/self/fd/0"],
   "cwd": "/", "capabilities": {}, "noNewPrivileges": true},
  "root": {"path": "rootfs"},
  "mounts": [$dev, {"destination": "/proc", "type": "proc", "source": "proc"},

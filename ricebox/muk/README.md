@@ -20,7 +20,7 @@ muk run [-b BUNDLE] [--console-socket PATH] [--lend PATH]... [--ids FIRST-LAST] 
                        the bundle's process, started and waited for; muk ends as it ends
 sh test/muk.sh         the same bundles under muk and under runc: what each box says of itself, the same
 sh test/hostile.sh     a config.json written against muk, every way it has: refused, or a box without it
-sh test/same.sh        the C parser and a model of it (test/asks.ts), asked the same 8,748 config.jsons
+sh test/same.sh        the C parser and a model of it (test/asks.ts), asked the same 8,752 config.jsons
 ```
 
 **What it is compatible with, and how that is held.** One contract: the OCI runtime bundle (`config.json` and a
@@ -36,11 +36,12 @@ Linux sods answers (`../sods/test/muk/run.sh` runs this corpus there).
 writes nothing about one. A terminal is a device of the box, so muk makes it where only it can (in the box's own
 /dev/pts, when config.json asks: `process.terminal`, with its `consoleSize`), makes it the box's (its three
 descriptors, its session's terminal, /dev/console), and gives its other end away whole: one descriptor sent to the
-one listening at `--console-socket`, and closed. With no one to take it there is no terminal. What is typed and
-shown there, its size as it changes, who is at it, a box left and come back to, a box that outlives what started
+one listening at `--console-socket`, and closed. With no one to take it there is no terminal. When `terminal` is
+false or absent, `consoleSize` is ignored, regardless of JSON member order. With a terminal, its dimensions must
+fit the Linux 16-bit window-size fields. What is typed and shown there, its size as it changes, who is at it, a box left and come back to, a box that outlives what started
 it: the caller owns those policies. [`../prompt`](../distribution/terminal/README.md) attaches to the supplied descriptor and handles terminal input, output and resize.
 
-The C runner owns configuration enforcement. config.json is read once, where it is (a string is used in its place in the text, a NUL
+The C runner owns configuration enforcement. It loads config.json once and parses it in place (a NUL
 over its closing quote; nothing is copied, nothing allocated). One clone makes the box in its namespaces. In it the
 root is bound on itself and made the root (pivot_root), **the host's root is taken away, and only then is anything
 looked up in the box**: after pivot_root the old root lies on the new one, and `..` at the box's root steps onto

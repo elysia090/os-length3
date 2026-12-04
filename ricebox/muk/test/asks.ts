@@ -247,6 +247,7 @@ export function asks(text: Uint8Array, ids: {first: bigint; last: bigint} = {fir
     caps: [0n, 0n, 0n, 0n, 0n], limits: [], hostname: null, domainname: null, mounts: [], masked: [], readonly: [], spaces: 0, joined: [], uids: [], gids: [],
     user: false, dev: true, host: false};
   let cwd: string | null = null;
+  let consoleAt = -1;
 
   const process = (): void => object((k) => {
     if (k === 'args') c.args = words(WORDS - 1);
@@ -254,13 +255,8 @@ export function asks(text: Uint8Array, ids: {first: bigint; last: bigint} = {fir
     else if (k === 'cwd') cwd = string();
     else if (k === 'noNewPrivileges') boolean(); // (the floor: it gains none, said or not)
     else if (k === 'terminal') c.terminal = boolean();
-    else if (k === 'consoleSize') {
-      object((k2) => {
-        if (k2 === 'height') c.rows = number(65535);
-        else if (k2 === 'width') c.columns = number(65535);
-        else undone('process.consoleSize.');
-      });
-    } else if (k === 'user') {
+    else if (k === 'consoleSize') { consoleAt = j; skip(); }
+    else if (k === 'user') {
       object((k2) => {
         if (k2 === 'uid') c.uid = Number(natural(ID));
         else if (k2 === 'gid') c.gid = Number(natural(ID));
@@ -423,6 +419,15 @@ export function asks(text: Uint8Array, ids: {first: bigint; last: bigint} = {fir
   peek();
   if (j !== end) bad('something follows it');
   if (!version) bad('ociVersion: a supported version is required');
+  if (c.terminal && consoleAt >= 0) {
+    j = consoleAt;
+    object((k2) => {
+      if (k2 === 'height') c.rows = number(65535);
+      else if (k2 === 'width') c.columns = number(65535);
+      else undone('process.consoleSize.');
+    });
+    j = end;
+  }
   if (!c.args.length) bad('process.args: nothing to run');
   if (!cwd || (cwd as string)[0] !== '/') bad('process.cwd: where it runs, a path from the root');
   c.cwd = cwd!;
