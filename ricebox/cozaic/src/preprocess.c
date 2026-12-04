@@ -19,6 +19,10 @@ typedef struct {
     uint16_t origin_count[ORIGIN_BLOCKS];
     U8 once,structured,mapped,user;
 } File;
+typedef struct {
+    U32 logical,physical,line,record;
+    uint16_t block,remaining;
+} LineCursor;
 /* Alternate branches need one "else seen" bit per open level. File
  * indices are bounded, so the counters and comment occupy one word.
  * The top skip bit records a previous accepted arm at the first
@@ -42,6 +46,23 @@ typedef struct { const U8 *name; U32 hash; Replacement replacement; } Macro;
 
 enum { MAC_NAME_MASK=MAC_NAME-1 };
 _Static_assert(MAC_NAME==64,"macro name length occupies six hash bits");
+
+/* Physical checkpoints every 2 KiB bound backward lookups. The cursor
+ * on each active include frame handles increasing logical offsets.
+ * See test/perf/preprocessing.md for the scaling and control cases. */
+enum { LINE_INTERVAL=2048, LINE_INDEX_CAP=1+RAW/LINE_INTERVAL+FILES,
+       LINE_POSITION_BITS=18, LINE_POSITION_MASK=(1u<<LINE_POSITION_BITS)-1 };
+_Static_assert(LINE_INDEX_CAP<=UINT16_MAX&&(unsigned)CAP<LINE_POSITION_MASK&&
+               ORIGIN_BLOCK/2<(1u<<(32-LINE_POSITION_BITS)),
+               "line and origin indices fit a compact checkpoint");
+typedef struct { U32 logical_and_skip,line_and_changes; } LineCheckpoint;
+static LineCheckpoint line_index[LINE_INDEX_CAP];
+typedef struct { LineCursor cursor; U32 file; } FrameLineCursor;
+typedef struct { uint16_t first,count; } FileLineIndex;
+static FrameLineCursor frame_lines[DEPTH];
+static FileLineIndex file_lines[FILES];
+static U32 usable_line_cursors,nline_anchors;
+static uint64_t indexed_lines;
 
 static U8 raw[RAW], needed[PP_PATH_CAP], user_prefix[PP_PATH_CAP], system_prefix[PP_PATH_CAP];
 static File files[FILES];
@@ -643,6 +664,7 @@ static U32 advance(void){
 U8 *pp_root(void){return needed;}
 U32 pp_begin(U32 n){
     pp_macro_reset();
+    nline_anchors=usable_line_cursors=0;indexed_lines=0;
     if(nmac)for(U32 i=0;i<sizeof macro_initial/sizeof *macro_initial;i++)macro_initial[i]=0;
     if(nmac)for(U32 i=0;i<MAC_BUCKETS;i++)macro_buckets[i]=0;
     nfile=nraw=nf=ns=nout=nmac=nucn=0;names_low=RAW;err=0;diag_file=NO_FILE;diag_off=0;
@@ -919,19 +941,121 @@ survivors:
     scan_location(&result,source,offset);
     return result;
 }
-static U32 source_line(U32 file,U32 offset){
-    const File *s=files+file;
-    if(s->mapped)return input_location(s,offset).line;
-    U32 line=1;
-    for(U32 i=0;i<offset&&i<s->n;i++)if(raw[s->start+i]=='\n')line++;
-    return line;
+static void line_change(const File *file,LineCursor *at){
+    while(!at->remaining&&at->block+1u<ORIGIN_BLOCKS)
+        at->remaining=file->origin_count[++at->block];
+}
+static U32 count_lines(const U8 *start,U32 n){
+    U32 lines=0;
+    for(U32 i=0;i<n;i++)lines+=(start[i]=='\n');
+    return lines;
+}
+static void walk_lines(const File *file,U32 size,LineCursor *at,U32 goal,int physical_goal){
+    const U8 *source=raw+file->start,*records=source+file->n;
+    for(;;){
+        U32 next=size,tag=0;
+        if(at->remaining){
+            const U8 *change=records+at->record;
+            next=at->block*ORIGIN_BLOCK+((change[1]&31u)<<8)+change[0];
+            tag=change[1]>>5;
+        }
+        const U32 run=next-at->physical;
+        const U32 distance=goal-(physical_goal?at->physical:at->logical);
+        const U32 take=distance<run?distance:run;
+        at->line+=count_lines(source+at->logical,take);
+        at->logical+=take;at->physical+=take;
+        if(take!=run||!at->remaining||
+           (physical_goal?at->physical==goal:!tag&&at->logical==goal))return;
+        /* A splice advances the physical line at this logical offset.
+         * A trigraph retains one logical non-newline character. */
+        if(tag){at->physical+=tag+1u;++at->line;}
+        else{at->physical+=3u;++at->logical;}
+        at->record+=2u;--at->remaining;line_change(file,at);
+        if(physical_goal&&at->physical>=goal)return;
+    }
+}
+static LineCursor first_line_cursor(const File *file){
+    LineCursor at={.line=1,.remaining=file->origin_count[0]};
+    if(file->mapped)line_change(file,&at);
+    return at;
+}
+static U32 previous_changes(const File *file,U32 block){
+    U32 count=0;
+    for(U32 i=0;i<block;i++)count+=file->origin_count[i];
+    return count;
+}
+static void index_lines(U32 index,U32 size){
+    const File *file=files+index;
+    LineCursor at=first_line_cursor(file);
+    const U32 first=nline_anchors;
+    for(U32 goal=0;goal<size;goal+=LINE_INTERVAL){
+        walk_lines(file,size,&at,goal,1);
+        const U32 skip=at.physical-goal;
+        const U32 changes=at.record/2u-previous_changes(file,at.physical/ORIGIN_BLOCK);
+        line_index[nline_anchors++]=(LineCheckpoint){
+            at.logical|(skip<<LINE_POSITION_BITS),at.line|(changes<<LINE_POSITION_BITS)};
+    }
+    file_lines[index]=(FileLineIndex){(uint16_t)first,(uint16_t)(nline_anchors-first)};
+    indexed_lines|=UINT64_C(1)<<index;
+}
+static U32 line_checkpoint_offset(const LineCheckpoint *entry){
+    return entry->logical_and_skip&LINE_POSITION_MASK;
+}
+static LineCursor seek_line(U32 index,U32 offset){
+    const File *file=files+index;
+    if(!(indexed_lines&(UINT64_C(1)<<index)))return first_line_cursor(file);
+    const LineCheckpoint *start=line_index+file_lines[index].first;
+    U32 lo=0,hi=file_lines[index].count;
+    while(lo+1u<hi){
+        const U32 mid=lo+(hi-lo)/2u;
+        if(line_checkpoint_offset(start+mid)<=offset)lo=mid;else hi=mid;
+    }
+    const LineCheckpoint *entry=start+lo;
+    const U32 physical=lo*LINE_INTERVAL+(entry->logical_and_skip>>LINE_POSITION_BITS);
+    const U32 block=physical/ORIGIN_BLOCK,changes=entry->line_and_changes>>LINE_POSITION_BITS;
+    LineCursor at={.logical=line_checkpoint_offset(entry),.physical=physical,
+                   .line=entry->line_and_changes&LINE_POSITION_MASK};
+    if(file->mapped){
+        at.block=(uint16_t)block;
+        at.remaining=(uint16_t)(file->origin_count[block]-changes);
+        at.record=2u*(previous_changes(file,block)+changes);
+        line_change(file,&at);
+    }
+    return at;
+}
+__attribute__((noinline)) static U32 source_line(U32 index,U32 offset){
+    const File *file=files+index;
+    const U32 end=index+1u<nfile?files[index+1u].start:nraw;
+    const U32 size=end-file->start;
+    if(offset>file->n)offset=file->n;
+    FrameLineCursor *cached=frame_lines+nf-1u;
+    const U32 bit=1u<<(nf-1u);
+    if(!(usable_line_cursors&bit)||cached->file!=index){
+        cached->cursor=seek_line(index,offset);
+        cached->file=index;usable_line_cursors|=bit;
+    }
+    LineCursor *cursor=&cached->cursor;
+    if(offset>=cursor->logical){
+        walk_lines(file,size,cursor,offset,0);
+        return cursor->line;
+    }
+    if(!(indexed_lines&(UINT64_C(1)<<index))&&size>LINE_INTERVAL)index_lines(index,size);
+    LineCursor earlier=seek_line(index,offset);
+    walk_lines(file,size,&earlier,offset,0);
+    return earlier.line;
 }
 U32 pp_presumed_line(U32 file,U32 offset){
     const Frame *q=f+nf-1;
     const U32 line=source_line(file,offset);
     return q->presumed_base&&line>=q->physical_base?line-q->physical_base+q->presumed_base:line;
 }
-U32 pp_line(void){return diag_file<nfile?source_line(diag_file,diag_off):1;}
+U32 pp_line(void){
+    if(diag_file>=nfile)return 1;
+    const File *file=files+diag_file;
+    if(file->mapped)return input_location(file,diag_off).line;
+    const U32 length=diag_off<file->n?diag_off:file->n;
+    return 1u+count_lines(raw+file->start,length);
+}
 U32 pp_col(void){
     U32 col=1;
     if(diag_file<nfile){

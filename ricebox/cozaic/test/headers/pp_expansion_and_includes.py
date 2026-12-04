@@ -164,6 +164,18 @@ full_pp('long-disable-chain', {'unit.c':chain+b'#define A249 A50\nA0 A1 A249\n'}
 deep = b'#define INTEGER (1)\n#if '+b'('*64+b'INTEGER'+b')'*64+b'\nselected\n#endif\n'
 full_pp('condition-with-nested-replacement', {'unit.c':deep})
 
+# Fill the table with equal-length names sharing a prefix. Removing a
+# binding must preserve later definitions, including empty replacements.
+mutation = [f'#define LOOKUP_{i:03d} {i}' if i%5 else f'#define LOOKUP_{i:03d}'
+            for i in range(256)]
+for i in (0, 255, 1, 128, 63, 127, 64, 65, 254, 5):
+    name = f'LOOKUP_{i:03d}'
+    mutation += [f'#undef {name}', f'#ifdef {name}', '#error deleted macro stayed live', '#endif',
+                 f'#undef {name}', f'#define {name} {i+1000}', f'{name} LOOKUP_192 LOOKUP_190']
+for i in range(256):
+    mutation.append(f'LOOKUP_{i:03d}')
+full_pp('macro-index-at-capacity', {'unit.c': ('\n'.join(mutation)+'\n').encode()})
+
 pins = {
     'stdint.h':'b6e77f1611e56cf499233172cab8bc09c0f7d937f3daa5ad552e1712fc6663e5',
     'bits/alltypes.h':'a8990c268ef62ec2e6963e757a0efad856ed4fd3611f6c28e7df17962697cc4c',
@@ -235,6 +247,18 @@ L(
 ''', 'nest.h':b'#line 800 "inside.h"\n__LINE__ __FILE__\n'}
 full_pp('presumed-locations', line_files, configure=True,
         locations=((b'"virtual.c"', 'unit.c', 5, 5), (b'"inside.h"', 'nest.h', 2, 10)))
+
+# Argument expansion sees the two argument positions before the
+# replacement's __LINE__, so the main file is queried out of order.
+# Surviving CRLFs and splices contribute separately to its physical line.
+for label, newline in [('lf', b'\n'), ('crlf', b'\r\n')]:
+    start = b'#define AT(a,b) a __LINE__ b __LINE__\n#include "nest.h"\n#line 400 "virtual.c"\n'
+    start = start.replace(b'\n', newline)
+    padding = (b'/* physically continued ??/'+newline+b'comment */'+newline)*290
+    source = (start+padding+b'AT(__LINE__, __LINE__)'+newline+
+              b'__LI??/'+newline+b'NE__ __FILE__'+newline)
+    full_pp(f'presumed-index-{label}', {'unit.c': source, 'nest.h': line_files['nest.h']},
+            configure=True)
 
 project = {
     'a.c': b'#define ANS local/entry.h\n#define RAW(x) #x\n#define Q(x) RAW(x)\n'
