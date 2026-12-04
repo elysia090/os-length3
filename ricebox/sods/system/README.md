@@ -1,8 +1,8 @@
 # Sods system execution
 
 The executable entry is `runLinux` in `linux.mjs`. It accepts one
-authenticated amd64 Linux release and runs it on the historical Sods C
-CPU/MMU/device implementation and its C-to-Wasm instruction emitter. Both
+authenticated amd64 Linux release and runs it on the Sods C CPU/MMU/device
+implementation and its C-to-Wasm instruction emitter. Both
 Node and the browser Worker run the same code and do not provide Linux
 syscalls to the guest. Sods does not choose a distribution, install an OCI
 runner, or own a terminal client.
@@ -120,3 +120,51 @@ then creates an unpredictable command challenge. Both hosts must
 consume every transmitted byte, print the challenge response, and
 return the observed shell exit status of 37. This does not test
 terminal UI, resize, signal forwarding or durable workspace.
+
+## Durable workspace through a Linux block device
+
+The optional disk argument is an exclusive physical-volume lease, not a
+filesystem path or a guest syscall handler. It consists of an identity (four
+unsigned 64-bit BigInts), a fresh supervisor generation (a nonzero unsigned
+64-bit BigInt), and a volume with a fixed sector-aligned byte extent and
+read(offset, bytes), write(offset, bytes), flush(), and close(). The owner must
+keep the extent and lease stable until close. Read returns exactly the requested
+bytes; writes and flushes resolve only on successful completion. An outstanding
+operation finishes before ownership can be released, including on cancellation.
+
+The C machine alone admits the request and chooses its DMA ranges; the host
+performs that one operation and returns its ticket. Linux owns partitioning,
+filesystems, journaling and the meaning of fsync. A failed or short host
+operation is a Linux block I/O error. Without a lease there is no block MMIO
+page or ACPI device. The concrete profile has one virtio-mmio block device at
+0x38000000 and legacy IRQ 11; there is no network or generic PCI fallback.
+
+The conformance fixture uses the same unchanged Debian bzImage and an amd64
+C toolchain for a small test PID 1 (not a production init). Supply the named raw modules from the Debian 6.12.117-1
+amd64 installer udebs: ext4-modules for crc16/jbd2/mbcache/ext4,
+crypto-modules for crc32c_generic, plus that release's virtio_mmio and
+virtio_blk. Uncompress the .ko.xz files with xz -dc, without rewriting or
+stripping the module. All seven raw SHA-256 digests are checked. Use
+mke2fs with its default ext4 metadata checksums enabled.
+
+    system=ricebox/sods/system
+    make -C "$system/machine/vm" check wasm WASM_CC=/path/to/sdk/bin/clang
+    vm="$system/machine/vm/build/vm.wasm"
+    node "$system/test/volume/contract.mjs" DEBIAN_BZIMAGE "$vm"
+    python3 "$system/test/volume/stage.py" DEBIAN_BZIMAGE "$vm" \
+      FRESH_MODULES/compiler.object EXACT_DEBIAN_MODULE_DIR FRESH_VOLUME \
+      --vm-pin cc829b96da86bb54b8e593d6113a61ea5a2b524fe61eb8b4f273098336654731
+    node "$system/test/volume/replay.mjs" FRESH_VOLUME /path/to/chromium
+    node "$system/test/volume/replay.mjs" FRESH_VOLUME --fail-flush-only
+
+Node runs each boot in a fresh process with separate open/close lifetimes.
+Chromium runs each boot in a fresh dedicated Worker with separate OPFS sync
+access handles; the seed is copied only once. Guest Linux actually mounts ext4
+and fsyncs the data and containing directory; the test requires successful
+guest-originated host flushes. The second kernel must mount the existing
+image and read the exact random bytes written by the first. The guarantee here
+is process/Worker teardown and reopen, not a browser process restart,
+crash or power-loss guarantee. The negative run uses a separate fresh file
+and fails backing flushes only after Linux mounted it: the guest must observe
+EIO from its durability request and not print success. No Prompt/Muk
+integration is implied.

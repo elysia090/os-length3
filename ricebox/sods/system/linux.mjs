@@ -3,18 +3,22 @@
 // unchanged C CPU/MMU table owner and the matching C Wasm emitter.
 import {openArtifact} from './artifact.mjs';
 import {runMachine} from './execution/machine-runtime.mjs';
+import {BlockDevice} from './execution/block-device.mjs';
 import {waitForClock} from './execution/idle-clock.mjs';
 
 export async function runLinux(releaseUrl, releaseSha256, {
-  signal, onConsole = () => {}, readConsoleByte, shouldClose = () => false,
+  signal, disk, onConsole = () => {}, readConsoleByte, shouldClose = () => false,
 } = {}) {
   if (readConsoleByte !== undefined && typeof readConsoleByte !== 'function')
     throw new TypeError('Console input must be an explicit byte source');
-  const artifact = await openArtifact(releaseUrl, releaseSha256, signal);
+  const block = disk === undefined ? undefined : new BlockDevice(disk);
+  let artifact;
   try {
+    artifact = await openArtifact(releaseUrl, releaseSha256, signal);
     const m = artifact.manifest, o = m.objects;
+    if (block && BigInt(m.ramBytes) > block.address) throw new RangeError('block MMIO overlaps guest RAM');
     // The boot header must be authentic BEFORE either Wasm module is loaded.
-    // Subsequent kernel and disk extents authenticate on demand.
+    // Later immutable boot extents authenticate on demand; disk is a separate lease.
     const header = await artifact.read('kernel', 0, 4096);
     const [vm, compiler] = await Promise.all(['vm', 'compiler'].map(name => artifact.read(name, 0, o[name].bytes)));
     signal?.throwIfAborted();
@@ -34,6 +38,7 @@ export async function runLinux(releaseUrl, releaseSha256, {
       ({2: 'kernel', 3: 'initramfs', 5: 'system'})[kind], at, length);
     return await runMachine(read, vm, compiler, readExtent, {
       extended: true, keepAlive: true, warmCuts: 64,
+      block, generation: block?.generation,
       immutableImage: o.system ? {address: '0x30000000', bytes: o.system.bytes} : undefined,
       bootEntropy: crypto.getRandomValues(new Uint8Array(64)),
       idleWait: event => waitForClock({...event, signal}),
@@ -41,6 +46,7 @@ export async function runLinux(releaseUrl, releaseSha256, {
       onConsole, readInput: readConsoleByte, shouldClose: () => Boolean(signal?.aborted) || shouldClose(),
     });
   } finally {
-    artifact.close();
+    artifact?.close();
+    await block?.close();
   }
 }

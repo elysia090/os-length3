@@ -62,7 +62,8 @@ int vm_boot_set_entropy(vm_boot *boot,const pl_u8 *bytes,pl_u32 length);
  * extent and zeroes only its final padding. Never reconstruct the whole image.
  * Unmapped physical addresses fail, rather than masquerading as zero RAM.
  * The direct-entry platform exposes erased (0xff) reserved ROM in the range
- * [0xc0000,0x100000), with no SMBIOS/ACPI/MP/option-ROM tables or BIOS service.
+ * [0xc0000,0x100000). A declared block is described on one ROM page; there
+ * are no BIOS services, SMBIOS, MP or option-ROM tables.
  * Writes to admitted ROM are discarded by physical memory, not guest #PF.
  * The VGA/device window 0xa0000..0xc0000 remains unassigned. Neither region is
  * RAM in E820. ROM is reconstructible immutable machine state, not dirty COW.

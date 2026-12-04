@@ -1,5 +1,6 @@
 #include <vm/boot.h>
 #include "memory-internal.h"
+#include "boot-acpi.h"
 #include <stddef.h>
 
 enum { PARAMS = 0x1000, COMMAND = 0x2000, GDT = 0x3000,
@@ -102,6 +103,8 @@ int vm_boot_page(vm_boot *boot, pl_u64 address, pl_u8 *target,
         /* Erased ROM is this direct-entry machine's explicit firmware policy,
          * not a value inferred from E820 or a missing artifact/cache page. */
         for (pl_u32 i = 0u; i < 4096u; ++i) target[i] = 0xffu;
+        if(address==VM_BOOT_ACPI_ROM&&boot->device_bytes)
+            vm_boot_block_firmware(target,(pl_u32)boot->device_address);
         *source = (vm_boot_source){0u,0u,VM_BOOT_ROM};
         return VM_BOOT_ROM;
     }
@@ -121,8 +124,10 @@ int vm_boot_page(vm_boot *boot, pl_u64 address, pl_u8 *target,
     for (pl_u32 i = 0u; i < 4096u; ++i) target[i] = 0u;
     if (address == PARAMS) {
         for (pl_u32 i = 0x1f1u; i < boot->header_end; ++i) target[i] = boot->header[i];
+        if(boot->device_bytes)vm_memory_store(target+0x70u,VM_BOOT_ACPI_ROM,8u);
         target[0x210u] = 0xffu; /* Unregistered loader; no real-mode setup. */
-        target[0x1e8u] = (pl_u8)(3u+!!boot->image_bytes+!!boot->device_bytes);
+        const pl_u32 acpi=!!boot->device_bytes;
+        target[0x1e8u] = (pl_u8)(3u+!!boot->image_bytes+2u*acpi);
         vm_memory_store(target + 0x214u, boot->kernel_address, 4u);
         vm_memory_store(target + 0x218u, boot->initramfs_address, 4u);
         vm_memory_store(target + 0x21cu, boot->initramfs_bytes, 4u);
@@ -134,12 +139,16 @@ int vm_boot_page(vm_boot *boot, pl_u64 address, pl_u8 *target,
         vm_memory_store(target + 0x23cu, 0u, 4u);
         vm_memory_store(target + 0x240u, 0u, 8u);
         vm_memory_store(target + 0x250u, boot->entropy_stage?ENTROPY:0u, 8u);
-        e820(target, 0u, 0u, 0xa0000u, 1u);
-        e820(target, 1u, 0xa0000u, 0x60000u, 2u);
-        e820(target, 2u, 0x100000u, boot->ram_bytes - 0x100000u, 1u);
-        if (boot->image_bytes)
-            e820(target, 3u, boot->image_address, (boot->image_bytes + 4095u) & ~4095ull, 2u);
-        if(boot->device_bytes)e820(target,3u+!!boot->image_bytes,boot->device_address,boot->device_bytes,2u);
+        pl_u32 row=0u;
+        e820(target,row++,0u,acpi?VM_BOOT_ACPI_FACS:0xa0000u,1u);
+        if(acpi)e820(target,row++,VM_BOOT_ACPI_FACS,4096u,4u); // ACPI NVS.
+        e820(target,row++,0xa0000u,0x60000u,2u);
+        e820(target,row++,0x100000u,boot->ram_bytes-0x100000u,1u);
+        if(boot->image_bytes)
+            e820(target,row++,boot->image_address,(boot->image_bytes+4095u)&~4095ull,2u);
+        if(boot->device_bytes)e820(target,row,boot->device_address,boot->device_bytes,2u);
+    } else if(address==VM_BOOT_ACPI_FACS&&boot->device_bytes) {
+        vm_boot_block_facs(target);
     } else if(address==ENTROPY&&boot->entropy_stage==1u){
         vm_memory_store(target+8u,9u,4u); // Standard x86 SETUP_RNG_SEED.
         vm_memory_store(target+12u,sizeof boot->entropy,4u);

@@ -8,16 +8,18 @@ static pl_u64 ticks(pl_u64 ns)
 }
 static pl_u32 periodic(const vm_pit_channel *c)
 { return (c->mode & 3u) == 2u; }
+static pl_u32 strobe(const vm_pit_channel *c) { return c->mode==4u; }
 static pl_u32 advance(vm_pit_channel *c, pl_u64 tick)
 {
     pl_u64 delta = tick - c->anchor;
     pl_u32 rising = 0u;
     if (delta && ((c->pending && (!c->loaded || !periodic(c))) || c->restart)) {
+        rising=strobe(c)&&c->loaded&&c->elapsed==c->count;
         c->count = c->reload; c->elapsed = 0u; c->pending = 0u; c->loaded = 1u;
         c->restart = 0u;
         --delta; /* The loading pulse does not decrement the counter. */
     }
-    if (c->loaded && c->gate && (periodic(c) || !c->write_high)) {
+    if (c->loaded && c->gate && (periodic(c) || strobe(c) || !c->write_high)) {
         if (periodic(c)) {
             pl_u64 remaining = c->count - c->elapsed;
             if (delta >= remaining) {
@@ -25,7 +27,12 @@ static pl_u32 advance(vm_pit_channel *c, pl_u64 tick)
                 if (c->pending) { c->count = c->reload; c->pending = 0u; }
                 c->elapsed = delta % c->count;
             } else c->elapsed += delta;
-        } else c->elapsed += delta;
+        } else {
+            /* Mode 4 has one low pulse at terminal count, then rises on
+             * the next tick. Coarse samples cannot drop that IRQ edge. */
+            rising |= strobe(c)&&c->elapsed<=c->count&&c->elapsed+delta>c->count;
+            c->elapsed += delta;
+        }
     }
     c->anchor = tick;
     return rising;
@@ -34,6 +41,7 @@ static pl_u16 count(const vm_pit_channel *c)
 { return (pl_u16)(c->count - (pl_u32)(c->elapsed & 65535u)); }
 static pl_u32 out(const vm_pit_channel *c)
 {
+    if (strobe(c)) return !c->loaded || c->elapsed!=c->count;
     if (periodic(c)) return !c->loaded || !c->gate || c->restart || c->elapsed != c->count - 1u;
     return c->loaded && !c->write_high && !c->pending && c->elapsed >= c->count;
 }
@@ -66,7 +74,8 @@ int vm_pit_accepts(pl_u32 port, pl_u32 write, pl_u32 value)
     if (port != 0x43u || !write) return 0;
     if (value >> 6u == 3u) return !(value & 1u);
     return !(value & 0x30u) || (!(value & 1u)
-        && (((value >> 1u) & 7u) == 0u || ((value >> 1u) & 3u) == 2u));
+        && (((value >> 1u) & 7u) == 0u || ((value >> 1u) & 3u) == 2u
+            || (value>>6u==0u&&((value>>1u)&7u)==4u)));
 }
 int vm_pit_can_advance(const vm_pit *pit, pl_u64 ns)
 {
@@ -87,14 +96,16 @@ int vm_pit_next_irq(const vm_pit *pit,pl_u64 *ns)
 {
     if(!pit || !ns)return 0;
     const vm_pit_channel *c=&pit->channel[0];
-    if(!c->gate || (!periodic(c) && c->write_high))return 0;
+    if(!c->gate || (!periodic(c) && !strobe(c) && c->write_high))return 0;
     pl_u64 pulses;
     if((c->pending && (!c->loaded || !periodic(c))) || c->restart){
         if(!c->reload)return 0;
-        pulses=(pl_u64)c->reload+1u; /* Loading pulse, then the full count. */
+        pulses=strobe(c)&&c->loaded&&c->elapsed==c->count?1u:
+            (pl_u64)c->reload+1u+strobe(c);
     }else{
-        if(!c->loaded || !c->count || c->elapsed>=c->count)return 0;
-        pulses=c->count-c->elapsed;
+        const pl_u64 edge=(pl_u64)c->count+strobe(c);
+        if(!c->loaded || !c->count || c->elapsed>=edge)return 0;
+        pulses=edge-c->elapsed;
     }
     if(c->anchor>~0ull-pulses)return 0;
     return vm_tick_deadline(c->anchor+pulses,VM_PIT_FREQUENCY,0u,ns);

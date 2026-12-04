@@ -13,7 +13,8 @@ typedef struct {
 } vm_pit_channel;
 typedef struct { vm_pit_channel channel[3]; pl_u8 speaker, irq_level; } vm_pit;
 /* Binary modes 0 and 2 (including mode-6 encoding), all three channels;
- * channel 0 OUT drives the PC PIC IRQ0. No audio backend.
+ * and binary mode 4 on fixed-high GATE channel 0 (Linux clockevents).
+ * Channel 0 OUT drives PC PIC IRQ0. No audio backend.
  * Other modes/BCD, mode-2 divisor 1, command reads and wide I/O are refused.
  * Board reset has no programmed count, gate0/1 high, gate2 low; port61's
  * refresh/parity inputs are absent, not a read-triggered fabricated clock. */

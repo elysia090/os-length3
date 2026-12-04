@@ -28,7 +28,7 @@ assert.deepEqual = (a,b) => assert(JSON.stringify(a) === JSON.stringify(b),'star
 
 export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
     {extended = false,onProgress = () => {},decompression,immutableImage,warmCuts=1,
-      utcSeconds = BigInt(Math.floor(Date.now()/1000)),idleWait,onCompilerRefusal,readInput,keepAlive=false,bootEntropy,diagnostic=false,devices,onConsole=()=>{},shouldClose=()=>false,generation=9n} = {}) {
+      utcSeconds = BigInt(Math.floor(Date.now()/1000)),idleWait,onCompilerRefusal,readInput,keepAlive=false,bootEntropy,diagnostic=false,block,onConsole=()=>{},shouldClose=()=>false,generation=9n} = {}) {
   const startedAt=performance.now();
   const taskOpportunity=new MachineYield();
   assert(Number.isInteger(warmCuts) && warmCuts>=1 && warmCuts<=64,'bounded warm cut quantum');
@@ -133,8 +133,10 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
   }
   if (immutableImage)
     assert.equal(vm.vm_boot_image(BigInt(immutableImage.address),BigInt(immutableImage.bytes)),0);
-  if(devices){assert.equal(vm.vm_boot_devices(BigInt(devices.address),devices.volume?8192:4096),0);
-    if(devices.volume)assert.equal(vm.vm_boot_volume(BigInt(devices.volume.bytes)),0);}
+  if (block) {
+    assert(typeof vm.vm_boot_block==='function','explicit block grant requires a block-capable machine');
+    assert.equal(vm.vm_boot_block(block.address, BigInt(block.bytes)),0);
+  }
   for (let i = 0; i < 6; ++i)
     assert.equal(vm.vm_boot_project(BigInt((i + 1) * 4096),base + (i + 2) * 4096,rows),1);
   // A one-use seed is committed as bootstrap RAM before execution, never
@@ -170,7 +172,7 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
   assert.equal(vm.vm_bind_state(base),0); assert.equal(vm.vm_bind_segments(segments),0);
   assert.equal(vm.vm_source_versions_start(versionOffset,versionCount,machineGeneration),0);
   assert.equal(vm.vm_rtc_start(port,machineGeneration,utcSeconds),0);
-  if(devices)await devices.attach({vm,memory,scratch:input+12288,generation:machineGeneration});
+  if (block) block.attach({vm,memory,scratch:input+12288,generation:machineGeneration});
   // No A/D warmup, candidate RIP list or native prefix modules. C vm_code
   // projects the current translation. This single-owner Worker pins RAM,
   // directory and CPU context across async engine compilation/admission.
@@ -503,14 +505,13 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
     }
     // C drains asynchronous architectural events before source projection;
     // a pending IRQ has priority over a fault while fetching the next opcode.
-    if(devices)await devices.poll();
     const interrupted=rip();let boundary=vm.vm_boundary(port,machineGeneration);
     for(let waits=0;boundary===2n && waits<8192;++waits){
       const start=performance.now(),supplied=await supplyPhysical();supplyMs+=performance.now()-start;
       if(!supplied)return {...resourceGate,entry:`0x${interrupted.toString(16)}`};
       boundary=vm.vm_boundary(port,machineGeneration);
     }
-    if(boundary===42n||boundary===50n){assert(devices,'explicit device transport');await devices.handle(boundary);return null;}
+    if (boundary === 50n) {assert(block, 'explicit block lease'); await block.handle(boundary); return null;}
     if(boundary){
       assert.equal(vm.vm_completed(),0);assert.equal(vm.vm_source_retired(),0n);
       assert.equal(view.getBigUint64(base+1128,true),BigInt(retired));
@@ -725,9 +726,9 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
         continue;
       }
       ++stalled;
-      if(result===42n||result===50n){
+      if (result === 50n){
         retired+=progress.retired;trace.append(entry,progress.retired,rip(),result,view,base);
-        assert(devices,'explicit device transport');await devices.handle(result);return null;
+        assert(block, 'explicit block lease'); await block.handle(result); return null;
       }
       if(result===34n){
         // Internal C FERR/IRQ ownership, not a host floating-point exception
@@ -739,7 +740,7 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
           if(!supplied)return {...resourceGate,entry:`0x${rip().toString(16)}`};
           boundary=vm.vm_boundary(port,generation);
         }
-        if(boundary===42n||boundary===50n){assert(devices,'explicit device transport');await devices.handle(boundary);return null;}
+        if (boundary === 50n) {assert(block, 'explicit block lease'); await block.handle(boundary); return null;}
         if(boundary===1n){++externalInterrupts;return null;}
         if(!boundary)return {kind:'floating-wait',result:'34',entry:`0x${rip().toString(16)}`,
           awaiting:'guest interrupt enable/controller/handler; no fabricated #MF or retirement'};
@@ -1002,10 +1003,7 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
     throw error;
   } finally {
     taskOpportunity.close();
-    try { if(devices)await devices.close(); }
-    finally {
-      for (const slot of installedSlots.keys()) table.set(slot,null);
-      prepared.close();engines.close(); cc.compiler_close(); vm.vm_close();
-    }
+    for (const slot of installedSlots.keys()) table.set(slot,null);
+    prepared.close();engines.close(); cc.compiler_close(); vm.vm_close();
   }
 }

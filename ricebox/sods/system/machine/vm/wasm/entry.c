@@ -177,6 +177,7 @@ static vm_uart uart;
 static pl_u64 input_sequence;
 static pl_u32 input_byte;
 static vm_post post;
+static vm_acpi_fixed acpi_fixed;
 static vm_console console_owner;
 static vm_network network;
 static vm_block workspace;
@@ -241,6 +242,7 @@ void vm_close(void)
     workspace=(vm_block){0};boot_volume_bytes=0u;
     input_sequence=0u;input_byte=0u;
     post=(vm_post){0};
+    acpi_fixed=(vm_acpi_fixed){0};
     vm_source_banks_open(&source_banks,0u,vm_slot_min());
     source_versions=(vm_source_versions){0};
     vm_supply_reset(&supply);
@@ -299,14 +301,11 @@ int vm_boot_image(pl_u64 address, pl_u64 bytes)
     if (resident.generation || boot_projected) return -1;
     return vm_boot_attach_image(&boot,address,bytes);
 }
-int vm_boot_devices(pl_u64 address,pl_u32 bytes)
+int vm_boot_block(pl_u64 address,pl_u64 bytes)
 {
-    if(resident.generation||boot_projected)return -1;
-    return vm_boot_attach_devices(&boot,address,bytes);
-}
-int vm_boot_volume(pl_u64 bytes)
-{
-    if(resident.generation||boot_projected||boot.device_bytes!=8192u||!bytes||(bytes&511u))return -1;
+    if(resident.generation||boot_projected||boot.device_bytes||!bytes||(bytes&511u)
+        ||!boot.header||vm_memory_load(boot.header+0x206u,2u)<0x20eu
+        ||vm_boot_attach_devices(&boot,address,4096u))return -1;
     boot_volume_bytes=bytes;return 0;
 }
 int vm_boot_entropy(pl_u32 bytes,pl_u32 length)
@@ -384,9 +383,10 @@ int vm_open(pl_u32 base, pl_u32 bytes, pl_u32 reserved,
     resident.device_transfer=device_bus;
     arena_base = base;
     boot = prepared_boot; boot_header = header; boot_header_bytes = header_bytes; boot_command = command;
-    if(boot.device_bytes){const pl_u8 mac[6]={2u,0x6cu,0x33u,0u,0u,1u};
-        if(vm_network_open(&network,boot.device_address,mac))return -1;}
-    if(boot.device_bytes==8192u&&(!volume_bytes||vm_block_open(&workspace,boot.device_address+4096u,volume_bytes)))return -1;
+    if(boot.device_bytes){
+        if(!volume_bytes||vm_block_open(&workspace,boot.device_address,volume_bytes))return -1;
+        acpi_fixed.wired=1u;
+    }
     return 0;
 }
 
@@ -1068,9 +1068,9 @@ machine_result vm_io(pl_u32 port, pl_u32 coordinate, pl_u32 transfer, pl_u64 val
         return memory_result(port,checked);}
     machine_result result = mode==MACHINE_IO_CHECKED?vm_io_checked_transfer(&io_admission,&resident,port-arena_base,
         (const machine_state *)(uintptr_t)state_offset,(const machine_segments *)(uintptr_t)segments_offset,
-        &clock_owner,&pit,&pic,&rtc,&uart,&console_owner,&post,coordinate,transfer,value):vm_io_transfer(&resident,port - arena_base,
+        &clock_owner,&pit,&pic,&rtc,&uart,&console_owner,&post,&acpi_fixed,coordinate,transfer,value):vm_io_transfer(&resident,port - arena_base,
         (const machine_state *)(uintptr_t)state_offset,(const machine_segments *)(uintptr_t)segments_offset,
-        &clock_owner,&pit,&pic,&rtc,&uart,&console_owner,&post,coordinate,transfer,value);
+        &clock_owner,&pit,&pic,&rtc,&uart,&console_owner,&post,&acpi_fixed,coordinate,transfer,value);
     if (resident.write_touched) execution.generation = 0u;
     return result == machine_result_make(MACHINE_RESULT_BARRIER,MACHINE_BARRIER_CLOCK)
         || result == machine_result_make(MACHINE_RESULT_BARRIER,MACHINE_BARRIER_CONSOLE)

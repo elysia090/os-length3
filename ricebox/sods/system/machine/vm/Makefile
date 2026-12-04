@@ -12,8 +12,7 @@ WASM_FLAGS += -flto
 WASM_FLAGS += -Wl,--export=vm_boot_prepare,--export=vm_boot_project,--export=vm_boot_initial_state
 WASM_FLAGS += -Wl,--export=vm_boot_image
 WASM_FLAGS += -Wl,--export=vm_boot_entropy
-WASM_FLAGS += -Wl,--export=vm_boot_devices
-WASM_FLAGS += -Wl,--export=vm_boot_volume,--export=vm_block_grant,--export=vm_block_request,--export=vm_block_offset,--export=vm_block_extent,--export=vm_block_payload,--export=vm_block_reply
+WASM_FLAGS += -Wl,--export=vm_boot_block,--export=vm_block_grant,--export=vm_block_request,--export=vm_block_offset,--export=vm_block_extent,--export=vm_block_payload,--export=vm_block_reply
 WASM_FLAGS += -Wl,--export=vm_device_profile
 WASM_FLAGS += -Wl,--export=vm_network_grant_bytes,--export=vm_network_ticket_bytes,--export=vm_network_grant,--export=vm_network_revoke_grant
 WASM_FLAGS += -Wl,--export=vm_network_transmit,--export=vm_network_transmit_address,--export=vm_network_transmit_commit,--export=vm_network_receive_frame
@@ -59,6 +58,7 @@ SOURCES := wasm/entry.c \
   core/resource.c \
   core/memory.c \
   core/mmu.c \
+  core/boot-acpi.c \
   core/boot.c \
   core/supply.c \
   core/execution.c \
@@ -110,6 +110,7 @@ HEADERS := ../artifact/include/artifact/index.h \
   ../support/include/support/checked.h \
   ../support/include/support/sha256.h \
   ../support/include/support/types.h \
+  ../vm/core/boot-acpi.h \
   ../vm/core/clock-internal.h \
   ../vm/core/memory-internal.h \
   ../vm/core/segments-internal.h \

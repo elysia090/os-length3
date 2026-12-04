@@ -72,11 +72,12 @@ def main():
     parser.add_argument("emitter", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--amd64-cc", default="cc")
+    parser.add_argument("--vm-pin", default="cc829b96da86bb54b8e593d6113a61ea5a2b524fe61eb8b4f273098336654731")
     parser.add_argument("--tty", action="store_true")
     args = parser.parse_args()
 
     kernel = exact(args.kernel, "14159c607ad9762133db41e479dafecde1d6a5fe715a8d65d292a3262e4b6bed")
-    vm = exact(args.vm, "2a59f76172e72fca6677145f94a7084ed0444f056ef0e4c962275da0914ab9ff")
+    vm = exact(args.vm, args.vm_pin)
     emitter = exact(args.emitter, "263e444dc64d0cd93a52a9413e1046e9379ae5ad8a7900c87129b8289849e565")
     with args.rootfs.open("rb") as root:
         if hashlib.file_digest(root, "sha256").hexdigest() != (
