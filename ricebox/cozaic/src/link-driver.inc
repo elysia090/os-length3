@@ -10,6 +10,14 @@ static bool one_of(const char *arg,const char *const *options,size_t count) {
     for(size_t i=0;i<count;i++)if(strcmp(arg,options[i])==0)return true;
     return false;
 }
+/* A runpath is a loader search list, not a file that Cozaic opens.
+ * Keep it literal: neither a switch nor an ld response-file operand. */
+static bool runpath_ok(const char *value) {
+    if(!*value||strlen(value)>=PATH_CAP||*value=='-'||*value=='@')return false;
+    for(const unsigned char *p=(const unsigned char *)value;*p;++p)
+        if(*p<32||*p==127)return false;
+    return true;
+}
 static bool run_link_tool(char **args) {
     pid_t child=fork();
     if(child<0)return syserr("start link tool",args[0]);
@@ -93,7 +101,8 @@ static int link_driver(int argc,char **argv,bool archive) {
             args[next++]=argv[i];
         }else if(!archive&&one_of(arg,keyed,sizeof keyed/sizeof *keyed)){
             args[next++]=argv[i];
-            if(++i==argc||!path_ok(argv[i]))error="link option requires a value";
+            if(++i==argc||!(strcmp(arg,"-rpath")==0?runpath_ok(argv[i]):path_ok(argv[i])))
+                error="link option requires a valid value";
             else args[next++]=argv[i];
         }else if(!archive&&(one_of(arg,flags,sizeof flags/sizeof *flags)||
                            (strncmp(arg,"--sysroot=",10)==0&&path_ok(arg+10)))){

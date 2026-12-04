@@ -236,6 +236,11 @@ for model in list(models)[:3]:
 compile_object('tls-definition.c', 'tls-default')
 assert (results / 'tls-default.o').read_bytes() == (results / 'tls-definition-global-dynamic.o').read_bytes()
 
+# A loader search list may end in a directory spelling, not a file leaf.
+runpath = '$ORIGIN/../lib:$ORIGIN/'
+link('runpath.so', ['floating-definition'], flags=('-shared', '-rpath', runpath))
+assert f'[{runpath}]'.encode() in run([readelf, '-dW', 'runpath.so'])[0]
+
 link('aggregate-linked.o', ['aggregate-caller', 'aggregate-definition'], flags=('-r',))
 static_executable('relocatable-consumer', ['aggregate-linked.o'])
 
