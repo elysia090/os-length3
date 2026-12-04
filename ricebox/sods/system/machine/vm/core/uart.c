@@ -1,8 +1,6 @@
 #include <vm/uart.h>
 void vm_uart_reset(vm_uart *uart)
 { if(uart){*uart=(vm_uart){0};uart->divisor=12u;uart->mcr=8u;} }
-int vm_uart_accepts(pl_u32 coordinate)
-{ return coordinate>=0x3f8u && coordinate<=0x3ffu; }
 static pl_u32 trigger(const vm_uart *uart)
 { const pl_u8 levels[]={1u,4u,8u,14u};return levels[uart->fcr>>6u]; }
 static pl_u64 timeout_interval(const vm_uart *uart)
@@ -62,10 +60,10 @@ int vm_uart_receive(vm_uart *uart,pl_u64 now,pl_u32 byte)
     if(uart->count>=(uart->fcr&1u?16u:1u))return 0;
     receive(uart,now,(pl_u8)byte);return 1;
 }
-int vm_uart_transfer(vm_uart *uart,pl_u64 now,pl_u32 coordinate,pl_u32 write,pl_u32 *value)
+int vm_uart_transfer(vm_uart *uart,pl_u64 now,pl_u32 rank,pl_u32 write,pl_u32 *value)
 {
-    if(!uart || !value || !vm_uart_accepts(coordinate) || write>1u || (write && *value>255u))return -1;
-    pl_u32 rank=coordinate-0x3f8u,byte=*value;
+    if(!uart || !value || rank>7u || write>1u || (write && *value>255u))return -1;
+    pl_u32 byte=*value;
     if(write && rank==3u && (byte&64u))return -1; /* Break-line transport is not owned yet. */
     /* Transmission is not a successful no-op. The caller must supply an
      * external sink before either the device or guest instruction commits. */

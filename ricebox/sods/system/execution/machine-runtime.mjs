@@ -28,7 +28,7 @@ assert.deepEqual = (a,b) => assert(JSON.stringify(a) === JSON.stringify(b),'star
 
 export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
     {extended = false,onProgress = () => {},decompression,immutableImage,warmCuts=1,
-      utcSeconds = BigInt(Math.floor(Date.now()/1000)),idleWait,onCompilerRefusal,readInput,keepAlive=false,bootEntropy,diagnostic=false,block,onConsole=()=>{},shouldClose=()=>false,generation=9n} = {}) {
+      utcSeconds = BigInt(Math.floor(Date.now()/1000)),idleWait,onCompilerRefusal,readInput,keepAlive=false,bootEntropy,diagnostic=false,block,controlPort,onConsole=()=>{},beforeConsoleByte,shouldClose=()=>false,generation=9n} = {}) {
   const startedAt=performance.now();
   const taskOpportunity=new MachineYield();
   assert(Number.isInteger(warmCuts) && warmCuts>=1 && warmCuts<=64,'bounded warm cut quantum');
@@ -131,6 +131,10 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
     assert.equal(vm.vm_boot_entropy(seedOffset,64),0);
     data.fill(0,seedOffset,input);bootEntropy.fill(0);
   }
+  if (controlPort) {
+    assert(typeof vm.vm_boot_control_uart === 'function', 'Explicit control UART requires a capable machine');
+    assert.equal(vm.vm_boot_control_uart(), 0);
+  }
   if (immutableImage)
     assert.equal(vm.vm_boot_image(BigInt(immutableImage.address),BigInt(immutableImage.bytes)),0);
   if (block) {
@@ -213,7 +217,8 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
   const relocationTrace = [];
   let cold = data, report = view;
   let compilerOutputWitness=new CompilerOutput(cold,compilerOutput,65536,compilerReport,memory);
-  let compilerEpoch=1,inputSequence=0n;
+  let compilerEpoch=1;
+  const inputSequence = [0n, 0n];
   const compilerReplacements=[];
   const rip = () => view.getBigUint64(base + 384,true);
   function sourceIdentity(entry,limit,generation){
@@ -247,12 +252,22 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
     assert.equal(rip(),oldRip);assert.equal(view.getBigUint64(base+1128,true),oldRetired);
     compilerReplacements.push({epoch:++compilerEpoch,entry:refusal.entry,bytes:bytes.length,retired});return true;
   }
-  function receiveInput(){
-    if(typeof readInput!=='function')return;
-    for(let n=0;n<16;++n){const byte=readInput(false);if(byte===null||byte===undefined)return;
-      assert(Number.isInteger(byte)&&byte>=0&&byte<=255,'explicit console byte');
-      const accepted=vm.vm_console_receive(port,machineGeneration,inputSequence+1n,byte);
-      if(accepted===2)return;assert.equal(accepted,1);++inputSequence;readInput(true);}
+  function receiveBytes(source, line) {
+    if (!source) return;
+    for (let n = 0; n < 16; ++n) {
+      const byte = source(false);
+      if (byte === null || byte === undefined) return;
+      assert(Number.isInteger(byte) && byte >= 0 && byte <= 255, 'explicit serial byte');
+      const accepted = vm.vm_console_receive(port, machineGeneration, inputSequence[line] + 1n, byte, line);
+      if (accepted === 2) return;
+      assert.equal(accepted, 1);
+      ++inputSequence[line];
+      source(true);
+    }
+  }
+  function receiveInput() {
+    receiveBytes(readInput, 0);
+    receiveBytes(controlPort?.read, 1);
   }
   let reportedRetired=0,reportedAdmissions=0;
   function systemProfile(){
@@ -748,9 +763,19 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
         return delivered??{kind:'floating-interrupt-boundary',result:String(boundary),entry:`0x${rip().toString(16)}`};
       }
       if(result===26n){
-        assert.equal(view.getUint32(port+40,true),1);assert.equal(view.getUint32(port+44,true),0x200);
+        assert.equal(view.getUint32(port+40,true),1);
+        const line = view.getUint32(port+44,true) - 0x200;
+        assert(line === 0 || (line === 1 && controlPort), 'explicit serial output lease');
         const byte=Number(view.getBigUint64(port+8,true)),ticket=view.getBigUint64(port+32,true);
         assert(byte>=0 && byte<=255);
+        if (line === 1) {
+          assert.equal(vm.vm_console_commit(port, generation, ticket, byte, line), 1);
+          controlPort.write(Uint8Array.of(byte));
+          assert.equal(vm.vm_console_commit(port, generation, ticket, byte, line), 0);
+          continue;
+        }
+        const room = beforeConsoleByte?.();
+        if (room !== undefined) await room;
         // Reserve bounded observation capacity BEFORE transport acceptance.
         // This is a local byte sink, not a JS UART or Linux console model.
         if(consoleBytes===consoleOutput.length&&!keepAlive){
@@ -760,13 +785,13 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
             completed:progress.completed,sourceRetired:progress.retired};
         }
         assert(consoleAccepted<BigInt(Number.MAX_SAFE_INTEGER),'console observation counter exhausted');
-        assert.equal(vm.vm_console_commit(port,generation,ticket,byte),1);
+        assert.equal(vm.vm_console_commit(port,generation,ticket,byte,line),1);
         onConsole(Uint8Array.of(byte));
         // A live terminal retains a fixed window, not an ever-growing log.
         // The bounded regression still stops BEFORE accepting an excess byte.
         consoleOutput[(consoleHead+consoleBytes)%consoleOutput.length]=byte;++consoleAccepted;
         if(consoleBytes===consoleOutput.length)consoleHead=(consoleHead+1)%consoleOutput.length;else++consoleBytes;
-        assert.equal(vm.vm_console_commit(port,generation,ticket,byte),0);continue;
+        assert.equal(vm.vm_console_commit(port,generation,ticket,byte,line),0);continue;
       }
       if (result === 18n) {
         acceptClock(generation); continue;
@@ -972,7 +997,8 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
       guestMemoryCallback:'C-Wasm, not JavaScript',sourceProjection:'C-MMU borrowed page, no JS virtual-to-physical mapping',
       emittedBytes,copiedCodeBytes:0,borrowedCodeBytes,engineReuse:engines.stats(),compilerOutput:compilerOutputWitness.stats(),
       preparedCode:prepared.stats(),codeRevisionBytes:versionCount*4,
-      compilerEpoch,compilerReplacements,inputBytes:String(inputSequence),
+      compilerEpoch,compilerReplacements,inputBytes:String(inputSequence[0]),
+      ...(controlPort ? {controlInputBytes: String(inputSequence[1])} : {}),
       sourceProfile:sourceProfile(),
       warmCuts,admissionUnit:'supervisor source query/bind; C warm admissions counted separately',
       systemProfile:systemProfile(),

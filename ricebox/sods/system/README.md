@@ -153,7 +153,7 @@ mke2fs with its default ext4 metadata checksums enabled.
     node "$system/test/volume/contract.mjs" DEBIAN_BZIMAGE "$vm"
     python3 "$system/test/volume/stage.py" DEBIAN_BZIMAGE "$vm" \
       FRESH_MODULES/compiler.object EXACT_DEBIAN_MODULE_DIR FRESH_VOLUME \
-      --vm-pin cc829b96da86bb54b8e593d6113a61ea5a2b524fe61eb8b4f273098336654731
+      --vm-pin 234cec7f70edeb73cd68e3233e1ea05bec0890e47736b2951f606998b0fd3be0
     node "$system/test/volume/replay.mjs" FRESH_VOLUME /path/to/chromium
     node "$system/test/volume/replay.mjs" FRESH_VOLUME --fail-flush-only
 
@@ -168,3 +168,9 @@ crash or power-loss guarantee. The negative run uses a separate fresh file
 and fails backing flushes only after Linux mounted it: the guest must observe
 EIO from its durability request and not print success. No Prompt/Muk
 integration is implied.
+
+An explicit controlPort lends a second independent byte source and sink
+on COM2/IRQ 3. Without the loan COM2 still floats high without mutating
+state. Each direction preserves line identity and its admitted ticket.
+No output parser is in Sods. The [guest-owned Prompt protocol](../../prompt/guest/)
+is one consumer; it does not alter Linux's control of COM1 or the disk.

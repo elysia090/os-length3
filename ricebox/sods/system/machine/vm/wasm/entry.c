@@ -173,9 +173,12 @@ static vm_clock clock_owner;
 static vm_pit pit;
 static vm_pic pic;
 static vm_rtc rtc;
-static vm_uart uart;
-static pl_u64 input_sequence;
-static pl_u32 input_byte;
+static vm_uart uarts[VM_UART_LINES];
+static pl_u64 input_sequences[VM_UART_LINES];
+static pl_u32 input_bytes[VM_UART_LINES];
+static pl_u32 control_wired;
+static vm_uart *control_uart(void)
+{ return control_wired?&uarts[VM_UART_CONTROL]:NULL; }
 static vm_post post;
 static vm_acpi_fixed acpi_fixed;
 static vm_console console_owner;
@@ -237,10 +240,12 @@ void vm_close(void)
     vm_clock_close(&clock_owner); vm_pit_reset(&pit); vm_pic_reset(&pic);
     vm_console_close(&console_owner);
     vm_rtc_reset(&rtc);
-    vm_uart_reset(&uart);
+    for(pl_u32 line=0u;line<VM_UART_LINES;++line){
+        vm_uart_reset(&uarts[line]);input_sequences[line]=0u;input_bytes[line]=0u;
+    }
+    control_wired=0u;
     network=(vm_network){0};
     workspace=(vm_block){0};boot_volume_bytes=0u;
-    input_sequence=0u;input_byte=0u;
     post=(vm_post){0};
     acpi_fixed=(vm_acpi_fixed){0};
     vm_source_banks_open(&source_banks,0u,vm_slot_min());
@@ -308,6 +313,13 @@ int vm_boot_block(pl_u64 address,pl_u64 bytes)
         ||vm_boot_attach_devices(&boot,address,4096u))return -1;
     boot_volume_bytes=bytes;return 0;
 }
+/* Optional second serial line is a machine configuration, not a decoder
+ * for guest data. The supervisor lends it before projecting boot RAM. */
+int vm_boot_control_uart(void)
+{
+    if(!boot.header||resident.generation||boot_projected||control_wired)return -1;
+    control_wired=1u;return 0;
+}
 int vm_boot_entropy(pl_u32 bytes,pl_u32 length)
 {
     if(resident.generation||boot_projected||!range(bytes,length))return -1;
@@ -357,6 +369,7 @@ int vm_open(pl_u32 base, pl_u32 bytes, pl_u32 reserved,
     vm_boot prepared_boot = boot;
     pl_u32 header = boot_header, header_bytes = boot_header_bytes, command = boot_command;
     pl_u64 volume_bytes=boot_volume_bytes;
+    pl_u32 prepared_control=control_wired;
     vm_close();
     pl_u64 extent = (pl_u64)__builtin_wasm_memory_size(0) * 65536u;
     pl_u64 end = (pl_u64)base + bytes;
@@ -383,6 +396,7 @@ int vm_open(pl_u32 base, pl_u32 bytes, pl_u32 reserved,
     resident.device_transfer=device_bus;
     arena_base = base;
     boot = prepared_boot; boot_header = header; boot_header_bytes = header_bytes; boot_command = command;
+    control_wired=prepared_control;
     if(boot.device_bytes){
         if(!volume_bytes||vm_block_open(&workspace,boot.device_address,volume_bytes))return -1;
         acpi_fixed.wired=1u;
@@ -1068,9 +1082,9 @@ machine_result vm_io(pl_u32 port, pl_u32 coordinate, pl_u32 transfer, pl_u64 val
         return memory_result(port,checked);}
     machine_result result = mode==MACHINE_IO_CHECKED?vm_io_checked_transfer(&io_admission,&resident,port-arena_base,
         (const machine_state *)(uintptr_t)state_offset,(const machine_segments *)(uintptr_t)segments_offset,
-        &clock_owner,&pit,&pic,&rtc,&uart,&console_owner,&post,&acpi_fixed,coordinate,transfer,value):vm_io_transfer(&resident,port - arena_base,
+        &clock_owner,&pit,&pic,&rtc,&uarts[VM_UART_TTY],control_uart(),&console_owner,&post,&acpi_fixed,coordinate,transfer,value):vm_io_transfer(&resident,port - arena_base,
         (const machine_state *)(uintptr_t)state_offset,(const machine_segments *)(uintptr_t)segments_offset,
-        &clock_owner,&pit,&pic,&rtc,&uart,&console_owner,&post,&acpi_fixed,coordinate,transfer,value);
+        &clock_owner,&pit,&pic,&rtc,&uarts[VM_UART_TTY],control_uart(),&console_owner,&post,&acpi_fixed,coordinate,transfer,value);
     if (resident.write_touched) execution.generation = 0u;
     return result == machine_result_make(MACHINE_RESULT_BARRIER,MACHINE_BARRIER_CLOCK)
         || result == machine_result_make(MACHINE_RESULT_BARRIER,MACHINE_BARRIER_CONSOLE)
@@ -1105,13 +1119,13 @@ int vm_post_read(pl_u64 generation)
 }
 /* Supervisor-only output sink admission. An exact duplicate is not another
  * byte. The sink reserves capacity first and publishes only on return 1. */
-int vm_console_commit(pl_u32 port,pl_u64 generation,pl_u64 ticket,pl_u32 byte)
+int vm_console_commit(pl_u32 port,pl_u64 generation,pl_u64 ticket,pl_u32 byte,pl_u32 line)
 {
     if(!private_port(port) || delivery.stage || table_frontier.stage || clock_owner.stage
             || generation!=resident.generation || vm_memory_load((const pl_u8 *)(uintptr_t)port,8u)!=generation)
         return -1;
     return vm_console_reply(&console_owner,generation,port-arena_base,
-        (const machine_state *)(uintptr_t)state_offset,ticket,byte);
+        (const machine_state *)(uintptr_t)state_offset,ticket,byte,line);
 }
 /* Clock delivery is independent of guest IN/OUT/RDTSC. No emitted function
  * imports this supervisor API. A completed quantum frontier can sample time;
@@ -1146,7 +1160,10 @@ machine_result vm_idle_clock(pl_u32 port,pl_u64 generation)
     pl_u64 next=0u,candidate;int found=0;
     if(vm_pic_can_irq(&pic,0u) && vm_pit_next_irq(&pit,&candidate)){next=candidate;found=1;}
     if(vm_pic_can_irq(&pic,8u) && vm_rtc_next_irq(&rtc,&candidate) && (!found || candidate<next)){next=candidate;found=1;}
-    if(vm_pic_can_irq(&pic,4u) && vm_uart_next_irq(&uart,&candidate) && (!found || candidate<next)){next=candidate;found=1;}
+    if(vm_pic_can_irq(&pic,VM_UART_TTY_IRQ)&&vm_uart_next_irq(&uarts[VM_UART_TTY],&candidate)
+            &&(!found||candidate<next)){next=candidate;found=1;}
+    if(vm_pic_can_irq(&pic,VM_UART_CONTROL_IRQ)&&vm_uart_next_irq(control_uart(),&candidate)
+            &&(!found||candidate<next)){next=candidate;found=1;}
     if(!found)return MACHINE_RESULT_HALT;
     if(next<=clock_owner.now)return MACHINE_RESULT_ENTRY_MAP;
     machine_result result=vm_clock_boundary_sample(&clock_owner,&resident,port-arena_base,state);
@@ -1168,22 +1185,31 @@ int vm_clock_commit(pl_u32 port, pl_u64 generation, pl_u64 ticket, pl_u64 nanose
     }
     if(!result){
         if(vm_pit_advance(&pit,nanoseconds,&pic))return -1;
-        vm_uart_advance(&uart,nanoseconds);vm_pic_set_irq(&pic,4u,(pl_u32)vm_uart_irq(&uart));
+        vm_uart_advance(&uarts[VM_UART_TTY],nanoseconds);
+        vm_pic_set_irq(&pic,VM_UART_TTY_IRQ,(pl_u32)vm_uart_irq(&uarts[VM_UART_TTY]));
+        if(control_wired){
+            vm_uart_advance(&uarts[VM_UART_CONTROL],nanoseconds);
+            vm_pic_set_irq(&pic,VM_UART_CONTROL_IRQ,(pl_u32)vm_uart_irq(&uarts[VM_UART_CONTROL]));
+        }
     }
     return result;
 }
 /* Supervisor transport only. Linux owns the tty and its input semantics.
  * One retained byte/sequence provides exact duplicate acknowledgement;
  * no history, host terminal parser or guest register mutation is needed. */
-int vm_console_receive(pl_u32 port,pl_u64 generation,pl_u64 sequence,pl_u32 byte)
+int vm_console_receive(pl_u32 port,pl_u64 generation,pl_u64 sequence,pl_u32 byte,pl_u32 line)
 {
-    if(!private_port(port)||generation!=resident.generation||!sequence||byte>255u
+    if(line>=VM_UART_LINES||(line==VM_UART_CONTROL&&!control_wired)
+        ||!private_port(port)||generation!=resident.generation||!sequence||byte>255u
         ||vm_memory_load((const pl_u8 *)(uintptr_t)port,8u)!=generation||execution.in_call
         ||delivery.stage||table_frontier.stage||resident.reservation.parts||clock_boundary_pending())return -1;
-    if(sequence==input_sequence)return byte==input_byte?0:-1;
-    if(input_sequence==~0ull||sequence!=input_sequence+1u)return -1;
-    int accepted=vm_uart_receive(&uart,clock_owner.now,byte);if(accepted<0)return -1;if(!accepted)return 2;
-    input_sequence=sequence;input_byte=byte;vm_pic_set_irq(&pic,4u,(pl_u32)vm_uart_irq(&uart));return 1;
+    if(sequence==input_sequences[line])return byte==input_bytes[line]?0:-1;
+    if(input_sequences[line]==~0ull||sequence!=input_sequences[line]+1u)return -1;
+    vm_uart *uart=&uarts[line];
+    int accepted=vm_uart_receive(uart,clock_owner.now,byte);if(accepted<0)return -1;if(!accepted)return 2;
+    input_sequences[line]=sequence;input_bytes[line]=byte;
+    vm_pic_set_irq(&pic,line==VM_UART_CONTROL?VM_UART_CONTROL_IRQ:VM_UART_TTY_IRQ,
+        (pl_u32)vm_uart_irq(uart));return 1;
 }
 /* Supervisor-only UTC seed. Guest code receives only the IN/OUT import;
  * it cannot re-seed, alter event generations or access a host clock. */

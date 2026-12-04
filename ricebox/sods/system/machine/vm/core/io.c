@@ -60,7 +60,7 @@ machine_result vm_io_check(vm_io_admission *a,vm_memory *physical,pl_u32 port,
 static int absent_io(pl_u32 coordinate, pl_u32 bytes)
 {
     pl_u32 base=coordinate&~7u;
-    /* Only COM1 (3F8h) is wired. The other legacy UARTs float high. */
+    /* Each unwired legacy UART floats high. */
     if(base==0x2e8u||base==0x2f8u||base==0x3e8u)
         return coordinate+bytes<=base+8u;
     /* The PCI address dword and naturally aligned data lanes. There is no
@@ -79,7 +79,7 @@ static int absent_io(pl_u32 coordinate, pl_u32 bytes)
 }
 static machine_result transfer(vm_memory *physical, pl_u32 port,
     const machine_state *state, const machine_segments *segments,
-    vm_clock *clock, vm_pit *pit, vm_pic *pic, vm_rtc *rtc, vm_uart *uart, vm_console *console, vm_post *post, vm_acpi_fixed *acpi,
+    vm_clock *clock, vm_pit *pit, vm_pic *pic, vm_rtc *rtc, vm_uart *uart, vm_uart *control, vm_console *console, vm_post *post, vm_acpi_fixed *acpi,
     pl_u32 coordinate, pl_u32 transfer, pl_u64 value,pl_u32 admitted)
 {
     machine_result result = context(physical,port,state,segments);
@@ -87,7 +87,11 @@ static machine_result transfer(vm_memory *physical, pl_u32 port,
     pl_u32 bytes = transfer & 255u, write = (transfer >> 8u) & 1u;
     if (!clock || !pit || coordinate > 65535u || (transfer & ~0x1ffu)
             || (bytes != 1u && bytes != 2u && bytes != 4u)) return MACHINE_RESULT_ENTRY_MAP;
-    if(vm_console_pending(console) && (coordinate!=0x3f8u || bytes!=1u || !write))
+    const pl_u32 uart_base=coordinate&~7u;
+    const pl_u32 line=uart_base==VM_UART_CONTROL_BASE?VM_UART_CONTROL:VM_UART_TTY;
+    vm_uart *serial=uart_base==VM_UART_TTY_BASE?uart:uart_base==VM_UART_CONTROL_BASE?control:NULL;
+    if(vm_console_pending(console) && (!serial || console->line!=line
+            || coordinate!=uart_base || bytes!=1u || !write))
         return MACHINE_RESULT_ENTRY_MAP;
     if(!admitted){result=permission(physical,port,state,segments,coordinate,bytes);if(result)return result;}
     pl_u32 byte = write ? (pl_u32)value & 255u : 0u;
@@ -102,19 +106,19 @@ static machine_result transfer(vm_memory *physical, pl_u32 port,
          * writes change nothing. Event enables read back; no Sx exists. */
         const int status=coordinate==VM_ACPI_PM_EVT&&(bytes==2u||bytes==4u);
         const int enable=coordinate==VM_ACPI_PM_EVT+2u&&bytes==2u;
-        const int control=coordinate==VM_ACPI_PM_CNT&&bytes==2u;
-        if(status||enable||control){
+        const int power_control=coordinate==VM_ACPI_PM_CNT&&bytes==2u;
+        if(status||enable||power_control){
             if(clock->stage)return MACHINE_RESULT_ENTRY_MAP;
             if(write) {
                 if(enable||bytes==4u)acpi->enable=(pl_u16)(enable?value:value>>16u);
             } else {
-                const pl_u64 readback=control?1u:enable?acpi->enable:bytes==4u?(pl_u64)acpi->enable<<16u:0u;
+                const pl_u64 readback=power_control?1u:enable?acpi->enable:bytes==4u?(pl_u64)acpi->enable<<16u:0u;
                 vm_memory_store(physical->bytes+port+offsetof(machine_memory_port,value),readback,8u);
             }
             return 0u;
         }
     }
-    if(absent_io(coordinate,bytes)){
+    if(!serial&&absent_io(coordinate,bytes)){
         if(clock->stage)return MACHINE_RESULT_ENTRY_MAP;
         if(!write)vm_memory_store(physical->bytes+port+offsetof(machine_memory_port,value),(1ull<<(bytes*8u))-1u,8u);
         return 0u;
@@ -123,15 +127,16 @@ static machine_result transfer(vm_memory *physical, pl_u32 port,
         if (clock->stage) return MACHINE_RESULT_ENTRY_MAP;
         post->byte = (pl_u8)byte; post->valid = 1u; return 0u;
     }
-    if(bytes==1u && uart && vm_uart_accepts(coordinate)){
-        if(clock->stage)return MACHINE_RESULT_ENTRY_MAP;
-        int transfer_result=vm_uart_transfer(uart,clock->now,coordinate,write,&byte);
+    if(serial){
+        if(bytes!=1u||clock->stage)return MACHINE_RESULT_ENTRY_MAP;
+        int transfer_result=vm_uart_transfer(serial,clock->now,coordinate-uart_base,write,&byte);
         if(transfer_result==1){
-            result=vm_console_write(console,physical,port,state,byte);
+            result=vm_console_write(console,physical,port,state,byte,line);
             if(result)return result;
-            if(vm_uart_transmit_commit(uart,byte) || vm_console_consume(console))return MACHINE_RESULT_ENTRY_MAP;
+            if(vm_uart_transmit_commit(serial,byte) || vm_console_consume(console))return MACHINE_RESULT_ENTRY_MAP;
         }else if(transfer_result)return MACHINE_RESULT_ENTRY_MAP;
-        if(pic)vm_pic_set_irq(pic,4u,(pl_u32)vm_uart_irq(uart));
+        if(pic)vm_pic_set_irq(pic,line==VM_UART_CONTROL?VM_UART_CONTROL_IRQ:VM_UART_TTY_IRQ,
+            (pl_u32)vm_uart_irq(serial));
         if(!write)vm_memory_store(physical->bytes+port+offsetof(machine_memory_port,value),byte,8u);
         return 0u;
     }
@@ -167,17 +172,17 @@ static machine_result transfer(vm_memory *physical, pl_u32 port,
 }
 machine_result vm_io_transfer(vm_memory *physical,pl_u32 port,
     const machine_state *state,const machine_segments *segments,
-    vm_clock *clock,vm_pit *pit,vm_pic *pic,vm_rtc *rtc,vm_uart *uart,vm_console *console,vm_post *post, vm_acpi_fixed *acpi,
+    vm_clock *clock,vm_pit *pit,vm_pic *pic,vm_rtc *rtc,vm_uart *uart,vm_uart *control,vm_console *console,vm_post *post, vm_acpi_fixed *acpi,
     pl_u32 coordinate,pl_u32 request,pl_u64 value)
-{return transfer(physical,port,state,segments,clock,pit,pic,rtc,uart,console,post,acpi,coordinate,request,value,0u);}
+{return transfer(physical,port,state,segments,clock,pit,pic,rtc,uart,control,console,post,acpi,coordinate,request,value,0u);}
 machine_result vm_io_checked_transfer(vm_io_admission *a,vm_memory *physical,pl_u32 port,
     const machine_state *state,const machine_segments *segments,
-    vm_clock *clock,vm_pit *pit,vm_pic *pic,vm_rtc *rtc,vm_uart *uart,vm_console *console,vm_post *post, vm_acpi_fixed *acpi,
+    vm_clock *clock,vm_pit *pit,vm_pic *pic,vm_rtc *rtc,vm_uart *uart,vm_uart *control,vm_console *console,vm_post *post, vm_acpi_fixed *acpi,
     pl_u32 coordinate,pl_u32 request,pl_u64 value)
 {
     if(!a||!physical||!state||!a->valid||a->generation!=physical->generation||a->rip!=state->rip
         ||a->port!=port||a->coordinate!=coordinate||a->transfer!=request)return MACHINE_RESULT_ENTRY_MAP;
-    machine_result result=transfer(physical,port,state,segments,clock,pit,pic,rtc,uart,console,post,acpi,coordinate,request,value,1u);
+    machine_result result=transfer(physical,port,state,segments,clock,pit,pic,rtc,uart,control,console,post,acpi,coordinate,request,value,1u);
     if(result&&machine_result_kind(result)!=MACHINE_RESULT_BARRIER)*a=(vm_io_admission){0};
     return result;
 }

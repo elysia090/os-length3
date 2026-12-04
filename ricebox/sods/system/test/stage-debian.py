@@ -72,7 +72,7 @@ def main():
     parser.add_argument("emitter", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--amd64-cc", default="cc")
-    parser.add_argument("--vm-pin", default="cc829b96da86bb54b8e593d6113a61ea5a2b524fe61eb8b4f273098336654731")
+    parser.add_argument("--vm-pin", default="234cec7f70edeb73cd68e3233e1ea05bec0890e47736b2951f606998b0fd3be0")
     parser.add_argument("--tty", action="store_true")
     args = parser.parse_args()
 

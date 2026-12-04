@@ -1,4 +1,5 @@
 // One author-controlled, build-time declaration, and the normalized data served with its site.
+import {systemProfile} from '../format/system-prompt-route.ts';
 import type {PublishedActivation} from '../format/activation.ts';
 import {GUEST_SCREEN_LIMITS} from '../../everyday/terminal/vt.ts';
 
@@ -21,18 +22,24 @@ function cells(value: unknown, limit: number): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= limit;
 }
 
+function geometry({cols = 80, rows = 24, autoStart = true}: Record<string, unknown>) {
+  if (!cells(cols, GUEST_SCREEN_LIMITS.columns) || !cells(rows, GUEST_SCREEN_LIMITS.rows)) {
+    throw new Error('Terminal geometry must be 1–240 columns by 1–100 rows');
+  }
+  if (typeof autoStart !== 'boolean') throw new Error('terminal.autoStart must be true or false');
+  return {cols, rows, autoStart};
+}
 function terminal(value: unknown, defaultArgv?: readonly string[]) {
-  const {argv = defaultArgv, cols = 80, rows = 24, autoStart = true} =
+  const {argv = defaultArgv, ...view} =
     object(value, ['argv', 'cols', 'rows', 'autoStart'], 'terminal declaration');
   if (!Array.isArray(argv) || !argv.length || argv.length > 64 || !argv.every(localText) ||
       !argv[0].startsWith('/') || !argv[0].slice(1).split('/').every(part => part && part !== '.' && part !== '..')) {
     throw new Error('terminal.argv must start with an absolute guest executable');
   }
-  if (!cells(cols, GUEST_SCREEN_LIMITS.columns) || !cells(rows, GUEST_SCREEN_LIMITS.rows)) {
-    throw new Error('Terminal geometry must be 1–240 columns by 1–100 rows');
-  }
-  if (typeof autoStart !== 'boolean') throw new Error('terminal.autoStart must be true or false');
-  return {argv: [...argv] as string[], cols, rows, autoStart};
+  return {argv: [...argv] as string[], ...geometry(view)};
+}
+function systemTerminal(value: unknown) {
+  return geometry(object(value, ['cols', 'rows', 'autoStart'], 'system terminal declaration'));
 }
 
 function guestPlan(guest: unknown) {
@@ -45,13 +52,28 @@ function guestPlan(guest: unknown) {
 
 export function authoredPlan(value: unknown, defaultGuest?: ReturnType<typeof guestPlan>) {
   const {guest, terminal: requested} = object(value, ['guest', 'terminal'], 'Ricebox declaration; only guest and terminal are supported');
+  if (guest && typeof guest === 'object' && 'profile' in guest) {
+    const {profile, directory = './capsule', releaseSha256} =
+      object(guest, ['profile', 'directory', 'releaseSha256'], 'system guest declaration');
+    if (profile !== systemProfile || !localText(directory) || !pin(releaseSha256))
+      throw new Error('System guest requires an exact profile, directory and release pin');
+    return {mode: 'system' as const, guest: {directory, releaseSha256},
+      terminal: systemTerminal(requested ?? {})};
+  }
   return {
+    mode: 'package' as const,
     guest: guest === undefined && defaultGuest ? defaultGuest : guestPlan(guest),
     terminal: terminal(requested === undefined ? {} : requested, ['/bin/sh', '-i']),
   };
 }
 
 export function stagedPlan(value: unknown) {
+  if (value && typeof value === 'object' && 'v' in value && value.v === 4) {
+    const {releaseSha256, terminal: requested} =
+      object(value, ['v', 'releaseSha256', 'terminal'], 'staged system Prompt');
+    if (!pin(releaseSha256)) throw new Error('Invalid staged system guest identity');
+    return {v: 4 as const, releaseSha256, terminal: systemTerminal(requested)};
+  }
   const {v, generation, makerSha256, program, activation, writableHome = false, terminal: requested} =
     object(value, ['v', 'generation', 'makerSha256', 'program', 'activation', 'writableHome', 'terminal'], 'staged terminal declaration');
   if (typeof writableHome !== 'boolean') throw new Error('Invalid staged guest home');

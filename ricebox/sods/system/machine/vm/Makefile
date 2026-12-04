@@ -11,7 +11,7 @@ WASM_FLAGS = --target=wasm32-unknown-unknown -O2 -ffreestanding -nostdlib \
 WASM_FLAGS += -flto
 WASM_FLAGS += -Wl,--export=vm_boot_prepare,--export=vm_boot_project,--export=vm_boot_initial_state
 WASM_FLAGS += -Wl,--export=vm_boot_image
-WASM_FLAGS += -Wl,--export=vm_boot_entropy
+WASM_FLAGS += -Wl,--export=vm_boot_entropy,--export=vm_boot_control_uart
 WASM_FLAGS += -Wl,--export=vm_boot_block,--export=vm_block_grant,--export=vm_block_request,--export=vm_block_offset,--export=vm_block_extent,--export=vm_block_payload,--export=vm_block_reply
 WASM_FLAGS += -Wl,--export=vm_device_profile
 WASM_FLAGS += -Wl,--export=vm_network_grant_bytes,--export=vm_network_ticket_bytes,--export=vm_network_grant,--export=vm_network_revoke_grant

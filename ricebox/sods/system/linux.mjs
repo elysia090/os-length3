@@ -7,10 +7,18 @@ import {BlockDevice} from './execution/block-device.mjs';
 import {waitForClock} from './execution/idle-clock.mjs';
 
 export async function runLinux(releaseUrl, releaseSha256, {
-  signal, disk, onConsole = () => {}, readConsoleByte, shouldClose = () => false,
+  signal, disk, controlPort, onConsole = () => {}, readConsoleByte, beforeConsoleByte,
+  onBootAssets, shouldClose = () => false,
 } = {}) {
+  if (onBootAssets !== undefined && typeof onBootAssets !== 'function')
+    throw new TypeError('Boot asset observation must be callable');
   if (readConsoleByte !== undefined && typeof readConsoleByte !== 'function')
     throw new TypeError('Console input must be an explicit byte source');
+  if (beforeConsoleByte !== undefined && typeof beforeConsoleByte !== 'function')
+    throw new TypeError('Console capacity must be an explicit source');
+  if (controlPort !== undefined && (typeof controlPort?.read !== 'function' ||
+      typeof controlPort?.write !== 'function'))
+    throw new TypeError('Control UART needs its own byte source and sink');
   const block = disk === undefined ? undefined : new BlockDevice(disk);
   let artifact;
   try {
@@ -22,6 +30,7 @@ export async function runLinux(releaseUrl, releaseSha256, {
     const header = await artifact.read('kernel', 0, 4096);
     const [vm, compiler] = await Promise.all(['vm', 'compiler'].map(name => artifact.read(name, 0, o[name].bytes)));
     signal?.throwIfAborted();
+    onBootAssets?.();
     const encoder = new TextEncoder();
     const bootstrap = new Map([
       ['boot.header', header],
@@ -38,12 +47,13 @@ export async function runLinux(releaseUrl, releaseSha256, {
       ({2: 'kernel', 3: 'initramfs', 5: 'system'})[kind], at, length);
     return await runMachine(read, vm, compiler, readExtent, {
       extended: true, keepAlive: true, warmCuts: 64,
-      block, generation: block?.generation,
+      block, controlPort, generation: block?.generation,
       immutableImage: o.system ? {address: '0x30000000', bytes: o.system.bytes} : undefined,
       bootEntropy: crypto.getRandomValues(new Uint8Array(64)),
       idleWait: event => waitForClock({...event, signal}),
       // A byte remains at the source until the C UART accepts it.
-      onConsole, readInput: readConsoleByte, shouldClose: () => Boolean(signal?.aborted) || shouldClose(),
+      onConsole, readInput: readConsoleByte, beforeConsoleByte,
+      shouldClose: () => Boolean(signal?.aborted) || shouldClose(),
     });
   } finally {
     artifact?.close();

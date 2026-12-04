@@ -10,12 +10,14 @@ typedef struct {
     pl_u8 thre_pending, timeout;
 } vm_uart;
 _Static_assert(sizeof(vm_uart)==40u,"bounded UART state extent");
+enum { VM_UART_TTY=0u, VM_UART_CONTROL=1u, VM_UART_LINES=2u,
+       VM_UART_TTY_BASE=0x3f8u, VM_UART_CONTROL_BASE=0x2f8u,
+       VM_UART_TTY_IRQ=4u, VM_UART_CONTROL_IRQ=3u };
 void vm_uart_reset(vm_uart *uart);
-int vm_uart_accepts(pl_u32 coordinate);
 /* 0: synchronous register/loopback transfer, 1: external byte transmission
  * required without device mutation, -1: invalid transfer. The caller must
  * own/acknowledge that external operation before calling transmit_commit. */
-int vm_uart_transfer(vm_uart *uart, pl_u64 now, pl_u32 coordinate,
+int vm_uart_transfer(vm_uart *uart, pl_u64 now, pl_u32 rank,
     pl_u32 write, pl_u32 *value);
 int vm_uart_transmit_commit(vm_uart *uart, pl_u32 value);
 void vm_uart_advance(vm_uart *uart, pl_u64 now);

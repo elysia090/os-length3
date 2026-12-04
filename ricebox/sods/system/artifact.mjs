@@ -27,7 +27,7 @@ async function readExact(response, size) {
   return bytes;
 }
 
-function decodeManifest(bytes) {
+export function decodeManifest(bytes) {
   const m = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes));
   if (!m || m.format !== 'linux-release-v1' || m.cpu !== 'x86-64-v2' ||
       !Number.isSafeInteger(m.ramBytes) || m.ramBytes < 67108864 ||

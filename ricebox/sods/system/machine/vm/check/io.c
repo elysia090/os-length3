@@ -11,7 +11,8 @@ static vm_clock clock_owner;
 static vm_pit pit;
 static vm_pic pic;
 static vm_rtc rtc;
-static vm_uart uart;
+static vm_uart uart, control_uart;
+static int control_wired;
 static vm_console console_owner;
 static vm_post post;
 static vm_acpi_fixed acpi_fixed;
@@ -42,12 +43,13 @@ static void reset(pl_u32 cpl, pl_u32 iopl)
     vm_clock_close(&clock_owner); vm_pit_reset(&pit); vm_pic_reset(&pic);
     vm_rtc_reset(&rtc);
     vm_uart_reset(&uart);
+    vm_uart_reset(&control_uart);control_wired=0;
     vm_console_close(&console_owner);
     post=(vm_post){0};
     acpi_fixed=(vm_acpi_fixed){0};
 }
 static machine_result io(pl_u32 coordinate, pl_u32 transfer, pl_u64 value)
-{ return vm_io_transfer(&memory,0u,&state,&segments,&clock_owner,&pit,&pic,&rtc,&uart,&console_owner,&post,&acpi_fixed,coordinate,transfer,value); }
+{ return vm_io_transfer(&memory,0u,&state,&segments,&clock_owner,&pit,&pic,&rtc,&uart,control_wired?&control_uart:NULL,&console_owner,&post,&acpi_fixed,coordinate,transfer,value); }
 static machine_result time_read(void)
 { return vm_time_read(&memory,0u,&state,&segments,&clock_owner,&console_owner); }
 static pl_u64 ticket(void) { return get(32u); }
@@ -206,7 +208,7 @@ int main(void)
     for (pl_u32 coordinate=0u;coordinate<65536u;coordinate+=127u){
         int absent=0;
         for(pl_u32 rank=0u;rank<absent_count;++rank)absent|=coordinate==absent_ports[rank];
-        if(!absent && !vm_uart_accepts(coordinate))EXPECT(io(coordinate,1u,0u)==6u && !clock_owner.stage);
+        if(!absent && (coordinate&~7u)!=VM_UART_TTY_BASE)EXPECT(io(coordinate,1u,0u)==6u && !clock_owner.stage);
     }
     for(pl_u32 cpl=0u;cpl<4u;++cpl)for(pl_u32 iopl=0u;iopl<4u;++iopl)
     for(pl_u32 width=1u;width<=4u;width*=2u)for(pl_u32 bit=0u;bit<16u;++bit){
@@ -236,9 +238,25 @@ int main(void)
     EXPECT(time_read()==6u && !clock_owner.stage);
     EXPECT(io(0x3f9u,1u,0u)==6u && !memcmp(&uart,&old_uart,sizeof uart));
     EXPECT(get(8u)==65u && get(40u)==(1ull|((pl_u64)MACHINE_CONSOLE_WRITE_REQUEST<<32u)));
-    EXPECT(vm_console_reply(&console_owner,9u,0u,&state,ticket(),65u)==1);
-    EXPECT(vm_console_reply(&console_owner,9u,0u,&state,ticket(),65u)==0);
+    EXPECT(vm_console_reply(&console_owner,9u,0u,&state,ticket(),65u,VM_UART_TTY)==1);
+    EXPECT(vm_console_reply(&console_owner,9u,0u,&state,ticket(),65u,VM_UART_TTY)==0);
     EXPECT(!io(0x3f8u,0x101u,65u) && uart.thre_pending && !vm_console_pending(&console_owner));
+    reset(0u,0u);control_wired=1;old_uart=uart;
+    EXPECT(io(0x2f8u,2u,0u)==6u && io(0x2f8u,0x104u,65u)==6u);
+    EXPECT(!io(0x2f9u,0x101u,1u)); // Receive IRQ, on the control line only.
+    EXPECT(vm_uart_receive(&control_uart,0u,0xa5u)==1);
+    EXPECT(!io(0x2fdu,1u,0u) && (get(8u)&1u) && vm_uart_irq(&control_uart));
+    EXPECT(!io(0x2f8u,1u,0u) && get(8u)==0xa5u && !vm_uart_irq(&control_uart));
+    EXPECT(!memcmp(&uart,&old_uart,sizeof uart));
+    EXPECT(io(0x2f8u,0x101u,65u)==26u);
+    const pl_u64 control_ticket=ticket();
+    EXPECT(get(40u)==(1ull|((pl_u64)MACHINE_CONSOLE_CONTROL_REQUEST<<32u)));
+    EXPECT(io(0x3f8u,0x101u,65u)==6u && ticket()==control_ticket);
+    EXPECT(vm_console_reply(&console_owner,9u,0u,&state,control_ticket,65u,VM_UART_TTY)==-1);
+    EXPECT(vm_console_reply(&console_owner,9u,0u,&state,control_ticket,65u,VM_UART_CONTROL)==1);
+    EXPECT(vm_console_reply(&console_owner,9u,0u,&state,control_ticket,65u,VM_UART_CONTROL)==0);
+    EXPECT(!io(0x2f8u,0x101u,65u) && control_uart.thre_pending && !vm_console_pending(&console_owner));
+    EXPECT(!memcmp(&uart,&old_uart,sizeof uart));
     EXPECT(io(0x43u,0x101u,0xb6u)==6u && !clock_owner.stage);
     EXPECT(io(0x43u,0x101u,0xb1u)==6u && !clock_owner.stage);
     reset(0u,0u); EXPECT(time_read()==18u); pl_u64 first=ticket();
@@ -351,11 +369,11 @@ int main(void)
     reset(3u,0u);vm_io_admission admission={0};pl_u32 map_at=28672u+104u+(0x2e8u>>3u);
     put(map_at,0u,2u);EXPECT(!vm_io_check(&admission,&memory,0u,&state,&segments,0x2e8u,4u)&&admission.valid);
     put(map_at,0xffffu,2u); // A later memory effect cannot redo the earlier permission decision.
-    EXPECT(!vm_io_checked_transfer(&admission,&memory,0u,&state,&segments,&clock_owner,&pit,&pic,&rtc,&uart,&console_owner,&post,&acpi_fixed,0x2e8u,4u,0u));
+    EXPECT(!vm_io_checked_transfer(&admission,&memory,0u,&state,&segments,&clock_owner,&pit,&pic,&rtc,&uart,control_wired?&control_uart:NULL,&console_owner,&post,&acpi_fixed,0x2e8u,4u,0u));
     EXPECT(get(8u)==0xffffffffu&&admission.valid);
     EXPECT(io(0x2e8u,4u,0u)==107u); // Independent scalar transfer still checks current rights.
-    EXPECT(vm_io_checked_transfer(&admission,&memory,0u,&state,&segments,&clock_owner,&pit,&pic,&rtc,&uart,&console_owner,&post,&acpi_fixed,0x2e9u,4u,0u)==6u);
-    state.rip++;EXPECT(vm_io_checked_transfer(&admission,&memory,0u,&state,&segments,&clock_owner,&pit,&pic,&rtc,&uart,&console_owner,&post,&acpi_fixed,0x2e8u,4u,0u)==6u);
+    EXPECT(vm_io_checked_transfer(&admission,&memory,0u,&state,&segments,&clock_owner,&pit,&pic,&rtc,&uart,control_wired?&control_uart:NULL,&console_owner,&post,&acpi_fixed,0x2e9u,4u,0u)==6u);
+    state.rip++;EXPECT(vm_io_checked_transfer(&admission,&memory,0u,&state,&segments,&clock_owner,&pit,&pic,&rtc,&uart,control_wired?&control_uart:NULL,&console_owner,&post,&acpi_fixed,0x2e8u,4u,0u)==6u);
     if (!failures) printf("C IO/clock/PIT/PIC: %u permission cases, %u absent-device transfers, scoped admission and event/fault/edge checks green (not Linux boot)\n",permissions,absent_transfers);
     return failures ? 1 : 0;
 }
