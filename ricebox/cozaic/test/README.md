@@ -129,6 +129,15 @@ python3 ricebox/cozaic/test/language/block-depth.py \
   --compiler "$out/bin/cozaic" --results "$out/block-depth"
 ```
 
+The anonymous-record oracle compares qualifiers and alignment before
+and after an untagged member. Tagged members still require a name;
+promoted const members remain unwritable. Set `ANONYMOUS_RECORD_ARTIFACTS` for Worker replay.
+
+```sh
+python3 ricebox/cozaic/test/language/anonymous-records.py \
+  --compiler "$out/bin/cozaic" --results "$out/anonymous-records"
+```
+
 ### Hosted release closure
 
 `hosted-release.py` verifies the Distribution zlib archive's SHA-256,

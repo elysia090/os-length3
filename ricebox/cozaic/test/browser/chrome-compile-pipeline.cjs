@@ -72,6 +72,7 @@ async function main(){
    ['localBindings',process.env.LOCAL_BINDING_ARTIFACTS],
    ['declaratorDepth',process.env.DECLARATOR_DEPTH_ARTIFACTS],
    ['blockDepth',process.env.BLOCK_DEPTH_ARTIFACTS],
+   ['anonymousRecords',process.env.ANONYMOUS_RECORD_ARTIFACTS],
    ['hostedRelease',process.env.HOSTED_RELEASE_ARTIFACTS]
   ]){
    if(!dir)continue;

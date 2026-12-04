@@ -727,9 +727,11 @@ static U32 take_qualifiers(void){
     while((flag=type_qualifier(cur()))!=0){qualifiers|=flag;++pos;}
     return qualifiers;
 }
+/* The enclosing declaration needs the parsed form, not the first raw token. */
+enum { SPEC_OTHER, SPEC_TAG, SPEC_TAGLESS_RECORD };
 typedef struct {
-    U32 storage,alignment,head;
-    U8 inline_specifier,noreturn_specifier,aligned,thread_storage;
+    U32 storage,alignment;
+    U8 inline_specifier,noreturn_specifier,aligned,thread_storage,form;
 } DeclarationSpecifiers;
 static void alignment_specifiers(Build *x,U32 *alignment);
 static int declaration_attribute(U32 kind){
@@ -840,15 +842,19 @@ static U32 declaration_specifiers(Build *x,U32 hint,DeclarationSpecifiers *spec)
         }
     }
     U32 qualifiers=declaration_qualifiers(x,spec);
-    if(spec)spec->head=cur();
     U32 type=pos!=start||hint==NO_TYPE?type_hint(x):hint;
     if(type==TYPE_KEYWORD){
         const U32 k=cur();
         if(scalar_head(k))type=scalar_type(x,&qualifiers,spec);
         else if(take(T_VOID))type=TY_VOID;
         else if(take(T_VA_LIST))type=va_list_type();
-        else if(k==T_ENUM)type=enum_specifier(x);
-        else if(k==T_STRUCT||k==T_UNION)type=record_specifier(x);
+        else if(k==T_ENUM){
+            if(spec)spec->form=SPEC_TAG;
+            type=enum_specifier(x);
+        }else if(k==T_STRUCT||k==T_UNION){
+            if(spec)spec->form=tok[pos+1u].kind=='{'?SPEC_TAGLESS_RECORD:SPEC_TAG;
+            type=record_specifier(x);
+        }
     }else if(type!=NO_TYPE)++pos;
     if(type==NO_TYPE||type==TYPE_KEYWORD){
         fail(tok[pos].offset,"expected int, unsigned int, or declared type name");return TY_INT;
@@ -1402,7 +1408,7 @@ static U32 declarations(void){
             fail(tok[start].offset,"invalid file-scope storage class");break;
         }
         const int local=spec.storage==T_STATIC,ext=spec.storage==T_EXTERN;
-        if((spec.head==T_ENUM||spec.head==T_STRUCT||spec.head==T_UNION)&&take(';')){
+        if(spec.form!=SPEC_OTHER&&take(';')){
             if(spec.thread_storage)fail(tok[start].offset,"_Thread_local requires an object declaration");
             if(spec.noreturn_specifier)fail(tok[start].offset,"_Noreturn requires a function declaration");
             continue;
@@ -3731,7 +3737,7 @@ static void decl_stmt(Build *x,Buf *b,U32 scope,U32 hint,int for_init){
     const U32 start=pos;
     DeclarationSpecifiers spec={0};
     const U32 base=declaration_specifiers(x,hint,&spec);
-    const U32 storage=spec.storage,alignment=spec.alignment,k=spec.head;
+    const U32 storage=spec.storage,alignment=spec.alignment;
     if(for_init&&(spec.thread_storage||(storage&&storage!=T_AUTO&&storage!=T_REGISTER))){
         fail(tok[start].offset,"for declaration requires automatic storage");return;
     }
@@ -3739,7 +3745,7 @@ static void decl_stmt(Build *x,Buf *b,U32 scope,U32 hint,int for_init){
         fail(tok[start].offset,"block _Thread_local requires static or extern");return;
     }
     if(errmsg)return;
-    if((k==T_ENUM||k==T_STRUCT||k==T_UNION)&&take(';')){
+    if(spec.form!=SPEC_OTHER&&take(';')){
         if(spec.thread_storage)fail(tok[start].offset,"_Thread_local requires an object declaration");
         if(spec.noreturn_specifier)fail(tok[start].offset,"_Noreturn requires a function declaration");
         return;
