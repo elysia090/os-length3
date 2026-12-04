@@ -86,7 +86,7 @@ function sized(path: string | URL, upper: number, exact?: number) {
 }
 const packaged = (name: string, upper: number) => sized(new URL('../../' + name, import.meta.url), upper);
 
-export function stageSystemRelease(root: string, releaseSha256: string, store: Store) {
+export function visitSystemRelease(root: string, releaseSha256: string, store: Store) {
   const manifest = sized(join(root, 'release.json'), 1 << 20);
   if (sha256(manifest) !== releaseSha256) throw new Error('System release does not match its trusted pin');
   const m = decodeManifest(manifest);
@@ -103,7 +103,10 @@ export function stageSystemRelease(root: string, releaseSha256: string, store: S
     }
     store(systemManifestPath.slice(0, -'release.json'.length) + descriptor.file, bytes);
   }
+}
 
+export function stageSystemRelease(root: string, releaseSha256: string, store: Store) {
+  visitSystemRelease(root, releaseSha256, store);
   const worker = packaged(packedSystemWorker, 2 << 20);
   const workerPin = packaged(packedSystemWorkerPin, 128).toString('ascii').trim();
   if (sha256(worker) !== workerPin) throw new Error('System Prompt Worker does not match its package identity');

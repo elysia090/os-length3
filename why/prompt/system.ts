@@ -9,7 +9,7 @@
 import {devices, madeBy, treeOf, type TreeEntry} from '../../ricebox/distribution/runtime/directory-tree.ts';
 import {native, rootHere} from '../api/host.ts';
 import {t} from '../text/i18n.ts';
-import type {ArchiveRoot} from './browser-root.ts';
+import {systemRelease, type ArchiveRoot} from './browser-root.ts';
 import {shownTree, store} from '../repo/repos.ts';
 
 export type Origin = 'distribution' | 'kernel' | 'repos' | 'empty';
@@ -53,7 +53,7 @@ export async function list(path: string): Promise<SystemEntry[]> {
   if (path === '/root') {
     return (await store.names()).map((name) => ({name, kind: 'dir', path: `/root/${name}`}));
   }
-  if (path === '/dev') return devices();
+  if (path === '/dev' && !systemRelease) return devices();
   const at = inRepo(path);
   if (at) {
     return (await shownTree(at.repo, at.path)).map((e) => ({name: e.name, kind: e.kind, path: join(path, e.name), size: e.size}));
@@ -66,6 +66,10 @@ export async function list(path: string): Promise<SystemEntry[]> {
   }));
   // The file view follows the build's selected root, never another response's inventory.
   const profile = (await import('./userland.ts')).browserRoot();
+  if (profile.kind === 'system-console') {
+    if (path === '/') return origins(path, [{name: 'root', kind: 'dir', path: '/root'}]);
+    throw new Error(t('The Linux system console does not lend its guest filesystem to Files'));
+  }
   if (profile.kind === 'indexed') {
     const entries = profile.list(path);
     return origins(path, path === '/' ? await entries.catch(() => [{name: 'root', kind: 'dir' as const, path: '/root'}]) : await entries);

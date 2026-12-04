@@ -147,7 +147,7 @@ const systemInputs = /^ricebox\/(?:distribution\/(?:runtime\/prompt-system-(?:wo
 
 /** Emit a single system-only ESM; TS Linux assets and secondary Workers are
  * not part of this package's published system owner. */
-export async function packagePromptSystemWorker(repository: string, out: string): Promise<void> {
+export async function buildSystemPromptWorker(repository: string): Promise<Buffer> {
   const result = await build({absWorkingDir: repository, entryPoints: [systemEntry],
     outfile: 'prompt-system-worker.js', bundle: true, format: 'esm', platform: 'browser',
     target: 'es2022', legalComments: 'none', write: false, metafile: true});
@@ -156,9 +156,13 @@ export async function packagePromptSystemWorker(repository: string, out: string)
   if (result.outputFiles?.length !== 1 || output.length !== 1 ||
       output[0]!.imports.length || !sources.includes('ricebox/sods/system/index.mjs') ||
       sources.some(name => !systemInputs.test(name))) throw new Error('Unexpected system Prompt Worker dependency');
-  const bytes = result.outputFiles[0]!.contents;
+  return Buffer.from(result.outputFiles[0]!.contents);
+}
+
+export async function packagePromptSystemWorker(repository: string, out: string): Promise<void> {
+  const bytes = await buildSystemPromptWorker(repository);
   const asset = join(out, 'ricebox', packedSystemWorker);
   mkdirSync(dirname(asset), {recursive: true});
   writeFileSync(asset, bytes, {flag: 'wx'});
-  writeFileSync(join(out, 'ricebox', packedSystemWorkerPin), sha256(Buffer.from(bytes)) + '\n', {flag: 'wx'});
+  writeFileSync(join(out, 'ricebox', packedSystemWorkerPin), sha256(bytes) + '\n', {flag: 'wx'});
 }

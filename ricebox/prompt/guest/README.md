@@ -61,6 +61,31 @@ cancels a held boot; there is no secondary asset request on failure.
 This admission does not configure OCI or migrate the default WHY/Tauri
 routes. The fixture is an executable behavior check, not a cold-start target.
 
+## Open the same system console from WHY
+
+An explicitly built web preview adds **Runtime → Environments → Open Linux
+console**. The preview uses the same Sods Worker bundle, input readiness,
+exit protocol and VT attachment as the Starter. It does not expose the
+guest to Files or lend repositories, dotfiles, keys, clipboard, host paths
+or OCI options. Forge launch is unavailable in this preview; it never falls
+back to the indexed/archive Worker. The ordinary WHY build and native hosts
+do not select this profile.
+
+Build the diskless `CAPSULE` above; choose the explicit web build and a fresh
+output directory:
+
+    WHY_SYSTEM_CAPSULE="$PWD/CAPSULE" WHY_SYSTEM_CAPSULE_SHA256="$pin" \
+      VITE_LENGTH3_REMOTE='' node node_modules/vite/bin/vite.js build \
+      --config why/app/vite.config.ts --outDir "$PWD/WHY_SYSTEM_PREVIEW"
+    WHY_SYSTEM_CONSOLE_SITE="$PWD/WHY_SYSTEM_PREVIEW" \
+      RICEBOX_STARTER_CHROME=/path/to/chromium \
+      node --test why/test/app/system-console.integration.ts
+
+Do not set the indexed build variables together with the system variables.
+The probe opens the actual WHY page and checks one rejected capsule and one
+complete cold guest boot, with no input before the control READY and an exact
+response to a nonce typed through the console.
+
 ## Lend one selected workspace
 
 An embedding can stage an explicit workspace-required capsule with

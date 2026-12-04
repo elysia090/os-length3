@@ -103,6 +103,7 @@ test('built npm package contains builder dependencies and imports public JS with
     assert.deepEqual(packed[0].files.map((f:{path:string})=>f.path).filter((path:string)=>/(^|\/)everyday(\/|$)/.test(path)).sort(),[
       'ricebox/everyday/src/mirror-surface.js','ricebox/everyday/src/mirror-surface.ts',
       'ricebox/everyday/src/surface.js','ricebox/everyday/src/surface.ts',
+      'ricebox/everyday/terminal/raw-tty.js','ricebox/everyday/terminal/raw-tty.ts',
       'ricebox/everyday/terminal/vt-view.js','ricebox/everyday/terminal/vt-view.ts',
       'ricebox/everyday/terminal/vt.js','ricebox/everyday/terminal/vt.ts',
     ],'only the explicit Everyday surface API and the shared VT implementation are package content');
@@ -387,7 +388,7 @@ test('built npm package contains builder dependencies and imports public JS with
     });
     assert.deepEqual(files(join(staged,'ricebox-js/everyday')).map(file=>file.slice(staged.length)).sort(),[
       '/ricebox-js/everyday/src/mirror-surface.js','/ricebox-js/everyday/src/surface.js',
-      '/ricebox-js/everyday/terminal/vt-view.js','/ricebox-js/everyday/terminal/vt.js',
+      '/ricebox-js/everyday/terminal/raw-tty.js','/ricebox-js/everyday/terminal/vt-view.js','/ricebox-js/everyday/terminal/vt.js',
     ]);
     const everyday = await import(pathToFileURL(join(staged, 'everyday.js')).href);
     assert.equal(typeof everyday.mountGuestSurface, 'function');

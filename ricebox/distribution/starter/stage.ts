@@ -182,9 +182,10 @@ async function stage(config: string | undefined, destination: string | AbortSign
       ? html.replace('<meta charset="utf-8">', '<meta charset="utf-8">\n' + identityMeta) : html));
     store('shell.css', readFileSync(new URL('shell.css', import.meta.url)));
     for (const name of ['distribution/starter/shell.js', 'distribution/starter/plan.js',
-      'distribution/runtime/staged-worker.js', 'distribution/format/worker-route.js',
+      'distribution/runtime/staged-worker.js', 'distribution/runtime/system-prompt-client.js',
+      'distribution/format/worker-route.js',
       'distribution/format/system-prompt-route.js',
-      'everyday/terminal/vt.js', 'everyday/terminal/vt-view.js']) {
+      'everyday/terminal/vt.js', 'everyday/terminal/vt-view.js', 'everyday/terminal/raw-tty.js']) {
       store('ricebox-js/' + name, readFileSync(new URL('../../' + name, import.meta.url)));
     }
     if (!ownsScratch()) throw new Error('Private staging directory changed.');

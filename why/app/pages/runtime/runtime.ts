@@ -14,6 +14,7 @@ import {errorText} from '../../../api/errors.ts';
 import {device} from './device.ts';
 import {prompts} from './prompts.ts';
 import {environment} from './environment.ts';
+import {systemConsole} from './system-console.ts';
 import {desktopApp} from './desktop-app.ts';
 import {sshSection} from './ssh.ts';
 import {dotfilesSection} from './dotfiles.ts';
@@ -124,7 +125,8 @@ export function runtime(ctx: Context): Node[] {
   };
   // More about the same device, at the same reading edge; the inactive parts stay live.
   const environments = h('div', {class: 'runtime-leaf runtime-environments'},
-    h('section', {class: 'section', 'aria-labelledby': 'env-title'}, h('h2', {id: 'env-title'}, t('Active environment')), environment()),
+    systemConsole() ??
+      h('section', {class: 'section', 'aria-labelledby': 'env-title'}, h('h2', {id: 'env-title'}, t('Active environment')), environment()),
     isNative ? null : desktopApp(), sshSection());
   const dotfiles = dotfilesSection(restarted, (n) => page.count('dotfiles', n));
   // The Agent's key is local; dotfiles remain the person's on every device.

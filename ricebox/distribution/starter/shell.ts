@@ -1,10 +1,11 @@
 // A single guest owner and one bounded terminal attachment. The staged plan is data,
 // never a visitor command, a host shell, or a second guest.
 import type {Box, createRoot} from '../runtime/root.ts';
-import {systemActivationElement, type SystemPromptActivation} from '../format/system-prompt-route.ts';
+import {systemActivationElement} from '../format/system-prompt-route.ts';
 import type {ActivationStart} from '../runtime/published-client.ts';
 import {stagedPublishedWorker} from '../runtime/staged-worker.ts';
 import {retireRootWorker} from '../runtime/retire-worker.ts';
+import type {openSystemPrompt} from '../runtime/system-prompt-client.ts';
 import {stagedPlan} from './plan.ts';
 import {guestScreen} from '../../everyday/terminal/vt.ts';
 import {ScreenView} from '../../everyday/terminal/vt-view.ts';
@@ -25,8 +26,6 @@ type Mode = {iflag: number; oflag: number; lflag: number};
 type GuestMessage =
   | ({type: 'tty'} & Mode)
   | {type: 'output'; bytes: Uint8Array; epoch: number}
-  | {type: 'boot-assets' | 'ready'}
-  | {type: 'workspace'; challenge: string}
   | {type: 'waiting'; for: string}
   | {type: 'output-boundary'; sentBytes: number}
   | {type: 'error'; message: unknown}
@@ -36,9 +35,10 @@ interface Attempt {
   timer?: ReturnType<typeof setTimeout>;
   abort: AbortController;
   worker?: Worker;
+  system?: ReturnType<typeof openSystemPrompt>;
   hear?: (event: MessageEvent<GuestMessage | null>) => void;
   failed?: () => void;
-  terminal?: ReturnType<typeof terminal>;
+  terminal?: {close(): void};
 }
 let attempt: Attempt | undefined;
 const pageLifetime = new AbortController();
@@ -82,18 +82,16 @@ const keyBytes = new Map([
   ['Backspace', '\x7f'], ['Escape', '\x1b'], ['Delete', '\x1b[3~'],
   ['PageUp', '\x1b[5~'], ['PageDown', '\x1b[6~'], ['Tab', '\t'],
 ]);
-function terminal(current: Attempt, cols: number, rows: number, system: boolean) {
+function terminal(current: Attempt, cols: number, rows: number) {
   const post = (data: object) => {
     if (attempt !== current) return;
     try { current.worker?.postMessage(data); } catch { current.failed?.(); }
   };
   const send = (text: string) => {
-    if (system && line.disabled) return; // VT-generated replies obey the same READY gate.
     const bytes = encode.encode(text);
     if (bytes.length && bytes.length <= 4096) post({type: 'input', bytes});
   };
   const model = guestScreen(cols, rows, send);
-  if (system) model.newline = false; // The kernel/VT sequence owns CR/LF behavior.
   const view = new ScreenView(model);
   view.element.setAttribute('aria-live', 'off');
   output.dataset.grid = cols + 'x' + rows;
@@ -140,7 +138,7 @@ function terminal(current: Attempt, cols: number, rows: number, system: boolean)
       if (event.shiftKey || !/^[a-z]$/.test(key) || key === 'v') return;
       event.preventDefault();
       const byte = String.fromCharCode(key.charCodeAt(0) - 0x60);
-      if (system || (key !== 'c' && key !== 'z')) {
+      if (key !== 'c' && key !== 'z') {
         send(byte);
         return;
       }
@@ -157,7 +155,7 @@ function terminal(current: Attempt, cols: number, rows: number, system: boolean)
     if (event.key === 'Tab' && event.shiftKey) return; // Leave the terminal input by keyboard.
     const direction = Object.hasOwn(cursorKeys, event.key) ? cursorKeys[event.key] : undefined;
     const bytes = direction ? '\x1b' + (model.appCursor ? 'O' : '[') + direction :
-      event.key === 'Enter' ? (system ? '\r' : tty.lflag & ICANON || tty.iflag & ICRNL ? '\n' : '\r') : keyBytes.get(event.key);
+      event.key === 'Enter' ? (tty.lflag & ICANON || tty.iflag & ICRNL ? '\n' : '\r') : keyBytes.get(event.key);
     if (bytes !== undefined) { event.preventDefault(); send(bytes); }
   }, {signal});
   return {
@@ -200,14 +198,15 @@ async function close(current: Attempt, at: 'closed' | 'error', message: string) 
   try { current.terminal?.close(); }
   catch { at = 'error'; message = 'The guest terminal could not finish drawing.'; }
   end.disabled = true;
-  if (current.worker) {
+  if (current.worker || current.system) {
     phase('closing', 'Closing the Linux guest…');
-    if (current.hear) current.worker.removeEventListener('message', current.hear);
-    if (current.failed) {
-      current.worker.removeEventListener('error', current.failed);
-      current.worker.removeEventListener('messageerror', current.failed);
+    const worker = current.worker;
+    if (worker && current.hear) worker.removeEventListener('message', current.hear);
+    if (worker && current.failed) {
+      worker.removeEventListener('error', current.failed);
+      worker.removeEventListener('messageerror', current.failed);
     }
-    const retired = await retireRootWorker(current.worker, 1000);
+    const retired = await (current.system?.close() ?? retireRootWorker(worker!, 1000));
     if (retired.admission !== 'acknowledged' || retired.failures.length) {
       reloadNeeded = true;
       phase('error', message + ' Worker retirement was not confirmed. Reload before trying again.');
@@ -231,6 +230,7 @@ async function start(automatic: boolean, workspace?: FileSystemFileHandle) {
   output.textContent = line.value = '';
   delete output.dataset.grid;
   phase('loading', 'Reading the terminal configuration…');
+  const deadline = performance.now() + 30_000;
   current.timer = setTimeout(() => {
     void close(current, 'error', `Terminal startup timed out at ${current.stage}.`);
   }, 30_000);
@@ -258,52 +258,67 @@ async function start(automatic: boolean, workspace?: FileSystemFileHandle) {
     }
     binding = nextBinding;
     const {cols, rows} = plan.terminal;
-    const system = plan.v === 4;
-
-    let worker: Worker, message;
     if (plan.v === 4) {
       current.stage = 'system authentication';
       phase('loading', 'Checking the Linux capsule…');
+      const [{openSystemPrompt}, {rawTty}] = await Promise.all([
+        import('../runtime/system-prompt-client.ts'), import('../../everyday/terminal/raw-tty.ts'),
+      ]);
+      if (attempt !== current) return;
+      const fail = (message: string) => { void close(current, 'error', message); };
+      const view = current.terminal = rawTty(output, line, cols, rows, bytes => current.system?.send(bytes),
+        current.abort.signal, () => fail('The guest terminal could not finish drawing.'));
+      clearTimeout(current.timer);
+      current.system = openSystemPrompt(site, plan.releaseSha256, cols, rows, {
+        booting: () => phase('loading', 'Booting Linux…'),
+        ready: () => phase('attached', 'Connected to the guest terminal.'),
+        output: view.output,
+        boundary() { view.boundary(); phase('closing', 'Guest is exiting…'); },
+        exit(code) {
+          if (code === 0) void close(current, 'closed', ended);
+          else fail(`The Linux guest exited (wait status ${code}).`);
+        },
+        failed: fail,
+      }, workspace, Math.max(0, deadline - performance.now()));
+      return;
+    }
+
+    let worker: Worker, message;
+    const foreground = {cwd: '/', box: box(plan.terminal.argv, plan.writableHome), screen: true, cols, rows};
+    if (plan.v === 3) {
+      current.stage = 'published activation';
+      phase('loading', 'Checking guest assets…');
       worker = stagedPublishedWorker(site);
-      message = {type: 'activate', releaseSha256: plan.releaseSha256, cols, rows,
-        ...(workspace && {workspace: true as const})} satisfies SystemPromptActivation;
+      message = {type: 'activate', activation: plan.activation, base, ...foreground} satisfies ActivationStart;
     } else {
-      const foreground = {cwd: '/', box: box(plan.terminal.argv, plan.writableHome), screen: true, cols, rows};
-      if (plan.v === 3) {
-        current.stage = 'published activation';
-        phase('loading', 'Checking guest assets…');
-        worker = stagedPublishedWorker(site);
-        message = {type: 'activate', activation: plan.activation, base, ...foreground} satisfies ActivationStart;
-      } else {
-        // This branch is only for an earlier, explicitly non-published root.
-        current.stage = 'runtime module';
-        phase('loading', 'Loading Ricebox runtime…');
-        const runtime = await import('../runtime/root.ts');
-        if (attempt !== current) return;
-        current.stage = 'prepared root';
-        phase('loading', 'Checking guest assets…');
-        const prefix = 'ricebox-terminal:' + base;
-        const root = previousRoot ??= runtime.createRoot({base, first: [plan.program], legacyDeclaration: true,
-          usedKey: prefix + ':used', planKey: prefix + ':plan', checkSignal: pageLifetime.signal, restCheckerAfterLoad: true,
-          message: key => key, missing: () => 'Missing staged guest assets.', errorText: detail});
-        const ready = await root.execution.load();
-        if (attempt !== current) return;
-        if (ready.generation !== plan.generation || !ready.muk ||
-            [...new Uint8Array(await crypto.subtle.digest('SHA-256', ready.muk as BufferSource))]
-              .map(byte => byte.toString(16).padStart(2, '0')).join('') !== plan.makerSha256) {
-          throw new Error('Guest assets do not match the staged declaration.');
-        }
-        if (attempt !== current) return;
-        current.stage = 'terminal attachment';
-        phase('loading', 'Starting the Linux guest…');
-        worker = root.rootWorker();
-        message = {type: 'start', ...foreground, profile: ready.profile, generation: ready.generation,
-          executables: root.execution.executablesNow(ready), translator: ready.translator,
-          muk: ready.muk, root: {index: ready.index, url: ready.url}};
+      // This branch is only for an earlier, explicitly non-published root.
+      current.stage = 'runtime module';
+      phase('loading', 'Loading Ricebox runtime…');
+      const runtime = await import('../runtime/root.ts');
+      if (attempt !== current) return;
+      current.stage = 'prepared root';
+      phase('loading', 'Checking guest assets…');
+      const prefix = 'ricebox-terminal:' + base;
+      const root = previousRoot ??= runtime.createRoot({base, first: [plan.program], legacyDeclaration: true,
+        usedKey: prefix + ':used', planKey: prefix + ':plan', checkSignal: pageLifetime.signal, restCheckerAfterLoad: true,
+        message: key => key, missing: () => 'Missing staged guest assets.', errorText: detail});
+      const ready = await root.execution.load();
+      if (attempt !== current) return;
+      if (ready.generation !== plan.generation || !ready.muk ||
+          [...new Uint8Array(await crypto.subtle.digest('SHA-256', ready.muk as BufferSource))]
+            .map(byte => byte.toString(16).padStart(2, '0')).join('') !== plan.makerSha256) {
+        throw new Error('Guest assets do not match the staged declaration.');
       }
+      if (attempt !== current) return;
+      current.stage = 'terminal attachment';
+      phase('loading', 'Starting the Linux guest…');
+      worker = root.rootWorker();
+      message = {type: 'start', ...foreground, profile: ready.profile, generation: ready.generation,
+        executables: root.execution.executablesNow(ready), translator: ready.translator,
+        muk: ready.muk, root: {index: ready.index, url: ready.url}};
     }
     current.worker = worker;
-    const view = current.terminal = terminal(current, cols, rows, system);
+    const view = current.terminal = terminal(current, cols, rows);
     const fail = (message: string) => { void close(current, 'error', message); };
     const failed = current.failed = () => fail('The guest Worker failed.');
     function attach() {
@@ -315,23 +330,9 @@ async function start(automatic: boolean, workspace?: FileSystemFileHandle) {
     const hear = current.hear = ({data}: MessageEvent<GuestMessage | null>) => {
       if (attempt !== current || !data) return;
       try {
-        if (data.type === 'output') { view.data(data.bytes, data.epoch); if (!system) attach(); }
-        else if (data.type === 'tty' && !system) { view.mode(data); attach(); }
-        else if (data.type === 'waiting' && data.for === 'input' && !system) attach();
-        else if (data.type === 'workspace' && system) {
-          if (!workspace || current.stage !== 'system authentication' || !/^[a-f0-9]{32}$/.test(data.challenge))
-            throw new Error('Unexpected system workspace challenge');
-          current.stage = 'workspace opening';
-          worker.postMessage({type: 'workspace', challenge: data.challenge, file: workspace});
-        }
-        else if (data.type === 'boot-assets' && system &&
-            current.stage === (workspace ? 'workspace opening' : 'system authentication')) {
-          clearTimeout(current.timer);
-          current.stage = 'guest TTY';
-          phase('loading', 'Booting Linux…');
-          current.timer = setTimeout(() => fail('Linux did not make the guest terminal ready.'), 900_000);
-        }
-        else if (data.type === 'ready' && system && current.stage === 'guest TTY') attach();
+        if (data.type === 'output') { view.data(data.bytes, data.epoch); attach(); }
+        else if (data.type === 'tty') { view.mode(data); attach(); }
+        else if (data.type === 'waiting' && data.for === 'input') attach();
         else if (data.type === 'output-boundary') { view.seal(data.sentBytes); phase('closing', 'Guest is exiting…'); }
         else if (data.type === 'error') fail('The Linux guest failed: ' + String(data.message));
         else if (data.type === 'exit') {
