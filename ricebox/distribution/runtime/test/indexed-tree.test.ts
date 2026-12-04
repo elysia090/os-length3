@@ -6,7 +6,7 @@ import {type About, type Index} from '../../format/manifest.ts';
 import {pagePath, readNamespacePage, readPublishedNamespace} from '../../format/namespace.ts';
 import {mountPack} from '../../format/mount.ts';
 import {packOf} from '../../format/pack.ts';
-import {captureExecutableSource, indexedMount, mountTarget, Vfs} from '../../../sods/runtime/linux.ts';
+import {captureExecutableSource, indexedMount, mountTarget, Vfs} from '../../../tslinux/index.ts';
 import {indexedTree} from '../indexed-tree.ts';
 
 const enc = new TextEncoder(), dec = new TextDecoder();

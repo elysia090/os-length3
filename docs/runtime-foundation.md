@@ -12,7 +12,7 @@ authority. Translator and AOT artifacts do not select an alternate file owner.
 | --- | --- |
 | [ricebox distribution](../ricebox/distribution/README.md) | Pinned packages, canonical roots, stored integrity, release loading/cache policy and prepared-root ownership |
 | [sods](../ricebox/sods/README.md) translator | Executable decoding, generated Wasm, translation facts and incremental code |
-| `ricebox/sods/runtime/linux.ts` | Public Linux construction, `preparedLinux`, Vfs and source capabilities |
+| `ricebox/tslinux/index.ts` | Kernel-less Linux construction, `preparedLinux`, Vfs and source capabilities |
 | `Kernel` / `RemoteKernel` | Linux paths, mounts, permissions, descriptors, processes, images, syscalls, signals and guest mappings |
 | [muk](../ricebox/muk/README.md) | OCI configuration and container setup through Linux calls |
 | [terminal helper](../ricebox/distribution/terminal/README.md) | Supplied PTY attachment, I/O, resize and outer-terminal restoration, not process launch |
@@ -60,13 +60,13 @@ Relevant implementations:
 
 - `ricebox/distribution/format/executable-source.ts`
 - `ricebox/distribution/runtime/prepared-executable.ts` and `prepared-tree.ts`
-- `ricebox/sods/runtime/linux/executable-source.ts` and `linux/process.ts`
+- `ricebox/tslinux/kernel/executable-source.ts` and `ricebox/tslinux/kernel/process.ts`
 - `ricebox/sods/runtime/translation/share.ts`
 
 ### Static exec transaction
 
 The translated initial start and guest `execve` use the same static
-execution transaction under `ricebox/sods/runtime/linux/exec/`. Preparing
+execution transaction under `ricebox/tslinux/kernel/exec/`. Preparing
 walks the caller's root and mounts, selects the source-bound artifact or
 ordinary translation, calculates the SysV stack and prepares a private
 descriptor table where necessary. It changes no guest image or descriptor
@@ -96,7 +96,7 @@ PIEs, interpreters and shared objects. A versioned Wasm metadata export
 supplies file-backed load ranges and program-header facts when built with
 the non-default `dynamic-load-plan` feature. It never calls
 the interpreter, reads another file or resolves a shared library.
-`sods/runtime/linux/exec/dynamic-plan.ts` consumes those facts with the
+`tslinux/kernel/exec/dynamic-plan.ts` consumes those facts with the
 existing exec source checks. It resolves PT_INTERP from the caller's
 guest root, honors executable permissions and mounts, binds the selected
 file to the caller's authenticated source capability, and plans separate
@@ -136,7 +136,7 @@ it publishes the first task.
 
 ### Inline VM publication (not a launch profile)
 
-`sods/runtime/linux/mapped-vm.ts` owns a bounded mmap arena on a
+`tslinux/kernel/mapped-vm.ts` owns a bounded mmap arena on a
 fresh, unshared memory. Threads within that process use the same arena.
 The backing memory grows in batches because each growth updates all of
 its Wasm importers. Only installed regions publish page permissions.
@@ -288,8 +288,8 @@ needs the stack low-water mark that translated static code records.
 | `sods/src/fpu.rs` and `frame.rs` | Lower FXSAVE, FXRSTOR and MXCSR instructions. Move XMM0–15 in the current Wasm frame. |
 | `sods/src/x87.rs` and `x87/fxsr.rs` | Own x87 registers and physical tags. Encode and restore the FXSR image and write the 28-byte FNSTENV environment. |
 | `sods/runtime/translation/x87.ts` | Copy x87 image bytes across the coprocessor's Wasm boundary. |
-| `sods/runtime/linux/exec/mapped-dispatcher.ts` | Validate alignment and MXCSR, use the VM's span check, and retire the task's x87 handle after unwind. |
-| `sods/runtime/linux/mapped-vm.ts` | Supply the same published page permissions used by the kernel copies and other mapped CPU instructions. |
+| `tslinux/kernel/exec/mapped-dispatcher.ts` | Validate alignment and MXCSR, use the VM's span check, and retire the task's x87 handle after unwind. |
+| `tslinux/kernel/mapped-vm.ts` | Supply the same published page permissions used by the kernel copies and other mapped CPU instructions. |
 
 The mapped dispatcher checks all 512 bytes before the CPU copies register
 state. A denied save writes nothing, and a denied restore changes no
@@ -501,7 +501,7 @@ nor a folder boundary establishes a speedup or compatibility guarantee.
 
 Current regression sources cover the supported contracts:
 
-- `ricebox/sods/test/runtime/kept.test.ts`: whole-AOT lazy-source execution.
+- `ricebox/tslinux/test/runtime/kept.test.ts`: whole-AOT lazy-source execution.
 - `ricebox/distribution/runtime/test/execution-profile.test.ts`: generation and
   source identity, hardlink conflicts, fallback and late executable handling.
 - `ricebox/distribution/runtime/test/prepared-execution.test.ts`: prepared execution

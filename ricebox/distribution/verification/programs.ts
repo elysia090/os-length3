@@ -34,7 +34,7 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {canRunApart} from '../../sods/runtime/host.ts';
-import type {Kernel} from '../../sods/runtime/linux.ts';
+import type {Kernel} from '../../tslinux/index.ts';
 import {buildMuk} from '../build/muk-artifact.ts';
 import {openDistribution} from '../deployment/local.ts';
 import type {Index} from '../format/manifest.ts';
@@ -125,7 +125,7 @@ async function child(request: Asked) {
 }
 
 async function runChild(w: ReturnType<typeof openDistribution>, {path, args, translator, fresh, kept: keptDir, env = ENV, muk, reportPublishedAot = false}: Asked) {
-  const {RemoteKernel, keeper, linux, preparedLinux, provide} = await import('../../sods/runtime/linux.ts');
+  const {RemoteKernel, keeper, linux, preparedLinux, provide} = await import('../../tslinux/index.ts');
   const {loadTranslator} = await import('../../sods/runtime/translate.ts');
   const {prepareTree} = await import('../runtime/prepared-tree.ts');
   const sealed = !fresh && !!w.index.execution;

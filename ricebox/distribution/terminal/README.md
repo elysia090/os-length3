@@ -18,5 +18,5 @@ sh ricebox/distribution/terminal/test/prompt.sh
 ```
 
 The desktop package installs the same helper as a sidecar. The [Sods terminal
-test](../../sods/test/prompt/run.sh) runs the translated helper against Sods'
+test](../../tslinux/test/prompt/run.sh) runs the translated helper against TSLinux's
 Linux services.

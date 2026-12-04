@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {Kernel, Vfs, mountTarget, type Image} from '../../../sods/runtime/linux.ts';
+import {Kernel, Vfs, mountTarget, type Image} from '../../../tslinux/index.ts';
 import {TranslationObserver, type TranslationMessage} from '../translation-observer.ts';
 
 const enc = new TextEncoder(), name = enc.encode('sods.facts'), facts = enc.encode('{}');

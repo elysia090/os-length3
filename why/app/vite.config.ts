@@ -6,6 +6,7 @@ import {defineConfig, type Plugin} from 'vite';
 import {bootScript} from '../build/boot.ts';
 import {buildCoreWasm, coreWasmPath} from '../build/core-wasm.ts';
 import {publishedWebroot} from '../build/published-webroot.ts';
+import {systemWebroot} from '../build/system-webroot.ts';
 import {stagePromptMuk} from '../../ricebox/distribution/build/muk-artifact.ts';
 import {DEFAULT_REMOTE, headersOf, webPolicy} from '../shipto/policy.ts';
 import {shipped} from '../shipto/release-pins.ts';
@@ -40,7 +41,12 @@ const WEB_POLICY = webPolicy(REMOTE);
 // build it runs) or the web's. host.ts reads it as isNative, so a branch for the other host is dropped from the build.
 const HOST: 'native' | 'web' = process.env.TAURI_ENV_PLATFORM ? 'native' : 'web';
 const indexedSource = process.env.WHY_INDEXED_WEBROOT, indexedPin = process.env.WHY_INDEXED_WEBROOT_SHA256;
-const guest = indexedSource === undefined && indexedPin === undefined ? null : publishedWebroot(HOST, indexedSource, indexedPin);
+const systemSource = process.env.WHY_SYSTEM_CAPSULE, systemPin = process.env.WHY_SYSTEM_CAPSULE_SHA256;
+const system = systemSource !== undefined || systemPin !== undefined;
+const indexed = indexedSource !== undefined || indexedPin !== undefined;
+if (system && indexed) throw new Error('WHY system and indexed browser profiles are exclusive');
+const guest = system ? systemWebroot(HOST, systemSource, systemPin)
+  : indexed ? publishedWebroot(HOST, indexedSource, indexedPin) : null;
 
 const metaPolicy = (): Plugin => ({
   name: 'why-web-policy',
@@ -99,7 +105,7 @@ const muk = (): Plugin => ({
   name: 'why-muk',
   buildStart() {
     const web = resolve(TOP, 'why/app/public', 'webroot');
-    if (HOST === 'web' && existsSync(resolve(web, 'webroot.json'))) stagePromptMuk(web);
+    if (!system && HOST === 'web' && existsSync(resolve(web, 'webroot.json'))) stagePromptMuk(web);
   },
 });
 
@@ -196,7 +202,7 @@ export default defineConfig({
   worker: {format: 'es'},
   // sods' runtime reaches for Node's workers only under Node: in the browser bundle that module is nothing.
   resolve: {alias: [{find: 'node:worker_threads', replacement: fileURLToPath(new URL('./shims/worker-threads.ts', import.meta.url))}]},
-  define: {__WHY_HOST__: JSON.stringify(HOST)},
+  define: {__WHY_HOST__: JSON.stringify(HOST), __WHY_SYSTEM_RELEASE__: 'null'},
   // Most of a build is the core compiled for the browser (coreWasm's buildStart, cargo), which Rolldown would
   // report each time as a plugin's slow callback: it is the build's work, not a plugin's overhead.
   build: {target: 'es2022', outDir: resolve(TOP, ASSETS), emptyOutDir: true, rolldownOptions: {checks: {bundlerTimings: false}}},

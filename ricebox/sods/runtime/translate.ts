@@ -1,6 +1,5 @@
-// sods as others take it, the first of three files: a program made a module, and that module kept. What is outside
-// sods imports this, linux.ts and host.ts and nothing under them (scripts/units.ts checks it), so what sods is made
-// of can change without anyone else's code changing.
+// Sods's translator and compiled-artifact codecs. A consumer owns OS services
+// and decides which translated program to start.
 //
 //   loadTranslator   the translator (sods.wasm), loaded: a program's bytes in, a module's out; what it refuses is
 //                    NotAProgram, the file's fault and never the translator's

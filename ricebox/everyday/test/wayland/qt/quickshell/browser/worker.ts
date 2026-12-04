@@ -4,7 +4,7 @@ import {loadMappedCode} from '../../../../../../distribution/runtime/mapped-code
 import {syncRange} from '../../../../../../distribution/runtime/pack-range.ts';
 import {prepareTree} from '../../../../../../distribution/runtime/prepared-tree.ts';
 import {rangeNow} from '../../../../../../sods/runtime/host.ts';
-import {Kernel, Mirror, captureMappedLibraries, prepareMappedInitial} from '../../../../../../sods/runtime/linux.ts';
+import {Kernel, Mirror, captureMappedLibraries, prepareMappedInitial} from '../../../../../../tslinux/index.ts';
 import {loadTranslator} from '../../../../../../sods/runtime/translate.ts';
 
 const quickshell = '/usr/bin/quickshell', qml = '/etc/ricebox/shell.qml', pointerQml = '/etc/ricebox/pointer.qml';

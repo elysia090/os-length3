@@ -2,7 +2,7 @@
  * not executable images, filesystem nodes or the lifetime of a prepared tree.
  * Send may append extras or close observation; arbitrary replacement of the same
  * Image's publication metadata during send is outside this private contract. */
-import type {Image} from '../../sods/runtime/linux.ts';
+import type {Image} from '../../tslinux/index.ts';
 
 export interface Reached {module: WebAssembly.Module; bytes: Uint8Array; base: number}
 export type TranslationMessage =

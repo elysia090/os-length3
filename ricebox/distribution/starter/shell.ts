@@ -1,9 +1,11 @@
 // A single guest owner and one bounded terminal attachment. The staged plan is data,
 // never a visitor command, a host shell, or a second guest.
 import type {Box, createRoot} from '../runtime/root.ts';
+import {systemActivationElement} from '../format/system-prompt-route.ts';
 import type {ActivationStart} from '../runtime/published-client.ts';
 import {stagedPublishedWorker} from '../runtime/staged-worker.ts';
 import {retireRootWorker} from '../runtime/retire-worker.ts';
+import type {openSystemPrompt} from '../runtime/system-prompt-client.ts';
 import {stagedPlan} from './plan.ts';
 import {guestScreen} from '../../everyday/terminal/vt.ts';
 import {ScreenView} from '../../everyday/terminal/vt-view.ts';
@@ -14,6 +16,9 @@ const output = get('output'), line = get<HTMLInputElement>('line');
 const site = new URL('../../../', import.meta.url);
 const base = new URL('ricebox/', site).href;
 const encode = new TextEncoder();
+const systemAuthority = document.getElementById(systemActivationElement);
+const systemGeneration = systemAuthority?.getAttribute('content') ?? null;
+const systemWorkspace = systemAuthority?.dataset.workspace;
 const publishedGeneration = document.getElementById('ricebox-activation')?.getAttribute?.('content') ?? null;
 
 type Phase = 'loading' | 'attached' | 'closing' | 'closed' | 'error';
@@ -30,9 +35,10 @@ interface Attempt {
   timer?: ReturnType<typeof setTimeout>;
   abort: AbortController;
   worker?: Worker;
+  system?: ReturnType<typeof openSystemPrompt>;
   hear?: (event: MessageEvent<GuestMessage | null>) => void;
   failed?: () => void;
-  terminal?: ReturnType<typeof terminal>;
+  terminal?: {close(): void};
 }
 let attempt: Attempt | undefined;
 const pageLifetime = new AbortController();
@@ -192,14 +198,15 @@ async function close(current: Attempt, at: 'closed' | 'error', message: string) 
   try { current.terminal?.close(); }
   catch { at = 'error'; message = 'The guest terminal could not finish drawing.'; }
   end.disabled = true;
-  if (current.worker) {
+  if (current.worker || current.system) {
     phase('closing', 'Closing the Linux guest…');
-    if (current.hear) current.worker.removeEventListener('message', current.hear);
-    if (current.failed) {
-      current.worker.removeEventListener('error', current.failed);
-      current.worker.removeEventListener('messageerror', current.failed);
+    const worker = current.worker;
+    if (worker && current.hear) worker.removeEventListener('message', current.hear);
+    if (worker && current.failed) {
+      worker.removeEventListener('error', current.failed);
+      worker.removeEventListener('messageerror', current.failed);
     }
-    const retired = await retireRootWorker(current.worker, 1000);
+    const retired = await (current.system?.close() ?? retireRootWorker(worker!, 1000));
     if (retired.admission !== 'acknowledged' || retired.failures.length) {
       reloadNeeded = true;
       phase('error', message + ' Worker retirement was not confirmed. Reload before trying again.');
@@ -210,8 +217,12 @@ async function close(current: Attempt, at: 'closed' | 'error', message: string) 
   open.disabled = pageLifetime.signal.aborted || reloadNeeded;
 }
 
-async function start(automatic = false) {
+async function start(automatic: boolean, workspace?: FileSystemFileHandle) {
   if (pageLifetime.signal.aborted || reloadNeeded || attempt || open.disabled) return;
+  if (!workspace && systemWorkspace === 'required') {
+    phase('closed', 'Supply a workspace to start this Linux guest.');
+    return;
+  }
   const current: Attempt = {stage: 'terminal declaration', abort: new AbortController()};
   attempt = current;
   open.disabled = true;
@@ -219,6 +230,7 @@ async function start(automatic = false) {
   output.textContent = line.value = '';
   delete output.dataset.grid;
   phase('loading', 'Reading the terminal configuration…');
+  const deadline = performance.now() + 30_000;
   current.timer = setTimeout(() => {
     void close(current, 'error', `Terminal startup timed out at ${current.stage}.`);
   }, 30_000);
@@ -227,9 +239,14 @@ async function start(automatic = false) {
     if (!response.ok) throw new Error(`ricebox-starter.json: ${response.status}`);
     const plan = stagedPlan(await response.json());
     if (attempt !== current) return;
-    if (publishedGeneration !== null
-        ? plan.v !== 3 || plan.activation.sha256 !== publishedGeneration
-        : plan.v !== 1) throw new Error('Guest launch does not match the staged page. Reload the page to use it.');
+    if (systemGeneration !== null
+        ? publishedGeneration !== null || plan.v !== 4 || plan.releaseSha256 !== systemGeneration ||
+          plan.workspace !== systemWorkspace
+        : publishedGeneration !== null
+          ? plan.v !== 3 || plan.activation.sha256 !== publishedGeneration
+          : plan.v !== 1) throw new Error('Guest launch does not match the staged page. Reload the page to use it.');
+    if (Boolean(workspace) !== (plan.v === 4 && plan.workspace === 'required'))
+      throw new Error('The workspace does not match the staged guest grant policy');
     if (automatic && !plan.terminal.autoStart) {
       void close(current, 'closed', 'Ready to start a guest.');
       return;
@@ -240,10 +257,34 @@ async function start(automatic = false) {
       throw new Error('The staged declaration changed. Reload the page to use it.');
     }
     binding = nextBinding;
-    const {argv, cols, rows} = plan.terminal;
-    const foreground = {cwd: '/', box: box(argv, plan.writableHome), screen: true, cols, rows};
+    const {cols, rows} = plan.terminal;
+    if (plan.v === 4) {
+      current.stage = 'system authentication';
+      phase('loading', 'Checking the Linux capsule…');
+      const [{formatSystemPromptExit, openSystemPrompt}, {rawTty}] = await Promise.all([
+        import('../runtime/system-prompt-client.ts'), import('../../everyday/terminal/raw-tty.ts'),
+      ]);
+      if (attempt !== current) return;
+      const fail = (message: string) => { void close(current, 'error', message); };
+      const view = current.terminal = rawTty(output, line, cols, rows, bytes => current.system?.send(bytes),
+        current.abort.signal, () => fail('The guest terminal could not finish drawing.'));
+      clearTimeout(current.timer);
+      current.system = openSystemPrompt(site, plan.releaseSha256, cols, rows, {
+        booting: () => phase('loading', 'Booting Linux…'),
+        ready: () => phase('attached', 'Connected to the guest terminal.'),
+        output: view.output,
+        boundary() { view.boundary(); phase('closing', 'Guest is exiting…'); },
+        exit(status) {
+          if (status === 0) void close(current, 'closed', ended);
+          else fail(formatSystemPromptExit(status));
+        },
+        failed: fail,
+      }, workspace, Math.max(0, deadline - performance.now()));
+      return;
+    }
 
     let worker: Worker, message;
+    const foreground = {cwd: '/', box: box(plan.terminal.argv, plan.writableHome), screen: true, cols, rows};
     if (plan.v === 3) {
       current.stage = 'published activation';
       phase('loading', 'Checking guest assets…');
@@ -310,7 +351,14 @@ async function start(automatic = false) {
   }
 }
 
-open.addEventListener('click', event => { if (event.isTrusted) void start(); });
+// For an embedding that already owns a selected writable file. Nothing in
+// the staged terminal resolves a filename, opens ambient OPFS or finds another root.
+export function startWithWorkspace(file: FileSystemFileHandle) {
+  if (systemWorkspace !== 'required' || !file || file.kind !== 'file')
+    throw new Error('This staged guest does not accept the selected workspace');
+  return start(false, file);
+}
+open.addEventListener('click', event => { if (event.isTrusted) void start(false); });
 end.addEventListener('click', event => { if (event.isTrusted && attempt) void close(attempt, 'closed', ended); });
 window.addEventListener('pagehide', () => {
   pageLifetime.abort();
@@ -319,7 +367,9 @@ window.addEventListener('pagehide', () => {
 }, {once: true});
 if (globalThis.isSecureContext && typeof Worker === 'function' && typeof WebAssembly === 'object') {
   open.disabled = false;
-  void start(true); // The dedicated page or iframe is the explicit mount; never steal focus.
+  // A workspace-required stage is inert until its embedding lends one.
+  // Other dedicated pages may still explicitly mount an independent guest.
+  void start(true);
 } else {
   phase('error', 'Use a browser with module Workers and WebAssembly over HTTPS or loopback HTTP.');
 }

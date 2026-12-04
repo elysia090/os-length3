@@ -1,6 +1,6 @@
 // One generation's authenticated, demand-materialized namespace. This reads
 // no whole archive index, pack digest table, or dormant inode at startup.
-import {Vfs, indexedMount, mountTarget, captureExecutableSource, type File} from '../../sods/runtime/linux.ts';
+import {Vfs, indexedMount, mountTarget, captureExecutableSource, type File} from '../../tslinux/index.ts';
 import {epoch, rangeNow} from '../../sods/runtime/host.ts';
 import type {Translate} from '../../sods/runtime/translate.ts';
 import {NamespaceIndex, pagePath, type PublishedNamespace, type DirRow, type FileRow, type Row} from '../format/namespace.ts';

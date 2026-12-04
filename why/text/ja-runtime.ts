@@ -12,6 +12,7 @@ export default {
   '{name} · via muk': '{name} · muk 経由',
   'Ricebox root missing (run: npm run webroot)': 'Ricebox ルートが見つかりません（npm run webroot を実行してください）',
   'No root environment on device; install via Runtime': 'このデバイスにはまだ root がありません。Runtime からインストールできます',
+  'The Linux system console does not lend its guest filesystem to Files': 'Linux システムコンソールのゲストファイルシステムは、ファイル画面には公開されません',
   'Prompts run translated here: {why}': 'ここでは Prompt はブラウザと同じく翻訳して動きます：{why}',
   '{n} file reserved for Prompt': 'Prompt 用の保持ファイル：{n}件',
   '{n} files reserved for Prompt': 'Prompt 用の保持ファイル：{n}件',

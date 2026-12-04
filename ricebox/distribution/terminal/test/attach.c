@@ -7,7 +7,7 @@
  *   attach PROMPT
  *
  * One program for every host: built static, it is run on Linux and, the same file, on sods' Linux
- * (../../../sods/test/prompt/run.sh), where the terminals are the ones that kernel makes.
+ * (../../../tslinux/test/prompt/run.sh), where the terminals are the ones that kernel makes.
  */
 #define _GNU_SOURCE
 #include <errno.h>
