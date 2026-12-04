@@ -23,6 +23,15 @@ def read_exact(path, pin):
     return data
 
 
+def build_amd64(cc, source, destination):
+    subprocess.run([cc, "-static", "-O2", "-Wl,--build-id=none",
+                    "-Wall", "-Wextra", "-Werror", source, "-o", destination], check=True)
+    binary = destination.read_bytes()
+    if binary[:6] != b"\x7fELF\x02\x01" or binary[18:20] != b"\x3e\x00":
+        raise ValueError(f"Expected an amd64 ELF: {source}")
+    return binary
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("kernel", "rootfs", "vm", "emitter", "out"):
@@ -31,7 +40,11 @@ def main():
     p.add_argument("--amd64-cc", default="cc")
     p.add_argument("--workspace-modules", type=Path,
                    help="include the pinned Debian virtio/ext4 modules for a required workspace")
+    p.add_argument("--workspace-durability", action="store_true",
+                   help="include the acceptance-only fsync/read command")
     a = p.parse_args()
+    if a.workspace_durability and not a.workspace_modules:
+        p.error("--workspace-durability requires --workspace-modules")
     ricebox = Path(__file__).resolve().parents[2]
     system_test = ricebox / "sods/system/test"
     make_initramfs = runpy.run_path(str(system_test / "stage-debian.py"))["make_initramfs"]
@@ -55,13 +68,11 @@ def main():
         "compiler": read_exact(a.emitter, EMITTER),
     }
     with tempfile.TemporaryDirectory(dir=a.out.parent) as temp:
-        init = Path(temp) / "init"
-        subprocess.run([a.amd64_cc, "-static", "-O2", "-Wl,--build-id=none",
-                        "-Wall", "-Wextra", "-Werror", ricebox / "prompt/guest/init.c",
-                        "-o", init], check=True)
-        binary = init.read_bytes()
-        if binary[:6] != b"\x7fELF\x02\x01" or binary[18:20] != b"\x3e\x00":
-            raise ValueError("Prompt init must be an amd64 ELF")
+        binary = build_amd64(a.amd64_cc, ricebox / "prompt/guest/init.c", Path(temp) / "init")
+        if a.workspace_durability:
+            helper = build_amd64(a.amd64_cc, Path(__file__).with_name("workspace-durability.c"),
+                                 Path(temp) / "workspace-durability")
+            extra_paths.append(("usr/bin/ricebox-workspace-durability", 0o100755, helper))
         objects["initramfs"] = make_initramfs(a.rootfs, binary, False, extra_paths)
 
     a.out.mkdir()

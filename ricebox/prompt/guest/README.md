@@ -96,3 +96,31 @@ Its external test owner seeds one OPFS file and lends its handle through the
 production entry. It probes a wrong launch challenge before asking the real
 shell to read the granted workspace. This is not a claim about a
 previously-acknowledged write surviving physical power loss.
+
+### Verify abrupt recovery through the Starter
+
+Build the same Debian workspace fixture with `--workspace-durability`
+as well as `--workspace-modules MODS`. The extra executable is test-only.
+Use a disposable, initially empty ext4 image with a root writable by the
+guest user (UID and GID 1000):
+
+    truncate -s 16M EMPTY_EXT4
+    mke2fs -q -F -t ext4 -b 4096 \
+      -E root_owner=1000:1000,lazy_itable_init=0,lazy_journal_init=0 EMPTY_EXT4
+
+Point `RICEBOX_SYSTEM_STARTER_WORKSPACE_SEED` at that image in the same
+browser test. Run once with `RICEBOX_SYSTEM_STARTER_DURABILITY=abrupt` and
+once with `RICEBOX_SYSTEM_STARTER_DURABILITY=held-error`. The former runs two
+cold boots. A separate fresh grant for the same active file must fail at
+its exclusive native open without booting a second Linux. In the live,
+already attached Worker the test holds the next
+physical OPFS flush without blocking its event loop. The Linux command
+must not report successful `fsync` while that call is held. On success the
+native flush really returns, the command acknowledges the file and
+directory, and the page abruptly terminates the still-active Worker, with
+no guest unmount or application-level handle close. The next independent
+grant reopens the same OPFS file without reseeding and checks the exact
+native guest file bytes. The failure case rejects the held operation
+before the native flush and requires `EIO` from the actual file fsync,
+without a durability acknowledgement. The timing is a controlled test
+delay, not a performance measure. This does not model loss of power.

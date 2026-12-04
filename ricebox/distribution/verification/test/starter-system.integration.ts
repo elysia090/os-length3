@@ -6,19 +6,24 @@ import {createReadStream, readFileSync, statSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {extname, resolve, sep} from 'node:path';
 import test from 'node:test';
-import {chromium, expect} from '@playwright/test';
+import {chromium, expect, type Page} from '@playwright/test';
 import {publishedWorkerPath} from '../../format/worker-route.ts';
 import {systemManifestPath} from '../../format/system-prompt-route.ts';
+import {exerciseWorkspaceDurability} from './starter-workspace-proof.ts';
 
-type Trial = 'valid' | 'old' | 'manifest' | 'kernel' | 'retire' | 'stale';
-const trials = new Set<Trial>(['valid', 'old', 'manifest', 'kernel', 'retire', 'stale']);
+type Trial = 'valid' | 'old' | 'manifest' | 'kernel' | 'retire' | 'stale' | 'reopen' | 'contended';
+const trials = new Set<Trial>(['valid', 'old', 'manifest', 'kernel', 'retire', 'stale', 'reopen', 'contended']);
+const durability = process.env.RICEBOX_SYSTEM_STARTER_DURABILITY;
+assert(durability === undefined || durability === 'abrupt' || durability === 'held-error',
+  'Unknown system Starter durability experiment');
 const types: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
 };
 const forbidden = /(?:^|\/)(?:muk\.json|webroot\.json|root\.js|guest-worker\.js|tslinux|published-activation\.js)(?:$|\/)/;
 
-test('the staged Starter consumes a genuine system Sods terminal and one guest wait result',
-  {timeout: 1_050_000}, async () => {
+test(durability ? 'the staged Starter honors real workspace durability: ' + durability :
+  'the staged Starter consumes a genuine system Sods terminal and one guest wait result',
+  {timeout: durability === 'abrupt' ? 2_100_000 : 1_050_000}, async () => {
     const staged = process.env.RICEBOX_SYSTEM_STARTER_SITE, executablePath = process.env.RICEBOX_STARTER_CHROME;
     assert(staged && executablePath, 'Supply the CLI-staged system site and stock Chromium');
     const directory = resolve(staged);
@@ -28,7 +33,8 @@ test('the staged Starter consumes a genuine system Sods terminal and one guest w
     const workspaceValue = process.env.RICEBOX_SYSTEM_STARTER_WORKSPACE_VALUE;
     const workspace = seeded && readFileSync(seeded);
     assert.equal(plan.workspace, workspace ? 'required' : undefined);
-    if (workspace) assert.match(workspaceValue ?? '', /^[a-f0-9]{16}$/);
+    if (durability) assert(workspace, 'Durability requires one explicit writable workspace');
+    if (workspace && !durability) assert.match(workspaceValue ?? '', /^[a-f0-9]{16}$/);
     const opfs = 'ricebox-starter-test-' + randomUUID();
     const requests: {trial: Trial; path: string}[] = [];
     const host = createServer(async (req, res) => {
@@ -94,22 +100,40 @@ test('the staged Starter consumes a genuine system Sods terminal and one guest w
           '--disable-dev-shm-usage', '--disable-background-networking'],
         ignoreDefaultArgs: ['--unsafely-disable-devtools-self-xss-warnings', '--enable-unsafe-swiftshader']});
       try {
-        const page = await browser.newPage();
-        await page.addInitScript(entry => {
+        const context = await browser.newContext();
+        const page = await context.newPage();
+        // Establish shared-origin participants before paying for a cold boot.
+        const competing = durability ? await context.newPage() : undefined;
+        if (competing) await page.bringToFront();
+        await context.addInitScript(entry => {
           const receipts: {type: string; status?: number}[] = [];
-          Object.assign(globalThis, {systemPromptReceipts: receipts});
+          const challenges: string[] = [];
+          const outputDecoder = new TextDecoder(), inputDecoder = new TextDecoder();
+          const trace = {output: '', input: [] as string[]};
+          Object.assign(globalThis, {systemPromptReceipts: receipts, systemWorkspaceChallenges: challenges,
+            systemPromptTrace: trace});
           const NativeWorker = globalThis.Worker;
           globalThis.Worker = class extends NativeWorker {
             constructor(address: string | URL, options?: WorkerOptions) {
               super(address, options);
               const path = new URL(address, location.href).pathname;
               if (!path.endsWith('/' + entry)) return;
+              Object.assign(globalThis, {systemPromptOwner: this});
               this.addEventListener('message', ({data}) => {
+                if (data?.type === 'workspace') challenges.push(data.challenge);
+                if (data?.type === 'output' && data.bytes instanceof Uint8Array)
+                  trace.output = (trace.output + outputDecoder.decode(data.bytes, {stream: true})).slice(-8192);
                 if (['workspace', 'boot-assets', 'ready', 'output-boundary', 'exit'].includes(data?.type))
                   receipts.push({type: data.type, ...(data.type === 'exit' ? {status: data.status} : {})});
               });
             }
-            postMessage(message: {type?: string; challenge?: string}, options?: StructuredSerializeOptions | Transferable[]) {
+            postMessage(message: {type?: string; challenge?: string; bytes?: Uint8Array},
+                options?: StructuredSerializeOptions | Transferable[]) {
+              if (this === (globalThis as typeof globalThis & {systemPromptOwner: Worker}).systemPromptOwner &&
+                  message?.type === 'input' && message.bytes instanceof Uint8Array) {
+                if (trace.input.length === 8) trace.input.shift();
+                trace.input.push(inputDecoder.decode(message.bytes).slice(-1024));
+              }
               if (location.pathname.endsWith('/stale/') && message?.type === 'workspace')
                 message = {...message, challenge: 'definitely-not-this-session'};
               return Array.isArray(options) ? super.postMessage(message, options) : super.postMessage(message, options);
@@ -117,15 +141,15 @@ test('the staged Starter consumes a genuine system Sods terminal and one guest w
           };
         }, publishedWorkerPath);
         const status = page.locator('#status'), input = page.locator('#line');
-        const receipts = () => page.evaluate(() =>
+        const receipts = (target: Page = page) => target.evaluate(() =>
           (globalThis as typeof globalThis & {systemPromptReceipts: unknown[]}).systemPromptReceipts);
         let seededOnce = false;
-        async function visit(trial: Trial) {
-          await page.goto(url(trial));
+        async function visit(trial: Trial, target: Page = page) {
+          await target.goto(url(trial));
           if (!workspace) return;
-          await expect(status).toHaveText('Supply a workspace to start this Linux guest.');
+          await expect(target.locator('#status')).toHaveText('Supply a workspace to start this Linux guest.');
           assert(!requests.some(r => r.trial === trial && r.path === publishedWorkerPath));
-          await page.evaluate(async ({opfs, seed, modulePath, seedUrl}) => {
+          await target.evaluate(async ({opfs, seed, modulePath, seedUrl}) => {
             // Test-only external owner. The actual staged module gets exactly
             // one already selected capability and has no discovery function.
             const root = await navigator.storage.getDirectory();
@@ -169,17 +193,54 @@ test('the staged Starter consumes a genuine system Sods terminal and one guest w
         await expect(input).toBeDisabled();
         console.log('Real Starter: old profile, bad manifest/kernel and retirement rejected before guest execution');
 
-        await visit('valid');
-        await expect(status).toHaveText('Booting Linux…', {timeout: 30_000});
-        await expect(input).toBeDisabled();
-        await expect(status).toHaveAttribute('data-phase', 'attached', {timeout: 900_000})
-          .catch(async error => {
-            const shown = await status.innerText({timeout: 1000}).catch(() => 'Browser renderer unavailable');
-            const guest = await page.locator('#output').innerText({timeout: 1000}).catch(() => '');
-            throw new Error(shown + '\nGuest terminal tail:\n' + guest.slice(-6000), {cause: error});
-          });
         const ready = [...(workspace ? [{type: 'workspace'}] : []), {type: 'boot-assets'}, {type: 'ready'}];
-        assert.deepEqual(await receipts(), ready);
+        async function attached(trial: 'valid' | 'reopen') {
+          await visit(trial);
+          await expect(status).toHaveText('Booting Linux…', {timeout: 30_000});
+          await expect(input).toBeDisabled();
+          await expect(status).toHaveAttribute('data-phase', 'attached', {timeout: 900_000})
+            .catch(async error => {
+              const shown = await status.innerText({timeout: 1000}).catch(() => 'Browser renderer unavailable');
+              const guest = await page.locator('#output').innerText({timeout: 1000}).catch(() => '');
+              throw new Error(shown + '\nGuest terminal tail:\n' + guest.slice(-6000), {cause: error});
+            });
+          assert.deepEqual(await receipts(), ready);
+        }
+        function checkAssets(trial: 'valid' | 'reopen') {
+          const paths = requests.filter(r => r.trial === trial).map(r => r.path);
+          assert.equal(paths.filter(path => path === publishedWorkerPath).length, 1);
+          assert(paths.includes(systemManifestPath) && paths.includes('ricebox/system/initramfs.object'));
+        }
+        await attached('valid');
+        if (durability) {
+          // Both independently validate and grant the same file, but only
+          // the owner already holding the handle can reach guest boot.
+          assert(competing);
+          const challenges = (target: Page) => target.evaluate(() =>
+            (globalThis as typeof globalThis & {systemWorkspaceChallenges: string[]}).systemWorkspaceChallenges);
+          try {
+            await visit('contended', competing);
+            await expect(competing.locator('#status')).toHaveAttribute('data-phase', 'error', {timeout: 15_000});
+            await expect(competing.locator('#status')).toHaveText(/createSyncAccessHandle.*(?:another|already|exclusive)/i);
+            assert.deepEqual(await receipts(competing), [{type: 'workspace'}]);
+            const [a] = await challenges(page), [b] = await challenges(competing);
+            assert.match(b ?? '', /^[a-f0-9]{32}$/);
+            assert.notEqual(a, b);
+            const paths = requests.filter(r => r.trial === 'contended').map(r => r.path);
+            assert(paths.includes(publishedWorkerPath) && paths.includes('ricebox/system/vm.object'));
+            assert(!paths.includes('ricebox/system/initramfs.object'));
+          } finally { await competing.close(); }
+          await page.bringToFront();
+          await expect(status).toHaveAttribute('data-phase', 'attached');
+          assert.deepEqual(await receipts(), ready);
+          console.log('A second real workspace grant was refused by the native exclusive handle; first guest remains attached');
+          await exerciseWorkspaceDurability(page, durability, () => attached('reopen'), receipts, ready);
+          assert.equal(requests.filter(r => r.path === 'witness-volume.ext4').length, 1);
+          checkAssets('valid');
+          if (durability === 'abrupt') checkAssets('reopen');
+          assert(requests.every(r => !forbidden.test(r.path)));
+          return;
+        }
         const rows = page.locator('.vt-row');
         const nonce = randomUUID();
         assert(!(await rows.allTextContents()).some(text => text.includes(nonce)));
@@ -201,9 +262,7 @@ test('the staged Starter consumes a genuine system Sods terminal and one guest w
         await expect(input).toBeDisabled();
         assert.deepEqual(await receipts(), [...ready, {type: 'output-boundary'}, {type: 'exit', status: 37 << 8}]);
         assert.equal(requests.filter(r => r.path === 'witness-volume.ext4').length, workspace ? 1 : 0);
-        const paths = requests.filter(r => r.trial === 'valid').map(r => r.path);
-        assert.equal(paths.filter(path => path === publishedWorkerPath).length, 1);
-        assert(paths.includes(systemManifestPath) && paths.includes('ricebox/system/initramfs.object'));
+        checkAssets('valid');
         assert(requests.every(r => !forbidden.test(r.path)));
         console.log('Real Starter and Chrome: one Sods Worker, guest tty challenge, protected control port, raw wait status 9472, three failed pins/profiles and retirement');
         if (workspace) console.log('Selected OPFS workspace: actual Linux mount and /work file from that grant; stale challenge blocked before boot, no seed fallback');
