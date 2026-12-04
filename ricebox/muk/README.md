@@ -20,7 +20,7 @@ muk run [-b BUNDLE] [--console-socket PATH] [--lend PATH]... [--ids FIRST-LAST] 
                        the bundle's process, started and waited for; muk ends as it ends
 sh test/muk.sh         the same bundles under muk and under runc: what each box says of itself, the same
 sh test/hostile.sh     a config.json written against muk, every way it has: refused, or a box without it
-sh test/same.sh        the C parser and a model of it (test/asks.ts), asked the same 8,752 config.jsons
+sh test/same.sh        the C parser and a model of it (test/asks.ts), asked the same configuration corpus
 ```
 
 **What it is compatible with, and how that is held.** One contract: the OCI runtime bundle (`config.json` and a
@@ -147,9 +147,16 @@ What it does not hold: a box's processes that end badly are handed, by the host'
 has set to take them (`kernel.core_pattern`), which is the host's to set; `sync` makes the host write out, as
 any process's does; and a kernel's own faults are a kernel's (a box asks it less, not nothing).
 
-Where it reads config.json as runc does: null is a member not there, a member given twice is the second, a mount
-on a link lands on what the link leads to (in the box), where it runs is made when nothing is there. Where it does
-not: a mount's destination through a link that leads nowhere is refused (runc makes what it leads to).
+[OCI 1.2.1 extensions](https://github.com/opencontainers/runtime-spec/blob/v1.2.1/config.md#extensibility)
+are skipped within the existing JSON input limits, including for nested objects with named fields. The generated
+field-name map distinguishes extensions from recognized OCI requests that must be applied or refused. Update it
+when expanding Muk's supported OCI versions. Unknown enum values still fail. Muk refuses noncanonical spellings
+of known fields (including their Go case-folded aliases) rather than silently ignoring an effect that a runtime
+such as runc may read. Null remains an absent member.
+
+Muk treats a null member as absent and a later setting overrides an earlier one. As in runc, a mount on a link
+lands on what the link leads to (in the box), and a missing working directory is made. A mount through a link
+whose target is missing is refused; runc makes the target.
 
 `test/muk.sh` is the check beside runc: 153 as root, 91 as another user. The same bundles under runc where
 it runs them (what each box says of itself the same, line for line, the floor said to runc in its config.json,

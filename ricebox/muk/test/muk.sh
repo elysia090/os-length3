@@ -281,6 +281,23 @@ for mode in false unset; do
   ! grep -q '^size ' "$t/console-off-$mode.muk" || no "console-off-$mode: a terminal was made"
 done
 
+# Unknown properties have no effect even inside named objects, not just at the root of config.json.
+bundle extensions <<JSON
+{"ociVersion": "1.2.1", "x-metadata": true,
+ "process": {"args": ["/probe", "seven"], "cwd": "/", "x-metadata": {"nested": [1, 2, null]},
+  "user": {"uid": 0, "gid": 0, "x-metadata": []}, "capabilities": {"x-metadata": true}},
+ "root": {"path": "rootfs", "readonly": true, "x-metadata": "root"},
+ "mounts": [{"destination": "/proc", "type": "proc", "source": "proc", "x-metadata": 1e2}],
+ "linux": {"namespaces": [{"type": "pid"}, {"type": "network"}, {"type": "ipc"}, {"type": "uts"},
+   {"type": "mount", "x-metadata": true}, {"type": "user"}],
+  "uidMappings": [{"containerID": 0, "hostID": $(id -u), "size": 1, "x-metadata": "uid"}],
+  "gidMappings": [{"containerID": 0, "hostID": $(id -g), "size": 1, "x-metadata": "gid"}],
+  "x-metadata": [1, 2, 3]},
+ "hooks": {"prestart": [], "x-metadata": {"any": "valid JSON"}}}
+JSON
+both extensions 7 < /dev/null
+has extensions 'arg seven'
+
 # The network muk itself is in, lent to a box in a user namespace of its own: the box is in it as it is. Nothing is
 # joined: one who is not root may join no namespace, the one it is in neither, so a box of such a one has the
 # host's network only this way. (Run by muk alone: runc joins by the path, which only root may.)

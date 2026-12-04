@@ -157,6 +157,19 @@ const written: [string, string][] = [
 ];
 for (const [name, config] of written) add(name, config);
 for (const value of ['bananas','01','-01','-.1','1.','1e','[1,]','[1 2]','{"x" 1}','{,"x":1}','[}','{]']) add(`invalid JSON extension ${value}`, text.slice(0, -1) + ',"extension":' + value + '}');
+// The same grammar at nested fallback sites, and no silent drop of a known field through a case alias.
+for (const value of ['[1,]', '{"key" 0}', '[null,{},[]]']) {
+  add('nested extension value ' + value, text.replace('"linux": {', '"linux": {"x":' + value + ','));
+}
+for (const depth of [128, 129]) add('nested extension depth ' + depth, text.replace('"linux": {',
+  '"linux": {"x":' + '['.repeat(depth) + '0' + ']'.repeat(depth) + ','));
+for (const key of ['SECCOMP', 'ſeccomp', '\\u017feccomp', 'ｓeccomp', 'seccompExtra', 'z'.repeat(65536)]) {
+  add('Linux extension spelling ' + key.slice(0, 20), text.replace('"linux": {', '"linux": {"' + key + '": {},'));
+}
+add('known alias at the top level', text.replace('"root": {', '"ROOT": {}, "root": {'));
+add('known unsupported and extension at the same level', text.replace('"linux": {', '"linux": {"x":{}, "sysctl":{},'));
+add('known hook stage and an extension', text.replace('"linux": {', '"hooks":{"x":{},"poststop":[{"path":"/unused"}]}, "linux": {'));
+add('active console extension', text.replace('"terminal": false', '"terminal": true').replace('"width": 80', '"width": 80, "x":{}'));
 // Every cut of it; and bytes changed in it, two at each place (a few that mean something in JSON among them).
 const whole = bytesOf(text);
 for (let n = 0; n < whole.length; n++) add(`cut at ${n}`, whole.subarray(0, n));

@@ -9,6 +9,11 @@
 // a box may be (`--ids`). Where the machine is muk's own (a browser, node) there is no host's user to be, and each is
 // the box's own: every one of them, the default here.
 
+import {OCI_FIELDS, type Shape} from '../make/oci-fields.ts';
+
+const fieldFold = (s: string): string => s.replace(/[A-ZſK]/g, (c) => c === 'ſ' ? 's' : c === 'K' ? 'k' : c.toLowerCase());
+const knownField = (shape: Shape, k: string): boolean => OCI_FIELDS[shape].some((name) => fieldFold(name) === fieldFold(k));
+
 const decoder = new TextDecoder();
 const utf8 = (bytes: Uint8Array): string => decoder.decode(bytes.buffer instanceof ArrayBuffer ? bytes : bytes.slice());
 
@@ -209,6 +214,10 @@ export function asks(text: Uint8Array, ids: {first: bigint; last: bigint} = {fir
     if (at(j) === 46) { j++; if (!digit(j)) bad('it is not as JSON is written'); while (digit(j)) j++; }
     if (at(j) === 101 || at(j) === 69) { j++; if (at(j) === 43 || at(j) === 45) j++; if (!digit(j)) bad('it is not as JSON is written'); while (digit(j)) j++; }
   };
+  const extension = (where: string, k: string, shape: Shape): void => {
+    if (knownField(shape, k)) undone(where, k);
+    skip();
+  };
   /** Each member of the object the reader is at, by its key (null: as if the member were not there). */
   const object = (each: (key: string) => void): void => {
     take('{');
@@ -268,19 +277,21 @@ export function asks(text: Uint8Array, ids: {first: bigint; last: bigint} = {fir
             c.groups.push(Number(natural(ID)));
           });
         } else if (k2 === 'username') skip(); // (another system's)
-        else undone('process.user.');
+        else extension('process.user.', k2, 'USER');
       });
     } else if (k === 'capabilities') {
       c.caps = [0n, 0n, 0n, 0n, 0n];
       object((k2) => {
         const kind = (KINDS as readonly string[]).indexOf(k2);
-        if (kind < 0) undone('process.capabilities.');
-        c.caps[kind] = 0n;
-        array(() => {
-          const whole = string(), cap = whole.startsWith('CAP_') ? CAPS.indexOf(whole.slice(4)) : -1;
-          if (cap < 0) noName();
-          c.caps[kind] |= 1n << BigInt(cap);
-        });
+        if (kind < 0) extension('process.capabilities.', k2, 'CAPABILITIES');
+        else {
+          c.caps[kind] = 0n;
+          array(() => {
+            const whole = string(), cap = whole.startsWith('CAP_') ? CAPS.indexOf(whole.slice(4)) : -1;
+            if (cap < 0) noName();
+            c.caps[kind] |= 1n << BigInt(cap);
+          });
+        }
       });
     } else if (k === 'rlimits') {
       c.limits = [];
@@ -294,14 +305,14 @@ export function asks(text: Uint8Array, ids: {first: bigint; last: bigint} = {fir
             if (limit.what < 0) noName();
           } else if (k2 === 'soft') limit.now = natural(0xffffffffffffffffn);
           else if (k2 === 'hard') limit.most = natural(0xffffffffffffffffn);
-          else undone('process.rlimits.');
+          else extension('process.rlimits.', k2, 'RLIMIT');
         });
         if (limit.what < 0) bad('process.rlimits: a limit does not say which it is');
         // OCI: each resource limit's type occurs at most once, even if its values agree.
         if (c.limits.some((prior) => prior.what === limit.what)) bad('process.rlimits: one kind is there twice');
         c.limits.push(limit);
       });
-    } else undone('process.'); // (apparmorProfile, selinuxLabel, oomScoreAdj, scheduler, ioPriority: none is set)
+    } else extension('process.', k, 'PROCESS');
   });
 
   /** A mount's options: those that are the kernel's flags, those that say how it spreads, and the rest, the file system's own, put together again with commas between. */
@@ -318,7 +329,7 @@ export function asks(text: Uint8Array, ids: {first: bigint; last: bigint} = {fir
     });
     if (rest.length) m.data = rest.join(',');
   };
-  const lines = (): Line[] => {
+  const lines = (scope: string): Line[] => {
     const into: Line[] = [];
     array(() => {
       if (into.length === LINES) bad('a list is longer than is read');
@@ -327,7 +338,7 @@ export function asks(text: Uint8Array, ids: {first: bigint; last: bigint} = {fir
         if (k === 'containerID') line.inside = natural(ID);
         else if (k === 'hostID') line.outside = natural(ID);
         else if (k === 'size') line.n = natural(ID + 1n);
-        else undone('linux.uidMappings.');
+        else extension(scope, k, 'ID_MAPPING');
       });
       into.push(line);
     });
@@ -344,7 +355,7 @@ export function asks(text: Uint8Array, ids: {first: bigint; last: bigint} = {fir
             const name = string();
             if ((kind = SPACES.indexOf(name)) < 0) refuse('config.json: no such namespace is made here: ', raw);
           } else if (k2 === 'path') path = string();
-          else undone('linux.namespaces.');
+          else extension('linux.namespaces.', k2, 'NAMESPACE');
         });
         if (kind < 0) bad('a namespace has no type');
         if (seen & SPACE[kind]) bad('linux.namespaces: one kind is there twice');
@@ -356,17 +367,17 @@ export function asks(text: Uint8Array, ids: {first: bigint; last: bigint} = {fir
           c.joined.push({flag: SPACE[kind], path});
         }
       });
-    } else if (k === 'uidMappings') c.uids = lines();
-    else if (k === 'gidMappings') c.gids = lines();
+    } else if (k === 'uidMappings') c.uids = lines('linux.uidMappings.');
+    else if (k === 'gidMappings') c.gids = lines('linux.gidMappings.');
     else if (k === 'maskedPaths') c.masked = words(PATHS);
     else if (k === 'readonlyPaths') c.readonly = words(PATHS);
     else if (k === 'resources') {
       // None asked for is none to set; devices all denied is what the floor is (no device but what muk made).
       object((k2) => {
-        if (k2 !== 'devices') undone('linux.resources.'); // (no cgroup is made yet)
-        array(() => bad('linux.resources.devices: device rules are not enforced here'));
+        if (k2 === 'devices') array(() => bad('linux.resources.devices: device rules are not enforced here'));
+        else extension('linux.resources.', k2, 'RESOURCES');
       });
-    } else undone('linux.'); // (seccomp, cgroupsPath, sysctl, devices, rootfsPropagation: a box is not run without what it asks for)
+    } else extension('linux.', k, 'LINUX');
   });
 
   let version = false;
@@ -378,7 +389,7 @@ export function asks(text: Uint8Array, ids: {first: bigint; last: bigint} = {fir
       object((k2) => {
         if (k2 === 'path') c.root = string();
         else if (k2 === 'readonly') c.readOnly = boolean();
-        else undone('root.');
+        else extension('root.', k2, 'ROOT');
       });
     } else if (k === 'hostname') c.hostname = string();
     else if (k === 'domainname') c.domainname = string();
@@ -393,7 +404,7 @@ export function asks(text: Uint8Array, ids: {first: bigint; last: bigint} = {fir
           else if (k2 === 'type') { m.type = string(); kindRaw = m.type ? raw : '(none is said)'; }
           else if (k2 === 'source') m.from = string();
           else if (k2 === 'options') options(m);
-          else undone('mounts.'); // (uidMappings, gidMappings: a mount is not given other owners)
+          else extension('mounts.', k2, 'MOUNT');
         });
         if (!to || (to as string)[0] !== '/') bad("a mount's destination is not a path from the root");
         m.to = to!;
@@ -413,8 +424,12 @@ export function asks(text: Uint8Array, ids: {first: bigint; last: bigint} = {fir
         c.mounts.push(m);
       });
     } else if (k === 'linux') linux();
-    else if (k === 'hooks') object(() => array(() => bad('hooks: none is run yet'))); // (a kind with none in it asks for nothing)
-    else skip(); // (ociVersion, annotations, and what other systems read)
+    else if (k === 'hooks') object((k2) => {
+      if ((OCI_FIELDS.HOOKS as readonly string[]).includes(k2)) array(() => bad('hooks: none is run yet'));
+      else extension('hooks.', k2, 'HOOKS');
+    });
+    else if (['solaris', 'windows', 'vm', 'zos'].includes(k)) skip();
+    else extension('', k, 'SPEC');
   });
   peek();
   if (j !== end) bad('something follows it');
@@ -424,7 +439,7 @@ export function asks(text: Uint8Array, ids: {first: bigint; last: bigint} = {fir
     object((k2) => {
       if (k2 === 'height') c.rows = number(65535);
       else if (k2 === 'width') c.columns = number(65535);
-      else undone('process.consoleSize.');
+      else extension('process.consoleSize.', k2, 'CONSOLE');
     });
     j = end;
   }
