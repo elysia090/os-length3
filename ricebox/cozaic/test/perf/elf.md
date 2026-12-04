@@ -108,3 +108,62 @@ real Chrome Worker's returned bytes after each timed group, and saves the paired
 observations, schedule and summaries. `lp64_truth` uses one identical `cc -E -P`
 expansion as compiler-core input; the other six use repository file bytes directly.
 The reported intervals resample the paired order block 2500 times with a fixed seed.
+
+
+## C4 bounded publication and live scratch
+
+The C4 writer copies each emitted text or name span with one capacity
+calculation. For a request of `n` bytes and `r` remaining bytes, it
+writes precisely `min(n,r)` destination bytes from the distinct source
+span. Any shorter visible prefix could be distinguished by its prior
+contents. The writer reports overflow only after publishing that
+prefix. A prior diagnostic bypasses publication. The local byte oracle
+checked 1,568 combinations of start, capacity and prior error, plus
+canaries. The section-header oracle still checks its 4,624 states.
+
+A function body initializes its live counters, writes each binding
+before indexing it, and assigns both branch-patch heads on entry to a
+loop. The ELF symbol pass initializes an index only for observed
+function and data rows. A name offset is consumed only when its index
+was assigned. The parser constructs each expression row with its type,
+children and source site in a single assignment. The simple scalar
+specifier path uses one lookahead and falls through to the same grammar
+for combined or qualified spellings.
+
+Run the preceding `elf.py` command with `--identifier-lookup`. For the
+isolated change, compare the feature commit `76dabac7` to this commit.
+For the full expansion, compare `9d2b0697` to this commit. Both runs used
+36 counterbalanced resident blocks and 28 cold pairs on CPU 4 of an
+i7-10510U, GCC 16.2.1, Clang 23.1.3 and Chrome 158.0.8127.88. The table
+shows the median within-block new/old ratio and its 95% paired bootstrap
+interval. The harness checked identical objects for every input and both
+hosts. The independent C4 gate also matched all seven objects across the
+measured C4 revisions and the final native and Chrome Worker builds.
+
+| Input | C4 isolated native | C4 isolated Chrome | Full C4 native | Full C4 Chrome |
+| --- | --- | --- | --- | --- |
+| `other` | 0.745 [0.740, 0.750] | 0.930 [0.824, 1.021] | 0.877 [0.872, 0.889] | 0.885 [0.784, 0.962] |
+| `peer` | 0.802 [0.785, 0.806] | 0.906 [0.811, 1.069] | 0.931 [0.921, 0.947] | 0.956 [0.904, 1.132] |
+| `token_words` | 0.876 [0.872, 0.890] | 0.857 [0.814, 0.876] | 0.981 [0.972, 1.001] | 0.901 [0.871, 0.950] |
+| `keywords` | 0.872 [0.860, 0.890] | 0.880 [0.863, 0.903] | 0.960 [0.949, 0.991] | 0.909 [0.881, 0.939] |
+| `core` | 0.853 [0.843, 0.864] | 0.846 [0.834, 0.867] | 1.000 [0.979, 1.009] | 0.913 [0.883, 0.954] |
+| `lp64_truth` | 0.837 [0.823, 0.847] | 0.825 [0.805, 0.863] | 0.963 [0.942, 0.974] | 0.913 [0.893, 0.948] |
+| `stack` | 0.879 [0.870, 0.890] | 0.825 [0.816, 0.836] | 1.008 [1.000, 1.023] | 0.921 [0.901, 0.936] |
+| `local_early` | 0.904 [0.898, 0.912] | 0.850 [0.842, 0.864] | 0.979 [0.969, 0.998] | 0.915 [0.880, 0.933] |
+| `local_late` | 0.904 [0.895, 0.911] | 0.860 [0.850, 0.871] | 0.973 [0.961, 0.985] | 0.920 [0.905, 0.935] |
+| `function_early` | 0.933 [0.925, 0.942] | 0.883 [0.875, 0.890] | 1.007 [0.997, 1.021] | 0.980 [0.973, 0.995] |
+| `function_late` | 0.929 [0.923, 0.935] | 0.880 [0.870, 0.894] | 1.002 [0.989, 1.019] | 0.986 [0.968, 0.997] |
+
+The isolated change improved 11/11 native and 9/11 Chrome resident
+inputs by the paired intervals. None of its four cold comparisons
+resolved a difference. The full expansion improved 6/11 native and
+10/11 Chrome resident inputs. The native `stack` ratio was 1.008, with
+a lower interval endpoint of 1.00014. Its Chrome ratio was 0.921.
+The Chrome cold intervals crossed one. Chrome initial memory went
+from 61 to 59 pages through C4. The final module is 223,330 bytes,
+compared with 186,867 bytes at `9d2b0697`.
+
+The old-artifact replay matched 576 preprocessor outputs, 139
+diagnostics, and 131 object/dependency pairs byte-for-byte. The C4
+oracle checks retained outputs on twelve constraints. The compiler
+still stages its emitted machine code before ELF publication.

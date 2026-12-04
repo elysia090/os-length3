@@ -57,8 +57,15 @@ static const char outside_token[]="character outside limited-C token grammar";
 static Buf compiled_code;
 static void fail(U32 at,const char *msg){if(!errmsg){errmsg=msg;at_error=at&TOKEN_SITE_MASK;}}
 static void put(Buf *b,U32 x){if(b->n<b->cap)b->p[b->n++]=(U8)x;else fail(0,"module exceeds output capacity");}
+/* One bounded publication copy preserves the visible prefix at capacity.
+ * See test/perf/elf.md for the paired native and Worker measurements. */
 static void bytes(Buf *b,const U8 *x,U32 n){
-    for(U32 k=0;k<n&&!errmsg;++k)put(b,x[k]);
+    if(errmsg)return;
+    const U32 available=b->cap-b->n;
+    const U32 copy=n<available?n:available;
+    __builtin_memcpy(b->p+b->n,x,copy);
+    b->n+=copy;
+    if(copy!=n)fail(0,"module exceeds output capacity");
 }
 static int letter(U32 x){return x=='_' || (x|32u)-'a'<=25u;}
 static int digit(U32 x){return x>='0'&&x<='9';}
@@ -624,6 +631,18 @@ static U32 take_qualifiers(void){
 static U32 scalar_type(U32 *qualified){
     enum { SPEC_INT=1,SPEC_SHORT=2,SPEC_CHAR=4,SPEC_BOOL=8,SPEC_SIGNED=16,SPEC_UNSIGNED=32 };
     const U32 start=pos;
+    const U32 next=tok[start+1u].kind;
+    if(!scalar_head(next)&&!type_qualifier(next)){
+        const U32 k=tok[pos++].kind;
+        switch(k){
+        case T_INT:case T_SIGNED:return TY_INT;
+        case T_UNSIGNED:return TY_UINT;
+        case T_LONG:return TY_LONG;
+        case T_CHAR:return TY_CHAR;
+        case T_SHORT:return TY_S16;
+        default:return TY_BOOL; /* scalar_head bounds this call. */
+        }
+    }
     U32 spec=0,longs=0;
     while(scalar_head(cur())||type_qualifier(cur())){
         const U32 site=pos++,k=tok[site].kind;
@@ -1193,25 +1212,24 @@ struct Build {
     int indexed_names;
     U32 break_patch[LIM_DEPTH],continue_patch[LIM_DEPTH];
 };
-static U32 allocast(U32 kind){
+static inline U32 add_node(N node){
     if(++na>=LIM_AST){fail(tok[pos].offset,"expression too complex");return 0;}
-    ast[na]=(N){.kind=kind,.site=tok[pos].offset&TOKEN_SITE_MASK};return na;
+    ast[na]=node;return na;
 }
-static U32 leaf(U32 kind,U32 ty,U32 value){U32 n=allocast(kind);ast[n].ty=ty;ast[n].value=value;return n;}
+static U32 leaf(U32 kind,U32 ty,U32 value){
+    return add_node((N){.kind=kind,.ty=ty,.value=value,.site=tok[pos].offset&TOKEN_SITE_MASK});
+}
 static U32 integer_leaf(U32 ty,U64 bits,U32 at){
     const U32 high=(U32)(bits>>32);
-    const U32 id=leaf(wide_integer(ty)&&high?A_CONST64:A_CONST,ty,(U32)bits);
-    if(id){
-        ast[id].ast1=high; /* a constant's high limb is not a child */
-        ast[id].site=at&TOKEN_SITE_MASK;
-    }
-    return id;
+    return add_node((N){.kind=wide_integer(ty)&&high?A_CONST64:A_CONST,.ty=ty,
+                        .ast1=high,.value=(U32)bits,.site=at&TOKEN_SITE_MASK});
 }
-static U32 op_ast(U32 kind,U32 op,U32 ty,U32 a,U32 b,U32 c){U32 n=allocast(kind);ast[n].ty=ty;ast[n].op=op;ast[n].ast1=a;ast[n].ast2=b;ast[n].ast3=c;return n;}
 static U32 operator_ast(U32 kind,U32 op,U32 ty,U32 a,U32 b,U32 c,U32 site){
-    const U32 n=op_ast(kind,op,ty,a,b,c);
-    if(n)ast[n].site=tok[site].offset&TOKEN_SITE_MASK;
-    return n;
+    return add_node((N){.kind=kind,.ty=ty,.op=op,.ast1=a,.ast2=b,.ast3=c,
+                        .site=tok[site].offset&TOKEN_SITE_MASK});
+}
+static U32 op_ast(U32 kind,U32 op,U32 ty,U32 a,U32 b,U32 c){
+    return operator_ast(kind,op,ty,a,b,c,pos);
 }
 /* A binding enters and leaves this index in lexical stack order.
  * A bucket head always selects the most recent live binding. */
@@ -1354,6 +1372,9 @@ static int pointer_conversion(U32 n,U32 to){
 }
 static void matches(U32 n,U32 ty){
     if(!n||errmsg)return;
+    if(ty<=TY_ULLONG){
+        integer_scalar(n);return;
+    }
     if(pointer_type(ty)){
         if(!pointer_conversion(n,ty))fail(tok[pos].offset,"incompatible pointer value");
     }else if(ty==TY_BOOL&&pointer_type(value_type(n))){
@@ -1763,12 +1784,10 @@ static U32 char_view_argument(Build*x){
     /* Only two independent homes are needed. Reuse A_BYTE_OFFSET's
      * full-width index load and add from the base home; no cast IR.
      * An exhausted arena is a real failure, never a grammar retry. */
-    const U32 idx=allocast(A_VAR);
+    const U32 idx=leaf(A_VAR,TY_ULONG,(U32)index);
     if(!idx)return 0;
-    ast[idx].ty=TY_ULONG;ast[idx].value=(U32)index;
-    const U32 n=allocast(A_BYTE_OFFSET);
-    if(n){ast[n].ty=TY_PCONST_CHAR;ast[n].value=(U32)base;ast[n].ast1=idx;}
-    return n;
+    return add_node((N){.kind=A_BYTE_OFFSET,.ty=TY_PCONST_CHAR,.value=(U32)base,.ast1=idx,
+                        .site=tok[pos].offset&TOKEN_SITE_MASK});
 other:
     return primary(x,NO_TYPE);
 }
@@ -2517,6 +2536,7 @@ static void emit_as(Build*x,Buf*b,U32 id,U32 to,U32 depth,int want_value){
     if(!id||depth>LIM_DEPTH){emit(x,b,id,depth);return;}
     const N*n=ast+id;
     const U32 from=value_type(id);
+    if(from==to&&!narrow_integer(to)){emit(x,b,id,depth);return;}
     const int from_integer=value_integer(from),to_integer=value_integer(to);
     if(!from_integer||!to_integer){
         if(from_integer&&pointer_type(to)){
@@ -3248,7 +3268,12 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
     expr_stmt(x,b,DISCARD_STATEMENT);
 }
 static void body(Fn*f){
-    Build x={0};x.f=f;pos=f->begin;
+    Build x;
+    /* Bindings and loop patches are written before entering their scope. */
+    x.f=f;
+    x.vn=x.frame=x.sp=x.loops=x.name_scope=x.tag_scope=x.local_aliases=0;
+    x.indexed_names=0;
+    pos=f->begin;
     Buf*b=&compiled_code;f->start=b->n;
     op4(b,0x55,0x48,0x89,0xe5);op3(b,0x48,0x81,0xec);U32 frame=hole(b);
     for(U32 i=0;i<f->nparam;i++){
@@ -3546,16 +3571,20 @@ static U32 build_elf(U32 nlocal){
         {N_RELRO,1,3,0,0,0,0,8,0},
         {N_RELRELRO,4,0,0,0,SH_SYM,SH_RELRO,8,24},
     };
-    U32 fi[LIM_FN]={0},fo[LIM_FN]={0},di[LIM_DATA]={0},dso[LIM_DATA]={0},nsym=first_global,ns=1;
+    U32 fi[LIM_FN],fo[LIM_FN],di[LIM_DATA],dso[LIM_DATA],nsym=first_global,ns=1;
     U32 local=2;
-    for(U32 i=0;i<nf;i++)if(fn[i].definition||fn[i].used){
-        fi[i]=fn[i].definition==FN_LOCAL_DEF?local++:nsym++;
-        fo[i]=ns;ns+=tok[fn[i].name].len+1u;
+    for(U32 i=0;i<nf;i++){
+        if(fn[i].definition||fn[i].used){
+            fi[i]=fn[i].definition==FN_LOCAL_DEF?local++:nsym++;
+            fo[i]=ns;ns+=tok[fn[i].name].len+1u;
+        }else fi[i]=0;
     }
     const U32 file_objects=local;
-    for(U32 i=0;i<nd;i++)if(data[i].defined||data[i].used){
-        di[i]=local_data(data+i)?local++:nsym++;
-        dso[i]=ns;ns+=tok[data[i].name].len+1u;
+    for(U32 i=0;i<nd;i++){
+        if(data[i].defined||data[i].used){
+            di[i]=local_data(data+i)?local++:nsym++;
+            dso[i]=ns;ns+=tok[data[i].name].len+1u;
+        }else di[i]=0;
     }
     bytes(&b,(const U8[]){0x7f,'E','L','F',2,1,1,0,0,0,0,0,0,0,0,0},16);
     le16(&b,1);le16(&b,62);le32(&b,1);le64(&b,0);le64(&b,0);
