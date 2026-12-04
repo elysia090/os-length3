@@ -58,6 +58,11 @@ test('built npm package contains builder dependencies and imports public JS with
     execFileSync(process.execPath,[builder,out,'--runtime-only'],{encoding:'utf8',timeout:30_000});
     const pkg=JSON.parse(readFileSync(join(out,'package.json'),'utf8'));
     assert.equal(pkg.private,true);
+    assert.deepEqual(pkg.exports['./tslinux'],{
+      types: './ricebox/tslinux/index.ts', import: './ricebox/tslinux/index.js',
+    });
+    assert.ok(!existsSync(join(out,'ricebox/sods/runtime/linux')));
+    assert.ok(!existsSync(join(out,'ricebox/sods/runtime/linux.js')));
     assert.equal(pkg.version,'0.0.1');
     assert.equal(readFileSync(join(out,'ricebox/distribution/RELEASE'),'utf8').trim(),pkg.version);
     for(const path of ['make','maintenance','test/fixtures']) assert.equal(existsSync(join(out,'ricebox/distribution',path)),false,path+' is not package content');
@@ -86,7 +91,7 @@ test('built npm package contains builder dependencies and imports public JS with
         assert.ok(existsSync(resolve(dirname(path),m[1])),`${path} lacks ${m[1]}`);
       }
     }
-    const imports=['.','./vite','./prepare','./assets'].map(key=>pathToFileURL(join(out,pkg.exports[key].import)).href);
+    const imports=['.','./vite','./prepare','./assets','./tslinux'].map(key=>pathToFileURL(join(out,pkg.exports[key].import)).href);
     const result=execFileSync(process.execPath,['--no-experimental-strip-types','--input-type=module','-e',
       `for (const url of ${JSON.stringify(imports)}) await import(url); console.log('imports-ok');`],{encoding:'utf8',timeout:30_000});
     assert.match(result,/imports-ok/);
@@ -150,10 +155,13 @@ test('built npm package contains builder dependencies and imports public JS with
       const flat=new SourceTextModule(published.get(entry).toString('utf8'));
       assert.equal((flat.moduleRequests??flat.dependencySpecifiers).length,0);
       for(const path of legacyBrowserEntries) assert.ok(!published.has('ricebox-js/'+path),path);
-      const cpu='ricebox-js/sods/runtime/linux/cpu.js';
+      const cpu='ricebox-js/tslinux/kernel/cpu.js';
       assert.deepEqual(published.get(cpu),browser.get(cpu));
       assert.ok([...published.keys()].every(path=>path===entry||path==='ricebox-js/distribution/runtime/retire-worker.js'||
-        path.startsWith('ricebox-js/sods/runtime/')));
+        path.startsWith('ricebox-js/tslinux/kernel/') || path==='ricebox-js/sods/runtime/host.js' ||
+        path==='ricebox-js/sods/runtime/translation/x87.js'));
+      assert.ok(!browser.has('ricebox-js/sods/runtime/linux/cpu.js'));
+      assert.ok(!published.has('ricebox-js/sods/runtime/linux/cpu.js'));
       const workerFile=join(installed,'distribution/runtime/published-worker.bundle.js');
       const workerManifest=join(installed,'distribution/deployment/published-worker.json');
       const sealed=readFileSync(workerManifest), workerBytes=readFileSync(workerFile);
@@ -164,7 +172,7 @@ test('built npm package contains builder dependencies and imports public JS with
         assert.deepEqual(browserModules(),browser,'the raw package route does not read the browser bundle');
       } finally {writeFileSync(workerFile,workerBytes);}
       try {
-        for(const path of ['ricebox-js/distribution/runtime/root.js','ricebox-js/sods/runtime/../private.js']) {
+        for(const path of ['ricebox-js/distribution/runtime/root.js','ricebox-js/tslinux/kernel/../private.js','ricebox-js/sods/runtime/linux/cpu.js']) {
           const manifest=JSON.parse(sealed); manifest.files.push({...manifest.files[0],path});
           writeFileSync(workerManifest,JSON.stringify(manifest));
           assert.throws(()=>browserModules({published:true}),/invalid published Worker asset/);
@@ -197,7 +205,7 @@ test('built npm package contains builder dependencies and imports public JS with
         assert.throws(()=>browserModules({display:true}),{code:'ENOENT'});
       } finally {renameSync(renderer+'.moved',renderer);}
       for(const [path,bytes] of browser){
-        assert.match(path,/^ricebox-js\\/(?:distribution\\/(?:format|runtime)|sods\\/runtime)\\/.+[.]js$/);
+        assert.match(path,/^ricebox-js\\/(?:distribution\\/(?:format|runtime)|sods\\/runtime|tslinux)\\/.+[.]js$/);
         assert.deepEqual(bytes,readFileSync(join(installed,path.slice('ricebox-js/'.length))));
       }
       for(const [path,bytes] of [...distributionAssets(output), ...browser]){
@@ -244,7 +252,7 @@ test('built npm package contains builder dependencies and imports public JS with
       const stages=[];
       api.watchLoad(stage=>stages.push(stage.at))();
       assert.deepEqual(stages,['prepare']);
-      for(const path of [runtime+'worker.js', runtime+'published-worker.js', runtime+'check.worker.js', runtime+'translate.worker.js', 'ricebox-js/sods/runtime/linux/cpu.js']){
+      for(const path of [runtime+'worker.js', runtime+'published-worker.js', runtime+'check.worker.js', runtime+'translate.worker.js', 'ricebox-js/tslinux/kernel/cpu.js']){
         const messages=[], listeners=[];
         const {context,modules}=await load(path,{
           postMessage(message){messages.push(message.type);},
@@ -262,7 +270,7 @@ test('built npm package contains builder dependencies and imports public JS with
           await context.onmessage({data:{type:'activate'}});
           assert.equal(messages.pop(),'error','older owner cannot admit published activation');
         }
-        if(path.endsWith('/cpu.js'))assert.ok(!modules.has(new URL('ricebox-js/sods/runtime/linux/process.js',origin).href),
+        if(path.endsWith('/cpu.js'))assert.ok(!modules.has(new URL('ricebox-js/tslinux/kernel/process.js',origin).href),
           'guest CPU starts without loading the process kernel');
       }
       assert.deepEqual([...reached].sort(),[...browser.keys()].sort(),'core is exactly the root and module Worker closure');
@@ -579,8 +587,8 @@ test('built npm package contains builder dependencies and imports public JS with
     assert.equal(declared.v,3);
     const entryPath = 'ricebox-js/distribution/runtime/published-worker.js';
     assert.deepEqual(readFileSync(join(current,entryPath)),readFileSync(join(out,'ricebox/distribution/runtime/published-worker.bundle.js')));
-    const cpuPath = 'ricebox-js/sods/runtime/linux/cpu.js';
-    assert.deepEqual(readFileSync(join(current,cpuPath)),readFileSync(join(out,'ricebox/sods/runtime/linux/cpu.js')));
+    const cpuPath = 'ricebox-js/tslinux/kernel/cpu.js';
+    assert.deepEqual(readFileSync(join(current,cpuPath)),readFileSync(join(out,'ricebox/tslinux/kernel/cpu.js')));
     const filesNow = files(current).map(path=>path.slice(current.length+1));
     for (const legacy of ['root.js','worker.js','published-client.js','guest-worker.js','check.worker.js']) {
       assert.ok(!filesNow.includes('ricebox-js/distribution/runtime/'+legacy),legacy);

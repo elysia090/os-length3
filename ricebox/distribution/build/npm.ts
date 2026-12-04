@@ -27,7 +27,7 @@ async function buildPackage(out: string, bundled: boolean) {
     'ricebox/distribution/build/distribution.ts', 'ricebox/distribution/build/package-database.ts',
     'ricebox/distribution/build/script-interpreters.ts',
   ], path => {
-    if (!/^ricebox\/(distribution\/(?:runtime|format|build|deployment|integrations|starter|host\/node)|sods\/runtime|everyday\/(?:src|terminal))\//.test(path) || !path.endsWith('.ts') || /\/(?:test|verification|site|demos?|examples?|playground)\/|\.(?:test|spec)\.ts$/.test(path)) {
+    if (!/^ricebox\/(distribution\/(?:runtime|format|build|deployment|integrations|starter|host\/node)|sods\/runtime|tslinux|everyday\/(?:src|terminal))\//.test(path) || !path.endsWith('.ts') || /\/(?:test|verification|site|demos?|examples?|playground)\/|\.(?:test|spec)\.ts$/.test(path)) {
       throw new Error(`Unexpected dependency outside ricebox and sods: ${path}`);
     }
   });
@@ -45,6 +45,7 @@ async function buildPackage(out: string, bundled: boolean) {
     description: 'The product-independent ricebox distribution loader',
     exports: {
       '.': {types: './' + entry, import: './' + entry.replace(/\.ts$/, '.js')},
+      './tslinux': {types: './ricebox/tslinux/index.ts', import: './ricebox/tslinux/index.js'},
       './everyday': {types: './' + display, import: './' + display.replace(/\.ts$/, '.js')},
       './assets': {types: './' + assets, import: './' + assets.replace(/\.ts$/, '.js')},
       './vite': {types: './ricebox/distribution/integrations/vite.ts', import: './ricebox/distribution/integrations/vite.js'},
@@ -59,7 +60,8 @@ async function buildPackage(out: string, bundled: boolean) {
   writeFileSync(join(out, 'README.md'), `# ricebox
 
 This local package exposes the existing createRoot and Box contracts without why.
-It carries ricebox and sods JavaScript, including their Worker entry points.
+It carries the explicitly selectable ricebox/tslinux mode, its Worker entry,
+and the Sods translator it uses. Selecting it does not start a guest.
 ${starter}
 Run ricebox-stage-shell --help for the declaration format and static output options.
 

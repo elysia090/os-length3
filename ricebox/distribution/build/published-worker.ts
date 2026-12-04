@@ -10,11 +10,11 @@ import {cpuModulePath, packedWorker, packedWorkerManifest, publishedCpuPath, pub
 
 const relative = (asset: string) => asset.slice(workerAssets.length);
 const worker = relative(publishedWorkerPath), cpu = relative(publishedCpuPath);
-const remote = 'sods/runtime/linux/remote.js';
+const remote = 'tslinux/kernel/remote.js';
 const cache = 'distribution/runtime/asset-cache.js';
 const host = 'sods/runtime/host.js';
 const inlineCacheClients = ['distribution/runtime/deployed-code.js', 'distribution/runtime/published-activation.js'];
-const browserCode = /^(?:distribution\/(?:format|runtime)|sods\/runtime)(?:\/[a-z0-9-]+)*\/[a-z0-9.-]+\.js$/;
+const browserCode = /^(?:distribution\/(?:format|runtime)|sods\/runtime|tslinux)(?:\/[a-z0-9-]+)*\/[a-z0-9.-]+\.js$/;
 
 function replaceOnce(source: string, before: string, after: string): string {
   const at = source.indexOf(before);
@@ -52,7 +52,7 @@ async function compile(out: string) {
   const owner = await build({...config, entryPoints: [worker], outfile: worker, plugins: [{
     name: 'published-worker-urls',
     setup(builder) {
-      builder.onLoad({filter: /linux\/remote\.js$/}, ({path}) => path === join(directory, remote)
+      builder.onLoad({filter: /kernel\/remote\.js$/}, ({path}) => path === join(directory, remote)
         ? {contents: rebased, loader: 'js', resolveDir: dirname(path)} : undefined);
     },
   }]});

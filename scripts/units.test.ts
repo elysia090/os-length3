@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {existsSync} from 'node:fs';
 import {references} from './imports.ts';
-import {RICEBOX_UNITS, UNITS, check, dependencyViolations, entryViolations, reaches, unitOf} from './units.ts';
+import {RICEBOX_UNITS, SODS_USER_ABI, TSLINUX_ENTRY, UNITS, check, dependencyViolations, entryViolations, reaches, unitOf} from './units.ts';
 
 test('every file of code is one unit\'s, or a test, a script or something made (scripts/units.ts)', () => {
   assert.deepEqual(check().homeless, []);
@@ -84,7 +84,7 @@ test('muk is a command and sods is imported only through its public entries', ()
   const unit = (name: string) => UNITS.find((u) => u.name === name)!;
   assert.deepEqual(reaches(), []);
   assert.deepEqual(unit('muk').entries, []);
-  assert.deepEqual(unit('sods').entries, ['translate', 'linux', 'host', 'targets'].map((name) => `ricebox/sods/runtime/${name}.ts`));
+  assert.deepEqual(unit('sods').entries, [...['translate', 'host', 'targets'].map((name) => `ricebox/sods/runtime/${name}.ts`), ...SODS_USER_ABI]);
   // (what reads an image's layers is the distribution's, not the machine's: muk holds no TypeScript that runs)
   assert.equal(unitOf('ricebox/distribution/format/mount.ts')?.name, 'ricebox');
   assert.equal(unitOf('ricebox/sods/src/cache.rs')?.name, 'sods');
@@ -117,7 +117,7 @@ test('the table is one: each name once, each path held by one unit, each unit ta
   for (const u of UNITS) for (const t of u.takes) assert.ok(names.includes(t), `${u.name} takes ${t}`);
   // A unit's folder is its own; the longest path decides where one unit holds part of another's folder (the hosted Remote inside Why).
   assert.equal(unitOf('ricebox/sods/runtime/translation/translator.ts')?.name, 'sods');
-  assert.equal(unitOf('ricebox/sods/runtime/linux/process.ts')?.name, 'sods');
+  assert.equal(unitOf('ricebox/tslinux/kernel/process.ts')?.name, 'tslinux');
   assert.equal(unitOf('ricebox/distribution/build/package-database.ts')?.name, 'ricebox');
 });
 
@@ -141,4 +141,19 @@ test('ownership sees side-effect imports, Worker entry points and unresolved mod
     [['remote', '<computed or escaped module reference>', server]]);
   assert.deepEqual(references("new Worker(new URL(import.meta.url), {workerData});"), []);
   assert.deepEqual(references('`waiting for the new Worker`'), []);
+});
+
+test('kernel-less Linux owns its execution, and Sods cannot import it back', () => {
+  const unit = UNITS.find(u => u.name === 'tslinux')!;
+  const sods = 'ricebox/sods/runtime/translate.ts', adapter = 'ricebox/distribution/runtime/guest-worker.ts';
+  assert.deepEqual(unit.entries, [TSLINUX_ENTRY]);
+  assert.deepEqual(unit.takes, ['sods']);
+  const formerOwner = new URL('../ricebox/sods/runtime/', import.meta.url);
+  assert.ok(!existsSync(new URL('linux.ts', formerOwner)));
+  assert.ok(!existsSync(new URL('linux/', formerOwner)));
+  assert.deepEqual(dependencyViolations([[sods, "import '../../tslinux/index.ts';"]]), [['sods', 'tslinux', sods]]);
+  assert.deepEqual(entryViolations([[adapter, "import '../../tslinux/kernel/process.ts';"]]),
+    [[adapter, 'ricebox/tslinux/kernel/process.ts']]);
+  assert.deepEqual(dependencyViolations([[TSLINUX_ENTRY, "import '../distribution/format/mount.ts';"]]),
+    [['tslinux', 'ricebox', TSLINUX_ENTRY]]);
 });

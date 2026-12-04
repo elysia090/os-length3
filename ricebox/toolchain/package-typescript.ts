@@ -50,7 +50,7 @@ export function browserWorkerURLs(source: string, path: string): string[] {
   // Allow the existing feature probe and the explicitly guarded Node adapter.
   const probe = 'if (going || typeof Worker !== \'function\') return;';
   const nodeAdapter = 'const NodeWorker = (await nodeThreads())?.Worker ?? null;';
-  if (path === 'distribution/runtime/pretranslate.js' || path === 'sods/runtime/linux/remote.js') {
+  if (path === 'distribution/runtime/pretranslate.js' || path === 'tslinux/kernel/remote.js') {
     const allowed = path === 'distribution/runtime/pretranslate.js' ? probe : nodeAdapter;
     rest = rest.split('\n').filter(line => line.trim() !== allowed).join('\n');
   }

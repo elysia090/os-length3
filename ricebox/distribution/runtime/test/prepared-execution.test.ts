@@ -5,7 +5,7 @@ import {lstatSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {zstdCompressSync, zstdDecompressSync} from 'node:zlib';
-import {Kernel, preparedLinux, RemoteKernel} from '../../../sods/runtime/linux.ts';
+import {Kernel, preparedLinux, RemoteKernel} from '../../../tslinux/index.ts';
 import {loadTranslator, prepare} from '../../../sods/runtime/translate.ts';
 import {LINE, packOf} from '../../format/pack.ts';
 import {canonicalExecutableSource, canonicalPackedFileSet} from '../../format/executable-source.ts';

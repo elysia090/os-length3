@@ -8,7 +8,7 @@ consumes existing artifacts only through its unchanged pins.
 
 Native execution uses [muk](../muk/) to create a Linux container and the
 [terminal helper](terminal/) to attach its terminal. Browser execution uses
-[sods](../sods/) in module Workers. The embedding application supplies input,
+[TSLinux](../tslinux/) and the Sods translator in module Workers. The embedding application supplies input,
 output, persistent storage and service authorization. Static hosting, including
 Cloudflare hosting, does not imply execution inside that host's isolates.
 
@@ -37,7 +37,8 @@ An optional local declaration can change the terminal or pin a different prepare
 The package exports `ricebox` (`createRoot` and its types), `ricebox/everyday`
 (the optional presenter), `ricebox/prepare` (composition), `ricebox/assets`
 ([framework-neutral static staging](docs/installation.md#stage-a-static-site-without-the-vite-adapter)),
-and `ricebox/vite` (the Vite adapter, with the existing `distributionAssets` alias).
+`ricebox/vite` (the Vite adapter, with the existing `distributionAssets` alias), and
+`ricebox/tslinux` (direct access to the explicit kernel-less mode).
 Repository paths are not additional package exports. Native build prerequisites
 are not installed by this package.
 

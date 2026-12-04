@@ -7,7 +7,7 @@
 //   a stream                 its first line from cowboy (`name:port`), the link dialled to it; then bytes each way,
 //                            as much as each side has room for (the stream's own pipes on the machine's side, the
 //                            link's own on the other): nothing is kept here but what one side could not yet take
-import type {Far, Outside} from '../../sods/runtime/linux.ts';
+import type {Far, Outside} from '../../tslinux/index.ts';
 
 /** A link the host carries: opened or refused, bytes each way, and its ends. */
 export interface Link {

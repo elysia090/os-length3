@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {ActivationMirror, type MirrorPut} from '../activation-mirror.ts';
-import {Vfs, Mirror} from '../../../sods/runtime/linux.ts';
+import {Vfs, Mirror} from '../../../tslinux/index.ts';
 
 const make = (path: string, what: MirrorPut['what']): MirrorPut => ({type: 'put', path, what});
 const out = new TextDecoder(), before = new TextEncoder();

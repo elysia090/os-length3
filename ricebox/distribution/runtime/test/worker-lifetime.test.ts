@@ -171,7 +171,7 @@ test('output-send reentry cannot establish a boundary before the send commits it
 for (const phase of ['construction', 'capture'] as const) {
   test(`Mirror ${phase} reentry cannot publish after retirement`, {skip: !process.env.SODS_TRANSLATOR_WASM || !process.env.RICEBOX_MUK_FILE, timeout: 15_000}, async t => {
     const {readFileSync} = await import('node:fs');
-    const {Mirror, Kernel} = await import('../../../sods/runtime/linux.ts');
+    const {Mirror, Kernel} = await import('../../../tslinux/index.ts');
     const messages: {type: string; owners?: Record<string, number>; message?: string}[] = [];
     const reached = Promise.withResolvers<void>();
     void reached.promise.catch(() => {}); // Start can fail before the caller reaches the barrier.
@@ -266,7 +266,7 @@ test('operation finally after failure drains but does not erase the failure or t
 for (const mode of ['inline', 'inline-rehearsal', 'inline-failure', 'inline-preparation-failure', 'node', 'node-rehearsal', 'node-unconfirmed'] as const) {
   test(`used ${mode} root drops only a proven inactive foreground reference`, {skip: !process.env.SODS_TRANSLATOR_WASM || !process.env.RICEBOX_MUK_FILE, timeout: 15_000}, async () => {
     const {readFileSync} = await import('node:fs');
-    const {Kernel, RemoteKernel} = await import('../../../sods/runtime/linux.ts');
+    const {Kernel, RemoteKernel} = await import('../../../tslinux/index.ts');
     const messages: {type: string; owners?: Record<string, number>; message?: string}[] = [];
     let exited!: () => void;
     const done = new Promise<void>(resolve => { exited = resolve; });
@@ -320,7 +320,7 @@ for (const mode of ['inline', 'inline-rehearsal', 'inline-failure', 'inline-prep
 
 test('failed optional rehearsal cannot become successful ownership evidence after a later run', {skip: !process.env.SODS_TRANSLATOR_WASM || !process.env.RICEBOX_MUK_FILE, timeout: 15_000}, async () => {
   const {readFileSync} = await import('node:fs');
-  const {Kernel} = await import('../../../sods/runtime/linux.ts');
+  const {Kernel} = await import('../../../tslinux/index.ts');
   const messages: {type: string; owners?: Record<string, number>; message?: string}[] = [];
   let exited!: () => void;
   const done = new Promise<void>(resolve => { exited = resolve; });
@@ -361,7 +361,7 @@ test('failed optional rehearsal cannot become successful ownership evidence afte
 
 test('rehearsal timer stop failure is retained without pretending the pending operation ended', {skip: !process.env.SODS_TRANSLATOR_WASM || !process.env.RICEBOX_MUK_FILE, timeout: 15_000}, async () => {
   const {readFileSync} = await import('node:fs');
-  const {Kernel} = await import('../../../sods/runtime/linux.ts');
+  const {Kernel} = await import('../../../tslinux/index.ts');
   const messages: {type: string; owners?: Record<string, number>}[] = [];
   const host = {onmessage: null as null | ((event: {data: unknown}) => Promise<void>), postMessage(message: typeof messages[number]) { messages.push(message); }};
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'self'), inline = process.env.SODS_INLINE;

@@ -1,4 +1,4 @@
-import {readImages} from '../../sods/runtime/linux.ts';
+import {readImages} from '../../tslinux/index.ts';
 import {prepare} from '../../sods/runtime/translate.ts';
 import type {DeployedWasm, ExecutableArtifact} from '../format/manifest.ts';
 import {digest} from './download.ts';
