@@ -19,7 +19,7 @@ function compile(root, files, locate, includeRoot, sysroot, targetProfile, tlsMo
   const name=enc.encode(root);
   if (!name.length || name.length>=512) throw Error('bad root source name');
   mem.set(name,e.pp_root());
-  let status=e.pp_begin(name.length);
+  let status=targetProfile===undefined?e.pp_begin(name.length):e.pp_begin_hosted(name.length,locate?0:1);
   for(const [path,set] of dirs) {
     if(path===undefined||status!==1)continue;
     if(typeof path!=='string'||!path.length||path.length>=512)
@@ -30,7 +30,6 @@ function compile(root, files, locate, includeRoot, sysroot, targetProfile, tlsMo
     mem.set(bytes,e.pp_dst());
     if(!e[set](bytes.length))return failure(str(e.pp_error()));
   }
-  if(targetProfile!==undefined&&status===1&&!e.pp_set_target())return failure(str(e.pp_error()));
   while(status===1) {
     const name=str(e.pp_needed()), src=sources.get(name);
     if(!src) {
@@ -60,7 +59,7 @@ function compile(root, files, locate, includeRoot, sysroot, targetProfile, tlsMo
     const models=['global-dynamic','local-dynamic','initial-exec','local-exec'];
     if(!e.compiler_set_tls_model?.(models.indexOf(tlsModel??models[0])))throw Error('bad TLS model');
   }
-  const n=e.compiler_run(e.pp_size());
+  const n=(targetProfile===undefined?e.compiler_run:e.compiler_run_hosted)(e.pp_size());
   if(!n) {
     e.pp_locate(e.compiler_error_at());
     return failure(str(e.compiler_error()));

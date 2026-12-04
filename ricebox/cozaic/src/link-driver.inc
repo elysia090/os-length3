@@ -111,7 +111,7 @@ static int link_driver(int argc,char **argv,bool archive) {
         "--no-dynamic-linker","--no-undefined","--fatal-warnings","--export-dynamic",
         "--start-group","--end-group","--whole-archive","--no-whole-archive","--as-needed","--no-as-needed"
     };
-    static const char *const keyed[]={"--entry","--dynamic-linker","--soname","-rpath"};
+    static const char *const keyed[]={"--entry","--dynamic-linker","--soname","-rpath","--version-script"};
     if(argc<6||!strchr(argv[2],'/')||!path_ok(argv[2]))return link_usage("an explicit tool path is required");
     char **args=calloc((size_t)argc+1,sizeof *args);
     const char **inputs=calloc((size_t)argc,sizeof *inputs);
@@ -122,7 +122,7 @@ static int link_driver(int argc,char **argv,bool archive) {
     args[0]=argv[2];args[1]=archive?"rcsD":"-o";
     /* The output transaction fills args[2] with the staging path. */
     unsigned next=3,input_count=0,elf_type=ET_EXEC;
-    bool mode=false;
+    bool mode=false,file_input=false;
     const char *output=NULL,*error=NULL;
     for(int i=3;i<argc&&!error;i++){
         const char *arg=argv[i];
@@ -135,10 +135,15 @@ static int link_driver(int argc,char **argv,bool archive) {
             elf_type=strcmp(arg,"-static")==0?ET_EXEC:strcmp(arg,"-r")==0?ET_REL:ET_DYN;
             args[next++]=argv[i];
         }else if(!archive&&one_of(arg,keyed,sizeof keyed/sizeof *keyed)){
+            const bool version_script=strcmp(arg,"--version-script")==0;
             args[next++]=argv[i];
             if(++i==argc||!(strcmp(arg,"-rpath")==0?runpath_ok(argv[i]):path_ok(argv[i])))
                 error="link option requires a valid value";
-            else args[next++]=argv[i];
+            else if(version_script&&argv[i][0]=='@')error="version script requires a literal file path";
+            else{
+                args[next++]=argv[i];
+                if(version_script)inputs[input_count++]=argv[i];
+            }
         }else if(!archive&&(one_of(arg,flags,sizeof flags/sizeof *flags)||
                            (strncmp(arg,"--sysroot=",10)==0&&path_ok(arg+10)))){
             args[next++]=argv[i];
@@ -147,9 +152,10 @@ static int link_driver(int argc,char **argv,bool archive) {
         }else{
             args[next++]=argv[i];
             inputs[input_count++]=arg;
+            file_input=true;
         }
     }
-    if(!error&&(!output||!input_count))error="specify an output and at least one input";
+    if(!error&&(!output||!file_input))error="specify an output and at least one input";
     if(error){free(inputs);free(args);return link_usage(error);}
 
     const bool ok=publish_link_output(output,inputs,input_count,args,archive,elf_type);

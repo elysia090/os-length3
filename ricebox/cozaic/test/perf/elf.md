@@ -346,3 +346,19 @@ inputs. The native review also matched 576 preprocessor outputs, 139
 diagnostics and 131 object/dependency pairs. The actual Chrome project
 Worker produced all 21 SysV objects and executed 47 link steps with
 them.
+
+### Hosted release follow-up
+
+The first hosted capacity implementation moved both entry points into
+a shared compile function with a capacity argument. Against
+`444b0262` that added a 3.6% median in the native resident check.
+Keeping the ordinary entry as the compile body and changing its
+capacity only around hosted calls recovered the difference in
+a controlled native comparison.
+
+The final hosted pass repeated all 15 byte-identical fixtures on
+both hosts. Native time changed by -0.2% at the median and Chrome
+by +0.7%. The largest measured increases were 2.2% on native
+`keywords` and 3.7% on Chrome `peer`, about 0.14 µs and 0.04 µs.
+Final resident Chrome/native ratios ranged from 1.08 to 1.29.
+The hosted module has 75 initial WebAssembly pages and zero imports.

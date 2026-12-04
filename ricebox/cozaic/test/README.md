@@ -69,6 +69,43 @@ Pass `SYSV_CALL_ARTIFACTS="$out/sysv-calls"` to the Chrome compile
 pipeline to compare the Worker objects and run the same link plans
 with its output.
 
+### Hosted release closure
+
+`hosted-release.py` verifies the Distribution zlib archive's SHA-256,
+uses the release's `configure` with pinned GCC, and builds its stock
+Make compile and archive targets with Cozaic. The GCC-generated
+`zconf.h` supplies the system header configuration. The test runs
+the release's static and 64-bit `make test` programs, audits a no-op
+and an `inflate.h` rebuild, and checks an explicit versioned shared
+link and PIE clients against the pinned loader. The independent
+inih r62 unit test exercises the upstream INI inputs and compares
+stdout with the release baseline. [zlib release](https://github.com/madler/zlib/releases/tag/v1.4), [inih release](https://github.com/benhoyt/inih/releases/tag/r62)
+
+```sh
+python3 ricebox/cozaic/test/abi/hosted-release.py \
+  --compiler "$out/bin/cozaic" --reference-root "$reference_root" \
+  --loader "$reference_loader" --zlib-archive /path/to/zlib-1.4.tar.xz \
+  --inih-archive /path/to/inih-r62.tar.gz --results "$out/hosted-release"
+```
+
+Set `HOSTED_RELEASE_ARTIFACTS="$out/hosted-release"` for the Chrome
+compile pipeline. The Worker receives the same source and header
+bytes and must return matching dependencies and ELF bytes. The
+pipeline archives and links the Worker objects, runs both zlib
+clients and the inih verifier, and compares their output.
+
+The hosted release tests cover the bounded profile. Further C17
+work includes the translation limits in section 5.2.4.1, the
+remaining translation phases and library surface, and documented
+conditional features. Cozaic accepts 16 function arguments and
+eight named macro parameters. The C17 translation-limit test values
+are 127 for each. `_Atomic` and `_Complex` remain reserved.
+Distribution supplies the pinned sysroot, CRT and libraries. The
+selected runtime only executes linked artifacts.
+[WG14 C17 ballot draft, sections 4 and 5.2.4.1](https://bolha.dev/blau_araujo/cblc/raw/commit/2bbee7c9ff6fcc10018015f100f5f27e24c0508b/c17/iso-iec-9899-2017.pdf)
+
+### Local test commands
+
 On x86-64 Linux with a C11 compiler and GNU Make/binutils, build to a
 separate output directory. Clang with the wasm32 target and wasm-ld also
 build the import-free browser compiler. These are build and reference

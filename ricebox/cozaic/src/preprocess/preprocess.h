@@ -4,6 +4,9 @@
 enum { PP_ERROR, PP_NEED, PP_READY, PP_PATH_CAP=512, PP_FILES=64 };
 unsigned char *pp_root(void);
 unsigned pp_begin(unsigned name_size);
+/* Begin the hosted profile with a project-relative source path.
+ * Compilation may replace comments with whitespace in the compiler input. */
+unsigned pp_begin_hosted(unsigned name_size,unsigned compile);
 /* Stage each optional directory in pp_dst() before the first file.
  * The sysroot's usr/include is searched after the user directory. */
 int pp_set_user_include(unsigned path_size);

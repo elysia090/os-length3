@@ -12,7 +12,8 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
 #define LIM_CODE (384u*1024u)
 #define LIM_TOKENS 48000u
 #define LIM_AST 8192u
-#define LIM_FN 128u
+#define LIM_FN 512u
+#define ORDINARY_FN 128u
 #define LIM_DATA 128u
 #define LIM_TYPE_ALIASES 96u
 #define LIM_TAGS 96u
@@ -37,7 +38,7 @@ enum { T_END=0,T_ID=256,T_NUMBER,T_INT,T_UNSIGNED,T_VOID,T_RETURN,T_IF,T_ELSE,T_
        T_ADD_EQ,T_SUB_EQ,T_MUL_EQ,T_DIV_EQ,T_REM_EQ,T_AND_EQ,T_OR_EQ,T_XOR_EQ,T_SHL_EQ,T_SHR_EQ,T_ENUM,
        T_UNSIGNED_NUMBER,T_LONG,T_LONG_NUMBER,T_ULONG_NUMBER,T_LLONG_NUMBER,T_ULLONG_NUMBER,
        T_SIGNED,T_SHORT,T_CHAR,T_BOOL,T_STATIC,T_INLINE,T_SIZEOF,T_ALIGNOF,T_STATIC_ASSERT,T_U16_NUMBER,T_STRING,
-       T_STRING8,T_STRING16,T_STRING32,T_STRING_WIDE,T_VOLATILE,T_RESTRICT,T_ARROW,T_UNION,T_AUTO,T_REGISTER,T_ALIGNAS,T_THREAD_LOCAL,T_DO,T_SWITCH,T_CASE,T_DEFAULT,T_GOTO,T_GENERIC,T_FLOAT,T_DOUBLE,T_REAL_NUMBER,T_ELLIPSIS,T_VA_LIST };
+       T_STRING8,T_STRING16,T_STRING32,T_STRING_WIDE,T_VOLATILE,T_RESTRICT,T_ARROW,T_UNION,T_AUTO,T_REGISTER,T_ALIGNAS,T_THREAD_LOCAL,T_NORETURN,T_DO,T_SWITCH,T_CASE,T_DEFAULT,T_GOTO,T_GENERIC,T_FLOAT,T_DOUBLE,T_REAL_NUMBER,T_ELLIPSIS,T_VA_LIST };
 /* One token row holds a full integer magnitude. Numeric spellings do
  * not use the name length. The high 16 value bits fit in the part of
  * the source offset beyond the 128 KiB input and two tag bits. IDs and
@@ -103,7 +104,7 @@ static U32 word(const U8 *text,U32 n){
         KEYWORDS(8, WORD(unsigned,T_UNSIGNED); WORD(continue,T_CONTINUE);
                     WORD(register,T_REGISTER); WORD(restrict,T_RESTRICT); WORD(volatile,T_VOLATILE);
                     WORD(_Alignas,T_ALIGNAS); WORD(_Alignof,T_ALIGNOF); RESERVED(_Complex); WORD(_Generic,T_GENERIC))
-        KEYWORDS(9, RESERVED(_Noreturn))
+        KEYWORDS(9, WORD(_Noreturn,T_NORETURN))
         KEYWORDS(10, RESERVED(_Imaginary))
         KEYWORDS(13, WORD(_Thread_local,T_THREAD_LOCAL))
         KEYWORDS(14, WORD(_Static_assert,T_STATIC_ASSERT))
@@ -668,7 +669,7 @@ static int names(U32 a,U32 b){return same(tok[a].offset,tok[a].len,tok[b].offset
  * identifier's cached hash from the otherwise unused token value.
  * See test/perf/preprocessing.md for the paired lookup benchmarks. */
 enum { NAME_BUCKETS=256, NAME_INDEX_MIN=8 };
-_Static_assert(LIM_FN<NAME_BUCKETS&&LIM_LOCAL<NAME_BUCKETS,
+_Static_assert(LIM_LOCAL<NAME_BUCKETS,
                "one-byte one-based name indices");
 static U32 name_hash(U32 name){
     Tok *t=tok+name;
@@ -713,12 +714,12 @@ static U32 take_qualifiers(void){
 }
 typedef struct {
     U32 storage,alignment,head;
-    U8 inline_specifier,aligned,thread_storage;
+    U8 inline_specifier,noreturn_specifier,aligned,thread_storage;
 } DeclarationSpecifiers;
 static void alignment_specifiers(Build *x,U32 *alignment);
 static int declaration_attribute(U32 kind){
     return kind-T_EXTERN<=T_TYPEDEF-T_EXTERN||kind-T_STATIC<=T_INLINE-T_STATIC||
-           kind-T_AUTO<=T_THREAD_LOCAL-T_AUTO;
+           kind-T_AUTO<=T_NORETURN-T_AUTO;
 }
 static int take_declaration_attribute(Build *x,DeclarationSpecifiers *spec,U32 kind){
     if(!spec||!declaration_attribute(kind))return 0;
@@ -727,6 +728,7 @@ static int take_declaration_attribute(Build *x,DeclarationSpecifiers *spec,U32 k
     }
     const U32 site=pos++;
     if(kind==T_INLINE)spec->inline_specifier=1;
+    else if(kind==T_NORETURN)spec->noreturn_specifier=1;
     else if(kind==T_THREAD_LOCAL){
         if(spec->thread_storage)fail(tok[site].offset,"duplicate _Thread_local specifier");
         spec->thread_storage=1;
@@ -875,7 +877,7 @@ static void declarator_parameters(Build *x){
         U32 name=0;
         DeclarationSpecifiers spec={0};
         const U32 base=declaration_specifiers(x,NO_TYPE,&spec);
-        if((spec.storage&&spec.storage!=T_REGISTER)||spec.aligned||spec.inline_specifier||spec.thread_storage)
+        if((spec.storage&&spec.storage!=T_REGISTER)||spec.aligned||spec.inline_specifier||spec.noreturn_specifier||spec.thread_storage)
             fail(tok[pos].offset,"invalid parameter declaration specifier");
         U32 type=declarator(x,base,DECL_PARAMETER,&name,0);
         if(unqualified(type)==TY_VOID)fail(tok[pos].offset,"parameter requires an object type");
@@ -1054,6 +1056,7 @@ typedef struct {
     U8 inline_declared,external_definition;
 } Fn;
 static Fn fn[LIM_FN];
+static U32 function_limit=ORDINARY_FN;
 enum { DATA_DECLARED, DATA_TENTATIVE, DATA_DEFINED, DATA_LOCAL_ZERO, DATA_LOCAL_VALUE };
 typedef struct {
     U64 value;
@@ -1134,22 +1137,22 @@ static U32 usual_integer_type(U32 a,U32 b){
 }
 /* File-scope function and object names use the same bounded index.
  * The dense name row also permits symbols with no file-scope name. */
-enum { SYMBOL_NAME_CAP=LIM_FN>LIM_DATA?LIM_FN:LIM_DATA };
-_Static_assert((U32)SYMBOL_NAME_CAP<NAME_BUCKETS&&LIM_TOKENS<=UINT16_MAX,
+enum { SYMBOL_NAME_CAP=LIM_FN>LIM_DATA?LIM_FN:LIM_DATA, SYMBOL_BUCKETS=1024 };
+_Static_assert((U32)SYMBOL_NAME_CAP<SYMBOL_BUCKETS&&LIM_TOKENS<=UINT16_MAX,
                "one-based symbol and compact token indices");
 typedef struct {
     U16 tokens[SYMBOL_NAME_CAP];
-    U8 symbols[SYMBOL_NAME_CAP],buckets[NAME_BUCKETS];
-    U32 count;
+    U16 symbols[SYMBOL_NAME_CAP],buckets[SYMBOL_BUCKETS];
+    U32 count,bucket_mask;
 } SymbolNames;
 static SymbolNames function_names,data_names;
 static U32 symbol_bucket(const SymbolNames *index,U32 name){
     const U32 hash=name_hash(name);
-    U32 slot=hash&(NAME_BUCKETS-1u);
+    U32 slot=hash&index->bucket_mask;
     while(index->buckets[slot]){
         const U32 candidate=index->tokens[index->buckets[slot]-1u];
         if(name_hash(candidate)==hash&&names(name,candidate))break;
-        slot=(slot+1u)&(NAME_BUCKETS-1u);
+        slot=(slot+1u)&index->bucket_mask;
     }
     return slot;
 }
@@ -1165,15 +1168,15 @@ static int find_symbol(const SymbolNames *index,U32 name){
 static void index_symbol(SymbolNames *index,U32 symbol,U32 name){
     const U32 row=index->count++;
     index->tokens[row]=(U16)name;
-    index->symbols[row]=(U8)symbol;
+    index->symbols[row]=(U16)symbol;
     if(index->count<NAME_INDEX_MIN)return;
     U32 first=row;
     if(index->count==NAME_INDEX_MIN){
-        for(U32 i=0;i<NAME_BUCKETS;i++)index->buckets[i]=0;
+        for(U32 i=0;i<=index->bucket_mask;i++)index->buckets[i]=0;
         first=0;
     }
     for(U32 i=first;i<=row;i++)
-        index->buckets[symbol_bucket(index,index->tokens[i])]=(U8)(i+1u);
+        index->buckets[symbol_bucket(index,index->tokens[i])]=(U16)(i+1u);
 }
 static int findfn(U32 name){return find_symbol(&function_names,name);}
 static int finddata(U32 name){return find_symbol(&data_names,name);}
@@ -1261,7 +1264,7 @@ static int function_symbol(U32 name,U32 type,int internal,int file_scope){
     }
     int i=findfn(name);
     if(i<0){
-        if(nf==LIM_FN){fail(tok[name].offset,"too many functions");return -1;}
+        if(nf==function_limit){fail(tok[name].offset,"too many functions");return -1;}
         i=(int)nf++;
         fn[i]=(Fn){.name=name,.ty=sig->result,.signature=type,.internal=internal};
         index_symbol(&function_names,(U32)i,name);
@@ -1348,6 +1351,8 @@ static U32 declarations(void){
     nderived=nsignatures=ndecl_parts=ndecl_parameters=decl_depth=0;
     reset_static_initializers();
     function_names.count=data_names.count=0;
+    function_names.bucket_mask=2u*function_limit-1u;
+    data_names.bucket_mask=2u*LIM_DATA-1u;
     nruntime_extents=nprototype_extents=0;capture_parameters=0;
     pos=nf=nd=nblock_static=naliases=nenum=ntags=nenum_types=ndata_type_changes=nrecords=nmembers=va_record=0;
     while(cur()!=T_END&&!errmsg){
@@ -1357,7 +1362,7 @@ static U32 declarations(void){
         const U32 base=declaration_specifiers(0,NO_TYPE,&spec);
         if(errmsg)break;
         if(spec.storage==T_TYPEDEF){
-            if(spec.aligned||spec.inline_specifier||spec.thread_storage)fail(tok[start].offset,"invalid typedef declaration specifier");
+            if(spec.aligned||spec.inline_specifier||spec.noreturn_specifier||spec.thread_storage)fail(tok[start].offset,"invalid typedef declaration specifier");
             else declare_typedef(base);
             continue;
         }
@@ -1367,6 +1372,7 @@ static U32 declarations(void){
         const int local=spec.storage==T_STATIC,ext=spec.storage==T_EXTERN;
         if((spec.head==T_ENUM||spec.head==T_STRUCT||spec.head==T_UNION)&&take(';')){
             if(spec.thread_storage)fail(tok[start].offset,"_Thread_local requires an object declaration");
+            if(spec.noreturn_specifier)fail(tok[start].offset,"_Noreturn requires a function declaration");
             continue;
         }
         int definition=0;
@@ -1383,6 +1389,8 @@ static U32 declarations(void){
                 definition=cur()=='{';
                 function_decl(name,ty,params,local,&nlocal,nprototype_extents==prior?0:head,base,
                               spec.inline_specifier,ext);
+            }else if(spec.noreturn_specifier){
+                fail(tok[start].offset,"_Noreturn requires a function declaration");
             }else if(spec.inline_specifier||(local&&main_name(name))){
                 fail(tok[start].offset,"inline requires a function declaration");
             }else data_decl(name,qualified,spec.alignment,ext,local,spec.thread_storage,&nlocal);
@@ -3696,10 +3704,11 @@ static void decl_stmt(Build *x,Buf *b,U32 scope,U32 hint,int for_init){
     if(errmsg)return;
     if((k==T_ENUM||k==T_STRUCT||k==T_UNION)&&take(';')){
         if(spec.thread_storage)fail(tok[start].offset,"_Thread_local requires an object declaration");
+        if(spec.noreturn_specifier)fail(tok[start].offset,"_Noreturn requires a function declaration");
         return;
     }
     if(storage==T_TYPEDEF){
-        if(spec.aligned||spec.inline_specifier)fail(tok[start].offset,"invalid typedef declaration specifier");
+        if(spec.aligned||spec.inline_specifier||spec.noreturn_specifier)fail(tok[start].offset,"invalid typedef declaration specifier");
         else local_typedef(x,b,scope,base);
         return;
     }
@@ -3718,6 +3727,9 @@ static void decl_stmt(Build *x,Buf *b,U32 scope,U32 hint,int for_init){
         if(ty==TY_VOID||(enum_type(ty)&&!complete_enum(ty))||
            (agg(ty)&&!complete_record(ty,name)&&storage!=T_EXTERN)){
             fail(tok[name].offset,"automatic object requires a complete type");return;
+        }
+        if(spec.noreturn_specifier){
+            fail(tok[start].offset,"_Noreturn requires a function declaration");return;
         }
         if(spec.inline_specifier){
             fail(tok[start].offset,"inline requires a function declaration");return;
@@ -4495,6 +4507,14 @@ U32 compiler_run(U32 n){
         branch_to(&compiled_code,rel[i].address,fn[rel[i].index].start);
     if(errmsg)return 0;
     U32 out=build_elf(nlocal+nblock_static);return errmsg?0:out;
+}
+U32 compiler_run_hosted(U32 n){
+    /* Only hosted calls change the function budget. The ordinary
+     * entry remains the compilation body in the native build. */
+    function_limit=LIM_FN;
+    const U32 size=compiler_run(n);
+    function_limit=ORDINARY_FN;
+    return size;
 }
 #ifdef __wasm__
 void *memset(void *dst,int x,__SIZE_TYPE__ n){U8 *p=dst;for(__SIZE_TYPE__ i=0;i<n;i++)p[i]=(U8)x;return dst;}

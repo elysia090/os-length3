@@ -75,7 +75,12 @@ macro spellings do not appear as prerequisites. `-E -P -x c -` reads
 standard input without a file provider.
 
 `-I dir` and `--sysroot dir` each take one project-relative directory.
-With either option, use a source leaf in the working directory.
+With either option, the default profile takes a source leaf in the
+working directory. The hosted profile takes a canonical project-relative
+source path and accepts `-I.` for the project root. Leading `./` and
+`../` in a hosted quoted project include resolve from the including
+file's directory within the project root. Native file reads use
+non-symlink path components.
 Quoted names are looked up beside the including file, under `-I`,
 then under the sysroot's `usr/include`. Angle names use the last two
 steps. Each canonical path is registered once, and only a definite
@@ -208,7 +213,9 @@ compiler's `va_start`, `va_arg`, `va_copy` and `va_end` builtins.
 
 The object compiler accepts up to 1,024 derived types, 256 function
 signatures, 1,024 file-scope object type completions and 48
-declarator or initializer nesting levels. One initializer has up to 4,096 entries. An output can hold 2,048 static
+declarator or initializer nesting levels. The default profile holds 128
+function symbols and the hosted profile holds 512. One initializer has up to
+4,096 entries. An output can hold 2,048 static
 address relocations and 160 KiB of initialized array data. The
 fixed portion of the automatic frame remains bounded at 32 KiB.
 
@@ -241,6 +248,8 @@ PIE executables and relocatable links. Pass explicit CRT and library
 inputs in link order. Linker options include `--dynamic-linker`,
 `--soname`, `-rpath` and archive grouping. Publication occurs after the
 tool exits successfully and the output format has been checked.
+Use `--version-script FILE` to pass a literal version script as a
+link prerequisite. The output must be distinct from the script.
 
 The authentic 2-, 4- and 8-byte copies in the unchanged `word.h`
 use one width-matched load or store for the discarded
@@ -358,6 +367,11 @@ allows 64 nested conditional groups. An invocation can read up to
 64 distinct source files, with 16 active include frames, 256 KiB of
 combined source storage and 128 KiB of expanded text. Include guards
 and `#pragma once` work on reentry within those bounds.
+The hosted profile raises the combined source budget to 1 MiB, the
+per-file budget to 768 KiB, the live macro count to 1,024 and the
+number of source-map spans to 8,192. Hosted compilation keeps token
+separators and physical source locations while discarding comment
+text. Preprocess-only requests retain ordinary comment spelling.
 
 The pinned musl `stdint.h` and `limits.h` are verified unmodified
 with GCC 16.2 in C17 mode. Make 4.4.1 checks the selected identities,

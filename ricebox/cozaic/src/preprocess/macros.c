@@ -41,7 +41,7 @@ typedef struct Input {
     Cursor cursor;
     struct Input *parent;
     U32 level;
-    U8 slot;
+    unsigned short slot;
 } Input;
 typedef struct {
     Input *top;

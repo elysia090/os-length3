@@ -2,14 +2,14 @@
 #define COZAIC_PP_MACROS_H
 #include "../lex/token.h"
 
-enum { PP_MACRO_CAP=256, PP_TEXT_CAP=128*1024, PP_NAMED_PARAMS=8 };
+enum { PP_MACRO_CAP=1024, PP_TEXT_CAP=128*1024, PP_NAMED_PARAMS=8 };
 enum { PP_FUNCTION=32, PP_VARIADIC=16, PP_PASTE=64, PP_LITERAL_GROUP=128 };
 enum PpBuiltin { PP_ORDINARY, PP_BUILTIN_LINE, PP_BUILTIN_FILE };
 typedef struct {
     const U8 *definition;
     U32 length;
-    unsigned short first,used,quoted,pasted;
-    U8 count,signature,slot,builtin;
+    unsigned short first,used,quoted,pasted,slot;
+    U8 count,signature,builtin;
 } Replacement;
 
 typedef struct {

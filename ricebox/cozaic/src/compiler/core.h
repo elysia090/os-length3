@@ -8,6 +8,8 @@
 
 unsigned char *compiler_input(void);
 unsigned compiler_run(unsigned n);
+/* The hosted profile admits the declarations from the pinned libc headers. */
+unsigned compiler_run_hosted(unsigned n);
 
 enum CozaicTlsModel {
     COZAIC_TLS_GLOBAL_DYNAMIC, COZAIC_TLS_LOCAL_DYNAMIC,

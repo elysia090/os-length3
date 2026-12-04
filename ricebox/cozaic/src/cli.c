@@ -161,9 +161,9 @@ static bool options(int argc, char **argv, Options *o) {
         }
     }
     if (!o->input) return badarg("one C source file is required");
-    if(o->include_dir&&(strcmp(o->input,"-")==0||strchr(o->input,'/')))
+    if(o->include_dir&&(strcmp(o->input,"-")==0||(!o->target_profile&&strchr(o->input,'/'))))
         return badarg("-I requires a project-root source leaf in the working directory");
-    if(o->sysroot&&(strcmp(o->input,"-")==0||strchr(o->input,'/')))
+    if(o->sysroot&&(strcmp(o->input,"-")==0||(!o->target_profile&&strchr(o->input,'/'))))
         return badarg("--sysroot requires a project-root source leaf in the working directory");
     if(o->rule_target&&!o->dependencies)return badarg("-MT requires -MD or -MMD");
     if(o->preprocess){
@@ -450,7 +450,8 @@ int main(int argc, char **argv) {
     bool done=false;
     int dir=-1;
     const bool from_stdin=strcmp(opt.input,"-")==0;
-    const char *root=from_stdin?"stdin.c":basename_of(opt.input);
+    const bool project=opt.target_profile&&(opt.include_dir||opt.sysroot);
+    const char *root=from_stdin?"stdin.c":project?opt.input:basename_of(opt.input);
     char prefix[PATH_CAP],shown[PATH_CAP];
     size_t pre=from_stdin?0:(size_t)(root-opt.input),root_n=strlen(root);
     memcpy(prefix,opt.input,pre);prefix[pre]=0;
@@ -460,7 +461,7 @@ int main(int argc, char **argv) {
         if(dir<0){syserr("open root source directory",opt.input);goto end;}
     }
     memcpy(pp_root(),root,root_n);
-    unsigned state=pp_begin((unsigned)root_n);
+    unsigned state=opt.target_profile?pp_begin_hosted((unsigned)root_n,!opt.preprocess):pp_begin((unsigned)root_n);
     const char *roots[]={opt.include_dir,opt.sysroot};
     int (*const set_root[])(unsigned)={pp_set_user_include,pp_set_sysroot};
     for(unsigned i=0;state==PP_NEED&&i<sizeof roots/sizeof *roots;i++){
@@ -469,9 +470,6 @@ int main(int argc, char **argv) {
         if(n==PP_PATH_CAP){fputs("cozaic: include directory is too long\n",stderr);goto end;}
         memcpy(pp_dst(),roots[i],n);
         if(!set_root[i]((unsigned)n)){emit_diag(prefix,opt.input,pp_error());goto end;}
-    }
-    if(opt.target_profile&&state==PP_NEED&&!pp_set_target()){
-        emit_diag(prefix,opt.input,pp_error());goto end;
     }
     for(unsigned i=0;i<opt.nmacro_opts;i++){
         const MacroOption *op=opt.macro_opts+i;
@@ -513,7 +511,7 @@ int main(int argc, char **argv) {
         done=true;goto end;
     }
     if(opt.tls_model_given)compiler_set_tls_model(opt.tls_model);
-    unsigned n=compiler_run(pp_size());
+    unsigned n=opt.target_profile?compiler_run_hosted(pp_size()):compiler_run(pp_size());
     if(!n){
         pp_locate(compiler_error_at());
         emit_diag(prefix,opt.input,compiler_error()?compiler_error():"compilation failed");
