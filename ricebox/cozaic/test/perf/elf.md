@@ -253,3 +253,43 @@ The final replay matched 576 preprocessor outputs, 139 retained
 diagnostics, and 131 existing object/dependency pairs. The C5 gate
 matches nine additional objects and fourteen constraint diagnostics
 between native and the actual Chrome Worker.
+
+
+## Native compilation after C6
+
+On GCC 16.2.1 and an Intel Core i7-10510U, the C6 follow-up
+`e3895185` took 6.2–6.3% longer than `f7e0311c` on the two
+257-reference global fixtures. Phase timing put the increase in
+function bodies. On `global_early`, retired instructions rose from
+744,115 to 754,534 per compile. A probe that took the known integer
+operand path before the broader type checks reduced that to 733,913.
+
+The AST constructors also used overlapping stack stores and wide
+reloads in GCC's generated code. Filling the reserved node in place
+reduced `LD_BLOCKS.STORE_FORWARD` from about 1,553 to 3 events per
+`global_early` compile in the isolated constructor probe. The old
+`f7e0311c` compiler had about 1,555 such events. The Intel event counts
+loads for which the processor could not forward a recent store.
+[Intel event definition](https://github.com/intel/perfmon/blob/main/SKL/events/skylake_core.json)
+
+The final change combines both improvements and initializes ELF
+section descriptors only for sections present in the object. A
+fresh `elf.py --identifier-lookup --object-lookup` comparison against
+`e3895185` used the same CPU and Chrome 158, 36 paired resident blocks,
+and byte-identical objects on all 15 fixtures. The median across
+fixtures was 5.5% faster in native and 4.1% faster in Chrome. The
+paired intervals showed improvements on 12 native and 11 Chrome
+cases. The remaining intervals include parity.
+
+| Input | Native ratio [95%] | Chrome ratio [95%] |
+| --- | --- | --- |
+| `core` | 0.963 [0.950, 0.975] | 0.959 [0.933, 0.973] |
+| `local_late` | 0.884 [0.879, 0.897] | 0.959 [0.950, 0.972] |
+| `global_early` | 0.909 [0.891, 0.915] | 0.944 [0.936, 0.956] |
+| `global_late` | 0.909 [0.893, 0.914] | 0.954 [0.944, 0.965] |
+| `function_early` | 0.933 [0.919, 0.944] | 0.927 [0.918, 0.938] |
+
+In the native variant screen, the final variant also came in about
+3.9% and 3.7% ahead of the pre-C6 baseline on the global fixtures.
+The C6 gate matched 21 objects and eight diagnostics, with 47 link
+steps repeated on objects produced by the actual Chrome Worker.

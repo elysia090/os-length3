@@ -810,8 +810,9 @@ static U32 va_list_type(void){
 }
 static U32 type_hint(Build *x){
     const U32 k=cur();
+    if(k==T_ID)return visible_alias(x,pos);
     if(scalar_head(k)||type_qualifier(k)||k==T_VOID||k==T_STRUCT||k==T_UNION||k==T_ENUM||k==T_VA_LIST)return TYPE_KEYWORD;
-    return k==T_ID?visible_alias(x,pos):NO_TYPE;
+    return NO_TYPE;
 }
 static U32 declaration_specifiers(Build *x,U32 hint,DeclarationSpecifiers *spec){
     const U32 start=pos,head=cur();
@@ -1126,6 +1127,7 @@ static int enum_value(U32 name,U32 *bits){
  * higher width is greater. Otherwise set the high rank's unsigned bit.
  * LOWER-BOUND.md, Distinct LP64 long-long ranks. */
 static U32 usual_integer_type(U32 a,U32 b){
+    if(a==b)return promote(a);
     a=promote(a);b=promote(b);
     const U32 hi=a>b?a:b,lo=a>b?b:a;
     return hi|(unsigned_integer(lo)&&wide_integer(hi)==wide_integer(lo));
@@ -1432,21 +1434,35 @@ struct Build {
     U32 break_patch[LIM_DEPTH],continue_patch[LIM_DEPTH],control_scope[LIM_DEPTH];
     U8 loop_control[LIM_DEPTH];
 };
-static inline U32 add_node(N node){
-    if(++na>=LIM_AST){fail(tok[pos].offset,"expression too complex");return 0;}
-    ast[na]=node;return na;
+/* Fill the live arena row in place. These constructors run for each
+ * expression node, including ordinary references and integer leaves. */
+static inline U32 add_node(U32 kind,U32 type,U32 op,U32 a,U32 b,U32 c,U32 value,U32 site){
+    const U32 id=++na;
+    if(id>=LIM_AST){fail(tok[pos].offset,"expression too complex");return 0;}
+    N *node=ast+id;
+    node->kind=kind;
+    node->ty=type;
+    node->op=op;
+    node->ast1=a;
+    node->ast2=b;
+    node->ast3=c;
+    node->value=value;
+    node->site=site;
+    node->next_argument=0;
+    return id;
+}
+static U32 leaf_at(U32 kind,U32 type,U32 value,U32 qualifiers,U32 site){
+    return add_node(kind,type,qualifiers,0,0,0,value,site);
 }
 static U32 leaf(U32 kind,U32 ty,U32 value){
-    return add_node((N){.kind=kind,.ty=ty,.value=value,.site=tok[pos].offset&TOKEN_SITE_MASK});
+    return leaf_at(kind,ty,value,0,tok[pos].offset&TOKEN_SITE_MASK);
 }
 static U32 integer_leaf(U32 ty,U64 bits,U32 at){
     const U32 high=(U32)(bits>>32);
-    return add_node((N){.kind=wide_integer(ty)&&high?A_CONST64:A_CONST,.ty=ty,
-                        .ast1=high,.value=(U32)bits,.site=at&TOKEN_SITE_MASK});
+    return add_node(wide_integer(ty)&&high?A_CONST64:A_CONST,ty,0,high,0,0,(U32)bits,at&TOKEN_SITE_MASK);
 }
 static U32 operator_ast(U32 kind,U32 op,U32 ty,U32 a,U32 b,U32 c,U32 site){
-    return add_node((N){.kind=kind,.ty=ty,.op=op,.ast1=a,.ast2=b,.ast3=c,
-                        .site=tok[site].offset&TOKEN_SITE_MASK});
+    return add_node(kind,ty,op,a,b,c,0,tok[site].offset&TOKEN_SITE_MASK);
 }
 static U32 op_ast(U32 kind,U32 op,U32 ty,U32 a,U32 b,U32 c){
     return operator_ast(kind,op,ty,a,b,c,pos);
@@ -1904,21 +1920,18 @@ static U32 object_name(Build *x,U32 name,int local,int global){
         if(v->mode==VAR_ENUM)return integer_leaf(TY_INT,v->offset,site);
         if(v->mode==VAR_TYPEDEF){fail(site,"typedef name is not an expression");return 0;}
         if(v->mode==VAR_FUNCTION_DECL)return leaf(A_FUNCTION,v->ty,v->offset);
-        const U32 n=v->mode==VAR_DATA?leaf(data[v->offset].thread_storage?A_TLS_DATA:A_DATA,v->ty,v->offset):
-                                      leaf(A_VAR,v->ty,(U32)local);
-        if(n){
-            ast[n].site=site;
-            ast[n].op=v->qualifiers;
+        if(v->mode==VAR_DATA){
+            const U32 kind=data[v->offset].thread_storage?A_TLS_DATA:A_DATA;
+            return leaf_at(kind,v->ty,v->offset,v->qualifiers,site);
         }
-        return n;
+        return leaf_at(A_VAR,v->ty,(U32)local,v->qualifiers,site);
     }
     U32 bits;
     if(enum_value(name,&bits))return integer_leaf(TY_INT,bits,site);
     if(global>=0&&!data[global].block_only&&!later_local_data(data+global,name)){
         const Data *d=data+global;
-        const U32 n=leaf(d->thread_storage?A_TLS_DATA:A_DATA,visible_data_type(d,name),(U32)global);
-        if(n){ast[n].site=site;ast[n].op=d->qualifiers;}
-        return n;
+        const U32 kind=d->thread_storage?A_TLS_DATA:A_DATA;
+        return leaf_at(kind,visible_data_type(d,name),(U32)global,d->qualifiers,site);
     }
     const int function=findfn(name);
     if(function>=0&&fn[function].first_file_decl&&fn[function].first_file_decl<=name)
@@ -2104,8 +2117,7 @@ static U32 primary(Build *x,U32 context){
         RealSpelling spelling;
         if(!real_spelling(t->offset,&spelling))return 0;
         const RealBits bits=floating_constant(&spelling);
-        n=add_node((N){.kind=A_REAL,.ty=t->value,.value=(U32)bits.bits,
-                       .ast1=(U32)(bits.bits>>32),.ast2=bits.exponent,.site=t->offset});
+        n=add_node(A_REAL,t->value,0,(U32)(bits.bits>>32),bits.exponent,0,(U32)bits.bits,t->offset);
     }else if(string_token(kind)){
         U32 end;
         const enum StringEncoding encoding=string_sequence(pos,&end);
@@ -2197,8 +2209,7 @@ static U32 char_view_argument(Build*x){
      * An exhausted arena is a real failure, never a grammar retry. */
     const U32 idx=leaf(A_VAR,TY_ULONG,(U32)index);
     if(!idx)return 0;
-    return add_node((N){.kind=A_BYTE_OFFSET,.ty=TY_PCONST_CHAR,.value=(U32)base,.ast1=idx,
-                        .site=tok[pos].offset&TOKEN_SITE_MASK});
+    return add_node(A_BYTE_OFFSET,TY_PCONST_CHAR,0,idx,0,0,(U32)base,tok[pos].offset&TOKEN_SITE_MASK);
 other:
     return primary(x,NO_TYPE);
 }
@@ -2420,23 +2431,26 @@ static U32 expression_in(Build*x,U32 min,U32 context){
             }
             if(!writable(n))fail(tok[pos].offset,"assignment needs a writable lvalue");
             if(agg(ty)&&k!='=')fail(tok[pos].offset,"compound assignment only for integers");
+            const U32 right=ast[b].ty;
+            const int shift=k==T_SHL_EQ||k==T_SHR_EQ;
             U64 stride=0;
-            if(k!='='&&pointer_type(ty)){
+            U32 common=ty;
+            if(k=='=')matches(b,ty);
+            else if(ty<=TY_ULLONG&&right<=TY_ULLONG)
+                common=shift?ty:usual_integer_type(ty,right);
+            else if(pointer_type(ty)){
                 if(k!=T_ADD_EQ&&k!=T_SUB_EQ)fail(tok[site].offset,"invalid compound operation on a pointer");
                 integer_scalar(b);
                 stride=pointer_stride(ty,site);
+                common=(U32)stride;
             }else{
                 matches(b,ty);
-            }
-            U32 common=ty;
-            if(k!='='&&!errmsg){
-                const U32 right=ast[b].ty;
-                if(pointer_type(ty))common=(U32)stride;
-                else if(floating_operands(ty,right))common=floating_arithmetic(k,ty,right,site);
-                else{
-                    integer_scalar(n);
-                    const int shift=k==T_SHL_EQ||k==T_SHR_EQ;
-                    if(!errmsg)common=shift?promote(ty):usual_integer_type(ty,right);
+                if(!errmsg){
+                    if(floating_operands(ty,right))common=floating_arithmetic(k,ty,right,site);
+                    else{
+                        integer_scalar(n);
+                        if(!errmsg)common=shift?promote(ty):usual_integer_type(ty,right);
+                    }
                 }
             }
             n=operator_ast(A_ASSIGN,k,ty,n,b,(U32)(stride>>32),site);
@@ -2468,16 +2482,18 @@ static U32 expression_in(Build*x,U32 min,U32 context){
                 (void)scalar_value(n);(void)scalar_value(b);
                 n=operator_ast(A_BINARY,k,TY_INT,n,b,0,site);continue;
             }
-            if(!errmsg&&(pointer_type(left)||pointer_type(right))){
-                n=pointer_operation(k,n,b,site);continue;
+            if(left>TY_ULLONG||right>TY_ULLONG){
+                if(!errmsg&&(pointer_type(left)||pointer_type(right))){
+                    n=pointer_operation(k,n,b,site);continue;
+                }
+                if(floating_operands(left,right)){
+                    const U32 common=floating_arithmetic(k,left,right,site);
+                    n=operator_ast(A_BINARY,k,p==8||p==9?TY_INT:common,n,b,0,site);
+                    if(n)ast[n].value=common;
+                    continue;
+                }
+                integer_scalar(n);integer_scalar(b);
             }
-            if(floating_operands(left,right)){
-                const U32 common=floating_arithmetic(k,left,right,site);
-                n=operator_ast(A_BINARY,k,p==8||p==9?TY_INT:common,n,b,0,site);
-                if(n)ast[n].value=common;
-                continue;
-            }
-            integer_scalar(n);integer_scalar(b);
             if(p==10){
                 /* Independently promoted operands. The count's type
                  * never participates in choosing the shifted type. */
@@ -4268,27 +4284,34 @@ static void data_relocations(Buf *b,Section *relocations,U32 section,
     }
     relocations->size=b->n-relocations->offset;
 }
+static const Section elf_base_sections[SH_COUNT]={
+    {0,0,0,0,0,0,0,0,0},
+    {N_TEXT,1,6,0,0,0,0,16,0},
+    {N_RELA,4,0,0,0,SH_SYM,SH_TEXT,8,24},
+    {N_SYM,2,0,0,0,SH_STR,0,8,24},
+    {N_STR,3,0,0,0,0,0,1,0},
+    {N_DATA,1,3,0,0,0,0,4,0},
+    {N_RODATA,1,2,0,0,0,0,4,0},
+    {N_STACK,1,0,0,0,0,0,1,0},
+    {N_SHSTR,3,0,0,0,0,0,1,0},
+};
+static const Section elf_address_sections[SH_ADDRESS_COUNT-SH_COUNT]={
+    {N_RELDATA,4,0,0,0,SH_SYM,SH_DATA,8,24},
+    {N_RELRO,1,3,0,0,0,0,8,0},
+    {N_RELRELRO,4,0,0,0,SH_SYM,SH_RELRO,8,24},
+};
+static const Section elf_tls_sections[SH_TLS_COUNT-SH_ADDRESS_COUNT]={
+    {N_TDATA,1,0x403,0,0,0,0,1,0},
+    {N_TBSS,8,0x403,0,0,0,0,1,0},
+    {N_RELTDATA,4,0,0,0,SH_SYM,SH_TDATA,8,24},
+};
 static U32 build_elf(U32 nlocal){
     Buf b={0,COZAIC_OUTPUT_CAP,output};
     const int has_literals=literal_head!=NO_TYPE;
     const U32 literal_sym=2u+nlocal,first_global=literal_sym+has_literals;
-    Section s[SH_TLS_COUNT]={
-        {0,0,0,0,0,0,0,0,0},
-        {N_TEXT,1,6,0,0,0,0,16,0},
-        {N_RELA,4,0,0,0,SH_SYM,SH_TEXT,8,24},
-        {N_SYM,2,0,0,0,SH_STR,first_global,8,24},
-        {N_STR,3,0,0,0,0,0,1,0},
-        {N_DATA,1,3,0,0,0,0,4,0},
-        {N_RODATA,1,2,0,0,0,0,4,0},
-        {N_STACK,1,0,0,0,0,0,1,0},
-        {N_SHSTR,3,0,0,0,0,0,1,0},
-        {N_RELDATA,4,0,0,0,SH_SYM,SH_DATA,8,24},
-        {N_RELRO,1,3,0,0,0,0,8,0},
-        {N_RELRELRO,4,0,0,0,SH_SYM,SH_RELRO,8,24},
-        {N_TDATA,1,0x403,0,0,0,0,1,0},
-        {N_TBSS,8,0x403,0,0,0,0,1,0},
-        {N_RELTDATA,4,0,0,0,SH_SYM,SH_TDATA,8,24},
-    };
+    Section s[SH_TLS_COUNT];
+    __builtin_memcpy(s,elf_base_sections,sizeof elf_base_sections);
+    s[SH_SYM].info=first_global;
     U32 fi[LIM_FN],fo[LIM_FN],di[LIM_DATA],dso[LIM_DATA],nsym=first_global,ns=1;
     U32 local=2;
     for(U32 i=0;i<nf;i++){
@@ -4311,6 +4334,9 @@ static U32 build_elf(U32 nlocal){
         resolver=nsym;break;
     }
     const U32 section_count=has_tls?SH_TLS_COUNT:ndata_references?SH_ADDRESS_COUNT:SH_COUNT;
+    if(section_count>=SH_ADDRESS_COUNT)
+        __builtin_memcpy(s+SH_COUNT,elf_address_sections,sizeof elf_address_sections);
+    if(has_tls)__builtin_memcpy(s+SH_ADDRESS_COUNT,elf_tls_sections,sizeof elf_tls_sections);
     bytes(&b,(const U8[]){0x7f,'E','L','F',2,1,1,0,0,0,0,0,0,0,0,0},16);
     le16(&b,1);le16(&b,62);le32(&b,1);le64(&b,0);le64(&b,0);
     U32 shoff=b.n;le64(&b,0);
