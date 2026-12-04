@@ -121,3 +121,41 @@ reports resident microseconds per translation and writes the paired
 ratios to `macros-timings.json` and `lines-timings.json`. The ELF
 benchmark writes resident and cold results separately. The generated
 programs are used by the correctness tests.
+
+## Hosted release input scanning
+
+The Chrome profile of `crc32.c` on `06439764` attributed 47% of
+preprocessing samples to physical input normalization and 38% to
+`advance`, which includes finding logical line boundaries. zlib's
+generated CRC table accounts for most of the physical input of that
+translation unit.
+
+The physical scanner checks a bounded word for non-ASCII bytes, NUL,
+carriage returns, potential trigraphs and backslashes. Until the file
+is known to require structured scanning, it also checks for the opening
+bytes of directives, block comments and reserved macro tokens. The
+logical scanner skips words without newlines, slashes or quotes.
+A word with a possible match goes to the scalar checks. This preserves
+cross-word tokens, source locations and the order of diagnostics.
+
+The hosted release corpus supplied the original sources and headers
+from zlib 1.4 and inih r62. A resident in-memory provider supplied those
+bytes for 14 paired samples per translation unit. Both hosts copied
+the ELF into a reusable buffer after each measured full compilation.
+Chrome 158 and GCC 16.2.1 used the same logical CPU.
+
+| Measured phase | Native median reduction | Chrome median reduction |
+| --- | ---: | ---: |
+| Preprocessing across 19 units | 29.5% | 28.8% |
+| Preprocessing and compilation across 19 units | 25.1% | 23.7% |
+| Full compilation of `crc32.c` | 5.62 → 3.04 ms | 6.44 → 3.29 ms |
+
+All 19 objects and dependency lists matched the baseline, and the
+actual Chrome project Worker passed seven archive and link plans.
+The phase tests match LF and CRLF splices, trigraphs, physical
+diagnostics and retained output after rejection, including invalid
+bytes at all eight word positions.
+
+The existing macro and line benchmarks also matched output digests.
+The mapped line stress input was within 1% in both hosts. All
+other median timings in those suites decreased.

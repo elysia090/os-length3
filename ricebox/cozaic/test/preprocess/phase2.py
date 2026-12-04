@@ -165,6 +165,16 @@ with tempfile.TemporaryDirectory(prefix='cozaic-phase2-') as scratch:
 
     block_edges = b' '*32767 + b'\\\r\n\\\n'
     block_edges = block_edges.ljust(98303) + b'\\\r\n\\\n  _Atomic int outside;\n'
+    # Invalid bytes after a mapped prefix must reach the scalar validator
+    # at every position in a scanned word, before the include is requested.
+    prefix = b'#include "missing.h"\n\\\r\n'
+    word_edges = []
+    for lane in range(8):
+        padding = 64 + (lane - len(prefix)) % 8
+        bad, reason = ((b'\rX', 'only LF or CRLF source lines are supported') if lane % 2
+                       else (b'\0X', 'source must be non-NUL ASCII'))
+        word_edges.append((f'word-edge-{lane}', prefix + b' ' * padding + bad + b'\n',
+                           root_name, 3, padding + 1, reason))
     for name, value, file, line, col, reason in [
         ('largest', b'\\\n'*65532+b'#error \n', root_name, 65533, 2, 'unsupported preprocessing directive'),
         ('block-edges', block_edges, root_name, 5, 3, 'C keyword outside the implemented grammar'),
@@ -174,7 +184,7 @@ with tempfile.TemporaryDirectory(prefix='cozaic-phase2-') as scratch:
          'line splicing requires a continued line'),
         ('mapped-header', b'#include "local/value.h"\n', header, 2, 3,
          'expected function macro parameter name'),
-    ]:
+    ] + word_edges:
         provided = {root_name: value}
         if file == header:
             provided[header] = b'#define F(x, \\\r\n  7) x\r\n'

@@ -86,6 +86,19 @@ static IncludeSearch search;
 static U32 diag_file,diag_off;
 static const char *err;
 
+/* A word is used only within the already bounded byte span. Testing
+ * for any matching lane is independent of the host byte order. */
+#define BYTE_LANES UINT64_C(0x0101010101010101)
+#define BYTE_HIGH (BYTE_LANES<<7)
+static inline uint64_t source_word(const U8 *p){
+    uint64_t word;
+    __builtin_memcpy(&word,p,sizeof word);
+    return word;
+}
+static inline uint64_t has_byte(uint64_t word,U32 byte){
+    const uint64_t different=word^(BYTE_LANES*byte);
+    return (different-BYTE_LANES)&~different&BYTE_HIGH;
+}
 static U32 slen(const U8*p){U32 n=0;while(p[n])n++;return n;}
 static void copy(U8*dst,const U8*src,U32 n){for(U32 i=0;i<n;i++)dst[i]=src[i];}
 static int equal(const U8*a,const U8*b,U32 n){for(U32 i=0;i<n;i++)if(a[i]!=b[i])return 0;return 1;}
@@ -225,7 +238,19 @@ static U32 line_end(const U8 *p,U32 at,U32 n){
  * Retain comment bytes in the borrowed spelling so existing output
  * can render ordinary source verbatim and still resolve its origins. */
 static U32 logical_line_end(const U8*p,U32 a,U32 n,U32 file){
+    U32 scalar_end=0;
     while(a<n&&p[a]!='\n'){
+        /* Only these bytes can change where the logical line ends.
+         * After a hit, use the original scanner through that word. */
+        if(a>=scalar_end){
+            while(n-a>=sizeof(uint64_t)){
+                const uint64_t word=source_word(p+a);
+                if(has_byte(word,'\n')||has_byte(word,'/')||has_byte(word,'\'')||has_byte(word,'"'))break;
+                a+=sizeof word;
+            }
+            if(a==n||p[a]=='\n')break;
+            scalar_end=n-a<sizeof(uint64_t)?n:a+sizeof(uint64_t);
+        }
         if(block_comment(p,a,n)){
             const U32 stop=comment_end(p,a,n);
             if(!stop){error(file,a,"unterminated block comment in source file");return n;}
@@ -901,7 +926,25 @@ __attribute__((noinline)) static void normalize_source(File*s,U32 file,U32 n){
     /* C17 5.1.1.2 phases 1 and 2. Decode a trigraph before testing
      * its backslash for splicing. The read cursor stays in the original
      * input, so no transformation can be triggered by compacted bytes. */
+    U32 scalar_end=0;
     for(U32 i=0;i<n;){
+        if(i>=scalar_end){
+            while(n-i>=sizeof(uint64_t)){
+                const uint64_t word=source_word(p+i);
+                /* Validate and advance a whole unchanged word. Before
+                 * structured input is known, also detect any possible
+                 * opening byte of the scalar structure checks. */
+                if((word&BYTE_HIGH)||has_byte(word,0)||has_byte(word,'\r')||
+                   has_byte(word,'?')||has_byte(word,'\\')||
+                   (!s->structured&&(has_byte(word,'#')||has_byte(word,'%')||
+                                     has_byte(word,'/')||has_byte(word,'_'))))break;
+                if(out!=i)__builtin_memcpy(p+out,&word,sizeof word);
+                i+=sizeof word;
+                out+=sizeof word;
+            }
+            if(i==n)break;
+            scalar_end=n-i<sizeof(uint64_t)?n:i+sizeof(uint64_t);
+        }
         U32 c=p[i],next=i+1;
         if(!c||c>=128){error(file,out,"source must be non-NUL ASCII");break;}
         if(c=='\r'&&(i+1==n||p[i+1]!='\n')){

@@ -362,3 +362,35 @@ by +0.7%. The largest measured increases were 2.2% on native
 `keywords` and 3.7% on Chrome `peer`, about 0.14 µs and 0.04 µs.
 Final resident Chrome/native ratios ranged from 1.08 to 1.29.
 The hosted module has 75 initial WebAssembly pages and zero imports.
+
+### Remaining Chrome CPU cost
+
+A follow-up on `06439764` alternated resident GCC 16.2.1 and Chrome
+158 on the same logical CPU. The compiler-only samples staged the
+same source before timing and checked the complete ELF bytes afterward.
+Hardware counters sampled the native process and the dedicated Worker
+thread. Chrome retired 25% more instructions on `core` and 27% more
+on `global_early`. The corresponding time ratios were 1.20 and 1.25.
+The native Clang control took 11.94 and 63.86 µs on those inputs,
+compared with 11.87 and 62.62 µs for native GCC.
+
+Separate prefix measurements put 13.2 µs of the 13.9 µs
+`global_early` gap in function bodies. The timed phase batches run
+their inner loop inside Wasm. The Worker samples concentrated
+in expression parsing, emission and `symbol_bucket`. The name
+lookup candidates reduced time in some of the repeated-name controls
+and increased it in other fixtures, including `stack` or
+`function_late`.
+
+With V8 in TurboFan-only mode, the `global_early` time ratio dropped
+from 1.25 to 1.16 and the instruction ratio from 1.27 to 1.19.
+The `core` instruction ratio dropped from 1.25 to 1.20. This
+isolates sensitivity to V8's optimization tier and shows the
+additional machine instructions even in the optimized control.
+[V8 WebAssembly compilation pipeline](https://v8.dev/docs/wasm-compilation-pipeline)
+
+The scanner follow-up matched all 218 Wasm function bodies preceding
+the preprocessor entry points. The 15-fixture raw compile replay
+matched every ELF. Its paired median time changes were -0.7% native
+and -0.3% Chrome. Chrome's two ordered static-initializer controls
+measured about 2% higher in that repeat.
