@@ -162,7 +162,7 @@ static U32 record_specifier(Build *x){
     }
     if(!record->flags&&record->count==2){
         const Member *a=members+record->first-1u,*b=members+record->last-1u;
-        if(a->type<=TY_UINT&&b->type<=TY_UINT&&!a->flags&&!b->flags)record->flags|=RECORD_PAIR;
+        if(a->type<=TY_UINT&&b->type<=TY_UINT&&!a->flags&&!b->flags)record->flags|=RECORD_WORD_PAIR;
     }
     return type;
 }

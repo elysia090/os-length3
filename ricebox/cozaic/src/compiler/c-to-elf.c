@@ -22,7 +22,6 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
 #define LIM_ENUM_TYPES 64u
 #define ENUM_BUCKETS 512u
 #define LIM_LOCAL 96u
-#define ABI_REG_ARGS 6u
 #define LIM_ARGS 16u
 #define LIM_DEPTH 96u
 /* Parentheses require both an expression and a unary parser frame. */
@@ -419,7 +418,7 @@ typedef struct {
     U16 name,type,next;
     U8 width,shift,flags;
 } Member;
-enum { RECORD_UNION=1u, RECORD_FLEXIBLE=2u, RECORD_CONST=4u, RECORD_PAIR=8u, RECORD_ABI_CACHED=16u };
+enum { RECORD_UNION=1u, RECORD_FLEXIBLE=2u, RECORD_CONST=4u, RECORD_WORD_PAIR=8u, RECORD_ABI_CACHED=16u };
 typedef struct {
     U64 size;
     U32 alignment,complete_at;
@@ -460,7 +459,7 @@ enum { DERIVED_BASE=TY_DERIVED, DERIVED_CAP=1024, DERIVED_BUCKETS=2048,
        RECORD_BASE=SIGNATURE_BASE+SIGNATURE_CAP };
 typedef struct { U64 extent; U16 element,bucket; } DerivedType; /* zero extent denotes a pointer */
 enum SignatureStyle { SIG_PROTOTYPE, SIG_UNPROTOTYPED, SIG_VARIADIC };
-typedef struct { U16 result,count,bucket,params[LIM_ARGS]; U8 style,general; } Signature;
+typedef struct { U16 result,count,bucket,params[LIM_ARGS]; U8 style,abi_plan; } Signature;
 _Static_assert((unsigned)(RECORD_BASE+LIM_RECORDS)<QUAL_CONST,"type identities fit qualified rows");
 #define ARRAY_UNSIZED (~0ull)
 #define ARRAY_RUNTIME (1ull<<63)
@@ -475,12 +474,14 @@ static Signature signatures[SIGNATURE_CAP];
 static U16 derived_buckets[DERIVED_BUCKETS],signature_buckets[SIGNATURE_BUCKETS];
 static U32 nderived,nsignatures;
 static int agg(U32 type){return type-RECORD_BASE<LIM_RECORDS;}
-static int legacy_pair(U32 type){return agg(type)&&(records[type-RECORD_BASE].flags&RECORD_PAIR);}
+static int word_pair(U32 type){return agg(type)&&(records[type-RECORD_BASE].flags&RECORD_WORD_PAIR);}
+/* This describes expression values, not the ABI memory class. */
+static int record_by_address(U32 type){return agg(type)&&!word_pair(type);}
 static int floating_type(U32 type){return type-TY_FLOAT<=TY_LDOUBLE-TY_FLOAT;}
 static int floating_operands(U32 a,U32 b){
     return (a|b)>=TY_FLOAT&&(floating_type(a)||floating_type(b));
 }
-static int general_abi_type(U32 type){return floating_type(type)||(agg(type)&&!legacy_pair(type));}
+static int needs_abi_plan(U32 type){return floating_type(type)||record_by_address(type);}
 static int complete_record(U32 type,U32 use){
     return records[type-RECORD_BASE].complete_at<=use;
 }
@@ -524,10 +525,10 @@ static U32 signature_type(U32 result,const U32 *params,U32 count,U32 style){
     Signature *sig=signatures+nsignatures;
     sig->result=(U16)result;sig->count=(U16)count;
     sig->style=(U8)style;sig->bucket=(U16)bucket;
-    sig->general=(U8)(style==SIG_VARIADIC||general_abi_type(result));
+    sig->abi_plan=(U8)(style==SIG_VARIADIC||needs_abi_plan(result));
     for(U32 i=0;i<count;i++){
         sig->params[i]=(U16)params[i];
-        sig->general|=(U8)general_abi_type(params[i]);
+        sig->abi_plan|=(U8)needs_abi_plan(params[i]);
     }
     signature_buckets[bucket]=(U16)(nsignatures+1u);
     return SIGNATURE_BASE+nsignatures++;
@@ -635,7 +636,7 @@ static U32 object_bytes(U32 type){
     if(ty<=TY_ULLONG)return 4u<<(ty>=TY_LONG);
     if(narrow_integer(ty))return ty==TY_S16||ty==TY_U16?2u:1u;
     if(floating_type(ty))return 4u<<(ty-TY_FLOAT);
-    return 4u<<(legacy_pair(ty)||pointer_type(ty));
+    return 4u<<(word_pair(ty)||pointer_type(ty));
 }
 static U64 object_size(U32 ty){
     ty=unqualified(ty);
@@ -652,7 +653,7 @@ static U32 object_alignment(U32 ty){
     while(array_type(ty))ty=unqualified(pointed_type(ty));
     return agg(ty)?records[ty-RECORD_BASE].alignment:object_bytes(ty);
 }
-#include "x86-64/sysv-classification.inc"
+#include "x86-64/sysv-carriers.inc"
 
 static U32 integer_width(U32 ty){return object_bytes(ty)*8u;}
 static U64 integer_mask(U32 ty){return ~0ull>>(64u-integer_width(ty));}
@@ -1410,7 +1411,7 @@ static U32 declarations(void){
 enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE,A_MEMBER,A_PAIR,A_CAST,A_CONST64,
        A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED,A_BYTE_OFFSET,A_CLZLL,A_BYTE_STEP,A_CTZLL,A_STRING,A_INDIRECT_CALL,A_MUTABLE_ASSIGN,A_ADDRESS,A_DEREF,A_FUNCTION,A_POINTER_OP,A_BIT_FIELD,A_COMPOUND,A_RUNTIME_SIZE,A_RUNTIME_CAST,A_FORMAL_BOUND,A_REAL,A_VA_START,A_VA_ARG,A_VA_COPY,A_VA_END,A_TLS_DATA };
 enum { UNSIGNED_BIT_FIELD=1u<<16 };
-#define GENERAL_CALL (1u<<31)
+#define CALL_ABI_PLAN (1u<<31)
 typedef struct {
     U32 kind,ty,op,ast1,ast2,ast3,value;
     union { U32 narg,site; };
@@ -1427,7 +1428,7 @@ struct Build {
     U32 vn,frame,sp,controls,name_scope,tag_scope,local_aliases,dynamic_scope;
     U32 return_buffer,x87_scratch,va_registers;
     AbiArguments named_args;
-    int indexed_names,general_abi;
+    int indexed_names,abi_plan;
     U32 break_patch[LIM_DEPTH],continue_patch[LIM_DEPTH],control_scope[LIM_DEPTH];
     U8 loop_control[LIM_DEPTH];
 };
@@ -1693,7 +1694,7 @@ static U32 comma_expression(Build*,U32);
 static U32 unary_in(Build*,U32);
 static U32 unary(Build*x){return unary_in(x,NO_TYPE);}
 static int plain_char_param(Build*x,U32 slot){
-    return !x->general_abi&&slot<x->f->nparam&&x->v[slot].ty==TY_PCONST_CHAR;
+    return !x->abi_plan&&slot<x->f->nparam&&x->v[slot].ty==TY_PCONST_CHAR;
 }
 static int automatic_byte_cursor(Build*x,const N*n){
     return n->kind==A_VAR&&!n->op&&n->ty==TY_PCONST_UCHAR&&
@@ -1815,7 +1816,7 @@ static U32 copy_arguments(Build*x,U32 name){
 static U32 call_arguments(Build *x,U32 site,U32 kind,U32 target,U32 type,int visible){
     const Signature *sig=signatures+type-SIGNATURE_BASE;
     U32 first=0,last=0,count=0;
-    U32 general=sig->general?GENERAL_CALL:0;
+    U32 plan=sig->abi_plan?CALL_ABI_PLAN:0;
     if(agg(sig->result)&&!complete_record(sig->result,site)){
         fail(tok[site].offset,"call requires a complete result type");return 0;
     }
@@ -1827,10 +1828,9 @@ static U32 call_arguments(Build *x,U32 site,U32 kind,U32 target,U32 type,int vis
             if(formal!=NO_TYPE)matches_argument(arg,formal,visible,site);
             else if(sig->style!=SIG_PROTOTYPE&&!agg(ast[arg].ty))(void)scalar_value(arg);
             const U32 carrier=formal==NO_TYPE?value_type(arg):formal;
-            if(agg(carrier)){
-                if(formal==NO_TYPE&&!legacy_pair(carrier))general=GENERAL_CALL;
-                if(!complete_record(carrier,site))fail(tok[site].offset,"call requires a complete argument type");
-            }else if(formal==NO_TYPE&&floating_type(carrier))general=GENERAL_CALL;
+            if(formal==NO_TYPE&&needs_abi_plan(carrier))plan=CALL_ABI_PLAN;
+            if(agg(carrier)&&!complete_record(carrier,site))
+                fail(tok[site].offset,"call requires a complete argument type");
             if(last)ast[last].next_argument=arg;else first=arg;
             last=arg;
             ++count;
@@ -1841,7 +1841,7 @@ static U32 call_arguments(Build *x,U32 site,U32 kind,U32 target,U32 type,int vis
         fail(tok[site].offset,"wrong number of call arguments");
     if(errmsg)return 0;
     const U32 n=leaf(kind,sig->result,target);
-    ast[n].op=tok[site].offset|general;
+    ast[n].op=tok[site].offset|plan;
     ast[n].narg=count;
     ast[n].ast2=first;
     ast[n].ast3=type;
@@ -1974,7 +1974,7 @@ static U32 subscript(Build *x,U32 a,U32 site){
     const U64 stride=pointer_stride(type,site);
     const N *base=ast+a;
     if(base->kind==A_VAR&&x->v[base->value].mode==VAR_OBJECT&&array_type(base->ty)&&
-       !array_type(target)&&(!agg(target)||legacy_pair(target))){
+       !array_type(target)&&(!agg(target)||word_pair(target))){
         U32 n=operator_ast(A_INDEX,qualifiers,target,b,0,0,site);
         ast[n].value=base->value;
         return n;
@@ -2578,7 +2578,7 @@ static U64 unary_constant(const N *n,U64 value){
     if(!unsigned_integer(n->ty)&&value==~(integer_mask(n->ty)>>1))return constant_overflow(n);
     return integer_bits(0ull-value,n->ty);
 }
-#include "arithmetic-constant.inc"
+#include "constant-expression.inc"
 
 static int integer_constant_expression(Build *x,U64 *value,U32 *type,const char *required){
     const U32 mark=na;
@@ -3047,7 +3047,7 @@ static void call_stack(Build*x,Buf*b,U32 words,int reserve){
 #include "x86-64/variadic-arguments.inc"
 
 static void call(Build*x,Buf*b,const N*n,U32 depth){
-    if(n->op&GENERAL_CALL){sysv_call(x,b,n,depth);return;}
+    if(n->op&CALL_ABI_PLAN){sysv_call(x,b,n,depth);return;}
     const int indirect=n->kind==A_INDIRECT_CALL;
     const N *callee=indirect?ast+n->value:0;
     const int home=callee&&callee->kind==A_VAR&&x->v[callee->value].mode==VAR_OBJECT;
@@ -3058,7 +3058,7 @@ static void call(Build*x,Buf*b,const N*n,U32 depth){
         emit(x,b,n->value,depth+1);
         push(x,b,0);
     }
-    const U32 in_reg=n->narg<ABI_REG_ARGS?n->narg:ABI_REG_ARGS;
+    const U32 in_reg=n->narg<ABI_GP_ARGS?n->narg:ABI_GP_ARGS;
     const U32 on_stack=n->narg-in_reg;
     const U32 pad=(x->sp+on_stack)&1u;
     call_stack(x,b,n->narg+pad,1);
@@ -3207,7 +3207,7 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         emit(x,b,a,depth+1u);
         return;
     case A_COMPOUND:
-        if(legacy_pair(n->ty)&&n->ast1){
+        if(word_pair(n->ty)&&n->ast1){
             const Initializer *v=initializers+n->ast1-1u;
             if(!v->next&&ast[v->node].kind==A_PAIR){emit(x,b,v->node,depth+1u);return;}
         }
@@ -3225,7 +3225,7 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         return;
     case A_POINTER_OP:emit_pointer_operation(x,b,n,depth);return;
     case A_MEMBER:
-        if(!lvalue(a)&&legacy_pair(ast[a].ty)){
+        if(!lvalue(a)&&word_pair(ast[a].ty)){
             emit(x,b,a,depth+1);
             if(n->value)op4(b,0x48,0xc1,0xe8,32);
             else op2(b,0x89,0xc0);
@@ -3363,7 +3363,7 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         const N *place=ast+a;
         address(x,b,a,depth);push(x,b,2);
         if(k!='='&&floating_type(common)){emit_real_assignment(x,b,n,depth);return;}
-        if(record_in_memory(ty)||ty==TY_LDOUBLE){
+        if(record_by_address(ty)||ty==TY_LDOUBLE){
             emit_as(x,b,c,ty,depth+1,0);pop(x,b,2);copy_record(b,object_size(ty));return;
         }
         if(k=='=')emit_as(x,b,c,ty,depth+1,1);
@@ -3504,7 +3504,7 @@ static void emit_initializer(Build *x,Buf *b,const Var *v,U32 first){
         const U32 offset=entry->offset;
         if(entry->kind==INIT_EXPRESSION){
             emit_as(x,b,entry->node,entry->ty,0,0);
-            if(record_in_memory(entry->ty)||entry->ty==TY_LDOUBLE){
+            if(record_by_address(entry->ty)||entry->ty==TY_LDOUBLE){
                 automatic_address(b,v,2,offset);
                 copy_record(b,entry->bytes);
             }else if(v->mode==VAR_ALIGNED){
@@ -3818,7 +3818,7 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
             reset_expression();const U32 n=comma_expression(x,expression(x,1));
             matches(n,ty);
             emit_as(x,b,n,ty,0,!narrow_integer(ty));
-            if(!errmsg&&general_abi_type(ty))sysv_return(x,b,ty);
+            if(!errmsg&&needs_abi_plan(ty))sysv_return(x,b,ty);
         }
         need(';',"expected ; after return");end_function(b);return;
     }
@@ -3913,13 +3913,14 @@ static void body(Fn*f){
     x.vn=x.frame=x.sp=x.controls=x.name_scope=x.tag_scope=x.local_aliases=x.dynamic_scope=0;
     nlabels=ngotos=ncases=nruntime_extents=ndynamic_scopes=nextent_groups=0;
     x.indexed_names=0;x.return_buffer=x.x87_scratch=x.va_registers=0;
-    x.general_abi=signatures[f->signature-SIGNATURE_BASE].general;
+    const Signature *sig=signatures+f->signature-SIGNATURE_BASE;
+    x.abi_plan=sig->abi_plan;
     pos=f->begin;
     Buf*b=&compiled_code;f->start=b->n;
     op4(b,0x55,0x48,0x89,0xe5);op3(b,0x48,0x81,0xec);U32 frame=hole(b);
-    if(x.general_abi){
+    if(sig->abi_plan){
         x.named_args=sysv_formals(&x,b);
-        if(signatures[f->signature-SIGNATURE_BASE].style==SIG_VARIADIC)
+        if(sig->style==SIG_VARIADIC)
             save_variadic_registers(&x,b);
     }else for(U32 i=0;i<f->nparam;i++){
         const U32 ty=unqualified(f->pty[i])&~OBJECT_REGISTER;
@@ -3927,9 +3928,9 @@ static void body(Fn*f){
         const U32 v=bind_automatic(&x,f->param[i],ty,f->pty[i]&(QUALIFIERS|OBJECT_REGISTER),0);
         if(errmsg)return;
         const U32 width=object_bytes(ty);
-        if(i<ABI_REG_ARGS)frame_store(b,abi_reg(i),x.v[v].offset,width);
+        if(i<ABI_GP_ARGS)frame_store(b,abi_reg(i),x.v[v].offset,width);
         else {
-            frame_load(b,16u+8u*(i-ABI_REG_ARGS),width,0);
+            frame_load(b,16u+8u*(i-ABI_GP_ARGS),width,0);
             frame_store(b,0,x.v[v].offset,width);
         }
     }

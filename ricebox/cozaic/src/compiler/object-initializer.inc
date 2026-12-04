@@ -312,7 +312,7 @@ static U32 aggregate_initializer(Build *x,InitTarget target,U32 depth){
     }while(!errmsg&&take(',')&&cur()!='}');
     need('}',"expected } after aggregate initializer");
     if(errmsg)return type;
-    if(legacy_pair(type)&&active_initializer->count==plan_start+2u){
+    if(word_pair(type)&&active_initializer->count==plan_start+2u){
         /* The existing ABI carrier can load two positional integer fields at once. */
         const U16 next=before?initializers[before-1u].next:active_initializer->first;
         Initializer *a=initializers+next-1u,*b=initializers+a->next-1u;
