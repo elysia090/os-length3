@@ -12,7 +12,10 @@ extern int (*published_row)[];
 Row *published_row = rows;
 static long opposite(int *p) { return -*p; }
 static Action handlers[3] = {external_action, 0, opposite};
-static Action const selected[] = {[0] = opposite, [2] = external_action};
+static Action const selected[] = {[2] = external_action, [0] = opposite};
+static Action const replacement[2][2] = {
+    [1][0] = external_action, [1] = {0, opposite}, [0][1] = opposite, [0][1] = 0
+};
 static const int *const picked = &rows[2][1];
 static int *const external = external_cells + 2;
 static const char *const suffix = "begin" + 2;
@@ -55,7 +58,8 @@ int memory_model(int seed) {
         overwritten[0][1] != 6 || overwritten[1][0] != 8 || overwritten[1][1] ||
         text[2] != 'c' || slices[1][2] || slices[2][1] != 'c')
         return 2;
-    if (!addresses || selected[1] || suffix[0] != 'g' || exact[3] ||
+    if (!addresses || selected[1] || replacement[0][1] || replacement[1][0] ||
+        replacement[1][1](external) != -13 || suffix[0] != 'g' || exact[3] ||
         utf8[0] != 206 || utf8[1] != 177 || utf8[2] || utf8[3] != 'z' || utf8[4] ||
         utf16[1] != 233 || utf16[2] != 0xd83d || utf16[3] != 0xde42 ||
         utf32[1] != 0x1f642 || wide[0] != 0x4321 || wide[1] != 'g')

@@ -167,3 +167,41 @@ The old-artifact replay matched 576 preprocessor outputs, 139
 diagnostics, and 131 object/dependency pairs byte-for-byte. The C4
 oracle checks retained outputs on twelve constraints. The compiler
 still stages its emitted machine code before ELF publication.
+
+
+## File-scope names and reordered static initializers
+
+The object-name index shares the function-name probe and the existing
+cached token hash. Small tables scan their dense entries. Populated tables
+probe at no more than half load and compare spelling on a hash match.
+The static relocation index maps each aligned pointer slot to its live
+ledger row. Ascending initializers never examine earlier references.
+Replacements visit only the pointer slots within the bytes they replace.
+A stale index is discarded by the live row bounds and slot backpointer.
+The ledger retains source order for object reproducibility.
+
+The declarator checks each formal name and type before body lowering.
+The body binds those validated parameters without a second duplicate
+search. Member place checks walk to the base once. The C4 oracle covers
+both a scalar address replacement and the erasure of a nested subarray.
+
+Compare `bf9b7c01` with this commit via `elf.py --identifier-lookup
+--object-lookup`. This uses the same environment and paired protocol as
+above, with 96 declarations and 257 uses for file-scope names and 1,024
+pointer initializers in each ordering. Each candidate emits the exact
+baseline objects. Times below are resident microseconds and paired ratios.
+
+| Input | Native | Chrome |
+| --- | --- | --- |
+| `global_early` | 99.35 → 78.75  (0.779 [0.776, 0.783]) | 140.61 → 105.38  (0.759 [0.751, 0.767]) |
+| `global_late` | 234.11 → 78.13  (0.336 [0.332, 0.339]) | 275.38 → 104.61  (0.376 [0.371, 0.380]) |
+| `static_ascending` | 257.97 → 261.00  (1.012 [1.007, 1.018]) | 317.23 → 320.98  (1.001 [0.982, 1.015]) |
+| `static_descending` | 741.99 → 268.18  (0.359 [0.357, 0.363]) | 686.33 → 327.81  (0.464 [0.459, 0.472]) |
+| `stack` | 49.18 → 47.65  (0.968 [0.957, 0.985]) | 57.91 → 57.22  (0.970 [0.956, 0.996]) |
+| `other` | 0.64 → 0.65  (1.016 [1.011, 1.018]) | 2.60 → 2.61  (1.041 [0.956, 1.187]) |
+| `peer` | 1.27 → 1.28  (1.012 [1.010, 1.021]) | 3.43 → 3.49  (0.996 [0.966, 1.032]) |
+
+The leading and trailing file names now take comparable time in each
+host. Reordering initialization is no longer dominated by scanning prior
+relocations. Native ascending, `other` and `peer` take up to about 1.6%
+more time in this comparison. Initial Wasm memory uses 60 pages.

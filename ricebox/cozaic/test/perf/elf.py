@@ -27,8 +27,21 @@ LOOKUP_CASES = {name: (None, 120, 240) for name in
                 ("local_early", "local_late", "function_early", "function_late")}
 
 
-def identifier_source(name):
+OBJECT_CASES = {name: (None, calls, calls * 2) for name, calls in
+                (("global_early", 100), ("global_late", 100),
+                 ("static_ascending", 32), ("static_descending", 32))}
+
+
+def generated_source(name):
     kind, position = name.split("_")
+    if kind == "static":
+        indices = range(1024) if position == "ascending" else range(1023, -1, -1)
+        entries = "".join(f"[{i}]=&target,\n" for i in indices)
+        return "extern int target;\nint *const addresses[]={\n" + entries + "};\n"
+    if kind == "global":
+        target = "cell000" if position == "early" else "cell095"
+        names = "".join(f"extern unsigned cell{i:03d};\n" for i in range(96))
+        return names + "unsigned total(void){ unsigned sum=0;\n" + f"sum+={target};\n"*257 + "return sum;\n}\n"
     if kind == "local":
         target = "var095" if position == "early" else "var000"
         names = "".join(f"unsigned var{i:03d}={i};\n" for i in range(96))
@@ -47,7 +60,7 @@ def prepare(out, checkouts):
     for name, (folder, _, _) in CASES.items():
         source = corpus / (name + ".c")
         if folder is None:
-            source.write_text(identifier_source(name))
+            source.write_text(generated_source(name))
         else:
             shutil.copy(tests / folder / source.name, source)
         paths[name] = str(source)
@@ -165,6 +178,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--identifier-lookup", action="store_true",
                         help="include controlled early and late identifier lookups")
+    parser.add_argument("--object-lookup", action="store_true",
+                        help="include file-scope names and reordered pointer initializers")
     for key in ("baseline", "candidate", "out"):
         parser.add_argument(key, type=Path)
     args = parser.parse_args()
@@ -174,6 +189,8 @@ def main():
         parser.error("use a new, empty output directory")
     if args.identifier_lookup:
         CASES.update(LOOKUP_CASES)
+    if args.object_lookup:
+        CASES.update(OBJECT_CASES)
     evidence = out / "evidence"
     evidence.mkdir()
     paths = prepare(out, [args.baseline.resolve(), args.candidate.resolve()])

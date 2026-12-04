@@ -938,37 +938,51 @@ static U32 usual_integer_type(U32 a,U32 b){
     const U32 hi=a>b?a:b,lo=a>b?b:a;
     return hi|(unsigned_integer(lo)&&wide_integer(hi)==wide_integer(lo));
 }
-static U8 function_indices[NAME_BUCKETS];
-static U32 function_bucket(U32 name){
+/* File-scope function and object names use the same bounded index.
+ * The dense name row also permits symbols with no file-scope name. */
+enum { SYMBOL_NAME_CAP=LIM_FN>LIM_DATA?LIM_FN:LIM_DATA };
+_Static_assert((U32)SYMBOL_NAME_CAP<NAME_BUCKETS&&LIM_TOKENS<=UINT16_MAX,
+               "one-based symbol and compact token indices");
+typedef struct {
+    U16 tokens[SYMBOL_NAME_CAP];
+    U8 symbols[SYMBOL_NAME_CAP],buckets[NAME_BUCKETS];
+    U32 count;
+} SymbolNames;
+static SymbolNames function_names,data_names;
+static U32 symbol_bucket(const SymbolNames *index,U32 name){
     const U32 hash=name_hash(name);
     U32 slot=hash&(NAME_BUCKETS-1u);
-    while(function_indices[slot]){
-        const U32 candidate=fn[function_indices[slot]-1u].name;
+    while(index->buckets[slot]){
+        const U32 candidate=index->tokens[index->buckets[slot]-1u];
         if(name_hash(candidate)==hash&&names(name,candidate))break;
         slot=(slot+1u)&(NAME_BUCKETS-1u);
     }
     return slot;
 }
-static int findfn(U32 name){
-    if(nf<NAME_INDEX_MIN){
-        for(U32 i=0;i<nf;i++)if(names(name,fn[i].name))return (int)i;
+static int find_symbol(const SymbolNames *index,U32 name){
+    if(index->count<NAME_INDEX_MIN){
+        for(U32 i=0;i<index->count;i++)
+            if(names(name,index->tokens[i]))return index->symbols[i];
         return -1;
     }
-    return (int)function_indices[function_bucket(name)]-1;
+    const U32 row=index->buckets[symbol_bucket(index,name)];
+    return row?index->symbols[row-1u]:-1;
 }
-static void index_function(U32 index){
-    if(nf<NAME_INDEX_MIN)return;
-    U32 first=index;
-    if(nf==NAME_INDEX_MIN){
-        for(U32 i=0;i<NAME_BUCKETS;i++)function_indices[i]=0;
+static void index_symbol(SymbolNames *index,U32 symbol,U32 name){
+    const U32 row=index->count++;
+    index->tokens[row]=(U16)name;
+    index->symbols[row]=(U8)symbol;
+    if(index->count<NAME_INDEX_MIN)return;
+    U32 first=row;
+    if(index->count==NAME_INDEX_MIN){
+        for(U32 i=0;i<NAME_BUCKETS;i++)index->buckets[i]=0;
         first=0;
     }
-    for(U32 i=first;i<=index;i++)function_indices[function_bucket(fn[i].name)]=(U8)(i+1u);
+    for(U32 i=first;i<=row;i++)
+        index->buckets[symbol_bucket(index,index->tokens[i])]=(U8)(i+1u);
 }
-static int finddata(U32 name){
-    for(U32 i=0;i<nd;i++)if(names(name,data[i].name))return (int)i;
-    return -1;
-}
+static int findfn(U32 name){return find_symbol(&function_names,name);}
+static int finddata(U32 name){return find_symbol(&data_names,name);}
 enum { STATIC_VALUES_CAP=160*1024 };
 static U8 static_values[STATIC_VALUES_CAP];
 static void static_initializer(Data *d);
@@ -984,6 +998,7 @@ static void data_decl(U32 name,U32 qualified,int ext,int local,U32 *nlocal){
     if(prior<0){
         if(nd>=LIM_DATA){fail(tok[name].offset,"too many global data symbols");return;}
         prior=(int)nd++;
+        index_symbol(&data_names,(U32)prior,name);
         data[prior]=(Data){.name=name,.ty=ty,.qualifiers=qualifiers,.payload=NO_TYPE,
                            .defined=local?DATA_LOCAL_ZERO:DATA_DECLARED};
         *nlocal+=(U32)local;
@@ -1072,7 +1087,7 @@ static int function_symbol(U32 name,U32 type,int internal,int file_scope){
         if(nf==LIM_FN){fail(tok[name].offset,"too many functions");return -1;}
         i=(int)nf++;
         fn[i]=(Fn){.name=name,.ty=sig->result,.signature=type,.internal=internal};
-        index_function((U32)i);
+        index_symbol(&function_names,(U32)i,name);
     }else if((internal&&!fn[i].internal)||!compatible_type(fn[i].signature,type)){
         const Signature *old=signatures+fn[i].signature-SIGNATURE_BASE;
         const char *reason=!compatible_type(old->result,sig->result)||old->count!=sig->count||
@@ -1143,6 +1158,7 @@ static U32 declarations(void){
      * Reset the dense counts, as for the enumerator table. */
     nderived=nsignatures=ndecl_parts=ndecl_parameters=decl_depth=0;
     reset_static_initializers();
+    function_names.count=data_names.count=0;
     pos=nf=nd=ntypes=naliases=nenum=ntags=nenum_types=ndata_type_changes=0;
     while(cur()!=T_END&&!errmsg){
         if(cur()==T_STATIC_ASSERT){static_assertion(0);continue;}
@@ -1301,16 +1317,19 @@ static void place_automatic(Build *x,U32 slot){
     x->frame=frame+(U32)width;
     v->offset=0u-x->frame;
 }
+static U32 bind_automatic(Build *x,U32 name,U32 type,U32 qualifiers){
+    const U32 index=x->vn++;
+    x->v[index]=(Var){.name=name,.ty=type,.mode=VAR_OBJECT,.qualifiers=qualifiers};
+    if(!array_type(type)||array_extent(type)!=ARRAY_UNSIZED)place_automatic(x,index);
+    index_local(x,index);
+    return index;
+}
 static U32 define(Build *x,U32 name,U32 ty,U32 base,U32 qualifiers){
     if(!bind_local(x,name,base))return 0;
     if(ty==TY_VOID||function_type(ty)||(enum_type(ty)&&!complete_enum(ty))){
         fail(tok[name].offset,"automatic object requires a complete type");return 0;
     }
-    const U32 index=x->vn++;
-    x->v[index]=(Var){.name=name,.ty=ty,.mode=VAR_OBJECT,.qualifiers=qualifiers};
-    if(!array_type(ty)||array_extent(ty)!=ARRAY_UNSIZED)place_automatic(x,index);
-    index_local(x,index);
-    return index;
+    return bind_automatic(x,name,ty,qualifiers);
 }
 /* Existing integer operators have a dword contract, not an implicit
  * conversion from a long operand. Widening is a transfer, never a
@@ -1395,24 +1414,32 @@ static void matches_argument(U32 n,U32 ty,int visible,U32 call_site){
     }
     matches(n,ty);
 }
-static int lvalue(U32 n){
-    switch(ast[n].kind){
+static int object_place(U32 kind){
+    switch(kind){
     case A_VAR:case A_INDEX:case A_DATA:case A_DEREF:case A_BYTE_INDEX:case A_STRING:return 1;
-    case A_MEMBER:return lvalue(ast[n].ast1);
     default:return 0;
     }
 }
+static int lvalue(U32 n){
+    const N *place=ast+n;
+    while(place->kind==A_MEMBER)place=ast+place->ast1;
+    return object_place(place->kind);
+}
 static int writable(U32 n){
-    const N *v=ast+n;
-    return n&&v->ty!=TY_VOID&&!(v->op&QUAL_CONST)&&
-           (v->ty<TY_DERIVED||(!array_type(v->ty)&&!function_type(v->ty)))&&lvalue(n)&&
-           (v->kind!=A_MEMBER||writable(v->ast1));
+    const N *place=ast+n;
+    if(!n||place->ty==TY_VOID||
+       (place->ty>=TY_DERIVED&&(array_type(place->ty)||function_type(place->ty))))return 0;
+    while(place->kind==A_MEMBER&&!(place->op&QUAL_CONST))place=ast+place->ast1;
+    return !(place->op&QUAL_CONST)&&object_place(place->kind);
 }
 static U32 lvalue_type(U32 n){
-    const N *v=ast+n;
-    U32 qualifiers=v->op&QUALIFIERS;
-    if(v->kind==A_MEMBER)qualifiers|=lvalue_type(v->ast1)&(QUAL_CONST|QUAL_VOLATILE);
-    return qualify(v->ty,qualifiers);
+    const N *place=ast+n;
+    U32 qualifiers=place->op&QUALIFIERS;
+    while(place->kind==A_MEMBER){
+        place=ast+place->ast1;
+        qualifiers|=place->op&(QUAL_CONST|QUAL_VOLATILE);
+    }
+    return qualify(ast[n].ty,qualifiers);
 }
 static U64 pointer_stride(U32 type,U32 site){
     const U32 target=unqualified(pointed_type(type));
@@ -3278,7 +3305,8 @@ static void body(Fn*f){
     op4(b,0x55,0x48,0x89,0xe5);op3(b,0x48,0x81,0xec);U32 frame=hole(b);
     for(U32 i=0;i<f->nparam;i++){
         const U32 ty=unqualified(f->pty[i]);
-        const U32 v=define(&x,f->param[i],ty,0,f->pty[i]&QUALIFIERS);
+        /* The declarator already validated the type and unique formal name. */
+        const U32 v=bind_automatic(&x,f->param[i],ty,f->pty[i]&QUALIFIERS);
         if(errmsg)return;
         const U32 width=object_bytes(ty);
         if(i<ABI_REG_ARGS)frame_store(b,abi_reg(i),x.v[v].offset,width);
@@ -3388,7 +3416,18 @@ typedef struct { U64 addend; U32 symbol,kind; } StaticAddress;
 typedef struct { StaticAddress address; U32 offset; } DataReference;
 enum { DATA_REFERENCE_CAP=2048 };
 static DataReference data_references[DATA_REFERENCE_CAP];
+/* A pointer field occupies an aligned eight-byte slot. A live ledger
+ * row points back to its slot, so a new object needs no index clear.
+ * See test/perf/elf.md for the reordered-initializer comparison. */
+static U16 reference_slots[STATIC_VALUES_CAP/8];
 static U32 ndata_references,nstatic_values;
+static void overwrite_addresses(U32 first,U32 offset,U32 end){
+    for(U32 slot=offset/8;slot<(end+7u)/8;slot++){
+        const U32 row=reference_slots[slot]-1u;
+        if(row>=first&&row<ndata_references&&data_references[row].offset/8==slot)
+            data_references[row].address.kind=ADDRESS_INTEGER;
+    }
+}
 static void reset_static_initializers(void){ndata_references=nstatic_values=0;}
 
 static int constant_address(U32 id,StaticAddress *result,U32 depth);
@@ -3469,13 +3508,8 @@ static void static_initializer(Data *d){
     for(U32 i=0;i<ninitializers&&!errmsg;i++){
         const Initializer *entry=initializers+i;
         const U32 end=entry->offset+entry->bytes;
-        if(entry->offset<high){
-            /* Designated replacements can overwrite an earlier address.
-             * Ordinary ascending initializers never revisit the ledger. */
-            for(U32 j=d->first_ref;j<ndata_references;j++)
-                if(data_references[j].offset>=entry->offset&&data_references[j].offset<end)
-                    data_references[j].address.kind=ADDRESS_INTEGER;
-        }
+        if(entry->offset<high&&d->first_ref!=ndata_references)
+            overwrite_addresses(d->first_ref,entry->offset,end);
         if(end>high)high=end;
         if(entry->kind==INIT_CLEAR){
             for(U32 j=entry->offset;j<end;j++)object[j]=0;
@@ -3493,7 +3527,8 @@ static void static_initializer(Data *d){
                 if(ndata_references==DATA_REFERENCE_CAP){
                     fail(tok[d->name].offset,"too many static address initializers");return;
                 }
-                data_references[ndata_references++]=(DataReference){address,entry->offset};
+                data_references[ndata_references]=(DataReference){address,entry->offset};
+                reference_slots[entry->offset/8]=(U16)++ndata_references;
             }
         }
     }
