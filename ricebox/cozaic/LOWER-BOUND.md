@@ -6903,9 +6903,10 @@ value emission never gain a pointer assignment case.
 
 Install parameters first. With F_0=0, slot widths ≤8 and
 alignment dividing 8, F_j≤8j implies the next aligned start
-is ≤8j and F_(j+1)≤8(j+1). With at most 16 parameters the
-eight-byte pointer home at negative frame end is therefore
-at −128…−8. Later locals do not move it. The current pointer
+is ≤8j and F_(j+1)≤8(j+1). At the historical 16-parameter limit the
+eight-byte pointer home at negative frame end was therefore
+at −128…−8. The current 127-parameter profile uses disp32
+for any home outside the proven short range. Later locals do not move it. The current pointer
 and given immediate need no register materialization,
 temporary home or spill: `48 83 45 disp8 imm8`, 5 bytes,
 is one non-atomic m64 ADD in the fixed RBP/immediate family.
@@ -7162,9 +7163,9 @@ and old plain-char postincrement are still separate closed
 contexts. Holding a pointer cannot expose or mutate its home
 within an ordinary value expression.
 
-Bounded RBP homes end in signed offsets -32768..-8; existing
-formals always fit signed disp8 (at most 16x8), new locals can
-need disp32. With the bound private slot and immediate, a
+Bounded RBP homes end in signed offsets -32768..-8.
+The original 16 formals fit signed disp8 (16x8); locals and
+formals outside that short range use disp32. With the bound private slot and immediate, a
 following observer can distinguish before vs after, so one
 home RMW is necessary in this concrete model. A single x86
 m64 ADD achieves it: 48 83 45 disp8 imm8 is 5 bytes, or

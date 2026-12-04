@@ -334,8 +334,8 @@ checks += [
     ('not-an-ice','int f(void){const int n=2;int a[@n];return 0;}','expected constant array length',0),
     ('frame-over',frames.replace('d[2047]','d[2048]').replace('int x=','int @x=').rstrip(),
      'automatic array frame exceeds capacity',0),
-    ('live-over','int capacity(void){\n'+vars64+'const int @past=96;return past;}',
-     capacity,0),
+    ('live-over','int capacity(void){\n'+''.join(f'const int v{i}={i};\n' for i in range(511))+
+     'const int @past=511;return past;}',capacity,0),
 ]
 for name,marked,reason,expected in checks:
     at=marked.index('@')

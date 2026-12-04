@@ -312,9 +312,11 @@ reject('old-out',b'void take(unsigned long *);\n'+prefix+b'q;take(@&p);}\n',
        'word out argument requires & of a mutable unsigned long local',prior=incumbent(2,26))
 reject('fixed-dest',b'void f(unsigned char *q,unsigned long v){unsigned char *p=q;__builtin_memcpy(@p,&v,8);}\n',
        'fixed byte copy requires & of a mutable unsigned long local',prior=incumbent(1,42),raw=True)
-filler=b''.join(f'unsigned a{i};'.encode() for i in range(95))
-reject('live-cap',simple+filler+b'unsigned char *@p=q;}\n','too many live variables',
-       prior=incumbent(1,26+len(filler)),raw=True)
+old_filler=b''.join(f'unsigned a{i};'.encode() for i in range(95))
+admit('past-old-live-cap',{'unit.c':simple+old_filler+b'unsigned char *p=q;}\n'},
+      prior=incumbent(1,26+len(old_filler)))
+filler=b''.join(f'unsigned a{i};'.encode() for i in range(511))
+reject('live-cap',simple+filler+b'unsigned char *@p=q;}\n','too many live variables',raw=True)
 
 def machine(name):
     raw,sec,syms,rels=read_et_rel(out/name/'unit.o')

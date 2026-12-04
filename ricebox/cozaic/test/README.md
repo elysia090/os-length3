@@ -92,6 +92,16 @@ python3 ricebox/cozaic/test/preprocess/macro-arity.py \
   --compiler "$out/bin/cozaic" --results "$out/macro-arity"
 ```
 
+The block binding gate checks the C17 value of 511 block identifiers,
+including 127 live formal parameters, and exercises nested shadowing
+and same-Worker recovery after a failed body. Set
+`LOCAL_BINDING_ARTIFACTS` for Worker replay.
+
+```sh
+python3 ricebox/cozaic/test/language/local-binding-limit.py \
+  --compiler "$out/bin/cozaic" --results "$out/local-bindings"
+```
+
 ### Hosted release closure
 
 `hosted-release.py` verifies the Distribution zlib archive's SHA-256,

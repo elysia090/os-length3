@@ -23,7 +23,7 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
 #define LIM_ENUM_TYPES 64u
 #define ENUM_BUCKETS 512u
 #define LIM_ARGS 127u
-#define LIM_BODY_BINDINGS 96u
+#define LIM_BODY_BINDINGS 511u
 #define LIM_LOCAL (LIM_ARGS+LIM_BODY_BINDINGS)
 #define LIM_DEPTH 96u
 /* Parentheses require both an expression and a unary parser frame. */
@@ -682,8 +682,9 @@ static int names(U32 a,U32 b){return same(tok[a].offset,tok[a].len,tok[b].offset
  * identifier's cached hash from the otherwise unused token value.
  * See test/perf/preprocessing.md for the paired lookup benchmarks. */
 enum { NAME_BUCKETS=256, NAME_INDEX_MIN=8 };
-_Static_assert(LIM_LOCAL<NAME_BUCKETS,
-               "one-byte one-based name indices");
+enum { LOCAL_BUCKETS=512 };
+_Static_assert(LIM_LOCAL<=UINT16_MAX&&!(LOCAL_BUCKETS&(LOCAL_BUCKETS-1u)),
+               "one-based local slots fit the bucket heads");
 static U32 name_hash(U32 name){
     Tok *t=tok+name;
     if(t->value)return t->value;
@@ -1501,9 +1502,10 @@ static U32 operator_ast(U32 kind,U32 op,U32 ty,U32 a,U32 b,U32 c,U32 site){
 static U32 op_ast(U32 kind,U32 op,U32 ty,U32 a,U32 b,U32 c){
     return operator_ast(kind,op,ty,a,b,c,pos);
 }
-/* A binding enters and leaves this index in lexical stack order.
- * A bucket head always selects the most recent live binding. */
-static U8 local_heads[NAME_BUCKETS],local_links[LIM_LOCAL];
+/* Insertion pushes a live slot onto its bucket. Lexical teardown pops
+ * slots in reverse; completing a body, including a failed one, leaves
+ * an empty index without touching buckets the function never used. */
+static U16 local_heads[LOCAL_BUCKETS],local_links[LIM_LOCAL];
 static int varno(Build *x,U32 name){
     if(!x)return -1;
     if(!x->indexed_names){
@@ -1511,7 +1513,7 @@ static int varno(Build *x,U32 name){
         return -1;
     }
     const U32 hash=name_hash(name);
-    for(U32 entry=local_heads[hash&(NAME_BUCKETS-1u)];entry;entry=local_links[entry-1u]){
+    for(U32 entry=local_heads[hash&(LOCAL_BUCKETS-1u)];entry;entry=local_links[entry-1u]){
         const U32 candidate=x->v[entry-1u].name;
         if(name_hash(candidate)==hash&&names(name,candidate))return (int)(entry-1u);
     }
@@ -1541,20 +1543,19 @@ static void index_local(Build *x,U32 index){
     U32 first=index;
     if(!x->indexed_names){
         if(x->vn<NAME_INDEX_MIN)return;
-        for(U32 i=0;i<NAME_BUCKETS;i++)local_heads[i]=0;
         x->indexed_names=1;first=0;
     }
     for(U32 i=first;i<=index;i++){
-        const U32 bucket=name_hash(x->v[i].name)&(NAME_BUCKETS-1u);
+        const U32 bucket=name_hash(x->v[i].name)&(LOCAL_BUCKETS-1u);
         local_links[i]=local_heads[bucket];
-        local_heads[bucket]=(U8)(i+1u);
+        local_heads[bucket]=(U16)(i+1u);
     }
 }
 static void restore_locals(Build *x,U32 count){
     if(x->indexed_names){
         for(U32 i=x->vn;i>count;){
             --i;
-            const U32 bucket=name_hash(x->v[i].name)&(NAME_BUCKETS-1u);
+            const U32 bucket=name_hash(x->v[i].name)&(LOCAL_BUCKETS-1u);
             local_heads[bucket]=local_links[i];
         }
     }
@@ -4035,7 +4036,7 @@ static void body(Fn*f){
         const U32 object=formal_object(formal),ty=object&~(QUALIFIERS|OBJECT_REGISTER);
         /* The declarator already validated the type and unique formal name. */
         const U32 v=bind_automatic(&x,formal->name,ty,object&(QUALIFIERS|OBJECT_REGISTER),0);
-        if(errmsg)return;
+        if(errmsg)goto retire;
         const U32 width=object_bytes(ty);
         if(i<ABI_GP_ARGS)frame_store(b,abi_reg(i),x.v[v].offset,width);
         else {
@@ -4050,7 +4051,7 @@ static void body(Fn*f){
         DeclParameter parameters[f->nparam?f->nparam:1u];
         const U32 type=declarator(&x,f->result_base,DECL_NEEDS_NAME,&name,parameters);
         capture_parameters=0;pos=body_at;
-        if(errmsg||!function_type(type))return;
+        if(errmsg||!function_type(type))goto retire;
         for(U32 i=0;i<f->nparam;i++)x.v[i].ty=unqualified(parameters[i].type);
         runtime_bounds(&x,b,0,nruntime_extents,0);
     }
@@ -4062,6 +4063,8 @@ static void body(Fn*f){
     resolve_gotos(b);
     patch32(b,frame,(x.frame+15u)&~15u);
     f->code_end=b->n;
+retire:
+    restore_locals(&x,0);
 }
 
 enum { SH_NULL, SH_TEXT, SH_RELA, SH_SYM, SH_STR, SH_DATA, SH_RODATA, SH_STACK, SH_SHSTR,

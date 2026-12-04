@@ -327,9 +327,9 @@ fit=('unsigned long cap(const u8 *s){unsigned int a[2048],b[2048],c[2048],d[2044
      'const u8 *p=s;return take(p);}')
 over=fit.replace('d[2044]','d[2046]')
 positive('slots-fit',{'unit.c':(heading+capacity(95)+'\n').encode()})
-overflow=capacity(96)
+overflow=capacity(512)
 limited('slots-over',overflow,(overflow.index('const u8 *p0')+7,narrow),
-        (overflow.index('p95=')+1,'too many live variables'))
+        (overflow.index('p511=')+1,'too many live variables'))
 positive('frame-fit',{'unit.c':(heading+fit+'\n').encode()})
 limited('frame-over',over,(over.index('const u8 *p')+7,narrow),
         (over.index('*p=')+2,'automatic array frame exceeds capacity'))

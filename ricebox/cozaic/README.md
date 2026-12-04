@@ -218,6 +218,7 @@ function symbols and the hosted profile holds 512. One initializer has up to
 4,096 entries. An output can hold 2,048 static
 address relocations and 160 KiB of initialized array data. The
 fixed portion of the automatic frame remains bounded at 32 KiB.
+A function can hold 511 live block bindings in addition to its parameters.
 
 ### Linkage and thread storage
 
