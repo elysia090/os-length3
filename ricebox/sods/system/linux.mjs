@@ -32,7 +32,7 @@ export async function runLinux(releaseUrl, releaseSha256, {
       ({2: 'kernel', 3: 'initramfs', 5: 'system'})[kind], at, length);
     return await runMachine(read, vm, compiler, readExtent, {
       extended: true, keepAlive: true, warmCuts: 64,
-      immutableImage: {address: '0x30000000', bytes: o.system.bytes},
+      immutableImage: o.system ? {address: '0x30000000', bytes: o.system.bytes} : undefined,
       bootEntropy: crypto.getRandomValues(new Uint8Array(64)),
       idleWait: event => waitForClock({...event, signal}),
       onConsole, shouldClose: () => Boolean(signal?.aborted) || shouldClose(),

@@ -7,9 +7,13 @@ import {resolve} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {witness} from './witness.mjs';
 
-const [release, chrome, ...flags] = process.argv.slice(2);
-if (!release || flags.some(flag => flag !== '--chrome-no-sandbox')) throw new Error(
-  'Usage: node replay.mjs EXTRACTED_RELEASE_DIRECTORY [CHROME] [--chrome-no-sandbox]');
+const args = process.argv.slice(2), flags = args.filter(arg => arg.startsWith('--'));
+const [release, chrome, ...extra] = args.filter(arg => !arg.startsWith('--'));
+if (!release || extra.length || new Set(flags).size !== flags.length ||
+    flags.some(flag => flag !== '--chrome-no-sandbox' && !/^--stock-relocation=[a-f0-9]{64}$/.test(flag)))
+  throw new Error('Usage: node replay.mjs RELEASE_DIRECTORY [CHROME] [--chrome-no-sandbox] [--stock-relocation=PIN]');
+const stock = flags.find(flag => flag.startsWith('--stock-relocation='));
+const options = stock ? {stock: true, releasePin: stock.slice('--stock-relocation='.length)} : {};
 const bootFiles = new Set(['release.json', 'kernel.object', 'initramfs.object', 'system.object', 'vm.object', 'compiler.object']);
 const runtimeFiles = /^[a-z-]+(?:\/[a-z-]+)?\.mjs$/;
 const served = [];
@@ -17,6 +21,11 @@ const server = createServer(async (request,response) => {
   const url = new URL(request.url, 'http://127.0.0.1'), path = url.pathname.slice(1);
   response.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'");
   if (request.method !== 'GET') {response.writeHead(405).end(); return;}
+  if (path === 'probe-settings') {
+    response.writeHead(200, {'Content-Type': 'application/json'});
+    response.end(JSON.stringify(options));
+    return;
+  }
   if (!path) {
     response.writeHead(200, {'Content-Type': 'text/html'});
     response.end('<!doctype html><meta charset=utf-8><script type=module src=/runtime/test/web.mjs></script>');
@@ -128,7 +137,7 @@ const print = (host,result) => {
   served.length = 0;
 };
 try {
-  print('Node',await witness(base));
+  print('Node',await witness(base,options));
   if (chrome) print('Chromium Worker',await browser());
 } finally {
   server.closeAllConnections();

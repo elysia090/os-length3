@@ -667,7 +667,11 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
     const cutBudget=!diagnostic||linuxEntry||initialProofReady ? warmCuts : 1;
     progress.reset(retired);
     let result;
-    for (let resumes = 0; resumes < 8192; ++resumes) {
+    // Bound consecutive host retries, not the length of a guest instruction.
+    // The verified emitter only reports a quantum after committing its
+    // bounded work; the C execution owner retains the same continuation.
+    // A long REP may alternate many such quanta with real page supplies.
+    for (let stalled = 0; stalled < 8192;) {
       const beforeExecution = performance.now();
       const remaining=progress.remaining(cutBudget);
       assert(remaining>0,'barrier needs an unretired cut');
@@ -709,6 +713,7 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
           &&waitingEntry>entry&&waitingEntry<entry+BigInt(sourceBytes),'exact nonempty prefix ends at its memory instruction');}
       }
       if (result === 10n) {
+        stalled = 0;
         ++quantumYields;
         if(extended && !(quantumYields&255))reportProgress();
         // A latched long instruction still has completed a bounded C quantum.
@@ -718,6 +723,7 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
         if(shouldClose())return {kind:'closed',entry:`0x${waitingEntry.toString(16)}`};
         continue;
       }
+      ++stalled;
       if(result===42n||result===50n){
         retired+=progress.retired;trace.append(entry,progress.retired,rip(),result,view,base);
         assert(devices,'explicit device transport');await devices.handle(result);return null;

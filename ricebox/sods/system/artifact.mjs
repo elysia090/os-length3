@@ -37,6 +37,7 @@ function decodeManifest(bytes) {
     throw new Error('Unsupported Sods guest profile');
   for (const name of objects) {
     const o = m.objects?.[name];
+    if (name === "system" && o === null) continue; // Initramfs-only machine.
     if (!o || o.file !== name + '.object' || !Number.isSafeInteger(o.bytes) ||
         o.bytes < (name === 'kernel' ? 4096 : 1) || o.bytes > 268435456 ||
         o.chunkBytes !== chunkSize || typeof o.sha256 !== 'string' || !hashPattern.test(o.sha256) ||

@@ -37,7 +37,36 @@ do not depend on the current host or on a compiled userspace artifact.
 
 The implementation under `execution/` is the executable module closure
 from that archive (`90ea11b…` in its provenance), not a new emulator and
-not the modules named in the existing Sods userspace kernel. Compiler
-reconstruction from source and moving the supported startup to this
-entry are separate gates; this cut does not substitute a newer compiler
-against the archived pin.
+not the modules named in the existing Sods userspace kernel. The
+following build reconstructs both C modules bit-for-bit; it does not
+substitute a newer compiler against the archived pin.
+
+
+## Reproduce the stock Debian continuation regression
+
+The fixture uses Debian's unchanged amd64 installer bzImage
+`6.12.117+deb13-amd64` (SHA-256 `14159c607ad9762133db41e479dafecde1d6a5fe715a8d65d292a3262e4b6bed`).
+Verify the file against the exact digest; the Debian mirror's `current`
+alias can move. This is an initramfs-only machine, not a bootable Debian
+installation: the tiny newc archive contains only its trailer.
+
+With the historical checkout's pinned Zydis and Zycore initialized, use
+the official WASI SDK 34.0 Linux x86-64 clang. Its archive SHA-256 is
+`b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4`.
+
+```sh
+sh ricebox/sods/system/test/rebuild-archive.sh OLD_CHECKOUT /path/to/sdk/bin/clang FRESH_MODULES
+pin=$(node ricebox/sods/system/test/stage-stock.mjs DEBIAN_BZIMAGE FRESH_MODULES FRESH_RELEASE)
+node ricebox/sods/system/test/replay.mjs FRESH_RELEASE /path/to/chromium --stock-relocation="$pin"
+```
+
+The decompressor's own `KASLR disabled: 'nokaslr' on cmdline.` line is a
+witness after it relocates its compressed image, not a kernel boot or
+shell witness. At the previous failure, RIP `0x10002aa` was `REP MOVSQ`.
+RCX decreased from 1,519,104 to 469,760; the difference is exactly 4,099
+256-element quanta. Page supplies and committed quanta exhausted one
+common host counter. The C emitter's quantum result has already
+committed the bounded chunk and retains the continuation. It now resets
+the host retry budget instead of consuming it. This keeps the
+no-progress budget, cancel and task-yield points; it does not change
+guest code, virtual time, or any instruction's retirement.
