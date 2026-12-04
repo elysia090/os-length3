@@ -1,0 +1,75 @@
+#include "packet.h"
+
+int step_value = 3;
+int dispatch_code(int value) { return value ^ 0x55; }
+
+static unsigned long dimensions(int count, int width, int grid[static count][width]) {
+    unsigned long size = sizeof *grid;
+    grid[1][2] = 7;
+    return size + grid[0][0] + grid[1][2];
+}
+
+unsigned long matrix(int width) {
+    int height = 3, times = 0;
+    typedef int Row[width + times++];
+    Row grid[height];
+    int (*cursor)[width] = grid;
+    (*cursor)[0] = 31;
+    ++cursor;
+    (*cursor)[0] = 20;
+    cursor += 1;
+    (*cursor)[width-1] = 12;
+    const unsigned long row = sizeof *cursor--;
+    if (cursor-grid != 1 || cursor[-1][0] != 31 || grid[2][width-1] != 12 || times != 1)
+        return 0;
+    return row + sizeof grid + dimensions(height,width,grid) + (unsigned long)(*cursor)[0];
+}
+
+int repeated_allocations(int length) {
+    int result = 0;
+    for (int i=0; i<600; ++i) {
+        int scratch[length];
+        scratch[length-1] = 3;
+        if (i%4 == 0) continue;
+        if (i == 599) goto finish;
+        if (i%4 == 1) {
+            int inner[length+1];
+            inner[0] = 4;
+            result += inner[0];
+        }
+        result += scratch[length-1];
+    }
+finish:
+    return result;
+}
+
+unsigned long captured_sizes(int width) {
+    int bound = width;
+    unsigned long first = sizeof (short[bound++]);
+    unsigned long second = sizeof (int[sizeof(int[bound+1]) / sizeof(int)]);
+    return first + second + (unsigned long)bound;
+}
+
+int flow(int seed) {
+    int i = 0, total = 0, choice = 0, other = 0;
+    _Generic(choice++, int: choice, default: other) = seed;
+    if (other || choice != seed) return -1;
+    do {
+        switch ((i++ + seed) % 4) {
+        case 0: total += packets[0].start; continue;
+        case 1: total += packets[1].values[1]; break;
+        case 2: total += step_value; goto done;
+        default: total -= packets[0].length;
+        }
+        ++total;
+    } while (i < 10);
+done:
+    switch ((long)seed * 0x100000001L) {
+    case -0x200000002L: return total ^ 19;
+    case -0x100000001L: return total ^ 17;
+    case 0: return total ^ 13;
+    case 0x100000001L: return total ^ 11;
+    case 0x200000002L: return total ^ 7;
+    default: return total ^ 5;
+    }
+}

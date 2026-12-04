@@ -62,7 +62,8 @@ async function main(){
    ['cpp',process.env.CPP_ORACLE_ARTIFACTS],
    ['integerModel',process.env.INTEGER_ORACLE_ARTIFACTS],
    ['identifierLookup',process.env.IDENTIFIER_LOOKUP_ARTIFACTS],
-   ['ordinaryMemory',process.env.ORDINARY_MEMORY_ARTIFACTS]
+   ['ordinaryMemory',process.env.ORDINARY_MEMORY_ARTIFACTS],
+   ['objectExecution',process.env.OBJECT_EXECUTION_ARTIFACTS]
   ]){
    if(!dir)continue;
    const expected=JSON.parse(fs.readFileSync(p.join(dir,'manifest.json'),'utf8'));
@@ -846,8 +847,8 @@ async function main(){
                      'increment needs a writable scalar lvalue',{file:'main.c',line:1,column:29}],
    castPostIncrement:[[['main.c','int f(int x){return ((int)x)++;}\n']],
                       'increment needs a writable scalar lvalue',{file:'main.c',line:1,column:29}],
-   castNotCompoundLiteral:[[['main.c','int f(void){return (int){3};}\n']],
-                           'scalar compound literals are not supported',{file:'main.c',line:1,column:20}],
+   voidCompoundLiteral:[[['main.c','int f(void){return (void){3};}\n']],
+                           'compound literal requires a fixed object type',{file:'main.c',line:1,column:20}],
    objectCharacterWideByte:[[['main.c','#include "bad.h"\n'],['bad.h',"int f(void){return '\\x100';}\n"]],
                             'character escape exceeds one byte',{file:'bad.h',line:1,column:20}],
    objectCharacterOctalOverflow:[[['main.c',"int f(void){return '\\400';}\n"]],
@@ -868,8 +869,8 @@ async function main(){
                     'enumerator conflicts with an ordinary declaration'],
    enumNotWritable:[[['main.c','enum { A=1 }; int f(void){A=2;return A;}\n']],
                     'assignment needs a writable lvalue'],
-   enumShadowedArray:[[['main.c','enum { A=4 }; int f(int A){int n[A];return 0;}\n']],
-                      'expected constant array length'],
+   enumShadowedStaticArray:[[['main.c','enum { A=4 }; int f(int A){static int n[A];return 0;}\n']],
+                      'invalid storage for variably modified object'],
    numericTailSpellingConflict:[[['main.c','#define N 1/* old */\n#define N 01/**/\n']],
                                  'conflicting macro definition',{file:'main.c',line:2,column:9}],
    numericTailNoClose:[[['main.c','#include "bad.h"\n'],
@@ -895,9 +896,9 @@ async function main(){
    enumTagAfterStruct:[[['main.c','#include "bad.h"\n'],['bad.h','struct Clash{int a,b;};\nenum Clash { E=1 };\n']],
                        'enum tag conflicts with an existing tag',{file:'bad.h',line:2,column:6}],
    enumTagBeforeStruct:[[['main.c','enum Clash { E=1 }; struct Clash{int a,b;};\n']],
-                        'conflicting or excessive pair types'],
+                        'conflicting record tag kind'],
    enumTagNotStructType:[[['main.c','enum Clash { E=1 }; int f(void){struct Clash p={1,2};return p.a;}\n']],
-                         'enum tag does not name a pair struct'],
+                         'conflicting record tag kind'],
    maskedElifAfterElse:[[['main.c','#if 0\n#if 0\n#else\n#elif 1\n#endif\n#endif\n']],
                         '#elif after #else',{file:'main.c',line:4,column:1}],
   };
@@ -925,15 +926,16 @@ async function main(){
   cp.execFileSync(keywordFlow);
   const qualifiers=keywordCases.typeQualifiers||[];
   const specialKeywords=[...keywordCases.typeSpecifiers,...(keywordCases.storageSpecifiers||[]),
-    ...(keywordCases.operatorKeywords||[]),...qualifiers];
+    ...(keywordCases.operatorKeywords||[]),...(keywordCases.flowKeywords||[]),...qualifiers];
   for(const word of [...keywordCases.reserved,...specialKeywords]){
    const candidate=await req('bad-keyword.c',[
     ['bad-keyword.c','#include "bad-keyword.h"\n'],
     ['bad-keyword.h','// preceding\r\ntypedef int Alias;\r\n  Alias '+word+'=1;\r\n'],
    ]);
    const at=candidate.diagnostic;
-   const why=specialKeywords.includes(word)?'expected declaration name':'C keyword outside the implemented grammar';
-   const column=qualifiers.includes(word)?9+word.length:9;
+   const expected=keywordCases.diagnostics?.[word];
+   const why=expected?.reason??(specialKeywords.includes(word)?'expected declaration name':'C keyword outside the implemented grammar');
+   const column=expected?.column??(qualifiers.includes(word)?9+word.length:9);
    if(candidate.kind!=='reject'||candidate.object||at.file!=='bad-keyword.h'||
       at.line!==3||at.column!==column||at.reason!==why)
     throw Error(word+' '+JSON.stringify(candidate));

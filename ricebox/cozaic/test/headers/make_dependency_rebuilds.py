@@ -108,14 +108,13 @@ for stem in ('alias','alias_raw','function_alias','function_name_alias','callabl
 # bucket layout. Exercise the original types in keywords.c and long in
 # lp64_transport.c, without changing any original fixture's object.
 admitted='int unsigned void return if else while for const break continue extern typedef struct enum long'.split()
-type_specifiers=['signed','short','char','_Bool']
-operator_keywords=['sizeof','_Alignof','_Static_assert']
-storage_specifiers=['inline','static']
+type_specifiers=['signed','short','char','_Bool','union']
+operator_keywords=['sizeof','_Alignof','_Static_assert','_Alignas','_Generic']
+storage_specifiers=['inline','static','auto','register']
+flow_keywords=['do','switch','case','default','goto']
 type_qualifiers=['restrict','volatile']
-reserved=('auto case default do double float goto register '
-          'switch union _Alignas _Atomic _Complex _Generic _Imaginary '
-          '_Noreturn _Thread_local').split()
-keywords=set(admitted+reserved+type_specifiers+storage_specifiers+operator_keywords+type_qualifiers)
+reserved=('double float _Atomic _Complex _Imaginary _Noreturn _Thread_local').split()
+keywords=set(admitted+reserved+type_specifiers+storage_specifiers+operator_keywords+type_qualifiers+flow_keywords)
 neighbors=set()
 for w in keywords:
  if w.startswith('_'):
@@ -135,16 +134,21 @@ run(os.getenv('CC','cc'),'keywords.o','-o','keyword-flow')
 run('./keyword-flow')
 keyword_outputs=[sh('keywords.o'),sh('keywords.d')]
 (case/'bad-keyword.c').write_text('#include "bad-keyword.h"\n')
-for w in reserved+type_specifiers+storage_specifiers+operator_keywords+type_qualifiers:
+keyword_diagnostics={}
+for w in reserved+type_specifiers+storage_specifiers+operator_keywords+type_qualifiers+flow_keywords:
  (case/'bad-keyword.h').write_bytes(f'// preceding\r\ntypedef int Alias;\r\n  Alias {w}=1;\r\n'.encode())
  x=run(str(runner),'-c','bad-keyword.c','-MMD','-o','keywords.o',check=False)
  reason='C keyword outside the implemented grammar' if w in reserved else 'expected declaration name'
- column=9+len(w) if w in type_qualifiers else 9
+ column=9+len(w) if w in type_qualifiers+storage_specifiers or w=='_Alignas' else 9
+ if w=='_Alignas': reason='expected ( after _Alignas'
+ if w in ('auto','register'): column,reason=3,'invalid file-scope storage class'
+ keyword_diagnostics[w]={'column':column,'reason':reason}
  assert x.returncode==1 and x.stderr==f'bad-keyword.h:3:{column}: error: {reason}\n',(w,x)
  assert keyword_outputs==[sh('keywords.o'),sh('keywords.d')],w
-r['keywords']={'admitted':len(admitted)+len(type_specifiers)+len(operator_keywords)+len(type_qualifiers),
+r['keywords']={'admitted':len(admitted)+len(type_specifiers)+len(operator_keywords)+len(type_qualifiers)+len(flow_keywords),
                'reserved':reserved,'typeSpecifiers':type_specifiers,'storageSpecifiers':storage_specifiers,
-               'operatorKeywords':operator_keywords,'typeQualifiers':type_qualifiers,'identifiers':len(neighbors)}
+               'operatorKeywords':operator_keywords,'typeQualifiers':type_qualifiers,
+               'flowKeywords':flow_keywords,'diagnostics':keyword_diagnostics,'identifiers':len(neighbors)}
 observed(str(runner),'-c','token_words.c','-MMD')
 assert (case/'token_words.d').read_text()=='token_words.o: token_words.c\n'
 shutil.copy(case/'token_words.o',out/'token_words.o')

@@ -402,7 +402,7 @@ for name, marking, reason in [
     ('static-assert-false', '@_Static_assert(0, "failed");', 'static assertion failed'),
     ('nonconstant-enumerator', 'extern int x; enum { BAD = 1 || @x };',
      'expected integer constant expression for enumerator'),
-    ('nonconstant-array', 'int f(int n){int values[@n];return 0;}',
+    ('nonconstant-file-array', 'extern int n; int values[@n];',
      'expected constant array length'),
     ('not-an-ice-call', 'int callee(void); int value = 0 && @callee();',
      'expected scalar integer initializer'),

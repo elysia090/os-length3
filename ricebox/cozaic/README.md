@@ -74,6 +74,15 @@ python3 ricebox/cozaic/test/headers/ordinary_memory.py \
   --results "$out/ordinary-memory"
 ```
 
+The C5 oracle uses the same reference root. Set
+`OBJECT_EXECUTION_ARTIFACTS="$out/object-execution"` for Worker replay.
+
+```sh
+python3 ricebox/cozaic/test/headers/object_execution.py \
+  --compiler "$out/bin/cozaic" --reference-root "$reference_root" \
+  --results "$out/object-execution"
+```
+
 On x86-64 Linux with a C11 compiler and GNU Make/binutils, build to a
 separate output directory. Clang with the wasm32 target and wasm-ld also
 build the import-free browser compiler. These are build and reference
@@ -520,10 +529,9 @@ The object compiler accepts up to 1,024 derived types, 256 function
 signatures, 1,024 file-scope object type completions and 48
 declarator or initializer nesting levels. One initializer has up to 4,096 entries. An output can hold 2,048 static
 address relocations and 160 KiB of initialized array data. The
-automatic frame remains bounded at 32 KiB. Variable-sized object
-storage, compound literals and full aggregate initialization belong
-to the objects milestone. Variadic prototypes and floating/aggregate
-ABI expansion belong to the ABI milestone.
+fixed portion of the automatic frame remains bounded at 32 KiB.
+Variadic prototypes and the wider floating-point and aggregate calling
+ABI belong to the ABI milestone.
 
 The authentic 2-, 4- and 8-byte copies in the unchanged `word.h`
 use one width-matched load or store for the discarded
@@ -547,6 +555,49 @@ addresses are added. The unchanged extracted `tree_slot` and
 `last_slash` definitions compile, not their whole headers.
 For `last_slash`, positive lengths require at least `max(n,8)`
 readable initialized bytes; zero length reads nothing.
+
+### Objects and execution
+
+The Linux x86-64 layout follows natural member alignment and tail
+padding for structs, and overlapping member storage for unions.
+Integer bit-fields use their declared allocation unit, including
+zero-width separators, and keep the declared signedness through
+integer promotion. Anonymous struct and union members participate
+in lookup and designations. A flexible array keeps its member offset
+when a caller provides a larger object. `sizeof`, `_Alignof` and the
+pinned GCC spelling `__builtin_offsetof` share the same layout.
+[System V AMD64 layout rules](https://gitlab.com/x86-psABIs/x86-64-ABI/-/blob/master/x86-64-ABI/low-level-sys-info.tex)
+
+Record assignments and aggregate initialization use the layout's
+exact byte ranges. Brace elision follows the current subobject and
+designators can select nested members and array elements. The plan
+handles reselection of a union and replaces earlier address
+relocations when their storage is overwritten. Compound literals
+have block or file duration according to their source scope.
+File definitions and block `static` objects retain stable storage
+and alignment. Block `extern` declarations retain the linked symbol
+and their lexical visibility. File and local type specifiers accept
+interleaved storage, qualifiers and alignment. The compiler can
+choose the linked definition of an external inline function.
+
+The variable-length array profile covers integer, pointer and
+record elements with complete object types, including multidimensional
+parameters and typedefs. Bounds are evaluated once at their scope,
+and size, indexing and pointer differences read the captured stride.
+Variable arrays occupy aligned stack storage that unwinds on
+normal scope exit, loop jumps and `goto`. Cases and labels restrict
+entry into a variably modified scope. The compiler supports `do`,
+`switch`, labels, `goto` and `_Generic` alongside the existing
+expression and statement rules. A switch uses ordered branches,
+and generic selection evaluates its selected expression.
+
+A translation unit admits 96 record types and 1,536 members.
+A function has up to 384 captured runtime extents and 384 variably
+modified bindings, 256 labels, 1,024 gotos and 1,024 live switch cases.
+Requested alignments are powers of two up to 32 KiB. The object gate
+exchanges record definitions between GCC and Cozaic through pointers,
+checks both static and PIE links, and tests all 441 admitted positive
+bit-field widths across the integer and enum bases.
 
 ### Preprocessing semantics and limits
 
