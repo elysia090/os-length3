@@ -111,6 +111,15 @@ python3 ricebox/cozaic/test/language/enumeration-capacity.py \
   --compiler "$out/bin/cozaic" --results "$out/enumeration-capacity"
 ```
 
+The declarator gate compares nested groups, pointer/array/function
+precedence, VLA formals and abstract declarations with GCC.
+Set `DECLARATOR_DEPTH_ARTIFACTS` for Worker replay.
+
+```sh
+python3 ricebox/cozaic/test/language/declarator-depth.py \
+  --compiler "$out/bin/cozaic" --results "$out/declarator-depth"
+```
+
 ### Hosted release closure
 
 `hosted-release.py` verifies the Distribution zlib archive's SHA-256,

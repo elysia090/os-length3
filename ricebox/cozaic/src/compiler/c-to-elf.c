@@ -858,7 +858,7 @@ static U32 declaration_specifiers(Build *x,U32 hint,DeclarationSpecifiers *spec)
 static U32 declaration_type(Build *x,U32 hint){return declaration_specifiers(x,hint,0);}
 
 enum { DECL_POINTER, DECL_ARRAY, DECL_FUNCTION };
-enum { DECL_CAP=96, DECL_PARAM_CAP=512, DECL_DEPTH=48 };
+enum { DECL_CAP=96, DECL_PARAM_CAP=512, DECLARATOR_DEPTH=96, AGGREGATE_DEPTH=48 };
 enum { DECL_ARRAY_STATIC=1u };
 typedef struct { U64 extent; U16 kind,detail,qualifiers,count; } DeclPart;
 typedef struct { U32 type,name; int register_object; } DeclParameter;
@@ -916,7 +916,7 @@ static void declarator_parameters(Build *x){
 }
 static void declarator_shape(Build *x,enum NameRequirement requirement,U32 *name){
     if(errmsg)return;
-    if(++decl_depth>DECL_DEPTH){
+    if(++decl_depth>DECLARATOR_DEPTH){
         fail(tok[pos].offset,"declarator nesting too deep");--decl_depth;return;
     }
     if(take('*')){

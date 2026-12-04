@@ -74,7 +74,7 @@ static U32 build_initializer(Build *x,InitTarget target,InitPlan *plan){
 static int aggregate_initializer_type(U32 type){return array_type(type)||agg(type);}
 
 typedef struct { U64 offset; U32 type,child; } InitLevel;
-typedef struct { InitLevel levels[DECL_DEPTH]; U32 depth; } InitCursor;
+typedef struct { InitLevel levels[AGGREGATE_DEPTH]; U32 depth; } InitCursor;
 
 static InitLevel init_level(U32 type,U64 offset){
     const U32 first=agg(type)?records[type-RECORD_BASE].first:0;
@@ -100,7 +100,7 @@ static int current_subobject(const InitLevel *level,InitTarget *target){
 }
 
 static int open_subobject(InitCursor *cursor,InitTarget target){
-    if(cursor->depth==DECL_DEPTH){
+    if(cursor->depth==AGGREGATE_DEPTH){
         fail(tok[pos].offset,"initializer nesting too deep");return 0;
     }
     cursor->levels[cursor->depth++]=init_level(target.type,target.offset);
@@ -335,7 +335,7 @@ static U32 aggregate_initializer(Build *x,InitTarget target,U32 depth){
 
 static U32 plan_initializer(Build *x,InitTarget target,U32 depth){
     if(errmsg)return target.type;
-    if(depth>=DECL_DEPTH){fail(tok[pos].offset,"initializer nesting too deep");return target.type;}
+    if(depth>=AGGREGATE_DEPTH){fail(tok[pos].offset,"initializer nesting too deep");return target.type;}
     if(aggregate_initializer_type(target.type))return aggregate_initializer(x,target,depth);
     if(take('{')){
         (void)plan_initializer(x,target,depth+1u);

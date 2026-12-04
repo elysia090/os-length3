@@ -133,7 +133,7 @@ static U32 record_specifier(Build *x){
     if(record->complete_at!=NO_TYPE){
         fail(tok[start].offset,"duplicate record definition");return TY_INT;
     }
-    if(++record_depth>DECL_DEPTH){
+    if(++record_depth>AGGREGATE_DEPTH){
         fail(tok[start].offset,"record nesting too deep");--record_depth;return TY_INT;
     }
     RecordLayout layout={.alignment=1};

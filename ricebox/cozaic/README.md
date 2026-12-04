@@ -213,8 +213,11 @@ default argument promotions and pass the vector register count in
 compiler's `va_start`, `va_arg`, `va_copy` and `va_end` builtins.
 
 The object compiler accepts up to 1,024 derived types, 256 function
-signatures, 1,024 file-scope object type completions and 48
-declarator or initializer nesting levels. The default profile holds 128
+signatures and 1,024 file-scope object type completions. Declarators
+support 63 nested parenthesized groups together with 12 pointer
+modifiers. The logical declarator depth budget is 96 including its
+innermost shape; record and initializer depth budgets remain 48.
+The default profile holds 128
 function symbols and the hosted profile holds 512. One initializer has up to
 4,096 entries. An output can hold 2,048 static
 address relocations and 160 KiB of initialized array data. The
