@@ -446,6 +446,74 @@ record('integer-word-header', word_dir, word_files)
 
 print(f'PASS {len(assertions)} typed constant expressions, enum representations, and mixed GCC objects')
 
+# Check the conversion at each observable boundary. Each type owns a
+# translation unit so the independently compiled caller exercises its ABI.
+integer_types = [
+    ('_Bool', 1, False), ('char', 8, True), ('signed char', 8, True),
+    ('unsigned char', 8, False), ('short', 16, True), ('unsigned short', 16, False),
+    ('int', 32, True), ('unsigned int', 32, False), ('long', 64, True),
+    ('unsigned long', 64, False), ('long long', 64, True), ('unsigned long long', 64, False),
+]
+edges = {0, 1, (1 << 64) - 1}
+for bit in (7, 8, 15, 16, 31, 32, 63):
+    edges.update((1 << bit) + delta for delta in (-1, 0, 1))
+samples = sorted(edges) + [rng.getrandbits(64) for _ in range(8)]
+
+
+def target_value(value, type_info):
+    name, width, signed = type_info
+    if name == '_Bool':
+        return int(bool(value))
+    bits = value & ((1 << width) - 1)
+    if signed and bits >> (width - 1):
+        return bits - (1 << width)
+    return bits
+
+
+def hex_value(value):
+    return f'0x{value & ((1 << 64) - 1):x}ULL'
+
+
+conversion_checks = 0
+for i, source_type in enumerate(integer_types):
+    source = source_type[0]
+    definitions, declarations, cases = [], [], []
+    for j, dest_type in enumerate(integer_types):
+        dest = dest_type[0]
+        func = f'convert_{j}'
+        declarations.append(f'{dest} {func}({source});')
+        definitions.append(f'''
+{dest} {func}({source} value) {{
+    {dest} initialized = value, assigned;
+    {dest} array[2];
+    assigned = value;
+    array[1] = value;
+    if (initialized != assigned || array[1] != ({dest})value) return 0;
+    return value;
+}}''')
+        constant_checks = []
+        for bits in samples:
+            expected = hex_value(target_value(target_value(bits, source_type), dest_type))
+            actual = f'({source}){hex_value(bits)}'
+            constant_checks.append(f'_Static_assert((unsigned long long)({dest})({actual})'
+                                   f'=={expected}, "integer conversion");')
+            cases.append(f'if ((unsigned long long){func}({actual}) != {expected}) return {j+1};')
+            conversion_checks += 1
+        definitions.extend(constant_checks)
+    defs_bytes = encode(definitions)
+    caller_bytes = encode([*declarations, 'int main(void){', *cases, 'return 0;}'])
+    directory = files_at(f'conversions-{i}', {'unit.c':defs_bytes, 'peer.c':caller_bytes})
+    for path in ('unit', 'peer'):
+        run([co, '-c', '-MMD', path+'.c'], directory)
+        run([*ref, '-c', path+'.c', '-o', path+'-gcc.o'], directory)
+    for definition, caller_obj in [('unit.o','peer-gcc.o'), ('unit-gcc.o','peer.o')]:
+        run([*ref, '-static', '-no-pie', definition, caller_obj, '-o', 'check'], directory)
+        run(['./check'], directory)
+    record(f'conversion-defs-{i}', directory, {'unit.c':defs_bytes})
+    record(f'conversion-caller-{i}', directory, {'peer.c':caller_bytes},
+           root_file='peer.c', object_file='peer.o')
+print(f'PASS {conversion_checks} conversions in constant expressions, typed storage and both mixed GCC call directions')
+
 (out/'manifest.json').write_text(json.dumps(manifest, indent=2)+'\n')
 print('PASS scalar storage and mixed GCC calls across six registers and stack slots')
 print(f'PASS {len(literals)} LP64 literal values and signedness against GCC 16.2, '
