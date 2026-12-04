@@ -362,6 +362,17 @@ static U64 integer_bits(U64 value,U32 ty){
     return low|(!unsigned_integer(ty)&&(low&sign)?~mask:0ull);
 }
 static int names(U32 a,U32 b){return same(tok[a].offset,tok[a].len,tok[b].offset,tok[b].len);}
+enum { NAME_BUCKETS=256, NAME_INDEX_MIN=8 };
+_Static_assert(LIM_FN<NAME_BUCKETS&&LIM_LOCAL<NAME_BUCKETS,
+               "one-byte one-based name indices");
+static U32 name_hash(U32 name){
+    Tok *t=tok+name;
+    if(t->value)return t->value;
+    U32 h=2166136261u;
+    const U32 end=t->offset+t->len;
+    for(U32 i=t->offset;i<end;i++)h=(h^source[i])*16777619u;
+    return t->value=(h^(h>>16))|1u<<31;
+}
 static int main_name(U32 name){
     return tok[name].len==4&&word_equal(source+tok[name].offset,"main",4);
 }
@@ -577,7 +588,33 @@ static U32 usual_integer_type(U32 a,U32 b){
     const U32 hi=a>b?a:b,lo=a>b?b:a;
     return hi|(unsigned_integer(lo)&&wide_integer(hi)==wide_integer(lo));
 }
-static int findfn(U32 name){for(U32 i=0;i<nf;++i)if(names(name,fn[i].name))return (int)i;return -1;}
+static U8 function_indices[NAME_BUCKETS];
+static U32 function_bucket(U32 name){
+    const U32 hash=name_hash(name);
+    U32 slot=hash&(NAME_BUCKETS-1u);
+    while(function_indices[slot]){
+        const U32 candidate=fn[function_indices[slot]-1u].name;
+        if(name_hash(candidate)==hash&&names(name,candidate))break;
+        slot=(slot+1u)&(NAME_BUCKETS-1u);
+    }
+    return slot;
+}
+static int findfn(U32 name){
+    if(nf<NAME_INDEX_MIN){
+        for(U32 i=0;i<nf;i++)if(names(name,fn[i].name))return (int)i;
+        return -1;
+    }
+    return (int)function_indices[function_bucket(name)]-1;
+}
+static void index_function(U32 index){
+    if(nf<NAME_INDEX_MIN)return;
+    U32 first=index;
+    if(nf==NAME_INDEX_MIN){
+        for(U32 i=0;i<NAME_BUCKETS;i++)function_indices[i]=0;
+        first=0;
+    }
+    for(U32 i=first;i<=index;i++)function_indices[function_bucket(fn[i].name)]=(U8)(i+1u);
+}
 static int finddata(U32 name){
     for(U32 i=0;i<nd;i++)if(names(name,data[i].name))return (int)i;
     return -1;
@@ -764,6 +801,7 @@ static U32 declarations(void){
         if(found<0){
             if(nf==LIM_FN){fail(tok[name].offset,"too many functions");goto reject_head;}
             found=(int)nf++;fn[found]=(Fn){0};fn[found].name=name;fn[found].nparam=n;fn[found].ty=ty;for(U32 i=0;i<n;++i)fn[found].pty[i]=pt[i];
+            index_function((U32)found);
         }
         Fn*f=&fn[found];if(!compatible_type(f->ty,ty)||f->nparam!=n){fail(tok[name].offset,"conflicting function declaration");goto reject_head;}
         for(U32 i=0;i<n;++i)if(!compatible_type(pt[i],f->pty[i]))fail(tok[name].offset,"conflicting parameter type");
@@ -814,6 +852,7 @@ struct Build {
     Fn *f;
     Var v[LIM_LOCAL];
     U32 vn,frame,sp,loops,name_scope,tag_scope;
+    int indexed_names;
     U32 break_patch[LIM_DEPTH],continue_patch[LIM_DEPTH];
 };
 static U32 allocast(U32 kind){
@@ -836,16 +875,51 @@ static U32 operator_ast(U32 kind,U32 op,U32 ty,U32 a,U32 b,U32 c,U32 site){
     if(n)ast[n].site=tok[site].offset&TOKEN_SITE_MASK;
     return n;
 }
+/* A binding enters and leaves this index in lexical stack order.
+ * A bucket head always selects the most recent live binding. */
+static U8 local_heads[NAME_BUCKETS],local_links[LIM_LOCAL];
 static int varno(Build *x,U32 name){
-    if(x)for(U32 j=x->vn;j>0;--j)if(names(x->v[j-1].name,name))return (int)(j-1);
+    if(!x)return -1;
+    if(!x->indexed_names){
+        for(U32 j=x->vn;j>0;--j)if(names(x->v[j-1].name,name))return (int)(j-1);
+        return -1;
+    }
+    const U32 hash=name_hash(name);
+    for(U32 entry=local_heads[hash&(NAME_BUCKETS-1u)];entry;entry=local_links[entry-1u]){
+        const U32 candidate=x->v[entry-1u].name;
+        if(name_hash(candidate)==hash&&names(name,candidate))return (int)(entry-1u);
+    }
     return -1;
 }
-static int bind_local(Build *x,U32 name,U32 base){
+static int bind_local(Build*x,U32 name,U32 base){
     if(x->vn>=LIM_LOCAL){fail(tok[name].offset,"too many live variables");return 0;}
-    for(U32 j=base;j<x->vn;j++)if(names(x->v[j].name,name)){
+    if(base<x->vn&&varno(x,name)>=(int)base){
         fail(tok[name].offset,"duplicate variable");return 0;
     }
     return 1;
+}
+static void index_local(Build *x,U32 index){
+    U32 first=index;
+    if(!x->indexed_names){
+        if(x->vn<NAME_INDEX_MIN)return;
+        for(U32 i=0;i<NAME_BUCKETS;i++)local_heads[i]=0;
+        x->indexed_names=1;first=0;
+    }
+    for(U32 i=first;i<=index;i++){
+        const U32 bucket=name_hash(x->v[i].name)&(NAME_BUCKETS-1u);
+        local_links[i]=local_heads[bucket];
+        local_heads[bucket]=(U8)(i+1u);
+    }
+}
+static void restore_locals(Build *x,U32 count){
+    if(x->indexed_names){
+        for(U32 i=x->vn;i>count;){
+            --i;
+            const U32 bucket=name_hash(x->v[i].name)&(NAME_BUCKETS-1u);
+            local_heads[bucket]=local_links[i];
+        }
+    }
+    x->vn=count;
 }
 static U32 define(Build*x,U32 name,U32 ty,U32 count,U32 base,int readonly){
     if(!bind_local(x,name,base))return 0;
@@ -863,7 +937,9 @@ static U32 define(Build*x,U32 name,U32 ty,U32 count,U32 base,int readonly){
      * LOWER-BOUND.md, Initialized automatic const scalars. */
     const U32 mode=count?VAR_ARRAY:readonly?VAR_READONLY:VAR_SCALAR;
     x->v[x->vn]=(Var){name,ty,mode,0u-x->frame,count};
-    return x->vn++;
+    const U32 index=x->vn++;
+    index_local(x,index);
+    return index;
 }
 /* Existing integer operators have a dword contract, not an implicit
  * conversion from a long operand. Widening is a transfer, never a
@@ -1714,7 +1790,11 @@ static U32 enum_specifier(Build *x){
             }
             if(nenum==LIM_ENUM){fail(tok[name].offset,"too many enumerators");return TY_INT;}
         }
-        if(x)x->v[x->vn++]=(Var){.name=name,.ty=TY_INT,.mode=VAR_ENUM,.offset=bits};
+        if(x){
+            const U32 index=x->vn++;
+            x->v[index]=(Var){.name=name,.ty=TY_INT,.mode=VAR_ENUM,.offset=bits};
+            index_local(x,index);
+        }
         else{
             enumerators[nenum]=(Enumerator){name,bits,bucket};
             enum_indices[bucket]=(U16)++nenum;
@@ -2408,7 +2488,7 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
         x->name_scope=base;x->tag_scope=ntags;
         while(cur()!='}'&&cur()!=T_END&&!errmsg)statement(x,b,depth+1,1,base);
         need('}',"expected }");
-        x->vn=restore;x->name_scope=old_name_scope;x->tag_scope=old_tag_scope;
+        restore_locals(x,restore);x->name_scope=old_name_scope;x->tag_scope=old_tag_scope;
         ntags=tags_before;nenum_types=enums_before;
         return;
     }
@@ -2502,7 +2582,7 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
         U32 back=jump(b);branch_to(b,back,cond_at);
         if(skip!=NO_PATCH)branch_to(b,skip,b->n);
         resolve(b,x->break_patch[level],b->n);
-        --x->loops;x->vn=restore;x->name_scope=old_name_scope;x->tag_scope=old_tag_scope;
+        --x->loops;restore_locals(x,restore);x->name_scope=old_name_scope;x->tag_scope=old_tag_scope;
         ntags=tags_before;nenum_types=enums_before;
         return;
     }

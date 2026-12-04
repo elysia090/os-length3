@@ -60,7 +60,8 @@ async function main(){
    ['sourcePhases',process.env.SOURCE_PHASE_ORACLE_ARTIFACTS],
    ['objectReplacements',process.env.OBJECT_REPLACEMENT_ORACLE_ARTIFACTS],
    ['cpp',process.env.CPP_ORACLE_ARTIFACTS],
-   ['integerModel',process.env.INTEGER_ORACLE_ARTIFACTS]
+   ['integerModel',process.env.INTEGER_ORACLE_ARTIFACTS],
+   ['identifierLookup',process.env.IDENTIFIER_LOOKUP_ARTIFACTS]
   ]){
    if(!dir)continue;
    const expected=JSON.parse(fs.readFileSync(p.join(dir,'manifest.json'),'utf8'));
