@@ -6,6 +6,12 @@ export const packedSystemWorkerPin = 'distribution/runtime/prompt-system-worker.
 export const systemActivationElement = 'ricebox-system-activation';
 export const systemProfile = 'linux-system-v1';
 
+/** Final Linux wait values within the unsigned 16-bit wire domain. */
+export function waitStatus(status: number): boolean {
+  const low = status & 127;
+  return low === 0 ? (status & 255) === 0 : status <= 255 && low <= 64;
+}
+
 export interface SystemPromptActivation {
   type: 'activate';
   releaseSha256: string;

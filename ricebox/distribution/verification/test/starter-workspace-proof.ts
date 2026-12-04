@@ -147,7 +147,7 @@ export async function exerciseWorkspaceDurability(page: Page, mode: DurabilityTr
   // Start a new line in the real tty, preserving the exact marker check.
   await command("printf '\\n'; /usr/bin/ricebox-workspace-durability verify " + token + ' && exit 37');
   await expectMarker('REOPENED');
-  await expect(status).toHaveText('The Linux guest exited (wait status 9472).', {timeout: 60_000});
+  await expect(status).toHaveText('Linux guest exited with code 37.', {timeout: 60_000});
   assert.deepEqual(await receipts(), [...ready, {type: 'output-boundary'}, {type: 'exit', status: 37 << 8}]);
   console.log(JSON.stringify({mode, heldMs: Math.round(milliseconds), actualFlush: true,
     abruptWorker: true, independentGrant: true, exactBytes: 32}));

@@ -135,7 +135,7 @@ test('WHY Runtime opens one authenticated stock Linux tty, only after explicit a
       await refs.input.press('Control+d');
       // EOF at the empty prompt exits the shell naturally with its last
       // foreground command's status. The supervisor reports raw wait status.
-      await expect(refs.status).toHaveText('Linux guest exited (wait status 18688).',{timeout:20000});
+      await expect(refs.status).toHaveText('Linux guest exited with code 73.',{timeout:20000});
       await expect(refs.input).toBeDisabled();
       const now=await get();
       assert.deepEqual(now.requests.flatMap(r=>r.bytes ?? []),[...Buffer.from(command+'\r\x03\x04')]);

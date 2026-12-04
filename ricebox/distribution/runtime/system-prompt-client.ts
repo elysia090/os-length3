@@ -1,6 +1,6 @@
 // The browser side of one authenticated Linux terminal. Only READY opens
 // input; boot text and VT escapes never carry lifecycle or host authority.
-import type {SystemPromptActivation} from '../format/system-prompt-route.ts';
+import {waitStatus, type SystemPromptActivation} from '../format/system-prompt-route.ts';
 import {retireRootWorker} from './retire-worker.ts';
 import {stagedPublishedWorker} from './staged-worker.ts';
 
@@ -11,6 +11,14 @@ export interface SystemTerminalView {
   boundary(): void;
   exit(status: number): void;
   failed(message: string): void;
+}
+
+// Presentation only: the Worker receipt still carries the raw wait status.
+export function formatSystemPromptExit(status: number): string {
+  if (!Number.isInteger(status) || status < 0 || status > 0xffff || !waitStatus(status))
+    throw new Error('Invalid final Linux guest wait status.');
+  const signal = status & 0x7f;
+  return signal ? `Linux guest terminated by signal ${signal}.` : `Linux guest exited with code ${status >>> 8}.`;
 }
 
 export function openSystemPrompt(site: URL, releaseSha256: string, cols: number, rows: number,

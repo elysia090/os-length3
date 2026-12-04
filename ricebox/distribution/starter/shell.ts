@@ -261,7 +261,7 @@ async function start(automatic: boolean, workspace?: FileSystemFileHandle) {
     if (plan.v === 4) {
       current.stage = 'system authentication';
       phase('loading', 'Checking the Linux capsule…');
-      const [{openSystemPrompt}, {rawTty}] = await Promise.all([
+      const [{formatSystemPromptExit, openSystemPrompt}, {rawTty}] = await Promise.all([
         import('../runtime/system-prompt-client.ts'), import('../../everyday/terminal/raw-tty.ts'),
       ]);
       if (attempt !== current) return;
@@ -274,9 +274,9 @@ async function start(automatic: boolean, workspace?: FileSystemFileHandle) {
         ready: () => phase('attached', 'Connected to the guest terminal.'),
         output: view.output,
         boundary() { view.boundary(); phase('closing', 'Guest is exiting…'); },
-        exit(code) {
-          if (code === 0) void close(current, 'closed', ended);
-          else fail(`The Linux guest exited (wait status ${code}).`);
+        exit(status) {
+          if (status === 0) void close(current, 'closed', ended);
+          else fail(formatSystemPromptExit(status));
         },
         failed: fail,
       }, workspace, Math.max(0, deadline - performance.now()));

@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {openSystemPrompt} from '../system-prompt-client.ts';
+import {formatSystemPromptExit, openSystemPrompt} from '../system-prompt-client.ts';
+
+test('terminal display distinguishes ordinary exit codes from Linux signals', () => {
+  for (const [status, code] of [[0, 0], [9472, 37], [18688, 73], [35072, 137], [0xff00, 255]] as const)
+    assert.equal(formatSystemPromptExit(status), `Linux guest exited with code ${code}.`);
+  for (const [status, signal] of [[9, 9], [0x8b, 11], [64, 64]] as const)
+    assert.equal(formatSystemPromptExit(status), `Linux guest terminated by signal ${signal}.`);
+  for (const status of [-1, NaN, 1.5, 0x10000, 0x80, 65, 0x0109, 0x137f, 0xffff])
+    assert.throws(() => formatSystemPromptExit(status), /Invalid final Linux guest wait status/);
+});
 
 test('the shared system terminal only opens input for READY and acknowledges the verified output prefix', async t => {
   const url = new URL('https://example.test/product/');

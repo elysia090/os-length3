@@ -258,7 +258,7 @@ test(durability ? 'the staged Starter honors real workspace durability: ' + dura
             const guest = await page.locator('#output').innerText({timeout: 1000}).catch(() => '');
             throw new Error('Missing exact tty result from sent input:\n' + guest.slice(-6000), {cause: error});
           });
-        await expect(status).toHaveText('The Linux guest exited (wait status 9472).', {timeout: 15_000});
+        await expect(status).toHaveText('Linux guest exited with code 37.', {timeout: 15_000});
         await expect(input).toBeDisabled();
         assert.deepEqual(await receipts(), [...ready, {type: 'output-boundary'}, {type: 'exit', status: 37 << 8}]);
         assert.equal(requests.filter(r => r.path === 'witness-volume.ext4').length, workspace ? 1 : 0);

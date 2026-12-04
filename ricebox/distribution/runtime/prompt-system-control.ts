@@ -1,5 +1,7 @@
 // Prompt's bounded, unidirectional frame decoder. The only input to this
 // decoder is the second physical serial line, never an application tty byte.
+import {waitStatus} from '../format/system-prompt-route.ts';
+
 const magic = [0x50, 0x52, 0x4d, 0x31] as const; // PRM1
 const hello = 1, ready = 2, exit = 3, fault = 4;
 const nonceBytes = 16, frameBytes = 24;
@@ -10,11 +12,6 @@ export interface PromptGeometry {cols: number; rows: number}
 export function validPromptGeometry({cols, rows}: PromptGeometry): boolean {
   return Number.isInteger(cols) && cols >= 1 && cols <= 240 &&
     Number.isInteger(rows) && rows >= 1 && rows <= 100;
-}
-
-function waitStatus(status: number) {
-  const low = status & 127;
-  return low === 0 ? (status & 255) === 0 : status <= 255 && low <= 64;
 }
 
 /** HELLO is a zero-session frame emitted only after guest COM2 is configured.
