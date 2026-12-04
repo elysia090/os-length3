@@ -25,7 +25,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
-use crate::bundle::{self, Bind, Lent, Run, Shell, Told};
+use crate::bundle::{self, Bind, Lent, Run, Told};
+use crate::prompt_shell::{self, Shell};
 
 /// A box to run.
 #[derive(Clone, Copy, Debug)]
@@ -252,7 +253,7 @@ pub fn run(a: &Asked) -> io::Result<i32> {
     let muk = muk()?;
     let terminal = a.cmd.is_empty() && at_terminal();
     let shell;
-    let argv: &[String] = if a.cmd.is_empty() { shell = bundle::shell(Shell { bash: a.root.join("bin/bash").exists(), other: a.other, edits: terminal }); &shell } else { a.cmd };
+    let argv: &[String] = if a.cmd.is_empty() { shell = prompt_shell::argv(Shell { bash: a.root.join("bin/bash").exists(), other: a.other, edits: terminal }); &shell } else { a.cmd };
     let _ = std::fs::remove_dir_all(a.dir);
     private_dir(a.dir)?;
     let gone = Gone(a.dir.to_path_buf());

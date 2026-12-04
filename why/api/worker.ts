@@ -1,6 +1,8 @@
 // The core in a browser: the very core the app runs (why/api/web), over files kept in memory (wasi.ts) and in
 // IndexedDB. Each tab runs a worker of its own; their calls take turns under one Web Lock, and a worker
 // that finds the files changed by another tab reads them again before it calls.
+// The owning Worker can also answer a read-only repoCapture (a bounded image and checked revision) or
+// repoRevision (is that revision still current at this read?). Neither request calls the Remote.
 //
 // Page → worker: {init: {env, tab}} first, then {id, name, args}, or {id, env} to change the environment,
 // or {batch: [{id, name, args}…]}: what the page asked in one go, made one after another under one turn of the
@@ -16,11 +18,13 @@
 
 import coreWasm from 'virtual:why-core.wasm?url';
 import {Core, type Answer, type Send} from './abi.ts';
+import {captureRepoView, type CapturedRepoView, type RepoViewRevision} from './repo-capture.ts';
 import {MemoryFS, WASI, type Changes, type Entry} from './wasi.ts';
 import {asked, finished, whole, commit as commitDisk} from './indexeddb.ts';
+import {carryLegacyVolume} from './legacy-carry.ts';
 import {ASKED, DATA, GENERATION, META, NAME, NODES, READ, TOO_BIG, VERSION, stand} from './kept.ts';
 
-const scope = self as unknown as {postMessage(m: unknown): void; onmessage: ((e: MessageEvent) => void) | null};
+const scope = self as unknown as {postMessage(m: unknown, transfer?: Transferable[]): void; onmessage: ((e: MessageEvent) => void) | null};
 const channel = new BroadcastChannel(NAME);
 /** The tab this worker answers, so it does not hear of its own writes as another's. */
 let tab = '';
@@ -33,6 +37,8 @@ let wasi: WASI | undefined;
 let core: Core | undefined;
 // The generation of what fs holds; -1 until read (or once it can no longer be trusted).
 let seen = -1;
+let volatileGeneration = 0;
+let viewAuthority: {db: IDBDatabase | null; id: string} | undefined;
 // Another tab wrote since this one last read what is kept: the next call reads it again first.
 let behind = true;
 /** This worker is the tab's reader (only READS, never writing). */
@@ -86,43 +92,7 @@ let database: Promise<IDBDatabase | null> | undefined;
  */
 const lazily = typeof SharedArrayBuffer === 'function' && (self as {crossOriginIsolated?: boolean}).crossOriginIsolated !== false;
 
-/** The name this was kept under while the product was named root3 (kept.ts NAME is its name now). */
-const BEFORE = 'root3-core';
-
-/**
- * What this browser kept under the name before, carried into `db` and let go there, once: a page of this build opens
- * on the files, the repos and the device a page before it left, not on nothing. One tab carries at a time, and the
- * one after it finds nothing left to carry. A browser that cannot list what it keeps, or one kept as an older page
- * kept it (kept.ts VERSION), is left as it is.
- */
-async function carry(db: IDBDatabase): Promise<void> {
-  const listed = async () => !!(await indexedDB.databases?.())?.some((d) => d.name === BEFORE);
-  if (!await listed()) return;
-  const carried = async () => {
-    if (!await listed()) return;
-    const old = await asked(indexedDB.open(BEFORE));
-    try {
-      if (old.version !== VERSION) return;
-      for (const store of [NODES, DATA]) {
-        for (let after: string | null = null; ;) {
-          const some = await asked(old.transaction(store).objectStore(store).getAll(after === null ? null : IDBKeyRange.lowerBound(after, true), 64)) as {path: string}[];
-          if (!some.length) break;
-          const tx = db.transaction(store, 'readwrite');
-          for (const one of some) tx.objectStore(store).put(one);
-          await finished(tx);
-          after = some[some.length - 1].path;
-        }
-      }
-      const meta = old.transaction(META).objectStore(META);
-      const [keys, values] = await Promise.all([asked(meta.getAllKeys()), asked(meta.getAll())]);
-      const tx = db.transaction(META, 'readwrite');
-      keys.forEach((k, i) => tx.objectStore(META).put(values[i], k));
-      await finished(tx);
-    } finally { old.close(); }
-    await asked(indexedDB.deleteDatabase(BEFORE));
-  };
-  await (navigator.locks ? navigator.locks.request(`${NAME}:carry`, carried) : carried());
-}
+const volume = {nodes: NODES, data: DATA, meta: META, generation: GENERATION};
 
 function open(): Promise<IDBDatabase | null> {
   database ??= new Promise<IDBDatabase>((resolve, reject) => {
@@ -148,13 +118,14 @@ function open(): Promise<IDBDatabase | null> {
     r.onblocked = () => console.warn('why: another tab of an older why* holds what is kept; close it to go on');
     r.onsuccess = () => {
       // A newer page changes how it is kept: this lets go, so that one can, and opens it again when next asked.
-      r.result.onversionchange = () => { r.result.close(); database = undefined; seen = -1; };
+      r.result.onversionchange = () => { r.result.close(); database = undefined; seen = -1; viewAuthority = undefined; };
       resolve(r.result);
     };
     r.onerror = () => reject(r.error);
   }).then(async (db) => {
     // Not carried (a browser out of room, say): what was kept before stays where it was, for the next page to carry.
-    await carry(db).catch((e) => console.warn('why: what an earlier build kept was not carried over', e));
+    await carryLegacyVolume(db, volume, indexedDB, navigator.locks,
+      () => channel.postMessage({changed: true, from: tab})).catch((e) => console.warn('why: what an earlier build kept was not carried over', e));
     return db;
   }).catch((e) => {
     // A browser that keeps nothing (a private window may refuse): the files last as long as this worker.
@@ -171,10 +142,12 @@ function open(): Promise<IDBDatabase | null> {
  * as its read of the nodes answered, waited out PATIENCE as the tab's worker kept a change, and a file just written
  * was taken as unreadable).
  */
-async function generation(db: IDBDatabase): Promise<number> {
+function storedGeneration(db: IDBDatabase): Promise<number | undefined> {
   const tx = db.transaction(META);
-  return (await whole(tx, tx.objectStore(META).get(GENERATION)) as number | undefined) ?? 0;
+  return whole(tx, tx.objectStore(META).get(GENERATION));
 }
+
+async function generation(db: IDBDatabase): Promise<number> { return (await storedGeneration(db)) ?? 0; }
 
 /** Every node as kept (a file's bytes left where they are, unless they cannot be read later), and the generation. */
 async function readAll(db: IDBDatabase): Promise<{entries: Entry[]; generation: number}> {
@@ -203,7 +176,7 @@ async function readAll(db: IDBDatabase): Promise<{entries: Entry[]; generation: 
 let keeping: Promise<void> = Promise.resolve();
 
 async function keep(db: IDBDatabase, changes: Changes, g: number) {
-  const done = commitDisk(db, {nodes: NODES, data: DATA, meta: META, generation: GENERATION}, changes, g - 1);
+  const done = commitDisk(db, volume, changes, g - 1);
   keeping = done.then(() => {}, () => {});
   await done;
 }
@@ -376,7 +349,7 @@ async function persist(db: IDBDatabase | null, answer: Answer): Promise<Answer> 
   if (!fs.dirty) return answer;
   try {
     const changes = fs.flush();
-    if (!db) return answer;
+    if (!db) { volatileGeneration++; return answer; }
     await keep(db, changes, seen + 1);
     seen++;
     channel.postMessage({changed: true, from: tab, paths: [...changes.put.map((e) => e.path), ...changes.removed]});
@@ -400,6 +373,54 @@ async function current(): Promise<IDBDatabase | null> {
     core = undefined;
   }
   return db;
+}
+
+/**
+ * A bounded projection in one turn of the writer Core. Reload against the committed volume first, and compare its
+ * generation again after the last possible lazy DATA read. An outside commit makes the whole view stale, not half
+ * old and half new. This does not hold the volume's write lock while the repo is being copied.
+ */
+async function localRepoView(repo: string): Promise<CapturedRepoView> {
+  const db = await current();
+  if (viewAuthority?.db !== db) viewAuthority = {db, id: crypto.randomUUID()};
+  const before = db ? seen : volatileGeneration;
+  if (!Number.isSafeInteger(before) || before < 0) throw new Error('There is no stable local repo revision');
+  const revision: RepoViewRevision = {authority: viewAuthority!.id, generation: before, kind: db ? 'committed' : 'volatile'};
+  try {
+    await keeping;
+    const source = await instance();
+    return await captureRepoView(repo, revision,
+      (name, args) => { readSingly.clear(); return source.call(name, args); },
+      () => localRepoRevisionIsCurrent(revision));
+  } catch (error) {
+    // A denied capture may have loaded lazy bytes after an outside commit. Force the next persistent read to reload,
+    // even if that tab's notification has not reached this Worker yet.
+    if (db) seen = -1;
+    core = undefined;
+    throw error;
+  } finally {
+    wasi?.flushOutput();
+    // The read commands must not publish a change. A persistent view is reloaded before it can be used again.
+    if (fs.dirty) {
+      if (db) { seen = -1; core = undefined; }
+      else { fs.flush(); volatileGeneration++; }
+    }
+  }
+}
+
+/** A fresh, constant-work observation in the issuing Worker, not a lease on future commits. */
+async function localRepoRevisionIsCurrent(candidate: unknown): Promise<boolean> {
+  const authority = viewAuthority;
+  if (!authority || fs.dirty || !candidate || typeof candidate !== 'object') return false;
+  const {authority: id, kind, generation: expected} = candidate as Partial<RepoViewRevision>;
+  const {db} = authority;
+  if (id !== authority.id || kind !== (db ? 'committed' : 'volatile') ||
+      typeof expected !== 'number' || !Number.isSafeInteger(expected) || expected < 0) return false;
+  if (await open() !== db || viewAuthority !== authority) return false;
+  // Do not reload nodes or bodies here. The single META read is ordered against the commit that changes both.
+  const actual = db ? await generation(db) : volatileGeneration;
+  // `onversionchange` can retire this very handle while the META read is in flight.
+  return viewAuthority === authority && !fs.dirty && actual === expected;
 }
 
 /** One call, with this tab's files as the last write (of any tab) left them, and what it changed kept. */
@@ -460,13 +481,14 @@ async function calls(list: {name: string; args: unknown}[]): Promise<Answer[]> {
 }
 
 interface Call { id: number; name: string; args?: unknown }
-interface Message { id?: number; init?: {env?: Record<string, string>; tab?: string; reader?: boolean}; env?: Record<string, string>; name?: string; args?: unknown; batch?: Call[] }
+interface Message { id?: number; init?: {env?: Record<string, string>; tab?: string; reader?: boolean}; env?: Record<string, string>; name?: string; args?: unknown; batch?: Call[]; repoCapture?: string; repoRevision?: unknown }
 
 async function handle(m: Message) {
   if (m.init) {
     env = {...m.init.env};
     tab = m.init.tab ?? '';
     reader = !!m.init.reader;
+    viewAuthority = undefined;
     core = undefined;
     // Compiled, what this browser keeps opened and its loader started, while the page is still drawing, so the first
     // call finds them ready.
@@ -490,8 +512,20 @@ async function handle(m: Message) {
     if (m.env) {
       // The core reads its environment once, when it starts: a new one is a new instance.
       env = {...env, ...m.env};
+      viewAuthority = undefined;
       core = undefined;
       scope.postMessage({id, ok: null});
+      return;
+    }
+    if (m.repoCapture !== undefined) {
+      if (reader || typeof m.repoCapture !== 'string') throw new Error('A repo view needs the owning local Core');
+      const view = await localRepoView(m.repoCapture);
+      scope.postMessage({id, ok: view}, view.files.map(f => f.bytes.buffer).filter(b => b instanceof ArrayBuffer));
+      return;
+    }
+    if ('repoRevision' in m) {
+      if (reader) throw new Error('A repo revision needs the owning local Core');
+      scope.postMessage({id, ok: await localRepoRevisionIsCurrent(m.repoRevision)});
       return;
     }
     const answer = reader ? (await read([{name: m.name ?? '', args: m.args}]))[0] : await call(m.name ?? '', m.args);

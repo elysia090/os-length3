@@ -1,7 +1,8 @@
 import {h} from '../../ui/dom.ts';
 import {shownPath} from '../../../repo/issues.ts';
 import {t, tn} from '../../../text/i18n.ts';
-import {inPieces, store, walkRepo, type Change} from '../../../repo/repos.ts';
+import {inPieces} from '../../../api/repo-view.ts';
+import {store, walkRepo, type Change} from '../../../repo/repos.ts';
 import {findInText, nameFirst, nameMatches, type Hit} from '../../../repo/search.ts';
 import {kindColon} from '../kit/todo-list.ts';
 

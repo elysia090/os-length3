@@ -5,6 +5,7 @@
 import {core} from '../api/host.ts';
 import {home, onElsewhere} from '../api/client.ts';
 import shared from './templates.json' with {type: 'json'};
+import {isGitName, unbase64, walkTree, type Entry} from '../api/repo-view.ts';
 
 export interface RepoSummary {
   name: string;
@@ -13,12 +14,6 @@ export interface RepoSummary {
   modified: number;
   /** As the core last counted it (why/repo/measure.rs), so possibly older than now: `list(true)` counts it now. */
   kept: boolean;
-}
-
-export interface Entry {
-  name: string;
-  kind: 'dir' | 'file' | 'link';
-  size: number;
 }
 
 export interface Contents {
@@ -72,16 +67,6 @@ export interface RepoStore {
 interface SharedTemplate { id: string; label: string; dirs: string[]; files: [string, string][] }
 
 
-/**
- * Whether a path part names a repo's .git however it is spelt (core's
- * is_git_name): case, trailing dots and spaces, the short name git~1 and
- * invisible code points do not make it something else.
- */
-export function isGitName(part: string): boolean {
-  const name = part.replace(/[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g, '').toLowerCase().replace(/[. ]+$/, '');
-  return name === '.git' || name === 'git~1';
-}
-
 /** Whether `name` can name a new file or folder, or a renamed one, as core's add does: one plain part, not hidden, not .git. */
 export function plainPart(name: string): boolean {
   return !!name && !name.startsWith('.') && !name.includes('/') && !name.includes('\\') && !isGitName(name);
@@ -112,18 +97,6 @@ class CoreStore implements RepoStore {
   renameRepo(repo: string, to: string, open: string[]) { return core<void>('repo_rename', {repo, to, open}); }
   deleteRepo(repo: string, open: string[]) { return core<void>('repo_delete', {repo, open}); }
   async bytes(repo: string, path: string) { return unbase64(await core<string>('repo_bytes', {repo, path})); }
-}
-
-/**
- * Base64 as bytes: the engine's own where it has it, else each character's code laid into one array (not a
- * function called for each, which took a Prompt's copy of a large file a second).
- */
-export function unbase64(text: string): Uint8Array {
-  const native = Uint8Array as unknown as {fromBase64?: (s: string) => Uint8Array};
-  if (native.fromBase64) return native.fromBase64(text);
-  const s = atob(text), out = new Uint8Array(s.length);
-  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
-  return out;
 }
 
 /** Bytes as base64, a piece at a time (a large file would overflow one call's arguments). */
@@ -329,39 +302,7 @@ export const shownTree = async (repo: string, path: string): Promise<Entry[]> =>
  * are shown (shownTree), its issues left out.
  */
 export async function walkRepo(repo: string, o: {shown?: boolean} = {}): Promise<{path: string; entry: Entry}[]> {
-  const listed = new Map<string, Entry[]>();
-  for (let level = ['']; level.length;) {
-    const lists = await Promise.all(level.map((dir) => (o.shown ? shownTree : store.tree.bind(store))(repo, dir)));
-    level.forEach((dir, k) => listed.set(dir, lists[k]));
-    level = level.flatMap((dir, k) => lists[k].filter((e) => e.kind === 'dir').map((e) => (dir ? `${dir}/${e.name}` : e.name)));
-  }
-  const out: {path: string; entry: Entry}[] = [];
-  const walk = (dir: string) => {
-    for (const entry of listed.get(dir) ?? []) {
-      const path = dir ? `${dir}/${entry.name}` : entry.name;
-      out.push({path, entry});
-      if (entry.kind === 'dir') walk(path);
-    }
-  };
-  walk('');
-  return out;
-}
-
-/**
- * `read` of each of `items`, in their order, in pieces of about `bytes` by `size` (one item at least), each piece
- * read at once: what the core sends in one message stays a few megabytes. Stops between pieces once `enough` of
- * what was read so far.
- */
-export async function inPieces<T, R>(items: T[], size: (item: T) => number, read: (item: T) => Promise<R>, bytes = 4 << 20,
-  enough: (got: R[]) => boolean = () => false): Promise<R[]> {
-  const out: R[] = [];
-  for (let at = 0; at < items.length && !enough(out);) {
-    let end = at, n = 0;
-    while (end < items.length && (end === at || n + size(items[end]) <= bytes)) n += size(items[end++]);
-    out.push(...await Promise.all(items.slice(at, end).map(read)));
-    at = end;
-  }
-  return out;
+  return walkTree(path => o.shown ? shownTree(repo, path) : store.tree(repo, path));
 }
 
 /**
