@@ -26,18 +26,17 @@ static void xmm_frame_store(Buf *b,U32 reg,U32 offset,U32 width){
 static void xmm_from_rax(Buf *b,U32 reg,U32 width){xmm_move(b,0x6e,0xc0|(reg<<3),width);}
 static void xmm_to_rax(Buf *b,U32 reg,U32 width){xmm_move(b,0x7e,0xc0|(reg<<3),width);}
 
-static Var abi_temporary(Build *x,Buf *b,U32 type,int padded){
-    Var temp={.name=pos,.ty=type};
-    if(padded){
-        const U32 alignment=object_alignment(type);
-        temp.offset=reserve_frame(x,layout_align(object_size(type),8u),alignment<8u?8u:alignment,pos);
-    }
-    else{
-        temp.alignment=object_alignment(type);
-        place_object(x,&temp);
-        align_automatic(b,&temp);
-    }
-    return temp;
+/* Register lanes are stored whole, including the final partial lane.
+ * Their private home is distinct from an ABI-visible return object. */
+static U32 reserve_register_lanes(Build *x,U32 type){
+    const U32 alignment=object_alignment(type);
+    return reserve_frame(x,layout_align(object_size(type),8u),alignment<8u?8u:alignment,pos);
+}
+static Var reserve_return_object(Build *x,Buf *b,U32 type){
+    Var object={.name=pos,.ty=type,.alignment=object_alignment(type)};
+    place_object(x,&object);
+    align_automatic(b,&object);
+    return object;
 }
 static void named_call(Buf *b,U32 symbol){
     put(b,0xe8);
@@ -53,20 +52,20 @@ static U32 argument_type(const Signature *sig,U32 i,U32 arg){
 
 static void call_return_value(Build *x,Buf *b,U32 type,const AbiType *shape){
     if(shape->lane[0]==ABI_X87){
-        const Var temp=abi_temporary(x,b,type,0);
+        const Var temp=reserve_return_object(x,b,type);
         automatic_address(b,&temp,2,0);
         op2(b,0xdb,0x3a); /* fstpt [rdx] */
         op3(b,0x48,0x89,0xd0);
     }else if(floating_type(type)){
         xmm_to_rax(b,0,object_bytes(type));
     }else if(record_in_memory(type)&&shape->lane[0]!=ABI_MEMORY){
-        const Var temp=abi_temporary(x,b,type,1);
+        const U32 home=reserve_register_lanes(x,type);
         U32 gp=0,fp=0;
         for(U32 i=0;i<2;i++){
-            if(shape->lane[i]==ABI_INTEGER)frame_store(b,gp++?2:0,temp.offset+8u*i,8);
-            else if(shape->lane[i]==ABI_SSE)xmm_frame_store(b,fp++,temp.offset+8u*i,8);
+            if(shape->lane[i]==ABI_INTEGER)frame_store(b,gp++?2:0,home+8u*i,8);
+            else if(shape->lane[i]==ABI_SSE)xmm_frame_store(b,fp++,home+8u*i,8);
         }
-        frame_address(b,0,temp.offset);
+        frame_address(b,0,home);
     }
 }
 static void sysv_call(Build *x,Buf *b,const N *n,U32 depth){
@@ -91,7 +90,7 @@ static void sysv_call(Build *x,Buf *b,const N *n,U32 depth){
     size+=indirect?8u:0;
     if(size>INT32_MAX-32768){fail(tok[pos].offset,"SysV call packet exceeds target capacity");return;}
     Var buffer={0};
-    if(hidden)buffer=abi_temporary(x,b,n->ty,0);
+    if(hidden)buffer=reserve_return_object(x,b,n->ty);
     const U32 saved=x->sp;
     const U32 words=(U32)size/8u;
     const U32 adjustment=words+((saved+words)&1u);
@@ -175,8 +174,8 @@ static void sysv_return(Build *x,Buf *b,U32 type){
             if(result.lane[i]==ABI_EMPTY)continue;
             /* A tail can end at the last byte of a mapped object. */
             if(bytes<8){
-                const Var temp=abi_temporary(x,b,type,1);
-                const U32 offset=temp.offset+8u*i;
+                const U32 home=reserve_register_lanes(x,type);
+                const U32 offset=home+8u*i;
                 push(x,b,0);push(x,b,1);
                 frame_address(b,2,offset);
                 op4(b,0x48,0x8d,0x41,8u*i);

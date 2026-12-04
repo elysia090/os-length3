@@ -56,15 +56,15 @@ static void next_variadic(Build *x,Buf *b,U32 type){
         if(shape.gp)op3(b,0x83,0x02,8u*shape.gp);
         if(shape.fp)op4(b,0x83,0x42,4,16u*shape.fp);
         if(record_in_memory(type)){
-            const Var temp=abi_temporary(x,b,type,1);
+            const U32 home=reserve_register_lanes(x,type);
             U32 gp=0,fp=0;
             for(U32 lane=0;lane<2;lane++){
                 if(shape.lane[lane]==ABI_EMPTY)continue;
                 const int vector=shape.lane[lane]==ABI_SSE;
                 va_register_address(b,vector,vector?16u*fp++:8u*gp++,1);
-                frame_store(b,0,temp.offset+8u*lane,8);
+                frame_store(b,0,home+8u*lane,8);
             }
-            frame_address(b,0,temp.offset);
+            frame_address(b,0,home);
         }else va_register_address(b,shape.fp!=0,0,0);
         done=jump(b);
         if(gp_overflow)branch_to(b,gp_overflow,b->n);
