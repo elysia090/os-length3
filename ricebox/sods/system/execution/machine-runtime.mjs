@@ -248,6 +248,7 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
   function receiveInput(){
     if(typeof readInput!=='function')return;
     for(let n=0;n<16;++n){const byte=readInput(false);if(byte===null||byte===undefined)return;
+      assert(Number.isInteger(byte)&&byte>=0&&byte<=255,'explicit console byte');
       const accepted=vm.vm_console_receive(port,machineGeneration,inputSequence+1n,byte);
       if(accepted===2)return;assert.equal(accepted,1);++inputSequence;readInput(true);}
   }

@@ -19,7 +19,7 @@ def exact(path, pin):
     return data
 
 
-def make_initramfs(rootfs, pid1):
+def make_initramfs(rootfs, pid1, tty):
     archive = bytearray()
     count = 0
 
@@ -39,6 +39,8 @@ def make_initramfs(rootfs, pid1):
                       "lib/x86_64-linux-gnu", "etc"):
         add(directory, 0o40755)
     add("dev/console", 0o20600, major=5, minor=1)
+    if tty:
+        add("dev/ttyS0", 0o20600, major=4, minor=64)
     add("init", 0o100755, pid1)
     files = [
         ("etc/debian_version", "etc/debian_version",
@@ -70,6 +72,7 @@ def main():
     parser.add_argument("emitter", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--amd64-cc", default="cc")
+    parser.add_argument("--tty", action="store_true")
     args = parser.parse_args()
 
     kernel = exact(args.kernel, "14159c607ad9762133db41e479dafecde1d6a5fe715a8d65d292a3262e4b6bed")
@@ -88,12 +91,14 @@ def main():
     out.mkdir()
     with tempfile.TemporaryDirectory(dir=out) as work:
         pid1 = Path(work) / "pid1"
-        subprocess.run([args.amd64_cc, "-static", "-O2", "-Wl,--build-id=none", str(Path(__file__).with_name(
-            "debian-user.c")), "-o", str(pid1)], check=True)
+        flags = ["-DSODS_TEST_INTERACTIVE"] if args.tty else []
+        subprocess.run([args.amd64_cc, "-static", "-O2", "-Wl,--build-id=none",
+                        *flags, str(Path(__file__).with_name("debian-user.c")),
+                        "-o", str(pid1)], check=True)
         data = pid1.read_bytes()
         if data[:6] != b"\x7fELF\x02\x01" or data[18:20] != b"\x3e\x00":
             raise ValueError("Test PID1 must be a static amd64 ELF")
-        initramfs = make_initramfs(args.rootfs, data)
+        initramfs = make_initramfs(args.rootfs, data, args.tty)
     sentinel.write_text("This path is not part of the guest boot authority\n")
 
     objects = {"system": None}

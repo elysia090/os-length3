@@ -1,5 +1,5 @@
 // node replay.mjs RELEASE_DIRECTORY [CHROME] [--chrome-no-sandbox]
-//                [--stock-relocation=PIN | --stock-userspace=PIN] [--chrome-only]
+//                [--stock-relocation=PIN | --stock-userspace=PIN | --stock-tty=PIN] [--chrome-only]
 import {spawn} from 'node:child_process';
 import {createReadStream} from 'node:fs';
 import {stat} from 'node:fs/promises';
@@ -10,16 +10,16 @@ import {witness} from './witness.mjs';
 
 const args = process.argv.slice(2), flags = args.filter(arg => arg.startsWith('--'));
 const [release, chrome, ...extra] = args.filter(arg => !arg.startsWith('--'));
-const stockFlag = /^--stock-(relocation|userspace)=([a-f0-9]{64})$/;
+const stockFlag = /^--stock-(relocation|userspace|tty)=([a-f0-9]{64})$/;
 const profiles = flags.map(flag => flag.match(stockFlag)).filter(Boolean);
 const chromeOnly = flags.includes('--chrome-only');
 if (!release || extra.length || profiles.length > 1 || (chromeOnly && !chrome) ||
     new Set(flags).size !== flags.length || flags.some(flag =>
       !stockFlag.test(flag) && !['--chrome-no-sandbox', '--chrome-only'].includes(flag)))
-  throw new Error('Usage: node replay.mjs RELEASE_DIRECTORY [CHROME] [--chrome-no-sandbox] [--stock-relocation=PIN | --stock-userspace=PIN] [--chrome-only]');
+  throw new Error('Usage: node replay.mjs RELEASE_DIRECTORY [CHROME] [--chrome-no-sandbox] [--stock-relocation=PIN | --stock-userspace=PIN | --stock-tty=PIN] [--chrome-only]');
 const mode = profiles[0]?.[1];
 const options = mode ?
-  {stock: mode === 'relocation', userspace: mode === 'userspace', releasePin: profiles[0][2]} : {};
+  {stock: mode === 'relocation', userspace: mode !== 'relocation', tty: mode === 'tty', releasePin: profiles[0][2]} : {};
 const bootFiles = new Set(['release.json', 'kernel.object', 'initramfs.object', 'system.object', 'vm.object', 'compiler.object']);
 const runtimeFiles = /^[a-z-]+(?:\/[a-z-]+)?\.mjs$/;
 const served = [];

@@ -104,3 +104,19 @@ extents are rejected before loading VM code.
 This is a cold, noninteractive userspace witness for the pinned Debian
 profile, with a serial console and initramfs. It is not a whole-disk,
 Prompt/Muk integration, interactive TTY or performance acceptance test.
+
+## Bidirectional serial terminal
+
+The same entry can borrow a caller-owned byte queue. Its readConsoleByte
+callback peeks on false and consumes only after a true notification from
+the C UART owner; null or undefined means no pending byte. Sods does not
+read a host terminal, choose shell arguments, or recognize prompts.
+
+To reproduce the interactive test, stage the same inputs with
+stage-debian.py --tty, then select --stock-tty=PIN in replay.mjs. The
+fixture starts Debian's real dash -i as the foreground controlling
+process of /dev/ttyS0. The test waits for the actual prompt and only
+then creates an unpredictable command challenge. Both hosts must
+consume every transmitted byte, print the challenge response, and
+return the observed shell exit status of 37. This does not test
+terminal UI, resize, signal forwarding or durable workspace.

@@ -6,8 +6,10 @@ import {runMachine} from './execution/machine-runtime.mjs';
 import {waitForClock} from './execution/idle-clock.mjs';
 
 export async function runLinux(releaseUrl, releaseSha256, {
-  signal, onConsole = () => {}, shouldClose = () => false,
+  signal, onConsole = () => {}, readConsoleByte, shouldClose = () => false,
 } = {}) {
+  if (readConsoleByte !== undefined && typeof readConsoleByte !== 'function')
+    throw new TypeError('Console input must be an explicit byte source');
   const artifact = await openArtifact(releaseUrl, releaseSha256, signal);
   try {
     const m = artifact.manifest, o = m.objects;
@@ -35,7 +37,8 @@ export async function runLinux(releaseUrl, releaseSha256, {
       immutableImage: o.system ? {address: '0x30000000', bytes: o.system.bytes} : undefined,
       bootEntropy: crypto.getRandomValues(new Uint8Array(64)),
       idleWait: event => waitForClock({...event, signal}),
-      onConsole, shouldClose: () => Boolean(signal?.aborted) || shouldClose(),
+      // A byte remains at the source until the C UART accepts it.
+      onConsole, readInput: readConsoleByte, shouldClose: () => Boolean(signal?.aborted) || shouldClose(),
     });
   } finally {
     artifact.close();
