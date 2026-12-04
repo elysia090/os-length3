@@ -69,6 +69,19 @@ Pass `SYSV_CALL_ARTIFACTS="$out/sysv-calls"` to the Chrome compile
 pipeline to compare the Worker objects and run the same link plans
 with its output.
 
+The call-arity gate compiles generated definitions and call sites through
+127 arguments, links GCC and Cozaic in both directions, and verifies
+out-of-limit diagnostics without replacing the previous object or depfile.
+
+```sh
+python3 ricebox/cozaic/test/abi/call-arity.py \
+  --compiler "$out/bin/cozaic" --results "$out/call-arity"
+```
+
+Pass the generated `*-caller.c` and `*-definition.c` files to
+`chrome-elf-abi.cjs`, then pass its output via `--objects` to run
+the same mixed-object checks with the Worker artifacts.
+
 ### Hosted release closure
 
 `hosted-release.py` verifies the Distribution zlib archive's SHA-256,
@@ -97,9 +110,9 @@ clients and the inih verifier, and compares their output.
 The hosted release tests cover the bounded profile. Further C17
 work includes the translation limits in section 5.2.4.1, the
 remaining translation phases and library surface, and documented
-conditional features. Cozaic accepts 16 function arguments and
-eight named macro parameters. The C17 translation-limit test values
-are 127 for each. `_Atomic` and `_Complex` remain reserved.
+conditional features. Cozaic verifies 127 parameters and arguments
+in one function definition and call. Its eight named macro parameters
+remain below the C17 translation-limit test value of 127. `_Atomic` and `_Complex` remain reserved.
 Distribution supplies the pinned sysroot, CRT and libraries. The
 selected runtime only executes linked artifacts.
 [WG14 C17 ballot draft, sections 4 and 5.2.4.1](https://bolha.dev/blau_araujo/cblc/raw/commit/2bbee7c9ff6fcc10018015f100f5f27e24c0508b/c17/iso-iec-9899-2017.pdf)

@@ -1,1 +1,0 @@
-unsigned too_many(unsigned x0, unsigned x1, unsigned x2, unsigned x3, unsigned x4, unsigned x5, unsigned x6, unsigned x7, unsigned x8, unsigned x9, unsigned x10, unsigned x11, unsigned x12, unsigned x13, unsigned x14, unsigned x15, unsigned x16) { return x16; }

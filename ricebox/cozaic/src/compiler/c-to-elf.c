@@ -22,8 +22,9 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
 #define LIM_ENUM 384u
 #define LIM_ENUM_TYPES 64u
 #define ENUM_BUCKETS 512u
-#define LIM_LOCAL 96u
-#define LIM_ARGS 16u
+#define LIM_ARGS 127u
+#define LIM_BODY_BINDINGS 96u
+#define LIM_LOCAL (LIM_ARGS+LIM_BODY_BINDINGS)
 #define LIM_DEPTH 96u
 /* Parentheses require both an expression and a unary parser frame. */
 #define EXPRESSION_PARSE_DEPTH (2u*LIM_DEPTH)
@@ -460,7 +461,7 @@ enum { DERIVED_BASE=TY_DERIVED, DERIVED_CAP=1024, DERIVED_BUCKETS=2048,
        RECORD_BASE=SIGNATURE_BASE+SIGNATURE_CAP };
 typedef struct { U64 extent; U16 element,bucket; } DerivedType; /* zero extent denotes a pointer */
 enum SignatureStyle { SIG_PROTOTYPE, SIG_UNPROTOTYPED, SIG_VARIADIC };
-typedef struct { U16 result,count,bucket,params[LIM_ARGS]; U8 style,abi_plan; } Signature;
+typedef struct { U16 result,count,bucket,first_param; U8 style,abi_plan; } Signature;
 _Static_assert((unsigned)(RECORD_BASE+LIM_RECORDS)<QUAL_CONST,"type identities fit qualified rows");
 #define ARRAY_UNSIZED (~0ull)
 #define ARRAY_RUNTIME (1ull<<63)
@@ -472,6 +473,13 @@ static U32 nruntime_extents,nprototype_extents,nextent_groups;
 static int capture_parameters;
 static DerivedType derived[DERIVED_CAP];
 static Signature signatures[SIGNATURE_CAP];
+/* Each interned signature owns only its actual parameter types. */
+static U16 signature_parameters[SIGNATURE_CAP*LIM_ARGS];
+static U32 nsignature_parameters;
+_Static_assert(SIGNATURE_CAP*LIM_ARGS<=UINT16_MAX,"signature parameter offsets fit one halfword");
+static const U16 *signature_params(const Signature *sig){
+    return signature_parameters+sig->first_param;
+}
 static U16 derived_buckets[DERIVED_BUCKETS],signature_buckets[SIGNATURE_BUCKETS];
 static U32 nderived,nsignatures;
 static int agg(U32 type){return type-RECORD_BASE<LIM_RECORDS;}
@@ -516,8 +524,9 @@ static U32 signature_type(U32 result,const U32 *params,U32 count,U32 style){
         if(i>=nsignatures||signatures[i].bucket!=bucket)break;
         const Signature *sig=signatures+i;
         if(sig->result==result&&sig->count==count&&sig->style==style){
+            const U16 *existing=signature_params(sig);
             U32 j=0;
-            while(j<count&&params[j]==sig->params[j])++j;
+            while(j<count&&params[j]==existing[j])++j;
             if(j==count)return SIGNATURE_BASE+i;
         }
         bucket=(bucket+1u)&(SIGNATURE_BUCKETS-1u);
@@ -526,9 +535,10 @@ static U32 signature_type(U32 result,const U32 *params,U32 count,U32 style){
     Signature *sig=signatures+nsignatures;
     sig->result=(U16)result;sig->count=(U16)count;
     sig->style=(U8)style;sig->bucket=(U16)bucket;
+    sig->first_param=(U16)nsignature_parameters;
     sig->abi_plan=(U8)(style==SIG_VARIADIC||needs_abi_plan(result));
     for(U32 i=0;i<count;i++){
-        sig->params[i]=(U16)params[i];
+        signature_parameters[nsignature_parameters++]=(U16)params[i];
         sig->abi_plan|=(U8)needs_abi_plan(params[i]);
     }
     signature_buckets[bucket]=(U16)(nsignatures+1u);
@@ -595,12 +605,14 @@ static int compatible_type(U32 a,U32 b){
         if((l->style==SIG_VARIADIC)!=(r->style==SIG_VARIADIC))return 0;
         if(l->style==SIG_UNPROTOTYPED||r->style==SIG_UNPROTOTYPED){
             const Signature *prototype=l->style==SIG_UNPROTOTYPED?r:l;
+            const U16 *params=signature_params(prototype);
             for(U32 i=0;i<prototype->count;i++)
-                if(narrow_integer(prototype->params[i])||prototype->params[i]==TY_FLOAT)return 0;
+                if(narrow_integer(params[i])||params[i]==TY_FLOAT)return 0;
             return 1;
         }
         if(l->count!=r->count)return 0;
-        for(U32 i=0;i<l->count;i++)if(!compatible_type(l->params[i],r->params[i]))return 0;
+        const U16 *left=signature_params(l),*right=signature_params(r);
+        for(U32 i=0;i<l->count;i++)if(!compatible_type(left[i],right[i]))return 0;
         return 1;
     }
     return !(enum_type(a)&&enum_type(b))&&representation(a)==representation(b);
@@ -620,11 +632,12 @@ static U32 composite_type(U32 a,U32 b){
     }
     if(function_type(a)){
         const Signature *left=signatures+a-SIGNATURE_BASE,*right=signatures+b-SIGNATURE_BASE;
-        U32 params[LIM_ARGS];
         const Signature *prototype=left->style==SIG_UNPROTOTYPED?right:left;
+        const U16 *lp=signature_params(left),*rp=signature_params(right);
+        U32 params[prototype->count?prototype->count:1u];
         for(U32 i=0;i<prototype->count;i++)
-            params[i]=left->style==SIG_UNPROTOTYPED||right->style==SIG_UNPROTOTYPED?prototype->params[i]:
-                      composite_type(left->params[i],right->params[i]);
+            params[i]=left->style==SIG_UNPROTOTYPED?rp[i]:right->style==SIG_UNPROTOTYPED?lp[i]:
+                      composite_type(lp[i],rp[i]);
         return signature_type(composite_type(left->result,right->result),params,prototype->count,
                               prototype->style)|qualifiers;
     }
@@ -999,7 +1012,7 @@ static U32 declarator(Build *x,U32 base,enum NameRequirement requirement,U32 *na
             if(array_type(plain)||function_type(plain)){
                 fail(tok[pos].offset,"function cannot return an array or function");break;
             }
-            U32 params[LIM_ARGS];
+            U32 params[part->count?part->count:1u];
             for(U32 j=0;j<part->count;j++){
                 const DeclParameter *p=decl_parameters+part->detail+j;
                 if(formals&&i==part_start)formals[j]=*p;
@@ -1047,9 +1060,20 @@ static int validate_alignment(U32 type,U32 requested,U32 site){
 }
 
 enum { FN_DECL_ONLY, FN_PUBLIC_DEF, FN_LOCAL_DEF, FN_INLINE_DEF };
-enum { OBJECT_REGISTER=1u<<16 };
+enum { OBJECT_REGISTER=1u<<16, FORMAL_REGISTER=1u<<12 };
+typedef struct { U16 name,type; } Formal;
+_Static_assert(RECORD_BASE+LIM_RECORDS<FORMAL_REGISTER&&(unsigned)FORMAL_REGISTER<QUAL_CONST&&
+               LIM_TOKENS<=UINT16_MAX,"qualified formal and its name fit halfwords");
+/* Every named formal consumes distinct type, name and delimiter tokens.
+ * Keep one compact row per actual definition parameter, not per slot. */
+static Formal formals[LIM_TOKENS/3u];
+static U32 nformals;
+static U32 formal_object(const Formal *formal){
+    const U32 bits=formal->type;
+    return (bits&~FORMAL_REGISTER)|(bits&FORMAL_REGISTER?OBJECT_REGISTER:0);
+}
 typedef struct {
-    U32 name,nparam,param[LIM_ARGS],pty[LIM_ARGS],ty,begin,end,definition;
+    U32 name,nparam,first_param,ty,begin,end,definition;
     U32 start,code_end,used,signature,first_file_decl,first_prototype,unprototyped;
     U32 declarator_at,result_base;
     int internal;
@@ -1294,13 +1318,14 @@ static void function_decl(U32 name,U32 type,const DeclParameter *params,int loca
         fail(tok[name].offset,"invalid or conflicting function declaration");return;
     }
     if(main_name(name)){
+        const U16 *types=signature_params(sig);
         if(local){fail(tok[name].offset,"static inline main is outside subset");return;}
         if(narrow_integer(ty)){fail(tok[name].offset,narrow_main);return;}
         if(ty!=TY_INT){fail(tok[name].offset,"main requires an int return type");return;}
         for(U32 i=0;i<n;i++){
-            const U32 formal=sig->params[i];
+            const U32 formal=types[i];
             if(narrow_integer(formal)){fail(tok[name].offset,narrow_main);return;}
-            if(pointer_type(formal)&&!(i==1&&n==2&&sig->params[0]==TY_INT&&
+            if(pointer_type(formal)&&!(i==1&&n==2&&types[0]==TY_INT&&
                pointer_type(pointed_type(formal))&&pointed_type(pointed_type(formal))==TY_CHAR)){
                 fail(tok[name].offset,"main supports char ** as its second parameter");return;
             }
@@ -1320,15 +1345,16 @@ static void function_decl(U32 name,U32 type,const DeclParameter *params,int loca
     if(sig->style==SIG_UNPROTOTYPED&&signatures[f->signature-SIGNATURE_BASE].count){
         fail(tok[name].offset,"conflicting function declaration");return;
     }
-    f->nparam=n;
+    f->nparam=n;f->first_param=nformals;
+    if(n>sizeof formals/sizeof *formals-nformals){fail(tok[name].offset,"too many function formals");return;}
     for(U32 i=0;i<n;i++){
         if(!params[i].name){fail(tok[pos].offset,"parameter of a definition needs a name");return;}
         const U32 param=unqualified(params[i].type);
         if(agg(param)&&!complete_record(param,params[i].name)){
             fail(tok[params[i].name].offset,"definition requires a complete argument type");return;
         }
-        f->param[i]=params[i].name;
-        f->pty[i]=params[i].type|(params[i].register_object?OBJECT_REGISTER:0);
+        formals[nformals++]=(Formal){(U16)params[i].name,
+                                   (U16)(params[i].type|(params[i].register_object?FORMAL_REGISTER:0))};
     }
     f->declarator_at=declarator_at;
     f->result_base=result_base;
@@ -1348,7 +1374,7 @@ static U32 declarations(void){
     U32 nlocal=0;
     /* An index is live only while its type row points to that bucket.
      * Reset the dense counts, as for the enumerator table. */
-    nderived=nsignatures=ndecl_parts=ndecl_parameters=decl_depth=0;
+    nderived=nsignatures=nsignature_parameters=ndecl_parts=ndecl_parameters=decl_depth=nformals=0;
     reset_static_initializers();
     function_names.count=data_names.count=0;
     function_names.bucket_mask=2u*function_limit-1u;
@@ -1505,7 +1531,7 @@ static U32 visible_alias(Build *x,U32 use){
     return x->v[slot].mode==VAR_TYPEDEF?x->v[slot].ty:NO_TYPE;
 }
 static int bind_local(Build*x,U32 name,U32 base){
-    if(x->vn>=LIM_LOCAL){fail(tok[name].offset,"too many live variables");return 0;}
+    if(x->vn>=x->f->nparam+LIM_BODY_BINDINGS){fail(tok[name].offset,"too many live variables");return 0;}
     if(base<x->vn&&varno(x,name)>=(int)base){
         fail(tok[name].offset,"duplicate variable");return 0;
     }
@@ -1839,6 +1865,7 @@ static U32 copy_arguments(Build*x,U32 name){
 }
 static U32 call_arguments(Build *x,U32 site,U32 kind,U32 target,U32 type,int visible){
     const Signature *sig=signatures+type-SIGNATURE_BASE;
+    const U16 *params=signature_params(sig);
     U32 first=0,last=0,count=0;
     U32 plan=sig->abi_plan?CALL_ABI_PLAN:0;
     if(agg(sig->result)&&!complete_record(sig->result,site)){
@@ -1847,7 +1874,7 @@ static U32 call_arguments(Build *x,U32 site,U32 kind,U32 target,U32 type,int vis
     if(!take(')')){
         do{
             if(count==LIM_ARGS){fail(tok[site].offset,"too many call arguments");break;}
-            const U32 formal=count<sig->count?sig->params[count]:NO_TYPE;
+            const U32 formal=count<sig->count?params[count]:NO_TYPE;
             const U32 arg=expression_in(x,1,visible?formal:NO_TYPE);
             if(formal!=NO_TYPE)matches_argument(arg,formal,visible,site);
             else if(sig->style!=SIG_PROTOTYPE&&!agg(ast[arg].ty))(void)scalar_value(arg);
@@ -2884,10 +2911,8 @@ static void accumulator_load(Buf*b,U32 operand,U32 width,int sign){
     if(width==8u||sign)put(b,0x48);
     op2(b,sign?0x63:0x8b,operand);
 }
-/* Parameter homes come first. The signed short displacement
- * bound applies only to the already checked parameter slots.
- * LOWER-BOUND.md, Sequenced for updates and borrowed steps. */
-_Static_assert(LIM_ARGS*8u<=128u,"parameter homes fit a signed byte displacement");
+/* A home beyond the sign-extended disp8 range uses disp32. */
+static int compact_frame_home(U32 disp){return disp>=0u-128u;}
 static void frame_store(Buf*b,U32 r,U32 disp,U32 width){
     scalar_store(b,r,0x85,width);le32(b,disp);
 }
@@ -3128,6 +3153,7 @@ static void call(Build*x,Buf*b,const N*n,U32 depth){
     const int home=callee&&callee->kind==A_VAR&&x->v[callee->value].mode==VAR_OBJECT;
     const Signature *sig=signatures+n->ast3-SIGNATURE_BASE;
     const int unprototyped=sig->style==SIG_UNPROTOTYPED;
+    const U16 *params=signature_params(sig);
     const U32 saved=x->sp;
     if(indirect&&!home){
         emit(x,b,n->value,depth+1);
@@ -3139,22 +3165,25 @@ static void call(Build*x,Buf*b,const N*n,U32 depth){
     call_stack(x,b,n->narg+pad,1);
     U32 arg=n->ast2;
     for(U32 i=0;i<n->narg;i++,arg=ast[arg].next_argument){
-        U32 type=unprototyped?value_type(arg):sig->params[i];
+        U32 type=unprototyped?value_type(arg):params[i];
         if(unprototyped&&value_integer(type))type=promote(type);
         emit_as(x,b,arg,type,depth+1,0);
-        if(i==0)op4(b,0x48,0x89,0x04,0x24);  /* mov [rsp],rax */
-        else{op4(b,0x48,0x89,0x44,0x24);put(b,8u*i);}
+        const U32 offset=8u*i;
+        if(!offset)op4(b,0x48,0x89,0x04,0x24);  /* mov [rsp],rax */
+        else if(offset<=127u){op4(b,0x48,0x89,0x44,0x24);put(b,offset);}
+        else stack_store(b,offset,8);
     }
     for(U32 i=0;i<in_reg;i++)pop(x,b,abi_reg(i));
     if(unprototyped)op2(b,0x31,0xc0); /* This call packet contains only integer registers. */
     if(home){
         const U32 offset=x->v[callee->value].offset;
-        if(offset>=0u-128u)op3(b,0xff,0x55,offset);
+        if(compact_frame_home(offset))op3(b,0xff,0x55,offset);
         else{op2(b,0xff,0x95);le32(b,offset);}
     }else if(indirect){
         const U32 offset=8u*(on_stack+pad);
-        if(offset)op4(b,0xff,0x54,0x24,offset);
-        else op3(b,0xff,0x14,0x24);
+        if(!offset)op3(b,0xff,0x14,0x24);
+        else if(offset<=127u)op4(b,0xff,0x54,0x24,offset);
+        else{op3(b,0xff,0x94,0x24);le32(b,offset);}
     }else named_call(b,n->value);
     call_stack(x,b,on_stack+pad+(indirect&&!home),0);
     if(x->sp!=saved)fail(0,"incorrect outgoing call frame");
@@ -3292,8 +3321,9 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         return;
     case A_DEREF:
         if(n->ty==TY_CHAR&&ast[a].kind==A_VAR&&plain_char_param(x,ast[a].value)){
-            /* The existing compact formal home supplies one signed byte. */
-            op4(b,0x48,0x8b,0x45,x->v[ast[a].value].offset);
+            const U32 disp=x->v[ast[a].value].offset;
+            if(compact_frame_home(disp))op4(b,0x48,0x8b,0x45,disp);
+            else frame_load(b,disp,8,0);
         }else emit(x,b,a,depth+1);
         if(n->ty!=TY_VOID&&!address_value(n->ty)&&!function_type(n->ty))
             accumulator_load(b,0x00,object_bytes(n->ty),narrow_integer(n->ty)&&!unsigned_integer(n->ty));
@@ -3791,7 +3821,7 @@ static BranchTest condition(Build*x,Buf*b,U32 context){
 }
 static U32 skip_nonnull_home(Build*x,Buf*b,U32 slot){
     const U32 disp=x->v[slot].offset;
-    const int compact=disp>=0u-128u;
+    const int compact=compact_frame_home(disp);
     /* Compare the full initialized home, not the pointee. Only
      * nonnull takes the false edge of the branch-only negation. */
     op3(b,0x48,0x83,compact?0x7d:0xbd);
@@ -3801,11 +3831,10 @@ static U32 skip_nonnull_home(Build*x,Buf*b,U32 slot){
 }
 static void emit_byte_step(Build*x,Buf*b,U32 slot,U32 stride){
     const U32 disp=x->v[slot].offset;
-    /* One full home RMW; a formal INC is always compact, but the
-     * discarded scalar home may be deeper. Branches set their flags.
+    /* Both formal and local homes use one RMW at their true offset.
      * LOWER-BOUND.md, Discarded unsigned-long increment. */
     const int increment=!stride||stride==STEP_ULONG_INC;
-    const int compact=!stride||disp>=0u-128u;
+    const int compact=compact_frame_home(disp);
     op3(b,0x48,increment?0xff:0x83,compact?0x45:0x85);
     if(compact)put(b,disp);else le32(b,disp);
     if(!increment)put(b,stride);
@@ -4002,9 +4031,10 @@ static void body(Fn*f){
         if(sig->style==SIG_VARIADIC)
             save_variadic_registers(&x,b);
     }else for(U32 i=0;i<f->nparam;i++){
-        const U32 ty=unqualified(f->pty[i])&~OBJECT_REGISTER;
+        const Formal *formal=formals+f->first_param+i;
+        const U32 object=formal_object(formal),ty=object&~(QUALIFIERS|OBJECT_REGISTER);
         /* The declarator already validated the type and unique formal name. */
-        const U32 v=bind_automatic(&x,f->param[i],ty,f->pty[i]&(QUALIFIERS|OBJECT_REGISTER),0);
+        const U32 v=bind_automatic(&x,formal->name,ty,object&(QUALIFIERS|OBJECT_REGISTER),0);
         if(errmsg)return;
         const U32 width=object_bytes(ty);
         if(i<ABI_GP_ARGS)frame_store(b,abi_reg(i),x.v[v].offset,width);
@@ -4017,7 +4047,7 @@ static void body(Fn*f){
         const U32 body_at=pos;
         pos=f->declarator_at;capture_parameters=1;reset_expression();
         U32 name;
-        DeclParameter parameters[LIM_ARGS];
+        DeclParameter parameters[f->nparam?f->nparam:1u];
         const U32 type=declarator(&x,f->result_base,DECL_NEEDS_NAME,&name,parameters);
         capture_parameters=0;pos=body_at;
         if(errmsg||!function_type(type))return;

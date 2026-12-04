@@ -43,8 +43,8 @@ static void named_call(Buf *b,U32 symbol){
     emit_ref(b,symbol,fn[symbol].definition==FN_LOCAL_DEF?REF_LOCAL_CALL:REL_PLT32);
     fn[symbol].used=1;
 }
-static U32 argument_type(const Signature *sig,U32 i,U32 arg){
-    if(i<sig->count)return sig->params[i];
+static U32 argument_type(U32 formal,U32 arg){
+    if(formal!=NO_TYPE)return formal;
     const U32 type=value_type(arg);
     if(type==TY_FLOAT)return TY_DOUBLE;
     return value_integer(type)?promote(type):type;
@@ -74,11 +74,15 @@ static void sysv_call(Build *x,Buf *b,const N *n,U32 depth){
     const int hidden=result.lane[0]==ABI_MEMORY;
     const int indirect=n->kind==A_INDIRECT_CALL;
     AbiArguments state={.gp_used=(U32)hidden,.stack_alignment=16};
-    AbiArgument args[LIM_ARGS];
-    U16 types[LIM_ARGS];
+    /* Active packets reserve only their syntactic argument nodes, not
+     * the maximum for every nested call. Each belongs to a distinct AST edge. */
+    const U32 slots=n->narg?n->narg:1u;
+    AbiArgument args[slots];
+    U16 types[slots];
+    const U16 *params=signature_params(sig);
     U32 arg=n->ast2;
     for(U32 i=0;i<n->narg;i++,arg=ast[arg].next_argument){
-        types[i]=(U16)argument_type(sig,i,arg);
+        types[i]=(U16)argument_type(i<sig->count?params[i]:NO_TYPE,arg);
         args[i]=assign_argument(&state,types[i]);
     }
     if(errmsg)return;
@@ -141,9 +145,10 @@ static AbiArguments sysv_formals(Build *x,Buf *b){
         frame_store(b,7,x->return_buffer,8);
     }
     for(U32 i=0;i<f->nparam&&!errmsg;i++){
-        const U32 flags=f->pty[i]&(QUALIFIERS|OBJECT_REGISTER),type=f->pty[i]&~(QUALIFIERS|OBJECT_REGISTER);
+        const Formal *formal=formals+f->first_param+i;
+        const U32 object=formal_object(formal),flags=object&(QUALIFIERS|OBJECT_REGISTER),type=object&~(QUALIFIERS|OBJECT_REGISTER);
         const AbiArgument arg=assign_argument(&state,type);
-        const U32 name=f->param[i],slot=x->vn++;
+        const U32 name=formal->name,slot=x->vn++;
         const int record=agg(type);
         const U32 home=arg.on_stack?16u+arg.offset:
             reserve_frame(x,record?layout_align(arg.type.width,8u):arg.type.width,

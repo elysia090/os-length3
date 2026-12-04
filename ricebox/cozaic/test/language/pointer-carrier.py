@@ -159,7 +159,7 @@ assert actual['header']!=actual['edited']
 admit('old-lane',{'unit.c':erase(source)})
 assert actual['old-lane']==actual['original']
 
-# Existing maximum arity, including R9, stack slots 7/8 and last slot 16.
+# Existing hot ABI shape, including R9, stack slots 7/8 and slot 16.
 names=[f'p{i}' for i in range(16)]
 params=', '.join('const char *'+n for n in names)
 types=','.join(['const char *']*16)
@@ -332,8 +332,8 @@ new=[
  ('discard',body_of('(p)@;'),discard),
  ('discard-init',body_of('for(p@;;)break;'),discard),
  ('discard-update',body_of('for(;;p@)break;'),discard),
- ('parameter-cap','void f('+params+',@const char *last);','too many parameters'),
- ('argument-cap','void g('+types+');'+body_of('@g('+','.join(['p']*17)+');'),'too many call arguments'),
+ ('parameter-cap','void f('+','.join(f'const char *p{i}' for i in range(127))+',@const char *last);','too many parameters'),
+ ('argument-cap','void g(const char *,...);'+body_of('@g('+','.join(['p']*128)+');'),'too many call arguments'),
 ]
 def rejected(name,marked,reason,*,compiler=cli,exact_old=None,ref_reject=False):
     assert marked.count('@')==1
@@ -384,7 +384,7 @@ for name,marked,reason in unchanged+new:
         continue
     crossing=name=='unsigned-char'
     files,row=rejected(name,marked,reason,compiler=mutable_old if crossing else cli,
-                       exact_old=old if (name,marked,reason) in unchanged else None,
+                       exact_old=old if (name,marked,reason) in unchanged and not name.endswith('-cap') else None,
                        ref_reject=name.startswith('prototype-'))
     if crossing:
         # Same archived CRLF bytes, not removal of the historical check.

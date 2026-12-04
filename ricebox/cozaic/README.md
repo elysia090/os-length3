@@ -152,7 +152,7 @@ tentative definitions. Integer constants with file scope
 use read-only storage when declared `const`; internal and external
 definitions retain their ELF binding.
 
-Fixed-arity SysV calls admit up to sixteen arguments in the
+Fixed-arity SysV calls admit up to 127 arguments in the
 existing register and stack slots. Incoming narrow carrier values
 are read at their declared width. Consuming a narrow return as
 an integer value extends the declared byte or halfword.
@@ -195,7 +195,7 @@ and UTF-32 and wide strings use target dwords. Adjacent spellings
 concatenate before the terminal zero, including when an unprefixed
 piece joins a wide string. String objects have static duration.
 
-Direct and indirect calls use the AMD64 System V ABI with up to sixteen
+Direct and indirect calls use the AMD64 System V ABI with up to 127
 arguments. Integers and pointers use general registers. Real
 `float` and `double` use SSE registers, and `long double` uses the
 target's 80-bit format and x87 return register. Decimal and hexadecimal
