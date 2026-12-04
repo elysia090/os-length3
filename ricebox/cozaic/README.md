@@ -75,12 +75,12 @@ out="$(mktemp -d)"
 WASI_SDK=/path/to/wasi-sdk sh ricebox/cozaic/build.sh "$out/bin"
 PYTHONDONTWRITEBYTECODE=1 python3 ricebox/cozaic/test/abi/run.py \
   --cozaic "$out/bin/cozaic" --header --report "$out/abi"
-python3 ricebox/cozaic/test/cli/test_cli.py --core ricebox/cozaic/src/compiler.c
+python3 ricebox/cozaic/test/cli/test_cli.py --core ricebox/cozaic/src/c_x86_64_elf.c
 sh ricebox/cozaic/test/abi/stack/run.sh "$out/bin/cozaic"
 sh ricebox/cozaic/test/abi/pair/run.sh "$out/bin/cozaic"
 python3 ricebox/cozaic/test/abi/data/run.py --compiler "$out/bin/cozaic"
 COZAIC_WASM="$out/bin/cozaic.wasm" COZAIC_CLI="$out/bin/cozaic" OUT_DIR="$out/chrome" \
-  node ricebox/cozaic/test/browser/prove.cjs ricebox/cozaic/test/abi/fixture/core.c \
+  node ricebox/cozaic/test/browser/chrome_elf_abi.cjs ricebox/cozaic/test/abi/fixture/core.c \
   ricebox/cozaic/test/abi/fixture/peer.c ricebox/cozaic/test/abi/stack/stack.c \
   ricebox/cozaic/test/abi/data/consume.c ricebox/cozaic/test/abi/data/define.c \
   ricebox/cozaic/test/abi/pair/aggregate.c
@@ -89,7 +89,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 ricebox/cozaic/test/abi/link_objects.py \
 sh ricebox/cozaic/test/abi/stack/run.sh "$out/chrome/stack.o"
 sh ricebox/cozaic/test/abi/pair/run.sh "$out/chrome/aggregate.o"
 python3 ricebox/cozaic/test/abi/data/run.py --objects "$out/chrome"
-python3 ricebox/cozaic/test/headers/make.py \
+python3 ricebox/cozaic/test/headers/make_dependency_rebuilds.py \
   --compiler "$out/bin/cozaic" --results "$out/headers-native"
 python3 ricebox/cozaic/test/headers/compile_defines.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
@@ -101,10 +101,10 @@ python3 ricebox/cozaic/test/headers/literal_file.py \
 python3 ricebox/cozaic/test/headers/undef.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --errno-results "$out/errno"
-python3 ricebox/cozaic/test/headers/guards.py \
+python3 ricebox/cozaic/test/headers/include_guards.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --results "$out/compat"
-python3 ricebox/cozaic/test/headers/conditions.py \
+python3 ricebox/cozaic/test/headers/pp_conditions.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
 python3 ricebox/cozaic/test/headers/conditional_joins.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-join/cozaic \
@@ -124,7 +124,7 @@ python3 ricebox/cozaic/test/headers/grouped_objects.py \
   --format-baseline /path/to/pre-quoted-tails/cozaic \
   --tokenizer /path/to/clang --reference-root /path/to/unpacked/ricebox/root \
   --results "$out/source-groups"
-python3 ricebox/cozaic/test/headers/macros.py \
+python3 ricebox/cozaic/test/headers/pp_macro_regression.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root \
   --header /path/to/unpacked/ricebox/root/usr/include/linux/iso_fs.h \
   --ftp-results "$out/ftp" --cpio-results "$out/cpio"
@@ -142,7 +142,7 @@ python3 ricebox/cozaic/test/headers/source_phases.py \
 python3 ricebox/cozaic/test/headers/object_replacements.py \
   --compiler "$out/bin/cozaic" --baseline /path/to/pre-object-lists/cozaic \
   --reference-root /path/to/unpacked/ricebox/root --results "$out/object-replacements"
-python3 ricebox/cozaic/test/headers/cpp.py \
+python3 ricebox/cozaic/test/headers/pp_expansion_and_includes.py \
   --compiler "$out/bin/cozaic" --baseline "$c2_before" \
   --reference-root "$reference_root" --results "$out/cpp"
 python3 ricebox/cozaic/test/headers/integer_model.py \
@@ -350,7 +350,7 @@ COZAIC_WASM="$out/bin/cozaic.wasm" HEADER_NATIVE="$out/headers-native" \
   LP64_UNARY_ORACLE_ARTIFACTS="$out/lp64-unary-sign" \
   ELF_ORACLE_ARTIFACTS="$out/elf" ERRNO_ORACLE_ARTIFACTS="$out/errno" \
   OUT_DIR="$out/headers-web" \
-  node ricebox/cozaic/test/headers/chrome.cjs
+  node ricebox/cozaic/test/headers/chrome_worker_regression.cjs
 ```
 
 Both header test entries audit the emitted x86-64 ET_REL objects for six

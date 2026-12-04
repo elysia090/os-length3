@@ -1,5 +1,5 @@
-#ifndef COZAIC_CHARACTER_H
-#define COZAIC_CHARACTER_H
+#ifndef COZAIC_C_LITERAL_ESCAPE_H
+#define COZAIC_C_LITERAL_ESCAPE_H
 #include <stdint.h>
 
 /* Shared raw spelling decoder, not a parser or preprocessing-token lexer.

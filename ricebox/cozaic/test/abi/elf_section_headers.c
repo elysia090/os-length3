@@ -1,5 +1,5 @@
 /* Verify the bounded ELF wire format without calling Cozaic's integer writer. */
-#include "../../src/compiler.c"
+#include "../../src/c_x86_64_elf.c"
 #include <stdio.h>
 #include <string.h>
 

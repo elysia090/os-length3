@@ -348,12 +348,11 @@ rawa = (aa/'unit.i').read_bytes()
 
 
 class Core:
-    def __init__(self, file):
+    def __init__(self, file, label):
         checks = ['-fsanitize=undefined','-fno-sanitize-recover=all'] if env.get('STATIC_INLINE_RAW_UBSAN') else []
-        run([host,'-std=c11','-O2','-fPIC','-shared',*checks,file,'-o',out/(file.parent.name+'-raw.so')])
-        c = ctypes.CDLL(str(out/(file.parent.name+'-raw.so')))
-        # The copied source directories select distinct DSO names, so
-        # the dynamic loader cannot reuse the predecessor's handle.
+        library = out/(label+'-raw.so')
+        run([host,'-std=c11','-O2','-fPIC','-shared',*checks,file,'-o',library])
+        c = ctypes.CDLL(str(library))
         for s in ('compiler_input','compiler_output','compiler_error'):
             getattr(c,s).restype=ctypes.c_void_p
         c.compiler_run.argtypes=(ctypes.c_uint,)
@@ -376,19 +375,11 @@ class Core:
 
 
 # Build the actual current and previous raw cores into distinct modules.
-candidate_core = here.parents[1]/'src/compiler.c'
-with tempfile.TemporaryDirectory(prefix='cozaic-static-inline-raw-') as tmp:
-    d=Path(tmp)
-    # Include paths and full source come from the original cores.
-    def open_core(source,label):
-        q=d/label
-        q.mkdir()
-        for n in ('compiler.c','compiler.h','character.h','pp_lex.h'):
-            (q/n).write_bytes((source.parent/n).read_bytes())
-        return Core(q/'compiler.c')
-    # Distinct names for the dynamic loader are set by source directory.
-    before=open_core(old_core,'before')
-    after=open_core(candidate_core,'after')
+def check_raw_cores():
+    candidate_core = here.parents[1]/'src/c_x86_64_elf.c'
+    # Distinct library paths keep the dynamic loader's handles independent.
+    before=Core(old_core,'before')
+    after=Core(candidate_core,'after')
     n,err,at=after.call(rawa)
     assert (n,err,at)==(len(keep),None,None)
     old_window=after.output()
@@ -407,6 +398,7 @@ with tempfile.TemporaryDirectory(prefix='cozaic-static-inline-raw-') as tmp:
     assert after.call(rawa)==(len(keep),None,None) and after.output(len(keep))==keep
     assert after.call((large/'unit.i').read_bytes())==(len(raw),None,None) and after.output(len(raw))==raw
 
+check_raw_cores()
 write(out,{
     'raw-valid.c':rawa,'raw-early.c':early,'raw-old-cap.c':old_late,'raw-local-cap.c':late,'raw-reset.c':simple,
     'raw-old-cap.bin':old_prefix,'raw-local-cap.bin':expected,

@@ -3,8 +3,8 @@
 from pathlib import Path
 import argparse, os, shutil, struct, subprocess, tempfile
 D=Path(__file__).resolve().parent
-CLI=D.parents[1]/"src"/"cli.c"
-PREPROCESS=tuple(CLI.with_name(name+".c") for name in ("preprocess","condition","macro"))
+CLI=D.parents[1]/"src"/"native_cli.c"
+PREPROCESS=tuple(CLI.with_name(name+".c") for name in ("preprocess","pp_condition","pp_macros"))
 Parser=argparse.ArgumentParser();Parser.add_argument('--core',type=Path,help='optional real compiler core source or object');args=Parser.parse_args()
 CC=os.getenv('CC','cc');FLAGS=['-std=c11','-O2','-Wall','-Wextra','-Werror','-pedantic'];M=shutil.which('make');READELF=shutil.which('readelf')
 assert M and READELF,'GNU make and readelf are required for these checks'

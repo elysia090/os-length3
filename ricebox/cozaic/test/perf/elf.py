@@ -43,7 +43,10 @@ def prepare(out, checkouts):
         binaries = out / v / "bin"
         binaries.mkdir(parents=True)
         subprocess.run(["sh", cozaic / "build.sh", binaries], check=True)
-        subprocess.run([cc, "-std=c11", "-O2", HERE / "elf-resident.c", cozaic / "src/compiler.c",
+        core = cozaic / "src/c_x86_64_elf.c"
+        if not core.exists():
+            core = cozaic / "src/compiler.c"  # Historical comparison checkout.
+        subprocess.run([cc, "-std=c11", "-O2", HERE / "elf-resident.c", core,
                         "-o", binaries / "session"], check=True)
         for name, src in paths.items():
             obj = binaries / (name + ".expected.o")

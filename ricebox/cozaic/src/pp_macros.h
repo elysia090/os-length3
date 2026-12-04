@@ -1,5 +1,5 @@
-#ifndef COZAIC_MACRO_H
-#define COZAIC_MACRO_H
+#ifndef COZAIC_PP_MACROS_H
+#define COZAIC_PP_MACROS_H
 #include "pp_lex.h"
 
 enum { PP_MACRO_CAP=256, PP_TEXT_CAP=128*1024, PP_NAMED_PARAMS=8 };

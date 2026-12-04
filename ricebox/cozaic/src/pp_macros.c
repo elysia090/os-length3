@@ -1,6 +1,6 @@
 /* Argument prescan and replacement rescan over token references.
  * Ordinary uses consume expanded tokens; # and ## see unexpanded tokens. */
-#include "macro.h"
+#include "pp_macros.h"
 enum { NAMED_PARAMS=PP_NAMED_PARAMS, ARG_SLOTS=NAMED_PARAMS+1, BODY_TOKENS=160,
        PLAN_TOKENS=16384, TAPE_TOKENS=8192, EXP_DEPTH=32, NAMED_MASK=15 };
 enum Kind {

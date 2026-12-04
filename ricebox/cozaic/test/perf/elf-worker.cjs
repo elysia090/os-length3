@@ -4,7 +4,7 @@ const fs = require('node:fs'), path = require('node:path'), http = require('node
 const {chromium} = require(process.env.PLAYWRIGHT || 'playwright');
 const [dir, schedule, output] = process.argv.slice(2);
 const plan = JSON.parse(fs.readFileSync(schedule)), cold = plan.stage === 'cold';
-const worker = fs.readFileSync(path.join(__dirname, '../browser/worker.js'));
+const worker = fs.readFileSync(path.join(__dirname, '../browser/raw_compiler_worker.js'));
 
 async function main() {
   const browser = await chromium.launch({executablePath:process.env.CHROME, args:['--disable-dev-shm-usage']});

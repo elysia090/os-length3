@@ -1,6 +1,6 @@
 /* A deliberately tiny fake API used only by test_cli.py; not shipped in CLI. */
 #include <string.h>
-#include "../../src/compiler.h"
+#include "../../src/compiler_core.h"
 static unsigned char in[COZAIC_INPUT_CAP],out[128];
 static unsigned at;
 static const char *err;

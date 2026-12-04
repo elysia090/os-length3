@@ -269,7 +269,7 @@ observes the following on the 37-byte witness:
 outputs, retained outputs on error, and GCC 16.2.0 mixed link values
 and dependencies for the admitted inputs. Use its `--baseline`
 argument with an executable built before this change.
-`test/headers/chrome.cjs` also compares plain and expanded Worker
+`test/headers/chrome_worker_regression.cjs` also compares plain and expanded Worker
 objects with native and checks original header line/column and raw
 error precedence. GCC is the external reference, not a production
 fallback. Code generation is unchanged.
@@ -409,12 +409,12 @@ The real Chrome Worker produced a 928-byte ELF equal to the native
 CLI, with one `guard_value` definition and the expected linked
 result 11. The native witness function still materializes 7 with
 `b8 07 00 00 00` at its local instruction offset `0xb`.
-`test/headers/guards.py` exercises pinned GCC 16.2.0 and GNU Make:
+`test/headers/include_guards.py` exercises pinned GCC 16.2.0 and GNU Make:
 they see the same dependencies, no-op on unchanged inputs, and
 change the linked result to 12 when only the header changes. It
 also checks empty command-line definitions, spacing, depth, raw
 validation, failures without replacing outputs, and a positive
-64-level case. `test/headers/chrome.cjs` checks the narrower source
+64-level case. `test/headers/chrome_worker_regression.cjs` checks the narrower source
 directive interface and that a header cannot close an outer
 file's group.
 
@@ -536,7 +536,7 @@ covered by this bound.
 `ricebox/everyday/test/wayland/server.c`, the native reference's
 `usr/include/features.h`, and its `usr/include/zdict.h`:
 `defined(...)`, logical connectives, comparisons and ordered
-`#elif` selection. `test/headers/conditions.py` extracts the actual
+`#elif` selection. `test/headers/pp_conditions.py` extracts the actual
 condition lines from those sources and compares their selection.
 It does not claim complete Wayland, libc, or Zstd compilation.
 There are no implicit compiler macros: the test specifies the
@@ -2362,7 +2362,7 @@ as content. At `0xa644`/`0xa647`, `test r10d,r10d; je`
 bypasses raw tape writes for an unused slot. No wall-time
 or instruction-count optimum follows from these observations.
 
-**Regression.** `test/headers/macros.py` compares strict tokens
+**Regression.** `test/headers/pp_macro_regression.py` compares strict tokens
 including the real `__fortify_access` from the pinned headers,
 192 fixed and 128 variadic seeded cases, a distinguishing byte
 change in a 9,000-token ignored tail, and native artifact
@@ -4477,7 +4477,7 @@ None of this proves a need for new output copies or a speedup per request.
 
 **Replay.** Use test/headers/word_preprocess.py with built incumbent and
 candidate CLIs, pinned GCC root and Clang tokenizer, then pass its result
-directory as WORD_PREPROCESS_ARTIFACTS to test/headers/chrome.cjs.
+directory as WORD_PREPROCESS_ARTIFACTS to test/headers/chrome_worker_regression.cjs.
 The quoted wrapper and existing stdin mode compare all 874 tokens,
 including five original 21-byte ONES spellings, with pinned GCC 16.2.
 A named .h operand is not added to the CLI. Replay the physical EOF
@@ -4563,7 +4563,7 @@ a wall-time claim.
 
 **Replay.** Use test/headers/conditional_joins.py with pinned
 GCC 16.2 / Make 4.4.1 and pre-join/candidate CLIs; pass its result
-directory as CONDITIONAL_JOIN_ARTIFACTS to test/headers/chrome.cjs.
+directory as CONDITIONAL_JOIN_ARTIFACTS to test/headers/chrome_worker_regression.cjs.
 The unchanged pinned linux/libc-compat.h is the same-line twin.
 Two inserted cuts produce identical expected preprocessing tokens
 in all three profiles and byte-identical Cozaic PP/ELF/dependency
@@ -4853,7 +4853,7 @@ about wall time.
 
 **Replay.** Run test/headers/include_roots.py with the candidate,
 native baseline and pinned GCC 16.2 / Make 4.4.1. Pass its directory
-as INCLUDE_ROOT_ARTIFACTS to test/headers/chrome.cjs. Optional fixture
+as INCLUDE_ROOT_ARTIFACTS to test/headers/chrome_worker_regression.cjs. Optional fixture
 include_root_trace.c wraps actual open, feed and miss calls. Verify
 the unchanged musl features.h, named local shadow, empty versus absent,
 nested quote versus angle, and exact file and raw-byte frontiers.
@@ -8298,7 +8298,7 @@ identity and source coordinates. Guarded reentry and `#pragma once`
 keep dependencies unique. The native driver uses the selected path
 and system-chain status when writing Make dependencies.
 
-`test/headers/cpp.py` compares complete preprocessing token streams
+`test/headers/pp_expansion_and_includes.py` compares complete preprocessing token streams
 and checks SHA-256 for pristine musl `stdint.h`, `limits.h` and their
 four dependencies. GCC 16.2 independently compiles and links the
 header client. GNU Make 4.4.1 checks the three separate local, user
@@ -8306,7 +8306,7 @@ and system header edits and the no-op builds on each compiler. The
 native cases also cover origin mapping, the source arena and token
 plan reuse, and an existing object and sidecar held through errors.
 `CPP_ORACLE_ARTIFACTS` replays the native manifest in the
-`test/headers/chrome.cjs` Worker suite.
+`test/headers/chrome_worker_regression.cjs` Worker suite.
 
 The pre-C2 regression replay matched 576 accepted CPP byte streams
 and 131 object/dependency pairs. The final Worker build uses 61

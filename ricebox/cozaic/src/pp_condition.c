@@ -1,7 +1,7 @@
 /* Evaluate one expanded preprocessing-token stream. The parser checks
  * dead operands for syntax and types without evaluating their values. */
-#include "condition.h"
-#include "character.h"
+#include "pp_condition.h"
+#include "c_literal_escape.h"
 #include <limits.h>
 #include <stdint.h>
 

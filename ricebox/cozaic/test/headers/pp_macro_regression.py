@@ -1657,8 +1657,8 @@ fcntl_bits.o: fcntl_bits.c
 scalar_header=(fixture/'local/scalar_types.h').read_bytes()
 for rel,line in (
     ('toolchain/word.h',b'typedef unsigned int u32;'),
-    ('cozaic/src/compiler.c',b'typedef unsigned U32;'),
-    ('cozaic/src/compiler.c',b'typedef int I32;'),
+    ('cozaic/src/c_x86_64_elf.c',b'typedef unsigned U32;'),
+    ('cozaic/src/c_x86_64_elf.c',b'typedef int I32;'),
 ):
     assert line in (fixture.parents[3]/rel).read_bytes().splitlines()
     assert line in scalar_header.splitlines()

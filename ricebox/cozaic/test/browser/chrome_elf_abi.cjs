@@ -6,11 +6,11 @@ const {COZAIC_WASM, COZAIC_CLI, OUT_DIR} = process.env;
 if (!COZAIC_WASM || !COZAIC_CLI || !OUT_DIR) throw Error('set COZAIC_WASM, COZAIC_CLI and OUT_DIR');
 const wasm = fs.readFileSync(COZAIC_WASM);
 const sha = b => createHash('sha256').update(b).digest('hex');
-const worker = fs.readFileSync(path.join(__dirname,'worker.js'));
+const worker = fs.readFileSync(path.join(__dirname,'raw_compiler_worker.js'));
 const outDir = path.resolve(OUT_DIR);
 const diagnostic = process.env.JIT === 'tf' || process.env.JIT === 'default';
 const sources = process.argv.slice(2);
-if (!sources.length) throw Error('usage: node browser/prove.cjs INPUT.c ...');
+if (!sources.length) throw Error('usage: node browser/chrome_elf_abi.cjs INPUT.c ...');
 const native = path.resolve(COZAIC_CLI);
 const cases = sources.map(p => ({p:path.resolve(p),name:path.basename(p,'.c'),bytes:fs.readFileSync(p)}));
 const routes = {

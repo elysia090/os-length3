@@ -45,7 +45,7 @@ We compared the byte-checked baseline, a reservation for each record, and one fo
 nine. A counterbalanced 12-block screen on `other`, `keywords`, `core` in native and
 Chrome selected the table variant by the equal-weight geometric mean of its six
 median candidate/baseline ratios. A **fresh** 36-block ABBA/BAAB confirmation used the
-actual production compiler in both hosts and the unchanged repository `test/browser/worker.js`.
+actual production compiler in both hosts and the unchanged repository `test/browser/raw_compiler_worker.js`.
 Each sample copies the input, runs the full compiler core, and publishes an owned
 object snapshot. The Worker uses its real allocation/transfer code; resident timings
 exclude page scheduling and the final postMessage. Native reuses snapshot storage.

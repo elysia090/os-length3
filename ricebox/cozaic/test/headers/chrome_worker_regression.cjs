@@ -9,7 +9,7 @@ const fixture=p.join(__dirname,'fixture'), out=p.resolve(OUT_DIR);
 fs.mkdirSync(out,{recursive:true});
 const q={
  '/':['text/html','<!doctype html><title>Shared inline preprocessor proof</title>'],
- '/worker.js':['text/javascript',fs.readFileSync(p.join(__dirname,'worker.js'))],
+ '/worker.js':['text/javascript',fs.readFileSync(p.join(__dirname,'preprocess_compile_worker.js'))],
  '/cozaic.wasm':['application/wasm',fs.readFileSync(COZAIC_WASM)],
 };
 const h=x=>createHash('sha256').update(x).digest('hex');

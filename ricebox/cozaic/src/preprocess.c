@@ -1,8 +1,8 @@
 /* Independent restricted file expansion. Owner resolves requests in native
  * rooted FS or an explicit browser map. No implicit I/O or runtime imports. */
-#include "compiler.h"
+#include "compiler_core.h"
 #include "preprocess.h"
-#include "condition.h"
+#include "pp_condition.h"
 #include <stdint.h>
 enum { CAP=PP_TEXT_CAP, RAW=256*1024, FILES=PP_FILES, DEPTH=16, GROUPS=64, MAP=4096, MAC=PP_MACRO_CAP, MAC_NAME=64 };
 _Static_assert(PP_TEXT_CAP <= COZAIC_INPUT_CAP, "expanded text must fit compiler input");

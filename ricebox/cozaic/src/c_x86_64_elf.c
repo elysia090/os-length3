@@ -1,6 +1,6 @@
 /* Cozaic: independent C subset to x86-64 Linux ELF relocatable objects. */
-#include "character.h"
-#include "compiler.h"
+#include "c_literal_escape.h"
+#include "compiler_core.h"
 #include "pp_lex.h"
 typedef unsigned char U8;
 typedef unsigned short U16;

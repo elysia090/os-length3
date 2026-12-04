@@ -1,5 +1,5 @@
-#ifndef COZAIC_COMPILER_H
-#define COZAIC_COMPILER_H
+#ifndef COZAIC_COMPILER_CORE_H
+#define COZAIC_COMPILER_CORE_H
 
 /* Per-instance raw compiler ABI. The caller fills the first n input bytes;
  * the compiler owns the storage and its private terminator. */

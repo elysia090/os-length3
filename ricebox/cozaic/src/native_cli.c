@@ -11,7 +11,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
-#include "compiler.h"
+#include "compiler_core.h"
 #include "preprocess.h"
 
 enum { PATH_CAP = 4096 };

@@ -344,7 +344,7 @@ assert prefix[data_start:data_start+4]==bytes(4)
 
 lib=out/'candidate-raw.so'
 raw_flags=['-fsanitize=undefined','-fno-sanitize-recover=all'] if env.get('STATIC_DATA_RAW_UBSAN') else []
-run([ld,'-std=c11','-O2','-fPIC','-shared',*raw_flags,here.parents[1]/'src/compiler.c','-o',lib])
+run([ld,'-std=c11','-O2','-fPIC','-shared',*raw_flags,here.parents[1]/'src/c_x86_64_elf.c','-o',lib])
 core=ctypes.CDLL(str(lib))
 for k in ('compiler_input','compiler_output','compiler_error'):getattr(core,k).restype=ctypes.c_void_p
 core.compiler_run.argtypes=(ctypes.c_uint,)
