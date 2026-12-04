@@ -205,3 +205,51 @@ The leading and trailing file names now take comparable time in each
 host. Reordering initialization is no longer dominated by scanning prior
 relocations. Native ascending, `other` and `peer` take up to about 1.6%
 more time in this comparison. Initial Wasm memory uses 60 pages.
+
+
+## C5 fields in the ELF and instruction writers
+
+Two-, three-, four- and eight-byte writes reserve space once. A short
+write publishes the exact available prefix, reports capacity at offset
+zero and preserves any earlier diagnostic. Alignment padding reserves
+its span once as well. The byte oracle checked 640 start, capacity and
+field-width combinations. The section oracle passed its 4,624 states.
+
+Reproduce with `elf.py --identifier-lookup --object-lookup`. The
+isolated field-writer comparison uses the C5 feature commit
+`63269280`. The full expansion uses the reviewed C4 commit
+`feb431eb`. Both use the same CPU, toolchain, 36 paired resident blocks
+and 28 cold pairs as the preceding C4 measurements. All 15 inputs
+produce identical objects in both hosts. Ratios below are within-block
+medians with paired 95% bootstrap intervals.
+
+| Input | Writer native | Writer Chrome | C5 native | C5 Chrome |
+| --- | --- | --- | --- | --- |
+| `other` | 0.851 [0.850, 0.852] | 0.896 [0.779, 1.129] | 0.893 [0.891, 0.896] | 0.915 [0.817, 1.173] |
+| `peer` | 0.875 [0.874, 0.876] | 0.902 [0.883, 0.922] | 0.945 [0.943, 0.948] | 0.905 [0.890, 0.921] |
+| `token_words` | 0.952 [0.950, 0.954] | 0.919 [0.911, 0.930] | 1.000 [0.999, 1.002] | 0.969 [0.949, 0.980] |
+| `keywords` | 0.959 [0.958, 0.961] | 0.976 [0.965, 0.987] | 1.103 [1.101, 1.109] | 1.039 [1.022, 1.049] |
+| `core` | 0.973 [0.968, 0.976] | 0.928 [0.912, 0.946] | 1.036 [1.030, 1.041] | 0.958 [0.946, 0.968] |
+| `lp64_truth` | 0.924 [0.922, 0.927] | 0.901 [0.892, 0.912] | 0.980 [0.977, 0.983] | 0.941 [0.931, 0.953] |
+| `stack` | 0.984 [0.983, 0.985] | 0.935 [0.922, 0.944] | 1.012 [1.010, 1.014] | 0.944 [0.941, 0.947] |
+| `local_early` | 0.975 [0.974, 0.976] | 0.943 [0.941, 0.947] | 1.031 [1.030, 1.033] | 1.003 [1.000, 1.009] |
+| `local_late` | 0.976 [0.974, 0.977] | 0.945 [0.939, 0.951] | 1.032 [1.031, 1.033] | 1.002 [0.997, 1.012] |
+| `function_early` | 0.896 [0.895, 0.897] | 0.869 [0.866, 0.873] | 0.921 [0.919, 0.921] | 0.914 [0.910, 0.917] |
+| `function_late` | 0.898 [0.897, 0.899] | 0.869 [0.866, 0.874] | 0.921 [0.919, 0.921] | 0.913 [0.910, 0.917] |
+| `global_early` | 0.880 [0.879, 0.881] | 0.845 [0.840, 0.848] | 0.920 [0.920, 0.923] | 0.916 [0.909, 0.923] |
+| `global_late` | 0.880 [0.879, 0.881] | 0.845 [0.843, 0.850] | 0.921 [0.920, 0.922] | 0.914 [0.908, 0.922] |
+| `static_ascending` | 0.893 [0.892, 0.894] | 0.824 [0.820, 0.827] | 0.842 [0.841, 0.843] | 0.796 [0.792, 0.804] |
+| `static_descending` | 0.895 [0.894, 0.895] | 0.823 [0.821, 0.831] | 0.846 [0.844, 0.847] | 0.802 [0.795, 0.807] |
+
+The integer writer improves 15/15 native and 14/15 Chrome resident
+inputs, with the other Chrome interval crossing one. The full C5
+expansion improves 9/15 native and 11/15 Chrome inputs. The
+`keywords` input increases by about 10.3% native and 3.9% in Chrome.
+The isolated and full cold intervals cross one. The final Wasm module
+is 279,786 bytes, compared with 223,716 bytes for the reviewed C4
+build. Both use 60 initial pages.
+
+The final replay matched 576 preprocessor outputs, 139 retained
+diagnostics, and 131 existing object/dependency pairs. The C5 gate
+matches nine additional objects and fourteen constraint diagnostics
+between native and the actual Chrome Worker.

@@ -2617,12 +2617,37 @@ _Static_assert(sizeof(Rel)==8&&LIM_TOKENS<=UINT16_MAX,
                "ELF relocation rows fit the bounded symbol and literal identities");
 static Rel rel[LIM_RELOC];
 static U32 nr,local_tail,literal_head;
-static void le16(Buf*b,U32 a){put(b,a);put(b,a>>8);}
-static void le32(Buf*b,U32 a){le16(b,a);le16(b,a>>16);}
-static void le64(Buf*b,U64 a){le32(b,(U32)a);le32(b,(U32)(a>>32));}
-static void op2(Buf*b,U32 a,U32 c){put(b,a);put(b,c);}
-static void op3(Buf*b,U32 a,U32 c,U32 d){put(b,a);put(b,c);put(b,d);}
-static void op4(Buf*b,U32 a,U32 c,U32 d,U32 e){op3(b,a,c,d);put(b,e);}
+/* Reserve a whole little-endian field or publish its short prefix.
+ * See test/perf/elf.md for the artifact and resident timings. */
+static inline void write32(U8 *p,U32 x){
+    p[0]=(U8)x;p[1]=(U8)(x>>8);p[2]=(U8)(x>>16);p[3]=(U8)(x>>24);
+}
+static void short_field(Buf *b,U64 word){
+    while(b->n<b->cap){b->p[b->n++]=(U8)word;word>>=8;}
+    fail(0,"module exceeds output capacity");
+}
+static void le16(Buf *b,U32 word){
+    if(b->cap-b->n<2u){short_field(b,word);return;}
+    U8 *p=b->p+b->n;
+    p[0]=(U8)word;p[1]=(U8)(word>>8);b->n+=2;
+}
+static void le32(Buf *b,U32 word){
+    if(b->cap-b->n<4u){short_field(b,word);return;}
+    write32(b->p+b->n,word);b->n+=4;
+}
+static void le64(Buf *b,U64 word){
+    if(b->cap-b->n<8u){short_field(b,word);return;}
+    U8 *p=b->p+b->n;
+    write32(p,(U32)word);write32(p+4,(U32)(word>>32));b->n+=8;
+}
+static void op2(Buf *b,U32 a,U32 c){le16(b,(a&255u)|(c<<8));}
+static void op3(Buf *b,U32 a,U32 c,U32 d){
+    const U32 word=(a&255u)|((c&255u)<<8)|(d<<16);
+    if(b->cap-b->n<3u){short_field(b,word);return;}
+    U8 *p=b->p+b->n;
+    p[0]=(U8)word;p[1]=(U8)(word>>8);p[2]=(U8)(word>>16);b->n+=3;
+}
+static void op4(Buf *b,U32 a,U32 c,U32 d,U32 e){le32(b,(a&255u)|((c&255u)<<8)|((d&255u)<<16)|(e<<24));}
 static void word_op(Buf*b,U32 opcode,U32 operands,int wide){
     if(wide)put(b,0x48);
     op2(b,opcode,operands);
@@ -2633,7 +2658,13 @@ static void patch32(Buf*b,U32 where,U32 a){
     if(where>b->n||b->n-where<4u){fail(0,"invalid internal patch");return;}
     for(U32 i=0;i<4;i++)b->p[where+i]=(U8)(a>>(8u*i));
 }
-static void align(Buf*b,U32 a){while(!errmsg&&b->n%a)put(b,0);}
+static void align(Buf *b,U32 alignment){
+    if(errmsg)return;
+    const U32 padding=(0u-b->n)&(alignment-1u),available=b->cap-b->n;
+    const U32 fill=padding<available?padding:available;
+    __builtin_memset(b->p+b->n,0,fill);b->n+=fill;
+    if(fill!=padding)fail(0,"module exceeds output capacity");
+}
 static U32 hole(Buf*b){U32 at=b->n;le32(b,0);return at;}
 static void branch_to(Buf*b,U32 at,U32 target){patch32(b,at,target-(at+4u));}
 static U32 jump(Buf*b){put(b,0xe9);return hole(b);}
@@ -3784,9 +3815,6 @@ static const U8 address_shstr[]=".rela.data\0.data.rel.ro\0.rela.data.rel.ro";
  * bounded publication, lower resident compile wall on the matched native
  * and Worker fixtures. Keep the observable short prefix (test/perf/elf.md). */
 enum { SH_BYTES=64 };
-static void write32(U8 *p,U32 x){
-    p[0]=(U8)x;p[1]=(U8)(x>>8);p[2]=(U8)(x>>16);p[3]=(U8)(x>>24);
-}
 static void field64(U8 *p,U32 lo,U32 hi){
     write32(p,lo);write32(p+4,hi);
 }
