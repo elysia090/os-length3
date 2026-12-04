@@ -157,7 +157,7 @@ def audit(path, profile):
 
 
 def verify_mutations(compiler):
-    fixture = Path(__file__).resolve().parent.parent / 'headers' / 'fixture'
+    fixture = Path(__file__).resolve().parent.parent / 'fixtures' / 'source'
     count = 0
     for profile, before, after, symbol, expected, substituted in (
         ('fcntl_bits', b'return 037777777777;', b'return 037777777776;',

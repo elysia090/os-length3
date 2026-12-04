@@ -104,7 +104,7 @@ argument tokenizer, macro table work and normal file passes remain.
 A trace of both `-D` spellings on a source and one header observed
 one `pp_begin`, one `pp_define`, two `pp_feed`, and one `compiler_run`;
 the control with the value defined in source visited the same two files.
-`test/headers/compile_defines.py` tests the linked witness against GCC,
+`test/cli/compile-defines.py` tests the linked witness against GCC,
 the unchanged depfile, a Make config prerequisite, and preservation
 of old outputs on rejected definitions. No elapsed-time claim follows.
 
@@ -163,7 +163,7 @@ e8 85 ec ff ff              call memcpy@plt
 42 c6 04 2b 3a              mov  byte [rbx+r13],0x3a
 ```
 
-The `dep_target.py` regression exercises the unmodified release CLI, then
+The `dep-target.py` regression exercises the unmodified release CLI, then
 builds a diagnostic CLI with delegated application-call wrappers. One
 source and header feed (59 and 16 bytes) and one 824-byte compiler
 result were observed for both arms. Actual returned write lengths were
@@ -265,11 +265,11 @@ observes the following on the 37-byte witness:
 | Nonempty payload appends | 6 | 1 |
 | Payload bytes written | 37 | 37 |
 
-`test/headers/literal_file.py` compares original and revised exact
+`test/preprocess/literal-file.py` compares original and revised exact
 outputs, retained outputs on error, and GCC 16.2.0 mixed link values
 and dependencies for the admitted inputs. Use its `--baseline`
 argument with an executable built before this change.
-`test/headers/chrome_worker_regression.cjs` also compares plain and expanded Worker
+`test/browser/chrome-compile-pipeline.cjs` also compares plain and expanded Worker
 objects with native and checks original header line/column and raw
 error precedence. GCC is the external reference, not a production
 fallback. Code generation is unchanged.
@@ -329,7 +329,7 @@ skips the same-slot copy. The reachable middle-hit arm passes
 over the remaining records.
 
 One `gcov -bc` run through the real CLI built
-`test/headers/fixture/undef.c` with an added `-DDEAD=99 -UDEAD`.
+`test/fixtures/source/undef.c` with an added `-DDEAD=99 -UDEAD`.
 It observed three removals: tail `DEAD`, middle `VALUE` and absent
 `UNSET`; two live-prefix decrements and one move, with two file
 feeds (root and header). The resulting 960-byte ELF equaled the
@@ -337,7 +337,7 @@ Chrome 142 Worker object without the cancelling flags. Its
 `before` function still contains `b8 07 00 00 00` (`mov eax,7`)
 at `.text+0xb` after the header removed and redefined the name.
 
-`test/headers/undef.py` drives GNU Make 4.4.1 and GCC 16.2.0 against
+`test/preprocess/undef.py` drives GNU Make 4.4.1 and GCC 16.2.0 against
 the real Cozaic CLI: editing the ordered flags changes the linked
 result from `7 11 45` to `8 11 45`, with an unchanged dependency
 rule and no-op on unchanged inputs. It also checks stdin expansion,
@@ -390,7 +390,7 @@ bytes); the two 1-byte counters fit in the old footprint next to
 the comment bit, checked by a C static assertion in both builds.
 
 **Actual command and machine-code witness.** With
-`test/headers/fixture/guards.c` and its quoted header, one
+`test/fixtures/source/guards.c` and its quoted header, one
 `gcov -bc` real CLI build sees six group opens, two inactive
 nested opens, four live lookups, two file feeds, and one separator
 for `x+EMPTY+1`. The second include reuses the resident file bytes
@@ -409,12 +409,12 @@ The real Chrome Worker produced a 928-byte ELF equal to the native
 CLI, with one `guard_value` definition and the expected linked
 result 11. The native witness function still materializes 7 with
 `b8 07 00 00 00` at its local instruction offset `0xb`.
-`test/headers/include_guards.py` exercises pinned GCC 16.2.0 and GNU Make:
+`test/preprocess/include-guards.py` exercises pinned GCC 16.2.0 and GNU Make:
 they see the same dependencies, no-op on unchanged inputs, and
 change the linked result to 12 when only the header changes. It
 also checks empty command-line definitions, spacing, depth, raw
 validation, failures without replacing outputs, and a positive
-64-level case. `test/headers/chrome_worker_regression.cjs` checks the narrower source
+64-level case. `test/browser/chrome-compile-pipeline.cjs` checks the narrower source
 directive interface and that a header cannot close an outer
 file's group.
 
@@ -513,7 +513,7 @@ reaches the emitter directly after storing the new skip at
 nevertheless grows the whole module from 80,031 to 80,543 bytes.
 These are emitted operations, not Chrome JIT cycles or wall time.
 
-With `test/headers/fixture/otherwise.c` and its header, the traced
+With `test/fixtures/source/otherwise.c` and its header, the traced
 CLI sees five accepted alternatives, four skip-byte updates, one
 masked alternative, five used-bit closes, four live opener lookups
 and two file feeds. No alternate queries the macro map. The
@@ -536,7 +536,7 @@ covered by this bound.
 `ricebox/everyday/test/wayland/server.c`, the native reference's
 `usr/include/features.h`, and its `usr/include/zdict.h`:
 `defined(...)`, logical connectives, comparisons and ordered
-`#elif` selection. `test/headers/pp_conditions.py` extracts the actual
+`#elif` selection. `test/preprocess/conditions.py` extracts the actual
 condition lines from those sources and compares their selection.
 It does not claim complete Wayland, libc, or Zstd compilation.
 There are no implicit compiler macros: the test specifies the
@@ -606,7 +606,7 @@ claim about globally minimal lookup structure, parser stack,
 machine instructions, or memory copies.
 
 **Actual gates and emitted code.** The real CLI on
-`test/headers/fixture/conditions.c` sees eight `#if`/`#elif`
+`test/fixtures/source/conditions.c` sees eight `#if`/`#elif`
 expressions and enters the evaluator four times. Only one of its
 four `#elif` tests runs; two are after winning arms and one is
 inside an inactive group. It parses four `defined` operands but
@@ -969,7 +969,7 @@ not a claim about separate file validation reads, machine instructions,
 wall time, or the full phase-2/3 lower bound. The splice preflight does
 not use this extension.
 
-Replay test/headers/directive_leading_trivia.py with the previous CLI,
+Replay test/preprocess/directive-leading-trivia.py with the previous CLI,
 the revised CLI and pinned GCC/musl. A real arpa/ftp.h client plus LF/CRLF
 equivalent witnesses preserve typed objects and dependency bytes.
 Inactive groups, physical errors, midline hash tokens and prior-output
@@ -1049,7 +1049,7 @@ nested ioctl headers, it still refuses at asm-generic/ioctl.h
 GCC 16.2/C17 preprocesses and links the full header's client
 to 212. The separate linked Cozaic constants witness borrows
 only three original definitions, as explicit bounded evidence.
-The replay in test/headers/trigraph_prefixes.py exhausts all 95
+The replay in test/preprocess/trigraph-prefixes.py exhausts all 95
 printable ASCII suffixes, tests LF/CRLF/end of file, preservation
 of nine genuine failures and error locations through overlapping,
 quoted, skipped and include-first contexts, and preserves the
@@ -2362,7 +2362,7 @@ as content. At `0xa644`/`0xa647`, `test r10d,r10d; je`
 bypasses raw tape writes for an unused slot. No wall-time
 or instruction-count optimum follows from these observations.
 
-**Regression.** `test/headers/pp_macro_regression.py` compares strict tokens
+**Regression.** `test/preprocess/macro-regression.py` compares strict tokens
 including the real `__fortify_access` from the pinned headers,
 192 fixed and 128 variadic seeded cases, a distinguishing byte
 change in a 9,000-token ignored tail, and native artifact
@@ -4215,7 +4215,7 @@ and dword forms are byte-identical on the unchanged inputs.
 The replay checks all 256 constant suffixes and 1,755 defined
 values against GCC 16.2 and the independent integer model. A
 zero-count external call still evaluates once. The exact
-pre-substitution compiler can be supplied to `lp64_shift.py`
+pre-substitution compiler can be supplied to `lp64-shift.py`
 as `--immediate-baseline` to replay the old encodings and compare
 the complete dword and dynamic-only objects.
 
@@ -4475,9 +4475,9 @@ materializing the result, the prior stable dense input view makes the
 new expanded bytes observable; the existing one-span copy publishes them.
 None of this proves a need for new output copies or a speedup per request.
 
-**Replay.** Use test/headers/word_preprocess.py with built incumbent and
+**Replay.** Use test/preprocess/word-preprocess.py with built incumbent and
 candidate CLIs, pinned GCC root and Clang tokenizer, then pass its result
-directory as WORD_PREPROCESS_ARTIFACTS to test/headers/chrome_worker_regression.cjs.
+directory as WORD_PREPROCESS_ARTIFACTS to test/browser/chrome-compile-pipeline.cjs.
 The quoted wrapper and existing stdin mode compare all 874 tokens,
 including five original 21-byte ONES spellings, with pinned GCC 16.2.
 A named .h operand is not added to the CLI. Replay the physical EOF
@@ -4561,9 +4561,9 @@ The Wasm file grows from 137,373 to 139,075 bytes. These are
 linked instructions and layout, not browser JIT instructions or
 a wall-time claim.
 
-**Replay.** Use test/headers/conditional_joins.py with pinned
+**Replay.** Use test/preprocess/conditional-joins.py with pinned
 GCC 16.2 / Make 4.4.1 and pre-join/candidate CLIs; pass its result
-directory as CONDITIONAL_JOIN_ARTIFACTS to test/headers/chrome_worker_regression.cjs.
+directory as CONDITIONAL_JOIN_ARTIFACTS to test/browser/chrome-compile-pipeline.cjs.
 The unchanged pinned linux/libc-compat.h is the same-line twin.
 Two inserted cuts produce identical expected preprocessing tokens
 in all three profiles and byte-identical Cozaic PP/ELF/dependency
@@ -4653,7 +4653,7 @@ and the module from 139,075 to 141,191 bytes, with unchanged
 61 initial pages, 20 exports, zero imports and the same features.
 This is linked bytecode and layout, not a browser-JIT or wall bound.
 
-**Replay.** Pass the pre-formals compiler to test/headers/macro_splices.py
+**Replay.** Pass the pre-formals compiler to test/preprocess/macro-splices.py
 using --formal-baseline and supply its formal-joins directory as
 FORMAL_JOIN_ARTIFACTS in the existing Chrome test. Strict pinned
 GCC 16.2/Make 4.4.1 match the original untouched libevent
@@ -4779,7 +4779,7 @@ in the active definition, 168 to 200 in read_signature, and
 separate 264-byte check_splices frame. These are linked frame
 sizes, not peak stack across the call tree or timing claims.
 
-**Replay.** Use --body-baseline in test/headers/macro_splices.py
+**Replay.** Use --body-baseline in test/preprocess/macro-splices.py
 and BODY_JOIN_ARTIFACTS in the unchanged Worker test. Strict
 GCC 16.2 matches all 45 original libevent tokens after inserting
 a cut into its bound type reference, alone or with a differently
@@ -4851,10 +4851,10 @@ inputs. This does not add raw memory quota, imports or memory growth.
 The observation count and linked instruction shapes make no claim
 about wall time.
 
-**Replay.** Run test/headers/include_roots.py with the candidate,
+**Replay.** Run test/preprocess/include-roots.py with the candidate,
 native baseline and pinned GCC 16.2 / Make 4.4.1. Pass its directory
-as INCLUDE_ROOT_ARTIFACTS to test/headers/chrome_worker_regression.cjs. Optional fixture
-include_root_trace.c wraps actual open, feed and miss calls. Verify
+as INCLUDE_ROOT_ARTIFACTS to test/browser/chrome-compile-pipeline.cjs. Optional fixture
+include-root-trace.c wraps actual open, feed and miss calls. Verify
 the unchanged musl features.h, named local shadow, empty versus absent,
 nested quote versus angle, and exact file and raw-byte frontiers.
 Adding an unlisted previously missing local header alone is not
@@ -5081,7 +5081,7 @@ There are no new macro, plan, tape or source-byte arenas.
 The Wasm file grows from 146154 to 148156 bytes. These are static
 storage and instruction facts, not browser JIT or elapsed claims.
 
-**Replay.** Run grouped_objects.py with the exact pre-source-group
+**Replay.** Run grouped-objects.py with the exact pre-source-group
 compiler and pinned GCC 16.2. The untouched pinned stdint.h and
 its two actual included headers match 123 tokens, or 130 with
 the signed WCHAR_MAX/WCHAR_MIN probes, exact quoted spellings
@@ -5356,7 +5356,7 @@ instruction count, or browser wall time. The GCC 14.2 x86-64 replay
 uses one indexed bitmap test and one indexed OR on a successful enter,
 and a rotate-mask/indexed AND on leave; it does not copy the set.
 
-`test/headers/group_chain.py` preserves pinned `asm-generic/ioctl.h`
+`test/preprocess/group-chain.py` preserves pinned `asm-generic/ioctl.h`
 as the witness, not the grammar: `IOCSIZE_SHIFT` is 16 and changes
 to 15 after rebinding `_IOC_NRBITS`, with strict GCC C17 parity in
 `#if` and both direct and forwarded stringification. In a mixed
@@ -5932,7 +5932,7 @@ The new admission predicate and field update add bounded compiler
 work. Neither this obligation nor the target encodings prove a
 global instruction count or compiler/runtime wall-time gain.
 
-**Replay.** Run `test/headers/qword_updates.py` and the existing Chrome
+**Replay.** Run `test/language/qword-updates.py` and the existing Chrome
 Worker harness using `QWORD_UPDATES_ORACLE_ARTIFACTS` as in the README.
 The fixture seals the 107 unchanged source bytes from zoxide's
 `mix`, the original `u64` declaration, and the appended wrapper
@@ -6063,7 +6063,7 @@ historic precedence. A successfully narrowed node guarantees canonical
 EAX for either a legacy dword view or a later conversion, not for
 unchecked low-only producers at the old cast boundary.
 
-**Replay.** `test/headers/width_casts.py` and the existing sandboxed
+**Replay.** `test/language/width-casts.py` and the existing sandboxed
 Chrome Worker harness (`WIDTH_CASTS_ORACLE_ARTIFACTS`) check the
 unchanged extracted `mix` and `sum_of` definitions from zoxide. The
 only appended source is a public calling wrapper, not a rewrite of
@@ -6140,7 +6140,7 @@ emit a builtin helper relocation. Native/Wasm compiler
 layout and backend switch size are distinct from these work
 counts and from the produced x86 opcode.
 
-**Replay.** Run `test/headers/builtin_ctz.py` and the existing
+**Replay.** Run `test/language/builtin-ctz.py` and the existing
 sandboxed Chrome Worker harness with `CTZ_ORACLE_ARTIFACTS`,
 as in the README. The 242-byte witness includes unchanged
 typedefs and `tree_slot` plus only a public wrapper. For
@@ -6195,7 +6195,7 @@ header can now expose ordinary later body/use or declaration
 errors, matching its explicit-inline twin at the related token
 rather than pretending the valid header itself failed.
 
-**Replay.** `test/headers/static_definitions.py` and
+**Replay.** `test/language/static-definitions.py` and
 `STATIC_DEFINITIONS_ORACLE_ARTIFACTS` in the sandboxed Chrome Worker
 harness check unchanged zoxide `small`, original typedef and a
 public wrapper. Produced objects exactly match the old compiler's
@@ -6252,7 +6252,7 @@ register pop are separate work. This is not a global ABI or
 instruction minimum: pinned GCC O2 tail-jumps in the exact forwarding
 witness without a stack frame. No elapsed claim.
 
-**Replay.** Run `test/headers/pointer_carrier.py` and the unchanged
+**Replay.** Run `test/language/pointer-carrier.py` and the unchanged
 Chrome Worker adapter with `POINTER_CARRIER_ORACLE_ARTIFACTS`.
 The 152-byte source combines the original typedef and forwarding
 definition with an external bridge matching the internal signature.
@@ -6416,7 +6416,7 @@ are bounded by a real allocated extent; no invalid access is
 run. GCC O2 can use live ABI registers or fold a Boolean byte
 load into a comparison, so the three-instruction kernel is not
 a global minimum. This is a single routine's slice, not all of
-the regex parser. See test/headers/byte_index.py and the
+the regex parser. See test/language/byte-index.py and the
 BYTE_INDEX_ORACLE_ARTIFACTS replay in README.md.
 
 **Unqualified unsigned-byte parameter.** A third nominal identity
@@ -6509,7 +6509,7 @@ reads are separate. Pinned GCC -O0 may use short displacements;
 registers for one memory operation before ret. No all-encoding,
 optimizer, host-instruction or wall-time lower bound follows.
 
-**Replay.** test/headers/ld64_copy.py extracts all six actual
+**Replay.** test/language/ld64-copy.py extracts all six actual
 word.h routines, each existing typedef and typed wrappers, and
 runs strict pinned GCC and actual Chrome Worker objects linked
 against an independent receiver. Preserved ld32/64 objects
@@ -6745,7 +6745,7 @@ Wasm Pratt body 3407→3614 B and argument matching
 341→320 B are compiler bytecode sizes, not instruction
 counts for the emitted x86 or a speed measurement. Existing
 mutable-state extents and Wasm 61 pages, 22 exports, no imports
-or memory growth are unchanged. See `test/headers/byte_offset.py`
+or memory growth are unchanged. See `test/language/byte-offset.py`
 and its existing Worker replay in README.md; no whole word.h claim.
 
 ## Backward byte search and scalar operations
@@ -6829,7 +6829,7 @@ Nothing is read at n=0. A slash at index 0 and no match
 both return 0, so even in a fixed max-eight-byte probe model
 the whole worst-case search is not claimed tight.
 
-Run `test/headers/last_slash.py` and the real Worker replay
+Run `test/language/last-slash.py` and the real Worker replay
 from README. The emitted x86 object is 1472 bytes, .text 574,
 with three direct local CALLs and no relocations. Native and
 Chrome emit the same bytes and 210 PP tokens match pinned GCC.
@@ -6956,7 +6956,7 @@ Worker objects link under the same driver. Make rebuilds
 only the affected object and executable on a one-byte
 header edit and restore; folding B…Z instead of A…Z is
 a defined, independently distinguished mutation. See
-`test/headers/for_update.py` and README for the replay.
+`test/language/for-update.py` and README for the replay.
 
 The linked compiler adds host conditions, not zero work.
 In this build native .text 138327→138999 B and .rodata
@@ -7076,7 +7076,7 @@ Chrome Worker return the same 1032-byte ELF (.text 194);
 64 preprocessed tokens match the GCC oracle. Make rebuilds
 only the edited header consumer and executable, and restores
 the original object; a valid same-length comparison edit
-is separately observed. See `test/headers/plain_char.py`
+is separately observed. See `test/language/plain-char.py`
 and its existing worker integration in README. Tests keep
 the old unsigned read, fixed-copy and for `+= 1` objects
 exact, and replay the new diagnostics from an owned object.
@@ -7210,7 +7210,7 @@ floor((r+n)/8)+1 caller-word observations without cached facts;
 this code takes exactly that many. Not a bound for
 unaligned/SIMD/gather paths, or for private stack traffic.
 
-Run test/headers/slen.py and SLEN_ORACLE_ARTIFACTS through the
+Run test/language/slen.py and SLEN_ORACLE_ARTIFACTS through the
 existing Chrome runner (README). The actual pristine 3,908 B
 header and exact 641 B extract match pinned GCC's 1,170/212
 tokens and typed x86 behavior for 5,040 padded lengths each.
@@ -7321,7 +7321,7 @@ No-literal objects keep old section indexes, symbol order and
 old PLT/GOT/private-call bytes. The compiler adds a scalar head
 and some bounded branches, not a zero-host-overhead claim.
 
-Reproduce with test/headers/string_arguments.py and
+Reproduce with test/language/string-arguments.py and
 STRING_ARGUMENT_ORACLE_ARTIFACTS in the actual Chrome runner
 (README). The authentic unchanged Otter callback definition has
 one exact nine-byte array, one PC32 relocation, two PLT32 rows
@@ -7395,7 +7395,7 @@ tail calls, CPU timing and arbitrary callback types/ABIs are not
 part of the bound. Do not invoke null, incorrectly typed code,
 malformed ABI inputs or views outside valid arrays.
 
-Replay borrowed_callbacks.py and BORROWED_CALLBACK_ORACLE_ARTIFACTS
+Replay borrowed-callbacks.py and BORROWED_CALLBACK_ORACLE_ARTIFACTS
 (README). The complete header is pristine; the small test dispatcher
 uses real line_in plus the exact original Otter line_described peer
 without touching slen on an unpadded literal. Mixed PIE/non-PIE
@@ -7452,7 +7452,7 @@ Private function same-.text backpatch and public GOT are distinct.
 These are scoped emitted operations, not general instruction/byte,
 compiler-side work or elapsed minima.
 
-Replay `test/headers/static_data.py` with the pinned release
+Replay `test/language/static-data.py` with the pinned release
 GCC/Make and Clang tokenizer, and its manifest in the ordinary
 Chrome Worker gate. It checks symbol/section/relocation roles,
 private and exported same-name translation-unit identities, a
@@ -7506,7 +7506,7 @@ This is not an all-ISA encoding, register allocation, total compile
 work or elapsed lower bound. No new token, type ID, AST, frame or
 serialized metadata is needed; the scoped guards do add decisions.
 
-Replay `test/headers/mutable_results.py` and `MUTABLE_RESULT_ORACLE_ARTIFACTS`
+Replay `test/language/mutable-results.py` and `MUTABLE_RESULT_ORACLE_ARTIFACTS`
 (README). The pinned subject and known mixed GCC peers test exact
 same-content distinct identities, actual high-half pointers, defined
 overlap and SLACK bounds, no access for null and one-past on zero length,
@@ -7554,7 +7554,7 @@ separate. There is no whole-ISA byte, compiler-runtime, or elapsed
 lower bound. Added type-tail and closure checks reuse the token rows,
 existing lookup, one leaf and existing slot metadata.
 
-Replay `test/headers/word_out.py` and `WORD_OUT_ORACLE_ARTIFACTS`
+Replay `test/language/word-out.py` and `WORD_OUT_ORACLE_ARTIFACTS`
 (README): whole header, pair alias and live shadow, typed reentry,
 observed defined high-half and seventh/sixteenth identities, exact
 LEA versus relay transport, mutable lengths and legal null result only
@@ -7600,7 +7600,7 @@ incumbent frame/ABI state, not a byte-, program-, or wall-time minimum.
 No extra persistent compiler row or buffer. Existing qword call/return
 and array/fixed-copy operand proof remain separate.
 
-Replay `test/headers/mutable_local.py` and `MUTABLE_LOCAL_ORACLE_ARTIFACTS`
+Replay `test/language/mutable-local.py` and `MUTABLE_LOCAL_ORACLE_ARTIFACTS`
 (README). Native and actual Worker-issued objects use exact typed GCC
 peers for two live same-byte high-half addresses, reentry, nested
 shadowing, large 7th/16th slot homes, valid overlap/padding, typed zero
@@ -7653,7 +7653,7 @@ test or truncating pointer home; an effectful provider returning NULL
 still runs if selected. These are architectural facts about this
 fixed emitter/carrier, not optimum byte counts or speed.
 
-Replay `test/headers/pointer_choice.py` and
+Replay `test/language/pointer-choice.py` and
 `POINTER_CHOICE_ORACLE_ARTIFACTS` (README) for the untouched
 `word.h` route with the two original Otter initializer lines and
 typed in-memory test peer. Pinned GCC/Make, mixed defined native
@@ -7710,7 +7710,7 @@ inside a chosen substatement retains effect order and demand.
 This description assumes the present private home and emitter,
 not a global instruction, architecture, or elapsed optimum.
 
-Replay `test/headers/pointer_if.py` and
+Replay `test/language/pointer-if.py` and
 `POINTER_IF_ORACLE_ARTIFACTS` (README). The genuine initializer/if
 prefix with the whole untouched `word.h` and a typed in-memory
 peer exercises real padded `lower` on nonnull, and the existing
@@ -7783,7 +7783,7 @@ changing the common store is not this slice. Caller setup and
 current or later reads of any value are counted separately. There
 is no global code-size/ISA or wall-time claim.
 
-Replay `test/headers/pointer_assign.py` and
+Replay `test/language/pointer-assign.py` and
 `POINTER_ASSIGN_ORACLE_ARTIFACTS` (README) for the pristine whole
 `word.h` with the authentic four-line Otter fallback prefix and an
 authored typed in-memory peer. Observe selected/skipped provider
@@ -7868,7 +7868,7 @@ observed code size is an elapsed, hardware traffic, universal
 instruction or whole-program lower bound. Known values, live
 registers or another frame policy can reduce work.
 
-Replay `test/headers/local_byte_index.py` and the matching
+Replay `test/language/local-byte-index.py` and the matching
 README Worker gate. The real four-line Otter fallback and genuine
 read conditions are used in a typed in-memory adapter with the
 untouched whole `word.h` and an independently bounded padded lower
@@ -7954,7 +7954,7 @@ narrowing and doubled-increment mutations fail the typed native
 oracle. The unchanged complete words_of and historical exact old
 failure are retained: the current first refusal is the independent
 const-char cast, not an object. No claim of whole Otter or general C4.
-Replay test/headers/qword_postfix.py and the matching README Worker
+Replay test/language/qword-postfix.py and the matching README Worker
 entrypoint with pinned GCC and Make. Normal/native UBSan and actual
 Worker/trapping Wasm evidence are separate from static instruction
 and compiler memory facts.
@@ -8024,7 +8024,7 @@ replacement for the real typed slurp provider. Tests cover seventh
 argument staging, actual mapped-high and typed-null identities,
 shadowing, edited/reverted Make-dependent prefix and exact
 normal/native UBSan/trap real Worker observations. See
-test/headers/const_char_view.py and the matching README Worker gate.
+test/language/const-char-view.py and the matching README Worker gate.
 
 Unchanged full words_of still refuses at its original const at
 20:52, because the following + j is not a complete argument in
@@ -8098,7 +8098,7 @@ The two disp32 instructions are 14 bytes *in this encoder*; disp8 homes
 or values already resident in registers can do better. This does not
 claim a shortest encoding, best possible register allocator or speedup.
 
-`test/headers/char_view_offset.py` pins GCC 16.2 musl and Make 4.4.1.
+`test/language/char-view-offset.py` pins GCC 16.2 musl and Make 4.4.1.
 Native/actual Chrome 142 (normal and Wasm trapping mode) match the
 exact objects, including high-address pointer identity, seventh-argument
 placement, read-only scalar offsets, both delimiters, shadowing, an
@@ -8172,7 +8172,7 @@ counts one architectural read-modify-write instruction, not physical
 traffic, micro-operations, throughput or elapsed time. A cached,
 register-allocated or dead value is a different cost model.
 
-**Replay.** `test/headers/qword_for_update.py` uses the pristine
+**Replay.** `test/language/qword-for-update.py` uses the pristine
 `word.h` and exact Otter marker-search line but tests independent names,
 scopes, placements and observer traces. It checks zero iterations,
 end/begin/sibling comma positions, unsigned carry/wrap, frame
@@ -8215,7 +8215,7 @@ without consuming a logical byte. Expanded tokens use their invocation
 origins. The README lists the input profile and the comment and macro
 limits.
 
-`test/headers/phase2.py` compares 322 physical LF/CRLF insertions against
+`test/preprocess/phase2.py` compares 322 physical LF/CRLF insertions against
 unspliced output, exercises the original combined input limit and verifies
 GCC 16.2 mixed links and artifact retention. The existing Chrome Worker
 consumes native ELF, dependency and location records from the same test.
@@ -8241,13 +8241,13 @@ the same gap semantics. The shared preprocessing-token scanner covers
 maximal identifiers and numbers with universal-character-name
 spellings, prefixed literals, and multibyte punctuators.
 
-`test/headers/source_phases.py` checks the nine translations,
+`test/preprocess/source-phases.py` checks the nine translations,
 338 trigraph-derived LF/CRLF insertions, comment framing in directive
 and macro positions, token boundaries, and exact physical locations.
 The tests compare whole GCC token streams for the defined witnesses
 and link both GCC and Cozaic ELF against the same peer. The existing
 Worker replays the native records, including old object retention.
-`test/headers/word_preprocess.py` and `test/headers/macro_splices.py`
+`test/preprocess/word-preprocess.py` and `test/preprocess/macro-splices.py`
 replay pristine `word.h` and the pinned libevent header.
 
 ## Object replacements with a call prefix
@@ -8267,7 +8267,7 @@ separator presence under C17 §6.10.3. The table retains one template
 for equivalent replacements. A comment or a longer whitespace run
 can supply the same separator.
 
-`test/headers/object_replacements.py` uses pristine pinned
+`test/preprocess/object-replacements.py` uses pristine pinned
 `linux/pmu.h` and its three ioctl dependencies. Native and Worker
 compare the preprocessing of all seven request macros. The GCC
 oracle independently evaluates the request values, and the scalar
@@ -8298,7 +8298,7 @@ identity and source coordinates. Guarded reentry and `#pragma once`
 keep dependencies unique. The native driver uses the selected path
 and system-chain status when writing Make dependencies.
 
-`test/headers/pp_expansion_and_includes.py` compares complete preprocessing token streams
+`test/preprocess/expansion-and-includes.py` compares complete preprocessing token streams
 and checks SHA-256 for pristine musl `stdint.h`, `limits.h` and their
 four dependencies. GCC 16.2 independently compiles and links the
 header client. GNU Make 4.4.1 checks the three separate local, user
@@ -8306,7 +8306,7 @@ and system header edits and the no-op builds on each compiler. The
 native cases also cover origin mapping, the source arena and token
 plan reuse, and an existing object and sidecar held through errors.
 `CPP_ORACLE_ARTIFACTS` replays the native manifest in the
-`test/headers/chrome_worker_regression.cjs` Worker suite.
+`test/browser/chrome-compile-pipeline.cjs` Worker suite.
 
 The pre-C2 regression replay matched 576 accepted CPP byte streams
 and 131 object/dependency pairs. The final Worker build uses 61
@@ -8341,7 +8341,7 @@ evaluating them emits no operand code. The enum binders keep the
 constant's `int` type and the object's compatible target type separate.
 See [C17 §§6.5.3.4, 6.6 and 6.7.2.2](https://teaching.csse.uwa.edu.au/units/CITS2002/resources/n2176.pdf).
 
-`test/headers/integer_model.py` checks pinned musl headers and the
+`test/language/integer-model.py` checks pinned musl headers and the
 pristine Ricebox `word.h`. GCC 16.2 links each direction of the
 scalar and enum interfaces. Six register arguments and stack
 arguments exercise native widths. A hand-written ELF peer supplies

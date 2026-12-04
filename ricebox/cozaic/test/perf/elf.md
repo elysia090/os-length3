@@ -45,7 +45,7 @@ We compared the byte-checked baseline, a reservation for each record, and one fo
 nine. A counterbalanced 12-block screen on `other`, `keywords`, `core` in native and
 Chrome selected the table variant by the equal-weight geometric mean of its six
 median candidate/baseline ratios. A **fresh** 36-block ABBA/BAAB confirmation used the
-actual production compiler in both hosts and the unchanged repository `test/browser/raw_compiler_worker.js`.
+actual production compiler in both hosts and the unchanged repository `test/browser/raw-compiler-worker.js`.
 Each sample copies the input, runs the full compiler core, and publishes an owned
 object snapshot. The Worker uses its real allocation/transfer code; resident timings
 exclude page scheduling and the final postMessage. Native reuses snapshot storage.
@@ -95,7 +95,7 @@ For the reference on the PR use the tree above (hosted commit
 the candidate. Run from this directory on a quiet machine:
 
 ```sh
-cc -std=c11 -O2 -Wall -Wextra -Werror ../abi/elf_section_headers.c -o /tmp/cozaic-shdr-check
+cc -std=c11 -O2 -Wall -Wextra -Werror ../abi/elf-section-headers.c -o /tmp/cozaic-shdr-check
 /tmp/cozaic-shdr-check
 # Same WASM_CLANG, WASM_LD, CHROME and PLAYWRIGHT settings as the existing browser tests.
 taskset -c 8 python3 elf.py /old/ricebox/cozaic /new/ricebox/cozaic /tmp/new-empty-comparison

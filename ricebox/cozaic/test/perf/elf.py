@@ -15,12 +15,12 @@ HERE = Path(__file__).resolve().parent
 VARIANTS = ("base", "table")
 # Actual Cozaic fixtures, calls/sample, warmup calls. No generated timing source.
 CASES = {
-    "other": ("headers/fixture", 1800, 1200),
-    "keywords": ("headers/fixture", 360, 400),
+    "other": ("fixtures/source", 1800, 1200),
+    "keywords": ("fixtures/source", 360, 400),
     "core": ("abi/fixture", 150, 180),
     "peer": ("abi/fixture", 1250, 700),
-    "token_words": ("headers/fixture", 450, 400),
-    "lp64_truth": ("headers/fixture", 190, 200),
+    "token_words": ("fixtures/source", 450, 400),
+    "lp64_truth": ("fixtures/source", 190, 200),
     "stack": ("abi/stack", 95, 100),
 }
 LOOKUP_CASES = {name: (None, 120, 240) for name in
@@ -64,7 +64,7 @@ def prepare(out, checkouts):
         else:
             shutil.copy(tests / folder / source.name, source)
         paths[name] = str(source)
-    shutil.copy(tests / "headers/fixture/local/lp64_transport.h", corpus / "local")
+    shutil.copy(tests / "fixtures/source/local/lp64_transport.h", corpus / "local")
     expanded = corpus / "lp64_truth.raw.c"
     expanded.write_bytes(subprocess.check_output([cc, "-E", "-P", "-x", "c", paths["lp64_truth"]]))
     paths["lp64_truth"] = str(expanded)
@@ -72,9 +72,9 @@ def prepare(out, checkouts):
         binaries = out / v / "bin"
         binaries.mkdir(parents=True)
         subprocess.run(["sh", cozaic / "build.sh", binaries], check=True)
-        core = cozaic / "src/c_x86_64_elf.c"
-        if not core.exists():
-            core = cozaic / "src/compiler.c"  # Historical comparison checkout.
+        # The old names belong to historical benchmark checkouts only.
+        core = next(cozaic / name for name in ("src/compiler/c-to-elf.c",
+                    "src/c_x86_64_elf.c", "src/compiler.c") if (cozaic / name).is_file())
         subprocess.run([cc, "-std=c11", "-O2", HERE / "elf-resident.c", core,
                         "-o", binaries / "session"], check=True)
         for name, src in paths.items():

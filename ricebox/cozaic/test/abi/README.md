@@ -18,14 +18,14 @@ The local driver must support objects with explicit and default depfiles, e.g. c
 
 Place bytes from the actual browser compiler in a local directory as core.o and peer.o. This suite does not treat the object bytes as an executable until explicitly linked under Linux:
 
-    python3 link_objects.py --objects /local/browser-output --report browser-object-report
+    python3 link-objects.py --objects /local/browser-output --report browser-object-report
 
 Optionally use --reference-objects /local/native-output to assert entire browser/native object equality per identical input. This runs Steps 1–2 against supplied outputs without pretending to test Make/CLI from the browser. readelf inspection and Linux linking are independent of the compiler in the browser. No timing is claimed.
 
 To check the same browser-generated objects under the pinned Ricebox Linux
 rather than the workstation's Linux, generate a self-contained test script:
 
-    PYTHONDONTWRITEBYTECODE=1 python3 prompt_mixed.py --objects /local/browser-output > mixed.sh
+    PYTHONDONTWRITEBYTECODE=1 python3 prompt-mixed.py --objects /local/browser-output > mixed.sh
 
 Run that script inside the matching native Ricebox archive and the matching
 web root's Forge Prompt. Compare exit status and every stdout byte,

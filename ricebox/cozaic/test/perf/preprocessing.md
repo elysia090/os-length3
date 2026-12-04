@@ -70,7 +70,7 @@ and `other.c` included parity on both hosts.
 
 Use a baseline checkout of `910991f9`, a candidate checkout, and the
 pinned GCC 16.2.0/Make 4.4.1 musl reference root. Run
-`test/headers/pp_expansion_and_includes.py` against the two compilers
+`test/preprocess/expansion-and-includes.py` against the two compilers
 to produce the preprocessor cases. The two build commands should use
 the same host compiler, Clang and Wasm linker.
 
@@ -90,19 +90,28 @@ for variant in baseline candidate; do
   esac
   sh "$checkout/build.sh" "$work/$variant"
   src="$checkout/src"
-  cc -std=c11 -O2 -I "$src" test/perf/preprocessing_resident.c \
-    "$src/preprocess.c" "$src/pp_condition.c" "$src/pp_macros.c" \
-    "$src/c_x86_64_elf.c" -o "$work/$variant/resident"
+  # The pinned 910991f9 checkout uses the old source layout.
+  case "$variant" in
+    baseline)
+      set -- "$src/compiler_core.h" "$src/preprocess.h" "$src/c_x86_64_elf.c" \
+        "$src/preprocess.c" "$src/pp_condition.c" "$src/pp_macros.c" ;;
+    candidate)
+      set -- "$src/compiler/core.h" "$src/preprocess/preprocess.h" "$src/compiler/c-to-elf.c" \
+        "$src/preprocess/preprocess.c" "$src/preprocess/condition.c" "$src/preprocess/macros.c" ;;
+  esac
+  core_header=$1 pp_header=$2; shift 2
+  cc -std=c11 -O2 -include "$core_header" -include "$pp_header" \
+    test/perf/preprocessing-resident.c "$@" -o "$work/$variant/resident"
 done
 
-python3 test/headers/pp_expansion_and_includes.py \
+python3 test/preprocess/expansion-and-includes.py \
   --compiler "$work/candidate/cozaic" --baseline "$work/baseline/cozaic" \
   --reference-root "$reference" --results "$work/cpp"
-python3 test/perf/preprocessing_corpus.py \
+python3 test/perf/preprocessing-corpus.py \
   --reference-root "$reference" --cpp-artifacts "$work/cpp" --out "$work/corpus"
 
-taskset -c 5 node test/perf/preprocessing_benchmark.cjs "$work" macros
-taskset -c 5 node test/perf/preprocessing_benchmark.cjs "$work" lines
+taskset -c 5 node test/perf/preprocessing-benchmark.cjs "$work" macros
+taskset -c 5 node test/perf/preprocessing-benchmark.cjs "$work" lines
 taskset -c 5 python3 test/perf/elf.py --identifier-lookup \
   "$baseline" "$candidate" "$work/identifiers"
 ```
