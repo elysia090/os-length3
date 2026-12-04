@@ -71,6 +71,40 @@ static bool link_stage(Target *target,char *directory,size_t capacity) {
     errno=EEXIST;
     return syserr("find a unique link staging directory for",target->path);
 }
+static bool link_inputs_distinct(const Target *target,const char **inputs,unsigned count) {
+    if(!target->existed)return true;
+    for(unsigned i=0;i<count;i++){
+        struct stat source;
+        if(stat(inputs[i],&source)!=0||!same_node(&target->before,&source))continue;
+        fprintf(stderr,"cozaic: refusing to replace '%s': aliases a link input\n",target->path);
+        return false;
+    }
+    return true;
+}
+/* The output transaction owns the stage and the Target until publication
+ * succeeds or the previous destination has been restored. */
+static bool publish_link_output(const char *output,const char **inputs,unsigned input_count,
+                                char **args,bool archive,unsigned elf_type) {
+    Target target={.dir=-1};
+    char directory[48]={0},path[PATH_CAP+64];
+    bool ok=open_target(&target,output,NULL);
+    if(ok)ok=link_inputs_distinct(&target,inputs,input_count);
+    if(ok)ok=link_stage(&target,directory,sizeof directory);
+    if(ok){
+        snprintf(target.temp,sizeof target.temp,"%s/output",directory);
+        snprintf(path,sizeof path,"%s%s",target.parent,target.temp);
+        args[2]=path;
+        ok=run_link_tool(args);
+        if(fstatat(target.dir,target.temp,&target.staged,AT_SYMLINK_NOFOLLOW)==0)target.temp_live=true;
+        if(ok)ok=link_artifact(&target,archive,elf_type)&&publish(&target);
+        if(!ok)rollback(&target);
+        remove_staged(&target,ok);
+        if(!target.temp_live&&unlinkat(target.dir,directory,AT_REMOVEDIR)<0)
+            syserr("remove link staging directory for",output);
+    }
+    if(target.dir>=0)close(target.dir);
+    return ok;
+}
 static int link_driver(int argc,char **argv,bool archive) {
     static const char *const modes[]={"-static","-pie","-shared","-r"};
     static const char *const flags[]={
@@ -86,6 +120,7 @@ static int link_driver(int argc,char **argv,bool archive) {
         free(args);free(inputs);return 1;
     }
     args[0]=argv[2];args[1]=archive?"rcsD":"-o";
+    /* The output transaction fills args[2] with the staging path. */
     unsigned next=3,input_count=0,elf_type=ET_EXEC;
     bool mode=false;
     const char *output=NULL,*error=NULL;
@@ -117,30 +152,7 @@ static int link_driver(int argc,char **argv,bool archive) {
     if(!error&&(!output||!input_count))error="specify an output and at least one input";
     if(error){free(inputs);free(args);return link_usage(error);}
 
-    Target target={.dir=-1};
-    char directory[48]={0},path[PATH_CAP+64];
-    bool ok=open_target(&target,output,NULL);
-    if(ok&&target.existed)for(unsigned i=0;i<input_count&&ok;i++){
-        struct stat source;
-        if(stat(inputs[i],&source)==0&&same_node(&target.before,&source)){
-            fprintf(stderr,"cozaic: refusing to replace '%s': aliases a link input\n",output);
-            ok=false;
-        }
-    }
-    if(ok)ok=link_stage(&target,directory,sizeof directory);
-    if(ok){
-        snprintf(target.temp,sizeof target.temp,"%s/output",directory);
-        snprintf(path,sizeof path,"%s%s",target.parent,target.temp);
-        args[2]=path;
-        ok=run_link_tool(args);
-        if(fstatat(target.dir,target.temp,&target.staged,AT_SYMLINK_NOFOLLOW)==0)target.temp_live=true;
-        if(ok)ok=link_artifact(&target,archive,elf_type)&&publish(&target);
-        if(!ok)rollback(&target);
-        remove_staged(&target,ok);
-        if(!target.temp_live&&unlinkat(target.dir,directory,AT_REMOVEDIR)<0)
-            syserr("remove link staging directory for",output);
-    }
-    if(target.dir>=0)close(target.dir);
+    const bool ok=publish_link_output(output,inputs,input_count,args,archive,elf_type);
     free(inputs);free(args);
     return ok?0:1;
 }
