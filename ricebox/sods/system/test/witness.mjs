@@ -1,4 +1,4 @@
-import {runLinux} from '../linux.mjs';
+import {runLinux} from '../index.mjs';
 
 export const pin = '7ae8a85018b49656c8212e4984baf9500656ee3a2ef642a149752954924729f9';
 

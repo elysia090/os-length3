@@ -143,9 +143,26 @@ test('compiled-userspace ABI runs in one direction and does not admit new host r
   const kernel = 'ricebox/tslinux/kernel/process.ts';
   assert.equal(allowed(kernel, '../../sods/runtime/translation/translator.ts'), true);
   assert.equal(allowed(kernel, '../../sods/runtime/translation/aside.ts'), false);
-  assert.equal(allowed(kernel, '../../sods/system/linux.mjs'), false);
+  assert.equal(allowed(kernel, '../../sods/system/index.mjs'), false);
   assert.equal(allowed(kernel, '../../muk/tool/muk.ts'), false);
   assert.equal(allowed(kernel, '../../distribution/runtime/prepared-tree.ts'), false);
   assert.equal(allowed('ricebox/distribution/runtime/guest-worker.ts', '../../sods/runtime/translation/translator.ts'), false);
   assert.equal(allowed('ricebox/sods/runtime/translate.ts', '../../tslinux/index.ts'), false);
+});
+
+test('the system overlay has one portable Sods loader and a distinct transport-free format edge', () => {
+  const runtime = 'ricebox/distribution/runtime/prompt-system-session.ts';
+  const deploy = 'ricebox/distribution/deployment/assets.ts';
+  const launch = '../../sods/system/index.mjs', release = '../../sods/system/release.mjs';
+  const machine = 'ricebox/sods/system/execution/machine-runtime.mjs';
+  assert.equal(allowed(runtime, launch), true);
+  assert.equal(allowed(runtime, release), false);
+  assert.equal(allowed(runtime, '../../sods/system/artifact.mjs'), false);
+  assert.equal(allowed(deploy, release), true);
+  assert.equal(allowed(deploy, launch), false);
+  assert.equal(allowed('ricebox/tslinux/index.ts', '../sods/system/index.mjs'), false);
+  assert.equal(allowed(machine, 'node:fs'), false);
+  assert.equal(allowed(machine, '../../../distribution/runtime/prompt-system-session.ts'), false);
+  assert.ok(Object.hasOwn(runtimeSources(fileURLToPath(new URL('..', import.meta.url))), machine));
+  assert.equal(allowed('ricebox/distribution/runtime/prompt-system-worker.ts', 'esbuild'), false);
 });

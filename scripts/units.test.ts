@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {existsSync} from 'node:fs';
 import {references} from './imports.ts';
-import {RICEBOX_UNITS, SODS_USER_ABI, TSLINUX_ENTRY, UNITS, check, dependencyViolations, entryViolations, reaches, unitOf} from './units.ts';
+import {RICEBOX_UNITS, SODS_RELEASE_ENTRY, SODS_SYSTEM_ENTRY, SODS_USER_ABI, TSLINUX_ENTRY, UNITS, check, dependencyViolations, entryViolations, reaches, unitOf} from './units.ts';
 
 test('every file of code is one unit\'s, or a test, a script or something made (scripts/units.ts)', () => {
   assert.deepEqual(check().homeless, []);
@@ -84,7 +84,7 @@ test('muk is a command and sods is imported only through its public entries', ()
   const unit = (name: string) => UNITS.find((u) => u.name === name)!;
   assert.deepEqual(reaches(), []);
   assert.deepEqual(unit('muk').entries, []);
-  assert.deepEqual(unit('sods').entries, [...['translate', 'host', 'targets'].map((name) => `ricebox/sods/runtime/${name}.ts`), ...SODS_USER_ABI]);
+  assert.deepEqual(unit('sods').entries, [...['translate', 'host', 'targets'].map((name) => `ricebox/sods/runtime/${name}.ts`), ...SODS_USER_ABI, SODS_SYSTEM_ENTRY, SODS_RELEASE_ENTRY]);
   // (what reads an image's layers is the distribution's, not the machine's: muk holds no TypeScript that runs)
   assert.equal(unitOf('ricebox/distribution/format/mount.ts')?.name, 'ricebox');
   assert.equal(unitOf('ricebox/sods/src/cache.rs')?.name, 'sods');
@@ -156,4 +156,23 @@ test('kernel-less Linux owns its execution, and Sods cannot import it back', () 
     [[adapter, 'ricebox/tslinux/kernel/process.ts']]);
   assert.deepEqual(dependencyViolations([[TSLINUX_ENTRY, "import '../distribution/format/mount.ts';"]]),
     [['tslinux', 'ricebox', TSLINUX_ENTRY]]);
+});
+
+test('the real system has separate execution and release surfaces; Prompt owns its guest supervisor', () => {
+  const starter = 'ricebox/distribution/starter/stage.ts';
+  const launch = 'ricebox/distribution/runtime/prompt-system-session.ts';
+  const deploy = 'ricebox/distribution/deployment/assets.ts';
+  const parser = 'ricebox/sods/system/artifact.mjs';
+  assert.equal(unitOf('ricebox/prompt/guest/init.c')?.name, 'prompt');
+  assert.deepEqual(UNITS.find(u => u.name === 'prompt')?.takes, []);
+  assert.deepEqual(dependencyViolations([
+    [deploy, "import '../../sods/system/release.mjs';"],
+    [launch, "import '../../sods/system/index.mjs';"],
+    [starter, "import '../../sods/system/release.mjs';"],
+  ]), [['starter', 'sods', starter]]);
+  assert.deepEqual(entryViolations([
+    [deploy, "import '../../sods/system/release.mjs';"],
+    [launch, "import '../../sods/system/index.mjs';"],
+    [launch, "import '../../sods/system/artifact.mjs';"],
+  ]), [[launch, parser]]);
 });

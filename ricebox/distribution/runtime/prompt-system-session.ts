@@ -1,4 +1,4 @@
-import {runLinux} from '../../sods/system/linux.mjs';
+import {runLinux} from '../../sods/system/index.mjs';
 import {promptControl, validPromptGeometry} from './prompt-system-control.ts';
 import {systemManifestPath, type SystemPromptActivation} from '../format/system-prompt-route.ts';
 

@@ -11,8 +11,7 @@ import {parseArgs} from 'node:util';
 import {sha256} from '../host/node/hash.ts';
 import {prepareDistribution} from './prepare.ts';
 import {releaseVersion} from './version.ts';
-import {packagePromptSystemWorker} from './prompt-system-worker.ts';
-import {buildPublishedWorker, packagePublishedWorker} from './published-worker.ts';
+import {buildPublishedWorker, packagePromptSystemWorker, packagePublishedWorker} from './published-worker.ts';
 
 const repository = fileURLToPath(new URL('../../../', import.meta.url));
 const version = releaseVersion();
@@ -37,7 +36,7 @@ async function buildPackage(out: string, bundled: boolean) {
   await packagePromptSystemWorker(repository, out);
   const system = join(out, 'ricebox/sods/system');
   mkdirSync(system, {recursive: true});
-  for (const leaf of ['artifact.mjs', 'artifact.d.mts'])
+  for (const leaf of ['release.mjs', 'release.d.mts'])
     writeFileSync(join(system, leaf), readFileSync(join(repository, 'ricebox/sods/system', leaf)));
   // Shell and data inputs are not TypeScript graph edges.
   for (const path of ['RELEASE', 'build/assemble.sh', 'etc/os-release', 'pins/sources.env', 'starter/index.html', 'starter/shell.css']) {

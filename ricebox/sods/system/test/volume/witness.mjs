@@ -1,4 +1,4 @@
-import {runLinux} from '../../linux.mjs';
+import {runLinux} from '../../index.mjs';
 
 export const bytes = 16 * 1024 * 1024;
 

@@ -6,12 +6,11 @@ import {tmpdir} from 'node:os';
 import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
-import {browserModules} from '../deployment/assets.ts';
+import {browserModules, stageSystemRelease} from '../deployment/assets.ts';
 import {guestLinkPath, visitDistributionAssets} from '../deployment/local.ts';
 import type {Index} from '../format/manifest.ts';
 import {buildPublishedNamespace, launchPublished} from '../deployment/indexed.ts';
 import {authoredPlan} from './plan.ts';
-import {stageSystemRelease} from './stage-system.ts';
 import {systemActivationElement} from '../format/system-prompt-route.ts';
 import {preview} from './preview.ts';
 

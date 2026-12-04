@@ -1,7 +1,5 @@
 // A caller pins the release; transport/cache cannot nominate a guest.
-const chunkSize = 65536;
-const objects = ['kernel', 'initramfs', 'system', 'vm', 'compiler'];
-const hashPattern = /^[a-f0-9]{64}$/;
+import {decodeManifest, isReleasePin, releaseChunkBytes as chunkSize, releaseObjects} from './release.mjs';
 
 async function sha256(bytes) {
   const hash = await crypto.subtle.digest('SHA-256', bytes);
@@ -27,29 +25,8 @@ async function readExact(response, size) {
   return bytes;
 }
 
-export function decodeManifest(bytes) {
-  const m = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes));
-  if (!m || m.format !== 'linux-release-v1' || m.cpu !== 'x86-64-v2' ||
-      !Number.isSafeInteger(m.ramBytes) || m.ramBytes < 67108864 ||
-      m.ramBytes > 1073741824 || m.ramBytes % 4096 ||
-      typeof m.command !== 'string' || m.command.includes('\0') ||
-      new TextEncoder().encode(m.command).length > 3000)
-    throw new Error('Unsupported Sods guest profile');
-  for (const name of objects) {
-    const o = m.objects?.[name];
-    if (name === "system" && o === null) continue; // Initramfs-only machine.
-    if (!o || o.file !== name + '.object' || !Number.isSafeInteger(o.bytes) ||
-        o.bytes < (name === 'kernel' ? 4096 : 1) || o.bytes > 268435456 ||
-        o.chunkBytes !== chunkSize || typeof o.sha256 !== 'string' || !hashPattern.test(o.sha256) ||
-        !Array.isArray(o.chunks) || o.chunks.length !== Math.ceil(o.bytes / chunkSize) ||
-        !o.chunks.every(h => typeof h === 'string' && hashPattern.test(h)))
-      throw new Error('Invalid Sods artifact descriptor: ' + name);
-  }
-  return m;
-}
-
 export async function openArtifact(url, pin, signal) {
-  if (typeof pin !== 'string' || !hashPattern.test(pin))
+  if (!isReleasePin(pin))
     throw new Error('Pinned Sods guest SHA-256 required');
   const manifestUrl = new URL(url);
   if (!['https:', 'http:'].includes(manifestUrl.protocol) || manifestUrl.username ||
@@ -93,7 +70,7 @@ export async function openArtifact(url, pin, signal) {
   }
   return {manifest, async read(name, offset, size) {
     signal?.throwIfAborted();
-    const object = objects.includes(name) && manifest.objects[name];
+    const object = releaseObjects.includes(name) && manifest.objects[name];
     if (!object || !Number.isSafeInteger(offset) || offset < 0 ||
         !Number.isSafeInteger(size) || size < 1 || offset > object.bytes - size)
       throw new Error('Sods artifact extent outside authority');

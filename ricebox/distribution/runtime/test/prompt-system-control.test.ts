@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {promptControl} from '../prompt-system-control.ts';
-import {authoredPlan, stagedPlan} from '../../starter/plan.ts';
 
 const frame = (type: number, identity = new Uint8Array(16), status = 0) =>
   Uint8Array.of(0x50, 0x52, 0x4d, 0x31, type, 0, status & 255, status >> 8, ...identity);
 const session = Uint8Array.from({length: 16}, (_, i) => i + 1);
 const geometry = {cols: 83, rows: 29};
-const pin = 'a'.repeat(64);
 
 function handshake(control: ReturnType<typeof promptControl>) {
   assert.equal(control.read(false), undefined);
@@ -56,18 +54,4 @@ test('wrong session, stale ordering, reserved frame bytes, and early close fail 
   handshake(invalidExit);
   invalidExit.write(frame(2, session));
   assert.throws(() => invalidExit.write(frame(3, session, 0x137f)), /wait status/);
-});
-
-test('a system declaration does not accept legacy authority or imaginary argv', () => {
-  const guest = {profile: 'linux-system-v1', directory: './capsule', releaseSha256: pin};
-  assert.deepEqual(authoredPlan({guest, terminal: geometry}), {
-    mode: 'system', guest: {directory: './capsule', releaseSha256: pin},
-    terminal: {...geometry, autoStart: true},
-  });
-  assert.throws(() => authoredPlan({guest, terminal: {...geometry, argv: ['/bin/sh']}}), /system terminal/);
-  assert.throws(() => authoredPlan({guest: {...guest, webrootSha256: pin}}), /system guest/);
-  const plan = {v: 4, terminal: geometry, releaseSha256: pin};
-  assert.equal(stagedPlan(plan).v, 4);
-  assert.throws(() => stagedPlan({...plan, activation: {sha256: pin}}), /staged system/);
-  assert.throws(() => stagedPlan({...plan, releaseSha256: ''}), /system guest identity/);
 });

@@ -3,9 +3,9 @@
 import {readdirSync, readFileSync} from 'node:fs';
 import {posix} from 'node:path';
 import {references} from './imports.ts';
-import {SODS_USER_ABI, TSLINUX_ENTRY} from './units.ts';
+import {SODS_RELEASE_ENTRY, SODS_SYSTEM_ENTRY, SODS_USER_ABI, TSLINUX_ENTRY} from './units.ts';
 
-export const ROOTS = ['ricebox/distribution/verification', 'ricebox/distribution/host/node', 'ricebox/distribution/build', 'ricebox/distribution/deployment', 'ricebox/distribution/integrations', 'ricebox/distribution/format', 'ricebox/distribution/runtime', 'ricebox/sods/runtime', 'ricebox/tslinux', 'ricebox/cowboy/host'];
+export const ROOTS = ['ricebox/distribution/verification', 'ricebox/distribution/host/node', 'ricebox/distribution/build', 'ricebox/distribution/deployment', 'ricebox/distribution/integrations', 'ricebox/distribution/format', 'ricebox/distribution/runtime', 'ricebox/sods/runtime', 'ricebox/sods/system', 'ricebox/tslinux', 'ricebox/cowboy/host'];
 const indexedDb = 'why/api/indexeddb.ts';
 const inside = (path: string, root: string) => path.startsWith(root + '/');
 const publicSods = new Set(['ricebox/sods/runtime/host.ts', 'ricebox/sods/runtime/translate.ts']);
@@ -57,8 +57,9 @@ export function allowed(from: string, specifier: string): boolean {
   if (from === 'ricebox/distribution/build/framed-aot.ts' && target === 'ricebox/sods/runtime/translate.ts') return true;
   if ((from === 'ricebox/distribution/build/npm.ts' || from === 'ricebox/distribution/build/published-worker.ts') &&
       target === 'ricebox/toolchain/package-typescript.ts') return true;
+  if (owner === 'ricebox/distribution/deployment' && target === SODS_RELEASE_ENTRY) return true;
   if (owner === 'ricebox/distribution/build' || owner === 'ricebox/distribution/deployment') return inside(target, 'ricebox/distribution/format') || inside(target, 'ricebox/distribution/host/node');
-  if (owner === 'ricebox/distribution/runtime') return inside(target, 'ricebox/distribution/format') || publicSods.has(target) || target === TSLINUX_ENTRY;
+  if (owner === 'ricebox/distribution/runtime') return inside(target, 'ricebox/distribution/format') || publicSods.has(target) || target === TSLINUX_ENTRY || target === SODS_SYSTEM_ENTRY;
   return owner === 'ricebox/cowboy/host' && target === TSLINUX_ENTRY;
 }
 
@@ -74,7 +75,7 @@ export function runtimeSources(repository: string): Record<string, string> {
     for (const e of readdirSync(posix.join(repository, path), {withFileTypes: true})) {
       const file = posix.join(path, e.name);
       if (e.isDirectory()) { if (e.name !== 'test') walk(file); }
-      else if (/\.ts$/.test(e.name) && !/\.(test|spec|d)\.ts$/.test(e.name)) sources[file] = readFileSync(posix.join(repository, file), 'utf8');
+      else if (/\.(ts|mjs)$/.test(e.name) && !/\.(test|spec|d)\.(ts|mjs)$/.test(e.name)) sources[file] = readFileSync(posix.join(repository, file), 'utf8');
     }
   };
   for (const root of ROOTS) walk(root);

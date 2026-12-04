@@ -1,6 +1,8 @@
 # Sods system execution
 
-The executable entry is `runLinux` in `linux.mjs`. It accepts one
+The public execution entry is `runLinux` in `index.mjs`. The transport-free
+release decoder is `release.mjs`; fetching and machine execution stay private.
+The executable accepts one
 authenticated amd64 Linux release and runs it on the Sods C CPU/MMU/device
 implementation and its C-to-Wasm instruction emitter. Both
 Node and the browser Worker run the same code and do not provide Linux

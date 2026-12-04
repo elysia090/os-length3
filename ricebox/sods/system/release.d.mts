@@ -1,4 +1,4 @@
-type ObjectName = 'kernel' | 'initramfs' | 'vm' | 'compiler' | 'system';
+export type ObjectName = 'kernel' | 'initramfs' | 'vm' | 'compiler' | 'system';
 export interface LinuxObject {
   file: string;
   bytes: number;
@@ -14,3 +14,6 @@ export interface LinuxRelease {
   objects: Record<Exclude<ObjectName, 'system'>, LinuxObject> & {system: LinuxObject | null};
 }
 export function decodeManifest(bytes: Uint8Array): LinuxRelease;
+export const releaseChunkBytes: 65536;
+export const releaseObjects: readonly ObjectName[];
+export function isReleasePin(value: unknown): value is string;
