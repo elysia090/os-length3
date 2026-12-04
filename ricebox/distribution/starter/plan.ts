@@ -38,8 +38,15 @@ function terminal(value: unknown, defaultArgv?: readonly string[]) {
   }
   return {argv: [...argv] as string[], ...geometry(view)};
 }
-function systemTerminal(value: unknown) {
-  return geometry(object(value, ['cols', 'rows', 'autoStart'], 'system terminal declaration'));
+function workspaceRequest(value: unknown) {
+  if (value !== undefined && value !== 'required') throw new Error('Unknown system workspace policy');
+  return value;
+}
+function systemTerminal(value: unknown, workspace?: 'required') {
+  const view = object(value, ['cols', 'rows', 'autoStart'], 'system terminal declaration');
+  if (workspace && view.autoStart !== undefined && view.autoStart !== false)
+    throw new Error('A system workspace requires an explicit launch');
+  return geometry(workspace ? {...view, autoStart: false} : view);
 }
 
 function guestPlan(guest: unknown) {
@@ -53,12 +60,13 @@ function guestPlan(guest: unknown) {
 export function authoredPlan(value: unknown, defaultGuest?: ReturnType<typeof guestPlan>) {
   const {guest, terminal: requested} = object(value, ['guest', 'terminal'], 'Ricebox declaration; only guest and terminal are supported');
   if (guest && typeof guest === 'object' && 'profile' in guest) {
-    const {profile, directory = './capsule', releaseSha256} =
-      object(guest, ['profile', 'directory', 'releaseSha256'], 'system guest declaration');
+    const {profile, directory = './capsule', releaseSha256, workspace: requestedWorkspace} =
+      object(guest, ['profile', 'directory', 'releaseSha256', 'workspace'], 'system guest declaration');
     if (profile !== systemProfile || !localText(directory) || !pin(releaseSha256))
       throw new Error('System guest requires an exact profile, directory and release pin');
-    return {mode: 'system' as const, guest: {directory, releaseSha256},
-      terminal: systemTerminal(requested ?? {})};
+    const workspace = workspaceRequest(requestedWorkspace);
+    return {mode: 'system' as const, guest: {directory, releaseSha256, ...(workspace && {workspace})},
+      terminal: systemTerminal(requested ?? {}, workspace)};
   }
   return {
     mode: 'package' as const,
@@ -69,10 +77,12 @@ export function authoredPlan(value: unknown, defaultGuest?: ReturnType<typeof gu
 
 export function stagedPlan(value: unknown) {
   if (value && typeof value === 'object' && 'v' in value && value.v === 4) {
-    const {releaseSha256, terminal: requested} =
-      object(value, ['v', 'releaseSha256', 'terminal'], 'staged system Prompt');
+    const {releaseSha256, terminal: requested, workspace: requestedWorkspace} =
+      object(value, ['v', 'releaseSha256', 'terminal', 'workspace'], 'staged system Prompt');
     if (!pin(releaseSha256)) throw new Error('Invalid staged system guest identity');
-    return {v: 4 as const, releaseSha256, terminal: systemTerminal(requested)};
+    const workspace = workspaceRequest(requestedWorkspace);
+    return {v: 4 as const, releaseSha256, ...(workspace && {workspace}),
+      terminal: systemTerminal(requested, workspace)};
   }
   const {v, generation, makerSha256, program, activation, writableHome = false, terminal: requested} =
     object(value, ['v', 'generation', 'makerSha256', 'program', 'activation', 'writableHome', 'terminal'], 'staged terminal declaration');

@@ -11,4 +11,5 @@ export interface SystemPromptActivation {
   releaseSha256: string;
   cols: number;
   rows: number;
+  workspace?: true;
 }

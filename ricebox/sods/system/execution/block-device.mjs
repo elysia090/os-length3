@@ -2,8 +2,10 @@
 // byte extent and completes the specific C ticket after its host operation.
 const u64 = x => typeof x === 'bigint' && x >= 0n && x < (1n << 64n);
 
+export const blockAddress = 0x38000000n;
+
 export class BlockDevice {
-  address = 0x38000000n;
+  address = blockAddress;
   constructor({identity, generation, volume}) {
     if (!Array.isArray(identity) || identity.length !== 4 ||
         !identity.every(u64) || !identity.slice(0, 2).some(Boolean) ||

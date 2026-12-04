@@ -10,8 +10,8 @@ import {chromium, expect} from '@playwright/test';
 import {publishedWorkerPath} from '../../format/worker-route.ts';
 import {systemManifestPath} from '../../format/system-prompt-route.ts';
 
-type Trial = 'valid' | 'old' | 'manifest' | 'kernel' | 'retire';
-const trials = new Set<Trial>(['valid', 'old', 'manifest', 'kernel', 'retire']);
+type Trial = 'valid' | 'old' | 'manifest' | 'kernel' | 'retire' | 'stale';
+const trials = new Set<Trial>(['valid', 'old', 'manifest', 'kernel', 'retire', 'stale']);
 const types: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
 };
@@ -24,6 +24,12 @@ test('the staged Starter consumes a genuine system Sods terminal and one guest w
     const directory = resolve(staged);
     const plan = JSON.parse(readFileSync(resolve(directory, 'ricebox-starter.json'), 'utf8'));
     assert.equal(plan.v, 4);
+    const seeded = process.env.RICEBOX_SYSTEM_STARTER_WORKSPACE_SEED;
+    const workspaceValue = process.env.RICEBOX_SYSTEM_STARTER_WORKSPACE_VALUE;
+    const workspace = seeded && readFileSync(seeded);
+    assert.equal(plan.workspace, workspace ? 'required' : undefined);
+    if (workspace) assert.match(workspaceValue ?? '', /^[a-f0-9]{16}$/);
+    const opfs = 'ricebox-starter-test-' + randomUUID();
     const requests: {trial: Trial; path: string}[] = [];
     const host = createServer(async (req, res) => {
       const [prefix, trialName, ...parts] = new URL(req.url ?? '', 'http://localhost').pathname.slice(1).split('/');
@@ -34,6 +40,11 @@ test('the staged Starter consumes a genuine system Sods terminal and one guest w
       res.setHeader('Content-Security-Policy',
         "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; object-src 'none'; base-uri 'none'");
       if (forbidden.test(path)) {res.writeHead(404).end();return;}
+      if (path === 'witness-volume.ext4' && workspace) {
+        res.writeHead(200, {'Content-Type': 'application/octet-stream',
+          'Content-Length': workspace.length}).end(workspace);
+        return;
+      }
       if (trial === 'retire' && path === systemManifestPath) return;
       if (trial === 'old' && path === 'ricebox-starter.json') {
         const fake = JSON.stringify({v: 1, generation: plan.releaseSha256, makerSha256: plan.releaseSha256,
@@ -94,29 +105,71 @@ test('the staged Starter consumes a genuine system Sods terminal and one guest w
               const path = new URL(address, location.href).pathname;
               if (!path.endsWith('/' + entry)) return;
               this.addEventListener('message', ({data}) => {
-                if (['boot-assets', 'ready', 'output-boundary', 'exit'].includes(data?.type))
+                if (['workspace', 'boot-assets', 'ready', 'output-boundary', 'exit'].includes(data?.type))
                   receipts.push({type: data.type, ...(data.type === 'exit' ? {status: data.status} : {})});
               });
+            }
+            postMessage(message: {type?: string; challenge?: string}, options?: StructuredSerializeOptions | Transferable[]) {
+              if (location.pathname.endsWith('/stale/') && message?.type === 'workspace')
+                message = {...message, challenge: 'definitely-not-this-session'};
+              return Array.isArray(options) ? super.postMessage(message, options) : super.postMessage(message, options);
             }
           };
         }, publishedWorkerPath);
         const status = page.locator('#status'), input = page.locator('#line');
-        for (const trial of ['old', 'manifest', 'kernel'] as const) {
+        const receipts = () => page.evaluate(() =>
+          (globalThis as typeof globalThis & {systemPromptReceipts: unknown[]}).systemPromptReceipts);
+        let seededOnce = false;
+        async function visit(trial: Trial) {
           await page.goto(url(trial));
+          if (!workspace) return;
+          await expect(status).toHaveText('Supply a workspace to start this Linux guest.');
+          assert(!requests.some(r => r.trial === trial && r.path === publishedWorkerPath));
+          await page.evaluate(async ({opfs, seed, modulePath, seedUrl}) => {
+            // Test-only external owner. The actual staged module gets exactly
+            // one already selected capability and has no discovery function.
+            const root = await navigator.storage.getDirectory();
+            const file = await root.getFileHandle(opfs, {create: seed});
+            if (seed) {
+              const response = await fetch(seedUrl);
+              if (!response.ok) throw new Error('Missing workspace seed');
+              const writer = await file.createWritable();
+              await writer.write(await response.arrayBuffer());
+              await writer.close();
+            }
+            const {startWithWorkspace} = await import(modulePath) as {
+              startWithWorkspace(file: FileSystemFileHandle): Promise<void>;
+            };
+            await startWithWorkspace(file);
+          }, {opfs, seed: !seededOnce, seedUrl: url(trial) + 'witness-volume.ext4',
+            modulePath: url(trial) + 'ricebox-js/distribution/starter/shell.js'});
+          seededOnce = true;
+        }
+        for (const trial of ['old', 'manifest', 'kernel'] as const) {
+          await visit(trial);
           await expect(status).toHaveAttribute('data-phase', 'error', {timeout: 15_000});
           await expect(input).toBeDisabled();
           const paths = requests.filter(r => r.trial === trial).map(r => r.path);
           assert(!paths.includes('ricebox/system/vm.object') && !paths.includes('ricebox/system/compiler.object'));
           assert.equal(paths.includes(publishedWorkerPath), trial !== 'old');
+          assert.deepEqual(await receipts(), []);
         }
-        await page.goto(url('retire'));
+        if (workspace) {
+          await visit('stale');
+          await expect(status).toHaveText(/Invalid or stale system workspace authorization/, {timeout: 15_000});
+          await expect(input).toBeDisabled();
+          assert.deepEqual(await receipts(), [{type: 'workspace'}]);
+          const paths = requests.filter(r => r.trial === 'stale').map(r => r.path);
+          assert(!paths.includes('ricebox/system/initramfs.object'));
+        }
+        await visit('retire');
         await expect.poll(() => requests.some(r => r.trial === 'retire' && r.path === systemManifestPath)).toBe(true);
         await page.getByRole('button', {name: 'End guest'}).click();
         await expect(status).toHaveText('Guest admission closed.');
         await expect(input).toBeDisabled();
         console.log('Real Starter: old profile, bad manifest/kernel and retirement rejected before guest execution');
 
-        await page.goto(url('valid'));
+        await visit('valid');
         await expect(status).toHaveText('Booting Linux…', {timeout: 30_000});
         await expect(input).toBeDisabled();
         await expect(status).toHaveAttribute('data-phase', 'attached', {timeout: 900_000})
@@ -125,34 +178,35 @@ test('the staged Starter consumes a genuine system Sods terminal and one guest w
             const guest = await page.locator('#output').innerText({timeout: 1000}).catch(() => '');
             throw new Error(shown + '\nGuest terminal tail:\n' + guest.slice(-6000), {cause: error});
           });
-        assert.deepEqual(await page.evaluate(() =>
-          (globalThis as typeof globalThis & {systemPromptReceipts: unknown[]}).systemPromptReceipts),
-          [{type: 'boot-assets'}, {type: 'ready'}]);
+        const ready = [...(workspace ? [{type: 'workspace'}] : []), {type: 'boot-assets'}, {type: 'ready'}];
+        assert.deepEqual(await receipts(), ready);
         const rows = page.locator('.vt-row');
         const nonce = randomUUID();
         assert(!(await rows.allTextContents()).some(text => text.includes(nonce)));
         console.log('Real guest READY arrived on the control lane; sending the DOM input challenge');
         await input.focus();
-        await page.keyboard.insertText("if (true >/dev/ttyS1) 2>/dev/null; then echo BAD; " +
-          "else printf '\\nSODS %s\\n' '" + nonce + "'; fi; exit 37");
+        const proof = workspace
+          ? "read -r workspace < ./workspace-proof && printf '\\nSODS %s %s\\n' '" + nonce + "'" + ' "$workspace"'
+          : "printf '\\nSODS %s\\n' '" + nonce + "'";
+        const expected = 'SODS ' + nonce + (workspace ? ' ' + workspaceValue : '');
+        await page.keyboard.insertText("if (true >/dev/ttyS1) 2>/dev/null; then echo BAD; else " + proof + "; fi; exit 37");
         await input.press('Enter');
         await expect.poll(async () => (await rows.allTextContents()).map(text => text.trim())
-          .filter(text => text === 'SODS ' + nonce), {timeout: 25_000}).toEqual(['SODS ' + nonce])
+          .filter(text => text === expected), {timeout: 25_000}).toEqual([expected])
           .catch(async error => {
             const guest = await page.locator('#output').innerText({timeout: 1000}).catch(() => '');
             throw new Error('Missing exact tty result from sent input:\n' + guest.slice(-6000), {cause: error});
           });
         await expect(status).toHaveText('The Linux guest exited (wait status 9472).', {timeout: 15_000});
         await expect(input).toBeDisabled();
-        const receipt = await page.evaluate(() =>
-          (globalThis as typeof globalThis & {systemPromptReceipts: unknown[]}).systemPromptReceipts);
-        assert.deepEqual(receipt, [{type: 'boot-assets'}, {type: 'ready'},
-          {type: 'output-boundary'}, {type: 'exit', status: 37 << 8}]);
+        assert.deepEqual(await receipts(), [...ready, {type: 'output-boundary'}, {type: 'exit', status: 37 << 8}]);
+        assert.equal(requests.filter(r => r.path === 'witness-volume.ext4').length, workspace ? 1 : 0);
         const paths = requests.filter(r => r.trial === 'valid').map(r => r.path);
         assert.equal(paths.filter(path => path === publishedWorkerPath).length, 1);
         assert(paths.includes(systemManifestPath) && paths.includes('ricebox/system/initramfs.object'));
         assert(requests.every(r => !forbidden.test(r.path)));
         console.log('Real Starter and Chrome: one Sods Worker, guest tty challenge, protected control port, raw wait status 9472, three failed pins/profiles and retirement');
+        if (workspace) console.log('Selected OPFS workspace: actual Linux mount and /work file from that grant; stale challenge blocked before boot, no seed fallback');
       } finally { await browser.close(); }
     } finally { host.closeAllConnections(); await new Promise<void>(done => host.close(() => done())); }
   });

@@ -9,7 +9,7 @@ export async function witness(base, pin, phase, volume, stats, generation, log, 
   let line = '', seen = false, ext4 = false, block = false, outcome;
   const start = performance.now();
   const result = await runLinux(new URL(phase + '/release.json', base), pin, {
-    disk: {identity: [1n, 2n, 3n, 4n], generation, volume},
+    disk: () => ({identity: [1n, 2n, 3n, 4n], generation, volume}),
     signal: AbortSignal.timeout(1200000),
     shouldClose: () => seen,
     onConsole(chunk) {

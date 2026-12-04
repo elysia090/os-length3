@@ -137,8 +137,10 @@ async function stage(config: string | undefined, destination: string | AbortSign
       stageSystemRelease(root, plan.guest.releaseSha256, store);
       store('ricebox-starter.json', Buffer.from(JSON.stringify({
         v: 4, releaseSha256: plan.guest.releaseSha256, terminal: plan.terminal,
+        ...(plan.guest.workspace && {workspace: plan.guest.workspace}),
       }) + '\n'));
-      identityMeta = '<meta id="' + systemActivationElement + '" content="' + plan.guest.releaseSha256 + '">';
+      identityMeta = '<meta id="' + systemActivationElement + '" content="' + plan.guest.releaseSha256 + '"' +
+        (plan.guest.workspace ? ' data-workspace="required"' : '') + '>';
     } else {
       const {about, descriptor, index, maker} = visitDistributionAssets(root, {}, (path, bytes) => {
         for (const [name, expected] of pins) if (path === `ricebox/${name}`) checkPin(name, bytes, expected);

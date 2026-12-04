@@ -13,8 +13,10 @@
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { FRAME_BYTES=24, CHALLENGE_BYTES=20, HELLO=1, READY=2, EXIT=3, FAULT=4 };
@@ -56,7 +58,8 @@ static _Noreturn void control_fault(int fd,const unsigned char *nonce,const char
     dprintf(STDERR_FILENO,"Prompt: %s (errno %d)\n",operation,error);
     park_control(fd,FAULT,(uint16_t)error,nonce);
 }
-static _Noreturn void command(char **argv,int report,int gate,int terminal,int control,const sigset_t *mask)
+static _Noreturn void command(char **argv,int report,int gate,int terminal,int control,
+    const sigset_t *mask,int workspace)
 {
     (void)close(control);
     unsigned char permit;
@@ -66,7 +69,7 @@ static _Noreturn void command(char **argv,int report,int gate,int terminal,int c
     for(int fd=0;fd<=2;++fd)if(dup2(terminal,fd)<0)goto fail;
     if(terminal>2)(void)close(terminal);
     if(sigprocmask(SIG_SETMASK,mask,NULL)<0||setgroups(0,NULL)<0||setgid(1000)<0||setuid(1000)<0
-        ||setenv("TERM","xterm",1)<0||setenv("HOME","/tmp",0)<0
+        ||(workspace&&chdir("/work")<0)||setenv("TERM","xterm",1)<0||setenv("HOME","/tmp",0)<0
         ||setenv("PATH","/usr/local/bin:/usr/bin:/bin",0)<0)goto fail;
     execv(argv[0],argv);
 fail:
@@ -88,6 +91,47 @@ static char **launch_words(int argc,char **argv)
     }
     return words;
 }
+static const char module_option[]="--prompt-module=";
+static int wants_workspace(char **early,char **end)
+{
+    int workspace=0, modules=0;
+    for(;early<end;++early){
+        if(strcmp(*early,"--prompt-workspace")==0){
+            if(workspace){errno=EINVAL;return -1;}
+            workspace=1;
+        }
+        if(strncmp(*early,module_option,sizeof module_option-1)==0){
+            if((*early)[sizeof module_option-1]!='/'){errno=EINVAL;return -1;}
+            ++modules;
+        }
+    }
+    if(modules&&!workspace){errno=EINVAL;return -1;}
+    return workspace;
+}
+static int load_workspace_module(const char *path)
+{
+    const int fd=open(path,O_RDONLY|O_CLOEXEC);
+    if(fd<0)return -1;
+    const long status=syscall(SYS_finit_module,fd,"",0);
+    const int error=errno;
+    if(close(fd)<0&&status==0)return -1;
+    if(status!=0){errno=error;return -1;}
+    return 0;
+}
+static int mount_workspace(char **early,char **end)
+{
+    // These modules and mount policy come only from the authenticated
+    // capsule. The disk is the actual granted guest device, not a host path.
+    for(;early<end;++early)
+        if(strncmp(*early,module_option,sizeof module_option-1)==0&&
+            load_workspace_module(*early+sizeof module_option-1)<0)return -1;
+    struct stat st;
+    for(unsigned n=0;n<100&&stat("/dev/vda",&st)<0;++n)
+        nanosleep(&(struct timespec){0,20000000},NULL);
+    if(stat("/dev/vda",&st)<0)return -1;
+    if(!S_ISBLK(st.st_mode)){errno=ENODEV;return -1;}
+    return mount("/dev/vda","/work","ext4",MS_NODEV|MS_NOSUID,NULL);
+}
 static _Noreturn void boot_failure(const char *what,int error)
 {
     fprintf(stderr,"Prompt: %s (errno %d)\n",what,error);
@@ -98,6 +142,8 @@ int main(int argc,char **argv)
     char **requested=launch_words(argc,argv);
     if(getpid()!=1)boot_failure("expected guest PID 1",EINVAL);
     if(!requested)boot_failure("capsule requires exactly one --prompt-argv boundary",EINVAL);
+    const int workspace=wants_workspace(argv+1,requested-1);
+    if(workspace<0)boot_failure("capsule workspace policy",errno);
     if(mount("proc","/proc","proc",0,NULL)<0)boot_failure("mount /proc",errno);
     if(mount("devtmpfs","/dev","devtmpfs",0,NULL)<0)boot_failure("mount /dev",errno);
 
@@ -110,6 +156,8 @@ int main(int argc,char **argv)
     const unsigned rows=(unsigned)challenge[18]|((unsigned)challenge[19]<<8);
     if(cols<1u||cols>240u||rows<1u||rows>100u)
         control_fault(control,challenge,"terminal geometry",EINVAL);
+    if(workspace&&mount_workspace(argv+1,requested-1)<0)
+        control_fault(control,challenge,"mount granted workspace",errno);
 
     /* PID 1 retains the controlling session across the foreground group's
      * death. Making the child session leader would hang up all tty handles
@@ -131,7 +179,7 @@ int main(int argc,char **argv)
     if(child<0)control_fault(control,challenge,"fork terminal command",errno);
     if(child==0){
         (void)close(launch[0]);(void)close(gate[1]);
-        command(requested,launch[1],gate[0],terminal,control,&child_mask);
+        command(requested,launch[1],gate[0],terminal,control,&child_mask,workspace);
     }
 
     (void)close(launch[1]);(void)close(gate[0]);
@@ -160,5 +208,8 @@ int main(int argc,char **argv)
     if(tcsetpgrp(terminal,getpgrp())<0||tcdrain(terminal)<0)
         control_fault(control,challenge,"drain foreground output",errno);
     (void)close(terminal);
+    // A normal exit is not a crash: let the guest filesystem complete its
+    // own unmount before the host is told that this session has finished.
+    if(workspace&&umount("/work")<0)control_fault(control,challenge,"unmount granted workspace",errno);
     park_control(control,EXIT,(uint16_t)status,challenge);
 }

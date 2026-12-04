@@ -1,5 +1,6 @@
 import {runLinux} from '../../sods/system/index.mjs';
 import {promptControl, validPromptGeometry} from './prompt-system-control.ts';
+import {promptWorkspace} from './prompt-system-workspace.ts';
 import {systemManifestPath, type SystemPromptActivation} from '../format/system-prompt-route.ts';
 
 export interface SystemPromptPort {
@@ -11,8 +12,10 @@ const pin = /^[a-f0-9]{64}$/;
 
 function activation(value: unknown): SystemPromptActivation {
   const a = value as SystemPromptActivation;
-  if (!a || a.type !== 'activate' || Object.keys(a).length !== 4 ||
+  if (!a || a.type !== 'activate' ||
+      Object.keys(a).length !== (Object.hasOwn(a, 'workspace') ? 5 : 4) ||
       !Object.hasOwn(a, 'releaseSha256') || !Object.hasOwn(a, 'cols') || !Object.hasOwn(a, 'rows') ||
+      (Object.hasOwn(a, 'workspace') && a.workspace !== true) ||
       typeof a.releaseSha256 !== 'string' || !pin.test(a.releaseSha256) || !validPromptGeometry(a))
     throw new Error('Invalid system Prompt admission');
   return a;
@@ -26,6 +29,7 @@ export function serveSystemPrompt(port: SystemPromptPort, site: URL) {
   const input = new Uint8Array(limit), output = new Uint8Array(batch);
   let head = 0, queued = 0, used = 0, sent = 0, pending = 0, status: number | undefined;
   let admission = false, ready = false, closed = false;
+  let workspace: ReturnType<typeof promptWorkspace> | undefined;
   const retirementFailures: string[] = [];
   let work: Promise<void> | undefined, retirement: Promise<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -88,7 +92,10 @@ export function serveSystemPrompt(port: SystemPromptPort, site: URL) {
         post(event);
       }
     });
+    if (a.workspace) workspace = promptWorkspace(
+      challenge => post({type: 'workspace', challenge}), cancelled.signal);
     await runLinux(release, a.releaseSha256, {
+      ...(workspace && {disk: workspace.open}),
       signal: cancelled.signal, onConsole: outputBytes, readConsoleByte: inputByte,
       beforeConsoleByte: beforeOutput, controlPort, shouldClose: () => status !== undefined,
       onBootAssets: () => post({type: 'boot-assets'}),
@@ -121,6 +128,9 @@ export function serveSystemPrompt(port: SystemPromptPort, site: URL) {
           else if (error !== cancelled.signal.reason && !(error instanceof Error && error.name === 'AbortError'))
             retirementFailures.push(error instanceof Error ? error.message : String(error));
         });
+      } else if (m.type === 'workspace') {
+        if (!workspace) throw new Error('This guest did not request a workspace');
+        workspace.offer(m);
       } else if (m.type === 'input') {
         const bytes = m.bytes;
         if (!ready || !(bytes instanceof Uint8Array) || !bytes.length ||

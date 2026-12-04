@@ -19,7 +19,7 @@ def exact(path, pin):
     return data
 
 
-def make_initramfs(rootfs, pid1, tty):
+def make_initramfs(rootfs, pid1, tty, additions=()):
     archive = bytearray()
     count = 0
 
@@ -60,6 +60,8 @@ def make_initramfs(rootfs, pid1, tty):
             if digest(data) != pin:
                 raise ValueError(f"Unexpected Debian member {name}")
             add(guest, 0o100755, data)
+    for name, mode, data in additions:
+        add(name, mode, data)
     add("TRAILER!!!", 0)
     return archive
 

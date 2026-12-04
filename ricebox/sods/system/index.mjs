@@ -3,7 +3,7 @@
 // unchanged C CPU/MMU table owner and the matching C Wasm emitter.
 import {openArtifact} from './artifact.mjs';
 import {runMachine} from './execution/machine-runtime.mjs';
-import {BlockDevice} from './execution/block-device.mjs';
+import {blockAddress, BlockDevice} from './execution/block-device.mjs';
 import {waitForClock} from './execution/idle-clock.mjs';
 
 export async function runLinux(releaseUrl, releaseSha256, {
@@ -19,17 +19,26 @@ export async function runLinux(releaseUrl, releaseSha256, {
   if (controlPort !== undefined && (typeof controlPort?.read !== 'function' ||
       typeof controlPort?.write !== 'function'))
     throw new TypeError('Control UART needs its own byte source and sink');
-  const block = disk === undefined ? undefined : new BlockDevice(disk);
-  let artifact;
+  if (disk !== undefined && typeof disk !== 'function')
+    throw new TypeError('Block authority must be lent after boot authentication');
+  let artifact, block;
   try {
     artifact = await openArtifact(releaseUrl, releaseSha256, signal);
     const m = artifact.manifest, o = m.objects;
-    if (block && BigInt(m.ramBytes) > block.address) throw new RangeError('block MMIO overlaps guest RAM');
+    if (disk && BigInt(m.ramBytes) > blockAddress) throw new RangeError('block MMIO overlaps guest RAM');
     // The boot header must be authentic BEFORE either Wasm module is loaded.
     // Later immutable boot extents authenticate on demand; disk is a separate lease.
     const header = await artifact.read('kernel', 0, 4096);
     const [vm, compiler] = await Promise.all(['vm', 'compiler'].map(name => artifact.read(name, 0, o[name].bytes)));
     signal?.throwIfAborted();
+    if (disk) {
+      // Prove the release and its initial executable material before asking
+      // the sole caller to open any writable storage.
+      const lease = await disk();
+      try { block = new BlockDevice(lease); }
+      catch (error) { await lease?.volume?.close?.(); throw error; }
+      signal?.throwIfAborted();
+    }
     onBootAssets?.();
     const encoder = new TextEncoder();
     const bootstrap = new Map([

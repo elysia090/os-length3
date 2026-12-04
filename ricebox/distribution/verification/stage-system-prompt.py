@@ -29,9 +29,23 @@ def main():
         p.add_argument(name, type=Path)
     p.add_argument("--vm-pin", required=True)
     p.add_argument("--amd64-cc", default="cc")
+    p.add_argument("--workspace-modules", type=Path,
+                   help="include the pinned Debian virtio/ext4 modules for a required workspace")
     a = p.parse_args()
     ricebox = Path(__file__).resolve().parents[2]
-    make_initramfs = runpy.run_path(str(ricebox / "sods/system/test/stage-debian.py"))["make_initramfs"]
+    system_test = ricebox / "sods/system/test"
+    make_initramfs = runpy.run_path(str(system_test / "stage-debian.py"))["make_initramfs"]
+    extra_paths = []
+    setup = ""
+    if a.workspace_modules:
+        pins = runpy.run_path(str(system_test / "volume/stage.py"))["MODULES"]
+        names = ("virtio_mmio", "virtio_blk", "crc16", "jbd2", "mbcache", "crc32c_generic", "ext4")
+        extra_paths += [(folder, 0o40755, b"") for folder in ("work", "mod")]
+        setup = "--prompt-workspace "
+        for name in names:
+            guest = f"mod/{name}.ko"
+            extra_paths.append((guest, 0o100644, read_exact(a.workspace_modules / f"{name}.ko", pins[name])))
+            setup += f"--prompt-module=/{guest} "
     with a.rootfs.open("rb") as rootfs:
         if hashlib.file_digest(rootfs, "sha256").hexdigest() != ROOTFS:
             raise ValueError("Unexpected stock Debian rootfs")
@@ -48,7 +62,7 @@ def main():
         binary = init.read_bytes()
         if binary[:6] != b"\x7fELF\x02\x01" or binary[18:20] != b"\x3e\x00":
             raise ValueError("Prompt init must be an amd64 ELF")
-        objects["initramfs"] = make_initramfs(a.rootfs, binary, False)
+        objects["initramfs"] = make_initramfs(a.rootfs, binary, False, extra_paths)
 
     a.out.mkdir()
     descriptors = {"system": None}
@@ -61,7 +75,7 @@ def main():
                                      digest(blob[i:i + 65536]) for i in range(0, len(blob), 65536)
                                  ])
     command = ("rdinit=/init console=ttyS0,115200 earlyprintk=serial nokaslr noapic "
-               "mitigations=off panic=-1 -- --prompt-argv /usr/bin/dash -i")
+               "mitigations=off panic=-1 -- " + setup + "--prompt-argv /usr/bin/dash -i")
     raw = (json.dumps(dict(format="linux-release-v1", cpu="x86-64-v2",
                            ramBytes=536870912, command=command, objects=descriptors),
                       separators=(",", ":")) + "\n").encode()

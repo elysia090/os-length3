@@ -18,3 +18,11 @@ test('a system declaration does not accept legacy authority or imaginary argv', 
   assert.throws(() => stagedPlan({...plan, activation: {sha256: pin}}), /staged system/);
   assert.throws(() => stagedPlan({...plan, releaseSha256: ''}), /system guest identity/);
 });
+test('a workspace-required system plan does not auto-start or inherit a package root', () => {
+  const releaseSha256 = 'a'.repeat(64);
+  const guest = {profile: 'linux-system-v1', releaseSha256, workspace: 'required'};
+  assert.equal(authoredPlan({guest}).terminal.autoStart, false);
+  assert.equal(stagedPlan({v: 4, releaseSha256, workspace: 'required', terminal: {}}).terminal.autoStart, false);
+  assert.throws(() => authoredPlan({guest, terminal: {autoStart: true}}), /explicit launch/);
+  assert.throws(() => stagedPlan({v: 4, releaseSha256, workspace: 'ambient', terminal: {}}), /workspace policy/);
+});

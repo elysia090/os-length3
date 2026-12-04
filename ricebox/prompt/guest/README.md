@@ -58,6 +58,41 @@ loader and the unchanged kernel. It checks exact wait status and uses a
 nonce selected after READY. It also substitutes old/corrupt assets and
 cancels a held boot; there is no secondary asset request on failure.
 
-The first product slice does not mount a Ricebox workspace, configure OCI
-nor migrate WHY/Tauri. It is the shared system-terminal admission, not
-a claim about their default routes or end-to-end cold-start time.
+This admission does not configure OCI or migrate the default WHY/Tauri
+routes. The fixture is an executable behavior check, not a cold-start target.
+
+## Lend one selected workspace
+
+An embedding can stage an explicit workspace-required capsule with
+`guest.workspace = "required"`. No workspace is assumed from the page origin,
+and this staged page never auto-starts. The embedding imports
+`startWithWorkspace(file)` from the page's existing
+`ricebox-js/distribution/starter/shell.js` module and supplies its already
+selected `FileSystemFileHandle` that supports a writable sync access handle.
+A path, a name, an ambient OPFS search or a second mount source is not an
+alternative grant.
+
+The single published Worker authenticates the release/initial executable
+material before asking for the file. That request carries a fresh one-use
+challenge. An unsolicited or stale response cannot open the file or start the
+guest. The Worker waits for the exclusive handle; Sods lends the bounded
+extent as a block device and owns the I/O boundary. Linux mounts its actual
+device on `/work` and starts the shell there. A normal shell exit unmounts it
+before Prompt reports the wait status. An explicit Worker retirement is not
+a substitute for an application durability acknowledgement. The capsule opts into that policy
+via `--prompt-workspace` before the existing argv boundary; where necessary
+its authenticated initramfs also contains its own kernel modules, explicitly
+named with `--prompt-module=/guest/file.ko`. No host pathname enters Linux.
+
+For the Debian browser fixture above, append `--workspace-modules MODS` to
+`stage-system-prompt.py` using the exact package modules described in
+[Sods block volume verification](../../sods/system/README.md#durable-workspace-through-a-linux-block-device).
+Set `"workspace":"required"` in the author’s guest object to stage that capsule.
+Prepare a disposable ext4 file whose root contains `workspace-proof` with a
+single line of 16 lowercase hexadecimal digits. Set
+`RICEBOX_SYSTEM_STARTER_WORKSPACE_SEED` to that file and
+`RICEBOX_SYSTEM_STARTER_WORKSPACE_VALUE` to that line for the same Chrome test.
+Its external test owner seeds one OPFS file and lends its handle through the
+production entry. It probes a wrong launch challenge before asking the real
+shell to read the granted workspace. This is not a claim about a
+previously-acknowledged write surviving physical power loss.

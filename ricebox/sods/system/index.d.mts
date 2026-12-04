@@ -10,9 +10,14 @@ export interface PhysicalVolume {
   flush(): void | Promise<void>;
   close(): void | Promise<void>;
 }
+export interface BlockLease {
+  identity: [bigint, bigint, bigint, bigint];
+  generation: bigint;
+  volume: PhysicalVolume;
+}
 export interface KernelMachineOptions {
   signal?: AbortSignal;
-  disk?: {identity: [bigint, bigint, bigint, bigint]; generation: bigint; volume: PhysicalVolume};
+  disk?: () => BlockLease | Promise<BlockLease>;
   controlPort?: SerialLease;
   onConsole?: (bytes: Uint8Array) => void;
   readConsoleByte?: SerialSource;

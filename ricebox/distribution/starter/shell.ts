@@ -15,7 +15,9 @@ const output = get('output'), line = get<HTMLInputElement>('line');
 const site = new URL('../../../', import.meta.url);
 const base = new URL('ricebox/', site).href;
 const encode = new TextEncoder();
-const systemGeneration = document.getElementById(systemActivationElement)?.getAttribute?.('content') ?? null;
+const systemAuthority = document.getElementById(systemActivationElement);
+const systemGeneration = systemAuthority?.getAttribute('content') ?? null;
+const systemWorkspace = systemAuthority?.dataset.workspace;
 const publishedGeneration = document.getElementById('ricebox-activation')?.getAttribute?.('content') ?? null;
 
 type Phase = 'loading' | 'attached' | 'closing' | 'closed' | 'error';
@@ -24,6 +26,7 @@ type GuestMessage =
   | ({type: 'tty'} & Mode)
   | {type: 'output'; bytes: Uint8Array; epoch: number}
   | {type: 'boot-assets' | 'ready'}
+  | {type: 'workspace'; challenge: string}
   | {type: 'waiting'; for: string}
   | {type: 'output-boundary'; sentBytes: number}
   | {type: 'error'; message: unknown}
@@ -215,8 +218,12 @@ async function close(current: Attempt, at: 'closed' | 'error', message: string) 
   open.disabled = pageLifetime.signal.aborted || reloadNeeded;
 }
 
-async function start(automatic = false) {
+async function start(automatic: boolean, workspace?: FileSystemFileHandle) {
   if (pageLifetime.signal.aborted || reloadNeeded || attempt || open.disabled) return;
+  if (!workspace && systemWorkspace === 'required') {
+    phase('closed', 'Supply a workspace to start this Linux guest.');
+    return;
+  }
   const current: Attempt = {stage: 'terminal declaration', abort: new AbortController()};
   attempt = current;
   open.disabled = true;
@@ -233,10 +240,13 @@ async function start(automatic = false) {
     const plan = stagedPlan(await response.json());
     if (attempt !== current) return;
     if (systemGeneration !== null
-        ? publishedGeneration !== null || plan.v !== 4 || plan.releaseSha256 !== systemGeneration
+        ? publishedGeneration !== null || plan.v !== 4 || plan.releaseSha256 !== systemGeneration ||
+          plan.workspace !== systemWorkspace
         : publishedGeneration !== null
           ? plan.v !== 3 || plan.activation.sha256 !== publishedGeneration
           : plan.v !== 1) throw new Error('Guest launch does not match the staged page. Reload the page to use it.');
+    if (Boolean(workspace) !== (plan.v === 4 && plan.workspace === 'required'))
+      throw new Error('The workspace does not match the staged guest grant policy');
     if (automatic && !plan.terminal.autoStart) {
       void close(current, 'closed', 'Ready to start a guest.');
       return;
@@ -255,7 +265,8 @@ async function start(automatic = false) {
       current.stage = 'system authentication';
       phase('loading', 'Checking the Linux capsule…');
       worker = stagedPublishedWorker(site);
-      message = {type: 'activate', releaseSha256: plan.releaseSha256, cols, rows} satisfies SystemPromptActivation;
+      message = {type: 'activate', releaseSha256: plan.releaseSha256, cols, rows,
+        ...(workspace && {workspace: true as const})} satisfies SystemPromptActivation;
     } else {
       const foreground = {cwd: '/', box: box(plan.terminal.argv, plan.writableHome), screen: true, cols, rows};
       if (plan.v === 3) {
@@ -307,7 +318,14 @@ async function start(automatic = false) {
         if (data.type === 'output') { view.data(data.bytes, data.epoch); if (!system) attach(); }
         else if (data.type === 'tty' && !system) { view.mode(data); attach(); }
         else if (data.type === 'waiting' && data.for === 'input' && !system) attach();
-        else if (data.type === 'boot-assets' && system && current.stage === 'system authentication') {
+        else if (data.type === 'workspace' && system) {
+          if (!workspace || current.stage !== 'system authentication' || !/^[a-f0-9]{32}$/.test(data.challenge))
+            throw new Error('Unexpected system workspace challenge');
+          current.stage = 'workspace opening';
+          worker.postMessage({type: 'workspace', challenge: data.challenge, file: workspace});
+        }
+        else if (data.type === 'boot-assets' && system &&
+            current.stage === (workspace ? 'workspace opening' : 'system authentication')) {
           clearTimeout(current.timer);
           current.stage = 'guest TTY';
           phase('loading', 'Booting Linux…');
@@ -332,7 +350,14 @@ async function start(automatic = false) {
   }
 }
 
-open.addEventListener('click', event => { if (event.isTrusted) void start(); });
+// For an embedding that already owns a selected writable file. Nothing in
+// the staged terminal resolves a filename, opens ambient OPFS or finds another root.
+export function startWithWorkspace(file: FileSystemFileHandle) {
+  if (systemWorkspace !== 'required' || !file || file.kind !== 'file')
+    throw new Error('This staged guest does not accept the selected workspace');
+  return start(false, file);
+}
+open.addEventListener('click', event => { if (event.isTrusted) void start(false); });
 end.addEventListener('click', event => { if (event.isTrusted && attempt) void close(attempt, 'closed', ended); });
 window.addEventListener('pagehide', () => {
   pageLifetime.abort();
@@ -341,7 +366,9 @@ window.addEventListener('pagehide', () => {
 }, {once: true});
 if (globalThis.isSecureContext && typeof Worker === 'function' && typeof WebAssembly === 'object') {
   open.disabled = false;
-  void start(true); // The dedicated page or iframe is the explicit mount; never steal focus.
+  // A workspace-required stage is inert until its embedding lends one.
+  // Other dedicated pages may still explicitly mount an independent guest.
+  void start(true);
 } else {
   phase('error', 'Use a browser with module Workers and WebAssembly over HTTPS or loopback HTTP.');
 }

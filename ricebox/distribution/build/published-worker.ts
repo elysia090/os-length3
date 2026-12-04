@@ -143,7 +143,7 @@ export function packagePublishedWorker(packageRoot: string, assets: ReadonlyMap<
 }
 
 const systemEntry = 'ricebox/distribution/runtime/prompt-system-worker.ts';
-const systemInputs = /^ricebox\/(?:distribution\/(?:runtime\/prompt-system-(?:worker|session|control)\.ts|format\/system-prompt-route\.ts)|sods\/system\/(?:[a-z-]+|execution\/[a-z-]+)\.mjs)$/;
+const systemInputs = /^ricebox\/(?:distribution\/(?:runtime\/prompt-system-(?:worker|session|control|workspace)\.ts|format\/system-prompt-route\.ts)|sods\/system\/(?:[a-z-]+|execution\/[a-z-]+)\.mjs)$/;
 
 /** Emit a single system-only ESM; TS Linux assets and secondary Workers are
  * not part of this package's published system owner. */
