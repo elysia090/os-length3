@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Recheck an ELF writer against a baseline on one idle CPU. See elf.md."""
+"""Compare native and Chrome ELF generation on one idle CPU. See elf.md."""
 import argparse
 from collections import defaultdict
 import json
@@ -23,6 +23,19 @@ CASES = {
     "lp64_truth": ("headers/fixture", 190, 200),
     "stack": ("abi/stack", 95, 100),
 }
+LOOKUP_CASES = {name: (None, 120, 240) for name in
+                ("local_early", "local_late", "function_early", "function_late")}
+
+
+def identifier_source(name):
+    kind, position = name.split("_")
+    if kind == "local":
+        target = "var095" if position == "early" else "var000"
+        names = "".join(f"unsigned var{i:03d}={i};\n" for i in range(96))
+        return "unsigned scoped(void){\n" + names + f"{target}+=1;\n"*257 + f"return {target};\n}}\n"
+    target = "fn000" if position == "early" else "fn095"
+    names = "".join(f"unsigned fn{i:03d}(void);\n" for i in range(96))
+    return names + "unsigned caller(void){unsigned sum=0;\n" + f"sum+={target}();\n"*257 + "return sum;\n}\n"
 
 
 def prepare(out, checkouts):
@@ -33,7 +46,10 @@ def prepare(out, checkouts):
     paths = {}
     for name, (folder, _, _) in CASES.items():
         source = corpus / (name + ".c")
-        shutil.copy(tests / folder / source.name, source)
+        if folder is None:
+            source.write_text(identifier_source(name))
+        else:
+            shutil.copy(tests / folder / source.name, source)
         paths[name] = str(source)
     shutil.copy(tests / "headers/fixture/local/lp64_transport.h", corpus / "local")
     expanded = corpus / "lp64_truth.raw.c"
@@ -147,6 +163,8 @@ def summarize(file):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--identifier-lookup", action="store_true",
+                        help="include controlled early and late identifier lookups")
     for key in ("baseline", "candidate", "out"):
         parser.add_argument(key, type=Path)
     args = parser.parse_args()
@@ -154,6 +172,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     if any(out.iterdir()):
         parser.error("use a new, empty output directory")
+    if args.identifier_lookup:
+        CASES.update(LOOKUP_CASES)
     evidence = out / "evidence"
     evidence.mkdir()
     paths = prepare(out, [args.baseline.resolve(), args.candidate.resolve()])

@@ -362,6 +362,9 @@ static U64 integer_bits(U64 value,U32 ty){
     return low|(!unsigned_integer(ty)&&(low&sign)?~mask:0ull);
 }
 static int names(U32 a,U32 b){return same(tok[a].offset,tok[a].len,tok[b].offset,tok[b].len);}
+/* Small scopes use their existing scan. Populated scopes share the
+ * identifier's cached hash from the otherwise unused token value.
+ * See test/perf/preprocessing.md for the paired lookup benchmarks. */
 enum { NAME_BUCKETS=256, NAME_INDEX_MIN=8 };
 _Static_assert(LIM_FN<NAME_BUCKETS&&LIM_LOCAL<NAME_BUCKETS,
                "one-byte one-based name indices");

@@ -47,14 +47,17 @@ typedef struct { const U8 *name; U32 hash; Replacement replacement; } Macro;
 enum { MAC_NAME_MASK=MAC_NAME-1 };
 _Static_assert(MAC_NAME==64,"macro name length occupies six hash bits");
 
-/* Physical checkpoints every 2 KiB bound backward lookups. The cursor
+/* Physical checkpoints every 4 KiB bound backward lookups. The cursor
  * on each active include frame handles increasing logical offsets.
  * See test/perf/preprocessing.md for the scaling and control cases. */
-enum { LINE_INTERVAL=2048, LINE_INDEX_CAP=1+RAW/LINE_INTERVAL+FILES,
+enum { LINE_INTERVAL=4096, LINE_INDEX_CAP=1+RAW/LINE_INTERVAL+FILES,
        LINE_POSITION_BITS=18, LINE_POSITION_MASK=(1u<<LINE_POSITION_BITS)-1 };
 _Static_assert(LINE_INDEX_CAP<=UINT16_MAX&&(unsigned)CAP<LINE_POSITION_MASK&&
                ORIGIN_BLOCK/2<(1u<<(32-LINE_POSITION_BITS)),
                "line and origin indices fit a compact checkpoint");
+/* A checkpoint can pass its physical interval boundary by one
+ * trigraph or splice. Pack that skip with the logical offset. The
+ * other word stores the line and changes consumed in its origin block. */
 typedef struct { U32 logical_and_skip,line_and_changes; } LineCheckpoint;
 static LineCheckpoint line_index[LINE_INDEX_CAP];
 typedef struct { LineCursor cursor; U32 file; } FrameLineCursor;
