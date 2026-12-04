@@ -223,6 +223,8 @@ function symbols and the hosted profile holds 512. One initializer has up to
 address relocations and 160 KiB of initialized array data. The
 fixed portion of the automatic frame remains bounded at 32 KiB.
 A function can hold 511 live block bindings in addition to its parameters.
+It supports 127 nested blocks with a leaf statement. The statement
+nesting budget is separate from initializer and declarator budgets.
 
 ### Linkage and thread storage
 

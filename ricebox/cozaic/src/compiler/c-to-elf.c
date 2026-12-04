@@ -26,6 +26,7 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
 #define LIM_BODY_BINDINGS 511u
 #define LIM_LOCAL (LIM_ARGS+LIM_BODY_BINDINGS)
 #define LIM_DEPTH 96u
+#define LIM_STATEMENT_DEPTH 128u
 /* Parentheses require both an expression and a unary parser frame. */
 #define EXPRESSION_PARSE_DEPTH (2u*LIM_DEPTH)
 #define LIM_RELOC 32768u
@@ -1361,15 +1362,19 @@ static void function_decl(U32 name,U32 type,const DeclParameter *params,int loca
     f->result_base=result_base;
     f->definition=f->internal?FN_LOCAL_DEF:FN_PUBLIC_DEF;f->begin=pos++;
     *nlocal+=(U32)f->internal;
+    /* This pass only finds the matching brace. Braces in initializers
+     * and type declarations do not consume statement nesting. */
     U32 depth=1;
-    while(cur()!=T_END&&depth&&!errmsg){
-        const U32 k=cur();++pos;
-        if(k=='{')++depth;
-        else if(k=='}')--depth;
-        if(depth>LIM_DEPTH)fail(tok[pos-1].offset,"block nesting too deep");
+    for(U32 next=pos;;++next){
+        const U32 k=tok[next].kind;
+        if(k=='}'){
+            if(!--depth){f->end=pos=next+1u;return;}
+        }else if(k=='{')++depth;
+        else if(k==T_END){
+            f->end=pos=next;
+            fail(tok[next].offset,"unclosed function body");return;
+        }
     }
-    if(depth)fail(tok[pos].offset,"unclosed function body");
-    f->end=pos;
 }
 static U32 declarations(void){
     U32 nlocal=0;
@@ -1466,8 +1471,9 @@ struct Build {
     U32 return_buffer,x87_scratch,va_registers;
     AbiArguments named_args;
     int indexed_names,abi_plan;
-    U32 break_patch[LIM_DEPTH],continue_patch[LIM_DEPTH],control_scope[LIM_DEPTH];
-    U8 loop_control[LIM_DEPTH];
+    /* Each active loop or switch occupies one statement frame. */
+    U32 break_patch[LIM_STATEMENT_DEPTH],continue_patch[LIM_STATEMENT_DEPTH],control_scope[LIM_STATEMENT_DEPTH];
+    U8 loop_control[LIM_STATEMENT_DEPTH];
 };
 /* Fill the live arena row in place. These constructors run for each
  * expression node, including ordinary references and integer leaves. */
@@ -3879,7 +3885,7 @@ static void expr_stmt(Build *x,Buf *b,enum Discarded mode){
 
 static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
     if(errmsg)return;
-    if(depth>=LIM_DEPTH){fail(tok[pos].offset,"statement nesting too deep");return;}
+    if(depth>=LIM_STATEMENT_DEPTH){fail(tok[pos].offset,"statement nesting too deep");return;}
     if(take('{')){
         const U32 restore=x->vn,base=depth==0?0:x->vn,tags_before=ntags,enums_before=nenum_types;
         const U32 dynamic=x->dynamic_scope;

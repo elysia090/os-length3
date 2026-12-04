@@ -120,6 +120,15 @@ python3 ricebox/cozaic/test/language/declarator-depth.py \
   --compiler "$out/bin/cozaic" --results "$out/declarator-depth"
 ```
 
+The block-depth gate checks 127 lexical scopes, deep loop control,
+initializers that do not count as blocks, and VLA scope exit via `goto`.
+Set `BLOCK_DEPTH_ARTIFACTS` for Worker replay.
+
+```sh
+python3 ricebox/cozaic/test/language/block-depth.py \
+  --compiler "$out/bin/cozaic" --results "$out/block-depth"
+```
+
 ### Hosted release closure
 
 `hosted-release.py` verifies the Distribution zlib archive's SHA-256,

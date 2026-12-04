@@ -71,6 +71,7 @@ async function main(){
    ['macroArity',process.env.MACRO_ARITY_ARTIFACTS],
    ['localBindings',process.env.LOCAL_BINDING_ARTIFACTS],
    ['declaratorDepth',process.env.DECLARATOR_DEPTH_ARTIFACTS],
+   ['blockDepth',process.env.BLOCK_DEPTH_ARTIFACTS],
    ['hostedRelease',process.env.HOSTED_RELEASE_ARTIFACTS]
   ]){
    if(!dir)continue;
