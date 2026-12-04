@@ -376,8 +376,9 @@ def check_formals(prior):
              '__VA_ARGS__ requires a variadic macro replacement',1),
             ('reserved-opt',b'#define F(__VA'+cut+b'_OPT__) 1\n',b'__VA',
              '__VA_OPT__ is unsupported in C11 mode',1),
-            ('ninth',b'#define F(na'+cut+b'me,b,c,d,e,f,g,h,nine) 1\n',b',nine',
-             'function macro admits at most eight named parameters',None),
+            ('parameter-limit',b'#define F(na'+cut+b'me,'+
+             b','.join(b'p%d'%i for i in range(126))+b',last) 1\n',b',last',
+             'function macro admits at most 127 named parameters',None),
             ('trailing-comma',b'#define F(na'+cut+b'me,) 1\n',b',)',
              'expected function macro parameter name',1),
         ):

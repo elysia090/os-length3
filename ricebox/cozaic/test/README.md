@@ -82,6 +82,16 @@ Pass the generated `*-caller.c` and `*-definition.c` files to
 `chrome-elf-abi.cjs`, then pass its output via `--objects` to run
 the same mixed-object checks with the Worker artifacts.
 
+The macro-arity gate checks GCC token parity for dense and sparse
+replacements through 127 named arguments, including all three use
+kinds, variadic tails and plans moved by `#undef`. Set
+`MACRO_ARITY_ARTIFACTS="$out/macro-arity"` for Worker replay.
+
+```sh
+python3 ricebox/cozaic/test/preprocess/macro-arity.py \
+  --compiler "$out/bin/cozaic" --results "$out/macro-arity"
+```
+
 ### Hosted release closure
 
 `hosted-release.py` verifies the Distribution zlib archive's SHA-256,
@@ -110,9 +120,9 @@ clients and the inih verifier, and compares their output.
 The hosted release tests cover the bounded profile. Further C17
 work includes the translation limits in section 5.2.4.1, the
 remaining translation phases and library surface, and documented
-conditional features. Cozaic verifies 127 parameters and arguments
-in one function definition and call. Its eight named macro parameters
-remain below the C17 translation-limit test value of 127. `_Atomic` and `_Complex` remain reserved.
+conditional features. Cozaic verifies the C17 translation-limit
+values of 127 parameters and arguments in functions and macros.
+`_Atomic` and `_Complex` remain reserved.
 Distribution supplies the pinned sysroot, CRT and libraries. The
 selected runtime only executes linked artifacts.
 [WG14 C17 ballot draft, sections 4 and 5.2.4.1](https://bolha.dev/blau_araujo/cblc/raw/commit/2bbee7c9ff6fcc10018015f100f5f27e24c0508b/c17/iso-iec-9899-2017.pdf)

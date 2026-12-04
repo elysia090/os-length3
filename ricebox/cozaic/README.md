@@ -358,7 +358,7 @@ operands are skipped once an arm has succeeded. Each input file owns
 its conditional groups.
 
 The limits are 256 simultaneous macros, 160 tokens per replacement,
-16,384 live plan tokens, eight named parameters and a C17 variadic
+16,384 live plan tokens, 127 named parameters and a C17 variadic
 pack, and 32 nested argument/paste substitutions. A macro with named
 parameters and a pack requires a final argument even when it is empty. Ordinary object
 chains can use all 256 bindings. Each expansion uses an 8,192-token

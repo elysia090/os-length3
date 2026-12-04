@@ -67,6 +67,7 @@ async function main(){
    ['ordinaryMemory',process.env.ORDINARY_MEMORY_ARTIFACTS],
    ['objectExecution',process.env.OBJECT_EXECUTION_ARTIFACTS],
    ['sysvCalls',process.env.SYSV_CALL_ARTIFACTS],
+   ['macroArity',process.env.MACRO_ARITY_ARTIFACTS],
    ['hostedRelease',process.env.HOSTED_RELEASE_ARTIFACTS]
   ]){
    if(!dir)continue;
