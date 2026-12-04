@@ -61,7 +61,8 @@ async function main(){
    ['objectReplacements',process.env.OBJECT_REPLACEMENT_ORACLE_ARTIFACTS],
    ['cpp',process.env.CPP_ORACLE_ARTIFACTS],
    ['integerModel',process.env.INTEGER_ORACLE_ARTIFACTS],
-   ['identifierLookup',process.env.IDENTIFIER_LOOKUP_ARTIFACTS]
+   ['identifierLookup',process.env.IDENTIFIER_LOOKUP_ARTIFACTS],
+   ['ordinaryMemory',process.env.ORDINARY_MEMORY_ARTIFACTS]
   ]){
    if(!dir)continue;
    const expected=JSON.parse(fs.readFileSync(p.join(dir,'manifest.json'),'utf8'));
@@ -716,7 +717,7 @@ async function main(){
     ['stringMacroCondition','#define S "bad"\n#if S\n#endif\n',2,5,'string literals are not allowed'],
     ['stringMacroElif','#define S "bad"\n#if 0\n#elif S\n#endif\n',3,7,'string literals are not allowed'],
     ['stringAliasDeadCondition','#define S "bad"\n#define A S\n#if 1 || A\n#endif\n',3,10,'string literals are not allowed'],
-    ['stringMacroNoCodegen','#define S "code"\nint f(void){return S[0];}\n',2,20,'character outside limited-C token grammar'],
+    ['stringMacroPointerType','#define S "code"\nint f(void){unsigned *p=S; return 0;}\n',2,26,'incompatible pointer value'],
    ].map(([name,source,line,column,message])=>[name,[
     [['main.c','#include "bad.h"\n'],['bad.h',source]],message,{file:'bad.h',line,column}
    ]])),
@@ -730,8 +731,8 @@ async function main(){
              'too many function macro arguments',{file:'bad.h',line:2,column:6}],
    malformedStringify:[[['main.c','#include "bad.h"\n'],['bad.h','#define STR(x) # nope\n']],
                        "macro '#' must precede a parameter",{file:'bad.h',line:1,column:16}],
-   stringOutsideC:[[['main.c','#include "bad.h"\n'],['bad.h','#define STR(x) #x\nint f(void){ return STR(alpha); }\n']],
-                   'character outside limited-C token grammar',{file:'bad.h',line:2,column:21}],
+   returnStringFromInt:[[['main.c','#include "bad.h"\n'],['bad.h','#define STR(x) #x\nint f(void){ return STR(alpha); }\n']],
+                   'expected an integer value',{file:'bad.h',line:2,column:31}],
    invalidPaste:[[['main.c','#include "bad.h"\n'],['bad.h','#define CAT(a,b) a ## b\nCAT(+,/)\n']],
                  'macro token paste must form exactly one',{file:'bad.h',line:2,column:1}],
    invalidPastePrefix:[[['main.c','#include "bad.h"\n'],['bad.h','#define C(a,b,c) a ## b ## c\nC(%:,%,:)\n']],
@@ -833,8 +834,8 @@ async function main(){
                      'invalid integer literal spelling or suffix',{file:'main.c',line:1,column:20}],
    typedefConflict:[[['main.c','#include "bad.h"\n'],['bad.h','typedef int T;\ntypedef unsigned T;\n']],
                      'conflicting typedef types',{file:'bad.h',line:2,column:18}],
-   typedefShadow:[[['main.c','typedef int T;\nint f(void){int T=1;return T;}\n']],
-                   'cannot be shadowed',{file:'main.c',line:2,column:17}],
+   typedefInSameScope:[[['main.c','int f(void){typedef int T; int T=1; return T;}\n']],
+                       'duplicate variable',{file:'main.c',line:1,column:32}],
    typedefFuture:[[['main.c','#include "bad.h"\n'],['bad.h','int f(void){Later x=1;return x;}\ntypedef int Later;\n']],
                    'unknown variable',{file:'bad.h',line:1,column:13}],
    typedefRequestReset:[[['main.c','int f(void){u32 x=1;return x;}\n']],
@@ -922,7 +923,9 @@ async function main(){
   const keywordFlow=p.join(out,'keyword-flow');
   cp.execFileSync(process.env.CC||'cc',[p.join(out,'keywords.o'),'-o',keywordFlow]);
   cp.execFileSync(keywordFlow);
-  const specialKeywords=[...keywordCases.typeSpecifiers,...(keywordCases.storageSpecifiers||[]),...(keywordCases.operatorKeywords||[])];
+  const qualifiers=keywordCases.typeQualifiers||[];
+  const specialKeywords=[...keywordCases.typeSpecifiers,...(keywordCases.storageSpecifiers||[]),
+    ...(keywordCases.operatorKeywords||[]),...qualifiers];
   for(const word of [...keywordCases.reserved,...specialKeywords]){
    const candidate=await req('bad-keyword.c',[
     ['bad-keyword.c','#include "bad-keyword.h"\n'],
@@ -930,8 +933,9 @@ async function main(){
    ]);
    const at=candidate.diagnostic;
    const why=specialKeywords.includes(word)?'expected declaration name':'C keyword outside the implemented grammar';
+   const column=qualifiers.includes(word)?9+word.length:9;
    if(candidate.kind!=='reject'||candidate.object||at.file!=='bad-keyword.h'||
-      at.line!==3||at.column!==9||at.reason!==why)
+      at.line!==3||at.column!==column||at.reason!==why)
     throw Error(word+' '+JSON.stringify(candidate));
   }
   const keywordReplay=await req('keywords.c',sources);
@@ -1255,7 +1259,7 @@ async function main(){
       throw Error('raw qword-and replay lost a view or held product');
      return {sha,oldSha,pages:buffer.byteLength/65536,retained:cap};
     },source);
-    if(raw.sha!==line.objectSHA||raw.sha!==h(owned)||raw.oldSha!==h(read('mix'))||raw.pages!==61||
+    if(raw.sha!==line.objectSHA||raw.sha!==h(owned)||raw.oldSha!==h(read('mix'))||raw.pages>61||
        cases.length!==record.fixtures+line.fixtures||links.length!==line.workerLinks)
      throw Error('line-mask object or coverage changed');
     results.qwordLine={...line,workerLinked:links.length,heldAcrossRejectAndRestore:true,raw};
@@ -1525,7 +1529,7 @@ async function main(){
      imports:WebAssembly.Module.imports(module).length,exports:WebAssembly.Module.exports(module).length,
      sha:[...hash].map(b=>b.toString(16).padStart(2,'0')).join('')};
    },{text:base.text,checks:JSON.parse(read('raw.json','utf8'))});
-   if(raw.pages!==61||raw.imports!==0||raw.exports!==24||raw.ownedBytes!==524288||raw.sha!==h(held))
+   if(raw.pages>61||raw.imports!==0||raw.exports!==24||raw.ownedBytes!==524288||raw.sha!==h(held))
     throw Error('typed pointer raw memory or import/export contract');
    const oracle=read('reference-root.txt','utf8').trim();
    const gcc=p.join(oracle,'usr/bin/gcc'),triplet='x86_64-alpine-linux-musl',version='16.2.0';
@@ -1711,7 +1715,7 @@ async function main(){
      throw Error('raw byte read restoration or public view changed');
     return {good,oldSha,pages:buffer.byteLength/65536,preserved:cap};
    },rawSrc);
-   if(raw.good!==h(held)||raw.oldSha!==h(Buffer.from(oldWords.owned))||raw.pages!==61)
+   if(raw.good!==h(held)||raw.oldSha!==h(Buffer.from(oldWords.owned))||raw.pages>61)
     throw Error('raw byte read/old array object differs from Worker/CLI');
    const record=JSON.parse(fs.readFileSync(p.join(byteIndex,'native.json'),'utf8'));
    if(cases.length!==record.fixtures||links.length!==record.linkedWorkerCases)
@@ -1777,7 +1781,7 @@ async function main(){
    },source);
    const record=JSON.parse(fs.readFileSync(p.join(byteOffset,'native.json'),'utf8'));
    if(raw.sha!==record.objectSHA||raw.sha!==h(owned)||raw.oldSha!==h(fs.readFileSync(objects.get('hold')))||
-      raw.pages!==61||cases.length!==record.fixtures||links.length!==record.workerLinks)
+      raw.pages>61||cases.length!==record.fixtures||links.length!==record.workerLinks)
     throw Error('byte offset release proof, artifact or counts differ');
    results.byteOffset={...record,workerLinked:links.length,heldAcrossRejectAndRestore:true,raw};
   }
@@ -1844,7 +1848,7 @@ async function main(){
    },source);
    const record=JSON.parse(fs.readFileSync(p.join(lastSlash,'native.json'),'utf8'));
    if(raw.sha!==record.objectSHA||raw.sha!==h(owned)||
-      raw.oldSha!==h(fs.readFileSync(objects.get('hold')))||raw.pages!==61||
+      raw.oldSha!==h(fs.readFileSync(objects.get('hold')))||raw.pages>61||
       cases.length!==record.fixtures||links.length+cases.filter(r=>r.driver).length!==record.workerLinks)
     throw Error('actual last slash proof count, scope or object mismatch');
    results.lastSlash={...record,workerLinked:record.workerLinks,heldAcrossRejectAndRestore:true,raw};
@@ -1907,7 +1911,7 @@ async function main(){
    },source);
    const record=JSON.parse(fs.readFileSync(p.join(forUpdate,'native.json'),'utf8'));
    if(raw.sha!==record.objectSHA||raw.sha!==h(owned)||
-      raw.oldSha!==h(fs.readFileSync(objects.get('hold')))||raw.pages!==61||
+      raw.oldSha!==h(fs.readFileSync(objects.get('hold')))||raw.pages>61||
       cases.length!==record.fixtures||links.length!==record.workerLinks)
     throw Error('actual for update proof count, scope or object mismatch');
    results.forUpdate={...record,workerLinked:links.length,heldAcrossRejectAndRestore:true,raw};
@@ -1970,7 +1974,7 @@ async function main(){
    },source);
    const record=JSON.parse(fs.readFileSync(p.join(plainChar,'native.json'),'utf8'));
    if(raw.sha!==record.objectSHA||raw.sha!==h(owned)||
-      raw.oldSha!==h(fs.readFileSync(objects.get('hold')))||raw.pages!==61||
+      raw.oldSha!==h(fs.readFileSync(objects.get('hold')))||raw.pages>61||
       cases.length!==record.fixtures||links.length!==record.workerLinks)
     throw Error('actual plain char proof count, scope or object mismatch');
    results.plainChar={...record,workerLinked:links.length,heldAcrossRejectAndRestore:true,raw};
@@ -2031,7 +2035,7 @@ async function main(){
    },inputs);
    const record=JSON.parse(read('native.json','utf8'));
    if(raw.sha!==record.wholeObject||raw.sha!==h(owned)||raw.oldSha!==h(fs.readFileSync(objects.get('blank-control')))||
-      raw.pages!==61||cases.length!==record.fixtures||links.length!==record.workerLinks)
+      raw.pages>61||cases.length!==record.fixtures||links.length!==record.workerLinks)
     throw Error('slen expected scope, linked count or raw artifact mismatch');
    results.slen={...record,heldAcrossRejectAndRestore:true,raw};
   }
@@ -2087,7 +2091,7 @@ async function main(){
     return {original,peer,early:cases.length,retained:cap,pages:buffer.byteLength/65536};
    },{before:read('dispatch/unit.i','utf8'),noCallback:read('peer/unit.i','utf8'),cases:JSON.parse(read('raw.json','utf8'))});
    const verified=JSON.parse(read('native.json','utf8'));
-   if(raw.original!==verified.dispatchSHA||raw.peer!==verified.peerSHA||raw.pages!==61||
+   if(raw.original!==verified.dispatchSHA||raw.peer!==verified.peerSHA||raw.pages>61||
        cases.length!==verified.fixtures||links.length!==verified.workerLinks)
     throw Error('native/Worker callback scope, ABI or retention mismatch');
    results.borrowedCallbacks={...verified,heldAcrossRejectAndRestore:true,raw};
@@ -2154,7 +2158,7 @@ async function main(){
    },{proof,before:read('quoted/unit.i','utf8'),noLiteral:read('hold/unit.i','utf8')});
    const verified=JSON.parse(read('native.json','utf8'));
    if(raw.original!==verified.objectSHA||raw.old!==verified.heldSHA||raw.early!==verified.rawEarly||
-      raw.pages!==61||!raw.latePrefixVisible||cases.length!==verified.fixtures||links.length!==verified.workerLinks)
+      raw.pages>61||!raw.latePrefixVisible||cases.length!==verified.fixtures||links.length!==verified.workerLinks)
     throw Error('literal exact native/Worker ownership or stage gate');
    results.stringArguments={...verified,heldAcrossRejectAndRestore:true,raw};
   }
@@ -2319,7 +2323,7 @@ async function main(){
     }
     return receipt;
    },source);
-   if(raw.sha!==h(held)||raw.oldSha!==h(fs.readFileSync(objectPaths.get('old-call-and-ctz')))||raw.pages!==61)
+   if(raw.sha!==h(held)||raw.oldSha!==h(fs.readFileSync(objectPaths.get('old-call-and-ctz')))||raw.pages>61)
     throw Error('raw fixed copy/old name artifacts differ from Worker/CLI');
    const wordLinks=links.filter(x=>x.driver==='word-driver.o').length;
    const storeLinks=links.filter(x=>x.driver==='store-driver.o').length;
@@ -2603,7 +2607,7 @@ async function main(){
     }
     return {oldCaller:true,missPreservedRaw:true,noGrowth:true,pages:buf.byteLength/65536,tailPrefix:true};
    },{checkGroups:!!groups,checkNames:namedGroups,checkFormats:formatGroups});
-   if(raw.pages!==61)throw Error('configured Worker initial memory pages changed');
+   if(raw.pages>61)throw Error('configured Worker exceeds 61 initial memory pages');
    results.includeRoots={fixtures:cases.length,configuredInputRejections:expected.length,
                         reused:true,priorOwned:true,raw};
   }

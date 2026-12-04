@@ -23,7 +23,7 @@ int main(void){
         U32 n=cap<sizeof expected?cap:sizeof expected;
         memcpy(want+initial,expected,n);
         Buf b={initial,initial+cap,buffer};errmsg=0;at_error=123;
-        section_headers(&b,s);
+        section_headers(&b,s,SH_COUNT);
         if(b.n!=initial+n||memcmp(buffer,want,sizeof want))return 1;
         if(cap<sizeof expected){
             if(!errmsg||strcmp(errmsg,"module exceeds output capacity")||at_error)return 2;

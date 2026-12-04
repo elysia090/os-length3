@@ -65,6 +65,15 @@ integer tests. The Worker runner accepts their manifest through
 historical refusal boundaries use the binary from the corresponding
 slice.
 
+The C4 oracle takes the same pinned GCC reference root. Set
+`ORDINARY_MEMORY_ARTIFACTS="$out/ordinary-memory"` when running the Chrome Worker gate.
+
+```sh
+python3 ricebox/cozaic/test/headers/ordinary_memory.py \
+  --compiler "$out/bin/cozaic" --reference-root "$reference_root" \
+  --results "$out/ordinary-memory"
+```
+
 On x86-64 Linux with a C11 compiler and GNU Make/binutils, build to a
 separate output directory. Clang with the wasm32 target and wasm-ld also
 build the import-free browser compiler. These are build and reference
@@ -467,190 +476,63 @@ branches and checks arithmetic at the promoted target width.
 `sizeof` and `_Alignof` produce `unsigned long` values. The size of
 an object or known array is derived from its type without executing
 the operand. Arithmetic in ordinary run-time expressions uses
-the target register operations. General declarators, variable
-length arrays and floating-value semantics have their own scope.
+the target register operations.
 
-File-scope `static` definitions, with optional `inline` after
-`static`, use the existing scalar
-integer and void function ABI. Calls must see the definition, including
-self calls from its body. The compiler emits an out-of-line body and a
-local ELF function symbol; it patches same-file direct calls without
-publishing local relocations. Two object files may retain different
-definitions with the same local spelling, with or without an independent
-public definition of that name. This admits the unchanged scalar
-`rotl` and `small` definitions from Ricebox's zoxide source,
-not the whole source file. Other `inline` arrangements,
-local-function prototypes or redeclarations, aggregate signatures,
-and function pointers are outside that linkage slice. No inlining
-or unused-body elimination is guaranteed.
+### Ordinary memory and callbacks
 
-A file-scope fixed-arity function other than `main` can declare an opaque
-parameter `const char *`, `const unsigned char *` or `unsigned char *`
-in the existing public declaration and `static` definition forms,
-including `static inline`. The two unsigned-char identities also
-accept a visible scalar typedef for `unsigned char` in the same
-position. These are distinct pointers, not new narrow integer
-value types or implicit pointer conversions. A parameter can be forwarded to an
-exactly matching parameter of a named function with a visible declaration.
-The same SysV eight-byte carrier works through registers and stack,
-independently of the compiler host, without giving the pointer an integer
-rank or conversion. A native caller can supply a real pointer or null for
-forwarding. Outside the scoped byte cases below, there is no pointer
-literal, standalone dereference or arithmetic, comparison, assignment,
-other pointer declarator or pointer result.
+Declarators share the same type rules in definitions, parameters,
+typedefs, casts and type names. They support nested object and
+function pointers, fixed multidimensional arrays, function results
+that are pointers, and outer array and function parameter adjustment.
+File and block scopes use their own ordinary identifier bindings.
+Top-level parameter qualifiers apply to the parameter's local object.
+A visible block-scope prototype resolves to the same ELF symbol as
+its file-scope declaration.
 
-An initialized automatic mutable unsigned-char pointer may be rebound
-by one complete standalone `ID = E;` statement, where the bare name
-is not a formal and the existing RHS produces the same exact pointer
-type. Evaluate the RHS once, then update only that binding. No pointer
-value is exposed by the assignment; grouped targets, assignments
-inside another expression, comma lists, loop headers, pointer casts,
-pointee writes and implicit null or qualification conversions stay
-outside this slice. A legitimate already typed null value can be
-transported just like another exact value. Otter's real page fallback
-now reaches its next independent byte-subscript refusal, not a
-successful whole-`words_of` object.
+Array and function designators decay in value contexts. Address-of,
+subscript, dereference and assignment preserve the object type and
+its qualifiers. Pointer arithmetic uses the full element size.
+Subtracting compatible pointers produces a signed LP64 element
+distance. Conversions cover null pointer constants, object and
+qualified void pointers, qualification at the pointed-to level,
+explicit integer address conversions and pointer truth. Compound
+assignment and prefix/postfix updates evaluate the target once.
 
-A direct positional argument may add an exact `unsigned int` or
-signed `long` byte offset to a bound const or mutable unsigned-char
-pointer parameter. The already
-visible function declaration must expect that exact pointer identity.
-The compiler evaluates the index once; the caller provides live
-same-array positions and the callee's required spans. Whole-argument
-grouping of the offset, other pointer sinks, chained arithmetic and
-derived builtin places remain refused. The `lower` loop uses the
-unsigned offset; `last_slash` uses the signed offset. Negative positions
-are defined only within the same array relative to the supplied base.
+Fixed arrays support inferred outer bounds, multidimensional brace
+elision, array designators, and string initialization. Automatic and
+file-scope definitions use natural alignment. Ordinary and UTF-8
+strings use character bytes, UTF-16 strings use unsigned halfwords,
+and UTF-32 and wide strings use target dwords. Adjacent spellings
+concatenate before the terminal zero, including when an unprefixed
+piece joins a wide string. String objects have static duration.
 
-The third clause of `for` permits a comma-separated list of nonempty
-discarded items. Each item completes before the next, and `continue`
-starts at the first item. This does not add general comma expressions.
-A complete update item can advance a directly bound `const unsigned char *`
-parameter by an already resolved `int` or `unsigned int` constant leaf in
-1…127 using `+=`. It changes the private parameter binding, not the
-pointee. The caller must keep the resulting position in the same live
-array or at one-past, and provide any span used later. This is not
-a general assignment or pointer-valued expression. It closes the
-original `eq` and `eqi` bodies with their existing helpers.
+Direct and indirect integer/pointer calls share the SysV argument
+and result ABI. A prototype admits up to sixteen arguments. An
+empty parameter list on a declaration uses the existing scalar
+carriers and default integer promotions. An indirect call observes
+one callee value and supports register and stack arguments. Local
+function addresses use PC-relative relocations. External addresses
+use GOT references in code. Static pointer initializers carry ELF
+address relocations with their byte addends. Read-only objects with
+address relocations use `.data.rel.ro`.
 
-A complete update item can also use a bare postfix `x++` on a writable
-nonparameter automatic `unsigned long`, including an existing typedef
-or a binding declared by the for initializer. Only the named value is
-updated, modulo 2^64; the old expression result is not exposed. The
-normal backedge and `continue` execute it in item order; `break`,
-`return` or a false test bypass it. This adds neither grouped/consumed
-postfix, another rank, a formal, nor a for initializer or condition
-operator. The original Otter marker-search loop now compiles with its
-existing `starts` helper. The untouched `words_of` still first refuses
-the distinct callback byte-view argument at 21:29 in the extracted
-test unit.
+The object compiler accepts up to 1,024 derived types, 256 function
+signatures, 1,024 file-scope object type completions and 48
+declarator or initializer nesting levels. One initializer has up to 4,096 entries. An output can hold 2,048 static
+address relocations and 160 KiB of initialized array data. The
+automatic frame remains bounded at 32 KiB. Variable-sized object
+storage, compound literals and full aggregate initialization belong
+to the objects milestone. Variadic prototypes and floating/aggregate
+ABI expansion belong to the ABI milestone.
 
-A directly named `const char *` parameter supports `*p` as a
-promoted signed `int` value. It reads one live byte; plain char is
-signed on this target. No naked discarded read, writable or
-addressable byte, computed pointer, `*p++` or general indirection is
-added. In an ordinary discarded statement, direct `p++` may advance
-that private parameter binding by one position. A comma may join only
-more of these same postincrements, ending in a semicolon; it is not
-a general comma expression and cannot include a copy. Positions must
-stay within the same live array or at one-past, with no read at one-past.
-The unmodified `same` body then works with ordinary live NUL-terminated
-inputs, without requiring padding after the terminator.
-
-An ordinary automatic declaration can initialize one named
-`const unsigned char *` cursor, including the existing unsigned-char
-typedef spelling. Its exact-type value can be initialized and passed
-to visible matching formals. It cannot read its own initializer.
-Explicit views from a named `const char *` parameter to `unsigned long`
-or `const unsigned char *`, and from an `unsigned long` address
-expression to the cursor type, preserve address bits in the pinned
-x86-64 LP64 model. The integer-origin cast excludes direct literal
-leaves; it is not a constant-expression, null or validity checker.
-Two matching const unsigned-char byte pointers can be subtracted
-when at least one is a named automatic cursor. The result is signed
-`long`; defined execution requires a representable difference in
-one live array, including valid one-past positions.
-
-In a discarded ordinary statement, that automatic binding can
-advance by the same 1…127 constant-leaf `+=` range. At most one
-ordinary assignment to a writable named automatic integer scalar
-may follow after a comma, and the semicolon must close both.
-The assignment observes the updated home. No general pointer
-assignments, cursor subscripts, additional pointer-return forms
-or mixing with the old standalone copy or postincrement list.
-The pristine `ricebox/toolchain/word.h` now compiles through a
-quoted include, including its actual `slen`. The latter's pinned
-contract requires valid address reconstruction and entire
-initialized aligned 8-byte blocks covering the first NUL;
-alignment alone does not grant access outside an allocation.
-
-One unprefixed ordinary string token may be passed directly to a
-visible same-position const char * parameter. Printable ASCII and C11
-simple escapes are supported, not numeric escapes, concatenation, casts,
-other pointer contexts or wider strings. The addressed read-only array
-has static duration with exactly one terminal NUL; callers may not rely
-on readable padding. The unchanged Otter line_described callback body
-works through a test adapter with correctly typed inert readers. This
-does not compile the complete Otter module.
-
-A named function formal can borrow a compatible callback of type
-void (*)(const unsigned char *, integer, integer), with the existing
-32- or 64-bit integer ranks. It can call the callback only as a
-complete bare statement. The typed caller supplies a live function
-pointer. Cozaic does not yet form, forward, store, compare or cast
-callback values. The dedicated mixed-object test dispatches bounded
-line records using pristine word.h, and one target is the original
-Otter line_described body behind a typed test wrapper. Neither
-words_of nor general callback syntax is admitted.
-
-A directly named const unsigned-char pointer parameter can be read as
-a byte with an expression of type unsigned int inside square brackets.
-The result has unsigned-char type and promotes to an int in 0–255.
-The caller must supply a live byte at the selected
-index, as in C; no bounds checks are added. The unchanged Ricebox
-`skip_class` definition links against a pinned GCC caller, including nested
-bracket classes and high bytes. Plain-char pointers do not gain
-this subscript form. A grouped or computed base, subscript writes and general
-pointer/array subscripting are outside this slice.
-
-A bare initialized automatic mutable unsigned-char pointer can also be
-indexed for its byte value with an exact `unsigned long` expression.
-The existing index expression executes once, and the byte is then read
-through the current live binding. This is a value-use slice, not
-assignable or addressable indexing, arbitrary pointer arithmetic,
-additional accepted pointer/index classes, or a runtime bounds
-check. The unchanged Otter `words_of` reaches the separate
-unsigned-long postfix increment refusal; it does not yet emit an object.
-
-One fixed-width builtin effect accepts a pair of directly named
-places as a whole discarded expression statement. For a load,
-`__builtin_memcpy(&local, parameter, width)` initializes a mutable
-local from an exact `const unsigned char *` parameter. For a store,
-`__builtin_memcpy(parameter, &scalar, width)` writes through an
-exact `unsigned char *` parameter from a by-value scalar
-parameter. In both directions the scalar is `unsigned short`
-with literal 2, `unsigned int` with literal 4, or `unsigned long`
-with literal 8. The caller supplies at least that many live
-readable or writable bytes, including at unaligned addresses.
-No general address-taking, pointer result, computed length,
-other width, arbitrary write or runtime copy library is admitted.
-The exact `ld16`, `ld32`, `ld64`, `st16`, `st32` and `st64`
-definitions use these same effects in the whole Ricebox `word.h`.
-
-The opaque forwarding slice admits the unchanged `pp_macro_error` body with an
-external test bridge, not the whole preprocessor module. The unchanged
-`warn` definition from Ricebox's rg options also works with its helper
-replaced by an exactly typed observation stub. The local function must
-be defined before use; its direct call and ELF local symbol use the
-existing internal-linkage route. This is not a build of all rg.
-The unchanged Otter `first_line` with its ordinary `u8` typedef works
-against a typed `say_n` observation stub. This does not include the
-real `say_n` body, `put` or its `const void *` conversion.
-
-Initialized automatic `const` integer objects can be read through
-the ordinary scalar operations. Their qualifiers forbid writes to
-those objects. Integer constant expressions follow the C rules for
-operands, so an ordinary automatic object remains an object reference.
+The authentic 2-, 4- and 8-byte copies in the unchanged `word.h`
+use one width-matched load or store for the discarded
+`__builtin_memcpy` form. The caller supplies the live input or output
+span. The record reader fixture joins the real header with an
+independent callback client and provider. The oracle also tests all
+17 fixed arities, every integer pointee width, nested and designated
+arrays, all five string encodings, and writable and read-only ELF
+address relocations.
 
 Direct, otherwise-unbound `__builtin_ctz(x)`, `__builtin_ctzll(x)`,
 and `__builtin_clzll(x)`
