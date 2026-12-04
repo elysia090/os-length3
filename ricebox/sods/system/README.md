@@ -70,3 +70,37 @@ committed the bounded chunk and retains the continuation. It now resets
 the host retry budget instead of consuming it. This keeps the
 no-progress budget, cancel and task-yield points; it does not change
 guest code, virtual time, or any instruction's retirement.
+
+## Reproduce unmodified Debian through a real shell command
+
+The VM source now builds from [machine/](machine/), without restoring an
+older app, kernel, or runtime path. The new direct-boot profile has no PCI,
+Super-I/O or i8042 device, but its explicit probe ports provide the same
+width-correct unconnected-bus law. All unrelated I/O still refuses. Debian's
+stock binary is not patched; the guest dependencies are unchanged files from
+the pinned Debian 13.7 amd64 root archive used in WHY. The test stages only
+dash, ld-linux-x86-64.so.2, libc.so.6, the Debian version file and a tiny C
+PID 1, never a distro download at runtime.
+
+Rebuild the paired emitter as above, build the current machine, then stage
+a fresh fixture. Use a native amd64 C toolchain (or pass a Linux amd64
+cross-compiler via --amd64-cc) and Python 3.11 or later. The emulator
+binary, stock kernel, root archive and extracted file pins are verified
+independently.
+
+    make -C ricebox/sods/system/machine/vm check wasm WASM_CC=/path/to/sdk/bin/clang
+    pin=$(python3 ricebox/sods/system/test/stage-debian.py DEBIAN_BZIMAGE DEBIAN_ROOTFS \
+      ricebox/sods/system/machine/vm/build/vm.wasm FRESH_MODULES/compiler.object FRESH_DEBIAN)
+    test -s FRESH_DEBIAN/host-witness-not-lent
+    node ricebox/sods/system/test/replay.mjs FRESH_DEBIAN /path/to/chromium --stock-userspace="$pin"
+
+Both transports exercise the same Sods execution entry. PID 1 must read
+Linux's version, mount /proc, and observe ENOENT for the real host-only
+file that was not loaned. It launches Debian's own dynamic dash, which must
+print RICEBOX-DEBIAN-SHELL 13.7. Only an observed exit status of 37 produces
+the final RICEBOX-DEBIAN-EXIT 37. Bad manifest, missing and corrupt kernel
+extents are rejected before loading VM code.
+
+This is a cold, noninteractive userspace witness for the pinned Debian
+profile, with a serial console and initramfs. It is not a whole-disk,
+Prompt/Muk integration, interactive TTY or performance acceptance test.

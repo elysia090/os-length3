@@ -1,4 +1,5 @@
-// node replay.mjs EXTRACTED_RELEASE_DIRECTORY [CHROME] [--chrome-no-sandbox]
+// node replay.mjs RELEASE_DIRECTORY [CHROME] [--chrome-no-sandbox]
+//                [--stock-relocation=PIN | --stock-userspace=PIN] [--chrome-only]
 import {spawn} from 'node:child_process';
 import {createReadStream} from 'node:fs';
 import {stat} from 'node:fs/promises';
@@ -9,11 +10,16 @@ import {witness} from './witness.mjs';
 
 const args = process.argv.slice(2), flags = args.filter(arg => arg.startsWith('--'));
 const [release, chrome, ...extra] = args.filter(arg => !arg.startsWith('--'));
-if (!release || extra.length || new Set(flags).size !== flags.length ||
-    flags.some(flag => flag !== '--chrome-no-sandbox' && !/^--stock-relocation=[a-f0-9]{64}$/.test(flag)))
-  throw new Error('Usage: node replay.mjs RELEASE_DIRECTORY [CHROME] [--chrome-no-sandbox] [--stock-relocation=PIN]');
-const stock = flags.find(flag => flag.startsWith('--stock-relocation='));
-const options = stock ? {stock: true, releasePin: stock.slice('--stock-relocation='.length)} : {};
+const stockFlag = /^--stock-(relocation|userspace)=([a-f0-9]{64})$/;
+const profiles = flags.map(flag => flag.match(stockFlag)).filter(Boolean);
+const chromeOnly = flags.includes('--chrome-only');
+if (!release || extra.length || profiles.length > 1 || (chromeOnly && !chrome) ||
+    new Set(flags).size !== flags.length || flags.some(flag =>
+      !stockFlag.test(flag) && !['--chrome-no-sandbox', '--chrome-only'].includes(flag)))
+  throw new Error('Usage: node replay.mjs RELEASE_DIRECTORY [CHROME] [--chrome-no-sandbox] [--stock-relocation=PIN | --stock-userspace=PIN] [--chrome-only]');
+const mode = profiles[0]?.[1];
+const options = mode ?
+  {stock: mode === 'relocation', userspace: mode === 'userspace', releasePin: profiles[0][2]} : {};
 const bootFiles = new Set(['release.json', 'kernel.object', 'initramfs.object', 'system.object', 'vm.object', 'compiler.object']);
 const runtimeFiles = /^[a-z-]+(?:\/[a-z-]+)?\.mjs$/;
 const served = [];
@@ -82,7 +88,7 @@ async function browser() {
     '--headless','--disable-gpu','--disable-dev-shm-usage','--disable-background-networking',
     '--remote-debugging-port=0','about:blank',
   ], {stdio: ['ignore','ignore','pipe']});
-  let ws, logs = '';
+  let ws, printed = 0, logs = '';
   try {
     const port = await Promise.race([
       new Promise((ok,fail) => {
@@ -115,11 +121,17 @@ async function browser() {
     };
     ws.onclose = () => {for (const {fail} of pending.values()) fail(new Error('Chromium closed'));};
     await call('Page.navigate',{url: base});
-    const end = performance.now() + 250000;
+    const end = performance.now() + (options.userspace ? 920000 : 250000);
     while (performance.now() < end) {
       await sleep(250);
       const response = await call('Runtime.evaluate',{expression:'globalThis.witnessResult??null',returnByValue:true});
       const value = response.result?.value;
+      if (options.userspace) {
+        const relay = await call('Runtime.evaluate',{
+          expression:'globalThis.witnessLines?.slice(' + printed + ')??[]',returnByValue:true,
+        });
+        for (const line of relay.result?.value ?? []) {process.stderr.write(line+'\n'); ++printed;}
+      }
       if (value?.error) throw new Error(value.error);
       if (value?.result) return value.result;
     }
@@ -137,7 +149,8 @@ const print = (host,result) => {
   served.length = 0;
 };
 try {
-  print('Node',await witness(base,options));
+  if (!chromeOnly) print('Node',await witness(base,options,options.userspace ?
+    line => process.stderr.write(line+'\n') : undefined));
   if (chrome) print('Chromium Worker',await browser());
 } finally {
   server.closeAllConnections();

@@ -2,7 +2,7 @@ import {runLinux} from '../linux.mjs';
 
 export const pin = '7ae8a85018b49656c8212e4984baf9500656ee3a2ef642a149752954924729f9';
 
-export async function witness(base, {releasePin = pin, stock = false} = {}, report = () => {}) {
+export async function witness(base, {releasePin = pin, stock = false, userspace = false} = {}, report = () => {}) {
   const tests = [];
   for (const [variant, expected] of [
     ['good', 'Sods release identity mismatch'],
@@ -20,9 +20,15 @@ export async function witness(base, {releasePin = pin, stock = false} = {}, repo
     }
   }
   let tail = '', version = false, reached = false, entry;
+  const seen = [];
+  const expected = [
+    'RICEBOX-FIRST pid=1 system=Linux release=6.12.117+deb13-amd64 machine=x86_64 hidden=1',
+    'RICEBOX-DEBIAN-SHELL 13.7',
+    'RICEBOX-DEBIAN-EXIT 37',
+  ];
   const start = performance.now();
   const result = await runLinux(new URL('good/release.json', base), releasePin, {
-    signal: AbortSignal.timeout(240000),
+    signal: AbortSignal.timeout(userspace ? 900000 : 240000),
     shouldClose: () => reached,
     onConsole(chunk) {
       for (const b of chunk) {
@@ -30,7 +36,15 @@ export async function witness(base, {releasePin = pin, stock = false} = {}, repo
         const line = tail;
         tail = '';
         report(line);
-        if (stock && line.includes("KASLR disabled: 'nokaslr' on cmdline.")) {
+        if (userspace) {
+          const clean = line.trimEnd();
+          if (/Linux version 6\.12\.117\+deb13-amd64\b/.test(clean)) version = true;
+          if (clean.startsWith('RICEBOX-')) {
+            if (clean !== expected[seen.length]) throw new Error('Unexpected stock userspace result: ' + clean);
+            seen.push(clean);
+          }
+          if (seen.length === expected.length) { reached = true; entry = clean; }
+        } else if (stock && line.includes("KASLR disabled: 'nokaslr' on cmdline.")) {
           // The stock compressed entry prints this only after its actual
           // reverse REP MOVSQ relocation, not from our loader or initramfs.
           reached = true;
@@ -43,5 +57,5 @@ export async function witness(base, {releasePin = pin, stock = false} = {}, repo
     },
   });
   if (!reached || (!stock && !version)) throw new Error('Missing Sods boot witness: ' + JSON.stringify(result.nextGate, (_, v) => typeof v === 'bigint' ? String(v) : v));
-  return {tests, scope: stock ? 'stock Debian relocation' : 'Linux 7.2.7 init dispatch', entry, retired: result.retired, milliseconds: Math.round(performance.now() - start)};
+  return {tests, scope: userspace ? 'stock Debian native Linux userspace' : stock ? 'stock Debian relocation' : 'Linux 7.2.7 init dispatch', entry, ...(userspace ? {seen} : {}), retired: result.retired, milliseconds: Math.round(performance.now() - start)};
 }
