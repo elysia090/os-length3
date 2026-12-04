@@ -404,16 +404,19 @@ test('built npm package contains builder dependencies and imports public JS with
     assert.ok(moduleRead(new URL('worker.js',rootURL)));
     // Evaluate the shipped page under a URL prefix with the actual npm runtime.
     // A missing release and interrupted module load exercise the UI without a guest.
+    const elementIds=Array.from(html.matchAll(/\sid="([^"]+)"/g), match=>match[1]!);
     const boot=execFileSync(process.execPath,['--experimental-vm-modules','--input-type=module','-e',`
       import assert from 'node:assert/strict';
       import {readFileSync} from 'node:fs';
       import {join} from 'node:path';
       import {SourceTextModule,createContext} from 'node:vm';
       const files=${JSON.stringify(staged)}, prefix=${JSON.stringify(siteURL.href)};
+      const ids=new Set(${JSON.stringify(elementIds)});
       async function run(cancel, manual=false) {
         const fields=new Map(), events=new Map(), seen=[], workers=[];
         const document={
           getElementById(id) {
+            if (!ids.has(id)) return null; // Do not invent an authority element absent from the page.
             if (!fields.has(id)) {
               const listeners = new Map();
               fields.set(id,{disabled:true,textContent:'',value:'',dataset:{},
