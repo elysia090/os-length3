@@ -38,15 +38,20 @@ _Static_assert(FILES<=UINT8_MAX&&GROUPS%8==0&&(unsigned)GROUPS<=SKIP_LEVEL,
                "bounded frame indices and flags");
 typedef struct { U32 lo,hi,file,off; int literal; } Span;
 /* Macro names and plans borrow immutable source or option spellings. */
-typedef struct { const U8 *name; U32 key; Replacement replacement; } Macro;
+typedef struct { const U8 *name; U32 hash; Replacement replacement; } Macro;
 
-_Static_assert(MAC_NAME<=256,"bounded name length fits below three prefix bytes");
+enum { MAC_NAME_MASK=MAC_NAME-1 };
+_Static_assert(MAC_NAME==64,"macro name length occupies six hash bits");
 
 static U8 raw[RAW], needed[PP_PATH_CAP], user_prefix[PP_PATH_CAP], system_prefix[PP_PATH_CAP];
 static File files[FILES];
 static Frame f[DEPTH];
 static Span spans[MAP];
 static Macro macros[MAC];
+static uint16_t macro_initial[128];
+enum { MAC_BUCKETS=2*MAC, MAC_BUCKET_MASK=MAC_BUCKETS-1 };
+_Static_assert(MAC_BUCKETS==512,"macro bucket shift uses nine bits");
+static uint16_t macro_buckets[MAC_BUCKETS];
 static U32 nfile,nraw,nf,ns,nout,nmac,status,names_low,nucn;
 static int target_profile;
 static U32 user_prefix_length,system_prefix_length;
@@ -94,30 +99,71 @@ static inline U32 name_key(const U8 *p,U32 n){
     if(n>2)key|=(U32)p[2]<<24;
     return key;
 }
-/* Share the dense scan between definition and query entry points. */
-__attribute__((noinline)) static int by_key(const U8 *p,U32 key,U32 count){
-    const U32 n=key&255u;
-    for(U32 i=0;i<count;i++){
-        const Macro *m=macros+i;
-        if(m->key==key&&(n<=3||equal(m->name+3,p+3,n-3)))return (int)i;
+/* The first byte rejects names outside the live initials. Other
+ * lookups hash the entire spelling and stop at an empty bucket.
+ * A hash match still verifies the spelling. See test/perf/preprocessing.md. */
+static inline U32 macro_hash(const U8 *p,U32 length){
+    U32 hash=name_key(p,length);
+    for(U32 i=3;i<length;i++)hash=(hash^p[i])*16777619u;
+    const U32 mixed=(hash^(hash>>16))*0x9e3779b1u;
+    return (mixed&~(U32)MAC_NAME_MASK)|length;
+}
+static inline U32 macro_bucket(U32 hash){return hash>>23;}
+static int by_hash(const U8 *p,U32 hash){
+    const U32 n=hash&MAC_NAME_MASK;
+    for(U32 i=macro_bucket(hash);macro_buckets[i];i=(i+1u)&MAC_BUCKET_MASK){
+        const U32 slot=macro_buckets[i]-1u;
+        const Macro *m=macros+slot;
+        if(m->hash==hash&&equal(m->name,p,n))return (int)slot;
     }
     return -1;
+}
+static U32 macro_slot_bucket(U32 slot){
+    U32 i=macro_bucket(macros[slot].hash);
+    while(macro_buckets[i]!=slot+1u)i=(i+1u)&MAC_BUCKET_MASK;
+    return i;
+}
+static void add_macro(const U8 *name,U32 hash,Replacement replacement){
+    U32 i=macro_bucket(hash);
+    while(macro_buckets[i])i=(i+1u)&MAC_BUCKET_MASK;
+    ++macro_initial[name[0]];
+    replacement.slot=(U8)nmac;
+    macros[nmac]=(Macro){name,hash,replacement};
+    macro_buckets[i]=(uint16_t)++nmac;
+}
+/* Shift a probe entry only if its lookup would cross the new hole.
+ * The final empty bucket terminates every affected probe sequence. */
+static void remove_macro_bucket(U32 slot){
+    U32 empty=macro_slot_bucket(slot);
+    for(U32 i=(empty+1u)&MAC_BUCKET_MASK;macro_buckets[i];i=(i+1u)&MAC_BUCKET_MASK){
+        const U32 home=macro_bucket(macros[macro_buckets[i]-1u].hash);
+        if(((empty-home)&MAC_BUCKET_MASK)<((i-home)&MAC_BUCKET_MASK)){
+            macro_buckets[empty]=macro_buckets[i];
+            empty=i;
+        }
+    }
+    macro_buckets[empty]=0;
 }
 static int has_ucn(const U8 *p,U32 n){
     for(U32 i=0;i<n;i++)if(p[i]=='\\')return 1;
     return 0;
 }
-static int by_name(const U8 *p,U32 n){
-    const U32 count=nmac;
-    const int match=count&&n&&n<MAC_NAME?by_key(p,name_key(p,n),count):-1;
-    if(match>=0||!nucn||!has_ucn(p,n))return match;
-    /* Source stays in its original UCN spelling. Only name identity
-     * normalizes the code point when a byte lookup misses. */
-    for(U32 i=0;i<count;i++){
+static int by_ucn_equivalence(const U8 *p,U32 n){
+    if(!nucn||!has_ucn(p,n))return -1;
+    /* Source retains the borrowed UCN spelling. Compare the code
+     * points of the rare alternate spellings after the byte lookup. */
+    for(U32 i=0;i<nmac;i++){
         const Macro *m=macros+i;
-        if(pp_same_name(m->name,m->key&255u,p,n))return (int)i;
+        if(pp_same_name(m->name,m->hash&MAC_NAME_MASK,p,n))return (int)i;
     }
     return -1;
+}
+static int by_name(const U8 *p,U32 n){
+    if(n&&n<MAC_NAME&&macro_initial[p[0]]){
+        const int hit=by_hash(p,macro_hash(p,n));
+        if(hit>=0)return hit;
+    }
+    return by_ucn_equivalence(p,n);
 }
 const Replacement *pp_replacement(const U8 *name,U32 length){
     const int hit=by_name(name,length);
@@ -127,12 +173,16 @@ static void forget_macro(const U8*p,U32 n){
     const int hit=by_name(p,n);
     if(hit<0)return;
     Replacement *removed=&macros[hit].replacement;
-    nucn-=has_ucn(macros[hit].name,macros[hit].key&255u);
-    pp_macro_forget(removed->first,removed->count);
-    for(U32 i=0;i<nmac;i++)if(macros[i].replacement.first>removed->first)
-        macros[i].replacement.first-=removed->count;
+    --macro_initial[macros[hit].name[0]];
+    nucn-=has_ucn(macros[hit].name,macros[hit].hash&MAC_NAME_MASK);
+    if(pp_macro_forget(removed->first,removed->count))
+        for(U32 i=0;i<nmac;i++)
+            if(macros[i].replacement.count&&macros[i].replacement.first>removed->first)
+                macros[i].replacement.first-=removed->count;
+    remove_macro_bucket((U32)hit);
     const U32 tail=--nmac;
     if((U32)hit!=tail){
+        macro_buckets[macro_slot_bucket(tail)]=(uint16_t)((U32)hit+1u);
         macros[hit]=macros[tail];
         macros[hit].replacement.slot=(U8)hit;
     }
@@ -164,8 +214,9 @@ static U32 logical_line_end(const U8*p,U32 a,U32 n,U32 file){
 }
 static void register_macro(const U8 *name,U32 length,const U8 *p,U32 value,U32 end,
                            U32 file,U32 start,int function_like){
-    const U32 key=name_key(name,length);
-    const int prior=by_name(name,length);
+    const U32 hash=macro_hash(name,length);
+    int prior=macro_initial[name[0]]?by_hash(name,hash):-1;
+    if(prior<0)prior=by_ucn_equivalence(name,length);
     if(prior>=0){
         if(!pp_macro_same(&macros[prior].replacement,p+value,end-value,function_like))
             error(file,start,"conflicting macro definition");
@@ -176,8 +227,7 @@ static void register_macro(const U8 *name,U32 length,const U8 *p,U32 value,U32 e
     U32 bad=value;
     const char *why=pp_macro_define(p,value,end,&r,&bad,function_like);
     if(why){error(file,bad,why);return;}
-    r.slot=(U8)nmac;
-    macros[nmac++]=(Macro){name,key,r};
+    add_macro(name,hash,r);
     nucn+=has_ucn(name,length);
 }
 static int protected_macro(const U8 *p,U32 start,U32 end,U32 file){
@@ -593,6 +643,8 @@ static U32 advance(void){
 U8 *pp_root(void){return needed;}
 U32 pp_begin(U32 n){
     pp_macro_reset();
+    if(nmac)for(U32 i=0;i<sizeof macro_initial/sizeof *macro_initial;i++)macro_initial[i]=0;
+    if(nmac)for(U32 i=0;i<MAC_BUCKETS;i++)macro_buckets[i]=0;
     nfile=nraw=nf=ns=nout=nmac=nucn=0;names_low=RAW;err=0;diag_file=NO_FILE;diag_off=0;
     user_prefix_length=system_prefix_length=search.count=search.next=0;
     target_profile=0;
@@ -676,25 +728,50 @@ int pp_set_target(void){
     }
     /* The exposed target facts also hold for the native and Worker ELF
      * backend. No compiler-brand or optional language feature claims. */
-    static const char *const seeds[]={
-        "__STDC__=1", "__STDC_HOSTED__=1", "__STDC_VERSION__=201710L", "__STRICT_ANSI__=1",
-        "__DATE__=\"Jan  1 1970\"", "__TIME__=\"00:00:00\"",
-        "__linux__=1", "__unix__=1", "__x86_64__=1", "__LP64__=1", "_LP64=1",
-        "__CHAR_BIT__=8", "__SIZEOF_SHORT__=2", "__SIZEOF_INT__=4",
-        "__SIZEOF_LONG__=8", "__SIZEOF_LONG_LONG__=8", "__SIZEOF_POINTER__=8",
-        "__SIZEOF_SIZE_T__=8", "__SIZEOF_PTRDIFF_T__=8", "__SIZEOF_WCHAR_T__=4",
-        "__INT_MAX__=2147483647", "__LONG_MAX__=9223372036854775807L",
-        "__LONG_LONG_MAX__=9223372036854775807LL", "__WCHAR_MAX__=2147483647",
-        "__WCHAR_MIN__=(-2147483647-1)", "__FLT_EVAL_METHOD__=0",
+    typedef struct {const U8 *name,*text; U8 name_length,text_length;} TargetMacro;
+#define SEED(name,text) {(const U8 *)(name),(const U8 *)(text),sizeof(name)-1u,sizeof(text)-1u}
+    static const TargetMacro seeds[]={
+        SEED("__STDC__","1"),
+        SEED("__STDC_HOSTED__","1"),
+        SEED("__STDC_VERSION__","201710L"),
+        SEED("__STRICT_ANSI__","1"),
+        SEED("__DATE__","\"Jan  1 1970\""),
+        SEED("__TIME__","\"00:00:00\""),
+        SEED("__linux__","1"),
+        SEED("__unix__","1"),
+        SEED("__x86_64__","1"),
+        SEED("__LP64__","1"),
+        SEED("_LP64","1"),
+        SEED("__CHAR_BIT__","8"),
+        SEED("__SIZEOF_SHORT__","2"),
+        SEED("__SIZEOF_INT__","4"),
+        SEED("__SIZEOF_LONG__","8"),
+        SEED("__SIZEOF_LONG_LONG__","8"),
+        SEED("__SIZEOF_POINTER__","8"),
+        SEED("__SIZEOF_SIZE_T__","8"),
+        SEED("__SIZEOF_PTRDIFF_T__","8"),
+        SEED("__SIZEOF_WCHAR_T__","4"),
+        SEED("__INT_MAX__","2147483647"),
+        SEED("__LONG_MAX__","9223372036854775807L"),
+        SEED("__LONG_LONG_MAX__","9223372036854775807LL"),
+        SEED("__WCHAR_MAX__","2147483647"),
+        SEED("__WCHAR_MIN__","(-2147483647-1)"),
+        SEED("__FLT_EVAL_METHOD__","0"),
     };
-    for(U32 i=0;i<sizeof seeds/sizeof *seeds;i++)if(!pp_define(seeds[i],slen((const U8*)seeds[i])))return 0;
+#undef SEED
+    /* The target starts with an empty namespace. Seed the fixed names
+     * directly and use the ordinary replacement-token planner. */
+    for(U32 i=0;i<sizeof seeds/sizeof *seeds;i++){
+        const TargetMacro *seed=seeds+i;
+        Replacement replacement;
+        U32 bad;
+        const char *why=pp_macro_define(seed->text,0,seed->text_length,&replacement,&bad,0);
+        if(why){error(NO_FILE,bad,why);return 0;}
+        add_macro(seed->name,macro_hash(seed->name,seed->name_length),replacement);
+    }
     static const U8 line[]="__LINE__",file[]="__FILE__";
-    macros[nmac]=(Macro){line,name_key(line,sizeof line-1),
-                        {.slot=(U8)nmac,.builtin=PP_BUILTIN_LINE}};
-    ++nmac;
-    macros[nmac]=(Macro){file,name_key(file,sizeof file-1),
-                        {.slot=(U8)nmac,.builtin=PP_BUILTIN_FILE}};
-    ++nmac;
+    add_macro(line,macro_hash(line,sizeof line-1),(Replacement){.builtin=PP_BUILTIN_LINE});
+    add_macro(file,macro_hash(file,sizeof file-1),(Replacement){.builtin=PP_BUILTIN_FILE});
     target_profile=1;
     return 1;
 }

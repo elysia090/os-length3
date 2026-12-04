@@ -180,10 +180,13 @@ static int read_signature(Context *c,const U8*p,U32 *cursor,U32 end,
     return 1;
 }
 void pp_macro_reset(void){nplans=0;}
-void pp_macro_forget(U32 first,U32 count){
-    if(!count)return;
-    for(U32 i=first+count;i<nplans;i++)plans[i-count]=plans[i];
+int pp_macro_forget(U32 first,U32 count){
+    if(!count)return 0;
+    const U32 after=first+count;
+    const int moved=after<nplans;
+    for(U32 i=after;i<nplans;i++)plans[i-count]=plans[i];
     nplans-=count;
+    return moved;
 }
 static void classify_use(Replacement *f,const Plan *p){
     if(!p->param)return;
