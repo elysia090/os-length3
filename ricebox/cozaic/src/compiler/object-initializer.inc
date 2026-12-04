@@ -146,7 +146,7 @@ static int seek_designator(Build *x,InitCursor *cursor,InitLevel root){
         if(take('[')){
             const U32 site=pos;
             U64 index;
-            if(!integer_constant_expression(x,&index,0,"expected constant array designator"))return 0;
+            if(!array_designator(x,&index))return 0;
             need(']',"expected ] after designator");
             if(!array_type(level->type)||index>UINT32_MAX){
                 fail(tok[site].offset,"array designator is outside the object");return 0;
@@ -227,21 +227,23 @@ static U64 record_initializer_value(InitTarget target,U32 node){
  * can only replace that index, so it does not need an aggregate cursor. */
 static U32 scalar_array_initializer(Build *x,InitTarget target,U32 element,U32 depth){
     const U32 type=target.type;
-    const U64 extent=array_extent(type),width=object_bytes(element);
+    const U64 extent=array_extent(type);
+    const U32 width=object_bytes(element);
+    const U64 slots=target.offset<=COZAIC_OUTPUT_CAP?
+                    (COZAIC_OUTPUT_CAP-(U32)target.offset)/width+1u:0;
+    const U64 limit=extent<slots?extent:slots;
     U64 index=0,high=0;
     do{
         if(take('[')){
             const U32 site=pos;
-            if(!integer_constant_expression(x,&index,0,"expected constant array designator"))break;
+            if(!array_designator(x,&index))break;
             need(']',"expected ] after designator");
-            if(index>=extent||target.offset>COZAIC_OUTPUT_CAP||
-               index>(COZAIC_OUTPUT_CAP-target.offset)/width){
+            if(index>=limit){
                 fail(tok[site].offset,"array designator is outside the object");break;
             }
             need('=',"expected = after designator");
         }
-        if(index>=extent||target.offset>COZAIC_OUTPUT_CAP||
-           index>(COZAIC_OUTPUT_CAP-target.offset)/width){
+        if(index>=limit){
             fail(tok[pos].offset,"excess aggregate initializer");break;
         }
         const U64 offset=target.offset+index*width;

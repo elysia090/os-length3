@@ -1,50 +1,59 @@
-let instance;
+let instance, memory, input, output;
 let starting;
 async function start() {
   const t = performance.now();
   const wasm = await WebAssembly.instantiateStreaming(fetch('/cozaic.wasm', {cache: 'no-store'}));
-  instance = wasm.instance.exports;
   const imports = WebAssembly.Module.imports(wasm.module);
   if (imports.length) throw Error("unexpected host dependency");
+  instance = wasm.instance.exports;
+  memory = new Uint8Array(instance.memory.buffer);
+  input = instance.compiler_input();
+  output = instance.compiler_output();
   return {readyMs: performance.now() - t, imports};
 }
-function doCompile(source) {
-  const mem = new Uint8Array(instance.memory.buffer);
-  const i = instance.compiler_input();
-  const t = performance.now();
-  mem.set(source, i);
-  const size = instance.compiler_run(source.length);
-  if (!size) {
-    const p = instance.compiler_error(), end = mem.indexOf(0, p);
-    return {kind: 'reject', offset: instance.compiler_error_at(), reason: new TextDecoder().decode(mem.subarray(p,end))};
-  }
-  const out = instance.compiler_output();
-  const bytes = mem.slice(out, out + size);
-  return {kind: 'artifact', bytes, wallMs: performance.now() - t};
+function compile(source) {
+  memory.set(source, input);
+  return instance.compiler_run(source.length);
+}
+function rejected() {
+  const p = instance.compiler_error(), end = memory.indexOf(0, p);
+  return {kind:'reject', offset:instance.compiler_error_at(),
+    reason:new TextDecoder().decode(memory.subarray(p,end))};
 }
 self.onmessage = async ({data}) => {
   try {
     if (data.kind !== 'compile' && data.kind !== 'bench') throw Error('unknown Worker request');
     const preparing = !starting;
     const startup = await (starting ??= start());
+    const source = new Uint8Array(data.source);
     let reply;
     if (data.kind === 'bench') {
-      const src = new Uint8Array(data.source), groups = data.groups || 32, iters = data.iters || 8;
+      const groups = data.groups || 32, iters = data.iters || 8;
       const warm = data.warm || 0, samples = [];
-      let bytes;
+      const size = compile(source);
+      if (!size) throw Error(JSON.stringify(rejected()));
+      // The native resident runner also copies every object into one owned
+      // buffer. Only the last copy in a benchmark request leaves the Worker.
+      const bytes = new Uint8Array(size);
+      const artifact = memory.subarray(output, output + size);
       for (let j = -warm; j < groups; j++) {
         const t = performance.now();
         for (let i = 0; i < iters; i++) {
-          const result = doCompile(src);
-          if (result.kind !== 'artifact') throw Error(JSON.stringify(result));
-          bytes = result.bytes;
+          const written = compile(source);
+          if (!written) throw Error(JSON.stringify(rejected()));
+          if (written !== size) throw Error('object size changed within benchmark request');
+          bytes.set(artifact);
         }
         if (j >= 0) samples.push(1000 * (performance.now() - t) / iters);
       }
       reply = {kind:'bench', samples, bytes};
     } else {
-      const source = new Uint8Array(data.source);
-      reply = doCompile(source);
+      const t = performance.now();
+      const size = compile(source);
+      if (size) {
+        const bytes = memory.slice(output, output + size);
+        reply = {kind:'artifact', bytes, wallMs:performance.now() - t};
+      } else reply = rejected();
     }
     if (preparing) reply.startup = startup;
     postMessage(reply, reply.bytes ? [reply.bytes.buffer] : []);

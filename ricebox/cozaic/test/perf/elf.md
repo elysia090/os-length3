@@ -293,3 +293,56 @@ In the native variant screen, the final variant also came in about
 3.9% and 3.7% ahead of the pre-C6 baseline on the global fixtures.
 The C6 gate matched 21 objects and eight diagnostics, with 47 link
 steps repeated on objects produced by the actual Chrome Worker.
+
+## Chrome and native resident compilation
+
+The comparison used Chrome 158.0.8127.88, Clang 23.1.3, GCC 16.2.1
+and one logical CPU of an Intel Core i7-10510U. The baseline is
+`85473b7f`. The resident tests pass identical expanded source to both
+compilers and retain one owned copy of each ELF object. Worker
+instantiation and request delivery are outside the resident timer.
+The cold test still measures a new Worker or native CLI process through
+the first returned object.
+
+In a prefix-phase probe, `core` took about 17.9 µs through the Wasm
+compiler and 13.1 µs through the native compiler. Function bodies
+accounted for 11.1 versus 7.5 µs. Lexing and declarations accounted
+for 6.1 versus 5.1 µs together. The Chrome Worker CPU profile put 28%
+of samples under expression parsing and 19% under instruction
+emission on that input. Disassembly showed a 416-byte Wasm stack frame
+in primary parsing, a 48-byte frame in the infix parser, and a
+16-byte frame in unary parsing. Some of that storage was only needed
+for floating constants, member paths, and folding bitwise constants.
+The infix parser now has no Wasm stack frame, and ordinary name and
+integer operands bypass the remaining primary parser frame. A flat
+array initializer now computes its index limit once and reads a
+single integer designator directly.
+
+For the smallest input, the baseline Worker took about 2.3 µs per
+iteration with per-object allocation and internal timing. The same
+compiler alone took about 0.5 µs. The resident Worker now times the
+whole group and copies each result into a reusable owned buffer,
+matching the native resident runner. A regular compile request still
+returns its own transferable object.
+
+The 36-block `elf.py --identifier-lookup --object-lookup` replay
+used the same revised Worker harness for both versions. All 15
+objects matched byte for byte. The median improvement across inputs
+was 5.7% native and 5.1% Chrome. Paired intervals favored the change
+on all 15 native cases and 13 Chrome cases. The two remaining Chrome
+intervals and the four cold intervals included parity.
+
+| Input | Native baseline → revised (µs) | Chrome baseline → revised (µs) | Revised Chrome / native |
+| --- | ---: | ---: | ---: |
+| `other` | 0.49 → 0.48 | 0.56 → 0.55 | 1.17 |
+| `token_words` | 4.38 → 4.16 | 5.26 → 5.00 | 1.20 |
+| `core` | 15.05 → 14.15 | 18.46 → 17.35 | 1.23 |
+| `stack` | 38.40 → 36.25 | 42.15 → 40.03 | 1.10 |
+| `global_early` | 59.01 → 53.20 | 71.40 → 66.95 | 1.26 |
+| `static_ascending` | 185.82 → 151.39 | 203.79 → 161.72 | 1.07 |
+
+Revised Chrome/native ratios ranged from 1.06 to 1.26 over the measured
+inputs. The native review also matched 576 preprocessor outputs, 139
+diagnostics and 131 object/dependency pairs. The actual Chrome project
+Worker produced all 21 SysV objects and executed 47 link steps with
+them.

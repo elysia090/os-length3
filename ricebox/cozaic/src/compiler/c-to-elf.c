@@ -1707,7 +1707,7 @@ static U64 pointer_stride(U32 type,U32 site){
 static U32 expression_in(Build*,U32,U32);
 static U32 expression(Build*x,U32 min){return expression_in(x,min,NO_TYPE);}
 static U32 comma_expression(Build*,U32);
-static U32 unary_in(Build*,U32);
+static inline U32 unary_in(Build*,U32);
 static U32 unary(Build*x){return unary_in(x,NO_TYPE);}
 static int plain_char_param(Build*x,U32 slot){
     return !x->abi_plan&&slot<x->f->nparam&&x->v[slot].ty==TY_PCONST_CHAR;
@@ -2048,7 +2048,7 @@ static U32 offsetof_expression(Build *x,U32 name){
     return integer_leaf(TY_ULONG,offset,tok[name].offset);
 }
 
-static U32 generic_selection(Build *x,U32 site){
+__attribute__((noinline)) static U32 generic_selection(Build *x,U32 site){
     need('(',"expected ( after _Generic");
     const U32 control=expression(x,1);
     const U32 type=value_type(control);
@@ -2087,11 +2087,76 @@ static U32 generic_selection(Build *x,U32 site){
 }
 
 static U32 compound_literal(Build *x,U32 qualified,U32 site);
+/* Keep temporary spelling and member-path storage in the forms
+ * that need it. Identifier and integer operands need no stack frame. */
+__attribute__((noinline)) static U32 real_primary(U32 site){
+    const Tok *t=tok+site;
+    RealSpelling spelling;
+    if(!real_spelling(t->offset,&spelling))return 0;
+    const RealBits bits=floating_constant(&spelling);
+    return add_node(A_REAL,t->value,0,(U32)(bits.bits>>32),bits.exponent,0,(U32)bits.bits,t->offset);
+}
+__attribute__((noinline)) static U32 string_primary(U32 origin){
+    U32 end;
+    const enum StringEncoding encoding=string_sequence(pos,&end);
+    const U32 length=string_units(pos,end,encoding);
+    if(errmsg)return 0;
+    pos=end;
+    return leaf(A_STRING,derived_type_id(string_element(encoding),length),origin);
+}
+__attribute__((noinline)) static U32 member_primary(U32 n,U32 site){
+    const U32 name=need(T_ID,"expected pair member name");
+    const U32 parent=ast[n].ty;
+    if(!agg(parent)||!complete_record(parent,site)){
+        fail(tok[name].offset,"member access requires a complete record");return 0;
+    }
+    MemberPath path;
+    if(!find_member(parent,name,&path)){fail(tok[name].offset,"unknown record member");return 0;}
+    const U32 qualified=qualify(path.type,lvalue_type(n)&(QUAL_CONST|QUAL_VOLATILE));
+    const Member *member=members+path.member-1u;
+    U32 type=unqualified(qualified);
+    if(member->flags&MEMBER_BIT_FIELD){
+        const U32 sign=unsigned_integer(type)?UNSIGNED_BIT_FIELD:0;
+        if(type!=TY_BOOL&&member->width<32u&&integer_width(type)>=32u)type=TY_INT;
+        n=operator_ast(A_BIT_FIELD,qualified&QUALIFIERS,type,n,(U32)(path.offset>>32),
+                       sign|(U32)member->width<<8|member->shift,site);
+    }else n=operator_ast(A_MEMBER,qualified&QUALIFIERS,type,n,(U32)(path.offset>>32),0,site);
+    ast[n].value=(U32)path.offset;
+    return n;
+}
+static inline U32 ordinary_operand(Build *x,U32 site,U32 kind){
+    ++pos;
+    if(kind!=T_ID){
+        const Tok *t=tok+site;
+        return leaf_at(A_CONST,kind==T_NUMBER?TY_INT:TY_UINT,t->value,0,t->offset);
+    }
+    const int local=varno(x,site);
+    return object_name(x,site,local,local<0?finddata(site):-1);
+}
 static U32 primary(Build *x,U32 context){
     const U32 kind=cur(),origin=pos;
     const int statement_root=context==STATEMENT_ROOT;
     U32 n=0;
-    if(take('(')){
+    if(kind==T_ID&&tok[origin+1u].kind=='('){
+        ++pos;
+        const int local=varno(x,origin);
+        if(local>=0&&x->v[local].mode==VAR_FUNCTION_DECL){
+            const Var *v=x->v+local;
+            ++pos;n=call_arguments(x,origin,A_CALL,v->offset,v->ty,1);
+        }else if(local<0){
+            const int function=findfn(origin);
+            if(function>=0&&fn[function].first_file_decl){++pos;n=direct_call(x,origin,function);}
+            else{
+                const int global=finddata(origin);
+                if(global>=0&&!data[global].block_only&&!later_local_data(data+global,origin))
+                    n=object_name(x,origin,local,global);
+                else{++pos;n=direct_call(x,origin,-1);}
+            }
+        }else n=object_name(x,origin,local,-1);
+    }else if(kind==T_ID||number_kind(kind)){
+        n=ordinary_operand(x,origin,kind);
+    }else if(kind=='('){
+        ++pos;
         const U32 hint=type_hint(x);
         if(hint!=NO_TYPE){
             const U32 first=nruntime_extents;
@@ -2108,68 +2173,32 @@ static U32 primary(Build *x,U32 context){
             }
             else{fail(tok[origin].offset,"cast requires a scalar type");return 0;}
         }else{n=comma_expression(x,expression(x,1));need(')',"expected )");}
-    }else if(take(T_GENERIC))n=generic_selection(x,origin);
+    }else if(kind==T_GENERIC){++pos;n=generic_selection(x,origin);}
     else if(integer_token_type(kind)!=NO_TYPE){
         const Tok *t=tok+pos++;
         n=integer_leaf(integer_token_type(kind),full_integer(kind)?full_magnitude(t):t->value,t->offset);
-    }else if(take(T_REAL_NUMBER)){
-        const Tok *t=tok+origin;
-        RealSpelling spelling;
-        if(!real_spelling(t->offset,&spelling))return 0;
-        const RealBits bits=floating_constant(&spelling);
-        n=add_node(A_REAL,t->value,0,(U32)(bits.bits>>32),bits.exponent,0,(U32)bits.bits,t->offset);
+    }else if(kind==T_REAL_NUMBER){
+        ++pos;
+        n=real_primary(origin);
+        if(!n)return 0;
     }else if(string_token(kind)){
-        U32 end;
-        const enum StringEncoding encoding=string_sequence(pos,&end);
-        const U32 length=string_units(pos,end,encoding);
-        if(errmsg)return 0;
-        pos=end;
-        n=leaf(A_STRING,derived_type_id(string_element(encoding),length),origin);
-    }else if(take(T_ID)){
-        const int local=varno(x,origin);
-        if(local>=0&&x->v[local].mode==VAR_FUNCTION_DECL&&take('(')){
-            const Var *v=x->v+local;
-            n=call_arguments(x,origin,A_CALL,v->offset,v->ty,1);
-        }else if(local<0&&cur()=='('){
-            const int function=findfn(origin);
-            if(function>=0&&fn[function].first_file_decl){++pos;n=direct_call(x,origin,function);}
-            else{
-                const int global=finddata(origin);
-                if(global>=0&&!data[global].block_only&&!later_local_data(data+global,origin))
-                    n=object_name(x,origin,local,global);
-                else{++pos;n=direct_call(x,origin,-1);}
-            }
-        }else n=object_name(x,origin,local,local<0?finddata(origin):-1);
+        n=string_primary(origin);
     }else{fail(tok[pos].offset,"unsupported or missing expression");return 0;}
     while(!errmsg){
-        const U32 site=pos;
-        if(take('['))n=subscript(x,n,site);
-        else if(take('(')){
+        const U32 site=pos,post=cur();
+        if(post=='['){++pos;n=subscript(x,n,site);}
+        else if(post=='('){
+            ++pos;
             const U32 type=value_type(n);
             const U32 target=pointer_type(type)?unqualified(pointed_type(type)):NO_TYPE;
             if(!function_type(target)){fail(tok[site].offset,"call requires a function pointer");return 0;}
             n=call_arguments(x,site,A_INDIRECT_CALL,n,target,1);
-        }else if(take('.')||take(T_ARROW)){
-            if(tok[site].kind==T_ARROW)n=dereference(n,site);
-            const U32 name=need(T_ID,"expected pair member name");
-            const U32 parent=ast[n].ty;
-            if(!agg(parent)||!complete_record(parent,site)){
-                fail(tok[name].offset,"member access requires a complete record");return 0;
-            }
-            MemberPath path;
-            if(!find_member(parent,name,&path)){fail(tok[name].offset,"unknown record member");return 0;}
-            const U32 qualified=qualify(path.type,lvalue_type(n)&(QUAL_CONST|QUAL_VOLATILE));
-            const Member *member=members+path.member-1u;
-            U32 type=unqualified(qualified);
-            if(member->flags&MEMBER_BIT_FIELD){
-                const U32 sign=unsigned_integer(type)?UNSIGNED_BIT_FIELD:0;
-                if(type!=TY_BOOL&&member->width<32u&&integer_width(type)>=32u)type=TY_INT;
-                n=operator_ast(A_BIT_FIELD,qualified&QUALIFIERS,type,n,(U32)(path.offset>>32),
-                               sign|(U32)member->width<<8|member->shift,site);
-            }else n=operator_ast(A_MEMBER,qualified&QUALIFIERS,type,n,(U32)(path.offset>>32),0,site);
-            ast[n].value=(U32)path.offset;
-        }else if(cur()==T_INC||cur()==T_DEC){
-            const U32 post=cur();++pos;
+        }else if(post=='.'||post==T_ARROW){
+            ++pos;
+            if(post==T_ARROW)n=dereference(n,site);
+            n=member_primary(n,site);
+        }else if(post==T_INC||post==T_DEC){
+            ++pos;
             const int update_root=context==FOR_UPDATE_ROOT;
             const int bare=(statement_root||update_root)&&kind==T_ID&&post==T_INC&&
                 ast[n].kind==A_VAR&&!ast[n].op&&x->v[ast[n].value].mode==VAR_OBJECT;
@@ -2213,7 +2242,7 @@ static U32 char_view_argument(Build*x){
 other:
     return primary(x,NO_TYPE);
 }
-static U32 size_operand(Build *x,U32 site){
+__attribute__((noinline)) static U32 size_operand(Build *x,U32 site){
     const U32 first=nruntime_extents;
     U32 evaluated=0;
     const int alignment=tok[pos++].kind==T_ALIGNOF;
@@ -2255,9 +2284,8 @@ static U32 size_operand(Build *x,U32 site){
     if(first!=nruntime_extents)(void)delimit_runtime_bounds(first,nruntime_extents);
     return integer_leaf(TY_ULONG,alignment?object_alignment(type):object_size(type),tok[site].offset);
 }
-static U32 unary_in(Build*x,U32 context){
-    if(++count_depth>EXPRESSION_PARSE_DEPTH){fail(tok[pos].offset,"expression nesting too deep");--count_depth;return 0;}
-    const U32 site=pos,k=cur();
+__attribute__((noinline)) static U32 unary_expression(Build *x,U32 context,U32 site,U32 k){
+    ++count_depth;
     U32 n=0;
     if(k==T_SIZEOF||k==T_ALIGNOF)n=size_operand(x,site);
     else if(k=='+'||k=='-'||k=='!'||k=='~'||k==T_INC||k==T_DEC){
@@ -2293,21 +2321,30 @@ static U32 unary_in(Build*x,U32 context){
     else n=primary(x,context);
     --count_depth;return n;
 }
-static U32 prec(U32 k){
-    switch(k){
-    case '=':case T_ADD_EQ:case T_SUB_EQ:case T_MUL_EQ:case T_DIV_EQ:case T_REM_EQ:
-    case T_AND_EQ:case T_OR_EQ:case T_XOR_EQ:case T_SHL_EQ:case T_SHR_EQ:return 1;
-    case '?':return 2;case T_LOG_OR:return 3;case T_LOG_AND:return 4;
-    case '|':return 5;case '^':return 6;case '&':return 7;
-    case T_EQ:case T_NE:return 8;
-    case '<':case '>':case T_LE:case T_GE:return 9;
-    case T_SHL:case T_SHR:return 10;
-    case '+':case '-':return 11;
-    case '*':case '/':case '%':return 12;
-    default:return 0;
+__attribute__((always_inline)) static inline U32 unary_in(Build*x,U32 context){
+    const U32 site=pos,k=cur();
+    if(count_depth>=EXPRESSION_PARSE_DEPTH){
+        fail(tok[site].offset,"expression nesting too deep");return 0;
     }
+    /* These tokens do not recurse unless followed by a postfix
+     * operator. The depth check still accounts for this unary level. */
+    if(k==T_ID||number_kind(k)){
+        const U32 next=tok[site+1u].kind;
+        if(next!='('&&next!='['&&next!='.'&&next!=T_ARROW&&next!=T_INC&&next!=T_DEC)
+            return ordinary_operand(x,site,k);
+    }
+    return unary_expression(x,context,site,k);
 }
-static U64 binary_constant(const N *n,U64 a,U64 b);
+static U32 precedence_of(U32 k){
+    static const U8 precedence[T_SHR_EQ+1]={
+        ['=']=1,[T_ADD_EQ]=1,[T_SUB_EQ]=1,[T_MUL_EQ]=1,[T_DIV_EQ]=1,[T_REM_EQ]=1,
+        [T_AND_EQ]=1,[T_OR_EQ]=1,[T_XOR_EQ]=1,[T_SHL_EQ]=1,[T_SHR_EQ]=1,
+        ['?']=2,[T_LOG_OR]=3,[T_LOG_AND]=4,['|']=5,['^']=6,['&']=7,[T_EQ]=8,[T_NE]=8,
+        ['<']=9,['>']=9,[T_LE]=9,[T_GE]=9,[T_SHL]=10,[T_SHR]=10,['+']=11,['-']=11,
+        ['*']=12,['/']=12,['%']=12,
+    };
+    return k<sizeof precedence?precedence[k]:0;
+}
 static int integer_atom(const N *n){return n->kind==A_CONST||n->kind==A_CONST64;}
 static U64 atom_value(const N *n){
     return integer_bits((n->kind==A_CONST64?(U64)n->ast1<<32:0u)|n->value,n->ty);
@@ -2376,7 +2413,7 @@ static U32 expression_in(Build*x,U32 min,U32 context){
     if(++count_depth>EXPRESSION_PARSE_DEPTH){fail(tok[pos].offset,"expression nesting too deep");--count_depth;return 0;}
     U32 n=unary_in(x,context);
     while(!errmsg){
-        U32 k=cur(),p=prec(k);if(!p||p<min)break;
+        U32 k=cur(),p=precedence_of(k);if(!p||p<min)break;
         const U32 site=pos++;
         if(k=='?'){
             (void)scalar_value(n);
@@ -2505,8 +2542,9 @@ static U32 expression_in(Build*x,U32 min,U32 context){
                  * chains even when the source exceeds the tree capacity. */
                 if(!errmsg&&const_context&&(k=='|'||k=='&'||k=='^')&&
                    integer_atom(ast+n)&&integer_atom(ast+b)){
-                    const N op={.op=k,.value=common};
-                    const U64 v=binary_constant(&op,atom_value(ast+n),atom_value(ast+b));
+                    const U64 left_bits=integer_bits(atom_value(ast+n),common);
+                    const U64 right_bits=integer_bits(atom_value(ast+b),common);
+                    const U64 v=k=='|'?left_bits|right_bits:k=='&'?left_bits&right_bits:left_bits^right_bits;
                     na=n-1;
                     n=integer_leaf(common,v,tok[site].offset);
                     continue;
@@ -2606,6 +2644,19 @@ static int integer_constant_expression(Build *x,U64 *value,U32 *type,const char 
     *value=bits;
     na=mark;
     return !errmsg;
+}
+/* An int or unsigned int token followed by the closing
+ * bracket needs neither an expression tree nor constant evaluation. */
+static int array_designator(Build *x,U64 *index){
+    const Tok *t=tok+pos;
+    if(!errmsg&&number_kind(t->kind)&&tok[pos+1u].kind==']'&&
+       na+1u<LIM_AST&&count_depth+2u<=EXPRESSION_PARSE_DEPTH){
+        U64 value=t->value;
+        if(t->kind==T_NUMBER&&(value>>31))value|=~0ull<<32;
+        *index=value;
+        ++pos;return 1;
+    }
+    return integer_constant_expression(x,index,0,"expected constant array designator");
 }
 static int array_bound(Build *x,U64 *extent,U32 *node){
     static const char required[]="expected constant array length";
