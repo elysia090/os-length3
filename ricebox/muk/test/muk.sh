@@ -28,23 +28,41 @@ bundle() { # bundle NAME: $t/NAME/config.json from stdin
   cat > "$t/$1/config.json"
   cp -R "$t/$1" "$t/$1.for-runc"
 }
-# Both run it; what the box says, sorted (mounts are listed in the order they were made, which is not what is checked).
-both() { # both NAME STATUS
-  n=$((n + 1))
+run_muk() { # run_muk NAME STATUS
   st=0; (cd "$t/$1" && "$muk" run $lends -b . "muk$n") > "$t/$1.muk" 2> "$t/$1.muk.err" || st=$?
   [ "$st" = "$2" ] || no "$1: muk ended $st, not $2: $(cat "$t/$1.muk.err")"
   [ -s "$t/$1.muk" ] || no "$1: the box said nothing"
+  grep -q '^mount / [a-z,]*nodev' "$t/$1.muk" || no "$1: the root is not mounted nodev"
+  grep -qx 'Seccomp:	2' "$t/$1.muk" || no "$1: the box has no filter"
+}
+run_runc() { # run_runc NAME STATUS
+  # The bundle is a separate copy, so it does not contain files made by Muk.
+  st=0; (cd "$t/$1.for-runc" && runc --root "$t/state" run -b . "runc$n") > "$t/$1.runc" 2> "$t/$1.runc.err" || st=$?
+  [ "$st" = "$2" ] || no "$1: runc ended $st, not $2: $(cat "$t/$1.runc.err")"
+  [ -s "$t/$1.runc" ] || no "$1: runc's box said nothing"
+}
+# Both run it; what the box says, sorted (mounts are listed in the order they were made, which is not what is checked).
+both() { # both NAME STATUS
+  n=$((n + 1))
+  run_muk "$1" "$2"
   if command -v runc > /dev/null; then
-    # (A copy of the bundle for each: what one makes in a root with no /dev mounted, the other would find there.)
-    st=0; (cd "$t/$1.for-runc" && runc --root "$t/state" run -b . "runc$n") > "$t/$1.runc" 2> "$t/$1.runc.err" || st=$?
-    [ "$st" = "$2" ] || no "$1: runc ended $st, not $2: $(cat "$t/$1.runc.err")"
+    run_runc "$1" "$2"
     # (no file of a mount a device, a box's terminals so many, and the filter are the floor, which runc has not:
     # said of muk's alone, and left out of what is compared)
     sed '/^mount /s/nodev,//; /^Seccomp:/d' "$t/$1.muk" | sort > "$t/$1.a"; sed '/^mount /s/nodev,//; /^Seccomp:/d' "$t/$1.runc" | sort > "$t/$1.b"
     cmp -s "$t/$1.a" "$t/$1.b" || { diff "$t/$1.a" "$t/$1.b" | head -20 >&2; no "$1: muk (<) and runc (>) differ"; }
   fi
-  grep -q '^mount / [a-z,]*nodev' "$t/$1.muk" || no "$1: the root is not mounted nodev"
-  grep -qx 'Seccomp:	2' "$t/$1.muk" || no "$1: the box has no filter"
+}
+same_output() { # same_output BASE VARIANT STATUS
+  for runner in muk runc; do
+    if [ "$runner" = runc ] && ! command -v runc > /dev/null; then continue; fi
+    n=$((n + 1)); "run_$runner" "$1" "$3"
+    n=$((n + 1)); "run_$runner" "$2" "$3"
+    cmp -s "$t/$1.$runner" "$t/$2.$runner" || {
+      diff "$t/$1.$runner" "$t/$2.$runner" | head -20 >&2
+      no "$2: adding metadata changed $runner guest output"
+    }
+  done
 }
 # The floor, as config.json says it: what runc is told so that the two are told the same (muk gives it unasked).
 dev='{"destination": "/dev", "type": "tmpfs", "source": "tmpfs", "options": ["nosuid", "strictatime", "mode=755", "size=65536k"]}'
@@ -281,21 +299,24 @@ for mode in false unset; do
   ! grep -q '^size ' "$t/console-off-$mode.muk" || no "console-off-$mode: a terminal was made"
 done
 
-# Unknown properties have no effect even inside named objects, not just at the root of config.json.
-bundle extensions <<JSON
-{"ociVersion": "1.2.1", "x-metadata": true,
- "process": {"args": ["/probe", "seven"], "cwd": "/", "x-metadata": {"nested": [1, 2, null]},
-  "user": {"uid": 0, "gid": 0, "x-metadata": []}, "capabilities": {"x-metadata": true}},
- "root": {"path": "rootfs", "readonly": true, "x-metadata": "root"},
- "mounts": [{"destination": "/proc", "type": "proc", "source": "proc", "x-metadata": 1e2}],
- "linux": {"namespaces": [{"type": "pid"}, {"type": "network"}, {"type": "ipc"}, {"type": "uts"},
-   {"type": "mount", "x-metadata": true}, {"type": "user"}],
-  "uidMappings": [{"containerID": 0, "hostID": $(id -u), "size": 1, "x-metadata": "uid"}],
-  "gidMappings": [{"containerID": 0, "hostID": $(id -g), "size": 1, "x-metadata": "gid"}],
-  "x-metadata": [1, 2, 3]},
- "hooks": {"prestart": [], "x-metadata": {"any": "valid JSON"}}}
+# Unknown properties have no effect even inside named objects. Compare each runtime with itself: Muk imposes its
+# floor on both bundles, independently of which protections runc adds by default. Compare guest output unfiltered.
+for variant in extensions-base extensions; do
+  metadata=; [ "$variant" != extensions ] || metadata='"x-metadata": {"nested": [1, 2e2, null]}, '
+  bundle "$variant" <<JSON
+{${metadata}"ociVersion": "1.2.1",
+ "process": {${metadata}"args": ["/probe", "seven"], "cwd": "/",
+  "user": {${metadata}"uid": 0, "gid": 0}, "capabilities": {${metadata}"bounding": []}},
+ "root": {${metadata}"path": "rootfs", "readonly": true},
+ "mounts": [{${metadata}"destination": "/proc", "type": "proc", "source": "proc"}],
+ "linux": {${metadata}"namespaces": [{"type": "pid"}, {"type": "network"}, {"type": "ipc"}, {"type": "uts"},
+   {${metadata}"type": "mount"}, {"type": "user"}],
+  "uidMappings": [{${metadata}"containerID": 0, "hostID": $(id -u), "size": 1}],
+  "gidMappings": [{${metadata}"containerID": 0, "hostID": $(id -g), "size": 1}]},
+ "hooks": {${metadata}"prestart": []}}
 JSON
-both extensions 7 < /dev/null
+done
+same_output extensions-base extensions 7 < /dev/null
 has extensions 'arg seven'
 
 # The network muk itself is in, lent to a box in a user namespace of its own: the box is in it as it is. Nothing is
