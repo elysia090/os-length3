@@ -22,8 +22,10 @@ const Replacement *pp_replacement(const U8 *name,U32 length);
 void pp_macro_reset(void);
 int pp_macro_save_target(void);
 int pp_macro_restore_target(void);
-/* Returns whether removing the plan moved any later tokens. */
-int pp_macro_forget(U32 first,U32 count);
+/* Retiring leaves all other live starts unchanged. */
+void pp_macro_forget(U32 first,U32 count);
+/* Compaction supplies offsets for the old live entries at and above first. */
+void pp_macro_rebase(U32 first,const uint16_t *offsets);
 int pp_macro_same(const Replacement *r,const U8 *p,U32 n,int function_like);
 const char *pp_macro_define(const U8 *p,U32 a,U32 end,Replacement *out,U32 *bad,int function_like);
 static inline int pp_pragma_operator(const U8 *p,U32 n){

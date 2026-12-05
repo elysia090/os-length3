@@ -84,12 +84,22 @@ the same mixed-object checks with the Worker artifacts.
 
 The macro-arity gate checks GCC token parity for dense and sparse
 replacements through 127 named arguments, including all three use
-kinds, variadic tails and plans moved by `#undef`. Set
+kinds, variadic tails and plan lifetimes across `#undef`. Set
 `MACRO_ARITY_ARTIFACTS="$out/macro-arity"` for Worker replay.
 
 ```sh
 python3 ricebox/cozaic/test/preprocess/macro-arity.py \
   --compiler "$out/bin/cozaic" --results "$out/macro-arity"
+```
+
+The plan capacity gate checks live admission, exact fits, coalescing and
+splitting, unavoidable packing, and the same diagnostics and retained
+outputs after a rejected definition. It also exports replay inputs for
+checking that a fresh hosted request restores the immutable target plans.
+
+```sh
+python3 ricebox/cozaic/test/preprocess/plan-capacity.py \
+  --compiler "$out/bin/cozaic" --results "$out/plan-capacity"
 ```
 
 The block binding gate checks the C17 value of 511 block identifiers,

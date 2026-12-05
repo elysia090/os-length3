@@ -2,10 +2,10 @@
  * Ordinary uses consume expanded tokens; # and ## see unexpanded tokens. */
 #include "macros.h"
 enum { NAMED_PARAMS=PP_NAMED_PARAMS, ARG_SLOTS=NAMED_PARAMS+1, BODY_TOKENS=160,
-       PLAN_TOKENS=16384, TAPE_TOKENS=COZAIC_MACRO_TOKENS, EXP_DEPTH=32, RESCAN_DEPTH=1024 };
+       PLAN_TOKENS=COZAIC_PLAN_TOKENS, TAPE_TOKENS=COZAIC_MACRO_TOKENS, EXP_DEPTH=32, RESCAN_DEPTH=1024 };
 enum Kind {
     IDENTIFIER=PP_ATOM_NAME, NUMBER=PP_ATOM_NUMBER, LITERAL=PP_ATOM_QUOTE,
-    PUNCT=PP_ATOM_PUNCT, STRINGIFIED=PP_ATOM_BAD_NAME+1
+    PUNCT=PP_ATOM_PUNCT, STRINGIFIED=PP_ATOM_BAD_NAME+1, FREE_HEAD, FREE_END
 };
 /* NO_LOOKUP belongs to this token when it encounters a disabled macro.
  * A real paste creates a fresh token and drops the flag. */
@@ -14,7 +14,10 @@ enum Flag { VERBATIM=1, NO_LOOKUP=2, SPACE=4, PASTE_LEFT=8, PASTE_RIGHT=16, JOIN
 typedef struct Quote Quote;
 typedef MacroToken Token;
 typedef struct {
-    const U8 *text;
+    union {
+        const U8 *text;
+        struct { uint16_t previous,next; } free;
+    };
     U32 length;
     U8 kind,param,flags,argument_lo;
 } Plan;
@@ -59,7 +62,10 @@ typedef struct {
 typedef struct { U32 all,complex; } Depth;
 
 static Plan plans[PLAN_TOKENS];
-static U32 nplans;
+static U32 nplans,live_plans,first_free;
+enum { FREE_WORDS=(BODY_TOKENS+63)/64 };
+static uint16_t free_heads[BODY_TOKENS];
+static uint64_t free_sizes[FREE_WORDS];
 #define macro_tape (cozaic_scratch.macros.tape)
 static U32 ntape;
 #define generated_bytes (cozaic_scratch.macros.generated)
@@ -191,7 +197,11 @@ static int read_signature(Context *c,const U8*p,U32 *cursor,U32 end,
     *cursor=a;
     return 1;
 }
-void pp_macro_reset(void){nplans=0;}
+static void clear_free_ranges(void){
+    first_free=PLAN_TOKENS;
+    for(U32 i=0;i<FREE_WORDS;i++)free_sizes[i]=0;
+}
+void pp_macro_reset(void){nplans=live_plans=0;clear_free_ranges();}
 
 /* Cache only plans built from the target's immutable literals, before any
  * user option or source. Later edits/compaction always use the private copy
@@ -199,7 +209,7 @@ void pp_macro_reset(void){nplans=0;}
 static Plan target_plans[64];
 static U32 target_count;
 int pp_macro_save_target(void){
-    if(nplans>sizeof target_plans/sizeof *target_plans)return 0;
+    if(live_plans!=nplans||nplans>sizeof target_plans/sizeof *target_plans)return 0;
     target_count=nplans;
     __builtin_memcpy(target_plans,plans,nplans*sizeof *plans);
     return 1;
@@ -207,16 +217,94 @@ int pp_macro_save_target(void){
 int pp_macro_restore_target(void){
     if(!target_count)return 0;
     __builtin_memcpy(plans,target_plans,target_count*sizeof *plans);
-    nplans=target_count;
+    nplans=live_plans=target_count;
+    clear_free_ranges();
     return 1;
 }
-int pp_macro_forget(U32 first,U32 count){
-    if(!count)return 0;
-    const U32 after=first+count;
-    const int moved=after<nplans;
-    for(U32 i=after;i<nplans;i++)plans[i-count]=plans[i];
-    nplans-=count;
-    return moved;
+/* Adjacent free ranges coalesce. Their two boundary rows carry the size;
+ * only the head is linked in its size class (saturated at BODY_TOKENS).
+ * Links are offset + 1, and the bitset identifies initialized heads. */
+static U32 size_class(U32 length){return (length<BODY_TOKENS?length:BODY_TOKENS)-1u;}
+static uint64_t size_bit(U32 bin){return UINT64_C(1)<<(bin&63u);}
+static void unlink_free(U32 start){
+    const Plan *p=plans+start;
+    const uint16_t previous=p->free.previous,next=p->free.next;
+    if(previous)plans[previous-1u].free.next=next;
+    else{
+        const U32 bin=size_class(p->length);
+        free_heads[bin]=next;
+        if(!next)free_sizes[bin>>6]&=~size_bit(bin);
+    }
+    if(next)plans[next-1u].free.previous=previous;
+}
+static void link_free(U32 start,U32 length){
+    const U32 bin=size_class(length);
+    uint64_t *const bits=free_sizes+(bin>>6);
+    const uint64_t bit=size_bit(bin);
+    const uint16_t next=(*bits&bit)?free_heads[bin]:0;
+    plans[start]=(Plan){.free={.next=next},.length=length,.kind=FREE_HEAD};
+    if(length>1u)plans[start+length-1u]=(Plan){.length=length,.kind=FREE_END};
+    if(next)plans[next-1u].free.previous=(uint16_t)(start+1u);
+    free_heads[bin]=(uint16_t)(start+1u);
+    *bits|=bit;
+    if(start<first_free)first_free=start;
+}
+void pp_macro_forget(U32 first,U32 count){
+    if(!count)return;
+    live_plans-=count;
+    U32 end=first+count;
+    if(first){
+        const Plan *left=plans+first-1u;
+        if(left->kind==FREE_END||(left->kind==FREE_HEAD&&left->length==1u)){
+            first-=left->length;
+            unlink_free(first);
+        }
+    }
+    if(end<nplans&&plans[end].kind==FREE_HEAD){
+        const U32 right=end;
+        end+=plans[right].length;
+        unlink_free(right);
+    }
+    if(end==nplans)nplans=first;
+    else link_free(first,end-first);
+}
+static U32 reuse_plan_range(U32 count){
+    const U32 bin=count-1u;
+    U32 word=bin>>6;
+    uint64_t fits=free_sizes[word]&(~UINT64_C(0)<<(bin&63u));
+    while(!fits&&++word<FREE_WORDS)fits=free_sizes[word];
+    if(!fits)return PLAN_TOKENS;
+    const U32 start=free_heads[(word<<6)+(U32)__builtin_ctzll(fits)]-1u;
+    const U32 length=plans[start].length;
+    unlink_free(start);
+    if(count<length)link_free(start+count,length-count);
+    return start;
+}
+static void pack_plans(void){
+    uint16_t *const offsets=cozaic_scratch.plan_offsets;
+    U32 i=first_free,out=i;
+    while(i<nplans){
+        if(plans[i].kind==FREE_HEAD)i+=plans[i].length;
+        else{
+            offsets[i]=(uint16_t)out;
+            /* A survivor never moves right, so later reads are intact. */
+            if(out!=i)plans[out]=plans[i];
+            ++out;++i;
+        }
+    }
+    pp_macro_rebase(first_free,offsets);
+    nplans=out;
+    clear_free_ranges();
+}
+static U32 reserve_plan(U32 count){
+    if(count>PLAN_TOKENS-nplans){
+        const U32 reused=reuse_plan_range(count);
+        if(reused!=PLAN_TOKENS)return reused;
+        pack_plans();
+    }
+    const U32 start=nplans;
+    nplans+=count;
+    return start;
 }
 enum { ARG_RAW=1, ARG_QUOTE=2, ARG_EXPAND=4, ARG_SHIFT=3, ARG_HI=0xc0 };
 _Static_assert(!(ARG_HI&(SPACE|PASTE_LEFT|PASTE_RIGHT)),
@@ -232,8 +320,7 @@ static void classify_use(U8 *uses,const Plan *p){
 /* One live use requires at least one plan token. Store the ordered
  * (argument ordinal, demands) rows in that plan's existing spare bits.
  * Deleting or relocating the plan relocates these rows with it. */
-static void seal_uses(Replacement *f,U8 *uses){
-    Plan *const body=plans+f->first;
+static void seal_uses(Replacement *f,Plan *body,U8 *uses){
     const U32 slots=argument_slots(f);
     for(U32 i=0;i<slots;i++)if(uses[i]){
         const U32 row=(i<<ARG_SHIFT)|uses[i];
@@ -248,8 +335,7 @@ static void seal_uses(Replacement *f,U8 *uses){
 /* Preserve the source layout of literal parenthesized replacements in
  * -E, including comments. The original compact integer forms are dense.
  * Both modes carry the same token plans into arguments and directives. */
-static void literal_group(Replacement *r){
-    const Plan *p=plans+r->first;
+static void literal_group(Replacement *r,const Plan *p){
     const U32 n=r->count;
     if(r->flags||n<4||p[0].text[0]!='('||p[n-1].text[0]!=')')return;
     if(p[1].length==1&&p[1].text[0]=='-'&&p[2].kind==NUMBER&&
@@ -258,7 +344,7 @@ static void literal_group(Replacement *r){
     r->flags|=PP_LITERAL_GROUP;
 }
 const char *pp_macro_define(const U8 *p,U32 a,U32 end,Replacement *out,U32 *bad,int function_like){
-    Replacement f={.first=nplans,.definition=p+a,.length=end-a};
+    Replacement f={.definition=p+a,.length=end-a};
     Formal params[NAMED_PARAMS];
     const U32 first=a;
     Context c={0};
@@ -266,6 +352,11 @@ const char *pp_macro_define(const U8 *p,U32 a,U32 end,Replacement *out,U32 *bad,
     if(function_like&&!read_signature(&c,p,&a,end,params,&f)){
         *bad=c.bad;return c.reason;
     }
+    /* Normally build in the untouched tail. Near physical pressure,
+     * stage one complete body to choose an extent after validation. */
+    const int staged=PLAN_TOKENS-nplans<BODY_TOKENS;
+    Plan trial[staged?BODY_TOKENS:1u];
+    Plan *const body=staged?trial:plans+nplans;
     const U32 slots=argument_slots(&f);
     U8 uses[slots?slots:1u];
     for(U32 i=0;i<slots;i++)uses[i]=0;
@@ -277,7 +368,7 @@ const char *pp_macro_define(const U8 *p,U32 a,U32 end,Replacement *out,U32 *bad,
         const int digraph=t.kind==PUNCT&&t.text[0]=='%'&&t.length>=2&&t.text[1]==':';
         if((t.kind==PUNCT&&t.text[0]=='#'&&t.length==2)||(digraph&&t.length==4)){
             if(!f.count||paste){fail(&c,op,"macro '##' requires an operand on each side");break;}
-            plans[nplans-1].flags|=PASTE_LEFT;
+            body[f.count-1u].flags|=PASTE_LEFT;
             pending=op;paste=1;f.flags|=PP_PASTE;
             continue;
         }
@@ -286,7 +377,7 @@ const char *pp_macro_define(const U8 *p,U32 a,U32 end,Replacement *out,U32 *bad,
         if(quote&&!raw_token(&c,p,&a,end,&t)){
             fail(&c,op,"macro '#' must precede a parameter");break;
         }
-        if(f.count==BODY_TOKENS||nplans==PLAN_TOKENS){
+        if(f.count==BODY_TOKENS||live_plans+f.count==PLAN_TOKENS){
             fail(&c,first,function_like?"function macro template capacity exceeded":
                                        "object macro template capacity exceeded");break;
         }
@@ -301,22 +392,25 @@ const char *pp_macro_define(const U8 *p,U32 a,U32 end,Replacement *out,U32 *bad,
         }
         if(quote&&!param){fail(&c,op,"macro '#' must precede a parameter");break;}
         if(paste&&!quote&&variadic(&f)&&param==argument_slots(&f)){
-            const Plan *left=plans+nplans-1;
+            const Plan *left=body+f.count-1u;
             if(left->kind==PUNCT&&left->length==1&&left->text[0]==','){
                 fail(&c,pending,"GNU comma-swallow token pasting is unsupported");break;
             }
         }
-        if(f.count)classify_use(uses,plans+nplans-1);
-        plans[nplans++]=(Plan){.text=t.text,.length=t.length,.kind=quote?STRINGIFIED:t.kind,
-                               .param=(U8)param,.flags=before|(paste?PASTE_RIGHT:0)};
+        if(f.count)classify_use(uses,body+f.count-1u);
+        body[f.count]=(Plan){.text=t.text,.length=t.length,.kind=quote?STRINGIFIED:t.kind,
+                             .param=(U8)param,.flags=before|(paste?PASTE_RIGHT:0)};
         paste=0;
         f.count++;
     }
     if(paste)fail(&c,pending,"macro '##' requires an operand on each side");
-    if(c.reason){nplans=f.first;*bad=c.bad;return c.reason;}
-    if(f.count)classify_use(uses,plans+nplans-1);
-    if(slots)seal_uses(&f,uses);
-    literal_group(&f);
+    if(c.reason){*bad=c.bad;return c.reason;}
+    if(f.count)classify_use(uses,body+f.count-1u);
+    if(slots)seal_uses(&f,body,uses);
+    literal_group(&f,body);
+    f.first=(uint16_t)reserve_plan(f.count);
+    if(staged)for(U32 i=0;i<f.count;i++)plans[f.first+i]=body[i];
+    live_plans+=f.count;
     *out=f;
     return 0;
 }

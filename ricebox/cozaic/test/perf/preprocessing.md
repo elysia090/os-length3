@@ -48,10 +48,12 @@ and `other.c` included parity on both hosts.
   bytes still use the full spelling hash. The bucket load stays at or
   below one half. Exact spelling checks cover collisions, and UCN
   equivalents keep their code-point comparison.
-- `#undef` repairs only the probe cluster of the deleted name. The
-  plan table adjusts offsets only when live replacement tokens moved.
-  The fixed target definitions use the ordinary plan builder with
-  their compiled-in names and spelling lengths.
+- `#undef` repairs the deleted name's probe cluster and frees its plan
+  range without moving any other replacement. Adjacent free ranges
+  coalesce at retirement. When the tail is too short, a complete
+  validated replacement reuses a fitting range, or packs the surviving
+  suffix if none fits. Capacity is charged to live plans, not holes.
+  The fixed target definitions restore a separate immutable snapshot.
 - The per-frame physical line cursor consumes a forward span once.
   Backward queries use a lazy checkpoint every 4 KiB of physical
   source, including across splices. Binary search picks the last

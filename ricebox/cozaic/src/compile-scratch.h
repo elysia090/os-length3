@@ -2,7 +2,8 @@
 #define COZAIC_COMPILE_SCRATCH_H
 #include "lex/token.h"
 
-enum { COZAIC_CODE_BYTES=384*1024, COZAIC_MACRO_TOKENS=8192, COZAIC_TEXT_BYTES=128*1024 };
+enum { COZAIC_CODE_BYTES=384*1024, COZAIC_MACRO_TOKENS=8192,
+       COZAIC_PLAN_TOKENS=16384, COZAIC_TEXT_BYTES=128*1024 };
 
 struct Quote;
 typedef struct {
@@ -14,9 +15,11 @@ typedef struct { MacroToken tok; U32 next; } MacroTokenLink;
 
 /* Macro rescans finish within a preprocessing call. Code bytes live
  * until the compiler call publishes its object. Neither scratch range
- * is borrowed by the caller or retained between API calls. */
+ * is borrowed by the caller or retained between API calls. Plan
+ * compaction also takes place between macro rescans. */
 typedef union {
     U8 code[COZAIC_CODE_BYTES];
+    uint16_t plan_offsets[COZAIC_PLAN_TOKENS];
     struct {
         MacroTokenLink tape[COZAIC_MACRO_TOKENS];
         U8 generated[COZAIC_TEXT_BYTES];

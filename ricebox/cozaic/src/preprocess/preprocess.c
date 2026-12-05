@@ -222,16 +222,19 @@ const Replacement *pp_replacement(const U8 *name,U32 length){
     const int hit=by_name(name,length);
     return hit<0?0:&macros[hit].replacement;
 }
+void pp_macro_rebase(U32 first,const uint16_t *offsets){
+    for(U32 i=0;i<nmac;i++){
+        Replacement *r=&macros[i].replacement;
+        if(r->count&&r->first>=first)r->first=offsets[r->first];
+    }
+}
 static void forget_macro(const U8*p,U32 n){
     const int hit=by_name(p,n);
     if(hit<0)return;
     Replacement *removed=&macros[hit].replacement;
     --macro_initial[macros[hit].name[0]];
     extended_macros-=encoded_spelling(macros[hit].name,macros[hit].length);
-    if(pp_macro_forget(removed->first,removed->count))
-        for(U32 i=0;i<nmac;i++)
-            if(macros[i].replacement.count&&macros[i].replacement.first>removed->first)
-                macros[i].replacement.first-=removed->count;
+    pp_macro_forget(removed->first,removed->count);
     remove_macro_bucket((U32)hit);
     const U32 tail=--nmac;
     if((U32)hit!=tail){
