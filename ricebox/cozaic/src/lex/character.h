@@ -16,10 +16,6 @@ typedef struct {uint32_t cursor,unit;enum CharError error;} CharLiteral;
 static inline CharLiteral char_error(enum CharError error,uint32_t at){
     return (CharLiteral){.cursor=at,.error=error};
 }
-static inline uint32_t char_hex(uint32_t c){
-    const uint32_t d=c-'0',h=(c|32u)-'a';
-    return d<=9?d:h<=5?h+10:16;
-}
 /* A simple escape never denotes NUL. Numeric escapes belong to the
  * spelling reader, not this shared execution-byte map. */
 static inline uint32_t simple_char_escape(uint32_t c){
@@ -98,8 +94,9 @@ static inline CharLiteral read_character(const unsigned char *p,uint32_t a,uint3
             if(!prefix)part=utf8_unit(part,&width);
             else if(part>max)return char_error(CHAR_UNIT_OVERFLOW,a);
         }else if(a+1u<end&&p[a]=='\\'&&(p[a+1]=='u'||p[a+1]=='U')){
-            if(!pp_ucn_size(p,a,end))return char_error(CHAR_BAD_UNIVERSAL,a);
-            part=pp_name_code(p,&a,end);
+            const U32 spelling=pp_read_ucn(p,a,end,&part);
+            if(!spelling)return char_error(CHAR_BAD_UNIVERSAL,a);
+            a+=spelling;
             if(!universal_character(part))return char_error(CHAR_BAD_UNIVERSAL,a);
             if(!prefix)part=utf8_unit(part,&width);
             else if(part>max)return char_error(CHAR_UNIT_OVERFLOW,a);

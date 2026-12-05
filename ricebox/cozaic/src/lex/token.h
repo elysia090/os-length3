@@ -48,22 +48,36 @@ static inline PpIntegerSuffix pp_integer_suffix(const U8 *p,U32 a,U32 end,int al
     return (PpIntegerSuffix){a,uns,longs};
 }
 static inline int name_byte(U32 c){return ident(c)||dec(c);}
-/* Recognize the source spelling of a universal character name. Its
- * meaning and admissibility belong to the consuming token context. */
-static inline U32 pp_ucn_suffix_size(const U8*p,U32 a,U32 end){
+static inline U32 char_hex(U32 c){
+    const U32 d=c-'0',h=(c|32u)-'a';
+    return d<=9?d:h<=5?h+10:16;
+}
+/* Recognize and optionally decode a universal character name in one
+ * pass. Inlining keeps the width-only callers free of value work.
+ * The owner decides whether the decoded value is admissible. */
+HOST_ALWAYS_INLINE static inline U32 pp_read_ucn_suffix(const U8*p,U32 a,U32 end,U32 *value){
     if(end-a<5)return 0;
     const U32 kind=p[a],n=kind=='u'?5:kind=='U'?9:0;
     if(!n||end-a<n)return 0;
+    U32 code=0;
     for(U32 i=1;i<n;++i){
-        const U32 c=p[a+i];
-        if(!dec(c)&&(c|32u)-'a'>5u)return 0;
+        const U32 digit=char_hex(p[a+i]);
+        if(digit>=16)return 0;
+        if(value)code=(code<<4)|digit;
     }
+    if(value)*value=code;
     return n;
 }
-static inline U32 pp_ucn_size(const U8*p,U32 a,U32 end){
+static inline U32 pp_ucn_suffix_size(const U8*p,U32 a,U32 end){
+    return pp_read_ucn_suffix(p,a,end,0);
+}
+HOST_ALWAYS_INLINE static inline U32 pp_read_ucn(const U8*p,U32 a,U32 end,U32 *value){
     if(end-a<6||p[a]!='\\')return 0;
-    const U32 n=pp_ucn_suffix_size(p,a+1,end);
+    const U32 n=pp_read_ucn_suffix(p,a+1,end,value);
     return n?n+1:0;
+}
+static inline U32 pp_ucn_size(const U8*p,U32 a,U32 end){
+    return pp_read_ucn(p,a,end,0);
 }
 static inline U32 name_tail(const U8*p,U32 a,U32 end){
     while(a<end){
@@ -81,15 +95,9 @@ static inline U32 name_end(const U8*p,U32 a,U32 end){
 }
 static inline U32 pp_name_code(const U8 *p,U32 *at,U32 end){
     U32 a=*at,c=p[a];
-    const U32 n=c=='\\'?pp_ucn_size(p,a,end):0;
-    if(n){
-        c=0;
-        for(U32 i=2;i<n;i++){
-            const U32 h=p[a+i];
-            c=(c<<4)|(dec(h)?h-'0':(h|32u)-'a'+10u);
-        }
-        *at=a+n;
-    }else if(c>=128){
+    const U32 n=c=='\\'?pp_read_ucn(p,a,end,&c):0;
+    if(n)*at=a+n;
+    else if(c>=128){
         const Utf8Character utf8=decode_utf8(p+a,end-a);
         *at=a+(utf8.width?utf8.width:1u);
         if(utf8.width)c=utf8.value;

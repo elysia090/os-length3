@@ -289,8 +289,9 @@ static U32 string_unit(U32 *at,U32 end,enum StringEncoding encoding,U32 *count){
             if(!utf8.width)return 0;
             code=utf8.value;a+=utf8.width;
         }else{
-            if(!pp_ucn_size(source,a,end))return 0;
-            code=pp_name_code(source,&a,end);
+            const U32 spelling=pp_read_ucn(source,a,end,&code);
+            if(!spelling)return 0;
+            a+=spelling;
             if(!universal_character(code))return 0;
         }
         *at=a;
