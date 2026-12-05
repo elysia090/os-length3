@@ -103,6 +103,25 @@ the Wasm build uses compact tables. These are not different target ABIs
 or a fallback compiler. Parity tests compare the object bytes for matched
 fixtures, not for every accepted C program or input size.
 
+For a native/Worker comparison, match source bytes, the names supplied to
+the core, the target, include search and TLS model. In particular:
+
+- In the CLI, a hosted request with `-I` or `--sysroot` passes the
+  project-relative source path. Without those options the CLI opens the
+  source's containing directory and passes its leaf. The hosted Worker
+  passes the supplied source name as-is. A name difference can change
+  `__FILE__`, quoted includes and diagnostics without changing the core.
+- The CLI exposes ordered hosted `-I`, `-D`/`-U` and `-nostdinc`.
+  The hosted Wasm ABI can register multiple user directories, but the
+  Worker fixture supplies one `includeRoot` and one `sysroot`. For a
+  missing mapped include, it invokes `pp_miss` only when one of those
+  options is set. These are adapter choices, not filesystem privileges.
+- `-MD`/`-MMD` format a Make file on the native side, with `-MMD`
+  omitting system-only prerequisites. The Worker returns the dependency
+  names in an array without that formatting or filter. The Worker returns
+  exact expanded text, whereas `-E -P` ends nonempty output with a newline.
+  Only successful objects cross either publication boundary.
+
 A local proof can show which bytes, values or fixup sites must be observed
 under a stated model. It does not predict a CPU time or Chrome time.
 [Work bounds](../LOWER-BOUND.md) state the assumptions; the

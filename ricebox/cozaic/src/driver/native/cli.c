@@ -250,6 +250,7 @@ int main(int argc, char **argv) {
     char prefix[PATH_CAP],shown[PATH_CAP];
     size_t pre=from_stdin?0:(size_t)(root-opt.input),root_n=strlen(root);
     memcpy(prefix,opt.input,pre);prefix[pre]=0;
+    memcpy(shown,prefix,pre);
     if(root_n>=PP_PATH_CAP){fputs("cozaic: root source leaf too long\n",stderr);goto end;}
     if(!from_stdin){
         dir=open(pre?prefix:".",O_RDONLY|O_CLOEXEC|O_DIRECTORY);
@@ -283,8 +284,9 @@ int main(int argc, char **argv) {
         const char *relative=pp_needed();
         const bool full=loaded==PP_FILES,allow_miss=(opt.ninclude_dirs||opt.sysroot||opt.target_profile)&&loaded;
         if((full&&!allow_miss)||pre+strlen(relative)>=sizeof shown){fputs("cozaic: source dependency path or count exceeds limit\n",stderr);goto end;}
-        strcpy(shown,prefix);strcpy(shown+pre,relative);
-        if(opt.dependencies&&!make_path_ok(shown)){fputs("cozaic: dependency path is not literal Make-safe\n",stderr);goto end;}
+        /* options() already checked the prefix as part of the input path. */
+        if(opt.dependencies&&!make_path_ok(relative)){fputs("cozaic: dependency path is not literal Make-safe\n",stderr);goto end;}
+        strcpy(shown+pre,relative);
         unsigned count=0;
         if(from_stdin){
             if(loaded){fputs("cozaic: standard input cannot request local headers\n",stderr);goto end;}
@@ -340,8 +342,9 @@ int main(int argc, char **argv) {
         line[j++]=':';
         for(unsigned i=0;i<loaded;i++){
             if(!opt.system_dependencies&&!pp_dep_user(i))continue;
-            strcpy(shown,prefix);strcpy(shown+pre,pp_dep(i));line[j++]=' ';
-            j+=make_token(line+j,shown);
+            line[j++]=' ';
+            j+=make_token(line+j,prefix);
+            j+=make_token(line+j,pp_dep(i));
         }
         line[j++]='\n';
         bool staged=stage(&dep,&obj,line,j);
