@@ -85,16 +85,19 @@ and accepts `-MF file.d` and one literal `-MT target.o`. Settings and
 macro spellings do not appear as prerequisites. `-E -P -x c -` reads
 standard input without a file provider.
 
-`-I dir` and `--sysroot dir` each take one project-relative directory.
-With either option, the default profile takes a source leaf in the
-working directory. The hosted profile takes a canonical project-relative
-source path and accepts `-I.` for the project root. Leading `./` and
+`-I dir` and `--sysroot dir` take project-relative directories. The
+default profile allows one `-I` and takes a source leaf in the working
+directory. The hosted profile takes a canonical project-relative source
+path and allows up to 16 `-I` options in order (512 bytes of stored
+directory prefixes in total), including `-I.` for the project root.
+Hosted `-nostdinc` suppresses compiler-owned headers and the sysroot's
+standard search directory; explicitly listed `-I` directories still work. Leading `./` and
 `../` in a hosted quoted project include resolve from the including
 file's directory within the project root. Native file reads use
 non-symlink path components.
-Quoted names are looked up beside the including file, under `-I`,
-then under the sysroot's `usr/include`. Angle names use the last two
-steps. Each canonical path is registered once, and only a definite
+Quoted names are looked up beside the including file, under the ordered
+`-I` directories, then among compiler-owned headers and under the sysroot's
+`usr/include`. Angle names omit the including file's directory. Each canonical path is registered once, and only a definite
 absence advances the search. `-MD` lists all resolved paths.
 `-MMD` lists the root and paths reached outside system include
 chains. Native file and output alias checks cover every loaded file.

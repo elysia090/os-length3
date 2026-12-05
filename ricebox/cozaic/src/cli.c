@@ -23,9 +23,11 @@ typedef struct {
 } MacroOption;
 
 typedef struct {
-    const char *input, *object, *dep, *rule_target, *include_dir, *sysroot;
+    const char *input, *object, *dep, *rule_target, *sysroot;
+    const char *include_dirs[PP_INCLUDE_DIRS];
     bool dependencies, system_dependencies, preprocess, no_markers, language_c, target_profile;
-    unsigned nmacro_opts,tls_model;
+    unsigned nmacro_opts,tls_model,ninclude_dirs;
+    bool no_stdinc;
     bool tls_model_given;
     MacroOption macro_opts[128];
     char object_name[PATH_CAP], dep_name[PATH_CAP];
@@ -41,7 +43,7 @@ typedef struct {
 } Target;
 
 static void usage(void) {
-    fputs("usage: cozaic -c input.c [-DNAME[=VALUE]] [-UNAME] [-o file.o] [-I dir] [--sysroot dir] [--target=x86_64-linux-musl] [-MD|-MMD [-MF file.d] [-MT target.o]]\n       cozaic -E -P [-DNAME[=VALUE]] [-UNAME] [-I dir] [--sysroot dir] [--target=x86_64-linux-musl] [-x c] FILE.c|-\n", stderr);
+    fputs("usage: cozaic -c input.c [-DNAME[=VALUE]] [-UNAME] [-o file.o] [-I dir]... [-nostdinc] [--sysroot dir] [--target=x86_64-linux-musl] [-MD|-MMD [-MF file.d] [-MT target.o]]\n       cozaic -E -P [-DNAME[=VALUE]] [-UNAME] [-I dir]... [-nostdinc] [--sysroot dir] [--target=x86_64-linux-musl] [-x c] FILE.c|-\n", stderr);
 }
 static bool badarg(const char *s) {
     fprintf(stderr, "cozaic: %s\n", s);
@@ -113,11 +115,14 @@ static bool options(int argc, char **argv, Options *o) {
             }
             o->macro_opts[o->nmacro_opts++]=(MacroOption){value,undefine};
         } else if (a[0]=='-'&&a[1]=='I') {
-            if(o->include_dir)return badarg("one -I directory is supported");
+            if(o->ninclude_dirs==PP_INCLUDE_DIRS)return badarg("too many -I directories");
             const char *d=a+2;
             if(!*d)d=++i<argc?argv[i]:NULL;
             if(!d||!*d)return badarg("-I requires one project-relative include directory");
-            o->include_dir=d;
+            o->include_dirs[o->ninclude_dirs++]=d;
+        } else if(strcmp(a,"-nostdinc")==0){
+            if(o->no_stdinc)return badarg("duplicate -nostdinc");
+            o->no_stdinc=true;
         } else if (strncmp(a,"-ftls-model=",12)==0) {
             static const char *const names[]={"global-dynamic","local-dynamic","initial-exec","local-exec"};
             if(o->tls_model_given)return badarg("duplicate -ftls-model");
@@ -161,7 +166,9 @@ static bool options(int argc, char **argv, Options *o) {
         }
     }
     if (!o->input) return badarg("one C source file is required");
-    if(o->include_dir&&(strcmp(o->input,"-")==0||(!o->target_profile&&strchr(o->input,'/'))))
+    if(!o->target_profile&&o->ninclude_dirs>1)return badarg("one -I directory is supported");
+    if(!o->target_profile&&o->no_stdinc)return badarg("-nostdinc requires the hosted target");
+    if(o->ninclude_dirs&&(strcmp(o->input,"-")==0||(!o->target_profile&&strchr(o->input,'/'))))
         return badarg("-I requires a project-root source leaf in the working directory");
     if(o->sysroot&&(strcmp(o->input,"-")==0||(!o->target_profile&&strchr(o->input,'/'))))
         return badarg("--sysroot requires a project-root source leaf in the working directory");
@@ -450,7 +457,7 @@ int main(int argc, char **argv) {
     bool done=false;
     int dir=-1;
     const bool from_stdin=strcmp(opt.input,"-")==0;
-    const bool project=opt.target_profile&&(opt.include_dir||opt.sysroot);
+    const bool project=opt.target_profile&&(opt.ninclude_dirs||opt.sysroot);
     const char *root=from_stdin?"stdin.c":project?opt.input:basename_of(opt.input);
     char prefix[PATH_CAP],shown[PATH_CAP];
     size_t pre=from_stdin?0:(size_t)(root-opt.input),root_n=strlen(root);
@@ -462,14 +469,19 @@ int main(int argc, char **argv) {
     }
     memcpy(pp_root(),root,root_n);
     unsigned state=opt.target_profile?pp_begin_hosted((unsigned)root_n,!opt.preprocess):pp_begin((unsigned)root_n);
-    const char *roots[]={opt.include_dir,opt.sysroot};
-    int (*const set_root[])(unsigned)={pp_set_user_include,pp_set_sysroot};
-    for(unsigned i=0;state==PP_NEED&&i<sizeof roots/sizeof *roots;i++){
-        if(!roots[i])continue;
-        const size_t n=strnlen(roots[i],PP_PATH_CAP);
+    for(unsigned i=0;state==PP_NEED&&i<=opt.ninclude_dirs;i++){
+        const int system=i==opt.ninclude_dirs;
+        const char *root_dir=system?opt.sysroot:opt.include_dirs[i];
+        if(!root_dir)continue;
+        const size_t n=strnlen(root_dir,PP_PATH_CAP);
         if(n==PP_PATH_CAP){fputs("cozaic: include directory is too long\n",stderr);goto end;}
-        memcpy(pp_dst(),roots[i],n);
-        if(!set_root[i]((unsigned)n)){emit_diag(prefix,opt.input,pp_error());goto end;}
+        memcpy(pp_dst(),root_dir,n);
+        if(!(system?pp_set_sysroot((unsigned)n):pp_set_user_include((unsigned)n))){
+            emit_diag(prefix,opt.input,pp_error());goto end;
+        }
+    }
+    if(state==PP_NEED&&opt.no_stdinc&&!pp_disable_system_includes()){
+        emit_diag(prefix,opt.input,pp_error());goto end;
     }
     for(unsigned i=0;i<opt.nmacro_opts;i++){
         const MacroOption *op=opt.macro_opts+i;
@@ -481,7 +493,7 @@ int main(int argc, char **argv) {
     }
     while(state==PP_NEED){
         const char *relative=pp_needed();
-        const bool full=loaded==PP_FILES,allow_miss=(opt.include_dir||opt.sysroot||opt.target_profile)&&loaded;
+        const bool full=loaded==PP_FILES,allow_miss=(opt.ninclude_dirs||opt.sysroot||opt.target_profile)&&loaded;
         if((full&&!allow_miss)||pre+strlen(relative)>=sizeof shown){fputs("cozaic: source dependency path or count exceeds limit\n",stderr);goto end;}
         strcpy(shown,prefix);strcpy(shown+pre,relative);
         if(opt.dependencies&&!make_path_ok(shown)){fputs("cozaic: dependency path is not literal Make-safe\n",stderr);goto end;}

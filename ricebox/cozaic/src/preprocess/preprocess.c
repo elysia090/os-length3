@@ -37,7 +37,7 @@ typedef struct {
 typedef struct { const U8 *text; U32 length; U8 system; } IncludeDir;
 typedef struct {
     U8 name[PP_PATH_CAP];
-    IncludeDir dirs[4];
+    IncludeDir dirs[PP_INCLUDE_DIRS+3];
     U32 length,from,site,file,next,count,parents;
     int relative;
 } IncludeSearch;
@@ -100,8 +100,9 @@ enum { MAC_BUCKET_BITS=13, MAC_BUCKETS=1u<<MAC_BUCKET_BITS, MAC_BUCKET_MASK=MAC_
 _Static_assert((unsigned)PP_MACRO_CAP<MAC_BUCKETS&&MAC_BUCKETS<=UINT16_MAX,"compact macro index with vacant buckets");
 static uint16_t macro_buckets[MAC_BUCKETS];
 static U32 nfile,nraw,nf,ns,nout,nmac,status,names_low,extended_macros;
-static int target_profile,user_include_set,compact_comments;
-static U32 user_prefix_length,system_prefix_length;
+static int target_profile,no_system_includes,compact_comments;
+static U32 nuser_dirs,user_prefix_used,system_prefix_length;
+static struct { uint16_t offset,length; } user_dirs[PP_INCLUDE_DIRS];
 static IncludeSearch search;
 static U32 diag_file,diag_off;
 static const char *err;
@@ -608,7 +609,7 @@ static int include_expanded(const U8 *p,U32 a,U32 end,U32 file,int *angle,int pr
             }
         }
     }
-    error(file,a,user_include_set||system_prefix_length?
+    error(file,a,nuser_dirs||system_prefix_length?
           "expected one quoted or angle header name after macro expansion":
           "only quoted project-local includes are supported");
     return 0;
@@ -620,7 +621,7 @@ static void include_file(Frame *q,const U8*p,U32 a,U32 end,U32 off){
     const int project=target_profile&&!q->system;
     U32 from=a;
     if(angle||(a<end&&p[a]=='"')){
-        if(angle&&!user_include_set&&!system_prefix_length&&!target_profile){
+        if(angle&&!nuser_dirs&&!system_prefix_length&&!target_profile){
             error(file,a,"only quoted project-local includes are supported");return;
         }
         const U32 close=angle?'>':'"';
@@ -631,7 +632,7 @@ static void include_file(Frame *q,const U8*p,U32 a,U32 end,U32 off){
             error(file,a,angle?"invalid angle include path":"invalid quoted include path");return;
         }
     }else if(!include_expanded(p,a,end,file,&angle,project))return;
-    if(angle&&!user_include_set&&!system_prefix_length&&!target_profile){
+    if(angle&&!nuser_dirs&&!system_prefix_length&&!target_profile){
         error(file,a,"only quoted project-local includes are supported");return;
     }
     search.file=file;search.from=from;search.site=off;search.count=search.next=0;
@@ -646,10 +647,13 @@ static void include_file(Frame *q,const U8*p,U32 a,U32 end,U32 off){
         search_dir(prefix,plen,q->system);
     }
     if(!search.relative){
-        if(user_include_set)search_dir(user_prefix,user_prefix_length,q->system);
-        if(target_profile&&standard_header(search.name,search.length).text)
-            search_dir(builtin_include,sizeof builtin_include-1u,1);
-        if(system_prefix_length)search_dir(system_prefix,system_prefix_length,1);
+        for(U32 i=0;i<nuser_dirs;i++)
+            search_dir(user_prefix+user_dirs[i].offset,user_dirs[i].length,q->system);
+        if(!no_system_includes){
+            if(target_profile&&standard_header(search.name,search.length).text)
+                search_dir(builtin_include,sizeof builtin_include-1u,1);
+            if(system_prefix_length)search_dir(system_prefix,system_prefix_length,1);
+        }
     }
     include_request();
 }
@@ -857,8 +861,8 @@ static U32 begin_source(U32 n,int hosted,int compile){
     if(nmac)for(U32 i=0;i<sizeof macro_initial/sizeof *macro_initial;i++)macro_initial[i]=0;
     for(U32 i=0;i<nmac;i++)macro_buckets[macros[i].bucket]=0;
     nfile=nraw=nf=ns=nout=nmac=extended_macros=0;names_low=RAW;err=0;diag_file=NO_FILE;diag_off=0;
-    user_prefix_length=system_prefix_length=search.count=search.next=0;
-    target_profile=user_include_set=0;
+    user_prefix_used=system_prefix_length=search.count=search.next=0;
+    target_profile=nuser_dirs=no_system_includes=0;
     compact_comments=compile;
     status=PP_NEED;
     if(!n||n>=PP_PATH_CAP){error(NO_FILE,0,"bad root source name");return status;}
@@ -893,20 +897,39 @@ static int set_include(U32 n,U8 *prefix,U32 *prefix_length,const char *tail,cons
     return 0;
 }
 int pp_set_user_include(U32 n){
-    static const char message[]="-I requires one nonempty project-relative include directory";
-    if(user_include_set){error(NO_FILE,0,message);return 0;}
-    if(target_profile&&status==PP_NEED&&!nfile&&n==1&&raw[0]=='.'){
-        user_include_set=1;return 1;
+    static const char message[]="-I requires a nonempty project-relative include directory";
+    if(status!=PP_NEED||nfile||(!target_profile&&nuser_dirs)||nuser_dirs==PP_INCLUDE_DIRS||
+       !n||n>=PP_PATH_CAP){
+        error(NO_FILE,0,message);return 0;
     }
-    user_include_set=set_include(n,user_prefix,&user_prefix_length,"/",message);
-    return user_include_set;
+    const int root=target_profile&&n==1&&raw[0]=='.';
+    if(!root&&((n==1&&raw[0]=='-')||!project_path(raw,n))){error(NO_FILE,0,message);return 0;}
+    const U32 length=root?0:n+1u;
+    for(U32 i=0;i<nuser_dirs;i++){
+        if(user_dirs[i].length==length&&(!length||equal(user_prefix+user_dirs[i].offset,raw,n)))return 1;
+    }
+    if(length>sizeof user_prefix-user_prefix_used){
+        error(NO_FILE,0,"total -I directory spelling exceeds limit");return 0;
+    }
+    if(length){copy(user_prefix+user_prefix_used,raw,n);user_prefix[user_prefix_used+n]='/';}
+    user_dirs[nuser_dirs].offset=(uint16_t)user_prefix_used;
+    user_dirs[nuser_dirs++].length=(uint16_t)length;
+    user_prefix_used+=length;
+    return 1;
+}
+int pp_disable_system_includes(void){
+    if(status!=PP_NEED||nfile||!target_profile){
+        error(NO_FILE,0,"-nostdinc requires the hosted target before input");return 0;
+    }
+    no_system_includes=1;
+    return 1;
 }
 int pp_set_sysroot(U32 n){
     return set_include(n,system_prefix,&system_prefix_length,"/usr/include/",
                        "--sysroot requires one nonempty project-relative directory");
 }
 U32 pp_miss(void){
-    if(status!=PP_NEED||!nfile||(!user_include_set&&!system_prefix_length&&!target_profile)){
+    if(status!=PP_NEED||!nfile||(!nuser_dirs&&!system_prefix_length&&!target_profile)){
         error(diag_file,diag_off,"no configured include request to miss");return status;
     }
     status=PP_READY;

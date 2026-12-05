@@ -256,6 +256,7 @@ python3 ricebox/cozaic/test/cli/make-dependency-rebuilds.py \
 python3 ricebox/cozaic/test/cli/compile-defines.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
 python3 ricebox/cozaic/test/preprocess/file-index.py --compiler "$out/bin/cozaic"
+python3 ricebox/cozaic/test/preprocess/include-options.py --compiler "$out/bin/cozaic"
 python3 ricebox/cozaic/test/cli/dep-target.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
 python3 ricebox/cozaic/test/preprocess/literal-file.py \
@@ -535,3 +536,5 @@ The linked fixture checks and pinned GCC/Make tests independently check
 behavior. The opcode checks do not require whole-object golden bytes,
 GCC's instruction sequence, or optimal code; update the local shape
 expectation when an independently verified equivalent lowering replaces it.
+
+See [native project measurements](perf/native-projects.md) for compiler-only timings and verified workload coverage.
