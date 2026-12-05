@@ -1,6 +1,9 @@
 /* A deliberately tiny fake API used only by cli.test.py; not shipped in CLI. */
 #include <string.h>
-#include "../../src/compiler/core.h"
+#include "../../src/compile-scratch.h"
+
+/* The real compiler normally owns the scratch shared with preprocessing. */
+CompileScratch cozaic_scratch;
 static unsigned char in[COZAIC_INPUT_CAP],out[128];
 static unsigned at;
 static const char *err;

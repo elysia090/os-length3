@@ -1,11 +1,20 @@
-# Cozaic ET_REL: original numeric ABI/ELF/Make fixtures
+# Cozaic ELF and ABI tests
 
 Local, original fixture sources only. These checks are separate from the compiler under test. GCC is an independent oracle and ordinary final linker driver, not a source or binary incorporated into Cozaic. The suite exercises Linux x86-64 SysV, not Windows/Mach-O, raw firmware, kernel ABI, arbitrary C, or browser execution of the linked ELF.
 
 ## Full local candidate
 
-    python3 run.py --cozaic /absolute/path/to/cozaic --report candidate-report
-    python3 run.py --oracle-only --header --report gcc-oracle-report
+Run the [local compiler and ELF checks](../../docs/reproduce.md#local-compiler-and-elf-checks)
+from the repository root. To run only the independent GCC control:
+
+```sh
+out=$(mktemp -d)
+PYTHONDONTWRITEBYTECODE=1 python3 ricebox/cozaic/test/abi/run.py \
+  --oracle-only --cc gcc --header --report "$out/gcc-abi"
+```
+
+The report contains ELF inspection, Make results and the linked program's
+output. The input fixture is copied to a temporary directory.
 
 The local driver must support objects with explicit and default depfiles, e.g. cozaic -c core.c -o build/core.o -MMD -MF build/core.d and cozaic -c peer.c -o build/peer.o -MMD. The optional --header lane supplies one quoted relative include with a small function definition and no macros, then edits the header. The header lane is also checked on the current local compiler; it stays separate from the raw object ABI fixture. --ldflags=-no-pie selects the optional old-style ET_EXEC local link; normal GCC on Debian links PIE.
 

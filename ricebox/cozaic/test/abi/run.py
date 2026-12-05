@@ -7,6 +7,7 @@ import json
 import os
 import shlex
 import shutil
+from stat import S_IWUSR
 import subprocess as sp
 import tempfile
 import time
@@ -20,7 +21,7 @@ mode.add_argument('--oracle-only',action='store_true')
 p.add_argument('--cc',default='cc')
 p.add_argument('--ldflags',default='')
 p.add_argument('--header',action='store_true',help='test quoted include resolution and header-triggered recompilation')
-p.add_argument('--report',type=Path,default=here/'reports')
+p.add_argument('--report',type=Path,required=True,help='directory for ELF, Make and runtime evidence')
 opts=p.parse_args()
 compiler=opts.cc if opts.oracle_only else str(opts.cozaic.resolve())
 prefix=shlex.split(compiler)
@@ -50,8 +51,15 @@ def delta(a,b):
 rec=dict(mode='independent GCC oracle, not candidate' if opts.oracle_only else 'Cozaic under test',
          compiler=compiler,linkFlags=opts.ldflags,header=opts.header)
 want='header' if opts.header else None
-with tempfile.TemporaryDirectory(prefix='etrel-fixture-',dir=here) as tmp:
-    d=Path(tmp)/'work';shutil.copytree(here/'fixture',d,ignore=shutil.ignore_patterns('build*'))
+def copy_fixture(name, dest, *, ignore=None):
+    shutil.copytree(here/name, dest, ignore=ignore)
+    # The build and edit probes own this copy, even of a read-only checkout.
+    for path in (dest, *dest.rglob('*')):
+        path.chmod(path.stat().st_mode | S_IWUSR)
+
+with tempfile.TemporaryDirectory(prefix='cozaic-etrel-') as tmp:
+    d=Path(tmp)/'work'
+    copy_fixture('fixture', d, ignore=shutil.ignore_patterns('build*'))
     goals=['all',*([want] if want else [])]
     rec['cold']=make(d,goals)
     versions=run(d,[*shlex.split(opts.cc),'--version'])
@@ -104,7 +112,7 @@ with tempfile.TemporaryDirectory(prefix='etrel-fixture-',dir=here) as tmp:
         r=run(d,[str(d/'build/header-example')]);assert r['stdout']=='19\n',r
         rec['headerSecond']=r
     if not opts.oracle_only:
-        shutil.copytree(here/'negative',d/'negative')
+        copy_fixture('negative', d/'negative')
         for src in sorted((d/'negative').glob('*.c')):
             arg=[*prefix,'-c',str(src.relative_to(d)),'-o','bad.o','-MMD','-MF','bad.d']
             a=run(d,arg,expect=None)

@@ -7,11 +7,14 @@ SRC=D.parents[1]/"src"
 CLI=SRC/"driver/native/cli.c"
 PREPROCESS=tuple(SRC/"preprocess"/(name+".c") for name in ("preprocess","condition","macros"))
 Parser=argparse.ArgumentParser();Parser.add_argument('--core',type=Path,help='optional real compiler core source or object');args=Parser.parse_args()
-CC=os.getenv('CC','cc');FLAGS=['-std=c11','-O2','-Wall','-Wextra','-Werror','-pedantic'];M=shutil.which('make');READELF=shutil.which('readelf')
+CC=os.getenv('CC','cc')
+# Match build.sh: embedded headers exceed ISO C's minimum string capacity.
+HOST_FLAGS=['-std=c11','-O2','-Wall','-Wextra','-Werror']
+M=shutil.which('make');READELF=shutil.which('readelf')
 assert M and READELF,'GNU make and readelf are required for these checks'
 passed=[]
 with tempfile.TemporaryDirectory(prefix='cozaic-cli-test-') as path:
- p=Path(path);w=p/'work';w.mkdir(); build=lambda *spec:subprocess.run([CC,*FLAGS,*map(str,spec)],check=True,cwd=p)
+ p=Path(path);w=p/'work';w.mkdir(); build=lambda *spec:subprocess.run([CC,*HOST_FLAGS,*map(str,spec)],check=True,cwd=p)
  b=p/'cozaic';build(CLI,*PREPROCESS,D/'stub-core.c','-o',b)
  r=p/'cozaic-fault-rename';f=p/'cozaic-fault-sync'
  for exe,rename,sync in [(r,2,0),(f,0,2)]:

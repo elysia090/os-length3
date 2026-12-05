@@ -15,6 +15,7 @@ explicit binaries. Set `CC` or leave it at its default, `cc`.
 out=$(mktemp -d)
 sh ricebox/cozaic/build.sh "$out/bin"
 python3 ricebox/cozaic/test/preprocess/file-index.py --compiler "$out/bin/cozaic"
+python3 ricebox/cozaic/test/cli/cli.test.py --core ricebox/cozaic/src/compiler/c-to-elf.c
 PYTHONDONTWRITEBYTECODE=1 python3 ricebox/cozaic/test/abi/run.py \
   --cozaic "$out/bin/cozaic" --header --report "$out/abi"
 "${CC:-cc}" -std=c11 -O2 ricebox/cozaic/test/abi/elf-section-headers.c -o "$out/elf-section-headers"
@@ -22,8 +23,10 @@ PYTHONDONTWRITEBYTECODE=1 python3 ricebox/cozaic/test/abi/run.py \
 ```
 
 The hosted file-index check exercises rooted headers, exact dependencies,
-mixed linking and output retention on rejection. The independent ABI
-runner also inspects the object structure, executes mixed objects and
+mixed linking and output retention on rejection. The CLI test uses the
+real native driver and preprocessor to force write and rollback failures,
+and links one object from the real compiler. The independent ABI
+runner inspects the object structure, executes mixed objects, and
 checks no-op and selective Make rebuilds. The section-header test compares
 serialized bytes with an independent writer at each capacity in its
 fixture. None of these checks times the compiler.
@@ -111,11 +114,13 @@ python3 ricebox/cozaic/test/abi/native-bootstrap.py \
   --seed "$out/seed/cozaic" --reference-root "$REFERENCE_ROOT" --results "$out/bootstrap"
 ```
 
-The seed and Stage 1 compile the same five sources. The gate compares
-both stages' objects, depfiles, executable and atomic runtime object
-and runs a witness beyond the compact index bounds. GNU ld does the
-linking. This is a native bootstrap result, not browser self-compilation
-or generated-code performance.
+The seed compiles the five native translation units; GNU ld links them
+into Stage 1. Stage 1 repeats the same build to produce Stage 2. The gate
+requires equal stage objects, depfiles, and executables. Each of the seed,
+Stage 1 and Stage 2 also emits the same atomic runtime object and runs
+a linked witness beyond the compact index bounds. The hashes are in
+`$out/bootstrap/manifest.json`. This does not measure compiler speed or test
+browser self-compilation.
 
 ## Reproduce performance measurements
 
