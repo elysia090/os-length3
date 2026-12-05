@@ -4706,11 +4706,10 @@ static U32 data_section_index(const Data *d,U32 bss_index){
     const U32 section=data_section_id(d);
     return section==SH_BSS?bss_index:section;
 }
+static U32 data_alignment(const Data *d){
+    return d->alignment?d->alignment:object_alignment(d->ty);
+}
 static void data_section(Buf *b,Section *s,U32 section){
-    for(U32 i=0;i<nd;i++)if(data[i].defined&&data_section_id(data+i)==section){
-        const U32 natural=data[i].alignment?data[i].alignment:object_alignment(data[i].ty);
-        if(natural>s->align)s->align=natural;
-    }
     /* The .bss offset is conceptual; its alignment only consumes virtual
      * space. Keep the existing TLS section layout independently. */
     if(section!=SH_BSS)align(b,s->align);
@@ -4718,7 +4717,7 @@ static void data_section(Buf *b,Section *s,U32 section){
     for(U32 i=0;i<nd&&!errmsg;i++)if(data[i].defined&&data_section_id(data+i)==section){
         Data *d=data+i;
         const U64 size=object_size(d->ty);
-        const U32 alignment=d->alignment?d->alignment:object_alignment(d->ty);
+        const U32 alignment=data_alignment(d);
         if(section==SH_TBSS||section==SH_BSS){
             const U64 start=layout_align(s->size,alignment);
             if(start>UINT32_MAX||size>UINT32_MAX-start){
@@ -5106,14 +5105,22 @@ static U32 build_elf(U32 nlocal){
         }else fi[i]=0;
     }
     const U32 file_objects=local;
+    /* Every defined object contributes to exactly one section. Its
+     * strongest alignment is known before that section writes any bytes. */
+    U32 section_align[SH_BSS+1]={0};
     int has_tls=0,has_bss=0;
     for(U32 i=0;i<nd;i++){
-        if(data[i].defined||data[i].used){
-            di[i]=local_data(data+i)?local++:nsym++;
-            dso[i]=ns;ns+=identifier_length(data[i].name)+1u;
-            has_tls|=data[i].thread_storage&&data[i].defined;
-            has_bss|=data[i].defined&&zero_fill_data(data+i);
+        const Data *d=data+i;
+        if(d->defined||d->used){
+            di[i]=local_data(d)?local++:nsym++;
+            dso[i]=ns;ns+=identifier_length(d->name)+1u;
         }else di[i]=0;
+        if(d->defined){
+            const U32 section=data_section_id(d),alignment=data_alignment(d);
+            if(alignment>section_align[section])section_align[section]=alignment;
+            has_tls|=d->thread_storage!=0;
+            has_bss|=section==SH_BSS;
+        }
     }
     U32 runtime_used=0,runtime_indices[RUNTIME_SYMBOLS];
     if(runtime_called){
@@ -5127,6 +5134,10 @@ static U32 build_elf(U32 nlocal){
         HOST_COPY(s+SH_COUNT,elf_address_sections,sizeof elf_address_sections);
     if(has_tls)HOST_COPY(s+SH_ADDRESS_COUNT,elf_tls_sections,sizeof elf_tls_sections);
     if(has_bss)s[bss_index]=(Section){.type=8,.flags=3,.align=1};
+    for(U32 i=0;i<section_count;i++){
+        const U32 alignment=section_align[i==bss_index?SH_BSS:i];
+        if(alignment>s[i].align)s[i].align=alignment;
+    }
     bytes(&b,(const U8[]){0x7f,'E','L','F',2,1,1,0,0,0,0,0,0,0,0,0},16);
     le16(&b,1);le16(&b,62);le32(&b,1);le64(&b,0);le64(&b,0);
     U32 shoff=b.n;le64(&b,0);
