@@ -394,3 +394,58 @@ the preprocessor entry points. The 15-fixture raw compile replay
 matched every ELF. Its paired median time changes were -0.7% native
 and -0.3% Chrome. Chrome's two ordered static-initializer controls
 measured about 2% higher in that repeat.
+
+### Retired-instruction attribution
+
+The original `06439764` compiler reproduced 668,794 retired
+instructions per `global_early` compile with GCC and 792,821 in
+Chrome's TurboFan control. Chrome, Wasm, and native GCC used the
+same input on the same logical CPU, with input and output copies
+outside the timed compiler call. The probe checked the resulting
+ELF bytes.
+
+Hardware counters on the phase-prefix probe split the excess as
+follows. The probe takes the difference between the cumulative
+medians for the lex, declaration, function body, and ELF prefixes.
+Its inner repetition loop is compiled into each host's code.
+
+| Additional instructions per `global_early` compile | `06439764` TurboFan | `3d6c8997` TurboFan | `3d6c8997` default Chrome |
+| --- | ---: | ---: | ---: |
+| Lexing | 26,100 | 27,000 | 27,800 |
+| File-scope declarations | 21,100 | 16,700 | 16,200 |
+| Function bodies and local call patches | 58,200 | 80,400 | 115,100 |
+| ELF serialization | 18,000 | 17,500 | 16,300 |
+
+Precise retired-instruction samples for the original gap were
+resolved against GCC symbols and V8's generated x86-64 bytes. The
+largest estimated increases were 69,000 comparisons, branches
+and conditional selections, 43,000 loads, and 19,600 stores.
+Other instruction classes offset part of those increases. The
+sampled instructions include the identifier classification loop in
+`lex`, token and type checks in `statement` and `type_hint`, and
+individual AST stores in the inlined expression parser. The
+TurboFan profile of the current compiler also shows repeated
+32-bit token-array address calculations and a larger body cost.
+The function symbols can include inlined C callees. Phase deltas
+come from the hardware counters, and opcode totals are sample
+estimates. [V8 Linux profiling](https://v8.dev/docs/linux-perf)
+
+The Wasm build now compares fixed-length spellings with bounded
+integer loads. The expression parser also constructs a bare right
+operand directly when an expression delimiter follows it. That
+path uses the same name resolution and AST constructor, and it
+accounts for both parser frames before skipping the recursive call.
+The native CLI and resident benchmark executable matched
+`3d6c8997` byte for byte.
+
+The final comparison ran 18 paired blocks for each of 15 inputs
+under default Chrome 158 and native GCC 16.2.1. Both hosts used
+the same logical CPU, staged the input before timing, and checked
+the ELF after timing. Chrome's median time reduction was 3.2% and
+the median Chrome/native ratio moved from 1.18 to 1.14. The
+`global_early` ratio moved from 1.32 to 1.25, with 5.6% fewer
+retired instructions in Chrome. The native timing control differed
+by 0.5% at the median. The separate full hosted comparison with
+copies covered 19 zlib and inih units. Its median Chrome instruction
+count fell by 0.5%, and both hosts' median time differences were
+within 0.2%.

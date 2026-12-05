@@ -81,10 +81,42 @@ static int same(U32 a,U32 an,U32 b,U32 bn){
 }
 /* The lexer has already found the exact span. A fixed-length comparison
  * observes only the requested bytes and does not scan for a sentinel. */
+#ifdef __wasm__
+static inline U16 spelling16(const void *p){
+    U16 bits;
+    __builtin_memcpy(&bits,p,sizeof bits);
+    return bits;
+}
+static inline U32 spelling32(const void *p){
+    U32 bits;
+    __builtin_memcpy(&bits,p,sizeof bits);
+    return bits;
+}
+static inline U64 spelling64(const void *p){
+    U64 bits;
+    __builtin_memcpy(&bits,p,sizeof bits);
+    return bits;
+}
+/* Fixed-width loads let the Wasm build compare short constant spellings
+ * a word at a time. The final load ends at the end of each spelling. */
+static inline int word_equal(const U8 *text,const char *spelling,U32 n){
+    if(n>=8u){
+        for(U32 i=0;i<n-8u;i+=8u)
+            if(spelling64(text+i)!=spelling64(spelling+i))return 0;
+        return spelling64(text+n-8u)==spelling64(spelling+n-8u);
+    }
+    if(n>=4u)
+        return spelling32(text)==spelling32(spelling)&&spelling32(text+n-4u)==spelling32(spelling+n-4u);
+    if(n>=2u)
+        return spelling16(text)==spelling16(spelling)&&(n==2u||text[2]==(U8)spelling[2]);
+    return n==0u||text[0]==(U8)spelling[0];
+}
+#else
 static int word_equal(const U8 *text,const char *spelling,U32 n){
     for(U32 i=0;i<n;++i)if(text[i]!=(U8)spelling[i])return 0;
     return 1;
 }
+#endif
 static U32 word(const U8 *text,U32 n){
     /* T_END is the reserved-word rejection, not an ordinary identifier. */
 #define WORD(w,k) \
@@ -2172,6 +2204,9 @@ __attribute__((noinline)) static U32 member_primary(U32 n,U32 site){
     ast[n].value=(U32)path.offset;
     return n;
 }
+#ifdef __wasm__
+__attribute__((always_inline))
+#endif
 static inline U32 ordinary_operand(Build *x,U32 site,U32 kind){
     ++pos;
     if(kind!=T_ID){
@@ -2456,6 +2491,11 @@ static U32 floating_arithmetic(U32 op,U32 left,U32 right,U32 site){
     return real_arithmetic_type(left,right);
 }
 
+#ifdef __wasm__
+static inline int ends_expression(U32 kind){
+    return kind==';'||kind==')'||kind==','||kind==']'||kind==':';
+}
+#endif
 static U32 expression_in(Build*x,U32 min,U32 context){
     if(errmsg)return 0;
     if(++count_depth>EXPRESSION_PARSE_DEPTH){fail(tok[pos].offset,"expression nesting too deep");--count_depth;return 0;}
@@ -2489,7 +2529,19 @@ static U32 expression_in(Build*x,U32 min,U32 context){
             }
             continue;
         }
+#ifdef __wasm__
+        /* A delimiter rules out both a postfix operator and another
+         * infix operator. Account for the skipped expression and unary
+         * levels before using the same operand constructor. */
+        const U32 right_site=pos,right_kind=cur();
+        U32 b;
+        if((right_kind==T_ID||number_kind(right_kind))&&
+           ends_expression(tok[right_site+1u].kind)&&count_depth+2u<=EXPRESSION_PARSE_DEPTH)
+            b=ordinary_operand(x,right_site,right_kind);
+        else b=expression(x,p+(p!=1));
+#else
         U32 b=expression(x,p+(p!=1));
+#endif
         if(p==1){
             N *lhs=ast+n;
             const U32 ty=lhs->ty;
