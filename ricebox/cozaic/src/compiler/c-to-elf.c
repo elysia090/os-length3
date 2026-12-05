@@ -2886,8 +2886,7 @@ static U32 pointer_operation(U32 k,U32 a,U32 b,U32 site){
             compatible_pointees(pointed_type(left),pointed_type(right),equal);
         if(!((equal&&(compatible||(left_pointer&&null_pointer_constant(b))||
                       (right_pointer&&null_pointer_constant(a))))||
-             (relation&&compatible&&!function_type(unqualified(pointed_type(left)))&&
-              unqualified(pointed_type(left))!=TY_VOID)))
+             (relation&&compatible&&!function_type(unqualified(pointed_type(left))))))
             fail(tok[site].offset,"incompatible operands for pointer operation");
     }
     const U32 n=operator_ast(A_POINTER_OP,k,type,a,b,0,site);

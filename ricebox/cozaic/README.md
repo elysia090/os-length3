@@ -241,8 +241,11 @@ Array and function designators decay in value contexts. Address-of,
 subscript, dereference and assignment preserve the object type and
 its qualifiers. Pointer arithmetic uses the full element size.
 Subtracting compatible pointers produces a signed LP64 element
-distance. Conversions cover null pointer constants, object and
-qualified void pointers, qualification at the pointed-to level,
+distance. Ordered comparisons require compatible pointed-to object
+types, including differently qualified versions of `void`. They do not
+allow mixed `void` and other object pointees or function pointees.
+Conversions cover null pointer constants, object and qualified void
+pointers, qualification at the pointed-to level,
 explicit integer address conversions and pointer truth. Compound
 assignment and prefix/postfix updates evaluate the target once.
 
