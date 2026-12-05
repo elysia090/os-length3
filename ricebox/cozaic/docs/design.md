@@ -8,7 +8,9 @@ and the browser module use the same C implementation to produce that object.
 
 | Path | Owns |
 | --- | --- |
-| [`src/driver/native/cli.c`](../src/driver/native/cli.c), [`src/driver/native/link-and-archive.inc`](../src/driver/native/link-and-archive.inc) | Linux arguments and files, diagnostics, object and depfile publication, explicit GNU archiver and linker dispatch. |
+| [`src/driver/native/cli.c`](../src/driver/native/cli.c) | Linux arguments, request dispatch, diagnostics and object/depfile publication. |
+| [`src/driver/native/source-files.inc`](../src/driver/native/source-files.inc) | Root-relative native file acquisition, bounded reads and classification of absence versus I/O failure. |
+| [`src/driver/native/link-and-archive.inc`](../src/driver/native/link-and-archive.inc) | Dispatch to an explicitly named GNU archiver or linker. |
 | [`src/preprocess/`](../src/preprocess/) | File requests, source phases, macro bindings and rescan, conditional expressions, dependency identity and source locations. |
 | [`src/lex/`](../src/lex/) | Bounded token spelling and character decoding shared by preprocessing and compilation. |
 | [`src/compiler/`](../src/compiler/) | C parsing, type and binding rules, initializer and statement lowering, ELF construction. The private `.inc` files are included in `c-to-elf.c`. |
@@ -24,7 +26,8 @@ and the browser module use the same C implementation to produce that object.
    supplies bounded bytes for the requested path or reports definite absence
    with `pp_miss` when a search can continue. A zero-length file is a
    successful feed. Native opens non-symlink project-relative source paths;
-   the Worker fixture has only an explicit file map. The core has no
+   unreadable or non-regular files are errors, not missing candidates.
+   The Worker fixture has only an explicit file map. The core has no
    filesystem or subprocess access.
 2. **Expand.** Intake handles trigraphs before line splicing. The preprocessor
    owns file identity, directive framing, replacement order and
