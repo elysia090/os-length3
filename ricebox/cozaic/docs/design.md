@@ -8,8 +8,9 @@ and the browser module use the same C implementation to produce that object.
 
 | Path | Owns |
 | --- | --- |
-| [`src/driver/native/cli.c`](../src/driver/native/cli.c) | Linux arguments, request dispatch, diagnostics and object/depfile publication. |
+| [`src/driver/native/cli.c`](../src/driver/native/cli.c) | Linux arguments, request dispatch, diagnostics and coordination of object/depfile publication. |
 | [`src/driver/native/source-files.inc`](../src/driver/native/source-files.inc) | Root-relative native file acquisition, bounded reads and classification of absence versus I/O failure. |
+| [`src/driver/native/publish-outputs.inc`](../src/driver/native/publish-outputs.inc) | Output destination identity, staging, commit, rollback and cleanup shared by the native commands. |
 | [`src/driver/native/link-and-archive.inc`](../src/driver/native/link-and-archive.inc) | Dispatch to an explicitly named GNU archiver or linker. |
 | [`src/preprocess/`](../src/preprocess/) | File requests, source phases, macro bindings and rescan, conditional expressions, dependency identity and source locations. |
 | [`src/lex/`](../src/lex/) | Bounded token spelling and character decoding shared by preprocessing and compilation. |
