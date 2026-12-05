@@ -70,13 +70,17 @@ def inputs(files, **options):
     return dict(files=[[key, data.decode('ascii')] for key, data in files.items()], **options)
 
 
-def full_pp(name, files, *, configure=False, deps=None, root_file='unit.c', locations=()):
+def full_pp(name, files, *, configure=False, deps=None, root_file='unit.c', locations=(),
+            oracle_pragmas=False):
     cwd = files_at(name, files)
     opts = dict(includeRoot='inc', sysroot='sys', targetProfile=profile) if configure else {}
     new = run([co, *(cc_target+cc_dirs if configure else ()), *pp, root_file], cwd)
     oracle = run([*ref, *(ref_dirs if configure else ['-nostdinc']), *pp, root_file], cwd)
     assert not new.stderr and not oracle.stderr, (name, new.stderr, oracle.stderr)
-    x, y = tokens(new.stdout), tokens(oracle.stdout)
+    reference = oracle.stdout
+    if oracle_pragmas:
+        reference = re.sub(rb'(?m)^\s*#pragma[^\n]*\n', b'', reference)
+    x, y = tokens(new.stdout), tokens(reference)
     assert x == y, (name, [(i, u, v) for i, (u, v) in enumerate(zip(x, y)) if u != v][:8],
                     x[-25:], y[-25:])
     offsets = [new.stdout.index(needle) for needle, _, _, _ in locations]
@@ -155,6 +159,27 @@ rebound
 #endif
 """
 full_pp('replacement-stream', {'unit.c': macro_source})
+full_pp('pragma-rescan', {
+    'unit.c': br'''#pragma unfamiliar tokens
+#pragma STDC FP_CONTRACT OFF
+_Pragma("unknown outside a macro")
+#define APPLY(x) x("another unknown instruction")
+#define OP _Pragma
+#define OPEN (
+#define STATE "STDC FENV_ACCESS DEFAULT"
+#define CLOSE )
+APPLY(OP)
+OP OPEN
+STATE CLOSE
+#define TEXT(x) #x
+#define EXPANDED_TEXT(x) TEXT(x)
+EXPANDED_TEXT(OP)
+#include "pragma.h"
+#include "pragma.h"
+tail
+''',
+    'pragma.h': b'#define DO_PRAGMA(x) _Pragma(#x)\nDO_PRAGMA(once)\nheader_once\n',
+}, locations=[(b'header_once', 'pragma.h', 3, 1), (b'tail', 'unit.c', 17, 1)], oracle_pragmas=True)
 many = b'+'.join(b'a ## b' for _ in range(12))
 full_pp('paste-and-released-plans', {'unit.c':
     b'#define P(a,b) '+many+b'\nP(7,3)\n'+
@@ -359,6 +384,14 @@ for label, body, line, column, reason in [
      'conditional expression nesting exceeds 128'),
     ('if-paste', b'#define P(a,b) a ## b\n#if 1 || P(+,/)\n#endif\n', 2, 10,
      'macro token paste must form exactly one preprocessing token'),
+    ('pragma-operand', b'#define OP _Pragma\nOP(12)\n', 2, 1,
+     '_Pragma requires one parenthesized string literal'),
+    ('pragma-value', b'_Pragma("STDC FP_CONTRACT 1")\n', 1, 1,
+     'STDC pragma requires ON, OFF, or DEFAULT'),
+    ('error-directive', b'#define PAYLOAD replacement\n#error PAYLOAD must stay literal\n', 2, 2,
+     '#error PAYLOAD must stay literal'),
+    ('invalid-name-in-condition', b'#if defined(q\\u0061)\n#endif\n', 1, 13,
+     'invalid extended identifier'),
 ]:
     (hold/'unit.c').write_bytes(body)
     r = run([co, *cc_target, *cc_dirs, '-c', '-MMD', 'unit.c'], hold, 1)

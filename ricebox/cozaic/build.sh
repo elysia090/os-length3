@@ -19,6 +19,8 @@ else
 fi
 "$cc" -std=c11 -O2 -Wall -Wextra -Werror -c "$base/src/compiler/c-to-elf.c" -o "$temp/native.o"
 "$cc" -std=c11 -O2 -Wall -Wextra -Werror "$base/src/cli.c" "$base/src/preprocess/preprocess.c" "$base/src/preprocess/condition.c" "$base/src/preprocess/macros.c" "$temp/native.o" -o "$temp/cozaic"
+(cd "$base" && "$temp/cozaic" --target=x86_64-linux-musl -c runtime/atomic-objects.c -o "$temp/cozaic-atomics.o")
+chmod 644 "$temp/cozaic-atomics.o"
 "$clang" --target=wasm32-unknown-unknown -std=c11 -O2 -ffreestanding \
     -nostdlib -fno-builtin -Wall -Wextra -Werror -c "$base/src/compiler/c-to-elf.c" -o "$temp/wasm.o"
 "$clang" --target=wasm32-unknown-unknown -std=c11 -O2 -ffreestanding \
@@ -34,4 +36,4 @@ fi
     --export=pp_limit --export=pp_feed --export=pp_set_user_include --export=pp_set_sysroot --export=pp_set_target --export=pp_miss --export=pp_size --export=pp_deps \
     --export=pp_dep --export=pp_error --export=pp_locate --export=pp_file \
     --export=pp_line --export=pp_col "$temp/wasm.o" "$temp/preprocess.o" "$temp/pp_condition.o" "$temp/pp_macros.o" -o "$temp/cozaic.wasm"
-cp "$temp/cozaic" "$temp/cozaic.wasm" "$out/"
+cp "$temp/cozaic" "$temp/cozaic.wasm" "$temp/cozaic-atomics.o" "$out/"

@@ -144,8 +144,13 @@ def mixed_callers(group, *, stdarg=False):
     static_executable(group + '-cozaic-both', [caller, definition])
 
 
-for group in ('aggregate', 'aggregate-sizes', 'floating', 'variadic'):
+for group in ('aggregate', 'aggregate-sizes', 'floating', 'variadic', 'identifier-list'):
     mixed_callers(group, stdarg=group == 'variadic')
+
+compile_object('parameter-scope.c', 'parameter-scope')
+gcc_object('parameter-scope.c', 'parameter-scope-gcc.o')
+static_executable('c17-parameter-scope', ['parameter-scope'])
+static_executable('gcc-parameter-scope', ['parameter-scope-gcc.o'], browser=False)
 
 compile_object('assembly-caller.c', 'assembly-caller')
 gcc_object('assembly-probe.S', 'assembly-probe.o')
@@ -249,6 +254,14 @@ for name, source, reason in [
     ('real-syntax', 'double f(void){return 0x1.0;}\n', 'invalid floating constant spelling'),
     ('variadic-arity', 'int f(int,...); int g(void){return f();}\n', 'wrong number of call arguments'),
     ('variadic-prototype', 'int f(int,...); int f(int);\n', 'conflicting parameter type'),
+    ('identifier-list-no-body', 'int f(int_unused);\n',
+     'identifier lists require a function definition'),
+    ('identifier-list-missing-type', 'int f(x) { return x; }\n',
+     'identifier-list parameter needs a declaration'),
+    ('identifier-list-stray', 'int f(x) int y; { return 0; }\n',
+     'declaration does not name an identifier-list parameter'),
+    ('identifier-list-prototype', 'int f(long); int f(x) short x; {return x;}\n',
+     'conflicting function declaration'),
     ('fixed-va-start', 'int f(int x){__builtin_va_list a;__builtin_va_start(a,x);return x;}\n',
      'va_start requires the last named parameter of a variadic function'),
     ('file-tls-mismatch', '_Thread_local int x; extern int x;\n', 'conflicting scalar data type'),

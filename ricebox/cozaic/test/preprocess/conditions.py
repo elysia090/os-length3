@@ -540,14 +540,10 @@ for literal, reason, gcc_status in (
     (r"'\400'", b'character escape exceeds one byte', 1),
     (r"'\8'", b'unsupported conditional character escape', 1),
     (r"'\e'", b'unsupported conditional character escape', 1),
-    (r"'\u00e9'", b'unsupported conditional character escape', 0),
-    ("'ab'", b'character constant must contain one byte', 0),
-    (r"'\1234'", b'character constant must contain one byte', 0),
+    (r"'\u0061'", b'invalid universal character', 1),
     (r"L'\x'", b'character escape requires a digit', 1),
     (r"L'\x100000000'", b'wide character escape exceeds 32 bits', 1),
     (r"L'\e'", b'unsupported conditional character escape', 1),
-    (r"L'\u00e9'", b'unsupported conditional character escape', 0),
-    ("L'ab'", b'wide character constant must contain one code unit', 0),
 ):
     test = literal if literal == "'x" else f'1 || ({literal})'
     data = f'#if {test}\nkept\n#endif\n'.encode()
@@ -555,7 +551,13 @@ for literal, reason, gcc_status in (
     assert not bad.stdout and reason in bad.stderr, (literal, bad.stderr)
     run([*gcc,*pp], source=data, status=gcc_status)
 
-compare(br"#if u'\xffff' == 65535 && U'\xffffffff' > 0"+b'\nutf_units\n#endif\n', [b'utf_units'])
+compare(br"""#if '\u00e9' == 0xc3a9 && L'\u00e9' == 0xe9 && 'ab' == 0x6162 && '\1234' == 0x5334
+execution_characters
+#endif
+#if u'\xffff' == 65535 && U'\xffffffff' > 0
+utf_units
+#endif
+""", [b'execution_characters', b'utf_units'])
 
 compare(b'#define FN(x) x\n#if FN/**/(1)\nfunction_condition\n#endif\n', [b'function_condition'])
 

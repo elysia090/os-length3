@@ -1,6 +1,6 @@
 /* SysV AMD64 classification for ordinary C objects. The profile uses
  * scalar integer, SSE and x87 carriers, with at most two record lanes. */
-enum AbiClass { ABI_EMPTY, ABI_INTEGER, ABI_SSE, ABI_X87, ABI_X87UP, ABI_MEMORY };
+enum AbiClass { ABI_EMPTY, ABI_INTEGER, ABI_SSE, ABI_X87, ABI_X87UP, ABI_COMPLEX_X87, ABI_MEMORY };
 enum { ABI_GP_ARGS=6, ABI_SSE_ARGS=8, ABI_LANES=2 };
 typedef struct {
     U8 lane[ABI_LANES],gp_count,sse_count;
@@ -47,15 +47,16 @@ static void classify_object(AbiType *out,U32 type,U32 offset){
     }else if(type==TY_LDOUBLE){
         classify_bytes(out,offset,8,ABI_X87);
         classify_bytes(out,offset+8u,8,ABI_X87UP);
-    }else classify_bytes(out,offset,object_bytes(type),floating_type(type)?ABI_SSE:ABI_INTEGER);
+    }else classify_bytes(out,offset,object_bytes(type),floating_or_complex(type)?ABI_SSE:ABI_INTEGER);
 }
 static AbiType describe_abi(U32 type){
     if(type==TY_VOID)return (AbiType){0};
     const U64 size=object_size(type);
     AbiType result={.width=size>UINT32_MAX?UINT32_MAX:(U32)size,
                     .alignment=object_alignment(type)};
+    if(type==TY_LDOUBLE_COMPLEX){result.lane[0]=ABI_COMPLEX_X87;return result;}
     if(size>16u||!size){result.lane[0]=ABI_MEMORY;return result;}
-    if(agg(type)||array_type(type))classify_object(&result,type,0);
+    if(agg(type)||array_type(type)||complex_type(type))classify_object(&result,type,0);
     else if(type==TY_LDOUBLE){result.lane[0]=ABI_X87;result.lane[1]=ABI_X87UP;}
     else result.lane[0]=floating_type(type)?ABI_SSE:ABI_INTEGER;
     if(result.lane[0]==ABI_MEMORY||result.lane[1]==ABI_MEMORY||

@@ -55,7 +55,7 @@ static void next_variadic(Build *x,Buf *b,U32 type){
         op4(b,0x4c,0x8b,0x4a,16);
         if(shape.gp_count)op3(b,0x83,0x02,8u*shape.gp_count);
         if(shape.sse_count)op4(b,0x83,0x42,4,16u*shape.sse_count);
-        if(record_by_address(type)){
+        if(composite_value(type)){
             const U32 home=reserve_register_lanes(x,type);
             for(U32 lane=0;lane<ABI_LANES;lane++){
                 if(shape.lane[lane]==ABI_EMPTY)continue;

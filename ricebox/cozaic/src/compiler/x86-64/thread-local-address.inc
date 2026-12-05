@@ -22,8 +22,7 @@ static void tls_address(Build *x,Buf *b,U32 symbol){
             emit_ref(b,symbol,REL_TLSLD);
             put(b,0xe8);
         }
-        emit_ref(b,0,REF_TLS_RESOLVER);
-        tls_resolver_emitted=1;
+        runtime_call_site(b,RUNTIME_TLS);
         if(tls_model==COZAIC_TLS_LOCAL_DYNAMIC){
             /* Match the accumulator form used in the TLSLD relaxation. */
             op2(b,0x48,0x05);

@@ -72,32 +72,27 @@ static const char *integer_token(const U8 *p,U32 length,Value *value){
     return why?why:stop!=length?"invalid conditional integer token":0;
 }
 static const char *character(Value *out,PpToken t,U32 quote){
-    const U32 max=!quote?UINT8_MAX:t.text[0]=='u'?UINT16_MAX:UINT32_MAX;
-    const CharLiteral literal=read_char_literal(t.text,quote+1,t.length,max,0x20,0x7e);
+    const U32 prefix=quote?t.text[0]:0;
+    const CharLiteral literal=read_character(t.text,quote+1,t.length,prefix);
     switch(literal.error){
     case CHAR_OK:
-        if(max==UINT8_MAX){
-            const CharByte byte={.bits=(uint8_t)literal.unit};
-            *out=(Value){(U64)byte.signed_value,0};
-        }else if(t.text[0]=='L'){
-            const U32 unit=literal.unit;
-            *out=(Value){unit<=INT32_MAX?unit:(U64)unit-(1ull<<32),0};
-        }else *out=(Value){literal.unit,1};
+        if(literal.cursor!=t.length)return "invalid conditional character token";
+        if(prefix=='u'||prefix=='U')*out=(Value){literal.unit,1};
+        else *out=(Value){literal.unit<=INT32_MAX?literal.unit:(U64)literal.unit-(1ull<<32),0};
         return 0;
     case CHAR_NO_UNIT:case CHAR_NO_ESCAPE:case CHAR_NO_CLOSE:
         return "unterminated conditional character constant";
     case CHAR_EMPTY:return "empty conditional character constant";
     case CHAR_BAD_ESCAPE:return "unsupported conditional character escape";
+    case CHAR_BAD_UNIVERSAL:return "invalid universal character in conditional character constant";
     case CHAR_NO_HEX_DIGIT:return "hexadecimal conditional character escape requires a digit";
-    case CHAR_UNIT_OVERFLOW:return max==UINT32_MAX?"conditional wide character escape exceeds 32 bits":
-               max==UINT16_MAX?"conditional wide character escape exceeds 16 bits":
-                               "conditional character escape exceeds one byte";
+    case CHAR_UNIT_OVERFLOW:return prefix=='L'||prefix=='U'?"conditional wide character escape exceeds 32 bits":
+               prefix=='u'?"conditional wide character escape exceeds 16 bits":
+                           "conditional character escape exceeds one byte";
     case CHAR_RAW_RANGE:return quote?"conditional wide character must be printable ASCII or a supported escape":
                                      "conditional character must be printable ASCII or a byte escape";
-    default:
-        return quote?"conditional wide character constant must contain one code unit":
-                     "conditional character constant must contain one byte";
     }
+    return "invalid conditional character token";
 }
 static enum Token punctuation(PpToken t){
     const U32 c=t.text[0],other=t.length==2?t.text[1]:0;

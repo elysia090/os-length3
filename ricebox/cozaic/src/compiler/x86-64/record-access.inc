@@ -1,5 +1,8 @@
 /* RDX carries a place and RAX a value or its address. */
-static int address_value(U32 type){return type==TY_LDOUBLE||(type>=TY_DERIVED&&(array_type(type)||record_by_address(type)));}
+static int address_value(U32 type){
+    return type-TY_LDOUBLE<=TY_LDOUBLE_COMPLEX-TY_LDOUBLE||
+           (type>=TY_DERIVED&&(array_type(type)||composite_value(type)));
+}
 
 static U64 member_offset(const N *n){return (U64)n->ast2<<32|n->value;}
 static void add_member_offset(Buf *b,U64 offset){

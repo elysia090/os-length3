@@ -7,7 +7,7 @@ contract they check:
 | --- | --- |
 | [cli/](cli/) | Native driver options, diagnostics and Make dependency sidecars. |
 | [preprocess/](preprocess/) | Source phases, directives, include roots, macro expansion and physical locations. |
-| [language/](language/) | Limited-C types, expressions, objects and their emitted machine code. |
+| [language/](language/) | C types, expressions, objects and their emitted machine code. |
 | [abi/](abi/) | Mixed GCC/Cozaic ELF linking, relocation, SysV calls, stack and data. |
 | [browser/](browser/) | The raw compiler and preprocessing pipeline in real Chrome Workers. |
 | [fixtures/](fixtures/) | Shared source tree and native drivers. Guest-visible fixture names are unchanged. |
@@ -168,37 +168,37 @@ selected runtime only executes linked artifacts.
 
 ### General hosted C17 compatibility audit
 
-The audit used the x86-64 musl profile and pinned GCC 16.2.0 with
-`-std=c17 -pedantic-errors`. It compiled the positive probes, then
-statically linked and ran each object produced. The three rejected
-translation-limit probes below had working GCC references. The other
-19 probes passed in both compilers individually, including 127 function
-and macro parameters and arguments, 511 block identifiers, 1,023
-enumerators, and 127 nested blocks. Section 5.2.4.1 also requires a
-single program exercising all limits together, so the combined
-witness remains open. [WG14 draft with C17 baseline, §5.2.4.1](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n2310.pdf#page=33)
+The x86-64 musl audit uses pinned GCC 16.2.0 with
+`-std=c17 -pedantic-errors`. The combined translation-limit program
+exercises all 22 limits together, including 4,095 external identifiers,
+4,095 simultaneously defined user macros, and 63 nested record definitions.
+Both compilers translate, statically link, and execute the program.
+The Chrome Worker produces the same Cozaic object and dependency list.
+[WG14 C17 translation limits](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n2310.pdf#page=33)
 
-| Open translation limit | Observed blocker |
+| Area | Verification |
 | --- | --- |
-| 4,095 external identifiers | A translation unit with 4,094 tentative objects and `main` stopped after 128 data symbols. Function symbols have a separate hosted limit of 512. |
-| 4,095 simultaneous macros | The hosted map holds 1,024 entries, including its predefines. One-token user replacements reached the map limit before expansion. |
-| 63 nested record definitions | The declarator depth increase leaves the record and initializer budgets at 48. A chain of 63 named members was rejected during record parsing. |
+| Source and preprocessing | Equivalent UTF-8 and universal character identifiers link across GCC and Cozaic objects. Direct and expanded pragmas, character constants in `#if`, physical source locations and diagnostic payloads run through the preprocessor regression. |
+| Function definitions | The ABI gate exercises identifier lists, VLA and function parameters, promoted narrow integers and floats in registers and on the stack, prototype checks, and parameter-scope tags and enumerators. A Unicode function checks the lifetime and encoding of `__func__` across GCC and Cozaic objects. |
+| Complex and type-generic math | The numeric gate passes all three complex types between GCC and Cozaic, including variadic arguments, mixed record lanes, static initializers and full-range division. It checks type selection, single evaluation, and floating-point rounding and exception flags. |
+| Atomics and hosted headers | The same gate compiles and runs a TU including all 29 standard headers. Threads exercise scalar updates, fences, exchange and compare-exchange. A GCC worker and a Cozaic worker concurrently update the same aggregate through the generic runtime ABI. |
 
-| Open feature | Reproduced behavior |
-| --- | --- |
-| Source and preprocessing, §6.4.2–3 and §6.10.1/6/9 | Macro lookup recognizes equivalent UCN spellings, while an ordinary identifier containing `\u00e9` is rejected by the compiler lexer. The pinned GCC target also accepts physical UTF-8. Cozaic rejects unknown pragmas, the standard `FP_CONTRACT` pragma, and macro-expanded `_Pragma`. Multi-character and universal-character constants in `#if` hit the single-unit evaluator. |
-| Function definitions and predefined names, §6.4.2.2 and §6.9.1 | Identifier-list definitions fail during parameter parsing. A function definition that inherits its type from a typedef is accepted and needs a constraint diagnostic. The predefined `__func__` array is missing, which also breaks an active musl `assert`. |
-| Conditional facilities, §6.10.8.3 and §7.3/17/25 | The hosted preset leaves the atomics and complex absence macros undefined while rejecting `_Atomic`, `_Complex` and the corresponding header probes. The pinned `tgmath.h` also reaches the complex declarations. Choose and document the hosted feature profile, then validate its headers and mixed-object ABI. |
+Run the combined program and numeric facilities with the built CLI and
+the pinned target toolchain root.
 
-Including each header with an otherwise empty `main` passed for 26
-of 29 standard headers from the selected toolchain. The rejecting
-includes were `complex.h`, `stdatomic.h`, and `tgmath.h`. Separate
-execution probes passed for `setjmp`/`longjmp`, variadic arguments,
-threads with `thrd_create`/`thrd_join`, and selected numeric, calendar,
-and character-conversion routines. A full hosted audit still needs
-behavior tests for every required header and its compiler interaction,
-including implementation-defined choices and required diagnostics.
-[WG14 draft with C17 baseline, §6.10.8.3 and §7](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n2310.pdf#page=142)
+```sh
+python3 ricebox/cozaic/test/language/translation-limits.py \
+  --compiler "$out/bin/cozaic" --reference-root "$reference_root" \
+  --results "$out/translation-limits"
+python3 ricebox/cozaic/test/abi/numeric-facilities.py \
+  --compiler "$out/bin/cozaic" --reference-root "$reference_root" \
+  --results "$out/numeric-facilities"
+```
+
+Set `TRANSLATION_LIMIT_ARTIFACTS` and `NUMERIC_FACILITY_ARTIFACTS` to
+those result directories for `ricebox/cozaic/test/browser/chrome-compile-pipeline.cjs`.
+The Worker checks object bytes, source dependencies and rejection
+locations. It also relinks and executes the numeric objects it produces.
 
 ### Local test commands
 

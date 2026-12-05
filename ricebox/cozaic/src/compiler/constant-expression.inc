@@ -54,6 +54,7 @@ static RealBits binary_arithmetic_constant(const N *n,RealBits left,RealBits rig
 typedef struct { U64 left; U16 id,exponent; U8 phase,live,select_left; } ConstantFrame;
 _Static_assert(sizeof(ConstantFrame)==16&&LIM_AST<=UINT16_MAX,
                "constant evaluation path fits the compiler stack");
+static int constant_pointer_difference(const N *n,U64 *value);
 
 /* A long flat expression creates a deep left spine. Walk the typed
  * tree with one path bounded by the number of nodes in the expression. */
@@ -75,6 +76,10 @@ static RealBits evaluate_arithmetic(U32 root,U32 count,const char *required,int 
         switch(n->kind){
         case A_CONST:case A_CONST64:result=(RealBits){live?atom_value(n):0,0};break;
         case A_REAL:result=live?real_node(n):(RealBits){0};break;
+        case A_POINTER_OP:
+            result=(RealBits){0};
+            if(live&&!constant_pointer_difference(n,&result.bits))fail(n->site,required);
+            break;
         case A_CAST:case A_WIDTH_CAST:
             /* C17 admits a floating literal directly under an integer cast
              * in an integer constant expression, including array bounds. */
@@ -125,10 +130,13 @@ static U64 evaluate_constant(U32 root,U32 count,const char *required){
     if(root&&!errmsg&&integer_atom(ast+root))return atom_value(ast+root);
     return evaluate_arithmetic(root,count,required,0).bits;
 }
+#include "complex-constant.inc"
 static RealBits arithmetic_initializer(U32 root,U32 count,U32 type){
     const char *required=floating_type(type)?"expected scalar arithmetic initializer":
                                              "expected scalar integer initializer";
     const N *n=ast+root;
+    if(complex_values&&!errmsg&&root&&!integer_atom(n)&&n->kind!=A_REAL)
+        return complex_initializer(root,count,type).real;
     const RealBits result=!errmsg&&root&&integer_atom(n)?(RealBits){atom_value(n),0}:
                           !errmsg&&n->kind==A_REAL?real_node(n):
                           evaluate_arithmetic(root,count,required,1);

@@ -44,21 +44,23 @@ static void named_call(Buf *b,U32 symbol){
     fn[symbol].used=1;
 }
 static U32 argument_type(U32 formal,U32 arg){
-    if(formal!=NO_TYPE)return formal;
-    const U32 type=value_type(arg);
-    if(type==TY_FLOAT)return TY_DOUBLE;
-    return value_integer(type)?promote(type):type;
+    return formal!=NO_TYPE?formal:default_argument_type(value_type(arg));
 }
 
 static void call_return_value(Build *x,Buf *b,U32 type,const AbiType *shape){
-    if(shape->lane[0]==ABI_X87){
+    if(shape->lane[0]==ABI_COMPLEX_X87){
+        const U32 home=reserve_register_lanes(x,type);
+        op2(b,0xdb,0xbd);le32(b,home);
+        op2(b,0xdb,0xbd);le32(b,home+16u);
+        frame_address(b,0,home);
+    }else if(shape->lane[0]==ABI_X87){
         const Var temp=reserve_return_object(x,b,type);
         automatic_address(b,&temp,2,0);
         op2(b,0xdb,0x3a); /* fstpt [rdx] */
         op3(b,0x48,0x89,0xd0);
     }else if(floating_type(type)){
         xmm_to_rax(b,0,object_bytes(type));
-    }else if(record_by_address(type)&&shape->lane[0]!=ABI_MEMORY){
+    }else if(composite_value(type)&&shape->lane[0]!=ABI_MEMORY){
         const U32 home=reserve_register_lanes(x,type);
         for(U32 i=0;i<ABI_LANES;i++){
             const U32 index=lane_register(shape,i,0,0),offset=home+8u*i;
@@ -111,7 +113,7 @@ static void sysv_call(Build *x,Buf *b,const N *n,U32 depth){
     for(U32 i=0;i<n->narg&&!errmsg;i++,arg=ast[arg].next_argument){
         const U32 type=types[i],offset=args[i].offset,width=args[i].type.width;
         emit_as(x,b,arg,type,depth+1u,0);
-        if(record_by_address(type)||type==TY_LDOUBLE){
+        if(composite_value(type)||type==TY_LDOUBLE){
             stack_address(b,2,offset);copy_record(b,width);
         }else stack_store(b,offset,width);
     }
@@ -136,7 +138,7 @@ static void sysv_call(Build *x,Buf *b,const N *n,U32 depth){
     if(x->sp!=saved)fail(0,"incorrect SysV call frame");
 }
 
-static AbiArguments sysv_formals(Build *x,Buf *b){
+static AbiArguments sysv_formals(Build *x,Buf *b,const U16 *carriers){
     const Fn *f=x->f;
     const AbiType result=classify_abi(f->ty);
     AbiArguments state={.gp_used=(U32)(result.lane[0]==ABI_MEMORY),.stack_alignment=16};
@@ -147,20 +149,36 @@ static AbiArguments sysv_formals(Build *x,Buf *b){
     for(U32 i=0;i<f->nparam&&!errmsg;i++){
         const Formal *formal=formals+f->first_param+i;
         const U32 object=formal_object(formal),flags=object&(QUALIFIERS|OBJECT_REGISTER),type=object&~(QUALIFIERS|OBJECT_REGISTER);
-        const AbiArgument arg=assign_argument(&state,type);
+        const U32 carrier=carriers?carriers[i]:type;
+        const AbiArgument arg=assign_argument(&state,carrier);
         const U32 name=formal->name,slot=x->vn++;
-        const int record=agg(type);
-        const U32 home=arg.on_stack?16u+arg.offset:
-            reserve_frame(x,record?layout_align(arg.type.width,8u):arg.type.width,
-                          record&&arg.type.alignment<8u?8u:arg.type.alignment,name);
+        const int lanes=agg(type)||complex_type(type);
+        const int narrow_float=type==TY_FLOAT&&carrier==TY_DOUBLE;
+        const U32 width=carrier==type?arg.type.width:object_bytes(type);
+        const U32 alignment=carrier==type?arg.type.alignment:object_alignment(type);
+        const U32 home=arg.on_stack&&!narrow_float?16u+arg.offset:
+            reserve_frame(x,lanes?layout_align(width,8u):width,
+                          lanes&&alignment<8u?8u:alignment,name);
         x->v[slot]=(Var){.name=name,.ty=type,.mode=VAR_OBJECT,.offset=home,.qualifiers=flags};
         index_local(x,slot);
+        if(narrow_float){
+            if(arg.on_stack){
+                /* All eight SSE argument registers already have homes. */
+                op4(b,0xf2,0x0f,0x5a,0x85);le32(b,16u+arg.offset);
+                xmm_frame_store(b,0,home,4);
+            }else{
+                const U32 reg=arg.first_sse;
+                op4(b,0xf2,0x0f,0x5a,0xc0u|(reg<<3)|reg);
+                xmm_frame_store(b,reg,home,4);
+            }
+            continue;
+        }
         if(arg.on_stack)continue;
         for(U32 part=0;part<ABI_LANES;part++){
             const U32 index=lane_register(&arg.type,part,arg.first_gp,arg.first_sse);
-            const U32 offset=home+8u*part,width=record?8u:arg.type.width;
-            if(arg.type.lane[part]==ABI_INTEGER)frame_store(b,abi_reg(index),offset,width);
-            else if(arg.type.lane[part]==ABI_SSE)xmm_frame_store(b,index,offset,width);
+            const U32 offset=home+8u*part,lane_width=lanes?8u:width;
+            if(arg.type.lane[part]==ABI_INTEGER)frame_store(b,abi_reg(index),offset,lane_width);
+            else if(arg.type.lane[part]==ABI_SSE)xmm_frame_store(b,index,offset,lane_width);
         }
     }
     return state;
@@ -170,9 +188,12 @@ static void sysv_return(Build *x,Buf *b,U32 type){
     if(result.lane[0]==ABI_MEMORY){
         op3(b,0x48,0x8b,0x95);le32(b,x->return_buffer);
         copy_record(b,result.width);
+    }else if(result.lane[0]==ABI_COMPLEX_X87){
+        op3(b,0xdb,0x68,16); /* imag first, leaving real in ST(0) */
+        op2(b,0xdb,0x28);
     }else if(result.lane[0]==ABI_X87)op2(b,0xdb,0x28); /* fldt [rax] */
     else if(floating_type(type))xmm_from_rax(b,0,result.width);
-    else if(record_by_address(type)){
+    else if(composite_value(type)){
         op3(b,0x48,0x89,0xc1); /* source in RCX */
         for(U32 i=0;i<ABI_LANES;i++){
             if(result.lane[i]==ABI_EMPTY)continue;

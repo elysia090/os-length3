@@ -449,3 +449,47 @@ by 0.5% at the median. The separate full hosted comparison with
 copies covered 19 zlib and inih units. Its median Chrome instruction
 count fell by 0.5%, and both hosts' median time differences were
 within 0.2%.
+
+### Repeated file-scope object references
+
+`global_early` declares 96 external objects and refers to one of them
+257 times. Precise native samples on `b914b519` attributed 8.6% of
+retired instructions to `symbol_bucket`. Matching a short spelling
+directly avoids repeating its hash and bucket probe. The cache holds
+256 entries and checks the entire 4- to 8-byte spelling with two
+bounded word reads. The caller checks for local shadowing first.
+Every other reference uses the same symbol index and visibility rules.
+`elf.py --object-lookup` includes this input and its late-name control.
+
+The hosted C17 build ran 18 paired resident blocks on the same logical
+CPU with GCC 16.2.1 and default Chrome 158.0.8127.88. Input copies
+were outside the compiler-only interval. Chrome checked the complete
+output against the baseline ELF after each sample.
+
+| `global_early` | Native | Default Chrome |
+| --- | ---: | ---: |
+| Median compile time, µs | 58.08 → 54.59 | 70.06 → 66.34 |
+| Paired compile-time change | −7.1% | −6.8% |
+| Retired instructions per compile | 668,595 → 617,141 | 808,427 → 737,736 |
+
+The paired Chrome/native time ratio rounds to 1.23 in both builds.
+The instruction excess fell from 20.9% to 19.5%. Across the 13 compiler
+inputs, the median time change was −4.0% native and +0.5% Chrome.
+Chrome took 5.0% longer on `core` and 3.7% longer on `stack` in this
+run, with instruction increases of 0.9% and 1.7%.
+
+Separately, preprocessing shares the lexer byte classification and
+checks for `_Pragma` only on plausible spellings. In nine paired blocks
+on five zlib and inih inputs, this change reduced preprocessing
+instructions by 3.4% natively and 5.0% in Chrome at the median, against
+the hosted C17 build before the scanner change. The final module uses
+76 initial pages and has zero imports. The raw Worker gate verifies
+the fixed buffer addresses and completes without memory growth.
+
+The full hosted run used 13 paired blocks per translation unit and
+included preprocessing, compilation and an owned object copy.
+Against `b914b519`, median time across all 19 zlib and inih units fell
+5.8% natively and 2.1% in default Chrome. Both inih units retired fewer
+instructions on both hosts. The hosted regression also matched all
+19 ELF objects and their dependencies across native and Chrome and
+executed seven archive and link plans.

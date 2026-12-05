@@ -481,7 +481,7 @@ int main(int argc, char **argv) {
     }
     while(state==PP_NEED){
         const char *relative=pp_needed();
-        const bool full=loaded==PP_FILES,allow_miss=(opt.include_dir||opt.sysroot)&&loaded;
+        const bool full=loaded==PP_FILES,allow_miss=(opt.include_dir||opt.sysroot||opt.target_profile)&&loaded;
         if((full&&!allow_miss)||pre+strlen(relative)>=sizeof shown){fputs("cozaic: source dependency path or count exceeds limit\n",stderr);goto end;}
         strcpy(shown,prefix);strcpy(shown+pre,relative);
         if(opt.dependencies&&!make_path_ok(shown)){fputs("cozaic: dependency path is not literal Make-safe\n",stderr);goto end;}

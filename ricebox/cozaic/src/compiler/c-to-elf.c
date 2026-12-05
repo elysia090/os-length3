@@ -3,19 +3,21 @@
 #include "record-layout.h"
 #include "core.h"
 #include "../lex/token.h"
+#include "../compile-scratch.h"
 typedef unsigned char U8;
 typedef unsigned short U16;
 typedef unsigned U32;
 typedef unsigned long long U64;
 typedef int I32;
 _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long long needed");
-#define LIM_CODE (384u*1024u)
+#define LIM_CODE COZAIC_CODE_BYTES
 #define LIM_TOKENS 48000u
 #define LIM_AST 8192u
-#define LIM_FN 512u
+#define LIM_FN 4096u
 #define ORDINARY_FN 128u
-#define LIM_DATA 128u
-#define LIM_TYPE_ALIASES 96u
+#define LIM_DATA 4096u
+#define ORDINARY_DATA 128u
+#define LIM_TYPE_ALIASES 512u
 #define LIM_TAGS 96u
 #define LIM_RECORDS 96u
 #define LIM_MEMBERS 1536u
@@ -34,13 +36,15 @@ _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long
 /* The promoted LP64 ranks have adjacent signed/unsigned codes.
  * Narrow types keep their own storage and argument type. */
 enum { TY_INT=0,TY_UINT,TY_LONG,TY_ULONG,TY_LLONG,TY_ULLONG,TY_VOID,
-       TY_S8,TY_U8,TY_S16,TY_U16,TY_CHAR,TY_BOOL,TY_PCONST_CHAR,TY_PCONST_UCHAR,TY_PUCHAR,TY_PULONG, TY_FLOAT,TY_DOUBLE,TY_LDOUBLE, TY_ENUM=64, TY_DERIVED=128 };
+       TY_S8,TY_U8,TY_S16,TY_U16,TY_CHAR,TY_BOOL,TY_PCONST_CHAR,TY_PCONST_UCHAR,TY_PUCHAR,TY_PULONG,
+       TY_FLOAT,TY_DOUBLE,TY_LDOUBLE,TY_FLOAT_COMPLEX,TY_DOUBLE_COMPLEX,TY_LDOUBLE_COMPLEX,
+       TY_ENUM=64, TY_DERIVED=128 };
 enum { T_END=0,T_ID=256,T_NUMBER,T_INT,T_UNSIGNED,T_VOID,T_RETURN,T_IF,T_ELSE,T_WHILE,T_FOR,T_CONST,
        T_BREAK,T_CONTINUE,T_EXTERN,T_TYPEDEF,T_STRUCT,T_LOG_AND,T_LOG_OR,T_EQ,T_NE,T_LE,T_GE,T_SHL,T_SHR,T_INC,T_DEC,
        T_ADD_EQ,T_SUB_EQ,T_MUL_EQ,T_DIV_EQ,T_REM_EQ,T_AND_EQ,T_OR_EQ,T_XOR_EQ,T_SHL_EQ,T_SHR_EQ,T_ENUM,
        T_UNSIGNED_NUMBER,T_LONG,T_LONG_NUMBER,T_ULONG_NUMBER,T_LLONG_NUMBER,T_ULLONG_NUMBER,
        T_SIGNED,T_SHORT,T_CHAR,T_BOOL,T_STATIC,T_INLINE,T_SIZEOF,T_ALIGNOF,T_STATIC_ASSERT,T_U16_NUMBER,T_STRING,
-       T_STRING8,T_STRING16,T_STRING32,T_STRING_WIDE,T_VOLATILE,T_RESTRICT,T_ARROW,T_UNION,T_AUTO,T_REGISTER,T_ALIGNAS,T_THREAD_LOCAL,T_NORETURN,T_DO,T_SWITCH,T_CASE,T_DEFAULT,T_GOTO,T_GENERIC,T_FLOAT,T_DOUBLE,T_REAL_NUMBER,T_ELLIPSIS,T_VA_LIST };
+       T_STRING8,T_STRING16,T_STRING32,T_STRING_WIDE,T_VOLATILE,T_RESTRICT,T_ARROW,T_UNION,T_AUTO,T_REGISTER,T_ALIGNAS,T_THREAD_LOCAL,T_NORETURN,T_DO,T_SWITCH,T_CASE,T_DEFAULT,T_GOTO,T_GENERIC,T_FLOAT,T_DOUBLE,T_REAL_NUMBER,T_ELLIPSIS,T_VA_LIST,T_FUNC_NAME,T_COMPLEX,T_ATOMIC };
 /* One token row holds a full integer magnitude. Numeric spellings do
  * not use the name length. The high 16 value bits fit in the part of
  * the source offset beyond the 128 KiB input and two tag bits. IDs and
@@ -49,13 +53,15 @@ enum { WIDE_TYPES=TY_ULLONG-TY_LONG+1, T_FULL_INTEGER=1u<<15,
        TOKEN_SITE_BITS=18, TOKEN_SITE_MASK=(1u<<TOKEN_SITE_BITS)-1,
        TOKEN_VALUE_HIGH_BITS=32-TOKEN_SITE_BITS };
 typedef struct {U32 offset,value; U16 len,kind;} Tok;
-_Static_assert(sizeof(Tok)==12&&COZAIC_INPUT_CAP<=TOKEN_SITE_MASK&&(U32)T_VA_LIST<T_FULL_INTEGER&&TY_ULLONG<8,
+_Static_assert(sizeof(Tok)==12&&COZAIC_INPUT_CAP<=TOKEN_SITE_MASK&&(U32)T_ATOMIC<T_FULL_INTEGER&&TY_ULLONG<8,
                "numeric payload and source site fit the token");
 _Static_assert(T_ULLONG_NUMBER-T_LONG_NUMBER+1==WIDE_TYPES,"wide literal token types are contiguous");
 typedef struct {U32 n,cap; U8 *p;} Buf;
-static U8 source[COZAIC_INPUT_CAP+1], output[COZAIC_OUTPUT_CAP], code[LIM_CODE];
+static U8 source[COZAIC_INPUT_CAP+1], output[COZAIC_OUTPUT_CAP];
+CompileScratch cozaic_scratch;
 static Tok tok[LIM_TOKENS];
 static U32 pos,nt,nf,at_error,count_depth,source_len,const_context;
+static int hosted_language,complex_values,ucn_names;
 static const char *errmsg;
 static const char outside_token[]="character outside limited-C token grammar";
 static Buf compiled_code;
@@ -71,7 +77,6 @@ static void bytes(Buf *b,const U8 *x,U32 n){
     b->n+=copy;
     if(copy!=n)fail(0,"module exceeds output capacity");
 }
-static int letter(U32 x){return x=='_' || (x|32u)-'a'<=25u;}
 static int digit(U32 x){return x>='0'&&x<='9';}
 static int ws(U32 c){return c==' '||c=='\t'||c=='\r'||c=='\n'||c=='\v'||c=='\f';}
 static int same(U32 a,U32 an,U32 b,U32 bn){
@@ -134,10 +139,12 @@ static U32 word(const U8 *text,U32 n){
         KEYWORDS(6, WORD(return,T_RETURN); WORD(extern,T_EXTERN); WORD(struct,T_STRUCT);
                     WORD(double,T_DOUBLE); WORD(inline,T_INLINE); WORD(signed,T_SIGNED);
                     WORD(sizeof,T_SIZEOF); WORD(static,T_STATIC); WORD(switch,T_SWITCH))
-        KEYWORDS(7, WORD(typedef,T_TYPEDEF); WORD(default,T_DEFAULT); RESERVED(_Atomic))
+        KEYWORDS(7, WORD(typedef,T_TYPEDEF); WORD(default,T_DEFAULT); WORD(_Atomic,hosted_language?T_ATOMIC:T_END))
         KEYWORDS(8, WORD(unsigned,T_UNSIGNED); WORD(continue,T_CONTINUE);
                     WORD(register,T_REGISTER); WORD(restrict,T_RESTRICT); WORD(volatile,T_VOLATILE);
-                    WORD(_Alignas,T_ALIGNAS); WORD(_Alignof,T_ALIGNOF); RESERVED(_Complex); WORD(_Generic,T_GENERIC))
+                    WORD(_Alignas,T_ALIGNAS); WORD(_Alignof,T_ALIGNOF); WORD(_Complex,hosted_language?T_COMPLEX:T_END);
+                    WORD(_Generic,T_GENERIC);
+                    WORD(__func__,T_FUNC_NAME))
         KEYWORDS(9, WORD(_Noreturn,T_NORETURN))
         KEYWORDS(10, RESERVED(_Imaginary))
         KEYWORDS(13, WORD(_Thread_local,T_THREAD_LOCAL))
@@ -201,7 +208,10 @@ static inline int append_token(U32 a,U32 width,U32 kind,U32 value,U32 len){
 static U32 real_token(U32 start){
     RealSpelling spelling;
     const U32 end=real_spelling(start,&spelling);
-    return end&&append_token(start,spelling.bytes,T_REAL_NUMBER,spelling.type,spelling.bytes)?end:0;
+    if(end&&spelling.imaginary&&!hosted_language){fail(start,"invalid floating constant spelling");return 0;}
+    if(end&&spelling.imaginary)complex_values=1;
+    const U32 type=end?spelling.type+(spelling.imaginary?TY_FLOAT_COMPLEX-TY_FLOAT:0u):0;
+    return end&&append_token(start,spelling.bytes,T_REAL_NUMBER,type,spelling.bytes)?end:0;
 }
 static int full_integer(U32 kind){return (kind&T_FULL_INTEGER)!=0;}
 static U64 full_magnitude(const Tok *t){
@@ -216,14 +226,6 @@ static U32 integer_token_type(U32 kind){
     if(kind-T_LONG_NUMBER<WIDE_TYPES)return TY_LONG+kind-T_LONG_NUMBER;
     return full_integer(kind)?kind&7u:(U32)-1;
 }
-static U32 utf8_unit(U32 code,U32 *n){
-    if(code<0x80){*n=1;return code;}
-    if(code<0x800){*n=2;return (0xc0u|(code>>6))<<8|(0x80u|(code&63u));}
-    U32 tail=(0x80u|((code>>6)&63u))<<8|(0x80u|(code&63u));
-    if(code<0x10000){*n=3;return (0xe0u|(code>>12))<<16|tail;}
-    *n=4;
-    return (0xf0u|(code>>18))<<24|(0x80u|((code>>12)&63u))<<16|tail;
-}
 static const char *character_error(CharLiteral literal,U32 prefix){
     switch(literal.error){
     case CHAR_NO_UNIT:return "unterminated character";
@@ -231,45 +233,18 @@ static const char *character_error(CharLiteral literal,U32 prefix){
     case CHAR_EMPTY:return "invalid unescaped character";
     case CHAR_RAW_RANGE:return literal.unit<128?"invalid unescaped character":"expected one ASCII character";
     case CHAR_BAD_ESCAPE:return "unsupported character escape";
+    case CHAR_BAD_UNIVERSAL:return "invalid universal character in character constant";
     case CHAR_NO_HEX_DIGIT:return "hexadecimal character escape requires a digit";
     case CHAR_UNIT_OVERFLOW:return prefix?"character escape exceeds its code unit":"character escape exceeds one byte";
     default:return "expected one ASCII character";
     }
 }
 static U32 character_token(U32 start,U32 open,U32 prefix,U32 *cursor,U32 *kind){
-    const U32 max=!prefix?UINT8_MAX:prefix=='u'?UINT16_MAX:UINT32_MAX;
-    U32 a=open+1,count=0,value=0;
-    do{
-        U32 width=1,part;
-        if(a+1<source_len&&source[a]=='\\'&&(source[a+1]=='u'||source[a+1]=='U')){
-            if(!pp_ucn_size(source,a,source_len)){
-                fail(start,"invalid universal character in character constant");return 0;
-            }
-            part=pp_name_code(source,&a,source_len);
-            if((part<0xa0&&part!='$'&&part!='@'&&part!='`')||part-0xd800u<0x800u||part>0x10ffffu){
-                fail(start,"invalid universal character in character constant");return 0;
-            }
-            if(!prefix)part=utf8_unit(part,&width);
-            else if(part>max){fail(start,"character escape exceeds its code unit");return 0;}
-        }else{
-            const CharLiteral literal=read_char_unit(source,a,source_len,max,1,0x7f);
-            if(literal.error){fail(start,character_error(literal,prefix));return 0;}
-            part=literal.unit;a=literal.cursor;
-        }
-        /* GCC's target conventions retain the last code unit for a
-         * prefixed multicharacter constant and the low four UTF-8/byte
-         * units for an ordinary one. One ordinary byte is signed. */
-        value=prefix||width==4?part:(value<<(8u*width))|part;
-        count+=width;
-    }while(a<source_len&&source[a]!='\'');
-    if(a==source_len){fail(start,"expected one ASCII character");return 0;}
-    *cursor=a+1;
+    const CharLiteral literal=read_character(source,open+1u,source_len,prefix);
+    if(literal.error){fail(start,character_error(literal,prefix));return 0;}
+    *cursor=literal.cursor;
     *kind=prefix=='u'?T_U16_NUMBER:prefix=='U'?T_UNSIGNED_NUMBER:T_NUMBER;
-    if(!prefix&&count==1){
-        const CharByte byte={.bits=(uint8_t)value};
-        return (U32)byte.signed_value;
-    }
-    return value;
+    return literal.unit;
 }
 enum StringEncoding { STRING_BYTE, STRING_UTF8, STRING_UTF16, STRING_UTF32, STRING_WIDE };
 static int string_token(U32 kind){return kind-T_STRING<=STRING_WIDE;}
@@ -283,11 +258,17 @@ static U32 string_unit(U32 *at,U32 end,enum StringEncoding encoding,U32 *count){
     if(c!='\\'&&c&&c<128&&c!='\n'&&c!='\r'&&c!='"'){
         *at=a+1u;return c;
     }
-    if(a+1u<end&&c=='\\'&&(source[a+1]=='u'||source[a+1]=='U')){
-        if(!pp_ucn_size(source,a,end))return 0;
-        const U32 code=pp_name_code(source,&a,end);
-        if((code<0xa0&&code!='$'&&code!='@'&&code!='`')||
-           code-0xd800u<0x800u||code>0x10ffffu)return 0;
+    if(c>=128||(a+1u<end&&c=='\\'&&(source[a+1]=='u'||source[a+1]=='U'))){
+        U32 code;
+        if(c>=128){
+            const Utf8Character utf8=decode_utf8(source+a,end-a);
+            if(!utf8.width)return 0;
+            code=utf8.value;a+=utf8.width;
+        }else{
+            if(!pp_ucn_size(source,a,end))return 0;
+            code=pp_name_code(source,&a,end);
+            if(!universal_character(code))return 0;
+        }
         *at=a;
         if(encoding<=STRING_UTF8)return utf8_unit(code,count);
         if(encoding==STRING_UTF16&&code>=0x10000){
@@ -354,20 +335,65 @@ static U32 string_units(U32 first,U32 end,enum StringEncoding encoding){
     }
     return units;
 }
+static U32 finish_name_hash(U32 hash){return (hash^(hash>>16))|1u<<31;}
+__attribute__((noinline,cold)) static U32 encode_identifier(const U8 *p,U32 n,Buf *out,U32 *hash){
+    U32 length=0;
+    for(U32 i=0;i<n;){
+        U32 width;
+        const U32 code=utf8_unit(pp_name_code(p,&i,n),&width);
+        length+=width;
+        while((out||hash)&&width){
+            const U8 byte=(U8)(code>>(8u*--width));
+            if(out)put(out,byte);
+            if(hash)*hash=(*hash^byte)*16777619u;
+        }
+    }
+    return length;
+}
+__attribute__((noinline,cold)) static U32 extended_name(U32 a,U32 tail){
+    const U32 end=a==tail?name_end(source,a,source_len):name_tail(source,tail,source_len);
+    if(end==tail){fail(tail,outside_token);return end;}
+    if(!pp_valid_name(source+a,end-a)){fail(a,"invalid extended identifier");return end;}
+    U32 first=a;
+    while(first<end&&source[first]!='\\')++first;
+    U32 hash=0;
+    if(first<end){
+        ucn_names=1;
+        hash=2166136261u;
+        (void)encode_identifier(source+a,end-a,0,&hash);
+        hash=finish_name_hash(hash);
+    }
+    append_token(a,end-a,T_ID,hash,end-a);
+    return end;
+}
+__attribute__((noinline,cold)) static U32 comment_extension(U32 at){
+    const Utf8Character utf8=decode_utf8(source+at,source_len-at);
+    if(!utf8.width){fail(at,"non-ASCII source byte");return at+1u;}
+    return at+utf8.width;
+}
 static void lex(void){
-    U32 s=0;nt=0;
+    U32 s=0;nt=0;ucn_names=0;
     while(s<source_len&&!errmsg){
         const U32 a=s;U32 c=source[s++],k=c,v=0;
         if(ws(c))continue;
-        if(c=='/'&&source[s]=='/'){while(s<source_len&&source[s]!='\n'){if(source[s++]>=128)fail(s-1,"non-ASCII source byte");}continue;}
+        if(c=='/'&&source[s]=='/'){
+            while(s<source_len&&source[s]!='\n')if(source[s++]>=128)s=comment_extension(s-1u);
+            continue;
+        }
         if(c=='/'&&source[s]=='*'){
-            ++s;while(s<source_len&&!(source[s]=='*'&&source[s+1]=='/')){if(source[s++]>=128)fail(s-1,"non-ASCII source byte");}
+            ++s;while(s<source_len&&!(source[s]=='*'&&source[s+1]=='/'))
+                if(source[s++]>=128)s=comment_extension(s-1u);
             if(s==source_len){fail(a,"unterminated comment");break;}
             s+=2;continue;
         }
-        if(letter(c)){
-            while(letter(source[s])||digit(source[s]))++s;
-            if(source[s]=='"'&&literal_prefix(source+a,s-a,'"')){
+        const U32 head=source_class[c];
+        if(head==NAME_LETTER){
+            U32 tail=source_class[source[s]];
+            while(tail&(NAME_LETTER|NAME_DIGIT))tail=source_class[source[++s]];
+            if(__builtin_expect(tail==NAME_EXTENDED,0)){
+                s=extended_name(a,s);continue;
+            }
+            if(tail==NAME_SUFFIX&&source[s]=='"'&&literal_prefix(source+a,s-a,'"')){
                 const enum StringEncoding encoding=s==a+2?STRING_UTF8:c=='u'?STRING_UTF16:c=='U'?STRING_UTF32:STRING_WIDE;
                 const U32 end=string_end(s+1u,encoding,&v);
                 if(!end){fail(a,"unsupported or unterminated string literal");break;}
@@ -378,7 +404,7 @@ static void lex(void){
                 k=word(source+a,s-a);
                 if(k==T_END)fail(a,"C keyword outside the implemented grammar");
             }
-        }else if(digit(c)){
+        }else if(head==NAME_DIGIT){
             U64 bits;
             const U32 ty=integer_literal(a,&s,&bits);
             if(errmsg){
@@ -429,7 +455,9 @@ static void lex(void){
                     }else if(d=='.'&&source[s+1]=='.'){++s;k=T_ELLIPSIS;}
                     break;
                 case ';' :case ',' :case '~' : case '?':break;
-                default:fail(a,outside_token);break;
+                default:
+                    if(c>=128||c=='\\'){s=extended_name(a,a);continue;}
+                    fail(a,outside_token);break;
             }
             if(k!=c){
                 ++s;if((k==T_SHL||k==T_SHR)&&source[s]=='='){++s;k=k==T_SHL?T_SHL_EQ:T_SHR_EQ;}
@@ -464,15 +492,25 @@ static Record records[LIM_RECORDS];
 static Member members[LIM_MEMBERS];
 static U32 nrecords,nmembers,va_record;
 static TypeAlias aliases[LIM_TYPE_ALIASES];
-typedef struct { U32 name,type; } Tag;
+typedef struct { U32 name,type,parameters; } Tag;
 static Tag tags[LIM_TAGS];
+/* A parameter scope ends with its declarator, or with the body when
+ * that declarator belongs to a definition. Token order remains valid
+ * in the second pass after all file declarations have been parsed. */
+enum { PARAMETER_RANGES=LIM_TAGS+LIM_FILE_ENUMERATORS+1u };
+typedef struct { U16 begin,end; } ParameterRange;
+static ParameterRange parameter_ranges[PARAMETER_RANGES];
+static U32 nparameter_ranges;
+static int in_parameter_scope(U32 scope,U32 use){
+    return !scope||(use>=parameter_ranges[scope].begin&&use<parameter_ranges[scope].end);
+}
 static U32 naliases,ntags,nenum_types;
 static U8 enum_rep[LIM_ENUM_TYPES];
 _Static_assert(TY_ENUM+LIM_ENUM_TYPES==TY_DERIVED,"enum identities fit the type code");
 #define NO_TYPE ((U32)-1)
 #define TYPE_KEYWORD ((U32)-2)
-enum { QUAL_CONST=1u<<13, QUAL_VOLATILE=1u<<14, QUAL_RESTRICT=1u<<15,
-       QUALIFIERS=QUAL_CONST|QUAL_VOLATILE|QUAL_RESTRICT };
+enum { QUAL_ATOMIC=1u<<12, QUAL_CONST=1u<<13, QUAL_VOLATILE=1u<<14, QUAL_RESTRICT=1u<<15,
+       QUALIFIERS=QUAL_ATOMIC|QUAL_CONST|QUAL_VOLATILE|QUAL_RESTRICT };
 static U32 unqualified(U32 type){return type&~QUALIFIERS;}
 static int narrow_integer(U32 ty){return ty-TY_S8<=TY_BOOL-TY_S8;}
 static int enum_type(U32 ty){return ty-TY_ENUM<LIM_ENUM_TYPES;}
@@ -518,12 +556,19 @@ static U32 nderived,nsignatures;
 static int agg(U32 type){return type-RECORD_BASE<LIM_RECORDS;}
 static int word_pair(U32 type){return agg(type)&&(records[type-RECORD_BASE].flags&RECORD_WORD_PAIR);}
 /* This describes expression values, not the ABI memory class. */
-static int record_by_address(U32 type){return agg(type)&&!word_pair(type);}
 static int floating_type(U32 type){return type-TY_FLOAT<=TY_LDOUBLE-TY_FLOAT;}
-static int floating_operands(U32 a,U32 b){
-    return (a|b)>=TY_FLOAT&&(floating_type(a)||floating_type(b));
+static int complex_type(U32 type){return type-TY_FLOAT_COMPLEX<=TY_LDOUBLE_COMPLEX-TY_FLOAT_COMPLEX;}
+static int floating_or_complex(U32 type){return type-TY_FLOAT<=TY_LDOUBLE_COMPLEX-TY_FLOAT;}
+static U32 complex_component(U32 type){return type-(TY_FLOAT_COMPLEX-TY_FLOAT);}
+static int composite_value(U32 type){return complex_type(type)||(agg(type)&&!word_pair(type));}
+static U32 default_argument_type(U32 type){
+    if(type==TY_FLOAT)return TY_DOUBLE;
+    return value_integer(type)?promote(type):type;
 }
-static int needs_abi_plan(U32 type){return floating_type(type)||record_by_address(type);}
+static int floating_operands(U32 a,U32 b){
+    return (a|b)>=TY_FLOAT&&(floating_or_complex(a)||floating_or_complex(b));
+}
+static int needs_abi_plan(U32 type){return floating_or_complex(type)||(agg(type)&&!word_pair(type));}
 static int complete_record(U32 type,U32 use){
     return records[type-RECORD_BASE].complete_at<=use;
 }
@@ -683,6 +728,7 @@ static U32 object_bytes(U32 type){
     if(ty<=TY_ULLONG)return 4u<<(ty>=TY_LONG);
     if(narrow_integer(ty))return ty==TY_S16||ty==TY_U16?2u:1u;
     if(floating_type(ty))return 4u<<(ty-TY_FLOAT);
+    if(complex_type(ty))return 8u<<(ty-TY_FLOAT_COMPLEX);
     return 4u<<(word_pair(ty)||pointer_type(ty));
 }
 static U64 object_size(U32 ty){
@@ -696,8 +742,8 @@ static U64 object_size(U32 ty){
 }
 static U32 object_alignment(U32 ty){
     ty=unqualified(ty);
-    if(ty<TY_DERIVED)return object_bytes(ty);
     while(array_type(ty))ty=unqualified(pointed_type(ty));
+    if(complex_type(ty))return object_bytes(complex_component(ty));
     return agg(ty)?records[ty-RECORD_BASE].alignment:object_bytes(ty);
 }
 #include "x86-64/sysv-carriers.inc"
@@ -710,7 +756,23 @@ static U64 integer_bits(U64 value,U32 ty){
     const U64 low=value&mask;
     return low|(!unsigned_integer(ty)&&(low&sign)?~mask:0ull);
 }
-static int names(U32 a,U32 b){return same(tok[a].offset,tok[a].len,tok[b].offset,tok[b].len);}
+__attribute__((noinline,cold)) static int same_extended_name(const Tok *a,const Tok *b){
+    return pp_same_name(source+a->offset,a->len,source+b->offset,b->len);
+}
+static int names(U32 a,U32 b){
+    const Tok *left=tok+a,*right=tok+b;
+    return same(left->offset,left->len,right->offset,right->len)||
+           (__builtin_expect(ucn_names,0)&&same_extended_name(left,right));
+}
+static U32 identifier_length(U32 name){
+    const Tok *t=tok+name;
+    return __builtin_expect(ucn_names,0)?encode_identifier(source+t->offset,t->len,0,0):t->len;
+}
+static void write_identifier(Buf *b,U32 name){
+    const Tok *t=tok+name;
+    if(__builtin_expect(ucn_names,0))encode_identifier(source+t->offset,t->len,b,0);
+    else bytes(b,source+t->offset,t->len);
+}
 /* Small scopes use their existing scan. Populated scopes share the
  * identifier's cached hash from the otherwise unused token value.
  * See test/perf/preprocessing.md for the paired lookup benchmarks. */
@@ -724,7 +786,7 @@ static U32 name_hash(U32 name){
     U32 h=2166136261u;
     const U32 end=t->offset+t->len;
     for(U32 i=t->offset;i<end;i++)h=(h^source[i])*16777619u;
-    return t->value=(h^(h>>16))|1u<<31;
+    return t->value=finish_name_hash(h);
 }
 static int main_name(U32 name){
     return tok[name].len==4&&word_equal(source+tok[name].offset,"main",4);
@@ -732,27 +794,19 @@ static int main_name(U32 name){
 static U32 tag_type(U32 use){
     for(U32 i=ntags;i;--i){
         const U32 tag=tags[i-1].name;
-        if(tag<use&&names(use,tag))return tags[i-1].type;
+        if(tag<use&&in_parameter_scope(tags[i-1].parameters,use)&&names(use,tag))return tags[i-1].type;
     }
     return NO_TYPE;
 }
-static U32 alias_type(U32 use){
-    /* Bodies are parsed after file declarations. Token order, not
-     * existence in the finished table, determines visibility. */
-    for(U32 i=naliases;i>0;--i){
-        const TypeAlias *a=&aliases[i-1];
-        if(a->name<use&&names(use,a->name))return a->type;
-    }
-    return NO_TYPE;
-}
+static U32 alias_type(U32 use);
 static int scalar_head(U32 k){
-    return k==T_INT||k==T_UNSIGNED||k==T_LONG||k==T_SIGNED||k==T_SHORT||k==T_CHAR||k==T_BOOL||k==T_FLOAT||k==T_DOUBLE;
+    return k==T_INT||k==T_UNSIGNED||k==T_LONG||k==T_SIGNED||k==T_SHORT||k==T_CHAR||k==T_BOOL||k==T_FLOAT||k==T_DOUBLE||k==T_COMPLEX;
 }
 /* Type specifiers are order independent. Only long may appear twice;
  * signedness and int can accompany the permitted width specifiers. */
 static U32 type_qualifier(U32 kind){
     return kind==T_CONST?QUAL_CONST:kind==T_VOLATILE?QUAL_VOLATILE:
-           kind==T_RESTRICT?QUAL_RESTRICT:0;
+           kind==T_RESTRICT?QUAL_RESTRICT:kind==T_ATOMIC?QUAL_ATOMIC:0;
 }
 static U32 take_qualifiers(void){
     U32 qualifiers=0,flag;
@@ -786,17 +840,18 @@ static int take_declaration_attribute(Build *x,DeclarationSpecifiers *spec,U32 k
     return 1;
 }
 static U32 declaration_qualifiers(Build *x,DeclarationSpecifiers *spec){
-    if(!spec)return take_qualifiers();
     U32 qualifiers=0;
     while(!errmsg){
         const U32 kind=cur(),flag=type_qualifier(kind);
+        if(kind==T_ATOMIC&&tok[pos+1u].kind=='(')break;
         if(flag){qualifiers|=flag;++pos;}
         else if(!take_declaration_attribute(x,spec,kind))break;
     }
     return qualifiers;
 }
 static U32 scalar_type(Build *x,U32 *qualified,DeclarationSpecifiers *attributes){
-    enum { SPEC_INT=1,SPEC_SHORT=2,SPEC_CHAR=4,SPEC_BOOL=8,SPEC_SIGNED=16,SPEC_UNSIGNED=32,SPEC_FLOAT=64,SPEC_DOUBLE=128 };
+    enum { SPEC_INT=1,SPEC_SHORT=2,SPEC_CHAR=4,SPEC_BOOL=8,SPEC_SIGNED=16,SPEC_UNSIGNED=32,
+           SPEC_FLOAT=64,SPEC_DOUBLE=128,SPEC_COMPLEX=256 };
     const U32 start=pos;
     const U32 next=tok[start+1u].kind;
     if(!scalar_head(next)&&!type_qualifier(next)&&(!attributes||!declaration_attribute(next))){
@@ -809,6 +864,7 @@ static U32 scalar_type(Build *x,U32 *qualified,DeclarationSpecifiers *attributes
         case T_SHORT:return TY_S16;
         case T_FLOAT:return TY_FLOAT;
         case T_DOUBLE:return TY_DOUBLE;
+        case T_COMPLEX:fail(tok[start].offset,"_Complex requires a real floating type");return TY_INT;
         default:return TY_BOOL; /* scalar_head bounds this call. */
         }
     }
@@ -824,16 +880,19 @@ static U32 scalar_type(Build *x,U32 *qualified,DeclarationSpecifiers *attributes
         if(k==T_LONG&&++longs<=2)continue;
         const U32 bit=k==T_INT?SPEC_INT:k==T_SHORT?SPEC_SHORT:k==T_CHAR?SPEC_CHAR:
                       k==T_BOOL?SPEC_BOOL:k==T_SIGNED?SPEC_SIGNED:k==T_UNSIGNED?SPEC_UNSIGNED:
-                      k==T_FLOAT?SPEC_FLOAT:k==T_DOUBLE?SPEC_DOUBLE:0;
+                      k==T_FLOAT?SPEC_FLOAT:k==T_DOUBLE?SPEC_DOUBLE:k==T_COMPLEX?SPEC_COMPLEX:0;
         if(!bit||(spec&bit)){fail(tok[site].offset,"repeated integer type specifier");return TY_INT;}
         spec|=bit;
     }
-    if(spec==SPEC_FLOAT&&!longs)return TY_FLOAT;
-    if(spec==SPEC_DOUBLE&&longs<2)return longs?TY_LDOUBLE:TY_DOUBLE;
+    const U32 domain=(spec&SPEC_COMPLEX)?TY_FLOAT_COMPLEX-TY_FLOAT:0u;
+    if(domain)complex_values=1;
+    spec&=~SPEC_COMPLEX;
+    if(spec==SPEC_FLOAT&&!longs)return TY_FLOAT+domain;
+    if(spec==SPEC_DOUBLE&&longs<2)return (longs?TY_LDOUBLE:TY_DOUBLE)+domain;
     const U32 sign=spec&(SPEC_SIGNED|SPEC_UNSIGNED);
     const U32 uns=(spec&SPEC_UNSIGNED)!=0;
     const U32 width=spec&(SPEC_SHORT|SPEC_CHAR|SPEC_BOOL);
-    if(!(spec&(SPEC_FLOAT|SPEC_DOUBLE))&&sign!=(SPEC_SIGNED|SPEC_UNSIGNED)){
+    if(!domain&&!(spec&(SPEC_FLOAT|SPEC_DOUBLE))&&sign!=(SPEC_SIGNED|SPEC_UNSIGNED)){
         if(width==SPEC_BOOL&&!longs&&spec==SPEC_BOOL)return TY_BOOL;
         if(width==SPEC_CHAR&&!longs&&!(spec&SPEC_INT))return sign?TY_S8+uns:TY_CHAR;
         if(width==SPEC_SHORT&&!longs)return TY_S16+uns;
@@ -846,6 +905,7 @@ static const char narrow_main[]="narrow integer types are outside the main entry
 static const char narrow_visible[]="narrow integer transport requires a visible function declaration";
 static U32 enum_specifier(Build *x);
 static U32 record_specifier(Build *x);
+static U32 type_name(Build *x,U32 hint);
 static void static_assertion(Build *x);
 static int integer_constant_expression(Build *x,U64 *value,U32 *type,const char *required);
 static U32 visible_alias(Build *x,U32 use);
@@ -878,6 +938,13 @@ static U32 declaration_specifiers(Build *x,U32 hint,DeclarationSpecifiers *spec)
     if(type==TYPE_KEYWORD){
         const U32 k=cur();
         if(scalar_head(k))type=scalar_type(x,&qualifiers,spec);
+        else if(take(T_ATOMIC)){
+            need('(',"expected ( after _Atomic");
+            type=type_name(x,NO_TYPE);
+            need(')',"expected ) after atomic type");
+            if(type&QUALIFIERS)fail(tok[start].offset,"_Atomic type specifier requires an unqualified type");
+            qualifiers|=QUAL_ATOMIC;
+        }
         else if(take(T_VOID))type=TY_VOID;
         else if(take(T_VA_LIST))type=va_list_type();
         else if(k==T_ENUM){
@@ -892,57 +959,105 @@ static U32 declaration_specifiers(Build *x,U32 hint,DeclarationSpecifiers *spec)
         fail(tok[pos].offset,"expected int, unsigned int, or declared type name");return TY_INT;
     }
     qualifiers|=declaration_qualifiers(x,spec);
+    if((qualifiers&QUAL_ATOMIC)&&(unqualified(type)==TY_VOID||array_type(unqualified(type))||function_type(unqualified(type))))
+        fail(tok[start].offset,"_Atomic requires a non-array object type");
     return qualify(type,qualifiers&~QUAL_RESTRICT)|(qualifiers&QUAL_RESTRICT);
 }
 static U32 declaration_type(Build *x,U32 hint){return declaration_specifiers(x,hint,0);}
 
-enum { DECL_POINTER, DECL_ARRAY, DECL_FUNCTION };
-enum { DECL_CAP=96, DECL_PARAM_CAP=512, DECLARATOR_DEPTH=96, AGGREGATE_DEPTH=48 };
+enum { DECL_POINTER, DECL_ARRAY, DECL_FUNCTION, DECL_IDENTIFIER_FUNCTION };
+enum { DECL_CAP=96, DECL_PARAM_CAP=512, DECLARATOR_DEPTH=96, RECORD_DEPTH=64, AGGREGATE_DEPTH=48 };
 enum { DECL_ARRAY_STATIC=1u };
 typedef struct { U64 extent; U16 kind,detail,qualifiers,count; } DeclPart;
 typedef struct { U32 type,name; int register_object; } DeclParameter;
+typedef struct { DeclParameter params[LIM_ARGS]; U32 identifiers,scope,begin; } DeclFormals;
 typedef struct ParameterScope {
     struct ParameterScope *outer;
     DeclParameter params[LIM_ARGS];
-    U32 count;
+    U32 count,begin,first_enum,range;
 } ParameterScope;
 static ParameterScope *parameter_scope;
+static U32 parameter_range(void){
+    if(!parameter_scope)return 0;
+    if(!parameter_scope->range){
+        if(nparameter_ranges+1u==PARAMETER_RANGES){
+            fail(tok[pos].offset,"too many parameter type scopes");return 0;
+        }
+        parameter_scope->range=++nparameter_ranges;
+        parameter_ranges[nparameter_ranges]=(ParameterRange){(U16)parameter_scope->begin,(U16)LIM_TOKENS};
+    }
+    return parameter_scope->range;
+}
+static U32 parameter_tag_scope(void){
+    return parameter_scope?(parameter_scope->range?parameter_scope->range:NO_TYPE):0;
+}
+typedef struct { U32 bits; U16 name,scope; } ParameterEnumerator;
+static ParameterEnumerator parameter_enums[LIM_FILE_ENUMERATORS];
+static U32 nparameter_enums;
+static int parameter_enum_value(U32 use,U32 *bits){
+    for(U32 i=nparameter_enums;i;){
+        const ParameterEnumerator *entry=parameter_enums+--i;
+        if(entry->name<use&&in_parameter_scope(entry->scope,use)&&names(entry->name,use)){
+            if(bits)*bits=entry->bits;
+            return 1;
+        }
+    }
+    return 0;
+}
 static int array_bound(Build *x,U64 *extent,U32 *node);
 static U32 variable_array_type(Build *x,U32 element,U64 extent,U32 node,U32 site);
 static DeclPart decl_parts[DECL_CAP];
 static DeclParameter decl_parameters[DECL_PARAM_CAP];
 static U32 ndecl_parts,ndecl_parameters,decl_depth;
 enum NameRequirement { DECL_ABSTRACT, DECL_PARAMETER, DECL_NEEDS_NAME };
-static U32 declarator(Build*,U32,enum NameRequirement,U32*,DeclParameter*);
+static U32 declarator(Build*,U32,enum NameRequirement,U32*,DeclFormals*);
 static void declarator_part(DeclPart part){
     if(ndecl_parts==DECL_CAP)fail(tok[pos].offset,"declarator is too complex");
     else decl_parts[ndecl_parts++]=part;
 }
+static U32 parameter_type(Build *x,DeclarationSpecifiers *spec){
+    const U32 base=declaration_specifiers(x,NO_TYPE,spec);
+    if((spec->storage&&spec->storage!=T_REGISTER)||spec->aligned||spec->inline_specifier||spec->noreturn_specifier||spec->thread_storage)
+        fail(tok[pos].offset,"invalid parameter declaration specifier");
+    return base;
+}
+static DeclParameter parameter_declarator(Build *x,U32 base,int register_object){
+    U32 name=0;
+    U32 type=declarator(x,base,DECL_PARAMETER,&name,0);
+    if(unqualified(type)==TY_VOID)fail(tok[pos].offset,"parameter requires an object type");
+    else if(function_type(unqualified(type)))type=pointer_to(type);
+    else if(array_type(unqualified(type)))type=pointer_to(pointed_type(unqualified(type)));
+    return (DeclParameter){type,name,register_object};
+}
 static void declarator_parameters(Build *x){
     ParameterScope scope;
     scope.outer=parameter_scope;scope.count=0;
+    scope.begin=pos;scope.first_enum=nparameter_enums;scope.range=0;
     parameter_scope=&scope;
+    const int identifiers=cur()==T_ID&&visible_alias(x,pos)==NO_TYPE;
     U32 style=cur()==')'?SIG_UNPROTOTYPED:SIG_PROTOTYPE;
     if(cur()==T_VOID&&tok[pos+1].kind==')')++pos;
     else if(style==SIG_PROTOTYPE)do{
-        if(scope.count&&take(T_ELLIPSIS)){style=SIG_VARIADIC;break;}
+        if(!identifiers&&scope.count&&take(T_ELLIPSIS)){style=SIG_VARIADIC;break;}
         if(scope.count==LIM_ARGS){fail(tok[pos].offset,"too many parameters");break;}
-        U32 name=0;
-        DeclarationSpecifiers spec={0};
-        const U32 base=declaration_specifiers(x,NO_TYPE,&spec);
-        if((spec.storage&&spec.storage!=T_REGISTER)||spec.aligned||spec.inline_specifier||spec.noreturn_specifier||spec.thread_storage)
-            fail(tok[pos].offset,"invalid parameter declaration specifier");
-        U32 type=declarator(x,base,DECL_PARAMETER,&name,0);
-        if(unqualified(type)==TY_VOID)fail(tok[pos].offset,"parameter requires an object type");
-        else if(function_type(unqualified(type)))type=pointer_to(type);
-        else if(array_type(unqualified(type)))type=pointer_to(pointed_type(unqualified(type)));
+        DeclParameter param;
+        if(identifiers){
+            if(cur()!=T_ID){fail(tok[pos].offset,"expected parameter identifier");break;}
+            param=(DeclParameter){.name=pos++,.type=NO_TYPE};
+        }else{
+            DeclarationSpecifiers spec={0};
+            const U32 base=parameter_type(x,&spec);
+            param=parameter_declarator(x,base,spec.storage==T_REGISTER);
+        }
+        const U32 name=param.name;
         for(U32 i=0;!errmsg&&name&&i<scope.count;i++)
             if(scope.params[i].name&&names(name,scope.params[i].name))
                 fail(tok[name].offset,"duplicate parameter name");
-        scope.params[scope.count++]=(DeclParameter){type,name,spec.storage==T_REGISTER};
+        scope.params[scope.count++]=param;
     }while(!errmsg&&take(','));
     parameter_scope=scope.outer;
     need(')',"expected closing parenthesis");
+    if(scope.range)parameter_ranges[scope.range].end=(U16)pos;
     if(errmsg)return;
     const U32 count=scope.count;
     if(count>DECL_PARAM_CAP-ndecl_parameters){
@@ -950,7 +1065,8 @@ static void declarator_parameters(Build *x){
     }
     U32 first=ndecl_parameters;
     for(U32 i=0;i<count;i++)decl_parameters[ndecl_parameters++]=scope.params[i];
-    declarator_part((DeclPart){.kind=DECL_FUNCTION,.detail=(U16)first,
+    declarator_part((DeclPart){.kind=identifiers?DECL_IDENTIFIER_FUNCTION:DECL_FUNCTION,.detail=(U16)first,
+                               .extent=(scope.begin<<16)|scope.range,
                                .count=(U16)count,.qualifiers=(U16)style});
 }
 static void declarator_shape(Build *x,enum NameRequirement requirement,U32 *name){
@@ -998,7 +1114,7 @@ static void declarator_shape(Build *x,enum NameRequirement requirement,U32 *name
     }
     --decl_depth;
 }
-static U32 declarator(Build *x,U32 base,enum NameRequirement requirement,U32 *name,DeclParameter *formals){
+static U32 declarator(Build *x,U32 base,enum NameRequirement requirement,U32 *name,DeclFormals *formals){
     const U32 k=cur();
     /* A plain name or an omitted formal has no declarator operations.
      * Skip the scratch stack for the common scalar declaration. */
@@ -1052,10 +1168,23 @@ static U32 declarator(Build *x,U32 base,enum NameRequirement requirement,U32 *na
             if(array_type(plain)||function_type(plain)){
                 fail(tok[pos].offset,"function cannot return an array or function");break;
             }
+            if(formals&&i==part_start){
+                formals->scope=(U16)part->extent;
+                formals->begin=(U32)(part->extent>>16);
+            }
+            if(part->kind==DECL_IDENTIFIER_FUNCTION){
+                if(!formals||i!=part_start){
+                    fail(tok[pos].offset,"identifier lists require a function definition");break;
+                }
+                formals->identifiers=part->count;
+                for(U32 j=0;j<part->count;j++)formals->params[j]=decl_parameters[part->detail+j];
+                type=signature_type(plain,0,0,SIG_UNPROTOTYPED);
+                continue;
+            }
             U32 params[part->count?part->count:1u];
             for(U32 j=0;j<part->count;j++){
                 const DeclParameter *p=decl_parameters+part->detail+j;
-                if(formals&&i==part_start)formals[j]=*p;
+                if(formals&&i==part_start)formals->params[j]=*p;
                 params[j]=unqualified(p->type);
             }
             type=signature_type(plain,params,part->count,part->qualifiers);
@@ -1100,9 +1229,9 @@ static int validate_alignment(U32 type,U32 requested,U32 site){
 }
 
 enum { FN_DECL_ONLY, FN_PUBLIC_DEF, FN_LOCAL_DEF, FN_INLINE_DEF };
-enum { OBJECT_REGISTER=1u<<16, FORMAL_REGISTER=1u<<12 };
+enum { OBJECT_REGISTER=1u<<16, FORMAL_REGISTER=1u<<11 };
 typedef struct { U16 name,type; } Formal;
-_Static_assert(RECORD_BASE+LIM_RECORDS<FORMAL_REGISTER&&(unsigned)FORMAL_REGISTER<QUAL_CONST&&
+_Static_assert(RECORD_BASE+LIM_RECORDS<FORMAL_REGISTER&&(unsigned)FORMAL_REGISTER<QUAL_ATOMIC&&
                LIM_TOKENS<=UINT16_MAX,"qualified formal and its name fit halfwords");
 /* Every named formal consumes distinct type, name and delimiter tokens.
  * Keep one compact row per actual definition parameter, not per slot. */
@@ -1113,22 +1242,25 @@ static U32 formal_object(const Formal *formal){
     return (bits&~FORMAL_REGISTER)|(bits&FORMAL_REGISTER?OBJECT_REGISTER:0);
 }
 typedef struct {
-    U32 name,nparam,first_param,ty,begin,end,definition;
-    U32 start,code_end,used,signature,first_file_decl,first_prototype,unprototyped;
-    U32 declarator_at,result_base;
-    int internal;
-    U8 inline_declared,external_definition;
+    U32 start,code_end;
+    U16 name,first_param,ty,begin,end,signature,first_file_decl,first_prototype,unprototyped;
+    U16 declarator_at,result_base,entry_signature,formal_scope;
+    U8 nparam,definition,used,internal,inline_declared,external_definition;
 } Fn;
+_Static_assert(sizeof(Fn)==40&&LIM_ARGS<=UINT8_MAX&&LIM_TOKENS<=UINT16_MAX,
+               "source-side function fields fit the compact symbol row");
 static Fn fn[LIM_FN];
 static U32 function_limit=ORDINARY_FN;
 enum { DATA_DECLARED, DATA_TENTATIVE, DATA_DEFINED, DATA_LOCAL_ZERO, DATA_LOCAL_VALUE };
 typedef struct {
     U64 value;
-    U32 name,ty,offset,qualifiers,payload;
-    U16 first_ref,ref_count,previous_type,alignment;
-    U8 defined,used,block_only,thread_storage;
+    U32 offset,payload;
+    U16 name,ty,qualifiers,first_ref,ref_count,previous_type,alignment;
+    U8 defined:3,used:1,block_only:1,thread_storage:1;
 } Data;
+_Static_assert(sizeof(Data)==32,"object names, type identities and flags fit compact rows");
 static Data data[LIM_DATA];
+static U32 data_limit=ORDINARY_DATA;
 static U32 nd,nblock_static;
 enum { DATA_TYPE_CHANGES_CAP=1024 };
 typedef struct { U32 at; U16 previous,type; } DataTypeChange;
@@ -1183,6 +1315,7 @@ static U32 enum_slot(U32 name,const Enumerator **found){
     }
 }
 static int enum_value(U32 name,U32 *bits){
+    if(nparameter_enums&&parameter_enum_value(name,bits))return 1;
     if(!nenum)return 0;
     const Enumerator *e;
     enum_slot(name,&e);
@@ -1201,15 +1334,18 @@ static U32 usual_integer_type(U32 a,U32 b){
 }
 /* File-scope function and object names use the same bounded index.
  * The dense name row also permits symbols with no file-scope name. */
-enum { SYMBOL_NAME_CAP=LIM_FN>LIM_DATA?LIM_FN:LIM_DATA, SYMBOL_BUCKETS=1024 };
-_Static_assert((U32)SYMBOL_NAME_CAP<SYMBOL_BUCKETS&&LIM_TOKENS<=UINT16_MAX,
+enum { SYMBOL_NAME_CAP=LIM_FN>LIM_DATA?LIM_FN:LIM_DATA, SYMBOL_BUCKETS=8192 };
+_Static_assert((U32)SYMBOL_NAME_CAP*2u<=SYMBOL_BUCKETS&&LIM_TOKENS<=UINT16_MAX&&LIM_DATA<UINT16_MAX,
                "one-based symbol and compact token indices");
 typedef struct {
     U16 tokens[SYMBOL_NAME_CAP];
     U16 symbols[SYMBOL_NAME_CAP],buckets[SYMBOL_BUCKETS];
     U32 count,bucket_mask;
 } SymbolNames;
-static SymbolNames function_names,data_names;
+static SymbolNames function_names,data_names,alias_names;
+enum { DATA_NAME_CACHE=256 };
+typedef struct { U32 first,last; U16 slot,length; } DataName;
+static DataName recent_data[DATA_NAME_CACHE];
 static U32 symbol_bucket(const SymbolNames *index,U32 name){
     const U32 hash=name_hash(name);
     U32 slot=hash&index->bucket_mask;
@@ -1235,15 +1371,45 @@ static void index_symbol(SymbolNames *index,U32 symbol,U32 name){
     index->symbols[row]=(U16)symbol;
     if(index->count<NAME_INDEX_MIN)return;
     U32 first=row;
-    if(index->count==NAME_INDEX_MIN){
-        for(U32 i=0;i<=index->bucket_mask;i++)index->buckets[i]=0;
+    const U32 buckets=index->bucket_mask+1u;
+    if(index->count==NAME_INDEX_MIN||index->count>buckets/2u){
+        if(index->count>buckets/2u)index->bucket_mask=2u*buckets-1u;
+        __builtin_memset(index->buckets,0,(index->bucket_mask+1u)*sizeof *index->buckets);
         first=0;
     }
-    for(U32 i=first;i<=row;i++)
-        index->buckets[symbol_bucket(index,index->tokens[i])]=(U16)(i+1u);
+    for(U32 i=first;i<=row;i++){
+        U32 slot=name_hash(index->tokens[i])&index->bucket_mask;
+        while(index->buckets[slot])slot=(slot+1u)&index->bucket_mask;
+        index->buckets[slot]=(U16)(i+1u);
+    }
 }
 static int findfn(U32 name){return find_symbol(&function_names,name);}
 static int finddata(U32 name){return find_symbol(&data_names,name);}
+static U32 alias_type(U32 use){
+    if(!naliases)return NO_TYPE;
+    /* Bodies are parsed after file declarations. Preserve visibility at
+     * the original token even though the finished index is searchable. */
+    const int index=find_symbol(&alias_names,use);
+    return index>=0&&aliases[index].name<use?aliases[index].type:NO_TYPE;
+}
+static int find_data_reference(U32 name){
+    const Tok *t=tok+name;
+    if(data_names.count<NAME_INDEX_MIN||t->len-4u>4u)return finddata(name);
+    /* Repeated external references avoid hashing the same spelling.
+     * These two bounded reads cover the entire 4- to 8-byte spelling.
+     * The caller resolves visibility. See test/perf/elf.md. */
+    const U8 *p=source+t->offset;
+    U32 first,last;
+    __builtin_memcpy(&first,p,4);
+    __builtin_memcpy(&last,p+t->len-4u,4);
+    const U32 mixed=(first^(last>>16|last<<16))*0x9e3779b1u;
+    DataName *entry=recent_data+(mixed>>24);
+    if(entry->slot&&entry->length==t->len&&entry->first==first&&entry->last==last)
+        return (int)entry->slot-1;
+    const int slot=finddata(name);
+    if(slot>=0)*entry=(DataName){first,last,(U16)(slot+1),t->len};
+    return slot;
+}
 enum { STATIC_VALUES_CAP=160*1024 };
 static U8 static_values[STATIC_VALUES_CAP];
 static void static_initializer(Build *x,Data *d);
@@ -1259,12 +1425,12 @@ static void data_decl(U32 name,U32 qualified,U32 alignment,int ext,int local,U8 
     }
     if(alias_type(name)!=NO_TYPE){fail(tok[name].offset,"typedef conflicts with an ordinary declaration");return;}
     if(enum_value(name,0)){fail(tok[name].offset,"enumerator conflicts with an ordinary declaration");return;}
-    if(!(value_integer(ty)||floating_type(ty)||pointer_type(ty)||array_type(ty)||agg(ty))||findfn(name)>=0){
+    if(!(value_integer(ty)||floating_or_complex(ty)||pointer_type(ty)||array_type(ty)||agg(ty))||findfn(name)>=0){
         fail(tok[name].offset,"global data requires a supported object type");return;
     }
     int prior=finddata(name);
     if(prior<0){
-        if(nd>=LIM_DATA){fail(tok[name].offset,"too many global data symbols");return;}
+        if(nd>=data_limit){fail(tok[name].offset,"too many global data symbols");return;}
         prior=(int)nd++;
         index_symbol(&data_names,(U32)prior,name);
         data[prior]=(Data){.name=name,.ty=ty,.qualifiers=qualifiers,.payload=NO_TYPE,
@@ -1310,6 +1476,7 @@ static void bind_alias(U32 name,U32 ty){
         fail(tok[name].offset,"typedef conflicts with an ordinary declaration");return;
     }
     if(naliases==LIM_TYPE_ALIASES){fail(tok[name].offset,"too many typedef names");return;}
+    index_symbol(&alias_names,naliases,name);
     aliases[naliases++]=(TypeAlias){name,ty};
 }
 static void declare_typedef(U32 base){
@@ -1320,6 +1487,41 @@ static void declare_typedef(U32 base){
         bind_alias(name,ty);
     }while(!errmsg&&take(','));
     need(';',"expected ; after typedef");
+}
+/* Resolve declarations in source order so an array bound can use an
+ * earlier declaration, even when argument order is different. */
+static void identifier_parameters(Build *x,DeclFormals *formals_out){
+    ParameterScope scope;
+    scope.outer=parameter_scope;scope.count=0;
+    scope.begin=formals_out->begin;scope.first_enum=nparameter_enums;scope.range=formals_out->scope;
+    if(scope.range)parameter_ranges[scope.range].end=(U16)LIM_TOKENS;
+    parameter_scope=&scope;
+    while(cur()!='{'&&!errmsg){
+        DeclarationSpecifiers spec={0};
+        const U32 base=parameter_type(x,&spec);
+        do{
+            const DeclParameter param=parameter_declarator(x,base,spec.storage==T_REGISTER);
+            if(errmsg)break;
+            U32 i=0;
+            while(param.name&&i<formals_out->identifiers&&
+                  !names(formals_out->params[i].name,param.name))++i;
+            if(!param.name||i==formals_out->identifiers){
+                fail(tok[param.name?param.name:pos].offset,"declaration does not name an identifier-list parameter");break;
+            }
+            if(formals_out->params[i].type!=NO_TYPE){
+                fail(tok[param.name].offset,"duplicate parameter declaration");break;
+            }
+            formals_out->params[i]=param;
+            scope.params[scope.count++]=param;
+        }while(!errmsg&&take(','));
+        need(';',"expected ; after parameter declaration");
+    }
+    parameter_scope=scope.outer;
+    formals_out->scope=scope.range;
+    if(scope.range)parameter_ranges[scope.range].end=(U16)pos;
+    for(U32 i=0;i<formals_out->identifiers&&!errmsg;i++)
+        if(formals_out->params[i].type==NO_TYPE)
+            fail(tok[formals_out->params[i].name].offset,"identifier-list parameter needs a declaration");
 }
 static int function_symbol(U32 name,U32 type,int internal,int file_scope){
     const Signature *sig=signatures+type-SIGNATURE_BASE;
@@ -1332,7 +1534,9 @@ static int function_symbol(U32 name,U32 type,int internal,int file_scope){
         i=(int)nf++;
         fn[i]=(Fn){.name=name,.ty=sig->result,.signature=type,.internal=internal};
         index_symbol(&function_names,(U32)i,name);
-    }else if((internal&&!fn[i].internal)||!compatible_type(fn[i].signature,type)){
+    }else if((internal&&!fn[i].internal)||!compatible_type(fn[i].signature,type)||
+             (fn[i].entry_signature&&sig->style!=SIG_UNPROTOTYPED&&
+              !compatible_type(fn[i].entry_signature,type))){
         const Signature *old=signatures+fn[i].signature-SIGNATURE_BASE;
         const char *reason=!compatible_type(old->result,sig->result)||old->count!=sig->count||
                            internal!=fn[i].internal?"conflicting function declaration":"conflicting parameter type";
@@ -1350,20 +1554,28 @@ static int function_symbol(U32 name,U32 type,int internal,int file_scope){
     if(!f->first_file_decl)f->first_file_decl=name;
     return i;
 }
-static void function_decl(U32 name,U32 type,const DeclParameter *params,int local,U32 *nlocal,
+static void function_decl(U32 name,U32 type,const DeclFormals *parameters,int local,U32 *nlocal,
                           U32 declarator_at,U32 result_base,int inlined,int external){
     const Signature *sig=signatures+type-SIGNATURE_BASE;
-    const U32 ty=sig->result,n=sig->count;
+    const DeclParameter *params=parameters->params;
+    const U32 ty=sig->result,n=parameters->identifiers?parameters->identifiers:sig->count;
+    U32 entry=0;
+    if(parameters->identifiers){
+        U32 promoted[LIM_ARGS];
+        for(U32 i=0;i<n;i++)promoted[i]=default_argument_type(unqualified(params[i].type));
+        entry=signature_type(ty,promoted,n,SIG_PROTOTYPE);
+        if(errmsg)return;
+    }
     if(alias_type(name)!=NO_TYPE||enum_value(name,0)){
         fail(tok[name].offset,"invalid or conflicting function declaration");return;
     }
     if(main_name(name)){
-        const U16 *types=signature_params(sig);
+        const U16 *types=signature_params(parameters->identifiers?signatures+entry-SIGNATURE_BASE:sig);
         if(local){fail(tok[name].offset,"static inline main is outside subset");return;}
         if(narrow_integer(ty)){fail(tok[name].offset,narrow_main);return;}
         if(ty!=TY_INT){fail(tok[name].offset,"main requires an int return type");return;}
         for(U32 i=0;i<n;i++){
-            const U32 formal=types[i];
+            const U32 formal=parameters->identifiers?unqualified(params[i].type):types[i];
             if(narrow_integer(formal)){fail(tok[name].offset,narrow_main);return;}
             if(pointer_type(formal)&&!(i==1&&n==2&&types[0]==TY_INT&&
                pointer_type(pointed_type(formal))&&pointed_type(pointed_type(formal))==TY_CHAR)){
@@ -1382,7 +1594,9 @@ static void function_decl(U32 name,U32 type,const DeclParameter *params,int loca
     if(agg(ty)&&!complete_record(ty,name)){
         fail(tok[name].offset,"definition requires a complete result type");return;
     }
-    if(sig->style==SIG_UNPROTOTYPED&&signatures[f->signature-SIGNATURE_BASE].count){
+    if(sig->style==SIG_UNPROTOTYPED&&
+       (entry?(signatures[f->signature-SIGNATURE_BASE].style!=SIG_UNPROTOTYPED&&
+               !compatible_type(entry,f->signature)):signatures[f->signature-SIGNATURE_BASE].count!=0)){
         fail(tok[name].offset,"conflicting function declaration");return;
     }
     f->nparam=n;f->first_param=nformals;
@@ -1398,6 +1612,7 @@ static void function_decl(U32 name,U32 type,const DeclParameter *params,int loca
     }
     f->declarator_at=declarator_at;
     f->result_base=result_base;
+    f->entry_signature=(U16)entry;f->formal_scope=(U16)parameters->scope;
     f->definition=f->internal?FN_LOCAL_DEF:FN_PUBLIC_DEF;f->begin=pos++;
     *nlocal+=(U32)f->internal;
     /* This pass only finds the matching brace. Braces in initializers
@@ -1406,7 +1621,11 @@ static void function_decl(U32 name,U32 type,const DeclParameter *params,int loca
     for(U32 next=pos;;++next){
         const U32 k=tok[next].kind;
         if(k=='}'){
-            if(!--depth){f->end=pos=next+1u;return;}
+            if(!--depth){
+                f->end=pos=next+1u;
+                if(f->formal_scope)parameter_ranges[f->formal_scope].end=(U16)pos;
+                return;
+            }
         }else if(k=='{')++depth;
         else if(k==T_END){
             f->end=pos=next;
@@ -1420,11 +1639,13 @@ static U32 declarations(void){
      * Reset the dense counts, as for the enumerator table. */
     nderived=nsignatures=nsignature_parameters=ndecl_parts=ndecl_parameters=decl_depth=nformals=0;
     reset_static_initializers();
-    function_names.count=data_names.count=0;
-    function_names.bucket_mask=2u*function_limit-1u;
-    data_names.bucket_mask=2u*LIM_DATA-1u;
+    if(data_names.count>=NAME_INDEX_MIN)__builtin_memset(recent_data,0,sizeof recent_data);
+    function_names.count=data_names.count=alias_names.count=0;
+    function_names.bucket_mask=function_limit==ORDINARY_FN?2u*ORDINARY_FN-1u:1023u;
+    data_names.bucket_mask=2u*ORDINARY_DATA-1u;
+    alias_names.bucket_mask=NAME_BUCKETS-1u;
     nruntime_extents=nprototype_extents=0;capture_parameters=0;
-    pos=nf=nd=nblock_static=naliases=nenum=ntags=nenum_types=ndata_type_changes=nrecords=nmembers=va_record=0;
+    pos=nf=nd=nblock_static=naliases=nenum=nparameter_enums=nparameter_ranges=ntags=nenum_types=ndata_type_changes=nrecords=nmembers=va_record=0;
     while(cur()!=T_END&&!errmsg){
         if(cur()==T_STATIC_ASSERT){static_assertion(0);continue;}
         const U32 start=pos;
@@ -1447,17 +1668,28 @@ static U32 declarations(void){
         }
         int definition=0;
         do{
-            DeclParameter params[LIM_ARGS];
+            DeclFormals params;
+            params.identifiers=params.scope=params.begin=0;
             U32 name;
             const U32 head=pos,prior=nprototype_extents;
-            const U32 qualified=declarator(0,base,DECL_NEEDS_NAME,&name,params);
+            const U32 qualified=declarator(0,base,DECL_NEEDS_NAME,&name,&params);
             const U32 ty=unqualified(qualified);
             if(errmsg)break;
             if(function_type(ty)){
                 if(spec.aligned){fail(tok[name].offset,"alignment requires an object");break;}
                 if(spec.thread_storage){fail(tok[name].offset,"_Thread_local requires an object declaration");break;}
+                if(params.identifiers){
+                    if(cur()==';'||cur()==','){
+                        fail(tok[pos].offset,"identifier lists require a function definition");break;
+                    }
+                    identifier_parameters(0,&params);
+                }
+                if(errmsg)break;
                 definition=cur()=='{';
-                function_decl(name,ty,params,local,&nlocal,nprototype_extents==prior?0:head,base,
+                if(definition&&ty==unqualified(base)){
+                    fail(tok[name].offset,"function definition requires a function declarator");break;
+                }
+                function_decl(name,ty,&params,local,&nlocal,nprototype_extents==prior?0:head,base,
                               spec.inline_specifier,ext);
             }else if(spec.noreturn_specifier){
                 fail(tok[start].offset,"_Noreturn requires a function declaration");
@@ -1489,7 +1721,7 @@ static U32 declarations(void){
 }
 
 enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,A_CHOICE,A_MEMBER,A_PAIR,A_CAST,A_CONST64,
-       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED,A_BYTE_OFFSET,A_CLZLL,A_BYTE_STEP,A_CTZLL,A_STRING,A_INDIRECT_CALL,A_MUTABLE_ASSIGN,A_ADDRESS,A_DEREF,A_FUNCTION,A_POINTER_OP,A_BIT_FIELD,A_COMPOUND,A_RUNTIME_SIZE,A_RUNTIME_CAST,A_FORMAL_BOUND,A_REAL,A_VA_START,A_VA_ARG,A_VA_COPY,A_VA_END,A_TLS_DATA };
+       A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED,A_BYTE_OFFSET,A_CLZLL,A_BYTE_STEP,A_CTZLL,A_STRING,A_INDIRECT_CALL,A_MUTABLE_ASSIGN,A_ADDRESS,A_DEREF,A_FUNCTION,A_POINTER_OP,A_BIT_FIELD,A_COMPOUND,A_RUNTIME_SIZE,A_RUNTIME_CAST,A_FORMAL_BOUND,A_REAL,A_VA_START,A_VA_ARG,A_VA_COPY,A_VA_END,A_TLS_DATA,A_COMPLEX,A_ATOMIC };
 enum { UNSIGNED_BIT_FIELD=1u<<16 };
 #define CALL_ABI_PLAN (1u<<31)
 typedef struct {
@@ -1512,6 +1744,7 @@ struct Build {
     /* Each active loop or switch occupies one statement frame. */
     U32 break_patch[LIM_STATEMENT_DEPTH],continue_patch[LIM_STATEMENT_DEPTH],control_scope[LIM_STATEMENT_DEPTH];
     U8 loop_control[LIM_STATEMENT_DEPTH];
+    U32 function_name_object;
 };
 /* Fill the live arena row in place. These constructors run for each
  * expression node, including ordinary references and integer leaves. */
@@ -1567,13 +1800,13 @@ static U32 visible_alias(Build *x,U32 use){
     for(const ParameterScope *scope=parameter_scope;scope;scope=scope->outer)
         for(U32 i=0;i<scope->count;i++)
             if(scope->params[i].name&&names(scope->params[i].name,use))return NO_TYPE;
-    if(!x)return alias_type(use);
+    if(!x)return parameter_enum_value(use,0)?NO_TYPE:alias_type(use);
     if(!x->local_aliases){
         const U32 global=alias_type(use);
-        return global==NO_TYPE||varno(x,use)<0?global:NO_TYPE;
+        return global==NO_TYPE||(varno(x,use)<0&&!parameter_enum_value(use,0))?global:NO_TYPE;
     }
     const int slot=varno(x,use);
-    if(slot<0)return alias_type(use);
+    if(slot<0)return parameter_enum_value(use,0)?NO_TYPE:alias_type(use);
     return x->v[slot].mode==VAR_TYPEDEF?x->v[slot].ty:NO_TYPE;
 }
 static int bind_local(Build*x,U32 name,U32 base){
@@ -1671,7 +1904,7 @@ static U32 value_type(U32 n){
 }
 static int scalar_value(U32 n){
     const U32 type=value_type(n);
-    if(n&&!value_integer(type)&&!floating_type(type)&&!pointer_type(type))
+    if(n&&!value_integer(type)&&!floating_or_complex(type)&&!pointer_type(type))
         fail(tok[pos].offset,"expected a scalar value");
     return n&&!errmsg;
 }
@@ -1694,14 +1927,14 @@ static int null_pointer_constant(U32 n){
 /* Only the first pointed-to level can gain qualifiers implicitly. */
 static int compatible_pointees(U32 a,U32 b,int allow_void){
     const U32 left=unqualified(a),right=unqualified(b);
-    if(compatible_type(left,right))return 1;
+    if(!((a^b)&QUAL_ATOMIC)&&compatible_type(left,right))return 1;
     return allow_void&&(left==TY_VOID||right==TY_VOID)&&!function_type(left)&&!function_type(right);
 }
 static int pointer_conversion(U32 n,U32 to){
     const U32 from=value_type(n);
     if(pointer_type(from)){
         const U32 a=pointed_type(from),b=pointed_type(to);
-        if(!(a&QUALIFIERS&~b)&&compatible_pointees(a,b,1))return 1;
+        if(!(a&(QUALIFIERS&~QUAL_ATOMIC)&~b)&&compatible_pointees(a,b,1))return 1;
     }
     return null_pointer_constant(n);
 }
@@ -1709,7 +1942,7 @@ static void matches(U32 n,U32 ty){
     if(!n||errmsg)return;
     const U32 from=ast[n].ty;
     if(ty<=TY_ULLONG){
-        if(from>TY_ULLONG&&!floating_type(from))integer_scalar(n);
+        if(from>TY_ULLONG&&!floating_or_complex(from))integer_scalar(n);
         return;
     }
     if(pointer_type(ty)){
@@ -1718,9 +1951,9 @@ static void matches(U32 n,U32 ty){
         return;
     }else if(agg(ty)){
         if(from!=ty)fail(tok[pos].offset,"expected matching pair type");
-    }else if(floating_type(ty)){
-        if(!floating_type(from))integer_scalar(n);
-    }else if(!floating_type(from))integer_scalar(n);
+    }else if(floating_or_complex(ty)){
+        if(!floating_or_complex(from))integer_scalar(n);
+    }else if(!floating_or_complex(from))integer_scalar(n);
 }
 static void matches_argument(U32 n,U32 ty,int visible,U32 call_site){
     if(!n||errmsg)return;
@@ -1825,8 +2058,8 @@ static U32 value_cast(Build*x,U32 ty,U32 at){
         if(value_integer(ty))return op_ast(ty==TY_ULONG?A_CAST:A_WIDTH_CAST,0,ty,operand,0,0);
         fail(at,"pointer cast requires an integer or pointer result");return 0;
     }
-    if(!value_integer(from)&&!floating_type(from)){fail(at,"cast requires an arithmetic operand");return 0;}
-    if(floating_type(ty)||floating_type(from))return op_ast(A_WIDTH_CAST,0,ty,operand,0,0);
+    if(!value_integer(from)&&!floating_or_complex(from)){fail(at,"cast requires an arithmetic operand");return 0;}
+    if(floating_operands(ty,from))return op_ast(A_WIDTH_CAST,0,ty,operand,0,0);
     if(ty==n->ty||(!narrow_integer(ty)&&!narrow_integer(n->ty)&&
                    object_bytes(ty)==object_bytes(n->ty))){
         if(n->kind==A_CAST){n->ty=ty;return operand;}
@@ -1949,6 +2182,18 @@ static U32 visible_signature(const Fn *target,U32 use){
 }
 static U32 offsetof_expression(Build *x,U32 name);
 static U32 variadic_builtin(Build *x,U32 name,U32 op);
+#include "atomic-builtins.inc"
+static U32 complex_constructor(Build *x,U32 site){
+    complex_values=1;
+    const U32 real=expression(x,2);
+    need(',',"expected imaginary component");
+    const U32 imag=expression(x,2);
+    need(')',"expected ) after complex components");
+    const U32 type=value_type(real);
+    if(!floating_type(type)||type!=value_type(imag))
+        fail(tok[site].offset,"complex components require the same real floating type");
+    return errmsg?0:operator_ast(A_COMPLEX,0,type+TY_FLOAT_COMPLEX-TY_FLOAT,real,imag,0,site);
+}
 static U32 direct_call(Build *x,U32 name,int function){
     if(function>=0){
         const Fn *target=fn+function;
@@ -1968,6 +2213,10 @@ static U32 direct_call(Build *x,U32 name,int function){
     const U8 *text=source+token->offset;
     if(token->len==sizeof "__builtin_offsetof"-1u&&word_equal(text,"__builtin_offsetof",token->len)&&
        alias_type(name)==NO_TYPE&&!enum_value(name,0))return offsetof_expression(x,name);
+    if(hosted_language&&token->len==sizeof "__builtin_complex"-1u&&word_equal(text,"__builtin_complex",token->len)&&
+       alias_type(name)==NO_TYPE&&!enum_value(name,0))return complex_constructor(x,name);
+    const U32 atomic_op=hosted_language?atomic_builtin_name(text,token->len):ATOMIC_INVALID;
+    if(atomic_op&&alias_type(name)==NO_TYPE&&!enum_value(name,0))return atomic_builtin(x,name,atomic_op);
     if(token->len>=sizeof "__builtin_va_end"-1u&&token->len<=sizeof "__builtin_va_start"-1u&&
        word_equal(text,"__builtin_va_",sizeof "__builtin_va_"-1u)&&
        alias_type(name)==NO_TYPE&&!enum_value(name,0)){
@@ -2031,7 +2280,7 @@ static U32 variadic_builtin(Build *x,U32 name,U32 op){
     if(op!=A_VA_END)need(',',"expected second variadic builtin operand");
     if(op==A_VA_ARG){
         type=unqualified(type_name(x,NO_TYPE));
-        if((!value_integer(type)&&!floating_type(type)&&!pointer_type(type)&&!agg(type))||
+        if((!value_integer(type)&&!floating_or_complex(type)&&!pointer_type(type)&&!agg(type))||
            (agg(type)&&!complete_record(type,name)))
             fail(tok[name].offset,"va_arg requires a complete object type after promotion");
     }else if(op==A_VA_COPY){
@@ -2067,7 +2316,7 @@ static U32 subscript(Build *x,U32 a,U32 site){
     const U64 stride=pointer_stride(type,site);
     const N *base=ast+a;
     if(base->kind==A_VAR&&x->v[base->value].mode==VAR_OBJECT&&array_type(base->ty)&&
-       !array_type(target)&&(!agg(target)||word_pair(target))){
+       !array_type(target)&&!composite_value(target)){
         U32 n=operator_ast(A_INDEX,qualifiers,target,b,0,0,site);
         ast[n].value=base->value;
         return n;
@@ -2174,7 +2423,8 @@ __attribute__((noinline)) static U32 real_primary(U32 site){
     RealSpelling spelling;
     if(!real_spelling(t->offset,&spelling))return 0;
     const RealBits bits=floating_constant(&spelling);
-    return add_node(A_REAL,t->value,0,(U32)(bits.bits>>32),bits.exponent,0,(U32)bits.bits,t->offset);
+    const U32 real=add_node(A_REAL,spelling.type,0,(U32)(bits.bits>>32),bits.exponent,0,(U32)bits.bits,t->offset);
+    return spelling.imaginary?operator_ast(A_COMPLEX,0,t->value,0,real,0,site):real;
 }
 __attribute__((noinline)) static U32 string_primary(U32 origin){
     U32 end;
@@ -2214,8 +2464,9 @@ static inline U32 ordinary_operand(Build *x,U32 site,U32 kind){
         return leaf_at(A_CONST,kind==T_NUMBER?TY_INT:TY_UINT,t->value,0,t->offset);
     }
     const int local=varno(x,site);
-    return object_name(x,site,local,local<0?finddata(site):-1);
+    return object_name(x,site,local,local<0?find_data_reference(site):-1);
 }
+static U32 predefined_function_name(Build *x,U32 site);
 static U32 primary(Build *x,U32 context){
     const U32 kind=cur(),origin=pos;
     const int statement_root=context==STATEMENT_ROOT;
@@ -2238,6 +2489,8 @@ static U32 primary(Build *x,U32 context){
         }else n=object_name(x,origin,local,-1);
     }else if(kind==T_ID||number_kind(kind)){
         n=ordinary_operand(x,origin,kind);
+    }else if(kind==T_FUNC_NAME){
+        ++pos;n=predefined_function_name(x,origin);
     }else if(kind=='('){
         ++pos;
         const U32 hint=type_hint(x);
@@ -2248,7 +2501,7 @@ static U32 primary(Build *x,U32 context){
             need(')',agg(ty)?"expected ) after pair type":"expected ) after type");
             if(errmsg)return 0;
             if(cur()=='{')n=compound_literal(x,qualified,origin);
-            else if(value_integer(ty)||floating_type(ty)||pointer_type(ty)||ty==TY_VOID){
+            else if(value_integer(ty)||floating_or_complex(ty)||pointer_type(ty)||ty==TY_VOID){
                 n=value_cast(x,ty,tok[origin].offset);
                 if(first!=last&&!errmsg)
                     n=operator_ast(A_RUNTIME_CAST,delimit_runtime_bounds(first,last),ty,n,first,last,origin);
@@ -2351,7 +2604,7 @@ __attribute__((noinline)) static U32 size_operand(Build *x,U32 site){
     }
     if(errmsg)return 0;
     if(type==TY_VOID||function_type(type)||(enum_type(type)&&!complete_enum(type))||
-       (agg(type)&&!complete_record(type,site))||
+       (agg(type)&&!complete_record(type,pos))||
        (array_type(type)&&derived[type-DERIVED_BASE].extent==ARRAY_UNSIZED)){
         fail(tok[site].offset,"size or alignment requires a complete object type");return 0;
     }
@@ -2380,7 +2633,7 @@ __attribute__((noinline)) static U32 unary_expression(Build *x,U32 context,U32 s
             ast[a].op='!';n=a;
         }else{
             if(k=='!')(void)scalar_value(a);
-            else if(k=='~'||!floating_type(ast[a].ty))integer_scalar(a);
+            else if(k=='~'||!floating_or_complex(ast[a].ty))integer_scalar(a);
             if(k=='+'){
                 n=op_ast(A_CAST,0,promote(ast[a].ty),a,0,0);
             }else n=operator_ast(A_UNARY,k,k=='!'?TY_INT:promote(ast[a].ty),a,0,0,site);
@@ -2442,7 +2695,8 @@ static U32 conditional_pointer(U32 a,U32 b,U32 at){
             const U32 plain_left=unqualified(l),plain_right=unqualified(r);
             const U32 base=plain_left==TY_VOID||plain_right==TY_VOID?TY_VOID:
                            composite_type(plain_left,plain_right);
-            return pointer_to(base|((l|r)&QUALIFIERS));
+            const U32 quals=base==TY_VOID?QUALIFIERS&~QUAL_ATOMIC:QUALIFIERS;
+            return pointer_to(base|((l|r)&quals));
         }
     }
     fail(tok[at].offset,"incompatible pointer operands in conditional");return TY_INT;
@@ -2481,14 +2735,18 @@ static U32 real_arithmetic_type(U32 a,U32 b){
     return a==TY_DOUBLE||b==TY_DOUBLE?TY_DOUBLE:TY_FLOAT;
 }
 static U32 floating_arithmetic(U32 op,U32 left,U32 right,U32 site){
-    if((!floating_type(left)&&!value_integer(left))||(!floating_type(right)&&!value_integer(right)))
+    if((!floating_or_complex(left)&&!value_integer(left))||(!floating_or_complex(right)&&!value_integer(right)))
         fail(tok[site].offset,"arithmetic requires arithmetic operands");
+    const int lc=complex_type(left),rc=complex_type(right);
+    if((lc||rc)&&(op=='<'||op=='>'||op==T_LE||op==T_GE))
+        fail(tok[site].offset,"ordered comparison requires real operands");
     switch(op){
     case '+':case '-':case '*':case '/':case T_EQ:case T_NE:case '<':case '>':case T_LE:case T_GE:
     case T_ADD_EQ:case T_SUB_EQ:case T_MUL_EQ:case T_DIV_EQ:case '?':break;
     default:fail(tok[site].offset,"operator requires integer operands");break;
     }
-    return real_arithmetic_type(left,right);
+    const U32 real=real_arithmetic_type(lc?complex_component(left):left,rc?complex_component(right):right);
+    return real+(lc||rc?TY_FLOAT_COMPLEX-TY_FLOAT:0u);
 }
 
 #ifdef __wasm__
@@ -2777,6 +3035,23 @@ static int array_bound(Build *x,U64 *extent,U32 *node){
     na=mark;
     return !errmsg;
 }
+static int declare_parameter_enum(U32 name,U32 bits){
+    const ParameterScope *scope=parameter_scope;
+    for(U32 i=scope->first_enum;i<nparameter_enums;i++)
+        if(parameter_enums[i].scope==scope->range&&names(parameter_enums[i].name,name)){
+            fail(tok[name].offset,"duplicate enumerator in parameter scope");return 0;
+        }
+    for(U32 i=0;i<scope->count;i++)if(scope->params[i].name&&names(scope->params[i].name,name)){
+        fail(tok[name].offset,"enumerator conflicts with a parameter");return 0;
+    }
+    if(nparameter_enums==LIM_FILE_ENUMERATORS){
+        fail(tok[name].offset,"too many enumerators in parameter lists");return 0;
+    }
+    const U32 range=parameter_range();
+    if(!range)return 0;
+    parameter_enums[nparameter_enums++]=(ParameterEnumerator){bits,(U16)name,(U16)range};
+    return 1;
+}
 static U32 enum_specifier(Build *x){
     const U32 start=pos++;
     const U32 tag=cur()==T_ID?pos++:0;
@@ -2786,9 +3061,10 @@ static U32 enum_specifier(Build *x){
         return errmsg?TY_INT:type;
     }
     const U32 scope=x?x->tag_scope:0;
+    const U32 parameters=parameter_tag_scope();
     U32 type=NO_TYPE;
     if(tag){
-        for(U32 i=scope;i<ntags;i++)if(names(tag,tags[i].name)){
+        for(U32 i=scope;i<ntags;i++)if(tags[i].parameters==parameters&&tags[i].name<tag&&names(tag,tags[i].name)){
             fail(tok[tag].offset,"enum tag conflicts with an existing tag");return TY_INT;
         }
         if(ntags==LIM_TAGS){fail(tok[tag].offset,"too many file-scope tags");return TY_INT;}
@@ -2797,7 +3073,7 @@ static U32 enum_specifier(Build *x){
          * a tag-only enum specifier after the type is complete. */
         type=TY_ENUM+nenum_types;
         enum_rep[nenum_types++]=TY_VOID;
-        tags[ntags++]=(Tag){tag,type};
+        tags[ntags++]=(Tag){tag,type,parameter_range()};
     }
     U32 previous=0,negative=0;
     int first=1;
@@ -2822,8 +3098,13 @@ static U32 enum_specifier(Build *x){
             bits=first?0:previous+1u;
         }
         U32 bucket=0;
-        if(x){
+        if(parameter_scope){
+            if(!declare_parameter_enum(name,bits))return TY_INT;
+        }else if(x){
             if(!bind_local(x,name,x->name_scope))return TY_INT;
+            const U32 index=x->vn++;
+            x->v[index]=(Var){.name=name,.ty=TY_INT,.mode=VAR_ENUM,.offset=bits};
+            index_local(x,index);
         }else{
             const Enumerator *existing;
             bucket=enum_slot(name,&existing);
@@ -2831,13 +3112,6 @@ static U32 enum_specifier(Build *x){
                 fail(tok[name].offset,"enumerator conflicts with an ordinary declaration");return TY_INT;
             }
             if(nenum==LIM_FILE_ENUMERATORS){fail(tok[name].offset,"too many enumerators");return TY_INT;}
-        }
-        if(x){
-            const U32 index=x->vn++;
-            x->v[index]=(Var){.name=name,.ty=TY_INT,.mode=VAR_ENUM,.offset=bits};
-            index_local(x,index);
-        }
-        else{
             enumerators[nenum]=(Enumerator){.bits=bits,.name=(U16)name,.bucket=(U16)bucket};
             enum_indices[bucket]=(U16)++nenum;
         }
@@ -2881,11 +3155,28 @@ static void static_assertion(Build *x){
  * frame bytes. Scalars use EAX or RAX by width; RDX is an lvalue address. */
 enum { REF_LOCAL_CALL=0, REF_STATIC_DATA=1, REL_PC32_LITERAL=2, REF_FUNCTION_ADDRESS=3,
        REL_PLT32=4, REL_GOTPCREL=9, REL_TLSGD=19, REL_TLSLD=20, REL_DTPOFF32=21,
-       REL_GOTTPOFF=22, REL_TPOFF32=23, REF_TLS_RESOLVER=24 };
-static U32 tls_model,tls_resolver_emitted;
-typedef struct { U32 address; U16 index,kind; } Rel;
-_Static_assert(sizeof(Rel)==8&&LIM_TOKENS<=UINT16_MAX,
+       REL_GOTTPOFF=22, REL_TPOFF32=23, REF_RUNTIME_CALL=24 };
+enum RuntimeSymbol {
+    RUNTIME_TLS, RUNTIME_MULSC3, RUNTIME_MULDC3, RUNTIME_MULXC3,
+    RUNTIME_DIVSC3, RUNTIME_DIVDC3, RUNTIME_DIVXC3,
+    RUNTIME_ATOMIC_LOAD, RUNTIME_ATOMIC_STORE, RUNTIME_ATOMIC_EXCHANGE, RUNTIME_ATOMIC_COMPARE,
+    RUNTIME_SYMBOLS
+};
+static const struct { const U8 *text; U32 length; } runtime_names[RUNTIME_SYMBOLS]={
+#define RUNTIME_NAME(name) {(const U8 *)#name,sizeof #name}
+    RUNTIME_NAME(__tls_get_addr),
+    RUNTIME_NAME(__mulsc3),RUNTIME_NAME(__muldc3),RUNTIME_NAME(__mulxc3),
+    RUNTIME_NAME(__divsc3),RUNTIME_NAME(__divdc3),RUNTIME_NAME(__divxc3),
+    RUNTIME_NAME(__atomic_load),RUNTIME_NAME(__atomic_store),
+    RUNTIME_NAME(__atomic_exchange),RUNTIME_NAME(__atomic_compare_exchange)
+#undef RUNTIME_NAME
+};
+_Static_assert(RUNTIME_SYMBOLS<=32,"runtime symbol use fits one word");
+static U32 tls_model,runtime_called;
+typedef struct { U16 address_lo,index; U8 address_hi,kind; } Rel;
+_Static_assert(sizeof(Rel)==6&&LIM_TOKENS<=UINT16_MAX&&LIM_CODE<(1u<<24),
                "ELF relocation rows fit the bounded symbol and literal identities");
+static U32 relocation_address(const Rel *r){return r->address_lo|((U32)r->address_hi<<16);}
 static Rel rel[LIM_RELOC];
 static U32 nr,local_tail,literal_head;
 /* Reserve a whole little-endian field or publish its short prefix.
@@ -2940,7 +3231,9 @@ static U32 hole(Buf*b){U32 at=b->n;le32(b,0);return at;}
 static void branch_to(Buf*b,U32 at,U32 target){patch32(b,at,target-(at+4u));}
 static U32 jump(Buf*b){put(b,0xe9);return hole(b);}
 /* Truth observes the operand's own width, not a common arithmetic type. */
+static void complex_test_zero(Buf*,U32);
 static void test_zero(Buf*b,U32 ty){
+    if(complex_type(ty)){complex_test_zero(b,ty);return;}
     if(!floating_type(ty)){word_op(b,0x85,0xc0,wide_integer(ty)||opaque_pointer(ty)||ty>=TY_DERIVED);return;}
     if(ty==TY_FLOAT){put(b,0xa9);le32(b,0x7fffffffu);}
     else if(ty==TY_DOUBLE){op3(b,0x48,0x89,0xc1);op3(b,0x48,0xd1,0xe1);}
@@ -3040,6 +3333,7 @@ static void binop(Buf*b,U32 k,int uns,int wide){
 static void emit(Build*,Buf*,U32,U32);
 static void call(Build*,Buf*,const N*,U32);
 static void convert_real(Build*,Buf*,U32,U32,int);
+static void convert_complex(Build*,Buf*,U32,U32,int);
 
 static void canonical_narrow(Buf *b,U32 ty){
     accumulator_load(b,0xc0,object_bytes(ty),!unsigned_integer(ty));
@@ -3062,7 +3356,10 @@ static void emit_as(Build*x,Buf*b,U32 id,U32 to,U32 depth,int want_value){
     if(from==to&&!narrow_integer(to)){emit(x,b,id,depth);return;}
     if(floating_operands(from,to)){
         emit(x,b,id,depth);
-        if(!errmsg)convert_real(x,b,from,to,want_value);
+        if(!errmsg){
+            if(complex_type(from)||complex_type(to))convert_complex(x,b,from,to,want_value);
+            else convert_real(x,b,from,to,want_value);
+        }
         return;
     }
     const int from_integer=value_integer(from),to_integer=value_integer(to);
@@ -3116,10 +3413,14 @@ static void emit_ref(Buf*b,U32 index,U32 kind){
      * back. Share the old cap and never compact retained rows.
      * LOWER-BOUND.md, File-scope static inline definitions. */
     if(nr>=local_tail){fail(tok[pos].offset,"text relocation capacity exceeded");return;}
-    const Rel row={b->n,index,kind};
+    const Rel row={(U16)b->n,(U16)index,(U8)(b->n>>16),(U8)kind};
     if(kind==REF_LOCAL_CALL)rel[--local_tail]=row;
     else rel[nr++]=row;
     le32(b,0);
+}
+static void runtime_call_site(Buf *b,U32 symbol){
+    emit_ref(b,symbol,REF_RUNTIME_CALL);
+    runtime_called=1;
 }
 static void register_literal(U32 index){
     tok[index].value=literal_head;
@@ -3209,6 +3510,7 @@ static void call_stack(Build*x,Buf*b,U32 words,int reserve){
 #include "x86-64/thread-local-address.inc"
 #include "x86-64/sysv-call.inc"
 #include "x86-64/floating-point.inc"
+#include "x86-64/complex-values.inc"
 #include "x86-64/variadic-arguments.inc"
 
 static void call(Build*x,Buf*b,const N*n,U32 depth){
@@ -3327,14 +3629,32 @@ static void emit_pointer_operation(Build *x,Buf *b,const N *n,U32 depth){
         }
     }
 }
+#include "x86-64/atomic-objects.inc"
 static void emit(Build*x,Buf*b,U32 id,U32 depth){
     if(errmsg)return;
     if(!id||depth>LIM_DEPTH){fail(tok[pos].offset,"empty or too deep expression");return;}
     const N*n=&ast[id];const U32 a=n->ast1,c=n->ast2,k=n->op;
+    if(__builtin_expect(k&(QUAL_ATOMIC|QUAL_VOLATILE),0)&&object_place(n->kind)){
+        if(k&QUAL_ATOMIC){
+            address(x,b,id,depth);
+            if(!errmsg)atomic_load_value(x,b,n->ty);
+            return;
+        }
+        if(composite_value(n->ty)||n->ty==TY_LDOUBLE){
+            const Var snapshot=reserve_return_object(x,b,n->ty);
+            address(x,b,id,depth);
+            op3(b,0x48,0x89,0xd0);
+            automatic_address(b,&snapshot,2,0);
+            copy_record(b,object_size(n->ty));
+            return;
+        }
+    }
     switch(n->kind){
     case A_CONST:imm(b,n->value);return;
     case A_REAL:
         real_immediate(x,b,n->ty,(RealBits){(U64)a<<32|n->value,(U16)c});return;
+    case A_COMPLEX:emit_complex_literal(x,b,n,depth);return;
+    case A_ATOMIC:emit_atomic_builtin(x,b,n,depth);return;
     case A_STRING:literal_address(b,n->value);return;
     case A_CONST64:
         if(a==0xffffffffu&&(n->value>>31)){
@@ -3473,10 +3793,11 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
         emit(x,b,a,depth+1);
         if(k=='!'){test_zero(b,ast[a].ty);boolcc(b,0x94);}
         else if(floating_type(n->ty))real_negate(x,b,n->ty);
+        else if(complex_type(n->ty))negate_complex(x,b,n->ty);
         else word_op(b,0xf7,k=='-'?0xd8:0xd0,wide_integer(n->ty));
         return;
     case A_CHOICE:{
-        const int wide=qword_scalar(n->ty)||floating_type(n->ty);
+        const int wide=qword_scalar(n->ty)||floating_or_complex(n->ty);
         emit(x,b,a,depth+1);U32 otherwise=jump_if(b,0x84,ast[a].ty);
         /* Convert in each selected edge, not before the fork or
          * after losing the source type at the merge. Keep dword
@@ -3494,6 +3815,11 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
             emit_as(x,b,a,common,depth+1,0);push(x,b,0);
             emit_as(x,b,c,common,depth+1,0);pop(x,b,1);
             real_binary(x,b,common,k);return;
+        }
+        if(complex_type(common)){
+            emit_as(x,b,a,common,depth+1,0);push(x,b,0);
+            emit_as(x,b,c,common,depth+1,0);pop(x,b,1);
+            complex_binary(x,b,common,k,complex_type(ast[a].ty),complex_type(ast[c].ty));return;
         }
         const int shift=k==T_SHL||k==T_SHR;
         const int wide=wide_integer(shift?n->ty:common);
@@ -3531,9 +3857,18 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
     case A_ASSIGN:{
         const U32 ty=n->ty,width=object_bytes(ty),common=n->value;
         const N *place=ast+a;
-        address(x,b,a,depth);push(x,b,2);
+        address(x,b,a,depth);
+        if(place->op&QUAL_ATOMIC){
+            if(k=='='){
+                push(x,b,2);emit_as(x,b,c,ty,depth+1u,1);pop(x,b,2);
+                atomic_store_value(x,b,ty,0,1);
+            }else atomic_modify(x,b,ty,pointer_type(ty)?ty:common,c,compound(k),0,depth);
+            return;
+        }
+        push(x,b,2);
         if(k!='='&&floating_type(common)){emit_real_assignment(x,b,n,depth);return;}
-        if(record_by_address(ty)||ty==TY_LDOUBLE){
+        if(k!='='&&complex_type(common)){emit_complex_assignment(x,b,n,depth);return;}
+        if(composite_value(ty)||ty==TY_LDOUBLE){
             emit_as(x,b,c,ty,depth+1,0);pop(x,b,2);copy_record(b,object_size(ty));return;
         }
         if(k=='=')emit_as(x,b,c,ty,depth+1,1);
@@ -3569,6 +3904,11 @@ static void emit(Build*x,Buf*b,U32 id,U32 depth){
     case A_CHANGE:{
         const U32 ty=n->ty,width=object_bytes(ty);
         const int wide=qword_scalar(ty);
+        if(ast[a].op&QUAL_ATOMIC){
+            address(x,b,a,depth);
+            atomic_modify(x,b,ty,promote(ty),0,k==T_INC?'+':'-',n->value!=0,depth);
+            return;
+        }
         const N *place=ast+a;
         address(x,b,a,depth);
         if(floating_type(ty)){emit_real_change(x,b,n);return;}
@@ -3674,7 +4014,7 @@ static void emit_initializer(Build *x,Buf *b,const Var *v,U32 first){
         const U32 offset=entry->offset;
         if(entry->kind==INIT_EXPRESSION){
             emit_as(x,b,entry->node,entry->ty,0,0);
-            if(record_by_address(entry->ty)||entry->ty==TY_LDOUBLE){
+            if(composite_value(entry->ty)||entry->ty==TY_LDOUBLE){
                 automatic_address(b,v,2,offset);
                 copy_record(b,entry->bytes);
             }else if(v->mode==VAR_ALIGNED){
@@ -3728,7 +4068,7 @@ static void block_function(Build *x,U32 name,U32 type,U32 scope){
     index_local(x,index);
 }
 static U32 reserve_data(U32 name,U32 type,U32 qualifiers,U32 alignment,U32 state){
-    if(nd==LIM_DATA){fail(tok[name].offset,"too many global data symbols");return 0;}
+    if(nd==data_limit){fail(tok[name].offset,"too many global data symbols");return 0;}
     const U32 slot=nd++;
     data[slot]=(Data){.name=name,.ty=type,.qualifiers=qualifiers,.payload=NO_TYPE,
                       .alignment=(U16)alignment,.defined=(U8)state,.block_only=1};
@@ -4081,18 +4421,19 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
 }
 static void body(Fn*f){
     Build x;
+    const U32 tags_before=ntags,enums_before=nparameter_enums,ranges_before=nparameter_ranges;
     /* Bindings and loop patches are written before entering their scope. */
     x.f=f;x.selection=0;
     x.vn=x.frame=x.sp=x.controls=x.name_scope=x.tag_scope=x.local_aliases=x.dynamic_scope=0;
     nlabels=ngotos=ncases=nruntime_extents=ndynamic_scopes=nextent_groups=0;
-    x.indexed_names=0;x.return_buffer=x.x87_scratch=x.va_registers=0;
-    const Signature *sig=signatures+f->signature-SIGNATURE_BASE;
+    x.indexed_names=0;x.return_buffer=x.x87_scratch=x.va_registers=x.function_name_object=0;
+    const Signature *sig=signatures+(f->entry_signature?f->entry_signature:f->signature)-SIGNATURE_BASE;
     x.abi_plan=sig->abi_plan;
     pos=f->begin;
     Buf*b=&compiled_code;f->start=b->n;
     op4(b,0x55,0x48,0x89,0xe5);op3(b,0x48,0x81,0xec);U32 frame=hole(b);
     if(sig->abi_plan){
-        x.named_args=sysv_formals(&x,b);
+        x.named_args=sysv_formals(&x,b,f->entry_signature?signature_params(sig):0);
         if(sig->style==SIG_VARIADIC)
             save_variadic_registers(&x,b);
     }else for(U32 i=0;i<f->nparam;i++){
@@ -4112,11 +4453,14 @@ static void body(Fn*f){
         const U32 body_at=pos;
         pos=f->declarator_at;capture_parameters=1;reset_expression();
         U32 name;
-        DeclParameter parameters[f->nparam?f->nparam:1u];
-        const U32 type=declarator(&x,f->result_base,DECL_NEEDS_NAME,&name,parameters);
+        DeclFormals parameters;
+        parameters.identifiers=parameters.scope=parameters.begin=0;
+        const U32 type=declarator(&x,f->result_base,DECL_NEEDS_NAME,&name,&parameters);
+        if(parameters.identifiers&&!errmsg)identifier_parameters(&x,&parameters);
+        if(parameters.scope)parameter_ranges[parameters.scope].end=(U16)f->end;
         capture_parameters=0;pos=body_at;
         if(errmsg||!function_type(type))goto retire;
-        for(U32 i=0;i<f->nparam;i++)x.v[i].ty=unqualified(parameters[i].type);
+        for(U32 i=0;i<f->nparam;i++)x.v[i].ty=unqualified(parameters.params[i].type);
         runtime_bounds(&x,b,0,nruntime_extents,0);
     }
     statement(&x,b,0,0,0);
@@ -4128,6 +4472,7 @@ static void body(Fn*f){
     patch32(b,frame,(x.frame+15u)&~15u);
     f->code_end=b->n;
 retire:
+    ntags=tags_before;nparameter_enums=enums_before;nparameter_ranges=ranges_before;
     restore_locals(&x,0);
 }
 
@@ -4146,7 +4491,6 @@ static const U8 address_shstr[]=".rela.data\0.data.rel.ro\0.rela.data.rel.ro";
 enum { N_TDATA=sizeof shstr+sizeof address_shstr,N_TBSS=N_TDATA+sizeof ".tdata",
        N_RELTDATA=N_TBSS+sizeof ".tbss" };
 static const U8 tls_shstr[]=".tdata\0.tbss\0.rela.tdata";
-static const U8 tls_resolver_name[]="__tls_get_addr";
 /* Reserve the section table once, not once per byte or record: same
  * bounded publication, lower resident compile wall on the matched native
  * and Worker fixtures. Keep the observable short prefix (test/perf/elf.md). */
@@ -4244,6 +4588,32 @@ static void overwrite_addresses(U32 first,U32 offset,U32 end){
     }
 }
 static void reset_static_initializers(void){ndata_references=nstatic_values=0;}
+static U8 *reserve_static_values(Data *d,U64 size){
+    if(size>STATIC_VALUES_CAP-nstatic_values){
+        fail(tok[d->name].offset,"initialized global objects exceed storage capacity");return 0;
+    }
+    d->payload=nstatic_values;
+    nstatic_values+=(U32)size;
+    return static_values+d->payload;
+}
+static U32 predefined_function_name(Build *x,U32 site){
+    if(!x){fail(tok[site].offset,"__func__ requires a function body");return 0;}
+    if(!x->function_name_object){
+        const U32 name=x->f->name,length=identifier_length(name);
+        const U32 type=derived_type_id(TY_CHAR|QUAL_CONST,length+1u);
+        const U32 slot=reserve_data(site,type,0,0,DATA_LOCAL_VALUE);
+        if(errmsg)return 0;
+        U8 *value=reserve_static_values(data+slot,length+1u);
+        if(!value)return 0;
+        Buf text={0,length,value};
+        write_identifier(&text,name);
+        value[length]=0;
+        x->function_name_object=slot+1u;
+        ++nblock_static;
+    }
+    const U32 slot=x->function_name_object-1u;
+    return leaf_at(A_DATA,data[slot].ty,slot,0,tok[site].offset);
+}
 
 static int constant_address(U32 id,StaticAddress *result,U32 depth);
 static int constant_place(U32 id,StaticAddress *result,U32 depth){
@@ -4282,6 +4652,19 @@ static int constant_address(U32 id,StaticAddress *result,U32 depth){
     }
     return (array_type(n->ty)||function_type(n->ty))&&constant_place(id,result,depth+1u);
 }
+static int constant_pointer_difference(const N *n,U64 *value){
+    /* musl's portable offsetof spelling subtracts addresses relative
+     * to the same base. No address relocation survives the subtraction. */
+    if(n->op!='-'||n->ty!=TY_LONG)return 0;
+    StaticAddress a={0},b={0};
+    if(!constant_address(n->ast1,&a,0)||!constant_address(n->ast2,&b,0)||
+       a.kind!=b.kind||a.symbol!=b.symbol)return 0;
+    const U64 stride=(U64)n->ast3<<32|n->value;
+    if(!stride)return 0;
+    const U64 delta=a.addend-b.addend;
+    *value=delta>>63?0ull-(0ull-delta)/stride:delta/stride;
+    return 1;
+}
 static RealBits static_scalar(U32 id,U32 ty,StaticAddress *address){
     if(pointer_type(ty)||((ty==TY_BOOL)&&pointer_type(value_type(id)))){
         if(!constant_address(id,address,0)){
@@ -4312,13 +4695,10 @@ static void static_initializer_plan(Build *x,Data *d){
     if(errmsg)return;
     d->first_ref=(U16)ndata_references;
     U8 *object=0;
-    if(array_type(type)||agg(type)||type==TY_LDOUBLE){
+    if(array_type(type)||agg(type)||type==TY_LDOUBLE||complex_type(type)){
         const U64 size=object_size(type);
-        if(size>STATIC_VALUES_CAP-nstatic_values){
-            fail(tok[d->name].offset,"initialized global objects exceed storage capacity");return;
-        }
-        d->payload=nstatic_values;object=static_values+nstatic_values;
-        nstatic_values+=(U32)size;
+        object=reserve_static_values(d,size);
+        if(!object)return;
         for(U32 i=0;i<(U32)size;i++)object[i]=0;
     }
     U32 high=0;
@@ -4335,6 +4715,19 @@ static void static_initializer_plan(Build *x,Data *d){
             const enum StringEncoding encoding=string_sequence(entry->node,&end_token);
             Buf payload={0,entry->bytes,object+entry->offset};
             string_bytes(&payload,entry->node,entry->bytes/object_bytes(string_element(encoding)),encoding);
+        }else if(complex_type(entry->ty)){
+            const ComplexBits value=complex_initializer(entry->node,na,entry->ty);
+            const U32 real=complex_component(entry->ty),width=object_bytes(real);
+            for(U32 j=0;j<2&&!errmsg;j++){
+                U8 *dest=object+entry->offset+j*width;
+                const RealBits part=j?value.imag:value.real;
+                const U32 bytes=width==16?8u:width;
+                for(U32 k=0;k<bytes;k++)dest[k]=(U8)(part.bits>>(8u*k));
+                if(width==16){
+                    dest[8]=(U8)part.exponent;dest[9]=(U8)(part.exponent>>8);
+                    for(U32 k=10;k<16;k++)dest[k]=0;
+                }
+            }
         }else{
             StaticAddress address={0};
             const RealBits value=static_scalar(entry->node,entry->ty,&address);
@@ -4387,7 +4780,7 @@ static void static_initializer(Build *x,Data *d){
 }
 static U32 compound_literal(Build *x,U32 qualified,U32 site){
     const U32 type=unqualified(qualified);
-    if(type==TY_VOID||function_type(type)||variably_modified(type)||(agg(type)&&!complete_record(type,site))){
+    if(type==TY_VOID||function_type(type)||variably_modified(type)||(agg(type)&&!complete_record(type,pos))){
         fail(tok[site].offset,"compound literal requires a fixed object type");return 0;
     }
     if(!x){
@@ -4420,7 +4813,8 @@ static void literal_data(Buf*b,Section*s){
     s->size=b->n-s->offset;
 }
 static void string_symbol(Buf*b,U32 name){
-    const Tok*n=tok+name;bytes(b,source+n->offset,n->len);put(b,0);
+    write_identifier(b,name);
+    put(b,0);
 }
 static void data_relocations(Buf *b,Section *relocations,U32 section,
                              const U32 *functions,const U32 *objects,U32 literal_symbol){
@@ -4477,7 +4871,7 @@ static U32 build_elf(U32 nlocal){
     for(U32 i=0;i<nf;i++){
         if((fn[i].definition&&fn[i].definition!=FN_INLINE_DEF)||fn[i].used){
             fi[i]=fn[i].definition==FN_LOCAL_DEF?local++:nsym++;
-            fo[i]=ns;ns+=tok[fn[i].name].len+1u;
+            fo[i]=ns;ns+=identifier_length(fn[i].name)+1u;
         }else fi[i]=0;
     }
     const U32 file_objects=local;
@@ -4485,13 +4879,15 @@ static U32 build_elf(U32 nlocal){
     for(U32 i=0;i<nd;i++){
         if(data[i].defined||data[i].used){
             di[i]=local_data(data+i)?local++:nsym++;
-            dso[i]=ns;ns+=tok[data[i].name].len+1u;
+            dso[i]=ns;ns+=identifier_length(data[i].name)+1u;
             has_tls|=data[i].thread_storage&&data[i].defined;
         }else di[i]=0;
     }
-    U32 resolver=0;
-    if(tls_resolver_emitted)for(U32 i=0;i<nr;i++)if(rel[i].kind==REF_TLS_RESOLVER){
-        resolver=nsym;break;
+    U32 runtime_used=0,runtime_indices[RUNTIME_SYMBOLS];
+    if(runtime_called){
+        for(U32 i=0;i<nr;i++)if(rel[i].kind==REF_RUNTIME_CALL)runtime_used|=1u<<rel[i].index;
+        U32 next=nsym;
+        for(U32 uses=runtime_used;uses;uses&=uses-1u)runtime_indices[__builtin_ctz(uses)]=next++;
     }
     const U32 section_count=has_tls?SH_TLS_COUNT:ndata_references?SH_ADDRESS_COUNT:SH_COUNT;
     if(section_count>=SH_ADDRESS_COUNT)
@@ -4502,7 +4898,7 @@ static U32 build_elf(U32 nlocal){
     U32 shoff=b.n;le64(&b,0);
     le32(&b,0);le16(&b,64);le16(&b,0);le16(&b,0);le16(&b,64);le16(&b,section_count);le16(&b,SH_SHSTR);
     align(&b,16u);s[SH_TEXT].offset=b.n;s[SH_TEXT].size=compiled_code.n;
-    bytes(&b,code,compiled_code.n);
+    bytes(&b,cozaic_scratch.code,compiled_code.n);
     data_section(&b,s+SH_DATA,SH_DATA);data_section(&b,s+SH_RODATA,SH_RODATA);
     if(has_literals&&!errmsg)literal_data(&b,s+SH_RODATA);
     if(has_tls&&!errmsg){
@@ -4520,11 +4916,11 @@ static U32 build_elf(U32 nlocal){
         const int literal=r->kind==REL_PC32_LITERAL;
         const int function=r->kind==REL_PLT32||r->kind==REF_FUNCTION_ADDRESS;
         const U32 index=literal?literal_sym:function?fi[r->index]:
-                        r->kind==REF_TLS_RESOLVER?resolver:di[r->index];
+                        r->kind==REF_RUNTIME_CALL?runtime_indices[r->index]:di[r->index];
         const U32 kind=r->kind==REF_STATIC_DATA?REL_PC32_LITERAL:
             r->kind==REF_FUNCTION_ADDRESS?(fn[r->index].definition==FN_LOCAL_DEF?REL_PC32_LITERAL:REL_GOTPCREL):
-            r->kind==REF_TLS_RESOLVER?REL_PLT32:r->kind;
-        le64(&b,r->address);le64(&b,(U64)index<<32|kind);
+            r->kind==REF_RUNTIME_CALL?REL_PLT32:r->kind;
+        le64(&b,relocation_address(r));le64(&b,(U64)index<<32|kind);
         /* A=d-4 is a section-relative literal, A=-4 a named object. */
         const U32 bias=kind==REL_TPOFF32||kind==REL_DTPOFF32?0u:4u;
         le64(&b,(literal?(U64)tok[r->index].value:0u)-bias);
@@ -4553,12 +4949,19 @@ static U32 build_elf(U32 nlocal){
         symbol(&b,dso[i],d->thread_storage?0x16:0x11,d->defined?data_section_id(d):SH_NULL,
                d->defined?d->offset:0,d->defined?(U32)object_size(d->ty):0);
     }
-    if(resolver)symbol(&b,ns,0x10,SH_NULL,0,0);
+    for(U32 uses=runtime_used;uses;uses&=uses-1u){
+        const U32 index=(U32)__builtin_ctz(uses);
+        symbol(&b,ns,0x10,SH_NULL,0,0);
+        ns+=runtime_names[index].length;
+    }
     s[SH_SYM].size=b.n-s[SH_SYM].offset;
     s[SH_STR].offset=b.n;put(&b,0);
     for(U32 i=0;i<nf&&!errmsg;i++)if(fi[i])string_symbol(&b,fn[i].name);
     for(U32 i=0;i<nd&&!errmsg;i++)if(di[i])string_symbol(&b,data[i].name);
-    if(resolver)bytes(&b,tls_resolver_name,sizeof tls_resolver_name);
+    for(U32 uses=runtime_used;uses;uses&=uses-1u){
+        const U32 index=(U32)__builtin_ctz(uses);
+        bytes(&b,runtime_names[index].text,runtime_names[index].length);
+    }
     s[SH_STR].size=b.n-s[SH_STR].offset;
     s[SH_STACK].offset=b.n;
     s[SH_SHSTR].offset=b.n;bytes(&b,shstr,sizeof shstr);
@@ -4579,12 +4982,12 @@ U32 compiler_set_tls_model(U32 model){
     tls_model=model;return 1;
 }
 U32 compiler_run(U32 n){
-    errmsg=0;at_error=count_depth=na=const_context=tls_resolver_emitted=0;
+    errmsg=0;complex_values=0;at_error=count_depth=na=const_context=runtime_called=0;
     if(n>COZAIC_INPUT_CAP){fail(0,"source exceeds 128 KiB");return 0;}
     source_len=n;source[n]=0;lex();if(errmsg)return 0;
     literal_head=NO_TYPE;
     const U32 nlocal=declarations();if(errmsg)return 0;
-    compiled_code=(Buf){0,LIM_CODE,code};nr=0;local_tail=LIM_RELOC;
+    compiled_code=(Buf){0,LIM_CODE,cozaic_scratch.code};nr=0;local_tail=LIM_RELOC;
     for(U32 i=0;i<nf&&!errmsg;i++)if(fn[i].definition){
         if(fn[i].definition!=FN_INLINE_DEF)body(&fn[i]);
         else{
@@ -4601,16 +5004,20 @@ U32 compiler_run(U32 n){
     /* An early prototype can order the caller's body before a visible
      * callee. Only here are all starts known, including offset zero. */
     for(U32 i=local_tail;i<LIM_RELOC&&!errmsg;i++)
-        branch_to(&compiled_code,rel[i].address,fn[rel[i].index].start);
+        branch_to(&compiled_code,relocation_address(rel+i),fn[rel[i].index].start);
     if(errmsg)return 0;
     U32 out=build_elf(nlocal+nblock_static);return errmsg?0:out;
 }
 U32 compiler_run_hosted(U32 n){
-    /* Only hosted calls change the function budget. The ordinary
+    /* Only hosted calls change the external name budgets. The ordinary
      * entry remains the compilation body in the native build. */
     function_limit=LIM_FN;
+    data_limit=LIM_DATA;
+    hosted_language=1;
     const U32 size=compiler_run(n);
+    hosted_language=0;
     function_limit=ORDINARY_FN;
+    data_limit=ORDINARY_DATA;
     return size;
 }
 #ifdef __wasm__

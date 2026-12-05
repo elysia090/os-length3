@@ -68,11 +68,13 @@ async function main(){
    ['ordinaryMemory',process.env.ORDINARY_MEMORY_ARTIFACTS],
    ['objectExecution',process.env.OBJECT_EXECUTION_ARTIFACTS],
    ['sysvCalls',process.env.SYSV_CALL_ARTIFACTS],
+   ['numericFacilities',process.env.NUMERIC_FACILITY_ARTIFACTS],
    ['macroArity',process.env.MACRO_ARITY_ARTIFACTS],
    ['localBindings',process.env.LOCAL_BINDING_ARTIFACTS],
    ['declaratorDepth',process.env.DECLARATOR_DEPTH_ARTIFACTS],
    ['blockDepth',process.env.BLOCK_DEPTH_ARTIFACTS],
    ['anonymousRecords',process.env.ANONYMOUS_RECORD_ARTIFACTS],
+   ['translationLimits',process.env.TRANSLATION_LIMIT_ARTIFACTS],
    ['hostedRelease',process.env.HOSTED_RELEASE_ARTIFACTS]
   ]){
    if(!dir)continue;

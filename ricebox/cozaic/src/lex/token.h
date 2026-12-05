@@ -1,8 +1,28 @@
 #ifndef COZAIC_PP_LEX_H
 #define COZAIC_PP_LEX_H
-/* ASCII token primitives shared by file directives and the condition grammar. */
+/* Token primitives shared by file directives and the condition grammar. */
+#include "unicode.h"
 typedef unsigned U32;
 typedef unsigned char U8;
+/* Classify the head and continuation with the same lookup that detects
+ * an identifier escape or the quote of a prefixed literal. */
+enum { NAME_LETTER=1, NAME_DIGIT=2, NAME_SUFFIX=4, NAME_EXTENDED=8 };
+#define LETTERS NAME_LETTER,NAME_LETTER,NAME_LETTER,NAME_LETTER,NAME_LETTER,NAME_LETTER,NAME_LETTER,NAME_LETTER
+#define DIGITS NAME_DIGIT,NAME_DIGIT,NAME_DIGIT,NAME_DIGIT,NAME_DIGIT
+#define EXTENDED NAME_EXTENDED,NAME_EXTENDED,NAME_EXTENDED,NAME_EXTENDED,NAME_EXTENDED,NAME_EXTENDED,NAME_EXTENDED,NAME_EXTENDED
+#define EXTENDED_ROW EXTENDED,EXTENDED,EXTENDED,EXTENDED
+static const U8 source_class[256]={
+    ['0']=DIGITS,DIGITS,
+    ['A']=LETTERS,LETTERS,LETTERS,NAME_LETTER,NAME_LETTER,
+    ['a']=LETTERS,LETTERS,LETTERS,NAME_LETTER,NAME_LETTER,
+    ['_']=NAME_LETTER,
+    ['"']=NAME_SUFFIX,['\'']=NAME_SUFFIX,['\\']=NAME_EXTENDED,
+    [128]=EXTENDED_ROW,EXTENDED_ROW,EXTENDED_ROW,EXTENDED_ROW
+};
+#undef EXTENDED_ROW
+#undef EXTENDED
+#undef DIGITS
+#undef LETTERS
 static inline int ident(U32 c){return c=='_'||((c|32u)-'a'<=25u);}
 static inline int dec(U32 c){return c-'0'<=9u;}
 /* A sign after e/E/p/P continues the preprocessing number even when
@@ -47,7 +67,7 @@ static inline U32 pp_ucn_size(const U8*p,U32 a,U32 end){
 static inline U32 name_tail(const U8*p,U32 a,U32 end){
     while(a<end){
         if(name_byte(p[a])){++a;continue;}
-        const U32 n=pp_ucn_size(p,a,end);
+        const U32 n=p[a]>=128?decode_utf8(p+a,end-a).width:pp_ucn_size(p,a,end);
         if(!n)break;
         a+=n;
     }
@@ -55,7 +75,7 @@ static inline U32 name_tail(const U8*p,U32 a,U32 end){
 }
 static inline U32 name_end(const U8*p,U32 a,U32 end){
     if(a==end)return a;
-    const U32 n=ident(p[a])?1:pp_ucn_size(p,a,end);
+    const U32 n=ident(p[a])?1:p[a]>=128?decode_utf8(p+a,end-a).width:pp_ucn_size(p,a,end);
     return n?name_tail(p,a+n,end):a;
 }
 static inline U32 pp_name_code(const U8 *p,U32 *at,U32 end){
@@ -68,6 +88,10 @@ static inline U32 pp_name_code(const U8 *p,U32 *at,U32 end){
             c=(c<<4)|(dec(h)?h-'0':(h|32u)-'a'+10u);
         }
         *at=a+n;
+    }else if(c>=128){
+        const Utf8Character utf8=decode_utf8(p+a,end-a);
+        *at=a+(utf8.width?utf8.width:1u);
+        if(utf8.width)c=utf8.value;
     }else *at=a+1;
     return c;
 }
@@ -76,9 +100,19 @@ static inline int pp_same_name(const U8 *p,U32 n,const U8 *q,U32 m){
     while(a<n&&b<m)if(pp_name_code(p,&a,n)!=pp_name_code(q,&b,m))return 0;
     return a==n&&b==m;
 }
+static inline int pp_valid_name(const U8 *p,U32 n){
+    for(U32 at=0;at<n;){
+        const U32 start=at,code=pp_name_code(p,&at,n);
+        if(p[start]<128&&p[start]!='\\'){
+            if(!ident(code)&&(!start||!dec(code)))return 0;
+        }else if(at==start+1u||!extended_identifier_character(code,start==0))return 0;
+    }
+    return n!=0;
+}
 static inline U32 pp_number_step(const U8*p,U32 a,U32 end){
     if(a==end)return 0;
-    return pp_number_tail(p[a-1],p[a])?1:pp_ucn_size(p,a,end);
+    return pp_number_tail(p[a-1],p[a])?1:p[a]>=128?
+           decode_utf8(p+a,end-a).width:pp_ucn_size(p,a,end);
 }
 static inline int literal_prefix_bytes(U32 first,U32 second,U32 n,U8 quote){
     return (n==1&&(first=='L'||first=='u'||first=='U'))||
@@ -104,28 +138,40 @@ static inline U32 pp_punct_size(const U8 *p,U32 a,U32 end){
     }
     return 1;
 }
-enum PpAtomKind { PP_ATOM_NAME, PP_ATOM_NUMBER, PP_ATOM_QUOTE, PP_ATOM_PUNCT };
+enum PpAtomKind { PP_ATOM_NAME, PP_ATOM_NUMBER, PP_ATOM_QUOTE, PP_ATOM_PUNCT, PP_ATOM_BAD_NAME };
 typedef struct { U32 end; enum PpAtomKind kind; } PpAtom;
 /* The caller has already handled gaps and comments. A quote atom
  * points to the opening quote so each owner can keep its delimiter
  * and diagnostic policy. Other atoms give a token end. */
 static inline PpAtom pp_raw_atom(const U8 *p,U32 a,U32 end){
     const U32 ch=p[a];
-    if(ident(ch)||ch=='\\'){
-        const U32 stop=name_end(p,a,end);
-        if(stop!=a){
-            if(stop<end&&(p[stop]=='\''||p[stop]=='"')&&literal_prefix(p+a,stop-a,p[stop]))
-                return (PpAtom){stop,PP_ATOM_QUOTE};
-            return (PpAtom){stop,PP_ATOM_NAME};
+    const U32 head=source_class[ch];
+    if(head==NAME_LETTER){
+        U32 stop=a+1;
+        U32 tail=stop<end?source_class[p[stop]]:0;
+        while(tail&(NAME_LETTER|NAME_DIGIT)){
+            ++stop;tail=stop<end?source_class[p[stop]]:0;
         }
+        if(__builtin_expect(tail==NAME_EXTENDED,0)){
+            const U32 extended=name_tail(p,stop,end);
+            if(extended!=stop&&!pp_valid_name(p+a,extended-a))
+                return (PpAtom){extended,PP_ATOM_BAD_NAME};
+            return (PpAtom){extended,PP_ATOM_NAME};
+        }
+        if(tail==NAME_SUFFIX&&literal_prefix(p+a,stop-a,p[stop]))return (PpAtom){stop,PP_ATOM_QUOTE};
+        return (PpAtom){stop,PP_ATOM_NAME};
     }
-    if(ch=='"'||ch=='\'')return (PpAtom){a,PP_ATOM_QUOTE};
-    if(dec(ch)||(ch=='.'&&a+1<end&&dec(p[a+1]))){
+    if(head==NAME_EXTENDED){
+        const U32 stop=name_end(p,a,end);
+        if(stop!=a)return (PpAtom){stop,pp_valid_name(p+a,stop-a)?PP_ATOM_NAME:PP_ATOM_BAD_NAME};
+    }
+    if(head==NAME_SUFFIX)return (PpAtom){a,PP_ATOM_QUOTE};
+    if(head==NAME_DIGIT||(ch=='.'&&a+1<end&&dec(p[a+1]))){
         U32 stop=a+1,prior=ch;
         while(stop<end){
             const U32 c=p[stop];
             if(pp_number_tail(prior,c)){prior=c;++stop;continue;}
-            const U32 n=pp_ucn_size(p,stop,end);
+            const U32 n=c>=128?decode_utf8(p+stop,end-stop).width:pp_ucn_size(p,stop,end);
             if(!n)break;
             stop+=n;
             /* A hex byte inside the UCN spelling is not an exponent marker. */

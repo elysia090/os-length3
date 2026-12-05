@@ -1,11 +1,9 @@
 # Cozaic
 
-Cozaic targets limited C to Linux x86-64 ELF from a compiler that can run
-directly in a browser Worker. A compiler build may itself be WebAssembly;
-that is not the format of its output. The compiler does not load or run
-ELF and does not require Sods. A separate consumer can link the objects
+Cozaic targets hosted C17 on Linux x86-64 musl. The native and WebAssembly
+builds both produce ELF relocatable objects. Consumers link those objects
 and run the resulting ELF natively or through Ricebox's Linux runtime.
-Cozaic is not used by the product yet.
+Cozaic is an independent compiler prototype.
 
 ## Work order
 
@@ -57,9 +55,11 @@ insufficient to establish it.
 | [src/cli.c](src/cli.c) | Native process, filesystem and object/dependency publication. |
 | [src/preprocess/](src/preprocess/) | File and include orchestration, macro plans and conditional expressions. |
 | [src/lex/](src/lex/) | Raw token spelling and character decoding shared by preprocessing and the compiler. |
-| [src/compiler/](src/compiler/) | Limited-C parsing, lowering and x86-64 ELF output. The .inc files are private parts of the same translation unit; they are not separate APIs. |
+| [src/compiler/](src/compiler/) | C parsing, lowering and x86-64 ELF output. The .inc files are private to the compiler translation unit. |
+| [runtime/](runtime/) | AMD64 runtime support for the generic atomic ABI and atomic flag and fence functions. |
 
-Build native cozaic and import-free cozaic.wasm through [build.sh](build.sh).
+Build the native CLI, import-free WebAssembly module and target atomic
+runtime object through [build.sh](build.sh).
 The [verification guide](test/README.md) covers the CLI, GCC/Make and ABI
 oracles, the real Chrome Workers, and the historical baselines. Cozaic does
 not choose a guest runtime or fall back to a system compiler.
@@ -90,8 +90,8 @@ chains. Native file and output alias checks cover every loaded file.
 The Worker accepts `includeRoot` and `sysroot` with the same directory
 names in its explicit file map.
 
-`--target=x86_64-linux-musl` selects the strict hosted C17 preprocessing
-environment. The Worker selects it with `targetProfile: "x86_64-linux-musl"`.
+`--target=x86_64-linux-musl` selects the hosted C17 compiler and
+preprocessing environment. The Worker selects it with `targetProfile: "x86_64-linux-musl"`.
 It supplies the standard version and hosted flags, the target's LP64,
 integer and character facts, and the standard location and time macros.
 `__FILE__` uses the canonical provider name and `__LINE__` uses the
@@ -99,7 +99,11 @@ invocation's physical line unless `#line` changes the presumed location.
 Diagnostics and source maps still use physical locations. Date and time
 use the deterministic UTC epoch on both hosts. The target setting and the sysroot setting are independent.
 The default invocation starts with an empty macro map and resolves
-quoted headers beside the including file.
+quoted headers beside the including file. The hosted profile enables
+atomic and complex types and supplies `stdatomic.h` and `tgmath.h`.
+The compiler-owned headers are searched after the project directories
+and before the sysroot. Dependency files list the source files read
+from the project and sysroot.
 
 Native `-DNAME[=TOKENS]` and `-UNAME` apply in command-line order after
 target setup and before the first file. A bare `-DNAME` supplies `1`,
@@ -211,14 +215,26 @@ caller-provided return buffer. Variadic and unprototyped calls use the
 default argument promotions and pass the vector register count in
 `%al`. The pinned musl `stdarg.h` uses the ABI `va_list` and the
 compiler's `va_start`, `va_arg`, `va_copy` and `va_end` builtins.
+Identifier-list definitions receive the promoted types at the call
+boundary and bind their parameters at the declared types. Each
+definition also supplies the implicit static `const char[]` object
+`__func__`.
+
+The three complex types use consecutive real and imaginary components.
+AMD64 passes the float and double forms in the appropriate SSE lanes
+and returns long double complex in two x87 registers. The target's
+`libgcc.a` supplies the full-range complex multiplication and division
+helpers. Include that archive when explicitly linking an object that
+uses those helpers.
 
 The object compiler accepts up to 1,024 derived types, 256 function
-signatures and 1,024 file-scope object type completions. Declarators
+signatures, 512 file-scope typedef names and 1,024 file-scope object type completions. Declarators
 support 63 nested parenthesized groups together with 12 pointer
 modifiers. The logical declarator depth budget is 96 including its
-innermost shape; record and initializer depth budgets remain 48.
-The default profile holds 128
-function symbols and the hosted profile holds 512. One initializer has up to
+innermost shape. Record declarations have a depth budget of 64 and
+initializers have a separate budget of 48. The default profile holds
+128 function and 128 data symbols. The hosted profile holds 4,096 of
+each, with the name indices growing as declarations arrive. One initializer has up to
 4,096 entries. An output can hold 2,048 static
 address relocations and 160 KiB of initialized array data. The
 fixed portion of the automatic frame remains bounded at 32 KiB.
@@ -232,6 +248,14 @@ Local addresses use PC-relative relocations, and externally bound
 code and data use the PLT and GOT. Static pointer initializers carry
 ELF address relocations and byte addends. Read-only objects with
 address relocations use `.data.rel.ro`.
+
+Hosted `_Atomic` supports ordinary loads and assignments, compound
+updates, and the generic operations in `stdatomic.h`. Aligned 1-, 2-,
+4-, and 8-byte objects use AMD64 instructions. The compiler gives
+loads, stores, and read-modify-write operations sequentially consistent ordering. Larger or
+less-aligned objects use the generic atomic ABI and shared locks.
+Link `cozaic-atomics.o` from the build directory when using that ABI or
+taking the address of a standard atomic fence or flag function.
 
 File-scope and block static `_Thread_local` definitions use ELF TLS
 symbols and `.tdata` or `.tbss`. Compile with
@@ -328,9 +352,9 @@ bit-field widths across the integer and enum bases.
 
 Source intake translates the nine C17 trigraphs and removes backslash-LF
 and backslash-CRLF pairs before recognizing comments or tokens. The
-ASCII input profile preserves UCN spellings. Equivalent UCNs in macro
-names have the same identity. Source coordinates count the original
-physical bytes.
+hosted profile accepts UTF-8 and universal character names in identifiers
+and literals. Equivalent identifier spellings share a binding and an ELF
+symbol name. Source coordinates count the original physical bytes.
 
 Object-like and function-like macros share one preprocessing-token
 plan. Redefinition compares token spellings and separator presence in
@@ -355,9 +379,8 @@ expanding its operand. The expression grammar includes C17 integer
 suffixes, unary and binary operators including shifts, and `?:`.
 Remaining identifiers become zero. Conditions use the target's
 64-bit `intmax_t` and `uintmax_t` rules with short-circuit evaluation.
-Supported character constants are single ASCII units and their simple,
-octal and hexadecimal escapes, with signed byte, signed `L`, or
-unsigned `u`/`U` interpretation. A computed include must produce one
+Character constants use the target's byte and wide encodings, including
+universal names and multicharacter constants. A computed include must produce one
 quoted header name or a bracketed sequence. Literal header names
 retain their spelling. All forms use the same rooted lookup. Only
 active branches expand ordinary text or request files. Later `#elif`
@@ -373,9 +396,12 @@ tape. A condition allows 128 expression nesting levels. Each file
 allows 64 nested conditional groups. An invocation can read up to
 64 distinct source files, with 16 active include frames, 256 KiB of
 combined source storage and 128 KiB of expanded text. Include guards
-and `#pragma once` work on reentry within those bounds.
+and `#pragma once` work on reentry within those bounds. Direct pragmas
+and `_Pragma` share dispatch after the operator's macro rescan. The
+compiler keeps separate floating-point operations and reads the
+hardware floating-point environment at execution time.
 The hosted profile raises the combined source budget to 1 MiB, the
-per-file budget to 768 KiB, the live macro count to 1,024 and the
+per-file budget to 768 KiB, the live macro count to 4,352 and the
 number of source-map spans to 8,192. Hosted compilation keeps token
 separators and physical source locations while discarding comment
 text. Preprocess-only requests retain ordinary comment spelling.
@@ -383,10 +409,8 @@ text. Preprocess-only requests retain ordinary comment spelling.
 The pinned musl `stdint.h` and `limits.h` are verified unmodified
 with GCC 16.2 in C17 mode. Make 4.4.1 checks the selected identities,
 no-op builds and one-header rebuilds. The same files and results are
-replayed in the Chrome Worker. The backend remains a separately
-bounded C implementation. GNU variadic extensions, C23 directives,
-`_Pragma`, other execution encodings and implicit system directories
-are outside this preprocessing profile.
+replayed in the Chrome Worker. Translation budgets and the hosted
+library checks are documented in [test/README.md](test/README.md).
 
 Tagged or typedef structures of exactly two `int` / `unsigned` members
 occupy one SysV integer eightbyte. Register and stack calls, return, local

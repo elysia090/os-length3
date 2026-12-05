@@ -2,27 +2,23 @@
  * Ordinary uses consume expanded tokens; # and ## see unexpanded tokens. */
 #include "macros.h"
 enum { NAMED_PARAMS=PP_NAMED_PARAMS, ARG_SLOTS=NAMED_PARAMS+1, BODY_TOKENS=160,
-       PLAN_TOKENS=16384, TAPE_TOKENS=8192, EXP_DEPTH=32 };
+       PLAN_TOKENS=16384, TAPE_TOKENS=COZAIC_MACRO_TOKENS, EXP_DEPTH=32, RESCAN_DEPTH=1024 };
 enum Kind {
     IDENTIFIER=PP_ATOM_NAME, NUMBER=PP_ATOM_NUMBER, LITERAL=PP_ATOM_QUOTE,
-    PUNCT=PP_ATOM_PUNCT, STRINGIFIED
+    PUNCT=PP_ATOM_PUNCT, STRINGIFIED=PP_ATOM_BAD_NAME+1
 };
 /* NO_LOOKUP belongs to this token when it encounters a disabled macro.
  * A real paste creates a fresh token and drops the flag. */
 enum Flag { VERBATIM=1, NO_LOOKUP=2, SPACE=4, PASTE_LEFT=8, PASTE_RIGHT=16, JOINED=32 };
 
 typedef struct Quote Quote;
-typedef struct {
-    union { const U8 *text; Quote *quote; };
-    U32 length,origin;
-    U8 kind,flags,pads;
-} Token;
+typedef MacroToken Token;
 typedef struct {
     const U8 *text;
     U32 length;
     U8 kind,param,flags,argument_lo;
 } Plan;
-typedef struct { Token tok; U32 next; } Node;
+typedef MacroTokenLink Node;
 typedef struct { U32 head,tail; } List;
 typedef struct { U32 head; U8 trailing; } Expanded;
 typedef struct { U32 head; U8 leading,trailing,operands; } Paste;
@@ -46,25 +42,41 @@ typedef struct Input {
 typedef struct {
     Input *top;
     U32 disabled[PP_MACRO_CAP/32];
+    U32 words;
     U8 pads;
 } Stream;
 typedef struct { List tape; Token last; U32 count; U8 final,pads,alias_head,padded; } Sink;
 typedef struct { U8 *p; U32 room; } Writer;
 typedef struct { const U8 *text; U32 length; } Formal;
-typedef struct { U32 file,bad,end; const char *reason; int condition; } Context;
+enum PragmaPart { NO_PRAGMA, PRAGMA_OPEN, PRAGMA_LITERAL, PRAGMA_CLOSE };
+typedef struct {
+    U32 file,bad,end,pragma_at,pragma_length;
+    const char *reason;
+    const U8 *pragma_text;
+    int condition;
+    enum PragmaPart pragma;
+} Context;
 typedef struct { U32 all,complex; } Depth;
 
 static Plan plans[PLAN_TOKENS];
 static U32 nplans;
-static Node tape[TAPE_TOKENS];
+#define macro_tape (cozaic_scratch.macros.tape)
 static U32 ntape;
-static U8 generated_bytes[PP_TEXT_CAP];
+#define generated_bytes (cozaic_scratch.macros.generated)
 static U32 ngenerated;
 
 _Static_assert(ARG_SLOTS<=128&&PLAN_TOKENS<=65535&&BODY_TOKENS<256&&PP_MACRO_CAP%32==0,
                "fixed template and active-set representation");
 _Static_assert(sizeof(Token)<=2*sizeof(void*)+8&&sizeof(Plan)==sizeof(void*)+8,
                "argument uses occupy existing plan bytes");
+
+/* Definitions stay fixed during one expansion and its argument prescans. */
+static void stream_start(Stream *s,Input *input,U32 live_macros){
+    s->top=input;
+    s->pads=0;
+    s->words=(live_macros+31u)/32u;
+    __builtin_memset(s->disabled,0,s->words*sizeof *s->disabled);
+}
 
 /* A boundary can select a gap, or release a selected no-gap.
  * The selected gap is absorbing. The two other outputs XOR with
@@ -104,6 +116,7 @@ static int raw_token(Context *c,const U8*p,U32*pos,U32 end,Token*out){
     if(a==end){*pos=end;return 0;}
     if(block_comment(p,a,end)){fail(c,a,"unterminated comment in macro tokens");return 0;}
     const PpAtom atom=pp_raw_atom(p,a,end);
+    if(atom.kind==PP_ATOM_BAD_NAME){fail(c,a,"invalid extended identifier");return 0;}
     const U32 stop=atom.kind==PP_ATOM_QUOTE?quoted_end(p,atom.end,end):atom.end;
     if(!stop){
         fail(c,a,c->condition&&p[atom.end]=='\''?"unterminated conditional character constant":
@@ -292,8 +305,8 @@ const char *pp_macro_define(const U8 *p,U32 a,U32 end,Replacement *out,U32 *bad,
 static U32 push(Context *c,List *list,Token t){
     if(ntape==TAPE_TOKENS){fail(c,t.origin,"function macro token capacity exceeded");return 0;}
     U32 x=++ntape;
-    tape[x-1]=(Node){.tok=t};
-    if(list->tail)tape[list->tail-1].next=x;
+    macro_tape[x-1]=(Node){.tok=t};
+    if(list->tail)macro_tape[list->tail-1].next=x;
     else list->head=x;
     list->tail=x;
     return x;
@@ -338,7 +351,7 @@ static int read(Context *c,Cursor *r,Token *out){
     if(r->source)return read_source(c,r,out);
     for(;;){
         if(r->node){
-            const Node *n=tape+r->node-1;
+            const Node *n=macro_tape+r->node-1;
             *out=n->tok;
             r->node=n->next;
             out->pads=then_pad(r->pads,out->pads);
@@ -404,12 +417,12 @@ static int consume_open(Stream *s){
 }
 static int needs_gap(Token a,Token b){
     const U32 u=a.text[a.length-1],v=b.kind==STRINGIFIED?'"':b.text[0];
-    const int ucn=b.kind==IDENTIFIER&&v=='\\';
+    const int extended=b.kind==IDENTIFIER&&(v=='\\'||v>=128);
     if(a.kind==IDENTIFIER){
-        return ident(v)||dec(v)||ucn||
+        return ident(v)||dec(v)||extended||
                ((v=='"'||v=='\'')&&literal_prefix(a.text,a.length,(U8)v));
     }
-    if(a.kind==NUMBER)return pp_number_tail(u,v)||ucn;
+    if(a.kind==NUMBER)return pp_number_tail(u,v)||extended;
     if(a.kind!=PUNCT)return 0;
     if(a.length==1&&u=='.'&&(dec(v)||v=='.'))return 1; /* decimal or ellipsis */
     if(a.length==1&&u=='\\'&&b.kind==IDENTIFIER&&pp_ucn_suffix_size(b.text,0,b.length))return 1;
@@ -448,8 +461,8 @@ static int write_literal(Writer *w,const U8 *p,U32 n,U32 layers){
 static int write_quote(Writer *w,U32 raw,U32 layers){
     if(!write_byte(w,'"',layers))return 0;
     int first=1;
-    for(U32 node=raw;node;node=tape[node-1].next){
-        const Token t=tape[node-1].tok;
+    for(U32 node=raw;node;node=macro_tape[node-1].next){
+        const Token t=macro_tape[node-1].tok;
         const U8 selected=apply_pad(t.pads,NO_PAD);
         if(!first&&(selected==GAP||(selected==NO_PAD&&(t.flags&SPACE)))&&
            !write_byte(w,' ',0))return 0;
@@ -538,16 +551,16 @@ static int prepare_pastes(Context *c,const Replacement *f,const Argument *args,Q
         for(;;){
             const int arg=p->param&&p->kind!=STRINGIFIED;
             const List raw=arg?args[p->param-1].raw:(List){0};
-            Token next_token=arg?(raw.head?tape[raw.head-1].tok:(Token){0}):planned(p,quotes,origin);
+            Token next_token=arg?(raw.head?macro_tape[raw.head-1].tok:(Token){0}):planned(p,quotes,origin);
             if(has_token(next_token)){
                 if(!has_token(edge)){
                     edge=next_token;
                     edge.flags=(edge.flags&~SPACE)|(first->flags&SPACE);
                     edge.pads=0;
                 }else if(!join_tokens(c,edge,next_token,origin,&edge))return 0;
-                for(U32 n=raw.head?tape[raw.head-1].next:0;n;n=tape[n-1].next){
+                for(U32 n=raw.head?macro_tape[raw.head-1].next:0;n;n=macro_tape[n-1].next){
                     if(!push(c,&list,edge))return 0;
-                    edge=tape[n-1].tok;
+                    edge=macro_tape[n-1].tok;
                 }
             }
             if(!(p->flags&PASTE_LEFT))break;
@@ -559,8 +572,56 @@ static int prepare_pastes(Context *c,const Replacement *f,const Argument *args,Q
     }
     return 1;
 }
+static int pragma_operand(Context *c,Token t){
+    if(c->pragma==PRAGMA_OPEN&&punct(t,'(')){
+        c->pragma=PRAGMA_LITERAL;
+        return 1;
+    }
+    if(c->pragma==PRAGMA_LITERAL){
+        if(t.kind==STRINGIFIED&&!quote_token(c,&t,0))return 0;
+        if(t.kind==LITERAL){
+            const U32 quote=pp_raw_atom(t.text,0,t.length).end;
+            if(t.text[quote]=='"'){
+                c->pragma_text=t.text+quote+1u;
+                c->pragma_length=t.length-quote-2u;
+                c->pragma=PRAGMA_CLOSE;
+                return 1;
+            }
+        }
+    }
+    if(c->pragma==PRAGMA_CLOSE&&punct(t,')')){
+        if(c->pragma_length>PP_TEXT_CAP-ngenerated){
+            fail(c,c->pragma_at,"_Pragma text exceeds capacity");return 0;
+        }
+        U8 *const text=generated_bytes+ngenerated;
+        U32 length=0;
+        for(U32 i=0;i<c->pragma_length;i++){
+            U8 ch=c->pragma_text[i];
+            if(ch=='\\'&&i+1u<c->pragma_length){
+                const U8 next=c->pragma_text[i+1u];
+                if(next=='\\'||next=='"'){ch=next;++i;}
+            }
+            text[length++]=ch;
+        }
+        const char *why=pp_pragma_text(text,0,length,c->file);
+        if(why){fail(c,c->pragma_at,why);return 0;}
+        c->pragma=NO_PRAGMA;
+        return 1;
+    }
+    fail(c,c->pragma_at,"_Pragma requires one parenthesized string literal");
+    return 0;
+}
 static int emit(Context*c,Sink*s,Token t){
     static const U8 gap=' ';
+    /* An argument may still be stringified or supply just the operator.
+     * Execute it only when the surrounding rescan emits ordinary text. */
+    if(s->final){
+        if(c->pragma)return pragma_operand(c,t);
+        if(t.kind==IDENTIFIER&&pp_pragma_operator(t.text,t.length)){
+            c->pragma=PRAGMA_OPEN;c->pragma_at=t.origin;s->alias_head=0;
+            return 1;
+        }
+    }
     if(s->final&&s->last.length&&needs_gap(s->last,t)&&!pp_macro_emit(&gap,1,c->file,t.origin,0)){
         fail(c,t.origin,"function macro output exceeds capacity");return 0;
     }
@@ -658,8 +719,9 @@ __attribute__((noinline)) static int substitute_arguments(Context *c,Stream *s,c
         if(row&ARG_QUOTE)quotes[i]=(Quote){.raw=args[i].raw.head};
         if(row&ARG_EXPAND){
             Input input={.cursor={.node=args[i].raw.head}};
-            Stream argument=*s;
-            argument.top=&input;argument.pads=0;
+            Stream argument;
+            argument.top=&input;argument.pads=0;argument.words=s->words;
+            __builtin_memcpy(argument.disabled,s->disabled,s->words*sizeof *s->disabled);
             Sink arg={0};
             if(!expand(c,&argument,0,&arg,depth))return 0;
             expanded[i]=(Expanded){arg.tape.head,arg.pads};
@@ -715,7 +777,7 @@ static int substitute(Context *c,Stream *s,const Replacement *r,Token name,Sink 
         }
     }
     if(r->builtin)return builtin_token(c,r,name,out);
-    if(out->final&&(r->flags&PP_LITERAL_GROUP)){
+    if(out->final&&(r->flags&PP_LITERAL_GROUP)&&!c->pragma){
         const Plan *first=plans+r->first,*last=first+r->count-1;
         if(!pp_macro_emit(first->text,(U32)(last->text-first->text)+last->length,c->file,name.origin,0)){
             fail(c,name.origin,"macro output exceeds capacity");return 0;
@@ -724,7 +786,7 @@ static int substitute(Context *c,Stream *s,const Replacement *r,Token name,Sink 
         ++out->count;out->pads=0;
         return 1;
     }
-    if(depth.all==PP_MACRO_CAP){
+    if(depth.all==RESCAN_DEPTH){
         fail(c,name.origin,"macro expansion nesting exceeds macro capacity");return 0;
     }
     ++depth.all;
@@ -762,7 +824,7 @@ static int defined_token(Context *c,Stream *s,Token *t){
 static int expand(Context *c,Stream *s,U32 level,Sink *out,Depth depth){
     static const U8 defined[]="defined";
     Token t;
-    while(!c->reason&&next(c,s,level,&t)){
+    while(!c->reason&&next(c,s,out->final&&c->pragma?0:level,&t)){
         if(t.kind==IDENTIFIER){
             const char *why=pp_va_error(pp_va_word(t.text,t.length));
             if(why){fail(c,t.origin,why);return 0;}
@@ -786,17 +848,21 @@ static int expand(Context *c,Stream *s,U32 level,Sink *out,Depth depth){
 }
 
 int pp_macro_expand(const Replacement *r,const U8 *p,U32 origin,U32 end,U32 limit,
-                    U32 file,PpToken previous,U32 *after){
+                    U32 file,PpToken previous,U32 live_macros,U32 *after){
     static const U8 gap=' ';
     ntape=ngenerated=0;
     Context c={.file=file};
     Input source={.cursor={.source=p,.pos=*after,.end=limit,.multiline=1}};
-    Stream stream={.top=&source};
-    if((r->flags&PP_FUNCTION)&&!consume_open(&stream))return 0;
+    Stream stream;
+    stream_start(&stream,&source,live_macros);
+    if(r&&(r->flags&PP_FUNCTION)&&!consume_open(&stream))return 0;
     Sink out={.final=1,.alias_head=1,.last={.text=previous.text,.length=previous.length,
                                            .kind=previous.kind}};
     const Token name={.text=p+origin,.length=*after-origin,.origin=origin,.kind=IDENTIFIER,.flags=VERBATIM};
-    if(!substitute(&c,&stream,r,name,&out,(Depth){0})){
+    const int ok=r?substitute(&c,&stream,r,name,&out,(Depth){0}):
+                   emit(&c,&out,name)&&expand(&c,&stream,1,&out,(Depth){0});
+    if(ok&&c.pragma)fail(&c,c.pragma_at,"unterminated _Pragma operator");
+    if(!ok||c.reason){
         pp_macro_error(file,c.bad,c.reason);
         return -1;
     }
@@ -814,11 +880,12 @@ int pp_macro_expand(const Replacement *r,const U8 *p,U32 origin,U32 end,U32 limi
     *after=stop;
     return 1;
 }
-int pp_macro_tokens(const U8 *p,U32 start,U32 end,U32 file,int condition,U32 *head){
+int pp_macro_tokens(const U8 *p,U32 start,U32 end,U32 file,int condition,U32 live_macros,U32 *head){
     ntape=ngenerated=0;
     Context c={.file=file,.end=end,.condition=condition};
     Input input={.cursor={.source=p,.pos=start,.end=end}};
-    Stream stream={.top=&input};
+    Stream stream;
+    stream_start(&stream,&input,live_macros);
     Sink out={0};
     if(!expand(&c,&stream,0,&out,(Depth){0})){
         pp_macro_error(file,c.bad,c.reason);
@@ -829,7 +896,7 @@ int pp_macro_tokens(const U8 *p,U32 start,U32 end,U32 file,int condition,U32 *he
 }
 int pp_token_next(U32 *head,PpToken *out){
     if(!*head)return 0;
-    const Node *node=tape+*head-1;
+    const Node *node=macro_tape+*head-1;
     const Token t=node->tok;
     /* The computed header spelling uses token whitespace. Substitution
      * padding exists for rendering/stringification, not the header name. */

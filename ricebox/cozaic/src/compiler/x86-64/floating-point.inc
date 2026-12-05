@@ -180,12 +180,12 @@ static void convert_real(Build *x,Buf *b,U32 from,U32 to,int want_value){
     project_integer(b,TY_LONG,to,want_value);
 }
 static void load_arithmetic_place(Buf *b,const N *place){
-    if(place->ty==TY_LDOUBLE)op3(b,0x48,0x89,0xd0);
+    if(address_value(place->ty))op3(b,0x48,0x89,0xd0);
     else if(place->kind==A_BIT_FIELD)load_field(b,place);
     else accumulator_load(b,0x02,object_bytes(place->ty),narrow_integer(place->ty)&&!unsigned_integer(place->ty));
 }
 static void store_arithmetic_place(Buf *b,const N *place){
-    if(place->ty==TY_LDOUBLE)copy_record(b,16);
+    if(address_value(place->ty))copy_record(b,object_size(place->ty));
     else if(place->kind==A_BIT_FIELD)store_field(b,place);
     else scalar_store(b,0,0x02,object_bytes(place->ty));
 }

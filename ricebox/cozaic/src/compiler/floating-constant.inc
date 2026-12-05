@@ -10,6 +10,7 @@ static RealFormat real_format(U32 type){
 typedef struct {
     I32 scale;
     U32 base,first,last,point,bytes,type;
+    int imaginary;
 } RealSpelling;
 
 static U32 real_spelling(U32 start,RealSpelling *out){
@@ -40,11 +41,14 @@ static U32 real_spelling(U32 start,RealSpelling *out){
     U32 type=TY_DOUBLE;
     const U32 suffix=source[at]|32u;
     if(suffix=='f'||suffix=='l'){type=suffix=='f'?TY_FLOAT:TY_LDOUBLE;++at;}
+    /* musl's _Complex_I uses the GNU floating imaginary suffix. */
+    const int imaginary=(source[at]|32u)=='i'||(source[at]|32u)=='j';
+    if(imaginary)++at;
     if(!digits||(base==16&&!marker)||pp_number_step(source,at,source_len)){
         fail(start,"invalid floating constant spelling");return 0;
     }
     exponent-=(I32)(point?last-point:0u)*(base==16?4:1);
-    *out=(RealSpelling){exponent,base,first,last,point,at-start,type};
+    *out=(RealSpelling){exponent,base,first,last,point,at-start,type,imaginary};
     return at;
 }
 

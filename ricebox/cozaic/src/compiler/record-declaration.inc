@@ -68,7 +68,7 @@ static void record_member(Build *x,U32 record,RecordLayout *layout,U32 base,cons
         if(spec->aligned){fail(tok[site].offset,"bit-field cannot specify an alignment");return;}
         U64 width;
         if(!integer_constant_expression(x,&width,0,"expected constant bit-field width"))return;
-        if(!value_integer(plain)||width>(plain==TY_BOOL?1u:object_bytes(plain)*8u)||(!width&&name)){
+        if((type&QUAL_ATOMIC)||!value_integer(plain)||width>(plain==TY_BOOL?1u:object_bytes(plain)*8u)||(!width&&name)){
             fail(tok[site].offset,"invalid bit-field type or width");return;
         }
         unsigned shift;
@@ -107,6 +107,7 @@ static U32 record_specifier(Build *x){
     const U8 kind=tok[start].kind==T_UNION?RECORD_UNION:0;
     const U32 tag=cur()==T_ID?pos++:0;
     const int definition=take('{');
+    const U32 parameters=parameter_tag_scope();
     if(!tag&&!definition){fail(tok[pos].offset,"expected record tag or definition");return TY_INT;}
     U32 type=NO_TYPE;
     if(tag){
@@ -114,7 +115,9 @@ static U32 record_specifier(Build *x){
             const U32 first=x?x->tag_scope:0;
             for(U32 i=ntags;i>first;){
                 const Tag *prior=tags+--i;
-                if(prior->name<tag&&names(tag,prior->name)){type=prior->type;break;}
+                if(prior->parameters==parameters&&prior->name<tag&&names(tag,prior->name)){
+                    type=prior->type;break;
+                }
             }
         }else type=tag_type(tag);
     }
@@ -124,7 +127,7 @@ static U32 record_specifier(Build *x){
         }
         type=RECORD_BASE+nrecords++;
         records[type-RECORD_BASE]=(Record){.complete_at=NO_TYPE,.flags=kind};
-        if(tag)tags[ntags++]=(Tag){tag,type};
+        if(tag)tags[ntags++]=(Tag){tag,type,parameter_range()};
     }else if(!agg(type)||(records[type-RECORD_BASE].flags&RECORD_UNION)!=kind){
         fail(tok[tag].offset,"conflicting record tag kind");return TY_INT;
     }
@@ -133,7 +136,7 @@ static U32 record_specifier(Build *x){
     if(record->complete_at!=NO_TYPE){
         fail(tok[start].offset,"duplicate record definition");return TY_INT;
     }
-    if(++record_depth>AGGREGATE_DEPTH){
+    if(++record_depth>RECORD_DEPTH){
         fail(tok[start].offset,"record nesting too deep");--record_depth;return TY_INT;
     }
     RecordLayout layout={.alignment=1};
