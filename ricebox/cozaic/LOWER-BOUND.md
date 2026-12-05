@@ -20,6 +20,24 @@ This does not imply that unused comments must be materialized, that
 a trusted cached representation must be rebuilt, or that one CPU
 instruction is required per byte.
 
+## Source-location checkpoints
+
+The [line walker](src/preprocess/preprocess.c) moves in physical source
+order. Its record position is the number of consumed transformations,
+and its remaining count describes the block of the next transformation.
+For a checkpoint in that block, the consumed count within the block
+is the block's total minus the cursor's remaining count. If the cursor
+has advanced to a later block, all records in the checkpoint's block
+are already consumed. Unmapped files have none.
+
+Thus checkpoint construction does not need to sum the earlier blocks
+again at every checkpoint. With one checkpoint per physical block,
+the added table reads are linear in the number of checkpoints instead
+of the sum of their prefix lengths. The checkpoint representation and
+later seek are unchanged; this does not bound all diagnostic work. The
+[line-checkpoint regression](test/preprocess/line-checkpoints.py) crosses
+a physical block boundary inside a splice and then seeks backwards.
+
 ## ELF publication and fixups
 
 For a requested write of `n` bytes with `r` bytes remaining, the raw

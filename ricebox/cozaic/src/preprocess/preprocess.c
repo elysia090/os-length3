@@ -1292,7 +1292,11 @@ static void index_lines(U32 index,U32 size){
     for(U32 goal=0;goal<size;goal+=LINE_INTERVAL){
         walk_lines(file,size,&at,goal,1);
         const U32 skip=at.physical-goal;
-        const U32 changes=at.record/2u-previous_changes(file,at.physical/ORIGIN_BLOCK);
+        /* The cursor's next change cannot precede its physical position.
+         * In its block, use the remaining count; an earlier block is done. */
+        const U32 block=at.physical/ORIGIN_BLOCK;
+        const U32 changes=file->mapped?origin_counts[file->origin_first+block]-
+                            (at.block==block?at.remaining:0u):0u;
         line_index[nline_anchors++]=(LineCheckpoint){
 #if COZAIC_WIDE_HOST
             at.logical|(skip<<LINE_POSITION_BITS),at.line,(uint16_t)changes};
