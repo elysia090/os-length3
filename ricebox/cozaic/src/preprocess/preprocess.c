@@ -59,23 +59,12 @@ typedef struct { const U8 *name; U32 hash; uint16_t bucket,length; Replacement r
 enum { MAC_NAME_MASK=MAC_NAME-1 };
 _Static_assert(MAC_NAME==64,"macro name length occupies six hash bits");
 
-/* Physical checkpoints every 4 KiB bound backward lookups. The cursor
- * on each active include frame handles increasing logical offsets.
- * See test/perf/preprocessing.md for the scaling and control cases. */
-enum { LINE_INTERVAL=4096, LINE_INDEX_CAP=1+HOSTED_RAW/LINE_INTERVAL+FILES,
-       LINE_POSITION_BITS=SPAN_OFFSET_BITS, LINE_POSITION_MASK=SPAN_OFFSET_MASK };
-_Static_assert(LINE_INDEX_CAP<=UINT16_MAX&&(unsigned)HOSTED_FILE<LINE_POSITION_MASK&&
-               (COZAIC_WIDE_HOST?ORIGIN_BLOCK/2<=UINT16_MAX:ORIGIN_BLOCK/2<(1u<<(32-LINE_POSITION_BITS))),
-               "line and origin indices fit a compact checkpoint");
-/* A checkpoint can pass its physical interval boundary by one
- * trigraph or splice. Pack that skip with the logical offset.
- * A wide line count leaves too few bits for changes in an origin
- * block, so store the two independently in that profile. */
-#if COZAIC_WIDE_HOST
-typedef struct { U32 logical_and_skip,line; uint16_t changes; } LineCheckpoint;
-#else
-typedef struct { U32 logical_and_skip,line_and_changes; } LineCheckpoint;
-#endif
+/* Checkpoint at each origin block boundary. A crossing change started
+ * in the preceding block; store its overshoot with the logical offset.
+ * No change of the new block has been consumed yet. */
+enum { LINE_INDEX_CAP=1+HOSTED_RAW/ORIGIN_BLOCK+FILES };
+_Static_assert(LINE_INDEX_CAP<=UINT16_MAX,"line checkpoint indices fit");
+typedef struct { U32 logical_and_skip,line,record; } LineCheckpoint;
 static LineCheckpoint line_index[LINE_INDEX_CAP];
 typedef struct { LineCursor cursor; U32 file; } FrameLineCursor;
 typedef struct { uint16_t first,count; } FileLineIndex;
@@ -1280,35 +1269,21 @@ static LineCursor first_line_cursor(const File *file){
     if(file->mapped)line_change(file,&at);
     return at;
 }
-static U32 previous_changes(const File *file,U32 block){
-    U32 count=0;
-    for(U32 i=0;i<block;i++)count+=origin_counts[file->origin_first+i];
-    return count;
-}
 static void index_lines(U32 index,U32 size){
     const File *file=files+index;
     LineCursor at=first_line_cursor(file);
     const U32 first=nline_anchors;
-    for(U32 goal=0;goal<size;goal+=LINE_INTERVAL){
+    for(U32 goal=0;goal<size;goal+=ORIGIN_BLOCK){
         walk_lines(file,size,&at,goal,1);
         const U32 skip=at.physical-goal;
-        /* The cursor's next change cannot precede its physical position.
-         * In its block, use the remaining count; an earlier block is done. */
-        const U32 block=at.physical/ORIGIN_BLOCK;
-        const U32 changes=file->mapped?origin_counts[file->origin_first+block]-
-                            (at.block==block?at.remaining:0u):0u;
         line_index[nline_anchors++]=(LineCheckpoint){
-#if COZAIC_WIDE_HOST
-            at.logical|(skip<<LINE_POSITION_BITS),at.line,(uint16_t)changes};
-#else
-            at.logical|(skip<<LINE_POSITION_BITS),at.line|(changes<<LINE_POSITION_BITS)};
-#endif
+            at.logical|(skip<<SPAN_OFFSET_BITS),at.line,at.record};
     }
     file_lines[index]=(FileLineIndex){(uint16_t)first,(uint16_t)(nline_anchors-first)};
     indexed_lines|=UINT64_C(1)<<index;
 }
 static U32 line_checkpoint_offset(const LineCheckpoint *entry){
-    return entry->logical_and_skip&LINE_POSITION_MASK;
+    return entry->logical_and_skip&SPAN_OFFSET_MASK;
 }
 static LineCursor seek_line(U32 index,U32 offset){
     const File *file=files+index;
@@ -1320,18 +1295,12 @@ static LineCursor seek_line(U32 index,U32 offset){
         if(line_checkpoint_offset(start+mid)<=offset)lo=mid;else hi=mid;
     }
     const LineCheckpoint *entry=start+lo;
-    const U32 physical=lo*LINE_INTERVAL+(entry->logical_and_skip>>LINE_POSITION_BITS);
-#if COZAIC_WIDE_HOST
-    const U32 line=entry->line,changes=entry->changes;
-#else
-    const U32 line=entry->line_and_changes&LINE_POSITION_MASK,changes=entry->line_and_changes>>LINE_POSITION_BITS;
-#endif
-    const U32 block=physical/ORIGIN_BLOCK;
-    LineCursor at={.logical=line_checkpoint_offset(entry),.physical=physical,.line=line};
+    LineCursor at={.logical=line_checkpoint_offset(entry),
+                   .physical=lo*ORIGIN_BLOCK+(entry->logical_and_skip>>SPAN_OFFSET_BITS),
+                   .line=entry->line,.record=entry->record};
     if(file->mapped){
-        at.block=(uint16_t)block;
-        at.remaining=(uint16_t)(origin_counts[file->origin_first+block]-changes);
-        at.record=2u*(previous_changes(file,block)+changes);
+        at.block=(uint16_t)lo;
+        at.remaining=origin_counts[file->origin_first+lo];
         line_change(file,&at);
     }
     return at;
@@ -1352,7 +1321,7 @@ HOST_NOINLINE static U32 source_line(U32 index,U32 offset){
         walk_lines(file,size,cursor,offset,0);
         return cursor->line;
     }
-    if(!(indexed_lines&(UINT64_C(1)<<index))&&size>LINE_INTERVAL)index_lines(index,size);
+    if(!(indexed_lines&(UINT64_C(1)<<index))&&size>ORIGIN_BLOCK)index_lines(index,size);
     LineCursor earlier=seek_line(index,offset);
     walk_lines(file,size,&earlier,offset,0);
     return earlier.line;

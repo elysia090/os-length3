@@ -56,6 +56,11 @@ and the browser module use the same C implementation to produce that object.
   advances within that file; an expanded span refers to its source origin.
   Intake records removed or translated bytes so diagnostics can recover
   original locations, with a separate presumed-location state for `#line`.
+  A backward query resumes from a physical block checkpoint carrying the
+  next change-record offset. A transformation can cross a block boundary
+  only from the previous block; at the checkpoint no record that starts
+  in the new block has been consumed. Resuming need not sum the skipped
+  blocks' record counts.
   File identity uses the canonical spelling with equality checked after
   lookup; a matching hash alone never identifies a file.
 - **Tokens don't copy spelling.** A name or string token refers into the
