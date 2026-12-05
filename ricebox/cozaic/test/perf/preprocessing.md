@@ -159,3 +159,41 @@ bytes at all eight word positions.
 The existing macro and line benchmarks also matched output digests.
 The mapped line stress input was within 1% in both hosts. All
 other median timings in those suites decreased.
+
+## Reusing preprocessing scan results
+
+The logical-line scan reports where its leading trivia ends and the
+extent of the first block comment on the line. Directive recognition
+and compact rendering reuse those coordinates. Recompute them when a
+macro invocation advances into another logical line. The block
+comment terminator scan checks eight candidate starts only when nine
+bytes are within bounds, then checks candidate bytes in source order.
+
+On an i7-10510U with Chrome 158.0.8127.88, the isolated comment change
+reduced the paired median warm Worker time by 5.88%, 4.03%, and 3.98%
+for hosted zlib 1.4 adler32, inflate, and deflate (two launches, 160
+pairs each; same source and musl headers, input submission to owned
+ELF receipt). The small core input was 1.82% slower by the same measure;
+not all inputs improve. Both variants produced the same ELF bytes for
+all seven checked inputs and passed independent GCC/musl link and
+execution tests. This is not a general throughput claim or a comparison
+of generated code speed.
+
+## Indexing source file identities and dependency positions
+
+Only admitted canonical file names enter the bounded path index. A hash
+selects a probe sequence, not an identity: equality still compares the
+complete spelling. The search order, ability to probe for absence at
+capacity, and first admission order are unchanged. Built-in files are
+not exposed as dependencies; their presence no longer requires rescanning
+the file table for each dependency ordinal.
+
+Instrumented hosted zlib 1.4 adler32, deflate and inflate visited
+158, 183 and 200 occupied file rows before, and 12 each through the new
+index. On a full file table with a built-in header and 62 external
+headers, dependency gathering visited 4,156 (-MD) or 8,312 (-MMD) file
+rows before, and now uses 126 or 252 direct lookups. These are operation
+counts, not wall-time multipliers. Run
+`test/preprocess/file-index.py --compiler /path/to/cozaic` for full
+capacity, a complete hash collision, dependency order and output
+retention.

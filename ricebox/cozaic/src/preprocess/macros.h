@@ -20,6 +20,8 @@ typedef struct {
 
 const Replacement *pp_replacement(const U8 *name,U32 length);
 void pp_macro_reset(void);
+int pp_macro_save_target(void);
+int pp_macro_restore_target(void);
 /* Returns whether removing the plan moved any later tokens. */
 int pp_macro_forget(U32 first,U32 count);
 int pp_macro_same(const Replacement *r,const U8 *p,U32 n,int function_like);

@@ -192,6 +192,24 @@ static int read_signature(Context *c,const U8*p,U32 *cursor,U32 end,
     return 1;
 }
 void pp_macro_reset(void){nplans=0;}
+
+/* Cache only plans built from the target's immutable literals, before any
+ * user option or source. Later edits/compaction always use the private copy
+ * in plans. A larger future target can still use the ordinary planner. */
+static Plan target_plans[64];
+static U32 target_count;
+int pp_macro_save_target(void){
+    if(nplans>sizeof target_plans/sizeof *target_plans)return 0;
+    target_count=nplans;
+    __builtin_memcpy(target_plans,plans,nplans*sizeof *plans);
+    return 1;
+}
+int pp_macro_restore_target(void){
+    if(!target_count)return 0;
+    __builtin_memcpy(plans,target_plans,target_count*sizeof *plans);
+    nplans=target_count;
+    return 1;
+}
 int pp_macro_forget(U32 first,U32 count){
     if(!count)return 0;
     const U32 after=first+count;

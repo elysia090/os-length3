@@ -206,11 +206,23 @@ static inline int block_comment(const U8*p,U32 at,U32 end){
 /* Called after an opener. The opener's '*' is not itself a closing
  * candidate. Zero denotes no terminator in the admitted input span. */
 static inline U32 comment_end(const U8*p,U32 at,U32 end){
-    for(U32 a=at+2,star=0;a<end;a++){
-        const U32 c=p[a];
-        if(star&&c=='/')return a+1;
-        star=c=='*';
+    U32 a=at+2;
+    /* Probe eight possible starts at a time. Only a full span including
+     * the final start's following byte is read. The zero-byte detector
+     * may mark extra lanes, so hits are always checked in source order. */
+    const uint64_t ones=UINT64_C(0x0101010101010101), highs=ones<<7;
+    while(end-a>sizeof(uint64_t)){
+        uint64_t stars,slashes;
+        __builtin_memcpy(&stars,p+a,sizeof stars);
+        __builtin_memcpy(&slashes,p+a+1,sizeof slashes);
+        stars^=ones*'*';
+        slashes^=ones*'/';
+        const U32 next=a+sizeof stars;
+        if((stars-ones)&(slashes-ones)&~(stars|slashes)&highs)
+            for(;a<next;a++)if(p[a]=='*'&&p[a+1]=='/')return a+2;
+        a=next;
     }
+    for(;end-a>=2;a++)if(p[a]=='*'&&p[a+1]=='/')return a+2;
     return 0;
 }
 /* A comment is a gap even when its spelling contains newlines. The

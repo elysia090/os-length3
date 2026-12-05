@@ -230,6 +230,7 @@ python3 ricebox/cozaic/test/cli/make-dependency-rebuilds.py \
   --compiler "$out/bin/cozaic" --results "$out/headers-native"
 python3 ricebox/cozaic/test/cli/compile-defines.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
+python3 ricebox/cozaic/test/preprocess/file-index.py --compiler "$out/bin/cozaic"
 python3 ricebox/cozaic/test/cli/dep-target.py \
   --compiler "$out/bin/cozaic" --reference-root /path/to/unpacked/ricebox/root
 python3 ricebox/cozaic/test/preprocess/literal-file.py \

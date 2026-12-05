@@ -131,6 +131,21 @@ async function main(){
    results[suite]={objects:expected.objects.length,preprocessed:expected.preprocessed.length,
     rejects:expected.rejects.length,retained:true,...(expected.links?{links:expected.links.length}:{})};
   }
+  // Undefining a middle predefined name compacts its plan and moves a
+  // bucket; neither that edit nor a rejected TU may change the next one.
+  {
+   const root='seed.c', opts={targetProfile:'x86_64-linux-musl'};
+   const probe='__linux__ __WCHAR_MIN__ __FLT_EVAL_METHOD__ __LINE__ __FILE__\n';
+   const prep=(source,options)=>req(root,[[root,source]],[],options);
+   const result=await prep('#undef __linux__\n#undef __WCHAR_MIN__\n#define __WCHAR_MIN__ 17\n'+probe,opts);
+   const bad=await prep('#undef __SIZEOF_INT__\n#undef __STDC__\n',opts);
+   const plain=await prep(probe);
+   const clean=await prep(probe,opts);
+   if(result.text?.trim()!=='__linux__ 17 0 4 "seed.c"'||
+      bad.diagnostic?.reason!=='standard predefined macro cannot be redefined or undefined'||
+      plain.text!==probe||clean.text?.trim()!=='1 (-2147483647-1) 0 1 "seed.c"')
+    throw Error('predefined macros leaked across translation units');
+  }
   for(const [lane,body,expected] of [['before',null,'22 3'],['after','#define SCALE 4u\n','44 3']]) {
    const f=new Map(sources);
    if(body)f.set('local/deep/params.h',body);

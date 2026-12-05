@@ -17,9 +17,9 @@ enum Predicate { NO_PREDICATE, TEST_DEFINED, TEST_UNDEFINED, TEST_EXPRESSION };
 
 typedef struct {
     U8 name[PP_PATH_CAP];
-    U32 start,n;
-    uint16_t origin_blocks,origin_first;
-    U8 once,structured,mapped,user,builtin;
+    U32 start,n,path_hash;
+    uint16_t origin_blocks,origin_first,name_length,directory_length;
+    U8 once,structured,mapped,user;
 } File;
 typedef struct {
     U32 logical,physical,line,record;
@@ -75,7 +75,11 @@ static uint64_t indexed_lines;
 
 static U8 raw[HOSTED_RAW+1u], needed[PP_PATH_CAP], user_prefix[PP_PATH_CAP], system_prefix[PP_PATH_CAP];
 static U8 *error_end,error_byte;
-static U32 builtin_files;
+enum { PATH_BUCKETS=128, PATH_BUCKET_MASK=PATH_BUCKETS-1 };
+_Static_assert(FILES*2<=PATH_BUCKETS&&(PATH_BUCKETS&PATH_BUCKET_MASK)==0,
+               "keep the file index at most half full");
+static U8 path_files[PATH_BUCKETS], dependency_files[FILES];
+static U32 ndeps,needed_length,needed_hash,needed_bucket;
 static const U8 builtin_include[]="<cozaic>/";
 static const U8 stdatomic_header[]=
 #include "headers/stdatomic.inc"
@@ -270,10 +274,22 @@ static U32 line_end(const U8 *p,U32 at,U32 n){
     while(at<n&&p[at]!='\n')++at;
     return at;
 }
+typedef struct { U32 scan,comment_start,comment_end; } LinePrefix;
 /* Only a newline outside a comment can end a preprocessing line.
  * Retain comment bytes in the borrowed spelling so existing output
- * can render ordinary source verbatim and still resolve its origins. */
-static U32 logical_line_end(const U8*p,U32 a,U32 n,U32 file){
+ * can render ordinary source verbatim and still resolve its origins.
+ * Dispatch and copy/expansion consume the same leading scan. */
+static U32 logical_line_end(const U8*p,U32 a,U32 n,U32 file,LinePrefix *prefix){
+    for(;;){
+        a=space(p,a,n);
+        if(!block_comment(p,a,n))break;
+        const U32 stop=comment_end(p,a,n);
+        if(!stop){error(file,a,"unterminated block comment in source file");return n;}
+        if(!prefix->comment_end){prefix->comment_start=a;prefix->comment_end=stop;}
+        a=stop;
+    }
+    if(line_comment(p,a,n))return (prefix->scan=line_end(p,a+2,n));
+    prefix->scan=a;
     U32 scalar_end=0;
     while(a<n&&p[a]!='\n'){
         /* Only these bytes can change where the logical line ends.
@@ -290,6 +306,7 @@ static U32 logical_line_end(const U8*p,U32 a,U32 n,U32 file){
         if(block_comment(p,a,n)){
             const U32 stop=comment_end(p,a,n);
             if(!stop){error(file,a,"unterminated block comment in source file");return n;}
+            if(!prefix->comment_end){prefix->comment_start=a;prefix->comment_end=stop;}
             a=stop;
         }else if(line_comment(p,a,n))return line_end(p,a+2,n);
         else if(p[a]=='\''||p[a]=='"'){
@@ -457,13 +474,23 @@ static int project_path(const U8 *path,U32 length){
     }
     return path_segment(path,start,length);
 }
-static int cached_path(IncludeDir dir,const U8 *name,U32 length){
-    for(U32 i=0;i<nfile;i++){
-        const U8 *p=files[i].name;
-        if(slen(p)==dir.length+length&&equal(p,dir.text,dir.length)&&
-           equal(p+dir.length,name,length))return (int)i;
+/* Hash the two parts without building a second path. Compare full
+ * spelling on a hit: hash equality never establishes file identity. */
+static U32 path_hash(IncludeDir dir,const U8 *name,U32 length){
+    U32 hash=2166136261u;
+    for(U32 i=0;i<dir.length;i++)hash=(hash^dir.text[i])*16777619u;
+    for(U32 i=0;i<length;i++)hash=(hash^name[i])*16777619u;
+    return hash^(hash>>16);
+}
+static U32 path_bucket(IncludeDir dir,const U8 *name,U32 length,U32 hash){
+    U32 bucket=hash&PATH_BUCKET_MASK;
+    while(path_files[bucket]){
+        const File *file=files+path_files[bucket]-1u;
+        if(file->path_hash==hash&&file->name_length==dir.length+length&&
+           equal(file->name,dir.text,dir.length)&&equal(file->name+dir.length,name,length))break;
+        bucket=(bucket+1u)&PATH_BUCKET_MASK;
     }
-    return -1;
+    return bucket;
 }
 static void search_dir(const U8 *prefix,U32 length,int system){
     for(U32 i=0;i<search.count;i++){
@@ -484,9 +511,12 @@ static void include_request(void){
     const U32 n=search.length;
     const IncludeDir dir=search.dirs[search.next++];
     if(dir.length+n>=PP_PATH_CAP){error(file,from,"include path too long");return;}
-    copy(needed,dir.text,dir.length);copy(needed+dir.length,search.name,n);needed[dir.length+n]=0;
-    const int hit=cached_path(dir,search.name,n);
-    if(hit>=0){frame((U32)hit,file,site,dir.system);return;}
+    needed_hash=path_hash(dir,search.name,n);
+    needed_bucket=path_bucket(dir,search.name,n,needed_hash);
+    const U32 hit=path_files[needed_bucket];
+    if(hit){frame(hit-1u,file,site,dir.system);return;}
+    needed_length=dir.length+n;
+    copy(needed,dir.text,dir.length);copy(needed+dir.length,search.name,n);needed[needed_length]=0;
     if(dir.text==builtin_include){
         const StandardHeader header=standard_header(search.name,n);
         if(nfile==FILES||header.length>pp_limit()){
@@ -500,7 +530,11 @@ static void include_request(void){
         /* Probe presence at capacity if a definite miss can still reach
          * a previously loaded identity. Do not reserve another slot. */
         U32 i=search.next;
-        while(i<search.count&&cached_path(search.dirs[i],search.name,n)<0)++i;
+        for(;i<search.count;i++){
+            const IncludeDir later=search.dirs[i];
+            const U32 hash=path_hash(later,search.name,n);
+            if(path_files[path_bucket(later,search.name,n,hash)])break;
+        }
         if(i==search.count){error(file,from,"too many included files");return;}
     }
     status=PP_NEED;
@@ -593,9 +627,8 @@ static void include_file(Frame *q,const U8*p,U32 a,U32 end,U32 off){
     }
     search.file=file;search.from=from;search.site=off;search.count=search.next=0;
     if(!angle){
-        U32 plen=0;
+        U32 plen=files[file].directory_length;
         const U8 *prefix=files[file].name;
-        for(U32 i=0;prefix[i];i++)if(prefix[i]=='/')plen=i+1;
         for(U32 i=0;i<search.parents;i++){
             if(!plen){error(file,from,"include path must stay within the root source directory");return;}
             --plen;
@@ -611,7 +644,7 @@ static void include_file(Frame *q,const U8*p,U32 a,U32 end,U32 off){
     }
     include_request();
 }
-static U32 plain_line(Frame *q,const U8*p,U32 line_start,U32 a,U32 end,U32 limit){
+static U32 plain_line(Frame *q,const U8*p,U32 line_start,U32 a,U32 end,U32 limit,LinePrefix prefix){
     /* Source outside an invocation retains its bytes and location.
      * Rescan may consume the arguments of a call on following lines. */
     static const U8 space=' ';
@@ -628,7 +661,7 @@ static U32 plain_line(Frame *q,const U8*p,U32 line_start,U32 a,U32 end,U32 limit
             break;
         }
         if(block_comment(p,a,end)){
-            a=comment_end(p,a,end);
+            a=prefix.comment_end&&id==prefix.comment_start?prefix.comment_end:comment_end(p,a,end);
             if(compact_comments){
                 put(p+base,id-base,q->file,base,1);
                 put(&space,1,q->file,id,0);
@@ -654,7 +687,10 @@ static U32 plain_line(Frame *q,const U8*p,U32 line_start,U32 a,U32 end,U32 limit
                 const int expanded=pp_macro_expand(r,p,id,end,limit,q->file,left,nmac,&a);
                 if(expanded<0)break;
                 if(expanded){
-                    if(a>end)end=logical_line_end(p,a,limit,q->file);
+                    if(a>end){
+                        prefix=(LinePrefix){0};
+                        end=logical_line_end(p,a,limit,q->file,&prefix);
+                    }
                     base=a;
                     previous=(PpToken){0};
                     continue;
@@ -667,8 +703,7 @@ static U32 plain_line(Frame *q,const U8*p,U32 line_start,U32 a,U32 end,U32 limit
     return end;
 }
 typedef struct { U32 sharp,name,args,scan; } Directive;
-static inline Directive directive(const U8*p,U32 a,U32 end){
-    const U32 sharp=pp_trivia_end(p,a,end);
+static inline Directive directive(const U8*p,U32 sharp,U32 end){
     if(sharp<end&&(p[sharp]=='#'||p[sharp]=='%')){
         const U32 n=pp_punct_size(p,sharp,end);
         if((p[sharp]=='#'&&n==1)||(p[sharp]=='%'&&n==2&&p[sharp+1]==':')){
@@ -744,10 +779,11 @@ static U32 advance(void){
             q->pos=s->n;
             continue;
         }
-        const U32 a=q->pos,end=logical_line_end(p,a,s->n,q->file);
+        LinePrefix prefix={0};
+        const U32 a=q->pos,end=logical_line_end(p,a,s->n,q->file,&prefix);
         if(err)break;
         q->pos=end+(end<s->n);
-        const Directive d=directive(p,a,end);
+        const Directive d=directive(p,prefix.scan,end);
         if(d.sharp<end){
             const U32 sharp=d.sharp,ci=d.name;
             U32 x=d.args;
@@ -789,7 +825,7 @@ static U32 advance(void){
                 else put(&newline,1,q->file,sharp,0);
             }else error(q->file,ci,"unsupported preprocessing directive");
         }else if(!q->skip){
-            const U32 after=plain_line(q,p,a,d.scan,end,s->n);
+            const U32 after=plain_line(q,p,a,d.scan,end,s->n,prefix);
             q->pos=after+(after<s->n);
             if(after<s->n)put(p+after,1,q->file,after,1);
         }
@@ -800,7 +836,8 @@ U8 *pp_root(void){return needed;}
 static U32 begin_source(U32 n,int hosted,int compile){
     pp_macro_reset();
     if(error_end){*error_end=error_byte;error_end=0;}
-    builtin_files=norigin_counts=0;
+    ndeps=norigin_counts=0;
+    if(nfile)__builtin_memset(path_files,0,sizeof path_files);
     nline_anchors=usable_line_cursors=0;indexed_lines=0;
     if(nmac)for(U32 i=0;i<sizeof macro_initial/sizeof *macro_initial;i++)macro_initial[i]=0;
     for(U32 i=0;i<nmac;i++)macro_buckets[macros[i].bucket]=0;
@@ -821,6 +858,9 @@ static U32 begin_source(U32 n,int hosted,int compile){
         error(NO_FILE,0,"bad root source name");return status;
     }
     needed[n]=0;
+    needed_length=n;
+    needed_hash=path_hash((IncludeDir){0},needed,n);
+    needed_bucket=needed_hash&PATH_BUCKET_MASK;
     if(hosted)pp_set_target();
     return status;
 }
@@ -926,19 +966,31 @@ int pp_set_target(void){
         SEED("__FLT_EVAL_METHOD__","0"),
     };
 #undef SEED
-    /* The target starts with an empty namespace. Seed the fixed names
-     * directly and use the ordinary replacement-token planner. */
-    for(U32 i=0;i<sizeof seeds/sizeof *seeds;i++){
-        const TargetMacro *seed=seeds+i;
-        Replacement replacement;
-        U32 bad;
-        const char *why=pp_macro_define(seed->text,0,seed->text_length,&replacement,&bad,0);
-        if(why){error(NO_FILE,bad,why);return 0;}
-        add_macro(seed->name,seed->name_length,macro_hash(seed->name,seed->name_length),replacement);
+    enum { target_names=sizeof seeds/sizeof *seeds+2 };
+    static Macro target[target_names];
+    if(pp_macro_restore_target()){
+        __builtin_memcpy(macros,target,sizeof target);
+        nmac=target_names;
+        for(U32 i=0;i<nmac;i++){
+            macro_buckets[macros[i].bucket]=(uint16_t)(i+1u);
+            ++macro_initial[macros[i].name[0]];
+        }
+    }else{
+        /* First use: the ordinary planner and index build the template.
+         * Replacement pointers may escape here only for static spellings. */
+        for(U32 i=0;i<sizeof seeds/sizeof *seeds;i++){
+            const TargetMacro *seed=seeds+i;
+            Replacement replacement;
+            U32 bad;
+            const char *why=pp_macro_define(seed->text,0,seed->text_length,&replacement,&bad,0);
+            if(why){error(NO_FILE,bad,why);return 0;}
+            add_macro(seed->name,seed->name_length,macro_hash(seed->name,seed->name_length),replacement);
+        }
+        static const U8 line[]="__LINE__",file[]="__FILE__";
+        add_macro(line,sizeof line-1,macro_hash(line,sizeof line-1),(Replacement){.builtin=PP_BUILTIN_LINE});
+        add_macro(file,sizeof file-1,macro_hash(file,sizeof file-1),(Replacement){.builtin=PP_BUILTIN_FILE});
+        if(pp_macro_save_target())__builtin_memcpy(target,macros,sizeof target);
     }
-    static const U8 line[]="__LINE__",file[]="__FILE__";
-    add_macro(line,sizeof line-1,macro_hash(line,sizeof line-1),(Replacement){.builtin=PP_BUILTIN_LINE});
-    add_macro(file,sizeof file-1,macro_hash(file,sizeof file-1),(Replacement){.builtin=PP_BUILTIN_FILE});
     names_low=HOSTED_RAW;
     target_profile=1;
     return 1;
@@ -1064,9 +1116,15 @@ __attribute__((noinline)) static void normalize_source(File*s,U32 file,U32 n){
 static void receive_file(U32 n,int builtin,int system,U32 parent,U32 site){
     const U32 file=nfile++;
     File*s=files+file;
-    copy(s->name,needed,slen(needed)+1);
+    copy(s->name,needed,needed_length+1u);
+    s->name_length=(uint16_t)needed_length;
+    U32 directory=needed_length;
+    while(directory&&needed[directory-1u]!='/')--directory;
+    s->directory_length=(uint16_t)directory;
+    s->path_hash=needed_hash;
+    path_files[needed_bucket]=(U8)(file+1u);
+    if(!builtin)dependency_files[ndeps++]=(U8)file;
     s->start=nraw;s->once=s->user=0;
-    s->builtin=(U8)builtin;builtin_files+=(U32)builtin;
     nraw+=n;
     normalize_source(s,file,n);
     if(!err)frame(file,parent,site,system);
@@ -1079,12 +1137,8 @@ U32 pp_feed(U32 n){
     return err?status:advance();
 }
 U32 pp_size(void){return nout;}
-U32 pp_deps(void){return nfile-builtin_files;}
-static const File *dependency(U32 index){
-    if(!builtin_files)return index<nfile?files+index:0;
-    for(U32 i=0;i<nfile;i++)if(!files[i].builtin&&!index--)return files+i;
-    return 0;
-}
+U32 pp_deps(void){return ndeps;}
+static const File *dependency(U32 index){return index<ndeps?files+dependency_files[index]:0;}
 const char *pp_dep(U32 i){const File *s=dependency(i);return s?(const char*)s->name:0;}
 int pp_dep_user(U32 i){const File *s=dependency(i);return s&&s->user;}
 const char *pp_error(void){return err;}
