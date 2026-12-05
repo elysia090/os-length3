@@ -7406,6 +7406,23 @@ rank, ordinal and high-width pressure, cap and first diagnostics,
 owned bytes and old artifact equality. No claim of whole Otter,
 words_of, all C4 or elapsed gains.
 
+## Ordinary zero-fill objects
+
+For the supported zero-initialized ordinary writable definitions, a
+relocatable object needs the aligned virtual extent, object sizes and
+offsets, and references to those symbols. When every initial data bit is
+zero and no surviving initializer relocation can change it, ELF
+`SHT_NOBITS` denotes those bytes without storing any of them. The layout
+advances by `end = align_up(end, alignment) + size`, checked before
+narrowing to 32 bits. Read-only data and TLS have independent layouts.
+
+The lower bound on file payload for this known-zero section is zero;
+`.bss` attains it. The optional section still adds its header and name,
+and each defined object still has a symbol. This is not a lower bound on
+full ELF size, runtime storage, linker's code model, or compile time.
+`test/abi/zero-fill.py` checks loader/linker-observable contents separately
+from stored bytes and does not link the 4-GiB-minus-one edge object.
+
 ## File-scope private dword data
 
 The real LP64 truth calibration has `static unsigned int trace;`
@@ -7428,7 +7445,7 @@ an earlier body occurrence. Keep the incumbent public veto and
 ordinary lookup paths. Reusing the compiler writes the full new Data
 row before use, without a separate visibility cache.
 
-**Owned bytes and binding.** The current `.data` PROGBITS serializer
+**Owned bytes and binding.** The original `.data` PROGBITS witness
 writes the four little-endian value bytes once. A fresh tentative
 contributes four logical zero bytes; a repeated one does not reset a
 previous value or reserve another row. A defined `STB_LOCAL|STT_OBJECT`
@@ -7453,7 +7470,8 @@ Private function same-.text backpatch and public GOT are distinct.
 These are scoped emitted operations, not general instruction/byte,
 compiler-side work or elapsed minima.
 
-Replay `test/language/static-data.py` with the pinned release
+At the original PROGBITS revision, replay `test/language/static-data.py`
+with the pinned release
 GCC/Make and Clang tokenizer, and its manifest in the ordinary
 Chrome Worker gate. It checks symbol/section/relocation roles,
 private and exported same-name translation-unit identities, a

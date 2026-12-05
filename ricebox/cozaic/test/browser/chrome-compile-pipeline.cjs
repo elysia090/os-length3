@@ -68,6 +68,7 @@ async function main(){
    ['ordinaryMemory',process.env.ORDINARY_MEMORY_ARTIFACTS],
    ['objectExecution',process.env.OBJECT_EXECUTION_ARTIFACTS],
    ['sysvCalls',process.env.SYSV_CALL_ARTIFACTS],
+   ['zeroFill',process.env.ZERO_FILL_ARTIFACTS],
    ['numericFacilities',process.env.NUMERIC_FACILITY_ARTIFACTS],
    ['macroArity',process.env.MACRO_ARITY_ARTIFACTS],
    ['localBindings',process.env.LOCAL_BINDING_ARTIFACTS],

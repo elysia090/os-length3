@@ -1291,6 +1291,12 @@ static int readonly_data(const Data *d){
     while(array_type(type))type=pointed_type(type);
     return ((type|d->qualifiers)&QUAL_CONST)!=0;
 }
+static int ordinary_writable_data(const Data *d){
+    return !d->thread_storage&&!readonly_data(d);
+}
+static int zero_fill_data(const Data *d){
+    return d->payload==NO_TYPE&&!d->value&&!d->ref_count&&ordinary_writable_data(d);
+}
 static int local_data(const Data*d){return d->defined>=DATA_LOCAL_ZERO;}
 static int later_local_data(const Data*d,U32 at){return local_data(d)&&d->name>=at;}
 
@@ -1713,7 +1719,7 @@ static U32 declarations(void){
         }
         if(agg(d->ty)&&!complete_record(d->ty,pos))
             fail(tok[d->name].offset,"definition requires a complete record type");
-        else if(object_size(d->ty)>COZAIC_OUTPUT_CAP)
+        else if(object_size(d->ty)>COZAIC_OUTPUT_CAP&&!zero_fill_data(d))
             fail(tok[d->name].offset,"global object exceeds output capacity");
     }
     if(!nt&&!errmsg)fail(0,"empty translation unit");
@@ -4121,7 +4127,7 @@ static void block_static(Build *x,U32 name,U32 type,U32 qualifiers,U32 alignment
     }else if(array_type(type)&&array_extent(type)==ARRAY_UNSIZED){
         fail(tok[name].offset,"incomplete static array requires an initializer");return;
     }
-    if(!errmsg&&object_size(d->ty)>COZAIC_OUTPUT_CAP)
+    if(!errmsg&&object_size(d->ty)>COZAIC_OUTPUT_CAP&&!zero_fill_data(d))
         fail(tok[name].offset,"static object exceeds output capacity");
 }
 static void decl_stmt(Build *x,Buf *b,U32 scope,U32 hint,int for_init){
@@ -4478,7 +4484,8 @@ retire:
 
 enum { SH_NULL, SH_TEXT, SH_RELA, SH_SYM, SH_STR, SH_DATA, SH_RODATA, SH_STACK, SH_SHSTR,
        SH_COUNT, SH_RELDATA=SH_COUNT, SH_RELRO, SH_RELRELRO, SH_ADDRESS_COUNT,
-       SH_TDATA=SH_ADDRESS_COUNT, SH_TBSS, SH_RELTDATA, SH_TLS_COUNT };
+       SH_TDATA=SH_ADDRESS_COUNT, SH_TBSS, SH_RELTDATA, SH_TLS_COUNT,
+       SH_BSS=SH_TLS_COUNT };
 typedef struct {U32 name,type,flags,offset,size,link,info,align,stride;} Section;
 enum { N_TEXT=1, N_RELA=N_TEXT+sizeof ".text", N_SYM=N_RELA+sizeof ".rela.text",
        N_STR=N_SYM+sizeof ".symtab", N_DATA=N_STR+sizeof ".strtab",
@@ -4491,6 +4498,7 @@ static const U8 address_shstr[]=".rela.data\0.data.rel.ro\0.rela.data.rel.ro";
 enum { N_TDATA=sizeof shstr+sizeof address_shstr,N_TBSS=N_TDATA+sizeof ".tdata",
        N_RELTDATA=N_TBSS+sizeof ".tbss" };
 static const U8 tls_shstr[]=".tdata\0.tbss\0.rela.tdata";
+static const U8 bss_shstr[]=".bss";
 /* Reserve the section table once, not once per byte or record: same
  * bounded publication, lower resident compile wall on the matched native
  * and Worker fixtures. Keep the observable short prefix (test/perf/elf.md). */
@@ -4526,29 +4534,41 @@ static void symbol(Buf*b,U32 name,U32 info,U32 sh,U32 val,U32 sz){
 static U32 data_section_id(const Data *d){
     if(d->thread_storage)
         return d->defined==DATA_DEFINED||d->defined==DATA_LOCAL_VALUE?SH_TDATA:SH_TBSS;
+    if(zero_fill_data(d))return SH_BSS;
     if(!readonly_data(d))return SH_DATA;
     return d->ref_count?SH_RELRO:SH_RODATA;
+}
+static U32 data_section_index(const Data *d,U32 bss_index){
+    const U32 section=data_section_id(d);
+    return section==SH_BSS?bss_index:section;
 }
 static void data_section(Buf *b,Section *s,U32 section){
     for(U32 i=0;i<nd;i++)if(data[i].defined&&data_section_id(data+i)==section){
         const U32 natural=data[i].alignment?data[i].alignment:object_alignment(data[i].ty);
         if(natural>s->align)s->align=natural;
     }
-    align(b,s->align);s->offset=b->n;
+    /* The .bss offset is conceptual; its alignment only consumes virtual
+     * space. Keep the existing TLS section layout independently. */
+    if(section!=SH_BSS)align(b,s->align);
+    s->offset=b->n;
     for(U32 i=0;i<nd&&!errmsg;i++)if(data[i].defined&&data_section_id(data+i)==section){
         Data *d=data+i;
-        const U32 size=(U32)object_size(d->ty);
+        const U64 size=object_size(d->ty);
         const U32 alignment=d->alignment?d->alignment:object_alignment(d->ty);
-        if(section==SH_TBSS){
-            d->offset=(U32)layout_align(s->size,alignment);s->size=d->offset+size;continue;
+        if(section==SH_TBSS||section==SH_BSS){
+            const U64 start=layout_align(s->size,alignment);
+            if(start>UINT32_MAX||size>UINT32_MAX-start){
+                fail(tok[d->name].offset,"zero-fill section exceeds 32-bit layout capacity");return;
+            }
+            d->offset=(U32)start;s->size=(U32)(start+size);continue;
         }
         align(b,alignment);
         d->offset=b->n-s->offset;
-        if(d->payload!=NO_TYPE)bytes(b,static_values+d->payload,size);
+        if(d->payload!=NO_TYPE)bytes(b,static_values+d->payload,(U32)size);
         else if(size>8u||array_type(d->ty))for(U32 j=0;j<size&&!errmsg;j++)put(b,0);
         else for(U32 j=0;j<size;j++)put(b,(U32)(d->value>>(8u*j)));
     }
-    if(section!=SH_TBSS)s->size=b->n-s->offset;
+    if(section!=SH_TBSS&&section!=SH_BSS)s->size=b->n-s->offset;
 }
 static void string_bytes(Buf *b,U32 first,U32 units,enum StringEncoding encoding){
     const U32 width=object_bytes(string_element(encoding));
@@ -4569,6 +4589,20 @@ static void string_bytes(Buf *b,U32 first,U32 units,enum StringEncoding encoding
         }
     }
     if(units)for(U32 j=0;j<width;j++)put(b,0);
+}
+/* The initializer has already checked the array bound. At most the
+ * implicit terminator is omitted, so every explicit unit matters. */
+static int nonzero_string(U32 first,enum StringEncoding encoding){
+    for(U32 at=first;string_token(tok[at].kind);++at){
+        const Tok *segment=tok+at;
+        const U32 end=segment->offset+segment->len;
+        U32 cursor=string_open(segment->offset,(enum StringEncoding)(segment->kind-T_STRING));
+        while(cursor+1u<end&&!errmsg){
+            U32 count;
+            if(string_unit(&cursor,end,encoding,&count))return 1;
+        }
+    }
+    return 0;
 }
 enum { ADDRESS_INTEGER, ADDRESS_DATA, ADDRESS_FUNCTION, ADDRESS_LITERAL };
 typedef struct { U64 addend; U32 symbol,kind; } StaticAddress;
@@ -4595,6 +4629,11 @@ static U8 *reserve_static_values(Data *d,U64 size){
     d->payload=nstatic_values;
     nstatic_values+=(U32)size;
     return static_values+d->payload;
+}
+static U8 *materialize_static_values(Data *d,U64 size){
+    U8 *values=reserve_static_values(d,size);
+    if(values)__builtin_memset(values,0,(U32)size);
+    return values;
 }
 static U32 predefined_function_name(Build *x,U32 site){
     if(!x){fail(tok[site].offset,"__func__ requires a function body");return 0;}
@@ -4687,38 +4726,48 @@ static RealBits static_scalar(U32 id,U32 ty,StaticAddress *address){
 }
 static void static_initializer_plan(Build *x,Data *d){
     InitPlan plan;
+    const int virtual_storage=ordinary_writable_data(d);
     ++const_context;
-    const U32 type=build_initializer(x,(InitTarget){.type=d->ty},&plan);
+    const U32 type=build_initializer_with_limit(x,(InitTarget){.type=d->ty},&plan,
+                                                virtual_storage?UINT32_MAX:COZAIC_OUTPUT_CAP);
     --const_context;
     if(errmsg)return;
     complete_data_type(d,type,pos);
     if(errmsg)return;
     d->first_ref=(U16)ndata_references;
-    U8 *object=0;
-    if(array_type(type)||agg(type)||type==TY_LDOUBLE||complex_type(type)){
-        const U64 size=object_size(type);
-        object=reserve_static_values(d,size);
-        if(!object)return;
-        for(U32 i=0;i<(U32)size;i++)object[i]=0;
-    }
+    const int buffered=array_type(type)||agg(type)||type==TY_LDOUBLE||complex_type(type);
+    const int zero_storage=buffered&&virtual_storage;
+    const U64 size=buffered?object_size(type):0;
+    U8 *object=buffered&&!zero_storage?materialize_static_values(d,size):0;
+    if(errmsg)return;
     U32 high=0;
+    int overwrite=0;
     for(U32 i=plan.first;i&&!errmsg;i=initializers[i-1u].next){
         const Initializer *entry=initializers+i-1u;
         const U32 end=entry->offset+entry->bytes;
-        if(entry->offset<high&&d->first_ref!=ndata_references)
-            overwrite_addresses(d->first_ref,entry->offset,end);
+        if(entry->offset<high){
+            overwrite=1;
+            if(d->first_ref!=ndata_references)
+                overwrite_addresses(d->first_ref,entry->offset,end);
+        }
         if(end>high)high=end;
         if(entry->kind==INIT_CLEAR){
-            for(U32 j=entry->offset;j<end;j++)object[j]=0;
+            if(object)for(U32 j=entry->offset;j<end;j++)object[j]=0;
         }else if(entry->kind==INIT_STRING){
             U32 end_token;
             const enum StringEncoding encoding=string_sequence(entry->node,&end_token);
-            Buf payload={0,entry->bytes,object+entry->offset};
-            string_bytes(&payload,entry->node,entry->bytes/object_bytes(string_element(encoding)),encoding);
+            if(!object&&nonzero_string(entry->node,encoding))object=materialize_static_values(d,size);
+            if(object&&!errmsg){
+                Buf payload={0,entry->bytes,object+entry->offset};
+                string_bytes(&payload,entry->node,entry->bytes/object_bytes(string_element(encoding)),encoding);
+            }
         }else if(complex_type(entry->ty)){
             const ComplexBits value=complex_initializer(entry->node,na,entry->ty);
             const U32 real=complex_component(entry->ty),width=object_bytes(real);
-            for(U32 j=0;j<2&&!errmsg;j++){
+            if(!object&&!errmsg&&(value.real.bits||value.imag.bits||
+                                  (width==16&&(value.real.exponent||value.imag.exponent))))
+                object=materialize_static_values(d,size);
+            for(U32 j=0;j<2&&object&&!errmsg;j++){
                 U8 *dest=object+entry->offset+j*width;
                 const RealBits part=j?value.imag:value.real;
                 const U32 bytes=width==16?8u:width;
@@ -4732,23 +4781,31 @@ static void static_initializer_plan(Build *x,Data *d){
             StaticAddress address={0};
             const RealBits value=static_scalar(entry->node,entry->ty,&address);
             const U64 bits=value.bits;
-            if(!object)d->value=bits;
+            if(!buffered)d->value=bits;
             else if(entry->kind==INIT_BIT_FIELD){
                 const Member *m=members+entry->member-1u;
                 const U64 mask=(~0ull>>(64u-m->width))<<m->shift;
-                const U64 value=bits<<m->shift;
-                for(U32 j=0;j<entry->bytes;j++){
+                const U64 value=(bits<<m->shift)&mask;
+                if(!object&&!errmsg&&value)object=materialize_static_values(d,size);
+                for(U32 j=0;j<entry->bytes&&object&&!errmsg;j++){
                     const U8 touched=(U8)(mask>>(8u*j));
                     U8 *byte=object+entry->offset+j;
                     *byte=(U8)((*byte&~touched)|((value>>(8u*j))&touched));
                 }
             }else if(!errmsg){
-                U8 *dest=object+entry->offset;
-                if(entry->ty==TY_LDOUBLE){
-                    for(U32 j=0;j<8;j++)dest[j]=(U8)(bits>>(8u*j));
-                    dest[8]=(U8)value.exponent;dest[9]=(U8)(value.exponent>>8);
-                    for(U32 j=10;j<16;j++)dest[j]=0;
-                }else for(U32 j=0;j<entry->bytes;j++)dest[j]=(U8)(bits>>(8u*j));
+                const U64 stored=entry->bytes>=8u?bits:bits&((1ull<<(entry->bytes*8u))-1u);
+                if(!object&&(stored||address.kind!=ADDRESS_INTEGER||
+                              (entry->ty==TY_LDOUBLE&&value.exponent)))
+                    object=materialize_static_values(d,size);
+                if(errmsg)return;
+                if(object){
+                    U8 *dest=object+entry->offset;
+                    if(entry->ty==TY_LDOUBLE){
+                        for(U32 j=0;j<8;j++)dest[j]=(U8)(bits>>(8u*j));
+                        dest[8]=(U8)value.exponent;dest[9]=(U8)(value.exponent>>8);
+                        for(U32 j=10;j<16;j++)dest[j]=0;
+                    }else for(U32 j=0;j<entry->bytes;j++)dest[j]=(U8)(bits>>(8u*j));
+                }
             }
             if(address.kind!=ADDRESS_INTEGER){
                 if(ndata_references==DATA_REFERENCE_CAP){
@@ -4773,6 +4830,16 @@ static void static_initializer_plan(Build *x,Data *d){
     }
     d->ref_count=(U16)(keep-d->first_ref);
     ndata_references=keep;
+    if(zero_storage&&object&&overwrite&&!d->ref_count&&!errmsg){
+        /* Only a later overlapping entry can remove the last nonzero
+         * byte or relocation from an already materialized object. */
+        U32 i=0;
+        while(i<(U32)size&&!object[i])++i;
+        if(i==(U32)size){
+            if(nstatic_values==d->payload+i)nstatic_values=d->payload;
+            d->payload=NO_TYPE;
+        }
+    }
 }
 static void static_initializer(Build *x,Data *d){
     reset_expression();
@@ -4863,7 +4930,7 @@ static U32 build_elf(U32 nlocal){
     Buf b={0,COZAIC_OUTPUT_CAP,output};
     const int has_literals=literal_head!=NO_TYPE;
     const U32 literal_sym=2u+nlocal,first_global=literal_sym+has_literals;
-    Section s[SH_TLS_COUNT];
+    Section s[SH_TLS_COUNT+1];
     __builtin_memcpy(s,elf_base_sections,sizeof elf_base_sections);
     s[SH_SYM].info=first_global;
     U32 fi[LIM_FN],fo[LIM_FN],di[LIM_DATA],dso[LIM_DATA],nsym=first_global,ns=1;
@@ -4875,12 +4942,13 @@ static U32 build_elf(U32 nlocal){
         }else fi[i]=0;
     }
     const U32 file_objects=local;
-    int has_tls=0;
+    int has_tls=0,has_bss=0;
     for(U32 i=0;i<nd;i++){
         if(data[i].defined||data[i].used){
             di[i]=local_data(data+i)?local++:nsym++;
             dso[i]=ns;ns+=identifier_length(data[i].name)+1u;
             has_tls|=data[i].thread_storage&&data[i].defined;
+            has_bss|=data[i].defined&&zero_fill_data(data+i);
         }else di[i]=0;
     }
     U32 runtime_used=0,runtime_indices[RUNTIME_SYMBOLS];
@@ -4889,10 +4957,12 @@ static U32 build_elf(U32 nlocal){
         U32 next=nsym;
         for(U32 uses=runtime_used;uses;uses&=uses-1u)runtime_indices[__builtin_ctz(uses)]=next++;
     }
-    const U32 section_count=has_tls?SH_TLS_COUNT:ndata_references?SH_ADDRESS_COUNT:SH_COUNT;
-    if(section_count>=SH_ADDRESS_COUNT)
+    const U32 bss_index=has_tls?SH_TLS_COUNT:ndata_references?SH_ADDRESS_COUNT:SH_COUNT;
+    const U32 section_count=bss_index+(U32)has_bss;
+    if(bss_index>=SH_ADDRESS_COUNT)
         __builtin_memcpy(s+SH_COUNT,elf_address_sections,sizeof elf_address_sections);
     if(has_tls)__builtin_memcpy(s+SH_ADDRESS_COUNT,elf_tls_sections,sizeof elf_tls_sections);
+    if(has_bss)s[bss_index]=(Section){.type=8,.flags=3,.align=1};
     bytes(&b,(const U8[]){0x7f,'E','L','F',2,1,1,0,0,0,0,0,0,0,0,0},16);
     le16(&b,1);le16(&b,62);le32(&b,1);le64(&b,0);le64(&b,0);
     U32 shoff=b.n;le64(&b,0);
@@ -4910,6 +4980,7 @@ static U32 build_elf(U32 nlocal){
         data_relocations(&b,s+SH_RELDATA,SH_DATA,fi,di,literal_sym);
         data_relocations(&b,s+SH_RELRELRO,SH_RELRO,fi,di,literal_sym);
     }
+    if(has_bss&&!errmsg)data_section(&b,s+bss_index,SH_BSS);
     align(&b,8u);s[SH_RELA].offset=b.n;
     for(U32 i=0;i<nr&&!errmsg;i++){
         const Rel*r=rel+i;
@@ -4935,7 +5006,7 @@ static U32 build_elf(U32 nlocal){
     }
     if(local!=file_objects)for(U32 i=0;i<nd&&!errmsg;i++)if(di[i]&&di[i]<literal_sym){
         const Data*d=data+i;
-        symbol(&b,dso[i],d->thread_storage?0x06:0x01,data_section_id(d),d->offset,(U32)object_size(d->ty));
+        symbol(&b,dso[i],d->thread_storage?0x06:0x01,data_section_index(d,bss_index),d->offset,(U32)object_size(d->ty));
     }
     if(has_literals&&!errmsg)symbol(&b,0,3,SH_RODATA,0,0);
     for(U32 i=0;i<nf&&!errmsg;i++)if(fi[i]>=first_global){
@@ -4946,7 +5017,7 @@ static U32 build_elf(U32 nlocal){
     }
     for(U32 i=0;i<nd&&!errmsg;i++)if(di[i]>=first_global){
         const Data*d=data+i;
-        symbol(&b,dso[i],d->thread_storage?0x16:0x11,d->defined?data_section_id(d):SH_NULL,
+        symbol(&b,dso[i],d->thread_storage?0x16:0x11,d->defined?data_section_index(d,bss_index):SH_NULL,
                d->defined?d->offset:0,d->defined?(U32)object_size(d->ty):0);
     }
     for(U32 uses=runtime_used;uses;uses&=uses-1u){
@@ -4967,6 +5038,10 @@ static U32 build_elf(U32 nlocal){
     s[SH_SHSTR].offset=b.n;bytes(&b,shstr,sizeof shstr);
     if((ndata_references||has_tls)&&!errmsg)bytes(&b,address_shstr,sizeof address_shstr);
     if(has_tls&&!errmsg)bytes(&b,tls_shstr,sizeof tls_shstr);
+    if(has_bss&&!errmsg){
+        s[bss_index].name=b.n-s[SH_SHSTR].offset;
+        bytes(&b,bss_shstr,sizeof bss_shstr);
+    }
     s[SH_SHSTR].size=b.n-s[SH_SHSTR].offset;
     align(&b,8u);patch32(&b,shoff,b.n);
     if(!errmsg)section_headers(&b,s,section_count);

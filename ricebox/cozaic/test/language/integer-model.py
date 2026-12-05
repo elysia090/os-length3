@@ -277,7 +277,7 @@ for source in ('defs.c', 'caller.c'):
            root_file=source, deps=deps, **worker_profile)
 elf_object_symbols(scalar_dir, 'defs.o', {
     'tiny':(1,'.data','GLOBAL'), 'bias':(2,'.data','GLOBAL'), 'ceiling':(8,'.rodata','GLOBAL'),
-    'ready':(1,'.data','GLOBAL'), 'tentative':(8,'.data','GLOBAL'), 'hidden':(2,'.rodata','LOCAL'),
+    'ready':(1,'.data','GLOBAL'), 'tentative':(8,'.bss','GLOBAL'), 'hidden':(2,'.rodata','LOCAL'),
 })
 for callee, caller_object in [('defs.o','caller-gcc.o'), ('defs-gcc.o','caller.o'),
                               ('defs.o','caller.o'), ('defs-gcc.o','caller-gcc.o')]:

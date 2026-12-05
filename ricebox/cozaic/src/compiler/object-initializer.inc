@@ -4,12 +4,13 @@
 enum { INIT_EXPRESSION, INIT_STRING, INIT_CLEAR, INIT_BIT_FIELD };
 enum { INIT_CAP=4096 };
 typedef struct { U32 offset,node,bytes; U16 ty,kind,member,next; } Initializer;
-typedef struct { U16 first,last,identity; U32 count; } InitPlan;
+typedef struct { U16 first,last,identity; U32 count,limit; } InitPlan;
 static Initializer initializers[INIT_CAP];
 static U32 ninitializers,nplans;
 static InitPlan *active_initializer;
 static void init_entry(U64 offset,U32 node,U64 bytes,U32 type,U32 kind){
-    if(offset>COZAIC_OUTPUT_CAP||bytes>COZAIC_OUTPUT_CAP-offset){
+    const U32 limit=active_initializer->limit;
+    if(offset>limit||bytes>limit-offset){
         fail(tok[pos].offset,"initializer exceeds object capacity");return;
     }
     if(ninitializers==INIT_CAP){fail(tok[pos].offset,"too many initializer elements");return;}
@@ -61,14 +62,17 @@ static U16 union_choice_buckets[INIT_UNION_BUCKETS];
 static U32 nchoices;
 
 static void reset_expression(void){na=ninitializers=0;}
-static U32 build_initializer(Build *x,InitTarget target,InitPlan *plan){
+static U32 build_initializer_with_limit(Build *x,InitTarget target,InitPlan *plan,U32 limit){
     InitPlan *outer=active_initializer;
     if(!outer&&!ninitializers)nchoices=nplans=0;
-    *plan=(InitPlan){.identity=(U16)++nplans};
+    *plan=(InitPlan){.identity=(U16)++nplans,.limit=limit};
     active_initializer=plan;
     const U32 type=plan_initializer(x,target,0);
     active_initializer=outer;
     return type;
+}
+static U32 build_initializer(Build *x,InitTarget target,InitPlan *plan){
+    return build_initializer_with_limit(x,target,plan,COZAIC_OUTPUT_CAP);
 }
 
 static int aggregate_initializer_type(U32 type){return array_type(type)||agg(type);}
@@ -86,8 +90,9 @@ static int current_subobject(const InitLevel *level,InitTarget *target){
     if(array_type(type)){
         const U32 child=unqualified(pointed_type(type));
         const U64 stride=object_size(child);
-        if(index>=array_extent(type)||level->offset>COZAIC_OUTPUT_CAP||
-           index>(COZAIC_OUTPUT_CAP-level->offset)/stride)return 0;
+        const U32 limit=active_initializer->limit;
+        if(index>=array_extent(type)||level->offset>limit||
+           index>(limit-level->offset)/stride)return 0;
         *target=(InitTarget){.offset=level->offset+index*stride,.type=child};
         return 1;
     }
@@ -177,7 +182,7 @@ static void select_union_members(const InitCursor *cursor){
     for(U32 i=0;i<cursor->depth&&!errmsg;i++){
         const InitLevel *level=cursor->levels+i;
         if(!agg(level->type)||!(records[level->type-RECORD_BASE].flags&RECORD_UNION))continue;
-        if(level->offset>COZAIC_OUTPUT_CAP){fail(tok[pos].offset,"initializer exceeds object capacity");return;}
+        if(level->offset>active_initializer->limit){fail(tok[pos].offset,"initializer exceeds object capacity");return;}
         const U16 plan=active_initializer->identity;
         U32 bucket=((U32)level->offset*0x9e3779b9u^level->type*0xc2b2ae35u^plan*0x85ebca6bu);
         bucket=(bucket^(bucket>>16))&(INIT_UNION_BUCKETS-1u);
@@ -229,8 +234,8 @@ static U32 scalar_array_initializer(Build *x,InitTarget target,U32 element,U32 d
     const U32 type=target.type;
     const U64 extent=array_extent(type);
     const U32 width=object_bytes(element);
-    const U64 slots=target.offset<=COZAIC_OUTPUT_CAP?
-                    (COZAIC_OUTPUT_CAP-(U32)target.offset)/width+1u:0;
+    const U32 bytes=active_initializer->limit;
+    const U64 slots=target.offset<=bytes?(bytes-target.offset)/width+1u:0;
     const U64 limit=extent<slots?extent:slots;
     U64 index=0,high=0;
     do{

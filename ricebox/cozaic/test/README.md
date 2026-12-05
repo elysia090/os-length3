@@ -69,6 +69,21 @@ Pass `SYSV_CALL_ARTIFACTS="$out/sysv-calls"` to the Chrome compile
 pipeline to compare the Worker objects and run the same link plans
 with its output.
 
+The ordinary zero-fill gate checks virtual `SHT_NOBITS` layout and alignment,
+relocations to `.bss`, and typed symbol binding using ELF inspection and an
+independently compiled GCC driver. The 32-bit layout edge is inspected in
+ET_REL but not linked. The Wasm replay checks exact outputs, diagnostics and
+old owned bytes on a single import-free compiler instance.
+
+```sh
+python3 ricebox/cozaic/test/abi/zero-fill.py \
+  --compiler "$out/bin/cozaic" --results "$out/zero-fill"
+node ricebox/cozaic/test/abi/zero-fill-wasm.cjs "$out/bin/cozaic.wasm" "$out/zero-fill"
+```
+
+Pass `ZERO_FILL_ARTIFACTS="$out/zero-fill"` to the Chrome compile pipeline
+to replay the same ELF objects, diagnostics and old owned bytes in a Worker.
+
 The call-arity gate compiles generated definitions and call sites through
 127 arguments, links GCC and Cozaic in both directions, and verifies
 out-of-limit diagnostics without replacing the previous object or depfile.

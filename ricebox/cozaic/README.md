@@ -156,6 +156,14 @@ File-scope integer objects can use explicit initializers or
 tentative definitions. Integer constants with file scope
 use read-only storage when declared `const`; internal and external
 definitions retain their ELF binding.
+Ordinary writable definitions with a zero representation and no
+initializer relocation use ELF `.bss` without writing a zero payload.
+This includes tentative definitions, block-scope statics, and supported
+explicit zero initializers. `.bss` has its own checked virtual layout;
+combined sizes including alignment must fit in 32 bits. Extern declarations
+remain undefined, read-only objects keep their read-only sections, and TLS
+retains its separate layout. The material storage limits still apply to
+a buffered initializer that first needs nonzero bits or a relocation.
 
 Fixed-arity SysV calls admit up to 127 arguments in the
 existing register and stack slots. Incoming narrow carrier values
