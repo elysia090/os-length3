@@ -491,7 +491,8 @@ typedef struct {
     TokenIndex name; U16 type,next;
     U8 width,shift,flags;
 } Member;
-enum { RECORD_UNION=1u, RECORD_FLEXIBLE=2u, RECORD_CONST=4u, RECORD_WORD_PAIR=8u, RECORD_ABI_CACHED=16u };
+enum { RECORD_UNION=1u, RECORD_FLEXIBLE=2u, RECORD_CONST=4u, RECORD_WORD_PAIR=8u, RECORD_ABI_CACHED=16u,
+       RECORD_PACKED=32u, RECORD_PACKED_MEMBER=64u, RECORD_ATOMIC_FORWARD=128u };
 typedef struct {
     U64 size;
     U32 alignment,complete_at;
@@ -828,13 +829,24 @@ static U32 take_qualifiers(void){
 }
 /* The enclosing declaration needs the parsed form, not the first raw token. */
 enum { SPEC_OTHER, SPEC_TAG, SPEC_TAGLESS_RECORD };
-/* An absent declaration does not erase an earlier explicit visibility.
- * Values fitting these two flag bits are translated at the ELF boundary. */
+/* The low two flag bits keep a symbol's explicitly selected visibility.
+ * Untouched declarations preserve ordinary linkage and layout. */
 enum { VISIBILITY_UNSPECIFIED, VISIBILITY_DEFAULT, VISIBILITY_HIDDEN };
+enum { GNU_VISIBILITY_MASK=3u, GNU_MALLOC=4u, GNU_NOINLINE=8u, GNU_PACKED=16u };
+enum GnuAttributeContext { GNU_DECLARATION, GNU_RECORD };
+typedef struct { U8 flags,size_arg,count_arg; } GnuAttributes;
 typedef struct {
     U32 storage,alignment;
-    U8 inline_specifier,noreturn_specifier,aligned,thread_storage,form,visibility;
+    U8 inline_specifier,noreturn_specifier,aligned,thread_storage,form;
+    GnuAttributes gnu;
 } DeclarationSpecifiers;
+static U8 gnu_visibility(const GnuAttributes *attr){return attr->flags&GNU_VISIBILITY_MASK;}
+static int gnu_function_hints(const GnuAttributes *attr){
+    return (attr->flags&(GNU_MALLOC|GNU_NOINLINE))||attr->size_arg;
+}
+static int gnu_declaration_attributes(const GnuAttributes *attr){
+    return gnu_visibility(attr)||gnu_function_hints(attr);
+}
 static void merge_visibility(U8 *current,U8 visibility,U32 site){
     if(*current&&*current!=visibility)
         fail(tok[site].offset,"conflicting symbol visibility");
@@ -865,29 +877,72 @@ static U8 visibility_value(void){
 unsupported:
     fail(tok[start].offset,"only hidden and default symbol visibility are supported");return 0;
 }
-static void gnu_visibility(U8 *current){
+static U8 gnu_parameter_index(void){
+    const Tok *t=tok+pos;
+    if(t->kind!=T_NUMBER||!digit(source[t->offset])||!t->value||t->value>LIM_ARGS){
+        fail(t->offset,"alloc_size requires a positive parameter index");return 0;
+    }
+    ++pos;return (U8)t->value;
+}
+static void gnu_attribute(GnuAttributes *attr,enum GnuAttributeContext context){
+    const U32 site=need(T_ID,"expected GNU attribute name");
+    if(errmsg)return;
+    const Tok *token=tok+site;
+    const U8 *name=source+token->offset;
+    U32 length=token->len;
+    if(length>4u&&name[0]=='_'&&name[1]=='_'&&name[length-2u]=='_'&&name[length-1u]=='_'){
+        name+=2u;length-=4u;
+    }
+#define ATTRIBUTE(word) (length==sizeof(word)-1u&&word_equal(name,word,length))
+    if(context==GNU_RECORD){
+        if(ATTRIBUTE("packed"))attr->flags|=GNU_PACKED;
+        else fail(token->offset,"unsupported GNU record attribute");
+    }else if(ATTRIBUTE("visibility")){
+        need('(',"expected ( after visibility");
+        if(errmsg)return;
+        const U8 value=visibility_value();
+        need(')',"expected ) after visibility value");
+        if(errmsg)return;
+        U8 previous=gnu_visibility(attr);
+        merge_visibility(&previous,value,site);
+        attr->flags=(attr->flags&~GNU_VISIBILITY_MASK)|previous;
+    }else if(ATTRIBUTE("noinline"))attr->flags|=GNU_NOINLINE;
+    else if(ATTRIBUTE("malloc"))attr->flags|=GNU_MALLOC;
+    else if(ATTRIBUTE("alloc_size")){
+        if(attr->size_arg){fail(token->offset,"duplicate alloc_size attribute");return;}
+        need('(',"expected ( after alloc_size");
+        if(errmsg)return;
+        attr->size_arg=gnu_parameter_index();
+        if(!errmsg&&take(','))attr->count_arg=gnu_parameter_index();
+        need(')',"expected ) after alloc_size");
+    }else fail(token->offset,"unsupported GNU declaration attribute");
+#undef ATTRIBUTE
+}
+static void gnu_attributes(GnuAttributes *attr,enum GnuAttributeContext context){
     ++pos; /* __attribute__ */
     need('(',"expected ( after __attribute__");
     need('(',"expected another ( after __attribute__");
     while(cur()!=')'&&!errmsg){
-        const U32 site=need(T_ID,"expected GNU declaration attribute name");
-        const Tok *name=tok+site;
-        const U8 *spelling=source+name->offset;
-        if(errmsg)return;
-        if(!((name->len==10u&&word_equal(spelling,"visibility",10u))||
-             (name->len==14u&&word_equal(spelling,"__visibility__",14u)))){
-            fail(name->offset,"unsupported GNU declaration attribute");return;
-        }
-        need('(',"expected ( after visibility");
-        if(errmsg)return;
-        const U8 visibility=visibility_value();
-        need(')',"expected ) after visibility value");
-        if(errmsg)return;
-        merge_visibility(current,visibility,site);
-        if(!take(','))break;
+        gnu_attribute(attr,context);
+        if(errmsg||!take(','))break;
     }
-    need(')',"expected ) after GNU declaration attributes");
-    need(')',"expected ) after GNU declaration attribute list");
+    need(')',"expected ) after GNU attributes");
+    need(')',"expected ) after GNU attribute list");
+}
+static void check_gnu_function_hints(const GnuAttributes *attr,U32 type,U32 name){
+    if(!function_type(type)){
+        fail(tok[name].offset,"GNU function attributes require a function declaration");return;
+    }
+    const Signature *sig=signatures+type-SIGNATURE_BASE;
+    if(((attr->flags&GNU_MALLOC)||attr->size_arg)&&!pointer_type(sig->result)){
+        fail(tok[name].offset,"allocation attributes require a pointer return type");return;
+    }
+    if(attr->size_arg){
+        const U16 *params=signature_params(sig);
+        if(attr->size_arg>sig->count||!value_integer(unqualified(params[attr->size_arg-1u]))||
+           (attr->count_arg&&(attr->count_arg>sig->count||!value_integer(unqualified(params[attr->count_arg-1u])))))
+            fail(tok[name].offset,"alloc_size must name integer parameters");
+    }
 }
 static void alignment_specifiers(Build *x,U32 *alignment);
 static int declaration_attribute(U32 kind){
@@ -896,7 +951,7 @@ static int declaration_attribute(U32 kind){
 }
 static int take_declaration_attribute(Build *x,DeclarationSpecifiers *spec,U32 kind){
     if(!spec||!declaration_attribute(kind))return 0;
-    if(kind==T_GNU_ATTRIBUTE){gnu_visibility(&spec->visibility);return 1;}
+    if(kind==T_GNU_ATTRIBUTE){gnu_attributes(&spec->gnu,GNU_DECLARATION);return 1;}
     if(kind==T_ALIGNAS){
         spec->aligned=1;alignment_specifiers(x,&spec->alignment);return 1;
     }
@@ -975,7 +1030,7 @@ static U32 scalar_type(Build *x,U32 *qualified,DeclarationSpecifiers *attributes
 static const char narrow_main[]="narrow integer types are outside the main entry-point subset";
 static const char narrow_visible[]="narrow integer transport requires a visible function declaration";
 static U32 enum_specifier(Build *x);
-static U32 record_specifier(Build *x);
+static U32 record_specifier(Build *x,U8 *form);
 static U32 type_name(Build *x,U32 hint);
 static void static_assertion(Build *x);
 static int integer_constant_expression(Build *x,U64 *value,U32 *type,const char *required);
@@ -1021,17 +1076,23 @@ static U32 declaration_specifiers(Build *x,U32 hint,DeclarationSpecifiers *spec)
         else if(k==T_ENUM){
             if(spec)spec->form=SPEC_TAG;
             type=enum_specifier(x);
-        }else if(k==T_STRUCT||k==T_UNION){
-            if(spec)spec->form=tok[pos+1u].kind=='{'?SPEC_TAGLESS_RECORD:SPEC_TAG;
-            type=record_specifier(x);
-        }
+        }else if(k==T_STRUCT||k==T_UNION)type=record_specifier(x,spec?&spec->form:0);
     }else if(type!=NO_TYPE)++pos;
     if(type==NO_TYPE||type==TYPE_KEYWORD){
         fail(tok[pos].offset,"expected int, unsigned int, or declared type name");return TY_INT;
     }
     qualifiers|=declaration_qualifiers(x,spec);
-    if((qualifiers&QUAL_ATOMIC)&&(unqualified(type)==TY_VOID||array_type(unqualified(type))||function_type(unqualified(type))))
-        fail(tok[start].offset,"_Atomic requires a non-array object type");
+    if(qualifiers&QUAL_ATOMIC){
+        const U32 plain=unqualified(type);
+        if(plain==TY_VOID||array_type(plain)||function_type(plain))
+            fail(tok[start].offset,"_Atomic requires a non-array object type");
+        if(agg(plain)){
+            Record *record=records+plain-RECORD_BASE;
+            if(record->flags&(RECORD_PACKED|RECORD_PACKED_MEMBER))
+                fail(tok[start].offset,"atomic objects with packed layout are not supported");
+            else if(record->complete_at==NO_TYPE)record->flags|=RECORD_ATOMIC_FORWARD;
+        }
+    }
     return qualify(type,qualifiers&~QUAL_RESTRICT)|(qualifiers&QUAL_RESTRICT);
 }
 static U32 declaration_type(Build *x,U32 hint){return declaration_specifiers(x,hint,0);}
@@ -1088,7 +1149,7 @@ static void declarator_part(DeclPart part){
 }
 static U32 parameter_type(Build *x,DeclarationSpecifiers *spec){
     const U32 base=declaration_specifiers(x,NO_TYPE,spec);
-    if((spec->storage&&spec->storage!=T_REGISTER)||spec->aligned||spec->inline_specifier||spec->noreturn_specifier||spec->thread_storage||spec->visibility)
+    if((spec->storage&&spec->storage!=T_REGISTER)||spec->aligned||spec->inline_specifier||spec->noreturn_specifier||spec->thread_storage||gnu_declaration_attributes(&spec->gnu))
         fail(tok[pos].offset,"invalid parameter declaration specifier");
     return base;
 }
@@ -1747,7 +1808,8 @@ static U32 declarations(void){
         const U32 base=declaration_specifiers(0,NO_TYPE,&spec);
         if(errmsg)break;
         if(spec.storage==T_TYPEDEF){
-            if(spec.aligned||spec.inline_specifier||spec.noreturn_specifier||spec.thread_storage||spec.visibility)fail(tok[start].offset,"invalid typedef declaration specifier");
+            if(gnu_function_hints(&spec.gnu)){fail(tok[start].offset,"GNU function attributes require a function declaration");break;}
+            if(spec.aligned||spec.inline_specifier||spec.noreturn_specifier||spec.thread_storage||gnu_visibility(&spec.gnu))fail(tok[start].offset,"invalid typedef declaration specifier");
             else declare_typedef(base);
             continue;
         }
@@ -1756,7 +1818,8 @@ static U32 declarations(void){
         }
         const int local=spec.storage==T_STATIC,ext=spec.storage==T_EXTERN;
         if(spec.form!=SPEC_OTHER&&take(';')){
-            if(spec.visibility)fail(tok[start].offset,"visibility requires a file-scope object or function declaration");
+            if(gnu_visibility(&spec.gnu))fail(tok[start].offset,"visibility requires a file-scope object or function declaration");
+            if(gnu_function_hints(&spec.gnu))fail(tok[start].offset,"GNU function attributes require a function declaration");
             if(spec.thread_storage)fail(tok[start].offset,"_Thread_local requires an object declaration");
             if(spec.noreturn_specifier)fail(tok[start].offset,"_Noreturn requires a function declaration");
             continue;
@@ -1769,9 +1832,12 @@ static U32 declarations(void){
             const U32 head=pos,prior=nprototype_extents;
             const U32 qualified=declarator(0,base,DECL_NEEDS_NAME,&name,&params);
             const U32 ty=unqualified(qualified);
-            U8 visibility=spec.visibility;
-            while(cur()==T_GNU_ATTRIBUTE&&!errmsg)gnu_visibility(&visibility);
+            GnuAttributes attributes=spec.gnu;
+            while(cur()==T_GNU_ATTRIBUTE&&!errmsg)gnu_attributes(&attributes,GNU_DECLARATION);
             if(errmsg)break;
+            if(gnu_function_hints(&attributes))check_gnu_function_hints(&attributes,ty,name);
+            if(errmsg)break;
+            const U8 visibility=gnu_visibility(&attributes);
             if(function_type(ty)){
                 if(spec.aligned){fail(tok[name].offset,"alignment requires an object");break;}
                 if(spec.thread_storage){fail(tok[name].offset,"_Thread_local requires an object declaration");break;}
@@ -4227,7 +4293,8 @@ static void decl_stmt(Build *x,Buf *b,U32 scope,U32 hint,int for_init){
     const U32 start=pos;
     DeclarationSpecifiers spec={0};
     const U32 base=declaration_specifiers(x,hint,&spec);
-    if(spec.visibility){fail(tok[start].offset,"visibility requires a file-scope object or function declaration");return;}
+    if(gnu_visibility(&spec.gnu)){fail(tok[start].offset,"visibility requires a file-scope object or function declaration");return;}
+    if(gnu_function_hints(&spec.gnu)){fail(tok[start].offset,"GNU function attributes require file scope");return;}
     const U32 storage=spec.storage,alignment=spec.alignment;
     if(for_init&&(spec.thread_storage||(storage&&storage!=T_AUTO&&storage!=T_REGISTER))){
         fail(tok[start].offset,"for declaration requires automatic storage");return;

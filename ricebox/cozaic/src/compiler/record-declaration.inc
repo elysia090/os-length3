@@ -51,6 +51,11 @@ static int contains_const(U32 type){
     return agg(type)&&(records[type-RECORD_BASE].flags&RECORD_CONST);
 }
 
+/* GCC packing changes placement, not the integer element type. */
+static U32 member_element(U32 type){
+    while(array_type(unqualified(type)))type=pointed_type(unqualified(type));
+    return type;
+}
 static void record_member(Build *x,U32 record,RecordLayout *layout,U32 base,const DeclarationSpecifiers *spec,int anonymous){
     const U32 site=pos;
     U32 name=0,type=base;
@@ -60,11 +65,12 @@ static void record_member(Build *x,U32 record,RecordLayout *layout,U32 base,cons
     if(r->last&&(members[r->last-1u].flags&MEMBER_FLEXIBLE)){
         fail(tok[site].offset,"flexible array must be the last member");return;
     }
-    const int is_union=(r->flags&RECORD_UNION)!=0;
+    const int is_union=(r->flags&RECORD_UNION)!=0,packed=(r->flags&RECORD_PACKED)!=0;
     const U32 plain=unqualified(type);
     if(variably_modified(type)){fail(tok[site].offset,"record member has a variably modified type");return;}
     Member member={.name=(TokenIndex)name,.type=(U16)type,.flags=anonymous?MEMBER_ANONYMOUS:0};
     if(!anonymous&&take(':')){
+        if(packed){fail(tok[site].offset,"packed bit-fields are not supported");return;}
         if(spec->aligned){fail(tok[site].offset,"bit-field cannot specify an alignment");return;}
         U64 width;
         if(!integer_constant_expression(x,&width,0,"expected constant bit-field width"))return;
@@ -86,9 +92,15 @@ static void record_member(Build *x,U32 record,RecordLayout *layout,U32 base,cons
             fail(tok[site].offset,"record member requires a complete object type");return;
         }
         if(flexible)member.flags|=MEMBER_FLEXIBLE;
+        const U32 element=member_element(type),element_type=unqualified(element);
+        if(packed&&(spec->aligned||(element&QUAL_ATOMIC)||!value_integer(element_type))){
+            fail(tok[site].offset,"packed members require non-atomic integer elements without explicit alignment");return;
+        }
+        if(agg(element_type)&&(records[element_type-RECORD_BASE].flags&(RECORD_PACKED|RECORD_PACKED_MEMBER)))
+            r->flags|=RECORD_PACKED_MEMBER;
         const U64 size=flexible?0:object_size(plain);
         if(!validate_alignment(plain,spec->alignment,site))return;
-        const U32 alignment=spec->alignment?spec->alignment:object_alignment(plain);
+        const U32 alignment=packed?1u:spec->alignment?spec->alignment:object_alignment(plain);
         const U64 next=is_union?0:layout_align(layout->bytes+(layout->bit!=0),alignment);
         if(next>0x7fffffffffffffffULL||size>0x7fffffffffffffffULL-next){
             fail(tok[site].offset,"record type exceeds the target object size");return;
@@ -102,13 +114,19 @@ static void record_member(Build *x,U32 record,RecordLayout *layout,U32 base,cons
 }
 
 static U32 record_depth;
-static U32 record_specifier(Build *x){
+static U32 record_specifier(Build *x,U8 *form){
     const U32 start=pos++;
     const U8 kind=tok[start].kind==T_UNION?RECORD_UNION:0;
+    GnuAttributes attributes={0};
+    while(cur()==T_GNU_ATTRIBUTE&&!errmsg)gnu_attributes(&attributes,GNU_RECORD);
+    if(errmsg)return TY_INT;
+    const int packed=(attributes.flags&GNU_PACKED)!=0;
     const U32 tag=cur()==T_ID?pos++:0;
     const int definition=take('{');
+    if(form)*form=tag?SPEC_TAG:SPEC_TAGLESS_RECORD;
     const U32 parameters=parameter_tag_scope();
     if(!tag&&!definition){fail(tok[pos].offset,"expected record tag or definition");return TY_INT;}
+    if(packed&&!definition){fail(tok[start].offset,"packed attribute requires a record definition");return TY_INT;}
     U32 type=NO_TYPE;
     if(tag){
         if(definition||cur()==';'){
@@ -139,13 +157,14 @@ static U32 record_specifier(Build *x){
     if(++record_depth>RECORD_DEPTH){
         fail(tok[start].offset,"record nesting too deep");--record_depth;return TY_INT;
     }
+    if(packed)record->flags|=RECORD_PACKED;
     RecordLayout layout={.alignment=1};
     while(cur()!='}'&&cur()!=T_END&&!errmsg){
         if(cur()==T_STATIC_ASSERT){static_assertion(x);continue;}
         const U32 member_at=pos;
         DeclarationSpecifiers spec={0};
         const U32 base=declaration_specifiers(x,NO_TYPE,&spec);
-        if(spec.storage||spec.inline_specifier||spec.noreturn_specifier||spec.thread_storage||spec.visibility)fail(tok[member_at].offset,"invalid record member declaration specifier");
+        if(spec.storage||spec.inline_specifier||spec.noreturn_specifier||spec.thread_storage||gnu_declaration_attributes(&spec.gnu))fail(tok[member_at].offset,"invalid record member declaration specifier");
         if(errmsg)break;
         const int anonymous=spec.form==SPEC_TAGLESS_RECORD&&cur()==';';
         do{
@@ -160,6 +179,14 @@ static U32 record_specifier(Build *x){
     record->size=layout_size(&layout);
     record->alignment=layout.alignment;
     record->complete_at=pos;
+    /* A pre-existing _Atomic alias must not make this definition silently
+     * acquire an incorrect atomic alignment. Ordinary records need no mark. */
+    if(record->flags&RECORD_ATOMIC_FORWARD){
+        if(record->flags&(RECORD_PACKED|RECORD_PACKED_MEMBER)){
+            fail(tok[start].offset,"atomic objects with packed layout are not supported");return TY_INT;
+        }
+        record->flags&=~RECORD_ATOMIC_FORWARD;
+    }
     if(record->size>0x7fffffffffffffffULL){
         fail(tok[start].offset,"record type exceeds the target object size");return TY_INT;
     }

@@ -134,6 +134,29 @@ definition and is stored in ELF `st_other`. Conflicting explicit values,
 unsupported visibility values, and other attributes are rejected. The
 attribute does not change object layout, linkage, or calling convention.
 
+### GNU function hints and packed layout
+
+The hosted profile accepts the file-scope function hints `noinline`,
+`malloc` and `alloc_size`, including their double-underscore spellings.
+The allocation hints require a pointer result; one or two indices in
+`alloc_size` name integer parameters, starting from one. Cozaic has no
+inliner and does not assume allocator aliasing or size facts. Hints on
+objects, parameters, members, and local declarations are rejected.
+
+`struct __attribute__((packed)) Tag { ... }` (and the equivalent union
+or `__packed__` spelling) sets member alignment to one without changing
+element types or widths. Admitted members are non-atomic integers and
+arrays of such integers, including a trailing flexible array. Bit-fields,
+explicit member alignment and atomic-qualified packed objects are outside
+this subset. Ordinary enclosing records can contain packed members and
+be accessed through pointers.
+
+A fixed packed record follows the usual AMD64 value ABI: size beyond two
+eightbytes or a member offset incompatible with natural alignment requires
+the memory class; otherwise the ordinary lane classes apply. Value
+transport for nested packed or flexible packed objects is rejected rather
+than guessed. Unknown GNU attributes are never skipped.
+
 ### LP64 integer model
 
 | Target type | Size and alignment |
@@ -431,13 +454,16 @@ and `#pragma once` work on reentry within those bounds. Direct pragmas
 and `_Pragma` share dispatch after the operator's macro rescan. The
 compiler keeps separate floating-point operations and reads the
 hardware floating-point environment at execution time.
-The hosted profile raises the combined source budget to 1 MiB,
+The compact hosted profile raises the combined source budget to 1 MiB,
 the per-file budget to 768 KiB, and the live macro count to 4,352.
 Hosted compilation keeps token separators and physical source locations
 while discarding comment text. Preprocess-only requests retain comments.
 
 The opt-in native wide build (`COZAIC_NATIVE_PROFILE=wide`) admits
-384 KiB of expanded text, 32,768 source-map spans, a 131,072-row
+16 MiB of combined source, at most 12 MiB per file, and 384 KiB of
+expanded text. The wide input pool has a stable address so macro and
+source-location references survive header ingestion. The wide build
+also admits 32,768 source-map spans, a 131,072-row
 compiler token table, 192 record types, 512 function types, 256 KiB
 of fixed automatic storage per generated function, and 448 KiB of
 machine text. The default native build, ordinary entry point and

@@ -540,3 +540,5 @@ expectation when an independently verified equivalent lowering replaces it.
 See [native project measurements](perf/native-projects.md) for compiler-only timings and verified workload coverage.
 
 Run `python3 ricebox/cozaic/test/abi/symbol-visibility.py --cozaic "$out/bin/cozaic"` for the GNU visibility and independent shared-ELF gate.
+
+Run `python3 ricebox/cozaic/test/preprocess/wide-source.py --wide "$wide/bin/cozaic" --compact "$out/bin/cozaic"` to test wide physical source offsets, original diagnostics and output retention after a refusal.

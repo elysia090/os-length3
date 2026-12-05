@@ -64,3 +64,13 @@ bounds. A diagnostic after those bounds and an oversized input must
 leave the previous object and depfile intact. The manifest records
 toolchain and output hashes. No timing or browser self-generation is
 part of this gate.
+
+## GNU packed records
+
+`python3 ricebox/cozaic/test/abi/packed-records.py /path/to/cozaic`
+compiles matching packed types with GCC and Cozaic, then exercises all four
+producer/consumer links. The witness checks unaligned member I/O, flexible
+offsets, array stride, nested pointer access, stack and register transport,
+indirect calls, variadic transport and rejected layout/ABI forms. The
+scalar field facts are in `packed/records.h`; no compiler-specific padding
+or implementation bytes serve as the expected result.

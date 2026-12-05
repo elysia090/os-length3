@@ -40,6 +40,11 @@ static void classify_object(AbiType *out,U32 type,U32 offset){
             const Member *m=members+row-1u;
             if(m->flags&MEMBER_FLEXIBLE)continue;
             const U32 start=offset+(U32)m->offset;
+            /* A small packed record can still use registers. Only a field at
+             * an offset incompatible with its natural type forces MEMORY. */
+            if((r->flags&RECORD_PACKED)&&(start&(object_alignment(m->type)-1u))){
+                out->lane[0]=ABI_MEMORY;return;
+            }
             if(m->flags&MEMBER_BIT_FIELD)
                 classify_bytes(out,start,(m->shift+m->width+7u)/8u,ABI_INTEGER);
             else classify_object(out,m->type,start);
@@ -72,7 +77,11 @@ static AbiType classify_abi(U32 type){
     static AbiType record_abi[LIM_RECORDS];
     if(!agg(type))return describe_abi(type);
     const U32 index=type-RECORD_BASE;
-    if(!(records[index].flags&RECORD_ABI_CACHED)){
+    const U8 flags=records[index].flags;
+    if((flags&RECORD_PACKED_MEMBER)||((flags&(RECORD_PACKED|RECORD_FLEXIBLE))==(RECORD_PACKED|RECORD_FLEXIBLE))){
+        fail(tok[pos].offset,"cannot pass nested or flexible packed records by value");return (AbiType){0};
+    }
+    if(!(flags&RECORD_ABI_CACHED)){
         record_abi[index]=describe_abi(type);
         records[index].flags|=RECORD_ABI_CACHED;
     }

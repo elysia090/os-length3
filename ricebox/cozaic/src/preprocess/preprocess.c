@@ -6,7 +6,8 @@
 #include <stdint.h>
 enum { CAP=PP_TEXT_CAP, FILES=PP_FILES, DEPTH=16, GROUPS=64, MAC_NAME=64,
        RAW=256*1024, MAPPINGS=4096, MACROS=256,
-       HOSTED_RAW=1024*1024, HOSTED_FILE=768*1024, HOSTED_MAPPINGS=COZAIC_WIDE_HOST?32768:8192 };
+       HOSTED_RAW=COZAIC_WIDE_HOST?16*1024*1024:1024*1024,
+       HOSTED_FILE=COZAIC_WIDE_HOST?12*1024*1024:768*1024, HOSTED_MAPPINGS=COZAIC_WIDE_HOST?32768:8192 };
 _Static_assert(PP_TEXT_CAP <= COZAIC_INPUT_CAP, "expanded text must fit compiler input");
 #define NO_FILE ((U32)-1)
 enum { SKIP_TAKEN=128, SKIP_LEVEL=127 };
@@ -43,8 +44,9 @@ typedef struct {
 } IncludeSearch;
 _Static_assert(FILES<=UINT8_MAX&&GROUPS%8==0&&(unsigned)GROUPS<=SKIP_LEVEL,
                "bounded frame indices and flags");
-enum { SPAN_OFFSET_BITS=20, SPAN_OFFSET_MASK=(1u<<SPAN_OFFSET_BITS)-1u,
-       SPAN_LITERAL=1u<<26 };
+/* Wide native input still packs file identity and offset in one word. */
+enum { SPAN_OFFSET_BITS=COZAIC_WIDE_HOST?24:20, SPAN_OFFSET_MASK=(1u<<SPAN_OFFSET_BITS)-1u,
+       SPAN_LITERAL=1u<<(SPAN_OFFSET_BITS+6) };
 _Static_assert((unsigned)HOSTED_FILE<=SPAN_OFFSET_MASK&&FILES<=64u,"source location fits a span word");
 typedef struct { U32 end,location; } Span;
 /* Macro names and plans borrow immutable source or option spellings. */
@@ -57,14 +59,19 @@ _Static_assert(MAC_NAME==64,"macro name length occupies six hash bits");
  * on each active include frame handles increasing logical offsets.
  * See test/perf/preprocessing.md for the scaling and control cases. */
 enum { LINE_INTERVAL=4096, LINE_INDEX_CAP=1+HOSTED_RAW/LINE_INTERVAL+FILES,
-       LINE_POSITION_BITS=20, LINE_POSITION_MASK=(1u<<LINE_POSITION_BITS)-1 };
+       LINE_POSITION_BITS=SPAN_OFFSET_BITS, LINE_POSITION_MASK=SPAN_OFFSET_MASK };
 _Static_assert(LINE_INDEX_CAP<=UINT16_MAX&&(unsigned)HOSTED_FILE<LINE_POSITION_MASK&&
-               ORIGIN_BLOCK/2<(1u<<(32-LINE_POSITION_BITS)),
+               (COZAIC_WIDE_HOST?ORIGIN_BLOCK/2<=UINT16_MAX:ORIGIN_BLOCK/2<(1u<<(32-LINE_POSITION_BITS))),
                "line and origin indices fit a compact checkpoint");
 /* A checkpoint can pass its physical interval boundary by one
- * trigraph or splice. Pack that skip with the logical offset. The
- * other word stores the line and changes consumed in its origin block. */
+ * trigraph or splice. Pack that skip with the logical offset.
+ * A wide line count leaves too few bits for changes in an origin
+ * block, so store the two independently in that profile. */
+#if COZAIC_WIDE_HOST
+typedef struct { U32 logical_and_skip,line; uint16_t changes; } LineCheckpoint;
+#else
 typedef struct { U32 logical_and_skip,line_and_changes; } LineCheckpoint;
+#endif
 static LineCheckpoint line_index[LINE_INDEX_CAP];
 typedef struct { LineCursor cursor; U32 file; } FrameLineCursor;
 typedef struct { uint16_t first,count; } FileLineIndex;
@@ -1283,7 +1290,11 @@ static void index_lines(U32 index,U32 size){
         const U32 skip=at.physical-goal;
         const U32 changes=at.record/2u-previous_changes(file,at.physical/ORIGIN_BLOCK);
         line_index[nline_anchors++]=(LineCheckpoint){
+#if COZAIC_WIDE_HOST
+            at.logical|(skip<<LINE_POSITION_BITS),at.line,(uint16_t)changes};
+#else
             at.logical|(skip<<LINE_POSITION_BITS),at.line|(changes<<LINE_POSITION_BITS)};
+#endif
     }
     file_lines[index]=(FileLineIndex){(uint16_t)first,(uint16_t)(nline_anchors-first)};
     indexed_lines|=UINT64_C(1)<<index;
@@ -1302,9 +1313,13 @@ static LineCursor seek_line(U32 index,U32 offset){
     }
     const LineCheckpoint *entry=start+lo;
     const U32 physical=lo*LINE_INTERVAL+(entry->logical_and_skip>>LINE_POSITION_BITS);
-    const U32 block=physical/ORIGIN_BLOCK,changes=entry->line_and_changes>>LINE_POSITION_BITS;
-    LineCursor at={.logical=line_checkpoint_offset(entry),.physical=physical,
-                   .line=entry->line_and_changes&LINE_POSITION_MASK};
+#if COZAIC_WIDE_HOST
+    const U32 line=entry->line,changes=entry->changes;
+#else
+    const U32 line=entry->line_and_changes&LINE_POSITION_MASK,changes=entry->line_and_changes>>LINE_POSITION_BITS;
+#endif
+    const U32 block=physical/ORIGIN_BLOCK;
+    LineCursor at={.logical=line_checkpoint_offset(entry),.physical=physical,.line=line};
     if(file->mapped){
         at.block=(uint16_t)block;
         at.remaining=(uint16_t)(origin_counts[file->origin_first+block]-changes);
