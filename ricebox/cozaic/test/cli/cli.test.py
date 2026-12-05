@@ -4,7 +4,7 @@ from pathlib import Path
 import argparse, os, shutil, struct, subprocess, tempfile
 D=Path(__file__).resolve().parent
 SRC=D.parents[1]/"src"
-CLI=SRC/"cli.c"
+CLI=SRC/"driver/native/cli.c"
 PREPROCESS=tuple(SRC/"preprocess"/(name+".c") for name in ("preprocess","condition","macros"))
 Parser=argparse.ArgumentParser();Parser.add_argument('--core',type=Path,help='optional real compiler core source or object');args=Parser.parse_args()
 CC=os.getenv('CC','cc');FLAGS=['-std=c11','-O2','-Wall','-Wextra','-Werror','-pedantic'];M=shutil.which('make');READELF=shutil.which('readelf')

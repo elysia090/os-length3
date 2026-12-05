@@ -12,8 +12,8 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#include "compiler/core.h"
-#include "preprocess/preprocess.h"
+#include "../../compiler/core.h"
+#include "../../preprocess/preprocess.h"
 
 enum { PATH_CAP = 4096 };
 
@@ -444,7 +444,7 @@ static size_t make_token(unsigned char *d, const char *s) {
     }
     return n;
 }
-#include "link-driver.inc"
+#include "link-and-archive.inc"
 
 int main(int argc, char **argv) {
     if(argc>1&&(strcmp(argv[1],"--link")==0||strcmp(argv[1],"--archive")==0))

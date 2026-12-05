@@ -24,7 +24,7 @@ else
     wasm_ld=${WASM_LD:-wasm-ld}
 fi
 "$cc" -DCOZAIC_WIDE_HOST="$wide" -DCOZAIC_LARGE_HOST="$large" -std=c11 -O2 -Wall -Wextra -Werror -c "$base/src/compiler/c-to-elf.c" -o "$temp/native.o"
-"$cc" -DCOZAIC_WIDE_HOST="$wide" -DCOZAIC_LARGE_HOST="$large" -std=c11 -O2 -Wall -Wextra -Werror "$base/src/cli.c" "$base/src/preprocess/preprocess.c" "$base/src/preprocess/condition.c" "$base/src/preprocess/macros.c" "$temp/native.o" -o "$temp/cozaic"
+"$cc" -DCOZAIC_WIDE_HOST="$wide" -DCOZAIC_LARGE_HOST="$large" -std=c11 -O2 -Wall -Wextra -Werror "$base/src/driver/native/cli.c" "$base/src/preprocess/preprocess.c" "$base/src/preprocess/condition.c" "$base/src/preprocess/macros.c" "$temp/native.o" -o "$temp/cozaic"
 (cd "$base" && "$temp/cozaic" --target=x86_64-linux-musl -c runtime/atomic-objects.c -o "$temp/cozaic-atomics.o")
 chmod 644 "$temp/cozaic-atomics.o"
 "$clang" --target=wasm32-unknown-unknown -std=c11 -O2 -ffreestanding \
