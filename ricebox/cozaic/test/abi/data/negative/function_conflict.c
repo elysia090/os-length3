@@ -1,0 +1,1 @@
+int same=1; int same(void){return 2;}

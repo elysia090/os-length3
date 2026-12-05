@@ -1,0 +1,1 @@
+int same=7; int same=8;
