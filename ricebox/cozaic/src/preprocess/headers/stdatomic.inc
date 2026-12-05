@@ -4,6 +4,7 @@
 "    memory_order_relaxed, memory_order_consume, memory_order_acquire,\n"
 "    memory_order_release, memory_order_acq_rel, memory_order_seq_cst\n"
 "} memory_order;\n"
+"#define kill_dependency(value) ((void)0, (value))\n"
 "typedef _Atomic(_Bool) atomic_bool;\n"
 "typedef _Atomic(char) atomic_char;\n"
 "typedef _Atomic(signed char) atomic_schar;\n"

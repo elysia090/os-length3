@@ -45,6 +45,12 @@ int main(void)
     atomic_flag_clear(&flag);
     if (atomic_flag_test_and_set(&flag) || narrow++ != -9 || narrow != -8)
         return 8;
+    /* C17 7.17.3.1: preserve the value and type, evaluate exactly once. */
+    int evaluations = 0;
+    _Static_assert(_Generic(kill_dependency((short)0), short: 1, default: 0), "preserve type");
+    if (kill_dependency(++evaluations) != 1 || evaluations != 1 ||
+        kill_dependency(&evaluations) != &evaluations)
+        return 9;
     atomic_thread_fence(memory_order_seq_cst);
     atomic_signal_fence(memory_order_acq_rel);
     return 0;
