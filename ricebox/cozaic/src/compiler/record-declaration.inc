@@ -31,7 +31,9 @@ static int distinct_member_names(U32 outer,const Member *m){
 
 static void add_member(U32 type,Member member,U32 site){
     Record *r=records+type-RECORD_BASE;
-    if(nmembers==LIM_MEMBERS){fail(tok[site].offset,"too many record members");return;}
+    if(nmembers==(hosted_language?LIM_MEMBERS:COMPACT_MEMBERS)){
+        fail(tok[site].offset,"too many record members");return;
+    }
     if(!distinct_member_names(type,&member)){fail(tok[site].offset,"duplicate record member");return;}
     const U32 id=++nmembers;
     members[id-1u]=member;
@@ -140,7 +142,7 @@ static U32 record_specifier(Build *x,U8 *form){
         }else type=tag_type(tag);
     }
     if(type==NO_TYPE){
-        if(nrecords==(hosted_language?LIM_RECORDS:COMPACT_RECORDS)||(tag&&ntags==LIM_TAGS)){
+        if(nrecords==(hosted_language?LIM_RECORDS:COMPACT_RECORDS)||(tag&&ntags==(hosted_language?LIM_TAGS:COMPACT_TAGS))){
             fail(tok[start].offset,"too many record types");return TY_INT;
         }
         type=RECORD_BASE+nrecords++;

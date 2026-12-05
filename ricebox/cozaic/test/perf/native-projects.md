@@ -26,7 +26,7 @@ Times are elapsed medians in milliseconds.
 | zlib 1.4 | All 15 static library C TUs, ELF visibility candidate, 24 blocks | 121.25 | 1,823.07 | 1,097.67 |
 | musl 1.2.6 | Eight unmodified C TUs only, hosted visibility/include-options candidate, 24 blocks | 22.55 | 273.05 | 273.46 |
 | Redis 7.2.11 | Five original C TUs; per-unit figures below | — | — | — |
-| SQLite 3.54.1 | One original amalgamation, native large **feasibility build**, 6 balanced orders | 92.51 | 4,781.50 | 1,498.39 |
+| SQLite 3.54.1 | One original amalgamation, native large, 6 balanced orders | 110.51 | 5,950.20 | 1,853.13 |
 | Cozaic | All 5 native compiler TUs; wide seed, 40 blocks | 37.86 | 2,058.03 | 730.78 |
 | Cozaic | Same source with the self-hosted Stage 2 compiler, same blocks | 140.69 | 2,058.03 | 730.78 |
 
@@ -115,46 +115,52 @@ Compile the original 9,582,521-byte `sqlite3.c` as one unit, never a
 substitution of a smaller program or pre-split source. The amalgamation's
 SHA-256 is `0c657666d819f261cc4007526ad57e1669de9949df7a8ea847aa284a2bf0ee52`.
 
-This timing used a **native large feasibility compiler**, not the released
-compact or wide compiler. It retains the same compilation pipeline and
-uses explicit larger scratch capacity for expanded text, source locations,
-tokens, types, staged code and the output object. The C17 correction it
-needed was ordered comparison of compatible qualified `void *` pairs.
-No SQLite options were added to bypass an unsupported source path. Use
-`--target=x86_64-linux-musl -I. --sysroot sysroot` for Cozaic; the
-ordinary GCC 16.2.0 and Clang 23.1.3 controls use `-std=c17 -O0 -I.`
-with the same pinned musl 1.2.6 headers. All arms write both the object and
-the dependency file (`-c sqlite3.c -MD -o sqlite3.o`). The seed compiler for
-the feasibility binary was GCC 16.2.1 at `-O2`.
+Build the opt-in **native large profile** and run the repository harness:
 
-Pin one logical CPU (CPU 1 on the i7-10510U test host). With a warm file
-cache and output on tmpfs, first build, independently link against static
-musl, and run a reference SQL test for each compiler. The test exercises
-prepared bind and readout, WAL, a trigger, rollback, integrity checking
-and a file reopen; both output and persistent database bytes match the
-GCC reference. Time the six distinct compiler orders only after these
-checks, in fresh processes, and compare the emitted object and depfile
-hashes against each arm's initial build. The compile clock excludes the
-link and test runs. Times below are milliseconds, in execution order:
+```sh
+COZAIC_NATIVE_PROFILE=large sh ricebox/cozaic/build.sh "$out/large"
+taskset -c 1 python3 ricebox/cozaic/test/perf/sqlite-amalgamation.py \
+  --cozaic "$out/large/cozaic" --archive sqlite-amalgamation-3540100.zip \
+  --reference-root "$reference_root" --results "$out/sqlite"
+```
+
+Use a fresh results directory on tmpfs. `reference_root` is the pinned
+x86-64 Ricebox GCC 16.2.0 / musl 1.2.6 root used by the
+[native bootstrap test](../abi/README.md#native-bootstrap). Clang 23.1.3
+is on `PATH` or passed as `--clang`; the harness records actual versions,
+commands and hashes. The ordinary GCC and Clang controls use
+`-std=c17 -O0` on the same upstream source and musl headers. All arms
+produce an ELF object and dependency sidecar (`-c sqlite3.c -MD`).
+No SQLite options were added to bypass an unsupported source path.
+
+The harness first independently links each compiler's object with
+GNU ld and static musl. The test exercises prepared queries, WAL,
+a trigger, rollback, integrity checking and a file reopen; both SQL
+output and persistent database bytes match. Only then does it time
+fresh compiles and verify the object and depfile byte hashes for
+every run. Link and execution are outside the interval.
+
+Single logical CPU (CPU 1 on the i7-10510U host), warm filesystem
+cache, six distinct compiler orders. Times are milliseconds:
 
 | Order | Cozaic | GCC | Clang |
 | --- | ---: | ---: | ---: |
-| Cozaic, Clang, GCC | 94.239 | 4,776.484 | 1,494.771 |
-| Clang, GCC, Cozaic | 91.196 | 4,741.120 | 1,496.994 |
-| Cozaic, GCC, Clang | 92.085 | 4,798.582 | 1,524.272 |
-| GCC, Cozaic, Clang | 92.930 | 4,786.513 | 1,511.996 |
-| GCC, Clang, Cozaic | 94.531 | 4,769.341 | 1,499.786 |
-| Clang, Cozaic, GCC | 91.490 | 4,786.607 | 1,493.510 |
+| Cozaic, Clang, GCC | 108.989 | 5,911.541 | 1,841.586 |
+| Clang, GCC, Cozaic | 110.007 | 5,962.063 | 1,855.603 |
+| Cozaic, GCC, Clang | 111.004 | 6,200.270 | 1,848.084 |
+| GCC, Cozaic, Clang | 108.706 | 5,938.332 | 1,869.276 |
+| GCC, Clang, Cozaic | 111.969 | 6,162.777 | 1,850.649 |
+| Clang, Cozaic, GCC | 112.469 | 5,044.065 | 1,948.059 |
 
-Paired median ratios were 51.75× versus GCC and 16.30× versus Clang
+Paired median ratios were 54.43× versus GCC and 16.88× versus Clang
 (median of per-block reference time divided by Cozaic time). Cozaic
-emitted a 2,449,480-byte object versus 1,589,488 and 1,599,456 bytes from
-GCC and Clang. This is not a generated-code speed or size win, a claim
-about complete SQLite test-suite coverage, or a browser benchmark.
-The measured Cozaic executable SHA-256 was
-`18dabe1b8e3e1f227aaec0b02fb02e761ab43d88cb4b32d39892f6b7f1480e85`.
-The regular builds do not reproduce this result until their large-input
-configuration is available and independently retimed.
+emitted a 2,449,480-byte object, matching the earlier feasibility
+build byte for byte; this does not claim generated-code performance
+or a full SQLite test-suite pass. The recorded large-profile compiler
+SHA-256 was `b75003e42681b448f8354c4d8fe4817c79965839396c4bcb5f65d3865e1ca8e7`.
+This is a native large-profile measurement, not a default or browser
+measurement. The earlier 92.5 ms run measured a different compiler
+build in a separate batch and is not a valid direct comparison.
 
 ### Cozaic
 

@@ -482,6 +482,18 @@ spelling without occupying Plan rows. The preprocessor replays its
 tokens through the usual rescan with the invocation's source location.
 The total Plan pool, expansion tape and compact limits are unchanged.
 
+The explicit native large build (`COZAIC_NATIVE_PROFILE=large`) keeps
+the wide raw source limits but allows 4 MiB of hosted expanded text,
+4 MiB of staged machine code, and 4 MiB of final ELF. These are separate
+limits. Source locations and tokens have one row per possible expanded
+byte, plus a separate EOF token. The location needs 23 bits so that
+EOF at exactly 4 MiB fits; a token remains 12 bytes. The larger type
+tables have 1,536 derived types, 2,048 function types, and 384 record
+types. Their IDs remain below the first qualifier bit. The larger
+reserves are zero-initialized native storage and do not change the
+compact, wide or Wasm builds. An unmodified SQLite amalgamation is a
+[reproducible native test](test/perf/native-projects.md#sqlite-3541).
+
 The pinned musl `stdint.h` and `limits.h` are verified unmodified
 with GCC 16.2 in C17 mode. Make 4.4.1 checks the selected identities,
 no-op builds and one-header rebuilds. The same files and results are

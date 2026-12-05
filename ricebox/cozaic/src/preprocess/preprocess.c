@@ -7,7 +7,11 @@
 enum { CAP=PP_TEXT_CAP, FILES=PP_FILES, DEPTH=16, GROUPS=64, MAC_NAME=64,
        RAW=256*1024, MAPPINGS=4096, MACROS=256,
        HOSTED_RAW=COZAIC_WIDE_HOST?16*1024*1024:1024*1024,
-       HOSTED_FILE=COZAIC_WIDE_HOST?12*1024*1024:768*1024, HOSTED_MAPPINGS=COZAIC_WIDE_HOST?32768:8192 };
+       HOSTED_FILE=COZAIC_WIDE_HOST?12*1024*1024:768*1024,
+       /* Each mapping owns at least one expanded byte. The large
+        * profile's zero-initialized reserve cannot fill before text. */
+       HOSTED_MAPPINGS=COZAIC_LARGE_HOST?COZAIC_HOSTED_INPUT_CAP:
+                       COZAIC_WIDE_HOST?32768:8192 };
 _Static_assert(PP_TEXT_CAP <= COZAIC_INPUT_CAP, "expanded text must fit compiler input");
 #define NO_FILE ((U32)-1)
 enum { SKIP_TAKEN=128, SKIP_LEVEL=127 };
@@ -141,7 +145,7 @@ static U32 expanded_capacity(void){
 static U8 *append(U32 n,U32 file,U32 off,int literal){
     if(!n||err)return 0;
     if(n>expanded_capacity()-nout){
-        error(file,off,COZAIC_WIDE_HOST&&target_profile?"expanded source exceeds 384 KiB":
+        error(file,off,target_profile?"expanded source exceeds " COZAIC_HOSTED_INPUT_SIZE:
                        "expanded source exceeds 128 KiB");return 0;
     }
     Span *s=ns?spans+ns-1:0;

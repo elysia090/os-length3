@@ -72,7 +72,7 @@ static U32 build_initializer_with_limit(Build *x,InitTarget target,InitPlan *pla
     return type;
 }
 static U32 build_initializer(Build *x,InitTarget target,InitPlan *plan){
-    return build_initializer_with_limit(x,target,plan,COZAIC_OUTPUT_CAP);
+    return build_initializer_with_limit(x,target,plan,OUTPUT_CAPACITY);
 }
 
 static int aggregate_initializer_type(U32 type){return array_type(type)||agg(type);}

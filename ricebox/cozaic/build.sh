@@ -11,9 +11,10 @@ temp=$(mktemp -d)
 trap 'rm -rf "$temp"' EXIT
 cc=${CC:-cc}
 case "${COZAIC_NATIVE_PROFILE:-compact}" in
-    compact) native_limits=0 ;;
-    wide) native_limits=1 ;;
-    *) echo "COZAIC_NATIVE_PROFILE must be compact or wide" >&2; exit 2 ;;
+    compact) wide=0; large=0 ;;
+    wide) wide=1; large=0 ;;
+    large) wide=1; large=1 ;;
+    *) echo "COZAIC_NATIVE_PROFILE must be compact, wide or large" >&2; exit 2 ;;
 esac
 if [ -n "${WASI_SDK:-}" ]; then
     clang=${WASM_CLANG:-$WASI_SDK/bin/clang}
@@ -22,8 +23,8 @@ else
     clang=${WASM_CLANG:-clang}
     wasm_ld=${WASM_LD:-wasm-ld}
 fi
-"$cc" -DCOZAIC_WIDE_HOST="$native_limits" -std=c11 -O2 -Wall -Wextra -Werror -c "$base/src/compiler/c-to-elf.c" -o "$temp/native.o"
-"$cc" -DCOZAIC_WIDE_HOST="$native_limits" -std=c11 -O2 -Wall -Wextra -Werror "$base/src/cli.c" "$base/src/preprocess/preprocess.c" "$base/src/preprocess/condition.c" "$base/src/preprocess/macros.c" "$temp/native.o" -o "$temp/cozaic"
+"$cc" -DCOZAIC_WIDE_HOST="$wide" -DCOZAIC_LARGE_HOST="$large" -std=c11 -O2 -Wall -Wextra -Werror -c "$base/src/compiler/c-to-elf.c" -o "$temp/native.o"
+"$cc" -DCOZAIC_WIDE_HOST="$wide" -DCOZAIC_LARGE_HOST="$large" -std=c11 -O2 -Wall -Wextra -Werror "$base/src/cli.c" "$base/src/preprocess/preprocess.c" "$base/src/preprocess/condition.c" "$base/src/preprocess/macros.c" "$temp/native.o" -o "$temp/cozaic"
 (cd "$base" && "$temp/cozaic" --target=x86_64-linux-musl -c runtime/atomic-objects.c -o "$temp/cozaic-atomics.o")
 chmod 644 "$temp/cozaic-atomics.o"
 "$clang" --target=wasm32-unknown-unknown -std=c11 -O2 -ffreestanding \

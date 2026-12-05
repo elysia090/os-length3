@@ -12,7 +12,10 @@ typedef int I32;
 _Static_assert(sizeof(U32)==4 && sizeof(U64)==8,"32-bit unsigned and 64-bit long long needed");
 #define LIM_CODE COZAIC_CODE_BYTES
 #define COMPACT_TOKENS 48000u
-#define LIM_TOKENS (COZAIC_WIDE_HOST?128u*1024u:COMPACT_TOKENS)
+/* A real token consumes at least one expanded byte; reserve a
+ * separate final entry for EOF, including for an exactly full input. */
+#define LIM_TOKENS (COZAIC_LARGE_HOST?COZAIC_HOSTED_INPUT_CAP+1u: \
+                    COZAIC_WIDE_HOST?128u*1024u:COMPACT_TOKENS)
 #if COZAIC_WIDE_HOST
 typedef U32 TokenIndex;
 #define TOKEN_INDEX_MAX UINT32_MAX
@@ -26,10 +29,12 @@ typedef U16 TokenIndex;
 #define LIM_DATA 4096u
 #define ORDINARY_DATA 128u
 #define LIM_TYPE_ALIASES 512u
-#define LIM_TAGS 96u
+#define COMPACT_TAGS 96u
+#define LIM_TAGS (COZAIC_LARGE_HOST?384u:COMPACT_TAGS)
 #define COMPACT_RECORDS 96u
-#define LIM_RECORDS (COZAIC_WIDE_HOST?192u:COMPACT_RECORDS)
-#define LIM_MEMBERS 1536u
+#define LIM_RECORDS (COZAIC_LARGE_HOST?384u:COZAIC_WIDE_HOST?192u:COMPACT_RECORDS)
+#define COMPACT_MEMBERS 1536u
+#define LIM_MEMBERS (COZAIC_LARGE_HOST?3072u:COMPACT_MEMBERS)
 #define LIM_FILE_ENUMERATORS 1023u
 #define LIM_ENUM_TYPES 64u
 #define ENUM_BUCKETS 2048u
@@ -54,24 +59,33 @@ enum { T_END=0,T_ID=256,T_NUMBER,T_INT,T_UNSIGNED,T_VOID,T_RETURN,T_IF,T_ELSE,T_
        T_UNSIGNED_NUMBER,T_LONG,T_LONG_NUMBER,T_ULONG_NUMBER,T_LLONG_NUMBER,T_ULLONG_NUMBER,
        T_SIGNED,T_SHORT,T_CHAR,T_BOOL,T_STATIC,T_INLINE,T_SIZEOF,T_ALIGNOF,T_STATIC_ASSERT,T_U16_NUMBER,T_STRING,
        T_STRING8,T_STRING16,T_STRING32,T_STRING_WIDE,T_VOLATILE,T_RESTRICT,T_ARROW,T_UNION,T_AUTO,T_REGISTER,T_ALIGNAS,T_THREAD_LOCAL,T_NORETURN,T_DO,T_SWITCH,T_CASE,T_DEFAULT,T_GOTO,T_GENERIC,T_FLOAT,T_DOUBLE,T_REAL_NUMBER,T_ELLIPSIS,T_VA_LIST,T_FUNC_NAME,T_COMPLEX,T_ATOMIC,T_GNU_ATTRIBUTE };
-/* One token row holds a full integer magnitude. Numeric spellings do
- * not use the name length. The high 16 value bits fit in the part of
- * the source offset beyond the 128 KiB input and two tag bits. IDs and
- * string tokens retain their original offset and length. */
+/* One token row holds a full integer magnitude. Integer tokens
+ * borrow the unused length and split the high 16 value bits between
+ * the offset above the source site and the kind above the 3-bit type.
+ * The highest kind bit marks this format. IDs and string tokens keep
+ * their original offset and length. */
 enum { WIDE_TYPES=TY_ULLONG-TY_LONG+1, T_FULL_INTEGER=1u<<15,
-       TOKEN_SITE_BITS=18+COZAIC_WIDE_HOST, TOKEN_SITE_MASK=(1u<<TOKEN_SITE_BITS)-1,
+       TOKEN_SITE_BITS=COZAIC_LARGE_HOST?23:18+COZAIC_WIDE_HOST,
+       TOKEN_SITE_MASK=(1u<<TOKEN_SITE_BITS)-1,
        TOKEN_VALUE_HIGH_BITS=32-TOKEN_SITE_BITS,
        TOKEN_VALUE_KIND_MASK=(1u<<(16-TOKEN_VALUE_HIGH_BITS))-1u };
 typedef struct {U32 offset,value; U16 len,kind;} Tok;
-_Static_assert(sizeof(Tok)==12&&COZAIC_HOSTED_INPUT_CAP<=TOKEN_SITE_MASK&&(U32)T_GNU_ATTRIBUTE<T_FULL_INTEGER&&TY_ULLONG<8,
+_Static_assert(sizeof(Tok)==12&&COZAIC_HOSTED_INPUT_CAP<=TOKEN_SITE_MASK&&
+               (U32)T_GNU_ATTRIBUTE<T_FULL_INTEGER&&TY_ULLONG<8&&
+               TOKEN_VALUE_HIGH_BITS<=16&&3+16-TOKEN_VALUE_HIGH_BITS<=15,
                "numeric payload and source site fit the token");
 _Static_assert(T_ULLONG_NUMBER-T_LONG_NUMBER+1==WIDE_TYPES,"wide literal token types are contiguous");
 typedef struct {U32 n,cap; U8 *p;} Buf;
-static U8 source[COZAIC_HOSTED_INPUT_CAP+1], output[COZAIC_OUTPUT_CAP];
+static U8 source[COZAIC_HOSTED_INPUT_CAP+1], output[COZAIC_HOSTED_OUTPUT_CAP];
 CompileScratch cozaic_scratch;
 static Tok tok[LIM_TOKENS];
 static U32 pos,nt,nf,at_error,count_depth,source_len,const_context;
 static int hosted_language,complex_values,ucn_names;
+#if COZAIC_LARGE_HOST
+#define OUTPUT_CAPACITY (hosted_language?COZAIC_HOSTED_OUTPUT_CAP:COZAIC_OUTPUT_CAP)
+#else
+#define OUTPUT_CAPACITY COZAIC_OUTPUT_CAP
+#endif
 static const char *errmsg;
 static const char outside_token[]="character outside limited-C token grammar";
 static Buf compiled_code;
@@ -539,15 +553,26 @@ static U32 promote(U32 ty){return narrow_integer(ty)?TY_INT:representation(ty);}
 static int opaque_pointer(U32 type){return type-TY_PCONST_CHAR<=TY_PULONG-TY_PCONST_CHAR;}
 /* Intern derived types in dense arrays. Buckets index the full type key,
  * so repeating a declarator does not walk earlier declarations. */
-enum { DERIVED_BASE=TY_DERIVED, DERIVED_CAP=1024, DERIVED_BUCKETS=2048,
+/* These native-large budgets share one type identity space; base IDs
+ * below DERIVED_BASE and the three half-open ranges must not use
+ * any qualifier bit. Derived/signature buckets stay at most half full. */
+enum { DERIVED_BASE=TY_DERIVED, COMPACT_DERIVED=1024,
+       DERIVED_CAP=COZAIC_LARGE_HOST?1536:COMPACT_DERIVED,
+       DERIVED_BUCKETS=COZAIC_LARGE_HOST?4096:2048,
        SIGNATURE_BASE=DERIVED_BASE+DERIVED_CAP,
-       COMPACT_SIGNATURES=256, SIGNATURE_CAP=COZAIC_WIDE_HOST?512:COMPACT_SIGNATURES,
+       COMPACT_SIGNATURES=256,
+       SIGNATURE_CAP=COZAIC_LARGE_HOST?2048:COZAIC_WIDE_HOST?512:COMPACT_SIGNATURES,
        SIGNATURE_BUCKETS=2*SIGNATURE_CAP,
        RECORD_BASE=SIGNATURE_BASE+SIGNATURE_CAP };
 typedef struct { U64 extent; U16 element,bucket; } DerivedType; /* zero extent denotes a pointer */
 enum SignatureStyle { SIG_PROTOTYPE, SIG_UNPROTOTYPED, SIG_VARIADIC };
 typedef struct { U16 result,count,bucket,first_param; U8 style,abi_plan; } Signature;
-_Static_assert((unsigned)(RECORD_BASE+LIM_RECORDS)<QUAL_CONST,"type identities fit qualified rows");
+_Static_assert((unsigned)(RECORD_BASE+LIM_RECORDS)<=QUAL_ATOMIC&&LIM_MEMBERS<=UINT16_MAX,
+               "half-open type and member indices fit their lanes");
+_Static_assert(DERIVED_CAP*2<=DERIVED_BUCKETS&&!(DERIVED_BUCKETS&(DERIVED_BUCKETS-1))&&
+               SIGNATURE_CAP*2<=SIGNATURE_BUCKETS&&!(SIGNATURE_BUCKETS&(SIGNATURE_BUCKETS-1))&&
+               DERIVED_BUCKETS<=UINT16_MAX+1u&&SIGNATURE_BUCKETS<=UINT16_MAX+1u,
+               "type interning keeps a power-of-two table at most half full");
 #define ARRAY_UNSIZED (~0ull)
 #define ARRAY_RUNTIME (1ull<<63)
 #define ARRAY_PROTOTYPE (ARRAY_RUNTIME|(1ull<<62))
@@ -559,9 +584,10 @@ static int capture_parameters;
 static DerivedType derived[DERIVED_CAP];
 static Signature signatures[SIGNATURE_CAP];
 /* Each interned signature owns only its actual parameter types. */
-static U16 signature_parameters[SIGNATURE_CAP*LIM_ARGS];
+enum { SIGNATURE_PARAMETER_CAP=COZAIC_LARGE_HOST?UINT16_MAX:SIGNATURE_CAP*LIM_ARGS };
+static U16 signature_parameters[SIGNATURE_PARAMETER_CAP];
 static U32 nsignature_parameters;
-_Static_assert(SIGNATURE_CAP*LIM_ARGS<=UINT16_MAX,"signature parameter offsets fit one halfword");
+_Static_assert(SIGNATURE_PARAMETER_CAP<=UINT16_MAX,"signature parameter offsets fit one halfword");
 static const U16 *signature_params(const Signature *sig){
     return signature_parameters+sig->first_param;
 }
@@ -602,7 +628,9 @@ static U32 derived_type_id(U32 element,U64 extent){
         if(entry->element==element&&entry->extent==extent)return DERIVED_BASE+i;
         bucket=(bucket+1u)&(DERIVED_BUCKETS-1u);
     }
-    if(nderived==DERIVED_CAP){fail(tok[pos].offset,"too many derived types");return TY_INT;}
+    if(nderived==(hosted_language?DERIVED_CAP:COMPACT_DERIVED)){
+        fail(tok[pos].offset,"too many derived types");return TY_INT;
+    }
     derived[nderived]=(DerivedType){.extent=extent,.element=(U16)element,.bucket=(U16)bucket};
     derived_buckets[bucket]=(U16)(nderived+1u);
     return DERIVED_BASE+nderived++;
@@ -624,6 +652,11 @@ static U32 signature_type(U32 result,const U32 *params,U32 count,U32 style){
         bucket=(bucket+1u)&(SIGNATURE_BUCKETS-1u);
     }
     if(nsignatures==(hosted_language?SIGNATURE_CAP:COMPACT_SIGNATURES)){fail(tok[pos].offset,"too many function types");return TY_INT;}
+#if COZAIC_LARGE_HOST
+    if(count>SIGNATURE_PARAMETER_CAP-nsignature_parameters){
+        fail(tok[pos].offset,"too many function type parameters");return TY_INT;
+    }
+#endif
     Signature *sig=signatures+nsignatures;
     sig->result=(U16)result;sig->count=(U16)count;
     sig->style=(U8)style;sig->bucket=(U16)bucket;
@@ -1362,18 +1395,31 @@ static int validate_alignment(U32 type,U32 requested,U32 site){
 
 enum { FN_DECL_ONLY, FN_PUBLIC_DEF, FN_LOCAL_DEF, FN_INLINE_DEF };
 enum { OBJECT_REGISTER=1u<<16, FORMAL_REGISTER=1u<<11 };
+#if COZAIC_LARGE_HOST
+/* Bit 11 belongs to type identities in the large profile. The wider
+ * name already leaves tail padding for the register flag. */
+typedef struct { TokenIndex name; U16 type; U8 register_object; } Formal;
+_Static_assert(sizeof(Formal)==8,"register flag fits native formal padding");
+static U32 formal_object(const Formal *formal){
+    return formal->type|(formal->register_object?OBJECT_REGISTER:0);
+}
+#else
 typedef struct { TokenIndex name; U16 type; } Formal;
-_Static_assert(RECORD_BASE+LIM_RECORDS<FORMAL_REGISTER&&(unsigned)FORMAL_REGISTER<QUAL_ATOMIC&&
-               LIM_TOKENS<=TOKEN_INDEX_MAX&&LIM_TOKENS/3u<=UINT16_MAX,
-               "formal names and their separate halfword slice indices fit");
-/* Every named formal consumes distinct type, name and delimiter tokens.
- * Keep one compact row per actual definition parameter, not per slot. */
-static Formal formals[LIM_TOKENS/3u];
-static U32 nformals;
+_Static_assert(RECORD_BASE+LIM_RECORDS<FORMAL_REGISTER&&(unsigned)FORMAL_REGISTER<QUAL_ATOMIC,
+               "the compact formal flag does not overlap a type bit");
 static U32 formal_object(const Formal *formal){
     const U32 bits=formal->type;
     return (bits&~FORMAL_REGISTER)|(bits&FORMAL_REGISTER?OBJECT_REGISTER:0);
 }
+#endif
+/* Each named formal uses distinct type, name and delimiter tokens.
+ * For large inputs the halfword slice index, not the token bound,
+ * limits this otherwise packed array. */
+enum { FORMAL_CAP=COZAIC_LARGE_HOST?UINT16_MAX:LIM_TOKENS/3u };
+_Static_assert(LIM_TOKENS<=TOKEN_INDEX_MAX&&FORMAL_CAP<=UINT16_MAX,
+               "formal names and their separate halfword slice indices fit");
+static Formal formals[FORMAL_CAP];
+static U32 nformals;
 typedef struct {
     U32 start,code_end;
     TokenIndex name; U16 first_param,ty; TokenIndex begin,end;
@@ -1762,8 +1808,13 @@ static void function_decl(U32 name,U32 type,const DeclFormals *parameters,int lo
         if(agg(param)&&!complete_record(param,params[i].name)){
             fail(tok[params[i].name].offset,"definition requires a complete argument type");return;
         }
+#if COZAIC_LARGE_HOST
+        formals[nformals++]=(Formal){(TokenIndex)params[i].name,(U16)params[i].type,
+                                     (U8)params[i].register_object};
+#else
         formals[nformals++]=(Formal){(TokenIndex)params[i].name,
                                    (U16)(params[i].type|(params[i].register_object?FORMAL_REGISTER:0))};
+#endif
     }
     f->declarator_at=declarator_at;
     f->result_base=result_base;
@@ -1876,7 +1927,7 @@ static U32 declarations(void){
         }
         if(agg(d->ty)&&!complete_record(d->ty,pos))
             fail(tok[d->name].offset,"definition requires a complete record type");
-        else if(object_size(d->ty)>COZAIC_OUTPUT_CAP&&!zero_fill_data(d))
+        else if(object_size(d->ty)>OUTPUT_CAPACITY&&!zero_fill_data(d))
             fail(tok[d->name].offset,"global object exceeds output capacity");
     }
     if(!nt&&!errmsg)fail(0,"empty translation unit");
@@ -1887,6 +1938,7 @@ enum { A_CONST=1,A_VAR,A_INDEX,A_DATA,A_CALL,A_BINARY,A_UNARY,A_ASSIGN,A_CHANGE,
        A_WIDTH_CAST,A_CTZ,A_BYTE_INDEX,A_COPY_FIXED,A_BYTE_OFFSET,A_CLZLL,A_BYTE_STEP,A_CTZLL,A_STRING,A_INDIRECT_CALL,A_MUTABLE_ASSIGN,A_ADDRESS,A_DEREF,A_FUNCTION,A_POINTER_OP,A_BIT_FIELD,A_COMPOUND,A_RUNTIME_SIZE,A_RUNTIME_CAST,A_FORMAL_BOUND,A_REAL,A_VA_START,A_VA_ARG,A_VA_COPY,A_VA_END,A_TLS_DATA,A_COMPLEX,A_ATOMIC };
 enum { UNSIGNED_BIT_FIELD=1u<<16 };
 #define CALL_ABI_PLAN (1u<<31)
+_Static_assert(!(TOKEN_SITE_MASK&CALL_ABI_PLAN),"source sites do not use the call-plan bit");
 typedef struct {
     U32 kind,ty,op,ast1,ast2,ast3,value;
     union { U32 narg,site; };
@@ -3230,7 +3282,7 @@ static U32 enum_specifier(Build *x){
         for(U32 i=scope;i<ntags;i++)if(tags[i].parameters==parameters&&tags[i].name<tag&&names(tag,tags[i].name)){
             fail(tok[tag].offset,"enum tag conflicts with an existing tag");return TY_INT;
         }
-        if(ntags==LIM_TAGS){fail(tok[tag].offset,"too many file-scope tags");return TY_INT;}
+        if(ntags==(hosted_language?LIM_TAGS:COMPACT_TAGS)){fail(tok[tag].offset,"too many file-scope tags");return TY_INT;}
         if(nenum_types==LIM_ENUM_TYPES){fail(tok[tag].offset,"too many live enum types");return TY_INT;}
         /* Register the tag at its declaration point. C17 permits
          * a tag-only enum specifier after the type is complete. */
@@ -4284,7 +4336,7 @@ static void block_static(Build *x,U32 name,U32 type,U32 qualifiers,U32 alignment
     }else if(array_type(type)&&array_extent(type)==ARRAY_UNSIZED){
         fail(tok[name].offset,"incomplete static array requires an initializer");return;
     }
-    if(!errmsg&&object_size(d->ty)>COZAIC_OUTPUT_CAP&&!zero_fill_data(d))
+    if(!errmsg&&object_size(d->ty)>OUTPUT_CAPACITY&&!zero_fill_data(d))
         fail(tok[name].offset,"static object exceeds output capacity");
 }
 static void decl_stmt(Build *x,Buf *b,U32 scope,U32 hint,int for_init){
@@ -4892,7 +4944,7 @@ static void static_initializer_plan(Build *x,Data *d){
     const int virtual_storage=ordinary_writable_data(d);
     ++const_context;
     const U32 type=build_initializer_with_limit(x,(InitTarget){.type=d->ty},&plan,
-                                                virtual_storage?UINT32_MAX:COZAIC_OUTPUT_CAP);
+                                                virtual_storage?UINT32_MAX:OUTPUT_CAPACITY);
     --const_context;
     if(errmsg)return;
     complete_data_type(d,type,pos);
@@ -5090,7 +5142,7 @@ static const Section elf_tls_sections[SH_TLS_COUNT-SH_ADDRESS_COUNT]={
     {N_RELTDATA,4,0,0,0,SH_SYM,SH_TDATA,8,24},
 };
 static U32 build_elf(U32 nlocal){
-    Buf b={0,COZAIC_OUTPUT_CAP,output};
+    Buf b={0,OUTPUT_CAPACITY,output};
     const int has_literals=literal_head!=NO_TYPE;
     const U32 literal_sym=2u+nlocal,first_global=literal_sym+has_literals;
     Section s[SH_TLS_COUNT+1];
@@ -5223,7 +5275,7 @@ U32 compiler_run(U32 n){
     errmsg=0;complex_values=0;at_error=count_depth=na=const_context=runtime_called=0;
     const U32 input_cap=hosted_language?COZAIC_HOSTED_INPUT_CAP:COZAIC_INPUT_CAP;
     if(n>input_cap){
-        fail(0,COZAIC_WIDE_HOST&&hosted_language?"source exceeds 384 KiB":"source exceeds 128 KiB");
+        fail(0,hosted_language?"source exceeds " COZAIC_HOSTED_INPUT_SIZE:"source exceeds 128 KiB");
         return 0;
     }
     source_len=n;source[n]=0;lex();if(errmsg)return 0;

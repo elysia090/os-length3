@@ -11,10 +11,28 @@
 #ifndef COZAIC_WIDE_HOST
 #define COZAIC_WIDE_HOST 0
 #endif
+#ifndef COZAIC_LARGE_HOST
+#define COZAIC_LARGE_HOST 0
+#endif
+#if COZAIC_LARGE_HOST && !COZAIC_WIDE_HOST
+#error Large native storage requires wide native storage.
+#endif
 #if defined(__wasm__) && COZAIC_WIDE_HOST
 #error The WebAssembly host uses compact storage.
 #endif
-#define COZAIC_HOSTED_INPUT_CAP (COZAIC_WIDE_HOST ? 384u * 1024u : COZAIC_INPUT_CAP)
+#if COZAIC_LARGE_HOST
+#define COZAIC_HOSTED_INPUT_CAP  (4u * 1024u * 1024u)
+#define COZAIC_HOSTED_INPUT_SIZE "4 MiB"
+#define COZAIC_HOSTED_OUTPUT_CAP (4u * 1024u * 1024u)
+#elif COZAIC_WIDE_HOST
+#define COZAIC_HOSTED_INPUT_CAP  (384u * 1024u)
+#define COZAIC_HOSTED_INPUT_SIZE "384 KiB"
+#define COZAIC_HOSTED_OUTPUT_CAP COZAIC_OUTPUT_CAP
+#else
+#define COZAIC_HOSTED_INPUT_CAP COZAIC_INPUT_CAP
+#define COZAIC_HOSTED_INPUT_SIZE "128 KiB"
+#define COZAIC_HOSTED_OUTPUT_CAP COZAIC_OUTPUT_CAP
+#endif
 
 unsigned char *compiler_input(void);
 unsigned compiler_run(unsigned n);

@@ -431,8 +431,8 @@ static bool aliases_prerequisite(const Target *target,const struct stat *all,uns
     }
     return false;
 }
-static bool x86_64_object(const unsigned char *p, unsigned n) {
-    return p && n>=sizeof(Elf64_Ehdr) && n<=COZAIC_OUTPUT_CAP && memcmp(p,ELFMAG,SELFMAG)==0 &&
+static bool x86_64_object(const unsigned char *p, unsigned n, unsigned limit) {
+    return p && n>=sizeof(Elf64_Ehdr) && n<=limit && memcmp(p,ELFMAG,SELFMAG)==0 &&
            p[EI_CLASS]==ELFCLASS64 && p[EI_DATA]==ELFDATA2LSB && p[EI_VERSION]==EV_CURRENT &&
            (p[16]|(unsigned)p[17]<<8)==ET_REL && (p[18]|(unsigned)p[19]<<8)==EM_X86_64;
 }
@@ -530,7 +530,9 @@ int main(int argc, char **argv) {
         goto end;
     }
     const unsigned char *bytes=compiler_output();
-    if(!x86_64_object(bytes,n)){fputs("cozaic: compiler did not emit an x86-64 ELF relocatable object\n",stderr);goto end;}
+    if(!x86_64_object(bytes,n,opt.target_profile?COZAIC_HOSTED_OUTPUT_CAP:COZAIC_OUTPUT_CAP)){
+        fputs("cozaic: compiler did not emit an x86-64 ELF relocatable object\n",stderr);goto end;
+    }
     if(!open_target(&obj,opt.object,in)||aliases_prerequisite(&obj,in,loaded))goto end;
     if(opt.dependencies&&(!open_target(&dep,opt.dep,in)||aliases_prerequisite(&dep,in,loaded)))goto end;
     if(opt.dependencies&&same_target(&obj,&dep)){fputs("cozaic: object and dependency outputs must be separate files\n",stderr);goto end;}
