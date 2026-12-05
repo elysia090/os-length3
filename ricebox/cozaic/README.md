@@ -64,6 +64,17 @@ The [verification guide](test/README.md) covers the CLI, GCC/Make and ABI
 oracles, the real Chrome Workers, and the historical baselines. Cozaic does
 not choose a guest runtime or fall back to a system compiler.
 
+### Native self-compilation
+
+[The native bootstrap test](test/abi/README.md#native-bootstrap) compiles
+every native translation unit with Cozaic, links with pinned Linux
+startup objects, musl and GNU ld, then repeats using the resulting
+compiler. The two passes must emit identical objects, dependency files
+and executables. GCC or Clang can build the initial seed as usual;
+neither compiles source during the two bootstrap stages. This tests a
+native fixed point, not a faster distribution binary or a Wasm
+code-generation backend.
+
 ## Supported surface
 
 ### Preprocessing and dependency files
@@ -408,11 +419,20 @@ and `#pragma once` work on reentry within those bounds. Direct pragmas
 and `_Pragma` share dispatch after the operator's macro rescan. The
 compiler keeps separate floating-point operations and reads the
 hardware floating-point environment at execution time.
-The hosted profile raises the combined source budget to 1 MiB, the
-per-file budget to 768 KiB, the live macro count to 4,352 and the
-number of source-map spans to 8,192. Hosted compilation keeps token
-separators and physical source locations while discarding comment
-text. Preprocess-only requests retain ordinary comment spelling.
+The hosted profile raises the combined source budget to 1 MiB,
+the per-file budget to 768 KiB, and the live macro count to 4,352.
+Hosted compilation keeps token separators and physical source locations
+while discarding comment text. Preprocess-only requests retain comments.
+
+The opt-in native wide build (`COZAIC_NATIVE_PROFILE=wide`) admits
+384 KiB of expanded text, 32,768 source-map spans, a 131,072-row
+compiler token table, 192 record types, 512 function types, 256 KiB
+of fixed automatic storage per generated function, and 448 KiB of
+machine text. The default native build, ordinary entry point and
+browser still use 128 KiB of expanded text and a 48,000-row compiler
+token table. The compact hosted profile still has 8,192 source-map
+spans. The same passes and ELF format serve both hosts. These are
+translation resource limits, not different C semantics.
 
 The pinned musl `stdint.h` and `limits.h` are verified unmodified
 with GCC 16.2 in C17 mode. Make 4.4.1 checks the selected identities,

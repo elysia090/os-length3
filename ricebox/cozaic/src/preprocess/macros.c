@@ -81,7 +81,7 @@ static void stream_start(Stream *s,Input *input,U32 live_macros){
     s->top=input;
     s->pads=0;
     s->words=(live_macros+31u)/32u;
-    __builtin_memset(s->disabled,0,s->words*sizeof *s->disabled);
+    HOST_FILL(s->disabled,0,s->words*sizeof *s->disabled);
 }
 
 /* A boundary can select a gap, or release a selected no-gap.
@@ -211,12 +211,12 @@ static U32 target_count;
 int pp_macro_save_target(void){
     if(live_plans!=nplans||nplans>sizeof target_plans/sizeof *target_plans)return 0;
     target_count=nplans;
-    __builtin_memcpy(target_plans,plans,nplans*sizeof *plans);
+    HOST_COPY(target_plans,plans,nplans*sizeof *plans);
     return 1;
 }
 int pp_macro_restore_target(void){
     if(!target_count)return 0;
-    __builtin_memcpy(plans,target_plans,target_count*sizeof *plans);
+    HOST_COPY(plans,target_plans,target_count*sizeof *plans);
     nplans=live_plans=target_count;
     clear_free_ranges();
     return 1;
@@ -816,7 +816,7 @@ static int rescan(Context *c,Stream *s,const Replacement *r,Cursor body,Token na
     out->pads=then_pad(out->pads,then_pad(name.pads,pad(name.flags&SPACE)));
     return expand(c,s,level,out,depth);
 }
-__attribute__((noinline)) static int substitute_arguments(Context *c,Stream *s,const Replacement *fn,
+HOST_NOINLINE static int substitute_arguments(Context *c,Stream *s,const Replacement *fn,
                                                          Token name,Sink *out,Depth depth){
     const U32 live=fn->uses?fn->uses:1u;
     Expanded expanded[live];
@@ -833,7 +833,7 @@ __attribute__((noinline)) static int substitute_arguments(Context *c,Stream *s,c
             Input input={.cursor={.node=args[i].raw.head}};
             Stream argument;
             argument.top=&input;argument.pads=0;argument.words=s->words;
-            __builtin_memcpy(argument.disabled,s->disabled,s->words*sizeof *s->disabled);
+            HOST_COPY(argument.disabled,s->disabled,s->words*sizeof *s->disabled);
             Sink arg={0};
             if(!expand(c,&argument,0,&arg,depth))return 0;
             expanded[i]=(Expanded){arg.tape.head,arg.pads};

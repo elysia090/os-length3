@@ -6,7 +6,7 @@
 #include <stdint.h>
 enum { CAP=PP_TEXT_CAP, FILES=PP_FILES, DEPTH=16, GROUPS=64, MAC_NAME=64,
        RAW=256*1024, MAPPINGS=4096, MACROS=256,
-       HOSTED_RAW=1024*1024, HOSTED_FILE=768*1024, HOSTED_MAPPINGS=8192 };
+       HOSTED_RAW=1024*1024, HOSTED_FILE=768*1024, HOSTED_MAPPINGS=COZAIC_WIDE_HOST?32768:8192 };
 _Static_assert(PP_TEXT_CAP <= COZAIC_INPUT_CAP, "expanded text must fit compiler input");
 #define NO_FILE ((U32)-1)
 enum { SKIP_TAKEN=128, SKIP_LEVEL=127 };
@@ -112,7 +112,7 @@ static const char *err;
 #define BYTE_HIGH (BYTE_LANES<<7)
 static inline uint64_t source_word(const U8 *p){
     uint64_t word;
-    __builtin_memcpy(&word,p,sizeof word);
+    HOST_COPY(&word,p,sizeof word);
     return word;
 }
 static inline uint64_t has_byte(uint64_t word,U32 byte){
@@ -127,9 +127,15 @@ static void error(U32 file,U32 off,const char *msg){
     if(!err){diag_file=file;diag_off=off;err=msg;}
     status=PP_ERROR;
 }
+static U32 expanded_capacity(void){
+    return COZAIC_WIDE_HOST&&target_profile?COZAIC_HOSTED_INPUT_CAP:CAP;
+}
 static U8 *append(U32 n,U32 file,U32 off,int literal){
     if(!n||err)return 0;
-    if(n>CAP-nout){error(file,off,"expanded source exceeds 128 KiB");return 0;}
+    if(n>expanded_capacity()-nout){
+        error(file,off,COZAIC_WIDE_HOST&&target_profile?"expanded source exceeds 384 KiB":
+                       "expanded source exceeds 128 KiB");return 0;
+    }
     Span *s=ns?spans+ns-1:0;
     const U32 location=(file<<SPAN_OFFSET_BITS)|off|(literal?SPAN_LITERAL:0u);
     if(s&&s->location+(literal?s->end-last_span_start:0u)==location)s->end+=n;
@@ -146,11 +152,11 @@ static void put(const U8 *p,U32 n,U32 file,U32 off,int literal){
     U8 *start=append(n,file,off,literal);
     if(start)copy(start,p,n);
 }
-__attribute__((noinline)) int pp_macro_emit(const U8 *p,U32 n,U32 file,U32 off,int literal){
+HOST_NOINLINE int pp_macro_emit(const U8 *p,U32 n,U32 file,U32 off,int literal){
     put(p,n,file,off,literal);
     return !err;
 }
-U8 *pp_macro_output(U32 *room){*room=CAP-nout;return compiler_input()+nout;}
+U8 *pp_macro_output(U32 *room){*room=expanded_capacity()-nout;return compiler_input()+nout;}
 int pp_macro_commit(U32 n,U32 file,U32 off){return append(n,file,off,0)!=0;}
 void pp_macro_error(U32 file,U32 off,const char *reason){error(file,off,reason);}
 /* The low byte is the length. Each present prefix byte occupies its
@@ -783,7 +789,7 @@ static U32 advance(void){
          * A single literal span coalesces exactly like the individual
          * lines. Keep the detailed path if the fit check fails, because
          * the first overflowing line determines the diagnostic. */
-        if(!q->pos&&!s->structured&&!nmac&&s->n<=CAP-nout){
+        if(!q->pos&&!s->structured&&!nmac&&s->n<=expanded_capacity()-nout){
             put(p,s->n,q->file,0,1);
             q->pos=s->n;
             continue;
@@ -846,7 +852,7 @@ static U32 begin_source(U32 n,int hosted,int compile){
     pp_macro_reset();
     if(error_end){*error_end=error_byte;error_end=0;}
     ndeps=norigin_counts=0;
-    if(nfile)__builtin_memset(path_files,0,sizeof path_files);
+    if(nfile)HOST_FILL(path_files,0,sizeof path_files);
     nline_anchors=usable_line_cursors=0;indexed_lines=0;
     if(nmac)for(U32 i=0;i<sizeof macro_initial/sizeof *macro_initial;i++)macro_initial[i]=0;
     for(U32 i=0;i<nmac;i++)macro_buckets[macros[i].bucket]=0;
@@ -978,7 +984,7 @@ int pp_set_target(void){
     enum { target_names=sizeof seeds/sizeof *seeds+2 };
     static Macro target[target_names];
     if(pp_macro_restore_target()){
-        __builtin_memcpy(macros,target,sizeof target);
+        HOST_COPY(macros,target,sizeof target);
         nmac=target_names;
         for(U32 i=0;i<nmac;i++){
             macro_buckets[macros[i].bucket]=(uint16_t)(i+1u);
@@ -998,7 +1004,7 @@ int pp_set_target(void){
         static const U8 line[]="__LINE__",file[]="__FILE__";
         add_macro(line,sizeof line-1,macro_hash(line,sizeof line-1),(Replacement){.builtin=PP_BUILTIN_LINE});
         add_macro(file,sizeof file-1,macro_hash(file,sizeof file-1),(Replacement){.builtin=PP_BUILTIN_FILE});
-        if(pp_macro_save_target())__builtin_memcpy(target,macros,sizeof target);
+        if(pp_macro_save_target())HOST_COPY(target,macros,sizeof target);
     }
     names_low=HOSTED_RAW;
     target_profile=1;
@@ -1042,14 +1048,14 @@ static inline void record_origin_change(File *file,U8 *record,U32 at,U32 tag){
     ++origin_counts[file->origin_first+at/ORIGIN_BLOCK];
 }
 /* The temporary records live only during intake of this one file. */
-__attribute__((noinline)) static void normalize_source(File*s,U32 file,U32 n){
+HOST_NOINLINE static void normalize_source(File*s,U32 file,U32 n){
     U8*p=raw+s->start;
     U8 records[CAP];
     U32 out=0,used=0;
     s->structured=0;
     s->origin_blocks=(uint16_t)(1u+n/ORIGIN_BLOCK);
     s->origin_first=(uint16_t)norigin_counts;
-    __builtin_memset(origin_counts+norigin_counts,0,s->origin_blocks*sizeof *origin_counts);
+    HOST_FILL(origin_counts+norigin_counts,0,s->origin_blocks*sizeof *origin_counts);
     norigin_counts+=s->origin_blocks;
     /* C17 5.1.1.2 phases 1 and 2. Decode a trigraph before testing
      * its backslash for splicing. The read cursor stays in the original
@@ -1066,7 +1072,7 @@ __attribute__((noinline)) static void normalize_source(File*s,U32 file,U32 n){
                    has_byte(word,'?')||has_byte(word,'\\')||
                    (!s->structured&&(has_byte(word,'#')||has_byte(word,'%')||
                                      has_byte(word,'/')||has_byte(word,'_'))))break;
-                if(out!=i)__builtin_memcpy(p+out,&word,sizeof word);
+                if(out!=i)HOST_COPY(p+out,&word,sizeof word);
                 i+=sizeof word;
                 out+=sizeof word;
             }
@@ -1284,7 +1290,7 @@ static LineCursor seek_line(U32 index,U32 offset){
     }
     return at;
 }
-__attribute__((noinline)) static U32 source_line(U32 index,U32 offset){
+HOST_NOINLINE static U32 source_line(U32 index,U32 offset){
     const File *file=files+index;
     const U32 end=index+1u<nfile?files[index+1u].start:nraw;
     const U32 size=end-file->start;

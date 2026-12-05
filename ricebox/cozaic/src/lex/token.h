@@ -2,6 +2,7 @@
 #define COZAIC_PP_LEX_H
 /* Token primitives shared by file directives and the condition grammar. */
 #include "unicode.h"
+#include "../host-compiler.h"
 typedef unsigned U32;
 typedef unsigned char U8;
 /* Classify the head and continuation with the same lookup that detects
@@ -152,7 +153,7 @@ static inline PpAtom pp_raw_atom(const U8 *p,U32 a,U32 end){
         while(tail&(NAME_LETTER|NAME_DIGIT)){
             ++stop;tail=stop<end?source_class[p[stop]]:0;
         }
-        if(__builtin_expect(tail==NAME_EXTENDED,0)){
+        if(HOST_UNLIKELY(tail==NAME_EXTENDED)){
             const U32 extended=name_tail(p,stop,end);
             if(extended!=stop&&!pp_valid_name(p+a,extended-a))
                 return (PpAtom){extended,PP_ATOM_BAD_NAME};
@@ -213,8 +214,8 @@ static inline U32 comment_end(const U8*p,U32 at,U32 end){
     const uint64_t ones=UINT64_C(0x0101010101010101), highs=ones<<7;
     while(end-a>sizeof(uint64_t)){
         uint64_t stars,slashes;
-        __builtin_memcpy(&stars,p+a,sizeof stars);
-        __builtin_memcpy(&slashes,p+a+1,sizeof slashes);
+        HOST_COPY(&stars,p+a,sizeof stars);
+        HOST_COPY(&slashes,p+a+1,sizeof slashes);
         stars^=ones*'*';
         slashes^=ones*'/';
         const U32 next=a+sizeof stars;

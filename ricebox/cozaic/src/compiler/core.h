@@ -5,6 +5,16 @@
  * the compiler owns the storage and its private terminator. */
 #define COZAIC_INPUT_CAP  (128u * 1024u)
 #define COZAIC_OUTPUT_CAP (512u * 1024u)
+/* An opt-in native build can translate larger hosted units without enlarging
+ * the unhosted or WebAssembly ABI. Limits are per translation, not a
+ * change to the C types, target machine, code generation, or ELF format. */
+#ifndef COZAIC_WIDE_HOST
+#define COZAIC_WIDE_HOST 0
+#endif
+#if defined(__wasm__) && COZAIC_WIDE_HOST
+#error The WebAssembly host uses compact storage.
+#endif
+#define COZAIC_HOSTED_INPUT_CAP (COZAIC_WIDE_HOST ? 384u * 1024u : COZAIC_INPUT_CAP)
 
 unsigned char *compiler_input(void);
 unsigned compiler_run(unsigned n);

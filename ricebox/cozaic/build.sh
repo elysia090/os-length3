@@ -10,6 +10,11 @@ base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 temp=$(mktemp -d)
 trap 'rm -rf "$temp"' EXIT
 cc=${CC:-cc}
+case "${COZAIC_NATIVE_PROFILE:-compact}" in
+    compact) native_limits=0 ;;
+    wide) native_limits=1 ;;
+    *) echo "COZAIC_NATIVE_PROFILE must be compact or wide" >&2; exit 2 ;;
+esac
 if [ -n "${WASI_SDK:-}" ]; then
     clang=${WASM_CLANG:-$WASI_SDK/bin/clang}
     wasm_ld=${WASM_LD:-$WASI_SDK/bin/wasm-ld}
@@ -17,8 +22,8 @@ else
     clang=${WASM_CLANG:-clang}
     wasm_ld=${WASM_LD:-wasm-ld}
 fi
-"$cc" -std=c11 -O2 -Wall -Wextra -Werror -c "$base/src/compiler/c-to-elf.c" -o "$temp/native.o"
-"$cc" -std=c11 -O2 -Wall -Wextra -Werror "$base/src/cli.c" "$base/src/preprocess/preprocess.c" "$base/src/preprocess/condition.c" "$base/src/preprocess/macros.c" "$temp/native.o" -o "$temp/cozaic"
+"$cc" -DCOZAIC_WIDE_HOST="$native_limits" -std=c11 -O2 -Wall -Wextra -Werror -c "$base/src/compiler/c-to-elf.c" -o "$temp/native.o"
+"$cc" -DCOZAIC_WIDE_HOST="$native_limits" -std=c11 -O2 -Wall -Wextra -Werror "$base/src/cli.c" "$base/src/preprocess/preprocess.c" "$base/src/preprocess/condition.c" "$base/src/preprocess/macros.c" "$temp/native.o" -o "$temp/cozaic"
 (cd "$base" && "$temp/cozaic" --target=x86_64-linux-musl -c runtime/atomic-objects.c -o "$temp/cozaic-atomics.o")
 chmod 644 "$temp/cozaic-atomics.o"
 "$clang" --target=wasm32-unknown-unknown -std=c11 -O2 -ffreestanding \

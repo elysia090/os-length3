@@ -70,7 +70,7 @@ static void magnitude_mul(Magnitude *n,U32 factor,U32 add){
     if(carry)n->words[n->used++]=(U32)carry;
 }
 static U32 magnitude_bits(const Magnitude *n){
-    return n->used?32u*n->used-(U32)__builtin_clz(n->words[n->used-1u]):0;
+    return n->used?32u*n->used-(U32)HOST_CLZ32(n->words[n->used-1u]):0;
 }
 static U32 shifted_word(const Magnitude *n,U32 index,U32 words,U32 shift){
     if(index<words)return 0;

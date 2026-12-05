@@ -63,7 +63,7 @@ static void record_member(Build *x,U32 record,RecordLayout *layout,U32 base,cons
     const int is_union=(r->flags&RECORD_UNION)!=0;
     const U32 plain=unqualified(type);
     if(variably_modified(type)){fail(tok[site].offset,"record member has a variably modified type");return;}
-    Member member={.name=(U16)name,.type=(U16)type,.flags=anonymous?MEMBER_ANONYMOUS:0};
+    Member member={.name=(TokenIndex)name,.type=(U16)type,.flags=anonymous?MEMBER_ANONYMOUS:0};
     if(!anonymous&&take(':')){
         if(spec->aligned){fail(tok[site].offset,"bit-field cannot specify an alignment");return;}
         U64 width;
@@ -122,7 +122,7 @@ static U32 record_specifier(Build *x){
         }else type=tag_type(tag);
     }
     if(type==NO_TYPE){
-        if(nrecords==LIM_RECORDS||(tag&&ntags==LIM_TAGS)){
+        if(nrecords==(hosted_language?LIM_RECORDS:COMPACT_RECORDS)||(tag&&ntags==LIM_TAGS)){
             fail(tok[start].offset,"too many record types");return TY_INT;
         }
         type=RECORD_BASE+nrecords++;
