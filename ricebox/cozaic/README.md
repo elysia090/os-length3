@@ -125,6 +125,15 @@ and `-DNAME=` supplies an empty list. These options define object-like
 macros and share the source definition and redefinition rules. The
 CLI accepts up to 128 macro options.
 
+### GNU symbol visibility
+
+Hosted C accepts `__attribute__((visibility("hidden")))` and
+`visibility("default")` on file-scope declarations, including the
+`__visibility__` spelling. Visibility follows a declaration to its
+definition and is stored in ELF `st_other`. Conflicting explicit values,
+unsupported visibility values, and other attributes are rejected. The
+attribute does not change object layout, linkage, or calling convention.
+
 ### LP64 integer model
 
 | Target type | Size and alignment |

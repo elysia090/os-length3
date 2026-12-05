@@ -538,3 +538,5 @@ GCC's instruction sequence, or optimal code; update the local shape
 expectation when an independently verified equivalent lowering replaces it.
 
 See [native project measurements](perf/native-projects.md) for compiler-only timings and verified workload coverage.
+
+Run `python3 ricebox/cozaic/test/abi/symbol-visibility.py --cozaic "$out/bin/cozaic"` for the GNU visibility and independent shared-ELF gate.

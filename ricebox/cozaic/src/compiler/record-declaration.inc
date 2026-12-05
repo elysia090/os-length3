@@ -145,7 +145,7 @@ static U32 record_specifier(Build *x){
         const U32 member_at=pos;
         DeclarationSpecifiers spec={0};
         const U32 base=declaration_specifiers(x,NO_TYPE,&spec);
-        if(spec.storage||spec.inline_specifier||spec.noreturn_specifier||spec.thread_storage)fail(tok[member_at].offset,"invalid record member declaration specifier");
+        if(spec.storage||spec.inline_specifier||spec.noreturn_specifier||spec.thread_storage||spec.visibility)fail(tok[member_at].offset,"invalid record member declaration specifier");
         if(errmsg)break;
         const int anonymous=spec.form==SPEC_TAGLESS_RECORD&&cur()==';';
         do{

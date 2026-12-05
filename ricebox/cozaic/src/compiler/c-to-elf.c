@@ -53,7 +53,7 @@ enum { T_END=0,T_ID=256,T_NUMBER,T_INT,T_UNSIGNED,T_VOID,T_RETURN,T_IF,T_ELSE,T_
        T_ADD_EQ,T_SUB_EQ,T_MUL_EQ,T_DIV_EQ,T_REM_EQ,T_AND_EQ,T_OR_EQ,T_XOR_EQ,T_SHL_EQ,T_SHR_EQ,T_ENUM,
        T_UNSIGNED_NUMBER,T_LONG,T_LONG_NUMBER,T_ULONG_NUMBER,T_LLONG_NUMBER,T_ULLONG_NUMBER,
        T_SIGNED,T_SHORT,T_CHAR,T_BOOL,T_STATIC,T_INLINE,T_SIZEOF,T_ALIGNOF,T_STATIC_ASSERT,T_U16_NUMBER,T_STRING,
-       T_STRING8,T_STRING16,T_STRING32,T_STRING_WIDE,T_VOLATILE,T_RESTRICT,T_ARROW,T_UNION,T_AUTO,T_REGISTER,T_ALIGNAS,T_THREAD_LOCAL,T_NORETURN,T_DO,T_SWITCH,T_CASE,T_DEFAULT,T_GOTO,T_GENERIC,T_FLOAT,T_DOUBLE,T_REAL_NUMBER,T_ELLIPSIS,T_VA_LIST,T_FUNC_NAME,T_COMPLEX,T_ATOMIC };
+       T_STRING8,T_STRING16,T_STRING32,T_STRING_WIDE,T_VOLATILE,T_RESTRICT,T_ARROW,T_UNION,T_AUTO,T_REGISTER,T_ALIGNAS,T_THREAD_LOCAL,T_NORETURN,T_DO,T_SWITCH,T_CASE,T_DEFAULT,T_GOTO,T_GENERIC,T_FLOAT,T_DOUBLE,T_REAL_NUMBER,T_ELLIPSIS,T_VA_LIST,T_FUNC_NAME,T_COMPLEX,T_ATOMIC,T_GNU_ATTRIBUTE };
 /* One token row holds a full integer magnitude. Numeric spellings do
  * not use the name length. The high 16 value bits fit in the part of
  * the source offset beyond the 128 KiB input and two tag bits. IDs and
@@ -63,7 +63,7 @@ enum { WIDE_TYPES=TY_ULLONG-TY_LONG+1, T_FULL_INTEGER=1u<<15,
        TOKEN_VALUE_HIGH_BITS=32-TOKEN_SITE_BITS,
        TOKEN_VALUE_KIND_MASK=(1u<<(16-TOKEN_VALUE_HIGH_BITS))-1u };
 typedef struct {U32 offset,value; U16 len,kind;} Tok;
-_Static_assert(sizeof(Tok)==12&&COZAIC_HOSTED_INPUT_CAP<=TOKEN_SITE_MASK&&(U32)T_ATOMIC<T_FULL_INTEGER&&TY_ULLONG<8,
+_Static_assert(sizeof(Tok)==12&&COZAIC_HOSTED_INPUT_CAP<=TOKEN_SITE_MASK&&(U32)T_GNU_ATTRIBUTE<T_FULL_INTEGER&&TY_ULLONG<8,
                "numeric payload and source site fit the token");
 _Static_assert(T_ULLONG_NUMBER-T_LONG_NUMBER+1==WIDE_TYPES,"wide literal token types are contiguous");
 typedef struct {U32 n,cap; U8 *p;} Buf;
@@ -157,7 +157,7 @@ static U32 word(const U8 *text,U32 n){
                     WORD(__func__,T_FUNC_NAME))
         KEYWORDS(9, WORD(_Noreturn,T_NORETURN))
         KEYWORDS(10, RESERVED(_Imaginary))
-        KEYWORDS(13, WORD(_Thread_local,T_THREAD_LOCAL))
+        KEYWORDS(13, WORD(_Thread_local,T_THREAD_LOCAL); WORD(__attribute__,hosted_language?T_GNU_ATTRIBUTE:T_END))
         KEYWORDS(14, WORD(_Static_assert,T_STATIC_ASSERT))
         KEYWORDS(17, WORD(__builtin_va_list,T_VA_LIST))
         default:break;
@@ -828,17 +828,75 @@ static U32 take_qualifiers(void){
 }
 /* The enclosing declaration needs the parsed form, not the first raw token. */
 enum { SPEC_OTHER, SPEC_TAG, SPEC_TAGLESS_RECORD };
+/* An absent declaration does not erase an earlier explicit visibility.
+ * Values fitting these two flag bits are translated at the ELF boundary. */
+enum { VISIBILITY_UNSPECIFIED, VISIBILITY_DEFAULT, VISIBILITY_HIDDEN };
 typedef struct {
     U32 storage,alignment;
-    U8 inline_specifier,noreturn_specifier,aligned,thread_storage,form;
+    U8 inline_specifier,noreturn_specifier,aligned,thread_storage,form,visibility;
 } DeclarationSpecifiers;
+static void merge_visibility(U8 *current,U8 visibility,U32 site){
+    if(*current&&*current!=visibility)
+        fail(tok[site].offset,"conflicting symbol visibility");
+    else *current=visibility;
+}
+static U8 visibility_value(void){
+    const U32 start=pos;
+    U32 end;
+    if(string_sequence(start,&end)!=STRING_BYTE||end==start){
+        fail(tok[start].offset,"visibility requires a plain string literal");return 0;
+    }
+    const U32 units=string_units(start,end,STRING_BYTE);
+    const char *expected=units==7u?"hidden":units==8u?"default":0;
+    if(expected){
+        U32 i=0;
+        for(U32 part=start;part<end;++part){
+            const Tok *segment=tok+part;
+            U32 a=segment->offset+1u,stop=segment->offset+segment->len;
+            while(a+1u<stop){
+                U32 count;
+                if(string_unit(&a,stop,STRING_BYTE,&count)!=(U8)expected[i]||count!=1u)goto unsupported;
+                ++i;
+            }
+        }
+        pos=end;
+        return units==7u?VISIBILITY_HIDDEN:VISIBILITY_DEFAULT;
+    }
+unsupported:
+    fail(tok[start].offset,"only hidden and default symbol visibility are supported");return 0;
+}
+static void gnu_visibility(U8 *current){
+    ++pos; /* __attribute__ */
+    need('(',"expected ( after __attribute__");
+    need('(',"expected another ( after __attribute__");
+    while(cur()!=')'&&!errmsg){
+        const U32 site=need(T_ID,"expected GNU declaration attribute name");
+        const Tok *name=tok+site;
+        const U8 *spelling=source+name->offset;
+        if(errmsg)return;
+        if(!((name->len==10u&&word_equal(spelling,"visibility",10u))||
+             (name->len==14u&&word_equal(spelling,"__visibility__",14u)))){
+            fail(name->offset,"unsupported GNU declaration attribute");return;
+        }
+        need('(',"expected ( after visibility");
+        if(errmsg)return;
+        const U8 visibility=visibility_value();
+        need(')',"expected ) after visibility value");
+        if(errmsg)return;
+        merge_visibility(current,visibility,site);
+        if(!take(','))break;
+    }
+    need(')',"expected ) after GNU declaration attributes");
+    need(')',"expected ) after GNU declaration attribute list");
+}
 static void alignment_specifiers(Build *x,U32 *alignment);
 static int declaration_attribute(U32 kind){
     return kind-T_EXTERN<=T_TYPEDEF-T_EXTERN||kind-T_STATIC<=T_INLINE-T_STATIC||
-           kind-T_AUTO<=T_NORETURN-T_AUTO;
+           kind-T_AUTO<=T_NORETURN-T_AUTO||kind==T_GNU_ATTRIBUTE;
 }
 static int take_declaration_attribute(Build *x,DeclarationSpecifiers *spec,U32 kind){
     if(!spec||!declaration_attribute(kind))return 0;
+    if(kind==T_GNU_ATTRIBUTE){gnu_visibility(&spec->visibility);return 1;}
     if(kind==T_ALIGNAS){
         spec->aligned=1;alignment_specifiers(x,&spec->alignment);return 1;
     }
@@ -1030,7 +1088,7 @@ static void declarator_part(DeclPart part){
 }
 static U32 parameter_type(Build *x,DeclarationSpecifiers *spec){
     const U32 base=declaration_specifiers(x,NO_TYPE,spec);
-    if((spec->storage&&spec->storage!=T_REGISTER)||spec->aligned||spec->inline_specifier||spec->noreturn_specifier||spec->thread_storage)
+    if((spec->storage&&spec->storage!=T_REGISTER)||spec->aligned||spec->inline_specifier||spec->noreturn_specifier||spec->thread_storage||spec->visibility)
         fail(tok[pos].offset,"invalid parameter declaration specifier");
     return base;
 }
@@ -1260,7 +1318,8 @@ typedef struct {
     TokenIndex name; U16 first_param,ty; TokenIndex begin,end;
     U16 signature; TokenIndex first_file_decl,first_prototype; U16 unprototyped;
     TokenIndex declarator_at; U16 result_base,entry_signature,formal_scope;
-    U8 nparam,definition,used,internal,inline_declared,external_definition;
+    U8 nparam,definition,used,internal,inline_declared;
+    U8 external_definition:1,visibility:2;
 } Fn;
 _Static_assert((COZAIC_WIDE_HOST||sizeof(Fn)==40)&&LIM_ARGS<=UINT8_MAX&&LIM_TOKENS<=TOKEN_INDEX_MAX,
                "source-side function indices fit; preserve the compact symbol row");
@@ -1271,7 +1330,7 @@ typedef struct {
     U64 value;
     U32 offset,payload;
     TokenIndex name; U16 ty,qualifiers,first_ref,ref_count,previous_type,alignment;
-    U8 defined:3,used:1,block_only:1,thread_storage:1;
+    U8 defined:3,used:1,block_only:1,thread_storage:1,visibility:2;
 } Data;
 _Static_assert(COZAIC_WIDE_HOST||sizeof(Data)==32,"object names, type identities and flags fit compact rows");
 static Data data[LIM_DATA];
@@ -1436,7 +1495,7 @@ static U8 static_values[STATIC_VALUES_CAP];
 static void static_initializer(Build *x,Data *d);
 static U64 file_integer_initializer(U32 type);
 static void reset_static_initializers(void);
-static void data_decl(U32 name,U32 qualified,U32 alignment,int ext,int local,U8 thread,U32 *nlocal){
+static void data_decl(U32 name,U32 qualified,U32 alignment,int ext,int local,U8 thread,U8 visibility,U32 *nlocal){
     const U32 ty=unqualified(qualified),qualifiers=qualified&QUALIFIERS;
     if(variably_modified(ty)){
         fail(tok[name].offset,"file scope requires a fixed object type");return;
@@ -1464,6 +1523,13 @@ static void data_decl(U32 name,U32 qualified,U32 alignment,int ext,int local,U8 
     }
     if(!compatible_type(d->ty,ty)||d->qualifiers!=qualifiers||d->thread_storage!=thread){
         fail(tok[name].offset,"conflicting scalar data type");return;
+    }
+    if(visibility){
+        if(local_data(d)){fail(tok[name].offset,"visibility requires external linkage");return;}
+        U8 previous=d->visibility;
+        merge_visibility(&previous,visibility,name);
+        d->visibility=previous;
+        if(errmsg)return;
     }
     if(d->ty!=ty)complete_data_type(d,composite_type(d->ty,ty),name);
     if(alignment){
@@ -1576,7 +1642,7 @@ static int function_symbol(U32 name,U32 type,int internal,int file_scope){
     return i;
 }
 static void function_decl(U32 name,U32 type,const DeclFormals *parameters,int local,U32 *nlocal,
-                          U32 declarator_at,U32 result_base,int inlined,int external){
+                          U32 declarator_at,U32 result_base,int inlined,int external,U8 visibility){
     const Signature *sig=signatures+type-SIGNATURE_BASE;
     const DeclParameter *params=parameters->params;
     const U32 ty=sig->result,n=parameters->identifiers?parameters->identifiers:sig->count;
@@ -1607,6 +1673,13 @@ static void function_decl(U32 name,U32 type,const DeclFormals *parameters,int lo
     const int index=function_symbol(name,type,local,1);
     if(index<0)return;
     Fn *f=fn+index;
+    if(visibility){
+        if(f->internal){fail(tok[name].offset,"visibility requires external linkage");return;}
+        U8 previous=f->visibility;
+        merge_visibility(&previous,visibility,name);
+        f->visibility=previous;
+        if(errmsg)return;
+    }
     if(inlined)f->inline_declared=1;
     if(!inlined||external)f->external_definition=1;
     if(cur()==';'||cur()==',')return;
@@ -1674,7 +1747,7 @@ static U32 declarations(void){
         const U32 base=declaration_specifiers(0,NO_TYPE,&spec);
         if(errmsg)break;
         if(spec.storage==T_TYPEDEF){
-            if(spec.aligned||spec.inline_specifier||spec.noreturn_specifier||spec.thread_storage)fail(tok[start].offset,"invalid typedef declaration specifier");
+            if(spec.aligned||spec.inline_specifier||spec.noreturn_specifier||spec.thread_storage||spec.visibility)fail(tok[start].offset,"invalid typedef declaration specifier");
             else declare_typedef(base);
             continue;
         }
@@ -1683,6 +1756,7 @@ static U32 declarations(void){
         }
         const int local=spec.storage==T_STATIC,ext=spec.storage==T_EXTERN;
         if(spec.form!=SPEC_OTHER&&take(';')){
+            if(spec.visibility)fail(tok[start].offset,"visibility requires a file-scope object or function declaration");
             if(spec.thread_storage)fail(tok[start].offset,"_Thread_local requires an object declaration");
             if(spec.noreturn_specifier)fail(tok[start].offset,"_Noreturn requires a function declaration");
             continue;
@@ -1695,6 +1769,8 @@ static U32 declarations(void){
             const U32 head=pos,prior=nprototype_extents;
             const U32 qualified=declarator(0,base,DECL_NEEDS_NAME,&name,&params);
             const U32 ty=unqualified(qualified);
+            U8 visibility=spec.visibility;
+            while(cur()==T_GNU_ATTRIBUTE&&!errmsg)gnu_visibility(&visibility);
             if(errmsg)break;
             if(function_type(ty)){
                 if(spec.aligned){fail(tok[name].offset,"alignment requires an object");break;}
@@ -1711,12 +1787,12 @@ static U32 declarations(void){
                     fail(tok[name].offset,"function definition requires a function declarator");break;
                 }
                 function_decl(name,ty,&params,local,&nlocal,nprototype_extents==prior?0:head,base,
-                              spec.inline_specifier,ext);
+                              spec.inline_specifier,ext,visibility);
             }else if(spec.noreturn_specifier){
                 fail(tok[start].offset,"_Noreturn requires a function declaration");
             }else if(spec.inline_specifier||(local&&main_name(name))){
                 fail(tok[start].offset,"inline requires a function declaration");
-            }else data_decl(name,qualified,spec.alignment,ext,local,spec.thread_storage,&nlocal);
+            }else data_decl(name,qualified,spec.alignment,ext,local,spec.thread_storage,visibility,&nlocal);
         }while(!errmsg&&!definition&&take(','));
         if(!definition)need(';',"expected ; after declaration");
     }
@@ -4151,6 +4227,7 @@ static void decl_stmt(Build *x,Buf *b,U32 scope,U32 hint,int for_init){
     const U32 start=pos;
     DeclarationSpecifiers spec={0};
     const U32 base=declaration_specifiers(x,hint,&spec);
+    if(spec.visibility){fail(tok[start].offset,"visibility requires a file-scope object or function declaration");return;}
     const U32 storage=spec.storage,alignment=spec.alignment;
     if(for_init&&(spec.thread_storage||(storage&&storage!=T_AUTO&&storage!=T_REGISTER))){
         fail(tok[start].offset,"for declaration requires automatic storage");return;
@@ -4544,8 +4621,12 @@ static void section_headers(Buf *b,const Section *s,U32 count){
     b->n+=whole*SH_BYTES;
     if(whole!=count)short_shdr(b,s+whole,available%SH_BYTES);
 }
+static void symbol_with_visibility(Buf*b,U32 name,U32 info,U32 sh,U32 val,U32 sz,U8 visibility){
+    le32(b,name);op2(b,info,visibility==VISIBILITY_HIDDEN?2u:0u);
+    le16(b,sh);le64(b,val);le64(b,sz);
+}
 static void symbol(Buf*b,U32 name,U32 info,U32 sh,U32 val,U32 sz){
-    le32(b,name);op2(b,info,0);le16(b,sh);le64(b,val);le64(b,sz);
+    symbol_with_visibility(b,name,info,sh,val,sz,VISIBILITY_UNSPECIFIED);
 }
 static U32 data_section_id(const Data *d){
     if(d->thread_storage)
@@ -5028,13 +5109,13 @@ static U32 build_elf(U32 nlocal){
     for(U32 i=0;i<nf&&!errmsg;i++)if(fi[i]>=first_global){
         const Fn*f=fn+i;
         const int defined=f->definition==FN_PUBLIC_DEF;
-        symbol(&b,fo[i],0x12,defined?SH_TEXT:SH_NULL,
-               defined?f->start:0,defined?f->code_end-f->start:0);
+        symbol_with_visibility(&b,fo[i],0x12,defined?SH_TEXT:SH_NULL,
+                               defined?f->start:0,defined?f->code_end-f->start:0,f->visibility);
     }
     for(U32 i=0;i<nd&&!errmsg;i++)if(di[i]>=first_global){
         const Data*d=data+i;
-        symbol(&b,dso[i],d->thread_storage?0x16:0x11,d->defined?data_section_index(d,bss_index):SH_NULL,
-               d->defined?d->offset:0,d->defined?(U32)object_size(d->ty):0);
+        symbol_with_visibility(&b,dso[i],d->thread_storage?0x16:0x11,d->defined?data_section_index(d,bss_index):SH_NULL,
+                               d->defined?d->offset:0,d->defined?(U32)object_size(d->ty):0,d->visibility);
     }
     for(U32 uses=runtime_used;uses;uses&=uses-1u){
         const U32 index=(U32)__builtin_ctz(uses);
