@@ -291,7 +291,7 @@ static U32 logical_line_end(const U8*p,U32 a,U32 n,U32 file,LinePrefix *prefix){
         if(!prefix->comment_end){prefix->comment_start=a;prefix->comment_end=stop;}
         a=stop;
     }
-    if(line_comment(p,a,n))return (prefix->scan=line_end(p,a+2,n));
+    if(line_comment(p,a,n)){prefix->scan=a;return line_end(p,a+2,n);}
     prefix->scan=a;
     U32 scalar_end=0;
     while(a<n&&p[a]!='\n'){
@@ -653,8 +653,14 @@ static U32 plain_line(Frame *q,const U8*p,U32 line_start,U32 a,U32 end,U32 limit
     static const U8 space=' ';
     U32 base=line_start;
     /* In the hosted profile, retain token separation and physical
-     * coordinates while large documentation comments consume one space. */
-    if(compact_comments)a=line_start;
+     * coordinates while large documentation comments consume one space.
+     * Leading whitespace remains in the literal span; only a leading
+     * comment requires any of the prefix to be visited for compaction. */
+    if(compact_comments&&prefix.comment_end&&prefix.comment_start<a){
+        put(p+base,prefix.comment_start-base,q->file,base,1);
+        put(&space,1,q->file,prefix.comment_start,0);
+        base=a=prefix.comment_end;
+    }
     PpToken previous={0};
     while(a<end&&!err){
         const U32 c=p[a],id=a;

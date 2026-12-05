@@ -168,6 +168,24 @@ with tempfile.TemporaryDirectory(prefix='cozaic-c1-') as scratch:
         sites = [physical_site('unit.c', data, data.index(mark)) for mark in (b'??<', b'VALUE;', b';')]
         save_text(label+'-original-offsets', files, actual, offsets, sites)
 
+        # Leading trivia is inspected for directive dispatch; ordinary
+        # lines must still preserve locations and compact each comment once.
+        decorated = (b'   // #define VALUE 0\n#define VALUE 27\n'
+                     b'  /* #undef VALUE\n*/ \t /**/ int front(void){return VALUE;}\n'
+                     b'  /* last */  // /* not an open block\n').replace(b'\n', eol)
+        write(cwd, {'unit.c': b'int front(void){return 27;}\n'})
+        run([old, *obj], cwd, settings=strict)
+        expected = (cwd/'unit.o').read_bytes()
+        files = {'unit.c': decorated}
+        write(cwd, files)
+        text = run([co, *pp], cwd, settings=strict).stdout
+        assert text == run([old, *pp], cwd, settings=strict).stdout
+        run([co, *obj], cwd, settings=strict)
+        assert (cwd/'unit.o').read_bytes() == expected
+        save_object(label+'-ordinary-leading-trivia', files, cwd)
+        save_text(label+'-ordinary-leading-trivia', files, text,
+                  [text.index(b'front')], [physical_site('unit.c', decorated, decorated.index(b'front'))])
+
     # Overlaps are consumed from the original stream. A pair formed by
     # phase 2 is never consumed as a phase-1 trigraph.
     data = (b'#define Q "x?\\\n?=y"\n#define OVER "a????-b"\nQ OVER\n'
@@ -215,6 +233,8 @@ with tempfile.TemporaryDirectory(prefix='cozaic-c1-') as scratch:
             ('input-before-include', b'#include "missing.h"\n??/\n??< \0\n', b'\0',
              'source must be non-NUL ASCII'),
             ('unclosed-active-comment', b'%:if 1 /* opening\n%:endif\n', b'/*',
+             'unterminated block comment in source file'),
+            ('line-error-priority', b'int n=__VA_ARGS__; /* unterminated\n', b'/*',
              'unterminated block comment in source file'),
             ('unclosed-skipped-comment', b'%:if 0\n??/\n /* opening\n%:endif\n', b'/*',
              'unterminated block comment in source file'),
