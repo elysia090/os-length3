@@ -39,6 +39,7 @@ static U32 atomic_builtin(Build *x,U32 site,U32 op){
     if(errmsg)return 0;
     if(fence){
         integer_scalar(args[0]);
+        ast[args[0]].next_argument=0;
         return operator_ast(A_ATOMIC,op,TY_VOID,0,0,args[0],site);
     }
     const U32 pointer=value_type(args[0]),target=pointer_type(pointer)?pointed_type(pointer):NO_TYPE;
@@ -79,6 +80,7 @@ static U32 atomic_builtin(Build *x,U32 site,U32 op){
         ast[id].value=type;
         if(expected)ast[args[0]].next_argument=expected;
         if(op==ATOMIC_COMPARE)ast[args[order]].next_argument=args[order+1u];
+        if(order<count)ast[args[count-1u]].next_argument=0;
     }
     return id;
 }

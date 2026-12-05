@@ -1943,7 +1943,7 @@ _Static_assert(!(TOKEN_SITE_MASK&CALL_ABI_PLAN),"source sites do not use the cal
 typedef struct {
     U32 kind,ty,op,ast1,ast2,ast3,value;
     union { U32 narg,site; };
-    U32 next_argument;
+    U32 next_argument; /* Set by the argument chain that uses the row. */
 } N;
 static N ast[LIM_AST];
 static U32 na;
@@ -1976,7 +1976,6 @@ static inline U32 add_node(U32 kind,U32 type,U32 op,U32 a,U32 b,U32 c,U32 value,
     node->ast3=c;
     node->value=value;
     node->site=site;
-    node->next_argument=0;
     return id;
 }
 static U32 leaf_at(U32 kind,U32 type,U32 value,U32 qualifiers,U32 site){
@@ -2386,6 +2385,7 @@ static U32 call_arguments(Build *x,U32 site,U32 kind,U32 target,U32 type,int vis
     if((sig->style==SIG_PROTOTYPE&&count!=sig->count)||(sig->style==SIG_VARIADIC&&count<sig->count))
         fail(tok[site].offset,"wrong number of call arguments");
     if(errmsg)return 0;
+    if(last)ast[last].next_argument=0;
     const U32 n=leaf(kind,sig->result,target);
     ast[n].op=tok[site].offset|plan;
     ast[n].narg=count;
