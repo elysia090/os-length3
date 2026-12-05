@@ -1,7 +1,8 @@
 /* Argument prescan and replacement rescan over token references.
  * Ordinary uses consume expanded tokens; # and ## see unexpanded tokens. */
 #include "macros.h"
-enum { NAMED_PARAMS=PP_NAMED_PARAMS, ARG_SLOTS=NAMED_PARAMS+1, BODY_TOKENS=160,
+enum { NAMED_PARAMS=PP_NAMED_PARAMS, ARG_SLOTS=NAMED_PARAMS+1, COMPACT_BODY_TOKENS=160,
+       BODY_TOKENS=COZAIC_WIDE_HOST?UINT8_MAX:COMPACT_BODY_TOKENS,
        PLAN_TOKENS=COZAIC_PLAN_TOKENS, TAPE_TOKENS=COZAIC_MACRO_TOKENS, EXP_DEPTH=32, RESCAN_DEPTH=1024 };
 enum Kind {
     IDENTIFIER=PP_ATOM_NAME, NUMBER=PP_ATOM_NUMBER, LITERAL=PP_ATOM_QUOTE,
@@ -25,6 +26,8 @@ typedef MacroTokenLink Node;
 typedef struct { U32 head,tail; } List;
 typedef struct { U32 head; U8 trailing; } Expanded;
 typedef struct { U32 head; U8 leading,trailing,operands; } Paste;
+/* A cursor with both source and body replays a validated replacement
+ * extent. An ordinary source cursor has no body; a Plan cursor no source. */
 typedef struct {
     const Replacement *body;
     const Expanded *expanded;
@@ -71,7 +74,7 @@ static U32 ntape;
 #define generated_bytes (cozaic_scratch.macros.generated)
 static U32 ngenerated;
 
-_Static_assert(ARG_SLOTS<=128&&PLAN_TOKENS<=65535&&BODY_TOKENS<256&&PP_MACRO_CAP%32==0,
+_Static_assert(ARG_SLOTS<=128&&PLAN_TOKENS<=65535&&BODY_TOKENS<=UINT8_MAX&&PP_MACRO_CAP%32==0,
                "fixed template and active-set representation");
 _Static_assert(sizeof(Token)<=2*sizeof(void*)+8&&sizeof(Plan)==sizeof(void*)+8,
                "argument uses occupy existing plan bytes");
@@ -133,6 +136,22 @@ static int raw_token(Context *c,const U8*p,U32*pos,U32 end,Token*out){
     *out=(Token){.text=p+a,.length=stop-a,.origin=a,.kind=(U8)atom.kind,
                  .flags=VERBATIM|(a!=start?SPACE:0)};
     return 1;
+}
+static int paste_operator(Token t){
+    return t.kind==PUNCT&&((t.length==2&&t.text[0]=='#')||
+                           (t.length==4&&t.text[0]=='%'&&t.text[1]==':'));
+}
+/* The planned prefix already passed the ordinary lexer. Finish its
+ * validation without admitting a name or a paste operator. A borrowed
+ * extent needs no parameters, lookup, paste plan or independent arena. */
+static int long_literal_tail(const U8 *p,U32 at,U32 end,U32 count){
+    Context c={0};
+    Token t;
+    while(raw_token(&c,p,&at,end,&t)){
+        if(t.kind==IDENTIFIER||paste_operator(t))return 0;
+        ++count;
+    }
+    return !c.reason&&count>COMPACT_BODY_TOKENS;
 }
 int pp_macro_same(const Replacement *r,const U8 *p,U32 n,int function_like){
     if(((r->flags&PP_FUNCTION)!=0)!=function_like)return 0;
@@ -343,7 +362,8 @@ static void literal_group(Replacement *r,const Plan *p){
     for(U32 i=0;i<n;i++)if(p[i].kind==IDENTIFIER)return;
     r->flags|=PP_LITERAL_GROUP;
 }
-const char *pp_macro_define(const U8 *p,U32 a,U32 end,Replacement *out,U32 *bad,int function_like){
+const char *pp_macro_define(const U8 *p,U32 a,U32 end,Replacement *out,U32 *bad,
+                           int function_like,int hosted){
     Replacement f={.definition=p+a,.length=end-a};
     Formal params[NAMED_PARAMS];
     const U32 first=a;
@@ -354,22 +374,23 @@ const char *pp_macro_define(const U8 *p,U32 a,U32 end,Replacement *out,U32 *bad,
     }
     /* Normally build in the untouched tail. Near physical pressure,
      * stage one complete body to choose an extent after validation. */
-    const int staged=PLAN_TOKENS-nplans<BODY_TOKENS;
-    Plan trial[staged?BODY_TOKENS:1u];
+    const U32 body_limit=function_like&&hosted?BODY_TOKENS:COMPACT_BODY_TOKENS;
+    const int staged=PLAN_TOKENS-nplans<body_limit;
+    Plan trial[staged?body_limit:1u];
     Plan *const body=staged?trial:plans+nplans;
     const U32 slots=argument_slots(&f);
     U8 uses[slots?slots:1u];
     for(U32 i=0;i<slots;i++)uses[i]=0;
     U32 pending=0;
-    int paste=0;
+    int paste=0,literal=COZAIC_WIDE_HOST&&hosted&&!function_like;
     const U32 named=named_count(&f);
     while(raw_token(&c,p,&a,end,&t)){
         const U32 op=t.origin;
         const int digraph=t.kind==PUNCT&&t.text[0]=='%'&&t.length>=2&&t.text[1]==':';
-        if((t.kind==PUNCT&&t.text[0]=='#'&&t.length==2)||(digraph&&t.length==4)){
+        if(paste_operator(t)){
             if(!f.count||paste){fail(&c,op,"macro '##' requires an operand on each side");break;}
             body[f.count-1u].flags|=PASTE_LEFT;
-            pending=op;paste=1;f.flags|=PP_PASTE;
+            pending=op;paste=1;f.flags|=PP_PASTE;literal=0;
             continue;
         }
         const U8 before=f.count?(t.flags&SPACE):0;
@@ -377,12 +398,19 @@ const char *pp_macro_define(const U8 *p,U32 a,U32 end,Replacement *out,U32 *bad,
         if(quote&&!raw_token(&c,p,&a,end,&t)){
             fail(&c,op,"macro '#' must precede a parameter");break;
         }
-        if(f.count==BODY_TOKENS||live_plans+f.count==PLAN_TOKENS){
+        if(f.count==body_limit||live_plans+f.count==PLAN_TOKENS){
+            if(literal&&t.kind!=IDENTIFIER&&long_literal_tail(p,a,end,f.count+1u)){
+                /* Do not retire, publish or allocate a Plan row. The
+                 * whole normalized definition outlives the macro map. */
+                *out=(Replacement){.definition=f.definition,.length=f.length,.flags=PP_LITERAL_EXTENT};
+                return 0;
+            }
             fail(&c,first,function_like?"function macro template capacity exceeded":
                                        "object macro template capacity exceeded");break;
         }
         U32 param=0;
         if(t.kind==IDENTIFIER){
+            literal=0;
             const enum PpVa special=pp_va_word(t.text,t.length);
             if(special==PP_VA_ARGS&&variadic(&f))param=argument_slots(&f);
             else if(special!=PP_NOT_VA){fail(&c,t.origin,pp_va_error(special));break;}
@@ -460,7 +488,18 @@ static Token planned(const Plan *p,Quote *quotes,U32 origin){
     return (Token){.text=p->text,.length=p->length,.origin=origin,.kind=p->kind,.flags=p->flags&SPACE};
 }
 static int read(Context *c,Cursor *r,Token *out){
-    if(r->source)return read_source(c,r,out);
+    if(r->source){
+        const U32 start=r->pos;
+        if(!read_source(c,r,out))return 0;
+        if(COZAIC_WIDE_HOST&&r->body){
+            /* Source of the spelling is not source of the origin.
+             * Match a Plan token, including the discarded leading gap. */
+            out->origin=r->origin;
+            out->flags=start?out->flags&SPACE:0;
+            out->pads=r->pads;r->pads=0;
+        }
+        return 1;
+    }
     for(;;){
         if(r->node){
             const Node *n=macro_tape+r->node-1;
@@ -839,6 +878,8 @@ HOST_NOINLINE static int substitute_arguments(Context *c,Stream *s,const Replace
             expanded[i]=(Expanded){arg.tape.head,arg.pads};
         }
     }
+    /* Every paste run takes at least two body rows. The wide bound
+     * still fits the operand count stored in each prepared paste. */
     Paste pastes[fn->flags&PP_PASTE?BODY_TOKENS/2:1u];
     if((fn->flags&PP_PASTE)&&!prepare_pastes(c,fn,args,quotes,name.origin,pastes))return 0;
     const Cursor body={.body=fn,.expanded=expanded,.quotes=quotes,.pastes=pastes,.origin=name.origin};
@@ -909,6 +950,8 @@ static int substitute(Context *c,Stream *s,const Replacement *r,Token name,Sink 
         ++depth.complex;
         return substitute_arguments(c,s,r,name,out,depth);
     }
+    if(COZAIC_WIDE_HOST&&(r->flags&PP_LITERAL_EXTENT))
+        return rescan(c,s,r,(Cursor){.body=r,.origin=name.origin,.source=r->definition,.end=r->length},name,out,depth);
     return rescan(c,s,r,(Cursor){.body=r,.origin=name.origin},name,out,depth);
 }
 static int defined_token(Context *c,Stream *s,Token *t){

@@ -472,6 +472,13 @@ token table. The compact hosted profile still has 8,192 source-map
 spans. The same passes and ELF format serve both hosts. These are
 translation resource limits, not different C semantics.
 
+The wide hosted mode also admits up to 255 planned rows for a
+function-like replacement. A longer object-like replacement with no
+identifiers or paste operators can borrow its validated, immutable
+spelling without occupying Plan rows. The preprocessor replays its
+tokens through the usual rescan with the invocation's source location.
+The total Plan pool, expansion tape and compact limits are unchanged.
+
 The pinned musl `stdint.h` and `limits.h` are verified unmodified
 with GCC 16.2 in C17 mode. Make 4.4.1 checks the selected identities,
 no-op builds and one-header rebuilds. The same files and results are

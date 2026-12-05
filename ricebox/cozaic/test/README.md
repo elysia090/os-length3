@@ -542,3 +542,18 @@ See [native project measurements](perf/native-projects.md) for compiler-only tim
 Run `python3 ricebox/cozaic/test/abi/symbol-visibility.py --cozaic "$out/bin/cozaic"` for the GNU visibility and independent shared-ELF gate.
 
 Run `python3 ricebox/cozaic/test/preprocess/wide-source.py --wide "$wide/bin/cozaic" --compact "$out/bin/cozaic"` to test wide physical source offsets, original diagnostics and output retention after a refusal.
+
+### Long macro replacements
+
+Use the compact native build and a native build with
+`COZAIC_NATIVE_PROFILE=wide`. The regression checks scope,
+stringification, paste, diagnostics and Plan compaction. For an optional
+upstream witness, pass the path to the untouched SQLite 3.54.1
+`sqlite3.c`. It tests the original `OPFLG_INITIALIZER` and
+`WRITE_UTF8` definitions independently of compiling the amalgamation.
+
+```sh
+python3 ricebox/cozaic/test/preprocess/long-replacements.py \
+  --compact "$out/compact/cozaic" --wide "$out/wide/cozaic" \
+  --sqlite-amalgamation /path/to/sqlite-amalgamation-3540100/sqlite3.c
+```

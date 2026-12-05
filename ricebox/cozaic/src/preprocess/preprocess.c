@@ -349,7 +349,7 @@ static void register_macro(const U8 *name,U32 length,const U8 *p,U32 value,U32 e
     }
     Replacement r;
     U32 bad=value;
-    const char *why=pp_macro_define(p,value,end,&r,&bad,function_like);
+    const char *why=pp_macro_define(p,value,end,&r,&bad,function_like,target_profile);
     if(why){error(file,bad,why);return;}
     add_macro(name,length,hash,r);
     extended_macros+=(U32)encoded;
@@ -1027,7 +1027,7 @@ int pp_set_target(void){
             const TargetMacro *seed=seeds+i;
             Replacement replacement;
             U32 bad;
-            const char *why=pp_macro_define(seed->text,0,seed->text_length,&replacement,&bad,0);
+            const char *why=pp_macro_define(seed->text,0,seed->text_length,&replacement,&bad,0,0);
             if(why){error(NO_FILE,bad,why);return 0;}
             add_macro(seed->name,seed->name_length,macro_hash(seed->name,seed->name_length),replacement);
         }

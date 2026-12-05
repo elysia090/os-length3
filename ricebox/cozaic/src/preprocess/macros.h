@@ -3,12 +3,13 @@
 #include "../compile-scratch.h"
 
 enum { PP_MACRO_CAP=4352, PP_TEXT_CAP=COZAIC_TEXT_BYTES, PP_NAMED_PARAMS=127 };
-enum { PP_FUNCTION=1, PP_VARIADIC=2, PP_PASTE=4, PP_LITERAL_GROUP=8 };
+enum { PP_FUNCTION=1, PP_VARIADIC=2, PP_PASTE=4, PP_LITERAL_GROUP=8, PP_LITERAL_EXTENT=16 };
 enum PpBuiltin { PP_ORDINARY, PP_BUILTIN_LINE, PP_BUILTIN_FILE };
 typedef struct {
     const U8 *definition;
     U32 length;
     unsigned short first,slot;
+    /* Only planned replacements own rows. A literal extent owns none. */
     U8 count,named,uses,flags,builtin;
 } Replacement;
 
@@ -27,7 +28,8 @@ void pp_macro_forget(U32 first,U32 count);
 /* Compaction supplies offsets for the old live entries at and above first. */
 void pp_macro_rebase(U32 first,const uint16_t *offsets);
 int pp_macro_same(const Replacement *r,const U8 *p,U32 n,int function_like);
-const char *pp_macro_define(const U8 *p,U32 a,U32 end,Replacement *out,U32 *bad,int function_like);
+const char *pp_macro_define(const U8 *p,U32 a,U32 end,Replacement *out,U32 *bad,
+                           int function_like,int hosted);
 static inline int pp_pragma_operator(const U8 *p,U32 n){
     return n==7&&p[0]=='_'&&p[1]=='P'&&p[2]=='r'&&p[3]=='a'&&
            p[4]=='g'&&p[5]=='m'&&p[6]=='a';
