@@ -6,6 +6,7 @@ import selectors
 import shutil
 import subprocess
 import sys
+import struct
 import tempfile
 import time
 from pathlib import Path
@@ -28,7 +29,7 @@ def firmware():
     sys.exit("OVMF not found: set OVMF_CODE and OVMF_VARS")
 
 
-def boot(image, with_media):
+def boot(image, with_media, *, source=None, rejected=False):
     code, var_template = firmware()
     receipt = re.compile(rb"ricebox: boot-services=off descriptors=0x([0-9a-f]{16}) "
                          rb"conventional-pages=0x([0-9a-f]{16}) owned-bytes=65536 ram-check=ok\r\n")
@@ -50,7 +51,11 @@ def boot(image, with_media):
         # Compare complete file afterward as well as the interface's READ_ONLY result.
         fields = b"ricebox: storage=absent write=readonly\r\n"
         if with_media:
-            data = secrets.token_bytes(4096)
+            if source is None:
+                data = secrets.token_bytes(4096)
+            else:
+                frame = struct.pack("<I", len(source)) + source
+                data = frame.ljust(max(4096, (len(frame) + 511) // 512 * 512), b"\x00")
             raw_media.write_bytes(data)
             h = 14695981039346656037
             for b in data[:512] + data[-512:]:
@@ -91,7 +96,23 @@ def boot(image, with_media):
                             print(match.group(0).decode().strip())
                             print(fields.decode().strip())
                             print(echo.decode().strip())
-                            return
+                            if source is None:
+                                return
+                            label = b"ricebox: cozaic object\r\n"
+                            error = b"ricebox: cozaic rejected source\r\n"
+                            if rejected:
+                                if error not in raw or label in raw:
+                                    sys.exit("invalid C was not rejected")
+                                return
+                            at = raw.find(label)
+                            if at < 0 or error in raw:
+                                sys.exit("missing compiler object")
+                            at += len(label)
+                            n, = struct.unpack_from("<I", raw, at)
+                            at += 4
+                            if not n or not raw[at+n:].startswith(b"\r\nricebox: cozaic done\r\n"):
+                                sys.exit("truncated compiler object")
+                            return bytes(raw[at:at+n])
                     sys.exit(f"missing machine receipt: {bytes(raw[-2000:])!r}\n{log.read_text(errors='replace')[-1000:]}")
             finally:
                 if proc.poll() is None:

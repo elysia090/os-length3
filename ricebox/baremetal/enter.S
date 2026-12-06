@@ -12,5 +12,10 @@ enter_ricebox:
 
 .bss
 .balign 16
+#ifdef RICEBOX_COZAIC
+    /* Recursive C parser; larger trusted workload profile, not the B1 footprint. */
+    .skip 1048576
+#else
     .skip 16384
+#endif
 stack_end:

@@ -2,6 +2,10 @@
 
 #include "platform.h"
 
+#ifdef RICEBOX_COZAIC
+void run_cozaic(uint32_t, struct arena);
+#endif
+
 static void putch(char c) { (void)console_put((uint8_t)c); }
 static void puts_uart(const char *s) { while (*s) putch(*s++); }
 static void hex(uint64_t n) {
@@ -66,6 +70,9 @@ _Noreturn void ricebox_start(const struct handoff *h) {
         puts_uart(" ram-end="); puts_uart(result_name(storage_read(sectors,0,a,a.bytes-511)));
     }
     puts_uart(" write="); puts_uart(result_name(storage_write())); puts_uart("\r\n");
+#ifdef RICEBOX_COZAIC
+    if (media == OK) run_cozaic(sectors,a);
+#endif
     puts_uart("ricebox: console-ready\r\n");
     for (;;) {
         uint8_t command;
