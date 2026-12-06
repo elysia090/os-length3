@@ -32,7 +32,7 @@ async function localWriter(t: TestContext) {
   globalFor(t, 'indexedDB', {open() { throw new Error('volatile test volume'); }});
   globalFor(t, 'BroadcastChannel', class { postMessage() {} });
   globalFor(t, 'location', new URL('https://prompt-fence.invalid/forge'));
-  type Message = {id?: number; repoCapture?: string; repoRevision?: unknown; ok?: unknown};
+  type Message = {id?: number; name?: string; args?: {repo?: string; path?: string}; repoCapture?: string; repoRevision?: unknown; ok?: unknown};
   const pipe: {request?: (m: Message) => void; answer?: (m: Message, send: () => void) => void} = {};
   let read: ((event: MessageEvent) => void) | undefined;
   const scope = {location: globalThis.location, crossOriginIsolated: false,
@@ -148,5 +148,32 @@ test('indexed WHY uses the current writer seal before publishing one guest permi
     assert.deepEqual(p.messages.map(m => m.type), ['activate', 'retire']);
     assert.equal(p.session.live, false);
     assert.match(p.errors[0]!, /repository changed/);
+  });
+
+  await t.test('an outside-path notice vetoes a true seal before the change has been read', async t => {
+    const repo = 'outside-start', p = await start(t, repo);
+    p.box.resolve(); await p.launch;
+    let checkId: number | undefined, readId: number | undefined;
+    const seal = Promise.withResolvers<() => void>(), classified = Promise.withResolvers<() => void>();
+    pipe.request = m => {
+      if (m.repoRevision) checkId = m.id;
+      if (m.name === 'repo_read' && m.args?.repo === repo && m.args.path === 'edited') readId = m.id;
+    };
+    pipe.answer = (m, send) => {
+      if (checkId !== undefined && m.id === checkId) { assert.equal(m.ok, true); seal.resolve(send); }
+      else if (readId !== undefined && m.id === readId) classified.resolve(send);
+      else send();
+    };
+    p.prepared();
+    const sendSeal = await seal.promise;
+    assert.ok('ok' in await ask('repo_write', {repo, path: 'edited', text: 'NEW'}));
+    const notice = store.changedPaths(repo, ['edited'], 'elsewhere');
+    const sendClassified = await classified.promise;
+    try {
+      sendSeal(); await turn();
+      assert.deepEqual(p.messages.map(m => m.type), ['activate', 'retire']);
+      assert.equal(p.session.live, false);
+      assert.match(p.errors[0]!, /repository changed/);
+    } finally { sendClassified(); await notice; }
   });
 });

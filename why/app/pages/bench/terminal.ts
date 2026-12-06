@@ -1,6 +1,6 @@
 import * as dotfiles from '../../../home/dotfiles.ts';
 import {agentUse} from '../../../device/agent-key.ts';
-import {onChange, store} from '../../../repo/repos.ts';
+import {onChange, onPathsChanging, store} from '../../../repo/repos.ts';
 import {h} from '../../ui/dom.ts';
 import {bytes} from '../../../text/format.ts';
 import {core, promptOpen, rootFetch, rootHere, rootStatus, type Holding, type Stopped} from '../../../api/host.ts';
@@ -672,11 +672,15 @@ export class Session implements Prompt {
     const fail = (detail: string) => { if (this.worker === worker) this.end(() => t('Failed to start'), detail); };
     const stale = () => fail('The local repository changed while the Prompt was starting');
     let revision: RepoViewRevision | undefined, checking = false;
-    // A whole-repo notice cannot be applied as a file put. Once the copy exists, a precise notice before
-    // publication vetoes it too: a commit after the META read can be noticed before that read's reply.
-    this.unwatch = onChange(c => {
+    // The seal reply can be in flight when another tab announces a commit. Veto it from
+    // the announced paths, without waiting for the store to read and classify those files.
+    const unwatchPaths = onPathsChanging((repo, paths) => {
+      if (revision && repo === this.repo && paths.some(repoPath)) stale();
+    });
+    const unwatchChanges = onChange(c => {
       if (c.repo === this.repo && (c.what === 'repo' || (revision && repoPath(c.path)))) stale();
     });
+    this.unwatch = () => { unwatchPaths(); unwatchChanges(); };
     worker.onmessage = ({data}) => {
       if (this.worker !== worker) return;
       if (data.type !== 'foreground-prepared') { this.fromWorker(data); return; }
