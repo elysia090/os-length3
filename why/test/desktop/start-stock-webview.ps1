@@ -21,11 +21,17 @@ $desktop = $null
 try {
     Add-Type -Path (Join-Path $PSScriptRoot 'StockWebViewProcess.cs')
     $receipt.runnerIntegrity = [StockWebViewProcess]::RunnerIntegrity()
+    $receipt.desktopImage = $Exe
+    $receipt.desktopStartingFileTimeUtc = [DateTime]::UtcNow.ToFileTimeUtc().ToString()
     $desktop = [StockWebViewProcess]::new($Exe, (Get-Location).ProviderPath)
     $receipt.desktopIntegrity = $desktop.DesktopIntegrity
     $receipt.desktopPid = $desktop.Pid
     Save-Facts
-    exit ($desktop.Run())
+    $code = $desktop.Run()
+    $receipt.desktopExitCode = '0x{0:x8}' -f $code
+    $receipt.desktopExitedFileTimeUtc = [DateTime]::UtcNow.ToFileTimeUtc().ToString()
+    Save-Facts
+    exit $code
 } catch {
     $receipt.error = $_.Exception.Message
     Save-Facts

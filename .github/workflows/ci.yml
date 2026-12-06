@@ -614,6 +614,11 @@ jobs:
         timeout-minutes: 12
         shell: pwsh
         run: node why/test/desktop/webview2.ts target/release/why-desktop.exe "$env:RUNNER_TEMP/why-webview2-evidence"
+      - name: Read the stock Windows crash event
+        if: failure() && steps.webview2.outcome == 'failure'
+        timeout-minutes: 1
+        shell: pwsh
+        run: .\why\test\desktop\stock-webview-crash.ps1 "$env:RUNNER_TEMP/why-webview2-evidence"
       - name: Keep the stock WebView2 receipt
         if: always() && (steps.webview2.outcome == 'success' || steps.webview2.outcome == 'failure')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
