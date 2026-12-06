@@ -11,12 +11,17 @@ function Crash($file) {
     $row = [ordered]@{
         launch = $file.Name
         processId = $launch.desktopPid
+        launchSession = $launch.session
         exitCode = $launch.desktopExitCode
         status = 'no abnormal desktop exit recorded'
         events = @()
     }
     if (-not $launch.desktopPid -or -not $launch.desktopImage -or -not $launch.desktopStartingFileTimeUtc -or
         -not $launch.desktopExitedFileTimeUtc -or $launch.desktopExitCode -notmatch '^0x[89a-f][0-9a-f]{7}$') { return $row }
+
+    # Resolve only the test's own staged image. WER can use the long spelling of a launch path with RUNNER~1.
+    $longImage = & node -e "try { process.stdout.write(require('node:fs').realpathSync.native(process.argv[1])); } catch {}" -- $launch.desktopImage
+    $row.imageResolution = if (-not $longImage) { 'unavailable' } elseif ($longImage -ieq $launch.desktopImage) { 'same' } else { 'long name differs' }
 
     $start = [DateTime]::FromFileTimeUtc([long]$launch.desktopStartingFileTimeUtc)
     $exit = [DateTime]::FromFileTimeUtc([long]$launch.desktopExitedFileTimeUtc)
@@ -33,6 +38,8 @@ function Crash($file) {
             $row.queryError = $other[0].FullyQualifiedErrorId
             break
         }
+        $counts = [ordered]@{ pid = 0; exitCode = 0; creationWindow = 0; image = 0 }
+        $row.matchCounts = $counts
         $row.events = @(foreach ($event in $reports) {
             $details = @{}
             foreach ($field in ([xml]($event.ToXml())).Event.EventData.Data) {
@@ -40,13 +47,24 @@ function Crash($file) {
                 if ($name) { $details[$name] = $field.InnerText }
             }
             # Execution.ProcessID in the header belongs to the reporter, not the crashed program.
-            if ($details.AppPath -ine $launch.desktopImage -or $details.ProcessId -notmatch '^0x[0-9a-f]{1,8}$' -or
-                [Convert]::ToUInt32($details.ProcessId.Substring(2), 16) -ne $launch.desktopPid -or
-                ($details.ExceptionCode -replace '^0x') -ne ($launch.desktopExitCode -replace '^0x') -or
-                $details.ProcessCreationTime -notmatch '^0x[0-9a-f]{1,15}$') { continue }
+            $faultPid = if ($details.ProcessId -match '^0x[0-9a-f]{1,8}$') {
+                [Convert]::ToUInt32($details.ProcessId.Substring(2), 16)
+            } elseif ($details.ProcessId -match '^[0-9]{1,10}$') { [long]$details.ProcessId }
+            else { continue }
+            if ($faultPid -ne $launch.desktopPid) { continue }
+            $counts.pid += 1
+            if (($details.ExceptionCode -replace '^0x') -ne ($launch.desktopExitCode -replace '^0x')) { continue }
+            $counts.exitCode += 1
+            if ($details.ProcessCreationTime -notmatch '^0x[0-9a-f]{1,15}$') { continue }
             $born = [DateTime]::FromFileTimeUtc([Convert]::ToInt64($details.ProcessCreationTime.Substring(2), 16))
             if ($born -lt $start -or $born -gt $exit) { continue }
+            $counts.creationWindow += 1
+            $imageMatch = if ($details.AppPath -ieq $launch.desktopImage) { 'launched' }
+                elseif ($longImage -and $details.AppPath -ieq $longImage) { 'long name' }
+                else { continue }
+            $counts.image += 1
             [ordered]@{
+                imageMatch = $imageMatch
                 recordId = $event.RecordId
                 eventAtUtc = $event.TimeCreated.ToUniversalTime().ToString('o')
                 processCreatedAtUtc = $born.ToString('o')
