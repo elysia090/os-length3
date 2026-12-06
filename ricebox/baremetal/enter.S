@@ -1,0 +1,16 @@
+/* x64 Windows/UEFI ABI: RCX already holds the handoff; our own shadow space. */
+.text
+.globl enter_ricebox
+enter_ricebox:
+    cli
+    movabsq $stack_end, %rsp
+    andq $-16, %rsp
+    subq $32, %rsp
+    call ricebox_start
+1:  hlt
+    jmp 1b
+
+.bss
+.balign 16
+    .skip 16384
+stack_end:
