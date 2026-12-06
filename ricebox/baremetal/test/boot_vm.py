@@ -1,6 +1,8 @@
 """Boot just our image in a disposable PC; match only the post-firmware UART record."""
 import os
 import re
+import secrets
+import selectors
 import shutil
 import subprocess
 import sys
@@ -26,7 +28,7 @@ def firmware():
     sys.exit("OVMF not found: set OVMF_CODE and OVMF_VARS")
 
 
-def boot(image):
+def boot(image, with_media):
     code, var_template = firmware()
     receipt = re.compile(rb"ricebox: boot-services=off descriptors=0x([0-9a-f]{16}) "
                          rb"conventional-pages=0x([0-9a-f]{16}) owned-bytes=65536 ram-check=ok\r\n")
@@ -35,30 +37,62 @@ def boot(image):
         efi = root / "esp" / "EFI" / "BOOT"
         efi.mkdir(parents=True)
         shutil.copyfile(image, efi / "BOOTX64.EFI")
-        variables, serial, log = root / "vars.fd", root / "uart.log", root / "qemu.log"
+        variables, log = root / "vars.fd", root / "qemu.log"
         shutil.copyfile(var_template, variables)
         qemu = os.getenv("QEMU", "qemu-system-x86_64")
         argv = [qemu, "-machine", "pc", "-accel", "tcg", "-m", os.getenv("VM_RAM_MB", "128"),
                 "-nodefaults", "-display", "none", "-monitor", "none", "-nic", "none", "-no-reboot",
-                "-serial", f"file:{serial}",
+                "-serial", "stdio",
                 "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
                 "-drive", f"if=pflash,format=raw,unit=1,file={variables}",
                 "-drive", f"if=ide,format=raw,file=fat:rw:{root / 'esp'}"]
+        raw_media = root / "fixture.raw"
+        # Compare complete file afterward as well as the interface's READ_ONLY result.
+        fields = b"ricebox: storage=absent write=readonly\r\n"
+        if with_media:
+            data = secrets.token_bytes(4096)
+            raw_media.write_bytes(data)
+            h = 14695981039346656037
+            for b in data[:512] + data[-512:]:
+                h = ((h ^ b) * 1099511628211) & ((1 << 64) - 1)
+            fields = f"ricebox: storage=ok end-sectors-fnv={h:016x} lba-end=range ram-end=range write=readonly\r\n".encode()
+            argv.extend(["-drive", f"if=ide,index=2,format=raw,file={raw_media}"])
         if os.getenv("QEMU_DATA"):
             argv.extend(["-L", os.environ["QEMU_DATA"]])
         with log.open("wb") as out:
-            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=out, env={**os.environ, "TMPDIR": tmp})
+            proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=out,
+                                    env={**os.environ, "TMPDIR": tmp}, bufsize=0)
             try:
                 end = time.monotonic() + 30
-                while True:
-                    raw = serial.read_bytes() if serial.exists() else b""
-                    match = receipt.search(raw)
-                    if match and all(int(n, 16) > 0 for n in match.groups()):
-                        print(match.group(0).decode().strip())
-                        return
-                    if proc.poll() is not None or time.monotonic() >= end or b"ricebox: boot failed" in raw:
-                        sys.exit(f"no post-exit RAM receipt:\n{raw[-3000:]!r}\n{log.read_text(errors='replace')[-1000:]}")
-                    time.sleep(0.05)
+                with selectors.DefaultSelector() as poll:
+                    poll.register(proc.stdout, selectors.EVENT_READ)
+                    raw = bytearray()
+                    nonce = secrets.token_bytes(1)
+                    sent = False
+                    echo = f"ricebox: console-rx=0x{nonce[0]:016x}\r\n".encode()
+                    while time.monotonic() < end and proc.poll() is None:
+                        if not poll.select(0.1):
+                            continue
+                        chunk = os.read(proc.stdout.fileno(), 8192)
+                        if not chunk:
+                            break
+                        raw.extend(chunk)
+                        if b"ricebox: boot failed" in raw:
+                            break
+                        if b"ricebox: console-ready\r\n" in raw and not sent:
+                            proc.stdin.write(nonce)
+                            sent = True
+                        if echo in raw:
+                            match = receipt.search(raw)
+                            if not match or not all(int(n,16) for n in match.groups()) or fields not in raw:
+                                break
+                            if with_media and raw_media.read_bytes() != data:
+                                sys.exit("read-only evidence disk changed")
+                            print(match.group(0).decode().strip())
+                            print(fields.decode().strip())
+                            print(echo.decode().strip())
+                            return
+                    sys.exit(f"missing machine receipt: {bytes(raw[-2000:])!r}\n{log.read_text(errors='replace')[-1000:]}")
             finally:
                 if proc.poll() is None:
                     proc.terminate()
@@ -70,4 +104,5 @@ def boot(image):
 
 
 if __name__ == "__main__":
-    boot(Path(sys.argv[1]))
+    for media in (False, True):
+        boot(Path(sys.argv[1]), media)

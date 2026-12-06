@@ -11,7 +11,7 @@ a C compiler, make and Python 3:
     make all check
     make smoke
 
-The second command needs QEMU system x86 and raw x64 OVMF firmware. The test
+The smoke test boots twice and needs QEMU system x86 and raw x64 OVMF firmware. The test
 uses TCG; the ESP and variable store are disposable copies, network is disabled,
 and no host disk is attached. If firmware isn't detected, set `OVMF_CODE` and
 `OVMF_VARS` to a matching pair of raw files. `QEMU` and `QEMU_DATA` override
@@ -36,3 +36,21 @@ defines the map key, descriptor stride and exit boundary. The Wasm engine
 and Sods' host services are separate: this witness does not replace
 [Sods](../sods/) or the Linux ABI [Muk](../muk/) needs. VM boot is not a
 test on a physical mini-PC.
+
+## Freestanding platform profile
+
+The public surface is [platform.h](platform.h). RAM slices check both offset
+and length without adding them first. Serial receive is nonblocking and can
+return `NOT_READY`; serial transmit and block polling are bounded. The
+optional block device is the *secondary* IDE master (512-byte ATA sectors,
+28-bit addressing), not the boot ESP or a hidden file on the host. This is
+one reproducible PC profile, not a claim that a mini-PC exposes legacy IDE.
+There is no device discovery for NVMe/AHCI. Block writes are unsupported;
+the RAM arena disappears on reset. There is no persistence guarantee.
+
+In the first VM the device is absent. In the second the harness supplies a
+fresh, randomly filled raw disk: the guest reads the entire first and last
+sector after firmware exit. Its FNV-1a must match the host's calculation,
+out-of-range LBA and RAM slices must fail, and the disk must be unchanged.
+Both runs send an unpredictable byte to COM1 and verify its returned value.
+Use a writable `TMPDIR` with a few MiB free for the VM files.

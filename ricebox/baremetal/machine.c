@@ -1,28 +1,8 @@
 #include "boot.h"
 
-/* Explicit PC/QEMU profile: 16550-compatible COM1. No EFI protocols here. */
-enum { COM1 = 0x3f8 };
-static inline void out8(unsigned short port, uint8_t byte) {
-    __asm__ volatile("outb %0,%1" :: "a"(byte), "Nd"(port));
-}
-static inline uint8_t in8(unsigned short port) {
-    uint8_t byte;
-    __asm__ volatile("inb %1,%0" : "=a"(byte) : "Nd"(port));
-    return byte;
-}
-static void uart_begin(void) {
-    out8(COM1 + 1, 0);       /* interrupts off */
-    out8(COM1 + 3, 0x80);   /* access divisor */
-    out8(COM1, 1);           /* 115200 baud */
-    out8(COM1 + 1, 0);
-    out8(COM1 + 3, 3);       /* 8N1 */
-    out8(COM1 + 2, 7);       /* FIFOs on, clear */
-    out8(COM1 + 4, 3);       /* DTR, RTS */
-}
-static void putch(char c) {
-    while (!(in8(COM1 + 5) & 0x20)) {}
-    out8(COM1, (uint8_t)c);
-}
+#include "platform.h"
+
+static void putch(char c) { (void)console_put((uint8_t)c); }
 static void puts_uart(const char *s) { while (*s) putch(*s++); }
 static void hex(uint64_t n) {
     static const char digits[] = "0123456789abcdef";
@@ -34,7 +14,7 @@ static _Noreturn void halt(void) {
 }
 
 _Noreturn void boot_failure(uint64_t status) {
-    uart_begin();
+    console_init();
     puts_uart("ricebox: boot failed status="); hex(status); puts_uart("\r\n");
     halt();
 }
@@ -63,9 +43,35 @@ _Noreturn void ricebox_start(const struct handoff *h) {
     if (arena[0] != 0xa5 || arena[ARENA_PAGES * EFI_PAGE - 1] != 0x5a)
         boot_failure(EFI_DEVICE_ERROR);
     arena[0] = 0; arena[ARENA_PAGES * EFI_PAGE - 1] = 0;
-    uart_begin();
+    console_init();
     puts_uart("ricebox: boot-services=off descriptors=0x"); hex(h->bytes / h->stride);
     puts_uart(" conventional-pages=0x"); hex(free_pages);
     puts_uart(" owned-bytes=65536 ram-check=ok\r\n");
-    halt();
+    struct arena a = {(uint8_t *)(uintptr_t)h->arena_physical, ARENA_PAGES * EFI_PAGE};
+    uint32_t sectors = 0;
+    enum result media = storage_probe(&sectors);
+    puts_uart("ricebox: storage=");
+    puts_uart(result_name(media));
+    if (media == OK) {
+        /* Both ends, not just the first sector or a fixed constant in the image. */
+        uint64_t hash = UINT64_C(14695981039346656037);
+        for (unsigned end = 0; end < 2; ++end) {
+            uint32_t lba = end ? sectors - 1 : 0;
+            if (storage_read(sectors,lba,a,0) != OK) boot_failure(EFI_DEVICE_ERROR);
+            for (size_t i = 0; i < SECTOR; ++i)
+                hash = (hash ^ a.base[i]) * UINT64_C(1099511628211);
+        }
+        puts_uart(" end-sectors-fnv="); hex(hash);
+        puts_uart(" lba-end="); puts_uart(result_name(storage_read(sectors,sectors,a,0)));
+        puts_uart(" ram-end="); puts_uart(result_name(storage_read(sectors,0,a,a.bytes-511)));
+    }
+    puts_uart(" write="); puts_uart(result_name(storage_write())); puts_uart("\r\n");
+    puts_uart("ricebox: console-ready\r\n");
+    for (;;) {
+        uint8_t command;
+        enum result r = console_get(&command);
+        if (r == NOT_READY) continue;
+        if (r != OK) halt();
+        puts_uart("ricebox: console-rx=0x"); hex(command); puts_uart("\r\n");
+    }
 }
