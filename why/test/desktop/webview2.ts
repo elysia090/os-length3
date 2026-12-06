@@ -6,10 +6,10 @@ import {createHash, randomBytes} from 'node:crypto';
 import {copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
 import {arch, release, tmpdir} from 'node:os';
 import {basename, dirname, join, resolve} from 'node:path';
-import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {chromium, expect, type Browser, type Page} from '@playwright/test';
 import {App} from '../app/app.ts';
+import {connectWebView2, type CdpTrace} from './webview2-cdp.ts';
 
 if (process.platform !== 'win32' || arch() !== 'x64' || !/^amd64$/i.test(process.env.PROCESSOR_ARCHITEW6432 || process.env.PROCESSOR_ARCHITECTURE || '')) throw new Error('Requires actual Windows x64 and WebView2; no browser fallback');
 if (!process.argv[2]) throw new Error('usage: node why/test/desktop/webview2.ts PATH/why-desktop.exe [NEW-EVIDENCE-DIRECTORY]');
@@ -25,8 +25,9 @@ const token = () => randomBytes(12).toString('hex');
 const repo = 'webview-' + token(), saved = 'saved-' + token(), live = 'live-' + token(), cookie = token();
 const readme = join(home, 'repos', repo, 'README.md'), origin = 'https://tauri.localhost';
 const completed: string[] = [], hosts: unknown[] = [], failures = new Set<string>(), indexes = new Set<string>();
+const cdp: (CdpTrace & {launch: string; listeners?: unknown})[] = [];
 const facts: Record<string, unknown> = {passed: false, system: `Windows ${release()} ${arch()}`, checkout: process.env.GITHUB_SHA ?? null,
-  repo, completed, hosts};
+  repo, completed, hosts, cdp};
 const done = (name: string) => { completed.push(name); console.log('PASS ' + name); };
 const digest = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
 type Launch = {runnerIntegrity?: string; desktopIntegrity?: string; desktopPid?: number; error?: string};
@@ -37,21 +38,6 @@ function launchFacts(file: string): Launch | null {
 function diskText() {
   try { return readFileSync(readme, 'utf8'); }
   catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null; throw err; }
-}
-
-// Chromium chooses an unoccupied loopback port and writes its browser endpoint in this launch's private profile.
-// Do not scan ports or attach to an existing user's Edge/Chrome. Edge WebView2 normally uses the EBWebView subdir.
-function endpoint(profile: string) {
-  for (const sub of ['EBWebView', '']) {
-    let lines: string[];
-    try { lines = readFileSync(join(profile, sub, 'DevToolsActivePort'), 'utf8').trim().split(/\r?\n/); }
-    catch (err) { if (['ENOENT', 'EBUSY', 'EACCES', 'EPERM'].includes((err as NodeJS.ErrnoException).code ?? '')) continue; throw err; }
-    const [port, path] = lines, number = Number(port);
-    if (Number.isInteger(number) && number > 0 && number <= 65535 && /^\/devtools\/browser\/[\w-]+$/.test(path ?? '')) {
-      return `ws://127.0.0.1:${number}${path}`;
-    }
-  }
-  return null;
 }
 
 async function stockWindow(name: string, check: (app: App) => Promise<void>) {
@@ -65,19 +51,29 @@ async function stockWindow(name: string, check: (app: App) => Promise<void>) {
   let launchError: Error | undefined, closed = false, browser: Browser | undefined, page: Page | undefined;
   child.on('error', err => { launchError = err; });
   child.once('close', () => { closed = true; });
+  const trace: typeof cdp[number] = {launch: name, attempts: 0, stages: []};
+  cdp.push(trace);
   try {
-    let url: string | null = null;
-    for (const deadline = Date.now() + 60_000; !(url = endpoint(profile));) {
-      if (launchError) throw launchError;
-      if (closed || Date.now() >= deadline) throw new Error(
-        name + ': no WebView2 endpoint (launcher exit ' + child.exitCode + '): ' + JSON.stringify(launchFacts(launch)));
-      await delay(150);
+    const stopped = () => launchError?.message ?? (closed || child.exitCode !== null || child.signalCode !== null
+      ? 'desktop launcher exited: ' + (child.exitCode ?? child.signalCode) : null);
+    try {
+      browser = await connectWebView2(profile, trace, stopped, (url, timeout) => chromium.connectOverCDP(url, {timeout}));
+    } catch (err) {
+      // Diagnose only the port the private profile announced. Do not connect to a different interface or PID.
+      if (trace.port !== undefined) {
+        try {
+          const cmd = `ConvertTo-Json -Compress -InputObject @(Get-NetTCPConnection -State Listen -LocalPort ${trace.port} -ErrorAction SilentlyContinue | Select-Object LocalAddress, OwningProcess)`;
+          trace.listeners = JSON.parse(execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', cmd],
+            {encoding: 'utf8', timeout: 5000}));
+        } catch { trace.listeners = 'listener query unavailable'; }
+      }
+      throw new Error(name + ': ' + (err instanceof Error ? err.message : String(err)) +
+        '; desktop ' + (stopped() ?? 'still alive') + '; launch: ' + JSON.stringify(launchFacts(launch)));
     }
     const started = launchFacts(launch);
     assert.equal(started?.desktopIntegrity, 'S-1-16-8192', 'stock process must run at medium integrity');
     const desktopPid = started?.desktopPid;
     assert.ok(Number.isSafeInteger(desktopPid) && desktopPid! > 0, 'own stock process PID');
-    browser = await chromium.connectOverCDP(url, {timeout: 15_000});
     const window = () => browser!.contexts().flatMap(c => c.pages()).find(p => p.url().startsWith(origin + '/'));
     await expect.poll(() => Boolean(window()), {timeout: 30_000, message: name + ': stock Tauri window'}).toBe(true);
     page = window()!;
