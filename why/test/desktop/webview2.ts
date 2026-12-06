@@ -3,17 +3,22 @@
 import assert from 'node:assert/strict';
 import {execFileSync, spawn} from 'node:child_process';
 import {createHash, randomBytes} from 'node:crypto';
-import {mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
+import {copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
 import {arch, release, tmpdir} from 'node:os';
-import {dirname, join, resolve} from 'node:path';
+import {basename, dirname, join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
+import {fileURLToPath} from 'node:url';
 import {chromium, expect, type Browser, type Page} from '@playwright/test';
 import {App} from '../app/app.ts';
 
 if (process.platform !== 'win32' || arch() !== 'x64' || !/^amd64$/i.test(process.env.PROCESSOR_ARCHITEW6432 || process.env.PROCESSOR_ARCHITECTURE || '')) throw new Error('Requires actual Windows x64 and WebView2; no browser fallback');
 if (!process.argv[2]) throw new Error('usage: node why/test/desktop/webview2.ts PATH/why-desktop.exe [NEW-EVIDENCE-DIRECTORY]');
-const exe = resolve(process.argv[2]), sidecar = join(dirname(exe), 'why.exe');
+const built = resolve(process.argv[2]), sidecar = join(dirname(built), 'why.exe');
 const dir = mkdtempSync(join(tmpdir(), 'why-webview2-')), home = join(dir, 'home');
+const appDir = join(dir, 'app'), exe = join(appDir, basename(built));
+const system32 = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32');
+const powershell = join(system32, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+const launcher = fileURLToPath(new URL('./start-stock-webview.ps1', import.meta.url));
 const evidence = process.argv[3] ? resolve(process.argv[3]) : join(dir, 'evidence');
 mkdirSync(evidence); // Never mix this run with an old receipt.
 const token = () => randomBytes(12).toString('hex');
@@ -24,6 +29,11 @@ const facts: Record<string, unknown> = {passed: false, system: `Windows ${releas
   repo, completed, hosts};
 const done = (name: string) => { completed.push(name); console.log('PASS ' + name); };
 const digest = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
+type Launch = {runnerIntegrity?: string; desktopIntegrity?: string; desktopPid?: number; error?: string};
+function launchFacts(file: string): Launch | null {
+  try { return JSON.parse(readFileSync(file, 'utf8')) as Launch; }
+  catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null; throw err; }
+}
 function diskText() {
   try { return readFileSync(readme, 'utf8'); }
   catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null; throw err; }
@@ -46,9 +56,10 @@ function endpoint(profile: string) {
 
 async function stockWindow(name: string, check: (app: App) => Promise<void>) {
   const profile = join(dir, name);
+  const launch = join(evidence, name + '-launch.json');
   mkdirSync(profile);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(WHY_|WEBVIEW2_)/i.test(key)));
-  const child = spawn(exe, [], {cwd: dir, stdio: 'inherit', env: {...env,
+  const child = spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', launcher, '-Exe', exe, '-Facts', launch], {cwd: dir, stdio: 'inherit', env: {...env,
     WHY_HOME: home, WHY_REPOS: join(home, 'repos'), WHY_KEYRING: 'off', WHY_LANG: 'en',
     WEBVIEW2_USER_DATA_FOLDER: profile, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-address=127.0.0.1 --remote-debugging-port=0 --lang=en-US'}});
   let launchError: Error | undefined, closed = false, browser: Browser | undefined, page: Page | undefined;
@@ -58,9 +69,14 @@ async function stockWindow(name: string, check: (app: App) => Promise<void>) {
     let url: string | null = null;
     for (const deadline = Date.now() + 60_000; !(url = endpoint(profile));) {
       if (launchError) throw launchError;
-      if (closed || Date.now() >= deadline) throw new Error(name + ': no WebView2 endpoint from the new stock process (exit ' + child.exitCode + ')');
+      if (closed || Date.now() >= deadline) throw new Error(
+        name + ': no WebView2 endpoint (launcher exit ' + child.exitCode + '): ' + JSON.stringify(launchFacts(launch)));
       await delay(150);
     }
+    const started = launchFacts(launch);
+    assert.equal(started?.desktopIntegrity, 'S-1-16-8192', 'stock process must run at medium integrity');
+    const desktopPid = started?.desktopPid;
+    assert.ok(Number.isSafeInteger(desktopPid) && desktopPid! > 0, 'own stock process PID');
     browser = await chromium.connectOverCDP(url, {timeout: 15_000});
     const window = () => browser!.contexts().flatMap(c => c.pages()).find(p => p.url().startsWith(origin + '/'));
     await expect.poll(() => Boolean(window()), {timeout: 30_000, message: name + ': stock Tauri window'}).toBe(true);
@@ -72,7 +88,7 @@ async function stockWindow(name: string, check: (app: App) => Promise<void>) {
     assert.equal(actual.origin, origin);
     assert.equal(actual.webview, true, 'Microsoft WebView2 interface');
     assert.equal(actual.native, false, 'actual native IPC selects translated execution on Windows');
-    hosts.push({launch: name, desktopPid: child.pid, ...actual});
+    hosts.push({launch: name, ...started, webview2Version: browser.version(), ...actual});
     page.on('response', r => {
       const u = new URL(r.url());
       if (u.origin === 'https://os.length3.com' && u.pathname.startsWith('/webroot/')) {
@@ -85,22 +101,32 @@ async function stockWindow(name: string, check: (app: App) => Promise<void>) {
     await app.settled();
     await check(app);
     // Close this window as a user would. Force termination is only cleanup for a failed qualification.
-    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      `if (!(Get-Process -Id ${child.pid} -ErrorAction Stop).CloseMainWindow()) { exit 1 }`], {timeout: 10_000});
+    execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command',
+      `if (!(Get-Process -Id ${desktopPid} -ErrorAction Stop).CloseMainWindow()) { exit 1 }`], {timeout: 10_000});
     await expect.poll(() => closed, {timeout: 15_000, message: name + ': original desktop process exited'}).toBe(true);
     assert.equal(child.exitCode, 0, name + ': desktop exit code');
   } catch (err) {
     await page?.screenshot({path: join(evidence, name + '.png'), timeout: 4000}).catch(() => {});
     throw err;
   } finally {
-    if (!closed) child.kill();
+    if (!closed && child.pid && child.exitCode === null) {
+      // Stop only the test-owned launcher and its children, not other WebView2 hosts.
+      try { execFileSync(join(system32, 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], {timeout: 5_000}); }
+      catch { child.kill(); }
+    }
     await browser?.close().catch(() => {});
   }
 }
 
 try {
   // The executable and sidecar, not the checkout name alone, identify what actually ran.
-  facts.executables = {desktop: digest(exe), sidecar: digest(sidecar)};
+  // A build tree need not be writable by the now-standard account.
+  mkdirSync(appDir);
+  const placedSidecar = join(appDir, 'why.exe');
+  copyFileSync(built, exe);
+  copyFileSync(sidecar, placedSidecar);
+  facts.executables = {desktop: digest(exe), sidecar: digest(placedSidecar)};
+  assert.deepEqual(facts.executables, {desktop: digest(built), sidecar: digest(sidecar)}, 'unchanged copies of the stock binaries');
   await stockWindow('save', async app => {
     await app.newRepo.make(repo);
     await app.newRepo.openInForge();
