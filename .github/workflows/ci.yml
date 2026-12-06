@@ -662,6 +662,26 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pwsh -NoProfile -File why/test/desktop/diagnose-stock-webview.ps1 -Exe $exe -Evidence (Join-Path $evidence 'rust-startup-probe') -Seconds 60 -StartupProbe (Join-Path $probe 'release/why-desktop.exe')
           exit $LASTEXITCODE
+      - name: Compare the same stock app under an OS-issued medium token
+        if: failure() && runner.os == 'Windows' && github.event.pull_request.number == 264 && steps.webview2.outcome == 'failure'
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          $evidence = Join-Path $env:RUNNER_TEMP 'why-webview2-evidence'
+          $probePath = Join-Path $evidence 'rust-startup-probe/rust-startup-probe.json'
+          if (!(Test-Path -LiteralPath $probePath)) { exit 0 }
+          $probe = Get-Content -LiteralPath $probePath -Raw | ConvertFrom-Json
+          if ($probe.desktopExitCode -ne '0xc0000409' -or $probe.rustStartup.panic.kind -ne 'tauri-webview2' -or
+              $probe.rustStartup.panic.hresult -ne '0x80010108') { exit 0 }
+          $ordinary = Get-Content -LiteralPath (Join-Path $evidence 'receipt.json') -Raw | ConvertFrom-Json
+          $exe = 'target/release/why-desktop.exe'
+          if ((Get-FileHash -LiteralPath $exe).Hash -ne $ordinary.executables.desktop -or
+              (Get-FileHash -LiteralPath 'target/release/why.exe').Hash -ne $ordinary.executables.sidecar) {
+            throw 'The comparison requires the original stock binaries.'
+          }
+          # A and B use the same app, same runtime and test, separate fresh profiles; no fallback to either token mode.
+          node why/test/desktop/webview2.ts $exe (Join-Path $evidence 'linked-medium-control') --linked-medium
+          exit $LASTEXITCODE
       - name: Keep the stock WebView2 receipt
         if: always() && (steps.webview2.outcome == 'success' || steps.webview2.outcome == 'failure')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

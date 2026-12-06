@@ -13,7 +13,12 @@ public sealed class StockWebViewProcess : IDisposable
     private const string Medium = "S-1-16-8192";
     private const string High = "S-1-16-12288";
     private const uint Query = 0x0008;
+    private const int TokenSessionId = 12;
+    private const int TokenElevationType = 18;
+    private const int TokenLinkedToken = 19;
     private const int TokenIntegrityLevel = 25;
+    private const int ElevationFull = 2;
+    private const int ElevationLimited = 3;
     private const uint SeGroupIntegrity = 0x0020;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -38,6 +43,9 @@ public sealed class StockWebViewProcess : IDisposable
     private static extern bool GetTokenInformation(SafeAccessTokenHandle token, int kind, IntPtr value, int len, out int size);
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool SetTokenInformation(SafeAccessTokenHandle token, int kind, IntPtr value, int len);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool DuplicateTokenEx(SafeAccessTokenHandle source, uint access, IntPtr attributes,
+        int impersonationLevel, int tokenType, out SafeAccessTokenHandle duplicate);
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool CreateRestrictedToken(SafeAccessTokenHandle source, uint flags, uint disableCount, [In] Label[] disabled,
         uint deleteCount, IntPtr deleted, uint restrictCount, IntPtr restricted, out SafeAccessTokenHandle token);
@@ -134,12 +142,68 @@ public sealed class StockWebViewProcess : IDisposable
         catch { token.Dispose(); throw; }
     }
 
+    private static IntPtr TokenScalar(SafeAccessTokenHandle token, int kind, bool pointer = false)
+    {
+        int length = pointer ? IntPtr.Size : sizeof(int);
+        IntPtr buffer = Marshal.AllocHGlobal(length);
+        try
+        {
+            int returned;
+            if (!GetTokenInformation(token, kind, buffer, length, out returned))
+                throw Failed("GetTokenInformation(" + kind + ")");
+            if (returned != length) throw new InvalidOperationException("Unexpected token information size.");
+            return pointer ? Marshal.ReadIntPtr(buffer) : new IntPtr(Marshal.ReadInt32(buffer));
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    // Comparison only: use the current hosted account's OS-issued, non-elevated half, or fail without fallback.
+    private static bool IsHosted()
+    {
+        return Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true" &&
+            Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") == "github-hosted";
+    }
+
+    private static void VerifyLinkedMedium(SafeAccessTokenHandle candidate, SafeAccessTokenHandle caller, int session)
+    {
+        if (TokenScalar(candidate, TokenElevationType).ToInt32() != ElevationLimited ||
+            TokenScalar(candidate, TokenSessionId).ToInt32() != session || session == 0 ||
+            Integrity(candidate) != Medium)
+            throw new InvalidOperationException("Expected an OS-issued limited medium token in the same interactive session.");
+        using (var child = new WindowsIdentity(candidate.DangerousGetHandle()))
+        using (var parent = new WindowsIdentity(caller.DangerousGetHandle()))
+        {
+            if (parent.User == null || !parent.User.Equals(child.User) ||
+                new WindowsPrincipal(child).IsInRole(WindowsBuiltInRole.Administrator))
+                throw new InvalidOperationException("Expected the same account without an active Administrators membership.");
+        }
+    }
+
+    private static SafeAccessTokenHandle LinkedMedium(SafeAccessTokenHandle caller, int session)
+    {
+        if (!IsHosted() || Integrity(caller) != High ||
+            TokenScalar(caller, TokenElevationType).ToInt32() != ElevationFull || session == 0)
+            throw new InvalidOperationException("No existing UAC split token on this interactive hosted runner.");
+        using (var linked = new SafeAccessTokenHandle(TokenScalar(caller, TokenLinkedToken, true)))
+        {
+            VerifyLinkedMedium(linked, caller, session);
+            SafeAccessTokenHandle primary;
+            const uint LaunchAccess = 0x0001 | 0x0002 | Query; // assign primary, duplicate, query
+            const int SecurityImpersonation = 2, TokenPrimary = 1;
+            if (!DuplicateTokenEx(linked, LaunchAccess, IntPtr.Zero, SecurityImpersonation, TokenPrimary, out primary))
+                throw Failed("DuplicateTokenEx(linked medium)");
+            return primary;
+        }
+    }
+
     private ProcessInfo info;
     private bool exited;
     public int Pid { get { return info.Pid; } }
     public string DesktopIntegrity { get; private set; }
 
-    public StockWebViewProcess(string executable, string directory)
+    public StockWebViewProcess(string executable, string directory) : this(executable, directory, false) { }
+
+    public StockWebViewProcess(string executable, string directory, bool linkedMedium)
     {
         using (var runner = Process.GetCurrentProcess())
         using (var query = Token(runner.Handle, Query))
@@ -149,7 +213,15 @@ public sealed class StockWebViewProcess : IDisposable
             // No extra handles or desktop ACLs. A suspended child cannot start WebView2 before we check its token.
             const uint CreateSuspended = 0x0004;
             string il = Integrity(query);
-            if (il == Medium)
+            if (linkedMedium)
+            using (var caller = Token(runner.Handle, Query | 0x0002))
+            using (var linked = LinkedMedium(caller, runner.SessionId))
+            {
+                if (!CreateProcessAsUserW(linked, executable, command,
+                    IntPtr.Zero, IntPtr.Zero, false, CreateSuspended, IntPtr.Zero, directory, ref startup, out info))
+                    throw Failed("CreateProcessAsUserW(linked medium)");
+            }
+            else if (il == Medium)
             {
                 if (!CreateProcessW(executable, command, IntPtr.Zero, IntPtr.Zero, false, CreateSuspended, IntPtr.Zero,
                     directory, ref startup, out info))
@@ -173,6 +245,10 @@ public sealed class StockWebViewProcess : IDisposable
                 DesktopIntegrity = Integrity(child);
                 if (DesktopIntegrity != Medium || new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
                     throw new InvalidOperationException("Stock desktop did not get a standard medium-integrity token: " + DesktopIntegrity);
+                if (linkedMedium)
+                using (var runner = Process.GetCurrentProcess())
+                using (var caller = Token(runner.Handle, Query | 0x0002))
+                    VerifyLinkedMedium(child, caller, runner.SessionId);
             }
         }
         catch { Dispose(); throw; }

@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Exe,
-    [Parameter(Mandatory)][string]$Facts
+    [Parameter(Mandatory)][string]$Facts,
+    [switch]$LinkedMedium
 )
 
 $ErrorActionPreference = 'Stop'
@@ -23,7 +24,14 @@ try {
     $receipt.runnerIntegrity = [StockWebViewProcess]::RunnerIntegrity()
     $receipt.desktopImage = $Exe
     $receipt.desktopStartingFileTimeUtc = [DateTime]::UtcNow.ToFileTimeUtc().ToString()
-    $desktop = [StockWebViewProcess]::new($Exe, (Get-Location).ProviderPath)
+    if ($LinkedMedium) {
+        $receipt.tokenComparison = 'requested-uac-linked-medium'
+        $desktop = [StockWebViewProcess]::new($Exe, (Get-Location).ProviderPath, $true)
+        # The constructor has verified the actual suspended child, not just the selected token.
+        $receipt.tokenComparison = 'verified-uac-linked-medium'
+    } else {
+        $desktop = [StockWebViewProcess]::new($Exe, (Get-Location).ProviderPath)
+    }
     $receipt.desktopIntegrity = $desktop.DesktopIntegrity
     $receipt.desktopPid = $desktop.Pid
     Save-Facts

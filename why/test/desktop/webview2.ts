@@ -12,7 +12,11 @@ import {App} from '../app/app.ts';
 import {connectWebView2, type CdpTrace} from './webview2-cdp.ts';
 
 if (process.platform !== 'win32' || arch() !== 'x64' || !/^amd64$/i.test(process.env.PROCESSOR_ARCHITEW6432 || process.env.PROCESSOR_ARCHITECTURE || '')) throw new Error('Requires actual Windows x64 and WebView2; no browser fallback');
-if (!process.argv[2]) throw new Error('usage: node why/test/desktop/webview2.ts PATH/why-desktop.exe [NEW-EVIDENCE-DIRECTORY]');
+if (!process.argv[2] || (process.argv[4] !== undefined && process.argv[4] !== '--linked-medium'))
+  throw new Error('usage: node why/test/desktop/webview2.ts PATH/why-desktop.exe [NEW-EVIDENCE-DIRECTORY] [--linked-medium]');
+const linkedMedium = process.argv[4] === '--linked-medium';
+if (linkedMedium && (process.env.GITHUB_ACTIONS !== 'true' || process.env.RUNNER_ENVIRONMENT !== 'github-hosted'))
+  throw new Error('The linked medium A/B control is for an isolated GitHub-hosted runner only');
 const built = resolve(process.argv[2]), sidecar = join(dirname(built), 'why.exe');
 const dir = mkdtempSync(join(tmpdir(), 'why-webview2-')), home = join(dir, 'home');
 const appDir = join(dir, 'app'), exe = join(appDir, basename(built));
@@ -28,9 +32,10 @@ const completed: string[] = [], hosts: unknown[] = [], failures = new Set<string
 const cdp: (CdpTrace & {launch: string; listeners?: unknown})[] = [];
 const facts: Record<string, unknown> = {passed: false, system: `Windows ${release()} ${arch()}`, checkout: process.env.GITHUB_SHA ?? null,
   repo, completed, hosts, cdp};
+if (linkedMedium) facts.diagnosticOnly = true;
 const done = (name: string) => { completed.push(name); console.log('PASS ' + name); };
 const digest = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
-type Launch = {runnerIntegrity?: string; desktopIntegrity?: string; desktopPid?: number; error?: string};
+type Launch = {runnerIntegrity?: string; desktopIntegrity?: string; desktopPid?: number; tokenComparison?: string; error?: string};
 function launchFacts(file: string): Launch | null {
   try { return JSON.parse(readFileSync(file, 'utf8')) as Launch; }
   catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null; throw err; }
@@ -45,7 +50,8 @@ async function stockWindow(name: string, check: (app: App) => Promise<void>) {
   const launch = join(evidence, name + '-launch.json');
   mkdirSync(profile);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(WHY_|WEBVIEW2_)/i.test(key)));
-  const child = spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', launcher, '-Exe', exe, '-Facts', launch], {cwd: dir, stdio: 'inherit', env: {...env,
+  const child = spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', launcher, '-Exe', exe, '-Facts', launch,
+    ...(linkedMedium ? ['-LinkedMedium'] : [])], {cwd: dir, stdio: 'inherit', env: {...env,
     WHY_HOME: home, WHY_REPOS: join(home, 'repos'), WHY_KEYRING: 'off', WHY_LANG: 'en',
     WEBVIEW2_USER_DATA_FOLDER: profile, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-address=127.0.0.1 --remote-debugging-port=0 --lang=en-US'}});
   let launchError: Error | undefined, closed = false, browser: Browser | undefined, page: Page | undefined;
@@ -72,6 +78,7 @@ async function stockWindow(name: string, check: (app: App) => Promise<void>) {
     }
     const started = launchFacts(launch);
     assert.equal(started?.desktopIntegrity, 'S-1-16-8192', 'stock process must run at medium integrity');
+    if (linkedMedium) assert.equal(started?.tokenComparison, 'verified-uac-linked-medium');
     const desktopPid = started?.desktopPid;
     assert.ok(Number.isSafeInteger(desktopPid) && desktopPid! > 0, 'own stock process PID');
     const window = () => browser!.contexts().flatMap(c => c.pages()).find(p => p.url().startsWith(origin + '/'));
