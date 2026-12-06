@@ -3,7 +3,7 @@
 // synchronous 1R1W SRAM ports. It never evaluates an instruction.
 module cozaic_sim;
   localparam WORDS=76*65536/8;
-  localparam OPS=162709, META=5110;
+  localparam OPS=129198, META=5110;
   reg clock=0, clear=1, start=0;
   always #5 clock=~clock;
   reg [31:0] argument=0;

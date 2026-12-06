@@ -211,6 +211,8 @@ class RegisterMachine:
             fn = self.fns[frame.function]
             code, regs = fn["code"], frame.regs
             if frame.ip == len(code):
+                if trace is not None:
+                    trace.write("00000000\n")  # Synthesized return record.
                 kind = self.types[fn["type"]]["results"]
                 result = regs[len(fn["locals"])] if kind else None
                 frames.pop()
@@ -322,17 +324,27 @@ def digest(b):
 
 
 def main():
-    import sys
-    mod, elf, result = sys.argv[1:]
-    mod = load(mod)
+    import argparse
+    from contextlib import nullcontext
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("module", type=Path)
+    parser.add_argument("elf", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--trace", type=Path)
+    args = parser.parse_args()
+    mod = load(args.module)
     vm = RegisterMachine(mod)
-    binary = Path(elf).read_bytes()
-    start = vm.invoke("sods_alloc", [len(binary)])
-    vm.memory[start:start+len(binary)] = binary
-    assert vm.invoke("sods_translate", [start,len(binary)]) == 0
-    ptr,length = vm.invoke("sods_output_ptr"),vm.invoke("sods_output_len")
+    binary = args.elf.read_bytes()
+    trace_file = args.trace.open("w", encoding="ascii") if args.trace else nullcontext()
+    with trace_file as trace:
+        start = vm.invoke("sods_alloc", [len(binary)], trace=trace)
+        vm.memory[start:start+len(binary)] = binary
+        assert vm.invoke("sods_translate", [start,len(binary)], trace=trace) == 0
+        ptr = vm.invoke("sods_output_ptr", trace=trace)
+        length = vm.invoke("sods_output_len", trace=trace)
     output = bytes(vm.memory[ptr:ptr+length])
-    Path(result).write_bytes(output)
+    args.output.write_bytes(output)
     print(json.dumps({"start":start,"ptr":ptr,"n":length,
       "wasm":digest(output),"memory":digest(vm.memory),
       "max_frames":vm.max_active_frames,"max_slots":vm.max_allocated_registers,

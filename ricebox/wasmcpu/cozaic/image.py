@@ -8,8 +8,9 @@ from frontend import load, NUMERIC, MEM
 # The same frame-layout pass serves both standalone image builders.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from frame_init import layout
+from frame_copies import ELIDED_COPY, lower_functions
 
-ELIDED = {"block", "loop", "end", "drop"}
+ELIDED = {"block", "loop", "end", "drop", ELIDED_COPY}
 OP = {m[0]: op for op, m in NUMERIC.items()} | {m[0]: op for op, m in MEM.items()} | {
     "unreachable": 0, "nop": 1, "if": 4, "else": 5, "br": 12, "br_if": 13,
     "br_table": 14, "return": 15, "call": 16, "select": 27,
@@ -51,7 +52,7 @@ def build(mod):
     if mod["memories"] != [{"min":76,"max":None}] or mod["globals"] != [
         {"type":"i32","mutable":True,"value":262144}]:
         raise ValueError("static resources differ from the sealed image")
-    funcs = mod["functions"]
+    funcs, elided_copies = lower_functions(mod)
     plans = [layout(f["code"], len(mod["types"][f["type"]]["params"]), len(f["locals"]))
              for f in funcs]
     pc, addresses = 0, []
@@ -112,7 +113,7 @@ def build(mod):
     for seg in mod["data"]:
         raw = bytes.fromhex(seg["hex"])
         data[seg["offset"]:seg["offset"]+len(raw)] = raw
-    return code, meta, exports, offsets, data
+    return code, meta, exports, offsets, data, elided_copies
 
 
 def hexwrite(path, values, digits):
@@ -124,11 +125,12 @@ def hexwrite(path, values, digits):
 def write_image(wasm, source, output):
     output = Path(output)
     output.mkdir(parents=True,exist_ok=True)
-    code, meta, exports, offsets, data = build(load(wasm))
+    code, meta, exports, offsets, data, elided_copies = build(load(wasm))
     hexwrite(output/"ops.hex",code,28)
     hexwrite(output/"meta.hex",meta,26)
     hexwrite(output/"entries.hex",exports,26)
     hexwrite(output/"offsets.hex",offsets,8)
+    hexwrite(output/"elided-copies.hex",sorted(elided_copies),8)
     hexwrite(output/"memory.hex",(x[0] for x in struct.iter_unpack("<Q",data)),16)
     raw = Path(source).read_bytes()
     hexwrite(output/"source.hex",raw,2)

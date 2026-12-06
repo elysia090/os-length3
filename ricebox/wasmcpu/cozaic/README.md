@@ -43,7 +43,8 @@ generated object, not an input to the Wasm machine.
    data segment into a zero-filled 76-page memory, removes structural
    no-ops, and emits fixed-width immutable program and cold metadata ROMs
    with explicit call/branch metadata. The [shared frame pass](../frame-init.md)
-   only zeros locals that may be read before their first write. This image uses zero nonempty branch
+   only zeros locals that may be read before their first write. It also
+   [forwards bounded copies](../copy-forwarding.md). This image uses zero nonempty branch
    moves; the backend rejects other such moves. Out-of-profile opcodes
    that occur only in dormant code are explicit unsupported exits if reached;
    there is **no fallback**. The host reference also independently validates
@@ -72,9 +73,9 @@ generated object, not an input to the Wasm machine.
 
 ## What was measured
 
-For the checked-in 87-byte C input, `compiler_run` takes 54,529 simulated
-clocks from after launch (55,285 when zeroing every local), with the same
-16,525 executed source instruction offsets
+For the checked-in 87-byte C input, `compiler_run` takes 43,096 simulated
+clocks from after launch (55,285 before shortening frame initialization and
+forwarding copies), with 16,525 original source instruction offsets
 (excluding elided structural instructions and drop), 91 nested calls and
 at most 11 live frames including the entry frame. The independent fixed-slot
 model reports 268 active-frame slots at peak, not a liveness lower bound.
@@ -83,7 +84,7 @@ Including the 6-clock input and output ABI queries, the test records:
 | Storage pool | Read requests | Write requests |
 | --- | ---: | ---: |
 | 64-bit linear-memory beats, with lane enables | 1,692 | 1,384 |
-| Private frame registers | 16,799 | 14,145 |
+| Private frame registers | 12,988 | 10,334 |
 | Call-return contexts | 91 | 91 |
 
 The independent engine saw 1,194 scalar loads, 872 scalar stores, 4 copies
@@ -96,15 +97,15 @@ arbitrary Wasm instruction per clock.
   `59b40ce3dc3b56d3f4ccef4a583ed986457d2e651cefc66d6c6534671e138446`.
 * 880-byte ELF SHA256:
   `82c256f5c9a709856a44529af366b2e3d344f30373fe3007db5f95d34cf5fbbe`.
-* All 16,525 nonstructural Wasm instruction offsets are identical to the
-  independent model. Independent x86-64 link and execution returns 37.
+* The RTL PC trace retains exactly 12,714 of the independent model's
+  16,525 nonstructural instructions, omitting only 3,811 proved-redundant
+  `local.get` copies. Independent x86-64 link and execution returns 37.
 
 This is simulation, not board timing, a full Wasm feature claim, or a Sods/Linux
-boot. Read-only ROM comprises 162,709 × 112-bit instruction entries plus
+boot. Read-only ROM comprises 129,198 × 112-bit instruction entries plus
 5,110 × 104-bit cold metadata entries; these transparent but uncompressed
 images are not area estimates. Linear memory is already 76 pages before
 these ROMs or local storage. DDR timing, core replication, dynamic imports,
 memory growth, division outside the exercised profile, and a general complete
-validation proof are not established here. The next optimization is to remove
-proven redundant slot moves and identify real loop hot regions before changing
-the RAM ports or widening execution.
+validation proof are not established here. The next optimization is to identify
+real loop hot regions before changing RAM ports or widening execution.

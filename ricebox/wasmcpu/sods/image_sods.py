@@ -7,9 +7,10 @@ from frontend_sods import load, NUMERIC, MEM
 # The same frame-layout pass serves both standalone image builders.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from frame_init import layout
+from frame_copies import ELIDED_COPY, lower_functions
 
 PIN = "fb0209df4ab379d143fe25c29ef1c46700d7aaa6e4603ad9345ea989cc7b01f4"
-ELIDED = {"block", "loop", "end", "drop"}
+ELIDED = {"block", "loop", "end", "drop", ELIDED_COPY}
 OP = {m[0]: op for op, m in NUMERIC.items() if isinstance(op,int) and op < 256} | {
     m[0]: op for op, m in MEM.items()
 } | {"unreachable":0,"nop":1,"if":4,"else":5,"br":12,"br_if":13,"br_table":14,
@@ -44,7 +45,8 @@ def image(m):
     assert m["sha256"]==PIN
     assert m["memories"]==[{"min":22,"max":None}]
     assert len(m["globals"])==1 and m["globals"][0]["value"]==1048576
-    fs=m["functions"]; types=m["types"]
+    fs, elided_copies = lower_functions(m)
+    types = m["types"]
     plans = [layout(f["code"], len(types[f["type"]]["params"]), len(f["locals"]))
              for f in fs]
     sig=[types.index(t) for t in types]
@@ -98,18 +100,19 @@ def image(m):
     mem=bytearray(32*65536)
     for a in m["data"]:
         raw=bytes.fromhex(a["hex"]); off=a["offset"];mem[off:off+len(raw)]=raw
-    return code,meta,offsets,ftable,exports,mem
+    return code,meta,offsets,ftable,exports,mem,elided_copies
 
 def hexfile(path,value,digits):
     with path.open('w') as f:
         for v in value:f.write(f'{v:0{digits}x}\n')
 
 def main(wasm,elf,out):
-    code,meta,offsets,ftable,exports,mem=image(load(wasm))
+    code,meta,offsets,ftable,exports,mem,elided_copies=image(load(wasm))
     inp=Path(elf).read_bytes()
     out=Path(out);out.mkdir(parents=True,exist_ok=True)
     for name,data,n in [
-        ("op",code,30),("meta",meta,44),("offsets",offsets,8),("table",ftable,13),("entries",exports,10),
+        ("op",code,30),("meta",meta,44),("offsets",offsets,8),("table",ftable,13),
+        ("elided-copies",sorted(elided_copies),8),("entries",exports,10),
         ("initial",(x[0] for x in struct.iter_unpack("<Q",mem)),16),("elf",inp,2),
         ("count",[len(code),len(meta),len(inp)],8)]:
         hexfile(out/(name+".hex"),data,n)

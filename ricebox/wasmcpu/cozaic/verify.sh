@@ -9,7 +9,8 @@ root=$(pwd)
 build=$(mktemp -d "${TMPDIR:-/tmp}/ricebox-cozaic.XXXXXXXX")
 trap 'rm -rf "$build"' EXIT
 (cd proof && lean -DwarningAsError=true -q Window.lean &&
- lean -DwarningAsError=true -q ../../proof/FrameInit.lean)
+ lean -DwarningAsError=true -q ../../proof/FrameInit.lean &&
+ lean -DwarningAsError=true -q ../../proof/CopyWindow.lean)
 node profile-reference.mjs "$wasm" witness.c > "$build/wasm-reference.json"
 python3 -B image.py "$wasm" witness.c "$build/image"
 # The simulator receives only the instruction, metadata and initial data ROMs.
@@ -19,7 +20,8 @@ iverilog -g2012 -s cozaic_sim -o "$build/core.vvp" "$build/core.v" sim/cozaic.sv
 vvp "$build/core.vvp" "+image=$build/image" "+out=$build"
 # Reference PC trace and software-computed ELF never enter the simulator.
 python3 -B model.py "$wasm" witness.c "$build/model" > "$build/model.log"
-cmp "$build/rtl-pc.hex" "$build/model/pc.hex"
+python3 -B ../trace_projection.py "$wasm" "$build/image/elided-copies.hex" \
+  "$build/model/pc.hex" "$build/rtl-pc.hex"
 cmp "$build/rtl-witness.o" "$build/model/witness.o"
 python3 -B - "$build" <<'PY'
 from hashlib import sha256

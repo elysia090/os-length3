@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cstdint>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -42,7 +43,16 @@ int main(int argc,char **argv) {
     if(data.size()!=32*8192||tbl.size()!=583||entries.size()!=4||code.size()!=loc.size())
       throw std::runtime_error("inconsistent immutable image");
     Vwasmcpu_sods dut;
-    std::array<uint64_t,4096> registers{};
+    std::array<uint64_t,4096> registers;
+    // Private frame SRAM need not be initialized on power-on.
+    uint64_t state = UINT64_C(0x73829d041f4a0462);
+    for (auto &reg : registers) {
+      state ^= state << 13; state ^= state >> 7; state ^= state << 17;
+      reg = state;
+    }
+    std::ofstream trace(out+"/rtl-pc.hex");
+    if (!trace) throw std::runtime_error("open PC trace");
+    trace << std::hex << std::setfill('0');
     std::array<uint64_t,32> ctx{};
     uint64_t count=0, r=0,w=0,fr=0,fw=0,cr=0,cw=0,ops=0,ind=0,grow=0;
     uint32_t max_depth=0;
@@ -57,6 +67,7 @@ int main(int argc,char **argv) {
       dut.eval();
       if(dut.retire_trace) {
         ops++;
+        trace << std::setw(8) << loc[dut.pc][0] << '\n';
         uint32_t op=(code[dut.pc][3]>>10)&255;
         ind+=op==0x11;grow+=op==0x40;
       }
@@ -114,7 +125,8 @@ int main(int argc,char **argv) {
       char byte=char(data[j/8]>>(8*(j%8)));
       snapshot.put(byte);if(pos<=j&&j<pos+length)output.put(byte);
     }
-    if(!output||!snapshot)throw std::runtime_error("output write");
+    trace.close();
+    if(!output||!snapshot||!trace)throw std::runtime_error("output write");
     std::cout<<"cycles="<<count<<" ops="<<ops<<" typed indirect="<<ind<<" grow="<<grow
       <<" max frames="<<max_depth+1<<"\n"<<"data="<<r<<"/"<<w<<" locals="<<fr<<"/"<<fw
       <<" contexts="<<cr<<"/"<<cw<<"\n";

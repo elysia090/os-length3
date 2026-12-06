@@ -39,9 +39,11 @@ trap, read-before-write and unsupported join-move checks.
 
 The [Cozaic](cozaic/README.md) and [Sods](sods/README.md) offline witnesses
 check the pinned original Wasm inputs against independent executions.
-For the comparison, run those same commands at the baseline
+The table isolates zero initialization, before
+[copy forwarding](copy-forwarding.md) was applied. Run the same commands
+at the baseline
 [`f023f865`](https://github.com/elysia090/os-length3/commit/f023f865b827df80229329344d2532524b02decd)
-and at this revision with the same binaries. Use simulated clocks, not
+and with the zero-initialization pass alone, using the same binaries. Use simulated clocks, not
 host runtime or a board Fmax estimate:
 
 | Witness | Clocks before → after | Private frame writes before → after |

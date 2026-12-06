@@ -8,7 +8,8 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/ricebox-sods.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 (cd proof && lean -DwarningAsError=true -q Boundaries.lean &&
- lean -DwarningAsError=true -q ../../proof/FrameInit.lean)
+ lean -DwarningAsError=true -q ../../proof/FrameInit.lean &&
+ lean -DwarningAsError=true -q ../../proof/CopyWindow.lean)
 python3 -B - "$wasm" "$work" <<'PY'
 from hashlib import sha256
 from pathlib import Path
@@ -31,7 +32,10 @@ verilator --cc --exe --build -j "${JOBS:-2}" -Wno-fatal --top-module wasmcpu_sod
 "$work/obj/Vwasmcpu_sods" "$work/image" "$work"
 
 node translate.mjs "$wasm" "$work/exit.elf" "$work/reference.wasm" > "$work/reference.json"
-python3 -B model_sods.py "$wasm" "$work/exit.elf" "$work/model.wasm" > "$work/model.json"
+python3 -B model_sods.py "$wasm" "$work/exit.elf" "$work/model.wasm" \
+  --trace "$work/model-pc.hex" > "$work/model.json"
+python3 -B ../trace_projection.py "$wasm" "$work/image/elided-copies.hex" \
+  "$work/model-pc.hex" "$work/rtl-pc.hex"
 cmp "$work/rtl-output.wasm" "$work/reference.wasm"
 cmp "$work/rtl-output.wasm" "$work/model.wasm"
 python3 -B - "$work" <<'PY'
