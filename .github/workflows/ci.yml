@@ -668,11 +668,23 @@ jobs:
         shell: pwsh
         run: |
           $evidence = Join-Path $env:RUNNER_TEMP 'why-webview2-evidence'
+          function Write-Disposition([string]$Status) {
+            $record = ConvertTo-Json -Compress -InputObject @{ diagnosticOnly = $true; status = $Status }
+            [void][IO.Directory]::CreateDirectory($evidence)
+            [IO.File]::WriteAllText((Join-Path $evidence 'linked-medium-disposition.json'), $record)
+            Write-Output "Linked Medium comparison: $Status"
+          }
           $probePath = Join-Path $evidence 'rust-startup-probe/rust-startup-probe.json'
-          if (!(Test-Path -LiteralPath $probePath)) { exit 0 }
+          if (!(Test-Path -LiteralPath $probePath)) {
+            Write-Disposition 'skipped-no-startup-probe'
+            exit 0
+          }
           $probe = Get-Content -LiteralPath $probePath -Raw | ConvertFrom-Json
           if ($probe.desktopExitCode -ne '0xc0000409' -or $probe.rustStartup.panic.kind -ne 'tauri-webview2' -or
-              $probe.rustStartup.panic.hresult -ne '0x80010108') { exit 0 }
+              @('0x80010108', '0x800700aa') -notcontains $probe.rustStartup.panic.hresult) {
+            Write-Disposition 'skipped-unmatched-startup-failure'
+            exit 0
+          }
           $ordinary = Get-Content -LiteralPath (Join-Path $evidence 'receipt.json') -Raw | ConvertFrom-Json
           $exe = 'target/release/why-desktop.exe'
           if ((Get-FileHash -LiteralPath $exe).Hash -ne $ordinary.executables.desktop -or
@@ -680,8 +692,24 @@ jobs:
             throw 'The comparison requires the original stock binaries.'
           }
           # A and B use the same app, same runtime and test, separate fresh profiles; no fallback to either token mode.
-          node why/test/desktop/webview2.ts $exe (Join-Path $evidence 'linked-medium-control') --linked-medium
-          exit $LASTEXITCODE
+          $control = Join-Path $evidence 'linked-medium-control'
+          Write-Disposition 'started-awaiting-stock-receipt'
+          try {
+            node why/test/desktop/webview2.ts $exe $control --linked-medium
+          } finally {
+            $code = $LASTEXITCODE
+            $launch = Join-Path $control 'save-launch.json'
+            $token = if (Test-Path -LiteralPath $launch) {
+              (Get-Content -LiteralPath $launch -Raw | ConvertFrom-Json).tokenComparison
+            }
+            $status = switch ([string]$token) {
+              'requested-uac-linked-medium' { 'unavailable-no-verified-os-medium-child' }
+              'verified-uac-linked-medium' { if ($code -eq 0) { 'ui-passed' } else { 'ui-failed' } }
+              default { 'failed-before-token-check' }
+            }
+            Write-Disposition $status
+          }
+          exit $code
       - name: Keep the stock WebView2 receipt
         if: always() && (steps.webview2.outcome == 'success' || steps.webview2.outcome == 'failure')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
