@@ -639,6 +639,29 @@ jobs:
           # The debugger starts a separate, disposable process. It does not satisfy the ordinary UI gate.
           pwsh -NoProfile -File why/test/desktop/diagnose-stock-webview.ps1 -Exe $exe -Evidence (Join-Path $evidence 'cdb-diagnostic') -Seconds 60
           exit $LASTEXITCODE
+      - name: Probe Rust startup in a separate diagnostic executable
+        if: failure() && runner.os == 'Windows' && github.event.pull_request.number == 264 && steps.webview2.outcome == 'failure'
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          $evidence = Join-Path $env:RUNNER_TEMP 'why-webview2-evidence'
+          $cdbPath = Join-Path $evidence 'cdb-diagnostic/stock-fail-fast.json'
+          if (!(Test-Path -LiteralPath $cdbPath)) { exit 0 }
+          $cdb = Get-Content -LiteralPath $cdbPath -Raw | ConvertFrom-Json
+          if ($cdb.desktopExitCode -ne '0xc0000409' -or !$cdb.failFast.complete -or
+              $cdb.failFast.code -ne '0xc0000409' -or $cdb.failFast.subcode -notmatch '^0x0*7$') { exit 0 }
+          $exe = 'target/release/why-desktop.exe'
+          $sidecar = 'target/release/why.exe'
+          if ((Get-FileHash -LiteralPath $exe).Hash -ne $cdb.desktopSha256 -or
+              (Get-FileHash -LiteralPath $sidecar).Hash -ne $cdb.sidecarSha256) { throw 'The stock build changed during diagnostics.' }
+          $probe = Join-Path $env:RUNNER_TEMP 'why-rust-startup-target'
+          if (Test-Path -LiteralPath $probe) { throw 'Expected a fresh diagnostics target directory.' }
+          # Use the assets already built for stock and exactly its production protocol; do not overwrite the stock binary.
+          $env:TAURI_CONFIG = '{"build": {"beforeBuildCommand": "npx vite build --config why/app/vite.config.ts"}, "bundle": {"externalBin": ["binaries/why"]}}'
+          cargo build --locked --release -p why-desktop --features tauri/custom-protocol,diagnostic-startup-receipt --target-dir $probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh -NoProfile -File why/test/desktop/diagnose-stock-webview.ps1 -Exe $exe -Evidence (Join-Path $evidence 'rust-startup-probe') -Seconds 60 -StartupProbe (Join-Path $probe 'release/why-desktop.exe')
+          exit $LASTEXITCODE
       - name: Keep the stock WebView2 receipt
         if: always() && (steps.webview2.outcome == 'success' || steps.webview2.outcome == 'failure')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

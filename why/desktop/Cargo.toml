@@ -5,6 +5,10 @@ description = "why* native work shell"
 edition = "2021"
 publish = false
 
+[features]
+# Separate Windows probe only; omit from the normal app and its UI qualification.
+diagnostic-startup-receipt = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][string]$Exe,
     [Parameter(Mandatory)][string]$Evidence,
-    [ValidateRange(1,120)][int]$Seconds = 75
+    [ValidateRange(1,120)][int]$Seconds = 75,
+    [string]$StartupProbe
 )
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
@@ -32,8 +33,25 @@ function Read-FailFast([string]$Log) {
     return $exception
 }
 
+function Read-RustStartup([string]$Log, [int]$DesktopPid) {
+    $startup = [ordered]@{ armed = $false; panic = $null }
+    if (-not (Test-Path -LiteralPath $Log -PathType Leaf)) { return $startup }
+    if ((Get-Item -LiteralPath $Log).Length -gt 512) { throw 'Oversize Rust startup probe receipt.' }
+    $lines = [IO.File]::ReadAllLines($Log)
+    if ($lines.Length -lt 1 -or $lines.Length -gt 2 -or $lines[0] -cne ("armed{0}{1}" -f [char]9, $DesktopPid)) {
+        throw 'Invalid Rust startup probe PID or receipt shape.'
+    }
+    $startup.armed = $true
+    if ($lines.Length -eq 2) {
+        $fields = '^panic\t(rust-panic|tauri-webview2|tauri-create-webview|tauri-create-window|tauri-ready-setup|builder-runtime|builder-plugin|builder-io|builder-other)\t(-|why/desktop/src/main\.rs|(?:(?:tauri-2\.12\.7|tauri-runtime-2\.12\.4|tauri-runtime-wry-2\.12\.5|wry-0\.57\.1|tao-0\.37\.2)/src|library/(?:std|core)/src)/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+\.rs)\t([0-9]{1,9})\t([0-9]{1,9})\t(-|0x[0-9a-f]{8})$'
+        if ($lines[1] -cnotmatch $fields) { throw 'Invalid Rust startup probe record.' }
+        $startup.panic = [ordered]@{ kind = $Matches[1]; source = $Matches[2]; line = [int]$Matches[3]; column = [int]$Matches[4]; hresult = $Matches[5] }
+    }
+    return $startup
+}
+
 $receipt = [ordered]@{ diagnosticOnly = $true; checkout = $env:GITHUB_SHA }
-$desktop = $stock = $debugger = $log = $null
+$desktop = $stock = $debugger = $log = $rustLog = $null
 $code = 1
 try {
     $cdb = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Debuggers\x64\cdb.exe'
@@ -42,6 +60,15 @@ try {
     $exePath = (Resolve-Path -LiteralPath $Exe).ProviderPath
     if ((Split-Path -Leaf $exePath) -ine 'why-desktop.exe') { throw 'Expected the stock why-desktop.exe.' }
     $sidecar = Join-Path (Split-Path -Parent $exePath) 'why.exe'
+    if ($StartupProbe) {
+        $receipt.probeOnly = $true
+        $receipt.ordinaryDesktopSha256 = (Get-FileHash -LiteralPath $exePath).Hash
+        $exePath = (Resolve-Path -LiteralPath $StartupProbe).ProviderPath
+        if ((Split-Path -Leaf $exePath) -ine 'why-desktop.exe' -or
+            (Get-FileHash -LiteralPath $exePath).Hash -eq $receipt.ordinaryDesktopSha256) {
+            throw 'Expected a separate diagnostic why-desktop.exe, not the ordinary stock build.'
+        }
+    }
     $scratch = & node -e "process.stdout.write(require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'why-webview2-')))"
     if ($LASTEXITCODE -ne 0 -or -not $scratch) { throw 'Could not create the smoke test scratch directory.' }
     $programs = [IO.Directory]::CreateDirectory((Join-Path $scratch 'app')).FullName
@@ -64,6 +91,10 @@ try {
     $env:WHY_LANG = 'en'
     $env:WEBVIEW2_USER_DATA_FOLDER = [IO.Directory]::CreateDirectory((Join-Path $scratch 'save')).FullName
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-address=127.0.0.1 --remote-debugging-port=0 --lang=en-US'
+    if ($StartupProbe) {
+        $rustLog = Join-Path $scratch 'rust-startup-private.txt'
+        $env:WHY_STARTUP_RECEIPT = $rustLog
+    }
 
     $commands = Join-Path $scratch 'cdb-start.txt'
     $log = Join-Path $scratch 'cdb-private.log'
@@ -104,9 +135,14 @@ g
     if ($desktop) { $desktop.Dispose() }
     if ($stock) { $stock.Dispose() }
     if ($log) { $receipt.failFast = Read-FailFast $log }
+    if ($rustLog -and $receipt.desktopPid) {
+        try { $receipt.rustStartup = Read-RustStartup $rustLog $receipt.desktopPid }
+        catch { $receipt.rustStartup = @{ error = 'Invalid or unreadable Rust startup probe receipt.' } }
+    }
     # The debugger's private output is never printed or kept in the CI artifact.
     $json = $receipt | ConvertTo-Json -Depth 4
-    [IO.File]::WriteAllText((Join-Path $evidencePath 'stock-fail-fast.json'), $json)
+    $name = if ($StartupProbe) { 'rust-startup-probe.json' } else { 'stock-fail-fast.json' }
+    [IO.File]::WriteAllText((Join-Path $evidencePath $name), $json)
     Write-Output $json
 }
 exit $code
