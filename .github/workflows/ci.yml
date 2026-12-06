@@ -607,6 +607,22 @@ jobs:
           "target/release/why$ext" root check
           npx tauri build --bundles "$BUNDLES" --config '{"build": {"beforeBuildCommand": "npx vite build --config why/app/vite.config.ts"}, "bundle": {"externalBin": ["binaries/why"]}}'
 
+      # Qualify the existing archive route before #264 considers changing it.
+      - name: Run the stock translated Windows app
+        if: runner.os == 'Windows' && github.event_name == 'pull_request' && github.event.pull_request.number == 264
+        id: webview2
+        timeout-minutes: 12
+        shell: pwsh
+        run: node why/test/desktop/webview2.ts target/release/why-desktop.exe "$env:RUNNER_TEMP/why-webview2-evidence"
+      - name: Keep the stock WebView2 receipt
+        if: always() && (steps.webview2.outcome == 'success' || steps.webview2.outcome == 'failure')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: why-webview2-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/why-webview2-evidence
+          if-no-files-found: error
+          retention-days: 14
+
   # The .deb's AppArmor profile (why/desktop/deb) on stock Ubuntu 24.04: /usr/bin/muk, beside /usr/bin/why, can make
   # user namespaces after postinst installs it, and cannot after postrm removes it.
   apparmor:
