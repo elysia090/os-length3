@@ -619,6 +619,26 @@ jobs:
         timeout-minutes: 1
         shell: pwsh
         run: .\why\test\desktop\stock-webview-crash.ps1 "$env:RUNNER_TEMP/why-webview2-evidence"
+      - name: Diagnose stock Windows fail-fast (second isolated session)
+        if: failure() && runner.os == 'Windows' && github.event.pull_request.number == 264 && steps.webview2.outcome == 'failure'
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $evidence = Join-Path $env:RUNNER_TEMP 'why-webview2-evidence'
+          $launch = Join-Path $evidence 'save-launch.json'
+          if (!(Test-Path -LiteralPath $launch) -or (Get-Content -LiteralPath $launch -Raw | ConvertFrom-Json).desktopExitCode -ne '0xc0000409') {
+            Write-Output 'The ordinary stock launch did not record this fail-fast; no debugger session.'
+            exit 0
+          }
+          $ordinary = Get-Content -LiteralPath (Join-Path $evidence 'receipt.json') -Raw | ConvertFrom-Json
+          $exe = 'target/release/why-desktop.exe'
+          if ((Get-FileHash -LiteralPath $exe).Hash -ne $ordinary.executables.desktop -or
+              (Get-FileHash -LiteralPath 'target/release/why.exe').Hash -ne $ordinary.executables.sidecar) {
+            throw 'The diagnostic binaries must be identical to the ordinary stock launch.'
+          }
+          # The debugger starts a separate, disposable process. It does not satisfy the ordinary UI gate.
+          pwsh -NoProfile -File why/test/desktop/diagnose-stock-webview.ps1 -Exe $exe -Evidence (Join-Path $evidence 'cdb-diagnostic') -Seconds 60
+          exit $LASTEXITCODE
       - name: Keep the stock WebView2 receipt
         if: always() && (steps.webview2.outcome == 'success' || steps.webview2.outcome == 'failure')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
