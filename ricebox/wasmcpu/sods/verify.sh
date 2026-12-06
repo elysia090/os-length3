@@ -7,7 +7,8 @@ root=$(pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/ricebox-sods.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-(cd proof && lean -DwarningAsError=true -q Boundaries.lean)
+(cd proof && lean -DwarningAsError=true -q Boundaries.lean &&
+ lean -DwarningAsError=true -q ../../proof/FrameInit.lean)
 python3 -B - "$wasm" "$work" <<'PY'
 from hashlib import sha256
 from pathlib import Path

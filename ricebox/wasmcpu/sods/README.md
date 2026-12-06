@@ -62,6 +62,7 @@ No generated HDL, translated answers, or test traces are inputs to RTL.
   the actual unsigned index, null descriptor and canonical matching
   signature. Its registers and branch outcomes are not provided by the
   host. On this pin all 26,491 branch arms have no nontrivial slot moves.
+  The [shared frame pass](../frame-init.md) prunes unobservable zero stores.
   Unsupported instructions on an actual path fail explicitly, including
   floating-point arithmetic; the chosen input has no executed FP.
 * `rtl/` implements actual direct and typed indirect calls, the integer
@@ -90,12 +91,13 @@ No generated HDL, translated answers, or test traces are inputs to RTL.
 
 ## Receipt
 
-`sods_translate` takes 13,640,316 simulated cycles, ABI calls together
-take 13,643,850 total cycles including reset/entry, max 23 live frames.
+`sods_translate` takes 13,283,128 simulated cycles (13,640,316 when
+zeroing every local). ABI calls together take 13,286,615 cycles including
+reset/entry, with at most 23 live frames.
 3,949,468 decoded execution records retire (includes synthetic return
 records, excludes zero-effect structural operations). 11,964 dynamic
 indirect calls and two grows. Data bus R/W 434,663/345,419, separate
-register RAM 4,262,360/3,711,841, return-context RAM 73,485/73,485.
+register RAM 4,262,360/3,354,606, return-context RAM 73,485/73,485.
 
 * Translated Wasm: 3,280 bytes, SHA256
   `bc927b42e203c565f489e129e1058998634a24980b9003bcd84c4359b6e297ed`.

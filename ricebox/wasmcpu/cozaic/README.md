@@ -42,7 +42,8 @@ generated object, not an input to the Wasm machine.
 2. [image.py](image.py) accepts this one source SHA, instantiates the active
    data segment into a zero-filled 76-page memory, removes structural
    no-ops, and emits fixed-width immutable program and cold metadata ROMs
-   with explicit call/branch metadata. This image uses zero nonempty branch
+   with explicit call/branch metadata. The [shared frame pass](../frame-init.md)
+   only zeros locals that may be read before their first write. This image uses zero nonempty branch
    moves; the backend rejects other such moves. Out-of-profile opcodes
    that occur only in dormant code are explicit unsupported exits if reached;
    there is **no fallback**. The host reference also independently validates
@@ -71,8 +72,9 @@ generated object, not an input to the Wasm machine.
 
 ## What was measured
 
-For the checked-in 87-byte C input, `compiler_run` takes 55,285 simulated
-clocks from after launch, with 16,525 executed source instruction offsets
+For the checked-in 87-byte C input, `compiler_run` takes 54,529 simulated
+clocks from after launch (55,285 when zeroing every local), with the same
+16,525 executed source instruction offsets
 (excluding elided structural instructions and drop), 91 nested calls and
 at most 11 live frames including the entry frame. The independent fixed-slot
 model reports 268 active-frame slots at peak, not a liveness lower bound.
@@ -81,7 +83,7 @@ Including the 6-clock input and output ABI queries, the test records:
 | Storage pool | Read requests | Write requests |
 | --- | ---: | ---: |
 | 64-bit linear-memory beats, with lane enables | 1,692 | 1,384 |
-| Private frame registers | 16,799 | 14,901 |
+| Private frame registers | 16,799 | 14,145 |
 | Call-return contexts | 91 | 91 |
 
 The independent engine saw 1,194 scalar loads, 872 scalar stores, 4 copies

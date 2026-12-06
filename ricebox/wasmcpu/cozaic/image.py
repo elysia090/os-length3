@@ -5,6 +5,10 @@ import sys
 from pathlib import Path
 from frontend import load, NUMERIC, MEM
 
+# The same frame-layout pass serves both standalone image builders.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from frame_init import layout
+
 ELIDED = {"block", "loop", "end", "drop"}
 OP = {m[0]: op for op, m in NUMERIC.items()} | {m[0]: op for op, m in MEM.items()} | {
     "unreachable": 0, "nop": 1, "if": 4, "else": 5, "br": 12, "br_if": 13,
@@ -36,8 +40,8 @@ def instruction(op, src, dst, ext=0, imm=0):
                    (s[0],7), (dst[0] if dst else 0,7), (len(src),2), (op,8)])
 
 
-def metadata(entry, nargs, nlocals, frame, bindings):
-    return packed([(entry,20),(nargs,4),(nlocals,7),(frame,7)] +
+def metadata(entry, nargs, zero_end, frame, bindings):
+    return packed([(entry,20),(nargs,4),(zero_end,7),(frame,7)] +
                   [(j,7) for j in bindings])
 
 
@@ -48,6 +52,8 @@ def build(mod):
         {"type":"i32","mutable":True,"value":262144}]:
         raise ValueError("static resources differ from the sealed image")
     funcs = mod["functions"]
+    plans = [layout(f["code"], len(mod["types"][f["type"]]["params"]), len(f["locals"]))
+             for f in funcs]
     pc, addresses = 0, []
     for f in funcs:
         locations = []
@@ -63,6 +69,7 @@ def build(mod):
             name, src, dst = (ins[k] for k in ("op", "src", "dst"))
             if name in ELIDED:
                 continue
+            src, dst = plans[i].remap(src), plans[i].remap(dst)
             op, ext, imm = OP[name], 0, 0
             if "target" in ins:
                 targets = ins["target"]
@@ -77,7 +84,7 @@ def build(mod):
                 callee = ins["imm"]
                 g = funcs[callee]
                 imm = len(meta)
-                meta.append(metadata(addresses[callee][0],len(src),len(g["locals"]),
+                meta.append(metadata(addresses[callee][0],len(src),plans[callee].zero_end,
                                      g["register_count"],src))
                 src = []  # dynamic argument transfers consume the bindings in the metadata.
             elif op in MEM:
@@ -99,7 +106,7 @@ def build(mod):
         f = funcs[i]
         typ = mod["types"][f["type"]]
         assert typ["results"] == ["i32"] and typ["params"] in ([],["i32"])
-        exports.append(metadata(addresses[i][0],len(typ["params"]),len(f["locals"]),
+        exports.append(metadata(addresses[i][0],len(typ["params"]),plans[i].zero_end,
                                 f["register_count"],[]))
     data = bytearray(76 * 65536)
     for seg in mod["data"]:

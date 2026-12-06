@@ -54,12 +54,12 @@ let emit () =
                                 (field table_slot 41 8 <>: field meta 160 8)) in
   let callee_meta=mux2 indirect (low 40 table_slot) (low 40 meta) in
   let entry=low 20 callee_meta and params=field callee_meta 20 4
-  and locals=field callee_meta 24 8 and frame=field callee_meta 32 8 in
+  and zero_end=field callee_meta 24 8 and frame=field callee_meta 32 8 in
   let boot=input "entry_record" 40 in
   let boot_arg0=reg regs ~enable:start (uresize (input "argument0" 32) 64)
   and boot_arg1=reg regs ~enable:start (uresize (input "argument1" 32) 64) in
   let boot_params=reg regs ~enable:start (field boot 20 4)
-  and boot_locals=reg regs ~enable:start (field boot 24 8) in
+  and boot_zero_end=reg regs ~enable:start (field boot 24 8) in
   let idx,idx_set=state 8 in
   let idx_next=idx +: v 8 1 in
   let call_base_full=uresize frame_base 13 +: uresize frame_size 13 in
@@ -125,12 +125,12 @@ let emit () =
                   div_wait &: divider.done_ &: divider.trap;
                   any [mem_wait;bulk_read_wait;bulk_write_wait] &: mem.done_ &: mem.trap] in
   let stop=return_root |: faults |: unimplemented in
-  let initial_zero=uresize boot_params 8 <: boot_locals in
+  let initial_zero=uresize boot_params 8 <: boot_zero_end in
   let boot_next=(idx_next >=: uresize boot_params 8) in
   let boot_store=idx <: uresize boot_params 8 in
-  let call_args=params <>: zero 4 and call_zeros=uresize params 8 <: locals in
-  let final_arg=idx_next ==: uresize params 8 and final_local=idx_next ==: locals
-  and final_boot=idx_next ==: boot_locals in
+  let call_args=params <>: zero 4 and call_zeros=uresize params 8 <: zero_end in
+  let final_arg=idx_next ==: uresize params 8 and final_local=idx_next ==: zero_end
+  and final_boot=idx_next ==: boot_zero_end in
   let s_after_call=mux2 call_args (next 9) (mux2 call_zeros (next 11) (next 12)) in
   phase_set (choice
     [stop,next 0;start,next 1;

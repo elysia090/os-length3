@@ -8,7 +8,8 @@ cd "$(dirname "$0")"
 root=$(pwd)
 build=$(mktemp -d "${TMPDIR:-/tmp}/ricebox-cozaic.XXXXXXXX")
 trap 'rm -rf "$build"' EXIT
-(cd proof && lean -DwarningAsError=true -q Window.lean)
+(cd proof && lean -DwarningAsError=true -q Window.lean &&
+ lean -DwarningAsError=true -q ../../proof/FrameInit.lean)
 node profile-reference.mjs "$wasm" witness.c > "$build/wasm-reference.json"
 python3 -B image.py "$wasm" witness.c "$build/image"
 # The simulator receives only the instruction, metadata and initial data ROMs.

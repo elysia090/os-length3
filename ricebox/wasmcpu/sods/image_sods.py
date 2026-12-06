@@ -4,6 +4,10 @@ from pathlib import Path
 import struct
 from frontend_sods import load, NUMERIC, MEM
 
+# The same frame-layout pass serves both standalone image builders.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from frame_init import layout
+
 PIN = "fb0209df4ab379d143fe25c29ef1c46700d7aaa6e4603ad9345ea989cc7b01f4"
 ELIDED = {"block", "loop", "end", "drop"}
 OP = {m[0]: op for op, m in NUMERIC.items() if isinstance(op,int) and op < 256} | {
@@ -33,14 +37,16 @@ def instr(name, src=(), dst=(), ext=0,imm=0):
     return pack((imm&0xffffffffffffffff,64),(ext,8),(s[2],8),(s[1],8),(s[0],8),
                 (dst[0] if dst else 0,8),(len(src),2),(op,8))
 
-def entry(pc,g,t):
-    return pack((pc,20),(len(t["params"]),4),(len(g["locals"]),8),(g["register_count"],8))
+def entry(pc, g, t, zero_end):
+    return pack((pc,20),(len(t["params"]),4),(zero_end,8),(g["register_count"],8))
 
 def image(m):
     assert m["sha256"]==PIN
     assert m["memories"]==[{"min":22,"max":None}]
     assert len(m["globals"])==1 and m["globals"][0]["value"]==1048576
     fs=m["functions"]; types=m["types"]
+    plans = [layout(f["code"], len(types[f["type"]]["params"]), len(f["locals"]))
+             for f in fs]
     sig=[types.index(t) for t in types]
     reg=[]
     pc=0
@@ -53,11 +59,12 @@ def image(m):
         reg.append(locations)
     code,meta,offsets=[],[],[]
     def func(i):
-        f=fs[i];return entry(reg[i][0],f,types[f["type"]])
+        f=fs[i];return entry(reg[i][0], f, types[f["type"]], plans[i].zero_end)
     for i,f in enumerate(fs):
         for r in f["code"]:
             name,src,dst=(r[k] for k in ("op","src","dst"))
             if name in ELIDED: continue
+            src, dst = plans[i].remap(src), plans[i].remap(dst)
             ext=imm=0
             if "target" in r:
                 js=r["target"];assert not any(c for _,c in js)
