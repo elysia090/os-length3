@@ -13,7 +13,11 @@ export async function snapshot(repo: string) {
   await writeLeftBack();
   return readRepoImage(repo, {
     tree: path => store.tree(repo, path),
-    bytes: path => store.bytes(repo, path).catch(() => null),
+    async bytes(path, size) {
+      const value = await store.bytes(repo, path).catch(() => null);
+      if (value && value.length !== size) throw new Error('A repository file changed size while it was copied');
+      return value;
+    },
   });
 }
 

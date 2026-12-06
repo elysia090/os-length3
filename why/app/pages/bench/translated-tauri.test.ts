@@ -86,11 +86,16 @@ test('Tauri translated mode validates its Remote root and sends the actual archi
   assert.ok('ok' in rust.call('repo_create', {name: repo, template: 'empty'}));
   assert.ok('ok' in rust.call('repo_write', {repo, path: 'README.md', text: marker}));
   const allowed = new Set(['repo_tree', 'repo_bytes', 'prompt_bundle', 'repo_write', 'agent_key_use']);
+  let afterRootListing: (() => void) | undefined;
   const desktop = desktopWindow(t, false, (command, payload) => {
     assert.equal(command, 'core', 'translated desktop must not request a native Prompt process');
     const {name, args} = payload as {name: string; args: unknown};
     assert.ok(allowed.has(name), name);
-    return name === 'agent_key_use' ? {ok: null} : rust.call(name, args);
+    const result = name === 'agent_key_use' ? {ok: null} : rust.call(name, args);
+    if (name === 'repo_tree' && (args as {path: string}).path === '' && afterRootListing) {
+      const change = afterRootListing; afterRootListing = undefined; change();
+    }
+    return result;
   });
 
   const {isNative} = await desktop.load('../../../api/host.ts') as typeof import('../../../api/host.ts');
@@ -181,6 +186,21 @@ test('Tauri translated mode validates its Remote root and sends the actual archi
   assert.equal(new TextDecoder().decode(guest.frames[2]!.what), 'later in Forge');
   assert.deepEqual([...new Set(desktop.calls.map(({command}) => command))], ['root_native', 'core']);
   assert.equal(desktop.calls.filter(({command}) => command === 'root_native').length, 1);
+
+  // A file no longer fits the size reserved when it was listed. The changed
+  // contents must not enter a guest behind that old budget.
+  for (const replacement of ['a longer file than the listed one', '']) {
+    afterRootListing = () => {
+      assert.ok('ok' in rust.call('repo_write', {repo, path: 'README.md', text: replacement}));
+    };
+    const changed = shell();
+    t.after(() => changed.page.unwatch?.());
+    await changed.begin();
+    assert.equal(afterRootListing, undefined);
+    assert.equal(changed.page.live, false, 'a changed-size overlay must not start');
+    assert.deepEqual(changed.reasons, ['A repository file changed size while it was copied']);
+    assert.deepEqual(workers.at(-1)!.frames.map(f => f.type), ['warm']);
+  }
 });
 
 test('a native-capable Tauri window selects the separate host-command path', async t => {
