@@ -103,7 +103,14 @@ equivalent to executing that batch. This differential is finite testing;
 the Lean schedule and memory proofs are not a formal equivalence checker
 for the binary loader, generated RTL or board.
 
-## What remains
+## Existing software witness
+
+The separate [Cozaic executor](cozaic/) runs a pinned unchanged compiler Wasm
+module in Hardcaml-generated RTL simulation and compares its ELF, memory and
+executed instruction offsets against independent software references. Its
+multi-cycle instruction execution is not this region engine’s II=1 claim.
+
+## What remains for the fast region
 
 Extend admission by measured coverage of actual code, not by adding
 unexercised instructions. Next cuts are small straight-line integer regions
