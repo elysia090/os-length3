@@ -18,6 +18,20 @@ static union Route {
 
 inline int dispatch_code(int value) { return value ^ 0x55; }
 
+#define SIZEOF_LITERAL(...) (sizeof __VA_ARGS__)
+
+_Static_assert(sizeof(int[]){1, 2} == 2 * sizeof(int), "compound literal array size");
+
+int compound_literal_sizes(void) {
+    int effects = 0;
+    const unsigned long array = SIZEOF_LITERAL((int[]){++effects, ++effects, ++effects});
+    const unsigned long element = sizeof(int[]){1, 2}[0];
+    const unsigned long member = sizeof(struct { short value; }){.value=1}.value;
+    const unsigned long grouped = sizeof((int[]){1, 2, 3});
+    return array == 3 * sizeof(int) && element == sizeof(int) &&
+           member == sizeof(short) && grouped == array && effects == 0;
+}
+
 int aligned_integer_conversions(void) {
     _Alignas(32) int signed_value = -7;
     _Alignas(64) unsigned int unsigned_value = 0xfffffffdu;

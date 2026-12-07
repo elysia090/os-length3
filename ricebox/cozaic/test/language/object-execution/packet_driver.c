@@ -40,5 +40,6 @@ int main(void) {
     if (!for_update_scope()) return 10;
     if (!control_statement_scope()) return 11;
     if (control_statement_allocations(4096) != 29818) return 12;
+    if (!compound_literal_sizes()) return 13;
     return 0;
 }

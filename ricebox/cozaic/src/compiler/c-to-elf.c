@@ -2684,9 +2684,39 @@ static inline U32 ordinary_operand(Build *x,U32 site,U32 kind){
     return object_name(x,site,local,local<0?find_data_reference(site):-1);
 }
 static U32 predefined_function_name(Build *x,U32 site);
+static U32 postfix_expression(Build *x,U32 n,U32 kind,U32 context){
+    const int statement_root=context==STATEMENT_ROOT;
+    while(!errmsg){
+        const U32 site=pos,post=cur();
+        if(post=='['){++pos;n=subscript(x,n,site);}
+        else if(post=='('){
+            ++pos;
+            const U32 type=value_type(n);
+            const U32 target=pointer_type(type)?unqualified(pointed_type(type)):NO_TYPE;
+            if(!function_type(target)){fail(tok[site].offset,"call requires a function pointer");return 0;}
+            n=call_arguments(x,site,A_INDIRECT_CALL,n,target,1);
+        }else if(post=='.'||post==T_ARROW){
+            ++pos;
+            if(post==T_ARROW)n=dereference(n,site);
+            n=member_primary(n,site);
+        }else if(post==T_INC||post==T_DEC){
+            ++pos;
+            const int update_root=context==FOR_UPDATE_ROOT;
+            const int bare=(statement_root||update_root)&&kind==T_ID&&post==T_INC&&
+                ast[n].kind==A_VAR&&!ast[n].op&&x->v[ast[n].value].mode==VAR_OBJECT;
+            if(statement_root&&bare&&plain_char_param(x,ast[n].value)&&(cur()==','||cur()==';'))
+                return byte_step(n,0);
+            if(bare&&ast[n].ty==TY_ULONG&&ast[n].value>=x->f->nparam){
+                if(update_root?(cur()==')'||cur()==','):(cur()==';'&&site>=2u&&tok[site-2].kind!=','))
+                    return byte_step(n,STEP_ULONG_INC);
+            }
+            n=update_value(n,post,1,site);
+        }else break;
+    }
+    return n;
+}
 static U32 primary(Build *x,U32 context){
     const U32 kind=cur(),origin=pos;
-    const int statement_root=context==STATEMENT_ROOT;
     U32 n=0;
     if(kind==T_ID&&tok[origin+1u].kind=='('){
         ++pos;
@@ -2737,35 +2767,9 @@ static U32 primary(Build *x,U32 context){
     }else if(string_token(kind)){
         n=string_primary(origin);
     }else{fail(tok[pos].offset,"unsupported or missing expression");return 0;}
-    while(!errmsg){
-        const U32 site=pos,post=cur();
-        if(post=='['){++pos;n=subscript(x,n,site);}
-        else if(post=='('){
-            ++pos;
-            const U32 type=value_type(n);
-            const U32 target=pointer_type(type)?unqualified(pointed_type(type)):NO_TYPE;
-            if(!function_type(target)){fail(tok[site].offset,"call requires a function pointer");return 0;}
-            n=call_arguments(x,site,A_INDIRECT_CALL,n,target,1);
-        }else if(post=='.'||post==T_ARROW){
-            ++pos;
-            if(post==T_ARROW)n=dereference(n,site);
-            n=member_primary(n,site);
-        }else if(post==T_INC||post==T_DEC){
-            ++pos;
-            const int update_root=context==FOR_UPDATE_ROOT;
-            const int bare=(statement_root||update_root)&&kind==T_ID&&post==T_INC&&
-                ast[n].kind==A_VAR&&!ast[n].op&&x->v[ast[n].value].mode==VAR_OBJECT;
-            if(statement_root&&bare&&plain_char_param(x,ast[n].value)&&(cur()==','||cur()==';'))
-                return byte_step(n,0);
-            if(bare&&ast[n].ty==TY_ULONG&&ast[n].value>=x->f->nparam){
-                if(update_root?(cur()==')'||cur()==','):(cur()==';'&&site>=2u&&tok[site-2].kind!=','))
-                    return byte_step(n,STEP_ULONG_INC);
-            }
-            n=update_value(n,post,1,site);
-        }else break;
-    }
-    return n;
+    return postfix_expression(x,n,kind,context);
 }
+
 static U32 char_view_argument(Build*x){
     const U32 at=pos;
     /* Test the whole argument before binding either name. A nonmatch
@@ -2799,19 +2803,32 @@ HOST_NOINLINE static U32 size_operand(Build *x,U32 site){
     const U32 first=nruntime_extents;
     U32 evaluated=0;
     const int alignment=tok[pos++].kind==T_ALIGNOF;
-    const U32 operand=pos;
-    U32 type=NO_TYPE;
+    const U32 operand=pos,checkpoint=na;
+    U32 type=NO_TYPE,child=0;
     if(take('(')){
         const U32 hint=type_hint(x);
         if(hint!=NO_TYPE){
-            type=unqualified(type_name(x,hint));
+            const U32 qualified=type_name(x,hint);
+            type=unqualified(qualified);
             need(')',"expected ) after type name");
+            /* A brace continues the unary operand as a compound literal. */
+            if(!alignment&&!errmsg&&cur()=='{'){
+                if(count_depth>=EXPRESSION_PARSE_DEPTH){
+                    fail(tok[operand].offset,"expression nesting too deep");return 0;
+                }
+                ++count_depth;
+                child=postfix_expression(x,compound_literal(x,qualified,operand),'(',NO_TYPE);
+                --count_depth;
+                if(errmsg||!child)return 0;
+            }
         }else pos=operand;
     }
     if(type==NO_TYPE){
         if(alignment){fail(tok[operand].offset,"_Alignof requires a parenthesized type name");return 0;}
-        const U32 checkpoint=na,child=unary(x);
+        child=unary(x);
         if(errmsg||!child)return 0;
+    }
+    if(child){
         if(ast[child].kind==A_BIT_FIELD){
             fail(tok[site].offset,"sizeof cannot be applied to a bit-field");return 0;
         }
