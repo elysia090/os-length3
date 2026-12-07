@@ -20,7 +20,7 @@ const focusKey = (el: HTMLElement, key: string) => { el.dataset.spaceFocus = key
 type RowMenu = ReturnType<typeof rowActions> | ReturnType<typeof repoGear>;
 type Redraw = (receipt: Freed | null, focus?: string) => void;
 
-function capacity(u: Space) {
+function capacity(u: Space): Node[] {
   const capacityKnown = u.host !== 'Unknown' && u.host_total > 0;
   const sized = (room: Item['room']) => u.items.filter((i) => i.room === room).reduce((n, i) => n + i.allocated, 0);
   const ready = sized('Free'), sync = sized('SyncFree');
@@ -38,7 +38,7 @@ function capacity(u: Space) {
     part.style.flexGrow = String(size);
     strip.append(part);
   }
-  return h('div', {class: 'storage-hero'},
+  return [
     h('div', {class: 'storage-figures'},
       h('p', {class: 'storage-amount'}, h('strong', {}, bytes(u.allocated)), h('span', {}, t('Stored here'))),
       h('p', {class: 'storage-host'},
@@ -46,7 +46,7 @@ function capacity(u: Space) {
         capacityKnown ? h('span', {class: 'muted'}, bytes(u.host_total), ' ', isNative ? t('Total') : t('Quota'),
           u.host === 'Estimated' ? ` · ${t('Estimated')}` : '') : null)),
     ...(slices.length ? [strip, h('dl', {class: 'storage-key'},
-      ...slices.map(({id, label, size}) => h('div', {'data-capacity': id}, h('dt', {}, label), h('dd', {}, bytes(size)))))] : []));
+      ...slices.map(({id, label, size}) => h('div', {'data-capacity': id}, h('dt', {}, label), h('dd', {}, bytes(size)))))] : [])];
 }
 
 function region(id: string, title: string, rows: Node[], empty: string, action?: Node) {
