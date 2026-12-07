@@ -17,6 +17,8 @@ export type Answer = {ok: unknown} | {error: string; status?: number; detail?: R
 export type Ask = (name: string, args: Record<string, unknown>) => Promise<Answer>;
 
 let worker: Worker | null = null;
+// The page can hear of a kept change before its Worker hears the same notice.
+let primaryBehind = false;
 /** This tab, as its worker's word that it wrote names it. */
 const tab = Math.random().toString(36).slice(2);
 let next = 1;
@@ -38,8 +40,8 @@ export function setEnvironment(env: Record<string, string>) {
   environment = {...environment, ...env};
   // After what was asked before it, as it was asked before it.
   send();
-  if (worker) worker.postMessage({id: next++, env: environment});
-  if (reader) reader.postMessage({id: next++, env: environment});
+  if (worker) try { worker.postMessage({id: next++, env: environment}); } catch (e) { losePrimary(worker, errorOf(e)); }
+  if (reader) try { reader.postMessage({id: next++, env: environment}); } catch { loseReader(reader); }
 }
 
 type Call = {id: number; name: string; args: Record<string, unknown>};
@@ -51,30 +53,45 @@ function send() {
   const q = queued, r = toRead;
   queued = [];
   toRead = [];
-  if (q.length) started().postMessage(q.length === 1 ? q[0] : {batch: q});
+  const w = worker;
+  if (!w) return; // A host error rejected and withdrew this generation's queues.
+  if (q.length) post(w, q);
   if (r.length) {
-    for (const c of r) reading.set(c.id, c);
-    readerOf().postMessage(r.length === 1 ? r[0] : {batch: r});
+    const target = readerOf();
+    if (target) for (const call of r) reading.set(call.id, call);
+    post(target ?? w, r);
   }
 }
-const answered = (id: number, answer: Answer) => {
-  if (remote.delete(id)) away--;
+const errorOf = (e: unknown) => e instanceof Error ? e : new Error(String(e));
+function take(id: number) {
+  remote.delete(id);
   writing.delete(id);
   stateWrites.delete(id);
   reading.delete(id);
   const p = waiting.get(id);
-  if (!p) return;
   waiting.delete(id);
-  p.resolve(answer);
-};
+  return p;
+}
+function post(port: Worker, calls: Call[]) {
+  const packet = calls.length === 1 ? calls[0] : {batch: calls};
+  const refresh = primaryBehind && port === worker;
+  try {
+    // The port orders this refresh with the requests the notification causes, without another message.
+    port.postMessage(refresh ? {...packet, refresh: true} : packet);
+    if (refresh) primaryBehind = false;
+  } catch (e) {
+    // A batch that could not be cloned never left this page; it is not replayed.
+    const why = errorOf(e);
+    for (const {id} of calls) take(id)?.reject(why);
+  }
+}
 
 /** What only reads this device's files (api/worker.ts READS, less what may ask the Remote): the reader may answer it. */
-const ANYWHERE = new Set(['repo_list', 'repo_names', 'repo_tree', 'repo_read', 'repo_bytes', 'state_get']);
+const ANYWHERE = new Set(['repo_list', 'repo_names', 'repo_tree', 'repo_kind', 'repo_read', 'repo_bytes', 'state_get']);
 /** What may wait on the Remote: while one is asked of the worker, what only reads goes to the reader. */
 const REMOTE = /^(sync_repo|repo_fetch|home_sync|remote_(?!status$)|history_(push|submit|submit_at|reset|log|line_log|line_diff_at|main_changes|cut)$|change_|changes_list$|work_(lines|start|switch|standings|state)$|issue_commit$|issues_settle$|plan_page$|app_page$)/;
-/** The calls asked of the worker that may wait on the Remote, and how many there are. */
+/** Outstanding calls that may wait on the Remote. */
 const remote = new Set<number>();
-let away = 0;
 /**
  * The calls asked of the worker that write here (neither only reading nor asking the Remote): while one is not
  * answered, a read goes to the worker after it, as it was asked after it, so it reads what was written.
@@ -90,46 +107,85 @@ const stateWrites = new Set<number>();
 let reader: Worker | null | undefined;
 /** What the reader was asked and has not answered: asked of the worker instead, should the reader stop. */
 const reading = new Map<number, Call>();
-function readerOf(): Worker {
-  if (reader) return reader;
-  const r = coreWorker();
-  r.postMessage({init: {env: environment, tab, reader: true}});
-  r.onmessage = (e: MessageEvent<({id: number} & Answer) | {batch: ({id: number} & Answer)[]}>) => {
-    for (const {id, ...answer} of 'batch' in e.data ? e.data.batch : [e.data]) answered(id, answer as Answer);
+type Reply = {id: number} & Answer;
+function listen(port: Worker, current: () => Worker | null | undefined, lost: (why: Error) => void) {
+  port.onmessage = (e: MessageEvent<Reply | {batch: Reply[]}>) => {
+    if (current() !== port) return;
+    for (const {id, ...answer} of 'batch' in e.data ? e.data.batch : [e.data]) take(id)?.resolve(answer as Answer);
   };
-  r.onerror = () => {
-    reader = null;
-    const again = [...reading.values()];
-    reading.clear();
-    if (again.length) started().postMessage({batch: again});
-  };
-  return reader = r;
+  port.onerror = e => { if (current() === port) lost(new Error(e.message || 'The core Worker stopped')); };
+  port.onmessageerror = () => { if (current() === port) lost(new Error('The core Worker message could not be read')); };
 }
 
+function retire(port: Worker) {
+  port.onmessage = port.onerror = port.onmessageerror = null;
+  port.terminate();
+}
+
+function loseReader(port: Worker) {
+  if (reader !== port) return;
+  reader = null;
+  retire(port);
+  // Only read-only operations ever reach the reader. They may safely use the
+  // live primary instead, but an old reply must not win that second delivery.
+  const again = [...reading.values()];
+  reading.clear();
+  if (worker && again.length) post(worker, again);
+}
+
+function readerOf(): Worker | null {
+  if (reader !== undefined) return reader;
+  try {
+    const r = reader = coreWorker();
+    listen(r, () => reader, () => loseReader(r));
+    r.postMessage({init: {env: environment, tab, reader: true}});
+    return r;
+  } catch {
+    if (reader) retire(reader);
+    return reader = null;
+  }
+}
+
+function losePrimary(port: Worker, why: Error) {
+  if (worker !== port) return;
+  worker = null;
+  primaryBehind = false; // A newly started primary has no warmed snapshot.
+  retire(port);
+  if (reader) retire(reader);
+  reader = undefined;
+  // A write already delivered may have committed. Reject the entire generation,
+  // including unsent requests, rather than guessing or replaying any of it.
+  queued = [];
+  toRead = [];
+  reading.clear();
+  remote.clear();
+  writing.clear();
+  stateWrites.clear();
+  sharing.clear();
+  for (const p of waiting.values()) p.reject(why);
+  waiting.clear();
+}
+
+let changes: BroadcastChannel | undefined;
 function started(): Worker {
   if (worker) return worker;
-  const w = coreWorker();
-  w.postMessage({init: {env: environment, tab}});
-  w.onmessage = (e: MessageEvent<({id: number} & Answer) | {batch: ({id: number} & Answer)[]}>) => {
-    for (const {id, ...answer} of 'batch' in e.data ? e.data.batch : [e.data]) answered(id, answer as Answer);
-  };
-  // A worker that cannot start (its file not served, a browser without module workers) fails every question.
-  w.onerror = (e) => {
-    const why = new Error(e.message || 'The core could not start');
-    remote.clear();
-    writing.clear();
-    stateWrites.clear();
-    away = 0;
-    for (const p of waiting.values()) p.reject(why);
-    waiting.clear();
-  };
-  // Another tab's core wrote: what this tab shows is read again.
-  if (typeof BroadcastChannel === 'function') {
-    new BroadcastChannel('why-core').onmessage = (e: MessageEvent<{from?: string; paths?: string[]}>) => {
-      if (e.data?.from !== tab) { sharing.clear(); for (const fn of [...heard]) fn(e.data?.paths ?? []); }
-    };
+  const w = worker = coreWorker();
+  listen(w, () => worker, why => losePrimary(w, why));
+  try { w.postMessage({init: {env: environment, tab}}); }
+  catch (e) { losePrimary(w, errorOf(e)); throw e; }
+  // One subscription belongs to the tab, not to each Worker generation.
+  if (!changes && typeof BroadcastChannel === 'function') {
+    try {
+      changes = new BroadcastChannel('why-core');
+      changes.onmessage = (e: MessageEvent<{from?: string; paths?: string[]}>) => {
+        if (e.data?.from === tab) return;
+        primaryBehind = true;
+        sharing.clear();
+        for (const fn of [...heard]) fn(e.data?.paths ?? []);
+      };
+    } catch { /* Cross-tab notifications are optional. */ }
   }
-  return worker = w;
+  return w;
 }
 
 /**
@@ -166,9 +222,9 @@ const asked: Ask = (name, args) => new Promise<Answer>((resolve, reject) => {
   waiting.set(id, {resolve, reject});
   // Only read, while the worker may be waiting on the Remote: the reader answers it.
   const held = name === 'state_get' ? writing.size : writing.size - stateWrites.size;
-  if (away > 0 && !held && reader !== null && ANYWHERE.has(name)) toRead.push({id, name, args});
+  if (remote.size && !held && reader !== null && ANYWHERE.has(name)) toRead.push({id, name, args});
   else {
-    if (REMOTE.test(name)) { remote.add(id); away++; } else if (!SHARED.has(name)) { writing.add(id); if (name === 'state_set') stateWrites.add(id); }
+    if (REMOTE.test(name)) remote.add(id); else if (!SHARED.has(name)) { writing.add(id); if (name === 'state_set') stateWrites.add(id); }
     queued.push({id, name, args});
   }
   if (queued.length + toRead.length === 1) queueMicrotask(send);

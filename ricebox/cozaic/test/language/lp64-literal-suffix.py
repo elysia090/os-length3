@@ -49,8 +49,8 @@ original=(here.parent/'fixtures/source'/header).read_bytes()
 ricebox=here.parents[2]
 align='n = (n + 7) & ~7ul;'
 allocation='512 + (4ul << d->p2) * d->max'
-assert align in (ricebox/'you/src/rg/ignore.h').read_text()
-assert allocation in (ricebox/'you/src/re/dfa.h').read_text()
+assert align in (ricebox/'you/rg/ignore.h').read_text()
+assert allocation in (ricebox/'you/rg/re/dfa.h').read_text()
 dfa=allocation.replace('d->p2','p2').replace('d->max','max')
 suffixes=['l','L']+[u+l if order else l+u for l,u,order in itertools.product('lL','uU',(0,1))]
 forms=list(itertools.product(('4294967295','037777777777','0xffffffff'),suffixes))

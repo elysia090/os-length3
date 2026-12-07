@@ -1,9 +1,10 @@
 /* ---- Running it ---- */
 
 /* Whether a character is a word's (\w): ASCII's by its bytes, Unicode's by U_WORD, read once into ranges. */
+static int byte_word(u8 c) { return c == '_' || (u32)((c | 0x20) - 'a') < 26u || (u32)(c - '0') < 10u; }
 static u32 *wordr, nwordr;
 static int char_word(u32 c) {
-  if (c < 0x80) return c == '_' || (u32)((c | 0x20) - 'a') < 26u || (u32)(c - '0') < 10u;
+  if (c < 0x80) return byte_word((u8)c);
   if (!wordr) {
     struct cls k;
     cls_init(&k);
@@ -60,6 +61,10 @@ static int holds(u8 a, const u8 *t, u64 n, u64 i) {
     case A_EOT: return i == n;
     case A_BOL: return i == 0 || t[i - 1] == '\n';
     case A_EOL: return i == n || t[i] == '\n';
+    case A_WORD_BYTE: case A_NOTWORD_BYTE: {
+      int left = i && byte_word(t[i - 1]), right = i < n && byte_word(t[i]);
+      return (left != right) == (a == A_WORD_BYTE);
+    }
     case A_WORD: return (word_before(t, n, i) == 1) != (word_at(t, n, i) == 1);
     default: {
       int b = word_before(t, n, i), w = word_at(t, n, i);

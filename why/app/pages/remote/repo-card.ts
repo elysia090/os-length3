@@ -1,3 +1,4 @@
+import {heldPromptRepos} from '../bench/sessions.ts';
 import {h} from '../../ui/dom.ts';
 import {ago, bytes, day} from '../../../text/format.ts';
 import {t, tn} from '../../../text/i18n.ts';
@@ -95,7 +96,7 @@ function forgeButton(name: string, here: Here | null, there: RemoteRepo | null, 
   forge.disabled = gone && !here;
   if (off) {
     forge.hidden = !here;
-    forge.addEventListener('click', () => void pressing(forge, error, async () => { await freeOff(name); await w.paint(); }));
+    forge.addEventListener('click', () => void pressing(forge, error, async () => { await freeOff(name, heldPromptRepos); await w.paint(); }));
   } else forge.addEventListener('click', () => void pressing(forge, error, async () => { if (!here) await bring(name); w.forge(name); }));
   return forge;
 }

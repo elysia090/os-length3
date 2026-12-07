@@ -135,7 +135,7 @@ def audit_updates(path, by_function):
 
 
 sources = here.parents[2]
-zoxide = (sources / 'you/src/zoxide.c').read_bytes()
+zoxide = (sources / 'you/zoxide/zoxide.c').read_bytes()
 word = (sources / 'toolchain/word.h').read_bytes()
 assert digest(zoxide) == '759240cb78f6886557e1fcb3716fbc1f1061512fdb5fc7f40c07b9b20e97801a'
 assert digest(word) == 'b797227cd10c09d0ddd567576cd7ce4815e961772c3e6c5f6684e66590bf70c0'

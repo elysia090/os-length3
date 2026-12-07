@@ -48,7 +48,7 @@ ricebox=here.parents[2]
 tail='x | ((ge_a & ~gt_z & ~x & high) >> 2)'
 rotate='x << r | x >> (64 - r)'
 assert tail.encode() in (ricebox/'toolchain/word.h').read_bytes()
-assert rotate.encode() in (ricebox/'you/src/zoxide.c').read_bytes()
+assert rotate.encode() in (ricebox/'you/zoxide/zoxide.c').read_bytes()
 ops={'left':'<<','right':'>>'}
 pairs=list(itertools.product(types,repeat=2))
 immediate_forms=list(itertools.product('lw',ops))

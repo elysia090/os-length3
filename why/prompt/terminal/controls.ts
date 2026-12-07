@@ -15,13 +15,17 @@ function oscEnd(piece: string, at: number): number {
 }
 export interface ControlSink {
   status(code: number | null): void;
+  /** Prompt text is bracketed independently of its content by the integrated shell. */
+  prompt?: (edge: 'start' | 'end') => void;
+  /** Receive visible bytes in wire order with the controls, rather than as the joined return value. */
+  text?: (piece: string) => void;
   clipboard?: (text: string) => void;
 }
 export class TerminalControls {
   #frame = false;
   #esc = false; // one undecided ESC; in a frame it may introduce ST
   #skip = false;
-  #kind: 'undecided' | 'status' | 'clip' = 'undecided';
+  #kind: 'undecided' | 'status' | 'start' | 'end' | 'clip' = 'undecided';
   #head = '';
   #length = 0;
   // Bound metadata even if a transport supplies a multi-megabyte payload in
@@ -42,13 +46,16 @@ export class TerminalControls {
       while (from < end) {
         this.#head += s[from++];
         if (this.#head === '133;D') { this.#kind = 'status'; break; }
+        if (this.#head === '133;A') { this.#kind = 'start'; break; }
+        if (this.#head === '133;B') { this.#kind = 'end'; break; }
         if (clip && this.#head === '52;') { this.#kind = 'clip'; break; }
-        if (!'133;D'.startsWith(this.#head) && !(clip && '52;'.startsWith(this.#head))) {
+        if (!'133;D'.startsWith(this.#head) && !'133;A'.startsWith(this.#head) && !'133;B'.startsWith(this.#head) && !(clip && '52;'.startsWith(this.#head))) {
           this.#forget(); return;
         }
       }
     }
     if (from === end) return;
+    if (this.#kind === 'start' || this.#kind === 'end') { this.#forget(); return; }
     this.#fragments.push(s.slice(from, end));
     if (this.#fragments.length === 256) {
       this.#blocks.push(this.#fragments.join('')); this.#fragments.length = 0;
@@ -62,7 +69,8 @@ export class TerminalControls {
     if (kind === 'status') {
       if (!rest) sink.status(null);
       else if (rest.startsWith(';') && rest.length > 1 && !/[^0-9]/.test(rest.slice(1))) sink.status(Number(rest.slice(1)));
-    } else if (kind === 'clip' && sink.clipboard) {
+    } else if ((kind === 'start' || kind === 'end') && !rest) sink.prompt?.(kind);
+    else if (kind === 'clip' && sink.clipboard) {
       const m = /^[a-z0-9]*;([A-Za-z0-9+/=]*)(?![\s\S])/.exec(rest);
       if (!m) return;
       let text: string;
@@ -76,6 +84,7 @@ export class TerminalControls {
     if (!piece.length) return '';
     let at = 0, visible = 0;
     let pieces: string[] | undefined;
+    const show = (text: string) => { if (sink.text) sink.text(text); else (pieces ??= []).push(text); };
     if (this.#esc) {
       this.#esc = false;
       if (this.#frame) {
@@ -84,7 +93,7 @@ export class TerminalControls {
       }
       if (!at) {
         if (piece[0] === ']') { this.#frame = true; visible = at = 1; }
-        else (pieces ??= []).push(ESC);
+        else show(ESC);
       }
     }
     while (at < piece.length) {
@@ -101,15 +110,15 @@ export class TerminalControls {
         const esc = piece.indexOf(ESC, at);
         if (esc === -1) break;
         if (esc + 1 === piece.length || piece[esc + 1] === ']') {
-          if (visible < esc) (pieces ??= []).push(piece.slice(visible, esc));
+          if (visible < esc) show(piece.slice(visible, esc));
           if (esc + 1 === piece.length) { this.#esc = true; visible = at = esc + 1; }
           else { this.#frame = true; visible = at = esc + 2; }
         } else at = esc + 1;
       }
     }
     if (!this.#frame && visible < piece.length) {
-      if (!pieces) return visible ? piece.slice(visible) : piece;
-      pieces.push(piece.slice(visible));
+      if (!sink.text && !pieces) return visible ? piece.slice(visible) : piece;
+      show(visible ? piece.slice(visible) : piece);
     }
     return pieces?.join('') ?? '';
   }

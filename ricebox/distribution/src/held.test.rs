@@ -97,3 +97,112 @@ fn another_distributions_root_goes_in_from_its_tar_gz_made_ready_by_whoever_puts
     assert!(tree.join("bin/sh").exists(), "reached through its own /bin link");
     let _ = fs::remove_dir_all(&sys);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_later_publisher_reuses_the_root_an_earlier_process_put_in_use() {
+    use std::{process::Command, thread, time::{Duration, Instant}};
+    use std::os::unix::fs::MetadataExt;
+    fn wait(path: &Path) {
+        let end = Instant::now() + Duration::from_secs(12);
+        while !path.exists() {
+            assert!(Instant::now() < end, "timed out waiting for {}", path.display());
+            thread::sleep(Duration::from_millis(3));
+        }
+    }
+    // Both processes get through the initial existence check and independently stage this exact archive.
+    // One is released only after the other root is current and its executable has a real open descriptor.
+    let bundle = release();
+    let sha = sha(&bundle);
+    let pin = Pin { sha256: &sha, bytes: bundle.len() as u64 };
+    if let Some(dir) = std::env::var_os("RICEBOX_TEST_HELD_GATE") {
+        let work = Path::new(&dir);
+        let role = std::env::var("RICEBOX_TEST_HELD_ROLE").unwrap();
+        let got = put(&work.join("system"), &bundle[..], pin, Form::Release,
+            About { name: "test", version: &role, distro: None }, |_| {
+                fs::write(work.join(format!("{role}.ready")), b"")?;
+                wait(&work.join(format!("{role}.go")));
+                Ok(())
+            }).unwrap();
+        assert_eq!(got.version, "first", "both callers see the winning root, not their own staged copy");
+        return;
+    }
+    let work = fresh("publish-processes");
+    fs::create_dir_all(&work).unwrap();
+    let child = |role: &str| Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "held::tests::a_later_publisher_reuses_the_root_an_earlier_process_put_in_use"])
+        .env("RICEBOX_TEST_HELD_GATE", &work).env("RICEBOX_TEST_HELD_ROLE", role).spawn().unwrap();
+    let mut a = child("first");
+    let mut b = child("second");
+    wait(&work.join("first.ready"));
+    wait(&work.join("second.ready"));
+    fs::write(work.join("first.go"), b"").unwrap();
+    assert!(a.wait().unwrap().success());
+    let sys = work.join("system");
+    let p = sys.join("current/root/bin/sh");
+    point_current(&sys, &sha).unwrap();
+    let lease = fs::File::open(&p).unwrap();
+    let ino = lease.metadata().unwrap().ino();
+    fs::write(work.join("second.go"), b"").unwrap();
+    let status = b.wait().unwrap();
+    assert_eq!(fs::metadata(p).unwrap().ino(), ino, "late installer replaced an in-use inode");
+    assert!(lease.metadata().unwrap().nlink() > 0);
+    assert!(status.success());
+    assert_eq!(held(&sys).len(), 1);
+    fs::remove_dir_all(work).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn concurrent_threads_have_private_staging_and_an_interrupted_install_leaves_the_winner_intact() {
+    use std::{sync::Barrier, thread};
+    use std::os::unix::fs::MetadataExt;
+    let work = fresh("threads");
+    let bundle = release();
+    let sha = sha(&bundle);
+    let pin = Pin { sha256: &sha, bytes: bundle.len() as u64 };
+    let about = About { name: "ricebox", version: "test", distro: None };
+    let staged = Barrier::new(2);
+    let published = Barrier::new(2);
+    thread::scope(|s| {
+        let a = s.spawn(|| {
+            let mut ready = prepare(&work, &bundle[..], pin, Form::Release, about, |_| Ok(())).unwrap();
+            staged.wait(); ready.publish().unwrap(); point_current(&work, &sha).unwrap();
+            let ino = fs::metadata(work.join("current/root/bin/sh")).unwrap().ino();
+            published.wait(); ino
+        });
+        let b = s.spawn(|| {
+            let loser = prepare(&work, &bundle[..], pin, Form::Release, about, |_| Ok(())).unwrap();
+            staged.wait(); published.wait();
+            // Cancellation before publication must unlink only the unopened private staging tree.
+            drop(loser);
+        });
+        let ino = a.join().unwrap(); b.join().unwrap();
+        assert_eq!(fs::metadata(work.join("current/root/bin/sh")).unwrap().ino(), ino);
+    });
+    assert_eq!(fs::read_dir(&work).unwrap().count(), 2); // published root + current, no staging left
+    fs::remove_dir_all(work).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn publication_does_not_clobber_an_unrecognized_destination_or_revive_a_freed_root() {
+    let work = fresh("no-clobber");
+    let bytes = release();
+    let sha = sha(&bytes);
+    let pin = Pin { sha256: &sha, bytes: bytes.len() as u64 };
+    let what = About { name: "ricebox", version: "1", distro: None };
+    let mut staged = prepare(&work, &bytes[..], pin, Form::Release, what, |_| Ok(())).unwrap();
+    let dir = work.join(&sha);
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("keep"), "owner data").unwrap();
+    assert!(matches!(staged.publish(), Err(Error::Io(e)) if e.kind() == io::ErrorKind::AlreadyExists));
+    assert_eq!(fs::read(dir.join("keep")).unwrap(), b"owner data");
+    fs::remove_dir_all(&dir).unwrap();
+    staged.publish().unwrap();
+    let mut reused = prepare(&work, io::empty(), pin, Form::Release, what, |_| panic!("must not unpack")).unwrap();
+    fs::remove_dir_all(&dir).unwrap(); // simulates a completed Free between the initial look and commit
+    assert!(matches!(reused.publish(), Err(Error::NotHeld)));
+    assert!(!dir.exists());
+    fs::remove_dir_all(work).unwrap();
+}

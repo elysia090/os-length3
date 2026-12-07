@@ -23,6 +23,14 @@ fn a_page_asks_the_core_by_name() {
     let changes = api::answer("history_changes", &json!({"repo": "notes"}));
     assert_eq!(api::answer("history_changed", &json!({"repo": "notes"}))["ok"], changes["ok"]["files"], "{changes}");
 
+    // A legacy importer loses to a newer Home write and cannot grant a device permission.
+    let import = |key: &str, txt: &str| api::answer("state_set", &json!({"key": key, "json": txt, "ifAbsent": true}));
+    assert_eq!(import("todo", "[]")["ok"], "[]");
+    assert_eq!(api::answer("state_set", &json!({"key": "todo", "json": "[1]"})), json!({"ok": null}));
+    assert_eq!(import("todo", "[]")["ok"], "[1]");
+    assert_eq!(api::answer("state_get", &json!({"key": "todo"}))["ok"], "[1]");
+    for protected in ["trusted", "remote"] { assert!(import(protected, "{}")["error"].is_string()); }
+
     // A missing argument is said by its name; a command there is not, by its.
     let missing = api::answer("repo_read", &json!({"repo": "notes"}));
     assert!(missing["error"].as_str().is_some_and(|e| e.starts_with("path")), "{missing}");

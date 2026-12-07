@@ -1,7 +1,7 @@
 /** Additive lazy-source profile. It never asks the legacy byte-bearing hot path. */
 import type {PreparedExecutable, PreparedRoot, More} from './root-types.ts';
 import type {Translation} from '../format/manifest.ts';
-import {retireRootWorker} from './retire-worker.ts';
+import {readyWorkerSlot} from './worker-owner.ts';
 
 type Box = {config: string; words: string[]};
 type Reached = {list: More[]; saved: number; timer: number; url: string};
@@ -79,23 +79,18 @@ export function createExecutionProfile(services: ExecutionServices) {
     if (from < entry.saved) entry.saved = -1;
     services.save(entry);
   };
-  let spare: {worker: Worker; generation: string; givenExecutables: Set<string>} | null = null;
+  const spare = readyWorkerSlot<{worker: Worker; generation: string; givenExecutables: Set<string>}>(error => failures.push(error));
   function readyWorker(root: PreparedRoot, rehearse?: Box): void {
     check(root);
     if (root.index.execution && rehearse) throw new Error('Published preparation does not rehearse a guest');
-    if (spare?.generation === root.generation) return;
-    if (spare) { const old = spare; spare = null; void retireRootWorker(old.worker).then(result => { for (const failure of result.failures) failures.push(failure); }, error => failures.push(error)); }
+    if (spare.current?.generation === root.generation) return;
     const worker = services.worker(), executables = executablesNow(root);
-    try {
+    spare.put({worker, generation: root.generation, givenExecutables: new Set(executables.map(e => e.key))}, () => {
       worker.postMessage({type: 'warm'});
       worker.postMessage({type: 'ready', profile: root.profile, generation: root.generation, executables,
         translator: root.translator, root: {index: root.index, url: root.url}, muk: root.muk, ...(rehearse && {rehearse})});
-      spare = {worker, generation: root.generation, givenExecutables: new Set(executables.map(e => e.key))};
-    } catch (error) {
-      void retireRootWorker(worker).then(result => { for (const failure of result.failures) failures.push(failure); }, cleanup => failures.push(cleanup));
-      throw error;
-    }
+    });
   }
-  function takeReady() { const result = spare; spare = null; return result; }
+  const takeReady = spare.take;
   return {load, executablesNow, warm, hearLater, keepMore, readyWorker, takeReady, failures: failures as readonly unknown[]};
 }

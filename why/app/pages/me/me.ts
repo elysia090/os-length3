@@ -10,7 +10,7 @@ import {answers, choosePart, SETTLE} from '../kit/common.ts';
 import {errorText} from '../../../api/errors.ts';
 import {takeOff} from '../../../device/space.ts';
 import {releaseHome} from '../../../shipto/lifecycle.ts';
-import {allSessions, stopPrompt} from '../bench/sessions.ts';
+import {allSessions, heldPromptRepos, stopPrompt} from '../bench/sessions.ts';
 import type {Context} from '../kit/context.ts';
 
 /** The person's name as written on Home; none written there, the one signed in with (the Remote's), as Home says it. */
@@ -164,7 +164,7 @@ export class Me {
         // A Prompt holds its repo open: stopped first, as one leaving stops what they started.
         try {
           await Promise.all([...new Set(allSessions().map(([repo]) => repo))].map((repo) => stopPrompt(repo)));
-          const kept = await takeOff();
+          const kept = await takeOff(heldPromptRepos);
           if (!kept.length) { await signOut(); return true; }
           // What could not go stays, said with why: signed out, it would be there to whoever uses this browser next.
           said.replaceChildren(...kept.map(([what, why]) => h('p', {class: 'small'}, t('{what} retained: {why}', {what, why}))),

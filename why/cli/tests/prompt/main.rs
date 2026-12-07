@@ -2,6 +2,9 @@
 //! the app): by WHY_REPO, from the data directory, never as a word, which
 //! why reads against the forms of `why prompt` first.
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod piped_stdout;
+
 #[path = "../common/mod.rs"]
 mod common;
 use common::Home;

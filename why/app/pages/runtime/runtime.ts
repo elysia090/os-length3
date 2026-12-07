@@ -9,7 +9,7 @@ import {parts} from '../kit/common.ts';
 import {deskSearch, placesMenu} from '../kit/places.ts';
 import type {Context} from '../kit/context.ts';
 import {purpose} from '../../host/purposes.ts';
-import {allSessions} from '../bench/sessions.ts';
+import {heldPromptRepos} from '../bench/sessions.ts';
 import {errorText} from '../../../api/errors.ts';
 import {device} from './device.ts';
 import {prompts} from './prompts.ts';
@@ -42,6 +42,8 @@ export function runtime(ctx: Context): Node[] {
     {id: 'device', label: isNative ? t('This device') : t('This browser')}, {id: 'prompts', label: t('Running Prompts')},
     {id: 'environments', label: t('Environments')}, {id: 'dotfiles', label: t('Dotfiles')}, {id: 'agent', label: t('Agent')}], undefined, 'quiet');
   const capacity = h('div', {class: 'runtime-capacity'}, h('p', {class: 'muted'}, t('Calculating storage…')));
+  // Keep the fixed figure attached while its contents and the inventory are refreshed.
+  const figure = h('div', {class: 'storage-hero'});
   const inventory = h('div', {class: 'runtime-scroll'});
   const holder = h('section', {class: 'section device-part', 'aria-label': isNative ? t('This device') : t('This browser')}, capacity, inventory);
   // Read into the same viewport. Coming back from another place, or another tab, keeps the reading position.
@@ -70,7 +72,7 @@ export function runtime(ctx: Context): Node[] {
     clearTimeout(waiting);
     const defer = () => { waiting = setTimeout(() => { if (holder.isConnected) read(fresh); }, 350); };
     if (holder.isConnected && inHand()) { defer(); return; }
-    void readSpace(allSessions().filter(([, s]) => s.running).map(([repo]) => repo), fresh).then((u) => {
+    void readSpace(heldPromptRepos(), fresh).then((u) => {
       if (g !== generation) return;
       if (holder.isConnected && inHand()) { defer(); return; }
       const now = deviceStateKey(u, last, u.items.map((i) => i.id.startsWith('repo:') ? repoState(i.what) : undefined), remoteOnly(), !!connection());
@@ -85,7 +87,8 @@ export function runtime(ctx: Context): Node[] {
         requestedFocus = undefined;
         remember();
         const next = device(ctx, u, last, (r, focus) => { last = r; requestedFocus = focus; read(); });
-        capacity.replaceChildren(next.capacity);
+        figure.replaceChildren(...next.capacity);
+        if (figure.parentNode !== capacity) capacity.replaceChildren(figure);
         inventory.replaceChildren(next.inventory);
         restore = !inventory.clientHeight;
         if (!restore) { inventory.scrollTop = readAt; remember(); }

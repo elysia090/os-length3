@@ -319,3 +319,15 @@ fn an_execute_bit_a_remote_cannot_keep_is_said_and_its_last_copy_is_not_freed() 
     assert!(ran.stderr.contains("execute bit"), "{ran:?}");
     assert_eq!(std::fs::metadata(home.path("repos/notes/a.txt")).unwrap().permissions().mode() & 0o777, 0o755);
 }
+
+#[test]
+fn the_cli_preserves_remote_error_exit_codes() {
+    for (status, code, words) in [(401, 3, "no longer knows"), (402, 1, "free plan"), (503, 1, "cannot accept files")] {
+        let remote = FakeRemote::start(move |_| (status, r#"{"rule":"bytes","files":false}"#.into()));
+        let home = Home::new(&format!("remote-error-{status}"));
+        home.signed_in(&remote.url);
+        let ran = home.run("en", &["remote", "plan"]);
+        assert_eq!(ran.code, code, "{ran:?}");
+        assert!(ran.stderr.contains(words), "{ran:?}");
+    }
+}

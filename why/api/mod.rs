@@ -21,7 +21,7 @@ pub const READ_LIMIT: u64 = 256 * 1024;
 
 /// The commands that write a repo's files or Home's state: a host runs them in the order the page sent them
 /// (the app on its window's thread), never side by side with each other.
-pub const WRITES: &[&str] = &["repo_create", "repo_write", "repo_put", "repo_add", "repo_mkdir", "repo_remove", "repo_move", "repo_rename",
+pub const WRITES: &[&str] = &["repo_create", "repo_write", "repo_put", "repo_replace_kind", "repo_add", "repo_mkdir", "repo_remove", "repo_move", "repo_rename",
     "repo_delete", "state_set", "dotfile_set", "dotfiles_take"];
 
 /// The answer as a host passes it on: `{"ok": …}` or `{"error": "…"}`.
@@ -29,15 +29,23 @@ pub const WRITES: &[&str] = &["repo_create", "repo_write", "repo_put", "repo_add
 /// A refusal of the Remote's says how it answered too: `status` (0: not reached, 401: it no longer knows
 /// this device) and its `detail` (a plan's rule, say), so a page tells a refusal from a fault as the app does.
 pub fn answer(name: &str, args: &Value) -> Value {
-    shipto::forget_failure();
-    match call(name, args) {
+    answering(|| call(name, args))
+}
+
+fn answering(run: impl FnOnce() -> crate::Result<Value>) -> Value {
+    let (result, failure) = shipto::with_failure(run);
+    match result {
         Ok(v) => json!({"ok": v}),
-        Err(e) => match shipto::last_failure().filter(|(_, said)| *said == e) {
-            Some((f, _)) => {
+        Err(e) => match failure.filter(|(_, said, _)| *said == e) {
+            Some((f, _, detail)) => {
                 let status = match f { shipto::Failure::Status(code) => code, shipto::Failure::Unknown => 401, _ => 0 };
-                json!({"error": e, "status": status, "detail": shipto::last_detail()})
+                json!({"error": e, "status": status, "detail": detail})
             }
             None => json!({"error": e}),
         },
     }
 }
+
+#[cfg(test)]
+#[path = "answer.test.rs"]
+mod answer_tests;

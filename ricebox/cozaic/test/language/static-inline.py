@@ -85,7 +85,7 @@ word = (ricebox / 'toolchain/word.h').read_bytes()
 assert digest(word) == 'b797227cd10c09d0ddd567576cd7ce4815e961772c3e6c5f6684e66590bf70c0'
 typedef = word.splitlines(keepends=True)[9]
 assert typedef == b'typedef unsigned long u64;\n'
-rot = (ricebox / 'you/src/zoxide.c').read_bytes().splitlines(keepends=True)[175]
+rot = (ricebox / 'you/zoxide/zoxide.c').read_bytes().splitlines(keepends=True)[175]
 assert rot == b'static inline u64 rotl(u64 x, int r) { return x << r | x >> (64 - r); }\n'
 source_a = typedef + b'''u64 wrap_a(u64 x,int r);
 #include "rotate.h"

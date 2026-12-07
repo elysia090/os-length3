@@ -415,7 +415,7 @@ for name,marked,reason,source_hash in (
 assert actual['migrated-static']==actual['migrated-static-inline']
 
 start_rows,start_links=len(rows),len(links)
-rg=(here.parents[2]/'you/src/rg/options.h').read_bytes()
+rg=(here.parents[2]/'you/rg/options.h').read_bytes()
 word=(here.parents[2]/'toolchain/word.h').read_bytes()
 local_type=b'typedef long i64;\n'
 local_bridge=b'void warn_as(const char *path, i64 e, int named)'

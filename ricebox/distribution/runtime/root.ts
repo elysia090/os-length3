@@ -1,5 +1,6 @@
 export {retireRootWorker, type RootRetirement} from './retire-worker.ts';
 export {publishedWorker, type ActivationStart} from './published-client.ts';
+import {readyWorkerSlot} from './worker-owner.ts';
 import {createExecutionProfile} from './execution-profile.ts';
 import {executableKey, canonicalHotSources} from './prepared-executable.ts';
 import {canonicalExecutableSource} from '../format/executable-source.ts';
@@ -126,7 +127,7 @@ export function createRoot(config: RootConfig) {
         return null; // No result from the checker; a new verified fetch may succeed.
       });
       if (value?.image) { used(url); progress?.verified(); return value.image; }
-      if (value) { await c.delete(url).catch(() => false); gone(c, url); }
+      if (value && await c.delete(url).catch(() => false)) gone(c, url);
     }
     const prepared: {image: PublishedImage | null} = {image: null};
     const bytes = await download(url, asset, progress, {check: async bytes => {
@@ -175,8 +176,7 @@ export function createRoot(config: RootConfig) {
       used(url);
       return parts.map((p, k) => ({module: modules[k], bytes: p.bytes, base: p.base}));
     } catch {
-      await c.delete(url).catch(() => false);
-      gone(c, url);
+      if (await c.delete(url).catch(() => false)) gone(c, url);
       return [];
     }
   }
@@ -524,17 +524,16 @@ export function createRoot(config: RootConfig) {
    * and a start rehearsed in the box `rehearse` (the same shell in the same box, so what a start runs is compiled
    * when it comes). One at a time; `takeReady` gives it to the start, with the programs it was given.
    */
-  let spare: {worker: Worker; given: Set<string>} | null = null;
+  const spare = readyWorkerSlot<{worker: Worker; given: Set<string>}>();
   function readyWorker(webroot: Webroot, rehearse: Box): void {
-    if (spare) return;
+    if (spare.current) return;
     const worker = rootWorker(), files = filesNow(webroot);
-    worker.postMessage({type: 'warm'});
-    worker.postMessage({type: 'ready', translator: webroot.translator, files, root: {index: webroot.index, url: webroot.url}, muk: webroot.muk, rehearse});
-    spare = {worker, given: new Set(files.map((f) => f.path))};
+    spare.put({worker, given: new Set(files.map(f => f.path))}, () => {
+      worker.postMessage({type: 'warm'});
+      worker.postMessage({type: 'ready', translator: webroot.translator, files, root: {index: webroot.index, url: webroot.url}, muk: webroot.muk, rehearse});
+    });
   }
-  function takeReady(): {worker: Worker; given: Set<string>} | null {
-    const value = spare; spare = null; return value;
-  }
+  const takeReady = spare.take;
 
   // A sibling profile: no call to hot/loadWebroot/filesNow may materialize its sources.
   const preparedJobs = new Map<string, Promise<{value: PreparedExecutable; moreURL: string; reached: More[]} | null>>();

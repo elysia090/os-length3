@@ -48,8 +48,8 @@ original=(here.parent/'fixtures/source'/header).read_bytes()
 ricebox=here.parents[2]
 ratio='rank * keep / total'
 turn='i % n'
-zoxide=(ricebox/'you/src/zoxide.c').read_text()
-wide=(ricebox/'you/src/rg/wide.h').read_text()
+zoxide=(ricebox/'you/zoxide/zoxide.c').read_text()
+wide=(ricebox/'you/rg/wide.h').read_text()
 assert ('if (total > MAXAGE) rank = '+ratio+';') in zoxide
 assert ('at = (u32)('+turn+');') in wide
 assert '#define ONE 256u ' in zoxide and '#define MAXAGE (10000u * ONE)' in zoxide

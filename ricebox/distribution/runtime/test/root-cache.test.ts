@@ -306,6 +306,85 @@ test('quota eviction stops once the oldest asset makes room for a new one', asyn
   assert.equal(f.entries.has(adding), true);
 });
 
+function quotaFixture(t: TestContext, usage: number) {
+  const base = '/layers/', f = fixture(t, base);
+  f.install('navigator', {storage: {async estimate() { return {quota: 400, usage}; }}});
+  const storage = createAssetCache({base, usedKey: 'used', inlineCheck: true});
+  const seed = (key: string, size: number) => f.cache.put(base + key, new Response(new Uint8Array(size),
+    {headers: {'content-length': String(size)}}));
+  const keep = (key: string, size: number) => storage.keep(base + key, new Uint8Array(size).fill(42));
+  const keys = () => [...f.entries.keys()].map(url => new URL(url).pathname);
+  return {f, storage, seed, keep, keys};
+}
+
+test('replacing an asset charges only its growth and does not evict its neighbor', async t => {
+  const {storage, seed, keep, keys} = quotaFixture(t, 390);
+  await seed('asset', 60);
+  await seed('neighbor', 30);
+  assert.equal(await keep('asset', 65), true); // +5 bytes, with 10 bytes free by both estimates
+  assert.deepEqual(keys(), ['/layers/asset', '/layers/neighbor']);
+  assert.deepEqual(await storage.keptWebroot(), {bytes: 95, files: 2});
+});
+
+test('the cache share alone can require eviction; an oversized write leaves useful entries alone', async t => {
+  const {seed, keep, keys} = quotaFixture(t, 100);
+  await seed('old', 30);
+  await seed('recent', 60);
+  assert.equal(await keep('oversized', 101), false);
+  assert.deepEqual(keys(), ['/layers/old', '/layers/recent']);
+  assert.equal(await keep('new', 30), true);
+  assert.deepEqual(keys(), ['/layers/recent', '/layers/new']);
+});
+
+test('an origin too full even after evicting this cache does not lose its existing copies', async t => {
+  const {seed, keep, keys} = quotaFixture(t, 399);
+  await seed('only', 10);
+  assert.equal(await keep('new', 20), false);
+  assert.deepEqual(keys(), ['/layers/only']);
+});
+
+test('a rejected eviction frees no bytes and does not prevent trying the next asset', async t => {
+  const {f, storage, seed, keep, keys} = quotaFixture(t, 399);
+  for (const key of ['locked', 'old', 'recent']) await seed(key, 30);
+  const remove = f.cache.delete.bind(f.cache);
+  t.mock.method(f.cache, 'delete', async (name: string | Request) => {
+    if (f.url(name) === f.url('/layers/locked')) throw new Error('cache delete failed');
+    return remove(name);
+  });
+  assert.equal(await keep('new', 20), true);
+  assert.deepEqual(keys(), ['/layers/locked', '/layers/recent', '/layers/new']);
+  await storage.forgetOthers(url => !url.endsWith('/locked'));
+  assert.deepEqual(await storage.keptWebroot(), {bytes: 80, files: 3}, 'a failed cleanup is not a deletion');
+});
+
+test('a browser refusing an estimated-to-fit replacement retains the old bytes and their charge', async t => {
+  const {f, storage, seed, keep, keys} = quotaFixture(t, 390);
+  await seed('asset', 60);
+  await seed('neighbor', 30);
+  const put = t.mock.method(f.cache, 'put', async () => { throw new DOMException('full', 'QuotaExceededError'); });
+  assert.equal(await keep('asset', 65), false);
+  assert.equal(put.mock.callCount(), 1);
+  assert.deepEqual(keys(), ['/layers/asset', '/layers/neighbor']);
+  assert.deepEqual(new Uint8Array(await f.entries.get(f.url('/layers/asset'))!.clone().arrayBuffer()), new Uint8Array(60));
+  assert.deepEqual(await storage.keptWebroot(), {bytes: 90, files: 2});
+});
+
+test('an entry removed by another cache writer cannot be credited toward a replacement', async t => {
+  const {f, storage, seed, keep} = quotaFixture(t, 390);
+  await seed('asset', 60);
+  assert.deepEqual(await storage.keptWebroot(), {bytes: 60, files: 1});
+  await f.cache.delete('/layers/asset');
+  assert.equal(await keep('asset', 60), false);
+  assert.deepEqual(await storage.keptWebroot(), {bytes: 0, files: 0});
+});
+
+test('overlapping writes do not both claim the same space in the cache share', async t => {
+  const {storage, keep, keys} = quotaFixture(t, 100);
+  assert.deepEqual(await Promise.all([keep('first', 60), keep('second', 60)]), [true, true]);
+  assert.deepEqual(keys(), ['/layers/second']);
+  assert.deepEqual(await storage.keptWebroot(), {bytes: 60, files: 1});
+});
+
 test('both execution profiles require the Muk descriptor to name its digest', async t => {
   const base = '/layers/', f = fixture(t, base);
   f.publish();

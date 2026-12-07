@@ -60,7 +60,6 @@ struct dfa {
   struct pike pk; /* where it cannot say, the Pike machine's lists (its own: a thread's DFAs are its own) */
 };
 
-static int byte_word(u8 b) { return b == '_' || (u32)((b | 0x20) - 'a') < 26u || (u32)(b - '0') < 10u; }
 /* The flags a run begun after byte b starts with (a line's start aside). */
 static u32 before(u8 b) { return b >= 0x80 ? F_UNK : byte_word(b) ? F_WORD : 0; }
 
@@ -84,7 +83,7 @@ static void re_classes(struct re *r) {
   u32 n = 1;
   memset(cls, 0, 256);
   u64 b[4] = {0};
-  if (r->has_word) { bits_add(b, 0x80, 0xff); n = refine(cls, n, b); } /* (a \b beside them is not the DFA's) */
+  if (r->has_word & WORD_UNICODE) { bits_add(b, 0x80, 0xff); n = refine(cls, n, b); } /* (a \b beside them is not the DFA's) */
   memset(b, 0, 32), bits_add(b, '\n', '\n'), n = refine(cls, n, b);
   if (r->has_word) {
     memset(b, 0, 32);
@@ -129,6 +128,9 @@ static u32 dfa_closure(struct dfa *d, const u32 *in, u32 n, u32 flags, int next)
             case A_BOL: ok = flags & F_BOL; break;
             case A_EOT: ok = next < 0; break;
             case A_EOL: ok = nnl; break;
+            case A_WORD_BYTE: case A_NOTWORD_BYTE:
+              ok = (!!(flags & F_WORD) != nword) == (st->a == A_WORD_BYTE);
+              break;
             default:
               if ((flags & F_UNK) || next >= 0x80) { d->unsure = 1; ok = 0; break; } /* Unicode's \w: the Pike machine's */
               ok = (!!(flags & F_WORD) != nword) == (st->a == A_WORD);
@@ -260,7 +262,7 @@ static struct dfa *dfa_new(struct re *r, int mode) {
   struct dfa *d = (struct dfa *)grab(sizeof *d);
   memset(d, 0, sizeof *d);
   d->r = r, d->mode = mode;
-  d->need = (r->has_ends ? F_BOL | F_BOT : 0) | (r->has_word ? F_WORD | F_UNK : 0);
+  d->need = (r->has_ends ? F_BOL | F_BOT : 0) | (r->has_word ? F_WORD : 0) | (r->has_word & WORD_UNICODE ? F_UNK : 0);
   d->prefix = mode == D_FWD ? r->n : ~0u;
   dfa_classes(d);
   u32 lg = 0;

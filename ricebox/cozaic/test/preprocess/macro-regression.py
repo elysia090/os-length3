@@ -1809,7 +1809,7 @@ for file, spelling in (
     ('ignore.h',b'return (int)an - (int)bn;'),
     ('wide.h',b'printed |= (int)(len & 1);'),
 ):
-    assert spelling in (fixture.parents[3]/'you/src/rg'/file).read_bytes()
+    assert spelling in (fixture.parents[3]/'you/rg'/file).read_bytes()
     assert spelling in cast_src
 driver=(fixture.parent/'drivers/cast-driver.c').read_text()
 # Erase only casts whose bits and consuming operations stay the same.
@@ -1892,8 +1892,8 @@ ordinary=(fixture/'character_words.c').read_bytes()
 for rel,spelling in (
     ('muk/src/bundle.h',rb"else if (c == 'b') c = '\b';"),
     ('muk/src/bundle.h',rb"else if (c == 'f') c = '\f';"),
-    ('you/src/re/parse.h',rb"return '\f';"),
-    ('you/src/re/parse.h',rb"return '\v';"),
+    ('you/rg/re/parse.h',rb"return '\f';"),
+    ('you/rg/re/parse.h',rb"return '\v';"),
 ):
     assert spelling in ordinary and spelling in (repo/rel).read_bytes()
 simple_escapes=dict(zip(b"'\"?\\abfnrtv",(39,34,63,92,7,8,12,10,13,9,11)))

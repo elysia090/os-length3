@@ -37,7 +37,7 @@ export class StaleVolume extends Error {
  * opaque apart from path/kind/data/size, so filesystem-specific modes, links and times survive unchanged.
  * No database creation, owner lookup, automatic persistence, cache fallback or deletion of the volume occurs here.
  */
-export async function commit(db: IDBDatabase, layout: Layout, changes: Changes, expected: number): Promise<number> {
+export async function commit(db: IDBDatabase, layout: Layout, changes: Changes, expected: number, receipt?: {key: IDBValidKey; value: unknown}): Promise<number> {
   if (!Number.isSafeInteger(expected) || expected < 0 || expected === Number.MAX_SAFE_INTEGER) throw new RangeError('disk: invalid generation');
   const tx = db.transaction([layout.nodes, layout.data, layout.meta], 'readwrite', {durability: 'strict'});
   const done = finished(tx);
@@ -54,6 +54,7 @@ export async function commit(db: IDBDatabase, layout: Layout, changes: Changes, 
         data.put({path: entry.path, data: bytes});
       } else { nodes.put(entry); data.delete(entry.path); }
     }
+    if (receipt) meta.put(receipt.value, receipt.key);
     meta.put(expected + 1, layout.generation);
   } catch (error) {
     try { tx.abort(); } catch { /* it already ended */ }

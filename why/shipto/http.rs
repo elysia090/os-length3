@@ -6,7 +6,7 @@ use crate::device::net::{send, Sent};
 use serde::Serialize;
 use crate::fs::hash::sha256;
 use std::io::Read;
-use std::sync::{Mutex, OnceLock};
+use std::cell::RefCell;
 use std::time::Duration;
 use crate::Result;
 use super::connection::{bearer, connection};
@@ -74,9 +74,19 @@ pub enum Failure {
 /// The last failure: its kind, its words, and what the Remote said with it (a plan's rule, say).
 type Last = Option<(Failure, String, serde_json::Value)>;
 
-pub(super) fn failures() -> &'static Mutex<Last> {
-    static F: OnceLock<Mutex<Last>> = OnceLock::new();
-    F.get_or_init(|| Mutex::new(None))
+// The core is synchronous: one answer stays on one blocking worker (or the one
+// browser thread). Separate workers must never read or clear each other's refusal.
+thread_local! { static LAST: RefCell<Last> = const { RefCell::new(None) }; }
+
+/// Delimit one answer, including its nested calls; direct CLI calls outside it
+/// still read their own last refusal. Restore the enclosing scope even on unwind.
+pub(crate) fn with_failure<T>(run: impl FnOnce() -> T) -> (T, Last) {
+    struct Outer(Last);
+    impl Drop for Outer {
+        fn drop(&mut self) { LAST.set(self.0.take()); }
+    }
+    let _outer = Outer(LAST.take());
+    (run(), LAST.take())
 }
 
 /// Keep `message` as the last failure of kind `f`, and give it back.
@@ -85,24 +95,22 @@ pub(super) fn failed(f: Failure, message: String) -> String {
 }
 
 fn failed_with(f: Failure, message: String, detail: serde_json::Value) -> String {
-    if let Ok(mut last) = failures().lock() { *last = Some((f, message.clone(), detail)); }
+    LAST.set(Some((f, message.clone(), detail)));
     message
 }
 
-/// The last failure talking to the Remote in this process, and what it said.
+/// The last failure of this synchronous command, and what it said.
 pub fn last_failure() -> Option<(Failure, String)> {
-    failures().lock().ok().and_then(|f| f.as_ref().map(|(f, m, _)| (*f, m.clone())))
+    LAST.with_borrow(|last| last.as_ref().map(|(f, m, _)| (*f, m.clone())))
 }
 
-/// What the Remote said with the last failure (its refusal's body), Null when nothing.
+/// What the Remote said with this command's last failure; null if none.
 pub fn last_detail() -> serde_json::Value {
-    failures().lock().ok().and_then(|f| f.as_ref().map(|(_, _, d)| d.clone())).unwrap_or_default()
+    LAST.with_borrow(|last| last.as_ref().map(|(_, _, d)| d.clone()).unwrap_or_default())
 }
 
-/// Forget the last failure: what follows is told by its own.
-pub fn forget_failure() {
-    if let Ok(mut last) = failures().lock() { *last = None; }
-}
+/// Forget this command's last failure.
+pub fn forget_failure() { LAST.set(None); }
 
 pub(super) fn unknown() -> String {
     failed(Failure::Unknown, crate::tr!("The Remote no longer knows this device. Sign in again (why login)", "Remote がこの端末を覚えていません。もう一度サインインしてください（why login）"))
