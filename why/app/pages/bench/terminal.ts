@@ -275,6 +275,7 @@ export class Session implements Prompt {
   begin() {
     if (this.#begun || this.ended) return;
     this.#begun = true;
+    this.tell(); // Runtime can stop this owner before its native or guest handle is ready.
     this.sayStarting();
     void this.start();
   }
@@ -634,8 +635,9 @@ export class Session implements Prompt {
   /** On the root, what the Prompt's processes hold, read from the host. */
   private async measure() {
     // Measured every 3 s: one not answered keeps the last figures until the next.
-    const h: Holding | null = await this.native?.held().catch(() => null) ?? null;
-    if (!h) return;
+    const native = this.native;
+    const h: Holding | null = await native?.held().catch(() => null) ?? null;
+    if (!h || native !== this.native) return;
     this.memory = h.memory;
     this.processes = h.processes;
     this.preparing = h.preparing;
@@ -682,7 +684,11 @@ export class Session implements Prompt {
 
   private async openRoot() {
     const native = await promptOpen(this.repo, {
-      output: (text) => { if (!this.ended) { this.activity.heard = Date.now(); this.received(text); } },
+      output: (text) => {
+        // Bytes buffered before the handle arrives cannot admit a shell already being cancelled.
+        // Once owned, keep its genuine output tail until the exit event.
+        if (!this.ended && (this.native || !this.stopping)) { this.activity.heard = Date.now(); this.received(text); }
+      },
       exit: (ended) => { if (this.live && !this.nativeClosing) this.nativeExited(ended); },
     });
     if (native.exit) {
@@ -880,6 +886,9 @@ export class Session implements Prompt {
   /** Whether the shell is running (its worker or its root process exists). */
   get running() { return this.live && (this.worker !== null || this.native !== null); }
 
+  /** Native retirement owns this slot, including the interval before prompt_open returns an id. */
+  get stopping() { return !this.ended && this.nativeClosing !== null; }
+
   /**
    * Stop: the worker and every guest process in it end at once (terminate is
    * synchronous), so what they held is the browser engine's to free. Only
@@ -887,20 +896,18 @@ export class Session implements Prompt {
    */
   stop(): Promise<void> {
     if (this.nativeClosing) return this.nativeClosing;
-    if (!this.native) {
-      if (this.nativeOpening) {
-        // A Stop while its id is in flight must reach that same owner. In particular a
-        // timeout is not an early end or a reason to discard its output listener.
-        return this.nativeOpening.then(() => {
-          if (this.native) return this.stop();
-        });
-      }
+    this.first.discardInput();
+    const opening = this.nativeOpening;
+    if (!this.native && !opening) {
       if (this.stopped?.left) return Promise.reject(new Error(t('The Prompt has processes remaining')));
       if (!this.ended) this.end(() => t('Stopped'), '', true);
       return Promise.resolve();
     }
-    const n = this.native;
     const close = async () => {
+      if (!this.native && opening) await opening;
+      const n = this.native;
+      // It may have exited naturally before its handle reached the renderer.
+      if (!n) return;
       let s: Stopped;
       try { s = await n.close(); }
       catch (err) {
@@ -924,12 +931,15 @@ export class Session implements Prompt {
         return back ? t('Stopped (freed {back} · {ms} ms)', {back, ms: String(s.ms)}) : t('Stopped');
       }, ended.why, true);
     };
-    return this.nativeClosing = close().finally(() => {
+    const retirement = this.nativeClosing = close().finally(() => {
       this.nativeClosing = null;
       // If timeout/rejection and a real exit crossed, it was received while this job
       // owned finalization. Otherwise leave the listener and session for the later exit.
-      if (n.exit && this.native === n && !this.ended) this.nativeExited(n.exit);
+      if (this.native?.exit && !this.ended) this.nativeExited(this.native.exit);
+      else if (!this.ended) this.tell();
     });
+    this.tell();
+    return retirement;
   }
 
   /** While a line runs, say what it is doing, once it has taken a moment (activity.ts). */

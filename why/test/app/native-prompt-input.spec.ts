@@ -2,6 +2,8 @@
 // This verifies what the user sees on refusal; it is not a native desktop-window test.
 import {expect, test} from '@playwright/test';
 import {createServer, type ViteDevServer} from 'vite';
+import {spawnSync} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import type {Session} from '../../app/pages/bench/terminal.ts';
 import type {InputRefusal} from '../../api/tauri.ts';
@@ -30,6 +32,8 @@ interface Fixture {
   reply?: InputRefusal;
   commands: string[];
   inputs: string[];
+  current(): Session;
+  holds(): string | null;
   holdReply: boolean;
   autoExit: boolean;
   left: number;
@@ -38,11 +42,14 @@ interface Fixture {
   releaseClose?: () => void;
   stop?: Promise<string>;
   outcome?: string;
-  emit(kind: 'output' | 'exit', text: string, code?: number, why?: string): void;
+  emit(kind: 'output' | 'exit', text: string, code?: number, why?: string, owner?: number): void;
   report(): {ended: boolean; running: boolean; gone: number; unregistered: boolean; text: string};
 }
 
-declare global { interface Window { nativeFixture: Fixture } }
+declare global { interface Window {
+  nativeFixture: Fixture;
+  runFixedTestCommand?: (line: string) => Promise<{stdout: string; code: number}>;
+} }
 
 async function launch(page: import('@playwright/test').Page, holdOpen = false) {
   await page.goto(origin + '/native-input-fixture');
@@ -50,9 +57,9 @@ async function launch(page: import('@playwright/test').Page, holdOpen = false) {
     const callbacks = new Map<number, (m: unknown) => void>();
     const commands: string[] = [], inputs: string[] = [];
     let serial = 0, listener = 0, gone = 0, unregistered = false;
-    const id = 7;
-    const emit: Fixture['emit'] = (kind, text, code = 0, why) => {
-      callbacks.get(listener)?.({event: 'prompt', id: listener, payload: {id, kind, text, code, why}});
+    let id = 0;
+    const emit: Fixture['emit'] = (kind, text, code = 0, why, owner = id) => {
+      callbacks.get(listener)?.({event: 'prompt', id: listener, payload: {id: owner, kind, text, code, why}});
     };
     const say = (text: string) => emit('output', text);
     const first = '\x1b]133;D;0\x07\x1b]133;A\x07fixture> \x1b]133;B\x07';
@@ -67,7 +74,9 @@ async function launch(page: import('@playwright/test').Page, holdOpen = false) {
         if (name === 'root_status') return {current: {name: 'fixture'}};
         if (name === 'prompt_held') return null;
         if (name === 'prompt_open') {
-          if (holdOpen) {
+          id++;
+          if (holdOpen && id === 1) {
+            say('first owner before handoff\n');
             say(first);
             await new Promise<void>(resolve => { f.releaseOpen = resolve; });
           } else requestAnimationFrame(() => say(first));
@@ -80,7 +89,11 @@ async function launch(page: import('@playwright/test').Page, holdOpen = false) {
           if (error?.kind === 'full') { done({index: 0, end: true}); throw error; }
           done({index: 0, message: error || null});
           done({index: 1, end: true});
-          if (!error) requestAnimationFrame(() => say('done\n'+first));
+          if (!error && window.runFixedTestCommand) {
+            const {stdout, code} = await window.runFixedTestCommand(args.text!);
+            say(stdout);
+            emit('exit', '', code);
+          } else if (!error) requestAnimationFrame(() => say('done\n'+first));
           return;
         }
         if (name === 'prompt_interrupt') return;
@@ -99,13 +112,16 @@ async function launch(page: import('@playwright/test').Page, holdOpen = false) {
       callbacks.delete(listener);
     }}});
     const path = '/why/app/pages/bench/terminal.ts';
-    const {Session} = await import(path) as typeof import('../../app/pages/bench/terminal.ts');
-    const session = new Session('fixture');
-    const f: Fixture = {session, commands, inputs, holdReply: false, autoExit: true, left: 0, responded: false, emit,
+    const {sessionFor} = await import(path) as typeof import('../../app/pages/bench/terminal.ts');
+    const owners = '/why/app/pages/bench/sessions.ts', runtime = '/why/app/pages/runtime/prompts.ts';
+    const {promptHolds} = await import(owners) as typeof import('../../app/pages/bench/sessions.ts');
+    const {prompts} = await import(runtime) as typeof import('../../app/pages/runtime/prompts.ts');
+    const current = () => sessionFor('fixture'), session = current();
+    const f: Fixture = {session, current, holds: () => promptHolds('fixture'), commands, inputs, holdReply: false, autoExit: true, left: 0, responded: false, emit,
       report: () => ({ended: session.ended, running: session.running, gone, unregistered, text: session.element.textContent ?? ''})};
     window.nativeFixture = f;
     session.element.addEventListener('term-gone', () => gone++);
-    document.body.append(session.element);
+    document.body.append(session.element, prompts());
     session.begin();
   }, holdOpen);
   if (holdOpen) await expect.poll(() => page.evaluate(() => !!window.nativeFixture.releaseOpen)).toBe(true);
@@ -211,4 +227,60 @@ for (const holdOpen of [false, true]) test((holdOpen ? 'Stop during open' : 'Sto
   expect(report).toMatchObject({ended: true, running: false, gone: 1, unregistered: true});
   expect(report.text).toContain('Exited with code 31');
   expect(report.text).toContain('Some Prompt output could not be read: fixture');
+});
+
+test('Runtime offers Stop while a native launch is awaiting its handle', async ({page}) => {
+  await launch(page, true);
+  const row = page.getByRole('listitem').filter({hasText: 'fixture'});
+  await expect(row).toContainText('Starting…');
+  await row.getByRole('button', {name:'Stop'}).click();
+  await page.evaluate(() => window.nativeFixture.releaseOpen?.());
+  await expect.poll(() => page.evaluate(() => window.nativeFixture.report().ended)).toBe(true);
+  expect(await page.evaluate(() => window.nativeFixture.holds())).toBeNull();
+});
+
+test('Stop fences input during open and preserves Busy until actual retirement; restart has a fresh owner', async ({page}) => {
+  await launch(page, true);
+  await page.evaluate(() => {
+    const f = window.nativeFixture;
+    f.autoExit = false;
+    f.session.send('not for the next shell');
+  });
+  await stopped(page);
+  expect(await page.evaluate(() => window.nativeFixture.session.send('too late'))).toBe(false);
+  await page.evaluate(() => window.nativeFixture.releaseOpen?.());
+  await expect.poll(() => page.evaluate(() => window.nativeFixture.responded)).toBe(true);
+  expect(await page.evaluate(() => {
+    const f = window.nativeFixture;
+    return [f.holds(), f.report().ended, f.inputs, f.report().text.includes('first owner before handoff')];
+  })).toEqual(['busy', false, [], false]);
+  await page.evaluate(() => window.nativeFixture.emit('exit', '', 0));
+  expect(await page.evaluate(() => window.nativeFixture.stop)).toBe('ok');
+  expect(await page.evaluate(() => window.nativeFixture.holds())).toBeNull();
+
+  await page.getByRole('switch', {name:'Restart'}).click();
+  await expect.poll(() => page.evaluate(() => window.nativeFixture.current().promptLine)).toBe('fixture> ');
+  const nonce = randomUUID(), command = `printf 'fresh:%s\\n' '${nonce}'; exit 37`;
+  // Pass only the fixed command actually sent by this renderer to Bash. No network shell endpoint:
+  // the test's private binding refuses other input and reports Bash's stdout and exit over the controlled IPC.
+  await page.exposeFunction('runFixedTestCommand', (line: string) => {
+    expect(line).toBe(command + '\n');
+    const bash = spawnSync('bash', ['--noprofile', '--norc'], {input:line, encoding:'utf8'});
+    expect([bash.stdout,bash.status]).toEqual([`fresh:${nonce}\n`,37]);
+    return {stdout:bash.stdout, code:bash.status!};
+  });
+  expect(await page.evaluate(command => {
+    const f = window.nativeFixture;
+    f.emit('output', 'stale predecessor output\n', 0, undefined, 1);
+    f.emit('exit', '', 99, undefined, 1);
+    return f.current() !== f.session && f.current().send(command);
+  }, command)).toBe(true);
+  await expect.poll(() => page.evaluate(() => window.nativeFixture.inputs)).toEqual([command + '\n']);
+  await expect.poll(() => page.evaluate(() => window.nativeFixture.current().element.textContent)).toContain(`fresh:${nonce}`);
+  expect(await page.evaluate(() => window.nativeFixture.current().element.textContent)).not.toContain('stale predecessor output');
+  expect(await page.evaluate(() => {
+    const f=window.nativeFixture;
+    return [f.current().element.textContent?.includes('Exited with code 37'), f.current().ended, f.holds(),
+      f.commands.filter(c=>c==='prompt_open').length, f.commands.filter(c=>c==='prompt_close').length];
+  })).toEqual([true,true,null,2,1]);
 });

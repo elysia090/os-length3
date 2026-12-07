@@ -61,17 +61,17 @@ export function prompts(shown_: (running: number, any: boolean) => void = () => 
   const paint = () => {
     if (!first && !section.isConnected) { off(); for (const u of watched.values()) u(); watched.clear(); return; }
     first = false;
-    // Every session is heard, so one still starting is shown once it runs.
+    // A starting owner already holds its repo. Give it the same Stop control as a running one.
     const entries = allSessions(), present = new Set(entries.map(([, s]) => s));
     for (const [s, unwatch] of watched) if (!present.has(s)) { unwatch(); watched.delete(s); }
     for (const [, s] of entries) watch(s);
-    // Running ones, and ones stopped here, with what stopping gave back.
-    const shown = entries.filter(([, s]) => s.running || s.stopped);
+    const shown = entries.filter(([, s]) => s.running || (s.begun && !s.ended) || s.stopped);
     section.hidden = !shown.length;
     const running = shown.filter(([, s]) => s.running).length;
     shown_(running, shown.length > 0);
     // One prepared is read again too: what it holds stays now because it runs, and says so.
-    const now = shown.filter(([, s]) => s.running).map(([repo, s]) => (s.preparing ? `${repo} preparing` : repo)).sort().join('\n');
+    const now = shown.filter(([, s]) => !s.ended).map(([repo, s]) =>
+      JSON.stringify([repo, s.running, s.preparing, s.stopping])).sort().join('\n');
     if (now !== had) { const before = had; had = now; if (before || now) changed(); }
     const ask = list.querySelector<HTMLElement>('.prompt-network-ask');
     if (ask && asked.get(ask)?.running) return;
@@ -105,6 +105,7 @@ function stoppedRow(name: HTMLElement, s: Prompt, st: Stopped): HTMLElement {
 function runningRow(repo: string, side: PromptOwner, name: HTMLElement, s: Prompt): HTMLElement {
   const stop = button(t('Stop'));
   stop.dataset.promptKey = `${repo}:${side}:stop`;
+  stop.disabled = s.stopping;
   const error = h('p', {class: 'error small', role: 'alert'});
   stop.addEventListener('click', () => {
     stop.disabled = true;
@@ -117,10 +118,11 @@ function runningRow(repo: string, side: PromptOwner, name: HTMLElement, s: Promp
     free.addEventListener('click', () => s.free());
   }
   const processes = tn('{n} process', '{n} processes', s.processes);
-  const on = s.preparing ? t('Provisioning (.packages, .setup)') : s.on === 'root' ? 'root' : 'why';
+  const on = s.stopping ? t('Stopping…') : !s.running ? t('Starting…')
+    : s.preparing ? t('Provisioning (.packages, .setup)') : s.on === 'root' ? 'root' : 'why';
   let row: HTMLElement;
   const network = s.on === 'root' ? networkSwitch(repo, s, () => row) : null;
-  const details = h('div', {class: 'prompt-facts muted'}, [on, processes].join(' · '),
+  const details = h('div', {class: 'prompt-facts muted'}, s.running ? [on, processes].join(' · ') : on,
     s.freed === null ? null : h('p', {}, t('Freed {size}', {size: bytes(s.freed)})), error);
   row = h('div', {class: 'prompt-row', role: 'listitem'}, name, details,
     s.memory ? h('span', {class: 'prompt-measure'}, bytes(s.memory)) : null,

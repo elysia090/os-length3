@@ -56,6 +56,8 @@ export class FirstPrompt {
 
   /** `lines` sent before the shell waits: they wait for it. */
   hold(lines: string) { this.#held += lines; }
+  /** Stop also revokes a line waiting for a paint before its first delivery. */
+  discardInput() { this.#held = ''; }
 
   /**
    * The shell wrote, its last line a prompt line (`waits`) or not: once it waits, what was held is given to `send`.
@@ -68,10 +70,12 @@ export class FirstPrompt {
       if (this.waited) return;
       this.waited = true;
       ready?.();
-      const held = this.#held;
-      this.#held = '';
-      // Sent once what came has been drawn, so it is drawn after the prompt line, as it would have been typed there.
-      if (held) requestAnimationFrame(() => requestAnimationFrame(() => send(held)));
+      // Keep ownership until the frame actually sends it: Stop may arrive between these frames.
+      if (this.#held) requestAnimationFrame(() => requestAnimationFrame(() => {
+        const held = this.#held;
+        this.#held = '';
+        if (held) send(held);
+      }));
     };
     if (waits) go();
     else this.#late ??= setTimeout(go, 3000);
