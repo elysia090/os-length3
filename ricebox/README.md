@@ -8,6 +8,7 @@ translation, native container execution or a command-line tool.
 | --- | --- |
 | [Distribution](distribution/) | Pinned package recipes, native archives, web layers, deployment adapters, and an embeddable execution API. |
 | [Sods](sods/) | Static x86-64 Linux program translation and guest Linux services. The host and caller choose the supported execution profile. |
+| [Cozaic](cozaic/) | Limited-C compiler work targeting Linux x86-64 ELF, independent of the Linux execution runtime. |
 | [Muk](muk/) | A native x86-64 Linux OCI bundle runner. It does not read images or own the frontend terminal. |
 | [You](you/) | Freestanding C directory history and tree search commands. |
 | [Cowboy](cowboy/) | Guest network adapters and a relay protocol. Product identity and relay authorization are supplied outside the component. |

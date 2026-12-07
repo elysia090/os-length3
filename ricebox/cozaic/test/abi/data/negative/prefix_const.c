@@ -1,0 +1,1 @@
+extern const int key; void wrong(void){ ++key; }
