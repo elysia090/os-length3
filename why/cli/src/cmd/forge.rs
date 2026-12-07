@@ -139,8 +139,8 @@ pub fn prompt(ctx: &Ctx, call: &Call) -> Result<Reply> {
     let repo = target::repo(ctx, call, 0)?;
     let data = paths::data_dir();
     let dir = ctx.repos()?.dir(&repo)?;
-    let (root, about) = super::runtime::root_now(data)?;
-    let s = start::Prompt { root, other: about.distro.is_some(), repo: dir, name: repo.clone(), cmd: call.words(1), network: call.flags.network || why_core::home::network(&repo),
+    let selected = super::runtime::root_now(data)?;
+    let s = start::Prompt { root: selected.root.clone(), other: selected.about.distro.is_some(), repo: dir, name: repo.clone(), cmd: call.words(1), network: call.flags.network || why_core::home::network(&repo),
         dotfiles: start::dotfiles_in_effect(), data: Some(data.to_path_buf()), env: why_core::device::agent_key::env() };
     if crate::say::menu::active() {
         // Said before the shell takes the keys: in it, Ctrl-C is the program's (as at any shell), and leaving it comes back here.
@@ -159,6 +159,7 @@ pub fn prompt(ctx: &Ctx, call: &Call) -> Result<Reply> {
         s.run()
     })();
     let code = code.map_err(|e| Error::Io(e.to_string()))?;
+    drop(selected);
     if ctx.connected() { crate::cmd::sync::send(&repo); }
     // Opened from the menu, the menu goes on once the shell ends, back on the repo it was opened on; typed, why ends with the shell's code.
     if crate::say::menu::active() {

@@ -21,7 +21,7 @@ use crate::cmd::{self, Ctx};
 use crate::say::out::{self, Error};
 use crate::words::spec::{Arg, Command, Deed, Fact, Flag, Form, Group, On, Sync, say};
 use crate::say::term::{self, Block, Key, Keys, Style};
-use why_core::{fs::paths, home, shipto, roots, text::i18n, tr};
+use why_core::{fs::paths, home, shipto, text::i18n, tr};
 use std::cell::{Cell, RefCell};
 use std::process::ExitCode;
 
@@ -99,7 +99,7 @@ impl Env {
 /// What holds of this device.
 fn device(ctx: &Ctx) -> Vec<Fact> {
     let mut f = vec![if ctx.connected() { Fact::SignedIn } else { Fact::SignedOut }];
-    if roots::current(paths::data_dir()).is_none() { f.push(Fact::NoRoot); }
+    if crate::installed_root::declared(paths::data_dir()).ok().flatten().is_none() { f.push(Fact::NoRoot); }
     f
 }
 
@@ -685,7 +685,7 @@ fn states(ctx: &Ctx) -> Vec<String> {
     }).sum();
     let band = home::band(&names).map(|b| b.len()).unwrap_or(0);
     let running = why_core::prompt::running::all(paths::data_dir()).len();
-    let root_now = roots::current(paths::data_dir()).map(|(_, i)| format!("root {} {}", i.name, i.version)).unwrap_or_else(|| tr!("no root yet", "root はまだありません"));
+    let root_now = crate::installed_root::declared(paths::data_dir()).ok().flatten().map(|i| format!("root {} {}", i.name, i.version)).unwrap_or_else(|| tr!("no root yet", "root はまだありません"));
     let not_sent = r.as_ref().and_then(|r| shipto::status(r).ok()).map_or(0, |l| l.iter().filter(|s| s.fresh || s.changed > 0).count());
     let signed_out = tr!("not signed in", "サインインしていません");
     let mut server = if connected { "—".to_string() } else { signed_out.clone() };

@@ -3,6 +3,7 @@
 //! Prompt is given (dotfiles); and whether SSH reaches this device's Prompts (why address).
 
 use super::{Ctx, stdin_text};
+use crate::installed_root::{self, Selected};
 use crate::words::args::Call;
 use crate::say::out::{self, bytes, Error, Reply, Result, things};
 use crate::words::spec::{Fact, On};
@@ -14,7 +15,7 @@ pub fn page(_: &Ctx, _: &Call) -> Result<Reply> {
     // What a Prompt here holds (the app's or why's, running or being prepared) stays while it does: the core reads
     // their records itself (device/storage/), so there is nothing to tell it as open.
     let s = storage::space(paths::data_dir(), paths::repos_dir(), &[], true);
-    let current = roots::current(paths::data_dir()).map(|(_, r)| r);
+    let current = installed_root::declared(paths::data_dir())?;
     let mut t = vec![match &current {
         Some(r) => tr!("root  {} {} (where Prompts run)", "root  {} {}（Prompt が動く環境）", r.name, r.version),
         None => tr!("root  none yet (why root fetch)", "root  まだありません（why root fetch）"),
@@ -95,7 +96,9 @@ pub fn free(_: &Ctx, call: &Call) -> Result<Reply> {
 }
 
 pub fn roots(_: &Ctx, _: &Call) -> Result<Reply> {
-    let held = roots::held(paths::data_dir());
+    let held = if installed_root::PIN.is_some() {
+        installed_root::declared(paths::data_dir())?.into_iter().map(|r| (r, true)).collect()
+    } else { roots::held(paths::data_dir()) };
     let data = json!(held.iter().map(|(r, c)| json!({"root": r, "current": c})).collect::<Vec<_>>());
     if held.is_empty() { return Ok(Reply::data(tr!("No root yet (why root fetch)", "root はまだありません（why root fetch）"), data)); }
     let t: Vec<String> = held.iter().map(|(r, current)| format!("{} {}  {} · {}  {}{}", r.name, r.version, out::files(r.files as usize), bytes(r.bytes), out::short(&r.sha256),
@@ -146,18 +149,26 @@ fn the_remote() -> String {
 
 /// The root Prompts run on, fetched now when there is none yet: a Prompt wanted is when it is wanted, never a step
 /// of its own. What it fetches is said on standard error as it goes.
-pub(crate) fn root_now(data: &std::path::Path) -> Result<(std::path::PathBuf, roots::Installed)> {
-    if let Some(r) = roots::current(data) { return Ok(r); }
+pub(crate) fn root_now(data: &std::path::Path) -> Result<Selected> {
+    if let Some(s) = installed_root::packaged_choice(data, None)? { return Ok(s); }
+    if let Some((root, about)) = roots::current(data) { return Ok(Selected::held(root, about)); }
     crate::say::out::note(&tr!("Fetching the root Prompts run on (once)", "Prompt が動く root を取ってきます（最初の一度だけ）"));
     storage::fetch_root(data, &the_remote(), progress())?;
-    roots::current(data).ok_or_else(|| Error::NotFound(tr!("No root yet (why root fetch)", "root がありません（why root fetch）")))
+    roots::current(data).map(|(root, about)| Selected::held(root, about))
+        .ok_or_else(|| Error::NotFound(tr!("No root yet (why root fetch)", "root がありません（why root fetch）")))
 }
 
 fn installed(r: &roots::Installed) -> String {
     tr!("Installed {} {} ({} · {})", "{} {} を入れました（{} · {}）", r.name, r.version, out::files(r.files as usize), bytes(r.bytes))
 }
 
+fn fixed_root() -> Error {
+    Error::Refused(tr!("This local WHY package pins its Ricebox root; replace the package to change it",
+        "このローカルWHY配布物のRicebox rootは固定です。変更するには配布物を取り替えてください"))
+}
+
 pub fn root_fetch(_: &Ctx, _: &Call) -> Result<Reply> {
+    if installed_root::PIN.is_some() { return Err(fixed_root()); }
     let r = storage::fetch_root(paths::data_dir(), &the_remote(), progress())?;
     Ok(Reply::done(installed(&r), json!(r)))
 }
@@ -165,7 +176,11 @@ pub fn root_fetch(_: &Ctx, _: &Call) -> Result<Reply> {
 /// `why root use why|ubuntu|debian`: why's own (fetched if not held), or another distribution's root.
 pub fn root_use(_: &Ctx, call: &Call) -> Result<Reply> {
     let data = paths::data_dir();
-    let r = match call.word(0).unwrap_or_default() {
+    let choice = call.word(0).unwrap_or_default();
+    let r = if installed_root::PIN.is_some() {
+        if choice != "why" { return Err(fixed_root()); }
+        installed_root::declared(data)?.ok_or_else(fixed_root)?
+    } else { match choice {
         "why" => match roots::use_held(data, roots::RELEASES[0].sha256) {
             Some(r) => r,
             None => storage::fetch_root(data, &the_remote(), progress())?,
@@ -174,11 +189,12 @@ pub fn root_use(_: &Ctx, call: &Call) -> Result<Reply> {
             let d = roots::distro(id).ok_or_else(|| Error::Usage(tr!("No such root: {} (why, ubuntu or debian)", "そういう root はありません：{}（why、ubuntu、debian）", id)))?;
             storage::fetch_distro(data, &the_remote(), d, progress())?
         }
-    };
+    }};
     Ok(Reply::done(tr!("Prompts run on {} {}", "Prompt は {} {} で動きます", r.name, r.version), json!(r)))
 }
 
 pub fn root_install(_: &Ctx, call: &Call) -> Result<Reply> {
+    if installed_root::PIN.is_some() { return Err(fixed_root()); }
     let bundle = std::path::Path::new(call.word(0).unwrap_or_default());
     if bundle.is_dir() { return Err(Error::Usage(tr!("{} is a folder; a root is installed from its bundle, a file", "{} はフォルダーです。root はそのバンドル（ファイル）から入れます", bundle.display()))); }
     if !bundle.is_file() { return Err(Error::NotFound(tr!("There is no file {}", "ファイル {} はありません", bundle.display()))); }

@@ -41,6 +41,8 @@ mod read;
 pub mod run;
 #[cfg(target_os = "linux")]
 mod unpack;
+#[cfg(target_os = "linux")]
+pub mod indexed;
 
 pub use held::{current, held, list, point_current, put, About, Entry, Form, Installed, Pin};
 pub use read::digest_of;

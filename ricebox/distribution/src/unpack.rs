@@ -29,7 +29,7 @@ pub struct Unpacked {
 const HELD: usize = 1 << 20;
 
 /// The tree being made: its top, and the directory in hand.
-struct Tree {
+pub(crate) struct Tree {
     top: OwnedFd,
     /// The directory in hand, by its path from the top ("" the top itself), and it.
     at: String,
@@ -51,7 +51,7 @@ fn umask() -> u32 {
 }
 
 impl Tree {
-    fn open(top: &Path) -> io::Result<Tree> {
+    pub(crate) fn open(top: &Path) -> io::Result<Tree> {
         let top = rfs::open(top, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
         Ok(Tree { top, at: String::new(), dir: None, cut: umask(), calls: 1 })
     }
@@ -77,7 +77,7 @@ impl Tree {
     }
 
     /// The directory `parent` in hand: the one held where it is that one, else come into (and the one before let go).
-    fn hold(&mut self, parent: &str) -> io::Result<()> {
+    pub(crate) fn hold(&mut self, parent: &str) -> io::Result<()> {
         if parent == self.at && (parent.is_empty() || self.dir.is_some()) { return Ok(()); }
         if self.dir.take().is_some() { self.calls += 1; }
         self.dir = if parent.is_empty() { None } else { Some(self.beneath(parent)?) };
@@ -90,7 +90,7 @@ impl Tree {
         self.dir.as_ref().map_or(self.top.as_fd(), |d| d.as_fd())
     }
 
-    fn dir(&mut self, name: &str, mode: u32) -> io::Result<()> {
+    pub(crate) fn dir(&mut self, name: &str, mode: u32) -> io::Result<()> {
         let mode = mode | 0o700;
         self.calls += 1;
         match rfs::mkdirat(self.held(), name, Mode::from_raw_mode(mode)) {
@@ -113,7 +113,7 @@ impl Tree {
     }
 
     /// A file of `size` bytes read from `r`: made by its name in the directory in hand, never over anything.
-    fn file(&mut self, name: &str, mode: u32, size: u64, r: &mut impl BufRead) -> io::Result<()> {
+    pub(crate) fn file(&mut self, name: &str, mode: u32, size: u64, r: &mut impl BufRead) -> io::Result<()> {
         // No set-id bits come from an archive.
         let mode = mode & 0o777;
         self.calls += 1;
@@ -140,7 +140,7 @@ impl Tree {
         Ok(())
     }
 
-    fn symlink(&mut self, name: &str, target: &str) -> io::Result<()> {
+    pub(crate) fn symlink(&mut self, name: &str, target: &str) -> io::Result<()> {
         self.calls += 1;
         rfs::symlinkat(target, self.held(), name).map_err(errno(name))
     }

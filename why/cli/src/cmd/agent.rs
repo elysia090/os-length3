@@ -349,9 +349,15 @@ fn run_one(ctx: &Ctx, k: &tasks::Task) -> tasks::Outcome {
         if let Err(why) = activity::append(&e) { crate::say::out::note(&why); }
     };
     // What the run is, by what it is made of (core agent/spec.rs): the same Spec builds it here, and anywhere else.
-    let root = match super::runtime::root_now(paths::data_dir()) {
-        Ok((_, about)) => about.sha256,
-        Err(e) => return stopped(e.message().to_string(), "why root fetch".into()),
+    let data = paths::data_dir();
+    let root = if crate::installed_root::PIN.is_some() {
+        crate::installed_root::declared(data).and_then(|r| r.map(|r| r.sha256)
+            .ok_or_else(|| Error::NotFound("Bundled Ricebox root not found".into())))
+    } else { super::runtime::root_now(data).map(|sel| sel.about.sha256.clone()) };
+    let root = match root {
+        Ok(sha) => sha,
+        Err(e) => return stopped(e.message().to_string(),
+            if crate::installed_root::PIN.is_some() { String::new() } else { "why root fetch".into() }),
     };
     let title = issue.as_ref().map(|i| i.title.clone()).unwrap_or_default();
     let resume = if k.reply.is_empty() { String::new() } else { k.session.clone() };
@@ -464,13 +470,18 @@ pub fn inside(ctx: &Ctx, call: &Call) -> Result<Reply> {
         return Err(Error::Refused(tr!("{} has no network here (why network on {0})", "{} にはここでネットワークがありません（why network on {0}）", repo)));
     }
     let data = paths::data_dir();
-    let held = roots::held(data).into_iter().map(|(a, _)| a).find(|a| a.sha256 == spec.root)
-        .ok_or_else(|| Error::NotFound(tr!("The root it runs on is not here (why root fetch)", "実行する root がここにありません（why root fetch）")))?;
-    let root = roots::system_dir(data).join(&spec.root).join("root");
+    let selected = match crate::installed_root::packaged_choice(data, Some(&spec.root))? {
+        Some(s) => s,
+        None => {
+            let held = roots::held(data).into_iter().map(|(a, _)| a).find(|a| a.sha256 == spec.root)
+                .ok_or_else(|| Error::NotFound(tr!("The root it runs on is not here (why root fetch)", "実行する root がここにありません（why root fetch）")))?;
+            crate::installed_root::Selected::held(roots::system_dir(data).join(&spec.root).join("root"), held)
+        }
+    };
     let repos = ctx.repos()?;
     let copy = why_core::repo::lines::worktree(&repo, &spec.line);
     let dir = if spec.line == why_core::repo::lines::MAIN { repos.on_main().dir(&repo)? } else if copy.is_dir() { copy } else { repos.dir(&repo)? };
-    let s = start::Prompt { root, other: held.distro.is_some(), repo: dir, name: repo.clone(), cmd: spec.argv.clone(), network: spec.network,
+    let s = start::Prompt { root: selected.root.clone(), other: selected.about.distro.is_some(), repo: dir, name: repo.clone(), cmd: spec.argv.clone(), network: spec.network,
         dotfiles: start::dotfiles_in_effect(), data: Some(data.to_path_buf()), env: [spec.env.clone(), why_core::device::agent_key::env()].concat() };
     // Recorded as any Prompt is: why prompt ls and Runtime see it, why prompt stop ends it.
     let mut recorded = running::record(data, &repo, s.network, &s.root)?;
@@ -479,6 +490,7 @@ pub fn inside(ctx: &Ctx, call: &Call) -> Result<Reply> {
     recorded.ready()?;
     let code = s.run()?;
     drop(recorded);
+    drop(selected);
     if ctx.connected() { crate::cmd::sync::send(&repo); }
     std::process::exit(code);
 }

@@ -1,0 +1,44 @@
+# Native WHY from the same local Ricebox distribution
+
+A Linux x86-64 local WHY package is assembled by `why/build/local-package.sh`
+from a pinned standalone Ricebox release and the WHY Web ZIP made from that
+release with `why/build/local-web.sh`. The Web site and its authenticated
+launch are unchanged. `why-local` opens the Web app; `why` is the independent
+native management CLI. The latter does not own or share the Web app's
+origin-local IndexedDB data.
+
+The CLI binary contains the original Ricebox index's SHA-256 from the build.
+It uses the exact original index (beside the binary, not served by the Web
+launcher) and the packs **already in** `site/webroot/packs/`. The normal
+local CLI does not use `WHY_HOME/system/current`, an external archive or any
+old publisher, even after an error. `why root fetch`, `why root install` and
+switching to a different operating-system root are therefore unavailable
+in this build. Replace the pinned package to change its base.
+
+Before the native box starts, the index, each pack's table, and each stored
+file range are authenticated against the pin, and the files are decoded into
+a private execution view. The existing Prompt registration receives its
+completed-root receipt only after that projection is whole. Regular bytes, paths, modes and symbolic links
+follow the index. Tar serialization, hardlink/inode identity, owners and
+timestamps are not reproduced. Muk and the terminal helper are host tools,
+not guest assets. Native execution requires Linux x86-64, `openat2` and the
+user/mount namespace support Muk uses. This reference view is rebuilt for
+each launch; the package deliberately does not trust a mutable cached tree.
+Projection time/space is not included in browser timings. Normal retirement
+disposes it; a hard-killed host process can leave its private staging files.
+
+The offline smoke test takes the newly built ZIP and the independently issued
+Ricebox package; it compares the raw index, the physical packages, and hashes
+of actual files read **in** a native shell against independently decoded
+bytes. It also checks the exit code, persisted command output, package damage
+and fail-closed behavior despite an existing alternate root.
+
+```sh
+unshare --user --map-current-user --net --keep-caps sh -c 'ip link set lo up && exec "$@"' sh \
+  python3 why/cli/tests/packaged/offline-root.py \
+  WHY_RELEASE/why-0.0.1-linux-x86_64.zip RICEBOX_RELEASE NEW_TEST_DIR
+```
+
+The full Web workbench regression is independent of this native test. Future
+native performance work needs an authenticated reuse strategy rather than
+accepting an unverifiable installed view.

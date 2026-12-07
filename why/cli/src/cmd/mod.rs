@@ -120,10 +120,12 @@ pub fn next(_: &Ctx, _: &Call) -> Result<Reply> {
 /// why's own version (why/VERSION), and the root it runs: ricebox's, which has a version of its own.
 pub fn version(_: &Ctx, _: &Call) -> Result<Reply> {
     let v = include_str!("../../../VERSION").trim();
-    let root = why_core::roots::current(paths::data_dir()).map(|(_, i)| i);
+    let root = crate::installed_root::declared(paths::data_dir())?;
     let mut text = format!("why {v}");
     if let Some(i) = &root { text += &format!("\nroot {} {} ({})", i.name, i.version, crate::say::out::short(&i.sha256)); }
-    Ok(Reply::data(text, json!({"version": v, "root": root})))
+    let mut reply = json!({"version": v, "root": root});
+    if let Some(pin) = crate::installed_root::PIN { reply["rootIndexSha256"] = json!(pin); }
+    Ok(Reply::data(text, reply))
 }
 
 /// `why` alone: this device at a glance.

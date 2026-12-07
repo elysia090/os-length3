@@ -5589,6 +5589,7 @@ name = "why"
 version = "0.0.1"
 dependencies = [
  "libc",
+ "ricebox",
  "russh",
  "rustix",
  "serde_json",

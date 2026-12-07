@@ -26,5 +26,8 @@ tokio = { version = "1.53", default-features = false, features = ["rt", "net", "
 
 # The terminal (say/term.rs: its size, its keys one at a time, a key waited for) and an SSH session's (cmd/ssh.rs: its pty, its
 # session) through rustix's safe calls; the core has it already.
+[target.'cfg(target_os = "linux")'.dependencies]
+ricebox = { path = "../../ricebox/distribution" }
+
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", default-features = false, features = ["std", "event", "fs", "process", "pty", "stdio", "termios"] }

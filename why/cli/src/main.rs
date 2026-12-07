@@ -13,6 +13,7 @@
 //! the command (say/term.rs interactive).
 
 mod cmd;
+mod installed_root;
 mod say;
 mod words;
 
