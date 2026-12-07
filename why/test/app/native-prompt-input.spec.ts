@@ -284,3 +284,34 @@ test('Stop fences input during open and preserves Busy until actual retirement; 
       f.commands.filter(c=>c==='prompt_open').length, f.commands.filter(c=>c==='prompt_close').length];
   })).toEqual([true,true,null,2,1]);
 });
+
+test('a refused startup Stop stays visible and does not release old queued input on the next prompt', async ({page}) => {
+  await launch(page, true);
+  const row = page.getByRole('listitem').filter({hasText: 'fixture'});
+  await page.evaluate(() => {
+    const f = window.nativeFixture;
+    f.autoExit = false;
+    f.left = 1;
+    f.session.send('queued before Stop');
+    void f.session.run('queued run before Stop');
+  });
+  await row.getByRole('button', {name:'Stop'}).click();
+  await page.evaluate(() => window.nativeFixture.releaseOpen?.());
+  await expect(row.getByRole('alert').filter({hasText:'The Prompt has processes remaining'})).toBeVisible();
+  expect(await page.evaluate(() => window.nativeFixture.holds())).toBe('busy');
+  await page.evaluate(async () => {
+    const f = window.nativeFixture;
+    f.emit('output', '\x1b]133;A\x07fixture> \x1b]133;B\x07');
+    await new Promise<void>(r => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+  });
+  expect(await page.evaluate(() => window.nativeFixture.inputs)).toEqual([]);
+
+  await page.evaluate(() => {
+    const f = window.nativeFixture;
+    f.left = 0;
+    f.autoExit = true;
+  });
+  await row.getByRole('button', {name:'Stop'}).click();
+  await expect.poll(() => page.evaluate(() => window.nativeFixture.report().ended)).toBe(true);
+  expect(await page.evaluate(() => window.nativeFixture.holds())).toBeNull();
+});

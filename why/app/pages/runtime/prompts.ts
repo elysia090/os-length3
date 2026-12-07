@@ -10,6 +10,7 @@ import {wayOut} from '../../ui/way-out.ts';
 
 // Runtime's Prompts are live rows: each has its own process count, memory, and actions.
 const stoppedNow = new WeakSet<Prompt>();
+const stopErrors = new WeakMap<Prompt, string>();
 const asked = new WeakMap<HTMLElement, Prompt>();
 
 /**
@@ -81,7 +82,7 @@ export function prompts(shown_: (running: number, any: boolean) => void = () => 
       const side = sideOf(repo, s);
       const distinct = !!sessionIfAny(repo, 'right') && !!sessionIfAny(repo);
       const name = distinctive(repo, side === 'agent' || distinct ? side : null);
-      return !s.running && s.stopped ? stoppedRow(name, s, s.stopped) : runningRow(repo, side, name, s);
+      return !s.running && s.stopped ? stoppedRow(name, s, s.stopped) : runningRow(repo, side, name, s, paint);
     }));
     if (focus) list.querySelector<HTMLElement>(`[data-prompt-key="${CSS.escape(focus)}"]`)?.focus({preventScroll: true});
   };
@@ -102,15 +103,21 @@ function stoppedRow(name: HTMLElement, s: Prompt, st: Stopped): HTMLElement {
       : `${t('Stopped · Freed {size}', {size: bytes(st.before.memory)})}${st.ms !== null ? ` · ${st.ms} ms` : ''}`));
 }
 
-function runningRow(repo: string, side: PromptOwner, name: HTMLElement, s: Prompt): HTMLElement {
+function runningRow(repo: string, side: PromptOwner, name: HTMLElement, s: Prompt, repaint: () => void): HTMLElement {
   const stop = button(t('Stop'));
   stop.dataset.promptKey = `${repo}:${side}:stop`;
   stop.disabled = s.stopping;
-  const error = h('p', {class: 'error small', role: 'alert'});
+  const error = h('p', {class: 'error small', role: 'alert'}, stopErrors.get(s) ?? '');
   stop.addEventListener('click', () => {
     stop.disabled = true;
     stoppedNow.add(s);
-    void s.stop().catch((e) => { stoppedNow.delete(s); stop.disabled = false; error.textContent = errorText(e); });
+    stopErrors.delete(s);
+    void s.stop().catch((e) => {
+      // The row that was clicked may have been replaced while the native owner was stopping.
+      stoppedNow.delete(s);
+      stopErrors.set(s, errorText(e));
+      repaint();
+    });
   });
   const free = s.spare ? button(t('Free {size}', {size: bytes(s.spare)})) : null;
   if (free) {

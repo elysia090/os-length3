@@ -215,6 +215,7 @@ export class Session implements Prompt {
   private readyLine: string | null = null;
   private promptText: string | null = null;
   private agentTurn: Promise<unknown> = Promise.resolve();
+  private inputGeneration = 0;
   private readonly controlSink: ControlSink = {
     text: (s) => this.visible(s),
     status: (status) => {
@@ -418,15 +419,18 @@ export class Session implements Prompt {
    * return an unknown status only when the Prompt ends.
    */
   run(line: string): Promise<{output: string; status: number | null}> {
+    const unknown = {output: '', status: null};
+    if (this.ended || this.stopping) return Promise.resolve(unknown);
+    const generation = this.inputGeneration;
+    const cancelled = () => this.ended || this.inputGeneration !== generation;
     this.begin();
     const turn = async () => {
-      const unknown = {output: '', status: null};
       const typed = line.trim();
       if (!typed) return unknown;
       // An Agent submits shell commands, never input to the current program. Ordinary terminal input is
       // still sent by send/typeIn. Match this actual run, not a time and spelling shared by two requests.
-      while (!this.ended && !this.canStartCommand()) await this.when(() => this.canStartCommand());
-      if (this.ended || this.hushed || !this.write(typed, asOneRun)) return unknown;
+      while (!cancelled() && !this.canStartCommand()) await this.when(() => cancelled() || this.canStartCommand());
+      if (cancelled() || this.hushed || !this.write(typed, asOneRun)) return unknown;
       const run = this.activeRun;
       if (!run) return unknown;
       await this.when(() => run.ms !== null);
@@ -896,6 +900,7 @@ export class Session implements Prompt {
    */
   stop(): Promise<void> {
     if (this.nativeClosing) return this.nativeClosing;
+    this.inputGeneration++; // Cancel outstanding submissions even if this Stop later has to be retried.
     this.first.discardInput();
     const opening = this.nativeOpening;
     if (!this.native && !opening) {
