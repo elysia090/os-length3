@@ -22,7 +22,7 @@ const assets = 'ricebox/distribution/deployment/assets.ts';
 async function buildPackage(out: string, bundled: boolean) {
   const modules = packageTypeScript(repository, out, [
     entry, display, assets, 'ricebox/distribution/integrations/vite.ts', 'ricebox/distribution/build/prepare.ts',
-    'ricebox/distribution/starter/stage.ts', 'ricebox/distribution/starter/shell.ts',
+    'ricebox/distribution/starter/author.ts', 'ricebox/distribution/starter/shell.ts',
     // CLI roots invoked by prepare.ts and assemble.sh, not static imports.
     'ricebox/distribution/build/distribution.ts', 'ricebox/distribution/build/package-database.ts',
     'ricebox/distribution/build/script-interpreters.ts',
@@ -50,18 +50,17 @@ async function buildPackage(out: string, bundled: boolean) {
       './vite': {types: './ricebox/distribution/integrations/vite.ts', import: './ricebox/distribution/integrations/vite.js'},
       './prepare': {types: './ricebox/distribution/build/prepare.ts', import: './ricebox/distribution/build/prepare.js'},
     },
-    bin: {'ricebox-stage-shell': './ricebox/distribution/starter/stage.js'},
     engines: {node: '>=22.18'},
   }, null, 2) + '\n');
   const starter = bundled
-    ? 'The default Ricebox root is included. Run npm --prefix . exec --offline -- ricebox-stage-shell --preview and open the printed URL.'
-    : 'To run the starter, supply ricebox.json with the location and trusted webroot.json and muk.json pins of your prepared Ricebox root.';
+    ? 'Prepared default guest layers are included for verification and embedding.'
+    : 'Supply your own pinned guest layers for embedding.';
   writeFileSync(join(out, 'README.md'), `# ricebox
 
 This local package exposes the existing createRoot and Box contracts without why.
 It carries ricebox and sods JavaScript, including their Worker entry points.
 ${starter}
-Run ricebox-stage-shell --help for the declaration format and static output options.
+This package is an embedding SDK, not the standalone Ricebox launcher.
 
 The staged site includes everyday.js, the browser entry for the same presenter
 exported as ricebox/everyday. It presents frames supplied by the embedding page.

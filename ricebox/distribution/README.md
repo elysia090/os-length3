@@ -12,7 +12,13 @@ Native execution uses [muk](../muk/) to create a Linux container and the
 output, persistent storage and service authorization. Static hosting, including
 Cloudflare hosting, does not imply execution inside that host's isolates.
 
-## Setup
+## Standalone bundle and embedding SDK
+
+[Build and launch the standalone Linux x86-64 bundle](docs/installation.md#standalone-ricebox).
+It contains its pinned guest and local launcher, without a Node/npm requirement
+on the user's machine.
+
+The following separate SDK commands are for embedders and build verification:
 
 Run the following commands from the repository root with Node 24 and a built
 package cache in `target/root-packages`.
@@ -23,16 +29,14 @@ cd NEW_DIRECTORY
 npm pack --ignore-scripts
 ```
 
-The output directory must not exist. The build composes the standard guest and
-includes its prepared layers, the launcher, and the Everyday presenter. Use
+The output directory must not exist. The SDK build can compose the standard
+guest and include its prepared layers and the Everyday presenter. It has no
+installed command. Use
 `--package-cache CACHE` to select another built cache or `--runtime-only` for a
 library tarball whose consumer supplies a guest. See [Acquisition and composition](docs/installation.md)
 for prerequisites and [the package build used in CI](../../.github/actions/root-packages/action.yml)
 for the source cache. The generated tarball is private and requires Node 22.18
 or newer at installation.
-
-For offline installation and a first browser session, see [Run the Ricebox starter](docs/installation.md#run-the-ricebox-starter).
-An optional local declaration can change the terminal or pin a different prepared guest.
 
 The package exports `ricebox` (`createRoot` and its types), `ricebox/everyday`
 (the optional presenter), `ricebox/prepare` (composition), `ricebox/assets`

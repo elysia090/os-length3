@@ -4,6 +4,8 @@ Use the distribution if you need an assembled Linux filesystem or want to
 embed its execution. Use one of the components directly if you need only
 translation, native container execution or a command-line tool.
 
+For the standalone Linux x86-64 package, see [build and launch Ricebox](distribution/docs/installation.md#standalone-ricebox).
+
 | Component | What it provides |
 | --- | --- |
 | [Distribution](distribution/) | Pinned package recipes, native archives, web layers, deployment adapters, and an embeddable execution API. |

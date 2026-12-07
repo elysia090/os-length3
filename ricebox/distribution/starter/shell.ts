@@ -8,6 +8,9 @@ import {stagedPlan} from './plan.ts';
 import {guestScreen} from '../../everyday/terminal/vt.ts';
 import {ScreenView} from '../../everyday/terminal/vt-view.ts';
 
+// The standalone producer removes the archive startup branch from its UI.
+declare const RICEBOX_STANDALONE_SHELL: boolean;
+
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id)! as T;
 const status = get('status'), open = get<HTMLButtonElement>('open'), end = get<HTMLButtonElement>('end');
 const output = get('output'), line = get<HTMLInputElement>('line');
@@ -249,8 +252,8 @@ async function start(automatic = false) {
       phase('loading', 'Checking guest assets…');
       worker = stagedPublishedWorker(site);
       message = {type: 'activate', activation: plan.activation, base, ...foreground} satisfies ActivationStart;
-    } else {
-      // This branch is only for an earlier, explicitly non-published root.
+    } else if (typeof RICEBOX_STANDALONE_SHELL === 'undefined' || !RICEBOX_STANDALONE_SHELL) {
+      // The embedding SDK's explicit archive test fixture.
       current.stage = 'runtime module';
       phase('loading', 'Loading Ricebox runtime…');
       const runtime = await import('../runtime/root.ts');
@@ -275,7 +278,7 @@ async function start(automatic = false) {
       message = {type: 'start', ...foreground, profile: ready.profile, generation: ready.generation,
         executables: root.execution.executablesNow(ready), translator: ready.translator,
         muk: ready.muk, root: {index: ready.index, url: ready.url}};
-    }
+    } else throw new Error('This standalone bundle requires its indexed guest.');
     current.worker = worker;
     const view = current.terminal = terminal(current, cols, rows);
     const fail = (message: string) => { void close(current, 'error', message); };

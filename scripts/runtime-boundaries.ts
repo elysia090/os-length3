@@ -20,6 +20,7 @@ const hostImports: Record<string, readonly string[]> = {
   'ricebox/distribution/host/node/tar.ts': ['node:fs','node:zlib','node:stream'],
   'ricebox/distribution/verification/inventory.ts': ['node:fs','node:path'],
   'ricebox/distribution/deployment/local.ts': ['node:crypto','node:fs','node:path','node:zlib'],
+  'ricebox/distribution/build/standalone.ts': ['node:child_process','node:fs','node:path','node:url','esbuild'],
   'ricebox/distribution/build/npm.ts': ['node:fs','node:path','node:url','node:util'],
   'ricebox/distribution/build/published-worker.ts': ['node:fs','node:os','node:path','esbuild'],
   'ricebox/distribution/build/publish-tree.ts': ['node:fs','node:path','node:url'],
@@ -53,6 +54,10 @@ export function allowed(from: string, specifier: string): boolean {
   if (owner === 'ricebox/distribution/integrations') return inside(target, 'ricebox/distribution/build') || inside(target, 'ricebox/distribution/deployment');
   if (owner === 'ricebox/distribution/host/node') return inside(target, 'ricebox/distribution/format');
   if (from === 'ricebox/distribution/build/framed-aot.ts' && target === 'ricebox/sods/runtime/translate.ts') return true;
+  if (from === 'ricebox/distribution/build/standalone.ts') {
+    if (target === 'ricebox/toolchain/package-typescript.ts' ||
+        inside(target, 'ricebox/distribution/deployment')) return true;
+  }
   if ((from === 'ricebox/distribution/build/npm.ts' || from === 'ricebox/distribution/build/published-worker.ts') &&
       target === 'ricebox/toolchain/package-typescript.ts') return true;
   if (owner === 'ricebox/distribution/build' || owner === 'ricebox/distribution/deployment') return inside(target, 'ricebox/distribution/format') || inside(target, 'ricebox/distribution/host/node');

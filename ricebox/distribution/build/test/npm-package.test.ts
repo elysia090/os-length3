@@ -77,7 +77,7 @@ test('built npm package contains builder dependencies and imports public JS with
       'ricebox/distribution/integrations/vite.ts','ricebox/distribution/integrations/vite.js','ricebox/distribution/build/prepare.ts','ricebox/distribution/build/prepare.js']) {
       assert.ok(existsSync(join(out,name)),`missing ${name}`);
     }
-    assert.deepEqual(pkg.bin, {'ricebox-stage-shell': './ricebox/distribution/starter/stage.js'});
+    assert.equal(pkg.bin, undefined, 'embedding SDK is not a launcher');
     // Cover the copied builder as well as the root's transitive runtime closure.
     for(const path of files(out).filter(p=>/\.(ts|js|mjs)$/.test(p))) {
       assert.doesNotMatch(path.slice(out.length), /\/(?:test|verification)\/|\.(?:test|spec)\.[cm]?[jt]s$/, 'tests and verification are not package content');
@@ -316,8 +316,9 @@ test('built npm package contains builder dependencies and imports public JS with
     const declaration=join(work,'terminal.json');
     const source=(webPin:string,mukPin=hash(muk), terminal:unknown={argv:['/bin/terminal','-i'],cols:96}) =>
       ({guest:{directory:'./shell-release',webrootSha256:webPin,mukSha256:mukPin},terminal});
-    const invokeStarter = (...args: string[]) => spawnSync('npm',
-      ['exec', '--offline', '--', 'ricebox-stage-shell', ...args],
+    const entry = join(consumer, 'node_modules', 'ricebox', 'ricebox/distribution/starter/author.js');
+    const invokeStarter = (...args: string[]) => spawnSync(process.execPath,
+      [entry, ...args],
       {cwd: consumer, encoding: 'utf8', timeout: 15_000, env: {...process.env, npm_config_cache: join(work, 'empty-consumer-cache')}});
     const execStage=(value:unknown)=>{
       writeFileSync(declaration,JSON.stringify(value));
@@ -530,7 +531,6 @@ test('built npm package contains builder dependencies and imports public JS with
 
     const previewRoot = join(work, 'preview-tmp');
     mkdirSync(previewRoot);
-    const entry = join(consumer, 'node_modules', 'ricebox', pkg.bin['ricebox-stage-shell']);
     await withStarterPreview(entry, consumer, async url => {
       const asset = new URL('ricebox/packs/' + pack.name, url);
       const partial = await fetch(asset, {headers: {Range: 'bytes=1-3'}});

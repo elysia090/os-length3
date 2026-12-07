@@ -62,7 +62,8 @@ test('the installed Ricebox starter previews defaults and embeds its configured 
     mkdirSync(consumer); mkdirSync(join(host, 'docs', 'example'), {recursive: true});
     npm(consumer, ['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', join(work, tarball.filename)]);
     const staged = join(host, 'docs', 'example', 'linux');
-    npm(consumer, ['exec', '--offline', '--', 'ricebox-stage-shell', resolve(declaration), staged]);
+    const entry = join(consumer, 'node_modules/ricebox/ricebox/distribution/starter/author.js');
+    execFileSync(process.execPath, [entry, resolve(declaration), staged], {timeout: 30_000});
     const {terminal: {rows: guestRows, cols: guestCols}} = JSON.parse(readFileSync(join(staged, 'ricebox-starter.json'), 'utf8')) as
       {terminal: {rows: number; cols: number}};
     assert.ok(guestRows >= 12 && guestCols >= 40, 'Use at least 40×12 cells for the browser witness');
@@ -163,9 +164,6 @@ test('the installed Ricebox starter previews defaults and embeds its configured 
         const {guest: {directory = 'prepared', webrootSha256, mukSha256}} = JSON.parse(readFileSync(source, 'utf8')) as
           {guest: {directory?: string; webrootSha256: string; mukSha256: string}};
         symlinkSync(resolve(dirname(source), directory), join(consumer, 'prepared'), 'junction');
-        const installed = join(consumer, 'node_modules', 'ricebox');
-        const {bin} = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8')) as {bin: Record<string, string>};
-        const entry = join(installed, bin['ricebox-stage-shell']);
         const pins = {guest: {webrootSha256, mukSha256}};
         for (const automatic of [true, false]) {
           const config = automatic ? pins : {...pins, terminal: {autoStart: false}};

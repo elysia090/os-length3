@@ -1,58 +1,16 @@
-#!/usr/bin/env node
 // Only stage an explicitly trusted prepared environment. No acquisition, execution or publishing.
 import {sha256} from '../host/node/hash.ts';
 import {constants, copyFileSync, closeSync, linkSync, lstatSync, openSync, readSync, readFileSync, realpathSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {basename, dirname, join, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {parseArgs} from 'node:util';
 import {browserModules} from '../deployment/assets.ts';
 import {guestLinkPath, visitDistributionAssets} from '../deployment/local.ts';
 import type {Index} from '../format/manifest.ts';
 import {buildPublishedNamespace, launchPublished} from '../deployment/indexed.ts';
-import {authoredPlan} from './plan.ts';
+import type {authoredPlan} from './plan.ts';
+
+type StagePlan = ReturnType<typeof authoredPlan> & {bundled: boolean};
 import {preview} from './preview.ts';
-
-const usage = `Usage:
-  ricebox-stage-shell [DECLARATION_JSON [NEW_SITE]]
-  ricebox-stage-shell --preview [DECLARATION_JSON]
-
-The starter uses the bundled Ricebox guest and writes ./ricebox-site. Add a
-local ./ricebox.json to change terminal settings or choose another guest.
-Preview serves a temporary site on loopback and removes it when stopped.
-
-To use your own prepared guest in ./prepared:
-{
-  "guest": {
-    "webrootSha256": "<trusted SHA-256 of webroot.json>",
-    "mukSha256": "<trusted SHA-256 of muk.json>"
-  }
-}
-
-The prepared directory defaults to ./prepared next to ricebox.json. The
-terminal starts /bin/sh -i with an 80 by 24 grid. Set guest.directory or
-terminal.argv, terminal.cols, terminal.rows, and terminal.autoStart to override.`;
-
-function readDeclaration(source: string, defaultGuest?: Parameters<typeof authoredPlan>[1]) {
-  try {
-    const plan = authoredPlan(JSON.parse(readFileSync(source, 'utf8')), defaultGuest);
-    plan.guest = {...plan.guest, directory: resolve(dirname(source), plan.guest.directory)};
-    return plan;
-  }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`${source}: declaration not found. See --help for an example.`);
-    throw new Error(`${source}: ${error instanceof Error ? error.message : String(error)}`);
-  }
-}
-
-function starterPlan(config?: string) {
-  const local = resolve(config ?? 'ricebox.json');
-  const bundled = fileURLToPath(new URL('default/ricebox.json', import.meta.url));
-  const supplied = lstatSync(bundled, {throwIfNoEntry: false}) && readDeclaration(bundled);
-  const plan = !config && supplied && !lstatSync(local, {throwIfNoEntry: false})
-    ? supplied : readDeclaration(local, supplied?.guest);
-  return {...plan, bundled: plan.guest.directory === supplied?.guest.directory};
-}
 
 /** Stage on the destination filesystem even when some parents are missing. */
 function outputLocation(path: string) {
@@ -97,8 +55,9 @@ function executable(index: Index, entry: string): string {
   throw new Error(`Guest terminal executable ${entry} is not present or executable in this prepared root. Set terminal.argv to an executable in that root.`);
 }
 
-async function stage(config: string | undefined, destination: string | AbortSignal) {
-  const plan = starterPlan(config), root = plan.guest.directory;
+export async function stagePlan(plan: StagePlan, destination: string | AbortSignal,
+  local?: {ready: (url: string) => Promise<void>}): Promise<void> {
+  const root = plan.guest.directory;
   const target: {directory: string; out: string} | {directory: string; signal: AbortSignal} = typeof destination === 'string'
     ? outputLocation(resolve(destination)) : {directory: tmpdir(), signal: destination};
   if ('out' in target && lstatSync(target.out, {throwIfNoEntry: false})) throw new Error(`Output already exists: ${target.out}`);
@@ -147,7 +106,10 @@ async function stage(config: string | undefined, destination: string | AbortSign
         unlinkSync(join(scratch, path));
         files.delete(path);
       }
-    } else launch = {v: 1, generation: descriptor.sha256, makerSha256: maker.sha256, program};
+    } else {
+      if (local) throw new Error('Standalone Ricebox requires the packaged indexed guest.');
+      launch = {v: 1, generation: descriptor.sha256, makerSha256: maker.sha256, program};
+    }
     store('ricebox-starter.json', Buffer.from(JSON.stringify({
       ...launch, writableHome: plan.bundled, terminal: plan.terminal,
     }) + '\n'));
@@ -168,7 +130,7 @@ async function stage(config: string | undefined, destination: string | AbortSign
     }
     if (!ownsScratch()) throw new Error('Private staging directory changed.');
     if ('signal' in target) {
-      await preview(scratch, files, target.signal);
+      await preview(scratch, files, target.signal, local?.ready);
       return;
     }
     const {out} = target;
@@ -191,26 +153,4 @@ async function stage(config: string | undefined, destination: string | AbortSign
   } finally {
     if (ownsScratch()) rmSync(scratch, {recursive: true, force: true});
   }
-}
-
-try {
-  const {values, positionals} = parseArgs({allowPositionals: true, options: {
-    help: {type: 'boolean', short: 'h'}, preview: {type: 'boolean'},
-  }});
-  if (values.help) console.log(usage);
-  else {
-    const [config, destination, ...extra] = positionals;
-    if (extra.length || (values.preview && destination !== undefined)) throw new Error(usage);
-    if (!values.preview) await stage(config, destination ?? 'ricebox-site');
-    else {
-      const controller = new AbortController(), stop = () => controller.abort();
-      process.once('SIGINT', stop);
-      process.once('SIGTERM', stop);
-      try { await stage(config, controller.signal); }
-      finally { process.off('SIGINT', stop); process.off('SIGTERM', stop); }
-    }
-  }
-} catch (error) {
-  console.error(`ricebox-stage-shell: ${error instanceof Error ? error.message : String(error)}`);
-  process.exitCode = 1;
 }

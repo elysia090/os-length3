@@ -26,9 +26,11 @@ function byteRange(header: string, size: number): {start: number; end: number} |
 }
 
 /** Serve only the files from this verified, private staging snapshot. */
-export async function preview(directory: string, files: ReadonlyMap<string, number>, signal: AbortSignal): Promise<void> {
+export async function preview(directory: string, files: ReadonlyMap<string, number>, signal: AbortSignal,
+  open?: (url: string) => Promise<void>): Promise<void> {
   if (signal.aborted) return;
   let authority: string;
+  let openError: unknown;
   const server = createServer((request, response) => {
     if (request.headers.host !== authority || !request.url?.startsWith('/')) {
       response.writeHead(400).end();
@@ -58,6 +60,7 @@ export async function preview(directory: string, files: ReadonlyMap<string, numb
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
+      ...(open && {'Content-Security-Policy': "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"}),
       ...(range && {'Content-Range': `bytes ${range.start}-${range.end}/${size}`}),
     });
     if (method === 'HEAD' || !length) response.end();
@@ -69,14 +72,18 @@ export async function preview(directory: string, files: ReadonlyMap<string, numb
       const address = server.address();
       if (address && typeof address === 'object') {
         authority = `${host}:${address.port}`;
-        console.log(`Ricebox preview: http://${authority}/`);
-        console.log('Press Ctrl+C to stop.');
+        const url = `http://${authority}/`;
+        if (!open) {
+          console.log(`Ricebox preview: ${url}`);
+          console.log('Press Ctrl+C to stop.');
+        } else void open(url).catch(error => { openError = error; server.close(); disconnect(); });
       }
     });
     const stopped = once(server, 'close');
     server.listen({port: 0, host, signal});
     signal.addEventListener('abort', disconnect, {once: true});
     await stopped;
+    if (openError) throw openError;
   } finally {
     signal.removeEventListener('abort', disconnect);
   }

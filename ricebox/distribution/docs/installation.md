@@ -45,7 +45,7 @@ Public release remains subject to the target readiness check:
 ## Prerequisites
 
 The generated local npm package declares Node `>=22.18`. Use Node 24 to generate
-that package from repository sources, as shown in the [setup guide](../README.md#setup).
+that package from repository sources, as shown in the [setup guide](../README.md#standalone-bundle-and-embedding-sdk).
 Composition also requires Linux shell tools, GNU tar and zstd. ricebox does not
 install these prerequisites.
 
@@ -93,67 +93,74 @@ already prepared distribution. Do not pass both `build` and `distribution`.
 Serving these assets is distinct from running guest programs and from deploying
 a service.
 
-### Run the Ricebox starter
+### Standalone Ricebox
 
-Use Node 22.18 or newer to install the [built tarball](../README.md#setup) in an
-empty directory and start the local preview.
-
-```sh
-npm --prefix . install --offline --ignore-scripts --no-audit --no-fund /path/to/ricebox-0.0.1.tgz
-npm --prefix . exec --offline -- ricebox-stage-shell --preview
-```
-
-Open the printed loopback URL. The bundled guest starts `/bin/sh -i` in
-an 80×24 terminal with temporary writable `/root` and `/tmp`. The preview
-serves HTTP byte ranges and removes its verified snapshot when stopped with
-Ctrl+C.
-
-Use Tab for shell completion. Shift+Tab moves focus from the input to the
-terminal screen.
-
-Add `ricebox.json` to change the terminal settings. This example selects Bash
-and changes the grid to 96×27.
-
-```json
-{"terminal": {"argv": ["/bin/bash", "-i"], "cols": 96, "rows": 27}}
-```
-
-To use another prepared guest, put it in `prepared/` next to `ricebox.json`
-and supply the SHA-256 pins from its trusted build or publisher. A tarball built
-with `--runtime-only` uses this same declaration.
-
-```json
-{
-  "guest": {
-    "webrootSha256": "<trusted SHA-256 of webroot.json>",
-    "mukSha256": "<trusted SHA-256 of muk.json>"
-  }
-}
-```
-
-### Configure and stage
-
-Add just the fields you need to change:
-
-| Field | Example | Effect |
-| --- | --- | --- |
-| `guest.directory` | `"./prepared-workbench"` | Prepared Ricebox root, relative to the declaration |
-| `terminal.argv` | `["/usr/bin/my-shell", "-i"]` | Guest executable and arguments |
-| `terminal.cols`, `terminal.rows` | `96`, `27` | Fixed guest grid, up to 240×100 cells |
-| `terminal.autoStart` | `false` | Wait for the visitor to click **Start a new guest** |
-
-For a static directory you can deploy, use:
+Build from a prepared **indexed Ricebox** guest and a pinned Node executable
+with its license, all already present locally. This build uses Node 24
+and the repository's locked tooling.
 
 ```sh
-npm --prefix . exec --offline -- ricebox-stage-shell
+node ricebox/distribution/build/standalone.ts \
+  PREPARED GUEST_PINS.json NODE NODE_SHA256 NODE_LICENSE NEW_DIRECTORY
 ```
 
-The output is `ricebox-site/`. To use other paths, pass the declaration
-and a new output directory. Missing parents are created after verification.
-Use `--help` for the CLI syntax. Copy the complete output to a site served over HTTPS
-with [pack byte ranges](#verify-the-static-hosts-pack-transport), and use a
-new URL prefix when replacing a generation. Treat the staged files as
-public to visitors who can open the terminal.
+Supply the trusted SHA-256 values of `webroot.json` and `muk.json` as
+`webrootSha256` and `mukSha256` in `GUEST_PINS.json`. This build rejects
+an old product or non-indexed root. Keep the completed directory together.
+The host runtime sits outside `payload/`; do not move just the launcher.
+The payload manifest records the guest pins and each file digest, including
+the exact reusable Worker and CPU files. A consumer can use `payload/guest/`
+and its index pin without rebuilding the guest.
+
+On Linux x86-64, run `./ricebox` from the bundle, or invoke its path with a
+local workspace directory. It verifies the packaged assets and opens the
+installed browser via `xdg-open`. No URL entry, Node/npm setup, server
+account, or remote asset lookup is required. A local desktop/browser with
+module Workers and Wasm remains required. `./ricebox --version` prints the
+bundle version, root digest and execution index digest. Ctrl+C terminates
+the local launcher; missing or corrupt assets stop startup before opening
+the browser.
+
+By default the guest starts `/bin/sh -i` in an 80×24 terminal. The optional
+`ricebox.json` belongs in the selected directory, outside the bundle:
+
+```json
+{"terminal":{"argv":["/bin/bash","-i"],"cols":96,"rows":27}}
+```
+
+The configuration selects terminal behavior, not a remote or different
+guest. If it includes guest pins, they must match the bundle. The selected
+directory is a configuration location, not a grant to mount host files.
+Writes inside this terminal are session-local; this is not persistent
+workspace storage. Use a separate versioned bundle to choose another
+pinned guest. As with other local executables, obtain the outer bundle
+digest from a trusted publisher; a digest stored alongside files does not
+authenticate a wholly replaced bundle.
+
+#### Qualify a bundle offline on Linux
+
+The verification runner needs the repository's Playwright dependency and a
+local Chromium. No test driver is included in the end-user bundle. Use an
+isolated network namespace; the command changes only the private loopback
+interface, not host networking:
+
+```sh
+unshare --user --map-current-user --net --keep-caps /bin/sh -c \
+  'ip link set lo up && exec node "$@"' sh \
+  ricebox/distribution/verification/test/standalone-offline.mjs \
+  BUILT_BUNDLE /path/to/chromium
+```
+
+It relocates the bundle, withholds Node/npm from the launcher's PATH, captures
+the browser-open handoff, and boots a fresh Chromium with its sandbox. It checks
+the configured terminal, actual guest command output, local range service,
+and refusals for a wrong guest pin and missing or corrupt assets. The system's
+default application association is outside this harness.
+
+### Static embedding
+
+See the [framework-neutral staging example](#stage-a-static-site-without-the-vite-adapter)
+for a site built by an embedding application.
 
 ### Embed a staged guest terminal
 
@@ -191,8 +198,9 @@ RICEBOX_STARTER_CHROME=/path/to/installed/google-chrome \
 
 ### Measure the default starter
 
-Run the benchmark from the Linux checkout with Node 24. Point it at a workspace
-with the standalone tarball installed and leave `ricebox.json` absent.
+Run this embedding SDK benchmark from a Linux checkout with Node 24. Supply
+a workspace with the bundled SDK fixture installed and no `ricebox.json`.
+This measures staging, not the standalone launcher.
 
 ```sh
 node ricebox/distribution/verification/test/starter-benchmark.ts /path/to/installed/workspace \
