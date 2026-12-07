@@ -107,6 +107,37 @@ static void dispatch_cases(Buf *b,const SwitchCase *row,U32 count,U32 type,U32 f
 }
 
 static void statement(Build*,Buf*,U32,int,U32);
+
+typedef struct {
+    U32 names,tags,enum_types,name_scope,tag_scope,aliases,dynamic;
+} StatementBlock;
+
+static StatementBlock enter_statement_block(Build *x,U32 base){
+    const StatementBlock block={x->vn,ntags,nenum_types,x->name_scope,x->tag_scope,
+                                x->local_aliases,x->dynamic_scope};
+    x->name_scope=base;
+    x->tag_scope=ntags;
+    return block;
+}
+static void leave_statement_block(Build *x,Buf *b,const StatementBlock *block){
+    leave_dynamic_scope(x,b,block->dynamic);
+    restore_locals(x,block->names);
+    x->name_scope=block->name_scope;
+    x->tag_scope=block->tag_scope;
+    x->local_aliases=block->aliases;
+    ntags=block->tags;nenum_types=block->enum_types;
+}
+static void associated_statement(Build *x,Buf *b,U32 depth){
+    const U32 kind=cur();
+    if(kind=='{'||kind==T_IF||kind==T_SWITCH||kind==T_WHILE||kind==T_FOR||kind==T_DO){
+        statement(x,b,depth,0,0);return;
+    }
+    /* C17 6.8.4 and 6.8.5: an associated statement owns a block even without braces.
+     * Compound and control statements already provide their own block. */
+    const StatementBlock block=enter_statement_block(x,x->vn);
+    statement(x,b,depth,0,0);
+    leave_statement_block(x,b,&block);
+}
 static U32 open_control(Build *x,int loop){
     const U32 level=x->controls++;
     x->break_patch[level]=x->continue_patch[level]=NO_PATCH;
@@ -115,19 +146,20 @@ static U32 open_control(Build *x,int loop){
     return level;
 }
 static void switch_statement(Build *x,Buf *b,U32 depth){
+    const StatementBlock block=enter_statement_block(x,x->vn);
     need('(',"expected ( after switch");
     reset_expression();
     const U32 control=comma_expression(x,expression(x,1));
     integer_scalar(control);
     need(')',"expected ) after switch");
-    if(errmsg)return;
+    if(errmsg){leave_statement_block(x,b,&block);return;}
     const U32 type=promote(ast[control].ty);
     emit_as(x,b,control,type,0,1);
     const U32 dispatch=jump(b),level=open_control(x,0);
     Switch selection={.outer=x->selection,.type=type,.first=ncases,.fallback=NO_PATCH,
                       .scope=x->dynamic_scope};
     x->selection=&selection;
-    statement(x,b,depth+1u,0,0);
+    associated_statement(x,b,depth+1u);
     if(!errmsg){
         pend(b,&x->break_patch[level]);
         branch_to(b,dispatch,b->n);
@@ -142,10 +174,12 @@ static void switch_statement(Build *x,Buf *b,U32 depth){
         resolve(b,x->break_patch[level],b->n);
     }
     ncases=selection.first;x->selection=selection.outer;--x->controls;
+    leave_statement_block(x,b,&block);
 }
 static void do_statement(Build *x,Buf *b,U32 depth){
+    const StatementBlock block=enter_statement_block(x,x->vn);
     const U32 start=b->n,level=open_control(x,1);
-    statement(x,b,depth+1u,0,0);
+    associated_statement(x,b,depth+1u);
     resolve(b,x->continue_patch[level],b->n);
     need(T_WHILE,"expected while after do statement");
     need('(',"expected ( after while");
@@ -157,4 +191,5 @@ static void do_statement(Build *x,Buf *b,U32 depth){
         resolve(b,x->break_patch[level],b->n);
     }
     --x->controls;
+    leave_statement_block(x,b,&block);
 }

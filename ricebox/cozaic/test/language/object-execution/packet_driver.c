@@ -38,5 +38,7 @@ int main(void) {
     if (repeated_allocations(4096) != 1947) return 8;
     if (!aligned_integer_conversions()) return 9;
     if (!for_update_scope()) return 10;
+    if (!control_statement_scope()) return 11;
+    if (control_statement_allocations(4096) != 29818) return 12;
     return 0;
 }

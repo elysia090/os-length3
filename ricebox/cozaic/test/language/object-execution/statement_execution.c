@@ -58,6 +58,77 @@ int for_update_scope(void) {
     return seen == 8 && sizeof(struct Slot) == 1;
 }
 
+int control_statement_scope(void) {
+    enum { step = 3 };
+    struct Slot { char value; };
+    int seen = 0;
+    if (sizeof(enum { step = 5 }) == 0) {
+        seen = step;
+    } else if (sizeof(enum { step = 7 })) {
+        seen = step;
+    }
+    if (seen != 7 || step != 3) return 0;
+
+    if (!seen)
+        seen = sizeof(struct Slot { long value; });
+    else
+        seen = sizeof(struct Slot);
+    if (seen != 1) return 0;
+
+    switch (0) {
+    case sizeof(struct Slot { long value; }): return 0;
+    default: seen = sizeof(struct Slot); break;
+    }
+    if (seen != 8 || sizeof(struct Slot) != 1) return 0;
+    switch (sizeof(struct Slot { long value; })) {
+    case 8: seen = sizeof(struct Slot); break;
+    default: return 0;
+    }
+    if (seen != 8 || sizeof(struct Slot) != 1) return 0;
+
+    int i = 0;
+    while (i++ == 0)
+        seen = sizeof(enum { step = 5 });
+    if (seen != sizeof(int) || step != 3) return 0;
+    for (int j=0; j<1; j += sizeof(enum { step = 7 }) != 0)
+        seen = sizeof(enum { step = 9 });
+    if (seen != sizeof(int) || step != 3) return 0;
+
+    do ++seen + sizeof(enum { step = 7 });
+    while (seen < 6 && step == 3);
+    return seen == 6 && step == 3;
+}
+
+int control_statement_allocations(int width) {
+    int i = 0, total = 0, bounds = 0;
+    if (width < 1) {
+        int unused[1 + bounds++];
+        return unused[0] = -1;
+    }
+    if (!sizeof(int[width + bounds++])) return -2;
+    for (int row[width + bounds++]; i<24; ++i) {
+        row[0] = i;
+        if (row[0] % 3 == 0) {
+            int scratch[width + bounds++];
+            scratch[0] = i+1;
+            total += scratch[0];
+            continue;
+        }
+        switch (i % 3) {
+        case 1: {
+            int scratch[width + bounds++];
+            scratch[0] = i+2;
+            total += scratch[0];
+            break;
+        }
+        default: total += i+3;
+        }
+        if (i == 22) goto done;
+    }
+done:
+    return 100*total + bounds;
+}
+
 unsigned long captured_sizes(int width) {
     int bound = width;
     unsigned long first = sizeof (short[bound++]);

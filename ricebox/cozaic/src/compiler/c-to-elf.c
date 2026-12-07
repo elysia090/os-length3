@@ -4556,15 +4556,11 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
     if(errmsg)return;
     if(depth>=LIM_STATEMENT_DEPTH){fail(tok[pos].offset,"statement nesting too deep");return;}
     if(take('{')){
-        const U32 restore=x->vn,base=depth==0?0:x->vn,tags_before=ntags,enums_before=nenum_types;
-        const U32 dynamic=x->dynamic_scope;
-        const U32 old_name_scope=x->name_scope,old_tag_scope=x->tag_scope,old_aliases=x->local_aliases;
-        x->name_scope=base;x->tag_scope=ntags;
+        const U32 base=depth==0?0:x->vn;
+        const StatementBlock block=enter_statement_block(x,base);
         while(cur()!='}'&&cur()!=T_END&&!errmsg)statement(x,b,depth+1,1,base);
         need('}',"expected }");
-        leave_dynamic_scope(x,b,dynamic);
-        restore_locals(x,restore);x->name_scope=old_name_scope;x->tag_scope=old_tag_scope;x->local_aliases=old_aliases;
-        ntags=tags_before;nenum_types=enums_before;
+        leave_statement_block(x,b,&block);
         return;
     }
     const U32 first=cur();
@@ -4607,32 +4603,32 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
         need(';',"expected ; after return");end_function(b);return;
     }
     if(take(T_IF)){
+        const StatementBlock block=enter_statement_block(x,x->vn);
         need('(',"expected ( after if");
         const BranchTest test=condition(x,b,IF_CONDITION_ROOT);
         need(')',"expected ) after if");
         U32 skip;
         if(test.opcode==BRANCH_NONNULL_HOME){
-            if(errmsg)return;
+            if(errmsg){leave_statement_block(x,b,&block);return;}
             skip=skip_nonnull_home(x,b,test.subject);
         }else skip=jump_if(b,test.opcode,test.subject);
-        statement(x,b,depth+1,0,0);
+        associated_statement(x,b,depth+1);
         if(take(T_ELSE)){
-            U32 end=jump(b);branch_to(b,skip,b->n);statement(x,b,depth+1,0,0);
+            U32 end=jump(b);branch_to(b,skip,b->n);
+            associated_statement(x,b,depth+1);
             branch_to(b,end,b->n);
         }else branch_to(b,skip,b->n);
+        leave_statement_block(x,b,&block);
         return;
     }
     if(take(T_WHILE)||take(T_FOR)){
         int for_loop=tok[pos-1].kind==T_FOR;
-        const U32 restore=x->vn,tags_before=ntags,enums_before=nenum_types;
-        const U32 dynamic=x->dynamic_scope;
-        const U32 old_name_scope=x->name_scope,old_tag_scope=x->tag_scope,old_aliases=x->local_aliases;
-        if(for_loop){x->name_scope=restore;x->tag_scope=ntags;}
+        const StatementBlock block=enter_statement_block(x,x->vn);
         need('(',"expected loop header");
         if(for_loop){
             const U32 init=type_hint(x);
             if(init!=NO_TYPE||declaration_attribute(cur()))
-                decl_stmt(x,b,restore,init,1);
+                decl_stmt(x,b,block.names,init,1);
             else{if(cur()!=';')expr_stmt(x,b,DISCARD_FOR_INIT);need(';',"expected first ; in for");}
         }
         U32 cond_at=b->n,skip=NO_PATCH;
@@ -4646,7 +4642,7 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
         }
         need(')',"expected ) after loop");
         const U32 level=open_control(x,1);
-        statement(x,b,depth+1,0,0);
+        associated_statement(x,b,depth+1);
         if(for_loop){
             resolve(b,x->continue_patch[level],b->n);
             finish_for_update(b,&update);
@@ -4654,9 +4650,8 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
         U32 back=jump(b);branch_to(b,back,cond_at);
         if(skip!=NO_PATCH)branch_to(b,skip,b->n);
         resolve(b,x->break_patch[level],b->n);
-        leave_dynamic_scope(x,b,dynamic);
-        --x->controls;restore_locals(x,restore);x->name_scope=old_name_scope;x->tag_scope=old_tag_scope;x->local_aliases=old_aliases;
-        ntags=tags_before;nenum_types=enums_before;
+        --x->controls;
+        leave_statement_block(x,b,&block);
         return;
     }
     if(take(T_BREAK)||take(T_CONTINUE)){

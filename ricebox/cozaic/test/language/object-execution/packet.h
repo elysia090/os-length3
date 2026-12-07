@@ -40,4 +40,6 @@ int flow(int);
 unsigned long matrix(int);
 int repeated_allocations(int);
 int for_update_scope(void);
+int control_statement_scope(void);
+int control_statement_allocations(int);
 unsigned long captured_sizes(int);
