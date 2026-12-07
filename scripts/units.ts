@@ -34,6 +34,10 @@ export const UNITS: Unit[] = [
   {name: 'sods', says: 'Translates guest instructions, provides Linux services, and adapts host capabilities',
     holds: ['ricebox/sods'], takes: ['toolchain'],
     entries: ['translate', 'linux', 'host', 'targets'].map(name => `ricebox/sods/runtime/${name}.ts`)},
+  {name: 'baremetal', says: 'Starts a freestanding x86-64 platform through UEFI without a host kernel',
+    holds: ['ricebox/baremetal'], takes: []},
+  {name: 'wasmcpu', says: 'Checks and schedules WebAssembly regions for hardware execution',
+    holds: ['ricebox/wasmcpu'], takes: []},
   {name: 'ricebox', says: 'Assembles and verifies a pinned Linux distribution, and loads and runs it for an embedding host',
     holds: ['ricebox/distribution'], takes: ['toolchain', 'muk', 'sods', 'you', 'otter']},
   {name: 'everyday', says: 'Theme values; the independent Wayland display and input foundation is not implemented',
@@ -60,7 +64,7 @@ export const UNITS: Unit[] = [
 ];
 
 /** Reusable components that may not depend on the Why product. */
-export const RICEBOX_UNITS = ['toolchain', 'cozaic', 'muk', 'sods', 'ricebox', 'everyday', 'starter', 'you', 'otter', 'cowboy'];
+export const RICEBOX_UNITS = ['toolchain', 'cozaic', 'muk', 'sods', 'baremetal', 'wasmcpu', 'ricebox', 'everyday', 'starter', 'you', 'otter', 'cowboy'];
 
 /** What is no unit's: the tests, the scripts that build and check (the root's own among them), what is made, and notes. */
 export const NOT_UNITS = ['scripts', 'why/test', 'ricebox/sods/test', 'ricebox/muk/test', 'ricebox/sods/examples', 'ricebox/otter/test', 'ricebox/cowboy/test', 'ricebox/cowboy/target',
