@@ -2,6 +2,14 @@ typedef int Function(int);
 static Function hidden;
 extern int no_prototype();
 
+_Static_assert(sizeof(int (([3]))) == 3 * sizeof(int), "grouped array");
+_Static_assert(sizeof(int (*([2]))[3]) == 2 * sizeof(int (*)[3]), "array of pointers to arrays");
+
+static int last_element(int ([static 3]));
+static int last_element(int values[static 3]) {
+    return values[2];
+}
+
 int prototype_scope(int seed) {
     int peer(int);
     extern int only_here(int);
@@ -17,6 +25,8 @@ int prototype_scope(int seed) {
         if (peer(seed) != 2 * seed)
             return 3;
     }
+    int values[3] = {0, 0, seed};
+    if (last_element(values) != seed) return 4;
     return peer(seed) != seed + 16;
 }
 

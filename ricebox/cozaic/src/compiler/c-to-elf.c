@@ -1247,8 +1247,10 @@ static void declarator_shape(Build *x,enum NameRequirement requirement,U32 *name
         --decl_depth;return;
     }
     const U32 next=cur()=='('?tok[pos+1].kind:T_END;
-    if(next=='*'||next=='('||(next==T_ID&&requirement!=DECL_ABSTRACT&&
-                            (requirement==DECL_NEEDS_NAME||visible_alias(x,pos+1)==NO_TYPE))){
+    /* A bracket can start a grouped abstract declarator, not a parameter declaration. */
+    if(next=='*'||next=='('||(next=='['&&requirement!=DECL_NEEDS_NAME)||
+       (next==T_ID&&requirement!=DECL_ABSTRACT&&
+        (requirement==DECL_NEEDS_NAME||visible_alias(x,pos+1)==NO_TYPE))){
         ++pos;
         declarator_shape(x,requirement,name);
         need(')',"expected ) after nested declarator");
