@@ -14,7 +14,9 @@ use rustix::fs::{self, Mode, OFlags, ResolveFlags};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::{Installed, read::{bad, hex, Frames}, unpack::Tree};
+use crate::{Installed, read::{bad, hex}, unpack::Tree};
+
+mod decode;
 
 const META: u64 = 8 << 20;
 const MAX_PACK: u64 = 128 << 20;
@@ -164,8 +166,9 @@ impl Root {
         let workers = std::thread::available_parallelism().map_or(1, usize::from)
             .min(PACK_WORKERS).min(i.packs.len());
         if workers <= 1 {
+            let mut decoder = decode::Decoder::new()?;
             for (p, rows) in i.packs.iter().zip(entries) {
-                self.pack(&mut tree, p, rows)?;
+                self.pack(&mut tree, &mut decoder, p, rows)?;
             }
         } else {
             // The complete name/parent check above makes destinations disjoint.
@@ -181,10 +184,11 @@ impl Root {
                 for _ in 0..workers {
                     threads.push(std::thread::Builder::new().spawn_scoped(scope, || {
                         let mut tree = Tree::open(to)?;
+                        let mut decoder = decode::Decoder::new()?;
                         while !failed.load(Ordering::Relaxed) {
                             let next = jobs.lock().map_err(|_| bad("Ricebox pack queue poisoned"))?.pop();
                             let Some((p, rows)) = next else { break; };
-                            if let Err(e) = self.pack(&mut tree, p, rows) {
+                            if let Err(e) = self.pack(&mut tree, &mut decoder, p, rows) {
                                 failed.store(true, Ordering::Relaxed);
                                 return Err(e);
                             }
@@ -205,7 +209,7 @@ impl Root {
         Ok(())
     }
 
-    fn pack(&self, tree: &mut Tree, p: &Pack, rows: Ranges<'_>) -> io::Result<()> {
+    fn pack(&self, tree: &mut Tree, decoder: &mut decode::Decoder, p: &Pack, rows: Ranges<'_>) -> io::Result<()> {
         let expected = p.name.strip_suffix(".pack").filter(|s| valid_sha(s)).ok_or_else(|| bad("Ricebox index invalid pack name"))?;
         let b = whole(&self.package, &format!("site/webroot/packs/{}", p.name), MAX_PACK, Some(p.bytes))?;
         let mut end = rows.len().checked_mul(LINE).ok_or_else(|| bad("Ricebox pack digest table overflow"))?;
@@ -224,12 +228,9 @@ impl Root {
             if &Sha256::digest(bytes)[..] != &table[line * LINE..(line + 1)* LINE] {
                 return Err(bad(format!("Ricebox pack {}: range SHA-256 mismatch ({})", p.name, first.path)));
             }
-            let decoded;
-            let raw: &[u8] = if first.raw { bytes } else {
-                let mut out = Vec::with_capacity(first.size as usize + 1);
-                Frames::buffered(bytes)?.take(first.size + 1).read_to_end(&mut out)?;
-                decoded = out;
-                &decoded
+            let raw = if first.raw { bytes } else {
+                decoder.range(bytes, first.size)
+                    .map_err(|e| bad(format!("Ricebox pack Zstandard {}: {e}", first.path)))?
             };
             if raw.len() as u64 != first.size {
                 return Err(bad(format!("Ricebox pack invalid decoded length: {}", first.path)));

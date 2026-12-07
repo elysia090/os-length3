@@ -46,3 +46,24 @@ unshare --user --map-current-user --net --keep-caps sh -c 'ip link set lo up && 
 The full Web workbench regression is independent of this native test. The
 browser site, raw index and all 45 physical packs are unchanged by the native
 projection strategy.
+
+### Packaged native decoder
+
+The Linux x86-64 musl local package statically links Zstandard **1.5.7**,
+from the same Ricebox index and packs already consumed by its Web build.
+There is no extra guest archive and no host libzstd runtime requirement.
+At build time, Node's decoder reads only the existing checked range for
+`/usr/lib/libzstd.a`. The builder also pins the resulting archive's SHA-256
+before passing it to Cargo. The library was made by the existing
+`ricebox/distribution/packages/zstd/recipe.sh` from the version and source
+SHA-256 in `ricebox/distribution/pins/sources.env`. The ZIP includes
+`licenses/zstd-BSD.txt`. Reviewing a new library version requires advancing
+the recipe pin, selected static archive pin, decoded ABI version and notice
+together, not silently selecting a host library.
+
+At runtime each pack worker owns one decoder and bounded output buffer.
+The existing SHA-256 checks precede decoding, whose input must be complete
+Zstandard frames whose combined decoded size is exactly the indexed size.
+Nothing starts before all workers and the full projection succeed. Neither
+legacy root installation nor the Web route changes; their codecs are not
+selected on a packaged native failure.

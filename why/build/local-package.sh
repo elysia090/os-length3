@@ -51,6 +51,7 @@ pin=$(node --input-type=module - "$rice" "$2" "$stage" <<'JS'
 import {readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pinnedRiceboxArtifact} from './why/build/ricebox-artifact.ts';
+import {stageNativeCodec} from './why/build/native-codec.ts';
 const [rice, wanted, stage] = process.argv.slice(2);
 const artifact = pinnedRiceboxArtifact(rice, wanted);
 if (!readFileSync(join(stage, 'site/ricebox-dependency.json')).equals(Buffer.from(artifact.receipt))) {
@@ -60,6 +61,7 @@ const name = `index-${artifact.indexSha256}.json`;
 const index = readFileSync(join(artifact.guest, name));
 artifact.verifyGuestAsset(name, index);
 writeFileSync(join(stage, 'ricebox-index.json'), index, {flag:'wx'});
+stageNativeCodec(index, join(stage, 'site/webroot/packs'), join(stage, '.native-codec'));
 console.log(artifact.indexSha256);
 JS
 )
@@ -72,13 +74,15 @@ target=x86_64-unknown-linux-musl
 unset CARGO_ENCODED_RUSTFLAGS
 RUSTFLAGS="-C target-feature=+crt-static -C relocation-model=static -C link-arg=-no-pie"
 export RUSTFLAGS
-WHY_PACKAGED_RICEBOX_INDEX="$pin" cargo build --locked --offline -q --release -p why --target "$target"
+WHY_PACKAGED_RICEBOX_INDEX="$pin" RICEBOX_INDEXED_ZSTD="$stage/.native-codec" cargo build --locked --offline -q --release -p why --target "$target"
 install -m 0755 "$build/$target/release/why" "$stage/why"
+rm -r -- "$stage/.native-codec"
+install -D -m 0644 why/licenses/zstd-BSD.txt "$stage/licenses/zstd-BSD.txt"
 sh ricebox/toolchain/build.sh ricebox/muk/src/muk.c "$stage/muk"
 cargo build --locked --offline -q --release --manifest-path ricebox/distribution/terminal/Cargo.toml --target "$target" --target-dir "$build/terminal"
 install -m 0755 "$build/terminal/$target/release/prompt" "$stage/prompt"
 name=why-"$version"-linux-x86_64.zip
-(cd "$stage" && zip -qr "$name" why-local why muk prompt ricebox-index.json site && sha256sum "$name" > SHA256SUMS)
+(cd "$stage" && zip -qr "$name" why-local why muk prompt ricebox-index.json site licenses && sha256sum "$name" > SHA256SUMS)
 mv -Tn -- "$stage" "$result"
 [ ! -e "$stage" ] || { echo "Output already exists: $result" >&2; exit 2; }
 printf '%s\n' "$result"

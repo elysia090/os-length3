@@ -31,7 +31,7 @@
 // A bundle is unpacked and a box run on Linux alone; elsewhere (a browser's core, another system) the roots held are
 // only read, and what unpacking is made of is there unused.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
-// Unsafe code is run.rs's alone (the OS called where no safe call says it), each block one call; every other module has none.
+// Unsafe is limited to OS calls in run.rs and the package codec ABI in indexed/decode.rs.
 #![deny(unsafe_code)]
 
 pub mod bundle;

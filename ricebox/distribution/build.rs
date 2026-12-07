@@ -8,6 +8,17 @@ use std::process::Command;
 fn main() {
     let var = |k: &str| std::env::var(k).unwrap_or_default();
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rustc-check-cfg=cfg(ricebox_indexed_zstd)");
+    println!("cargo:rerun-if-env-changed=RICEBOX_INDEXED_ZSTD");
+    if let Some(dir) = std::env::var_os("RICEBOX_INDEXED_ZSTD") {
+        assert_eq!(var("TARGET"), "x86_64-unknown-linux-musl", "packaged Zstandard target");
+        let dir = std::path::PathBuf::from(dir);
+        assert!(dir.join("libzstd.a").is_file(), "no packaged Zstandard archive");
+        println!("cargo:rerun-if-changed={}", dir.join("libzstd.a").display());
+        println!("cargo:rustc-link-search=native={}", dir.display());
+        println!("cargo:rustc-cfg=ricebox_indexed_zstd");
+    }
+
     if var("CARGO_CFG_TARGET_OS") != "linux" || var("CARGO_CFG_TARGET_ARCH") != "x86_64" || var("PROFILE") != "debug" || !cfg!(target_os = "linux") { return; }
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let out = std::path::PathBuf::from(var("OUT_DIR"));
