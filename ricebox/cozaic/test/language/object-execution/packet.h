@@ -39,4 +39,5 @@ int aligned_integer_conversions(void);
 int flow(int);
 unsigned long matrix(int);
 int repeated_allocations(int);
+int for_update_scope(void);
 unsigned long captured_sizes(int);

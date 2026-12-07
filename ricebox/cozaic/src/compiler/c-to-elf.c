@@ -4500,6 +4500,58 @@ static void expr_stmt(Build *x,Buf *b,enum Discarded mode){
 }
 #include "statement-flow.inc"
 
+typedef struct {
+    U32 start,size,rel_first,rel_end,call_first,call_end;
+} ForUpdate;
+
+static void move_code(Buf *b,U32 dst,U32 src,U32 size){
+    if(!size||dst==src)return;
+    if(dst+size<=src||src+size<=dst)HOST_COPY(b->p+dst,b->p+src,size);
+    else if(dst<src){
+        for(U32 i=0;i<size;++i)b->p[dst+i]=b->p[src+i];
+    }else{
+        for(U32 i=size;i;--i)b->p[dst+i-1u]=b->p[src+i-1u];
+    }
+}
+static ForUpdate stage_for_update(Build *x,Buf *b){
+    ForUpdate update={.start=b->n,.rel_first=nr,.call_end=local_tail};
+    while(cur()!=')'&&!errmsg){
+        expr_stmt(x,b,DISCARD_FOR_UPDATE);
+        if(errmsg||cur()==')')break;
+        const U32 separator=pos;
+        if(!take(',')||cur()==')'||cur()==','){
+            fail(tok[separator].offset,"invalid for update");break;
+        }
+    }
+    if(errmsg)return update;
+    /* Resolve names in header order. Only its emitted bytes are deferred.
+     * Reserving the tail also keeps a nested loop out of this range. */
+    update.size=b->n-update.start;update.rel_end=nr;update.call_first=local_tail;
+    b->cap-=update.size;
+    move_code(b,b->cap,update.start,update.size);
+    b->n=update.start;
+    return update;
+}
+static void shift_text_relocations(U32 first,U32 end,U32 delta){
+    for(U32 i=first;i<end;++i){
+        Rel *r=rel+i;
+        const U32 at=relocation_address(r)+delta;
+        r->address_lo=(U16)at;r->address_hi=(U8)(at>>16);
+    }
+}
+static void finish_for_update(Buf *b,const ForUpdate *update){
+    const U32 saved=b->cap;
+    b->cap+=update->size;
+    if(errmsg||!update->size)return;
+    const U32 delta=b->n-update->start;
+    move_code(b,b->n,saved,update->size);
+    b->n+=update->size;
+    /* Internal rel32 displacements move unchanged. Only references
+     * resolved outside the update need absolute offsets rebased. */
+    shift_text_relocations(update->rel_first,update->rel_end,delta);
+    shift_text_relocations(update->call_first,update->call_end,delta);
+}
+
 static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
     if(errmsg)return;
     if(depth>=LIM_STATEMENT_DEPTH){fail(tok[pos].offset,"statement nesting too deep");return;}
@@ -4587,36 +4639,17 @@ static void statement(Build*x,Buf*b,U32 depth,int allow_decl,U32 scope_base){
         if(!for_loop||cur()!=';'){
             const BranchTest test=condition(x,b,NO_TYPE);skip=jump_if(b,test.opcode,test.subject);
         }
-        U32 update=0,update_end=0;
+        ForUpdate update;
         if(for_loop){
             need(';',"expected second ; in for");
-            update=pos;
-            U32 nesting=0;
-            while(!errmsg&&cur()!=T_END){
-                if(cur()==')'&&!nesting)break;
-                U32 k=cur();++pos;if(k=='(')++nesting;else if(k==')')--nesting;
-                if(nesting>LIM_DEPTH)fail(tok[pos-1].offset,"for update nesting too deep");
-            }
-            update_end=pos;
+            update=stage_for_update(x,b);
         }
         need(')',"expected ) after loop");
         const U32 level=open_control(x,1);
         statement(x,b,depth+1,0,0);
         if(for_loop){
             resolve(b,x->continue_patch[level],b->n);
-            U32 end=pos;pos=update;
-            /* Each item owns the existing expression arena in
-             * turn. Continue targets the first, and the backedge
-             * follows the last; separators emit no operations. */
-            while(pos!=update_end&&!errmsg){
-                expr_stmt(x,b,DISCARD_FOR_UPDATE);
-                if(errmsg||pos==update_end)break;
-                const U32 separator=pos;
-                if(pos>update_end||!take(',')||pos==update_end||cur()==','){
-                    fail(tok[separator].offset,"invalid for update");break;
-                }
-            }
-            pos=end;
+            finish_for_update(b,&update);
         }else resolve(b,x->continue_patch[level],cond_at);
         U32 back=jump(b);branch_to(b,back,cond_at);
         if(skip!=NO_PATCH)branch_to(b,skip,b->n);

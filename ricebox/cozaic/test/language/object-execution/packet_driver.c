@@ -37,5 +37,6 @@ int main(void) {
     }
     if (repeated_allocations(4096) != 1947) return 8;
     if (!aligned_integer_conversions()) return 9;
+    if (!for_update_scope()) return 10;
     return 0;
 }

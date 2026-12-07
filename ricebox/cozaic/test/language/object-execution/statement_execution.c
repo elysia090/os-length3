@@ -43,6 +43,21 @@ finish:
     return result;
 }
 
+int for_update_scope(void) {
+    enum { step = 11 };
+    struct Slot { char value; };
+    int seen = 0;
+    for (int i=0; i<2; i += sizeof(enum { step = 37 }) != 0) {
+        seen += step;
+        if (!i) continue;
+        seen *= 2;
+    }
+    if (seen != 148 || step != 11) return 0;
+    for (int i=0; i<1; i = sizeof(struct Slot { long value; }) != 0)
+        seen = sizeof(struct Slot);
+    return seen == 8 && sizeof(struct Slot) == 1;
+}
+
 unsigned long captured_sizes(int width) {
     int bound = width;
     unsigned long first = sizeof (short[bound++]);
