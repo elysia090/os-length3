@@ -17,4 +17,8 @@ export interface IndexedRoot {
   base: string;
   list(path: string): Promise<TreeEntry[]>;
 }
-export type BrowserRoot = ArchiveRoot | IndexedRoot;
+export type BrowserRoot = ArchiveRoot | IndexedRoot | {kind: 'system-console'};
+
+// Fixed by the selected build, never by storage, URL parameters or a failed guest.
+declare const __WHY_SYSTEM_RELEASE__: string | null;
+export const systemRelease = typeof __WHY_SYSTEM_RELEASE__ === 'undefined' ? null : __WHY_SYSTEM_RELEASE__;

@@ -59,8 +59,8 @@ async function bootstrap() {
     }
   }};
   Object.assign(globalThis, {self: scope});
-  const url = new URL('../../sods/runtime/linux.js', workerData.entry);
-  const {Kernel} = await import(url.href) as typeof import('../../../sods/runtime/linux.ts');
+  const url = new URL('../../tslinux/index.js', workerData.entry);
+  const {Kernel} = await import(url.href) as typeof import('../../../tslinux/index.ts');
   if (workerData.mode === 'missing-guest') {
     const note = Kernel.prototype.noteRootConsoleChild;
     let observed = false;

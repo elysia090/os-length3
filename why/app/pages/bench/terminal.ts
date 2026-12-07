@@ -717,6 +717,7 @@ export class Session implements Prompt {
   private async startWebroot() {
     this.on = 'why';
     if (browser.kind === 'indexed') return this.startPublishedWebroot(browser);
+    if (browser.kind === 'system-console') throw new Error('This build only enables the Linux console in Runtime; no Forge guest is available.');
     const {rootWorker: promptWorker, execution: executionRoot, keptNow, watchLoad} = browser.root;
     // While why comes, the status says how far it is and what it is doing.
     // (Ready, it is starting: what loading said goes, and starting is said only if it takes a while, as a start at once

@@ -23,6 +23,6 @@ that boundary with a controlled guest and two real PTYs, without claiming an OCI
 run `node --test ricebox/distribution/verification/test/prompt-owner.integration.ts` on Linux
 with Node 22+, Rust and Python 3.
 
-The desktop package installs the same helper as a sidecar. The [Sods terminal
-test](../../sods/test/prompt/run.sh) runs the translated helper against Sods'
-Linux services.
+The desktop package installs the same helper as a sidecar. The [TSLinux terminal
+test](../../tslinux/test/prompt/run.sh) runs the translated helper against the
+kernel-less Linux services.

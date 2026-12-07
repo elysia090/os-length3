@@ -1,4 +1,4 @@
-import {capturePreparedMappedCode, type ExecutableSource, type PreparedMappedCode, type Vfs} from '../../sods/runtime/linux.ts';
+import {capturePreparedMappedCode, type ExecutableSource, type PreparedMappedCode, type Vfs} from '../../tslinux/index.ts';
 import {loadTranslator, type Translate} from '../../sods/runtime/translate.ts';
 import type {MappedCodeManifest} from '../format/mapped-code.ts';
 

@@ -20,7 +20,7 @@ muk run [-b BUNDLE] [--console-socket PATH] [--lend PATH]... [--ids FIRST-LAST] 
                        the bundle's process, started and waited for; muk ends as it ends
 sh test/muk.sh         the same bundles under muk and under runc: what each box says of itself, the same
 sh test/hostile.sh     a config.json written against muk, every way it has: refused, or a box without it
-sh test/same.sh        the C parser and a model of it (test/asks.ts), asked the same 8,748 config.jsons
+sh test/same.sh        the C parser and a model of it (test/asks.ts), asked the same configuration corpus
 ```
 
 **What it is compatible with, and how that is held.** One contract: the OCI runtime bundle (`config.json` and a
@@ -28,19 +28,20 @@ root), read as runc reads it and run as runc runs it, the `run` profile of it (n
 `test/muk.sh` runs the same bundles under both and compares what each box says of itself, line for line. Where muk
 is stricter than runc it refuses in words rather than differing quietly (the floor, below). It has no second
 contract: an image's layers are the distribution's to read ([`../distribution/runtime`](../distribution/runtime)), and where
-there is no Linux under it (a browser, another system) the Linux it asks for is sods'
-([`../sods`](../sods/README.md)), so this same C is what runs there: in a page's Worker and in node a box is made by this muk, translated, on the
-Linux sods answers (`../sods/test/muk/run.sh` runs this corpus there).
+there is no Linux under it (a browser, another system), [TSLinux](../tslinux/) can provide the Linux services
+for the same C binary translated by Sods. The [translated Muk test](../tslinux/test/muk/run.sh) runs this corpus
+there, without a guest kernel.
 
 **Where muk ends.** A run is a box's whole life here: muk names no box, keeps none beyond its run, lists none, and
 writes nothing about one. A terminal is a device of the box, so muk makes it where only it can (in the box's own
 /dev/pts, when config.json asks: `process.terminal`, with its `consoleSize`), makes it the box's (its three
 descriptors, its session's terminal, /dev/console), and gives its other end away whole: one descriptor sent to the
-one listening at `--console-socket`, and closed. With no one to take it there is no terminal. What is typed and
-shown there, its size as it changes, who is at it, a box left and come back to, a box that outlives what started
+one listening at `--console-socket`, and closed. With no one to take it there is no terminal. When `terminal` is
+false or absent, `consoleSize` is ignored, regardless of JSON member order. With a terminal, its dimensions must
+fit the Linux 16-bit window-size fields. What is typed and shown there, its size as it changes, who is at it, a box left and come back to, a box that outlives what started
 it: the caller owns those policies. [`../prompt`](../distribution/terminal/README.md) attaches to the supplied descriptor and handles terminal input, output and resize.
 
-The C runner owns configuration enforcement. config.json is read once, where it is (a string is used in its place in the text, a NUL
+The C runner owns configuration enforcement. It loads config.json once and parses it in place (a NUL
 over its closing quote; nothing is copied, nothing allocated). One clone makes the box in its namespaces. In it the
 root is bound on itself and made the root (pivot_root), **the host's root is taken away, and only then is anything
 looked up in the box**: after pivot_root the old root lies on the new one, and `..` at the box's root steps onto
@@ -146,9 +147,16 @@ What it does not hold: a box's processes that end badly are handed, by the host'
 has set to take them (`kernel.core_pattern`), which is the host's to set; `sync` makes the host write out, as
 any process's does; and a kernel's own faults are a kernel's (a box asks it less, not nothing).
 
-Where it reads config.json as runc does: null is a member not there, a member given twice is the second, a mount
-on a link lands on what the link leads to (in the box), where it runs is made when nothing is there. Where it does
-not: a mount's destination through a link that leads nowhere is refused (runc makes what it leads to).
+[OCI 1.2.1 extensions](https://github.com/opencontainers/runtime-spec/blob/v1.2.1/config.md#extensibility)
+are skipped within the existing JSON input limits, including for nested objects with named fields. The generated
+field-name map distinguishes extensions from recognized OCI requests that must be applied or refused. Update it
+when expanding Muk's supported OCI versions. Unknown enum values still fail. Muk refuses noncanonical spellings
+of known fields (including their Go case-folded aliases) rather than silently ignoring an effect that a runtime
+such as runc may read. Null remains an absent member.
+
+Muk treats a null member as absent and a later setting overrides an earlier one. As in runc, a mount on a link
+lands on what the link leads to (in the box), and a missing working directory is made. A mount through a link
+whose target is missing is refused; runc makes the target.
 
 `test/muk.sh` is the check beside runc: 153 as root, 91 as another user. The same bundles under runc where
 it runs them (what each box says of itself the same, line for line, the floor said to runc in its config.json,

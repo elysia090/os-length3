@@ -123,6 +123,6 @@ by this witness.
 Cozaic compiling C into an x86-64 ELF object and Sods translating a guest
 are software jobs. A port must check their actual pinned binaries, memory
 and imports. Running an import-free translator is not running a guest: see
-the [Sods translated-instance environment](../sods/runtime/linux/cpu.ts).
+the [TSLinux translated-instance environment](../tslinux/kernel/cpu.ts).
 The reference for guest instructions is the [WebAssembly instruction
 semantics](https://webassembly.github.io/spec/core/exec/instructions.html).

@@ -4,7 +4,7 @@ import {existsSync, readFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {connect} from 'node:net';
 import {test} from 'node:test';
-import {Kernel, Vfs, mountTarget, provide} from '../../sods/runtime/linux.ts';
+import {Kernel, Vfs, mountTarget, provide} from '../../tslinux/index.ts';
 import {loadTranslator} from '../../sods/runtime/translate.ts';
 import {mountPack} from '../../distribution/format/mount.ts';
 import {openDistribution} from '../../distribution/deployment/local.ts';

@@ -63,7 +63,7 @@ for (const direction of ['file-to-dir', 'dir-to-file'] as const) for (const abor
       const load = (path: string) => import(path);
       const {store} = await load('/why/repo/repos.ts') as typeof import('../../repo/repos.ts');
       const {WriteBack} = await load('/why/app/pages/bench/repo-copy.ts') as typeof import('../../app/pages/bench/repo-copy.ts');
-      const {Vfs, Mirror} = await load('/ricebox/sods/runtime/linux.ts') as typeof import('../../../ricebox/sods/runtime/linux.ts');
+      const {Vfs, Mirror} = await load('/ricebox/tslinux/index.ts') as typeof import('../../../ricebox/tslinux/index.ts');
       const v = new Vfs(), path = 'nested/item', guest = '/repo/' + path, enc = new TextEncoder();
       const originalPath = direction === 'file-to-dir' ? path : path + '/sub/old';
       await store.create('fixture', 'empty');
