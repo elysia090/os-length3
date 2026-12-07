@@ -3596,7 +3596,8 @@ static void emit_as(Build*x,Buf*b,U32 id,U32 to,U32 depth,int want_value){
     }
     const int widen=wide_integer(to)&&!wide_integer(from);
     const int narrow=wide_integer(from)&&!wide_integer(to)&&to!=TY_BOOL;
-    if(((widen&&!narrow_integer(from))||narrow)&&n->kind==A_VAR){
+    /* Only a direct frame slot contains the scalar; an aligned slot holds its address. */
+    if(n->kind==A_VAR&&x->v[n->value].mode==VAR_OBJECT&&((widen&&!narrow_integer(from))||narrow)){
         frame_load(b,x->v[n->value].offset,4,widen&&!unsigned_integer(from));
         if(want_value&&narrow_integer(to))canonical_narrow(b,to);
         return;

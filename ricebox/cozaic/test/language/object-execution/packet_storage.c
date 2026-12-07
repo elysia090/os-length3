@@ -18,6 +18,14 @@ static union Route {
 
 inline int dispatch_code(int value) { return value ^ 0x55; }
 
+int aligned_integer_conversions(void) {
+    _Alignas(32) int signed_value = -7;
+    _Alignas(64) unsigned int unsigned_value = 0xfffffffdu;
+    _Alignas(32) unsigned long wide_value = 0x100000007UL;
+    return (long)signed_value == -7L && (unsigned long)unsigned_value == 4294967293UL &&
+           (unsigned int)wide_value == 7u && signed_value + 3L == -4L;
+}
+
 int delivery(int register count) {
     extern int step_value;
     int static calls = 1;

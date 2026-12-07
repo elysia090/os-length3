@@ -35,6 +35,7 @@ extern int step_value;
 
 unsigned long update_packet(Packet *, Packet *, struct Tail *, int);
 int delivery(int);
+int aligned_integer_conversions(void);
 int flow(int);
 unsigned long matrix(int);
 int repeated_allocations(int);

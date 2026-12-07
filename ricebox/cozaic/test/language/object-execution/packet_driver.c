@@ -36,5 +36,6 @@ int main(void) {
         if (captured_sizes(width) != (unsigned long)(7*width+9)) return 7;
     }
     if (repeated_allocations(4096) != 1947) return 8;
+    if (!aligned_integer_conversions()) return 9;
     return 0;
 }
