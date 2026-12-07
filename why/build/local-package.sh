@@ -74,7 +74,7 @@ target=x86_64-unknown-linux-musl
 unset CARGO_ENCODED_RUSTFLAGS
 RUSTFLAGS="-C target-feature=+crt-static -C relocation-model=static -C link-arg=-no-pie"
 export RUSTFLAGS
-WHY_PACKAGED_RICEBOX_INDEX="$pin" RICEBOX_INDEXED_ZSTD="$stage/.native-codec" cargo build --locked --offline -q --release -p why --target "$target"
+WHY_PACKAGED_RICEBOX_INDEX="$pin" RICEBOX_INDEXED_ZSTD="$stage/.native-codec" cargo build --locked --offline -q --release -p why --features ricebox/native-indexed-sha --target "$target"
 install -m 0755 "$build/$target/release/why" "$stage/why"
 rm -r -- "$stage/.native-codec"
 install -D -m 0644 why/licenses/zstd-BSD.txt "$stage/licenses/zstd-BSD.txt"

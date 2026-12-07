@@ -5,6 +5,11 @@ description = "ricebox where it is used: a root on a device, and a root run in a
 edition = "2021"
 publish = false
 
+[features]
+# Only the local Linux package opts into the SHA-256 implementation
+# already used by the management CLI's TLS stack.
+native-indexed-sha = ["dep:ring"]
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -15,6 +20,7 @@ sha2 = "0.11"
 
 # A file made beneath the tree and through no link is the kernel's to hold (openat2), asked through a safe interface.
 [target.'cfg(target_os = "linux")'.dependencies]
+ring = { version = "0.17.14", optional = true }
 rustix = { version = "1.1", default-features = false, features = ["std", "fs", "net", "process", "termios"] }
 # The calls no safe interface says (run.rs): a signal's handler, a child that ends with its parent, a wait for any child.
 libc = "0.2"

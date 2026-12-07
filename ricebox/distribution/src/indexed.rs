@@ -12,6 +12,7 @@ use std::path::Path;
 use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
 use rustix::fs::{self, Mode, OFlags, ResolveFlags};
 use serde::Deserialize;
+#[cfg(not(feature = "native-indexed-sha"))]
 use sha2::{Digest, Sha256};
 
 use crate::{Installed, read::{bad, hex}, unpack::Tree};
@@ -61,6 +62,19 @@ pub struct Root {
     index: Index,
 }
 
+// Identical SHA-256 over identical stored bytes; there is no shortened
+// check or interpretation of an unverified range.
+#[cfg(feature = "native-indexed-sha")]
+fn digest(bytes: &[u8]) -> [u8; 32] {
+    let d = ring::digest::digest(&ring::digest::SHA256, bytes);
+    let mut out = [0; 32];
+    out.copy_from_slice(d.as_ref());
+    out
+}
+
+#[cfg(not(feature = "native-indexed-sha"))]
+fn digest(bytes: &[u8]) -> [u8; 32] { Sha256::digest(bytes).into() }
+
 fn valid_sha(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || b'a' <= b && b <= b'f')
 }
@@ -99,7 +113,7 @@ impl Root {
         if !valid_sha(pin) { return Err(bad("Ricebox package requires a valid baked-in index SHA-256")); }
         let package = fs::open(package, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW, Mode::empty())?;
         let bytes = whole(&package, "ricebox-index.json", META, None)?;
-        if hex(&Sha256::digest(&bytes)) != pin {
+        if hex(&digest(&bytes)) != pin {
             return Err(bad("Ricebox package index SHA-256 mismatch"));
         }
         let raw: serde_json::Value = serde_json::from_slice(&bytes)?;
@@ -172,11 +186,13 @@ impl Root {
             }
         } else {
             // The complete name/parent check above makes destinations disjoint.
-            // Start the large packs first; one worker owns a pack for all its
-            // verification, decoding and creation. Join before admitting a root.
+            // Start small packs before bulk writes. One worker owns each
+            // pack for verification, decoding and creation. Join before
+            // admitting a root.
             let mut jobs = i.packs.iter().zip(entries).collect::<Vec<_>>();
             jobs.sort_by_key(|(p, ranges)| p.bytes +
                 ranges.values().map(|v| v[0].size).sum::<u64>());
+            jobs.reverse(); // pop the smallest remaining pack
             let jobs = Mutex::new(jobs);
             let failed = AtomicBool::new(false);
             std::thread::scope(|scope| {
@@ -214,7 +230,7 @@ impl Root {
         let b = whole(&self.package, &format!("site/webroot/packs/{}", p.name), MAX_PACK, Some(p.bytes))?;
         let mut end = rows.len().checked_mul(LINE).ok_or_else(|| bad("Ricebox pack digest table overflow"))?;
         let table = b.get(..end).ok_or_else(|| bad("Ricebox pack digest table is truncated"))?;
-        if hex(&Sha256::digest(table)) != expected {
+        if hex(&digest(table)) != expected {
             return Err(bad(format!("Ricebox pack {}: table SHA-256 mismatch", p.name)));
         }
         let mut clones_possible = true;
@@ -225,7 +241,7 @@ impl Root {
             }
             end = end.checked_add(first.len).ok_or_else(|| bad("Ricebox pack range overflow"))?;
             let bytes = b.get(at..end).ok_or_else(|| bad("Ricebox pack range is truncated"))?;
-            if &Sha256::digest(bytes)[..] != &table[line * LINE..(line + 1)* LINE] {
+            if &digest(bytes)[..] != &table[line * LINE..(line + 1)* LINE] {
                 return Err(bad(format!("Ricebox pack {}: range SHA-256 mismatch ({})", p.name, first.path)));
             }
             let raw = if first.raw { bytes } else {
@@ -248,5 +264,16 @@ impl Root {
         }
         if end != b.len() { return Err(bad(format!("Ricebox pack {}: trailing bytes", p.name))); }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{digest, hex};
+
+    #[test]
+    fn the_pack_digest_is_sha256_in_either_build() {
+        assert_eq!(hex(&digest(b"abc")),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 }

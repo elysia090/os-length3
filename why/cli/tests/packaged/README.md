@@ -67,3 +67,11 @@ Zstandard frames whose combined decoded size is exactly the indexed size.
 Nothing starts before all workers and the full projection succeed. Neither
 legacy root installation nor the Web route changes; their codecs are not
 selected on a packaged native failure.
+
+The packaged Linux build uses the existing pinned ring SHA-256 backend
+for the entire index, pack table and stored range checks. It computes
+exactly the same 32 digest bytes as the portable build. Small packs are
+started before bulk writes, with the same worker bound and independent
+ownership of each complete pack. These are scheduling and implementation
+choices only; they neither admit a partially projected root nor reuse a
+previous session's files.
