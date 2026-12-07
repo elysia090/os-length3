@@ -3,7 +3,8 @@ pins="JUST"
 tools="rust cargo"
 # Past what its lockfile is still open to (ricebox/distribution/maintenance/advisories.sh): pulldown-cmark (RUSTSEC-2026-0414, -0433)
 # and rustix (RUSTSEC-2026-0486).
-lifts="pulldown-cmark=0.13.6 rustix=1.1.6"
+# serde_json 1.0.157 fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+lifts="pulldown-cmark=0.13.6 rustix=1.1.6 serde_json=1.0.157"
 build() {
   cargo build --release --locked --target "$target"
   install -D -m 0755 "$CARGO_TARGET_DIR/$target/release/just" "$dest/usr/bin/just"

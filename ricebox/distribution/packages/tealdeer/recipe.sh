@@ -5,7 +5,8 @@
 pins="TEALDEER TLDR_PAGES_EN TLDR_PAGES_JA"
 tools="rust cargo"
 # Past what its lockfile is still open to (ricebox/distribution/maintenance/advisories.sh): rustix (RUSTSEC-2026-0486).
-lifts="rustix=1.1.6"
+# serde_json 1.0.157 fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+lifts="rustix=1.1.6 serde_json=1.0.157"
 inputs="etc/tealdeer/config.toml"
 build() {
   cargo build --release --locked --target "$target"
