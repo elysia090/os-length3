@@ -30,13 +30,15 @@ export function createExecutionProfile(services: ExecutionServices) {
   };
   const load = (): Promise<PreparedRoot> => loading ??= (async () => {
     const {base, initial} = await services.load();
-    const root: PreparedRoot = {...base, executables: [...new Map(initial.filter(v => v !== null).map(value => [value.value.key, adopt(value)])).values()]};
+    const root: PreparedRoot = {...base, executables: [...new Map(initial.filter(v => v !== null)
+      .map(value => [value.value.key, base.index.execution ? value.value : adopt(value)])).values()]};
     rootOf.add(root);
     services.ready?.();
     return root;
   })().catch(error => { loading = null; services.failed?.(error); throw error; });
   const executablesNow = (root: PreparedRoot): PreparedExecutable[] => {
     check(root);
+    if (root.index.execution) return root.executables;
     return [...new Map([...root.executables, ...(later.get(root.generation)?.values() ?? [])].map(value => [value.key, value])).values()].map(withMore);
   };
   const warm = (root: PreparedRoot): Promise<void> => {
@@ -78,14 +80,15 @@ export function createExecutionProfile(services: ExecutionServices) {
     services.save(entry);
   };
   const spare = readyWorkerSlot<{worker: Worker; generation: string; givenExecutables: Set<string>}>(error => failures.push(error));
-  function readyWorker(root: PreparedRoot, rehearse: Box): void {
+  function readyWorker(root: PreparedRoot, rehearse?: Box): void {
     check(root);
+    if (root.index.execution && rehearse) throw new Error('Published preparation does not rehearse a guest');
     if (spare.current?.generation === root.generation) return;
     const worker = services.worker(), executables = executablesNow(root);
     spare.put({worker, generation: root.generation, givenExecutables: new Set(executables.map(e => e.key))}, () => {
       worker.postMessage({type: 'warm'});
       worker.postMessage({type: 'ready', profile: root.profile, generation: root.generation, executables,
-        translator: root.translator, root: {index: root.index, url: root.url}, muk: root.muk, rehearse});
+        translator: root.translator, root: {index: root.index, url: root.url}, muk: root.muk, ...(rehearse && {rehearse})});
     });
   }
   const takeReady = spare.take;

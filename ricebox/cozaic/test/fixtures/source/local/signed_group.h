@@ -1,0 +1,11 @@
+#define ERR (-1)
+#define E_BAD_ARGUMENT (-2)
+#define PTHREAD_BARRIER_SERIAL_THREAD (-1)
+#define NEGATIVE_ALIAS ERR
+#define NEGATIVE_PICK(x) x
+#define NEGATIVE_UNSIGNED (-1U)
+#if E_BAD_ARGUMENT == -2 && PTHREAD_BARRIER_SERIAL_THREAD == ERR && ERR < 0 && !(NEGATIVE_UNSIGNED < 0) && !((1 ? -1 : NEGATIVE_UNSIGNED) < 0)
+#define NEGATIVE_CASE 4
+#else
+#define NEGATIVE_CASE 8
+#endif

@@ -30,7 +30,7 @@ def run(argv, *, environment=env, status=0):
     return result
 
 
-sources = ('muk/src/muk.c', 'you/src/rg.c', 'you/src/zoxide.c', 'otter/src/otter.c')
+sources = ('muk/src/muk.c', 'you/rg/rg.c', 'you/zoxide/zoxide.c', 'otter/src/otter.c')
 before_counts = Counter(objdump=1, readelf=1, grep=10, awk=1)
 after_counts = Counter(objdump=1, readelf=1, awk=2)
 wrapper = f"""#!{sys.executable}

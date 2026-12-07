@@ -38,23 +38,59 @@ const fresh = (): Termios => ({iflag: 0x500, oflag: 0x5, cflag: 0xbf, lflag: 0x8
 /** The most that waits to be read at either end before what writes there waits. */
 const ROOM = 65536;
 
-/** Bytes waiting to be read, in the order they came. */
+/** Bounded blocks keep append and prefix retirement independent of the
+ * number of queued chunks; a partial read advances only its head cursor. */
+const CHUNKS = 32;
+type ChunkBlock = {chunks: (Uint8Array | undefined)[]; next: ChunkBlock | null};
 class Queue {
-  #chunks: Uint8Array[] = [];
+  #head: ChunkBlock | null = null;
+  #tail: ChunkBlock | null = null;
+  #first = 0;
+  #offset = 0;
   size = 0;
-  put(bytes: Uint8Array | number[]): void { if (bytes.length) { this.#chunks.push(bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes)); this.size += bytes.length; } }
-  take(n: number): Uint8Array {
-    const out = new Uint8Array(Math.min(n, this.size));
-    for (let at = 0; at < out.length;) {
-      const c = this.#chunks[0], k = Math.min(c.length, out.length - at);
-      out.set(c.subarray(0, k), at);
-      at += k;
-      if (k === c.length) this.#chunks.shift(); else this.#chunks[0] = c.subarray(k);
+  put(bytes: Uint8Array | number[]): void {
+    if (!bytes.length) return;
+    let tail = this.#tail;
+    if (!tail || tail.chunks.length === CHUNKS) {
+      const block: ChunkBlock = {chunks: [], next: null};
+      if (tail) tail.next = block; else this.#head = block;
+      this.#tail = tail = block;
     }
-    this.size -= out.length;
-    return out;
+    tail.chunks.push(bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes));
+    this.size += bytes.length;
   }
-  clear(): void { this.#chunks = []; this.size = 0; }
+  /** Supplying EOL means canonical transfer: end at the first LF/EOL in the
+   * requested prefix. The remaining bytes never leave their owning chunks. */
+  readInto(into: Uint8Array, at: number, n: number, eol?: number): number {
+    const limit = Math.min(n, this.size);
+    let read = 0;
+    while (read < limit) {
+      const head = this.#head!, c = head.chunks[this.#first]!, start = this.#offset;
+      let end = Math.min(c.length, start + limit - read), line = false;
+      if (eol !== undefined) {
+        for (let i = start; i < end; i++) {
+          const byte = c[i];
+          if (byte === 10 || byte === eol) { end = i + 1; line = true; break; }
+        }
+      }
+      into.set(start || end !== c.length ? c.subarray(start, end) : c, at + read);
+      read += end - start;
+      this.size -= end - start;
+      if (end !== c.length) this.#offset = end;
+      else {
+        this.#offset = 0;
+        head.chunks[this.#first++] = undefined;
+        if (this.#first === head.chunks.length) {
+          this.#first = 0;
+          this.#head = head.next;
+          if (!this.#head) this.#tail = null;
+        }
+      }
+      if (line) break;
+    }
+    return read;
+  }
+  clear(): void { this.#head = this.#tail = null; this.#first = this.#offset = this.size = 0; }
 }
 
 /** One devpts file system: its options, and the terminals in it by number. */
@@ -302,7 +338,7 @@ export function read(p: Proc, d: Description, into: Uint8Array, at: number, leng
   const t = d.pty!, nonblock = d.flags & 0x800;
   const wait = (): never => { if (nonblock) fail(E.AGAIN); throw new Wait(); };
   if (d.kind === 'pty-m') {
-    if (t.shown.size) { const b = t.shown.take(length); into.set(b, at); t.changes++; p.kernel.dirty = true; return b.length; }
+    if (t.shown.size) { const n = t.shown.readInto(into, at, length); t.changes++; p.kernel.dirty = true; return n; }
     // Nothing shown, and no one left to show anything: an error at this end, as Linux's.
     if (t.opened && !t.slaves) fail(E.IO);
     return wait();
@@ -312,19 +348,14 @@ export function read(p: Proc, d: Description, into: Uint8Array, at: number, leng
   const tio = t.termios;
   if (tio.lflag & L.ICANON) {
     if (!t.typed.size) { if (t.ends) { t.ends--; return 0; } return wait(); }
-    // A line at a time: no more than its end is given, however much is asked for.
-    const b = t.typed.take(length);
-    let end = b.length;
-    for (let k = 0; k < b.length; k++) if (b[k] === 10 || (tio.cc[CC.EOL] && b[k] === tio.cc[CC.EOL])) { end = k + 1; break; }
-    if (end < b.length) { const rest = b.subarray(end), later = t.typed.take(t.typed.size); t.typed.put(rest.slice()); t.typed.put(later); }
-    into.set(b.subarray(0, end), at);
+    const n = t.typed.readInto(into, at, length, tio.cc[CC.EOL] || -1);
     t.changes++;
     p.kernel.dirty = true;
-    return end;
+    return n;
   }
   // Key by key: as soon as there are VMIN of them (none wanted: whatever is there, at once).
   const min = tio.cc[CC.MIN];
-  if (t.typed.size >= Math.max(1, Math.min(min, length)) || (min === 0 && t.typed.size)) { const b = t.typed.take(length); into.set(b, at); t.changes++; p.kernel.dirty = true; return b.length; }
+  if (t.typed.size >= Math.max(1, Math.min(min, length)) || (min === 0 && t.typed.size)) { const n = t.typed.readInto(into, at, length); t.changes++; p.kernel.dirty = true; return n; }
   if (min === 0) {
     const tenths = tio.cc[CC.TIME], s = p.call!.state;
     if (!tenths) return 0;

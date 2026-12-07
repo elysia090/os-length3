@@ -1,0 +1,1 @@
+extern const unsigned key; void wrong(void){ key=1u; }

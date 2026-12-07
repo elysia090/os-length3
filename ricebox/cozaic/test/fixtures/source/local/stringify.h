@@ -1,0 +1,9 @@
+#define LABEL_NUMBER 7u
+#define LABEL_AS_WRITTEN(x) #x
+#define LABEL_EXPANDED(x) LABEL_AS_WRITTEN(x)
+#define LABEL_ARGS(...) #__VA_ARGS__
+#define LABEL_TAIL(head,...) #__VA_ARGS__
+#define LABEL_NEST(x) LABEL_AS_WRITTEN(#x)
+#define LABEL_ID(x) x
+#define LABEL_FORWARD(x) LABEL_ID(#x)
+#define LABEL_DIGRAPH(x) %:x

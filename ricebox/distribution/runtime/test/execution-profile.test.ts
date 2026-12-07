@@ -183,3 +183,47 @@ test('a failed rehearsal is retired once; captured stale host events cannot evic
   assert.deepEqual(terminated, [first, third]);
   assert.deepEqual(profile.failures.map(String), ['Error: prewarm failed', 'Error: caught during rehearsal']);
 });
+
+test('published preparation sends one whole inventory without rehearsal and retires failed spares', async () => {
+  const f = fixture(), {base, value} = context(f), sent: Record<string, unknown>[] = [];
+  f.index.execution = {maker: {path: 'blobs/maker', sha256: 'maker', size: 8}, programs: []};
+  const workers: Worker[] = [], terminated: Worker[] = [];
+  const profile = createExecutionProfile({first: [f.translation.path],
+    load: async () => ({base, initial: [{value, moreURL: '/more', reached: []}]}),
+    worker: () => {
+      const worker = Object.assign(new EventTarget(), {
+        postMessage(m: Record<string, unknown>) {
+          sent.push(m);
+          if (m.type === 'retire') queueMicrotask(() => worker.dispatchEvent(new MessageEvent('message', {data: {type: 'retiring'}})));
+        },
+        terminate() { terminated.push(worker); },
+      }) as unknown as Worker;
+      workers.push(worker);
+      return worker;
+    },
+    save() { throw new Error('published code has no retained state'); },
+    executable: async () => { throw new Error('published code does not warm late'); }});
+  const root = await profile.load();
+  await profile.warm(root);
+  profile.keepMore(root, value.path, 0, [{module: value.module, bytes: empty, base: 0}]);
+  assert.equal(profile.executablesNow(root), root.executables);
+  assert.equal(Object.hasOwn(root.executables[0]!, 'more'), false);
+  assert.throws(() => profile.readyWorker(root, {config: '{}', words: []}), /does not rehearse/);
+  profile.readyWorker(root); profile.readyWorker(root);
+  assert.deepEqual(sent.map(m => m.type), ['warm', 'ready']);
+  assert.equal(Object.hasOwn(sent[1]!, 'rehearse'), false);
+  assert.equal(sent[1]!.executables, root.executables);
+  const ready = profile.takeReady()!;
+  assert.equal(ready.worker, workers[0]);
+  assert.deepEqual([...ready.givenExecutables], [value.key]);
+  profile.readyWorker(root);
+  const failed = workers[1]!;
+  failed.dispatchEvent(new MessageEvent('messageerror'));
+  assert.equal(profile.takeReady(), null);
+  profile.readyWorker(root);
+  failed.dispatchEvent(new Event('error'));
+  assert.equal(profile.takeReady()?.worker, workers[2]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(terminated, [failed]);
+  assert.deepEqual(profile.failures.map(String), ['Error: A message from the kernel could not be read']);
+});

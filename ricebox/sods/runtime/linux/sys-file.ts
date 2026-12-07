@@ -331,8 +331,9 @@ function openAt(p: Proc, dirfd: bigint, address: bigint, flags: bigint, mode: bi
     if (!(f & O.CREAT)) return -E.NOENT;
     if (ending(name).slash) fail(E.ISDIR);
     const dir = making(p, r);
-    node = owned(p, dir, new File(undefined, N(mode) & ~p.umask & 0o7777));
-    dir.entries.set(r.name, node);
+    const file = owned(p, dir, new File(undefined, N(mode) & ~p.umask & 0o7777));
+    dir.entries.set(r.name, node = file);
+    p.kernel.noteWorkspaceFile?.(file, dir, r.up, p.ns.mnt);
     made = true;
   } else if ((f & O.CREAT) && (f & O.EXCL)) {
     fail(E.EXIST);
@@ -513,6 +514,13 @@ function readInto(p: Proc, d: Description, address: number, length: number, offs
   return readTo(p, d, into, address, length, offset);
 }
 
+function writeFileBytes(d: Description, file: File, data: Uint8Array, offset: number | null): number {
+  const at = offset ?? (d.flags & O.APPEND ? file.size : d.offset);
+  const written = file.write(at, data);
+  if (offset === null && written) d.offset = at + written;
+  return written;
+}
+
 /**
  * Write `data` to `d`. A pipe takes what fits; a writer finding it full
  * waits for a reader to make room (what it moved so far is the call's, in
@@ -563,10 +571,7 @@ function writeData(p: Proc, d: Description, data: Uint8Array, offset: number | n
       const file = fileOf(d), identity = p.readIdentity(), revision = d.offsetRevision;
       try { file.materialize(); }
       finally { identity(); if (d.offsetRevision !== revision) throw new ReadLifetimeError(); }
-      const at = offset ?? (d.flags & O.APPEND ? file.size : d.offset);
-      const written = file.write(at, data);
-      if (offset === null && written) d.offset = at + written;
-      return written;
+      return writeFileBytes(d, file, data, offset);
     }
   }
   return fail(E.BADF);
@@ -704,7 +709,42 @@ function readv(p: Proc, d: Description, address: bigint, count: bigint, offset: 
 
 /** writev: what the vectors hold, as one write (a pipe takes it whole or waits, as Linux does). */
 function writev(p: Proc, d: Description, address: bigint, count: bigint, offset: number | null = null): number {
-  const parts = vectors(p, address, count), total = parts.reduce((n, [, l]) => n + l, 0);
+  const table = N(address), view = offset === null && N(count) === 2 && table >= 0 ? p.view : null;
+  let parts: [number, number][];
+  if (view) {
+    // Import the complete table in order, on inline and Worker-backed guests,
+    // before touching a file or calling a loader. The syscall does not yield
+    // or grow guest memory during these reads. Even an empty lane has a base.
+    const raw0 = Number(view.getBigInt64(table + 8, true));
+    if (raw0 < 0) fail(E.INVAL);
+    const n0 = Math.min(raw0, MAX_RW_COUNT);
+    const b0 = Number(view.getBigUint64(table, true));
+    const raw1 = Number(view.getBigInt64(table + 24, true));
+    if (raw1 < 0) fail(E.INVAL);
+    const n1 = Math.min(raw1, MAX_RW_COUNT - n0);
+    const b1 = Number(view.getBigUint64(table + 16, true));
+    const file = d.node;
+    if (d.kind === 'file' && file instanceof File && Object.getPrototypeOf(file) === File.prototype &&
+        (d.flags & 3) && !(d.flags & O_PATH) && !d.timer && !('of' in file)) {
+      // Linux validates the original user address range of every imported span
+      // before clipping or moving data, even if the eventual length is zero.
+      // TASK_SIZE fits exactly in Number; an in-range but unmapped address is
+      // a later copy fault, not a failed address-range check.
+      if (b0 > TASK_SIZE - raw0 || b1 > TASK_SIZE - raw1) fail(E.FAULT);
+      // A shared or resizable source still takes the staged payload path.
+      if ((n0 > 0) !== (n1 > 0) && view.buffer instanceof ArrayBuffer && !view.buffer.resizable) {
+        const from = p.bytes;
+        if (file.canBorrowWriteBytes(from)) {
+          const base = n0 ? b0 : b1, n = reach(p, d, base, n0 || n1);
+          return writeFileBytes(d, file, from.subarray(base, base + n), null);
+        }
+      }
+    }
+    parts = [[b0, n0], [b1, n1]];
+  } else {
+    parts = vectors(p, address, count);
+  }
+  const total = parts.reduce((n, [, l]) => n + l, 0);
   // What each part reaches is gathered before anything is written: a part outside the memory is EFAULT with nothing
   // written, but for a file, which takes what came before it and as much of it as is inside (a short count), as
   // Linux's does.
@@ -883,9 +923,7 @@ function getdents(p: Proc, fd: bigint, buf: bigint, count: bigint): number {
   // Linux leaves the order unspecified; name order keeps listings readable. Where it goes on from is the name it gave
   // last (d.after), not how many it gave, so one removed or added meanwhile moves none of the others: each there all
   // along is given once (rm -r removes what it reads as it reads).
-  const names = [...dir.entries.keys()].sort();
-  let i = 0;
-  if (after !== undefined) for (let hi = names.length; i < hi;) { const m = (i + hi) >> 1; if (names[m] <= after) i = m + 1; else hi = m; }
+  const names = dir.namesAfter(after);
   const address = N(buf), asked = user ? mapCopyCount(count) : N(count);
   const output = user ? new Uint8Array(user.prefix(address, asked, 'write')) : p.bytes;
   const view = user ? new DataView(output.buffer) : p.view;
@@ -893,8 +931,8 @@ function getdents(p: Proc, fd: bigint, buf: bigint, count: bigint): number {
   let at = start, nextOffset = offset, nextAfter = after;
   for (;;) {
     const dot = nextOffset < 2;
-    if (!dot && i >= names.length) break;
-    const name = dot ? (nextOffset ? '..' : '.') : names[i];
+    const name = dot ? (nextOffset ? '..' : '.') : names.next().value;
+    if (name === undefined) break;
     const node = dot ? dir : dir.entries.get(name);
     if (!node) break;
     const bytes = enc.encode(name);
@@ -911,7 +949,7 @@ function getdents(p: Proc, fd: bigint, buf: bigint, count: bigint): number {
     output.set(bytes, at + 19);
     output.fill(0, at + 19 + bytes.length, at + reclen);
     at += reclen;
-    if (!dot) nextAfter = names[i++];
+    if (!dot) nextAfter = name;
   }
   if (user) {
     if (p.fds !== table || table.get(N(fd)) !== d || d.closed || d.offset !== offset || d.after !== after) throw new ReadLifetimeError();
@@ -1030,6 +1068,7 @@ function makeNode(p: Proc, dirfd: bigint, address: bigint, mode: bigint, dev: bi
     }
   }
   dir.entries.set(r.name, owned(p, dir, node));
+  if (node instanceof File) p.kernel.noteWorkspaceFile?.(node, dir, r.up, p.ns.mnt);
   return 0;
 }
 

@@ -1,6 +1,7 @@
 import {writeFileSync} from 'node:fs';
 import {expect, test} from './fixtures.ts';
-import {rootCommand} from './paths.ts';
+import {rootCommand, stagedRootIndex} from './paths.ts';
+import {aotObjects} from '../../../ricebox/distribution/format/aot-frames.ts';
 
 // The first Prompt in a browser: what it fetches before its prompt line
 // comes, and how long that takes, from a cold browser (nothing cached) and
@@ -17,10 +18,10 @@ const BUDGET = 6 * MB;
 
 test.describe('the first Prompt', {tag: '@slow'}, () => {
   test.skip(!process.env.SELFTEST_SLOW, '@slow: SELFTEST_SLOW=1 runs it');
-  // why runs in a Prompt after the first, from what the first was given ahead of time (fixtures.ts, whyAhead).
+  // The earlier pin may warm Why in the background. The published root resolves it on demand.
   test.use({whyAhead: true});
 
-  test('comes with a few megabytes, not the whole root, and sooner again once cached', async ({app}) => {
+  test('downloads only the startup data and reuses it after a reload', async ({app}) => {
     test.setTimeout(300_000);
     type Response = {url: string; bytes: number};
     let recording: {got: Response[]; pending: Promise<void>[]} | undefined;
@@ -59,17 +60,30 @@ test.describe('the first Prompt', {tag: '@slow'}, () => {
       await app.newRepo.openInForge();
     }, false);
     const warm = await first(async () => { await app.page.reload(); await app.settled(); await app.rail.go('forge'); }, true);
-    // why itself in that Prompt: translated as it runs, until its translation made ahead of time is ready (it comes after
-    // the prompt line), when this Prompt is given it and runs why from it from its next run on.
     let started = Date.now();
-    const cmd = rootCommand();
+    const cmd = rootCommand(), published = stagedRootIndex()?.execution;
+    const version = new RegExp(`^${cmd} \\d+\\.\\d+\\.\\d+`, 'm');
+    let aotRequests = 0;
+    if (published) {
+      const program = published.programs.find(value => value.path === '/usr/bin/' + cmd);
+      expect(program, 'the published root has the indexed Why CLI').toBeDefined();
+      const urls = new Set(aotObjects(program!.wasm).map(asset => '/webroot/' + asset.path));
+      app.page.context().on('request', request => { if (urls.has(new URL(request.url()).pathname)) aotRequests++; });
+    }
     await app.forge.run(`${cmd} --version`);
-    await expect(app.forge.prompt).toContainText(new RegExp(`^${cmd} \\d+\\.\\d+\\.\\d+`, 'm'), {timeout: 120_000});
+    await expect(app.forge.prompt).toContainText(version, {timeout: 120_000});
     const why = {ms: Date.now() - started};
-    await expect(app.page.locator('.term[data-ahead]')).toHaveAttribute('data-ahead', new RegExp(`/usr/bin/${cmd}`), {timeout: 120_000});
+    if (published) {
+      expect(aotRequests).toBeGreaterThan(0);
+      await expect(app.page.locator('.term[data-ahead]')).toHaveCount(0);
+    } else {
+      await expect(app.page.locator('.term[data-ahead]')).toHaveAttribute('data-ahead', new RegExp(`/usr/bin/${cmd}`), {timeout: 120_000});
+    }
+    const afterFirst = aotRequests;
     started = Date.now();
     await app.forge.run(`${cmd} --version`);
-    await expect(app.forge.prompt).toContainText(new RegExp(`^${cmd} \\d+\\.\\d+\\.\\d+`, 'm'), {timeout: 120_000});
+    await expect(app.forge.prompt).toContainText(version, {timeout: 120_000});
+    if (published) expect(aotRequests).toBe(afterFirst);
     const whyReady = {ms: Date.now() - started};
     const said = JSON.stringify({cold, warm, why, whyReady}, null, 2);
     console.log(`first Prompt: ${said}`);

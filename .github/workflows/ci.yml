@@ -4,7 +4,7 @@ name: CI
 # (on the merge it would make); a branch without one runs by hand.
 on:
   pull_request:
-    paths: ['why/**', 'ricebox/**', 'scripts/**', 'package.json', 'package-lock.json', 'Cargo.toml', 'Cargo.lock', '.cargo/**', 'tsconfig.json', 'wrangler.toml', '.github/workflows/ci.yml']
+    paths: ['why/**', 'ricebox/**', 'scripts/**', 'package.json', 'package-lock.json', 'Cargo.toml', 'Cargo.lock', '.cargo/**', 'tsconfig.json', 'wrangler.toml', '.github/workflows/ci.yml', '.github/actions/pinned-native-root/**']
   workflow_dispatch:
     inputs:
       everyday_chrome:
@@ -125,13 +125,17 @@ jobs:
           workspaces: ricebox/sods -> target
           shared-key: webroot-${{ hashFiles('ricebox/sods/Cargo.toml') }}
           cache-on-failure: true
+      - id: native-root
+        if: steps.kept.outputs.cache-hit != 'true'
+        uses: ./.github/actions/pinned-native-root
       - name: Build and check
         if: steps.kept.outputs.cache-hit != 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          PINNED_NATIVE_ROOT: ${{ steps.native-root.outputs.archive }}
         run: |
           npm ci
-          root=$(node why/build/fetch-root.ts target/root)
+          root=${PINNED_NATIVE_ROOT:?Pinned native root was not acquired}
           sh why/build/webroot.sh "$root" why/app/public/webroot
           node ricebox/distribution/verification/distribution.ts "$root" why/app/public/webroot
       # Tar keeps the tree and its metadata intact; the artifact need not compress the zstd stream again.
@@ -193,13 +197,17 @@ jobs:
         run: if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
       - name: Check the installed Ricebox root with one native pathname socket
         run: cargo run --locked -p ricebox --example native-socket-proof -- target/sods-release-fixture/busybox
+      - id: native-root
+        uses: ./.github/actions/pinned-native-root
       - name: Check the command table
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          PINNED_NATIVE_ROOT: ${{ steps.native-root.outputs.archive }}
         run: |
           npm ci
-          root=$(node why/build/fetch-root.ts target/root)
-          mkdir -p target/root-open && tar --zstd -xf "$root" -C target/root-open
+          root=${PINNED_NATIVE_ROOT:?Pinned native root was not acquired}
+          mkdir -p target/root-open
+          tar --zstd -xf "$root" -C target/root-open
           node ricebox/distribution/verification/commands.ts why/app/public/webroot target/root-open/root --jobs 4 --check
 
   # cowboy: its Rust by itself (names answered on the device, the way to an address, a relay's one line), then as

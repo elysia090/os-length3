@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {once} from 'node:events';
 import {Worker} from 'node:worker_threads';
 import {gzipSync} from 'node:zlib';
-import {checkAsset, storedParts} from '../check-assets.ts';
+import {checkAsset, checkPublishedAot, RejectedPublishedAot, storedParts} from '../check-assets.ts';
 
 test('the common check hashes decoded data before preparing a translation', async () => {
   const wasm = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
@@ -54,4 +54,30 @@ parentPort.postMessage('ready');
   assert.equal(bad.id, 2);
   assert.equal(typeof bad.error, 'string');
   assert.deepEqual(new Uint8Array(bad.bytes), body);
+});
+
+test('a published monolith hashes only the stored body and produces the same prepared module', async t => {
+  const wasm = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0), stored = new Uint8Array(gzipSync(wasm));
+  const sha256 = createHash('sha256').update(stored).digest('hex');
+  const original = crypto.subtle.digest.bind(crypto.subtle), sizes: number[] = [];
+  t.mock.method(crypto.subtle, 'digest', (scheme: AlgorithmIdentifier, bytes: BufferSource) => {
+    sizes.push(bytes.byteLength);
+    return original(scheme, bytes);
+  });
+  const value = await checkPublishedAot(stored, {sha256, size: stored.length, expanded: wasm.length, shared: false});
+  assert.equal(value.bytes, stored);
+  assert.equal(value.sha256, sha256);
+  assert.deepEqual(value.image?.wasm, wasm);
+  assert.equal(value.image?.segments, null);
+  assert.deepEqual(sizes, [stored.length]);
+});
+
+test('a published monolith never inflates unauthenticated bytes, nor prepares a wrong decoded length', async () => {
+  const wasm = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0), stored = new Uint8Array(gzipSync(wasm));
+  const sha256 = createHash('sha256').update(stored).digest('hex');
+  const asset = {sha256, size: stored.length, expanded: wasm.length, shared: false};
+  const notGzip = new Uint8Array(stored.length);
+  assert.equal((await checkPublishedAot(notGzip, asset)).image, null, 'digest rejection precedes decompression');
+  assert.equal((await checkPublishedAot(stored.subarray(1), asset)).image, null, 'wrong stored length');
+  await assert.rejects(checkPublishedAot(stored, {...asset, expanded: wasm.length + 1}), RejectedPublishedAot);
 });

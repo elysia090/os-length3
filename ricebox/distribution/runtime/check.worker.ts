@@ -1,6 +1,6 @@
 // Off-thread integrity checks and Cache Storage writes for the page. Returned
 // bytes travel back by transfer; the page decides which assets are retained.
-import {checkAsset, storedParts, type AssetRequest, type AssetStore} from './check-assets.ts';
+import {checkAsset, checkPublishedAot, RejectedPublishedAot, storedParts, type AssetRequest, type AssetStore} from './check-assets.ts';
 
 async function keep({id, keep: k}: AssetStore & {id: number}) {
   try {
@@ -15,6 +15,18 @@ async function keep({id, keep: k}: AssetStore & {id: number}) {
 
 addEventListener('message', async (e: MessageEvent<AssetRequest & {id: number}>) => {
   if ('keep' in e.data) { void keep(e.data); return; }
+  if ('published' in e.data) {
+    const {id, bytes: lent, published} = e.data;
+    try {
+      const {sha256, image} = await checkPublishedAot(new Uint8Array(lent), published);
+      const result = image && {wasm: image.wasm.buffer, segments: image.segments};
+      const transfer = result ? [lent, result.wasm, ...(result.segments ?? []).map(segment => segment.bytes.buffer)] : [lent];
+      postMessage({id, bytes: lent, sha256, published: result}, {transfer});
+    } catch (err) {
+      postMessage({id, error: String(err), rejected: err instanceof RejectedPublishedAot, bytes: lent}, {transfer: [lent]});
+    }
+    return;
+  }
   const {id, bytes: lent, unpack, prepare} = e.data;
   try {
     const checked = await checkAsset(new Uint8Array(lent), unpack, prepare);

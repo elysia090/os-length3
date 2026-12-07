@@ -4,7 +4,7 @@ import {readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {gzipSync,zstdCompressSync} from 'node:zlib';
-import {openDistribution} from '../local.ts';
+import {guestLinkPath,openDistribution} from '../local.ts';
 import {distributionAssets} from '../assets.ts';
 import {fixture} from './fixture.ts';
 
@@ -64,4 +64,13 @@ test('a sized pack decode returns the exact member and enforces its size', t => 
   assert.deepEqual(reader.unzstd(zstdCompressSync(Buffer.alloc(0)), 0), Buffer.alloc(0));
   assert.throws(() => reader.unzstd(stored, decoded.length - 1));
   assert.throws(() => reader.unzstd(stored, decoded.length + 1), /decoded .* bytes/);
+});
+
+// Both declaration validation and launch-seed construction resolve the same path.
+test('guest link targets and unresolved suffixes stay rooted inside the image', () => {
+  assert.equal(guestLinkPath('/bin', 'usr/bin', ['sh']), '/usr/bin/sh');
+  assert.equal(guestLinkPath('/usr/bin/sh', '../lib/./busybox', []), '/usr/lib/busybox');
+  assert.equal(guestLinkPath('/usr/bin', '/a//b', ['c']), '/a/b/c');
+  assert.equal(guestLinkPath('/bin', '../../etc', ['x%2Fy']), '/etc/x%2Fy');
+  assert.throws(() => guestLinkPath('bin', 'sh', []), /absolute guest path/);
 });

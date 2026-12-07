@@ -1,0 +1,37 @@
+struct Mix { float f; double d; };
+struct Both { int a; double b; };
+struct Extended { long double x; };
+struct Mix mix(struct Mix, float, double);
+struct Both both(struct Both, double);
+struct Extended ext(struct Extended,long double);
+long double extended(long double, unsigned long, double);
+double sse(float, double);
+int truth(long double, double);
+unsigned long as_unsigned(double,long double);
+long double update(long double);
+double local(void);
+double stacked(double,double,double,double,double,double,double,double,struct Mix,double);
+double promoted();
+struct Reversed { double real; long word; };
+struct Reversed reversed(struct Reversed);
+int main(void){
+    struct Mix m={.75f,1.5}; m=mix(m,.25f,4.0);
+    if(m.f!=1.0f||m.d!=6.0)return 1;
+    struct Both b={3,2.0}; b=both(b,3.75);
+    if(b.a!=6||b.b!=3.0)return 2;
+    struct Extended e={3.0L}; e=ext(e,2.0L);
+    if(e.x!=1.5L)return 3;
+    if(extended(0x1p1L,18446744073709551613UL,0x1p1)!=0xfffffffffffffffdUL)return 4;
+    if(sse(-1.25f,2.0)!=2.5 || truth(-0.0L,-0.0)!=2 || truth(1L,0.0)!=7)return 5;
+    if(as_unsigned(0x1p63,15.75L)!=0x800000000000000fUL || as_unsigned(15.75,0x1p63L)!=0x800000000000000fUL)return 6;
+    if(update(3.0L)!=18.0L || local()!=2.5)return 7;
+    if(stacked(1,2,3,4,5,6,7,8,m,9)!=52.0)return 8;
+    if(promoted(0.5f,(unsigned char)7,1.5L)!=9.0)return 9;
+    struct Reversed r={2.25,42}; r=reversed(r);
+    if(r.real!=2.75||r.word!=62)return 10;
+    double nan=0.0/0.0;
+    if(!nan||nan==nan||nan<0.0||nan<=0.0||nan>0.0||nan>=0.0||!(nan!=nan))return 11;
+    long double nan80=0.0L/0.0L;
+    if(!nan80||nan80==nan80||nan80<0.0L||nan80<=0.0L||nan80>0.0L||nan80>=0.0L)return 12;
+    return 0;
+}

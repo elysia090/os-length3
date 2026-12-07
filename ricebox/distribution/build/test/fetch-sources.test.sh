@@ -3,18 +3,24 @@
 set -eu
 . "$(dirname "$0")/../fetch-sources.sh"
 work=$(mktemp -d)
-trap 'rm -f "$work/file" "$work/file.part" "$work/calls"; rmdir "$work"' EXIT
-sleep() { :; }
+trap 'rm -f "$work/file" "$work/file.part" "$work/calls" "$work/sleeps" "$work/policy"; rmdir "$work"' EXIT
+sleep() { printf '%s\n' "$1" >> "$work/sleeps"; }
 good='the exact archive pinned'
 sum=$(printf '%s' "$good" | sha256sum | cut -d' ' -f1)
 url=https://ftp.gnu.org/gnu/ncurses/ncurses-6.6.tar.gz
 mirror=https://mirror.csclub.uwaterloo.ca/gnu/ncurses/ncurses-6.6.tar.gz
 rsync=https://download.samba.org/pub/rsync/src/rsync-3.5.2.tar.gz
 rsync_release=https://github.com/RsyncProject/rsync/releases/download/v3.5.2/rsync-3.5.2.tar.gz
+musl=https://musl.libc.org/releases/musl-1.2.6.tar.gz
+musl_orig=https://deb.debian.org/debian/pool/main/m/musl/musl_1.2.6.orig.tar.gz
 curl() {
-  output=
+  output=; retries=; deadline=
   while [ "$#" -gt 0 ]; do
-    case $1 in -o) output=$2; shift ;; esac
+    case $1 in
+      -o) output=$2; shift ;;
+      --retry) retries=$2; shift ;;
+      --max-time) deadline=$2; shift ;;
+    esac
     at=$1; shift
   done
   printf '%s\n' "$at" >> "$work/calls"
@@ -34,10 +40,22 @@ curl() {
       [ "$at" = "$rsync_release" ] || return 22
       if [ "$mode" = rsync_fallback ]; then printf '%s' "$good" > "$output"
       else printf 'wrong archive' > "$output"; fi ;;
+    musl_fallback|musl_corrupt|musl_offline)
+      printf '%s %s\n' "$retries" "$deadline" >> "$work/policy"
+      if [ "$at" = "$musl" ]; then printf 'partial' > "$output"; return 28; fi
+      [ "$at" = "$musl_orig" ] || return 22
+      case $mode in
+        musl_fallback) printf '%s' "$good" > "$output" ;;
+        musl_corrupt) printf 'wrong archive' > "$output" ;;
+        musl_offline) printf 'partial' > "$output"; return 28 ;;
+      esac ;;
     good) printf '%s' "$good" > "$output" ;;
   esac
 }
-reset() { rm -f "$work/file" "$work/file.part"; : > "$work/calls"; }
+reset() {
+  rm -f "$work/file" "$work/file.part"
+  : > "$work/calls"; : > "$work/sleeps"; : > "$work/policy"
+}
 
 # A directory and its query keep their complete path; unrelated hosts are never rewritten.
 [ "$(source_urls https://ftp.gnu.org/gnu/bash/bash-5.3-patches/ | head -n 1)" = https://ftpmirror.gnu.org/bash/bash-5.3-patches/ ]
@@ -97,5 +115,54 @@ if fetch_source "$rsync" "$work/file" "$sum" sha256; then echo 'accepted an unpi
 [ "$(cat "$work/file")" = 'old invalid cache' ]
 [ ! -e "$work/file.part" ]
 [ "$(cat "$work/calls")" = "$(printf '%s\n' "$rsync" "$rsync_release" "$rsync_release" "$rsync_release")" ]
+
+# The exact pinned musl release uses its original URL first, then the Debian copy.
+[ "$(source_urls "$musl")" = "$(printf '%s\n' "$musl" "$musl_orig")" ]
+reset
+mode=good
+fetch_source "$musl" "$work/file" "$sum" sha256
+[ "$(cat "$work/calls")" = "$musl" ]
+
+reset
+mode=musl_fallback
+fetch_source "$musl" "$work/file" "$sum" sha256
+[ "$(cat "$work/file")" = "$good" ]
+[ ! -e "$work/file.part" ]
+[ "$(cat "$work/policy")" = "$(printf '2 600\n2 600')" ]
+[ ! -s "$work/sleeps" ]
+[ "$(cat "$work/calls")" = "$(printf '%s\n' "$musl" "$musl_orig")" ]
+: > "$work/calls"
+mode=offline
+fetch_source "$musl" "$work/file" "$sum" sha256
+[ ! -s "$work/calls" ]
+
+for mode in musl_offline musl_corrupt; do
+  reset
+  printf 'old invalid cache' > "$work/file"
+  if fetch_source "$musl" "$work/file" "$sum" sha256; then
+    echo "accepted $mode for musl" >&2; exit 1
+  fi
+  [ "$(cat "$work/file")" = 'old invalid cache' ]
+  [ ! -e "$work/file.part" ]
+  case $mode in
+    musl_offline)
+      [ "$(cat "$work/calls")" = "$(printf '%s\n' "$musl" "$musl_orig")" ]
+      [ ! -s "$work/sleeps" ] ;;
+    musl_corrupt)
+      [ "$(cat "$work/calls")" = "$(printf '%s\n' "$musl" "$musl_orig" "$musl_orig" "$musl_orig")" ]
+      [ "$(cat "$work/sleeps")" = "$(printf '5\n5')" ] ;;
+  esac
+done
+
+for at in "$musl.asc" "$musl?download=1" 'https://musl.libc.org/releases/musl-1.2.5.tar.gz' \
+    'https://musl.libc.org.example/releases/musl-1.2.6.tar.gz'; do
+  reset
+  mode=offline
+  if fetch_source "$at" "$work/file" "$sum" sha256; then
+    echo "accepted timeout for $at" >&2; exit 1
+  fi
+  [ "$(cat "$work/calls")" = "$at" ]
+  [ ! -s "$work/sleeps" ]
+done
 
 echo 'source fallback, partial transfers, cache and digest checks passed'

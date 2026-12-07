@@ -23,15 +23,32 @@ function walk(dir: Dir, prefix: string, out: Map<string, Seen>): Map<string, See
   return out;
 }
 
+type OutsideValue = Uint8Array | null | 'dir';
+
+function putMirror(vfs: Vfs, root: string, rel: string, what: OutsideValue): string[] | null {
+  const parts = rel.split('/');
+  if (!rel || parts.some((p) => !p || p === '.' || p === '..')) return null;
+  const path = `${root}/${rel}`;
+  if (what === 'dir') vfs.mkdirp(path);
+  else if (what === null) {
+    const at = path.lastIndexOf('/');
+    try { const dir = vfs.lookup(path.slice(0, at), '/'); if (dir instanceof Dir) dir.entries.delete(path.slice(at + 1)); } catch { /* already gone */ }
+  } else vfs.writeFile(path, what);
+  return parts;
+}
+
 export class Mirror {
   declare readonly vfs: Vfs;
   declare readonly root: string;
   declare seen: Map<string, Seen>;
   /** The changes counted (fs.ts counted) when it last looked: while it is the same, nothing changed to look for. */
   declare at: number;
-  constructor(vfs: Vfs, root: string) {
+  /** Before this mirror is published, apply already received changes in
+   * order. Capture one baseline after the last change, never one per change. */
+  constructor(vfs: Vfs, root: string, initial?: Iterable<{path: string; what: OutsideValue}>) {
     this.vfs = vfs;
     this.root = root;
+    if (initial) for (const {path, what} of initial) putMirror(vfs, root, path, what);
     this.at = counted.changes;
     this.seen = this.now();
   }
@@ -78,15 +95,9 @@ export class Mirror {
   }
 
   /** Put an outside change in: bytes for a file, null to remove, 'dir' for a directory. */
-  put(rel: string, what: Uint8Array | null | 'dir'): void {
-    const parts = rel.split('/');
-    if (!rel || parts.some((p) => !p || p === '.' || p === '..')) return;
-    const path = `${this.root}/${rel}`;
-    if (what === 'dir') this.vfs.mkdirp(path);
-    else if (what === null) {
-      const at = path.lastIndexOf('/');
-      try { const dir = this.vfs.lookup(path.slice(0, at), '/'); if (dir instanceof Dir) dir.entries.delete(path.slice(at + 1)); } catch { /* already gone */ }
-    } else this.vfs.writeFile(path, what);
+  put(rel: string, what: OutsideValue): void {
+    const parts = putMirror(this.vfs, this.root, rel, what);
+    if (!parts) return;
     // What was put in is now how things are; it is not a guest change.
     const now = this.now();
     // The directories a put made on the way count as put too.

@@ -1,7 +1,8 @@
 // Browser Cache Storage, quota policy and off-thread integrity checks for a
 // distribution's derived bytes. The loader owns which release assets are live.
 import type {Segment} from '../../sods/runtime/translate.ts';
-import {checkAsset, storedParts, type AssetReply, type AssetRequest} from './check-assets.ts';
+import {checkAsset, checkPublishedAot, RejectedPublishedAot, storedParts, type AssetReply, type AssetRequest, type PublishedAotDescriptor,
+  type PublishedAotResult} from './check-assets.ts';
 
 export function createAssetCache({base, usedKey, oldKeys = [], oldCaches = [], checkSignal, inlineCheck = false}: {
   base: string;
@@ -155,6 +156,26 @@ export function createAssetCache({base, usedKey, oldKeys = [], oldCaches = [], c
     return checkAsset(bytes, unpack, as);
   }
 
+  /** One handoff for the verified body and its derived image. The caller
+   * lends the exact response body; the same stored buffer comes back for cache. */
+  async function publishedAot(bytes: Uint8Array, asset: PublishedAotDescriptor): Promise<PublishedAotResult> {
+    const w = worker();
+    if (w) {
+      const buffer = bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+        ? bytes.buffer : new Uint8Array(bytes).buffer;
+      const reply = await send(w, {bytes: buffer, published: asset}, [buffer]);
+      checkSignal?.throwIfAborted();
+      if (reply) {
+        if (reply.rejected) throw new RejectedPublishedAot(reply.error);
+        if (!reply.bytes || typeof reply.sha256 !== 'string' || reply.published === undefined)
+          throw new Error(reply.error ?? 'published Wasm check response lost');
+        const image = reply.published && {wasm: new Uint8Array(reply.published.wasm), segments: reply.published.segments};
+        return {bytes: new Uint8Array(reply.bytes), sha256: reply.sha256, image};
+      }
+    }
+    return checkPublishedAot(bytes, asset);
+  }
+
   /** A kept copy of `url`, if it is still exactly the digest it was kept under. */
   async function kept(url: string, sha256: string): Promise<Uint8Array | null> {
     const c = await open();
@@ -275,5 +296,5 @@ export function createAssetCache({base, usedKey, oldKeys = [], oldCaches = [], c
     } catch { /* nothing remembered */ }
   }
 
-  return {cache, whole, used, open, gone, worker, checked, kept, keep, keepParts, keptWebroot, forgetOthers, restChecker};
+  return {cache, whole, used, open, gone, worker, checked, publishedAot, kept, keep, keepParts, keptWebroot, forgetOthers, restChecker};
 }

@@ -63,8 +63,10 @@ pub fn discover_whole(elf: &Elf) -> Program {
     targets.sort_unstable();
     targets.dedup();
     let named = elf.symbols.iter().any(|s| s.function && elf.is_code(s.value));
+    let mut starts = elf.go_function_starts();
+    starts.insert(elf.entry);
     let known = BTreeSet::new();
-    find(elf, Find { starts: BTreeSet::from([elf.entry]), targets: &targets, pointed_start: !named, known: &known, budget: usize::MAX, follow: Follow { calls: true, tables: true, taken: true }, symbols: true }, &mut DiscoveryScratch::default())
+    find(elf, Find { starts, targets: &targets, pointed_start: !named, known: &known, budget: usize::MAX, follow: Follow { calls: true, tables: true, taken: true }, symbols: true }, &mut DiscoveryScratch::default())
 }
 
 pub fn discover_from(elf: &Elf, seeds: &[u64], known: &BTreeSet<u64>) -> Program {
@@ -136,7 +138,8 @@ fn find(elf: &Elf, walk: Find, scratch: &mut DiscoveryScratch) -> Program {
     let guess = elf.relative_slots.is_empty();
     let collect = follow.taken || (follow.tables && !guess);
     // What the code names: this round's (`fresh`), and all so far where tables are found by them.
-    let (mut references, mut fresh): (Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new());
+    let mut references = Vec::new();
+    let mut fresh = References::default();
     let after = |set: &BTreeSet<u64>, a: u64| set.range(a + 1..).next().copied().unwrap_or(u64::MAX);
     let before = |set: &BTreeSet<u64>, a: u64| set.range(..a).next_back().copied();
     let mut done: BTreeMap<u64, Vec<Block>> = BTreeMap::new();
@@ -157,14 +160,20 @@ fn find(elf: &Elf, walk: Find, scratch: &mut DiscoveryScratch) -> Program {
             (s, e, &pointers[p..q], (next < e).then_some(&starts))
         }).collect();
         pending.clear();
-        fresh.clear();
-        let (walked, mut found) = walk_all(elf, &seen, &jobs, collect.then_some(&mut fresh), &mut scratch.walk);
+        fresh.addresses.clear();
+        fresh.interiors.clear();
+        let (walked, mut found) = walk_all(elf, &seen, &jobs, collect.then_some(&mut fresh), follow.taken, &mut scratch.walk);
+        if collect {
+            references.extend_from_slice(&fresh.addresses);
+            references.sort_unstable();
+            references.dedup();
+        }
         let mut switches = Vec::new();
         // Not following calls, code it goes on to all the same: what it jumps or runs into past its range.
         if !follow.calls { found.clear(); }
         for (s, blocks) in walked {
             if follow.tables && (guess || follow.taken) {
-                switch_targets(elf, &blocks, s, end(s, after(&starts, s)), follow.taken, &mut scratch.decoded, &mut switches);
+                switch_targets(elf, &blocks, s..end(s, after(&starts, s)), follow.taken, &references, &mut scratch.decoded, &mut switches);
             }
             if !follow.calls { found.extend(continuations(&blocks)); }
             if limited { instructions += count_instructions(&blocks); }
@@ -177,12 +186,12 @@ fn find(elf: &Elf, walk: Find, scratch: &mut DiscoveryScratch) -> Program {
         found.dedup();
         // What this round's code names, each place once: an instruction is asked what it names when it is first
         // scanned, and what the rounds before named are starts by now, or are no code.
-        fresh.sort_unstable();
-        fresh.dedup();
-        if follow.taken { found.extend(fresh.iter().copied().filter(|&a| elf.is_code(a) && !starts.contains(&a))); }
+        fresh.addresses.sort_unstable();
+        fresh.addresses.dedup();
+        if follow.taken { found.extend(fresh.addresses.iter().copied().filter(|&a| elf.is_code(a) && !starts.contains(&a))); }
         let mut tables = switches;
+        tables.extend_from_slice(&fresh.interiors);
         if follow.tables && !guess {
-            references.extend_from_slice(&fresh);
             tables.extend(relative_table_targets(elf, &references));
         }
         tables.sort_unstable();
@@ -258,12 +267,15 @@ fn count_instructions(blocks: &[Block]) -> usize {
 
 /// Each job walked: natively on every core, in wasm (one thread) in turn; in the order given. With what they call
 /// or go on to outside, all together.
-fn walk_all(elf: &Elf, seen: &Seen, jobs: &[Job], references: Option<&mut Vec<u64>>, scratch: &mut Scratch) -> (Vec<(u64, Vec<Block>)>, Vec<u64>) {
+#[derive(Default)]
+struct References { addresses: Vec<u64>, interiors: Vec<u64> }
+
+fn walk_all(elf: &Elf, seen: &Seen, jobs: &[Job], references: Option<&mut References>, save_interiors: bool, scratch: &mut Scratch) -> (Vec<(u64, Vec<Block>)>, Vec<u64>) {
     let collect = references.is_some();
-    let go = |part: &[Job], r: &mut Vec<u64>, calls: &mut Vec<u64>, scratch: &mut Scratch| -> Vec<(u64, Vec<Block>)> {
-        part.iter().map(|&job| (job.0, walk(elf, seen, job, collect.then_some(&mut *r), calls, scratch))).collect()
+    let go = |part: &[Job], r: &mut References, calls: &mut Vec<u64>, scratch: &mut Scratch| -> Vec<(u64, Vec<Block>)> {
+        part.iter().map(|&job| (job.0, walk(elf, seen, job, collect.then_some(&mut *r), save_interiors, calls, scratch))).collect()
     };
-    let mut own = Vec::new();
+    let mut own = References::default();
     let r = references.unwrap_or(&mut own);
     let mut calls = Vec::new();
     let threads = if cfg!(target_family = "wasm") { 1 } else { std::thread::available_parallelism().map_or(1, |t| t.get()) };
@@ -273,7 +285,7 @@ fn walk_all(elf: &Elf, seen: &Seen, jobs: &[Job], references: Option<&mut Vec<u6
         let workers: Vec<_> = jobs.chunks(size).map(|part| {
             let go = &go;
             scope.spawn(move || {
-                let (mut r, mut calls) = (Vec::new(), Vec::new());
+                let (mut r, mut calls) = (References::default(), Vec::new());
                 let out = go(part, &mut r, &mut calls, &mut Scratch::default());
                 (out, r, calls)
             })
@@ -281,7 +293,12 @@ fn walk_all(elf: &Elf, seen: &Seen, jobs: &[Job], references: Option<&mut Vec<u6
         workers.into_iter().map(|w| w.join().expect("a walking thread panicked")).collect()
     });
     let mut out = Vec::with_capacity(jobs.len());
-    for (walked, mine, called) in parts { out.extend(walked); r.extend(mine); calls.extend(called); }
+    for (walked, mine, called) in parts {
+        out.extend(walked);
+        r.addresses.extend(mine.addresses);
+        r.interiors.extend(mine.interiors);
+        calls.extend(called);
+    }
     (out, calls)
 }
 
@@ -369,7 +386,7 @@ use go::{BRANCH, CALL, INDIRECT_CALL, INDIRECT_JUMP, JUMP, NEXT};
 /// The blocks of the function at `start` within its range (and `extra` places in it pointers name, but not the
 /// `inner` starts of others), and (onto `calls`) the code it calls or goes on to outside: each block from a leader along next_ip
 /// (not address order, so a wrong table guess decoding bytes inside an instruction leaves the real blocks as they are).
-fn walk(elf: &Elf, seen: &Seen, (start, end, extra, inner): Job, mut references: Option<&mut Vec<u64>>, calls: &mut Vec<u64>, s: &mut Scratch) -> Vec<Block> {
+fn walk(elf: &Elf, seen: &Seen, (start, end, extra, inner): Job, mut references: Option<&mut References>, save_interiors: bool, calls: &mut Vec<u64>, s: &mut Scratch) -> Vec<Block> {
     let inside = |a: u64| a >= start && a < end && (a == start || inner.is_none_or(|starts| !starts.contains(&a)));
     // The code from the start to its segment's end; code elsewhere (a call's continuation past the segment) found
     // on its own.
@@ -412,9 +429,14 @@ fn walk(elf: &Elf, seen: &Seen, (start, end, extra, inner): Job, mut references:
                 slot.store(e, Relaxed);
                 if e != INVALID {
                     if let Some(r) = references.as_deref_mut() {
-                        r.extend(found.rip(bytes, at));
+                        if let Some(address) = found.rip(bytes, at) {
+                            r.addresses.push(address);
+                            if save_interiors {
+                                r.interiors.extend(saved_after_nop(elf, at, bytes, (e & 15) as usize, address));
+                            }
+                        }
                         // Where code is not position-independent, an address in its code given as a number is one too.
-                        if elf.fixed { r.extend(found.imm(bytes).filter(|&a| elf.is_code(a))); }
+                        if elf.fixed { r.addresses.extend(found.imm(bytes).filter(|&a| elf.is_code(a))); }
                     }
                 }
             }
@@ -476,6 +498,51 @@ fn walk(elf: &Elf, seen: &Seen, (start, end, extra, inner): Job, mut references:
     s.mark[..s.high].fill(0);
     s.high = 0;
     blocks
+}
+
+/// An address taken one instruction into a function, not a new function.
+/// For example Go saves goexit+PCQuantum as the root return PC of a goroutine.
+/// We only admit the address proved by LEA; INC of the same 64-bit register;
+/// store of that value, and only when the skipped byte is a complete x86 NOP.
+fn saved_after_nop(elf: &Elf, at: u64, bytes: &[u8], len: usize, address: u64) -> Option<u64> {
+    let [rex, 0x8d, ..] = bytes else { return None };
+    let [inc_rex, 0xff, ..] = bytes.get(len..)? else { return None };
+    if rex & 0xf8 != 0x48 || inc_rex & 0xf8 != 0x48 || elf.code_at(address)?.first() != Some(&0x90) {
+        return None;
+    }
+    let lea = decode(elf, at)?;
+    let reg = lea.op0_register();
+    let inc = decode(elf, lea.next_ip())?;
+    let store = decode(elf, inc.next_ip())?;
+    if lea.mnemonic() != Mnemonic::Lea || !lea.is_ip_rel_memory_operand() || reg.size() != 8 ||
+        inc.mnemonic() != Mnemonic::Inc || inc.op0_kind() != OpKind::Register || inc.op0_register() != reg ||
+        store.mnemonic() != Mnemonic::Mov || store.op0_kind() != OpKind::Memory ||
+        store.op1_kind() != OpKind::Register || store.op1_register() != reg {
+        return None;
+    }
+    address.checked_add(1).filter(|&pc| elf.is_code(pc))
+}
+
+#[cfg(test)]
+#[test]
+fn whole_discovery_keeps_a_witnessed_interior_return_pc() {
+    let at = 0x8000;
+    let mut code = vec![
+        0x48, 0x8d, 0x15, 8, 0, 0, 0, // lea rdx,[rip+8]
+        0x48, 0xff, 0xc2, // inc rdx
+        0x48, 0x89, 0x50, 0x40, // mov [rax+0x40],rdx
+        0xc3, 0x90, 0xb8, 37, 0, 0, 0, 0xc3, // ret; entry: nop; return 37
+    ];
+    let elf = Elf::of_code(at, code.clone());
+    assert!(discover_whole(&elf).entries.contains_key(&(at + 16)));
+    assert!(!discover(&elf).entries.contains_key(&(at + 16)));
+    code[12] = 0x48; // different register stored; no evidence of the +1 pointer
+    let wrong_store = Elf::of_code(at, code.clone());
+    assert!(!discover_whole(&wrong_store).entries.contains_key(&(at + 16)));
+    code[12] = 0x50;
+    code[15] = 0x31; // no complete one-byte NOP at the addressed entry
+    let not_nop = Elf::of_code(at, code);
+    assert!(!discover_whole(&not_nop).entries.contains_key(&(at + 16)));
 }
 
 /// Where a function's blocks jump or run on to outside it (its tail jumps, branches out of it): not its calls.

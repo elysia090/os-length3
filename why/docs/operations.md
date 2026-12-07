@@ -554,6 +554,23 @@ node why/build/styles/split.ts  # the stylesheet in parts by what each styles (w
 node why/build/styles/check.ts  # the stylesheet against HEAD's: the same rules in the same order, the same built CSS
 ```
 
+### Opt-in indexed browser build
+
+The default app, CI, desktop, and release pins are unchanged. To build the
+indexed browser artifact separately, provide a prepared published-execution
+webroot and the trusted SHA-256 of its index:
+
+```sh
+WHY_INDEXED_WEBROOT=/path/to/verified-webroot WHY_INDEXED_WEBROOT_SHA256='YOUR_TRUSTED_INDEX_SHA256' \
+  npx vite build --config why/app/vite.config.ts --outDir /path/to/separate-output
+```
+
+Use the actual 64-character digest in place of the placeholder. Serve the
+built artifact, rather than enabling this profile in Vite's dev server.
+A mismatched or non-execution root fails the build; the opted-in browser does
+not use the archive loader if admission fails. It serves the same published
+Worker and CPU worker files as the standalone Ricebox Starter.
+
 ### CI
 
 `.github/workflows/ci.yml` tests a change once, in its pull request (on the merge it would make), and a newer push

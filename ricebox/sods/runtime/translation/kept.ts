@@ -6,7 +6,7 @@
 //         bytes of each), the module's length and bytes
 //   more: 'L3M1', how many modules, then each one's first table slot, length and bytes (Image.adopt)
 
-import type {Segment} from './share.ts';
+import type {Segment, WholeImage} from './share.ts';
 
 export const MAIN = 0x4c335431, MORE = 0x4c334d31;
 
@@ -20,7 +20,7 @@ export const madeBy = (translator: string, shared: boolean): string => `${transl
 /** A module of code reached later, as kept: its first table slot and bytes. */
 export interface More { base: number; bytes: Uint8Array<ArrayBuffer> }
 /** A kept translation, read: its module, its data segments (null: in the module), its size and its later code. */
-export interface Taken { module: WebAssembly.Module; segments: Segment[] | null; size: number; more: {module: WebAssembly.Module; bytes: Uint8Array; base: number}[] }
+export interface Taken extends WholeImage { more: {module: WebAssembly.Module; bytes: Uint8Array; base: number}[] }
 
 /** Big-endian u32s, as each head and each size in the kept forms. */
 function u32s(...xs: number[]): Uint8Array<ArrayBuffer> {

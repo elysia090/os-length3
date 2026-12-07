@@ -10,6 +10,10 @@ const enc = new TextEncoder(), name = enc.encode('sods.facts'), facts = enc.enco
 const wasm = Uint8Array.of(0,97,115,109,1,0,0,0,0,1+name.length+facts.length,name.length,...name,...facts);
 const module = new WebAssembly.Module(wasm);
 const quiet = {write() {}, read: () => new Uint8Array(0)};
+const wasmWithStarts = (starts: Uint8Array) => {
+  const name = enc.encode('sods.starts');
+  return new WebAssembly.Module(Uint8Array.of(...wasm, 0, 1 + name.length + starts.length, name.length, ...name, ...starts));
+};
 function root(lazy = true) {
   const vfs = new Vfs(), bytes = Uint8Array.of(127, 69, 76, 70, 1);
   let reads = 0;
@@ -166,6 +170,134 @@ test('factory validates duplicate keys/inodes, foreign sources, memory modes and
   }
 });
 
+for (const shared of [false, true]) test(`factory parses every Image once before backend construction and moves only private segments, shared=${shared}`,
+  {skip: shared && !canRunApart()}, async t => {
+    for (const takeSegmentBuffers of [false, true]) await t.test(takeSegmentBuffers ? 'own' : 'borrow', async () => {
+      const r = root(false), first = r.capture();
+      const second = mountTarget(r.vfs).file('/second', 0o755, 5, () => { throw new Error('read source'); }, 'second');
+      const source = captureExecutableSource(r.vfs, '/second', {origin: 'second', size: 5});
+      const mapped = {proc: {bytes: r.bytes.slice()}, start: 0, length: 5, off: 0};
+      r.file.map(mapped);
+      const bytes1 = Uint8Array.of(17, 34), bytes2 = Uint8Array.of(51, 68);
+      const p = [{offset: 16, bytes: bytes1}], q = [{offset: 32, bytes: bytes2}];
+      const m1 = wasmWithStarts(Uint8Array.of(1,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0)), m2 = wasmWithStarts(new Uint8Array(8));
+      const calls = new Map<WebAssembly.Module, string[]>(), sections = WebAssembly.Module.customSections;
+      let sawSettlement = false;
+      const readyToAttach = () => {
+        assert.deepEqual(calls.get(m1), ['sods.facts', 'sods.starts']);
+        assert.deepEqual(calls.get(m2), ['sods.facts', 'sods.starts']);
+      };
+      WebAssembly.Module.customSections = (mod, name) => {
+        (calls.get(mod) ?? calls.set(mod, []).get(mod)!).push(name);
+        return sections(mod, name);
+      };
+      const spawn = RemoteKernel.prototype.spawnWorker, settle = r.file.settle;
+      if (shared) RemoteKernel.prototype.spawnWorker = function () { readyToAttach(); return spawn.call(this); };
+      r.file.settle = function () {
+        sawSettlement = true;
+        readyToAttach();
+        assert.equal(bytes1.buffer.byteLength, takeSegmentBuffers ? 0 : 2);
+        assert.equal(bytes2.buffer.byteLength, takeSegmentBuffers ? 0 : 2);
+        if (!takeSegmentBuffers) { bytes1[0] = 99; bytes2[0] = 99; }
+        p[0]!.offset = 88; q[0]!.bytes = Uint8Array.of(99); p.pop();
+        settle.call(this);
+      };
+      let kernel: Kernel | undefined;
+      try {
+        const prepared = preparedLinux({vfs: r.vfs, console: quiet, spares: 1, takeSegmentBuffers,
+          executables: [{key: 'one', source: first, module: m1, segments: p, shared}, {key: 'two', source, module: m2, segments: q, shared}]});
+        kernel = prepared.kernel;
+        assert.equal(kernel instanceof RemoteKernel, shared);
+        assert.equal(sawSettlement, true);
+        readyToAttach();
+        const one = prepared.attached.get('one')!, two = prepared.attached.get('two')!;
+        assert.deepEqual([...one.known], [1n,2n]); assert.deepEqual([...two.known], [0n]);
+        assert.deepEqual(one.segments, [{offset: 16, bytes: Uint8Array.of(17,34)}]);
+        assert.deepEqual(two.segments, [{offset: 32, bytes: Uint8Array.of(51,68)}]);
+        r.file.settle = settle;
+        assert.equal(kernel.image(r.file), one);
+        assert.equal(kernel.image(second), two);
+      } finally {
+        WebAssembly.Module.customSections = sections; RemoteKernel.prototype.spawnWorker = spawn;
+        r.file.settle = settle; r.file.abandon(mapped);
+        kernel?.halt();
+        if (kernel instanceof RemoteKernel) { kernel.close(); assert.equal((await kernel.snapshotWorkerStops()).unconfirmed, 0); }
+      }
+    });
+});
+
+test('failed whole-batch preflight does not detach any initializer or start a backend', () => {
+  const r = root(), source = r.capture();
+  mountTarget(r.vfs).file('/other', 0o755, 5, () => r.bytes, 'other');
+  const second = captureExecutableSource(r.vfs, '/other', {origin: 'other', size: 5});
+  const initial = Uint8Array.of(1, 2, 3), bytes = Uint8Array.of(4, 5, 6);
+  const first = {key: 'first', source, module, segments: [{offset: 8, bytes: initial}], shared: true};
+  const record = {key: 'second', source: second, module, segments: [{offset: 0, bytes}], shared: true};
+  const bad = [
+    {...record, key: 'first'}, {...record, source}, {...record, source: {} as ExecutableSource},
+    {...record, shared: false}, {...record, segments: [{offset: 0, bytes: bytes.subarray(1)}]},
+    {...record, segments: [{offset: 0, bytes: initial}]}, {...record, segments: [{offset: 0, bytes: new Uint8Array(new SharedArrayBuffer(1))}]},
+    {...record, segments: [{offset: 0, bytes: new Uint8Array(new ArrayBuffer(1, {maxByteLength: 2}))}]},
+    {...record, segments: [{offset: 0, bytes: new Uint8Array(new WebAssembly.Memory({initial: 1}).buffer)}]},
+    {...record, module: wasmWithStarts(new Uint8Array(1))},
+    {...record, module: new WebAssembly.Module(Uint8Array.of(0,97,115,109,1,0,0,0))},
+  ];
+  const start = RemoteKernel.prototype.spawnWorker, before = r.vfs.who.root;
+  let spawned = 0;
+  RemoteKernel.prototype.spawnWorker = function () { spawned++; return start.call(this); };
+  try {
+    for (const candidate of bad) {
+      assert.throws(() => preparedLinux({vfs: r.vfs, console: quiet, takeSegmentBuffers: true, executables: [first, candidate]}));
+      assert.equal(r.vfs.who.root, before); assert.equal(spawned, 0);
+      assert.deepEqual(initial, Uint8Array.of(1,2,3)); assert.deepEqual(bytes, Uint8Array.of(4,5,6));
+    }
+  } finally { RemoteKernel.prototype.spawnWorker = start; }
+});
+
+test('zero-length private buffers move; already detached buffers fail before any other move', () => {
+  const r = root(), source = r.capture(), empty = new Uint8Array(0), other = Uint8Array.of(5);
+  const record = {key: 'one', source, module, segments: [{offset: 8, bytes: other}, {offset: 12, bytes: empty}]};
+  const {kernel, attached} = preparedLinux({vfs: r.vfs, inline: true, console: quiet,
+    takeSegmentBuffers: true, executables: [record]});
+  try {
+    assert.equal(empty.buffer.detached, true);
+    assert.equal(other.buffer.detached, true);
+    const segments = attached.get('one')!.segments!;
+    assert.deepEqual(segments, [{offset: 8, bytes: Uint8Array.of(5)}, {offset: 12, bytes: new Uint8Array(0)}]);
+    assert.equal((segments[1]!.bytes.buffer as ArrayBuffer).detached, false);
+  } finally { kernel.halt(); }
+  const p = root(), stillOwned = Uint8Array.of(8), before = p.vfs.who.root;
+  assert.throws(() => preparedLinux({vfs: p.vfs, inline: true, console: quiet, takeSegmentBuffers: true,
+    executables: [{...record, source: p.capture(), segments: [{offset: 0, bytes: stillOwned}, {offset: 12, bytes: empty}]}]}), TypeError);
+  assert.equal(p.vfs.who.root, before);
+  assert.deepEqual(stillOwned, Uint8Array.of(8));
+});
+
+test('a kernel constructor refusal does not return transferred bytes or publish a kernel', () => {
+  const r = root(), bytes = Uint8Array.of(7), before = r.vfs.who.root;
+  assert.throws(() => preparedLinux({vfs: r.vfs, inline: true, console: quiet, takeSegmentBuffers: true,
+    published: {has: () => false, take: () => null}, keeper: {has: () => false, take: () => null},
+    executables: [{key: 'one', source: r.capture(), module, segments: [{offset: 8, bytes}]}]}),
+    /Published execution cannot share/);
+  assert.equal(bytes.buffer.detached, true);
+  assert.equal(r.vfs.who.root, before, 'constructor failed before taking the VFS namespace');
+  assert.equal(r.reads(), 0);
+});
+
+test('a source revision changed while staging its Image still declines without rereading metadata or payload', () => {
+  const r = root(), source = r.capture(), sections = WebAssembly.Module.customSections, seen: string[] = [];
+  WebAssembly.Module.customSections = (mod, name) => {
+    if (mod === module) { seen.push(name); if (name === 'sods.facts') r.file.version++; }
+    return sections(mod, name);
+  };
+  try {
+    const {kernel, attached} = preparedLinux({vfs: r.vfs, console: quiet, executables: [{key: 'p', source, module}]});
+    assert.equal(attached.size, 0); assert.equal(kernel.translated(r.file), false); assert.equal(r.reads(), 0);
+    assert.deepEqual(seen, ['sods.facts', 'sods.starts']);
+    kernel.halt();
+  } finally { WebAssembly.Module.customSections = sections; }
+});
+
 test('factory reports only accepted images and keeps ordinary fallback for stale sources', () => {
   const r = root(), source = r.capture(); r.file.version++;
   const {kernel, attached} = preparedLinux({vfs: r.vfs, console: quiet, executables: [{key: 'p', source, module}]});
@@ -176,7 +308,15 @@ test('post-construction association failure retains kernel and earlier attachmen
   const r = root(), first = r.capture(), file = mountTarget(r.vfs).file('/q', 0o755, 5, () => r.bytes, 'q');
   const second = captureExecutableSource(r.vfs, '/q', {origin: 'q', size: 5});
   file.given(r.bytes); const mapping = {proc: {bytes: r.bytes.slice()}, start: 0, length: 5, off: 0}; file.map(mapping);
-  const failure = new Error('mapping observation failed'); file.settle = () => { throw failure; };
+  const witness = new Kernel({vfs: r.vfs, console: quiet});
+  const failure = new Error('mapping observation failed');
+  file.settle = () => {
+    file.version++;
+    // Reentry with the exact old token cannot attach the stale source, even
+    // though the parent admission has already installed an earlier image.
+    assert.equal(witness.prebuiltSource(second, module), null);
+    throw failure;
+  };
   let error: unknown;
   try { preparedLinux({vfs: r.vfs, console: quiet, executables: [{key: 'p', source: first, module}, {key: 'q', source: second, module}]}); }
   catch (caught) { error = caught; }
