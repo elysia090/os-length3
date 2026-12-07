@@ -10,7 +10,7 @@ import {legacyBrowserEntries} from '../deployment/assets.ts';
 import {visitDistributionAssets} from '../deployment/local.ts';
 import {packedWorker, publishedWorkerPath, workerAssets} from '../format/worker-route.ts';
 import {sha256} from '../host/node/hash.ts';
-import {digest, readPayload, type OwnedFile} from '../format/standalone-manifest.ts';
+import {bundledWorkerProfiles, digest, readPayload, type OwnedFile} from '../format/standalone-manifest.ts';
 import {buildPublishedWorker, packagePublishedWorker} from './published-worker.ts';
 import {releaseVersion} from './version.ts';
 
@@ -89,7 +89,7 @@ async function build(input: string, pinFile: string, node: string, nodePin: stri
     });
     const manifest = readPayload({schema: 1, version, guest: {directory: 'guest', ...pins,
       indexSha256: about.index.sha256, rootSha256: about.sha256},
-      worker: {v: 1, files: [...workerAssetsByPath].map(([path, bytes]) => ({path,
+      worker: {v: 1, profiles: bundledWorkerProfiles, files: [...workerAssetsByPath].map(([path, bytes]) => ({path,
         file: 'modules/ricebox/' + (path === publishedWorkerPath ? packedWorker : path.slice(workerAssets.length)),
         size: bytes.length, sha256: sha256(bytes)}))}, files});
     writeFileSync(join(payload, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', {flag: 'wx'});

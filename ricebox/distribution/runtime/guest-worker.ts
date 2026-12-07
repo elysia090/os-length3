@@ -100,6 +100,7 @@ import type {loadPublishedActivation} from './published-activation.ts';
 import {indexedTree} from './indexed-tree.ts';
 import type {ExecutableArtifact} from '../format/manifest.ts';
 import type {PublishedActivation} from '../format/activation.ts';
+import {absolutePath} from '../format/namespace.ts';
 import type {Index, PreparedExecutable} from './root-types.ts';
 import {ActivationMirror, type MirrorPut} from './activation-mirror.ts';
 import {WorkerLifetime} from './worker-lifetime.ts';
@@ -166,6 +167,7 @@ type Readied = {translate: Translate; tree: PreparedTree; deployment?: {
   | {programs: ReturnType<typeof webExecutableSources>; indexed?: never}
   | {programs: ReadonlyMap<string, {program: ExecutableArtifact}>; indexed: {
     initial?: SourceBoundExecutable;
+    dynamic?: {initial: File; admits: (file: File) => boolean};
     fingerprints(size: number): readonly string[] | undefined;
   }}
 )} & (
@@ -320,7 +322,13 @@ async function activated(content: Awaited<ReturnType<typeof loadPublishedActivat
   const file = r.vfs.file(launch.program);
   const indexed = file.origin ? r.known.get(file.origin)?.program : undefined;
   let initial: SourceBoundExecutable | undefined;
-  if (launch.first && image) {
+  let dynamic: {initial: File; admits: (file: File) => boolean} | undefined;
+  if (launch.execProfile === 'indexed-sods-v1') {
+    if (shared || launch.first || image || !indexed || !r.admitsExecutable(file)) {
+      throw new Error('Indexed startup executable is not an original bundled inode');
+    }
+    dynamic = {initial: file, admits: r.admitsExecutable};
+  } else if (launch.first && image) {
     if (!indexed || JSON.stringify(indexed) !== JSON.stringify(launch.first)) {
       throw new Error('The launch executable is not the canonical indexed program');
     }
@@ -332,7 +340,7 @@ async function activated(content: Awaited<ReturnType<typeof loadPublishedActivat
   lifetime.observe('prepared-tree', tree);
   return {translate, tree, legacyFiles: [], deployment: {programs: r.known, url: base,
     maker: {key: r.origin, source: r.source, module: maker.module, segments: maker.segments, shared},
-    indexed: {initial, fingerprints: r.fingerprints}}};
+    indexed: {initial, dynamic, fingerprints: r.fingerprints}}};
 }
 
 /** The translator loaded, `files` written and the root put around them: what every start has the same. */
@@ -881,6 +889,7 @@ async function receive(posted: Posted | ActivationStart): Promise<void> {
       const r = await ready(data);
       activation?.signal.throwIfAborted();
       const {translate, tree: {vfs}, deployment} = r;
+      const dynamic = deployment?.indexed?.dynamic;
       lifetime.check();
       if (deployment && before) {
         if ('translator' in data || 'root' in data || 'muk' in data || data.executables?.length) {
@@ -896,6 +905,13 @@ async function receive(posted: Posted | ActivationStart): Promise<void> {
       if (r.prepared && before && !deployment) addExecutables(r, data.executables);
       for (const l of data.links ?? []) vfs.symlink(l.target, l.path);
       vfs.mkdirp(data.cwd);
+      if (dynamic) {
+        const config = JSON.parse(data.box.config) as {process?: {args?: unknown[]}} | null;
+        const arg0 = config?.process?.args?.[0];
+        if (!absolutePath(arg0) || vfs.file(arg0) !== dynamic.initial || !dynamic.admits(dynamic.initial)) {
+          throw new Error('Indexed launch does not match the pinned startup executable');
+        }
+      }
       const legacyFiles = r.prepared || r.deployment ? undefined : [...r.legacyFiles, ...later];
       const console: Console = {
         // Shown as a terminal's screen (the app's Prompt), it is a terminal: its output a terminal's, this many columns
@@ -924,7 +940,7 @@ async function receive(posted: Posted | ActivationStart): Promise<void> {
         ...(deployment.indexed ? {findFingerprints: deployment.indexed.fingerprints}
           : {publishedSources: [...deployment.programs.values()].map(value => value.source)}),
       } : undefined;
-      const published = deployment
+      const published = deployment && !dynamic
         ? deployedCode(deployment.programs, deployment.url, deployment.maker.shared ?? false, nudge, () => lifetime.enter('deployed-code-read'))
         : undefined;
       const restored = !deployment && data.kept ? keeper(data.kept, nudge, (urls) => self.postMessage({type: 'used', urls})) : null;
@@ -932,7 +948,8 @@ async function receive(posted: Posted | ActivationStart): Promise<void> {
       keptAt = deployment ? null : data.kept?.at ?? null;
       // Each thread in a Worker of its own, all at once, where memory can be shared and every ready translation was made
       // for shared memory; otherwise they take turns here (sods' linux.ts decides, by the host it is on).
-      const made = {vfs, translate: deployment ? undefined : translate, x87: translate.module,
+      const made = {vfs, translate: !deployment || dynamic ? translate : undefined, x87: translate.module,
+        ...(dynamic && {inline: true, indexedExecutable: dynamic.admits}),
         console, published, keeper: restored, onIdle: (r: Pumped) => paused(r), consolidateIdle: !deployment, workspaceExec};
       const prepared = r.prepared || deployment ? makePreparedKernel(r, made) : null;
       const firstForeground = kernel === null;

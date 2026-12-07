@@ -38,6 +38,7 @@ export function indexedTree(root: PublishedNamespace, maker: Uint8Array, base: s
     finally { once.delete(path); }
   });
   const known = new Map<string, {program: ExecutableArtifact}>();
+  const executableFiles = new WeakSet<File>();
   // Indexed directory entries already retain their singleton inode. Only
   // true hardlinks need identity across separately materialized names.
   let links: Map<string, {file: File; row: FileRow}> | undefined;
@@ -68,7 +69,10 @@ export function indexedTree(root: PublishedNamespace, maker: Uint8Array, base: s
           return bytes;
         });
         if (entry.nlink > 1) (links ??= new Map()).set(origin, {file, row: entry});
-        if (entry.executable) known.set(entry.origin, {program: entry.executable});
+        if (entry.executable) {
+          known.set(entry.origin, {program: entry.executable});
+          executableFiles.add(file);
+        }
         return file;
       }
     }
@@ -103,5 +107,8 @@ export function indexedTree(root: PublishedNamespace, maker: Uint8Array, base: s
     if (result.kind !== 'h') throw new Error('A namespace row cannot certify generated code');
     return result.digests;
   };
-  return {vfs, source, origin, known, fingerprints, materialized: () => materialized, retainedLinkGroups: () => links?.size ?? 0};
+  // Identity, not a path or an origin string: a workspace overlay cannot
+  // become a packaged executable, even if it supplies the same metadata.
+  const admitsExecutable = (node: File) => node.version === 0 && executableFiles.has(node);
+  return {admitsExecutable, vfs, source, origin, known, fingerprints, materialized: () => materialized, retainedLinkGroups: () => links?.size ?? 0};
 }

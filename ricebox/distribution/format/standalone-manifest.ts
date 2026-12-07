@@ -1,11 +1,13 @@
 // Portable standalone payload. All paths are relative to the payload root,
 // not to the launching process, workspace, or HTTP origin.
+export const bundledWorkerProfiles = ['indexed-aot-v1', 'indexed-sods-v1'] as const;
+
 export type OwnedFile = {file: string; size: number; sha256: string};
 export type RiceboxPayload = {
   schema: 1;
   version: string;
   guest: {directory: 'guest'; webrootSha256: string; mukSha256: string; indexSha256: string; rootSha256: string};
-  worker: {v: 1; files: (OwnedFile & {path: string})[]};
+  worker: {v: 1; profiles?: readonly (typeof bundledWorkerProfiles)[number][]; files: (OwnedFile & {path: string})[]};
   files: OwnedFile[];
 };
 
@@ -27,6 +29,11 @@ export function readPayload(value: unknown): RiceboxPayload {
       m.worker?.v !== 1 || !Array.isArray(m.worker.files) || m.worker.files.length === 0 ||
       !m.worker.files.every(item => file(item) && path(item.path) && item.path.startsWith('ricebox-js/'))) {
     throw new Error('Invalid Ricebox payload manifest.');
+  }
+  if (m.worker.profiles !== undefined && (!Array.isArray(m.worker.profiles) ||
+      m.worker.profiles.length !== bundledWorkerProfiles.length ||
+      !bundledWorkerProfiles.every(profile => m.worker.profiles?.includes(profile)))) {
+    throw new Error('Invalid bundled Worker profiles.');
   }
   const files = new Map(m.files.map(f => [f.file, f]));
   if (files.size !== m.files.length || files.has('manifest.json') ||

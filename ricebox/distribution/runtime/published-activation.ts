@@ -7,12 +7,13 @@ import {inflateExact} from './framed-aot.ts';
 
 /** A single checked launch envelope names independent assets up front. No
  * whole file inventory, duplicate deployment authority or worker handoff. */
-export async function loadPublishedActivation(value: unknown, base: string, shared: boolean,
+export async function loadPublishedActivation(value: unknown, base: string, mayShare: boolean,
                                              outer: AbortSignal, get: typeof fetch = fetch) {
   const pin = readPublishedActivation(value), bytes = new TextEncoder().encode(pin.body);
   outer.throwIfAborted();
   if (bytes.length > ACTIVATION_MAX || await digest(bytes) !== pin.sha256) throw new Error('Bad published bootstrap digest');
   const launch = readLaunch(pin.body), root = launch.root;
+  const shared = mayShare && launch.execProfile === undefined;
   const stop = new AbortController();
   const signal = AbortSignal.any([outer, stop.signal, AbortSignal.timeout(60_000)]);
   signal.throwIfAborted();

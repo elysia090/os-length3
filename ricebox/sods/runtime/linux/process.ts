@@ -412,6 +412,9 @@ export interface Keeper<T extends WholeImage = Taken> { has(origin: string): boo
 export interface Made {
   vfs?: Vfs;
   translate?: Translator;
+  /** Restrict a translator to verified original executable inodes. This
+   * path has no persistent or prepared code fallback for those inodes. */
+  indexedExecutable?: (node: File) => boolean;
   /** Required sealed images of published sources; mutually exclusive with restored/online translation. */
   published?: Keeper<WholeImage>;
   /** Named guest output capability, never a fallback for an installed image. */
@@ -453,6 +456,7 @@ export class Kernel implements Kern {
   #executionEpoch: object = {};
   #starting = false;
   readonly #published?: Keeper<WholeImage>;
+  readonly #indexedExecutable?: (node: File) => boolean;
   readonly #workspaceImages?: WorkspaceImages;
   declare readonly noteWorkspaceFile?: (file: File, parent: Dir, mount?: Mount, space?: object) => void;
   declare readonly notePrivateTmp?: (proc: Proc, mount: Mount) => void;
@@ -511,13 +515,17 @@ export class Kernel implements Kern {
    * rows?} (`screen`: its output is shown as a terminal's screen, `cols` by `rows`, though keys come a line at a time).
    */
   constructor({vfs = new Vfs(), translate, console, keeper = null, outside = null, machine: host = machine(), consolidateIdle = false,
-      mappedCodeBytes, x87, published, workspaceExec}: Made) {
+      mappedCodeBytes, x87, published, indexedExecutable, workspaceExec}: Made) {
     checkExecTree(vfs);
     this.vfs = vfs;
     if (published && (translate || keeper)) throw new TypeError('Published execution cannot share an ordinary translation fallback');
     this.#published = published;
+    if (indexedExecutable && (!translate || published || keeper)) {
+      throw new TypeError('Indexed translation requires its own translator and no image reader');
+    }
+    this.#indexedExecutable = indexedExecutable;
     if (workspaceExec) {
-      if (!published) throw new TypeError('Workspace output requires published execution');
+      if (!published && !indexedExecutable) throw new TypeError('Workspace output requires published execution');
       const workspace = this.#workspaceImages = new WorkspaceImages(vfs, workspaceExec);
       this.noteWorkspaceFile = (file, parent, mount, space) => workspace.created(file, parent, mount, space);
       if (workspaceExec.privateTmpMaker) this.notePrivateTmp = (proc, mount) => workspace.mounted(proc, mount);
@@ -649,7 +657,7 @@ export class Kernel implements Kern {
         return entry.image;
       }
     }
-    if (!this.translate) throw new FsError(E.NOEXEC);
+    if (!this.translate || (this.#indexedExecutable && !this.#indexedExecutable(node))) throw new FsError(E.NOEXEC);
     // A view of the file, not a copy: a later write to it changes a copy (File.share).
     let bytes: Uint8Array;
     try { bytes = node.share(); }
@@ -832,7 +840,7 @@ export class Kernel implements Kern {
 
   private makePrebuilt(node: File, module: WebAssembly.Module, segments: Segment[] | null): Image {
     const image = new Image(module, null, 0, segments);
-    if (!this.#published) image.source = readLater(node, image);
+    if (!this.#published && !this.#indexedExecutable) image.source = readLater(node, image);
     return image;
   }
 
@@ -923,7 +931,7 @@ export class Kernel implements Kern {
       if (!unchangedExecutableSource(captured)) return null;
     }
     const image = ready instanceof Image ? ready : new Image(ready, null, 0, segments);
-    if (!this.#published) image.source = readLater(node, image);
+    if (!this.#published && !this.#indexedExecutable) image.source = readLater(node, image);
     if (!unchangedExecutableSource(captured)) return null;
     this.rememberPrebuilt(node, image);
     return image;

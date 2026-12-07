@@ -157,6 +157,24 @@ the configured terminal, actual guest command output, local range service,
 and refusals for a wrong guest pin and missing or corrupt assets. The system's
 default application association is outside this harness.
 
+### Indexed execution for embedders
+
+The standalone terminal still selects the sealed AOT route. An embedder
+that chooses inline Sods before launch must pin the bundle's payload
+manifest and require `indexed-sods-v1` in `worker.profiles`. Request that
+profile in the authenticated activation body using `launchPublished`, with
+no startup AOT image. The same verified Worker uses the bundled translator
+and its indexed file reader; it does not retry a failed AOT execution or
+switch to an archive Worker. The bundled Wasm Muk remains the box maker.
+Only unchanged packaged executable inodes can use the indexed translator,
+and the initial command must match the executable named in the activation.
+
+To verify this profile with the same loopback-only harness above, substitute
+`ricebox/distribution/verification/test/indexed-sods-browser.mjs` for the
+script. It boots the packaged Bash, checks input, file output and exit, and
+rejects a wrong activation digest, a different startup program and a copy of
+a packaged executable outside its owned root identity.
+
 ### Static embedding
 
 See the [framework-neutral staging example](#stage-a-static-site-without-the-vite-adapter)

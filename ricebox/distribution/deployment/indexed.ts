@@ -160,7 +160,8 @@ export function buildPublishedNamespace(about: About, index: Index,
 /** Embeds only the invariant launch's authenticated lookup spines. A
  * user-supplied rc/overlay lookup has the same authenticated demand path. */
 export async function launchPublished(namespace: PublishedNamespace, program: string, argv0: string,
-    first: import('../format/manifest.ts').ExecutableArtifact | null, readPage: (path: string) => Buffer) {
+    first: import('../format/manifest.ts').ExecutableArtifact | null, readPage: (path: string) => Buffer,
+    execProfile?: import('../format/activation.ts').IndexedExecutionProfile) {
   const {NamespaceIndex} = await import('../format/namespace.ts');
   const {ACTIVATION_MAX, readLaunch} = await import('../format/activation.ts');
   const seed: Record<string, string> = {};
@@ -189,7 +190,7 @@ export async function launchPublished(namespace: PublishedNamespace, program: st
     return fail('bootstrap symlink depth');
   }
   for (const path of ['/dev','/tmp','/root','/proc','/sys','/etc','/run/box/muk',program,argv0]) spine(path);
-  const body = JSON.stringify({root: namespace, program, first, seed});
+  const body = JSON.stringify({root: namespace, program, first, seed, ...(execProfile !== undefined && {execProfile})});
   const bytes = Buffer.from(body);
   if (bytes.length > ACTIVATION_MAX) return fail('bootstrap metadata budget');
   readLaunch(body);

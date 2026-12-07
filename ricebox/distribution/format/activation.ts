@@ -4,10 +4,14 @@ import {absolutePath, namespaceExecutable, readPublishedNamespace, type Publishe
 import type {ExecutableArtifact} from './manifest.ts';
 
 export interface PublishedActivation {version: 2; sha256: string; body: string}
+// Omission keeps the existing sealed AOT wire format. The local profile is
+// selected by the owner of the pinned envelope, never a failed translation.
+export type IndexedExecutionProfile = 'indexed-sods-v1';
 export interface Launch {
   root: PublishedNamespace;
   program: string;
   first: ExecutableArtifact | null;
+  execProfile?: IndexedExecutionProfile;
   seed: Record<string, string>;
 }
 export const ACTIVATION_MAX = 512 << 10;
@@ -24,9 +28,13 @@ export function readLaunch(body: string): Launch {
   if (!v || !absolutePath(v.program) || v.program === '/' ||
       !v.seed || typeof v.seed !== 'object' || Array.isArray(v.seed)) throw new Error('Invalid published launch');
   const root = readPublishedNamespace(v.root);
+  if (v.execProfile !== undefined && (v.execProfile !== 'indexed-sods-v1' || v.first !== null ||
+      root.release.name !== 'ricebox' || root.release.root.name !== 'ricebox')) {
+    throw new Error('Invalid indexed execution profile');
+  }
   const first = v.first === null ? null : namespaceExecutable(v.first);
   if (first && first.path !== v.program) throw new Error('Published launch names a different executable');
   for (const [key, value] of Object.entries(v.seed)) if (!hex(key) || typeof value !== 'string') throw new Error('Invalid published bootstrap pages');
-  return {root, program: v.program, first, seed: v.seed};
+  return {root, program: v.program, first, seed: v.seed, ...(v.execProfile && {execProfile: v.execProfile})};
 }
 export const seedBody = (seed: Launch['seed'], ref: PageRef): string | undefined => Object.hasOwn(seed, ref.sha256) ? seed[ref.sha256] : undefined;
