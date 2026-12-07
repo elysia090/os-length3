@@ -59,12 +59,13 @@ async function localWriter(t: TestContext) {
 type GuestMessage = {type: string; path?: string; token?: string; files?: {path: string; bytes: Uint8Array}[]; foregroundFence?: true};
 function guestFor() {
   const messages: GuestMessage[] = [], errors: string[] = [];
-  const worker = {onmessage: null as ((event: {data: GuestMessage}) => void) | null,
-    postMessage: (data: GuestMessage) => messages.push(structuredClone(data))};
-  const session = {repo: '', id: 'session', worker: null as typeof worker | null, live: false,
+  const worker = Object.assign(new EventTarget(), {onmessage: null as ((event: {data: GuestMessage}) => void) | null,
+    postMessage: (data: GuestMessage) => messages.push(structuredClone(data))});
+  const session = {repo: '', id: 'session', ended: false, detachWorker: null as (() => void) | null, worker: null as typeof worker | null, live: false,
     status: {textContent: ''}, unwatch: null as (() => void) | null, tell() {}, fromWorker() {},
+    ownWorker: Reflect.get(Session.prototype, 'ownWorker'),
     end(_label: () => string, reason: string) {
-      errors.push(reason); this.unwatch?.(); this.unwatch = null;
+      errors.push(reason); this.detachWorker?.(); this.unwatch?.(); this.unwatch = null;
       this.worker?.postMessage({type: 'retire'}); worker.onmessage = null; this.worker = null;
     },
   };

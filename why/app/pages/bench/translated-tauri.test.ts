@@ -118,12 +118,13 @@ test('Tauri translated mode validates its Remote root and sends the actual archi
       'content-length': String(body.byteLength)}});
   });
   const workers: RecordedWorker[] = [];
-  globalFor(t, 'Worker', class {
+  globalFor(t, 'Worker', class extends EventTarget {
     readonly url: string;
     readonly mode: string;
     readonly frames: Frame[] = [];
     onmessage?: unknown;
     constructor(url: URL, options: WorkerOptions) {
+      super();
       // Exercise Ricebox's real in-thread byte verification, not a mock that pretends the bytes verified.
       if (url.pathname.endsWith('/check.worker.ts')) throw new Error('this host proof records the guest transport only');
       assert.match(url.pathname, /ricebox\/distribution\/runtime\/worker\.ts$/);
@@ -138,7 +139,7 @@ test('Tauri translated mode validates its Remote root and sends the actual archi
     const reasons: string[] = [];
     const page = {repo, id: 'translated-host-witness', ended: false, live: false, worker: null, on: null,
       status: {textContent: ''}, unwatch: null as (() => void) | null,
-      startWebroot: method(Session.prototype, 'startWebroot'), startNative() { assert.fail('must not select native process path'); },
+      startWebroot: method(Session.prototype, 'startWebroot'), ownWorker: method(Session.prototype, 'ownWorker'), startNative() { assert.fail('must not select native process path'); },
       sayStarting() {}, tell() {}, fromWorker() {}, end(_label: () => string, reason: string) { reasons.push(reason); }};
     return {page, reasons, begin: () => start.call(page)};
   };
