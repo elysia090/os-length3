@@ -79,6 +79,8 @@ const method = (prototype: object, name: string) => {
 };
 
 test('Tauri translated mode validates its Remote root and sends the actual archive startup contract', {timeout: 6000}, async t => {
+  // A fresh desktop page has no kept Prompt writes. Node 22 does not provide this browser storage.
+  globalFor(t, 'sessionStorage', Object.create(null));
   const wasm = readFileSync(buildCoreWasm({quiet: true}));
   const rust = await Core.start(new WebAssembly.Module(wasm), new WASI({fs: new MemoryFS(), env: {WHY_HOME: '/data'}}),
     () => assert.fail('synthetic desktop Core must not reach a network'));
