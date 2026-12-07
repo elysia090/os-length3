@@ -9,6 +9,8 @@ import {buildPublishedNamespace, launchPublished} from '../../ricebox/distributi
 import {guestLinkPath, openDistribution, visitDistributionAssets} from '../../ricebox/distribution/deployment/local.ts';
 import {releaseIndexAsset, type Index} from '../../ricebox/distribution/format/manifest.ts';
 
+import type {RiceboxArtifact} from './ricebox-artifact.ts';
+
 const program = '/usr/bin/bash', shell = '/bin/bash';
 const onlyDigest = /^[a-f0-9]{64}$/;
 
@@ -27,7 +29,7 @@ function resolveShell(index: Index, spelling: string) {
 /** Prepare only authenticated namespace metadata before linking the app.
  * Publication separately verifies each physical body as it passes its bytes
  * to the writer; no inspection/copy of pack bodies at browser startup. */
-export async function pinnedBrowserRoot(directory: string, expected: string) {
+export async function pinnedBrowserRoot(directory: string, expected: string, artifact?: RiceboxArtifact) {
   if (!onlyDigest.test(expected)) throw new Error('WHY indexed browser requires a trusted index SHA-256');
   const input = openDistribution(directory);
   const pages = new Map<string, Buffer>();
@@ -43,11 +45,13 @@ export async function pinnedBrowserRoot(directory: string, expected: string) {
     }
     const {namespace} = buildPublishedNamespace(about, index, (name, at, len) =>
       input.readRange(name, at, len, Buffer.alloc(len)), (name, bytes) => pages.set(name, bytes));
-    const activation = await launchPublished(namespace, program, shell, first, name => {
+    // The pinned local package runs authenticated bundle ELF through its
+    // translator from the outset; it cannot switch into or out of sealed AOT.
+    const activation = await launchPublished(namespace, program, shell, artifact ? null : first, name => {
       const bytes = pages.get(name);
       if (!bytes) throw new Error('WHY launch names an unpublished namespace page');
       return bytes;
-    });
+    }, artifact?.execProfile);
     const metadata = JSON.stringify(about);
     return {activation, pages, visit(take: (name: string, bytes: Buffer) => void) {
       for (const [name, bytes] of pages) take(name, bytes);
@@ -57,6 +61,7 @@ export async function pinnedBrowserRoot(directory: string, expected: string) {
           throw new Error('WHY staged release changed during the build');
         }
         const name = path.slice('webroot/'.length);
+        artifact?.verifyGuestAsset(name, bytes);
         if ((name.startsWith('packs/') || name.startsWith('blobs/')) && !seen.has(name)) {
           seen.add(name);
           take(name, bytes);
@@ -75,7 +80,7 @@ const contains = (parent: string, path: string): boolean => {
   return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep);
 };
 
-export function publishedWebroot(host: 'web' | 'native', directory: string | undefined, expected: string | undefined): Plugin {
+export function publishedWebroot(host: 'web' | 'native', directory: string | undefined, expected: string | undefined, artifact?: RiceboxArtifact): Plugin {
   if (host !== 'web' || !directory || !expected || !onlyDigest.test(expected)) {
     throw new Error('WHY indexed browser requires both WHY_INDEXED_WEBROOT and WHY_INDEXED_WEBROOT_SHA256 in a web build');
   }
@@ -89,8 +94,8 @@ export function publishedWebroot(host: 'web' | 'native', directory: string | und
     enforce: 'pre',
     async config(_config, env) {
       if (env.command !== 'build') throw new Error('WHY indexed browser is a production build profile; serve the built artifact');
-      release = await pinnedBrowserRoot(source, expected);
-      worker = await buildPublishedWorker(repository);
+      release = await pinnedBrowserRoot(source, expected, artifact);
+      worker = artifact?.workers ?? await buildPublishedWorker(repository);
       return {define: {__WHY_WEBROOT_LAUNCH__: JSON.stringify(release.activation)}, build: {copyPublicDir: false}};
     },
     configResolved(config) {
@@ -125,6 +130,7 @@ export function publishedWebroot(host: 'web' | 'native', directory: string | und
           cpSync(join(publicDir, name), join(dir, name), {recursive: true, force: false, errorOnExist: true});
         }
         renameSync(stage, out);
+        if (artifact) writeFileSync(join(dir, 'ricebox-dependency.json'), artifact.receipt, {flag: 'wx'});
       } finally { rmSync(stage, {recursive: true, force: true}); }
     },
   };

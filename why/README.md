@@ -40,6 +40,33 @@ Why chooses which Ricebox distribution release to use, and which storage and
 capabilities to give to a guest. Ricebox supplies the root and execution
 services; it can also be used [without Why](../ricebox/README.md).
 
+## Local web distribution with a pinned Ricebox release
+
+With the locked Node dependencies and the Web Core's Rust toolchain and
+dependencies already available, assemble an independent Why web ZIP on Linux:
+
+```sh
+sh why/build/local-web.sh ./Ricebox "$TRUSTED_RICEBOX_MANIFEST_SHA256" ./why-local
+```
+
+Pass the SHA-256 of `payload/manifest.json` supplied by a trusted source
+independently of the extracted Ricebox package. The current local profile
+accepts Ricebox 0.0.1. It neither fetches nor rebuilds the guest or the published
+Worker. The pinned Worker must declare `indexed-sods-v1`. This profile starts
+Bash and other admitted package executables through the packaged Sods
+translator from the start, not by retrying sealed execution or fetching code. It embeds the verified Worker, pack, and blob bytes, derives the existing
+web namespace, and writes `ricebox-dependency.json` with the input identities.
+The detached Ricebox installer remains a separate product, not part of the
+Why ZIP. On Linux with Python 3 and a desktop browser, unpack the ZIP and run
+`./why-local`. It opens Why in the browser at a fixed loopback origin and
+serves the built site's isolation policy. Keep it running while using Why;
+Ctrl+C stops it. Restart at the same port to reopen the same browser data.
+Use `--no-open` to serve without opening a browser. A different `--port`
+selects different browser storage; a busy port never causes a silent switch.
+Remote features still need a Remote; local repository and Prompt assets in
+this profile do not fall back to a hosted guest root. The existing hosted and
+desktop build profiles are unchanged.
+
 ## Development
 
 Use Node 22.18 or later and a Rust toolchain with the `wasm32-wasip1` target.

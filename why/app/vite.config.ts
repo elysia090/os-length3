@@ -6,6 +6,7 @@ import {defineConfig, type Plugin} from 'vite';
 import {bootScript} from '../build/boot.ts';
 import {buildCoreWasm, coreWasmPath} from '../build/core-wasm.ts';
 import {publishedWebroot} from '../build/published-webroot.ts';
+import {pinnedRiceboxArtifact} from '../build/ricebox-artifact.ts';
 import {stagePromptMuk} from '../../ricebox/distribution/build/muk-artifact.ts';
 import {DEFAULT_REMOTE, headersOf, webPolicy} from '../shipto/policy.ts';
 import {shipped} from '../shipto/release-pins.ts';
@@ -40,7 +41,14 @@ const WEB_POLICY = webPolicy(REMOTE);
 // build it runs) or the web's. host.ts reads it as isNative, so a branch for the other host is dropped from the build.
 const HOST: 'native' | 'web' = process.env.TAURI_ENV_PLATFORM ? 'native' : 'web';
 const indexedSource = process.env.WHY_INDEXED_WEBROOT, indexedPin = process.env.WHY_INDEXED_WEBROOT_SHA256;
-const guest = indexedSource === undefined && indexedPin === undefined ? null : publishedWebroot(HOST, indexedSource, indexedPin);
+const artifactSource = process.env.WHY_RICEBOX_ARTIFACT, artifactPin = process.env.WHY_RICEBOX_MANIFEST_SHA256;
+const fromPackage = artifactSource !== undefined || artifactPin !== undefined;
+if (fromPackage && (HOST !== 'web' || indexedSource !== undefined || indexedPin !== undefined)) {
+  throw new Error('WHY Ricebox artifact is the sole guest source for this web build');
+}
+const artifact = fromPackage ? pinnedRiceboxArtifact(artifactSource, artifactPin) : null;
+const guest = artifact ? publishedWebroot(HOST, artifact.guest, artifact.indexSha256, artifact)
+  : indexedSource === undefined && indexedPin === undefined ? null : publishedWebroot(HOST, indexedSource, indexedPin);
 
 const metaPolicy = (): Plugin => ({
   name: 'why-web-policy',
