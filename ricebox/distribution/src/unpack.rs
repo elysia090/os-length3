@@ -140,6 +140,24 @@ impl Tree {
         Ok(())
     }
 
+    /// A new independent file from bytes already written in this private tree.
+    /// On a filesystem without cloning, leave no destination for the caller's
+    /// ordinary authenticated write. No hard link is ever made.
+    pub(crate) fn reflink(&self, source: &str, name: &str, mode: u32) -> io::Result<bool> {
+        let src = rfs::openat2(&self.top, source, OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(), ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS).map_err(errno(source))?;
+        let mode = mode & 0o777;
+        let dst = rfs::openat(self.held(), name, OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(mode)).map_err(errno(name))?;
+        if rfs::ioctl_ficlone(&dst, &src).is_err() {
+            drop(dst);
+            rfs::unlinkat(self.held(), name, AtFlags::empty()).map_err(errno(name))?;
+            return Ok(false);
+        }
+        if mode & self.cut != 0 { rfs::fchmod(&dst, Mode::from_raw_mode(mode)).map_err(errno(name))?; }
+        Ok(true)
+    }
+
     pub(crate) fn symlink(&mut self, name: &str, target: &str) -> io::Result<()> {
         self.calls += 1;
         rfs::symlinkat(target, self.held(), name).map_err(errno(name))

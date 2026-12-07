@@ -22,9 +22,13 @@ completed-root receipt only after that projection is whole. Regular bytes, paths
 follow the index. Tar serialization, hardlink/inode identity, owners and
 timestamps are not reproduced. Muk and the terminal helper are host tools,
 not guest assets. Native execution requires Linux x86-64, `openat2` and the
-user/mount namespace support Muk uses. This reference view is rebuilt for
-each launch; the package deliberately does not trust a mutable cached tree.
-Projection time/space is not included in browser timings. Normal retirement
+user/mount namespace support Muk uses. Each launch rebuilds its own view
+from all authenticated packs, with up to four workers. Large aliases of an
+identical authenticated range can be reflinked from the first file just
+written in that same view: separate inodes and copy-on-write, never hard links.
+When cloning is unavailable, the bytes are written normally. The package
+never trusts a cached view from an earlier launch. These native preparation
+costs are not part of browser timings. Normal retirement
 disposes it; a hard-killed host process can leave its private staging files.
 
 The offline smoke test takes the newly built ZIP and the independently issued
@@ -39,6 +43,6 @@ unshare --user --map-current-user --net --keep-caps sh -c 'ip link set lo up && 
   WHY_RELEASE/why-0.0.1-linux-x86_64.zip RICEBOX_RELEASE NEW_TEST_DIR
 ```
 
-The full Web workbench regression is independent of this native test. Future
-native performance work needs an authenticated reuse strategy rather than
-accepting an unverifiable installed view.
+The full Web workbench regression is independent of this native test. The
+browser site, raw index and all 45 physical packs are unchanged by the native
+projection strategy.

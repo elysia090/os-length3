@@ -9,6 +9,7 @@ use std::fs::{File, Metadata};
 use std::io::{self, BufReader, Read};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
+use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
 use rustix::fs::{self, Mode, OFlags, ResolveFlags};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -19,6 +20,12 @@ const META: u64 = 8 << 20;
 const MAX_PACK: u64 = 128 << 20;
 const MAX_FILE: u64 = 128 << 20;
 const LINE: usize = 32;
+
+// Bound memory and threads. Packs do not depend on one another.
+const PACK_WORKERS: usize = 4;
+// Very small aliases are cheaper to write than to clone.
+const CLONE_MIN: u64 = 1 << 20;
+type Ranges<'a> = BTreeMap<usize, Vec<&'a Row>>;
 
 #[derive(Deserialize)]
 struct Index {
@@ -154,42 +161,40 @@ impl Root {
                     .entry(f.at).or_default().push(f);
             }
         }
-        for (p, rows) in i.packs.iter().zip(entries) {
-            let expected = p.name.strip_suffix(".pack").filter(|s| valid_sha(s)).ok_or_else(|| bad("Ricebox index invalid pack name"))?;
-            let b = whole(&self.package, &format!("site/webroot/packs/{}", p.name), MAX_PACK, Some(p.bytes))?;
-            let mut end = rows.len().checked_mul(LINE).ok_or_else(|| bad("Ricebox pack digest table overflow"))?;
-            let table = b.get(..end).ok_or_else(|| bad("Ricebox pack digest table is truncated"))?;
-            if hex(&Sha256::digest(table)) != expected {
-                return Err(bad(format!("Ricebox pack {}: table SHA-256 mismatch", p.name)));
+        let workers = std::thread::available_parallelism().map_or(1, usize::from)
+            .min(PACK_WORKERS).min(i.packs.len());
+        if workers <= 1 {
+            for (p, rows) in i.packs.iter().zip(entries) {
+                self.pack(&mut tree, p, rows)?;
             }
-            for (line, (at, aliases)) in rows.into_iter().enumerate() {
-                let first = aliases[0];
-                if at != end || aliases.iter().any(|f| (f.len, f.raw, f.size) != (first.len, first.raw, first.size)) {
-                    return Err(bad(format!("Ricebox pack {}: inconsistent ranges",p.name)));
+        } else {
+            // The complete name/parent check above makes destinations disjoint.
+            // Start the large packs first; one worker owns a pack for all its
+            // verification, decoding and creation. Join before admitting a root.
+            let mut jobs = i.packs.iter().zip(entries).collect::<Vec<_>>();
+            jobs.sort_by_key(|(p, ranges)| p.bytes +
+                ranges.values().map(|v| v[0].size).sum::<u64>());
+            let jobs = Mutex::new(jobs);
+            let failed = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                let mut threads = Vec::new();
+                for _ in 0..workers {
+                    threads.push(std::thread::Builder::new().spawn_scoped(scope, || {
+                        let mut tree = Tree::open(to)?;
+                        while !failed.load(Ordering::Relaxed) {
+                            let next = jobs.lock().map_err(|_| bad("Ricebox pack queue poisoned"))?.pop();
+                            let Some((p, rows)) = next else { break; };
+                            if let Err(e) = self.pack(&mut tree, p, rows) {
+                                failed.store(true, Ordering::Relaxed);
+                                return Err(e);
+                            }
+                        }
+                        Ok::<_, io::Error>(())
+                    })?);
                 }
-                end = end.checked_add(first.len).ok_or_else(|| bad("Ricebox pack range overflow"))?;
-                let bytes = b.get(at..end).ok_or_else(|| bad("Ricebox pack range is truncated"))?;
-                if &Sha256::digest(bytes)[..] != &table[line * LINE..(line + 1)* LINE] {
-                    return Err(bad(format!("Ricebox pack {}: range SHA-256 mismatch ({})", p.name, first.path)));
-                }
-                let decoded;
-                let raw: &[u8] = if first.raw { bytes } else {
-                    let mut out = Vec::new();
-                    Frames::new(bytes)?.take(first.size + 1).read_to_end(&mut out)?;
-                    decoded = out;
-                    &decoded
-                };
-                if raw.len() as u64 != first.size {
-                    return Err(bad(format!("Ricebox pack invalid decoded length: {}", first.path)));
-                }
-                // Do not infer hard-link identity from a deduplication range.
-                for f in aliases {
-                    let (dir, name) = place(&f.path)?;
-                    tree.hold(dir)?;
-                    tree.file(name, f.mode, f.size, &mut BufReader::new(raw))?;
-                }
-            }
-            if end != b.len() { return Err(bad(format!("Ricebox pack {}: trailing bytes", p.name))); }
+                for t in threads { t.join().map_err(|_| bad("Ricebox pack worker panicked"))??; }
+                Ok::<_, io::Error>(())
+            })?;
         }
         // Targets are guest paths, never consulted by the host projector.
         for l in &i.links {
@@ -197,6 +202,50 @@ impl Root {
             tree.hold(dir)?;
             tree.symlink(name, &l.target)?;
         }
+        Ok(())
+    }
+
+    fn pack(&self, tree: &mut Tree, p: &Pack, rows: Ranges<'_>) -> io::Result<()> {
+        let expected = p.name.strip_suffix(".pack").filter(|s| valid_sha(s)).ok_or_else(|| bad("Ricebox index invalid pack name"))?;
+        let b = whole(&self.package, &format!("site/webroot/packs/{}", p.name), MAX_PACK, Some(p.bytes))?;
+        let mut end = rows.len().checked_mul(LINE).ok_or_else(|| bad("Ricebox pack digest table overflow"))?;
+        let table = b.get(..end).ok_or_else(|| bad("Ricebox pack digest table is truncated"))?;
+        if hex(&Sha256::digest(table)) != expected {
+            return Err(bad(format!("Ricebox pack {}: table SHA-256 mismatch", p.name)));
+        }
+        let mut clones_possible = true;
+        for (line, (at, aliases)) in rows.into_iter().enumerate() {
+            let first = aliases[0];
+            if at != end || aliases.iter().any(|f| (f.len, f.raw, f.size) != (first.len, first.raw, first.size)) {
+                return Err(bad(format!("Ricebox pack {}: inconsistent ranges",p.name)));
+            }
+            end = end.checked_add(first.len).ok_or_else(|| bad("Ricebox pack range overflow"))?;
+            let bytes = b.get(at..end).ok_or_else(|| bad("Ricebox pack range is truncated"))?;
+            if &Sha256::digest(bytes)[..] != &table[line * LINE..(line + 1)* LINE] {
+                return Err(bad(format!("Ricebox pack {}: range SHA-256 mismatch ({})", p.name, first.path)));
+            }
+            let decoded;
+            let raw: &[u8] = if first.raw { bytes } else {
+                let mut out = Vec::with_capacity(first.size as usize + 1);
+                Frames::buffered(bytes)?.take(first.size + 1).read_to_end(&mut out)?;
+                decoded = out;
+                &decoded
+            };
+            if raw.len() as u64 != first.size {
+                return Err(bad(format!("Ricebox pack invalid decoded length: {}", first.path)));
+            }
+            for (which, f) in aliases.into_iter().enumerate() {
+                let (dir, name) = place(&f.path)?;
+                tree.hold(dir)?;
+                let cloned = if clones_possible && which > 0 && f.size >= CLONE_MIN {
+                    let result = tree.reflink(&first.path[1..], name, f.mode)?;
+                    clones_possible = result;
+                    result
+                } else { false };
+                if !cloned { tree.file(name, f.mode, f.size, &mut BufReader::new(raw))?; }
+            }
+        }
+        if end != b.len() { return Err(bad(format!("Ricebox pack {}: trailing bytes", p.name))); }
         Ok(())
     }
 }

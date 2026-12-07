@@ -48,20 +48,26 @@ pub fn digest_of(file: impl Read) -> io::Result<(String, u64)> {
     Hashed::new(file).finish()
 }
 
-type Decoder<R> = ruzstd::decoding::StreamingDecoder<io::BufReader<R>, ruzstd::decoding::FrameDecoder>;
+type Decoder<R> = ruzstd::decoding::StreamingDecoder<R, ruzstd::decoding::FrameDecoder>;
 
 /// Every frame of a zstd stream, one after another.
-pub(crate) struct Frames<R: Read> {
+pub(crate) struct Frames<R: io::BufRead> {
     inner: Option<Decoder<R>>,
 }
 
-impl<R: Read> Frames<R> {
-    pub(crate) fn new(source: R) -> io::Result<Frames<R>> {
-        Ok(Frames { inner: Some(Decoder::new(io::BufReader::with_capacity(1 << 20, source)).map_err(bad)?) })
+impl<R: Read> Frames<io::BufReader<R>> {
+    pub(crate) fn new(source: R) -> io::Result<Self> {
+        Self::buffered(io::BufReader::with_capacity(1 << 20, source))
     }
 }
 
-impl<R: Read> Read for Frames<R> {
+impl<R: io::BufRead> Frames<R> {
+    pub(crate) fn buffered(source: R) -> io::Result<Self> {
+        Ok(Frames { inner: Some(Decoder::new(source).map_err(bad)?) })
+    }
+}
+
+impl<R: io::BufRead> Read for Frames<R> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         loop {
             let Some(d) = self.inner.as_mut() else { return Ok(0) };
