@@ -16,12 +16,17 @@ import {t, tn} from '../text/i18n.ts';
 /** `open`: repos a Prompt has open in this page (the app knows its own); `fresh`: every figure measured now, not as
  *  last measured (what a page draws at once, then asks for afresh when `kept` says it may be older than now). */
 export async function readSpace(open: string[] = [], fresh = false): Promise<Space> {
-  const s = await core<Space>('space', {fresh});
+  // Desktop's core combines native and page owners. In a browser use the intrinsic storage
+  // decision first: signing in (or fixing an unsendable file) is still necessary after a
+  // Prompt stops. free() separately checks the current owners at the actual mutation.
+  const s = await core<Space>('space', isNative ? {fresh, open} : {fresh});
   if (isNative) return s;
-  // In a browser the core holds the repos; the host is the origin's storage, as the browser estimates it. A repo the
-  // core would let go is kept while a Prompt here has it open; one it keeps already says its own reason (no Remote
-  // to free it to), not the Prompt.
-  const items: Item[] = s.items.map((i) => (open.includes(i.what) && i.id.startsWith('repo:') && i.room !== 'Keep' ? {...i, room: 'Keep', why: t('Locked by an active Prompt')} : i));
+  // The page knows which repos its Prompts use. A hold covers the repo, its tool output,
+  // environment and caches, never unrelated rows sharing its display name.
+  const held = new Set(open);
+  const items: Item[] = s.items.map(i =>
+    i.room !== 'Keep' && held.has(i.what) && /^(repo|derived|env|cache):/.test(i.id)
+      ? {...i, room: 'Keep', why: t('Locked by an active Prompt')} : i);
   // What why keeps of itself for the Prompt (its index, the translator, the hot programs): the why every Prompt runs on,
   // so it is kept, not freed (issue #46), here and in Free all alike; the app keeps its own the same (why/device/storage/).
   // Read from why's own module only when asked: the Prompt's machine is no part of a page that only lists what is kept.
@@ -46,8 +51,8 @@ export async function readSpace(open: string[] = [], fresh = false): Promise<Spa
  * 空ける a repo turned off on the Remote: nothing can be sent to it now, so
  * the copy here goes only when it holds nothing the Remote lacks.
  */
-export async function freeOff(name: string): Promise<void> {
-  const r = await core<Freed>('free', {ids: [`repo:${name}`]});
+export async function freeOff(name: string, held: () => string[] = () => []): Promise<void> {
+  const r = await core<Freed>('free', {ids: [`repo:${name}`], open: held()});
   if (r.kept.length) throw new Error(r.kept[0][1]);
   store.changedOutside(name, 'space');
   await look();
@@ -61,9 +66,9 @@ export async function freeOff(name: string): Promise<void> {
  * caller's to stop first (a browser's core does not know them). Home's settings are agreed no more from here on
  * (lifecycle.ts holdHome): the caller lifts that (releaseHome) once it stays signed in, or signing out does.
  */
-export async function takeOff(): Promise<[string, string][]> {
+export async function takeOff(held: () => string[] = () => []): Promise<[string, string][]> {
   const repos = await store.names();
-  const freed = repos.length ? await free(repos.map((r) => `repo:${r}`)) : null;
+  const freed = repos.length ? await free(repos.map((r) => `repo:${r}`), held) : null;
   const kept = (freed?.kept ?? []).map(([id, why]): [string, string] => [id.replace(/^repo:/, ''), why]);
   await holdHome();
   for (const key of HOME_KEYS) {
@@ -75,10 +80,10 @@ export async function takeOff(): Promise<[string, string][]> {
 }
 
 /** 空ける these; each repo is sent first and goes only once the Remote has all of it. */
-export async function free(ids: string[]): Promise<Freed> {
+export async function free(ids: string[], held: () => string[] = () => []): Promise<Freed> {
   await flush();
   // why is never among them (readSpace keeps it); asked for all the same, it stays.
-  const result = await core<Freed>('free', {ids: ids.filter((id) => id !== 'why')});
+  const result = await core<Freed>('free', {ids: ids.filter((id) => id !== 'why'), open: held()});
   // Whatever went is no longer here for Forge, File and Home either.
   for (const id of result.removed) if (id.startsWith('repo:')) store.changedOutside(id.slice(5), 'space');
   await look();

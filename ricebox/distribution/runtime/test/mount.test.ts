@@ -3,7 +3,7 @@ import {createHash, randomBytes} from 'node:crypto';
 import {test} from 'node:test';
 import {readFileSync} from 'node:fs';
 import {constants, zstdCompressSync, zstdDecompressSync} from 'node:zlib';
-import {Vfs, mountTarget, provide} from '../../../sods/runtime/linux.ts';
+import {Vfs, mountTarget, provide} from '../../../tslinux/index.ts';
 import {loadTranslator} from '../../../sods/runtime/translate.ts';
 import {mountPack} from '../../format/mount.ts';
 import {checkPacks, packOf} from '../../format/pack.ts';

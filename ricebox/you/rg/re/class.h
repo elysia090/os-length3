@@ -80,6 +80,25 @@ static void cls_fold(struct cls *k) {
   cls_norm(k);
 }
 
+/* Byte mode folds only ASCII. Ranges are otherwise left alone. */
+static void cls_fold_ascii(struct cls *k) {
+  u32 n = k->n;
+  for (u32 i = 0; i < n; i++) {
+    u32 lo = k->r[2 * i], hi = k->r[2 * i + 1];
+    if (lo <= 'Z' && hi >= 'A')
+      cls_add(k, (lo < 'A' ? 'A' : lo) + 32, (hi > 'Z' ? 'Z' : hi) + 32);
+    if (lo <= 'z' && hi >= 'a')
+      cls_add(k, (lo < 'a' ? 'a' : lo) - 32, (hi > 'z' ? 'z' : hi) - 32);
+  }
+  cls_norm(k);
+}
+
+static struct frag cls_frag_bytes(const struct cls *k) {
+  u64 b[4] = {0};
+  for (u32 i = 0; i < k->n; i++) bits_add(b, k->r[2 * i], k->r[2 * i + 1]);
+  return one(S_SET, 0, set_of(b));
+}
+
 /* ---- A class as bytes: its characters spelled in UTF-8, each range as sequences of byte ranges (split until each
  * piece is the same length and each of its bytes a range of its own), put in a trie; then, from the leaves up, like
  * branches made one, and a branch's bytes that go the same way made one set. Node 0 is the leaf, 1 the root. */

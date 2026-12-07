@@ -105,7 +105,7 @@ import {ActivationMirror, type MirrorPut} from './activation-mirror.ts';
 import {WorkerLifetime} from './worker-lifetime.ts';
 import {canRunApart, rangeNow} from '../../sods/runtime/host.ts';
 import {ExecCommitError, Mirror, RemoteKernel, Vfs, keeper, linux, preparedLinux, PreparedLinuxError, provide, said, warmThreads, validConsoleWindow, captureExecutableSource,
-  type Console, type File, type Image, type SourceBoundExecutable, type Kept, type Kernel, type Pumped, type RetirableReading, type Said} from '../../sods/runtime/linux.ts';
+  type Console, type File, type Image, type SourceBoundExecutable, type Kept, type Kernel, type Pumped, type RetirableReading, type Said} from '../../tslinux/index.ts';
 import {loadTranslator, type Segment, type Translate} from '../../sods/runtime/translate.ts';
 import {type Given, type Packed} from '../format/mount.ts';
 import {prepareTree, type PreparedTree} from './prepared-tree.ts';

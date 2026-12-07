@@ -12,18 +12,20 @@
 //! The box's process is the first of its pid namespace: every process in it ends with it (the kernel's), and it ends
 //! with muk, which ends with this process (its parent's end is its own: PDEATHSIG).
 //!
-//! Called by a process with one thread, which waits for any child of its own while the box runs.
+//! Called by a process with one thread, which waits for its named guest and terminal holder.
 
-// Unsafe is left only where the OS is called and no safe call says it: a signal's handler set, a child told to end
-// with its parent and given a descriptor before it execs, a signal sent, waitpid for any child. Each block one call.
+// Unsafe is confined to Linux descriptor and signal boundaries.
 #![allow(unsafe_code)]
 
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+mod children;
+use children::{Peer, Signals};
 
 use crate::bundle::{self, Bind, Lent, Run, Told};
 use crate::prompt_shell::{self, Shell};
@@ -118,46 +120,17 @@ fn resolver_inside(root: &Path) -> Option<String> {
     m.is_file().then(|| "/etc/resolv.conf".to_string())
 }
 
-/// The last signal sent to this process while it waits on a box (0: none).
-static SIGNALLED: AtomicI32 = AtomicI32::new(0);
-extern "C" fn signalled(sig: libc::c_int) {
-    SIGNALLED.store(sig, Ordering::SeqCst);
-}
-/// A child ended: nothing to note, the wait it interrupts looks again.
-extern "C" fn woken(_: libc::c_int) {}
+enum Console { Terminal(OwnedFd), Ended(i32) }
 
-/// `sig` handled by `handler`, a wait it comes in the middle of interrupted (no SA_RESTART); what handled it before.
-fn handle(sig: libc::c_int, handler: libc::sighandler_t) -> libc::sigaction {
-    // SAFETY: a sigaction of zeroes is one (no flags, no mask, the default action).
-    let mut new: libc::sigaction = unsafe { std::mem::zeroed() };
-    new.sa_sigaction = handler;
-    // SAFETY: as above.
-    let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
-    // SAFETY: both point at live structs; the handlers only store to an atomic, or do nothing.
-    unsafe { libc::sigaction(sig, &new, &mut old) };
-    old
-}
-
-/// A child that ends when this process does, whatever ends it.
-fn ends_with_me(c: &mut Command) -> &mut Command {
-    // SAFETY: between fork and exec, one call that allocates nothing.
-    unsafe { c.pre_exec(|| { if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 { Err(io::Error::last_os_error()) } else { Ok(()) } }) }
-}
-
-/// A wait status as a shell says it: the exit code, or 128 and the signal that ended it.
-fn code_of(status: libc::c_int) -> i32 {
-    if libc::WIFEXITED(status) { libc::WEXITSTATUS(status) } else { 128 + libc::WTERMSIG(status) }
-}
-
-/// The terminal muk made for the box: its other end, sent over `listener` (one descriptor, and muk closes its own).
-/// None where muk ended without sending it (it says why itself).
-fn terminal_from(listener: &std::os::unix::net::UnixListener, muk: &mut Child) -> io::Result<Option<OwnedFd>> {
+/// Wait for the console handoff without losing a concurrent owner stop or an already-ended guest.
+fn terminal_from(listener: &std::os::unix::net::UnixListener, guest: &mut Peer, signals: &Signals) -> io::Result<Console> {
     use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags};
-    // muk ending interrupts the wait (SIGCHLD, handled for that): no time is waited out, nothing is asked twice.
+    listener.set_nonblocking(true)?;
     let stream = loop {
+        if let Some(status) = signals.readable(listener.as_raw_fd(), guest)? { return Ok(Console::Ended(status)); }
         match rustix::net::accept(listener) {
             Ok(s) => break s,
-            Err(rustix::io::Errno::INTR) => if muk.try_wait()?.is_some() { return Ok(None); },
+            Err(rustix::io::Errno::INTR | rustix::io::Errno::AGAIN) => continue,
             Err(e) => return Err(e.into()),
         }
     };
@@ -165,16 +138,17 @@ fn terminal_from(listener: &std::os::unix::net::UnixListener, muk: &mut Child) -
     let mut control = RecvAncillaryBuffer::new(&mut space);
     let mut name = [0u8; 64];
     loop {
-        match rustix::net::recvmsg(&stream, &mut [io::IoSliceMut::new(&mut name)], &mut control, RecvFlags::CMSG_CLOEXEC) {
-            Err(rustix::io::Errno::INTR) => continue,
+        if let Some(status) = signals.readable(stream.as_raw_fd(), guest)? { return Ok(Console::Ended(status)); }
+        match rustix::net::recvmsg(&stream, &mut [io::IoSliceMut::new(&mut name)], &mut control, RecvFlags::CMSG_CLOEXEC | RecvFlags::DONTWAIT) {
+            Err(rustix::io::Errno::INTR | rustix::io::Errno::AGAIN) => continue,
             Err(e) => return Err(e.into()),
             Ok(_) => break,
         }
     }
     for m in control.drain() {
-        if let RecvAncillaryMessage::ScmRights(fds) = m { if let Some(fd) = fds.into_iter().next() { return Ok(Some(fd)); } }
+        if let RecvAncillaryMessage::ScmRights(fds) = m { if let Some(fd) = fds.into_iter().next() { return Ok(Console::Terminal(fd)); } }
     }
-    Ok(None)
+    Err(io::Error::new(io::ErrorKind::InvalidData, "console handoff contained no terminal descriptor"))
 }
 
 /// A file or a directory that goes when this does.
@@ -196,49 +170,12 @@ fn in_box(muk: u32) -> Vec<u32> {
         .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok()).filter(|&pid| ns(pid) == Some(its)).collect()
 }
 
-/// Wait for the box `muk` runs to end; its exit code. `holding`: what holds its terminal's other end, which ends
-/// when the box does, and whose end otherwise (the person's terminal gone) ends the box. A signal sent to this
-/// process meanwhile: for a shell an interrupt is passed to what runs in the box, as a terminal sends it; anything
-/// else, and any for a command, ends the box.
-fn wait(muk: &mut Child, mut holding: Option<&mut Child>, shell: bool) -> i32 {
-    let (box_, holder) = (muk.id() as libc::pid_t, holding.as_ref().map_or(0, |h| h.id() as libc::pid_t));
-    let mut code = None;
-    let mut signal = 0;
-    let mut holder_gone = false;
-    // SAFETY: a signal sent to a child of this process, by its number.
-    let end = |pid: libc::pid_t| { unsafe { libc::kill(pid, libc::SIGKILL) }; };
-    loop {
-        let mut status = 0;
-        // SAFETY: waits for a child of this process; the status is a live int.
-        let pid = unsafe { libc::waitpid(-1, &mut status, 0) };
-        if pid == box_ {
-            code = Some(code_of(status));
-            // (the terminal's other end closes with the box: what holds it ends itself, having shown what was left)
-            if holder == 0 || holder_gone { break; }
-        } else if pid == holder && holder != 0 {
-            if code.is_some() { break; }
-            // It ends by itself, with nothing wrong, when the terminal's box end is closed: the box has ended (muk
-            // is about to say how), and is waited for. Ended otherwise (the person's terminal gone, a signal), so
-            // is the box.
-            holder_gone = true;
-            if code_of(status) != 0 { end(box_); if signal == 0 { signal = (code_of(status) - 128).max(1); } }
-        } else if pid < 0 {
-            if io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) { break; }
-            match SIGNALLED.swap(0, Ordering::SeqCst) {
-                0 => {}
-                // At a terminal of its own an interrupt is typed there; with none, it is sent to what runs in the box.
-                libc::SIGINT if shell => {
-                    // SAFETY: a signal sent to a process by its number, one of the box's own.
-                    if holder == 0 { for pid in in_box(muk.id()) { unsafe { libc::kill(pid as libc::pid_t, libc::SIGINT) }; } }
-                }
-                sig => { signal = sig; end(box_); }
-            }
-        }
+/// A pipe-mode shell's interrupt reaches the running guest commands; a terminal sends its own key.
+fn interrupt_guest(muk: u32) {
+    for pid in in_box(muk) {
+        // SAFETY: signal a PID enumerated from the box's own PID namespace.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGINT); }
     }
-    // (both are waited for: nothing of them is left behind)
-    let _ = muk.try_wait();
-    if let Some(h) = holding.as_mut() { let _ = h.try_wait(); }
-    if signal > 0 { 128 + signal } else { code.unwrap_or(1) }
 }
 
 /// A directory only its owner enters.
@@ -285,13 +222,11 @@ pub fn run(a: &Asked) -> io::Result<i32> {
     let at = a.dir.to_string_lossy().into_owned();
 
     // From here a signal to this process is the box's to hear of: kept until the box has ended.
-    SIGNALLED.store(0, Ordering::SeqCst);
-    let before: Vec<(libc::c_int, libc::sigaction)> = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGCHLD].into_iter()
-        .map(|s| (s, handle(s, if s == libc::SIGCHLD { woken as *const () as libc::sighandler_t } else { signalled as *const () as libc::sighandler_t }))).collect();
+    let signals = Signals::new()?;
     let ended = (|| -> io::Result<i32> {
         if !terminal {
-            let mut child = ends_with_me(Command::new(&muk).args(made.words(&at, None, a.id))).spawn().map_err(said(muk.display()))?;
-            return Ok(wait(&mut child, None, a.cmd.is_empty()));
+            let mut child = signals.spawn(Command::new(&muk).args(made.words(&at, None, a.id)), libc::SIGKILL).map_err(said(muk.display()))?;
+            return signals.wait(&mut child, None, a.cmd.is_empty(), interrupt_guest);
         }
         // A terminal of the box's own: muk makes it and sends its other end here, and `prompt attach` holds it.
         let socket = a.dir.join("console");
@@ -299,8 +234,10 @@ pub fn run(a: &Asked) -> io::Result<i32> {
         let _ = std::fs::remove_file(&socket);
         let listener = std::os::unix::net::UnixListener::bind(&socket)?;
         let _unnamed = Gone(socket.clone());
-        let mut child = ends_with_me(Command::new(&muk).args(made.words(&at, Some(&socket.to_string_lossy()), a.id))).spawn().map_err(said(muk.display()))?;
-        let Some(terminal) = terminal_from(&listener, &mut child)? else { return Ok(wait(&mut child, None, true)); };
+        let mut child = signals.spawn(Command::new(&muk).args(made.words(&at, Some(&socket.to_string_lossy()), a.id)), libc::SIGKILL).map_err(said(muk.display()))?;
+        let terminal = match terminal_from(&listener, &mut child, &signals)? {
+            Console::Terminal(fd) => fd, Console::Ended(code) => return Ok(code),
+        };
         let fd = terminal.as_raw_fd();
         let holder = attach()?;
         let mut held = Command::new(&holder);
@@ -311,15 +248,10 @@ pub fn run(a: &Asked) -> io::Result<i32> {
             else if libc::dup2(fd, 3) < 0 { return Err(io::Error::last_os_error()); }
             Ok(())
         }) };
-        let mut holding = match ends_with_me(&mut held).spawn() {
-            Ok(h) => h,
-            Err(e) => { let _ = child.kill(); let _ = child.wait(); return Err(said(holder.display())(e)); }
-        };
+        let mut holding = signals.spawn(&mut held, libc::SIGTERM).map_err(said(holder.display()))?;
         drop(terminal);
-        Ok(wait(&mut child, Some(&mut holding), true))
+        signals.wait(&mut child, Some(&mut holding), true, interrupt_guest)
     })();
-    // SAFETY: each is the action that was there before, read by sigaction above.
-    for (s, was) in &before { unsafe { libc::sigaction(*s, was, std::ptr::null_mut()) }; }
     drop(gone);
     ended
 }

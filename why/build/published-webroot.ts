@@ -68,9 +68,9 @@ export async function pinnedBrowserRoot(directory: string, expected: string) {
 
 // Resolve through any existing ancestor before Vite clears its output;
 // an explicit source must never be that output or be located inside it.
-const physical = (path: string): string => lstatSync(path, {throwIfNoEntry: false})
+export const physical = (path: string): string => lstatSync(path, {throwIfNoEntry: false})
   ? realpathSync(path) : join(physical(dirname(path)), relative(dirname(path), path));
-const contains = (parent: string, path: string): boolean => {
+export const contains = (parent: string, path: string): boolean => {
   const rel = relative(parent, path);
   return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep);
 };

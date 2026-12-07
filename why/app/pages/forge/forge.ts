@@ -112,7 +112,7 @@ const TERM = 'term', AGENT = 'agent', BESIDE = '\0beside';
 
 /** A repo's desk, and the files lying on it. */
 interface Twin { path: string; file: DeskFile; closing: Promise<boolean> | null }
-interface Laid { desk: Desk; files: Map<string, DeskFile>; beside: Twin | null }
+interface Laid { desk: Desk; files: Map<string, DeskFile>; beside: Twin | null; removals: Map<string, number> }
 interface PaperReturn {
   editor: HTMLTextAreaElement;
   value: string;
@@ -268,8 +268,6 @@ class Forge {
     // A file gone (put back, removed from File, a folder of it removed): its box goes from the desk. Moved (its path,
     // or a folder over it, gone `to` another: one move, said so by the store), its box is the file where it went,
     // where the box lay. Nothing is guessed from a removal and a file made near it in time: those are two things.
-    let going: {repo: string; path: string; timer: number} | null = null;
-    const gone = () => { if (!going) return; clearTimeout(going.timer); this.shut(going.repo, going.path); going = null; };
     this.offChange = onChange((c) => {
       const d = this.desks.get(c.repo);
       if (!d) return;
@@ -278,14 +276,11 @@ class Forge {
         if (c.to !== undefined) { for (const path of under) this.moved(c.repo, path, c.to + path.slice(c.path.length)); return; }
         // Its own path alone gone: its box waits a moment for the same path written again (a file replaced whole by
         // being removed and made, as a program in the Prompt may save it), then goes. Never taken to another path.
-        if (under.length === 1 && under[0] === c.path) {
-          gone();
-          going = {repo: c.repo, path: c.path, timer: window.setTimeout(gone, 600)};
-        } else for (const path of under) this.shut(c.repo, path);
-      } else if ((c.what === 'file' || c.what === 'unread') && going && going.repo === c.repo && going.path === c.path) {
+        if (under.length === 1 && under[0] === c.path) this.waitForReplacement(d, c.path);
+        else for (const path of under) this.shut(c.repo, path);
+      } else if (c.what === 'file' || c.what === 'unread') {
         // Written again where it was: it never went; its box stays.
-        clearTimeout(going.timer);
-        going = null;
+        this.cancelRemoval(d, c.path);
       }
     });
     // Shift+N makes a new file, as a new post is begun on X: where nothing is being written (the keyboard on the desk,
@@ -355,11 +350,18 @@ class Forge {
     this.switcher.drop();
     this.offChange();
     this.offKeys();
-    for (const d of this.desks.values()) {
-      d.beside?.file.drop();
-      for (const f of d.files.values()) f.drop();
-      d.desk.drop();
+    for (const d of this.desks.values()) this.dropDesk(d);
+  }
+
+  private dropDesk(d: Laid) {
+    for (const timer of d.removals.values()) clearTimeout(timer);
+    d.removals.clear();
+    d.beside?.file.drop();
+    for (const f of d.files.values()) {
+      if (this.lastFound === f) this.lastFound = null;
+      f.drop();
     }
+    d.desk.drop();
   }
 
   /**
@@ -414,12 +416,13 @@ class Forge {
     if (!d) return null;
     const there = d.files.get(to);
     if (there) return there;
-    if (!d.files.has(from)) return null;
+    const old = d.files.get(from);
+    if (!old) return null;
+    this.cancelRemoval(d, from);
     if (d.beside?.path === from) this.forgetBeside(d);
     const f = this.layFile(repo, d, to, {instead: from});
-    const old = d.files.get(from);
     if (this.lastFound === old) this.lastFound = null;
-    old?.drop();
+    old.drop();
     d.files.delete(from);
     return f;
   }
@@ -644,7 +647,7 @@ class Forge {
         desk.focusHeld();
         return true;
       });
-      d = {desk, files, beside: null};
+      d = {desk, files, beside: null, removals: new Map()};
       this.desks.set(repo, d);
       // Written in a box: where the person left off (Home says the line) is where its caret is.
       desk.element.addEventListener('input', (e) => {
@@ -737,10 +740,30 @@ class Forge {
     }
   }
 
+  /** Each paper waits only for its own path. The desk is still the same if its repo is renamed meanwhile. */
+  private waitForReplacement(d: Laid, path: string) {
+    if (d.removals.has(path)) return;
+    const timer = window.setTimeout(() => {
+      if (d.removals.get(path) !== timer) return;
+      const repo = d.desk.element.dataset.repo!;
+      if (this.desks.get(repo) !== d) { d.removals.delete(path); return; }
+      this.shut(repo, path, this.now.repo === repo && this.visible() && this.placeInHand === 'Forge' && !this.promptOpen);
+    }, 600);
+    d.removals.set(path, timer);
+  }
+
+  private cancelRemoval(d: Laid, path: string) {
+    const timer = d.removals.get(path);
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    d.removals.delete(path);
+  }
+
   /** A file's box taken off the desk (its close, or the file gone); the Prompt's stays. */
   private shut(repo: string, key: string, focus = true) {
     const d = this.desks.get(repo);
     if (!d) return;
+    this.cancelRemoval(d, key);
     if (d.beside?.path === key) this.forgetBeside(d);
     const file = d.files.get(key);
     if (this.lastFound === file) this.lastFound = null;
@@ -890,13 +913,7 @@ class Forge {
   private choose(all: string[], place: ForgePlace | null) {
     const {ctx} = this;
     for (const name of [...this.desks.keys()]) if (!all.includes(name)) {
-      const gone = this.desks.get(name)!;
-      gone.beside?.file.drop();
-      for (const f of gone.files.values()) {
-        if (this.lastFound === f) this.lastFound = null;
-        f.drop();
-      }
-      gone.desk.drop();
+      this.dropDesk(this.desks.get(name)!);
       this.desks.delete(name);
       if (this.now.repo === name) this.now.repo = null;
     }

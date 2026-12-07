@@ -12,7 +12,7 @@ function closure(entry: string): string[] {
   const files = new Set<string>();
   function visit(path: string): void {
     if (files.has(path)) return;
-    if (!/^(?:distribution\/(?:format|runtime)|sods\/runtime|everyday\/src)(?:\/[a-z0-9-]+)*\/[a-z0-9.-]+\.js$/.test(path)) {
+    if (!/^(?:distribution\/(?:format|runtime)|sods\/runtime|tslinux|everyday\/src)(?:\/[a-z0-9-]+)*\/[a-z0-9.-]+\.js$/.test(path)) {
       throw new Error(`ricebox: unexpected browser module ${path}`);
     }
     files.add(path);

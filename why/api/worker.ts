@@ -6,7 +6,8 @@
 //
 // Page → worker: {init: {env, tab}} first, then {id, name, args}, or {id, env} to change the environment,
 // or {batch: [{id, name, args}…]}: what the page asked in one go, made one after another under one turn of the
-// lock (one look at what is kept), and answered in one message.
+// lock (one look at what is kept), and answered in one message. A call or batch may carry refresh:true
+// after the page hears that another tab kept changes. The next call checks the durable generation.
 // Worker → page: {id, ok} or {id, error, status?, detail?} (why/api/mod.rs answer), in the order asked; for a
 // batch, {batch: [answer…]} in its order. A change kept is said on BroadcastChannel('why-core') as
 // {changed: true, from: tab, paths}: each file's path.
@@ -20,6 +21,7 @@ import coreWasm from 'virtual:why-core.wasm?url';
 import {Core, type Answer, type Send} from './abi.ts';
 import {captureRepoView, type CapturedRepoView, type RepoViewRevision} from './repo-capture.ts';
 import {MemoryFS, WASI, type Changes, type Entry} from './wasi.ts';
+import {completed, forget, recordFor, recorded, validJournal} from './prompt-receipts.ts';
 import {asked, finished, whole, commit as commitDisk} from './indexeddb.ts';
 import {carryLegacyVolume} from './legacy-carry.ts';
 import {ASKED, DATA, GENERATION, META, NAME, NODES, READ, TOO_BIG, VERSION, stand} from './kept.ts';
@@ -50,7 +52,7 @@ channel.onmessage = (e: MessageEvent<{from?: string}>) => { if (e.data?.from !==
  * they need no turn and no look at what is kept, so a page reading a repo is not a lock and a transaction a
  * file. One that wrote after all is kept as any other.
  */
-const READS = new Set(['repo_list', 'repo_names', 'repo_tree', 'repo_read', 'repo_bytes', 'state_get', 'remote_status']);
+const READS = new Set(['repo_list', 'repo_names', 'repo_tree', 'repo_kind', 'repo_read', 'repo_bytes', 'state_get', 'remote_status']);
 
 // ---- the network: synchronously, as the core waits for its answer (a worker may) ----
 
@@ -128,7 +130,9 @@ function open(): Promise<IDBDatabase | null> {
       () => channel.postMessage({changed: true, from: tab})).catch((e) => console.warn('why: what an earlier build kept was not carried over', e));
     return db;
   }).catch((e) => {
-    // A browser that keeps nothing (a private window may refuse): the files last as long as this worker.
+    // A temporary refusal is not a durable store. Retry on the next call, unless
+    // this Worker has since accepted a session-only mutation (see writeBack).
+    database = undefined;
     console.warn('why: IndexedDB is not available; nothing is kept past this tab', e);
     return null;
   });
@@ -175,8 +179,8 @@ async function readAll(db: IDBDatabase): Promise<{entries: Entry[]; generation: 
  */
 let keeping: Promise<void> = Promise.resolve();
 
-async function keep(db: IDBDatabase, changes: Changes, g: number) {
-  const done = commitDisk(db, volume, changes, g - 1);
+async function keep(db: IDBDatabase, changes: Changes, g: number, receipt?: {key: IDBValidKey; value: Answer}) {
+  const done = commitDisk(db, volume, changes, g - 1, receipt);
   keeping = done.then(() => {}, () => {});
   await done;
 }
@@ -345,12 +349,12 @@ async function run(name: string, args: unknown): Promise<Answer> {
 }
 
 /** Keep what the last call changed, and tell the other tabs each path; under the lock. */
-async function persist(db: IDBDatabase | null, answer: Answer): Promise<Answer> {
-  if (!fs.dirty) return answer;
+async function persist(db: IDBDatabase | null, answer: Answer, key?: string[]): Promise<Answer> {
+  if (!fs.dirty && !key) return answer;
   try {
     const changes = fs.flush();
     if (!db) { volatileGeneration++; return answer; }
-    await keep(db, changes, seen + 1);
+    await keep(db, changes, seen + 1, key ? {key, value: answer} : undefined);
     seen++;
     channel.postMessage({changed: true, from: tab, paths: [...changes.put.map((e) => e.path), ...changes.removed]});
   } catch (e) {
@@ -359,6 +363,33 @@ async function persist(db: IDBDatabase | null, answer: Answer): Promise<Answer> 
     return {error: `the browser did not keep the change: ${said(e)}`};
   }
   return answer;
+}
+
+/** Do not acknowledge a recoverable Home or Prompt write on temporary memory alone. */
+async function writeBack(db: IDBDatabase | null, name: string, args: unknown): Promise<Answer> {
+  if (name === 'prompt_write_status' || name === 'prompt_write_forget') {
+    const a = args as {journal?: string; repo?: string} | undefined;
+    if (!db || !validJournal(a?.journal)) return {error: 'Cannot read the Prompt recovery receipt'};
+    if (name === 'prompt_write_forget') { await forget(db, META, a.journal); return {ok: null}; }
+    return {ok: typeof a.repo === 'string' ? await completed(db, META, a.journal, a.repo) : []};
+  }
+  const receipt = recordFor(name, args);
+  if (receipt) {
+    if (!db) return {error: 'The browser cannot save journaled Prompt changes without IndexedDB'};
+    if (receipt.replay) {
+      const prior = await recorded(db, META, receipt.key);
+      if (prior) return prior;
+    }
+  }
+  if (!db && name === 'state_set') return {error: 'The browser cannot save Home state without IndexedDB'};
+  if (!db && name === 'repo_replace_kind') return {error: 'The browser cannot save a Prompt replacement without IndexedDB'};
+  const answer = await run(name, args);
+  // No intermediate filesystem changes from a rejected staged replacement may become durable.
+  if ((receipt || name === 'repo_replace_kind') && 'error' in answer && fs.dirty) { seen = -1; return answer; }
+  // Other operations can still use a temporary filesystem. Do not suddenly
+  // restore over such a write if storage returns: that tab remains temporary.
+  if (!db && fs.dirty && !READS.has(name)) database = Promise.resolve(null);
+  return persist(db, answer, 'ok' in answer ? receipt?.key : undefined);
 }
 
 /** Under the lock: this tab's files as the last write (of any tab) left them. */
@@ -432,7 +463,7 @@ async function call(name: string, args: unknown): Promise<Answer> {
   return locked(async () => {
     const db = await current();
     await readInRepos(db, [{name, args}]);
-    return persist(db, await run(name, args));
+    return writeBack(db, name, args);
   });
 }
 
@@ -474,14 +505,14 @@ async function calls(list: {name: string; args: unknown}[]): Promise<Answer[]> {
       // A rejected disk commit invalidates the memory snapshot. Later calls in the same batch must reload too,
       // not continue writing from the rejected generation until the next message arrives.
       if (seen < 0) { db = await current(); await readInRepos(db, [c]); }
-      out.push(await persist(db, await run(c.name, c.args)));
+      out.push(await writeBack(db, c.name, c.args));
     }
     return out;
   });
 }
 
 interface Call { id: number; name: string; args?: unknown }
-interface Message { id?: number; init?: {env?: Record<string, string>; tab?: string; reader?: boolean}; env?: Record<string, string>; name?: string; args?: unknown; batch?: Call[]; repoCapture?: string; repoRevision?: unknown }
+interface Message { id?: number; init?: {env?: Record<string, string>; tab?: string; reader?: boolean}; env?: Record<string, string>; name?: string; args?: unknown; batch?: Call[]; repoCapture?: string; repoRevision?: unknown; refresh?: true }
 
 async function handle(m: Message) {
   if (m.init) {
@@ -497,6 +528,8 @@ async function handle(m: Message) {
     startLoader();
     return;
   }
+  // Within this port's turn, before even a warm read. The independent broadcast may still be in transit.
+  if (m.refresh === true && !reader) behind = true;
   if (m.batch) {
     const list = m.batch;
     try {

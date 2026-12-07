@@ -64,7 +64,7 @@ function applyChanges(tx: IDBTransaction, layout: Layout, changes: Changes, repl
  * opaque apart from path/kind/data/size, so filesystem-specific modes, links and times survive unchanged.
  * No database creation, owner lookup, automatic persistence, cache fallback or deletion of the volume occurs here.
  */
-export async function commit(db: IDBDatabase, layout: Layout, changes: Changes, expected: number): Promise<number> {
+export async function commit(db: IDBDatabase, layout: Layout, changes: Changes, expected: number, receipt?: {key: IDBValidKey; value: unknown}): Promise<number> {
   if (!Number.isSafeInteger(expected) || expected < 0 || expected === Number.MAX_SAFE_INTEGER) throw new RangeError('disk: invalid generation');
   const tx = db.transaction(volumeStores(layout), 'readwrite', {durability: 'strict'});
   return complete(tx, async () => {
@@ -72,6 +72,7 @@ export async function commit(db: IDBDatabase, layout: Layout, changes: Changes, 
     const current = await asked(meta.get(layout.generation));
     if ((current ?? 0) !== expected) throw new StaleVolume();
     applyChanges(tx, layout, changes);
+    if (receipt) meta.put(receipt.value, receipt.key);
     meta.put(expected + 1, layout.generation);
     return expected + 1;
   });

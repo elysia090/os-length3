@@ -197,6 +197,7 @@ test('a confirmed Runtime batch only removes reclaimable local copies and leaves
   const ask = here.getByRole('group', {name: /^Free /});
   await expect(ask).toContainText('2 items');
   await expect(ask).toContainText('Copies stay on Remote.');
+  const figure = await app.main.locator('.storage-hero').elementHandle();
   await app.answer(ask.getByRole('button', {name: 'Free space', exact: true}), ask);
   await expect(here.getByText('Settings and TODO')).toBeVisible();
   await expect(here.getByRole('button', {name: /^(left|right)$/})).toHaveCount(0);
@@ -204,6 +205,7 @@ test('a confirmed Runtime batch only removes reclaimable local copies and leaves
   await expect(app.main.getByRole('status').filter({hasText: 'Released'})).toContainText('2 items');
   await expect(here.getByRole('heading')).toBeFocused();
   await expect(here.getByRole('heading')).toBeInViewport({ratio: 1});
+  expect(await figure?.evaluate((node) => node.isConnected)).toBe(true);
 });
 
 test('a long inventory stays on its paper and restores the reading and the deed’s visible focus', async ({signedIn: app}) => {

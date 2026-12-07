@@ -5,6 +5,7 @@
 #pragma once
 #include "../../toolchain/word.h"
 #include "linux-abi.h"
+#include "oci-fields.h"
 
 /* ---- config.json, read where it is. */
 
@@ -179,6 +180,34 @@ static void skip_value(u32 depth) {
   }
 }
 static void skip(void) { skip_value(0); }
+/* Unknown OCI properties are only metadata. Known fields that reach a default case were not implemented,
+ * so do not silently drop them. Also refuse noncanonical aliases runc's Go JSON decoder would recognize.
+ * U+017F and U+212A are the only non-ASCII simple folds of ASCII letters. */
+static u32 field_lower(u32 c) { return c - 'A' <= 25u ? c + ('a' - 'A') : c; }
+static int field_alias(const char *field, const char *spelling) {
+  const u8 *p = (const u8 *)spelling;
+  for (; *field; field++) {
+    u32 c = *p++;
+    if (!c) return 0;
+    if (c == 0xc5 && *p == 0xbf) c = 's', p++;
+    else if (c == 0xe2 && p[0] == 0x84 && p[1] == 0xaa) c = 'k', p += 2;
+    if (field_lower(c) != field_lower((u8)*field)) return 0;
+  }
+  return !*p;
+}
+enum field_kind { UNKNOWN_FIELD, KNOWN_FIELD, ALIAS_FIELD };
+static enum field_kind oci_field(const char *fields, const char *k) {
+  while (*fields) {
+    if (same(fields, k)) return KNOWN_FIELD;
+    if (field_alias(fields, k)) return ALIAS_FIELD;
+    while (*fields++) {}
+  }
+  return UNKNOWN_FIELD;
+}
+static void extension(const char *scope, const char *k, const char *fields) {
+  if (oci_field(fields, k) != UNKNOWN_FIELD) undone(scope, k);
+  skip();
+}
 /* The next member's key of the object the reader is in, or 0 at its end; the next element of an array, or 0. */
 /* A member's key as it is asked about: its first eight bytes as one word (those past its end zero), its length,
  * and where it is. IS("name") is one comparison of words for a name of up to eight letters. */
@@ -296,7 +325,7 @@ static char *bare(const char *prefix, char *name) {
 }
 __attribute__((noreturn, cold)) static void no_name(const char *name) { fail("config.json: no such name: ", name); }
 
-static void process(void) {
+static void process(u8 **console_size) {
   char *k, *k2;
   OBJECT(k) {
     /* (each is handed to the program as a list that ends where it ends: given twice, the second ends where the
@@ -306,13 +335,7 @@ static void process(void) {
     else if (IS("cwd")) c.cwd = string();
     else if (IS("noNewPrivileges")) boolean(); /* (the floor: it gains none, said or not) */
     else if (IS("terminal")) c.terminal = (u8)boolean();
-    else if (IS("consoleSize")) {
-      OBJECT(k2) {
-        if (IS("height")) c.rows = (u16)natural(65535);
-        else if (IS("width")) c.columns = (u16)natural(65535);
-        else undone("process.consoleSize.", k2);
-      }
-    }
+    else if (IS("consoleSize")) *console_size = j, skip();
     else if (IS("user")) {
       OBJECT(k2) {
         if (IS("uid")) c.uid = (u32)natural(ID);
@@ -325,19 +348,21 @@ static void process(void) {
             c.groups[c.ngroups++] = (u32)natural(ID);
           }
         } else if (IS("username")) skip(); /* (another system's) */
-        else undone("process.user.", k2);
+        else extension("process.user.", k2, OCI_FIELDS_USER);
       }
     } else if (IS("capabilities")) {
       for (int i = 0; i < 5; i++) c.caps[i] = 0;
       OBJECT(k2) {
         int kind = WHICH(KINDS, k2, kl);
-        if (kind < 0) undone("process.capabilities.", k2);
-        c.caps[kind] = 0;
-        ARRAY {
-          char *whole = string(), *name = bare("CAP_", whole);
-          int cap = name ? SLOT(CAPS, name, sl) : -1;
-          if (cap < 0) no_name(whole);
-          c.caps[kind] |= 1ull << cap;
+        if (kind < 0) extension("process.capabilities.", k2, OCI_FIELDS_CAPABILITIES);
+        else {
+          c.caps[kind] = 0;
+          ARRAY {
+            char *whole = string(), *name = bare("CAP_", whole);
+            int cap = name ? SLOT(CAPS, name, sl) : -1;
+            if (cap < 0) no_name(whole);
+            c.caps[kind] |= 1ull << cap;
+          }
         }
       }
     } else if (IS("rlimits")) {
@@ -355,7 +380,7 @@ static void process(void) {
           }
           else if (IS("soft")) c.limits[c.nlimits].now = natural(~0ull);
           else if (IS("hard")) c.limits[c.nlimits].most = natural(~0ull);
-          else undone("process.rlimits.", k2);
+          else extension("process.rlimits.", k2, OCI_FIELDS_RLIMIT);
         }
         if (!typed) bad("process.rlimits: a limit does not say which it is");
         /* OCI: each resource limit's type occurs at most once, even if its values agree. */
@@ -363,7 +388,7 @@ static void process(void) {
           if (c.limits[i].what == c.limits[c.nlimits].what) bad("process.rlimits: one kind is there twice");
         c.nlimits++;
       }
-    } else undone("process.", k); /* (apparmorProfile, selinuxLabel, oomScoreAdj, scheduler, ioPriority: none is set) */
+    } else extension("process.", k, OCI_FIELDS_PROCESS);
   }
 }
 
@@ -406,7 +431,7 @@ static void options(struct mount *m) {
   *d = 0;
 }
 
-static void lines(struct line *into, u32 *n) {
+static void lines(struct line *into, u32 *n, const char *scope) {
   char *k;
   *n = 0;
   ARRAY {
@@ -416,7 +441,7 @@ static void lines(struct line *into, u32 *n) {
       if (IS("containerID")) into[*n].in = natural(ID);
       else if (IS("hostID")) into[*n].out = natural(ID);
       else if (IS("size")) into[*n].n = natural(ID + 1);
-      else undone("linux.uidMappings.", k);
+      else extension(scope, k, OCI_FIELDS_ID_MAPPING);
     }
     (*n)++;
   }
@@ -436,7 +461,7 @@ static void linux_(void) {
             char *name = string();
             if ((kind = WHICH(SPACES, name, sl)) < 0) fail("config.json: no such namespace is made here: ", name);
           } else if (IS("path")) path = string();
-          else undone("linux.namespaces.", k2);
+          else extension("linux.namespaces.", k2, OCI_FIELDS_NAMESPACE);
         }
         if (kind < 0) bad("a namespace has no type");
         if (seen & SPACE[kind]) bad("linux.namespaces: one kind is there twice");
@@ -448,17 +473,17 @@ static void linux_(void) {
           c.joined[c.njoined].flag = SPACE[kind], c.joined[c.njoined++].path = path;
         }
       }
-    } else if (IS("uidMappings")) lines(c.uids, &c.nuids);
-    else if (IS("gidMappings")) lines(c.gids, &c.ngids);
+    } else if (IS("uidMappings")) lines(c.uids, &c.nuids, "linux.uidMappings.");
+    else if (IS("gidMappings")) lines(c.gids, &c.ngids, "linux.gidMappings.");
     else if (IS("maskedPaths")) words(c.masked, &c.nmasked, PATHS);
     else if (IS("readonlyPaths")) words(c.readonly, &c.nreadonly, PATHS);
     else if (IS("resources")) {
       /* None asked for is none to set; devices all denied is what the floor is (no device but what muk made). */
       OBJECT(k2) {
-        if (!IS("devices")) undone("linux.resources.", k2); /* (no cgroup is made yet) */
-        ARRAY bad("linux.resources.devices: device rules are not enforced here");
+        if (IS("devices")) { ARRAY bad("linux.resources.devices: device rules are not enforced here"); }
+        else extension("linux.resources.", k2, OCI_FIELDS_RESOURCES);
       }
-    } else undone("linux.", k); /* (seccomp, cgroupsPath, sysctl, devices, rootfsPropagation: a box is not run without what it asks for) */
+    } else extension("linux.", k, OCI_FIELDS_LINUX);
   }
 }
 
@@ -544,6 +569,7 @@ static void own_dev(struct mount *m) {
 
 static void config(u64 ids_first, u64 ids_last) {
   char *k, *k2;
+  u8 *console_size = 0;
   int version = 0;
   c.umask = -1, c.dev = 1;
   OBJECT(k) {
@@ -556,12 +582,12 @@ static void config(u64 ids_first, u64 ids_last) {
       if (*p || (u64)(p - v) != sl) bad("ociVersion: supported versions are 1.0.x through 1.2.x");
       version = 1;
     } else if (IS("annotations")) { OBJECT(k2) (void)string(); }
-    else if (IS("process")) process();
+    else if (IS("process")) process(&console_size);
     else if (IS("root")) {
       OBJECT(k2) {
         if (IS("path")) c.root = string();
         else if (IS("readonly")) c.read_only = (u8)boolean();
-        else undone("root.", k2);
+        else extension("root.", k2, OCI_FIELDS_ROOT);
       }
     } else if (IS("hostname")) c.hostname = string();
     else if (IS("domainname")) c.domainname = string();
@@ -576,7 +602,7 @@ static void config(u64 ids_first, u64 ids_last) {
           else if (IS("type")) m->type = string();
           else if (IS("source")) m->from = string();
           else if (IS("options")) options(m);
-          else undone("mounts.", k2); /* (uidMappings, gidMappings: a mount is not given other owners) */
+          else extension("mounts.", k2, OCI_FIELDS_MOUNT);
         }
         if (!m->to || m->to[0] != '/') bad("a mount's destination is not a path from the root");
         if (m->type && same(m->type, "bind")) m->flags |= MS_BIND;
@@ -600,13 +626,29 @@ static void config(u64 ids_first, u64 ids_last) {
         if (same(m->to, "/dev") && m->flags & MS_BIND) c.dev = 0;
       }
     } else if (IS("linux")) linux_();
-    else if (IS("hooks")) { /* (a kind with none in it asks for nothing) */
-      OBJECT(k2) ARRAY bad("hooks: none is run yet");
-    } else skip(); /* unknown extension fields still have to be valid JSON */
+    else if (IS("hooks")) {
+      OBJECT(k2) switch (oci_field(OCI_FIELDS_HOOKS, k2)) {
+        case KNOWN_FIELD: ARRAY bad("hooks: none is run yet"); break;
+        case ALIAS_FIELD: undone("hooks.", k2);
+        default: skip(); break;
+      }
+    } else if (IS("solaris") || IS("windows") || IS("vm") || IS("zos")) skip(); /* other platforms */
+    else extension("", k, OCI_FIELDS_SPEC);
   }
   peek();
   if (j != jend) bad("something follows it");
   if (!version) bad("ociVersion: a supported version is required");
+  /* OCI ignores consoleSize without a terminal. The object is unordered:
+   * keep the spelling until the final terminal choice is known. */
+  if (c.terminal && console_size) {
+    j = console_size;
+    OBJECT(k2) {
+      if (IS("height")) c.rows = (u16)natural(65535);
+      else if (IS("width")) c.columns = (u16)natural(65535);
+      else extension("process.consoleSize.", k2, OCI_FIELDS_CONSOLE);
+    }
+    j = jend;
+  }
   if (!c.nargs) bad("process.args: nothing to run");
   if (!c.cwd || c.cwd[0] != '/') bad("process.cwd: where it runs, a path from the root");
   if (!(c.spaces & CLONE_NEWNS)) bad("linux.namespaces: a box has a mount namespace of its own");

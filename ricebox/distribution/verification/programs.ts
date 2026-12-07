@@ -8,11 +8,10 @@
 // /dev, /proc, /tmp and /root, no network but its loopback, root of a user
 // namespace of its own), the same C muk on Linux and, translated, on sods.
 //
-//   runs     the same exit status and output as native (or, as native, no end)
-//   not yet  muk cannot run it yet: it ends otherwise than native (and the
-//            system calls it was answered ENOSYS), what muk said (an
-//            instruction it does not translate, a refusal), or no end
-//            within the time given
+//   runs     the same exit status and output as native (or, as native, no end).
+//            Probes with an explicit result must succeed on both backends.
+//   not yet  an expected result is missing, the backends differ, or muk
+//            could not run the probe. The two observed exits are kept apart.
 //
 // A program that cannot run yet still ships: this says which, and why, for
 // the translator's work.
@@ -21,6 +20,7 @@
 //
 // --fresh: this checkout's translator (ricebox/sods' wasm build), every program translated as it runs, not what WEB carries.
 // --muk MUK: the native box maker (also used by earlier roots and --fresh); a published root uses its own indexed maker.
+// --work-only --only REGEX: choose work by its name rather than choosing commands by their path.
 // --warm: each line run once before the run timed, what it translated kept between runs as a browser keeps it (Cache
 // Storage, keeper.ts): the time of a Prompt that ran its programs before, not of the first one.
 //
@@ -34,7 +34,7 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {canRunApart} from '../../sods/runtime/host.ts';
-import type {Kernel} from '../../sods/runtime/linux.ts';
+import type {Kernel} from '../../tslinux/index.ts';
 import {buildMuk} from '../build/muk-artifact.ts';
 import {openDistribution} from '../deployment/local.ts';
 import type {Index} from '../format/manifest.ts';
@@ -71,9 +71,24 @@ export function bundle(root: string, argv: string[], env: string[], uid = 0, gid
   });
 }
 /** One thing compared: a program's --version, or a line of sh. */
-interface Item { name: string; what: string; path: string; args: string[] }
-interface Row { name: string; what: string; verdict: 'runs' | 'not yet'; why: string; native: string | number | null; ms: number | null; nativeMs: number; first: string }
+interface Item { name: string; what: string; path: string; args: string[]; expected?: string }
+type Exit = number | string | null;
+interface Row { name: string; what: string; verdict: 'runs' | 'not yet'; why: string; native: Exit; translated: Exit; ms: number | null; nativeMs: number; first: string }
 interface Finished { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; timedOut: boolean }
+interface Observed { status: Exit; stdout: string; stderr: string; error?: string | null }
+
+const exitOf = (status: number): Exit => status & 0x7f ? `signal ${status & 0x7f}` : status >> 8;
+
+/** Some probes assert a concrete outcome, not parity with an already broken native reference. */
+export function expectedFailure(expected: string, native: Observed, translated: Observed): string {
+  const failed = (place: string, result: Observed): string => {
+    if (result.status === 0 && !result.error && result.stdout === expected) return '';
+    const what = typeof result.status === 'number' ? `exit ${result.status}` : result.status ?? 'no observed exit';
+    const said = result.error || result.stderr.split('\n').find(line => line.trim());
+    return `${place} ${what}${result.stdout !== expected ? ', missing expected output' : ''}${said ? `: ${said.slice(0, 160)}` : ''}`;
+  };
+  return [failed('native', native), failed('translated', translated)].filter(Boolean).join('; ');
+}
 
 const ENV = ['HOME=/root', 'PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', 'LANG=C.UTF-8', 'TERM=dumb'];
 
@@ -125,7 +140,7 @@ async function child(request: Asked) {
 }
 
 async function runChild(w: ReturnType<typeof openDistribution>, {path, args, translator, fresh, kept: keptDir, env = ENV, muk, reportPublishedAot = false}: Asked) {
-  const {RemoteKernel, keeper, linux, preparedLinux, provide} = await import('../../sods/runtime/linux.ts');
+  const {RemoteKernel, keeper, linux, preparedLinux, provide} = await import('../../tslinux/index.ts');
   const {loadTranslator} = await import('../../sods/runtime/translate.ts');
   const {prepareTree} = await import('../runtime/prepared-tree.ts');
   const sealed = !fresh && !!w.index.execution;
@@ -289,13 +304,15 @@ async function main() {
     if (b[0] === 0x23 && b[1] === 0x21) return `script (${(b.toString('latin1').slice(2).split('\n')[0] ?? '').trim().split(/\s+/)[0]})`;
     return 'data';
   };
-  let list = programs(w.index).map((p) => ({...p, type: p.kind === 'link' ? `link to ${p.file}` : what(p.file)}));
-  if (only) list = list.filter((p) => new RegExp(only).test(p.path));
-  if (workOnly) list = [];
+  const match = only ? new RegExp(only) : null;
+  let list = workOnly ? [] : programs(w.index).map((p) => ({...p, type: p.kind === 'link' ? `link to ${p.file}` : what(p.file)}));
+  if (match) list = list.filter((p) => match.test(p.path));
   w.close();
   const rows = await compare(list.map((p) => ({name: p.path, what: p.type, path: p.path, args: ['--version']})), {web, rootDir, translator, jobs, seconds, fresh, kept, muk});
   // Work a person does in a Prompt, each a line of sh, compared the same way: what --version cannot show (fork, pipes, signals, threads).
-  const work = only ? [] : await compare(WORK.map(([name, line]) => ({name, what: line, path: '/usr/bin/sh', args: ['-c', line]})), {web, rootDir, translator, jobs, seconds: seconds * 4, fresh, kept, muk});
+  const selected = match ? (workOnly ? WORK.filter(([name]) => match.test(name)) : []) : WORK;
+  const work = await compare(selected.map(([name, line, expected]) => ({name, what: line, path: '/usr/bin/sh', args: ['-c', line], expected})),
+    {web, rootDir, translator, jobs, seconds: seconds * 4, fresh, kept, muk});
   const tally = (rs: Row[], v: Row['verdict']) => rs.filter((r) => r.verdict === v).length;
   const about = w.about ? `why ${w.about.version} (sha256 ${w.about.sha256})` : `${w.index.name} ${w.index.version} (a root of packs of before)`;
   const cell = (t: unknown) => String(t).replace(/\|/g, '\\|').replace(/`/g, "'").replace(/\n/g, ' ');
@@ -304,20 +321,20 @@ async function main() {
     '',
     `${about}. Each program is run in a box on sods' Linux in node (the root mounted from why's packs as the browser mounts it, with its translations made ahead of time) and in the same box natively, each made by the same muk of the same config.json (its own /, /dev, /proc, as a Prompt on the device has it), and the two are compared. Made by \`node ricebox/distribution/verification/programs.ts\`.`,
     '',
-    `- **runs**: the same exit status and output as native (or, as native, no end)`,
-    `- **not yet**: present, not yet runnable under muk: it ends otherwise than native (what differs, the system calls it was answered ENOSYS), box said why, or no end within the time`,
+    `- **runs**: the same exit and output as native, or both did not end; probes with an expected result must actually produce it on both backends`,
+    `- **not yet**: an expected result is missing, the backends differ, or muk could not run the probe`,
     '',
     `## Work, a line of sh each (${work.length}): ${tally(work, 'runs')} run, ${tally(work, 'not yet')} not yet`,
     '',
-    '| Work | Line | Under muk | Why | Native exit | ms | Says |',
-    '| --- | --- | --- | --- | --- | --- | --- |',
-    ...work.map((r) => `| ${r.name} | \`${cell(r.what)}\` | ${r.verdict} | ${cell(r.why)} | ${r.native} | ${r.ms ?? ''} | ${cell(r.first)} |`),
+    '| Work | Line | Under muk | Why | Native exit | Translated exit | ms | Says |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- |',
+    ...work.map((r) => `| ${r.name} | \`${cell(r.what)}\` | ${r.verdict} | ${cell(r.why)} | ${r.native} | ${r.translated} | ${r.ms ?? ''} | ${cell(r.first)} |`),
     '',
     `## Every program, \`--version\` (${rows.length}): ${tally(rows, 'runs')} run, ${tally(rows, 'not yet')} not yet`,
     '',
-    '| Program | What | Under muk | Why | Native exit | ms | Says |',
-    '| --- | --- | --- | --- | --- | --- | --- |',
-    ...rows.map((r) => `| \`${r.name}\` | ${r.what} | ${r.verdict} | ${cell(r.why)} | ${r.native} | ${r.ms ?? ''} | ${cell(r.first)} |`),
+    '| Program | What | Under muk | Why | Native exit | Translated exit | ms | Says |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- |',
+    ...rows.map((r) => `| \`${r.name}\` | ${r.what} | ${r.verdict} | ${cell(r.why)} | ${r.native} | ${r.translated} | ${r.ms ?? ''} | ${cell(r.first)} |`),
     '',
   ].join('\n');
   if (outMd) writeFileSync(outMd, md);
@@ -333,8 +350,32 @@ async function main() {
   }
 }
 
+// The distribution is the only source of the default config. Certificate generation and a TLS
+// exchange are separate evidence; a missing config or an empty response cannot pass by matching.
+const CERTIFICATE = `cd /tmp && {
+  unset OPENSSL_CONF
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=localhost -keyout k.pem -out c.pem -days 1 &&
+  openssl x509 -in c.pem -noout -subject -nameopt RFC2253
+}`;
+const SUBJECT = 'subject=CN=localhost\n';
+const TLS = `${CERTIFICATE} && {
+  openssl s_server -quiet -accept 127.0.0.1:4433 -cert c.pem -key k.pem -www >server.log 2>&1 & s=$!
+  trap 'kill "$s" 2>/dev/null || :; wait "$s" 2>/dev/null || :' EXIT
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    if curl -fksS --connect-timeout 1 --max-time 3 https://127.0.0.1:4433/ >response 2>client.log &&
+       grep -q Protocol response; then
+      printf 'TLS handshake\\n'
+      exit 0
+    fi
+    [ "$i" = 10 ] || sleep 1
+  done
+  printf 'TLS loopback returned no session page\\n' >&2
+  cat client.log server.log >&2
+  exit 1
+}`;
+
 /** Lines of sh a Prompt runs, each named: what --version does not reach. */
-const WORK: [string, string][] = [
+const WORK: [name: string, line: string, expected?: string][] = [
   ['pipeline', "printf 'b\\na\\nb\\n' | sort | uniq -c"],
   ['text tools', "echo 'a,b,c' | sed s/b/x/ | awk -F, '{print $2}' | tr a-z A-Z"],
   ['grep -r', "mkdir -p /tmp/g && echo needle > /tmp/g/f && grep -rn needle /tmp/g"],
@@ -351,7 +392,8 @@ const WORK: [string, string][] = [
   ['make', "cd /tmp && printf 'all:\\n\\t@echo made\\n' > Makefile && make"],
   ['ssh-keygen', "ssh-keygen -q -t ed25519 -N '' -f /tmp/k && wc -l < /tmp/k.pub"],
   ['ssh-agent over a local socket', 'eval $(ssh-agent -s) >/dev/null && ssh-add -l; echo "list $?"; cd /tmp && ssh-keygen -q -t ed25519 -N "" -f k && ssh-add k 2>/dev/null; ssh-add -l | cut -d" " -f1,4; ssh-agent -k >/dev/null; echo done'],
-  ['a TLS server and its client over loopback', "cd /tmp && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=localhost -keyout k.pem -out c.pem -days 1 2>/dev/null && { openssl s_server -quiet -accept 4433 -cert c.pem -key k.pem -www >/dev/null 2>&1 & s=$!; for i in 1 2 3 4 5 6 7 8 9 10; do curl -sk https://localhost:4433/ > o && break; sleep 1; done; kill $s; grep -c Protocol o; }"],
+  ['OpenSSL default certificate', CERTIFICATE, SUBJECT],
+  ['a TLS server and its client over loopback', TLS, SUBJECT + 'TLS handshake\n'],
   ['what the network is: ip, ss, ping', "ip -4 -br addr; ip -br link; ss -lnt | wc -l; ping -c2 -q localhost | sed -n 4p"],
   ['nothing outside is reached', "curl -sS http://10.1.2.3/ 2>&1 | cut -d' ' -f1-7; curl -sS http://127.0.0.1:1/ 2>&1 | cut -d' ' -f1-7"],
   ['apk info', "apk info 2>/dev/null | wc -l"],
@@ -455,16 +497,20 @@ async function compare(items: Item[], {web, rootDir, translator, jobs, seconds, 
       let x: Ran | null = null;
       try { x = JSON.parse(box.stdout); } catch { /* ended without saying: killed, or the kernel threw */ }
       const nativeStatus = native.timedOut ? 'no end' : native.signal ? `signal ${native.signal}` : native.code;
+      const translated = box.timedOut ? 'no end' : x?.status == null ? null : exitOf(x.status);
+      const required = p.expected === undefined ? '' : expectedFailure(p.expected,
+        {...native, status: nativeStatus},
+        {status: translated, stdout: x?.stdout ?? '', stderr: x?.stderr ?? box.stderr, error: x?.error});
       let verdict: Row['verdict'], why = '';
-      if (box.timedOut) {
+      if (required) { verdict = 'not yet'; why = required; }
+      else if (box.timedOut) {
         if (native.timedOut) verdict = 'runs';
         else { verdict = 'not yet'; why = `no end within ${seconds} s`; }
       }
       else if (!x) { verdict = 'not yet'; why = (box.stderr.split('\n').filter((l) => l && !l.startsWith('[')).pop() ?? 'the kernel stopped').slice(0, 160); }
       else if (x.error) { verdict = 'not yet'; why = x.error.slice(0, 160); }
       else {
-        const st = x.status ?? 0;
-        const xs = st & 0x7f ? `signal ${st & 0x7f}` : st >> 8;
+        const xs = exitOf(x.status ?? 0);
         // (what sods says, or what muk says here and did not say there: the box was not made, or not as it is there)
         const said = x.stderr.split('\n').find((l) => /^sods:/.test(l) || (/^muk:/.test(l) && !native.stderr.split('\n').includes(l)));
         if (said) { verdict = 'not yet'; why = said.slice(0, 160); }
@@ -485,7 +531,7 @@ async function compare(items: Item[], {web, rootDir, translator, jobs, seconds, 
         const calls = [...new Set([...missing, ...enosys])].sort((a, b) => a - b);
         if (calls.length) why += `${why ? '; ' : ''}ENOSYS: ${calls.join(' ')}`;
       }
-      rows.push({name: p.name, what: p.what, verdict, why, native: nativeStatus, ms: x?.ms ?? null, nativeMs: native.ms, first: ((x?.stdout || native.stdout).split('\n')[0] ?? '').slice(0, 80)});
+      rows.push({name: p.name, what: p.what, verdict, why, native: nativeStatus, translated, ms: x?.ms ?? null, nativeMs: native.ms, first: ((x?.stdout || native.stdout).split('\n')[0] ?? '').slice(0, 80)});
       process.stderr.write(`${verdict.padEnd(14)} ${p.name}${why ? `  (${why})` : ''}\n`);
     }
   };

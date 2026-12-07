@@ -3,7 +3,7 @@ import {h} from '../../ui/dom.ts';
 import {bytes} from '../../../text/format.ts';
 import type {Stopped} from '../../../api/host.ts';
 import {t, tn} from '../../../text/i18n.ts';
-import {allSessions, sessionIfAny, stopPrompt, type Prompt} from '../bench/sessions.ts';
+import {allSessions, sessionIfAny, stopPrompt, watchPromptOwners, type Prompt, type PromptOwner} from '../bench/sessions.ts';
 import {errorText} from '../../../api/errors.ts';
 import {button} from './parts.ts';
 import {wayOut} from '../../ui/way-out.ts';
@@ -59,12 +59,14 @@ export function prompts(shown_: (running: number, any: boolean) => void = () => 
   const watch = (s: Prompt) => { if (!watched.has(s)) watched.set(s, s.watch(paint)); };
   let first = true;
   const paint = () => {
-    if (!first && !section.isConnected) { for (const u of watched.values()) u(); watched.clear(); return; }
+    if (!first && !section.isConnected) { off(); for (const u of watched.values()) u(); watched.clear(); return; }
     first = false;
     // Every session is heard, so one still starting is shown once it runs.
-    for (const [, s] of allSessions()) watch(s);
+    const entries = allSessions(), present = new Set(entries.map(([, s]) => s));
+    for (const [s, unwatch] of watched) if (!present.has(s)) { unwatch(); watched.delete(s); }
+    for (const [, s] of entries) watch(s);
     // Running ones, and ones stopped here, with what stopping gave back.
-    const shown = allSessions().filter(([, s]) => s.running || s.stopped);
+    const shown = entries.filter(([, s]) => s.running || s.stopped);
     section.hidden = !shown.length;
     const running = shown.filter(([, s]) => s.running).length;
     shown_(running, shown.length > 0);
@@ -78,19 +80,20 @@ export function prompts(shown_: (running: number, any: boolean) => void = () => 
     list.replaceChildren(...shown.map(([repo, s]) => {
       const side = sideOf(repo, s);
       const distinct = !!sessionIfAny(repo, 'right') && !!sessionIfAny(repo);
-      const name = distinctive(repo, distinct ? side : null);
+      const name = distinctive(repo, side === 'agent' || distinct ? side : null);
       return !s.running && s.stopped ? stoppedRow(name, s, s.stopped) : runningRow(repo, side, name, s);
     }));
     if (focus) list.querySelector<HTMLElement>(`[data-prompt-key="${CSS.escape(focus)}"]`)?.focus({preventScroll: true});
   };
+  const off = watchPromptOwners(() => queueMicrotask(paint));
   paint();
   return section;
 }
 
-const sideOf = (repo: string, s: Prompt) => sessionIfAny(repo, 'right') === s ? 'right' : 'left';
+const sideOf = (repo: string, s: Prompt): PromptOwner => sessionIfAny(repo, 'agent') === s ? 'agent' : sessionIfAny(repo, 'right') === s ? 'right' : 'left';
 
-const distinctive = (repo: string, side: 'left' | 'right' | null) =>
-  h('span', {class: 'prompt-row-name'}, repo, side ? h('span', {class: 'muted prompt-side'}, side === 'left' ? t('Left') : t('Right')) : null);
+const distinctive = (repo: string, side: PromptOwner | null) =>
+  h('span', {class: 'prompt-row-name'}, repo, side ? h('span', {class: 'muted prompt-side'}, side === 'agent' ? t('Agent') : side === 'left' ? t('Left') : t('Right')) : null);
 
 function stoppedRow(name: HTMLElement, s: Prompt, st: Stopped): HTMLElement {
   const now = !st.left && stoppedNow.delete(s);
@@ -99,7 +102,7 @@ function stoppedRow(name: HTMLElement, s: Prompt, st: Stopped): HTMLElement {
       : `${t('Stopped · Freed {size}', {size: bytes(st.before.memory)})}${st.ms !== null ? ` · ${st.ms} ms` : ''}`));
 }
 
-function runningRow(repo: string, side: 'left' | 'right', name: HTMLElement, s: Prompt): HTMLElement {
+function runningRow(repo: string, side: PromptOwner, name: HTMLElement, s: Prompt): HTMLElement {
   const stop = button(t('Stop'));
   stop.dataset.promptKey = `${repo}:${side}:stop`;
   const error = h('p', {class: 'error small', role: 'alert'});

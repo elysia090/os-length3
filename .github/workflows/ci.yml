@@ -200,6 +200,8 @@ jobs:
           path: ${{ runner.temp }}
       - name: Unpack web root
         run: tar --zstd -xf "$RUNNER_TEMP/ci-webroot.tar.zst" -C why/app/public
+      - name: Verify native Prompt ownership with two real PTYs
+        run: node --test ricebox/distribution/verification/test/prompt-owner.integration.ts
       - name: Run the release shell with the shipped Muk
         env:
           RICEBOX_RELEASE_DIR: why/app/public/webroot
@@ -209,7 +211,7 @@ jobs:
           SODS_TEST_USERLAND_DIR: target/sods-release-fixture
         run: |
           node ricebox/distribution/verification/test/fixtures/stage-sods-userland.ts why/app/public/webroot "$SODS_TEST_USERLAND_DIR"
-          node --test --test-concurrency=3 ricebox/sods/test/runtime/{interrupt,kept,notprogram,proc,remote,tty,waiting}.test.ts
+          node --test --test-concurrency=3 ricebox/tslinux/test/runtime/{interrupt,kept,notprogram,proc,remote,tty,waiting}.test.ts
       # Each line's box is made by muk on both sides (ricebox/distribution/verification/programs.ts), natively in a user namespace
       # of the runner's own, which Ubuntu's AppArmor restricts by default.
       - name: Allow user namespaces
@@ -363,7 +365,7 @@ jobs:
 
   # The x86-64 → wasm translator against native; and why (static, musl) run under it as the browser runs it.
   browser:
-    name: sods Linux runtime (${{ matrix.part }})
+    name: tslinux (${{ matrix.part }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -394,8 +396,7 @@ jobs:
           cache-on-failure: true
       - name: Test against native
         if: matrix.part == 'native'
-        working-directory: ricebox/sods
-        run: sh test/programs/run.sh
+        run: sh ricebox/tslinux/test/programs/run.sh
       # Preserve the exact translator already built above for isolated runtime regressions.
       # This is a diagnostic artifact, not a release or a cache of arbitrary build outputs.
       - name: Record current-source translator identity
@@ -426,21 +427,21 @@ jobs:
         run: >-
           cargo build --locked --release --lib --features mapped-code --target wasm32-unknown-unknown
           --manifest-path ricebox/sods/Cargo.toml --target-dir target/sods-mapped
-      - name: Test the Sods runtime with current translators
+      - name: Test TSLinux with current Sods translators
         if: matrix.part == 'native'
         env:
           SODS_CURRENT_TRANSLATOR_WASM: ricebox/sods/target/wasm32-unknown-unknown/release/sods.wasm
           SODS_TRANSLATOR_WASM: ricebox/sods/target/wasm32-unknown-unknown/release/sods.wasm
           SODS_TEST_MAPPED_WASM: target/sods-mapped/wasm32-unknown-unknown/release/sods.wasm
           SODS_NATIVE: ricebox/sods/target/release/sods
-        run: node --test --test-concurrency=3 ricebox/sods/test/runtime/*.test.ts
+        run: node --test --test-concurrency=3 ricebox/tslinux/test/runtime/*.test.ts ricebox/sods/test/runtime/targets.test.ts
       # Verify the distribution against the translator binaries this job just built.
       - name: Test Ricebox with real Sods and Muk
         if: matrix.part == 'native'
         env:
           SODS_TRANSLATOR_WASM: ricebox/sods/target/wasm32-unknown-unknown/release/sods.wasm
           SODS_NATIVE: ricebox/sods/target/release/sods
-          RICEBOX_AOT_ELF: ricebox/sods/test/programs/out/hello
+          RICEBOX_AOT_ELF: ricebox/tslinux/test/programs/out/hello
           RICEBOX_MUK_FILE: target/muk/muk
         run: |
           mkdir -p target/muk
@@ -458,11 +459,14 @@ jobs:
         if: matrix.part == 'native'
         with:
           node-version: 24
-      - name: Test the standalone Sods package on its supported Node version
+      - name: Install locked Ricebox package builder dependencies
+        if: matrix.part == 'native'
+        run: npm ci
+      - name: Test standalone Sods and installed TSLinux on their supported Node version
         if: matrix.part == 'native'
         env:
           SODS_TRANSLATOR_WASM: ricebox/sods/target/wasm32-unknown-unknown/release/sods.wasm
-        run: node --test ricebox/sods/package/npm.test.ts
+        run: node --test ricebox/sods/package/npm.test.ts ricebox/tslinux/test/package.test.ts
       # Pin and check only the sources used by the native Wayland test fixture;
       # none of this test SDK is selected for a Ricebox release or served.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -507,9 +511,6 @@ jobs:
 
       # This opt-in gate consumes the fixture already built above. There is no
       # binary, screenshot or app upload, and Chromium uses its own sandbox.
-      - name: Install locked browser test dependencies for Everyday
-        if: matrix.part == 'native' && inputs.everyday_chrome == true
-        run: npm ci
       - name: Test guest Wayland commits in the runner's stock Chrome
         if: matrix.part == 'native' && inputs.everyday_chrome == true
         env:
@@ -541,18 +542,18 @@ jobs:
       # same C muk translated, each box made by the calls it makes on Linux (a static busybox its shell and tools).
       - name: muk's own corpus, with muk on sods' Linux
         if: matrix.part == 'muk'
-        run: sh ricebox/sods/test/muk/run.sh "$(command -v busybox)"
+        run: sh ricebox/tslinux/test/muk/run.sh "$(command -v busybox)"
       # And the one prompt: prompt's own check of it at two terminals, the terminals sods' Linux's.
       - name: prompt, at a terminal, on sods' Linux
         if: matrix.part == 'muk'
-        run: sh ricebox/sods/test/prompt/run.sh
+        run: sh ricebox/tslinux/test/prompt/run.sh
 
       - name: Run why under muk
         if: matrix.part == 'prompt'
         run: |
           cargo build -q --locked --release --target wasm32-unknown-unknown --lib --manifest-path ricebox/sods/Cargo.toml
           cargo build --locked --profile prompt -p why --no-default-features --target x86_64-unknown-linux-musl
-          out=$(WHY_REPOS=/root node ricebox/sods/runtime/run.ts target/x86_64-unknown-linux-musl/prompt/why help all)
+          out=$(WHY_REPOS=/root node ricebox/tslinux/run.ts target/x86_64-unknown-linux-musl/prompt/why help all)
           echo "$out" | head -3
           echo "$out" | grep -q 'why issue new'
 
@@ -606,6 +607,9 @@ jobs:
           cp "target/release/why$ext" "why/desktop/binaries/why-$TARGET$ext"
           "target/release/why$ext" root check
           npx tauri build --bundles "$BUNDLES" --config '{"build": {"beforeBuildCommand": "npx vite build --config why/app/vite.config.ts"}, "bundle": {"externalBin": ["binaries/why"]}}'
+      - name: Check Linux native Prompt input ownership
+        if: runner.os == 'Linux'
+        run: cargo test --locked --release -p why-desktop --test prompt-owner
 
       # Qualify the existing archive route before #264 considers changing it.
       - name: Run the stock translated Windows app
@@ -871,11 +875,11 @@ jobs:
           says "prompt clear | od -An -c | tr -d ' \\n'" '033[H033[2J'
           # The same programs under muk.
           cargo build -q --locked --release --target wasm32-unknown-unknown --lib --manifest-path ricebox/sods/Cargo.toml
-          node ricebox/sods/runtime/run.ts "$r/usr/bin/git" --version | grep -F "git version $GIT_VERSION"
-          node ricebox/sods/runtime/run.ts "$r/usr/bin/openssl" version | grep -F "OpenSSL $OPENSSL_VERSION "
-          node ricebox/sods/runtime/run.ts "$r/usr/bin/busybox" sh -c 'echo $((6 * 7))' | grep -x 42
-          node ricebox/sods/runtime/run.ts "$r/usr/bin/rg" --version | grep -F "ripgrep $RIPGREP_VERSION"
-          printf 'lib/x.c\nweb/src/main.ts\n' | node ricebox/sods/runtime/run.ts "$r/usr/bin/fzf" --filter main | grep -x web/src/main.ts
+          node ricebox/tslinux/run.ts "$r/usr/bin/git" --version | grep -F "git version $GIT_VERSION"
+          node ricebox/tslinux/run.ts "$r/usr/bin/openssl" version | grep -F "OpenSSL $OPENSSL_VERSION "
+          node ricebox/tslinux/run.ts "$r/usr/bin/busybox" sh -c 'echo $((6 * 7))' | grep -x 42
+          node ricebox/tslinux/run.ts "$r/usr/bin/rg" --version | grep -F "ripgrep $RIPGREP_VERSION"
+          printf 'lib/x.c\nweb/src/main.ts\n' | node ricebox/tslinux/run.ts "$r/usr/bin/fzf" --filter main | grep -x web/src/main.ts
           sudo rm -rf target/root-open
       - if: steps.kept.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

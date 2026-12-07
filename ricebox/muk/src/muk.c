@@ -309,27 +309,70 @@ static void filtered(void) {
   ok(sys3(SYS_seccomp, 1 /* SECCOMP_SET_MODE_FILTER */, 0, (i64)&program), "the filter: ", "it is not set");
 }
 
+static void arm_parent(void) {
+  ok(sys2(SYS_prctl, 1 /* PR_SET_PDEATHSIG */, SIGKILL), "PDEATHSIG: ", "not set");
+}
+
+static i64 read_parent(int fd, u8 *byte) {
+  i64 n;
+  do n = sys3(SYS_read, fd, (i64)byte, 1); while (n == -EINTR);
+  return n;
+}
+
+/* Once mapping is done, the pipe is empty and Muk alone owns its write end. Its close and this
+ * read are ordered by the pipe lock; Linux closes its files before notifying children of death.
+ * EOF catches an owner lost before arming (even if its map byte was buffered); EAGAIN is safe
+ * only after arming, so the later death of that owner is seen by the kernel. PID 1 cannot use
+ * its outside parent's PID here. No pid lookup and no waiting for another byte. */
+static void parent_here(int fd) {
+  u8 byte;
+  i64 n = read_parent(fd, &byte);
+  if (n == -EAGAIN) return;
+  if (!n) leave(1);
+  if (n < 0) die("parent pipe: ", "cannot check its owner", n);
+  fail("parent pipe: ", "unexpected data after setup");
+}
+
+static void ready_from_parent(int fd) {
+  u8 byte;
+  i64 n = read_parent(fd, &byte);
+  if (!n) leave(1);
+  ok(n, "parent pipe: ", "cannot wait for setup");
+  if (n != 1 || byte) fail("parent pipe: ", "invalid setup byte");
+  ok(sys3(SYS_fcntl, fd, 4 /* F_SETFL */, O_NONBLOCK), "parent pipe: ", "not made nonblocking");
+  parent_here(fd);
+}
+
+static void rearm_parent(int fd) {
+  arm_parent();
+  parent_here(fd);
+}
+
+static void tell_child(int fd) {
+  i64 n;
+  do n = sys3(SYS_write, fd, (i64)"", 1); while (n == -EINTR);
+  ok(n, "parent pipe: ", "cannot tell the child that setup is ready");
+  if (n != 1) fail("parent pipe: ", "the setup byte was not written");
+}
+
 /* The process itself, in the box: its root made and filled, then who it is and what it may do, then the program. */
 __attribute__((noreturn)) static void inside(const u64 *mask, const int *told) {
   i64 r;
   const char *root = c.root ? c.root : "rootfs";
-  /* It ends when the one outside does, and goes on only when that one says so: who is who is written from outside
-   * first (nothing is done as root in the box before it), and one that was gone before this was asked for says
-   * nothing (the pipe's other end is closed here, so its end is read). */
-  sys1(SYS_close, told[1]);
-  ok(sys2(SYS_prctl, 1 /* PR_SET_PDEATHSIG */, SIGKILL), "PDEATHSIG: ", "not set");
-  u8 go;
-  if (sys3(SYS_read, told[0], (i64)&go, 1) != 1) leave(1);
+  /* Who is who is written from outside first. Give this child no copy of the writer before
+   * arming and receiving that one setup byte. */
+  ok(sys1(SYS_close, told[1]), "parent pipe: ", "the child's writer was not closed");
+  arm_parent();
+  ready_from_parent(told[0]);
   /* What was lent, opened by the one who lent it: this process is that one still, to the host's files, and is in
    * the box's mount namespace already (what is mounted where muk runs is not a box's to take a copy of). */
   for (u32 i = 0; i < nlent; i++) lent[i].fd = (int)ok(sys3(SYS_open, (i64)lent[i].path, O_PATH | O_CLOEXEC, 0), "--lend: ", lent[i].path);
-  /* In a user namespace of its own it is that namespace's root, where it has one: who it was when made (the one
-   * who runs muk) is no one there, unless that one is who its root is mapped onto. Who it is changed, which
-   * clears its end with muk's: asked again, and muk seen to be there still (its end of the pipe is open). */
-  if (c.spaces & CLONE_NEWUSER && sys3(SYS_setresgid, 0, 0, 0) + sys3(SYS_setresuid, 0, 0, 0) == 0) {
-    ok(sys2(SYS_prctl, 1 /* PR_SET_PDEATHSIG */, SIGKILL), "PDEATHSIG: ", "not set");
-    sys3(SYS_fcntl, told[0], 4 /* F_SETFL */, O_NONBLOCK);
-    if (!sys3(SYS_read, told[0], (i64)&go, 1)) leave(1);
+  /* Become its namespace's root where it has one, as before. Either change on its own can
+   * clear the death signal, even if the other ID has no mapping. */
+  if (c.spaces & CLONE_NEWUSER) {
+    sys3(SYS_setresgid, 0, 0, 0);
+    sys3(SYS_setresuid, 0, 0, 0);
+    rearm_parent(told[0]);
   }
   /* A network namespace made for it has its loopback up, as runc leaves one it makes: the kernel makes it down, and a
    * box with no capability over its network could not bring it up itself. (One lent is as its lender left it.) */
@@ -473,7 +516,8 @@ __attribute__((noreturn)) static void inside(const u64 *mask, const int *told) {
       if (c.caps[4] >> cap & 1) ok(sys6(SYS_prctl, 47 /* PR_CAP_AMBIENT */, 2 /* RAISE */, cap, 0, 0, 0), "capabilities: ", "an ambient one is not raised");
   }
   ok(sys6(SYS_prctl, 38 /* PR_SET_NO_NEW_PRIVS */, 1, 0, 0, 0, 0), "no_new_privs", "");
-  ok(sys2(SYS_prctl, 1, SIGKILL), "PDEATHSIG: ", "not set"); /* (again: who it is changed, which clears it) */
+  rearm_parent(told[0]); /* Final IDs and capabilities can clear it again. */
+  ok(sys1(SYS_close, told[0]), "parent pipe: ", "the child's reader was not closed");
 
   /* HOME, where the box's own /etc/passwd has the one it runs as (as runc gives it), when it is given none. */
   int home = 0;
@@ -656,7 +700,10 @@ static int main_(int argc, char **argv, char **envp) {
   } else pid = ok(sys6(SYS_clone, (i64)(c.spaces | SIGCHLD), 0, 0, 0, 0, 0), "clone: ", "the box's namespaces are not made");
   if (!pid) inside(&mask, told);
   if (c.spaces & CLONE_NEWUSER) who(pid);
-  sys3(SYS_write, told[1], (i64)"", 1);
+  /* Keep our read end through the send: a child that refused to start can be reaped
+   * for its actual status, rather than making the map notification fail with EPIPE. */
+  tell_child(told[1]);
+  sys1(SYS_close, told[0]);
   for (;;) {
     struct { int signo, error, code; u8 rest[116]; } info;
     i64 sig = sys4(SYS_rt_sigtimedwait, (i64)&all, (i64)&info, 0, 8);

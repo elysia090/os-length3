@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
-import {bundle} from '../programs.ts';
+import {bundle, expectedFailure} from '../programs.ts';
 import {table} from '../commands.ts';
 
 test('comparison helpers import without launching a CLI and preserve OCI bundle inputs',()=>{
@@ -10,6 +10,24 @@ test('comparison helpers import without launching a CLI and preserve OCI bundle 
   assert.deepEqual(config.root,{path:'/fixture/root',readonly:true});
   assert.deepEqual(config.linux.uidMappings,[{containerID:0,hostID:123,size:1}]);
   assert.deepEqual(config.linux.gidMappings,[{containerID:0,hostID:456,size:1}]);
+});
+
+test('required work cannot pass by agreeing on a failed native reference',()=>{
+  const expected='subject=CN=localhost\n';
+  const ok={status:0,stdout:expected,stderr:''};
+  const missing={status:1,stdout:'',stderr:'\nCannot open /etc/ssl/openssl.cnf'};
+  assert.equal(expectedFailure(expected,ok,ok),'');
+  assert.equal(expectedFailure(expected,missing,missing),
+    'native exit 1, missing expected output: Cannot open /etc/ssl/openssl.cnf; translated exit 1, missing expected output: Cannot open /etc/ssl/openssl.cnf');
+  assert.equal(expectedFailure(expected,ok,missing),
+    'translated exit 1, missing expected output: Cannot open /etc/ssl/openssl.cnf');
+  assert.equal(expectedFailure(expected,missing,ok),
+    'native exit 1, missing expected output: Cannot open /etc/ssl/openssl.cnf');
+  const timeout={status:'no end',stdout:expected,stderr:''};
+  assert.equal(expectedFailure(expected,timeout,timeout),'native no end; translated no end');
+  assert.equal(expectedFailure(expected,ok,{status:0,stdout:'',stderr:''}),'translated exit 0, missing expected output');
+  assert.equal(expectedFailure(expected,ok,{status:null,stdout:'',stderr:'',error:'box could not start'}),
+    'translated no observed exit, missing expected output: box could not start');
 });
 
 test('the recorded command table names its current verifier without regenerating evidence',()=>{

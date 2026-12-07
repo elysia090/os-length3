@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {prepareTree} from '../prepared-tree.ts';
 import {packOf} from '../../format/pack.ts';
-import {Kernel} from '../../../sods/runtime/linux.ts';
+import {Kernel} from '../../../tslinux/index.ts';
 const enc=new TextEncoder(), dec=new TextDecoder();
 const sha256=(b:Uint8Array)=>new Uint8Array(createHash('sha256').update(b).digest());
 function root(){

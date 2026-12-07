@@ -981,7 +981,17 @@ test('the Home TODO paper keeps its resting height and shows a thumb only on ove
   for (let i = 1; i <= 12; i++) await app.home.title(app.home.items.last()).fill('Task ' + i);
   await expect(thumb).toBeVisible();
   expect(await app.home.todo.evaluate(el => el.getBoundingClientRect().height)).toBe(height);
-  await view.evaluate(el => el.scrollTop = 0);
+  // Filling the final row can scroll the paper. Its thumb follows in a scroll event; measuring
+  // immediately after setting scrollTop can aim at the previous thumb, not at a drag target.
+  await view.evaluate(async el => {
+    if (el.scrollTop !== 0) {
+      const reset = new Promise<void>(done => el.addEventListener('scroll', () => done(), {once: true}));
+      el.scrollTop = 0;
+      await reset;
+    }
+    await new Promise<void>(done => requestAnimationFrame(() => done()));
+  });
+  await thumb.hover(); // also wait for the painted target to be stable and receive pointer events
   const box = (await thumb.boundingBox())!;
   await app.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await app.page.mouse.down();

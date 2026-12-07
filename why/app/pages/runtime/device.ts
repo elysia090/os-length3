@@ -13,14 +13,14 @@ import {errorText} from '../../../api/errors.ts';
 import {button} from './parts.ts';
 import {answers, askFoot, menuItem, SETTLE} from '../kit/common.ts';
 import {rowActions} from '../kit/row-actions.ts';
-import {promptHolds} from '../bench/sessions.ts';
+import {heldPromptRepos, promptHolds} from '../bench/sessions.ts';
 
 const known = (c: Certainty) => c === 'Verified' ? '' : c === 'Estimated' ? t('Estimated') : t('Unknown');
 const focusKey = (el: HTMLElement, key: string) => { el.dataset.spaceFocus = key; return el; };
 type RowMenu = ReturnType<typeof rowActions> | ReturnType<typeof repoGear>;
 type Redraw = (receipt: Freed | null, focus?: string) => void;
 
-function capacity(u: Space) {
+function capacity(u: Space): Node[] {
   const capacityKnown = u.host !== 'Unknown' && u.host_total > 0;
   const sized = (room: Item['room']) => u.items.filter((i) => i.room === room).reduce((n, i) => n + i.allocated, 0);
   const ready = sized('Free'), sync = sized('SyncFree');
@@ -38,7 +38,7 @@ function capacity(u: Space) {
     part.style.flexGrow = String(size);
     strip.append(part);
   }
-  return h('div', {class: 'storage-hero'},
+  return [
     h('div', {class: 'storage-figures'},
       h('p', {class: 'storage-amount'}, h('strong', {}, bytes(u.allocated)), h('span', {}, t('Stored here'))),
       h('p', {class: 'storage-host'},
@@ -46,7 +46,7 @@ function capacity(u: Space) {
         capacityKnown ? h('span', {class: 'muted'}, bytes(u.host_total), ' ', isNative ? t('Total') : t('Quota'),
           u.host === 'Estimated' ? ` · ${t('Estimated')}` : '') : null)),
     ...(slices.length ? [strip, h('dl', {class: 'storage-key'},
-      ...slices.map(({id, label, size}) => h('div', {'data-capacity': id}, h('dt', {}, label), h('dd', {}, bytes(size)))))] : []));
+      ...slices.map(({id, label, size}) => h('div', {'data-capacity': id}, h('dt', {}, label), h('dd', {}, bytes(size)))))] : [])];
 }
 
 function region(id: string, title: string, rows: Node[], empty: string, action?: Node) {
@@ -117,7 +117,7 @@ function batch(items: Item[], available: number, again: Redraw) {
       if (yes.disabled || performance.now() - shown < SETTLE) return;
       yes.disabled = no.disabled = true;
       try {
-        const receipt = await free(items.map((i) => i.id));
+        const receipt = await free(items.map((i) => i.id), heldPromptRepos);
         proposal.replaceChildren(trigger);
         again(receipt, 'batch');
       } catch (e) {
@@ -161,7 +161,7 @@ function repoParts(ctx: Context, again: Redraw, error: HTMLElement) {
           : item?.room === 'Keep' ? item.why : null,
         free: async () => {
           if (promptHolds(name)) throw new Error(t('Locked by an active Prompt'));
-          const r = await free([`repo:${name}`]);
+          const r = await free([`repo:${name}`], heldPromptRepos);
           if (r.kept.length && !r.removed.length) throw new Error(r.kept[0][1]);
           receipt = r;
         },
@@ -189,7 +189,7 @@ function releaseActions(i: Item, committed: Redraw) {
       yes.addEventListener('click', async () => {
         if (yes.disabled || performance.now() - shown < SETTLE) return;
         yes.disabled = no.disabled = true;
-        try { const receipt = await free([i.id]); show(false); committed(receipt, `actions:${i.id}`); }
+        try { const receipt = await free([i.id], heldPromptRepos); show(false); committed(receipt, `actions:${i.id}`); }
         catch (e) { problem.textContent = errorText(e); yes.disabled = no.disabled = false; yes.focus(); }
       });
       deed.replaceWith(ask);

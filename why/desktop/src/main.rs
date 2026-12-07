@@ -7,6 +7,7 @@ use why_core::api;
 
 #[cfg(all(windows, feature = "diagnostic-startup-receipt"))]
 mod startup_receipt;
+mod owners;
 // The data directory, for what only a Unix has here: one app at a time (device/desktop.rs), and SSH's card.
 #[cfg(unix)]
 use why_core::fs::paths;
@@ -42,17 +43,23 @@ mod shells {
 /// A command of the core's, by name, with its arguments; what lets a repo go or renames it is told which repos a
 /// Prompt has open.
 #[tauri::command]
-async fn core(app: tauri::AppHandle, name: String, mut args: serde_json::Value) -> Result<serde_json::Value, String> {
-    if matches!(name.as_str(), "space" | "free" | "repo_rename" | "repo_delete") {
-        let open = tauri::Manager::state::<shells::Shells>(&app).open_repos();
-        args["open"] = serde_json::json!(open);
-    }
-    if api::WRITES.contains(&name.as_str()) {
+async fn core(app: tauri::AppHandle, name: String, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let writes = api::WRITES.contains(&name.as_str());
+    let at_dispatch = app.clone();
+    let answer = move || {
+        let mut args = args;
+        if matches!(name.as_str(), "space" | "free" | "repo_rename" | "repo_delete") {
+            let native = tauri::Manager::state::<shells::Shells>(&at_dispatch).open_repos();
+            owners::include(&mut args, native)?;
+        }
+        Ok(api::answer(&name, &args))
+    };
+    if writes {
         let (tx, rx) = std::sync::mpsc::channel();
-        app.run_on_main_thread(move || { let _ = tx.send(api::answer(&name, &args)); }).map_err(|e| e.to_string())?;
-        return rx.recv().map_err(|e| e.to_string());
+        app.run_on_main_thread(move || { let _ = tx.send(answer()); }).map_err(|e| e.to_string())?;
+        return rx.recv().map_err(|e| e.to_string())?;
     }
-    tauri::async_runtime::spawn_blocking(move || api::answer(&name, &args)).await.map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(answer).await.map_err(|e| e.to_string())?
 }
 
 /// Sign in: the core gets the code and checks the page is the Remote's own; the app opens it in the browser.

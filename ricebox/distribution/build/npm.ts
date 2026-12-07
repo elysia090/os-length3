@@ -11,7 +11,7 @@ import {parseArgs} from 'node:util';
 import {sha256} from '../host/node/hash.ts';
 import {prepareDistribution} from './prepare.ts';
 import {releaseVersion} from './version.ts';
-import {buildPublishedWorker, packagePublishedWorker} from './published-worker.ts';
+import {buildPublishedWorker, packagePromptSystemWorker, packagePublishedWorker} from './published-worker.ts';
 
 const repository = fileURLToPath(new URL('../../../', import.meta.url));
 const version = releaseVersion();
@@ -27,12 +27,17 @@ async function buildPackage(out: string, bundled: boolean) {
     'ricebox/distribution/build/distribution.ts', 'ricebox/distribution/build/package-database.ts',
     'ricebox/distribution/build/script-interpreters.ts',
   ], path => {
-    if (!/^ricebox\/(distribution\/(?:runtime|format|build|deployment|integrations|starter|host\/node)|sods\/runtime|everyday\/(?:src|terminal))\//.test(path) || !path.endsWith('.ts') || /\/(?:test|verification|site|demos?|examples?|playground)\/|\.(?:test|spec)\.ts$/.test(path)) {
+    if (!/^ricebox\/(distribution\/(?:runtime|format|build|deployment|integrations|starter|host\/node)|sods\/runtime|tslinux|everyday\/(?:src|terminal))\//.test(path) || !path.endsWith('.ts') || /\/(?:test|verification|site|demos?|examples?|playground)\/|\.(?:test|spec)\.ts$/.test(path)) {
       throw new Error(`Unexpected dependency outside ricebox and sods: ${path}`);
     }
   });
   packageBrowserManifest(out, entry, display);
   packagePublishedWorker(out, await buildPublishedWorker(repository, out));
+  await packagePromptSystemWorker(repository, out);
+  const system = join(out, 'ricebox/sods/system');
+  mkdirSync(system, {recursive: true});
+  for (const leaf of ['release.mjs', 'release.d.mts'])
+    writeFileSync(join(system, leaf), readFileSync(join(repository, 'ricebox/sods/system', leaf)));
   // Shell and data inputs are not TypeScript graph edges.
   for (const path of ['RELEASE', 'build/assemble.sh', 'etc/os-release', 'pins/sources.env', 'starter/index.html', 'starter/shell.css']) {
     const name = 'ricebox/distribution/' + path;
@@ -45,6 +50,7 @@ async function buildPackage(out: string, bundled: boolean) {
     description: 'The product-independent ricebox distribution loader',
     exports: {
       '.': {types: './' + entry, import: './' + entry.replace(/\.ts$/, '.js')},
+      './tslinux': {types: './ricebox/tslinux/index.ts', import: './ricebox/tslinux/index.js'},
       './everyday': {types: './' + display, import: './' + display.replace(/\.ts$/, '.js')},
       './assets': {types: './' + assets, import: './' + assets.replace(/\.ts$/, '.js')},
       './vite': {types: './ricebox/distribution/integrations/vite.ts', import: './ricebox/distribution/integrations/vite.js'},
@@ -59,7 +65,8 @@ async function buildPackage(out: string, bundled: boolean) {
   writeFileSync(join(out, 'README.md'), `# ricebox
 
 This local package exposes the existing createRoot and Box contracts without why.
-It carries ricebox and sods JavaScript, including their Worker entry points.
+It carries the explicitly selectable ricebox/tslinux mode, its Worker entry,
+and the Sods translator it uses. Selecting it does not start a guest.
 ${starter}
 Run ricebox-stage-shell --help for the declaration format and static output options.
 

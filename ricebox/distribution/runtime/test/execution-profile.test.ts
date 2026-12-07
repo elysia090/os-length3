@@ -138,13 +138,70 @@ test('authenticated download checksum mismatch never becomes compile fallback or
   }finally{if(previousLocation)Object.defineProperty(globalThis,'location',previousLocation);else Reflect.deleteProperty(globalThis,'location');}
 });
 
-test('published preparation sends one whole inventory without rehearsal or retained code', async () => {
+test('a failed rehearsal is retired once; captured stale host events cannot evict its successor', async () => {
+  const f = fixture(), {base} = context(f), workers: Worker[] = [], terminated: Worker[] = [];
+  const saved: EventListener[] = [], attached = new Map<EventTarget, Set<string>>();
+  class Observed extends EventTarget {
+    override addEventListener(type: string, fn: EventListenerOrEventListenerObject | null, opts?: AddEventListenerOptions | boolean) {
+      if (type === 'error' && typeof fn === 'function') saved.push(fn);
+      if (!attached.has(this)) attached.set(this, new Set());
+      attached.get(this)!.add(type);
+      super.addEventListener(type, fn, opts);
+    }
+    override removeEventListener(type: string, fn: EventListenerOrEventListenerObject | null, opts?: EventListenerOptions | boolean) {
+      attached.get(this)?.delete(type);
+      super.removeEventListener(type, fn, opts);
+    }
+  }
+  const profile = createExecutionProfile({first: [], save() {}, load: async () => ({base, initial: []}),
+    executable: async () => null, worker: () => {
+      const worker: Worker = Object.assign(new Observed(), {
+        postMessage(message: {type: string}) {
+          if (message.type === 'retire') queueMicrotask(() => worker.dispatchEvent(new MessageEvent('message', {data: {type: 'retiring'}})));
+        },
+        terminate() { terminated.push(worker); },
+      }) as unknown as Worker;
+      workers.push(worker); return worker;
+    }});
+  const root = await profile.load(), box = {config: '{}', words: []};
+  profile.readyWorker(root, box);
+  const first = workers[0]!, old = saved[0]!;
+  first.dispatchEvent(Object.assign(new Event('error', {cancelable:true}), {message:'prewarm failed'}));
+  assert.equal(profile.takeReady(), null);
+  assert.ok(!attached.get(first)?.has('error') && !attached.get(first)?.has('messageerror')); assert.equal(first.onmessage, null);
+  profile.readyWorker(root, box);
+  const second = workers[1]!;
+  old.call(first, Object.assign(new Event('error'), {message:'late'}));
+  first.dispatchEvent(new MessageEvent('messageerror'));
+  assert.equal(profile.takeReady()?.worker, second);
+  assert.ok(!attached.get(second)?.has('error') && !attached.get(second)?.has('messageerror')); assert.equal(second.onmessage, null);
+  profile.readyWorker(root, box);
+  const third = workers[2]!;
+  third.onmessage!.call(third, new MessageEvent('message', {data: {type: 'error', message: 'caught during rehearsal'}}));
+  assert.equal(profile.takeReady(), null);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(terminated, [first, third]);
+  assert.deepEqual(profile.failures.map(String), ['Error: prewarm failed', 'Error: caught during rehearsal']);
+});
+
+test('published preparation sends one whole inventory without rehearsal and retires failed spares', async () => {
   const f = fixture(), {base, value} = context(f), sent: Record<string, unknown>[] = [];
   f.index.execution = {maker: {path: 'blobs/maker', sha256: 'maker', size: 8}, programs: []};
-  const worker = {postMessage(m: Record<string, unknown>) { sent.push(m); }} as unknown as Worker;
+  const workers: Worker[] = [], terminated: Worker[] = [];
   const profile = createExecutionProfile({first: [f.translation.path],
     load: async () => ({base, initial: [{value, moreURL: '/more', reached: []}]}),
-    worker: () => worker, save() { throw new Error('published code has no retained state'); },
+    worker: () => {
+      const worker = Object.assign(new EventTarget(), {
+        postMessage(m: Record<string, unknown>) {
+          sent.push(m);
+          if (m.type === 'retire') queueMicrotask(() => worker.dispatchEvent(new MessageEvent('message', {data: {type: 'retiring'}})));
+        },
+        terminate() { terminated.push(worker); },
+      }) as unknown as Worker;
+      workers.push(worker);
+      return worker;
+    },
+    save() { throw new Error('published code has no retained state'); },
     executable: async () => { throw new Error('published code does not warm late'); }});
   const root = await profile.load();
   await profile.warm(root);
@@ -156,5 +213,17 @@ test('published preparation sends one whole inventory without rehearsal or retai
   assert.deepEqual(sent.map(m => m.type), ['warm', 'ready']);
   assert.equal(Object.hasOwn(sent[1]!, 'rehearse'), false);
   assert.equal(sent[1]!.executables, root.executables);
-  assert.deepEqual([...profile.takeReady()!.givenExecutables], [value.key]);
+  const ready = profile.takeReady()!;
+  assert.equal(ready.worker, workers[0]);
+  assert.deepEqual([...ready.givenExecutables], [value.key]);
+  profile.readyWorker(root);
+  const failed = workers[1]!;
+  failed.dispatchEvent(new MessageEvent('messageerror'));
+  assert.equal(profile.takeReady(), null);
+  profile.readyWorker(root);
+  failed.dispatchEvent(new Event('error'));
+  assert.equal(profile.takeReady()?.worker, workers[2]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(terminated, [failed]);
+  assert.deepEqual(profile.failures.map(String), ['Error: A message from the kernel could not be read']);
 });

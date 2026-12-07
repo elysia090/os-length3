@@ -31,7 +31,7 @@
 // A bundle is unpacked and a box run on Linux alone; elsewhere (a browser's core, another system) the roots held are
 // only read, and what unpacking is made of is there unused.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
-// Unsafe code is run.rs's alone (the OS called where no safe call says it), each block one call; every other module has none.
+// Unsafe is confined to the Linux owner in run (descriptors, process lifetimes and signals).
 #![deny(unsafe_code)]
 
 pub mod bundle;
@@ -44,7 +44,7 @@ pub mod run;
 #[cfg(target_os = "linux")]
 mod unpack;
 
-pub use held::{current, held, list, point_current, put, About, Entry, Form, Installed, Pin};
+pub use held::{current, held, list, point_current, prepare, put, Prepared, About, Entry, Form, Installed, Pin};
 pub use read::digest_of;
 #[cfg(target_os = "linux")]
 pub use unpack::{unpack, Unpacked};

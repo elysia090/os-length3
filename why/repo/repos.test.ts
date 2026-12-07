@@ -56,3 +56,53 @@ test('outside probes announce the pending path synchronously and never publish a
   await old;
   assert.deepEqual(calls, ['notice', 'read', 'notice', 'read', 'new']);
 });
+
+test('an outside read failure only removes a path after authoritative absence', async () => {
+  const probes: string[] = [];
+  const store = new Observed({
+    read: async (_repo: string, path: string) => {
+      probes.push('read:' + path);
+      if (path === 'empty') return {text:'',size:0,truncated:false};
+      if (path === 'bytes') return {text:null,size:1,truncated:false};
+      throw Error('content read failed');
+    },
+    kind: async (_repo: string, path: string) => {
+      probes.push('kind:' + path);
+      if (path === 'gone') return 'missing';
+      if (path === 'folder') return 'dir';
+      if (path === 'present') return 'present';
+      throw Error('metadata cannot be read');
+    },
+    tree: () => assert.fail('a notification must not enumerate siblings or a folder'),
+  } as unknown as RepoStore);
+  const seen: Change[] = [];
+  store.changes.addEventListener('change', e => seen.push((e as CustomEvent<Change>).detail));
+  await store.changedPaths('repo',['empty','bytes','gone','folder','present','maybe','other'],'peer');
+  assert.deepEqual(seen.map(c => [c.path,c.what]), [
+    ['empty','file'], ['bytes','unread'], ['gone','removed'], ['folder','dir'], ['present','unread'], ['','repo'],
+  ]);
+  assert.deepEqual(probes, [
+    'read:empty','read:bytes','read:gone','kind:gone','read:folder','kind:folder','read:present','kind:present',
+    'read:maybe','kind:maybe','read:other','kind:other',
+  ]);
+});
+
+test('a superseded metadata lookup cannot close a file reported by a newer notice', async () => {
+  const admitted = Promise.withResolvers<void>(), later = Promise.withResolvers<'missing'>();
+  let reads = 0;
+  const store = new Observed({
+    read: async () => {
+      if (++reads === 1) throw Error('content read failed');
+      return {text:'new bytes',size:9,truncated:false};
+    },
+    kind: () => { admitted.resolve(); return later.promise; },
+  } as unknown as RepoStore);
+  const seen: Change[] = [];
+  store.changes.addEventListener('change', e => seen.push((e as CustomEvent<Change>).detail));
+  const old = store.changedPaths('repo',['paper'],'peer');
+  await admitted.promise;
+  await store.changedPaths('repo',['paper'],'peer');
+  later.resolve('missing');
+  await old;
+  assert.deepEqual(seen.map(c => [c.what,c.path]),[['file','paper']]);
+});

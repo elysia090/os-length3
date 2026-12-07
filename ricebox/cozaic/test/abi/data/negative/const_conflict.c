@@ -1,0 +1,1 @@
+extern int same; const int same=4;

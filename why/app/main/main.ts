@@ -11,6 +11,7 @@ import {FileTree} from '../pages/file/tree.ts';
 import {onRenamed} from '../../repo/repos.ts';
 import {begin} from '../../shipto/lifecycle.ts';
 import {writeLeftBack} from '../pages/bench/repo-copy.ts';
+import {afterPromptRecovery} from './prompt-recovery.ts';
 import {keepFocus} from '../ui/focus.ts';
 import {onPlugins, pluginsOpen, setPluginsOpen} from '../host/plugins.ts';
 import {learnHome} from '../../shipto/inbox.ts';
@@ -660,11 +661,12 @@ if (asking.has('device')) {
     // What the shell of a page reloaded mid-write left to write back, written before the repos are read (repo-copy.ts).
     // Sync and the first desk load in parallel, but sync cannot draw against the default
     // current page while the requested desk's module is still arriving.
-    const firstLook = writeLeftBack().then(() => begin());
-    void Promise.all([firstDesk, firstLook]).then(() => {
-      // Runtime reads its inventory again on sync. Do not replace its live corner keys under the hand.
-      if (connection() && current !== 'runtime') return render();
-    }).finally(() => {
+    const firstLook = afterPromptRecovery(writeLeftBack, async () => {
+      await begin(); await firstDesk;
+      // A retry after the desk is usable still renders the newly synced inventory.
+      if (connection() && current !== 'runtime') await render();
+    });
+    void Promise.all([firstDesk, firstLook]).finally(() => {
       $('page').removeAttribute('aria-busy');
       // The other places' pages, brought while the person reads the first: a place pressed later is drawn at once.
       // (And the key sounds, fetched and decoded before the first of them is asked for: keys.ts.)

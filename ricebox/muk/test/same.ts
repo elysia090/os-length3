@@ -47,6 +47,7 @@ const base = {
 type Json = Record<string, unknown>;
 const made = (change: (c: typeof base & Json) => void): string => { const c = structuredClone(base) as typeof base & Json; change(c); return JSON.stringify(c, null, 2); };
 const text = JSON.stringify(base, null, 2);
+const oversized = text.replace('"width": 80', '"width": 65536');
 
 /** A case: config.json's bytes, and what was lent of the host's users (`--ids`; root's muk lends none until told). */
 interface Case { name: string; bytes: Uint8Array; lent: boolean }
@@ -143,7 +144,12 @@ const written: [string, string][] = [
   ['a number below zero', text.replace('"uid": 0', '"uid": -1')], ['a number as a string', text.replace('"uid": 0', '"uid": "0"')],
   ['a number with zeros before it', text.replace('"uid": 0', '"uid": 007')], ['a number past sixty-four bits', text.replace('"hard": 1024', '"hard": 18446744073709551616')],
   ['the greatest number', text.replace('"hard": 1024', '"hard": 18446744073709551615')], ['true misspelt', text.replace('"terminal": false', '"terminal": yes')],
-  ['a truth as a string', text.replace('"terminal": false', '"terminal": "false"')], ['an array where an object is', text.replace('"root": {', '"root": [').replace('"readonly": true\n  }', '"readonly": true\n  ]')],
+  ['a truth as a string', text.replace('"terminal": false', '"terminal": "false"')],
+  ['an ignored console size is still JSON', text.replace('"width": 80', '"width": [80,]')],
+  ['an oversized console size with a terminal', oversized.replace('"terminal": false', '"terminal": true')],
+  ['final terminal false ignores the oversized console size', oversized.replace('"terminal": false,', '"terminal": true,').replace('"user": {', '"terminal": false, "user": {')],
+  ['final terminal true checks the oversized console size', oversized.replace('"user": {', '"terminal": true, "user": {')],
+  ['an array where an object is', text.replace('"root": {', '"root": [').replace('"readonly": true\n  }', '"readonly": true\n  ]')],
   ['a string where a list is', text.replace(/"args": \[[^\]]*\]/, '"args": "/probe"')], ['tabs and line ends between', text.replace(/\n/g, '\r\n\t')],
   ['no spaces at all', JSON.stringify(base)], ['a byte order mark', '﻿' + text], ['a key with an escape', text.replace('"hostname"', '"host\\u006eame"')],
   ['a long key', text.replace('"hostname"', `"${'h'.repeat(300)}"`)], ['unknown and deep', text.replace('"hostname"', '"x": [[[{"a": [1, "}", {"b": []}]}]]], "hostname"')],
@@ -151,6 +157,19 @@ const written: [string, string][] = [
 ];
 for (const [name, config] of written) add(name, config);
 for (const value of ['bananas','01','-01','-.1','1.','1e','[1,]','[1 2]','{"x" 1}','{,"x":1}','[}','{]']) add(`invalid JSON extension ${value}`, text.slice(0, -1) + ',"extension":' + value + '}');
+// The same grammar at nested fallback sites, and no silent drop of a known field through a case alias.
+for (const value of ['[1,]', '{"key" 0}', '[null,{},[]]']) {
+  add('nested extension value ' + value, text.replace('"linux": {', '"linux": {"x":' + value + ','));
+}
+for (const depth of [128, 129]) add('nested extension depth ' + depth, text.replace('"linux": {',
+  '"linux": {"x":' + '['.repeat(depth) + '0' + ']'.repeat(depth) + ','));
+for (const key of ['SECCOMP', 'ſeccomp', '\\u017feccomp', 'ｓeccomp', 'seccompExtra', 'z'.repeat(65536)]) {
+  add('Linux extension spelling ' + key.slice(0, 20), text.replace('"linux": {', '"linux": {"' + key + '": {},'));
+}
+add('known alias at the top level', text.replace('"root": {', '"ROOT": {}, "root": {'));
+add('known unsupported and extension at the same level', text.replace('"linux": {', '"linux": {"x":{}, "sysctl":{},'));
+add('known hook stage and an extension', text.replace('"linux": {', '"hooks":{"x":{},"poststop":[{"path":"/unused"}]}, "linux": {'));
+add('active console extension', text.replace('"terminal": false', '"terminal": true').replace('"width": 80', '"width": 80, "x":{}'));
 // Every cut of it; and bytes changed in it, two at each place (a few that mean something in JSON among them).
 const whole = bytesOf(text);
 for (let n = 0; n < whole.length; n++) add(`cut at ${n}`, whole.subarray(0, n));
