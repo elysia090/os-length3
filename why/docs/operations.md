@@ -556,9 +556,9 @@ node why/build/styles/check.ts  # the stylesheet against HEAD's: the same rules 
 
 ### Opt-in indexed browser build
 
-The default app, CI, desktop, and release pins are unchanged. To build the
-indexed browser artifact separately, provide a prepared published-execution
-webroot and the trusted SHA-256 of its index:
+This is a separate [Forge Prompt launch route](../prompt/README.md), not the
+default app or desktop route. Supply a prepared published-execution webroot
+and the trusted SHA-256 of its index:
 
 ```sh
 WHY_INDEXED_WEBROOT=/path/to/verified-webroot WHY_INDEXED_WEBROOT_SHA256='YOUR_TRUSTED_INDEX_SHA256' \
