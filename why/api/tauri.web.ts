@@ -9,3 +9,5 @@ const appOnly = () => new Error('Only the desktop app has this');
 export const invoke: typeof app.invoke = () => Promise.reject(appOnly());
 export const listen: typeof app.listen = () => Promise.reject(appOnly());
 export const setWindowTitle: typeof app.setWindowTitle = () => Promise.resolve();
+
+export const writePromptInput: typeof app.writePromptInput = () => Promise.reject(appOnly());

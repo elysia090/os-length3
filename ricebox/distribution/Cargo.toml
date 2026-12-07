@@ -16,7 +16,7 @@ sha2 = "0.11"
 # A file made beneath the tree and through no link is the kernel's to hold (openat2), asked through a safe interface.
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1.1", default-features = false, features = ["std", "fs", "net", "process", "termios"] }
-# The calls no safe interface says (run.rs): a signal's handler, a child that ends with its parent, a wait for any child.
+# Linux owner calls with no safe wrapper: signal delivery and child lifetime (run/children.rs).
 libc = "0.2"
 
 # Test-only entry point: launches Ricebox from a single-threaded process.

@@ -79,3 +79,16 @@ test('a mutation during capture remains eligible for the next observation', () =
   assert.equal(dec.decode(first.files[0].bytes), 'one');
   assert.equal(m.changes(), null);
 });
+
+test('only a directory replaced by a file names the old subtree that the guest actually saw', () => {
+  const v = new Vfs();
+  v.writeFile('/repo/nested/item/sub/old', 'original'); v.mkdirp('/repo/nested/item/empty');
+  v.writeFile('/repo/removed/sub/old', 'original');
+  const m = new Mirror(v, '/repo');
+  v.dir('/repo/nested').entries.delete('item'); v.writeFile('/repo/nested/item', 'new');
+  v.dir('/repo').entries.delete('removed');
+  const c = m.changes();
+  assert.ok(c);
+  assert.deepEqual(c.removed.sort(), ['nested/item', 'nested/item/empty', 'nested/item/sub', 'nested/item/sub/old', 'removed']);
+  assert.deepEqual(c.files.map(f => [f.path, dec.decode(f.bytes)]), [['nested/item', 'new']]);
+});

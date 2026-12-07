@@ -388,3 +388,100 @@ fn a_pipe_in_a_repo_is_refused_not_waited_on() {
     assert!(r.read("p", "pipe", 1024).unwrap_err().contains("not a file"));
     assert!(r.bytes("p", "pipe", 1024).unwrap_err().contains("not a file"));
 }
+
+#[test]
+fn prompt_replaces_a_complete_tree_and_acknowledges_only_identical_replays() {
+    let r = scratch("replace-kind");
+    r.create("a", "empty").unwrap();
+    r.put("a", "nested/item", b"before", 100, true).unwrap();
+    let tree = || Shape { previous: vec!["".into()], dirs: ["", "sub", "empty"].map(String::from).to_vec(),
+        files: vec![("sub/value".into(), "gAr/".into())] };
+    let file = || Shape { previous: ["", "sub", "sub/value", "empty"].map(String::from).to_vec(),
+        dirs: vec![], files: vec![("".into(), "bmV3".into())] };
+    let target = r.root.join("a/nested/item");
+    r.replace_kind("a", "nested/item", tree()).unwrap();
+    assert!(target.join("empty").is_dir());
+    assert_eq!(fs::read(target.join("sub/value")).unwrap(), [128, 10, 255]);
+    r.replace_kind("a", "nested/item", tree()).unwrap();
+    fs::write(target.join("sub/value"), b"newer").unwrap();
+    assert!(r.replace_kind("a", "nested/item", tree()).is_err());
+    assert_eq!(fs::read(target.join("sub/value")).unwrap(), b"newer");
+    fs::write(target.join("sub/unmirrored"), b"keep").unwrap();
+    assert!(r.replace_kind("a", "nested/item", file()).is_err());
+    assert_eq!(fs::read(target.join("sub/unmirrored")).unwrap(), b"keep");
+    fs::remove_file(target.join("sub/unmirrored")).unwrap();
+    r.replace_kind("a", "nested/item", file()).unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"new");
+    r.replace_kind("a", "nested/item", file()).unwrap();
+    fs::write(&target, b"external edit").unwrap();
+    assert!(r.replace_kind("a", "nested/item", file()).is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"external edit");
+}
+
+#[test]
+fn refused_prompt_replacements_keep_the_original_and_do_not_follow_special_entries() {
+    let r = scratch("replace-refusal");
+    r.create("a", "empty").unwrap();
+    r.put("a", "before", b"old", 100, true).unwrap();
+    let target = r.root.join("a/before");
+    let tree = |path: &str, data: &str| Shape { previous: vec!["".into()], dirs: vec!["".into()],
+        files: vec![("first".into(), "Zg==".into()), (path.into(), data.into())] };
+    for shape in [tree("last", "%%%"), tree("first", ""), tree("../outside", ""), tree(".git", "")] {
+        assert!(r.replace_kind("a", "before", shape).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+    }
+    for bad in ["", "../outside", ".git/config", "nested//file"] {
+        assert!(r.replace_kind("a", bad, tree("last", "")).is_err());
+    }
+    let root = r.root.join("a/dir");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    fs::write(root.join(".git/HEAD"), b"protected").unwrap();
+    let file = || Shape { previous: ["", ".git", ".git/HEAD", "link"].map(String::from).to_vec(),
+        dirs: vec![], files: vec![("".into(), "Zg==".into())] };
+    assert!(r.replace_kind("a", "dir", file()).is_err());
+    assert_eq!(fs::read(root.join(".git/HEAD")).unwrap(), b"protected");
+    #[cfg(unix)] {
+        fs::remove_dir_all(root.join(".git")).unwrap();
+        std::os::unix::fs::symlink(&target, root.join("link")).unwrap();
+        assert!(r.replace_kind("a", "dir", file()).is_err());
+        assert!(root.join("link").symlink_metadata().unwrap().is_symlink());
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+    }
+    assert_eq!(fs::read_dir(r.root()).unwrap().count(), 1, "unused staging is not left behind");
+}
+
+#[test]
+fn observes_a_name_without_listing_siblings_or_confusing_failed_contents() {
+    use ObservedKind::{Dir, Missing, Present};
+    let r = scratch("observed-kind");
+    r.create("a", "standard").unwrap();
+    assert_eq!(r.observed_kind("a", "README.md").unwrap(), Present);
+    assert_eq!(r.observed_kind("a", "docs").unwrap(), Dir);
+    assert_eq!(r.observed_kind("a", "docs/absent.md").unwrap(), Missing);
+    assert_eq!(r.observed_kind("a", "no-parent/deeper/leaf").unwrap(), Missing);
+    assert_eq!(r.observed_kind("a", "README.md/no-child").unwrap(), Missing);
+    assert!(r.observed_kind("a", "../outside").is_err());
+    assert!(r.observed_kind("a", ".git/missing").is_err());
+    assert!(r.observed_kind("no-repo", "leaf").is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn observed_kind_preserves_links_and_never_claims_a_name_outside_the_repo() {
+    use ObservedKind::{Dir, Present};
+    use std::os::unix::fs::symlink;
+    let r = scratch("observed-links");
+    r.create("a", "standard").unwrap();
+    r.create("other", "empty").unwrap();
+    let a = r.root.join("a");
+    symlink("docs", a.join("dir-link")).unwrap();
+    symlink("README.md", a.join("file-link")).unwrap();
+    symlink("missing-target", a.join("dangling")).unwrap();
+    symlink(r.root.join("other"), a.join("elsewhere")).unwrap();
+    assert_eq!(r.observed_kind("a", "dir-link").unwrap(), Dir);
+    assert_eq!(r.observed_kind("a", "file-link").unwrap(), Present);
+    assert_eq!(r.observed_kind("a", "dangling").unwrap(), Present);
+    assert!(r.observed_kind("a", "dangling/child").is_err());
+    assert!(r.observed_kind("a", "elsewhere").is_err());
+    assert!(r.observed_kind("a", "elsewhere/absent").is_err());
+}

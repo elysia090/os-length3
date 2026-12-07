@@ -16,6 +16,7 @@ import type {Billing, PlanConfig} from '../../shipto/remote/plan/plan.ts';
 import {buildCoreWasm} from '../../build/core-wasm.ts';
 import {cookieJar} from './cookies.ts';
 import {nodeCore} from './node-core.ts';
+import type {Ask} from '../../api/client.ts';
 
 const URL_ = 'http://remote.test', APP = 'http://app.test';
 const enc = new TextEncoder();
@@ -23,15 +24,16 @@ const enc = new TextEncoder();
 /**
  * `o`: the Remote's plan and how it is bought (why/shipto/remote/plan/plan.ts), none as before: everything open;
  * `bucket: false`: a Remote that holds no files (why/shipto/remote/bytes/bucket.ts), as a Worker without R2 is.
+ * `wrapCore`: observe or delay delivery of a real core answer at the host boundary.
  */
-export async function browserOnRemote(o: {plan?: PlanConfig; billing?: Billing; bucket?: boolean} = {}) {
+export async function browserOnRemote(o: {plan?: PlanConfig; billing?: Billing; bucket?: boolean; wrapCore?: (ask: Ask) => Ask} = {}) {
   const shelf = new Map<string, string>();
   Object.assign(globalThis, {localStorage: {
     getItem: (k: string) => shelf.get(k) ?? null, setItem: (k: string, v: string) => void shelf.set(k, v), removeItem: (k: string) => void shelf.delete(k),
   }});
   const db = await fileDb();
   const auth = createAuth({db, secret: SECRET, baseURL: URL_, appOrigin: APP, rateLimit: false, dev: true});
-  const {bucket: keeps, ...plan} = o;
+  const {bucket: keeps, wrapCore, ...plan} = o;
   // Each session kept a few seconds as the Worker keeps it (auth.ts signedIn): a client's many requests ask the
   // database once, as in production, which is most of what the client tests took.
   const app = createApp({db, auth, bucket: keeps === false ? null : memoryBucket(), origins: [APP], providers: ['dev'], domain: 'length3.test', baseURL: URL_,
@@ -52,7 +54,8 @@ export async function browserOnRemote(o: {plan?: PlanConfig; billing?: Billing; 
   // The core this browser runs, the very one (why/api/web), over files of its own; it is the device named in
   // a file both sides changed.
   const {useCore} = await import('../../api/host.ts');
-  useCore(nodeCore(buildCoreWasm({quiet: true}), {WHY_HOME: '/data', WHY_REMOTE: URL_, WHY_DEVICE: 'Chrome Linux'}));
+  const ask = nodeCore(buildCoreWasm({quiet: true}), {WHY_HOME: '/data', WHY_REMOTE: URL_, WHY_DEVICE: 'Chrome Linux'});
+  useCore(wrapCore?.(ask) ?? ask);
   const {store} = await import('../../repo/repos.ts');
   const draft = await import('../../repo/sync.ts');
   const settings = await import('../../shipto/settings.ts');

@@ -3,8 +3,8 @@
 // is put in without being reported back. Product path policies belong to the caller.
 //
 // A change is {dirs: [rel], files: [{path: rel, bytes, existed}], removed: [rel]}.
-// Paths are relative to `root`; a removed directory is reported once, not
-// with everything it held.
+// Paths are relative to `root`. A removed directory is reported once. A directory
+// replaced by a file also names its former descendants, so an adapter need not delete unseen entries.
 
 import {counted, Dir, File, type Vfs} from './fs.ts';
 
@@ -74,11 +74,16 @@ export class Mirror {
       if (before && !before.dir && before.node === e.node && before.version === e.version && before.size === e.size) continue;
       files.push({path: rel, bytes: e.node.bytes(), existed: !!before && !before.dir});
     }
+    const replacedDirs = new Set<string>();
     for (const [rel, e] of this.seen) {
-      if (now.get(rel)?.dir === e.dir) continue;
+      const after = now.get(rel);
+      if (after?.dir === e.dir) continue;
       const parent = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : null;
-      // Only the top of what went away.
-      if (parent && this.seen.has(parent) && !now.has(parent)) continue;
+      // walk() inserts parents before children. A replacement carries the full old
+      // path inventory; ordinary removals keep their compact, top-only contract.
+      const inside = parent !== null && replacedDirs.has(parent);
+      if (e.dir && (after !== undefined || inside)) replacedDirs.add(rel);
+      if (!inside && parent && this.seen.has(parent) && !now.has(parent)) continue;
       removed.push(rel);
     }
     const changes = dirs.length || files.length || removed.length ? {dirs, files, removed} : null;

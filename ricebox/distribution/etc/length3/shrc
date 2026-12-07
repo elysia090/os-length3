@@ -2,13 +2,8 @@
 # as an explicit package under /etc/profile.d, never assumed by this root.
 case $- in *i*) ;; *) return 0 2>/dev/null ;; esac
 
-# How the line run before ended, told the app as terminals' shell integration tells it (OSC 133 D, with its exit
-# status), before each prompt line: the app reads it (a run that failed says so, and its Agent knows how a build
-# or the tests went) and shows none of it. Then where you are, as any shell says it: the whole path, then $. The
-# prompt line is read again each time it is shown, and starts no shell for it (a subshell is a process of its own
-# each time, and in the browser a costly one, which the app's Prompt was seen waiting on): $? and $PWD are read as
-# it is shown.
-PS1=$'\033]133;D;''$?'$'\a''$PWD $ '
+# The user's prompt text. Shell-integration markers wrap the final choice after all profile hooks.
+PS1='$PWD $ '
 alias ll='ls -l'
 
 # What programs keep of a person's work from one Prompt to the next. /root is made new for each Prompt, and its
@@ -140,3 +135,11 @@ for __ricebox_profile in /etc/profile.d/*.sh; do
   [ ! -r "$__ricebox_profile" ] || . "$__ricebox_profile"
 done
 unset __ricebox_profile
+
+# D = actual command completion and status; A/B bracket arbitrary visible prompt text. Read $? at
+# prompt expansion, without a subprocess. Bash's nonprinting delimiters keep its line editor's width correct.
+if [ -n "${BASH_VERSION:-}" ]; then
+  PS1='\['$'\033]133;D;''$?'$'\a\033]133;A\a''\]'"$PS1"'\['$'\033]133;B\a''\]'
+else
+  PS1=$'\033]133;D;''$?'$'\a\033]133;A\a'"$PS1"$'\033]133;B\a'
+fi

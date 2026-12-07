@@ -1,0 +1,34 @@
+#include <assert.h>
+#include <stdio.h>
+extern unsigned coz_7(unsigned x0, unsigned x1, unsigned x2, unsigned x3, unsigned x4, unsigned x5, unsigned x6);
+unsigned gcc_7(unsigned x0, unsigned x1, unsigned x2, unsigned x3, unsigned x4, unsigned x5, unsigned x6) { return 3u * x0 + 5u * x1 + 7u * x2 + 11u * x3 + 13u * x4 + 17u * x5 + 19u * x6; }
+extern unsigned coz_call_7(unsigned);
+extern unsigned coz_8(unsigned x0, unsigned x1, unsigned x2, unsigned x3, unsigned x4, unsigned x5, unsigned x6, unsigned x7);
+unsigned gcc_8(unsigned x0, unsigned x1, unsigned x2, unsigned x3, unsigned x4, unsigned x5, unsigned x6, unsigned x7) { return 3u * x0 + 5u * x1 + 7u * x2 + 11u * x3 + 13u * x4 + 17u * x5 + 19u * x6 + 23u * x7; }
+extern unsigned coz_call_8(unsigned);
+extern unsigned coz_9(unsigned x0, unsigned x1, unsigned x2, unsigned x3, unsigned x4, unsigned x5, unsigned x6, unsigned x7, unsigned x8);
+unsigned gcc_9(unsigned x0, unsigned x1, unsigned x2, unsigned x3, unsigned x4, unsigned x5, unsigned x6, unsigned x7, unsigned x8) { return 3u * x0 + 5u * x1 + 7u * x2 + 11u * x3 + 13u * x4 + 17u * x5 + 19u * x6 + 23u * x7 + 29u * x8; }
+extern unsigned coz_call_9(unsigned);
+extern unsigned coz_12(unsigned x0, unsigned x1, unsigned x2, unsigned x3, unsigned x4, unsigned x5, unsigned x6, unsigned x7, unsigned x8, unsigned x9, unsigned x10, unsigned x11);
+unsigned gcc_12(unsigned x0, unsigned x1, unsigned x2, unsigned x3, unsigned x4, unsigned x5, unsigned x6, unsigned x7, unsigned x8, unsigned x9, unsigned x10, unsigned x11) { return 3u * x0 + 5u * x1 + 7u * x2 + 11u * x3 + 13u * x4 + 17u * x5 + 19u * x6 + 23u * x7 + 29u * x8 + 37u * x9 + 43u * x10 + 47u * x11; }
+extern unsigned coz_call_12(unsigned);
+extern unsigned coz_16(unsigned x0, unsigned x1, unsigned x2, unsigned x3, unsigned x4, unsigned x5, unsigned x6, unsigned x7, unsigned x8, unsigned x9, unsigned x10, unsigned x11, unsigned x12, unsigned x13, unsigned x14, unsigned x15);
+unsigned gcc_16(unsigned x0, unsigned x1, unsigned x2, unsigned x3, unsigned x4, unsigned x5, unsigned x6, unsigned x7, unsigned x8, unsigned x9, unsigned x10, unsigned x11, unsigned x12, unsigned x13, unsigned x14, unsigned x15) { return 3u * x0 + 5u * x1 + 7u * x2 + 11u * x3 + 13u * x4 + 17u * x5 + 19u * x6 + 23u * x7 + 29u * x8 + 37u * x9 + 43u * x10 + 47u * x11 + 53u * x12 + 59u * x13 + 61u * x14 + 67u * x15; }
+extern unsigned coz_call_16(unsigned);
+extern unsigned coz_probe(unsigned);
+extern unsigned coz_nested(unsigned);
+int main(void) { unsigned ks[] = {0u,5u,63u,2147483648u,4294967295u,4294967294u};
+for (unsigned i=0;i<sizeof ks/sizeof ks[0];++i) { unsigned k=ks[i];
+assert(coz_7((k ^ 324508639u) + 0u, (k ^ 649017278u) + 1u, (k ^ 973525917u) + 2u, (k ^ 1298034556u) + 3u, (k ^ 1622543195u) + 4u, (k ^ 1947051834u) + 5u, (k ^ 2271560473u) + 6u) == gcc_7((k ^ 324508639u) + 0u, (k ^ 649017278u) + 1u, (k ^ 973525917u) + 2u, (k ^ 1298034556u) + 3u, (k ^ 1622543195u) + 4u, (k ^ 1947051834u) + 5u, (k ^ 2271560473u) + 6u));
+assert(coz_call_7(k) == k + gcc_7((k ^ 324508639u) + 0u, (k ^ 649017278u) + 1u, (k ^ 973525917u) + 2u, (k ^ 1298034556u) + 3u, (k ^ 1622543195u) + 4u, (k ^ 1947051834u) + 5u, (k ^ 2271560473u) + 6u));
+assert(coz_8((k ^ 324508639u) + 0u, (k ^ 649017278u) + 1u, (k ^ 973525917u) + 2u, (k ^ 1298034556u) + 3u, (k ^ 1622543195u) + 4u, (k ^ 1947051834u) + 5u, (k ^ 2271560473u) + 6u, (k ^ 2596069112u) + 7u) == gcc_8((k ^ 324508639u) + 0u, (k ^ 649017278u) + 1u, (k ^ 973525917u) + 2u, (k ^ 1298034556u) + 3u, (k ^ 1622543195u) + 4u, (k ^ 1947051834u) + 5u, (k ^ 2271560473u) + 6u, (k ^ 2596069112u) + 7u));
+assert(coz_call_8(k) == k + gcc_8((k ^ 324508639u) + 0u, (k ^ 649017278u) + 1u, (k ^ 973525917u) + 2u, (k ^ 1298034556u) + 3u, (k ^ 1622543195u) + 4u, (k ^ 1947051834u) + 5u, (k ^ 2271560473u) + 6u, (k ^ 2596069112u) + 7u));
+assert(coz_9((k ^ 324508639u) + 0u, (k ^ 649017278u) + 1u, (k ^ 973525917u) + 2u, (k ^ 1298034556u) + 3u, (k ^ 1622543195u) + 4u, (k ^ 1947051834u) + 5u, (k ^ 2271560473u) + 6u, (k ^ 2596069112u) + 7u, (k ^ 2920577751u) + 8u) == gcc_9((k ^ 324508639u) + 0u, (k ^ 649017278u) + 1u, (k ^ 973525917u) + 2u, (k ^ 1298034556u) + 3u, (k ^ 1622543195u) + 4u, (k ^ 1947051834u) + 5u, (k ^ 2271560473u) + 6u, (k ^ 2596069112u) + 7u, (k ^ 2920577751u) + 8u));
+assert(coz_call_9(k) == k + gcc_9((k ^ 324508639u) + 0u, (k ^ 649017278u) + 1u, (k ^ 973525917u) + 2u, (k ^ 1298034556u) + 3u, (k ^ 1622543195u) + 4u, (k ^ 1947051834u) + 5u, (k ^ 2271560473u) + 6u, (k ^ 2596069112u) + 7u, (k ^ 2920577751u) + 8u));
+assert(coz_12((k ^ 324508639u) + 0u, (k ^ 649017278u) + 1u, (k ^ 973525917u) + 2u, (k ^ 1298034556u) + 3u, (k ^ 1622543195u) + 4u, (k ^ 1947051834u) + 5u, (k ^ 2271560473u) + 6u, (k ^ 2596069112u) + 7u, (k ^ 2920577751u) + 8u, (k ^ 3245086390u) + 9u, (k ^ 3569595029u) + 10u, (k ^ 3894103668u) + 11u) == gcc_12((k ^ 324508639u) + 0u, (k ^ 649017278u) + 1u, (k ^ 973525917u) + 2u, (k ^ 1298034556u) + 3u, (k ^ 1622543195u) + 4u, (k ^ 1947051834u) + 5u, (k ^ 2271560473u) + 6u, (k ^ 2596069112u) + 7u, (k ^ 2920577751u) + 8u, (k ^ 3245086390u) + 9u, (k ^ 3569595029u) + 10u, (k ^ 3894103668u) + 11u));
+assert(coz_call_12(k) == k + gcc_12((k ^ 324508639u) + 0u, (k ^ 649017278u) + 1u, (k ^ 973525917u) + 2u, (k ^ 1298034556u) + 3u, (k ^ 1622543195u) + 4u, (k ^ 1947051834u) + 5u, (k ^ 2271560473u) + 6u, (k ^ 2596069112u) + 7u, (k ^ 2920577751u) + 8u, (k ^ 3245086390u) + 9u, (k ^ 3569595029u) + 10u, (k ^ 3894103668u) + 11u));
+assert(coz_16((k ^ 324508639u) + 0u, (k ^ 649017278u) + 1u, (k ^ 973525917u) + 2u, (k ^ 1298034556u) + 3u, (k ^ 1622543195u) + 4u, (k ^ 1947051834u) + 5u, (k ^ 2271560473u) + 6u, (k ^ 2596069112u) + 7u, (k ^ 2920577751u) + 8u, (k ^ 3245086390u) + 9u, (k ^ 3569595029u) + 10u, (k ^ 3894103668u) + 11u, (k ^ 4218612307u) + 12u, (k ^ 248153650u) + 13u, (k ^ 572662289u) + 14u, (k ^ 897170928u) + 15u) == gcc_16((k ^ 324508639u) + 0u, (k ^ 649017278u) + 1u, (k ^ 973525917u) + 2u, (k ^ 1298034556u) + 3u, (k ^ 1622543195u) + 4u, (k ^ 1947051834u) + 5u, (k ^ 2271560473u) + 6u, (k ^ 2596069112u) + 7u, (k ^ 2920577751u) + 8u, (k ^ 3245086390u) + 9u, (k ^ 3569595029u) + 10u, (k ^ 3894103668u) + 11u, (k ^ 4218612307u) + 12u, (k ^ 248153650u) + 13u, (k ^ 572662289u) + 14u, (k ^ 897170928u) + 15u));
+assert(coz_call_16(k) == k + gcc_16((k ^ 324508639u) + 0u, (k ^ 649017278u) + 1u, (k ^ 973525917u) + 2u, (k ^ 1298034556u) + 3u, (k ^ 1622543195u) + 4u, (k ^ 1947051834u) + 5u, (k ^ 2271560473u) + 6u, (k ^ 2596069112u) + 7u, (k ^ 2920577751u) + 8u, (k ^ 3245086390u) + 9u, (k ^ 3569595029u) + 10u, (k ^ 3894103668u) + 11u, (k ^ 4218612307u) + 12u, (k ^ 248153650u) + 13u, (k ^ 572662289u) + 14u, (k ^ 897170928u) + 15u));
+assert(coz_probe(k) == k + ((29u*(k+7u)+41u*(k+8u)+71u*(k+9u))^8u));
+assert(coz_nested(k) == gcc_7(1u,2u,3u,4u,5u,k+6u,(29u*k+41u*(k+1u)+71u*(k+2u))^8u));
+} puts("72 exact stack-argument/values/alignment checks passed"); }

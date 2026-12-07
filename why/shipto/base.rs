@@ -3,12 +3,13 @@
 
 use crate::repo::store::Repos;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use crate::Result;
 use super::connection::{gone, sync_dir};
-use super::local::{Modes, Tree};
+use super::local::{Modes, Tree, Unseen};
 
 pub(crate) fn tree_of(v: &serde_json::Value) -> Tree {
     v.as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_str().map(String::from))).collect()).unwrap_or_default()
@@ -102,5 +103,50 @@ pub struct Base {
     /// The account it was agreed with (its id); none from before accounts were noted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub who: Option<String>,
+    /// Remote version/tree above are a delta cursor. For unreadable paths that
+    /// changed there, keep the *actual* last common entry until a merge is possible.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) deferred: Deferred,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub(super) struct Prior {
+    digest: Option<String>, // None: directory. A missing Prior means the path did not exist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<u32>,
+}
+pub(super) type Deferred = BTreeMap<String, Option<Prior>>;
+
+impl Base {
+    pub(super) fn common(&self) -> (Cow<'_, Tree>, Cow<'_, Modes>) {
+        let (mut tree, mut modes) = (Cow::Borrowed(&self.tree), Cow::Borrowed(&self.modes));
+        for (path, prior) in &self.deferred {
+            match prior {
+                Some(entry) => { tree.to_mut().insert(path.clone(), entry.digest.clone()); }
+                None => { tree.to_mut().remove(path); }
+            }
+            match prior.as_ref().and_then(|e| e.mode) {
+                Some(m) => { modes.to_mut().insert(path.clone(), m); }
+                None => { modes.to_mut().remove(path); }
+            }
+        }
+        (tree, modes)
+    }
+}
+
+/// Only paths whose Remote value actually differs from the common entry need a
+/// record. An unblocked repo carries no extra data between syncs.
+pub(super) fn deferred(before: &Tree, modes: &Modes, remote: &Tree, remote_modes: Option<&Modes>, unseen: &Unseen<'_>) -> Deferred {
+    let mut pending = Deferred::new();
+    if unseen.is_empty() { return pending; }
+    for path in before.keys().chain(remote.keys()) {
+        if unseen.affects(path) && (before.get(path) != remote.get(path)
+            || remote_modes.is_some_and(|m| modes.get(path) != m.get(path))) {
+            pending.entry(path.clone()).or_insert_with(|| before.get(path).map(|digest| Prior {
+                digest: digest.clone(), mode: modes.get(path).copied(),
+            }));
+        }
+    }
+    pending
 }
 

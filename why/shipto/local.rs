@@ -3,7 +3,7 @@
 
 use crate::text::names::is_git_name;
 use crate::fs::hash::sha256;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -24,6 +24,30 @@ pub struct Local {
     read: Vec<(PathBuf, Stamp, String)>,
     /// Read whole, every file, no digest kept taken (local_tree_fresh).
     fresh: bool,
+}
+
+/// Locations that the scan could not represent. A remove of an ancestor also
+/// removes its descendants; neither direction is evidence of a local edit.
+pub(super) struct Unseen<'a>(BTreeSet<&'a str>);
+
+impl Local {
+    pub(super) fn unseen(&self) -> Unseen<'_> {
+        Unseen(self.unsynced.iter().map(|(path, _)| path.as_str()).collect())
+    }
+}
+
+impl Unseen<'_> {
+    pub(super) fn is_empty(&self) -> bool { self.0.is_empty() }
+
+    pub(super) fn affects(&self, path: &str) -> bool {
+        if self.0.is_empty() { return false; }
+        if self.0.contains("") || self.0.contains(path)
+            || path.match_indices('/').any(|(i, _)| self.0.contains(&path[..i])) { return true; }
+        // Find the first possible descendant, without walking all omitted paths for every file.
+        let under = format!("{path}/");
+        self.0.range::<str, _>((std::ops::Bound::Included(under.as_str()), std::ops::Bound::Unbounded))
+            .next().is_some_and(|p| p.starts_with(&under))
+    }
 }
 
 /// What a file looked like: its size, its time (ns) and its inode.
@@ -195,9 +219,12 @@ fn stamps_save(file: &Path, read: &[(PathBuf, Stamp, String)]) {
 }
 
 pub(super) fn walk(dir: &Path, prefix: &str, out: &mut Local) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let unreadable = || (prefix.to_owned(), crate::tr!("a folder that cannot be listed", "一覧を読めないフォルダー"));
+    let Ok(entries) = fs::read_dir(dir) else { out.unsynced.push(unreadable()); return; };
     let mut empty = true;
-    for e in entries.flatten() {
+    let mut incomplete = false;
+    for e in entries {
+        let Ok(e) = e else { incomplete = true; continue };
         let name = e.file_name().to_string_lossy().into_owned();
         // A file this OS is writing is not the repo's yet.
         if crate::fs::write::is_temporary(&name) {
@@ -210,7 +237,10 @@ pub(super) fn walk(dir: &Path, prefix: &str, out: &mut Local) {
             continue;
         }
         // Its own, not what a link names (as lstat), asked of the folder listed rather than by the whole path again.
-        let Ok(meta) = e.metadata() else { continue };
+        let Ok(meta) = e.metadata() else {
+            out.unsynced.push((rel, crate::tr!("an entry that cannot be read", "読めない項目")));
+            continue;
+        };
         let path = e.path();
         if meta.file_type().is_symlink() {
             out.unsynced.push((rel, crate::tr!("a link", "リンク")));
@@ -239,7 +269,8 @@ pub(super) fn walk(dir: &Path, prefix: &str, out: &mut Local) {
             out.unsynced.push((rel, crate::tr!("a special file", "特殊なファイル")));
         }
     }
-    if empty && !prefix.is_empty() {
+    if incomplete { out.unsynced.push(unreadable()); }
+    else if empty && !prefix.is_empty() {
         out.tree.insert(prefix.to_string(), None);
     }
 }

@@ -273,12 +273,13 @@ static void prefixes(struct re *r) {
 }
 
 static struct re *re_compile(const u8 *pat, u32 n, int flags) {
+  if ((flags & RE_SMART) && smart_case(pat, n, flags)) flags |= RE_ICASE;
   struct re *r = (struct re *)grab(sizeof *r);
   memset(r, 0, sizeof *r);
   r->cap = 64, r->st = (struct rstate *)grab(sizeof *r->st * 64);
   r->setcap = 16, r->sets = (u64 *)grab(32 * 16);
   R = r, re_error = 0, rp = pat, rend = pat + n, icase = flags & RE_ICASE, multiline = flags & RE_MULTILINE;
-  lines = flags & RE_LINES, capture = flags & RE_CAPTURE;
+  lines = flags & RE_LINES, capture = flags & RE_CAPTURE, unicode = !(flags & RE_BYTES);
   struct frag f = alternation(0);
   if (more() && !re_error) bad("a ) not opened");
   if (re_error) return 0;

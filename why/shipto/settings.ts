@@ -4,7 +4,7 @@
 import {core} from '../api/host.ts';
 import {reading} from './connection.ts';
 import {lookAt} from './looks.ts';
-import {getState, reloadState} from '../home/state.ts';
+import {getKeptState, reloadState} from '../home/state.ts';
 
 /**
  * What moved on the Remote, in one small read: a stamp of its repos (the list changes when it does) and each setting's
@@ -19,13 +19,14 @@ export type HomeKey = typeof HOME_KEYS[number];
 
 /** A setting as last agreed with the Remote (the `sync` setting's `home`, as the core keeps it). */
 function agreed(key: HomeKey): {version: number; value: string} | undefined {
-  try { return (JSON.parse(getState('sync') ?? '') as {home?: Record<string, {version: number; value: string}>}).home?.[key]; } catch { return undefined; }
+  try { return (JSON.parse(getKeptState('sync') ?? '') as {home?: Record<string, {version: number; value: string}>}).home?.[key]; } catch { return undefined; }
 }
 
 /** Whether a setting needs agreeing: its version on the Remote moved, or its value here is not the one agreed. */
 export function homeMoved(key: HomeKey, version: number): boolean {
   const b = agreed(key);
-  return version !== (b?.version ?? 0) || (getState(key) ?? '') !== (b?.value ?? '');
+  const value = getKeptState(key);
+  return version !== (b?.version ?? 0) || (value !== undefined && (value ?? '') !== (b?.value ?? ''));
 }
 
 /** Agree a setting with the Remote (why/home/agree.rs agree_with): what changed here is sent, what changed there taken. */

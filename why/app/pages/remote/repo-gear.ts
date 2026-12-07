@@ -7,7 +7,7 @@ import {rowActions} from '../kit/row-actions.ts';
 import {store, validName} from '../../../repo/repos.ts';
 import {forget, remoteAll, remoteOnly, repoState} from '../../../shipto/lifecycle.ts';
 import {connection} from '../../../shipto/connection.ts';
-import {promptHolds, stopPrompt} from '../bench/sessions.ts';
+import {heldPromptRepos, repoPromptGuard, type RepoPromptGuard} from '../bench/sessions.ts';
 import {openRepoPlace} from './repos.ts';
 import {askFirst} from './repo-off.ts';
 import type {Context} from '../kit/context.ts';
@@ -81,7 +81,7 @@ export function repoGear(ctx: Context, repo: string, w: GearWays, here = true): 
     const state = repoState(repo);
     const there = signedIn && (listed || !here || state?.agreed || w.backedHere) ? {offAt: listed?.offAt ?? (state?.where === 'off' ? 1 : null)} : null;
     // What a Prompt running here holds back: one with something running in it, everything; one waiting, nothing.
-    const holds = promptHolds(repo);
+    const guard = repoPromptGuard(repo), holds = guard.holds;
     const busy = holds === 'busy' ? t('A process is currently running in Prompt') : null;
     // Only what can be done here is offered (a renamed repo the Remote knows by its name is not, nor freeing one with
     // no Remote to keep it): the list says what can be, not why the rest cannot. What is done for good stands last,
@@ -117,7 +117,7 @@ export function repoGear(ctx: Context, repo: string, w: GearWays, here = true): 
     if (here && !there) {
       const rename = menuItem(w.pinned ? `${t('Rename')}…` : t('Rename'), 'pen');
       rename.disabled = !!busy;
-      rename.addEventListener('click', () => renameIn(rename, holds === 'idle'));
+      rename.addEventListener('click', () => renameIn(rename, guard));
       rows.push(rename);
     }
     // Freed only into a Remote that keeps it: offered while that is so, and taken back if what this device holds
@@ -126,7 +126,7 @@ export function repoGear(ctx: Context, repo: string, w: GearWays, here = true): 
     if (free) { free.disabled = true; rows.push(free); }
     const del = menuItem(t(w.pinned ? 'Delete repository…' : 'Delete'), 'trash', true);
     del.disabled = !!busy;
-    del.addEventListener('click', () => (there ? askRemote(del, there.offAt ? 'discard' : 'delete', holds === 'idle') : askHere(del, holds === 'idle')));
+    del.addEventListener('click', () => (there ? askRemote(del, there.offAt ? 'discard' : 'delete', guard) : askHere(del, guard)));
     const gap = w.pinned ? h('div', {class: 'home-repo-menu-gap', 'aria-hidden': 'true'}) : menuRule();
     rows.push(gap, del, ...(busy ? [note(busy)] : []));
     if (w.pinned) {
@@ -143,14 +143,14 @@ export function repoGear(ctx: Context, repo: string, w: GearWays, here = true): 
       if (no === t('Locked by an active Prompt') && holds === 'idle') no = null;
       if (no) { if (document.activeElement === free) del.focus(); free.remove(); } else free.disabled = false;
     }, () => free.remove());
-    free.addEventListener('click', () => askFree(free, holds === 'idle'));
+    free.addEventListener('click', () => askFree(free, guard));
   };
 
   /**
    * Free, asked in its row in the list, what it does first: the copy here goes, the Remote keeps it. Free under the
    * pointer; Not now puts the row back. Freed, the list is put away and the place hears it.
    */
-  const askFree = (free: HTMLButtonElement, stops: boolean) => {
+  const askFree = (free: HTMLButtonElement, guard: RepoPromptGuard) => {
     const foot = askFoot(free, list);
     const no = h('button', {type: 'button', class: 'button small-button'}, t('Cancel')) as HTMLButtonElement;
     const yes = h('button', {type: 'button', class: 'button small-button primary'}, t('Free space')) as HTMLButtonElement;
@@ -158,14 +158,14 @@ export function repoGear(ctx: Context, repo: string, w: GearWays, here = true): 
     const ask = h('div', {class: 'pop-ask', role: 'group', 'aria-label': t('Remove {repo} from device (free space)', {repo})},
       h('p', {class: 'muted small'}, t('{repo} will be removed from this device.', {repo})),
       h('p', {class: 'muted small'}, w.afterSend || t('Preserved on Remote; re-downloads when opened.')),
-      w.afterSend ? h('p', {class: 'muted small'}, t('Copies stay on Remote.')) : null, stops ? stopsFirst() : null, error, foot(no, yes));
+      w.afterSend ? h('p', {class: 'muted small'}, t('Copies stay on Remote.')) : null, guard.holds === 'idle' ? stopsFirst() : null, error, foot(no, yes));
     no.addEventListener('click', () => { ask.replaceWith(free); free.focus(); });
     const shown = performance.now();
     yes.addEventListener('click', async () => {
       if (performance.now() - shown < SETTLE) return;
       yes.disabled = no.disabled = true;
       try {
-        if (stops) await stopPrompt(repo);
+        await guard.release();
         await w.free();
         done();
       } catch (e) { error.textContent = errorText(e); yes.disabled = no.disabled = false; }
@@ -178,13 +178,13 @@ export function repoGear(ctx: Context, repo: string, w: GearWays, here = true): 
    * Rename, a name written in its row: Rename or Enter gives it, Not now (or Escape) puts the row back. A name it cannot
    * be, or one taken (here or on the Remote), is said under it and keeps the keyboard in it.
    */
-  const renameIn = (rename: HTMLButtonElement, stops: boolean) => {
+  const renameIn = (rename: HTMLButtonElement, guard: RepoPromptGuard) => {
     const input = h('input', {class: 'line-in mono', 'aria-label': t('New name'), placeholder: t('New name'), autocapitalize: 'off', spellcheck: 'false', maxlength: '64'}) as HTMLInputElement;
     input.value = repo;
     const error = h('p', {class: 'error small', role: 'alert'});
     const no = wayOut(h('button', {type: 'button', class: 'button small-button'}, t('Cancel')) as HTMLButtonElement);
     const yes = h('button', {type: 'button', class: 'button small-button primary'}, t('Rename')) as HTMLButtonElement;
-    const box = h('div', {class: 'pop-field', role: 'group', 'aria-label': t('Rename {repo}', {repo})}, input, stops ? stopsFirst() : null, error, answers(no, yes));
+    const box = h('div', {class: 'pop-field', role: 'group', 'aria-label': t('Rename {repo}', {repo})}, input, guard.holds === 'idle' ? stopsFirst() : null, error, answers(no, yes));
     const refuse = (why: string) => { error.textContent = why; input.focus(); nudge(input); };
     const give = async () => {
       const to = input.value.trim();
@@ -194,8 +194,8 @@ export function repoGear(ctx: Context, repo: string, w: GearWays, here = true): 
       if ((await store.names()).includes(to) || remoteOnly().some((r) => r.name === to)) { refuse(t('A repo named "{name}" already exists', {name: to})); return; }
       input.disabled = yes.disabled = no.disabled = true;
       try {
-        if (stops) await stopPrompt(repo, true);
-        await store.renameRepo(repo, to, promptHolds(repo) ? [repo] : []);
+        await guard.release(true);
+        await store.renameRepo(repo, to, heldPromptRepos());
         forget(repo);
         done();
       } catch (e) { input.disabled = yes.disabled = no.disabled = false; refuse(errorText(e)); }
@@ -214,21 +214,21 @@ export function repoGear(ctx: Context, repo: string, w: GearWays, here = true): 
   };
 
   /** Delete of a repo no Remote has: asked in its row, as File's Delete is; it goes from here, and nothing has it after. */
-  const askHere = (del: HTMLButtonElement, stops: boolean) => {
+  const askHere = (del: HTMLButtonElement, guard: RepoPromptGuard) => {
     const foot = askFoot(del, list);
     const no = h('button', {type: 'button', class: 'button small-button'}, t('Cancel')) as HTMLButtonElement;
     const yes = h('button', {type: 'button', class: 'button small-button primary'}, t('Delete')) as HTMLButtonElement;
     const error = h('p', {class: 'error small', role: 'alert'});
     const ask = h('div', {class: 'pop-ask', role: 'group', 'aria-label': t('Delete {repo}', {repo})},
       h('p', {class: 'muted small'}, t('Permanently removes {repo} and its contents from this device.', {repo})),
-      h('p', {class: 'muted small'}, t('No backup exists; cannot be recovered.')), stops ? stopsFirst() : null, error, foot(no, yes));
+      h('p', {class: 'muted small'}, t('No backup exists; cannot be recovered.')), guard.holds === 'idle' ? stopsFirst() : null, error, foot(no, yes));
     no.addEventListener('click', () => { ask.replaceWith(del); del.focus(); });
     const shown = performance.now();
     yes.addEventListener('click', async () => {
       if (performance.now() - shown < SETTLE) return;
       yes.disabled = no.disabled = true;
       try {
-        await deleteHere(stops);
+        await deleteHere(guard);
         done();
       } catch (e) { error.textContent = errorText(e); yes.disabled = no.disabled = false; }
     });
@@ -237,9 +237,9 @@ export function repoGear(ctx: Context, repo: string, w: GearWays, here = true): 
   };
 
   /** The copy here, and everything this device keeps of the repo, gone (its Prompt, waiting, stopped first). */
-  const deleteHere = async (stops: boolean) => {
-    if (stops) await stopPrompt(repo, true);
-    await store.deleteRepo(repo, promptHolds(repo) ? [repo] : []);
+  const deleteHere = async (guard: RepoPromptGuard) => {
+    await guard.release(true);
+    await store.deleteRepo(repo, heldPromptRepos());
     forget(repo);
   };
 
@@ -248,9 +248,9 @@ export function repoGear(ctx: Context, repo: string, w: GearWays, here = true): 
    * repo's, the code, a passkey), since it guards the repo's history against another hand. On, it is turned off (the
    * Remote keeps it 30 days) and the copy here goes; off already, it is discarded there for good.
    */
-  const askRemote = (del: HTMLButtonElement, kind: 'delete' | 'discard', stops: boolean) => {
+  const askRemote = (del: HTMLButtonElement, kind: 'delete' | 'discard', guard: RepoPromptGuard) => {
     const end = () => { done(); return Promise.resolve(); };
-    askFirst(list, del, repo, kind, here, {done: end, ended: end, keyed: () => {}}, async () => { if (here) await deleteHere(stops); });
+    askFirst(list, del, repo, kind, here, {done: end, ended: end, keyed: () => {}}, async () => { if (here) await deleteHere(guard); }, guard.check);
   };
 
   return {gear, list};

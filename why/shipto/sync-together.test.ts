@@ -126,3 +126,81 @@ test('more files than one diff carries reach the Remote over several rounds, and
   assert.equal(Object.keys(await b.remoteFiles('s-many')).length, 2300);
   assert.deepEqual((await draft.status()).find((s) => s.name === 's-many')?.changed, 0);
 });
+
+for (const kind of ['remote-edited', 'new-collision', 'remote-unchanged']) test(
+  'an unsendable path stays local without deleting or replacing the Remote copy: ' + kind, async () => {
+  const {createHash} = await import('node:crypto');
+  const digest = (v: Uint8Array) => createHash('sha256').update(v).digest('hex');
+  const mine = new Uint8Array((16 << 20) + 1).fill(0x61);
+  mine[mine.length - 1] = 0x7a;
+  const sha = digest(mine);
+    const repo = 's-unsent-' + kind;
+    if (kind === 'new-collision') await store.create(repo, '');
+    else await made(repo, {'a.txt': 'base\n'});
+    await store.put(repo, 'a.txt', mine);
+    await b.put(repo, 'other.txt', 'still syncs\n');
+    if (kind !== 'remote-unchanged') await b.elsewhere(repo, {'a.txt': 'theirs\n'});
+    const expected = kind === 'remote-unchanged' ? 'base\n' : 'theirs\n';
+
+    for (let i = 0; i < 2; i++) {
+      const done = await draft.sync(repo);
+      assert.equal(digest(await store.bytes(repo, 'a.txt')), sha, kind + ': every local byte');
+      assert.ok(done.unsynced.some(([p]) => p === 'a.txt'), kind);
+      assert.deepEqual(await b.remoteFiles(repo), {'a.txt': expected, 'other.txt': 'still syncs\n'}, kind);
+    }
+    assert.equal((await draft.status()).find(s => s.name === repo)?.changed, 0, 'not a pending deletion');
+    // The path can be read again: use the *previous* common version, not an agreement that never happened.
+    await b.put(repo, 'a.txt', kind === 'remote-edited' ? 'base\n' : 'small again\n');
+    const recovered = await draft.sync(repo);
+    assert.ok(!recovered.unsynced.some(([p]) => p === 'a.txt'));
+    if (kind === 'remote-edited') assert.equal(await b.text(repo, 'a.txt'), 'theirs\n');
+    if (kind === 'new-collision') {
+      assert.equal(await b.text(repo, 'a.txt'), 'theirs\n');
+      assert.equal(await b.text(repo, 'a (Chrome Linux).txt'), 'small again\n');
+    }
+    if (kind === 'remote-unchanged') assert.equal((await b.remoteFiles(repo))['a.txt'], 'small again\n');
+});
+
+test('an occupied fallback name is never overwritten, even across repeated folder/file conflicts', async () => {
+  const repo = 's-safe-tag';
+  const original = {'notes (other device)': 'keep one\n', 'notes (other device 2)': 'keep two\n'};
+  await made(repo, original);
+  await store.mkdir(repo, 'notes');
+  const expected = {...original} as Record<string, string>;
+  for (const n of [3, 4]) {
+    // Each new remote file collides with this device's same, still empty directory.
+    if (n === 4) {
+      await store.remove(repo, 'notes');
+      await draft.sync(repo);
+      await store.mkdir(repo, 'notes');
+    }
+    await b.elsewhere(repo, {notes: 'incoming ' + n});
+    assert.deepEqual((await draft.sync(repo)).both, ['notes']);
+    expected['notes (other device ' + n + ')'] = 'incoming ' + n;
+    for (let j = 0; j < 2; j++) {
+      assert.deepEqual(await b.files(repo), expected);
+      assert.deepEqual(await b.remoteFiles(repo), {...expected, notes: null});
+      await draft.sync(repo);
+    }
+  }
+});
+
+test('an obstructing nested file gets one fresh sibling directory for the entire incoming subtree', async () => {
+  const repo = 's-safe-parent';
+  const occupied = {'docs/part (other device)/one.txt': 'old fallback',
+    'docs/part (other device 2)': 'another writer', 'docs (other device)/part/one.txt': 'unrelated top-level folder'};
+  await made(repo, {...occupied, 'docs/part': 'original'});
+  await store.write(repo, 'docs/part', 'my edited file');
+  await b.elsewhere(repo, {'docs/part': null, 'docs/part/one.txt': 'incoming one', 'docs/part/sub/two.txt': 'incoming two'});
+  await b.elsewhereFolder(repo, 'docs/part/empty');
+  await draft.sync(repo);
+  const expected = {...occupied, 'docs/part': 'my edited file', 'docs/part (other device 3)/one.txt': 'incoming one',
+    'docs/part (other device 3)/sub/two.txt': 'incoming two'};
+  const remote = {...expected, 'docs/part (other device 3)/empty': null};
+  for (let j = 0; j < 2; j++) {
+    assert.deepEqual(await b.files(repo), expected);
+    assert.deepEqual(await store.tree(repo, 'docs/part (other device 3)/empty'), []);
+    assert.deepEqual(await b.remoteFiles(repo), remote);
+    await draft.sync(repo);
+  }
+});

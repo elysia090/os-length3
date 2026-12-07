@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {allSessions, forgetPrompt, keepPrompt, promptHolds, sessionIfAny, stopPrompt, type Prompt} from './sessions.ts';
+import {allSessions, forgetPrompt, keepPrompt, heldPromptRepos, promptHolds, repoPromptGuard, sessionIfAny, stopPrompt, type Prompt} from './sessions.ts';
 
 function shell(opts: Partial<Prompt> = {}) {
   const s = {
-    element: {} as HTMLElement, runs: [], running: false, begun: false, ended: false,
+    element: {} as HTMLElement, runs: [] as Prompt['runs'], running: false, begun: false, ended: false,
     on: null, memory: 0, spare: 0, processes: 0, freed: null, stopped: null,
+    get commandPending() { return this.runs.some(r => r.ms === null); },
     preparing: false, promptLine: '', watch: () => () => {}, fold() {}, settlesIn: () => 0, free() {}, restart() {},
     async stop() { Object.assign(this, {running: false, ended: true}); },
     ...opts,
@@ -63,4 +64,41 @@ test('repo teardown neither forgets process survivors nor releases a later sessi
     assert.equal(forgetPrompt('elm','left',old), false);
     assert.equal(sessionIfAny('elm'), next);
   } finally { forgetPrompt('elm','left',next); }
+});
+
+test('agent and human sessions share repo ownership but never default input slots', async () => {
+  const agent = shell({begun:true, running:true});
+  const human = shell({begun:true, running:true});
+  keepPrompt('test-agent', 'agent', agent);
+  try {
+    assert.equal(sessionIfAny('test-agent'), undefined);
+    assert.equal(sessionIfAny('test-agent', 'agent'), agent);
+    assert.equal(promptHolds('test-agent'), 'idle');
+    assert.equal(promptHolds('test-agent', 'left'), null);
+    keepPrompt('test-agent', 'left', human);
+    assert.deepEqual(heldPromptRepos().filter(n => n === 'test-agent'), ['test-agent']);
+    assert.deepEqual(allSessions().filter(([r]) => r === 'test-agent'), [['test-agent',agent],['test-agent',human]]);
+    await stopPrompt('test-agent', true);
+    assert.ok(agent.ended && human.ended);
+    assert.equal(sessionIfAny('test-agent', 'agent'), undefined);
+  } finally { forgetPrompt('test-agent','agent',agent); forgetPrompt('test-agent','left',human); }
+});
+
+test('confirmation may stop the same idle shell, not a newly started, newly busy, or replaced owner', async () => {
+  const one = shell({begun:true, running:true}), two = shell({begun:true, running:true});
+  const none = repoPromptGuard('test-lease');
+  keepPrompt('test-lease','agent',one);
+  try {
+    await assert.rejects(none.release(), /Locked/);
+    const oneIdle = repoPromptGuard('test-lease');
+    one.runs.push({line:'build',output:'',started:0,ms:null});
+    await assert.rejects(oneIdle.release(), /Locked/);
+    one.runs.length = 0;
+    keepPrompt('test-lease','agent',two);
+    await assert.rejects(oneIdle.release(), /Locked/);
+    assert.equal(two.ended, false);
+    const current = repoPromptGuard('test-lease');
+    await current.release(true);
+    assert.equal(two.ended, true);
+  } finally { forgetPrompt('test-lease','agent',one); forgetPrompt('test-lease','agent',two); }
 });

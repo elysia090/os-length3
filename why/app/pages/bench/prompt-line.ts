@@ -3,7 +3,7 @@
 
 /**
  * The prompt line the shell waits at, if `line` (the last line of what it wrote) is one: `x $ `, `x/src $ ` (the root's
- * shrc), or a path (`/root/x $ `) outside the repo; a run is over when it comes back. '' otherwise. Said more than
+ * shrc), or a path (`/root/x $ `) outside the repo; a display hint, never evidence of command completion. '' otherwise. Said more than
  * once on the line (lines it read one at a time, waiting at each), the last of them: one prompt line, never
  * `x $ x $ x $ `.
  */
@@ -29,6 +29,24 @@ export function asOne(lines: string): string {
   return new TextEncoder().encode(one).length < ONE_LINE_MOST ? one : lines;
 }
 
+/** A submitted command is one shell evaluation, even when one edited line cannot hold it. In the
+ * long case put adjacent single-quoted pieces in one argument to eval. A backslash-newline between
+ * pieces adds no byte to the argument and keeps every terminal input line within its byte limit. */
+export function asOneRun(lines: string): string {
+  const ordinary = asOne(lines), body = lines.replace(/\n$/, '');
+  if (ordinary !== lines || (!body.includes('\n') && new TextEncoder().encode(lines).length < ONE_LINE_MOST)) return ordinary;
+  let bytes = 6, part = "eval '";
+  const parts: string[] = [];
+  for (const char of body) {
+    const point = char.codePointAt(0)!;
+    const n = char === "'" ? 4 : point < 128 ? 1 : point < 2048 ? 2 : point < 65536 ? 3 : 4;
+    if (bytes + n + 3 >= ONE_LINE_MOST) { parts.push(part, "'\\\n'"); part = ''; bytes = 1; }
+    part += char === "'" ? "'\\''" : char;
+    bytes = char === '\n' ? 0 : bytes + n;
+  }
+  return parts.join('') + part + "'\n";
+}
+
 /** The shell's first prompt line, and what was sent before it came: held, and sent once it comes. */
 export class FirstPrompt {
   /** Whether the shell has waited at a prompt line yet. */
@@ -44,11 +62,12 @@ export class FirstPrompt {
    * A prompt line of the person's own (their dotfiles' PS1) is not known for one: a moment after the shell first
    * speaks, it is taken to wait, and what was held goes.
    */
-  heard(waits: boolean, send: (lines: string) => void) {
+  heard(waits: boolean, send: (lines: string) => void, ready?: () => void) {
     if (this.waited) return;
     const go = () => {
       if (this.waited) return;
       this.waited = true;
+      ready?.();
       const held = this.#held;
       this.#held = '';
       // Sent once what came has been drawn, so it is drawn after the prompt line, as it would have been typed there.

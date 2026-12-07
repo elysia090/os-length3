@@ -179,6 +179,8 @@ jobs:
           path: ${{ runner.temp }}
       - name: Unpack web root
         run: tar --zstd -xf "$RUNNER_TEMP/ci-webroot.tar.zst" -C why/app/public
+      - name: Verify native Prompt ownership with two real PTYs
+        run: node --test ricebox/distribution/verification/test/prompt-owner.integration.ts
       - name: Run the release shell with the shipped Muk
         env:
           RICEBOX_RELEASE_DIR: why/app/public/webroot
@@ -584,6 +586,9 @@ jobs:
           cp "target/release/why$ext" "why/desktop/binaries/why-$TARGET$ext"
           "target/release/why$ext" root check
           npx tauri build --bundles "$BUNDLES" --config '{"build": {"beforeBuildCommand": "npx vite build --config why/app/vite.config.ts"}, "bundle": {"externalBin": ["binaries/why"]}}'
+      - name: Check Linux native Prompt input ownership
+        if: runner.os == 'Linux'
+        run: cargo test --locked --release -p why-desktop --test prompt-owner
 
   # The .deb's AppArmor profile (why/desktop/deb) on stock Ubuntu 24.04: /usr/bin/muk, beside /usr/bin/why, can make
   # user namespaces after postinst installs it, and cannot after postrm removes it.

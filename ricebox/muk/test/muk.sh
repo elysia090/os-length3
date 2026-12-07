@@ -11,7 +11,15 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 t=$(mktemp -d)
 trap 'kill ${holder:-} 2> /dev/null || :; [ -n "${KEEP:-}" ] || rm -rf "$t"' EXIT; [ -z "${KEEP:-}" ] || echo "# kept: $t"
-if [ "$#" -ge 1 ]; then muk=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); else sh "$here/../../toolchain/build.sh" "$here/../src/muk.c" "$t/muk"; muk=$t/muk; fi
+if [ "$#" -ge 1 ]; then
+  muk=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+else
+  sh "$here/../../toolchain/build.sh" "$here/../src/muk.c" "$t/muk"; muk=$t/muk
+  # An actual Linux PID namespace, independently of the portable prebuilt-Muk corpus.
+  sh "$here/../../toolchain/build.sh" "$here/parent.c" "$t/parent"
+  if [ "$(id -u)" = 0 ]; then timeout -k 2 20 "$t/parent"
+  else timeout -k 2 20 unshare -Ur "$t/parent"; fi
+fi
 sh "$here/../../toolchain/build.sh" "$here/probe.c" "$t/probe"
 sh "$here/../../toolchain/build.sh" "$here/console.c" "$t/taker"
 sh "$here/path.sh" "$muk" "$t/probe"

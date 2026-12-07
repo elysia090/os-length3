@@ -19,7 +19,7 @@ import {connection, mayAsk, onConnection, onReach, remoteAway, retryAfter} from 
 import {RemoteError} from '../api/errors.ts';
 import {ELSEWHERE, onChange, store} from '../repo/repos.ts';
 import {coalesced, every, jitter, shared} from '../api/runs.ts';
-import {onState} from '../home/state.ts';
+import {onState, stateUnkept} from '../home/state.ts';
 import {othersOpen, prune} from './tabs.ts';
 import {errorText} from '../api/errors.ts';
 
@@ -51,6 +51,12 @@ let everyThere: draft.RemoteRepo[] = [];
 let reposSeen: string | null = null;
 const listeners = new Set<() => void>();
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
+/** Every repo send already admitted, including one whose timer has fired. */
+const sends = new Set<Promise<void>>();
+/** Identity shared by the current sends for a name, held only while they run. Forgetting detaches it. */
+type Owner = {running: number};
+const owners = new Map<string, Owner>();
+const owns = (repo: string, owner: Owner) => owners.get(repo) === owner;
 const retry = new Map<string, number>();
 
 /** Hear whenever where a repo stands may have changed. */
@@ -105,23 +111,40 @@ function schedule(repo: string, ms = SOON) {
  * repo a session; a repo with a commit already is left as it is.
  */
 const recorded = new Set<string>();
-async function firstCommit(repo: string) {
+async function firstCommit(repo: string, owner: Owner) {
   if (recorded.has(repo)) return;
   recorded.add(repo);
   try {
-    if ((await log(repo)).length) return;
+    if ((await log(repo)).length || !owns(repo, owner)) return;
     await cut(repo, null, `Feat: ${repo}`, '');
   } catch { /* not recorded: the repo is as it is, and is asked again next session */ }
 }
 
-async function run(repo: string) {
+function run(repo: string): Promise<void> {
+  const current = owners.get(repo);
+  const owner = current ?? {running: 0};
+  if (!current) owners.set(repo, owner);
+  owner.running++;
+  const p = send(repo, owner);
+  sends.add(p);
+  const done = () => {
+    sends.delete(p);
+    if (--owner.running === 0 && owns(repo, owner)) owners.delete(repo);
+  };
+  void p.then(done, done);
+  return p;
+}
+
+async function send(repo: string, owner: Owner) {
   timers.delete(repo);
   try {
     const r = await draft.sync(repo);
+    if (!owns(repo, owner)) return;
     retry.delete(repo);
     states.set(repo, {where: 'synced', changed: 0, both: r.both, unsynced: r.unsynced, elsewhere: states.get(repo)?.elsewhere, agreed: true});
-    await firstCommit(repo);
+    await firstCommit(repo, owner);
   } catch (e) {
+    if (!owns(repo, owner)) return;
     // Turned off on the Remote: nothing more is sent until it is on again.
     if ((e as {status?: number}).status === 410) {
       const s = states.get(repo);
@@ -149,7 +172,7 @@ async function run(repo: string) {
     states.set(repo, {where: 'offline', changed: s?.changed ?? 0, both: [], unsynced: s?.unsynced ?? [], elsewhere: s?.elsewhere, error: errorText(e), agreed: s?.agreed});
     if (connection()) timers.set(repo, setTimeout(() => void run(repo), againIn(e, n)));
   }
-  tell();
+  if (owns(repo, owner)) tell();
 }
 
 /** What a look began and does not wait for (a setting being agreed); `settled` waits for it. A fault in it is still thrown, unheard, as before. */
@@ -164,6 +187,9 @@ export async function settled(): Promise<void> {
 
 /** `repo` is gone from here (deleted, or renamed away): nothing of it waits to be sent, and nothing is said of it. */
 export function forget(repo: string) {
+  // An admitted send stays in the drain, but its completion no longer speaks for this name.
+  owners.delete(repo);
+  recorded.delete(repo);
   clearTimeout(timers.get(repo));
   timers.delete(repo);
   retry.delete(repo);
@@ -171,13 +197,18 @@ export function forget(repo: string) {
   tell();
 }
 
-/** Every change made now goes out at once (leaving the page, or before a step that needs it). */
+/** Start what is scheduled now, and wait for those sends and any already running, not later edits or retries. */
 export async function flush(): Promise<void> {
+  const admitted = [...sends];
   const waiting = [...timers.keys()];
   for (const r of waiting) clearTimeout(timers.get(r));
-  const settings = [...homeTimers.keys()];
-  for (const k of settings) { clearTimeout(homeTimers.get(k)); homeTimers.delete(k); }
-  await Promise.all([...waiting.map(run), ...settings.map((k) => agreeHome(k).catch(away))]);
+  const homeAdmitted = [...homeRunning.values()];
+  const homeWaiting = [...homeTimers.keys()];
+  for (const k of homeWaiting) { clearTimeout(homeTimers.get(k)); homeTimers.delete(k); }
+  await Promise.all([
+    ...admitted, ...waiting.map(run),
+    ...homeAdmitted.map((p) => p.catch(away)), ...homeWaiting.map((k) => agreeHome(k).catch(away)),
+  ]);
 }
 
 // ---- Home's settings: each agreed with the Remote one at a time ----
@@ -199,7 +230,7 @@ const homeMade = new Map<settings.HomeKey, number>(), homeTaken = new Map<settin
  * one that ran as they were taken off put the profile and the TODO back, there for whoever used the browser next).
  */
 let homeHeld = false;
-/** Each setting's agreement under way, to be waited for before what it agrees is taken off. */
+/** The latest admitted agreement per key waits for its predecessor, but not a call admitted after it. */
 const homeRunning = new Map<settings.HomeKey, Promise<void>>();
 
 function agreeHome(k: settings.HomeKey): Promise<void> {
@@ -243,7 +274,8 @@ export function homeChanged(k: settings.HomeKey) {
 }
 
 /** Whether a change to `k` made here is not on the Remote yet. */
-export const homeUnsent = (k: settings.HomeKey): boolean => homeTimers.has(k) || (homeMade.get(k) ?? 0) > (homeTaken.get(k) ?? 0);
+export const homeUnsent = (k: settings.HomeKey): boolean => stateUnkept(k) ||
+  homeTimers.has(k) || (homeMade.get(k) ?? 0) > (homeTaken.get(k) ?? 0);
 
 /**
  * See where every repo here stands, and what the Remote has that is not here.
@@ -349,7 +381,7 @@ export async function begin() {
   begun = true;
   // Every change a person (or a Prompt) makes is sent; sync's own writes are not news, nor another tab's (it sends its own).
   onChange((c) => { if (c.by !== draft.BY && c.by !== ELSEWHERE) schedule(c.repo); else tell(); });
-  // A setting changed here is agreed after a pause; one another tab changed, that tab sends.
+  // A confirmed local save is agreed after a pause; another tab sends its own.
   onState((k, outside) => { if (!outside && (k === 'profile' || k === 'todo' || k === 'dotfiles')) homeChanged(k); });
   // The Remote answers again: what waited for it goes now, not at its next try (up to a minute away).
   onReach(() => { if (remoteAway() || !connection()) return; for (const [r, s] of states) if (s.where === 'offline' && timers.has(r)) schedule(r, 0); });

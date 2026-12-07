@@ -7,7 +7,7 @@ use std::fs;
 use crate::Result;
 
 use serde::Serialize;
-use super::base::{at, Base, base, forget_base, key, key_of, lock, set_base, tree_of};
+use super::base::{at, Base, base, deferred, forget_base, key, key_of, lock, set_base, tree_of};
 use super::connection::{forget_connection, own_secrets};
 use super::http::{Client, failed, Failure, odd, Reply};
 use super::local::{local_tree, Modes, modes_for, secrets_held, Tree};
@@ -25,9 +25,14 @@ pub fn status_of(repos: &Repos, name: &str) -> Result<Status> {
     let moded = b.as_ref().is_none_or(|b| b.moded);
     // What holds a secret is not a change to send: it stays here, said as unsent (as sync says it).
     let held = secrets_held(&here, b.as_ref().map_or(&Tree::new(), |b| &b.tree), &own_secrets());
-    let unsent = |p: &String| held.iter().any(|(h, _)| h == p);
+    let unseen = here.unseen();
+    let unsent = |p: &String| unseen.affects(p) || held.iter().any(|(h, _)| h == p);
     let changed = match &b {
-        Some(b) => here.tree.iter().filter(|(p, v)| !unsent(p) && (b.tree.get(*p) != Some(*v) || (moded && here.modes.get(*p) != b.modes.get(*p)))).count() + b.tree.keys().filter(|p| !here.tree.contains_key(*p)).count(),
+        Some(b) => {
+            let (tree, modes) = b.common();
+            here.tree.iter().filter(|(p, v)| !unsent(p) && (tree.get(*p) != Some(*v) || (moded && here.modes.get(*p) != modes.get(*p)))).count()
+                + tree.keys().filter(|p| !here.tree.contains_key(*p) && !unsent(p)).count()
+        }
         None => here.tree.keys().filter(|p| !unsent(p)).count(),
     };
     here.unsynced.extend(held);
@@ -134,6 +139,7 @@ pub(super) fn sync_with(client: &Client, repos: &Repos, repo: &str) -> Result<Sy
         let draft = draft_path(repo, &line, agreed.is_some());
         let base = agreed.unwrap_or_default();
         let here = local_tree(&dir);
+        let unseen = here.unseen();
         first.get_or_insert_with(|| here.tree.clone());
         out.unsynced = here.unsynced.clone();
         // Before sending, see whether the Remote moved: asked from the version agreed, it says only what changed since
@@ -147,14 +153,18 @@ pub(super) fn sync_with(client: &Client, repos: &Repos, repo: &str) -> Result<Sy
             // Said, never let go of: an execute bit only here is not on the Remote, so this copy is not the last to free.
             for p in here.modes.keys() { out.unsynced.push((p.clone(), crate::tr!("its execute bit (this Remote keeps no modes yet)", "実行ビット（この Remote はまだモードを持ちません）"))); }
         }
-        if remote_version != base.version {
+        if remote_version != base.version || base.deferred.keys().any(|p| !unseen.affects(p)) {
             let (tree, head, modes) = there.map_or((Tree::new(), None, None), |l| (l.draft, l.head, l.modes));
-            let p = plan(&base.tree, &here.tree, &tree);
+            let (common, common_modes) = base.common();
+            let mut p = plan(&common, &here.tree, &tree);
+            p.take.retain(|(path, _)| !unseen.affects(path));
+            p.both.retain(|(path, _)| !unseen.affects(path));
+            let waiting = deferred(&common, &common_modes, &tree, modes.as_ref(), &unseen);
             out.both.extend(apply(client, &dir, &here.tree, &p, modes.as_ref())?);
             // A mode changed there only (the file's bytes as they were) is taken too; one changed here stays and is sent.
-            if let Some(m) = &modes { take_modes(&dir, &base.modes, &here.modes, m, &tree, &p); }
+            if let Some(m) = &modes { take_modes(&dir, &common_modes, &here.modes, m, &tree, &p, &unseen); }
             out.taken += p.take.len();
-            set_base(&key, &Base { version: remote_version, tree, head, moded: modes.is_some(), modes: modes.unwrap_or(base.modes), who: who.clone() })?;
+            set_base(&key, &Base { version: remote_version, tree, head, deferred: waiting, moded: modes.is_some(), modes: modes.unwrap_or(base.modes), who: who.clone() })?;
             continue;
         }
         // The Remote can commit without touching the draft (a work's first start commits main
@@ -166,8 +176,8 @@ pub(super) fn sync_with(client: &Client, repos: &Repos, repo: &str) -> Result<Sy
             set_base(&key, &base)?;
         }
         let moded = |p: &String| kept && here.modes.get(p) != base.modes.get(p);
-        let mut set: Vec<(&String, &Option<String>)> = here.tree.iter().filter(|(p, v)| base.tree.get(*p) != Some(*v) || moded(p)).collect();
-        let mut remove: Vec<&String> = base.tree.keys().filter(|p| !here.tree.contains_key(*p)).collect();
+        let mut set: Vec<(&String, &Option<String>)> = here.tree.iter().filter(|(p, v)| !unseen.affects(p) && (base.tree.get(*p) != Some(*v) || moded(p))).collect();
+        let mut remove: Vec<&String> = base.tree.keys().filter(|p| !here.tree.contains_key(*p) && !unseen.affects(p)).collect();
         // A file holding a secret is not sent (device/secrets.rs): it stays here as it is, named as what cannot be sent, and
         // the Remote keeps the version it had (nothing of it is removed there).
         let held = secrets_held(&here, &base.tree, &own_secrets());
@@ -227,7 +237,7 @@ pub(super) fn sync_with(client: &Client, repos: &Repos, repo: &str) -> Result<Sy
             let modes = modes_for(&tree, &modes);
             out.sent += set.len() + remove.len();
             out.version = version;
-            set_base(&key, &Base { version, tree, head: base.head, modes, moded: base.moded || kept, who: who.clone() })?;
+            set_base(&key, &Base { version, tree, head: base.head, deferred: base.deferred, modes, moded: base.moded || kept, who: who.clone() })?;
         }
     }
     // Still moving after every round: not in step, and said so, rather than taken for it.

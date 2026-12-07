@@ -61,7 +61,7 @@ export class PillLine {
     // On a desk, the terminal's own line: none while a line runs, as a terminal's prompt is not there till it is done.
     // (There the line is the terminal's own whether what was printed stands over it or not: its prompt is said before
     // its shell is up too, so the line always says what it is.)
-    this.#waitsAt(!repo ? '' : this.#p.up() && !this.#p.desk() ? line : this.#p.desk() && s?.running && s.runs.at(-1)?.ms === null ? '' : this.#lastLine.get(repo) ?? `${repo} $`, s);
+    this.#waitsAt(!repo ? '' : this.#p.up() && !this.#p.desk() ? line : this.#p.desk() && s?.running && s.commandPending ? '' : this.#lastLine.get(repo) ?? `${repo} $`, s);
   }
 
   /** `now` the prompt line in the pill: at once, or (up, after a run) once what the run printed has come in. */

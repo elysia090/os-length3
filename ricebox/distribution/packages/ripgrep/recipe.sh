@@ -5,6 +5,8 @@
 pins="RIPGREP"
 tools="rust cargo"
 inputs="etc/ripgreprc"
+# serde_json 1.0.157 fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+lifts="serde_json=1.0.157"
 build() {
   cargo build --release --locked --target "$target"
   install -D -m 0755 "$CARGO_TARGET_DIR/$target/release/rg" "$dest/usr/bin/rg"
