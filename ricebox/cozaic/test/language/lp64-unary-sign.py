@@ -44,7 +44,7 @@ stem='lp64_unary_sign'
 source=stem+'.c'
 header='local/lp64_transport.h'
 original=(here.parent/'fixtures/source'/header).read_bytes()
-options=(here.parents[2]/'you/src/rg/options.h').read_text()
+options=(here.parents[2]/'you/rg/options.h').read_text()
 assert 'strerr(i64 e) {\n  switch (-e)' in options
 assert 'for (u64 v = (u64)-e; v || !k; v /= 10)' in options
 ops={'plain':'','plus':'+','minus':'-'}

@@ -199,7 +199,7 @@ enum-full.o: enum-full.c
 repo=fix.parents[3]
 example=(fix/'local/enum_words.h').read_bytes()
 for line in example.splitlines()[:2]:
-    assert line in (repo/'you/src/re/dfa.h').read_bytes()
+    assert line in (repo/'you/rg/re/dfa.h').read_bytes()
 assert b'O_CLOEXEC = 02000000' in example and b'O_CLOEXEC = 02000000' in (repo/'toolchain/sys.h').read_bytes()
 assert b'ONTO = 4 /* MOVE_MOUNT_F_EMPTY_PATH */ | 0x10' in (repo/'muk/src/muk.c').read_bytes()
 

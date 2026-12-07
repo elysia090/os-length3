@@ -57,7 +57,7 @@ rows, links, blobs = [], [], {}
 
 ricebox = here.parents[2]
 word = (ricebox/'toolchain/word.h').read_bytes().splitlines(keepends=True)
-literal = (ricebox/'you/src/re/literal.h').read_bytes()
+literal = (ricebox/'you/rg/re/literal.h').read_bytes()
 entry = b'u32 skip_entry(const u8 *p, u32 n, u32 i) { return skip_class(p,n,i); }\n'
 start = literal.index(b'static u32 skip_class(')
 end = literal.index(b'\n}\n', start)+3

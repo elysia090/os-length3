@@ -122,7 +122,7 @@ def calls(d,expected):
 
 ricebox=here.parents[2]
 word=(ricebox/'toolchain/word.h').read_bytes()
-zoxide=(ricebox/'you/src/zoxide.c').read_bytes()
+zoxide=(ricebox/'you/zoxide/zoxide.c').read_bytes()
 assert sha(word)=='b797227cd10c09d0ddd567576cd7ce4815e961772c3e6c5f6684e66590bf70c0'
 assert sha(zoxide)=='759240cb78f6886557e1fcb3716fbc1f1061512fdb5fc7f40c07b9b20e97801a'
 u32=word[476:502]
