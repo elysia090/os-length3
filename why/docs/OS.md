@@ -602,7 +602,7 @@ at a terminal is used the same way, and stays a command line:
   quiet line that `why next` chooses one with the keys. `why next` opens them: the same row walked with
   ←→ and Enter, Enter alone or Esc going on, each deed done as its command
   and those after it offered again.
-- **One table drives both.** A deed is a form of `why/cli/src/words/spec.rs` with what
+- **One table drives both.** A deed is a form in `why/cli/src/words/catalog.rs` with what
   the menu needs beside it: its word in both languages, what it is pressed
   on, the facts it is offered under, the words it gives itself, what it
   asks, its weight. Each page notes its things and their facts while it is

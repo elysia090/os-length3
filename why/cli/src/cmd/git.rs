@@ -150,7 +150,7 @@ fn next(ctx: &Ctx, s: &Stand, i: &Issue) -> Vec<String> {
         let review = format!("why review {m} approve");
         let merge = format!("why merge {m}");
         if has(Fact::Approved) { out.push(merge); out.push(review); } else { out.push(review); out.push(merge); }
-        out.push(format!("why reply {m} {}", crate::words::spec::placeholder("\"text\"")));
+        out.push(format!("why reply {m} {}", crate::words::syntax::placeholder("\"text\"")));
         out.push(format!("why reject {m}"));
         if has(Fact::WorkedHere) { out.push(format!("why reset {}", i.repo)); }
     }
@@ -702,7 +702,7 @@ mod tests {
         let lines = |s: &Stand, on_work| deeds(&ctx, s, &i, on_work).into_iter().map(|(_, l)| l).collect::<Vec<_>>();
         // Handed in from here: what it is for first, then the rest, what leaves it last; Open is what is being read.
         assert_eq!(lines(&working(1, 0, 0, Some(change("open", false))), true),
-            ["why review r#1 approve", "why merge r#1", "why diff r#1", "why review r#1 changes", &format!("why reply r#1 {}", crate::words::spec::placeholder("\"text\"")), "why main r", "why reset r", "why reject r#1"]);
+            ["why review r#1 approve", "why merge r#1", "why diff r#1", "why review r#1 changes", &format!("why reply r#1 {}", crate::words::syntax::placeholder("\"text\"")), "why main r", "why reset r", "why reject r#1"]);
         assert_eq!(lines(&working(0, 0, 2, None), true), ["why commit r", "why diff r", "why main r"]);
         assert_eq!(lines(&stand_with_nothing(), false), ["why start r#1", "why issue close r#1"]);
         // Its words are the menu's buttons, aligned in one column under a heading.

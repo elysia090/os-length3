@@ -15,10 +15,11 @@
 //! menu, the help and the completion cannot drift apart. Off a terminal, with
 //! --json, TERM=dumb or WHY_PLAIN set, none of this happens (term::interactive).
 
+use crate::words::{catalog, syntax};
 use crate::words::args;
 use crate::cmd::{self, Ctx};
 use crate::say::out::{self, Error};
-use crate::words::spec::{self, Arg, Command, Deed, Fact, Flag, Form, Group, On, say};
+use crate::words::spec::{Arg, Command, Deed, Fact, Flag, Form, Group, On, Sync, say};
 use crate::say::term::{self, Block, Key, Keys, Style};
 use why_core::{fs::paths, home, shipto, roots, text::i18n, tr};
 use std::cell::{Cell, RefCell};
@@ -112,7 +113,7 @@ impl Offer {
 
 /// Every deed offered on a purpose, in the table's order.
 pub fn deeds_of(group: Group) -> Vec<Offer> {
-    spec::COMMANDS.iter()
+    catalog::COMMANDS.iter()
         .flat_map(|c| c.forms.iter().flat_map(move |f| f.deeds.iter().map(move |d| Offer { command: c, form: f, deed: d })))
         .filter(|o| o.command.group == group || o.deed.also.contains(&group))
         .collect()
@@ -151,7 +152,7 @@ pub fn deed_line(o: Offer, s: &Subject) -> String {
         if let Some((_, w)) = o.deed.gives.iter().find(|(k, _)| *k == i) { return Some(w.to_string()); }
         if !given { if let Some(w) = fills(*a, s) { given = true; return Some(shell_word(&w)); } }
         match a {
-            Arg::Text(n) | Arg::Number(n) => Some(spec::placeholder(n).to_string()),
+            Arg::Text(n) | Arg::Number(n) => Some(syntax::placeholder(n).to_string()),
             Arg::Path { optional: false } => Some("REPO/PATH".into()),
             Arg::Address | Arg::Dotfile => Some("NAME".into()),
             _ => None,
@@ -162,7 +163,7 @@ pub fn deed_line(o: Offer, s: &Subject) -> String {
 
 /// The forms that make a purpose's page, in the table's order.
 pub fn page_forms(group: Group) -> Vec<(&'static Command, &'static Form)> {
-    spec::COMMANDS.iter().filter(|c| c.group == group).flat_map(|c| c.forms.iter().filter(|f| f.page).map(move |f| (c, f))).collect()
+    catalog::COMMANDS.iter().filter(|c| c.group == group).flat_map(|c| c.forms.iter().filter(|f| f.page).map(move |f| (c, f))).collect()
 }
 
 /// A page as the menu holds it: the things on it, whether it is the purpose's own page, and the
@@ -554,7 +555,7 @@ fn run(ctx: &Ctx, offer: Offer, subject: Option<&Subject>, place: Option<&str>) 
         match a {
             Arg::Argv => {}
             Arg::Repo { .. } => {
-                let (label, _) = spec::field_words(*a);
+                let (label, _) = syntax::field_words(*a);
                 let here: Vec<String> = ctx.repos().and_then(|r| Ok(r.names()?)).unwrap_or_default();
                 let at = ctx.here.as_ref().and_then(|h| here.iter().position(|n| *n == h.repo));
                 let pick = match (here.len(), at) {
@@ -586,7 +587,7 @@ fn run(ctx: &Ctx, offer: Offer, subject: Option<&Subject>, place: Option<&str>) 
     loop {
         // Each word written, one line each, under its name and what goes in it.
         for (k, &i) in typed.iter().enumerate() {
-            let (label, hint) = spec::field_words(offer.form.args[i]);
+            let (label, hint) = syntax::field_words(offer.form.args[i]);
             let label = deed.field.map_or(say(label), say);
             match line(label, say(hint), start[k].as_deref()) {
                 Field::Text(w) => words[i] = Some(w),
@@ -595,7 +596,7 @@ fn run(ctx: &Ctx, offer: Offer, subject: Option<&Subject>, place: Option<&str>) 
         }
         for f in deed.asks.iter().filter(|f| matches!(f, Flag::Note(_))) {
             flags.retain(|(g, _)| !matches!(g, Flag::Note(_)));
-            match line(say(spec::flag_words(*f)), "", None) {
+            match line(say(syntax::flag_words(*f)), "", None) {
                 Field::Text(w) => flags.push((*f, w)),
                 Field::Empty => {}
                 Field::NotNow => return not_done(),
@@ -923,7 +924,7 @@ pub fn next(ctx: &Ctx) -> ExitCode {
     let kept = kept.unwrap_or_default();
     let mut word = kept["word"].as_str().map(String::from);
     // What it showed, read again when reading is all it does; else its purpose's page as it is now.
-    let reads = call.form.page || call.form.sync == spec::Sync::TakeIn;
+    let reads = call.form.page || call.form.sync == Sync::TakeIn;
     let mut view = if kept["shown"].as_bool() == Some(true) && reads {
         let seen = read(ctx, std::slice::from_ref(&argv), false);
         View { group: call.command.group, subjects: seen.subjects, facts: seen.facts, own: call.form.page, made_by: vec![argv.clone()], place: seen.place }
@@ -1132,12 +1133,12 @@ mod tests {
 
     #[test]
     fn a_deed_is_said_as_the_command_it_runs() {
-        let new = spec::find("issue").unwrap();
+        let new = catalog::find("issue").unwrap();
         let form = new.forms.iter().find(|f| f.verb == Some("new")).unwrap();
         let argv = command_line(new, form, &[Some("notes".into()), Some("Fix：restart loses the draft".into())], &[]);
         assert_eq!(argv.iter().map(|w| shell_word(w)).collect::<Vec<_>>().join(" "), "issue new notes \"Fix：restart loses the draft\"");
         // A word with a dash first comes after `--`, the flags before it.
-        let todo = spec::find("todo").unwrap();
+        let todo = catalog::find("todo").unwrap();
         let add = todo.forms.iter().find(|f| f.verb == Some("add")).unwrap();
         assert_eq!(command_line(todo, add, &[Some("-1 day".into())], &[(Flag::Note("detail"), "why".into())]), ["todo", "add", "-m", "why", "--", "-1 day"]);
         assert_eq!(shell_word("notes#1"), "notes#1");

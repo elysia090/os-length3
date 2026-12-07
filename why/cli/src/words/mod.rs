@@ -1,8 +1,10 @@
-//! why's words: one table of every form (spec.rs), a call read against it (args.rs), what the words in a call name
-//! (target.rs), and the help (help.rs) and shell completion (completion.rs) made from the same table.
+//! The command entry: find an accepted form in the catalog, parse its words,
+//! then resolve its targets. Help and completion consult the same catalog.
 
 pub mod args;
+pub mod catalog;
 pub mod completion;
 pub mod help;
 pub mod spec;
+pub mod syntax;
 pub mod target;

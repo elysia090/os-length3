@@ -8,24 +8,37 @@ unless a command specifies another directory.
 
 ## Command-line client
 
-`why` speaks the app's words and goes through the same Rust core
-(why's parts, `why/<part>`, one crate at `why/lib.rs`), so the app and the command cannot disagree about a repo, a
-file, an issue or a TODO. Templates and the naming rules live once, in the part they are of (`why/repo/templates.json`,
-`cases.json`), read by the core, the app and both test suites.
+### Local work first
 
-```
-Home      todo · profile · lang
-Forge     repo · band · prompt
-File      file (write · mkdir · rm)
-Git       git · issue · start · main · commit · push · reset · diff · log
-          review · reply · merge · reject
-Runtime   runtime · free · root · network · dotfile · address · app
-Remote    remote · login · logout
-Server    server
-Inbox     inbox · name
+Run `why` at a terminal to open its menu. With no Remote and no guest root,
+you can create a repo, edit its text files, and work on an issue:
+
+```sh
+why repo new notes
+printf 'First note\n' | why file write notes/today.txt
+why file notes/today.txt
+why issue new notes 'Fix：write a summary'
+why git
 ```
 
-Nobody has to learn these first. At a terminal, `why` alone is the rail:
+Use `why help file` for a command's forms and `why help all` for the complete
+reference. `why app` opens the optional installed desktop app; it is not
+needed for the commands above.
+
+| When you need it | Commands |
+| --- | --- |
+| Everyday workspace | `repo`, `file`, `todo`, `git`, `issue`; `start`, `diff`, `commit`, `review`, `merge` for changes. |
+| Repo shell and device setup | `prompt` uses the selected root. Inspect or change it with `runtime` and `root`; `network` and `dotfile` control what Prompt uses. `profile` and `lang` set personal preferences. |
+| Sync and people | `remote`, `login`, and `logout` manage the optional Remote. `server`, `inbox`, and `name` are the shared-work and conversation commands. |
+| Administration and integrations | `free` releases local storage; `address` manages SSH reachability; `agent` configures hooks or reports agent activity. `completion` installs no integration by itself: it prints the shell's script. |
+
+[CLI source and tests](../cli/README.md) explain the command catalog, parser,
+execution controls, and output. The command calls the Why core directly;
+it does not start the Ricebox CLI to manage a workspace.
+
+### The menu and command reference
+
+At a terminal, `why` alone is the rail:
 the same purposes in the same order and words, each with what is there now;
 pick one (↑↓, a number or its first letter, Enter) and its page is printed
 as `why <page>` prints it, then its things with their deeds, the ones where
@@ -52,7 +65,7 @@ why* · length3.com
   ↑↓ choose · Enter open · 1-9 or a letter jumps · q leaves
 ```
 
-One table (`why/cli/src/words/spec.rs`) says every form: its words and what each
+One catalog (`why/cli/src/words/catalog.rs`) says every form: its words and what each
 slot is (a repo, a path, an issue, text…), its flags, what it needs (the
 Remote; whether it may run inside the app's Prompt) and how it keeps in step
 with the Remote, and, for the menu, which forms make a purpose's page and

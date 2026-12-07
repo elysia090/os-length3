@@ -112,7 +112,6 @@ pub fn perform(ctx: &Ctx, call: &Call) -> Result<Reply> {
     before(ctx, call).and_then(|_| (call.form.run)(ctx, call))
 }
 
-/// `why version`: why's, and the root's in use.
 /// `why next` off a terminal: there are no keys to choose with (at one, menu::next runs instead).
 pub fn next(_: &Ctx, _: &Call) -> Result<Reply> {
     Err(Error::Refused(tr!("why next chooses with the keys, at a terminal", "why next は端末でキーを使って選びます")))

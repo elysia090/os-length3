@@ -5,7 +5,7 @@
 //! shows, and back. It speaks English, or Japanese when Home's language is
 //! (or WHY_LANG=ja).
 //!
-//! One table (words/spec.rs) says every form; a call is read against it (words/args.rs),
+//! The catalog (words/catalog.rs) says every form; a call is read against it (words/args.rs),
 //! may run where it is (cmd::before), is kept in step with the Remote around
 //! it (cmd/sync.rs), and answers with text or, with --json, data (say/out.rs). At a
 //! terminal, bare `why` is the menu (say/menu.rs), and a command typed is followed

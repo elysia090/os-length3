@@ -1,18 +1,15 @@
-//! why's help, made from the table (spec.rs): `why help` (each command by
+//! why's help, made from the catalog (catalog.rs): `why help` (each command by
 //! the rail), `why help COMMAND` (its forms), `why help all` (every form, each
 //! group aligned on its own). `why COMMAND --help` is `why help COMMAND`.
 
+use crate::words::{catalog, syntax};
 use crate::words::args::{Call, not_a_command};
 use crate::cmd::Ctx;
 use crate::say::out::{Error, Reply, Result};
-use crate::words::spec::{self, Command, Group, Words};
+use crate::words::spec::{say, Command, Group, Words};
 use why_core::text::i18n::ja;
 use serde_json::json;
 use std::io::IsTerminal;
-
-fn say(w: Words) -> &'static str {
-    if ja() { w[1] } else { w[0] }
-}
 
 /// Bold, where the output is a terminal that wants it.
 fn bold(s: &str) -> String {
@@ -30,21 +27,21 @@ pub fn pad(s: &str, cols: usize) -> String {
 
 pub fn run(_: &Ctx, call: &Call) -> Result<Reply> {
     match call.word(0) {
-        None => Ok(Reply::data(overview(), data(spec::shown().collect()))),
-        Some("all") => Ok(Reply::data(all(), data(spec::shown().collect()))),
-        Some(name) => match spec::find(name).filter(|c| !c.hidden) {
+        None => Ok(Reply::data(overview(), data(catalog::shown().collect()))),
+        Some("all") => Ok(Reply::data(all(), data(catalog::shown().collect()))),
+        Some(name) => match catalog::find(name).filter(|c| !c.hidden) {
             Some(c) => Ok(Reply::data(command(c), data(vec![c]))),
             None => Err(Error::Usage(not_a_command(name))),
         },
     }
 }
 
-/// The commands as data: each form's usage and words as `why help` says them, and its schema (spec.rs) beside them.
+/// The commands as data: each form's usage and words as `why help` says them, and its schema (syntax.rs) beside them.
 fn data(cs: Vec<&Command>) -> serde_json::Value {
     json!(cs.iter().map(|c| json!({"name": c.name, "aliases": c.aliases, "group": c.group.name(), "about": say(c.about),
         "forms": c.forms.iter().filter(|f| !f.hidden).map(|f| {
-            let mut v = spec::schema(f);
-            v["usage"] = json!(spec::usage(c, f));
+            let mut v = syntax::schema(f);
+            v["usage"] = json!(syntax::usage(c, f));
             v["about"] = json!(say(f.about));
             v
         }).collect::<Vec<_>>()})).collect::<Vec<_>>())
@@ -74,9 +71,9 @@ pub fn overview() -> String {
     let cols = WORK.iter().map(|(l, _)| width(say(*l))).max().unwrap_or(0);
     for (line, what) in WORK { s += &format!("  {}  {}\n", pad(say(line), cols), say(what)); }
     // Two spaces after the widest name, as every column why writes (bug: `completion` ran into its words).
-    let names = spec::shown().map(|c| width(c.name)).max().unwrap_or(0);
+    let names = catalog::shown().map(|c| width(c.name)).max().unwrap_or(0);
     for g in Group::ALL {
-        let cs: Vec<&Command> = spec::shown().filter(|c| c.group == g).collect();
+        let cs: Vec<&Command> = catalog::shown().filter(|c| c.group == g).collect();
         if cs.is_empty() { continue; }
         s += &format!("\n{}\n", bold(g.name()));
         for c in cs { s += &format!("  {}  {}\n", pad(c.name, names), say(c.about)); }
@@ -115,7 +112,7 @@ fn forms(cs: &[&Command], cols: usize) -> String {
     let mut s = String::new();
     for c in cs {
         for f in c.forms.iter().filter(|f| !f.hidden) {
-            let u = spec::usage(c, f);
+            let u = syntax::usage(c, f);
             let what = say(f.about);
             s += &if what.is_empty() { format!("  {u}\n") } else if width(&u) > cols { format!("  {u}\n  {}  {what}\n", " ".repeat(cols)) } else { format!("  {}  {what}\n", pad(&u, cols)) };
         }
@@ -124,14 +121,14 @@ fn forms(cs: &[&Command], cols: usize) -> String {
 }
 
 fn widest(cs: &[&Command]) -> usize {
-    cs.iter().flat_map(|c| c.forms.iter().filter(|f| !f.hidden).map(move |f| width(&spec::usage(c, f)))).max().unwrap_or(0).min(56)
+    cs.iter().flat_map(|c| c.forms.iter().filter(|f| !f.hidden).map(move |f| width(&syntax::usage(c, f)))).max().unwrap_or(0).min(56)
 }
 
 /// `why help COMMAND`: what it does, and each way to write it.
 pub fn command(c: &Command) -> String {
     let mut s = format!("{} — {}\n\n{}", bold(&format!("why {}", c.name)), say(c.about), forms(&[c], widest(&[c])).trim_end());
     if !c.aliases.is_empty() { s += &format!("\n\n{}{}", if ja() { "別名：" } else { "Also: " }, c.aliases.iter().map(|a| format!("why {a}")).collect::<Vec<_>>().join(", ")); }
-    if c.forms.iter().any(|f| f.args.contains(&spec::Arg::Issue)) {
+    if c.forms.iter().any(|f| f.args.contains(&crate::words::spec::Arg::Issue)) {
         s += &format!("\n\n{}", if ja() { "ISSUE：repo の中なら N か #N、外なら REPO#N、または件名の言葉（「再起動」など。ひとつに決まらなければ番号で）" } else { "ISSUE: N or #N in its repo, REPO#N elsewhere, or words of its title (\"restart\"; by its number when the words fit more than one)" });
     }
     if c.name == "repo" {
@@ -145,7 +142,7 @@ pub fn command(c: &Command) -> String {
 pub fn all() -> String {
     let mut s = String::new();
     for g in Group::ALL {
-        let cs: Vec<&Command> = spec::shown().filter(|c| c.group == g).collect();
+        let cs: Vec<&Command> = catalog::shown().filter(|c| c.group == g).collect();
         if cs.is_empty() { continue; }
         s += &format!("{}\n{}\n", bold(g.name()), forms(&cs, widest(&cs)));
     }
@@ -163,12 +160,12 @@ mod tests {
         assert!(a.contains("why help [COMMAND|all]") || a.contains("why help COMMAND|all"), "{a}");
         // Within a group, the words after each form start in one column.
         for g in Group::ALL {
-            let cs: Vec<&Command> = spec::shown().filter(|c| c.group == g).collect();
+            let cs: Vec<&Command> = catalog::shown().filter(|c| c.group == g).collect();
             let text = forms(&cs, widest(&cs));
             let mut at = std::collections::HashSet::new();
             for c in &cs {
                 for f in c.forms.iter().filter(|f| !f.hidden && !say(f.about).is_empty()) {
-                    let u = format!("  {}", spec::usage(c, f));
+                    let u = format!("  {}", syntax::usage(c, f));
                     let Some(line) = text.lines().find(|l| l.starts_with(&u) && l.ends_with(say(f.about))) else { continue };
                     at.insert(width(&line[..line.len() - say(f.about).len()]));
                 }
@@ -196,8 +193,8 @@ mod tests {
     #[test]
     fn help_knows_its_own_words() {
         for c in ["help", "version", "completion", "dotfile"] {
-            assert!(spec::find(c).is_some_and(|c| !c.hidden), "{c}");
+            assert!(catalog::find(c).is_some_and(|c| !c.hidden), "{c}");
         }
-        assert!(command(spec::find("repo").unwrap()).contains("standard"));
+        assert!(command(catalog::find("repo").unwrap()).contains("standard"));
     }
 }

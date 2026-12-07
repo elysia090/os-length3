@@ -45,7 +45,7 @@ fn repo_named(ctx: &Ctx, word: Option<&str>) -> Result<String> {
 pub fn repo(ctx: &Ctx, call: &Call, i: usize) -> Result<String> {
     repo_named(ctx, call.word(i)).map_err(|e| match e {
         Error::Usage(_) if call.word(i).is_none() => {
-            let form = crate::words::spec::usage(call.command, call.form).replacen("[REPO]", "REPO", 1);
+            let form = crate::words::syntax::usage(call.command, call.form).replacen("[REPO]", "REPO", 1);
             let here: Option<Vec<String>> = ctx.repos().and_then(|r| Ok(r.names()?)).ok();
             let some = match here {
                 None => String::new(),
@@ -291,7 +291,7 @@ mod tests {
         // None named outside a repo: the form with REPO in it (bug: "Name a repo, or run this in one").
         let call = crate::words::args::parse(&["commit".to_string()], &out).unwrap();
         let Err(Error::Usage(m)) = repo(&out, &call, 0) else { panic!() };
-        assert!(m.contains(&format!("why commit REPO [-m {}]", crate::words::spec::placeholder("note"))), "{m}");
+        assert!(m.contains(&format!("why commit REPO [-m {}]", crate::words::syntax::placeholder("note"))), "{m}");
         let i = IssueRef { repo: "hello".into(), file: "003.md".into(), title: "Fix：x".into() };
         assert_eq!((i.name(), i.shown(), i.line()), ("hello#3".into(), "hello#3 Fix：x".into(), "003".into()));
         assert!(numbered("#3") && numbered("hello#3") && numbered("3") && !numbered("restart loses") && !numbered("3rd"));

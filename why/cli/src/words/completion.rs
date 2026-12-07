@@ -4,10 +4,11 @@
 //! names where a repo goes, paths in a repo where a path goes, issues where
 //! an issue goes, dotfiles where a dotfile goes. Nothing asks the Remote.
 
+use crate::words::catalog;
 use crate::words::args::Call;
 use crate::cmd::Ctx;
 use crate::say::out::{Error, Reply, Result};
-use crate::words::spec::{self, Arg, Command, Flag};
+use crate::words::spec::{Arg, Command, Flag};
 use crate::words::target;
 use why_core::{home, repo::templates};
 use serde_json::json;
@@ -49,10 +50,10 @@ pub fn candidates(ctx: &Ctx, words: &[String]) -> Vec<String> {
     let (cur, done) = match words.split_last() { Some((c, d)) => (c.as_str(), d), None => ("", &[][..]) };
     let mut out: Vec<String> = Vec::new();
     let Some((first, rest)) = done.split_first() else {
-        out.extend(spec::shown().map(|c| c.name.to_string()));
+        out.extend(catalog::shown().map(|c| c.name.to_string()));
         return keep(out, cur);
     };
-    let Some(c) = spec::find(first) else { return Vec::new() };
+    let Some(c) = catalog::find(first) else { return Vec::new() };
     // The word after a flag that takes one.
     match done.last().map(String::as_str) {
         Some("-t" | "--template") => return keep(templates::all().into_iter().map(|t| t.id).collect(), cur),
@@ -73,7 +74,7 @@ pub fn candidates(ctx: &Ctx, words: &[String]) -> Vec<String> {
         if !w.starts_with('-') { pos.push(w); }
     }
     if c.name == "help" {
-        if pos.is_empty() { out.extend(spec::shown().map(|c| c.name.to_string())); out.push("all".into()); }
+        if pos.is_empty() { out.extend(catalog::shown().map(|c| c.name.to_string())); out.push("all".into()); }
         return keep(out, cur);
     }
     for f in c.forms.iter().filter(|f| !f.hidden) {

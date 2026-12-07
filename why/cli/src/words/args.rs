@@ -6,9 +6,10 @@
 //! that form's: `why file write` without a path is a mistake, not a repo
 //! called "write".
 
+use crate::words::{catalog, syntax};
 use crate::cmd::Ctx;
 use crate::say::out::Error;
-use crate::words::spec::{self, Arg, Command, Flag, Form};
+use crate::words::spec::{Arg, Command, Flag, Form};
 use why_core::{text::i18n::ja, tr};
 
 /// What was given for one slot of a form.
@@ -123,11 +124,11 @@ pub fn parse(argv: &[String], ctx: &Ctx) -> Result<Call, Error> {
     }
     let named = words.first().cloned();
     if help {
-        let slots = named.into_iter().map(|n| Slot::One(spec::find(&n).map_or(n, |c| c.name.to_string()))).collect();
+        let slots = named.into_iter().map(|n| Slot::One(catalog::find(&n).map_or(n, |c| c.name.to_string()))).collect();
         return Ok(simple("help", slots, flags));
     }
     let name = named.unwrap_or_default();
-    let command = spec::find(&name).ok_or_else(|| usage(not_a_command(&name)))?;
+    let command = catalog::find(&name).ok_or_else(|| usage(not_a_command(&name)))?;
     if let Some(u) = unknown {
         return Err(usage(tr!("why does not know the flag {}\n\n{}", "{} というフラグはありません\n\n{}", u, forms_of(command))));
     }
@@ -153,7 +154,7 @@ pub fn parse(argv: &[String], ctx: &Ctx) -> Result<Call, Error> {
                 slots.insert(at, if tail.is_empty() { Slot::Empty } else { Slot::Many(tail) });
             }
             if let Some((_, spelled)) = given.iter().find(|(g, _)| !f.flags.iter().any(|t| same_flag(*t, *g))) {
-                flag_error.get_or_insert_with(|| usage(tr!("{} is not a flag of {}\n\n{}", "{} は {} のフラグではありません\n\n{}", spelled, spec::usage(command, f), forms_of(command))));
+                flag_error.get_or_insert_with(|| usage(tr!("{} is not a flag of {}\n\n{}", "{} は {} のフラグではありません\n\n{}", spelled, syntax::usage(command, f), forms_of(command))));
                 continue;
             }
             return Ok(Call { command, form: f, slots, flags });
@@ -164,7 +165,7 @@ pub fn parse(argv: &[String], ctx: &Ctx) -> Result<Call, Error> {
 }
 
 fn simple(name: &str, slots: Vec<Slot>, flags: Flags) -> Call {
-    let command = spec::find(name).expect("in the table");
+    let command = catalog::find(name).expect("in the table");
     let form = command.forms.iter().find(|f| f.args.len() == slots.len()).unwrap_or(&command.forms[0]);
     Call { command, form, slots, flags }
 }
@@ -239,7 +240,7 @@ pub fn nearest<'a>(word: &str, among: impl IntoIterator<Item = &'a str>) -> Opti
 
 /// What to say when the first word is not a command.
 pub fn not_a_command(word: &str) -> String {
-    let names = spec::shown().flat_map(|c| std::iter::once(c.name).chain(c.aliases.iter().copied()));
+    let names = catalog::shown().flat_map(|c| std::iter::once(c.name).chain(c.aliases.iter().copied()));
     match nearest(word, names) {
         Some(w) => tr!("Not a command: why {}\nDid you mean: why {}", "わからないコマンドです：why {}\nもしかして：why {}", word, w),
         None => tr!("Not a command: why {}\n`why help` lists the commands", "わからないコマンドです：why {}\n`why help` でコマンドの一覧を見られます", word),
@@ -248,7 +249,7 @@ pub fn not_a_command(word: &str) -> String {
 
 /// A command's forms, as help shows them; `why` alone, which shows none, points to the commands.
 fn forms_of(c: &Command) -> String {
-    let rows: Vec<String> = c.forms.iter().filter(|f| !f.hidden).map(|f| format!("  {}", spec::usage(c, f))).collect();
+    let rows: Vec<String> = c.forms.iter().filter(|f| !f.hidden).map(|f| format!("  {}", syntax::usage(c, f))).collect();
     if rows.is_empty() { return tr!("`why help` lists the commands", "`why help` でコマンドの一覧を見られます"); }
     rows.join("\n")
 }
@@ -288,14 +289,14 @@ mod tests {
         if any { out.push(cur); }
         out
     }
-    fn form(c: &Call) -> String { spec::usage(c.command, c.form) }
+    fn form(c: &Call) -> String { syntax::usage(c.command, c.form) }
 
     #[test]
     fn a_word_fills_the_slot_it_suits() {
         let out = ctx(None, &["hello"]);
         let inside = ctx(Some("hello"), &["hello"]);
         let c = p("commit nope", &out).unwrap();
-        assert_eq!((form(&c), c.slots.clone()), (format!("why commit [REPO] [-m {}]", spec::placeholder("note")), vec![Slot::One("nope".into())]));
+        assert_eq!((form(&c), c.slots.clone()), (format!("why commit [REPO] [-m {}]", syntax::placeholder("note")), vec![Slot::One("nope".into())]));
         let c = p("commit nope", &inside).unwrap();
         assert_eq!(c.slots, vec![Slot::Empty, Slot::One("nope".into())]);
         let c = p("commit hello", &inside).unwrap();
