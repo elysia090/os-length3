@@ -55,7 +55,18 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
         op = take(&c, 1);
     }
     x.bits = rex & 8 ? 64 : 32;
-    if (op >= 0xb8 && op <= 0xbf) {
+    if (op >= 0x50 && op <= 0x5f) {
+        x.op = op < 0x58 ? PUSH_REG : POP_REG;
+        x.dst = (op & 7) | ((rex & 1) << 3);
+        x.bits = 64;
+    } else if (op == 0x68 || op == 0x6a) {
+        unsigned width = op == 0x68 ? 4 : 1;
+        x.op = PUSH_IMM;
+        x.value = signed_field(take(&c, width), width);
+    } else if (op == 0xc3 || op == 0xc2) {
+        x.op = RET;
+        x.value = 8 + (op == 0xc2 ? take(&c, 2) : 0);
+    } else if (op >= 0xb8 && op <= 0xbf) {
         x.op = MOV_IMM;
         x.dst = (op & 7) | ((rex & 1) << 3);
         x.value = take(&c, x.bits / 8);
@@ -65,8 +76,8 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
         x.value = signed_field(take(&c, 4), 4);
     } else if (op == 0x90 && !(rex & 1)) {
         x.op = NOP;
-    } else if (op == 0x0f || op == 0xe9 || op == 0xeb || op == 0x74 || op == 0x75) {
-        unsigned nrel = op == 0xe9 || op == 0x0f ? 4 : 1;
+    } else if (op == 0x0f || op == 0xe8 || op == 0xe9 || op == 0xeb || op == 0x74 || op == 0x75) {
+        unsigned nrel = op == 0xe8 || op == 0xe9 || op == 0x0f ? 4 : 1;
         if (op == 0x0f) {
             unsigned second = take(&c, 1);
             if (second == 5)
@@ -74,8 +85,8 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
             else if (second == 0x84 || second == 0x85)
                 x.op = second == 0x84 ? JZ : JNZ;
         } else
-            x.op = op == 0x74 ? JZ : op == 0x75 ? JNZ : JMP;
-        if (x.op == JZ || x.op == JNZ || x.op == JMP) {
+            x.op = op == 0x74 ? JZ : op == 0x75 ? JNZ : op == 0xe8 ? CALL : JMP;
+        if (x.op == JZ || x.op == JNZ || x.op == JMP || x.op == CALL) {
             uint64_t rel = signed_field(take(&c, nrel), nrel);
             x.value = pc + c.pos + rel;
         }

@@ -43,7 +43,10 @@ API("translate") uint32_t translate(uint32_t n) {
     searches = 1; /* ELF admission located the entry once. */
     if (find_or_add(image.entry, image.entry_segment) != 0)
         return 0;
-    nodes[0].leader = 1;
+    nodes[0].leader = BLOCK_START;
+    uint16_t returns = 0;
+    unsigned continuations = 0;
+    int has_ret = 0;
     for (unsigned i = 0; i < count; ++i) {
         Node *b = &nodes[i];
         const Segment *s = &image.load[b->segment];
@@ -53,20 +56,33 @@ API("translate") uint32_t translate(uint32_t n) {
         ++decoded;
         if (x.op == ILLEGAL)
             continue;
-        if (x.op == JMP || x.op == JZ || x.op == JNZ) {
+        if (x.op == RET) {
+            has_ret = 1;
+            continue; /* No speculative fallthrough beyond a return. */
+        }
+        if (x.op == JMP || x.op == JZ || x.op == JNZ || x.op == CALL) {
             b->target = find_or_add(x.value, b->segment);
             if (b->target == UINT32_MAX)
                 return 0;
             if (b->target != FAULT_EDGE)
-                nodes[b->target].leader = 1;
+                nodes[b->target].leader |= BLOCK_START;
         }
         if (x.op != JMP) {
             unsigned known = count;
             b->next = find_or_add(b->pc + x.nbytes, b->segment);
             if (b->next == UINT32_MAX)
                 return 0;
-            if (b->next != FAULT_EDGE && (x.op == JZ || x.op == JNZ || b->next < known))
-                nodes[b->next].leader = 1;
+            if (b->next != FAULT_EDGE) {
+                Node *next = &nodes[b->next];
+                if (x.op == JZ || x.op == JNZ || b->next < known)
+                    next->leader |= BLOCK_START;
+                if (x.op == CALL && !(next->leader & AFTER_CALL)) {
+                    next->leader |= BLOCK_START | AFTER_CALL;
+                    next->right = returns;
+                    returns = (uint16_t)(b->next + 1);
+                    ++continuations;
+                }
+            }
         }
     }
     functions = 0;
@@ -74,6 +90,9 @@ API("translate") uint32_t translate(uint32_t n) {
         if (nodes[i].leader)
             nodes[i].function = FIRST_BLOCK + functions++;
     emitted = 0;
-    uint32_t bytes = wasm_module(binary, MAX_OUTPUT, &image, nodes, count, functions, &emitted);
+    if (has_ret)
+        returns = return_tree(nodes, returns, continuations, image.base);
+    uint32_t bytes = wasm_module(binary, MAX_OUTPUT, &image, nodes, count, functions, &emitted,
+                                 has_ret, returns);
     return emitted == decoded ? bytes : 0;
 }

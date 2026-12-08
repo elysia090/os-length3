@@ -1,7 +1,7 @@
 #include "wasm.h"
 
 enum {
-    CALL = 0x10,
+    W_CALL = 0x10,
     ELSE = 0x05,
     UNREACHABLE = 0x00,
     I32_EQ = 0x46,
@@ -127,7 +127,7 @@ void wasm_syscall(Writer *w, uint64_t next) {
     op_index(w, GET, RSI);
     op_index(w, GET, RDX);
     i32(w, 4);
-    op_index(w, CALL, ADDRESS);
+    op_index(w, W_CALL, ADDRESS);
     op_index(w, 0x22, OFFSET);
     i32(w, UINT32_MAX);
     byte(w, I32_EQ);
@@ -139,7 +139,7 @@ void wasm_syscall(Writer *w, uint64_t next) {
     op_index(w, LOCAL_GET, OFFSET);
     op_index(w, GET, RDX);
     byte(w, I32_WRAP);
-    op_index(w, CALL, IO_WRITE);
+    op_index(w, W_CALL, IO_WRITE);
     byte(w, 0xac);
     op_index(w, SET, RAX); /* sign-extend the transport result */
     byte(w, END);
@@ -214,7 +214,7 @@ void wasm_start_body(Writer *w, const Elf *e, unsigned entry) {
     byte(w, I32_GTU);
     trap_if(w);
     op_index(w, LOCAL_GET, SIZE);
-    op_index(w, CALL, STRING_INPUT);
+    op_index(w, W_CALL, STRING_INPUT);
     op_index(w, LOCAL_SET, STRING);
     /* argc, argv[], 0, envp[], 0, auxv[]; the AMD64 psABI requires
        16-byte RSP alignment. The size limits leave at least 128 KiB below. */

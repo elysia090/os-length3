@@ -4,7 +4,7 @@ CHECK_TIMEOUT ?= 30s
 BUILD ?= $(abspath ../../target/sods)
 WASMFLAGS = --target=wasm32 -std=c11 -Os -nostdlib -ffreestanding -fno-builtin -Wall -Wextra -Werror
 LINKFLAGS = -Wl,--no-entry,--export-memory,--strip-all
-SOURCES = src/elf.c src/x86.c src/module.c src/process.c src/starts.c src/translate.c
+SOURCES = src/elf.c src/x86.c src/module.c src/process.c src/calls.c src/starts.c src/translate.c
 
 .PHONY: check clean
 $(BUILD)/sods.wasm: $(SOURCES) src/translate.h src/wasm.h
@@ -12,7 +12,7 @@ $(BUILD)/sods.wasm: $(SOURCES) src/translate.h src/wasm.h
 	$(WASM_CC) $(WASMFLAGS) $(SOURCES) $(LINKFLAGS) -o $@
 
 check: $(BUILD)/sods.wasm
-	SODS_WASM="$(abspath $<)" timeout --kill-after=2s $(CHECK_TIMEOUT) $(NODE) --test test/elf.test.mjs test/process.test.mjs
+	SODS_WASM="$(abspath $<)" timeout --kill-after=2s $(CHECK_TIMEOUT) $(NODE) --test test/elf.test.mjs test/process.test.mjs test/calls.test.mjs
 
 clean:
 	$(RM) $(BUILD)/sods.wasm

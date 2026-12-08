@@ -9,7 +9,8 @@ filesystem. A user-mode system call adapter is not a way to boot a kernel.
 
 - `src/` goes from ELF admission (`elf.c`), through instruction decoding and
   graph construction (`x86.c`, `translate.c`, `starts.c`), to Wasm emission
-  (`module.c`, `wasm.h`). The process stack, memory checks and syscall
+  (`module.c`, `wasm.h`). Guest stack operations and CALL/RET share
+  `calls.c`. The initial process stack, memory checks and syscall
   boundary belong to `process.c`, not to a browser or host kernel.
 - `test/` holds independent guest inputs and observable expectations.
 - `make check` builds the translator and compares guest output and process status.
@@ -18,14 +19,22 @@ filesystem. A user-mode system call adapter is not a way to boot a kernel.
   `WASM_CC=/path/to/clang` if needed. By default the build writes outside
   this directory, to `../../target/sods`; override `BUILD` if desired.
 
-The first profile accepts small, immutable, static ELF64/x86-64 executables.
+The first profile accepts small, immutable ELF64/x86-64 `ET_EXEC` files.
 It lowers register moves, scalar integer arithmetic, direct branches, and
-32/64-bit MOV and LEA with ModRM/SIB addressing. A fresh process starts with
+32/64-bit MOV and LEA with ModRM/SIB addressing. Direct CALL pushes the
+real return address on the guest stack; PUSH/POP of 64-bit registers and
+signed-immediate PUSH use the same memory. RET (including its optional
+unsigned 16-bit stack adjustment) reads the real stack word, not a shadow
+stack. Its targets are the mapped continuations of discovered direct CALLs.
+A legal x86 target outside that set is not yet supported. An unreadable stack
+word or unknown target traps before RSP advances.
+
+A fresh process starts with
 a 16-byte-aligned stack, `argc`, `argv`, `envp` and a terminated auxiliary
 vector, following the [AMD64 psABI](https://gitlab.com/x86-psABIs/x86-64-ABI/-/blob/master/x86-64-ABI/low-level-sys-info.tex).
 It provides page size and entry address; if the ELF maps its program headers,
 it also provides PHDR, PHENT and PHNUM. One readable segment or the stack
-can be written to fd 1/2. File opens, dynamic linking, TLS, general indirect
+can be written to fd 1/2. Static PIE, file opens, dynamic linking, TLS, general indirect
 branches and kernel boot are not implemented. This is not all of Linux.
 An executable outside the profile can be rejected during translation or trap
 at an unsupported instruction. The limits are explicit in `src/translate.h`.

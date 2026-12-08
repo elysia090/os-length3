@@ -124,6 +124,11 @@ static inline void tail(Writer *w, unsigned function) {
     op_index(w, 0x12, function);
 } /* Wasm return_call. No native/host target lookup. */
 
+void wasm_push(Writer *, const Insn *, uint64_t);
+void wasm_pop(Writer *, unsigned destination);
+void wasm_ret(Writer *, unsigned pop_bytes, unsigned return_to);
+void wasm_returns_body(Writer *, const Node *, uint16_t returns);
+
 void wasm_offset_body(Writer *, const Elf *);
 void wasm_strings_body(Writer *, const Elf *);
 void wasm_start_body(Writer *, const Elf *, unsigned entry);
