@@ -169,13 +169,14 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
                     x.dst = ((m >> 3) & 7) | ((rex & 4) << 1);
                     x.src = (m & 7) | ((rex & 1) << 3);
                 }
-            } else if ((!repeat && (second == 0x10 || second == 0x11)) ||
+            } else if ((!repeat && ((second & 0xfe) == 0x10 || (second & 0xfe) == 0x28)) ||
                        (!size16 && repeat && (second == 0x6f || second == 0x7f))) {
-                /* MOVUPS, MOVUPD and MOVDQU copy all 16 bytes. Scalar
-                   single/double and aligned moves are not these operations. */
+                /* The 0F 28/29 pair requires a 16-byte aligned linear address.
+                   Its register form is the same complete two-lane copy. */
                 unsigned m = take(&c, 1), reg = ((m >> 3) & 7) | ((rex & 4) << 1);
                 unsigned rm = rm_operand(&c, &x, rex, m);
-                int store = second == 0x11 || second == 0x7f;
+                int store = second == 0x11 || second == 0x29 || second == 0x7f;
+                if ((second & 0xfe) == 0x28 && rm == MEM_OPERAND) x.address_mode |= ALIGN_16;
                 x.op = XMM_COPY;
                 x.dst = store ? rm : reg;
                 x.src = store ? reg : rm;

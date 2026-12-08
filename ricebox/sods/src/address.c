@@ -36,8 +36,11 @@ void wasm_effective_address(Writer *w, const Insn *x, uint64_t next_pc) {
    following non-wrapping Wasm access traps before changing guest state. */
 int wasm_operand_offset(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc,
                    unsigned width, unsigned permission) {
+    int align16 = x->address_mode & ALIGN_16;
     if (!(x->address_mode & USE_FS) && fixed_address(x)) {
         uint64_t address = address_constant(x, next_pc);
+        if (align16 && (address & 15)) { byte(w, 0x00); return 0; }
+        align16 = 0; /* Constant alignment stays known even for a future heap address. */
         uint32_t off = fixed_offset(e, address, width, permission);
         if (off != UINT32_MAX) {
             i32(w, off);
@@ -53,6 +56,14 @@ int wasm_operand_offset(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc
     if (x->address_mode & USE_FS) {
         op_index(w, GET, FS_BASE);
         byte(w, I64_ADD); /* Linear address is the 64-bit sum; mappings reject the hole. */
+    }
+    if (align16) {
+        /* Check guest VA after segment addition, never a packed physical offset.
+           Save the effective address once; LOCAL 0 is scratch in this XMM move. */
+        op_index(w, 0x22, 0);
+        byte(w, I32_WRAP); i32(w, 15); byte(w, 0x71);
+        begin_if(w); byte(w, 0x00); byte(w, END);
+        op_index(w, LOCAL_GET, 0);
     }
     i64(w, width);
     i32(w, permission);

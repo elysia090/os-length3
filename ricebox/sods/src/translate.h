@@ -24,7 +24,7 @@ enum { INPUT_LENGTHS = 17, INPUT_ENTRIES, INPUT_BYTES, LAUNCHED, FS_BASE, GLOBAL
 enum { NEEDS_RETURN = 1, NEEDS_REPEAT = 2, NEEDS_SYSCALL = 4, NEEDS_INDIRECT_CALL = 8 };
 /* The upper 16 bits name the actual XMM registers needed by this image. */
 enum { XMM_MASK_SHIFT = 16 };
-enum { SCALE_MASK = 3, USE_FS = 4 }; /* Encoded addressing properties; never guest state. */
+enum { SCALE_MASK = 3, USE_FS = 4, ALIGN_16 = 8 }; /* Encoded addressing properties; never guest state. */
 
 typedef struct {
     uint64_t va;
