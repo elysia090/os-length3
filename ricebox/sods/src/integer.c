@@ -98,6 +98,53 @@ static void result_flags(Writer *w, uint64_t sign) {
     bool_bit(w, 7);
 }
 
+/* Locals 0/1/2 retain the two inputs and the reduced result. Ordinary
+   arithmetic and memory CMPXCHG must agree on the same subtraction flags. */
+enum FlagSource { LOGIC_FLAGS, ADD_FLAGS, SUB_FLAGS };
+static void arithmetic_flags(Writer *w, unsigned bits, enum FlagSource kind, int keep_carry) {
+    int logical = kind == LOGIC_FLAGS, add = kind == ADD_FLAGS;
+    uint64_t sign = UINT64_C(1) << (bits - 1);
+    op_index(w, GET, 16);
+    i64(w, ~(uint64_t)(keep_carry ? 0x8d4 : 0x8d5));
+    byte(w, I64_AND);
+    if (!logical && !keep_carry) {
+        op_index(w, LOCAL_GET, add ? 2 : 0);
+        op_index(w, LOCAL_GET, add ? 0 : 1);
+        byte(w, I64_LTU);
+        bool_bit(w, 0);
+    }
+    result_flags(w, sign);
+    if (!logical) {
+        op_index(w, LOCAL_GET, 0);
+        op_index(w, LOCAL_GET, 1);
+        byte(w, I64_XOR);
+        op_index(w, LOCAL_GET, 2);
+        byte(w, I64_XOR);
+        i64(w, 16);
+        byte(w, I64_AND);
+        byte(w, I64_OR);
+    }
+    if (!logical) {
+        op_index(w, LOCAL_GET, 0);
+        op_index(w, LOCAL_GET, 1);
+        byte(w, I64_XOR);
+        if (add) {
+            i64(w, UINT64_MAX);
+            byte(w, I64_XOR);
+        }
+        op_index(w, LOCAL_GET, 0);
+        op_index(w, LOCAL_GET, 2);
+        byte(w, I64_XOR);
+        byte(w, I64_AND);
+        i64(w, sign);
+        byte(w, I64_AND);
+        byte(w, I64_EQZ);
+        byte(w, 0x45);
+        bool_bit(w, 11);
+    }
+    op_index(w, SET, 16);
+}
+
 /* Locals 0..2 hold the normalized lhs, rhs and result. For a modifying
    memory operand local 3 holds its already verified physical address. No
    second lookup, architectural flag change, or register write precedes
@@ -107,7 +154,6 @@ static void arithmetic(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc)
     int add = x->op == ALU_ADD || x->op == ALU_INC;
     int keep_carry = x->op == ALU_INC || x->op == ALU_DEC;
     int compare = x->op == ALU_CMP || x->op == ALU_TEST;
-    uint64_t sign = UINT64_C(1) << (x->bits - 1);
 
     if (x->dst == MEM_OPERAND) {
         if (!wasm_operand_offset(w, e, x, next_pc, x->bits / 8, compare ? 4 : 6))
@@ -153,45 +199,31 @@ static void arithmetic(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc)
     op_index(w, LOCAL_SET, 2);
     if (!compare) write_result(w, x);
 
-    op_index(w, GET, 16);
-    i64(w, ~(uint64_t)(keep_carry ? 0x8d4 : 0x8d5));
-    byte(w, I64_AND);
-    if (!logical && !keep_carry) {
-        op_index(w, LOCAL_GET, add ? 2 : 0);
-        op_index(w, LOCAL_GET, add ? 0 : 1);
-        byte(w, I64_LTU);
-        bool_bit(w, 0);
-    }
-    result_flags(w, sign);
-    if (!logical) {
-        op_index(w, LOCAL_GET, 0);
-        op_index(w, LOCAL_GET, 1);
-        byte(w, I64_XOR);
-        op_index(w, LOCAL_GET, 2);
-        byte(w, I64_XOR);
-        i64(w, 16);
-        byte(w, I64_AND);
-        byte(w, I64_OR);
-    }
-    if (!logical) {
-        op_index(w, LOCAL_GET, 0);
-        op_index(w, LOCAL_GET, 1);
-        byte(w, I64_XOR);
-        if (add) {
-            i64(w, UINT64_MAX);
-            byte(w, I64_XOR);
-        }
-        op_index(w, LOCAL_GET, 0);
-        op_index(w, LOCAL_GET, 2);
-        byte(w, I64_XOR);
-        byte(w, I64_AND);
-        i64(w, sign);
-        byte(w, I64_AND);
-        byte(w, I64_EQZ);
-        byte(w, 0x45);
-        bool_bit(w, 11);
-    }
-    op_index(w, SET, 16);
+    arithmetic_flags(w, x->bits, logical ? LOGIC_FLAGS : add ? ADD_FLAGS : SUB_FLAGS, keep_carry);
+}
+
+/* The guest owns unshared RAM and executes a Wasm instruction sequence
+   without I/O or a suspension. Both outcomes must validate the writable
+   whole operand, even though an unchanged failure write is unobservable
+   in this memory contract. This is not an implementation for shared RAM. */
+static void compare_exchange(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
+    if (!wasm_operand_offset(w, e, x, next_pc, x->bits / 8, 6)) return;
+    op_index(w, 0x22, 3); /* One checked offset, computed with the original GPRs. */
+    scalar_access(w, x->bits, 0);
+    op_index(w, LOCAL_SET, 1); /* destination before the operation */
+    read_register(w, 0, x->bits);
+    op_index(w, 0x22, 0); /* original accumulator lane */
+    op_index(w, LOCAL_GET, 1); byte(w, I64_SUB); narrow(w, x->bits);
+    op_index(w, 0x22, 2); byte(w, I64_EQZ);
+    begin_if(w);
+    op_index(w, LOCAL_GET, 3);
+    read_register(w, x->src, x->bits);
+    scalar_access(w, x->bits, 1); /* A successful compare never writes RAX. */
+    byte(w, 0x05);
+    op_index(w, LOCAL_GET, 1);
+    write_register(w, 0, x->bits); /* A failed dword compare zero-extends EAX. */
+    byte(w, END);
+    arithmetic_flags(w, x->bits, SUB_FLAGS, 0);
 }
 
 /* A fixed count selects both the data operation and the architecturally
@@ -311,6 +343,9 @@ void wasm_integer(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
     case STORE:
     case STORE_IMM:
         memory_operand(w, e, x, next_pc);
+        break;
+    case CMPXCHG_MEM:
+        compare_exchange(w, e, x, next_pc);
         break;
     case XCHG_REG:
         if (x->src == x->dst) {

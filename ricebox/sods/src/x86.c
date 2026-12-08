@@ -67,14 +67,18 @@ static unsigned byte_operand(unsigned operand, unsigned rex) {
 Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
     Cursor c = {p, n < 15 ? n : 15, 0, 1};
     Insn x = {0};
-    unsigned op = take(&c, 1), rex = 0, size16 = 0, cs = 0, repeat = 0, fs = 0;
+    unsigned op = take(&c, 1), rex = 0, size16 = 0, cs = 0, repeat = 0, fs = 0, locked = 0;
     /* Accept only the documented meaning of each prefix/opcode pair.
        In particular, 66 on another integer op cannot silently act as 32. */
-    while (op == 0x66 || op == 0x2e || op == 0xf3 || op == 0x64) {
+    while (op == 0x66 || op == 0x2e || op == 0xf3 || op == 0x64 || op == 0xf0) {
         if (op == 0x66) size16 = 1;
         if (op == 0x2e) cs = 1;
         if (op == 0xf3) repeat = 1;
         if (op == 0x64) fs = 1;
+        if (op == 0xf0) {
+            if (locked) return (Insn){0};
+            locked = 1;
+        }
         op = take(&c, 1);
     }
     if (op >= 0x40 && op <= 0x4f) {
@@ -126,7 +130,16 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
             unsigned second = take(&c, 1);
             if (second == 5)
                 x.op = SYSCALL;
-            else if (size16 && !repeat && (second == 0x6e || second == 0x7e)) {
+            else if (second == 0xb0 || second == 0xb1) {
+                unsigned m = take(&c, 1);
+                if ((m >> 6) != 3) {
+                    unsigned source = ((m >> 3) & 7) | ((rex & 4) << 1);
+                    x.op = CMPXCHG_MEM;
+                    x.bits = second == 0xb0 ? 8 : rex & 8 ? 64 : size16 ? 16 : 32;
+                    x.dst = rm_operand(&c, &x, rex, m);
+                    x.src = x.bits == 8 ? byte_operand(source, rex) : source;
+                }
+            } else if (size16 && !repeat && (second == 0x6e || second == 0x7e)) {
                 /* Legacy MOVD/MOVQ, not the unprefixed MMX or VEX forms. */
                 unsigned m = take(&c, 1), reg = ((m >> 3) & 7) | ((rex & 4) << 1);
                 unsigned rm = rm_operand(&c, &x, rex, m);
@@ -294,12 +307,13 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
             x.address_mode |= USE_FS;
         else return (Insn){0}; /* Only explicit memory operands; no ignored-prefix guessing. */
     }
-    if (!c.ok || x.op == ILLEGAL || (cs && (fs || x.op != NOP)) ||
+    if (!c.ok || x.op == ILLEGAL || (locked && x.op != CMPXCHG_MEM) ||
+        (cs && (fs || x.op != NOP)) ||
         (repeat && x.op != REP_STOS && x.op != XMM_COPY && x.op != XMM_LOW) ||
         (size16 && x.op != NOP && x.op != STOS && x.op != REP_STOS &&
          x.op != ALU_NEG && x.op != ALU_NOT && x.op != IMUL_IMM &&
          x.op != SHL_CONST && x.op != SHR_CONST && x.op != SAR_CONST && !xmm_op(x.op) &&
-         x.op != MOV_REG && x.op != MOV_IMM && x.op != XCHG_REG &&
+         x.op != MOV_REG && x.op != MOV_IMM && x.op != XCHG_REG && x.op != CMPXCHG_MEM &&
          x.op != LOAD && x.op != STORE && x.op != STORE_IMM))
         return (Insn){0};
     x.nbytes = c.pos;

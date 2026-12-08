@@ -60,6 +60,7 @@ enum Operation {
     MOV_IMM,
     MOV_REG,
     XCHG_REG,
+    CMPXCHG_MEM,
     MOVSXD,
     MOVZX,
     LEA,
