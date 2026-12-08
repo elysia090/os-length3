@@ -81,8 +81,8 @@ test("masks are per instance, not inherited from a previously running or nested 
   }
 });
 
-test("mask bookkeeping does not silently provide handlers, pending signals, or signal delivery",async()=>{
-  for(const [nr,setup] of [[13,"mov $10,%edi; xor %esi,%esi; xor %edx,%edx"],[127,"lea out(%rip),%rdi; mov $8,%esi"]]){
+test("mask bookkeeping does not silently provide an alternate stack or pending-signal service",async()=>{
+  for(const [nr,setup] of [[131,"xor %edi,%edi; xor %esi,%esi"],[127,"lea out(%rip),%rdi; mov $8,%esi"]]){
     const f=assemble(guest(`${setup}; mov $8,%r10d; mov $${nr},%eax; syscall; ${exit}`,".data\nout:.quad 0"));
     const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);assert.equal(n.status,37);
     await assert.rejects(run(translate(f.elf).bytes,()=>assert.fail("no I/O")),WebAssembly.RuntimeError);

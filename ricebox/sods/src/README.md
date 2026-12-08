@@ -185,7 +185,16 @@ This contract covers immutable executable mappings, not self-modifying code.
   A single guest span uses one checked word. At an edge, this profile copies
   successive permitted bytes up to the first fault, matching the checked
   x86-64 Linux fixture; partial-copy length is not a portable Linux promise.
-  No host mask, asynchronous signal delivery, handlers, or pending queues.
+  No host mask, asynchronous signal delivery, handler invocation, or pending queues.
+- Raw x86-64 [rt_sigaction](https://github.com/torvalds/linux/blob/master/kernel/signal.c)
+  stores and retrieves the 32-byte handler/flags/restorer/mask for guest signals
+  1–64. Every fresh slot starts at default; SIGKILL/SIGSTOP can be queried but
+  not changed. Registration keeps only the x86 UAPI flags (`0xdc000807`) and
+  removes those two signals from the action mask. Handler and restorer are
+  opaque guest values, never executed during registration. This does **not**
+  implement delivery, child events, signal frames, or return from a handler.
+  [usercopy.c](usercopy.c) checks each input before committing, and enforces
+  the same prefix-on-fault rule on output as for the blocked mask.
 - File opens, shared libraries, a general chipset, BIOS and kernel execution
   are not implemented. See [acceptance fixtures](../test/README.md) for the
   separate boundaries between a process demonstration and a full system.

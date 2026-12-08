@@ -62,7 +62,13 @@ static inline uint64_t anon_base(const Elf *e) {
 static inline int may_map(uint64_t addr, unsigned width, uint64_t lo, uint64_t hi) {
     return addr>=lo && addr<hi && width<=hi-addr;
 }
-static inline uint32_t dynamic_offset(const Elf *e) { return (stack_top(e) + 4 * MAX_STRINGS + 65535u) & ~65535u; }
+/* Guest VAs cannot address this metadata page. The extra two rows hold
+   concurrent input/prior snapshots within one synchronous sigaction call. */
+enum { SIGNAL_COUNT = 64, ACTION_BYTES = 32 };
+_Static_assert(4 * MAX_STRINGS + (SIGNAL_COUNT + 2) * ACTION_BYTES <= 65536,
+               "launch metadata and signal dispositions share one Wasm page");
+static inline uint32_t actions_offset(const Elf *e) { return stack_top(e) + 4 * MAX_STRINGS; }
+static inline uint32_t dynamic_offset(const Elf *e) { return stack_top(e) + 65536; }
 
 /* Edge outcomes: a real fetch would fault here, or the translator exhausted
    its resource profile. Only the latter rejects the entire translation. */
