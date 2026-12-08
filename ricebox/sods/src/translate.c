@@ -7,6 +7,10 @@ static uint8_t input[MAX_INPUT], binary[MAX_OUTPUT];
 static Node nodes[MAX_INSNS];
 static uint32_t count, decoded, emitted, functions, searches, target_steps;
 static Elf image;
+static uint32_t initial_count, units, extra_decoded, extra_emitted, last_slot, bound_slots, last_marker;
+static int may_link;
+/* Only one cold straight-line fragment is being emitted at a time. */
+static uint16_t order[MAX_INSNS];
 
 static uint32_t find_or_add(uint64_t pc, uint8_t segment) {
     if (pc < image.base || pc >= image.end)
@@ -59,6 +63,7 @@ static uint32_t translate_image(uint32_t n, uint64_t bias, int explicit_bias) {
     if (n > MAX_INPUT || !elf_open(&image, input, n, bias, explicit_bias))
         return 0;
     count = decoded = target_steps = 0;
+    initial_count = units = extra_decoded = extra_emitted = last_slot = bound_slots = last_marker = 0; may_link = 0;
     starts_reset();
     searches = 1; /* ELF admission located the entry once. */
     if (find_or_add(image.entry, image.entry_segment) != 0)
@@ -146,6 +151,8 @@ static uint32_t translate_image(uint32_t n, uint64_t bias, int explicit_bias) {
         returns = return_tree(nodes, returns, continuations, image.base);
     uint32_t bytes = wasm_module(binary, MAX_OUTPUT, &image, nodes, count, functions, &emitted,
                                  features, returns);
+    may_link = bytes && emitted == decoded && indirect;
+    initial_count = count;
     return emitted == decoded ? bytes : 0;
 }
 
@@ -156,4 +163,94 @@ API("translate") uint32_t translate(uint32_t n) {
 }
 API("translateAt") uint32_t translate_at(uint32_t n, uint64_t bias) {
     return translate_image(n, bias, 1);
+}
+
+/* The base/bias, bytes and profile are owned by this compiler instance. The
+   caller supplies a full virtual PC, never an ELF offset or host pointer. */
+API("canLink") uint32_t can_link(void) { return may_link; }
+API("linkedUnits") uint32_t linked_units(void) { return units; }
+API("newDecoded") uint32_t cold_decoded(void) { return extra_decoded; }
+API("newEmitted") uint32_t cold_emitted(void) { return extra_emitted; }
+API("slot") uint32_t completed_slot(void) { return last_slot; }
+API("additionalBinding") uint32_t extra_binding(void) { return last_marker; }
+static uint16_t allocate_slot(void) {
+    return bound_slots < UINT16_MAX ? (uint16_t)++bound_slots : 0;
+}
+
+/* Low 16 bits are code; high 16 bits optionally identify a continuation
+   marker the requesting PROCESS must possess. Image discovery alone grants
+   no authority to return into a fragment another process happened to use. */
+API("binding") uint32_t binding(uint64_t pc, uint32_t pop) {
+    if (!may_link || pc < image.base || pc >= image.end) return pop ? UINT32_MAX : 0;
+    unsigned index = starts_lookup(nodes, count, image.base, pc);
+    if (index == UINT32_MAX) return pop ? UINT32_MAX : 0;
+    const Node *n = &nodes[index];
+    uint32_t code = n->leader & COLD_ENTRY ? n->function : 0;
+    if (!pop || (n->leader & AFTER_CALL)) return code;
+    return n->leader & COLD_RETURN ? ((uint32_t)n->right << 16) | code : UINT32_MAX;
+}
+
+static int terminal(unsigned op) {
+    return op == ILLEGAL || op == JMP || op == JMP_REG || op == JCC ||
+           op == CALL || op == CALL_INDIRECT || op == RET;
+}
+
+/* An image never reopens its ELF or decodes an existing PC again. An entry
+   into an old straight-line interior reuses the decoded instructions to emit
+   a separately callable suffix. Warm entries do not call this function. */
+API("extend") uint32_t compile_entry(uint64_t entry) {
+    last_slot = last_marker = 0;
+    if (!may_link) return 0;
+    unsigned key = binding(entry, 0);
+    if (key) { last_slot = key; return 0; }
+    uint8_t segment = elf_code_segment(&image, entry);
+    if (segment == NO_SEGMENT || units >= MAX_INSNS) return 0;
+    uint64_t pc = entry;
+    unsigned length = 0, mask = 0;
+    while (length < MAX_INSNS) {
+        uint32_t id = find_or_add(pc, segment);
+        if (id == UINT32_MAX) return 0;
+        if (id == FAULT_EDGE) break;
+        Node *b = &nodes[id];
+        if (length && ((id < initial_count && (b->leader & BLOCK_START)) || (b->leader & COLD_ENTRY)))
+            break;
+        segment = b->segment;
+        if (id >= initial_count && !(b->leader & COLD_IR)) {
+            const Segment *s = &image.load[segment];
+            uint32_t d = (uint32_t)(pc - s->va);
+            b->insn = x86_decode(image.file + s->offset + d, s->filesz - d, pc);
+            b->leader |= COLD_IR;
+            ++extra_decoded;
+        }
+        order[length++] = (uint16_t)id;
+        const Insn *x = &b->insn;
+        if (xmm_op(x->op)) mask |= xmm_registers(x);
+        pc += x->nbytes;
+        if (x->op == CALL || x->op == CALL_INDIRECT) {
+            uint32_t next = find_or_add(pc, segment);
+            if (next == UINT32_MAX) return 0;
+            if (next != FAULT_EDGE && !(nodes[next].leader & AFTER_CALL)) {
+                Node *continuation = &nodes[next];
+                if (!(continuation->leader & COLD_RETURN)) {
+                    uint16_t marker = allocate_slot();
+                    if (!marker) return 0;
+                    continuation->right = marker;
+                    continuation->leader |= COLD_RETURN;
+                }
+                last_marker = continuation->right;
+            }
+        }
+        if (terminal(x->op)) break;
+    }
+    if (!length) return 0;
+    uint32_t bytes = wasm_fragment(binary, MAX_OUTPUT, &image, nodes, order, length, pc, mask);
+    if (!bytes) return 0;
+    uint16_t slot = allocate_slot();
+    if (!slot) return 0;
+    nodes[order[0]].function = slot;
+    nodes[order[0]].leader |= COLD_ENTRY;
+    last_slot = slot;
+    ++units;
+    extra_emitted += length;
+    return bytes;
 }

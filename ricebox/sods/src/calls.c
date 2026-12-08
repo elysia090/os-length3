@@ -136,21 +136,29 @@ void wasm_indirect_call(Writer *w, const Elf *e, const Insn *x, uint64_t next, u
     tail(w, target_fn);
 }
 
-static void match_entry(Writer *w, const Node *n) {
-    op_index(w, LOCAL_GET, 0);
-    i64(w, n->pc);
-    byte(w, I64_EQ);
+/* A RET must pop once, only after a recognized continuation. An initial
+   AFTER_CALL needs no marker. A plain initial block may also become a
+   continuation when this process links a cold CALL: in that case local 3
+   contains its verified process-local marker, not merely image metadata. */
+enum PopProof { KNOWN_CONTINUATION, LOCAL_CALLER };
+static void apply_pop(Writer *w, enum PopProof proof) {
+    op_index(w, LOCAL_GET, 1);
     begin_if(w);
-    if (n->leader & AFTER_CALL) {
-        op_index(w, GET, 4);
-        op_index(w, LOCAL_GET, 1);
-        byte(w, I64_FROM_BOOL);
-        byte(w, I64_ADD);
-        op_index(w, SET, 4);
-    } else {
-        op_index(w, LOCAL_GET, 1);
-        begin_if(w); byte(w, 0); byte(w, END); /* RET outside its known continuation profile. */
+    if (proof == LOCAL_CALLER) {
+        op_index(w, LOCAL_GET, 3); byte(w, 0x45);
+        begin_if(w); byte(w, 0); byte(w, END);
     }
+    op_index(w, GET, 4);
+    op_index(w, LOCAL_GET, 1); byte(w, I64_FROM_BOOL); byte(w, I64_ADD);
+    op_index(w, SET, 4);
+    byte(w, END);
+}
+
+static void match_entry(Writer *w, const Node *n) {
+    op_index(w, LOCAL_GET, 0); i64(w, n->pc); byte(w, I64_EQ);
+    begin_if(w);
+    /* Only the dynamic module includes plain heads in its return tree. */
+    apply_pop(w, n->leader & AFTER_CALL ? KNOWN_CONTINUATION : LOCAL_CALLER);
     tail(w, n->function);
     byte(w, END);
 }
@@ -174,21 +182,61 @@ static void lookup(Writer *w, const Node *nodes, uint16_t id) {
     }
 }
 
+/* Resolver inputs are target PC (local 0) and RET pop size, or zero (1).
+   Local 2 is the code slot; local 3 is a verified local RET marker or zero. */
+static void dynamic_hit(Writer *w) {
+    i32(w, 0); op_index(w, 0x25, 0); byte(w, 0xd1); /* table[0] is the pure-Wasm PC index. */
+    begin_if(w);
+    i32(w, UINT32_MAX); op_index(w, LOCAL_SET, 2); /* Closed raw module or before the first link. */
+    byte(w, 0x05);
+    op_index(w, LOCAL_GET, 0); op_index(w, LOCAL_GET, 1);
+    i32(w, 0); op_index(w, 0x11, 4); uleb(w, 0); /* lookup(pc, pop) -> slot */
+    op_index(w, LOCAL_SET, 2);
+    op_index(w, LOCAL_GET, 2); i32(w, UINT32_MAX); byte(w, 0x46);
+    begin_if(w); byte(w, 0); byte(w, END); /* Non-continuation RET. */
+    op_index(w, LOCAL_GET, 1);
+    begin_if(w); /* A RET marker denotes a CALL site linked in this same process. */
+    op_index(w, LOCAL_GET, 2); i32(w, 16); byte(w, 0x76); op_index(w, 0x22, 3); /* i32.shr_u; tee */
+    begin_if(w);
+    op_index(w, LOCAL_GET, 3); byte(w, 0xfc); uleb(w, 16); uleb(w, 0); byte(w, 0x4f);
+    begin_if(w); byte(w, 0); byte(w, END); /* No slot in this process. */
+    op_index(w, LOCAL_GET, 3); op_index(w, 0x25, 0); byte(w, 0xd1);
+    begin_if(w); byte(w, 0); byte(w, END); /* Allocated hole, but the caller is absent. */
+    op_index(w, LOCAL_GET, 2); i32(w, UINT16_MAX); byte(w, 0x71); op_index(w, LOCAL_SET, 2);
+    byte(w, END); byte(w, END);
+    op_index(w, LOCAL_GET, 2);
+    begin_if(w);
+    op_index(w, LOCAL_GET, 2);
+    byte(w, 0xfc); uleb(w, 16); uleb(w, 0); /* table.size */ byte(w, 0x49);
+    begin_if(w);
+    op_index(w, LOCAL_GET, 2); op_index(w, 0x25, 0); byte(w, 0xd1); byte(w, 0x45);
+    begin_if(w); /* This process has instantiated the image's compiled fragment. */
+    apply_pop(w, KNOWN_CONTINUATION);
+    op_index(w, LOCAL_GET, 2); op_index(w, 0x13, 1); uleb(w, 0); /* return_call_indirect ()->i32 */
+    byte(w, END); byte(w, END); byte(w, END); byte(w, END);
+}
+
 void wasm_returns_body(Writer *w, const Node *nodes, uint16_t returns, int indirect, unsigned cold_pc) {
     uint32_t body = begin(w);
-    uleb(w, 0);
+    if (indirect) {
+        uleb(w, 1); uleb(w, 2); byte(w, W_I32);
+        dynamic_hit(w); /* A dynamic warm hit does not search the static entry tree. */
+    } else uleb(w, 0);
     lookup(w, nodes, returns);
     if (indirect) {
         op_index(w, LOCAL_GET, 1);
-        begin_if(w); byte(w, 0); byte(w, END); /* Unknown RET, do not pop. */
-        op_index(w, LOCAL_GET, 0); i64(w, 1); i32(w, 1); /* Fetch permission, not read permission. */
-        op_index(w, 0x10, ADDRESS);
+        begin_if(w);
+        op_index(w, LOCAL_GET, 2); i32(w, UINT32_MAX); byte(w, 0x46);
+        begin_if(w); byte(w, 0); byte(w, END); /* Unknown RET must not pop. */
+        apply_pop(w, KNOWN_CONTINUATION); /* Newly compiled continuation will resume after this one pop. */
+        byte(w, END);
+        op_index(w, LOCAL_GET, 0); i64(w, 1); i32(w, 1);
+        op_index(w, 0x10, ADDRESS); /* Fetch permission, not read permission. */
         i32(w, UINT32_MAX); byte(w, 0x46);
-        begin_if(w); byte(w, 0); byte(w, END); /* Target fetch genuinely faults after CALL. */
+        begin_if(w); byte(w, 0); byte(w, END); /* Fault, not a request to the host. */
         op_index(w, LOCAL_GET, 0); op_index(w, SET, cold_pc);
-        i32(w, UINT32_MAX - 1); byte(w, RETURN); /* Mapped but not translated, NOT a guest fault. */
+        i32(w, UINT32_MAX - 1); byte(w, RETURN);
     }
-    byte(w, 0);
-    byte(w, END);
+    byte(w, 0); byte(w, END);
     close_size(w, body);
 }

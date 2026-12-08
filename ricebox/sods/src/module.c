@@ -7,6 +7,39 @@ static void successor(Writer *w, const Node *v, uint32_t target) {
         tail(w, v[target].function);
 }
 
+void wasm_linear(Writer *w, const Elf *e, const Insn *x, uint64_t next,
+                 unsigned repeat_to, unsigned service, unsigned xmm_mask) {
+    switch (x->op) {
+    case PUSH_REG:
+    case PUSH_IMM:
+        wasm_push(w, x, x->value);
+        break;
+    case POP_REG:
+        wasm_pop(w, x->dst);
+        break;
+    case SYSCALL:
+        wasm_syscall_site(w, next, service);
+        break;
+    case SET_DF:
+        op_index(w, GET, 16);
+        i64(w, x->value ? UINT64_C(0x400) : ~UINT64_C(0x400));
+        byte(w, x->value ? I64_OR : I64_AND);
+        op_index(w, SET, 16);
+        break;
+    case STOS: case REP_STOS:
+        wasm_stos(w, x, repeat_to);
+        break;
+    case NOP:
+        break;
+    case XMM_FROM_SCALAR: case XMM_TO_SCALAR: case XMM_COPY: case XMM_LOW: case XMM_UNPACK_LOW:
+        wasm_xmm(w, e, x, next, xmm_mask);
+        break;
+    default:
+        wasm_integer(w, e, x, next);
+        break;
+    }
+}
+
 static void block(Writer *w, const Elf *e, Node *v, unsigned i, uint32_t *emitted,
                   unsigned return_to, unsigned repeat_to, unsigned service, unsigned xmm_mask) {
     uint16_t owner = v[i].function;
@@ -40,13 +73,6 @@ static void block(Writer *w, const Elf *e, Node *v, unsigned i, uint32_t *emitte
             } else
                 successor(w, v, b->target);
             goto done;
-        case PUSH_REG:
-        case PUSH_IMM:
-            wasm_push(w, x, x->value);
-            break;
-        case POP_REG:
-            wasm_pop(w, x->dst);
-            break;
         case CALL:
             wasm_push(w, x, b->pc + x->nbytes);
             successor(w, v, b->target);
@@ -64,25 +90,8 @@ static void block(Writer *w, const Elf *e, Node *v, unsigned i, uint32_t *emitte
             byte(w, END);
             successor(w, v, b->next);
             goto done;
-        case SYSCALL:
-            wasm_syscall_site(w, b->pc + x->nbytes, service);
-            break;
-        case SET_DF:
-            op_index(w, GET, 16);
-            i64(w, x->value ? UINT64_C(0x400) : ~UINT64_C(0x400));
-            byte(w, x->value ? I64_OR : I64_AND);
-            op_index(w, SET, 16);
-            break;
-        case STOS: case REP_STOS:
-            wasm_stos(w, x, repeat_to);
-            break;
-        case NOP:
-            break;
-        case XMM_FROM_SCALAR: case XMM_TO_SCALAR: case XMM_COPY: case XMM_LOW: case XMM_UNPACK_LOW:
-            wasm_xmm(w, e, x, b->pc + x->nbytes, xmm_mask);
-            break;
         default:
-            wasm_integer(w, e, x, b->pc + x->nbytes);
+            wasm_linear(w, e, x, b->pc + x->nbytes, repeat_to, service, xmm_mask);
             break;
         }
         i = b->next;
@@ -99,14 +108,14 @@ done:
 uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint32_t n,
                      uint32_t functions, uint32_t *emitted, unsigned features, uint16_t returns) {
     unsigned indirect = !!(features & NEEDS_INDIRECT_CALL);
-    unsigned has_ret = !!(features & (NEEDS_RETURN | NEEDS_INDIRECT_CALL)), has_repeat = !!(features & NEEDS_REPEAT);
-    unsigned has_syscall = !!(features & NEEDS_SYSCALL);
+    unsigned has_ret = !!(features & (NEEDS_RETURN | NEEDS_INDIRECT_CALL)), has_repeat = indirect || !!(features & NEEDS_REPEAT);
+    unsigned has_syscall = indirect || !!(features & NEEDS_SYSCALL);
     unsigned xmm_mask = features >> XMM_MASK_SHIFT;
     unsigned xmm_lanes = 2u * (unsigned)__builtin_popcount(xmm_mask);
     unsigned return_to = FIRST_BLOCK + functions, span = return_to + has_ret;
     unsigned service = span + 2 * has_repeat;
     unsigned launch_type = 4 + has_ret + 2 * has_repeat;
-    Writer writer = {out, 0, cap, 0}, *w = &writer;
+    Writer writer = {.p=out,.cap=cap}, *w = &writer;
     const uint8_t header[] = {0, 97, 115, 109, 1, 0, 0, 0};
     for (unsigned i = 0; i < sizeof(header); ++i)
         byte(w, header[i]);
@@ -173,6 +182,10 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     }
     if (has_syscall) uleb(w, 1); /* process service: () -> exit status, or -1 to continue */
     close_size(w, s);
+    if (indirect) {
+        // Slot zero is reserved for the image's pure-Wasm full-PC lookup.
+        s = section(w, 4); uleb(w, 1); byte(w, 0x70); byte(w, 0); uleb(w, 1); close_size(w, s);
+    }
     s = section(w, 5);
     uleb(w, 1);
     byte(w, 0);
@@ -207,7 +220,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     }
     close_size(w, s);
     s = section(w, 7);
-    uleb(w, 6 + indirect);
+    uleb(w, 6 + (indirect ? 6 + INPUT_LENGTHS + 1 + xmm_lanes : 0));
     name(w, "memory");
     byte(w, 2);
     uleb(w, 0);
@@ -228,6 +241,20 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     uleb(w, INPUT_BYTES);
     if (indirect) {
         name(w, "requestedPC"); byte(w, 3); uleb(w, cold_pc);
+        name(w, "bindings"); byte(w, 1); uleb(w, 0);
+        name(w, "address"); byte(w, 0); uleb(w, ADDRESS);
+        name(w, "dispatch"); byte(w, 0); uleb(w, return_to);
+        name(w, "service"); byte(w, 0); uleb(w, service);
+        name(w, "repeat"); byte(w, 0); uleb(w, span + 1);
+        for (unsigned j = 0; j < GLOBAL_COUNT; ++j) {
+            if (j >= INPUT_LENGTHS && j != FS_BASE) continue;
+            slot_name(w, 'g', j); byte(w, 3); uleb(w, j);
+        }
+        unsigned rank = 0;
+        for (unsigned r = 0; r < 16; ++r) if (xmm_mask & (1u << r))
+            for (unsigned h = 0; h < 2; ++h) {
+                slot_name(w, 'x', 2*r+h); byte(w, 3); uleb(w, GLOBAL_COUNT + rank++);
+            }
     }
     close_size(w, s);
     s = section(w, 10);

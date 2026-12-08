@@ -14,13 +14,13 @@ API example for a module in `ricebox/sods/`:
 ```js
 import { open, run } from "./src/index.mjs";
 const translate = await open(translatorWasm); // Uint8Array
-const { bytes } = translate(guestElf);        // original ELF bytes
-const status = await run(bytes, write, { argv: ["tool"], env: [] });
+const image = translate(guestElf);            // unmodified ELF bytes
+const status = await run(image, write, { argv: ["tool"], env: [] });
 ```
 
 `write(fd, bytes)` synchronously delivers output and returns its byte count or a
-negative I/O error. To run again without retranslating or recompiling, pass the
-same `WebAssembly.Module` to `run`. Each call creates a fresh process instance.
+negative I/O error. Reuse the same `image` for fresh processes: its code is
+shared, not its memory or registers. [Raw Wasm](src/README.md#runtime-selected-code) has no source linker.
 
 ## Verify and read
 

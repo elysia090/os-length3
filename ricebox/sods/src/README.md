@@ -19,7 +19,8 @@ full Linux ABI, a general x86 CPU, or a kernel boot witness.
    [stos.c](stos.c) string stores.
 4. [process.c](process.c) constructs the initial stack and checks process memory.
    [syscall.c](syscall.c) emits one process service shared by its syscall sites.
-   The host instantiates the module and transports bytes, not x86 semantics.
+   [fragment.c](fragment.c) emits selected new code; [image.mjs](image.mjs)
+   connects Wasm functions and their original process state, not x86 semantics.
 
 ## Image and process entry
 
@@ -85,10 +86,34 @@ leaves RSP decremented. These are observations on an Intel i7-10510U,
 not a claim about every CPU. A return-slot store must fit one writable
 guest mapping: an incomplete slot writes nothing, and two adjacent
 writable PT_LOADs are not combined, unlike native Linux.
-If a mapped executable
-address lacks a translated entry, the public `run` currently reports a
-`RangeError` with its full `guestPC`, not a successful exit or an x86 fault.
-Compiling and resuming that new entry is still pending.
+
+
+## Runtime-selected code
+
+Pass the image returned by `translate(elf)` to `run`. It owns a snapshot of
+the ELF and its chosen load bias and profile. At an executable indirect target
+outside the initial block graph, Wasm returns the exact PC. The image's Wasm
+compiler decodes previously unseen instruction starts and emits a straight-line
+fragment. JS compiles that Wasm, connects it once to the requesting process,
+and enters the requested body, without repeating the preceding CALL or RET.
+Later calls use the Wasm PC index and the process's own function table. A
+RET must select a static continuation or one whose originating CALL fragment
+was linked in this process. A different process's discovery does not grant
+permission; this restriction is narrower than general x86 RET. There
+is no host instruction loop or shared mutable guest RAM, call stack, or XMM state.
+
+The work counters distinguish suspensions, new decoded/emitted instructions,
+translation units, successful fragment compilations and process-local links.
+The index uses up to two binding slots per distinct start (65,535 slots
+maximum); the translation workspace retains a 16-bit ordered list of at most
+32,768 starts. Caches belong to one image; reusing that image avoids copying
+or parsing the ELF again. There is no eviction in this bounded profile.
+Entering an old straight-line interior may emit a suffix from existing IR; this
+is not a claim that all distinct overlapping entries have linear total output.
+The initial root's `image.bytes` is an independent copy. You can run those
+bytes or a previously compiled root module without an image; a required new
+entry then raises `RangeError` with the full `guestPC`, not a successful exit.
+This contract covers immutable executable mappings, not self-modifying code.
 
 ## Process services and limits
 

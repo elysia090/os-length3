@@ -10,6 +10,7 @@ typedef struct {
     uint8_t *p;
     uint32_t at, cap;
     int failed;
+    unsigned fragment;
 } Writer;
 enum {
     W_I32 = 0x7f,
@@ -67,6 +68,13 @@ static inline void name(Writer *w, const char *s) {
     for (unsigned i = 0; i < len; ++i)
         byte(w, s[i]);
 }
+/* Stable opaque names for sharing exact Wasm globals between code units.
+   All lane and core indices are in [0,31]. */
+static inline void slot_name(Writer *w, unsigned prefix, unsigned slot) {
+    uleb(w, slot < 10 ? 2 : 3); byte(w, prefix);
+    if (slot >= 10) byte(w, '0' + slot / 10);
+    byte(w, '0' + slot % 10);
+}
 static inline uint32_t begin(Writer *w) {
     uint32_t at = w->at;
     for (unsigned i = 0; i < 5; ++i)
@@ -87,6 +95,10 @@ static inline uint32_t section(Writer *w, unsigned id) {
     return begin(w);
 }
 static inline void op_index(Writer *w, unsigned op, unsigned i) {
+    if (w->fragment && (op == GET || op == SET) && i >= INPUT_LENGTHS) {
+        if (i < FS_BASE) { w->failed = 1; return; } /* No fragment can touch launch state. */
+        i -= FS_BASE - INPUT_LENGTHS;
+    }
     byte(w, op);
     uleb(w, i);
 }
@@ -134,6 +146,8 @@ static inline void tail(Writer *w, unsigned function) {
     op_index(w, 0x12, function);
 } /* Wasm return_call. No native/host target lookup. */
 
+void wasm_linear(Writer *, const Elf *, const Insn *, uint64_t next, unsigned repeat,
+                 unsigned service, unsigned xmm_mask);
 void wasm_push(Writer *, const Insn *, uint64_t);
 void wasm_pop(Writer *, unsigned destination);
 void wasm_ret(Writer *, unsigned pop_bytes, unsigned return_to);

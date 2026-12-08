@@ -11,11 +11,11 @@ if(typeof DedicatedWorkerGlobalScope!=='undefined' && self instanceof DedicatedW
       stage='open';const translate=await open(compiler);
       stage='translate'; const program=translate(elf);
       self.postMessage({kind:'imports',imports:WebAssembly.Module.imports(new WebAssembly.Module(program.bytes))});
-      stage='run';const status=await run(program.bytes,(fd,bytes)=>{
+      stage='run';const status=await run(program,(fd,bytes)=>{
         self.postMessage({kind:'write',fd,bytes:Array.from(bytes)});
         return bytes.length;
       });
-      self.postMessage({kind:'exit',status});
+      self.postMessage({kind:'exit',status,work:program.work});
     }catch(e){self.postMessage({kind:'rejected',stage,error:e.name})}
   };
 }

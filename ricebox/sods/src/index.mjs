@@ -1,20 +1,28 @@
+import { Image } from "./image.mjs";
+
 /** Browser and Node use the same two functions. This adapter moves bytes;
  * neither x86 instruction selection nor guest system calls live here. */
 export async function open(translatorBytes) {
-  const { instance } = await WebAssembly.instantiate(translatorBytes, {});
-  const wasm = instance.exports;
+  const factory = translatorBytes instanceof WebAssembly.Module
+    ? translatorBytes : await WebAssembly.compile(translatorBytes);
+  let scratch;
   return (elf, { loadBias } = {}) => {
     if (!(elf instanceof Uint8Array)) throw new TypeError("ELF bytes required");
+    if (typeof SharedArrayBuffer !== "undefined" && elf.buffer instanceof SharedArrayBuffer)
+      throw new TypeError("ELF input must not be shared with another thread");
     if (loadBias !== undefined &&
         (typeof loadBias !== "bigint" || loadBias < 0n || loadBias >= 1n << 47n))
       throw new RangeError("loadBias must be a lower-half guest address expressed as a bigint");
+    const wasm = scratch ??= new WebAssembly.Instance(factory).exports;
     const start = wasm.input(elf.length);
     if (!start) throw new RangeError("ELF exceeds input profile");
     new Uint8Array(wasm.memory.buffer, start, elf.length).set(elf);
     const size = loadBias === undefined ? wasm.translate(elf.length) : wasm.translateAt(elf.length, loadBias);
     if (!size) throw new RangeError("unsupported ELF or translation limit");
-    return {
-      bytes: new Uint8Array(wasm.memory.buffer, wasm.output(), size).slice(),
+    const bytes = new Uint8Array(wasm.memory.buffer, wasm.output(), size).slice();
+    const linker = wasm.canLink() ? wasm : null;
+    if (linker) scratch = null; // This image retains its own immutable source, bias and index.
+    return new Image(bytes, linker, {
       decoded: wasm.decoded(),
       emitted: wasm.emitted(),
       blocks: wasm.blocks(),
@@ -25,7 +33,7 @@ export async function open(translatorBytes) {
       indexReserved: wasm.indexReserved(),
       segmentSearches: wasm.segmentSearches(),
       targetSteps: wasm.targetSteps(),
-    };
+    });
   };
 }
 
@@ -44,7 +52,8 @@ export async function run(programBytes, write, { argv = ["sods"], env = [], rand
     randomBytes = provider.getRandomValues(new Uint8Array(16));
   }
   let memory;
-  const loaded = await WebAssembly.instantiate(programBytes, { io: {
+  const image = programBytes instanceof Image ? programBytes : null;
+  const loaded = await WebAssembly.instantiate(image ? await image.module() : programBytes, { io: {
     write(fd, offset, size) {
       const bytes = new Uint8Array(memory.buffer, offset >>> 0, size >>> 0);
       return write(fd, bytes);
@@ -82,7 +91,9 @@ export async function run(programBytes, write, { argv = ["sods"], env = [], rand
     cursor += b.length + 1;
   }
   const random = new DataView(randomBytes.buffer, randomBytes.byteOffset, 16);
-  const status = api.run(argv.length, env.length, total, random.getBigUint64(0, true), random.getBigUint64(8, true));
+  const resume = image?.connect(api);
+  let status = api.run(argv.length, env.length, total, random.getBigUint64(0, true), random.getBigUint64(8, true));
+  while (status === -2 && resume) status = await resume();
   if (status === -2) {
     const request = new RangeError("execution needs an untranslated guest entry");
     request.guestPC = BigInt.asUintN(64, api.requestedPC.value);

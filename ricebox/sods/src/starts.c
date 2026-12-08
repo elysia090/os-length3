@@ -40,13 +40,13 @@ static uint32_t reserve(uint32_t bytes) {
 static uint32_t *lines(uint32_t token) { return (uint32_t *)(uintptr_t)(token & ~TABLE); }
 static uint16_t *slots(uint32_t token) { return (uint16_t *)(uintptr_t)(token & ~TABLE); }
 
-uint32_t starts_find(StartCursor *loc, const Node *nodes, uint32_t count, uint64_t base,
+static uint32_t probe(StartCursor *loc, const Node *nodes, uint32_t count, uint64_t base,
                      uint64_t pc) {
     uint32_t offset = (uint32_t)(pc - base), key = offset / PAGE, p = directory[key];
-    *loc = (StartCursor){offset, UINT32_MAX};
+    if (loc) *loc = (StartCursor){offset, UINT32_MAX};
     if (p >= used || pages[p].key != key)
         return UINT32_MAX;
-    loc->page_id = p;
+    if (loc) loc->page_id = p;
     uint32_t token = pages[p].entry;
     if (token & TABLE)
         token = lines(token)[offset % PAGE / CHUNK];
@@ -56,6 +56,14 @@ uint32_t starts_find(StartCursor *loc, const Node *nodes, uint32_t count, uint64
     /* Dense byte slots need not be initialized: a candidate never counts
        unless the current live node confirms its exact 64-bit key. */
     return i < count && nodes[i].pc == pc ? i : UINT32_MAX;
+}
+
+uint32_t starts_find(StartCursor *loc, const Node *nodes, uint32_t count, uint64_t base,
+                     uint64_t pc) { return probe(loc, nodes, count, base, pc); }
+
+/* Warm code lookup neither prepares an insertion nor touches a temporary cursor. */
+uint32_t starts_lookup(const Node *nodes, uint32_t count, uint64_t base, uint64_t pc) {
+    return probe(0, nodes, count, base, pc);
 }
 
 int starts_insert(StartCursor loc, const Node *nodes, uint32_t index, uint64_t base) {

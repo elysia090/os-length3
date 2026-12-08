@@ -21,6 +21,9 @@ const requireRandom=`mov (%rsp),%r8; lea 16(%rsp,%r8,8),%r8
   test %rcx,%rcx; je bad; cmp $25,%rcx; jne .Laux
   mov (%rax),%r10; mov 8(%rax),%r11\n`;
 const stdio='lea out(%rip),%rsi\n mov $3,%edx\n movabs $0x100000001,%rdi\n movabs $0x100000001,%rax\n syscall\n cmp $3,%rax\n jne bad\n lea err(%rip),%rsi\n mov $2,%edx\n mov $2,%edi\n mov $1,%eax\n syscall\n cmp $2,%rax\n jne bad\n lea again(%rip),%rsi\n mov $1,%edx\n mov $1,%edi\n mov $1,%eax\n syscall\n cmp $1,%rax\n jne bad\n mov $37,%edi\n jmp done\n bad: mov $99,%edi\n done: '+halt+'\n ud2\n.section .rodata\nout: .byte 79,0,75\nerr: .byte 69,255\nagain: .byte 10';
+// An actual runtime-only callee must return before the three independent writes.
+const checkedCall='mov $5,%r15d; lea late(%rip),%rbp; call *%rbp; cmp $37,%r15d; jne bad;\n';
+const late='\n.text\nlate: add $32,%r15d; ret';
 const spin='lea tick(%rip),%rsi\n mov $1,%edx\n mov $2,%edi\n mov $1,%eax\n syscall\n loop: jmp loop\n.section .rodata\ntick: .byte 84';
 const expected=[[1,[79,0,75]],[2,[69,255]],[1,[10]]];
 const onlyWrite=[{module:'io',name:'write',kind:'function'}];
@@ -40,14 +43,14 @@ test('isolated Chromium module Worker: real ELF byte contract, explicit negative
   }
   let child,server,deadline;let stderr='';
   try{
-    const bin={stdio:assemble('stdio',requireRandom+stdio),illegal:assemble('illegal','ud2\n mov $78,%edi\n '+halt+'\n ud2'),noread:assemble('noread','xor %eax,%eax\n xor %edi,%edi\n xor %esi,%esi\n xor %edx,%edx\n syscall\n mov $73,%edi\n '+halt+'\n ud2'),spin:assemble('spin',spin)};
+    const bin={stdio:assemble('stdio',requireRandom+checkedCall+stdio+late),illegal:assemble('illegal','ud2\n mov $78,%edi\n '+halt+'\n ud2'),noread:assemble('noread','xor %eax,%eax\n xor %edi,%edi\n xor %esi,%esi\n xor %edx,%edx\n syscall\n mov $73,%edi\n '+halt+'\n ud2'),spin:assemble('spin',spin)};
     bin.header=bin.stdio.subarray(0,63);
     const nativeRead=spawnSync(join(scratch,'noread'),[],{timeout:1500});
     assert.ifError(nativeRead.error);assert.equal(nativeRead.signal,null);assert.equal(nativeRead.status,73);
     const native=spawnSync(join(scratch,'stdio'),[],{timeout:1500});
     assert.ifError(native.error);assert.equal(native.signal,null);assert.equal(native.status,37);
     assert.deepEqual([...native.stdout],[79,0,75,10]);assert.deepEqual([...native.stderr],[69,255]);
-    const translate=await open(compiler),writes=[];const nodeStatus=await run(translate(bin.stdio).bytes,(fd,b)=>{writes.push([fd,[...b]]);return b.length});
+    const translate=await open(compiler),writes=[];const nodeStatus=await run(translate(bin.stdio),(fd,b)=>{writes.push([fd,[...b]]);return b.length});
     assert.equal(nodeStatus,37);assert.deepEqual(writes,expected);
     for(const k of ['illegal','noread'])await assert.rejects(run(translate(bin[k]).bytes,()=>assert.fail('unexpected output')),WebAssembly.RuntimeError);
     assert.throws(()=>translate(bin.header),RangeError);
@@ -56,6 +59,7 @@ test('isolated Chromium module Worker: real ELF byte contract, explicit negative
       ['/test/browser-page.mjs',['text/javascript',local('browser-page.mjs')]],
       ['/test/browser-worker.mjs',['text/javascript',local('browser-worker.mjs')]],
       ['/src/index.mjs',['text/javascript',local('../src/index.mjs')]],
+      ['/src/image.mjs',['text/javascript',local('../src/image.mjs')]],
       ['/translator.wasm',['application/wasm',compiler]],
       ...Object.entries(bin).map(([name,b])=>['/elf/'+name,['application/octet-stream',b]])
     ]);
@@ -88,7 +92,7 @@ test('isolated Chromium module Worker: real ELF byte contract, explicit negative
     for(const [i,r]of traces.entries()){
       assert.equal(r.index,i);assert.equal(r.identity?.dedicated,true);assert.equal(r.identity?.elf,sha(bin[r.name]));assert.equal(r.identity?.compiler,sha(compiler));
       if(r.name!=='header')assert.deepEqual(r.imports,onlyWrite);
-      if(r.name==='stdio'){assert.equal(r.kind,'exit');assert.equal(r.status,native.status);assert.deepEqual(r.writes,writes)}
+      if(r.name==='stdio'){assert.equal(r.kind,'exit');assert.equal(r.status,native.status);assert.deepEqual(r.writes,writes);assert.deepEqual(r.work,{requests:1,units:1,decoded:2,emitted:2,compiled:1,links:1})}
       else if(r.name==='spin'){assert.equal(r.kind,'watched-timeout');assert.deepEqual(r.writes,[[2,[84]]])}
       else{assert.equal(r.kind,'rejected');assert.equal(r.stage,r.name==='header'?'translate':'run');assert.equal(r.error,r.name==='header'?'RangeError':'RuntimeError');assert.deepEqual(r.writes,[])}
     }

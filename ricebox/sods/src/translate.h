@@ -127,7 +127,7 @@ typedef struct {
     uint8_t segment, leader;
 } Node;
 _Static_assert(sizeof(Node) == 40, "return targets fit the existing graph footprint");
-enum { BLOCK_START = 1, AFTER_CALL = 2 };
+enum { BLOCK_START = 1, AFTER_CALL = 2, COLD_IR = 4, COLD_ENTRY = 8, COLD_RETURN = 16 };
 uint16_t register_target(const Node *, unsigned site, uint64_t *address, uint32_t *steps);
 /* One-based node links: a continuation starts as a member of one list and
    becomes one comparison-tree node. No shadow stack or guest-RAM table. */
@@ -140,6 +140,7 @@ typedef struct {
 } StartCursor;
 void starts_reset(void);
 uint32_t starts_find(StartCursor *, const Node *, uint32_t count, uint64_t base, uint64_t pc);
+uint32_t starts_lookup(const Node *, uint32_t count, uint64_t base, uint64_t pc);
 int starts_insert(StartCursor, const Node *, uint32_t index, uint64_t base);
 
 int elf_open(Elf *, const uint8_t *, uint32_t, uint64_t requested_bias, int explicit_bias);
@@ -149,6 +150,8 @@ static inline int elf_contains_code(const Segment *s, uint64_t pc) {
 uint8_t elf_code_segment(const Elf *, uint64_t);
 uint32_t fixed_offset(const Elf *, uint64_t address, unsigned bytes, unsigned permission);
 Insn x86_decode(const uint8_t *, uint32_t, uint64_t);
+uint32_t wasm_fragment(uint8_t *, uint32_t, const Elf *, const Node *, const uint16_t *,
+                       unsigned instructions, uint64_t fallthrough, unsigned xmm_mask);
 uint32_t wasm_module(uint8_t *, uint32_t, const Elf *, Node *, uint32_t, uint32_t,
                      uint32_t *emitted, unsigned features, uint16_t returns);
 
