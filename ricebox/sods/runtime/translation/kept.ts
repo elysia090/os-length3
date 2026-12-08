@@ -40,17 +40,20 @@ export function packMore(list: {bytes: Uint8Array; base: number}[]): Uint8Array[
   return [u32s(MORE, list.length), ...list.flatMap((m) => [u32s(m.base, m.bytes.length), m.bytes])];
 }
 
+/** Read each record header before its payload; a consumer can stop at the first slot it cannot use. */
+function* moreRecords(body: Uint8Array) {
+  const v = new DataView(body.buffer, body.byteOffset, body.byteLength);
+  if (body.length < 8 || v.getUint32(0) !== MORE) return;
+  for (let at = 8, k = v.getUint32(4); k > 0 && at + 8 <= body.length; k--) {
+    const start = at + 8, end = start + v.getUint32(at + 4);
+    yield {base: v.getUint32(at), start, end};
+    at = end;
+  }
+}
+
 /** The modules of an 'L3M1' body: [{base, bytes}], or [] if it is not one. */
 export function unpackMore(body: Uint8Array): More[] {
-  const v = new DataView(body.buffer, body.byteOffset, body.byteLength);
-  if (body.length < 8 || v.getUint32(0) !== MORE) return [];
-  const out: More[] = [];
-  for (let at = 8, k = v.getUint32(4); k > 0 && at + 8 <= body.length; k--) {
-    const len = v.getUint32(at + 4);
-    out.push({base: v.getUint32(at), bytes: body.slice(at + 8, at + 8 + len)});
-    at += 8 + len;
-  }
-  return out;
+  return Array.from(moreRecords(body), ({base, start, end}) => ({base, bytes: body.slice(start, end)}));
 }
 
 /** A kept translation's bodies (`main`, and `more` or null) compiled for a kernel; null when `main` is not 'L3T1'. */
@@ -71,14 +74,14 @@ export function taken(main: Uint8Array<ArrayBuffer>, more: Uint8Array | null): T
   // Only the modules that follow on from this one (each from the table slot the one before it ended at): what was
   // kept of code reached later from an earlier translation of the program (before it was consolidated) is not.
   let slots = (WebAssembly.Module.customSections(module, 'sods.starts')[0]?.byteLength ?? 0) / 8;
-  const extras: More[] = [];
-  for (const e of more ? unpackMore(more) : []) {
-    if (e.base !== slots) break;
-    extras.push(e);
-    slots += startsIn(e.bytes);
+  const extras: Taken['more'] = [];
+  if (more) for (const {base, start, end} of moreRecords(more)) {
+    if (base !== slots) break;
+    const bytes = more.slice(start, end);
+    extras.push({base, bytes, module: new WebAssembly.Module(bytes)});
+    slots += startsIn(bytes);
   }
-  const modules = extras.map((e) => new WebAssembly.Module(e.bytes));
-  return {module, segments, size: wasm.length, more: extras.map((e, k) => ({module: modules[k], bytes: e.bytes, base: e.base}))};
+  return {module, segments, size: wasm.length, more: extras};
 }
 
 /** How many functions a module of code reached later adds (its sods.starts section, read from its bytes). */

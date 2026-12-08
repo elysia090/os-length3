@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {File, Vfs} from '../../kernel/fs.ts';
 import {Kernel, PROFILE, type Image, type Keeper} from '../../kernel/process.ts';
-import type {Taken} from '../../../sods/runtime/translation/kept.ts';
+import {packMain, packMore, taken, unpackMore, type Taken} from '../../../sods/runtime/translation/kept.ts';
 import {loadTranslator} from '../../../sods/runtime/translation/translator.ts';
 import {hasUserland as have, requireUserland} from '../fixtures/runtime.ts';
 
@@ -14,6 +14,46 @@ import {hasUserland as have, requireUserland} from '../fixtures/runtime.ts';
 // One shell, no program run again by exec: a program run again is translated again as one module once it has reached
 // enough later (Kernel.consolidate), and what it reaches after follows on from that one, not from its first.
 const SCRIPT = 'echo one; for x in a b c; do echo $x; done | while read l; do echo "$l"; done; printf "%s-%d\\n" two 2; test -d / && echo three';
+
+// A real Wasm module whose table grows by one slot per 8 bytes of sods.starts.
+function wasmWithStarts(n: number): Uint8Array<ArrayBuffer> {
+  const name = new TextEncoder().encode('sods.starts');
+  return Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0, 0, 1 + name.length + 8 * n, name.length, ...name, ...new Uint8Array(8 * n));
+}
+
+/** Observe copies on this input only, with a nonzero byteOffset as in a packed file. */
+function readMore(records: {base: number; bytes: Uint8Array}[]) {
+  const body = new Uint8Array(Buffer.concat([Uint8Array.of(0), ...packMore(records)])).subarray(1);
+  const copied: number[] = [], slice = body.slice.bind(body);
+  body.slice = (from, to) => {
+    const bytes = slice(from, to);
+    copied.push(bytes.length);
+    return bytes;
+  };
+  return {body, copied};
+}
+
+test('kept: a gap before the first supplement discards it and the rest without copying any payload', () => {
+  const main = new Uint8Array(Buffer.concat(packMain(wasmWithStarts(1), null)));
+  const bytes = new Uint8Array(128 * 1024);
+  const {body, copied} = readMore(Array.from({length: 8}, (_, i) => ({base: i + 2, bytes})));
+  assert.deepEqual(taken(main, body)?.more, []);
+  assert.deepEqual(copied, []);
+});
+
+test('kept: only the matching prefix is copied and compiled, while unpackMore still reads every record', () => {
+  const main = new Uint8Array(Buffer.concat(packMain(wasmWithStarts(1), null)));
+  const a = wasmWithStarts(2), b = wasmWithStarts(1), invalid = Uint8Array.of(0);
+  const {body, copied} = readMore([{base: 1, bytes: a}, {base: 3, bytes: b}, {base: 5, bytes: invalid}, {base: 4, bytes: invalid}]);
+  const loaded = taken(main, body)!.more;
+  assert.deepEqual(loaded.map(m => m.base), [1, 3]);
+  assert.deepEqual(copied, [a.length, b.length]);
+  assert.deepEqual(unpackMore(body).map(m => m.base), [1, 3, 5, 4]);
+  body.fill(0);
+  assert.deepEqual(loaded.map(m => m.bytes), [a, b]);
+  assert.ok(loaded.every(m => m.module instanceof WebAssembly.Module));
+  assert.throws(() => taken(main, readMore([{base: 1, bytes: invalid}]).body), WebAssembly.CompileError);
+});
 
 /**
  * A kernel over BusyBox, prebuilt with its first translation as a program run as it runs has it (the Prompt's, made
