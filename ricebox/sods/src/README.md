@@ -1,0 +1,76 @@
+# Static-process contract
+
+Start with the ELF mapping and the instructions the running process actually
+needs. An unsupported image is rejected at admission. An unsupported reached
+instruction or edge traps; an untaken faulting branch does not. This is not a
+full Linux ABI, a general x86 CPU, or a kernel boot witness.
+
+## Read the code in execution order
+
+1. [index.mjs](index.mjs) copies guest bytes into a freestanding Wasm translator.
+   [elf.c](elf.c) admits the image, load ranges, permissions and initial PC.
+2. [x86.c](x86.c) decodes instructions. [translate.c](translate.c) discovers
+   reachable starts, records direct edges and forms blocks. [starts.c](starts.c)
+   indexes PCs; [targets.c](targets.c) checks register-jump definitions.
+3. [module.c](module.c) assembles the Wasm module; [wasm.h](wasm.h) writes Wasm
+   instructions. [integer.c](integer.c), [calls.c](calls.c) and [stos.c](stos.c)
+   lower arithmetic/addressing, stack control, and string stores respectively.
+4. [process.c](process.c) constructs the initial stack and checks process memory.
+   [syscall.c](syscall.c) emits one process service shared by its syscall sites.
+   The host instantiates the module and transports bytes, not x86 semantics.
+
+## Image and process entry
+
+- Immutable AMD64 `ET_EXEC` uses its linker addresses. Static PIE requires an
+  in-image dynamic table identifying a PIE and no external interpreter,
+  needed libraries or `PT_TLS` segment. The loader applies a bias to the
+  mappings, entry and PHDR values. It never walks or applies guest relocations:
+  the original startup code operates on its own data.
+- `translate(elf, {loadBias: 0x100400000n})` selects an alternative aligned
+  user-space base for PIE. The default placement is deterministic, not ASLR.
+  Use the translator and adapter from the same build. Hard limits, including
+  input size, image span and distinct decoded starts, are in [translate.h](translate.h).
+- Entry gets a 16-byte-aligned stack with `argc`, `argv`, `envp`, `AT_PAGESZ`,
+  `AT_ENTRY` and a terminated auxiliary vector. `AT_PHDR`, `AT_PHENT` and
+  `AT_PHNUM` are included if the image maps its headers. See the [AMD64 psABI](https://gitlab.com/x86-psABIs/x86-64-ABI/-/blob/master/x86-64-ABI/low-level-sys-info.tex).
+- The guest stack is 256 KiB. Its adapter accepts NUL-free text or Unix byte
+  strings: up to 256 entries and 64 KiB including terminators, with a 1 KiB
+  input-length table. Defaults: `argv: ["sods"], env: []`.
+
+## Instructions and memory
+
+| Group | Scope |
+| --- | --- |
+| Integer/data | Register moves; CWDE/CDQE and MOVSXD; 32/64-bit MOV and LEA with ModRM/SIB addresses, including immediate stores; MOVZX from byte/word; alignment NOPs. |
+| Arithmetic/flags | ADD, OR, AND, SUB, XOR, CMP, TEST, INC and DEC have 32/64-bit memory forms. Byte CMP/TEST and 8/16/32/64-bit NEG/NOT support their respective register/memory forms, including AH..BH without REX. Byte/word writes preserve the rest of the GPR. NEG sets flags as zero minus the operand; NOT preserves flags. |
+| Direct control | All 16 conditions with short/near branches. Direct CALL pushes the real return PC to guest memory. PUSH is a 64-bit register or signed immediate, POP a 64-bit register. RET and RET imm16 read the real guest stack; no shadow stack. |
+| String stores | STOS stores AL/AX/EAX/RAX. CLD/STD select direction; REP uses 64-bit RCX. The EDI/ECX address-size override is unsupported. |
+
+Modifying arithmetic checks one entire span for read **and** write; CMP/TEST
+require only read. For REP STOS, zero count does not even probe RDI. Every
+completed element fits one writable region. A fault preserves completed bytes,
+RCX and RDI; it never writes half the failing element. In this synchronous,
+unshared profile one check covers a contiguous span. Identical bytes can be
+filled in bulk. Shared memory and intra-span interrupts are outside the profile.
+
+RET may target the mapped continuations of discovered direct CALLs. An
+unreadable return word or unknown destination traps before advancing RSP.
+Register JMP can follow a fixed-address LEA or immediate MOV, including
+register copies and intervening independent work. If control can skip the
+definition, the actual register must match the candidate. A load, unknown
+computed value or different runtime destination is not silently redirected.
+These limits are not general indirect control flow.
+
+## Process services and limits
+
+- `write` to fd 1 or 2 accepts a single readable guest mapping (including the
+  stack). The callback borrows bytes synchronously; copy them to retain them.
+  `exit` and `exit_group` end this one process and return its status.
+- [arch_prctl](https://man7.org/linux/man-pages/man2/arch_prctl.2.html) supports
+  SET_FS/GET_FS. Fresh FS base is zero; SET accepts even an unmapped base below
+  the four-level Linux `TASK_SIZE_MAX` (2^47−4096); GET requires a writable
+  eight-byte destination. FS adds its base to explicit memory operands using
+  64-bit arithmetic, not to LEA. This is not PT_TLS loading, GS or threads.
+- File opens, shared libraries, a general chipset, BIOS and kernel execution
+  are not implemented. See [acceptance fixtures](../test/README.md) for the
+  separate boundaries between a process demonstration and a full system.

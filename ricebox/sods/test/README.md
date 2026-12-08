@@ -3,10 +3,10 @@
 The first product witnesses are the **unchanged** BusyBox and Bash from
 Ricebox 0.0.1, not a substitute compiled with easier flags. The frozen
 index/pack/member hashes and native expectations are in [package-profile.py](package-profile.py).
-Run it offline with Python 3 and zstd:
+From the repository root, run it offline with Python 3 and zstd:
 
 ```sh
-python3 test/package-profile.py /path/to/Ricebox/payload/guest --native
+python3 ricebox/sods/test/package-profile.py /path/to/Ricebox/payload/guest --native
 # Optionally add --expanded-root /path/to/that/same/unpacked/root
 ```
 
@@ -26,7 +26,7 @@ settings are not changed.
 
 | Boundary | Acceptance |
 | --- | --- |
-| Small static `ET_EXEC` | The supported subset is in the [package README](../README.md). GNU as/ld process tests compare observable behavior to native x86-64 Linux. Unsupported forms must reject explicitly. |
+| Small static `ET_EXEC` | The supported subset is in the [static-process contract](../src/README.md#instructions-and-memory). GNU as/ld process tests compare observable behavior to native x86-64 Linux. Unsupported forms must reject explicitly. |
 | Packaged static PIE | First `busybox true`; then BusyBox `sh` and Bash must each return a fresh argument on stdout and stderr, with exit 37. Use these same original Linux ELF bytes and inputs on Node Wasm and a browser Worker. A successful synthetic program or native run is **not** a Sods pass. |
 | External interpreter / libraries | The [distribution](../../distribution/README.md#prepared-code-for-the-inline-dynamic-vm) also exposes grants for main, interpreter and libraries. No ELF in the above shipped sample needs an external interpreter. The existing contract is a **separate migration requirement**, not solved by static PIE and not an implicit fallback. |
 | OS boundary | In [explicit kernel-less mode](../../tslinux/README.md#entry-and-verification), the OS adapter owns process, syscall and VFS service. Sods owns x86 execution and memory access. In full-system mode the real guest Linux kernel owns these services. Running a user ELF is not evidence of Linux boot. |
