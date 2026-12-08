@@ -47,9 +47,15 @@ static void address(Cursor *c, Insn *x, unsigned rex, unsigned mod, unsigned rm,
 }
 
 Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
-    Cursor c = {p, n, 0, 1};
+    Cursor c = {p, n < 15 ? n : 15, 0, 1};
     Insn x = {0};
-    unsigned op = take(&c, 1), rex = 0;
+    unsigned op = take(&c, 1), rex = 0, nop_prefixes = 0;
+    /* GCC's alignment padding commonly repeats 66 and CS. They are
+       admitted only for a real NOP, not silently ignored on another op. */
+    while (op == 0x66 || op == 0x2e) {
+        ++nop_prefixes;
+        op = take(&c, 1);
+    }
     if (op >= 0x40 && op <= 0x4f) {
         rex = op;
         op = take(&c, 1);
@@ -70,8 +76,11 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
         x.op = MOV_IMM;
         x.dst = (op & 7) | ((rex & 1) << 3);
         x.value = take(&c, x.bits / 8);
-    } else if (op == 0x05 || op == 0x25 || op == 0x2d || op == 0x3d) {
-        x.op = op == 0x05 ? ADD_IMM : op == 0x25 ? AND_IMM : op == 0x2d ? SUB_IMM : CMP_IMM;
+    } else if (op == 0x98) {
+        x.op = EXTEND_ACC; /* CWDE or REX.W CDQE */
+    } else if (op == 0x05 || op == 0x25 || op == 0x2d || op == 0x3d || op == 0xa9) {
+        x.op = op == 0x05 ? ADD_IMM : op == 0x25 ? AND_IMM : op == 0x2d ? SUB_IMM :
+               op == 0xa9 ? TEST_IMM : CMP_IMM;
         x.dst = 0;
         x.value = signed_field(take(&c, 4), 4);
     } else if (op == 0x90 && !(rex & 1)) {
@@ -82,7 +91,15 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
             unsigned second = take(&c, 1);
             if (second == 5)
                 x.op = SYSCALL;
-            else if (second == 0x84 || second == 0x85)
+            else if (second == 0x1f) {
+                unsigned m = take(&c, 1);
+                if (!(m & 0x38)) {
+                    x.op = NOP;
+                    if ((m >> 6) != 3)
+                        address(&c, &x, rex, m >> 6, m & 7, pc);
+                    /* Consume the addressing bytes but emit no access. */
+                }
+            } else if (second == 0x84 || second == 0x85)
                 x.op = second == 0x84 ? JZ : JNZ;
         } else
             x.op = op == 0x74 ? JZ : op == 0x75 ? JNZ : op == 0xe8 ? CALL : JMP;
@@ -107,6 +124,8 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
                 x.op = XOR_REG;
             if (op == 0x21 || op == 0x23)
                 x.op = AND_REG;
+            if (op == 0x85)
+                x.op = TEST_REG;
             if (op == 0x01 || op == 0x03)
                 x.op = ADD_REG;
             if (op == 0x29 || op == 0x2b)
@@ -117,8 +136,8 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
                 x.dst = r;
                 x.src = rm;
             }
-            if (op == 0xc7 && ext == 0) {
-                x.op = MOV_IMM;
+            if ((op == 0xc7 || op == 0xf7) && ext == 0) {
+                x.op = op == 0xc7 ? MOV_IMM : TEST_IMM;
                 x.value = signed_field(take(&c, 4), 4);
             } else if ((op == 0x81 || op == 0x83) &&
                        (ext == 0 || ext == 4 || ext == 5 || ext == 7)) {
@@ -131,7 +150,7 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
             }
         }
     }
-    if (!c.ok || x.op == ILLEGAL)
+    if (!c.ok || x.op == ILLEGAL || (nop_prefixes && x.op != NOP))
         return (Insn){0};
     x.nbytes = c.pos;
     return x;

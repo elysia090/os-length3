@@ -10,12 +10,14 @@ static void successor(Writer *w, const Node *v, uint32_t target) {
 /* Locals: original lhs, rhs, width-normalized result. All CPU flags have an
    owner; in particular INC/DEC preserve carry and MOV does not set zero. */
 static void arithmetic(Writer *w, const Insn *x) {
-    int logical = x->op == XOR_REG || x->op == AND_REG || x->op == AND_IMM;
+    int test = x->op == TEST_REG || x->op == TEST_IMM;
+    int logical = x->op == XOR_REG || x->op == AND_REG || x->op == AND_IMM || test;
     int add = x->op == ADD_REG || x->op == ADD_IMM || x->op == INC_REG;
     int keep_carry = x->op == INC_REG || x->op == DEC_REG;
-    int compare = x->op == CMP_REG || x->op == CMP_IMM;
+    int compare = x->op == CMP_REG || x->op == CMP_IMM || test;
     int imm =
-        x->op == ADD_IMM || x->op == SUB_IMM || x->op == CMP_IMM || x->op == AND_IMM || keep_carry;
+        x->op == ADD_IMM || x->op == SUB_IMM || x->op == CMP_IMM || x->op == AND_IMM ||
+        x->op == TEST_IMM || keep_carry;
     uint64_t sign = UINT64_C(1) << (x->bits - 1);
 
     op_index(w, GET, x->dst);
@@ -160,6 +162,12 @@ static void block(Writer *w, const Elf *e, const Node *v, unsigned i, uint32_t *
             goto done;
         case MOV_IMM:
             const_register(w, x->dst, x->bits == 32 ? (uint32_t)x->value : x->value);
+            break;
+        case EXTEND_ACC:
+            op_index(w, GET, 0);
+            byte(w, x->bits == 64 ? 0xc4 : 0xc3); /* i64.extend32_s / i64.extend16_s */
+            narrow(w, x->bits); /* CWDE writes EAX and clears its upper 32 bits. */
+            op_index(w, SET, 0);
             break;
         case LEA:
             effective_address(w, x);

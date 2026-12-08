@@ -25,7 +25,8 @@ ELF files. For PIE, the mapped in-image dynamic table must identify a PIE
 with no external interpreter, needed libraries or TLS segment. The loader
 biases the mappings, entry and PHDR values, but **does not apply or walk
 the guest's relocations**. The guest startup code operates on the original data.
-It lowers register moves, scalar integer arithmetic, direct branches, and
+It lowers register moves, scalar integer arithmetic and TEST, sign extension
+of the accumulator (CWDE/CDQE), alignment NOPs, direct branches, and
 32/64-bit MOV and LEA with ModRM/SIB addressing. Direct CALL pushes the
 real return address on the guest stack; PUSH/POP of 64-bit registers and
 signed-immediate PUSH use the same memory. RET (including its optional
