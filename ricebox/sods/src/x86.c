@@ -185,13 +185,15 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
                     x.src = (m & 7) | ((rex & 1) << 3);
                 }
             } else if ((!repeat && ((second & 0xfe) == 0x10 || (second & 0xfe) == 0x28)) ||
-                       (!size16 && repeat && (second == 0x6f || second == 0x7f))) {
-                /* The 0F 28/29 pair requires a 16-byte aligned linear address.
-                   Its register form is the same complete two-lane copy. */
+                       (size16 != repeat && (second == 0x6f || second == 0x7f))) {
+                /* 0F 28/29 and 66 0F 6F/7F require an aligned linear address.
+                   F3 0F 6F/7F is MOVDQU; none of these inspect alignment
+                   in register mode. Without 66/F3, 6F/7F is MMX, not XMM. */
                 unsigned m = take(&c, 1), reg = ((m >> 3) & 7) | ((rex & 4) << 1);
                 unsigned rm = rm_operand(&c, &x, rex, m);
                 int store = second == 0x11 || second == 0x29 || second == 0x7f;
-                if ((second & 0xfe) == 0x28 && rm == MEM_OPERAND) x.address_mode |= ALIGN_16;
+                if (rm == MEM_OPERAND && ((second & 0xfe) == 0x28 ||
+                    (size16 && (second == 0x6f || second == 0x7f)))) x.address_mode |= ALIGN_16;
                 x.op = XMM_COPY;
                 x.dst = store ? rm : reg;
                 x.src = store ? reg : rm;
