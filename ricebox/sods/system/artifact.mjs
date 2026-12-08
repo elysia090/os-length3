@@ -41,15 +41,9 @@ export async function openArtifact(url, pin, signal) {
   const bytes = await readExact(reply, size);
   if (await sha256(bytes) !== pin) throw new Error('Sods release identity mismatch');
   const manifest = decodeManifest(bytes);
-  const cache = new Map();
-  async function chunk(name, index) {
-    const key = name + ':' + index;
-    const cached = cache.get(key);
-    if (cached) {
-      cache.delete(key);
-      cache.set(key, cached);
-      return cached;
-    }
+  const cache = new Map(), pending = new Map();
+  let closed = false;
+  async function fetchChunk(name, index) {
     const object = manifest.objects[name], offset = index * chunkSize;
     const count = Math.min(chunkSize, object.bytes - offset), end = offset + count - 1;
     const response = await fetch(new URL(object.file, manifestUrl), {
@@ -64,23 +58,52 @@ export async function openArtifact(url, pin, signal) {
     const content = await readExact(response, count);
     if (await sha256(content) !== object.chunks[index])
       throw new Error('Sods extent identity mismatch: ' + name);
-    while (cache.size >= 4) cache.delete(cache.keys().next().value);
-    cache.set(key, content);
     return content;
   }
+  function chunk(name, index) {
+    const key = name + ':' + index;
+    const cached = cache.get(key);
+    if (cached) {
+      cache.delete(key);
+      cache.set(key, cached);
+      return cached;
+    }
+    const active = pending.get(key);
+    if (active) return active;
+    const request = fetchChunk(name, index).then(content => {
+      if (!closed) {
+        while (cache.size >= 4) cache.delete(cache.keys().next().value);
+        cache.set(key, content);
+      }
+      return content;
+    }).finally(() => pending.delete(key));
+    pending.set(key, request);
+    return request;
+  }
   return {manifest, async read(name, offset, size) {
+    if (closed) throw new Error('Sods artifact closed');
     signal?.throwIfAborted();
     const object = releaseObjects.includes(name) && manifest.objects[name];
     if (!object || !Number.isSafeInteger(offset) || offset < 0 ||
         !Number.isSafeInteger(size) || size < 1 || offset > object.bytes - size)
       throw new Error('Sods artifact extent outside authority');
     const output = new Uint8Array(size);
-    for (let got = 0; got < size;) {
-      const at = offset + got, part = await chunk(name, Math.floor(at / chunkSize));
-      const within = at % chunkSize, count = Math.min(size - got, part.length - within);
-      output.set(part.subarray(within, within + count), got);
-      got += count;
+    // At most two in flight per read. Initial VM and compiler loads run
+    // concurrently (four ranges total); an ordinary one-page demand still
+    // reads only its containing chunk. Every chunk is authenticated first.
+    const first = Math.floor(offset / chunkSize);
+    const last = Math.floor((offset + size - 1) / chunkSize);
+    for (let index = first; index <= last; index += 2) {
+      const pair = index < last
+        ? await Promise.all([chunk(name, index), chunk(name, index + 1)])
+        : [await chunk(name, index)];
+      for (const [delta, part] of pair.entries()) {
+        const partOffset = (index + delta) * chunkSize;
+        const start = Math.max(offset, partOffset);
+        const end = Math.min(offset + size, partOffset + part.length);
+        output.set(part.subarray(start - partOffset, end - partOffset), start - offset);
+      }
     }
     return output;
-  }, close() { cache.clear(); }};
+  }, close() { closed = true; cache.clear(); }};
 }
