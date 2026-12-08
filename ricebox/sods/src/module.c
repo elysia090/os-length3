@@ -1,125 +1,4 @@
-#include "translate.h"
-
-/* Code and size fields are emitted forward. Section/body lengths may use
-   the five-byte padded LEB32 encoding permitted by the Wasm binary format.
-   Patching a length never moves the previously emitted payload. */
-typedef struct {
-    uint8_t *p;
-    uint32_t at, cap;
-    int failed;
-} Writer;
-enum {
-    W_I32 = 0x7f,
-    W_I64 = 0x7e,
-    END = 0x0b,
-    RETURN = 0x0f,
-    GET = 0x23,
-    SET = 0x24,
-    LOCAL_GET = 0x20,
-    LOCAL_SET = 0x21,
-    I64_AND = 0x83,
-    I64_OR = 0x84,
-    I64_XOR = 0x85,
-    I64_ADD = 0x7c,
-    I64_SUB = 0x7d,
-    I64_EQZ = 0x50,
-    I64_EQ = 0x51,
-    I64_LTU = 0x54,
-    I64_LEU = 0x58,
-    I64_GEU = 0x5a,
-    I64_FROM_BOOL = 0xad,
-    I32_WRAP = 0xa7
-};
-
-static void byte(Writer *w, uint8_t x) {
-    if (w->at == w->cap) {
-        w->failed = 1;
-        return;
-    }
-    w->p[w->at++] = x;
-}
-static void uleb(Writer *w, uint32_t x) {
-    do {
-        uint8_t b = x & 127;
-        x >>= 7;
-        byte(w, b | (x ? 128 : 0));
-    } while (x);
-}
-static void sleb(Writer *w, int64_t x) {
-    for (;;) {
-        uint8_t b = (uint64_t)x & 127;
-        x >>= 7;
-        if ((x == 0 && !(b & 64)) || (x == -1 && (b & 64))) {
-            byte(w, b);
-            return;
-        }
-        byte(w, b | 128);
-    }
-}
-static void name(Writer *w, const char *s) {
-    unsigned len = 0;
-    while (s[len])
-        ++len;
-    uleb(w, len);
-    for (unsigned i = 0; i < len; ++i)
-        byte(w, s[i]);
-}
-static uint32_t begin(Writer *w) {
-    uint32_t at = w->at;
-    for (unsigned i = 0; i < 5; ++i)
-        byte(w, 0);
-    return at;
-}
-static void close_size(Writer *w, uint32_t at) {
-    if (w->failed)
-        return;
-    uint32_t n = w->at - at - 5;
-    for (unsigned i = 0; i < 5; ++i) {
-        w->p[at + i] = (n & 127) | (i < 4 ? 128 : 0);
-        n >>= 7;
-    }
-}
-static uint32_t section(Writer *w, unsigned id) {
-    byte(w, id);
-    return begin(w);
-}
-static void op_index(Writer *w, unsigned op, unsigned i) {
-    byte(w, op);
-    uleb(w, i);
-}
-static void i64(Writer *w, uint64_t x) {
-    byte(w, 0x42);
-    sleb(w, (int64_t)x);
-}
-static void i32(Writer *w, uint32_t x) {
-    byte(w, 0x41);
-    sleb(w, (int32_t)x);
-}
-static void narrow(Writer *w, unsigned width) {
-    if (width == 32) {
-        byte(w, I32_WRAP);
-        byte(w, I64_FROM_BOOL);
-    }
-}
-static void bool_bit(Writer *w, unsigned bit) {
-    byte(w, I64_FROM_BOOL);
-    if (bit) {
-        i64(w, bit);
-        byte(w, 0x86);
-    }
-    byte(w, I64_OR);
-}
-static void const_register(Writer *w, unsigned reg, uint64_t value) {
-    i64(w, value);
-    op_index(w, SET, reg);
-}
-static void begin_if(Writer *w) {
-    byte(w, 0x04);
-    byte(w, 0x40);
-}
-static void tail(Writer *w, unsigned function) {
-    op_index(w, 0x12, function);
-} /* Wasm return_call. No native/host target lookup. */
+#include "wasm.h"
 
 static void successor(Writer *w, const Node *v, uint32_t target) {
     if (target == FAULT_EDGE)
@@ -131,11 +10,12 @@ static void successor(Writer *w, const Node *v, uint32_t target) {
 /* Locals: original lhs, rhs, width-normalized result. All CPU flags have an
    owner; in particular INC/DEC preserve carry and MOV does not set zero. */
 static void arithmetic(Writer *w, const Insn *x) {
-    int logical = x->op == XOR_REG;
+    int logical = x->op == XOR_REG || x->op == AND_REG || x->op == AND_IMM;
     int add = x->op == ADD_REG || x->op == ADD_IMM || x->op == INC_REG;
     int keep_carry = x->op == INC_REG || x->op == DEC_REG;
     int compare = x->op == CMP_REG || x->op == CMP_IMM;
-    int imm = x->op == ADD_IMM || x->op == SUB_IMM || x->op == CMP_IMM || keep_carry;
+    int imm =
+        x->op == ADD_IMM || x->op == SUB_IMM || x->op == CMP_IMM || x->op == AND_IMM || keep_carry;
     uint64_t sign = UINT64_C(1) << (x->bits - 1);
 
     op_index(w, GET, x->dst);
@@ -149,7 +29,7 @@ static void arithmetic(Writer *w, const Insn *x) {
     op_index(w, LOCAL_SET, 1);
     op_index(w, LOCAL_GET, 0);
     op_index(w, LOCAL_GET, 1);
-    byte(w, logical ? I64_XOR : add ? I64_ADD : I64_SUB);
+    byte(w, logical ? (x->op == XOR_REG ? I64_XOR : I64_AND) : add ? I64_ADD : I64_SUB);
     narrow(w, x->bits);
     op_index(w, LOCAL_SET, 2);
     if (!compare) {
@@ -214,90 +94,61 @@ static void arithmetic(Writer *w, const Insn *x) {
     op_index(w, SET, 16);
 }
 
-/* Linux x86-64 takes int syscall numbers and unsigned-int file descriptors.
-   Neither width applies to pointers or byte counts. */
-static void abi_u32_is(Writer *w, unsigned reg, uint32_t value) {
-    op_index(w, GET, reg);
-    byte(w, I32_WRAP);
-    i32(w, value);
-    byte(w, 0x46); /* i32.eq */
+static void effective_address(Writer *w, const Insn *x) {
+    if (x->base == NO_REG && x->index == NO_REG) {
+        i64(w, x->value);
+        return;
+    }
+    if (x->base != NO_REG)
+        op_index(w, GET, x->base);
+    if (x->index != NO_REG) {
+        op_index(w, GET, x->index);
+        if (x->scale) {
+            i64(w, x->scale);
+            byte(w, 0x86); /* i64.shl */
+        }
+        if (x->base != NO_REG)
+            byte(w, I64_ADD);
+    }
+    if (x->value) {
+        i64(w, x->value);
+        byte(w, I64_ADD);
+    }
 }
 
-/* The initial ELF ABI has no OS process behind it. Wasm, not the transport,
-   identifies SYS_write/SYS_exit and checks the guest's readable span. */
-static void syscall(Writer *w, const Elf *e, uint64_t next) {
-    enum { RAX = 0, RCX = 1, RDX = 2, RSI = 6, RDI = 7, R11 = 11 };
-    const_register(w, RCX, next);
-    op_index(w, GET, 16);
-    op_index(w, SET, R11);
-    abi_u32_is(w, RAX, 60);
-    abi_u32_is(w, RAX, 231);
-    byte(w, 0x72); /* i32.or */
-    begin_if(w);
-    op_index(w, GET, RDI);
-    byte(w, I32_WRAP);
-    i32(w, 255);
-    byte(w, 0x71);
-    byte(w, RETURN);
-    byte(w, END);
-    abi_u32_is(w, RAX, 1);
-    byte(w, 0x45);
-    begin_if(w);
-    byte(w, 0x00);
-    byte(w, END); /* unsupported syscall cannot silently succeed */
-    abi_u32_is(w, RDI, 1);
-    abi_u32_is(w, RDI, 2);
-    byte(w, 0x72);
-    begin_if(w);
-    op_index(w, GET, RDX);
-    byte(w, I64_EQZ);
-    begin_if(w);
-    const_register(w, RAX, 0);
-    byte(w, 0x05); /* else */
-    const_register(w, RAX, (uint64_t)-14);
-    for (unsigned j = 0; j < e->count; ++j) {
-        const Segment *s = &e->load[j];
-        if (!(s->flags & 4))
-            continue;
-        uint64_t hi = s->va + s->memsz;
-        op_index(w, GET, RSI);
-        i64(w, s->va);
-        byte(w, I64_GEU);
-        op_index(w, GET, RSI);
-        i64(w, hi);
-        byte(w, I64_LEU);
-        byte(w, 0x71);
-        op_index(w, GET, RDX);
-        i64(w, hi);
-        op_index(w, GET, RSI);
-        byte(w, I64_SUB);
-        byte(w, I64_LEU);
-        byte(w, 0x71);
-        begin_if(w);
-        op_index(w, GET, RDI);
-        byte(w, I32_WRAP);
-        op_index(w, GET, RSI);
-        i64(w, e->base);
-        byte(w, I64_SUB);
-        byte(w, I32_WRAP);
-        op_index(w, GET, RDX);
-        byte(w, I32_WRAP);
-        op_index(w, 0x10, 0); /* io.write */
-        byte(w, 0xac);
-        op_index(w, SET, RAX);
-        byte(w, END); /* signed I/O result */
+static void memory_operand(Writer *w, const Elf *e, const Insn *x) {
+    unsigned permission = x->op == LOAD ? 4 : 2, width = x->bits / 8;
+    if (x->base == NO_REG && x->index == NO_REG) {
+        uint32_t off = fixed_offset(e, x->value, width, permission);
+        if (off == UINT32_MAX) {
+            byte(w, 0x00);
+            return;
+        }
+        i32(w, off);
+    } else {
+        effective_address(w, x);
+        i64(w, width);
+        i32(w, permission);
+        op_index(w, 0x10, ADDRESS);
     }
-    byte(w, END);
-    byte(w, 0x05);
-    const_register(w, RAX, (uint64_t)-9);
-    byte(w, END);
+    /* ADDRESS returns -1 on denial. Nothing in the small Wasm memory can
+       satisfy a non-wrapping hardware load/store starting at 0xffffffff. */
+    if (x->op == STORE)
+        op_index(w, GET, x->src);
+    byte(w, x->op == LOAD ? (width == 8 ? 0x29 : 0x35) : (width == 8 ? 0x37 : 0x3e));
+    uleb(w, width == 8 ? 3 : 2);
+    uleb(w, 0);
+    if (x->op == LOAD)
+        op_index(w, SET, x->dst);
 }
 
 static void block(Writer *w, const Elf *e, const Node *v, unsigned i, uint32_t *emitted) {
     uint32_t body = begin(w);
-    uleb(w, 1);
+    uleb(w, 2);
     uleb(w, 3);
     byte(w, W_I64);
+    uleb(w, 1);
+    byte(w, W_I32);
     for (;;) {
         const Node *b = &v[i];
         const Insn *x = &b->insn;
@@ -307,8 +158,16 @@ static void block(Writer *w, const Elf *e, const Node *v, unsigned i, uint32_t *
             byte(w, 0);
             goto done;
         case MOV_IMM:
-        case LEA_RIP:
             const_register(w, x->dst, x->bits == 32 ? (uint32_t)x->value : x->value);
+            break;
+        case LEA:
+            effective_address(w, x);
+            narrow(w, x->bits);
+            op_index(w, SET, x->dst);
+            break;
+        case LOAD:
+        case STORE:
+            memory_operand(w, e, x);
             break;
         case MOV_REG:
             op_index(w, GET, x->src);
@@ -332,7 +191,7 @@ static void block(Writer *w, const Elf *e, const Node *v, unsigned i, uint32_t *
             successor(w, v, b->next);
             goto done;
         case SYSCALL:
-            syscall(w, e, b->pc + x->nbytes);
+            wasm_syscall(w, b->pc + x->nbytes);
             break;
         case NOP:
             break;
@@ -358,7 +217,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, const Node *nodes
     for (unsigned i = 0; i < sizeof(header); ++i)
         byte(w, header[i]);
     uint32_t s = section(w, 1);
-    uleb(w, 2);
+    uleb(w, 4);
     byte(w, 0x60);
     uleb(w, 3);
     for (unsigned j = 0; j < 3; ++j)
@@ -367,6 +226,18 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, const Node *nodes
     byte(w, W_I32);
     byte(w, 0x60);
     uleb(w, 0);
+    uleb(w, 1);
+    byte(w, W_I32);
+    byte(w, 0x60);
+    uleb(w, 3);
+    byte(w, W_I64);
+    byte(w, W_I64);
+    byte(w, W_I32);
+    uleb(w, 1);
+    byte(w, W_I32);
+    byte(w, 0x60);
+    uleb(w, 1);
+    byte(w, W_I32);
     uleb(w, 1);
     byte(w, W_I32);
     close_size(w, s);
@@ -378,35 +249,60 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, const Node *nodes
     uleb(w, 0);
     close_size(w, s);
     s = section(w, 3);
-    uleb(w, functions);
+    uleb(w, functions + 3);
+    uleb(w, 2); /* ADDRESS: (guest VA, byte count, permission) -> physical offset or -1 */
+    uleb(w, 3); /* STRING_INPUT: (total bytes) -> physical input span */
+    uleb(w, 0); /* PROCESS_RUN: (argc, envc, total bytes) -> process status */
     for (unsigned j = 0; j < functions; ++j)
         uleb(w, 1);
     close_size(w, s);
     s = section(w, 5);
     uleb(w, 1);
     byte(w, 0);
-    uleb(w, (e->end - e->base + 65535) / 65536);
+    uleb(w, (stack_top(e) + 4 * MAX_STRINGS + 65535) / 65536);
     close_size(w, s);
     s = section(w, 6);
-    uleb(w, 17);
+    uleb(w, GLOBAL_COUNT);
     for (unsigned j = 0; j < 17; ++j) {
         byte(w, W_I64);
         byte(w, 1);
         i64(w, j == 16 ? 0x202 : 0);
         byte(w, END);
     }
+    const uint32_t process_globals[] = {stack_top(e), MAX_STRINGS, MAX_STRING_BYTES, 0};
+    for (unsigned g = INPUT_LENGTHS; g < GLOBAL_COUNT; ++g) {
+        byte(w, W_I32);
+        byte(w, g == LAUNCHED);
+        i32(w, process_globals[g - INPUT_LENGTHS]);
+        byte(w, END);
+    }
     close_size(w, s);
     s = section(w, 7);
-    uleb(w, 2);
+    uleb(w, 6);
     name(w, "memory");
     byte(w, 2);
     uleb(w, 0);
     name(w, "run");
     byte(w, 0);
-    uleb(w, nodes[0].function);
+    uleb(w, PROCESS_RUN);
+    name(w, "lengths");
+    byte(w, 3);
+    uleb(w, INPUT_LENGTHS);
+    name(w, "strings");
+    byte(w, 0);
+    uleb(w, STRING_INPUT);
+    name(w, "maxStrings");
+    byte(w, 3);
+    uleb(w, INPUT_ENTRIES);
+    name(w, "maxBytes");
+    byte(w, 3);
+    uleb(w, INPUT_BYTES);
     close_size(w, s);
     s = section(w, 10);
-    uleb(w, functions);
+    uleb(w, functions + 3);
+    wasm_offset_body(w, e);
+    wasm_strings_body(w, e);
+    wasm_start_body(w, e, nodes[0].function);
     for (unsigned j = 0; j < n; ++j)
         if (nodes[j].leader)
             block(w, e, nodes, j, emitted);

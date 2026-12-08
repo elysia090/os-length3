@@ -72,7 +72,7 @@ API("translate") uint32_t translate(uint32_t n) {
     functions = 0;
     for (unsigned i = 0; i < count; ++i)
         if (nodes[i].leader)
-            nodes[i].function = 1 + functions++;
+            nodes[i].function = FIRST_BLOCK + functions++;
     emitted = 0;
     uint32_t bytes = wasm_module(binary, MAX_OUTPUT, &image, nodes, count, functions, &emitted);
     return emitted == decoded ? bytes : 0;

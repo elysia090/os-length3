@@ -7,24 +7,37 @@ The first runnable target is a static ELF process. The machine target is a
 different contract: a real Linux kernel owns its system calls, processes and
 filesystem. A user-mode system call adapter is not a way to boot a kernel.
 
-- `src/` contains the ELF reader, x86 decoder and Wasm writer.
+- `src/` goes from ELF admission (`elf.c`), through instruction decoding and
+  graph construction (`x86.c`, `translate.c`, `starts.c`), to Wasm emission
+  (`module.c`, `wasm.h`). The process stack, memory checks and syscall
+  boundary belong to `process.c`, not to a browser or host kernel.
 - `test/` holds independent guest inputs and observable expectations.
 - `make check` builds the translator and compares guest output and process status.
-  Use Linux/x86-64 for the native oracle, GNU as/ld, Node with Wasm tail calls,
+  Use Linux/x86-64 for the native oracle, GNU as/ld/timeout, Node with Wasm tail calls,
   and Clang with its wasm-ld linker (tested with WASI SDK 34). Set
   `WASM_CC=/path/to/clang` if needed. By default the build writes outside
   this directory, to `../../target/sods`; override `BUILD` if desired.
 
 The first profile accepts small, immutable, static ELF64/x86-64 executables.
-It lowers register moves, integer addition/subtraction/comparison, RIP-relative
-address formation, and direct branches into Wasm. Only a byte write from one
-readable load segment to fd 1/2 and process exit are implemented. There is no
-initial process stack, general guest memory instruction set or kernel boot yet.
+It lowers register moves, scalar integer arithmetic, direct branches, and
+32/64-bit MOV and LEA with ModRM/SIB addressing. A fresh process starts with
+a 16-byte-aligned stack, `argc`, `argv`, `envp` and a terminated auxiliary
+vector, following the [AMD64 psABI](https://gitlab.com/x86-psABIs/x86-64-ABI/-/blob/master/x86-64-ABI/low-level-sys-info.tex).
+It provides page size and entry address; if the ELF maps its program headers,
+it also provides PHDR, PHENT and PHNUM. One readable segment or the stack
+can be written to fd 1/2. File opens, dynamic linking, TLS, general indirect
+branches and kernel boot are not implemented. This is not all of Linux.
 An executable outside the profile can be rejected during translation or trap
 at an unsupported instruction. The limits are explicit in `src/translate.h`.
 
-`open(translatorBytes)` returns an ELF-to-Wasm translator; `run(moduleBytes,
-write)` creates a fresh Wasm instance and returns the program's exit status.
+`open(translatorBytes)` returns an ELF-to-Wasm translator. Pass the generated
+bytes to `run(bytes, write, { argv, env })`; for repeated invocations compile
+once with `WebAssembly.compile(bytes)` and pass that module to `run`. The
+code is shared, not the process instance or its writable memory. Inputs
+are NUL-free text or Unix byte strings (at most 256 entries and 64 KiB with
+terminators). The defaults are `argv: ["sods"], env: []`.
+Use the translator and adapter from the same build; old module formats are
+not reinterpreted. The stack is 256 KiB and the input-length table is 1 KiB.
 The synchronous `write(fd, bytes)` transport returns the number of bytes
 delivered or a negative I/O error. No browser or Node-specific API defines CPU
 behavior.

@@ -1,48 +1,7 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { after, test } from "node:test";
-import { open, run } from "../src/index.mjs";
-
-const directory = mkdtempSync(join(tmpdir(), "sods-elf-"));
-after(() => rmSync(directory, { recursive: true, force: true }));
-const translator = readFileSync(process.env.SODS_WASM);
-const translate = await open(translator);
-let serial = 0;
-
-function assemble(contents, script) {
-  const file = join(directory, String(++serial));
-  writeFileSync(file + ".s", contents);
-  execFileSync("as", ["--64", "-o", file + ".o", file + ".s"]);
-  if (script) writeFileSync(file + ".ld", script);
-  execFileSync("ld", ["-m", "elf_x86_64", "--build-id=none",
-    ...(script ? ["-T", file + ".ld"] : []), "-o", file, file + ".o"]);
-  return { file, elf: readFileSync(file) };
-}
-function guest(body, data = "") {
-  return ".global _start\n.text\n_start:\n" + body + "\n ud2\n" + data + "\n";
-}
-const halt = "mov $60,%eax\n syscall";
-const principal = assemble(readFileSync(fileURLToPath(new URL("guest.s", import.meta.url)), "utf8"));
-
-async function compare(fixture) {
-  const native = spawnSync(fixture.file, [], { timeout: 5000 });
-  assert.ifError(native.error);
-  assert.equal(native.signal, null);
-  const binary = translate(fixture.elf);
-  const output = [[], []];
-  const status = await run(binary.bytes, (fd, bytes) => {
-    output[fd - 1].push(Buffer.from(bytes));
-    return bytes.length;
-  });
-  assert.equal(status, native.status);
-  assert.deepEqual(Buffer.concat(output[0]), native.stdout);
-  assert.deepEqual(Buffer.concat(output[1]), native.stderr);
-  return { ...binary, status, output };
-}
+import { test } from "node:test";
+import { run } from "../src/index.mjs";
+import { assemble, compare, guest, halt, principal, translate, translator } from "./native-oracle.mjs";
 
 test("real process: backward edge, arithmetic, stdout and exit 37", async () => {
   const result = await compare(principal);

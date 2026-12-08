@@ -23,6 +23,8 @@ int elf_open(Elf *e, const uint8_t *p, uint32_t size) {
     e->file = p;
     e->entry = le(p + 24, 8);
     e->count = 0;
+    e->phnum = (uint16_t)count;
+    e->has_phdr = 0;
     e->base = UINT64_MAX;
     e->end = 0;
     for (unsigned i = 0; i < count; ++i) {
@@ -50,14 +52,19 @@ int elf_open(Elf *e, const uint8_t *p, uint32_t size) {
         if (e->count == 1)
             e->base = va;
         e->end = va + ms;
+        if ((flags & 4) && ph >= off && span(ph - off, count * 56, fs)) {
+            e->phdr = va + (ph - off);
+            e->has_phdr = 1;
+        }
     }
-    if (!e->count || e->end - e->base > MAX_IMAGE)
+    if (!e->count || e->end - e->base > MAX_IMAGE ||
+        (e->base < STACK_VA + STACK_BYTES && STACK_VA < e->end))
         return 0;
     e->entry_segment = elf_code_segment(e, e->entry);
     return e->entry_segment != NO_SEGMENT;
 }
 
-uint8_t elf_code_segment(const Elf *e, uint64_t pc) {
+static const Segment *predecessor(const Elf *e, uint64_t pc) {
     unsigned lo = 0, hi = e->count;
     while (lo < hi) {
         unsigned mid = lo + (hi - lo) / 2;
@@ -66,5 +73,20 @@ uint8_t elf_code_segment(const Elf *e, uint64_t pc) {
         else
             hi = mid;
     }
-    return lo && elf_contains_code(&e->load[lo - 1], pc) ? lo - 1 : NO_SEGMENT;
+    return lo ? &e->load[lo - 1] : 0;
+}
+
+uint8_t elf_code_segment(const Elf *e, uint64_t pc) {
+    const Segment *s = predecessor(e, pc);
+    return s && elf_contains_code(s, pc) ? (uint8_t)(s - e->load) : NO_SEGMENT;
+}
+
+uint32_t fixed_offset(const Elf *e, uint64_t address, unsigned bytes, unsigned permission) {
+    if ((6 & permission) == permission && address >= STACK_VA &&
+        span(address - STACK_VA, bytes, STACK_BYTES))
+        return stack_offset(e) + (uint32_t)(address - STACK_VA);
+    const Segment *s = predecessor(e, address);
+    if (s && (s->flags & permission) == permission && span(address - s->va, bytes, s->memsz))
+        return (uint32_t)(address - e->base);
+    return UINT32_MAX;
 }

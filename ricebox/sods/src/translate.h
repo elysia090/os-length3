@@ -9,8 +9,14 @@ enum {
     MAX_IMAGE = 16 << 20,
     MAX_OUTPUT = 8 << 20,
     MAX_LOADS = 32,
-    MAX_INSNS = 32768
+    MAX_INSNS = 32768,
+    MAX_STRINGS = 256,
+    MAX_STRING_BYTES = 65536,
+    STACK_BYTES = 256 << 10
 };
+#define STACK_VA UINT64_C(0x00007fffffc00000)
+enum { IO_WRITE, ADDRESS, STRING_INPUT, PROCESS_RUN, FIRST_BLOCK };
+enum { INPUT_LENGTHS = 17, INPUT_ENTRIES, INPUT_BYTES, LAUNCHED, GLOBAL_COUNT };
 
 typedef struct {
     uint64_t va;
@@ -21,21 +27,32 @@ typedef struct {
     const uint8_t *file;
     Segment load[MAX_LOADS];
     uint32_t count;
-    uint8_t entry_segment;
-    uint64_t entry, base, end;
+    uint8_t entry_segment, has_phdr;
+    uint16_t phnum;
+    uint64_t entry, base, end, phdr;
 } Elf;
+
+static inline uint32_t stack_offset(const Elf *e) {
+    return ((uint32_t)(e->end - e->base) + 65535u) & ~65535u;
+}
+static inline uint32_t stack_top(const Elf *e) { return stack_offset(e) + STACK_BYTES; }
 
 /* Edge outcomes: a real fetch would fault here, or the translator exhausted
    its resource profile. Only the latter rejects the entire translation. */
 #define FAULT_EDGE (UINT32_MAX - 1)
 #define NO_SEGMENT UINT8_MAX
+#define NO_REG 16
 
 enum Operation {
     ILLEGAL,
     MOV_IMM,
     MOV_REG,
-    LEA_RIP,
+    LEA,
+    LOAD,
+    STORE,
     XOR_REG,
+    AND_REG,
+    AND_IMM,
     ADD_REG,
     SUB_REG,
     CMP_REG,
@@ -52,10 +69,10 @@ enum Operation {
 };
 
 typedef struct {
-    enum Operation op;
-    uint8_t nbytes, dst, src, bits;
+    uint8_t op, nbytes, dst, src, bits, base, index, scale;
     uint64_t value;
 } Insn;
+_Static_assert(sizeof(Insn) == 16, "effective addresses must not enlarge the instruction graph");
 
 typedef struct {
     uint64_t pc;
@@ -78,6 +95,7 @@ static inline int elf_contains_code(const Segment *s, uint64_t pc) {
     return (s->flags & 1) && pc >= s->va && pc - s->va < s->filesz;
 }
 uint8_t elf_code_segment(const Elf *, uint64_t);
+uint32_t fixed_offset(const Elf *, uint64_t address, unsigned bytes, unsigned permission);
 Insn x86_decode(const uint8_t *, uint32_t, uint64_t);
 uint32_t wasm_module(uint8_t *, uint32_t, const Elf *, const Node *, uint32_t, uint32_t,
                      uint32_t *emitted);

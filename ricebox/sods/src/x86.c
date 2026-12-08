@@ -24,6 +24,28 @@ static uint64_t signed_field(uint64_t v, unsigned n) {
     return (v ^ high) - high;
 }
 
+/* Ordinary long-mode address = base + (index << scale) + displacement.
+   Resolve RIP-relative addressing after consuming its signed displacement.
+   SIB base=5/mod=0 instead means no base, not RIP. */
+static void address(Cursor *c, Insn *x, unsigned rex, unsigned mod, unsigned rm, uint64_t pc) {
+    x->base = x->index = NO_REG;
+    int rip = rm == 5 && mod == 0;
+    if (rm == 4) {
+        unsigned sib = take(c, 1), index = (sib >> 3) & 7;
+        x->scale = sib >> 6;
+        if (index != 4 || (rex & 2))
+            x->index = index | ((rex & 2) << 2);
+        rm = sib & 7;
+    }
+    if (!(rm == 5 && mod == 0))
+        x->base = rm | ((rex & 1) << 3);
+    unsigned width = mod == 1 ? 1 : mod == 2 || x->base == NO_REG ? 4 : 0;
+    if (width)
+        x->value = signed_field(take(c, width), width);
+    if (rip)
+        x->value += pc + c->pos;
+}
+
 Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
     Cursor c = {p, n, 0, 1};
     Insn x = {0};
@@ -37,8 +59,8 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
         x.op = MOV_IMM;
         x.dst = (op & 7) | ((rex & 1) << 3);
         x.value = take(&c, x.bits / 8);
-    } else if (op == 0x05 || op == 0x2d || op == 0x3d) {
-        x.op = op == 0x05 ? ADD_IMM : op == 0x2d ? SUB_IMM : CMP_IMM;
+    } else if (op == 0x05 || op == 0x25 || op == 0x2d || op == 0x3d) {
+        x.op = op == 0x05 ? ADD_IMM : op == 0x25 ? AND_IMM : op == 0x2d ? SUB_IMM : CMP_IMM;
         x.dst = 0;
         x.value = signed_field(take(&c, 4), 4);
     } else if (op == 0x90 && !(rex & 1)) {
@@ -62,32 +84,35 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
         unsigned r = ext | ((rex & 4) << 1), rm = (m & 7) | ((rex & 1) << 3);
         x.dst = rm;
         x.src = r;
-        if (op == 0x8d && mod == 0 && (m & 7) == 5) {
-            uint64_t rel = signed_field(take(&c, 4), 4);
-            x.op = LEA_RIP;
+        if (mod != 3 && (op == 0x8d || op == 0x8b || op == 0x89)) {
+            x.op = op == 0x8d ? LEA : op == 0x8b ? LOAD : STORE;
             x.dst = r;
-            x.value = pc + c.pos + rel;
+            x.src = r;
+            address(&c, &x, rex, mod, m & 7, pc);
         } else if (mod == 3) {
             if (op == 0x89 || op == 0x8b)
                 x.op = MOV_REG;
             if (op == 0x31 || op == 0x33)
                 x.op = XOR_REG;
+            if (op == 0x21 || op == 0x23)
+                x.op = AND_REG;
             if (op == 0x01 || op == 0x03)
                 x.op = ADD_REG;
             if (op == 0x29 || op == 0x2b)
                 x.op = SUB_REG;
             if (op == 0x39 || op == 0x3b)
                 x.op = CMP_REG;
-            if (op == 0x8b || op == 0x33 || op == 0x03 || op == 0x2b || op == 0x3b) {
+            if (op == 0x8b || op == 0x33 || op == 0x23 || op == 0x03 || op == 0x2b || op == 0x3b) {
                 x.dst = r;
                 x.src = rm;
             }
             if (op == 0xc7 && ext == 0) {
                 x.op = MOV_IMM;
                 x.value = signed_field(take(&c, 4), 4);
-            } else if ((op == 0x81 || op == 0x83) && (ext == 0 || ext == 5 || ext == 7)) {
+            } else if ((op == 0x81 || op == 0x83) &&
+                       (ext == 0 || ext == 4 || ext == 5 || ext == 7)) {
                 unsigned width = op == 0x83 ? 1 : 4;
-                x.op = ext == 0 ? ADD_IMM : ext == 5 ? SUB_IMM : CMP_IMM;
+                x.op = ext == 0 ? ADD_IMM : ext == 4 ? AND_IMM : ext == 5 ? SUB_IMM : CMP_IMM;
                 x.value = signed_field(take(&c, width), width);
             } else if (op == 0xff && ext < 2) {
                 x.op = ext == 0 ? INC_REG : DEC_REG;

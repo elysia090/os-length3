@@ -1,0 +1,132 @@
+#ifndef SODS_WASM_H
+#define SODS_WASM_H
+
+#include "translate.h"
+
+/* Code and size fields are emitted forward. Section/body lengths may use
+   the five-byte padded LEB32 encoding permitted by the Wasm binary format.
+   Patching a length never moves the previously emitted payload. */
+typedef struct {
+    uint8_t *p;
+    uint32_t at, cap;
+    int failed;
+} Writer;
+enum {
+    W_I32 = 0x7f,
+    W_I64 = 0x7e,
+    END = 0x0b,
+    RETURN = 0x0f,
+    GET = 0x23,
+    SET = 0x24,
+    LOCAL_GET = 0x20,
+    LOCAL_SET = 0x21,
+    I64_AND = 0x83,
+    I64_OR = 0x84,
+    I64_XOR = 0x85,
+    I64_ADD = 0x7c,
+    I64_SUB = 0x7d,
+    I64_EQZ = 0x50,
+    I64_EQ = 0x51,
+    I64_LTU = 0x54,
+    I64_LEU = 0x58,
+    I64_GEU = 0x5a,
+    I64_FROM_BOOL = 0xad,
+    I32_WRAP = 0xa7
+};
+
+static inline void byte(Writer *w, uint8_t x) {
+    if (w->at == w->cap) {
+        w->failed = 1;
+        return;
+    }
+    w->p[w->at++] = x;
+}
+static inline void uleb(Writer *w, uint32_t x) {
+    do {
+        uint8_t b = x & 127;
+        x >>= 7;
+        byte(w, b | (x ? 128 : 0));
+    } while (x);
+}
+static inline void sleb(Writer *w, int64_t x) {
+    for (;;) {
+        uint8_t b = (uint64_t)x & 127;
+        x >>= 7;
+        if ((x == 0 && !(b & 64)) || (x == -1 && (b & 64))) {
+            byte(w, b);
+            return;
+        }
+        byte(w, b | 128);
+    }
+}
+static inline void name(Writer *w, const char *s) {
+    unsigned len = 0;
+    while (s[len])
+        ++len;
+    uleb(w, len);
+    for (unsigned i = 0; i < len; ++i)
+        byte(w, s[i]);
+}
+static inline uint32_t begin(Writer *w) {
+    uint32_t at = w->at;
+    for (unsigned i = 0; i < 5; ++i)
+        byte(w, 0);
+    return at;
+}
+static inline void close_size(Writer *w, uint32_t at) {
+    if (w->failed)
+        return;
+    uint32_t n = w->at - at - 5;
+    for (unsigned i = 0; i < 5; ++i) {
+        w->p[at + i] = (n & 127) | (i < 4 ? 128 : 0);
+        n >>= 7;
+    }
+}
+static inline uint32_t section(Writer *w, unsigned id) {
+    byte(w, id);
+    return begin(w);
+}
+static inline void op_index(Writer *w, unsigned op, unsigned i) {
+    byte(w, op);
+    uleb(w, i);
+}
+static inline void i64(Writer *w, uint64_t x) {
+    byte(w, 0x42);
+    sleb(w, (int64_t)x);
+}
+static inline void i32(Writer *w, uint32_t x) {
+    byte(w, 0x41);
+    sleb(w, (int32_t)x);
+}
+static inline void narrow(Writer *w, unsigned width) {
+    if (width == 32) {
+        byte(w, I32_WRAP);
+        byte(w, I64_FROM_BOOL);
+    }
+}
+static inline void bool_bit(Writer *w, unsigned bit) {
+    byte(w, I64_FROM_BOOL);
+    if (bit) {
+        i64(w, bit);
+        byte(w, 0x86);
+    }
+    byte(w, I64_OR);
+}
+static inline void const_register(Writer *w, unsigned reg, uint64_t value) {
+    i64(w, value);
+    op_index(w, SET, reg);
+}
+static inline void begin_if(Writer *w) {
+    byte(w, 0x04);
+    byte(w, 0x40);
+}
+static inline void tail(Writer *w, unsigned function) {
+    op_index(w, 0x12, function);
+} /* Wasm return_call. No native/host target lookup. */
+
+void wasm_offset_body(Writer *, const Elf *);
+void wasm_strings_body(Writer *, const Elf *);
+void wasm_start_body(Writer *, const Elf *, unsigned entry);
+void wasm_syscall(Writer *, uint64_t next);
+
+#endif

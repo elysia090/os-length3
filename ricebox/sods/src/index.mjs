@@ -25,15 +25,46 @@ export async function open(translatorBytes) {
   };
 }
 
-export async function run(programBytes, write) {
+export async function run(programBytes, write, { argv = ["sods"], env = [] } = {}) {
   if (typeof write !== "function") throw new TypeError("an output transport is required");
+  if (!Array.isArray(argv) || !Array.isArray(env)) throw new TypeError("argv and env must be arrays");
   let memory;
-  const { instance } = await WebAssembly.instantiate(programBytes, { io: {
+  const loaded = await WebAssembly.instantiate(programBytes, { io: {
     write(fd, offset, size) {
       const bytes = new Uint8Array(memory.buffer, offset >>> 0, size >>> 0);
       return write(fd, bytes);
     },
   } });
-  memory = instance.exports.memory;
-  return instance.exports.run();
+  // A compiled module is reusable. Only the process instance is fresh.
+  const api = (loaded instanceof WebAssembly.Instance ? loaded : loaded.instance).exports;
+  if (!api.maxStrings || !api.maxBytes || !api.lengths || typeof api.strings !== "function")
+    throw new TypeError("expected a Sods static-process module from this build");
+  memory = api.memory;
+  if (!argv.length || argv.length + env.length > api.maxStrings.value)
+    throw new RangeError("process input needs argv[0] and an in-profile vector length");
+  const limit = api.maxBytes.value;
+  const encoder = new TextEncoder(), strings = [];
+  let total = 0;
+  for (const s of [...argv, ...env]) {
+    if (typeof s !== "string" && !(s instanceof Uint8Array))
+      throw new TypeError("process strings must be text or bytes");
+    if (s.length >= limit - total) throw new RangeError("process strings exceed input capacity");
+    // Text is encoded once. Callers with Unix byte strings need not make
+    // a UTF-8 round-trip; their original bytes are copied into the instance.
+    const b = typeof s === "string" ? encoder.encode(s) : s;
+    if (b.includes(0)) throw new TypeError("process strings cannot contain NUL");
+    total += b.length + 1;
+    if (total > limit) throw new RangeError("process strings exceed input capacity");
+    strings.push(b);
+  }
+  const bytes = new Uint8Array(memory.buffer);
+  const lengths = new DataView(memory.buffer, api.lengths.value, strings.length * 4);
+  let cursor = api.strings(total);
+  for (let i = 0; i < strings.length; ++i) {
+    const b = strings[i];
+    lengths.setUint32(i * 4, b.length, true);
+    bytes.set(b, cursor);
+    cursor += b.length + 1;
+  }
+  return api.run(argv.length, env.length, total);
 }
