@@ -43,3 +43,32 @@ export function limitedMemory(bytes, extraPages=1) {
   }
   throw new Error("missing process memory");
 }
+
+// Test-only meter for a fixture that reserves R13. Identify one original
+// zero-local Wasm function by its complete signature. Only its entry is
+// instrumented; guest instructions and the production API receive no counter.
+export function meterFunction(bin,argsWanted,resultsWanted) {
+  const b=Buffer.from(bin), leb=n=>{const a=[];do{const k=n&127;n>>>=7;a.push(k|(n?128:0));}while(n);return a;};
+  let p=8,t=-1,fn=-1;
+  const u=()=>{let n=0,s=0,x;do{x=b[p++];n+=(x&127)*2**s;s+=7;}while(x&128);return n;};
+  while(p<b.length){
+    const at=p,kind=b[p++],len=u(),next=p+len;
+    if(kind===1){const n=u();for(let i=0;i<n;i++){
+      assert.equal(b[p++],0x60);const k=u(),args=b.subarray(p,p+k);p+=k;const m=u(),out=b.subarray(p,p+m);p+=m;
+      if(args.equals(Buffer.from(argsWanted))&&out.equals(Buffer.from(resultsWanted))){assert.equal(t,-1);t=i;}
+    }}else if(kind===3){const n=u();for(let i=0;i<n;i++)if(u()===t){assert.equal(fn,-1);fn=i;}}
+    else if(kind===10){
+      assert.ok(fn>=0);const n=u(),bodies=[Buffer.from(leb(n))];
+      for(let i=0;i<n;i++){
+        const k=u(),code=b.subarray(p,p+k);p+=k;
+        if(i!==fn){bodies.push(Buffer.from(leb(k)),code);continue;}
+        assert.equal(code[0],0); // zero local declaration groups
+        const inc=Buffer.from([0x23,13,0x42,1,0x7c,0x24,13]); // R13 += 1, before any permission decision
+        bodies.push(Buffer.from(leb(k+inc.length)),code.subarray(0,1),inc,code.subarray(1));
+      }
+      const payload=Buffer.concat(bodies);return Buffer.concat([b.subarray(0,at),Buffer.from([10,...leb(payload.length)]),payload,b.subarray(next)]);
+    }
+    p=next;
+  }
+  assert.fail("no matching Wasm body to meter");
+}

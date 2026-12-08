@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {spawnSync} from "node:child_process";
 import {assemble,compare,guest,halt,startWitness,translate} from "./native-oracle.mjs";
-import {observeGlobals} from "./observe-globals.mjs";
+import {meterFunction,observeGlobals} from "./observe-globals.mjs";
 
 const end="mov $37,%edi; "+halt, suffix=["b","w","l","q"];
 const put=(label,n)=>`mov $1,%edi; mov $1,%eax; lea ${label}(%rip),%rsi; mov $${n},%edx; syscall`;
@@ -69,34 +69,7 @@ test("zero count does not touch either invalid pointer; FS applies only to the s
   assert.deepEqual(out.subarray(32),Buffer.from([...bytes.subarray(12,18),0xee,0xee]));
 });
 
-// Test-only meter for a guest fixture that reserves R13. Instrument the
-// *existing* private Wasm span function (identified by its signature), not
-// the guest's REP entry. No new production counter, import, or host fast path.
-function meterSpans(bin) {
-  const b=Buffer.from(bin), leb=n=>{const a=[];do{const k=n&127;n>>>=7;a.push(k|(n?128:0));}while(n);return a;};
-  let p=8,t=-1,fn=-1;
-  const u=()=>{let n=0,s=0,x;do{x=b[p++];n+=(x&127)*2**s;s+=7;}while(x&128);return n;};
-  while(p<b.length){
-    const at=p,kind=b[p++],len=u(),next=p+len;
-    if(kind===1){const n=u();for(let i=0;i<n;i++){
-      assert.equal(b[p++],0x60);const k=u(),args=b.subarray(p,p+k);p+=k;const m=u(),out=b.subarray(p,p+m);p+=m;
-      if(args.equals(Buffer.from([0x7e,0x7e,0x7f,0x7f]))&&out.equals(Buffer.from([0x7e]))){assert.equal(t,-1);t=i;}
-    }}else if(kind===3){const n=u();for(let i=0;i<n;i++)if(u()===t){assert.equal(fn,-1);fn=i;}}
-    else if(kind===10){
-      assert.ok(fn>=0);const n=u(),bodies=[Buffer.from(leb(n))];
-      for(let i=0;i<n;i++){
-        const k=u(),code=b.subarray(p,p+k);p+=k;
-        if(i!==fn){bodies.push(Buffer.from(leb(k)),code);continue;}
-        assert.equal(code[0],0); // zero local declaration groups
-        const inc=Buffer.from([0x23,13,0x42,1,0x7c,0x24,13]); // R13 += 1, before any permission decision
-        bodies.push(Buffer.from(leb(k+inc.length)),code.subarray(0,1),inc,code.subarray(1));
-      }
-      const payload=Buffer.concat(bodies);return Buffer.concat([b.subarray(0,at),Buffer.from([10,...leb(payload.length)]),payload,b.subarray(next)]);
-    }
-    p=next;
-  }
-  assert.fail("no span body to meter");
-}
+const meterSpans=bin=>meterFunction(bin,[0x7e,0x7e,0x7f,0x7f],[0x7e]);
 
 test("a warm cold-fragment REP probes each permission span once, independent of count or destructive overlap",async()=>{
   const call=(src,dst,count)=>`lea ${src}(%rip),%rsi; lea ${dst}(%rip),%rdi; mov $${count},%ecx; call *entry(%rip); ${put("mark",1)}`;

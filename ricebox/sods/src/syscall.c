@@ -109,9 +109,9 @@ static void arch_prctl(Writer *w) {
 /* One bounds-checked Wasm table dispatch per syscall, no repeated scan of
    the service list in guest execution. Holes and numbers beyond the table
    both select an explicit unsupported trap. The two aliases share bodies. */
-enum Service { WRITE, EXIT, ARCH, ID, PARENT, SET_TID, PRCTL, BREAK, MMAP, SIGMASK, SIGACTION, UNSUPPORTED };
+enum Service { WRITE, EXIT, ARCH, ID, PARENT, SET_TID, PRCTL, BREAK, MMAP, SIGMASK, SIGACTION, UTS, UNSUPPORTED };
 static const struct { uint8_t nr, service; } services[] = {
-    {1, WRITE}, {9, MMAP}, {12, BREAK}, {13, SIGACTION}, {14, SIGMASK}, {39, ID}, {60, EXIT}, {110, PARENT}, {157, PRCTL}, {158, ARCH},
+    {1, WRITE}, {9, MMAP}, {12, BREAK}, {13, SIGACTION}, {14, SIGMASK}, {39, ID}, {60, EXIT}, {63, UTS}, {110, PARENT}, {157, PRCTL}, {158, ARCH},
     {186, ID}, {218, SET_TID}, {231, EXIT}
 };
 static void select_service(Writer *w) {
@@ -175,6 +175,8 @@ void wasm_syscall_body(Writer *w, const Elf *e, unsigned clear_tid, unsigned log
     wasm_sigmask(w, signal_mask);
     byte(w, END); /* per-signal disposition record; not a signal delivery */
     wasm_sigaction(w, e);
+    byte(w, END); /* raw uname: a user-mode guest identity, not the host kernel */
+    wasm_uts(w, e);
     byte(w, END); /* UNSUPPORTED */
     byte(w, 0);
     byte(w, END);
