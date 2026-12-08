@@ -3,6 +3,7 @@ WASM_CC ?= clang
 CC ?= cc
 WASM_OUTPUT ?= build/vm.wasm
 IO_TEST ?= build/io-check
+VIRTQUEUE_TEST ?= build/virtqueue-check
 RESIDENT_TEST ?= $(dir $(IO_TEST))resident-check
 WARN := -std=c11 -Wall -Wextra -Wpedantic -Wshadow -Wconversion
 INCLUDES := -Iinclude -I../support/include -I../machine-abi/include -I../artifact/include
@@ -117,6 +118,7 @@ HEADERS := ../artifact/include/artifact/index.h \
   ../vm/core/clock-internal.h \
   ../vm/core/memory-internal.h \
   ../vm/core/segments-internal.h \
+  ../vm/core/virtio-internal.h \
   ../vm/include/vm/block.h \
   ../vm/include/vm/boot.h \
   ../vm/include/vm/clock.h \
@@ -149,9 +151,10 @@ HEADERS := ../artifact/include/artifact/index.h \
   ../vm/include/vm/virtio.h
 .PHONY: wasm check
 wasm: $(WASM_OUTPUT)
-check: $(IO_TEST) $(RESIDENT_TEST)
+check: $(IO_TEST) $(RESIDENT_TEST) $(VIRTQUEUE_TEST)
 	"$(IO_TEST)"
 	"$(RESIDENT_TEST)"
+	"$(VIRTQUEUE_TEST)"
 $(WASM_OUTPUT): $(SOURCES) $(HEADERS) Makefile
 	mkdir -p "$(dir $@)"
 	"$(WASM_CC)" $(WASM_FLAGS) $(WARN) $(INCLUDES) $(SOURCES) -o "$@.tmp"
@@ -163,4 +166,8 @@ $(IO_TEST): check/io.c $(filter-out wasm/entry.c,$(SOURCES)) $(HEADERS) Makefile
 $(RESIDENT_TEST): check/resident.c core/memory.c $(HEADERS) Makefile
 	mkdir -p "$(dir $@)"
 	"$(CC)" -O2 $(WARN) $(INCLUDES) $< core/memory.c -o "$@.tmp"
+	mv "$@.tmp" "$@"
+$(VIRTQUEUE_TEST): check/virtqueue.c $(filter-out wasm/entry.c,$(SOURCES)) $(HEADERS) Makefile
+	mkdir -p "$(dir $@)"
+	"$(CC)" -O2 $(WARN) $(INCLUDES) $< $(filter-out wasm/entry.c,$(SOURCES)) -o "$@.tmp"
 	mv "$@.tmp" "$@"
