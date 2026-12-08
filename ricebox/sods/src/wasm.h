@@ -151,7 +151,7 @@ void wasm_linear(Writer *, const Elf *, const Insn *, uint64_t next, unsigned re
 void wasm_push(Writer *, const Insn *, uint64_t);
 void wasm_pop(Writer *, unsigned destination);
 void wasm_ret(Writer *, unsigned pop_bytes, unsigned return_to);
-void wasm_indirect_call(Writer *, const Elf *, const Insn *, uint64_t next, unsigned target_fn);
+void wasm_indirect_transfer(Writer *, const Elf *, const Insn *, uint64_t next, unsigned target_fn);
 void wasm_returns_body(Writer *, const Node *, uint16_t returns, int indirect, unsigned cold_pc);
 
 void wasm_offset_body(Writer *, const Elf *, unsigned heap);

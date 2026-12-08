@@ -93,8 +93,9 @@ static uint32_t translate_image(uint32_t n, uint64_t bias, int explicit_bias) {
         if (x.op==UDIV && x.bits==64) features |= NEEDS_WIDE_DIV;
         if (x.op == SYSCALL)
             features |= NEEDS_SYSCALL;
-        if (x.op == CALL_INDIRECT)
-            features |= NEEDS_INDIRECT_CALL;
+        if (x.op == CALL_INDIRECT || x.op == JMP_MEM)
+            features |= NEEDS_DYNAMIC_ENTRY;
+        if (x.op == JMP_MEM) continue; /* No statically determined target or fallthrough. */
         if (xmm_op(x.op))
             features |= xmm_registers(&x) << XMM_MASK_SHIFT;
         if (x.op == JMP_REG) {
@@ -135,9 +136,9 @@ static uint32_t translate_image(uint32_t n, uint64_t bias, int explicit_bias) {
         }
     }
     functions = 0;
-    /* Images with dynamic CALL expose already emitted block entries as
+    /* Images with a dynamic control transfer expose already emitted block entries as
        potential targets. No speculation over other bytes or pointer data. */
-    int indirect = !!(features & NEEDS_INDIRECT_CALL);
+    int indirect = !!(features & NEEDS_DYNAMIC_ENTRY);
     if (indirect) { returns = 0; continuations = 0; }
     for (unsigned i = 0; i < count; ++i)
         if (nodes[i].leader) {
@@ -149,7 +150,7 @@ static uint32_t translate_image(uint32_t n, uint64_t bias, int explicit_bias) {
             }
         }
     emitted = 0;
-    if (features & (NEEDS_RETURN | NEEDS_INDIRECT_CALL))
+    if (features & (NEEDS_RETURN | NEEDS_DYNAMIC_ENTRY))
         returns = return_tree(nodes, returns, continuations, image.base);
     uint32_t bytes = wasm_module(binary, MAX_OUTPUT, &image, nodes, count, functions, &emitted,
                                  features, returns);
@@ -193,7 +194,7 @@ API("binding") uint32_t binding(uint64_t pc, uint32_t pop) {
 }
 
 static int terminal(unsigned op) {
-    return op == ILLEGAL || op == JMP || op == JMP_REG || op == JCC ||
+    return op == ILLEGAL || op == JMP || op == JMP_REG || op == JMP_MEM || op == JCC ||
            op == CALL || op == CALL_INDIRECT || op == RET;
 }
 

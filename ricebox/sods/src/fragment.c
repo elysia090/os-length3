@@ -64,7 +64,7 @@ uint32_t wasm_fragment(uint8_t *out, uint32_t cap, const Elf *e, const Node *nod
         case JMP_REG:
             op_index(w, GET, x->src); i32(w, 0); tail(w, TO_ENTRY); goto done;
         case CALL: wasm_push(w, x, next); go(w, x->value); goto done;
-        case CALL_INDIRECT: wasm_indirect_call(w, e, x, next, TO_ENTRY); goto done;
+        case CALL_INDIRECT: case JMP_MEM: wasm_indirect_transfer(w, e, x, next, TO_ENTRY); goto done;
         case RET: wasm_ret(w, (unsigned)x->value, TO_ENTRY); goto done;
         default: wasm_linear(w, e, x, next, TO_REPEAT, TO_SERVICE, mask); break;
         }

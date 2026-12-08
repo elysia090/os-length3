@@ -77,8 +77,8 @@ static void block(Writer *w, const Elf *e, Node *v, unsigned i, uint32_t *emitte
             wasm_push(w, x, b->pc + x->nbytes);
             successor(w, v, b->target);
             goto done;
-        case CALL_INDIRECT:
-            wasm_indirect_call(w, e, x, b->pc + x->nbytes, return_to);
+        case CALL_INDIRECT: case JMP_MEM:
+            wasm_indirect_transfer(w, e, x, b->pc + x->nbytes, return_to);
             goto done;
         case RET:
             wasm_ret(w, (unsigned)x->value, return_to);
@@ -107,8 +107,8 @@ done:
 
 uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint32_t n,
                      uint32_t functions, uint32_t *emitted, unsigned features, uint16_t returns) {
-    unsigned indirect = !!(features & NEEDS_INDIRECT_CALL);
-    unsigned has_ret = !!(features & (NEEDS_RETURN | NEEDS_INDIRECT_CALL));
+    unsigned indirect = !!(features & NEEDS_DYNAMIC_ENTRY);
+    unsigned has_ret = !!(features & (NEEDS_RETURN | NEEDS_DYNAMIC_ENTRY));
     unsigned store = indirect || !!(features & NEEDS_REPEAT), move = indirect || !!(features & NEEDS_REPEAT_MOVE);
     unsigned has_repeat = store || move, repeat_fns = has_repeat + store + move;
     unsigned has_syscall = indirect || !!(features & NEEDS_SYSCALL);

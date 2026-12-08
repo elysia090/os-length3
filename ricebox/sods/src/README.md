@@ -102,6 +102,11 @@ not a claim about every CPU. A return-slot store must fit one writable
 guest mapping: an incomplete slot writes nothing, and two adjacent
 writable PT_LOADs are not combined, unlike native Linux.
 
+Near `JMP r/m64` takes no stack action. The memory form (`FF /4`) reads one
+complete eight-byte target from a readable mapping, checks its full guest
+address, and hands it to the same executable-entry resolver as CALL. A cold
+target resumes without replaying the jump; no return continuation is created.
+The initial register form retains the statically proven-edge rules above.
 
 ## Private program break
 

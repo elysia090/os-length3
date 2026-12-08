@@ -365,8 +365,9 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
             x.op = CALL_INDIRECT;
             x.bits = 64;
             x.src = rm_operand(&c, &x, rex, m);
-        } else if (op == 0xff && ext == 4 && mod == 3) {
-            x.op = JMP_REG; /* Near register JMP reads the full 64-bit address. */
+        } else if (op == 0xff && ext == 4) {
+            x.op = mod == 3 ? JMP_REG : JMP_MEM; /* Near jump reads a full 64-bit target. */
+            x.bits = 64;
             x.src = rm_operand(&c, &x, rex, m);
         }
     }

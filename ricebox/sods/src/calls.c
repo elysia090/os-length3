@@ -119,20 +119,21 @@ void wasm_ret(Writer *w, unsigned pop_bytes, unsigned return_to) {
 /* Model the separately observable target read, return-slot store, RSP commit,
    and target fetch. On the tested Intel system a noncanonical target leaves the
    return word in memory with the original RSP. RSP-relative operands use old RSP. */
-void wasm_indirect_call(Writer *w, const Elf *e, const Insn *x, uint64_t next, unsigned target_fn) {
+void wasm_indirect_transfer(Writer *w, const Elf *e, const Insn *x, uint64_t next, unsigned target_fn) {
     if (x->src == MEM_OPERAND) {
         if (!wasm_operand_offset(w, e, x, next, 8, 4)) return;
         wasm_scalar_mem(w, 3, 0);
     } else op_index(w, GET, x->src);
     op_index(w, LOCAL_SET, 1);
-    write_push_slot(w, x, next); /* May fault before target validation; leaves candidate RSP in local 0. */
+    const int is_call = x->op == CALL_INDIRECT;
+    if (is_call) write_push_slot(w, x, next); /* May fault before target validation. */
     op_index(w, LOCAL_GET, 1);
     i64(w, UINT64_C(1) << 47); byte(w, I64_ADD);
     i64(w, UINT64_C(1) << 48); byte(w, I64_GEU);
     begin_if(w); byte(w, 0); byte(w, END);
-    commit_push(w);
+    if (is_call) commit_push(w); /* JMP neither reads nor writes the guest stack. */
     op_index(w, LOCAL_GET, 1);
-    i32(w, 0); /* CALL has already pushed; RET passes a positive pop count. */
+    i32(w, 0); /* JMP never pushes; CALL already pushed. Only RET requests a pop. */
     tail(w, target_fn);
 }
 
