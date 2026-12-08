@@ -48,7 +48,7 @@ void wasm_brk(Writer *w, const Elf *e, unsigned logical) {
         const_register(w, RAX, base);
         return; /* No room before the fixed stack or user address ceiling. */
     }
-    unsigned mapped=logical+1, high=logical+2;
+    unsigned mapped=logical+HEAP_MAPPED, high=logical+HEAP_HIGH;
     uint32_t physical=heap_offset(e);
 
     /* Validate the full unsigned address before any width reduction. Query
@@ -65,7 +65,16 @@ void wasm_brk(Writer *w, const Elf *e, unsigned logical) {
     begin_if(w);
     ensure_backing(w, logical, physical);
     expose_pages(w, high, physical);
-    byte(w, END);
+    byte(w, 0x05); /* A shrink unmaps any intersecting suffix of the guard. */
+    op_index(w, LOCAL_GET, NEXT); byte(w, I64_FROM_BOOL); i64(w, base); byte(w, I64_ADD);
+    op_index(w, LOCAL_SET, 3);
+    op_index(w, LOCAL_GET, 3); op_index(w, GET, logical+GUARD_LO); byte(w, I64_LEU);
+    begin_if(w);
+    const_register(w, logical+GUARD_LO, base); const_register(w, logical+GUARD_HI, base);
+    byte(w, 0x05);
+    op_index(w, LOCAL_GET, 3); op_index(w, GET, logical+GUARD_HI); byte(w, I64_LTU);
+    begin_if(w); op_index(w, LOCAL_GET, 3); op_index(w, SET, logical+GUARD_HI); byte(w, END);
+    byte(w, END); byte(w, END);
     op_index(w, LOCAL_GET, NEXT); byte(w, I64_FROM_BOOL); i64(w, base); byte(w, I64_ADD);
     op_index(w, SET, mapped);
     byte(w, END);

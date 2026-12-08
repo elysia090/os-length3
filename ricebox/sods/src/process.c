@@ -31,49 +31,42 @@ static void mem(Writer *w, unsigned op, unsigned alignment, uint32_t off) {
    The guest stack is disjoint from the ELF image. A lookup otherwise follows
    a balanced tree of load addresses, not a linear scan at each instruction.
    Each admitted span is checked before narrowing any pointer or count. */
-void wasm_region_contains(Writer *w, uint64_t lo, RegionEnd hi) {
-    op_index(w, LOCAL_GET, 0);
-    i64(w, lo);
-    byte(w, I64_GEU);
-    op_index(w, LOCAL_GET, 0);
-    region_end(w, hi);
-    byte(w, I64_LTU);
-    byte(w, I32_AND);
-    op_index(w, LOCAL_GET, 1);
-    region_end(w, hi);
-    op_index(w, LOCAL_GET, 0);
-    byte(w, I64_SUB);
-    byte(w, I64_LEU);
-    byte(w, I32_AND);
+void wasm_region_contains(Writer *w, Region r) {
+    op_index(w, LOCAL_GET, 0); region_bound(w, r.lo); byte(w, I64_GEU);
+    op_index(w, LOCAL_GET, 0); region_bound(w, r.hi); byte(w, I64_LTU); byte(w, I32_AND);
+    op_index(w, LOCAL_GET, 1); region_bound(w, r.hi); op_index(w, LOCAL_GET, 0);
+    byte(w, I64_SUB); byte(w, I64_LEU); byte(w, I32_AND);
 }
-static void range(Writer *w, uint64_t lo, RegionEnd hi, uint32_t physical, unsigned flags) {
-    wasm_region_contains(w, lo, hi);
-    op_index(w, LOCAL_GET, 2);
-    i32(w, flags);
-    byte(w, I32_AND);
-    op_index(w, LOCAL_GET, 2);
-    byte(w, I32_EQ);
-    byte(w, I32_AND);
+static void range(Writer *w, Region r) {
+    wasm_region_contains(w, r);
+    op_index(w, LOCAL_GET, 2); i32(w, r.flags); byte(w, I32_AND);
+    op_index(w, LOCAL_GET, 2); byte(w, I32_EQ); byte(w, I32_AND);
     begin_if(w);
-    op_index(w, LOCAL_GET, 0);
-    i64(w, lo);
-    byte(w, I64_SUB);
-    byte(w, I32_WRAP);
-    if (physical) {
-        i32(w, physical);
-        byte(w, I32_ADD);
-    }
-    byte(w, RETURN);
+    op_index(w, LOCAL_GET, 0); i64(w, r.origin); byte(w, I64_SUB); byte(w, I32_WRAP);
+    if (r.physical) { i32(w, r.physical); byte(w, I32_ADD); }
+    byte(w, RETURN); byte(w, END);
+}
+static Region fixed_region(uint64_t va, uint64_t end, uint32_t offset, unsigned flags) {
+    return (Region){.lo={.constant=va}, .hi={.constant=end}, .origin=va, .physical=offset, .flags=flags};
+}
+static void heap_regions(Writer *w, const Elf *e, RegionEmitter leaf, unsigned heap) {
+    Region r=fixed_region(heap_base(e), 0, heap_offset(e), 6);
+    /* Both empty guard endpoints equal the heap base. One comparison selects
+       a contiguous span; REP cannot jump across a guard in either direction. */
+    op_index(w, LOCAL_GET, 0); op_index(w, GET, heap + GUARD_HI); byte(w, I64_LTU);
+    begin_if(w);
+    r.hi.global=heap+GUARD_LO;
+    leaf(w, r);
+    byte(w, ELSE);
+    r.lo=(Bound){.global=heap+GUARD_HI}; r.hi.global=heap+HEAP_MAPPED;
+    leaf(w, r);
     byte(w, END);
 }
-static void segment_tree(Writer *w, const Elf *e, unsigned first, unsigned end, RegionEmitter leaf, unsigned heap_end) {
+static void segment_tree(Writer *w, const Elf *e, unsigned first, unsigned end, RegionEmitter leaf, unsigned heap) {
     if (end - first == 1) {
-        if (first == e->count) {
-            leaf(w, heap_base(e), (RegionEnd){.global=heap_end}, heap_offset(e), 6);
-            return;
-        }
+        if (first == e->count) { heap_regions(w, e, leaf, heap); return; }
         const Segment *s = &e->load[first];
-        leaf(w, s->va, (RegionEnd){.constant=s->va + s->memsz}, s->va - e->base, s->flags);
+        leaf(w, fixed_region(s->va, s->va+s->memsz, s->va-e->base, s->flags));
         return;
     }
     unsigned mid = first + (end - first) / 2;
@@ -81,19 +74,19 @@ static void segment_tree(Writer *w, const Elf *e, unsigned first, unsigned end, 
     i64(w, mid == e->count ? heap_base(e) : e->load[mid].va);
     byte(w, I64_LTU);
     begin_if(w);
-    segment_tree(w, e, first, mid, leaf, heap_end);
+    segment_tree(w, e, first, mid, leaf, heap);
     byte(w, ELSE);
-    segment_tree(w, e, mid, end, leaf, heap_end);
+    segment_tree(w, e, mid, end, leaf, heap);
     byte(w, END);
 }
-void wasm_visit_regions(Writer *w, const Elf *e, RegionEmitter leaf, unsigned heap_end) {
-    leaf(w, STACK_VA, (RegionEnd){.constant=STACK_VA + STACK_BYTES}, stack_offset(e), 6);
-    segment_tree(w, e, 0, e->count + !!heap_end, leaf, heap_end);
+void wasm_visit_regions(Writer *w, const Elf *e, RegionEmitter leaf, unsigned heap) {
+    leaf(w, fixed_region(STACK_VA, STACK_VA + STACK_BYTES, stack_offset(e), 6));
+    segment_tree(w, e, 0, e->count + !!heap, leaf, heap);
 }
-void wasm_offset_body(Writer *w, const Elf *e, unsigned heap_end) {
+void wasm_offset_body(Writer *w, const Elf *e, unsigned heap) {
     uint32_t body = begin(w);
     uleb(w, 0);
-    wasm_visit_regions(w, e, range, heap_end);
+    wasm_visit_regions(w, e, range, heap);
     i32(w, UINT32_MAX);
     byte(w, END);
     close_size(w, body);

@@ -19,7 +19,7 @@ full Linux ABI, a general x86 CPU, or a kernel boot witness.
    [stos.c](stos.c) string stores.
 4. [process.c](process.c) constructs the initial stack and checks process memory.
    [syscall.c](syscall.c) emits one process service shared by its syscall sites;
-   [heap.c](heap.c) maintains the private program break.
+   [heap.c](heap.c) maintains the private program break; [mapping.c](mapping.c) admits a fixed guard inside it.
    [fragment.c](fragment.c) emits selected new code; [image.mjs](image.mjs)
    connects Wasm functions and their original process state, not x86 semantics.
 
@@ -100,7 +100,13 @@ old break on refusal, not the libc wrapper's status. This profile starts at
 the next 4 KiB boundary at or above the image end; Linux may choose a different
 base under ASLR. At most 16 MiB may grow, never through the stack or the end of
 user space. One heap is private to one process, readable/writable and never
-executable. There is no mmap, overcommit, or shared address-space contract.
+executable. There is no overcommit or shared address-space contract.
+
+The only mmap admitted here replaces pages already in this heap: an aligned
+fixed private anonymous PROT_NONE guard with offset zero. Touching or
+overlapping guards coalesce. A disjoint second guard or a nonheap replacement
+is refused without changes. Shrinking brk clips the guard; only removed pages
+reappear zeroed on regrowth. This is not a general mmap implementation.
 
 The break is byte-exact; data access sees whole 4 KiB pages. Shrinking within
 a page preserves its bytes. Removing whole pages revokes access immediately;

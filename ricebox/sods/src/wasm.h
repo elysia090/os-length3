@@ -154,29 +154,32 @@ void wasm_ret(Writer *, unsigned pop_bytes, unsigned return_to);
 void wasm_indirect_call(Writer *, const Elf *, const Insn *, uint64_t next, unsigned target_fn);
 void wasm_returns_body(Writer *, const Node *, uint16_t returns, int indirect, unsigned cold_pc);
 
-void wasm_offset_body(Writer *, const Elf *, unsigned heap_end);
+void wasm_offset_body(Writer *, const Elf *, unsigned heap);
 void wasm_strings_body(Writer *, const Elf *);
 void wasm_start_body(Writer *, const Elf *, unsigned entry);
 void wasm_syscall_site(Writer *, uint64_t next, unsigned service);
 void wasm_syscall_body(Writer *, const Elf *, unsigned clear_tid_global, unsigned logical_break);
-void wasm_brk(Writer *, const Elf *, unsigned logical_break);
+enum { HEAP_BREAK, HEAP_MAPPED, HEAP_HIGH, GUARD_LO, GUARD_HI, HEAP_GLOBALS };
+void wasm_brk(Writer *, const Elf *, unsigned heap);
+void wasm_guard_map(Writer *, const Elf *, unsigned heap);
 void wasm_condition(Writer *, unsigned cc);
 void wasm_integer(Writer *, const Elf *, const Insn *, uint64_t next_pc);
 void wasm_effective_address(Writer *, const Insn *, uint64_t next_pc);
 int wasm_operand_offset(Writer *, const Elf *, const Insn *, uint64_t next_pc,
                    unsigned access_bytes, unsigned permission);
 void wasm_xmm(Writer *, const Elf *, const Insn *, uint64_t next_pc, unsigned xmm_mask);
-/* Static regions have one constant end; the heap has a per-instance end. */
-typedef struct { uint64_t constant; unsigned global; } RegionEnd;
-static inline void region_end(Writer *w, RegionEnd hi) {
-    if (hi.global) op_index(w, GET, hi.global);
-    else i64(w, hi.constant);
+/* A region may be bounded by instance globals. Its backing origin never
+   changes when a guard divides the same linear memory into two spans. */
+typedef struct { uint64_t constant; unsigned global; } Bound;
+typedef struct { Bound lo, hi; uint64_t origin; uint32_t physical, flags; } Region;
+static inline void region_bound(Writer *w, Bound b) {
+    if (b.global) op_index(w, GET, b.global); else i64(w, b.constant);
 }
-typedef void (*RegionEmitter)(Writer *, uint64_t lo, RegionEnd hi, uint32_t physical, unsigned flags);
-void wasm_region_contains(Writer *, uint64_t lo, RegionEnd hi);
-void wasm_visit_regions(Writer *, const Elf *, RegionEmitter, unsigned heap_end);
+typedef void (*RegionEmitter)(Writer *, Region);
+void wasm_region_contains(Writer *, Region);
+void wasm_visit_regions(Writer *, const Elf *, RegionEmitter, unsigned heap);
 void wasm_stos(Writer *, const Insn *, unsigned repeat_to);
-void wasm_store_span_body(Writer *, const Elf *, unsigned heap_end);
+void wasm_store_span_body(Writer *, const Elf *, unsigned heap);
 void wasm_repeat_body(Writer *, unsigned span_fn);
 
 #endif
