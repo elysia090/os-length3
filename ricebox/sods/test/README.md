@@ -17,6 +17,10 @@ files, 68 scripts, and 10 other files; aliases are not counted twice. All
 the same index's paths and sizes, not every payload digest. Both witness
 ELFs are separately authenticated byte-for-byte from their compressed packs.
 
+Descriptor tests use Python 3's standard library to launch their native ELF
+with three real, one-way pipes and a 64-slot limit. Node's default stdio
+sockets have different access modes. Python is not used by the guest.
+
 The short Linux x86-64 suite also uses util-linux `prlimit`. It gives only
 the test process tree a one-byte core limit when the inherited hard limit
 allows it. Expected native signals still reach the assertions, without

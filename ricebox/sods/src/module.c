@@ -300,7 +300,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     if (wide) wasm_wide_quotient(w);
     close_size(w, s);
     s = section(w, 11);
-    uleb(w, e->count + (has_syscall ? wasm_uts_segments() : 0));
+    uleb(w, e->count + (has_syscall ? 1 + wasm_uts_segments() : 0));
     for (unsigned j = 0; j < e->count; ++j) {
         const Segment *m = &e->load[j];
         uleb(w, 0);
@@ -310,7 +310,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
         for (unsigned k = 0; k < m->filesz; ++k)
             byte(w, e->file[m->offset + k]);
     }
-    if (has_syscall) wasm_uts_data(w, e);
+    if (has_syscall) { wasm_uts_data(w, e); wasm_fd_data(w, e); }
     close_size(w, s);
     return w->failed ? 0 : w->at;
 }

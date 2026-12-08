@@ -53,22 +53,15 @@ static void checked_offset(Writer *w, unsigned address, unsigned count_reg,
     wasm_syscall_result(w, -14); /* EFAULT before this fixed-span operation. */
     byte(w, END);
 }
-static void write_service(Writer *w) {
-    low32_is(w, RDI, 1);
-    low32_is(w, RDI, 2);
-    byte(w, OR32);
-    byte(w, EQZ32);
-    begin_if(w);
-    wasm_syscall_result(w, -9); /* EBADF */
-    byte(w, END);
+static void write_service(Writer *w, const Elf *e) {
+    wasm_fd_output(w,e);
     op_index(w, GET, RDX);
     byte(w, I64_EQZ);
     begin_if(w);
     wasm_syscall_result(w, 0);
     byte(w, END);
     checked_offset(w, RSI, RDX, 0, 4);
-    op_index(w, GET, RDI);
-    byte(w, I32_WRAP);
+    op_index(w, LOCAL_GET, 1); /* Bound stream, not the movable guest descriptor. */
     op_index(w, LOCAL_GET, 0);
     op_index(w, GET, RDX);
     byte(w, I32_WRAP);
@@ -109,9 +102,9 @@ static void arch_prctl(Writer *w) {
 /* One bounds-checked Wasm table dispatch per syscall, no repeated scan of
    the service list in guest execution. Holes and numbers beyond the table
    both select an explicit unsupported trap. The two aliases share bodies. */
-enum Service { WRITE, EXIT, ARCH, ID, PARENT, SET_TID, PRCTL, BREAK, MMAP, SIGMASK, SIGACTION, UTS, CWD, UNSUPPORTED };
+enum Service { WRITE, EXIT, ARCH, ID, PARENT, SET_TID, PRCTL, BREAK, MMAP, SIGMASK, SIGACTION, UTS, CWD, FCNTL, DUP2, CLOSE, UNSUPPORTED };
 static const struct { uint8_t nr, service; } services[] = {
-    {1, WRITE}, {9, MMAP}, {12, BREAK}, {13, SIGACTION}, {14, SIGMASK}, {39, ID}, {60, EXIT}, {63, UTS}, {79, CWD}, {110, PARENT}, {157, PRCTL}, {158, ARCH},
+    {1, WRITE}, {3, CLOSE}, {9, MMAP}, {12, BREAK}, {13, SIGACTION}, {14, SIGMASK}, {33, DUP2}, {39, ID}, {60, EXIT}, {63, UTS}, {72, FCNTL}, {79, CWD}, {110, PARENT}, {157, PRCTL}, {158, ARCH},
     {186, ID}, {218, SET_TID}, {231, EXIT}
 };
 static void select_service(Writer *w) {
@@ -139,7 +132,7 @@ void wasm_syscall_body(Writer *w, const Elf *e, unsigned clear_tid, unsigned log
     uleb(w, 1); byte(w, W_I64); /* proposed mask */
     select_service(w);
     byte(w, END); /* WRITE */
-    write_service(w);
+    write_service(w,e);
     byte(w, END); /* EXIT or EXIT_GROUP */
     /* The sole task never shares an mm: no user-memory clear or futex wake.
        Its own registration ceases to exist at retirement. */
@@ -182,6 +175,12 @@ void wasm_syscall_body(Writer *w, const Elf *e, unsigned clear_tid, unsigned log
     begin_if(w); wasm_syscall_result(w,-34); byte(w,END); /* ERANGE before touching buf */
     wasm_user_short_out(w,RDI,'/'); /* little-endian '/' followed by NUL */
     wasm_syscall_result(w,2); /* byte count including NUL, not a libc pointer */
+    byte(w, END); /* private guest descriptor operations */
+    wasm_fcntl(w,e);
+    byte(w, END);
+    wasm_dup2(w,e);
+    byte(w, END);
+    wasm_close(w,e);
     byte(w, END); /* UNSUPPORTED */
     byte(w, 0);
     byte(w, END);

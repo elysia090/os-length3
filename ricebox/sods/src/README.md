@@ -163,8 +163,17 @@ This contract covers immutable executable mappings, not self-modifying code.
 
 ## Process services and limits
 
-- `write` to fd 1 or 2 accepts a single readable guest mapping (including the
-  stack). The callback borrows bytes synchronously; copy them to retain them.
+- [Guest descriptors](descriptors.c) initially bind 0 to a read-only input stream
+  and 1/2 to write-only stdout/stderr. The three stream descriptions have
+  immutable access modes; `F_GETFL` reads that mode, not a host descriptor.
+  Each process has 64 slots, with per-slot close-on-exec bits. It supports
+  `F_GETFD/SETFD`, `F_DUPFD[_CLOEXEC]`, `dup2` and `close`. Allocation uses
+  one free-bitmap selection, without a slot scan. Replacing a slot does not
+  change its saved aliases. No input transport, file opens, exec, `F_SETFL`,
+  or other fcntl operations are simulated.
+- `write` accepts a single readable guest mapping (including the stack).
+  The callback receives the bound output channel (1 or 2), not the guest's
+  temporary descriptor. It borrows bytes synchronously; copy them to retain them.
   `exit` and `exit_group` end this one process and return its status.
 - [arch_prctl](https://man7.org/linux/man-pages/man2/arch_prctl.2.html) supports
   SET_FS/GET_FS. Fresh FS base is zero; SET accepts even an unmapped base below
