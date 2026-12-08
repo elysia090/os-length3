@@ -43,12 +43,14 @@ static inline uint32_t stack_top(const Elf *e) { return stack_offset(e) + STACK_
 #define NO_SEGMENT UINT8_MAX
 enum { NO_REG = 16, NEXT_PC };
 enum { MEM_OPERAND = 16, IMM_OPERAND }; /* ALU operands 0..15 are general registers. */
+enum { HIGH8_OPERAND = 24 }; /* AH,CH,DH,BH name bits 15:8 of registers 0..3. */
 
 enum Operation {
     ILLEGAL,
     MOV_IMM,
     MOV_REG,
     MOVSXD,
+    MOVZX,
     LEA,
     LOAD,
     STORE,

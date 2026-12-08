@@ -58,6 +58,12 @@ static unsigned rm_operand(Cursor *c, Insn *x, unsigned rex, unsigned m) {
     return MEM_OPERAND;
 }
 
+static unsigned byte_operand(unsigned operand, unsigned rex) {
+    /* Any REX prefix (even 40) changes AH..BH to SPL..DIL. Addressing
+       registers use normal 64-bit numbering, independent of data width. */
+    return !rex && operand >= 4 && operand < 8 ? HIGH8_OPERAND + operand - 4 : operand;
+}
+
 Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
     Cursor c = {p, n < 15 ? n : 15, 0, 1};
     Insn x = {0};
@@ -98,11 +104,12 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
         x.value = take(&c, x.bits / 8);
     } else if (op == 0x98) {
         x.op = EXTEND_ACC; /* CWDE or REX.W CDQE */
-    } else if ((op < 0x40 && (op & 7) == 5) || op == 0xa9) {
-        x.op = op == 0xa9 ? ALU_TEST : alu_kind(op >> 3);
+    } else if ((op < 0x40 && (op & 7) == 5) || op == 0xa9 || op == 0x3c || op == 0xa8) {
+        if (op == 0x3c || op == 0xa8) x.bits = 8;
+        x.op = op == 0xa9 || op == 0xa8 ? ALU_TEST : alu_kind(op >> 3);
         x.dst = 0;
         x.src = IMM_OPERAND;
-        x.mem.imm = (int32_t)take(&c, 4);
+        x.mem.imm = (int32_t)take(&c, x.bits == 8 ? 1 : 4);
     } else if (op == 0x90 && !(rex & 1)) {
         x.op = NOP;
     } else if (op == 0x0f || op == 0xe8 || op == 0xe9 || op == 0xeb || (op & 0xf0) == 0x70) {
@@ -111,7 +118,14 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
             unsigned second = take(&c, 1);
             if (second == 5)
                 x.op = SYSCALL;
-            else if (second == 0x1f) {
+            else if (second == 0xb6 || second == 0xb7) {
+                unsigned m = take(&c, 1);
+                x.op = MOVZX;
+                x.bits = second == 0xb6 ? 8 : 16; /* Both r32 and r64 get the same zero extension. */
+                x.dst = ((m >> 3) & 7) | ((rex & 4) << 1);
+                x.src = rm_operand(&c, &x, rex, m);
+                if (x.bits == 8) x.src = byte_operand(x.src, rex);
+            } else if (second == 0x1f) {
                 unsigned m = take(&c, 1);
                 if (!(m & 0x38)) {
                     x.op = NOP;
@@ -159,11 +173,23 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
                 x.op = MOV_IMM;
                 x.value = signed_field(word, 4);
             }
-        } else if ((op < 0x40 && ((op & 7) == 1 || (op & 7) == 3)) || op == 0x85) {
-            x.op = op == 0x85 ? ALU_TEST : alu_kind(op >> 3);
+        } else if ((op < 0x40 && ((op & 7) == 1 || (op & 7) == 3)) || op == 0x85 ||
+                   op == 0x84 || op == 0x38 || op == 0x3a) {
+            x.op = op == 0x85 || op == 0x84 ? ALU_TEST : alu_kind(op >> 3);
             unsigned rm = rm_operand(&c, &x, rex, m);
+            if (!(op & 1)) {
+                x.bits = 8;
+                r = byte_operand(r, rex);
+                rm = byte_operand(rm, rex);
+            }
             x.dst = op & 2 ? r : rm;
             x.src = op & 2 ? rm : r;
+        } else if ((op == 0x80 && ext == 7) || (op == 0xf6 && ext == 0)) {
+            x.op = op == 0x80 ? ALU_CMP : ALU_TEST;
+            x.bits = 8;
+            x.dst = byte_operand(rm_operand(&c, &x, rex, m), rex);
+            x.src = IMM_OPERAND;
+            x.mem.imm = (int32_t)take(&c, 1);
         } else if (op == 0x81 || op == 0x83 || (op == 0xf7 && ext == 0)) {
             x.op = op == 0xf7 ? ALU_TEST : alu_kind(ext);
             x.dst = rm_operand(&c, &x, rex, m);

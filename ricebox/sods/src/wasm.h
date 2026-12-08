@@ -102,7 +102,17 @@ static inline void narrow(Writer *w, unsigned width) {
     if (width == 32) {
         byte(w, I32_WRAP);
         byte(w, I64_FROM_BOOL);
+    } else if (width == 8 || width == 16) {
+        i64(w, width == 8 ? 255 : 65535);
+        byte(w, I64_AND);
     }
+}
+/* Unsigned load or low-width store with exactly 1,2,4,8 bytes. */
+static inline void wasm_scalar_mem(Writer *w, unsigned log_bytes, int store) {
+    const uint8_t load_op[] = {0x31, 0x33, 0x35, 0x29}, store_op[] = {0x3c, 0x3d, 0x3e, 0x37};
+    byte(w, store ? store_op[log_bytes] : load_op[log_bytes]);
+    uleb(w, log_bytes);
+    uleb(w, 0);
 }
 static inline void bool_bit(Writer *w, unsigned bit) {
     byte(w, I64_FROM_BOOL);

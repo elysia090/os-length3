@@ -74,9 +74,17 @@ static int checked_offset(Writer *w, const Elf *e, const Insn *x, uint64_t next_
 }
 
 static void scalar_access(Writer *w, unsigned bits, int store) {
-    byte(w, store ? (bits == 64 ? 0x37 : 0x3e) : (bits == 64 ? 0x29 : 0x35));
-    uleb(w, bits == 64 ? 3 : 2);
-    uleb(w, 0);
+    wasm_scalar_mem(w, bits == 64 ? 3 : bits == 32 ? 2 : bits == 16 ? 1 : 0, store);
+}
+
+static void read_register(Writer *w, unsigned reg, unsigned bits) {
+    if (reg >= HIGH8_OPERAND) {
+        op_index(w, GET, reg - HIGH8_OPERAND);
+        i64(w, 8);
+        byte(w, 0x88); /* i64.shr_u */
+    } else
+        op_index(w, GET, reg);
+    narrow(w, bits);
 }
 
 static void memory_operand(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
@@ -110,8 +118,7 @@ static void arithmetic(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc)
             op_index(w, 0x22, 3); /* local.tee: reused at the write. */
         scalar_access(w, x->bits, 0);
     } else {
-        op_index(w, GET, x->dst);
-        narrow(w, x->bits);
+        read_register(w, x->dst, x->bits);
     }
     op_index(w, LOCAL_SET, 0);
     if (x->src == IMM_OPERAND) {
@@ -121,8 +128,7 @@ static void arithmetic(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc)
             return;
         scalar_access(w, x->bits, 0);
     } else {
-        op_index(w, GET, x->src);
-        narrow(w, x->bits);
+        read_register(w, x->src, x->bits);
     }
     op_index(w, LOCAL_SET, 1);
     op_index(w, LOCAL_GET, 0);
@@ -241,6 +247,15 @@ void wasm_integer(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
             byte(w, x->bits == 64 ? 0xac : I64_FROM_BOOL); /* i64.extend_i32_s/u */
         }
         op_index(w, SET, x->dst);
+        break;
+    case MOVZX:
+        if (x->src == MEM_OPERAND) {
+            if (!checked_offset(w, e, x, next_pc, x->bits / 8, 4))
+                break;
+            scalar_access(w, x->bits, 0);
+        } else
+            read_register(w, x->src, x->bits);
+        op_index(w, SET, x->dst); /* One complete GPR; no flags are touched. */
         break;
     default:
         arithmetic(w, e, x, next_pc);

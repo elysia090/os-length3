@@ -13,12 +13,6 @@ static void direction(Writer *w) {
     byte(w, I64_AND);
     byte(w, I32_WRAP); /* select accepts any nonzero i32 for DF=1. */
 }
-static void store(Writer *w, unsigned shift) {
-    const uint8_t op[] = {0x3c, 0x3d, 0x3e, 0x37}; /* i64.store{8,16,32,64} */
-    byte(w, op[shift]);
-    uleb(w, shift);
-    uleb(w, 0);
-}
 void wasm_stos(Writer *w, const Insn *x, unsigned repeat_to) {
     unsigned shift = x->bits == 64 ? 3 : x->bits == 32 ? 2 : x->bits == 16 ? 1 : 0;
     uint64_t width = UINT64_C(1) << shift;
@@ -32,7 +26,7 @@ void wasm_stos(Writer *w, const Insn *x, unsigned repeat_to) {
     i32(w, 2); /* Only a write permission is needed. */
     op_index(w, 0x10, ADDRESS);
     op_index(w, GET, RAX);
-    store(w, shift); /* Invalid OFFSET traps; no guest register has changed. */
+    wasm_scalar_mem(w, shift, 1); /* Invalid OFFSET traps before a guest register changes. */
     op_index(w, GET, RDI);
     i64(w, -width);
     i64(w, width);
@@ -113,7 +107,7 @@ static void store_words(Writer *w, unsigned shift) {
     byte(w, 0x40);
     op_index(w, LOCAL_GET, CURSOR);
     op_index(w, GET, RAX);
-    store(w, shift);
+    wasm_scalar_mem(w, shift, 1);
     op_index(w, LOCAL_GET, CURSOR);
     i32(w, 1u << shift);
     byte(w, I32_ADD);
