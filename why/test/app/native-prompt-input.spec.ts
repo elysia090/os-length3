@@ -42,6 +42,7 @@ interface Fixture {
   releaseClose?: () => void;
   stop?: Promise<string>;
   outcome?: string;
+  answer?: Awaited<ReturnType<Session['run']>>;
   emit(kind: 'output' | 'exit', text: string, code?: number, why?: string, owner?: number): void;
   report(): {ended: boolean; running: boolean; gone: number; unregistered: boolean; text: string};
 }
@@ -51,9 +52,9 @@ declare global { interface Window {
   runFixedTestCommand?: (line: string) => Promise<{stdout: string; code: number}>;
 } }
 
-async function launch(page: import('@playwright/test').Page, holdOpen = false) {
+async function launch(page: import('@playwright/test').Page, holdOpen = false, firstPrompt: 'automatic' | 'manual' | 'bare' = 'automatic') {
   await page.goto(origin + '/native-input-fixture');
-  await page.evaluate(async (holdOpen) => {
+  await page.evaluate(async ({holdOpen, firstPrompt}) => {
     const callbacks = new Map<number, (m: unknown) => void>();
     const commands: string[] = [], inputs: string[] = [];
     let serial = 0, listener = 0, gone = 0, unregistered = false;
@@ -71,7 +72,7 @@ async function launch(page: import('@playwright/test').Page, holdOpen = false) {
         if (name === 'plugin:event|listen') return listener = args.handler!;
         if (name === 'plugin:event|unlisten') return;
         if (name === 'root_native') return {native: true, why: null};
-        if (name === 'root_status') return {current: {name: 'fixture'}};
+        if (name === 'root_status') return {current: {name: 'fixture', distro: firstPrompt === 'bare' ? 'debian' : null}};
         if (name === 'prompt_held') return null;
         if (name === 'prompt_open') {
           id++;
@@ -79,7 +80,7 @@ async function launch(page: import('@playwright/test').Page, holdOpen = false) {
             say('first owner before handoff\n');
             say(first);
             await new Promise<void>(resolve => { f.releaseOpen = resolve; });
-          } else requestAnimationFrame(() => say(first));
+          } else if (firstPrompt === 'automatic') requestAnimationFrame(() => say(first));
           return id;
         }
         if (name === 'prompt_input') {
@@ -93,7 +94,7 @@ async function launch(page: import('@playwright/test').Page, holdOpen = false) {
             const {stdout, code} = await window.runFixedTestCommand(args.text!);
             say(stdout);
             emit('exit', '', code);
-          } else if (!error) requestAnimationFrame(() => say('done\n'+first));
+          } else if (!error && firstPrompt === 'automatic') requestAnimationFrame(() => say('done\n'+first));
           return;
         }
         if (name === 'prompt_interrupt') return;
@@ -123,10 +124,56 @@ async function launch(page: import('@playwright/test').Page, holdOpen = false) {
     session.element.addEventListener('term-gone', () => gone++);
     document.body.append(session.element, prompts());
     session.begin();
-  }, holdOpen);
+  }, {holdOpen, firstPrompt});
   if (holdOpen) await expect.poll(() => page.evaluate(() => !!window.nativeFixture.releaseOpen)).toBe(true);
-  else await expect.poll(() => page.evaluate(() => window.nativeFixture.session.promptLine)).toBe('fixture> ');
+  else if (firstPrompt === 'automatic') await expect.poll(() => page.evaluate(() => window.nativeFixture.session.promptLine)).toBe('fixture> ');
+  else await expect.poll(() => page.evaluate(() => window.nativeFixture.session.running)).toBe(true);
 }
+
+for (const framed of [false, true]) test(`${framed ? 'framed' : 'legacy'}: startup output is not an Agent command result`, async ({page}) => {
+  await page.clock.install();
+  await launch(page, false, 'manual');
+  const nonce = randomUUID(), command = `printf 'actual:%s\\n' '${nonce}'; false`;
+  const snapshot = () => page.evaluate(() => {
+    const {inputs, answer} = window.nativeFixture;
+    return {inputs, answer: answer ?? null};
+  });
+  await page.evaluate(command => {
+    const f = window.nativeFixture;
+    f.emit('output', 'preparing environment\n');
+    void f.session.run(command).then(answer => { f.answer = answer; });
+  }, command);
+  await page.clock.fastForward(3500);
+  await page.evaluate(() => {
+    const f = window.nativeFixture;
+    f.emit('output', 'preparation finished\n\x1b]133;D;0\x07');
+  });
+  expect(await snapshot()).toEqual({inputs: [], answer: null});
+
+  await page.evaluate(framed => {
+    window.nativeFixture.emit('output', framed ? '\x1b]133;A\x07fixture> \x1b]133;B\x07' : 'fixture $ ');
+  }, framed);
+  await expect.poll(snapshot).toEqual({inputs: [command+'\n'], answer: null});
+  const {inputs} = await snapshot();
+  const bash = spawnSync('bash', ['--noprofile', '--norc'], {input: inputs[0], encoding: 'utf8'});
+  expect([bash.stdout, bash.status]).toEqual([`actual:${nonce}\n`, 1]);
+  await page.evaluate(({stdout, code}) => {
+    window.nativeFixture.emit('output', stdout + '\x1b]133;D;' + code + '\x07');
+  }, {stdout: bash.stdout, code: bash.status});
+  expect((await snapshot()).answer).toEqual({output: bash.stdout, status: 1});
+});
+
+test('a native distro with no shell signals can still run an Agent command', async ({page}) => {
+  await launch(page, false, 'bare');
+  await page.evaluate(() => {
+    const f = window.nativeFixture;
+    void f.session.run('fixture command').then(answer => { f.answer = answer; });
+    f.emit('output', 'fixture $ ');
+  });
+  await expect.poll(() => page.evaluate(() => window.nativeFixture.inputs)).toEqual(['fixture command\n']);
+  await page.evaluate(() => window.nativeFixture.emit('exit', '', 0));
+  expect(await page.evaluate(() => window.nativeFixture.answer?.status)).toBeNull();
+});
 
 test('a refusal is visible without killing a live Prompt or mistaking a partial command for a prompt', async ({page}) => {
   await launch(page);

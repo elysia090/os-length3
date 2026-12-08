@@ -210,6 +210,7 @@ export class Session implements Prompt {
   private startingSaid = 0;
   private readonly controls = new TerminalControls();
   private shellSignals = false;
+  private expectsShellSignals = false;
   private framedPrompt = false;
   private legacyPrompt: string | null = null;
   private readyLine: string | null = null;
@@ -452,7 +453,11 @@ export class Session implements Prompt {
   }
 
   private canStartCommand(): boolean {
-    return this.running && !this.commandPending && (this.shellSignals ? this.readyLine !== null : this.first.waited);
+    // Native Ricebox mixes setup output into the stream before Bash starts. The
+    // display's startup fallback is not a command boundary; even the first D
+    // belongs to the first prompt, not to a command sent before it.
+    return this.running && !this.commandPending &&
+      (this.expectsShellSignals || this.shellSignals ? this.readyLine !== null : this.first.waited);
   }
 
   /** Type `text` into the shell, one line per line, starting it if it was not yet. False once it has ended. */
@@ -683,6 +688,9 @@ export class Session implements Prompt {
     const root = await rootStatus();
     if (!root?.current) return false;
     if (this.ended) return true;
+    // Ricebox's shell announces its prompt. Other distributions may use
+    // unframed sh, and retain the existing interactive fallback.
+    this.expectsShellSignals = !root.current.distro;
     const open = this.openRoot();
     this.nativeOpening = open;
     try { await open; } finally { if (this.nativeOpening === open) this.nativeOpening = null; }
