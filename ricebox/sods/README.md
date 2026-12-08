@@ -8,8 +8,9 @@ different contract: a real Linux kernel owns its system calls, processes and
 filesystem. A user-mode system call adapter is not a way to boot a kernel.
 
 - `src/` goes from ELF admission (`elf.c`), through instruction decoding and
-  graph construction (`x86.c`, `translate.c`, `starts.c`), to Wasm emission
-  (`module.c`, `wasm.h`). Guest stack operations and CALL/RET share
+  graph construction (`x86.c`, `translate.c`, `starts.c`), to integer
+  and flag semantics (`integer.c`) and Wasm module assembly (`module.c`,
+  `wasm.h`). Guest stack operations and CALL/RET share
   `calls.c`. The initial process stack, memory checks and syscall
   boundary belong to `process.c`, not to a browser or host kernel.
 - [`test/`](test/README.md) holds independent guest inputs, including the exact
@@ -29,7 +30,9 @@ It lowers register moves, scalar integer arithmetic and TEST, sign extension
 of the accumulator (CWDE/CDQE), alignment NOPs, direct branches (all
 16 condition codes, with either short or near displacement), and
 32/64-bit MOV and LEA with ModRM/SIB addressing. MOV may store a register
-or its sign-extended immediate; both check the entire destination span. Direct CALL pushes the
+or an immediate. Integer ADD, OR, AND, SUB, XOR, CMP, TEST, INC and DEC
+accept 32/64-bit memory operands. A modifying operand checks the entire span
+for read and write once; comparisons and tests only require a read. Direct CALL pushes the
 real return address on the guest stack; PUSH/POP of 64-bit registers and
 signed-immediate PUSH use the same memory. RET (including its optional
 unsigned 16-bit stack adjustment) reads the real stack word, not a shadow

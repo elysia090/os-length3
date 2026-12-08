@@ -133,5 +133,7 @@ void wasm_offset_body(Writer *, const Elf *);
 void wasm_strings_body(Writer *, const Elf *);
 void wasm_start_body(Writer *, const Elf *, unsigned entry);
 void wasm_syscall(Writer *, uint64_t next);
+void wasm_condition(Writer *, unsigned cc);
+void wasm_integer(Writer *, const Elf *, const Insn *, uint64_t next_pc);
 
 #endif

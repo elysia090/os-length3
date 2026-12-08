@@ -44,6 +44,20 @@ static void address(Cursor *c, Insn *x, unsigned rex, unsigned mod, unsigned rm)
         x->mem.disp = (int32_t)signed_field(take(c, width), width);
 }
 
+/* Opcode families and group-1 ModRM extensions use the same three bits.
+   ADC/SBB need carry as an input and are not decoded as ordinary ADD/SUB. */
+static unsigned alu_kind(unsigned group) {
+    static const uint8_t op[8] = {ALU_ADD, ALU_OR, ILLEGAL, ILLEGAL, ALU_AND, ALU_SUB, ALU_XOR, ALU_CMP};
+    return op[group];
+}
+
+static unsigned rm_operand(Cursor *c, Insn *x, unsigned rex, unsigned m) {
+    if ((m >> 6) == 3)
+        return (m & 7) | ((rex & 1) << 3);
+    address(c, x, rex, m >> 6, m & 7);
+    return MEM_OPERAND;
+}
+
 Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
     Cursor c = {p, n < 15 ? n : 15, 0, 1};
     Insn x = {0};
@@ -76,11 +90,11 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
         x.value = take(&c, x.bits / 8);
     } else if (op == 0x98) {
         x.op = EXTEND_ACC; /* CWDE or REX.W CDQE */
-    } else if (op == 0x05 || op == 0x25 || op == 0x2d || op == 0x3d || op == 0xa9) {
-        x.op = op == 0x05 ? ADD_IMM : op == 0x25 ? AND_IMM : op == 0x2d ? SUB_IMM :
-               op == 0xa9 ? TEST_IMM : CMP_IMM;
+    } else if ((op < 0x40 && (op & 7) == 5) || op == 0xa9) {
+        x.op = op == 0xa9 ? ALU_TEST : alu_kind(op >> 3);
         x.dst = 0;
-        x.value = signed_field(take(&c, 4), 4);
+        x.src = IMM_OPERAND;
+        x.mem.imm = (int32_t)take(&c, 4);
     } else if (op == 0x90 && !(rex & 1)) {
         x.op = NOP;
     } else if (op == 0x0f || op == 0xe8 || op == 0xe9 || op == 0xeb || (op & 0xf0) == 0x70) {
@@ -112,49 +126,43 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
         }
     } else {
         unsigned m = take(&c, 1), mod = m >> 6, ext = (m >> 3) & 7;
-        unsigned r = ext | ((rex & 4) << 1), rm = (m & 7) | ((rex & 1) << 3);
-        x.dst = rm;
-        x.src = r;
-        if (mod != 3 && (op == 0x8d || op == 0x8b || op == 0x89)) {
-            x.op = op == 0x8d ? LEA : op == 0x8b ? LOAD : STORE;
-            x.dst = r;
-            x.src = r;
-            address(&c, &x, rex, mod, m & 7);
-        } else if (mod != 3 && op == 0xc7 && ext == 0) {
-            x.op = STORE_IMM;
-            address(&c, &x, rex, mod, m & 7);
-            x.mem.imm = (int32_t)take(&c, 4);
-        } else if (mod == 3) {
-            if (op == 0x89 || op == 0x8b)
+        unsigned r = ext | ((rex & 4) << 1);
+        if (op == 0x8b || op == 0x89 || (op == 0x8d && mod != 3)) {
+            unsigned rm = rm_operand(&c, &x, rex, m);
+            if (rm == MEM_OPERAND) {
+                x.op = op == 0x8d ? LEA : op == 0x8b ? LOAD : STORE;
+                x.src = x.dst = r;
+            } else {
                 x.op = MOV_REG;
-            if (op == 0x31 || op == 0x33)
-                x.op = XOR_REG;
-            if (op == 0x21 || op == 0x23)
-                x.op = AND_REG;
-            if (op == 0x85)
-                x.op = TEST_REG;
-            if (op == 0x01 || op == 0x03)
-                x.op = ADD_REG;
-            if (op == 0x29 || op == 0x2b)
-                x.op = SUB_REG;
-            if (op == 0x39 || op == 0x3b)
-                x.op = CMP_REG;
-            if (op == 0x8b || op == 0x33 || op == 0x23 || op == 0x03 || op == 0x2b || op == 0x3b) {
-                x.dst = r;
-                x.src = rm;
+                x.dst = op == 0x8b ? r : rm;
+                x.src = op == 0x8b ? rm : r;
             }
-            if ((op == 0xc7 || op == 0xf7) && ext == 0) {
-                x.op = op == 0xc7 ? MOV_IMM : TEST_IMM;
-                x.value = signed_field(take(&c, 4), 4);
-            } else if ((op == 0x81 || op == 0x83) &&
-                       (ext == 0 || ext == 4 || ext == 5 || ext == 7)) {
-                unsigned width = op == 0x83 ? 1 : 4;
-                x.op = ext == 0 ? ADD_IMM : ext == 4 ? AND_IMM : ext == 5 ? SUB_IMM : CMP_IMM;
-                x.value = signed_field(take(&c, width), width);
-            } else if (op == 0xff && ext < 2) {
-                x.op = ext == 0 ? INC_REG : DEC_REG;
-                x.value = 1;
+        } else if (op == 0xc7 && ext == 0) {
+            x.dst = rm_operand(&c, &x, rex, m);
+            uint32_t word = (uint32_t)take(&c, 4);
+            if (x.dst == MEM_OPERAND) {
+                x.op = STORE_IMM;
+                x.mem.imm = (int32_t)word;
+            } else {
+                x.op = MOV_IMM;
+                x.value = signed_field(word, 4);
             }
+        } else if ((op < 0x40 && ((op & 7) == 1 || (op & 7) == 3)) || op == 0x85) {
+            x.op = op == 0x85 ? ALU_TEST : alu_kind(op >> 3);
+            unsigned rm = rm_operand(&c, &x, rex, m);
+            x.dst = op & 2 ? r : rm;
+            x.src = op & 2 ? rm : r;
+        } else if (op == 0x81 || op == 0x83 || (op == 0xf7 && ext == 0)) {
+            x.op = op == 0xf7 ? ALU_TEST : alu_kind(ext);
+            x.dst = rm_operand(&c, &x, rex, m);
+            x.src = IMM_OPERAND;
+            unsigned width = op == 0x83 ? 1 : 4;
+            x.mem.imm = (int32_t)signed_field(take(&c, width), width);
+        } else if (op == 0xff && ext < 2) {
+            x.op = ext == 0 ? ALU_INC : ALU_DEC;
+            x.dst = rm_operand(&c, &x, rex, m);
+            x.src = IMM_OPERAND;
+            x.mem.imm = 1;
         }
     }
     if (!c.ok || x.op == ILLEGAL || (nop_prefixes && x.op != NOP))

@@ -42,6 +42,7 @@ static inline uint32_t stack_top(const Elf *e) { return stack_offset(e) + STACK_
 #define FAULT_EDGE (UINT32_MAX - 1)
 #define NO_SEGMENT UINT8_MAX
 enum { NO_REG = 16, NEXT_PC };
+enum { MEM_OPERAND = 16, IMM_OPERAND }; /* ALU operands 0..15 are general registers. */
 
 enum Operation {
     ILLEGAL,
@@ -51,20 +52,16 @@ enum Operation {
     LOAD,
     STORE,
     STORE_IMM,
-    XOR_REG,
-    AND_REG,
-    AND_IMM,
-    TEST_REG,
-    TEST_IMM,
+    ALU_XOR,
+    ALU_OR,
+    ALU_AND,
+    ALU_TEST,
     EXTEND_ACC,
-    ADD_REG,
-    SUB_REG,
-    CMP_REG,
-    ADD_IMM,
-    SUB_IMM,
-    CMP_IMM,
-    INC_REG,
-    DEC_REG,
+    ALU_ADD,
+    ALU_SUB,
+    ALU_CMP,
+    ALU_INC,
+    ALU_DEC,
     JMP,
     JCC,
     PUSH_REG,
@@ -82,7 +79,7 @@ typedef struct {
     uint8_t src, bits, base, index, scale;
     union {
         uint64_t value;                  /* Register immediate or branch target. */
-        struct { int32_t disp, imm; } mem; /* Memory operand; C7 carries both. */
+        struct { int32_t disp, imm; } mem; /* Address displacement and/or signed immediate. */
     };
 } Insn;
 _Static_assert(sizeof(Insn) == 16, "effective addresses must not enlarge the instruction graph");
