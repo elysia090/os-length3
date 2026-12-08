@@ -21,8 +21,14 @@ typedef struct {
     const uint8_t *file;
     Segment load[MAX_LOADS];
     uint32_t count;
+    uint8_t entry_segment;
     uint64_t entry, base, end;
 } Elf;
+
+/* Edge outcomes: a real fetch would fault here, or the translator exhausted
+   its resource profile. Only the latter rejects the entire translation. */
+#define FAULT_EDGE (UINT32_MAX - 1)
+#define NO_SEGMENT UINT8_MAX
 
 enum Operation {
     ILLEGAL,
@@ -55,11 +61,23 @@ typedef struct {
     uint64_t pc;
     Insn insn;
     uint32_t next, target, function;
-    int leader;
+    uint8_t segment, leader;
 } Node;
 
+/* A miss carries the page lookup to insertion; no intervening insert may
+   invalidate that cursor. Each record is keyed by its guest address. */
+typedef struct {
+    uint32_t offset, page_id;
+} StartCursor;
+void starts_reset(void);
+uint32_t starts_find(StartCursor *, const Node *, uint32_t count, uint64_t base, uint64_t pc);
+int starts_insert(StartCursor, const Node *, uint32_t index, uint64_t base);
+
 int elf_open(Elf *, const uint8_t *, uint32_t);
-const uint8_t *elf_code(const Elf *, uint64_t, uint32_t *);
+static inline int elf_contains_code(const Segment *s, uint64_t pc) {
+    return (s->flags & 1) && pc >= s->va && pc - s->va < s->filesz;
+}
+uint8_t elf_code_segment(const Elf *, uint64_t);
 Insn x86_decode(const uint8_t *, uint32_t, uint64_t);
 uint32_t wasm_module(uint8_t *, uint32_t, const Elf *, const Node *, uint32_t, uint32_t,
                      uint32_t *emitted);

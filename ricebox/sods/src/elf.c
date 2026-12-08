@@ -42,30 +42,29 @@ int elf_open(Elf *e, const uint8_t *p, uint32_t size) {
             continue;
         if (e->count == MAX_LOADS)
             return 0;
-        for (unsigned j = 0; j < e->count; ++j) {
-            Segment old = e->load[j];
-            if (va < old.va + old.memsz && old.va < va + ms)
-                return 0;
-        }
+        /* The ELF ABI orders PT_LOAD entries by virtual address. In that
+           order a single predecessor is a complete overlap check. */
+        if (e->count && va < e->end)
+            return 0;
         e->load[e->count++] = (Segment){va, (uint32_t)off, (uint32_t)fs, (uint32_t)ms, flags};
-        if (va < e->base)
+        if (e->count == 1)
             e->base = va;
-        if (va + ms > e->end)
-            e->end = va + ms;
+        e->end = va + ms;
     }
-    uint32_t available;
-    return e->count && e->end - e->base <= MAX_IMAGE && elf_code(e, e->entry, &available) != 0;
+    if (!e->count || e->end - e->base > MAX_IMAGE)
+        return 0;
+    e->entry_segment = elf_code_segment(e, e->entry);
+    return e->entry_segment != NO_SEGMENT;
 }
 
-const uint8_t *elf_code(const Elf *e, uint64_t va, uint32_t *available) {
-    for (unsigned j = 0; j < e->count; ++j) {
-        const Segment *s = &e->load[j];
-        if ((s->flags & 1) && va >= s->va && va - s->va < s->filesz) {
-            uint32_t delta = (uint32_t)(va - s->va);
-            *available = s->filesz - delta;
-            return e->file + s->offset + delta;
-        }
+uint8_t elf_code_segment(const Elf *e, uint64_t pc) {
+    unsigned lo = 0, hi = e->count;
+    while (lo < hi) {
+        unsigned mid = lo + (hi - lo) / 2;
+        if (e->load[mid].va <= pc)
+            lo = mid + 1;
+        else
+            hi = mid;
     }
-    *available = 0;
-    return 0;
+    return lo && elf_contains_code(&e->load[lo - 1], pc) ? lo - 1 : NO_SEGMENT;
 }

@@ -13,11 +13,13 @@ const translator = readFileSync(process.env.SODS_WASM);
 const translate = await open(translator);
 let serial = 0;
 
-function assemble(contents) {
+function assemble(contents, script) {
   const file = join(directory, String(++serial));
   writeFileSync(file + ".s", contents);
   execFileSync("as", ["--64", "-o", file + ".o", file + ".s"]);
-  execFileSync("ld", ["-m", "elf_x86_64", "--build-id=none", "-o", file, file + ".o"]);
+  if (script) writeFileSync(file + ".ld", script);
+  execFileSync("ld", ["-m", "elf_x86_64", "--build-id=none",
+    ...(script ? ["-T", file + ".ld"] : []), "-o", file, file + ".o"]);
   return { file, elf: readFileSync(file) };
 }
 function guest(body, data = "") {
@@ -196,4 +198,79 @@ test("saved RFLAGS observes overflow above the process exit byte", async () => {
     "mov %r11,%r12\n mov $0x7fffffff,%eax\n add $1,%eax\n" + observe +
     "sub %r12,%r11\n cmp $0x850,%r11\n jne 1f\n mov $37,%edi\n jmp 2f\n1: mov $99,%edi\n2: " + halt)));
   assert.equal(r.status, 37);
+});
+
+test("fallthroughs inherit their executable span, including across chunk boundaries", async () => {
+  const large = assemble(guest(".rept 1024\n nop\n .endr\n mov $37,%edi\n" + halt));
+  const small = assemble(guest("mov $19,%edi\n" + halt));
+  // Reuse the same translator: stale candidates from a larger image or from
+  // different targets at the same VA may not survive a fresh translation.
+  const a = await compare(large), b = await compare(small), c = await compare(large);
+  assert.equal(a.segmentSearches, 1);
+  assert.equal(b.segmentSearches, 1);
+  assert.equal(a.decoded, 1028);
+  assert.equal(b.decoded, 4);
+  assert.ok(a.chunks > 32);
+  assert.equal(b.chunks, 1);
+  assert.deepEqual(c.bytes, a.bytes);
+  assert.deepEqual([a.status, b.status, c.status], [37, 19, 37]);
+});
+
+test("crossing a code mapping seeks exactly once; a nonconforming header order is rejected", async () => {
+  const f = assemble(guest("mov $37,%edi\n jmp elsewhere",
+    ".section .second,\"ax\"\n elsewhere: " + halt + "\n ud2"),
+    "ENTRY(_start)\nPHDRS { a PT_LOAD FLAGS(5); b PT_LOAD FLAGS(5); }\n" +
+    "SECTIONS { . = 0x401000; .text : { *(.text) } :a . = 0x805000; .second : { *(.second) } :b }");
+  const r = await compare(f);
+  assert.equal(r.status, 37);
+  assert.equal(r.segmentSearches, 2);
+  const bad = Buffer.from(f.elf), ph = Number(bad.readBigUInt64LE(32));
+  const first = Buffer.from(bad.subarray(ph, ph + 56));
+  bad.copy(bad, ph, ph + 56, ph + 112);
+  first.copy(bad, ph + 56);
+  assert.throws(() => translate(bad), RangeError);
+});
+
+test("an unmapped or non-executable successor faults only on a taken edge", async () => {
+  for (const target of ["0x700000", "noexec"]) {
+    const source = (n) => assemble(guest("xor %eax,%eax\n cmp $" + n +
+      ",%eax\n jne " + target + "\n mov $37,%edi\n" + halt, ".section .rodata\nnoexec: .byte 0"));
+    assert.equal((await compare(source(0))).status, 37);
+    const program = translate(source(1).elf);
+    await assert.rejects(run(program.bytes, () => { throw new Error("unexpected output"); }),
+      WebAssembly.RuntimeError);
+  }
+});
+
+test("the exact start index stores sparse pages inline and promotes only on demand", () => {
+  const shape = (asm) => {
+    const r = translate(assemble(guest(asm)).elf);
+    return [r.decoded, r.indexPages, r.pageTables, r.chunks, r.indexScratch];
+  };
+  assert.deepEqual(shape("ud2"), [1, 1, 0, 0, 0]);
+  assert.deepEqual(shape("jmp 1f\n .balign 4096\n1: ud2"), [2, 2, 0, 0, 0]);
+  assert.deepEqual(shape("jmp 1f\n .balign 32\n1: ud2"), [2, 1, 1, 0, 512]);
+  assert.deepEqual(shape("nop\n ud2"), [2, 1, 1, 1, 576]);
+  // Previous directories and arena slots are not zeroed on a new input.
+  assert.deepEqual(shape("ud2"), [1, 1, 0, 0, 0]);
+});
+
+test("growing index scratch preserves the source and reuses the high water mark", async () => {
+  // Only two instructions per page; no guest loop and no search benchmark.
+  const independent = translate(assemble(guest("mov $37,%edi\n" + halt)).elf);
+  const f = assemble(guest(".rept 130\n nop\n jmp 1f\n .balign 4096\n1:\n .endr\n mov $37,%edi\n" + halt));
+  const a = await compare(f);
+  assert.equal(a.status, 37);
+  assert.equal(a.indexPages, 131);
+  assert.equal(a.indexScratch, 131 * (512 + 64));
+  assert.equal(a.indexReserved, 2 * 65536);
+  const tiny = translate(assemble(guest("ud2")).elf);
+  assert.equal(tiny.indexScratch, 0);
+  assert.equal(tiny.indexReserved, a.indexReserved);
+  const replay = translate(f.elf);
+  assert.equal(replay.indexReserved, a.indexReserved);
+  assert.deepEqual(replay.bytes, a.bytes);
+  // Published code is owned by its caller, not a view of a Wasm buffer that
+  // may be detached on a later resize.
+  assert.equal(await run(independent.bytes, () => { throw new Error("unexpected output"); }), 37);
 });

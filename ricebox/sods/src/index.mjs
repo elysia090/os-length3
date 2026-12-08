@@ -15,6 +15,12 @@ export async function open(translatorBytes) {
       decoded: wasm.decoded(),
       emitted: wasm.emitted(),
       blocks: wasm.blocks(),
+      chunks: wasm.chunks(),
+      indexPages: wasm.indexPages(),
+      pageTables: wasm.pageTables(),
+      indexScratch: wasm.indexScratch(),
+      indexReserved: wasm.indexReserved(),
+      segmentSearches: wasm.segmentSearches(),
     };
   };
 }

@@ -5,24 +5,25 @@
    the same PC-relative targets. */
 static uint8_t input[MAX_INPUT], binary[MAX_OUTPUT];
 static Node nodes[MAX_INSNS];
-static uint32_t slot[2 * MAX_INSNS], occupied[MAX_INSNS], count, decoded, emitted, functions;
+static uint32_t count, decoded, emitted, functions, searches;
 static Elf image;
 
-static uint32_t find_or_add(uint64_t pc) {
-    uint64_t h = pc ^ (pc >> 33);
-    h *= UINT64_C(0xff51afd7ed558ccd);
-    unsigned k = (h ^ (h >> 33)) & (2 * MAX_INSNS - 1);
-    while (slot[k]) {
-        uint32_t i = slot[k] - 1;
-        if (nodes[i].pc == pc)
-            return i;
-        k = (k + 1) & (2 * MAX_INSNS - 1);
+static uint32_t find_or_add(uint64_t pc, uint8_t segment) {
+    if (pc < image.base || pc >= image.end)
+        return FAULT_EDGE;
+    StartCursor loc;
+    uint32_t found = starts_find(&loc, nodes, count, image.base, pc);
+    if (found != UINT32_MAX)
+        return found;
+    if (!elf_contains_code(&image.load[segment], pc)) {
+        ++searches;
+        segment = elf_code_segment(&image, pc);
+        if (segment == NO_SEGMENT)
+            return FAULT_EDGE;
     }
-    if (count == MAX_INSNS)
+    if (count == MAX_INSNS || !starts_insert(loc, nodes, count, image.base))
         return UINT32_MAX;
-    slot[k] = count + 1;
-    occupied[count] = k;
-    nodes[count] = (Node){.pc = pc};
+    nodes[count] = (Node){.pc = pc, .segment = segment};
     return count++;
 }
 
@@ -32,38 +33,39 @@ API("output") uint8_t *output_buffer(void) { return binary; }
 API("decoded") uint32_t decoded_starts(void) { return decoded; }
 API("emitted") uint32_t emitted_starts(void) { return emitted; }
 API("blocks") uint32_t block_count(void) { return functions; }
+API("segmentSearches") uint32_t segment_searches(void) { return searches; }
 
 API("translate") uint32_t translate(uint32_t n) {
     if (n > MAX_INPUT || !elf_open(&image, input, n))
         return 0;
-    /* A reused compiler clears only the slots inserted by its previous run. */
-    for (unsigned i = 0; i < count; ++i)
-        slot[occupied[i]] = 0;
     count = decoded = 0;
-    if (find_or_add(image.entry) != 0)
+    starts_reset();
+    searches = 1; /* ELF admission located the entry once. */
+    if (find_or_add(image.entry, image.entry_segment) != 0)
         return 0;
     nodes[0].leader = 1;
     for (unsigned i = 0; i < count; ++i) {
         Node *b = &nodes[i];
-        uint32_t avail;
-        const uint8_t *p = elf_code(&image, b->pc, &avail);
-        Insn x = x86_decode(p, avail, b->pc);
+        const Segment *s = &image.load[b->segment];
+        uint32_t d = (uint32_t)(b->pc - s->va);
+        Insn x = x86_decode(image.file + s->offset + d, s->filesz - d, b->pc);
         b->insn = x;
         ++decoded;
         if (x.op == ILLEGAL)
             continue;
         if (x.op == JMP || x.op == JZ || x.op == JNZ) {
-            b->target = find_or_add(x.value);
+            b->target = find_or_add(x.value, b->segment);
             if (b->target == UINT32_MAX)
                 return 0;
-            nodes[b->target].leader = 1;
+            if (b->target != FAULT_EDGE)
+                nodes[b->target].leader = 1;
         }
         if (x.op != JMP) {
             unsigned known = count;
-            b->next = find_or_add(b->pc + x.nbytes);
+            b->next = find_or_add(b->pc + x.nbytes, b->segment);
             if (b->next == UINT32_MAX)
                 return 0;
-            if (x.op == JZ || x.op == JNZ || b->next < known)
+            if (b->next != FAULT_EDGE && (x.op == JZ || x.op == JNZ || b->next < known))
                 nodes[b->next].leader = 1;
         }
     }

@@ -121,6 +121,13 @@ static void tail(Writer *w, unsigned function) {
     op_index(w, 0x12, function);
 } /* Wasm return_call. No native/host target lookup. */
 
+static void successor(Writer *w, const Node *v, uint32_t target) {
+    if (target == FAULT_EDGE)
+        byte(w, 0x00); /* Bad fetch is observable only if the edge is taken. */
+    else
+        tail(w, v[target].function);
+}
+
 /* Locals: original lhs, rhs, width-normalized result. All CPU flags have an
    owner; in particular INC/DEC preserve carry and MOV does not set zero. */
 static void arithmetic(Writer *w, const Insn *x) {
@@ -309,7 +316,7 @@ static void block(Writer *w, const Elf *e, const Node *v, unsigned i, uint32_t *
             op_index(w, SET, x->dst);
             break;
         case JMP:
-            tail(w, v[b->target].function);
+            successor(w, v, b->target);
             goto done;
         case JZ:
         case JNZ:
@@ -320,9 +327,9 @@ static void block(Writer *w, const Elf *e, const Node *v, unsigned i, uint32_t *
             if (x->op == JZ)
                 byte(w, 0x45);
             begin_if(w);
-            tail(w, v[b->target].function);
+            successor(w, v, b->target);
             byte(w, END);
-            tail(w, v[b->next].function);
+            successor(w, v, b->next);
             goto done;
         case SYSCALL:
             syscall(w, e, b->pc + x->nbytes);
@@ -334,8 +341,8 @@ static void block(Writer *w, const Elf *e, const Node *v, unsigned i, uint32_t *
             break;
         }
         i = b->next;
-        if (v[i].leader) {
-            tail(w, v[i].function);
+        if (i == FAULT_EDGE || v[i].leader) {
+            successor(w, v, i);
             break;
         }
     }
