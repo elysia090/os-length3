@@ -27,13 +27,14 @@ test("cold CALL returns through the same CPU, then repeated calls stay in Wasm",
 
 test("cold fragments discover their lane imports once and bind them to each fresh process",async t=>{
   const f=assemble(guest(`mov 8(%rsp),%rax; movzbl (%rax),%eax; movq %rax,%xmm1
-    mov ptrs(%rip),%r13; mov ptrs+8(%rip),%r14; lea out(%rip),%r12
-    call *%r13; call *%r14; call *%r13; call *%r14
-    mov $1,%eax; mov $1,%edi; lea out(%rip),%rsi; mov $32,%edx; syscall
+    mov ptrs(%rip),%r13; mov ptrs+8(%rip),%r14; mov ptrs+16(%rip),%r15; lea out(%rip),%r12
+    call *%r13; call *%r14; call *%r15; call *%r13; call *%r14; call *%r15
+    mov $1,%eax; mov $1,%edi; lea out(%rip),%rsi; mov $48,%edx; syscall
     mov $37,%edi; ${halt}; ud2
     first:  movq %xmm14,(%r12); movaps %xmm1,%xmm14; add $8,%r12; ret
-    second: movq %xmm15,(%r12); movaps %xmm1,%xmm15; add $8,%r12; ret`,
-    '.data\nptrs: .quad first,second\nout: .zero 32'));
+    second: movq %xmm15,(%r12); movaps %xmm1,%xmm15; add $8,%r12; ret
+    integer: inc %eax; mov %rax,(%r12); add $8,%r12; ret`,
+    '.data\nptrs: .quad first,second,integer\nout: .zero 48'));
   const image=translate(f.elf);
   const imports=t.mock.method(WebAssembly.Module,"imports"), instances=t.mock.method(WebAssembly,"instantiate");
   const launch=async tag=>{
@@ -43,13 +44,13 @@ test("cold fragments discover their lane imports once and bind them to each fres
     const status=await run(image,(fd,b)=>{assert.equal(fd,1);output.push(Buffer.from(b));return b.length;},{argv:[tag]});
     assert.equal(status,native.status);assert.deepEqual(Buffer.concat(output),native.stdout);
     const n=BigInt(tag.charCodeAt(0));
-    assert.deepEqual([0,8,16,24].map(i=>native.stdout.readBigUInt64LE(i)),[0n,0n,n,n]);
+    assert.deepEqual([0,8,16,24,32,40].map(i=>native.stdout.readBigUInt64LE(i)),[0n,0n,n+1n,n,n,n+2n]);
   };
   await Promise.all([launch("A"),launch("z")]); await launch("3");
 
   const links=instances.mock.calls.map(c=>c.arguments).filter(([,i])=>i.lanes);
   const modules=new Set(links.map(([m])=>m)), processes=new Map(links.map(([,i])=>[i.cpu,i.lanes]));
-  assert.equal(modules.size,2);assert.equal(processes.size,3);assert.equal(image.work.compiled,2);assert.equal(image.work.links,6);
+  assert.equal(modules.size,3);assert.equal(processes.size,3);assert.equal(image.work.compiled,3);assert.equal(image.work.links,9);
   assert.equal(new Set([...processes.keys()].map(cpu=>cpu.bindings)).size,3);
   assert.equal(new Set(processes.values()).size,3);
   for(const [cpu,lanes] of processes) {
@@ -58,10 +59,14 @@ test("cold fragments discover their lane imports once and bind them to each fres
   }
   for(const name of ["x2","x3","x28","x29","x30","x31"])
     assert.equal(new Set([...processes.values()].map(lanes=>lanes[name])).size,3);
+  let withoutLanes=0;
   for(const m of modules) {
     assert.equal(links.filter(([module])=>module===m).length,3);
-    assert.equal(imports.mock.calls.filter(c=>c.arguments[0]===m).length,1);
+    const scans=imports.mock.calls.filter(c=>c.arguments[0]===m);
+    assert.equal(scans.length,1,"one import inspection even for an empty lane plan");
+    if(!scans[0].result.some(i=>i.module==="lanes")) ++withoutLanes;
   }
+  assert.equal(withoutLanes,1);
 });
 
 test("cold branches, nested CALL/RET, and dynamic XMM lanes share process state only",async()=>{
