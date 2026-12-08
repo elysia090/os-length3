@@ -161,3 +161,39 @@ test("unsupported CPU instruction and out-of-profile syscall trap, not exit 0", 
       WebAssembly.RuntimeError);
   }
 });
+
+for (const [name, nr, fd] of [
+  ["syscall number", "0x100000001", "1"],
+  ["file descriptor", "1", "0x100000001"],
+]) test("Linux write consumes only the low 32 bits of its " + name, async () => {
+  const r = await compare(assemble(guest(`movabs $${nr},%rax\n movabs $${fd},%rdi\n` +
+    "lea value(%rip),%rsi\n mov $1,%edx\n syscall\n mov %eax,%edi\n" + halt,
+    ".section .rodata\nvalue: .ascii \"Z\"")));
+  assert.equal(r.status, 1);
+  assert.equal(Buffer.concat(r.output[0]).toString(), "Z");
+});
+
+test("Linux exit consumes the low 32 bits of its syscall number", async () => {
+  assert.equal((await compare(assemble(guest("mov $37,%edi\n movabs $0x10000003c,%rax\n syscall")))).status, 37);
+});
+
+test("write pointers and counts remain full-width", async () => {
+  // For count, address zero must fail if even one byte was requested.
+  for (const args of [
+    "lea value(%rip),%rsi\n movabs $0x100000000,%r8\n add %r8,%rsi\n mov $1,%edx",
+    "xor %esi,%esi\n movabs $0x100000000,%rdx",
+  ]) {
+    const r = await compare(assemble(guest(args + "\n mov $1,%edi\n mov $1,%eax\n syscall\n mov %eax,%edi\n" + halt,
+      ".section .rodata\nvalue: .ascii \"Z\"")));
+    assert.equal(r.status, 242); // -EFAULT
+    assert.equal(r.output[0].length, 0);
+  }
+});
+
+test("saved RFLAGS observes overflow above the process exit byte", async () => {
+  const observe = "mov $1,%eax\n mov $-1,%edi\n mov $0,%edx\n syscall\n";
+  const r = await compare(assemble(guest("xor %eax,%eax\n cmp $0,%eax\n" + observe +
+    "mov %r11,%r12\n mov $0x7fffffff,%eax\n add $1,%eax\n" + observe +
+    "sub %r12,%r11\n cmp $0x850,%r11\n jne 1f\n mov $37,%edi\n jmp 2f\n1: mov $99,%edi\n2: " + halt)));
+  assert.equal(r.status, 37);
+});

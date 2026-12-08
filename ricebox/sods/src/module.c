@@ -207,6 +207,15 @@ static void arithmetic(Writer *w, const Insn *x) {
     op_index(w, SET, 16);
 }
 
+/* Linux x86-64 takes int syscall numbers and unsigned-int file descriptors.
+   Neither width applies to pointers or byte counts. */
+static void abi_u32_is(Writer *w, unsigned reg, uint32_t value) {
+    op_index(w, GET, reg);
+    byte(w, I32_WRAP);
+    i32(w, value);
+    byte(w, 0x46); /* i32.eq */
+}
+
 /* The initial ELF ABI has no OS process behind it. Wasm, not the transport,
    identifies SYS_write/SYS_exit and checks the guest's readable span. */
 static void syscall(Writer *w, const Elf *e, uint64_t next) {
@@ -214,12 +223,8 @@ static void syscall(Writer *w, const Elf *e, uint64_t next) {
     const_register(w, RCX, next);
     op_index(w, GET, 16);
     op_index(w, SET, R11);
-    op_index(w, GET, RAX);
-    i64(w, 60);
-    byte(w, I64_EQ);
-    op_index(w, GET, RAX);
-    i64(w, 231);
-    byte(w, I64_EQ);
+    abi_u32_is(w, RAX, 60);
+    abi_u32_is(w, RAX, 231);
     byte(w, 0x72); /* i32.or */
     begin_if(w);
     op_index(w, GET, RDI);
@@ -228,19 +233,13 @@ static void syscall(Writer *w, const Elf *e, uint64_t next) {
     byte(w, 0x71);
     byte(w, RETURN);
     byte(w, END);
-    op_index(w, GET, RAX);
-    i64(w, 1);
-    byte(w, I64_EQ);
+    abi_u32_is(w, RAX, 1);
     byte(w, 0x45);
     begin_if(w);
     byte(w, 0x00);
     byte(w, END); /* unsupported syscall cannot silently succeed */
-    op_index(w, GET, RDI);
-    i64(w, 1);
-    byte(w, I64_EQ);
-    op_index(w, GET, RDI);
-    i64(w, 2);
-    byte(w, I64_EQ);
+    abi_u32_is(w, RDI, 1);
+    abi_u32_is(w, RDI, 2);
     byte(w, 0x72);
     begin_if(w);
     op_index(w, GET, RDX);
