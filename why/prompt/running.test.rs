@@ -90,6 +90,31 @@ fn a_prompt_is_recorded_from_its_preparing_with_the_root_it_runs_on() {
     let _ = fs::remove_dir_all(&data);
 }
 
+/// Direct publication still validates the root and holds the very same lock as Free.
+#[cfg(target_os = "linux")]
+#[test]
+fn direct_admission_pins_the_root_under_the_storage_lock() {
+    let data = crate::fs::testing::dir("why-prompt-direct-admission");
+    let root = a_root(&data, "current");
+    let owner = record_initial(&data, std::process::id(), "here", false, &root, || {
+        let other = fs::File::open(records(&data).join(".lock")).unwrap();
+        assert!(matches!(other.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        true
+    }).unwrap();
+    let live = all(&data);
+    assert_eq!(live.len(), 1);
+    assert!(!live[0].preparing);
+    assert_eq!(live[0].root.as_deref(), Some("current"));
+    assert_eq!(Some(live[0].start_ticks), start_ticks(std::process::id()));
+    drop(owner);
+    fs::remove_file(root.parent().unwrap().join("installed.json")).unwrap();
+    let result = record_initial(&data, std::process::id(), "here", false, &root,
+        || panic!("a freed root cannot reach admission"));
+    assert!(matches!(result, Err(e) if e.kind() == std::io::ErrorKind::NotFound));
+    assert!(all(&data).is_empty());
+    let _ = fs::remove_dir_all(&data);
+}
+
 #[test]
 fn a_root_freed_before_it_is_recorded_is_not_run_on() {
     let data = crate::fs::testing::dir("why-prompts-gone");

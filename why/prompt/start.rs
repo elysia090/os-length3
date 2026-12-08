@@ -91,6 +91,22 @@ impl Drop for Gone {
 }
 
 impl Prompt {
+    /// Hold the installed root for the lifetime of this Prompt. With no setup request
+    /// and enough room, the first publication is already ready. Otherwise publish
+    /// preparing before freeing room or doing any setup; never trust a mutable stamp
+    /// for early admission. Both decisions use this launch's owned dotfiles.
+    pub fn prepare_recorded(&self, data: &Path, repos: &Path, room: u64) -> io::Result<super::running::Recorded> {
+        let (packages, setup) = asks(&self.dotfiles);
+        let mut owner = super::running::record_initial(data, std::process::id(), &self.name, self.network, &self.root,
+            || packages.is_empty() && setup.trim().is_empty() && crate::storage::shortfall(data, room) == Some(0))?;
+        if owner.is_preparing() {
+            crate::storage::make_room(data, repos, room);
+            self.set_up_request(data, &packages, setup)?;
+            owner.ready()?;
+        }
+        Ok(owner)
+    }
+
     /// The repo's environment: a root of its own, where one was made (set_up); the root's own directory beside it.
     fn environment(&self) -> Option<PathBuf> {
         let env = crate::prompt::writes::env_over(self.data.as_ref()?, &self.name, &self.root).join("root");
@@ -158,12 +174,16 @@ impl Prompt {
     pub fn set_up(&self) -> io::Result<()> {
         let Some(data) = &self.data else { return Ok(()) };
         let (packages, setup) = asks(&self.dotfiles);
+        self.set_up_request(data, &packages, setup)
+    }
+
+    fn set_up_request(&self, data: &Path, packages: &[&str], setup: &str) -> io::Result<()> {
         if packages.is_empty() && setup.trim().is_empty() { return Ok(()); }
         if let Some(p) = packages.iter().find(|p| !package_name(p)) {
             eprintln!("{}", crate::tr!("why: .packages: not a package name: {}", "why: .packages：パッケージ名ではありません：{}", p));
             return Ok(());
         }
-        let key = environment_key(&root_digest(&self.root), &packages, setup);
+        let key = environment_key(&root_digest(&self.root), packages, setup);
         let env = crate::prompt::writes::env_over(data, &self.name, &self.root);
         let stamp = env.join("set-up");
         if std::fs::read_to_string(&stamp).ok().as_deref() == Some(key.as_str()) { return Ok(()); }

@@ -135,7 +135,7 @@ pub(crate) const PROMPT_ROOM: u64 = 256 << 20;
 /// `why prompt [REPO] [-- CMD…]`: the repo inside the root, without privileges.
 #[cfg(target_os = "linux")]
 pub fn prompt(ctx: &Ctx, call: &Call) -> Result<Reply> {
-    use why_core::{fs::paths, prompt::running, prompt::start};
+    use why_core::{fs::paths, prompt::start};
     let repo = target::repo(ctx, call, 0)?;
     let data = paths::data_dir();
     let dir = ctx.repos()?.dir(&repo)?;
@@ -146,16 +146,10 @@ pub fn prompt(ctx: &Ctx, call: &Call) -> Result<Reply> {
         // Said before the shell takes the keys: in it, Ctrl-C is the program's (as at any shell), and leaving it comes back here.
         crate::say::out::note(&tr!("exit (or Ctrl-D) comes back to the menu; Ctrl-C goes to what runs in the Prompt", "exit（か Ctrl-D）でメニューに戻ります。Ctrl-C は Prompt の中で動くものに届きます"));
     }
-    // Recorded from the start, by the process that runs it, so `why prompt ls` (and Runtime) see it, `why prompt stop`
-    // can end it, and nothing it holds is freed (device/storage/): first being prepared, as what .packages and .setup ask for
-    // is set up (once, while they and the root stay as they are), then running. The box is muk's, a process of its
-    // own: this one keeps its own namespaces, and runs another after it as it ran this.
+    // The owner stays visible to Runtime until the guest exits. A real setup or
+    // storage cleanup is published as preparing before it starts.
     let code = (|| -> std::io::Result<i32> {
-        let mut recorded = running::record(data, &repo, s.network, &s.root)?;
-        // Recorded, what it holds stays; room is made round it if the device is short (device/storage/free.rs make_room).
-        why_core::storage::make_room(data, paths::repos_dir(), PROMPT_ROOM);
-        s.set_up()?;
-        recorded.ready()?;
+        let _owner = s.prepare_recorded(data, paths::repos_dir(), PROMPT_ROOM)?;
         s.run()
     })();
     let code = code.map_err(|e| Error::Io(e.to_string()))?;

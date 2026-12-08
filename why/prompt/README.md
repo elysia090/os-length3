@@ -35,6 +35,13 @@ Native preparation (`.packages` and `.setup`) is unattended: standard
 input is an empty stream, and the foreground shell or command still inherits
 the caller's input. Preparation output remains visible.
 
+On native Linux, Forge records one owner until exit. If the captured
+`.packages` and `.setup` request nothing, the installed root is still present
+under the storage lock, and there is enough space, this owner is ready from
+the first write. Available space is an observation, not a reservation. An
+unknown or low space reading, or any setup request (even a previously
+prepared one), keeps the separate preparing and ready records.
+
 For Linux **Busy** on reopen, stop the Forge Prompt from **Runtime** during
 preparation, then reopen the same repository and rail position in the normal
 Linux desktop. Close (×) and Escape hide the pane without stopping its shell.

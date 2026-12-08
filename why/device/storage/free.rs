@@ -66,6 +66,15 @@ pub(super) fn room_order(items: &[Item], previous: &[String], touched: &std::col
     ids
 }
 
+/// Some(0) means there is positively enough room now. Unknown is not a
+/// reason to bypass a preparing owner. This observes free space; it does not reserve it.
+pub(crate) fn shortfall(data: &Path, want: u64) -> Option<u64> {
+    let (total, free_now, certainty) = host(data);
+    if certainty == Certainty::Unknown || total == 0 { return None; }
+    let reserve = std::env::var("WHY_RESERVE").ok().and_then(|v| v.parse().ok()).unwrap_or((total / 20).clamp(512 << 20, 4 << 30));
+    Some(want.saturating_add(reserve).saturating_sub(free_now))
+}
+
 /// Room wanted on this device: `want` bytes more (a root, a repo brought here, a Prompt prepared) and a reserve
 /// besides (a twentieth of the disk, between 512 MB and 4 GB; `WHY_RESERVE` says another, in bytes). While the host has that, nothing happens. Short of
 /// it, what is made again or kept elsewhere goes by itself until there is enough, in this order: this OS's own
@@ -74,10 +83,7 @@ pub(super) fn room_order(items: &[Item], previous: &[String], touched: &std::col
 /// (opened, each comes back). Never what only this device has: work not sent, an environment (what its Prompts
 /// installed), what a Prompt holds now. What went, as `free` says it; None when nothing had to.
 pub fn make_room(data: &Path, repos_dir: &Path, want: u64) -> Option<Freed> {
-    let (total, free_now, certainty) = host(data);
-    if certainty == Certainty::Unknown || total == 0 { return None; }
-    let reserve = std::env::var("WHY_RESERVE").ok().and_then(|v| v.parse().ok()).unwrap_or((total / 20).clamp(512 << 20, 4 << 30));
-    let need = (want + reserve).checked_sub(free_now).filter(|n| *n > 0)?;
+    let need = shortfall(data, want).filter(|&n| n != 0)?;
     let s = space(data, repos_dir, &[], true);
     let previous: Vec<String> = system(data).into_iter().filter(|(r, _)| r.held == Held::Previous).map(|(r, _)| format!("root:{}", r.sha256)).collect();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
