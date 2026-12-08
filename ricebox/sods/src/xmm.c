@@ -50,6 +50,17 @@ void wasm_xmm(Writer *w, const Elf *e, const Insn *x, uint64_t pc, unsigned mask
             op_index(w, SET, dst);
             const_register(w, dst + 1, 0);
         }
+    } else if (x->op == XMM_XOR) {
+        unsigned src = low_lane(mask, x->src), dst = low_lane(mask, x->dst);
+        for (unsigned i = 0; i < 2; ++i) {
+            if (src == dst) i64(w, 0);        /* Zero idiom reads no state. */
+            else {
+                op_index(w, GET, src + i);
+                op_index(w, GET, dst + i);
+                byte(w, I64_XOR);
+            }
+            op_index(w, SET, dst + i);
+        }
     } else if (x->op == XMM_UNPACK_LOW) {
         /* DEST.low is unchanged, including the self-unpack idiom. */
         op_index(w, GET, low_lane(mask, x->src));

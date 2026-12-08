@@ -31,7 +31,7 @@ void wasm_linear(Writer *w, const Elf *e, const Insn *x, uint64_t next,
         break;
     case NOP:
         break;
-    case XMM_FROM_SCALAR: case XMM_TO_SCALAR: case XMM_COPY: case XMM_LOW: case XMM_UNPACK_LOW:
+    case XMM_FROM_SCALAR: case XMM_TO_SCALAR: case XMM_COPY: case XMM_LOW: case XMM_UNPACK_LOW: case XMM_XOR:
         wasm_xmm(w, e, x, next, xmm_mask);
         break;
     default:

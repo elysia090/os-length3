@@ -106,7 +106,7 @@ enum Operation {
     STOS,
     REP_STOS,
     NOP,
-    XMM_FROM_SCALAR, XMM_TO_SCALAR, XMM_COPY, XMM_LOW, XMM_UNPACK_LOW
+    XMM_FROM_SCALAR, XMM_TO_SCALAR, XMM_COPY, XMM_LOW, XMM_UNPACK_LOW, XMM_XOR
 };
 
 typedef struct {
@@ -124,7 +124,7 @@ typedef struct {
 _Static_assert(sizeof(Insn) == 16, "effective addresses must not enlarge the instruction graph");
 
 static inline int xmm_op(unsigned op) {
-    return op >= XMM_FROM_SCALAR && op <= XMM_UNPACK_LOW;
+    return op >= XMM_FROM_SCALAR && op <= XMM_XOR;
 }
 static inline unsigned xmm_registers(const Insn *x) {
     unsigned mask = 0;

@@ -15,7 +15,7 @@ full Linux ABI, a general x86 CPU, or a kernel boot witness.
 3. [module.c](module.c) assembles the Wasm module; [wasm.h](wasm.h) writes Wasm
    instructions. [address.c](address.c) maps instruction operands to checked
    spans. [integer.c](integer.c) handles arithmetic/flags, [xmm.c](xmm.c)
-   handles XMM data transfers, [calls.c](calls.c) stack control, and
+   handles XMM data and bitwise operations, [calls.c](calls.c) stack control, and
    [stos.c](stos.c) string stores.
 4. [process.c](process.c) constructs the initial stack and checks process memory.
    [syscall.c](syscall.c) emits one process service shared by its syscall sites;
@@ -51,7 +51,7 @@ full Linux ABI, a general x86 CPU, or a kernel boot witness.
 | --- | --- |
 | Integer/data | 8/16/32/64-bit integer MOV between registers or memory, including opcode-embedded and ModRM immediates; 32/64-bit LEA, CWDE/CDQE and MOVSXD, MOVZX from byte/word, MOVSX from a byte to 16/32/64 bits or a word to 32/64 bits, and alignment NOPs. |
 | Arithmetic/flags | ADD, OR, AND, SUB, XOR, CMP, TEST, INC and DEC have 32/64-bit memory forms. Byte CMP/TEST and 8/16/32/64-bit NEG/NOT support their respective register/memory forms, including AH..BH without REX. Byte/word writes preserve the rest of the GPR. NEG sets flags as zero minus the operand; NOT preserves flags. |
-| XMM data | Legacy MOVD/MOVQ to/from GPR or memory, MOVQ between XMM/m64, register PUNPCKLQDQ, and unaligned 16-byte MOVUPS/MOVUPD/MOVDQU transfers. No floating-point arithmetic, aligned moves, VEX/AVX or MMX. |
+| XMM data | Legacy MOVD/MOVQ to/from GPR or memory, MOVQ between XMM/m64, register PUNPCKLQDQ and PXOR (no memory PXOR), and unaligned 16-byte MOVUPS/MOVUPD/MOVDQU transfers. No floating-point arithmetic, aligned moves, VEX/AVX or MMX. |
 | Conditional move | All 16 CMOV conditions use the same predicates as Jcc. The 16/32/64-bit source is read even if the move is not taken; a bad memory source faults before updating the destination. A dword result clears the upper half on either outcome. No flags change. |
 | Register exchange | XCHG swaps two old register values, including byte lanes in the same GPR. A dword register write clears its high half; short opcode 90 without REX.B is NOP. The implicitly locked memory forms are not implemented. |
 | Compare and exchange | CMPXCHG with a memory destination, with or without LOCK, on ordinary process-private RAM. Both outcomes require one full readable and writable operand. Success stores the source and preserves RAX; failure leaves the bytes unchanged and writes the old destination to the accumulator. Comparison flags come from accumulator minus old destination. No shared memory, inter-thread locking, register destination, CMPXCHG8B or CMPXCHG16B. |

@@ -162,10 +162,10 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
                 x.op = XMM_LOW;
                 x.dst = second == 0x7e ? reg : rm;
                 x.src = second == 0x7e ? rm : reg;
-            } else if (size16 && !repeat && second == 0x6c) {
+            } else if (size16 && !repeat && (second == 0x6c || second == 0xef)) {
                 unsigned m = take(&c, 1);
                 if ((m >> 6) == 3) {
-                    x.op = XMM_UNPACK_LOW;  /* Register form only. */
+                    x.op = second == 0x6c ? XMM_UNPACK_LOW : XMM_XOR; /* Register forms only. */
                     x.dst = ((m >> 3) & 7) | ((rex & 4) << 1);
                     x.src = (m & 7) | ((rex & 1) << 3);
                 }
