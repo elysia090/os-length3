@@ -32,6 +32,22 @@ The [private npm package](package/npm.ts) exposes `sods/translate`,
 Wasm; the package does not bundle a kernel or launch a guest. The
 [host adapter](runtime/host.ts) supplies platform facilities.
 
+### Reproduce the opcode table
+
+The [scanner](src/scan.rs) reads a [checked-in table](src/scan_table.rs)
+built by the [table generator](examples/scan_table.rs). Generate a candidate
+outside the source tree first: redirecting into the checked-in table would
+truncate a compiler input *before* Cargo builds the generator.
+
+```sh
+table=$(mktemp)
+cargo run --locked --release --manifest-path ricebox/sods/Cargo.toml --example scan_table \
+  > "$table" && cmp "$table" ricebox/sods/src/scan_table.rs
+```
+
+A clean checkout should compare equal. If the decoder changed, inspect the
+diff before replacing the checked-in table.
+
 ## Runtime tests
 
 Use Node 24 and npm for the npm package build/test. From the repository root:
