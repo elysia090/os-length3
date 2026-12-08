@@ -41,7 +41,7 @@ static inline uint32_t stack_top(const Elf *e) { return stack_offset(e) + STACK_
    its resource profile. Only the latter rejects the entire translation. */
 #define FAULT_EDGE (UINT32_MAX - 1)
 #define NO_SEGMENT UINT8_MAX
-#define NO_REG 16
+enum { NO_REG = 16, NEXT_PC };
 
 enum Operation {
     ILLEGAL,
@@ -50,6 +50,7 @@ enum Operation {
     LEA,
     LOAD,
     STORE,
+    STORE_IMM,
     XOR_REG,
     AND_REG,
     AND_IMM,
@@ -78,7 +79,10 @@ enum Operation {
 
 typedef struct {
     uint8_t op, nbytes, dst, src, bits, base, index, scale;
-    uint64_t value;
+    union {
+        uint64_t value;                  /* Register immediate or branch target. */
+        struct { int32_t disp, imm; } mem; /* Memory operand; C7 carries both. */
+    };
 } Insn;
 _Static_assert(sizeof(Insn) == 16, "effective addresses must not enlarge the instruction graph");
 

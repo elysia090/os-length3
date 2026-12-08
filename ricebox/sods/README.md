@@ -27,7 +27,8 @@ biases the mappings, entry and PHDR values, but **does not apply or walk
 the guest's relocations**. The guest startup code operates on the original data.
 It lowers register moves, scalar integer arithmetic and TEST, sign extension
 of the accumulator (CWDE/CDQE), alignment NOPs, direct branches, and
-32/64-bit MOV and LEA with ModRM/SIB addressing. Direct CALL pushes the
+32/64-bit MOV and LEA with ModRM/SIB addressing. MOV may store a register
+or its sign-extended immediate; both check the entire destination span. Direct CALL pushes the
 real return address on the guest stack; PUSH/POP of 64-bit registers and
 signed-immediate PUSH use the same memory. RET (including its optional
 unsigned 16-bit stack adjustment) reads the real stack word, not a shadow

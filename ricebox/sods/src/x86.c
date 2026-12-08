@@ -24,12 +24,12 @@ static uint64_t signed_field(uint64_t v, unsigned n) {
     return (v ^ high) - high;
 }
 
-/* Ordinary long-mode address = base + (index << scale) + displacement.
-   Resolve RIP-relative addressing after consuming its signed displacement.
-   SIB base=5/mod=0 instead means no base, not RIP. */
-static void address(Cursor *c, Insn *x, unsigned rex, unsigned mod, unsigned rm, uint64_t pc) {
+/* RIP denotes the end of the *whole* instruction, including any later
+   immediate. SIB base=5/mod=0 instead denotes no base. */
+static void address(Cursor *c, Insn *x, unsigned rex, unsigned mod, unsigned rm) {
     x->base = x->index = NO_REG;
-    int rip = rm == 5 && mod == 0;
+    if (rm == 5 && mod == 0)
+        x->base = NEXT_PC;
     if (rm == 4) {
         unsigned sib = take(c, 1), index = (sib >> 3) & 7;
         x->scale = sib >> 6;
@@ -39,11 +39,9 @@ static void address(Cursor *c, Insn *x, unsigned rex, unsigned mod, unsigned rm,
     }
     if (!(rm == 5 && mod == 0))
         x->base = rm | ((rex & 1) << 3);
-    unsigned width = mod == 1 ? 1 : mod == 2 || x->base == NO_REG ? 4 : 0;
+    unsigned width = mod == 1 ? 1 : mod == 2 || x->base >= NO_REG ? 4 : 0;
     if (width)
-        x->value = signed_field(take(c, width), width);
-    if (rip)
-        x->value += pc + c->pos;
+        x->mem.disp = (int32_t)signed_field(take(c, width), width);
 }
 
 Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
@@ -96,7 +94,7 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
                 if (!(m & 0x38)) {
                     x.op = NOP;
                     if ((m >> 6) != 3)
-                        address(&c, &x, rex, m >> 6, m & 7, pc);
+                        address(&c, &x, rex, m >> 6, m & 7);
                     /* Consume the addressing bytes but emit no access. */
                 }
             } else if (second == 0x84 || second == 0x85)
@@ -116,7 +114,11 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
             x.op = op == 0x8d ? LEA : op == 0x8b ? LOAD : STORE;
             x.dst = r;
             x.src = r;
-            address(&c, &x, rex, mod, m & 7, pc);
+            address(&c, &x, rex, mod, m & 7);
+        } else if (mod != 3 && op == 0xc7 && ext == 0) {
+            x.op = STORE_IMM;
+            address(&c, &x, rex, mod, m & 7);
+            x.mem.imm = (int32_t)take(&c, 4);
         } else if (mod == 3) {
             if (op == 0x89 || op == 0x8b)
                 x.op = MOV_REG;

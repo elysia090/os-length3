@@ -96,12 +96,20 @@ static void arithmetic(Writer *w, const Insn *x) {
     op_index(w, SET, 16);
 }
 
-static void effective_address(Writer *w, const Insn *x) {
-    if (x->base == NO_REG && x->index == NO_REG) {
-        i64(w, x->value);
+static int fixed_address(const Insn *x) {
+    return x->base >= NO_REG && x->index == NO_REG;
+}
+
+static uint64_t address_constant(const Insn *x, uint64_t next_pc) {
+    return (x->base == NEXT_PC ? next_pc : 0) + (uint64_t)(int64_t)x->mem.disp;
+}
+
+static void effective_address(Writer *w, const Insn *x, uint64_t next_pc) {
+    if (fixed_address(x)) {
+        i64(w, address_constant(x, next_pc));
         return;
     }
-    if (x->base != NO_REG)
+    if (x->base < NO_REG)
         op_index(w, GET, x->base);
     if (x->index != NO_REG) {
         op_index(w, GET, x->index);
@@ -109,26 +117,26 @@ static void effective_address(Writer *w, const Insn *x) {
             i64(w, x->scale);
             byte(w, 0x86); /* i64.shl */
         }
-        if (x->base != NO_REG)
+        if (x->base < NO_REG)
             byte(w, I64_ADD);
     }
-    if (x->value) {
-        i64(w, x->value);
+    if (x->mem.disp) {
+        i64(w, (uint64_t)(int64_t)x->mem.disp);
         byte(w, I64_ADD);
     }
 }
 
-static void memory_operand(Writer *w, const Elf *e, const Insn *x) {
+static void memory_operand(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
     unsigned permission = x->op == LOAD ? 4 : 2, width = x->bits / 8;
-    if (x->base == NO_REG && x->index == NO_REG) {
-        uint32_t off = fixed_offset(e, x->value, width, permission);
+    if (fixed_address(x)) {
+        uint32_t off = fixed_offset(e, address_constant(x, next_pc), width, permission);
         if (off == UINT32_MAX) {
             byte(w, 0x00);
             return;
         }
         i32(w, off);
     } else {
-        effective_address(w, x);
+        effective_address(w, x, next_pc);
         i64(w, width);
         i32(w, permission);
         op_index(w, 0x10, ADDRESS);
@@ -137,6 +145,8 @@ static void memory_operand(Writer *w, const Elf *e, const Insn *x) {
        satisfy a non-wrapping hardware load/store starting at 0xffffffff. */
     if (x->op == STORE)
         op_index(w, GET, x->src);
+    else if (x->op == STORE_IMM)
+        i64(w, (uint64_t)(int64_t)x->mem.imm);
     byte(w, x->op == LOAD ? (width == 8 ? 0x29 : 0x35) : (width == 8 ? 0x37 : 0x3e));
     uleb(w, width == 8 ? 3 : 2);
     uleb(w, 0);
@@ -170,13 +180,14 @@ static void block(Writer *w, const Elf *e, const Node *v, unsigned i, uint32_t *
             op_index(w, SET, 0);
             break;
         case LEA:
-            effective_address(w, x);
+            effective_address(w, x, b->pc + x->nbytes);
             narrow(w, x->bits);
             op_index(w, SET, x->dst);
             break;
         case LOAD:
         case STORE:
-            memory_operand(w, e, x);
+        case STORE_IMM:
+            memory_operand(w, e, x, b->pc + x->nbytes);
             break;
         case MOV_REG:
             op_index(w, GET, x->src);
