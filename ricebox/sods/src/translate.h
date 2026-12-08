@@ -7,6 +7,7 @@
 enum {
     MAX_INPUT = 1 << 20,
     MAX_IMAGE = 16 << 20,
+    MAX_HEAP = 16 << 20, /* Virtual growth cap; zero bytes reserved at instantiation. */
     MAX_OUTPUT = 8 << 20,
     MAX_LOADS = 32,
     MAX_INSNS = 32768,
@@ -43,6 +44,15 @@ static inline uint32_t stack_offset(const Elf *e) {
     return ((uint32_t)(e->end - e->base) + 65535u) & ~65535u;
 }
 static inline uint32_t stack_top(const Elf *e) { return stack_offset(e) + STACK_BYTES; }
+
+/* The guest heap starts after the last PT_LOAD. Its flat backing starts
+   after launch scratch, on the current Wasm memory end, not at a guest VA. */
+static inline uint64_t heap_base(const Elf *e) { return (e->end + 4095) & ~UINT64_C(4095); }
+static inline uint64_t heap_limit(const Elf *e) {
+    uint64_t base = heap_base(e), ceiling = e->end <= STACK_VA ? STACK_VA : TASK_END;
+    return ceiling - base < MAX_HEAP ? ceiling : base + MAX_HEAP;
+}
+static inline uint32_t heap_offset(const Elf *e) { return (stack_top(e) + 4 * MAX_STRINGS + 65535u) & ~65535u; }
 
 /* Edge outcomes: a real fetch would fault here, or the translator exhausted
    its resource profile. Only the latter rejects the entire translation. */

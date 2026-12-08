@@ -18,7 +18,8 @@ full Linux ABI, a general x86 CPU, or a kernel boot witness.
    handles XMM data transfers, [calls.c](calls.c) stack control, and
    [stos.c](stos.c) string stores.
 4. [process.c](process.c) constructs the initial stack and checks process memory.
-   [syscall.c](syscall.c) emits one process service shared by its syscall sites.
+   [syscall.c](syscall.c) emits one process service shared by its syscall sites;
+   [heap.c](heap.c) maintains the private program break.
    [fragment.c](fragment.c) emits selected new code; [image.mjs](image.mjs)
    connects Wasm functions and their original process state, not x86 semantics.
 
@@ -91,6 +92,21 @@ not a claim about every CPU. A return-slot store must fit one writable
 guest mapping: an incomplete slot writes nothing, and two adjacent
 writable PT_LOADs are not combined, unlike native Linux.
 
+
+## Private program break
+
+Raw Linux x86-64 syscall 12 returns the requested address on success and the
+old break on refusal, not the libc wrapper's status. This profile starts at
+the next 4 KiB boundary at or above the image end; Linux may choose a different
+base under ASLR. At most 16 MiB may grow, never through the stack or the end of
+user space. One heap is private to one process, readable/writable and never
+executable. There is no mmap, overcommit, or shared address-space contract.
+
+The break is byte-exact; data access sees whole 4 KiB pages. Shrinking within
+a page preserves its bytes. Removing whole pages revokes access immediately;
+the reused portion is zeroed if regrown. Physical Wasm backing grows only at
+64 KiB crossings, and retains its high-water capacity without exposing revoked
+bytes. No guest heap capacity is allocated at launch. See [Linux brk(2)](https://man7.org/linux/man-pages/man2/brk.2.html).
 
 ## Runtime-selected code
 

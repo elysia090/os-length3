@@ -189,12 +189,14 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     s = section(w, 5);
     uleb(w, 1);
     byte(w, 0);
-    uleb(w, (stack_top(e) + 4 * MAX_STRINGS + 65535) / 65536);
+    uleb(w, heap_offset(e) / 65536);
     close_size(w, s);
     s = section(w, 6);
     unsigned clear_tid_global = GLOBAL_COUNT + xmm_lanes;
     unsigned cold_pc = clear_tid_global + has_syscall;
-    uleb(w, cold_pc + indirect);
+    unsigned logical_break = cold_pc + indirect;
+    unsigned heap_end = has_syscall && heap_limit(e) > heap_base(e) ? logical_break + 1 : 0;
+    uleb(w, logical_break + (heap_end ? 3 : 0));
     for (unsigned j = 0; j < 17; ++j) {
         byte(w, W_I64);
         byte(w, 1);
@@ -217,6 +219,12 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     }
     if (indirect) {
         byte(w, W_I64); byte(w, 1); i64(w, 0); byte(w, END); /* Mapped guest PC awaiting translation. */
+    }
+    if (heap_end) {
+        for (unsigned j = 0; j < 2; ++j) {
+            byte(w, W_I64); byte(w, 1); i64(w, heap_base(e)); byte(w, END); /* break; mapped end */
+        }
+        byte(w, W_I32); byte(w, 1); i32(w, 0); byte(w, END); /* previous high-water bytes */
     }
     close_size(w, s);
     s = section(w, 7);
@@ -259,7 +267,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     close_size(w, s);
     s = section(w, 10);
     uleb(w, functions + 3 + has_ret + 2 * has_repeat + has_syscall);
-    wasm_offset_body(w, e);
+    wasm_offset_body(w, e, heap_end);
     wasm_strings_body(w, e);
     wasm_start_body(w, e, nodes[0].function);
     for (unsigned j = 0; j < n; ++j)
@@ -268,10 +276,10 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     if (has_ret)
         wasm_returns_body(w, nodes, returns, indirect, cold_pc);
     if (has_repeat) {
-        wasm_store_span_body(w, e);
+        wasm_store_span_body(w, e, heap_end);
         wasm_repeat_body(w, span);
     }
-    if (has_syscall) wasm_syscall_body(w, clear_tid_global);
+    if (has_syscall) wasm_syscall_body(w, e, clear_tid_global, heap_end ? logical_break : 0);
     close_size(w, s);
     s = section(w, 11);
     uleb(w, e->count);

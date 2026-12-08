@@ -154,22 +154,29 @@ void wasm_ret(Writer *, unsigned pop_bytes, unsigned return_to);
 void wasm_indirect_call(Writer *, const Elf *, const Insn *, uint64_t next, unsigned target_fn);
 void wasm_returns_body(Writer *, const Node *, uint16_t returns, int indirect, unsigned cold_pc);
 
-void wasm_offset_body(Writer *, const Elf *);
+void wasm_offset_body(Writer *, const Elf *, unsigned heap_end);
 void wasm_strings_body(Writer *, const Elf *);
 void wasm_start_body(Writer *, const Elf *, unsigned entry);
 void wasm_syscall_site(Writer *, uint64_t next, unsigned service);
-void wasm_syscall_body(Writer *, unsigned clear_tid_global);
+void wasm_syscall_body(Writer *, const Elf *, unsigned clear_tid_global, unsigned logical_break);
+void wasm_brk(Writer *, const Elf *, unsigned logical_break);
 void wasm_condition(Writer *, unsigned cc);
 void wasm_integer(Writer *, const Elf *, const Insn *, uint64_t next_pc);
 void wasm_effective_address(Writer *, const Insn *, uint64_t next_pc);
 int wasm_operand_offset(Writer *, const Elf *, const Insn *, uint64_t next_pc,
                    unsigned access_bytes, unsigned permission);
 void wasm_xmm(Writer *, const Elf *, const Insn *, uint64_t next_pc, unsigned xmm_mask);
-typedef void (*RegionEmitter)(Writer *, uint64_t lo, uint64_t hi, uint32_t physical, unsigned flags);
-void wasm_region_contains(Writer *, uint64_t lo, uint64_t hi);
-void wasm_visit_regions(Writer *, const Elf *, RegionEmitter);
+/* Static regions have one constant end; the heap has a per-instance end. */
+typedef struct { uint64_t constant; unsigned global; } RegionEnd;
+static inline void region_end(Writer *w, RegionEnd hi) {
+    if (hi.global) op_index(w, GET, hi.global);
+    else i64(w, hi.constant);
+}
+typedef void (*RegionEmitter)(Writer *, uint64_t lo, RegionEnd hi, uint32_t physical, unsigned flags);
+void wasm_region_contains(Writer *, uint64_t lo, RegionEnd hi);
+void wasm_visit_regions(Writer *, const Elf *, RegionEmitter, unsigned heap_end);
 void wasm_stos(Writer *, const Insn *, unsigned repeat_to);
-void wasm_store_span_body(Writer *, const Elf *);
+void wasm_store_span_body(Writer *, const Elf *, unsigned heap_end);
 void wasm_repeat_body(Writer *, unsigned span_fn);
 
 #endif

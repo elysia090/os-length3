@@ -109,9 +109,9 @@ static void arch_prctl(Writer *w) {
 /* One bounds-checked Wasm table dispatch per syscall, no repeated scan of
    the service list in guest execution. Holes and numbers beyond the table
    both select an explicit unsupported trap. The two aliases share bodies. */
-enum Service { WRITE, EXIT, ARCH, ID, SET_TID, PRCTL, UNSUPPORTED };
+enum Service { WRITE, EXIT, ARCH, ID, SET_TID, PRCTL, BREAK, UNSUPPORTED };
 static const struct { uint8_t nr, service; } services[] = {
-    {1, WRITE}, {39, ID}, {60, EXIT}, {157, PRCTL}, {158, ARCH},
+    {1, WRITE}, {12, BREAK}, {39, ID}, {60, EXIT}, {157, PRCTL}, {158, ARCH},
     {186, ID}, {218, SET_TID}, {231, EXIT}
 };
 static void select_service(Writer *w) {
@@ -129,10 +129,10 @@ static void select_service(Writer *w) {
     }
     uleb(w, UNSUPPORTED);
 }
-void wasm_syscall_body(Writer *w, unsigned clear_tid) {
+void wasm_syscall_body(Writer *w, const Elf *e, unsigned clear_tid, unsigned logical_break) {
     enum { SOLE_TASK_ID = 1 };
     uint32_t body = begin(w);
-    uleb(w, 1); uleb(w, 1); byte(w, W_I32);
+    uleb(w, 1); uleb(w, logical_break ? 3 : 1); byte(w, W_I32);
     select_service(w);
     byte(w, END); /* WRITE */
     write_service(w);
@@ -159,6 +159,9 @@ void wasm_syscall_body(Writer *w, unsigned clear_tid) {
     return_word(w, clear_tid);
     byte(w, END);
     byte(w, 0);
+    byte(w, END); /* raw brk: old address on refusal, not libc errno/-1 */
+    wasm_brk(w, e, logical_break);
+    resume(w);
     byte(w, END); /* UNSUPPORTED */
     byte(w, 0);
     byte(w, END);

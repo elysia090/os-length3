@@ -39,7 +39,7 @@ void wasm_stos(Writer *w, const Insn *x, unsigned repeat_to) {
 /* STORE_SPAN returns (available bytes in the requested direction, physical
    offset of the current element) as two u32s. A permitted first element
    implies nonzero length, even when the physical address itself is zero. */
-static void writable_range(Writer *w, uint64_t lo, uint64_t hi, uint32_t physical,
+static void writable_range(Writer *w, uint64_t lo, RegionEnd hi, uint32_t physical,
                            unsigned flags) {
     if (!(flags & 2))
         return;
@@ -54,7 +54,7 @@ static void writable_range(Writer *w, uint64_t lo, uint64_t hi, uint32_t physica
     op_index(w, LOCAL_GET, 1);
     byte(w, I64_ADD);
     byte(w, ELSE);
-    i64(w, hi);
+    region_end(w, hi);
     op_index(w, LOCAL_GET, 0);
     byte(w, I64_SUB);
     byte(w, END);
@@ -71,10 +71,10 @@ static void writable_range(Writer *w, uint64_t lo, uint64_t hi, uint32_t physica
     byte(w, RETURN);
     byte(w, END);
 }
-void wasm_store_span_body(Writer *w, const Elf *e) {
+void wasm_store_span_body(Writer *w, const Elf *e, unsigned heap_end) {
     uint32_t body = begin(w);
     uleb(w, 0);
-    wasm_visit_regions(w, e, writable_range);
+    wasm_visit_regions(w, e, writable_range, heap_end);
     i64(w, 0);
     byte(w, END);
     close_size(w, body);

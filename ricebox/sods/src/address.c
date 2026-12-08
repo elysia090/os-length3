@@ -37,21 +37,25 @@ void wasm_effective_address(Writer *w, const Insn *x, uint64_t next_pc) {
 int wasm_operand_offset(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc,
                    unsigned width, unsigned permission) {
     if (!(x->address_mode & USE_FS) && fixed_address(x)) {
-        uint32_t off = fixed_offset(e, address_constant(x, next_pc), width, permission);
-        if (off == UINT32_MAX) {
+        uint64_t address = address_constant(x, next_pc);
+        uint32_t off = fixed_offset(e, address, width, permission);
+        if (off != UINT32_MAX) {
+            i32(w, off);
+            return 1;
+        }
+        if (address < heap_base(e) || address >= heap_limit(e) || width > heap_limit(e) - address) {
             byte(w, 0x00);
             return 0;
         }
-        i32(w, off);
-    } else {
-        wasm_effective_address(w, x, next_pc);
-        if (x->address_mode & USE_FS) {
-            op_index(w, GET, FS_BASE);
-            byte(w, I64_ADD); /* Linear address is the 64-bit sum; mappings reject the hole. */
-        }
-        i64(w, width);
-        i32(w, permission);
-        op_index(w, 0x10, ADDRESS);
+        /* Only a future heap span could contain this constant address. */
     }
+    wasm_effective_address(w, x, next_pc);
+    if (x->address_mode & USE_FS) {
+        op_index(w, GET, FS_BASE);
+        byte(w, I64_ADD); /* Linear address is the 64-bit sum; mappings reject the hole. */
+    }
+    i64(w, width);
+    i32(w, permission);
+    op_index(w, 0x10, ADDRESS);
     return 1;
 }
