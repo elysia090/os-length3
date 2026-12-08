@@ -142,7 +142,7 @@ fn find(elf: &Elf, walk: Find, scratch: &mut DiscoveryScratch) -> Program {
     let mut fresh = References::default();
     let after = |set: &BTreeSet<u64>, a: u64| set.range(a + 1..).next().copied().unwrap_or(u64::MAX);
     let before = |set: &BTreeSet<u64>, a: u64| set.range(..a).next_back().copied();
-    let mut done: BTreeMap<u64, Vec<Block>> = BTreeMap::new();
+    let mut done = BTreeMap::new();
     let mut pending: Vec<u64> = starts.iter().copied().collect();
     let limited = budget != usize::MAX;
     let mut instructions = 0;
@@ -171,13 +171,14 @@ fn find(elf: &Elf, walk: Find, scratch: &mut DiscoveryScratch) -> Program {
         let mut switches = Vec::new();
         // Not following calls, code it goes on to all the same: what it jumps or runs into past its range.
         if !follow.calls { found.clear(); }
-        for (s, blocks) in walked {
+        for (s, walked) in walked {
+            let blocks = &walked.blocks;
             if follow.tables && (guess || follow.taken) {
-                switch_targets(elf, &blocks, s..end(s, after(&starts, s)), follow.taken, &references, &mut scratch.decoded, &mut switches);
+                switch_targets(elf, blocks, s..end(s, after(&starts, s)), follow.taken, &references, &mut scratch.decoded, &mut switches);
             }
-            if !follow.calls { found.extend(continuations(&blocks)); }
-            if limited { instructions += count_instructions(&blocks); }
-            done.insert(s, blocks);
+            if !follow.calls { found.extend(continuations(blocks)); }
+            if limited { instructions += count_instructions(blocks); }
+            done.insert(s, walked);
         }
         // Only those not known yet, then each place once (a function is called from many): the few that are new are
         // what is sorted.
@@ -209,13 +210,13 @@ fn find(elf: &Elf, walk: Find, scratch: &mut DiscoveryScratch) -> Program {
         // same blocks.)
         for &t in &found {
             if let Some(b) = before(&starts, t) {
-                let reaches = done.get(&b).is_some_and(|blocks| blocks.iter().any(|k| k.end() >= t));
+                let reaches = done.get(&b).is_some_and(|walked| walked.reaches(t));
                 if reaches && before(known, t).is_none_or(|k| k < b) { pending.push(b); }
             }
         }
         for s in &pending {
-            if let Some(blocks) = done.remove(s) {
-                if limited { instructions -= count_instructions(&blocks); }
+            if let Some(walked) = done.remove(s) {
+                if limited { instructions -= count_instructions(&walked.blocks); }
             }
         }
         starts.extend(found.iter().copied());
@@ -225,10 +226,10 @@ fn find(elf: &Elf, walk: Find, scratch: &mut DiscoveryScratch) -> Program {
     }
     let mut functions = Vec::new();
     let mut marks = Vec::new();
-    for (start, blocks) in done {
+    for (start, walked) in done {
         let name = names.get(&start).cloned().unwrap_or_default();
         let (first, from) = (functions.len(), marks.len());
-        runs(start, name, blocks, &mut scratch.layout, &mut functions);
+        runs(start, name, walked.blocks, &mut scratch.layout, &mut functions);
         for (k, f) in functions.iter().enumerate().skip(first) {
             let k = k as u32;
             let found = |a: u64| f.block_index(a).map(|b| (a, (k, b as u32)));
@@ -261,6 +262,19 @@ fn find(elf: &Elf, walk: Find, scratch: &mut DiscoveryScratch) -> Program {
 /// A walk's work: its start, the end of its range, the pointers into the range and the other starts inside it.
 type Job<'a> = (u64, u64, &'a [u64], Option<&'a BTreeSet<u64>>);
 
+/// The inclusive split check needs only the furthest block end, not every block
+/// again for each newly found callee. Ends need not follow start-address order.
+struct Walked {
+    blocks: Vec<Block>,
+    furthest_end: u64,
+}
+
+impl Walked {
+    fn reaches(&self, address: u64) -> bool {
+        !self.blocks.is_empty() && self.furthest_end >= address
+    }
+}
+
 fn count_instructions(blocks: &[Block]) -> usize {
     blocks.iter().map(|b| b.count as usize).sum()
 }
@@ -270,9 +284,9 @@ fn count_instructions(blocks: &[Block]) -> usize {
 #[derive(Default)]
 struct References { addresses: Vec<u64>, interiors: Vec<u64> }
 
-fn walk_all(elf: &Elf, seen: &Seen, jobs: &[Job], references: Option<&mut References>, save_interiors: bool, scratch: &mut Scratch) -> (Vec<(u64, Vec<Block>)>, Vec<u64>) {
+fn walk_all(elf: &Elf, seen: &Seen, jobs: &[Job], references: Option<&mut References>, save_interiors: bool, scratch: &mut Scratch) -> (Vec<(u64, Walked)>, Vec<u64>) {
     let collect = references.is_some();
-    let go = |part: &[Job], r: &mut References, calls: &mut Vec<u64>, scratch: &mut Scratch| -> Vec<(u64, Vec<Block>)> {
+    let go = |part: &[Job], r: &mut References, calls: &mut Vec<u64>, scratch: &mut Scratch| -> Vec<(u64, Walked)> {
         part.iter().map(|&job| (job.0, walk(elf, seen, job, collect.then_some(&mut *r), save_interiors, calls, scratch))).collect()
     };
     let mut own = References::default();
@@ -386,7 +400,7 @@ use go::{BRANCH, CALL, INDIRECT_CALL, INDIRECT_JUMP, JUMP, NEXT};
 /// The blocks of the function at `start` within its range (and `extra` places in it pointers name, but not the
 /// `inner` starts of others), and (onto `calls`) the code it calls or goes on to outside: each block from a leader along next_ip
 /// (not address order, so a wrong table guess decoding bytes inside an instruction leaves the real blocks as they are).
-fn walk(elf: &Elf, seen: &Seen, (start, end, extra, inner): Job, mut references: Option<&mut References>, save_interiors: bool, calls: &mut Vec<u64>, s: &mut Scratch) -> Vec<Block> {
+fn walk(elf: &Elf, seen: &Seen, (start, end, extra, inner): Job, mut references: Option<&mut References>, save_interiors: bool, calls: &mut Vec<u64>, s: &mut Scratch) -> Walked {
     let inside = |a: u64| a >= start && a < end && (a == start || inner.is_none_or(|starts| !starts.contains(&a)));
     // The code from the start to its segment's end; code elsewhere (a call's continuation past the segment) found
     // on its own.
@@ -462,6 +476,7 @@ fn walk(elf: &Elf, seen: &Seen, (start, end, extra, inner): Job, mut references:
     order.sort_unstable();
     order.retain(|&a| s.get(a) & WALKED != 0);
     let mut blocks = Vec::with_capacity(order.len());
+    let mut furthest_end = 0;
     for &b in &order {
         let (mut at, mut reads, mut writes, mut traps, mut count) = (b, 0u8, 0u8, false, 0u32);
         let (exit, last, system) = loop {
@@ -492,12 +507,14 @@ fn walk(elf: &Elf, seen: &Seen, (start, end, extra, inner): Job, mut references:
             break (exit, len, e & SYSTEM != 0);
         };
         let len = (at + last as u64 - b) as u32;
-        blocks.push(Block { start: b, len, count, reads, writes, last, resumes: system, traps, exit });
+        let block = Block { start: b, len, count, reads, writes, last, resumes: system, traps, exit };
+        furthest_end = furthest_end.max(block.end());
+        blocks.push(block);
     }
     s.leads = order;
     s.mark[..s.high].fill(0);
     s.high = 0;
-    blocks
+    Walked { blocks, furthest_end }
 }
 
 /// An address taken one instruction into a function, not a new function.
@@ -543,6 +560,36 @@ fn whole_discovery_keeps_a_witnessed_interior_return_pc() {
     code[15] = 0x31; // no complete one-byte NOP at the addressed entry
     let not_nop = Elf::of_code(at, code);
     assert!(!discover_whole(&not_nop).entries.contains_key(&(at + 16)));
+}
+
+#[cfg(test)]
+#[test]
+fn high_fanout_does_not_rescan_a_finished_walk() {
+    // 256 direct calls in one function, each to a distinct RET beyond its end.
+    const CALLS: usize = 256;
+    let start = 0x1000;
+    let end = start + (5 * CALLS + 1) as u64;
+    let targets: Vec<_> = (end + 1..).take(CALLS).collect();
+    let mut code = Vec::new();
+    for &target in &targets {
+        let next = start + code.len() as u64 + 5;
+        code.push(0xe8);
+        code.extend_from_slice(&((target - next) as i32).to_le_bytes());
+    }
+    code.extend([0xc3, 0x90]);
+    code.extend(std::iter::repeat_n(0xc3, CALLS));
+    let elf = Elf::of_code(start, code);
+    let mut calls = Vec::new();
+    let walked = walk(&elf, &Seen::new(&elf), (start, u64::MAX, &[], None), None, false, &mut calls, &mut Scratch::default());
+    assert_eq!(walked.blocks.len(), CALLS + 1);
+    assert_eq!(calls, targets);
+    assert!(walked.reaches(end)); // The original split test is inclusive.
+    assert!(targets.iter().all(|&pc| !walked.reaches(pc)));
+    let program = discover(&elf);
+    // Lowering can split a source function into several Wasm functions; it
+    // must still retain every call continuation and every separate target.
+    assert_eq!(program.functions.iter().map(|f| f.blocks.len()).sum::<usize>(), 2 * CALLS + 1);
+    assert!(targets.iter().all(|pc| program.entries.contains_key(pc)));
 }
 
 /// Where a function's blocks jump or run on to outside it (its tail jumps, branches out of it): not its calls.
