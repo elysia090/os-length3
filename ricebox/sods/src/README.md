@@ -178,6 +178,14 @@ This contract covers immutable executable mappings, not self-modifying code.
   the pointed-to word and wakes a futex only with another user of the same
   address space. Here exit discards the registration, not its pointee.
   Shared address spaces, thread creation and futex services are unsupported.
+- Raw [rt_sigprocmask](https://man7.org/linux/man-pages/man2/sigprocmask.2.html)
+  owns one initially empty 64-bit blocked set per guest task. BLOCK, UNBLOCK
+  and SETMASK ignore SIGKILL/SIGSTOP. A non-null input is read before any
+  update; an invalid output can return EFAULT **after** the mask has changed.
+  A single guest span uses one checked word. At an edge, this profile copies
+  successive permitted bytes up to the first fault, matching the checked
+  x86-64 Linux fixture; partial-copy length is not a portable Linux promise.
+  No host mask, asynchronous signal delivery, handlers, or pending queues.
 - File opens, shared libraries, a general chipset, BIOS and kernel execution
   are not implemented. See [acceptance fixtures](../test/README.md) for the
   separate boundaries between a process demonstration and a full system.

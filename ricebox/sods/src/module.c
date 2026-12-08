@@ -199,7 +199,8 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     unsigned cold_pc = clear_tid_global + has_syscall;
     unsigned end_globals = cold_pc + indirect;
     unsigned heap = has_syscall ? end_globals : 0;
-    uleb(w, end_globals + (heap ? HEAP_GLOBALS : 0));
+    unsigned signal_mask = end_globals + (heap ? HEAP_GLOBALS : 0);
+    uleb(w, signal_mask + has_syscall);
     for (unsigned j = 0; j < 17; ++j) {
         byte(w, W_I64);
         byte(w, 1);
@@ -237,6 +238,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
             i32(w, j==HEAP_PHYS || j==ANON_PHYS ? dynamic_offset(e) : 0); byte(w, END);
         }
     }
+    if (has_syscall) { byte(w, W_I64); byte(w, 1); i64(w, 0); byte(w, END); } /* blocked signals */
     close_size(w, s);
     s = section(w, 7);
     uleb(w, 6 + (indirect ? 6 + INPUT_LENGTHS + 1 + xmm_lanes : 0));
@@ -290,7 +292,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
         wasm_store_span_body(w, e, heap);
         wasm_repeat_body(w, span);
     }
-    if (has_syscall) wasm_syscall_body(w, e, clear_tid_global, heap);
+    if (has_syscall) wasm_syscall_body(w, e, clear_tid_global, heap, signal_mask);
     if (wide) wasm_wide_quotient(w);
     close_size(w, s);
     s = section(w, 11);

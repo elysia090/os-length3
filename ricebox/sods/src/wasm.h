@@ -158,7 +158,9 @@ void wasm_offset_body(Writer *, const Elf *, unsigned heap);
 void wasm_strings_body(Writer *, const Elf *);
 void wasm_start_body(Writer *, const Elf *, unsigned entry);
 void wasm_syscall_site(Writer *, uint64_t next, unsigned service);
-void wasm_syscall_body(Writer *, const Elf *, unsigned clear_tid_global, unsigned logical_break);
+void wasm_syscall_body(Writer *, const Elf *, unsigned clear_tid_global, unsigned logical_break, unsigned signal_mask);
+void wasm_syscall_result(Writer *, int64_t value);
+void wasm_sigmask(Writer *, unsigned signal_mask);
 enum { HEAP_BREAK, HEAP_MAPPED, HEAP_HIGH, GUARD_LO, GUARD_HI, ANON_MAPPED,
        HEAP_PHYS, HEAP_CAP, ANON_PHYS, ANON_CAP, HEAP_GLOBALS };
 /* Service scratch shared by brk/mmap and the arena reservation emitter.

@@ -17,7 +17,7 @@ static void resume(Writer *w) {
     i32(w, UINT32_MAX);
     byte(w, RETURN);
 }
-static void result(Writer *w, int64_t value) {
+void wasm_syscall_result(Writer *w, int64_t value) {
     const_register(w, RAX, (uint64_t)value);
     resume(w);
 }
@@ -50,7 +50,7 @@ static void checked_offset(Writer *w, unsigned address, unsigned count_reg,
     i32(w, UINT32_MAX);
     byte(w, EQ32);
     begin_if(w);
-    result(w, -14); /* EFAULT; no memory or process state was modified. */
+    wasm_syscall_result(w, -14); /* EFAULT before this fixed-span operation. */
     byte(w, END);
 }
 static void write_service(Writer *w) {
@@ -59,12 +59,12 @@ static void write_service(Writer *w) {
     byte(w, OR32);
     byte(w, EQZ32);
     begin_if(w);
-    result(w, -9); /* EBADF */
+    wasm_syscall_result(w, -9); /* EBADF */
     byte(w, END);
     op_index(w, GET, RDX);
     byte(w, I64_EQZ);
     begin_if(w);
-    result(w, 0);
+    wasm_syscall_result(w, 0);
     byte(w, END);
     checked_offset(w, RSI, RDX, 0, 4);
     op_index(w, GET, RDI);
@@ -84,7 +84,7 @@ static void return_word(Writer *w, unsigned global) {
     op_index(w, LOCAL_GET, 0);
     op_index(w, GET, global);
     wasm_scalar_mem(w, 3, 1);
-    result(w, 0);
+    wasm_syscall_result(w, 0);
 }
 static void arch_prctl(Writer *w) {
     low32_is(w, RDI, 0x1002); /* ARCH_SET_FS: setting need not access mapped memory. */
@@ -93,11 +93,11 @@ static void arch_prctl(Writer *w) {
     i64(w, TASK_END);
     byte(w, I64_GEU);
     begin_if(w);
-    result(w, -1); /* EPERM, preserving the previous FS base. */
+    wasm_syscall_result(w, -1); /* EPERM, preserving the previous FS base. */
     byte(w, END);
     op_index(w, GET, RSI);
     op_index(w, SET, FS_BASE);
-    result(w, 0);
+    wasm_syscall_result(w, 0);
     byte(w, END);
     low32_is(w, RDI, 0x1003); /* ARCH_GET_FS writes an unsigned long to user memory. */
     begin_if(w);
@@ -109,9 +109,9 @@ static void arch_prctl(Writer *w) {
 /* One bounds-checked Wasm table dispatch per syscall, no repeated scan of
    the service list in guest execution. Holes and numbers beyond the table
    both select an explicit unsupported trap. The two aliases share bodies. */
-enum Service { WRITE, EXIT, ARCH, ID, SET_TID, PRCTL, BREAK, MMAP, UNSUPPORTED };
+enum Service { WRITE, EXIT, ARCH, ID, SET_TID, PRCTL, BREAK, MMAP, SIGMASK, UNSUPPORTED };
 static const struct { uint8_t nr, service; } services[] = {
-    {1, WRITE}, {9, MMAP}, {12, BREAK}, {39, ID}, {60, EXIT}, {157, PRCTL}, {158, ARCH},
+    {1, WRITE}, {9, MMAP}, {12, BREAK}, {14, SIGMASK}, {39, ID}, {60, EXIT}, {157, PRCTL}, {158, ARCH},
     {186, ID}, {218, SET_TID}, {231, EXIT}
 };
 static void select_service(Writer *w) {
@@ -129,14 +129,14 @@ static void select_service(Writer *w) {
     }
     uleb(w, UNSUPPORTED);
 }
-void wasm_syscall_body(Writer *w, const Elf *e, unsigned clear_tid, unsigned logical_break) {
+void wasm_syscall_body(Writer *w, const Elf *e, unsigned clear_tid, unsigned logical_break, unsigned signal_mask) {
     enum { SOLE_TASK_ID = 1 };
     uint32_t body = begin(w);
-    uleb(w, logical_break ? 3 : 1); uleb(w, logical_break ? 3 : 1); byte(w, W_I32);
-    if (logical_break) {
-        uleb(w, 1); byte(w, W_I64); /* MAP_END */
-        uleb(w, 1); byte(w, W_I32); /* ARENA_PLACE */
-    }
+    uleb(w, 4);
+    uleb(w, 3); byte(w, W_I32); /* address offset, byte cursor; or arena scratch */
+    uleb(w, 1); byte(w, W_I64); /* prior mask or MAP_END */
+    uleb(w, 1); byte(w, W_I32); /* ARENA_PLACE */
+    uleb(w, 1); byte(w, W_I64); /* proposed mask */
     select_service(w);
     byte(w, END); /* WRITE */
     write_service(w);
@@ -152,11 +152,11 @@ void wasm_syscall_body(Writer *w, const Elf *e, unsigned clear_tid, unsigned log
     byte(w, END); /* ARCH */
     arch_prctl(w);
     byte(w, END); /* ID: getpid and gettid are equal for this sole thread-group leader. */
-    result(w, SOLE_TASK_ID);
+    wasm_syscall_result(w, SOLE_TASK_ID);
     byte(w, END); /* SET_TID: register the complete pointer; do not access it. */
     op_index(w, GET, RDI);
     op_index(w, SET, clear_tid);
-    result(w, SOLE_TASK_ID);
+    wasm_syscall_result(w, SOLE_TASK_ID);
     byte(w, END); /* PRCTL */
     low32_is(w, RDI, 40); /* PR_GET_TID_ADDRESS; not a general prctl implementation. */
     begin_if(w);
@@ -169,6 +169,8 @@ void wasm_syscall_body(Writer *w, const Elf *e, unsigned clear_tid, unsigned log
     byte(w, END); /* profile-admitted mmap or an explicit unsupported trap */
     wasm_mmap(w, e, logical_break);
     resume(w);
+    byte(w, END); /* raw kernel signal set: one guest word per task */
+    wasm_sigmask(w, signal_mask);
     byte(w, END); /* UNSUPPORTED */
     byte(w, 0);
     byte(w, END);
