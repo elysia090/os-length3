@@ -127,7 +127,11 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
     } else {
         unsigned m = take(&c, 1), mod = m >> 6, ext = (m >> 3) & 7;
         unsigned r = ext | ((rex & 4) << 1);
-        if (op == 0x8b || op == 0x89 || (op == 0x8d && mod != 3)) {
+        if (op == 0x63) {
+            x.op = MOVSXD;
+            x.dst = r;
+            x.src = rm_operand(&c, &x, rex, m);
+        } else if (op == 0x8b || op == 0x89 || (op == 0x8d && mod != 3)) {
             unsigned rm = rm_operand(&c, &x, rex, m);
             if (rm == MEM_OPERAND) {
                 x.op = op == 0x8d ? LEA : op == 0x8b ? LOAD : STORE;

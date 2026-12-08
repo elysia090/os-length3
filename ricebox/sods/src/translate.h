@@ -48,6 +48,7 @@ enum Operation {
     ILLEGAL,
     MOV_IMM,
     MOV_REG,
+    MOVSXD,
     LEA,
     LOAD,
     STORE,

@@ -56,8 +56,7 @@ static void effective_address(Writer *w, const Insn *x, uint64_t next_pc) {
    constant denial is terminal here. A dynamic denial returns -1 and the
    following non-wrapping Wasm access traps before changing guest state. */
 static int checked_offset(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc,
-                          unsigned permission) {
-    unsigned width = x->bits / 8;
+                          unsigned width, unsigned permission) {
     if (fixed_address(x)) {
         uint32_t off = fixed_offset(e, address_constant(x, next_pc), width, permission);
         if (off == UINT32_MAX) {
@@ -82,7 +81,7 @@ static void scalar_access(Writer *w, unsigned bits, int store) {
 
 static void memory_operand(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
     int store = x->op != LOAD;
-    if (!checked_offset(w, e, x, next_pc, store ? 2 : 4))
+    if (!checked_offset(w, e, x, next_pc, x->bits / 8, store ? 2 : 4))
         return;
     if (x->op == STORE)
         op_index(w, GET, x->src);
@@ -105,7 +104,7 @@ static void arithmetic(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc)
     uint64_t sign = UINT64_C(1) << (x->bits - 1);
 
     if (x->dst == MEM_OPERAND) {
-        if (!checked_offset(w, e, x, next_pc, compare ? 4 : 6))
+        if (!checked_offset(w, e, x, next_pc, x->bits / 8, compare ? 4 : 6))
             return;
         if (!compare)
             op_index(w, 0x22, 3); /* local.tee: reused at the write. */
@@ -118,7 +117,7 @@ static void arithmetic(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc)
     if (x->src == IMM_OPERAND) {
         i64(w, x->bits == 32 ? (uint32_t)x->mem.imm : (uint64_t)(int64_t)x->mem.imm);
     } else if (x->src == MEM_OPERAND) {
-        if (!checked_offset(w, e, x, next_pc, 4))
+        if (!checked_offset(w, e, x, next_pc, x->bits / 8, 4))
             return;
         scalar_access(w, x->bits, 0);
     } else {
@@ -225,6 +224,22 @@ void wasm_integer(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
     case MOV_REG:
         op_index(w, GET, x->src);
         narrow(w, x->bits);
+        op_index(w, SET, x->dst);
+        break;
+    case MOVSXD:
+        /* The source is exactly four bytes even if the destination is R64.
+           Without REX.W the 32-bit register write clears the upper half. */
+        if (x->src == MEM_OPERAND) {
+            if (!checked_offset(w, e, x, next_pc, 4, 4))
+                break;
+            byte(w, x->bits == 64 ? 0x34 : 0x35); /* i64.load32_s/u */
+            uleb(w, 2);
+            uleb(w, 0);
+        } else {
+            op_index(w, GET, x->src);
+            byte(w, I32_WRAP);
+            byte(w, x->bits == 64 ? 0xac : I64_FROM_BOOL); /* i64.extend_i32_s/u */
+        }
         op_index(w, SET, x->dst);
         break;
     default:

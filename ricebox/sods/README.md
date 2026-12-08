@@ -28,7 +28,8 @@ with no external interpreter, needed libraries or TLS segment. The loader
 biases the mappings, entry and PHDR values, but **does not apply or walk
 the guest's relocations**. The guest startup code operates on the original data.
 It lowers register moves, scalar integer arithmetic and TEST, sign extension
-of the accumulator (CWDE/CDQE), alignment NOPs, direct branches (all
+of the accumulator (CWDE/CDQE) or a 32-bit register/memory source (MOVSXD),
+alignment NOPs, direct branches (all
 16 condition codes, with either short or near displacement), and
 32/64-bit MOV and LEA with ModRM/SIB addressing. MOV may store a register
 or an immediate. Integer ADD, OR, AND, SUB, XOR, CMP, TEST, INC and DEC
