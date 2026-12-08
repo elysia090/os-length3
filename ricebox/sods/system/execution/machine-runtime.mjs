@@ -296,7 +296,7 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
       architecturalRCX:`0x${view.getBigUint64(base+8,true).toString(16)}`,
       residentPages:vm.vm_page_count(),memoryBytes:memory.buffer.byteLength,
       console:consoleObservation(),
-      sourceReuse:{hits:sourceHits,misses:sourceMisses,warmAdmissions,warmRuns,warmCompleted,capacity:sourceCapacity},engineReuse:engines.stats(),
+      sourceReuse:{hits:sourceHits,misses:sourceMisses,warmAdmissions,warmRuns,warmCompleted,liveTurns,demandVisits,capacity:sourceCapacity},engineReuse:engines.stats(),
       preparedCode:prepared.stats(),
       compilerOutput:compilerOutputWitness.stats(),
       sourceProfile:sourceProfile(),
@@ -506,6 +506,43 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
     assert.equal(vm.vm_idle_clock(port,machineGeneration),0n);++idleEvents;
     reportProgress();return null;
   }
+  // Stock legacy capsules still replay the diagnostic ABI. A live capsule
+  // uses the Wasm owner for the resume / admission / source selection policy.
+  const useLive=keepAlive&&!diagnostic&&!decompression&&warmCuts===64 &&
+    typeof vm.vm_live_tick==='function';
+  const LivePhase={BOUNDARY:1,SOURCE:2,EXECUTED:3,COMPILE:4};
+  let liveTurns=0,demandVisits=0;
+  function touchDemand(rank) {
+    const slot=firstSlot+rank;
+    assert(rank>=0&&rank<sourceCapacity&&installedSlots.has(slot),'C demand needs its installed engine');
+    if(demandedAfterMiss[rank]!==sourceMisses){
+      engines.demand(installedSlots.get(slot));demandedAfterMiss[rank]=sourceMisses;
+    }
+  }
+  function refreshDemands() {
+    ++demandVisits;
+    if(useLive){
+      for(let rank;(rank=vm.vm_live_demand_pop())>=0;)touchDemand(rank);
+      return;
+    }
+    const banked=typeof vm.vm_source_demand_banks==='function';
+    const groupCount=typeof vm.vm_source_demand_groups==='function'?vm.vm_source_demand_groups():1;
+    assert(Number.isInteger(groupCount)&&groupCount>0&&groupCount<=4,'bounded source demand groups');
+    for(let cohort=0;cohort<groupCount;++cohort){
+      let banks=groupCount>1?vm.vm_source_demand_group(cohort)>>>0:banked?vm.vm_source_demand_banks()>>>0:1;
+      while(banks){
+        const group=cohort*32+31-Math.clz32(banks&-banks);banks=(banks&(banks-1))>>>0;
+        const mask=banked?vm.vm_source_demand_word(group):vm.vm_source_demands();
+        for(let bank=0;bank<2;++bank){
+          let bits=Number(bank ? mask>>32n : mask&0xffffffffn)>>>0;
+          while(bits){
+            const rank=group*64+bank*32+31-Math.clz32(bits&-bits);bits=(bits&(bits-1))>>>0;
+            touchDemand(rank);
+          }
+        }
+      }
+    }
+  }
   async function step(limit) {
     // A supervisor clock event is not a guest time instruction. C permits it
     // only between completed cuts, outside pinned fault/page/IO frontiers.
@@ -518,12 +555,38 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
       }else{ assert.equal(sample,6n); ++deferredClockPolls; }
       assert.equal(rip(),before); assert.equal(view.getBigUint64(base+1128,true),beforeRetired);
     }
-    // C drains asynchronous architectural events before source projection;
-    // a pending IRQ has priority over a fault while fetching the next opcode.
-    const interrupted=rip();let boundary=vm.vm_boundary(port,machineGeneration);
+    // Only the legacy proof adapter issues individual architectural calls.
+    // The live adapter handles a typed Wasm event, not an execution policy.
+    const interrupted=rip();
+    let initialProjection=null, boundary=0n, livePhase=0;
+    if(useLive){
+      const before=performance.now();
+      const result=vm.vm_live_tick(port,machineGeneration,codeView,rows);
+      executionMs+=performance.now()-before;
+      livePhase=vm.vm_live_phase();++liveTurns;
+      if(livePhase===LivePhase.EXECUTED)
+        return runBound(interrupted,machineGeneration,0,0n,0,0,result);
+      if(livePhase===LivePhase.BOUNDARY)boundary=result;
+      else if(livePhase===LivePhase.COMPILE){
+        assert.equal(result,0n);
+        initialProjection=1n;
+        limit=vm.vm_live_compile_limit();
+        assert(limit===1||limit===1024);
+      }else{
+        assert.equal(livePhase,LivePhase.SOURCE);
+        if(result===5n)return null;
+        if(result===2n){
+          const start=performance.now(),supplied=await supplyPhysical();
+          supplyMs+=performance.now()-start;
+          return supplied?null:{...resourceGate,entry:`0x${interrupted.toString(16)}`};
+        }
+        initialProjection=result;
+      }
+    }else boundary=vm.vm_boundary(port,machineGeneration);
     for(let waits=0;boundary===2n && waits<8192;++waits){
       const start=performance.now(),supplied=await supplyPhysical();supplyMs+=performance.now()-start;
       if(!supplied)return {...resourceGate,entry:`0x${interrupted.toString(16)}`};
+      if(useLive)return null;
       boundary=vm.vm_boundary(port,machineGeneration);
     }
     if (boundary === 50n) {assert(block, 'explicit block lease'); await block.handle(boundary); return null;}
@@ -558,10 +621,13 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
       bssInitialState = data.slice(base,base + stateBytes.length);
       bssInitialSegments = data.slice(segments,segments + segmentBytes.length);
     }
-    data.fill(0xa5,codeView,codeView + 48);
-    let beforeAdmission = performance.now();
-    let projection = vm.vm_source_query(port,entry,limit,codeView,rows);
-    admissionMs += performance.now() - beforeAdmission;
+    let beforeAdmission,projection=initialProjection;
+    if(!useLive){
+      data.fill(0xa5,codeView,codeView + 48);
+      beforeAdmission=performance.now();
+      projection=vm.vm_source_query(port,entry,limit,codeView,rows);
+      admissionMs+=performance.now()-beforeAdmission;
+    }
     for (let waits = 0; (projection === 2n || projection === 5n) && waits < 4; ++waits) {
       if (projection === 2n) {
         const start = performance.now(); const supplied = await supplyPhysical(); supplyMs += performance.now() - start;
@@ -572,7 +638,7 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
       admissionMs += performance.now() - beforeAdmission;
     }
     if (projection !== 0n && projection !== 1n) {
-      assert(data.subarray(codeView,codeView + 48).every(byte => byte === 0xa5),'rejected view publication');
+      if(!useLive)assert(data.subarray(codeView,codeView + 48).every(byte => byte === 0xa5),'rejected view publication');
       const delivery = await deliverFault(projection,entry);
       if (delivery) return delivery.deliveryResult === '0' ? null : {kind:'exception-delivery',...delivery};
       return {kind:'fetch',result:String(projection),entry:`0x${entry.toString(16)}`,
@@ -586,6 +652,7 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
     const slot = view.getUint32(rows + 16,true);
     assert(slot >= firstSlot && slot < firstSlot + sourceCapacity,'C-chosen bounded engine slot');
     if (projection === 1n) {
+      if(useLive)refreshDemands();
       ++sourceMisses;
       const identity=sourceIdentity(entry,limit,generation),cached=identity===null?null:prepared.get(identity);
       let instance,sourceBytes,instructions,binding;
@@ -655,6 +722,12 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
       }
       table.set(slot,instance.exports.cut); installedSlots.set(slot,instance);
       beforeAdmission = performance.now();
+      if(useLive){
+        assert.equal(vm.vm_live_publish(generation,sourceBytes,instructions,binding,rows),0);
+        admissionMs+=performance.now()-beforeAdmission;
+        ++admissions;
+        return null;
+      }
       assert.equal(vm.vm_source_publish(sourceBytes,instructions,binding,rows),0);
       admissionMs += performance.now() - beforeAdmission;
     } else {
@@ -672,6 +745,9 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
     assert.equal(view.getBigUint64(rows,true),entry);
     assert(instructions > 0 && instructions <= limit);
     assert.equal(vm.vm_bind_execution(rows,1,generation),0); ++admissions;
+    return runBound(entry,generation,sourceBytes,address,offset,instructions,null);
+  }
+  async function runBound(entry,generation,sourceBytes,address,offset,instructions,firstResult) {
     // Initial REP/BSS and all three scalar memset observations remain single-cut.
     // Afterwards the first ELF-header read is still a cold construction
     // boundary: its memory instruction cannot be inside a preceding pure
@@ -692,35 +768,18 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
       const beforeExecution = performance.now();
       const remaining=progress.remaining(cutBudget);
       assert(remaining>0,'barrier needs an unretired cut');
-      result = vm.vm_run(port,generation,remaining);
-      executionMs += performance.now() - beforeExecution;
-      progress.add(vm.vm_completed(),vm.vm_source_retired(),view.getBigUint64(base+1128,true),remaining);
+      if(firstResult!==null){
+        result=firstResult;firstResult=null;
+      }else{
+        result=useLive?vm.vm_live_resume(port,generation,remaining):vm.vm_run(port,generation,remaining);
+        executionMs+=performance.now()-beforeExecution;
+      }
+      try{progress.add(vm.vm_completed(),vm.vm_source_retired(),view.getBigUint64(base+1128,true),remaining);}
+      catch(error){error.cohortDetails={result:String(result),completed:vm.vm_completed(),retired:String(vm.vm_source_retired()),remaining,cutBudget,livePhase:vm.vm_live_phase?.(),entry:String(entry),liveTurns};throw error;}
       warmAdmissions+=vm.vm_source_admissions();
       if(cutBudget>1){++warmRuns;warmCompleted+=vm.vm_completed();}
       if(vm.vm_run_interrupted())++externalInterrupts;
-      // The C mask is a validated demand hint, never execution authority.
-      // One host refresh per distinct cohort rank avoids per-cut Map churn.
-      if(cutBudget>1){
-        const banked=typeof vm.vm_source_demand_banks==='function';
-        const groupCount=typeof vm.vm_source_demand_groups==='function'?vm.vm_source_demand_groups():1;
-        assert(Number.isInteger(groupCount)&&groupCount>0&&groupCount<=4,'bounded source demand groups');
-        for(let cohort=0;cohort<groupCount;++cohort){
-        let banks=groupCount>1?vm.vm_source_demand_group(cohort)>>>0:banked?vm.vm_source_demand_banks()>>>0:1;
-        while(banks){const group=cohort*32+31-Math.clz32(banks&-banks);banks=(banks&(banks-1))>>>0;
-          const mask=banked?vm.vm_source_demand_word(group):vm.vm_source_demands();
-          for(let bank=0;bank<2;++bank){
-          let bits=Number(bank ? mask>>32n : mask&0xffffffffn)>>>0;
-          while(bits){
-            const rank=group*64+bank*32+31-Math.clz32(bits&-bits);bits=(bits&(bits-1))>>>0;
-            assert(rank<sourceCapacity && installedSlots.has(firstSlot+rank),'C demand needs its installed engine');
-            if(demandedAfterMiss[rank]!==sourceMisses){
-              engines.demand(installedSlots.get(firstSlot+rank));demandedAfterMiss[rank]=sourceMisses;
-            }
-          }
-          }
-        }
-        }
-      }
+      if(!useLive&&cutBudget>1)refreshDemands();
       if (!isMachineBarrier(result)) break;
       const waitingEntry=rip();
       assert.equal(view.getBigUint64(base + 1128,true),BigInt(retired+progress.retired));
@@ -864,7 +923,8 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
     if (!completed && !done) {
       // An IRQ or exact source cold miss yields to fresh C admission. Neither
       // is a retired instruction or permission to decode/execute in JS.
-      assert.equal(result,1n);assert.equal(view.getBigUint64(base+1128,true),BigInt(retired));
+      assert(result===1n||(useLive&&result===5n),'unretired source frontier');
+      assert.equal(view.getBigUint64(base+1128,true),BigInt(retired));
       return null;
     }
     if(cutBudget===1){assert.equal(completed,1);assert(done>=1&&done<=instructions,'exact committed source prefix fits its attested row');}
@@ -960,7 +1020,7 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
       // BEFORE its first ELF-header read. Demand one-source frontiers until
       // that observation is complete; the compiler has no kernel/RIP rule.
       const observing=decompression&&!decompressedOutput;
-      stopped = await step(view.getUint32(segments + 4,true)||observing ? 1 : 1024);
+      stopped = await step(useLive?0:view.getUint32(segments + 4,true)||observing ? 1 : 1024);
       if (stopped) break;
       if (extended && (retired-reportedRetired>=1000000 || admissions-reportedAdmissions>=1000000))reportProgress();
       // Let console/close messages enter even when every construction is hot.
@@ -1002,7 +1062,7 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
       sourceProfile:sourceProfile(),
       warmCuts,admissionUnit:'supervisor source query/bind; C warm admissions counted separately',
       systemProfile:systemProfile(),
-      sourceReuse:{hits:sourceHits,misses:sourceMisses,warmAdmissions,warmRuns,warmCompleted,capacity:sourceCapacity,metadataBytes:vm.vm_source_metadata_bytes(),sourcePayloadBytes:0},
+      sourceReuse:{hits:sourceHits,misses:sourceMisses,warmAdmissions,warmRuns,warmCompleted,liveTurns,demandVisits,capacity:sourceCapacity,metadataBytes:vm.vm_source_metadata_bytes(),sourcePayloadBytes:0},
       timingMs:{cold:coldMs,engine:engineMs,execution:executionMs,supply:supplyMs,admission:admissionMs,
         elapsedCheck:performance.now()-startedAt},trace:trace.read(),relocationTrace,
       providerBytes:providerBytes.byteLength,compilerBytes:compilerBytes.byteLength,

@@ -42,6 +42,8 @@ WASM_FLAGS += -Wl,--export=vm_source_versions_start,--export=vm_source_stamp
 WASM_FLAGS += -Wl,--export=vm_source_capacity,--export=vm_source_metadata_bytes
 WASM_FLAGS += -Wl,--export=vm_entry_abi
 WASM_FLAGS += -Wl,--export=vm_memory_features
+WASM_FLAGS += -Wl,--export=vm_live_tick,--export=vm_live_resume,--export=vm_live_publish
+WASM_FLAGS += -Wl,--export=vm_live_compile_limit,--export=vm_live_demand_pop,--export=vm_live_phase
 WASM_FLAGS += -Wl,--export=vm_source_demands,--export=vm_source_admissions,--export=vm_run_interrupted
 WASM_FLAGS += -Wl,--export=vm_source_demand_banks,--export=vm_source_demand_word
 WASM_FLAGS += -Wl,--export=vm_source_demand_groups,--export=vm_source_demand_group

@@ -48,6 +48,10 @@ static void artifact_witness_clear(void)
     artifact_module=(vm_module){0};artifact_image=(vm_image_module){0};
 }
 static pl_u32 source_limit;
+/* Only the live Wasm scheduler can retain execution authority between
+ * supervisor turns; legacy proof calls still bind an explicit row. */
+static pl_u32 live_ready;
+static pl_u32 live_source_limit, live_phase, live_wait;
 static pl_u64 source_demands[VM_SOURCE_BANKS];
 static pl_u32 source_demand_banks[VM_SOURCE_GROUPS];
 static pl_u32 source_admissions, run_interrupted;
@@ -265,7 +269,7 @@ void vm_close(void)
     activity = (machine_activity){ MACHINE_ACTIVITY_RUNNING };
     vm_directory_close(&artifact_directory);
     artifact_witness_clear();artifact_image_source_bound=0u;
-    source_limit = 0u;
+    source_limit = live_ready = live_source_limit = live_phase = live_wait = 0u;
     for(pl_u32 b=0u;b<VM_SOURCE_BANKS;++b)source_demands[b]=0u;
     for(pl_u32 g=0u;g<VM_SOURCE_GROUPS;++g)source_demand_banks[g]=0u;
     source_admissions=run_interrupted=0u;
@@ -934,7 +938,7 @@ int vm_sources_reset(void)
     if (delivery.stage || table_frontier.stage || execution.continuation.slot) return -1;
     vm_source_banks_open(&source_banks,resident.generation,vm_slot_min());
     source_versions=(vm_source_versions){0};
-    vm_execution_close(&execution); return 0;
+    vm_execution_close(&execution); live_ready = live_source_limit = live_phase = live_wait = 0u; return 0;
 }
 machine_result vm_reserve(pl_u32 port, pl_u64 address, pl_u32 bytes, pl_u32 access)
 {
@@ -1426,7 +1430,7 @@ int vm_bind_execution(pl_u32 rows, pl_u32 count, pl_u64 generation)
     vm_supply_reset(&supply);
     vm_memory_abort(&resident);
     vm_execution_close(&execution);
-    source_limit = 0u;
+    source_limit = live_ready = live_source_limit = live_phase = live_wait = 0u;
     pl_u64 bytes = (pl_u64)count * sizeof(vm_execution_row);
     if (!state_offset || !count || count > VM_EXECUTION_MAX_ROWS
             || !generation || generation != resident.generation
@@ -1669,12 +1673,17 @@ machine_result vm_checkpoint(pl_u32 port,pl_u32 operation,pl_u64 cursor,pl_u64 f
         ||!separate(port,sizeof(machine_memory_checkpoint_port),state_offset,sizeof(machine_state)))return MACHINE_RESULT_ENTRY_MAP;
     return vm_execution_checkpoint(&execution,(machine_memory_checkpoint_port *)(uintptr_t)port,operation,cursor,frontier);
 }
-machine_result vm_run(pl_u32 port, pl_u64 generation, pl_u32 maximum_cuts)
+static void clear_demands(void)
 {
-    vm_memory_abort(&resident);
     for(pl_u32 g=0u;g<VM_SOURCE_GROUPS;++g){pl_u32 demanded=source_demand_banks[g];
         while(demanded){pl_u32 b=g*32u+(pl_u32)__builtin_ctz(demanded);demanded&=demanded-1u;source_demands[b]=0u;}
         source_demand_banks[g]=0u;}
+}
+
+static machine_result drive(pl_u32 port, pl_u64 generation, pl_u32 maximum_cuts, int warm)
+{
+    vm_memory_abort(&resident);
+    if (!warm) clear_demands();
     source_admissions=run_interrupted=0u;
     run_source_rank=VM_SOURCE_ROWS;
     execution.completed = 0u; execution.retired = 0u;
@@ -1688,11 +1697,102 @@ machine_result vm_run(pl_u32 port, pl_u64 generation, pl_u32 maximum_cuts)
         return MACHINE_RESULT_ENTRY_MAP;
     machine_result boundary=pending_boundary(port);
     if (boundary) return boundary;
-    machine_result result=vm_execution_run(&execution, (machine_state *)(uintptr_t)state_offset,
-                             generation, maximum_cuts, fetch_entry, call_entry, &owner);
+    machine_result result=vm_execution_run(&execution,(machine_state *)(uintptr_t)state_offset,
+        generation,maximum_cuts,fetch_entry,call_entry,&owner);
     if (result==MACHINE_RESULT_RESOLVE_RIP || result==MACHINE_RESULT_STALE_GENERATION)
         run_source_rank=VM_SOURCE_ROWS;
     return result;
+}
+machine_result vm_run(pl_u32 port, pl_u64 generation, pl_u32 maximum_cuts)
+{
+    return drive(port,generation,maximum_cuts,0);
+}
+
+/* A tagged live event carries the exact machine result in its payload.
+ * The host may do I/O and install a compiled module. It does not choose
+ * whether the next turn resumes, rebinds, or requests a translation. */
+enum {
+    VM_LIVE_BOUNDARY = 1u,
+    VM_LIVE_SOURCE = 2u,
+    VM_LIVE_EXECUTED = 3u,
+    VM_LIVE_COMPILE = 4u,
+    VM_LIVE_CUTS = 64u
+};
+static machine_result live_event(pl_u32 kind, machine_result result)
+{
+    live_phase = kind;
+    return result;
+}
+pl_u32 vm_live_phase(void) { return live_phase; }
+static machine_result live_run(pl_u32 port, pl_u64 generation, pl_u32 maximum_cuts)
+{
+    machine_result result = drive(port, generation, maximum_cuts, 1);
+    live_wait = machine_result_kind(result) == MACHINE_RESULT_BARRIER
+        && machine_result_payload(result) <= MACHINE_BARRIER_BLOCK;
+    live_ready = execution.continuation.slot
+        || (result == MACHINE_RESULT_RESOLVE_RIP && execution.completed == maximum_cuts
+            && source_limit == 1024u && !run_interrupted);
+    return result;
+}
+pl_u64 vm_live_tick(pl_u32 port, pl_u64 generation, pl_u32 view, pl_u32 row)
+{
+    /* Invalid transport identity is distinct from invalidating an admitted
+     * code row. The latter discards the binding without replaying its prefix. */
+    if (!private_port(port)) return live_event(VM_LIVE_BOUNDARY,MACHINE_RESULT_ENTRY_MAP);
+    if (generation != resident.generation
+            || vm_memory_load((const pl_u8 *)(uintptr_t)port,8u) != generation)
+        return live_event(VM_LIVE_BOUNDARY,MACHINE_RESULT_STALE_GENERATION);
+    if (live_ready)
+        return live_event(VM_LIVE_EXECUTED,live_run(port,generation,VM_LIVE_CUTS));
+    machine_result result = vm_boundary(port,generation);
+    if (result) return live_event(VM_LIVE_BOUNDARY,result);
+    const machine_state *state = (const machine_state *)(uintptr_t)state_offset;
+    const machine_segments *segments = (const machine_segments *)(uintptr_t)segments_offset;
+    pl_u32 limit = segments && segments->interrupt_shadow ? 1u : 1024u;
+    result = vm_source_query(port,state->rip,limit,view,row);
+    if (result == MACHINE_RESULT_RESOLVE_RIP) {
+        live_source_limit = limit;
+        return live_event(VM_LIVE_COMPILE,0u);
+    }
+    if (result) return live_event(VM_LIVE_SOURCE,result);
+    if (vm_bind_execution(row,1u,generation))
+        return live_event(VM_LIVE_SOURCE,MACHINE_RESULT_ENTRY_MAP);
+    return live_event(VM_LIVE_EXECUTED,live_run(port,generation,VM_LIVE_CUTS));
+}
+/* Called after the engine adapter has installed the requested table slot.
+ * vm_source_publish still checks the pending source lease and row. */
+int vm_live_publish(pl_u64 generation, pl_u32 bytes, pl_u32 instructions, pl_u32 binding, pl_u32 row)
+{
+    if (!live_source_limit || generation != resident.generation)
+        return -1;
+    live_source_limit = 0u;
+    if (vm_source_publish(bytes,instructions,binding,row) || vm_bind_execution(row,1u,generation))
+        return -1;
+    live_ready = 1u;
+    return 0;
+}
+pl_u32 vm_live_compile_limit(void) { return live_source_limit; }
+/* Host engine retention uses these optional hints only on cold admissions.
+ * Walk the bitmap in Wasm; no JS rescan of the banks before/after every cut. */
+int vm_live_demand_pop(void)
+{
+    for (pl_u32 g=0u; g<VM_SOURCE_GROUPS; ++g) {
+        if (!source_demand_banks[g]) continue;
+        pl_u32 bank=g*32u+(pl_u32)__builtin_ctz(source_demand_banks[g]);
+        pl_u64 bits=source_demands[bank];
+        pl_u32 slot=bank*64u+(pl_u32)__builtin_ctzll(bits);
+        source_demands[bank]=bits&(bits-1u);
+        if (!source_demands[bank]) source_demand_banks[g]&=source_demand_banks[g]-1u;
+        return (int)slot;
+    }
+    return -1;
+}
+machine_result vm_live_resume(pl_u32 port, pl_u64 generation, pl_u32 maximum_cuts)
+{
+    /* This entry is for a single, in-progress host barrier receipt. A new
+     * host turn must go through vm_live_tick and the boundary/source gates. */
+    if (!live_wait || maximum_cuts>VM_LIVE_CUTS) return MACHINE_RESULT_ENTRY_MAP;
+    return live_run(port,generation,maximum_cuts);
 }
 pl_u32 vm_completed(void) { return execution.completed; }
 pl_u64 vm_source_retired(void) { return execution.retired; }
