@@ -149,6 +149,17 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
                 x.bits = 8;
                 x.dst = byte_operand(rm_operand(&c, &x, rex, m), rex);
                 x.mem.predicate = second & 15;
+            } else if (second == 0xa3 || second == 0xba) {
+                unsigned m = take(&c, 1), reg = (m >> 3) & 7;
+                /* Memory BT uses a signed bit-string displacement, not
+                   register modulo arithmetic. Do not accept it here. */
+                if ((m >> 6) == 3 && (second == 0xa3 || reg == 4)) {
+                    x.op = BT_REG;
+                    x.bits = rex & 8 ? 64 : size16 ? 16 : 32;
+                    x.dst = (m & 7) | ((rex & 1) << 3); /* read-only bit base */
+                    if (second == 0xa3) x.src = reg | ((rex & 4) << 1);
+                    else { x.src = IMM_OPERAND; x.value = take(&c, 1) & (x.bits - 1); }
+                }
             } else if (second == 0xaf) {
                 unsigned m = take(&c, 1);
                 x.op = IMUL_REG;
@@ -358,7 +369,7 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
         (cs && (fs || x.op != NOP)) ||
         (repeat && x.op != REP_MOVS && x.op != REP_STOS && x.op != XMM_COPY && x.op != XMM_LOW) ||
         (size16 && x.op != NOP && x.op != MOVS && x.op != REP_MOVS && x.op != STOS && x.op != REP_STOS &&
-         !scalar_alu(x.op) && x.op != IMUL_IMM && x.op != IMUL_REG && x.op != UDIV &&
+         !scalar_alu(x.op) && x.op != BT_REG && x.op != IMUL_IMM && x.op != IMUL_REG && x.op != UDIV &&
          x.op != SHIFT_LEFT && x.op != SHIFT_RIGHT && x.op != SHIFT_SIGNED_RIGHT && !xmm_op(x.op) &&
          x.op != MOV_REG && x.op != MOV_IMM && x.op != XCHG_REG && x.op != CMPXCHG_MEM &&
          x.op != MOVSX8 && x.op != MOVSX16 && x.op != CMOV && x.op != SETCC &&

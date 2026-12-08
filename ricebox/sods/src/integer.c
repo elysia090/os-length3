@@ -372,6 +372,18 @@ static void unsigned_division(Writer *w, const Elf *e, const Insn *x, uint64_t n
 
 void wasm_integer(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
     switch (x->op) {
+    case BT_REG:
+        op_index(w, GET, 16); i64(w, ~UINT64_C(1)); byte(w, I64_AND);
+        op_index(w, GET, x->dst);
+        if (x->src == IMM_OPERAND) {
+            if (x->value) { i64(w,x->value); byte(w,0x88); }
+        } else {
+            op_index(w, GET, x->src);
+            if (x->bits != 64) { i64(w,x->bits-1); byte(w,I64_AND); }
+            byte(w,0x88); /* Wasm i64.shr_u already selects modulo 64. */
+        }
+        i64(w,1); byte(w,I64_AND); byte(w,I64_OR); op_index(w,SET,16);
+        break;
     case MOV_IMM:
         i64(w, x->value);
         write_register(w, x->dst, x->bits); /* The decoder already normalized the constant. */

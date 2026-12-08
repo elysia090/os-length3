@@ -89,7 +89,7 @@ enum Operation {
     CMOV, SETCC,
     XCHG_REG,
     CMPXCHG_MEM,
-    MOVSXD, MOVSX8, MOVSX16,
+    BT_REG, MOVSXD, MOVSX8, MOVSX16,
     MOVZX,
     LEA,
     LOAD,
