@@ -177,6 +177,17 @@ This contract covers immutable executable mappings, not self-modifying code.
 - `write` accepts a single readable guest mapping (including the stack).
   The callback receives the bound output channel (1 or 2), not the guest's
   temporary descriptor. It borrows bytes synchronously; copy them to retain them.
+  Return an integer in signed-i32 range: a negative error, or an accepted
+  count no larger than the offer. Nonintegers, promises and overflow are
+  rejected before Wasm conversion; a thrown callback error propagates.
+  [`writev`](vector-write.c) imports at most 1024 x86-64 records, checking
+  signed lengths, four-level user addresses, and the 0x7ffff000 transfer cap.
+  Descriptors are snapshotted once. The synchronous, drained pipe model offers
+  up to 4096 bytes at once: by reference when one record and one readable
+  mapping cover the entire offer; otherwise through a private page-sized buffer. A data fault does not publish a
+  partial piece; earlier completed pieces still count. A short or negative
+  transport result ends the call. This does not emulate kernel pipe capacity,
+  scheduling, or competition between writers. [Linux vector import](https://github.com/torvalds/linux/blob/v6.12/lib/iov_iter.c).
   `exit` and `exit_group` end this one process and return its status.
 - [arch_prctl](https://man7.org/linux/man-pages/man2/arch_prctl.2.html) supports
   SET_FS/GET_FS. Fresh FS base is zero; SET accepts even an unmapped base below

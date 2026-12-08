@@ -56,7 +56,11 @@ export async function run(programBytes, write, { argv = ["sods"], env = [], rand
   const loaded = await WebAssembly.instantiate(image ? await image.module() : programBytes, { io: {
     write(fd, offset, size) {
       const bytes = new Uint8Array(memory.buffer, offset >>> 0, size >>> 0);
-      return write(fd, bytes);
+      const accepted = write(fd, bytes);
+      // Validate at the physical transport boundary, before Wasm coerces to i32.
+      if (!Number.isInteger(accepted) || accepted < -0x80000000 || accepted > bytes.length)
+        throw new RangeError("output transport must return a signed i32 byte count ≤ the offer, or a negative error");
+      return accepted;
     },
   } });
   // A compiled module is reusable. Only the process instance is fresh.
