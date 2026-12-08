@@ -312,6 +312,22 @@ void wasm_integer(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
     case STORE_IMM:
         memory_operand(w, e, x, next_pc);
         break;
+    case XCHG_REG:
+        if (x->src == x->dst) {
+            /* ModRM EAX,EAX is a real dword write, unlike the short NOP. */
+            if (x->bits == 32) {
+                read_register(w, x->dst, 32);
+                write_register(w, x->dst, 32);
+            }
+        } else {
+            /* Keep both old lanes on the Wasm operand stack. This also
+               exchanges AH/AL correctly without temporary guest state. */
+            read_register(w, x->dst, x->bits);
+            read_register(w, x->src, x->bits);
+            write_register(w, x->dst, x->bits);
+            write_register(w, x->src, x->bits);
+        }
+        break;
     case MOV_REG:
         read_register(w, x->src, x->bits);
         write_register(w, x->dst, x->bits);

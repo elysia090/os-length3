@@ -113,8 +113,13 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
         x.dst = 0;
         x.src = IMM_OPERAND;
         x.mem.imm = (int32_t)take(&c, x.bits == 8 ? 1 : 4);
-    } else if (op == 0x90 && !(rex & 1)) {
-        x.op = NOP;
+    } else if (op >= 0x90 && op <= 0x97) {
+        /* Opcode 90 without REX.B is the architectural NOP, even when
+           87 C0 would clear the upper half by writing EAX to itself. */
+        x.dst = 0;
+        x.src = (op & 7) | ((rex & 1) << 3);
+        x.op = x.src == 0 ? NOP : XCHG_REG;
+        x.bits = rex & 8 ? 64 : size16 ? 16 : 32;
     } else if (op == 0x0f || op == 0xe8 || op == 0xe9 || op == 0xeb || (op & 0xf0) == 0x70) {
         unsigned nrel = op == 0xe8 || op == 0xe9 || op == 0x0f ? 4 : 1;
         if (op == 0x0f) {
@@ -200,6 +205,13 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
             x.src = rm_operand(&c, &x, rex, m);
             unsigned width = op == 0x6b ? 1 : x.bits == 16 ? 2 : 4;
             x.mem.imm = (int32_t)signed_field(take(&c, width), width);
+        } else if ((op == 0x86 || op == 0x87) && mod == 3) {
+            /* A memory XCHG is implicitly locked; do not decode it as a pair of moves. */
+            x.op = XCHG_REG;
+            x.bits = op == 0x86 ? 8 : rex & 8 ? 64 : size16 ? 16 : 32;
+            unsigned rm = rm_operand(&c, &x, rex, m);
+            x.dst = x.bits == 8 ? byte_operand(rm, rex) : rm;
+            x.src = x.bits == 8 ? byte_operand(r, rex) : r;
         } else if (op == 0x63) {
             x.op = MOVSXD;
             x.dst = r;
@@ -287,7 +299,8 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
         (size16 && x.op != NOP && x.op != STOS && x.op != REP_STOS &&
          x.op != ALU_NEG && x.op != ALU_NOT && x.op != IMUL_IMM &&
          x.op != SHL_CONST && x.op != SHR_CONST && x.op != SAR_CONST && !xmm_op(x.op) &&
-         x.op != MOV_REG && x.op != MOV_IMM && x.op != LOAD && x.op != STORE && x.op != STORE_IMM))
+         x.op != MOV_REG && x.op != MOV_IMM && x.op != XCHG_REG &&
+         x.op != LOAD && x.op != STORE && x.op != STORE_IMM))
         return (Insn){0};
     x.nbytes = c.pos;
     return x;

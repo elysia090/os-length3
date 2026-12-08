@@ -29,6 +29,15 @@ uint16_t register_target(const Node *nodes, unsigned site, uint64_t *address, ui
             if (reg == 4 || (x->op == POP_REG && x->dst == reg))
                 return 0;
             break;
+        case XCHG_REG: {
+            unsigned a = register_number(x->dst), b = register_number(x->src);
+            if (reg == a || reg == b) {
+                if (x->dst != x->src && x->bits < 32) return 0;
+                low32 |= x->bits == 32;
+                if (x->dst != x->src) reg = reg == a ? b : a;
+            }
+            break;
+        }
         case MOV_REG:
             if (register_number(x->dst) == reg) {
                 if (x->bits < 32) return 0; /* Only some bits changed, not a whole-value alias. */

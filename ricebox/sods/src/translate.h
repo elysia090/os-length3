@@ -59,6 +59,7 @@ enum Operation {
     ILLEGAL,
     MOV_IMM,
     MOV_REG,
+    XCHG_REG,
     MOVSXD,
     MOVZX,
     LEA,
