@@ -269,7 +269,7 @@ impl LoadSpec {
         Ok(Elf {
             entry: address,
             segments: vec![Segment {offset, vaddr: address, memsz: length, data, executable: true, writable: false}],
-            symbols: Vec::new(), relocation_targets: Vec::new(), data_pointers: Vec::new(),
+            symbols: Vec::new(), relocation_targets: Vec::new(), data_pointers: Vec::new().into(),
             fixed: false, relative_slots: Vec::new(), tls: None, phoff: 0, phnum: 0, mapped: true,
         })
     }

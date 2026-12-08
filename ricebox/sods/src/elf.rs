@@ -12,7 +12,7 @@ pub(crate) mod load;
 mod go;
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Bytes of the file, without a copy: segments are views into the one file
 /// the parse was given, so a large program is held once, not twice.
@@ -72,12 +72,9 @@ pub struct Elf {
     pub symbols: Vec<Symbol>,
     /// Absolute targets of relocations: every place the link stored an address.
     pub relocation_targets: Vec<u64>,
-    /// Pointers to code stored in its data, where no relocation section says them: a static-pie's as its startup
-    /// finds them (the dynamic segment's RELA rows; a post-link tool keeps no section headers but the symbol table),
-    /// or, in a program neither position-independent nor keeping relocations, every aligned eight bytes of its data
-    /// that are an address in its code (its function tables, .init_array). Read only to translate the whole program
-    /// ahead of time (find::discover_whole): one that is not a pointer adds code that never runs.
-    pub data_pointers: Vec<u64>,
+    /// Set from relocation metadata at parse time, except for a fixed image without
+    /// recorded targets. Only whole-program discovery needs the fallback data scan.
+    data_pointers: OnceLock<Vec<u64>>,
     /// Loaded where it says (ET_EXEC), its code's addresses numbers in it (a function passed as `mov $f, %edi`).
     pub fixed: bool,
     /// Loaded addresses holding a 32-bit PC-relative value: the entries of
@@ -158,7 +155,7 @@ impl Elf {
         let data = Bytes { file: Arc::new(code), start: 0, len };
         Elf {
             entry: vaddr, segments: vec![Segment { offset: 0, vaddr, memsz: len as u64, data, executable: true, writable: false }],
-            symbols: Vec::new(), relocation_targets: Vec::new(), data_pointers: Vec::new(), fixed: false, relative_slots: Vec::new(),
+            symbols: Vec::new(), relocation_targets: Vec::new(), data_pointers: Vec::new().into(), fixed: false, relative_slots: Vec::new(),
             tls: None, phoff: 0, phnum: 0,
             #[cfg(feature = "mapped-code")]
             mapped: false,
@@ -331,16 +328,15 @@ impl Elf {
                 pointers_of(&r, at, size, entsize, base, &mut data_pointers)?;
             }
         }
-        let is_code = |a: u64| segments.iter().any(|s| s.executable && a >= s.vaddr && a < s.vaddr + s.data.len() as u64);
-        if !pie && relocation_targets.is_empty() && relative_slots.is_empty() {
-            for s in segments.iter().filter(|s| !s.executable) {
-                let skip = s.vaddr.next_multiple_of(8) - s.vaddr;
-                let (words, _) = s.data.get(skip as usize..).unwrap_or(&[]).as_chunks::<8>();
-                data_pointers.extend(words.iter().map(|w| u64::from_le_bytes(*w)).filter(|&a| is_code(a)));
-            }
-        }
-        data_pointers.sort_unstable();
-        data_pointers.dedup();
+        // Decide before discarding PC-relative relocations inside executable code:
+        // even those relocations suppressed the fallback in a fixed executable.
+        let data_pointers = if !pie && relocation_targets.is_empty() && relative_slots.is_empty() {
+            OnceLock::new()
+        } else {
+            data_pointers.sort_unstable();
+            data_pointers.dedup();
+            OnceLock::from(data_pointers)
+        };
         relocation_targets.sort_unstable();
         relocation_targets.dedup();
         relative_slots.sort_unstable();
@@ -353,6 +349,24 @@ impl Elf {
         let slots = std::mem::take(&mut elf.relative_slots);
         elf.relative_slots = slots.into_iter().filter(|&p| !elf.is_code(p) && elf.read_i32(p).is_some()).collect();
         Ok(elf)
+    }
+
+    /// Additional targets for whole-program discovery. A static PIE can describe these
+    /// in DT_RELA. A fixed image without relocations can only suggest them: read aligned
+    /// words of file-backed data and keep addresses in executable bytes. Never charge
+    /// this heuristic to startup or incremental translation.
+    pub fn data_pointers(&self) -> &[u64] {
+        self.data_pointers.get_or_init(|| {
+            let mut pointers = Vec::new();
+            for segment in self.segments.iter().filter(|s| !s.executable) {
+                let skip = segment.vaddr.next_multiple_of(8) - segment.vaddr;
+                let (words, _) = segment.data.get(skip as usize..).unwrap_or(&[]).as_chunks::<8>();
+                pointers.extend(words.iter().map(|w| u64::from_le_bytes(*w)).filter(|&a| self.is_code(a)));
+            }
+            pointers.sort_unstable();
+            pointers.dedup();
+            pointers
+        })
     }
 
     /// Where the program headers are mapped, which static libc startup reads
@@ -387,3 +401,6 @@ impl Elf {
             .map(|s| &s.data[(address - s.vaddr) as usize..])
     }
 }
+
+#[cfg(test)]
+mod tests;

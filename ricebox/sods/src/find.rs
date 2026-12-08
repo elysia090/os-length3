@@ -59,7 +59,7 @@ pub fn discover_seeded(elf: &Elf, seeds: &[u64]) -> Program {
 /// The whole program, ahead of time: as `discover`, and where no function of its own is named every function its
 /// pointers name; and every function whose address code takes.
 pub fn discover_whole(elf: &Elf) -> Program {
-    let mut targets: Vec<u64> = elf.relocation_targets.iter().chain(&elf.data_pointers).copied().collect();
+    let mut targets: Vec<u64> = elf.relocation_targets.iter().chain(elf.data_pointers()).copied().collect();
     targets.sort_unstable();
     targets.dedup();
     let named = elf.symbols.iter().any(|s| s.function && elf.is_code(s.value));
