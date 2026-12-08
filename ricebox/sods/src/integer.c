@@ -100,9 +100,10 @@ static void result_flags(Writer *w, uint64_t sign) {
 
 /* Locals 0/1/2 retain the two inputs and the reduced result. Ordinary
    arithmetic and memory CMPXCHG must agree on the same subtraction flags. */
-enum FlagSource { LOGIC_FLAGS, ADD_FLAGS, SUB_FLAGS };
+enum FlagSource { LOGIC_FLAGS, ADD_FLAGS, SUB_FLAGS, ADC_FLAGS, SBB_FLAGS };
 static void arithmetic_flags(Writer *w, unsigned bits, enum FlagSource kind, int keep_carry) {
-    int logical = kind == LOGIC_FLAGS, add = kind == ADD_FLAGS;
+    int logical = kind == LOGIC_FLAGS, add = kind == ADD_FLAGS || kind == ADC_FLAGS;
+    int carry_in = kind == ADC_FLAGS || kind == SBB_FLAGS;
     uint64_t sign = UINT64_C(1) << (bits - 1);
     op_index(w, GET, 16);
     i64(w, ~(uint64_t)(keep_carry ? 0x8d4 : 0x8d5));
@@ -111,6 +112,14 @@ static void arithmetic_flags(Writer *w, unsigned bits, enum FlagSource kind, int
         op_index(w, LOCAL_GET, add ? 2 : 0);
         op_index(w, LOCAL_GET, add ? 0 : 1);
         byte(w, I64_LTU);
+        if (carry_in) {
+            /* ADC: r<a || (r==a && cin); SBB: a<b || (a==b && cin).
+               Keep the original rhs for AF and OF: rhs+cin could wrap. */
+            op_index(w, LOCAL_GET, add ? 2 : 0);
+            op_index(w, LOCAL_GET, add ? 0 : 1); byte(w, I64_EQ);
+            op_index(w, GET, 16); byte(w, I32_WRAP); byte(w, 0x71);
+            byte(w, 0x72); /* equality is 0/1, so only old CF can contribute. */
+        }
         bool_bit(w, 0);
     }
     result_flags(w, sign);
@@ -151,7 +160,8 @@ static void arithmetic_flags(Writer *w, unsigned bits, enum FlagSource kind, int
    the only potentially faulting read. */
 static void arithmetic(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
     int logical = x->op == ALU_AND || x->op == ALU_OR || x->op == ALU_XOR || x->op == ALU_TEST;
-    int add = x->op == ALU_ADD || x->op == ALU_INC;
+    int add = x->op == ALU_ADD || x->op == ALU_ADC || x->op == ALU_INC;
+    int carry_in = x->op == ALU_ADC || x->op == ALU_SBB;
     int keep_carry = x->op == ALU_INC || x->op == ALU_DEC;
     int compare = x->op == ALU_CMP || x->op == ALU_TEST;
 
@@ -180,7 +190,9 @@ static void arithmetic(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc)
     } else {
         op_index(w, LOCAL_SET, 0);
         if (x->src == IMM_OPERAND) {
-            i64(w, x->bits == 32 ? (uint32_t)x->mem.imm : (uint64_t)(int64_t)x->mem.imm);
+            uint64_t imm = (uint64_t)(int64_t)x->mem.imm;
+            if (x->bits < 64) imm &= (UINT64_C(1) << x->bits) - 1;
+            i64(w, imm); /* All three flag inputs use the architectural width. */
         } else if (x->src == MEM_OPERAND) {
             if (!wasm_operand_offset(w, e, x, next_pc, x->bits / 8, 4))
                 return;
@@ -195,11 +207,14 @@ static void arithmetic(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc)
     if (logical)
         op = x->op == ALU_XOR ? I64_XOR : x->op == ALU_OR ? I64_OR : I64_AND;
     byte(w, op);
+    if (carry_in) { op_index(w, GET, 16); i64(w, 1); byte(w, I64_AND); byte(w, op); }
     narrow(w, x->bits);
     op_index(w, LOCAL_SET, 2);
     if (!compare) write_result(w, x);
 
-    arithmetic_flags(w, x->bits, logical ? LOGIC_FLAGS : add ? ADD_FLAGS : SUB_FLAGS, keep_carry);
+    enum FlagSource flags = carry_in ? (add ? ADC_FLAGS : SBB_FLAGS)
+        : logical ? LOGIC_FLAGS : add ? ADD_FLAGS : SUB_FLAGS;
+    arithmetic_flags(w, x->bits, flags, keep_carry);
 }
 
 /* The guest owns unshared RAM and executes a Wasm instruction sequence
