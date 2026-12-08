@@ -203,7 +203,8 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
                     x.dst = store ? rm : reg;
                     x.src = store ? reg : rm;
                 }
-            } else if (size16 && !repeat && (second == 0x6c || second == 0xef)) {
+            } else if (!repeat && (second == 0x57 || (size16 && (second == 0x6c || second == 0xef)))) {
+                /* XORPS, XORPD and PXOR have the same register bit semantics. */
                 unsigned m = take(&c, 1);
                 if ((m >> 6) == 3) {
                     x.op = second == 0x6c ? XMM_LANE : XMM_XOR; /* Register forms only. */
