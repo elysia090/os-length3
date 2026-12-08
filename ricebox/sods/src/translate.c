@@ -60,7 +60,7 @@ static uint32_t translate_image(uint32_t n, uint64_t bias, int explicit_bias) {
             has_ret = 1;
             continue; /* No speculative fallthrough beyond a return. */
         }
-        if (x.op == JMP || x.op == JZ || x.op == JNZ || x.op == CALL) {
+        if (x.op == JMP || x.op == JCC || x.op == CALL) {
             b->target = find_or_add(x.value, b->segment);
             if (b->target == UINT32_MAX)
                 return 0;
@@ -74,7 +74,7 @@ static uint32_t translate_image(uint32_t n, uint64_t bias, int explicit_bias) {
                 return 0;
             if (b->next != FAULT_EDGE) {
                 Node *next = &nodes[b->next];
-                if (x.op == JZ || x.op == JNZ || b->next < known)
+                if (x.op == JCC || b->next < known)
                     next->leader |= BLOCK_START;
                 if (x.op == CALL && !(next->leader & AFTER_CALL)) {
                     next->leader |= BLOCK_START | AFTER_CALL;

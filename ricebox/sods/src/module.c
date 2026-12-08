@@ -7,6 +7,28 @@ static void successor(Writer *w, const Node *v, uint32_t target) {
         tail(w, v[target].function);
 }
 
+/* Even conditions test O, B, E, BE, S, P, L or LE; an odd condition is
+   exactly its complement. Select the mask while emitting, never at runtime. */
+static void condition(Writer *w, unsigned cc) {
+    enum { CF = 1, PF = 4, ZF = 64, SF = 128, OF = 2048, FLAGS = 16 };
+    const uint16_t mask[8] = {OF, CF, ZF, CF | ZF, SF, PF, SF, SF | ZF};
+    op_index(w, GET, FLAGS);
+    if (cc >= 12) {
+        /* Replace SF by SF xor OF for signed order, leaving ZF untouched. */
+        op_index(w, GET, FLAGS);
+        i64(w, OF);
+        byte(w, I64_AND);
+        i64(w, 4);
+        byte(w, 0x88); /* i64.shr_u */
+        byte(w, I64_XOR);
+    }
+    i64(w, mask[cc >> 1]);
+    byte(w, I64_AND);
+    byte(w, I64_EQZ);
+    if (!(cc & 1))
+        byte(w, 0x45); /* i32.eqz */
+}
+
 /* Locals: original lhs, rhs, width-normalized result. All CPU flags have an
    owner; in particular INC/DEC preserve carry and MOV does not set zero. */
 static void arithmetic(Writer *w, const Insn *x) {
@@ -211,14 +233,8 @@ static void block(Writer *w, const Elf *e, const Node *v, unsigned i, uint32_t *
         case RET:
             wasm_ret(w, (unsigned)x->value, return_to);
             goto done;
-        case JZ:
-        case JNZ:
-            op_index(w, GET, 16);
-            i64(w, 64);
-            byte(w, I64_AND);
-            byte(w, I64_EQZ);
-            if (x->op == JZ)
-                byte(w, 0x45);
+        case JCC:
+            condition(w, x->cc);
             begin_if(w);
             successor(w, v, b->target);
             byte(w, END);

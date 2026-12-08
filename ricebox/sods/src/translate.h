@@ -66,8 +66,7 @@ enum Operation {
     INC_REG,
     DEC_REG,
     JMP,
-    JZ,
-    JNZ,
+    JCC,
     PUSH_REG,
     PUSH_IMM,
     POP_REG,
@@ -78,7 +77,9 @@ enum Operation {
 };
 
 typedef struct {
-    uint8_t op, nbytes, dst, src, bits, base, index, scale;
+    uint8_t op, nbytes;
+    union { uint8_t dst, cc; }; /* Branches have a condition, never a destination register. */
+    uint8_t src, bits, base, index, scale;
     union {
         uint64_t value;                  /* Register immediate or branch target. */
         struct { int32_t disp, imm; } mem; /* Memory operand; C7 carries both. */

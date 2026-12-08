@@ -83,7 +83,7 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
         x.value = signed_field(take(&c, 4), 4);
     } else if (op == 0x90 && !(rex & 1)) {
         x.op = NOP;
-    } else if (op == 0x0f || op == 0xe8 || op == 0xe9 || op == 0xeb || op == 0x74 || op == 0x75) {
+    } else if (op == 0x0f || op == 0xe8 || op == 0xe9 || op == 0xeb || (op & 0xf0) == 0x70) {
         unsigned nrel = op == 0xe8 || op == 0xe9 || op == 0x0f ? 4 : 1;
         if (op == 0x0f) {
             unsigned second = take(&c, 1);
@@ -97,11 +97,16 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
                         address(&c, &x, rex, m >> 6, m & 7);
                     /* Consume the addressing bytes but emit no access. */
                 }
-            } else if (second == 0x84 || second == 0x85)
-                x.op = second == 0x84 ? JZ : JNZ;
+            } else if ((second & 0xf0) == 0x80) {
+                x.op = JCC;
+                x.cc = second & 15;
+            }
+        } else if ((op & 0xf0) == 0x70) {
+            x.op = JCC;
+            x.cc = op & 15;
         } else
-            x.op = op == 0x74 ? JZ : op == 0x75 ? JNZ : op == 0xe8 ? CALL : JMP;
-        if (x.op == JZ || x.op == JNZ || x.op == JMP || x.op == CALL) {
+            x.op = op == 0xe8 ? CALL : JMP;
+        if (x.op == JCC || x.op == JMP || x.op == CALL) {
             uint64_t rel = signed_field(take(&c, nrel), nrel);
             x.value = pc + c.pos + rel;
         }
