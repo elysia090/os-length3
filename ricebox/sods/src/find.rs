@@ -139,6 +139,7 @@ fn find(elf: &Elf, walk: Find, scratch: &mut DiscoveryScratch) -> Program {
     let collect = follow.taken || (follow.tables && !guess);
     // What the code names: this round's (`fresh`), and all so far where tables are found by them.
     let mut references = Vec::new();
+    let mut table_reference_count = None;
     let mut fresh = References::default();
     let after = |set: &BTreeSet<u64>, a: u64| set.range(a + 1..).next().copied().unwrap_or(u64::MAX);
     let before = |set: &BTreeSet<u64>, a: u64| set.range(..a).next_back().copied();
@@ -163,7 +164,7 @@ fn find(elf: &Elf, walk: Find, scratch: &mut DiscoveryScratch) -> Program {
         fresh.addresses.clear();
         fresh.interiors.clear();
         let (walked, mut found) = walk_all(elf, &seen, &jobs, collect.then_some(&mut fresh), follow.taken, &mut scratch.walk);
-        if collect {
+        if !fresh.addresses.is_empty() {
             references.extend_from_slice(&fresh.addresses);
             references.sort_unstable();
             references.dedup();
@@ -192,8 +193,12 @@ fn find(elf: &Elf, walk: Find, scratch: &mut DiscoveryScratch) -> Program {
         if follow.taken { found.extend(fresh.addresses.iter().copied().filter(|&a| elf.is_code(a) && !starts.contains(&a))); }
         let mut tables = switches;
         tables.extend_from_slice(&fresh.interiors);
-        if follow.tables && !guess {
+        // The slots and their implicit bases are fixed. The sorted, deduplicated
+        // reference set only grows, and every previous result is already in
+        // pointers. Its length therefore identifies each distinct input here.
+        if follow.tables && !guess && table_reference_count != Some(references.len()) {
             tables.extend(relative_table_targets(elf, &references));
+            table_reference_count = Some(references.len());
         }
         tables.sort_unstable();
         tables.dedup();
