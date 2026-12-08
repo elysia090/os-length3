@@ -1,0 +1,95 @@
+// Run on Linux/x86-64: SODS_WASM=/.../sods.wasm CHROMIUM=/path/to/chromium
+// timeout --kill-after=2s 28s node --test test/browser-worker.test.mjs ; no external network.
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {createServer} from 'node:http';
+import {createHash} from 'node:crypto';
+import {spawn,execFileSync,spawnSync} from 'node:child_process';
+import {once} from 'node:events';
+import {readFileSync,writeFileSync,mkdtempSync,mkdirSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {open,run} from '../src/index.mjs';
+const sha=v=>createHash('sha256').update(v).digest('hex');
+const local=f=>readFileSync(new URL(f,import.meta.url));
+const halt='movabs $0x10000003c,%rax\n syscall';
+const stdio='lea out(%rip),%rsi\n mov $3,%edx\n movabs $0x100000001,%rdi\n movabs $0x100000001,%rax\n syscall\n cmp $3,%rax\n jne bad\n lea err(%rip),%rsi\n mov $2,%edx\n mov $2,%edi\n mov $1,%eax\n syscall\n cmp $2,%rax\n jne bad\n lea again(%rip),%rsi\n mov $1,%edx\n mov $1,%edi\n mov $1,%eax\n syscall\n cmp $1,%rax\n jne bad\n mov $37,%edi\n jmp done\n bad: mov $99,%edi\n done: '+halt+'\n ud2\n.section .rodata\nout: .byte 79,0,75\nerr: .byte 69,255\nagain: .byte 10';
+const spin='lea tick(%rip),%rsi\n mov $1,%edx\n mov $2,%edi\n mov $1,%eax\n syscall\n loop: jmp loop\n.section .rodata\ntick: .byte 84';
+const expected=[[1,[79,0,75]],[2,[69,255]],[1,[10]]];
+const onlyWrite=[{module:'io',name:'write',kind:'function'}];
+const armMs=180;
+test('isolated Chromium module Worker: real ELF byte contract, explicit negatives, external timeout and fresh restart',async()=>{
+  assert.equal(process.platform,'linux');assert.equal(process.arch,'x64');
+  const browser=process.env.CHROMIUM||'chromium',compiler=readFileSync(process.env.SODS_WASM);
+  const scratch=mkdtempSync(join(tmpdir(),'sods-browser-')),profile=join(scratch,'profile');
+  const env={...process.env,HOME:join(scratch,'home'),TMPDIR:join(scratch,'tmp'),XDG_CONFIG_HOME:join(scratch,'config'),XDG_CACHE_HOME:join(scratch,'cache'),XDG_RUNTIME_DIR:join(scratch,'runtime'),DBUS_SESSION_BUS_ADDRESS:'unix:path=/nonexistent',GTK_USE_PORTAL:'0'};
+  for(const k of ['HOME','TMPDIR','XDG_CONFIG_HOME','XDG_CACHE_HOME','XDG_RUNTIME_DIR'])mkdirSync(env[k],{mode:0o700});
+  delete env.DISPLAY;delete env.WAYLAND_DISPLAY;delete env.CHROME_USER_DATA_DIR;
+  function assemble(name,code){
+    const f=join(scratch,name);writeFileSync(f+'.s','.global _start\n.text\n_start:\n '+code+'\n');
+    execFileSync('as',['--64','-o',f+'.o',f+'.s'],{env});
+    execFileSync('ld',['-m','elf_x86_64','--build-id=none','-o',f,f+'.o'],{env});
+    return readFileSync(f);
+  }
+  let child,server,deadline;let stderr='';
+  try{
+    const bin={stdio:assemble('stdio',stdio),illegal:assemble('illegal','ud2\n mov $78,%edi\n '+halt+'\n ud2'),noread:assemble('noread','xor %eax,%eax\n xor %edi,%edi\n xor %esi,%esi\n xor %edx,%edx\n syscall\n mov $73,%edi\n '+halt+'\n ud2'),spin:assemble('spin',spin)};
+    bin.header=bin.stdio.subarray(0,63);
+    const nativeRead=spawnSync(join(scratch,'noread'),[],{timeout:1500});
+    assert.ifError(nativeRead.error);assert.equal(nativeRead.signal,null);assert.equal(nativeRead.status,73);
+    const native=spawnSync(join(scratch,'stdio'),[],{timeout:1500});
+    assert.ifError(native.error);assert.equal(native.signal,null);assert.equal(native.status,37);
+    assert.deepEqual([...native.stdout],[79,0,75,10]);assert.deepEqual([...native.stderr],[69,255]);
+    const translate=await open(compiler),writes=[];const nodeStatus=await run(translate(bin.stdio).bytes,(fd,b)=>{writes.push([fd,[...b]]);return b.length});
+    assert.equal(nodeStatus,37);assert.deepEqual(writes,expected);
+    for(const k of ['illegal','noread'])await assert.rejects(run(translate(bin[k]).bytes,()=>assert.fail('unexpected output')),WebAssembly.RuntimeError);
+    assert.throws(()=>translate(bin.header),RangeError);
+    const assets=new Map([
+      ['/',['text/html',"<!doctype html><meta charset=utf-8><script type=module src='/test/browser-page.mjs'></script>"]],
+      ['/test/browser-page.mjs',['text/javascript',local('browser-page.mjs')]],
+      ['/test/browser-worker.mjs',['text/javascript',local('browser-worker.mjs')]],
+      ['/src/index.mjs',['text/javascript',local('../src/index.mjs')]],
+      ['/translator.wasm',['application/wasm',compiler]],
+      ...Object.entries(bin).map(([name,b])=>['/elf/'+name,['application/octet-stream',b]])
+    ]);
+    let resolve,reject,armed=0;const result=new Promise((yes,no)=>{resolve=yes;reject=no});
+    server=createServer(async(req,res)=>{
+      try{
+        if(req.headers.host!=='127.0.0.1:'+server.address().port){res.writeHead(400).end();return}
+        if(req.method==='GET'&&assets.has(req.url)){
+          const [type,v]=assets.get(req.url);res.writeHead(200,{'content-type':type,'cache-control':'no-store','content-security-policy':"default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'"}).end(v);return;
+        }
+        if(req.method==='POST'&&(req.url==='/watchdog'||req.url==='/result')){
+          const chunks=[];for await(const b of req)chunks.push(b);const data=JSON.parse(Buffer.concat(chunks));
+          if(req.url==='/watchdog'){
+            assert.deepEqual(data,{name:'spin',index:4,fd:2,bytes:[84]});assert.equal(++armed,1);
+            setTimeout(()=>res.end('terminate'),armMs);return;
+          }
+          res.end('ok');resolve(data);return;
+        }
+        res.writeHead(404).end();
+      }catch(e){res.writeHead(400).end();reject(e)}
+    });
+    server.listen(0,'127.0.0.1');await once(server,'listening');
+    const version=execFileSync(browser,['--version'],{env,encoding:'utf8'}).trim();
+    child=spawn(browser,['--headless','--no-first-run','--no-default-browser-check','--noerrdialogs','--disable-dev-shm-usage','--disable-gpu','--disable-sync','--disable-background-networking','--disable-component-update','--disable-breakpad','--disable-crash-reporter','--password-store=basic','--user-data-dir='+profile,'http://127.0.0.1:'+server.address().port+'/'],{env,detached:true,stdio:['ignore','ignore','pipe']});
+    child.stderr.on('data',b=>{stderr=(stderr+b).slice(-4500)});
+    child.on('error',reject);child.on('exit',(code,signal)=>reject(Error('early Chromium exit: '+code+'/'+signal+' '+stderr)));
+    deadline=setTimeout(()=>reject(Error('outer browser deadline; '+stderr)),18000);
+    const {traces,userAgent,error}=await result;assert.equal(error,undefined);
+    assert.match(userAgent,/Chrom(?:e|ium)\//);assert.equal(armed,1);assert.deepEqual(traces.map(r=>r.name),['stdio','illegal','noread','header','spin','stdio']);
+    for(const [i,r]of traces.entries()){
+      assert.equal(r.index,i);assert.equal(r.identity?.dedicated,true);assert.equal(r.identity?.elf,sha(bin[r.name]));assert.equal(r.identity?.compiler,sha(compiler));
+      if(r.name!=='header')assert.deepEqual(r.imports,onlyWrite);
+      if(r.name==='stdio'){assert.equal(r.kind,'exit');assert.equal(r.status,native.status);assert.deepEqual(r.writes,writes)}
+      else if(r.name==='spin'){assert.equal(r.kind,'watched-timeout');assert.deepEqual(r.writes,[[2,[84]]])}
+      else{assert.equal(r.kind,'rejected');assert.equal(r.stage,r.name==='header'?'translate':'run');assert.equal(r.error,r.name==='header'?'RangeError':'RuntimeError');assert.deepEqual(r.writes,[])}
+    }
+    console.log(JSON.stringify({version,userAgent,compiler:sha(compiler),elf:sha(bin.stdio),native:{status:37,stdout:[...native.stdout],stderr:[...native.stderr]},nativeReadFallthrough:nativeRead.status,node:{status:nodeStatus,writes},browser:traces.map(({name,kind,stage,error,status,writes})=>({name,kind,stage,error,status,writes})),externallyArmedTimeoutMs:armMs}));
+  }finally{
+    clearTimeout(deadline);
+    if(child?.pid){try{process.kill(-child.pid,'SIGTERM')}catch{};if(child.exitCode===null&&child.signalCode===null)await Promise.race([once(child,'exit').catch(()=>{}),new Promise(r=>setTimeout(r,500))]);try{process.kill(-child.pid,'SIGKILL')}catch{}}
+    if(server){server.closeAllConnections();server.close()}
+    rmSync(scratch,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+  }
+});
