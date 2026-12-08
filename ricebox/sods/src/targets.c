@@ -51,6 +51,12 @@ uint16_t register_target(const Node *nodes, unsigned site, uint64_t *address, ui
                 return prev;
             }
             break;
+        case SHL_CONST: case SHR_CONST: case SAR_CONST:
+            if (register_number(x->dst) == reg) {
+                if (x->mem.imm) return 0; /* All nonzero results are runtime data. */
+                low32 |= x->bits == 32;   /* Even a zero count writes the dword destination. */
+            }
+            break;
         case EXTEND_ACC:
             if (reg == 0)
                 return 0;

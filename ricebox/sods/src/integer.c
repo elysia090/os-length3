@@ -76,6 +76,28 @@ static void memory_operand(Writer *w, const Elf *e, const Insn *x, uint64_t next
         write_register(w, x->dst, x->bits);
 }
 
+/* Extend the flags word on the Wasm stack with PF, ZF and SF. Local 2
+   holds the result already normalized to its architectural width. */
+static void result_flags(Writer *w, uint64_t sign) {
+    op_index(w, LOCAL_GET, 2);
+    i64(w, 255);
+    byte(w, I64_AND);
+    byte(w, 0x7b); /* popcnt */
+    i64(w, 1);
+    byte(w, I64_AND);
+    byte(w, I64_EQZ);
+    bool_bit(w, 2);
+    op_index(w, LOCAL_GET, 2);
+    byte(w, I64_EQZ);
+    bool_bit(w, 6);
+    op_index(w, LOCAL_GET, 2);
+    i64(w, sign);
+    byte(w, I64_AND);
+    byte(w, I64_EQZ);
+    byte(w, 0x45);
+    bool_bit(w, 7);
+}
+
 /* Locals 0..2 hold the normalized lhs, rhs and result. For a modifying
    memory operand local 3 holds its already verified physical address. No
    second lookup, architectural flag change, or register write precedes
@@ -140,14 +162,7 @@ static void arithmetic(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc)
         byte(w, I64_LTU);
         bool_bit(w, 0);
     }
-    op_index(w, LOCAL_GET, 2);
-    i64(w, 255);
-    byte(w, I64_AND);
-    byte(w, 0x7b); /* popcnt */
-    i64(w, 1);
-    byte(w, I64_AND);
-    byte(w, I64_EQZ);
-    bool_bit(w, 2);
+    result_flags(w, sign);
     if (!logical) {
         op_index(w, LOCAL_GET, 0);
         op_index(w, LOCAL_GET, 1);
@@ -158,15 +173,6 @@ static void arithmetic(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc)
         byte(w, I64_AND);
         byte(w, I64_OR);
     }
-    op_index(w, LOCAL_GET, 2);
-    byte(w, I64_EQZ);
-    bool_bit(w, 6);
-    op_index(w, LOCAL_GET, 2);
-    i64(w, sign);
-    byte(w, I64_AND);
-    byte(w, I64_EQZ);
-    byte(w, 0x45);
-    bool_bit(w, 7);
     if (!logical) {
         op_index(w, LOCAL_GET, 0);
         op_index(w, LOCAL_GET, 1);
@@ -183,6 +189,55 @@ static void arithmetic(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc)
         byte(w, I64_AND);
         byte(w, I64_EQZ);
         byte(w, 0x45);
+        bool_bit(w, 11);
+    }
+    op_index(w, SET, 16);
+}
+
+/* A fixed count selects both the data operation and the architecturally
+   defined flags while decoding/emitting, not on the warm guest path.
+   For memory even count zero must validate the complete R|W operand. */
+static void shift_constant(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
+    enum { CF = 1, PF = 4, ZF = 64, SF = 128, OF = 2048 };
+    unsigned bits = x->bits, k = (unsigned)x->mem.imm;
+    int left = x->op == SHL_CONST, arithmetic_right = x->op == SAR_CONST;
+    if (x->dst == MEM_OPERAND) {
+        if (!wasm_operand_offset(w, e, x, next_pc, bits / 8, 6)) return;
+        if (k) op_index(w, 0x22, 3); /* Save this one checked address for the write. */
+        scalar_access(w, bits, 0);   /* A dynamic invalid physical offset must still fault. */
+        if (!k) { byte(w, 0x1a); return; } /* Unshared RAM is unchanged; no redundant write. */
+    } else {
+        if (!k && bits != 32) return;
+        read_register(w, x->dst, bits);
+        if (!k) { write_register(w, x->dst, 32); return; } /* EAX writes zero-extend. */
+    }
+    op_index(w, LOCAL_SET, 0);
+    if (!arithmetic_right && k >= bits) i64(w, 0);
+    else {
+        op_index(w, LOCAL_GET, 0);
+        if (arithmetic_right && bits < 64)
+            byte(w, bits == 8 ? 0xc2 : bits == 16 ? 0xc3 : 0xc4); /* i64.extend{8,16,32}_s */
+        i64(w, k); byte(w, left ? 0x86 : arithmetic_right ? 0x87 : 0x88);
+        if (left || arithmetic_right) narrow(w, bits);
+    }
+    op_index(w, LOCAL_SET, 2);
+    write_result(w, x);
+    uint64_t sign = UINT64_C(1) << (bits - 1);
+    int defined_carry = k < bits || arithmetic_right;
+    uint64_t defined = PF | ZF | SF | (defined_carry ? CF : 0) | (k == 1 ? OF : 0);
+    op_index(w, GET, 16); i64(w, ~defined); byte(w, I64_AND);
+    result_flags(w, sign);
+    if (defined_carry) {
+        /* For an over-wide SAR the last bit shifted out is the sign. */
+        unsigned pos = left ? bits - k : k >= bits ? bits - 1 : k - 1;
+        op_index(w, LOCAL_GET, 0); i64(w, pos); byte(w, 0x88);
+        i64(w, 1); byte(w, I64_AND); byte(w, I64_OR);
+    }
+    if (k == 1 && !arithmetic_right) {
+        /* SHL: top bit changed. SHR: original sign. SAR clears OF. */
+        op_index(w, LOCAL_GET, 0);
+        if (left) { op_index(w, LOCAL_GET, 2); byte(w, I64_XOR); }
+        i64(w, sign); byte(w, I64_AND); byte(w, I64_EQZ); byte(w, 0x45);
         bool_bit(w, 11);
     }
     op_index(w, SET, 16);
@@ -240,6 +295,9 @@ void wasm_integer(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
         byte(w, x->bits == 64 ? 0xc4 : 0xc3); /* i64.extend32_s / i64.extend16_s */
         narrow(w, x->bits); /* CWDE writes EAX and clears its upper 32 bits. */
         op_index(w, SET, 0);
+        break;
+    case SHL_CONST: case SHR_CONST: case SAR_CONST:
+        shift_constant(w, e, x, next_pc);
         break;
     case IMUL_IMM:
         multiply_immediate(w, e, x, next_pc);
