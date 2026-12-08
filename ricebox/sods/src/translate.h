@@ -88,11 +88,11 @@ enum Operation {
     LOAD,
     STORE,
     STORE_IMM,
+    EXTEND_ACC,
     ALU_XOR,
     ALU_OR,
     ALU_AND,
     ALU_TEST,
-    EXTEND_ACC,
     ALU_ADD, ALU_ADC,
     ALU_SUB, ALU_SBB,
     ALU_CMP,
@@ -133,6 +133,9 @@ typedef struct {
 } Insn;
 _Static_assert(sizeof(Insn) == 16, "effective addresses must not enlarge the instruction graph");
 
+static inline int scalar_alu(unsigned op) {
+    return op >= ALU_XOR && op <= ALU_NOT; /* This contiguous group accepts operand-size selection. */
+}
 static inline int xmm_op(unsigned op) {
     return op >= XMM_FROM_SCALAR && op <= XMM_XOR;
 }

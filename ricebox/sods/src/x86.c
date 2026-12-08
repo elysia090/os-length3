@@ -114,7 +114,7 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
         x.value = take(&c, x.bits / 8);
     } else if (op == 0x98) {
         x.op = EXTEND_ACC; /* CWDE or REX.W CDQE */
-    } else if ((op < 0x40 && (op & 7) == 5) || op == 0xa9 || op == 0x3c || op == 0xa8 || op == 0x14 || op == 0x1c) {
+    } else if ((op < 0x40 && (op & 6) == 4) || op == 0xa8 || op == 0xa9) {
         x.bits = alu_width(!(op & 1), size16, rex);
         x.op = op == 0xa9 || op == 0xa8 ? ALU_TEST : alu_kind(op >> 3);
         x.dst = 0;
@@ -295,9 +295,7 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
                 x.op = MOV_IMM;
                 x.value = x.bits == 64 ? signed_field(word, 4) : word;
             }
-        } else if ((op < 0x40 && ((op & 7) == 1 || (op & 7) == 3)) || op == 0x85 ||
-                   op == 0x84 || op == 0x38 || op == 0x3a ||
-                   op == 0x10 || op == 0x12 || op == 0x18 || op == 0x1a) {
+        } else if ((op < 0x40 && (op & 7) < 4) || op == 0x84 || op == 0x85) {
             x.op = op == 0x85 || op == 0x84 ? ALU_TEST : alu_kind(op >> 3);
             unsigned rm = rm_operand(&c, &x, rex, m);
             x.bits = alu_width(!(op & 1), size16, rex);
@@ -317,22 +315,20 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
             x.bits = op == 0xf6 ? 8 : rex & 8 ? 64 : size16 ? 16 : 32;
             x.dst = rm_operand(&c, &x, rex, m);
             if (x.bits == 8) x.dst = byte_operand(x.dst, rex);
-        } else if ((op == 0x80 && (ext == 2 || ext == 3 || ext == 7)) || (op == 0xf6 && ext == 0)) {
-            x.op = op == 0x80 ? alu_kind(ext) : ALU_TEST;
-            x.bits = 8;
-            x.dst = byte_operand(rm_operand(&c, &x, rex, m), rex);
-            x.src = IMM_OPERAND;
-            x.mem.imm = (int32_t)take(&c, 1);
-        } else if (op == 0x81 || op == 0x83 || (op == 0xf7 && ext == 0)) {
-            x.op = op == 0xf7 ? ALU_TEST : alu_kind(ext);
+        } else if (op == 0x80 || op == 0x81 || op == 0x83 || ((op == 0xf6 || op == 0xf7) && ext == 0)) {
+            x.op = op >= 0xf6 ? ALU_TEST : alu_kind(ext);
+            x.bits = alu_width(op == 0x80 || op == 0xf6, size16, rex);
             x.dst = rm_operand(&c, &x, rex, m);
+            if (x.bits == 8) x.dst = byte_operand(x.dst, rex);
             x.src = IMM_OPERAND;
-            x.bits = alu_width(0, size16, rex);
-            unsigned width = op == 0x83 ? 1 : x.bits == 16 ? 2 : 4;
+            /* 83 extends imm8; the full-width immediate is at most 4 bytes. */
+            unsigned width = op == 0x83 || x.bits == 8 ? 1 : x.bits == 16 ? 2 : 4;
             x.mem.imm = (int32_t)signed_field(take(&c, width), width);
-        } else if (op == 0xff && ext < 2) {
+        } else if ((op == 0xfe || op == 0xff) && ext < 2) {
             x.op = ext == 0 ? ALU_INC : ALU_DEC;
+            x.bits = alu_width(op == 0xfe, size16, rex);
             x.dst = rm_operand(&c, &x, rex, m);
+            if (x.bits == 8) x.dst = byte_operand(x.dst, rex);
             x.src = IMM_OPERAND;
             x.mem.imm = 1;
         } else if (op == 0xff && ext == 2) {
@@ -354,7 +350,7 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
         (cs && (fs || x.op != NOP)) ||
         (repeat && x.op != REP_STOS && x.op != XMM_COPY && x.op != XMM_LOW) ||
         (size16 && x.op != NOP && x.op != STOS && x.op != REP_STOS &&
-         x.op != ALU_NEG && x.op != ALU_NOT && x.op != ALU_ADC && x.op != ALU_SBB && x.op != IMUL_IMM && x.op != IMUL_REG && x.op != UDIV &&
+         !scalar_alu(x.op) && x.op != IMUL_IMM && x.op != IMUL_REG && x.op != UDIV &&
          x.op != SHIFT_LEFT && x.op != SHIFT_RIGHT && x.op != SHIFT_SIGNED_RIGHT && !xmm_op(x.op) &&
          x.op != MOV_REG && x.op != MOV_IMM && x.op != XCHG_REG && x.op != CMPXCHG_MEM &&
          x.op != MOVSX8 && x.op != MOVSX16 && x.op != CMOV && x.op != SETCC &&
