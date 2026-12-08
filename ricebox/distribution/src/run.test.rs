@@ -47,12 +47,20 @@ fn a_tree_is_copied_as_it_is_a_file_of_several_names_one_file_still() {
     std::fs::write(from.join("usr/bin/busybox"), "elf").unwrap();
     std::fs::set_permissions(from.join("usr/bin/busybox"), std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::hard_link(from.join("usr/bin/busybox"), from.join("usr/bin/ls")).unwrap();
+    std::fs::create_dir(from.join("tools")).unwrap();
+    std::fs::hard_link(from.join("usr/bin/busybox"), from.join("tools/reader")).unwrap();
+    for n in 0..40 { std::fs::write(from.join(format!("tools/part-{n}")), [n]).unwrap(); }
     std::os::unix::fs::symlink("usr/bin", from.join("bin")).unwrap();
     std::fs::set_permissions(from.join("usr"), std::fs::Permissions::from_mode(0o750)).unwrap();
     copy_root(&from, &to).unwrap();
     let (a, b) = (std::fs::metadata(to.join("usr/bin/busybox")).unwrap(), std::fs::metadata(to.join("usr/bin/ls")).unwrap());
-    assert_eq!((a.ino(), a.nlink(), a.mode() & 0o777), (b.ino(), 2, 0o755));
+    assert_eq!((a.ino(), a.nlink(), a.mode() & 0o777), (b.ino(), 3, 0o755));
     assert_ne!(a.ino(), std::fs::metadata(from.join("usr/bin/busybox")).unwrap().ino(), "a copy, not the root's own file");
+    assert_eq!(std::fs::metadata(to.join("tools/reader")).unwrap().ino(), a.ino());
+    std::fs::write(to.join("tools/reader"), "changed").unwrap();
+    assert_eq!(std::fs::read(to.join("usr/bin/ls")).unwrap(), b"changed");
+    assert_eq!(std::fs::read(from.join("usr/bin/busybox")).unwrap(), b"elf");
+    for n in 0..40 { assert_eq!(std::fs::read(to.join(format!("tools/part-{n}"))).unwrap(), [n]); }
     assert_eq!(std::fs::read_link(to.join("bin")).unwrap(), Path::new("usr/bin"));
     assert_eq!(std::fs::metadata(to.join("usr")).unwrap().mode() & 0o777, 0o750);
     let _ = std::fs::remove_dir_all(&top);

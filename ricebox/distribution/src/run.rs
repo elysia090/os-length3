@@ -307,30 +307,73 @@ pub fn no_box() -> Option<NoBox> {
     Some(NoBox::Refused(said.lines().next().unwrap_or("").trim().to_string()))
 }
 
-/// A root copied to be one of its own for whoever writes it: its directories, links and files as they are, a file
-/// with several names one file still. What a filesystem can share between a file and its copy, it shares (std's
-/// copy asks the kernel to). The root it is made of is only read.
+/// A root copied to be one of its own for whoever writes it. The destination
+/// is unpublished: finish its files, hard links and directory modes before
+/// the caller renames it. The original root is only read.
 pub fn copy_root(from: &Path, to: &Path) -> io::Result<()> {
+    use std::collections::HashMap;
     use std::os::unix::fs::MetadataExt;
-    fn walk(from: &Path, to: &Path, names: &mut std::collections::HashMap<(u64, u64), PathBuf>) -> io::Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct Tree {
+        files: Vec<(PathBuf, PathBuf)>,
+        names: HashMap<(u64, u64), PathBuf>,
+        links: Vec<(PathBuf, PathBuf)>,
+        modes: Vec<(PathBuf, std::fs::Permissions)>,
+    }
+    fn walk(from: &Path, to: &Path, tree: &mut Tree) -> io::Result<()> {
         std::fs::create_dir(to)?;
-        for e in std::fs::read_dir(from)? {
-            let e = e?;
-            let (src, dst) = (e.path(), to.join(e.file_name()));
-            let m = std::fs::symlink_metadata(&src)?;
-            if m.is_dir() { walk(&src, &dst, names)?; }
-            else if m.file_type().is_symlink() { std::os::unix::fs::symlink(std::fs::read_link(&src)?, &dst)?; }
-            else if m.is_file() {
-                if m.nlink() > 1 {
-                    if let Some(first) = names.get(&(m.dev(), m.ino())) { std::fs::hard_link(first, &dst)?; continue; }
-                    names.insert((m.dev(), m.ino()), dst.clone());
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            let (src, dst) = (entry.path(), to.join(entry.file_name()));
+            let meta = std::fs::symlink_metadata(&src)?;
+            if meta.is_dir() { walk(&src, &dst, tree)?; }
+            else if meta.file_type().is_symlink() { std::os::unix::fs::symlink(std::fs::read_link(&src)?, &dst)?; }
+            else if meta.is_file() {
+                if meta.nlink() > 1 {
+                    if let Some(first) = tree.names.get(&(meta.dev(), meta.ino())) {
+                        tree.links.push((first.clone(), dst));
+                        continue;
+                    }
+                    tree.names.insert((meta.dev(), meta.ino()), dst.clone());
                 }
-                std::fs::copy(&src, &dst)?;
+                tree.files.push((src, dst));
             }
         }
-        std::fs::set_permissions(to, std::fs::metadata(from)?.permissions())
+        tree.modes.push((to.to_path_buf(), std::fs::metadata(from)?.permissions()));
+        Ok(())
     }
-    walk(from, to, &mut std::collections::HashMap::new())
+
+    let mut tree = Tree::default();
+    walk(from, to, &mut tree)?;
+    const BATCH: usize = 16;
+    let workers = std::thread::available_parallelism().map_or(1, usize::from)
+        .min(4).min(tree.files.len().div_ceil(BATCH));
+    let next = AtomicUsize::new(0);
+    let copy = || -> io::Result<()> {
+        loop {
+            let at = next.fetch_add(BATCH, Ordering::Relaxed);
+            if at >= tree.files.len() { return Ok(()); }
+            for (src, dst) in &tree.files[at..tree.files.len().min(at + BATCH)] {
+                std::fs::copy(src, dst)?;
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        let mut active = Vec::new();
+        for _ in 1..workers {
+            active.push(std::thread::Builder::new().spawn_scoped(scope, &copy)?);
+        }
+        copy()?;
+        for worker in active {
+            worker.join().map_err(|_| io::Error::other("root copy worker panicked"))??;
+        }
+        Ok::<_, io::Error>(())
+    })?;
+    for (source, link) in tree.links { std::fs::hard_link(source, link)?; }
+    for (dir, mode) in tree.modes { std::fs::set_permissions(dir, mode)?; }
+    Ok(())
 }
 
 #[cfg(test)]
