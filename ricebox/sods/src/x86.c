@@ -304,6 +304,11 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
             }
             x.dst = op & 2 ? r : rm;
             x.src = op & 2 ? rm : r;
+        } else if ((op == 0xf6 || op == 0xf7) && ext == 6) {
+            x.op = UDIV;
+            x.bits = alu_width(op == 0xf6,size16,rex);
+            x.src = rm_operand(&c,&x,rex,m);
+            if (x.bits == 8) x.src = byte_operand(x.src,rex);
         } else if ((op == 0xf6 || op == 0xf7) && (ext == 2 || ext == 3)) {
             x.op = ext == 2 ? ALU_NOT : ALU_NEG;
             x.bits = op == 0xf6 ? 8 : rex & 8 ? 64 : size16 ? 16 : 32;
@@ -346,7 +351,7 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
         (cs && (fs || x.op != NOP)) ||
         (repeat && x.op != REP_STOS && x.op != XMM_COPY && x.op != XMM_LOW) ||
         (size16 && x.op != NOP && x.op != STOS && x.op != REP_STOS &&
-         x.op != ALU_NEG && x.op != ALU_NOT && x.op != ALU_ADC && x.op != ALU_SBB && x.op != IMUL_IMM && x.op != IMUL_REG &&
+         x.op != ALU_NEG && x.op != ALU_NOT && x.op != ALU_ADC && x.op != ALU_SBB && x.op != IMUL_IMM && x.op != IMUL_REG && x.op != UDIV &&
          x.op != SHL_CONST && x.op != SHR_CONST && x.op != SAR_CONST && !xmm_op(x.op) &&
          x.op != MOV_REG && x.op != MOV_IMM && x.op != XCHG_REG && x.op != CMPXCHG_MEM &&
          x.op != MOVSX8 && x.op != MOVSX16 && x.op != CMOV && x.op != SETCC &&

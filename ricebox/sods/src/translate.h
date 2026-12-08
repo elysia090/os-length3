@@ -21,7 +21,7 @@ enum {
 #define TASK_END ((UINT64_C(1) << 47) - 4096)
 enum { IO_WRITE, ADDRESS, STRING_INPUT, PROCESS_RUN, FIRST_BLOCK };
 enum { INPUT_LENGTHS = 17, INPUT_ENTRIES, INPUT_BYTES, LAUNCHED, FS_BASE, GLOBAL_COUNT };
-enum { NEEDS_RETURN = 1, NEEDS_REPEAT = 2, NEEDS_SYSCALL = 4, NEEDS_INDIRECT_CALL = 8 };
+enum { NEEDS_RETURN = 1, NEEDS_REPEAT = 2, NEEDS_SYSCALL = 4, NEEDS_INDIRECT_CALL = 8, NEEDS_WIDE_DIV = 16 };
 /* The upper 16 bits name the actual XMM registers needed by this image. */
 enum { XMM_MASK_SHIFT = 16 };
 enum { SCALE_MASK = 3, USE_FS = 4, ALIGN_16 = 8 }; /* Encoded addressing properties; never guest state. */
@@ -100,7 +100,7 @@ enum Operation {
     ALU_DEC,
     ALU_NEG,
     ALU_NOT,
-    IMUL_IMM, IMUL_REG,
+    IMUL_IMM, IMUL_REG, UDIV,
     SHL_CONST, SHR_CONST, SAR_CONST,
     JMP,
     JMP_REG,
@@ -178,7 +178,7 @@ uint8_t elf_code_segment(const Elf *, uint64_t);
 uint32_t fixed_offset(const Elf *, uint64_t address, unsigned bytes, unsigned permission);
 Insn x86_decode(const uint8_t *, uint32_t, uint64_t);
 uint32_t wasm_fragment(uint8_t *, uint32_t, const Elf *, const Node *, const uint16_t *,
-                       unsigned instructions, uint64_t fallthrough, unsigned xmm_mask);
+                       unsigned instructions, uint64_t fallthrough, unsigned xmm_mask, int wide);
 uint32_t wasm_module(uint8_t *, uint32_t, const Elf *, Node *, uint32_t, uint32_t,
                      uint32_t *emitted, unsigned features, uint16_t returns);
 

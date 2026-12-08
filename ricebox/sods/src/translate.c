@@ -89,6 +89,7 @@ static uint32_t translate_image(uint32_t n, uint64_t bias, int explicit_bias) {
             continue;
         if (x.op == REP_STOS)
             features |= NEEDS_REPEAT;
+        if (x.op==UDIV && x.bits==64) features |= NEEDS_WIDE_DIV;
         if (x.op == SYSCALL)
             features |= NEEDS_SYSCALL;
         if (x.op == CALL_INDIRECT)
@@ -206,7 +207,7 @@ API("extend") uint32_t compile_entry(uint64_t entry) {
     uint8_t segment = elf_code_segment(&image, entry);
     if (segment == NO_SEGMENT || units >= MAX_INSNS) return 0;
     uint64_t pc = entry;
-    unsigned length = 0, mask = 0;
+    unsigned length = 0, mask = 0; int wide = 0;
     while (length < MAX_INSNS) {
         uint32_t id = find_or_add(pc, segment);
         if (id == UINT32_MAX) return 0;
@@ -225,6 +226,7 @@ API("extend") uint32_t compile_entry(uint64_t entry) {
         order[length++] = (uint16_t)id;
         const Insn *x = &b->insn;
         if (xmm_op(x->op)) mask |= xmm_registers(x);
+        if (x->op==UDIV && x->bits==64) wide=1;
         pc += x->nbytes;
         if (x->op == CALL || x->op == CALL_INDIRECT) {
             uint32_t next = find_or_add(pc, segment);
@@ -243,7 +245,7 @@ API("extend") uint32_t compile_entry(uint64_t entry) {
         if (terminal(x->op)) break;
     }
     if (!length) return 0;
-    uint32_t bytes = wasm_fragment(binary, MAX_OUTPUT, &image, nodes, order, length, pc, mask);
+    uint32_t bytes = wasm_fragment(binary, MAX_OUTPUT, &image, nodes, order, length, pc, mask, wide);
     if (!bytes) return 0;
     uint16_t slot = allocate_slot();
     if (!slot) return 0;

@@ -290,6 +290,44 @@ static void shift_constant(Writer *w, const Elf *e, const Insn *x, uint64_t next
     op_index(w, SET, 16);
 }
 
+/* Validate the entire divisor first. With w-bit halves, the quotient fits
+   iff high<divisor (also rejects zero). Locals 0..2 hold divisor, high
+   then quotient, and low. Architectural registers change only after success. */
+static void unsigned_division(Writer *w, const Elf *e, const Insn *x, uint64_t next) {
+    unsigned bits=x->bits;
+    if (x->src==MEM_OPERAND) {
+        if (!wasm_operand_offset(w,e,x,next,bits/8,4)) return;
+        scalar_access(w,bits,0);
+    } else read_register(w,x->src,bits);
+    op_index(w,LOCAL_SET,0);
+    read_register(w,bits==8?HIGH8_OPERAND:2,bits); op_index(w,0x22,1);
+    op_index(w,LOCAL_GET,0); byte(w,I64_GEU); begin_if(w); byte(w,0); byte(w,END);
+    read_register(w,0,bits); op_index(w,LOCAL_SET,2);
+    op_index(w,LOCAL_GET,1);
+    if (bits==64) {
+        byte(w,I64_EQZ); byte(w,0x04); byte(w,W_I64);
+        op_index(w,LOCAL_GET,2); op_index(w,LOCAL_GET,0); byte(w,0x80); /* ordinary, no helper call */
+        byte(w,0x05);
+        op_index(w,LOCAL_GET,1); op_index(w,LOCAL_GET,2); op_index(w,LOCAL_GET,0);
+        op_index(w,0x10,w->wide_quotient); byte(w,END);
+    } else {
+        i64(w,bits); byte(w,0x86); op_index(w,LOCAL_GET,2); byte(w,I64_OR);
+        op_index(w,LOCAL_GET,0); byte(w,0x80); /* i64.div_u */
+    }
+    op_index(w,LOCAL_SET,1);
+    /* N-q*d is in [0,d). Subtracting modulo 2^w recovers it from low
+       alone, so no second division or original high half is needed. */
+    op_index(w,LOCAL_GET,2); op_index(w,LOCAL_GET,1); op_index(w,LOCAL_GET,0);
+    byte(w,0x7e); byte(w,I64_SUB); narrow(w,bits);
+    if (bits==8) {
+        i64(w,8); byte(w,0x86); op_index(w,LOCAL_GET,1); byte(w,I64_OR);
+        write_register(w,0,16); /* one AX update, AH=remainder, AL=quotient */
+    } else {
+        write_register(w,2,bits);
+        op_index(w,LOCAL_GET,1); write_register(w,0,bits);
+    }
+}
+
 void wasm_integer(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
     switch (x->op) {
     case MOV_IMM:
@@ -355,6 +393,7 @@ void wasm_integer(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
             write_register(w, x->dst, 8);
         }
         break;
+    case UDIV: unsigned_division(w,e,x,next_pc); break;
     case CMOV:
         /* The memory source must be readable even when the condition is false.
            Select the low lane, then apply the ordinary destination-width rule. */

@@ -72,6 +72,9 @@ uint16_t register_target(const Node *nodes, unsigned site, uint64_t *address, ui
                 low32 |= x->bits == 32;   /* Even a zero count writes the dword destination. */
             }
             break;
+        case UDIV:
+            if (reg==0 || (reg==2 && x->bits!=8)) return 0;
+            break; /* byte quotient/remainder share AX; wider forms also change DX. */
         case CMPXCHG_MEM: /* A mismatch replaces the accumulator. */
         case EXTEND_ACC:
             if (reg == 0)

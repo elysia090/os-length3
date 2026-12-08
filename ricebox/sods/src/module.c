@@ -110,17 +110,18 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     unsigned indirect = !!(features & NEEDS_INDIRECT_CALL);
     unsigned has_ret = !!(features & (NEEDS_RETURN | NEEDS_INDIRECT_CALL)), has_repeat = indirect || !!(features & NEEDS_REPEAT);
     unsigned has_syscall = indirect || !!(features & NEEDS_SYSCALL);
+    unsigned wide=!!(features & NEEDS_WIDE_DIV);
     unsigned xmm_mask = features >> XMM_MASK_SHIFT;
     unsigned xmm_lanes = 2u * (unsigned)__builtin_popcount(xmm_mask);
     unsigned return_to = FIRST_BLOCK + functions, span = return_to + has_ret;
     unsigned service = span + 2 * has_repeat;
     unsigned launch_type = 4 + has_ret + 2 * has_repeat;
-    Writer writer = {.p=out,.cap=cap}, *w = &writer;
+    Writer writer = {.p=out,.cap=cap,.wide_quotient=service+has_syscall}, *w = &writer;
     const uint8_t header[] = {0, 97, 115, 109, 1, 0, 0, 0};
     for (unsigned i = 0; i < sizeof(header); ++i)
         byte(w, header[i]);
     uint32_t s = section(w, 1);
-    uleb(w, launch_type + 1);
+    uleb(w, launch_type + 1 + wide);
     byte(w, 0x60);
     uleb(w, 3);
     for (unsigned j = 0; j < 3; ++j)
@@ -159,6 +160,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     byte(w, 0x60); uleb(w, 5);
     byte(w, W_I32); byte(w, W_I32); byte(w, W_I32); byte(w, W_I64); byte(w, W_I64);
     uleb(w, 1); byte(w, W_I32);
+    if (wide) wasm_quotient_type(w);
     close_size(w, s);
     s = section(w, 2);
     uleb(w, 1);
@@ -168,7 +170,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     uleb(w, 0);
     close_size(w, s);
     s = section(w, 3);
-    uleb(w, functions + 3 + has_ret + 2 * has_repeat + has_syscall);
+    uleb(w, functions + 3 + has_ret + 2 * has_repeat + has_syscall + wide);
     uleb(w, 2); /* ADDRESS: (guest VA, byte count, permission) -> physical offset or -1 */
     uleb(w, 3); /* STRING_INPUT: (total bytes) -> physical input span */
     uleb(w, launch_type); /* PROCESS_RUN: (argc, envc, string bytes, random lo/hi) -> status */
@@ -181,6 +183,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
         uleb(w, 5 + has_ret); /* REP_STOS(log2 width) -> void */
     }
     if (has_syscall) uleb(w, 1); /* process service: () -> exit status, or -1 to continue */
+    if (wide) uleb(w,launch_type+1);
     close_size(w, s);
     if (indirect) {
         // Slot zero is reserved for the image's pure-Wasm full-PC lookup.
@@ -274,7 +277,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     }
     close_size(w, s);
     s = section(w, 10);
-    uleb(w, functions + 3 + has_ret + 2 * has_repeat + has_syscall);
+    uleb(w, functions + 3 + has_ret + 2 * has_repeat + has_syscall + wide);
     wasm_offset_body(w, e, heap);
     wasm_strings_body(w, e);
     wasm_start_body(w, e, nodes[0].function);
@@ -288,6 +291,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
         wasm_repeat_body(w, span);
     }
     if (has_syscall) wasm_syscall_body(w, e, clear_tid_global, heap);
+    if (wide) wasm_wide_quotient(w);
     close_size(w, s);
     s = section(w, 11);
     uleb(w, e->count);

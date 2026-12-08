@@ -10,7 +10,7 @@ typedef struct {
     uint8_t *p;
     uint32_t at, cap;
     int failed;
-    unsigned fragment;
+    unsigned fragment, wide_quotient; /* private function index in this emitted module */
 } Writer;
 enum {
     W_I32 = 0x7f,
@@ -168,6 +168,8 @@ void wasm_reserve_arena(Writer *, unsigned phys, unsigned high, unsigned refusal
 void wasm_brk(Writer *, const Elf *, unsigned heap);
 void wasm_mmap(Writer *, const Elf *, unsigned heap);
 void wasm_condition(Writer *, unsigned cc);
+void wasm_wide_quotient(Writer *);
+void wasm_quotient_type(Writer *);
 void wasm_integer(Writer *, const Elf *, const Insn *, uint64_t next_pc);
 int wasm_multiply(Writer *, const Elf *, const Insn *, uint64_t next_pc);
 void wasm_effective_address(Writer *, const Insn *, uint64_t next_pc);
