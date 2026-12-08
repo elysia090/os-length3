@@ -27,8 +27,8 @@ assert.equal = equal;
 assert.deepEqual = (a,b) => assert(JSON.stringify(a) === JSON.stringify(b),'startup imports');
 
 export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
-    {extended = false,onProgress = () => {},decompression,immutableImage,warmCuts=1,
-      utcSeconds = BigInt(Math.floor(Date.now()/1000)),idleWait,onCompilerRefusal,readInput,keepAlive=false,bootEntropy,diagnostic=false,block,controlPort,onConsole=()=>{},beforeConsoleByte,shouldClose=()=>false,generation=9n} = {}) {
+    {extended = false,onProgress,decompression,immutableImage,warmCuts=1,
+      utcSeconds = BigInt(Math.floor(Date.now()/1000)),idleWait,onCompilerRefusal,readInput,keepAlive=false,bootEntropy,diagnostic=false,block,controlPort,onConsole=()=>{},beforeConsoleByte,shouldClose=()=>false,generation=9n,diagnosticTrace=false} = {}) {
   const startedAt=performance.now();
   const taskOpportunity=new MachineYield();
   assert(Number.isInteger(warmCuts) && warmCuts>=1 && warmCuts<=64,'bounded warm cut quantum');
@@ -213,7 +213,9 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
   let decompressedOutput, linuxEntry;
   const decompressionEntry = decompression ? BigInt(decompression.observationRip) : 0n;
   const linuxEntryAddress = decompression ? BigInt(decompression.elfEntry) : 0n;
-  const trace = new CutTrace();
+  // The live product uses neither per-turn reads of CPU registers nor an
+  // unobserved progress object. The boot proofs retain their exact trace.
+  const trace = !keepAlive||diagnostic||decompression||diagnosticTrace ? new CutTrace() : null;
   const relocationTrace = [];
   let cold = data, report = view;
   let compilerOutputWitness=new CompilerOutput(cold,compilerOutput,65536,compilerReport,memory);
@@ -288,6 +290,7 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
     return {count:String(count),columns:['operation','rip','cr3','retired','rax','rdi','rsi','rdx','r10','r8','r9','nextRip'],rows,paths};
   }
   function reportProgress() {
+    if (!onProgress) return;
     reportedRetired=retired;reportedAdmissions=admissions;
     // Read-only diagnostics: neither a CPU snapshot nor a source retirement.
     // Admission/quantum progress also exposes work inside long instructions.
@@ -443,7 +446,7 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
       sha256:decompression.outputSha256,gzipCrc32:decompression.gzipCrc32,
       oracle:'independent gzip CRC/ISIZE verified; exact per-page SHA-256 comparison before ELF PT_LOAD moves',
       guestCrc:'PREBOOT uses raw inflate; this is independent output validation, not a guest CRC check'};
-    onProgress({format:'browser-bzimage-startup-v1',status:'running',linuxBoot:'not-achieved',retired,admissions,
+    onProgress?.({format:'browser-bzimage-startup-v1',status:'running',linuxBoot:'not-achieved',retired,admissions,
       nextRip:`0x${entry.toString(16)}`,decompressedOutput});
   }
   function relocationObservation() {
@@ -791,7 +794,7 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
       if (result === 10n) {
         stalled = 0;
         ++quantumYields;
-        if(extended && !(quantumYields&255))reportProgress();
+        if(onProgress && extended && !(quantumYields&255))reportProgress();
         // A latched long instruction still has completed a bounded C quantum.
         // Host tasks may enqueue opaque input, but cannot enter guest state or
         // DMA here. The same continuation resumes through the C owner.
@@ -801,13 +804,13 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
       }
       ++stalled;
       if (result === 50n){
-        retired+=progress.retired;trace.append(entry,progress.retired,rip(),result,view,base);
+        retired+=progress.retired;trace?.append(entry,progress.retired,rip(),result,view,base);
         assert(block, 'explicit block lease'); await block.handle(result); return null;
       }
       if(result===34n){
         // Internal C FERR/IRQ ownership, not a host floating-point exception
         // implementation or a physical-memory reply with a guessed address.
-        retired+=progress.retired;trace.append(entry,progress.retired,rip(),result,view,base);
+        retired+=progress.retired;trace?.append(entry,progress.retired,rip(),result,view,base);
         let boundary=vm.vm_boundary(port,generation);
         for(let waits=0;boundary===2n&&waits<8192;++waits){
           const before=performance.now(),supplied=await supplyPhysical();supplyMs+=performance.now()-before;
@@ -870,21 +873,21 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
         // A final partial cut spent the cohort budget and committed its
         // pure prefix. The pending memory instruction is a FRESH C entry,
         // not a zero-budget resume or a replay of that prefix.
-        retired+=progress.retired;trace.append(entry,progress.retired,rip(),result,view,base);return null;
+        retired+=progress.retired;trace?.append(entry,progress.retired,rip(),result,view,base);return null;
       }
     }
     const done=progress.retired,completed=progress.completed;
     if(result===4n){
       assert.equal(vm.vm_halted(),1);assert(completed>0 && done>=completed);
       retired+=done;assert.equal(view.getBigUint64(base+1128,true),BigInt(retired));
-      trace.append(entry,done,rip(),result,view,base);
+      trace?.append(entry,done,rip(),result,view,base);
       const idle=await idleBoundary();if(!idle)return null;
       return {kind:'halted',result:'4',entry:`0x${rip().toString(16)}`,admittedEntry:`0x${entry.toString(16)}`,
         completed,sourceRetired:done,flags:`0x${view.getBigUint64(base+392,true).toString(16)}`,
         ...idle};
     }
     const failedSource=result!==1n && result!==5n ? runSource(generation) : null;
-    trace.append(entry,done,rip(),result,view,base);
+    trace?.append(entry,done,rip(),result,view,base);
     if (diagnostic && entry === 0x10002a1n) {
       assert.equal(rip(),relocated + 0x2ded00n,'independent shipped relocation trampoline destination');
       assert.equal(view.getBigUint64(base,true),rip());
@@ -1022,7 +1025,7 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
       const observing=decompression&&!decompressedOutput;
       stopped = await step(useLive?0:view.getUint32(segments + 4,true)||observing ? 1 : 1024);
       if (stopped) break;
-      if (extended && (retired-reportedRetired>=1000000 || admissions-reportedAdmissions>=1000000))reportProgress();
+      if (onProgress && extended && (retired-reportedRetired>=1000000 || admissions-reportedAdmissions>=1000000))reportProgress();
       // Let console/close messages enter even when every construction is hot.
       // Task opportunity is wall-budgeted above, not dependent on an exact
       // admission count that cannot bound long/coalesced C work or microtasks.
@@ -1064,7 +1067,7 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
       systemProfile:systemProfile(),
       sourceReuse:{hits:sourceHits,misses:sourceMisses,warmAdmissions,warmRuns,warmCompleted,liveTurns,demandVisits,capacity:sourceCapacity,metadataBytes:vm.vm_source_metadata_bytes(),sourcePayloadBytes:0},
       timingMs:{cold:coldMs,engine:engineMs,execution:executionMs,supply:supplyMs,admission:admissionMs,
-        elapsedCheck:performance.now()-startedAt},trace:trace.read(),relocationTrace,
+        elapsedCheck:performance.now()-startedAt},trace:trace?.read()??[],relocationTrace,
       providerBytes:providerBytes.byteLength,compilerBytes:compilerBytes.byteLength,
       memoryBytes:memory.buffer.byteLength,coldMemoryBytes:0,
       compilerReservation:{staticBegin:cc.compiler_static_min(),arenaBegin:compilerOutput,
@@ -1083,7 +1086,7 @@ export async function runMachine(reader,providerBytes,compilerBytes,readExtent,
         efer:`0x${view.getBigUint64(base+424,true).toString(16)}`},
       request:{address:`0x${view.getBigUint64(port+32,true).toString(16)}`,
         bytes:view.getUint32(port+40,true),access:view.getUint32(port+44,true)},
-      trace:trace.read(4),residentPages:vm.vm_page_count(),memoryBytes:memory.buffer.byteLength,
+      trace:trace?.read(4)??[],residentPages:vm.vm_page_count(),memoryBytes:memory.buffer.byteLength,
       console:consoleObservation(),
       sourceReuse:{hits:sourceHits,misses:sourceMisses},sourceProfile:sourceProfile(),systemProfile:systemProfile(),decompressedOutput,linuxEntry};
     throw error;
