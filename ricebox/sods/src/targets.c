@@ -30,13 +30,15 @@ uint16_t register_target(const Node *nodes, unsigned site, uint64_t *address, ui
                 return 0;
             break;
         case MOV_REG:
-            if (x->dst == reg) {
+            if (register_number(x->dst) == reg) {
+                if (x->bits < 32) return 0; /* Only some bits changed, not a whole-value alias. */
                 low32 |= x->bits == 32;
                 reg = x->src;
             }
             break;
         case LEA: case MOV_IMM:
-            if (x->dst == reg) {
+            if (register_number(x->dst) == reg) {
+                if (x->bits < 32) return 0;
                 uint64_t value;
                 if (x->op == LEA) {
                     if (x->base < NO_REG || x->index != NO_REG)

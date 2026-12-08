@@ -99,9 +99,11 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
     } else if (op == 0xc3 || op == 0xc2) {
         x.op = RET;
         x.value = 8 + (op == 0xc2 ? take(&c, 2) : 0);
-    } else if (op >= 0xb8 && op <= 0xbf) {
+    } else if (op >= 0xb0 && op <= 0xbf) {
         x.op = MOV_IMM;
         x.dst = (op & 7) | ((rex & 1) << 3);
+        x.bits = op < 0xb8 ? 8 : rex & 8 ? 64 : size16 ? 16 : 32;
+        if (x.bits == 8) x.dst = byte_operand(x.dst, rex);
         x.value = take(&c, x.bits / 8);
     } else if (op == 0x98) {
         x.op = EXTEND_ACC; /* CWDE or REX.W CDQE */
@@ -187,25 +189,35 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
             x.op = MOVSXD;
             x.dst = r;
             x.src = rm_operand(&c, &x, rex, m);
-        } else if (op == 0x8b || op == 0x89 || (op == 0x8d && mod != 3)) {
+        } else if ((op >= 0x88 && op <= 0x8b) || (op == 0x8d && mod != 3)) {
             unsigned rm = rm_operand(&c, &x, rex, m);
+            int load = !!(op & 2);
+            if (op != 0x8d) x.bits = !(op & 1) ? 8 : rex & 8 ? 64 : size16 ? 16 : 32;
+            if (x.bits == 8) {
+                r = byte_operand(r, rex);
+                rm = byte_operand(rm, rex);
+            }
             if (rm == MEM_OPERAND) {
-                x.op = op == 0x8d ? LEA : op == 0x8b ? LOAD : STORE;
+                x.op = op == 0x8d ? LEA : load ? LOAD : STORE;
                 x.src = x.dst = r;
             } else {
                 x.op = MOV_REG;
-                x.dst = op == 0x8b ? r : rm;
-                x.src = op == 0x8b ? rm : r;
+                x.dst = load ? r : rm;
+                x.src = load ? rm : r;
             }
-        } else if (op == 0xc7 && ext == 0) {
+        } else if ((op == 0xc6 || op == 0xc7) && ext == 0) {
+            x.bits = op == 0xc6 ? 8 : rex & 8 ? 64 : size16 ? 16 : 32;
             x.dst = rm_operand(&c, &x, rex, m);
-            uint32_t word = (uint32_t)take(&c, 4);
+            if (x.bits == 8) x.dst = byte_operand(x.dst, rex);
+            /* REX.W stores a sign-extended imm32; imm8/16 are exact. */
+            unsigned width = x.bits == 64 ? 4 : x.bits / 8;
+            uint32_t word = (uint32_t)take(&c, width);
             if (x.dst == MEM_OPERAND) {
                 x.op = STORE_IMM;
                 x.mem.imm = (int32_t)word;
             } else {
                 x.op = MOV_IMM;
-                x.value = signed_field(word, 4);
+                x.value = x.bits == 64 ? signed_field(word, 4) : word;
             }
         } else if ((op < 0x40 && ((op & 7) == 1 || (op & 7) == 3)) || op == 0x85 ||
                    op == 0x84 || op == 0x38 || op == 0x3a) {
@@ -254,7 +266,8 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
     if (!c.ok || x.op == ILLEGAL || (cs && (fs || x.op != NOP)) ||
         (repeat && x.op != REP_STOS && x.op != XMM_COPY && x.op != XMM_LOW) ||
         (size16 && x.op != NOP && x.op != STOS && x.op != REP_STOS &&
-         x.op != ALU_NEG && x.op != ALU_NOT && !xmm_op(x.op)))
+         x.op != ALU_NEG && x.op != ALU_NOT && !xmm_op(x.op) &&
+         x.op != MOV_REG && x.op != MOV_IMM && x.op != LOAD && x.op != STORE && x.op != STORE_IMM))
         return (Insn){0};
     x.nbytes = c.pos;
     return x;

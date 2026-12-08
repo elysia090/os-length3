@@ -68,12 +68,12 @@ static void memory_operand(Writer *w, const Elf *e, const Insn *x, uint64_t next
     if (!wasm_operand_offset(w, e, x, next_pc, x->bits / 8, store ? 2 : 4))
         return;
     if (x->op == STORE)
-        op_index(w, GET, x->src);
+        read_register(w, x->src, 64); /* The store itself truncates, including AH after shift. */
     else if (x->op == STORE_IMM)
         i64(w, (uint64_t)(int64_t)x->mem.imm);
     scalar_access(w, x->bits, store);
     if (!store)
-        op_index(w, SET, x->dst);
+        write_register(w, x->dst, x->bits);
 }
 
 /* Locals 0..2 hold the normalized lhs, rhs and result. For a modifying
@@ -191,7 +191,8 @@ static void arithmetic(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc)
 void wasm_integer(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
     switch (x->op) {
     case MOV_IMM:
-        const_register(w, x->dst, x->bits == 32 ? (uint32_t)x->value : x->value);
+        i64(w, x->value);
+        write_register(w, x->dst, x->bits); /* The decoder already normalized the constant. */
         break;
     case EXTEND_ACC:
         op_index(w, GET, 0);
@@ -210,9 +211,8 @@ void wasm_integer(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
         memory_operand(w, e, x, next_pc);
         break;
     case MOV_REG:
-        op_index(w, GET, x->src);
-        narrow(w, x->bits);
-        op_index(w, SET, x->dst);
+        read_register(w, x->src, x->bits);
+        write_register(w, x->dst, x->bits);
         break;
     case MOVSXD:
         /* The source is exactly four bytes even if the destination is R64.
