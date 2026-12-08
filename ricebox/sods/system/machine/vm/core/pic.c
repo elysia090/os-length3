@@ -2,9 +2,13 @@
 
 static pl_u32 first(const vm_pic_chip *c, pl_u32 bits)
 {
-    for (pl_u32 rank=0u;rank<8u;++rank)
-        if (bits & (1u << ((rank+c->priority)&7u))) return rank;
-    return 8u;
+    bits &= 255u;
+    if (!bits) return 8u;
+    const pl_u32 priority=c->priority&7u;
+    /* Rotate only the eight IRQs into priority order before taking the
+     * first active bit. The no-request case never scans the controller. */
+    const pl_u32 ordered=(bits>>priority)|((bits<<(8u-priority))&255u);
+    return (pl_u32)__builtin_ctz(ordered);
 }
 static int grant(const vm_pic_chip *c, pl_u32 master,pl_u32 requests)
 {

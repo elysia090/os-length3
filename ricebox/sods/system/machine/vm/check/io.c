@@ -65,8 +65,31 @@ static void transfer(pl_u64 ns, pl_u32 coordinate, pl_u32 write, pl_u32 value)
     reply(ns); EXPECT(!io(coordinate,1u|(write ? MACHINE_IO_WRITE : 0u),value));
     EXPECT(!memcmp(&state,&before,sizeof state));
 }
+/* Exhaust rotation and in-service blocking independently of the
+ * implementation. Cascade/ELCR are tested separately. */
+static void pic_priority_order(void)
+{
+    for (pl_u32 priority=0u;priority<8u;++priority)
+        for (pl_u32 requests=0u;requests<256u;++requests)
+            for (pl_u32 service=0u;service<256u;++service) {
+                vm_pic test={0};
+                vm_pic_chip *chip=&test.chip[0];
+                chip->base=32u;chip->single=1u;chip->priority=(pl_u8)priority;
+                chip->request=(pl_u8)requests;chip->service=(pl_u8)service;
+                int selected=-1;
+                for (pl_u32 rank=0u;rank<8u;++rank) {
+                    pl_u32 irq=(rank+priority)%8u, bit=1u<<irq;
+                    if (service&bit) break;
+                    if (requests&bit) { selected=(int)irq;break; }
+                }
+                EXPECT(vm_pic_pending(&test)==(selected>=0));
+                EXPECT(vm_pic_acknowledge(&test)==(selected<0?39:32+selected));
+            }
+}
+
 int main(void)
 {
+    pic_priority_order();
     for (pl_u32 cpl=0u;cpl<4u;++cpl) for (pl_u32 iopl=0u;iopl<4u;++iopl)
     for (pl_u32 width=1u;width<=4u;width*=2u) for (pl_u32 bit=0u;bit<16u;++bit) {
         reset(cpl,iopl); pl_u32 coordinate=0x61u;
