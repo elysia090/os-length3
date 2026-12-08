@@ -26,7 +26,7 @@ void wasm_linear(Writer *w, const Elf *e, const Insn *x, uint64_t next,
         byte(w, x->value ? I64_OR : I64_AND);
         op_index(w, SET, 16);
         break;
-    case MOVS: case STOS: case REP_STOS:
+    case REP_MOVS: case MOVS: case STOS: case REP_STOS:
         wasm_string_memory(w, x, repeat_to);
         break;
     case NOP:
@@ -108,13 +108,15 @@ done:
 uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint32_t n,
                      uint32_t functions, uint32_t *emitted, unsigned features, uint16_t returns) {
     unsigned indirect = !!(features & NEEDS_INDIRECT_CALL);
-    unsigned has_ret = !!(features & (NEEDS_RETURN | NEEDS_INDIRECT_CALL)), has_repeat = indirect || !!(features & NEEDS_REPEAT);
+    unsigned has_ret = !!(features & (NEEDS_RETURN | NEEDS_INDIRECT_CALL));
+    unsigned store = indirect || !!(features & NEEDS_REPEAT), move = indirect || !!(features & NEEDS_REPEAT_MOVE);
+    unsigned has_repeat = store || move, repeat_fns = has_repeat + store + move;
     unsigned has_syscall = indirect || !!(features & NEEDS_SYSCALL);
     unsigned wide=!!(features & NEEDS_WIDE_DIV);
     unsigned xmm_mask = features >> XMM_MASK_SHIFT;
     unsigned xmm_lanes = 2u * (unsigned)__builtin_popcount(xmm_mask);
     unsigned return_to = FIRST_BLOCK + functions, span = return_to + has_ret;
-    unsigned service = span + 2 * has_repeat;
+    unsigned service = span + repeat_fns;
     unsigned launch_type = 4 + has_ret + 2 * has_repeat;
     Writer writer = {.p=out,.cap=cap,.wide_quotient=service+has_syscall}, *w = &writer;
     const uint8_t header[] = {0, 97, 115, 109, 1, 0, 0, 0};
@@ -153,8 +155,8 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
         byte(w, W_I32);
     }
     if (has_repeat) {
-        byte(w, 0x60); uleb(w, 3);
-        byte(w, W_I64); byte(w, W_I64); byte(w, W_I32); uleb(w, 1); byte(w, W_I64);
+        byte(w, 0x60); uleb(w, 4);
+        byte(w, W_I64); byte(w, W_I64); byte(w, W_I32); byte(w, W_I32); uleb(w, 1); byte(w, W_I64);
         byte(w, 0x60); uleb(w, 1); byte(w, W_I32); uleb(w, 0);
     }
     byte(w, 0x60); uleb(w, 5);
@@ -170,7 +172,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     uleb(w, 0);
     close_size(w, s);
     s = section(w, 3);
-    uleb(w, functions + 3 + has_ret + 2 * has_repeat + has_syscall + wide);
+    uleb(w, functions + 3 + has_ret + repeat_fns + has_syscall + wide);
     uleb(w, 2); /* ADDRESS: (guest VA, byte count, permission) -> physical offset or -1 */
     uleb(w, 3); /* STRING_INPUT: (total bytes) -> physical input span */
     uleb(w, launch_type); /* PROCESS_RUN: (argc, envc, string bytes, random lo/hi) -> status */
@@ -179,8 +181,9 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     if (has_ret)
         uleb(w, 4); /* (target PC, positive RET pop size or zero for CALL) -> outcome */
     if (has_repeat) {
-        uleb(w, 4 + has_ret); /* STORE_SPAN(guest address, width, backwards) -> packed span */
-        uleb(w, 5 + has_ret); /* REP_STOS(log2 width) -> void */
+        uleb(w, 4 + has_ret); /* (address, width, backwards, permission) -> packed span */
+        if (store) uleb(w, 5 + has_ret);
+        if (move) uleb(w, 5 + has_ret);
     }
     if (has_syscall) uleb(w, 1); /* process service: () -> exit status, or -1 to continue */
     if (wide) uleb(w,launch_type+1);
@@ -279,7 +282,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     }
     close_size(w, s);
     s = section(w, 10);
-    uleb(w, functions + 3 + has_ret + 2 * has_repeat + has_syscall + wide);
+    uleb(w, functions + 3 + has_ret + repeat_fns + has_syscall + wide);
     wasm_offset_body(w, e, heap);
     wasm_strings_body(w, e);
     wasm_start_body(w, e, nodes[0].function);
@@ -289,8 +292,9 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     if (has_ret)
         wasm_returns_body(w, nodes, returns, indirect, cold_pc);
     if (has_repeat) {
-        wasm_store_span_body(w, e, heap);
-        wasm_repeat_body(w, span);
+        wasm_span_body(w, e, heap);
+        if (store) wasm_repeat_body(w, span, move);
+        if (move) wasm_repeat_move(w, span);
     }
     if (has_syscall) wasm_syscall_body(w, e, clear_tid_global, heap, signal_mask);
     if (wide) wasm_wide_quotient(w);

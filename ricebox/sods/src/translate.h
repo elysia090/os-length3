@@ -21,7 +21,7 @@ enum {
 #define TASK_END ((UINT64_C(1) << 47) - 4096)
 enum { IO_WRITE, ADDRESS, STRING_INPUT, PROCESS_RUN, FIRST_BLOCK };
 enum { INPUT_LENGTHS = 17, INPUT_ENTRIES, INPUT_BYTES, LAUNCHED, FS_BASE, GLOBAL_COUNT };
-enum { NEEDS_RETURN = 1, NEEDS_REPEAT = 2, NEEDS_SYSCALL = 4, NEEDS_INDIRECT_CALL = 8, NEEDS_WIDE_DIV = 16 };
+enum { NEEDS_RETURN = 1, NEEDS_REPEAT = 2, NEEDS_SYSCALL = 4, NEEDS_INDIRECT_CALL = 8, NEEDS_WIDE_DIV = 16, NEEDS_REPEAT_MOVE = 32 };
 /* The upper 16 bits name the actual XMM registers needed by this image. */
 enum { XMM_MASK_SHIFT = 16 };
 enum { SCALE_MASK = 3, USE_FS = 4, ALIGN_16 = 8 }; /* Encoded addressing properties; never guest state. */
@@ -120,7 +120,7 @@ enum Operation {
     SYSCALL,
     SET_DF,
     MOVS, STOS,
-    REP_STOS,
+    REP_STOS, REP_MOVS,
     NOP,
     XMM_FROM_SCALAR, XMM_TO_SCALAR, XMM_COPY, XMM_LOW, XMM_UNPACK_LOW, XMM_XOR
 };

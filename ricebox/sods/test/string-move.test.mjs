@@ -79,8 +79,8 @@ test("a cold MOVS checks source R then destination W once, and the warm revisit 
   }
 });
 
-test("bare MOVS does not silently stand in for REP, address-size override, or illegal LOCK",async()=>{
-  for(const [op,nativeSignal] of [[".byte 0xf3,0xa4",null],[".byte 0x67,0xa4",null],[".byte 0xf0,0xa4","SIGILL"]])for(const selected of [0,1]){
+test("bare MOVS does not silently stand in for REPNE, address-size override, or illegal LOCK",async()=>{
+  for(const [op,nativeSignal] of [[".byte 0xf2,0xa4",null],[".byte 0x67,0xa4",null],[".byte 0xf0,0xa4","SIGILL"]])for(const selected of [0,1]){
     const f=assemble(guest(`lea src(%rip),%rsi; lea dst(%rip),%rdi; mov $1,%ecx; mov $${selected},%edx
       test %edx,%edx; je done; ${op}; done: ${exit}`,".data\nsrc:.byte 7\ndst:.byte 0"));
     const n=native(f);if(nativeSignal&&selected)assert.equal(n.signal,nativeSignal);else assert.equal(n.status,37);

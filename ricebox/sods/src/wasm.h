@@ -196,7 +196,9 @@ void wasm_region_contains(Writer *, Region);
 void wasm_region_offset(Writer *, Region);
 void wasm_visit_regions(Writer *, const Elf *, RegionEmitter, unsigned heap);
 void wasm_string_memory(Writer *, const Insn *, unsigned repeat_to);
-void wasm_store_span_body(Writer *, const Elf *, unsigned heap);
-void wasm_repeat_body(Writer *, unsigned span_fn);
+enum { REPEAT_MOVE = 4, REPEAT_FS = 8 }; /* Opaque to the host; low two bits specify width. */
+void wasm_span_body(Writer *, const Elf *, unsigned heap);
+void wasm_repeat_body(Writer *, unsigned span_fn, unsigned has_move);
+void wasm_repeat_move(Writer *, unsigned span_fn);
 
 #endif

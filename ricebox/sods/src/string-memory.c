@@ -16,8 +16,8 @@ static void direction(Writer *w) {
 void wasm_string_memory(Writer *w, const Insn *x, unsigned repeat_to) {
     unsigned shift = x->bits == 64 ? 3 : x->bits == 32 ? 2 : x->bits == 16 ? 1 : 0;
     uint64_t width = UINT64_C(1) << shift;
-    if (x->op == REP_STOS) {
-        i32(w, shift);
+    if (x->op == REP_STOS || x->op == REP_MOVS) {
+        i32(w, shift | (x->op == REP_MOVS ? REPEAT_MOVE : 0) | (x->address_mode & USE_FS ? REPEAT_FS : 0));
         op_index(w, 0x10, repeat_to);
         return;
     }
@@ -40,13 +40,17 @@ void wasm_string_memory(Writer *w, const Insn *x, unsigned repeat_to) {
     byte(w, I64_ADD); op_index(w, SET, RDI);
 }
 
-/* STORE_SPAN returns (available bytes in the requested direction, physical
+/* SPAN returns (available bytes in the requested direction, physical
    offset of the current element) as two u32s. A permitted first element
    implies nonzero length, even when the physical address itself is zero. */
-static void writable_range(Writer *w, Region r) {
-    if (!(r.flags & 2))
+static void permitted_range(Writer *w, Region r) {
+    unsigned access = r.flags & 6;
+    if (!access)
         return;
     wasm_region_contains(w, r); /* Includes the whole first element. */
+    if (access != 6) {
+        op_index(w, LOCAL_GET, 3); i32(w, access); byte(w, I32_EQ); byte(w, 0x71);
+    }
     begin_if(w);
     op_index(w, LOCAL_GET, 2);
     byte(w, 0x04);
@@ -68,10 +72,10 @@ static void writable_range(Writer *w, Region r) {
     byte(w, RETURN);
     byte(w, END);
 }
-void wasm_store_span_body(Writer *w, const Elf *e, unsigned heap) {
+void wasm_span_body(Writer *w, const Elf *e, unsigned heap) {
     uint32_t body = begin(w);
     uleb(w, 0);
-    wasm_visit_regions(w, e, writable_range, heap);
+    wasm_visit_regions(w, e, permitted_range, heap);
     i64(w, 0);
     byte(w, END);
     close_size(w, body);
@@ -145,11 +149,15 @@ static void fill_span(Writer *w) {
 /* Synchronous, unshared process memory: there is no observer inside an
    already validated span. RDI/RCX must reflect *exactly* its completed
    elements before attempting the next (possibly denied) span. */
-void wasm_repeat_body(Writer *w, unsigned span_fn) {
+void wasm_repeat_body(Writer *w, unsigned span_fn, unsigned has_move) {
     uint32_t body = begin(w);
     uleb(w, 2);
     uleb(w, 7); byte(w, W_I32);
     uleb(w, 1); byte(w, W_I64);
+    if (has_move) { /* Shared cold entry: dispatch once, never per element. */
+        op_index(w, LOCAL_GET, SHIFT); i32(w, REPEAT_MOVE); byte(w, 0x71); begin_if(w);
+        op_index(w, LOCAL_GET, SHIFT); op_index(w, 0x12, span_fn + 2); byte(w, END);
+    }
     op_index(w, GET, RCX);
     byte(w, I64_EQZ);
     begin_if(w);
@@ -166,7 +174,7 @@ void wasm_repeat_body(Writer *w, unsigned span_fn) {
     op_index(w, GET, RDI);
     op_index(w, LOCAL_GET, WIDTH);
     byte(w, I64_FROM_BOOL);
-    op_index(w, LOCAL_GET, BACKWARD);
+    op_index(w, LOCAL_GET, BACKWARD); i32(w, 2);
     op_index(w, 0x10, span_fn);
     op_index(w, TEE, SPAN);
     byte(w, I64_EQZ);

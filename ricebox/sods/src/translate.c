@@ -87,6 +87,7 @@ static uint32_t translate_image(uint32_t n, uint64_t bias, int explicit_bias) {
         ++decoded;
         if (x.op == ILLEGAL)
             continue;
+        if (x.op == REP_MOVS) features |= NEEDS_REPEAT_MOVE;
         if (x.op == REP_STOS)
             features |= NEEDS_REPEAT;
         if (x.op==UDIV && x.bits==64) features |= NEEDS_WIDE_DIV;
