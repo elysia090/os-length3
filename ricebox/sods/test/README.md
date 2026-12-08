@@ -17,6 +17,13 @@ files, 68 scripts, and 10 other files; aliases are not counted twice. All
 the same index's paths and sizes, not every payload digest. Both witness
 ELFs are separately authenticated byte-for-byte from their compressed packs.
 
+The short Linux x86-64 suite also uses util-linux `prlimit`. It gives only
+the test process tree a one-byte core limit when the inherited hard limit
+allows it. Expected native signals still reach the assertions, without
+waiting for a piped system crash handler to save an intentional fault.
+A hard limit of zero is kept as-is. The guest ELF, timeouts and machine
+settings are not changed.
+
 | Boundary | Acceptance |
 | --- | --- |
 | Small static `ET_EXEC` | The supported subset is in the [package README](../README.md). GNU as/ld process tests compare observable behavior to native x86-64 Linux. Unsupported forms must reject explicitly. |

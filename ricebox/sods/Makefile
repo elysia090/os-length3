@@ -13,7 +13,10 @@ $(BUILD)/sods.wasm: $(SOURCES) src/translate.h src/wasm.h
 	$(WASM_CC) $(WASMFLAGS) $(SOURCES) $(LINKFLAGS) -o $@
 
 check: $(BUILD)/sods.wasm
-	SODS_WASM="$(abspath $<)" timeout --kill-after=2s $(CHECK_TIMEOUT) $(NODE) --test $(NATIVE_TESTS)
+	@set -eu; \
+	limit=$$(prlimit --pid $$$$ --core --noheadings --output=HARD --raw); \
+	if [ "$$limit" != 0 ]; then limit=1; fi; \
+	SODS_WASM="$(abspath $<)" prlimit --core="$$limit:$$limit" -- timeout --kill-after=2s $(CHECK_TIMEOUT) $(NODE) --test $(NATIVE_TESTS)
 
 clean:
 	$(RM) $(BUILD)/sods.wasm
