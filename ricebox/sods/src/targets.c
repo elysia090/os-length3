@@ -18,8 +18,12 @@ uint16_t register_target(const Node *nodes, unsigned site, uint64_t *address, ui
         const Insn *x = &n->insn;
         ++*steps;
         switch (x->op) {
-        case ALU_CMP: case ALU_TEST: case STORE: case STORE_IMM: case NOP:
+        case ALU_CMP: case ALU_TEST: case STORE: case STORE_IMM: case NOP: case SET_DF:
             break; /* No general register is written. */
+        case STOS: case REP_STOS:
+            if (reg == 7 || (x->op == REP_STOS && reg == 1))
+                return 0;
+            break;
         case PUSH_IMM: case PUSH_REG: case POP_REG:
             if (reg == 4 || (x->op == POP_REG && x->dst == reg))
                 return 0;

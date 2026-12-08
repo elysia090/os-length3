@@ -135,5 +135,11 @@ void wasm_start_body(Writer *, const Elf *, unsigned entry);
 void wasm_syscall(Writer *, uint64_t next);
 void wasm_condition(Writer *, unsigned cc);
 void wasm_integer(Writer *, const Elf *, const Insn *, uint64_t next_pc);
+typedef void (*RegionEmitter)(Writer *, uint64_t lo, uint64_t hi, uint32_t physical, unsigned flags);
+void wasm_region_contains(Writer *, uint64_t lo, uint64_t hi);
+void wasm_visit_regions(Writer *, const Elf *, RegionEmitter);
+void wasm_stos(Writer *, const Insn *, unsigned repeat_to);
+void wasm_store_span_body(Writer *, const Elf *);
+void wasm_repeat_body(Writer *, unsigned span_fn);
 
 #endif

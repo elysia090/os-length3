@@ -31,7 +31,7 @@ static void mem(Writer *w, unsigned op, unsigned alignment, uint32_t off) {
    The guest stack is disjoint from the ELF image. A lookup otherwise follows
    a balanced tree of load addresses, not a linear scan at each instruction.
    Each admitted span is checked before narrowing any pointer or count. */
-static void range(Writer *w, uint64_t lo, uint64_t hi, uint32_t physical, unsigned flags) {
+void wasm_region_contains(Writer *w, uint64_t lo, uint64_t hi) {
     op_index(w, LOCAL_GET, 0);
     i64(w, lo);
     byte(w, I64_GEU);
@@ -45,6 +45,9 @@ static void range(Writer *w, uint64_t lo, uint64_t hi, uint32_t physical, unsign
     byte(w, I64_SUB);
     byte(w, I64_LEU);
     byte(w, I32_AND);
+}
+static void range(Writer *w, uint64_t lo, uint64_t hi, uint32_t physical, unsigned flags) {
+    wasm_region_contains(w, lo, hi);
     op_index(w, LOCAL_GET, 2);
     i32(w, flags);
     byte(w, I32_AND);
@@ -63,10 +66,10 @@ static void range(Writer *w, uint64_t lo, uint64_t hi, uint32_t physical, unsign
     byte(w, RETURN);
     byte(w, END);
 }
-static void segment_tree(Writer *w, const Elf *e, unsigned first, unsigned end) {
+static void segment_tree(Writer *w, const Elf *e, unsigned first, unsigned end, RegionEmitter leaf) {
     if (end - first == 1) {
         const Segment *s = &e->load[first];
-        range(w, s->va, s->va + s->memsz, s->va - e->base, s->flags);
+        leaf(w, s->va, s->va + s->memsz, s->va - e->base, s->flags);
         return;
     }
     unsigned mid = first + (end - first) / 2;
@@ -74,16 +77,19 @@ static void segment_tree(Writer *w, const Elf *e, unsigned first, unsigned end) 
     i64(w, e->load[mid].va);
     byte(w, I64_LTU);
     begin_if(w);
-    segment_tree(w, e, first, mid);
+    segment_tree(w, e, first, mid, leaf);
     byte(w, ELSE);
-    segment_tree(w, e, mid, end);
+    segment_tree(w, e, mid, end, leaf);
     byte(w, END);
+}
+void wasm_visit_regions(Writer *w, const Elf *e, RegionEmitter leaf) {
+    leaf(w, STACK_VA, STACK_VA + STACK_BYTES, stack_offset(e), 6);
+    segment_tree(w, e, 0, e->count, leaf);
 }
 void wasm_offset_body(Writer *w, const Elf *e) {
     uint32_t body = begin(w);
     uleb(w, 0);
-    range(w, STACK_VA, STACK_VA + STACK_BYTES, stack_offset(e), 6);
-    segment_tree(w, e, 0, e->count);
+    wasm_visit_regions(w, e, range);
     i32(w, UINT32_MAX);
     byte(w, END);
     close_size(w, body);

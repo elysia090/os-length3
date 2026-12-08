@@ -61,11 +61,13 @@ static unsigned rm_operand(Cursor *c, Insn *x, unsigned rex, unsigned m) {
 Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
     Cursor c = {p, n < 15 ? n : 15, 0, 1};
     Insn x = {0};
-    unsigned op = take(&c, 1), rex = 0, nop_prefixes = 0;
-    /* GCC's alignment padding commonly repeats 66 and CS. They are
-       admitted only for a real NOP, not silently ignored on another op. */
-    while (op == 0x66 || op == 0x2e) {
-        ++nop_prefixes;
+    unsigned op = take(&c, 1), rex = 0, size16 = 0, cs = 0, repeat = 0;
+    /* Accept only the documented meaning of each prefix/opcode pair.
+       In particular, 66 on another integer op cannot silently act as 32. */
+    while (op == 0x66 || op == 0x2e || op == 0xf3) {
+        if (op == 0x66) size16 = 1;
+        if (op == 0x2e) cs = 1;
+        if (op == 0xf3) repeat = 1;
         op = take(&c, 1);
     }
     if (op >= 0x40 && op <= 0x4f) {
@@ -73,7 +75,13 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
         op = take(&c, 1);
     }
     x.bits = rex & 8 ? 64 : 32;
-    if (op >= 0x50 && op <= 0x5f) {
+    if (op == 0xaa || op == 0xab) {
+        x.op = repeat ? REP_STOS : STOS;
+        x.bits = op == 0xaa ? 8 : rex & 8 ? 64 : size16 ? 16 : 32;
+    } else if (op == 0xfc || op == 0xfd) {
+        x.op = SET_DF;
+        x.value = op & 1;
+    } else if (op >= 0x50 && op <= 0x5f) {
         x.op = op < 0x58 ? PUSH_REG : POP_REG;
         x.dst = (op & 7) | ((rex & 1) << 3);
         x.bits = 64;
@@ -172,7 +180,8 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
             x.src = rm_operand(&c, &x, rex, m);
         }
     }
-    if (!c.ok || x.op == ILLEGAL || (nop_prefixes && x.op != NOP))
+    if (!c.ok || x.op == ILLEGAL || (cs && x.op != NOP) || (repeat && x.op != REP_STOS) ||
+        (size16 && x.op != NOP && x.op != STOS && x.op != REP_STOS))
         return (Insn){0};
     x.nbytes = c.pos;
     return x;

@@ -72,6 +72,9 @@ enum Operation {
     CALL,
     RET,
     SYSCALL,
+    SET_DF,
+    STOS,
+    REP_STOS,
     NOP
 };
 
@@ -120,6 +123,6 @@ uint8_t elf_code_segment(const Elf *, uint64_t);
 uint32_t fixed_offset(const Elf *, uint64_t address, unsigned bytes, unsigned permission);
 Insn x86_decode(const uint8_t *, uint32_t, uint64_t);
 uint32_t wasm_module(uint8_t *, uint32_t, const Elf *, Node *, uint32_t, uint32_t,
-                     uint32_t *emitted, int has_ret, uint16_t returns);
+                     uint32_t *emitted, int has_ret, uint16_t returns, int has_repeat);
 
 #endif

@@ -14,6 +14,7 @@ filesystem. A user-mode system call adapter is not a way to boot a kernel.
   `calls.c`; `targets.c` identifies a statically justified register-JMP
   target. The initial process stack, memory checks and syscall
   boundary belong to `process.c`, not to a browser or host kernel.
+  `stos.c` emits scalar and repeated string stores against those same mappings.
 - [`test/`](test/README.md) holds independent guest inputs, including the exact
   real distribution programs the user-mode engine must eventually run.
 - `make check` builds the translator and compares guest output and process status.
@@ -47,6 +48,15 @@ immediate MOV, including register copies and intervening independent work.
 If control can enter after the definition, the actual 64-bit register must
 match. A load, an unknown arithmetic value, or a different target is not
 silently redirected. This is not general indirect control flow.
+
+STOS stores AL/AX/EAX/RAX; CLD and STD select its direction. The separate
+32-bit address-size override (EDI/ECX) is unsupported. For REP STOS,
+RCX is a 64-bit element count: zero does not even probe RDI. Each completed
+element must fit a writable region. A fault preserves the completed prefix,
+including RCX and RDI, and never writes half the failing element. For this
+synchronous, unshared process, Wasm checks each contiguous span once, then
+fills equal bytes in bulk or writes each whole word. Shared memory and
+interrupt delivery inside a span are outside this process profile.
 
 A fresh process starts with
 a 16-byte-aligned stack, `argc`, `argv`, `envp` and a terminated auxiliary
