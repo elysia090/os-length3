@@ -59,13 +59,7 @@ static void writable_range(Writer *w, Region r) {
     byte(w, END);
     i64(w, 32);
     byte(w, I64_SHL);
-    op_index(w, LOCAL_GET, 0);
-    i64(w, r.origin);
-    byte(w, I64_SUB);
-    if (r.physical) {
-        i64(w, r.physical);
-        byte(w, I64_ADD);
-    }
+    wasm_region_offset(w, r); byte(w, I64_FROM_BOOL);
     byte(w, I64_OR);
     byte(w, RETURN);
     byte(w, END);

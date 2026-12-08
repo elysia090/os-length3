@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { assemble, compare, guest, halt, startWitness, translate } from "./native-oracle.mjs";
-import { observeGlobals } from "./observe-globals.mjs";
+import { limitedMemory, observeGlobals } from "./observe-globals.mjs";
 import { run } from "../src/index.mjs";
 
 const sys="mov $12,%eax; syscall", query="mov $0,%edi; "+sys;
@@ -63,20 +63,6 @@ test("future constant heap addresses are checked at runtime, after growth and af
   }
 });
 
-// Set only the module's engine memory maximum, without altering any code or
-// imports. A one-page growth is real; the next one must fail inside memory.grow.
-function limitedMemory(bytes) {
-  const scan={at:8};const read=()=>{
-    let x=0,s=0,b;do {b=bytes[scan.at++];x+=(b&127)*2**s;s+=7;}while(b&128);return x;
-  };
-  while(scan.at<bytes.length) {
-    const start=scan.at, kind=bytes[scan.at++], len=read(), end=scan.at+len;
-    if(kind!==5){scan.at=end;continue;}
-    assert.equal(read(),1);assert.equal(read(),0);const pages=read();assert.equal(scan.at,end);assert.ok(pages+1<128);
-    return Buffer.concat([bytes.subarray(0,start),Buffer.from([5,4,1,1,pages,pages+1]),bytes.subarray(end)]);
-  }
-  throw new Error("missing process memory");
-}
 test("backing failure returns the old break and does not publish or erase anything; a smaller retry can succeed",async()=>{
   const f=assemble(finish(`${at(1)}; ${accepted}; movb $91,(%r12);
     ${at(65537)}; lea 1(%r12),%r13; cmp %r13,%rax; jne fail; ${query}; cmp %r13,%rax; jne fail

@@ -132,8 +132,11 @@ static void select_service(Writer *w) {
 void wasm_syscall_body(Writer *w, const Elf *e, unsigned clear_tid, unsigned logical_break) {
     enum { SOLE_TASK_ID = 1 };
     uint32_t body = begin(w);
-    uleb(w, logical_break ? 2 : 1); uleb(w, logical_break ? 3 : 1); byte(w, W_I32);
-    if (logical_break) { uleb(w, 1); byte(w, W_I64); } /* local 3: requested page end */
+    uleb(w, logical_break ? 3 : 1); uleb(w, logical_break ? 3 : 1); byte(w, W_I32);
+    if (logical_break) {
+        uleb(w, 1); byte(w, W_I64); /* MAP_END */
+        uleb(w, 1); byte(w, W_I32); /* ARENA_PLACE */
+    }
     select_service(w);
     byte(w, END); /* WRITE */
     write_service(w);
@@ -164,7 +167,7 @@ void wasm_syscall_body(Writer *w, const Elf *e, unsigned clear_tid, unsigned log
     wasm_brk(w, e, logical_break);
     resume(w);
     byte(w, END); /* profile-admitted mmap or an explicit unsupported trap */
-    wasm_guard_map(w, e, logical_break);
+    wasm_mmap(w, e, logical_break);
     resume(w);
     byte(w, END); /* UNSUPPORTED */
     byte(w, 0);

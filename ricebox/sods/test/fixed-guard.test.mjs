@@ -80,7 +80,7 @@ test("adjacent and overlapping guards coalesce; disjoint, empty, misaligned, ove
   assert.equal(startWitness(e,1,0,1),37);
 });
 
-test("unsupported file-backed, nonfixed, nonzero aligned offset and non-NONE modes do not silently succeed",async()=>{
+test("unsupported file-backed/nonfixed guard, nonzero aligned offset and fixed non-NONE modes do not silently succeed",async()=>{
   for(const opts of [{flags:0x12},{flags:0x22},{offset:P},{prot:3}]) {
     const f=fixture(`${size(2*P)}; movb $77,(%r12); ${guard(0,P,opts)}; mov $1,%r14d`,true);
     const {instance:{exports:e}}=await WebAssembly.instantiate(observeGlobals(translate(f.elf).bytes,[["after",14],["base",12]]),

@@ -189,13 +189,13 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     s = section(w, 5);
     uleb(w, 1);
     byte(w, 0);
-    uleb(w, heap_offset(e) / 65536);
+    uleb(w, dynamic_offset(e) / 65536);
     close_size(w, s);
     s = section(w, 6);
     unsigned clear_tid_global = GLOBAL_COUNT + xmm_lanes;
     unsigned cold_pc = clear_tid_global + has_syscall;
     unsigned end_globals = cold_pc + indirect;
-    unsigned heap = has_syscall && heap_limit(e) > heap_base(e) ? end_globals : 0;
+    unsigned heap = has_syscall ? end_globals : 0;
     uleb(w, end_globals + (heap ? HEAP_GLOBALS : 0));
     for (unsigned j = 0; j < 17; ++j) {
         byte(w, W_I64);
@@ -227,6 +227,11 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
         byte(w, W_I32); byte(w, 1); i32(w, 0); byte(w, END); /* previous high-water bytes */
         for (unsigned j = GUARD_LO; j <= GUARD_HI; ++j) {
             byte(w, W_I64); byte(w, 1); i64(w, heap_base(e)); byte(w, END); /* empty guard */
+        }
+        byte(w, W_I64); byte(w, 1); i64(w, anon_base(e)); byte(w, END); /* anonymous mapped end */
+        for (unsigned j = HEAP_PHYS; j < HEAP_GLOBALS; ++j) {
+            byte(w, W_I32); byte(w, 1);
+            i32(w, j==HEAP_PHYS || j==ANON_PHYS ? dynamic_offset(e) : 0); byte(w, END);
         }
     }
     close_size(w, s);

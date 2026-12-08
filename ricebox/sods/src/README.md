@@ -104,17 +104,27 @@ base under ASLR. At most 16 MiB may grow, never through the stack or the end of
 user space. One heap is private to one process, readable/writable and never
 executable. There is no overcommit or shared address-space contract.
 
-The only mmap admitted here replaces pages already in this heap: an aligned
-fixed private anonymous PROT_NONE guard with offset zero. Touching or
-overlapping guards coalesce. A disjoint second guard or a nonheap replacement
-is refused without changes. Shrinking brk clips the guard; only removed pages
-reappear zeroed on regrowth. This is not a general mmap implementation.
+A private anonymous mmap with zero offset has two admitted forms. A fixed,
+in-heap PROT_NONE guard can coalesce with its neighbor; a disjoint second guard
+or replacement outside the heap is refused. Shrink clips the guard. A null
+hint with PROT_READ|PROT_WRITE appends fresh 4 KiB pages in a disjoint, private
+16 MiB window. Zero length is EINVAL; no space or backing is ENOMEM. Other
+hints/protections, files, shared mappings, munmap and mprotect are not provided.
+The two RW arenas are never executable. Each lookup visits the fixed ELF/arena
+tree, not a list of prior allocations.
 
-The break is byte-exact; data access sees whole 4 KiB pages. Shrinking within
-a page preserves its bytes. Removing whole pages revokes access immediately;
-the reused portion is zeroed if regrown. Physical Wasm backing grows only at
-64 KiB crossings, and retains its high-water capacity without exposing revoked
-bytes. No guest heap capacity is allocated at launch. See [Linux brk(2)](https://man7.org/linux/man-pages/man2/brk.2.html).
+The break is byte-exact; a same-page shrink preserves bytes, removed whole
+pages cannot be read and reappear zero. Neither arena reserves Wasm RAM at
+launch. The first 4 KiB uses one 64 KiB physical page. Existing capacity
+costs no copy or grow; a tail extent extends in place. Only a blocked extent
+moves, copying its mapped prefix to a new allocation sized at least twice its
+old capacity or the requested size, capped at 16 MiB. An engine refusal
+changes neither arena. Wasm cannot shrink: before the cap the sum of abandoned
+extents is a geometric sum below the latest capacity; counting a last clipped
+growth it stays below twice the final capacity per nonempty arena. Cumulative
+copied bytes satisfy the same bound; live plus abandoned capacity is below
+three times the sum of both final capacities, excluding the initial image and
+stack. See [Linux brk(2)](https://man7.org/linux/man-pages/man2/brk.2.html).
 
 ## Runtime-selected code
 

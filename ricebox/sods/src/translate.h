@@ -7,7 +7,7 @@
 enum {
     MAX_INPUT = 1 << 20,
     MAX_IMAGE = 16 << 20,
-    MAX_HEAP = 16 << 20, /* Virtual growth cap; zero bytes reserved at instantiation. */
+    MAX_ARENA = 16 << 20, /* Per dynamic arena; neither reserves backing at instantiation. */
     MAX_OUTPUT = 8 << 20,
     MAX_LOADS = 32,
     MAX_INSNS = 32768,
@@ -45,14 +45,24 @@ static inline uint32_t stack_offset(const Elf *e) {
 }
 static inline uint32_t stack_top(const Elf *e) { return stack_offset(e) + STACK_BYTES; }
 
-/* The guest heap starts after the last PT_LOAD. Its flat backing starts
-   after launch scratch, on the current Wasm memory end, not at a guest VA. */
+/* The guest heap starts after the last PT_LOAD. Both dynamic arenas use
+   the original immutable image layout; their Wasm backing may move. */
 static inline uint64_t heap_base(const Elf *e) { return (e->end + 4095) & ~UINT64_C(4095); }
 static inline uint64_t heap_limit(const Elf *e) {
     uint64_t base = heap_base(e), ceiling = e->end <= STACK_VA ? STACK_VA : TASK_END;
-    return ceiling - base < MAX_HEAP ? ceiling : base + MAX_HEAP;
+    return ceiling - base < MAX_ARENA ? ceiling : base + MAX_ARENA;
 }
-static inline uint32_t heap_offset(const Elf *e) { return (stack_top(e) + 4 * MAX_STRINGS + 65535u) & ~65535u; }
+/* Each ELF spans at most 16 MiB; with its adjacent heap its entire envelope
+   is at most 32 MiB + one page. These disjoint candidate windows are many
+   GiB apart and both exclude the fixed stack. No search per allocation. */
+static inline uint64_t anon_base(const Elf *e) {
+    const uint64_t upper=STACK_VA-4096-MAX_ARENA; /* leave one unmapped page before the stack */
+    return heap_limit(e)<=upper || e->base>=STACK_VA ? upper : UINT64_C(0x100000000);
+}
+static inline int may_map(uint64_t addr, unsigned width, uint64_t lo, uint64_t hi) {
+    return addr>=lo && addr<hi && width<=hi-addr;
+}
+static inline uint32_t dynamic_offset(const Elf *e) { return (stack_top(e) + 4 * MAX_STRINGS + 65535u) & ~65535u; }
 
 /* Edge outcomes: a real fetch would fault here, or the translator exhausted
    its resource profile. Only the latter rejects the entire translation. */

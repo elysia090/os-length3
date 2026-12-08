@@ -46,11 +46,12 @@ int wasm_operand_offset(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc
             i32(w, off);
             return 1;
         }
-        if (address < heap_base(e) || address >= heap_limit(e) || width > heap_limit(e) - address) {
+        if (!may_map(address, width, heap_base(e), heap_limit(e)) &&
+            !may_map(address, width, anon_base(e), anon_base(e)+MAX_ARENA)) {
             byte(w, 0x00);
             return 0;
         }
-        /* Only a future heap span could contain this constant address. */
+        /* A dynamic arena may admit or revoke this constant guest address. */
     }
     wasm_effective_address(w, x, next_pc);
     if (x->address_mode & USE_FS) {
