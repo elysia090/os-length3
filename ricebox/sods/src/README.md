@@ -179,6 +179,12 @@ This contract covers immutable executable mappings, not self-modifying code.
   the pointed-to word and wakes a futex only with another user of the same
   address space. Here exit discards the registration, not its pointee.
   Shared address spaces, thread creation and futex services are unsupported.
+- Each kernel-less guest initially owns its own root as its working directory.
+  No path mutation or host directory is mounted in this profile. Raw Linux
+  [`getcwd`](https://github.com/torvalds/linux/blob/v6.12/fs/d_path.c) returns
+  the two bytes `/\0` and the count 2. A 64-bit size below 2 returns ERANGE
+  before any user access; an unwritable output returns EFAULT, retaining only
+  a writable prefix. This is not `chdir`, pathname lookup, or a general VFS.
 - Raw x86-64 `uname` writes the [six 65-byte fields](https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/utsname.h)
   of [this process profile](uts.c): `Sods`, `sods`, `user-mode`, `unversioned`,
   `x86_64`, and an empty domain. Each field is NUL-terminated with zero padding.

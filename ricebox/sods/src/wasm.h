@@ -166,6 +166,7 @@ unsigned wasm_uts_segments(void);
 void wasm_uts_data(Writer *, const Elf *);
 void wasm_uts(Writer *, const Elf *);
 void wasm_user_record_out(Writer *, unsigned pointer, uint32_t private_offset, unsigned bytes);
+void wasm_user_short_out(Writer *, unsigned pointer, uint16_t value);
 void wasm_user_word(Writer *, unsigned pointer, unsigned word_local, int to_guest);
 void wasm_user_buffer(Writer *, unsigned pointer, uint32_t private_offset, unsigned n, int to_guest);
 static inline void wasm_memory_copy(Writer *w) {

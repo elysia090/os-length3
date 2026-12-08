@@ -109,9 +109,9 @@ static void arch_prctl(Writer *w) {
 /* One bounds-checked Wasm table dispatch per syscall, no repeated scan of
    the service list in guest execution. Holes and numbers beyond the table
    both select an explicit unsupported trap. The two aliases share bodies. */
-enum Service { WRITE, EXIT, ARCH, ID, PARENT, SET_TID, PRCTL, BREAK, MMAP, SIGMASK, SIGACTION, UTS, UNSUPPORTED };
+enum Service { WRITE, EXIT, ARCH, ID, PARENT, SET_TID, PRCTL, BREAK, MMAP, SIGMASK, SIGACTION, UTS, CWD, UNSUPPORTED };
 static const struct { uint8_t nr, service; } services[] = {
-    {1, WRITE}, {9, MMAP}, {12, BREAK}, {13, SIGACTION}, {14, SIGMASK}, {39, ID}, {60, EXIT}, {63, UTS}, {110, PARENT}, {157, PRCTL}, {158, ARCH},
+    {1, WRITE}, {9, MMAP}, {12, BREAK}, {13, SIGACTION}, {14, SIGMASK}, {39, ID}, {60, EXIT}, {63, UTS}, {79, CWD}, {110, PARENT}, {157, PRCTL}, {158, ARCH},
     {186, ID}, {218, SET_TID}, {231, EXIT}
 };
 static void select_service(Writer *w) {
@@ -177,6 +177,11 @@ void wasm_syscall_body(Writer *w, const Elf *e, unsigned clear_tid, unsigned log
     wasm_sigaction(w, e);
     byte(w, END); /* raw uname: a user-mode guest identity, not the host kernel */
     wasm_uts(w, e);
+    byte(w, END); /* raw getcwd of the guest's root, not the host's working directory */
+    op_index(w,GET,RSI); i64(w,2); byte(w,I64_LTU);
+    begin_if(w); wasm_syscall_result(w,-34); byte(w,END); /* ERANGE before touching buf */
+    wasm_user_short_out(w,RDI,'/'); /* little-endian '/' followed by NUL */
+    wasm_syscall_result(w,2); /* byte count including NUL, not a libc pointer */
     byte(w, END); /* UNSUPPORTED */
     byte(w, 0);
     byte(w, END);

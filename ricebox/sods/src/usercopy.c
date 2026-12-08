@@ -102,3 +102,18 @@ void wasm_user_record_out(Writer *w, unsigned pointer, uint32_t private_offset, 
     op_index(w,LOCAL_GET,CURSOR); op_index(w,LOCAL_GET,TAKE); byte(w,ADD32); op_index(w,TEE,CURSOR);
     i32(w,bytes); byte(w,LTU32); op_index(w,0x0d,0); byte(w,END);
 }
+
+/* A fixed little-endian two-byte output, usually a single checked store.
+   At a seam, write at most two independently admitted bytes in order. */
+void wasm_user_short_out(Writer *w, unsigned pointer, uint16_t value) {
+    probe(w,pointer,2,1); begin_if(w);
+    op_index(w,LOCAL_GET,OFFSET); i64(w,value); wasm_scalar_mem(w,1,1);
+    byte(w,ELSE);
+    for (unsigned i=0; i<2; ++i) {
+        i32(w,i); op_index(w,LOCAL_SET,CURSOR);
+        probe(w,pointer,1,1); byte(w,EQZ32); begin_if(w);
+        wasm_syscall_result(w,-14); byte(w,END);
+        op_index(w,LOCAL_GET,OFFSET); i64(w,(value >> (8*i)) & 255); wasm_scalar_mem(w,0,1);
+    }
+    byte(w,END);
+}
