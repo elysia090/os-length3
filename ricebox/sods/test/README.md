@@ -1,0 +1,34 @@
+# Which ELF programs must run?
+
+The first product witnesses are the **unchanged** BusyBox and Bash from
+Ricebox 0.0.1, not a substitute compiled with easier flags. The frozen
+index/pack/member hashes and native expectations are in [package-profile.py](package-profile.py).
+Run it offline with Python 3 and zstd:
+
+```sh
+python3 test/package-profile.py /path/to/Ricebox/payload/guest --native
+# Optionally add --expanded-root /path/to/that/same/unpacked/root
+```
+
+The executable-marked regular files in this release comprise 284 AMD64 ELF
+files, 68 scripts, and 10 other files; aliases are not counted twice. All
+284 ELFs are static PIE (`ET_DYN`, `DF_1_PIE`, no `PT_INTERP` or `DT_NEEDED`).
+43 have `PT_TLS`; 216 exceed 1 MiB. The optional census checks headers against
+the same index's paths and sizes, not every payload digest. Both witness
+ELFs are separately authenticated byte-for-byte from their compressed packs.
+
+| Boundary | Acceptance |
+| --- | --- |
+| Small static `ET_EXEC` | The supported subset is in the [package README](../README.md). GNU as/ld process tests compare observable behavior to native x86-64 Linux. Unsupported forms must reject explicitly. |
+| Packaged static PIE | First `busybox true`; then BusyBox `sh` and Bash must each return a fresh argument on stdout and stderr, with exit 37. Use these same original Linux ELF bytes and inputs on Node Wasm and a browser Worker. A successful synthetic program or native run is **not** a Sods pass. |
+| External interpreter / libraries | The [distribution](../../distribution/README.md#prepared-code-for-the-inline-dynamic-vm) also exposes grants for main, interpreter and libraries. No ELF in the above shipped sample needs an external interpreter. The existing contract is a **separate migration requirement**, not solved by static PIE and not an implicit fallback. |
+| OS boundary | In [explicit kernel-less mode](../../tslinux/README.md#entry-and-verification), the OS adapter owns process, syscall and VFS service. Sods owns x86 execution and memory access. In full-system mode the real guest Linux kernel owns these services. Running a user ELF is not evidence of Linux boot. |
+
+The following are separate native debugger / ELF observations, not assertions
+made by the replay script above. BusyBox (645,376 bytes) has 552 `R_X86_64_RELATIVE` entries; Bash (1,668,824)
+has 3,518. The unmodified startup code writes its own relocations. On native
+Linux the first BusyBox slot goes from `0x18940` at entry to
+`load_bias + 0x18940`; Bash similarly relocates `0x16ce0`. Map the image and
+start the guest; do not perform those relocations a second time in the host.
+Native BusyBox `true` also uses TLS setup (`arch_prctl`), `set_tid_address`
+and `exit_group`. That observed command path is not a complete syscall list.

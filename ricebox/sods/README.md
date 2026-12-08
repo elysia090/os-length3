@@ -12,7 +12,8 @@ filesystem. A user-mode system call adapter is not a way to boot a kernel.
   (`module.c`, `wasm.h`). Guest stack operations and CALL/RET share
   `calls.c`. The initial process stack, memory checks and syscall
   boundary belong to `process.c`, not to a browser or host kernel.
-- `test/` holds independent guest inputs and observable expectations.
+- [`test/`](test/README.md) holds independent guest inputs, including the exact
+  real distribution programs the user-mode engine must eventually run.
 - `make check` builds the translator and compares guest output and process status.
   Use Linux/x86-64 for the native oracle, GNU as/ld/timeout, Node with Wasm tail calls,
   and Clang with its wasm-ld linker (tested with WASI SDK 34). Set

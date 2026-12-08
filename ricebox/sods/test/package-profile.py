@@ -1,0 +1,126 @@
+"""Independent inputs for Ricebox 0.0.1. No network, old translator or generated Wasm."""
+import argparse
+import collections
+import hashlib
+import json
+import platform
+import secrets
+import struct
+import subprocess
+import tempfile
+from pathlib import Path
+
+INDEX = "91679c5f804ff1eae51bf449e1a8768890107282cd00bd853edbb8c5ec6ba1b3"
+ROOT = "4b55026ff8bda221e8921f88075524c0679e305166ab445f17dcab62794f4f6b"
+# The SHA of the entire compressed pack and of its *decompressed* main
+# executable are distinct checks. A pack name is not its whole-file SHA.
+RECEIPTS = {
+    "busybox": ("31ed60195bb25753307367a4829fb64e939ae12c05e7c28b8c2450de321633c6",
+                "5b10f1705ad5250b74aa56548d72263db52c9737061db005c8186c8c295e4d63"),
+    "bash": ("0ebefff66737908b08a930f5ccd64672c6c8f8e684cf23786fcb21eaf9290dfe",
+             "b1579dd0f80f0a7afa772bfe389d73ce1b5c1e4c7e548dd839782f3bac82d95f"),
+}
+
+
+def require(test, message):
+    if not test:
+        raise ValueError(message)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def inputs(guest):
+    content = (guest / f"index-{INDEX}.json").read_bytes()
+    require(digest(content) == INDEX, "unexpected release index")
+    index = json.loads(content)
+    require(index["sha256"] == ROOT and index["codec"] == "zstd", "unexpected root or codec")
+    entries = {row["path"]: row for row in index["files"]}
+    output = {}
+    for name, (packed, plain) in RECEIPTS.items():
+        row = entries["/usr/bin/" + name]
+        pack = index["packs"][row["pack"]]
+        raw = (guest / "packs" / pack["name"]).read_bytes()
+        require(len(raw) == pack["bytes"] and digest(raw) == packed, f"{name}: pack identity")
+        start, size = row["at"], row["len"]
+        require(start + size <= len(raw), f"{name}: compressed extent")
+        data = subprocess.run(["zstd", "-qdc"], input=raw[start:start+size],
+                              capture_output=True, check=True, timeout=5).stdout
+        require(len(data) == row["size"] and digest(data) == plain, f"{name}: executable identity")
+        print(f"{name}: {len(data)} original bytes, SHA256 {plain}")
+        output[name] = data
+    return index, output
+
+
+def inventory(index, expanded):
+    """Read only the headers of regular payloads with any execute bit."""
+    counts = collections.Counter()
+    for row in index["files"]:
+        if not row["mode"] & 0o111:
+            continue
+        file = expanded / row["path"].lstrip("/")
+        require(file.stat().st_size == row["size"], f"{row['path']}: expanded size")
+        with file.open("rb") as f:
+            header = f.read(64)
+            if not header.startswith(b"\x7fELF"):
+                counts["script" if header.startswith(b"#!") else "other"] += 1
+                continue
+            ident, kind, machine, _, _, phoff, _, _, _, entsize, nph, *_ = struct.unpack(
+                "<16sHHIQQQIHHHHHH", header)
+            require(ident[4:6] == b"\x02\x01" and kind == 3 and machine == 62 and entsize == 56,
+                    f"{row['path']}: expected AMD64 little-endian ELF64 ET_DYN")
+            f.seek(phoff)
+            headers = list(struct.iter_unpack("<IIQQQQQQ", f.read(nph * entsize)))
+            require(len(headers) == nph, f"{row['path']}: truncated program headers")
+            require(not any(h[0] == 3 for h in headers), f"{row['path']}: unexpected PT_INTERP")
+            dynamic = [h for h in headers if h[0] == 2]
+            require(len(dynamic) == 1, f"{row['path']}: expected one PT_DYNAMIC")
+            f.seek(dynamic[0][2])
+            tags = dict(struct.iter_unpack("<qQ", f.read(dynamic[0][5])))
+            require(tags.get(0x6ffffffb, 0) & 0x08000000 and 1 not in tags,
+                    f"{row['path']}: expected DF_1_PIE and no DT_NEEDED")
+            counts["AMD64 static PIE"] += 1
+            counts["with PT_TLS"] += any(h[0] == 7 for h in headers)
+            counts["above 1 MiB"] += row["size"] > 1 << 20
+            counts["with DT_RELA"] += 7 in tags
+            counts["with DT_RELR"] += 36 in tags
+    expected = {"AMD64 static PIE": 284, "script": 68, "other": 10, "with PT_TLS": 43,
+                "above 1 MiB": 216, "with DT_RELA": 283, "with DT_RELR": 0}
+    require(counts == expected, f"release inventory differs: {dict(counts)}")
+    print("executable-marked regular files (not symlink aliases):", dict(counts))
+
+
+def native(files):
+    require(platform.system() == "Linux" and platform.machine() == "x86_64",
+            "the independent oracle needs native Linux/x86-64")
+    nonce = secrets.token_hex(12)
+    out, err = (nonce + "\n").encode(), ("err:" + nonce + "\n").encode()
+    script = """printf '%s\\n' "$1"; printf 'err:%s\\n' "$1" >&2; exit 37"""
+    cases = [("busybox", ["true"], b"", b"", 0),
+             ("busybox", ["sh", "-c", script, "sods", nonce], out, err, 37),
+             ("bash", ["--noprofile", "--norc", "-c", script, "sods", nonce], out, err, 37)]
+    with tempfile.TemporaryDirectory() as d:
+        for name, data in files.items():
+            path = Path(d) / name
+            path.write_bytes(data)
+            path.chmod(0o700)
+        for name, args, stdout, stderr, status in cases:
+            result = subprocess.run([str(Path(d)/name), *args], cwd=d, env={}, capture_output=True,
+                                    stdin=subprocess.DEVNULL, timeout=3)
+            require((result.stdout, result.stderr, result.returncode) == (stdout, stderr, status),
+                    f"{name} {args[:2]}: native output or exit mismatch")
+            print(f"Linux: {name} {args[:2]}: stdout={len(stdout)}, stderr={len(stderr)}, exit={status}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("guest", type=Path, help="Ricebox/payload/guest with its published index and packs")
+    parser.add_argument("--expanded-root", type=Path, help="optional unpacked tree for the ELF header census")
+    parser.add_argument("--native", action="store_true", help="run the two digest-checked original tools")
+    args = parser.parse_args()
+    index, files = inputs(args.guest)
+    if args.expanded_root:
+        inventory(index, args.expanded_root)
+    if args.native:
+        native(files)
