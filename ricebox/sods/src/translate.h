@@ -136,6 +136,16 @@ _Static_assert(sizeof(Insn) == 16, "effective addresses must not enlarge the ins
 static inline int scalar_alu(unsigned op) {
     return op >= ALU_XOR && op <= ALU_NOT; /* This contiguous group accepts operand-size selection. */
 }
+/* Exactly the ordinary arithmetic memory updates admitting a LOCK prefix
+   (Intel SDM, Vol. 2, LOCK). Unlisted/future operations do not gain it. */
+static inline int alu_rmw(unsigned op) {
+    switch (op) {
+    case ALU_ADD: case ALU_ADC: case ALU_SUB: case ALU_SBB:
+    case ALU_AND: case ALU_OR: case ALU_XOR:
+    case ALU_INC: case ALU_DEC: case ALU_NEG: case ALU_NOT: return 1;
+    default: return 0;
+    }
+}
 static inline int xmm_op(unsigned op) {
     return op >= XMM_FROM_SCALAR && op <= XMM_XOR;
 }

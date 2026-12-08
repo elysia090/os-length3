@@ -163,7 +163,7 @@ static void arithmetic(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc)
     int add = x->op == ALU_ADD || x->op == ALU_ADC || x->op == ALU_INC;
     int carry_in = x->op == ALU_ADC || x->op == ALU_SBB;
     int keep_carry = x->op == ALU_INC || x->op == ALU_DEC;
-    int compare = x->op == ALU_CMP || x->op == ALU_TEST;
+    int compare = !alu_rmw(x->op); /* Here only CMP/TEST are read-only; all RMW use the same admission. */
 
     if (x->dst == MEM_OPERAND) {
         if (!wasm_operand_offset(w, e, x, next_pc, x->bits / 8, compare ? 4 : 6))

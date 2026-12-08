@@ -348,7 +348,10 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
             x.address_mode |= USE_FS;
         else return (Insn){0}; /* Only explicit memory operands; no ignored-prefix guessing. */
     }
-    if (!c.ok || x.op == ILLEGAL || (locked && x.op != CMPXCHG_MEM) ||
+    /* The current profile has one synchronous guest and unshared RAM.
+       This admission does not implement inter-processor synchronization. */
+    if (!c.ok || x.op == ILLEGAL ||
+        (locked && !(x.dst == MEM_OPERAND && (alu_rmw(x.op) || x.op == CMPXCHG_MEM))) ||
         (cs && (fs || x.op != NOP)) ||
         (repeat && x.op != REP_STOS && x.op != XMM_COPY && x.op != XMM_LOW) ||
         (size16 && x.op != NOP && x.op != STOS && x.op != REP_STOS &&

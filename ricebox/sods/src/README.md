@@ -58,7 +58,7 @@ full Linux ABI, a general x86 CPU, or a kernel boot witness.
 | Register exchange | XCHG swaps two old register values, including byte lanes in the same GPR. A dword register write clears its high half; short opcode 90 without REX.B is NOP. The implicitly locked memory forms are not implemented. |
 | Compare and exchange | CMPXCHG with a memory destination, with or without LOCK, on ordinary process-private RAM. Both outcomes require one full readable and writable operand. Success stores the source and preserves RAX; failure leaves the bytes unchanged and writes the old destination to the accumulator. Comparison flags come from accumulator minus old destination. No shared memory, inter-thread locking, register destination, CMPXCHG8B or CMPXCHG16B. |
 | Shifts | SHL/SAL, SHR and SAR on 8/16/32/64-bit registers or one read/write memory span, with immediate count, implicit one, or CL. Constant counts specialize at translation. A CL count is masked once and branches only on zero; only defined flag bits are promised. Count zero preserves flags but still checks memory access and zero-extends a dword register destination, as observed on Intel i7-10510U. No rotate or group /6 alias. |
-| Carry arithmetic | ADC and SBB consume the old CF at 8/16/32/64 bits and update CF/PF/AF/ZF/SF/OF from the original operands and truncated result. Register, memory and immediate forms are admitted; LOCKed ADC/SBB are not. |
+| Carry arithmetic | ADC and SBB consume the old CF at 8/16/32/64 bits and update CF/PF/AF/ZF/SF/OF from the original operands and truncated result. Register, memory and immediate forms are admitted. LOCK on a memory destination follows the private-memory rule below. |
 | Signed multiply | IMUL r,r/m (0F AF) and immediate IMUL (69/6B) multiply signed 16-, 32- or 64-bit operands into a register. [multiply.c](multiply.c) computes CF/OF from an exact signed upper half or a translation-time bound; SF/ZF/AF/PF are undefined. Implicit wide-product forms are not supported. |
 | Direct control | All 16 conditions with short/near branches. Direct CALL pushes the real return PC to guest memory. PUSH is a 64-bit register or signed immediate, POP a 64-bit register. RET and RET imm16 read the real guest stack; no shadow stack. |
 | String stores | STOS stores AL/AX/EAX/RAX. CLD/STD select direction; REP uses 64-bit RCX. The EDI/ECX address-size override is unsupported. |
@@ -70,7 +70,13 @@ before either lane is committed. These operations do not need Wasm SIMD or
 host floating-point support. See the [Intel instruction reference](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 
 Modifying arithmetic checks one entire span for read **and** write; CMP/TEST
-require only read. For REP STOS, zero count does not even probe RDI. Every
+require only read. [LOCK](https://cdrdv2-public.intel.com/774492/325383-sdm-vol-2abcd.pdf#page=719)
+on a memory destination is admitted for ADD/ADC, SUB/SBB, AND/OR/XOR,
+INC/DEC, NEG/NOT, and the documented CMPXCHG. A private, synchronous
+instruction has no suspension or sibling guest between its load and store.
+This is not a shared-memory atomic, split-lock diagnostic, or host fence;
+other lockable x86 instructions are not silently emulated.
+For REP STOS, zero count does not even probe RDI. Every
 completed element fits one writable region. A fault preserves completed bytes,
 RCX and RDI; it never writes half the failing element. In this synchronous,
 unshared profile one check covers a contiguous span. Identical bytes can be

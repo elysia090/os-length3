@@ -72,15 +72,14 @@ test("carry RMW validates the whole original address and both permissions before
   }
 });
 
-test("valid LOCKed memory carry operations remain outside this private non-atomic ALU profile",async()=>{
+test("a selected private LOCKed ADC consumes the incoming carry; an unselected one is inert",async()=>{
   for(const skip of [false,true]) {
-    const f=assemble(guest(`${cin(1)}; mov $${skip?0:1},%edx; test %edx,%edx; je done; lock adcq $1,x(%rip)
+    const f=assemble(guest(`${cin(1)}; mov $${skip?0:1},%edx; test %edx,%edx; je done; ${cin(1)}; lock adcq $1,x(%rip)
       done: mov $37,%r14d; ${ok}`,'.data\nx: .quad 42'),layout(0x403000,6));
     assert.equal(native(f).status,37);const {instance:{exports:e}}=await WebAssembly.instantiate(
       observeGlobals(translate(f.elf).bytes,[["after",14]]),{io:{write(){assert.fail();}}});
-    if(skip)assert.equal(startWitness(e,1,0,1),37);
-    else {assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);assert.equal(e.after.value,0n);}
-    assert.equal(new DataView(e.memory.buffer).getBigUint64(0x2000,true),42n);
+    assert.equal(startWitness(e,1,0,1),37);assert.equal(e.after.value,37n);
+    assert.equal(new DataView(e.memory.buffer).getBigUint64(0x2000,true),skip?42n:44n);
   }
 });
 
