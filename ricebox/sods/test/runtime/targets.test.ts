@@ -1,6 +1,5 @@
-// The table of what sods is to make run (#191, runtime/targets.ts): whole, each state with its reason, and the one
-// README.md shows the same.
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {existsSync, readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {ISAS, WHERES, owedTable, table, target, targets} from '../../runtime/targets.ts';
@@ -36,8 +35,11 @@ test('what cannot be is told apart from what is not made, and from what is not c
   assert.equal(target('arm64', 'riscv64', 'macos').is, 'excluded'); // (excluded before it is called not made)
 });
 
-test("README.md's tables are these", () => {
+test('the documented commands print the target registry and ownership summary', () => {
   const readme = readFileSync(new URL('ricebox/sods/README.md', root), 'utf8');
-  assert.ok(readme.includes(table()), 'node ricebox/sods/runtime/targets.ts prints the table README.md is to have');
-  assert.ok(readme.includes(owedTable()), 'node ricebox/sods/runtime/targets.ts --one prints the tables README.md is to have');
+  const entry = 'ricebox/sods/runtime/targets.ts';
+  for (const [args, output] of [[[], table()], [['--one'], owedTable()]] as const) {
+    assert.ok(readme.split('\n').includes(['node', entry, ...args].join(' ')));
+    assert.equal(execFileSync(process.execPath, [entry, ...args], {cwd: root, encoding: 'utf8'}), output + '\n');
+  }
 });

@@ -1,23 +1,6 @@
-// What sods is to make run, and how far each is (#191). A program is written for one instruction set (its input) and
-// lands on a machine of one (where it runs), on a host that is a system, a browser, or nothing at all. Every
-// combination is here, each in one of four states, so that "not made yet", "made and not checked" and "cannot be"
-// are never read as one another, and no one above sods (muk, prompt, ricebox, a product) decides anything by where
-// a program runs: they ask here.
-//
-//   verified       it runs there, and a check that runs it there is named (a file of this repository)
-//   unverified     what is made should run there, and no check runs it there yet
-//   unimplemented  part of what sods is for, not made yet: what it needs is named
-//   excluded       cannot hold on that platform: the reason is named, and it is not work left to do
-//
-// Today there is one route: a static x86-64 Linux program made WebAssembly ahead of its run (src/), which a
-// WebAssembly engine then runs on whatever machine it is on, the Linux it asks for answered by linux/ and the host
-// by host.ts (a browser's page, one of its Workers, node). So an x86-64 input reaches every machine an engine does,
-// and no other input reaches any yet. The order things are made in is not the goal made smaller: all nine pairs of
-// instruction sets are the goal.
-//
-//   node ricebox/sods/runtime/targets.ts      the table, as README.md has it (a test holds the two the same)
-//
-// And below it, what stands between today and one implementation of each thing on every host.
+// Support matrix for static ELF translation. These are not full-system
+// boot results. Each supported input/host pair has repository evidence;
+// unverified, unimplemented and excluded pairs carry distinct reasons.
 
 /** An instruction set: a program's (its input), or a machine's (where it runs). */
 export type Isa = 'x86-64' | 'arm64' | 'riscv64';
@@ -55,18 +38,9 @@ export function targets(): {input: Isa; runs: Isa; where: Where; state: State}[]
   return ISAS.flatMap((input) => ISAS.flatMap((runs) => WHERES.map((where) => ({input, runs, where, state: target(input, runs, where)}))));
 }
 
-// ---- One implementation each.
-//
-// muk is the C that makes a box and prompt the Rust at a terminal's other end, on every host: where there is no
-// Linux under them, the Linux they ask for is answered here, and nothing is written a second time for a host. What
-// stands between today and that is below, each with what it needs: the calls muk makes that this Linux does not
-// answer (CALLS_OWED: none now; a test reads muk's sources and this kernel's tables, so a call muk comes to make
-// that is not answered is added), and where a box or a terminal is still made by something else (BRANCHES: none
-// now. A box is made by `muk run` of one bundle on every host: in a page's Worker and in node on this Linux, on a
-// Linux machine by its kernel. At a person's terminal on Linux the box has one of its own, held by `prompt attach`;
-// in a page the terminal is the page itself, which is this kernel's console, lent to the box by its name).
-
-/** A call muk makes that sods' Linux has no answer for (`absent`), or answers by refusing (`refused`: what with, and when). None is: each is answered as Linux answers it (linux/sys-mount.ts, linux/sys-proc.ts), and muk's own corpus runs with muk on this Linux (test/muk/run.sh). */
+// Kernel-less process and syscall support belongs to TSLinux. These lists
+// describe the Muk and Prompt integration, not supported CPU instruction sets.
+/** A required Muk syscall that is absent or refused by the kernel-less route. */
 export interface CallOwed { nr: number; name: string; how: 'absent' | 'refused'; needs: string }
 export const CALLS_OWED: readonly CallOwed[] = [];
 
@@ -84,10 +58,10 @@ export function owed(): string[] {
   ];
 }
 
-/** What README.md says where no box and no terminal is made by anything else. */
+/** Ownership summary when no alternative box or terminal implementation is listed. */
 const NONE = 'No box and no terminal is made by anything but muk and prompt.';
 
-/** The calls owed (where any is) and the branches as README.md has them. */
+/** Format the implementation ownership report for the command line. */
 export function owedTable(): string {
   const calls = CALLS_OWED.length ? ['| Call muk makes | Here | What it needs |', '| --- | --- | --- |', ...CALLS_OWED.map((c) => `| ${c.name} (${c.nr}) | ${c.how} | ${c.needs} |`), ''] : [];
   if (!BRANCHES.length) return [...calls, NONE].join('\n');
@@ -97,7 +71,7 @@ export function owedTable(): string {
 
 const said = (s: State): string => s.is === 'verified' ? `verified: \`${s.by}\`` : s.is === 'unimplemented' ? `unimplemented: ${s.needs}` : `${s.is}: ${s.why}`;
 
-/** The table as README.md has it: a row for each input and machine, the hosts that share a state said together. */
+/** Group hosts with identical support evidence under each input and machine. */
 export function table(): string {
   const lines = ['| Input | Runs on | Where | State |', '| --- | --- | --- | --- |'];
   for (const input of ISAS) for (const runs of ISAS) {
