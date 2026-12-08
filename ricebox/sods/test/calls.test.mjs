@@ -1,3 +1,4 @@
+import { observeGlobals } from "./observe-globals.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
@@ -88,35 +89,6 @@ test("RET follows a changed guest word to another known continuation, never a sh
   assert.equal((await compare(f)).status, 37);
 });
 
-// Observe the original register values at a trap without changing any
-// instruction, initializing extra globals, or extending the product API.
-// Only the export section of this already emitted module is rewritten.
-function registersAtTrap(bytes) {
-  const read = (r) => {
-    let value = 0, shift = 0, b;
-    do { b = bytes[r.at++]; value |= (b & 127) << shift; shift += 7; } while (b & 128);
-    return value;
-  };
-  const encode = (x) => {
-    const b = [];
-    do { const n = x & 127; x >>>= 7; b.push(n | (x ? 128 : 0)); } while (x);
-    return b;
-  };
-  const r = { at: 8 };
-  while (r.at < bytes.length) {
-    const start = r.at, kind = bytes[r.at++], length = read(r), end = r.at + length;
-    if (kind !== 7) { r.at = end; continue; }
-    const count = read(r);
-    const exports = [...encode(count + 2), ...bytes.subarray(r.at, end)];
-    for (const [name, index] of [["rsp", 4], ["before", 12]]) {
-      exports.push(name.length, ...Buffer.from(name), 3, index);
-    }
-    return Buffer.concat([bytes.subarray(0, start), Uint8Array.of(7, ...encode(exports.length)),
-      Uint8Array.from(exports), bytes.subarray(end)]);
-  }
-  throw new Error("missing guest export section");
-}
-
 test("faulting stack operations do not consume RSP or call an output transport", async () => {
   for (const body of [
     "mov $1,%esp; mov %rsp,%r12; ret",
@@ -131,7 +103,7 @@ test("faulting stack operations do not consume RSP or call an output transport",
     let calls = 0;
     const write = () => { ++calls; return 0; };
     await assert.rejects(run(bytes, write), WebAssembly.RuntimeError);
-    const { instance: { exports: api } } = await WebAssembly.instantiate(registersAtTrap(bytes), { io: { write } });
+    const { instance: { exports: api } } = await WebAssembly.instantiate(observeGlobals(bytes, [["rsp", 4], ["before", 12]]), { io: { write } });
     new DataView(api.memory.buffer).setUint32(api.lengths.value, 0, true);
     new Uint8Array(api.memory.buffer)[api.strings(1)] = 0;
     assert.throws(() => api.run(1, 0, 1), WebAssembly.RuntimeError);
