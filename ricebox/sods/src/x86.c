@@ -137,6 +137,12 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
                 x.mem.predicate = second & 15;
                 x.dst = ((m >> 3) & 7) | ((rex & 4) << 1);
                 x.src = rm_operand(&c, &x, rex, m);
+            } else if (second == 0xaf) {
+                unsigned m = take(&c, 1);
+                x.op = IMUL_REG;
+                x.bits = rex & 8 ? 64 : size16 ? 16 : 32;
+                x.dst = ((m >> 3) & 7) | ((rex & 4) << 1);
+                x.src = rm_operand(&c, &x, rex, m);
             } else if (second == 0xb0 || second == 0xb1) {
                 unsigned m = take(&c, 1);
                 if ((m >> 6) != 3) {
@@ -329,7 +335,7 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
         (cs && (fs || x.op != NOP)) ||
         (repeat && x.op != REP_STOS && x.op != XMM_COPY && x.op != XMM_LOW) ||
         (size16 && x.op != NOP && x.op != STOS && x.op != REP_STOS &&
-         x.op != ALU_NEG && x.op != ALU_NOT && x.op != IMUL_IMM &&
+         x.op != ALU_NEG && x.op != ALU_NOT && x.op != IMUL_IMM && x.op != IMUL_REG &&
          x.op != SHL_CONST && x.op != SHR_CONST && x.op != SAR_CONST && !xmm_op(x.op) &&
          x.op != MOV_REG && x.op != MOV_IMM && x.op != XCHG_REG && x.op != CMPXCHG_MEM &&
          x.op != MOVSX8 && x.op != MOVSX16 && x.op != CMOV &&

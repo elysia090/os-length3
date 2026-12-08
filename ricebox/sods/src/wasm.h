@@ -164,6 +164,7 @@ void wasm_brk(Writer *, const Elf *, unsigned heap);
 void wasm_guard_map(Writer *, const Elf *, unsigned heap);
 void wasm_condition(Writer *, unsigned cc);
 void wasm_integer(Writer *, const Elf *, const Insn *, uint64_t next_pc);
+int wasm_multiply(Writer *, const Elf *, const Insn *, uint64_t next_pc);
 void wasm_effective_address(Writer *, const Insn *, uint64_t next_pc);
 int wasm_operand_offset(Writer *, const Elf *, const Insn *, uint64_t next_pc,
                    unsigned access_bytes, unsigned permission);

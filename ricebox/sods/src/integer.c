@@ -275,47 +275,6 @@ static void shift_constant(Writer *w, const Elf *e, const Insn *x, uint64_t next
     op_index(w, SET, 16);
 }
 
-/* IMUL r, r/m, immediate. Only CF and OF have defined arithmetic results.
-   For a *constant* c, all signed a whose product fits form one interval.
-   Calculate the interval while translating; the guest needs neither wide
-   multiplication nor division. Local 0 is the sign-extended source. */
-static void multiply_immediate(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
-    enum { MUL = 0x7e, GT_U = 0x56, CF_OF = 0x801 };
-    const int64_t c = x->mem.imm, high = INT64_MAX >> (64 - x->bits), low = -high - 1;
-    if (x->src == MEM_OPERAND) {
-        if (!wasm_operand_offset(w, e, x, next_pc, x->bits / 8, 4))
-            return;
-        /* Complete the signed read even for a zero multiplier. */
-        byte(w, x->bits == 16 ? 0x32 : x->bits == 32 ? 0x34 : 0x29);
-        uleb(w, x->bits == 16 ? 1 : x->bits == 32 ? 2 : 3); uleb(w, 0);
-    } else {
-        op_index(w, GET, x->src);
-        if (x->bits < 64) byte(w, x->bits == 16 ? 0xc3 : 0xc4);
-    }
-    op_index(w, 0x22, 0); /* local.tee */
-    i64(w, (uint64_t)c); byte(w, MUL);
-    narrow(w, x->bits);
-    write_register(w, x->dst, x->bits);
-    op_index(w, GET, 16);
-    i64(w, ~(uint64_t)CF_OF); byte(w, I64_AND);
-    if (c != 0 && c != 1) {
-        op_index(w, LOCAL_GET, 0);
-        if (c == -1) {
-            i64(w, (uint64_t)low); byte(w, I64_EQ); /* Never evaluate MIN / -1. */
-        } else {
-            /* C rounds toward zero: the negative quotient is ceil, the
-               positive quotient is floor. Unsigned subtraction makes a
-               single comparison correct on both sides of the interval. */
-            int64_t first = c > 0 ? low / c : high / c;
-            int64_t last = c > 0 ? high / c : low / c;
-            i64(w, (uint64_t)first); byte(w, I64_SUB);
-            i64(w, (uint64_t)last - (uint64_t)first); byte(w, GT_U);
-        }
-        byte(w, I64_FROM_BOOL); i64(w, CF_OF); byte(w, MUL); byte(w, I64_OR);
-    }
-    op_index(w, SET, 16);
-}
-
 void wasm_integer(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
     switch (x->op) {
     case MOV_IMM:
@@ -331,8 +290,11 @@ void wasm_integer(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
     case SHL_CONST: case SHR_CONST: case SAR_CONST:
         shift_constant(w, e, x, next_pc);
         break;
-    case IMUL_IMM:
-        multiply_immediate(w, e, x, next_pc);
+    case IMUL_IMM: case IMUL_REG:
+        if (wasm_multiply(w, e, x, next_pc)) {
+            narrow(w, x->bits);
+            write_register(w, x->dst, x->bits);
+        }
         break;
     case LEA:
         wasm_effective_address(w, x, next_pc);

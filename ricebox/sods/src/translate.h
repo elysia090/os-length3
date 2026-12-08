@@ -90,7 +90,7 @@ enum Operation {
     ALU_DEC,
     ALU_NEG,
     ALU_NOT,
-    IMUL_IMM,
+    IMUL_IMM, IMUL_REG,
     SHL_CONST, SHR_CONST, SAR_CONST,
     JMP,
     JMP_REG,
