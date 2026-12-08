@@ -363,7 +363,7 @@ pub fn copy_root(from: &Path, to: &Path) -> io::Result<()> {
     std::thread::scope(|scope| {
         let mut active = Vec::new();
         for _ in 1..workers {
-            active.push(std::thread::Builder::new().spawn_scoped(scope, &copy)?);
+            active.push(std::thread::Builder::new().spawn_scoped(scope, copy)?);
         }
         copy()?;
         for worker in active {
