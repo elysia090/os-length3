@@ -130,7 +130,14 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
             unsigned second = take(&c, 1);
             if (second == 5)
                 x.op = SYSCALL;
-            else if (second == 0xb0 || second == 0xb1) {
+            else if ((second & 0xf0) == 0x40) {
+                unsigned m = take(&c, 1);
+                x.op = CMOV;
+                x.bits = rex & 8 ? 64 : size16 ? 16 : 32;
+                x.mem.predicate = second & 15;
+                x.dst = ((m >> 3) & 7) | ((rex & 4) << 1);
+                x.src = rm_operand(&c, &x, rex, m);
+            } else if (second == 0xb0 || second == 0xb1) {
                 unsigned m = take(&c, 1);
                 if ((m >> 6) != 3) {
                     unsigned source = ((m >> 3) & 7) | ((rex & 4) << 1);
@@ -324,7 +331,7 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
          x.op != ALU_NEG && x.op != ALU_NOT && x.op != IMUL_IMM &&
          x.op != SHL_CONST && x.op != SHR_CONST && x.op != SAR_CONST && !xmm_op(x.op) &&
          x.op != MOV_REG && x.op != MOV_IMM && x.op != XCHG_REG && x.op != CMPXCHG_MEM &&
-         x.op != MOVSX8 && x.op != MOVSX16 &&
+         x.op != MOVSX8 && x.op != MOVSX16 && x.op != CMOV &&
          x.op != LOAD && x.op != STORE && x.op != STORE_IMM))
         return (Insn){0};
     x.nbytes = c.pos;

@@ -59,6 +59,7 @@ enum Operation {
     ILLEGAL,
     MOV_IMM,
     MOV_REG,
+    CMOV,
     XCHG_REG,
     CMPXCHG_MEM,
     MOVSXD, MOVSX8, MOVSX16,
@@ -104,7 +105,10 @@ typedef struct {
     uint8_t src, bits, base, index, address_mode;
     union {
         uint64_t value;                  /* Register immediate or branch target. */
-        struct { int32_t disp, imm; } mem; /* Address displacement and/or signed immediate. */
+        struct {
+            int32_t disp;
+            union { int32_t imm; uint32_t predicate; }; /* CMOV has no immediate. */
+        } mem;
     };
 } Insn;
 _Static_assert(sizeof(Insn) == 16, "effective addresses must not enlarge the instruction graph");

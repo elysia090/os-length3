@@ -38,6 +38,12 @@ uint16_t register_target(const Node *nodes, unsigned site, uint64_t *address, ui
             }
             break;
         }
+        case CMOV:
+            if (x->dst == reg) {
+                if (x->dst != x->src) return 0; /* Either whole or partial runtime result. */
+                low32 |= x->bits == 32;         /* Both arms are the same register lane. */
+            }
+            break;
         case MOV_REG:
             if (register_number(x->dst) == reg) {
                 if (x->bits < 32) return 0; /* Only some bits changed, not a whole-value alias. */

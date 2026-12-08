@@ -367,6 +367,26 @@ void wasm_integer(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
         read_register(w, x->src, x->bits);
         write_register(w, x->dst, x->bits);
         break;
+    case CMOV:
+        /* The memory source must be readable even when the condition is false.
+           Select the low lane, then apply the ordinary destination-width rule. */
+        if (x->src == x->dst) {
+            if (x->bits == 32) {
+                read_register(w, x->dst, 32);
+                write_register(w, x->dst, 32);
+            }
+        } else {
+            if (x->src == MEM_OPERAND) {
+                if (!wasm_operand_offset(w, e, x, next_pc, x->bits / 8, 4)) break;
+                scalar_access(w, x->bits, 0);
+            } else
+                read_register(w, x->src, x->bits);
+            read_register(w, x->dst, x->bits);
+            wasm_condition(w, x->mem.predicate);
+            byte(w, 0x1b); /* select */
+            write_register(w, x->dst, x->bits);
+        }
+        break;
     case MOVSX8: case MOVSX16: {
         unsigned bytes = x->op == MOVSX8 ? 1 : 2;
         if (x->src == MEM_OPERAND) {
