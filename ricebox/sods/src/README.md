@@ -75,6 +75,21 @@ definition, the actual register must match the candidate. A load, unknown
 computed value or different runtime destination is not silently redirected.
 These limits are not general indirect control flow.
 
+Near indirect CALL (FF /2) reads a 64-bit register or memory target. For
+an already translated block entry, dispatch is entirely in the generated
+Wasm. The model follows the tested Intel x86-64 machine: read the operand,
+write the eight-byte return slot, check target canonicality, commit RSP,
+then fetch. An unreadable operand leaves the slot untouched. A noncanonical
+target leaves the return word written but RSP unchanged; a failed fetch
+leaves RSP decremented. These are observations on an Intel i7-10510U,
+not a claim about every CPU. A return-slot store must fit one writable
+guest mapping: an incomplete slot writes nothing, and two adjacent
+writable PT_LOADs are not combined, unlike native Linux.
+If a mapped executable
+address lacks a translated entry, the public `run` currently reports a
+`RangeError` with its full `guestPC`, not a successful exit or an x86 fault.
+Compiling and resuming that new entry is still pending.
+
 ## Process services and limits
 
 - `write` to fd 1 or 2 accepts a single readable guest mapping (including the

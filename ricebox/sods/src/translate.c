@@ -86,6 +86,8 @@ static uint32_t translate_image(uint32_t n, uint64_t bias, int explicit_bias) {
             features |= NEEDS_REPEAT;
         if (x.op == SYSCALL)
             features |= NEEDS_SYSCALL;
+        if (x.op == CALL_INDIRECT)
+            features |= NEEDS_INDIRECT_CALL;
         if (xmm_op(x.op))
             features |= xmm_registers(&x) << XMM_MASK_SHIFT;
         if (x.op == JMP_REG) {
@@ -111,11 +113,12 @@ static uint32_t translate_image(uint32_t n, uint64_t bias, int explicit_bias) {
                 return 0;
             if (b->next != FAULT_EDGE) {
                 Node *next = &nodes[b->next];
-                if (x.op != JCC && x.op != CALL && x.op != SYSCALL)
+                int call = x.op == CALL || x.op == CALL_INDIRECT;
+                if (x.op != JCC && !call && x.op != SYSCALL)
                     next->predecessor = next->predecessor ? UINT16_MAX : (uint16_t)(i + 1);
                 if (x.op == JCC || b->next < known)
                     next->leader |= BLOCK_START;
-                if (x.op == CALL && !(next->leader & AFTER_CALL)) {
+                if (call && !(next->leader & AFTER_CALL)) {
                     next->leader |= BLOCK_START | AFTER_CALL;
                     next->right = returns;
                     returns = (uint16_t)(b->next + 1);
@@ -125,11 +128,21 @@ static uint32_t translate_image(uint32_t n, uint64_t bias, int explicit_bias) {
         }
     }
     functions = 0;
+    /* Images with dynamic CALL expose already emitted block entries as
+       potential targets. No speculation over other bytes or pointer data. */
+    int indirect = !!(features & NEEDS_INDIRECT_CALL);
+    if (indirect) { returns = 0; continuations = 0; }
     for (unsigned i = 0; i < count; ++i)
-        if (nodes[i].leader)
+        if (nodes[i].leader) {
             nodes[i].function = FIRST_BLOCK + functions++;
+            if (indirect) {
+                nodes[i].right = returns;
+                returns = (uint16_t)(i + 1);
+                ++continuations;
+            }
+        }
     emitted = 0;
-    if (features & NEEDS_RETURN)
+    if (features & (NEEDS_RETURN | NEEDS_INDIRECT_CALL))
         returns = return_tree(nodes, returns, continuations, image.base);
     uint32_t bytes = wasm_module(binary, MAX_OUTPUT, &image, nodes, count, functions, &emitted,
                                  features, returns);

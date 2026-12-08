@@ -82,5 +82,11 @@ export async function run(programBytes, write, { argv = ["sods"], env = [], rand
     cursor += b.length + 1;
   }
   const random = new DataView(randomBytes.buffer, randomBytes.byteOffset, 16);
-  return api.run(argv.length, env.length, total, random.getBigUint64(0, true), random.getBigUint64(8, true));
+  const status = api.run(argv.length, env.length, total, random.getBigUint64(0, true), random.getBigUint64(8, true));
+  if (status === -2) {
+    const request = new RangeError("execution needs an untranslated guest entry");
+    request.guestPC = BigInt.asUintN(64, api.requestedPC.value);
+    throw request;
+  }
+  return status;
 }

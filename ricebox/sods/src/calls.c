@@ -1,7 +1,7 @@
 #include "wasm.h"
 
-/* Direct CALL continuations are known before Wasm emission. Sort just those
-   keys, without inspecting instruction bytes again. The admitted image spans
+/* The loader supplies only the callable block heads/continuations needed by
+   this image. Sort those keys without inspecting bytes again. The image spans
    at most 24 bits; each of three stable byte passes relinks each entry once. */
 _Static_assert(MAX_IMAGE <= (1u << 24), "return sorting covers the admitted address range");
 static uint16_t ordered(Node *nodes, uint16_t first, uint64_t base) {
@@ -78,7 +78,7 @@ static void stack_load(Writer *w) {
     uleb(w, 0);
 }
 
-void wasm_push(Writer *w, const Insn *x, uint64_t immediate) {
+static void write_push_slot(Writer *w, const Insn *x, uint64_t immediate) {
     stack_address(w, 1);
     if (x->op == PUSH_REG)
         op_index(w, GET, x->dst); /* PUSH RSP stores its pre-decrement value. */
@@ -87,8 +87,16 @@ void wasm_push(Writer *w, const Insn *x, uint64_t immediate) {
     byte(w, 0x37); /* i64.store */
     uleb(w, 3);
     uleb(w, 0);
+}
+
+static void commit_push(Writer *w) {
     op_index(w, LOCAL_GET, 0);
     op_index(w, SET, 4);
+}
+
+void wasm_push(Writer *w, const Insn *x, uint64_t immediate) {
+    write_push_slot(w, x, immediate);
+    commit_push(w);
 }
 
 void wasm_pop(Writer *w, unsigned dst) {
@@ -108,41 +116,79 @@ void wasm_ret(Writer *w, unsigned pop_bytes, unsigned return_to) {
     tail(w, return_to);
 }
 
-/* The guest-supplied address is the only authority for RET. Each match is
-   exact across 64 bits, including when guest code rewrites a saved return.
-   Unsupported targets reject before consuming that stack entry. */
-static void return_lookup(Writer *w, const Node *nodes, uint16_t id) {
-    if (!id) {
-        byte(w, 0x00);
-        return;
-    }
-    const Node *n = &nodes[id - 1];
-    if (n->left && n->right) {
-        op_index(w, LOCAL_GET, 0);
-        i64(w, n->pc);
-        byte(w, I64_LTU);
-        begin_if(w);
-        return_lookup(w, nodes, n->left);
-        byte(w, END);
-    }
+/* Model the separately observable target read, return-slot store, RSP commit,
+   and target fetch. On the tested Intel system a noncanonical target leaves the
+   return word in memory with the original RSP. RSP-relative operands use old RSP. */
+void wasm_indirect_call(Writer *w, const Elf *e, const Insn *x, uint64_t next, unsigned target_fn) {
+    if (x->src == MEM_OPERAND) {
+        if (!wasm_operand_offset(w, e, x, next, 8, 4)) return;
+        wasm_scalar_mem(w, 3, 0);
+    } else op_index(w, GET, x->src);
+    op_index(w, LOCAL_SET, 1);
+    write_push_slot(w, x, next); /* May fault before target validation; leaves candidate RSP in local 0. */
+    op_index(w, LOCAL_GET, 1);
+    i64(w, UINT64_C(1) << 47); byte(w, I64_ADD);
+    i64(w, UINT64_C(1) << 48); byte(w, I64_GEU);
+    begin_if(w); byte(w, 0); byte(w, END);
+    commit_push(w);
+    op_index(w, LOCAL_GET, 1);
+    i32(w, 0); /* CALL has already pushed; RET passes a positive pop count. */
+    tail(w, target_fn);
+}
+
+static void match_entry(Writer *w, const Node *n) {
     op_index(w, LOCAL_GET, 0);
     i64(w, n->pc);
     byte(w, I64_EQ);
     begin_if(w);
-    op_index(w, GET, 4);
-    op_index(w, LOCAL_GET, 1);
-    byte(w, I64_FROM_BOOL); /* extend the unsigned pop size */
-    byte(w, I64_ADD);
-    op_index(w, SET, 4);
+    if (n->leader & AFTER_CALL) {
+        op_index(w, GET, 4);
+        op_index(w, LOCAL_GET, 1);
+        byte(w, I64_FROM_BOOL);
+        byte(w, I64_ADD);
+        op_index(w, SET, 4);
+    } else {
+        op_index(w, LOCAL_GET, 1);
+        begin_if(w); byte(w, 0); byte(w, END); /* RET outside its known continuation profile. */
+    }
     tail(w, n->function);
     byte(w, END);
-    return_lookup(w, nodes, n->right ? n->right : n->left);
 }
 
-void wasm_returns_body(Writer *w, const Node *nodes, uint16_t returns) {
+/* Fall through on a miss. Each lookup follows exactly one arm at every
+   level; no per-leaf memory check or per-instruction dispatch is emitted. */
+static void lookup(Writer *w, const Node *nodes, uint16_t id) {
+    if (!id) return;
+    const Node *n = &nodes[id - 1];
+    if (n->left && n->right) {
+        op_index(w, LOCAL_GET, 0); i64(w, n->pc); byte(w, I64_LTU);
+        begin_if(w);
+        lookup(w, nodes, n->left);
+        byte(w, 0x05); /* else */
+        match_entry(w, n);
+        lookup(w, nodes, n->right);
+        byte(w, END);
+    } else {
+        match_entry(w, n);
+        lookup(w, nodes, n->right ? n->right : n->left);
+    }
+}
+
+void wasm_returns_body(Writer *w, const Node *nodes, uint16_t returns, int indirect, unsigned cold_pc) {
     uint32_t body = begin(w);
     uleb(w, 0);
-    return_lookup(w, nodes, returns);
+    lookup(w, nodes, returns);
+    if (indirect) {
+        op_index(w, LOCAL_GET, 1);
+        begin_if(w); byte(w, 0); byte(w, END); /* Unknown RET, do not pop. */
+        op_index(w, LOCAL_GET, 0); i64(w, 1); i32(w, 1); /* Fetch permission, not read permission. */
+        op_index(w, 0x10, ADDRESS);
+        i32(w, UINT32_MAX); byte(w, 0x46);
+        begin_if(w); byte(w, 0); byte(w, END); /* Target fetch genuinely faults after CALL. */
+        op_index(w, LOCAL_GET, 0); op_index(w, SET, cold_pc);
+        i32(w, UINT32_MAX - 1); byte(w, RETURN); /* Mapped but not translated, NOT a guest fault. */
+    }
+    byte(w, 0);
     byte(w, END);
     close_size(w, body);
 }

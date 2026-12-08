@@ -51,6 +51,9 @@ static void block(Writer *w, const Elf *e, Node *v, unsigned i, uint32_t *emitte
             wasm_push(w, x, b->pc + x->nbytes);
             successor(w, v, b->target);
             goto done;
+        case CALL_INDIRECT:
+            wasm_indirect_call(w, e, x, b->pc + x->nbytes, return_to);
+            goto done;
         case RET:
             wasm_ret(w, (unsigned)x->value, return_to);
             goto done;
@@ -95,7 +98,8 @@ done:
 
 uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint32_t n,
                      uint32_t functions, uint32_t *emitted, unsigned features, uint16_t returns) {
-    unsigned has_ret = !!(features & NEEDS_RETURN), has_repeat = !!(features & NEEDS_REPEAT);
+    unsigned indirect = !!(features & NEEDS_INDIRECT_CALL);
+    unsigned has_ret = !!(features & (NEEDS_RETURN | NEEDS_INDIRECT_CALL)), has_repeat = !!(features & NEEDS_REPEAT);
     unsigned has_syscall = !!(features & NEEDS_SYSCALL);
     unsigned xmm_mask = features >> XMM_MASK_SHIFT;
     unsigned xmm_lanes = 2u * (unsigned)__builtin_popcount(xmm_mask);
@@ -162,7 +166,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     for (unsigned j = 0; j < functions; ++j)
         uleb(w, 1);
     if (has_ret)
-        uleb(w, 4); /* (return PC, stack bytes consumed) -> process status */
+        uleb(w, 4); /* (target PC, positive RET pop size or zero for CALL) -> outcome */
     if (has_repeat) {
         uleb(w, 4 + has_ret); /* STORE_SPAN(guest address, width, backwards) -> packed span */
         uleb(w, 5 + has_ret); /* REP_STOS(log2 width) -> void */
@@ -176,7 +180,8 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     close_size(w, s);
     s = section(w, 6);
     unsigned clear_tid_global = GLOBAL_COUNT + xmm_lanes;
-    uleb(w, clear_tid_global + has_syscall);
+    unsigned cold_pc = clear_tid_global + has_syscall;
+    uleb(w, cold_pc + indirect);
     for (unsigned j = 0; j < 17; ++j) {
         byte(w, W_I64);
         byte(w, 1);
@@ -197,9 +202,12 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     if (has_syscall) {
         byte(w, W_I64); byte(w, 1); i64(w, 0); byte(w, END); /* This task's clear_child_tid. */
     }
+    if (indirect) {
+        byte(w, W_I64); byte(w, 1); i64(w, 0); byte(w, END); /* Mapped guest PC awaiting translation. */
+    }
     close_size(w, s);
     s = section(w, 7);
-    uleb(w, 6);
+    uleb(w, 6 + indirect);
     name(w, "memory");
     byte(w, 2);
     uleb(w, 0);
@@ -218,6 +226,9 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     name(w, "maxBytes");
     byte(w, 3);
     uleb(w, INPUT_BYTES);
+    if (indirect) {
+        name(w, "requestedPC"); byte(w, 3); uleb(w, cold_pc);
+    }
     close_size(w, s);
     s = section(w, 10);
     uleb(w, functions + 3 + has_ret + 2 * has_repeat + has_syscall);
@@ -228,7 +239,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
         if (nodes[j].leader)
             block(w, e, nodes, j, emitted, return_to, span + 1, service, xmm_mask);
     if (has_ret)
-        wasm_returns_body(w, nodes, returns);
+        wasm_returns_body(w, nodes, returns, indirect, cold_pc);
     if (has_repeat) {
         wasm_store_span_body(w, e);
         wasm_repeat_body(w, span);
