@@ -93,3 +93,10 @@ void wasm_close(Writer *w,const Elf *e) {
     i32(w,0); bitmap(w,e); bit(w,SOURCE); i64(w,UINT64_MAX); byte(w,I64_XOR);
     byte(w,I64_AND); wasm_mem(w,STORE64,3,fd_offset(e)); wasm_syscall_result(w,0);
 }
+
+void wasm_pipe_ioctl(Writer *w,const Elf *e) {
+    lookup(w,e); /* An absent descriptor is EBADF, before considering command or pointer. */
+    arg32(w,6); i32(w,0x5413); byte(w,EQ); /* TIOCGWINSZ on a nonterminal stream. */
+    begin_if(w); wasm_syscall_result(w,-25); byte(w,END);
+    byte(w,0); /* Other commands may be meaningful even for a pipe. */
+}

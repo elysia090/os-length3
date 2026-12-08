@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {spawnSync} from "node:child_process";
+import {pipes} from "./native-pipes.mjs";
 import test from "node:test";
 import {assemble,guest,halt,translate} from "./native-oracle.mjs";
 import {run} from "../src/index.mjs";
@@ -8,21 +8,6 @@ const good="mov $37,%edi; "+halt;
 const mov=(v,r)=>`movabs $0x${BigInt.asUintN(64,BigInt(v)).toString(16)},%${r}`;
 const sys=(nr,fd,arg=0,val=0)=>`${mov(fd,"rdi")}; ${mov(arg,"rsi")}; ${mov(val,"rdx")}; ${mov(nr,"rax")}; syscall`;
 const write=(fd,label,n)=>`${mov(fd,"rdi")}; lea ${label}(%rip),%rsi; mov $${n},%edx; mov $1,%eax; syscall`;
-const python=`import sys,subprocess,resource
-resource.setrlimit(resource.RLIMIT_NOFILE,(64,64))
-p=subprocess.run([sys.argv[1]],input=b'',stdout=subprocess.PIPE,stderr=subprocess.PIPE)
-sys.stdout.buffer.write(p.stdout);sys.stderr.buffer.write(p.stderr);sys.exit(p.returncode)`;
-function native(f) {
-  const n=spawnSync("python3",["-c",python,f.file],{timeout:2000});assert.ifError(n.error);assert.equal(n.signal,null);return n;
-}
-async function pipes(f) {
-  const n=native(f),out=[[],[]],calls=[];assert.equal(n.status,37);
-  assert.equal(await run(translate(f.elf),(channel,data)=>{
-    assert.ok(channel===1||channel===2);const v=Buffer.from(data);out[channel-1].push(v);calls.push([channel,v]);return v.length;
-  }),37);
-  assert.deepEqual(Buffer.concat(out[0]),n.stdout);assert.deepEqual(Buffer.concat(out[1]),n.stderr);
-  return {out:[n.stdout,n.stderr],calls};
-}
 
 test("one descriptor table handles access modes, FD flags, dup2 overwrite/no-op, saved stdout and close",async()=>{
   const cmds=[],expected=[];const save=(code,v)=>{cmds.push(code+"; mov %rax,log+"+8*expected.length+"(%rip)");expected.push(BigInt(v));};

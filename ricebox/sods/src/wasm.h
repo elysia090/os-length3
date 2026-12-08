@@ -170,6 +170,7 @@ void wasm_fd_output(Writer *, const Elf *); /* On success local 1 names the stab
 void wasm_fcntl(Writer *, const Elf *);
 void wasm_dup2(Writer *, const Elf *);
 void wasm_close(Writer *, const Elf *);
+void wasm_pipe_ioctl(Writer *, const Elf *);
 void wasm_user_record_out(Writer *, unsigned pointer, uint32_t private_offset, unsigned bytes);
 void wasm_user_short_out(Writer *, unsigned pointer, uint16_t value);
 void wasm_user_word(Writer *, unsigned pointer, unsigned word_local, int to_guest);

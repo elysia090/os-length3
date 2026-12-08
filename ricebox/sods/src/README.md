@@ -170,7 +170,10 @@ This contract covers immutable executable mappings, not self-modifying code.
   `F_GETFD/SETFD`, `F_DUPFD[_CLOEXEC]`, `dup2` and `close`. Allocation uses
   one free-bitmap selection, without a slot scan. Replacing a slot does not
   change its saved aliases. No input transport, file opens, exec, `F_SETFL`,
-  or other fcntl operations are simulated.
+  or other fcntl operations are simulated. These streams are not terminals:
+  `ioctl(TIOCGWINSZ)` returns `-ENOTTY` on an open descriptor without touching
+  its output pointer; closed descriptors return `-EBADF`. Other controls are
+  unsupported, not a blanket `-ENOTTY`.
 - `write` accepts a single readable guest mapping (including the stack).
   The callback receives the bound output channel (1 or 2), not the guest's
   temporary descriptor. It borrows bytes synchronously; copy them to retain them.
