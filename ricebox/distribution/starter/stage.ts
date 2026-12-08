@@ -6,6 +6,7 @@ import {basename, dirname, join, resolve} from 'node:path';
 import {browserModules} from '../deployment/assets.ts';
 import {guestLinkPath, visitDistributionAssets} from '../deployment/local.ts';
 import type {Index} from '../format/manifest.ts';
+import type {OwnedFile} from '../format/standalone-manifest.ts';
 import {buildPublishedNamespace, launchPublished} from '../deployment/indexed.ts';
 import type {authoredPlan} from './plan.ts';
 
@@ -56,7 +57,7 @@ function executable(index: Index, entry: string): string {
 }
 
 export async function stagePlan(plan: StagePlan, destination: string | AbortSignal,
-  local?: {ready: (url: string) => Promise<void>}): Promise<void> {
+  local?: {ready: (url: string) => Promise<void>; bulkPins?: ReadonlyMap<string, OwnedFile>}): Promise<void> {
   const root = plan.guest.directory;
   const target: {directory: string; out: string} | {directory: string; signal: AbortSignal} = typeof destination === 'string'
     ? outputLocation(resolve(destination)) : {directory: tmpdir(), signal: destination};
@@ -84,7 +85,7 @@ export async function stagePlan(plan: StagePlan, destination: string | AbortSign
       writeFileSync(path, bytes, {flag: 'wx'});
       files.set(name, bytes.length);
     };
-    const {about, descriptor, index, maker} = visitDistributionAssets(root, {}, (path, bytes) => {
+    const {about, descriptor, index, maker} = visitDistributionAssets(root, {bulkPins: local?.bulkPins}, (path, bytes) => {
       for (const [name, expected] of pins) if (path === `ricebox/${name}`) checkPin(name, bytes, expected);
       store(path, bytes);
     });

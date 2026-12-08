@@ -4,7 +4,7 @@ import {lstatSync, readFileSync, realpathSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {sha256} from '../host/node/hash.ts';
-import {readPayload} from '../format/standalone-manifest.ts';
+import {readPayload, type OwnedFile} from '../format/standalone-manifest.ts';
 import {authoredPlan} from './plan.ts';
 import {stagePlan} from './stage.ts';
 
@@ -58,8 +58,14 @@ async function main(args: string[]): Promise<void> {
   if (plan.guest.webrootSha256 !== locked.webrootSha256 || plan.guest.mukSha256 !== locked.mukSha256) {
     throw new Error('ricebox.json does not match the bundled guest pins. An installed bundle never acquires another guest.');
   }
+  const bulkPins = new Map<string, OwnedFile>();
   for (const asset of manifest.files) {
     const file = protectedFile(asset.file);
+    if (/^guest\/(?:packs\/[0-9a-f]{64}\.pack|blobs\/[0-9a-f]{64}\.bin)$/.test(asset.file)) {
+      // The visitor verifies and stages the same byte snapshot.
+      bulkPins.set(asset.file.slice('guest/'.length), asset);
+      continue;
+    }
     if (lstatSync(file).size !== asset.size || sha256(readFileSync(file)) !== asset.sha256) {
       throw new Error('Corrupt packaged asset: ' + asset.file);
     }
@@ -72,7 +78,7 @@ async function main(args: string[]): Promise<void> {
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
   try {
-    await stagePlan({...plan, guest: locked, bundled: true}, controller.signal, {ready: open});
+    await stagePlan({...plan, guest: locked, bundled: true}, controller.signal, {ready: open, bulkPins});
   } finally {
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);

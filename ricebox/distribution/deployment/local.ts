@@ -5,6 +5,7 @@ import {openSync,readFileSync,readSync,closeSync,statSync,lstatSync} from 'node:
 import {join,posix,resolve} from 'node:path';
 import {gunzipSync,zstdDecompressSync} from 'node:zlib';
 import {checkPacks,checkedRange} from '../format/pack.ts';
+import type {OwnedFile} from '../format/standalone-manifest.ts';
 import {blobAsset,releaseIndexAsset,readReleaseIndex,type About,type Index,type Blob} from '../format/manifest.ts';
 import {aotFraming, orderedAotFrames} from '../format/aot-frames.ts';
 import {webExecutableSources} from '../format/executable-source.ts';
@@ -68,14 +69,27 @@ export function openDistribution(dir: string) {
 
 
 /** Deliver exact buffers as they are checked. The caller must not publish until the whole release passes. */
-export function visitDistributionAssets(directory: string, {base = 'ricebox', maxAssetBytes = Infinity}:
-  {base?: string; maxAssetBytes?: number}, take: (path: string, bytes: Buffer) => void) {
+export function visitDistributionAssets(directory: string, {base = 'ricebox', maxAssetBytes = Infinity, bulkPins}:
+  {base?: string; maxAssetBytes?: number; bulkPins?: ReadonlyMap<string, OwnedFile>}, take: (path: string, bytes: Buffer) => void) {
   if (!/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/.test(base)) throw new Error('ricebox: base must be a relative asset directory');
   if (!(maxAssetBytes > 0)) throw new Error('ricebox: maxAssetBytes must be positive');
   const root = resolve(directory);
+  const consumed = new Set<string>();
   const read = (name: string, digest?: string, size?: number) => {
     if (!/^(?:webroot\.json|muk\.json|index-[0-9a-f]{64}\.json|packs\/[0-9a-f]{64}\.pack|blobs\/[0-9a-f]{64}\.bin)$/.test(name)) {
       throw new Error(`ricebox: invalid distribution asset ${name}`);
+    }
+    const bulk = name.startsWith('packs/') || name.startsWith('blobs/');
+    if (bulk && bulkPins) {
+      const pin = bulkPins.get(name);
+      if (!pin || (size !== undefined && size !== pin.size) || (digest !== undefined && digest !== pin.sha256)) {
+        throw new Error(`ricebox: inconsistent packaged bulk inventory for ${name}`);
+      }
+      // When both authorities specify the same digest, one check of these
+      // exact bytes satisfies both. A pack's range checks still follow.
+      size = pin.size;
+      digest = pin.sha256;
+      consumed.add(name);
     }
     const parts = name.split('/');
     for (let i = 1; i <= parts.length; i++) {
@@ -157,5 +171,8 @@ export function visitDistributionAssets(directory: string, {base = 'ricebox', ma
     throw new Error('ricebox: the box maker disagrees with the deployed Wasm index');
   }
   blob(maker);
+  if (bulkPins && consumed.size !== bulkPins.size) {
+    throw new Error('ricebox: packaged bulk inventory contains an unused asset');
+  }
   return {about, descriptor, index, maker};
 }

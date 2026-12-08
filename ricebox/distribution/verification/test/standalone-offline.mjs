@@ -120,7 +120,41 @@ try {
   assert.equal(corrupt.status, 1);
   assert.match(corrupt.stderr, /Corrupt packaged asset: guest\/webroot.json/);
   assert.equal(existsSync(opened), false);
+  renameSync(target + '.good', target);
+  const manifestFile = join(bundle, 'payload/manifest.json');
+  const index = JSON.parse(readFileSync(join(bundle, 'payload/guest', `index-${manifest.guest.indexSha256}.json`), 'utf8'));
+  const lastPack = 'guest/packs/' + index.packs.at(-1).name;
+  const late = join(bundle, 'payload', lastPack);
+  const original = readFileSync(late);
+  const changed = Buffer.from(original);
+  changed[changed.length - 1] ^= 1;
+  writeFileSync(late, changed);
+  const packFailure = run(config);
+  assert.equal(packFailure.status, 1, packFailure.stderr);
+  assert.match(packFailure.stderr, /wrong digest for packs\//);
+  assert.equal(existsSync(opened), false);
+  writeFileSync(late, original);
+
+  const blob = manifest.files.find(item => item.file.startsWith('guest/blobs/'));
+  assert.ok(blob);
+  const blobPath = join(bundle, 'payload', blob.file);
+  const storedBlob = readFileSync(blobPath);
+  const alteredBlob = Buffer.from(storedBlob);
+  alteredBlob[alteredBlob.length - 1] ^= 1;
+  writeFileSync(blobPath, alteredBlob);
+  const blobFailure = run(config);
+  assert.equal(blobFailure.status, 1, blobFailure.stderr);
+  assert.match(blobFailure.stderr, /wrong digest for blobs\//);
+  assert.equal(existsSync(opened), false);
+  writeFileSync(blobPath, storedBlob);
+  const inventory = {...manifest, files: manifest.files.filter(item => item.file !== lastPack)};
+  assert.equal(inventory.files.length, manifest.files.length - 1);
+  writeFileSync(manifestFile, JSON.stringify(inventory));
+  const inventoryFailure = run(config);
+  assert.equal(inventoryFailure.status, 1, inventoryFailure.stderr);
+  assert.match(inventoryFailure.stderr, /inconsistent packaged bulk inventory/);
+  assert.equal(existsSync(opened), false);
   assert.deepEqual(networkInterfaces().lo.map(addr => addr.address).sort(), ['127.0.0.1', '::1']);
   console.log(JSON.stringify({...report, payload: manifest.guest.indexSha256, missingAssetBlocked: true,
-    corruptAssetBlocked: true, wrongPinBlocked: true, externalRequests: 0, nodeOnConsumerPath: false}));
+    corruptAssetBlocked: true, corruptLastPackBlocked: true, corruptBlobBlocked: true, missingPackPinBlocked: true, wrongPinBlocked: true, externalRequests: 0, nodeOnConsumerPath: false}));
 } finally { rmSync(work, {recursive: true, force: true}); }
