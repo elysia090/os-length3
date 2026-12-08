@@ -46,6 +46,7 @@ full Linux ABI, a general x86 CPU, or a kernel boot witness.
 | Integer/data | 8/16/32/64-bit integer MOV between registers or memory, including opcode-embedded and ModRM immediates; 32/64-bit LEA, CWDE/CDQE and MOVSXD, MOVZX from byte/word, and alignment NOPs. |
 | Arithmetic/flags | ADD, OR, AND, SUB, XOR, CMP, TEST, INC and DEC have 32/64-bit memory forms. Byte CMP/TEST and 8/16/32/64-bit NEG/NOT support their respective register/memory forms, including AH..BH without REX. Byte/word writes preserve the rest of the GPR. NEG sets flags as zero minus the operand; NOT preserves flags. |
 | XMM data | Legacy MOVD/MOVQ to/from GPR or memory, MOVQ between XMM/m64, register PUNPCKLQDQ, and unaligned 16-byte MOVUPS/MOVUPD/MOVDQU transfers. No floating-point arithmetic, aligned moves, VEX/AVX or MMX. |
+| Signed multiply | Immediate IMUL (69/6B) multiplies a 16-, 32- or 64-bit register or memory source into a register. CF and OF report signed overflow; SF/ZF/AF/PF are undefined. Other multiply forms are not yet supported. |
 | Direct control | All 16 conditions with short/near branches. Direct CALL pushes the real return PC to guest memory. PUSH is a 64-bit register or signed immediate, POP a 64-bit register. RET and RET imm16 read the real guest stack; no shadow stack. |
 | String stores | STOS stores AL/AX/EAX/RAX. CLD/STD select direction; REP uses 64-bit RCX. The EDI/ECX address-size override is unsupported. |
 

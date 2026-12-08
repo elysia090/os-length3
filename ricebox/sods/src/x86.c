@@ -185,7 +185,14 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
     } else {
         unsigned m = take(&c, 1), mod = m >> 6, ext = (m >> 3) & 7;
         unsigned r = ext | ((rex & 4) << 1);
-        if (op == 0x63) {
+        if (op == 0x69 || op == 0x6b) {
+            x.op = IMUL_IMM;
+            x.bits = rex & 8 ? 64 : size16 ? 16 : 32;
+            x.dst = r;
+            x.src = rm_operand(&c, &x, rex, m);
+            unsigned width = op == 0x6b ? 1 : x.bits == 16 ? 2 : 4;
+            x.mem.imm = (int32_t)signed_field(take(&c, width), width);
+        } else if (op == 0x63) {
             x.op = MOVSXD;
             x.dst = r;
             x.src = rm_operand(&c, &x, rex, m);
@@ -266,7 +273,7 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
     if (!c.ok || x.op == ILLEGAL || (cs && (fs || x.op != NOP)) ||
         (repeat && x.op != REP_STOS && x.op != XMM_COPY && x.op != XMM_LOW) ||
         (size16 && x.op != NOP && x.op != STOS && x.op != REP_STOS &&
-         x.op != ALU_NEG && x.op != ALU_NOT && !xmm_op(x.op) &&
+         x.op != ALU_NEG && x.op != ALU_NOT && x.op != IMUL_IMM && !xmm_op(x.op) &&
          x.op != MOV_REG && x.op != MOV_IMM && x.op != LOAD && x.op != STORE && x.op != STORE_IMM))
         return (Insn){0};
     x.nbytes = c.pos;

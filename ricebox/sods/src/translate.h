@@ -76,6 +76,7 @@ enum Operation {
     ALU_DEC,
     ALU_NEG,
     ALU_NOT,
+    IMUL_IMM,
     JMP,
     JMP_REG,
     JCC,
