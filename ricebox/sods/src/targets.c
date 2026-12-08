@@ -53,8 +53,8 @@ uint16_t register_target(const Node *nodes, unsigned site, uint64_t *address, ui
                 return 0;
             break;
         case LOAD: case MOVSXD: case MOVZX: case ALU_XOR: case ALU_OR: case ALU_AND: case ALU_ADD:
-        case ALU_SUB: case ALU_INC: case ALU_DEC:
-            if (x->dst == reg)
+        case ALU_SUB: case ALU_INC: case ALU_DEC: case ALU_NEG: case ALU_NOT:
+            if (register_number(x->dst) == reg)
                 return 0; /* No inference from a load or an arithmetic result. */
             break;
         default:

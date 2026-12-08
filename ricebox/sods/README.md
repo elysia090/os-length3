@@ -37,7 +37,10 @@ or an immediate. Integer ADD, OR, AND, SUB, XOR, CMP, TEST, INC and DEC
 accept 32/64-bit memory operands. A modifying operand checks the entire span
 for read and write once; comparisons and tests only require a read. MOVZX
 zero-extends a byte or word to a 32/64-bit register; byte CMP and TEST read
-only their byte operands, including AH..BH when there is no REX prefix. Direct CALL pushes the
+only their byte operands, including AH..BH when there is no REX prefix. NEG
+and NOT support 8/16/32/64-bit registers and memory. A byte/word register
+write preserves all other bits. NEG sets arithmetic flags as zero minus its
+operand; NOT leaves flags unchanged. Direct CALL pushes the
 real return address on the guest stack; PUSH/POP of 64-bit registers and
 signed-immediate PUSH use the same memory. RET (including its optional
 unsigned 16-bit stack adjustment) reads the real stack word, not a shadow

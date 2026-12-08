@@ -78,13 +78,40 @@ static void scalar_access(Writer *w, unsigned bits, int store) {
 }
 
 static void read_register(Writer *w, unsigned reg, unsigned bits) {
+    op_index(w, GET, register_number(reg));
     if (reg >= HIGH8_OPERAND) {
-        op_index(w, GET, reg - HIGH8_OPERAND);
         i64(w, 8);
         byte(w, 0x88); /* i64.shr_u */
-    } else
-        op_index(w, GET, reg);
+    }
     narrow(w, bits);
+}
+
+/* The Wasm operand is already reduced to the instruction width. A byte
+   or word write preserves the rest of the GPR; a dword write clears it. */
+static void write_register(Writer *w, unsigned reg, unsigned bits) {
+    unsigned physical = register_number(reg);
+    if (bits < 32) {
+        uint64_t mask = bits == 8 ? 255 : 65535;
+        if (reg >= HIGH8_OPERAND) {
+            i64(w, 8);
+            byte(w, 0x86);
+            mask <<= 8;
+        }
+        op_index(w, GET, physical);
+        i64(w, ~mask);
+        byte(w, I64_AND);
+        byte(w, I64_OR);
+    }
+    op_index(w, SET, physical);
+}
+
+/* The whole memory destination was already checked once, before reading
+   it. No guest flag has changed while the result remained in local 2. */
+static void write_result(Writer *w, const Insn *x) {
+    if (x->dst == MEM_OPERAND) op_index(w, LOCAL_GET, 3);
+    op_index(w, LOCAL_GET, 2);
+    if (x->dst == MEM_OPERAND) scalar_access(w, x->bits, 1);
+    else write_register(w, x->dst, x->bits);
 }
 
 static void memory_operand(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
@@ -120,17 +147,31 @@ static void arithmetic(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc)
     } else {
         read_register(w, x->dst, x->bits);
     }
-    op_index(w, LOCAL_SET, 0);
-    if (x->src == IMM_OPERAND) {
-        i64(w, x->bits == 32 ? (uint32_t)x->mem.imm : (uint64_t)(int64_t)x->mem.imm);
-    } else if (x->src == MEM_OPERAND) {
-        if (!checked_offset(w, e, x, next_pc, x->bits / 8, 4))
-            return;
-        scalar_access(w, x->bits, 0);
-    } else {
-        read_register(w, x->src, x->bits);
+    if (x->op == ALU_NOT) {
+        /* No flags are computed or changed by NOT. */
+        i64(w, x->bits == 64 ? UINT64_MAX : (UINT64_C(1) << x->bits) - 1);
+        byte(w, I64_XOR);
+        op_index(w, LOCAL_SET, 2);
+        write_result(w, x);
+        return;
     }
-    op_index(w, LOCAL_SET, 1);
+    if (x->op == ALU_NEG) {
+        /* NEG is exactly 0 - old, including CF, AF and the signed minimum. */
+        op_index(w, LOCAL_SET, 1);
+        i64(w, 0);
+        op_index(w, LOCAL_SET, 0);
+    } else {
+        op_index(w, LOCAL_SET, 0);
+        if (x->src == IMM_OPERAND) {
+            i64(w, x->bits == 32 ? (uint32_t)x->mem.imm : (uint64_t)(int64_t)x->mem.imm);
+        } else if (x->src == MEM_OPERAND) {
+            if (!checked_offset(w, e, x, next_pc, x->bits / 8, 4))
+                return;
+            scalar_access(w, x->bits, 0);
+        } else
+            read_register(w, x->src, x->bits);
+        op_index(w, LOCAL_SET, 1);
+    }
     op_index(w, LOCAL_GET, 0);
     op_index(w, LOCAL_GET, 1);
     unsigned op = add ? I64_ADD : I64_SUB;
@@ -139,15 +180,7 @@ static void arithmetic(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc)
     byte(w, op);
     narrow(w, x->bits);
     op_index(w, LOCAL_SET, 2);
-    if (!compare) {
-        if (x->dst == MEM_OPERAND)
-            op_index(w, LOCAL_GET, 3);
-        op_index(w, LOCAL_GET, 2);
-        if (x->dst == MEM_OPERAND)
-            scalar_access(w, x->bits, 1);
-        else
-            op_index(w, SET, x->dst);
-    }
+    if (!compare) write_result(w, x);
 
     op_index(w, GET, 16);
     i64(w, ~(uint64_t)(keep_carry ? 0x8d4 : 0x8d5));

@@ -184,6 +184,11 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
             }
             x.dst = op & 2 ? r : rm;
             x.src = op & 2 ? rm : r;
+        } else if ((op == 0xf6 || op == 0xf7) && (ext == 2 || ext == 3)) {
+            x.op = ext == 2 ? ALU_NOT : ALU_NEG;
+            x.bits = op == 0xf6 ? 8 : rex & 8 ? 64 : size16 ? 16 : 32;
+            x.dst = rm_operand(&c, &x, rex, m);
+            if (x.bits == 8) x.dst = byte_operand(x.dst, rex);
         } else if ((op == 0x80 && ext == 7) || (op == 0xf6 && ext == 0)) {
             x.op = op == 0x80 ? ALU_CMP : ALU_TEST;
             x.bits = 8;
@@ -207,7 +212,8 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
         }
     }
     if (!c.ok || x.op == ILLEGAL || (cs && x.op != NOP) || (repeat && x.op != REP_STOS) ||
-        (size16 && x.op != NOP && x.op != STOS && x.op != REP_STOS))
+        (size16 && x.op != NOP && x.op != STOS && x.op != REP_STOS &&
+         x.op != ALU_NEG && x.op != ALU_NOT))
         return (Insn){0};
     x.nbytes = c.pos;
     return x;

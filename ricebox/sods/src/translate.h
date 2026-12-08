@@ -44,6 +44,9 @@ static inline uint32_t stack_top(const Elf *e) { return stack_offset(e) + STACK_
 enum { NO_REG = 16, NEXT_PC };
 enum { MEM_OPERAND = 16, IMM_OPERAND }; /* ALU operands 0..15 are general registers. */
 enum { HIGH8_OPERAND = 24 }; /* AH,CH,DH,BH name bits 15:8 of registers 0..3. */
+static inline unsigned register_number(unsigned operand) {
+    return operand >= HIGH8_OPERAND ? operand - HIGH8_OPERAND : operand;
+}
 
 enum Operation {
     ILLEGAL,
@@ -65,6 +68,8 @@ enum Operation {
     ALU_CMP,
     ALU_INC,
     ALU_DEC,
+    ALU_NEG,
+    ALU_NOT,
     JMP,
     JMP_REG,
     JCC,
