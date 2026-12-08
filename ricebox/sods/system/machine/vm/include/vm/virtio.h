@@ -28,7 +28,8 @@ int vm_virtio_open(vm_virtio *device,pl_u64 address,pl_u32 id,pl_u32 queues,pl_u
 machine_result vm_virtio_register(vm_virtio *device,pl_u32 offset,pl_u32 bytes,pl_u32 access,pl_u32 phase,pl_u64 *value);
 /* Read one split-ring chain; no queue advance or guest payload effect.
  * Indirect/event-index/packed rings are not advertised. Loop, extent, flags
- * and index checks precede transfer. All used destinations are preflighted. */
+ * and index checks precede transfer. All used destinations are preflighted.
+ * On failure the output is untouched; success zeroes unused buffer slots. */
 machine_result vm_virtqueue_peek(vm_virtio *device,pl_u32 queue,vm_memory *memory,pl_u32 port,pl_u32 writable,pl_u32 maximum_bytes,vm_virtqueue_chain *chain);
 machine_result vm_virtqueue_finish(vm_virtio *device,pl_u32 queue,vm_memory *memory,pl_u32 port,const vm_virtqueue_chain *chain,pl_u32 bytes);
 int vm_virtio_failed(vm_virtio *device);

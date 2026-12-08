@@ -1,5 +1,6 @@
 #include <vm/block.h>
 #include "memory-internal.h"
+#include "virtio-internal.h"
 #include <stddef.h>
 int vm_block_open(vm_block *b,pl_u64 address,pl_u64 capacity)
 {
@@ -84,7 +85,7 @@ machine_result vm_block_poll(vm_block *b,vm_memory *m,pl_u32 port)
      * that reading the unchanged avail ring cannot produce a new effect. */
     if(!b->gate.live||!(b->device.notified&1u))return 0;
     if(b->gate.grant.address.generation!=m->generation)return MACHINE_RESULT_STALE_GENERATION;
-    vm_virtqueue_chain chain;machine_result r=vm_virtqueue_peek(&b->device,0u,m,port,2u,VM_DMA_MAX_BYTES,&chain);
+    vm_virtqueue_chain chain;machine_result r=vm_virtqueue_stage(&b->device,0u,m,port,2u,VM_DMA_MAX_BYTES,&chain);
     if(r==MACHINE_RESULT_RESOLVE_RIP)return 0;
     if(r==MACHINE_RESULT_ENTRY_MAP){vm_virtio_failed(&b->device);return 0;}
     if(r)return r;
@@ -102,7 +103,7 @@ machine_result vm_block_poll(vm_block *b,vm_memory *m,pl_u32 port)
     else error=2u;
     pl_u64 capacity=vm_memory_load(b->device.config,8u)*512u;
     if((op==0u||op==1u)&&!error){if(sector>~0ull/512u||sector*512u>capacity||bytes>capacity-sector*512u)error=1u;else offset=sector*512u;}
-    b->chain=chain;b->status_address=status_address;b->operation=op;b->bytes=bytes;b->offset=offset;b->error=error;
+    vm_virtqueue_retain(&b->chain,&chain);b->status_address=status_address;b->operation=op;b->bytes=bytes;b->offset=offset;b->error=error;
     if(error){b->stage=2u;return vm_block_poll(b,m,port);}
     if(op==8u){const pl_u8 id[20]={'o','s','-','l','e','n','g','t','h','3','-','w','o','r','k','s','p','a','c','e'};
         for(pl_u32 i=0u;i<20u;++i)b->payload[i]=id[i];

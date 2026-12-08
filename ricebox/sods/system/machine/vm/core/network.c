@@ -1,5 +1,6 @@
 #include <vm/network.h>
 #include "memory-internal.h"
+#include "virtio-internal.h"
 #include <stddef.h>
 static int link(vm_network *n,pl_u32 up)
 {
@@ -81,7 +82,7 @@ machine_result vm_network_poll(vm_network *n,vm_memory *m,pl_u32 port)
     if(n->rx.grant.address.generation!=m->generation||n->tx.grant.address.generation!=m->generation)return MACHINE_RESULT_STALE_GENERATION;
     vm_virtqueue_chain chain;machine_result result;
     if(n->receive_pending&&(n->device.notified&1u)){
-        result=vm_virtqueue_peek(&n->device,0u,m,port,1u,VM_DMA_MAX_BYTES,&chain);
+        result=vm_virtqueue_stage(&n->device,0u,m,port,1u,VM_DMA_MAX_BYTES,&chain);
         if(result==MACHINE_RESULT_ENTRY_MAP){vm_virtio_failed(&n->device);return 0;}
         if(result!=MACHINE_RESULT_RESOLVE_RIP){if(result)return result;
             pl_u32 length=n->receive_bytes+12u;
@@ -95,7 +96,7 @@ machine_result vm_network_poll(vm_network *n,vm_memory *m,pl_u32 port)
         }
     }
     if(!(n->device.notified&2u))return 0;
-    result=vm_virtqueue_peek(&n->device,1u,m,port,0u,VM_NETWORK_FRAME_BYTES+12u,&chain);
+    result=vm_virtqueue_stage(&n->device,1u,m,port,0u,VM_NETWORK_FRAME_BYTES+12u,&chain);
     if(result==MACHINE_RESULT_RESOLVE_RIP)return 0;
     if(result==MACHINE_RESULT_ENTRY_MAP){vm_virtio_failed(&n->device);return 0;}
     if(result)return result;
@@ -107,6 +108,6 @@ machine_result vm_network_poll(vm_network *n,vm_memory *m,pl_u32 port)
     vm_resource_request request={n->tx.grant.address,0u,chain.total-12u,2u};vm_resource_ticket ticket;
     int accepted=vm_resource_begin(&n->tx,&request,&ticket);if(accepted)return MACHINE_RESULT_ENTRY_MAP;
     n->transmit_bytes=chain.total-12u;for(pl_u32 i=0u;i<n->transmit_bytes;++i)n->transmit[i]=packet[12u+i];
-    n->tx_ticket=ticket;n->tx_chain=chain;n->transmit_pending=1u;
+    n->tx_ticket=ticket;vm_virtqueue_retain(&n->tx_chain,&chain);n->transmit_pending=1u;
     return machine_result_make(MACHINE_RESULT_BARRIER,MACHINE_BARRIER_NETWORK);
 }

@@ -1,4 +1,4 @@
-#include <vm/virtio.h>
+#include "virtio-internal.h"
 #include "memory-internal.h"
 #include <stddef.h>
 int vm_virtio_open(vm_virtio *d,pl_u64 address,pl_u32 id,pl_u32 queues,pl_u64 features,const pl_u8 *config,pl_u32 bytes)
@@ -73,9 +73,9 @@ machine_result vm_virtio_register(vm_virtio *d,pl_u32 at,pl_u32 bytes,pl_u32 acc
 }
 static machine_result read_word(vm_memory *m,pl_u32 port,pl_u64 address,pl_u32 bytes,pl_u64 *out)
 {pl_u8 record[8];machine_result r=vm_dma_read(m,port,address,bytes,record);if(!r)*out=vm_memory_load(record,bytes);return r;}
-machine_result vm_virtqueue_peek(vm_virtio *d,pl_u32 rank,vm_memory *m,pl_u32 port,pl_u32 writable_buffers,pl_u32 maximum,vm_virtqueue_chain *out)
+machine_result vm_virtqueue_stage(vm_virtio *d,pl_u32 rank,vm_memory *m,pl_u32 port,pl_u32 writable_buffers,pl_u32 maximum,vm_virtqueue_chain *scratch)
 {
-    if(!d||!out||rank>=d->queue_count||writable_buffers>2u||!maximum||maximum>VM_DMA_MAX_BYTES)return MACHINE_RESULT_ENTRY_MAP;
+    if(!d||!scratch||rank>=d->queue_count||writable_buffers>2u||!maximum||maximum>VM_DMA_MAX_BYTES)return MACHINE_RESULT_ENTRY_MAP;
     vm_virtqueue *q=d->queues+rank;
     if((d->status&0xcfu)!=15u||!q->ready)return MACHINE_RESULT_RESOLVE_RIP;
     if(d->polls!=~0ull)++d->polls;
@@ -83,22 +83,46 @@ machine_result vm_virtqueue_peek(vm_virtio *d,pl_u32 rank,vm_memory *m,pl_u32 po
     pl_u32 available=(pl_u32)(word>>16u);pl_u32 delta=(pl_u16)(available-q->last_available);
     if(!delta){d->notified&=~(1u<<rank);return MACHINE_RESULT_RESOLVE_RIP;}
     if(delta>q->size)return MACHINE_RESULT_ENTRY_MAP;
-    vm_virtqueue_chain chain={.epoch=d->epoch,.queue_epoch=q->epoch,.interrupt=!(word&1u)};
+    pl_u32 interrupt=!(word&1u),count=0u,total=0u;
     result=read_word(m,port,q->available+4u+(pl_u64)(q->last_available&(q->size-1u))*2u,2u,&word);if(result)return result;
-    chain.head=(pl_u32)word;pl_u32 next=chain.head;
-    for(;;){if(next>=q->size||chain.count>=q->size)return MACHINE_RESULT_ENTRY_MAP;
+    pl_u32 head=(pl_u32)word,next=head;
+    for(;;){if(next>=q->size||count>=q->size)return MACHINE_RESULT_ENTRY_MAP;
         pl_u8 record[16];result=vm_dma_read(m,port,q->descriptor+(pl_u64)next*16u,16u,record);if(result)return result;
         pl_u64 address=vm_memory_load(record,8u);pl_u32 bytes=(pl_u32)vm_memory_load(record+8u,4u),flags=(pl_u32)vm_memory_load(record+12u,2u);
-        if((flags&~3u)||(writable_buffers<2u&&!!(flags&2u)!=writable_buffers)||bytes>maximum-chain.total)return MACHINE_RESULT_ENTRY_MAP;
-        chain.buffers[chain.count++]=(vm_virtqueue_buffer){address,bytes,!!(flags&2u)};chain.total+=bytes;
+        if((flags&~3u)||(writable_buffers<2u&&!!(flags&2u)!=writable_buffers)||bytes>maximum-total)return MACHINE_RESULT_ENTRY_MAP;
+        scratch->buffers[count++]=(vm_virtqueue_buffer){address,bytes,!!(flags&2u)};total+=bytes;
         if(bytes){result=vm_dma_check(m,port,address,bytes,(flags&2u)?2u:1u);if(result)return result;}
         if(!(flags&1u))break;
         next=(pl_u32)vm_memory_load(record+14u,2u);
     }
-    chain.used_entry=q->used+4u+(pl_u64)(q->last_used&(q->size-1u))*8u;chain.used_index=q->used+2u;
-    result=vm_dma_check(m,port,chain.used_entry,8u,2u);if(result)return result;
-    result=vm_dma_check(m,port,chain.used_index,2u,2u);if(result)return result;
-    *out=chain;return 0;
+    pl_u64 used_entry=q->used+4u+(pl_u64)(q->last_used&(q->size-1u))*8u,used_index=q->used+2u;
+    result=vm_dma_check(m,port,used_entry,8u,2u);if(result)return result;
+    result=vm_dma_check(m,port,used_index,2u,2u);if(result)return result;
+    scratch->count=count;scratch->total=total;scratch->head=head;scratch->interrupt=interrupt;
+    scratch->epoch=d->epoch;scratch->queue_epoch=q->epoch;
+    scratch->used_entry=used_entry;scratch->used_index=used_index;return 0;
+}
+static void publish_chain(vm_virtqueue_chain *dst,const vm_virtqueue_chain *src,pl_u32 previous)
+{
+    __builtin_memcpy(dst->buffers,src->buffers,src->count*sizeof *src->buffers);
+    if(previous>src->count)
+        __builtin_memset(dst->buffers+src->count,0,(previous-src->count)*sizeof *dst->buffers);
+    dst->count=src->count;dst->total=src->total;dst->head=src->head;dst->interrupt=src->interrupt;
+    dst->epoch=src->epoch;dst->queue_epoch=src->queue_epoch;
+    dst->used_entry=src->used_entry;dst->used_index=src->used_index;
+}
+void vm_virtqueue_retain(vm_virtqueue_chain *dst,const vm_virtqueue_chain *src)
+{
+    /* Device open zeroes the tail; only the retired prefix can now be dirty. */
+    publish_chain(dst,src,dst->count);
+}
+machine_result vm_virtqueue_peek(vm_virtio *d,pl_u32 rank,vm_memory *m,pl_u32 port,pl_u32 writable_buffers,pl_u32 maximum,vm_virtqueue_chain *out)
+{
+    if(!out)return MACHINE_RESULT_ENTRY_MAP;
+    vm_virtqueue_chain staged;
+    machine_result r=vm_virtqueue_stage(d,rank,m,port,writable_buffers,maximum,&staged);
+    if(!r)publish_chain(out,&staged,VM_VIRTIO_QUEUE_SIZE);
+    return r;
 }
 machine_result vm_virtqueue_finish(vm_virtio *d,pl_u32 rank,vm_memory *m,pl_u32 port,const vm_virtqueue_chain *c,pl_u32 bytes)
 {
