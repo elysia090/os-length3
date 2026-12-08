@@ -50,11 +50,11 @@ static pl_u32 leaf_rank(const vm_memory *memory, pl_u64 address)
     }
     return ref;
 }
-static void index_append(vm_memory *memory, pl_u32 rank)
+/* leaf is the terminal reached when looking up the new (absent) address. */
+static void index_append(vm_memory *memory, pl_u32 rank, pl_u32 leaf)
 {
     pl_u64 address = memory->pages[rank].address;
     if (!rank) { memory->root = LEAF; return; }
-    pl_u32 leaf = leaf_rank(memory,address);
     pl_u64 different = address ^ memory->pages[leaf & ~LEAF].address;
     pl_u64 bit = 1ull << (63u - (pl_u32)__builtin_clzll(different));
     pl_u32 *link = &memory->root;
@@ -100,10 +100,18 @@ int vm_memory_open(vm_memory *memory, pl_u8 *bytes, pl_u64 byte_count,
     *memory = (vm_memory){ .bytes = bytes, .byte_count = byte_count, .pages = pages,
         .branches = branches, .page_capacity = capacity, .next_offset = next,
         .page_count = page_count, .reserved_bytes = reserved_bytes, .generation = generation };
-    for (pl_u32 i = 0u; i < page_count; ++i) index_append(memory,i);
+    for (pl_u32 i = 0u; i < page_count; ++i)
+        index_append(memory, i, leaf_rank(memory, pages[i].address));
     return 0;
 }
 
+static inline pl_u32 cache_lane(pl_u64 address)
+{ return (pl_u32)(address >> 12u) & 255u; }
+static inline const vm_memory_page *cached_page(const vm_memory *memory, pl_u64 address)
+{
+    const vm_memory_page *recent = memory->recent[cache_lane(address)];
+    return recent && recent->address == (address & ~4095ull) ? recent : NULL;
+}
 const vm_memory_page *vm_memory_find_readonly(const vm_memory *memory,pl_u64 address)
 {
     if (!memory || !memory->generation || !memory->page_count) return NULL;
@@ -131,28 +139,33 @@ static int append(vm_memory *memory, pl_u64 address, pl_u32 offset, pl_u32 right
 {
     if (!memory || !memory->generation || memory->reservation.parts
             || memory->page_count >= memory->page_capacity
-            || (address & 4095u) || !canonical(address) || vm_memory_find(memory,address)
-            || (pl_u64)offset != memory->next_offset || !rights || rights & ~3u
-            || (pl_u64)offset + 4096u > memory->byte_count) return -1;
+            || (address & 4095u) || !canonical(address)
+            || cached_page(memory, address)) return -1;
+    pl_u32 leaf = leaf_rank(memory, address);
+    if (leaf) {
+        const vm_memory_page *found = memory->pages + (leaf & ~LEAF);
+        if (found->address == address) {
+            memory->recent[cache_lane(address)] = found;
+            return -1;
+        }
+    }
+    if (kind != VM_MEMORY_DEVICE
+            && ((pl_u64)offset != memory->next_offset || !rights || rights & ~3u
+                || (pl_u64)offset + 4096u > memory->byte_count)) return -1;
     pl_u32 rank = memory->page_count;
     memory->pages[rank] = (vm_memory_page){address,offset,rights,kind,0u,0u};
-    index_append(memory,rank);
-    ++memory->page_count; memory->next_offset += 4096u;
+    index_append(memory, rank, leaf);
+    ++memory->page_count;
+    if (kind != VM_MEMORY_DEVICE) memory->next_offset += 4096u;
     return 0;
 }
 int vm_memory_append(vm_memory *memory, pl_u64 address, pl_u32 offset, pl_u32 rights)
 { return append(memory,address,offset,rights,VM_MEMORY_RAM); }
 int vm_memory_append_rom(vm_memory *memory, pl_u64 address, pl_u32 offset)
 { return append(memory,address,offset,3u,VM_MEMORY_ROM); }
+int vm_memory_append_device(vm_memory *memory, pl_u64 address)
+{ return append(memory,address,0u,3u,VM_MEMORY_DEVICE); }
 
-int vm_memory_append_device(vm_memory *m,pl_u64 address)
-{
-    if(!m||!m->generation||m->reservation.parts||m->page_count>=m->page_capacity
-        ||(address&4095u)||!canonical(address)||vm_memory_find(m,address))return -1;
-    pl_u32 rank=m->page_count;
-    m->pages[rank]=(vm_memory_page){address,0u,3u,VM_MEMORY_DEVICE,0u,0u};
-    index_append(m,rank);++m->page_count;return 0;
-}
 machine_result vm_memory_device_check(vm_memory *m,pl_u64 address,pl_u32 bytes,pl_u32 access)
 {
     if(!m||!m->device_transfer||(bytes!=1u&&bytes!=2u&&bytes!=4u&&bytes!=8u)

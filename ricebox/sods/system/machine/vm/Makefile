@@ -3,6 +3,7 @@ WASM_CC ?= clang
 CC ?= cc
 WASM_OUTPUT ?= build/vm.wasm
 IO_TEST ?= build/io-check
+RESIDENT_TEST ?= $(dir $(IO_TEST))resident-check
 WARN := -std=c11 -Wall -Wextra -Wpedantic -Wshadow -Wconversion
 INCLUDES := -Iinclude -I../support/include -I../machine-abi/include -I../artifact/include
 WASM_FLAGS = --target=wasm32-unknown-unknown -O2 -ffreestanding -nostdlib \
@@ -148,8 +149,9 @@ HEADERS := ../artifact/include/artifact/index.h \
   ../vm/include/vm/virtio.h
 .PHONY: wasm check
 wasm: $(WASM_OUTPUT)
-check: $(IO_TEST)
-	"$<"
+check: $(IO_TEST) $(RESIDENT_TEST)
+	"$(IO_TEST)"
+	"$(RESIDENT_TEST)"
 $(WASM_OUTPUT): $(SOURCES) $(HEADERS) Makefile
 	mkdir -p "$(dir $@)"
 	"$(WASM_CC)" $(WASM_FLAGS) $(WARN) $(INCLUDES) $(SOURCES) -o "$@.tmp"
@@ -157,4 +159,8 @@ $(WASM_OUTPUT): $(SOURCES) $(HEADERS) Makefile
 $(IO_TEST): check/io.c $(filter-out wasm/entry.c,$(SOURCES)) $(HEADERS) Makefile
 	mkdir -p "$(dir $@)"
 	"$(CC)" -O2 $(WARN) $(INCLUDES) check/io.c $(filter-out wasm/entry.c,$(SOURCES)) -o "$@.tmp"
+	mv "$@.tmp" "$@"
+$(RESIDENT_TEST): check/resident.c core/memory.c $(HEADERS) Makefile
+	mkdir -p "$(dir $@)"
+	"$(CC)" -O2 $(WARN) $(INCLUDES) $< core/memory.c -o "$@.tmp"
 	mv "$@.tmp" "$@"
