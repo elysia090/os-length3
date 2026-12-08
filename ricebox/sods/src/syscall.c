@@ -77,6 +77,15 @@ static void write_service(Writer *w) {
     op_index(w, SET, RAX);
     resume(w);
 }
+/* Both arch_prctl(GET_FS) and prctl(GET_TID_ADDRESS) copy exactly one
+   guest word to the second argument. A truncated destination is EFAULT. */
+static void return_word(Writer *w, unsigned global) {
+    checked_offset(w, RSI, 0, 8, 2);
+    op_index(w, LOCAL_GET, 0);
+    op_index(w, GET, global);
+    wasm_scalar_mem(w, 3, 1);
+    result(w, 0);
+}
 static void arch_prctl(Writer *w) {
     low32_is(w, RDI, 0x1002); /* ARCH_SET_FS: setting need not access mapped memory. */
     begin_if(w);
@@ -92,37 +101,66 @@ static void arch_prctl(Writer *w) {
     byte(w, END);
     low32_is(w, RDI, 0x1003); /* ARCH_GET_FS writes an unsigned long to user memory. */
     begin_if(w);
-    checked_offset(w, RSI, 0, 8, 2);
-    op_index(w, LOCAL_GET, 0);
-    op_index(w, GET, FS_BASE);
-    wasm_scalar_mem(w, 3, 1);
-    result(w, 0);
+    return_word(w, FS_BASE);
     byte(w, END);
     byte(w, 0); /* Other, potentially valid arch_prctl operations are out of profile. */
 }
 
-void wasm_syscall_body(Writer *w) {
+/* One bounds-checked Wasm table dispatch per syscall, no repeated scan of
+   the service list in guest execution. Holes and numbers beyond the table
+   both select an explicit unsupported trap. The two aliases share bodies. */
+enum Service { WRITE, EXIT, ARCH, ID, SET_TID, PRCTL, UNSUPPORTED };
+static const struct { uint8_t nr, service; } services[] = {
+    {1, WRITE}, {39, ID}, {60, EXIT}, {157, PRCTL}, {158, ARCH},
+    {186, ID}, {218, SET_TID}, {231, EXIT}
+};
+static void select_service(Writer *w) {
+    unsigned n = sizeof(services) / sizeof(services[0]);
+    for (unsigned j = 0; j <= UNSUPPORTED; ++j) { byte(w, 0x02); byte(w, 0x40); }
+    op_index(w, GET, RAX);
+    byte(w, I32_WRAP);
+    byte(w, 0x0e); /* br_table, depth 0 is the innermost block (WRITE). */
+    unsigned slots = services[n - 1].nr + 1;
+    uleb(w, slots);
+    for (unsigned nr = 0, j = 0; nr < slots; ++nr) {
+        unsigned target = UNSUPPORTED;
+        if (j < n && services[j].nr == nr) target = services[j++].service;
+        uleb(w, target);
+    }
+    uleb(w, UNSUPPORTED);
+}
+void wasm_syscall_body(Writer *w, unsigned clear_tid) {
+    enum { SOLE_TASK_ID = 1 };
     uint32_t body = begin(w);
     uleb(w, 1); uleb(w, 1); byte(w, W_I32);
-    low32_is(w, RAX, 60);
-    low32_is(w, RAX, 231);
-    byte(w, OR32);
-    begin_if(w);
+    select_service(w);
+    byte(w, END); /* WRITE */
+    write_service(w);
+    byte(w, END); /* EXIT or EXIT_GROUP */
+    /* The sole task never shares an mm: no user-memory clear or futex wake.
+       Its own registration ceases to exist at retirement. */
+    const_register(w, clear_tid, 0);
     op_index(w, GET, RDI);
     byte(w, I32_WRAP);
     i32(w, 255);
     byte(w, AND32);
     byte(w, RETURN);
-    byte(w, END);
-    low32_is(w, RAX, 1);
-    begin_if(w);
-    write_service(w);
-    byte(w, END);
-    low32_is(w, RAX, 158);
-    begin_if(w);
+    byte(w, END); /* ARCH */
     arch_prctl(w);
+    byte(w, END); /* ID: getpid and gettid are equal for this sole thread-group leader. */
+    result(w, SOLE_TASK_ID);
+    byte(w, END); /* SET_TID: register the complete pointer; do not access it. */
+    op_index(w, GET, RDI);
+    op_index(w, SET, clear_tid);
+    result(w, SOLE_TASK_ID);
+    byte(w, END); /* PRCTL */
+    low32_is(w, RDI, 40); /* PR_GET_TID_ADDRESS; not a general prctl implementation. */
+    begin_if(w);
+    return_word(w, clear_tid);
     byte(w, END);
-    byte(w, 0); /* Unimplemented process service is never a fabricated success. */
+    byte(w, 0);
+    byte(w, END); /* UNSUPPORTED */
+    byte(w, 0);
     byte(w, END);
     close_size(w, body);
 }

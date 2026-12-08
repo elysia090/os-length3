@@ -80,6 +80,14 @@ These limits are not general indirect control flow.
   the four-level Linux `TASK_SIZE_MAX` (2^47−4096); GET requires a writable
   eight-byte destination. FS adds its base to explicit memory operands using
   64-bit arithmetic, not to LEA. This is not PT_TLS loading, GS or threads.
+- Each process is the sole task in its own ID namespace (PID = TID = 1).
+  `set_tid_address` registers a 64-bit address without accessing it and
+  returns the same value as `gettid` and `getpid`. The only `prctl` option is
+  `PR_GET_TID_ADDRESS`, which copies the current registration to guest memory.
+  [Linux](https://github.com/torvalds/linux/blob/master/kernel/fork.c) clears
+  the pointed-to word and wakes a futex only with another user of the same
+  address space. Here exit discards the registration, not its pointee.
+  Shared address spaces, thread creation and futex services are unsupported.
 - File opens, shared libraries, a general chipset, BIOS and kernel execution
   are not implemented. See [acceptance fixtures](../test/README.md) for the
   separate boundaries between a process demonstration and a full system.

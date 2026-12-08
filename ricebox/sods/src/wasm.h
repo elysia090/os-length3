@@ -143,7 +143,7 @@ void wasm_offset_body(Writer *, const Elf *);
 void wasm_strings_body(Writer *, const Elf *);
 void wasm_start_body(Writer *, const Elf *, unsigned entry);
 void wasm_syscall_site(Writer *, uint64_t next, unsigned service);
-void wasm_syscall_body(Writer *);
+void wasm_syscall_body(Writer *, unsigned clear_tid_global);
 void wasm_condition(Writer *, unsigned cc);
 void wasm_integer(Writer *, const Elf *, const Insn *, uint64_t next_pc);
 void wasm_effective_address(Writer *, const Insn *, uint64_t next_pc);

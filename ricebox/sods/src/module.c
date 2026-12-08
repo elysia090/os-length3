@@ -171,7 +171,8 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     uleb(w, (stack_top(e) + 4 * MAX_STRINGS + 65535) / 65536);
     close_size(w, s);
     s = section(w, 6);
-    uleb(w, GLOBAL_COUNT + xmm_lanes);
+    unsigned clear_tid_global = GLOBAL_COUNT + xmm_lanes;
+    uleb(w, clear_tid_global + has_syscall);
     for (unsigned j = 0; j < 17; ++j) {
         byte(w, W_I64);
         byte(w, 1);
@@ -188,6 +189,9 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     byte(w, W_I64); byte(w, 1); i64(w, 0); byte(w, END); /* Per-instance FS base. */
     for (unsigned j = 0; j < xmm_lanes; ++j) {
         byte(w, W_I64); byte(w, 1); i64(w, 0); byte(w, END);
+    }
+    if (has_syscall) {
+        byte(w, W_I64); byte(w, 1); i64(w, 0); byte(w, END); /* This task's clear_child_tid. */
     }
     close_size(w, s);
     s = section(w, 7);
@@ -225,7 +229,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
         wasm_store_span_body(w, e);
         wasm_repeat_body(w, span);
     }
-    if (has_syscall) wasm_syscall_body(w);
+    if (has_syscall) wasm_syscall_body(w, clear_tid_global);
     close_size(w, s);
     s = section(w, 11);
     uleb(w, e->count);

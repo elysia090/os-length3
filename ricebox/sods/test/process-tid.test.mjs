@@ -1,0 +1,111 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import test from "node:test";
+import { assemble, compare, guest, halt, translate } from "./native-oracle.mjs";
+import { run } from "../src/index.mjs";
+
+const set="movabs $0x1000000da,%rax; syscall"; // set_tid_address, low int nr
+const get="movabs $0x100000028,%rdi; mov $157,%eax; syscall"; // PR_GET_TID_ADDRESS
+const put=(name,count)=>`mov $1,%edi; lea ${name}(%rip),%rsi; mov $${count},%edx; mov $1,%eax; syscall`;
+const exit37="mov $37,%edi; "+halt;
+const words=b=>Array.from({length:b.length/8},(_,i)=>b.readBigUInt64LE(8*i));
+const poison=0xdead800000000123n, fault=BigInt.asUintN(64,-14n);
+
+test("sole task has a positive identity; registration replaces the whole pointer without dereferencing it",async()=>{
+  const f=assemble(guest(`mov $39,%eax; syscall; mov %rax,%r12; test %rax,%rax; jle bad
+    mov $186,%eax; syscall; sub %r12,%rax; mov %rax,out(%rip)
+    lea out+8(%rip),%rsi; ${get}; mov %rax,out+16(%rip)
+    movabs $0x${poison.toString(16)},%rdi; ${set}; sub %r12,%rax; mov %rax,out+24(%rip)
+    lea out+32(%rip),%rsi; ${get}
+    lea cell+1(%rip),%rdi; ${set}; sub %r12,%rax; mov %rax,out+40(%rip)
+    lea out+48(%rip),%rsi; ${get}; lea cell+1(%rip),%r8; sub %r8,out+48(%rip)
+    xor %edi,%edi; ${set}; sub %r12,%rax; mov %rax,out+56(%rip)
+    lea out+64(%rip),%rsi; ${get}
+    ${put("out",72)}; ${put("cell",8)}; ${exit37}; bad: mov $99,%edi; ${halt}`,
+    ".data\nout: .fill 9,8,0x33333333\ncell: .quad 0x123456789abcdef0"));
+  const a=await compare(f); assert.equal(a.status,37);
+  assert.deepEqual(words(Buffer.concat(a.output[0])),[0n,0n,0n,0n,poison,0n,0n,0n,0n,0x123456789abcdef0n]);
+  // Namespace-local numbers need not agree across Linux and the module.
+  const raw=assemble(guest(`mov $186,%eax; syscall; mov %rax,out(%rip); ${put("out",8)}; ${exit37}`,
+    ".data\nout: .quad 0"));
+  const n=spawnSync(raw.file,[],{timeout:1000}); assert.ifError(n.error); assert.equal(n.status,37);
+  assert.equal(n.stdout.readBigUInt64LE(),BigInt(n.pid));
+  const chunks=[];
+  assert.equal(await run(translate(raw.elf).bytes,(_fd,b)=>{chunks.push(Buffer.from(b));return b.length;}),37);
+  assert.equal(Buffer.concat(chunks).readBigUInt64LE(),1n);
+});
+
+test("PR_GET_TID_ADDRESS needs eight writable bytes; a failed GET preserves the registration and destination",async()=>{
+  for(const [flags,len,ok] of [[6,7,false],[4,8,false],[6,8,true]]) {
+    const layout=`ENTRY(_start) PHDRS { text PT_LOAD FLAGS(5); data PT_LOAD FLAGS(6); edge PT_LOAD FLAGS(${flags}); }
+      SECTIONS { . = 0x401000; .text : { *(.text) } :text . = 0x402000; .data : { *(.data) } :data
+      . = 0x${(0x404000-len).toString(16)}; .edge : { *(.edge) } :edge }`;
+    const f=assemble(guest(`movabs $0x${poison.toString(16)},%rdi; ${set}
+      lea edge(%rip),%rsi; ${get}; mov %rax,out(%rip)
+      movabs $0x100000000,%rsi; ${get}; mov %rax,out+8(%rip)
+      lea out+16(%rip),%rsi; ${get}; mov %rax,out+24(%rip)
+      ${put("out",32)}; ${put("edge",len)}; ${exit37}`,
+      `.data\nout: .zero 32\n.section .edge,"aw",@progbits\nedge: .fill ${len},1,0x52`),layout);
+    const a=await compare(f); assert.equal(a.status,37);
+    const b=Buffer.concat(a.output[0]); assert.deepEqual(words(b.subarray(0,32)),[ok?0n:fault,fault,poison,0n]);
+    if(ok) assert.equal(b.readBigUInt64LE(32),poison);
+    else assert.deepEqual(b.subarray(32),Buffer.alloc(len,0x52));
+  }
+});
+
+test("the registered pointer belongs only to its own instance, even across reentrant transport",async()=>{
+  const f=assemble(guest(`mov 8(%rsp),%r8; movzbl (%r8),%edi; ${set}
+    ${put("mark",1)}; lea out(%rip),%rsi; ${get}; ${put("out",8)}; ${exit37}`,
+    ".data\nmark: .byte 42\nout: .quad 0"));
+  const m=await WebAssembly.compile(translate(f.elf).bytes);
+  function launch(name,onMark) {
+    const seen=[];
+    const e=new WebAssembly.Instance(m,{io:{write(fd,off,len) {
+      seen.push(Buffer.from(new Uint8Array(e.memory.buffer,off,len)));
+      if(len===1)onMark(); return len;
+    }}}).exports;
+    new DataView(e.memory.buffer).setUint32(e.lengths.value,1,true);
+    new Uint8Array(e.memory.buffer)[e.strings(2)]=name.charCodeAt(0);
+    return {seen,start:()=>e.run(1,0,2)};
+  }
+  const b=launch("B",()=>{}),a=launch("A",()=>assert.equal(b.start(),37)); assert.equal(a.start(),37);
+  for(const [name,process] of [["A",a],["B",b]]) {
+    const n=spawnSync(f.file,[],{argv0:name,timeout:1000}); assert.ifError(n.error); assert.equal(n.status,37);
+    assert.deepEqual(Buffer.concat(process.seen),n.stdout); assert.equal(n.stdout.readBigUInt64LE(1),BigInt(name.charCodeAt(0)));
+  }
+});
+
+test("last user of the mm: neither exit nor exit_group clears the guest word",async()=>{
+  // An external Linux observer can see a file-backed page after the task is gone.
+  // Its own address space is not a second user of the terminating task's mm.
+  for(const nr of [60,231]) {
+    const leave=`mov $37,%edi; mov $${nr},%eax; syscall`;
+    const probe=assemble(guest(`xor %edi,%edi; mov $4096,%esi; mov $3,%edx; mov $1,%r10d;
+      mov $3,%r8d; xor %r9d,%r9d; mov $9,%eax; syscall; test %rax,%rax; js bad
+      movl $0x51525354,(%rax); mov %rax,%rdi; ${set}; ${leave}; bad: mov $99,%edi; ${halt}`));
+    const path=probe.file+".page"; writeFileSync(path,Buffer.alloc(4096)); const fd=openSync(path,"r+");
+    try{
+      const n=spawnSync(probe.file,[],{stdio:["ignore","pipe","pipe",fd],timeout:1000});
+      assert.ifError(n.error); assert.equal(n.status,37);
+    }finally{closeSync(fd);}
+    assert.equal(readFileSync(path).readUInt32LE(),0x51525354);
+    // Use the normal in-profile mapping, not an emulated file or a host syscall.
+    const f=assemble(guest(`lea cell(%rip),%rdi; ${set}; ${put("cell",4)}; ${leave}`,
+      ".data\ncell: .long 0x51525354"));
+    let off;
+    const {instance:{exports:e}}=await WebAssembly.instantiate(translate(f.elf).bytes,
+      {io:{write(fd,p,n){assert.equal(fd,1);assert.equal(n,4);off=p;return n;}}});
+    assert.equal(e.run(1,0,1),37); assert.notEqual(off,undefined);
+    assert.equal(new DataView(e.memory.buffer).getUint32(off,true),0x51525354);
+  }
+});
+
+test("one supported prctl operation is not general prctl, futex, or thread support",async()=>{
+  for(const body of ["mov $3,%edi; mov $157,%eax; syscall", // PR_GET_DUMPABLE
+    "lea cell(%rip),%rdi; mov $1,%esi; mov $1,%edx; mov $202,%eax; syscall"]) { // FUTEX_WAKE
+    const f=assemble(guest(`${body}; ${exit37}`,".data\ncell: .long 0"));
+    const n=spawnSync(f.file,[],{timeout:1000}); assert.ifError(n.error); assert.equal(n.status,37);
+    await assert.rejects(run(translate(f.elf).bytes,()=>assert.fail("no transport")),WebAssembly.RuntimeError);
+  }
+});
