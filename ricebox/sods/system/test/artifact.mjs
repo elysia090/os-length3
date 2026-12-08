@@ -48,11 +48,11 @@ try {
   await assert.rejects(a.read('vm',0,1),/artifact closed/);
 
   requests=[];peak=0;
-  const b=await load(), start=performance.now();
+  const b=await load();
   const [vm,compiler]=await Promise.all(['vm','compiler'].map(name=>b.read(name,0,contents[name].length)));
   assert.deepEqual(vm,contents.vm);assert.deepEqual(compiler,contents.compiler);
   assert.equal(requests.length,21);assert.equal(peak,4);
-  console.log(`Verified ranges: ${requests.length}, peak in flight: ${peak}, wall: ${(performance.now()-start).toFixed(1)}ms`);
+
   b.close();
 
   const c=await load();
@@ -61,4 +61,11 @@ try {
   const before=requests.length;
   assert.equal((await c.read('vm',0,1))[0],0);assert.equal(requests.length,before+1);
   c.close();
+
+  requests=[];
+  const closing=await load();
+  const pending=closing.read('compiler',0,contents.compiler.length);
+  closing.close();
+  await assert.rejects(pending,/artifact closed/);
+  assert.equal(requests.length,2,'close stops the next fetch window');
 } finally { globalThis.fetch=originalFetch; }

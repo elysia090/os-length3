@@ -413,7 +413,7 @@ jobs:
           SODS_TRANSLATOR_WASM: ricebox/sods/target/wasm32-unknown-unknown/release/sods.wasm
           SODS_TEST_MAPPED_WASM: target/sods-mapped/wasm32-unknown-unknown/release/sods.wasm
           SODS_NATIVE: ricebox/sods/target/release/sods
-        run: node --test --test-concurrency=3 ricebox/tslinux/test/runtime/*.test.ts ricebox/sods/test/runtime/targets.test.ts
+        run: node --test --test-concurrency=3 ricebox/tslinux/test/runtime/*.test.ts ricebox/sods/test/runtime/targets.test.ts ricebox/sods/system/test/artifact.mjs
       # Verify the distribution against the translator binaries this job just built.
       - name: Test Ricebox with real Sods and Muk
         if: matrix.part == 'native'

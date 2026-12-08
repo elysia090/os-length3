@@ -80,9 +80,12 @@ export async function openArtifact(url, pin, signal) {
     pending.set(key, request);
     return request;
   }
-  return {manifest, async read(name, offset, size) {
+  function checkOpen() {
     if (closed) throw new Error('Sods artifact closed');
     signal?.throwIfAborted();
+  }
+  return {manifest, async read(name, offset, size) {
+    checkOpen();
     const object = releaseObjects.includes(name) && manifest.objects[name];
     if (!object || !Number.isSafeInteger(offset) || offset < 0 ||
         !Number.isSafeInteger(size) || size < 1 || offset > object.bytes - size)
@@ -97,6 +100,7 @@ export async function openArtifact(url, pin, signal) {
       const pair = index < last
         ? await Promise.all([chunk(name, index), chunk(name, index + 1)])
         : [await chunk(name, index)];
+      checkOpen();
       for (const [delta, part] of pair.entries()) {
         const partOffset = (index + delta) * chunkSize;
         const start = Math.max(offset, partOffset);
