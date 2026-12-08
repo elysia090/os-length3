@@ -191,10 +191,23 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
                 x.op = XMM_LOW;
                 x.dst = second == 0x7e ? reg : rm;
                 x.src = second == 0x7e ? rm : reg;
+            } else if (!repeat && ((second & 0xfe) == 0x12 || (second & 0xfe) == 0x16)) {
+                /* Legacy MOVLPS/LPD and MOVHPS/HPD. Only the bare load
+                   opcodes also admit ModRM register mode (MOVHLPS/LHPS). */
+                unsigned m = take(&c, 1), reg = ((m >> 3) & 7) | ((rex & 4) << 1);
+                int store = second & 1;
+                if ((m >> 6) != 3 || (!size16 && !store)) {
+                    unsigned rm = rm_operand(&c, &x, rex, m);
+                    x.op = XMM_LANE;
+                    x.lane = (second & 4) != 0;
+                    x.dst = store ? rm : reg;
+                    x.src = store ? reg : rm;
+                }
             } else if (size16 && !repeat && (second == 0x6c || second == 0xef)) {
                 unsigned m = take(&c, 1);
                 if ((m >> 6) == 3) {
-                    x.op = second == 0x6c ? XMM_UNPACK_LOW : XMM_XOR; /* Register forms only. */
+                    x.op = second == 0x6c ? XMM_LANE : XMM_XOR; /* Register forms only. */
+                    x.lane = 1; /* PUNPCKLQDQ, like MOVLHPS, copies low into high. */
                     x.dst = ((m >> 3) & 7) | ((rex & 4) << 1);
                     x.src = (m & 7) | ((rex & 1) << 3);
                 }

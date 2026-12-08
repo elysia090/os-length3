@@ -19,7 +19,7 @@ uint16_t register_target(const Node *nodes, unsigned site, uint64_t *address, ui
         ++*steps;
         switch (x->op) {
         case BT_REG: case ALU_CMP: case ALU_TEST: case STORE: case STORE_IMM: case NOP: case SET_DF:
-        case XMM_FROM_SCALAR: case XMM_COPY: case XMM_LOW: case XMM_UNPACK_LOW: case XMM_XOR:
+        case XMM_FROM_SCALAR: case XMM_COPY: case XMM_LOW: case XMM_LANE: case XMM_XOR:
             break; /* No general register is written. */
         case MOVS: case REP_MOVS:
             if (reg == 6 || reg == 7 || (x->op == REP_MOVS && reg == 1)) return 0;

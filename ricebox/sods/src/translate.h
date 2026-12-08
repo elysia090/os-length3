@@ -123,13 +123,15 @@ enum Operation {
     MOVS, STOS,
     REP_STOS, REP_MOVS,
     NOP,
-    XMM_FROM_SCALAR, XMM_TO_SCALAR, XMM_COPY, XMM_LOW, XMM_UNPACK_LOW, XMM_XOR
+    XMM_FROM_SCALAR, XMM_TO_SCALAR, XMM_COPY, XMM_LOW, XMM_LANE, XMM_XOR
 };
 
 typedef struct {
     uint8_t op, nbytes;
     union { uint8_t dst, cc; }; /* Branches have a condition, never a destination register. */
-    uint8_t src, bits, base, index, address_mode;
+    uint8_t src;
+    union { uint8_t bits, lane; }; /* Scalar width, or the selected XMM half (0 low, 1 high). */
+    uint8_t base, index, address_mode;
     union {
         uint64_t value;                  /* Register immediate or branch target. */
         struct {

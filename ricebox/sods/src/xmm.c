@@ -36,19 +36,24 @@ void wasm_xmm(Writer *w, const Elf *e, const Insn *x, uint64_t pc, unsigned mask
             narrow(w, x->bits);
             op_index(w, SET, x->dst);
         }
-    } else if (x->op == XMM_LOW) {
+    } else if (x->op == XMM_LOW || x->op == XMM_LANE) {
+        int movq = x->op == XMM_LOW;
+        unsigned lane = movq ? 0 : x->lane;
         if (x->dst == MEM_OPERAND) {
             if (!wasm_operand_offset(w, e, x, pc, 8, 2)) return;
-            op_index(w, GET, low_lane(mask, x->src));
+            op_index(w, GET, low_lane(mask, x->src) + lane);
             wasm_scalar_mem(w, 3, 1);
         } else {
             if (x->src == MEM_OPERAND) {
                 if (!wasm_operand_offset(w, e, x, pc, 8, 4)) return;
                 wasm_scalar_mem(w, 3, 0);
-            } else op_index(w, GET, low_lane(mask, x->src));
+            } else {
+                /* MOVQ reads low; register MOVHLPS/LHPS reads the opposite half. */
+                op_index(w, GET, low_lane(mask, x->src) + (movq ? 0 : 1 - lane));
+            }
             unsigned dst = low_lane(mask, x->dst);
-            op_index(w, SET, dst);
-            const_register(w, dst + 1, 0);
+            op_index(w, SET, dst + lane);
+            if (movq) const_register(w, dst + 1, 0);
         }
     } else if (x->op == XMM_XOR) {
         unsigned src = low_lane(mask, x->src), dst = low_lane(mask, x->dst);
@@ -61,10 +66,6 @@ void wasm_xmm(Writer *w, const Elf *e, const Insn *x, uint64_t pc, unsigned mask
             }
             op_index(w, SET, dst + i);
         }
-    } else if (x->op == XMM_UNPACK_LOW) {
-        /* DEST.low is unchanged, including the self-unpack idiom. */
-        op_index(w, GET, low_lane(mask, x->src));
-        op_index(w, SET, low_lane(mask, x->dst) + 1);
     } else if (x->src == MEM_OPERAND || x->dst == MEM_OPERAND) {
         int store = x->dst == MEM_OPERAND;
         unsigned lane = low_lane(mask, store ? x->src : x->dst);
