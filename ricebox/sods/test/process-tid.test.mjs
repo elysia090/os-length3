@@ -109,3 +109,27 @@ test("one supported prctl operation is not general prctl, futex, or thread suppo
     await assert.rejects(run(translate(f.elf).bytes,()=>assert.fail("no transport")),WebAssembly.RuntimeError);
   }
 });
+
+const identityElf=()=>assemble(guest(`mov $39,%eax; syscall; mov %rax,ids(%rip); mov $186,%eax; syscall; mov %rax,ids+8(%rip)
+    movabs $0x10000006e,%rax; syscall; mov %rax,ids+16(%rip); ${put("ids",24)}; ${exit37}`,".data\nids:.zero 24"));
+test("the sole guest has no visible parent, unlike an ordinary native child",async()=>{
+  const f=identityElf(),child=spawnSync(f.file,[],{timeout:2000});
+  assert.ifError(child.error);assert.equal(child.status,37);
+  assert.deepEqual(words(child.stdout),[BigInt(child.pid),BigInt(child.pid),BigInt(process.pid)]);
+  const seen=[];assert.equal(await run(translate(f.elf).bytes,(_fd,b)=>{seen.push(Buffer.from(b));return b.length;}),37);
+  assert.deepEqual(words(Buffer.concat(seen)),[1n,1n,0n]);
+
+});
+
+test("the same ELF under a real Linux PID-namespace init and Sods produces the same complete ID tuple",async(t)=>{
+  const f=identityElf();
+  // No privileges, mounts, or PID-namespace facilities are needed to use Sods.
+  // When the Linux runner permits a private user/PID namespace, compare the *same ELF* as its actual init.
+  const init=spawnSync("unshare",["--user","--map-root-user","--pid","--fork","--",f.file],{timeout:3000,env:{...process.env,LC_ALL:"C"}});
+  if(init.error?.code==="ENOENT" || (init.status===1 && /Operation not permitted|Permission denied|No space left on device/.test(init.stderr.toString()))){
+    t.skip("this Linux runner cannot create the real private PID-namespace init witness");return;
+  }
+  assert.ifError(init.error);assert.equal(init.status,37,init.stderr.toString());assert.deepEqual(words(init.stdout),[1n,1n,0n]);
+  const seen=[];assert.equal(await run(translate(f.elf).bytes,(_fd,b)=>{seen.push(Buffer.from(b));return b.length;}),37);
+  assert.deepEqual(init.stdout,Buffer.concat(seen));
+});
