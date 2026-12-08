@@ -85,7 +85,7 @@ const base = 'http://127.0.0.1:' + server.address().port + '/';
 async function browser() {
   const child = spawn(chrome, [
     ...(flags.includes('--chrome-no-sandbox') ? ['--no-sandbox'] : []),
-    '--headless','--disable-gpu','--disable-dev-shm-usage','--disable-background-networking',
+    '--headless','--disable-gpu','--disable-dev-shm-usage','--disable-background-networking','--disable-extensions',
     '--remote-debugging-port=0','about:blank',
   ], {stdio: ['ignore','ignore','pipe']});
   let ws, printed = 0, logs = '';
@@ -102,7 +102,9 @@ async function browser() {
       }),
       sleep(10000, null, {ref: false}).then(() => {throw new Error('Chromium failed to launch: ' + logs);}),
     ]);
-    const [tab] = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
+    const targets = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
+    const tab = targets.find(target => target.type === 'page' && target.url === 'about:blank');
+    if (!tab?.webSocketDebuggerUrl) throw new Error('Chromium did not create the test page');
     ws = new WebSocket(tab.webSocketDebuggerUrl);
     await new Promise((ok,fail) => {ws.addEventListener('open',ok,{once:true});ws.addEventListener('error',fail,{once:true});});
     const pending = new Map();
