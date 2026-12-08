@@ -66,9 +66,16 @@ pub(super) fn room_order(items: &[Item], previous: &[String], touched: &std::col
     ids
 }
 
+/// Start holding the Prompt's root before making room. A launch with no setup
+/// request can skip cleanup only when free space is positively known.
+#[cfg(target_os = "linux")]
+pub fn prepare_prompt(prompt: &crate::prompt::start::Prompt, data: &Path, repos: &Path, want: u64) -> std::io::Result<crate::prompt::running::Recorded> {
+    prompt.prepare_recorded(data, || shortfall(data, want) == Some(0), || { make_room(data, repos, want); })
+}
+
 /// Some(0) means there is positively enough room now. Unknown is not a
 /// reason to bypass a preparing owner. This observes free space; it does not reserve it.
-pub(crate) fn shortfall(data: &Path, want: u64) -> Option<u64> {
+fn shortfall(data: &Path, want: u64) -> Option<u64> {
     let (total, free_now, certainty) = host(data);
     if certainty == Certainty::Unknown || total == 0 { return None; }
     let reserve = std::env::var("WHY_RESERVE").ok().and_then(|v| v.parse().ok()).unwrap_or((total / 20).clamp(512 << 20, 4 << 30));

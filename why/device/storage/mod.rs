@@ -53,7 +53,7 @@ pub use self::items::{all_freeable, Certainty, Held, Item, Room, Space, space, s
 pub use self::free::{fetch_distro, fetch_root};
 pub use self::free::{bring_repo, free, Freed, make_room};
 #[cfg(target_os = "linux")]
-pub(crate) use self::free::shortfall;
+pub use self::free::prepare_prompt;
 
 #[cfg(test)]
 #[path = "mod.test.rs"]

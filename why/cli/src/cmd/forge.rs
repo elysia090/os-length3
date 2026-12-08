@@ -149,7 +149,7 @@ pub fn prompt(ctx: &Ctx, call: &Call) -> Result<Reply> {
     // The owner stays visible to Runtime until the guest exits. A real setup or
     // storage cleanup is published as preparing before it starts.
     let code = (|| -> std::io::Result<i32> {
-        let _owner = s.prepare_recorded(data, paths::repos_dir(), PROMPT_ROOM)?;
+        let _owner = why_core::storage::prepare_prompt(&s, data, paths::repos_dir(), PROMPT_ROOM)?;
         s.run()
     })();
     let code = code.map_err(|e| Error::Io(e.to_string()))?;

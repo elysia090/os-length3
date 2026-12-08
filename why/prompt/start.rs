@@ -91,16 +91,15 @@ impl Drop for Gone {
 }
 
 impl Prompt {
-    /// Hold the installed root for the lifetime of this Prompt. With no setup request
-    /// and enough room, the first publication is already ready. Otherwise publish
-    /// preparing before freeing room or doing any setup; never trust a mutable stamp
-    /// for early admission. Both decisions use this launch's owned dotfiles.
-    pub fn prepare_recorded(&self, data: &Path, repos: &Path, room: u64) -> io::Result<super::running::Recorded> {
+    /// Hold the installed root for the lifetime of this Prompt. Check the caller's
+    /// space policy under the owner lock, only when no setup was requested.
+    /// Cleanup can run only after a preparing owner has been published.
+    pub(crate) fn prepare_recorded(&self, data: &Path, has_room: impl FnOnce() -> bool, make_room: impl FnOnce()) -> io::Result<super::running::Recorded> {
         let (packages, setup) = asks(&self.dotfiles);
         let mut owner = super::running::record_initial(data, std::process::id(), &self.name, self.network, &self.root,
-            || packages.is_empty() && setup.trim().is_empty() && crate::storage::shortfall(data, room) == Some(0))?;
+            || packages.is_empty() && setup.trim().is_empty() && has_room())?;
         if owner.is_preparing() {
-            crate::storage::make_room(data, repos, room);
+            make_room();
             self.set_up_request(data, &packages, setup)?;
             owner.ready()?;
         }
