@@ -241,13 +241,24 @@ static void compare_exchange(Writer *w, const Elf *e, const Insn *x, uint64_t ne
     arithmetic_flags(w, x->bits, SUB_FLAGS, 0);
 }
 
+/* Append the defined overflow bit for a single-position shift. For a
+   variable count greater than one OF is unspecified; the same expression
+   is a valid choice and needs no second runtime branch. */
+static void shift_overflow(Writer *w, int left, int arithmetic_right, uint64_t sign) {
+    if (arithmetic_right) return; /* SAR clears OF for one. */
+    op_index(w, LOCAL_GET, 0);
+    if (left) { op_index(w, LOCAL_GET, 2); byte(w, I64_XOR); }
+    i64(w, sign); byte(w, I64_AND); byte(w, I64_EQZ); byte(w, 0x45);
+    bool_bit(w, 11);
+}
+
 /* A fixed count selects both the data operation and the architecturally
    defined flags while decoding/emitting, not on the warm guest path.
    For memory even count zero must validate the complete R|W operand. */
 static void shift_constant(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
     enum { CF = 1, PF = 4, ZF = 64, SF = 128, OF = 2048 };
     unsigned bits = x->bits, k = (unsigned)x->mem.imm;
-    int left = x->op == SHL_CONST, arithmetic_right = x->op == SAR_CONST;
+    int left = x->op == SHIFT_LEFT, arithmetic_right = x->op == SHIFT_SIGNED_RIGHT;
     if (x->dst == MEM_OPERAND) {
         if (!wasm_operand_offset(w, e, x, next_pc, bits / 8, 6)) return;
         if (k) op_index(w, 0x22, 3); /* Save this one checked address for the write. */
@@ -280,14 +291,45 @@ static void shift_constant(Writer *w, const Elf *e, const Insn *x, uint64_t next
         op_index(w, LOCAL_GET, 0); i64(w, pos); byte(w, 0x88);
         i64(w, 1); byte(w, I64_AND); byte(w, I64_OR);
     }
-    if (k == 1 && !arithmetic_right) {
-        /* SHL: top bit changed. SHR: original sign. SAR clears OF. */
-        op_index(w, LOCAL_GET, 0);
-        if (left) { op_index(w, LOCAL_GET, 2); byte(w, I64_XOR); }
-        i64(w, sign); byte(w, I64_AND); byte(w, I64_EQZ); byte(w, 0x45);
-        bool_bit(w, 11);
-    }
+    if (k == 1) shift_overflow(w, left, arithmetic_right, sign);
     op_index(w, SET, 16);
+}
+
+/* D2/D3 snapshot the checked destination and CL before publishing either
+   result. Only masked zero vs nonzero branches at runtime; opcode, width,
+   destination, carry direction and overflow expression are statically known. */
+static void shift_cl(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
+    unsigned bits=x->bits;
+    int left=x->op==SHIFT_LEFT, arithmetic_right=x->op==SHIFT_SIGNED_RIGHT;
+    uint64_t sign=UINT64_C(1) << (bits-1);
+    if (x->dst==MEM_OPERAND) {
+        if (!wasm_operand_offset(w,e,x,next_pc,bits/8,6)) return;
+        op_index(w,0x22,3); scalar_access(w,bits,0); /* Exactly one full R|W check. */
+    } else read_register(w,x->dst,bits);
+    op_index(w,LOCAL_SET,0);
+    op_index(w,GET,1); i64(w,bits==64?63:31); byte(w,I64_AND);
+    op_index(w,0x22,1); byte(w,I32_WRAP); begin_if(w);
+    op_index(w,LOCAL_GET,0);
+    if (arithmetic_right && bits<64) {
+        byte(w,bits==8?0xc2:bits==16?0xc3:0xc4);
+        op_index(w,0x22,0); /* Reuse signed lhs for the last shifted-out bit. */
+    }
+    op_index(w,LOCAL_GET,1); byte(w,left?0x86:arithmetic_right?0x87:0x88);
+    if (left || arithmetic_right) narrow(w,bits);
+    op_index(w,LOCAL_SET,2); write_result(w,x);
+    op_index(w,GET,16); i64(w,~UINT64_C(0x8c5)); byte(w,I64_AND); /* retain DF and unspecified AF */
+    result_flags(w,sign);
+    op_index(w,LOCAL_GET,0); op_index(w,LOCAL_GET,1); i64(w,1); byte(w,I64_SUB);
+    if (left) {
+        byte(w,0x86); i64(w,bits-1); byte(w,0x88);
+    } else byte(w,arithmetic_right?0x87:0x88);
+    i64(w,1); byte(w,I64_AND); byte(w,I64_OR);
+    shift_overflow(w,left,arithmetic_right,sign);
+    op_index(w,SET,16);
+    if (x->dst!=MEM_OPERAND && bits==32) {
+        byte(w,0x05); op_index(w,LOCAL_GET,0); write_register(w,x->dst,32);
+    }
+    byte(w,END);
 }
 
 /* Validate the entire divisor first. With w-bit halves, the quotient fits
@@ -340,8 +382,9 @@ void wasm_integer(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
         narrow(w, x->bits); /* CWDE writes EAX and clears its upper 32 bits. */
         op_index(w, SET, 0);
         break;
-    case SHL_CONST: case SHR_CONST: case SAR_CONST:
-        shift_constant(w, e, x, next_pc);
+    case SHIFT_LEFT: case SHIFT_RIGHT: case SHIFT_SIGNED_RIGHT:
+        if (x->src == IMM_OPERAND) shift_constant(w, e, x, next_pc);
+        else shift_cl(w, e, x, next_pc);
         break;
     case IMUL_IMM: case IMUL_REG:
         if (wasm_multiply(w, e, x, next_pc)) {

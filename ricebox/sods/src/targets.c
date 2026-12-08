@@ -66,9 +66,9 @@ uint16_t register_target(const Node *nodes, unsigned site, uint64_t *address, ui
                 return prev;
             }
             break;
-        case SHL_CONST: case SHR_CONST: case SAR_CONST:
+        case SHIFT_LEFT: case SHIFT_RIGHT: case SHIFT_SIGNED_RIGHT:
             if (register_number(x->dst) == reg) {
-                if (x->mem.imm) return 0; /* All nonzero results are runtime data. */
+                if (x->src != IMM_OPERAND || x->mem.imm) return 0; /* A runtime count may change these bits. */
                 low32 |= x->bits == 32;   /* Even a zero count writes the dword destination. */
             }
             break;

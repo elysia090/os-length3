@@ -236,14 +236,17 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
     } else {
         unsigned m = take(&c, 1), mod = m >> 6, ext = (m >> 3) & 7;
         unsigned r = ext | ((rex & 4) << 1);
-        if ((op == 0xc0 || op == 0xc1 || op == 0xd0 || op == 0xd1) &&
+        if ((op == 0xc0 || op == 0xc1 || (op >= 0xd0 && op <= 0xd3)) &&
             (ext == 4 || ext == 5 || ext == 7)) {
-            x.op = ext == 4 ? SHL_CONST : ext == 5 ? SHR_CONST : SAR_CONST;
+            x.op = ext == 4 ? SHIFT_LEFT : ext == 5 ? SHIFT_RIGHT : SHIFT_SIGNED_RIGHT;
             x.bits = !(op & 1) ? 8 : rex & 8 ? 64 : size16 ? 16 : 32;
             x.dst = rm_operand(&c, &x, rex, m);
             if (x.bits == 8) x.dst = byte_operand(x.dst, rex);
-            unsigned count = op & 0x10 ? 1 : (unsigned)take(&c, 1);
-            x.mem.imm = (int32_t)(count & (x.bits == 64 ? 63 : 31));
+            x.src = (op & 2) ? 1 : IMM_OPERAND; /* D2/D3 use the original CL. */
+            if (x.src == IMM_OPERAND) {
+                unsigned count = op & 0x10 ? 1 : (unsigned)take(&c, 1);
+                x.mem.imm = (int32_t)(count & (x.bits == 64 ? 63 : 31));
+            }
         } else if (op == 0x69 || op == 0x6b) {
             x.op = IMUL_IMM;
             x.bits = rex & 8 ? 64 : size16 ? 16 : 32;
@@ -352,7 +355,7 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
         (repeat && x.op != REP_STOS && x.op != XMM_COPY && x.op != XMM_LOW) ||
         (size16 && x.op != NOP && x.op != STOS && x.op != REP_STOS &&
          x.op != ALU_NEG && x.op != ALU_NOT && x.op != ALU_ADC && x.op != ALU_SBB && x.op != IMUL_IMM && x.op != IMUL_REG && x.op != UDIV &&
-         x.op != SHL_CONST && x.op != SHR_CONST && x.op != SAR_CONST && !xmm_op(x.op) &&
+         x.op != SHIFT_LEFT && x.op != SHIFT_RIGHT && x.op != SHIFT_SIGNED_RIGHT && !xmm_op(x.op) &&
          x.op != MOV_REG && x.op != MOV_IMM && x.op != XCHG_REG && x.op != CMPXCHG_MEM &&
          x.op != MOVSX8 && x.op != MOVSX16 && x.op != CMOV && x.op != SETCC &&
          x.op != LOAD && x.op != STORE && x.op != STORE_IMM))
