@@ -3,12 +3,15 @@
 export async function open(translatorBytes) {
   const { instance } = await WebAssembly.instantiate(translatorBytes, {});
   const wasm = instance.exports;
-  return (elf) => {
+  return (elf, { loadBias } = {}) => {
     if (!(elf instanceof Uint8Array)) throw new TypeError("ELF bytes required");
+    if (loadBias !== undefined &&
+        (typeof loadBias !== "bigint" || loadBias < 0n || loadBias >= 1n << 47n))
+      throw new RangeError("loadBias must be a lower-half guest address expressed as a bigint");
     const start = wasm.input(elf.length);
     if (!start) throw new RangeError("ELF exceeds input profile");
     new Uint8Array(wasm.memory.buffer, start, elf.length).set(elf);
-    const size = wasm.translate(elf.length);
+    const size = loadBias === undefined ? wasm.translate(elf.length) : wasm.translateAt(elf.length, loadBias);
     if (!size) throw new RangeError("unsupported ELF or translation limit");
     return {
       bytes: new Uint8Array(wasm.memory.buffer, wasm.output(), size).slice(),

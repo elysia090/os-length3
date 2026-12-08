@@ -11,17 +11,62 @@ static int span(uint64_t off, uint64_t n, uint64_t limit) {
     return off <= limit && n <= limit - off;
 }
 
-int elf_open(Elf *e, const uint8_t *p, uint32_t size) {
+static const Segment *predecessor(const Elf *, uint64_t);
+
+/* These are loader decisions, not a second dynamic linker. An in-image
+   PT_DYNAMIC and DF_1_PIE distinguish the supported entry from a DSO.
+   Never apply or even walk RELA here: those are the guest's data. */
+static int self_relocating(const Elf *e, const uint8_t *header, uint32_t size, uint64_t bias) {
+    if (!header)
+        return 0;
+    uint64_t off = le(header + 8, 8), va = le(header + 16, 8), fs = le(header + 32, 8);
+    if (!fs || fs % 16 || !span(off, fs, size) || le(header + 40, 8) < fs ||
+        !span(bias, va, UINT64_MAX))
+        return 0;
+    va += bias;
+    const Segment *load = predecessor(e, va);
+    if (!load || !(load->flags & 4) || !span(va - load->va, fs, load->filesz) ||
+        load->offset + (va - load->va) != off)
+        return 0;
+    int pie = 0, seen_flags = 0;
+    for (uint64_t i = 0; i < fs; i += 16) {
+        uint64_t tag = le(e->file + off + i, 8), value = le(e->file + off + i + 8, 8);
+        if (!tag)
+            return pie;
+        if (tag == 1 || tag == 0x7ffffffd || tag == 0x7fffffff)
+            return 0; /* DT_NEEDED, DT_AUXILIARY or DT_FILTER: outside this loader. */
+        if (tag == 0x6ffffffb) {
+            if (seen_flags)
+                return 0;
+            seen_flags = 1;
+            pie = (value & 0x08000000) != 0;
+        }
+    }
+    return 0; /* no DT_NULL inside the declared table */
+}
+
+int elf_open(Elf *e, const uint8_t *p, uint32_t size, uint64_t requested_bias, int explicit_bias) {
     if (size < 64 || le(p, 4) != 0x464c457f || p[4] != 2 || p[5] != 1 || p[6] != 1 ||
-        le(p + 16, 2) != 2 || le(p + 18, 2) != 62 || le(p + 20, 4) != 1 || le(p + 52, 2) != 64 ||
+        le(p + 18, 2) != 62 || le(p + 20, 4) != 1 || le(p + 52, 2) != 64 ||
         le(p + 54, 2) != 56)
         return 0;
 
+    const uint64_t user_end = UINT64_C(1) << 47;
+    unsigned type = le(p + 16, 2);
+    int pie = type == 3;
+    uint64_t bias = pie ? requested_bias : 0;
+    if ((!pie && type != 2) || (!pie && explicit_bias && requested_bias) ||
+        (pie && (bias < 65536 || bias >= user_end || bias % 4096)))
+        return 0;
+    const uint8_t *dynamic = 0;
     uint64_t ph = le(p + 32, 8), count = le(p + 56, 2);
     if (!span(ph, count * 56, size))
         return 0;
     e->file = p;
     e->entry = le(p + 24, 8);
+    if (pie && !span(bias, e->entry, user_end - 1))
+        return 0;
+    e->entry += bias;
     e->count = 0;
     e->phnum = (uint16_t)count;
     e->has_phdr = 0;
@@ -30,8 +75,13 @@ int elf_open(Elf *e, const uint8_t *p, uint32_t size) {
     for (unsigned i = 0; i < count; ++i) {
         const uint8_t *h = p + ph + i * 56;
         uint32_t type = le(h, 4), flags = le(h + 4, 4);
-        if (type == 2 || type == 3 || type == 7)
-            return 0; /* dynamic, interpreter, TLS */
+        if (type == 3 || type == 7)
+            return 0; /* external interpreter or PT_TLS image */
+        if (type == 2) {
+            if (!pie || dynamic)
+                return 0;
+            dynamic = h;
+        }
         if (type != 1)
             continue;
         uint64_t off = le(h + 8, 8), va = le(h + 16, 8), fs = le(h + 32, 8);
@@ -40,10 +90,13 @@ int elf_open(Elf *e, const uint8_t *p, uint32_t size) {
            next page offset even when the file ends before that page. */
         if ((fs && !span(off, fs, size)) || ms < fs || ms > MAX_IMAGE || !span(va, ms, UINT64_MAX) ||
             (flags & 3) == 3 ||
-            (align > 1 && ((align & (align - 1)) || ((off ^ va) & (align - 1)))))
+            (align > 1 && ((align & (align - 1)) || (((off ^ va) | bias) & (align - 1)))))
             return 0;
         if (ms == 0)
             continue;
+        if (pie && (!span(bias, va, user_end) || !span(bias + va, ms, user_end)))
+            return 0;
+        va += bias;
         if (e->count == MAX_LOADS)
             return 0;
         /* The ELF ABI orders PT_LOAD entries by virtual address. In that
@@ -60,7 +113,8 @@ int elf_open(Elf *e, const uint8_t *p, uint32_t size) {
         }
     }
     if (!e->count || e->end - e->base > MAX_IMAGE ||
-        (e->base < STACK_VA + STACK_BYTES && STACK_VA < e->end))
+        (e->base < STACK_VA + STACK_BYTES && STACK_VA < e->end) ||
+        (pie && !self_relocating(e, dynamic, size, bias)))
         return 0;
     e->entry_segment = elf_code_segment(e, e->entry);
     return e->entry_segment != NO_SEGMENT;

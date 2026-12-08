@@ -12,7 +12,7 @@ $(BUILD)/sods.wasm: $(SOURCES) src/translate.h src/wasm.h
 	$(WASM_CC) $(WASMFLAGS) $(SOURCES) $(LINKFLAGS) -o $@
 
 check: $(BUILD)/sods.wasm
-	SODS_WASM="$(abspath $<)" timeout --kill-after=2s $(CHECK_TIMEOUT) $(NODE) --test test/elf.test.mjs test/process.test.mjs test/calls.test.mjs
+	SODS_WASM="$(abspath $<)" timeout --kill-after=2s $(CHECK_TIMEOUT) $(NODE) --test test/elf.test.mjs test/process.test.mjs test/calls.test.mjs test/static-pie.test.mjs
 
 clean:
 	$(RM) $(BUILD)/sods.wasm

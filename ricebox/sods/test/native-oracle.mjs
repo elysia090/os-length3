@@ -13,13 +13,13 @@ export const translator = readFileSync(process.env.SODS_WASM);
 export const translate = await open(translator);
 let serial = 0;
 
-export function assemble(contents, script) {
+export function assemble(contents, script, linkFlags = []) {
   const file = join(directory, String(++serial));
   writeFileSync(file + ".s", contents);
   execFileSync("as", ["--64", "-o", file + ".o", file + ".s"]);
   if (script) writeFileSync(file + ".ld", script);
   execFileSync("ld", ["-m", "elf_x86_64", "--build-id=none",
-    ...(script ? ["-T", file + ".ld"] : []), "-o", file, file + ".o"]);
+    ...linkFlags, ...(script ? ["-T", file + ".ld"] : []), "-o", file, file + ".o"]);
   return { file, elf: readFileSync(file) };
 }
 export function guest(body, data = "") {

@@ -20,7 +20,11 @@ filesystem. A user-mode system call adapter is not a way to boot a kernel.
   `WASM_CC=/path/to/clang` if needed. By default the build writes outside
   this directory, to `../../target/sods`; override `BUILD` if desired.
 
-The first profile accepts small, immutable ELF64/x86-64 `ET_EXEC` files.
+The first profile accepts small immutable AMD64 `ET_EXEC` and static PIE
+ELF files. For PIE, the mapped in-image dynamic table must identify a PIE
+with no external interpreter, needed libraries or TLS segment. The loader
+biases the mappings, entry and PHDR values, but **does not apply or walk
+the guest's relocations**. The guest startup code operates on the original data.
 It lowers register moves, scalar integer arithmetic, direct branches, and
 32/64-bit MOV and LEA with ModRM/SIB addressing. Direct CALL pushes the
 real return address on the guest stack; PUSH/POP of 64-bit registers and
@@ -35,12 +39,16 @@ a 16-byte-aligned stack, `argc`, `argv`, `envp` and a terminated auxiliary
 vector, following the [AMD64 psABI](https://gitlab.com/x86-psABIs/x86-64-ABI/-/blob/master/x86-64-ABI/low-level-sys-info.tex).
 It provides page size and entry address; if the ELF maps its program headers,
 it also provides PHDR, PHENT and PHNUM. One readable segment or the stack
-can be written to fd 1/2. Static PIE, file opens, dynamic linking, TLS, general indirect
+can be written to fd 1/2. Admitting a static PIE is not the same as running
+every instruction or system call in it. File opens, external dynamic linking, TLS, general indirect
 branches and kernel boot are not implemented. This is not all of Linux.
 An executable outside the profile can be rejected during translation or trap
 at an unsupported instruction. The limits are explicit in `src/translate.h`.
 
-`open(translatorBytes)` returns an ELF-to-Wasm translator. Pass the generated
+`open(translatorBytes)` returns an ELF-to-Wasm translator. Its PIE placement
+is reproducible, not randomized; `translate(elf, {loadBias: 0x100400000n})`
+checks an alternative aligned user address. A fixed `ET_EXEC` is not rebased.
+Pass the generated
 bytes to `run(bytes, write, { argv, env })`; for repeated invocations compile
 once with `WebAssembly.compile(bytes)` and pass that module to `run`. The
 code is shared, not the process instance or its writable memory. Inputs

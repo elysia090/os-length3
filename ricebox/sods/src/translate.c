@@ -35,8 +35,8 @@ API("emitted") uint32_t emitted_starts(void) { return emitted; }
 API("blocks") uint32_t block_count(void) { return functions; }
 API("segmentSearches") uint32_t segment_searches(void) { return searches; }
 
-API("translate") uint32_t translate(uint32_t n) {
-    if (n > MAX_INPUT || !elf_open(&image, input, n))
+static uint32_t translate_image(uint32_t n, uint64_t bias, int explicit_bias) {
+    if (n > MAX_INPUT || !elf_open(&image, input, n, bias, explicit_bias))
         return 0;
     count = decoded = 0;
     starts_reset();
@@ -95,4 +95,13 @@ API("translate") uint32_t translate(uint32_t n) {
     uint32_t bytes = wasm_module(binary, MAX_OUTPUT, &image, nodes, count, functions, &emitted,
                                  has_ret, returns);
     return emitted == decoded ? bytes : 0;
+}
+
+/* A fixed default makes a repeatable process profile; it is not randomized
+   Linux ASLR. ET_EXEC keeps its linker-assigned placement in either case. */
+API("translate") uint32_t translate(uint32_t n) {
+    return translate_image(n, UINT64_C(0x0000555500000000), 0);
+}
+API("translateAt") uint32_t translate_at(uint32_t n, uint64_t bias) {
+    return translate_image(n, bias, 1);
 }
