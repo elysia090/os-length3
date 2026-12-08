@@ -10,8 +10,8 @@
  */
 #define UNIT "tree"
 #define ARENA (256 << 20)
-#include "../../../toolchain/io.h"
-#include "../../lib/tree.h"
+#include "../../toolchain/io.h"
+#include "tree.h"
 
 enum { SYS_readlinkat = 267, SYS_openat2 = 437, O_DIRECTORY = 0200000, O_NOFOLLOW = 0400000, O_PATH = 010000000 };
 enum { MOST = 1 << 20 };

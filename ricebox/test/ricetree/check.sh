@@ -1,14 +1,14 @@
 #!/bin/sh
-# The tree beside Linux (tree.c): a directory with every kind of name in it (links to what is there and what is not,
+# The tree beside Linux (compare-linux.c): a directory with every kind of name in it (links to what is there and what is not,
 # from the root and from where they are, round in a ring, forty deep and forty-one; a file with two names; a name as
 # long as a name may be), made a tree, and every name of it asked of both.
 #
-#   sh tests/tree/tree.sh [DIR]     DIR: a directory to ask of besides (a whole root)
+#   sh ricebox/test/ricetree/check.sh [DIR]     DIR: a directory to ask of besides (a whole root)
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
-sh "$here/../../../toolchain/build.sh" "$here/tree.c" "$t/tree"
+sh "$here/../../toolchain/build.sh" "$here/compare-linux.c" "$t/tree"
 d=$t/d
 mkdir -p "$d/a/b/c" "$d/a/empty" "$d/usr/bin" "$d/with space/é"
 echo one > "$d/a/file"; echo two > "$d/a/b/c/deep"; : > "$d/usr/bin/sh"

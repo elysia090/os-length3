@@ -112,7 +112,7 @@ def scan(code,ops,name):
 
 
 source_root=here.parents[2]
-tree=(source_root/'sods/lib/tree.h').read_bytes()
+tree=(source_root/'test/ricetree/tree.h').read_bytes()
 word=(source_root/'toolchain/word.h').read_bytes()
 assert sha(tree)=='b3c7bdc2787b45d0539ae88e892c046950c0fd72122166bbadf7d65b96b29011'
 assert sha(word)=='b797227cd10c09d0ddd567576cd7ce4815e961772c3e6c5f6684e66590bf70c0'
