@@ -66,6 +66,33 @@ fn a_tree_is_copied_as_it_is_a_file_of_several_names_one_file_still() {
     let _ = std::fs::remove_dir_all(&top);
 }
 
+#[test]
+fn copying_preserves_an_empty_file_a_hole_and_a_dangling_link() {
+    use std::io::{Seek, SeekFrom, Write};
+    use std::os::unix::fs::PermissionsExt;
+    let top = fresh("copy-shapes");
+    let (from, to) = (top.join("from"), top.join("to"));
+    std::fs::create_dir(&from).unwrap();
+    std::fs::write(from.join("empty"), []).unwrap();
+    let mut original = std::fs::File::create(from.join("sparse")).unwrap();
+    original.seek(SeekFrom::Start(65535)).unwrap();
+    original.write_all(b"Z").unwrap();
+    drop(original);
+    std::fs::set_permissions(from.join("sparse"), std::fs::Permissions::from_mode(0o640)).unwrap();
+    std::os::unix::fs::symlink("absent", from.join("dangling")).unwrap();
+    copy_root(&from, &to).unwrap();
+    assert!(std::fs::read(to.join("empty")).unwrap().is_empty());
+    let bytes = std::fs::read(to.join("sparse")).unwrap();
+    assert_eq!(bytes.len(), 65536);
+    assert!(bytes[..65535].iter().all(|&v| v == 0));
+    assert_eq!(bytes[65535], b'Z');
+    assert_eq!(std::fs::metadata(to.join("sparse")).unwrap().permissions().mode() & 0o777, 0o640);
+    assert_eq!(std::fs::read_link(to.join("dangling")).unwrap(), Path::new("absent"));
+    std::fs::write(to.join("sparse"), b"new").unwrap();
+    assert_eq!(std::fs::read(from.join("sparse")).unwrap(), bytes);
+    std::fs::remove_dir_all(top).unwrap();
+}
+
 /// `f` in a process of its own (a box is run by a process with one thread: it waits for any child): what it
 /// returned as its exit code.
 fn apart(f: impl FnOnce() -> i32) -> i32 {

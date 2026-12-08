@@ -312,67 +312,88 @@ pub fn no_box() -> Option<NoBox> {
 /// the caller renames it. The original root is only read.
 pub fn copy_root(from: &Path, to: &Path) -> io::Result<()> {
     use std::collections::HashMap;
-    use std::os::unix::fs::MetadataExt;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::fs::{File, OpenOptions};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, Mutex};
 
     #[derive(Default)]
-    struct Tree {
+    struct Plan {
         files: Vec<(PathBuf, PathBuf)>,
-        names: HashMap<(u64, u64), PathBuf>,
-        links: Vec<(PathBuf, PathBuf)>,
         modes: Vec<(PathBuf, std::fs::Permissions)>,
     }
-    fn walk(from: &Path, to: &Path, tree: &mut Tree) -> io::Result<()> {
+    fn walk(from: &Path, to: &Path, plan: &mut Plan) -> io::Result<()> {
         std::fs::create_dir(to)?;
         for entry in std::fs::read_dir(from)? {
             let entry = entry?;
+            let kind = entry.file_type()?;
             let (src, dst) = (entry.path(), to.join(entry.file_name()));
-            let meta = std::fs::symlink_metadata(&src)?;
-            if meta.is_dir() { walk(&src, &dst, tree)?; }
-            else if meta.file_type().is_symlink() { std::os::unix::fs::symlink(std::fs::read_link(&src)?, &dst)?; }
-            else if meta.is_file() {
-                if meta.nlink() > 1 {
-                    if let Some(first) = tree.names.get(&(meta.dev(), meta.ino())) {
-                        tree.links.push((first.clone(), dst));
-                        continue;
-                    }
-                    tree.names.insert((meta.dev(), meta.ino()), dst.clone());
-                }
-                tree.files.push((src, dst));
-            }
+            if kind.is_dir() { walk(&src, &dst, plan)?; }
+            else if kind.is_symlink() { std::os::unix::fs::symlink(std::fs::read_link(&src)?, dst)?; }
+            else if kind.is_file() { plan.files.push((src, dst)); }
         }
-        tree.modes.push((to.to_path_buf(), std::fs::metadata(from)?.permissions()));
+        plan.modes.push((to.to_owned(), std::fs::metadata(from)?.permissions()));
         Ok(())
     }
 
-    let mut tree = Tree::default();
-    walk(from, to, &mut tree)?;
+    #[derive(Default)]
+    struct HardLinks {
+        first: HashMap<(u64, u64), PathBuf>,
+        pending: Vec<(PathBuf, PathBuf)>,
+    }
+    let mut plan = Plan::default();
+    walk(from, to, &mut plan)?;
+    let links = Mutex::new(HardLinks::default());
+    let can_clone = AtomicBool::new(true);
+    let copy_one = |from: &Path, to: &Path| -> io::Result<()> {
+        let mut src = File::open(from)?;
+        let meta = src.metadata()?;
+        if !meta.is_file() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "root file changed kind")); }
+        if meta.nlink() > 1 {
+            let mut links = links.lock().map_err(|_| io::Error::other("root hard-link map poisoned"))?;
+            let inode = (meta.dev(), meta.ino());
+            if let Some(first) = links.first.get(&inode).cloned() {
+                links.pending.push((first, to.to_owned()));
+                return Ok(());
+            }
+            links.first.insert(inode, to.to_owned());
+        }
+        // The destination is new and private until all workers succeed. Reuse the
+        // opened source for its identity, mode, and data instead of resolving it again.
+        let mut dst = OpenOptions::new().write(true).create_new(true).mode(0o600).open(to)?;
+        // Cloning the whole file avoids probing for EOF on COW filesystems. A
+        // declined clone is never assumed to be a copy: use the same descriptors
+        // for the ordinary kernel-assisted path, even under a restrictive umask.
+        if can_clone.load(Ordering::Relaxed) {
+            match rustix::fs::ioctl_ficlone(&dst, &src) {
+                Ok(()) => return dst.set_permissions(meta.permissions()),
+                Err(_) => { can_clone.store(false, Ordering::Relaxed); dst.set_len(0)?; }
+            }
+        }
+        io::copy(&mut src, &mut dst)?;
+        dst.set_permissions(meta.permissions())
+    };
     const BATCH: usize = 16;
     let workers = std::thread::available_parallelism().map_or(1, usize::from)
-        .min(4).min(tree.files.len().div_ceil(BATCH));
+        .min(4).min(plan.files.len().div_ceil(BATCH));
     let next = AtomicUsize::new(0);
     let copy = || -> io::Result<()> {
         loop {
             let at = next.fetch_add(BATCH, Ordering::Relaxed);
-            if at >= tree.files.len() { return Ok(()); }
-            for (src, dst) in &tree.files[at..tree.files.len().min(at + BATCH)] {
-                std::fs::copy(src, dst)?;
-            }
+            if at >= plan.files.len() { return Ok(()); }
+            for (src, dst) in &plan.files[at..plan.files.len().min(at + BATCH)] { copy_one(src, dst)?; }
         }
     };
     std::thread::scope(|scope| {
         let mut active = Vec::new();
-        for _ in 1..workers {
-            active.push(std::thread::Builder::new().spawn_scoped(scope, copy)?);
-        }
+        for _ in 1..workers { active.push(std::thread::Builder::new().spawn_scoped(scope, copy)?); }
         copy()?;
-        for worker in active {
-            worker.join().map_err(|_| io::Error::other("root copy worker panicked"))??;
-        }
+        for worker in active { worker.join().map_err(|_| io::Error::other("root copy worker panicked"))??; }
         Ok::<_, io::Error>(())
     })?;
-    for (source, link) in tree.links { std::fs::hard_link(source, link)?; }
-    for (dir, mode) in tree.modes { std::fs::set_permissions(dir, mode)?; }
+    for (source, link) in links.into_inner().map_err(|_| io::Error::other("root hard-link map poisoned"))?.pending {
+        std::fs::hard_link(source, link)?;
+    }
+    for (dir, mode) in plan.modes { std::fs::set_permissions(dir, mode)?; }
     Ok(())
 }
 
