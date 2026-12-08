@@ -87,7 +87,7 @@ fn box_on_this_host(script: &str, network: bool) -> Option<String> {
     let lend = |inside: &str, from: &Path, read_only: bool| Bind { inside: inside.into(), from: from.to_string_lossy().into_owned(), read_only };
     let binds = [lend("usr", Path::new("/usr"), true), lend("etc", Path::new("/etc"), true), lend("root", &home, false), lend("root/t", &work, false)];
     let cmd = ["/bin/sh".to_string(), "-c".into(), script.into()];
-    let asked = Asked { root: &root, written: false, other: false, binds: &binds, network, cmd: &cmd, cwd: "/root/t", hostname: "box", more: &[], dir: &top.join("bundle"), id: "t" };
+    let asked = Asked { root: &root, written: false, other: false, binds: &binds, network, cmd: &cmd, input: Input::Inherit, cwd: "/root/t", hostname: "box", more: &[], dir: &top.join("bundle"), id: "t" };
     let code = apart(|| run(&asked).unwrap_or_else(|e| { eprintln!("{e}"); 200 }));
     let out = std::fs::read_to_string(work.join("out")).ok();
     assert!(!top.join("bundle").exists(), "the bundle is gone with the box");

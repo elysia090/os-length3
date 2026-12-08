@@ -31,6 +31,10 @@ selection; neither launches a desktop application. For the actual web
 entry, run the [indexed Chromium test](../docs/operations.md#selftest) with
 a staged root and its trusted hash.
 
+Native preparation (`.packages` and `.setup`) is unattended: standard
+input is an empty stream, and the foreground shell or command still inherits
+the caller's input. Preparation output remains visible.
+
 For Linux **Busy** on reopen, stop the Forge Prompt from **Runtime** during
 preparation, then reopen the same repository and rail position in the normal
 Linux desktop. Close (×) and Escape hide the pane without stopping its shell.

@@ -18,7 +18,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use ricebox::bundle::Bind;
-use ricebox::run::{self, Asked};
+use ricebox::run::{self, Asked, Input};
 
 /// A Prompt to start.
 #[derive(Clone)]
@@ -107,7 +107,7 @@ impl Prompt {
     }
 
     /// Run `cmd` (none: the shell) in a box of this Prompt's, with the network or not, and return its exit code.
-    fn run_box(&self, cmd: &[String], network: bool) -> io::Result<i32> {
+    fn run_box(&self, cmd: &[String], network: bool, input: Input) -> io::Result<i32> {
         let environment = self.environment();
         let root = environment.as_ref().unwrap_or(&self.root);
         if std::fs::symlink_metadata(root.join("bin")).is_err() {
@@ -138,18 +138,19 @@ impl Prompt {
         #[cfg(test)]
         for (inside, host) in &self.also { binds.push(lend(inside.clone(), host)); }
         let more = super::told(&self.name, if crate::text::i18n::ja() { "ja" } else { "en" }, &self.env);
-        run::run(&Asked { root, written: environment.is_some(), other: self.other, binds: &binds, network, cmd,
+        run::run(&Asked { root, written: environment.is_some(), other: self.other, binds: &binds, network, cmd, input,
             cwd: &format!("/root/{}", self.name), hostname: "why", more: &more, dir: &dir.join("bundle"), id: &self.name })
     }
 
     /// Run the Prompt and return its exit code: its shell, or the command asked for.
     pub fn run(&self) -> io::Result<i32> {
-        self.run_box(&self.cmd, self.network)
+        self.run_box(&self.cmd, self.network, Input::Inherit)
     }
 
     /// What the person's dotfiles ask of a root: `.packages` (names, any number a line, `#` to the end of a line
-    /// left out), installed with the root's own package manager, then `.setup` run with sh. Language runtimes and
-    /// tools come the way each says to install it, from there: the OS keeps no list of its own. It is made in a
+    /// left out), installed with the root's package manager, then `.setup` run with sh. Neither has foreground
+    /// input. Language runtimes and tools come the way each says to install it, from there: the OS keeps no
+    /// list of its own. It is made in a
     /// root of the repo's own (a copy of the installed one, made the first time: what it installs is the repo's and
     /// stays, and the installed root is never written), in a box of its own with the network (fetching is what it
     /// is for); and again only when the root or either file changes. Another distribution's root has apt (Ubuntu,
@@ -190,7 +191,8 @@ impl Prompt {
         }
         // It ends with this process: stopped meanwhile (its supervisor killed, prompt::stop), nothing goes on writing
         // into the repo's environment and caches, which its record no longer keeps.
-        let code = self.run_box(&["/bin/sh".to_string(), "-c".into(), script], true)?;
+        // Preparation must not take the input already queued for the foreground shell or command.
+        let code = self.run_box(&["/bin/sh".to_string(), "-c".into(), script], true, Input::Eof)?;
         if code == 0 { done() } else {
             eprintln!("{}", crate::tr!("why: setting up stopped (exit {}); the Prompt starts with what is there", "why: 用意が途中で止まりました（終了 {}）。今あるもので Prompt を始めます", code));
             Ok(())

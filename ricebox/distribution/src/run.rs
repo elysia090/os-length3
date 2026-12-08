@@ -21,7 +21,7 @@ use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 mod children;
@@ -29,6 +29,13 @@ use children::{Peer, Signals};
 
 use crate::bundle::{self, Bind, Lent, Run, Told};
 use crate::prompt_shell::{self, Shell};
+
+/// What the box starts with on standard input.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Input {
+    Inherit,
+    Eof,
+}
 
 /// A box to run.
 #[derive(Clone, Copy, Debug)]
@@ -44,6 +51,7 @@ pub struct Asked<'a> {
     pub network: bool,
     /// What to run; none, the root's shell.
     pub cmd: &'a [String],
+    pub input: Input,
     /// Where it starts, inside, and the box's name for itself.
     pub cwd: &'a str,
     pub hostname: &'a str,
@@ -188,7 +196,7 @@ fn private_dir(dir: &Path) -> io::Result<()> {
 /// Run the box asked for and return its exit code: the root's shell, or the command.
 pub fn run(a: &Asked) -> io::Result<i32> {
     let muk = muk()?;
-    let terminal = a.cmd.is_empty() && at_terminal();
+    let terminal = a.input == Input::Inherit && a.cmd.is_empty() && at_terminal();
     let shell;
     let argv: &[String] = if a.cmd.is_empty() { shell = prompt_shell::argv(Shell { bash: a.root.join("bin/bash").exists(), other: a.other, edits: terminal }); &shell } else { a.cmd };
     let _ = std::fs::remove_dir_all(a.dir);
@@ -225,7 +233,12 @@ pub fn run(a: &Asked) -> io::Result<i32> {
     let signals = Signals::new()?;
     let ended = (|| -> io::Result<i32> {
         if !terminal {
-            let mut child = signals.spawn(Command::new(&muk).args(made.words(&at, None, a.id)), libc::SIGKILL).map_err(said(muk.display()))?;
+            let mut command = Command::new(&muk);
+            command.args(made.words(&at, None, a.id)).stdin(match a.input {
+                Input::Inherit => Stdio::inherit(),
+                Input::Eof => Stdio::null(),
+            });
+            let mut child = signals.spawn(&mut command, libc::SIGKILL).map_err(said(muk.display()))?;
             return signals.wait(&mut child, None, a.cmd.is_empty(), interrupt_guest);
         }
         // A terminal of the box's own: muk makes it and sends its other end here, and `prompt attach` holds it.

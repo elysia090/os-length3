@@ -1,5 +1,5 @@
 //! At the public CLI, piped stdout means no attach helper, even when stdin is a real terminal.
-//! Exercise that selection separately from the real attach helper's broken-output test.
+//! Check the preparation and foreground input paths separately from the attach helper.
 use super::{Home, Started};
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use rustix::pty::{grantpt, ioctl_tiocgptpeer, openpt, unlockpt, OpenptFlags};
@@ -43,21 +43,29 @@ fn expect_bytes(reader: &mut ChildStdout, expected: &[u8]) {
 }
 
 #[test]
-fn a_prompt_with_a_terminal_input_and_a_pipe_reader_preserves_the_terminal() {
+fn piped_output_preserves_foreground_input_through_preparation() {
     let home = Home::new("prompt-piped-stdout");
-    let check = home.run("en", &["root", "check", "--json"]);
-    let reported = serde_json::from_str::<serde_json::Value>(&check.stdout).unwrap();
+    let check = home.command("en", &["root", "check", "--json"])
+        .env("TMPDIR", &home.dir).stdin(Stdio::null()).output().unwrap();
+    assert!(check.status.success(), "{}", home.shown(&check.stderr));
+    let reported = serde_json::from_slice::<serde_json::Value>(&check.stdout).unwrap();
     if !reported["native"].as_bool().expect("root check reports native availability") {
-        eprintln!("skipped: native boxes unavailable: {}", check.stdout);
+        eprintln!("skipped: native boxes unavailable: {}", home.shown(&check.stdout));
         return;
     }
     let digest = "5".repeat(64);
     assert!(home.root_of(&digest, "terminal-test", &[]), "a Linux test root needs /bin/sh and ldd");
     home.use_root(&digest);
-    home.dotfiles(&[(".setup", ":")]);
+    // Setup is unattended even when the Prompt inherits a terminal or a pipe.
+    home.dotfiles(&[(".setup", "test ! -t 0 && test -c /proc/self/fd/0 && : > setup-ready")]);
 
-    for reader_leaves in [false, true] {
-        let repo = if reader_leaves { "reader-left" } else { "reader-stayed" };
+    for (piped_input, reader_leaves) in [(false, false), (false, true), (true, false), (true, true)] {
+        let repo = match (piped_input, reader_leaves) {
+            (false, false) => "tty-stayed",
+            (false, true) => "tty-left",
+            (true, false) => "pipe-stayed",
+            (true, true) => "pipe-left",
+        };
         // The guest deliberately handles EPIPE. Its distinctive exit status proves the owner
         // didn't die of SIGPIPE or invent a successful completion on the guest's behalf.
         home.repo(repo, &[("check.sh", "trap '' PIPE
@@ -69,16 +77,22 @@ if printf 'tail\n'; then printf delivered > outcome; exit 37; fi
 printf rejected > outcome
 exit 73\n")]);
 
-        let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
-        let master = openpt(flags).unwrap();
-        grantpt(&master).unwrap();
-        unlockpt(&master).unwrap();
-        let tty = File::from(ioctl_tiocgptpeer(&master, flags).unwrap());
-        let mut keys = File::from(master);
-        let before = settings(&tty);
+        let (stdin, mut keys, terminal): (Stdio, Box<dyn Write>, _) = if piped_input {
+            let (reader, writer) = std::io::pipe().unwrap();
+            (reader.into(), Box::new(writer), None)
+        } else {
+            let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
+            let master = openpt(flags).unwrap();
+            grantpt(&master).unwrap();
+            unlockpt(&master).unwrap();
+            let tty = File::from(ioctl_tiocgptpeer(&master, flags).unwrap());
+            let before = settings(&tty);
+            (tty.try_clone().unwrap().into(), Box::new(File::from(master)), Some((tty, before)))
+        };
         let error = home.path(&format!("{repo}.stderr"));
         let mut why = Started(home.command("en", &["prompt", repo])
-            .stdin(tty.try_clone().unwrap()).stdout(Stdio::piped()).stderr(File::create(&error).unwrap())
+            .env("TMPDIR", &home.dir)
+            .stdin(stdin).stdout(Stdio::piped()).stderr(File::create(&error).unwrap())
             .spawn().unwrap());
         let mut reader = why.0.stdout.take().unwrap();
         keys.write_all(b". ./check.sh\n").unwrap();
@@ -88,13 +102,17 @@ exit 73\n")]);
             ready.exists().then_some(())
         }, "guest readiness");
         expect_bytes(&mut reader, b"ready\n");
+        assert!(home.path(&format!("repos/{repo}/setup-ready")).exists(),
+            "setup should run with null stdin: {}", fs::read_to_string(&error).unwrap());
         let listed = home.run("en", &["prompt", "ls", "--json"]);
         let rows = serde_json::from_str::<serde_json::Value>(&listed.stdout).unwrap();
         assert_eq!(listed.code, 0, "{listed:?}");
         assert_eq!(rows.as_array().unwrap().len(), 1);
         assert_eq!(rows[0]["repo"], repo);
         assert_eq!(rows[0]["preparing"], false);
-        assert_eq!(settings(&tty), before, "piped stdout must not take the input tty raw");
+        if let Some((tty, before)) = &terminal {
+            assert_eq!(&settings(tty), before, "piped stdout must not take the input tty raw");
+        }
 
         let kept = if reader_leaves { drop(reader); None } else { Some(reader) };
         keys.write_all(b"go\n").unwrap();
@@ -106,7 +124,7 @@ exit 73\n")]);
             expect_bytes(&mut reader, b"tail\n");
             assert_eq!(output(&mut reader, &mut [0]), 0, "a writer stayed alive");
         }
-        assert_eq!(settings(&tty), before);
+        if let Some((tty, before)) = &terminal { assert_eq!(&settings(tty), before); }
         let listed = home.run("en", &["prompt", "ls", "--json"]);
         assert_eq!(listed.code, 0, "{listed:?}");
         assert_eq!(serde_json::from_str::<serde_json::Value>(&listed.stdout).unwrap(), serde_json::json!([]));
