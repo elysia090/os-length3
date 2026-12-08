@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { assemble, compare, guest, halt, translate } from "./native-oracle.mjs";
+import { startWitness, assemble, compare, guest, halt, translate } from "./native-oracle.mjs";
 import { observeGlobals } from "./observe-globals.mjs";
 
 const dirty=0x2b80a4f715c9d36en;
@@ -70,7 +70,7 @@ test("even NOT or NEG of zero requires full read/write permission before changin
     const {instance:{exports:e}}=await WebAssembly.instantiate(
       observeGlobals(translate(f.elf).bytes,[["flags",16],["after",13]]),
       {io:{write(){assert.fail("unexpected write");}}});
-    assert.throws(()=>e.run(1,0,1),WebAssembly.RuntimeError);
+    assert.throws(()=>startWitness(e, 1,0,1),WebAssembly.RuntimeError);
     assert.equal(e.flags.value & 0x8d5n,0x894n); assert.equal(e.after.value,0n);
     assert.deepEqual(Buffer.from(e.memory.buffer,va-0x401000,size), Buffer.alloc(size));
   }
@@ -84,7 +84,7 @@ test("an AH write invalidates a prior RAX jump witness, not another register's",
       const n=spawnSync(f.file,[],{timeout:1000}); assert.ifError(n.error); assert.equal(n.signal,"SIGSEGV");
       const {instance:{exports:e}}=await WebAssembly.instantiate(translate(f.elf).bytes,
         {io:{write(){assert.fail("unexpected write");}}});
-      assert.throws(()=>e.run(1,0,1),WebAssembly.RuntimeError);
+      assert.throws(()=>startWitness(e, 1,0,1),WebAssembly.RuntimeError);
     }
   }
 });

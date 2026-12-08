@@ -13,6 +13,13 @@ import {open,run} from '../src/index.mjs';
 const sha=v=>createHash('sha256').update(v).digest('hex');
 const local=f=>readFileSync(new URL(f,import.meta.url));
 const halt='movabs $0x10000003c,%rax\n syscall';
+// Touch all 16 process-entry entropy bytes inside the ELF, but never send
+// those bytes to the host, page, watchdog or test log.
+const requireRandom=`mov (%rsp),%r8; lea 16(%rsp,%r8,8),%r8
+  .Lenv: mov (%r8),%rax; add $8,%r8; test %rax,%rax; jne .Lenv
+  .Laux: mov (%r8),%rcx; mov 8(%r8),%rax; add $16,%r8
+  test %rcx,%rcx; je bad; cmp $25,%rcx; jne .Laux
+  mov (%rax),%r10; mov 8(%rax),%r11\n`;
 const stdio='lea out(%rip),%rsi\n mov $3,%edx\n movabs $0x100000001,%rdi\n movabs $0x100000001,%rax\n syscall\n cmp $3,%rax\n jne bad\n lea err(%rip),%rsi\n mov $2,%edx\n mov $2,%edi\n mov $1,%eax\n syscall\n cmp $2,%rax\n jne bad\n lea again(%rip),%rsi\n mov $1,%edx\n mov $1,%edi\n mov $1,%eax\n syscall\n cmp $1,%rax\n jne bad\n mov $37,%edi\n jmp done\n bad: mov $99,%edi\n done: '+halt+'\n ud2\n.section .rodata\nout: .byte 79,0,75\nerr: .byte 69,255\nagain: .byte 10';
 const spin='lea tick(%rip),%rsi\n mov $1,%edx\n mov $2,%edi\n mov $1,%eax\n syscall\n loop: jmp loop\n.section .rodata\ntick: .byte 84';
 const expected=[[1,[79,0,75]],[2,[69,255]],[1,[10]]];
@@ -33,7 +40,7 @@ test('isolated Chromium module Worker: real ELF byte contract, explicit negative
   }
   let child,server,deadline;let stderr='';
   try{
-    const bin={stdio:assemble('stdio',stdio),illegal:assemble('illegal','ud2\n mov $78,%edi\n '+halt+'\n ud2'),noread:assemble('noread','xor %eax,%eax\n xor %edi,%edi\n xor %esi,%esi\n xor %edx,%edx\n syscall\n mov $73,%edi\n '+halt+'\n ud2'),spin:assemble('spin',spin)};
+    const bin={stdio:assemble('stdio',requireRandom+stdio),illegal:assemble('illegal','ud2\n mov $78,%edi\n '+halt+'\n ud2'),noread:assemble('noread','xor %eax,%eax\n xor %edi,%edi\n xor %esi,%esi\n xor %edx,%edx\n syscall\n mov $73,%edi\n '+halt+'\n ud2'),spin:assemble('spin',spin)};
     bin.header=bin.stdio.subarray(0,63);
     const nativeRead=spawnSync(join(scratch,'noread'),[],{timeout:1500});
     assert.ifError(nativeRead.error);assert.equal(nativeRead.signal,null);assert.equal(nativeRead.status,73);

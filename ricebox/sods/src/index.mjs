@@ -29,9 +29,20 @@ export async function open(translatorBytes) {
   };
 }
 
-export async function run(programBytes, write, { argv = ["sods"], env = [] } = {}) {
+export async function run(programBytes, write, { argv = ["sods"], env = [], randomBytes } = {}) {
   if (typeof write !== "function") throw new TypeError("an output transport is required");
   if (!Array.isArray(argv) || !Array.isArray(env)) throw new TypeError("argv and env must be arrays");
+  // Snapshot explicit replay bytes before yielding; never cache a production seed.
+  if (randomBytes !== undefined) {
+    if (!(randomBytes instanceof Uint8Array) || randomBytes.byteLength !== 16)
+      throw new TypeError("process entropy must be exactly 16 bytes");
+    randomBytes = new Uint8Array(randomBytes);
+  } else {
+    const provider = globalThis.crypto;
+    if (typeof provider?.getRandomValues !== "function")
+      throw new Error("secure process entropy unavailable");
+    randomBytes = provider.getRandomValues(new Uint8Array(16));
+  }
   let memory;
   const loaded = await WebAssembly.instantiate(programBytes, { io: {
     write(fd, offset, size) {
@@ -70,5 +81,6 @@ export async function run(programBytes, write, { argv = ["sods"], env = [] } = {
     bytes.set(b, cursor);
     cursor += b.length + 1;
   }
-  return api.run(argv.length, env.length, total);
+  const random = new DataView(randomBytes.buffer, randomBytes.byteOffset, 16);
+  return api.run(argv.length, env.length, total, random.getBigUint64(0, true), random.getBigUint64(8, true));
 }

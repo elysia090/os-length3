@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { observeGlobals } from "./observe-globals.mjs";
 import { run } from "../src/index.mjs";
-import { assemble, compare, guest, halt, translate } from "./native-oracle.mjs";
+import { startWitness, assemble, compare, guest, halt, translate } from "./native-oracle.mjs";
 
 const leftGuard = 0x0102030405060708n, rightGuard = 0xa1a2a3a4a5a6a7a8n;
 const region = 0x1122334480000001n, register = 0xdeadbeef7fffffffn;
@@ -144,8 +144,8 @@ test("RMW commits its whole word and flags together, or changes neither", async 
     api = instance.exports;
     new DataView(api.memory.buffer).setUint32(api.lengths.value, 0, true);
     new Uint8Array(api.memory.buffer)[api.strings(1)] = 0;
-    if (commits) assert.equal(api.run(1, 0, 1), 71, name);
-    else assert.throws(() => api.run(1, 0, 1), WebAssembly.RuntimeError);
+    if (commits) assert.equal(startWitness(api, 1, 0, 1), 71, name);
+    else assert.throws(() => startWitness(api, 1, 0, 1), WebAssembly.RuntimeError);
     // The first 8 bytes guard the word at +8; the last 8 guard its far side.
     assert.equal(beforeFlags & 0x8d5n, 0x845n, name);
     const expected = Buffer.from(before);

@@ -101,12 +101,13 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     unsigned xmm_lanes = 2u * (unsigned)__builtin_popcount(xmm_mask);
     unsigned return_to = FIRST_BLOCK + functions, span = return_to + has_ret;
     unsigned service = span + 2 * has_repeat;
+    unsigned launch_type = 4 + has_ret + 2 * has_repeat;
     Writer writer = {out, 0, cap, 0}, *w = &writer;
     const uint8_t header[] = {0, 97, 115, 109, 1, 0, 0, 0};
     for (unsigned i = 0; i < sizeof(header); ++i)
         byte(w, header[i]);
     uint32_t s = section(w, 1);
-    uleb(w, 4 + has_ret + 2 * has_repeat);
+    uleb(w, launch_type + 1);
     byte(w, 0x60);
     uleb(w, 3);
     for (unsigned j = 0; j < 3; ++j)
@@ -142,6 +143,9 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
         byte(w, W_I64); byte(w, W_I64); byte(w, W_I32); uleb(w, 1); byte(w, W_I64);
         byte(w, 0x60); uleb(w, 1); byte(w, W_I32); uleb(w, 0);
     }
+    byte(w, 0x60); uleb(w, 5);
+    byte(w, W_I32); byte(w, W_I32); byte(w, W_I32); byte(w, W_I64); byte(w, W_I64);
+    uleb(w, 1); byte(w, W_I32);
     close_size(w, s);
     s = section(w, 2);
     uleb(w, 1);
@@ -154,7 +158,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     uleb(w, functions + 3 + has_ret + 2 * has_repeat + has_syscall);
     uleb(w, 2); /* ADDRESS: (guest VA, byte count, permission) -> physical offset or -1 */
     uleb(w, 3); /* STRING_INPUT: (total bytes) -> physical input span */
-    uleb(w, 0); /* PROCESS_RUN: (argc, envc, total bytes) -> process status */
+    uleb(w, launch_type); /* PROCESS_RUN: (argc, envc, string bytes, random lo/hi) -> status */
     for (unsigned j = 0; j < functions; ++j)
         uleb(w, 1);
     if (has_ret)

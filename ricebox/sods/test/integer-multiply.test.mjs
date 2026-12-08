@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { assemble, compare, guest, halt, translate } from "./native-oracle.mjs";
+import { startWitness, assemble, compare, guest, halt, translate } from "./native-oracle.mjs";
 import { run } from "../src/index.mjs";
 import { observeGlobals } from "./observe-globals.mjs";
 
@@ -64,7 +64,7 @@ test("even multiplication by zero reads its full operand; a failed read commits 
     const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);assert.equal(n.signal,"SIGSEGV");
     const bytesWithWitness=observeGlobals(translate(f.elf).bytes,[["dst",10],["flags",16],["before",12]]);
     const {instance:{exports:e}}=await WebAssembly.instantiate(bytesWithWitness,{io:{write(){assert.fail("no transport");}}});
-    assert.throws(()=>e.run(1,0,1),WebAssembly.RuntimeError);
+    assert.throws(()=>startWitness(e, 1,0,1),WebAssembly.RuntimeError);
     assert.equal(unsigned(e.dst.value),poison); assert.equal(e.flags.value,e.before.value);
   }
 });

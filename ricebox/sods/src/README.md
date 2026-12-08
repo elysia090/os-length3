@@ -33,11 +33,15 @@ full Linux ABI, a general x86 CPU, or a kernel boot witness.
   Use the translator and adapter from the same build. Hard limits, including
   input size, image span and distinct decoded starts, are in [translate.h](translate.h).
 - Entry gets a 16-byte-aligned stack with `argc`, `argv`, `envp`, `AT_PAGESZ`,
-  `AT_ENTRY` and a terminated auxiliary vector. `AT_PHDR`, `AT_PHENT` and
+  `AT_ENTRY`, `AT_RANDOM` and a terminated auxiliary vector. `AT_PHDR`, `AT_PHENT` and
   `AT_PHNUM` are included if the image maps its headers. See the [AMD64 psABI](https://gitlab.com/x86-psABIs/x86-64-ABI/-/blob/master/x86-64-ABI/low-level-sys-info.tex).
 - The guest stack is 256 KiB. Its adapter accepts NUL-free text or Unix byte
   strings: up to 256 entries and 64 KiB including terminators, with a 1 KiB
   input-length table. Defaults: `argv: ["sods"], env: []`.
+- At launch, Web Crypto supplies 16 fresh bytes to the instance, once. Guest
+  `AT_RANDOM` points to those bytes on its stack (as in [Linux ELF startup](https://github.com/torvalds/linux/blob/master/fs/binfmt_elf.c)).
+  Translation does not read entropy. For an explicit replay, pass a 16-byte
+  `Uint8Array` as `randomBytes`; ordinary execution never falls back to a fixed seed.
 
 ## Instructions and memory
 

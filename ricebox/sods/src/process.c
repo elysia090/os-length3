@@ -104,7 +104,7 @@ void wasm_strings_body(Writer *w, const Elf *e) {
     i32(w, MAX_STRING_BYTES);
     byte(w, I32_GTU);
     trap_if(w);
-    i32(w, stack_top(e));
+    i32(w, stack_top(e) - RANDOM_BYTES); /* Strings end immediately before AT_RANDOM. */
     op_index(w, LOCAL_GET, 0);
     byte(w, I32_SUB);
     byte(w, END);
@@ -131,8 +131,9 @@ static void aux(Writer *w, unsigned frame, unsigned slot, unsigned tag, uint64_t
     mem(w, 0x37, 3, slot * 16 + 8);
 }
 void wasm_start_body(Writer *w, const Elf *e, unsigned entry) {
-    enum { ARGC, ENVC, SIZE, COUNT, STRING, SP, I, LEN, VECTOR, AUX, RSP = 4 };
-    unsigned pairs = e->has_phdr ? 6 : 3;
+    enum { ARGC, ENVC, SIZE, RANDOM_LOW, RANDOM_HIGH, COUNT, STRING, SP, I, LEN, VECTOR, AUX, RSP = 4 };
+    unsigned pairs = e->has_phdr ? 7 : 4;
+    const uint32_t random = stack_top(e) - RANDOM_BYTES;
     uint32_t body = begin(w);
     uleb(w, 1);
     uleb(w, 7);
@@ -162,6 +163,13 @@ void wasm_start_body(Writer *w, const Elf *e, unsigned entry) {
     op_index(w, LOCAL_GET, SIZE);
     op_index(w, W_CALL, STRING_INPUT);
     op_index(w, LOCAL_SET, STRING);
+    /* Entropy is an explicit process input, not part of the translation.
+       No scanning the string bytes, auxiliary buffer or additional import. */
+    for (unsigned i = 0; i < 2; ++i) {
+        i32(w, random);
+        op_index(w, LOCAL_GET, RANDOM_LOW + i);
+        mem(w, 0x37, 3, 8 * i);
+    }
     /* argc, argv[], 0, envp[], 0, auxv[]; the AMD64 psABI requires
        16-byte RSP alignment. The size limits leave at least 128 KiB below. */
     op_index(w, LOCAL_GET, STRING);
@@ -202,7 +210,7 @@ void wasm_start_body(Writer *w, const Elf *e, unsigned entry) {
     mem(w, 0x28, 2, stack_top(e));
     op_index(w, LOCAL_SET, LEN);
     op_index(w, LOCAL_GET, LEN);
-    i32(w, stack_top(e));
+    i32(w, random);
     op_index(w, LOCAL_GET, STRING);
     byte(w, I32_SUB);
     byte(w, I32_GEU);
@@ -223,7 +231,7 @@ void wasm_start_body(Writer *w, const Elf *e, unsigned entry) {
     byte(w, END);
     byte(w, END);
     op_index(w, LOCAL_GET, STRING);
-    i32(w, stack_top(e));
+    i32(w, random);
     byte(w, I32_NE);
     trap_if(w);
     /* A new instance supplies the null argv/envp words in zeroed stack RAM. */
@@ -243,6 +251,7 @@ void wasm_start_body(Writer *w, const Elf *e, unsigned entry) {
     }
     aux(w, AUX, a++, 6, 4096);
     aux(w, AUX, a++, 9, e->entry);
+    aux(w, AUX, a++, 25, STACK_VA + STACK_BYTES - RANDOM_BYTES);
     aux(w, AUX, a, 0, 0);
     stack_va(w, e, SP);
     op_index(w, SET, RSP);

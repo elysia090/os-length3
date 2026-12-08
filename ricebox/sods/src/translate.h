@@ -12,6 +12,7 @@ enum {
     MAX_INSNS = 32768,
     MAX_STRINGS = 256,
     MAX_STRING_BYTES = 65536,
+    RANDOM_BYTES = 16, /* Linux AT_RANDOM points to sixteen bytes on the entry stack. */
     STACK_BYTES = 256 << 10
 };
 #define STACK_VA UINT64_C(0x00007fffffc00000)

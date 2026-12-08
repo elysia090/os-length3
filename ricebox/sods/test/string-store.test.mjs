@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { assemble, compare, guest, halt, translate } from "./native-oracle.mjs";
+import { startWitness, assemble, compare, guest, halt, translate } from "./native-oracle.mjs";
 import { observeGlobals } from "./observe-globals.mjs";
 
 const widthSuffix = ["b","w","l","q"];
@@ -74,7 +74,7 @@ async function observe({backward=false, rep=true, count=4n, start, regions, nati
   new DataView(e.memory.buffer).setUint32(e.lengths.value,0,true);
   // A zero-progress REP loop must fail, not hang the test process. A VM
   // deadline is a different error from the guest trap expected here.
-  const run = () => e.run(1,0,1);
+  const run = () => startWitness(e, 1,0,1);
   assert.throws(()=>runInNewContext("run()", {run}, {timeout:1500}), WebAssembly.RuntimeError);
   const unsigned = x => BigInt.asUintN(64,x);
   assert.equal(unsigned(e.rax.value), pattern);
@@ -137,7 +137,7 @@ test("32-bit address-size STOS is not treated as a 64-bit-address store", async 
   const visible = observeGlobals(translate(f.elf).bytes,[["count",1],["index",7]]);
   const {instance:{exports:e}} = await WebAssembly.instantiate(visible,
     {io:{write(){assert.fail("no guest output");}}});
-  assert.throws(()=>e.run(1,0,1), WebAssembly.RuntimeError);
+  assert.throws(()=>startWitness(e, 1,0,1), WebAssembly.RuntimeError);
   assert.equal(e.index.value,0x100403000n);
   assert.equal(e.count.value,0x100000001n);
   assert.deepEqual(Buffer.from(e.memory.buffer,0x2000,8),Buffer.alloc(8,0x6f));

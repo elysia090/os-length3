@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import test from "node:test";
-import {assemble, compare, guest, halt, translate} from "./native-oracle.mjs";
+import { startWitness,assemble, compare, guest, halt, translate} from "./native-oracle.mjs";
 import {observeGlobals} from "./observe-globals.mjs";
 
 const exit37="mov $37,%edi; "+halt;
@@ -69,7 +69,7 @@ test("full 4/8/16-byte accesses at page end; a missing byte commits neither a ha
     const {instance:{exports:e}}=await WebAssembly.instantiate(
       observeGlobals(translate(f.elf).bytes,[["after",13],["lo",22],["hi",23]]),
       {io:{write(){assert.fail("no I/O");}}});
-    assert.throws(()=>e.run(1,0,1),WebAssembly.RuntimeError);
+    assert.throws(()=>startWitness(e, 1,0,1),WebAssembly.RuntimeError);
     assert.equal(e.after.value,ok?37n:0n,op);
     const data=Buffer.from(e.memory.buffer,va-0x401000,size), expected=Buffer.alloc(size,0x51);
     const lanes=Buffer.alloc(16);lanes.writeBigUInt64LE(word);lanes.writeBigUInt64LE(word,8);
@@ -88,7 +88,7 @@ test("correctly distinguishes unimplemented scalar/aligned/MMX and unpack memory
     assert.equal(native(f).status,37,op);
     const {instance:{exports:e}}=await WebAssembly.instantiate(
       observeGlobals(translate(f.elf).bytes,[["after",7]]),{io:{write(){assert.fail("unexpected I/O");}}});
-    assert.throws(()=>e.run(1,0,1),WebAssembly.RuntimeError);
+    assert.throws(()=>startWitness(e, 1,0,1),WebAssembly.RuntimeError);
     assert.equal(e.after.value,0n,op);
   }
 });
@@ -100,7 +100,7 @@ test("XMM to GPR invalidates an earlier computed JMP but a pure XMM operation do
     movq %xmm15,%r12; jmp *%r12; first: mov $71,%edi; ${halt}; second: ${exit37}`));
   assert.equal(native(g).status,37);
   const {instance:{exports:e}}=await WebAssembly.instantiate(translate(g.elf).bytes,{io:{write(){assert.fail();}}});
-  assert.throws(()=>e.run(1,0,1),WebAssembly.RuntimeError);
+  assert.throws(()=>startWitness(e, 1,0,1),WebAssembly.RuntimeError);
 });
 
 function globalCount(bytes) {

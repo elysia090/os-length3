@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { run } from "../src/index.mjs";
-import { assemble, compare, guest, halt, translate } from "./native-oracle.mjs";
+import { startWitness, assemble, compare, guest, halt, translate } from "./native-oracle.mjs";
 
 test("direct calls expose a real return PC on the guest stack and nested returns restore RSP", async () => {
   const program = assemble(guest(`
@@ -106,7 +106,7 @@ test("faulting stack operations do not consume RSP or call an output transport",
     const { instance: { exports: api } } = await WebAssembly.instantiate(observeGlobals(bytes, [["rsp", 4], ["before", 12]]), { io: { write } });
     new DataView(api.memory.buffer).setUint32(api.lengths.value, 0, true);
     new Uint8Array(api.memory.buffer)[api.strings(1)] = 0;
-    assert.throws(() => api.run(1, 0, 1), WebAssembly.RuntimeError);
+    assert.throws(() => startWitness(api, 1, 0, 1), WebAssembly.RuntimeError);
     assert.notEqual(api.before.value, 0n);
     assert.equal(api.rsp.value, api.before.value);
     assert.equal(calls, 0);

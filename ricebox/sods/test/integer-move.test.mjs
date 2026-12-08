@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import test from "node:test";
-import {assemble, compare, guest, halt, translate} from "./native-oracle.mjs";
+import { startWitness,assemble, compare, guest, halt, translate} from "./native-oracle.mjs";
 import {observeGlobals} from "./observe-globals.mjs";
 
 const exit37="mov $37,%edi; "+halt;
@@ -70,7 +70,7 @@ test("a narrow MOV requires exactly its source/destination width, and a plain st
     assert.equal(native(f).signal,ok?"SIGILL":"SIGSEGV",insn);
     const {instance:{exports:e}}=await WebAssembly.instantiate(
       observeGlobals(translate(f.elf).bytes,[["rax",0],["after",13]]),{io:{write(){assert.fail();}}});
-    assert.throws(()=>e.run(1,0,1),WebAssembly.RuntimeError);
+    assert.throws(()=>startWitness(e, 1,0,1),WebAssembly.RuntimeError);
     assert.equal(e.after.value,ok?37n:0n);
     let val=dirty;const mem=Buffer.alloc(left,0x51);
     if(ok&&!store) val=width===1?(dirty&~0xff00n)|0x5100n:(dirty&~0xffffn)|0x5151n;
@@ -88,7 +88,7 @@ test("partial MOV does not justify a full 64-bit register-JMP target",async()=>{
     if(keep)assert.equal((await compare(f)).status,37);
     else {
       const {instance:{exports:e}}=await WebAssembly.instantiate(translate(f.elf).bytes,{io:{write(){assert.fail();}}});
-      assert.throws(()=>e.run(1,0,1),WebAssembly.RuntimeError);
+      assert.throws(()=>startWitness(e, 1,0,1),WebAssembly.RuntimeError);
     }
   }
 });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { assemble, compare, guest, halt, translate } from "./native-oracle.mjs";
+import { startWitness, assemble, compare, guest, halt, translate } from "./native-oracle.mjs";
 import { run } from "../src/index.mjs";
 import { observeGlobals } from "./observe-globals.mjs";
 
@@ -88,7 +88,7 @@ test("two interleaved instances of one compiled module never see each other's FS
     }}}).exports;
     new DataView(e.memory.buffer).setUint32(e.lengths.value,1,true);
     new Uint8Array(e.memory.buffer)[e.strings(2)]=name.charCodeAt(0);
-    return {chunks,start:()=>e.run(1,0,2)};
+    return {chunks,start:()=>startWitness(e, 1,0,2)};
   }
   const second=instance("B",()=>{}), first=instance("A",()=>assert.equal(second.start(),37));
   assert.equal(first.start(),37);
@@ -107,7 +107,7 @@ test("the full 64-bit FS sum is checked; unsupported GS cannot secretly read FS"
     const n=spawnSync(f.file,[],{timeout:1000}); assert.ifError(n.error); assert.equal(n.signal,signal);
     const {instance:{exports:e}}=await WebAssembly.instantiate(
       observeGlobals(translate(f.elf).bytes,[["reached",12],["value",8]]),{io:{write(){assert.fail("no I/O");}}});
-    assert.throws(()=>e.run(1,0,1),WebAssembly.RuntimeError);
+    assert.throws(()=>startWitness(e, 1,0,1),WebAssembly.RuntimeError);
     assert.equal(e.reached.value,0n); assert.equal(e.value.value,0n);
   }
 });

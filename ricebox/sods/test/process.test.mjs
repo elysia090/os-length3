@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { run } from "../src/index.mjs";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { assemble, compare, guest, halt, principal, translate } from "./native-oracle.mjs";
+import { startWitness, assemble, compare, guest, halt, principal, translate } from "./native-oracle.mjs";
 
 test("a pure BSS PT_LOAD owns memory but no bytes at its nominal file offset", async () => {
   for (const address of ["0x400000", "0x100400000"]) {
@@ -96,8 +96,8 @@ test("invalid process input fails before guest output", async () => {
   const {instance} = await WebAssembly.instantiate(bytes, { io: { write() { throw new Error("unexpected I/O"); } } });
   const e = instance.exports;
   new DataView(e.memory.buffer).setUint32(e.lengths.value, 0xffffffff, true);
-  assert.throws(() => e.run(1,0,1), WebAssembly.RuntimeError);
+  assert.throws(() => startWitness(e, 1,0,1), WebAssembly.RuntimeError);
   // Even a failed raw startup consumes the instance, not a later process.
   new DataView(e.memory.buffer).setUint32(e.lengths.value, 0, true);
-  assert.throws(() => e.run(1,0,1), WebAssembly.RuntimeError);
+  assert.throws(() => startWitness(e, 1,0,1), WebAssembly.RuntimeError);
 });

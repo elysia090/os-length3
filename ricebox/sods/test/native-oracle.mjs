@@ -26,6 +26,9 @@ export function guest(body, data = "") {
   return ".global _start\n.text\n_start:\n" + body + "\n ud2\n" + data + "\n";
 }
 export const halt = "mov $60,%eax\n syscall";
+// Raw register/memory witnesses supply explicit reproducible entropy. Ordinary
+// launches use run() and its production entropy path, including the browser.
+export const startWitness = (api, argc, envc, size) => api.run(argc, envc, size, 0n, 0n);
 export const principal = assemble(readFileSync(fileURLToPath(new URL("guest.s", import.meta.url)), "utf8"));
 
 export async function compare(fixture, invocation) {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import test from "node:test";
-import { assemble, compare, guest, halt, translate } from "./native-oracle.mjs";
+import { startWitness, assemble, compare, guest, halt, translate } from "./native-oracle.mjs";
 import { run } from "../src/index.mjs";
 
 const set="movabs $0x1000000da,%rax; syscall"; // set_tid_address, low int nr
@@ -67,7 +67,7 @@ test("the registered pointer belongs only to its own instance, even across reent
     }}}).exports;
     new DataView(e.memory.buffer).setUint32(e.lengths.value,1,true);
     new Uint8Array(e.memory.buffer)[e.strings(2)]=name.charCodeAt(0);
-    return {seen,start:()=>e.run(1,0,2)};
+    return {seen,start:()=>startWitness(e, 1,0,2)};
   }
   const b=launch("B",()=>{}),a=launch("A",()=>assert.equal(b.start(),37)); assert.equal(a.start(),37);
   for(const [name,process] of [["A",a],["B",b]]) {
@@ -96,7 +96,7 @@ test("last user of the mm: neither exit nor exit_group clears the guest word",as
     let off;
     const {instance:{exports:e}}=await WebAssembly.instantiate(translate(f.elf).bytes,
       {io:{write(fd,p,n){assert.equal(fd,1);assert.equal(n,4);off=p;return n;}}});
-    assert.equal(e.run(1,0,1),37); assert.notEqual(off,undefined);
+    assert.equal(startWitness(e, 1,0,1),37); assert.notEqual(off,undefined);
     assert.equal(new DataView(e.memory.buffer).getUint32(off,true),0x51525354);
   }
 });
