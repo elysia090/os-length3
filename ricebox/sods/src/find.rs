@@ -297,8 +297,8 @@ fn walk_all(elf: &Elf, seen: &Seen, jobs: &[Job], references: Option<&mut Refere
     let mut own = References::default();
     let r = references.unwrap_or(&mut own);
     let mut calls = Vec::new();
-    let threads = if cfg!(target_family = "wasm") { 1 } else { std::thread::available_parallelism().map_or(1, |t| t.get()) };
-    if threads == 1 || jobs.len() < 64 { let walked = go(jobs, r, &mut calls, scratch); return (walked, calls); }
+    let threads = if cfg!(target_family = "wasm") || jobs.len() < 64 { 1 } else { std::thread::available_parallelism().map_or(1, |t| t.get()) };
+    if threads == 1 { let walked = go(jobs, r, &mut calls, scratch); return (walked, calls); }
     let size = jobs.len().div_ceil(threads);
     let parts: Vec<_> = std::thread::scope(|scope| {
         let workers: Vec<_> = jobs.chunks(size).map(|part| {

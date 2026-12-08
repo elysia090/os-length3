@@ -231,10 +231,10 @@ fn lower_all(elf: &Elf, program: &Program, base: u32, replay_targets: Option<&En
     let handed = Liveness::for_lowering(program, &summaries, resumable_syscalls);
     let cx = Lowering { elf, program, handed: &handed, summaries: &summaries, trace: options.trace, resumable_syscalls };
     let n = program.functions.len();
-    let threads = if cfg!(target_family = "wasm") { 1 } else { std::thread::available_parallelism().map_or(1, |t| t.get()) };
+    let threads = if cfg!(target_family = "wasm") || n < 64 { 1 } else { std::thread::available_parallelism().map_or(1, |t| t.get()) };
     let mut xmm_imports = false;
     // A few functions are not worth a thread.
-    if threads == 1 || n < 64 {
+    if threads == 1 {
         for f in 0..n { xmm_imports |= lower_with_imports(&cx, f as u32, base, replay_targets, report, frame, &mut code.wasm); }
         return xmm_imports;
     }
