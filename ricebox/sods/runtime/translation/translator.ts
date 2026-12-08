@@ -162,7 +162,6 @@ export async function loadTranslator(source: WebAssembly.Module | BufferSource):
   // one module, and its first translation still running, are told apart), while the translator holds its ELF parsed
   // with the starts translated so far (it keeps a few, and adds each module's starts itself).
   let handles = new WeakMap<Set<bigint>, number>();
-  const open = new Set<number>();
   const opened = (elf: Uint8Array, known: Set<bigint>): number => {
     const list = [...known];
     const k = put(words(list));
@@ -170,7 +169,6 @@ export async function loadTranslator(source: WebAssembly.Module | BufferSource):
     x.sods_free(k, list.length * 8);
     if (handle === 0) output(1);
     handles.set(known, handle);
-    open.add(handle);
     return handle;
   };
   /** Code reached later: from `seeds`, past the `known` addresses (a set, read only when the ELF is opened; the program's handle), filling table slots from `base`. */
@@ -181,7 +179,6 @@ export async function loadTranslator(source: WebAssembly.Module | BufferSource):
     let status = go(handle);
     // Let go of by the translator for others since: open it again.
     if (status !== 0 && new TextDecoder().decode(new Uint8Array(x.memory.buffer, x.sods_output_ptr(), x.sods_output_len())) === 'that ELF is not open') {
-      open.delete(handle);
       status = go(opened(elf, known));
     }
     x.sods_free(s, seeds.length * 8);
@@ -193,7 +190,6 @@ export async function loadTranslator(source: WebAssembly.Module | BufferSource):
     if (handle === undefined) return;
     x.sods_close(handle);
     handles.delete(known);
-    open.delete(handle);
   };
   let translatorEpoch: object = {};
   if (x.sods_mapped_core_v4 && (x.sods_open_mapped_v1 || x.sods_open_mapped_v2)) {
@@ -294,7 +290,6 @@ export async function loadTranslator(source: WebAssembly.Module | BufferSource):
     if (run) x.sods_run(Number(run));
     base = x.memory.buffer.byteLength;
     handles = new WeakMap();
-    open.clear();
     return true;
   };
   translate.module = module;
