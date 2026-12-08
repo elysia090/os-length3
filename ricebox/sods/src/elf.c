@@ -36,7 +36,9 @@ int elf_open(Elf *e, const uint8_t *p, uint32_t size) {
             continue;
         uint64_t off = le(h + 8, 8), va = le(h + 16, 8), fs = le(h + 32, 8);
         uint64_t ms = le(h + 40, 8), align = le(h + 48, 8);
-        if (!span(off, fs, size) || ms < fs || ms > MAX_IMAGE || !span(va, ms, UINT64_MAX) ||
+        /* A pure BSS segment has no file range. GNU ld may give it the
+           next page offset even when the file ends before that page. */
+        if ((fs && !span(off, fs, size)) || ms < fs || ms > MAX_IMAGE || !span(va, ms, UINT64_MAX) ||
             (flags & 3) == 3 ||
             (align > 1 && ((align & (align - 1)) || ((off ^ va) & (align - 1)))))
             return 0;
@@ -48,7 +50,7 @@ int elf_open(Elf *e, const uint8_t *p, uint32_t size) {
            order a single predecessor is a complete overlap check. */
         if (e->count && va < e->end)
             return 0;
-        e->load[e->count++] = (Segment){va, (uint32_t)off, (uint32_t)fs, (uint32_t)ms, flags};
+        e->load[e->count++] = (Segment){va, fs ? (uint32_t)off : 0, (uint32_t)fs, (uint32_t)ms, flags};
         if (e->count == 1)
             e->base = va;
         e->end = va + ms;

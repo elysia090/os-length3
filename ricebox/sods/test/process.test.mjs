@@ -5,6 +5,33 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { assemble, compare, guest, halt, principal, translate } from "./native-oracle.mjs";
 
+test("a pure BSS PT_LOAD owns memory but no bytes at its nominal file offset", async () => {
+  for (const address of ["0x400000", "0x100400000"]) {
+    const script = `ENTRY(_start)
+      PHDRS { text PT_LOAD FILEHDR PHDRS FLAGS(5); state PT_LOAD FLAGS(6); }
+      SECTIONS { . = ${address} + SIZEOF_HEADERS; .text : { *(.text) } :text
+        . = ALIGN(0x1000); .bss : { *(.bss) } :state
+        /DISCARD/ : { *(.note*) *(.comment*) } }`;
+    const f = assemble(guest("mov slot(%rip),%rdi\n cmp $0,%rdi\n jne fail\n" +
+      "mov $37,%eax\n mov %rax,slot(%rip)\n mov slot(%rip),%rdi\n" + halt +
+      "\nfail: mov $99,%edi\n" + halt, ".bss\nslot: .skip 8"), script);
+    const ph = Number(f.elf.readBigUInt64LE(32)) + 56;
+    assert.equal(f.elf.readUInt32LE(ph), 1);
+    assert.equal(f.elf.readBigUInt64LE(ph + 32), 0n);
+    assert.equal(f.elf.readBigUInt64LE(ph + 40), 8n);
+    assert.ok(f.elf.readBigUInt64LE(ph + 8) > BigInt(f.elf.length));
+    assert.equal((await compare(f)).status, 37);
+    // With even one file-backed byte that beyond-EOF offset really is bad.
+    const broken = Buffer.from(f.elf);
+    broken.writeBigUInt64LE(1n, ph + 32);
+    assert.throws(() => translate(broken), /unsupported ELF/);
+    // The empty range does not waive p_offset / p_vaddr alignment.
+    broken.writeBigUInt64LE(0n, ph + 32);
+    broken.writeBigUInt64LE(broken.readBigUInt64LE(ph + 8) + 1n, ph + 8);
+    assert.throws(() => translate(broken), /unsupported ELF/);
+  }
+});
+
 test("actual AMD64 process entry: aligned stack, argv, envp, auxv, red zone and separate streams", async () => {
   const f = assemble(readFileSync(new URL("process-entry.s", import.meta.url), "utf8"));
   const a = await compare(f, { argv: ["./guest", "A☕B", ""], env: ["E=local"] });
