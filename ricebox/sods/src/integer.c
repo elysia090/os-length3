@@ -344,6 +344,17 @@ void wasm_integer(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
         read_register(w, x->src, x->bits);
         write_register(w, x->dst, x->bits);
         break;
+    case SETCC:
+        /* Both outcomes write one byte. Memory never needs the old value. */
+        if (x->dst == MEM_OPERAND && !wasm_operand_offset(w, e, x, next_pc, 1, 2)) break;
+        wasm_condition(w, x->mem.predicate);
+        if (x->dst == MEM_OPERAND) {
+            byte(w, 0x3a); uleb(w, 0); uleb(w, 0); /* i32.store8 */
+        } else {
+            byte(w, I64_FROM_BOOL);
+            write_register(w, x->dst, 8);
+        }
+        break;
     case CMOV:
         /* The memory source must be readable even when the condition is false.
            Select the low lane, then apply the ordinary destination-width rule. */

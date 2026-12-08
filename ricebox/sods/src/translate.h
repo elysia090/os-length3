@@ -69,7 +69,7 @@ enum Operation {
     ILLEGAL,
     MOV_IMM,
     MOV_REG,
-    CMOV,
+    CMOV, SETCC,
     XCHG_REG,
     CMPXCHG_MEM,
     MOVSXD, MOVSX8, MOVSX16,
@@ -117,7 +117,7 @@ typedef struct {
         uint64_t value;                  /* Register immediate or branch target. */
         struct {
             int32_t disp;
-            union { int32_t imm; uint32_t predicate; }; /* CMOV has no immediate. */
+            union { int32_t imm; uint32_t predicate; }; /* CMOV and SETcc have no immediate. */
         } mem;
     };
 } Insn;
