@@ -16,7 +16,7 @@ full Linux ABI, a general x86 CPU, or a kernel boot witness.
    instructions. [address.c](address.c) maps instruction operands to checked
    spans. [integer.c](integer.c) handles arithmetic/flags, [xmm.c](xmm.c)
    handles XMM data and bitwise operations, [calls.c](calls.c) stack control, and
-   [stos.c](stos.c) string stores.
+   [string-memory.c](string-memory.c) string memory operations.
 4. [process.c](process.c) constructs the initial stack and checks process memory.
    [syscall.c](syscall.c) emits one process service shared by its syscall sites;
    [heap.c](heap.c) maintains the private program break; [mapping.c](mapping.c) admits a fixed guard inside it.
@@ -61,7 +61,7 @@ full Linux ABI, a general x86 CPU, or a kernel boot witness.
 | Carry arithmetic | ADC and SBB consume the old CF at 8/16/32/64 bits and update CF/PF/AF/ZF/SF/OF from the original operands and truncated result. Register, memory and immediate forms are admitted. LOCK on a memory destination follows the private-memory rule below. |
 | Signed multiply | IMUL r,r/m (0F AF) and immediate IMUL (69/6B) multiply signed 16-, 32- or 64-bit operands into a register. [multiply.c](multiply.c) computes CF/OF from an exact signed upper half or a translation-time bound; SF/ZF/AF/PF are undefined. Implicit wide-product forms are not supported. |
 | Direct control | All 16 conditions with short/near branches. Direct CALL pushes the real return PC to guest memory. PUSH is a 64-bit register or signed immediate, POP a 64-bit register. RET and RET imm16 read the real guest stack; no shadow stack. |
-| String stores | STOS stores AL/AX/EAX/RAX. CLD/STD select direction; REP uses 64-bit RCX. The EDI/ECX address-size override is unsupported. |
+| String memory | [MOVS and STOS](string-memory.c) copy or store one byte/word/dword/qword. Bare MOVS snapshots readable [FS:]RSI, writes RDI, then advances both 64-bit indices according to DF; flags and RCX are unchanged. STOS stores the accumulator and advances RDI. Only STOS supports REP; REP MOVS and 32-bit address-size overrides are unsupported. |
 
 For these lane moves, each referenced XMM costs two per-instance i64 globals;
 an unused register costs none. MOVD/Q into XMM zeroes the remaining bits of

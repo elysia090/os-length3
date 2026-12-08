@@ -89,7 +89,10 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
         op = take(&c, 1);
     }
     x.bits = rex & 8 ? 64 : 32;
-    if (op == 0xaa || op == 0xab) {
+    if (op == 0xa4 || op == 0xa5) {
+        x.op = MOVS; /* A repeat prefix is a different, not-yet-admitted operation. */
+        x.bits = op == 0xa4 ? 8 : rex & 8 ? 64 : size16 ? 16 : 32;
+    } else if (op == 0xaa || op == 0xab) {
         x.op = repeat ? REP_STOS : STOS;
         x.bits = op == 0xaa ? 8 : rex & 8 ? 64 : size16 ? 16 : 32;
     } else if (op == 0xfc || op == 0xfd) {
@@ -343,7 +346,7 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
         }
     }
     if (fs && x.op != LEA && x.op != NOP) {
-        if (x.op == LOAD || x.op == STORE || x.op == STORE_IMM ||
+        if (x.op == MOVS || x.op == LOAD || x.op == STORE || x.op == STORE_IMM ||
             x.src == MEM_OPERAND || x.dst == MEM_OPERAND)
             x.address_mode |= USE_FS;
         else return (Insn){0}; /* Only explicit memory operands; no ignored-prefix guessing. */
@@ -354,7 +357,7 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
         (locked && !(x.dst == MEM_OPERAND && (alu_rmw(x.op) || x.op == CMPXCHG_MEM))) ||
         (cs && (fs || x.op != NOP)) ||
         (repeat && x.op != REP_STOS && x.op != XMM_COPY && x.op != XMM_LOW) ||
-        (size16 && x.op != NOP && x.op != STOS && x.op != REP_STOS &&
+        (size16 && x.op != NOP && x.op != MOVS && x.op != STOS && x.op != REP_STOS &&
          !scalar_alu(x.op) && x.op != IMUL_IMM && x.op != IMUL_REG && x.op != UDIV &&
          x.op != SHIFT_LEFT && x.op != SHIFT_RIGHT && x.op != SHIFT_SIGNED_RIGHT && !xmm_op(x.op) &&
          x.op != MOV_REG && x.op != MOV_IMM && x.op != XCHG_REG && x.op != CMPXCHG_MEM &&

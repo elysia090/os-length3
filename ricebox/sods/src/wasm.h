@@ -195,7 +195,7 @@ typedef void (*RegionEmitter)(Writer *, Region);
 void wasm_region_contains(Writer *, Region);
 void wasm_region_offset(Writer *, Region);
 void wasm_visit_regions(Writer *, const Elf *, RegionEmitter, unsigned heap);
-void wasm_stos(Writer *, const Insn *, unsigned repeat_to);
+void wasm_string_memory(Writer *, const Insn *, unsigned repeat_to);
 void wasm_store_span_body(Writer *, const Elf *, unsigned heap);
 void wasm_repeat_body(Writer *, unsigned span_fn);
 

@@ -26,8 +26,8 @@ void wasm_linear(Writer *w, const Elf *e, const Insn *x, uint64_t next,
         byte(w, x->value ? I64_OR : I64_AND);
         op_index(w, SET, 16);
         break;
-    case STOS: case REP_STOS:
-        wasm_stos(w, x, repeat_to);
+    case MOVS: case STOS: case REP_STOS:
+        wasm_string_memory(w, x, repeat_to);
         break;
     case NOP:
         break;

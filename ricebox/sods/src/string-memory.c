@@ -1,6 +1,6 @@
 #include "wasm.h"
 
-enum { RAX = 0, RCX = 1, RDI = 7, FLAGS = 16 };
+enum { RAX = 0, RCX = 1, RSI = 6, RDI = 7, FLAGS = 16 };
 enum {
     ELSE = 0x05, SELECT = 0x1b, TEE = 0x22, I32_EQ = 0x46, I32_LTU = 0x49,
     I32_ADD = 0x6a, I32_SUB = 0x6b, I32_SHL = 0x74, I32_SHRU = 0x76,
@@ -13,7 +13,7 @@ static void direction(Writer *w) {
     byte(w, I64_AND);
     byte(w, I32_WRAP); /* select accepts any nonzero i32 for DF=1. */
 }
-void wasm_stos(Writer *w, const Insn *x, unsigned repeat_to) {
+void wasm_string_memory(Writer *w, const Insn *x, unsigned repeat_to) {
     unsigned shift = x->bits == 64 ? 3 : x->bits == 32 ? 2 : x->bits == 16 ? 1 : 0;
     uint64_t width = UINT64_C(1) << shift;
     if (x->op == REP_STOS) {
@@ -21,19 +21,23 @@ void wasm_stos(Writer *w, const Insn *x, unsigned repeat_to) {
         op_index(w, 0x10, repeat_to);
         return;
     }
-    op_index(w, GET, RDI);
-    i64(w, width);
-    i32(w, 2); /* Only a write permission is needed. */
-    op_index(w, 0x10, ADDRESS);
-    op_index(w, GET, RAX);
-    wasm_scalar_mem(w, shift, 1); /* Invalid OFFSET traps before a guest register changes. */
-    op_index(w, GET, RDI);
-    i64(w, -width);
-    i64(w, width);
-    direction(w);
-    byte(w, SELECT);
-    byte(w, I64_ADD);
-    op_index(w, SET, RDI);
+    if (x->op == MOVS) {
+        op_index(w, GET, RSI);
+        if (x->address_mode & USE_FS) { op_index(w, GET, FS_BASE); byte(w, I64_ADD); }
+        i64(w, width); i32(w, 4); op_index(w, 0x10, ADDRESS);
+        wasm_scalar_mem(w, shift, 0); op_index(w, LOCAL_SET, 0); /* Old source before any write. */
+    }
+    op_index(w, GET, RDI); i64(w, width); i32(w, 2); op_index(w, 0x10, ADDRESS);
+    if (x->op == MOVS) op_index(w, LOCAL_GET, 0); else op_index(w, GET, RAX);
+    wasm_scalar_mem(w, shift, 1); /* Invalid offset traps before either index changes. */
+    if (x->op != MOVS) op_index(w, GET, RDI);
+    i64(w, -width); i64(w, width); direction(w); byte(w, SELECT);
+    if (x->op == MOVS) {
+        op_index(w, LOCAL_SET, 0); /* Select the post-retirement stride once for both indexes. */
+        op_index(w, GET, RSI); op_index(w, LOCAL_GET, 0); byte(w, I64_ADD); op_index(w, SET, RSI);
+        op_index(w, GET, RDI); op_index(w, LOCAL_GET, 0);
+    }
+    byte(w, I64_ADD); op_index(w, SET, RDI);
 }
 
 /* STORE_SPAN returns (available bytes in the requested direction, physical

@@ -119,7 +119,7 @@ enum Operation {
     RET,
     SYSCALL,
     SET_DF,
-    STOS,
+    MOVS, STOS,
     REP_STOS,
     NOP,
     XMM_FROM_SCALAR, XMM_TO_SCALAR, XMM_COPY, XMM_LOW, XMM_UNPACK_LOW, XMM_XOR
