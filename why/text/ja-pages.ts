@@ -250,6 +250,7 @@ export default {
   '{why}. Resuming download (attempt {n})': '{why}。中断した箇所から再開します（{n}回目）',
   'Preparing…': '準備中…',
   'Starting…': '起動中…',
+  'Stopping…': '停止中…',
   'Paste at most 1 MiB at a time': '貼り付けは一度に 1 MiB までです',
   '{why} (some input was already sent)': '{why}（入力の一部は送信済みです）',
   'Unsaved Prompt changes: {list}. Kept in this tab for retry.': '未保存の Prompt の変更：{list}。再試行できるよう、このタブに保持しています。',

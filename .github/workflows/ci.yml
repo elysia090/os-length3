@@ -48,7 +48,7 @@ jobs:
             'why/**/*.rs', 'why/Cargo.toml', 'why/api/web/Cargo.toml',
             'why/repo/templates.json', 'why/build/core-wasm.ts',
             'ricebox/distribution/src/**', 'ricebox/distribution/Cargo.toml',
-            'ricebox/distribution/build.rs') }}
+            'ricebox/distribution/build.rs', 'ricebox/prompt/**/*.rs') }}
         run: echo "key=core-wasm-$INPUT_HASH" >> "$GITHUB_OUTPUT"
       - id: kept
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -87,6 +87,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       artifact-id: ${{ steps.artifact.outputs.artifact-id }}
+      index-sha256: ${{ steps.browser-index.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -138,6 +139,26 @@ jobs:
           root=${PINNED_NATIVE_ROOT:?Pinned native root was not acquired}
           sh why/build/webroot.sh "$root" why/app/public/webroot
           node ricebox/distribution/verification/distribution.ts "$root" why/app/public/webroot
+      # This is the producer's checked stage (or its exact-input cache), before creating the artifact.
+      # The indexed smoke must not derive its trusted pin from the archive it downloads.
+      - name: Record the indexed browser input identity
+        id: browser-index
+        shell: bash
+        run: |
+          indexed_receipt() {
+            local root=why/app/public/webroot sha name bytes
+            sha=$(jq -er '.index.sha256 | select(type == "string" and test("^[a-f0-9]{64}$"))' "$root/webroot.json") || return 1
+            name="index-$sha.json"
+            bytes=$(stat -c %s "$root/$name") || return 1
+            jq -e --arg name "$name" --argjson bytes "$bytes" \
+              '.index.path == $name and .index.size == $bytes' "$root/webroot.json" >/dev/null || return 1
+            printf '%s  %s\n' "$sha" "$root/$name" | sha256sum --check --status || return 1
+            jq -e '.translations == [] and (.execution.programs | any(.path == "/usr/bin/bash"))' "$root/$name" >/dev/null || return 1
+            printf 'sha256=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+          }
+          if ! indexed_receipt; then
+            echo "::warning::No indexed browser receipt; the indexed smoke will fail after the default shard runs"
+          fi
       # Tar keeps the tree and its metadata intact; the artifact need not compress the zstd stream again.
       - name: Pack web root
         run: tar --zstd -cf "$RUNNER_TEMP/ci-webroot.tar.zst" -C why/app/public webroot
@@ -590,6 +611,118 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo test --locked --release -p why-desktop --test prompt-owner
 
+      # Qualify the existing archive route before #264 considers changing it.
+      - name: Run the stock translated Windows app
+        if: runner.os == 'Windows' && github.event_name == 'pull_request' && github.event.pull_request.number == 264
+        id: webview2
+        timeout-minutes: 12
+        shell: pwsh
+        run: node why/test/desktop/webview2.ts target/release/why-desktop.exe "$env:RUNNER_TEMP/why-webview2-evidence"
+      - name: Read the stock Windows crash event
+        if: failure() && steps.webview2.outcome == 'failure'
+        timeout-minutes: 1
+        shell: pwsh
+        run: .\why\test\desktop\stock-webview-crash.ps1 "$env:RUNNER_TEMP/why-webview2-evidence"
+      - name: Diagnose stock Windows fail-fast (second isolated session)
+        if: failure() && runner.os == 'Windows' && github.event.pull_request.number == 264 && steps.webview2.outcome == 'failure'
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $evidence = Join-Path $env:RUNNER_TEMP 'why-webview2-evidence'
+          $launch = Join-Path $evidence 'save-launch.json'
+          if (!(Test-Path -LiteralPath $launch) -or (Get-Content -LiteralPath $launch -Raw | ConvertFrom-Json).desktopExitCode -ne '0xc0000409') {
+            Write-Output 'The ordinary stock launch did not record this fail-fast; no debugger session.'
+            exit 0
+          }
+          $ordinary = Get-Content -LiteralPath (Join-Path $evidence 'receipt.json') -Raw | ConvertFrom-Json
+          $exe = 'target/release/why-desktop.exe'
+          if ((Get-FileHash -LiteralPath $exe).Hash -ne $ordinary.executables.desktop -or
+              (Get-FileHash -LiteralPath 'target/release/why.exe').Hash -ne $ordinary.executables.sidecar) {
+            throw 'The diagnostic binaries must be identical to the ordinary stock launch.'
+          }
+          # The debugger starts a separate, disposable process. It does not satisfy the ordinary UI gate.
+          pwsh -NoProfile -File why/test/desktop/diagnose-stock-webview.ps1 -Exe $exe -Evidence (Join-Path $evidence 'cdb-diagnostic') -Seconds 60
+          exit $LASTEXITCODE
+      - name: Probe Rust startup in a separate diagnostic executable
+        if: failure() && runner.os == 'Windows' && github.event.pull_request.number == 264 && steps.webview2.outcome == 'failure'
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          $evidence = Join-Path $env:RUNNER_TEMP 'why-webview2-evidence'
+          $cdbPath = Join-Path $evidence 'cdb-diagnostic/stock-fail-fast.json'
+          if (!(Test-Path -LiteralPath $cdbPath)) { exit 0 }
+          $cdb = Get-Content -LiteralPath $cdbPath -Raw | ConvertFrom-Json
+          if ($cdb.desktopExitCode -ne '0xc0000409' -or !$cdb.failFast.complete -or
+              $cdb.failFast.code -ne '0xc0000409' -or $cdb.failFast.subcode -notmatch '^0x0*7$') { exit 0 }
+          $exe = 'target/release/why-desktop.exe'
+          $sidecar = 'target/release/why.exe'
+          if ((Get-FileHash -LiteralPath $exe).Hash -ne $cdb.desktopSha256 -or
+              (Get-FileHash -LiteralPath $sidecar).Hash -ne $cdb.sidecarSha256) { throw 'The stock build changed during diagnostics.' }
+          $probe = Join-Path $env:RUNNER_TEMP 'why-rust-startup-target'
+          if (Test-Path -LiteralPath $probe) { throw 'Expected a fresh diagnostics target directory.' }
+          # Use the assets already built for stock and exactly its production protocol; do not overwrite the stock binary.
+          $env:TAURI_CONFIG = '{"build": {"beforeBuildCommand": "npx vite build --config why/app/vite.config.ts"}, "bundle": {"externalBin": ["binaries/why"]}}'
+          cargo build --locked --release -p why-desktop --features tauri/custom-protocol,diagnostic-startup-receipt --target-dir $probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh -NoProfile -File why/test/desktop/diagnose-stock-webview.ps1 -Exe $exe -Evidence (Join-Path $evidence 'rust-startup-probe') -Seconds 60 -StartupProbe (Join-Path $probe 'release/why-desktop.exe')
+          exit $LASTEXITCODE
+      - name: Compare the same stock app under an OS-issued medium token
+        if: failure() && runner.os == 'Windows' && github.event.pull_request.number == 264 && steps.webview2.outcome == 'failure'
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          $evidence = Join-Path $env:RUNNER_TEMP 'why-webview2-evidence'
+          function Write-Disposition([string]$Status) {
+            $record = ConvertTo-Json -Compress -InputObject @{ diagnosticOnly = $true; status = $Status }
+            [void][IO.Directory]::CreateDirectory($evidence)
+            [IO.File]::WriteAllText((Join-Path $evidence 'linked-medium-disposition.json'), $record)
+            Write-Output "Linked Medium comparison: $Status"
+          }
+          $probePath = Join-Path $evidence 'rust-startup-probe/rust-startup-probe.json'
+          if (!(Test-Path -LiteralPath $probePath)) {
+            Write-Disposition 'skipped-no-startup-probe'
+            exit 0
+          }
+          $probe = Get-Content -LiteralPath $probePath -Raw | ConvertFrom-Json
+          if ($probe.desktopExitCode -ne '0xc0000409' -or $probe.rustStartup.panic.kind -ne 'tauri-webview2' -or
+              @('0x80010108', '0x800700aa') -notcontains $probe.rustStartup.panic.hresult) {
+            Write-Disposition 'skipped-unmatched-startup-failure'
+            exit 0
+          }
+          $ordinary = Get-Content -LiteralPath (Join-Path $evidence 'receipt.json') -Raw | ConvertFrom-Json
+          $exe = 'target/release/why-desktop.exe'
+          if ((Get-FileHash -LiteralPath $exe).Hash -ne $ordinary.executables.desktop -or
+              (Get-FileHash -LiteralPath 'target/release/why.exe').Hash -ne $ordinary.executables.sidecar) {
+            throw 'The comparison requires the original stock binaries.'
+          }
+          # A and B use the same app, same runtime and test, separate fresh profiles; no fallback to either token mode.
+          $control = Join-Path $evidence 'linked-medium-control'
+          Write-Disposition 'started-awaiting-stock-receipt'
+          try {
+            node why/test/desktop/webview2.ts $exe $control --linked-medium
+          } finally {
+            $code = $LASTEXITCODE
+            $launch = Join-Path $control 'save-launch.json'
+            $token = if (Test-Path -LiteralPath $launch) {
+              (Get-Content -LiteralPath $launch -Raw | ConvertFrom-Json).tokenComparison
+            }
+            $status = switch ([string]$token) {
+              'requested-uac-linked-medium' { 'unavailable-no-verified-os-medium-child' }
+              'verified-uac-linked-medium' { if ($code -eq 0) { 'ui-passed' } else { 'ui-failed' } }
+              default { 'failed-before-token-check' }
+            }
+            Write-Disposition $status
+          }
+          exit $code
+      - name: Keep the stock WebView2 receipt
+        if: always() && (steps.webview2.outcome == 'success' || steps.webview2.outcome == 'failure')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: why-webview2-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/why-webview2-evidence
+          if-no-files-found: error
+          retention-days: 14
+
   # The .deb's AppArmor profile (why/desktop/deb) on stock Ubuntu 24.04: /usr/bin/muk, beside /usr/bin/why, can make
   # user namespaces after postinst installs it, and cannot after postrm removes it.
   apparmor:
@@ -855,6 +988,27 @@ jobs:
         env:
           SELFTEST_SLOW: '1'
         run: npm run selftest -- --shard=${{ matrix.shard }}/4
+      # Reuse this shard's installed Chromium, Core and same-run checked web root: no second matrix/job.
+      - name: Test the indexed WHY browser entry
+        id: indexed-why
+        if: matrix.shard == 1
+        env:
+          WHY_INDEXED_WEBROOT: ${{ github.workspace }}/why/app/public/webroot
+          WHY_INDEXED_WEBROOT_SHA256: ${{ needs.webroot.outputs.index-sha256 }}
+        run: |
+          : "${WHY_INDEXED_WEBROOT_SHA256:?Web root producer did not attest an indexed root}"
+          npm run selftest -- indexed-prompt.spec.ts
+      - name: Upload indexed WHY report, traces and server logs
+        if: failure() && steps.indexed-why.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: selftest-indexed-why
+          path: |
+            why/test/app/.report-indexed
+            why/test/app/.results-indexed
+            why/test/app/.logs-indexed
+          retention-days: 14
+          include-hidden-files: true
       - name: Upload report, traces and server logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

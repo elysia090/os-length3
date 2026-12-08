@@ -29,6 +29,7 @@ export interface Prompt {
   /** What letting go of what it kept gave back, until said; null when nothing was let go. */
   readonly freed: number | null;
   readonly stopped: Stopped | null;
+  readonly stopping: boolean;
   readonly ended: boolean;
   /** Being made ready to start (its root fetched, its copy taken). */
   readonly preparing: boolean;
@@ -92,7 +93,7 @@ export function promptHolds(repo: string, side?: TerminalSide): 'busy' | 'idle' 
   let waiting = false;
   for (const [there, s] of bySide) {
     if ((side && there !== side) || !active(s)) continue;
-    if (s.stopped?.left || !s.running || s.commandPending) return 'busy';
+    if (s.stopping || s.stopped?.left || !s.running || s.commandPending) return 'busy';
     waiting = true;
   }
   return waiting ? 'idle' : null;

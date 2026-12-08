@@ -47,15 +47,50 @@ fn a_tree_is_copied_as_it_is_a_file_of_several_names_one_file_still() {
     std::fs::write(from.join("usr/bin/busybox"), "elf").unwrap();
     std::fs::set_permissions(from.join("usr/bin/busybox"), std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::hard_link(from.join("usr/bin/busybox"), from.join("usr/bin/ls")).unwrap();
+    std::fs::create_dir(from.join("tools")).unwrap();
+    std::fs::hard_link(from.join("usr/bin/busybox"), from.join("tools/reader")).unwrap();
+    for n in 0..40 { std::fs::write(from.join(format!("tools/part-{n}")), [n]).unwrap(); }
     std::os::unix::fs::symlink("usr/bin", from.join("bin")).unwrap();
     std::fs::set_permissions(from.join("usr"), std::fs::Permissions::from_mode(0o750)).unwrap();
     copy_root(&from, &to).unwrap();
     let (a, b) = (std::fs::metadata(to.join("usr/bin/busybox")).unwrap(), std::fs::metadata(to.join("usr/bin/ls")).unwrap());
-    assert_eq!((a.ino(), a.nlink(), a.mode() & 0o777), (b.ino(), 2, 0o755));
+    assert_eq!((a.ino(), a.nlink(), a.mode() & 0o777), (b.ino(), 3, 0o755));
     assert_ne!(a.ino(), std::fs::metadata(from.join("usr/bin/busybox")).unwrap().ino(), "a copy, not the root's own file");
+    assert_eq!(std::fs::metadata(to.join("tools/reader")).unwrap().ino(), a.ino());
+    std::fs::write(to.join("tools/reader"), "changed").unwrap();
+    assert_eq!(std::fs::read(to.join("usr/bin/ls")).unwrap(), b"changed");
+    assert_eq!(std::fs::read(from.join("usr/bin/busybox")).unwrap(), b"elf");
+    for n in 0..40 { assert_eq!(std::fs::read(to.join(format!("tools/part-{n}"))).unwrap(), [n]); }
     assert_eq!(std::fs::read_link(to.join("bin")).unwrap(), Path::new("usr/bin"));
     assert_eq!(std::fs::metadata(to.join("usr")).unwrap().mode() & 0o777, 0o750);
     let _ = std::fs::remove_dir_all(&top);
+}
+
+#[test]
+fn copying_preserves_an_empty_file_a_hole_and_a_dangling_link() {
+    use std::io::{Seek, SeekFrom, Write};
+    use std::os::unix::fs::PermissionsExt;
+    let top = fresh("copy-shapes");
+    let (from, to) = (top.join("from"), top.join("to"));
+    std::fs::create_dir(&from).unwrap();
+    std::fs::write(from.join("empty"), []).unwrap();
+    let mut original = std::fs::File::create(from.join("sparse")).unwrap();
+    original.seek(SeekFrom::Start(65535)).unwrap();
+    original.write_all(b"Z").unwrap();
+    drop(original);
+    std::fs::set_permissions(from.join("sparse"), std::fs::Permissions::from_mode(0o640)).unwrap();
+    std::os::unix::fs::symlink("absent", from.join("dangling")).unwrap();
+    copy_root(&from, &to).unwrap();
+    assert!(std::fs::read(to.join("empty")).unwrap().is_empty());
+    let bytes = std::fs::read(to.join("sparse")).unwrap();
+    assert_eq!(bytes.len(), 65536);
+    assert!(bytes[..65535].iter().all(|&v| v == 0));
+    assert_eq!(bytes[65535], b'Z');
+    assert_eq!(std::fs::metadata(to.join("sparse")).unwrap().permissions().mode() & 0o777, 0o640);
+    assert_eq!(std::fs::read_link(to.join("dangling")).unwrap(), Path::new("absent"));
+    std::fs::write(to.join("sparse"), b"new").unwrap();
+    assert_eq!(std::fs::read(from.join("sparse")).unwrap(), bytes);
+    std::fs::remove_dir_all(top).unwrap();
 }
 
 /// `f` in a process of its own (a box is run by a process with one thread: it waits for any child): what it
@@ -87,7 +122,7 @@ fn box_on_this_host(script: &str, network: bool) -> Option<String> {
     let lend = |inside: &str, from: &Path, read_only: bool| Bind { inside: inside.into(), from: from.to_string_lossy().into_owned(), read_only };
     let binds = [lend("usr", Path::new("/usr"), true), lend("etc", Path::new("/etc"), true), lend("root", &home, false), lend("root/t", &work, false)];
     let cmd = ["/bin/sh".to_string(), "-c".into(), script.into()];
-    let asked = Asked { root: &root, written: false, other: false, binds: &binds, network, cmd: &cmd, cwd: "/root/t", hostname: "box", more: &[], dir: &top.join("bundle"), id: "t" };
+    let asked = Asked { root: &root, written: false, other: false, binds: &binds, network, cmd: &cmd, input: Input::Inherit, cwd: "/root/t", hostname: "box", more: &[], dir: &top.join("bundle"), id: "t" };
     let code = apart(|| run(&asked).unwrap_or_else(|e| { eprintln!("{e}"); 200 }));
     let out = std::fs::read_to_string(work.join("out")).ok();
     assert!(!top.join("bundle").exists(), "the bundle is gone with the box");

@@ -179,6 +179,7 @@ mod proof {
                 dir: &dir,
                 binds: &binds,
                 cmd: &cmd,
+                input: run::Input::Inherit,
                 written: false,
                 other: false,
                 network: false,

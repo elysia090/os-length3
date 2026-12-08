@@ -4,6 +4,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use why_core::api;
+
+#[cfg(all(windows, feature = "diagnostic-startup-receipt"))]
+mod startup_receipt;
 mod owners;
 // The data directory, for what only a Unix has here: one app at a time (device/desktop.rs), and SSH's card.
 #[cfg(unix)]
@@ -181,6 +184,8 @@ fn answer(app: &tauri::AppHandle, word: &str) -> String {
 }
 
 fn main() {
+    #[cfg(all(windows, feature = "diagnostic-startup-receipt"))]
+    startup_receipt::install(file!());
     // One app on a device: one started while another is open brings that one forward and ends. A data
     // directory that cannot hold the lock still opens the app, only why app cannot find it.
     #[cfg(unix)]
@@ -196,7 +201,7 @@ fn main() {
         }
         Err(_) => None,
     };
-    tauri::Builder::default()
+    let startup = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(shells::Shells::default())
         .setup(move |app| {
@@ -214,6 +219,15 @@ fn main() {
             shells::prompt_open, shells::prompt_input, shells::prompt_interrupt, shells::prompt_held, shells::prompt_close,
             shells::root_status, shells::root_native, shells::root_list, shells::root_fetch, shells::root_use, ssh_here, ssh_set
         ])
-        .run(tauri::generate_context!())
-        .expect("why* shell failed to start");
+        .run(tauri::generate_context!());
+    #[cfg(all(windows, feature = "diagnostic-startup-receipt"))]
+    if let Err(error) = &startup {
+        startup_receipt::builder_error(match error {
+            tauri::Error::Runtime(_) => "builder-runtime",
+            tauri::Error::PluginInitialization(..) => "builder-plugin",
+            tauri::Error::CurrentDir(_) | tauri::Error::Io(_) => "builder-io",
+            _ => "builder-other",
+        });
+    }
+    startup.expect("why* shell failed to start");
 }

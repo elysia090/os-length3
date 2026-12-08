@@ -556,9 +556,9 @@ node why/build/styles/check.ts  # the stylesheet against HEAD's: the same rules 
 
 ### Opt-in indexed browser build
 
-The default app, CI, desktop, and release pins are unchanged. To build the
-indexed browser artifact separately, provide a prepared published-execution
-webroot and the trusted SHA-256 of its index:
+This is a separate [Forge Prompt launch route](../prompt/README.md), not the
+default app or desktop route. Supply a prepared published-execution webroot
+and the trusted SHA-256 of its index:
 
 ```sh
 WHY_INDEXED_WEBROOT=/path/to/verified-webroot WHY_INDEXED_WEBROOT_SHA256='YOUR_TRUSTED_INDEX_SHA256' \
@@ -629,6 +629,23 @@ repository is read.
   shards (`npm run selftest -- --shard=2/4` is one), retries a failure once,
   and uploads each shard's report, traces and servers' logs when it fails
   (the traces alone when a test passed only on its retry).
+
+For the indexed WHY browser gate, stage a published execution root and supply
+its trusted index hash separately:
+
+```sh
+WHY_INDEXED_WEBROOT=/absolute/path/to/staged/root \
+WHY_INDEXED_WEBROOT_SHA256=THE_TRUSTED_INDEX_SHA256 \
+npm run selftest -- indexed-prompt.spec.ts
+```
+
+This builds and authenticates the production indexed profile afresh into
+`why/test/app/.dist-indexed`. It never reuses the ordinary web artifact.
+Its smoke test observes the actual staged Worker and verifies Bash output
+using files saved by the browser Core. The normal Selftest still uses its
+default profile and does not select this spec; explicitly selecting it
+without the two build inputs does not count as a pass. This is not a
+desktop or route-cutover check.
 
 A spec is one area (`git.spec.ts`, `inbox.spec.ts`…), a test one thing a
 person does, and it asserts what they then see. Writing one:

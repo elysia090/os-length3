@@ -21,13 +21,21 @@ use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 mod children;
 use children::{Peer, Signals};
 
-use crate::bundle::{self, Bind, Lent, Run, Shell, Told};
+use crate::bundle::{self, Bind, Lent, Run, Told};
+use crate::prompt_shell::{self, Shell};
+
+/// What the box starts with on standard input.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Input {
+    Inherit,
+    Eof,
+}
 
 /// A box to run.
 #[derive(Clone, Copy, Debug)]
@@ -43,6 +51,7 @@ pub struct Asked<'a> {
     pub network: bool,
     /// What to run; none, the root's shell.
     pub cmd: &'a [String],
+    pub input: Input,
     /// Where it starts, inside, and the box's name for itself.
     pub cwd: &'a str,
     pub hostname: &'a str,
@@ -187,9 +196,9 @@ fn private_dir(dir: &Path) -> io::Result<()> {
 /// Run the box asked for and return its exit code: the root's shell, or the command.
 pub fn run(a: &Asked) -> io::Result<i32> {
     let muk = muk()?;
-    let terminal = a.cmd.is_empty() && at_terminal();
+    let terminal = a.input == Input::Inherit && a.cmd.is_empty() && at_terminal();
     let shell;
-    let argv: &[String] = if a.cmd.is_empty() { shell = bundle::shell(Shell { bash: a.root.join("bin/bash").exists(), other: a.other, edits: terminal }); &shell } else { a.cmd };
+    let argv: &[String] = if a.cmd.is_empty() { shell = prompt_shell::argv(Shell { bash: a.root.join("bin/bash").exists(), other: a.other, edits: terminal }); &shell } else { a.cmd };
     let _ = std::fs::remove_dir_all(a.dir);
     private_dir(a.dir)?;
     let gone = Gone(a.dir.to_path_buf());
@@ -224,7 +233,12 @@ pub fn run(a: &Asked) -> io::Result<i32> {
     let signals = Signals::new()?;
     let ended = (|| -> io::Result<i32> {
         if !terminal {
-            let mut child = signals.spawn(Command::new(&muk).args(made.words(&at, None, a.id)), libc::SIGKILL).map_err(said(muk.display()))?;
+            let mut command = Command::new(&muk);
+            command.args(made.words(&at, None, a.id)).stdin(match a.input {
+                Input::Inherit => Stdio::inherit(),
+                Input::Eof => Stdio::null(),
+            });
+            let mut child = signals.spawn(&mut command, libc::SIGKILL).map_err(said(muk.display()))?;
             return signals.wait(&mut child, None, a.cmd.is_empty(), interrupt_guest);
         }
         // A terminal of the box's own: muk makes it and sends its other end here, and `prompt attach` holds it.
@@ -293,30 +307,94 @@ pub fn no_box() -> Option<NoBox> {
     Some(NoBox::Refused(said.lines().next().unwrap_or("").trim().to_string()))
 }
 
-/// A root copied to be one of its own for whoever writes it: its directories, links and files as they are, a file
-/// with several names one file still. What a filesystem can share between a file and its copy, it shares (std's
-/// copy asks the kernel to). The root it is made of is only read.
+/// A root copied to be one of its own for whoever writes it. The destination
+/// is unpublished: finish its files, hard links and directory modes before
+/// the caller renames it. The original root is only read.
 pub fn copy_root(from: &Path, to: &Path) -> io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    fn walk(from: &Path, to: &Path, names: &mut std::collections::HashMap<(u64, u64), PathBuf>) -> io::Result<()> {
+    use std::collections::HashMap;
+    use std::fs::{File, OpenOptions};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, Mutex};
+
+    #[derive(Default)]
+    struct Plan {
+        files: Vec<(PathBuf, PathBuf)>,
+        modes: Vec<(PathBuf, std::fs::Permissions)>,
+    }
+    fn walk(from: &Path, to: &Path, plan: &mut Plan) -> io::Result<()> {
         std::fs::create_dir(to)?;
-        for e in std::fs::read_dir(from)? {
-            let e = e?;
-            let (src, dst) = (e.path(), to.join(e.file_name()));
-            let m = std::fs::symlink_metadata(&src)?;
-            if m.is_dir() { walk(&src, &dst, names)?; }
-            else if m.file_type().is_symlink() { std::os::unix::fs::symlink(std::fs::read_link(&src)?, &dst)?; }
-            else if m.is_file() {
-                if m.nlink() > 1 {
-                    if let Some(first) = names.get(&(m.dev(), m.ino())) { std::fs::hard_link(first, &dst)?; continue; }
-                    names.insert((m.dev(), m.ino()), dst.clone());
-                }
-                std::fs::copy(&src, &dst)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            let (src, dst) = (entry.path(), to.join(entry.file_name()));
+            if kind.is_dir() { walk(&src, &dst, plan)?; }
+            else if kind.is_symlink() { std::os::unix::fs::symlink(std::fs::read_link(&src)?, dst)?; }
+            else if kind.is_file() { plan.files.push((src, dst)); }
+        }
+        plan.modes.push((to.to_owned(), std::fs::metadata(from)?.permissions()));
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct HardLinks {
+        first: HashMap<(u64, u64), PathBuf>,
+        pending: Vec<(PathBuf, PathBuf)>,
+    }
+    let mut plan = Plan::default();
+    walk(from, to, &mut plan)?;
+    let links = Mutex::new(HardLinks::default());
+    let can_clone = AtomicBool::new(true);
+    let copy_one = |from: &Path, to: &Path| -> io::Result<()> {
+        let mut src = File::open(from)?;
+        let meta = src.metadata()?;
+        if !meta.is_file() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "root file changed kind")); }
+        if meta.nlink() > 1 {
+            let mut links = links.lock().map_err(|_| io::Error::other("root hard-link map poisoned"))?;
+            let inode = (meta.dev(), meta.ino());
+            if let Some(first) = links.first.get(&inode).cloned() {
+                links.pending.push((first, to.to_owned()));
+                return Ok(());
+            }
+            links.first.insert(inode, to.to_owned());
+        }
+        // The destination is new and private until all workers succeed. Reuse the
+        // opened source for its identity, mode, and data instead of resolving it again.
+        let mut dst = OpenOptions::new().write(true).create_new(true).mode(0o600).open(to)?;
+        // Cloning the whole file avoids probing for EOF on COW filesystems. A
+        // declined clone is never assumed to be a copy: use the same descriptors
+        // for the ordinary kernel-assisted path, even under a restrictive umask.
+        if can_clone.load(Ordering::Relaxed) {
+            match rustix::fs::ioctl_ficlone(&dst, &src) {
+                Ok(()) => return dst.set_permissions(meta.permissions()),
+                Err(_) => { can_clone.store(false, Ordering::Relaxed); dst.set_len(0)?; }
             }
         }
-        std::fs::set_permissions(to, std::fs::metadata(from)?.permissions())
+        io::copy(&mut src, &mut dst)?;
+        dst.set_permissions(meta.permissions())
+    };
+    const BATCH: usize = 16;
+    let workers = std::thread::available_parallelism().map_or(1, usize::from)
+        .min(4).min(plan.files.len().div_ceil(BATCH));
+    let next = AtomicUsize::new(0);
+    let copy = || -> io::Result<()> {
+        loop {
+            let at = next.fetch_add(BATCH, Ordering::Relaxed);
+            if at >= plan.files.len() { return Ok(()); }
+            for (src, dst) in &plan.files[at..plan.files.len().min(at + BATCH)] { copy_one(src, dst)?; }
+        }
+    };
+    std::thread::scope(|scope| {
+        let mut active = Vec::new();
+        for _ in 1..workers { active.push(std::thread::Builder::new().spawn_scoped(scope, copy)?); }
+        copy()?;
+        for worker in active { worker.join().map_err(|_| io::Error::other("root copy worker panicked"))??; }
+        Ok::<_, io::Error>(())
+    })?;
+    for (source, link) in links.into_inner().map_err(|_| io::Error::other("root hard-link map poisoned"))?.pending {
+        std::fs::hard_link(source, link)?;
     }
-    walk(from, to, &mut std::collections::HashMap::new())
+    for (dir, mode) in plan.modes { std::fs::set_permissions(dir, mode)?; }
+    Ok(())
 }
 
 #[cfg(test)]

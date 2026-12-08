@@ -93,12 +93,3 @@ fn a_box_runs_with_what_is_set_here_and_what_it_is_told_under_no_name_of_those()
     assert_eq!(get("lower"), Vec::<String>::new());
     assert_eq!(environment(&["/bin/sh".to_string()], &Told::default()).iter().find(|e| e.starts_with("SHELL=")).map(String::as_str), Some("SHELL=/bin/sh"));
 }
-
-#[test]
-fn the_shell_is_bash_as_the_root_sets_it_up_and_edits_its_line_only_at_a_terminal() {
-    assert_eq!(shell(Shell { bash: true, other: false, edits: false }), ["/bin/bash", "--noediting", "--rcfile", "/etc/length3/shrc", "-i"]);
-    assert_eq!(shell(Shell { bash: true, other: false, edits: true }), ["/bin/bash", "--rcfile", "/etc/length3/shrc", "-i"]);
-    assert_eq!(shell(Shell { bash: true, other: true, edits: true }), ["/bin/bash", "-i"]);
-    assert_eq!(shell(Shell { bash: true, other: true, edits: false }), ["/bin/sh", "-i"]);
-    assert_eq!(shell(Shell { bash: false, other: false, edits: true }), ["/bin/sh", "-i"]);
-}

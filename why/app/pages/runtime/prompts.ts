@@ -10,6 +10,7 @@ import {wayOut} from '../../ui/way-out.ts';
 
 // Runtime's Prompts are live rows: each has its own process count, memory, and actions.
 const stoppedNow = new WeakSet<Prompt>();
+const stopErrors = new WeakMap<Prompt, string>();
 const asked = new WeakMap<HTMLElement, Prompt>();
 
 /**
@@ -61,17 +62,17 @@ export function prompts(shown_: (running: number, any: boolean) => void = () => 
   const paint = () => {
     if (!first && !section.isConnected) { off(); for (const u of watched.values()) u(); watched.clear(); return; }
     first = false;
-    // Every session is heard, so one still starting is shown once it runs.
+    // A starting owner already holds its repo. Give it the same Stop control as a running one.
     const entries = allSessions(), present = new Set(entries.map(([, s]) => s));
     for (const [s, unwatch] of watched) if (!present.has(s)) { unwatch(); watched.delete(s); }
     for (const [, s] of entries) watch(s);
-    // Running ones, and ones stopped here, with what stopping gave back.
-    const shown = entries.filter(([, s]) => s.running || s.stopped);
+    const shown = entries.filter(([, s]) => s.running || (s.begun && !s.ended) || s.stopped);
     section.hidden = !shown.length;
     const running = shown.filter(([, s]) => s.running).length;
     shown_(running, shown.length > 0);
     // One prepared is read again too: what it holds stays now because it runs, and says so.
-    const now = shown.filter(([, s]) => s.running).map(([repo, s]) => (s.preparing ? `${repo} preparing` : repo)).sort().join('\n');
+    const now = shown.filter(([, s]) => !s.ended).map(([repo, s]) =>
+      JSON.stringify([repo, s.running, s.preparing, s.stopping])).sort().join('\n');
     if (now !== had) { const before = had; had = now; if (before || now) changed(); }
     const ask = list.querySelector<HTMLElement>('.prompt-network-ask');
     if (ask && asked.get(ask)?.running) return;
@@ -81,7 +82,7 @@ export function prompts(shown_: (running: number, any: boolean) => void = () => 
       const side = sideOf(repo, s);
       const distinct = !!sessionIfAny(repo, 'right') && !!sessionIfAny(repo);
       const name = distinctive(repo, side === 'agent' || distinct ? side : null);
-      return !s.running && s.stopped ? stoppedRow(name, s, s.stopped) : runningRow(repo, side, name, s);
+      return !s.running && s.stopped ? stoppedRow(name, s, s.stopped) : runningRow(repo, side, name, s, paint);
     }));
     if (focus) list.querySelector<HTMLElement>(`[data-prompt-key="${CSS.escape(focus)}"]`)?.focus({preventScroll: true});
   };
@@ -102,14 +103,21 @@ function stoppedRow(name: HTMLElement, s: Prompt, st: Stopped): HTMLElement {
       : `${t('Stopped · Freed {size}', {size: bytes(st.before.memory)})}${st.ms !== null ? ` · ${st.ms} ms` : ''}`));
 }
 
-function runningRow(repo: string, side: PromptOwner, name: HTMLElement, s: Prompt): HTMLElement {
+function runningRow(repo: string, side: PromptOwner, name: HTMLElement, s: Prompt, repaint: () => void): HTMLElement {
   const stop = button(t('Stop'));
   stop.dataset.promptKey = `${repo}:${side}:stop`;
-  const error = h('p', {class: 'error small', role: 'alert'});
+  stop.disabled = s.stopping;
+  const error = h('p', {class: 'error small', role: 'alert'}, stopErrors.get(s) ?? '');
   stop.addEventListener('click', () => {
     stop.disabled = true;
     stoppedNow.add(s);
-    void s.stop().catch((e) => { stoppedNow.delete(s); stop.disabled = false; error.textContent = errorText(e); });
+    stopErrors.delete(s);
+    void s.stop().catch((e) => {
+      // The row that was clicked may have been replaced while the native owner was stopping.
+      stoppedNow.delete(s);
+      stopErrors.set(s, errorText(e));
+      repaint();
+    });
   });
   const free = s.spare ? button(t('Free {size}', {size: bytes(s.spare)})) : null;
   if (free) {
@@ -117,10 +125,11 @@ function runningRow(repo: string, side: PromptOwner, name: HTMLElement, s: Promp
     free.addEventListener('click', () => s.free());
   }
   const processes = tn('{n} process', '{n} processes', s.processes);
-  const on = s.preparing ? t('Provisioning (.packages, .setup)') : s.on === 'root' ? 'root' : 'why';
+  const on = s.stopping ? t('Stopping…') : !s.running ? t('Starting…')
+    : s.preparing ? t('Provisioning (.packages, .setup)') : s.on === 'root' ? 'root' : 'why';
   let row: HTMLElement;
   const network = s.on === 'root' ? networkSwitch(repo, s, () => row) : null;
-  const details = h('div', {class: 'prompt-facts muted'}, [on, processes].join(' · '),
+  const details = h('div', {class: 'prompt-facts muted'}, s.running ? [on, processes].join(' · ') : on,
     s.freed === null ? null : h('p', {}, t('Freed {size}', {size: bytes(s.freed)})), error);
   row = h('div', {class: 'prompt-row', role: 'listitem'}, name, details,
     s.memory ? h('span', {class: 'prompt-measure'}, bytes(s.memory)) : null,
