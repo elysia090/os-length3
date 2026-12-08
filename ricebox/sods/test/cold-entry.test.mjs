@@ -25,6 +25,45 @@ test("cold CALL returns through the same CPU, then repeated calls stay in Wasm",
   assert.deepEqual(image.work,{requests:2,units:1,decoded:3,emitted:3,compiled:1,links:2});
 });
 
+test("cold fragments discover their lane imports once and bind them to each fresh process",async t=>{
+  const f=assemble(guest(`mov 8(%rsp),%rax; movzbl (%rax),%eax; movq %rax,%xmm1
+    mov ptrs(%rip),%r13; mov ptrs+8(%rip),%r14; lea out(%rip),%r12
+    call *%r13; call *%r14; call *%r13; call *%r14
+    mov $1,%eax; mov $1,%edi; lea out(%rip),%rsi; mov $32,%edx; syscall
+    mov $37,%edi; ${halt}; ud2
+    first:  movq %xmm14,(%r12); movaps %xmm1,%xmm14; add $8,%r12; ret
+    second: movq %xmm15,(%r12); movaps %xmm1,%xmm15; add $8,%r12; ret`,
+    '.data\nptrs: .quad first,second\nout: .zero 32'));
+  const image=translate(f.elf);
+  const imports=t.mock.method(WebAssembly.Module,"imports"), instances=t.mock.method(WebAssembly,"instantiate");
+  const launch=async tag=>{
+    const native=spawnSync(f.file,[],{argv0:tag,timeout:1000});
+    assert.ifError(native.error);assert.equal(native.status,37);
+    const output=[];
+    const status=await run(image,(fd,b)=>{assert.equal(fd,1);output.push(Buffer.from(b));return b.length;},{argv:[tag]});
+    assert.equal(status,native.status);assert.deepEqual(Buffer.concat(output),native.stdout);
+    const n=BigInt(tag.charCodeAt(0));
+    assert.deepEqual([0,8,16,24].map(i=>native.stdout.readBigUInt64LE(i)),[0n,0n,n,n]);
+  };
+  await Promise.all([launch("A"),launch("z")]); await launch("3");
+
+  const links=instances.mock.calls.map(c=>c.arguments).filter(([,i])=>i.lanes);
+  const modules=new Set(links.map(([m])=>m)), processes=new Map(links.map(([,i])=>[i.cpu,i.lanes]));
+  assert.equal(modules.size,2);assert.equal(processes.size,3);assert.equal(image.work.compiled,2);assert.equal(image.work.links,6);
+  assert.equal(new Set([...processes.keys()].map(cpu=>cpu.bindings)).size,3);
+  assert.equal(new Set(processes.values()).size,3);
+  for(const [cpu,lanes] of processes) {
+    assert.equal(lanes.x2,cpu.x2);assert.equal(lanes.x3,cpu.x3); // root XMM1
+    assert.equal(cpu.x28,undefined);assert.equal(cpu.x30,undefined); // cold-only XMM14/15
+  }
+  for(const name of ["x2","x3","x28","x29","x30","x31"])
+    assert.equal(new Set([...processes.values()].map(lanes=>lanes[name])).size,3);
+  for(const m of modules) {
+    assert.equal(links.filter(([module])=>module===m).length,3);
+    assert.equal(imports.mock.calls.filter(c=>c.arguments[0]===m).length,1);
+  }
+});
+
 test("cold branches, nested CALL/RET, and dynamic XMM lanes share process state only",async()=>{
   const f=assemble(guest(`mov 8(%rsp),%r8; movzbl (%r8),%r15d; lea body(%rip),%rbp; call *%rbp
     mov %r15d,%edi; ${halt}; ud2

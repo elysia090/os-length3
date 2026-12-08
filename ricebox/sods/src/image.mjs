@@ -1,3 +1,12 @@
+// Only names belong to the shared code slot; each process supplies its own globals.
+function importedLaneNames(module) {
+  const names = [];
+  for (const item of WebAssembly.Module.imports(module)) {
+    if (item.module === "lanes") names.push(item.name);
+  }
+  return Object.freeze(names);
+}
+
 /** Code belongs to an immutable ELF and bias. Memory, instantiated functions
  * and writable register lanes belong to a single process. JS only compiles
  * Wasm and connects its typed imports; the code lookup itself is Wasm. */
@@ -40,7 +49,7 @@ export class Image {
       const bytes = new Uint8Array(cc.memory.buffer, cc.output(), size).slice();
       const module = WebAssembly.compile(bytes).then(result => { ++this.#compiled; return result; });
       const marker = cc.additionalBinding();
-      code = {slots: marker ? [slot,marker] : [slot], module};
+      code = {slots: marker ? [slot,marker] : [slot], module, laneNames: null};
       this.#modules.set(slot, code);
     }
     return code;
@@ -60,9 +69,10 @@ export class Image {
       const module = await code.module;
       // A lane is a Wasm i64 global. Reuse the root's lane if it exists;
       // otherwise allocate it once for this process, only if code needs it.
-      for (const item of WebAssembly.Module.imports(module)) {
-        if (item.module === "lanes" && !(item.name in lanes))
-          lanes[item.name] = api[item.name] ?? new WebAssembly.Global({value:"i64", mutable:true}, 0n);
+      const names = code.laneNames ??= importedLaneNames(module);
+      for (const name of names) {
+        if (!(name in lanes))
+          lanes[name] = api[name] ?? new WebAssembly.Global({value:"i64", mutable:true}, 0n);
       }
       const fragment = await WebAssembly.instantiate(module, {cpu:api, lanes});
       const needed = Math.max(...code.slots) + 1;
