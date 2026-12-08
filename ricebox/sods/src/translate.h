@@ -20,6 +20,8 @@ enum {
 enum { IO_WRITE, ADDRESS, STRING_INPUT, PROCESS_RUN, FIRST_BLOCK };
 enum { INPUT_LENGTHS = 17, INPUT_ENTRIES, INPUT_BYTES, LAUNCHED, FS_BASE, GLOBAL_COUNT };
 enum { NEEDS_RETURN = 1, NEEDS_REPEAT = 2, NEEDS_SYSCALL = 4 };
+/* The upper 16 bits name the actual XMM registers needed by this image. */
+enum { XMM_MASK_SHIFT = 16 };
 enum { SCALE_MASK = 3, USE_FS = 4 }; /* Encoded addressing properties; never guest state. */
 
 typedef struct {
@@ -86,7 +88,8 @@ enum Operation {
     SET_DF,
     STOS,
     REP_STOS,
-    NOP
+    NOP,
+    XMM_FROM_SCALAR, XMM_TO_SCALAR, XMM_COPY, XMM_LOW, XMM_UNPACK_LOW
 };
 
 typedef struct {
@@ -99,6 +102,16 @@ typedef struct {
     };
 } Insn;
 _Static_assert(sizeof(Insn) == 16, "effective addresses must not enlarge the instruction graph");
+
+static inline int xmm_op(unsigned op) {
+    return op >= XMM_FROM_SCALAR && op <= XMM_UNPACK_LOW;
+}
+static inline unsigned xmm_registers(const Insn *x) {
+    unsigned mask = 0;
+    if (x->op != XMM_TO_SCALAR && x->dst != MEM_OPERAND) mask |= 1u << x->dst;
+    if (x->op != XMM_FROM_SCALAR && x->src != MEM_OPERAND) mask |= 1u << x->src;
+    return mask;
+}
 
 typedef struct {
     uint64_t pc;

@@ -86,6 +86,8 @@ static uint32_t translate_image(uint32_t n, uint64_t bias, int explicit_bias) {
             features |= NEEDS_REPEAT;
         if (x.op == SYSCALL)
             features |= NEEDS_SYSCALL;
+        if (xmm_op(x.op))
+            features |= xmm_registers(&x) << XMM_MASK_SHIFT;
         if (x.op == JMP_REG) {
             b->pending_link = pending;
             pending = (uint16_t)(i + 1);

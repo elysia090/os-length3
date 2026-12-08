@@ -13,8 +13,10 @@ full Linux ABI, a general x86 CPU, or a kernel boot witness.
    reachable starts, records direct edges and forms blocks. [starts.c](starts.c)
    indexes PCs; [targets.c](targets.c) checks register-jump definitions.
 3. [module.c](module.c) assembles the Wasm module; [wasm.h](wasm.h) writes Wasm
-   instructions. [integer.c](integer.c), [calls.c](calls.c) and [stos.c](stos.c)
-   lower arithmetic/addressing, stack control, and string stores respectively.
+   instructions. [address.c](address.c) maps instruction operands to checked
+   spans. [integer.c](integer.c) handles arithmetic/flags, [xmm.c](xmm.c)
+   handles XMM data transfers, [calls.c](calls.c) stack control, and
+   [stos.c](stos.c) string stores.
 4. [process.c](process.c) constructs the initial stack and checks process memory.
    [syscall.c](syscall.c) emits one process service shared by its syscall sites.
    The host instantiates the module and transports bytes, not x86 semantics.
@@ -43,8 +45,15 @@ full Linux ABI, a general x86 CPU, or a kernel boot witness.
 | --- | --- |
 | Integer/data | Register moves; CWDE/CDQE and MOVSXD; 32/64-bit MOV and LEA with ModRM/SIB addresses, including immediate stores; MOVZX from byte/word; alignment NOPs. |
 | Arithmetic/flags | ADD, OR, AND, SUB, XOR, CMP, TEST, INC and DEC have 32/64-bit memory forms. Byte CMP/TEST and 8/16/32/64-bit NEG/NOT support their respective register/memory forms, including AH..BH without REX. Byte/word writes preserve the rest of the GPR. NEG sets flags as zero minus the operand; NOT preserves flags. |
+| XMM data | Legacy MOVD/MOVQ to/from GPR or memory, MOVQ between XMM/m64, register PUNPCKLQDQ, and unaligned 16-byte MOVUPS/MOVUPD/MOVDQU transfers. No floating-point arithmetic, aligned moves, VEX/AVX or MMX. |
 | Direct control | All 16 conditions with short/near branches. Direct CALL pushes the real return PC to guest memory. PUSH is a 64-bit register or signed immediate, POP a 64-bit register. RET and RET imm16 read the real guest stack; no shadow stack. |
 | String stores | STOS stores AL/AX/EAX/RAX. CLD/STD select direction; REP uses 64-bit RCX. The EDI/ECX address-size override is unsupported. |
+
+For these lane moves, each referenced XMM costs two per-instance i64 globals;
+an unused register costs none. MOVD/Q into XMM zeroes the remaining bits of
+its 128-bit destination. A full transfer validates the entire 16-byte span
+before either lane is committed. These operations do not need Wasm SIMD or
+host floating-point support. See the [Intel instruction reference](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 
 Modifying arithmetic checks one entire span for read **and** write; CMP/TEST
 require only read. For REP STOS, zero count does not even probe RDI. Every

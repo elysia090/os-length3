@@ -119,7 +119,40 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
             unsigned second = take(&c, 1);
             if (second == 5)
                 x.op = SYSCALL;
-            else if (second == 0xb6 || second == 0xb7) {
+            else if (size16 && !repeat && (second == 0x6e || second == 0x7e)) {
+                /* Legacy MOVD/MOVQ, not the unprefixed MMX or VEX forms. */
+                unsigned m = take(&c, 1), reg = ((m >> 3) & 7) | ((rex & 4) << 1);
+                unsigned rm = rm_operand(&c, &x, rex, m);
+                x.op = second == 0x6e ? XMM_FROM_SCALAR : XMM_TO_SCALAR;
+                x.dst = second == 0x6e ? reg : rm;
+                x.src = second == 0x6e ? rm : reg;
+            } else if ((!size16 && repeat && second == 0x7e) ||
+                       (size16 && !repeat && second == 0xd6)) {
+                /* XMM/m64 MOVQ uses the XMM register file in register
+                   mode; 66 0F 7E instead names a GPR as its destination. */
+                unsigned m = take(&c, 1), reg = ((m >> 3) & 7) | ((rex & 4) << 1);
+                unsigned rm = rm_operand(&c, &x, rex, m);
+                x.op = XMM_LOW;
+                x.dst = second == 0x7e ? reg : rm;
+                x.src = second == 0x7e ? rm : reg;
+            } else if (size16 && !repeat && second == 0x6c) {
+                unsigned m = take(&c, 1);
+                if ((m >> 6) == 3) {
+                    x.op = XMM_UNPACK_LOW;  /* Register form only. */
+                    x.dst = ((m >> 3) & 7) | ((rex & 4) << 1);
+                    x.src = (m & 7) | ((rex & 1) << 3);
+                }
+            } else if ((!repeat && (second == 0x10 || second == 0x11)) ||
+                       (!size16 && repeat && (second == 0x6f || second == 0x7f))) {
+                /* MOVUPS, MOVUPD and MOVDQU copy all 16 bytes. Scalar
+                   single/double and aligned moves are not these operations. */
+                unsigned m = take(&c, 1), reg = ((m >> 3) & 7) | ((rex & 4) << 1);
+                unsigned rm = rm_operand(&c, &x, rex, m);
+                int store = second == 0x11 || second == 0x7f;
+                x.op = XMM_COPY;
+                x.dst = store ? rm : reg;
+                x.src = store ? reg : rm;
+            } else if (second == 0xb6 || second == 0xb7) {
                 unsigned m = take(&c, 1);
                 x.op = MOVZX;
                 x.bits = second == 0xb6 ? 8 : 16; /* Both r32 and r64 get the same zero extension. */
@@ -218,9 +251,10 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
             x.address_mode |= USE_FS;
         else return (Insn){0}; /* Only explicit memory operands; no ignored-prefix guessing. */
     }
-    if (!c.ok || x.op == ILLEGAL || (cs && (fs || x.op != NOP)) || (repeat && x.op != REP_STOS) ||
+    if (!c.ok || x.op == ILLEGAL || (cs && (fs || x.op != NOP)) ||
+        (repeat && x.op != REP_STOS && x.op != XMM_COPY && x.op != XMM_LOW) ||
         (size16 && x.op != NOP && x.op != STOS && x.op != REP_STOS &&
-         x.op != ALU_NEG && x.op != ALU_NOT))
+         x.op != ALU_NEG && x.op != ALU_NOT && !xmm_op(x.op)))
         return (Insn){0};
     x.nbytes = c.pos;
     return x;

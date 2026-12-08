@@ -8,7 +8,7 @@ static void successor(Writer *w, const Node *v, uint32_t target) {
 }
 
 static void block(Writer *w, const Elf *e, Node *v, unsigned i, uint32_t *emitted,
-                  unsigned return_to, unsigned repeat_to, unsigned service) {
+                  unsigned return_to, unsigned repeat_to, unsigned service, unsigned xmm_mask) {
     uint16_t owner = v[i].function;
     uint32_t body = begin(w);
     uleb(w, 2);
@@ -75,6 +75,9 @@ static void block(Writer *w, const Elf *e, Node *v, unsigned i, uint32_t *emitte
             break;
         case NOP:
             break;
+        case XMM_FROM_SCALAR: case XMM_TO_SCALAR: case XMM_COPY: case XMM_LOW: case XMM_UNPACK_LOW:
+            wasm_xmm(w, e, x, b->pc + x->nbytes, xmm_mask);
+            break;
         default:
             wasm_integer(w, e, x, b->pc + x->nbytes);
             break;
@@ -94,6 +97,8 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
                      uint32_t functions, uint32_t *emitted, unsigned features, uint16_t returns) {
     unsigned has_ret = !!(features & NEEDS_RETURN), has_repeat = !!(features & NEEDS_REPEAT);
     unsigned has_syscall = !!(features & NEEDS_SYSCALL);
+    unsigned xmm_mask = features >> XMM_MASK_SHIFT;
+    unsigned xmm_lanes = 2u * (unsigned)__builtin_popcount(xmm_mask);
     unsigned return_to = FIRST_BLOCK + functions, span = return_to + has_ret;
     unsigned service = span + 2 * has_repeat;
     Writer writer = {out, 0, cap, 0}, *w = &writer;
@@ -166,7 +171,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     uleb(w, (stack_top(e) + 4 * MAX_STRINGS + 65535) / 65536);
     close_size(w, s);
     s = section(w, 6);
-    uleb(w, GLOBAL_COUNT);
+    uleb(w, GLOBAL_COUNT + xmm_lanes);
     for (unsigned j = 0; j < 17; ++j) {
         byte(w, W_I64);
         byte(w, 1);
@@ -181,6 +186,9 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
         byte(w, END);
     }
     byte(w, W_I64); byte(w, 1); i64(w, 0); byte(w, END); /* Per-instance FS base. */
+    for (unsigned j = 0; j < xmm_lanes; ++j) {
+        byte(w, W_I64); byte(w, 1); i64(w, 0); byte(w, END);
+    }
     close_size(w, s);
     s = section(w, 7);
     uleb(w, 6);
@@ -210,7 +218,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     wasm_start_body(w, e, nodes[0].function);
     for (unsigned j = 0; j < n; ++j)
         if (nodes[j].leader)
-            block(w, e, nodes, j, emitted, return_to, span + 1, service);
+            block(w, e, nodes, j, emitted, return_to, span + 1, service, xmm_mask);
     if (has_ret)
         wasm_returns_body(w, nodes, returns);
     if (has_repeat) {

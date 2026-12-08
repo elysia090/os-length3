@@ -146,6 +146,10 @@ void wasm_syscall_site(Writer *, uint64_t next, unsigned service);
 void wasm_syscall_body(Writer *);
 void wasm_condition(Writer *, unsigned cc);
 void wasm_integer(Writer *, const Elf *, const Insn *, uint64_t next_pc);
+void wasm_effective_address(Writer *, const Insn *, uint64_t next_pc);
+int wasm_operand_offset(Writer *, const Elf *, const Insn *, uint64_t next_pc,
+                   unsigned access_bytes, unsigned permission);
+void wasm_xmm(Writer *, const Elf *, const Insn *, uint64_t next_pc, unsigned xmm_mask);
 typedef void (*RegionEmitter)(Writer *, uint64_t lo, uint64_t hi, uint32_t physical, unsigned flags);
 void wasm_region_contains(Writer *, uint64_t lo, uint64_t hi);
 void wasm_visit_regions(Writer *, const Elf *, RegionEmitter);
