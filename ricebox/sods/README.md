@@ -11,7 +11,8 @@ filesystem. A user-mode system call adapter is not a way to boot a kernel.
   graph construction (`x86.c`, `translate.c`, `starts.c`), to integer
   and flag semantics (`integer.c`) and Wasm module assembly (`module.c`,
   `wasm.h`). Guest stack operations and CALL/RET share
-  `calls.c`. The initial process stack, memory checks and syscall
+  `calls.c`; `targets.c` identifies a statically justified register-JMP
+  target. The initial process stack, memory checks and syscall
   boundary belong to `process.c`, not to a browser or host kernel.
 - [`test/`](test/README.md) holds independent guest inputs, including the exact
   real distribution programs the user-mode engine must eventually run.
@@ -39,6 +40,12 @@ unsigned 16-bit stack adjustment) reads the real stack word, not a shadow
 stack. Its targets are the mapped continuations of discovered direct CALLs.
 A legal x86 target outside that set is not yet supported. An unreadable stack
 word or unknown target traps before RSP advances.
+
+A register JMP can follow a target computed by a fixed-address LEA or
+immediate MOV, including register copies and intervening independent work.
+If control can enter after the definition, the actual 64-bit register must
+match. A load, an unknown arithmetic value, or a different target is not
+silently redirected. This is not general indirect control flow.
 
 A fresh process starts with
 a 16-byte-aligned stack, `argc`, `argv`, `envp` and a terminated auxiliary

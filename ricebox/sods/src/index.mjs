@@ -24,6 +24,7 @@ export async function open(translatorBytes) {
       indexScratch: wasm.indexScratch(),
       indexReserved: wasm.indexReserved(),
       segmentSearches: wasm.segmentSearches(),
+      targetSteps: wasm.targetSteps(),
     };
   };
 }

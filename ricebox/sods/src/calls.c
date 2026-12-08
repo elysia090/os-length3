@@ -50,8 +50,11 @@ static uint16_t balance(Node *nodes, uint16_t *first, unsigned count) {
 }
 
 uint16_t return_tree(Node *nodes, uint16_t first, unsigned count, uint64_t base) {
-    if (count < 2)
+    if (count < 2) {
+        if (first)
+            nodes[first - 1].left = 0; /* Release its temporary discovery predecessor. */
         return first;
+    }
     first = ordered(nodes, first, base);
     return balance(nodes, &first, count);
 }

@@ -63,6 +63,7 @@ enum Operation {
     ALU_INC,
     ALU_DEC,
     JMP,
+    JMP_REG,
     JCC,
     PUSH_REG,
     PUSH_IMM,
@@ -87,12 +88,16 @@ _Static_assert(sizeof(Insn) == 16, "effective addresses must not enlarge the ins
 typedef struct {
     uint64_t pc;
     Insn insn;
-    uint32_t next, target;
-    uint16_t function, left, right;
+    union { uint32_t next, pending_link, target_definition; };
+    uint32_t target;
+    uint16_t function;
+    union { uint16_t predecessor, left; }; /* Discovery, then RET table emission. */
+    uint16_t right;
     uint8_t segment, leader;
 } Node;
 _Static_assert(sizeof(Node) == 40, "return targets fit the existing graph footprint");
 enum { BLOCK_START = 1, AFTER_CALL = 2 };
+uint16_t register_target(const Node *, unsigned site, uint64_t *address, uint32_t *steps);
 /* One-based node links: a continuation starts as a member of one list and
    becomes one comparison-tree node. No shadow stack or guest-RAM table. */
 uint16_t return_tree(Node *, uint16_t first, unsigned count, uint64_t image_base);
@@ -113,7 +118,7 @@ static inline int elf_contains_code(const Segment *s, uint64_t pc) {
 uint8_t elf_code_segment(const Elf *, uint64_t);
 uint32_t fixed_offset(const Elf *, uint64_t address, unsigned bytes, unsigned permission);
 Insn x86_decode(const uint8_t *, uint32_t, uint64_t);
-uint32_t wasm_module(uint8_t *, uint32_t, const Elf *, const Node *, uint32_t, uint32_t,
+uint32_t wasm_module(uint8_t *, uint32_t, const Elf *, Node *, uint32_t, uint32_t,
                      uint32_t *emitted, int has_ret, uint16_t returns);
 
 #endif

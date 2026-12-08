@@ -1,0 +1,62 @@
+#include "translate.h"
+
+/* A plain fallthrough instruction has exactly one successor. Following its
+   predecessor links from two distinct register-JMP terminals therefore never
+   revisits a shared prefix: that would require a plain instruction to fork.
+   An overlapping decode with two fallthrough predecessors is ambiguous.
+   Do not choose one. No ELF bytes, guest values, or relocation slots are read.
+
+   Return the one-based defining node of a possible constant target. A path
+   that jumps over this definition still needs the actual register comparison.
+   Final Wasm block ownership decides whether that guard can be omitted. */
+uint16_t register_target(const Node *nodes, unsigned site, uint64_t *address, uint32_t *steps) {
+    unsigned reg = nodes[site].insn.src;
+    int low32 = 0;
+    uint16_t prev = nodes[site].predecessor;
+    while (prev && prev != UINT16_MAX) {
+        const Node *n = &nodes[prev - 1];
+        const Insn *x = &n->insn;
+        ++*steps;
+        switch (x->op) {
+        case ALU_CMP: case ALU_TEST: case STORE: case STORE_IMM: case NOP:
+            break; /* No general register is written. */
+        case PUSH_IMM: case PUSH_REG: case POP_REG:
+            if (reg == 4 || (x->op == POP_REG && x->dst == reg))
+                return 0;
+            break;
+        case MOV_REG:
+            if (x->dst == reg) {
+                low32 |= x->bits == 32;
+                reg = x->src;
+            }
+            break;
+        case LEA: case MOV_IMM:
+            if (x->dst == reg) {
+                uint64_t value;
+                if (x->op == LEA) {
+                    if (x->base < NO_REG || x->index != NO_REG)
+                        return 0;
+                    value = (x->base == NEXT_PC ? n->pc + x->nbytes : 0) +
+                            (uint64_t)(int64_t)x->mem.disp;
+                } else
+                    value = x->value;
+                *address = low32 || x->bits == 32 ? (uint32_t)value : value;
+                return prev;
+            }
+            break;
+        case EXTEND_ACC:
+            if (reg == 0)
+                return 0;
+            break;
+        case LOAD: case ALU_XOR: case ALU_OR: case ALU_AND: case ALU_ADD:
+        case ALU_SUB: case ALU_INC: case ALU_DEC:
+            if (x->dst == reg)
+                return 0; /* No inference from a load or an arithmetic result. */
+            break;
+        default:
+            return 0; /* New control or implicit architectural effects are not aliases. */
+        }
+        prev = n->predecessor;
+    }
+    return 0;
+}

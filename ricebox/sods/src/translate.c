@@ -5,7 +5,7 @@
    the same PC-relative targets. */
 static uint8_t input[MAX_INPUT], binary[MAX_OUTPUT];
 static Node nodes[MAX_INSNS];
-static uint32_t count, decoded, emitted, functions, searches;
+static uint32_t count, decoded, emitted, functions, searches, target_steps;
 static Elf image;
 
 static uint32_t find_or_add(uint64_t pc, uint8_t segment) {
@@ -34,20 +34,46 @@ API("decoded") uint32_t decoded_starts(void) { return decoded; }
 API("emitted") uint32_t emitted_starts(void) { return emitted; }
 API("blocks") uint32_t block_count(void) { return functions; }
 API("segmentSearches") uint32_t segment_searches(void) { return searches; }
+API("targetSteps") uint32_t target_trace_steps(void) { return target_steps; }
+
+/* A register JMP has no fallthrough: next links the pending sites until
+   their currently reachable direct predecessors have all been decoded.
+   It then holds the one-based target-definition witness, not a guest PC. */
+static int resolve_pending(uint16_t *pending) {
+    while (*pending) {
+        unsigned site = *pending - 1;
+        Node *b = &nodes[site];
+        *pending = (uint16_t)b->pending_link;
+        uint64_t addr = 0;
+        b->target_definition = register_target(nodes, site, &addr, &target_steps);
+        b->target = b->target_definition ? find_or_add(addr, b->segment) : FAULT_EDGE;
+        if (b->target == UINT32_MAX)
+            return 0;
+        if (b->target != FAULT_EDGE)
+            nodes[b->target].leader |= BLOCK_START;
+    }
+    return 1;
+}
 
 static uint32_t translate_image(uint32_t n, uint64_t bias, int explicit_bias) {
     if (n > MAX_INPUT || !elf_open(&image, input, n, bias, explicit_bias))
         return 0;
-    count = decoded = 0;
+    count = decoded = target_steps = 0;
     starts_reset();
     searches = 1; /* ELF admission located the entry once. */
     if (find_or_add(image.entry, image.entry_segment) != 0)
         return 0;
     nodes[0].leader = BLOCK_START;
-    uint16_t returns = 0;
+    uint16_t returns = 0, pending = 0;
     unsigned continuations = 0;
     int has_ret = 0;
-    for (unsigned i = 0; i < count; ++i) {
+    for (unsigned i = 0; i < count || pending; ++i) {
+        if (i == count) {
+            if (!resolve_pending(&pending))
+                return 0;
+            if (i == count)
+                break;
+        }
         Node *b = &nodes[i];
         const Segment *s = &image.load[b->segment];
         uint32_t d = (uint32_t)(b->pc - s->va);
@@ -56,6 +82,11 @@ static uint32_t translate_image(uint32_t n, uint64_t bias, int explicit_bias) {
         ++decoded;
         if (x.op == ILLEGAL)
             continue;
+        if (x.op == JMP_REG) {
+            b->pending_link = pending;
+            pending = (uint16_t)(i + 1);
+            continue;
+        }
         if (x.op == RET) {
             has_ret = 1;
             continue; /* No speculative fallthrough beyond a return. */
@@ -74,6 +105,8 @@ static uint32_t translate_image(uint32_t n, uint64_t bias, int explicit_bias) {
                 return 0;
             if (b->next != FAULT_EDGE) {
                 Node *next = &nodes[b->next];
+                if (x.op != JCC && x.op != CALL && x.op != SYSCALL)
+                    next->predecessor = next->predecessor ? UINT16_MAX : (uint16_t)(i + 1);
                 if (x.op == JCC || b->next < known)
                     next->leader |= BLOCK_START;
                 if (x.op == CALL && !(next->leader & AFTER_CALL)) {

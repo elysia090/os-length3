@@ -163,6 +163,9 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
             x.dst = rm_operand(&c, &x, rex, m);
             x.src = IMM_OPERAND;
             x.mem.imm = 1;
+        } else if (op == 0xff && ext == 4 && mod == 3) {
+            x.op = JMP_REG; /* Near register JMP reads the full 64-bit address. */
+            x.src = rm_operand(&c, &x, rex, m);
         }
     }
     if (!c.ok || x.op == ILLEGAL || (nop_prefixes && x.op != NOP))

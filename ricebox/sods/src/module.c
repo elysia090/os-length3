@@ -7,8 +7,9 @@ static void successor(Writer *w, const Node *v, uint32_t target) {
         tail(w, v[target].function);
 }
 
-static void block(Writer *w, const Elf *e, const Node *v, unsigned i, uint32_t *emitted,
+static void block(Writer *w, const Elf *e, Node *v, unsigned i, uint32_t *emitted,
                   unsigned return_to) {
+    uint16_t owner = v[i].function;
     uint32_t body = begin(w);
     uleb(w, 2);
     uleb(w, 3);
@@ -16,7 +17,8 @@ static void block(Writer *w, const Elf *e, const Node *v, unsigned i, uint32_t *
     uleb(w, 1);
     byte(w, W_I32);
     for (;;) {
-        const Node *b = &v[i];
+        Node *b = &v[i];
+        b->function = owner; /* Only this final straight-line block owns this instruction. */
         const Insn *x = &b->insn;
         ++*emitted;
         switch (x->op) {
@@ -25,6 +27,18 @@ static void block(Writer *w, const Elf *e, const Node *v, unsigned i, uint32_t *
             goto done;
         case JMP:
             successor(w, v, b->target);
+            goto done;
+        case JMP_REG:
+            if (b->target != FAULT_EDGE && v[b->target_definition - 1].function != owner) {
+                op_index(w, GET, x->src);
+                i64(w, v[b->target].pc);
+                byte(w, I64_EQ);
+                begin_if(w);
+                successor(w, v, b->target);
+                byte(w, END);
+                byte(w, 0); /* Actual value is not the validated edge. */
+            } else
+                successor(w, v, b->target);
             goto done;
         case PUSH_REG:
         case PUSH_IMM:
@@ -67,7 +81,7 @@ done:
     close_size(w, body);
 }
 
-uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, const Node *nodes, uint32_t n,
+uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint32_t n,
                      uint32_t functions, uint32_t *emitted, int has_ret, uint16_t returns) {
     Writer writer = {out, 0, cap, 0}, *w = &writer;
     const uint8_t header[] = {0, 97, 115, 109, 1, 0, 0, 0};
