@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { assemble, compare, guest, halt, translate } from "./native-oracle.mjs";
 import { observeGlobals } from "./observe-globals.mjs";
 
@@ -71,7 +72,10 @@ async function observe({backward=false, rep=true, count=4n, start, regions, nati
   const {instance:{exports:e}} = await WebAssembly.instantiate(visible,
     {io:{write(){ assert.fail("store fixture has no output"); }}});
   new DataView(e.memory.buffer).setUint32(e.lengths.value,0,true);
-  assert.throws(()=>e.run(1,0,1), WebAssembly.RuntimeError);
+  // A zero-progress REP loop must fail, not hang the test process. A VM
+  // deadline is a different error from the guest trap expected here.
+  const run = () => e.run(1,0,1);
+  assert.throws(()=>runInNewContext("run()", {run}, {timeout:1500}), WebAssembly.RuntimeError);
   const unsigned = x => BigInt.asUintN(64,x);
   assert.equal(unsigned(e.rax.value), pattern);
   assert.equal(e.after.value, fault ? 0n : 37n);
@@ -102,6 +106,16 @@ test("REP validates one whole element, retaining only the preceding completed pr
   for (const backward of [true,false]) await observe({backward,start:1n << 57n,count:0n,
     regions:[[0x403000,8,6]],nativeFault:false,completed:0,fault:false});
 });
+// A count of UINT64_MAX also has all 32 low bits set, so comparing only
+// those bits would still admit both elements. Zero and one distinguish it.
+for (const [backward,count,start,va] of [
+  [false, 0x100000000n, 0x403ff0n, 0x403ff0],
+  [true,  0x100000001n, 0x403008n, 0x403000],
+]) {
+  test(`REP bounds the span by full RCX=0x${count.toString(16)}, DF=${Number(backward)}`, async () => {
+    await observe({backward,count,start,regions:[[va,16,6]],nativeFault:true,completed:2,fault:true});
+  });
+}
 test("REP joins writable spans, checks only PF_W, and stops precisely at a read-only span", async () => {
   for (const [backward,start] of [[false,0x403ff0n],[true,0x404008n]]) {
     await observe({backward,start,regions:[[0x403ff0,16,2],[0x404000,16,2]],
