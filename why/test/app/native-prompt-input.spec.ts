@@ -299,11 +299,18 @@ test('a refused startup Stop stays visible and does not release old queued input
   await page.evaluate(() => window.nativeFixture.releaseOpen?.());
   await expect(row.getByRole('alert').filter({hasText:'The Prompt has processes remaining'})).toBeVisible();
   expect(await page.evaluate(() => window.nativeFixture.holds())).toBe('busy');
+  expect(await page.evaluate(() => window.nativeFixture.session.send('after refusal, before prompt'))).toBe(false);
   await page.evaluate(async () => {
     const f = window.nativeFixture;
     f.emit('output', '\x1b]133;A\x07fixture> \x1b]133;B\x07');
     await new Promise<void>(r => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
   });
+  expect(await page.evaluate(() => {
+    const f = window.nativeFixture;
+    f.session.typeIn('raw after refusal');
+    f.session.endOfInput();
+    return f.session.send('after refusal, after prompt');
+  })).toBe(false);
   expect(await page.evaluate(() => window.nativeFixture.inputs)).toEqual([]);
 
   await page.evaluate(() => {

@@ -322,9 +322,12 @@ export class Session implements Prompt {
     return true;
   }
 
+  /** A partial Stop has already closed the host's input, even while Stop can still be retried. */
+  private get inputClosed() { return this.ended || this.stopping || !!this.stopped?.left; }
+
   /** `text` given to the program in front as it is (a conversion confirmed, a paste: bracketed where it asked). */
   typeIn(text: string, pasted = false) {
-    if (!this.live || this.nativeClosing || !text) return;
+    if (!this.live || this.inputClosed || !text) return;
     const said = pasted && this.out.bracketed ? `\x1b[200~${text}\x1b[201~` : text;
     if (this.native) { this.nativeInput(said); return; }
     const bytes = new TextEncoder().encode(said);
@@ -420,7 +423,7 @@ export class Session implements Prompt {
    */
   run(line: string): Promise<{output: string; status: number | null}> {
     const unknown = {output: '', status: null};
-    if (this.ended || this.stopping) return Promise.resolve(unknown);
+    if (this.inputClosed) return Promise.resolve(unknown);
     const generation = this.inputGeneration;
     const cancelled = () => this.ended || this.inputGeneration !== generation;
     this.begin();
@@ -456,7 +459,7 @@ export class Session implements Prompt {
   send(text: string): boolean { return this.write(text, asOne); }
 
   private write(text: string, group: (s: string) => string): boolean {
-    if (this.ended || this.nativeClosing) return false;
+    if (this.inputClosed) return false;
     this.begin();
     const lines = text.endsWith('\n') ? text : `${text}\n`;
     // Coming up, or up but the shell has not yet said the prompt line it waits at (a cold start is some seconds): the
@@ -982,7 +985,7 @@ export class Session implements Prompt {
    * ends; at the prompt line, the shell, as a terminal's does), and reads on after it.
    */
   endOfInput() {
-    if (!this.live || this.nativeClosing) return;
+    if (!this.live || this.inputClosed) return;
     if (this.native) { this.nativeInput('\x04'); return; }
     // (Nothing to read, once: a read of no bytes, the end.)
     this.worker?.postMessage({type: 'input', bytes: new Uint8Array(0)});
