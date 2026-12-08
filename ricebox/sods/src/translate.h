@@ -61,7 +61,7 @@ enum Operation {
     MOV_REG,
     XCHG_REG,
     CMPXCHG_MEM,
-    MOVSXD,
+    MOVSXD, MOVSX8, MOVSX16,
     MOVZX,
     LEA,
     LOAD,

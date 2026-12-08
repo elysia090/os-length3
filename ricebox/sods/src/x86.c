@@ -172,6 +172,16 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
                 x.op = XMM_COPY;
                 x.dst = store ? rm : reg;
                 x.src = store ? reg : rm;
+            } else if (second == 0xbe || second == 0xbf) {
+                unsigned source_bits = second == 0xbe ? 8 : 16;
+                x.bits = rex & 8 ? 64 : size16 ? 16 : 32;
+                if (x.bits > source_bits) {
+                    unsigned m = take(&c, 1);
+                    x.op = source_bits == 8 ? MOVSX8 : MOVSX16;
+                    x.dst = ((m >> 3) & 7) | ((rex & 4) << 1);
+                    x.src = rm_operand(&c, &x, rex, m);
+                    if (source_bits == 8) x.src = byte_operand(x.src, rex);
+                }
             } else if (second == 0xb6 || second == 0xb7) {
                 unsigned m = take(&c, 1);
                 x.op = MOVZX;
@@ -314,6 +324,7 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
          x.op != ALU_NEG && x.op != ALU_NOT && x.op != IMUL_IMM &&
          x.op != SHL_CONST && x.op != SHR_CONST && x.op != SAR_CONST && !xmm_op(x.op) &&
          x.op != MOV_REG && x.op != MOV_IMM && x.op != XCHG_REG && x.op != CMPXCHG_MEM &&
+         x.op != MOVSX8 && x.op != MOVSX16 &&
          x.op != LOAD && x.op != STORE && x.op != STORE_IMM))
         return (Insn){0};
     x.nbytes = c.pos;

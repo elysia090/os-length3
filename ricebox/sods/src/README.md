@@ -48,7 +48,7 @@ full Linux ABI, a general x86 CPU, or a kernel boot witness.
 
 | Group | Scope |
 | --- | --- |
-| Integer/data | 8/16/32/64-bit integer MOV between registers or memory, including opcode-embedded and ModRM immediates; 32/64-bit LEA, CWDE/CDQE and MOVSXD, MOVZX from byte/word, and alignment NOPs. |
+| Integer/data | 8/16/32/64-bit integer MOV between registers or memory, including opcode-embedded and ModRM immediates; 32/64-bit LEA, CWDE/CDQE and MOVSXD, MOVZX from byte/word, MOVSX from a byte to 16/32/64 bits or a word to 32/64 bits, and alignment NOPs. |
 | Arithmetic/flags | ADD, OR, AND, SUB, XOR, CMP, TEST, INC and DEC have 32/64-bit memory forms. Byte CMP/TEST and 8/16/32/64-bit NEG/NOT support their respective register/memory forms, including AH..BH without REX. Byte/word writes preserve the rest of the GPR. NEG sets flags as zero minus the operand; NOT preserves flags. |
 | XMM data | Legacy MOVD/MOVQ to/from GPR or memory, MOVQ between XMM/m64, register PUNPCKLQDQ, and unaligned 16-byte MOVUPS/MOVUPD/MOVDQU transfers. No floating-point arithmetic, aligned moves, VEX/AVX or MMX. |
 | Register exchange | XCHG swaps two old register values, including byte lanes in the same GPR. A dword register write clears its high half; short opcode 90 without REX.B is NOP. The implicitly locked memory forms are not implemented. |

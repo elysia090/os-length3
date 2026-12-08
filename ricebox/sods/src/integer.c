@@ -367,6 +367,20 @@ void wasm_integer(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
         read_register(w, x->src, x->bits);
         write_register(w, x->dst, x->bits);
         break;
+    case MOVSX8: case MOVSX16: {
+        unsigned bytes = x->op == MOVSX8 ? 1 : 2;
+        if (x->src == MEM_OPERAND) {
+            if (!wasm_operand_offset(w, e, x, next_pc, bytes, 4)) break;
+            byte(w, bytes == 1 ? 0x30 : 0x32); /* i64.load8_s / i64.load16_s */
+            uleb(w, bytes == 1 ? 0 : 1); uleb(w, 0);
+        } else {
+            read_register(w, x->src, 64); /* AH..BH are in position before extension. */
+            byte(w, bytes == 1 ? 0xc2 : 0xc3);
+        }
+        narrow(w, x->bits);
+        write_register(w, x->dst, x->bits);
+        break;
+    }
     case MOVSXD:
         /* The source is exactly four bytes even if the destination is R64.
            Without REX.W the 32-bit register write clears the upper half. */
