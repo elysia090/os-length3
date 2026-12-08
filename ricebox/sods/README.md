@@ -12,8 +12,8 @@ filesystem. A user-mode system call adapter is not a way to boot a kernel.
   and flag semantics (`integer.c`) and Wasm module assembly (`module.c`,
   `wasm.h`). Guest stack operations and CALL/RET share
   `calls.c`; `targets.c` identifies a statically justified register-JMP
-  target. The initial process stack, memory checks and syscall
-  boundary belong to `process.c`, not to a browser or host kernel.
+  target. `process.c` owns the initial stack and memory checks. `syscall.c`
+  emits one process service, shared by the module's syscall sites.
   `stos.c` emits scalar and repeated string stores against those same mappings.
 - [`test/`](test/README.md) holds independent guest inputs, including the exact
   real distribution programs the user-mode engine must eventually run.
@@ -69,7 +69,13 @@ vector, following the [AMD64 psABI](https://gitlab.com/x86-psABIs/x86-64-ABI/-/b
 It provides page size and entry address; if the ELF maps its program headers,
 it also provides PHDR, PHENT and PHNUM. One readable segment or the stack
 can be written to fd 1/2. Admitting a static PIE is not the same as running
-every instruction or system call in it. File opens, external dynamic linking, TLS, general indirect
+every instruction or system call in it. The [arch_prctl](https://man7.org/linux/man-pages/man2/arch_prctl.2.html)
+process service supports SET_FS and GET_FS only. Each fresh process starts
+with base zero. SET accepts even an unmapped base below the four-level Linux
+`TASK_SIZE_MAX` (2^47−4096); GET needs a writable eight-byte destination.
+FS adds that base to explicit memory operands in 64-bit arithmetic; LEA
+does not add it. This is not PT_TLS loading, GS, or thread creation.
+File opens, external dynamic linking, general indirect
 branches and kernel boot are not implemented. This is not all of Linux.
 An executable outside the profile can be rejected during translation or trap
 at an unsupported instruction. The limits are explicit in `src/translate.h`.

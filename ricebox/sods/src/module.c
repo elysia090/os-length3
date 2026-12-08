@@ -8,7 +8,7 @@ static void successor(Writer *w, const Node *v, uint32_t target) {
 }
 
 static void block(Writer *w, const Elf *e, Node *v, unsigned i, uint32_t *emitted,
-                  unsigned return_to, unsigned repeat_to) {
+                  unsigned return_to, unsigned repeat_to, unsigned service) {
     uint16_t owner = v[i].function;
     uint32_t body = begin(w);
     uleb(w, 2);
@@ -62,7 +62,7 @@ static void block(Writer *w, const Elf *e, Node *v, unsigned i, uint32_t *emitte
             successor(w, v, b->next);
             goto done;
         case SYSCALL:
-            wasm_syscall(w, b->pc + x->nbytes);
+            wasm_syscall_site(w, b->pc + x->nbytes, service);
             break;
         case SET_DF:
             op_index(w, GET, 16);
@@ -91,8 +91,11 @@ done:
 }
 
 uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint32_t n,
-                     uint32_t functions, uint32_t *emitted, int has_ret, uint16_t returns,
-                     int has_repeat) {
+                     uint32_t functions, uint32_t *emitted, unsigned features, uint16_t returns) {
+    unsigned has_ret = !!(features & NEEDS_RETURN), has_repeat = !!(features & NEEDS_REPEAT);
+    unsigned has_syscall = !!(features & NEEDS_SYSCALL);
+    unsigned return_to = FIRST_BLOCK + functions, span = return_to + has_ret;
+    unsigned service = span + 2 * has_repeat;
     Writer writer = {out, 0, cap, 0}, *w = &writer;
     const uint8_t header[] = {0, 97, 115, 109, 1, 0, 0, 0};
     for (unsigned i = 0; i < sizeof(header); ++i)
@@ -143,7 +146,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     uleb(w, 0);
     close_size(w, s);
     s = section(w, 3);
-    uleb(w, functions + 3 + has_ret + 2 * has_repeat);
+    uleb(w, functions + 3 + has_ret + 2 * has_repeat + has_syscall);
     uleb(w, 2); /* ADDRESS: (guest VA, byte count, permission) -> physical offset or -1 */
     uleb(w, 3); /* STRING_INPUT: (total bytes) -> physical input span */
     uleb(w, 0); /* PROCESS_RUN: (argc, envc, total bytes) -> process status */
@@ -155,6 +158,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
         uleb(w, 4 + has_ret); /* STORE_SPAN(guest address, width, backwards) -> packed span */
         uleb(w, 5 + has_ret); /* REP_STOS(log2 width) -> void */
     }
+    if (has_syscall) uleb(w, 1); /* process service: () -> exit status, or -1 to continue */
     close_size(w, s);
     s = section(w, 5);
     uleb(w, 1);
@@ -170,12 +174,13 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
         byte(w, END);
     }
     const uint32_t process_globals[] = {stack_top(e), MAX_STRINGS, MAX_STRING_BYTES, 0};
-    for (unsigned g = INPUT_LENGTHS; g < GLOBAL_COUNT; ++g) {
+    for (unsigned g = INPUT_LENGTHS; g <= LAUNCHED; ++g) {
         byte(w, W_I32);
         byte(w, g == LAUNCHED);
         i32(w, process_globals[g - INPUT_LENGTHS]);
         byte(w, END);
     }
+    byte(w, W_I64); byte(w, 1); i64(w, 0); byte(w, END); /* Per-instance FS base. */
     close_size(w, s);
     s = section(w, 7);
     uleb(w, 6);
@@ -199,19 +204,20 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     uleb(w, INPUT_BYTES);
     close_size(w, s);
     s = section(w, 10);
-    uleb(w, functions + 3 + has_ret + 2 * has_repeat);
+    uleb(w, functions + 3 + has_ret + 2 * has_repeat + has_syscall);
     wasm_offset_body(w, e);
     wasm_strings_body(w, e);
     wasm_start_body(w, e, nodes[0].function);
     for (unsigned j = 0; j < n; ++j)
         if (nodes[j].leader)
-            block(w, e, nodes, j, emitted, FIRST_BLOCK + functions, FIRST_BLOCK + functions + has_ret + 1);
+            block(w, e, nodes, j, emitted, return_to, span + 1, service);
     if (has_ret)
         wasm_returns_body(w, nodes, returns);
     if (has_repeat) {
         wasm_store_span_body(w, e);
-        wasm_repeat_body(w, FIRST_BLOCK + functions + has_ret);
+        wasm_repeat_body(w, span);
     }
+    if (has_syscall) wasm_syscall_body(w);
     close_size(w, s);
     s = section(w, 11);
     uleb(w, e->count);

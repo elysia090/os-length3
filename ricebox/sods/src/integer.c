@@ -39,8 +39,8 @@ static void effective_address(Writer *w, const Insn *x, uint64_t next_pc) {
         op_index(w, GET, x->base);
     if (x->index != NO_REG) {
         op_index(w, GET, x->index);
-        if (x->scale) {
-            i64(w, x->scale);
+        if (x->address_mode & SCALE_MASK) {
+            i64(w, x->address_mode & SCALE_MASK);
             byte(w, 0x86); /* i64.shl */
         }
         if (x->base < NO_REG)
@@ -57,7 +57,7 @@ static void effective_address(Writer *w, const Insn *x, uint64_t next_pc) {
    following non-wrapping Wasm access traps before changing guest state. */
 static int checked_offset(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc,
                           unsigned width, unsigned permission) {
-    if (fixed_address(x)) {
+    if (!(x->address_mode & USE_FS) && fixed_address(x)) {
         uint32_t off = fixed_offset(e, address_constant(x, next_pc), width, permission);
         if (off == UINT32_MAX) {
             byte(w, 0x00);
@@ -66,6 +66,10 @@ static int checked_offset(Writer *w, const Elf *e, const Insn *x, uint64_t next_
         i32(w, off);
     } else {
         effective_address(w, x, next_pc);
+        if (x->address_mode & USE_FS) {
+            op_index(w, GET, FS_BASE);
+            byte(w, I64_ADD); /* Linear address is the 64-bit sum; mappings reject the hole. */
+        }
         i64(w, width);
         i32(w, permission);
         op_index(w, 0x10, ADDRESS);

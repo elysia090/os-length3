@@ -51,7 +51,7 @@ int elf_open(Elf *e, const uint8_t *p, uint32_t size, uint64_t requested_bias, i
         le(p + 54, 2) != 56)
         return 0;
 
-    const uint64_t user_end = UINT64_C(1) << 47;
+    const uint64_t user_end = TASK_END;
     unsigned type = le(p + 16, 2);
     int pie = type == 3;
     uint64_t bias = pie ? requested_bias : 0;
@@ -94,7 +94,7 @@ int elf_open(Elf *e, const uint8_t *p, uint32_t size, uint64_t requested_bias, i
             return 0;
         if (ms == 0)
             continue;
-        if (pie && (!span(bias, va, user_end) || !span(bias + va, ms, user_end)))
+        if (!span(bias, va, user_end) || !span(bias + va, ms, user_end))
             return 0;
         va += bias;
         if (e->count == MAX_LOADS)

@@ -32,7 +32,7 @@ static void address(Cursor *c, Insn *x, unsigned rex, unsigned mod, unsigned rm)
         x->base = NEXT_PC;
     if (rm == 4) {
         unsigned sib = take(c, 1), index = (sib >> 3) & 7;
-        x->scale = sib >> 6;
+        x->address_mode = sib >> 6;
         if (index != 4 || (rex & 2))
             x->index = index | ((rex & 2) << 2);
         rm = sib & 7;
@@ -67,13 +67,14 @@ static unsigned byte_operand(unsigned operand, unsigned rex) {
 Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
     Cursor c = {p, n < 15 ? n : 15, 0, 1};
     Insn x = {0};
-    unsigned op = take(&c, 1), rex = 0, size16 = 0, cs = 0, repeat = 0;
+    unsigned op = take(&c, 1), rex = 0, size16 = 0, cs = 0, repeat = 0, fs = 0;
     /* Accept only the documented meaning of each prefix/opcode pair.
        In particular, 66 on another integer op cannot silently act as 32. */
-    while (op == 0x66 || op == 0x2e || op == 0xf3) {
+    while (op == 0x66 || op == 0x2e || op == 0xf3 || op == 0x64) {
         if (op == 0x66) size16 = 1;
         if (op == 0x2e) cs = 1;
         if (op == 0xf3) repeat = 1;
+        if (op == 0x64) fs = 1;
         op = take(&c, 1);
     }
     if (op >= 0x40 && op <= 0x4f) {
@@ -211,7 +212,13 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
             x.src = rm_operand(&c, &x, rex, m);
         }
     }
-    if (!c.ok || x.op == ILLEGAL || (cs && x.op != NOP) || (repeat && x.op != REP_STOS) ||
+    if (fs && x.op != LEA && x.op != NOP) {
+        if (x.op == LOAD || x.op == STORE || x.op == STORE_IMM ||
+            x.src == MEM_OPERAND || x.dst == MEM_OPERAND)
+            x.address_mode |= USE_FS;
+        else return (Insn){0}; /* Only explicit memory operands; no ignored-prefix guessing. */
+    }
+    if (!c.ok || x.op == ILLEGAL || (cs && (fs || x.op != NOP)) || (repeat && x.op != REP_STOS) ||
         (size16 && x.op != NOP && x.op != STOS && x.op != REP_STOS &&
          x.op != ALU_NEG && x.op != ALU_NOT))
         return (Insn){0};

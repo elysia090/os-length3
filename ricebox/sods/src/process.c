@@ -95,66 +95,6 @@ void wasm_offset_body(Writer *w, const Elf *e) {
     close_size(w, body);
 }
 
-/* Linux x86-64 takes int syscall numbers and unsigned-int file descriptors;
-   neither width applies to pointers or byte counts. */
-static void abi_u32_is(Writer *w, unsigned reg, uint32_t value) {
-    op_index(w, GET, reg);
-    byte(w, I32_WRAP);
-    i32(w, value);
-    byte(w, I32_EQ);
-}
-void wasm_syscall(Writer *w, uint64_t next) {
-    enum { RAX = 0, RCX = 1, RDX = 2, RSI = 6, RDI = 7, R11 = 11, FLAGS = 16, OFFSET = 3 };
-    const_register(w, RCX, next);
-    op_index(w, GET, FLAGS);
-    op_index(w, SET, R11);
-    abi_u32_is(w, RAX, 60);
-    abi_u32_is(w, RAX, 231);
-    byte(w, I32_OR);
-    begin_if(w);
-    op_index(w, GET, RDI);
-    byte(w, I32_WRAP);
-    i32(w, 255);
-    byte(w, I32_AND);
-    byte(w, RETURN);
-    byte(w, END);
-    abi_u32_is(w, RAX, 1);
-    byte(w, 0x45);
-    trap_if(w);
-    abi_u32_is(w, RDI, 1);
-    abi_u32_is(w, RDI, 2);
-    byte(w, I32_OR);
-    begin_if(w);
-    op_index(w, GET, RDX);
-    byte(w, I64_EQZ);
-    begin_if(w);
-    const_register(w, RAX, 0);
-    byte(w, ELSE);
-    op_index(w, GET, RSI);
-    op_index(w, GET, RDX);
-    i32(w, 4);
-    op_index(w, W_CALL, ADDRESS);
-    op_index(w, 0x22, OFFSET);
-    i32(w, UINT32_MAX);
-    byte(w, I32_EQ);
-    begin_if(w);
-    const_register(w, RAX, (uint64_t)-14);
-    byte(w, ELSE);
-    op_index(w, GET, RDI);
-    byte(w, I32_WRAP);
-    op_index(w, LOCAL_GET, OFFSET);
-    op_index(w, GET, RDX);
-    byte(w, I32_WRAP);
-    op_index(w, W_CALL, IO_WRITE);
-    byte(w, 0xac);
-    op_index(w, SET, RAX); /* sign-extend the transport result */
-    byte(w, END);
-    byte(w, END);
-    byte(w, ELSE);
-    const_register(w, RAX, (uint64_t)-9);
-    byte(w, END);
-}
-
 /* The host transports a length vector and the string bytes exactly once.
    Guest virtual addresses and stack layout are constructed only here. */
 void wasm_strings_body(Writer *w, const Elf *e) {

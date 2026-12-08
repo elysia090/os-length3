@@ -66,7 +66,7 @@ static uint32_t translate_image(uint32_t n, uint64_t bias, int explicit_bias) {
     nodes[0].leader = BLOCK_START;
     uint16_t returns = 0, pending = 0;
     unsigned continuations = 0;
-    int has_ret = 0, has_repeat = 0;
+    unsigned features = 0;
     for (unsigned i = 0; i < count || pending; ++i) {
         if (i == count) {
             if (!resolve_pending(&pending))
@@ -83,14 +83,16 @@ static uint32_t translate_image(uint32_t n, uint64_t bias, int explicit_bias) {
         if (x.op == ILLEGAL)
             continue;
         if (x.op == REP_STOS)
-            has_repeat = 1;
+            features |= NEEDS_REPEAT;
+        if (x.op == SYSCALL)
+            features |= NEEDS_SYSCALL;
         if (x.op == JMP_REG) {
             b->pending_link = pending;
             pending = (uint16_t)(i + 1);
             continue;
         }
         if (x.op == RET) {
-            has_ret = 1;
+            features |= NEEDS_RETURN;
             continue; /* No speculative fallthrough beyond a return. */
         }
         if (x.op == JMP || x.op == JCC || x.op == CALL) {
@@ -125,10 +127,10 @@ static uint32_t translate_image(uint32_t n, uint64_t bias, int explicit_bias) {
         if (nodes[i].leader)
             nodes[i].function = FIRST_BLOCK + functions++;
     emitted = 0;
-    if (has_ret)
+    if (features & NEEDS_RETURN)
         returns = return_tree(nodes, returns, continuations, image.base);
     uint32_t bytes = wasm_module(binary, MAX_OUTPUT, &image, nodes, count, functions, &emitted,
-                                 has_ret, returns, has_repeat);
+                                 features, returns);
     return emitted == decoded ? bytes : 0;
 }
 

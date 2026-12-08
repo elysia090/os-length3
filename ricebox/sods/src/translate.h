@@ -15,8 +15,12 @@ enum {
     STACK_BYTES = 256 << 10
 };
 #define STACK_VA UINT64_C(0x00007fffffc00000)
+/* Linux x86-64 four-level user space reserves the last lower-half page. */
+#define TASK_END ((UINT64_C(1) << 47) - 4096)
 enum { IO_WRITE, ADDRESS, STRING_INPUT, PROCESS_RUN, FIRST_BLOCK };
-enum { INPUT_LENGTHS = 17, INPUT_ENTRIES, INPUT_BYTES, LAUNCHED, GLOBAL_COUNT };
+enum { INPUT_LENGTHS = 17, INPUT_ENTRIES, INPUT_BYTES, LAUNCHED, FS_BASE, GLOBAL_COUNT };
+enum { NEEDS_RETURN = 1, NEEDS_REPEAT = 2, NEEDS_SYSCALL = 4 };
+enum { SCALE_MASK = 3, USE_FS = 4 }; /* Encoded addressing properties; never guest state. */
 
 typedef struct {
     uint64_t va;
@@ -88,7 +92,7 @@ enum Operation {
 typedef struct {
     uint8_t op, nbytes;
     union { uint8_t dst, cc; }; /* Branches have a condition, never a destination register. */
-    uint8_t src, bits, base, index, scale;
+    uint8_t src, bits, base, index, address_mode;
     union {
         uint64_t value;                  /* Register immediate or branch target. */
         struct { int32_t disp, imm; } mem; /* Address displacement and/or signed immediate. */
@@ -130,6 +134,6 @@ uint8_t elf_code_segment(const Elf *, uint64_t);
 uint32_t fixed_offset(const Elf *, uint64_t address, unsigned bytes, unsigned permission);
 Insn x86_decode(const uint8_t *, uint32_t, uint64_t);
 uint32_t wasm_module(uint8_t *, uint32_t, const Elf *, Node *, uint32_t, uint32_t,
-                     uint32_t *emitted, int has_ret, uint16_t returns, int has_repeat);
+                     uint32_t *emitted, unsigned features, uint16_t returns);
 
 #endif
