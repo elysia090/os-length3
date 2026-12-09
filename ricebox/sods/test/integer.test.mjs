@@ -88,3 +88,56 @@ test("alignment NOPs consume one full encoding but never read the apparent opera
   await assert.rejects(run(translate(tooLong.elf).bytes, () => { ++io; }), WebAssembly.RuntimeError);
   assert.equal(io, 0);
 });
+
+test("ENDBR64 is one four-byte no-op when CET is disabled", async () => {
+  // Same PCs and instruction count. Only the original instruction in the ELF
+  // data differs; the generated Wasm code section must match the plain NOP.
+  const program = landing => assemble(guest(`${init}
+    ${knownFlags}
+    ${writeZero}
+    mov %r11,%r12
+    movabs $0x31415926abcdef01,%rax
+    call worker
+    mov %rax,%r13
+    ${writeZero}
+    cmp %r12,%r11
+    jne wrong
+    movabs $0x31415926abcdef01,%r9
+    cmp %r9,%r13
+    jne wrong
+    ${end}
+    worker: ${landing}
+    ret`));
+  function codeSection(bytes) {
+    for (let at=8; at<bytes.length;) {
+      const id=bytes[at++];
+      let size=0, shift=0, byte;
+      do { byte=bytes[at++]; size+=(byte&127)*2**shift; shift+=7; } while (byte&128);
+      if (id===10) return bytes.subarray(at,at+size);
+      at+=size;
+    }
+    assert.fail("missing Wasm code section");
+  }
+  const control=await compare(program(".byte 0x0f,0x1f,0x40,0x00"));
+  const landed=await compare(program("endbr64"));
+  assert.equal(landed.status,37);
+  assert.equal(landed.decoded,control.decoded);
+  assert.deepEqual(codeSection(landed.bytes),codeSection(control.bytes));
+});
+
+test("ENDBR64 admission is exact, not a general NOP or CET profile", async () => {
+  // Some neighbors are legal x86. This deliberately promises just F3 0F 1E FA.
+  for (const encoding of [
+    "0xf3,0x0f,0x1e,0xfb",       // ENDBR32
+    "0x0f,0x1e,0xfa",           // no mandatory F3
+    "0xf3,0xf3,0x0f,0x1e,0xfa", // repeated prefix
+    "0xf0,0xf3,0x0f,0x1e,0xfa", // LOCK
+    "0xf3,0x90",                // PAUSE, not REP over any NOP
+  ]) {
+    const image=translate(assemble(guest(".byte "+encoding+"\nmov $37,%edi\n"+halt)).elf);
+    await assert.rejects(run(image.bytes,()=>assert.fail("unexpected output")),WebAssembly.RuntimeError);
+  }
+  // There is no ModRM byte in this last, incomplete instruction.
+  const cut=assemble(".global _start\n.text\n_start: .byte 0xf3,0x0f,0x1e\n");
+  await assert.rejects(run(translate(cut.elf).bytes,()=>assert.fail("unexpected output")),WebAssembly.RuntimeError);
+});

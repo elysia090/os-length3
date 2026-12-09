@@ -136,7 +136,12 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
             unsigned second = take(&c, 1);
             if (second == 5)
                 x.op = SYSCALL;
-            else if ((second & 0xf0) == 0x40) {
+            else if (second == 0x1e && repeat && c.pos == 3 && take(&c, 1) == 0xfa) {
+                /* F3 0F 1E FA: ENDBR64 has no effect with CET disabled.
+                   c.pos excludes additional prefixes; F3 is part of the opcode. */
+                x.op = NOP;
+                repeat = 0;
+            } else if ((second & 0xf0) == 0x40) {
                 unsigned m = take(&c, 1);
                 x.op = CMOV;
                 x.bits = rex & 8 ? 64 : size16 ? 16 : 32;
