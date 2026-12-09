@@ -4,7 +4,7 @@ import {closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync} f
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {openUserspace} from '../../sods/src/userspace.mjs';
+import {openUserspace} from '../../sods/userspace.mjs';
 import {assemble, guest, translator} from '../../sods/test/native-oracle.mjs';
 import {runFileProcess} from '../file-process.ts';
 import {Description, FdTable} from '../kernel/fd.ts';

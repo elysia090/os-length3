@@ -21,3 +21,8 @@ In a browser, stage the `src/` modules and `compiler.wasm` from the installed
 package at the same origin. Import `src/index.mjs` and pass the bytes of that
 compiler to `open`. Retain the image, not just its initial Wasm bytes, so code
 needed later can still be translated from its original source.
+
+The separate `sods/userspace` entry exports `openUserspace` and `startUserspace`.
+Choose it **before** translation when your system-service owner supplies guest
+syscalls and owns file descriptors. A stop belongs to one instance; resume or
+exit it once. It is not a terminal, a Linux kernel, or a fallback after failure.

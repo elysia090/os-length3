@@ -22,6 +22,7 @@ try {
   copyFileSync(join(root,'package.json'), join(stage,'package.json'));
   copyFileSync(join(root,'package/README.md'), join(stage,'README.md'));
   copyFileSync(binary, join(stage,'compiler.wasm'));
+  for (const name of ['userspace.mjs','userspace.d.mts']) copyFileSync(join(root,name),join(stage,name));
   // Only ESM runtime code and its type declarations travel. Never include a
   // source tree, native executable, test harness or generated host cache.
   for (const name of readdirSync(join(root,'src'))) if (/\.(?:mjs|d\.mts)$/.test(name))

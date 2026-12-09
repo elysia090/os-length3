@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {existsSync} from 'node:fs';
 import {references} from './imports.ts';
-import {HOST_IMAGE_READER, RICEBOX_PLATFORM_ENTRY, RICEBOX_UNITS, SODS_SYSTEM_ENTRY, SODS_USER_ABI, TSLINUX_ENTRY, UNITS, check, dependencyViolations, entryViolations, reaches, unitOf} from './units.ts';
+import {HOST_IMAGE_READER, RICEBOX_PLATFORM_ENTRY, RICEBOX_UNITS, SODS_SYSTEM_ENTRY, SODS_USER_ABI, SODS_USERSPACE_ENTRY, TSLINUX_ENTRY, UNITS, check, dependencyViolations, entryViolations, reaches, unitOf} from './units.ts';
 
 test('every file of code is one unit\'s, or a test, a script or something made (scripts/units.ts)', () => {
   assert.deepEqual(check().homeless, []);
@@ -84,7 +84,7 @@ test('muk is a command and sods is imported only through its public entries', ()
   const unit = (name: string) => UNITS.find((u) => u.name === name)!;
   assert.deepEqual(reaches(), []);
   assert.deepEqual(unit('muk').entries, []);
-  assert.deepEqual(unit('sods').entries, [...['translate', 'targets'].map((name) => `ricebox/sods/runtime/${name}.ts`), ...SODS_USER_ABI, SODS_SYSTEM_ENTRY]);
+  assert.deepEqual(unit('sods').entries, [...['translate', 'targets'].map((name) => `ricebox/sods/runtime/${name}.ts`), ...SODS_USER_ABI, SODS_USERSPACE_ENTRY, SODS_SYSTEM_ENTRY]);
   // (what reads an image's layers is the distribution's, not the machine's: muk holds no TypeScript that runs)
   assert.equal(unitOf('ricebox/distribution/format/mount.ts')?.name, 'ricebox');
   assert.equal(unitOf('ricebox/sods/src/cache.rs')?.name, 'sods');

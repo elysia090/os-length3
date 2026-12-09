@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {open, run} from '../src/index.mjs';
-import {openUserspace, startUserspace} from '../src/userspace.mjs';
+import {openUserspace, startUserspace} from '../userspace.mjs';
 import {assemble, guest, translator} from './native-oracle.mjs';
 
 const translate = await openUserspace(translator);

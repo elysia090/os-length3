@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {execFileSync, spawnSync} from 'node:child_process';
-import {mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {createHash, randomBytes} from 'node:crypto';
@@ -23,6 +23,11 @@ test('offline installed Sods executes the same original ELF in Node and a real N
     assert.equal(hash(readFileSync(installed.resolve('sods/compiler.wasm'))),hash(readFileSync(join(build,'sods.wasm'))));
     for(const name of ['index.mjs','image.mjs'])
       assert.equal(hash(readFileSync(join(dirname(installed.resolve('sods')),name))),hash(readFileSync(new URL('../src/'+name,import.meta.url))));
+    const base=resolve(dirname(installed.resolve('sods')),'..');
+    for (const file of ['userspace.mjs','userspace.d.mts']) {
+      assert.equal(hash(readFileSync(join(base,file))), hash(readFileSync(new URL('../'+file,import.meta.url))));
+      assert.equal(existsSync(join(base,'src',file)),false,'the private path is not shipped as an alias');
+    }
     const nonce=randomBytes(8).toString('hex'), input=join(work,'guest');
     const assembly=[
       '.global _start','.text','_start: mov handler_cell(%rip),%r11; call *%r11',
@@ -46,6 +51,13 @@ test('offline installed Sods executes the same original ELF in Node and a real N
       "const image=compile(readFileSync(file)), streams=[[],[]];",
       "const status=await run(image,(fd,bytes)=>{streams[fd-1].push(Buffer.from(bytes));return bytes.length;},{argv:['guest']});",
       "const own={status,stdout:Buffer.concat(streams[0]).toString('hex'),stderr:Buffer.concat(streams[1]).toString('hex'),units:image.work.units};",
+      "const {openUserspace,startUserspace}=await import('sods/userspace');",
+      "const user=(await openUserspace(readFileSync(new URL(import.meta.resolve('sods/compiler.wasm')))))(readFileSync(file));",
+      "const external=[[],[]]; let stop=await startUserspace(user,{argv:['guest']});",
+      "while(stop.kind!=='exit'){if(stop.kind==='need-code'){stop=await stop.resume();continue;}",
+      " const [fd,ptr,len]=stop.args;if(stop.number===1n&&(fd===1n||fd===2n)){external[Number(fd)-1].push(Buffer.from(stop.memory.copyIn(ptr,Number(len))));stop=stop.resume(len);}",
+      " else if(stop.number===60n)stop=stop.exit(Number(fd&255n));else throw Error('unexpected guest syscall');}",
+      "own.external={status:stop.status,stdout:Buffer.concat(external[0]).toString('hex'),stderr:Buffer.concat(external[1]).toString('hex')};",
       "if(!isMainThread) parentPort.postMessage(own);",
       "else {const child=new Worker(new URL(import.meta.url),{argv:[file]}); const finished=once(child,'exit');",
       "const [remote]=await once(child,'message'); if((await finished)[0]!==0)throw Error('worker did not exit cleanly');",
@@ -53,7 +65,8 @@ test('offline installed Sods executes the same original ELF in Node and a real N
     ].join('\n'));
     const result=execFileSync(process.execPath,['--no-experimental-strip-types','run.mjs',input],
       {cwd:fresh,encoding:'utf8',timeout:8000});
-    const want={status:native.status,stdout:native.stdout.toString('hex'),stderr:native.stderr.toString('hex'),units:1};
+    const want={status:native.status,stdout:native.stdout.toString('hex'),stderr:native.stderr.toString('hex'),units:1,
+      external:{status:native.status,stdout:native.stdout.toString('hex'),stderr:native.stderr.toString('hex')}};
     assert.deepEqual(JSON.parse(result),[want,want]);
   } finally {rmSync(work,{recursive:true,force:true});}
 });

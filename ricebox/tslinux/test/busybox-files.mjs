@@ -1,6 +1,6 @@
 // Shared witness: direct Node and the real browser module Worker call the
 // same production translator, VFS, descriptor table, and single-task runner.
-import {openUserspace} from '../../sods/src/userspace.mjs';
+import {openUserspace} from '../../sods/userspace.mjs';
 import {runFileProcess} from '../file-process.ts';
 import {Description, FdTable} from '../kernel/fd.ts';
 import {Vfs} from '../kernel/fs.ts';

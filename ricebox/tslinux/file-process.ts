@@ -1,6 +1,6 @@
 // Explicit single-task static ELF operation with already-open regular files.
 // Not a fallback for the ordinary kernel scheduler or a Linux-machine boot.
-import {startUserspace, type ProcessInput, type Syscall, type UserImage} from '../sods/src/userspace.mjs';
+import {startUserspace, type ProcessInput, type Syscall, type UserImage} from '../sods/userspace.mjs';
 import type {FdTable} from './kernel/fd.ts';
 import {HOST} from './kernel/cred.ts';
 import {PidNs, number} from './kernel/space.ts';

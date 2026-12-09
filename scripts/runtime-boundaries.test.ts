@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {references} from './imports.ts';
 import test from 'node:test';
+import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {ROOTS, allowed, runtimeSources, violations} from './runtime-boundaries.ts';
 
@@ -172,4 +173,14 @@ test('the system overlay has one portable Sods loader and a distinct transport-f
   assert.equal(allowed(machine, '../../../distribution/runtime/prompt-system-session.ts'), false);
   assert.ok(Object.hasOwn(runtimeSources(fileURLToPath(new URL('..', import.meta.url))), machine));
   assert.equal(allowed('ricebox/distribution/runtime/prompt-system-worker.ts', 'esbuild'), false);
+});
+
+test('the real TSLinux file owner uses only the public Sods userspace entry', () => {
+  const paths = ['ricebox/tslinux/file-process.ts','ricebox/sods/userspace.mjs'];
+  const live = Object.fromEntries(paths.map(path => [path,readFileSync(new URL('../' + path, import.meta.url),'utf8')]));
+  assert.deepEqual(violations(live),[]);
+  assert.equal(allowed(paths[0]!, '../sods/userspace.mjs'), true);
+  for (const leaf of ['image','index','launch','user-stop','userspace'])
+    assert.equal(allowed(paths[0]!, '../sods/src/' + leaf + '.mjs'), false);
+  assert.equal(allowed('ricebox/distribution/runtime/root.ts', '../../sods/userspace.mjs'),false);
 });

@@ -1,7 +1,7 @@
-import { memoryAt, syscallStop } from "./user-stop.mjs";
-import { Image } from "./image.mjs";
-import { open } from "./index.mjs";
-import { captureInputs, enter } from "./launch.mjs";
+import { memoryAt, syscallStop } from "./src/user-stop.mjs";
+import { Image } from "./src/image.mjs";
+import { open } from "./src/index.mjs";
+import { captureInputs, enter } from "./src/launch.mjs";
 
 /** External syscall ownership is chosen before translation, never after a trap. */
 export function openUserspace(translatorBytes) { return open(translatorBytes, {profile: "userspace"}); }
