@@ -14,10 +14,16 @@ $(CORE_EPOCH_WITNESS): $(CORE_SOURCES) $(CORE_HEADERS) test/machine/cpu/epoch-li
 .PHONY: machine-cpu check-machine-cpu check-machine-cpu-kvm
 machine-cpu: $(CORE_MODULE)
 check-machine-cpu: $(CORE_MODULE) $(CORE_EPOCH_WITNESS)
-	MACHINE_CPU_EPOCH_WITNESS="$$(cd "$(BUILD)" && pwd -P)/machine-epoch-witness.wasm" MACHINE_CPU="$$(cd "$(BUILD)" && pwd -P)/machine-cpu.wasm" $(NODE) --test test/machine/cpu/core.test.mjs test/machine/cpu/retirement.test.mjs test/machine/cpu/code-life.test.mjs test/machine/cpu/legacy-clock.test.mjs test/machine/cpu/device-traffic.test.mjs test/machine/cpu/board.test.mjs
+	MACHINE_CPU_EPOCH_WITNESS="$$(cd "$(BUILD)" && pwd -P)/machine-epoch-witness.wasm" MACHINE_CPU="$$(cd "$(BUILD)" && pwd -P)/machine-cpu.wasm" $(NODE) --test test/machine/cpu/core.test.mjs test/machine/cpu/retirement.test.mjs test/machine/cpu/code-life.test.mjs test/machine/cpu/legacy-clock.test.mjs test/machine/cpu/device-traffic.test.mjs test/machine/cpu/board.test.mjs test/machine/cpu/proof-bridge.test.mjs
 check-machine-cpu-kvm: $(CORE_MODULE)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror test/machine/cpu/kvm-core.c -o "$(BUILD)/kvm-core"
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror test/machine/cpu/native-string.c -o "$(BUILD)/native-string"
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror test/machine/cpu/kvm-legacy-irq.c -o "$(BUILD)/kvm-legacy-irq"
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror test/machine/cpu/kvm-uart.c -lutil -o "$(BUILD)/kvm-uart"
-	KVM_UART="$$(cd "$(BUILD)" && pwd -P)/kvm-uart" KVM_LEGACY_IRQ="$$(cd "$(BUILD)" && pwd -P)/kvm-legacy-irq" NATIVE_STRING="$$(cd "$(BUILD)" && pwd -P)/native-string" MACHINE_CPU="$$(cd "$(BUILD)" && pwd -P)/machine-cpu.wasm" KVM_CORE="$$(cd "$(BUILD)" && pwd -P)/kvm-core" $(NODE) --test test/machine/cpu/core-kvm.test.mjs test/machine/cpu/retirement-kvm.test.mjs test/machine/cpu/repeat-order-kvm.test.mjs test/machine/cpu/code-life-kvm.test.mjs test/machine/cpu/legacy-clock-kvm.test.mjs test/machine/cpu/device-traffic-kvm.test.mjs test/machine/cpu/board-kvm.test.mjs
+	KVM_UART="$$(cd "$(BUILD)" && pwd -P)/kvm-uart" KVM_LEGACY_IRQ="$$(cd "$(BUILD)" && pwd -P)/kvm-legacy-irq" NATIVE_STRING="$$(cd "$(BUILD)" && pwd -P)/native-string" MACHINE_CPU="$$(cd "$(BUILD)" && pwd -P)/machine-cpu.wasm" KVM_CORE="$$(cd "$(BUILD)" && pwd -P)/kvm-core" $(NODE) --test test/machine/cpu/core-kvm.test.mjs test/machine/cpu/retirement-kvm.test.mjs test/machine/cpu/repeat-order-kvm.test.mjs test/machine/cpu/code-life-kvm.test.mjs test/machine/cpu/legacy-clock-kvm.test.mjs test/machine/cpu/device-traffic-kvm.test.mjs test/machine/cpu/board-kvm.test.mjs test/machine/cpu/proof-bridge-kvm.test.mjs
+
+.PHONY: check-machine-proof
+LEAN ?= lean
+check-machine-proof: $(CORE_MODULE)
+	LEAN="$(LEAN)" sh src/machine/proof/check.sh "$$(cd "$(BUILD)" && pwd -P)/machine-proof"
+	MACHINE_CPU="$$(cd "$(BUILD)" && pwd -P)/machine-cpu.wasm" $(NODE) test/machine/cpu/check-projection.mjs "$$(cd "$(BUILD)" && pwd -P)/machine-proof/expected.trace"

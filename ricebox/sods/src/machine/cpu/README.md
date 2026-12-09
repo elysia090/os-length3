@@ -158,3 +158,5 @@ Neither replaces the packaged shell or stock-kernel acceptance.
 
 Architectural references: [Intel SDM, instruction set and system programming](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
 and [Linux KVM API](https://docs.kernel.org/virt/kvm/api.html).
+
+A [pinned executable transition proof](../proof/README.md) separates cache/event invariants from concrete Wasm and real x86 traces.
