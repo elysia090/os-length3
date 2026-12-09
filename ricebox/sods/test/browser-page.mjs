@@ -37,6 +37,16 @@ if(typeof document!=='undefined'){
     const traces=[];
     const response=await fetch('/cases.json');if(!response.ok)throw Error('scenario list');
     for(const [i,scenario]of (await response.json()).entries())traces.push(await launch(scenario,i));
-    await fetch('/result',{method:'POST',body:JSON.stringify({userAgent:navigator.userAgent,traces})});
+    // Only the physical test transport needs cross-origin isolated atomics.
+    // The original-package browser check and normal Sods execution do not.
+    const recipe=await (await fetch('/transport.json')).json();
+    let bounded;
+    if(recipe){
+      if(!globalThis.crossOriginIsolated) throw Error('missing physical transport isolation');
+      const {exercise}=await import('./transport-replay.mjs');
+      const [cc,elf]=await Promise.all(['/translator.wasm','/elf/transport'].map(async p=>new Uint8Array(await (await fetch(p)).arrayBuffer())));
+      bounded=await exercise(()=>new Worker('/test/transport-port.mjs',{type:'module'}),cc,elf,recipe.old,recipe.fresh);
+    }
+    await fetch('/result',{method:'POST',body:JSON.stringify({userAgent:navigator.userAgent,traces,bounded})});
   })().catch(e=>fetch('/result',{method:'POST',body:JSON.stringify({error:String(e)})}));
 }

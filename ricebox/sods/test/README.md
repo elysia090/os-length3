@@ -76,3 +76,13 @@ redirected error, ordinary output after restoring fd 1, and actual exit 37.
 It is a standalone user-mode witness, not full-system Linux or dynamic linking.
 
 The native comparator checks stdout/stderr bytes separately. Node and the Worker additionally verify the inter-channel callback order (1, 2, 1). To check timeout cleanup of the native test harness, run `python3 ricebox/sods/test/package-native-retirement.py` on the same Linux test host.
+
+
+The bounded transport replay uses Node and a real Chromium Worker. A synchronous
+write is physically blocked on its own ticket. Cancellation wins exactly once;
+the real run acknowledges unwinding, then Node observes the exit event and
+Chromium independently observes the Worker’s lifetime Web Lock release. The
+same ELF starts with a fresh nonce before an actual late reply to the old
+ticket. Short writes, errors and exit come from the running guest. This
+optional transport needs shared memory; ordinary Sods execution does not.
+This does not certify a TSLinux scheduler, desktop GUI, or arbitrary host routing.

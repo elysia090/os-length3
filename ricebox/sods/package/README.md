@@ -26,3 +26,10 @@ The separate `sods/userspace` entry exports `openUserspace` and `startUserspace`
 Choose it **before** translation when your system-service owner supplies guest
 syscalls and owns file descriptors. A stop belongs to one instance; resume or
 exit it once. It is not a terminal, a Linux kernel, or a fallback after failure.
+
+For a synchronous Worker write that can be cancelled, import `writeTicket` from
+`sods/write-ticket`. Allocate one 8-byte shared reply cell per offer; only a
+Worker may `wait()`. A late `reply()` returns false after cancellation.
+Cancellation does not mean the Worker exited: the caller must observe the
+actual run unwinding and join or otherwise confirm retirement before reuse.
+The cell holds a reply, not the payload; ordinary `run` needs no shared memory.

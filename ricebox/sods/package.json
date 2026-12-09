@@ -6,6 +6,7 @@
   "description": "Translate supported x86-64 Linux ELF processes to WebAssembly",
   "exports": {
     ".": "./src/index.mjs",
+    "./write-ticket": {"types":"./src/write-ticket.d.mts","import":"./src/write-ticket.mjs"},
     "./userspace": {"types": "./userspace.d.mts", "import": "./userspace.mjs"},
     "./compiler.wasm": "./compiler.wasm"
   },

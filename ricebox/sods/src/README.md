@@ -333,3 +333,20 @@ and cold linkage as other XMM operations. Their memory forms are not admitted.
 - Ungranted filesystem access, shared libraries, a general chipset, BIOS and kernel execution
   are not implemented. See [acceptance fixtures](../test/README.md) for the
   separate boundaries between a process demonstration and a full system.
+
+### Optional bounded Worker output
+
+The usual synchronous `run(image, write, options)` needs no shared memory.
+For a Worker that blocks on the physical write, import `writeTicket` from
+`sods/write-ticket`: create one ticket per offer, send its 8-byte shared
+buffer to the host, then `wait()` on the Worker. The host reconstructs it with
+`writeTicket(buffer)`; the first `reply(signedI32)` or `cancel()` wins, all
+later settlements return false. Cancellation throws AbortError from the wait;
+it neither reports a guest errno nor pretends the whole Worker has exited.
+On stop, cancel the held offer, await the real run unwinding, and retire/join
+the owning Worker before reuse. A failed cancellation does not stop execution:
+the prior reply already won or cancellation already won. Observe real run
+retirement, or cancel a subsequent outstanding offer. Do not recycle a ticket
+or use an old reply
+for another offer. The embedder owns Worker lifetime. This optional adapter
+requires shared memory/Atomics (cross-origin isolation in a browser).

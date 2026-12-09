@@ -11,6 +11,8 @@ import {tmpdir} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
 import {createRequire} from 'node:module';
 import {fileURLToPath,pathToFileURL} from 'node:url';
+import {code as transportCode} from './transport-replay.mjs';
+import {randomBytes} from 'node:crypto';
 import {packageShell,checkEvents} from './package-shell.mjs';
 const sha=v=>createHash('sha256').update(v).digest('hex');
 const local=f=>readFileSync(new URL(f,import.meta.url));
@@ -57,10 +59,14 @@ async function witness(file,nonce,manifest) {
   let child,server,deadline;let stderr='';
   try{
     const pkg=file ? await packageShell(compiler,file,nonce,manifest) : null;
-    let bin,native,nativeRead,nodeStatus;const writes=[];
+    let bin,native,nativeRead,nodeStatus,replayRecipe=null;const writes=[];
     if(pkg)bin={[pkg.name]:pkg.elf};
     else {
       bin={stdio:assemble('stdio',requireRandom+checkedCall+stdio+late),illegal:assemble('illegal','ud2\n mov $78,%edi\n '+halt+'\n ud2'),noread:assemble('noread','xor %eax,%eax\n xor %edi,%edi\n xor %esi,%esi\n xor %edx,%edx\n syscall\n mov $73,%edi\n '+halt+'\n ud2'),spin:assemble('spin',spin)};
+      bin.transport=assemble('transport',transportCode);
+      replayRecipe={old:randomBytes(8).toString('hex'),fresh:randomBytes(8).toString('hex')};
+      const n=spawnSync(join(scratch,'transport'),[replayRecipe.fresh],{env:{},timeout:2000});assert.ifError(n.error);
+      assert.equal(n.status,37);assert.equal(n.stdout.toString(),replayRecipe.fresh);assert.deepEqual([...n.stderr],[69,0,255]);
       bin.header=bin.stdio.subarray(0,63);
       nativeRead=spawnSync(join(scratch,'noread'),[],{timeout:1500});
       assert.ifError(nativeRead.error);assert.equal(nativeRead.signal,null);assert.equal(nativeRead.status,73);
@@ -79,6 +85,8 @@ async function witness(file,nonce,manifest) {
       ['/cases.json',['application/json',JSON.stringify(cases)]],
       ['/test/browser-page.mjs',['text/javascript',local('browser-page.mjs')]],
       ['/test/browser-worker.mjs',['text/javascript',local('browser-worker.mjs')]],
+      ['/transport.json',['application/json',JSON.stringify(replayRecipe)]],
+      ...['transport-port.mjs','transport-replay.mjs'].map(n=>['/test/'+n,['text/javascript',local(n)]]),
       ...sources,
       ['/translator.wasm',['application/wasm',compiler]],
       ...Object.entries(bin).map(([name,b])=>['/elf/'+name,['application/octet-stream',b]])
@@ -88,7 +96,7 @@ async function witness(file,nonce,manifest) {
       try{
         if(req.headers.host!=='127.0.0.1:'+server.address().port){res.writeHead(400).end();return}
         if(req.method==='GET'&&assets.has(req.url)){
-          const [type,v]=assets.get(req.url);res.writeHead(200,{'content-type':type,'cache-control':'no-store','content-security-policy':"default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'"}).end(v);return;
+          const [type,v]=assets.get(req.url);res.writeHead(200,{'content-type':type,...(!pkg?{'cross-origin-opener-policy':'same-origin','cross-origin-embedder-policy':'require-corp'}:{}),'cache-control':'no-store','content-security-policy':"default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'"}).end(v);return;
         }
         if(req.method==='POST'&&(req.url==='/watchdog'||req.url==='/result')){
           const chunks=[];for await(const b of req)chunks.push(b);const data=JSON.parse(Buffer.concat(chunks));
@@ -107,7 +115,7 @@ async function witness(file,nonce,manifest) {
     child.stderr.on('data',b=>{stderr=(stderr+b).slice(-4500)});
     child.on('error',reject);child.on('exit',(code,signal)=>reject(Error('early Chromium exit: '+code+'/'+signal+' '+stderr)));
     deadline=setTimeout(()=>reject(Error('outer browser deadline; '+stderr)),18000);
-    const {traces,userAgent,error}=await result;assert.equal(error,undefined);
+    const {traces,userAgent,error,bounded}=await result;assert.equal(error,undefined);
     assert.match(userAgent,/Chrom(?:e|ium)\//);
     if(pkg){
       assert.equal(armed,0);assert.equal(traces.length,1);const [r]=traces;
@@ -117,6 +125,8 @@ async function witness(file,nonce,manifest) {
       checkEvents(r.writes,pkg.expected);
       console.log(JSON.stringify({...pkg.receipt,chromium:r.status,version,userAgent}));return;
     }
+    assert.deepEqual(bounded,{freshNonce:replayRecipe.fresh,accepted:[5,11,3],fresh:37,retiredReturned:0,staleWaiters:0,lateAccepted:false,
+      observed:[{kind:'error',name:'RangeError'},{kind:'exit',status:71},{kind:'exit',status:72}]});
     assert.equal(armed,1);assert.deepEqual(traces.map(r=>r.name),['stdio','illegal','noread','header','spin','stdio']);
     for(const [i,r]of traces.entries()){
       assert.equal(r.index,i);assert.equal(r.identity?.dedicated,true);assert.equal(r.identity?.elf,sha(bin[r.name]));assert.equal(r.identity?.compiler,sha(compiler));
@@ -125,7 +135,7 @@ async function witness(file,nonce,manifest) {
       else if(r.name==='spin'){assert.equal(r.kind,'watched-timeout');assert.deepEqual(r.writes,[[2,[84]]])}
       else{assert.equal(r.kind,'rejected');assert.equal(r.stage,r.name==='header'?'translate':'run');assert.equal(r.error,r.name==='header'?'RangeError':'RuntimeError');assert.deepEqual(r.writes,[])}
     }
-    console.log(JSON.stringify({version,userAgent,compiler:sha(compiler),elf:sha(bin.stdio),native:{status:37,stdout:[...native.stdout],stderr:[...native.stderr]},nativeReadFallthrough:nativeRead.status,node:{status:nodeStatus,writes},browser:traces.map(({name,kind,stage,error,status,writes})=>({name,kind,stage,error,status,writes})),externallyArmedTimeoutMs:armMs}));
+    console.log(JSON.stringify({version,userAgent,compiler:sha(compiler),elf:sha(bin.stdio),native:{status:37,stdout:[...native.stdout],stderr:[...native.stderr]},nativeReadFallthrough:nativeRead.status,node:{status:nodeStatus,writes},browser:traces.map(({name,kind,stage,error,status,writes})=>({name,kind,stage,error,status,writes})),bounded,externallyArmedTimeoutMs:armMs}));
   }finally{
     clearTimeout(deadline);
     if(child?.pid){try{process.kill(-child.pid,'SIGTERM')}catch{};if(child.exitCode===null&&child.signalCode===null)await Promise.race([once(child,'exit').catch(()=>{}),new Promise(r=>setTimeout(r,500))]);try{process.kill(-child.pid,'SIGKILL')}catch{}}
