@@ -1,4 +1,8 @@
 #include "memory.h"
+#include "cpu/writes.h"
+#ifdef SODS_MACHINE_CPU
+#include "cpu/page-mode.h"
+#endif
 
 // A non-bus fault is returned to the CPU owner; no exception frame is
 // manufactured here. CR2 is updated on #PF only, never on #GP or a bus miss.
@@ -10,10 +14,18 @@ static int failure(int status,uint64_t va,unsigned access){
         vector=14;cr2=va;
         error=(status!=MACHINE_NOT_PRESENT) | ((access&ACCESS_WRITE)?2:0) |
               ((access&ACCESS_USER)?4:0) | (status==MACHINE_RESERVED?8:0) |
-              ((access&ACCESS_EXEC)?16:0);
+              ((access&ACCESS_EXEC)
+#ifdef SODS_MACHINE_CPU
+               &&machine_format.nx
+#endif
+               ?16:0);
     }
     return status;
 }
+#ifdef SODS_MACHINE_CPU
+// The CPU already resolved an exact fetch span. Reuse its status without a second walk.
+int machine_report_fetch(int status,uint64_t va,unsigned access){vector=error=0;return failure(status,va,access);}
+#endif
 MACHINE_PORT("faultVector") unsigned machine_fault_vector(void){return vector;}
 MACHINE_PORT("faultError") unsigned machine_fault_error(void){return error;}
 MACHINE_PORT("cr2") uint64_t machine_cr2(void){return cr2;}
@@ -64,7 +76,7 @@ static int operand(uint64_t va,unsigned width,unsigned cpl,unsigned wp,unsigned 
     const uint64_t first=s.gpa;
     if(n==width){
         uint8_t *p=machine_ram_span(first,n);if(!p)return MACHINE_NO_RAM;
-        if(access&ACCESS_WRITE)write_one(p,n,value);
+        if(access&ACCESS_WRITE){write_one(p,n,value);MACHINE_COMMITTED(p,n);}
         else last_value=read_one(p,n);
         return 0;
     }
@@ -84,6 +96,7 @@ static int operand(uint64_t va,unsigned width,unsigned cpl,unsigned wp,unsigned 
     if(access&ACCESS_WRITE){
         __builtin_memcpy(p,&value,n);
         __builtin_memcpy(q,(uint8_t *)&value+n,width-n);
+        MACHINE_COMMITTED(p,n);MACHINE_COMMITTED(q,width-n);
     }else{
         uint64_t x=0;__builtin_memcpy(&x,p,n);
         __builtin_memcpy((uint8_t *)&x+n,q,width-n);last_value=x;

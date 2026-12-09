@@ -374,6 +374,7 @@ jobs:
           unshare --user --map-root-user --pid --fork -- sh -c 'test "$$" -eq 1'
           unshare --user --map-user=65534 --map-group=65534 -- sh -c 'test "$(id -u):$(id -g)" = 65534:65534'
           make -C ricebox/sods check package-check check-machine-memory
+          make -C ricebox/sods -f src/machine/cpu/Makefile check-machine-cpu
       - name: Run the offline installed package in a fresh Chrome Worker
         env:
           SODS_WASM: ${{ github.workspace }}/target/sods/sods.wasm

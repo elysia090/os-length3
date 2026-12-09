@@ -1,7 +1,8 @@
 # Machine physical memory and x86-64 translation
 
 This is the full-machine memory component, not the standalone ELF address space
-or TSLinux. It does not boot Linux. RAM, four-level page walks, access rights
+or TSLinux. The optional [machine CPU](cpu/README.md) executes guest code using
+this same memory owner. Neither component boots Linux yet. RAM, four-level page walks, access rights
 and scalar memory retirement are implemented in Wasm, with no host imports.
 `ram.c` alone converts a **checked physical range** to local bytes; `paging.c`
 resolves a guest linear address against real 64-bit table entries; `access.c`

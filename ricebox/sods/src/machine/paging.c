@@ -1,4 +1,8 @@
 #include "memory.h"
+#include "cpu/writes.h"
+#ifdef SODS_MACHINE_CPU
+#include "cpu/page-mode.h"
+#endif
 
 enum { SLOTS=32, PAGE_4K=0, PAGE_2M=1, PAGE_1G=2 };
 enum { PTE_PRESENT=1, PTE_RW=2, PTE_USER=4, PTE_A=32, PTE_D=64, PTE_PS=128 };
@@ -19,7 +23,13 @@ int machine_canonical(uint64_t linear) {
 }
 MACHINE_PORT("selectPageRoot")
 int machine_select_page_root(uint64_t gpa) {
+#ifdef SODS_MACHINE_CPU
+    // Loading an architectural CR3 does not fetch an IA-32e directory. A
+    // genuinely non-backed page-table fetch is reported at its first use.
+    if(gpa&~machine_ram_address_mask())return 0;
+#else
     if ((gpa&4095) || !machine_ram_span(gpa,4096)) return 0;
+#endif
     if (!++epoch) {
         for (unsigned i=0;i<3;i++) for(unsigned j=0;j<SLOTS;j++) cache[i][j].epoch=0;
         epoch=1;
@@ -43,7 +53,7 @@ static int allowed(unsigned rights,unsigned req) {
 }
 static void mark(uint8_t *p,unsigned bits) {
     const unsigned before=*p;
-    if((before&bits)!=bits){*p=(uint8_t)(before|bits);ad_writes++;}
+    if((before&bits)!=bits){*p=(uint8_t)(before|bits);ad_writes++;MACHINE_COMMITTED(p,1);}
 }
 static void extent(struct resolved *out,uint64_t va,uint64_t frame,unsigned shift) {
     const uint32_t size=UINT32_C(1)<<shift,offset=(uint32_t)va&(size-1);
@@ -70,17 +80,36 @@ int machine_resolve(uint64_t va,unsigned access,struct resolved *out) {
     }
     walks++;
     const uint64_t frame_mask=machine_ram_address_mask();
-    const uint64_t reserved_address=UINT64_C(0x000ffffffffff000)&~frame_mask;
+    uint64_t reserved_address=UINT64_C(0x000ffffffffff000)&~frame_mask;
     uint64_t table=root;
     uint8_t *need_a[3];unsigned count=0,rights=PTE_RW|PTE_USER|ALLOW_EXEC;
-    for(unsigned shift=39;;shift-=9) {
-        const uint64_t index=(va>>shift)&511;
-        uint8_t *p=machine_ram_span(table+8*index,8);
+    unsigned first=39,stride=9,mask=511,bytes=8;
+#ifdef SODS_MACHINE_CPU
+    if(machine_format.format==PAE_PAGES){
+        const uint64_t pdpte=machine_format.pdpte[(uint32_t)va>>30];
+        if(!(pdpte&1))return MACHINE_NOT_PRESENT;
+        table=pdpte&frame_mask;first=21;
+        reserved_address|=UINT64_C(0x7ff0000000000000);
+    }else if(machine_format.format==LEGACY_PAGES){
+        first=22;stride=10;mask=1023;bytes=4;
+    }
+    if(!machine_format.nx)reserved_address|=UINT64_C(1)<<63;
+#endif
+    for(unsigned shift=first;;shift-=stride) {
+        const uint64_t index=(va>>shift)&mask;
+        uint8_t *p=machine_ram_span(table+bytes*index,bytes);
         if(!p)return MACHINE_NO_RAM;
-        uint64_t e;__builtin_memcpy(&e,p,8);entry_reads++;
+        uint64_t e=0;__builtin_memcpy(&e,p,bytes);entry_reads++;
         if(!(e&PTE_PRESENT))return MACHINE_NOT_PRESENT;
         if(e&reserved_address)return MACHINE_RESERVED;
-        const int large=shift!=12 && (e&PTE_PS);
+        int large=shift!=12 && (e&PTE_PS);
+#ifdef SODS_MACHINE_CPU
+        // 32-bit non-PAE: PSE is not advertised; PDE.PS is ignored with PSE=0.
+        if(machine_format.format==LEGACY_PAGES)large=0;
+        // PAT support is not advertised. Its leaf bits must not act as RAM
+        // address bits or silently manufacture a different memory type.
+        if((large&&(e&4096))||(shift==12&&(e&PTE_PS)))return MACHINE_RESERVED;
+#endif
         if(large && (shift==39 || (e&((UINT64_C(1)<<shift)-1)&~UINT64_C(0x1fff))))
             return MACHINE_RESERVED;
         rights&=(unsigned)(e&(PTE_USER|PTE_RW))|((e>>63)?0:ALLOW_EXEC);
