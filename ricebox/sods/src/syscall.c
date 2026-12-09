@@ -102,12 +102,12 @@ static void arch_prctl(Writer *w) {
 /* One bounds-checked Wasm table dispatch per syscall, no repeated scan of
    the service list in guest execution. Holes and numbers beyond the table
    both select an explicit unsupported trap. The two aliases share bodies. */
-enum Service { WRITE, EXIT, ARCH, ID, PARENT, SET_TID, PRCTL, BREAK, MMAP, SIGMASK, SIGACTION, UTS, CWD, FCNTL, DUP2, CLOSE, PIPE_IOCTL, VECTOR_WRITE, OPEN, PRINCIPAL, RESIDS, UNSUPPORTED };
+enum Service { WRITE, EXIT, ARCH, ID, PARENT, SET_TID, PRCTL, BREAK, MMAP, SIGMASK, SIGACTION, UTS, CWD, FCNTL, DUP2, CLOSE, PIPE_IOCTL, VECTOR_WRITE, OPEN, PRINCIPAL, RESIDS, REALTIME, UNSUPPORTED };
 static const struct { uint8_t nr, service; } services[] = {
     {1, WRITE}, {2, OPEN}, {3, CLOSE}, {9, MMAP}, {12, BREAK}, {13, SIGACTION}, {14, SIGMASK}, {16, PIPE_IOCTL}, {20, VECTOR_WRITE}, {33, DUP2}, {39, ID}, {60, EXIT}, {63, UTS}, {72, FCNTL}, {79, CWD},
     {102, PRINCIPAL}, {104, PRINCIPAL}, {107, PRINCIPAL}, {108, PRINCIPAL}, {110, PARENT},
     {118, RESIDS}, {120, RESIDS}, {157, PRCTL}, {158, ARCH},
-    {186, ID}, {218, SET_TID}, {231, EXIT}
+    {186, ID}, {218, SET_TID}, {228, REALTIME}, {231, EXIT}
 };
 static void select_service(Writer *w) {
     unsigned n = sizeof(services) / sizeof(services[0]);
@@ -124,7 +124,29 @@ static void select_service(Writer *w) {
     }
     uleb(w, UNSUPPORTED);
 }
-void wasm_syscall_body(Writer *w, const Elf *e, unsigned clear_tid, unsigned logical_break, unsigned signal_mask) {
+/* Sample physical UTC once. No host observes the guest clock ID, destination
+   or ABI. Signed division truncates toward zero; normalize a negative
+   remainder so tv_nsec is always in [0, 10^9), even before the epoch. */
+static void realtime(Writer *w, const Elf *e, unsigned type, unsigned table) {
+    enum { SECONDS = 3, MILLIS = 5 };
+    low32_is(w, RDI, 0); byte(w, EQZ32); begin_if(w); byte(w, 0); byte(w, END);
+    i32(w, 0); byte(w, 0x11); uleb(w, type); uleb(w, table); /* () -> i64 */
+    op_index(w, TEE, MILLIS); i64(w, 1000); byte(w, 0x7f); /* i64.div_s */
+    op_index(w, LOCAL_SET, SECONDS);
+    op_index(w, LOCAL_GET, MILLIS); op_index(w, LOCAL_GET, SECONDS);
+    i64(w, 1000); byte(w, 0x7e); byte(w, I64_SUB); op_index(w, TEE, MILLIS);
+    i64(w, 0); byte(w, 0x53); begin_if(w); /* i64.lt_s */
+    op_index(w, LOCAL_GET, SECONDS); i64(w, 1); byte(w, I64_SUB); op_index(w, LOCAL_SET, SECONDS);
+    op_index(w, LOCAL_GET, MILLIS); i64(w, 1000); byte(w, I64_ADD); op_index(w, LOCAL_SET, MILLIS);
+    byte(w, END);
+    const uint32_t off = timespec_offset(e);
+    i32(w, off); op_index(w, LOCAL_GET, SECONDS); wasm_scalar_mem(w, 3, 1);
+    i32(w, off + 8); op_index(w, LOCAL_GET, MILLIS); i64(w, 1000000); byte(w, 0x7e); wasm_scalar_mem(w, 3, 1);
+    wasm_user_buffer(w, RSI, off, 16, 1); /* One normal store-span or an ordered prefix at a seam. */
+    wasm_syscall_result(w, 0);
+}
+void wasm_syscall_body(Writer *w, const Elf *e, unsigned clear_tid, unsigned logical_break, unsigned signal_mask,
+                       unsigned clock_type, unsigned clock_table) {
     enum { SOLE_TASK_ID = 1 };
     uint32_t body = begin(w);
     uleb(w, 6);
@@ -195,6 +217,8 @@ void wasm_syscall_body(Writer *w, const Elf *e, unsigned clear_tid, unsigned log
     wasm_syscall_result(w,GUEST_PRINCIPAL);
     byte(w, END); /* Real, effective, saved: three ordered 32-bit outputs. */
     wasm_user_resids(w);
+    byte(w, END); /* Raw clock_gettime: only the private realtime port. */
+    realtime(w, e, clock_type, clock_table);
     byte(w, END); /* UNSUPPORTED */
     byte(w, 0);
     byte(w, END);

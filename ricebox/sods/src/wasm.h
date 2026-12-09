@@ -159,7 +159,8 @@ void wasm_offset_body(Writer *, const Elf *, unsigned heap);
 void wasm_strings_body(Writer *, const Elf *);
 void wasm_start_body(Writer *, const Elf *, unsigned entry);
 void wasm_syscall_site(Writer *, uint64_t next, unsigned service);
-void wasm_syscall_body(Writer *, const Elf *, unsigned clear_tid_global, unsigned logical_break, unsigned signal_mask);
+void wasm_syscall_body(Writer *, const Elf *, unsigned clear_tid_global, unsigned logical_break, unsigned signal_mask,
+                       unsigned clock_type, unsigned clock_table);
 void wasm_syscall_result(Writer *, int64_t value);
 void wasm_sigmask(Writer *, unsigned signal_mask);
 void wasm_sigaction(Writer *, const Elf *);

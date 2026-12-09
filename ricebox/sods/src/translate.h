@@ -67,7 +67,7 @@ static inline int may_map(uint64_t addr, unsigned width, uint64_t lo, uint64_t h
 /* Guest VAs cannot address this metadata page. The extra two rows hold
    concurrent input/prior snapshots within one synchronous sigaction call. */
 enum { SIGNAL_COUNT = 64, ACTION_BYTES = 32, UTS_FIELD = 65, UTS_BYTES = 6 * UTS_FIELD, FD_COUNT = 64, IOV_LIMIT = 1024, PIPE_CHUNK = 4096 };
-_Static_assert(4 * MAX_STRINGS + (SIGNAL_COUNT + 2) * ACTION_BYTES + UTS_BYTES + 7 + 8 + FD_COUNT + 16 * IOV_LIMIT + PIPE_CHUNK <= 65536,
+_Static_assert(4 * MAX_STRINGS + (SIGNAL_COUNT + 2) * ACTION_BYTES + UTS_BYTES + 7 + 8 + FD_COUNT + 16 * IOV_LIMIT + PIPE_CHUNK + 16 <= 65536,
                "all process records fit in one private Wasm page");
 static inline uint32_t actions_offset(const Elf *e) { return stack_top(e) + 4 * MAX_STRINGS; }
 static inline uint32_t uts_offset(const Elf *e) { return actions_offset(e) + (SIGNAL_COUNT + 2) * ACTION_BYTES; }
@@ -75,6 +75,7 @@ static inline uint32_t uts_offset(const Elf *e) { return actions_offset(e) + (SI
 static inline uint32_t fd_offset(const Elf *e) { return (uts_offset(e) + UTS_BYTES + 7u) & ~7u; }
 /* writev owns a private bounded header snapshot and one completed pipe chunk. */
 static inline uint32_t iov_offset(const Elf *e) { return fd_offset(e) + 8 + FD_COUNT; }
+static inline uint32_t timespec_offset(const Elf *e) { return iov_offset(e) + 16 * IOV_LIMIT + PIPE_CHUNK; }
 static inline uint32_t pipe_offset(const Elf *e) { return iov_offset(e) + 16 * IOV_LIMIT; }
 static inline uint32_t dynamic_offset(const Elf *e) { return stack_top(e) + 65536; }
 

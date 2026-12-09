@@ -124,12 +124,13 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     unsigned return_to = FIRST_BLOCK + functions, span = return_to + has_ret;
     unsigned service = span + repeat_fns;
     unsigned launch_type = 4 + has_ret + 2 * has_repeat;
+    unsigned clock_type = launch_type + 1 + wide, clock_table = indirect;
     Writer writer = {.p=out,.cap=cap,.wide_quotient=service+has_syscall}, *w = &writer;
     const uint8_t header[] = {0, 97, 115, 109, 1, 0, 0, 0};
     for (unsigned i = 0; i < sizeof(header); ++i)
         byte(w, header[i]);
     uint32_t s = section(w, 1);
-    uleb(w, launch_type + 1 + wide);
+    uleb(w, clock_type + has_syscall);
     byte(w, 0x60);
     uleb(w, 3);
     for (unsigned j = 0; j < 3; ++j)
@@ -169,6 +170,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     byte(w, W_I32); byte(w, W_I32); byte(w, W_I32); byte(w, W_I64); byte(w, W_I64);
     uleb(w, 1); byte(w, W_I32);
     if (wide) wasm_quotient_type(w);
+    if (has_syscall) { byte(w, 0x60); uleb(w, 0); uleb(w, 1); byte(w, W_I64); } /* wall clock () -> UTC ms */
     close_size(w, s);
     s = section(w, 2);
     uleb(w, 1);
@@ -194,9 +196,13 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     if (has_syscall) uleb(w, 1); /* process service: () -> exit status, or -1 to continue */
     if (wide) uleb(w,launch_type+1);
     close_size(w, s);
-    if (indirect) {
-        // Slot zero is reserved for the image's pure-Wasm full-PC lookup.
-        s = section(w, 4); uleb(w, 1); byte(w, 0x70); byte(w, 0); uleb(w, 1); close_size(w, s);
+    if (indirect || has_syscall) {
+        s = section(w, 4); uleb(w, indirect + has_syscall);
+        /* The code table is growable. The physical clock port is a single
+           separate reference: a raw instance need not provide it unless used. */
+        if (indirect) { byte(w, 0x70); byte(w, 0); uleb(w, 1); }
+        if (has_syscall) { byte(w, 0x70); byte(w, 1); uleb(w, 1); uleb(w, 1); }
+        close_size(w, s);
     }
     s = section(w, 5);
     uleb(w, 1);
@@ -250,7 +256,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     if (has_syscall) { byte(w, W_I64); byte(w, 1); i64(w, 0); byte(w, END); } /* blocked signals */
     close_size(w, s);
     s = section(w, 7);
-    uleb(w, 6 + (indirect ? 6 + INPUT_LENGTHS + 1 + xmm_lanes : 0));
+    uleb(w, 6 + has_syscall + (indirect ? 6 + INPUT_LENGTHS + 1 + xmm_lanes : 0));
     name(w, "memory");
     byte(w, 2);
     uleb(w, 0);
@@ -269,6 +275,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     name(w, "maxBytes");
     byte(w, 3);
     uleb(w, INPUT_BYTES);
+    if (has_syscall) { name(w, "realtime"); byte(w, 1); uleb(w, clock_table); }
     if (indirect) {
         name(w, "requestedPC"); byte(w, 3); uleb(w, cold_pc);
         name(w, "bindings"); byte(w, 1); uleb(w, 0);
@@ -302,7 +309,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
         if (store) wasm_repeat_body(w, span, move);
         if (move) wasm_repeat_move(w, span);
     }
-    if (has_syscall) wasm_syscall_body(w, e, clear_tid_global, heap, signal_mask);
+    if (has_syscall) wasm_syscall_body(w, e, clear_tid_global, heap, signal_mask, clock_type, clock_table);
     if (wide) wasm_wide_quotient(w);
     close_size(w, s);
     s = section(w, 11);

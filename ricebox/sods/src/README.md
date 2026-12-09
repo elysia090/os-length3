@@ -142,6 +142,22 @@ address, and hands it to the same executable-entry resolver as CALL. A cold
 target resumes without replaying the jump; no return continuation is created.
 The initial register form retains the statically proven-edge rules above.
 
+## Physical wall-clock input
+
+For raw `clock_gettime(228)`, this user-mode profile implements `CLOCK_REALTIME`
+(ID 0, Linux int width). One physical sample supplies signed UTC milliseconds;
+Wasm computes `tv_sec` and `0 <= tv_nsec < 1000000000`, including pre-epoch
+times, and writes the 16-byte guest timespec. Normal `run` samples the actual
+wall clock at each request. It can jump; it is **not** a monotonic timer or a
+nanosecond-precision source. Replays can pass a synchronous
+`realtimeMilliseconds()` provider returning a safe integer. No host clock ID,
+guest pointer, or guest bytes cross this input port. A raw Wasm instance
+without a bound clock traps **only if it requests the clock**; no synthetic
+timestamp, kernel, vDSO or other clock ID is substituted. A single permitted
+mapping needs one destination lookup. At a permission seam this profile
+copies the writable prefix then returns EFAULT, matching the observed Linux
+x86-64 boundary behavior rather than promising universal kernel copy granularity.
+
 ## Private program break
 
 Raw Linux x86-64 syscall 12 returns the requested address on success and the

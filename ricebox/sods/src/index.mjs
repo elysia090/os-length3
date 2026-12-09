@@ -65,7 +65,27 @@ export async function open(translatorBytes) {
   };
 }
 
-export async function run(programBytes, write, { argv = ["sods"], env = [], randomBytes } = {}) {
+// A Wasm table takes typed Wasm functions, not bare JS functions. This
+// import/re-export module is the entire physical adapter; it has no code,
+// memory, access to a process, or clock policy. WAT: (module
+//   (import "p" "now" (func $now (result i64))) (export "now" (func $now))).
+let clockSignature, ordinaryClock;
+function clockPort(read) {
+  clockSignature ??= new WebAssembly.Module(Uint8Array.of(
+    0,97,115,109, 1,0,0,0,
+    1,5,1,0x60,0,1,0x7e,
+    2,9,1,1,112,3,110,111,119,0,0,
+    7,7,1,3,110,111,119,0,0));
+  return new WebAssembly.Instance(clockSignature, {p:{now() {
+    const ms = read();
+    if (!Number.isSafeInteger(ms)) throw new TypeError("clock must return safe integer UTC milliseconds");
+    return BigInt(ms);
+  }}}).exports.now;
+}
+
+export async function run(programBytes, write, { argv = ["sods"], env = [], randomBytes, realtimeMilliseconds } = {}) {
+  if (realtimeMilliseconds !== undefined && typeof realtimeMilliseconds !== "function")
+    throw new TypeError("realtimeMilliseconds must be a synchronous clock");
   if (typeof write !== "function") throw new TypeError("an output transport is required");
   if (!Array.isArray(argv) || !Array.isArray(env)) throw new TypeError("argv and env must be arrays");
   // Snapshot explicit replay bytes before yielding; never cache a production seed.
@@ -96,6 +116,8 @@ export async function run(programBytes, write, { argv = ["sods"], env = [], rand
   if (!api.maxStrings || !api.maxBytes || !api.lengths || typeof api.strings !== "function")
     throw new TypeError("expected a Sods static-process module from this build");
   memory = api.memory;
+  if (api.realtime) api.realtime.set(0, realtimeMilliseconds === undefined
+    ? ordinaryClock ??= clockPort(() => Date.now()) : clockPort(realtimeMilliseconds));
   if (!argv.length || argv.length + env.length > api.maxStrings.value)
     throw new RangeError("process input needs argv[0] and an in-profile vector length");
   const limit = api.maxBytes.value;
