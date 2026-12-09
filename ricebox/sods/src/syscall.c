@@ -102,9 +102,9 @@ static void arch_prctl(Writer *w) {
 /* One bounds-checked Wasm table dispatch per syscall, no repeated scan of
    the service list in guest execution. Holes and numbers beyond the table
    both select an explicit unsupported trap. The two aliases share bodies. */
-enum Service { WRITE, EXIT, ARCH, ID, PARENT, SET_TID, PRCTL, BREAK, MMAP, SIGMASK, SIGACTION, UTS, CWD, FCNTL, DUP2, CLOSE, PIPE_IOCTL, VECTOR_WRITE, UNSUPPORTED };
+enum Service { WRITE, EXIT, ARCH, ID, PARENT, SET_TID, PRCTL, BREAK, MMAP, SIGMASK, SIGACTION, UTS, CWD, FCNTL, DUP2, CLOSE, PIPE_IOCTL, VECTOR_WRITE, OPEN, UNSUPPORTED };
 static const struct { uint8_t nr, service; } services[] = {
-    {1, WRITE}, {3, CLOSE}, {9, MMAP}, {12, BREAK}, {13, SIGACTION}, {14, SIGMASK}, {16, PIPE_IOCTL}, {20, VECTOR_WRITE}, {33, DUP2}, {39, ID}, {60, EXIT}, {63, UTS}, {72, FCNTL}, {79, CWD}, {110, PARENT}, {157, PRCTL}, {158, ARCH},
+    {1, WRITE}, {2, OPEN}, {3, CLOSE}, {9, MMAP}, {12, BREAK}, {13, SIGACTION}, {14, SIGMASK}, {16, PIPE_IOCTL}, {20, VECTOR_WRITE}, {33, DUP2}, {39, ID}, {60, EXIT}, {63, UTS}, {72, FCNTL}, {79, CWD}, {110, PARENT}, {157, PRCTL}, {158, ARCH},
     {186, ID}, {218, SET_TID}, {231, EXIT}
 };
 static void select_service(Writer *w) {
@@ -187,6 +187,8 @@ void wasm_syscall_body(Writer *w, const Elf *e, unsigned clear_tid, unsigned log
     wasm_pipe_ioctl(w,e);
     byte(w, END);
     wasm_vector_write(w,e);
+    byte(w, END); /* Open a named guest device, never a host descriptor. */
+    wasm_open(w,e);
     byte(w, END); /* UNSUPPORTED */
     byte(w, 0);
     byte(w, END);

@@ -200,11 +200,21 @@ This contract covers immutable executable mappings, not self-modifying code.
   Each process has 64 slots, with per-slot close-on-exec bits. It supports
   `F_GETFD/SETFD`, `F_DUPFD[_CLOEXEC]`, `dup2` and `close`. Allocation uses
   one free-bitmap selection, without a slot scan. Replacing a slot does not
-  change its saved aliases. No input transport, file opens, exec, `F_SETFL`,
+  change its saved aliases. No input transport, regular-file opens, exec, `F_SETFL`,
   or other fcntl operations are simulated. These streams are not terminals:
   `ioctl(TIOCGWINSZ)` returns `-ENOTTY` on an open descriptor without touching
   its output pointer; closed descriptors return `-EBADF`. Other controls are
   unsupported, not a blanket `-ENOTTY`.
+- The guest session **has no controlling terminal**. This is independent of
+  whether 0, 1 or 2 have been closed or duplicated. Raw `open("/dev/tty",…)`
+  returns `-ENXIO` without allocating an fd. The guest path must be that
+  canonical, NUL-terminated spelling; a readable prefix followed by a fault
+  returns `-EFAULT`. With admitted flags, a full 64-slot table returns
+  `-EMFILE` before reading the pathname, as on the reference Linux/x86-64.
+  This covers ordinary read, write and read/write opens with optional
+  `O_NOCTTY|O_NONBLOCK|O_LARGEFILE|O_CLOEXEC`, not `O_PATH`, path aliases,
+  other files, or a host terminal. An unadmitted flag or name is not opened or
+  reported as a missing file: reaching it traps. [Linux controlling terminal](https://man7.org/linux/man-pages/man4/tty.4.html).
 - `write` accepts a single readable guest mapping (including the stack).
   The callback receives the bound output channel (1 or 2), not the guest's
   temporary descriptor. It borrows bytes synchronously; copy them to retain them.

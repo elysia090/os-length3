@@ -100,3 +100,45 @@ void wasm_pipe_ioctl(Writer *w,const Elf *e) {
     begin_if(w); wasm_syscall_result(w,-25); byte(w,END);
     byte(w,0); /* Other commands may be meaningful even for a pipe. */
 }
+
+/* Recognize the one named device in this profile. In a single mapping its
+   eight-byte name and NUL need one permission lookup and no staging copy.
+   At a seam, consume only the required bytes; an inaccessible byte in a
+   matching prefix is EFAULT. An unknown name is unsupported, not ENOENT. */
+static void controlling_terminal_name(Writer *w) {
+    static const char name[] = "/dev/tty";
+    _Static_assert(sizeof(name) == 9, "packed device name plus NUL");
+    uint64_t word=0;
+    for (unsigned i=0;i<sizeof(name)-1;++i) word |= (uint64_t)(unsigned char)name[i] << (8*i);
+    enum { OFFSET=0, CURSOR=1, EXPECTED=3 };
+    op_index(w,GET,7); i64(w,sizeof(name)); i32(w,4); op_index(w,0x10,ADDRESS);
+    op_index(w,0x22,OFFSET); i32(w,UINT32_MAX); byte(w,0x47); begin_if(w);
+    op_index(w,LOCAL_GET,OFFSET); wasm_mem(w,LOAD64,0,0); i64(w,word); byte(w,0x52);
+    op_index(w,LOCAL_GET,OFFSET); wasm_mem(w,LOAD8,0,sizeof(name)-1); byte(w,OR);
+    begin_if(w); byte(w,0); byte(w,END);
+    byte(w,0x05); /* else: at most nine byte probes, no guest bytes discarded. */
+    i32(w,0); op_index(w,LOCAL_SET,CURSOR);
+    i64(w,word); op_index(w,LOCAL_SET,EXPECTED);
+    byte(w,0x03); byte(w,0x40);
+    op_index(w,GET,7); op_index(w,LOCAL_GET,CURSOR); byte(w,I64_FROM_BOOL); byte(w,I64_ADD);
+    i64(w,1); i32(w,4); op_index(w,0x10,ADDRESS);
+    op_index(w,0x22,OFFSET); i32(w,UINT32_MAX); byte(w,EQ); reject_if(w,-14);
+    op_index(w,LOCAL_GET,OFFSET); wasm_mem(w,LOAD8,0,0);
+    op_index(w,LOCAL_GET,EXPECTED); byte(w,I32_WRAP); i32(w,255); byte(w,AND); byte(w,0x47);
+    begin_if(w); byte(w,0); byte(w,END);
+    op_index(w,LOCAL_GET,EXPECTED); i64(w,8); byte(w,0x88); op_index(w,LOCAL_SET,EXPECTED);
+    op_index(w,LOCAL_GET,CURSOR); i32(w,1); byte(w,0x6a); op_index(w,0x22,CURSOR);
+    i32(w,sizeof(name)); byte(w,0x49); op_index(w,0x0d,0);
+    byte(w,END); byte(w,END);
+}
+void wasm_open(Writer *w,const Elf *e) {
+    enum { ACCMODE=3, NOCTTY=0x100, NONBLOCK=0x800, LARGEFILE=0x8000, CLOEXEC=0x80000 };
+    arg32(w,6); i32(w,~(ACCMODE|NOCTTY|NONBLOCK|LARGEFILE|CLOEXEC)); byte(w,AND);
+    arg32(w,6); i32(w,ACCMODE); byte(w,AND); i32(w,ACCMODE); byte(w,EQ); byte(w,OR);
+    begin_if(w); byte(w,0); byte(w,END); /* O_PATH notably bypasses device open on Linux. */
+    /* On the reference Linux a full table returns EMFILE even for a null
+       path. Only check availability: this failing device never installs a slot. */
+    bitmap(w,e); i64(w,UINT64_MAX); byte(w,0x51); reject_if(w,-24);
+    controlling_terminal_name(w);
+    wasm_syscall_result(w,-6); /* No controlling terminal in this guest session. */
+}
