@@ -16,7 +16,7 @@ import {Exec, Exit, Wait, randomBytes, utf8} from './flow.ts';
 import type {Calls, Cpu, Proc} from './parts.ts';
 import {ACTIONS, read as readFilter} from './seccomp.ts';
 import {CLD, SIG, send, writeInfo} from './signal.ts';
-import {processors, steady} from '../../sods/runtime/host.ts';
+import {processors, steady} from '../../host/platform.ts';
 
 const N = (x: bigint): number => Number(BigInt.asIntN(64, x));
 const fail = (errno: number): never => { throw new FsError(errno); };

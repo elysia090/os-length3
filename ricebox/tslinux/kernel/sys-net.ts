@@ -39,7 +39,7 @@ import {Wait, utf8} from './flow.ts';
 import {MAPPED_COPY_LIMIT, type MappedUserMemory} from './mapped-vm.ts';
 import type {Calls, Far, Kern, Outside, Proc} from './parts.ts';
 import {SIG, SI, send} from './signal.ts';
-import {epoch} from '../../sods/runtime/host.ts';
+import {epoch} from '../../host/platform.ts';
 
 declare module './fd.ts' {
   interface Description {

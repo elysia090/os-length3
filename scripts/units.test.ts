@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {existsSync} from 'node:fs';
 import {references} from './imports.ts';
-import {RICEBOX_UNITS, SODS_RELEASE_ENTRY, SODS_SYSTEM_ENTRY, SODS_USER_ABI, TSLINUX_ENTRY, UNITS, check, dependencyViolations, entryViolations, reaches, unitOf} from './units.ts';
+import {RICEBOX_PLATFORM_ENTRY, RICEBOX_UNITS, SODS_RELEASE_ENTRY, SODS_SYSTEM_ENTRY, SODS_USER_ABI, TSLINUX_ENTRY, UNITS, check, dependencyViolations, entryViolations, reaches, unitOf} from './units.ts';
 
 test('every file of code is one unit\'s, or a test, a script or something made (scripts/units.ts)', () => {
   assert.deepEqual(check().homeless, []);
@@ -84,7 +84,7 @@ test('muk is a command and sods is imported only through its public entries', ()
   const unit = (name: string) => UNITS.find((u) => u.name === name)!;
   assert.deepEqual(reaches(), []);
   assert.deepEqual(unit('muk').entries, []);
-  assert.deepEqual(unit('sods').entries, [...['translate', 'host', 'targets'].map((name) => `ricebox/sods/runtime/${name}.ts`), ...SODS_USER_ABI, SODS_SYSTEM_ENTRY, SODS_RELEASE_ENTRY]);
+  assert.deepEqual(unit('sods').entries, [...['translate', 'targets'].map((name) => `ricebox/sods/runtime/${name}.ts`), ...SODS_USER_ABI, SODS_SYSTEM_ENTRY, SODS_RELEASE_ENTRY]);
   // (what reads an image's layers is the distribution's, not the machine's: muk holds no TypeScript that runs)
   assert.equal(unitOf('ricebox/distribution/format/mount.ts')?.name, 'ricebox');
   assert.equal(unitOf('ricebox/sods/src/cache.rs')?.name, 'sods');
@@ -121,6 +121,15 @@ test('the table is one: each name once, each path held by one unit, each unit ta
   assert.equal(unitOf('ricebox/distribution/build/package-database.ts')?.name, 'ricebox');
 });
 
+test('platform hosts can be used by Ricebox and TSLinux without reaching back', () => {
+  const root = 'ricebox/distribution/runtime/root.ts';
+  assert.equal(unitOf(RICEBOX_PLATFORM_ENTRY)?.name, 'platform');
+  assert.deepEqual(UNITS.find(unit => unit.name === 'platform')?.entries, [RICEBOX_PLATFORM_ENTRY]);
+  assert.deepEqual(dependencyViolations([[root, "import '../../host/platform.ts'"], [TSLINUX_ENTRY, "import '../host/platform.ts'"]]), []);
+  assert.deepEqual(dependencyViolations([[RICEBOX_PLATFORM_ENTRY, "import '../tslinux/index.ts'"]]),
+    [['platform', 'tslinux', RICEBOX_PLATFORM_ENTRY]]);
+});
+
 test('Ricebox can be used without the Why product', () => {
   for (const unit of UNITS.filter(u => RICEBOX_UNITS.includes(u.name))) {
     assert.ok(unit.holds.every(path => path.startsWith('ricebox/')), unit.name);
@@ -147,7 +156,7 @@ test('kernel-less Linux owns its execution, and Sods cannot import it back', () 
   const unit = UNITS.find(u => u.name === 'tslinux')!;
   const sods = 'ricebox/sods/runtime/translate.ts', adapter = 'ricebox/distribution/runtime/guest-worker.ts';
   assert.deepEqual(unit.entries, [TSLINUX_ENTRY]);
-  assert.deepEqual(unit.takes, ['sods']);
+  assert.deepEqual(unit.takes, ['platform', 'sods']);
   const formerOwner = new URL('../ricebox/sods/runtime/', import.meta.url);
   assert.ok(!existsSync(new URL('linux.ts', formerOwner)));
   assert.ok(!existsSync(new URL('linux/', formerOwner)));

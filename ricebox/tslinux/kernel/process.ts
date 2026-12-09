@@ -66,7 +66,7 @@ import type {Machine} from './machine.ts';
 import {REG, keptImageRanges} from './parts.ts';
 import type {ForkOptions, AltStack, Call, Calls, Console, Outside, Cpu, Extra, Facts, Filter, FutexKey, FutexWaiter, Held, ImageEntry, Kern, Mem, Proc, Program, Range, SigAction, Slot, Thread, Timer, Tty} from './parts.ts';
 import {ARCH, RET, STRICT, verdict} from './seccomp.ts';
-import {said, steady} from '../../sods/runtime/host.ts';
+import {said, steady} from '../../host/platform.ts';
 
 const terminalDimension = (n: number): boolean => Number.isInteger(n) && n > 0 && n <= 0xffff;
 /** Positive cell counts that can survive the root console's Linux winsize ABI. */

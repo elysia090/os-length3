@@ -7,7 +7,7 @@
 // copy ends with the SHA-256 of what comes before it, checked as it is read: one that is not what was kept is not
 // used. What a copy holds is ../translation/kept.ts's (`taken`).
 
-import {kept, sha256} from '../../sods/runtime/host.ts';
+import {kept, sha256} from '../../host/platform.ts';
 import {taken, type Taken} from '../../sods/runtime/translation/kept.ts';
 import type {WholeImage} from '../../sods/runtime/translation/share.ts';
 

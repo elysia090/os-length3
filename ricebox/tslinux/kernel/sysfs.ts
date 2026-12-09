@@ -5,7 +5,7 @@ import {E, Super} from './fs.ts';
 import type {Entry} from './fs.ts';
 import {Listing, Made} from './made.ts';
 import type {Kern} from './parts.ts';
-import {processors} from '../../sods/runtime/host.ts';
+import {processors} from '../../host/platform.ts';
 
 /** A /sys of `kernel`: the file system. */
 export function sysfs(kernel: Kern): Super {

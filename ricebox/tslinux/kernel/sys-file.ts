@@ -21,7 +21,7 @@ import {byNr, nrIn} from './space.ts';
 import {Wait, utf8} from './flow.ts';
 import type {Calls, Kern, Proc, Termios} from './parts.ts';
 import {SIG, SI, UNBLOCKABLE, actionOf, bit, deliverable, send, signalRead, signalReady} from './signal.ts';
-import {epoch, steady} from '../../sods/runtime/host.ts';
+import {epoch, steady} from '../../host/platform.ts';
 
 const AT_FDCWD = -100;
 const O = {WRONLY: 1, RDWR: 2, CREAT: 0x40, EXCL: 0x80, TRUNC: 0x200, APPEND: 0x400, NONBLOCK: 0x800,

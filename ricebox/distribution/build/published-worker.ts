@@ -13,9 +13,8 @@ const relative = (asset: string) => asset.slice(workerAssets.length);
 const worker = relative(publishedWorkerPath), cpu = relative(publishedCpuPath);
 const remote = 'tslinux/kernel/remote.js';
 const cache = 'distribution/runtime/asset-cache.js';
-const host = 'sods/runtime/host.js';
 const inlineCacheClients = ['distribution/runtime/deployed-code.js', 'distribution/runtime/published-activation.js'];
-const browserCode = /^(?:distribution\/(?:format|runtime)|sods\/runtime|tslinux)(?:\/[a-z0-9-]+)*\/[a-z0-9.-]+\.js$/;
+const browserCode = /^(?:host\/platform\.js|(?:distribution\/(?:format|runtime)|sods\/runtime|tslinux)(?:\/[a-z0-9-]+)*\/[a-z0-9.-]+\.js)$/;
 
 function replaceOnce(source: string, before: string, after: string): string {
   const at = source.indexOf(before);
@@ -41,7 +40,7 @@ async function compile(out: string) {
   const config = {
     absWorkingDir: directory, bundle: true, format: 'esm', platform: 'browser', target: 'es2022',
     write: false, splitting: false, minify: false, treeShaking: false, legalComments: 'none',
-    metafile: true, allowOverwrite: true, external: ['node:worker_threads'],
+    metafile: true, allowOverwrite: true,
   } satisfies BuildOptions;
   // Only remote.js changes URL base in the browser build. The Node branch
   // never runs here, but its relative target remains the original one too.
@@ -82,7 +81,7 @@ function checkGraph(metafile: Metafile, read: Compiled['read'], main: boolean) {
     const imports = [...source.matchAll(/\bimport\s*\(\s*(['"])([^'"\n]+)\1\s*\)/g)];
     if (imports.length !== [...source.matchAll(/\bimport\s*\(/g)].length) throw new Error('Untracked import in ' + name);
     for (const edge of info.imports) {
-      if (edge.external && !(name === host && edge.path === 'node:worker_threads' && edge.kind === 'dynamic-import')) {
+      if (edge.external) {
         throw new Error('Unexpected external browser dependency: ' + edge.path);
       }
       if (main && edge.path === cache) {
@@ -119,7 +118,7 @@ export async function buildPublishedWorker(repository: string, compiledPackage?:
     const childPaths = checkGraph(child.metafile, read, false);
     const output = Object.values(owner.metafile.outputs);
     if (owner.outputFiles.length !== 1 || output.length !== 1 ||
-        output[0]!.imports.some(edge => !edge.external || edge.path !== 'node:worker_threads' || edge.kind !== 'dynamic-import') ||
+        output[0]!.imports.length ||
         !childPaths.includes(cpu)) throw new Error('Published Worker must have one self-contained ESM entry and its separate CPU owner');
     return new Map([[publishedWorkerPath, Buffer.from(owner.outputFiles[0]!.contents)],
       ...childPaths.map(path => [workerAssets + path, read(path)] as const)]);

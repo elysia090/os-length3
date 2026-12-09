@@ -3,7 +3,7 @@
 // throws through the wasm frames to say the thread waits, ended, exec'd or was sent elsewhere; every capability; and
 // random bytes drawn ahead.
 
-import {isShared, random} from '../../sods/runtime/host.ts';
+import {isShared, random} from '../../host/platform.ts';
 
 
 /** Thrown through wasm frames once the thread (or its whole process) has ended. */

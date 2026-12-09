@@ -1,7 +1,7 @@
 // Ricebox's explicitly selected kernel-less Linux mode. Programs translated by
 // Sods see this kernel's process, file, signal, socket and console services.
 // This mode does not boot (or stand in for a failed boot of) a guest kernel.
-import {canRunApart, said as told} from '../sods/runtime/host.ts';
+import {canRunApart, said as told} from '../host/platform.ts';
 import {Kernel, type Image, type SourceBoundExecutable} from './kernel/process.ts';
 import {RemoteKernel, type Apart} from './kernel/remote.ts';
 import {Vfs} from './kernel/fs.ts';

@@ -3,7 +3,7 @@
 import {DYNAMIC_FILE_LIMIT, DYNAMIC_ROLES} from '../../../sods/runtime/translation/dynamic-load.ts';
 import type {MappedText, MappedTranslate} from '../../../sods/runtime/translation/mapped.ts';
 import {withMappedOutput} from '../../../sods/runtime/translation/translator.ts';
-import {isShared} from '../../../sods/runtime/host.ts';
+import {isShared} from '../../../host/platform.ts';
 import {executableSourceFor, unchangedExecutableSource, type ExecutableSource} from '../executable-source.ts';
 import {E, FsError, MNT, sameBytes, type File, type Mount, type Vfs} from '../fs.ts';
 import type {PreparedMappedLookup, PreparedMappedPiece} from './prepared-mapped-code.ts';

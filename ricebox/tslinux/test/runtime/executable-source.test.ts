@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {canRunApart} from '../../../sods/runtime/host.ts';
+import {canRunApart} from '../../../host/platform.ts';
 import {captureExecutableSource, Kernel, preparedLinux, PreparedLinuxError, RemoteKernel, Vfs, mountTarget, provide, type ExecutableSource} from '../../index.ts';
 import {E, File, FsError} from '../../kernel/fs.ts';
 import {executableSourceFor} from '../../kernel/executable-source.ts';

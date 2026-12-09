@@ -3,12 +3,13 @@
 import {readdirSync, readFileSync} from 'node:fs';
 import {posix} from 'node:path';
 import {references} from './imports.ts';
-import {SODS_RELEASE_ENTRY, SODS_SYSTEM_ENTRY, SODS_USER_ABI, TSLINUX_ENTRY} from './units.ts';
+import {RICEBOX_PLATFORM_ENTRY, SODS_RELEASE_ENTRY, SODS_SYSTEM_ENTRY, SODS_USER_ABI, TSLINUX_ENTRY} from './units.ts';
 
-export const ROOTS = ['ricebox/distribution/verification', 'ricebox/distribution/host/node', 'ricebox/distribution/build', 'ricebox/distribution/deployment', 'ricebox/distribution/integrations', 'ricebox/distribution/format', 'ricebox/distribution/runtime', 'ricebox/sods/runtime', 'ricebox/sods/system', 'ricebox/tslinux', 'ricebox/cowboy/host'];
+export const ROOTS = ['ricebox/distribution/verification', 'ricebox/distribution/host/node', 'ricebox/distribution/build', 'ricebox/distribution/deployment', 'ricebox/distribution/integrations', 'ricebox/distribution/format', 'ricebox/distribution/runtime', 'ricebox/sods/runtime', 'ricebox/sods/system', 'ricebox/tslinux', 'ricebox/cowboy/host', 'ricebox/host'];
 const indexedDb = 'why/api/indexeddb.ts';
 const inside = (path: string, root: string) => path.startsWith(root + '/');
-const publicSods = new Set(['ricebox/sods/runtime/host.ts', 'ricebox/sods/runtime/translate.ts']);
+const usesPlatform = new Set(['ricebox/tslinux', 'ricebox/distribution/runtime', 'ricebox/distribution/verification']);
+const publicSods = new Set(['ricebox/sods/runtime/translate.ts']);
 // Adapters are allowed host facilities explicitly, not forbidden. Add a new adapter and its facilities here
 // when its contract lands; do not allow node:* throughout the core to accommodate one adapter.
 const hostImports: Record<string, readonly string[]> = {
@@ -35,7 +36,7 @@ const hostImports: Record<string, readonly string[]> = {
   'ricebox/distribution/build/prepare.ts': ['node:fs','node:path','node:child_process','node:crypto','node:url'],
   'ricebox/distribution/build/version.ts': ['node:fs'],
   'ricebox/distribution/deployment/assets.ts': ['node:crypto','node:fs','node:path'],
-  'ricebox/sods/runtime/host.ts': ['node:worker_threads', 'node:os', 'node:fs'],
+  [RICEBOX_PLATFORM_ENTRY]: ['node:worker_threads', 'node:os', 'node:fs'],
   // The existing CLI is executable but must not become an importable runtime dependency.
   'ricebox/tslinux/run.ts': ['node:child_process', 'node:crypto', 'node:fs', 'node:path', 'node:url'],
 };
@@ -49,6 +50,7 @@ export function allowed(from: string, specifier: string): boolean {
   const target = posix.normalize(posix.join(posix.dirname(from), specifier.split(/[?#]/)[0]!));
   const owner = ROOTS.find(root => inside(from, root));
   if (!owner || target === 'ricebox/tslinux/run.ts' || target.includes('/test/') || /\.(test|spec)\./.test(target)) return false;
+  if (target === RICEBOX_PLATFORM_ENTRY) return usesPlatform.has(owner) || owner === 'ricebox/host';
   if (inside(target, owner)) return true;
   if (owner === 'ricebox/tslinux') return publicSods.has(target) || SODS_USER_ABI.includes(target);
   if (owner === 'ricebox/distribution/verification') return ['ricebox/distribution/format','ricebox/distribution/deployment','ricebox/distribution/host/node','ricebox/distribution/runtime'].some(root => inside(target,root)) || publicSods.has(target) || target === TSLINUX_ENTRY || target === 'ricebox/distribution/build/muk-artifact.ts';

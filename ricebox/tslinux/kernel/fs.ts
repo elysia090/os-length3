@@ -1,7 +1,7 @@
 // An in-memory POSIX tree: directories, regular files, symlinks and
 // character devices. Files may be lazy: their bytes arrive from a loader
 // (a host directory, an archive, browser storage) on first read.
-import {epoch, random} from '../../sods/runtime/host.ts';
+import {epoch, random} from '../../host/platform.ts';
 import {DirOrder} from './dir-order.ts';
 
 export const S_IFMT = 0o170000, S_IFDIR = 0o040000, S_IFREG = 0o100000, S_IFLNK = 0o120000, S_IFCHR = 0o020000, S_IFBLK = 0o060000,

@@ -15,7 +15,7 @@ import {aotObjects} from '../format/aot-frames.ts';
 import {FIRST} from './startup-programs.ts';
 import {trackTransfers, type AssetProgress, type Stage} from './load-progress.ts';
 export type {Stage} from './load-progress.ts';
-import {canRunApart} from '../../sods/runtime/host.ts';
+import {canRunApart} from '../../host/platform.ts';
 import {MORE, madeBy, packMain, packMore, unpackMore, type Segment} from '../../sods/runtime/translate.ts';
 export type {Segment, Blob, About, Translation, Index, Webroot, RootContext, PreparedRoot, PreparedExecutable, More} from './root-types.ts';
 import type {About, Blob, Index, More, Translation, Webroot, RootContext, PreparedExecutable} from './root-types.ts';

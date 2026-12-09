@@ -33,7 +33,7 @@ import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {canRunApart} from '../../sods/runtime/host.ts';
+import {canRunApart} from '../../host/platform.ts';
 import type {Kernel} from '../../tslinux/index.ts';
 import {buildMuk} from '../build/muk-artifact.ts';
 import {openDistribution} from '../deployment/local.ts';
