@@ -12,6 +12,15 @@ full Linux ABI, a general x86 CPU, or a kernel boot witness.
 2. [x86.c](x86.c) decodes instructions. [translate.c](translate.c) discovers
    reachable starts, records direct edges and forms blocks. [starts.c](starts.c)
    indexes PCs; [targets.c](targets.c) checks register-jump definitions.
+   The initial unit decodes at most 4,096 distinct starts; a remaining direct
+   successor is a verified address, not yet an instruction. Edges inside the
+   compiled unit stay direct. A taken edge outside it requests its original
+   guest PC. A known root CALL continuation may retire one pop before that
+   request; arbitrary return addresses never acquire that right. The linked
+   `Image` resumes, but its raw root Wasm alone cannot translate the remainder.
+   A cold straight line has the same bounded length. This design budget is one
+   eighth of the 32,768-start image cap, not a proven optimum or time bound.
+   It keeps the existing 2,529-start single-root conformance case intact.
 3. [module.c](module.c) assembles the Wasm module; [wasm.h](wasm.h) writes Wasm
    instructions. [address.c](address.c) maps instruction operands to checked
    spans. [integer.c](integer.c) handles arithmetic/flags, [xmm.c](xmm.c)

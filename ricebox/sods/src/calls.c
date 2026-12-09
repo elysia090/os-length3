@@ -155,31 +155,37 @@ static void apply_pop(Writer *w, enum PopProof proof) {
     byte(w, END);
 }
 
-static void match_entry(Writer *w, const Node *n) {
+/* Target has already passed the immutable executable-range check. */
+static void suspend_at(Writer *w,unsigned cold_pc) {
+    op_index(w,LOCAL_GET,0); op_index(w,SET,cold_pc);
+    i32(w,UINT32_MAX-1); byte(w,RETURN);
+}
+static void match_entry(Writer *w, const Node *n, unsigned cold_pc) {
     op_index(w, LOCAL_GET, 0); i64(w, n->pc); byte(w, I64_EQ);
     begin_if(w);
     /* Only the dynamic module includes plain heads in its return tree. */
     apply_pop(w, n->leader & AFTER_CALL ? KNOWN_CONTINUATION : LOCAL_CALLER);
-    tail(w, n->function);
+    if (n->function==FRONTIER_RETURN) suspend_at(w,cold_pc);
+    else tail(w, n->function);
     byte(w, END);
 }
 
 /* Fall through on a miss. Each lookup follows exactly one arm at every
    level; no per-leaf memory check or per-instruction dispatch is emitted. */
-static void lookup(Writer *w, const Node *nodes, uint16_t id) {
+static void lookup(Writer *w, const Node *nodes, uint16_t id, unsigned cold_pc) {
     if (!id) return;
     const Node *n = &nodes[id - 1];
     if (n->left && n->right) {
         op_index(w, LOCAL_GET, 0); i64(w, n->pc); byte(w, I64_LTU);
         begin_if(w);
-        lookup(w, nodes, n->left);
+        lookup(w, nodes, n->left,cold_pc);
         byte(w, 0x05); /* else */
-        match_entry(w, n);
-        lookup(w, nodes, n->right);
+        match_entry(w, n,cold_pc);
+        lookup(w, nodes, n->right,cold_pc);
         byte(w, END);
     } else {
-        match_entry(w, n);
-        lookup(w, nodes, n->right ? n->right : n->left);
+        match_entry(w, n,cold_pc);
+        lookup(w, nodes, n->right ? n->right : n->left,cold_pc);
     }
 }
 
@@ -223,7 +229,7 @@ void wasm_returns_body(Writer *w, const Node *nodes, uint16_t returns, int indir
         uleb(w, 1); uleb(w, 2); byte(w, W_I32);
         dynamic_hit(w); /* A dynamic warm hit does not search the static entry tree. */
     } else uleb(w, 0);
-    lookup(w, nodes, returns);
+    lookup(w, nodes, returns,cold_pc);
     if (indirect) {
         op_index(w, LOCAL_GET, 1);
         begin_if(w);
@@ -235,8 +241,7 @@ void wasm_returns_body(Writer *w, const Node *nodes, uint16_t returns, int indir
         op_index(w, 0x10, ADDRESS); /* Fetch permission, not read permission. */
         i32(w, UINT32_MAX); byte(w, 0x46);
         begin_if(w); byte(w, 0); byte(w, END); /* Fault, not a request to the host. */
-        op_index(w, LOCAL_GET, 0); op_index(w, SET, cold_pc);
-        i32(w, UINT32_MAX - 1); byte(w, RETURN);
+        suspend_at(w,cold_pc);
     }
     byte(w, 0); byte(w, END);
     close_size(w, body);

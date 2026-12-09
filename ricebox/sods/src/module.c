@@ -1,10 +1,13 @@
 #include "wasm.h"
 
-static void successor(Writer *w, const Node *v, uint32_t target) {
+static void successor(Writer *w, const Node *v, uint32_t target, unsigned root_count, unsigned resolver) {
     if (target == FAULT_EDGE)
         byte(w, 0x00); /* Bad fetch is observable only if the edge is taken. */
-    else
-        tail(w, v[target].function);
+    else if (target<root_count)
+        tail(w, v[target].function); /* Within-unit direct edge: no dispatcher. */
+    else {
+        i64(w,v[target].pc); i32(w,0); tail(w,resolver); /* fetch only when taken */
+    }
 }
 
 void wasm_linear(Writer *w, const Elf *e, const Insn *x, uint64_t next,
@@ -41,7 +44,7 @@ void wasm_linear(Writer *w, const Elf *e, const Insn *x, uint64_t next,
 }
 
 static void block(Writer *w, const Elf *e, Node *v, unsigned i, uint32_t *emitted,
-                  unsigned return_to, unsigned repeat_to, unsigned service, unsigned xmm_mask) {
+                  unsigned return_to, unsigned repeat_to, unsigned service, unsigned xmm_mask, unsigned root_count) {
     uint16_t owner = v[i].function;
     uint32_t body = begin(w);
     uleb(w, 2);
@@ -59,7 +62,7 @@ static void block(Writer *w, const Elf *e, Node *v, unsigned i, uint32_t *emitte
             byte(w, 0);
             goto done;
         case JMP:
-            successor(w, v, b->target);
+            successor(w, v, b->target, root_count, return_to);
             goto done;
         case JMP_REG:
             if (b->target != FAULT_EDGE && v[b->target_definition - 1].function != owner) {
@@ -67,15 +70,15 @@ static void block(Writer *w, const Elf *e, Node *v, unsigned i, uint32_t *emitte
                 i64(w, v[b->target].pc);
                 byte(w, I64_EQ);
                 begin_if(w);
-                successor(w, v, b->target);
+                successor(w, v, b->target, root_count, return_to);
                 byte(w, END);
                 byte(w, 0); /* Actual value is not the validated edge. */
             } else
-                successor(w, v, b->target);
+                successor(w, v, b->target, root_count, return_to);
             goto done;
         case CALL:
             wasm_push(w, x, b->pc + x->nbytes);
-            successor(w, v, b->target);
+            successor(w, v, b->target, root_count, return_to);
             goto done;
         case CALL_INDIRECT: case JMP_MEM:
             wasm_indirect_transfer(w, e, x, b->pc + x->nbytes, return_to);
@@ -86,17 +89,17 @@ static void block(Writer *w, const Elf *e, Node *v, unsigned i, uint32_t *emitte
         case JCC:
             wasm_condition(w, x->cc);
             begin_if(w);
-            successor(w, v, b->target);
+            successor(w, v, b->target, root_count, return_to);
             byte(w, END);
-            successor(w, v, b->next);
+            successor(w, v, b->next, root_count, return_to);
             goto done;
         default:
             wasm_linear(w, e, x, b->pc + x->nbytes, repeat_to, service, xmm_mask);
             break;
         }
         i = b->next;
-        if (i == FAULT_EDGE || v[i].leader) {
-            successor(w, v, i);
+        if (i >= root_count || v[i].leader) {
+            successor(w, v, i, root_count, return_to);
             break;
         }
     }
@@ -288,7 +291,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     wasm_start_body(w, e, nodes[0].function);
     for (unsigned j = 0; j < n; ++j)
         if (nodes[j].leader)
-            block(w, e, nodes, j, emitted, return_to, span + 1, service, xmm_mask);
+            block(w, e, nodes, j, emitted, return_to, span + 1, service, xmm_mask, n);
     if (has_ret)
         wasm_returns_body(w, nodes, returns, indirect, cold_pc);
     if (has_repeat) {

@@ -53,6 +53,7 @@ export async function open(translatorBytes) {
       decoded: wasm.decoded(),
       emitted: wasm.emitted(),
       blocks: wasm.blocks(),
+      frontier: wasm.frontier(),
       chunks: wasm.chunks(),
       indexPages: wasm.indexPages(),
       pageTables: wasm.pageTables(),

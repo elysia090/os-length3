@@ -9,7 +9,8 @@ enum {
     MAX_ARENA = 16 << 20, /* Per dynamic arena; neither reserves backing at instantiation. */
     MAX_OUTPUT = 8 << 20,
     MAX_LOADS = 32,
-    MAX_INSNS = 32768,
+    MAX_INSNS = 32768,     /* distinct PC records owned by one image */
+    UNIT_STARTS = MAX_INSNS / 8, /* per root or cold straight line: leave space for later work */
     MAX_STRINGS = 256,
     MAX_STRING_BYTES = 65536,
     RANDOM_BYTES = 16, /* Linux AT_RANDOM points to sixteen bytes on the entry stack. */
@@ -78,6 +79,7 @@ static inline uint32_t dynamic_offset(const Elf *e) { return stack_top(e) + 6553
 /* Edge outcomes: a real fetch would fault here, or the translator exhausted
    its resource profile. Only the latter rejects the entire translation. */
 #define FAULT_EDGE (UINT32_MAX - 1)
+#define FRONTIER_RETURN UINT16_MAX /* known root CALL continuation, no root function */
 #define NO_SEGMENT UINT8_MAX
 enum { NO_REG = 16, NEXT_PC };
 enum { MEM_OPERAND = 16, IMM_OPERAND }; /* ALU operands 0..15 are general registers. */

@@ -7,10 +7,10 @@ static uint8_t binary[MAX_OUTPUT];
 static Node nodes[MAX_INSNS];
 static uint32_t count, decoded, emitted, functions, searches, target_steps;
 static Elf image;
-static uint32_t initial_count, units, extra_decoded, extra_emitted, last_slot, bound_slots, last_marker;
+static uint32_t initial_count, frontier, units, extra_decoded, extra_emitted, last_slot, bound_slots, last_marker;
 static int may_link;
 /* Only one cold straight-line fragment is being emitted at a time. */
-static uint16_t order[MAX_INSNS];
+static uint16_t order[UNIT_STARTS];
 
 static uint32_t find_or_add(uint64_t pc, uint8_t segment) {
     if (pc < image.base || pc >= image.end)
@@ -41,6 +41,7 @@ API("output") uint8_t *output_buffer(void) { return binary; }
 API("decoded") uint32_t decoded_starts(void) { return decoded; }
 API("emitted") uint32_t emitted_starts(void) { return emitted; }
 API("blocks") uint32_t block_count(void) { return functions; }
+API("frontier") uint32_t deferred_starts(void) { return frontier; }
 API("segmentSearches") uint32_t segment_searches(void) { return searches; }
 API("targetSteps") uint32_t target_trace_steps(void) { return target_steps; }
 
@@ -77,7 +78,11 @@ API("translate") uint32_t translate_image(void) {
     uint16_t returns = 0, pending = 0;
     unsigned continuations = 0;
     unsigned features = 0;
-    for (unsigned i = 0; i < count || pending; ++i) {
+    /* An enqueued start is an address proof, not an instruction decode.
+       Preserve the suffix for on-demand emission instead of walking all
+       eventually reachable arms before the first guest instruction. */
+    unsigned i = 0;
+    for (; i < UNIT_STARTS && (i < count || pending); ++i) {
         if (i == count) {
             if (!resolve_pending(&pending))
                 return 0;
@@ -140,12 +145,16 @@ API("translate") uint32_t translate_image(void) {
             }
         }
     }
+    if (pending && !resolve_pending(&pending)) return 0;
+    initial_count=i;
+    frontier=count-initial_count;
+    if (frontier) features|=NEEDS_DYNAMIC_ENTRY;
     functions = 0;
     /* Images with a dynamic control transfer expose already emitted block entries as
        potential targets. No speculation over other bytes or pointer data. */
     int indirect = !!(features & NEEDS_DYNAMIC_ENTRY);
     if (indirect) { returns = 0; continuations = 0; }
-    for (unsigned i = 0; i < count; ++i)
+    for (i = 0; i < initial_count; ++i)
         if (nodes[i].leader) {
             nodes[i].function = FIRST_BLOCK + functions++;
             if (indirect) {
@@ -154,13 +163,21 @@ API("translate") uint32_t translate_image(void) {
                 ++continuations;
             }
         }
+    /* A CALL already in the root can return to an executable frontier
+       before this process has installed its first cold binding. Only these
+       statically proven continuations enter the root return lookup. */
+    for (i=initial_count;i<count;++i) if (nodes[i].leader & AFTER_CALL) {
+        nodes[i].function=FRONTIER_RETURN;
+        nodes[i].right=returns;
+        returns=(uint16_t)(i+1);
+        ++continuations;
+    }
     emitted = 0;
     if (features & (NEEDS_RETURN | NEEDS_DYNAMIC_ENTRY))
         returns = return_tree(nodes, returns, continuations, image.base);
-    uint32_t bytes = wasm_module(binary, MAX_OUTPUT, &image, nodes, count, functions, &emitted,
+    uint32_t bytes = wasm_module(binary, MAX_OUTPUT, &image, nodes, initial_count, functions, &emitted,
                                  features, returns);
     may_link = bytes && emitted == decoded && indirect;
-    initial_count = count;
     return emitted == decoded ? bytes : 0;
 }
 
@@ -206,7 +223,7 @@ API("extend") uint32_t compile_entry(uint64_t entry) {
     if (segment == NO_SEGMENT || units >= MAX_INSNS) return 0;
     uint64_t pc = entry;
     unsigned length = 0, mask = 0; int wide = 0;
-    while (length < MAX_INSNS) {
+    while (length < UNIT_STARTS) {
         uint32_t id = find_or_add(pc, segment);
         if (id == UINT32_MAX) return 0;
         if (id == FAULT_EDGE) break;
