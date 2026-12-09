@@ -4,7 +4,7 @@
    Both peers are private to this synchronous service. Words stay in i64
    locals; structures stay in the inaccessible process metadata page. */
 enum { OFFSET = 0, CURSOR = 1 };
-enum { TEE = 0x22, CALL_W = 0x10, ELSE = 0x05, EQZ32 = 0x45, NE32 = 0x47,
+enum { TEE = 0x22, CALL_W = 0x10, ELSE = 0x05, EQZ32 = 0x45, EQ32 = 0x46, NE32 = 0x47,
        LTU32 = 0x49, ADD32 = 0x6a, SHL32 = 0x74, SHL64 = 0x86, SHRU64 = 0x88 };
 typedef struct { unsigned peer, bytes; int word, to_guest; } Copy;
 
@@ -116,4 +116,37 @@ void wasm_user_short_out(Writer *w, unsigned pointer, uint16_t value) {
         op_index(w,LOCAL_GET,OFFSET); i64(w,(value >> (8*i)) & 255); wasm_scalar_mem(w,0,1);
     }
     byte(w,END);
+}
+
+/* x86-64 getresuid/getresgid use three ordered put_user(u32) operations.
+   In the private, synchronous machine each whole word is committed or not;
+   unlike copy_to_user(byte sequence), a fault cannot expose part of a word.
+   A normal word needs one mapping probe; a seam needs at most four more. */
+void wasm_user_resids(Writer *w) {
+    enum { PTR=3, STEP=6 };
+    const unsigned byte_offset[]={0,1,2,4}; /* i32 slots; PTR is an i64 */
+    op_index(w,GET,7); op_index(w,LOCAL_SET,PTR);
+    i32(w,0); op_index(w,LOCAL_SET,STEP);
+    byte(w,0x03); byte(w,0x40); /* one loop body for the three destinations */
+    op_index(w,LOCAL_GET,PTR); i64(w,4); i32(w,2); op_index(w,CALL_W,ADDRESS);
+    op_index(w,TEE,OFFSET); i32(w,UINT32_MAX); byte(w,NE32); begin_if(w);
+    op_index(w,LOCAL_GET,OFFSET); i64(w,GUEST_PRINCIPAL); wasm_scalar_mem(w,2,1);
+    byte(w,ELSE);
+    for (unsigned i=0;i<4;++i) {
+        op_index(w,LOCAL_GET,PTR);
+        if (i) { i64(w,i); byte(w,I64_ADD); }
+        i64(w,1); i32(w,2); op_index(w,CALL_W,ADDRESS);
+        op_index(w,TEE,byte_offset[i]); i32(w,UINT32_MAX); byte(w,EQ32); begin_if(w);
+        wasm_syscall_result(w,-14); byte(w,END);
+    }
+    for (unsigned i=0;i<4;++i) {
+        op_index(w,LOCAL_GET,byte_offset[i]); i64(w,(GUEST_PRINCIPAL >> (8*i)) & 255);
+        wasm_scalar_mem(w,0,1);
+    }
+    byte(w,END);
+    op_index(w,LOCAL_GET,STEP); i32(w,1); byte(w,ADD32); op_index(w,TEE,STEP);
+    i32(w,3); byte(w,LTU32); begin_if(w);
+    op_index(w,GET,6); op_index(w,GET,2); op_index(w,LOCAL_GET,STEP); i32(w,1); byte(w,EQ32);
+    byte(w,0x1b); op_index(w,LOCAL_SET,PTR); op_index(w,0x0c,1);
+    byte(w,END); byte(w,END); wasm_syscall_result(w,0);
 }

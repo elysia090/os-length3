@@ -16,6 +16,8 @@ enum {
     RANDOM_BYTES = 16, /* Linux AT_RANDOM points to sixteen bytes on the entry stack. */
     STACK_BYTES = 256 << 10
 };
+/* The immutable, non-set-ID process principal. Not a host account or permission grant. */
+enum { GUEST_PRINCIPAL = 65534 };
 #define STACK_VA UINT64_C(0x00007fffffc00000)
 /* Linux x86-64 four-level user space reserves the last lower-half page. */
 #define TASK_END ((UINT64_C(1) << 47) - 4096)

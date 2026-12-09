@@ -61,7 +61,7 @@ full Linux ABI, a general x86 CPU, or a kernel boot witness.
   per-mapping file/zero bytes and the page-rounded source high-water
   reservation, not wall time.
 - Entry gets a 16-byte-aligned stack with `argc`, `argv`, `envp`, `AT_PAGESZ`,
-  `AT_ENTRY`, `AT_RANDOM` and a terminated auxiliary vector. `AT_PHDR`, `AT_PHENT` and
+  `AT_ENTRY`, `AT_UID/EUID/GID/EGID`, `AT_RANDOM` and a terminated auxiliary vector. `AT_PHDR`, `AT_PHENT` and
   `AT_PHNUM` are included if the image maps its headers. See the [AMD64 psABI](https://gitlab.com/x86-psABIs/x86-64-ABI/-/blob/master/x86-64-ABI/low-level-sys-info.tex).
 - The guest stack is 256 KiB. Its adapter accepts NUL-free text or Unix byte
   strings: up to 256 entries and 64 KiB including terminators, with a 1 KiB
@@ -235,6 +235,12 @@ This contract covers immutable executable mappings, not self-modifying code.
   the four-level Linux `TASK_SIZE_MAX` (2^47−4096); GET requires a writable
   eight-byte destination. FS adds its base to explicit memory operands using
   64-bit arithmetic, not to LEA. This is not PT_TLS loading, GS or threads.
+- This kernel-less profile has one fixed, nonroot numeric principal: all real,
+  effective and saved UIDs/GIDs are **65534**, independent of the host. The
+  four entry auxiliary values and scalar ID queries name that same principal.
+  `getresuid/getresgid` write real, effective, then saved, in 4-byte units;
+  `-EFAULT` leaves earlier whole words but none of the faulting word. This
+  does not grant privileges, change IDs, or implement file ownership checks.
 - Each process is init and the sole task in its own PID namespace: PID = TID = 1,
   and `getppid` returns 0 because the parent is not visible in this namespace.
   `set_tid_address` registers a 64-bit address without accessing it and

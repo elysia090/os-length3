@@ -176,6 +176,7 @@ void wasm_pipe_ioctl(Writer *, const Elf *);
 enum { VECTOR_I32_LOCALS = 15, VECTOR_I64_LOCALS = 2 };
 void wasm_vector_write(Writer *, const Elf *);
 void wasm_user_record_out(Writer *, unsigned pointer, uint32_t private_offset, unsigned bytes);
+void wasm_user_resids(Writer *);
 void wasm_user_short_out(Writer *, unsigned pointer, uint16_t value);
 void wasm_user_word(Writer *, unsigned pointer, unsigned word_local, int to_guest);
 void wasm_user_buffer(Writer *, unsigned pointer, uint32_t private_offset, unsigned n, int to_guest);
