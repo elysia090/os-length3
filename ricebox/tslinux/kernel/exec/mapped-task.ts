@@ -1,6 +1,7 @@
 // Register, Wasm-frame and retirement owner of one inline mapped Task.
 // The Linux scheduler owns the task's queue, system calls and exit status.
 import {Exit} from '../flow.ts';
+import {threadFs} from '../thread-fs.ts';
 import {E, FsError} from '../fs.ts';
 import {MAPPED_VM_LIMIT, type MappedVm} from '../mapped-vm.ts';
 import type {Mem, RegName} from '../parts.ts';
@@ -14,7 +15,7 @@ export class MappedExitRequest extends Exit {
 }
 
 export const MAPPED_ARCH_PRCTL = 158;
-const SET_FS = 0x1002n, GET_FS = 0x1003n, ADDRESS_LIMIT = BigInt(MAPPED_VM_LIMIT);
+const ADDRESS_LIMIT = BigInt(MAPPED_VM_LIMIT);
 const HELD_ENTRY = Symbol('held initial entry'), REVOKED_ENTRY = Symbol('revoked initial entry awaiting retirement');
 type Owner = Parameters<MappedVm['userMemory']>[0];
 type EntryCheck = (pc: bigint) => void;
@@ -64,20 +65,8 @@ export class MappedTaskCpu {
   fsSyscall(owner: Owner, op: bigint, address: bigint): bigint | undefined {
     if (!this.#active || this.heldInitial || this.#pending) throw new Error('No active mapped FS syscall owner');
     this.#vm.checkTaskOwner(owner);
-    if (op === SET_FS) {
-      // A segment base is not a dereference. Within this bounded address
-      // profile it need not name a currently mapped page.
-      if (address < 0n || address >= ADDRESS_LIMIT) throw new FsError(E.PERM);
-      return address;
-    }
-    if (op === GET_FS) {
-      if (address < 0n || address + 8n > ADDRESS_LIMIT) throw new FsError(E.FAULT);
-      const word = new Uint8Array(8);
-      new DataView(word.buffer).setBigUint64(0, this.reg('fs'), true);
-      this.#vm.userMemory(owner).copyOut(Number(address), word);
-      return undefined;
-    }
-    throw new FsError(E.INVAL);
+    return threadFs(op, address, ADDRESS_LIMIT, () => this.reg('fs'),
+      (at, bytes) => this.#vm.userMemory(owner).copyOut(Number(at), bytes));
   }
 
   completeFsSyscall(pc: bigint, base: bigint): never { return this.#dispatcher.completeFsSyscall(pc, base, this.#context); }

@@ -113,11 +113,13 @@ done:
 
 uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint32_t n,
                      uint32_t functions, uint32_t *emitted, unsigned features, uint16_t returns) {
+    unsigned external = !!(features & EXTERNAL_SYSCALLS);
     unsigned indirect = !!(features & NEEDS_DYNAMIC_ENTRY);
     unsigned has_ret = !!(features & (NEEDS_RETURN | NEEDS_DYNAMIC_ENTRY));
     unsigned store = indirect || !!(features & NEEDS_REPEAT), move = indirect || !!(features & NEEDS_REPEAT_MOVE);
     unsigned has_repeat = store || move, repeat_fns = has_repeat + store + move;
     unsigned has_syscall = indirect || !!(features & NEEDS_SYSCALL);
+    unsigned standalone_service = has_syscall && !external;
     unsigned wide=!!(features & NEEDS_WIDE_DIV);
     unsigned xmm_mask = features >> XMM_MASK_SHIFT;
     unsigned xmm_lanes = 2u * (unsigned)__builtin_popcount(xmm_mask);
@@ -130,11 +132,14 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     for (unsigned i = 0; i < sizeof(header); ++i)
         byte(w, header[i]);
     uint32_t s = section(w, 1);
-    uleb(w, clock_type + has_syscall);
+    uleb(w, clock_type + standalone_service);
     byte(w, 0x60);
-    uleb(w, 3);
-    for (unsigned j = 0; j < 3; ++j)
-        byte(w, W_I32);
+    if (external) {
+        uleb(w, 1); byte(w, W_I64); /* sysret(result) -> outcome */
+    } else {
+        uleb(w, 3);
+        for (unsigned j = 0; j < 3; ++j) byte(w, W_I32); /* io.write */
+    }
     uleb(w, 1);
     byte(w, W_I32);
     byte(w, 0x60);
@@ -170,17 +175,17 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     byte(w, W_I32); byte(w, W_I32); byte(w, W_I32); byte(w, W_I64); byte(w, W_I64);
     uleb(w, 1); byte(w, W_I32);
     if (wide) wasm_quotient_type(w);
-    if (has_syscall) { byte(w, 0x60); uleb(w, 0); uleb(w, 1); byte(w, W_I64); } /* wall clock () -> UTC ms */
+    if (standalone_service) { byte(w, 0x60); uleb(w, 0); uleb(w, 1); byte(w, W_I64); } /* wall clock () -> UTC ms */
     close_size(w, s);
-    s = section(w, 2);
-    uleb(w, 1);
-    name(w, "io");
-    name(w, "write");
-    byte(w, 0);
-    uleb(w, 0);
-    close_size(w, s);
-    s = section(w, 3);
-    uleb(w, functions + 3 + has_ret + repeat_fns + has_syscall + wide);
+    if (!external) {
+        s = section(w, 2); uleb(w, 1); name(w, "io"); name(w, "write");
+        byte(w, 0); uleb(w, 0); close_size(w, s);
+    }
+    /* Sysret occupies index zero instead of an imported standalone transport.
+       Address, block and fragment function indices are identical in both modes. */
+    const unsigned bodies = external + functions + 3 + has_ret + repeat_fns + has_syscall + wide;
+    s = section(w, 3); uleb(w, bodies);
+    if (external) uleb(w, 0);
     uleb(w, 2); /* ADDRESS: (guest VA, byte count, permission) -> physical offset or -1 */
     uleb(w, 3); /* STRING_INPUT: (total bytes) -> physical input span */
     uleb(w, launch_type); /* PROCESS_RUN: (argc, envc, string bytes, random lo/hi) -> status */
@@ -196,12 +201,12 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     if (has_syscall) uleb(w, 1); /* process service: () -> exit status, or -1 to continue */
     if (wide) uleb(w,launch_type+1);
     close_size(w, s);
-    if (indirect || has_syscall) {
-        s = section(w, 4); uleb(w, indirect + has_syscall);
+    if (indirect || standalone_service) {
+        s = section(w, 4); uleb(w, indirect + standalone_service);
         /* The code table is growable. The physical clock port is a single
            separate reference: a raw instance need not provide it unless used. */
         if (indirect) { byte(w, 0x70); byte(w, 0); uleb(w, 1); }
-        if (has_syscall) { byte(w, 0x70); byte(w, 1); uleb(w, 1); uleb(w, 1); }
+        if (standalone_service) { byte(w, 0x70); byte(w, 1); uleb(w, 1); uleb(w, 1); }
         close_size(w, s);
     }
     s = section(w, 5);
@@ -211,11 +216,11 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     close_size(w, s);
     s = section(w, 6);
     unsigned clear_tid_global = GLOBAL_COUNT + xmm_lanes;
-    unsigned cold_pc = clear_tid_global + has_syscall;
+    unsigned cold_pc = clear_tid_global + standalone_service;
     unsigned end_globals = cold_pc + indirect;
-    unsigned heap = has_syscall ? end_globals : 0;
+    unsigned heap = standalone_service ? end_globals : 0;
     unsigned signal_mask = end_globals + (heap ? HEAP_GLOBALS : 0);
-    uleb(w, signal_mask + has_syscall);
+    uleb(w, signal_mask + standalone_service);
     for (unsigned j = 0; j < 17; ++j) {
         byte(w, W_I64);
         byte(w, 1);
@@ -233,7 +238,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     for (unsigned j = 0; j < xmm_lanes; ++j) {
         byte(w, W_I64); byte(w, 1); i64(w, 0); byte(w, END);
     }
-    if (has_syscall) {
+    if (standalone_service) {
         byte(w, W_I64); byte(w, 1); i64(w, 0); byte(w, END); /* This task's clear_child_tid. */
     }
     if (indirect) {
@@ -253,10 +258,11 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
             i32(w, j==HEAP_PHYS || j==ANON_PHYS ? dynamic_offset(e) : 0); byte(w, END);
         }
     }
-    if (has_syscall) { byte(w, W_I64); byte(w, 1); i64(w, 0); byte(w, END); } /* blocked signals */
+    if (standalone_service) { byte(w, W_I64); byte(w, 1); i64(w, 0); byte(w, END); } /* blocked signals */
     close_size(w, s);
     s = section(w, 7);
-    uleb(w, 6 + has_syscall + (indirect ? 6 + INPUT_LENGTHS + 1 + xmm_lanes : 0));
+    uleb(w, 6 + external + standalone_service + (indirect ? 6 + INPUT_LENGTHS + 1 + xmm_lanes : 0));
+    if (external) { name(w, "sysret"); byte(w, 0); uleb(w, 0); }
     name(w, "memory");
     byte(w, 2);
     uleb(w, 0);
@@ -275,7 +281,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     name(w, "maxBytes");
     byte(w, 3);
     uleb(w, INPUT_BYTES);
-    if (has_syscall) { name(w, "realtime"); byte(w, 1); uleb(w, clock_table); }
+    if (standalone_service) { name(w, "realtime"); byte(w, 1); uleb(w, clock_table); }
     if (indirect) {
         name(w, "requestedPC"); byte(w, 3); uleb(w, cold_pc);
         name(w, "bindings"); byte(w, 1); uleb(w, 0);
@@ -295,7 +301,15 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     }
     close_size(w, s);
     s = section(w, 10);
-    uleb(w, functions + 3 + has_ret + repeat_fns + has_syscall + wide);
+    uleb(w, bodies);
+    if (external) {
+        /* The syscall retired before yielding; RCX is the x86 return PC.
+           Not a RET: do not touch the guest stack. */
+        uint32_t body = begin(w); uleb(w, 0);
+        op_index(w, LOCAL_GET, 0); op_index(w, SET, 0); /* RAX */
+        op_index(w, GET, 1); i32(w, 0); tail(w, return_to);
+        byte(w, END); close_size(w, body);
+    }
     wasm_offset_body(w, e, heap);
     wasm_strings_body(w, e);
     wasm_start_body(w, e, nodes[0].function);
@@ -309,11 +323,13 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
         if (store) wasm_repeat_body(w, span, move);
         if (move) wasm_repeat_move(w, span);
     }
-    if (has_syscall) wasm_syscall_body(w, e, clear_tid_global, heap, signal_mask, clock_type, clock_table);
+    if (external) {
+        uint32_t body = begin(w); uleb(w, 0); i32(w, (uint32_t)-3); byte(w, END); close_size(w, body);
+    } else if (has_syscall) wasm_syscall_body(w, e, clear_tid_global, heap, signal_mask, clock_type, clock_table);
     if (wide) wasm_wide_quotient(w);
     close_size(w, s);
     s = section(w, 11);
-    uleb(w, e->count + (has_syscall ? 1 + wasm_uts_segments() : 0));
+    uleb(w, e->count + (standalone_service ? 1 + wasm_uts_segments() : 0));
     for (unsigned j = 0; j < e->count; ++j) {
         const Segment *m = &e->load[j];
         uleb(w, 0);
@@ -322,7 +338,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
         uleb(w, m->filesz);
         write_bytes(w, m->source, m->filesz);
     }
-    if (has_syscall) { wasm_uts_data(w, e); wasm_fd_data(w, e); }
+    if (standalone_service) { wasm_uts_data(w, e); wasm_fd_data(w, e); }
     close_size(w, s);
     return w->failed ? 0 : w->at;
 }

@@ -14,18 +14,22 @@ export class Image {
   #bytes;
   #root;
   #compiler;
+  #profile;
   #modules = new Map();
   #requests = 0;
   #compiled = 0;
   #links = 0;
 
-  constructor(bytes, compiler, counters) {
+  constructor(bytes, compiler, counters, profile) {
+    this.#profile = profile;
     this.#bytes = bytes;
     this.#compiler = compiler;
     Object.assign(this, counters);
     Object.defineProperty(this, "bytes", { enumerable: true, get: () => this.#bytes.slice() });
     Object.freeze(this);
   }
+
+  get profile() { return this.#profile; }
 
   module() { return this.#root ??= WebAssembly.compile(this.#bytes); }
 

@@ -10,7 +10,7 @@ import {ReadLifetimeError} from './read-lifetime.ts';
 import {Description, PIPE_BUF, Pipe, flock, unflock, type Interest} from './fd.ts';
 import * as net from './sys-net.ts';
 import {Listing, Made, madeOf} from './made.ts';
-import {MAPPED_COPY_LIMIT} from './mapped-vm.ts';
+import {copyCount, MAPPED_COPY_LIMIT, regularFile, regularTransfer} from './regular-io.ts';
 import {Dir, Device, E, ending, Fifo, File, FILE_MOST, FsError, Link, Memfd, MNT, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK, SocketName, WALK, device, pathOf, walk, type Entry, type Found, type Mount, type Place} from './fs.ts';
 import {CAP, MAY, capable, capableOver, idOf, may, owns, shownIn} from './cred.ts';
 import {take} from './mount.ts';
@@ -924,7 +924,7 @@ function getdents(p: Proc, fd: bigint, buf: bigint, count: bigint): number {
   // last (d.after), not how many it gave, so one removed or added meanwhile moves none of the others: each there all
   // along is given once (rm -r removes what it reads as it reads).
   const names = dir.namesAfter(after);
-  const address = N(buf), asked = user ? mapCopyCount(count) : N(count);
+  const address = N(buf), asked = user ? copyCount(count) : N(count);
   const output = user ? new Uint8Array(user.prefix(address, asked, 'write')) : p.bytes;
   const view = user ? new DataView(output.buffer) : p.view;
   const start = user ? 0 : address, end = Math.min(start + asked, output.length);
@@ -1909,44 +1909,17 @@ function mappedUser(p: Proc) {
   return vm.userMemory(p);
 }
 
-/** A mapped regular-file transfer uses a bounded, independent buffer. */
-function regularMappedFile(d: Description): File {
-  const file = d.kind === 'file' && d.node instanceof File && d.node.isFile ? d.node : fail(E.OPNOTSUPP);
-  if ((file.maps?.size && !(file instanceof Memfd)) || madeOf(file)) fail(E.OPNOTSUPP);
-  return file;
-}
-
-function mappedOffset(offset: bigint | null, fallback: number): number {
-  const at = offset === null ? fallback : N(offset);
-  return Number.isSafeInteger(at) && at >= 0 ? at : fail(E.INVAL);
-}
-
-function mapCopyCount(count: bigint): number {
-  const n = BigInt.asIntN(64, count);
-  if (n < 0n) fail(E.FAULT);
-  return Number(n > BigInt(MAPPED_COPY_LIMIT) ? BigInt(MAPPED_COPY_LIMIT) : n);
-}
-
-function currentMappedFile(p: Proc, fd: bigint, d: Description, file: File, check: () => void): () => void {
-  const revision = d.offsetRevision, {flags, mnt} = d, table = p.fds;
-  return () => {
-    check();
-    if (p.fds !== table || table.get(N(fd)) !== d || d.closed || d.node !== file || d.offsetRevision !== revision ||
-        d.flags !== flags || d.mnt !== mnt || (file.maps?.size && !(file instanceof Memfd))) throw new ReadLifetimeError();
-  };
-}
-
 function mappedRead(p: Proc, fd: bigint, address: bigint, count: bigint, offset: bigint | null = null): number {
   const d = descriptor(p, fd), access = d.flags & 3;
   if (d.flags & O_PATH || access === O.WRONLY || access === 3) fail(E.BADF);
   if (d.kind === 'eventfd') {
     if (offset !== null) fail(E.SPIPE);
-    const asked = mapCopyCount(count);
+    const asked = copyCount(count);
     return asked ? readEvent(d, asked, bytes => mappedUser(p).copyOut(N(address), bytes)) : 0;
   }
   if (d.kind === 'pipe-r' || d.kind === 'pipe-rw') {
     if (offset !== null) fail(E.SPIPE);
-    const asked = mapCopyCount(count);
+    const asked = copyCount(count);
     if (!asked) return 0;
     const pipe = readablePipe(d);
     if (!pipe) return 0;
@@ -1956,18 +1929,11 @@ function mappedRead(p: Proc, fd: bigint, address: bigint, count: bigint, offset:
     user.copyOut(at, bytes);
     return bytes.length;
   }
-  const file = regularMappedFile(d), asked = mapCopyCount(count);
+  const file = regularFile(d), asked = copyCount(count);
   if (!asked) return 0;
   const user = mappedUser(p), at = N(address), length = user.prefix(at, asked, 'write');
   if (!length) fail(E.FAULT);
-  const source = mappedOffset(offset, d.offset), ready = currentMappedFile(p, fd, d, file, user.check);
-  const bytes = new Uint8Array(length), got = file.readInto(source, bytes, 0, length, ready);
-  // No offset or guest bytes are published until the source callback has
-  // returned under the same descriptor and memory/mapping lifetime.
-  ready();
-  user.copyOut(at, bytes.subarray(0, got));
-  if (offset === null) d.offset = source + got;
-  return got;
+  return regularTransfer(p, N(fd), d, file, user.check).read(length, offset, bytes => user.copyOut(at, bytes));
 }
 
 function mappedWriteDescriptor(p: Proc, fd: bigint): Description {
@@ -1994,14 +1960,14 @@ function mappedWrite(p: Proc, fd: bigint, address: bigint, count: bigint, offset
   const d = mappedWriteDescriptor(p, fd);
   if (d.kind === 'eventfd') {
     if (offset !== null) fail(E.SPIPE);
-    const asked = mapCopyCount(count);
+    const asked = copyCount(count);
     if (!asked) return 0;
     if (asked < 8) fail(E.INVAL);
     const bytes = mappedUser(p).copyIn(N(address), 8);
     return writeEvent(d, new DataView(bytes.buffer).getBigUint64(0, true));
   }
   const terminal = d.kind === 'console', pipe = d.kind === 'pipe-w' || d.kind === 'pipe-rw';
-  const file = terminal || pipe ? null : regularMappedFile(d), asked = mapCopyCount(count);
+  const file = terminal || pipe ? null : regularFile(d), asked = copyCount(count);
   if (!file && offset !== null) fail(E.SPIPE);
   if (!asked) return 0;
   const user = mappedUser(p), at = N(address), length = user.prefix(at, asked, 'read');
@@ -2009,14 +1975,7 @@ function mappedWrite(p: Proc, fd: bigint, address: bigint, count: bigint, offset
   const bytes = user.copyIn(at, length);
   if (pipe) return writeData(p, d, bytes);
   if (!file) return writeMappedConsole(p, fd, d, bytes, user.check);
-  const ready = currentMappedFile(p, fd, d, file, user.check);
-  try { file.materialize(); } finally { ready(); }
-  const dest = mappedOffset(offset, d.flags & O.APPEND ? file.size : d.offset);
-  if (dest + length > FILE_MOST) fail(E.FBIG);
-  const n = file.write(dest, bytes);
-  ready();
-  if (offset === null) d.offset = dest + n;
-  return n;
+  return regularTransfer(p, N(fd), d, file, user.check).write(bytes, offset);
 }
 
 function mappedConsoleWritev(p: Proc, fd: bigint, address: bigint, count: bigint): number {

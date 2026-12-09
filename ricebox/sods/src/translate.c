@@ -8,7 +8,7 @@ static Node nodes[MAX_INSNS];
 static uint32_t count, decoded, emitted, functions, searches, target_steps;
 static Elf image;
 static uint32_t initial_count, frontier, units, extra_decoded, extra_emitted, last_slot, bound_slots, last_marker;
-static int may_link;
+static int may_link, userspace;
 /* Only one cold straight-line fragment is being emitted at a time. */
 static uint16_t order[UNIT_STARTS];
 
@@ -64,7 +64,8 @@ static int resolve_pending(uint16_t *pending) {
     return 1;
 }
 
-API("translate") uint32_t translate_image(void) {
+static uint32_t translate_image(int external) {
+    userspace = external;
     uint32_t start = source_finish(&image);
     if (!start)
         return 0;
@@ -77,7 +78,8 @@ API("translate") uint32_t translate_image(void) {
     nodes[0].leader = BLOCK_START;
     uint16_t returns = 0, pending = 0;
     unsigned continuations = 0;
-    unsigned features = 0;
+    /* A suspended SYSCALL resumes by exact guest PC, including in cold code. */
+    unsigned features = external ? EXTERNAL_SYSCALLS | NEEDS_DYNAMIC_ENTRY : 0;
     /* An enqueued start is an address proof, not an instruction decode.
        Preserve the suffix for on-demand emission instead of walking all
        eventually reachable arms before the first guest instruction. */
@@ -134,7 +136,7 @@ API("translate") uint32_t translate_image(void) {
                 int call = x.op == CALL || x.op == CALL_INDIRECT;
                 if (x.op != JCC && !call && x.op != SYSCALL)
                     next->predecessor = next->predecessor ? UINT16_MAX : (uint16_t)(i + 1);
-                if (x.op == JCC || b->next < known)
+                if (x.op == JCC || (external && x.op == SYSCALL) || b->next < known)
                     next->leader |= BLOCK_START;
                 if (call && !(next->leader & AFTER_CALL)) {
                     next->leader |= BLOCK_START | AFTER_CALL;
@@ -180,6 +182,9 @@ API("translate") uint32_t translate_image(void) {
     may_link = bytes && emitted == decoded && indirect;
     return emitted == decoded ? bytes : 0;
 }
+
+API("translate") uint32_t translate_standalone(void) { return translate_image(0); }
+API("translateUserspace") uint32_t translate_userspace(void) { return translate_image(1); }
 
 /* The base/bias, bytes and profile are owned by this compiler instance. The
    caller supplies a full virtual PC, never an ELF offset or host pointer. */
@@ -257,7 +262,7 @@ API("extend") uint32_t compile_entry(uint64_t entry) {
                 last_marker = continuation->right;
             }
         }
-        if (terminal(x->op)) break;
+        if (terminal(x->op) || (userspace && x->op == SYSCALL)) break;
     }
     if (!length) return 0;
     uint32_t bytes = wasm_fragment(binary, MAX_OUTPUT, &image, nodes, order, length, pc, mask, wide);

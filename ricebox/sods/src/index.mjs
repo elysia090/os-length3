@@ -1,3 +1,4 @@
+import { captureInputs, enter } from "./launch.mjs";
 import { Image } from "./image.mjs";
 
 // Read the actual view slots (including Buffer/subclasses), never caller
@@ -25,7 +26,8 @@ function transfer(wasm,source,count) {
 
 /** Browser and Node use the same two functions. This adapter moves bytes;
  * neither x86 instruction selection nor guest system calls live here. */
-export async function open(translatorBytes) {
+export async function open(translatorBytes, { profile = "standalone" } = {}) {
+  if (profile !== "standalone" && profile !== "userspace") throw new TypeError("unknown process profile");
   const factory = translatorBytes instanceof WebAssembly.Module
     ? translatorBytes : await WebAssembly.compile(translatorBytes);
   let scratch;
@@ -41,7 +43,7 @@ export async function open(translatorBytes) {
     new Uint8Array(wasm.memory.buffer,start,64).set(source.subarray(0,64));
     transfer(wasm,source,wasm.programHeaders(loadBias ?? 0n,Number(loadBias!==undefined)));
     transfer(wasm,source,wasm.loadSegments());
-    const size=wasm.translate();
+    const size=profile === "userspace" ? wasm.translateUserspace() : wasm.translate();
     if (!size) throw new RangeError("unsupported ELF or translation limit");
     const bytes = new Uint8Array(wasm.memory.buffer, wasm.output(), size).slice();
     const linker = wasm.canLink() ? wasm : null;
@@ -61,7 +63,7 @@ export async function open(translatorBytes) {
       indexReserved: wasm.indexReserved(),
       segmentSearches: wasm.segmentSearches(),
       targetSteps: wasm.targetSteps(),
-    });
+    }, profile);
   };
 }
 
@@ -83,22 +85,12 @@ function clockPort(read) {
   }}}).exports.now;
 }
 
-export async function run(programBytes, write, { argv = ["sods"], env = [], randomBytes, realtimeMilliseconds } = {}) {
+export async function run(programBytes, write, options = {}) {
+  const {realtimeMilliseconds} = options;
   if (realtimeMilliseconds !== undefined && typeof realtimeMilliseconds !== "function")
     throw new TypeError("realtimeMilliseconds must be a synchronous clock");
   if (typeof write !== "function") throw new TypeError("an output transport is required");
-  if (!Array.isArray(argv) || !Array.isArray(env)) throw new TypeError("argv and env must be arrays");
-  // Snapshot explicit replay bytes before yielding; never cache a production seed.
-  if (randomBytes !== undefined) {
-    if (!(randomBytes instanceof Uint8Array) || randomBytes.byteLength !== 16)
-      throw new TypeError("process entropy must be exactly 16 bytes");
-    randomBytes = new Uint8Array(randomBytes);
-  } else {
-    const provider = globalThis.crypto;
-    if (typeof provider?.getRandomValues !== "function")
-      throw new Error("secure process entropy unavailable");
-    randomBytes = provider.getRandomValues(new Uint8Array(16));
-  }
+  const inputs = captureInputs(options);
   let memory;
   const image = programBytes instanceof Image ? programBytes : null;
   const loaded = await WebAssembly.instantiate(image ? await image.module() : programBytes, { io: {
@@ -113,40 +105,12 @@ export async function run(programBytes, write, { argv = ["sods"], env = [], rand
   } });
   // A compiled module is reusable. Only the process instance is fresh.
   const api = (loaded instanceof WebAssembly.Instance ? loaded : loaded.instance).exports;
-  if (!api.maxStrings || !api.maxBytes || !api.lengths || typeof api.strings !== "function")
-    throw new TypeError("expected a Sods static-process module from this build");
+  if (api.sysret) throw new TypeError("external userspace images need a syscall owner");
   memory = api.memory;
   if (api.realtime) api.realtime.set(0, realtimeMilliseconds === undefined
     ? ordinaryClock ??= clockPort(() => Date.now()) : clockPort(realtimeMilliseconds));
-  if (!argv.length || argv.length + env.length > api.maxStrings.value)
-    throw new RangeError("process input needs argv[0] and an in-profile vector length");
-  const limit = api.maxBytes.value;
-  const encoder = new TextEncoder(), strings = [];
-  let total = 0;
-  for (const s of [...argv, ...env]) {
-    if (typeof s !== "string" && !(s instanceof Uint8Array))
-      throw new TypeError("process strings must be text or bytes");
-    if (s.length >= limit - total) throw new RangeError("process strings exceed input capacity");
-    // Text is encoded once. Callers with Unix byte strings need not make
-    // a UTF-8 round-trip; their original bytes are copied into the instance.
-    const b = typeof s === "string" ? encoder.encode(s) : s;
-    if (b.includes(0)) throw new TypeError("process strings cannot contain NUL");
-    total += b.length + 1;
-    if (total > limit) throw new RangeError("process strings exceed input capacity");
-    strings.push(b);
-  }
-  const bytes = new Uint8Array(memory.buffer);
-  const lengths = new DataView(memory.buffer, api.lengths.value, strings.length * 4);
-  let cursor = api.strings(total);
-  for (let i = 0; i < strings.length; ++i) {
-    const b = strings[i];
-    lengths.setUint32(i * 4, b.length, true);
-    bytes.set(b, cursor);
-    cursor += b.length + 1;
-  }
-  const random = new DataView(randomBytes.buffer, randomBytes.byteOffset, 16);
   const resume = image?.connect(api);
-  let status = api.run(argv.length, env.length, total, random.getBigUint64(0, true), random.getBigUint64(8, true));
+  let status = enter(api, inputs);
   while (status === -2 && resume) status = await resume();
   if (status === -2) {
     const request = new RangeError("execution needs an untranslated guest entry");
