@@ -7,8 +7,22 @@ From the repository root, run it offline with Python 3 and zstd:
 
 ```sh
 python3 ricebox/sods/test/package-profile.py /path/to/Ricebox/payload/guest --native
-# Optionally add --expanded-root /path/to/that/same/unpacked/root
+# One original BusyBox, fresh argv/empty env, native + Node Wasm:
+python3 ricebox/sods/test/package-profile.py /path/to/Ricebox/payload/guest --sods-wasm ./target/sods/sods.wasm
+# Add --chromium /path/to/chromium to include one isolated dedicated Worker.
+# Add --expanded-root /path/to/that/same/unpacked/root for the independent census.
 ```
+
+The optional Sods witness executes the same `sh -c` on each selected engine.
+It checks fresh stdout, stderr after `>&2`, restored stdout, and exit 37.
+The Python caller requires one matching nonce, the exact ELF and compiler hashes,
+and an exit receipt from every requested engine. The optional browser launch is
+not a filterable Node test. As a negative control, set
+`NODE_OPTIONS=--test-name-pattern=unrelated` and pass `--chromium /nonexistent`;
+the command must fail even under that filter.
+It neither fetches a package nor substitutes a fixture. Running Bash natively
+is a separate check: this BusyBox witness proves neither Bash on Wasm nor a
+booted Linux kernel. The default synthetic suite does not require the package.
 
 The executable-marked regular files in this release comprise 284 AMD64 ELF
 files, 68 scripts, and 10 other files; aliases are not counted twice. All

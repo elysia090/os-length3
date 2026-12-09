@@ -3,6 +3,7 @@ import argparse
 import collections
 import hashlib
 import json
+import os
 import platform
 import secrets
 import struct
@@ -113,14 +114,48 @@ def native(files):
             print(f"Linux: {name} {args[:2]}: stdout={len(stdout)}, stderr={len(stderr)}, exit={status}")
 
 
+def sods_shell(busybox, wasm, chromium):
+    """One optional native + Node (+ dedicated Chromium Worker) replay."""
+    scripts = Path(__file__).resolve().parent
+    wasm = wasm.resolve(strict=True)
+    with tempfile.TemporaryDirectory() as directory:
+        binary = Path(directory) / "busybox"
+        binary.write_bytes(busybox)
+        binary.chmod(0o700)
+        env = {**os.environ, "SODS_WASM": str(wasm)}
+        nonce = secrets.token_hex(12)
+        if chromium:
+            env["CHROMIUM"] = chromium
+            command = ["node", str(scripts / "browser-worker.test.mjs"), "--package-shell", str(binary), nonce]
+        else:
+            command = ["node", str(scripts / "package-shell.mjs"), str(binary), str(wasm), nonce]
+        # An empty success, filtered suite, or stale record is not a witness.
+        stdout = subprocess.run(command, env=env, check=True, timeout=30,
+                                stdout=subprocess.PIPE, text=True).stdout
+        receipt = json.loads(stdout)
+        expected = {"nonce": nonce, "busybox": RECEIPTS["busybox"][1], "compiler": digest(wasm.read_bytes()),
+                    "linux": 37, "node": 37, "stdout": 55, "stderr": 29, "channels": [[1, 25], [2, 29], [1, 30]]}
+        if chromium:
+            expected["chromium"] = 37
+        require(isinstance(receipt, dict) and all(receipt.get(k) == v for k, v in expected.items()),
+                "missing or incorrect receipt for this packaged guest, compiler, and invocation")
+        print(stdout.strip())
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("guest", type=Path, help="Ricebox/payload/guest with its published index and packs")
     parser.add_argument("--expanded-root", type=Path, help="optional unpacked tree for the ELF header census")
     parser.add_argument("--native", action="store_true", help="run the two digest-checked original tools")
+    parser.add_argument("--sods-wasm", type=Path, help="run the packaged BusyBox shell on native Linux and Node Wasm")
+    parser.add_argument("--chromium", nargs="?", const="chromium", help="also run that witness in an isolated Chromium Worker")
     args = parser.parse_args()
+    if args.chromium and not args.sods_wasm:
+        parser.error("--chromium requires --sods-wasm")
     index, files = inputs(args.guest)
     if args.expanded_root:
         inventory(index, args.expanded_root)
     if args.native:
         native(files)
+    if args.sods_wasm:
+        sods_shell(files["busybox"], args.sods_wasm, args.chromium)

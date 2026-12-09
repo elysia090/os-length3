@@ -10,6 +10,7 @@ import {readFileSync,writeFileSync,mkdtempSync,mkdirSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {open,run} from '../src/index.mjs';
+import {packageShell,checkEvents} from './package-shell.mjs';
 const sha=v=>createHash('sha256').update(v).digest('hex');
 const local=f=>readFileSync(new URL(f,import.meta.url));
 const halt='movabs $0x10000003c,%rax\n syscall';
@@ -28,7 +29,7 @@ const spin='lea tick(%rip),%rsi\n mov $1,%edx\n mov $2,%edi\n mov $1,%eax\n sysc
 const expected=[[1,[79,0,75]],[2,[69,255]],[1,[10]]];
 const onlyWrite=[{module:'io',name:'write',kind:'function'}];
 const armMs=180;
-test('isolated Chromium module Worker: real ELF byte contract, explicit negatives, external timeout and fresh restart',async()=>{
+async function witness(file,nonce) {
   assert.equal(process.platform,'linux');assert.equal(process.arch,'x64');
   const browser=process.env.CHROMIUM||'chromium',compiler=readFileSync(process.env.SODS_WASM);
   const scratch=mkdtempSync(join(tmpdir(),'sods-browser-')),profile=join(scratch,'profile');
@@ -43,19 +44,27 @@ test('isolated Chromium module Worker: real ELF byte contract, explicit negative
   }
   let child,server,deadline;let stderr='';
   try{
-    const bin={stdio:assemble('stdio',requireRandom+checkedCall+stdio+late),illegal:assemble('illegal','ud2\n mov $78,%edi\n '+halt+'\n ud2'),noread:assemble('noread','xor %eax,%eax\n xor %edi,%edi\n xor %esi,%esi\n xor %edx,%edx\n syscall\n mov $73,%edi\n '+halt+'\n ud2'),spin:assemble('spin',spin)};
-    bin.header=bin.stdio.subarray(0,63);
-    const nativeRead=spawnSync(join(scratch,'noread'),[],{timeout:1500});
-    assert.ifError(nativeRead.error);assert.equal(nativeRead.signal,null);assert.equal(nativeRead.status,73);
-    const native=spawnSync(join(scratch,'stdio'),[],{timeout:1500});
-    assert.ifError(native.error);assert.equal(native.signal,null);assert.equal(native.status,37);
-    assert.deepEqual([...native.stdout],[79,0,75,10]);assert.deepEqual([...native.stderr],[69,255]);
-    const translate=await open(compiler),writes=[];const nodeStatus=await run(translate(bin.stdio),(fd,b)=>{writes.push([fd,[...b]]);return b.length});
-    assert.equal(nodeStatus,37);assert.deepEqual(writes,expected);
-    for(const k of ['illegal','noread'])await assert.rejects(run(translate(bin[k]).bytes,()=>assert.fail('unexpected output')),WebAssembly.RuntimeError);
-    assert.throws(()=>translate(bin.header),RangeError);
+    const pkg=file ? await packageShell(compiler,file,nonce) : null;
+    let bin,native,nativeRead,nodeStatus;const writes=[];
+    if(pkg)bin={busybox:pkg.elf};
+    else {
+      bin={stdio:assemble('stdio',requireRandom+checkedCall+stdio+late),illegal:assemble('illegal','ud2\n mov $78,%edi\n '+halt+'\n ud2'),noread:assemble('noread','xor %eax,%eax\n xor %edi,%edi\n xor %esi,%esi\n xor %edx,%edx\n syscall\n mov $73,%edi\n '+halt+'\n ud2'),spin:assemble('spin',spin)};
+      bin.header=bin.stdio.subarray(0,63);
+      nativeRead=spawnSync(join(scratch,'noread'),[],{timeout:1500});
+      assert.ifError(nativeRead.error);assert.equal(nativeRead.signal,null);assert.equal(nativeRead.status,73);
+      native=spawnSync(join(scratch,'stdio'),[],{timeout:1500});
+      assert.ifError(native.error);assert.equal(native.signal,null);assert.equal(native.status,37);
+      assert.deepEqual([...native.stdout],[79,0,75,10]);assert.deepEqual([...native.stderr],[69,255]);
+      const translate=await open(compiler);nodeStatus=await run(translate(bin.stdio),(fd,b)=>{writes.push([fd,[...b]]);return b.length});
+      assert.equal(nodeStatus,37);assert.deepEqual(writes,expected);
+      for(const k of ['illegal','noread'])await assert.rejects(run(translate(bin[k]).bytes,()=>assert.fail('unexpected output')),WebAssembly.RuntimeError);
+      assert.throws(()=>translate(bin.header),RangeError);
+    }
+    const cases=pkg ? [{name:'busybox',argv:pkg.argv,timeoutMs:12000}]
+      : ['stdio','illegal','noread','header','spin','stdio'].map(name=>({name}));
     const assets=new Map([
       ['/',['text/html',"<!doctype html><meta charset=utf-8><script type=module src='/test/browser-page.mjs'></script>"]],
+      ['/cases.json',['application/json',JSON.stringify(cases)]],
       ['/test/browser-page.mjs',['text/javascript',local('browser-page.mjs')]],
       ['/test/browser-worker.mjs',['text/javascript',local('browser-worker.mjs')]],
       ['/src/index.mjs',['text/javascript',local('../src/index.mjs')]],
@@ -88,7 +97,16 @@ test('isolated Chromium module Worker: real ELF byte contract, explicit negative
     child.on('error',reject);child.on('exit',(code,signal)=>reject(Error('early Chromium exit: '+code+'/'+signal+' '+stderr)));
     deadline=setTimeout(()=>reject(Error('outer browser deadline; '+stderr)),18000);
     const {traces,userAgent,error}=await result;assert.equal(error,undefined);
-    assert.match(userAgent,/Chrom(?:e|ium)\//);assert.equal(armed,1);assert.deepEqual(traces.map(r=>r.name),['stdio','illegal','noread','header','spin','stdio']);
+    assert.match(userAgent,/Chrom(?:e|ium)\//);
+    if(pkg){
+      assert.equal(armed,0);assert.equal(traces.length,1);const [r]=traces;
+      assert.equal(r.name,'busybox');assert.equal(r.identity?.dedicated,true);
+      assert.equal(r.identity.elf,sha(pkg.elf));assert.equal(r.identity.compiler,sha(compiler));
+      assert.deepEqual(r.imports,onlyWrite);assert.equal(r.kind,'exit');assert.equal(r.status,37);
+      checkEvents(r.writes,pkg.expected);
+      console.log(JSON.stringify({...pkg.receipt,chromium:r.status,version,userAgent}));return;
+    }
+    assert.equal(armed,1);assert.deepEqual(traces.map(r=>r.name),['stdio','illegal','noread','header','spin','stdio']);
     for(const [i,r]of traces.entries()){
       assert.equal(r.index,i);assert.equal(r.identity?.dedicated,true);assert.equal(r.identity?.elf,sha(bin[r.name]));assert.equal(r.identity?.compiler,sha(compiler));
       if(r.name!=='header')assert.deepEqual(r.imports,onlyWrite);
@@ -103,4 +121,7 @@ test('isolated Chromium module Worker: real ELF byte contract, explicit negative
     if(server){server.closeAllConnections();server.close()}
     rmSync(scratch,{recursive:true,force:true,maxRetries:3,retryDelay:100});
   }
-});
+}
+// Package acceptance is an executable witness, not a filterable node:test case.
+if(process.argv[2]==='--package-shell') await witness(process.argv[3],process.argv[4]);
+else test('isolated Chromium module Worker: real ELF byte contract, explicit negatives, external timeout and fresh restart',()=>witness());
