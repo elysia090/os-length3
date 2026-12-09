@@ -5,10 +5,8 @@ import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
-import {createServer} from 'node:http';
 import {fileURLToPath} from 'node:url';
-import {build} from 'esbuild';
-import {chromium} from 'playwright';
+import {withOriginalWorker} from './original-worker.mjs';
 import {grantProgram} from './grant-program.mjs';
 
 const fixtures = {
@@ -41,7 +39,7 @@ assert(audit.some(l=>l.startsWith('TLS_INIT '+name+' ') && l.includes('native '+
 if(name==='rg') assert(audit.some(l=>l.startsWith('TLS_MODULE_ACCESS rg offset 904 ')));
 
 const argv=[path,...f.args], bytes=s=>[...Buffer.from(s)];
-const desc={names:[{path,digest:f.digest}],path,argv,staticPie:true,observeTls:true,stdin:bytes(f.stdin[0]),
+const desc={input:'original',names:[{path,digest:f.digest}],path,argv,staticMain:true,observeTls:true,stdin:bytes(f.stdin[0]),
   pair:{argv,stdin:bytes(f.stdin[1])}};
 function verify(report) {
   assert.equal(report.live,2);assert.equal(report.backings,2);assert.equal(report.pids,2);
@@ -57,33 +55,10 @@ const userData={...desc,objects:[{...desc.names[0],bytes:elf}],compiler};
 const node=verify(await grantProgram(userData));
 await assert.rejects(grantProgram({...userData,pair:undefined,observeTls:false,deny:'source'}),error=>error.errno===13);
 
-const worker=(await build({entryPoints:[fileURLToPath(new URL('./granted-worker.mjs',import.meta.url))],
-  bundle:true,platform:'browser',format:'esm',write:false})).outputFiles[0].contents;
-const routes=new Map([['/',['text/html','<!doctype html><title>Original TLS binary</title>']],
-  ['/worker.mjs',['application/javascript',worker]],['/compiler',['application/wasm',compiler]],['/elf',['application/octet-stream',elf]]]);
-const server=createServer((req,res)=>{
-  const row=routes.get(req.url);row?res.writeHead(200,{'content-type':row[0]}).end(row[1]):res.writeHead(404).end();
-});
-await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let browser;
-try {
-  browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE,headless:true});
-  const page=await browser.newPage();
-  await page.goto('http://127.0.0.1:'+server.address().port);
-  const execute=options=>page.evaluate(async desc=>{
-    const get=async path=>new Uint8Array(await(await fetch(path)).arrayBuffer());
-    const [compiler,bytes]=await Promise.all([get('/compiler'),get('/elf')]);
-    return new Promise((resolve,reject)=>{
-      const worker=new Worker('/worker.mjs',{type:'module'});
-      const timer=setTimeout(()=>{worker.terminate();reject(Error('dedicated Worker timeout'));},55000);
-      const close=()=>{clearTimeout(timer);worker.terminate();};
-      worker.onmessage=({data})=>{close();resolve(data);};
-      worker.onerror=e=>{close();reject(Error(e.message));};
-      worker.postMessage({...desc,compiler,objects:[{...desc.names[0],bytes}]},[compiler.buffer,bytes.buffer]);
-    });
-  },options);
+await withOriginalWorker(compiler,{original:elf},async (execute,version)=>{
   const positive=await execute(desc);assert.ok(!positive.error,positive.error);
   const actual=verify(positive.result);
   const denied=await execute({...desc,pair:undefined,observeTls:false,deny:'source'});assert.equal(denied.errno,13);
-  console.log(JSON.stringify({objects:desc.names,compiler:sha(compiler),native:posix,audit,node,chrome:browser.version(),worker:actual,
+  console.log(JSON.stringify({objects:desc.names,compiler:sha(compiler),native:posix,audit,node,chrome:version,worker:actual,
     refusedMissingExec:{node:13,worker:denied.errno}}));
-} finally {await browser?.close();await new Promise(resolve=>server.close(resolve));}
+});

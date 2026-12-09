@@ -1,7 +1,7 @@
 // The preparation side of ordinary dynamic exec. No image is installed and
 // no interpreter or DSO is executed by this module. The static transaction
 // remains the only admitted start/exec path.
-import {DYNAMIC_FILE_LIMIT, describeStaticPie, elfObjects, type ElfLoadSpec, type ElfLoadSegment, type ElfObjectReader} from './elf-object.ts';
+import {DYNAMIC_FILE_LIMIT, describeStaticMain, elfObjects, type ElfLoadSpec, type ElfLoadSegment, type ElfObjectReader} from './elf-object.ts';
 import {executableSourceFor, unchangedExecutableSource, type ExecutableSource} from '../executable-source.ts';
 import {E, FsError, type Vfs} from '../fs.ts';
 import {mappedLibrariesFor, type MappedLibraries} from '../mapped-libraries.ts';
@@ -9,7 +9,7 @@ import {execScope, execSource, type ExecSource, type ExecSourceOwner} from './so
 import type {PreparedMappedCode} from './prepared-mapped-code.ts';
 import {STACK_BYTES, WASM_PAGE} from './stack.ts';
 
-const PAGE = 4096, FIRST = 0x40_0000, END = 2 ** 32;
+const PAGE = 4096, FIXED_FLOOR = 65536, FIRST = 0x40_0000, END = 2 ** 32;
 const up = (value: number, alignment: number): number => Math.ceil(value / alignment) * alignment;
 const down = (value: number, alignment: number): number => Math.floor(value / alignment) * alignment;
 
@@ -47,11 +47,11 @@ export interface DynamicExecOwner extends ExecSourceOwner {
   readonly kernel: ExecSourceOwner['kernel'] & {readonly vfs: Vfs};
 }
 
-function place(spec: ElfLoadSpec, source: ExecSource, grant: ExecutableSource, after: number): PlacedObject {
+function place(spec: ElfLoadSpec, source: ExecSource, grant: ExecutableSource, after: number, fixed = false): PlacedObject {
   const first = spec.loads[0], last = spec.loads.at(-1);
   if (!first || !last) throw new Error('Dynamic load spec has no segments');
   const alignment = Math.max(PAGE, ...spec.loads.map(x => x.align));
-  const low = down(first.vaddr, PAGE), bias = up(Math.max(0, after - low), alignment);
+  const low = down(first.vaddr, PAGE), bias = fixed ? 0 : up(Math.max(0, after - low), alignment);
   const start = bias + low, end = bias + up(last.vaddr + last.memSize, PAGE);
   // Leave room for the same stack and guard layout the static transaction
   // uses in a wasm32 address space. A spec is not a reservation.
@@ -95,8 +95,10 @@ function readObject(process: DynamicExecOwner, where: string, role: 'main' | 'in
 export function planStaticMappedExec(process: DynamicExecOwner, path: string, grant: ExecutableSource) {
   if (!process.noNewPrivs) throw new FsError(E.PERM);
   const scope = execScope(process);
-  const input = readObject(process, path, 'main', grant, scope, describeStaticPie, elfObjects.notProgram);
-  const main = place(input.spec, input.resolved, input.grant, FIRST);
+  const input = readObject(process, path, 'main', grant, scope, describeStaticMain, elfObjects.notProgram);
+  // Only the static profile owns the decision to install fixed ET_EXEC addresses.
+  const fixed = input.spec.fixedAddress === true;
+  const main = place(input.spec, input.resolved, input.grant, fixed ? FIXED_FLOOR : FIRST, fixed);
   input.check();
   const firstPc = main.bias + main.spec.entry;
   return {main, firstPc, check: input.check,

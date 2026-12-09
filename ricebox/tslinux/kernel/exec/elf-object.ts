@@ -1,6 +1,6 @@
-// Linux exec's bounded, read-only description of a granted dynamic ELF.
+// Linux exec's bounded, read-only description of a granted ELF object.
 // It neither selects trusted files nor applies a relocation. The guest
-// interpreter uses the original headers, dynamic table and relocation bytes.
+// program or interpreter uses the original headers, table and relocation bytes.
 export const DYNAMIC_FILE_LIMIT = 256 << 20;
 export const DYNAMIC_ROLES = Object.freeze({main: true, interpreter: true, library: true});
 export type ElfRole = keyof typeof DYNAMIC_ROLES;
@@ -9,11 +9,13 @@ export interface ElfLoadSegment {
   readonly flags: number; readonly align: number;
 }
 export interface ElfLoadSpec {
+  /** A static ET_EXEC is installed at its link addresses, never rebased. */
+  readonly fixedAddress?: true;
   readonly role: ElfRole; readonly entry: number; readonly interpreter: string | null;
   readonly loads: readonly ElfLoadSegment[]; readonly phdr: number; readonly phent: 56; readonly phnum: number;
 }
 export class ElfObjectError extends Error {
-  constructor(why: string) { super('Unsupported dynamic ELF: ' + why); this.name = 'ElfObjectError'; }
+  constructor(why: string) { super('Unsupported ELF object: ' + why); this.name = 'ElfObjectError'; }
 }
 const refuse = (why: string): never => { throw new ElfObjectError(why); };
 const within = (at: number, n: number, size: number): boolean => at >= 0 && n >= 0 && at <= size && n <= size - at;
@@ -28,7 +30,7 @@ function ordinaryView(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
   ordinary.call(buffer); // shared buffers may change during synchronous inspection
   return new Uint8Array(buffer, offsetSlot.call(bytes), sizeSlot.call(bytes));
 }
-function describe(input: Uint8Array, role: ElfRole, staticPie: boolean): ElfLoadSpec {
+function describe(input: Uint8Array, role: ElfRole, staticMain: boolean): ElfLoadSpec {
   if (!Object.hasOwn(DYNAMIC_ROLES, role)) throw new TypeError('Unknown ELF object role');
   const bytes = ordinaryView(input), size = bytes.byteLength;
   if (size < 64 || size > DYNAMIC_FILE_LIMIT) refuse('file size');
@@ -38,9 +40,10 @@ function describe(input: Uint8Array, role: ElfRole, staticPie: boolean): ElfLoad
     const n = v.getBigUint64(at, true);
     return n <= BigInt(max) ? Number(n) : refuse('offset or virtual span exceeds this address space');
   };
+  const fixedAddress = staticMain && role === 'main' && u16(16) === 2;
   if (u32(0) !== 0x464c457f || bytes[4] !== 2 || bytes[5] !== 1 || bytes[6] !== 1 ||
-      u16(16) !== 3 || u16(18) !== 62 || u32(20) !== 1 || u16(52) !== 64 || u16(54) !== 56)
-    refuse('expected a little-endian AMD64 ET_DYN');
+      (!fixedAddress && u16(16) !== 3) || u16(18) !== 62 || u32(20) !== 1 || u16(52) !== 64 || u16(54) !== 56)
+    refuse('unsupported little-endian AMD64 ELF class or role');
   const phoff = word(32), phnum = u16(56), phbytes = phnum * 56;
   if (!phnum || phnum === 0xffff || phoff < 64 || !within(phoff, phbytes, size)) refuse('program-header table');
   const loads: ElfLoadSegment[] = [];
@@ -71,35 +74,41 @@ function describe(input: Uint8Array, role: ElfRole, staticPie: boolean): ElfLoad
       phdr = r.vaddr + phoff - r.offset;
     }
   }
-  if (!loads.length || phdr === undefined || !dynamic) return refuse('missing mapped load metadata');
+  if (!loads.length || phdr === undefined) return refuse('missing mapped load metadata');
+  if (fixedAddress && (interp || dynamic)) refuse('a fixed image must be statically linked');
+  if (!fixedAddress && !dynamic) refuse('missing PT_DYNAMIC');
   if (declaredPhdr && (declaredPhdr.vaddr !== phdr || declaredPhdr.offset !== phoff || declaredPhdr.fileSize !== phbytes))
     refuse('PT_PHDR disagrees with the mapped header bytes');
   function fileBacked(row: ElfLoadSegment): boolean {
     return loads.some(r => within(row.vaddr - r.vaddr, row.fileSize, r.fileSize) && row.vaddr - r.vaddr === row.offset - r.offset);
   }
-  if (!fileBacked(dynamic) || !dynamic.fileSize || dynamic.fileSize % 16) refuse('unmapped/partial dynamic data');
   if (tls && tls.fileSize && !fileBacked(tls)) refuse('unmapped TLS initialization bytes');
-  let terminated = false, needed = false, flags1: bigint | undefined;
-  for (let off = dynamic.offset, end = off + dynamic.fileSize; off < end; off += 16) {
-    const tag = v.getBigUint64(off, true);
-    if (!tag) { terminated = true; break; }
-    if (tag === 1n) needed = true;
-    if (tag === 0x6ffffffbn) {
-      if (flags1 !== undefined) refuse('duplicate DT_FLAGS_1');
-      flags1 = v.getBigUint64(off + 8, true);
+  let external = false, flags1: bigint | undefined;
+  if (dynamic) {
+    if (!fileBacked(dynamic) || !dynamic.fileSize || dynamic.fileSize % 16) refuse('unmapped/partial dynamic data');
+    let terminated = false;
+    for (let off = dynamic.offset, end = off + dynamic.fileSize; off < end; off += 16) {
+      const tag = v.getBigUint64(off, true);
+      if (!tag) { terminated = true; break; }
+      // Each of these requires an external object; a static launch owns none.
+      if (tag === 1n || tag === 0x7ffffffdn || tag === 0x7fffffffn) external = true;
+      if (tag === 0x6ffffffbn) {
+        if (flags1 !== undefined) refuse('duplicate DT_FLAGS_1');
+        flags1 = v.getBigUint64(off + 8, true);
+      }
     }
+    if (!terminated) refuse('unterminated PT_DYNAMIC');
   }
-  if (!terminated) refuse('unterminated PT_DYNAMIC');
   const pie = !!((flags1 ?? 0n) & 0x08000000n);
   if (role !== 'main' && pie) refuse('main executable used as a loader or library');
   const entry = role === 'library' ? 0 : word(24);
   if (role !== 'library' && !loads.some(r => r.flags === 5 && within(entry - r.vaddr, 1, r.fileSize)))
     refuse('entry outside file-backed RX');
   let interpreter: string | null = null;
-  if (staticPie) {
+  if (staticMain) {
     // Self-relocation is guest code. An interpreter or a needed DSO must not
     // enter a profile which has neither an interpreter nor library grants.
-    if (role !== 'main' || interp || needed || !pie) refuse('not a self-contained static PIE');
+    if (role !== 'main' || interp || external || (!fixedAddress && !pie)) refuse('not a self-contained main executable');
   } else if (role === 'main') {
     if (!interp || interp.fileSize < 2 || interp.fileSize > PAGE || !fileBacked(interp)) return refuse('interpreter path');
     const path = bytes.subarray(interp.offset, interp.offset + interp.fileSize);
@@ -109,10 +118,10 @@ function describe(input: Uint8Array, role: ElfRole, staticPie: boolean): ElfLoad
   } else if (role === 'interpreter' && interp) refuse('recursive interpreter request');
   // A DSO may itself have an optional PT_INTERP (e.g. glibc); a library
   // admission does not resolve it and cannot select a process entry point.
-  return Object.freeze({role, entry, interpreter, phdr, phent:56 as const, phnum, loads:Object.freeze(loads)});
+  return Object.freeze({...(fixedAddress ? {fixedAddress:true as const} : {}), role, entry, interpreter, phdr, phent:56 as const, phnum, loads:Object.freeze(loads)});
 }
 export const describeDynamic = (input: Uint8Array, role: ElfRole): ElfLoadSpec => describe(input, role, false);
-export const describeStaticPie = (input: Uint8Array): ElfLoadSpec => describe(input, 'main', true);
+export const describeStaticMain = (input: Uint8Array): ElfLoadSpec => describe(input, 'main', true);
 
 export interface ElfObjectReader {
   describeDynamic(elf: Uint8Array, role: ElfRole): ElfLoadSpec;

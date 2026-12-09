@@ -34,6 +34,10 @@ package-check: package
 check-files-package: $(WASM_TARGET)
 	SODS_WASM="$$(cd "$(BUILD)" && pwd -P)/sods.wasm" $(NODE) ../tslinux/test/packaged-files.mjs "$(BUSYBOX_ELF)"
 
+.PHONY: check-process-image
+check-process-image: $(WASM_TARGET)
+	SODS_WASM="$<" $(NODE) ../tslinux/test/process-image.mjs "$(JQ_ELF)"
+
 .PHONY: check-original-tls check-mapped-fp
 check-original-tls: $(WASM_TARGET)
 	SODS_WASM="$<" $(NODE) ../tslinux/test/original-tls.mjs jq "$(JQ_ELF)"

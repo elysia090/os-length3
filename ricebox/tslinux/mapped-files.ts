@@ -1,4 +1,4 @@
-// A source-linked, single-task static PIE. Linux owns the stack, original
+// A source-linked, single-task static main. Linux owns the stack, original
 // ELF bytes, VFS, FD table, TLS-related syscalls and mappings. The guest
 // performs its own relocations and initializes its actual PT_TLS block.
 import type {MappedCpu, MappedSyscall} from '../sods/userspace.mjs';
@@ -106,8 +106,9 @@ export async function runStaticMappedFiles(cpu: MappedCpu, input: StaticMappedFi
     const plan=planStaticMappedExec(owner,path,input.source), identity=execIdentity(owner,plan.main.source);
     const verify=() => {plan.check();identity.check(false);};
     const stack=mappedStack({imageEnd:plan.main.end,...plan.aux},argv,env,path,identity.cred);
+    if (stack.mapBase >= MAPPED_VM_LIMIT) throw new FsError(E.NOMEM);
     const staged=MappedVm.stage({vfs:input.vfs,base:stack.mapBase,pages:stack.mapBase/WASM_PAGE,
-      entryKind:'static-pie',reader:elfObjects},[
+      entryKind:'static-main',reader:elfObjects},[
       ...loadRegions(plan.main,verify),
       {kind:'stack',start:stack.stackLow,end:stack.stackTop,prot:3,writes:stack.writes},
     ],verify);

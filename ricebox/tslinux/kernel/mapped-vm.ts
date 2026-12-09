@@ -100,7 +100,7 @@ interface MappedMemory extends WebAssembly.Memory {
 }
 interface MemorySpec {
   vfs: Vfs; base: number; pages: number; libraries?: MappedLibraries; reader: Reader; prepared?: PreparedMappedLookup;
-  entryKind?: 'interpreter' | 'static-pie';
+  entryKind?: 'interpreter' | 'static-main';
 }
 
 /** Initial PT_LOAD and stack rows stay distinct from the mmap arena. Writes
@@ -186,7 +186,7 @@ export class MappedVm {
   #base: number;
   #break: number;
   #reader: Reader;
-  #entryKind: 'interpreter' | 'static-pie';
+  #entryKind: 'interpreter' | 'static-main';
   readonly memory: WebAssembly.Memory;
   #accessPages = new WebAssembly.Memory({initial: 1, maximum: 1});
   #pageRights = new Uint8Array(this.#accessPages.buffer);
@@ -216,7 +216,7 @@ export class MappedVm {
     const libraryView = libraries === undefined ? undefined : mappedLibrariesFor(libraries, vfs);
     libraryView?.check();
     const memory = new WebAssembly.Memory({initial: pages, maximum: LIMIT / WASM_PAGE});
-    if (entryKind !== 'interpreter' && (entryKind !== 'static-pie' || libraries || prepared))
+    if (entryKind !== 'interpreter' && (entryKind !== 'static-main' || libraries || prepared))
       throw new TypeError('invalid initial executable grant set');
     const vm = new MappedVm(vfs, memory, base, libraryView, reader, entryKind, prepared);
     if (initial) {
@@ -301,7 +301,7 @@ export class MappedVm {
   }
 
   private constructor(vfs: Vfs, memory: WebAssembly.Memory, base: number, libraries: MappedLibraryView | undefined,
-      reader: Reader, entryKind: 'interpreter' | 'static-pie', prepared?: PreparedMappedLookup) {
+      reader: Reader, entryKind: 'interpreter' | 'static-main', prepared?: PreparedMappedLookup) {
     this.#entryKind = entryKind;
     this.#vfs = vfs;
     this.#base = this.#break = base;
