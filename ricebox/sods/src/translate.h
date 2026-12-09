@@ -22,6 +22,8 @@ enum { GUEST_PRINCIPAL = 65534 };
 #define STACK_VA UINT64_C(0x00007fffffc00000)
 /* Linux x86-64 four-level user space reserves the last lower-half page. */
 #define TASK_END ((UINT64_C(1) << 47) - 4096)
+enum { ANON_WORDS=64, ANON_INDEX_BYTES=8*(1+ANON_WORDS) };
+_Static_assert(MAX_ARENA == 4096*64*ANON_WORDS, "each anonymous page has one hole bit");
 enum { IO_WRITE, ADDRESS, STRING_INPUT, PROCESS_RUN, FIRST_BLOCK };
 enum { INPUT_LENGTHS = 17, INPUT_ENTRIES, INPUT_BYTES, LAUNCHED, FS_BASE, GLOBAL_COUNT };
 enum { NEEDS_RETURN = 1, NEEDS_REPEAT = 2, NEEDS_SYSCALL = 4, NEEDS_DYNAMIC_ENTRY = 8, NEEDS_WIDE_DIV = 16, NEEDS_REPEAT_MOVE = 32, EXTERNAL_SYSCALLS = 64 };

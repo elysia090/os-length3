@@ -201,11 +201,13 @@ static inline void wasm_memory_copy(Writer *w) {
     byte(w, 0xfc); uleb(w, 10); byte(w, 0); byte(w, 0);
 }
 enum { HEAP_BREAK, HEAP_MAPPED, HEAP_HIGH, GUARD_LO, GUARD_HI, ANON_MAPPED,
-       HEAP_PHYS, HEAP_CAP, ANON_PHYS, ANON_CAP, HEAP_GLOBALS };
+       HEAP_PHYS, HEAP_CAP, ANON_PHYS, ANON_CAP, ANON_HIGH, HEAP_GLOBALS };
 /* Service scratch shared by brk/mmap and the arena reservation emitter.
    NEXT/OLD are mapped byte counts, PLACE receives memory.grow's old page count. */
 enum { ARENA_NEXT, ARENA_OLD, ARENA_TEMP, MAP_END, ARENA_PLACE };
 void wasm_reserve_arena(Writer *, unsigned phys, unsigned high, unsigned refusal_break);
+void wasm_expose_pages(Writer *, unsigned high, unsigned physical);
+void wasm_munmap(Writer *, const Elf *, unsigned);
 void wasm_brk(Writer *, const Elf *, unsigned heap);
 void wasm_mmap(Writer *, const Elf *, unsigned heap);
 void wasm_condition(Writer *, unsigned cc);
@@ -223,12 +225,14 @@ int wasm_pop_destination(Writer *, const Elf *, const Insn *, uint64_t next_pc);
 void wasm_xmm(Writer *, const Elf *, const Insn *, uint64_t next_pc, unsigned xmm_mask);
 /* A region may be bounded by instance globals. Its backing origin never
    changes when a guard divides the same linear memory into two spans. */
-typedef struct { uint64_t constant; unsigned global; } Bound;
+typedef struct { uint64_t constant; unsigned global,local; } Bound;
 typedef struct { Bound lo, hi; uint64_t origin; uint32_t physical, physical_global, flags; } Region;
 static inline void region_bound(Writer *w, Bound b) {
-    if (b.global) op_index(w, GET, b.global); else i64(w, b.constant);
+    if (b.global) op_index(w, GET, b.global); else if(b.local) op_index(w,LOCAL_GET,b.local); else i64(w, b.constant);
 }
 typedef void (*RegionEmitter)(Writer *, Region);
+void wasm_anon_locals(Writer *,unsigned nparams);
+void wasm_anon_runs(Writer *,const Elf *,RegionEmitter,Region);
 void wasm_region_contains(Writer *, Region);
 void wasm_region_offset(Writer *, Region);
 void wasm_visit_regions(Writer *, const Elf *, RegionEmitter, unsigned heap);

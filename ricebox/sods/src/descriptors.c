@@ -125,7 +125,8 @@ void wasm_close(Writer *w,const Elf *e) {
 void wasm_pipe_ioctl(Writer *w,const Elf *e) {
     lookup(w,e); /* An absent descriptor is EBADF, before considering command or pointer. */
     arg32(w,6); i32(w,0x5413); byte(w,EQ); /* TIOCGWINSZ */
-    /* This terminal query does not read or write the guest pointer on a non-tty. */
+    arg32(w,6); i32(w,0x540f); byte(w,EQ); byte(w,0x72); /* TIOCGPGRP */
+    /* Neither terminal query reads or writes the guest pointer on a non-tty. */
     begin_if(w); wasm_syscall_result(w,-25); byte(w,END);
     byte(w,0); /* Other commands may be meaningful even for a pipe. */
 }

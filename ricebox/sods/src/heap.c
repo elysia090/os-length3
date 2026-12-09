@@ -8,7 +8,7 @@ enum { RAX=0, RDI=7 };
 static void extent(Writer *w, unsigned address, uint64_t base) {
     op_index(w, GET, address); i64(w, base); byte(w, I64_SUB); byte(w, I32_WRAP);
 }
-static void expose_pages(Writer *w, unsigned high, uint32_t physical) {
+void wasm_expose_pages(Writer *w, unsigned high, uint32_t physical) {
     /* Reused interval = [ARENA_OLD, min(ARENA_NEXT, high)); untouched pages are zero. */
     op_index(w, LOCAL_GET, ARENA_NEXT); op_index(w, GET, high);
     op_index(w, LOCAL_GET, ARENA_NEXT); op_index(w, GET, high); byte(w, LT32); byte(w, 0x1b);
@@ -45,7 +45,7 @@ void wasm_brk(Writer *w, const Elf *e, unsigned logical) {
     op_index(w, LOCAL_GET, ARENA_NEXT); op_index(w, LOCAL_GET, ARENA_OLD); byte(w, GT32);
     begin_if(w);
     wasm_reserve_arena(w, physical, high, logical);
-    expose_pages(w, high, physical);
+    wasm_expose_pages(w, high, physical);
     byte(w, 0x05); /* A shrink unmaps any intersecting suffix of the guard. */
     op_index(w, LOCAL_GET, ARENA_NEXT); byte(w, I64_FROM_BOOL); i64(w, base); byte(w, I64_ADD);
     op_index(w, LOCAL_SET, MAP_END);

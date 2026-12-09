@@ -102,12 +102,12 @@ static void arch_prctl(Writer *w) {
 /* One bounds-checked Wasm table dispatch per syscall, no repeated scan of
    the service list in guest execution. Holes and numbers beyond the table
    both select an explicit unsupported trap. The two aliases share bodies. */
-enum Service { READ, SEEK, WRITE, EXIT, ARCH, ID, PARENT, SET_TID, PRCTL, BREAK, MMAP, SIGMASK, SIGACTION, UTS, CWD, FCNTL, DUP2, CLOSE, PIPE_IOCTL, VECTOR_WRITE, PATH_OP, PRINCIPAL, RESIDS, REALTIME, UNSUPPORTED };
+enum Service { READ, SEEK, WRITE, EXIT, ARCH, ID, GROUP_FOR_PID, PARENT, SET_TID, PRCTL, BREAK, MMAP, UNMAP, SIGMASK, SIGACTION, UTS, CWD, FCNTL, DUP2, CLOSE, PIPE_IOCTL, VECTOR_WRITE, PATH_OP, PRINCIPAL, RESIDS, REALTIME, LIMIT, UNSUPPORTED };
 /* Zero is a hole, so no sort or parallel numbering invariant is required. */
 static const uint8_t service_for_nr[] = {
-    [0]=READ+1, [8]=SEEK+1, [1]=WRITE+1, [2]=PATH_OP+1, [4]=PATH_OP+1, [3]=CLOSE+1, [9]=MMAP+1,
+    [0]=READ+1, [8]=SEEK+1, [1]=WRITE+1, [2]=PATH_OP+1, [4]=PATH_OP+1, [3]=CLOSE+1, [9]=MMAP+1, [11]=UNMAP+1,
     [12]=BREAK+1, [13]=SIGACTION+1, [14]=SIGMASK+1, [16]=PIPE_IOCTL+1,
-    [20]=VECTOR_WRITE+1, [33]=DUP2+1, [39]=ID+1, [60]=EXIT+1, [63]=UTS+1,
+    [20]=VECTOR_WRITE+1, [33]=DUP2+1, [302]=LIMIT+1, [39]=ID+1, [111]=ID+1, [121]=GROUP_FOR_PID+1, [124]=GROUP_FOR_PID+1, [60]=EXIT+1, [63]=UTS+1,
     [72]=FCNTL+1, [79]=CWD+1, [102]=PRINCIPAL+1, [104]=PRINCIPAL+1,
     [107]=PRINCIPAL+1, [108]=PRINCIPAL+1, [110]=PARENT+1, [118]=RESIDS+1,
     [120]=RESIDS+1, [157]=PRCTL+1, [158]=ARCH+1, [186]=ID+1,
@@ -146,6 +146,24 @@ static void realtime(Writer *w, const Elf *e, unsigned type, unsigned table) {
     wasm_user_buffer(w, RSI, off, 16, 1); /* One normal store-span or an ordered prefix at a seam. */
     wasm_syscall_result(w, 0);
 }
+/* Read the finite limits actually installed by this one-task, 64-fd profile.
+   Resource setters and unrelated limits are not approximated. The private
+   16-byte copyout scratch is never retained past the synchronous service. */
+static void resource_limits(Writer *w,const Elf *e) {
+    op_index(w,GET,RDX); byte(w,I64_EQZ); byte(w,EQZ32);
+    begin_if(w);byte(w,0);byte(w,END);
+    op_index(w,GET,RDI);byte(w,I32_WRAP);i32(w,1);byte(w,0x4b);
+    begin_if(w);wasm_syscall_result(w,-3);byte(w,END);
+    op_index(w,GET,RSI);byte(w,I32_WRAP);i32(w,16);byte(w,0x4f);
+    begin_if(w);wasm_syscall_result(w,-22);byte(w,END);
+    low32_is(w,RSI,6);byte(w,0x04);byte(w,W_I64);i64(w,1); /* RLIMIT_NPROC */
+    byte(w,0x05);low32_is(w,RSI,7);byte(w,EQZ32);begin_if(w);byte(w,0);byte(w,END);
+    i64(w,FD_COUNT);byte(w,END);op_index(w,LOCAL_SET,3); /* RLIMIT_NOFILE */
+    op_index(w,GET,10);byte(w,I64_EQZ);begin_if(w);wasm_syscall_result(w,0);byte(w,END);
+    uint32_t area=timespec_offset(e);
+    for(unsigned i=0;i<2;++i){i32(w,area+i*8);op_index(w,LOCAL_GET,3);wasm_scalar_mem(w,3,1);}
+    wasm_user_buffer(w,10,area,16,1);wasm_syscall_result(w,0);
+}
 typedef struct {
     const Elf *elf;
     unsigned clear_tid, heap, signal_mask, clock_type, clock_table;
@@ -166,6 +184,12 @@ static void emit_service(Writer *w, enum Service kind, Services s) {
         break;
     case ARCH: arch_prctl(w); break;
     case ID: wasm_syscall_result(w, SOLE_TASK_ID); break;
+    case GROUP_FOR_PID:
+        /* Isolated, noninteractive session: the sole task is its own leader.
+           Linux narrows the selector to pid_t. Zero means the caller. */
+        op_index(w,GET,RDI);byte(w,I32_WRAP);i32(w,SOLE_TASK_ID);byte(w,0x4d);
+        byte(w,0x04);byte(w,W_I64);i64(w,SOLE_TASK_ID);byte(w,0x05);i64(w,(uint64_t)-3);
+        byte(w,END);op_index(w,SET,RAX);resume(w);break;
     case PARENT: wasm_syscall_result(w, 0); break;
     case SET_TID:
         op_index(w, GET, RDI); op_index(w, SET, s.clear_tid);
@@ -175,6 +199,7 @@ static void emit_service(Writer *w, enum Service kind, Services s) {
         begin_if(w); return_word(w, s.clear_tid); byte(w, END);
         byte(w, 0); break;
     case BREAK: wasm_brk(w, s.elf, s.heap); resume(w); break;
+    case UNMAP: wasm_munmap(w,s.elf,s.heap); break;
     case MMAP: wasm_mmap(w, s.elf, s.heap); resume(w); break;
     case SIGMASK: wasm_sigmask(w, s.signal_mask); break;
     case SIGACTION: wasm_sigaction(w, s.elf); break;
@@ -191,6 +216,7 @@ static void emit_service(Writer *w, enum Service kind, Services s) {
     case PATH_OP: wasm_path_service(w, s.elf); break;
     case PRINCIPAL: wasm_syscall_result(w, GUEST_PRINCIPAL); break;
     case RESIDS: wasm_user_resids(w); break;
+    case LIMIT: resource_limits(w,s.elf);break;
     case REALTIME: realtime(w, s.elf, s.clock_type, s.clock_table); break;
     case UNSUPPORTED: byte(w, 0); break;
     }

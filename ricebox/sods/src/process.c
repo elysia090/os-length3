@@ -85,7 +85,7 @@ static void region_tree(Writer *w, const Elf *e, unsigned first, unsigned end,
         if (first==anon_slot) {
             Region r=fixed_region(anon_base(e),0,0,6);
             r.hi.global=heap+ANON_MAPPED; r.physical_global=heap+ANON_PHYS;
-            leaf(w,r); return;
+            wasm_anon_runs(w,e,leaf,r); return;
         }
         unsigned i=first-(first>anon_slot);
         if (i==e->count) { heap_regions(w,e,leaf,heap); return; }
@@ -104,7 +104,7 @@ void wasm_visit_regions(Writer *w, const Elf *e, RegionEmitter leaf, unsigned he
 }
 void wasm_offset_body(Writer *w, const Elf *e, unsigned heap) {
     uint32_t body = begin(w);
-    uleb(w, 0);
+    if (heap) wasm_anon_locals(w,3); else uleb(w,0);
     wasm_visit_regions(w, e, range, heap);
     i32(w, UINT32_MAX);
     byte(w, END);

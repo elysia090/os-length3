@@ -74,7 +74,7 @@ static void permitted_range(Writer *w, Region r) {
 }
 void wasm_span_body(Writer *w, const Elf *e, unsigned heap) {
     uint32_t body = begin(w);
-    uleb(w, 0);
+    if (heap) wasm_anon_locals(w,4); else uleb(w,0);
     wasm_visit_regions(w, e, permitted_range, heap);
     i64(w, 0);
     byte(w, END);

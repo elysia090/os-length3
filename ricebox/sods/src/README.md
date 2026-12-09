@@ -172,7 +172,11 @@ in-heap PROT_NONE guard can coalesce with its neighbor; a disjoint second guard
 or replacement outside the heap is refused. Shrink clips the guard. A null
 hint with PROT_READ|PROT_WRITE appends fresh 4 KiB pages in a disjoint, private
 16 MiB window. Zero length is EINVAL; no space or backing is ENOMEM. Other
-hints/protections, files, shared mappings, munmap and mprotect are not provided.
+hints/protections, file-backed/shared mappings, and mprotect are not provided.
+Anonymous munmap is bounded to this immutable-ownership arena: aligned
+intervals can revoke interior pages; a released suffix becomes reusable.
+Revealed pages are zeroed before use. Two levels of hole bits bound the next
+present-span search for normal access, REP and I/O without scanning prior mappings.
 The two RW arenas are never executable. Each lookup visits the fixed ELF/arena
 tree, not a list of prior allocations.
 
@@ -250,7 +254,7 @@ and cold linkage as other XMM operations. Their memory forms are not admitted.
   one free-bitmap selection, without a slot scan. Replacing a slot does not
   change its saved aliases. No stdin transport, exec, `F_SETFL`,
   or other fcntl operations are simulated. These streams are not terminals:
-  `ioctl(TIOCGWINSZ)` returns `-ENOTTY` on an open descriptor without touching
+  `ioctl(TIOCGWINSZ)` and `ioctl(TIOCGPGRP)` return `-ENOTTY` on an open descriptor without touching
   its output pointer; closed descriptors return `-EBADF`. Other controls are
   unsupported, not a blanket `-ENOTTY`.
 - The guest session **has no controlling terminal**. This is independent of
@@ -292,6 +296,10 @@ and cold linkage as other XMM operations. Their memory forms are not admitted.
   the pointed-to word and wakes a futex only with another user of the same
   address space. Here exit discards the registration, not its pointee.
   Shared address spaces, thread creation and futex services are unsupported.
+- The one private task is its own group and session leader (ID 1). It can query
+  its group/session and finite process/descriptor limits (1 and 64). No guest
+  task or limit is borrowed from the host. Spawning, arbitrary resource limits,
+  changes to limits, a controlling terminal, and job control are not implemented.
 - Each kernel-less guest initially owns its own root as its working directory.
   No path mutation or host directory is mounted in this profile. Raw Linux
   [`getcwd`](https://github.com/torvalds/linux/blob/v6.12/fs/d_path.c) returns

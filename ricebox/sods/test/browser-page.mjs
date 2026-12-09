@@ -1,5 +1,5 @@
 // Owner of Workers, never the guest execution thread.
-async function launch({name,argv,timeoutMs=5000},index){
+async function launch({name,argv,rows,timeoutMs=5000},index){
   const worker=new Worker('/test/browser-worker.mjs',{type:'module',name:'sods-independent-'+index});
   return await new Promise(resolve=>{
     const state={name,index,writes:[]};
@@ -29,7 +29,7 @@ async function launch({name,argv,timeoutMs=5000},index){
       }
       finish(r);
     };
-    worker.postMessage({name,argv});
+    worker.postMessage({name,argv,rows});
   });
 }
 if(typeof document!=='undefined'){

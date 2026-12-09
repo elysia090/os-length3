@@ -30,7 +30,7 @@ const spin='lea tick(%rip),%rsi\n mov $1,%edx\n mov $2,%edi\n mov $1,%eax\n sysc
 const expected=[[1,[79,0,75]],[2,[69,255]],[1,[10]]];
 const onlyWrite=[{module:'io',name:'write',kind:'function'}];
 const armMs=180;
-async function witness(file,nonce) {
+async function witness(file,nonce,manifest) {
   assert.equal(process.platform,'linux');assert.equal(process.arch,'x64');
   const browser=process.env.CHROMIUM||'chromium';
   const built=readFileSync(process.env.SODS_WASM);
@@ -56,9 +56,9 @@ async function witness(file,nonce) {
   }
   let child,server,deadline;let stderr='';
   try{
-    const pkg=file ? await packageShell(compiler,file,nonce) : null;
+    const pkg=file ? await packageShell(compiler,file,nonce,manifest) : null;
     let bin,native,nativeRead,nodeStatus;const writes=[];
-    if(pkg)bin={busybox:pkg.elf};
+    if(pkg)bin={[pkg.name]:pkg.elf};
     else {
       bin={stdio:assemble('stdio',requireRandom+checkedCall+stdio+late),illegal:assemble('illegal','ud2\n mov $78,%edi\n '+halt+'\n ud2'),noread:assemble('noread','xor %eax,%eax\n xor %edi,%edi\n xor %esi,%esi\n xor %edx,%edx\n syscall\n mov $73,%edi\n '+halt+'\n ud2'),spin:assemble('spin',spin)};
       bin.header=bin.stdio.subarray(0,63);
@@ -72,7 +72,7 @@ async function witness(file,nonce) {
       for(const k of ['illegal','noread'])await assert.rejects(run(translate(bin[k]).bytes,()=>assert.fail('unexpected output')),WebAssembly.RuntimeError);
       assert.throws(()=>translate(bin.header),RangeError);
     }
-    const cases=pkg ? [{name:'busybox',argv:pkg.argv,timeoutMs:12000}]
+    const cases=pkg ? [{name:pkg.name,argv:pkg.argv,rows:pkg.rows,timeoutMs:12000}]
       : ['stdio','illegal','noread','header','spin','stdio'].map(name=>({name}));
     const assets=new Map([
       ['/',['text/html',"<!doctype html><meta charset=utf-8><script type=module src='/test/browser-page.mjs'></script>"]],
@@ -111,7 +111,7 @@ async function witness(file,nonce) {
     assert.match(userAgent,/Chrom(?:e|ium)\//);
     if(pkg){
       assert.equal(armed,0);assert.equal(traces.length,1);const [r]=traces;
-      assert.equal(r.name,'busybox');assert.equal(r.identity?.dedicated,true);
+      assert.equal(r.name,pkg.name);assert.equal(r.identity?.grants,pkg.receipt.grants);assert.equal(r.identity?.dedicated,true);
       assert.equal(r.identity.elf,sha(pkg.elf));assert.equal(r.identity.compiler,sha(compiler));
       assert.deepEqual(r.imports,onlyWrite);assert.equal(r.kind,'exit');assert.equal(r.status,37);
       checkEvents(r.writes,pkg.expected);
@@ -134,5 +134,5 @@ async function witness(file,nonce) {
   }
 }
 // Package acceptance is an executable witness, not a filterable node:test case.
-if(process.argv[2]==='--package-shell') await witness(process.argv[3],process.argv[4]);
+if(process.argv[2]==='--package-shell') await witness(process.argv[3],process.argv[4],process.argv[5]);
 else test('isolated Chromium module Worker: real ELF byte contract, explicit negatives, external timeout and fresh restart',()=>witness());

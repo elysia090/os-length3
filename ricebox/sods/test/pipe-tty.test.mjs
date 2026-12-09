@@ -12,7 +12,7 @@ test("TIOCGWINSZ sees the stream after fd lookup; neither a bad pointer nor clos
     body.push(`movabs $${fd},%rdi; movabs $${cmd},%rsi; ${ptr}; movabs $0x100000010,%rax; syscall; mov %rax,log+${log}(%rip)`);
     log+=8;want.push(BigInt(code));
   };
-  for(const [fd,p] of [[0,"xor %edx,%edx"],[1,"lea area+1(%rip),%rdx"],[2,"movabs $0x1000000000000000,%rdx"]])check(fd,0x5413,p,-25);
+  for(const cmd of [0x5413,0x540f]) for(const [fd,p] of [[0,"xor %edx,%edx"],[1,"lea area+1(%rip),%rdx"],[2,"movabs $0x1000000000000000,%rdx"]])check(fd,cmd,p,-25);
   check("0x100000001","0x100005413","lea area(%rip),%rdx",-25);check(19,0x5413,"xor %edx,%edx",-9);
   body.push("mov $2,%edi; mov $25,%esi; mov $33,%eax; syscall");check(25,0x5413,"lea area(%rip),%rdx",-25);
   body.push("mov $25,%edi; mov $3,%eax; syscall");check(25,0x5413,"lea area(%rip),%rdx",-9);

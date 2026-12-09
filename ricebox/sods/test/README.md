@@ -7,7 +7,7 @@ From the repository root, run it offline with Python 3 and zstd:
 
 ```sh
 python3 ricebox/sods/test/package-profile.py /path/to/Ricebox/payload/guest --native
-# One original BusyBox, fresh argv/empty env, native + Node Wasm:
+# Original BusyBox and Bash, fresh argv/empty env, native + Node Wasm:
 python3 ricebox/sods/test/package-profile.py /path/to/Ricebox/payload/guest --sods-wasm ./target/sods/sods.wasm
 # Add --chromium /path/to/chromium to include one isolated dedicated Worker.
 # Add --expanded-root /path/to/that/same/unpacked/root for the independent census.
@@ -20,9 +20,8 @@ and an exit receipt from every requested engine. The optional browser launch is
 not a filterable Node test. As a negative control, set
 `NODE_OPTIONS=--test-name-pattern=unrelated` and pass `--chromium /nonexistent`;
 the command must fail even under that filter.
-It neither fetches a package nor substitutes a fixture. Running Bash natively
-is a separate check: this BusyBox witness proves neither Bash on Wasm nor a
-booted Linux kernel. The default synthetic suite does not require the package.
+It neither fetches a package nor substitutes a fixture. The two original
+shells are user-mode witnesses, not a booted Linux kernel. The default synthetic suite does not require the package.
 
 The executable-marked regular files in this release comprise 284 AMD64 ELF
 files, 68 scripts, and 10 other files; aliases are not counted twice. All
@@ -59,3 +58,21 @@ Native BusyBox `true` also uses TLS setup (`arch_prctl`), `set_tid_address`
 and `exit_group`. That observed command path is not a complete syscall list.
 
 For the pinned standalone filesystem witness, run `python3 ricebox/sods/test/package-profile.py GUEST --namespace-wasm PATH/TO/sods.wasm`. It verifies the original passwd member, native stat/read, fresh process isolation and definite versus unadmitted absence.
+
+
+## Original shell receipt
+
+From the repo root, run `python3 ricebox/sods/test/package-profile.py GUEST
+--sods-wasm PATH/TO/sods.wasm --chromium /path/to/chromium` (one command).
+`GUEST` is the original Ricebox 0.0.1 payload/guest directory: the index, packs,
+two executable digests and granted passwd bytes are checked before launch.
+Select just one with `--shell busybox` or `--shell bash`. A Linux/x86-64 test
+host with Python 3.12 or newer, Node, Chromium and permission to create temporary user,
+mount and PID namespaces is required for the three-way witness. The real
+native executable runs in the staged root; the Wasm side receives only the
+listed guest grants. This is an optional test, not a deployment requirement.
+Success requires the precise native, Node and Worker receipt: ordinary output,
+redirected error, ordinary output after restoring fd 1, and actual exit 37.
+It is a standalone user-mode witness, not full-system Linux or dynamic linking.
+
+The native comparator checks stdout/stderr bytes separately. Node and the Worker additionally verify the inter-channel callback order (1, 2, 1). To check timeout cleanup of the native test harness, run `python3 ricebox/sods/test/package-native-retirement.py` on the same Linux test host.

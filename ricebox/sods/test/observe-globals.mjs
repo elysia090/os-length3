@@ -45,7 +45,7 @@ export function limitedMemory(bytes, extraPages=1) {
 }
 
 // Test-only meter for a fixture that reserves R13. Identify one original
-// zero-local Wasm function by its complete signature. Only its entry is
+// Wasm function by its complete signature. Only its entry is
 // instrumented; guest instructions and the production API receive no counter.
 export function meterFunction(bin,argsWanted,resultsWanted) {
   const b=Buffer.from(bin), leb=n=>{const a=[];do{const k=n&127;n>>>=7;a.push(k|(n?128:0));}while(n);return a;};
@@ -62,9 +62,13 @@ export function meterFunction(bin,argsWanted,resultsWanted) {
       for(let i=0;i<n;i++){
         const k=u(),code=b.subarray(p,p+k);p+=k;
         if(i!==fn){bodies.push(Buffer.from(leb(k)),code);continue;}
-        assert.equal(code[0],0); // zero local declaration groups
+        // Keep every declared local; count at real function entry, before
+        // the first opcode, for helpers with or without process-local scratch.
+        const end=p; p-=k;const groups=u();
+        for(let j=0;j<groups;j++){assert.ok(u()>0);assert.ok([0x7e,0x7f].includes(b[p++]));}
+        const prefix=k-(end-p);assert.ok(prefix<k);p=end;
         const inc=Buffer.from([0x23,13,0x42,1,0x7c,0x24,13]); // R13 += 1, before any permission decision
-        bodies.push(Buffer.from(leb(k+inc.length)),code.subarray(0,1),inc,code.subarray(1));
+        bodies.push(Buffer.from(leb(k+inc.length)),code.subarray(0,prefix),inc,code.subarray(prefix));
       }
       const payload=Buffer.concat(bodies);return Buffer.concat([b.subarray(0,at),Buffer.from([10,...leb(payload.length)]),payload,b.subarray(next)]);
     }

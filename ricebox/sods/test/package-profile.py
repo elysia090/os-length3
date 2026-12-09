@@ -98,19 +98,20 @@ def native(files):
     require(platform.system() == "Linux" and platform.machine() == "x86_64",
             "the independent oracle needs native Linux/x86-64")
     nonce = secrets.token_hex(12)
-    out, err = (nonce + "\n").encode(), ("err:" + nonce + "\n").encode()
-    script = """printf '%s\\n' "$1"; printf 'err:%s\\n' "$1" >&2; exit 37"""
+    out, err = (nonce+"\npost:"+nonce+"\n").encode(), ("err:" + nonce + "\n").encode()
+    script = """printf '%s\\n' "$1"; printf 'err:%s\\n' "$1" >&2; printf 'post:%s\\n' "$1"; exit 37"""
     cases = [("busybox", ["true"], b"", b"", 0),
              ("busybox", ["sh", "-c", script, "sods", nonce], out, err, 37),
              ("bash", ["--noprofile", "--norc", "-c", script, "sods", nonce], out, err, 37)]
     with tempfile.TemporaryDirectory() as d:
-        for name, data in files.items():
+        for name in RECEIPTS:
+            data = files[name]
             path = Path(d) / name
             path.write_bytes(data)
             path.chmod(0o700)
         for name, args, stdout, stderr, status in cases:
             result = subprocess.run([str(Path(d)/name), *args], cwd=d, env={}, capture_output=True,
-                                    stdin=subprocess.DEVNULL, timeout=3)
+                                    start_new_session=True, stdin=subprocess.DEVNULL, timeout=3)
             require((result.stdout, result.stderr, result.returncode) == (stdout, stderr, status),
                     f"{name} {args[:2]}: native output or exit mismatch")
             print(f"Linux: {name} {args[:2]}: stdout={len(stdout)}, stderr={len(stderr)}, exit={status}")
@@ -143,31 +144,44 @@ def namespace_witness(index, files, compiler):
     print(out.stdout.strip())
 
 
-def sods_shell(busybox, wasm, chromium):
-    """One optional native + Node (+ dedicated Chromium Worker) replay."""
+def sods_shell(name, index, files, wasm, chromium):
+    """One actual original, one fresh nonce, and one native/portable receipt."""
     scripts = Path(__file__).resolve().parent
     wasm = wasm.resolve(strict=True)
+    grants = shell_grants(index, files) if name == "bash" else []
     with tempfile.TemporaryDirectory() as directory:
-        binary = Path(directory) / "busybox"
-        binary.write_bytes(busybox)
-        binary.chmod(0o700)
-        env = {**os.environ, "SODS_WASM": str(wasm)}
+        base = Path(directory); root = base / "guest"
+        for d in ("dev", "usr", "usr/bin"):
+            (root / d).mkdir(parents=True, exist_ok=True)
+        (root / "dev/tty").touch()
+        for row in grants:
+            out = root / row["path"].lstrip("/")
+            if "bytes" in row:
+                out.write_bytes(bytes(row["bytes"])); out.chmod(row["mode"])
+            elif "size" not in row:
+                out.mkdir(exist_ok=True); out.chmod(row["mode"])
+        binary = root / "usr/bin" / name
+        binary.write_bytes(files[name]); binary.chmod(0o755)
+        manifest = base / "grants.json"
+        encoded = json.dumps(grants, separators=(",", ":")).encode()
+        manifest.write_bytes(encoded)
         nonce = secrets.token_hex(12)
+        env = {**os.environ, "SODS_WASM": str(wasm)}
         if chromium:
             env["CHROMIUM"] = chromium
-            command = ["node", str(scripts / "browser-worker.test.mjs"), "--package-shell", str(binary), nonce]
+            command = ["node", str(scripts / "browser-worker.test.mjs"), "--package-shell", str(binary), nonce, str(manifest)]
         else:
-            command = ["node", str(scripts / "package-shell.mjs"), str(binary), str(wasm), nonce]
-        # An empty success, filtered suite, or stale record is not a witness.
+            command = ["node", str(scripts / "package-shell.mjs"), str(binary), str(wasm), nonce, str(manifest)]
         stdout = subprocess.run(command, env=env, check=True, timeout=30,
                                 stdout=subprocess.PIPE, text=True).stdout
         receipt = json.loads(stdout)
-        expected = {"nonce": nonce, "busybox": RECEIPTS["busybox"][1], "compiler": digest(wasm.read_bytes()),
-                    "linux": 37, "node": 37, "stdout": 55, "stderr": 29, "channels": [[1, 25], [2, 29], [1, 30]]}
+        expected = {"nonce": nonce, name: RECEIPTS[name][1], "compiler": digest(wasm.read_bytes()),
+                    "grants": digest(encoded), "linux": 37, "node": 37, "stdout": 55, "stderr": 29,
+                    "channels": [[1, 25], [2, 29], [1, 30]]}
         if chromium:
             expected["chromium"] = 37
         require(isinstance(receipt, dict) and all(receipt.get(k) == v for k, v in expected.items()),
-                "missing or incorrect receipt for this packaged guest, compiler, and invocation")
+                "missing or incorrect receipt for this guest, compiler, grants, and invocation")
         print(stdout.strip())
 
 
@@ -176,7 +190,8 @@ if __name__ == "__main__":
     parser.add_argument("guest", type=Path, help="Ricebox/payload/guest with its published index and packs")
     parser.add_argument("--expanded-root", type=Path, help="optional unpacked tree for the ELF header census")
     parser.add_argument("--native", action="store_true", help="run the two digest-checked original tools")
-    parser.add_argument("--sods-wasm", type=Path, help="run the packaged BusyBox shell on native Linux and Node Wasm")
+    parser.add_argument("--sods-wasm", type=Path, help="run the selected packaged shells on native Linux and Node Wasm")
+    parser.add_argument("--shell", choices=["busybox","bash"], help="select one; default is both")
     parser.add_argument("--chromium", nargs="?", const="chromium", help="also run that witness in an isolated Chromium Worker")
     parser.add_argument("--namespace-wasm", type=Path, help="check the original guest passwd bytes and stat on Linux and two isolated Sods processes")
     args = parser.parse_args()
@@ -190,4 +205,5 @@ if __name__ == "__main__":
     if args.native:
         native(files)
     if args.sods_wasm:
-        sods_shell(files["busybox"], args.sods_wasm, args.chromium)
+        for name in ([args.shell] if args.shell else RECEIPTS):
+            sods_shell(name, index, files, args.sods_wasm, args.chromium)

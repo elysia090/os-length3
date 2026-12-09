@@ -72,7 +72,8 @@ static void anonymous_rw(Writer *w, const Elf *e, unsigned state) {
     op_index(w,0x22,ARENA_OLD);
     op_index(w,GET,RSI); byte(w,I32_WRAP); i32(w,4095); byte(w,0x6a);
     i32(w,~4095u); byte(w,0x71); byte(w,0x6a); op_index(w,LOCAL_SET,ARENA_NEXT);
-    wasm_reserve_arena(w,state+ANON_PHYS,0,0);
+    wasm_reserve_arena(w,state+ANON_PHYS,state+ANON_HIGH,0);
+    wasm_expose_pages(w,state+ANON_HIGH,state+ANON_PHYS);
     op_index(w,GET,end); op_index(w,SET,RAX);
     i64(w,base); op_index(w,LOCAL_GET,ARENA_NEXT); byte(w,I64_FROM_BOOL); byte(w,I64_ADD); op_index(w,SET,end);
 }
