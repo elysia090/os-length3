@@ -49,6 +49,10 @@ user_ud2: ud2
 user_ss: movabs $0x1000000000000000,%rsp; mov (%rsp),%rax; hlt
 user_ds: movabs $0x1000000000000000,%rbx; mov (%rbx),%rax; hlt
 user_ss_store: movabs $0x1000000000000000,%rbp; mov %rax,(%rbp); hlt
+/* The low three register bits alone do not select the stack segment. */
+user_ds_r12: movabs $0x1000000000000000,%r12; mov (%r12),%rax; hlt
+user_ds_r13: movabs $0x1000000000000000,%r13; mov %rax,(%r13); hlt
+user_ds_bp_index: movabs $0x1000000000000000,%rbp; mov 0(,%rbp,1),%rax; hlt
 kernel_nullss: mov $3,%eax; mov %ax,%ss; hlt
 kernel_zero: mov $0,%eax; mov %ax,%ss; hlt
 .global gp64,ss64,ud64

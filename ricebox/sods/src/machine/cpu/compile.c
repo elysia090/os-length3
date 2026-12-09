@@ -312,7 +312,8 @@ static struct operand rm(struct cursor *c, struct prefix f, unsigned modrm) {
         x.disp = (int8_t)take(c, 1);
     else if (mod == 2 || x.base == NONE || x.base == RIP_BASE)
         x.disp = (int32_t)take(c, 4);
-    if (!f.explicit_seg && x.base < 16 && ((x.base & 7) == 4 || (x.base & 7) == 5))
+    // Only (E/R)SP and (E/R)BP as the actual base choose SS; R12/R13 and an index do not.
+    if (!f.explicit_seg && (x.base == 4 || x.base == 5))
         x.segment = SS;
     return x;
 }
