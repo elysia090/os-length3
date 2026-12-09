@@ -2,7 +2,7 @@
 
 This is the full-machine memory component, not the standalone ELF address space
 or TSLinux. The optional [machine CPU](cpu/README.md) executes guest code using
-this same memory owner. Neither component boots Linux yet. RAM, four-level page walks, access rights
+this same memory owner. The explicit [RAM/serial board](devices/README.md#select-a-board-ram-uart-pc-v1) has no block controller. Neither component boots Linux yet. RAM, four-level page walks, access rights
 and scalar memory retirement are implemented in Wasm, with no host imports.
 `ram.c` alone converts a **checked physical range** to local bytes; `paging.c`
 resolves a guest linear address against real 64-bit table entries; `access.c`

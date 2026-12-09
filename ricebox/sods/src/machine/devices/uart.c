@@ -25,8 +25,6 @@ MACHINE_PORT("enableUart") int enable_uart(void) {
     return 1;
 }
 int uart_port(unsigned write, unsigned port, uint8_t *v) {
-    if (!uart_enabled || port < 0x3f8 || port > 0x3ff)
-        return 0;
     const unsigned r = port - 0x3f8;
     if ((lcr & 128) && r < 2) {
         if (write)

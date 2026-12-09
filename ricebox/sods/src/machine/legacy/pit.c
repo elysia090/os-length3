@@ -49,7 +49,7 @@ int pit_port(unsigned write, unsigned port, uint8_t *v) {
         output(p.mode == 2);
         return 1;
     }
-    if (port != 0x40 || !p.rw)
+    if (!p.rw)
         return 0;
     if (!write) {
         unsigned n = p.latched ? p.snapshot : live(),

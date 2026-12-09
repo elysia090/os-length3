@@ -3,6 +3,20 @@
 #include "core.h"
 #include "../legacy/legacy.h"
 #include "../devices/ports.h"
+// The same closed, side-effect-free decoder serves actual guest IN/OUT and
+// board inspection. Peripheral handlers below it see only their own ports.
+enum owner { UNOWNED, PIC, PIT, COM1 };
+MACHINE_PORT("ioOwner") unsigned io_owner(unsigned port) {
+    if (uart_enabled && port >= 0x3f8 && port <= 0x3ff)
+        return COM1;
+    if (legacy_enabled) {
+        switch (port) {
+        case 0x20: case 0x21: case 0xa0: case 0xa1: return PIC;
+        case 0x40: case 0x43: return PIT;
+        }
+    }
+    return UNOWNED;
+}
 static int apply_port(unsigned write, unsigned port) {
     if (cpl() > ((cpu.flags >> 12) & 3)) {
         if (!(cpu.tr.attr & 128) || cpu.tr.limit < 103)
@@ -22,8 +36,14 @@ static int apply_port(unsigned write, unsigned port) {
     if (legacy_enabled)
         clock_sync_prefix();
     uint8_t v = (uint8_t)cpu.gpr[0];
-    if (!uart_port(write, port, &v) &&
-        (!legacy_enabled || (!pic_port(write, port, &v) && !pit_port(write, port, &v))))
+    int ok;
+    switch (io_owner(port)) {
+    case COM1: ok = uart_port(write, port, &v); break;
+    case PIC: ok = pic_port(write, port, &v); break;
+    case PIT: ok = pit_port(write, port, &v); break;
+    default: ok = 0; break;
+    }
+    if (!ok)
         return cpu.status == CORE_DEVICE_LIMIT ? 1 : unsupported();
     if (!write)
         reg_write(0, 8, v);

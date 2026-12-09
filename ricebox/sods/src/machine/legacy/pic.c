@@ -62,8 +62,6 @@ int pic_take(void) {
     return chip[1].base + s;
 }
 int pic_port(unsigned write, unsigned port, uint8_t *v) {
-    if (port != 0x20 && port != 0x21 && port != 0xa0 && port != 0xa1)
-        return 0;
     const unsigned slave = port >= 0xa0;
     struct chip *c = &chip[slave];
     unsigned x = *v;

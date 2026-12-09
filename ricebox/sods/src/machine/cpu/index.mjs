@@ -11,15 +11,48 @@ function privateBytes(input){
   ordinaryBufferSize.call(buffer); // real ArrayBuffer brand, rejects SharedArrayBuffer in any realm
   return new Uint8Array(buffer,byteOffset.call(input),byteLength.call(input)); // rejects detached input
 }
+// A named board is closed: a misspelled option or requested disk must not
+// silently boot a different computer. Anonymous component selection is unchanged.
+const ramPc=Object.freeze({name:'ram-uart-pc-v1',legacyClock:true,serial:true});
+const boardInputs=new Set(['profile','frames','physicalBits','ram','entry','bootArgument','pageSource']);
+const pageInputs=new Set(['first','count']);
+function closedRecord(record,keys,label){
+  if(!record||typeof record!=='object')throw new TypeError(label+' requires an own option record');
+  const proto=Object.getPrototypeOf(record);
+  if(proto!==null&&proto!==Object.prototype)throw new TypeError(label+' requires a local plain or null-prototype option record');
+  for(const k of Reflect.ownKeys(record))
+    if(!keys.has(k))throw new TypeError('option not available on '+label+': '+String(k));
+  // Never take even a recognized field from Object.prototype.
+  for(const k of keys)
+    if(!Object.hasOwn(record,k)&&k in record)throw new TypeError(label+' requires own option '+k);
+}
+const owners=Object.freeze([null,'pic','pit','com1']); // ioOwner, the actual Wasm port decoder
+function selectBoard(options){
+  const name=options.profile;
+  if(name===undefined)return null;
+  if(name!==ramPc.name)throw new RangeError('unknown machine profile');
+  closedRecord(options,boardInputs,ramPc.name);
+  return ramPc;
+}
+function installedBoard(e,frames){
+  return Object.freeze({name:ramPc.name,ramBytes:frames*4096,portOwner(port){
+    if(!Number.isInteger(port)||port<0||port>65535)throw new RangeError('16-bit I/O port');
+    return owners[e.ioOwner(port)];
+  }});
+}
 export async function openMachine(compiler){
   const core=compiler instanceof WebAssembly.Module?compiler:await WebAssembly.compile(compiler);
   if(WebAssembly.Module.imports(core).length)throw new TypeError('unexpected machine imports');
-  return function machine({frames,physicalBits,ram,entry,bootArgument=0,legacyClock=false,serial=false,pageSource=null}){
+  return function machine(options){
+    const board=selectBoard(options);
+    const {frames,physicalBits,entry,bootArgument=0,pageSource=null}=options;
+    const {legacyClock=false,serial=false}=board??options;
+    if(board&&pageSource!==null)closedRecord(pageSource,pageInputs,'physical page source');
     if(!Number.isInteger(frames)||frames<1||frames>262144||!Number.isInteger(physicalBits)||physicalBits<36||physicalBits>52
        ||typeof entry!=='bigint'||entry<0n||entry>0xffffffffn||!Number.isInteger(bootArgument)||bootArgument<0||bootArgument>0xffffffff)
       throw new RangeError('bounded machine geometry and protected entry');
     if(typeof legacyClock!=='boolean'||typeof serial!=='boolean')throw new TypeError('boolean clock/serial selection');
-    const bytes=privateBytes(ram);
+    const bytes=privateBytes(options.ram);
     if(bytes.length>frames*4096)throw new RangeError('physical seed exceeds the declared machine');
     let first=0,count=0;
     if(pageSource!==null){
@@ -29,6 +62,7 @@ export async function openMachine(compiler){
     }
     const owner=(count||serial)?deviceOwner():null;
     const e=new WebAssembly.Instance(core).exports;
+    if(board&&typeof e.ioOwner!=='function')throw new TypeError('compiler does not provide the requested board');
     if(!e.initPhysical(frames,physicalBits))throw new RangeError('physical geometry');
     const p=e.seedRange(0n,bytes.length);if(!p)throw new RangeError('physical seed range');
     new Uint8Array(e.memory.buffer,p,bytes.length).set(bytes); // one synchronous owned copy; no input reread
@@ -41,6 +75,7 @@ export async function openMachine(compiler){
     let busy=false;
     const device=owner?deviceEndpoint(e,frames,owner,()=>busy):null;
     return Object.freeze({
+      ...(board?{profile:installedBoard(e,frames)}:null),
       async run({maxUnits=4096,untilInterruptible=false}={}){
         if(busy||device?.replying())throw new Error('machine is running');
         if(!Number.isSafeInteger(maxUnits)||maxUnits<1||maxUnits>1000000)throw new RangeError('positive unit budget');

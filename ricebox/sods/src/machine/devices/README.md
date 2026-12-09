@@ -84,3 +84,49 @@ Use the repository's installed Playwright dependency. The witness serves only
 its own allowlisted loopback resources. It compares a fresh two-byte sequence
 against the actual KVM/PTY run, and tests stale tickets crossing the browser
 Worker message boundary. Missing hardware/browser is not a passing replay.
+
+## Select a board: `ram-uart-pc-v1`
+
+This direct-entry, uniprocessor board has **volatile RAM and no disk**. Select
+it explicitly; it does not replace the unnamed CPU or either ELF/TSLinux
+profile. For example:
+
+```js
+const make = await openMachine(compiler);
+const machine = make({profile:'ram-uart-pc-v1', frames:256, physicalBits:39,
+                      ram:seed, entry:0x10000n});
+machine.profile.portOwner(0x3f8); // 'com1', from the live Wasm IN/OUT decoder
+machine.profile.portOwner(0x1f7); // null, not a controller returning zero
+```
+
+RAM is [0, `machine.profile.ramBytes`); its optional `pageSource:{first,count}`
+supplies pages **within** that RAM, not sectors. The other optional input is
+`bootArgument`. Named options and `pageSource` must be local plain or
+null-prototype records with their own fields. Unknown board options, including
+disk/PCI attachment or peripheral overrides, are refused before copying RAM. No device may claim a GPA outside RAM.
+There is no firmware enumeration, PCI configuration mechanism, ISA IDE,
+virtio transport, persistent storage, or generic host-device passthrough.
+
+The closed byte-I/O decoder routes **14 ports**: PIC 0x20/21 and 0xa0/a1,
+PIT channel 0/control 0x40/43, COM1 0x3f8–3ff. Ownership of a port does
+not imply every direction, width or mode is provided: see the [timer
+contract](../legacy/README.md) and UART profile above. Unowned IN/OUT stops
+as `unsupported`; unbacked memory stops as `bus`. Neither invents a read
+value, retires the following instruction, or issues a storage receipt. These
+are *model boundaries*, not the electrical open-bus response of every PC.
+
+The portable CPU gate checks all 65,536 port numbers against the same
+decoder the guest executes. The KVM gate runs a guest with a real in-kernel
+PIT/8259 and a private binary PTY, then uses an independent VM without a disk
+controller to observe actual I/O and MMIO exits without completing them.
+Guest RAM arithmetic and real UART bytes are the positive controls. Run
+`test/machine/cpu/device-browser.mjs --ram-uart-pc-v1` with the environment
+above for the named board's real Worker reception, missing-port and bus tests.
+
+**Linux is a separate acceptance.** Linux can unpack a cpio initramfs into
+rootfs and execute its own `/init` without a backing block device; see
+[upstream rootfs/initramfs](https://docs.kernel.org/filesystems/ramfs-rootfs-initramfs.html).
+This board does not determine what its eventual userspace will mount or
+install. No Debian image, initramfs, cmdline, firmware, kernel boot, or disk
+installation is implied. A workload requiring an actual block device must
+select a future board with genuine storage, not silently continue here.

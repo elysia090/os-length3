@@ -7,13 +7,20 @@
 #include <termios.h>
 int main(int argc, char **argv) {
     (void)exception_error;
-    require(argc == 4, "usage: kvm-uart IMAGE ENTRY INPUT-BYTE");
+    require(argc == 4 || argc == 6, "usage: kvm-uart IMAGE ENTRY INPUT-BYTE [BOARD-ARG FINAL-HLT]");
+    int board = argc == 6;
     unsigned bits, large;
     uint64_t val = hex(argv[3]);
     require(val <= 255, "not a wire byte");
     uint8_t incoming = (uint8_t)val;
     int kvm = open_kvm();
-    struct witness v = make_witness(kvm, supported(kvm, &bits, &large), argv[1]);
+    int vm = CALL(kvm, KVM_CREATE_VM, 0);
+    (void)make_witness;
+    if (board) {
+        CALL(vm, KVM_CREATE_IRQCHIP, 0);
+        struct kvm_pit_config p = {0}; CALL(vm, KVM_CREATE_PIT2, &p);
+    }
+    struct witness v = witness_on_vm(kvm, vm, supported(kvm, &bits, &large), argv[1]);
     struct kvm_sregs s;
     CALL(v.cpu, KVM_GET_SREGS, &s);
     s.cs = segment(1, 0);
@@ -24,8 +31,16 @@ int main(int argc, char **argv) {
     s.cr2 = s.cr3 = s.cr4 = s.efer = 0;
     s.gdt.base = s.idt.base = 0;
     s.gdt.limit = s.idt.limit = 0;
+    if (board) s.apic_base &= ~(UINT64_C(1) << 11);
     CALL(v.cpu, KVM_SET_SREGS, &s);
-    struct kvm_regs r = {.rip = hex(argv[2]), .rflags = 2};
+    struct kvm_regs r = {.rip = hex(argv[2]), .rflags = 2, .rsi = board ? hex(argv[4]) : 0};
+    if (board) {
+        // A real kernel irqchip may block on HLT. Observe the guest at that
+        // instruction rather than claiming KVM completed a blocked halt.
+        struct kvm_guest_debug d = {.control = KVM_GUESTDBG_ENABLE | KVM_GUESTDBG_USE_HW_BP};
+        d.arch.debugreg[0] = hex(argv[5]); d.arch.debugreg[7] = 0x401;
+        CALL(v.cpu, KVM_SET_GUEST_DEBUG, &d);
+    }
     CALL(v.cpu, KVM_SET_REGS, &r);
     int peer, wire;
     struct termios mode;
@@ -41,7 +56,7 @@ int main(int argc, char **argv) {
     uint8_t captured[16];
     for (;;) {
         CALL(v.cpu, KVM_RUN, 0);
-        if (v.run->exit_reason == KVM_EXIT_HLT)
+        if (v.run->exit_reason == (board ? KVM_EXIT_DEBUG : KVM_EXIT_HLT))
             break;
         require(v.run->exit_reason == KVM_EXIT_IO && v.run->io.count == 1 && v.run->io.size == 1 &&
                     io_count++ < 64,
@@ -77,5 +92,11 @@ int main(int argc, char **argv) {
     CALL(v.cpu, KVM_GET_REGS, &r);
     printf("%" PRIx64 " %" PRIx64 " %02x%02x %u\n", (uint64_t)r.rip, (uint64_t)r.rbx, captured[0],
            captured[1], io_count);
+    if (board) {
+        struct kvm_pit_state2 p; CALL(vm, KVM_GET_PIT2, &p);
+        struct kvm_irqchip c = {.chip_id = KVM_IRQCHIP_PIC_MASTER}; CALL(vm,KVM_GET_IRQCHIP,&c);
+        require(r.rip == hex(argv[5]) && v.bytes > 0x18004, "did not reach the board halt");
+        printf("%x %x %x\n", p.channels[0].count, c.chip.pic.imr, v.ram[0x18004]);
+    }
     return 0;
 }

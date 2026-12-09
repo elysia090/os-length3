@@ -7,12 +7,13 @@ int main(int argc, char **argv) {
     // Our guest handlers instead export the full frame in ordinary RAM.
     (void)exception_error;
     require(argc == 4 || argc == 7,
-            "usage: kvm-core IMAGE ENTRY ARG [halt|bus|window|resume|element-step GPA BYTES]");
+            "usage: kvm-core IMAGE ENTRY ARG [halt|bus|unhandled|window|resume|element-step GPA BYTES]");
     int extended = argc == 7,
         window = extended && (!strcmp(argv[4], "window") || !strcmp(argv[4], "resume"));
     int step = extended && !strcmp(argv[4], "element-step");
     int resume = window && !strcmp(argv[4], "resume"), bus = extended && !strcmp(argv[4], "bus");
-    require(!extended || window || bus || step || !strcmp(argv[4], "halt"), "unknown observation");
+    int unhandled = extended && !strcmp(argv[4], "unhandled");
+    require(!extended || window || bus || unhandled || step || !strcmp(argv[4], "halt"), "unknown observation");
     unsigned bits, large;
     int kvm = open_kvm();
     struct kvm_cpuid2 *cap = supported(kvm, &bits, &large);
@@ -69,7 +70,7 @@ int main(int argc, char **argv) {
         CALL(fd, KVM_RUN, 0);
         const unsigned reason = v.run->exit_reason;
         if (reason != KVM_EXIT_HLT && !(window && !turn && reason == KVM_EXIT_IRQ_WINDOW_OPEN) &&
-            !(bus && reason == KVM_EXIT_MMIO)) {
+            !((bus || unhandled) && reason == KVM_EXIT_MMIO) && !(unhandled && reason == KVM_EXIT_IO)) {
             fprintf(stderr, "CPU exit %u\n", reason);
             require(0, "unexpected hardware exit");
         }
@@ -94,10 +95,27 @@ int main(int argc, char **argv) {
             require(n <= 65536 && n <= v.bytes && a <= v.bytes - n, "witness slice exceeds RAM");
             printf("%s\n", reason == KVM_EXIT_HLT    ? "halt"
                            : reason == KVM_EXIT_MMIO ? "bus"
+                           : reason == KVM_EXIT_IO   ? "port"
                                                      : "interrupt-window");
             for (uint64_t i = 0; i < n; i++)
                 printf("%02x", v.ram[a + i]);
             putchar('\n');
+            if (unhandled && (reason == KVM_EXIT_IO || reason == KVM_EXIT_MMIO)) {
+                // Do not re-enter KVM_RUN or supply read data: an unowned
+                // I/O boundary isn't a successful controller transaction.
+                const int io = reason == KVM_EXIT_IO;
+                require(!io || v.run->io.count == 1, "single port operation required");
+                const unsigned write = io ? v.run->io.direction == KVM_EXIT_IO_OUT : v.run->mmio.is_write;
+                const uint64_t addr = io ? v.run->io.port : v.run->mmio.phys_addr;
+                const unsigned size = io ? v.run->io.size : v.run->mmio.len;
+                const uint8_t *payload = io ? (uint8_t *)v.run + v.run->io.data_offset : v.run->mmio.data;
+                require(size && size <= 8, "bounded observation");
+                printf("%s %" PRIx64 " %u ", write ? "write" : "read", addr, size);
+                if (write) {
+                    for (unsigned j = 0; j < size; j++) printf("%02x", payload[j]);
+                } else putchar('-');
+                putchar('\n');
+            }
         }
         if (reason != KVM_EXIT_IRQ_WINDOW_OPEN)
             break;
