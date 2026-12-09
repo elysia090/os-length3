@@ -55,8 +55,7 @@ static int open_kvm(void){
     require(CALL(kvm,KVM_GET_API_VERSION,0)==12,"unsupported KVM API");
     return kvm;
 }
-static struct witness make_witness(int kvm,struct kvm_cpuid2 *cpuid,const char *path) {
-    int vm=CALL(kvm,KVM_CREATE_VM,0);
+static struct witness witness_on_vm(int kvm, int vm, struct kvm_cpuid2 *cpuid, const char *path) {
     if(CALL(kvm,KVM_CHECK_EXTENSION,KVM_CAP_SET_TSS_ADDR))
         CALL(vm,KVM_SET_TSS_ADDR,0xfffbd000UL);
     int file=open(path,O_RDONLY|O_CLOEXEC);if(file<0)die("guest image");
@@ -73,6 +72,9 @@ static struct witness make_witness(int kvm,struct kvm_cpuid2 *cpuid,const char *
     struct kvm_run *run=mmap(NULL,size,PROT_READ|PROT_WRITE,MAP_SHARED,cpu,0);
     if(run==MAP_FAILED)die("vCPU run");
     return (struct witness){cpu,ram,(size_t)st.st_size,run};
+}
+static struct witness make_witness(int kvm, struct kvm_cpuid2 *cpuid, const char *path) {
+    return witness_on_vm(kvm, CALL(kvm, KVM_CREATE_VM, 0), cpuid, path);
 }
 static uint64_t exception_error(struct witness v,uint64_t sp){
     struct kvm_translation stack={.linear_address=sp};CALL(v.cpu,KVM_TRANSLATE,&stack);

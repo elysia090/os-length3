@@ -14,16 +14,18 @@ function privateBytes(input){
 export async function openMachine(compiler){
   const core=compiler instanceof WebAssembly.Module?compiler:await WebAssembly.compile(compiler);
   if(WebAssembly.Module.imports(core).length)throw new TypeError('unexpected machine imports');
-  return function machine({frames,physicalBits,ram,entry,bootArgument=0}){
+  return function machine({frames,physicalBits,ram,entry,bootArgument=0,legacyClock=false}){
     if(!Number.isInteger(frames)||frames<1||frames>262144||!Number.isInteger(physicalBits)||physicalBits<36||physicalBits>52
        ||typeof entry!=='bigint'||entry<0n||entry>0xffffffffn||!Number.isInteger(bootArgument)||bootArgument<0||bootArgument>0xffffffff)
       throw new RangeError('bounded machine geometry and protected entry');
+    if(typeof legacyClock!=='boolean')throw new TypeError('boolean legacyClock selection');
     const bytes=privateBytes(ram);
     if(bytes.length>frames*4096)throw new RangeError('physical seed exceeds the declared machine');
     const e=new WebAssembly.Instance(core).exports;
     if(!e.initPhysical(frames,physicalBits))throw new RangeError('physical geometry');
     const p=e.seedRange(0n,bytes.length);if(!p)throw new RangeError('physical seed range');
     new Uint8Array(e.memory.buffer,p,bytes.length).set(bytes); // one synchronous owned copy; no input reread
+    if(legacyClock&&!e.enableLegacyClock())throw new Error('legacy clock not initialized');
     if(!e.boot32(entry,bootArgument))throw new RangeError('protected entry');
     const table=e.__indirect_function_table,base=table.grow(e.unitCapacity());
     if(!e.bindUnitTable(base))throw new Error('machine Wasm table not bound');
@@ -53,9 +55,19 @@ export async function openMachine(compiler){
             if(id){table.set(base+id-1,unit.exports.execute);publicationRaces=0;}
             else if(++publicationRaces>1)throw new Error('code changed during consecutive single-owner publications');
           }
-          const status=['budget','halt','fault','unsupported','bus','interrupt-window'][e.cpuStatus()];
+          const status=['budget','halt','fault','unsupported','bus','interrupt-window','clock-limit'][e.cpuStatus()];
           return Object.freeze({status,units:n,ip:BigInt.asUintN(64,e.readRip()),vector:e.cpuVector(),error:e.cpuError()});
         }finally{busy=false;}
+      },
+      clock:()=>legacyClock?Object.freeze({ticks:BigInt.asUintN(64,e.clockTicks()),nextPitEdge:e.nextPitEdge()||null,delivered:BigInt.asUintN(64,e.deliveredIrqs())}):null,
+      advanceTicks(n){
+        if(!legacyClock||busy)throw new Error('clock disabled or running');
+        if(typeof n!=='bigint'||n<0n||n>(1n<<64n)-1n||!e.advanceTime(n))throw new RangeError('unsigned clock horizon');
+      },
+      setIrqLine(irq,high){
+        if(!legacyClock||busy)throw new Error('clock disabled or running');
+        if(!Number.isInteger(irq)||irq<0||irq>15||typeof high!=='boolean'||!e.setIrqLine(irq,+high))
+          throw new RangeError('external IRQ pin (0 is PIT, 2 is cascade)');
       },
       readGpr:i=>BigInt.asUintN(64,e.readGpr(i)),readFlags:()=>BigInt.asUintN(64,e.readFlags()),
       control:i=>BigInt.asUintN(64,e.controlValue(i)),segment:(i,field)=>BigInt.asUintN(64,e.segmentValue(i,field)),

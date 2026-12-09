@@ -4,9 +4,10 @@
 #include "core.h"
 #include "cache.h"
 #include "dependencies.h"
+#include "../legacy/legacy.h"
 #include "../../wasm.h"
 
-enum { MAX_OPS = 32, BODY_BYTES = 32768, MODULE_BYTES = 34816, WASM_LOCAL_TEE = 0x22 };
+enum { BODY_BYTES = 32768, MODULE_BYTES = 34816, WASM_LOCAL_TEE = 0x22 };
 enum helper {
     PORT_RG,
     PORT_WG,
@@ -49,6 +50,8 @@ enum helper {
     PORT_SYSTEM_CALL,
     PORT_SYSTEM_RETURN,
     PORT_POPF,
+    PORT_LEGACY_IO,
+    PORT_IRET,
     PORT_NO,
     PORT_N_HELPERS
 };
@@ -96,6 +99,8 @@ static const struct fn fn[PORT_N_HELPERS] = {[PORT_RG] = {"readGpr", "i", "l"},
                                              [PORT_SYSTEM_CALL] = {"systemCall", "l", "i"},
                                              [PORT_SYSTEM_RETURN] = {"systemReturn", "i", "i"},
                                              [PORT_POPF] = {"popFlags", "i", "i"},
+                                             [PORT_LEGACY_IO] = {"legacyPort", "ii", "i"},
+                                             [PORT_IRET] = {"interruptReturn", "i", "i"},
                                              [PORT_NO] = {"stopUnsupported", "", "i"}};
 struct build {
     Writer w;
@@ -590,14 +595,18 @@ static int instruction(struct build *b, struct cursor *c, uint64_t at) {
         i32(w, op == 0xfb);
         call(b, PORT_IFLG);
         check(w);
-        terminal = op == 0xfb;
+        terminal = legacy_enabled || op == 0xfb;
     } else if (op == 0x9c || (op >= 0x50 && op <= 0x57)) {
         const unsigned n = f.op16 ? 2 : mode64 ? 8 : 4;
         pc(b, at);
         i32(w, n);
-        if (op == 0x9c)
+        if (op == 0x9c) {
             call(b, PORT_RF);
-        else
+            if (legacy_enabled) {
+                i64(w, ~UINT64_C(0x30000));
+                byte(w, I64_AND);
+            }
+        } else
             get(b, (op & 7) | ((f.rex & 1) << 3));
         call(b, PORT_PUSH);
         check(w);
@@ -639,6 +648,27 @@ static int instruction(struct build *b, struct cursor *c, uint64_t at) {
         call(b, PORT_NEAR);
         byte(w, 0x1a);
         return 1;
+    } else if (legacy_enabled && (op == 0xe4 || op == 0xe6 || op == 0xec || op == 0xee)) {
+        pc(b, at);
+        i32(w, !!(op & 2));
+        if (op & 8) {
+            get(b, 2);
+            byte(w, 0xa7);
+            i32(w, 65535);
+            byte(w, 0x71);
+        } else
+            i32(w, (unsigned)take(c, 1));
+        call(b, PORT_LEGACY_IO);
+        check(w);
+        terminal = 1;
+    } else if (legacy_enabled && op == 0xcf) {
+        if (f.op16 || (mode64 && !(f.rex & 8)))
+            return unsupported_insn(b, at);
+        pc(b, at);
+        i32(w, mode64 ? 8 : 4);
+        call(b, PORT_IRET);
+        byte(w, 0x1a);
+        return 1;
     } else if (op == 0xf4) {
         pc(b, at);
         call(b, PORT_HALT);
@@ -656,7 +686,6 @@ static int instruction(struct build *b, struct cursor *c, uint64_t at) {
         return 1;
     } else if (op == 0x0f) {
         unsigned op2 = take(c, 1);
-        pc(b, at);
         if (op2 >= 0x80 && op2 <= 0x8f) {
             if (f.op16 && mode64)
                 return unsupported_insn(b, at);
@@ -667,6 +696,7 @@ static int instruction(struct build *b, struct cursor *c, uint64_t at) {
             direct(b, at, c->off, dest, op2 & 15);
             return 1;
         } else if (op2 == 0x05 || op2 == 0x07) {
+            pc(b, at);
             if (op2 == 0x05) {
                 i64(w, c->off);
                 call(b, PORT_SYSTEM_CALL);
@@ -677,6 +707,7 @@ static int instruction(struct build *b, struct cursor *c, uint64_t at) {
             byte(w, 0x1a);
             return 1;
         } else if (op2 == 0x20 || op2 == 0x22) {
+            pc(b, at);
             unsigned m = take(c, 1), id = ((m >> 3) & 7) | ((f.rex & 4) << 1),
                      g = (m & 7) | ((f.rex & 1) << 3);
             if ((m >> 6) != 3)
@@ -693,8 +724,10 @@ static int instruction(struct build *b, struct cursor *c, uint64_t at) {
                 call(b, PORT_STATUS);
                 check(w);
                 put_local(b, g, mode64 ? 64 : 32, 2);
+                terminal = legacy_enabled; // privilege or unsupported CR can stop before retirement
             }
         } else if (op2 == 0x00) {
+            pc(b, at);
             unsigned m = take(c, 1);
             struct operand x = rm(c, f, m);
             if (((m >> 3) & 7) != 3)
@@ -707,6 +740,7 @@ static int instruction(struct build *b, struct cursor *c, uint64_t at) {
             check(w);
             terminal = 1;
         } else if (op2 == 0x01) {
+            pc(b, at);
             unsigned m = take(c, 1);
             if (m == 0xf8) {
                 call(b, PORT_SGS);
@@ -726,18 +760,22 @@ static int instruction(struct build *b, struct cursor *c, uint64_t at) {
                 terminal = 1;
             }
         } else if (op2 == 0x30 || op2 == 0x32) {
+            pc(b, at);
             call(b, op2 == 0x30 ? PORT_WMSR : PORT_RMSR);
             check(w);
-            terminal = op2 == 0x30;
+            terminal = legacy_enabled || op2 == 0x30; // RDMSR may also fault
         } else if (op2 == 0xa2)
             call(b, PORT_CPUID);
         else if (op2 == 0x0b) {
+            pc(b, at);
             call(b, PORT_UD);
             byte(w, 0x1a);
             return 1;
         } else if (op2 == 0xb7 || op2 == 0xb6) {
             unsigned m = take(c, 1);
             struct operand x = rm(c, f, m);
+            if (x.mem)
+                pc(b, at);
             if (op2 == 0xb6 && !x.mem && !f.rex_seen && x.reg >= 4) {
                 get(b, x.reg - 4);
                 i64(w, 8);
@@ -766,7 +804,9 @@ MACHINE_PORT("compileUnit") unsigned compile_unit(void) {
     byte(&b.w, 3);
     byte(&b.w, W_I64);
     // The successor of STI / MOV SS must publish the exact next boundary.
-    const unsigned max_ops = cpu.shadow ? 1 : MAX_OPS;
+    const unsigned max_ops = cpu.shadow || (legacy_enabled && clock_horizon() < MAX_OPS) ? 1 : MAX_OPS;
+    unsigned ops = 0;
+    int deadline_cut = 0;
     for (unsigned i = 0; i < max_ops; i++) {
         uint64_t at = c.off;
         c.insn_bytes = 0;
@@ -790,11 +830,14 @@ MACHINE_PORT("compileUnit") unsigned compile_unit(void) {
             byte(&b.w, 0x1a);
             terminal = 1;
         }
+        ++ops;
         decoded_insns++;
         if (terminal)
             break;
-        if (i + 1 == max_ops)
+        if (i + 1 == max_ops) {
             pc(&b, c.off);
+            deadline_cut = !cpu.shadow && max_ops < MAX_OPS;
+        }
     }
     if (c.start)
         code_consumed((unsigned)(c.p - c.start));
@@ -810,6 +853,7 @@ MACHINE_PORT("compileUnit") unsigned compile_unit(void) {
         code_forget(CODE_PENDING);
         return 0;
     }
+    set_unit_ops(ops, deadline_cut);
     compiled_units++;
     return n;
 }

@@ -3,6 +3,7 @@
 #include "core.h"
 #include "cache.h"
 #include "dependencies.h"
+#include "../legacy/legacy.h"
 
 struct unit {
     uint64_t ip, context, base;
@@ -12,6 +13,14 @@ static struct unit units[CODE_SLOTS],candidate;
 static uint8_t unit_clock[CODE_SETS];
 static uint64_t hits, linked, dispatches, slot_evictions;
 static unsigned table_base;
+static uint8_t op_count[CODE_SLOTS], candidate_ops;
+enum { SHORT_FOR_DEADLINE = 128 };
+void set_unit_ops(unsigned n, int cut) {
+    candidate_ops = (uint8_t)(n | (cut ? SHORT_FOR_DEADLINE : 0));
+}
+static unsigned op_length(unsigned i) {
+    return op_count[i] & ~SHORT_FOR_DEADLINE;
+}
 static unsigned unit_set(uint64_t ip) {
     return (unsigned)(ip ^ (ip >> 8) ^ (ip >> 17) ^ (ip >> 33)) & (CODE_SETS - 1);
 }
@@ -30,14 +39,25 @@ void begin_unit(uint64_t ip, uint64_t context) {
                               .limit = cpu.seg[CS].limit,
                               .access = code_access()};
 }
-static unsigned find_unit(void) {
-    unsigned base = unit_set(cpu.rip) * CODE_WAYS;
-    for (unsigned i = base; i < base + CODE_WAYS; i++)
-        if (code_live(i) && same_context(&units[i])) {
+static unsigned find_unit(unsigned limit) {
+    unsigned base = unit_set(cpu.rip) * CODE_WAYS, best = 0;
+    for (unsigned i = base; i < base + CODE_WAYS; i++) {
+        if (!code_live(i) || !same_context(&units[i]))
+            continue;
+        if (!legacy_enabled) {
             hits++;
             return i + 1;
         }
-    return 0;
+        // Do not turn a first visit next to an IRQ into a permanently single-step hot path.
+        if ((op_count[i] & SHORT_FOR_DEADLINE) && limit >= MAX_OPS)
+            continue;
+        unsigned n = op_length(i);
+        if (n <= limit && (!best || n > op_length(best - 1)))
+            best = i + 1;
+    }
+    if (best)
+        hits++;
+    return best;
 }
 MACHINE_PORT("installUnit") unsigned install_unit(void) {
     if (!same_context(&candidate) || !code_live(CODE_PENDING)) {
@@ -47,7 +67,8 @@ MACHINE_PORT("installUnit") unsigned install_unit(void) {
     const unsigned set = unit_set(cpu.rip), base = set * CODE_WAYS;
     unsigned i = base;
     for (; i < base + CODE_WAYS; i++)
-        if (!code_live(i) || same_context(&units[i]))
+        if (!code_live(i) ||
+            (same_context(&units[i]) && (!legacy_enabled || candidate_ops == op_count[i])))
             break;
     if (i == base + CODE_WAYS) {
         i = base + (unit_clock[set]++ & (CODE_WAYS - 1));
@@ -55,6 +76,7 @@ MACHINE_PORT("installUnit") unsigned install_unit(void) {
     }
     code_publish(i);
     units[i] = candidate;
+    op_count[i] = candidate_ops;
     linked++;
     return i + 1;
 }
@@ -81,15 +103,36 @@ MACHINE_PORT("dispatchUnits") unsigned dispatch_units(unsigned budget) {
         }
         if (executed == budget)
             break;
-        const unsigned id = find_unit();
+        unsigned limit = UINT32_MAX;
+        if (legacy_enabled) {
+            if (clock_deliver())
+                continue;
+            uint64_t h = clock_horizon();
+            if (!h) {
+                cpu.status = CORE_CLOCK_LIMIT;
+                break;
+            }
+            if (h < limit)
+                limit = (unsigned)h;
+        }
+        const unsigned id = find_unit(limit);
         if (!id)
             break;
+        if (legacy_enabled) {
+            // Hardware IRQ sampling precedes this boundary. The first actual
+            // instruction clears RF after its fetch/CS checks; IRET can
+            // restore RF and is always terminal, so no interior polling is needed.
+            cpu.flags &= ~UINT64_C(0x10000);
+            clock_begin(op_length(id - 1));
+        }
         ((void (*)(void))(uintptr_t)(table_base + id - 1))();
         if (cpu.shadow || cpu.next_shadow) {
             if (!cpu.status || cpu.status == CORE_HALT)
                 cpu.shadow = cpu.next_shadow;
             cpu.next_shadow = 0;
         }
+        if (legacy_enabled)
+            clock_finish(!cpu.status || cpu.status == CORE_HALT);
         ++executed;
     }
     return executed;

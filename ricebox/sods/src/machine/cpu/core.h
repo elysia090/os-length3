@@ -2,7 +2,7 @@
 #define SODS_MACHINE_CORE_H
 #include "../memory.h"
 
-enum { CORE_RUN, CORE_HALT, CORE_FAULT, CORE_UNSUPPORTED, CORE_BUS, CORE_WINDOW };
+enum { CORE_RUN, CORE_HALT, CORE_FAULT, CORE_UNSUPPORTED, CORE_BUS, CORE_WINDOW, CORE_CLOCK_LIMIT };
 enum { BLOCK_STI = 1, BLOCK_SS = 2 };
 enum { ES, CS, SS, DS, FS, GS };
 enum { CR0_PE = 1, CR0_WP = 1 << 16, CR4_PAE = 32, EFER_LME = 256, EFER_LMA = 1024, EFER_NXE = 2048 };
@@ -21,7 +21,7 @@ struct core {
     struct segment seg[6], tr;
     struct descriptor_table gdt, idt;
     unsigned status, vector, error, booted;
-    uint8_t shadow, next_shadow, request_window;
+    uint8_t shadow, next_shadow, request_window, partial_rep;
     uint64_t context;
 };
 extern struct core cpu;
@@ -44,6 +44,7 @@ static inline unsigned cpl(void) {
     return cpu.seg[CS].selector & 3;
 }
 int fail(unsigned vec, unsigned err);
+int irq_enter(unsigned vector);
 int unsupported(void);
 int flags_supported(uint64_t);
 void add_flags(unsigned, uint64_t, uint64_t, uint64_t);

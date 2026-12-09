@@ -3,6 +3,7 @@
 // Unaligned split elements instead use the existing whole-scalar fault path.
 #include "core.h"
 #include "writes.h"
+#include "../legacy/legacy.h"
 
 struct grant {
     uint8_t *p; /* current element, even when walking back */
@@ -106,6 +107,8 @@ static void transfer(int copy, unsigned width, int addr32, unsigned seg, int rep
         cpu.rip = next;
         return;
     }
+    if (legacy_enabled)
+        clock_sync_prefix();
     const int back = !!(cpu.flags & 1024);
     struct grant from = {0}, to = {0};
     uint64_t value = cpu.gpr[0];
@@ -130,6 +133,8 @@ static void transfer(int copy, unsigned width, int addr32, unsigned seg, int rep
         n = copy ? minimum(to.count, from.count ? from.count : 1) : to.count;
         if (count < n)
             n = (unsigned)count;
+        if (legacy_enabled)
+            n = clock_elements(n);
         // The interrupt window has architectural meaning between iterations,
         // not after an entire long REP. Never force byte-sized work normally.
         if (cpu.request_window && cpu.shadow && (cpu.flags & 512))
@@ -140,6 +145,10 @@ static void transfer(int copy, unsigned width, int addr32, unsigned seg, int rep
         else
             fill(d0, n, width, value);
         MACHINE_COMMITTED(d0, n * width);
+    }
+    if (legacy_enabled) {
+        clock_completed_elements(n);
+        cpu.partial_rep = (n != count);
     }
     const uint64_t advance = back ? -(uint64_t)(n * width) : (uint64_t)(n * width);
     if (copy)

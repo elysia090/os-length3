@@ -40,14 +40,16 @@ empty descriptor tables, paging off, flags=2 and ESI=`bootArgument` (default 0).
   The bounded virtual CPUID advertises MSRs, PAE, SYSCALL, NX, 1-GiB leaves and
   long mode; vendor and configured 36–52 physical/48 linear address widths
   are guest properties, not host queries. It is not an ISA-level guarantee for
-  arbitrary distributions. No FPU/SIMD, LA57, PCID, APIC, IRQ delivery, clock,
+  arbitrary distributions. [Legacy timing/IRQ](../legacy/README.md) is opt-in.
+  No FPU/SIMD, LA57, PCID, APIC,
   SMP, real mode, 16-bit code/stack, hardware task switch or debug stepping.
 * [page-mode.c](page-mode.c) selects real 32-bit 4-KiB paging, legacy PAE, or
   four-level IA-32e on the [same walker](../paging.c). Legacy PAE snapshots four
   checked PDPTEs at the architecturally defined control transitions; it does
   not reread the directory pointers on a warm access. XD is reserved until NXE
-  is enabled. Device and memory-type semantics are not modeled.
-* `run` returns `halt`, `budget`, `fault`, `bus` or `unsupported` (and, when requested, `interrupt-window`), plus the
+  is enabled. Memory-mapped devices and memory types are not modeled.
+* `run` returns `halt`, `budget`, `fault`, `bus` or `unsupported` (also `interrupt-window` on request or
+  `clock-limit` at the enabled clock’s exhausted horizon), plus the
   current instruction address and fault vector/error. A budget counts unit
   invocations, not retired x86 instructions. Faults stop **before** synthesizing
   an IDT frame. A hardware witness may enter a guest-owned handler to report its
@@ -114,7 +116,9 @@ returns before delivering an interrupt. A repeated poll at this position does
 no work; call `run()` to continue the **same** machine. The shadowed successor
 is a one-instruction unit; a long REP can stop between its completed elements.
 Ordinary execution does not poll a host or call JS for each instruction.
-This is not timed IRQ arrival, IDT delivery, a device model or a cycle clock.
+An interrupt-window observation is not delivery. For actual configured PIC/PIT
+  wires, IDT frames, IRET and the optional guest clock, see the
+  [legacy timing profile](../legacy/README.md).
 
 **String ordering profile.** This virtual CPU uses elemental order; it
 does not advertise ERMS/FSRM or Intel's model-specific fast-string control.
