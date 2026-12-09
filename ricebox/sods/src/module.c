@@ -217,7 +217,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     s = section(w, 6);
     unsigned clear_tid_global = GLOBAL_COUNT + xmm_lanes;
     unsigned cold_pc = clear_tid_global + standalone_service;
-    unsigned end_globals = cold_pc + indirect;
+    unsigned active_slot = cold_pc + 1, end_globals = cold_pc + 2*indirect;
     unsigned heap = standalone_service ? end_globals : 0;
     unsigned signal_mask = end_globals + (heap ? HEAP_GLOBALS : 0);
     uleb(w, signal_mask + standalone_service);
@@ -243,6 +243,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     }
     if (indirect) {
         byte(w, W_I64); byte(w, 1); i64(w, 0); byte(w, END); /* Mapped guest PC awaiting translation. */
+        byte(w,W_I32); byte(w,1); i32(w,0); byte(w,END); /* process-private authorized entry */
     }
     if (heap) {
         for (unsigned j = 0; j < 2; ++j) {
@@ -261,7 +262,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     if (standalone_service) { byte(w, W_I64); byte(w, 1); i64(w, 0); byte(w, END); } /* blocked signals */
     close_size(w, s);
     s = section(w, 7);
-    uleb(w, 6 + external + standalone_service + (indirect ? 6 + INPUT_LENGTHS + 1 + xmm_lanes : 0));
+    uleb(w, 6 + external + standalone_service + (indirect ? 7 + INPUT_LENGTHS + 1 + xmm_lanes : 0));
     if (external) { name(w, "sysret"); byte(w, 0); uleb(w, 0); }
     name(w, "memory");
     byte(w, 2);
@@ -284,6 +285,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     if (standalone_service) { name(w, "realtime"); byte(w, 1); uleb(w, clock_table); }
     if (indirect) {
         name(w, "requestedPC"); byte(w, 3); uleb(w, cold_pc);
+        name(w,"activeSlot"); byte(w,3); uleb(w,active_slot);
         name(w, "bindings"); byte(w, 1); uleb(w, 0);
         name(w, "address"); byte(w, 0); uleb(w, ADDRESS);
         name(w, "dispatch"); byte(w, 0); uleb(w, return_to);

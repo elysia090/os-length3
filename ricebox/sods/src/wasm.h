@@ -10,6 +10,7 @@
    leading slots; used scalar CPU globals follow in first-reference order. */
 typedef struct {
     uint8_t lanes, n, position[GLOBAL_COUNT], reg[GLOBAL_COUNT];
+    uint8_t compact, functions, fnpos[4], fn[4];
 } FragmentGlobals;
 
 typedef struct {
@@ -114,7 +115,13 @@ static inline uint32_t section(Writer *w, unsigned id) {
     return begin(w);
 }
 static inline void op_index(Writer *w, unsigned op, unsigned i) {
-    if (w->globals && (op == GET || op == SET)) {
+    if (w->globals && w->globals->compact && (op==0x10 || op==0x12)) {
+        FragmentGlobals *g=w->globals;
+        if(i>=4){w->failed=1;return;}
+        unsigned pos=g->fnpos[i];
+        if(!pos){g->fn[g->functions]=i;pos=g->fnpos[i]=++g->functions;}
+        i=pos-1;
+    } else if (w->globals && (op == GET || op == SET)) {
         FragmentGlobals *g = w->globals;
         if (i >= GLOBAL_COUNT) i -= GLOBAL_COUNT;
         else {

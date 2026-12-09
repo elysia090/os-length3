@@ -209,6 +209,9 @@ uint16_t return_tree(Node *, uint16_t first, unsigned count, uint64_t image_base
 typedef struct {
     uint32_t offset, page_id;
 } StartCursor;
+enum { SITE_SHIFT=6, SITE_PER_PAGE=1<<SITE_SHIFT, SITE_WIDTH=24, SITE_KEY_OFFSET=16 };
+uint32_t fragment_site_directory(void);
+void *starts_page(unsigned bytes);
 void starts_reset(uint32_t source_end);
 uint32_t starts_find(StartCursor *, const Node *, uint32_t count, uint64_t base, uint64_t pc);
 uint32_t starts_lookup(const Node *, uint32_t count, uint64_t base, uint64_t pc);
@@ -236,6 +239,8 @@ Insn x86_decode(const uint8_t *, uint32_t, uint64_t);
 Insn x86_mapped_decode(const uint8_t *, uint32_t, uint64_t);
 uint32_t wasm_mapped_core(uint8_t *, uint32_t);
 uint32_t wasm_mapped_strings(uint8_t *, uint32_t);
+uint32_t wasm_template(uint8_t *, uint32_t, const Elf *, const Node *, const uint16_t *,
+                       unsigned instructions, uint64_t fallthrough, unsigned xmm_mask, int wide, unsigned shape);
 uint32_t wasm_fragment(uint8_t *, uint32_t, const Elf *, const Node *, const uint16_t *,
                        unsigned instructions, uint64_t fallthrough, unsigned xmm_mask, int wide);
 uint32_t wasm_module(uint8_t *, uint32_t, const Elf *, Node *, uint32_t, uint32_t,

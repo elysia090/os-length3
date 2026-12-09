@@ -12,17 +12,32 @@ function importedLaneNames(module) {
 // before giving the Worker an actual task turn for Stop and other messages.
 const dedicated = typeof DedicatedWorkerGlobalScope !== "undefined" &&
   globalThis instanceof DedicatedWorkerGlobalScope;
+// A prioritized continuation can immediately win again when a template is
+// already compiled. Queue a normal Worker message in that case instead.
+function ordinaryTask() {
+  return new Promise(resolve => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      port2.close();
+      resolve();
+    };
+    port2.postMessage(null);
+  });
+}
+
 function fragmentCompiler() {
   let remaining = 64;
-  return async bytes => {
-    if (!dedicated || bytes.length > 4096) return WebAssembly.compile(bytes);
+  return async (bytes, reused) => {
+    if (!dedicated || (!reused && bytes.length > 4096)) return reused ?? WebAssembly.compile(bytes);
     if (remaining > 0) {
       --remaining;
-      return new WebAssembly.Module(bytes);
+      return reused ?? new WebAssembly.Module(bytes);
     }
     remaining = 64;
-    const turn = globalThis.scheduler?.yield?.() ?? new Promise(resolve => setTimeout(resolve, 0));
-    const [module] = await Promise.all([WebAssembly.compile(bytes), turn]);
+    const turn = reused ? ordinaryTask()
+      : globalThis.scheduler?.yield?.() ?? new Promise(resolve => setTimeout(resolve, 0));
+    const [module] = await Promise.all([reused ?? WebAssembly.compile(bytes), turn]);
     return module;
   };
 }
@@ -36,6 +51,7 @@ export class Image {
   #compiler;
   #profile;
   #modules = new Map();
+  #templates = [];
   #requests = 0;
   #compiled = 0;
   #links = 0;
@@ -64,16 +80,20 @@ export class Image {
 
   #code(pc, compile) {
     const cc = this.#compiler;
-    const size = cc.extend(pc), slot = cc.slot();
+    const size = (cc.extendShared ?? cc.extend)(pc), slot = cc.slot();
     if (!slot) throw new RangeError("requested entry exceeds the executable translation profile");
     let code = this.#modules.get(slot);
     if (!code) {
-      if (!size) throw new Error("missing translation for a bound code slot");
-      // compile snapshots its input before yielding. The emitter view does not escape.
-      const bytes = new Uint8Array(cc.memory.buffer, cc.output(), size);
-      const module = compile(bytes).then(result => { ++this.#compiled; return result; });
+      const key = cc.templateKey?.() ?? 0, reused = key ? this.#templates[key] : null;
+      if (!size && !reused) throw new Error("missing translation for a bound code slot");
+      // A shape caches code, not a process. Its target PCs live in this
+      // image's site records; the slot selecting them belongs to each process.
+      const bytes = size ? new Uint8Array(cc.memory.buffer, cc.output(), size) : null;
+      const module = reused ? compile(null,reused) : compile(bytes,null).then(result => { ++this.#compiled; return result; });
+
+      if (key&&!reused) this.#templates[key]=module;
       const marker = cc.additionalBinding();
-      code = {slots: marker ? [slot,marker] : [slot], module, laneNames: null};
+      code = {slots: marker ? [slot,marker] : [slot], module, key, laneNames: key ? [] : null};
       this.#modules.set(slot, code);
     }
     return code;
@@ -84,6 +104,10 @@ export class Image {
     let connected = false;
     const lanes = Object.create(null);
     const compile = fragmentCompiler();
+    // Per process: never share mutable registers or an instantiated function
+    // across owners, even if two owners run the exact same cached Image.
+    const bodies=[], site={memory:this.#compiler.memory,slot:api.activeSlot};
+
     return async () => {
       ++this.#requests;
       if (!connected) {
@@ -99,7 +123,12 @@ export class Image {
         if (!(name in lanes))
           lanes[name] = api[name] ?? new WebAssembly.Global({value:"i64", mutable:true}, 0n);
       }
-      const fragment = await WebAssembly.instantiate(module, {cpu:api, lanes});
+      let fragment=code.key ? bodies[code.key] : null;
+      if (!fragment) {
+        fragment=await WebAssembly.instantiate(module,code.key ? {cpu:api, lanes, site} : {cpu:api, lanes});
+        if(code.key) bodies[code.key]=fragment;
+      }
+      if(code.key) api.activeSlot.value=code.slots[0];
       const needed = Math.max(...code.slots) + 1;
       if (api.bindings.length < needed) api.bindings.grow(needed - api.bindings.length);
       for (const slot of code.slots) api.bindings.set(slot, fragment.exports.entry);

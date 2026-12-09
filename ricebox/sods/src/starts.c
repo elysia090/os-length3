@@ -37,6 +37,12 @@ static uint32_t reserve(uint32_t bytes) {
     cursor += bytes;
     return address | TABLE;
 }
+/* Non-guest image metadata shares this image-owned monotone storage: one
+   fixed page at a time; give callers a stable address, not the trie tag. */
+void *starts_page(unsigned n) {
+    uint32_t t=reserve(n);
+    return t ? (void *)(uintptr_t)(t & ~TABLE) : 0;
+}
 static uint32_t *lines(uint32_t token) { return (uint32_t *)(uintptr_t)(token & ~TABLE); }
 static uint16_t *slots(uint32_t token) { return (uint16_t *)(uintptr_t)(token & ~TABLE); }
 

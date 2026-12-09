@@ -217,7 +217,7 @@ static void lookup(Writer *w, const Node *nodes, uint16_t id, unsigned cold_pc) 
 
 /* Resolver inputs are target PC (local 0) and RET pop size, or zero (1).
    Local 2 is the code slot; local 3 is a verified local RET marker or zero. */
-static void dynamic_hit(Writer *w) {
+static void dynamic_hit(Writer *w, unsigned active_slot) {
     i32(w, 0); op_index(w, 0x25, 0); byte(w, 0xd1); /* table[0] is the pure-Wasm PC index. */
     begin_if(w);
     i32(w, UINT32_MAX); op_index(w, LOCAL_SET, 2); /* Closed raw module or before the first link. */
@@ -245,6 +245,7 @@ static void dynamic_hit(Writer *w) {
     op_index(w, LOCAL_GET, 2); op_index(w, 0x25, 0); byte(w, 0xd1); byte(w, 0x45);
     begin_if(w); /* This process has instantiated the image's compiled fragment. */
     apply_pop(w, KNOWN_CONTINUATION);
+    op_index(w, LOCAL_GET, 2); op_index(w, SET, active_slot);
     op_index(w, LOCAL_GET, 2); op_index(w, 0x13, 1); uleb(w, 0); /* return_call_indirect ()->i32 */
     byte(w, END); byte(w, END); byte(w, END); byte(w, END);
 }
@@ -253,7 +254,7 @@ void wasm_returns_body(Writer *w, const Node *nodes, uint16_t returns, int indir
     uint32_t body = begin(w);
     if (indirect) {
         uleb(w, 1); uleb(w, 2); byte(w, W_I32);
-        dynamic_hit(w); /* A dynamic warm hit does not search the static entry tree. */
+        dynamic_hit(w, cold_pc+1); /* A dynamic warm hit does not search the static entry tree. */
     } else uleb(w, 0);
     lookup(w, nodes, returns,cold_pc);
     if (indirect) {

@@ -9,6 +9,23 @@ static uint32_t count, decoded, emitted, functions, searches, target_steps;
 static Elf image;
 static uint32_t initial_count, frontier, units, extra_decoded, extra_emitted, last_slot, bound_slots, last_marker;
 static int may_link, userspace;
+enum { TEMPLATES = 18 + 4*16*16 };
+static uint8_t seen_template[TEMPLATES];
+static unsigned last_shape;
+typedef struct { uint64_t taken, fall; uint32_t shape, reserved; } Site;
+_Static_assert(sizeof(Site)==SITE_WIDTH && __builtin_offsetof(Site,shape)==SITE_KEY_OFFSET,"site memory ABI");
+static Site *site_page[(UINT16_MAX+1u)/SITE_PER_PAGE];
+static Site *reserve_site(unsigned slot) {
+    unsigned p=slot/SITE_PER_PAGE;
+    if (!site_page[p]) {
+        Site *r=starts_page(SITE_PER_PAGE*sizeof(*r));
+        if (!r) return 0;
+        for (unsigned i=0;i<SITE_PER_PAGE;++i) r[i]=(Site){0};
+        site_page[p]=r;
+    }
+    return &site_page[p][slot%SITE_PER_PAGE];
+}
+
 /* Only one cold straight-line fragment is being emitted at a time. */
 static uint16_t order[UNIT_STARTS];
 
@@ -70,6 +87,8 @@ static uint32_t translate_image(int external) {
     if (!start)
         return 0;
     count = decoded = target_steps = 0;
+    for (unsigned j=0;j<TEMPLATES;++j)seen_template[j]=0;
+    for(unsigned j=0;j<sizeof(site_page)/sizeof(site_page[0]);++j)site_page[j]=0;
     initial_count = units = extra_decoded = extra_emitted = last_slot = bound_slots = last_marker = 0; may_link = 0;
     starts_reset(start);
     searches = 1; /* ELF admission located the entry once. */
@@ -216,10 +235,29 @@ static int terminal(unsigned op) {
            op == CALL || op == CALL_INDIRECT || op == RET;
 }
 
+/* Exact small grammar, not a byte hash. Width, GPR and condition together
+   determine all operations and imports. Only the edge PC values may vary. */
+static unsigned template_key(unsigned n) {
+    const Insn *end=&nodes[order[n-1]].insn;
+    if (n==1 && end->op==JMP) return 1;
+    if (end->op!=JCC) return 0;
+    if (n==1) return 2+end->cc;
+    if (n!=2) return 0;
+    const Insn *t=&nodes[order[0]].insn;
+    if (t->op!=ALU_TEST || t->dst!=t->src || t->dst>=16 || end->cc>=16) return 0;
+    unsigned width=t->bits==8?0:t->bits==16?1:t->bits==32?2:t->bits==64?3:4;
+    if (width==4)return 0;
+    return 18+((width*16+t->dst)*16+end->cc);
+}
+
+API("templateKey") uint32_t template_id(void) { return last_shape; }
+uint32_t fragment_site_directory(void) { return (uint32_t)(uintptr_t)site_page; }
+
 /* An image never reopens its ELF or decodes an existing PC again. An entry
    into an old straight-line interior reuses the decoded instructions to emit
    a separately callable suffix. Warm entries do not call this function. */
-API("extend") uint32_t compile_entry(uint64_t entry) {
+static uint32_t compile_entry(uint64_t entry, int share) {
+    last_shape=0;
     last_slot = last_marker = 0;
     if (!may_link) return 0;
     unsigned key = binding(entry, 0);
@@ -265,17 +303,27 @@ API("extend") uint32_t compile_entry(uint64_t entry) {
         if (terminal(x->op) || (userspace && x->op == SYSCALL)) break;
     }
     if (!length) return 0;
-    uint32_t bytes = wasm_fragment(binary, MAX_OUTPUT, &image, nodes, order, length, pc, mask, wide);
-    if (!bytes) return 0;
+    unsigned shape=share ? template_key(length) : 0;
+    Site *site=shape && bound_slots<UINT16_MAX ? reserve_site(bound_slots+1) : 0;
+    if (!site) shape=0;
+    int existing=shape && seen_template[shape];
+    uint32_t bytes=existing ? 0 : wasm_template(binary, MAX_OUTPUT, &image, nodes, order, length, pc, mask, wide,
+                                                shape);
+    if (!bytes && !existing) return 0;
+    if (shape) {
+        last_shape=shape; *site=(Site){.taken=nodes[order[length-1]].insn.value,.fall=pc,.shape=shape}; seen_template[shape]=1;
+    }
     uint16_t slot = allocate_slot();
     if (!slot) return 0;
     nodes[order[0]].function = slot;
     nodes[order[0]].leader |= COLD_ENTRY;
     last_slot = slot;
     ++units;
-    extra_emitted += length;
+    if (!existing) extra_emitted += length;
     return bytes;
 }
+API("extend") uint32_t extend(uint64_t pc) { return compile_entry(pc,0); }
+API("extendShared") uint32_t extend_shared(uint64_t pc) { return compile_entry(pc,1); }
 
 /* Granted mapped text is at most one bounded basic block, never an implied ELF
    or a grant to adjacent executable bytes. Decode while input occupies the

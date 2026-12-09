@@ -6,6 +6,11 @@ const write=name=>'mov $1,%eax; mov $1,%edi; lea '+name+'(%rip),%rsi; mov $5,%ed
 export const budgetGuest=entry+write('armed')+'; jmp b0\n'+
   Array.from({length:256},(_,i)=>'b'+i+': inc %r8; jmp b'+(i+1)).join('\n')+
   '\nb256: '+write('done')+'; '+end+'\n.data\narmed:.ascii "ARM!\\n"\ndone:.ascii "DONE\\n"';
+// Every cold block below has the same shape but a different destination.
+// A ready template must still yield to a Stop message before the final write.
+export const shapeBudgetGuest=entry+write('armed')+'; jmp s0\n'+
+  Array.from({length:1024},(_,i)=>'s'+i+': jmp s'+(i+1)).join('\n')+
+  '\ns1024: '+write('done')+'; '+end+'\n.data\narmed:.ascii "ARM!\\n"\ndone:.ascii "DONE\\n"';
 export const largeGuest=entry+'xor %r8,%r8\n'+'add $13,%r8\n'.repeat(767)+
   'cmp $9971,%r8; jne bad; '+end+'\nbad: ud2';
 
@@ -56,5 +61,7 @@ export async function exerciseFragments(){
   const stopped=await once('burst',true);
   const restarted=await once('burst',false);
   const large=await once('large',false);
-  return {stopped,restarted,large};
+  const shapeStop=await once('shapes',true);
+  const shapeRestart=await once('shapes',false);
+  return {stopped,restarted,large,shapeStop,shapeRestart};
 }

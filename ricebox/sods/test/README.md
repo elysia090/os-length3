@@ -136,3 +136,41 @@ fragment of at most 4 KiB locally; after 64 such compiles on one connection
 it must give the event loop a turn before continuing that burst. Already
 compiled code uses the existing process-local linker. This is not a wall-time
 bound for a guest that keeps executing already linked code.
+
+A second comparison on the same platform and workload concerns **sharing short
+branch shapes within an Image**. Here the before compiler is `5ba53eb5…`,
+and after is `01adca63…`. The same paired recipe above, using different
+empty Chrome profiles, gave the following results (ms). Do not compare wall
+times directly across the two separately collected experiments.
+
+| Boundary | Before | After | Faster pairs |
+|---|---:|---:|---:|
+| New Chrome process → first line | 759.3 | 791.5 | 2/5 |
+| New Worker → first line seen by page | 470.4 | 430.2 | 4/5 |
+| Guest run → first line in Worker | 388.0 | 358.3 | 5/5 |
+| New Worker → exit | 520.5 | 477.3 | 4/5 |
+| Same Image, fresh guest → first line | 41.3 | 37.9 | 5/5 |
+| Same Image, fresh guest → exit | 48.2 | 44.3 | 5/5 |
+
+Paired savings for new Worker → first line were −7.7, 27.4, 41.9, 18.3
+and 0.2 ms. This supports a guest/Worker improvement in this sample;
+it does **not** establish faster whole-browser startup. Source ELF, namespace
+grants, first fresh nonce, subsequent stdout/stderr and status 37 were checked
+in all 20 executions.
+
+Through the first line the guest still needs 2,954 site bindings. The
+after version compiles and instantiates 2,753 fragment modules, versus
+2,954 before. A fresh guest on the same Image compiles none, but still
+instantiates 2,753 functions' modules for its own process state. By exit
+this is 3,156 versus 3,406. Generated fragment bytes to first output fall
+from 1,041,583 to 909,247 and function imports resolved from 11,816 to 4,676.
+The compiler grows from 400,261 to 411,074 bytes.
+
+Only a direct jump, a conditional jump, or a same-register TEST followed by
+a conditional jump may use a shared shape. Each Image holds immutable edge
+PCs, in 64-site pages of 24-byte records allocated only when needed (at
+most 1.5 MiB plus a 4 KiB directory). Each process supplies its own register
+globals, active slot and installed entry/return permissions; shapes contain
+no guest-memory instruction. Cold template reuse is charged to the existing
+burst budget. The ordinary queued-Stop test includes a 1,024-jump chain;
+it does not impose a new scheduling deadline on fully linked warm code.
