@@ -1,5 +1,7 @@
 # Static-process contract
 
+Full-machine physical RAM and page walking have a [separate entry point](machine/README.md); they are not the ELF process memory map.
+
 Start with the ELF mapping and the instructions the running process actually
 needs. An unsupported image is rejected at admission. An unsupported reached
 instruction or edge traps; an untaken faulting branch does not. This is not a
