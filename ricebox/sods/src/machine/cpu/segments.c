@@ -24,6 +24,8 @@ MACHINE_PORT("loadSeg") int load_seg(unsigned id, uint64_t value) {
         if (id == SS && (!long_code() || cpl() == 3 || (sel & 3) != cpl()))
             return fail(13, 0);
         cpu.seg[id] = (struct segment){.selector = sel};
+        if (id == SS)
+            block_after(BLOCK_SS);
         return 0;
     }
     struct segment d;
@@ -46,6 +48,8 @@ MACHINE_PORT("loadSeg") int load_seg(unsigned id, uint64_t value) {
         d.attr |= 1;
     }
     cpu.seg[id] = d;
+    if (id == SS)
+        block_after(BLOCK_SS);
     return 0;
 }
 MACHINE_PORT("farJump") int far_jump(unsigned sel, uint64_t off) {

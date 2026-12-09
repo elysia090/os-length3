@@ -29,11 +29,13 @@ export async function openMachine(compiler){
     if(!e.bindUnitTable(base))throw new Error('machine Wasm table not bound');
     let busy=false;
     return Object.freeze({
-      async run({maxUnits=4096}={}){
+      async run({maxUnits=4096,untilInterruptible=false}={}){
         if(busy)throw new Error('machine is running');
         if(!Number.isSafeInteger(maxUnits)||maxUnits<1||maxUnits>1000000)throw new RangeError('positive unit budget');
+        if(typeof untilInterruptible!=='boolean')throw new TypeError('boolean interrupt-window request');
         busy=true;
         try{
+          e.requestWindow(untilInterruptible);
           let n=0,publicationRaces=0;
           while(n<maxUnits&&!e.cpuStatus()){
             n+=e.dispatchUnits(maxUnits-n);
@@ -51,7 +53,7 @@ export async function openMachine(compiler){
             if(id){table.set(base+id-1,unit.exports.execute);publicationRaces=0;}
             else if(++publicationRaces>1)throw new Error('code changed during consecutive single-owner publications');
           }
-          const status=['budget','halt','fault','unsupported','bus'][e.cpuStatus()];
+          const status=['budget','halt','fault','unsupported','bus','interrupt-window'][e.cpuStatus()];
           return Object.freeze({status,units:n,ip:BigInt.asUintN(64,e.readRip()),vector:e.cpuVector(),error:e.cpuError()});
         }finally{busy=false;}
       },
@@ -59,7 +61,7 @@ export async function openMachine(compiler){
       control:i=>BigInt.asUintN(64,e.controlValue(i)),segment:(i,field)=>BigInt.asUintN(64,e.segmentValue(i,field)),
       task:field=>BigInt.asUintN(64,e.taskValue(field)),
       table:(i,field)=>BigInt.asUintN(64,e.tableValue(i,field)),mode:()=>e.modeBits(),
-      physical8:gpa=>e.getPhysical8(gpa),work:()=>({emitted:e.unitsEmitted(),decoded:e.instructionsDecoded(),linked:e.unitLinks(),hits:e.unitHits(),watchedWrites:e.watchedPageWrites(),dispatches:e.dispatchCalls()})
+      physical8:gpa=>e.getPhysical8(gpa),work:()=>({emitted:e.unitsEmitted(),decoded:e.instructionsDecoded(),linked:e.unitLinks(),hits:e.unitHits(),watchedWrites:e.watchedPageWrites(),dispatches:e.dispatchCalls(),stringGrants:e.stringGrants(),stringBatches:e.stringBatches()})
     });
   };
 }

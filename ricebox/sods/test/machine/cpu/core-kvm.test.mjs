@@ -1,17 +1,8 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';
-import {execFileSync} from 'node:child_process';
+import {runHardware as run} from './hardware.mjs';
 import {openMachine} from '../../../src/machine/cpu/index.mjs';
 import {compiler,fixture,entry,args,observe,checkTransition,data} from './fixture.mjs';
 const machine=await openMachine(compiler);
-function run(f,arg=0){
-  const dir=mkdtempSync(join(tmpdir(),'sods-hw-core-'));
-  try{const path=join(dir,'ram');writeFileSync(path,f.ram);
-    const s=execFileSync(process.env.KVM_CORE,[path,entry.toString(16),arg.toString(16)],{encoding:'utf8',timeout:2000,killSignal:'SIGKILL'}).trim().split('\n');
-    const r=s[0].split(' ').map(x=>BigInt('0x'+x));assert.equal(r.length,30);
-    return {regs:r,data:Buffer.from(s[1],'hex')};
-  }finally{rmSync(dir,{recursive:true,force:true});}
-}
 test('genuine protected entry to IA-32e: same RAM bytes, all 30 CPU observations and physical guest output',async()=>{
   const f=fixture('transition'),h=run(f),m=await machine(args(f)),r=await m.run();
   checkTransition(m,r);assert.deepEqual(observe(m,r),h.regs);assert.deepEqual(data(m),h.data);

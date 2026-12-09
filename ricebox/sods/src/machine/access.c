@@ -2,6 +2,12 @@
 #include "cpu/writes.h"
 #ifdef SODS_MACHINE_CPU
 #include "cpu/page-mode.h"
+#include "cpu/cell.h"
+#define CELL_PARAM ,struct cpu_cell *cell
+#define NO_CELL ,0
+#else
+#define CELL_PARAM
+#define NO_CELL
 #endif
 
 // A non-bus fault is returned to the CPU owner; no exception frame is
@@ -23,8 +29,8 @@ static int failure(int status,uint64_t va,unsigned access){
     return status;
 }
 #ifdef SODS_MACHINE_CPU
-// The CPU already resolved an exact fetch span. Reuse its status without a second walk.
-int machine_report_fetch(int status,uint64_t va,unsigned access){vector=error=0;return failure(status,va,access);}
+// The CPU already resolved an exact fetch or data span. Reuse its status without a second walk.
+int machine_report_resolution(int status,uint64_t va,unsigned access){vector=error=0;return failure(status,va,access);}
 #endif
 MACHINE_PORT("faultVector") unsigned machine_fault_vector(void){return vector;}
 MACHINE_PORT("faultError") unsigned machine_fault_error(void){return error;}
@@ -58,7 +64,7 @@ static void write_one(uint8_t *p,unsigned n,uint64_t value){
     else if(n==4){const uint32_t x=(uint32_t)value;__builtin_memcpy(p,&x,4);}
     else __builtin_memcpy(p,&value,8);
 }
-static int operand(uint64_t va,unsigned width,unsigned cpl,unsigned wp,unsigned access,uint64_t value){
+static int operand(uint64_t va,unsigned width,unsigned cpl,unsigned wp,unsigned access,uint64_t value CELL_PARAM){
     vector=error=0;
     if((width!=1 && width!=2 && width!=4 && width!=8) || (cpl!=0 && cpl!=3) || wp>1)
         return MACHINE_BAD_ARGUMENT;
@@ -76,6 +82,9 @@ static int operand(uint64_t va,unsigned width,unsigned cpl,unsigned wp,unsigned 
     const uint64_t first=s.gpa;
     if(n==width){
         uint8_t *p=machine_ram_span(first,n);if(!p)return MACHINE_NO_RAM;
+#ifdef SODS_MACHINE_CPU
+        if(cell){*cell=(struct cpu_cell){p,0,n};return 0;}
+#endif
         if(access&ACCESS_WRITE){write_one(p,n,value);MACHINE_COMMITTED(p,n);}
         else last_value=read_one(p,n);
         return 0;
@@ -93,6 +102,9 @@ static int operand(uint64_t va,unsigned width,unsigned cpl,unsigned wp,unsigned 
     if(!(access&ACCESS_EXEC))p=machine_ram_span(first,n);
     if(!p)return MACHINE_NO_RAM;
     uint8_t *q=machine_ram_span(s.gpa,width-n);if(!q)return MACHINE_NO_RAM;
+#ifdef SODS_MACHINE_CPU
+    if(cell){*cell=(struct cpu_cell){p,q,n};return 0;}
+#endif
     if(access&ACCESS_WRITE){
         __builtin_memcpy(p,&value,n);
         __builtin_memcpy(q,(uint8_t *)&value+n,width-n);
@@ -104,11 +116,17 @@ static int operand(uint64_t va,unsigned width,unsigned cpl,unsigned wp,unsigned 
     return 0;
 }
 MACHINE_PORT("readOperand") int machine_read_operand(uint64_t va,unsigned width,unsigned cpl) {
-    return operand(va,width,cpl,0,0,0);
+    return operand(va,width,cpl,0,0,0 NO_CELL);
 }
 MACHINE_PORT("writeOperand") int machine_write_operand(uint64_t va,unsigned width,unsigned cpl,unsigned wp,uint64_t value) {
-    return operand(va,width,cpl,wp,ACCESS_WRITE,value);
+    return operand(va,width,cpl,wp,ACCESS_WRITE,value NO_CELL);
 }
 MACHINE_PORT("fetchBytes") int machine_fetch_bytes(uint64_t va,unsigned width,unsigned cpl) {
-    return operand(va,width,cpl,0,ACCESS_EXEC,0);
+    return operand(va,width,cpl,0,ACCESS_EXEC,0 NO_CELL);
 }
+
+#ifdef SODS_MACHINE_CPU
+int machine_prepare_write(uint64_t va,unsigned width,unsigned cpl,unsigned wp,struct cpu_cell *cell){
+    return operand(va,width,cpl,wp,ACCESS_WRITE,0,cell);
+}
+#endif

@@ -2,7 +2,8 @@
 #define SODS_MACHINE_CORE_H
 #include "../memory.h"
 
-enum { CORE_RUN, CORE_HALT, CORE_FAULT, CORE_UNSUPPORTED, CORE_BUS };
+enum { CORE_RUN, CORE_HALT, CORE_FAULT, CORE_UNSUPPORTED, CORE_BUS, CORE_WINDOW };
+enum { BLOCK_STI = 1, BLOCK_SS = 2 };
 enum { ES, CS, SS, DS, FS, GS };
 enum { CR0_PE = 1, CR0_WP = 1 << 16, CR4_PAE = 32, EFER_LME = 256, EFER_LMA = 1024, EFER_NXE = 2048 };
 #define CR0_PG (UINT64_C(1) << 31)
@@ -20,9 +21,14 @@ struct core {
     struct segment seg[6], tr;
     struct descriptor_table gdt, idt;
     unsigned status, vector, error, booted;
+    uint8_t shadow, next_shadow, request_window;
     uint64_t context;
 };
 extern struct core cpu;
+// A second instruction of the same blocking kind need not extend the shadow.
+static inline void block_after(unsigned kind) {
+    cpu.next_shadow = cpu.shadow == kind ? 0 : kind;
+}
 int machine_select_page_root(uint64_t);
 int machine_invalidate_linear(uint64_t);
 int machine_read_operand(uint64_t, unsigned, unsigned);
@@ -40,8 +46,11 @@ static inline unsigned cpl(void) {
 int fail(unsigned vec, unsigned err);
 int unsupported(void);
 int flags_supported(uint64_t);
+void add_flags(unsigned, uint64_t, uint64_t, uint64_t);
+void sub_flags(unsigned, uint64_t, uint64_t, uint64_t);
+void logic_flags(unsigned, uint64_t);
 int mmu_error(int st);
-int machine_report_fetch(int, uint64_t, unsigned);
+int machine_report_resolution(int, uint64_t, unsigned);
 uint64_t mem_read(uint64_t, unsigned, unsigned seg);
 int mem_write(uint64_t, unsigned, uint64_t, unsigned seg);
 uint64_t system_read(uint64_t, unsigned);

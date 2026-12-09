@@ -250,9 +250,14 @@ MACHINE_PORT("haltCpu") int halt_cpu(void) {
     cpu.status = CORE_HALT;
     return 0;
 }
+MACHINE_PORT("directionFlag") void direction_flag(unsigned back) {
+    cpu.flags = (cpu.flags & ~UINT64_C(1024)) | (back ? 1024 : 0);
+}
 MACHINE_PORT("interruptFlag") int interrupt_flag(unsigned on) {
     if (cpl() > ((cpu.flags >> 12) & 3))
         return fail(13, 0);
+    if (on && !(cpu.flags & 512))
+        block_after(BLOCK_STI);
     cpu.flags = (cpu.flags & ~UINT64_C(512)) | (on ? 512 : 0);
     return 0;
 }

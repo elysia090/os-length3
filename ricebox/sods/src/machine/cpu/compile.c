@@ -12,6 +12,11 @@ enum helper {
     PORT_PC,
     PORT_RF,
     PORT_FA,
+    PORT_MADD,
+    PORT_MOR,
+    PORT_MAND,
+    PORT_MSUB,
+    PORT_MXOR,
     PORT_FSUB,
     PORT_FL,
     PORT_LM,
@@ -30,6 +35,9 @@ enum helper {
     PORT_SGS,
     PORT_CPUID,
     PORT_IFLG,
+    PORT_DF,
+    PORT_MOVS,
+    PORT_STOS,
     PORT_HALT,
     PORT_UD,
     PORT_GP,
@@ -50,6 +58,11 @@ static const struct fn fn[PORT_N_HELPERS] = {[PORT_RG] = {"readGpr", "i", "l"},
                                              [PORT_WG] = {"writeGpr", "iil", ""},
                                              [PORT_PC] = {"atRip", "l", ""},
                                              [PORT_RF] = {"readFlags", "", "l"},
+                                             [PORT_MADD] = {"addMemory", "ilil", "i"},
+                                             [PORT_MOR] = {"orMemory", "ilil", "i"},
+                                             [PORT_MAND] = {"andMemory", "ilil", "i"},
+                                             [PORT_MSUB] = {"subMemory", "ilil", "i"},
+                                             [PORT_MXOR] = {"xorMemory", "ilil", "i"},
                                              [PORT_FA] = {"addFlags", "illl", ""},
                                              [PORT_FSUB] = {"subFlags", "illl", ""},
                                              [PORT_FL] = {"logicFlags", "il", ""},
@@ -68,6 +81,9 @@ static const struct fn fn[PORT_N_HELPERS] = {[PORT_RG] = {"readGpr", "i", "l"},
                                              [PORT_WMSR] = {"writeMsr", "", "i"},
                                              [PORT_SGS] = {"swapGs", "", "i"},
                                              [PORT_CPUID] = {"cpuId", "", ""},
+                                             [PORT_DF] = {"directionFlag", "i", ""},
+                                             [PORT_MOVS] = {"moveString", "iiiil", ""},
+                                             [PORT_STOS] = {"storeString", "iiiil", ""},
                                              [PORT_IFLG] = {"interruptFlag", "i", "i"},
                                              [PORT_HALT] = {"haltCpu", "", "i"},
                                              [PORT_UD] = {"raiseUD", "", "i"},
@@ -237,7 +253,7 @@ static void refill(struct cursor *c) {
         unsigned access = ACCESS_EXEC | (cpl() == 3 ? ACCESS_USER : 0);
         int st = machine_resolve(va, access, &r);
         if (st) {
-            (void)mmu_error(machine_report_fetch(st, va, access));
+            (void)mmu_error(machine_report_resolution(st, va, access));
             return;
         }
         pa = r.gpa;
@@ -283,7 +299,7 @@ struct operand {
     int64_t disp;
 };
 struct prefix {
-    unsigned rex, rex_seen, op16, addr32, seg, explicit_seg;
+    unsigned rex, rex_seen, op16, addr32, seg, explicit_seg, rep;
 };
 static struct operand rm(struct cursor *c, struct prefix f, unsigned modrm) {
     unsigned mod = modrm >> 6, r = modrm & 7;
@@ -380,7 +396,10 @@ static int instruction(struct build *b, struct cursor *c, uint64_t at) {
         op = take(c, 1);
         if (c->invalid || cpu.status)
             return 1;
-        if (op == 0x66) {
+        if (op == 0xf3) {
+            f.rep = 1;
+            f.rex = f.rex_seen = 0;
+        } else if (op == 0x66) {
             f.op16 = 1;
             f.rex = f.rex_seen = 0;
         } else if (op == 0x64 || op == 0x65) {
@@ -399,6 +418,9 @@ static int instruction(struct build *b, struct cursor *c, uint64_t at) {
             break;
     }
     const unsigned width = f.rex & 8 ? 64 : f.op16 ? 16 : 32;
+    const int string = op == 0xa4 || op == 0xa5 || op == 0xaa || op == 0xab;
+    if (f.rep && !string)
+        return unsupported_insn(b, at);
     int terminal = 0;
     if (op >= 0xb8 && op <= 0xbf) {
         const uint64_t imm = take(c, width / 8);
@@ -406,6 +428,18 @@ static int instruction(struct build *b, struct cursor *c, uint64_t at) {
         i32(w, width);
         i64(w, imm);
         call(b, PORT_WG);
+    } else if (string) {
+        pc(b, at);
+        i32(w, (op & 1) ? width / 8 : 1);
+        i32(w, f.addr32);
+        i32(w, f.seg);
+        i32(w, f.rep);
+        i64(w, c->off);
+        call(b, (op == 0xa4 || op == 0xa5) ? PORT_MOVS : PORT_STOS);
+        return 1;
+    } else if (op == 0xfc || op == 0xfd) {
+        i32(w, op == 0xfd);
+        call(b, PORT_DF);
     } else if (op >= 0xa0 && op <= 0xa3) { // MOV accumulator, moffs or the reverse
         const unsigned size = (op & 1) ? width : 8;
         const uint64_t off = take(c, f.addr32 ? 4 : 8);
@@ -459,14 +493,14 @@ static int instruction(struct build *b, struct cursor *c, uint64_t at) {
     } else if (op == 0x83 || op == 0x81 || op == 0x0d || op == 0x05 || op == 0x2d || op == 0x3d ||
                op == 0x35 || op == 0x25 || op == 0x31 || op == 0x01 || op == 0x29 || op == 0x39) {
         unsigned m = 0, alu = 0, dst = 0;
+        struct operand target = {0};
         uint64_t iv = 0;
         int immediate = 1;
         if (op == 0x83 || op == 0x81) {
             m = take(c, 1);
             alu = (m >> 3) & 7;
-            if ((m >> 6) != 3)
-                return unsupported_insn(b, at);
-            dst = (m & 7) | ((f.rex & 1) << 3);
+            target = rm(c, f, m);
+            dst = target.reg;
             if (op == 0x83)
                 iv = (int8_t)take(c, 1);
             else if (width == 16)
@@ -475,9 +509,8 @@ static int instruction(struct build *b, struct cursor *c, uint64_t at) {
                 iv = (int32_t)take(c, 4);
         } else if (op == 0x31 || op == 0x01 || op == 0x29 || op == 0x39) {
             m = take(c, 1);
-            if ((m >> 6) != 3)
-                return unsupported_insn(b, at);
-            dst = (m & 7) | ((f.rex & 1) << 3);
+            target = rm(c, f, m);
+            dst = target.reg;
             alu = (op >> 3) & 7;
             immediate = 0;
         } else {
@@ -492,8 +525,33 @@ static int instruction(struct build *b, struct cursor *c, uint64_t at) {
                                                    : 0;
         if (!operator)
             return unsupported_insn(b, at);
-        get(b, dst);
-        narrow(w, width);
+        if (target.mem && alu != 7) {
+            const unsigned operation = alu == 0   ? PORT_MADD
+                                       : alu == 1 ? PORT_MOR
+                                       : alu == 4 ? PORT_MAND
+                                       : alu == 5 ? PORT_MSUB
+                                                  : PORT_MXOR;
+            pc(b, at);
+            i32(w, target.segment);
+            ea(b, target, c->off);
+            i32(w, width);
+            if (immediate)
+                i64(w, iv);
+            else
+                get(b, ((m >> 3) & 7) | ((f.rex & 4) << 1));
+            call(b, operation);
+            check(w);
+            pc(b, c->off);
+            return 1;
+        }
+        if (target.mem) {
+            pc(b, at);
+            src(b, target, c->off, width);
+            terminal = 1;
+        } else {
+            get(b, dst);
+            narrow(w, width);
+        }
         local(w, LOCAL_SET, 0);
         if (immediate)
             i64(w, iv);
@@ -526,6 +584,7 @@ static int instruction(struct build *b, struct cursor *c, uint64_t at) {
         i32(w, op == 0xfb);
         call(b, PORT_IFLG);
         check(w);
+        terminal = op == 0xfb;
     } else if (op == 0x9c || (op >= 0x50 && op <= 0x57)) {
         const unsigned n = f.op16 ? 2 : mode64 ? 8 : 4;
         pc(b, at);
@@ -700,7 +759,9 @@ MACHINE_PORT("compileUnit") unsigned compile_unit(void) {
     byte(&b.w, 1);
     byte(&b.w, 3);
     byte(&b.w, W_I64);
-    for (unsigned i = 0; i < MAX_OPS; i++) {
+    // The successor of STI / MOV SS must publish the exact next boundary.
+    const unsigned max_ops = cpu.shadow ? 1 : MAX_OPS;
+    for (unsigned i = 0; i < max_ops; i++) {
         uint64_t at = c.off;
         c.insn_bytes = 0;
         c.invalid = 0;
@@ -724,7 +785,7 @@ MACHINE_PORT("compileUnit") unsigned compile_unit(void) {
         decoded_insns++;
         if (terminal)
             break;
-        if (i + 1 == MAX_OPS)
+        if (i + 1 == max_ops)
             pc(&b, c.off);
     }
     byte(&b.w, END);

@@ -54,7 +54,7 @@ static unsigned unit_set(uint64_t ip) {
     return (unsigned)(ip ^ (ip >> 8) ^ (ip >> 17) ^ (ip >> 33)) & (UNIT_SETS - 1);
 }
 static uint32_t code_access(void) {
-    return ((unsigned)cpu.seg[CS].attr << 2) | cpl();
+    return ((unsigned)cpu.seg[CS].attr << 3) | (!!cpu.shadow << 2) | cpl();
 }
 static int same_context(const struct unit *u) {
     return u->ip == cpu.rip && u->context == cpu.context && u->base == cpu.seg[CS].base &&
@@ -156,14 +156,31 @@ MACHINE_PORT("dispatchUnits") unsigned dispatch_units(unsigned budget) {
         return 0;
     unsigned executed = 0;
     dispatches++;
-    while (executed < budget && !cpu.status) {
+    while (!cpu.status) {
+        if (cpu.request_window && (cpu.flags & 512) && !cpu.shadow) {
+            cpu.status = CORE_WINDOW;
+            break;
+        }
+        if (executed == budget)
+            break;
         const unsigned id = find_unit();
         if (!id)
             break;
         ((void (*)(void))(uintptr_t)(table_base + id - 1))();
+        if (cpu.shadow || cpu.next_shadow) {
+            if (!cpu.status || cpu.status == CORE_HALT)
+                cpu.shadow = cpu.next_shadow;
+            cpu.next_shadow = 0;
+        }
         ++executed;
     }
     return executed;
+}
+// The host requests an observable boundary, not an emulated external IRQ.
+MACHINE_PORT("requestWindow") void request_window(unsigned enabled) {
+    if (cpu.status == CORE_WINDOW)
+        cpu.status = CORE_RUN;
+    cpu.request_window = !!enabled;
 }
 MACHINE_PORT("dispatchCalls") uint64_t dispatch_calls(void) {
     return dispatches;

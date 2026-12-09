@@ -30,7 +30,7 @@ empty descriptor tables, paging off, flags=2 and ESI=`bootArgument` (default 0).
 * [cache.c](cache.c) owns dispatch. A hit requires a full PC, address-space
   generation, actual code-segment attributes and the versions of at most two
   fetched physical pages. Wasm dispatches through a checked function table
-  until a real miss, stop or budget boundary. Only then does [index.mjs](index.mjs)
+  until a real miss, stop, requested interrupt window or budget boundary. Only then does [index.mjs](index.mjs)
   regain control; it compiles and links emitted bytes, not guest instructions.
   The cache has 128 unit slots and 256 page tags, four ways each. Ordinary data
   writes test one private bit per touched frame; no range revalidation, code
@@ -53,11 +53,51 @@ empty descriptor tables, paging off, flags=2 and ESI=`bootArgument` (default 0).
   checked PDPTEs at the architecturally defined control transitions; it does
   not reread the directory pointers on a warm access. XD is reserved until NXE
   is enabled. Device and memory-type semantics are not modeled.
-* `run` returns `halt`, `budget`, `fault`, `bus` or `unsupported`, plus the
+* `run` returns `halt`, `budget`, `fault`, `bus` or `unsupported` (and, when requested, `interrupt-window`), plus the
   current instruction address and fault vector/error. A budget counts unit
   invocations, not retired x86 instructions. Faults stop **before** synthesizing
   an IDT frame. A hardware witness may enter a guest-owned handler to report its
   frame; that does not imply this component delivered the exception.
+
+## What retires before a stop
+
+An ordinary load/store or memory-destination ADD/OR/AND/SUB/XOR (16/32/64-bit)
+checks its **entire** operand before changing application bytes, registers or
+flags. [The RMW path](rmw.c) checks write permission even if the value would
+not change, reuses that grant to read the old value, then commits bytes and
+flags. CMP checks read permission. A preceding instruction stays retired;
+page-table A/D effects are not operand bytes and need not roll back.
+
+[MOVS/STOS](string.c) admit byte/word/dword/qword, with or without REP.
+The model reads an entire source element before writing its destination. On a
+fault, only earlier complete elements have changed memory and indices/count;
+RIP still identifies the original instruction. Addr32 uses ESI/EDI/ECX, not
+their 64-bit initial values. An empty REP touches neither operand. Valid runs
+acquire page-sized spans instead of looking up every element; MOVS uses bulk
+copy only when physical overlap preserves that element order. The ordinary
+one-element and 147-element in-page copies both take two grants and one batch.
+
+`await cpu.run({untilInterruptible:true})` requests the first available
+maskable-interrupt window. An open window (`IF=1` with no STI/MOV SS shadow)
+returns before delivering an interrupt. A repeated poll at this position does
+no work; call `run()` to continue the **same** machine. The shadowed successor
+is a one-instruction unit; a long REP can stop between its completed elements.
+Ordinary execution does not poll a host or call JS for each instruction.
+This is not timed IRQ arrival, IDT delivery, a device model or a cycle clock.
+
+**String ordering profile.** This virtual CPU uses elemental order; it
+does not advertise ERMS/FSRM or Intel's model-specific fast-string control.
+[Intel SDM vol. 1 §§7.3.9.2–3](https://cdrdv2-public.intel.com/843827/253665-sdm-vol-1-dec-24.pdf#page=195)
+describes iteration and optional implementation-dependent grouping. That
+description alone is not a byte-order theorem for two VAs mapping one physical
+page. The hardware gate reports two distinct comparisons: ordinary native
+Linux versus ordinary KVM on the same bytes, and real single-stepped KVM
+versus this virtual profile at each element. On the reference Intel machine,
+four of thirteen ordinary copies differed from elemental order. It also
+exposed an interrupt window after 128 bytes where the virtual CPU exposed it
+after one. Both windows described the observed prefix exactly; resuming either
+finished the same 8192-byte fill. We do **not** claim matching unstepped
+fast-string alias results or matching interrupt latency on arbitrary hardware.
 
 ## Reproduce from the repository root
 

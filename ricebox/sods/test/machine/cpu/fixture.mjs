@@ -33,6 +33,18 @@ export function fixture(name){
     for(const [vector,label] of gates){
       const ip=syms[label];q(0x15000+8*vector,(ip&65535n)|(8n<<16n)|(0x8en<<40n)|((ip>>16n)<<48n));
     }
+    if(name==='retirement'){
+      // Several identity-mapped pages, deliberate holes, an ordinary RO page,
+      // and a physical alias. No machine internals supply the expected output.
+      for(let i=0x20000;i<0x30000;i++)ram[i]=(i*91+(i>>>4)*29+(i>>>12)*53+0x37)&255;
+      for(const i of [0x22,0x2a,0x2e])q(0x4000+8*i,0);
+      q(0x4000+8*0x2b,0x23003);q(0x4000+8*0x26,0x26001);q(0x4000+8*0x27,0x23003);q(0x4000+8*0x2c,0xe00003);
+      Buffer.from([0xb8,42,0,0,0,0xb9]).copy(ram,0x2dffa);
+      for(const [v,label] of [[13,'gp64'],[14,'pf64']]){
+        const x=syms[label];q(0x15000+v*16,(x&65535n)|(24n<<16n)|(0x8en<<40n)|(((x>>16n)&65535n)<<48n));
+        q(0x15008+v*16,x>>32n);
+      }
+    }
     if(name==='ring-rights'){
       q(0x1b004,0x1d000);
       for(const [v,handler] of [[6,'ud64'],[12,'ss64'],[13,'gp64']]){
