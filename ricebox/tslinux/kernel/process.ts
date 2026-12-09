@@ -1,5 +1,6 @@
 import {forkFailure, forkIdentity} from './fork-preparation.ts';
 export {ForkPreparationChangedError} from './fork-preparation.ts';
+import {retireRobustList} from './robust-list.ts';
 import {ReadLifetimeError, memoryEpoch, retireMemoryView} from './read-lifetime.ts';
 import {executableSourceFor, unchangedExecutableSource, type ExecutableSource} from './executable-source.ts';
 import {blockExecTree, captureExecCaller, checkExecTree, execMayRun, finishExecDescriptors, installExecLayout,
@@ -2205,23 +2206,11 @@ export class Kernel implements Kern {
 function robustExit(kernel: Kernel, t: Task): void {
   if (!t.robust) return;
   const p = t.proc, v = p.view;
-  const head = t.robust;
-  const offset = Number(v.getBigInt64(head + 8, true));
-  const pending = Number(v.getBigUint64(head + 16, true) & ~1n);
-  const mark = (entry: number): void => {
-    const at = entry + offset;
-    const word = v.getUint32(at, true);
-    if ((word & 0x3fffffff) !== t.tid) return;
-    v.setUint32(at, (word & 0x80000000) | 0x40000000, true); // FUTEX_OWNER_DIED, waiters kept
-    if (word & 0x80000000) kernel.futexWake(p.futexKey(at), 1, -1);
-  };
-  let entry = Number(v.getBigUint64(head, true) & ~1n);
-  for (let n = 0; entry !== head && entry && n < 2048; n++) {
-    const next = Number(v.getBigUint64(entry, true) & ~1n);
-    if (entry !== pending) mark(entry);
-    entry = next;
-  }
-  if (pending) mark(pending);
+  retireRobustList(BigInt(t.robust),t.tid,{
+    load64: at=>v.getBigUint64(Number(at),true), load32: at=>v.getUint32(Number(at),true),
+    store32: (at,word)=>v.setUint32(Number(at),word,true),
+    wake: at=>kernel.futexWake(p.futexKey(Number(at)),1,-1),
+  });
 }
 
 /** The parts of [from, to) outside the ranges `keep` ([[start, end]], any order). */

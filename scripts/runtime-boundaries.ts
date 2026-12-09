@@ -49,7 +49,7 @@ export function allowed(from: string, specifier: string): boolean {
   if (!specifier.startsWith('./') && !specifier.startsWith('../')) return false;
   const target = posix.normalize(posix.join(posix.dirname(from), specifier.split(/[?#]/)[0]!));
   if (from === SODS_USERSPACE_ENTRY)
-    return ['image','index','launch','user-stop'].some(name => target === 'ricebox/sods/src/' + name + '.mjs');
+    return ['image','index','launch','mapped','user-stop'].some(name => target === 'ricebox/sods/src/' + name + '.mjs');
   const owner = ROOTS.find(root => inside(from, root));
   if (!owner || target === 'ricebox/tslinux/run.ts' || target.includes('/test/') || /\.(test|spec)\./.test(target)) return false;
   if (target === TSLINUX_FILES_ENTRY) return from === 'ricebox/distribution/runtime/packed-file.ts';

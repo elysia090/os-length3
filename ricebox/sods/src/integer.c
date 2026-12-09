@@ -418,7 +418,7 @@ static void bit_scan(Writer *w, const Elf *e, const Insn *x, uint64_t next) {
 
 void wasm_integer(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
     switch (x->op) {
-    case BT_REG:
+    case BT_REG: case BTS_REG: case BTR_REG: case BTC_REG:
         op_index(w, GET, 16); i64(w, ~UINT64_C(1)); byte(w, I64_AND);
         op_index(w, GET, x->dst);
         if (x->src == IMM_OPERAND) {
@@ -429,6 +429,18 @@ void wasm_integer(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
             byte(w,0x88); /* Wasm i64.shr_u already selects modulo 64. */
         }
         i64(w,1); byte(w,I64_AND); byte(w,I64_OR); op_index(w,SET,16);
+        if (x->op != BT_REG) {
+            op_index(w,GET,x->dst);
+            if (x->src == IMM_OPERAND) i64(w,UINT64_C(1) << x->value);
+            else {
+                i64(w,1); op_index(w,GET,x->src);
+                if (x->bits != 64) { i64(w,x->bits-1); byte(w,I64_AND); }
+                byte(w,0x86);
+            }
+            if (x->op == BTR_REG) { i64(w,UINT64_MAX); byte(w,I64_XOR); }
+            byte(w,x->op == BTS_REG ? I64_OR : x->op == BTR_REG ? I64_AND : I64_XOR);
+            narrow(w,x->bits); write_register(w,x->dst,x->bits);
+        }
         break;
     case MOV_IMM:
         i64(w, x->value);
@@ -440,6 +452,27 @@ void wasm_integer(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
         narrow(w, x->bits); /* CWDE writes EAX and clears its upper 32 bits. */
         op_index(w, SET, 0);
         break;
+    case ROTL_REG: case ROTR_REG: {
+        int left=x->op==ROTL_REG;
+        if (x->src==IMM_OPERAND) i64(w,x->value & (x->bits-1));
+        else { op_index(w,GET,1); i64(w,x->bits-1); byte(w,I64_AND); }
+        op_index(w,LOCAL_SET,1);
+        read_register(w,x->dst,x->bits); if (x->bits==32) byte(w,I32_WRAP);
+        op_index(w,LOCAL_GET,1);
+        if (x->bits==32) { byte(w,I32_WRAP); byte(w,left?0x77:0x78); byte(w,I64_FROM_BOOL); }
+        else byte(w,left?0x89:0x8a);
+        op_index(w,LOCAL_SET,2); write_result(w,x);
+        op_index(w,LOCAL_GET,1); byte(w,I64_EQZ); byte(w,0x45); begin_if(w);
+        op_index(w,GET,16); i64(w,~UINT64_C(1)); byte(w,I64_AND);
+        op_index(w,LOCAL_GET,2); if (!left) { i64(w,x->bits-1); byte(w,0x88); }
+        i64(w,1); byte(w,I64_AND); byte(w,I64_OR); op_index(w,SET,16);
+        op_index(w,LOCAL_GET,1); i64(w,1); byte(w,I64_EQ); begin_if(w);
+        op_index(w,GET,16); i64(w,~UINT64_C(0x800)); byte(w,I64_AND);
+        op_index(w,LOCAL_GET,2); i64(w,x->bits-1); byte(w,0x88);
+        op_index(w,LOCAL_GET,2); if (!left) { i64(w,x->bits-2); byte(w,0x88); }
+        byte(w,I64_XOR); i64(w,1); byte(w,I64_AND); i64(w,11); byte(w,0x86); byte(w,I64_OR); op_index(w,SET,16);
+        byte(w,END); byte(w,END); break;
+    }
     case SCAN_LOW: case SCAN_HIGH:
         bit_scan(w, e, x, next_pc); break;
     case DOUBLE_LEFT: case DOUBLE_RIGHT:
@@ -480,6 +513,29 @@ void wasm_integer(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
     case CMPXCHG_MEM:
         compare_exchange(w, e, x, next_pc);
         break;
+    case LEAVE:
+        if (!wasm_operand_offset(w,e,x,next_pc,8,4)) break;
+        scalar_access(w,64,0); op_index(w,GET,5); i64(w,8); byte(w,I64_ADD); op_index(w,SET,4);
+        op_index(w,SET,5); break; /* the failed load cannot expose a changed RSP */
+    case XADD:
+        if (x->dst == MEM_OPERAND) {
+            if (!wasm_operand_offset(w,e,x,next_pc,x->bits/8,6)) break;
+            op_index(w,0x22,3); scalar_access(w,x->bits,0);
+        } else read_register(w,x->dst,x->bits);
+        op_index(w,LOCAL_SET,0);
+        read_register(w,x->src,x->bits); op_index(w,0x22,1); op_index(w,LOCAL_GET,0);
+        byte(w,I64_ADD); narrow(w,x->bits); op_index(w,LOCAL_SET,2);
+        if (x->dst == MEM_OPERAND) {
+            op_index(w,LOCAL_GET,3); op_index(w,LOCAL_GET,2); scalar_access(w,x->bits,1);
+        }
+        op_index(w,LOCAL_GET,0); write_register(w,x->src,x->bits);
+        if (x->dst != MEM_OPERAND) { op_index(w,LOCAL_GET,2); write_register(w,x->dst,x->bits); }
+        arithmetic_flags(w,x->bits,ADD_FLAGS,0); break;
+    case XCHG_MEM:
+        if (!wasm_operand_offset(w,e,x,next_pc,x->bits/8,6)) break;
+        op_index(w,0x22,3); scalar_access(w,x->bits,0); op_index(w,LOCAL_SET,0);
+        op_index(w,LOCAL_GET,3); read_register(w,x->src,x->bits); scalar_access(w,x->bits,1);
+        op_index(w,LOCAL_GET,0); write_register(w,x->src,x->bits); break;
     case XCHG_REG:
         if (x->src == x->dst) {
             /* ModRM EAX,EAX is a real dword write, unlike the short NOP. */

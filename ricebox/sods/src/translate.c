@@ -276,3 +276,28 @@ API("extend") uint32_t compile_entry(uint64_t entry) {
     extra_emitted += length;
     return bytes;
 }
+
+/* Granted mapped text is at most one bounded basic block, never an implied ELF
+   or a grant to adjacent executable bytes. Decode while input occupies the
+   output arena; only after recording all instructions may emission overwrite it. */
+enum { MAPPED_INSNS = 256, MAPPED_INPUT = MAPPED_INSNS * 15 };
+API("mappedCapacity") uint32_t mapped_capacity(void) { return MAPPED_INPUT; }
+API("mappedBlock") uint32_t mapped_block(uint64_t pc, uint32_t length) {
+    if (!length || length > MAPPED_INPUT || pc >= UINT64_C(1) << 32 ||
+        length > (UINT64_C(1) << 32) - pc) return 0;
+    unsigned n = 0, off = 0, mask = 0; int wide = 0;
+    while (off < length && n < MAPPED_INSNS) {
+        Node *b = &nodes[n];
+        b->pc = pc + off;
+        b->insn = x86_mapped_decode(binary + off, length - off, b->pc);
+        const Insn *x = &b->insn;
+        order[n] = (uint16_t)n; ++n;
+        if (xmm_op(x->op)) mask |= xmm_registers(x);
+        if (x->op == UDIV && x->bits == 64) wide = 1;
+        off += x->nbytes;
+        if (terminal(x->op) || x->op == SYSCALL) break;
+    }
+    return wasm_fragment(binary, MAX_OUTPUT, 0, nodes, order, n, pc + off, mask, wide);
+}
+API("mappedCore") uint32_t mapped_core_module(void) { return wasm_mapped_core(binary, MAX_OUTPUT); }
+API("mappedStrings") uint32_t mapped_string_module(void) { return wasm_mapped_strings(binary, MAX_OUTPUT); }

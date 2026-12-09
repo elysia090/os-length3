@@ -1,8 +1,7 @@
 // Code view of one address space. Its VM owner authorizes and installs
 // private RX mappings. This is not itself a Linux permission API.
-import {DYNAMIC_FILE_LIMIT, DYNAMIC_ROLES} from '../../../sods/runtime/translation/dynamic-load.ts';
+import {DYNAMIC_FILE_LIMIT, DYNAMIC_ROLES} from './elf-object.ts';
 import type {MappedText, MappedTranslate} from '../../../sods/runtime/translation/mapped.ts';
-import {withMappedOutput} from '../../../sods/runtime/translation/translator.ts';
 import {isShared} from '../../../host/platform.ts';
 import {executableSourceFor, unchangedExecutableSource, type ExecutableSource} from '../executable-source.ts';
 import {E, FsError, MNT, sameBytes, type File, type Mount, type Vfs} from '../fs.ts';
@@ -22,6 +21,9 @@ export interface ExecutableMapping {
 export interface BoundText {
   readonly text: MappedText;
   readonly prepared?: PreparedMappedPiece;
+  /** A bounded, owned instruction window from this generation's source file.
+   * No mutable canonical bytes or independent executable authority escapes. */
+  window(generation: object, pc: bigint, max: number): Uint8Array<ArrayBuffer>;
   compile<T>(generation: object, compiler: MappedTranslate, address: bigint, known: Set<bigint>,
     consume: (code: Uint8Array<ArrayBuffer>) => T): T;
 }
@@ -167,9 +169,18 @@ export class MappedCodeSpace {
       if (generation !== this.#epoch) throw new MappedCodeChanged();
       checkSource();
     }
+    const prepared=this.#prepared?.(file,extent);
     const bound: BoundText = Object.freeze({
-      text: extent,
-      prepared: this.#prepared?.(file, extent),
+      text: extent, prepared,
+      window: (epoch: object, pc: bigint, max: number): Uint8Array<ArrayBuffer> => {
+        if (prepared) throw new Error('cannot demand-translate an artifact-bound executable mapping');
+        checkSource();
+        if (epoch !== this.#epoch || !active.installed || pc < BigInt(address) || pc >= BigInt(end))
+          throw new MappedCodeChanged();
+        if (!Number.isSafeInteger(max) || max < 1 || max > 65536) throw new RangeError('Invalid instruction window');
+        const start = Number(pc) - address;
+        return Uint8Array.from(bytes.subarray(offset + start, offset + start + Math.min(end - Number(pc), max)));
+      },
       compile: <T>(epoch: object, compiler: MappedTranslate, pc: bigint, known: Set<bigint>,
           consume: (code: Uint8Array<ArrayBuffer>) => T): T => {
         const at = Number(pc);
@@ -181,10 +192,9 @@ export class MappedCodeSpace {
         // Only the trusted translator gets the source snapshot. Finding a
         // range does not let a caller retain mutable canonical file bytes.
         try {
-          return withMappedOutput(compiler, [bytes, extent, pc, known], code => {
-            check();
-            return consume(code);
-          });
+          const code = compiler.more(bytes, extent, pc, known);
+          check();
+          return consume(code);
         }
         finally { check(); }
       },

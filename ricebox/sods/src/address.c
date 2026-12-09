@@ -42,7 +42,9 @@ void wasm_effective_address(Writer *w, const Insn *x, uint64_t next_pc) {
 static int offset(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc,
                   unsigned width, unsigned permission, int extra) {
     int align16 = x->address_mode & ALIGN_16;
-    if (!(x->address_mode & USE_FS) && fixed_address(x)) {
+    /* In a kernel-owned mapped VM every data address, even a constant,
+       must pass the live mapping check. NULL denotes that explicit layout. */
+    if (e && !(x->address_mode & USE_FS) && fixed_address(x)) {
         uint64_t address = address_constant(x, next_pc);
         if (align16 && (address & 15)) { byte(w, 0x00); return 0; }
         align16 = 0; /* Constant alignment stays known even for a future heap address. */

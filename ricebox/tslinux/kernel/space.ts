@@ -73,6 +73,15 @@ export class Uts implements Named {
   declare domainname: string;
   constructor(owner: UserNs, hostname = 'length3', domainname = '(none)') { this.owner = owner; this.hostname = hostname; this.domainname = domainname; }
 }
+
+/** The same UTS namespace answers uname, whatever user-mode CPU runs it. */
+export function unameBytes(uts: Uts): Uint8Array<ArrayBuffer> {
+  const bytes=new Uint8Array(6*65), encoder=new TextEncoder();
+  const fields=['Linux',uts.hostname,'6.1.0','#1 muk','x86_64',uts.domainname];
+  fields.forEach((name,index)=>encoder.encodeInto(name, bytes.subarray(index*65,index*65+64)));
+  return bytes;
+}
+
 /** What processes share that is neither a file nor a socket (System V's and POSIX's queues); and the file system of its queues. */
 export class Ipc implements Named {
   readonly id = spaceId();

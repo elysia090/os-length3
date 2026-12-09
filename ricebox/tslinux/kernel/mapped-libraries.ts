@@ -1,6 +1,6 @@
 // Realm-local, metadata-only dependency authority for a single Vfs.
 // The embedding must authenticate package bytes before issuing source tokens.
-import {DYNAMIC_FILE_LIMIT} from '../../sods/runtime/translation/dynamic-load.ts';
+import {DYNAMIC_FILE_LIMIT} from './exec/elf-object.ts';
 import {executableSourceFor, unchangedExecutableSource, type ExecutableSource} from './executable-source.ts';
 import {E, FsError, type File, type Vfs} from './fs.ts';
 

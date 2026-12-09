@@ -17,7 +17,8 @@ export class ExecPreparationChangedError extends Error {
 }
 
 /** The calling context required for pathname permission and source checks. */
-export interface ExecSourceOwner extends Pick<Proc, 'readIdentity' | 'fs' | 'root' | 'cred' | 'ns' | 'noNewPrivs' | 'call'> {
+export interface ExecSourceOwner extends Pick<Proc, 'readIdentity' | 'fs' | 'root' | 'cred' | 'noNewPrivs' | 'call'> {
+  readonly ns: Pick<Proc['ns'], 'mnt'>;
   readonly own: object | undefined;
   readonly kernel: {readonly executionEpoch: object};
 }

@@ -183,7 +183,15 @@ test('the real TSLinux file owner uses only the public Sods userspace entry', ()
   const live = Object.fromEntries(paths.map(path => [path,readFileSync(new URL('../' + path, import.meta.url),'utf8')]));
   assert.deepEqual(violations(live),[]);
   assert.equal(allowed(paths[0]!, '../sods/userspace.mjs'), true);
-  for (const leaf of ['image','index','launch','user-stop','userspace'])
+  for (const leaf of ['image','index','launch','mapped','user-stop','userspace'])
     assert.equal(allowed(paths[0]!, '../sods/src/' + leaf + '.mjs'), false);
   assert.equal(allowed('ricebox/distribution/runtime/root.ts', '../../sods/userspace.mjs'),false);
+});
+
+
+test('mapped CPU access uses the same exact public userspace path, not its private implementation', () => {
+  assert.equal(allowed('ricebox/tslinux/mapped-files.ts','../sods/userspace.mjs'),true);
+  assert.equal(allowed('ricebox/tslinux/mapped-files.ts','../sods/src/mapped.mjs'),false);
+  assert.equal(allowed('ricebox/sods/userspace.mjs','./src/mapped.mjs'),true);
+  assert.equal(allowed('ricebox/sods/userspace.mjs','./src/other.mjs'),false);
 });

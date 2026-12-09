@@ -26,3 +26,6 @@ export async function startUserspace(image, options) {
   }
   return stop(enter(api, inputs));
 }
+
+// An explicitly granted external address space, not a standalone fallback.
+export {openMapped} from "./src/mapped.mjs";

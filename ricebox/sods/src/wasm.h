@@ -9,6 +9,7 @@
 typedef struct {
     uint8_t *p;
     uint32_t at, cap;
+    unsigned fp_function;
     int failed;
     unsigned fragment, wide_quotient; /* private function index in this emitted module */
 } Writer;

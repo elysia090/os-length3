@@ -36,6 +36,21 @@ uint16_t register_target(const Node *nodes, unsigned site, uint64_t *address, ui
             if (reg == 4 || (x->op == POP_REG && x->dst == reg))
                 return 0;
             break;
+        case XADD:
+            if (register_number(x->dst) == reg || register_number(x->src) == reg) return 0;
+            break;
+        case XCHG_MEM:
+            if (register_number(x->src) == reg) return 0;
+            break;
+        case LEAVE:
+            if (reg == 4 || reg == 5) return 0;
+            break;
+        case RDTSC:
+            if (reg == 0 || reg == 2) return 0;
+            break;
+        case CPUID:
+            if (reg < 4) return 0;
+            break;
         case XCHG_REG: {
             unsigned a = register_number(x->dst), b = register_number(x->src);
             if (reg == a || reg == b) {
@@ -94,6 +109,7 @@ uint16_t register_target(const Node *nodes, unsigned site, uint64_t *address, ui
                 return 0;
             break;
         case LOAD: case MOVSXD: case MOVSX8: case MOVSX16: case MOVZX: case IMUL_IMM: case IMUL_REG:
+        case BTS_REG: case BTR_REG: case BTC_REG:
         case SCAN_LOW: case SCAN_HIGH: case SETCC: case ALU_XOR: case ALU_OR: case ALU_AND: case ALU_ADD:
         case ALU_ADC: case ALU_SBB: case ALU_SUB: case ALU_INC: case ALU_DEC: case ALU_NEG: case ALU_NOT:
             if (register_number(x->dst) == reg)

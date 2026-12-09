@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const compiler = new WebAssembly.Module(readFileSync(binary));
 const provides = new Set(WebAssembly.Module.exports(compiler).map(e => e.name));
-if (WebAssembly.Module.imports(compiler).length || !provides.has('sourceHeader') || !provides.has('translate'))
+if (WebAssembly.Module.imports(compiler).length || !['sourceHeader','translate','mappedCore','mappedBlock','mappedStrings','mappedFp64','mappedFpFlags'].every(n=>provides.has(n)))
   throw new Error('expected the freestanding Sods translator built with this checkout');
 const out = resolve(output);
 mkdirSync(out, {recursive:true});

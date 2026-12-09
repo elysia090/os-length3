@@ -1,13 +1,14 @@
+import {execIdentity, type ExecIdentity} from './identity.ts';
+export {captureExecPermissions, execIdentity, type ExecIdentity} from './identity.ts';
 // Exec preparation and install share one caller fence. The admitted static
 // transaction serves both initial start and ordinary guest execve.
-import {asProgram, idIn, type Cred} from '../cred.ts';
 import type {FdTable} from '../fd.ts';
-import {MNT, type Vfs} from '../fs.ts';
+import type {Vfs} from '../fs.ts';
 import {REG, keptImageRanges, type Mem, type Proc, type Program, type Range, type Thread} from '../parts.ts';
 import {lay} from '../../../sods/runtime/translation/share.ts';
 import {planStaticExec, type ExecMetadata, type ExecRequest, type StaticExecOwner, type StaticExecPlan} from './plan.ts';
 import {WASM_PAGE, type StackLayout} from './stack.ts';
-import {ExecPreparationChangedError, type ExecSource, type ExecSourceOwner} from './source.ts';
+import {ExecPreparationChangedError} from './source.ts';
 
 export type ExecPhase = 'prepared-descriptors' | 'initial-preparation' | 'initial-publication' | 'threads' |
   'address-space' | 'descriptors' | 'backend' | 'memory-retirement' | 'resume' | 'held-mapped-handoff';
@@ -139,36 +140,7 @@ export function replaceExec<P, I extends Program, T extends ExecThread<I>>(
   });
 }
 
-export interface ExecIdentity { readonly cred: Cred; readonly dumpable: boolean; check(installed: boolean): void }
 
-/** File policy can outlive the caller's original memory and credentials. */
-export function captureExecPermissions({at: {mnt, node}}: ExecSource): () => void {
-  const {mode, uid, gid} = node, mask = MNT.NOEXEC | MNT.NOSUID, flags = mnt.flags & mask;
-  return () => {
-    if (node.mode !== mode || node.uid !== uid || node.gid !== gid || (mnt.flags & mask) !== flags)
-      throw new ExecPreparationChangedError();
-  };
-}
-
-export function execIdentity(p: ExecSourceOwner, source: ExecSource): ExecIdentity {
-  const {mnt, node} = source.at, c = p.cred;
-  const suid = !(mnt.flags & MNT.NOSUID) && !p.noNewPrivs;
-  const setuid = suid && node.mode & 0o4000 && idIn(c.ns, node.uid) >= 0 ? node.uid : -1;
-  const setgid = suid && (node.mode & 0o2010) === 0o2010 && idIn(c.ns, node.gid, true) >= 0 ? node.gid : -1;
-  const next = asProgram(c, setuid, setgid);
-  const cred = p.noNewPrivs ? next.with({permitted: next.permitted & (c.permitted | next.ambient),
-    effective: next.effective & (c.permitted | next.ambient)}) : next;
-  const file = captureExecPermissions(source), {fs, noNewPrivs} = p;
-  const {root, pwd} = fs, epoch = p.kernel.executionEpoch;
-  return {cred, dumpable: setuid < 0 && setgid < 0, check(installed) {
-    // Old mapping/descriptor retirement may call back into the host. Do not
-    // install previously computed credentials if their grant was revoked.
-    file();
-    if (p.noNewPrivs !== noNewPrivs || p.cred !== (installed ? cred : c) || p.fs !== fs ||
-        fs.root !== root || fs.pwd !== pwd || p.kernel.executionEpoch !== epoch)
-      throw new ExecPreparationChangedError();
-  }};
-}
 
 export function installExecLayout(p: Pick<Proc, 'stackLow' | 'stackTop' | 'mapBase' | 'mapEnd' | 'free' | 'fixed'>,
     stack: StackLayout): void {

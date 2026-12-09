@@ -19,6 +19,9 @@ import {Redirect, Wait} from './flow.ts';
 import type {Calls, Kern, Proc, SigAction, SigInfo, Thread} from './parts.ts';
 import {steady} from '../../host/platform.ts';
 
+import {actionOf, changeMask, installAction, readAction, writeAction, unblockable} from './signal-options.ts';
+export {actionOf} from './signal-options.ts';
+
 export const SIG = {HUP: 1, INT: 2, QUIT: 3, ILL: 4, TRAP: 5, ABRT: 6, BUS: 7, FPE: 8, KILL: 9, USR1: 10, SEGV: 11,
   USR2: 12, PIPE: 13, ALRM: 14, TERM: 15, STKFLT: 16, CHLD: 17, CONT: 18, STOP: 19, TSTP: 20, TTIN: 21, TTOU: 22,
   URG: 23, XCPU: 24, XFSZ: 25, VTALRM: 26, PROF: 27, WINCH: 28, IO: 29, PWR: 30, SYS: 31};
@@ -31,7 +34,7 @@ const SS_ONSTACK = 1, SS_DISABLE = 2, MINSIGSTKSZ = 2048n;
 const SIG_DFL = 0n, SIG_IGN = 1n;
 
 export const bit = (sig: number): bigint => 1n << BigInt(sig - 1);
-const UNBLOCKABLE = bit(SIG.KILL) | bit(SIG.STOP);
+const UNBLOCKABLE = unblockable;
 const ALL = (1n << 64n) - 1n;
 const STOPS = bit(SIG.STOP) | bit(SIG.TSTP) | bit(SIG.TTIN) | bit(SIG.TTOU);
 
@@ -71,7 +74,6 @@ export class Pending {
 }
 
 /** The action for `sig` in `proc`: {handler, flags, restorer, mask}. */
-export const actionOf = (proc: Proc, sig: number): SigAction => proc.actions.get(sig) ?? {handler: SIG_DFL, flags: 0, restorer: 0n, mask: 0n};
 
 /** Whether `sig` sent to `proc` would be dropped at once: ignored, by its action or by default. */
 function ignored(proc: Proc, sig: number): boolean {
@@ -289,17 +291,14 @@ export const SIGNAL_CALLS: Calls = {
     let next: SigAction | null = null;
     if (N(act)) {
       const v = this.view, at = N(act);
-      next = {handler: v.getBigUint64(at, true), flags: Number(v.getBigUint64(at + 8, true) & 0xffffffffn), restorer: v.getBigUint64(at + 16, true), mask: v.getBigUint64(at + 24, true) & ~UNBLOCKABLE};
+      next = readAction(v,at);
     }
     if (N(old)) {
       const v = this.view, at = N(old);
-      v.setBigUint64(at, previous.handler, true);
-      v.setBigUint64(at + 8, BigInt(previous.flags >>> 0), true);
-      v.setBigUint64(at + 16, previous.restorer, true);
-      v.setBigUint64(at + 24, previous.mask, true);
+      writeAction(v,at,previous);
     }
     if (next) {
-      if (next.handler === SIG_DFL && !next.flags) this.actions.delete(s); else this.actions.set(s, next);
+      installAction(this.actions,s,next);
       // Ignored now: what was pending of it goes (POSIX), in every thread.
       if (ignored(this, s)) { this.pending.drop(bit(s)); for (const t of this.tasks) t.pending.drop(bit(s)); }
     }
@@ -310,11 +309,7 @@ export const SIGNAL_CALLS: Calls = {
     const t = this.task, was = t.mask;
     if (N(set)) {
       const s = readSet(this, N(set));
-      if (N(how) === 0) t.mask |= s;
-      else if (N(how) === 1) t.mask &= ~s;
-      else if (N(how) === 2) t.mask = s;
-      else fail(E.INVAL);
-      t.mask &= ~UNBLOCKABLE;
+      t.mask = changeMask(t.mask,N(how),s);
     }
     if (N(old)) this.view.setBigUint64(N(old), was, true);
     this.kernel.dirty = true;

@@ -73,3 +73,21 @@ export function sendFileBytes(file: File, at: number, count: number, ready: () =
   advance(at + n);
   return n;
 }
+
+// The ordinary descriptor commands operate on one actual open description;
+// shared flags stay on it while FD_CLOEXEC belongs to this table slot.
+export function fileControl(table: FdTable, fd: number, description: Description, c: number, arg: number): number | undefined {
+  const APPEND=0x400, NONBLOCK=0x800;
+    if (c === 0 || c === 1030) { // F_DUPFD, F_DUPFD_CLOEXEC
+      // From past the descriptor limit: EINVAL; none free below it: EMFILE.
+      if (arg < 0 || arg >= table.limit) fail(E.INVAL);
+      const target = table.lowest(arg);
+      if (target < 0) fail(E.MFILE);
+      return table.install(description, {fd: target, cloexec: c === 1030});
+    }
+    if (c === 1) return table.cloexec(fd) ? 1 : 0;
+    if (c === 2) { table.setCloexec(fd, (arg & 1) === 1); return 0; }
+    if (c === 3) return description.flags;
+    if (c === 4) { description.flags = (description.flags & ~(APPEND | NONBLOCK)) | (arg & (APPEND | NONBLOCK)); return 0; }
+  return undefined;
+}

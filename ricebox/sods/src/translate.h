@@ -99,9 +99,9 @@ enum Operation {
     MOV_IMM,
     MOV_REG,
     CMOV, SETCC,
-    XCHG_REG,
-    CMPXCHG_MEM,
-    BT_REG, MOVSXD, MOVSX8, MOVSX16,
+    XCHG_REG, XCHG_MEM,
+    CMPXCHG_MEM, XADD,
+    SCAN_LOW, SCAN_HIGH, BT_REG, BTS_REG, BTR_REG, BTC_REG, MOVSXD, MOVSX8, MOVSX16,
     MOVZX,
     LEA,
     LOAD,
@@ -120,7 +120,7 @@ enum Operation {
     ALU_NEG,
     ALU_NOT,
     IMUL_IMM, IMUL_REG, UDIV, UMUL, SMUL,
-    SHIFT_LEFT, SHIFT_RIGHT, SHIFT_SIGNED_RIGHT, DOUBLE_LEFT, DOUBLE_RIGHT, SCAN_LOW, SCAN_HIGH,
+    SHIFT_LEFT, SHIFT_RIGHT, SHIFT_SIGNED_RIGHT, DOUBLE_LEFT, DOUBLE_RIGHT, ROTL_REG, ROTR_REG,
     JMP,
     JMP_REG,
     JMP_MEM,
@@ -128,16 +128,16 @@ enum Operation {
     PUSH_REG,
     PUSH_IMM,
     POP_REG,
-    PUSH_MEM, POP_MEM,
+    PUSH_MEM, POP_MEM, LEAVE,
     CALL,
     CALL_INDIRECT,
     RET,
-    SYSCALL,
+    SYSCALL, RDTSC, CPUID,
     SET_DF,
     MOVS, STOS,
     REP_STOS, REP_MOVS,
     NOP,
-    XMM_FROM_SCALAR, XMM_TO_SCALAR, XMM_COPY, XMM_LOW, XMM_LANE, XMM_XOR, XMM_OR, XMM_SHUFFLE, XMM_DWORD_SHIFT, XMM_UNPACK
+    XMM_FROM_SCALAR, XMM_TO_SCALAR, XMM_COPY, XMM_LOW, XMM_LANE, XMM_SCALAR_MOVE, FP_BINARY, FP_FROM_INT, FP_TO_INT, FP_COMPARE, FP_MXCSR, XMM_BYTES, XMM_PACKED_EQ, XMM_PACKED_SUB, XMM_BYTE_MASK, XMM_OR, XMM_DWORD_SHIFT, XMM_SHUFFLE, XMM_SHUFFLE_WORDS, XMM_SHUFFLE_PD, XMM_PACK_SAT, XMM_INSERT_WORD, XMM_EXTRACT_WORD, XMM_UNPACK, XMM_AND, XMM_ANDN, XMM_ADDQ, XMM_XOR
 };
 
 typedef struct {
@@ -170,18 +170,20 @@ static inline int alu_rmw(unsigned op) {
     }
 }
 static inline int xmm_op(unsigned op) {
-    return op >= XMM_FROM_SCALAR && op <= XMM_UNPACK;
+    return op >= XMM_FROM_SCALAR && op <= XMM_XOR;
 }
-/* The only XMM operation with a scalar destination is MOVD/Q out of XMM.
+/* Which vector operations write an ordinary general register.
    Its memory form still preserves every GPR. Both sparse XMM allocation and
    direct-target proofs consume this same register-file classification. */
 static inline unsigned xmm_gpr_destination(const Insn *x) {
-    return x->op == XMM_TO_SCALAR ? x->dst : MEM_OPERAND;
+    return (x->op == XMM_TO_SCALAR || x->op == XMM_EXTRACT_WORD || x->op == XMM_BYTE_MASK || x->op == FP_TO_INT)
+        ? x->dst : MEM_OPERAND;
 }
 static inline unsigned xmm_registers(const Insn *x) {
     unsigned mask = 0;
+    if (x->op == FP_MXCSR) return 0;
     if (x->dst != MEM_OPERAND && xmm_gpr_destination(x) == MEM_OPERAND) mask |= 1u << x->dst;
-    if (x->op != XMM_FROM_SCALAR && x->src != MEM_OPERAND) mask |= 1u << x->src;
+    if (x->op != XMM_INSERT_WORD && x->op != FP_FROM_INT && x->op != XMM_FROM_SCALAR && x->src != MEM_OPERAND) mask |= 1u << x->src;
     return mask;
 }
 
@@ -231,6 +233,9 @@ static inline int elf_contains_code(const Segment *s, uint64_t pc) {
 uint8_t elf_code_segment(const Elf *, uint64_t);
 uint32_t fixed_offset(const Elf *, uint64_t address, unsigned bytes, unsigned permission);
 Insn x86_decode(const uint8_t *, uint32_t, uint64_t);
+Insn x86_mapped_decode(const uint8_t *, uint32_t, uint64_t);
+uint32_t wasm_mapped_core(uint8_t *, uint32_t);
+uint32_t wasm_mapped_strings(uint8_t *, uint32_t);
 uint32_t wasm_fragment(uint8_t *, uint32_t, const Elf *, const Node *, const uint16_t *,
                        unsigned instructions, uint64_t fallthrough, unsigned xmm_mask, int wide);
 uint32_t wasm_module(uint8_t *, uint32_t, const Elf *, Node *, uint32_t, uint32_t,

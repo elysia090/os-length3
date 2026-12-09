@@ -54,7 +54,7 @@ test('offline installed Sods executes the same original ELF in Node and a real N
       "const image=compile(readFileSync(file)), streams=[[],[]];",
       "const status=await run(image,(fd,bytes)=>{streams[fd-1].push(Buffer.from(bytes));return bytes.length;},{argv:['guest']});",
       "const own={status,stdout:Buffer.concat(streams[0]).toString('hex'),stderr:Buffer.concat(streams[1]).toString('hex'),units:image.work.units};",
-      "const {openUserspace,startUserspace}=await import('sods/userspace');",
+      "const {openUserspace,startUserspace,openMapped}=await import('sods/userspace'); if(typeof await openMapped(readFileSync(new URL(import.meta.resolve('sods/compiler.wasm'))))!=='function') throw Error('installed mapped engine');",
       "const user=(await openUserspace(readFileSync(new URL(import.meta.resolve('sods/compiler.wasm')))))(readFileSync(file));",
       "const external=[[],[]]; let stop=await startUserspace(user,{argv:['guest']});",
       "while(stop.kind!=='exit'){if(stop.kind==='need-code'){stop=await stop.resume();continue;}",

@@ -19,21 +19,51 @@ static void go(Writer *w, uint64_t pc) {
     i64(w, pc); i32(w, 0); tail(w, TO_ENTRY);
 }
 
+/* Trapped CPUID describes this virtual CPU, not the browser or native host.
+   Omit optional ISA extensions that are unavailable (notably BMI, AVX, x87
+   state management). A guest cannot use a CPUID leaf to gain access to host
+   CPU IDs, an unimplemented XSAVE area, or a new instruction stream. */
+static void mapped_cpuid(Writer *w) {
+    const uint32_t v[][5] = {
+        {0, 1, 0x586c6175, 0x74726956, 0x73646f53}, /* EBX:EDX:ECX = SodsVirtualX */
+        {1, 0x600, UINT32_C(1)<<31, (1u<<4)|(1u<<15), 0}, /* hypervisor; TSC, CMOV */
+        {0x40000000, 0x40000000, 0x70614d73, 0x4d566465, 0x73646f53},
+        {0x80000000, 0x80000001, 0, 0, 0},
+        {0x80000001, 0, 0, (1u<<29)|(1u<<20)|(1u<<11), 0} /* long mode, NX, SYSCALL */
+    };
+    op_index(w,GET,0); byte(w,I32_WRAP); byte(w,I64_FROM_BOOL); op_index(w,LOCAL_SET,0);
+    for (unsigned j=0;j<4;++j) const_register(w,j,0);
+    for (unsigned i=0;i<sizeof(v)/sizeof(*v);++i) {
+        op_index(w,LOCAL_GET,0); i64(w,v[i][0]); byte(w,I64_EQ); begin_if(w);
+        for (unsigned j=0;j<4;++j) if (v[i][j+1]) const_register(w,j,v[i][j+1]);
+        byte(w,END);
+    }
+}
+
 uint32_t wasm_fragment(uint8_t *out, uint32_t cap, const Elf *e, const Node *nodes,
                        const uint16_t *order, unsigned count, uint64_t end, unsigned mask, int wide) {
-    Writer writer = {.p=out,.cap=cap,.fragment=1,.wide_quotient=5}, *w = &writer;
+    int tsc=0,fp=0;
+    if (!e) for (unsigned i=0;i<count;++i) {
+        unsigned op=nodes[order[i]].insn.op;
+        tsc |= op==RDTSC; fp |= op>=FP_BINARY && op<=FP_MXCSR;
+    }
+    Writer writer = {.p=out,.cap=cap,.fragment=1,.wide_quotient=5+tsc+2*fp,.fp_function=4+tsc}, *w = &writer;
     const uint8_t magic[] = {0,97,115,109,1,0,0,0};
     for (unsigned i = 0; i < sizeof(magic); ++i) byte(w, magic[i]);
-    uint32_t s = section(w, 1); uleb(w, 4+wide);
+    uint32_t s = section(w, 1); uleb(w, 4+wide+tsc+fp);
     signature(w, 2, (uint8_t[]){W_I64,W_I32}, W_I32);
     signature(w, 3, (uint8_t[]){W_I64,W_I64,W_I32}, W_I32);
     signature(w, 0, 0, W_I32);
     signature(w, 1, (uint8_t[]){W_I32}, 0);
     if (wide) wasm_quotient_type(w);
+    if (tsc) signature(w,0,0,W_I64);
+    if (fp) signature(w,4,(uint8_t[]){W_I32,W_I64,W_I64,W_I32},W_I64);
     close_size(w, s);
-    s = section(w, 2); uleb(w, 5 + INPUT_LENGTHS + 1 + 2u*(unsigned)__builtin_popcount(mask));
+    s = section(w, 2); uleb(w, 5 + tsc + 3*fp + INPUT_LENGTHS + 1 + 2u*(unsigned)__builtin_popcount(mask));
     import_function(w, "dispatch", TO_ENTRY); import_function(w, "address", TO_ADDRESS);
     import_function(w, "service", TO_SERVICE); import_function(w, "repeat", TO_REPEAT);
+    if (tsc) import_function(w,"readTsc",4+wide);
+    if (fp) { import_function(w,"fp64",4+wide+tsc); import_function(w,"fpFlags",TO_SERVICE); }
     name(w, "cpu"); name(w, "memory"); byte(w, 2); byte(w, 0); uleb(w, 0);
     for (unsigned j = 0; j < GLOBAL_COUNT; ++j) {
         if (j >= INPUT_LENGTHS && j != FS_BASE) continue;
@@ -45,9 +75,10 @@ uint32_t wasm_fragment(uint8_t *out, uint32_t cap, const Elf *e, const Node *nod
             name(w, "lanes"); slot_name(w, 'x', 2*r+h); byte(w, 3);
             byte(w, W_I64); byte(w, 1);
         }
+    if (fp) { name(w,"cpu"); name(w,"mxcsr"); byte(w,3);byte(w,W_I64);byte(w,1); }
     close_size(w, s);
     s = section(w, 3); uleb(w, 1+wide); uleb(w, TO_SERVICE); if (wide) uleb(w,4); close_size(w, s);
-    s = section(w, 7); uleb(w, 1); name(w, "entry"); byte(w, 0); uleb(w, 4); close_size(w, s);
+    s = section(w, 7); uleb(w, 1); name(w, "entry"); byte(w, 0); uleb(w, 4+tsc+2*fp); close_size(w, s);
     s = section(w, 10); uleb(w, 1+wide);
     uint32_t b = begin(w);
     uleb(w, 2); uleb(w, 3); byte(w, W_I64); uleb(w, 1); byte(w, W_I32);
@@ -57,6 +88,12 @@ uint32_t wasm_fragment(uint8_t *out, uint32_t cap, const Elf *e, const Node *nod
         uint64_t next = n->pc + x->nbytes;
         switch (x->op) {
         case ILLEGAL: byte(w, 0); goto done;
+        case CPUID: mapped_cpuid(w); break;
+        case RDTSC:
+            op_index(w,0x10,4); op_index(w,0x22,0);
+            byte(w,I32_WRAP); byte(w,I64_FROM_BOOL); op_index(w,SET,0);
+            op_index(w,LOCAL_GET,0); i64(w,32); byte(w,0x88); op_index(w,SET,2);
+            break;
         case JCC:
             wasm_condition(w, x->cc); begin_if(w); go(w, x->value); byte(w, END);
             go(w, next); goto done;
