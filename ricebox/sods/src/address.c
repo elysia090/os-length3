@@ -9,7 +9,7 @@ static uint64_t address_constant(const Insn *x, uint64_t next_pc) {
     return (x->base == NEXT_PC ? next_pc : 0) + (uint64_t)(int64_t)x->mem.disp;
 }
 
-void wasm_effective_address(Writer *w, const Insn *x, uint64_t next_pc) {
+static void effective(Writer *w, const Insn *x, uint64_t next_pc, int extra) {
     if (fixed_address(x)) {
         i64(w, address_constant(x, next_pc));
         return;
@@ -25,17 +25,22 @@ void wasm_effective_address(Writer *w, const Insn *x, uint64_t next_pc) {
         if (x->base < NO_REG)
             byte(w, I64_ADD);
     }
-    if (x->mem.disp) {
-        i64(w, (uint64_t)(int64_t)x->mem.disp);
+    int64_t disp = (int64_t)x->mem.disp + extra; /* POP may address past the old RSP. */
+    if (disp) {
+        i64(w, (uint64_t)disp);
         byte(w, I64_ADD);
     }
+}
+
+void wasm_effective_address(Writer *w, const Insn *x, uint64_t next_pc) {
+    effective(w, x, next_pc, 0);
 }
 
 /* Produce one physical address with one full-span permission check. A
    constant denial is terminal here. A dynamic denial returns -1 and the
    following non-wrapping Wasm access traps before changing guest state. */
-int wasm_operand_offset(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc,
-                   unsigned width, unsigned permission) {
+static int offset(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc,
+                  unsigned width, unsigned permission, int extra) {
     int align16 = x->address_mode & ALIGN_16;
     if (!(x->address_mode & USE_FS) && fixed_address(x)) {
         uint64_t address = address_constant(x, next_pc);
@@ -53,7 +58,7 @@ int wasm_operand_offset(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc
         }
         /* A dynamic arena may admit or revoke this constant guest address. */
     }
-    wasm_effective_address(w, x, next_pc);
+    effective(w, x, next_pc, extra);
     if (x->address_mode & USE_FS) {
         op_index(w, GET, FS_BASE);
         byte(w, I64_ADD); /* Linear address is the 64-bit sum; mappings reject the hole. */
@@ -70,4 +75,15 @@ int wasm_operand_offset(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc
     i32(w, permission);
     op_index(w, 0x10, ADDRESS);
     return 1;
+}
+
+int wasm_operand_offset(Writer *w, const Elf *e, const Insn *x, uint64_t next,
+                        unsigned width, unsigned permission) {
+    return offset(w, e, x, next, width, permission, 0);
+}
+
+int wasm_pop_destination(Writer *w, const Elf *e, const Insn *x, uint64_t next) {
+    /* In 64-bit SIB, RSP can be the base but never the index (R12 can be
+       either). Fold the post-pop +8 into the otherwise signed-32 displacement. */
+    return offset(w, e, x, next, 8, 2, x->base == 4 ? 8 : 0);
 }

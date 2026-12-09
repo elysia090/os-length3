@@ -20,6 +20,9 @@ void wasm_linear(Writer *w, const Elf *e, const Insn *x, uint64_t next,
     case POP_REG:
         wasm_pop(w, x->dst);
         break;
+    case PUSH_MEM: case POP_MEM:
+        wasm_stack_memory(w, e, x, next);
+        break;
     case SYSCALL:
         wasm_syscall_site(w, next, service);
         break;

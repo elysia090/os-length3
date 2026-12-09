@@ -361,6 +361,11 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
             if (x.bits == 8) x.dst = byte_operand(x.dst, rex);
             x.src = IMM_OPERAND;
             x.mem.imm = 1;
+        } else if (mod != 3 && ((op == 0xff && ext == 6) || (op == 0x8f && ext == 0))) {
+            x.op = op == 0xff ? PUSH_MEM : POP_MEM;
+            x.bits = 64;
+            unsigned rm = rm_operand(&c, &x, rex, m);
+            if (x.op == PUSH_MEM) x.src = rm; else x.dst = rm;
         } else if (op == 0xff && ext == 2) {
             x.op = CALL_INDIRECT;
             x.bits = 64;

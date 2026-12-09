@@ -28,7 +28,7 @@ uint16_t register_target(const Node *nodes, unsigned site, uint64_t *address, ui
             if (reg == 7 || (x->op == REP_STOS && reg == 1))
                 return 0;
             break;
-        case PUSH_IMM: case PUSH_REG: case POP_REG:
+        case PUSH_IMM: case PUSH_REG: case POP_REG: case PUSH_MEM: case POP_MEM:
             if (reg == 4 || (x->op == POP_REG && x->dst == reg))
                 return 0;
             break;

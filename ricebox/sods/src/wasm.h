@@ -150,6 +150,7 @@ void wasm_linear(Writer *, const Elf *, const Insn *, uint64_t next, unsigned re
                  unsigned service, unsigned xmm_mask);
 void wasm_push(Writer *, const Insn *, uint64_t);
 void wasm_pop(Writer *, unsigned destination);
+void wasm_stack_memory(Writer *, const Elf *, const Insn *, uint64_t next_pc);
 void wasm_ret(Writer *, unsigned pop_bytes, unsigned return_to);
 void wasm_indirect_transfer(Writer *, const Elf *, const Insn *, uint64_t next, unsigned target_fn);
 void wasm_returns_body(Writer *, const Node *, uint16_t returns, int indirect, unsigned cold_pc);
@@ -199,6 +200,7 @@ int wasm_multiply(Writer *, const Elf *, const Insn *, uint64_t next_pc);
 void wasm_effective_address(Writer *, const Insn *, uint64_t next_pc);
 int wasm_operand_offset(Writer *, const Elf *, const Insn *, uint64_t next_pc,
                    unsigned access_bytes, unsigned permission);
+int wasm_pop_destination(Writer *, const Elf *, const Insn *, uint64_t next_pc);
 void wasm_xmm(Writer *, const Elf *, const Insn *, uint64_t next_pc, unsigned xmm_mask);
 /* A region may be bounded by instance globals. Its backing origin never
    changes when a guard divides the same linear memory into two spans. */

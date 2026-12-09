@@ -110,6 +110,28 @@ void wasm_pop(Writer *w, unsigned dst) {
     op_index(w, SET, dst);
 }
 
+/* Two guest memory operands, in architectural order. Capture the whole
+   source before either a possibly overlapping store or an RSP update.
+   A faulting store leaves the old RSP and every destination byte intact. */
+void wasm_stack_memory(Writer *w, const Elf *e, const Insn *x, uint64_t next) {
+    if (x->op == PUSH_MEM) {
+        if (!wasm_operand_offset(w, e, x, next, 8, 4)) return;
+        wasm_scalar_mem(w, 3, 0);
+        op_index(w, LOCAL_SET, 1);
+        stack_address(w, 1); /* implicit SS:RSP, independent of an explicit FS */
+        op_index(w, LOCAL_GET, 1);
+        wasm_scalar_mem(w, 3, 1);
+        commit_push(w);
+    } else {
+        stack_load(w);
+        op_index(w, LOCAL_SET, 1);
+        if (!wasm_pop_destination(w, e, x, next)) return;
+        op_index(w, LOCAL_GET, 1);
+        wasm_scalar_mem(w, 3, 1);
+        op_index(w, GET, 4); i64(w, 8); byte(w, I64_ADD); op_index(w, SET, 4);
+    }
+}
+
 void wasm_ret(Writer *w, unsigned pop_bytes, unsigned return_to) {
     stack_load(w);
     i32(w, pop_bytes);

@@ -87,7 +87,7 @@ full Linux ABI, a general x86 CPU, or a kernel boot witness.
 | Register bit test | BT selects one bit of a 16-, 32-, or 64-bit GPR: the register or imm8 index is modulo that width. CF receives the bit, ZF is unchanged, both operands remain intact; OF, SF, AF and PF have no defined result. No memory bit strings, LOCK, or modifying BTS/BTR/BTC forms. |
 | Carry arithmetic | ADC and SBB consume the old CF at 8/16/32/64 bits and update CF/PF/AF/ZF/SF/OF from the original operands and truncated result. Register, memory and immediate forms are admitted. LOCK on a memory destination follows the private-memory rule below. |
 | Signed multiply | IMUL r,r/m (0F AF) and immediate IMUL (69/6B) multiply signed 16-, 32- or 64-bit operands into a register. [multiply.c](multiply.c) computes CF/OF from an exact signed upper half or a translation-time bound; SF/ZF/AF/PF are undefined. Implicit wide-product forms are not supported. |
-| Direct control | All 16 conditions with short/near branches. Direct CALL pushes the real return PC to guest memory. PUSH is a 64-bit register or signed immediate, POP a 64-bit register. RET and RET imm16 read the real guest stack; no shadow stack. |
+| Direct control | All 16 conditions with short/near branches. Direct CALL pushes the real return PC to guest memory. PUSH takes a 64-bit register, signed immediate or memory word; POP a 64-bit register or memory word. RET and RET imm16 read the real guest stack; no shadow stack. |
 | String memory | [MOVS and STOS](string-memory.c) copy or store one byte/word/dword/qword. Bare MOVS snapshots readable [FS:]RSI, writes RDI, then advances both 64-bit indices according to DF; flags and RCX are unchanged. STOS stores the accumulator and advances RDI. F3 REP retires only whole elements and leaves both memory and flags untouched for count zero. [REP MOVS](repeat-move.c) checks one source and one destination span per chunk; safe overlap is one bulk copy, destructive overlap propagates already-written bytes, and sub-element overlap snapshots one element at a time. Address-size overrides and F2 MOVS are outside this profile. |
 
 For these lane moves, each referenced XMM costs two per-instance i64 globals;
@@ -116,6 +116,14 @@ register copies and intervening independent work. If control can skip the
 definition, the actual register must match the candidate. A load, unknown
 computed value or different runtime destination is not silently redirected.
 These limits are not general indirect control flow.
+
+A memory PUSH reads the explicit 8-byte operand before writing `old RSP - 8`.
+A memory POP reads 8 bytes at the old RSP before writing its explicit operand;
+only a destination based on RSP uses the incremented value. An FS override
+applies to the explicit operand, never the implicit stack. Both take a full
+snapshot before an overlapping store; a fault leaves RSP and FLAGS unchanged.
+The usual single-mapping rule applies to each word. This adds the memory forms
+`FF /6` and `8F /0`, not 16-bit or address-size-overridden stack operations.
 
 Near indirect CALL (FF /2) reads a 64-bit register or memory target. For
 an already translated block entry, dispatch is entirely in the generated

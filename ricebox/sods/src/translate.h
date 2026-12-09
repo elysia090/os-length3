@@ -124,6 +124,7 @@ enum Operation {
     PUSH_REG,
     PUSH_IMM,
     POP_REG,
+    PUSH_MEM, POP_MEM,
     CALL,
     CALL_INDIRECT,
     RET,
