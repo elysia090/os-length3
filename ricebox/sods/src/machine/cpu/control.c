@@ -1,4 +1,5 @@
 #include "core.h"
+#include "dependencies.h"
 #include "page-mode.h"
 static enum walk_format paging_mode(uint64_t efer, uint64_t cr4) {
     return efer & EFER_LME ? IA32E_PAGES : cr4 & CR4_PAE ? PAE_PAGES : LEGACY_PAGES;
@@ -39,7 +40,7 @@ MACHINE_PORT("writeCr") int write_cr(unsigned id, uint64_t v) {
         if ((cpu.cr0 & CR0_PG) && cpu_load_root(v, paging_mode(cpu.efer, cpu.cr4), cpu.efer & EFER_NXE))
             return 1;
         cpu.cr3 = v;
-        ++cpu.context;
+        code_change_context();
         return 0;
     case 4:
         if ((cpu.efer & EFER_LMA) && !(v & CR4_PAE))
@@ -51,7 +52,7 @@ MACHINE_PORT("writeCr") int write_cr(unsigned id, uint64_t v) {
                 cpu_load_root(cpu.cr3, paging_mode(cpu.efer, v), cpu.efer & EFER_NXE))
                 return 1;
             cpu.cr4 = v;
-            ++cpu.context;
+            code_change_context();
         }
         return 0;
     case 0: {
@@ -80,7 +81,7 @@ MACHINE_PORT("writeCr") int write_cr(unsigned id, uint64_t v) {
         const uint64_t next = (v & UINT64_C(0xe005003f)) | 16;
         if (next != cpu.cr0) {
             cpu.cr0 = next;
-            ++cpu.context;
+            code_change_context();
         }
         return 0;
     }
@@ -139,7 +140,7 @@ MACHINE_PORT("writeMsr") int write_msr(void) {
         if ((cpu.cr0 & CR0_PG) && ((cpu.efer ^ v) & EFER_NXE))
             cpu_set_xd(v & EFER_NXE);
         cpu.efer = (cpu.efer & EFER_LMA) | (v & (1 | EFER_LME | EFER_NXE));
-        ++cpu.context;
+        code_change_context();
         return 0;
     case 0xc0000081:
         cpu.star = v;

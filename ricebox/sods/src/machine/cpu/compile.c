@@ -3,6 +3,7 @@
 // helpers that the unit uses. The host compiles/instantiates the result.
 #include "core.h"
 #include "cache.h"
+#include "dependencies.h"
 #include "../../wasm.h"
 
 enum { MAX_OPS = 32, BODY_BYTES = 32768, MODULE_BYTES = 34816, WASM_LOCAL_TEE = 0x22 };
@@ -240,14 +241,17 @@ struct cursor {
     uint64_t off;
     unsigned insn_bytes;
     int invalid;
-    uint8_t *p;
+    uint8_t *p, *start;
     unsigned left;
 };
 static void refill(struct cursor *c) {
+    if (c->start)
+        code_consumed((unsigned)(c->p - c->start));
     uint64_t va;
     if (linear_address(CS, c->off, 1, 0, &va))
         return;
     uint64_t pa = va;
+    unsigned leaf_shift=0;
     if (cpu.cr0 & CR0_PG) {
         struct resolved r;
         unsigned access = ACCESS_EXEC | (cpl() == 3 ? ACCESS_USER : 0);
@@ -257,6 +261,7 @@ static void refill(struct cursor *c) {
             return;
         }
         pa = r.gpa;
+        leaf_shift=r.leaf_shift;
     }
     unsigned n = 4096 - (pa & 4095);
     if (!long_code()) {
@@ -269,7 +274,8 @@ static void refill(struct cursor *c) {
         cpu.status = CORE_BUS;
         return;
     }
-    fetched_page(c->p);
+    c->start = c->p;
+    code_span(c->p, va, leaf_shift);
     c->left = n;
 }
 static uint64_t take(struct cursor *c, unsigned n) {
@@ -771,8 +777,10 @@ MACHINE_PORT("compileUnit") unsigned compile_unit(void) {
         } // never prefetch a later unretired page
         unsigned save = b.w.at, used = b.n;
         int terminal = instruction(&b, &c, at);
-        if (cpu.status)
+        if (cpu.status) {
+            code_forget(CODE_PENDING);
             return 0;
+        }
         if (c.invalid) {
             b.w.at = save;
             while (b.n > used)
@@ -788,14 +796,18 @@ MACHINE_PORT("compileUnit") unsigned compile_unit(void) {
         if (i + 1 == max_ops)
             pc(&b, c.off);
     }
+    if (c.start)
+        code_consumed((unsigned)(c.p - c.start));
     byte(&b.w, END);
     if (b.w.failed) {
         unsupported();
+        code_forget(CODE_PENDING);
         return 0;
     }
     unsigned n = finish(&b);
     if (!n) {
         unsupported();
+        code_forget(CODE_PENDING);
         return 0;
     }
     compiled_units++;

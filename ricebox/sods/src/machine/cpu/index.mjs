@@ -61,7 +61,9 @@ export async function openMachine(compiler){
       control:i=>BigInt.asUintN(64,e.controlValue(i)),segment:(i,field)=>BigInt.asUintN(64,e.segmentValue(i,field)),
       task:field=>BigInt.asUintN(64,e.taskValue(field)),
       table:(i,field)=>BigInt.asUintN(64,e.tableValue(i,field)),mode:()=>e.modeBits(),
-      physical8:gpa=>e.getPhysical8(gpa),work:()=>({emitted:e.unitsEmitted(),decoded:e.instructionsDecoded(),linked:e.unitLinks(),hits:e.unitHits(),watchedWrites:e.watchedPageWrites(),dispatches:e.dispatchCalls(),stringGrants:e.stringGrants(),stringBatches:e.stringBatches()})
+      physical8:gpa=>e.getPhysical8(gpa),work:()=>({emitted:e.unitsEmitted(),decoded:e.instructionsDecoded(),linked:e.unitLinks(),hits:e.unitHits(),watchedWrites:e.watchedPageWrites(),dispatches:e.dispatchCalls(),stringGrants:e.stringGrants(),stringBatches:e.stringBatches(),
+        writeDrops:e.codeWriteDrops(),mapDrops:e.codeMapDrops(),watchEvictions:e.codeWatchEvictions(),slotEvictions:e.unitSlotEvictions(),
+        writeChecks:e.codeWriteChecks(),mapRequests:e.codeMapRequests(),tlbDrops:e.invalidatedTlbEntries(),walks:e.walkCount()})
     });
   };
 }

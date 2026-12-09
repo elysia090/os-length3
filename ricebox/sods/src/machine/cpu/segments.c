@@ -143,9 +143,13 @@ MACHINE_PORT("invlpg") int invlpg(unsigned seg, uint64_t off) {
     if (cpl())
         return fail(13, 0);
     uint64_t va;
-    if (linear_address(seg, off, 1, 0, &va))
+    if (long_code()) {
+        va = off + ((seg == FS || seg == GS) ? cpu.seg[seg].base : 0);
+        if (!machine_canonical(va))
+            return 0; // architectural INVLPG no-op
+    } else if (linear_address(seg, off, 1, 0, &va))
         return 1;
-    if ((cpu.cr0 & CR0_PG) && machine_invalidate_linear(va))
-        ++cpu.context;
+    if (cpu.cr0 & CR0_PG)
+        (void)machine_invalidate_linear(va);
     return 0;
 }

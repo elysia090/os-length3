@@ -8,7 +8,11 @@
 enum { MACHINE_NO_ROOT=-1, MACHINE_NONCANONICAL=-2, MACHINE_NOT_PRESENT=-3,
        MACHINE_RESERVED=-4, MACHINE_NO_RAM=-5, MACHINE_PROTECTION=-6, MACHINE_BAD_ARGUMENT=-7 };
 enum { ACCESS_WRITE=1, ACCESS_EXEC=2, ACCESS_USER=4, ACCESS_WP=8 };
-struct resolved {uint64_t gpa;uint32_t remaining;};
+struct resolved {uint64_t gpa;uint32_t remaining;
+#ifdef SODS_MACHINE_CPU
+    unsigned leaf_shift; /* translation proof retained by decoded code */
+#endif
+};
 int machine_has_root(void);
 int machine_canonical(uint64_t linear);
 int machine_resolve(uint64_t va,unsigned access,struct resolved *out);

@@ -13,7 +13,7 @@ export function fixture(name){
     execFileSync('ld',['-m','elf_x86_64','--build-id=none','-Ttext','0x10000','-e','_start','-o',elf,obj]);
     execFileSync('objcopy',['-Obinary','-j','.text',elf,bin]);const program=readFileSync(bin);
     const syms=Object.fromEntries(execFileSync('nm',['-n',elf],{encoding:'utf8'}).trim().split('\n').map(l=>l.split(/\s+/)).filter(a=>a.length===3).map(([x,,k])=>[k,BigInt('0x'+x)]));
-    const ram=Buffer.alloc(frames*4096),q=(a,v)=>ram.writeBigUInt64LE(BigInt(v),a);
+    const ram=Buffer.alloc((name==='watch-pressure'?384:frames)*4096),q=(a,v)=>ram.writeBigUInt64LE(BigInt(v),a);
     for(const [a,x] of [[0x1000,0x2007],[0x2000,0x3007],[0x3000,0x4007]])q(a,x);
     for(let i=0;i<256;i++)q(0x4000+8*i,i*4096+7);
     q(0x14008,0x00cf9b000000ffffn);q(0x14010,0x00cf93000000ffffn);
@@ -52,10 +52,17 @@ export function fixture(name){
         q(0x15008+16*v,x>>32n);
       }
     }
-    program.copy(ram,Number(entry));return {ram,syms,program};
+    program.copy(ram,Number(entry));
+    if(name==='code-life'){
+      for(const [v,label] of [[6,'life_ud'],[13,'life_gp'],[14,'life_pf']]){
+        const x=syms[label];q(0x17000+16*v,(x&65535n)|(24n<<16n)|(0x8en<<40n)|(((x>>16n)&65535n)<<48n));
+        q(0x17008+16*v,x>>32n);
+      }
+    }
+    return {ram,syms,program};
   }finally{rmSync(dir,{recursive:true,force:true});}
 }
-export const args=(f,bootArgument=0,physicalBits=39)=>({frames,physicalBits,ram:f.ram,entry,bootArgument:Number(bootArgument)});
+export const args=(f,bootArgument=0,physicalBits=39)=>({frames:f.ram.length/4096,physicalBits,ram:f.ram,entry,bootArgument:Number(bootArgument)});
 export function observe(m,r){
   return [...Array.from({length:16},(_,i)=>m.readGpr(i)),r.ip,m.readFlags(),
     ...[0,2,3,4,8].map(i=>m.control(i)),m.segment(1,0),BigInt(m.mode()===64),

@@ -27,17 +27,11 @@ empty descriptor tables, paging off, flags=2 and ESI=`bootArgument` (default 0).
   privileged instructions below form the current subset. Reaching another legal
   encoding stops as `unsupported`: it is not silently executed, or reported as
   proof that the processor would raise an invalid-opcode exception.
-* [cache.c](cache.c) owns dispatch. A hit requires a full PC, address-space
-  generation, actual code-segment attributes and the versions of at most two
-  fetched physical pages. Wasm dispatches through a checked function table
-  until a real miss, stop, requested interrupt window or budget boundary. Only then does [index.mjs](index.mjs)
-  regain control; it compiles and links emitted bytes, not guest instructions.
-  The cache has 128 unit slots and 256 page tags, four ways each. Ordinary data
-  writes test one private bit per touched frame; no range revalidation, code
-  scan or invalidation occurs on an untracked page. The bitmap uses one bit
-  per admitted frame (32 bytes per MiB of guest RAM). Writes to a tracked page
-  change its generation. Invalidation after INVLPG is deliberately conservative
-  for generated code; this is not a general multi-owner code-lifetime proof.
+* [cache.c](cache.c) owns warm dispatch. A hit matches the full PC, address-space
+  generation and effective CS/privilege/shadow state against a live slot. Wasm
+  calls that unit directly through its checked table. [index.mjs](index.mjs)
+  links emitted bytes only at real misses; it does not decode guest code.
+  [dependencies.c](dependencies.c) owns the validity of those slots as described below.
 * [control.c](control.c), [segments.c](segments.c), [flags.c](flags.c) and
   [state.c](state.c) own virtual registers and their architectural effects:
   CR0/2/3/4, GDTR/IDTR, normal GDT code/data selectors, available TSS descriptor
@@ -58,6 +52,43 @@ empty descriptor tables, paging off, flags=2 and ESI=`bootArgument` (default 0).
   invocations, not retired x86 instructions. Faults stop **before** synthesizing
   an IDT frame. A hardware witness may enter a guest-owned handler to report its
   frame; that does not imply this component delivered the exception.
+
+## When a translation stays live
+
+A unit depends on the **physical bytes actually decoded** and, with paging on,
+the **virtual leaf actually used to fetch each span**. An x86 instruction may
+cross a 4-KiB boundary; no unit subscribes to more than two physical spans.
+The candidate is watched before publication too. A write between compilation
+and installation can reject that candidate, never install a stale function.
+
+* A RAM commit tests one private bit per touched 4-KiB frame (32 B per MiB of
+  RAM). An unwatched frame costs no owner lookup. For a watched frame we
+  inspect only its subscribers and test half-open byte intervals. Changing
+  physical text through an alias retires all overlapping starts, not
+  neighbouring code. This applies to scalar stores, REP, and the walker's A/D
+  stores. An overlapping store may retire a unit even if the value is equal:
+  no byte reread/hash on a hit. Guest code uses a serializing instruction
+  before re-entering modified text ([Intel SDM vol. 3A §10.1.3](https://cdrdv2-public.intel.com/835754/253668-sdm-vol-3a.pdf#page=289)).
+* [INVLPG](https://cdrdv2-public.intel.com/782156/325383-sdm-vol-2abcd.pdf#page=643)
+  matches the old leaf in the current address-space generation, not its
+  physical backing and not just a resident data-TLB entry. At most three
+  four-way lookups cover 4-KiB/2-MiB/1-GiB leaves. Another 4-KiB subpage of
+  the same large leaf can retire that whole leaf's unit subscribers; an
+  unrelated leaf stays warm. Unrelated invalidations do not advance the
+  global generation. A privileged noncanonical INVLPG is a no-op in 64-bit mode.
+* There are 128 dispatch slots and one unpublished candidate. Each reverse
+  index has 64 sets × 4 ways; a tag has five 32-bit owner words. Even a frame
+  used by every slot costs at most 129 owner visits and two interval tests
+  per owner, independent of RAM size. Replacement detaches only that victim's
+  subscribers; reusing a dispatch slot first detaches its former memberships.
+  The two fixed indexes use 20,608 B together; their 129 span records use
+  another 2,322 B. The frame bitmap is additional. Capacity eviction can
+  cause later recompilation; no unbounded retention or universal time bound.
+* CR3 and modeled mode changes advance a 64-bit context; only its arithmetic
+  wrap clears all bounded subscriber records before tag 1 is reused. In
+  contrast, ordinary warm dispatch never validates physical bytes or walks
+  page tables. These are single-owner rules: no DMA/SMP, PCID or guest OS
+  correctness claim.
 
 ## What retires before a stop
 
@@ -111,7 +142,12 @@ hardware gate executes the **same image** on a real x86-64 Linux KVM vCPU.
 It requires a functioning KVM device and fails rather than silently skipping.
 The gates compare registers, flag/condition matrices, guest-written bytes,
 actual CPL0↔3 transitions, CR/EFER/descriptor states and selected real exception
-frames. Neither replaces the packaged shell or stock-kernel acceptance.
+frames. The code-life tests compare synchronized 4-KiB/2-MiB/1-GiB mappings,
+text aliases, overlapping starts, page-table A/D changes, and more than 256
+actual replacement choices. A separate test-only link seeds the administrative
+epoch at its last value; real guest CR3 instructions exercise rollover without
+pretending the hardware ran 2^64 times. The shipped module has no setter.
+Neither replaces the packaged shell or stock-kernel acceptance.
 
 Architectural references: [Intel SDM, instruction set and system programming](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
 and [Linux KVM API](https://docs.kernel.org/virt/kvm/api.html).

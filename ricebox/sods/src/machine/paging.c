@@ -2,6 +2,9 @@
 #include "cpu/writes.h"
 #ifdef SODS_MACHINE_CPU
 #include "cpu/page-mode.h"
+#include "cpu/dependencies.h"
+static uint64_t tlb_drops;
+MACHINE_PORT("invalidatedTlbEntries") uint64_t invalidated_tlb_entries(void){return tlb_drops;}
 #endif
 
 enum { SLOTS=32, PAGE_4K=0, PAGE_2M=1, PAGE_1G=2 };
@@ -44,8 +47,16 @@ int machine_invalidate_linear(uint64_t va) {
     for(unsigned k=0;k<3;k++) {
         const uint64_t tag=va>>shifts[k];
         struct entry *e=&cache[k][tag&(SLOTS-1)];
-        if(e->epoch==epoch && e->tag==tag)e->epoch=0;
+        if(e->epoch==epoch && e->tag==tag){
+            e->epoch=0;
+#ifdef SODS_MACHINE_CPU
+            tlb_drops++;
+#endif
+        }
     }
+#ifdef SODS_MACHINE_CPU
+    code_invlpg(va); // independent of whether the translating TLB line is still resident
+#endif
     return 1;
 }
 static int allowed(unsigned rights,unsigned req) {
@@ -58,6 +69,9 @@ static void mark(uint8_t *p,unsigned bits) {
 static void extent(struct resolved *out,uint64_t va,uint64_t frame,unsigned shift) {
     const uint32_t size=UINT32_C(1)<<shift,offset=(uint32_t)va&(size-1);
     out->gpa=frame|offset;out->remaining=size-offset;
+#ifdef SODS_MACHINE_CPU
+    out->leaf_shift=shift;
+#endif
 }
 // Flags correspond to the hardware walk, not to Linux VMAs. W/P and CPL are
 // consulted on every access even when a translation is cached. All present
