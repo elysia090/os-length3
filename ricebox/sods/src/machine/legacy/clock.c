@@ -3,6 +3,7 @@
    Translation/linking, IRQ entry itself, and failed instructions cost zero. */
 #include "../cpu/core.h"
 #include "legacy.h"
+#include "../devices/ports.h"
 unsigned legacy_enabled;
 static uint64_t ticks, delivered;
 static unsigned prefix, last_cost;
@@ -38,11 +39,14 @@ MACHINE_PORT("advanceTime") int advance_time(uint64_t n) {
     wake();
     return 1;
 }
-MACHINE_PORT("setIrqLine") int set_irq_line(unsigned irq, unsigned high) {
-    if (!legacy_enabled || irq >= 16 || irq == 0 || irq == 2 || high > 1)
-        return 0;
+void legacy_device_line(unsigned irq, unsigned high) {
     pic_line(irq, high);
     wake();
+}
+MACHINE_PORT("setIrqLine") int set_irq_line(unsigned irq, unsigned high) {
+    if (!legacy_enabled || irq >= 16 || irq == 0 || irq == 2 || (irq == 4 && uart_enabled) || high > 1)
+        return 0;
+    legacy_device_line(irq, high);
     return 1;
 }
 uint64_t clock_horizon(void) {
@@ -81,13 +85,21 @@ unsigned clock_elements(unsigned n) {
 void clock_completed_elements(unsigned n) {
     last_cost = n;
 }
+static unsigned acknowledged; // vector+1, survives an external physical-page wait
+int clock_irq_inflight(void) { return !!acknowledged; }
 int clock_deliver(void) {
-    if (!(cpu.flags & 512) || cpu.shadow)
-        return 0;
-    const int vec = pic_take();
-    if (vec < 0)
-        return 0;
-    if (!irq_enter((unsigned)vec))
+    if (!acknowledged) {
+        if (!(cpu.flags & 512) || cpu.shadow)
+            return 0;
+        const int vec = pic_take();
+        if (vec < 0)
+            return 0;
+        acknowledged = (unsigned)vec + 1;
+    }
+    if (!irq_enter(acknowledged - 1)) {
         delivered++;
+        acknowledged = 0;
+    } else if (!device_page_wait())
+        acknowledged = 0;
     return 1;
 }

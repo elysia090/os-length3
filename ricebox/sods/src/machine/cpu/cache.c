@@ -97,7 +97,7 @@ MACHINE_PORT("dispatchUnits") unsigned dispatch_units(unsigned budget) {
     unsigned executed = 0;
     dispatches++;
     while (!cpu.status) {
-        if (cpu.request_window && (cpu.flags & 512) && !cpu.shadow) {
+        if (cpu.request_window && (cpu.flags & 512) && !cpu.shadow && !clock_irq_inflight()) {
             cpu.status = CORE_WINDOW;
             break;
         }
@@ -127,12 +127,12 @@ MACHINE_PORT("dispatchUnits") unsigned dispatch_units(unsigned budget) {
         }
         ((void (*)(void))(uintptr_t)(table_base + id - 1))();
         if (cpu.shadow || cpu.next_shadow) {
-            if (!cpu.status || cpu.status == CORE_HALT)
+            if (!cpu.status || cpu.status == CORE_HALT || cpu.status == CORE_TX)
                 cpu.shadow = cpu.next_shadow;
             cpu.next_shadow = 0;
         }
         if (legacy_enabled)
-            clock_finish(!cpu.status || cpu.status == CORE_HALT);
+            clock_finish(!cpu.status || cpu.status == CORE_HALT || cpu.status == CORE_TX);
         ++executed;
     }
     return executed;

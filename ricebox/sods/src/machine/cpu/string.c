@@ -47,7 +47,7 @@ static int grant(unsigned seg, uint64_t off, unsigned width, int back, int addr3
     const unsigned before = back ? (n - 1) * width : 0;
     uint8_t *const p = machine_ram_span(pa - before, n * width);
     if (!p) {
-        cpu.status = CORE_BUS;
+        (void)machine_bus_stop();
         return 1;
     }
     r->count = n;

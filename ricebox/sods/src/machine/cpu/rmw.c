@@ -19,7 +19,7 @@ static int prepare(unsigned seg, uint64_t offset, unsigned bytes, struct cpu_cel
     c->second = 0;
     c->first_count = bytes;
     if (!c->first) {
-        cpu.status = CORE_BUS;
+        (void)machine_bus_stop();
         return 1;
     }
     return 0;

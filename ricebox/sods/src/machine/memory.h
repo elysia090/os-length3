@@ -6,7 +6,7 @@
 // Machine physical addresses are never host or Wasm addresses. Only machine_ram_span
 // may turn a GPA into a local byte span after checking the complete range.
 enum { MACHINE_NO_ROOT=-1, MACHINE_NONCANONICAL=-2, MACHINE_NOT_PRESENT=-3,
-       MACHINE_RESERVED=-4, MACHINE_NO_RAM=-5, MACHINE_PROTECTION=-6, MACHINE_BAD_ARGUMENT=-7 };
+       MACHINE_RESERVED=-4, MACHINE_NO_RAM=-5, MACHINE_PROTECTION=-6, MACHINE_BAD_ARGUMENT=-7, MACHINE_PAGE_ABSENT=-8 };
 enum { ACCESS_WRITE=1, ACCESS_EXEC=2, ACCESS_USER=4, ACCESS_WP=8 };
 struct resolved {uint64_t gpa;uint32_t remaining;
 #ifdef SODS_MACHINE_CPU

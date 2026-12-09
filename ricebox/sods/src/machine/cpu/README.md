@@ -13,7 +13,8 @@ const result = await cpu.run({maxUnits: 4096});
 ```
 
 `ram` is a private Uint8Array copied once, synchronously, into bounded Wasm
-RAM. Unseeded bytes are zero. Multiple machines share compiled compiler code
+RAM. Unseeded bytes are zero unless explicitly supplied through the optional
+[physical-page / COM1 port](../devices/README.md). Multiple machines share compiled compiler code
 only, never registers, RAM, TLBs, generated functions or stop state. No real
 mode, BIOS or hidden kernel setup: boot starts with flat cached 32-bit CS/SS/DS,
 empty descriptor tables, paging off, flags=2 and ESI=`bootArgument` (default 0).
@@ -62,6 +63,8 @@ the **virtual leaf actually used to fetch each span**. An x86 instruction may
 cross a 4-KiB boundary; no unit subscribes to more than two physical spans.
 The candidate is watched before publication too. A write between compilation
 and installation can reject that candidate, never install a stale function.
+
+With the optional [device endpoints](../devices/README.md), a typed physical-page or serial wait is reported as `device`, not a guest fault or an OS call.
 
 * A RAM commit tests one private bit per touched 4-KiB frame (32 B per MiB of
   RAM). An unwatched frame costs no owner lookup. For a watched frame we

@@ -14,25 +14,35 @@ function privateBytes(input){
 export async function openMachine(compiler){
   const core=compiler instanceof WebAssembly.Module?compiler:await WebAssembly.compile(compiler);
   if(WebAssembly.Module.imports(core).length)throw new TypeError('unexpected machine imports');
-  return function machine({frames,physicalBits,ram,entry,bootArgument=0,legacyClock=false}){
+  return function machine({frames,physicalBits,ram,entry,bootArgument=0,legacyClock=false,serial=false,pageSource=null}){
     if(!Number.isInteger(frames)||frames<1||frames>262144||!Number.isInteger(physicalBits)||physicalBits<36||physicalBits>52
        ||typeof entry!=='bigint'||entry<0n||entry>0xffffffffn||!Number.isInteger(bootArgument)||bootArgument<0||bootArgument>0xffffffff)
       throw new RangeError('bounded machine geometry and protected entry');
-    if(typeof legacyClock!=='boolean')throw new TypeError('boolean legacyClock selection');
+    if(typeof legacyClock!=='boolean'||typeof serial!=='boolean')throw new TypeError('boolean clock/serial selection');
     const bytes=privateBytes(ram);
     if(bytes.length>frames*4096)throw new RangeError('physical seed exceeds the declared machine');
+    let first=0,count=0;
+    if(pageSource!==null){
+      ({first,count}=pageSource);
+      if(!Number.isInteger(first)||!Number.isInteger(count)||first<0||count<1||count>frames||first>frames-count||bytes.length>first*4096)
+        throw new RangeError('source frames must be inside RAM and disjoint from the supplied boot prefix');
+    }
+    const owner=(count||serial)?deviceOwner():null;
     const e=new WebAssembly.Instance(core).exports;
     if(!e.initPhysical(frames,physicalBits))throw new RangeError('physical geometry');
     const p=e.seedRange(0n,bytes.length);if(!p)throw new RangeError('physical seed range');
     new Uint8Array(e.memory.buffer,p,bytes.length).set(bytes); // one synchronous owned copy; no input reread
     if(legacyClock&&!e.enableLegacyClock())throw new Error('legacy clock not initialized');
+    if(count&&!e.enablePageSource(first,count))throw new RangeError('physical page source');
+    if(serial&&!e.enableUart())throw new Error('serial not initialized');
     if(!e.boot32(entry,bootArgument))throw new RangeError('protected entry');
     const table=e.__indirect_function_table,base=table.grow(e.unitCapacity());
     if(!e.bindUnitTable(base))throw new Error('machine Wasm table not bound');
     let busy=false;
+    const device=owner?deviceEndpoint(e,frames,owner,()=>busy):null;
     return Object.freeze({
       async run({maxUnits=4096,untilInterruptible=false}={}){
-        if(busy)throw new Error('machine is running');
+        if(busy||device?.replying())throw new Error('machine is running');
         if(!Number.isSafeInteger(maxUnits)||maxUnits<1||maxUnits>1000000)throw new RangeError('positive unit budget');
         if(typeof untilInterruptible!=='boolean')throw new TypeError('boolean interrupt-window request');
         busy=true;
@@ -55,17 +65,21 @@ export async function openMachine(compiler){
             if(id){table.set(base+id-1,unit.exports.execute);publicationRaces=0;}
             else if(++publicationRaces>1)throw new Error('code changed during consecutive single-owner publications');
           }
-          const status=['budget','halt','fault','unsupported','bus','interrupt-window','clock-limit'][e.cpuStatus()];
-          return Object.freeze({status,units:n,ip:BigInt.asUintN(64,e.readRip()),vector:e.cpuVector(),error:e.cpuError()});
+          const stop=e.cpuStatus(),status=['budget','halt','fault','unsupported','bus','interrupt-window','clock-limit','device','retired','device-limit','device'][stop];
+          const ticket=status==='device'?device.request():null;
+          const result={status,units:n,ip:BigInt.asUintN(64,e.readRip()),vector:e.cpuVector(),error:e.cpuError()};
+          if(ticket)result.request=ticket;
+          return Object.freeze(result);
         }finally{busy=false;}
       },
+      devices:device?.public??null,
       clock:()=>legacyClock?Object.freeze({ticks:BigInt.asUintN(64,e.clockTicks()),nextPitEdge:e.nextPitEdge()||null,delivered:BigInt.asUintN(64,e.deliveredIrqs())}):null,
       advanceTicks(n){
-        if(!legacyClock||busy)throw new Error('clock disabled or running');
+        if(!legacyClock||busy||device?.replying())throw new Error('clock disabled or running');
         if(typeof n!=='bigint'||n<0n||n>(1n<<64n)-1n||!e.advanceTime(n))throw new RangeError('unsigned clock horizon');
       },
       setIrqLine(irq,high){
-        if(!legacyClock||busy)throw new Error('clock disabled or running');
+        if(!legacyClock||busy||device?.replying())throw new Error('clock disabled or running');
         if(!Number.isInteger(irq)||irq<0||irq>15||typeof high!=='boolean'||!e.setIrqLine(irq,+high))
           throw new RangeError('external IRQ pin (0 is PIT, 2 is cascade)');
       },
@@ -78,4 +92,68 @@ export async function openMachine(compiler){
         writeChecks:e.codeWriteChecks(),mapRequests:e.codeMapRequests(),tlbDrops:e.invalidatedTlbEntries(),walks:e.walkCount()})
     });
   };
+}
+
+// The owner can copy one typed result, never a caller-selected physical
+// address. IDs are preserved exactly across structured clone / Worker ports.
+function deviceOwner(){
+  if(typeof globalThis.crypto?.randomUUID!=='function')throw new Error('secure random device-owner identity required');
+  return globalThis.crypto.randomUUID();
+}
+function deviceEndpoint(e,frames,owner,running){
+  let closed=false,active=false;
+  const id64=x=>BigInt.asUintN(64,x);
+  const ticket=(id,kind,data)=>Object.freeze({owner,id:id64(id),kind,...data});
+  function request(){
+    const kind=e.deviceKind(),id=e.deviceId(),v=e.deviceValue();
+    if(kind===1)return ticket(id,'physical-page',{frame:v,length:4096});
+    if(kind===2||kind===4)return ticket(id,kind===2?'uart-tx':'uart-drain',{port:0x3f8,byte:v,length:1});
+    return null;
+  }
+  const octet=n=>Number.isInteger(n)&&n>=0&&n<=255;
+  const api=Object.freeze({
+    receiveCredit(){
+      if(running()||active||closed)return null;
+      const id=e.offerRx();return id?ticket(id,'uart-rx',{port:0x3f8,length:1}):null;
+    },
+    beginTransmit(t){
+      if(closed||active||running()||!t)return null;
+      active=true;
+      try{
+        const {owner:to,id,kind,length,port,byte}=t;
+        if(to!==owner||typeof id!=='bigint'||id<=0n||id>0xffffffffffffffffn||kind!=='uart-tx'||length!==1||port!==0x3f8||!octet(byte))return null;
+        const drain=e.beginTransmit(id,byte);
+        return drain?ticket(drain,'uart-drain',{port,byte,length:1}):null;
+      }finally{active=false;}
+    },
+    reply(t,value){
+      if(closed||active||running()||!t)return false;
+      active=true;
+      try{
+        const {owner:to,id,kind,length}=t;
+        if(to!==owner||typeof id!=='bigint'||id<=0n||id>0xffffffffffffffffn)return false;
+        if(kind==='physical-page'){
+          const frame=t.frame;
+          if(length!==4096||!Number.isInteger(frame)||frame<0||frame>=frames)return false;
+          const dst=e.pageDestination(id,frame);if(!dst)return false;
+          let page;try{page=privateBytes(value);}catch{return false;}
+          if(page.byteLength!==4096)return false;
+          new Uint8Array(e.memory.buffer,dst,4096).set(page);
+          return !!e.installPage(id,frame);
+        }
+        if(length!==1||t.port!==0x3f8)return false;
+        if(kind==='uart-rx')return octet(value)&&!!e.receiveByte(id,value);
+        if(kind==='uart-tx'||kind==='uart-drain'){
+          const byte=t.byte;if(value!==true||!octet(byte))return false;
+          return kind==='uart-tx'?!!e.acknowledgeTx(id,byte):!!e.finishDrain(id,byte);
+        }
+        return false;
+      }finally{active=false;}
+    },
+    retire(){
+      if(closed||active||running())return false;
+      closed=true;e.retireDevices();return true;
+    }
+  });
+  return {public:api,request,replying:()=>active};
 }

@@ -9,7 +9,7 @@ int cpu_load_root(uint64_t cr3, enum walk_format format, unsigned nx) {
     if (format == PAE_PAGES) {
         const uint8_t *p = machine_ram_span((uint32_t)cr3 & ~UINT32_C(31), 32);
         if (!p) {
-            cpu.status = CORE_BUS;
+            (void)machine_bus_stop();
             return 1;
         }
         const uint64_t reserved = ~(machine_ram_address_mask() | UINT64_C(0xe19));

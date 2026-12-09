@@ -1,5 +1,6 @@
 #include "core.h"
 #include "writes.h"
+#include "../devices/ports.h"
 struct core cpu;
 
 int fail(unsigned vector, unsigned error) {
@@ -12,13 +13,14 @@ int unsupported(void) {
     cpu.status = CORE_UNSUPPORTED;
     return 1;
 }
-static int bus(void) {
-    cpu.status = CORE_BUS;
+int machine_bus_stop(void) {
+    if (cpu.status != CORE_DEVICE_LIMIT)
+        cpu.status = device_page_wait() ? CORE_PAGE : CORE_BUS;
     return 1;
 }
 int mmu_error(int st) {
     if (st == MACHINE_NO_RAM)
-        return bus();
+        return machine_bus_stop();
     const unsigned vector = machine_fault_vector();
     if (!vector)
         return unsupported();
@@ -30,7 +32,7 @@ MACHINE_PORT("seedRange") unsigned seed_range(uint64_t at, unsigned n) {
     return cpu.booted ? 0 : (unsigned)(uintptr_t)machine_ram_span(at, n);
 }
 MACHINE_PORT("boot32") int boot32(uint64_t entry, uint32_t boot_arg) {
-    if (cpu.booted || entry > UINT32_MAX || !machine_ram_span(0, 1))
+    if (cpu.booted || entry > UINT32_MAX || !machine_physical_ready())
         return 0;
     // Direct protected-mode boot: caches contain flat descriptors, but the
     // guest owns and must install the descriptor tables it wants to use.
@@ -132,7 +134,7 @@ static uint64_t read_at(uint64_t va, unsigned n, unsigned level, unsigned seg) {
     if (!(cpu.cr0 & CR0_PG)) {
         uint8_t *p = machine_ram_span(va, n);
         if (!p) {
-            bus();
+            machine_bus_stop();
             return 0;
         }
         return scalar_load(p, n);
@@ -154,7 +156,7 @@ static int write_at(uint64_t va, unsigned n, uint64_t v, unsigned level, unsigne
     if (!(cpu.cr0 & CR0_PG)) {
         uint8_t *p = machine_ram_span(va, n);
         if (!p)
-            return bus();
+            return machine_bus_stop();
         __builtin_memcpy(p, &v, n);
         MACHINE_COMMITTED(p, n);
         return 0;

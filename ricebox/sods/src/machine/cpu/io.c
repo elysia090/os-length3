@@ -2,9 +2,8 @@
    Ports address guest-owned legacy chips, never host devices or host I/O. */
 #include "core.h"
 #include "../legacy/legacy.h"
-MACHINE_PORT("legacyPort") int legacy_port(unsigned write, unsigned port) {
-    if (!legacy_enabled)
-        return unsupported();
+#include "../devices/ports.h"
+static int apply_port(unsigned write, unsigned port) {
     if (cpl() > ((cpu.flags >> 12) & 3)) {
         if (!(cpu.tr.attr & 128) || cpu.tr.limit < 103)
             return fail(13, 0);
@@ -20,11 +19,20 @@ MACHINE_PORT("legacyPort") int legacy_port(unsigned write, unsigned port) {
         if (bits & (1u << (port & 7)))
             return fail(13, 0);
     }
-    clock_sync_prefix();
+    if (legacy_enabled)
+        clock_sync_prefix();
     uint8_t v = (uint8_t)cpu.gpr[0];
-    if (!pic_port(write, port, &v) && !pit_port(write, port, &v))
-        return unsupported();
+    if (!uart_port(write, port, &v) &&
+        (!legacy_enabled || (!pic_port(write, port, &v) && !pit_port(write, port, &v))))
+        return cpu.status == CORE_DEVICE_LIMIT ? 1 : unsupported();
     if (!write)
         reg_write(0, 8, v);
     return 0;
+}
+
+MACHINE_PORT("legacyPort") void legacy_port(unsigned write, unsigned port, uint64_t next) {
+    // A fully accepted OUT retires even when wire completion needs an owner.
+    // A denied port or fault reading a TSS does not advance the guest RIP.
+    if (!apply_port(write, port))
+        cpu.rip = next;
 }

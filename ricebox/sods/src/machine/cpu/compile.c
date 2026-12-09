@@ -5,6 +5,7 @@
 #include "cache.h"
 #include "dependencies.h"
 #include "../legacy/legacy.h"
+#include "../devices/ports.h"
 #include "../../wasm.h"
 
 enum { BODY_BYTES = 32768, MODULE_BYTES = 34816, WASM_LOCAL_TEE = 0x22 };
@@ -99,7 +100,7 @@ static const struct fn fn[PORT_N_HELPERS] = {[PORT_RG] = {"readGpr", "i", "l"},
                                              [PORT_SYSTEM_CALL] = {"systemCall", "l", "i"},
                                              [PORT_SYSTEM_RETURN] = {"systemReturn", "i", "i"},
                                              [PORT_POPF] = {"popFlags", "i", "i"},
-                                             [PORT_LEGACY_IO] = {"legacyPort", "ii", "i"},
+                                             [PORT_LEGACY_IO] = {"legacyPort", "iil", ""},
                                              [PORT_IRET] = {"interruptReturn", "i", "i"},
                                              [PORT_NO] = {"stopUnsupported", "", "i"}};
 struct build {
@@ -276,7 +277,7 @@ static void refill(struct cursor *c) {
     }
     c->p = machine_ram_span(pa, n);
     if (!c->p) {
-        cpu.status = CORE_BUS;
+        (void)machine_bus_stop();
         return;
     }
     c->start = c->p;
@@ -648,7 +649,8 @@ static int instruction(struct build *b, struct cursor *c, uint64_t at) {
         call(b, PORT_NEAR);
         byte(w, 0x1a);
         return 1;
-    } else if (legacy_enabled && (op == 0xe4 || op == 0xe6 || op == 0xec || op == 0xee)) {
+    } else if ((legacy_enabled || uart_enabled) &&
+               (op == 0xe4 || op == 0xe6 || op == 0xec || op == 0xee)) {
         pc(b, at);
         i32(w, !!(op & 2));
         if (op & 8) {
@@ -658,9 +660,9 @@ static int instruction(struct build *b, struct cursor *c, uint64_t at) {
             byte(w, 0x71);
         } else
             i32(w, (unsigned)take(c, 1));
+        i64(w, c->off);
         call(b, PORT_LEGACY_IO);
-        check(w);
-        terminal = 1;
+        return 1;
     } else if (legacy_enabled && op == 0xcf) {
         if (f.op16 || (mode64 && !(f.rex & 8)))
             return unsupported_insn(b, at);

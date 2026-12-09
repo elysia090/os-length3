@@ -2,6 +2,7 @@
    selection, interrupt entry, and the inverse IRET all belong to this CPU. */
 #include "core.h"
 #include "../legacy/legacy.h"
+#include "../devices/ports.h"
 
 static int access_desc(uint16_t sel, struct segment *s) {
     if (!(s->attr & 1)) {
@@ -74,7 +75,37 @@ static int frame_word(uint64_t sp, unsigned n, uint64_t *value) {
     *value = mem_read(va, n, SS);
     return !!cpu.status;
 }
+// An interrupt acknowledges its PIC vector once. An external backing-page
+// wait is not an x86 exception: retain the resolved target and exactly the
+// uncommitted suffix of its (at most five word) entry frame.
+static struct {
+    struct segment cs;
+    uint64_t sp, dst, word[5];
+    unsigned width, level, type, count, next;
+} entry_frame;
+static int finish_frame(void) {
+    while (entry_frame.next < entry_frame.count) {
+        if (enter_push(&entry_frame.sp, entry_frame.width, entry_frame.word[entry_frame.next],
+                       entry_frame.level)) {
+            if (!device_page_wait())
+                entry_frame.count = 0;
+            return 1;
+        }
+        ++entry_frame.next;
+    }
+    if (entry_frame.level < cpl())
+        cpu.seg[SS] = (struct segment){.selector = entry_frame.level};
+    cpu.seg[CS] = entry_frame.cs;
+    cpu.gpr[4] = entry_frame.sp;
+    cpu.rip = entry_frame.dst;
+    cpu.flags &= ~(UINT64_C(0x34100) | (entry_frame.type == 14 ? UINT64_C(512) : 0));
+    cpu.shadow = cpu.next_shadow = cpu.partial_rep = 0;
+    entry_frame.count = 0;
+    return 0;
+}
 int irq_enter(unsigned vector) {
+    if (entry_frame.count)
+        return finish_frame();
     const unsigned wide = long_code(), n = wide ? 8 : 4, index = vector * (wide ? 16 : 8),
                    iderr = vector * 8 + 3;
     if (index + (wide ? 15u : 7u) > cpu.idt.limit)
@@ -122,22 +153,25 @@ int irq_enter(unsigned vector) {
         sp &= ~UINT64_C(15);
     if (access_desc(selector, &cs))
         return 1;
-    if (wide && (enter_push(&sp, n, cpu.seg[SS].selector, level) || enter_push(&sp, n, old, level)))
-        return 1;
-    /* Intel SDM vol.3B, Instruction-Breakpoint Exception Condition: an IRQ
-       after a nonfinal REP iteration saves RF=1 in the frame, not in the ISR. */
-    const uint64_t saved = cpu.flags | (cpu.partial_rep ? UINT64_C(0x10000) : 0);
-    if (enter_push(&sp, n, saved, level) || enter_push(&sp, n, cpu.seg[CS].selector, level) ||
-        enter_push(&sp, n, cpu.rip, level))
-        return 1;
-    if (level < cpl())
-        cpu.seg[SS] = (struct segment){.selector = level};
-    cpu.seg[CS] = cs;
-    cpu.gpr[4] = sp;
-    cpu.rip = dst;
-    cpu.flags &= ~(UINT64_C(0x34100) | (type == 14 ? UINT64_C(512) : 0));
-    cpu.shadow = cpu.next_shadow = cpu.partial_rep = 0;
-    return 0;
+    // Snapshot the source registers before the first guest-memory commit.
+    entry_frame.cs = cs;
+    entry_frame.sp = sp;
+    entry_frame.dst = dst;
+    entry_frame.width = n;
+    entry_frame.level = level;
+    entry_frame.type = type;
+    entry_frame.next = 0;
+    unsigned i = 0;
+    if (wide) {
+        entry_frame.word[i++] = cpu.seg[SS].selector;
+        entry_frame.word[i++] = old;
+    }
+    // Intel SDM vol.3B: an IRQ following a nonfinal REP saves RF, not in the ISR.
+    entry_frame.word[i++] = cpu.flags | (cpu.partial_rep ? UINT64_C(0x10000) : 0);
+    entry_frame.word[i++] = cpu.seg[CS].selector;
+    entry_frame.word[i++] = cpu.rip;
+    entry_frame.count = i;
+    return finish_frame();
 }
 MACHINE_PORT("interruptReturn") int interrupt_return(unsigned n) {
     if (!legacy_enabled || n != (long_code() ? 8u : 4u))

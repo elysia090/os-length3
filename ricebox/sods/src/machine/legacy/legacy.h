@@ -3,6 +3,7 @@
 #include <stdint.h>
 /* Each device and its clock belong to exactly one CPU Wasm instance. */
 extern unsigned legacy_enabled;
+void legacy_device_line(unsigned irq,unsigned high);
 void pic_init(void);
 void pic_line(unsigned irq, unsigned high);
 void pic_edge0(void);
@@ -19,4 +20,5 @@ void clock_finish(int retired);
 unsigned clock_elements(unsigned n);
 void clock_completed_elements(unsigned n);
 int clock_deliver(void);
+int clock_irq_inflight(void);
 #endif
