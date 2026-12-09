@@ -8,6 +8,7 @@ import {ReadLifetimeError} from './read-lifetime.ts';
 // its errno is given back negated instead, as the call's value: a throw cost
 // more than the call.
 
+import {making,owned,writable} from './file-creation.ts';
 import {Description, PIPE_BUF, Pipe, flock, unflock, type Interest} from './fd.ts';
 import * as net from './sys-net.ts';
 import {Listing, Made, madeOf} from './made.ts';
@@ -87,31 +88,6 @@ function byDescriptor(p: Proc, dirfd: bigint): {mnt: Mount | null; node: Entry} 
   return {mnt: d.mnt, node: d.node ?? fail(E.BADF)};
 }
 
-/** A change to what `mnt` shows is refused where it, or its file system, is read-only (EROFS). */
-const writable = (mnt: Mount | null): void => { if (mnt && (mnt.flags & MNT.RDONLY || mnt.sb.readonly)) fail(E.ROFS); };
-
-/**
- * The directory a new name goes in, where the walk `r` found none there: one that still lies somewhere (in one
- * removed nothing is made: ENOENT), in a mount that is written to, that is not made as it is looked at, and that
- * the caller may write to and search.
- */
-function making(p: Proc, r: Found): Dir {
-  if (r.node || r.held !== undefined) fail(E.EXIST);
-  const dir = r.parent;
-  if (dir.lies === false) fail(E.NOENT);
-  writable(r.up);
-  if (dir instanceof Listing) fail(dir.refuses);
-  if (!may(p.cred, dir, MAY.WRITE | MAY.EXEC)) fail(E.ACCES);
-  return dir;
-}
-/** `node`, new in `dir`: its owner the one who makes it; its group the directory's where that is set-group-ID (and a directory made there is too). */
-function owned<T extends Entry>(p: Proc, dir: Dir, node: T): T {
-  const c = p.cred;
-  node.uid = c.fsuid;
-  node.gid = dir.mode & 0o2000 ? dir.gid : c.fsgid;
-  if (dir.mode & 0o2000 && node.isDir) node.mode |= 0o2000;
-  return node;
-}
 /**
  * A name about to be taken out of its directory (unlink, rmdir, a rename's two): the mount written to, the directory
  * one the caller may write to and search, and, in a sticky directory, the file or the directory the caller's own.
@@ -1489,9 +1465,8 @@ function chmod(p: Proc, x: {mnt: Mount | null; node: Entry}, mode: bigint): numb
 }
 
 function dup(p: Proc, oldfd: bigint, newfd: number, cloexec: boolean): number {
-  const d = descriptor(p, oldfd);
-  if (newfd < 0 || newfd >= p.fds.limit) fail(E.BADF);
-  return p.fds.install(d, {fd: newfd, cloexec});
+  const to=p.fds.duplicateTo(Number(BigInt.asIntN(32,oldfd)),newfd,cloexec);
+  return to<0?fail(E.BADF):to;
 }
 
 export const FILE_CALLS: Calls = {
@@ -1573,7 +1548,7 @@ export const FILE_CALLS: Calls = {
   22(fds) { return pipe(this, fds, 0n); },
   // dup: the lowest descriptor free; none left, EMFILE (before: -1, which a call's value reads as EPERM).
   32(fd) { const d = descriptor(this, fd), to = this.fds.install(d); return to < 0 ? fail(E.MFILE) : to; },
-  33(oldfd, newfd) { if (N(oldfd) === N(newfd)) { descriptor(this, oldfd); return N(newfd); } return dup(this, oldfd, N(newfd), false); },
+  33(oldfd, newfd) { return dup(this, oldfd, Number(BigInt.asIntN(32,newfd)), false); },
   72(fd, cmd, arg) {
     const d = descriptor(this, fd), c = N(cmd);
     const common=fileControl(this.fds,N(fd),d,c,N(arg));

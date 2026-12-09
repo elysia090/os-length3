@@ -82,7 +82,11 @@ static void write_push_slot(Writer *w, const Insn *x, uint64_t immediate) {
     stack_address(w, 1);
     if (x->op == PUSH_REG)
         op_index(w, GET, x->dst); /* PUSH RSP stores its pre-decrement value. */
-    else
+    else if (x->op == PUSH_FLAGS) {
+        op_index(w, GET, 16);
+        i64(w, ~(UINT64_C(1) << 16 | UINT64_C(1) << 17)); /* RF and VM are cleared in the pushed copy. */
+        byte(w, I64_AND);
+    } else
         i64(w, immediate);
     byte(w, 0x37); /* i64.store */
     uleb(w, 3);

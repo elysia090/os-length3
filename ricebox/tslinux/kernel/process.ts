@@ -1,3 +1,4 @@
+import {resourceLimits} from './resource-limits.ts';
 import {forkFailure, forkIdentity} from './fork-preparation.ts';
 export {ForkPreparationChangedError} from './fork-preparation.ts';
 import {retireRobustList} from './robust-list.ts';
@@ -13,7 +14,7 @@ import {MAPPED_ARCH_PRCTL, MappedTaskCpu} from './exec/mapped-task.ts';
 import {MappedDispatcher} from './exec/mapped-dispatcher.ts';
 import {execScope, sourceRevision, ExecPreparationChangedError} from './exec/source.ts';
 import {WorkspaceImages, type WorkspaceExec} from './exec/workspace-image.ts';
-import {STACK_BYTES, WASM_PAGE} from './exec/stack.ts';
+import {WASM_PAGE} from './exec/stack.ts';
 export {ImageSourceChangedError} from './exec/source.ts';
 // Processes and threads for translated programs. There is no machine to
 // boot: a process starts at its ELF entry with a SysV stack and its system
@@ -148,13 +149,6 @@ class MappedTaskOwnershipError extends Error {
 }
 
 const PAGE = 4096;
-/**
- * Resource limits a first process has ([soft, hard], RLIMIT_CPU on), as Linux gives them (systemd's descriptors: 1024,
- * raised to 524288 by whoever asks): unlimited is all ones.
- */
-const INF = 0xffffffffffffffffn;
-const RLIMITS: [bigint, bigint][] = [[INF, INF], [INF, INF], [INF, INF], [BigInt(STACK_BYTES), INF], [0n, INF], [INF, INF], [63432n, 63432n],
-  [1024n, 524288n], [8n << 20n, 8n << 20n], [INF, INF], [INF, INF], [63432n, 63432n], [819200n, 819200n], [0n, 0n], [0n, 0n], [INF, INF]];
 /** The kernel's clocks (clock.ts). */
 const CLOCK = clocks();
 
@@ -2364,7 +2358,7 @@ export class Process implements Proc {
     const group = cgroup ?? parent?.cgroup ?? kernel.cgroups.root;
     // How nice it is (-20 to 19), as getpriority says and a child takes: no scheduling here weighs it.
     this.nice = parent?.nice ?? 0;
-    this.limits = (parent?.limits ?? RLIMITS).map(([soft, hard]): [bigint, bigint] => [soft, hard]); // getrlimit's, kept across exec
+    this.limits = resourceLimits(parent?.limits); // getrlimit's, kept across exec
     this.comm = parent?.comm ?? null; // its name, when prctl(PR_SET_NAME) gave it one (else its program's)
     this.dumpable = parent?.dumpable ?? true;
     this.noNewPrivs = parent?.noNewPrivs ?? false; // PR_SET_NO_NEW_PRIVS: once said, for it and all it starts

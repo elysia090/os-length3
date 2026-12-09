@@ -1,18 +1,20 @@
-// The single-task profile can look up ordinary existing files. It consults
+// The single-task profile can look up ordinary files. It consults
 // the same mount walk, credentials, open descriptions, metadata encoder
 // and root as the rest of TSLinux. Opening a DSO is not an execute grant.
 import {MAY, may} from './cred.ts';
+import {making,owned,writable} from './file-creation.ts';
+import {ReadLifetimeError} from './read-lifetime.ts';
 import {Description} from './fd.ts';
 import {copyCount, fileControl, regularFile, regularTransfer} from './regular-io.ts';
-import {at, cwdBytes, statBytes, type PathOwner} from './file-lookup.ts';
-import {Dir, E, File, FsError, Link, MNT, pathOf, type Entry, type Mount} from './fs.ts';
+import {at, look, cwdBytes, statBytes, type PathOwner} from './file-lookup.ts';
+import {Dir, E, ending, File, FsError, Link, MNT, WALK, pathOf, type Entry, type Mount} from './fs.ts';
 import type {MappedSyscall} from '../../sods/userspace.mjs';
 import type {MappedUserMemory} from './mapped-vm.ts';
 
 const fdno=(fd:bigint)=>Number(BigInt.asIntN(32,fd));
 const fail=(errno:number):never=>{throw new FsError(errno);};
 const cwd=-100n;
-export function regularPathCall(p:PathOwner, user:MappedUserMemory, call:MappedSyscall): bigint {
+export function regularPathCall(p:PathOwner & {readonly fs:PathOwner['fs'] & {readonly umask:number}}, user:MappedUserMemory, call:MappedSyscall): bigint {
   const [a,b,c,d] = call.args,nr=fdno(call.number);
   function text(ptr:bigint):string { return ptr < 0n || ptr>=1n<<32n ? fail(E.FAULT) : user.cstring(Number(ptr)); }
   function copy(ptr:bigint,bytes:Uint8Array) {
@@ -58,20 +60,43 @@ export function regularPathCall(p:PathOwner, user:MappedUserMemory, call:MappedS
   }
   if (nr===2 || nr===257) {
     const dir=nr===2?cwd:a,name=text(nr===2?a:b),flags=fdno(nr===2?b:c);
-    const access=flags&3, fd=p.fds.lowest();
-    if (fd<0) fail(E.MFILE);
-    if (!name) fail(E.NOENT);
-    const entry=at(p,dir,name,!(flags&0x20000)),{node,mnt}=entry;
-    if (node instanceof Link) fail(E.LOOP);
-    // Existing regular files or directories, with normal access policy.
-    if (flags & ~(3|0x100|0x400|0x800|0x8000|0x10000|0x20000|0x80000)) fail(E.OPNOTSUPP);
-    if (access===3) fail(E.INVAL);
-    if (!(node instanceof File || node instanceof Dir)) fail(E.OPNOTSUPP);
-    if ((flags&0x10000) && !node.isDir) fail(E.NOTDIR);
-    if (access && node.isDir) fail(E.ISDIR);
-    if (access && (mnt.flags & MNT.RDONLY)) fail(E.ROFS);
-    if (!may(p.cred,node,(access!==1?MAY.READ:0)|(access!==0?MAY.WRITE:0))) fail(E.ACCES);
-    return BigInt(p.fds.install(new Description(node.isDir?'dir':'file',{node,mnt,flags:flags&~0x80000,
+    const access=flags&3,create=!!(flags&0x40),exclusive=!!(flags&0x80),truncate=!!(flags&0x200);
+    let fd=p.fds.lowest();if(fd<0)fail(E.MFILE);
+    if(!name)fail(E.NOENT);
+    if(flags&~(3|0x40|0x80|0x100|0x200|0x400|0x800|0x8000|0x10000|0x20000|0x80000))fail(E.OPNOTSUPP);
+    if(access===3||(create&&(flags&0x10000)))fail(E.INVAL);
+    const how=(flags&0x20000)||(create&&exclusive)?0:WALK.FOLLOW, entry=look(p,dir,name,how);
+    if(typeof entry==='number')return fail(entry);
+    const {mnt}=entry;let node=entry.node,made=false;
+    if(!node){
+      if(!create)fail(E.NOENT);
+      if(ending(name).slash)fail(E.ISDIR);
+      const parent=making(p,entry), mode=fdno(nr===2?c:d)&~p.fs.umask&0o7777;
+      node=owned(p,parent,new File(undefined,mode));parent.entries.set(entry.name,node);made=true;
+    } else if(create&&exclusive)fail(E.EXIST);
+    if(node instanceof Link)fail(E.LOOP);
+    if(!(node instanceof File||node instanceof Dir))fail(E.OPNOTSUPP);
+    if((flags&0x10000)&&!node.isDir)fail(E.NOTDIR);
+    const writes=!!(access||truncate);
+    if(!made){
+      if(node.isDir&&writes)fail(E.ISDIR);
+      if(writes&&mnt.sb.readonly)fail(E.ROFS);
+      if(!may(p.cred,node,(access!==1?MAY.READ:0)|(writes?MAY.WRITE:0)))fail(E.ACCES);
+      if(writes)writable(mnt);
+    }
+    // A newly created inode is already empty. Its initial open is authorized
+    // by the parent; its restrictive mode applies to subsequent opens.
+    if(!made&&node instanceof File&&truncate){
+      // A lazy source can call the owner back. Revalidate both the open
+      // identity and the actual descriptor capacity before changing the inode.
+      try{node.materialize();}finally{user.check();}
+      const fresh=at(p,dir,name,!!how);
+      if(fresh.node!==node||fresh.mnt!==mnt)throw new ReadLifetimeError();
+      if(!may(p.cred,node,MAY.WRITE))fail(E.ACCES);
+      writable(mnt);fd=p.fds.lowest();if(fd<0)fail(E.MFILE);node.truncate(0);
+    }
+    const kept=flags&~(0x40|0x80|0x200|0x80000);
+    return BigInt(p.fds.install(new Description(node.isDir?'dir':'file',{node,mnt,flags:kept,
       path:pathOf(p.fs.root,mnt,node,entry.parent,entry.name),dir:entry.parent,name:entry.name}),{fd,cloexec:!!(flags&0x80000)}));
   }
   if (nr===5) {const x=desc(a);return stat(b,x.node??fail(E.OPNOTSUPP),x.mnt);}

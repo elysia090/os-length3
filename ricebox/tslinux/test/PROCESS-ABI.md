@@ -1,0 +1,29 @@
+# A registered x86 process, its files, and its signals
+
+`waitStaticMappedFiles` and `waitMappedFiles` return the **Linux wait status**: a normal exit code in bits 8–15, or the terminating signal in bits 0–6. Thus SIGTERM is 15 and a normal exit 143 is 36608. The existing `runStaticMappedFiles` and `runMappedFiles` keep returning shell-style status. Source-linked admission, image grants and the packaged default have not changed.
+
+Sods runs the original instructions. At a syscall or scheduling stop, it can hand TSLinux a snapshot of its supported AMD64 register state and enter another verified user PC once. The snapshot holds values, not live Wasm globals, an executable grant, or guest memory. Normal calls do not make a snapshot. TSLinux owns actions, pending signals, masks, FD tables, guest file permissions, and termination. Tasks join their explicit PID namespace only after the VM commits; withdrawal removes their signal addressability. Separate tasks do not share writable CPU state or listeners.
+
+A caught signal writes an AMD64 `rt_sigframe` to the actual user stack (or selected alternate stack). The handler and musl restorer run as ordinary guest x86. The guest can inspect and edit the saved context; `rt_sigreturn` reads it from guest memory. The supported general registers, arithmetic/direction flags, 16 XMM registers and MXCSR are saved. Handler entry clears DF and uses the clean FP state. Each frame operation takes the current TSLinux memory view; Wasm memory growth can detach an earlier buffer. See Linux's [native AMD64 frame](https://github.com/torvalds/linux/blob/v6.17/arch/x86/kernel/signal_64.c), [delivery rules](https://github.com/torvalds/linux/blob/v6.17/arch/x86/kernel/signal.c), and [user flags](https://github.com/torvalds/linux/blob/v6.17/arch/x86/include/asm/sighandling.h).
+
+## Reproduce
+
+On AMD64 Linux with Python 3, unprivileged user/PID namespaces, Chromium and a musl C compiler, run:
+
+```sh
+make -C ricebox/sods check-process-abi \
+  WASM_CC=/path/to/wasi-sdk/bin/clang MUSL_CC=/path/to/musl-gcc \
+  BASH_ELF=/path/to/original/Ricebox/bash CHROMIUM_EXECUTABLE=/path/to/chrome
+```
+
+The [ordinary POSIX client](fixtures/process-abi/client.c) is built once and the identical ELF runs in Linux, Node and new Chromium Workers. To reproduce the reference build, use musl 1.2.6, GCC 16.2.1 (20260810) and GNU binutils 2.47, as in the [pinned offline musl recipe](GRANTED-LIBRARIES.md). That toolchain produces the unstripped client SHA-256 `a2d45b2d5360611fb5ab1371efece2808793e589dd87731a2b28159e1a7d840a`. The gate reports the compiled ELF hash and requires the independent unmodified Ricebox Bash SHA-256 `b1579dd0f80f0a7afa772bfe389d73ce1b5c1e4c7e548dd839782f3bac82d95f`. A different Bash cannot pass as the original.
+
+* **Regular I/O:** read 3 bytes with an 8-byte request, EOF, EBADF, EINVAL from a negative positional offset, the real open descriptions' offsets, close-on-exec versus a retained duplicate, and six-argument `mmap` reading the second page of a real file. A private existing file exercises exclusive-create refusal and Linux truncation. A non-root owner can write its newly created mode-0400 file through the creating descriptor, but not reopen it for writing. `dup2` tests shared offsets, same/invalid descriptors, replacement and close-on-exec flags.
+* **Caught signal:** two blocked standard signals coalesce. The guest handler checks alternate stack, sender PID/UID and signal mask. A second handler inspects actual RIP/RAX/carry/DF and both XMM15 words, edits R12 in the guest ucontext and clobbers live XMM15. Return must restore the edited R12 and original XMM15/flags.
+* **Ignored dispositions:** the caller queues the same signal to itself as a thread and a process. Setting an ignored action removes the corresponding pending instances from both queues. A signal sent while blocked may be pending even when ignored; temporarily unmasking it in `ppoll` is not an EINTR. A real caught signal does interrupt. When several are eligible, only ignored entries selected before the caught signal are consumed. A later ignored signal can remain pending under the handler and after the original mask is restored. These are distinct [Linux signal rules](https://github.com/torvalds/linux/blob/v6.17/kernel/signal.c).
+* **A blocked receiver:** the Linux harness observes syscall 271 in `/proc` for its own child before starting the sender. The guests observe the actual PPOLL stop before starting their sender. Both processes exchange their real namespace PIDs through files. SIGUSR1 interrupts the wait with EINTR; the original mask is restored. A third process sees both retired PIDs return ESRCH.
+* **A running receiver:** after it publishes readiness, its hot loop makes no syscall until the handler runs. A separate sender interrupts it; the real browser scheduler cannot be replaced by synchronously polling the waiting task.
+* **Termination:** the actual native parent obtains raw statuses from `waitpid`; the guests distinguish SIGTERM and normal exit 143. A separate real namespace PID 1 observes a blocked default SIGTERM pending and survives when it is unblocked.
+* **Original caller:** Bash installs a USR1 trap, sends the signal to itself, resumes after the trap, emits exactly `bash-signal\nafter\n`, and exits 37. A second original Bash trap redirects its own output with `>&2`: stdout `start\nend\n`, stderr `caught\n`, exit 72. No host shell or standalone syscall implementation answers it.
+
+This is the supported source-linked file-process ABI, not the full scheduler, fork/exec inheritance, TTY, pipe/network I/O or prepared-image restoration. It does not install an x87/XSAVE/AVX context, claim complete glibc CPU compatibility, or produce core files. The file profile does not have an outer PID namespace; resource-limit changes are for the calling process.

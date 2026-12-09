@@ -16,6 +16,7 @@ void wasm_linear(Writer *w, const Elf *e, const Insn *x, uint64_t next,
     if(xmm_op(x->op)){wasm_xmm(w,e,x,next,xmm_mask);return;}
     switch (x->op) {
     case PUSH_REG:
+    case PUSH_FLAGS:
     case PUSH_IMM:
         wasm_push(w, x, x->value);
         break;
@@ -28,10 +29,10 @@ void wasm_linear(Writer *w, const Elf *e, const Insn *x, uint64_t next,
     case SYSCALL:
         wasm_syscall_site(w, next, service);
         break;
-    case SET_DF:
+    case CHANGE_FLAG:
         op_index(w, GET, 16);
-        i64(w, x->value ? UINT64_C(0x400) : ~UINT64_C(0x400));
-        byte(w, x->value ? I64_OR : I64_AND);
+        i64(w, x->value ? (UINT64_C(1) << x->bits) : ~(UINT64_C(1) << x->bits));
+        byte(w, x->value == 2 ? I64_XOR : x->value ? I64_OR : I64_AND);
         op_index(w, SET, 16);
         break;
     case REP_MOVS: case MOVS: case STOS: case REP_STOS:

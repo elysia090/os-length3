@@ -23,7 +23,7 @@ uint16_t register_target(const Node *nodes, unsigned site, uint64_t *address, ui
             continue;
         }
         switch (x->op) {
-        case BT_REG: case ALU_CMP: case ALU_TEST: case STORE: case STORE_IMM: case NOP: case SET_DF:
+        case BT_REG: case ALU_CMP: case ALU_TEST: case STORE: case STORE_IMM: case NOP: case CHANGE_FLAG:
             break; /* No general register is written. */
         case MOVS: case REP_MOVS:
             if (reg == 6 || reg == 7 || (x->op == REP_MOVS && reg == 1)) return 0;
@@ -32,7 +32,7 @@ uint16_t register_target(const Node *nodes, unsigned site, uint64_t *address, ui
             if (reg == 7 || (x->op == REP_STOS && reg == 1))
                 return 0;
             break;
-        case PUSH_IMM: case PUSH_REG: case POP_REG: case PUSH_MEM: case POP_MEM:
+        case PUSH_IMM: case PUSH_REG: case PUSH_FLAGS: case POP_REG: case PUSH_MEM: case POP_MEM:
             if (reg == 4 || (x->op == POP_REG && x->dst == reg))
                 return 0;
             break;

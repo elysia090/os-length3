@@ -7,7 +7,7 @@ stack, and answers syscalls (including ARCH_SET_FS). The original musl start
 code performs relocation and initializes its own TLS. There is no alternative
 standalone syscall route, DSO grant or prepared-AOT retry. This does not select
 a new default engine for the existing product. The mapped file profile does
-not implement general process control, signal delivery or Linux-machine boot.
+not implement general process control or Linux-machine boot. The separate [process ABI gate](PROCESS-ABI.md) measures the file profile's supported signal delivery.
 The [separately selected dynamic file process](GRANTED-LIBRARIES.md) requires
 authenticated interpreter and dependency grants. The glibc baseline feature set is not advertised.
 

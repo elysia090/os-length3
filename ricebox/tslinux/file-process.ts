@@ -52,6 +52,10 @@ export function fileSyscall(owner: FileOwner, call: FileCall): bigint {
     new DataView(bytes.buffer).setBigUint64(0, owner.clearTid, true);
     copyOut(call, address, bytes); return 0n;
   }
+  if (nr === 33) {
+    const to=owner.fds.duplicateTo(fd,Number(BigInt.asIntN(32,address)));
+    return to<0?-BigInt(E.BADF):BigInt(to);
+  }
   if (nr === 3) return owner.fds.close(fd) ? 0n : -BigInt(E.BADF);
   if (nr !== 0 && nr !== 1 && nr !== 17 && nr !== 18)
     throw new RangeError('unsupported regular-file process syscall: ' + nr);

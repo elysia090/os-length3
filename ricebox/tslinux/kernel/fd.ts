@@ -307,6 +307,21 @@ export class FdTable {
     this.marked(fd);
     return fd;
   }
+  /** dup2/dup3 at this table. The source must still exist even if the two
+   * descriptors are equal. Publish the retained replacement before retiring
+   * the old slot: its finalizer observes the new owner, never an empty slot. */
+  duplicateTo(from:number,to:number,cloexec=false):number {
+    const source=this.get(from);
+    if(!source)return -1;
+    if(from===to)return to; // dup2 leaves all flags alone; dup3 rejects this at its ABI
+    if(to<0||to>=this.limit)return -1;
+    const displaced=this.get(to);
+    this.slots.set(to,{description:source.retain(),cloexec});
+    this.#revision++;this.marked(to);
+    if(displaced)try{displaced.release();}
+    catch(cause){throw new AggregateError([cause],'Displaced descriptor retirement failed');}
+    return to;
+  }
   close(fd: number): boolean {
     const slot = this.slots.get(fd);
     if (!slot) return false;

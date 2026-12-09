@@ -1,7 +1,7 @@
 // Source-linked, explicitly static or dynamic. TSLinux owns the stack, original
 // ELF bytes, VFS, FD table, TLS-related syscalls and mappings. The guest
 // performs its own relocations and initializes its actual PT_TLS block.
-import type {MappedCpu, MappedSyscall} from '../sods/userspace.mjs';
+import type {MappedCpu, MappedContext} from '../sods/userspace.mjs';
 import {fileSyscall, type FileOwner} from './file-process.ts';
 import {ROOT, shownIn, type Cred} from './kernel/cred.ts';
 import type {FdTable} from './kernel/fd.ts';
@@ -17,10 +17,14 @@ import {MAPPED_VM_LIMIT, MappedVm} from './kernel/mapped-vm.ts';
 import type {Space} from './kernel/mount.ts';
 import {ReadLifetimeError} from './kernel/read-lifetime.ts';
 import {Fs, PidNs, Uts, number, unameBytes} from './kernel/space.ts';
+import {limitAt,resourceLimits,setLimit} from './kernel/resource-limits.ts';
+import {pollFiles,ppollFiles,checkedCopyOut} from './kernel/exec/file-poll.ts';
+import {FileSignals} from './kernel/exec/file-signals.ts';
+import {SIG} from './kernel/signal-queue.ts';
 import {threadFs} from './kernel/thread-fs.ts';
 import {regularPathCall} from './kernel/regular-path.ts';
 import {retireRobustList} from './kernel/robust-list.ts';
-import {actionOf,changeMask,installAction,readAction,writeAction} from './kernel/signal-options.ts';
+import {actionOf,changeMask,readAction,writeAction} from './kernel/signal-options.ts';
 import type {AltStack, SigAction} from './kernel/parts.ts';
 import {clocks} from './kernel/clock.ts';
 import {randomBytes} from './kernel/flow.ts';
@@ -43,8 +47,10 @@ export interface MappedFileInput extends ProcessInput {
 export interface StaticMappedFileInput extends ProcessInput { readonly source: ExecutableSource }
 class FileProcess implements FileOwner {
   readonly kernel;
-  readonly ns; readonly fs; readonly fds; readonly tid;
+  readonly ns; readonly fs; readonly fds; readonly tid; readonly pgid; readonly sid;
   readonly clocks = clocks();
+  readonly limits=resourceLimits();
+  readonly signals:FileSignals;
   readonly actions = new Map<number,SigAction>();
   signalMask = 0n;
   altstack:AltStack = {sp:0n,size:0n,flags:2};
@@ -57,8 +63,9 @@ class FileProcess implements FileOwner {
     if (vfs.mount.space !== mnt) throw new TypeError('process mount namespace does not own the executable tree');
     if (pids.parent || pids.owner!==cred.ns || pids.ended) throw new TypeError('unsupported file-process PID namespace');
     this.kernel = {vfs, executionEpoch: Object.freeze({})};
-    this.cred=cred; this.ns={mnt,uts:new Uts(cred.ns)}; this.tid=number(pids)[0]!;
-    this.fds=fds.fork(); this.fs=new Fs(vfs.who.root);
+    this.cred=cred; this.ns={mnt,uts:new Uts(cred.ns)}; this.tid=number(pids)[0]!; this.pgid=this.sid=this.tid; this.signals=new FileSignals(this,pids);
+    this.fds=fds.fork(); this.limits[7]=[BigInt(this.fds.limit),BigInt(Math.max(this.fds.limit,Number(this.limits[7]![1])))];
+    this.fs=new Fs(vfs.who.root);
   }
   readIdentity() {
     const {memory,state} = this;
@@ -80,36 +87,21 @@ class FileProcess implements FileOwner {
         vm.flushShared();
       }
     } finally {
-      this.state='zombie';
+      this.state='zombie'; this.signals.close();
       try { vm?.close(); } finally { try {this.fds.letGo();} finally {this.fs.drop();} }
     }
   }
 }
-async function pollFiles(owner:FileProcess,call:MappedSyscall):Promise<bigint> {
-  const [ptr,n,timeout]=call.args;
-  if (n>BigInt(owner.fds.limit)) throw new FsError(E.INVAL);
-  const bytes=Number(n)*8;
-  if (bytes && (call.memory.prefix(ptr,bytes,'read')!==bytes || call.memory.prefix(ptr,bytes,'write')!==bytes)) throw new FsError(E.FAULT);
-  const entries=bytes ? call.memory.copyIn(ptr,bytes) : new Uint8Array(0), view=new DataView(entries.buffer,entries.byteOffset,entries.byteLength);
-  let ready=0;
-  for (let i=0;i<bytes;i+=8) {
-    const fd=view.getInt32(i,true), events=view.getUint16(i+4,true), d=owner.fds.get(fd);
-    if (d && d.kind!=='file' && d.kind!=='dir') throw new FsError(E.OPNOTSUPP);
-    const revents=fd<0 ? 0 : !d ? 32 : events & (1|4|64|256);
-    view.setUint16(i+6,revents,true); if(revents) ++ready;
-  }
-  const ms=Number(BigInt.asIntN(32,timeout));
-  if (!ready && ms<0) throw new FsError(E.OPNOTSUPP); // no signal/interrupt wait queue in the file profile
-  if (!ready && ms) await new Promise<void>(done=>setTimeout(done,ms));
-  // Only publish each revents short; poll does not own the caller's fd/events.
-  for(let i=0;i<bytes;i+=8) call.memory.copyOut(ptr+BigInt(i+6),entries.subarray(i+6,i+8));
-  return BigInt(ready);
-}
-function checkedCopyOut(call: MappedSyscall, ptr: bigint, b: Uint8Array) {
-  if (call.memory.prefix(ptr,b.length,'write') !== b.length) throw new FsError(E.FAULT);
-  call.memory.copyOut(ptr,b);
-}
+// Keep full wait status at the OS boundary. The older file-command entry
+// deliberately presents the shell's numeric status for its caller.
+const shellStatus=(raw:number)=>raw&127 ? 128+(raw&127) : raw>>>8;
 export async function runMappedFiles(cpu: MappedCpu, input: MappedFileInput): Promise<number> {
+  return shellStatus(await waitMappedFiles(cpu,input));
+}
+export async function runStaticMappedFiles(cpu: MappedCpu, input: StaticMappedFileInput): Promise<number> {
+  return shellStatus(await waitStaticMappedFiles(cpu,input));
+}
+export async function waitMappedFiles(cpu: MappedCpu, input: MappedFileInput): Promise<number> {
   const selected = input.sources;
   if (selected.preparedCode !== undefined) throw new TypeError('prepared code cannot enter source-linked execution');
   const {main, interpreter, libraries} = selected;
@@ -117,7 +109,7 @@ export async function runMappedFiles(cpu: MappedCpu, input: MappedFileInput): Pr
   const sources = {main, interpreter, libraries};
   return runInitial(cpu, input, (owner, path) => planDynamicExec(owner, path, sources));
 }
-export async function runStaticMappedFiles(cpu: MappedCpu, input: StaticMappedFileInput): Promise<number> {
+export async function waitStaticMappedFiles(cpu: MappedCpu, input: StaticMappedFileInput): Promise<number> {
   const source = input.source;
   return runInitial(cpu, input, (owner, path) => planStaticMappedExec(owner, path, source));
 }
@@ -147,16 +139,41 @@ async function runInitial(cpu: MappedCpu, input: ProcessInput,
       owner.memory=memory; owner.cred=identity.cred;
       installed(() => { identity.check(true); interpreterPermissions(); });
     } catch (cause) { staged.pages.discard(); throw cause; }
-    const vm=owner.memory.mappedVm;
-    let state=cpu(vm.code,{entry,stack:sp});
+    const vm=owner.memory.mappedVm, signals=owner.signals;
+    signals.register();
+    // A syscall may grow the Wasm memory and replace its backing buffer.
+    // Capture a short-lived kernel copy lease only at the actual signal frame.
+    const user=()=>vm.userMemory(owner);
+    let state=cpu(vm.code,{entry,stack:sp}), yieldAfter=performance.now()+8;
     while (state.kind !== 'exit') {
+      if (signals.killed){state.discard();return signals.killed;}
       if (state.kind === 'need-code') { state=await state.resume(); continue; }
-      if (state.kind === 'timeslice') { state=state.resume(); continue; }
+      if (state.kind === 'timeslice') {
+        const slice=state;
+        // Registered peers and timers need real host turns, including a peer
+        // still preparing while this single CPU runs a hot, syscall-free loop.
+        if(signals.peers>1||performance.now()>=yieldAfter){
+          await new Promise<void>(done=>setTimeout(done,0));yieldAfter=performance.now()+8;
+        }
+        if(!signals.ready){state=slice.resume();continue;}
+        const next=await signals.deliver(slice,user,()=>slice.context(),()=>slice.resume());
+        if(typeof next==='number')return next;state=next;continue;
+      }
       const call=state, nr=Number(BigInt.asIntN(32,call.number)), a=call.args;
       if (nr===60 || nr===231) { state=call.exit(Number(a[0]&255n)); continue; }
-      let result: bigint, fsBase: bigint|undefined;
+      let result: bigint, fsBase: bigint|undefined, restored:MappedContext|undefined;
       try {
-        if (nr===7) result=await pollFiles(owner,call);
+        if(nr===15) {
+          try {restored=signals.restore(user(),call.context(0n));}
+          catch(cause){if(!(cause instanceof FsError)||cause.errno!==E.FAULT)throw cause;call.discard();return SIG.SEGV;}
+          result=0n;
+        } else if(nr===62||nr===200||nr===234)result=signals.send(nr,a);
+        else if(nr===127){
+          if(a[1]>8n)throw new FsError(E.INVAL);
+          const b=new Uint8Array(8);new DataView(b.buffer).setBigUint64(0,signals.pending&owner.signalMask,true);
+          checkedCopyOut(call,a[0],b.subarray(0,Number(a[1])));result=0n;
+        } else if (nr===7) result=await pollFiles(owner,call);
+        else if(nr===271)result=await ppollFiles(owner,call);
         else if (nr===9) result=BigInt(vm.mmap(owner,a[0],a[1],a[2],a[3],a[4],a[5]));
         else if (nr===10) result=BigInt(vm.mprotect(owner,a[0],a[1],a[2]));
         else if (nr===11) result=BigInt(vm.munmap(owner,a[0],a[1]));
@@ -173,7 +190,7 @@ async function runInitial(cpu: MappedCpu, input: ProcessInput,
           if (nr===13) {
             const previous=actionOf(owner,cmd), next=input && readAction(input,0);
             if(old) {const bytes=new Uint8Array(32);writeAction(new DataView(bytes.buffer),0,previous);checkedCopyOut(call,old,bytes);}
-            if(next) installAction(owner.actions,cmd,next);
+            if(next) signals.setAction(cmd,next);
           } else {
             const was=owner.signalMask, next=input ? changeMask(was,cmd,input.getBigUint64(0,true)) : was;
             if (old) { const b=new Uint8Array(8);new DataView(b.buffer).setBigUint64(0,was,true);checkedCopyOut(call,old,b); }
@@ -209,6 +226,28 @@ async function runInitial(cpu: MappedCpu, input: ProcessInput,
           const c=owner.cred;
           result=BigInt(shownIn(c.ns,nr===102?c.uid:nr===104?c.gid:nr===107?c.euid:c.egid,nr===104||nr===108));
         }
+        else if(nr===97||nr===160||nr===302){
+          if(nr===302&&a[0]!==0n&&a[0]!==BigInt(owner.tid))throw new FsError(E.OPNOTSUPP); // self only
+          const r=Number(BigInt.asIntN(32,nr===302?a[1]:a[0]));
+          const set=nr===160?a[1]:nr===302?a[2]:0n,get=nr===97?a[1]:nr===302?a[3]:0n,prior=limitAt(owner,r);
+          if((nr===97&&!get)||(nr===160&&!set))throw new FsError(E.FAULT);
+          if(set){if(call.memory.prefix(set,16,'read')!==16)throw new FsError(E.FAULT);
+            const bytes=call.memory.copyIn(set,16),v=new DataView(bytes.buffer,bytes.byteOffset,bytes.length);
+            setLimit(owner,r,v.getBigUint64(0,true),v.getBigUint64(8,true));}
+          if(get){const b=new Uint8Array(16),v=new DataView(b.buffer);v.setBigUint64(0,prior[0],true);v.setBigUint64(8,prior[1],true);checkedCopyOut(call,get,b);}
+          result=0n;
+        } else if(nr===118||nr===120){
+          const c=owner.cred,group=nr===120,ids=group?[c.gid,c.egid,c.sgid]:[c.uid,c.euid,c.suid];
+          for(let i=0;i<3;i++){const b=new Uint8Array(4);new DataView(b.buffer).setUint32(0,shownIn(c.ns,ids[i]!,group),true);checkedCopyOut(call,a[i]!,b);}
+          result=0n;
+        } else if(nr===115){
+          const count=Number(BigInt.asIntN(32,a[0])),c=owner.cred;
+          if(count<0||(count&&count<c.groups.length))throw new FsError(E.INVAL);
+          if(count){const b=new Uint8Array(4*c.groups.length),v=new DataView(b.buffer);c.groups.forEach((id,i)=>v.setUint32(4*i,shownIn(c.ns,id,true),true));checkedCopyOut(call,a[1],b);}
+          result=BigInt(c.groups.length);
+        } else if(nr===110)result=0n; // these initial programs have no parent in the guest PID namespace
+        else if(nr===111)result=BigInt(owner.pgid);
+        else if(nr===121||nr===124)result=signals.identify(a[0],nr===124);
         else if (nr===63) {checkedCopyOut(call,a[0],unameBytes(owner.ns.uts));result=0n;}
         else if (nr===204) {
           // This CPU execution profile has one runnable virtual CPU (0).
@@ -249,8 +288,12 @@ async function runInitial(cpu: MappedCpu, input: ProcessInput,
           result=0n;
         } else result=fileSyscall(owner,call);
       } catch (cause) { if (!(cause instanceof FsError)) throw cause; result=-BigInt(cause.errno); }
-      state=call.resume(result,{fsBase});
+      const normal=()=>restored?call.enter(restored):call.resume(result,{fsBase});
+      if(!signals.ready){state=normal();continue;}
+      const saved=()=>{const s=restored??call.context(result);return fsBase===undefined?s:{...s,fsBase};};
+      const next=await signals.deliver(call,user,saved,normal);
+      if(typeof next==='number')return next;state=next;
     }
-    return state.status;
+    return state.status<<8;
   } finally { owner.close(); }
 }

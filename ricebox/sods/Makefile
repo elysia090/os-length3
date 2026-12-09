@@ -34,6 +34,10 @@ package-check: package
 check-files-package: $(WASM_TARGET)
 	SODS_WASM="$$(cd "$(BUILD)" && pwd -P)/sods.wasm" $(NODE) ../tslinux/test/packaged-files.mjs "$(BUSYBOX_ELF)"
 
+.PHONY: check-process-abi
+check-process-abi: $(WASM_TARGET)
+	SODS_WASM="$<" timeout --kill-after=2s 120s $(NODE) ../tslinux/test/process-abi.mjs "$(MUSL_CC)" "$(BASH_ELF)"
+
 .PHONY: check-granted-libraries
 check-granted-libraries: $(WASM_TARGET)
 	SODS_WASM="$<" $(NODE) ../tslinux/test/granted-libraries.mjs "$(LIBC_PROFILE)" "$(DYNAMIC_ROOT)"

@@ -1,3 +1,4 @@
+import {taskContext} from './task-context.mjs';
 import { memoryAt, syscallStop } from './user-stop.mjs';
 
 const u64 = x => BigInt.asUintN(64, x);
@@ -84,23 +85,36 @@ export async function openMapped(translator, {readTsc = () => BigInt(Math.floor(
       },
     }}).exports;
     const api = Object.assign(Object.create(null),regs,{memory,address,repeat,mxcsr:word(0x1f80n),fp64:cc.mappedFp64,fpFlags:cc.mappedFpFlags,readTsc(){ stable(); const value=ticks(); stable(); return value; },dispatch:core.dispatch,service:core.service});
+    const registers=taskContext(api,lanes,word);
+    const context={...registers,capture:result=>registers.capture(regs.g1.value,result),
+      enter(restore) {refresh();return stop(core.dispatch(restore(),0));},
+    };
     function stop(status) {
       if (status === -3) {
         const ticket=syscallStop(api, guard => memoryAt(api, () => { guard(); stable(); },
           (va, n, access) => space.permits(va, BigInt(n), access)), value => {
           refresh(); regs.g0.value = value; return stop(core.dispatch(regs.g1.value,0));
-        });
+        },context);
         return Object.freeze({...ticket,stackPointer:u64(regs.g4.value)});
       }
       let live = true;
       const take = () => { if (!live) throw new Error('process stop already consumed'); live=false; };
       const pc = u64(core.pc.value), pop = core.pop.value;
-      if (status === -4) return Object.freeze({kind:'timeslice',pc,resume() {
-        take(); refresh(); core.fuel.value=budget; return stop(core.dispatch(pc,pop));
-      }});
+      if (status === -4) return Object.freeze({kind:'timeslice',pc,
+        context() {
+          if(!live)throw new Error('process stop already consumed');
+          // The deferred RET increment belongs to this precise continuation:
+          // a signal frame records it once, as if RET had already committed.
+          if(pop&&!space.find(pc,space.generation))throw new RangeError('ungranted pending return');
+          return registers.capture(pc,undefined,pop);
+        },
+        enter(state) {const restore=registers.prepare(state);take();refresh();core.fuel.value=budget;return stop(core.dispatch(restore(),0));},
+        discard:take,
+        resume() {take();refresh();core.fuel.value=budget;return stop(core.dispatch(pc,pop));},
+      });
       if (status !== -2) throw new Error('unexpected mapped CPU status ' + status);
       const captured = epoch;
-      return Object.freeze({kind:'need-code',pc,async resume() {
+      return Object.freeze({kind:'need-code',pc,discard:take,async resume() {
         take(); stable();
         const grant=space.find(pc,captured);
         if (!grant) throw new RangeError('ungranted mapped instruction address 0x' + pc.toString(16));

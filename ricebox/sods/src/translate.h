@@ -133,7 +133,7 @@ enum Operation {
     CALL_INDIRECT,
     RET,
     SYSCALL, RDTSC, CPUID,
-    SET_DF,
+    CHANGE_FLAG, PUSH_FLAGS,
     MOVS, STOS,
     REP_STOS, REP_MOVS,
     NOP,

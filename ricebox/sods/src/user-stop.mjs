@@ -46,17 +46,26 @@ export function memoryAt(api, check, permitted) {
 /* One process stop, including all its memory authority, is consumed once.
    A register delta belongs to the successful syscall return, never a free
    write to running registers. */
-export function syscallStop(api, memory, resume) {
+export function syscallStop(api, memory, resume, context) {
   let live = true;
   function check() { if (!live) throw new Error("process stop already consumed"); }
   function take() { check(); live = false; }
+  function resultWord(result) {
+    if (typeof result !== "bigint" || result < -(1n << 63n) || result >= U64)
+      throw new RangeError("syscall result must fit in one guest word");
+    return result;
+  }
   const regs = [api.g7, api.g6, api.g2, api.g10, api.g8, api.g9];
   return Object.freeze({
     kind: "syscall", number: unsigned(api.g0.value), args: Object.freeze(regs.map(reg => unsigned(reg.value))),
     nextPC: unsigned(api.g1.value), fsBase: unsigned(api.g21.value), memory: memory(check),
+    ...(context ? {
+      context(result) {check(); return context.capture(resultWord(result));},
+      enter(state) {check();const restore=context.prepare(state);take();return context.enter(restore);},
+      discard() {take();},
+    } : {}),
     resume(result, {fsBase} = {}) {
-      if (typeof result !== "bigint" || result < -(1n << 63n) || result >= U64)
-        throw new RangeError("syscall result must fit in one guest word");
+      resultWord(result);
       if (fsBase !== undefined && !word(fsBase)) throw new RangeError("FS base must fit in one guest word");
       take();
       if (fsBase !== undefined) api.g21.value = fsBase;

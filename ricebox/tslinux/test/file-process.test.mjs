@@ -122,3 +122,24 @@ test('sendfile observes a live source through a lazy destination, without publis
     assert.equal(source.offset,0); assert.equal(table.get(1).offset,0);
   } finally { table.letGo(); }
 });
+
+// The kernel duplicate operation retains and publishes the new owner before
+// the displaced regular description's real last-release callback. A reentrant
+// close belongs to the replacement; the outer call must not reinstall it.
+test('dup2 transfers a slot before the displaced description retires',()=>{
+  const table=new FdTable(), incoming=new Description('file'),old=new Description('file');
+  try {
+    table.install(incoming,{fd:3,cloexec:true});table.install(old,{fd:4,cloexec:true});
+    let releases=0;
+    old.gone=()=>{
+      releases++;
+      assert.equal(table.get(4),incoming);assert.equal(table.cloexec(4),false);assert.equal(incoming.refs,2);
+      assert.equal(table.close(4),true); // The regular source remains owned by descriptor 3.
+    };
+    assert.equal(table.duplicateTo(-1,4),-1);assert.equal(table.get(4),old);
+    assert.equal(table.duplicateTo(3,3),3);assert.equal(table.cloexec(3),true);
+    assert.equal(table.duplicateTo(3,4),4);assert.equal(releases,1);assert.equal(old.closed,true);
+    assert.equal(table.get(4),null);assert.equal(table.get(3),incoming);assert.equal(incoming.refs,1);
+  } finally {table.letGo();}
+  assert.equal(incoming.closed,true);
+});

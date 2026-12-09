@@ -101,9 +101,12 @@ static Insn decode(const uint8_t *p, uint32_t n, uint64_t pc, int mapped) {
     } else if (op == 0xaa || op == 0xab) {
         x.op = repeat ? REP_STOS : STOS;
         x.bits = op == 0xaa ? 8 : rex & 8 ? 64 : size16 ? 16 : 32;
-    } else if (op == 0xfc || op == 0xfd) {
-        x.op = SET_DF;
-        x.value = op & 1;
+    } else if (mapped && op == 0x9c) {
+        x.op = PUSH_FLAGS; /* AMD64 PUSHFQ; 16-bit override is not in this profile. */
+    } else if (op == 0xfc || op == 0xfd || (mapped && (op == 0xf5 || op == 0xf8 || op == 0xf9))) {
+        x.op = CHANGE_FLAG; /* CLD/STD, or the mapped CPU's CMC/CLC/STC. */
+        x.bits = op >= 0xfc ? 10 : 0;
+        x.value = op == 0xf5 ? 2 : op & 1;
     } else if (op >= 0x50 && op <= 0x5f) {
         x.op = op < 0x58 ? PUSH_REG : POP_REG;
         x.dst = (op & 7) | ((rex & 1) << 3);
