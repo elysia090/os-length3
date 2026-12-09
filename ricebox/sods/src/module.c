@@ -308,7 +308,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
         byte(w, END);
         uleb(w, m->filesz);
         for (unsigned k = 0; k < m->filesz; ++k)
-            byte(w, e->file[m->offset + k]);
+            byte(w, m->source[k]);
     }
     if (has_syscall) { wasm_uts_data(w, e); wasm_fd_data(w, e); }
     close_size(w, s);

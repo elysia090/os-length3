@@ -3,7 +3,7 @@
 /* The instance is an owned translation session. Prefer an address identity
    to file offsets: two executable mappings of the same bytes need not have
    the same PC-relative targets. */
-static uint8_t input[MAX_INPUT], binary[MAX_OUTPUT];
+static uint8_t binary[MAX_OUTPUT];
 static Node nodes[MAX_INSNS];
 static uint32_t count, decoded, emitted, functions, searches, target_steps;
 static Elf image;
@@ -32,7 +32,11 @@ static uint32_t find_or_add(uint64_t pc, uint8_t segment) {
 }
 
 #define API(name) __attribute__((export_name(name)))
-API("input") uint8_t *source_buffer(uint32_t n) { return n <= MAX_INPUT ? input : 0; }
+API("programHeaders") int program_headers(uint64_t bias, int explicit_bias) {
+    /* The deterministic ET_DYN default is a guest placement policy, not host glue. */
+    return source_programs(&image, explicit_bias ? bias : UINT64_C(0x555500000000), explicit_bias, binary);
+}
+API("loadSegments") int load_segments(void) { return source_segments(&image); }
 API("output") uint8_t *output_buffer(void) { return binary; }
 API("decoded") uint32_t decoded_starts(void) { return decoded; }
 API("emitted") uint32_t emitted_starts(void) { return emitted; }
@@ -59,12 +63,13 @@ static int resolve_pending(uint16_t *pending) {
     return 1;
 }
 
-static uint32_t translate_image(uint32_t n, uint64_t bias, int explicit_bias) {
-    if (n > MAX_INPUT || !elf_open(&image, input, n, bias, explicit_bias))
+API("translate") uint32_t translate_image(void) {
+    uint32_t start = source_finish(&image);
+    if (!start)
         return 0;
     count = decoded = target_steps = 0;
     initial_count = units = extra_decoded = extra_emitted = last_slot = bound_slots = last_marker = 0; may_link = 0;
-    starts_reset();
+    starts_reset(start);
     searches = 1; /* ELF admission located the entry once. */
     if (find_or_add(image.entry, image.entry_segment) != 0)
         return 0;
@@ -82,7 +87,7 @@ static uint32_t translate_image(uint32_t n, uint64_t bias, int explicit_bias) {
         Node *b = &nodes[i];
         const Segment *s = &image.load[b->segment];
         uint32_t d = (uint32_t)(b->pc - s->va);
-        Insn x = x86_decode(image.file + s->offset + d, s->filesz - d, b->pc);
+        Insn x = x86_decode(s->source + d, s->filesz - d, b->pc);
         b->insn = x;
         ++decoded;
         if (x.op == ILLEGAL)
@@ -159,15 +164,6 @@ static uint32_t translate_image(uint32_t n, uint64_t bias, int explicit_bias) {
     return emitted == decoded ? bytes : 0;
 }
 
-/* A fixed default makes a repeatable process profile; it is not randomized
-   Linux ASLR. ET_EXEC keeps its linker-assigned placement in either case. */
-API("translate") uint32_t translate(uint32_t n) {
-    return translate_image(n, UINT64_C(0x0000555500000000), 0);
-}
-API("translateAt") uint32_t translate_at(uint32_t n, uint64_t bias) {
-    return translate_image(n, bias, 1);
-}
-
 /* The base/bias, bytes and profile are owned by this compiler instance. The
    caller supplies a full virtual PC, never an ELF offset or host pointer. */
 API("canLink") uint32_t can_link(void) { return may_link; }
@@ -221,7 +217,7 @@ API("extend") uint32_t compile_entry(uint64_t entry) {
         if (id >= initial_count && !(b->leader & COLD_IR)) {
             const Segment *s = &image.load[segment];
             uint32_t d = (uint32_t)(pc - s->va);
-            b->insn = x86_decode(image.file + s->offset + d, s->filesz - d, pc);
+            b->insn = x86_decode(s->source + d, s->filesz - d, pc);
             b->leader |= COLD_IR;
             ++extra_decoded;
         }

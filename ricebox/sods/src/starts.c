@@ -15,13 +15,13 @@ static uint16_t directory[MAX_IMAGE / PAGE];
 static Page pages[MAX_IMAGE / PAGE];
 static uint32_t used, page_tables, chunk_tables;
 
-/* The compiler is freestanding: memory above the initial Wasm extent is
-   exclusively this scratch arena. Reuse never shrinks or clears old pages.
+/* This index occupies the free suffix after the owned ELF source.
+   Reuse never shrinks or clears old pages.
    memory.grow is called only when a new high-water mark crosses 64 KiB. */
 static uint32_t arena_start, cursor, limit;
-void starts_reset(void) {
-    if (!arena_start)
-        arena_start = limit = __builtin_wasm_memory_size(0) * WASM_PAGE;
+void starts_reset(uint32_t source_end) {
+    arena_start = source_end;
+    limit = __builtin_wasm_memory_size(0) * WASM_PAGE;
     cursor = arena_start;
     used = page_tables = chunk_tables = 0;
 }

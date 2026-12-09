@@ -5,7 +5,6 @@
 
 /* Limits of the initial static-process profile, not limits of x86 or Wasm. */
 enum {
-    MAX_INPUT = 1 << 20,
     MAX_IMAGE = 16 << 20,
     MAX_ARENA = 16 << 20, /* Per dynamic arena; neither reserves backing at instantiation. */
     MAX_OUTPUT = 8 << 20,
@@ -29,10 +28,10 @@ enum { SCALE_MASK = 3, USE_FS = 4, ALIGN_16 = 8 }; /* Encoded addressing propert
 typedef struct {
     uint64_t va;
     uint32_t offset, filesz, memsz, flags;
+    const uint8_t *source; /* owned, compact file bytes; null for pure BSS */
 } Segment;
 
 typedef struct {
-    const uint8_t *file;
     Segment load[MAX_LOADS];
     uint32_t count;
     uint8_t entry_segment, has_phdr;
@@ -193,12 +192,24 @@ uint16_t return_tree(Node *, uint16_t first, unsigned count, uint64_t image_base
 typedef struct {
     uint32_t offset, page_id;
 } StartCursor;
-void starts_reset(void);
+void starts_reset(uint32_t source_end);
 uint32_t starts_find(StartCursor *, const Node *, uint32_t count, uint64_t base, uint64_t pc);
 uint32_t starts_lookup(const Node *, uint32_t count, uint64_t base, uint64_t pc);
 int starts_insert(StartCursor, const Node *, uint32_t index, uint64_t base);
 
-int elf_open(Elf *, const uint8_t *, uint32_t, uint64_t requested_bias, int explicit_bias);
+/* Header and program descriptors are consumed once, before file backing is requested. */
+typedef struct {
+    uint64_t bias;
+    uint32_t size, phoff, phbytes, visited;
+    int pie;
+    const uint8_t *dynamic;
+} ElfLayout;
+int elf_header(Elf *, ElfLayout *, const uint8_t *, uint32_t size, uint64_t bias, int explicit_bias);
+int elf_segments(Elf *, ElfLayout *, const uint8_t *programs);
+int elf_ready(const Elf *, const ElfLayout *);
+int source_programs(Elf *, uint64_t bias, int explicit_bias, uint8_t *output_scratch);
+int source_segments(Elf *);
+uint32_t source_finish(const Elf *); /* index scratch starts above the owned image */
 static inline int elf_contains_code(const Segment *s, uint64_t pc) {
     return (s->flags & 1) && pc >= s->va && pc - s->va < s->filesz;
 }

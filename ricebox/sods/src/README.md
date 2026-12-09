@@ -33,7 +33,24 @@ full Linux ABI, a general x86 CPU, or a kernel boot witness.
 - `translate(elf, {loadBias: 0x100400000n})` selects an alternative aligned
   user-space base for PIE. The default placement is deterministic, not ASLR.
   Use the translator and adapter from the same build. Hard limits, including
-  input size, image span and distinct decoded starts, are in [translate.h](translate.h).
+  image span and distinct decoded starts, are in [translate.h](translate.h).
+  [Source admission](source.c) takes an ordinary, attached, non-shared
+  `Uint8Array` (up to 32-bit file offsets). Wasm reads the ELF header and each
+  program header once; it requests only the **union** of their file ranges and
+  nonempty PT_LOAD inputs. The adapter transports each selected byte once, holds
+  no caller view after admission and never hashes the file. Section data, holes
+  and trailers outside that union are not read. Extended PHDR counts are not
+  admitted. Program-header staging reuses the unused output buffer and expires
+  before emission. Only compact load bytes need backing, grown in 64 KiB pages,
+  independently of file length. The caller's mutable input can be changed
+  or detached immediately after `translate(elf)` returns an image. The emitted process has
+  separate per-mapping file bytes and zero-filled BSS even for aliased file
+  intervals. Cold translation retains the owned source until the image is no
+  longer used; a static translator may reuse its pages, without clearing or
+  promising to return them to the engine. `image.source` counts caller bytes,
+  internally restaged header bytes, decoded program headers, file unions,
+  per-mapping file/zero bytes and the page-rounded source high-water
+  reservation, not wall time.
 - Entry gets a 16-byte-aligned stack with `argc`, `argv`, `envp`, `AT_PAGESZ`,
   `AT_ENTRY`, `AT_RANDOM` and a terminated auxiliary vector. `AT_PHDR`, `AT_PHENT` and
   `AT_PHNUM` are included if the image maps its headers. See the [AMD64 psABI](https://gitlab.com/x86-psABIs/x86-64-ABI/-/blob/master/x86-64-ABI/low-level-sys-info.tex).
