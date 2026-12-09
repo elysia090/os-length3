@@ -42,6 +42,17 @@ static inline void byte(Writer *w, uint8_t x) {
     }
     w->p[w->at++] = x;
 }
+/* Emit one already-sized payload, with one capacity check before copying. */
+static inline void write_bytes(Writer *w, const uint8_t *src, uint32_t count) {
+    if (count > w->cap - w->at) {
+        w->failed = 1;
+        return;
+    }
+    uint8_t *dst = w->p + w->at;
+    for (uint32_t i = 0; i < count; ++i)
+        dst[i] = src[i];
+    w->at += count;
+}
 static inline void uleb(Writer *w, uint32_t x) {
     do {
         uint8_t b = x & 127;

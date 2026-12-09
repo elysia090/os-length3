@@ -45,8 +45,8 @@ export class Image {
     let code = this.#modules.get(slot);
     if (!code) {
       if (!size) throw new Error("missing translation for a bound code slot");
-      // Capture exactly the new output before another request reuses the emitter.
-      const bytes = new Uint8Array(cc.memory.buffer, cc.output(), size).slice();
+      // compile snapshots its input before yielding. The emitter view does not escape.
+      const bytes = new Uint8Array(cc.memory.buffer, cc.output(), size);
       const module = WebAssembly.compile(bytes).then(result => { ++this.#compiled; return result; });
       const marker = cc.additionalBinding();
       code = {slots: marker ? [slot,marker] : [slot], module, laneNames: null};
