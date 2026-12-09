@@ -218,27 +218,35 @@ This contract covers immutable executable mappings, not self-modifying code.
 
 ## Process services and limits
 
+- **Immutable namespace (standalone only).** Pass `{files:[{path,bytes}, …]}` at ELF admission.
+  Declare parents before children. A directory has neither bytes nor size; a
+  regular file with `size` only can be statted but not opened. A directory with
+  `complete:true` certifies that all of its children were supplied: only then
+  does an absent name return ENOENT. Unknown paths in partial directories trap.
+  The immutable root includes `/dev/tty`; no host paths or file descriptors are opened.
+  Wasm resolves names (including `.`, `..` and repeated slashes), checks traverse
+  permission and supplies the guest's actual metadata for stat/access. Open read-only
+  files support read, seek, independent offsets per open and shared offsets after dup.
+  Offset, descriptor ownership and close-on-exec are local to each process.
+  The bounded grant accepts up to 13 additional canonical entries, 256 name
+  bytes in total (including built-ins) and 16 KiB file content. Files with no
+  supplied content cannot manufacture bytes. `profile:"userspace"` rejects
+  standalone grants: pathname and descriptor ownership then belongs to its OS.
 - [Guest descriptors](descriptors.c) initially bind 0 to a read-only input stream
   and 1/2 to write-only stdout/stderr. The three stream descriptions have
   immutable access modes; `F_GETFL` reads that mode, not a host descriptor.
   Each process has 64 slots, with per-slot close-on-exec bits. It supports
   `F_GETFD/SETFD`, `F_DUPFD[_CLOEXEC]`, `dup2` and `close`. Allocation uses
   one free-bitmap selection, without a slot scan. Replacing a slot does not
-  change its saved aliases. No input transport, regular-file opens, exec, `F_SETFL`,
+  change its saved aliases. No stdin transport, exec, `F_SETFL`,
   or other fcntl operations are simulated. These streams are not terminals:
   `ioctl(TIOCGWINSZ)` returns `-ENOTTY` on an open descriptor without touching
   its output pointer; closed descriptors return `-EBADF`. Other controls are
   unsupported, not a blanket `-ENOTTY`.
 - The guest session **has no controlling terminal**. This is independent of
   whether 0, 1 or 2 have been closed or duplicated. Raw `open("/dev/tty",…)`
-  returns `-ENXIO` without allocating an fd. The guest path must be that
-  canonical, NUL-terminated spelling; a readable prefix followed by a fault
-  returns `-EFAULT`. With admitted flags, a full 64-slot table returns
-  `-EMFILE` before reading the pathname, as on the reference Linux/x86-64.
-  This covers ordinary read, write and read/write opens with optional
-  `O_NOCTTY|O_NONBLOCK|O_LARGEFILE|O_CLOEXEC`, not `O_PATH`, path aliases,
-  other files, or a host terminal. An unadmitted flag or name is not opened or
-  reported as a missing file: reaching it traps. [Linux controlling terminal](https://man7.org/linux/man-pages/man4/tty.4.html).
+  returns `-ENXIO` without allocating an fd. An unadmitted flag is not silently accepted. In particular, a full table rejects
+  an in-profile open with `-EMFILE` before reading the pathname. [Linux controlling terminal](https://man7.org/linux/man-pages/man4/tty.4.html).
 - `write` accepts a single readable guest mapping (including the stack).
   The callback receives the bound output channel (1 or 2), not the guest's
   temporary descriptor. It borrows bytes synchronously; copy them to retain them.
@@ -264,7 +272,7 @@ This contract covers immutable executable mappings, not self-modifying code.
   four entry auxiliary values and scalar ID queries name that same principal.
   `getresuid/getresgid` write real, effective, then saved, in 4-byte units;
   `-EFAULT` leaves earlier whole words but none of the faulting word. This
-  does not grant privileges, change IDs, or implement file ownership checks.
+  does not grant privileges, change IDs, or implement credential mutation.
 - Each process is init and the sole task in its own PID namespace: PID = TID = 1,
   and `getppid` returns 0 because the parent is not visible in this namespace.
   `set_tid_address` registers a 64-bit address without accessing it and
@@ -279,7 +287,7 @@ This contract covers immutable executable mappings, not self-modifying code.
   [`getcwd`](https://github.com/torvalds/linux/blob/v6.12/fs/d_path.c) returns
   the two bytes `/\0` and the count 2. A 64-bit size below 2 returns ERANGE
   before any user access; an unwritable output returns EFAULT, retaining only
-  a writable prefix. This is not `chdir`, pathname lookup, or a general VFS.
+  a writable prefix. This is not `chdir` or a general VFS.
 - Raw x86-64 `uname` writes the [six 65-byte fields](https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/utsname.h)
   of [this process profile](uts.c): `Sods`, `sods`, `user-mode`, `unversioned`,
   `x86_64`, and an empty domain. Each field is NUL-terminated with zero padding.
@@ -304,6 +312,6 @@ This contract covers immutable executable mappings, not self-modifying code.
   implement delivery, child events, signal frames, or return from a handler.
   [usercopy.c](usercopy.c) checks each input before committing, and enforces
   the same prefix-on-fault rule on output as for the blocked mask.
-- File opens, shared libraries, a general chipset, BIOS and kernel execution
+- Ungranted filesystem access, shared libraries, a general chipset, BIOS and kernel execution
   are not implemented. See [acceptance fixtures](../test/README.md) for the
   separate boundaries between a process demonstration and a full system.

@@ -75,18 +75,19 @@ void wasm_user_buffer(Writer *w, unsigned pointer, uint32_t private_offset, unsi
    admitted positive lengths form a prefix: on a seam, keep the known-good
    physical offset and find the longest permitted length by binary search.
    No second copy of the region tree in every ELF with a syscall. */
-void wasm_user_record_out(Writer *w, unsigned pointer, uint32_t private_offset, unsigned bytes) {
+static void record_out(Writer *w, unsigned pointer, uint32_t source, unsigned bytes, int dynamic, int file) {
     enum { HIGH = 2, DEST_VA = 3, TAKE = 4, MID = 5 };
     i32(w,0); op_index(w,LOCAL_SET,CURSOR);
+    if(file) { byte(w,0x02);byte(w,0x40); }
     byte(w,0x03); byte(w,0x40);
     op_index(w,GET,pointer); op_index(w,LOCAL_GET,CURSOR); byte(w,I64_FROM_BOOL); byte(w,I64_ADD);
     op_index(w,TEE,DEST_VA);
-    i32(w,bytes); op_index(w,LOCAL_GET,CURSOR); byte(w,0x6b); op_index(w,TEE,HIGH);
+    if(file) op_index(w,LOCAL_GET,bytes); else i32(w,bytes); op_index(w,LOCAL_GET,CURSOR); byte(w,0x6b); op_index(w,TEE,HIGH);
     op_index(w,TEE,TAKE); byte(w,I64_FROM_BOOL); i32(w,2); op_index(w,CALL_W,ADDRESS);
     op_index(w,TEE,OFFSET); i32(w,UINT32_MAX); byte(w,0x46); begin_if(w);
     op_index(w,LOCAL_GET,DEST_VA); i64(w,1); i32(w,2); op_index(w,CALL_W,ADDRESS);
     op_index(w,TEE,OFFSET); i32(w,UINT32_MAX); byte(w,0x46); begin_if(w);
-    wasm_syscall_result(w,-14); byte(w,END);
+    if(file) op_index(w,0x0c,3); else wasm_syscall_result(w,-14); byte(w,END);
     i32(w,1); op_index(w,LOCAL_SET,TAKE); /* TAKE works, HIGH does not. */
     byte(w,0x02); byte(w,0x40); byte(w,0x03); byte(w,0x40);
     op_index(w,LOCAL_GET,HIGH); op_index(w,LOCAL_GET,TAKE); byte(w,0x6b);
@@ -97,14 +98,24 @@ void wasm_user_record_out(Writer *w, unsigned pointer, uint32_t private_offset, 
     op_index(w,LOCAL_GET,MID); byte(w,I32_WRAP); op_index(w,LOCAL_SET,HIGH);
     byte(w,ELSE); op_index(w,LOCAL_GET,MID); byte(w,I32_WRAP); op_index(w,LOCAL_SET,TAKE);
     byte(w,END); op_index(w,0x0c,0); byte(w,END); byte(w,END); byte(w,END);
-    op_index(w,LOCAL_GET,OFFSET); i32(w,private_offset); op_index(w,LOCAL_GET,CURSOR); byte(w,ADD32);
+    op_index(w,LOCAL_GET,OFFSET); if(dynamic) op_index(w,LOCAL_GET,source); else i32(w,source); op_index(w,LOCAL_GET,CURSOR); byte(w,ADD32);
     op_index(w,LOCAL_GET,TAKE); wasm_memory_copy(w);
     op_index(w,LOCAL_GET,CURSOR); op_index(w,LOCAL_GET,TAKE); byte(w,ADD32); op_index(w,TEE,CURSOR);
-    i32(w,bytes); byte(w,LTU32); op_index(w,0x0d,0); byte(w,END);
+    if(file) op_index(w,LOCAL_GET,bytes); else i32(w,bytes); byte(w,LTU32); op_index(w,0x0d,0); byte(w,END);
+    if(file) byte(w,END);
 }
 
 /* A fixed little-endian two-byte output, usually a single checked store.
    At a seam, write at most two independently admitted bytes in order. */
+void wasm_user_record_out(Writer *w,unsigned pointer,uint32_t offset,unsigned n) {
+    record_out(w,pointer,offset,n,0,0);
+}
+void wasm_user_dynamic_record(Writer *w,unsigned pointer,unsigned offset_local,unsigned n) {
+    record_out(w,pointer,offset_local,n,1,0);
+}
+void wasm_file_copy(Writer *w,unsigned pointer,unsigned source,unsigned count) {
+    record_out(w,pointer,source,count,1,1); /* local 1 is exact prefix copied */
+}
 void wasm_user_short_out(Writer *w, unsigned pointer, uint16_t value) {
     probe(w,pointer,2,1); begin_if(w);
     op_index(w,LOCAL_GET,OFFSET); i64(w,value); wasm_scalar_mem(w,1,1);

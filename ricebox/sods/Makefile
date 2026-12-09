@@ -4,11 +4,11 @@ CHECK_TIMEOUT ?= 30s
 BUILD ?= $(abspath ../../target/sods)
 WASMFLAGS = --target=wasm32 -std=c11 -Os -nostdlib -ffreestanding -fno-builtin -Wall -Wextra -Werror
 LINKFLAGS = -Wl,--no-entry,--export-memory,--strip-all
-SOURCES = src/source.c src/elf.c src/x86.c src/address.c src/arena.c src/heap.c src/mapping.c src/integer.c src/multiply.c src/divide.c src/xmm.c src/module.c src/fragment.c src/process.c src/syscall.c src/descriptors.c src/vector-write.c src/sigmask.c src/sigaction.c src/uts.c src/usercopy.c src/string-memory.c src/repeat-move.c src/calls.c src/starts.c src/targets.c src/translate.c
+SOURCES = src/source.c src/elf.c src/x86.c src/address.c src/arena.c src/heap.c src/mapping.c src/integer.c src/multiply.c src/divide.c src/xmm.c src/module.c src/fragment.c src/process.c src/syscall.c src/descriptors.c src/namespace.c src/path.c src/file.c src/vector-write.c src/sigmask.c src/sigaction.c src/uts.c src/usercopy.c src/string-memory.c src/repeat-move.c src/calls.c src/starts.c src/targets.c src/translate.c
 NATIVE_TESTS = $(filter-out test/browser-worker.test.mjs,$(wildcard test/*.test.mjs)) ../tslinux/test/file-process.test.mjs
 
 .PHONY: check check-files-package clean package package-check
-$(BUILD)/sods.wasm: $(SOURCES) src/translate.h src/wasm.h
+$(BUILD)/sods.wasm: $(SOURCES) src/translate.h src/wasm.h src/namespace.h
 	mkdir -p $(BUILD)
 	$(WASM_CC) $(WASMFLAGS) $(SOURCES) $(LINKFLAGS) -o $@
 

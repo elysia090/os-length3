@@ -24,6 +24,39 @@ function transfer(wasm,source,count) {
   }
 }
 
+// Stage only explicit immutable guest objects. Path resolution, namespace
+// limits, node identities, open-file state and guest copying belong to Wasm.
+// Read user properties before retaining the compiler or viewing ELF bytes.
+function namespaceInput(entries) {
+  if (entries === undefined) return [];
+  if (!Array.isArray(entries) || entries.length > 13) throw new RangeError("invalid guest namespace");
+  const parsed = [];
+  for (const entry of entries) {
+    const {path,bytes,size,complete=false,mode=bytes===undefined && size===undefined?0o755:0o644,uid=0,gid=0}=entry;
+    if (typeof path!=="string" || path.length>256 ||
+        typeof complete!=="boolean" || (bytes!==undefined && size!==undefined) ||
+        (size!==undefined && (!Number.isInteger(size)||size<0||size>0xffffffff)) ||
+        ![mode,uid,gid].every(v=>Number.isInteger(v) && v>=0 && v<=0xffffffff))
+      throw new TypeError("invalid guest node metadata");
+    parsed.push({name:new TextEncoder().encode(path),bytes,size,complete,mode,uid,gid});
+  }
+  // Native view slots; no further external callbacks during transport.
+  for (const row of parsed) if (row.bytes!==undefined) row.bytes=sourceView(row.bytes);
+  return parsed;
+}
+function sendNamespace(wasm,rows) {
+  for (const {name,bytes,size,complete,mode,uid,gid} of rows) {
+    if (name.length>256) throw new RangeError("invalid guest node path");
+    const length=bytes?.length ?? 0, dest=wasm.namespacePayload(length);
+    if (!dest || length>16384) throw new RangeError("guest namespace content exceeds its limit");
+    const memory=wasm.memory.buffer;
+    new Uint8Array(memory,wasm.namespacePath(),name.length).set(name);
+    if (length) new Uint8Array(memory,dest,length).set(bytes);
+    if (!wasm.namespaceAdd(name.length,bytes!==undefined?3:size!==undefined?4:1,size??length,mode,uid,gid,Number(complete)))
+      throw new RangeError("invalid, duplicate or out-of-budget guest node");
+  }
+}
+
 /** Browser and Node use the same two functions. This adapter moves bytes;
  * neither x86 instruction selection nor guest system calls live here. */
 export async function open(translatorBytes, { profile = "standalone" } = {}) {
@@ -31,7 +64,9 @@ export async function open(translatorBytes, { profile = "standalone" } = {}) {
   const factory = translatorBytes instanceof WebAssembly.Module
     ? translatorBytes : await WebAssembly.compile(translatorBytes);
   let scratch;
-  return (elf, { loadBias } = {}) => {
+  return (elf, { loadBias, files } = {}) => {
+    if(profile!=="standalone" && files!==undefined) throw new TypeError("external userspace owns its namespace");
+    const grants=namespaceInput(files);
     const source=sourceView(elf);
     if (source.byteLength>0xffffffff) throw new RangeError("ELF exceeds wasm32 file offsets");
     if (loadBias !== undefined &&
@@ -43,6 +78,7 @@ export async function open(translatorBytes, { profile = "standalone" } = {}) {
     new Uint8Array(wasm.memory.buffer,start,64).set(source.subarray(0,64));
     transfer(wasm,source,wasm.programHeaders(loadBias ?? 0n,Number(loadBias!==undefined)));
     transfer(wasm,source,wasm.loadSegments());
+    if(grants.length) sendNamespace(wasm,grants);
     const size=profile === "userspace" ? wasm.translateUserspace() : wasm.translate();
     if (!size) throw new RangeError("unsupported ELF or translation limit");
     const bytes = new Uint8Array(wasm.memory.buffer, wasm.output(), size).slice();

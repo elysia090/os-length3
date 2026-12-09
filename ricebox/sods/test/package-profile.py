@@ -39,16 +39,18 @@ def inputs(guest):
     require(index["sha256"] == ROOT and index["codec"] == "zstd", "unexpected root or codec")
     entries = {row["path"]: row for row in index["files"]}
     output = {}
-    for name, (packed, plain) in RECEIPTS.items():
-        row = entries["/usr/bin/" + name]
+    for name, (packed, plain) in {**RECEIPTS, "passwd": (
+            "a2f5384935ca2ba151c110fe1b50944f027886e223278c566954383d2e55b132",
+            "5c9c1e08e165816c0bdf4506b586c4012e831b86855e0589e09f08a5998edec7")}.items():
+        row = entries["/etc/passwd" if name == "passwd" else "/usr/bin/" + name]
         pack = index["packs"][row["pack"]]
         raw = (guest / "packs" / pack["name"]).read_bytes()
         require(len(raw) == pack["bytes"] and digest(raw) == packed, f"{name}: pack identity")
         start, size = row["at"], row["len"]
-        require(start + size <= len(raw), f"{name}: compressed extent")
+        require(0 <= start and 0 < size <= len(raw) - start, f"{name}: compressed extent")
         data = subprocess.run(["zstd", "-qdc"], input=raw[start:start+size],
                               capture_output=True, check=True, timeout=5).stdout
-        require(len(data) == row["size"] and digest(data) == plain, f"{name}: executable identity")
+        require(len(data) == row["size"] and digest(data) == plain, f"{name}: release identity")
         print(f"{name}: {len(data)} original bytes, SHA256 {plain}")
         output[name] = data
     return index, output
@@ -114,6 +116,33 @@ def native(files):
             print(f"Linux: {name} {args[:2]}: stdout={len(stdout)}, stderr={len(stderr)}, exit={status}")
 
 
+def shell_grants(index, files):
+    dirs = {r["path"]: r for r in index["dirs"]}
+    rows = {r["path"]: r for r in index["files"]}
+    children = sorted(p for p in dirs if p.startswith("/usr/") and p.count("/") == 2)
+    # A complete directory assertion is earned, not inferred from the requested names.
+    require(not any(r["path"].startswith("/usr/") and r["path"].count("/") == 2
+                    for r in index["files"] + index["links"]), "unexpected /usr child outside directories")
+    shell, passwd = rows["/usr/bin/bash"], rows["/etc/passwd"]
+    return [dict(dirs["/usr"], complete=True), *(dirs[p] for p in children),
+            {"path": shell["path"], "mode": shell["mode"], "size": shell["size"]},
+            dirs["/etc"], {"path": passwd["path"], "mode": passwd["mode"], "bytes": list(files["passwd"])}]
+
+
+def namespace_witness(index, files, compiler):
+    script = Path(__file__).with_name("package-namespace.mjs")
+    manifest = json.dumps(shell_grants(index, files), separators=(",", ":"))
+    out = subprocess.run(["node", str(script), str(compiler.resolve(strict=True))],
+                         input=manifest, capture_output=True, text=True, timeout=15)
+    require(out.returncode == 0, "namespace: " + out.stderr)
+    receipt = json.loads(out.stdout)
+    require(receipt == {"namespace": "/etc/passwd", "sha256": digest(files["passwd"]),
+            "mode": "0100644", "bytes": 74, "linux": 37, "wasm": [37, 37],
+            "closedMissing": -2, "partial": "unsupported", "noGrant": "unsupported",
+            "compiler": digest(compiler.read_bytes())}, "incomplete namespace witness")
+    print(out.stdout.strip())
+
+
 def sods_shell(busybox, wasm, chromium):
     """One optional native + Node (+ dedicated Chromium Worker) replay."""
     scripts = Path(__file__).resolve().parent
@@ -149,10 +178,13 @@ if __name__ == "__main__":
     parser.add_argument("--native", action="store_true", help="run the two digest-checked original tools")
     parser.add_argument("--sods-wasm", type=Path, help="run the packaged BusyBox shell on native Linux and Node Wasm")
     parser.add_argument("--chromium", nargs="?", const="chromium", help="also run that witness in an isolated Chromium Worker")
+    parser.add_argument("--namespace-wasm", type=Path, help="check the original guest passwd bytes and stat on Linux and two isolated Sods processes")
     args = parser.parse_args()
     if args.chromium and not args.sods_wasm:
         parser.error("--chromium requires --sods-wasm")
     index, files = inputs(args.guest)
+    if args.namespace_wasm:
+        namespace_witness(index, files, args.namespace_wasm)
     if args.expanded_root:
         inventory(index, args.expanded_root)
     if args.native:

@@ -183,7 +183,11 @@ void wasm_fd_output(Writer *, const Elf *); /* On success local 1 names the stab
 void wasm_fcntl(Writer *, const Elf *);
 void wasm_dup2(Writer *, const Elf *);
 void wasm_close(Writer *, const Elf *);
-void wasm_open(Writer *, const Elf *);
+void wasm_file_copy(Writer *,unsigned pointer,unsigned source_local,unsigned positive_count_local);
+void wasm_file_read(Writer *,const Elf *);
+void wasm_file_seek(Writer *,const Elf *);
+void wasm_path_service(Writer *,const Elf *);
+void wasm_user_dynamic_record(Writer *,unsigned pointer,unsigned offset_local,unsigned bytes);
 void wasm_pipe_ioctl(Writer *, const Elf *);
 /* Service locals after the first six shared scratch slots. */
 enum { VECTOR_I32_LOCALS = 15, VECTOR_I64_LOCALS = 2 };

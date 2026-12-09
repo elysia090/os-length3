@@ -40,7 +40,7 @@ API("sourceHeader") uint8_t *source_header(uint32_t length) {
     if (length < HEADER) return 0;
     if (!base) base = high = __builtin_wasm_memory_size(0) * WASM_PAGE;
     size=length; mapped=zeros=staged=ranges=nreq=0; transferred=HEADER;
-    phase=1; return header;
+    namespace_reset(); phase=1; return header;
 }
 static void request(uint32_t lo, uint32_t hi, uint8_t *dest) {
     if (lo == hi) return;

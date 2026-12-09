@@ -1,4 +1,4 @@
-#include "wasm.h"
+#include "namespace.h"
 
 static void successor(Writer *w, const Node *v, uint32_t target, unsigned root_count, unsigned resolver) {
     if (target == FAULT_EDGE)
@@ -329,7 +329,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
     if (wide) wasm_wide_quotient(w);
     close_size(w, s);
     s = section(w, 11);
-    uleb(w, e->count + (standalone_service ? 1 + wasm_uts_segments() : 0));
+    uleb(w, e->count + (standalone_service ? 5 + wasm_uts_segments() : 0));
     for (unsigned j = 0; j < e->count; ++j) {
         const Segment *m = &e->load[j];
         uleb(w, 0);
@@ -338,7 +338,7 @@ uint32_t wasm_module(uint8_t *out, uint32_t cap, const Elf *e, Node *nodes, uint
         uleb(w, m->filesz);
         write_bytes(w, m->source, m->filesz);
     }
-    if (standalone_service) { wasm_uts_data(w, e); wasm_fd_data(w, e); }
+    if (standalone_service) { wasm_uts_data(w, e); wasm_fd_data(w, e); wasm_namespace_data(w,e); }
     close_size(w, s);
     return w->failed ? 0 : w->at;
 }

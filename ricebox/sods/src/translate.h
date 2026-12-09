@@ -2,6 +2,7 @@
 #define SODS_TRANSLATE_H
 
 #include <stdint.h>
+void namespace_reset(void);
 
 /* Limits of the initial static-process profile, not limits of x86 or Wasm. */
 enum {

@@ -102,26 +102,27 @@ static void arch_prctl(Writer *w) {
 /* One bounds-checked Wasm table dispatch per syscall, no repeated scan of
    the service list in guest execution. Holes and numbers beyond the table
    both select an explicit unsupported trap. The two aliases share bodies. */
-enum Service { WRITE, EXIT, ARCH, ID, PARENT, SET_TID, PRCTL, BREAK, MMAP, SIGMASK, SIGACTION, UTS, CWD, FCNTL, DUP2, CLOSE, PIPE_IOCTL, VECTOR_WRITE, OPEN, PRINCIPAL, RESIDS, REALTIME, UNSUPPORTED };
-static const struct { uint8_t nr, service; } services[] = {
-    {1, WRITE}, {2, OPEN}, {3, CLOSE}, {9, MMAP}, {12, BREAK}, {13, SIGACTION}, {14, SIGMASK}, {16, PIPE_IOCTL}, {20, VECTOR_WRITE}, {33, DUP2}, {39, ID}, {60, EXIT}, {63, UTS}, {72, FCNTL}, {79, CWD},
-    {102, PRINCIPAL}, {104, PRINCIPAL}, {107, PRINCIPAL}, {108, PRINCIPAL}, {110, PARENT},
-    {118, RESIDS}, {120, RESIDS}, {157, PRCTL}, {158, ARCH},
-    {186, ID}, {218, SET_TID}, {228, REALTIME}, {231, EXIT}
+enum Service { READ, SEEK, WRITE, EXIT, ARCH, ID, PARENT, SET_TID, PRCTL, BREAK, MMAP, SIGMASK, SIGACTION, UTS, CWD, FCNTL, DUP2, CLOSE, PIPE_IOCTL, VECTOR_WRITE, PATH_OP, PRINCIPAL, RESIDS, REALTIME, UNSUPPORTED };
+/* Zero is a hole, so no sort or parallel numbering invariant is required. */
+static const uint8_t service_for_nr[] = {
+    [0]=READ+1, [8]=SEEK+1, [1]=WRITE+1, [2]=PATH_OP+1, [4]=PATH_OP+1, [3]=CLOSE+1, [9]=MMAP+1,
+    [12]=BREAK+1, [13]=SIGACTION+1, [14]=SIGMASK+1, [16]=PIPE_IOCTL+1,
+    [20]=VECTOR_WRITE+1, [33]=DUP2+1, [39]=ID+1, [60]=EXIT+1, [63]=UTS+1,
+    [72]=FCNTL+1, [79]=CWD+1, [102]=PRINCIPAL+1, [104]=PRINCIPAL+1,
+    [107]=PRINCIPAL+1, [108]=PRINCIPAL+1, [110]=PARENT+1, [118]=RESIDS+1,
+    [120]=RESIDS+1, [157]=PRCTL+1, [158]=ARCH+1, [186]=ID+1,
+    [439]=PATH_OP+1, [218]=SET_TID+1, [228]=REALTIME+1, [231]=EXIT+1,
 };
+_Static_assert(UNSUPPORTED < 255, "service IDs fit the syscall map");
+
 static void select_service(Writer *w) {
-    unsigned n = sizeof(services) / sizeof(services[0]);
     for (unsigned j = 0; j <= UNSUPPORTED; ++j) { byte(w, 0x02); byte(w, 0x40); }
     op_index(w, GET, RAX);
     byte(w, I32_WRAP);
-    byte(w, 0x0e); /* br_table, depth 0 is the innermost block (WRITE). */
-    unsigned slots = services[n - 1].nr + 1;
-    uleb(w, slots);
-    for (unsigned nr = 0, j = 0; nr < slots; ++nr) {
-        unsigned target = UNSUPPORTED;
-        if (j < n && services[j].nr == nr) target = services[j++].service;
-        uleb(w, target);
-    }
+    byte(w, 0x0e); /* One runtime br_table; depths are enum Service values. */
+    uleb(w, sizeof(service_for_nr));
+    for (unsigned nr = 0; nr < sizeof(service_for_nr); ++nr)
+        uleb(w, service_for_nr[nr] ? service_for_nr[nr]-1 : UNSUPPORTED);
     uleb(w, UNSUPPORTED);
 }
 /* Sample physical UTC once. No host observes the guest clock ID, destination
@@ -145,9 +146,58 @@ static void realtime(Writer *w, const Elf *e, unsigned type, unsigned table) {
     wasm_user_buffer(w, RSI, off, 16, 1); /* One normal store-span or an ordered prefix at a seam. */
     wasm_syscall_result(w, 0);
 }
+typedef struct {
+    const Elf *elf;
+    unsigned clear_tid, heap, signal_mask, clock_type, clock_table;
+} Services;
+
+/* The case labels, not body position or comments, bind implementation to
+   number. Omitting an enum case is a compile error under the normal flags. */
+static void emit_service(Writer *w, enum Service kind, Services s) {
+    enum { SOLE_TASK_ID = 1 };
+    switch (kind) {
+    case READ: wasm_file_read(w,s.elf); break;
+    case SEEK: wasm_file_seek(w,s.elf); break;
+    case WRITE: write_service(w, s.elf); break;
+    case EXIT:
+        /* A sole task never shares its mm: retire the registration only. */
+        const_register(w, s.clear_tid, 0);
+        op_index(w, GET, RDI); byte(w, I32_WRAP); i32(w, 255); byte(w, AND32); byte(w, RETURN);
+        break;
+    case ARCH: arch_prctl(w); break;
+    case ID: wasm_syscall_result(w, SOLE_TASK_ID); break;
+    case PARENT: wasm_syscall_result(w, 0); break;
+    case SET_TID:
+        op_index(w, GET, RDI); op_index(w, SET, s.clear_tid);
+        wasm_syscall_result(w, SOLE_TASK_ID); break;
+    case PRCTL:
+        low32_is(w, RDI, 40); /* PR_GET_TID_ADDRESS */
+        begin_if(w); return_word(w, s.clear_tid); byte(w, END);
+        byte(w, 0); break;
+    case BREAK: wasm_brk(w, s.elf, s.heap); resume(w); break;
+    case MMAP: wasm_mmap(w, s.elf, s.heap); resume(w); break;
+    case SIGMASK: wasm_sigmask(w, s.signal_mask); break;
+    case SIGACTION: wasm_sigaction(w, s.elf); break;
+    case UTS: wasm_uts(w, s.elf); break;
+    case CWD:
+        op_index(w, GET, RSI); i64(w, 2); byte(w, I64_LTU);
+        begin_if(w); wasm_syscall_result(w, -34); byte(w, END); /* ERANGE before touching buf */
+        wasm_user_short_out(w, RDI, '/'); wasm_syscall_result(w, 2); break;
+    case FCNTL: wasm_fcntl(w, s.elf); break;
+    case DUP2: wasm_dup2(w, s.elf); break;
+    case CLOSE: wasm_close(w, s.elf); break;
+    case PIPE_IOCTL: wasm_pipe_ioctl(w, s.elf); break;
+    case VECTOR_WRITE: wasm_vector_write(w, s.elf); break;
+    case PATH_OP: wasm_path_service(w, s.elf); break;
+    case PRINCIPAL: wasm_syscall_result(w, GUEST_PRINCIPAL); break;
+    case RESIDS: wasm_user_resids(w); break;
+    case REALTIME: realtime(w, s.elf, s.clock_type, s.clock_table); break;
+    case UNSUPPORTED: byte(w, 0); break;
+    }
+}
+
 void wasm_syscall_body(Writer *w, const Elf *e, unsigned clear_tid, unsigned logical_break, unsigned signal_mask,
                        unsigned clock_type, unsigned clock_table) {
-    enum { SOLE_TASK_ID = 1 };
     uint32_t body = begin(w);
     uleb(w, 6);
     uleb(w, 3); byte(w, W_I32); /* address offset, byte cursor; or arena scratch */
@@ -156,71 +206,12 @@ void wasm_syscall_body(Writer *w, const Elf *e, unsigned clear_tid, unsigned log
     uleb(w, 1); byte(w, W_I64); /* proposed mask */
     uleb(w, VECTOR_I32_LOCALS); byte(w, W_I32);
     uleb(w, VECTOR_I64_LOCALS); byte(w, W_I64);
+    Services s = {e, clear_tid, logical_break, signal_mask, clock_type, clock_table};
     select_service(w);
-    byte(w, END); /* WRITE */
-    write_service(w,e);
-    byte(w, END); /* EXIT or EXIT_GROUP */
-    /* The sole task never shares an mm: no user-memory clear or futex wake.
-       Its own registration ceases to exist at retirement. */
-    const_register(w, clear_tid, 0);
-    op_index(w, GET, RDI);
-    byte(w, I32_WRAP);
-    i32(w, 255);
-    byte(w, AND32);
-    byte(w, RETURN);
-    byte(w, END); /* ARCH */
-    arch_prctl(w);
-    byte(w, END); /* ID: getpid and gettid are equal for this sole thread-group leader. */
-    wasm_syscall_result(w, SOLE_TASK_ID);
-    byte(w, END); /* GETPPID: our PID namespace has exactly its init, no visible parent. */
-    wasm_syscall_result(w, 0);
-    byte(w, END); /* SET_TID: register the complete pointer; do not access it. */
-    op_index(w, GET, RDI);
-    op_index(w, SET, clear_tid);
-    wasm_syscall_result(w, SOLE_TASK_ID);
-    byte(w, END); /* PRCTL */
-    low32_is(w, RDI, 40); /* PR_GET_TID_ADDRESS; not a general prctl implementation. */
-    begin_if(w);
-    return_word(w, clear_tid);
-    byte(w, END);
-    byte(w, 0);
-    byte(w, END); /* raw brk: old address on refusal, not libc errno/-1 */
-    wasm_brk(w, e, logical_break);
-    resume(w);
-    byte(w, END); /* profile-admitted mmap or an explicit unsupported trap */
-    wasm_mmap(w, e, logical_break);
-    resume(w);
-    byte(w, END); /* raw kernel signal set: one guest word per task */
-    wasm_sigmask(w, signal_mask);
-    byte(w, END); /* per-signal disposition record; not a signal delivery */
-    wasm_sigaction(w, e);
-    byte(w, END); /* raw uname: a user-mode guest identity, not the host kernel */
-    wasm_uts(w, e);
-    byte(w, END); /* raw getcwd of the guest's root, not the host's working directory */
-    op_index(w,GET,RSI); i64(w,2); byte(w,I64_LTU);
-    begin_if(w); wasm_syscall_result(w,-34); byte(w,END); /* ERANGE before touching buf */
-    wasm_user_short_out(w,RDI,'/'); /* little-endian '/' followed by NUL */
-    wasm_syscall_result(w,2); /* byte count including NUL, not a libc pointer */
-    byte(w, END); /* private guest descriptor operations */
-    wasm_fcntl(w,e);
-    byte(w, END);
-    wasm_dup2(w,e);
-    byte(w, END);
-    wasm_close(w,e);
-    byte(w, END); /* Only specific nonterminal control requests are admitted. */
-    wasm_pipe_ioctl(w,e);
-    byte(w, END);
-    wasm_vector_write(w,e);
-    byte(w, END); /* Open a named guest device, never a host descriptor. */
-    wasm_open(w,e);
-    byte(w, END); /* UID, EUID, GID and EGID all denote this guest principal. */
-    wasm_syscall_result(w,GUEST_PRINCIPAL);
-    byte(w, END); /* Real, effective, saved: three ordered 32-bit outputs. */
-    wasm_user_resids(w);
-    byte(w, END); /* Raw clock_gettime: only the private realtime port. */
-    realtime(w, e, clock_type, clock_table);
-    byte(w, END); /* UNSUPPORTED */
-    byte(w, 0);
+    for (unsigned k = 0; k <= UNSUPPORTED; ++k) {
+        byte(w, END);
+        emit_service(w, (enum Service)k, s);
+    }
     byte(w, END);
     close_size(w, body);
 }

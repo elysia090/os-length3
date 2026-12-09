@@ -57,3 +57,5 @@ Linux the first BusyBox slot goes from `0x18940` at entry to
 start the guest; do not perform those relocations a second time in the host.
 Native BusyBox `true` also uses TLS setup (`arch_prctl`), `set_tid_address`
 and `exit_group`. That observed command path is not a complete syscall list.
+
+For the pinned standalone filesystem witness, run `python3 ricebox/sods/test/package-profile.py GUEST --namespace-wasm PATH/TO/sods.wasm`. It verifies the original passwd member, native stat/read, fresh process isolation and definite versus unadmitted absence.
