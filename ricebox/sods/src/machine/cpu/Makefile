@@ -39,3 +39,24 @@ check-kernel-entry-original: $(CORE_MODULE) $(KERNEL_KVM)
 	MACHINE_CPU="$$(cd "$(BUILD)" && pwd -P)/machine-cpu.wasm" KVM_ENTRY="$$(cd "$(BUILD)" && pwd -P)/kvm-kernel-entry" $(NODE) test/machine/boot/original-entry.mjs "$(LINUX_IMAGE)"
 check-kernel-entry-browser: $(CORE_MODULE) $(KERNEL_KVM)
 	MACHINE_CPU="$$(cd "$(BUILD)" && pwd -P)/machine-cpu.wasm" KVM_ENTRY="$$(cd "$(BUILD)" && pwd -P)/kvm-kernel-entry" $(NODE) test/machine/boot/entry-browser.mjs
+
+# Offline by default. The real Debian originals and KVM are explicit inputs,
+# not dependencies of the portable compiler, its hosted tests, or its runtime.
+DEBIAN_KVM = $(subst $(space),\$(space),$(BUILD))/kvm-debian-reference
+$(DEBIAN_KVM): test/machine/debian/reference.c test/machine/kvm-vcpu.h
+	mkdir -p "$(BUILD)"
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror "$<" -pthread -o "$@"
+
+.PHONY: check-debian-inputs check-debian-reference
+check-debian-inputs:
+	@test -n "$(DEBIAN_INPUTS)" || { echo 'Set DEBIAN_INPUTS to the authenticated Debian installer input directory' >&2; exit 1; }
+	PYTHONDONTWRITEBYTECODE=1 python3 test/machine/debian/verify.py "$(DEBIAN_INPUTS)"
+	DEBIAN_INPUTS="$(DEBIAN_INPUTS)" PYTHONDONTWRITEBYTECODE=1 python3 test/machine/debian/contract_test.py
+check-debian-reference: $(DEBIAN_KVM)
+	@test -n "$(DEBIAN_INPUTS)" && test -n "$(SERIAL_OUT)" || { echo 'Set DEBIAN_INPUTS and a new SERIAL_OUT pathname' >&2; exit 1; }
+	PYTHONDONTWRITEBYTECODE=1 python3 test/machine/debian/reference.py "$(DEBIAN_INPUTS)" "$<" "$(SERIAL_OUT)"
+
+.PHONY: check-debian-layout
+check-debian-layout: $(CORE_MODULE)
+	@test -n "$(DEBIAN_INPUTS)" || { echo 'Set DEBIAN_INPUTS to the pinned source directory' >&2; exit 1; }
+	MACHINE_CPU="$<" $(NODE) test/machine/debian/layout.mjs "$(DEBIAN_INPUTS)"

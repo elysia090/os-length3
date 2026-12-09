@@ -88,3 +88,8 @@ make -f src/machine/cpu/Makefile check-machine-cpu-kvm
 make -f src/machine/cpu/Makefile check-kernel-entry-original LINUX_IMAGE=/path/to/linux
 CHROMIUM_EXECUTABLE=/path/to/chrome make -f src/machine/cpu/Makefile check-kernel-entry-browser
 ```
+
+For the signed, unchanged installer kernel **and** initramfs together, see the
+[pinned diskless Debian inputs and independent KVM reference](../../../test/machine/debian/README.md).
+That reference reaches the installer’s own shell on hardware; it is not a
+shell-boot result for the Sods machine.
