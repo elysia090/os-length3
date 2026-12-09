@@ -16,7 +16,8 @@ export {captureMappedLibraries, type MappedLibraries} from './kernel/mapped-libr
 export {capturePreparedMappedCode, type PreparedMappedCode, type PreparedMappedInput} from './kernel/exec/prepared-mapped-code.ts';
 export type {DynamicSources} from './kernel/exec/dynamic-plan.ts';
 export {RemoteKernel, warmThreads} from './kernel/remote.ts';
-export {keeper, readImages, type Kept, type Reading, type RetirableReading} from './kernel/keeper.ts';
+export {keeper, type Kept, type Reading, type RetirableReading} from './kernel/keeper.ts';
+export {readOnce as readImages} from '../host/read-once.ts';
 export {said, type Said} from './kernel/waiting.ts';
 export type {Console, Far, Outside} from './kernel/parts.ts';
 

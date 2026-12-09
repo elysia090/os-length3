@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {existsSync} from 'node:fs';
 import {references} from './imports.ts';
-import {RICEBOX_PLATFORM_ENTRY, RICEBOX_UNITS, SODS_SYSTEM_ENTRY, SODS_USER_ABI, TSLINUX_ENTRY, UNITS, check, dependencyViolations, entryViolations, reaches, unitOf} from './units.ts';
+import {HOST_IMAGE_READER, RICEBOX_PLATFORM_ENTRY, RICEBOX_UNITS, SODS_SYSTEM_ENTRY, SODS_USER_ABI, TSLINUX_ENTRY, UNITS, check, dependencyViolations, entryViolations, reaches, unitOf} from './units.ts';
 
 test('every file of code is one unit\'s, or a test, a script or something made (scripts/units.ts)', () => {
   assert.deepEqual(check().homeless, []);
@@ -124,7 +124,7 @@ test('the table is one: each name once, each path held by one unit, each unit ta
 test('platform hosts can be used by Ricebox and TSLinux without reaching back', () => {
   const root = 'ricebox/distribution/runtime/root.ts';
   assert.equal(unitOf(RICEBOX_PLATFORM_ENTRY)?.name, 'platform');
-  assert.deepEqual(UNITS.find(unit => unit.name === 'platform')?.entries, [RICEBOX_PLATFORM_ENTRY]);
+  assert.deepEqual(UNITS.find(unit => unit.name === 'platform')?.entries, [RICEBOX_PLATFORM_ENTRY, HOST_IMAGE_READER]);
   assert.deepEqual(dependencyViolations([[root, "import '../../host/platform.ts'"], [TSLINUX_ENTRY, "import '../host/platform.ts'"]]), []);
   assert.deepEqual(dependencyViolations([[RICEBOX_PLATFORM_ENTRY, "import '../tslinux/index.ts'"]]),
     [['platform', 'tslinux', RICEBOX_PLATFORM_ENTRY]]);

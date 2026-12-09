@@ -29,6 +29,7 @@ export interface Unit {
 export const SODS_USER_ABI = ['dynamic-load', 'kept', 'mapped', 'share', 'translator', 'x87']
   .map(name => `ricebox/sods/runtime/translation/${name}.ts`);
 export const RICEBOX_PLATFORM_ENTRY = 'ricebox/host/platform.ts';
+export const HOST_IMAGE_READER = 'ricebox/host/read-once.ts';
 export const TSLINUX_ENTRY = 'ricebox/tslinux/index.ts';
 export const SODS_SYSTEM_ENTRY = 'ricebox/sods/system/index.mjs';
 
@@ -36,7 +37,7 @@ export const UNITS: Unit[] = [
   {name: 'toolchain', says: 'Freestanding C headers and a static x86-64 Linux build command',
     holds: ['ricebox/toolchain'], takes: []},
   {name: 'platform', says: 'Provides host clocks, workers, storage and byte transport without guest execution',
-    holds: ['ricebox/host'], takes: [], entries: [RICEBOX_PLATFORM_ENTRY]},
+    holds: ['ricebox/host'], takes: [], entries: [RICEBOX_PLATFORM_ENTRY, HOST_IMAGE_READER]},
   {name: 'cozaic', says: 'Compiles limited C to Linux x86-64 ELF without a guest or runtime coupling',
     holds: ['ricebox/cozaic'], takes: [], entries: []},
   {name: 'muk', says: 'Starts and waits for a sandboxed OCI bundle on Linux',

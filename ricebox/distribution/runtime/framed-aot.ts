@@ -1,6 +1,5 @@
 import {aotFraming, type AotFrame, type AotFraming} from '../format/aot-frames.ts';
 import {blobAsset, type DeployedWasm} from '../format/manifest.ts';
-import type {Segment} from '../../sods/runtime/translate.ts';
 import {digest} from './download.ts';
 
 /** Exact-size reads across arbitrary HTTP/decompressor chunk boundaries. We
@@ -108,7 +107,7 @@ export async function compileFramedAot(asset: DeployedWasm, shared: boolean,
   signal.addEventListener('abort', disrupt, {once: true});
   const reject = (cause: unknown): never => { stop.abort(cause); throw cause; };
   let size = 0;
-  const segments: Segment[] = [];
+  const segments: {offset:number; bytes:Uint8Array}[] = [];
 
   async function frame(part: AotFrame) {
     const stored = await source.exact(part.size);

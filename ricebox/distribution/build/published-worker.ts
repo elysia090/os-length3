@@ -14,7 +14,7 @@ const worker = relative(publishedWorkerPath), cpu = relative(publishedCpuPath);
 const remote = 'tslinux/kernel/remote.js';
 const cache = 'distribution/runtime/asset-cache.js';
 const inlineCacheClients = ['distribution/runtime/deployed-code.js', 'distribution/runtime/published-activation.js'];
-const browserCode = /^(?:host\/platform\.js|(?:distribution\/(?:format|runtime)|sods\/runtime|tslinux)(?:\/[a-z0-9-]+)*\/[a-z0-9.-]+\.js)$/;
+const browserCode = /^(?:host\/(?:platform|read-once)\.js|(?:distribution\/(?:format|runtime)|sods\/runtime|tslinux)(?:\/[a-z0-9-]+)*\/[a-z0-9.-]+\.js)$/;
 
 function replaceOnce(source: string, before: string, after: string): string {
   const at = source.indexOf(before);

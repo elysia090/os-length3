@@ -54,6 +54,9 @@ test('computed imports cannot bypass the allowlist; Node facilities stay in the 
   assert.equal(allowed('ricebox/distribution/runtime/root.ts', '../../host/platform.ts'), true);
   assert.equal(allowed('ricebox/distribution/format/manifest.ts', '../../host/platform.ts'), false);
   assert.equal(allowed('ricebox/host/platform.ts', '../tslinux/index.ts'), false);
+  assert.equal(allowed('ricebox/distribution/runtime/deployed-code.ts', '../../host/read-once.ts'), true);
+  assert.equal(allowed('ricebox/distribution/format/manifest.ts', '../../host/read-once.ts'), false);
+  assert.equal(allowed('ricebox/host/read-once.ts', 'node:worker_threads'), false);
   assert.equal(allowed('ricebox/tslinux/run.ts', 'node:child_process'), true);
 });
 

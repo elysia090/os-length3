@@ -3,7 +3,7 @@
 import {readdirSync, readFileSync} from 'node:fs';
 import {posix} from 'node:path';
 import {references} from './imports.ts';
-import {RICEBOX_PLATFORM_ENTRY, SODS_SYSTEM_ENTRY, SODS_USER_ABI, TSLINUX_ENTRY} from './units.ts';
+import {HOST_IMAGE_READER, RICEBOX_PLATFORM_ENTRY, SODS_SYSTEM_ENTRY, SODS_USER_ABI, TSLINUX_ENTRY} from './units.ts';
 
 export const ROOTS = ['ricebox/distribution/verification', 'ricebox/distribution/host/node', 'ricebox/distribution/build', 'ricebox/distribution/deployment', 'ricebox/distribution/integrations', 'ricebox/distribution/format', 'ricebox/distribution/runtime', 'ricebox/sods/runtime', 'ricebox/sods/system', 'ricebox/tslinux', 'ricebox/cowboy/host', 'ricebox/host'];
 const indexedDb = 'why/api/indexeddb.ts';
@@ -50,13 +50,13 @@ export function allowed(from: string, specifier: string): boolean {
   const target = posix.normalize(posix.join(posix.dirname(from), specifier.split(/[?#]/)[0]!));
   const owner = ROOTS.find(root => inside(from, root));
   if (!owner || target === 'ricebox/tslinux/run.ts' || target.includes('/test/') || /\.(test|spec)\./.test(target)) return false;
+  if (target === HOST_IMAGE_READER) return owner === 'ricebox/tslinux' || from === 'ricebox/distribution/runtime/deployed-code.ts';
   if (target === RICEBOX_PLATFORM_ENTRY) return usesPlatform.has(owner) || owner === 'ricebox/host';
   if (inside(target, owner)) return true;
   if (owner === 'ricebox/tslinux') return publicSods.has(target) || SODS_USER_ABI.includes(target);
   if (owner === 'ricebox/distribution/verification') return ['ricebox/distribution/format','ricebox/distribution/deployment','ricebox/distribution/host/node','ricebox/distribution/runtime'].some(root => inside(target,root)) || publicSods.has(target) || target === TSLINUX_ENTRY || target === 'ricebox/distribution/build/muk-artifact.ts';
   if (owner === 'ricebox/distribution/integrations') return inside(target, 'ricebox/distribution/build') || inside(target, 'ricebox/distribution/deployment');
   if (owner === 'ricebox/distribution/host/node') return inside(target, 'ricebox/distribution/format');
-  if (from === 'ricebox/distribution/build/framed-aot.ts' && target === 'ricebox/sods/runtime/translate.ts') return true;
   if ((from === 'ricebox/distribution/build/npm.ts' || from === 'ricebox/distribution/build/published-worker.ts') &&
       target === 'ricebox/toolchain/package-typescript.ts') return true;
   if (owner === 'ricebox/distribution/build' || owner === 'ricebox/distribution/deployment') return inside(target, 'ricebox/distribution/format') || inside(target, 'ricebox/distribution/host/node');
