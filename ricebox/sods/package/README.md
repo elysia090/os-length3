@@ -1,0 +1,23 @@
+# Sods
+
+This local package ships the translator and its JavaScript adapter together.
+It runs the supported subset of unmodified x86-64 Linux ELF in Node or a
+browser Worker. It is not a Linux kernel or a dynamic linker. Importing it does
+not fetch code or start a process.
+
+```js
+import { readFile } from 'node:fs/promises';
+import { open, run } from 'sods';
+const compiler = await readFile(new URL(import.meta.resolve('sods/compiler.wasm')));
+const translate = await open(compiler);
+const image = translate(await readFile('tool.elf'));
+const exit = await run(image, (fd, bytes) => {
+  (fd === 2 ? process.stderr : process.stdout).write(Buffer.from(bytes));
+  return bytes.length;
+}, {argv: ['tool'], env: []});
+```
+
+In a browser, stage the `src/` modules and `compiler.wasm` from the installed
+package at the same origin. Import `src/index.mjs` and pass the bytes of that
+compiler to `open`. Retain the image, not just its initial Wasm bytes, so code
+needed later can still be translated from its original source.

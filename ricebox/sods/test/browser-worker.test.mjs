@@ -6,10 +6,11 @@ import {createServer} from 'node:http';
 import {createHash} from 'node:crypto';
 import {spawn,execFileSync,spawnSync} from 'node:child_process';
 import {once} from 'node:events';
-import {readFileSync,writeFileSync,mkdtempSync,mkdirSync,rmSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdtempSync,mkdirSync,readdirSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {open,run} from '../src/index.mjs';
+import {dirname,join,resolve} from 'node:path';
+import {createRequire} from 'node:module';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {packageShell,checkEvents} from './package-shell.mjs';
 const sha=v=>createHash('sha256').update(v).digest('hex');
 const local=f=>readFileSync(new URL(f,import.meta.url));
@@ -31,7 +32,18 @@ const onlyWrite=[{module:'io',name:'write',kind:'function'}];
 const armMs=180;
 async function witness(file,nonce) {
   assert.equal(process.platform,'linux');assert.equal(process.arch,'x64');
-  const browser=process.env.CHROMIUM||'chromium',compiler=readFileSync(process.env.SODS_WASM);
+  const browser=process.env.CHROMIUM||'chromium';
+  const built=readFileSync(process.env.SODS_WASM);
+  // For the installation gate, both Node and Chromium receive code from the
+  // separately installed tarball, never from the checkout as a fallback.
+  const consumer=process.env.SODS_INSTALLED_CONSUMER;
+  const installed=consumer && createRequire(join(resolve(consumer),'package.json'));
+  const entry=installed ? installed.resolve('sods') : fileURLToPath(new URL('../src/index.mjs',import.meta.url));
+  const compiler=installed ? readFileSync(installed.resolve('sods/compiler.wasm')) : built;
+  assert.equal(sha(compiler),sha(built),'packaged compiler differs from the tested build');
+  const {open,run}=await import(pathToFileURL(entry).href);
+  const sources=readdirSync(dirname(entry)).filter(name=>name.endsWith('.mjs')).map(name=>
+    ['/src/'+name,['text/javascript',readFileSync(join(dirname(entry),name))]]);
   const scratch=mkdtempSync(join(tmpdir(),'sods-browser-')),profile=join(scratch,'profile');
   const env={...process.env,HOME:join(scratch,'home'),TMPDIR:join(scratch,'tmp'),XDG_CONFIG_HOME:join(scratch,'config'),XDG_CACHE_HOME:join(scratch,'cache'),XDG_RUNTIME_DIR:join(scratch,'runtime'),DBUS_SESSION_BUS_ADDRESS:'unix:path=/nonexistent',GTK_USE_PORTAL:'0'};
   for(const k of ['HOME','TMPDIR','XDG_CONFIG_HOME','XDG_CACHE_HOME','XDG_RUNTIME_DIR'])mkdirSync(env[k],{mode:0o700});
@@ -67,8 +79,7 @@ async function witness(file,nonce) {
       ['/cases.json',['application/json',JSON.stringify(cases)]],
       ['/test/browser-page.mjs',['text/javascript',local('browser-page.mjs')]],
       ['/test/browser-worker.mjs',['text/javascript',local('browser-worker.mjs')]],
-      ['/src/index.mjs',['text/javascript',local('../src/index.mjs')]],
-      ['/src/image.mjs',['text/javascript',local('../src/image.mjs')]],
+      ...sources,
       ['/translator.wasm',['application/wasm',compiler]],
       ...Object.entries(bin).map(([name,b])=>['/elf/'+name,['application/octet-stream',b]])
     ]);

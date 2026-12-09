@@ -29,6 +29,7 @@ shared, not its memory or registers. [Raw Wasm](src/README.md#runtime-selected-c
   translator and compares small programs to native x86-64 Linux. It needs GNU
   as/ld, Node with Wasm tail calls, a Wasm linker and the [test tools](test/README.md).
   The default output is `target/sods/sods.wasm` under the repository root. Set an absolute `BUILD` to redirect it.
+- **Package for offline installation:** run `make -C ricebox/sods package-check WASM_CC=/path/to/wasm-capable/clang`. The output directory receives a local npm tarball containing the same compiler and JavaScript adapter; no registry is needed.
 - **Implementation:** [process contract and source map](src/README.md) lists
   the admitted programs, instructions, failure boundaries and files to read.
 - **Product acceptance:** [original ELF inputs and their oracles](test/README.md).

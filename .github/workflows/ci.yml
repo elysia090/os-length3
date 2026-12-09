@@ -373,13 +373,18 @@ jobs:
           ld --version
           unshare --user --map-root-user --pid --fork -- sh -c 'test "$$" -eq 1'
           unshare --user --map-user=65534 --map-group=65534 -- sh -c 'test "$(id -u):$(id -g)" = 65534:65534'
-          make -C ricebox/sods check
-      - name: Check the same translator in a fresh Chrome Worker
+          make -C ricebox/sods check package-check
+      - name: Run the offline installed package in a fresh Chrome Worker
         env:
           SODS_WASM: ${{ github.workspace }}/target/sods/sods.wasm
           CHROMIUM: google-chrome
-        # Only loopback exists in the test network; the browser still runs as an ordinary user.
+        # An unrelated fresh consumer supplies the code and compiler. Only
+        # loopback exists in the browser namespace; no host profiles are reused.
         run: |
+          export SODS_INSTALLED_CONSUMER="$RUNNER_TEMP/sods-consumer"
+          mkdir -p "$SODS_INSTALLED_CONSUMER"
+          printf '%s\n' '{"private":true}' > "$SODS_INSTALLED_CONSUMER/package.json"
+          npm install --prefix "$SODS_INSTALLED_CONSUMER" --offline --ignore-scripts --no-audit --no-fund "$GITHUB_WORKSPACE"/target/sods/sods-*.tgz
           unshare --user --map-current-user --net --keep-caps sh -ec '
             ip link set lo up
             exec timeout --kill-after=2s 28s node --test ricebox/sods/test/browser-worker.test.mjs'
@@ -387,13 +392,14 @@ jobs:
         working-directory: target/sods
         run: |
           git rev-parse HEAD > source-revision.txt
-          sha256sum sods.wasm > SHA256SUMS
+          sha256sum sods.wasm sods-*.tgz > SHA256SUMS
       - name: Upload current-source translator
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sods-translator-current-source
           path: |
             target/sods/sods.wasm
+            target/sods/sods-*.tgz
             target/sods/source-revision.txt
             target/sods/SHA256SUMS
           if-no-files-found: error
@@ -472,11 +478,11 @@ jobs:
       - name: Install locked Ricebox package builder dependencies
         if: matrix.part == 'native'
         run: npm ci
-      - name: Test standalone Sods and installed TSLinux on their supported Node version
+      - name: Test installed TSLinux on its supported Node version
         if: matrix.part == 'native'
         env:
           SODS_TRANSLATOR_WASM: ricebox/sods/target/wasm32-unknown-unknown/release/sods.wasm
-        run: node --test ricebox/sods/package/npm.test.ts ricebox/tslinux/test/package.test.ts
+        run: node --test ricebox/tslinux/test/package.test.ts
       # Pin and check only the sources used by the native Wayland test fixture;
       # none of this test SDK is selected for a Ricebox release or served.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

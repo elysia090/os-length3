@@ -1,0 +1,59 @@
+// The archive, not the checkout, supplies both the compiler and JS at runtime.
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {execFileSync, spawnSync} from 'node:child_process';
+import {mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {dirname, join, resolve} from 'node:path';
+import {createHash, randomBytes} from 'node:crypto';
+import {createRequire} from 'node:module';
+
+const hash=b=>createHash('sha256').update(b).digest('hex');
+test('offline installed Sods executes the same original ELF in Node and a real Node Worker',()=>{
+  const build=resolve(process.env.SODS_PACKAGE_DIR);
+  const {name,version}=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
+  const tarball=join(build,name+'-'+version+'.tgz');
+  const work=mkdtempSync(join(tmpdir(),'sods-install-'));
+  try {
+    const fresh=join(work,'consumer');mkdirSync(fresh);
+    writeFileSync(join(fresh,'package.json'),'{"private":true,"type":"module"}\n');
+    execFileSync('npm',['install','--offline','--ignore-scripts','--no-audit','--no-fund',tarball],
+      {cwd:fresh,env:{...process.env,npm_config_cache:join(work,'empty-cache')},timeout:15000});
+    const installed=createRequire(join(fresh,'package.json'));
+    assert.equal(hash(readFileSync(installed.resolve('sods/compiler.wasm'))),hash(readFileSync(join(build,'sods.wasm'))));
+    for(const name of ['index.mjs','image.mjs'])
+      assert.equal(hash(readFileSync(join(dirname(installed.resolve('sods')),name))),hash(readFileSync(new URL('../src/'+name,import.meta.url))));
+    const nonce=randomBytes(8).toString('hex'), input=join(work,'guest');
+    const assembly=[
+      '.global _start','.text','_start: mov handler_cell(%rip),%r11; call *%r11',
+      'mov $60,%eax; mov $37,%edi; syscall',
+      'handler: mov $1,%eax; mov $1,%edi; lea message(%rip),%rsi; mov $16,%edx; syscall',
+      'mov $1,%eax; mov $2,%edi; lea err(%rip),%rsi; mov $3,%edx; syscall; ret',
+      '.section .rodata','message: .ascii "'+nonce+'"','err: .byte 0,255,10',
+      '.balign 8','handler_cell: .quad handler','',
+    ].join('\n');
+    writeFileSync(input+'.s',assembly);
+    execFileSync('as',['--64',input+'.s','-o',input+'.o']);
+    execFileSync('ld',['--build-id=none','-o',input,input+'.o']);
+    const native=spawnSync(input,[],{cwd:fresh,timeout:2000});
+    assert.equal(native.error,undefined);assert.equal(native.signal,null);assert.equal(native.status,37);
+    assert.deepEqual(native.stdout,Buffer.from(nonce));assert.deepEqual(native.stderr,Buffer.from([0,255,10]));
+    writeFileSync(join(fresh,'run.mjs'),[
+      "import {readFileSync} from 'node:fs'; import {once} from 'node:events';",
+      "import {isMainThread,Worker,parentPort} from 'node:worker_threads'; import {open,run} from 'sods';",
+      "const [file]=process.argv.slice(2);",
+      "const compile=await open(readFileSync(new URL(import.meta.resolve('sods/compiler.wasm'))));",
+      "const image=compile(readFileSync(file)), streams=[[],[]];",
+      "const status=await run(image,(fd,bytes)=>{streams[fd-1].push(Buffer.from(bytes));return bytes.length;},{argv:['guest']});",
+      "const own={status,stdout:Buffer.concat(streams[0]).toString('hex'),stderr:Buffer.concat(streams[1]).toString('hex'),units:image.work.units};",
+      "if(!isMainThread) parentPort.postMessage(own);",
+      "else {const child=new Worker(new URL(import.meta.url),{argv:[file]}); const finished=once(child,'exit');",
+      "const [remote]=await once(child,'message'); if((await finished)[0]!==0)throw Error('worker did not exit cleanly');",
+      "console.log(JSON.stringify([own,remote]));}",
+    ].join('\n'));
+    const result=execFileSync(process.execPath,['--no-experimental-strip-types','run.mjs',input],
+      {cwd:fresh,encoding:'utf8',timeout:8000});
+    const want={status:native.status,stdout:native.stdout.toString('hex'),stderr:native.stderr.toString('hex'),units:1};
+    assert.deepEqual(JSON.parse(result),[want,want]);
+  } finally {rmSync(work,{recursive:true,force:true});}
+});

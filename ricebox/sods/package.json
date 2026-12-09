@@ -1,0 +1,13 @@
+{
+  "name": "sods",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Translate supported x86-64 Linux ELF processes to WebAssembly",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./compiler.wasm": "./compiler.wasm"
+  },
+  "files": ["src/*.mjs", "src/*.d.mts", "compiler.wasm"],
+  "engines": { "node": ">=22.18" }
+}
