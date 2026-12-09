@@ -35,12 +35,13 @@ async function buildPackage(out: string, bundled: boolean) {
   packagePublishedWorker(out, await buildPublishedWorker(repository, out));
   await packagePromptSystemWorker(repository, out);
   // Shell and data inputs are not TypeScript graph edges.
-  for (const path of ['RELEASE', 'build/assemble.sh', 'etc/os-release', 'pins/sources.env', 'starter/index.html', 'starter/shell.css']) {
+  for (const path of ['RELEASE', 'build/assemble.sh', 'build/codec/build.sh', 'build/codec/decode.c', 'build/codec/wasi-sdk-34.NOTICES', 'etc/os-release', 'pins/sources.env', 'starter/index.html', 'starter/shell.css']) {
     const name = 'ricebox/distribution/' + path;
     mkdirSync(dirname(join(out, name)), {recursive: true});
     writeFileSync(join(out, name), readFileSync(join(repository, name)));
   }
-  writeFileSync(join(out, 'ricebox/sods/Cargo.toml'), readFileSync(join(repository, 'ricebox/sods/Cargo.toml')));
+  mkdirSync(join(out, 'ricebox/sods'), {recursive:true});
+  writeFileSync(join(out, 'ricebox/sods/package.json'), readFileSync(join(repository, 'ricebox/sods/package.json')));
   writeFileSync(join(out, 'package.json'), JSON.stringify({
     name: 'ricebox', version, private: true, type: 'module',
     description: 'The product-independent ricebox distribution loader',

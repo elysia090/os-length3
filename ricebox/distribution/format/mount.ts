@@ -1,11 +1,6 @@
-// A root from packs (ricebox/distribution/build/distribution.ts), put in a tree someone lends (MountTarget: a kernel's, sods' linux.ts
-// mountTarget, or any other): its directories and links at once, each file's bytes only when a program first reads
-// it. A kernel reads inside a system call, where nothing can wait, so the bytes are fetched synchronously:
-// `range(pack, at, len)` returns them from the pack of that name (in a Worker, a synchronous Range request, pack.ts
-// syncRange; in node, a read of the pack file), and they are used only once they are checked against the pack's
-// table (table.ts; `sha256`: in a Worker the translator's, in node its own). A file
-// is stored as zstd frames (`decode(bytes, size)` gives it back: in a Worker the translator's decoder, in node its
-// own) or as it is (`raw`), whichever is smaller.
+// Mount the directory/links of an authenticated index, then lazily ask its
+// physical owner for checked bytes. Range-based and whole-file readers share
+// one inode/hardlink implementation; neither chooses the guest execution mode.
 
 import {checkedRange, type Sha256} from './pack.ts';
 
@@ -39,6 +34,18 @@ export interface MountTarget<F, D> {
 
 /** Put the pack's tree under `at`; existing names stay. Hard links keep one identity and files stay lazy. */
 export function mountPack<F, D>(target: MountTarget<F, D>, index: Packed, {range, decode, sha256}: Reading, at = '/'): void {
+  const checked = checkedRange(index, range, sha256);
+  mountPackFiles(target, index, f => {
+    const stored = checked(f.pack, f.at, f.len);
+    return f.raw ? new Uint8Array(stored) : decode(stored, f.size);
+  }, at);
+}
+
+/** Mount an authenticated index using its owner's verified whole-file reader.
+ * This shares the same directory, symlink and hardlink handling as range-backed mounts.
+ * The file reader returns owned bytes; it is called only upon first access. */
+export function mountPackFiles<F,D>(target: MountTarget<F,D>, index: Packed,
+  read: (file: Packed['files'][number]) => Uint8Array, at = '/'): void {
   if (index.codec !== 'zstd') throw new Error(`root: packs in ${index.codec ?? 'an older form'} are not read here`);
   const base = at === '/' ? '' : at.replace(/\/$/, '');
   const dirs = new Map<string, D>();
@@ -59,7 +66,6 @@ export function mountPack<F, D>(target: MountTarget<F, D>, index: Packed, {range
     if (!target.hasAt(dir, name)) target.symlinkAt(dir, name, l.target);
   }
   const named = new Map<string, F>();
-  const read = checkedRange(index, range, sha256);
   const prefixes = index.packs.map(pack => pack.name.replace(/\.pack$/, ''));
   for (const f of index.files) {
     const path = base + f.path, at = path.lastIndexOf('/');
@@ -71,8 +77,9 @@ export function mountPack<F, D>(target: MountTarget<F, D>, index: Packed, {range
     const same = f.len ? named.get(where) : undefined;
     if (same !== undefined) { target.hardlinkAt(dir, name, same); continue; }
     const file = target.fileAt(dir, name, f.mode, f.size, () => {
-      const stored = read(f.pack, f.at, f.len);
-      return f.raw ? new Uint8Array(stored) : decode(stored, f.size);
+      const bytes = read(f);
+      if (!(bytes instanceof Uint8Array) || bytes.byteLength !== f.size) throw new Error('root: wrong expanded file size');
+      return bytes;
     }, `${prefix}_${f.at}_${f.len}`, 'owned');
     if (f.len) named.set(where, file);
   }

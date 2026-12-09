@@ -388,6 +388,26 @@ jobs:
           unshare --user --map-current-user --net --keep-caps sh -ec '
             ip link set lo up
             exec timeout --kill-after=2s 28s node --test ricebox/sods/test/browser-worker.test.mjs'
+      - name: Verify current source-release assets in Node and a real isolated Chrome Worker
+        # The normal producer reads only a checked upstream source archive, and
+        # the installed consumers run with loopback as their only interface.
+        run: |
+          . ./ricebox/distribution/pins/sources.env
+          archive="$RUNNER_TEMP/zstd-$ZSTD_VERSION.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 "$ZSTD_URL" -o "$archive"
+          printf '%s  %s\n' "$ZSTD_SHA256" "$archive" | sha256sum --check --strict
+          npm ci --ignore-scripts --no-fund --no-audit
+          # The existing Muk producer requires GCC's trivial-auto-var-init
+          # support. Pick an installed capable GCC, not an easier C recipe.
+          CC=""
+          for candidate in gcc-14 gcc-13 gcc-12 gcc; do
+            if command -v "$candidate" >/dev/null && "$candidate" -ftrivial-auto-var-init=zero -x c -c /dev/null -o "$RUNNER_TEMP/compiler-probe.o" >/dev/null 2>&1; then CC="$candidate"; break; fi
+          done
+          : "${CC:?GCC with the stock Muk build flags is required}"
+          export CC
+          "$CC" --version
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          sh ricebox/distribution/verification/test/file-commands/verify-source-release.sh "$archive"
       - name: Record current-source translator identity
         working-directory: target/sods
         run: |

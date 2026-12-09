@@ -43,8 +43,12 @@ export interface ExecSource {
   check(): void;
 }
 
+// The walk/admission takes only this filesystem view. The caller supplies the
+// lifetime fence: execScope for a scheduled process, a fixed root for a file command.
+type ExecPathOwner = Pick<ExecSourceOwner, 'cred' | 'root'> & {readonly fs: Pick<ExecSourceOwner['fs'], 'pwd' | 'root'>};
+
 /** Settle a possibly dirty source mapping before capturing its revision. */
-export function execSource(process: ExecSourceOwner, path: string, scope: () => void, fromRoot = false): ExecSource {
+export function execSource(process: ExecPathOwner, path: string, scope: () => void, fromRoot = false): ExecSource {
   let at: Found | number;
   try {
     at = fromRoot

@@ -3,7 +3,7 @@
 import {readdirSync, readFileSync} from 'node:fs';
 import {posix} from 'node:path';
 import {references} from './imports.ts';
-import {HOST_IMAGE_READER, RICEBOX_PLATFORM_ENTRY, SODS_SYSTEM_ENTRY, SODS_USER_ABI, SODS_USERSPACE_ENTRY, TSLINUX_ENTRY} from './units.ts';
+import {HOST_IMAGE_READER, RICEBOX_PLATFORM_ENTRY, SODS_SYSTEM_ENTRY, SODS_USER_ABI, SODS_USERSPACE_ENTRY, TSLINUX_FILES_ENTRY, TSLINUX_ENTRY} from './units.ts';
 
 export const ROOTS = ['ricebox/distribution/verification', 'ricebox/distribution/host/node', 'ricebox/distribution/build', 'ricebox/distribution/deployment', 'ricebox/distribution/integrations', 'ricebox/distribution/format', 'ricebox/distribution/runtime', 'ricebox/sods/runtime', 'ricebox/sods/system', 'ricebox/tslinux', 'ricebox/cowboy/host', 'ricebox/host'];
 const indexedDb = 'why/api/indexeddb.ts';
@@ -25,7 +25,7 @@ const hostImports: Record<string, readonly string[]> = {
   'ricebox/distribution/build/npm.ts': ['node:fs','node:path','node:url','node:util'],
   'ricebox/distribution/build/published-worker.ts': ['node:fs','node:os','node:path','esbuild'],
   'ricebox/distribution/build/publish-tree.ts': ['node:fs','node:path','node:url'],
-  'ricebox/distribution/build/distribution.ts': ['node:crypto','node:fs','node:path','node:url','node:zlib'],
+  'ricebox/distribution/build/distribution.ts': ['node:child_process','node:crypto','node:fs','node:path','node:url','node:zlib'],
   'ricebox/distribution/build/compression-pool.ts': ['node:worker_threads'],
   'ricebox/distribution/build/compress.worker.ts': ['node:worker_threads','node:zlib'],
   'ricebox/distribution/build/framed-aot.ts': ['node:crypto','node:fs','node:path','node:zlib'],
@@ -52,6 +52,7 @@ export function allowed(from: string, specifier: string): boolean {
     return ['image','index','launch','user-stop'].some(name => target === 'ricebox/sods/src/' + name + '.mjs');
   const owner = ROOTS.find(root => inside(from, root));
   if (!owner || target === 'ricebox/tslinux/run.ts' || target.includes('/test/') || /\.(test|spec)\./.test(target)) return false;
+  if (target === TSLINUX_FILES_ENTRY) return from === 'ricebox/distribution/runtime/packed-file.ts';
   if (target === HOST_IMAGE_READER) return owner === 'ricebox/tslinux' || from === 'ricebox/distribution/runtime/deployed-code.ts';
   if (target === RICEBOX_PLATFORM_ENTRY) return usesPlatform.has(owner) || owner === 'ricebox/host';
   if (inside(target, owner)) return true;

@@ -43,6 +43,9 @@ test('runtime cannot reach products, build tools, tests or private sods internal
   assert.equal(allowed('why/api/indexeddb.ts', 'node:fs'), false);
   assert.equal(allowed('ricebox/cowboy/host/outside.ts', '../../tslinux/index.ts'), true);
   assert.equal(allowed('ricebox/distribution/runtime/root.ts', '../../sods/runtime/translate.ts'), true);
+  assert.equal(allowed('ricebox/distribution/runtime/packed-file.ts','../../tslinux/files.ts'),true);
+  assert.equal(allowed('ricebox/distribution/runtime/packed-file.ts','../../tslinux/kernel/exec/source.ts'),false);
+  assert.equal(allowed('ricebox/distribution/runtime/root.ts','../../tslinux/files.ts'),false);
 });
 
 test('computed imports cannot bypass the allowlist; Node facilities stay in the host adapter', () => {

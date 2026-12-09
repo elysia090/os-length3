@@ -30,6 +30,7 @@ export const SODS_USER_ABI = ['dynamic-load', 'kept', 'mapped', 'share', 'transl
   .map(name => `ricebox/sods/runtime/translation/${name}.ts`);
 export const RICEBOX_PLATFORM_ENTRY = 'ricebox/host/platform.ts';
 export const HOST_IMAGE_READER = 'ricebox/host/read-once.ts';
+export const TSLINUX_FILES_ENTRY = 'ricebox/tslinux/files.ts';
 export const TSLINUX_ENTRY = 'ricebox/tslinux/index.ts';
 export const SODS_USERSPACE_ENTRY = 'ricebox/sods/userspace.mjs';
 export const SODS_SYSTEM_ENTRY = 'ricebox/sods/system/index.mjs';
@@ -47,7 +48,7 @@ export const UNITS: Unit[] = [
     holds: ['ricebox/sods'], takes: ['toolchain'],
     entries: [...['translate', 'targets'].map(name => `ricebox/sods/runtime/${name}.ts`), ...SODS_USER_ABI, SODS_USERSPACE_ENTRY, SODS_SYSTEM_ENTRY]},
   {name: 'tslinux', says: 'Kernel-less Linux services for Sods-translated userspace, selected explicitly by the caller',
-    holds: ['ricebox/tslinux'], takes: ['platform', 'sods'], entries: [TSLINUX_ENTRY]},
+    holds: ['ricebox/tslinux'], takes: ['platform', 'sods'], entries: [TSLINUX_ENTRY,TSLINUX_FILES_ENTRY]},
   {name: 'baremetal', says: 'Starts a freestanding x86-64 platform through UEFI without a host kernel',
     holds: ['ricebox/baremetal'], takes: []},
   {name: 'wasmcpu', says: 'Checks and schedules WebAssembly regions for hardware execution',

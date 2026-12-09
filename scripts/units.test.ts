@@ -155,7 +155,11 @@ test('ownership sees side-effect imports, Worker entry points and unresolved mod
 test('kernel-less Linux owns its execution, and Sods cannot import it back', () => {
   const unit = UNITS.find(u => u.name === 'tslinux')!;
   const sods = 'ricebox/sods/runtime/translate.ts', adapter = 'ricebox/distribution/runtime/guest-worker.ts';
-  assert.deepEqual(unit.entries, [TSLINUX_ENTRY]);
+  assert.deepEqual(unit.entries, [TSLINUX_ENTRY,'ricebox/tslinux/files.ts']);
+  const original='ricebox/distribution/runtime/packed-file.ts';
+  assert.deepEqual(entryViolations([[original,"import '../../tslinux/files.ts';"]]),[]);
+  assert.deepEqual(entryViolations([[original,"import '../../tslinux/kernel/exec/source.ts';"]]),
+    [[original,'ricebox/tslinux/kernel/exec/source.ts']]);
   assert.deepEqual(unit.takes, ['platform', 'sods']);
   const formerOwner = new URL('../ricebox/sods/runtime/', import.meta.url);
   assert.ok(!existsSync(new URL('linux.ts', formerOwner)));
