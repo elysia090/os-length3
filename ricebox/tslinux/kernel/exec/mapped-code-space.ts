@@ -18,7 +18,18 @@ export interface ExecutableMapping {
   readonly private: boolean;
 }
 
+// Reopening the same admitted inode can reuse physical code; a new source
+// token or a permission revision still requires a new, independently checked
+// binding. Neither VFS, file nor authorized bytes escape in this opaque hint.
+const hints=new WeakMap<Vfs,WeakMap<File,Map<string,object>>>();
+function sharedTextHint(vfs:Vfs,file:File,role:string):object {
+  let files=hints.get(vfs);if(!files)hints.set(vfs,files=new WeakMap());
+  let roles=files.get(file);if(!roles)files.set(file,roles=new Map());
+  let hint=roles.get(role);if(!hint)roles.set(role,hint=Object.freeze(Object.create(null)) as object);
+  return hint;
+}
 export interface BoundText {
+  readonly reuseHint?:object;
   readonly text: MappedText;
   readonly prepared?: PreparedMappedPiece;
   /** A bounded, owned instruction window from this generation's source file.
@@ -171,7 +182,7 @@ export class MappedCodeSpace {
     }
     const prepared=this.#prepared?.(file,extent);
     const bound: BoundText = Object.freeze({
-      text: extent, prepared,
+      text: extent, prepared, ...(prepared?{}:{reuseHint:sharedTextHint(this.#vfs,file,role)}),
       window: (epoch: object, pc: bigint, max: number): Uint8Array<ArrayBuffer> => {
         if (prepared) throw new Error('cannot demand-translate an artifact-bound executable mapping');
         checkSource();

@@ -29,10 +29,19 @@ package: $(WASM_TARGET)
 package-check: package
 	SODS_PACKAGE_DIR="$$(cd "$(BUILD)" && pwd -P)" $(NODE) --test package/install.test.mjs
 
+.PHONY: check-mapped-compiler-abi
+check-mapped-compiler-abi: package
+	@test -n "$(PREVIOUS_SODS_WASM)" || { echo "Set PREVIOUS_SODS_WASM to the pinned prior compiler (see EXECUTABLE-LIFETIME.md)" >&2; exit 1; }
+	SODS_PREVIOUS_COMPILER="$$(realpath "$(PREVIOUS_SODS_WASM)")" SODS_PACKAGE_DIR="$$(cd "$(BUILD)" && pwd -P)" $(NODE) --test package/install.test.mjs
+
 # Requires the unmodified executable from the pinned Ricebox root and an
 # installed Chromium. Fails on missing inputs; never substitutes a fixture.
 check-files-package: $(WASM_TARGET)
 	SODS_WASM="$$(cd "$(BUILD)" && pwd -P)/sods.wasm" $(NODE) ../tslinux/test/packaged-files.mjs "$(BUSYBOX_ELF)"
+
+.PHONY: check-executable-lifetime
+check-executable-lifetime: $(WASM_TARGET)
+	SODS_WASM="$<" timeout --kill-after=2s 120s $(NODE) ../tslinux/test/executable-lifetime.mjs "$(JQ_ELF)" "$(MUSL_CC)" "$(MUSL_LIBC)"
 
 .PHONY: check-process-abi
 check-process-abi: $(WASM_TARGET)

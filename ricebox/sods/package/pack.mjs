@@ -3,6 +3,7 @@ import {execFileSync} from 'node:child_process';
 import {copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {requireMappedCompiler} from '../src/compiler-abi.mjs';
 
 const [binary, output] = process.argv.slice(2);
 if (!binary || !output || process.argv.length !== 4)
@@ -10,8 +11,9 @@ if (!binary || !output || process.argv.length !== 4)
 const root = fileURLToPath(new URL('../', import.meta.url));
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const compiler = new WebAssembly.Module(readFileSync(binary));
-const provides = new Set(WebAssembly.Module.exports(compiler).map(e => e.name));
-if (WebAssembly.Module.imports(compiler).length || !['sourceHeader','translate','mappedCore','mappedBlock','mappedStrings','mappedFp64','mappedFpFlags'].every(n=>provides.has(n)))
+requireMappedCompiler(compiler);
+const functions = new Set(WebAssembly.Module.exports(compiler).filter(e => e.kind === 'function').map(e => e.name));
+if (!['sourceHeader','translate','translateUserspace'].every(n=>functions.has(n)))
   throw new Error('expected the freestanding Sods translator built with this checkout');
 const out = resolve(output);
 mkdirSync(out, {recursive:true});

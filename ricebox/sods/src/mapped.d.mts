@@ -2,6 +2,11 @@ import type {UserMemory} from '../userspace.mjs';
 /** One identity denotes immutable RX bytes at the same guest addresses.
  * Replace it when those bytes or their mapping change; unrelated mappings may advance the space generation. */
 export interface TextGrant {
+  /** Optional realm-local reuse hint, not a source capability or an executable
+   * identity. A different binding is revalidated against the compiler input. */
+  readonly reuseHint?:object;
+  /** Return a nonempty contiguous prefix starting at pc, of at most max
+   * bytes. A short successful read does not by itself certify end of text. */
   window(generation: object, pc: bigint, max: number): Uint8Array;
 }
 export interface MappedSpace {
@@ -33,4 +38,6 @@ export type MappedStop = MappedSyscall | {readonly kind:'exit'; readonly status:
   {readonly kind:'need-code'; readonly pc:bigint; discard():void; resume(): Promise<MappedStop>} |
   {readonly kind:'timeslice'; readonly pc:bigint; context():MappedContext; enter(state:MappedContext):MappedStop; discard():void; resume(): MappedStop};
 export type MappedCpu = (space:MappedSpace, initial:{entry:bigint; stack:bigint; budget?:number}) => MappedStop;
-export function openMapped(translator: Uint8Array | WebAssembly.Module, options?: {readTsc?: () => bigint}): Promise<MappedCpu>;
+export interface MappedCacheStats {readonly compilations:number;readonly reflections:number;readonly instances:number;readonly links:number;readonly generations:number;readonly retained:number;readonly retired:number;readonly reuses:number;readonly rechecks:number;readonly conflicts:number;readonly evictions:number;readonly entries:number;readonly bytes:number;readonly proofBytes:number;readonly peakBytes:number;readonly limit:number}
+export type MappedEngine = MappedCpu & {readonly cacheStats:()=>MappedCacheStats};
+export function openMapped(translator: Uint8Array | WebAssembly.Module, options?: {readTsc?: () => bigint; cacheBytes?:number}): Promise<MappedEngine>;

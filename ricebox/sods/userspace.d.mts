@@ -18,4 +18,4 @@ interface Exit { readonly kind: 'exit'; readonly status: number }
 export type UserStop = Exit | {readonly kind: 'need-code'; readonly pc: bigint; resume(): Promise<UserStop>} | Syscall;
 export function startUserspace(image: UserImage, options?: ProcessInput): Promise<UserStop>;
 
-export {openMapped, type MappedCpu, type MappedContext, type MappedSpace, type MappedStop, type MappedSyscall} from "./src/mapped.mjs";
+export {openMapped, type MappedCpu, type MappedEngine, type MappedCacheStats, type MappedContext, type MappedSpace, type MappedStop, type MappedSyscall} from "./src/mapped.mjs";

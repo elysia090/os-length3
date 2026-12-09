@@ -16,3 +16,5 @@ Two additional ordinary GNU-linked programs, one fixed ET_EXEC and one static PI
 A second fixed executable moves only the empty pure-BSS file offset beyond EOF; Linux and the two guests still agree. Conversely, a valid binary linked at 384 MiB runs natively but is explicitly refused with ENOMEM by the bounded process profile rather than being silently relocated.
 
 The fixed witness has no guest dynamic linker. Shared libraries, signal delivery and prepared image reuse are separate contracts.
+
+Cross-process module reuse and real same-PC mapping replacement are checked in the separate [executable lifetime gate](EXECUTABLE-LIFETIME.md).

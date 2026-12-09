@@ -47,11 +47,14 @@ export interface DynamicExecOwner extends ExecSourceOwner {
   readonly kernel: ExecSourceOwner['kernel'] & {readonly vfs: Vfs};
 }
 
-function place(spec: ElfLoadSpec, source: ExecSource, grant: ExecutableSource, after: number, fixed = false): PlacedObject {
+function place(spec: ElfLoadSpec, source: ExecSource, grant: ExecutableSource, after: number, fixed = false, chosenBias?:number): PlacedObject {
   const first = spec.loads[0], last = spec.loads.at(-1);
   if (!first || !last) throw new Error('Dynamic load spec has no segments');
   const alignment = Math.max(PAGE, ...spec.loads.map(x => x.align));
-  const low = down(first.vaddr, PAGE), bias = fixed ? 0 : up(Math.max(0, after - low), alignment);
+  const low = down(first.vaddr, PAGE);
+  if(chosenBias!==undefined&&(!Number.isSafeInteger(chosenBias)||chosenBias<0||chosenBias>=END||chosenBias%alignment||(fixed&&chosenBias!==0)))
+    throw new FsError(E.INVAL);
+  const bias = chosenBias ?? (fixed ? 0 : up(Math.max(0, after - low), alignment));
   const start = bias + low, end = bias + up(last.vaddr + last.memSize, PAGE);
   // Leave room for the same stack and guard layout the static transaction
   // uses in a wasm32 address space. A spec is not a reservation.
@@ -92,13 +95,13 @@ function readObject(process: DynamicExecOwner, where: string, role: 'main' | 'in
   return {spec, resolved, grant, check};
 }
 
-export function planStaticMappedExec(process: DynamicExecOwner, path: string, grant: ExecutableSource) {
+export function planStaticMappedExec(process: DynamicExecOwner, path: string, grant: ExecutableSource, loadBias?:number) {
   if (!process.noNewPrivs) throw new FsError(E.PERM);
   const scope = execScope(process);
   const input = readObject(process, path, 'main', grant, scope, describeStaticMain, elfObjects.notProgram);
   // Only the static profile owns the decision to install fixed ET_EXEC addresses.
   const fixed = input.spec.fixedAddress === true;
-  const main = place(input.spec, input.resolved, input.grant, fixed ? FIXED_FLOOR : FIRST, fixed);
+  const main = place(input.spec, input.resolved, input.grant, fixed || loadBias!==undefined ? FIXED_FLOOR : FIRST, fixed, loadBias);
   input.check();
   const firstPc = main.bias + main.spec.entry;
   return {main, firstPc, check: input.check,

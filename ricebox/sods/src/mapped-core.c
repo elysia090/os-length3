@@ -22,16 +22,16 @@ enum { DISPATCH, PROBE, SERVICE, RSP = 0, PC, POP, FUEL };
 enum { BUCKETS = 65536, INDEX_PAGES = BUCKETS * 8 / 65536 };
 static void load32(Writer *w, unsigned off) { byte(w,0x28); uleb(w,2); uleb(w,off); }
 
-/* A zero key is the terminal empty bucket. The owner refuses new block
+/* A zero slot is the terminal empty bucket (PC zero is not a sentinel). The owner refuses new block
    installations at 1/2 load, so even a chain of collisions terminates. */
 static void probe_body(Writer *w) {
-    uint32_t b=begin(w); uleb(w,1); uleb(w,2); byte(w,W_I32); /* key, byte offset, found */
+    uint32_t b=begin(w); uleb(w,1); uleb(w,1); byte(w,W_I32); /* key parameter, byte-offset local */
     op_index(w,LOCAL_GET,0); op_index(w,LOCAL_GET,0); i32(w,16); byte(w,0x76); byte(w,0x73);
     i32(w,0x9e3779b1); byte(w,0x6c); i32(w,BUCKETS-1); byte(w,0x71);
     i32(w,3); byte(w,0x74); op_index(w,LOCAL_SET,1);
     byte(w,0x03); byte(w,0x40);
-    op_index(w,LOCAL_GET,1); load32(w,0); op_index(w,0x22,2); byte(w,0x45);
-    op_index(w,LOCAL_GET,2); op_index(w,LOCAL_GET,0); byte(w,0x46); byte(w,0x72);
+    op_index(w,LOCAL_GET,1); load32(w,4); byte(w,0x45);
+    op_index(w,LOCAL_GET,1); load32(w,0); op_index(w,LOCAL_GET,0); byte(w,0x46); byte(w,0x72);
     begin_if(w); op_index(w,LOCAL_GET,1); byte(w,RETURN); byte(w,END);
     op_index(w,LOCAL_GET,1); i32(w,8); byte(w,0x6a); i32(w,8*BUCKETS-1); byte(w,0x71);
     op_index(w,LOCAL_SET,1); op_index(w,0x0c,0); byte(w,END);

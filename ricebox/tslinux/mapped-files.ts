@@ -44,7 +44,11 @@ export interface MappedFileInput extends ProcessInput {
     readonly preparedCode?: never;
   };
 }
-export interface StaticMappedFileInput extends ProcessInput { readonly source: ExecutableSource }
+export interface StaticMappedFileInput extends ProcessInput {
+  readonly source:ExecutableSource;
+  /** Optional ELF-aligned static PIE load bias. A fixed ET_EXEC cannot be relocated. */
+  readonly loadBias?:number;
+}
 class FileProcess implements FileOwner {
   readonly kernel;
   readonly ns; readonly fs; readonly fds; readonly tid; readonly pgid; readonly sid;
@@ -110,8 +114,8 @@ export async function waitMappedFiles(cpu: MappedCpu, input: MappedFileInput): P
   return runInitial(cpu, input, (owner, path) => planDynamicExec(owner, path, sources));
 }
 export async function waitStaticMappedFiles(cpu: MappedCpu, input: StaticMappedFileInput): Promise<number> {
-  const source = input.source;
-  return runInitial(cpu, input, (owner, path) => planStaticMappedExec(owner, path, source));
+  const {source,loadBias}=input;
+  return runInitial(cpu, input, (owner, path) => planStaticMappedExec(owner, path, source, loadBias));
 }
 async function runInitial(cpu: MappedCpu, input: ProcessInput,
     prepare: (owner: FileProcess, path: string) => ReturnType<typeof planDynamicExec> | ReturnType<typeof planStaticMappedExec>): Promise<number> {

@@ -282,10 +282,17 @@ API("extend") uint32_t compile_entry(uint64_t entry) {
    output arena; only after recording all instructions may emission overwrite it. */
 enum { MAPPED_INSNS = 256, MAPPED_INPUT = MAPPED_INSNS * 15 };
 API("mappedCapacity") uint32_t mapped_capacity(void) { return MAPPED_INPUT; }
+// A successful block cut at a terminal or the instruction-count cap depends
+// only on this source prefix. An illegal/incomplete decode or extent boundary
+// depends on the exact supplied window, including its length. A proof contains
+// no address authority, and is read synchronously with that one emitted block.
+static uint32_t mapped_proof;
+API("mappedProof") uint32_t mapped_source_proof(void) { return mapped_proof; }
 API("mappedBlock") uint32_t mapped_block(uint64_t pc, uint32_t length) {
     if (!length || length > MAPPED_INPUT || pc >= UINT64_C(1) << 32 ||
         length > (UINT64_C(1) << 32) - pc) return 0;
     unsigned n = 0, off = 0, mask = 0; int wide = 0;
+    mapped_proof = 0;
     while (off < length && n < MAPPED_INSNS) {
         Node *b = &nodes[n];
         b->pc = pc + off;
@@ -297,6 +304,9 @@ API("mappedBlock") uint32_t mapped_block(uint64_t pc, uint32_t length) {
         off += x->nbytes;
         if (terminal(x->op) || x->op == SYSCALL) break;
     }
+    const Insn *last = &nodes[n-1].insn;
+    int bounded = last->op != ILLEGAL && (terminal(last->op) || last->op == SYSCALL || n == MAPPED_INSNS);
+    mapped_proof = bounded ? off : (UINT32_C(0x80000000) | length);
     return wasm_fragment(binary, MAX_OUTPUT, 0, nodes, order, n, pc + off, mask, wide);
 }
 API("mappedCore") uint32_t mapped_core_module(void) { return wasm_mapped_core(binary, MAX_OUTPUT); }

@@ -2,11 +2,12 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {execFileSync, spawnSync} from 'node:child_process';
-import {existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {createHash, randomBytes} from 'node:crypto';
 import {createRequire} from 'node:module';
+import {fileURLToPath} from 'node:url';
 
 const hash=b=>createHash('sha256').update(b).digest('hex');
 test('offline installed Sods executes the same original ELF in Node and a real Node Worker',()=>{
@@ -15,7 +16,20 @@ test('offline installed Sods executes the same original ELF in Node and a real N
   const tarball=join(build,name+'-'+version+'.tgz');
   const work=mkdtempSync(join(tmpdir(),'sods-install-'));
   try {
+    // Optional reproducible cross-version gate uses the actual prior SDK34
+    // compiler, not a constructed or malformed module missing all exports.
+    const previous=process.env.SODS_PREVIOUS_COMPILER;
+    if(previous) {
+      const raw=readFileSync(previous),module=new WebAssembly.Module(raw);
+      assert.equal(hash(raw),'bd94f6757442e1a1dc8850f47879508910e55cbbeb0151ada1335d8f87288e99');
+      assert(WebAssembly.Module.exports(module).some(e=>e.name==='mappedBlock'&&e.kind==='function'));
+      const out=join(work,'wrong-package');
+      const failed=spawnSync(process.execPath,[fileURLToPath(new URL('./pack.mjs',import.meta.url)),previous,out],{encoding:'utf8'});
+      assert.ifError(failed.error);assert.equal(failed.status,1);assert.match(failed.stderr,/Incompatible Sods mapped compiler: missing function export "mappedProof"/);
+      assert.equal(existsSync(join(out,name+'-'+version+'.tgz')),false);
+    }
     const fresh=join(work,'consumer');mkdirSync(fresh);
+    copyFileSync(new URL('./installed-mapped.mjs',import.meta.url),join(fresh,'installed-mapped.mjs'));
     writeFileSync(join(fresh,'package.json'),'{"private":true,"type":"module"}\n');
     execFileSync('npm',['install','--offline','--ignore-scripts','--no-audit','--no-fund',tarball],
       {cwd:fresh,env:{...process.env,npm_config_cache:join(work,'empty-cache')},timeout:15000});
@@ -54,7 +68,11 @@ test('offline installed Sods executes the same original ELF in Node and a real N
       "const image=compile(readFileSync(file)), streams=[[],[]];",
       "const status=await run(image,(fd,bytes)=>{streams[fd-1].push(Buffer.from(bytes));return bytes.length;},{argv:['guest']});",
       "const own={status,stdout:Buffer.concat(streams[0]).toString('hex'),stderr:Buffer.concat(streams[1]).toString('hex'),units:image.work.units};",
-      "const {openUserspace,startUserspace,openMapped}=await import('sods/userspace'); if(typeof await openMapped(readFileSync(new URL(import.meta.resolve('sods/compiler.wasm'))))!=='function') throw Error('installed mapped engine');",
+      "const {installedMapped}=await import('./installed-mapped.mjs');",
+      "own.mapped=await installedMapped(readFileSync(new URL(import.meta.resolve('sods/compiler.wasm'))),readFileSync(file));",
+      "const {openUserspace,startUserspace,openMapped}=await import('sods/userspace');",
+      "if(process.env.SODS_PREVIOUS_COMPILER){const {default:assert}=await import('node:assert/strict'),raw=readFileSync(process.env.SODS_PREVIOUS_COMPILER);",
+      " for(const input of [raw,new WebAssembly.Module(raw)])await assert.rejects(openMapped(input),/Incompatible Sods mapped compiler: missing function export \"mappedProof\"/);}",
       "const user=(await openUserspace(readFileSync(new URL(import.meta.resolve('sods/compiler.wasm')))))(readFileSync(file));",
       "const external=[[],[]]; let stop=await startUserspace(user,{argv:['guest']});",
       "while(stop.kind!=='exit'){if(stop.kind==='need-code'){stop=await stop.resume();continue;}",
@@ -70,6 +88,7 @@ test('offline installed Sods executes the same original ELF in Node and a real N
       {cwd:fresh,encoding:'utf8',timeout:8000});
     const want={status:native.status,stdout:native.stdout.toString('hex'),stderr:native.stderr.toString('hex'),units:1,
       external:{status:native.status,stdout:native.stdout.toString('hex'),stderr:native.stderr.toString('hex')}};
+    want.mapped=want.external;
     assert.deepEqual(JSON.parse(result),[want,want]);
   } finally {rmSync(work,{recursive:true,force:true});}
 });
