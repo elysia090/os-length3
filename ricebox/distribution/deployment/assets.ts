@@ -2,7 +2,7 @@
 // No bundler, composition or execution dependency; the caller owns the returned bytes.
 import {closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync} from 'node:fs';
 import {join} from 'node:path';
-import {decodeManifest, releaseObjects} from '../../sods/system/release.mjs';
+import {maxSystemObjectBytes, parseSystemRelease, systemObjects} from '../format/system-release.ts';
 import {packedSystemWorker, packedSystemWorkerPin, systemManifestPath} from '../format/system-prompt-route.ts';
 import {visitDistributionAssets} from './local.ts';
 import {sha256} from '../host/node/hash.ts';
@@ -89,12 +89,12 @@ const packaged = (name: string, upper: number) => sized(new URL('../../' + name,
 export function visitSystemRelease(root: string, releaseSha256: string, store: Store) {
   const manifest = sized(join(root, 'release.json'), 1 << 20);
   if (sha256(manifest) !== releaseSha256) throw new Error('System release does not match its trusted pin');
-  const m = decodeManifest(manifest);
+  const m = parseSystemRelease(manifest);
   store(systemManifestPath, manifest);
-  for (const name of releaseObjects) {
+  for (const name of systemObjects) {
     const descriptor = m.objects[name];
     if (!descriptor) continue;
-    const bytes = sized(join(root, descriptor.file), 1 << 28, descriptor.bytes);
+    const bytes = sized(join(root, descriptor.file), maxSystemObjectBytes, descriptor.bytes);
     if (sha256(bytes) !== descriptor.sha256) throw new Error('System asset identity mismatch: ' + descriptor.file);
     for (let i = 0; i < descriptor.chunks.length; ++i) {
       const at = i * descriptor.chunkBytes;

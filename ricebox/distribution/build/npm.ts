@@ -34,10 +34,6 @@ async function buildPackage(out: string, bundled: boolean) {
   packageBrowserManifest(out, entry, display);
   packagePublishedWorker(out, await buildPublishedWorker(repository, out));
   await packagePromptSystemWorker(repository, out);
-  const system = join(out, 'ricebox/sods/system');
-  mkdirSync(system, {recursive: true});
-  for (const leaf of ['release.mjs', 'release.d.mts'])
-    writeFileSync(join(system, leaf), readFileSync(join(repository, 'ricebox/sods/system', leaf)));
   // Shell and data inputs are not TypeScript graph edges.
   for (const path of ['RELEASE', 'build/assemble.sh', 'etc/os-release', 'pins/sources.env', 'starter/index.html', 'starter/shell.css']) {
     const name = 'ricebox/distribution/' + path;

@@ -31,7 +31,6 @@ export const SODS_USER_ABI = ['dynamic-load', 'kept', 'mapped', 'share', 'transl
 export const RICEBOX_PLATFORM_ENTRY = 'ricebox/host/platform.ts';
 export const TSLINUX_ENTRY = 'ricebox/tslinux/index.ts';
 export const SODS_SYSTEM_ENTRY = 'ricebox/sods/system/index.mjs';
-export const SODS_RELEASE_ENTRY = 'ricebox/sods/system/release.mjs';
 
 export const UNITS: Unit[] = [
   {name: 'toolchain', says: 'Freestanding C headers and a static x86-64 Linux build command',
@@ -44,7 +43,7 @@ export const UNITS: Unit[] = [
     holds: ['ricebox/muk'], takes: ['toolchain'], entries: []},
   {name: 'sods', says: 'Translates guest instructions and owns the execution and host machine boundaries',
     holds: ['ricebox/sods'], takes: ['toolchain'],
-    entries: [...['translate', 'targets'].map(name => `ricebox/sods/runtime/${name}.ts`), ...SODS_USER_ABI, SODS_SYSTEM_ENTRY, SODS_RELEASE_ENTRY]},
+    entries: [...['translate', 'targets'].map(name => `ricebox/sods/runtime/${name}.ts`), ...SODS_USER_ABI, SODS_SYSTEM_ENTRY]},
   {name: 'tslinux', says: 'Kernel-less Linux services for Sods-translated userspace, selected explicitly by the caller',
     holds: ['ricebox/tslinux'], takes: ['platform', 'sods'], entries: [TSLINUX_ENTRY]},
   {name: 'baremetal', says: 'Starts a freestanding x86-64 platform through UEFI without a host kernel',

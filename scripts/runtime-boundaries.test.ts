@@ -156,12 +156,13 @@ test('compiled-userspace ABI runs in one direction and does not admit new host r
 test('the system overlay has one portable Sods loader and a distinct transport-free format edge', () => {
   const runtime = 'ricebox/distribution/runtime/prompt-system-session.ts';
   const deploy = 'ricebox/distribution/deployment/assets.ts';
-  const launch = '../../sods/system/index.mjs', release = '../../sods/system/release.mjs';
+  const launch = '../../sods/system/index.mjs', release = '../format/system-release.ts';
   const machine = 'ricebox/sods/system/execution/machine-runtime.mjs';
   assert.equal(allowed(runtime, launch), true);
-  assert.equal(allowed(runtime, release), false);
+  assert.equal(allowed(runtime, '../../sods/system/release.mjs'), false);
   assert.equal(allowed(runtime, '../../sods/system/artifact.mjs'), false);
   assert.equal(allowed(deploy, release), true);
+  assert.equal(allowed('ricebox/distribution/format/system-release.ts', '../../sods/system/index.mjs'), false);
   assert.equal(allowed(deploy, launch), false);
   assert.equal(allowed('ricebox/tslinux/index.ts', '../sods/system/index.mjs'), false);
   assert.equal(allowed(machine, 'node:fs'), false);
