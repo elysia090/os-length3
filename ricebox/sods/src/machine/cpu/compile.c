@@ -45,6 +45,7 @@ enum helper {
     PORT_UD,
     PORT_GP,
     PORT_NEAR,
+    PORT_RETURN,
     PORT_PRIV,
     PORT_TASK,
     PORT_INVLPG,
@@ -93,6 +94,7 @@ static const struct fn fn[PORT_N_HELPERS] = {[PORT_RG] = {"readGpr", "i", "l"},
                                              [PORT_HALT] = {"haltCpu", "", "i"},
                                              [PORT_UD] = {"raiseUD", "", "i"},
                                              [PORT_GP] = {"raiseGP", "", "i"},
+                                             [PORT_RETURN] = {"nearOrFarReturn", "ii", "i"},
                                              [PORT_NEAR] = {"nearJump", "l", "i"},
                                              [PORT_PRIV] = {"needSupervisor", "", "i"},
                                              [PORT_TASK] = {"loadTask", "l", "i"},
@@ -471,6 +473,33 @@ static int instruction(struct build *b, struct cursor *c, uint64_t at) {
             put_local(b, 0, size, 2);
         }
         terminal = 1;
+    } else if (op == 0x85) {
+        const unsigned m = take(c, 1), r = ((m >> 3) & 7) | ((f.rex & 4) << 1);
+        const struct operand x = rm(c, f, m);
+        if (x.mem)
+            pc(b, at);
+        // TEST neither stores nor changes a register. Faulting the one
+        // full-width source read must leave all flags as they were.
+        i32(w, width);
+        src(b, x, c->off, width);
+        get(b, r);
+        byte(w, I64_AND);
+        call(b, PORT_FL);
+        terminal = legacy_enabled && x.mem;
+    } else if (op == 0x8d) {
+        unsigned m = take(c, 1), dest = ((m >> 3) & 7) | ((f.rex & 4) << 1);
+        struct operand x = rm(c, f, m);
+        if (!x.mem) {
+            pc(b, at);
+            call(b, PORT_UD);
+            byte(w, 0x1a);
+            return 1;
+        }
+        // LEA computes the effective offset, never a segment access or a load.
+        i32(w, dest);
+        i32(w, width);
+        ea(b, x, c->off);
+        call(b, PORT_WG);
     } else if (op == 0x89 || op == 0x8b || op == 0x8e || op == 0x8c) {
         unsigned m = take(c, 1), reg = ((m >> 3) & 7) | ((f.rex & 4) << 1);
         struct operand x = rm(c, f, m);
@@ -628,6 +657,41 @@ static int instruction(struct build *b, struct cursor *c, uint64_t at) {
         check(w);
         put_local(b, (op & 7) | ((f.rex & 1) << 3), 8 * n, 2);
         terminal = 1;
+    } else if (op == 0xe8) {
+        if (mode64 && f.op16)
+            return unsupported_insn(b, at);
+        int64_t displacement = f.op16 ? (int16_t)take(c, 2) : (int32_t)take(c, 4);
+        uint64_t dest = mode64   ? c->off + displacement
+                        : f.op16 ? (uint16_t)(c->off + displacement)
+                                 : (uint32_t)(c->off + displacement);
+        if (!near_proved(dest))
+            return unsupported_insn(b, at); // nonflat limits/noncanonical target not admitted for CALL
+        pc(b, at);
+        i32(w, mode64 ? 8 : f.op16 ? 2 : 4);
+        i64(w, c->off);
+        call(b, PORT_PUSH);
+        check(w);
+        pc(b, dest);
+        return 1;
+    } else if (op == 0x68 || op == 0x6a) {
+        uint64_t v = op == 0x6a ? (uint64_t)(int64_t)(int8_t)take(c, 1)
+                     : f.op16   ? take(c, 2)
+                                : (uint64_t)(int64_t)(int32_t)take(c, 4);
+        pc(b, at);
+        i32(w, f.op16 ? 2 : mode64 ? 8 : 4);
+        i64(w, v);
+        call(b, PORT_PUSH);
+        check(w);
+        terminal = 1;
+    } else if (op == 0xc3 || op == 0xcb) {
+        if ((op == 0xcb && mode64) || (f.op16 && (mode64 || op == 0xcb)))
+            return unsupported_insn(b, at);
+        pc(b, at);
+        i32(w, f.op16 ? 2 : mode64 ? 8 : 4);
+        i32(w, op == 0xcb);
+        call(b, PORT_RETURN);
+        byte(w, 0x1a);
+        return 1;
     } else if (op == 0xea) {
         if (mode64 || f.op16)
             return unsupported_insn(b, at);
@@ -649,8 +713,7 @@ static int instruction(struct build *b, struct cursor *c, uint64_t at) {
         call(b, PORT_NEAR);
         byte(w, 0x1a);
         return 1;
-    } else if ((legacy_enabled || uart_enabled) &&
-               (op == 0xe4 || op == 0xe6 || op == 0xec || op == 0xee)) {
+    } else if ((legacy_enabled || uart_enabled) && (op == 0xe4 || op == 0xe6 || op == 0xec || op == 0xee)) {
         pc(b, at);
         i32(w, !!(op & 2));
         if (op & 8) {

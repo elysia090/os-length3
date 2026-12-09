@@ -2,7 +2,20 @@
 #define SODS_MACHINE_CORE_H
 #include "../memory.h"
 
-enum { CORE_RUN, CORE_HALT, CORE_FAULT, CORE_UNSUPPORTED, CORE_BUS, CORE_WINDOW, CORE_CLOCK_LIMIT, CORE_TX, CORE_RETIRED, CORE_DEVICE_LIMIT, CORE_PAGE };
+enum {
+    CORE_RUN,
+    CORE_HALT,
+    CORE_FAULT,
+    CORE_UNSUPPORTED,
+    CORE_BUS,
+    CORE_WINDOW,
+    CORE_CLOCK_LIMIT,
+    CORE_TX,
+    CORE_RETIRED,
+    CORE_DEVICE_LIMIT,
+    CORE_PAGE,
+    CORE_ENTRY
+};
 enum { BLOCK_STI = 1, BLOCK_SS = 2 };
 enum { ES, CS, SS, DS, FS, GS };
 enum { CR0_PE = 1, CR0_WP = 1 << 16, CR4_PAE = 32, EFER_LME = 256, EFER_LMA = 1024, EFER_NXE = 2048 };
@@ -20,7 +33,7 @@ struct core {
     uint64_t gpr[16], rip, flags, cr0, cr2, cr3, cr4, efer, kernel_gs, star, lstar, cstar, fmask;
     struct segment seg[6], tr;
     struct descriptor_table gdt, idt;
-    unsigned status, vector, error, booted;
+    unsigned status, vector, error, booted, kernel_entry;
     uint8_t shadow, next_shadow, request_window, partial_rep;
     uint64_t context;
 };
@@ -46,6 +59,7 @@ static inline unsigned cpl(void) {
 }
 int fail(unsigned vec, unsigned err);
 int irq_enter(unsigned vector);
+int far_jump(unsigned selector, uint64_t offset);
 int unsupported(void);
 int machine_bus_stop(void);
 int flags_supported(uint64_t);

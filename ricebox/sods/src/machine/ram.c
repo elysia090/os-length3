@@ -139,4 +139,5 @@ MACHINE_PORT("installPage") int install_page(uint64_t id, uint32_t frame) {
     return 1;
 }
 int machine_physical_ready(void) { return ram != 0; }
+uint32_t machine_ram_size(void) { return bytes; }
 #endif

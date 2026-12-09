@@ -14,7 +14,7 @@ function privateBytes(input){
 // A named board is closed: a misspelled option or requested disk must not
 // silently boot a different computer. Anonymous component selection is unchanged.
 const ramPc=Object.freeze({name:'ram-uart-pc-v1',legacyClock:true,serial:true});
-const boardInputs=new Set(['profile','frames','physicalBits','ram','entry','bootArgument','pageSource']);
+const boardInputs=new Set(['profile','frames','physicalBits','ram','entry','bootArgument','pageSource','linux']);
 const pageInputs=new Set(['first','count']);
 function closedRecord(record,keys,label){
   if(!record||typeof record!=='object')throw new TypeError(label+' requires an own option record');
@@ -26,6 +26,33 @@ function closedRecord(record,keys,label){
   for(const k of keys)
     if(!Object.hasOwn(record,k)&&k in record)throw new TypeError(label+' requires own option '+k);
 }
+// Byte transport only. The Wasm loader validates the Linux header, plans
+// physical ownership, installs the GDT/zero page and enters protected mode.
+const kernelFields=new Set(['image','initrd','commandLine']), headerAt=0x1f1, headerEnd=0x282;
+function linuxInputs(input){
+  closedRecord(input,kernelFields,'Linux kernel input');
+  const {image,initrd,commandLine}=input;
+  const sources=[privateBytes(image),initrd===undefined?new Uint8Array():privateBytes(initrd),
+    commandLine===undefined?new Uint8Array():privateBytes(commandLine)];
+  if(sources[0].byteLength<headerEnd||sources.some(v=>v.byteLength>0xffffffff))
+    throw new RangeError('kernel inputs must contain the setup header and fit the 32-bit transfer ABI');
+  return sources;
+}
+function startLinux(e,input){
+  const header=e.linuxHeader();
+  if(!header)throw new Error('Linux header staging unavailable');
+  new Uint8Array(e.memory.buffer,header,headerEnd-headerAt).set(input[0].subarray(headerAt,headerEnd));
+  const plan=e.linuxPlan(...input.map(x=>x.byteLength));
+  if(!plan)throw new RangeError('unsupported Linux boot header or physical layout');
+  const spans=new DataView(e.memory.buffer,plan,3*12);
+  for(const i of [2,0,1]){
+    const row=i*12,from=spans.getUint32(row,true),to=spans.getUint32(row+4,true),size=spans.getUint32(row+8,true);
+    if(size)new Uint8Array(e.memory.buffer,to,size).set(input[i].subarray(from,from+size));
+    if(i===2&&!e.linuxCommandReady())throw new RangeError('embedded NUL in Linux command line');
+  }
+  if(!e.linuxStart())throw new RangeError('invalid Linux command line or entry state');
+}
+
 const owners=Object.freeze([null,'pic','pit','com1']); // ioOwner, the actual Wasm port decoder
 function selectBoard(options){
   const name=options.profile;
@@ -45,15 +72,19 @@ export async function openMachine(compiler){
   if(WebAssembly.Module.imports(core).length)throw new TypeError('unexpected machine imports');
   return function machine(options){
     const board=selectBoard(options);
+    const linux=Object.hasOwn(options,'linux');
+    if(linux&&(!board||['ram','entry','bootArgument','pageSource'].some(k=>Object.hasOwn(options,k))))
+      throw new TypeError('Linux entry owns boot RAM and requires the named board');
     const {frames,physicalBits,entry,bootArgument=0,pageSource=null}=options;
     const {legacyClock=false,serial=false}=board??options;
     if(board&&pageSource!==null)closedRecord(pageSource,pageInputs,'physical page source');
-    if(!Number.isInteger(frames)||frames<1||frames>262144||!Number.isInteger(physicalBits)||physicalBits<36||physicalBits>52
-       ||typeof entry!=='bigint'||entry<0n||entry>0xffffffffn||!Number.isInteger(bootArgument)||bootArgument<0||bootArgument>0xffffffff)
+    if(!Number.isInteger(frames)||frames<1||frames>262144||!Number.isInteger(physicalBits)||physicalBits<36||physicalBits>52||
+       (!linux&&(typeof entry!=='bigint'||entry<0n||entry>0xffffffffn||!Number.isInteger(bootArgument)||bootArgument<0||bootArgument>0xffffffff)))
       throw new RangeError('bounded machine geometry and protected entry');
     if(typeof legacyClock!=='boolean'||typeof serial!=='boolean')throw new TypeError('boolean clock/serial selection');
-    const bytes=privateBytes(options.ram);
-    if(bytes.length>frames*4096)throw new RangeError('physical seed exceeds the declared machine');
+    const inputs=linux?linuxInputs(options.linux):null;
+    const bytes=linux?null:privateBytes(options.ram);
+    if(bytes&&bytes.length>frames*4096)throw new RangeError('physical seed exceeds the declared machine');
     let first=0,count=0;
     if(pageSource!==null){
       ({first,count}=pageSource);
@@ -64,12 +95,13 @@ export async function openMachine(compiler){
     const e=new WebAssembly.Instance(core).exports;
     if(board&&typeof e.ioOwner!=='function')throw new TypeError('compiler does not provide the requested board');
     if(!e.initPhysical(frames,physicalBits))throw new RangeError('physical geometry');
-    const p=e.seedRange(0n,bytes.length);if(!p)throw new RangeError('physical seed range');
-    new Uint8Array(e.memory.buffer,p,bytes.length).set(bytes); // one synchronous owned copy; no input reread
+    if(bytes){const p=e.seedRange(0n,bytes.length);if(!p)throw new RangeError('physical seed range');
+      new Uint8Array(e.memory.buffer,p,bytes.length).set(bytes);}
     if(legacyClock&&!e.enableLegacyClock())throw new Error('legacy clock not initialized');
     if(count&&!e.enablePageSource(first,count))throw new RangeError('physical page source');
     if(serial&&!e.enableUart())throw new Error('serial not initialized');
-    if(!e.boot32(entry,bootArgument))throw new RangeError('protected entry');
+    if(linux)startLinux(e,inputs);
+    else if(!e.boot32(entry,bootArgument))throw new RangeError('protected entry');
     const table=e.__indirect_function_table,base=table.grow(e.unitCapacity());
     if(!e.bindUnitTable(base))throw new Error('machine Wasm table not bound');
     let busy=false;
@@ -85,11 +117,16 @@ export async function openMachine(compiler){
           e.requestWindow(untilInterruptible);
           let n=0,publicationRaces=0;
           while(n<maxUnits&&!e.cpuStatus()){
-            n+=e.dispatchUnits(maxUnits-n);
-            if(n===maxUnits||e.cpuStatus())break;
+            const used=e.dispatchUnits(maxUnits-n);n+=used;
+            if(e.cpuStatus()){
+              if(linux&&e.deliverLinuxFault()){if(!used)++n;continue;}
+              break;
+            }
+            if(n===maxUnits)break;
             const size=e.compileUnit();
             if(!size){
               if(!e.cpuStatus())throw new Error('compiler produced neither a unit nor a machine stop');
+              if(linux&&e.deliverLinuxFault()){++n;continue;}
               break;
             }
             // Compilation snapshots its BufferSource. All x86 lookup, retirement
@@ -100,7 +137,7 @@ export async function openMachine(compiler){
             if(id){table.set(base+id-1,unit.exports.execute);publicationRaces=0;}
             else if(++publicationRaces>1)throw new Error('code changed during consecutive single-owner publications');
           }
-          const stop=e.cpuStatus(),status=['budget','halt','fault','unsupported','bus','interrupt-window','clock-limit','device','retired','device-limit','device'][stop];
+          const stop=e.cpuStatus(),status=['budget','halt','fault','unsupported','bus','interrupt-window','clock-limit','device','retired','device-limit','device','exception-entry'][stop];
           const ticket=status==='device'?device.request():null;
           const result={status,units:n,ip:BigInt.asUintN(64,e.readRip()),vector:e.cpuVector(),error:e.cpuError()};
           if(ticket)result.request=ticket;

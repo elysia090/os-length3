@@ -219,6 +219,25 @@ MACHINE_PORT("nearJump") int near_jump(uint64_t target) {
     cpu.rip = long_code() ? target : (uint32_t)target;
     return 0;
 }
+// Same-ring near RET and 32-bit far RET: snapshot the stack and commit
+// RSP only after the return address/selector checks succeeded.
+MACHINE_PORT("nearOrFarReturn") int near_or_far_return(unsigned n, unsigned far) {
+    uint64_t sp = cpu.gpr[4], target = load_mem(SS, sp, n);
+    if (cpu.status)
+        return 1;
+    if (far) {
+        uint16_t selector = (uint16_t)load_mem(SS, (uint32_t)(sp + n), n);
+        if (cpu.status)
+            return 1;
+        if ((selector & 3) != cpl())
+            return unsupported();
+        if (far_jump(selector, target))
+            return 1;
+    } else if (near_jump(target))
+        return 1;
+    cpu.gpr[4] = (n == 8) ? sp + n : (uint32_t)(sp + (1u + far) * n);
+    return 0;
+}
 MACHINE_PORT("popFlags") int pop_flags(unsigned n) {
     uint64_t v = load_mem(SS, cpu.gpr[4], n);
     if (cpu.status)

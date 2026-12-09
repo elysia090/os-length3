@@ -16,15 +16,19 @@ const result = await cpu.run({maxUnits: 4096});
 RAM. Unseeded bytes are zero unless explicitly supplied through the optional
 [physical-page / COM1 port](../devices/README.md). Multiple machines share compiled compiler code
 only, never registers, RAM, TLBs, generated functions or stop state. No real
-mode, BIOS or hidden kernel setup: boot starts with flat cached 32-bit CS/SS/DS,
+mode, BIOS or hidden kernel setup. This raw entry starts with flat cached 32-bit CS/SS/DS,
 empty descriptor tables, paging off, flags=2 and ESI=`bootArgument` (default 0).
+A separate [Linux bzImage entry](../boot/README.md) validates and places the actual
+protected kernel/boot_params into RAM and sets the documented initial segments.
 
 ## Execution and boundaries
 
 * [compile.c](compile.c) decodes up to 32 x86 instructions into an actual Wasm
   function. Arithmetic uses Wasm integer operations; short/near Jcc emit only
   their selected fixed predicate. Register moves, integer ALU, MOVZX, GPR and
-  flags stack operations, direct/register/memory jumps, CLI/STI/HLT and the
+  flags stack operations, LEA, TEST r/m16/32/64 with a register, immediate pushes,
+  direct near CALL for a statically admissible target, same-ring near RET and
+  protected 32-bit same-ring far RET, direct/register/memory jumps, CLI/STI/HLT and the
   privileged instructions below form the current subset. Reaching another legal
   encoding stops as `unsupported`: it is not silently executed, or reported as
   proof that the processor would raise an invalid-opcode exception.
@@ -52,9 +56,10 @@ empty descriptor tables, paging off, flags=2 and ESI=`bootArgument` (default 0).
 * `run` returns `halt`, `budget`, `fault`, `bus` or `unsupported` (also `interrupt-window` on request or
   `clock-limit` at the enabled clock’s exhausted horizon), plus the
   current instruction address and fault vector/error. A budget counts unit
-  invocations, not retired x86 instructions. Faults stop **before** synthesizing
+  invocations, not retired x86 instructions. In the raw-RAM entrance faults stop **before** synthesizing
   an IDT frame. A hardware witness may enter a guest-owned handler to report its
-  frame; that does not imply this component delivered the exception.
+  frame; that does not imply raw-RAM mode delivered the exception. For the
+  separate opt-in protected Linux handoff, see [guest-owned fault delivery](../boot/README.md).
 
 ## When a translation stays live
 

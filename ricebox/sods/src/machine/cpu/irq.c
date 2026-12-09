@@ -28,9 +28,16 @@ static int target_code(uint16_t sel, struct segment *s, unsigned external, int e
         return fail(13, index | external);
     if (!(a & 128))
         return fail(11, index | external);
-    if (long_code() ? ((a & 0x6000) != 0x2000) : ((a & 0x6000) != 0x4000))
-        return unsupported();
-    if (level != cpl() && (!long_code() || (level != 0 && level != 3)))
+    const int ia32e = !!(cpu.efer & EFER_LMA);
+    const unsigned mode = a & 0x6000;
+    if (ia32e && entering) {
+        // Even when interrupted CS.L=0, an IA-32e gate must target 64-bit code.
+        if (mode != 0x2000)
+            return fail(13, index | external);
+    } else if (mode != 0x4000 && !(long_code() && !entering && mode == 0x2000)) {
+        return unsupported(); // 16-bit code and unsupported return modes
+    }
+    if (level != cpl() && (!ia32e || (level != 0 && level != 3)))
         return unsupported();
     s->selector = (sel & ~3u) | level;
     return 0;
@@ -53,10 +60,14 @@ static int return_stack(uint16_t sel, unsigned level, struct segment *s) {
     return access_desc(sel, s);
 }
 static int enter_push(uint64_t *sp, unsigned n, uint64_t value, unsigned new_level) {
-    uint64_t pos = long_code() ? *sp - n : (uint32_t)(*sp - n), va;
-    if (long_code() && (!machine_canonical(pos) || !machine_canonical(pos + n - 1)))
-        return fail(12, 0);
-    if (linear_address(SS, pos, n, 1, &va))
+    const uint64_t pos = n == 8 ? *sp - n : (uint32_t)(*sp - n);
+    uint64_t va = pos;
+    if (n == 8) {
+        // A 64-bit gate pushes on a flat 64-bit stack, not through the
+        // interrupted compatibility-mode SS base or its 32-bit limit.
+        if (!machine_canonical(pos) || !machine_canonical(pos + n - 1))
+            return fail(12, 0);
+    } else if (linear_address(SS, pos, n, 1, &va))
         return 1;
     if (new_level < cpl()) {
         /* The outer context still owns all CPU registers until the assembled
@@ -77,10 +88,10 @@ static int frame_word(uint64_t sp, unsigned n, uint64_t *value) {
 }
 // An interrupt acknowledges its PIC vector once. An external backing-page
 // wait is not an x86 exception: retain the resolved target and exactly the
-// uncommitted suffix of its (at most five word) entry frame.
+// uncommitted suffix of its (at most six word) entry frame.
 static struct {
     struct segment cs;
-    uint64_t sp, dst, word[5];
+    uint64_t sp, dst, word[6];
     unsigned width, level, type, count, next;
 } entry_frame;
 static int finish_frame(void) {
@@ -103,11 +114,14 @@ static int finish_frame(void) {
     entry_frame.count = 0;
     return 0;
 }
-int irq_enter(unsigned vector) {
+static int enter_gate(unsigned vector, int irq, int has_error, unsigned error) {
     if (entry_frame.count)
         return finish_frame();
-    const unsigned wide = long_code(), n = wide ? 8 : 4, index = vector * (wide ? 16 : 8),
-                   iderr = vector * 8 + 3;
+    // Both a hardware IRQ and an exception being delivered are external
+    // causes for selector errors during delivery (not software INT n).
+    const unsigned external = 1;
+    const unsigned wide = !!(cpu.efer & EFER_LMA), n = wide ? 8 : 4, index = vector * (wide ? 16 : 8),
+                   iderr = vector * 8 + 2 + external;
     if (index + (wide ? 15u : 7u) > cpu.idt.limit)
         return fail(13, iderr);
     const uint64_t gate = system_read(cpu.idt.base + index, 8);
@@ -132,7 +146,7 @@ int irq_enter(unsigned vector) {
         return unsupported();
     struct segment cs;
     const uint16_t selector = (uint16_t)(gate >> 16);
-    if (target_code(selector, &cs, 1, 1))
+    if (target_code(selector, &cs, external, 1))
         return 1;
     if (wide ? !machine_canonical(dst) : dst > cs.limit)
         return fail(13, 0);
@@ -142,7 +156,7 @@ int irq_enter(unsigned vector) {
     if (wide && (stack_index || level < cpl())) {
         const unsigned field = stack_index ? 36 + 8 * (stack_index - 1) : 4 + 8 * level;
         if (!(cpu.tr.attr & 128) || field + 7 > cpu.tr.limit)
-            return fail(10, (cpu.tr.selector & ~3u) | 1);
+            return fail(10, (cpu.tr.selector & ~3u) | external);
         sp = system_read(cpu.tr.base + field, 8);
         if (cpu.status)
             return 1;
@@ -166,12 +180,33 @@ int irq_enter(unsigned vector) {
         entry_frame.word[i++] = cpu.seg[SS].selector;
         entry_frame.word[i++] = old;
     }
-    // Intel SDM vol.3B: an IRQ following a nonfinal REP saves RF, not in the ISR.
-    entry_frame.word[i++] = cpu.flags | (cpu.partial_rep ? UINT64_C(0x10000) : 0);
+    // The saved flags carry RF for these faults and for an IRQ inside REP.
+    entry_frame.word[i++] = cpu.flags | ((!irq || cpu.partial_rep) ? UINT64_C(0x10000) : 0);
     entry_frame.word[i++] = cpu.seg[CS].selector;
     entry_frame.word[i++] = cpu.rip;
+    if (has_error)
+        entry_frame.word[i++] = error;
     entry_frame.count = i;
     return finish_frame();
+}
+int irq_enter(unsigned vector) { return enter_gate(vector, 1, 0, 0); }
+// Only precise architectural faults enter guest IDT gates. Unsupported
+// instructions, unowned buses, host waits and invalid delivery paths do not
+// become made-up guest exceptions. No handler address is provided by JS.
+MACHINE_PORT("deliverLinuxFault") int deliver_linux_fault(void) {
+    if (!cpu.kernel_entry || cpu.status != CORE_FAULT)
+        return 0;
+    unsigned v = cpu.vector, e = cpu.error;
+    if (v != 6 && v != 10 && v != 11 && v != 12 && v != 13 && v != 14)
+        return 0;
+    cpu.status = CORE_RUN;
+    if (enter_gate(v, 0, v != 6, e)) {
+        if (cpu.status == CORE_FAULT)
+            cpu.status = CORE_ENTRY;
+        return 0;
+    }
+    cpu.vector = cpu.error = 0;
+    return 1;
 }
 MACHINE_PORT("interruptReturn") int interrupt_return(unsigned n) {
     if (!legacy_enabled || n != (long_code() ? 8u : 4u))
@@ -186,7 +221,7 @@ MACHINE_PORT("interruptReturn") int interrupt_return(unsigned n) {
     struct segment d, sd;
     if (target_code((uint16_t)cs, &d, 0, 0))
         return 1;
-    if (long_code() ? !machine_canonical(ip) : ip > d.limit)
+    if ((d.attr & 0x2000) ? !machine_canonical(ip) : ip > d.limit)
         return fail(13, 0);
     if (long_code()) {
         if (frame_word(sp + 3 * n, n, &oldsp) || frame_word(sp + 4 * n, n, &ss))
