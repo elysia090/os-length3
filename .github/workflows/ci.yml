@@ -369,6 +369,8 @@ jobs:
           echo "WASM_CC=$RUNNER_TEMP/$SDK/bin/clang" >> "$GITHUB_ENV"
       - name: Build and check against native Linux
         run: |
+          uname -srmo
+          ld --version
           unshare --user --map-root-user --pid --fork -- sh -c 'test "$$" -eq 1'
           unshare --user --map-user=65534 --map-group=65534 -- sh -c 'test "$(id -u):$(id -g)" = 65534:65534'
           make -C ricebox/sods check

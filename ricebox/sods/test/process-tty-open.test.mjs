@@ -36,14 +36,20 @@ test('the guest path can span two readable mappings but not an unreadable suffix
     '.section .a,"a"\n.zero 4087\npath:.asciz "/dev/tty"\n.section .b,"a"\n.byte 0xaa'),layout(0));
   assert.equal(detached(terminated).status,37);assert.equal(await run(translate(terminated.elf),noio),37);
 });
-test('a full 64-slot table returns EMFILE even for a null path; reopening a slot restores name checking',async()=>{
+test('Sods checks the full fd table before the pathname; Linux comparison preserves slots under either error order',async t=>{
   const f=assemble(guest('mov $3,%r12d\nfill: mov $1,%edi; mov %r12d,%esi; mov $33,%eax; syscall; cmp %r12d,%eax; jne bad; inc %r12d; cmp $64,%r12d; jne fill\n'+
     'mov $63,%edi; mov $2,%esi; mov $1,%edx; mov $72,%eax; syscall; '+want(0)+
-    call()+'; '+want(-24)+call('xor %edi,%edi')+'; '+want(-24)+
+    call()+'; '+want(-24)+call('xor %edi,%edi')+
+    '; mov $37,%r15d; cmp $-24,%rax; je slots_start; cmp $-14,%rax; jne bad; mov $38,%r15d\nslots_start: '+
     'xor %r12d,%r12d\nslots: mov %r12d,%edi; mov $1,%esi; mov $72,%eax; syscall; xor %ebx,%ebx; cmp $63,%r12d; jne checkflag; mov $1,%ebx\ncheckflag: cmp %ebx,%eax; jne bad; inc %r12d; cmp $64,%r12d; jne slots; '+
     'mov $26,%edi; mov $3,%eax; syscall; '+want(0)+call('xor %edi,%edi')+'; '+want(-14)+call()+'; '+want(-6)+
-    'mov $1,%edi; xor %esi,%esi; xor %edx,%edx; mov $72,%eax; syscall; '+want(26)+end+'\n'+bad,data));
-  assert.equal(detached(f).status,37);assert.equal(await run(translate(f.elf),noio),37);
+    'mov $1,%edi; xor %esi,%esi; xor %edx,%edx; mov $72,%eax; syscall; '+want(26)+'mov %r15d,%edi; '+halt+'\n'+bad,data));
+  // Only the collision differs: Linux 6.8 Azure copies the path first (38);
+  // Linux 7.2 checks the fd table first (37). Both check every subsequent slot.
+  const n=detached(f);assert.ok([37,38].includes(n.status),'native collision or fd state: '+n.status);
+  assert.equal(n.stdout.length,0);assert.equal(n.stderr.length,0);
+  t.diagnostic('native full table + null pathname: '+(n.status===37?'EMFILE':'EFAULT'));
+  assert.equal(await run(translate(f.elf),noio),37); // Sods always promises EMFILE.
 });
 test('an unprovided name and O_PATH do not become a synthetic ENXIO or an ordinary descriptor',async()=>{
   for(const [ptr,flags,res] of [['lea other(%rip),%rdi','0',-2],[undefined,'0x200000',3]]){

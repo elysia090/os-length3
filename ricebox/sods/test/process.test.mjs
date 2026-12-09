@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { run } from "../src/index.mjs";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { startWitness, assemble, compare, guest, halt, principal, translate } from "./native-oracle.mjs";
 
 test("a pure BSS PT_LOAD owns memory but no bytes at its nominal file offset", async () => {
@@ -19,7 +19,14 @@ test("a pure BSS PT_LOAD owns memory but no bytes at its nominal file offset", a
     assert.equal(f.elf.readUInt32LE(ph), 1);
     assert.equal(f.elf.readBigUInt64LE(ph + 32), 0n);
     assert.equal(f.elf.readBigUInt64LE(ph + 40), 8n);
-    assert.ok(f.elf.readBigUInt64LE(ph + 8) > BigInt(f.elf.length));
+    // GNU ld may place a no-file-bytes segment inside or past EOF. Give both
+    // engines the same legal, deliberately beyond-EOF offset on every binutils.
+    const length = BigInt(f.elf.length), align = f.elf.readBigUInt64LE(ph + 48);
+    assert.ok(align > 1n && (align & (align - 1n)) === 0n);
+    const page = (length / align + 1n) * align;
+    f.elf.writeBigUInt64LE(page + f.elf.readBigUInt64LE(ph + 16) % align, ph + 8);
+    writeFileSync(f.file, f.elf);
+    assert.ok(f.elf.readBigUInt64LE(ph + 8) > length);
     assert.equal((await compare(f)).status, 37);
     // With even one file-backed byte that beyond-EOF offset really is bad.
     const broken = Buffer.from(f.elf);

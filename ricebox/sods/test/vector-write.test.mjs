@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {assemble,guest,halt,translate} from "./native-oracle.mjs";
-import {pipes} from "./native-pipes.mjs";
+import {native,pipes} from "./native-pipes.mjs";
 import {run} from "../src/index.mjs";
 
 const good='mov $37,%edi; '+halt, bad='bad: mov $99,%edi; '+halt;
@@ -55,7 +55,7 @@ const seam=`PHDRS { code PT_LOAD FLAGS(5); left PT_LOAD FLAGS(6); right PT_LOAD 
 SECTIONS { . = 0x400000; .text : { *(.text) } :code
  . = 0x410000; .left : { *(.left) } :left . = 0x411000; .right : { *(.right) } :right
  . = 0x412000; .guard : { *(.guard) } :guard }`;
-test("input record and data may cross adjacent readable mappings, but neither crosses an unreadable guard",async()=>{
+test("input record and data may cross adjacent readable mappings, but neither crosses an unreadable guard",async t=>{
   const parts=`.section .left,"aw"
     payload:.ascii "pq"; vectors:.quad span,12,span,4; huge:.quad 0x411000,0x4000000000000000,0,0
     .fill 4070-(.-payload),1,0x53; str:.ascii "1234567890"
@@ -70,12 +70,23 @@ test("input record and data may cross adjacent readable mappings, but neither cr
     check(vector(1,at('spans+8'),1),-14),
     check(vector(1,at('neg'),2),-22),
     check(vector(1,at('neg+8'),2),-14),
-    check(vector(1,at('huge'),2),-14), // unshortened length fails a multi-record import
     check(vector(1,at('huge'),1),4096), // one-record import caps before the range check
   ].join('; ');
   const f=assemble(guest(body+'; '+good+'; '+bad,parts),seam);
   const {out,calls}=await pipes(f);assert.deepEqual(calls.map(([,b])=>b.length),[16,4096]);
   assert.equal(out[0].subarray(0,16).toString(),'abcdefgh\x34\x12\x00\x00abcd');
+
+  // Multi-iovec range checking differs: Linux 6.8 Azure writes the first page;
+  // Linux 7.2 rejects the original range. Keep each result coupled to its full
+  // byte stream. Sods specifically rejects it before calling the transport.
+  const multi=assemble(guest(vector(1,at('huge'),2)+
+    '; cmp $-14,%rax; je refused; cmp $4096,%rax; jne bad; mov $38,%edi; '+halt+
+    '; refused: '+good+'; '+bad,parts),seam);
+  const n=native(multi);assert.ok([37,38].includes(n.status),'native multi-iovec result: '+n.status);
+  assert.equal(n.stderr.length,0);
+  assert.deepEqual(n.stdout,n.status===37?Buffer.alloc(0):out[0].subarray(16));
+  t.diagnostic('native oversized multi-iovec: '+(n.status===37?'EFAULT, no bytes':'4096 bytes'));
+  assert.equal(await run(translate(multi.elf),()=>assert.fail('unexpected multi-iovec transfer')),37);
 
   // The record's base word is in one mapping and its count in the next.
   // The record describes the last two bytes of left plus two bytes of right.
