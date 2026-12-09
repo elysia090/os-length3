@@ -117,8 +117,8 @@ enum Operation {
     ALU_DEC,
     ALU_NEG,
     ALU_NOT,
-    IMUL_IMM, IMUL_REG, UDIV,
-    SHIFT_LEFT, SHIFT_RIGHT, SHIFT_SIGNED_RIGHT,
+    IMUL_IMM, IMUL_REG, UDIV, UMUL, SMUL,
+    SHIFT_LEFT, SHIFT_RIGHT, SHIFT_SIGNED_RIGHT, DOUBLE_LEFT, DOUBLE_RIGHT, SCAN_LOW, SCAN_HIGH,
     JMP,
     JMP_REG,
     JMP_MEM,
@@ -135,7 +135,7 @@ enum Operation {
     MOVS, STOS,
     REP_STOS, REP_MOVS,
     NOP,
-    XMM_FROM_SCALAR, XMM_TO_SCALAR, XMM_COPY, XMM_LOW, XMM_LANE, XMM_XOR
+    XMM_FROM_SCALAR, XMM_TO_SCALAR, XMM_COPY, XMM_LOW, XMM_LANE, XMM_XOR, XMM_OR, XMM_SHUFFLE, XMM_DWORD_SHIFT, XMM_UNPACK
 };
 
 typedef struct {
@@ -168,11 +168,17 @@ static inline int alu_rmw(unsigned op) {
     }
 }
 static inline int xmm_op(unsigned op) {
-    return op >= XMM_FROM_SCALAR && op <= XMM_XOR;
+    return op >= XMM_FROM_SCALAR && op <= XMM_UNPACK;
+}
+/* The only XMM operation with a scalar destination is MOVD/Q out of XMM.
+   Its memory form still preserves every GPR. Both sparse XMM allocation and
+   direct-target proofs consume this same register-file classification. */
+static inline unsigned xmm_gpr_destination(const Insn *x) {
+    return x->op == XMM_TO_SCALAR ? x->dst : MEM_OPERAND;
 }
 static inline unsigned xmm_registers(const Insn *x) {
     unsigned mask = 0;
-    if (x->op != XMM_TO_SCALAR && x->dst != MEM_OPERAND) mask |= 1u << x->dst;
+    if (x->dst != MEM_OPERAND && xmm_gpr_destination(x) == MEM_OPERAND) mask |= 1u << x->dst;
     if (x->op != XMM_FROM_SCALAR && x->src != MEM_OPERAND) mask |= 1u << x->src;
     return mask;
 }

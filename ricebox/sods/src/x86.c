@@ -149,6 +149,22 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
                 x.bits = 8;
                 x.dst = byte_operand(rm_operand(&c, &x, rex, m), rex);
                 x.mem.predicate = second & 15;
+            } else if (second == 0xbc || second == 0xbd) {
+                unsigned m = take(&c, 1);
+                x.op = second == 0xbc ? SCAN_LOW : SCAN_HIGH;
+                x.bits = rex & 8 ? 64 : size16 ? 16 : 32;
+                x.dst = ((m >> 3) & 7) | ((rex & 4) << 1);
+                x.src = rm_operand(&c, &x, rex, m);
+            } else if (second == 0xa4 || second == 0xac) {
+                unsigned m = take(&c, 1);
+                if ((m >> 6) == 3) {
+                    x.bits = rex & 8 ? 64 : size16 ? 16 : 32;
+                    x.src = ((m >> 3) & 7) | ((rex & 4) << 1);
+                    x.dst = (m & 7) | ((rex & 1) << 3);
+                    x.mem.imm = take(&c, 1) & (x.bits == 64 ? 63 : 31);
+                    /* 16-bit counts 17..31 have undefined results. */
+                    if (x.mem.imm <= x.bits) x.op = second == 0xa4 ? DOUBLE_LEFT : DOUBLE_RIGHT;
+                }
             } else if (second == 0xa3 || second == 0xba) {
                 unsigned m = take(&c, 1), reg = (m >> 3) & 7;
                 /* Memory BT uses a signed bit-string displacement, not
@@ -174,6 +190,18 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
                     x.bits = second == 0xb0 ? 8 : rex & 8 ? 64 : size16 ? 16 : 32;
                     x.dst = rm_operand(&c, &x, rex, m);
                     x.src = x.bits == 8 ? byte_operand(source, rex) : source;
+                }
+            } else if (!repeat && ((size16 && (second==0x70 || second==0x72 || second==0xeb)) ||
+                                   (!size16 && second==0xc6))) {
+                unsigned m=take(&c,1), reg=(m>>3)&7;
+                if ((m>>6)==3) {
+                    x.dst=reg|((rex&4)<<1); x.src=(m&7)|((rex&1)<<3);
+                    if(second==0x70 || second==0xc6) {
+                        x.op=XMM_SHUFFLE; x.lane=second==0xc6; x.mem.imm=take(&c,1);
+                    } else if(second==0xeb) x.op=XMM_OR;
+                    else if(reg==2 || reg==6) {
+                        x.op=XMM_DWORD_SHIFT; x.dst=x.src; x.lane=reg==6; x.mem.imm=take(&c,1);
+                    }
                 }
             } else if (size16 && !repeat && (second == 0x6e || second == 0x7e)) {
                 /* Legacy MOVD/MOVQ, not the unprefixed MMX or VEX forms. */
@@ -202,6 +230,15 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
                     x.lane = (second & 4) != 0;
                     x.dst = store ? rm : reg;
                     x.src = store ? reg : rm;
+                }
+            } else if(size16 && !repeat && ((second>=0x60 && second<=0x62) ||
+                       (second>=0x68 && second<=0x6a) || second==0x6d)) {
+                unsigned m=take(&c,1);
+                if((m>>6)==3){
+                    x.op=XMM_UNPACK; x.bits=second==0x6d?64:8u<<(second&3);
+                    x.value=(second&8)!=0; /* half is independent of element width */
+                    x.dst=((m>>3)&7)|((rex&4)<<1);
+                    x.src=(m&7)|((rex&1)<<3);
                 }
             } else if (!repeat && (second == 0x57 || (size16 && (second == 0x6c || second == 0xef)))) {
                 /* XORPS, XORPD and PXOR have the same register bit semantics. */
@@ -335,8 +372,8 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
             }
             x.dst = op & 2 ? r : rm;
             x.src = op & 2 ? rm : r;
-        } else if ((op == 0xf6 || op == 0xf7) && ext == 6) {
-            x.op = UDIV;
+        } else if ((op == 0xf6 || op == 0xf7) && (ext >= 4 && ext <= 6)) {
+            x.op = ext == 4 ? UMUL : ext == 5 ? SMUL : UDIV;
             x.bits = alu_width(op == 0xf6,size16,rex);
             x.src = rm_operand(&c,&x,rex,m);
             if (x.bits == 8) x.src = byte_operand(x.src,rex);
@@ -389,8 +426,8 @@ Insn x86_decode(const uint8_t *p, uint32_t n, uint64_t pc) {
         (cs && (fs || x.op != NOP)) ||
         (repeat && x.op != REP_MOVS && x.op != REP_STOS && x.op != XMM_COPY && x.op != XMM_LOW) ||
         (size16 && x.op != NOP && x.op != MOVS && x.op != REP_MOVS && x.op != STOS && x.op != REP_STOS &&
-         !scalar_alu(x.op) && x.op != BT_REG && x.op != IMUL_IMM && x.op != IMUL_REG && x.op != UDIV &&
-         x.op != SHIFT_LEFT && x.op != SHIFT_RIGHT && x.op != SHIFT_SIGNED_RIGHT && !xmm_op(x.op) &&
+         !scalar_alu(x.op) && x.op != BT_REG && x.op != IMUL_IMM && x.op != IMUL_REG && x.op != UDIV && x.op != UMUL && x.op != SMUL &&
+         x.op != SHIFT_LEFT && x.op != SHIFT_RIGHT && x.op != SHIFT_SIGNED_RIGHT && x.op != DOUBLE_LEFT && x.op != DOUBLE_RIGHT && x.op != SCAN_LOW && x.op != SCAN_HIGH && !xmm_op(x.op) &&
          x.op != MOV_REG && x.op != MOV_IMM && x.op != XCHG_REG && x.op != CMPXCHG_MEM &&
          x.op != MOVSX8 && x.op != MOVSX16 && x.op != CMOV && x.op != SETCC &&
          x.op != LOAD && x.op != STORE && x.op != STORE_IMM))

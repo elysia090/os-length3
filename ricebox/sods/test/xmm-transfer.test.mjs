@@ -82,7 +82,7 @@ test("full 4/8/16-byte accesses at page end; a missing byte commits neither a ha
 });
 
 test("correctly distinguishes unimplemented scalar/shuffle/MMX and unpack memory forms",async()=>{
-  for(const op of ["movss %xmm3,%xmm4","pshufd $27,%xmm3,%xmm4","movq %mm2,%mm3",
+  for(const op of ["movss %xmm3,%xmm4","pshufd $27,bytes(%rip),%xmm4","movq %mm2,%mm3",
                    "punpcklqdq bytes(%rip),%xmm4"]) {
     const f=assemble(guest(`${op}; ${exit37}`,".data\n.p2align 4\nbytes: .zero 16"));
     assert.equal(native(f).status,37,op);

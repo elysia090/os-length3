@@ -69,9 +69,9 @@ test("even multiplication by zero reads its full operand; a failed read commits 
   }
 });
 
-test("explicit-destination IMUL does not imply implicit signed/unsigned wide product support",async()=>{
-  for(const form of ["mulq %r9","imulq %r9"]) {
-    const f=assemble(guest(`mov $3,%r9d; ${form}; ${exit37}`));
+test("signed multiplication does not imply signed division support",async()=>{
+  for(const form of ["idivw %r9w","idivl %r9d","idivq %r9"]) {
+    const f=assemble(guest(`xor %edx,%edx;mov $6,%eax;mov $3,%r9d; ${form}; ${exit37}`));
     const n=spawnSync(f.file,[],{timeout:1000}); assert.ifError(n.error); assert.equal(n.status,37);
     await assert.rejects(run(translate(f.elf).bytes,()=>assert.fail("no transport")),WebAssembly.RuntimeError);
   }

@@ -12,6 +12,8 @@ static void successor(Writer *w, const Node *v, uint32_t target, unsigned root_c
 
 void wasm_linear(Writer *w, const Elf *e, const Insn *x, uint64_t next,
                  unsigned repeat_to, unsigned service, unsigned xmm_mask) {
+    /* Use the decoder's family predicate, never a second list of XMM forms. */
+    if(xmm_op(x->op)){wasm_xmm(w,e,x,next,xmm_mask);return;}
     switch (x->op) {
     case PUSH_REG:
     case PUSH_IMM:
@@ -36,9 +38,6 @@ void wasm_linear(Writer *w, const Elf *e, const Insn *x, uint64_t next,
         wasm_string_memory(w, x, repeat_to);
         break;
     case NOP:
-        break;
-    case XMM_FROM_SCALAR: case XMM_TO_SCALAR: case XMM_COPY: case XMM_LOW: case XMM_LANE: case XMM_XOR:
-        wasm_xmm(w, e, x, next, xmm_mask);
         break;
     default:
         wasm_integer(w, e, x, next);

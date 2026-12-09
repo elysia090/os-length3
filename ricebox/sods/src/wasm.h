@@ -212,6 +212,9 @@ void wasm_condition(Writer *, unsigned cc);
 void wasm_wide_quotient(Writer *);
 void wasm_quotient_type(Writer *);
 void wasm_integer(Writer *, const Elf *, const Insn *, uint64_t next_pc);
+/* Consumes the explicit source. Locals 0/1 receive the product and
+   its width-limited upper half; the caller commits the correct architectural registers. */
+void wasm_full_product(Writer *,unsigned bits,int signed_product);
 int wasm_multiply(Writer *, const Elf *, const Insn *, uint64_t next_pc);
 void wasm_effective_address(Writer *, const Insn *, uint64_t next_pc);
 int wasm_operand_offset(Writer *, const Elf *, const Insn *, uint64_t next_pc,

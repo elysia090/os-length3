@@ -17,9 +17,13 @@ uint16_t register_target(const Node *nodes, unsigned site, uint64_t *address, ui
         const Node *n = &nodes[prev - 1];
         const Insn *x = &n->insn;
         ++*steps;
+        if (xmm_op(x->op)) {
+            if (xmm_gpr_destination(x) == reg) return 0;
+            prev = n->predecessor;
+            continue;
+        }
         switch (x->op) {
         case BT_REG: case ALU_CMP: case ALU_TEST: case STORE: case STORE_IMM: case NOP: case SET_DF:
-        case XMM_FROM_SCALAR: case XMM_COPY: case XMM_LOW: case XMM_LANE: case XMM_XOR:
             break; /* No general register is written. */
         case MOVS: case REP_MOVS:
             if (reg == 6 || reg == 7 || (x->op == REP_MOVS && reg == 1)) return 0;
@@ -69,13 +73,19 @@ uint16_t register_target(const Node *nodes, unsigned site, uint64_t *address, ui
                 return prev;
             }
             break;
+        case DOUBLE_LEFT: case DOUBLE_RIGHT:
+            if (x->dst == reg) {
+                if (x->mem.imm) return 0;
+                low32 |= x->bits == 32;
+            }
+            break;
         case SHIFT_LEFT: case SHIFT_RIGHT: case SHIFT_SIGNED_RIGHT:
             if (register_number(x->dst) == reg) {
                 if (x->src != IMM_OPERAND || x->mem.imm) return 0; /* A runtime count may change these bits. */
                 low32 |= x->bits == 32;   /* Even a zero count writes the dword destination. */
             }
             break;
-        case UDIV:
+        case UMUL: case SMUL: case UDIV:
             if (reg==0 || (reg==2 && x->bits!=8)) return 0;
             break; /* byte quotient/remainder share AX; wider forms also change DX. */
         case CMPXCHG_MEM: /* A mismatch replaces the accumulator. */
@@ -83,8 +93,8 @@ uint16_t register_target(const Node *nodes, unsigned site, uint64_t *address, ui
             if (reg == 0)
                 return 0;
             break;
-        case LOAD: case MOVSXD: case MOVSX8: case MOVSX16: case MOVZX: case XMM_TO_SCALAR: case IMUL_IMM: case IMUL_REG:
-        case SETCC: case ALU_XOR: case ALU_OR: case ALU_AND: case ALU_ADD:
+        case LOAD: case MOVSXD: case MOVSX8: case MOVSX16: case MOVZX: case IMUL_IMM: case IMUL_REG:
+        case SCAN_LOW: case SCAN_HIGH: case SETCC: case ALU_XOR: case ALU_OR: case ALU_AND: case ALU_ADD:
         case ALU_ADC: case ALU_SBB: case ALU_SUB: case ALU_INC: case ALU_DEC: case ALU_NEG: case ALU_NOT:
             if (register_number(x->dst) == reg)
                 return 0; /* No inference from a load or an arithmetic result. */

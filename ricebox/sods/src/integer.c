@@ -370,6 +370,52 @@ static void unsigned_division(Writer *w, const Elf *e, const Insn *x, uint64_t n
     }
 }
 
+/* Insert bits from the other register into the vacated end. The immediate
+   was masked once at decode; no guest branch handles a count or a flag mask. */
+static void double_shift(Writer *w, const Insn *x) {
+    const unsigned bits = x->bits, k = x->mem.imm;
+    const int left = x->op == DOUBLE_LEFT;
+    if (!k) {
+        if (bits == 32) { read_register(w, x->dst, 32); write_register(w, x->dst, 32); }
+        return; /* Other widths preserve every destination bit; all preserve FLAGS. */
+    }
+    read_register(w, x->dst, bits); op_index(w, LOCAL_SET, 0);
+    if (k == bits) read_register(w, x->src, bits); /* Only possible for word count 16. */
+    else {
+        op_index(w, LOCAL_GET, 0); i64(w, k); byte(w, left ? 0x86 : 0x88);
+        read_register(w, x->src, bits); i64(w, bits-k); byte(w, left ? 0x88 : 0x86);
+        byte(w, I64_OR); narrow(w, bits);
+    }
+    op_index(w, LOCAL_SET, 2);
+    write_result(w, x);
+    uint64_t sign = UINT64_C(1) << (bits-1);
+    op_index(w, GET, 16); i64(w, ~UINT64_C(0x8c5)); byte(w, I64_AND);
+    result_flags(w, sign);
+    op_index(w, LOCAL_GET, 0); i64(w, left ? bits-k : k-1); byte(w, 0x88);
+    i64(w, 1); byte(w, I64_AND); byte(w, I64_OR);
+    if (k == 1) shift_overflow(w, 1, 0, sign); /* Old sign xor new sign for either direction. */
+    op_index(w, SET, 16);
+}
+
+/* BSF/BSR define ZF even for zero, but in that case x86 does
+   not prescribe the destination or other arithmetic flags. This profile
+   preserves the old destination lane in that case. */
+static void bit_scan(Writer *w, const Elf *e, const Insn *x, uint64_t next) {
+    if (x->src == MEM_OPERAND) {
+        if (!wasm_operand_offset(w, e, x, next, x->bits/8, 4)) return;
+        scalar_access(w, x->bits, 0);
+    } else read_register(w, x->src, x->bits);
+    op_index(w, LOCAL_SET, 0);
+    if (x->op == SCAN_HIGH) i64(w, 63);
+    op_index(w, LOCAL_GET, 0); byte(w, x->op == SCAN_LOW ? 0x7a : 0x79); /* ctz/clz */
+    if (x->op == SCAN_HIGH) byte(w, I64_SUB);
+    read_register(w, x->dst, x->bits);
+    op_index(w, LOCAL_GET, 0); byte(w, I64_EQZ); byte(w, 0x45); byte(w, 0x1b); /* select */
+    write_register(w, x->dst, x->bits);
+    op_index(w, GET, 16); i64(w, ~UINT64_C(64)); byte(w, I64_AND);
+    op_index(w, LOCAL_GET, 0); byte(w, I64_EQZ); bool_bit(w, 6); op_index(w, SET, 16);
+}
+
 void wasm_integer(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
     switch (x->op) {
     case BT_REG:
@@ -394,9 +440,26 @@ void wasm_integer(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
         narrow(w, x->bits); /* CWDE writes EAX and clears its upper 32 bits. */
         op_index(w, SET, 0);
         break;
+    case SCAN_LOW: case SCAN_HIGH:
+        bit_scan(w, e, x, next_pc); break;
+    case DOUBLE_LEFT: case DOUBLE_RIGHT:
+        double_shift(w, x); break;
     case SHIFT_LEFT: case SHIFT_RIGHT: case SHIFT_SIGNED_RIGHT:
         if (x->src == IMM_OPERAND) shift_constant(w, e, x, next_pc);
         else shift_cl(w, e, x, next_pc);
+        break;
+    case UMUL: case SMUL:
+        if (x->src == MEM_OPERAND) {
+            if (!wasm_operand_offset(w, e, x, next_pc, x->bits/8, 4)) break;
+            scalar_access(w, x->bits, 0);
+        } else read_register(w, x->src, x->bits);
+        wasm_full_product(w,x->bits,x->op==SMUL);
+        op_index(w, LOCAL_GET, 0);
+        if (x->bits == 8) { narrow(w,16); write_register(w,0,16); } /* Both halves share AX. */
+        else {
+            narrow(w, x->bits); write_register(w, 0, x->bits);
+            op_index(w, LOCAL_GET, 1); write_register(w, 2, x->bits);
+        }
         break;
     case IMUL_IMM: case IMUL_REG:
         if (wasm_multiply(w, e, x, next_pc)) {
@@ -509,6 +572,7 @@ void wasm_integer(Writer *w, const Elf *e, const Insn *x, uint64_t next_pc) {
         op_index(w, SET, x->dst); /* One complete GPR; no flags are touched. */
         break;
     default:
+        if(!scalar_alu(x->op)){w->failed=1;return;} /* A newly decoded operation cannot silently retire. */
         arithmetic(w, e, x, next_pc);
         break;
     }
