@@ -102,8 +102,7 @@ jobs:
             'ricebox/distribution/host/node/**', 'ricebox/distribution/deployment/**',
             'ricebox/distribution/verification/distribution.ts',
             'ricebox/distribution/verification/inventory.ts',
-            'ricebox/sods/Cargo.toml', 'ricebox/sods/Cargo.lock', 'ricebox/sods/src/**',
-            'ricebox/sods/runtime/translation/share.ts', 'ricebox/muk/src/**',
+            'ricebox/sods/Makefile', 'ricebox/sods/src/**', 'ricebox/muk/src/**',
             'ricebox/toolchain/build.sh', 'ricebox/toolchain/*.h') }}
         run: echo "key=webroot-$INPUT_HASH" >> "$GITHUB_OUTPUT"
       - id: kept
@@ -119,12 +118,6 @@ jobs:
           cache-dependency-path: package-lock.json
       - if: steps.kept.outputs.cache-hit != 'true'
         run: rustup target add wasm32-unknown-unknown
-      - if: steps.kept.outputs.cache-hit != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: ricebox/sods -> target
-          shared-key: webroot-${{ hashFiles('ricebox/sods/Cargo.toml') }}
-          cache-on-failure: true
       - id: native-root
         if: steps.kept.outputs.cache-hit != 'true'
         uses: ./.github/actions/pinned-native-root
@@ -342,6 +335,69 @@ jobs:
           npm ci
           npm run selftest:cli
 
+  # Standalone C/Wasm translator: it does not supply TSLinux's native/mapped-code ABI.
+  sods:
+    name: Sods (Linux x86-64 / Wasm)
+    # This image permits the native private-namespace witnesses without turning off a host policy.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    env:
+      SDK: wasi-sdk-34.0-x86_64-linux
+      SDK_SHA256: b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      # Cache only the upstream archive. Verify hits too, and always compile this checkout.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/${{ env.SDK }}.tar.gz
+          key: ${{ env.SDK }}-${{ env.SDK_SHA256 }}
+      - name: Verify and unpack WASI SDK 34
+        run: |
+          archive="$RUNNER_TEMP/$SDK.tar.gz"
+          if [ ! -f "$archive" ]; then
+            curl --fail --silent --show-error --location --retry 3 \
+              "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/$SDK.tar.gz" -o "$archive"
+          fi
+          printf '%s  %s\n' "$SDK_SHA256" "$archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          echo "WASM_CC=$RUNNER_TEMP/$SDK/bin/clang" >> "$GITHUB_ENV"
+      - name: Build and check against native Linux
+        run: |
+          unshare --user --map-root-user --pid --fork -- sh -c 'test "$$" -eq 1'
+          unshare --user --map-user=65534 --map-group=65534 -- sh -c 'test "$(id -u):$(id -g)" = 65534:65534'
+          make -C ricebox/sods check
+      - name: Check the same translator in a fresh Chrome Worker
+        env:
+          SODS_WASM: ${{ github.workspace }}/target/sods/sods.wasm
+          CHROMIUM: google-chrome
+        # Only loopback exists in the test network; the browser still runs as an ordinary user.
+        run: |
+          unshare --user --map-current-user --net --keep-caps sh -ec '
+            ip link set lo up
+            exec timeout --kill-after=2s 28s node --test ricebox/sods/test/browser-worker.test.mjs'
+      - name: Record current-source translator identity
+        working-directory: target/sods
+        run: |
+          git rev-parse HEAD > source-revision.txt
+          sha256sum sods.wasm > SHA256SUMS
+      - name: Upload current-source translator
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sods-translator-current-source
+          path: |
+            target/sods/sods.wasm
+            target/sods/source-revision.txt
+            target/sods/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
   # The x86-64 → wasm translator against native; and why (static, musl) run under it as the browser runs it.
   browser:
     name: tslinux (${{ matrix.part }})
@@ -368,39 +424,12 @@ jobs:
           rustup target add x86_64-unknown-linux-musl wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: |
-            ricebox/sods -> target
-            . -> target
-          shared-key: sods-${{ matrix.part }}-${{ hashFiles('ricebox/sods/Cargo.toml', 'Cargo.toml') }}
+          workspaces: . -> target
+          shared-key: tslinux-${{ matrix.part }}-${{ hashFiles('Cargo.toml') }}
           cache-on-failure: true
       - name: Test against native
         if: matrix.part == 'native'
         run: sh ricebox/tslinux/test/programs/run.sh
-      # Preserve the exact translator already built above for isolated runtime regressions.
-      # This is a diagnostic artifact, not a release or a cache of arbitrary build outputs.
-      - name: Record current-source translator identity
-        if: matrix.part == 'native'
-        working-directory: ricebox/sods/target/wasm32-unknown-unknown/release
-        run: |
-          git rev-parse HEAD > source-revision.txt
-          sha256sum sods.wasm > SHA256SUMS
-      - name: Upload current-source translator
-        if: matrix.part == 'native'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: sods-translator-current-source
-          path: |
-            ricebox/sods/target/wasm32-unknown-unknown/release/sods.wasm
-            ricebox/sods/target/wasm32-unknown-unknown/release/source-revision.txt
-            ricebox/sods/target/wasm32-unknown-unknown/release/SHA256SUMS
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 0
-      # The translator's own tests: among them every opcode scanned as the decoder decodes it; a translation's
-      # identity, and the cache that keeps translations under it.
-      - name: Test sods
-        if: matrix.part == 'native'
-        run: cargo test --locked --release --features mapped-code --manifest-path ricebox/sods/Cargo.toml
       - name: Build the mapped-code translator for runtime tests
         if: matrix.part == 'native'
         run: >-
@@ -677,10 +706,8 @@ jobs:
       - if: steps.kept.outputs.cache-hit != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: |
-            ricebox/sods -> target
-            . -> target
-          shared-key: root-${{ hashFiles('ricebox/sods/Cargo.toml', 'Cargo.toml') }}
+          workspaces: . -> target
+          shared-key: root-${{ hashFiles('Cargo.toml') }}
           cache-on-failure: true
       # After rust-cache: restoring a cache from another lockfile cleans all of target/, packages included.
       - name: Build packages
@@ -754,7 +781,7 @@ jobs:
           path: target/root-made/manifest
           key: ${{ steps.key.outputs.key }}
 
-  # No known high or critical advisory in what ships: npm (dev dependencies left out), RustSec for both lockfiles
+  # No known high or critical advisory in what ships: npm (dev dependencies left out), RustSec for every tracked Cargo.lock
   # (unmaintained or unsound crates in the desktop's GTK tree are reported, not failed on), and the root's Rust
   # and Go programs.
   audit:
@@ -789,9 +816,10 @@ jobs:
           key: cargo-audit-0.22.2-${{ runner.os }}
       - name: cargo audit
         if: ${{ !cancelled() }}
+        shell: bash
         run: |
-          cargo audit --file Cargo.lock
-          cargo audit --file ricebox/sods/Cargo.lock
+          git ls-files -z --error-unmatch -- ':(glob)**/Cargo.lock' |
+            xargs -0 -r -n 1 cargo audit --file
       # osv-scanner from its pinned release (modules checked against Go's checksum database), cached.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: osv
