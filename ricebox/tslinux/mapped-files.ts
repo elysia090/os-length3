@@ -1,4 +1,4 @@
-// A source-linked, single-task static main. Linux owns the stack, original
+// Source-linked, explicitly static or dynamic. TSLinux owns the stack, original
 // ELF bytes, VFS, FD table, TLS-related syscalls and mappings. The guest
 // performs its own relocations and initializes its actual PT_TLS block.
 import type {MappedCpu, MappedSyscall} from '../sods/userspace.mjs';
@@ -6,10 +6,11 @@ import {fileSyscall, type FileOwner} from './file-process.ts';
 import {ROOT, shownIn, type Cred} from './kernel/cred.ts';
 import type {FdTable} from './kernel/fd.ts';
 import {E, FsError, type Vfs} from './kernel/fs.ts';
-import {planStaticMappedExec} from './kernel/exec/dynamic-plan.ts';
+import {planDynamicExec, planStaticMappedExec} from './kernel/exec/dynamic-plan.ts';
+import type {MappedLibraries} from './kernel/mapped-libraries.ts';
 import type {ExecutableSource} from './kernel/executable-source.ts';
 import {elfObjects} from './kernel/exec/elf-object.ts';
-import {execIdentity} from './kernel/exec/identity.ts';
+import {captureExecPermissions, execIdentity} from './kernel/exec/identity.ts';
 import {loadRegions} from './kernel/exec/load-regions.ts';
 import {mappedStack, WASM_PAGE} from './kernel/exec/stack.ts';
 import {MAPPED_VM_LIMIT, MappedVm} from './kernel/mapped-vm.ts';
@@ -28,6 +29,16 @@ interface ProcessInput {
   readonly vfs: Vfs; readonly mnt: Space; readonly fds: FdTable; readonly cred?: Cred;
   readonly pids?: PidNs; // optional common root namespace for concurrently running file processes
   readonly path: string; readonly argv: readonly string[]; readonly env?: readonly string[];
+}
+/** Only a source-linked launch may enter here. Even an empty DSO catalogue
+ * must be deliberately issued by the same VFS that owns the initial objects. */
+export interface MappedFileInput extends ProcessInput {
+  readonly sources: {
+    readonly main: ExecutableSource;
+    readonly interpreter: ExecutableSource;
+    readonly libraries: MappedLibraries;
+    readonly preparedCode?: never;
+  };
 }
 export interface StaticMappedFileInput extends ProcessInput { readonly source: ExecutableSource }
 class FileProcess implements FileOwner {
@@ -98,18 +109,34 @@ function checkedCopyOut(call: MappedSyscall, ptr: bigint, b: Uint8Array) {
   if (call.memory.prefix(ptr,b.length,'write') !== b.length) throw new FsError(E.FAULT);
   call.memory.copyOut(ptr,b);
 }
+export async function runMappedFiles(cpu: MappedCpu, input: MappedFileInput): Promise<number> {
+  const selected = input.sources;
+  if (selected.preparedCode !== undefined) throw new TypeError('prepared code cannot enter source-linked execution');
+  const {main, interpreter, libraries} = selected;
+  if (libraries === undefined) throw new TypeError('an explicit mapped library catalogue is required');
+  const sources = {main, interpreter, libraries};
+  return runInitial(cpu, input, (owner, path) => planDynamicExec(owner, path, sources));
+}
 export async function runStaticMappedFiles(cpu: MappedCpu, input: StaticMappedFileInput): Promise<number> {
+  const source = input.source;
+  return runInitial(cpu, input, (owner, path) => planStaticMappedExec(owner, path, source));
+}
+async function runInitial(cpu: MappedCpu, input: ProcessInput,
+    prepare: (owner: FileProcess, path: string) => ReturnType<typeof planDynamicExec> | ReturnType<typeof planStaticMappedExec>): Promise<number> {
   const owner = new FileProcess(input);
   try {
     const {path} = input, argv = [...input.argv], env = [...input.env ?? []];
     if (!argv.length) argv.push('');
-    const plan=planStaticMappedExec(owner,path,input.source), identity=execIdentity(owner,plan.main.source);
-    const verify=() => {plan.check();identity.check(false);};
-    const stack=mappedStack({imageEnd:plan.main.end,...plan.aux},argv,env,path,identity.cred);
+    const plan = prepare(owner, path), identity=execIdentity(owner,plan.main.source);
+    const dynamic = 'interpreter' in plan ? plan : undefined;
+    const interpreter = dynamic?.interpreter;
+    const interpreterPermissions=interpreter ? captureExecPermissions(interpreter.source) : () => {};
+    const verify = () => { plan.check(); identity.check(false); interpreterPermissions(); };
+    const stack=mappedStack({imageEnd:(interpreter ?? plan.main).end,...plan.aux},argv,env,path,identity.cred);
     if (stack.mapBase >= MAPPED_VM_LIMIT) throw new FsError(E.NOMEM);
-    const staged=MappedVm.stage({vfs:input.vfs,base:stack.mapBase,pages:stack.mapBase/WASM_PAGE,
-      entryKind:'static-main',reader:elfObjects},[
-      ...loadRegions(plan.main,verify),
+    const staged=MappedVm.stage({vfs:owner.kernel.vfs,base:stack.mapBase,pages:stack.mapBase/WASM_PAGE,libraries:dynamic?.libraries,
+      entryKind:interpreter ? 'interpreter' : 'static-main',reader:elfObjects},[
+      ...loadRegions(plan.main,verify),...(interpreter ? loadRegions(interpreter,verify) : []),
       {kind:'stack',start:stack.stackLow,end:stack.stackTop,prot:3,writes:stack.writes},
     ],verify);
     const entry=BigInt(plan.firstPc), sp=BigInt(stack.sp);
@@ -118,7 +145,7 @@ export async function runStaticMappedFiles(cpu: MappedCpu, input: StaticMappedFi
       owner.fds.exec(); verify();
       const memory=staged.memory, installed=staged.claim(owner,entry,BigInt(plan.aux.entry),stack.sp);
       owner.memory=memory; owner.cred=identity.cred;
-      installed(() => identity.check(true));
+      installed(() => { identity.check(true); interpreterPermissions(); });
     } catch (cause) { staged.pages.discard(); throw cause; }
     const vm=owner.memory.mappedVm;
     let state=cpu(vm.code,{entry,stack:sp});

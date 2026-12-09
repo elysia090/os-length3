@@ -19,15 +19,19 @@ export async function withOriginalWorker(compiler,inputs,check) {
     const page=await browser.newPage();
     await page.goto('http://127.0.0.1:'+server.address().port);
     const execute=options=>page.evaluate(async desc=>{
-      const get=async path=>new Uint8Array(await(await fetch(path)).arrayBuffer());
-      const [compiler,bytes]=await Promise.all([get('/compiler'),get('/elf/'+desc.input)]);
+      const get=async path=>{const r=await fetch(path);if(!r.ok)throw Error('missing authenticated test input');return new Uint8Array(await r.arrayBuffer());};
+      const [compiler,objects]=await Promise.all([get('/compiler'),Promise.all(desc.names.map(async entry=>{
+        const name=entry.input ?? (desc.names.length===1 ? desc.input : null);
+        if(!name)throw Error('input name required for each dynamic object');
+        return {...entry,bytes:await get('/elf/'+name)};
+      }))]);
       return new Promise((resolve,reject)=>{
         const worker=new Worker('/worker.mjs',{type:'module'});
         const timer=setTimeout(()=>{worker.terminate();reject(Error('dedicated Worker timeout'));},55000);
         const close=()=>{clearTimeout(timer);worker.terminate();};
         worker.onmessage=({data})=>{close();resolve(data);};
         worker.onerror=e=>{close();reject(Error(e.message));};
-        worker.postMessage({...desc,compiler,objects:[{...desc.names[0],bytes}]},[compiler.buffer,bytes.buffer]);
+        worker.postMessage({...desc,compiler,objects},[compiler.buffer,...objects.map(o=>o.bytes.buffer)]);
       });
     },options);
     return await check(execute,browser.version());

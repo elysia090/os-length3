@@ -7,8 +7,9 @@ stack, and answers syscalls (including ARCH_SET_FS). The original musl start
 code performs relocation and initializes its own TLS. There is no alternative
 standalone syscall route, DSO grant or prepared-AOT retry. This does not select
 a new default engine for the existing product. The mapped file profile does
-not yet implement general process control, signal delivery, dynamic libc
-or Linux-machine boot. The glibc baseline feature set is not advertised.
+not implement general process control, signal delivery or Linux-machine boot.
+The [separately selected dynamic file process](GRANTED-LIBRARIES.md) requires
+authenticated interpreter and dependency grants. The glibc baseline feature set is not advertised.
 
 Use the original AMD64 jq and ripgrep from the pinned Ricebox root. Their full
 SHA-256 values are checked in the runner before any comparison. On AMD64

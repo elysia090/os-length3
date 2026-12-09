@@ -1,6 +1,6 @@
 // The preparation side of ordinary dynamic exec. No image is installed and
-// no interpreter or DSO is executed by this module. The static transaction
-// remains the only admitted start/exec path.
+// no interpreter or DSO is executed by this module. The source-linked file
+// process installs this plan; creation alone never admits executable text.
 import {DYNAMIC_FILE_LIMIT, describeStaticMain, elfObjects, type ElfLoadSpec, type ElfLoadSegment, type ElfObjectReader} from './elf-object.ts';
 import {executableSourceFor, unchangedExecutableSource, type ExecutableSource} from '../executable-source.ts';
 import {E, FsError, type Vfs} from '../fs.ts';
