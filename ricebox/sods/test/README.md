@@ -86,3 +86,53 @@ same ELF starts with a fresh nonce before an actual late reply to the old
 ticket. Short writes, errors and exit come from the running guest. This
 optional transport needs shared memory; ordinary Sods execution does not.
 This does not certify a TSLinux scheduler, desktop GUI, or arbitrary host routing.
+
+## First command output: matched cold and warm measurements
+
+This test measures a real `bash --noprofile --norc -c` from the pinned
+Ricebox 0.0.1 package. It does **not** time an interactive prompt, Debian
+boot, native application startup, or package installation. Each trial starts
+Chrome with an empty profile and creates a new dedicated Worker and Image.
+Its second run reuses the Image, not the guest's memory, registers or nonce.
+The first line must contain the fresh nonce. Both runs must then produce the
+complete original stdout/stderr and exit 37.
+
+Build both user-mode compilers with the same toolchain; pass the matching
+source directory from each checkout. From the repository root:
+
+```sh
+python3 ricebox/sods/test/package-profile.py "$GUEST" --timing-inputs "$INPUTS"
+node ricebox/sods/test/timing/run.mjs \
+  --elf "$INPUTS/bash" --grants "$INPUTS/files.json" \
+  --before-src "$BEFORE/ricebox/sods/src" --before-wasm "$BEFORE/target/sods/sods.wasm" \
+  --after-src "$AFTER/ricebox/sods/src" --after-wasm "$AFTER/target/sods/sods.wasm" \
+  --chrome "$CHROME"
+```
+
+`GUEST` is the offline release's `payload/guest` and `INPUTS` must not
+already exist. The runner reports individual paired trials so startup phases,
+time to the first verified line, and time to observed exit can be compared
+without summing overlapping spans.
+
+An example on a Linux i7-10510U with Chrome 158.0.8127.88 and WASI SDK 34,
+five paired trials (medians, ms). The baseline is commit `63ea350d`
+(compiler SHA-256 `2c365180…`); the revised compiler is `5ba53eb5…`.
+Both versions ran the same ELF and grants;
+all five pairs improved at each boundary in the table.
+
+| Wall-time boundary | Before | After |
+|---|---:|---:|
+| New browser process → first line observed | 606.2 | 525.6 |
+| New Worker → first line seen by the page | 374.5 | 296.5 |
+| New Worker → exit seen by the page | 421.3 | 329.3 |
+| Reused Image, fresh guest → first line seen by the page | 35.9 | 32.8 |
+| Reused Image, fresh guest → exit seen by the page | 41.9 | 37.9 |
+
+Before the first line both versions needed 2,954 fragments. Scalar-register
+imports fell from 53,172 to 11,145; generated fragment bytes from 1,481,670
+to 1,041,583. The shipped compiler grew from 364,779 to 400,261 bytes.
+These counts are not a timing guarantee. A dedicated Worker may compile a
+fragment of at most 4 KiB locally; after 64 such compiles on one connection
+it must give the event loop a turn before continuing that burst. Already
+compiled code uses the existing process-local linker. This is not a wall-time
+bound for a guest that keeps executing already linked code.

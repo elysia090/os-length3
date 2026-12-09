@@ -40,13 +40,15 @@ if(typeof document!=='undefined'){
     // Only the physical test transport needs cross-origin isolated atomics.
     // The original-package browser check and normal Sods execution do not.
     const recipe=await (await fetch('/transport.json')).json();
-    let bounded;
+    let bounded,fragments;
     if(recipe){
       if(!globalThis.crossOriginIsolated) throw Error('missing physical transport isolation');
       const {exercise}=await import('./transport-replay.mjs');
       const [cc,elf]=await Promise.all(['/translator.wasm','/elf/transport'].map(async p=>new Uint8Array(await (await fetch(p)).arrayBuffer())));
+      const {exerciseFragments}=await import('./fragment-budget.mjs');
+      fragments=await exerciseFragments();
       bounded=await exercise(()=>new Worker('/test/transport-port.mjs',{type:'module'}),cc,elf,recipe.old,recipe.fresh);
     }
-    await fetch('/result',{method:'POST',body:JSON.stringify({userAgent:navigator.userAgent,traces,bounded})});
+    await fetch('/result',{method:'POST',body:JSON.stringify({userAgent:navigator.userAgent,traces,bounded,fragments})});
   })().catch(e=>fetch('/result',{method:'POST',body:JSON.stringify({error:String(e)})}));
 }

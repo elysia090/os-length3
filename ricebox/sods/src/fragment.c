@@ -40,14 +40,11 @@ static void mapped_cpuid(Writer *w) {
     }
 }
 
-uint32_t wasm_fragment(uint8_t *out, uint32_t cap, const Elf *e, const Node *nodes,
-                       const uint16_t *order, unsigned count, uint64_t end, unsigned mask, int wide) {
-    int tsc=0,fp=0;
-    if (!e) for (unsigned i=0;i<count;++i) {
-        unsigned op=nodes[order[i]].insn.op;
-        tsc |= op==RDTSC; fp |= op>=FP_BINARY && op<=FP_MXCSR;
-    }
-    Writer writer = {.p=out,.cap=cap,.fragment=1,.wide_quotient=5+tsc+2*fp,.fp_function=4+tsc}, *w = &writer;
+static void import_scalar(Writer *w, unsigned j) {
+    name(w, "cpu"); slot_name(w, 'g', j); byte(w, 3); byte(w, W_I64); byte(w, 1);
+}
+static void fragment_header(Writer *w, unsigned mask, int wide, int tsc, int fp,
+                            const FragmentGlobals *g) {
     const uint8_t magic[] = {0,97,115,109,1,0,0,0};
     for (unsigned i = 0; i < sizeof(magic); ++i) byte(w, magic[i]);
     uint32_t s = section(w, 1); uleb(w, 4+wide+tsc+fp);
@@ -59,16 +56,14 @@ uint32_t wasm_fragment(uint8_t *out, uint32_t cap, const Elf *e, const Node *nod
     if (tsc) signature(w,0,0,W_I64);
     if (fp) signature(w,4,(uint8_t[]){W_I32,W_I64,W_I64,W_I32},W_I64);
     close_size(w, s);
-    s = section(w, 2); uleb(w, 5 + tsc + 3*fp + INPUT_LENGTHS + 1 + 2u*(unsigned)__builtin_popcount(mask));
+    s = section(w, 2); uleb(w, 5 + tsc + 3*fp + (g ? g->n : INPUT_LENGTHS + 1) + 2u*(unsigned)__builtin_popcount(mask));
     import_function(w, "dispatch", TO_ENTRY); import_function(w, "address", TO_ADDRESS);
     import_function(w, "service", TO_SERVICE); import_function(w, "repeat", TO_REPEAT);
     if (tsc) import_function(w,"readTsc",4+wide);
     if (fp) { import_function(w,"fp64",4+wide+tsc); import_function(w,"fpFlags",TO_SERVICE); }
     name(w, "cpu"); name(w, "memory"); byte(w, 2); byte(w, 0); uleb(w, 0);
-    for (unsigned j = 0; j < GLOBAL_COUNT; ++j) {
-        if (j >= INPUT_LENGTHS && j != FS_BASE) continue;
-        name(w, "cpu"); slot_name(w, 'g', j); byte(w, 3);
-        byte(w, W_I64); byte(w, 1);
+    if (!g) for (unsigned j = 0; j < GLOBAL_COUNT; ++j) {
+        if (j < INPUT_LENGTHS || j == FS_BASE) import_scalar(w, j);
     }
     for (unsigned r = 0; r < 16; ++r) if (mask & (1u << r))
         for (unsigned h = 0; h < 2; ++h) {
@@ -76,10 +71,15 @@ uint32_t wasm_fragment(uint8_t *out, uint32_t cap, const Elf *e, const Node *nod
             byte(w, W_I64); byte(w, 1);
         }
     if (fp) { name(w,"cpu"); name(w,"mxcsr"); byte(w,3);byte(w,W_I64);byte(w,1); }
+    if (g) for (unsigned j = 0; j < g->n; ++j) import_scalar(w, g->reg[j]);
     close_size(w, s);
     s = section(w, 3); uleb(w, 1+wide); uleb(w, TO_SERVICE); if (wide) uleb(w,4); close_size(w, s);
     s = section(w, 7); uleb(w, 1); name(w, "entry"); byte(w, 0); uleb(w, 4+tsc+2*fp); close_size(w, s);
-    s = section(w, 10); uleb(w, 1+wide);
+}
+
+static void fragment_body(Writer *w, const Elf *e, const Node *nodes, const uint16_t *order,
+                          unsigned count, uint64_t end, unsigned mask, int wide) {
+    uint32_t s = section(w, 10); uleb(w, 1+wide);
     uint32_t b = begin(w);
     uleb(w, 2); uleb(w, 3); byte(w, W_I64); uleb(w, 1); byte(w, W_I32);
     for (unsigned i = 0; i < count; ++i) {
@@ -109,5 +109,35 @@ uint32_t wasm_fragment(uint8_t *out, uint32_t cap, const Elf *e, const Node *nod
     go(w, end);
 done:
     byte(w, END); close_size(w, b); if (wide) wasm_wide_quotient(w); close_size(w, s);
-    return w->failed ? 0 : w->at;
+}
+
+uint32_t wasm_fragment(uint8_t *out, uint32_t cap, const Elf *e, const Node *nodes,
+                       const uint16_t *order, unsigned count, uint64_t end, unsigned mask, int wide) {
+    int tsc=0,fp=0;
+    if (!e) for (unsigned i=0;i<count;++i) {
+        unsigned op=nodes[order[i]].insn.op;
+        tsc |= op==RDTSC; fp |= op>=FP_BINARY && op<=FP_MXCSR;
+    }
+    Writer writer = {.p=out,.cap=cap,.fragment=1,.wide_quotient=5+tsc+2*fp,.fp_function=4+tsc}, *w = &writer;
+    /* Mapped code keeps its original import ABI byte for byte. */
+    if (!e) {
+        fragment_header(w, mask, wide, tsc, fp, 0);
+        fragment_body(w, e, nodes, order, count, end, mask, wide);
+        return w->failed ? 0 : w->at;
+    }
+
+    /* During the only instruction-emission pass, assign a dense import index
+       when a global is used. Only after this pass is the exact header known.
+       Move the encoded body once; never parse or emit it a second time. */
+    FragmentGlobals globals = {.lanes = 2u * (unsigned)__builtin_popcount(mask) + fp};
+    w->globals = &globals;
+    fragment_body(w, e, nodes, order, count, end, mask, wide);
+    if (w->failed) return 0;
+    uint8_t prefix[2048]; /* fixed ABI: <= 18 CPU globals, 32 XMM lanes, fixed services */
+    Writer h = {.p=prefix,.cap=sizeof(prefix)};
+    fragment_header(&h, mask, wide, tsc, fp, &globals);
+    if (h.failed || h.at > cap - w->at) return 0;
+    for (uint32_t i = w->at; i; --i) out[h.at+i-1] = out[i-1];
+    for (uint32_t i = 0; i < h.at; ++i) out[i] = prefix[i];
+    return h.at + w->at;
 }

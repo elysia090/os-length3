@@ -13,6 +13,7 @@ import {createRequire} from 'node:module';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {code as transportCode} from './transport-replay.mjs';
 import {randomBytes} from 'node:crypto';
+import {budgetGuest,largeGuest} from './fragment-budget.mjs';
 import {packageShell,checkEvents} from './package-shell.mjs';
 const sha=v=>createHash('sha256').update(v).digest('hex');
 const local=f=>readFileSync(new URL(f,import.meta.url));
@@ -63,6 +64,12 @@ async function witness(file,nonce,manifest) {
     if(pkg)bin={[pkg.name]:pkg.elf};
     else {
       bin={stdio:assemble('stdio',requireRandom+checkedCall+stdio+late),illegal:assemble('illegal','ud2\n mov $78,%edi\n '+halt+'\n ud2'),noread:assemble('noread','xor %eax,%eax\n xor %edi,%edi\n xor %esi,%esi\n xor %edx,%edx\n syscall\n mov $73,%edi\n '+halt+'\n ud2'),spin:assemble('spin',spin)};
+      for(const [name,program] of [['burst',budgetGuest],['large',largeGuest]]) {
+        bin[name]=assemble(name,program);
+        const out=spawnSync(join(scratch,name),[],{env:{},timeout:2000});
+        assert.ifError(out.error);assert.equal(out.status,37);assert.equal(out.stderr.length,0);
+        assert.equal(out.stdout.toString(),name==='burst'?'ARM!\nDONE\n':'');
+      }
       bin.transport=assemble('transport',transportCode);
       replayRecipe={old:randomBytes(8).toString('hex'),fresh:randomBytes(8).toString('hex')};
       const n=spawnSync(join(scratch,'transport'),[replayRecipe.fresh],{env:{},timeout:2000});assert.ifError(n.error);
@@ -86,7 +93,7 @@ async function witness(file,nonce,manifest) {
       ['/test/browser-page.mjs',['text/javascript',local('browser-page.mjs')]],
       ['/test/browser-worker.mjs',['text/javascript',local('browser-worker.mjs')]],
       ['/transport.json',['application/json',JSON.stringify(replayRecipe)]],
-      ...['transport-port.mjs','transport-replay.mjs'].map(n=>['/test/'+n,['text/javascript',local(n)]]),
+      ...['transport-port.mjs','transport-replay.mjs','fragment-budget.mjs'].map(n=>['/test/'+n,['text/javascript',local(n)]]),
       ...sources,
       ['/translator.wasm',['application/wasm',compiler]],
       ...Object.entries(bin).map(([name,b])=>['/elf/'+name,['application/octet-stream',b]])
@@ -115,7 +122,7 @@ async function witness(file,nonce,manifest) {
     child.stderr.on('data',b=>{stderr=(stderr+b).slice(-4500)});
     child.on('error',reject);child.on('exit',(code,signal)=>reject(Error('early Chromium exit: '+code+'/'+signal+' '+stderr)));
     deadline=setTimeout(()=>reject(Error('outer browser deadline; '+stderr)),18000);
-    const {traces,userAgent,error,bounded}=await result;assert.equal(error,undefined);
+    const {traces,userAgent,error,bounded,fragments}=await result;assert.equal(error,undefined);
     assert.match(userAgent,/Chrom(?:e|ium)\//);
     if(pkg){
       assert.equal(armed,0);assert.equal(traces.length,1);const [r]=traces;
@@ -125,6 +132,13 @@ async function witness(file,nonce,manifest) {
       checkEvents(r.writes,pkg.expected);
       console.log(JSON.stringify({...pkg.receipt,chromium:r.status,version,userAgent}));return;
     }
+    const {stopped,restarted,large}=fragments,armedWrite=[1,[...Buffer.from('ARM!\n')]],done=[1,[...Buffer.from('DONE\n')]];
+    assert.equal(stopped.kind,'stop');assert.deepEqual(stopped.writes,[armedWrite]);
+    assert.ok(stopped.armed>0 && stopped.observed>=stopped.armed && stopped.observed-stopped.armed<=64);
+    assert.equal(restarted.kind,'exit');assert.equal(restarted.status,37);
+    assert.deepEqual(restarted.writes,[armedWrite,done]);assert.ok(restarted.work.compiled>64);
+    assert.equal(large.kind,'exit');assert.equal(large.status,37);assert.deepEqual(large.writes,[]);
+    assert.ok(large.sizes.some(n=>n>4096),'large fragment must use the asynchronous compiler');
     assert.deepEqual(bounded,{freshNonce:replayRecipe.fresh,accepted:[5,11,3],fresh:37,retiredReturned:0,staleWaiters:0,lateAccepted:false,
       observed:[{kind:'error',name:'RangeError'},{kind:'exit',status:71},{kind:'exit',status:72}]});
     assert.equal(armed,1);assert.deepEqual(traces.map(r=>r.name),['stdio','illegal','noread','header','spin','stdio']);

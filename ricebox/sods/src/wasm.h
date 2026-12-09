@@ -6,9 +6,16 @@
 /* Code and size fields are emitted forward. Section/body lengths may use
    the five-byte padded LEB32 encoding permitted by the Wasm binary format.
    Patching a length never moves the previously emitted payload. */
+/* Only the immutable-ELF fragment format opts in. XMM globals occupy the
+   leading slots; used scalar CPU globals follow in first-reference order. */
+typedef struct {
+    uint8_t lanes, n, position[GLOBAL_COUNT], reg[GLOBAL_COUNT];
+} FragmentGlobals;
+
 typedef struct {
     uint8_t *p;
     uint32_t at, cap;
+    FragmentGlobals *globals;
     unsigned fp_function;
     int failed;
     unsigned fragment, wide_quotient; /* private function index in this emitted module */
@@ -107,7 +114,16 @@ static inline uint32_t section(Writer *w, unsigned id) {
     return begin(w);
 }
 static inline void op_index(Writer *w, unsigned op, unsigned i) {
-    if (w->fragment && (op == GET || op == SET) && i >= INPUT_LENGTHS) {
+    if (w->globals && (op == GET || op == SET)) {
+        FragmentGlobals *g = w->globals;
+        if (i >= GLOBAL_COUNT) i -= GLOBAL_COUNT;
+        else {
+            if (i >= INPUT_LENGTHS && i != FS_BASE) { w->failed = 1; return; }
+            unsigned pos = g->position[i];
+            if (!pos) { g->reg[g->n] = i; pos = g->position[i] = ++g->n; }
+            i = g->lanes + pos - 1;
+        }
+    } else if (w->fragment && (op == GET || op == SET) && i >= INPUT_LENGTHS) {
         if (i < FS_BASE) { w->failed = 1; return; } /* No fragment can touch launch state. */
         i -= FS_BASE - INPUT_LENGTHS;
     }

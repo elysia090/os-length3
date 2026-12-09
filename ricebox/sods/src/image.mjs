@@ -7,6 +7,26 @@ function importedLaneNames(module) {
   return Object.freeze(names);
 }
 
+// Only a dedicated Worker may compile a short emitted leaf inline. At a
+// burst boundary, start an ordinary compile (which snapshots the Wasm arena)
+// before giving the Worker an actual task turn for Stop and other messages.
+const dedicated = typeof DedicatedWorkerGlobalScope !== "undefined" &&
+  globalThis instanceof DedicatedWorkerGlobalScope;
+function fragmentCompiler() {
+  let remaining = 64;
+  return async bytes => {
+    if (!dedicated || bytes.length > 4096) return WebAssembly.compile(bytes);
+    if (remaining > 0) {
+      --remaining;
+      return new WebAssembly.Module(bytes);
+    }
+    remaining = 64;
+    const turn = globalThis.scheduler?.yield?.() ?? new Promise(resolve => setTimeout(resolve, 0));
+    const [module] = await Promise.all([WebAssembly.compile(bytes), turn]);
+    return module;
+  };
+}
+
 /** Code belongs to an immutable ELF and bias. Memory, instantiated functions
  * and writable register lanes belong to a single process. JS only compiles
  * Wasm and connects its typed imports; the code lookup itself is Wasm. */
@@ -42,7 +62,7 @@ export class Image {
     };
   }
 
-  #code(pc) {
+  #code(pc, compile) {
     const cc = this.#compiler;
     const size = cc.extend(pc), slot = cc.slot();
     if (!slot) throw new RangeError("requested entry exceeds the executable translation profile");
@@ -51,7 +71,7 @@ export class Image {
       if (!size) throw new Error("missing translation for a bound code slot");
       // compile snapshots its input before yielding. The emitter view does not escape.
       const bytes = new Uint8Array(cc.memory.buffer, cc.output(), size);
-      const module = WebAssembly.compile(bytes).then(result => { ++this.#compiled; return result; });
+      const module = compile(bytes).then(result => { ++this.#compiled; return result; });
       const marker = cc.additionalBinding();
       code = {slots: marker ? [slot,marker] : [slot], module, laneNames: null};
       this.#modules.set(slot, code);
@@ -63,13 +83,14 @@ export class Image {
     if (!this.#compiler) return null;
     let connected = false;
     const lanes = Object.create(null);
+    const compile = fragmentCompiler();
     return async () => {
       ++this.#requests;
       if (!connected) {
         api.bindings.set(0, this.#compiler.binding);
         connected = true;
       }
-      const code = this.#code(api.requestedPC.value);
+      const code = this.#code(api.requestedPC.value, compile);
       const module = await code.module;
       // A lane is a Wasm i64 global. Reuse the root's lane if it exists;
       // otherwise allocate it once for this process, only if code needs it.

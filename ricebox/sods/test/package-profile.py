@@ -194,10 +194,19 @@ if __name__ == "__main__":
     parser.add_argument("--shell", choices=["busybox","bash"], help="select one; default is both")
     parser.add_argument("--chromium", nargs="?", const="chromium", help="also run that witness in an isolated Chromium Worker")
     parser.add_argument("--namespace-wasm", type=Path, help="check the original guest passwd bytes and stat on Linux and two isolated Sods processes")
+    parser.add_argument("--timing-inputs", type=Path, metavar="NEW_DIR",
+                        help="export the pinned Bash ELF and its granted namespace for A/B replay")
     args = parser.parse_args()
     if args.chromium and not args.sods_wasm:
         parser.error("--chromium requires --sods-wasm")
     index, files = inputs(args.guest)
+    if args.timing_inputs:
+        args.timing_inputs.mkdir()  # never replace an existing directory
+        bash = args.timing_inputs / "bash"
+        bash.write_bytes(files["bash"])
+        bash.chmod(0o700)  # the timing runner also invokes the native Linux oracle
+        grants = json.dumps(shell_grants(index, files), separators=(",", ":")).encode()
+        (args.timing_inputs / "files.json").write_bytes(grants)
     if args.namespace_wasm:
         namespace_witness(index, files, args.namespace_wasm)
     if args.expanded_root:
