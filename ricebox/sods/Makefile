@@ -42,19 +42,20 @@ check-mapped-fp: $(WASM_TARGET)
 	SODS_WASM="$<" $(NODE) test/mapped-fp-oracle.mjs
 
 clean:
-	$(RM) "$(BUILD)/sods.wasm" "$(BUILD)/machine-memory.wasm" "$(BUILD)/kvm-read"
+	$(RM) "$(BUILD)/sods.wasm" "$(BUILD)/machine-memory.wasm" "$(BUILD)/kvm-read" "$(BUILD)/kvm-access"
 
 # Independent full-machine physical memory. The default userspace compiler,
 # distribution and consumer routes do not use this artifact.
 MACHINE_MEMORY = $(subst $(space),\$(space),$(BUILD))/machine-memory.wasm
-$(MACHINE_MEMORY): src/machine/ram.c src/machine/paging.c src/machine/memory.h
+$(MACHINE_MEMORY): src/machine/ram.c src/machine/paging.c src/machine/access.c src/machine/memory.h
 	mkdir -p "$(BUILD)"
-	$(WASM_CC) $(WASMFLAGS) src/machine/ram.c src/machine/paging.c -Wl,--no-entry,--strip-all -o "$@"
+	$(WASM_CC) $(WASMFLAGS) src/machine/ram.c src/machine/paging.c src/machine/access.c -Wl,--no-entry,--strip-all -o "$@"
 
 .PHONY: machine-memory check-machine-memory check-machine-kvm
 machine-memory: $(MACHINE_MEMORY)
 check-machine-memory: $(MACHINE_MEMORY)
-	MACHINE_MEMORY="$$(cd "$(BUILD)" && pwd -P)/machine-memory.wasm" $(NODE) --test test/machine/memory.test.mjs
+	MACHINE_MEMORY="$$(cd "$(BUILD)" && pwd -P)/machine-memory.wasm" $(NODE) --test test/machine/memory.test.mjs test/machine/access.test.mjs
 check-machine-kvm: $(MACHINE_MEMORY)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror test/machine/kvm-read.c -o "$(BUILD)/kvm-read"
-	MACHINE_MEMORY="$$(cd "$(BUILD)" && pwd -P)/machine-memory.wasm" KVM_READ="$$(cd "$(BUILD)" && pwd -P)/kvm-read" $(NODE) --test test/machine/kvm.test.mjs
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror test/machine/kvm-access.c -o "$(BUILD)/kvm-access"
+	MACHINE_MEMORY="$$(cd "$(BUILD)" && pwd -P)/machine-memory.wasm" KVM_ACCESS="$$(cd "$(BUILD)" && pwd -P)/kvm-access" KVM_READ="$$(cd "$(BUILD)" && pwd -P)/kvm-read" $(NODE) --test test/machine/kvm.test.mjs test/machine/kvm-access.test.mjs
