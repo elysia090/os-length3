@@ -1,0 +1,24 @@
+{
+  "name": "sods-protected-supervisor",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "description": "Opt-in protected CPU supervisor notifications on a virtual retirement clock",
+  "exports": {
+    ".": {
+      "types": "./index.d.mts",
+      "default": "./index.mjs"
+    },
+    "./cpu.wasm": "./cpu.wasm"
+  },
+  "files": [
+    "README.md",
+    "index.mjs",
+    "index.d.mts",
+    "machine.mjs",
+    "cpu.wasm"
+  ]
+}

@@ -1,0 +1,241 @@
+//! Physical byte intervals. Geometry can be shared; execution authority cannot.
+//! The owning Memory removes every mapping subscription before reusing a frame
+//! slot. External frame tokens are scoped to this one engine, never to an Image.
+use super::{
+    InvalidationWork,
+    arena::{Arena, Id, NONE},
+};
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Interval {
+    pub frame: u32,
+    pub start: u16,
+    pub end: u16,
+}
+struct Class {
+    interval: Interval,
+    /// Head of the owner-local placement membership list.
+    subscribers: Id,
+    coverage: Id,
+    seen: u64,
+}
+/// Each interval appears exactly once in each byte bucket it covers.
+#[derive(Clone, Copy)]
+struct Cover {
+    class: Id,
+    previous: Id,
+    next: Id,
+    next_in_class: Id,
+}
+struct Line {
+    bytes: u64,
+    heads: [Id; 64],
+}
+impl Line {
+    fn new() -> Self {
+        Self {
+            bytes: 0,
+            heads: [NONE; 64],
+        }
+    }
+}
+struct Frame {
+    occupied: u64,
+    lines: [Option<Box<Line>>; 64],
+}
+impl Frame {
+    fn new() -> Self {
+        Self {
+            occupied: 0,
+            lines: std::array::from_fn(|_| None),
+        }
+    }
+    fn head(&self, byte: u16) -> Id {
+        self.lines[usize::from(byte / 64)]
+            .as_ref()
+            .map_or(NONE, |l| l.heads[usize::from(byte % 64)])
+    }
+    fn attach(&mut self, byte: u16, head: Id) {
+        let li = usize::from(byte / 64);
+        let bi = usize::from(byte % 64);
+        let line = self.lines[li].get_or_insert_with(|| Box::new(Line::new()));
+        self.occupied |= 1u64 << li;
+        line.bytes |= 1u64 << bi;
+        line.heads[bi] = head;
+    }
+    fn replace_head(&mut self, byte: u16, head: Id) {
+        let li = usize::from(byte / 64);
+        let bi = usize::from(byte % 64);
+        let line = self.lines[li].as_mut().expect("live byte bucket");
+        line.heads[bi] = head;
+        if head == NONE {
+            line.bytes &= !(1u64 << bi);
+            if line.bytes == 0 {
+                self.occupied &= !(1u64 << li);
+                self.lines[li] = None;
+            }
+        }
+    }
+}
+/// Inclusive bit interval. Both endpoints are in 0..64; full words never
+/// shift by 64.
+fn bits(first: u32, last: u32) -> u64 {
+    (u64::MAX << first) & (u64::MAX >> (63 - last))
+}
+
+#[derive(Default)]
+pub(super) struct PhysicalIndex {
+    frames: HashMap<u32, Box<Frame>>,
+    classes: Arena<Class>,
+    covers: Arena<Cover>,
+}
+impl PhysicalIndex {
+    pub fn interval(&self, id: Id) -> Interval {
+        self.classes[id].interval
+    }
+    pub fn head(&self, id: Id) -> Id {
+        self.classes[id].subscribers
+    }
+    pub fn set_head(&mut self, id: Id, head: Id) {
+        self.classes[id].subscribers = head;
+    }
+    pub fn clear_stamps(&mut self) {
+        for c in self.classes.iter_mut() {
+            c.seen = 0;
+        }
+    }
+    /// Our intervals have length 1..15. At most 1+...+15 distinct intervals
+    /// can cover the first byte, independent of the number of subscribers.
+    pub fn intern(&mut self, interval: Interval) -> Id {
+        let frame = self
+            .frames
+            .entry(interval.frame)
+            .or_insert_with(|| Box::new(Frame::new()));
+        let mut link = frame.head(interval.start);
+        while link != NONE {
+            let c = self.covers[link];
+            if self.classes[c.class].interval == interval {
+                return c.class;
+            }
+            link = c.next;
+        }
+        let id = self.classes.add(Class {
+            interval,
+            subscribers: NONE,
+            coverage: NONE,
+            seen: 0,
+        });
+        let mut first = NONE;
+        // Prepend in reverse order so release walks the bytes in ascending order.
+        for b in (interval.start..interval.end).rev() {
+            let old = frame.head(b);
+            let new = self.covers.add(Cover {
+                class: id,
+                previous: NONE,
+                next: old,
+                next_in_class: first,
+            });
+            if old != NONE {
+                self.covers[old].previous = new;
+            }
+            frame.attach(b, new);
+            first = new;
+        }
+        self.classes[id].coverage = first;
+        id
+    }
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn watches_frame(&self, frame: u32) -> bool {
+        self.frames.contains_key(&frame)
+    }
+    pub fn release_if_empty(&mut self, id: Id) {
+        if self.classes[id].subscribers != NONE {
+            return;
+        }
+        let class = self.classes.take(id);
+        let key = class.interval.frame;
+        let frame = self.frames.get_mut(&key).expect("live frame");
+        let mut link = class.coverage;
+        for byte in class.interval.start..class.interval.end {
+            let c = self.covers.take(link);
+            if c.previous == NONE {
+                frame.replace_head(byte, c.next);
+            } else {
+                self.covers[c.previous].next = c.next;
+            }
+            if c.next != NONE {
+                self.covers[c.next].previous = c.previous;
+            }
+            link = c.next_in_class;
+        }
+        debug_assert_eq!(link, NONE);
+        if frame.occupied == 0 {
+            self.frames.remove(&key);
+        }
+    }
+    /// Report each touched class once, without changing the lists being read.
+    pub fn touched(
+        &mut self,
+        interval: Interval,
+        epoch: u64,
+        work: &mut InvalidationWork,
+        mut visit: impl FnMut(Id),
+    ) {
+        let Some(frame) = self.frames.get(&interval.frame) else {
+            return;
+        };
+        let first = u32::from(interval.start);
+        let last = u32::from(interval.end) - 1;
+        let mut lines = frame.occupied & bits(first / 64, last / 64);
+        while lines != 0 {
+            let li = lines.trailing_zeros();
+            lines &= lines - 1;
+            let line = frame.lines[li as usize].as_ref().expect("occupied line");
+            #[cfg(test)]
+            {
+                work.lines += 1;
+            }
+            let base = li * 64;
+            // Lines are a search filter, not an invalidation unit. Only exact
+            // overlapping bytes select classes; aliases do not widen a hit.
+            let mut bytes = line.bytes & bits(first.saturating_sub(base), (last - base).min(63));
+            while bytes != 0 {
+                let bi = bytes.trailing_zeros();
+                bytes &= bytes - 1;
+                work.watched_bytes += 1;
+                let mut edge = line.heads[bi as usize];
+                while edge != NONE {
+                    let c = self.covers[edge];
+                    let class = &mut self.classes[c.class];
+                    #[cfg(test)]
+                    {
+                        work.coverage_edges += 1;
+                    }
+                    // Several written bytes may cover one class. Walk its
+                    // owner list once, without skipping any affected owner.
+                    if class.seen != epoch {
+                        class.seen = epoch;
+                        #[cfg(test)]
+                        {
+                            work.classes += 1;
+                        }
+                        visit(class.subscribers);
+                    }
+                    edge = c.next;
+                }
+            }
+        }
+    }
+}
+#[cfg(test)]
+impl PhysicalIndex {
+    pub fn shape(&self) -> (usize, u32, usize, usize) {
+        (
+            self.frames.len(),
+            self.frames.values().map(|f| f.occupied.count_ones()).sum(),
+            self.classes.live(),
+            self.covers.live(),
+        )
+    }
+}

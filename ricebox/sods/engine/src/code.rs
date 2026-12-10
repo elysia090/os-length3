@@ -1,0 +1,671 @@
+//! Owner-local executable versions. An entry slot is a symbolic guest address,
+//! not a naked function pointer. Publication consumes one request identity and
+//! revalidates its captured dependencies. Editable CFG views are not guards.
+#[cfg(any(target_arch = "wasm32", test))]
+mod byte_copy;
+use crate::{
+    cache::{RelImage, SpanIndex},
+    cpu::Cpu,
+    memory::Memory,
+    region::Plan,
+    tier::byte_copy::ByteCopy,
+};
+#[repr(C)]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+struct CallFrame {
+    cpu: *mut Cpu,
+    memory: *mut Memory,
+    scratch: u64,
+    last_pc: u64,
+    index: *mut SpanIndex,
+    fault: Option<crate::memory::Fault>,
+    single_mapping: bool,
+    // Set only from the exact plan of the bound entry, never from the
+    // memory helper's operands. Ordinary stack calls carry no copy shape.
+    byte_copy: Option<ByteCopy>,
+}
+#[cfg(target_arch = "wasm32")]
+const _: () = {
+    assert!(std::mem::offset_of!(CallFrame, cpu) == 0);
+    assert!(std::mem::offset_of!(CallFrame, memory) == 4);
+    assert!(std::mem::offset_of!(CallFrame, scratch) == 8);
+    assert!(std::mem::offset_of!(CallFrame, last_pc) == 16);
+};
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+struct Pending {
+    request: u64,
+    plan: Plan,
+    bytes: Vec<u8>,
+    artifact: u32,
+}
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+struct Version {
+    function: u32,
+    artifact: u64,
+    plan: Plan,
+    epoch: (u64, u64),
+    memory_epoch: u64,
+    byte_copy: Option<ByteCopy>,
+    pc_ordered: bool,
+    #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
+    observed_end: Option<crate::fusion::LinearEnd>,
+}
+struct Entry {
+    generation: u64,
+    version: Option<Version>,
+}
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Work {
+    pub requests: u64,
+    pub builds: u64,
+    pub emitted: u64,
+    pub bytes: u64,
+    pub bindings: u64,
+    pub dependency_checks: u64,
+}
+pub struct Executed {
+    pub retired: u32,
+    pub last_pc: u64,
+    pub fault: Option<crate::memory::Fault>,
+    pub returned: bool,
+    pub outside_direct: bool,
+    #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
+    pub observed: Option<crate::fusion::Invocation>,
+}
+pub struct Code {
+    base: u64,
+    addresses: RelImage<u32>,
+    entries: Vec<Entry>,
+    pending: Option<Pending>,
+    released: Vec<u32>,
+    pub work: Work,
+    learned_addresses: Option<RelImage<u32>>,
+    length: u32,
+    retained_preparations: usize,
+    learned: Vec<Option<(u32, crate::learning::PlanRecord)>>,
+}
+impl Code {
+    pub fn new(base: u64, length: u32) -> Self {
+        Self {
+            base,
+            addresses: RelImage::new(length),
+            entries: Vec::new(),
+            pending: None,
+            released: Vec::new(),
+            work: Work::default(),
+            learned_addresses: None,
+            length,
+            retained_preparations: 0,
+            learned: Vec::new(),
+        }
+    }
+    fn offset(&self, pc: u64) -> Option<u32> {
+        u32::try_from(pc.checked_sub(self.base)?).ok()
+    }
+    /// No CFG generation participates in this check. All executable dependencies
+    /// are captured instruction authorizations, including every spanned page.
+    fn validate(&mut self, id: u32, index: &SpanIndex, memory: &Memory) -> bool {
+        let e = &mut self.entries[id as usize];
+        let Some(v) = e.version.as_mut() else {
+            return false;
+        };
+        let memory_epoch = memory.code_epoch();
+        if memory_epoch != v.memory_epoch {
+            self.work.dependency_checks += v.plan.dependencies.len() as u64;
+            if v.plan
+                .dependencies
+                .iter()
+                .any(|&h| !index.authorize(h, |a, s| memory.authorized(a, s)))
+            {
+                self.released.push(v.function);
+                e.version = None;
+                return false;
+            }
+            v.memory_epoch = memory_epoch;
+        }
+        let w = index.work();
+        let epoch = (w.invalidated, w.evictions);
+        if epoch != v.epoch {
+            self.work.dependency_checks += v.plan.dependencies.len() as u64;
+            if v.plan.dependencies.iter().any(|&h| index.get(h).is_none()) {
+                self.released.push(v.function);
+                e.version = None;
+                return false;
+            }
+            v.epoch = epoch;
+        }
+        true
+    }
+    pub fn ready(&mut self, pc: u64, index: &SpanIndex, memory: &Memory) -> bool {
+        self.offset(pc)
+            .and_then(|o| self.addresses.get(o))
+            .is_some_and(|id| self.validate(id, index, memory))
+    }
+    pub fn pending_entry(&self) -> Option<u64> {
+        self.pending.as_ref().map(|p| p.plan.entry)
+    }
+    pub fn plan(&self, pc: u64) -> Option<&Plan> {
+        let id = self.addresses.get(self.offset(pc)?)?;
+        Some(&self.entries[id as usize].version.as_ref()?.plan)
+    }
+    pub fn prepare(&mut self, plan: Plan) -> bool {
+        let Some(bytes) = plan.compile() else {
+            return false;
+        };
+        let Some(request) = next_request() else {
+            return false;
+        };
+        self.work.requests += 1;
+        self.work.builds += 1;
+        self.work.emitted += plan.operations.len() as u64;
+        self.work.bytes += bytes.len() as u64;
+        self.pending = Some(Pending {
+            request,
+            plan,
+            bytes,
+            artifact: 0,
+        });
+        true
+    }
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn learn(&mut self, artifact: u32, record: crate::learning::PlanRecord) -> bool {
+        let Some(offset) = self.offset(record.entry) else {
+            return false;
+        };
+        if artifact == 0 {
+            return false;
+        }
+        // This is an unbound content candidate, not a live executable version.
+        // A newer recipe at the same entry replaces its slot; exact bytes and
+        // current-owner authorization are still checked when that entry is used.
+        if let Some(id) = self.learned_addresses.as_ref().and_then(|a| a.get(offset)) {
+            let slot = &mut self.learned[id as usize];
+            if slot.is_none() {
+                self.retained_preparations += 1;
+            }
+            *slot = Some((artifact, record));
+            return true;
+        }
+        if self.learned.len() >= crate::learning::MAX_PLANS {
+            return false;
+        }
+        if !self
+            .learned_addresses
+            .get_or_insert_with(|| RelImage::new(self.length))
+            .set(offset, self.learned.len() as u32)
+        {
+            return false;
+        }
+        self.learned.push(Some((artifact, record)));
+        self.retained_preparations += 1;
+        true
+    }
+    /// Immutable content survives successful binding and placement eviction.
+    /// It does not itself confer permission or hold a live subscription.
+    pub fn learned(&self, pc: u64) -> Option<(u32, crate::learning::PlanRecord)> {
+        let i = self.learned_addresses.as_ref()?.get(self.offset(pc)?)?;
+        self.learned[i as usize].clone()
+    }
+    /// A rejected observation disables only this owner's candidate. The Image's
+    /// shared content and other owners are unaffected; ordinary execution remains.
+    pub fn forget_learned(&mut self, pc: u64) -> Option<(u32, crate::learning::PlanRecord)> {
+        let i = self.learned_addresses.as_ref()?.get(self.offset(pc)?)?;
+        let record = self.learned[i as usize].take()?;
+        self.retained_preparations -= 1;
+        if self.retained_preparations == 0 {
+            self.learned_addresses = None;
+            self.learned.clear();
+        }
+        Some(record)
+    }
+    pub fn reuse(&mut self, plan: Plan, artifact: u32) -> bool {
+        let Some(request) = next_request() else {
+            return false;
+        };
+        self.work.requests += 1;
+        self.pending = Some(Pending {
+            request,
+            plan,
+            artifact,
+            bytes: Vec::new(),
+        });
+        true
+    }
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn pending_artifact(&self) -> u32 {
+        self.pending.as_ref().map(|p| p.artifact).unwrap_or(0)
+    }
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn pending_record(
+        &self,
+        index: &SpanIndex,
+        rules: &crate::rule::RuleStore,
+    ) -> Option<crate::learning::PlanRecord> {
+        let plan = &self.pending.as_ref()?.plan;
+        if plan.operations.len() != plan.dependencies.len() {
+            return None;
+        }
+        let mut operations = Vec::with_capacity(plan.operations.len());
+        for (op, &dependency) in plan.operations.iter().zip(&plan.dependencies) {
+            let id = index.get(dependency)?;
+            if index.pc(dependency) != Some(op.pc) || rules.rule(id) != op.rule {
+                return None;
+            }
+            operations.push((*op, rules.record(id).clone()));
+        }
+        Some(crate::learning::PlanRecord {
+            entry: plan.entry,
+            operations,
+            handoffs: plan.handoffs,
+        })
+    }
+    pub fn bytes(&self) -> &[u8] {
+        self.pending
+            .as_ref()
+            .map(|p| p.bytes.as_slice())
+            .unwrap_or(&[])
+    }
+    pub(crate) fn decline(&mut self, request: u64) -> bool {
+        if request == 0 || self.request() != request {
+            return false;
+        }
+        self.pending = None;
+        true
+    }
+    pub fn request(&self) -> u64 {
+        self.pending.as_ref().map(|p| p.request).unwrap_or(0)
+    }
+    pub fn bind(
+        &mut self,
+        request: u64,
+        function: u32,
+        index: &SpanIndex,
+        memory: &Memory,
+        #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))] fused: bool,
+    ) -> bool {
+        // Code content is shareable; permission to call it is not. The
+        // request selects this owner's pending plan, and all its captured
+        // byte and mapping dependencies must still authorize execution.
+        if request == 0 || self.request() != request {
+            return false;
+        }
+        let Some(p) = self.pending.take() else {
+            return false;
+        };
+        if p.plan
+            .dependencies
+            .iter()
+            .any(|&h| !index.authorize(h, |a, s| memory.authorized(a, s)))
+        {
+            return false;
+        }
+        let Some(offset) = self.offset(p.plan.entry) else {
+            return false;
+        };
+        let id = if let Some(id) = self.addresses.get(offset) {
+            id
+        } else {
+            let id = self.entries.len() as u32;
+            if !self.addresses.set(offset, id) {
+                return false;
+            }
+            self.entries.push(Entry {
+                generation: 0,
+                version: None,
+            });
+            id
+        };
+        let entry = &mut self.entries[id as usize];
+        let Some(generation) = entry.generation.checked_add(1) else {
+            return false;
+        };
+        if let Some(old) = entry.version.take() {
+            self.released.push(old.function);
+        }
+        let w = index.work();
+        entry.generation = generation;
+        entry.version = Some(Version {
+            function,
+            artifact: request,
+            byte_copy: p.plan.byte_copy(),
+            pc_ordered: p.plan.operations.windows(2).all(|w| w[0].pc < w[1].pc),
+            #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
+            observed_end: {
+                #[cfg(feature = "fragment-fusion")]
+                let ordinary = !fused;
+                #[cfg(not(feature = "fragment-fusion"))]
+                let ordinary = true;
+                ordinary.then(|| crate::fusion::LinearEnd::certify(&p.plan)).flatten()
+            },
+            plan: p.plan,
+            epoch: (w.invalidated, w.evictions),
+            memory_epoch: memory.code_epoch(),
+        });
+        self.work.bindings += 1;
+        true
+    }
+    pub fn entry(&self, pc: u64) -> Option<(u64, u64)> {
+        let id = self.addresses.get(self.offset(pc)?)?;
+        let e = &self.entries[id as usize];
+        Some((e.generation, e.version.as_ref()?.artifact))
+    }
+    pub fn released(&mut self) -> Option<u32> {
+        self.released.pop()
+    }
+    #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
+    fn fragment(pc: u64, slot: u32, entry: &Entry, version: &Version) -> crate::fusion::Fragment {
+        crate::fusion::Fragment {
+            pc,
+            slot,
+            revision: entry.generation,
+            request: version.artifact,
+        }
+    }
+    #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
+    pub fn observation_fragment(
+        &self,
+        pc: u64,
+    ) -> Option<(crate::fusion::Fragment, crate::fusion::LinearEnd)> {
+        let id = self.addresses.get(self.offset(pc)?)?;
+        let entry = &self.entries[id as usize];
+        let version = entry.version.as_ref()?;
+        // Pure metadata lookup. The actual dispatch still validates the version.
+        Some((Self::fragment(pc, id, entry, version), version.observed_end?))
+    }
+    #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
+    pub(crate) fn upgrade_sources_live(
+        &mut self,
+        proposal: &crate::fusion::Proposal,
+        index: &SpanIndex,
+        memory: &Memory,
+    ) -> bool {
+        proposal.versions().all(|expected| {
+            self.observation_fragment(expected.pc)
+                .is_some_and(|(live, _)| live == expected)
+                && self.ready(expected.pc, index, memory)
+        })
+    }
+    #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
+    pub(crate) fn prepare_upgrade(
+        &mut self,
+        proposal: &crate::fusion::Proposal,
+        index: &SpanIndex,
+        memory: &Memory,
+    ) -> bool {
+        if self.pending.is_some() || !self.upgrade_sources_live(proposal, index, memory) {
+            return false;
+        }
+        let plan = proposal.assemble(proposal.versions().map(|fragment| {
+            // All exact versions were checked above under this same borrow.
+            let (_, end) = self.observation_fragment(fragment.pc).unwrap();
+            (self.plan(fragment.pc).unwrap(), end)
+        }));
+        plan.is_some_and(|plan| self.prepare(plan))
+    }
+    #[cfg(target_arch = "wasm32")]
+    pub fn run(
+        &mut self,
+        cpu: &mut Cpu,
+        budget: u32,
+        memory: &mut Memory,
+        index: &mut SpanIndex,
+        single_mapping: bool,
+        linked: bool,
+        #[cfg(feature = "fusion-observation")] observing: bool,
+    ) -> Option<Executed> {
+        let id = self.offset(cpu.pc).and_then(|o| self.addresses.get(o))?;
+        if !self.validate(id, index, memory) {
+            return None;
+        }
+        let v = self.entries[id as usize].version.as_ref().unwrap();
+        #[cfg(feature = "fusion-observation")]
+        let pc_before = cpu.pc;
+        let mut frame = CallFrame {
+            cpu,
+            memory,
+            scratch: 0,
+            last_pc: 0,
+            index,
+            fault: None,
+            single_mapping,
+            byte_copy: v.byte_copy,
+        };
+        // The embedding only installs the exact requested module's export.
+        let run: unsafe extern "C" fn(*mut CallFrame, u32) -> u32 =
+            unsafe { std::mem::transmute(v.function) };
+        let retired = unsafe { run(&mut frame, budget) };
+        // Last-op exits are O(1). An early taken conditional in an ordered
+        // cold prefix is identified by binary search in its immutable plan.
+        // Don't scan operations, request code on a mere cut, or assume that
+        // the branch's unchosen destination is the actual successor.
+        // This is cold acquisition metadata, not a fusion crossing witness.
+        use crate::{
+            region::{ExitKind, Target},
+            x86::Instruction as I,
+        };
+        let last = v.plan.operations.last();
+        let completed = retired != 0 && last.is_some_and(|op| op.pc == frame.last_pc);
+        let returned =
+            completed && last.is_some_and(|op| matches!(op.rule.instruction, I::Return(_)));
+        let outside_direct = linked
+            && retired != 0
+            && {
+                let selected = if completed {
+                    last
+                } else if v.pc_ordered {
+                    v.plan
+                        .operations
+                        .binary_search_by_key(&frame.last_pc, |op| op.pc)
+                        .ok()
+                        .map(|i| &v.plan.operations[i])
+                } else {
+                    None
+                };
+                selected.is_some_and(|op|matches!(op.rule.instruction,I::Branch(..)|I::Jump(_)) &&
+                [op.taken,op.fallthrough].iter().any(|t|matches!(t,Target::Outside(e) if e.kind==ExitKind::Cold && e.pc==cpu.pc)))
+            };
+        Some(Executed {
+            returned,
+            outside_direct,
+            retired,
+            last_pc: frame.last_pc,
+            fault: frame.fault,
+            #[cfg(feature = "fusion-observation")]
+            observed: if observing && frame.fault.is_none() {
+                v.observed_end.and_then(|end| {
+                    let fragment = Self::fragment(pc_before, id, &self.entries[id as usize], v);
+                    end.invocation(fragment, budget, retired, frame.last_pc, cpu.pc)
+                })
+            } else {
+                None
+            },
+        })
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn run(
+        &mut self,
+        _: &mut Cpu,
+        _: u32,
+        _: &mut Memory,
+        _: &mut SpanIndex,
+        _: bool,
+        _: bool,
+    ) -> Option<Executed> {
+        None
+    }
+}
+fn next_request() -> Option<u64> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_update(
+        std::sync::atomic::Ordering::Relaxed,
+        std::sync::atomic::Ordering::Relaxed,
+        |n| n.checked_add(1),
+    )
+    .ok()
+}
+/// The generated module calls this Wasm export directly, not through a JS guest
+/// semantics callback. A failure deoptimizes before the attempted load; resident
+/// execution reports the precise fault using the same memory implementation.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sods_region_read(
+    memory: *mut Memory,
+    address: u64,
+    length: u32,
+    out: *mut u64,
+) -> u32 {
+    if memory.is_null() || out.is_null() || length > 8 {
+        return 0;
+    }
+    match unsafe { &*memory }.read(address, length as usize) {
+        Ok(value) => {
+            unsafe { *out = value };
+            1
+        }
+        Err(_) => 0,
+    }
+}
+/// Stable generated-code import: existing hosts link this same owner export.
+/// A copy region instead enters its verified span runner through this same
+/// type. Its bound plan, not a reserved guest address or an operand tag,
+/// determines which meaning is valid for this frame.
+/// A stack plan uses the original operand semantics and exact guest faults.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sods_region_stack(frame: *mut CallFrame, first: u64, second: u64) -> u32 {
+    let frame = unsafe { &mut *frame };
+    if let Some(shape) = frame.byte_copy {
+        let Ok(budget) = u32::try_from(first) else {
+            return 0;
+        };
+        if second != 0 {
+            return 0;
+        }
+        return byte_copy::execute(frame, budget, shape);
+    }
+    let memory = unsafe { &mut *frame.memory };
+    let result = memory.stack_word(first, second, frame.single_mapping, unsafe {
+        &mut *frame.index
+    });
+    match result {
+        Ok(()) => 1,
+        Err(fault) => {
+            frame.fault = Some(fault);
+            0
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        cache::ByteSource,
+        region::{Exit, ExitKind, Operation, Target},
+        rule::Rule,
+        x86::Instruction,
+    };
+    #[test]
+    fn content_recipes_replace_without_leaks_and_survive_successful_lookups() {
+        let record = |entry, length| crate::learning::PlanRecord {
+            entry,
+            operations: vec![(
+                Operation {
+                    pc: entry,
+                    rule: Rule {
+                        instruction: Instruction::Nop,
+                        length,
+                    },
+                    taken: Target::Outside(Exit {
+                        pc: entry + u64::from(length),
+                        kind: ExitKind::Cold,
+                    }),
+                    fallthrough: Target::Outside(Exit {
+                        pc: entry + u64::from(length),
+                        kind: ExitKind::Cold,
+                    }),
+                },
+                crate::learning::RuleRecord {
+                    bytes: if length == 1 {
+                        vec![0x90]
+                    } else {
+                        vec![0x66, 0x90]
+                    },
+                    rule: Rule {
+                        instruction: Instruction::Nop,
+                        length,
+                    },
+                },
+            )],
+            handoffs: 0,
+        };
+        let mut code = Code::new(0, 4096);
+        assert!(code.learn(1, record(0, 1)));
+        assert!(code.learn(1, record(0, 1)));
+        assert_eq!((code.learned.len(), code.retained_preparations), (1, 1));
+        assert!(code.learn(2, record(0, 2)));
+        assert!(code.learn(3, record(16, 1)));
+        let (artifact, selected) = code.learned(0).unwrap();
+        assert_eq!(artifact, 2);
+        assert_eq!(selected.operations[0].1.bytes, [0x66, 0x90]);
+        assert_eq!((code.learned.len(), code.retained_preparations), (2, 2));
+        assert_eq!(code.learned(0).unwrap().0, 2);
+        assert_eq!(code.forget_learned(0).unwrap().0, 2);
+        assert_eq!((code.learned.len(), code.retained_preparations), (2, 1));
+        // Reuse an explicitly rejected entry while another candidate remains live.
+        assert!(code.learn(4, record(0, 1)));
+        assert_eq!((code.learned.len(), code.retained_preparations), (2, 2));
+        assert_eq!(code.forget_learned(0).unwrap().0, 4);
+        assert_eq!(code.forget_learned(16).unwrap().0, 3);
+        assert!(code.learned.is_empty());
+        assert!(code.learned_addresses.is_none());
+        assert_eq!(code.retained_preparations, 0);
+        assert!(code.forget_learned(0).is_none());
+    }
+    #[test]
+    fn one_shot_publication_is_bound_to_the_captured_authorization() {
+        let mut index = SpanIndex::new(4);
+        let guard = index
+            .insert(
+                0,
+                0,
+                &[ByteSource {
+                    frame: 0,
+                    offset: 0,
+                    mapping: 0,
+                }],
+            )
+            .unwrap();
+        let plan = Plan {
+            entry: 0,
+            operations: vec![Operation {
+                pc: 0,
+                rule: Rule {
+                    instruction: Instruction::Nop,
+                    length: 1,
+                },
+                taken: Target::Outside(Exit {
+                    pc: 1,
+                    kind: ExitKind::Cold,
+                }),
+                fallthrough: Target::Outside(Exit {
+                    pc: 1,
+                    kind: ExitKind::Cold,
+                }),
+            }],
+            dependencies: vec![guard],
+            handoffs: 0,
+        };
+        let mut code = Code::new(0, 4096);
+        assert!(code.prepare(plan.clone()));
+        let token = code.request();
+        assert!(!code.bind(token + 1, 1, &index, &Memory::default()));
+        assert_eq!(code.request(), token);
+        assert!(code.bind(token, 1, &index, &Memory::default()));
+        assert!(!code.bind(token, 1, &index, &Memory::default()));
+        assert!(code.prepare(plan));
+        let token = code.request();
+        index.invalidate(guard);
+        assert!(!code.bind(token, 1, &index, &Memory::default()));
+        assert_eq!(code.request(), 0);
+    }
+}

@@ -1,0 +1,762 @@
+//! Compiles an immutable observed region to Wasm. All control edges use a dense
+//! br_table dispatch except for a closed, pure register loop. Cold entries,
+//! effects and failed read guards still leave before the next instruction.
+//! Both paths return the exact completed prefix for every finite budget.
+pub(crate) mod byte_copy;
+mod register_block;
+
+use crate::{
+    cpu::{AF, ARITHMETIC, CF, OF, PF, SF, ZF},
+    region::{Exit, ExitKind, Plan, Target},
+    x86::{Alu, Instruction, Operand, Register, Width},
+};
+const REGS: u32 = 2;
+const FLAGS: u32 = 18;
+const LEFT: u32 = 19;
+const A: u32 = 20;
+const B: u32 = 21;
+const RESULT: u32 = 22;
+const CARRY: u32 = 23;
+const START: u32 = 24;
+const PC: u32 = 25;
+const LOADED: u32 = 26;
+const INDEX: u32 = 27;
+const CPU: u32 = 28;
+const MEMORY: u32 = 29;
+const SCRATCH: u32 = 30;
+const LAST: u32 = 31;
+#[derive(Default)]
+struct Bytes(Vec<u8>);
+impl Bytes {
+    fn byte(&mut self, n: u8) {
+        self.0.push(n);
+    }
+    fn u(&mut self, mut v: u64) {
+        loop {
+            let byte = (v & 127) as u8;
+            v >>= 7;
+            self.byte(byte | if v == 0 { 0 } else { 128 });
+            if v == 0 {
+                break;
+            }
+        }
+    }
+    fn s(&mut self, mut v: i64) {
+        loop {
+            let byte = (v & 127) as u8;
+            v >>= 7;
+            let done = (v == 0 && byte & 64 == 0) || (v == -1 && byte & 64 != 0);
+            self.byte(byte | if done { 0 } else { 128 });
+            if done {
+                break;
+            }
+        }
+    }
+    fn name(&mut self, s: &str) {
+        self.u(s.len() as u64);
+        self.0.extend_from_slice(s.as_bytes());
+    }
+    fn section(&mut self, id: u8, b: Bytes) {
+        self.byte(id);
+        self.u(b.0.len() as u64);
+        self.0.extend_from_slice(&b.0);
+    }
+    fn op(&mut self, opcode: u8) {
+        self.byte(opcode);
+    }
+    fn local(&mut self, i: u32) {
+        self.op(0x20);
+        self.u(i as u64);
+    }
+    fn set(&mut self, i: u32) {
+        self.op(0x21);
+        self.u(i as u64);
+    }
+    fn i32(&mut self, v: i32) {
+        self.op(0x41);
+        self.s(v as i64);
+    }
+    fn i64(&mut self, v: u64) {
+        self.op(0x42);
+        self.s(v as i64);
+    }
+    fn mask(&mut self, w: Width) {
+        if w != Width::Qword {
+            self.i64(w.mask());
+            self.op(0x83);
+        }
+    }
+    fn load(&mut self, offset: u32) {
+        self.local(CPU);
+        self.op(0x29);
+        self.u(3);
+        self.u(offset as u64);
+    }
+    fn store(&mut self, offset: u32, local: u32) {
+        self.local(CPU);
+        self.local(local);
+        self.op(0x37);
+        self.u(3);
+        self.u(offset as u64);
+    }
+    fn value(&mut self, o: Operand, w: Width) {
+        match o {
+            Operand::Register(r) => {
+                self.local(REGS + r.index as u32);
+                if r.high {
+                    self.i64(8);
+                    self.op(0x88);
+                }
+                self.mask(w);
+            }
+            Operand::Immediate(v) => self.i64(v & w.mask()),
+            Operand::Memory(_) => self.local(LOADED),
+        }
+    }
+    fn write(&mut self, r: Register, w: Width) {
+        self.mask(w);
+        if matches!(w, Width::Byte | Width::Word) {
+            self.set(RESULT);
+            self.local(REGS + r.index as u32);
+            let shift = if r.high { 8 } else { 0 };
+            self.i64(!(w.mask() << shift));
+            self.op(0x83);
+            self.local(RESULT);
+            if shift != 0 {
+                self.i64(shift);
+                self.op(0x86);
+            }
+            self.op(0x84);
+        }
+        self.set(REGS + r.index as u32);
+    }
+    fn flag(&mut self, mask: u64, build: impl FnOnce(&mut Self)) {
+        if mask != 0 {
+            build(self);
+            self.op(0x84);
+        }
+    }
+}
+fn arithmetic(b: &mut Bytes, op: Alu, w: Width, dst: Operand, src: Operand, live: u64) {
+    b.value(dst, w);
+    b.set(A);
+    b.value(src, w);
+    b.set(B);
+    if matches!(op, Alu::Adc | Alu::Sbb) {
+        b.local(FLAGS);
+        b.i64(1);
+        b.op(0x83);
+        b.set(CARRY);
+    }
+    if op == Alu::Neg {
+        b.local(A);
+        b.set(B);
+        b.i64(0);
+        b.set(A);
+    }
+    b.local(A);
+    b.local(B);
+    b.op(match op {
+        Alu::Add | Alu::Adc | Alu::Inc => 0x7c,
+        Alu::Sub | Alu::Sbb | Alu::Compare | Alu::Dec | Alu::Neg => 0x7d,
+        Alu::And | Alu::Test => 0x83,
+        Alu::Or => 0x84,
+        Alu::Xor => 0x85,
+        Alu::Not => unreachable!(),
+    });
+    if matches!(op, Alu::Adc | Alu::Sbb) {
+        b.local(CARRY);
+        b.op(if op == Alu::Adc { 0x7c } else { 0x7d });
+    }
+    b.mask(w);
+    b.set(RESULT);
+    publish_arithmetic(b, op, w, live);
+    if !matches!(op, Alu::Compare | Alu::Test) {
+        let Operand::Register(r) = dst else {
+            unreachable!()
+        };
+        b.local(RESULT);
+        b.write(r, w);
+    }
+}
+/// Publish only the demanded status lanes. A, B, RESULT and (for ADC/SBB)
+/// CARRY still hold this producer's values; they are not guest-register aliases.
+/// Bits outside the mask, including the carry preserved by INC/DEC, stay intact.
+fn publish_arithmetic(b: &mut Bytes, op: Alu, w: Width, live: u64) {
+    if live != 0 {
+        b.local(FLAGS);
+        b.i64(!live);
+        b.op(0x83);
+        let sub = matches!(op, Alu::Sub | Alu::Sbb | Alu::Compare | Alu::Dec | Alu::Neg);
+        let logical = matches!(op, Alu::And | Alu::Or | Alu::Xor | Alu::Test);
+        if !logical {
+            b.flag(live & CF, |b| {
+                if sub {
+                    b.local(A);
+                    b.local(B);
+                    b.op(0x54);
+                } else {
+                    b.local(RESULT);
+                    b.local(A);
+                    b.op(0x54);
+                }
+                if matches!(op, Alu::Adc | Alu::Sbb) {
+                    b.local(if sub { A } else { RESULT });
+                    b.local(if sub { B } else { A });
+                    b.op(0x51);
+                    b.local(CARRY);
+                    b.op(0xa7);
+                    b.op(0x71);
+                    b.op(0x72);
+                }
+                b.op(0xad);
+            });
+            b.flag(live & OF, |b| {
+                b.local(A);
+                b.local(B);
+                b.op(0x85);
+                if !sub {
+                    b.i64(u64::MAX);
+                    b.op(0x85);
+                }
+                b.local(A);
+                b.local(RESULT);
+                b.op(0x85);
+                b.op(0x83);
+                b.i64((w.bits() - 1) as u64);
+                b.op(0x88);
+                b.i64(1);
+                b.op(0x83);
+                b.i64(11);
+                b.op(0x86);
+            });
+            b.flag(live & AF, |b| {
+                b.local(A);
+                b.local(B);
+                b.op(0x85);
+                b.local(RESULT);
+                b.op(0x85);
+                b.i64(16);
+                b.op(0x83);
+            });
+        }
+        b.flag(live & ZF, |b| {
+            b.local(RESULT);
+            b.op(0x50);
+            b.op(0xad);
+            b.i64(6);
+            b.op(0x86);
+        });
+        b.flag(live & SF, |b| {
+            b.local(RESULT);
+            b.i64((w.bits() - 1) as u64);
+            b.op(0x88);
+            b.i64(7);
+            b.op(0x86);
+        });
+        b.flag(live & PF, |b| {
+            b.local(RESULT);
+            b.i64(255);
+            b.op(0x83);
+            b.op(0xa7);
+            b.op(0x69);
+            b.i32(1);
+            b.op(0x71);
+            b.op(0x45);
+            b.op(0xad);
+            b.i64(2);
+            b.op(0x86);
+        });
+        b.set(FLAGS);
+    }
+}
+
+fn condition_lanes(cc: u8) -> u64 {
+    match cc >> 1 {
+        0 => OF,
+        1 => CF,
+        2 => ZF,
+        3 => CF | ZF,
+        4 => SF,
+        5 => PF,
+        6 => SF | OF,
+        _ => SF | OF | ZF,
+    }
+}
+fn condition(b: &mut Bytes, cc: u8) {
+    match cc >> 1 {
+        0..=5 => {
+            b.local(FLAGS);
+            b.i64(condition_lanes(cc));
+            b.op(0x83);
+            b.i64(0);
+            b.op(0x52);
+        }
+        _ => {
+            b.local(FLAGS);
+            b.i64(7);
+            b.op(0x88);
+            b.local(FLAGS);
+            b.i64(11);
+            b.op(0x88);
+            b.op(0x85);
+            b.i64(1);
+            b.op(0x83);
+            b.op(0xa7);
+            if cc >> 1 == 7 {
+                b.local(FLAGS);
+                b.i64(ZF);
+                b.op(0x83);
+                b.i64(0);
+                b.op(0x52);
+                b.op(0x72);
+            }
+        }
+    }
+    if cc & 1 != 0 {
+        b.op(0x45);
+    }
+}
+
+pub fn supported(i: Instruction) -> bool {
+    match i {
+        Instruction::Nop
+        | Instruction::Carry(_)
+        | Instruction::Branch(_, _)
+        | Instruction::Jump(_)
+        | Instruction::Lea(_, _, _) => true,
+        Instruction::Push(Width::Qword, Operand::Memory(_))
+        | Instruction::Pop(Width::Qword, Operand::Memory(_)) => true,
+        Instruction::Mov(_, Operand::Register(_), _) => true,
+        Instruction::Alu(op, _, Operand::Register(_), _) if op != Alu::Not => true,
+        _ => false,
+    }
+}
+/// A RET inside an arbitrary plan is not a fallthrough. Only a terminal
+/// operation can reuse the normal precise return implementation.
+pub(crate) fn supported_at(i: Instruction, terminal: bool) -> bool {
+    supported(i) || (terminal && matches!(i, Instruction::Return(_)))
+}
+fn memory_operand(i: Instruction) -> Option<(crate::x86::Address, Width)> {
+    match i {
+        Instruction::Mov(w, _, Operand::Memory(a))
+        | Instruction::Alu(_, w, _, Operand::Memory(a)) => Some((a, w)),
+        _ => None,
+    }
+}
+impl Bytes {
+    fn location(&mut self, pc: u64, entry: u64) {
+        self.local(START);
+        self.i64(pc.wrapping_sub(entry));
+        self.op(0x7c);
+    }
+    fn address(&mut self, a: crate::x86::Address, next: u64, entry: u64) {
+        if a.rip {
+            self.location(next, entry);
+        } else if let Some(r) = a.base {
+            self.local(REGS + r as u32);
+        } else {
+            self.i64(0);
+        }
+        if let Some(r) = a.index {
+            self.local(REGS + r as u32);
+            self.i64(a.scale as u64);
+            self.op(0x86);
+            self.op(0x7c);
+        }
+        self.i64(a.displacement as i64 as u64);
+        self.op(0x7c);
+        if a.narrow {
+            self.i64(u32::MAX as u64);
+            self.op(0x83);
+        }
+        if a.fs {
+            self.load(144);
+            self.op(0x7c);
+        }
+    }
+    fn go(&mut self, target: Target, plan: &Plan, depth: u32) {
+        let pc = match target {
+            Target::Inside(n) => plan.operations[n as usize].pc,
+            Target::Outside(e) => e.pc,
+        };
+        self.location(pc, plan.entry);
+        self.set(PC);
+        match target {
+            Target::Inside(n) => {
+                self.i32(n as i32);
+                self.set(INDEX);
+                self.op(0x0c);
+                self.u(depth as u64);
+            }
+            Target::Outside(_) => {
+                self.op(0x0c);
+                self.u(depth as u64 + 1);
+            }
+        }
+    }
+}
+impl Plan {
+    pub(crate) fn byte_copy(&self) -> Option<byte_copy::ByteCopy> {
+        byte_copy::ByteCopy::from_operations(&self.operations)
+    }
+    pub fn compile(&self) -> Option<Vec<u8>> {
+        if self.byte_copy().is_some() {
+            return Some(byte_copy::ByteCopy::module());
+        }
+        let n = self.operations.len();
+        if n == 0
+            || n > 128
+            || self
+                .operations
+                .iter()
+                .enumerate()
+                .any(|(i, o)| !supported_at(o.rule.instruction, i + 1 == n))
+        {
+            return None;
+        }
+        let reads_memory = self.operations.iter().any(|o| {
+            memory_operand(o.rule.instruction).is_some()
+                || matches!(o.rule.instruction, Instruction::Return(_))
+        });
+        let stack_memory = self.operations.iter().any(|o| {
+            matches!(
+                o.rule.instruction,
+                Instruction::Push(Width::Qword, Operand::Memory(_))
+                    | Instruction::Pop(Width::Qword, Operand::Memory(_))
+            )
+        });
+        let block = register_block::RegisterLoop::from_plan(self);
+        let mut b = Bytes::default();
+        b.u(if block.is_some() { 6 } else { 5 });
+        b.u(17);
+        b.byte(0x7e);
+        b.u(1);
+        b.byte(0x7f);
+        b.u(7);
+        b.byte(0x7e);
+        b.u(4);
+        b.byte(0x7f);
+        b.u(1);
+        b.byte(0x7e);
+        if block.is_some() {
+            // The bounded register loop needs two locals for the short grant.
+            b.u(2);
+            b.byte(0x7f);
+            // A zero grant has no effect: return before reading even a valid frame.
+            b.local(1);
+            b.op(0x45);
+            b.op(0x04);
+            b.byte(0x40);
+            b.i32(0);
+            b.op(0x0f);
+            b.op(0x0b);
+        }
+        // The call frame owns pointers, never guest-accessible addresses.
+        b.local(0);
+        b.op(0x28);
+        b.u(2);
+        b.u(0);
+        b.set(CPU);
+        b.local(0);
+        b.op(0x28);
+        b.u(2);
+        b.u(4);
+        b.set(MEMORY);
+        b.local(0);
+        b.i32(8);
+        b.op(0x6a);
+        b.set(SCRATCH);
+        for i in 0..16 {
+            b.load(i * 8);
+            b.set(REGS + i);
+        }
+        b.load(136);
+        b.set(FLAGS);
+        b.load(128);
+        b.set(START);
+        b.local(START);
+        b.set(PC);
+        b.local(1);
+        b.set(LEFT);
+        b.i32(0);
+        b.set(INDEX);
+        if let Some(block) = block {
+            block.emit(&mut b);
+        } else {
+            b.op(0x02);
+            b.byte(0x40); // materialization exit
+            b.op(0x03);
+            b.byte(0x40); // dispatch
+            b.local(LEFT);
+            b.op(0x45);
+            b.op(0x0d);
+            b.u(1);
+            b.op(0x02);
+            b.byte(0x40); // invalid dispatch
+            for _ in 0..n {
+                b.op(0x02);
+                b.byte(0x40);
+            }
+            b.local(INDEX);
+            b.op(0x0e);
+            b.u(n as u64);
+            for i in 0..n {
+                b.u(i as u64);
+            }
+            b.u(n as u64);
+            for (i, o) in self.operations.iter().enumerate() {
+                b.op(0x0b);
+                let depth = (n - i) as u32;
+                let instruction = o.rule.instruction;
+                if let Some((a, w)) = memory_operand(instruction) {
+                    b.local(MEMORY);
+                    b.address(a, o.pc.wrapping_add(o.rule.length as u64), self.entry);
+                    b.i32((w.bits() / 8) as i32);
+                    b.local(SCRATCH);
+                    b.op(0x10);
+                    b.u(0);
+                    b.op(0x45);
+                    b.op(0x04);
+                    b.byte(0x40);
+                    b.go(
+                        Target::Outside(Exit {
+                            pc: o.pc,
+                            kind: ExitKind::ReadGuard,
+                        }),
+                        self,
+                        depth + 1,
+                    );
+                    b.op(0x0b);
+                    b.local(SCRATCH);
+                    b.op(0x29);
+                    b.u(3);
+                    b.u(0);
+                    b.set(LOADED);
+                }
+                match instruction {
+                    Instruction::Nop | Instruction::Branch(_, _) | Instruction::Jump(_) => {}
+                    Instruction::Return(extra) => {
+                        // The exact stack word is read before RSP or the dynamic
+                        // PC is committed. A refusal materializes the unchanged
+                        // RET so resident execution, not preparation, owns it.
+                        b.local(MEMORY);
+                        b.local(REGS + 4);
+                        b.i32(8);
+                        b.local(SCRATCH);
+                        b.op(0x10);
+                        b.u(0);
+                        b.op(0x45);
+                        b.op(0x04);
+                        b.byte(0x40);
+                        b.go(
+                            Target::Outside(Exit {
+                                pc: o.pc,
+                                kind: ExitKind::ReadGuard,
+                            }),
+                            self,
+                            depth + 1,
+                        );
+                        b.op(0x0b);
+                        b.local(SCRATCH);
+                        b.op(0x29);
+                        b.u(3);
+                        b.u(0);
+                        b.set(PC);
+                        b.local(REGS + 4);
+                        b.i64(8 + u64::from(extra));
+                        b.op(0x7c);
+                        b.set(REGS + 4);
+                    }
+                    Instruction::Carry(on) => {
+                        b.local(FLAGS);
+                        b.i64(!CF);
+                        b.op(0x83);
+                        if on {
+                            b.i64(CF);
+                            b.op(0x84);
+                        }
+                        b.set(FLAGS);
+                    }
+                    Instruction::Mov(w, Operand::Register(r), source) => {
+                        b.value(source, w);
+                        b.write(r, w);
+                    }
+                    Instruction::Lea(w, r, mut a) => {
+                        a.fs = false;
+                        b.address(a, o.pc.wrapping_add(o.rule.length as u64), self.entry);
+                        b.write(r, w);
+                    }
+                    Instruction::Push(Width::Qword, Operand::Memory(a))
+                    | Instruction::Pop(Width::Qword, Operand::Memory(a)) => {
+                        let pop = matches!(instruction, Instruction::Pop(_, _));
+                        b.local(REGS + 4);
+                        b.set(A); // old RSP, also the rollback value
+                        b.local(A);
+                        b.i64(8);
+                        b.op(if pop { 0x7c } else { 0x7d });
+                        b.set(B);
+                        b.local(0); // owner-local call frame
+                        if pop {
+                            b.local(A);
+                        } else {
+                            b.address(a, o.pc.wrapping_add(o.rule.length as u64), self.entry);
+                        }
+                        if pop {
+                            b.local(B);
+                            b.set(REGS + 4); // effective address uses new RSP
+                            b.address(a, o.pc.wrapping_add(o.rule.length as u64), self.entry);
+                            b.local(A);
+                            b.set(REGS + 4); // no architectural effect before success
+                        } else {
+                            b.local(B);
+                        }
+                        b.op(0x10);
+                        b.u(u64::from(reads_memory));
+                        b.op(0x45);
+                        b.op(0x04);
+                        b.byte(0x40);
+                        b.go(
+                            Target::Outside(Exit {
+                                pc: o.pc,
+                                kind: ExitKind::ReadGuard,
+                            }),
+                            self,
+                            depth + 1,
+                        );
+                        b.op(0x0b);
+                        b.local(B);
+                        b.set(REGS + 4);
+                    }
+                    Instruction::Alu(op, w, dst, src) => {
+                        let live = if matches!(op, Alu::Inc | Alu::Dec) {
+                            ARITHMETIC & !CF
+                        } else {
+                            ARITHMETIC
+                        };
+                        arithmetic(&mut b, op, w, dst, src, live);
+                    }
+                    _ => unreachable!(),
+                }
+                b.location(o.pc, self.entry);
+                b.set(LAST);
+                b.local(LEFT);
+                b.i32(1);
+                b.op(0x6b);
+                b.set(LEFT);
+                if matches!(
+                    instruction,
+                    Instruction::Push(_, _) | Instruction::Pop(_, _)
+                ) {
+                    // A store may revoke executable dependencies. Re-enter the
+                    // dispatcher after this committed instruction, before using any
+                    // later captured operation from the current artifact.
+                    b.go(
+                        Target::Outside(Exit {
+                            pc: o.pc.wrapping_add(o.rule.length as u64),
+                            kind: ExitKind::Cold,
+                        }),
+                        self,
+                        depth,
+                    );
+                } else if matches!(instruction, Instruction::Return(_)) {
+                    b.op(0x0c);
+                    b.u(u64::from(depth) + 1);
+                } else if let Instruction::Branch(cc, _) = instruction {
+                    condition(&mut b, cc);
+                    b.op(0x04);
+                    b.byte(0x40);
+                    b.go(o.taken, self, depth + 1);
+                    b.op(0x05);
+                    b.go(o.fallthrough, self, depth + 1);
+                    b.op(0x0b);
+                } else {
+                    b.go(o.taken, self, depth);
+                }
+            }
+            b.op(0x0b);
+            b.op(0x00); // invalid dispatch is never a guest side exit
+            b.op(0x0b);
+            b.op(0x0b);
+        }
+        for i in 0..16 {
+            b.store(i * 8, REGS + i);
+        }
+        b.store(136, FLAGS);
+        b.store(128, PC);
+        b.local(0);
+        b.local(LAST);
+        b.op(0x37);
+        b.u(3);
+        b.u(16);
+        b.local(1);
+        b.local(LEFT);
+        b.op(0x6b);
+        b.op(0x0b);
+        let mut module = Bytes(b"\0asm\x01\0\0\0".to_vec());
+        let mut ty = Bytes::default();
+        ty.u(1 + u64::from(reads_memory) + u64::from(stack_memory));
+        ty.byte(0x60);
+        ty.u(2);
+        ty.byte(0x7f);
+        ty.byte(0x7f);
+        ty.u(1);
+        ty.byte(0x7f);
+        if reads_memory {
+            ty.byte(0x60);
+            ty.u(4);
+            ty.byte(0x7f);
+            ty.byte(0x7e);
+            ty.byte(0x7f);
+            ty.byte(0x7f);
+            ty.u(1);
+            ty.byte(0x7f);
+        }
+        if stack_memory {
+            ty.byte(0x60);
+            ty.u(3);
+            ty.byte(0x7f);
+            ty.byte(0x7e);
+            ty.byte(0x7e);
+            ty.u(1);
+            ty.byte(0x7f);
+        }
+        module.section(1, ty);
+        let mut imports = Bytes::default();
+        imports.u(1 + u64::from(reads_memory) + u64::from(stack_memory));
+        imports.name("engine");
+        imports.name("memory");
+        imports.byte(2);
+        imports.byte(0);
+        imports.u(0);
+        if reads_memory {
+            imports.name("engine");
+            imports.name("read");
+            imports.byte(0);
+            imports.u(1);
+        }
+        if stack_memory {
+            imports.name("engine");
+            imports.name("stack");
+            imports.byte(0);
+            imports.u(1 + u64::from(reads_memory));
+        }
+        module.section(2, imports);
+        let mut functions = Bytes::default();
+        functions.u(1);
+        functions.u(0);
+        module.section(3, functions);
+        let mut exports = Bytes::default();
+        exports.u(1);
+        exports.name("run");
+        exports.byte(0);
+        exports.u(u64::from(reads_memory) + u64::from(stack_memory));
+        module.section(7, exports);
+        let mut code = Bytes::default();
+        code.u(1);
+        code.u(b.0.len() as u64);
+        code.0.extend(b.0);
+        module.section(10, code);
+        Some(module.0)
+    }
+}

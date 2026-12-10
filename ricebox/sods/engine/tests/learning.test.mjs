@@ -1,0 +1,193 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {readFile} from 'node:fs/promises';
+import {assemble,instantiate,module} from './support.mjs';
+import {open,run} from '../src/index.mjs';
+import {imageState} from '../src/image.mjs';
+import {openUserspace,startUserspace} from '../userspace.mjs';
+
+const compiler=await readFile(process.env.SODS_WASM);
+const options={argv:['guest'],env:[],randomBytes:new Uint8Array(16)};
+const body=`lea handler(%rip),%r11
+call *%r11
+mov $60,%eax
+syscall
+handler: mov $255,%edi
+add $1,%dil
+inc %dil
+adc $35,%dil
+end: ret`;
+const state=e=>({...e.context(),retired:e.work().retired});
+
+test('same Image reuses real generated code with new dependency bindings and exact finite prefixes',async t=>{
+  const f=await assemble(body);assert.equal(f.native.status,37);
+  const image=(await open(compiler))(f.bytes),cache=imageState(image).learning;
+  const compilation=t.mock.method(WebAssembly,'compile',WebAssembly.compile);
+  const cold=instantiate(await image.module(),()=>assert.fail('I/O'),options,cache);
+  cold.start(options);cold.compileEntries();
+  assert.equal(cold.run(2).code,0);assert.equal(cold.run(1).code,6);
+  const emitted=cold.pendingModule();assert.ok(WebAssembly.validate(emitted));
+  assert.equal(await cold.compilePending(),true);assert.equal(cold.run(100).exit,37);
+  assert.equal(cold.work().tier1Retired,4n);
+  const calls=compilation.mock.callCount();
+  assert.equal(cache.stats().plans,1);assert.ok(cache.stats().rules>4);
+  for(const budget of [0,1,2,3,4]){
+    const fresh=instantiate(await image.module(),()=>assert.fail('I/O'),options,cache);
+    fresh.start(options);fresh.compileEntries();
+    const reference=instantiate(module,()=>assert.fail('I/O'));reference.load(f.bytes);
+    reference.run(2);
+    assert.equal(fresh.run(2).code,0);
+    const atEntry=state(fresh);assert.deepEqual(atEntry,state(reference));
+    assert.equal(fresh.run(1).code,6);assert.deepEqual(state(fresh),atEntry);
+    assert.equal(fresh.pendingModule().length,0,'no new Wasm bytes emitted for an admitted recipe');
+    assert.equal(await fresh.compilePending(),true);
+    assert.equal(fresh.run(budget).code,0);assert.equal(reference.run(budget).code,0);
+    assert.deepEqual(state(fresh),state(reference));
+    assert.equal(fresh.work().tier1Retired,BigInt(budget));
+    assert.equal(fresh.register(7),[0n,255n,0n,1n,37n][budget]);
+    for(const key of ['decoded','emittedInstructions','regionBuilds'])assert.equal(fresh.work()[key],0n,key);
+    assert.equal(fresh.resources().compilations,0);assert.equal(fresh.work().regionBindings,1n);
+    assert.equal(fresh.work().learningRejected,0n);assert.equal(fresh.run(100).exit,37);
+  }
+  assert.equal(compilation.mock.callCount(),calls,'warm owners perform zero real WebAssembly.compile calls');
+  assert.equal(cache.stats().importRefusals,0);
+});
+
+test('owned fresh and concurrent owners share preparation but not RAM, registers or module bindings',async t=>{
+  const f=await assemble(`mov handler_cell(%rip),%r11
+call *%r11
+mov $60,%eax
+mov $37,%edi
+syscall
+handler: mov $1,%eax
+mov $1,%edi
+lea data(%rip),%rsi
+mov $8,%edx
+syscall
+incq data(%rip)
+ret
+.data
+data: .quad 17
+handler_cell: .quad handler`);
+  assert.equal(f.native.status,37);
+  const image=(await open(compiler))(f.bytes);
+  const nativeInstance=WebAssembly.Instance,bindings=[];
+  t.mock.method(WebAssembly,'Instance',function(m,i){if(i?.engine)bindings.push({module:m,memory:i.engine.memory});return new nativeInstance(m,i);});
+  const compile=t.mock.method(WebAssembly,'compile',WebAssembly.compile);
+  const launch=async()=>{const chunks=[];assert.equal(await run(image,(fd,b)=>{assert.equal(fd,1);chunks.push(Buffer.from(b));return b.length;},options),37);assert.deepEqual(Buffer.concat(chunks),f.native.stdout);};
+  await launch();const once={...image.work},calls=compile.mock.callCount();
+  await Promise.all([launch(),launch()]);await launch();
+  for(const key of ['decoded','emitted','units','compiled'])assert.equal(image.work[key],once[key],key);
+  assert.equal(image.work.requests,4);assert.equal(image.work.links,4);
+  assert.equal(compile.mock.callCount(),calls);
+  assert.equal(bindings.length,4);assert.equal(new Set(bindings.map(b=>b.module)).size,1);
+  assert.equal(new Set(bindings.map(b=>b.memory)).size,4);
+  assert.equal(imageState(image).learning.stats().importRefusals,0);
+});
+
+test('new Image and explicit PIE placements do not share a compiled preparation cache',async()=>{
+  const f=await assemble(body,true);const translate=await open(compiler);
+  const images=[translate(f.bytes,{loadBias:0x20000000n}),translate(f.bytes,{loadBias:0x100000000n})];
+  for(const image of images){assert.equal(await run(image,()=>assert.fail('I/O'),options),37);assert.equal(image.work.compiled,1);}
+  assert.notEqual(imageState(images[0]).learning,imageState(images[1]).learning);
+});
+
+test('external owners reuse the same learned unit while syscall results remain owner-local',async()=>{
+  const f=await assemble(`lea handler(%rip),%r11
+call *%r11
+mov $60,%eax
+syscall
+handler: mov $39,%eax
+mov $0,%ebx
+inc %ebx
+xor %ebx,%ebx
+syscall
+mov %eax,%edi
+ret`);
+  const image=(await openUserspace(compiler))(f.bytes);
+  async function launch(result){
+    let stop=await startUserspace(image,options);
+    assert.equal(stop.kind,'need-code');stop=await stop.resume();
+    assert.equal(stop.kind,'syscall');assert.equal(stop.number,39n);
+    stop=stop.resume(result);assert.equal(stop.number,60n);assert.equal(stop.args[0],result);
+    assert.equal(stop.exit(Number(result)).status,Number(result));
+  }
+  await launch(37n);const first={...image.work};await Promise.all([launch(53n),launch(71n)]);
+  for(const key of ['decoded','emitted','units','compiled'])assert.equal(image.work[key],first[key]);
+  assert.equal(image.work.links,3);assert.equal(image.work.requests,3);
+});
+
+test('placement-capacity eviction rebinds retained content without regenerating code',async t=>{
+  const f=await assemble(`lea handler(%rip),%r11
+call *%r11
+.rept 9000
+nop
+.endr
+lea handler(%rip),%r11
+call *%r11
+mov $60,%eax
+mov $37,%edi
+syscall
+handler: mov $1,%eax
+mov $1,%edi
+lea data(%rip),%rsi
+mov $8,%edx
+syscall
+ret
+.data
+data:.quad 0x1234567890abcdef`);
+  assert.equal(f.native.status,37);assert.equal(f.native.stdout.length,16);
+  const image=(await open(compiler))(f.bytes),cache=imageState(image).learning;
+  const compile=t.mock.method(WebAssembly,'compile',WebAssembly.compile);
+  let first,calls;
+  for(let owner=0;owner<2;owner++){
+    const chunks=[],engine=instantiate(await image.module(),(fd,b)=>{assert.equal(fd,1);chunks.push(Buffer.from(b));return b.length;},options,cache);
+    engine.start(options);engine.compileEntries();let stop,requests=0;
+    for(let turn=0;turn<100;turn++){
+      stop=engine.run(257);
+      if(stop.code===6){requests++;assert.equal(await engine.compilePending(),true);continue;}
+      if(stop.code!==0)break;
+    }
+    assert.equal(stop?.exit,37);assert.deepEqual(Buffer.concat(chunks),f.native.stdout);
+    const work=engine.work();assert.ok(work.evictions>0n);assert.equal(work.invalidated,0n);
+    assert.equal(requests,2);assert.equal(work.regionBindings,2n);assert.equal(work.tier1Retired,8n);
+    assert.equal(work.learningRejected,0n);
+    if(owner===0){assert.equal(work.regionBuilds,1n);assert.equal(work.emittedInstructions,4n);assert.equal(engine.resources().compilations,1);first=work;calls=compile.mock.callCount();}
+    else {assert.equal(work.retired,first.retired);for(const k of ['decoded','regionBuilds','emittedInstructions'])assert.equal(work[k],0n,k);assert.equal(engine.resources().compilations,0);assert.equal(compile.mock.callCount(),calls);}
+  }
+});
+
+test('a live compiled data-guard decline executes one precise resident operation instead of rebinding',async()=>{
+  const f=await assemble(`lea data(%rip),%r12
+lea handler(%rip),%r11
+call *%r11
+xor %r12d,%r12d
+lea handler(%rip),%r11
+call *%r11
+mov $60,%eax
+mov $37,%edi
+syscall
+handler: mov (%r12),%rax
+inc %rax
+inc %rax
+inc %rax
+ret
+.data
+data:.quad 17`,false,false);
+  const image=(await open(compiler))(f.bytes),cache=imageState(image).learning;
+  for(let owner=0;owner<2;owner++){
+    const engine=instantiate(await image.module(),()=>assert.fail('I/O'),options,cache);
+    engine.start(options);engine.compileEntries();let stop,requests=0;
+    for(let turn=0;turn<8;turn++){
+      stop=engine.run(8192);
+      if(stop.code===6){requests++;assert.equal(await engine.compilePending(),true);continue;}
+      break;
+    }
+    assert.equal(requests,1);assert.equal(stop?.code,2);assert.equal(stop.pc,f.symbols.get('handler'));assert.equal(stop.fault,0n);
+    assert.equal(engine.work().tier1Retired,4n);assert.equal(engine.work().regionBindings,1n);
+    const reference=instantiate(module,()=>assert.fail('I/O'));reference.load(f.bytes,options);
+    assert.equal(reference.run(8192).code,2);assert.deepEqual(state(engine),state(reference));
+  }
+});
+
+import './register-loop/owner.mjs';

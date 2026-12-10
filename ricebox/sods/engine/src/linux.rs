@@ -1,0 +1,649 @@
+//! The userspace Linux contract owns syscall state. CPU execution remains
+//! independent of host services; the only host operation here transports bytes.
+use crate::{cache::SpanIndex, cpu::Cpu, memory::Memory, runtime::Io};
+const USER_END: u64 = (1u64 << 47) - 4096;
+#[derive(Debug)]
+pub(crate) enum ResultKind {
+    Value(i64),
+    Exit(u8),
+    Unsupported,
+    Capacity,
+}
+#[derive(Default)]
+pub(crate) struct Process {
+    tid_address: u64,
+    files: crate::fs::FileSystem,
+    heap_base: u64,
+    heap_end: u64,
+    heap_region: Option<crate::memory::AnonymousRegion>,
+    mmap_next: u64,
+    signal_mask: u64,
+    signal_actions: Vec<[u64; 4]>,
+}
+impl Process {
+    pub fn new(heap_base: u64) -> Self {
+        Self {
+            heap_base,
+            heap_end: heap_base,
+            mmap_next: 0x70000000,
+            signal_actions: vec![[0; 4]; 65],
+            ..Self::default()
+        }
+    }
+    pub fn grant(&mut self, path: &[u8], mode: u32, bytes: Vec<u8>) -> Result<(), i64> {
+        self.files.add(path, mode, bytes)
+    }
+    fn path(memory: &Memory, address: u64) -> Result<Vec<u8>, i64> {
+        memory.pathname(address)
+    }
+    pub fn namespace(&mut self, entries: Vec<crate::fs::InputEntry>) -> Result<(), i64> {
+        self.files = crate::fs::FileSystem::from_entries(entries)?;
+        Ok(())
+    }
+    pub fn syscall(
+        &mut self,
+        cpu: &mut Cpu,
+        memory: &mut Memory,
+        index: &mut SpanIndex,
+        io: &mut impl Io,
+    ) -> ResultKind {
+        match self.call(cpu, memory, index, io) {
+            ResultKind::Value(crate::fs::UNAVAILABLE) => ResultKind::Unsupported,
+            other => other,
+        }
+    }
+    fn call(
+        &mut self,
+        cpu: &mut Cpu,
+        memory: &mut Memory,
+        index: &mut SpanIndex,
+        io: &mut impl Io,
+    ) -> ResultKind {
+        use ResultKind::*;
+        let a = cpu.registers[7];
+        let b = cpu.registers[6];
+        let c = cpu.registers[2];
+        // Linux's x86-64 entry selects a signed-32-bit syscall number. Widths
+        // of arguments belong to each service; pointers/counts remain u64.
+        let number = cpu.registers[0] as u32;
+        let fd = a as u32 as u64;
+        match number {
+            60 | 231 => Exit(a as u8),
+            79 => {
+                // This is the raw Linux syscall, not libc's getcwd wrapper:
+                // even a zero-sized buffer is smaller than the NUL-terminated path.
+                let mut path = self.files.cwd().to_vec();
+                path.push(0);
+                if b < path.len() as u64 {
+                    return Value(-34);
+                }
+                Value(if memory.write_bytes(a, &path, index).is_ok() {
+                    path.len() as i64
+                } else {
+                    -14
+                })
+            }
+            80 => Value(
+                match Self::path(memory, a).and_then(|p| self.files.chdir(&p)) {
+                    Ok(()) => 0,
+                    Err(e) => e,
+                },
+            ),
+            81 => Value(match self.files.fchdir(fd) {
+                Ok(()) => 0,
+                Err(e) => e,
+            }),
+            63 => {
+                // This identifies the declared virtual userspace, not the host OS.
+                let names: [&[u8]; 6] = [
+                    b"Linux",
+                    b"sods",
+                    b"0.0.0",
+                    b"Sods user-space ABI",
+                    b"x86_64",
+                    b"(none)",
+                ];
+                let mut uts = [0u8; 390];
+                for (i, name) in names.iter().enumerate() {
+                    uts[i * 65..i * 65 + name.len()].copy_from_slice(name);
+                }
+                Value(if memory.write_block(a, &uts, index).is_ok() {
+                    0
+                } else {
+                    -14
+                })
+            }
+            1 => {
+                let stream = match self.files.output(fd) {
+                    Ok(stream) => stream,
+                    Err(e) => return Value(e),
+                };
+                if b >= USER_END || c > USER_END.saturating_sub(b) {
+                    return Value(-14);
+                }
+                if c > i32::MAX as u64 {
+                    return Capacity;
+                }
+                let value = match memory.bytes(b, c as usize) {
+                    Ok(bytes) => io.write(stream, &bytes),
+                    Err(_) => -14,
+                };
+                if value < i32::MIN as i64
+                    || value > i32::MAX as i64
+                    || value >= 0 && value as u64 > c
+                {
+                    Unsupported
+                } else {
+                    Value(value)
+                }
+            }
+            40 => {
+                // The read-only namespace admits file -> bound byte-stream
+                // sendfile with the shared input position. Explicit offsets and
+                // other source/destination kinds need a separate service contract.
+                if c != 0 {
+                    return Unsupported;
+                }
+                Value(
+                    self.files
+                        .send_file(fd, b as u32 as u64, cpu.registers[10], |stream, bytes| {
+                            io.write(stream, bytes)
+                        })
+                        .unwrap_or_else(|error| error),
+                )
+            }
+            20 => {
+                let stream = match self.files.output(fd) {
+                    Ok(stream) => stream,
+                    Err(e) => return Value(e),
+                };
+                if c > 1024 {
+                    return Value(-22);
+                }
+                let mut vectors = Vec::with_capacity(c as usize);
+                let mut total = 0usize;
+                for i in 0..c {
+                    let Some(at) = b.checked_add(i * 16) else {
+                        return Value(-14);
+                    };
+                    let Ok(pair) = memory.block::<16>(at) else {
+                        return Value(-14);
+                    };
+                    let address = u64::from_le_bytes(pair[..8].try_into().unwrap());
+                    let length = u64::from_le_bytes(pair[8..].try_into().unwrap());
+                    if address >= USER_END || length > USER_END - address {
+                        return Value(-14);
+                    }
+                    if length > i32::MAX as u64 || total as u64 + length > i32::MAX as u64 {
+                        return Capacity;
+                    }
+                    total += length as usize;
+                    vectors.push((address, length as usize));
+                }
+                let mut bytes = Vec::with_capacity(total);
+                for (address, length) in vectors {
+                    match memory.bytes(address, length) {
+                        Ok(chunk) => bytes.extend_from_slice(&chunk),
+                        Err(_) => return Value(-14),
+                    }
+                }
+                let value = io.write(stream, &bytes);
+                if value < i32::MIN as i64
+                    || value > i32::MAX as i64
+                    || value >= 0 && value as u64 > bytes.len() as u64
+                {
+                    Unsupported
+                } else {
+                    Value(value)
+                }
+            }
+            2 | 257 => {
+                if !self.files.has_free_descriptor() {
+                    return Value(-24);
+                }
+                let (fd, address, flags) = if number == 2 {
+                    (-100, a, b)
+                } else {
+                    (a as i32, b, c)
+                };
+                match Self::path(memory, address)
+                    .and_then(|p| self.files.resolve_at(fd, &p))
+                    .and_then(|p| self.files.open(&p, flags as u32))
+                {
+                    Ok(fd) => Value(fd),
+                    Err(e) => Value(e),
+                }
+            }
+            4 | 5 | 6 | 262 => {
+                let (metadata, out) = if number == 5 {
+                    (self.files.stat_fd(fd), b)
+                } else if number == 262 {
+                    let flags = cpu.registers[10];
+                    if flags & !(0x100 | 0x800 | 0x1000) != 0 {
+                        return Value(-22);
+                    }
+                    let metadata = Self::path(memory, b).and_then(|p| {
+                        if p.is_empty() && flags & 0x1000 != 0 {
+                            self.files.stat_empty(a as i32)
+                        } else {
+                            self.files
+                                .resolve_at(a as i32, &p)
+                                .and_then(|p| self.files.stat(&p))
+                        }
+                    });
+                    (metadata, c)
+                } else {
+                    (Self::path(memory, a).and_then(|p| self.files.stat(&p)), b)
+                };
+                Value(match metadata {
+                    Err(e) => e,
+                    Ok(metadata) => {
+                        if memory.write_block(out, &metadata.encode(), index).is_ok() {
+                            0
+                        } else {
+                            -14
+                        }
+                    }
+                })
+            }
+            8 => Value(
+                self.files
+                    .seek(fd, b as i64, c as u32 as u64)
+                    .unwrap_or_else(|e| e),
+            ),
+            21 => Value(
+                match Self::path(memory, a).and_then(|p| self.files.access(&p, b)) {
+                    Ok(()) => 0,
+                    Err(e) => e,
+                },
+            ),
+            269 | 439 => {
+                let flags = if number == 439 { cpu.registers[10] } else { 0 };
+                if c & !7 != 0 || flags & !(0x100 | 0x200 | 0x1000) != 0 {
+                    return Value(-22);
+                }
+                Value(
+                    match Self::path(memory, b).and_then(|path| {
+                        if path.is_empty() && flags & 0x1000 != 0 {
+                            self.files.access_empty(a as i32, c)
+                        } else {
+                            self.files
+                                .resolve_at(a as i32, &path)
+                                .and_then(|p| self.files.access(&p, c))
+                        }
+                    }) {
+                        Ok(()) => 0,
+                        Err(e) => e,
+                    },
+                )
+            }
+            32 => Value(self.files.duplicate(fd, 0, false).unwrap_or_else(|e| e)),
+            33 | 292 => {
+                if number == 292 && (fd == b as u32 as u64 || c as u32 & !0x80000 != 0) {
+                    return Value(-22);
+                }
+                Value(
+                    self.files
+                        .duplicate_to(fd, b as u32 as u64, number == 292 && c as u32 != 0)
+                        .unwrap_or_else(|e| e),
+                )
+            }
+            3 => Value(self.files.close(fd)),
+            0 => {
+                if c > 16 * 1024 * 1024 {
+                    return Capacity;
+                }
+                match self.files.read(fd, c as usize) {
+                    Ok(bytes) => {
+                        for (i, &v) in bytes.iter().enumerate() {
+                            if memory.write(b + i as u64, 1, v as u64, index).is_err() {
+                                self.files.advance(fd, i);
+                                return Value(if i == 0 { -14 } else { i as i64 });
+                            }
+                        }
+                        self.files.advance(fd, bytes.len());
+                        Value(bytes.len() as i64)
+                    }
+                    Err(e) => Value(e),
+                }
+            }
+            16 => match self.files.flags(fd) {
+                Err(e) => Value(e),
+                Ok(_) if matches!(b as u32, 0x5413 | 0x540f) => Value(-25),
+                Ok(_) => Unsupported,
+            },
+            72 => {
+                if let Err(e) = self.files.descriptor_flags(fd) {
+                    return Value(e);
+                }
+                match b as u32 {
+                    0 | 1030 => Value(
+                        self.files
+                            .duplicate(fd, c as u32 as u64, b as u32 == 1030)
+                            .unwrap_or_else(|e| e),
+                    ),
+                    2 => Value(match self.files.set_descriptor_flags(fd, c as u32) {
+                        Ok(()) => 0,
+                        Err(e) => e,
+                    }),
+                    1 => self
+                        .files
+                        .descriptor_flags(fd)
+                        .map_or_else(Value, |v| Value(v as i64)),
+                    3 => self.files.flags(fd).map_or_else(Value, |v| Value(v as i64)),
+                    _ => Unsupported,
+                }
+            }
+            12 => {
+                if a == 0 {
+                    return Value(self.heap_end as i64);
+                }
+                if a < self.heap_base || a.saturating_sub(self.heap_base) > 256 * 1024 * 1024 {
+                    return Value(self.heap_end as i64);
+                }
+                let old = (self.heap_end + 4095) & !4095;
+                let new = (a + 4095) & !4095;
+                if new != old {
+                    let base = (self.heap_base + 4095) & !4095;
+                    let result = if let Some(region) = &mut self.heap_region {
+                        memory.resize_anonymous(region, new - base, index)
+                    } else if new > old {
+                        if (old..new).step_by(4096).any(|p| memory.mapped(p)) {
+                            Err(())
+                        } else {
+                            memory
+                                .anonymous(base, new - base, 3, true, index)
+                                .map(|region| {
+                                    self.heap_region = Some(region);
+                                })
+                        }
+                    } else {
+                        Ok(())
+                    };
+                    if result.is_err() {
+                        return Value(self.heap_end as i64);
+                    }
+                }
+                self.heap_end = a;
+                Value(a as i64)
+            }
+            9 => {
+                let flags = cpu.registers[10];
+                let fd = cpu.registers[8];
+                let offset = cpu.registers[9];
+                // Only private anonymous maps are implemented. MAP_STACK is
+                // an accepted no-op in Linux; flags with other effects (shared
+                // mappings, growth, locking, huge pages, fixed-no-replace, ...)
+                // must not silently become ordinary mappings.
+                const SUPPORTED_FLAGS: u64 = 0x2 | 0x10 | 0x20 | 0x20000;
+                if flags & !SUPPORTED_FLAGS != 0 || flags & 0x20 == 0 {
+                    return Unsupported;
+                }
+                if flags & 3 != 2 || offset & 4095 != 0 || b == 0 || c & !7 != 0 {
+                    return Value(-22);
+                }
+                let _ = fd;
+                if b > 256 * 1024 * 1024 {
+                    return Value(-12);
+                }
+                let length = (b + 4095) & !4095;
+                let mut address = if flags & 0x10 != 0 {
+                    a
+                } else if a >= 4096 {
+                    a & !4095
+                } else {
+                    self.mmap_next
+                };
+                if address & 4095 != 0
+                    || address < 4096
+                    || address >= USER_END
+                    || length > USER_END - address
+                {
+                    return Value(-22);
+                }
+                if flags & 0x10 == 0 {
+                    while (address..address + length)
+                        .step_by(4096)
+                        .any(|p| memory.mapped(p))
+                    {
+                        address = address.checked_add(length).unwrap_or(USER_END);
+                        if address >= USER_END || length > USER_END - address {
+                            return Value(-12);
+                        }
+                    }
+                }
+                if memory
+                    .anonymous(address, length, c as u8, false, index)
+                    .is_err()
+                {
+                    return Value(-12);
+                }
+                self.mmap_next = (address + length).max(self.mmap_next);
+                Value(address as i64)
+            }
+            10 | 11 => {
+                if a & 4095 != 0
+                    || b == 0
+                    || a >= USER_END
+                    || b > USER_END - a
+                    || c & !7 != 0 && number == 10
+                {
+                    return Value(-22);
+                }
+                let end = (a + b + 4095) & !4095;
+                if number == 10 {
+                    if (a..end).step_by(4096).any(|p| !memory.mapped(p)) {
+                        return Value(-12);
+                    }
+                    for p in (a..end).step_by(4096) {
+                        if memory.protect(p, c as u8, index).is_err() {
+                            return Value(-12);
+                        }
+                    }
+                } else {
+                    for p in (a..end).step_by(4096) {
+                        memory.unmap(p, index);
+                    }
+                }
+                Value(0)
+            }
+            228 => {
+                // clockid_t is a signed Linux int, not the full register.
+                // This process profile supplies only physical CLOCK_REALTIME.
+                if a as i32 != 0 {
+                    return Unsupported;
+                }
+                let Some(time) = io.clock(0) else {
+                    return Unsupported;
+                };
+                let mut bytes = [0; 16];
+                bytes[..8].copy_from_slice(&time.seconds.to_le_bytes());
+                bytes[8..].copy_from_slice(&(time.nanoseconds as i64).to_le_bytes());
+                Value(if memory.write_time(b, &bytes, index).is_ok() {
+                    0
+                } else {
+                    -14
+                })
+            }
+            96 | 201 => {
+                let Some(ns) = io.clock(0) else {
+                    return Unsupported;
+                };
+                let seconds = ns.seconds as u64;
+                if a != 0
+                    && (memory.write(a, 8, seconds, index).is_err()
+                        || number == 96
+                            && memory
+                                .write(a + 8, 8, (ns.nanoseconds as u64) / 1000, index)
+                                .is_err())
+                {
+                    return Value(-14);
+                }
+                if number == 96 {
+                    if b != 0 && memory.write(b, 8, 0, index).is_err() {
+                        return Value(-14);
+                    }
+                    Value(0)
+                } else {
+                    Value(seconds as i64)
+                }
+            }
+            158 => match a {
+                0x1001 | 0x1002 => {
+                    if b >= USER_END {
+                        return Value(-1);
+                    }
+                    if a == 0x1002 {
+                        cpu.fs_base = b;
+                    } else {
+                        cpu.gs_base = b;
+                    }
+                    Value(0)
+                }
+                0x1003 | 0x1004 => {
+                    let v = if a == 0x1003 {
+                        cpu.fs_base
+                    } else {
+                        cpu.gs_base
+                    };
+                    Value(if memory.write(b, 8, v, index).is_ok() {
+                        0
+                    } else {
+                        -14
+                    })
+                }
+                _ => Value(-22),
+            },
+            218 => {
+                self.tid_address = a;
+                Value(1)
+            }
+            39 | 186 | 111 => Value(1),
+            110 => Value(0),
+            121 | 124 => {
+                if a == 0 || a == 1 {
+                    Value(1)
+                } else {
+                    Value(-3)
+                }
+            }
+            109 => {
+                if a > 1 || b > 1 {
+                    Value(-3)
+                } else {
+                    Value(0)
+                }
+            }
+            112 => Value(-1),
+            115 => Value(0),
+            118 | 120 => {
+                for address in [a, b, c] {
+                    if memory.write_id(address, 65534, index).is_err() {
+                        return Value(-14);
+                    }
+                }
+                Value(0)
+            }
+            13 => {
+                if a == 0 || a > 64 || cpu.registers[10] != 8 || b != 0 && (a == 9 || a == 19) {
+                    return Value(-22);
+                }
+                let old = self.signal_actions[a as usize];
+                let new = if b == 0 {
+                    None
+                } else {
+                    let mut action = [0; 4];
+                    for (i, v) in action.iter_mut().enumerate() {
+                        match memory.read(b + i as u64 * 8, 8) {
+                            Ok(x) => *v = x,
+                            Err(_) => return Value(-14),
+                        }
+                    }
+                    Some(action)
+                };
+                if c != 0 {
+                    for (i, &v) in old.iter().enumerate() {
+                        if memory.write(c + i as u64 * 8, 8, v, index).is_err() {
+                            return Value(-14);
+                        }
+                    }
+                }
+                if let Some(action) = new {
+                    self.signal_actions[a as usize] = action;
+                }
+                Value(0)
+            }
+            14 => {
+                if cpu.registers[10] != 8 {
+                    return Value(-22);
+                }
+                let new = if b != 0 {
+                    if a > 2 {
+                        return Value(-22);
+                    }
+                    match memory.read(b, 8) {
+                        Ok(x) => Some(x),
+                        Err(_) => return Value(-14),
+                    }
+                } else {
+                    None
+                };
+                if c != 0 && memory.write(c, 8, self.signal_mask, index).is_err() {
+                    return Value(-14);
+                }
+                if let Some(value) = new {
+                    self.signal_mask = match a {
+                        0 => self.signal_mask | value,
+                        1 => self.signal_mask & !value,
+                        _ => value,
+                    } & !((1 << 8) | (1 << 18));
+                }
+                Value(0)
+            }
+            97 | 302 => {
+                let (resource, new, out) = if number == 97 {
+                    (a, 0, b)
+                } else {
+                    if a > 1 {
+                        return Value(-3);
+                    }
+                    (b, c, cpu.registers[10])
+                };
+                if new != 0 {
+                    return Unsupported;
+                }
+                let limit = match resource {
+                    0 | 1 | 2 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 => {
+                        match resource {
+                            7 => (crate::fs::LIMIT as u64, crate::fs::LIMIT as u64),
+                            8 => (65536, 65536),
+                            _ => (u64::MAX, u64::MAX),
+                        }
+                    }
+                    3 => (8 * 1024 * 1024, u64::MAX),
+                    _ => return Value(-22),
+                };
+                if out != 0
+                    && (memory.write(out, 8, limit.0, index).is_err()
+                        || memory.write(out + 8, 8, limit.1, index).is_err())
+                {
+                    return Value(-14);
+                }
+                Value(0)
+            }
+            102 | 104 | 107 | 108 => Value(65534),
+            _ => Unsupported,
+        }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "acknowledged-output"))]
+pub(crate) fn byte_write_range(address: u64, count: u64) -> bool {
+    address < USER_END && count <= USER_END - address
+}
+#[cfg(all(target_arch = "wasm32", feature = "acknowledged-output"))]
+impl Process {
+    pub(crate) fn has_acknowledged_stdout(&self, fd: u64) -> bool {
+        self.files.output(fd) == Ok(1)
+    }
+}

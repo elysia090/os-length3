@@ -1,0 +1,32 @@
+[package]
+name = "sods"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[features]
+# Build the separate, zero-import protected-system CPU artifact.
+protected-machine = []
+# Explicit straight-line supervisor notifications (not guest IRQ delivery).
+protected-irq-boundary = ["protected-machine"]
+# Raw proof and work counters are excluded from the distributed artifact.
+protected-irq-boundary-meter = ["protected-irq-boundary"]
+# Isolated, explicitly selected ordinary stdout receipt experiment.
+acknowledged-output = []
+# Private diagnostic build. Never select it for the distributed engine.
+fusion-observation = []
+# Try one executable splice using the verified diagnostic observer.
+fragment-fusion = ["fusion-observation"]
+
+[workspace]
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

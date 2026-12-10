@@ -1,0 +1,124 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {spawnSync} from 'node:child_process';
+import {writeFileSync} from 'node:fs';
+import {assemble,guest,halt,translate,startWitness} from './native-oracle.mjs';
+const fixtures=[];
+const records='.data\nrecord:.fill 48,1,0\nentry:.quad operation';
+const value=0x8877665544332211n;
+function allocation(kind, length=8192) {
+  if(kind==='mmap')return `xor %edi,%edi; mov $${length},%esi; mov $3,%edx; mov $0x22,%r10d; mov $-1,%r8; xor %r9d,%r9d; mov $9,%eax; syscall
+    cmp $-4095,%rax; jae failed; mov %rax,%r13`;
+  return `xor %edi,%edi; mov $12,%eax; syscall; mov %rax,%r13
+    lea 4096(%r13),%rdi; mov $12,%eax; syscall; cmp %rdi,%rax; jne failed
+    movabs $0x123456789abcdef,%rax; mov %rax,(%r13)
+    lea ${length}(%r13),%rdi; mov $12,%eax; syscall; cmp %rdi,%rax; jne failed
+    movabs $0x123456789abcdef,%rax; cmp %rax,(%r13); jne failed`;
+}
+function native(f, signal=null) {
+  const n=spawnSync(f.file,[],{timeout:1500});assert.ifError(n.error);assert.equal(n.signal,signal);
+  if(signal===null)assert.equal(n.status,37);
+  return n;
+}
+function save(name,f,n,extra) {
+  fixtures.push({name,elf:Array.from(f.elf),stdout:Array.from(n.stdout),stderr:Array.from(n.stderr),signal:n.signal,...extra});
+  if(process.env.SODS_DYNAMIC_FIXTURES)writeFileSync(process.env.SODS_DYNAMIC_FIXTURES,JSON.stringify(fixtures));
+}
+async function instance(image,output) {
+  let e; e=(await WebAssembly.instantiate(image.bytes,{io:{write(fd,p,n){output[fd-1].push(Buffer.from(new Uint8Array(e.memory.buffer,p>>>0,n>>>0)));return n;}}})).instance.exports;return e;
+}
+test('new mmap and incrementally grown brk support real in-page and cross-page stack operands on direct and cold paths',async()=>{
+  for(const kind of ['mmap','brk'])for(const pop of [false,true])for(const cross of [false,true])for(const cold of [false,true]) {
+    const source=pop?5000:cross?4092:128,destination=pop?(cross?4093:256):5000,sp=pop?source:destination+8;
+    const f=assemble(guest(`${allocation(kind)}
+      movabs $${value},%rax; mov %rax,${source}(%r13)
+      lea ${sp}(%r13),%rsp; lea ${pop?destination:source}(%r13),%r12
+      xor %eax,%eax; cmp $1,%eax; std; mov $39,%eax; syscall; mov %r11,record+16(%rip)
+      ${cold?'jmp *entry(%rip)':''}
+      operation:${pop?'popq':'pushq'} (%r12)
+      mov $39,%eax; syscall; mov %r11,record+24(%rip)
+      mov %rsp,%rax; sub %r13,%rax; mov %rax,record+8(%rip)
+      mov ${destination}(%r13),%rax; mov %rax,record(%rip)
+      mov $1,%edi; lea record(%rip),%rsi; mov $32,%edx; mov $1,%eax; syscall
+      mov $37,%edi; ${halt}
+      failed:mov $99,%edi; ${halt}`,records));
+    const ref=native(f),image=translate(f.elf),output=[[],[]],e=await instance(image,output),checks=[];
+    const resume=cold?image.connect({...e,address(a,n,p){checks.push([a,n,p]);return e.address(a,n,p);}}):null;
+    const first=startWitness(e,1,0,1);
+    if(cold){assert.equal(first,-2);assert.equal(await resume(),37);assert.ok(e.sods_work(9)>0n);assert.equal(image.work.compiled,1);}
+    else {assert.equal(first,37);assert.equal(e.sods_work(9),0n);}
+    assert.deepEqual(Buffer.concat(output[0]),ref.stdout);assert.deepEqual(Buffer.concat(output[1]),ref.stderr);
+    assert.equal(ref.stdout.readBigUInt64LE(16)&0xcd5n,0x495n);assert.equal(ref.stdout.readBigUInt64LE(24),ref.stdout.readBigUInt64LE(16));
+    assert.equal(ref.stdout.readBigUInt64LE(),value);assert.equal(ref.stdout.readBigUInt64LE(8),BigInt(pop?sp+8:sp-8));
+    if(cold)assert.deepEqual(checks.slice(0,2),[[e.g13.value+BigInt(source),8n,4],[e.g13.value+BigInt(destination),8n,2]]);
+    save(`${kind}/${pop?'pop':'push'}/${cross?'cross':'inside'}/${cold?'cold':'direct'}`,f,ref,{cold,mode:'success'});
+  }
+});
+
+test('heap shrink and regrowth preserve retained pages and zero newly mapped pages',async()=>{
+  for(const cold of [false,true]) {
+    const f=assemble(guest(`${allocation('brk')}
+      movabs $${value},%rax; mov %rax,4096(%r13)
+      lea 4096(%r13),%rdi; mov $12,%eax; syscall; cmp %rdi,%rax; jne failed
+      lea 8192(%r13),%rdi; mov $12,%eax; syscall; cmp %rdi,%rax; jne failed
+      cmpq $0,4096(%r13); jne failed
+      movabs $${value},%rax; mov %rax,4092(%r13)
+      lea 5008(%r13),%rsp; lea 4092(%r13),%r12; ${cold?'jmp *entry(%rip)':''}
+      operation:pushq (%r12)
+      mov $1,%edi; lea 5000(%r13),%rsi; mov $8,%edx; mov $1,%eax; syscall
+      mov $37,%edi; ${halt}
+      failed:mov $99,%edi; ${halt}`,records));
+    const ref=native(f),image=translate(f.elf),output=[[],[]],e=await instance(image,output),resume=cold?image.connect(e):null;
+    const first=startWitness(e,1,0,1);if(cold){assert.equal(first,-2);assert.equal(await resume(),37);}else assert.equal(first,37);
+    assert.deepEqual(Buffer.concat(output[0]),ref.stdout);assert.equal(ref.stdout.readBigUInt64LE(),value);
+    save(`brk/regrow/${cold?'cold':'direct'}`,f,ref,{cold,mode:'success'});
+  }
+});
+
+test('unmapped or read-only dynamic tail never partially commits a stack word',async()=>{
+  for(const kind of ['mmap','brk'])for(const transition of ['remove','readonly'])for(const pop of [false,true])for(const cold of [false,true]) {
+    // On a readonly tail, test a destination fault; a read across it is legal.
+    if(transition==='readonly'&&!pop)continue;
+    const op=transition==='readonly'?`lea 4096(%r13),%rdi; mov $4096,%esi; mov $1,%edx; mov $10,%eax; syscall; test %eax,%eax; jne failed`
+      :kind==='brk'?`lea 4096(%r13),%rdi; mov $12,%eax; syscall; cmp %rdi,%rax; jne failed`
+      :`lea 4096(%r13),%rdi; mov $4096,%esi; mov $11,%eax; syscall; test %eax,%eax; jne failed`;
+    const f=assemble(guest(`${allocation(kind)}
+      movabs $${value},%rax; mov %rax,512(%r13); mov %rax,4088(%r13)
+      ${op}; lea 512(%r13),%rsp; lea 4092(%r13),%r12
+      xor %eax,%eax; cmp $1,%eax; std; ${cold?'jmp *entry(%rip)':''}
+      operation:${pop?'popq':'pushq'} (%r12); mov $1,%r15d; mov $37,%edi; ${halt}
+      failed:mov $99,%edi; ${halt}`,records));
+    const ref=native(f,'SIGSEGV'),image=translate(f.elf),e=await instance(image,[[],[]]),checks=[];
+    const resume=cold?image.connect({...e,address(a,n,p){checks.push([a,n,p]);return e.address(a,n,p);}}):null;
+    let before;
+    if(cold){assert.equal(startWitness(e,1,0,1),-2);before=Buffer.from(new Uint8Array(e.memory.buffer,e.address(e.g13.value,4096n,4)>>>0,4096));await assert.rejects(resume(),WebAssembly.RuntimeError);}
+    else assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);
+    const base=e.g13.value,now=Buffer.from(new Uint8Array(e.memory.buffer,e.address(base,4096n,4)>>>0,4096));
+    if(before)assert.deepEqual(now,before);
+    const expected=Buffer.alloc(4096);if(kind==='brk')expected.writeBigUInt64LE(0x123456789abcdefn,0);expected.writeBigUInt64LE(value,512);expected.writeBigUInt64LE(value,4088);assert.deepEqual(now,expected);
+    if(transition==='remove')assert.equal(e.address(base+4096n,4096n,4),-1);
+    else assert.deepEqual(Buffer.from(new Uint8Array(e.memory.buffer,e.address(base+4096n,4096n,4)>>>0,4096)),Buffer.alloc(4096));
+    assert.equal(e.g4.value,base+512n);assert.equal(e.g12.value,base+4092n);assert.equal(e.g15.value,0n);assert.equal(e.rflags.value&0xcd5n,0x495n);
+    if(cold)assert.deepEqual(checks,pop?[[base+512n,8n,4],[base+4092n,8n,2]]:[[base+4092n,8n,4]]);
+    save(`${kind}/${transition}/${pop?'pop':'push'}/${cold?'cold':'direct'}`,f,ref,{cold,mode:'fault',pop,kind,transition,expected:Array.from(expected)});
+  }
+});
+
+test('MAP_FIXED replacement is a separate reservation, not a cross-hole logical join',async()=>{
+  for(const cold of [false,true]) {
+    const f=assemble(guest(`${allocation('mmap',12288)}
+      movabs $${value},%rax; mov %rax,4088(%r13); mov %rax,8192(%r13)
+      lea 4096(%r13),%rdi; mov $4096,%esi; mov $3,%edx; mov $0x32,%r10d; mov $-1,%r8; xor %r9d,%r9d; mov $9,%eax; syscall; cmp %rdi,%rax; jne failed
+      cmpq $0,4096(%r13); jne failed
+      lea 512(%r13),%rsp; lea 4092(%r13),%r12; xor %eax,%eax; cmp $1,%eax; std; ${cold?'jmp *entry(%rip)':''}
+      operation:pushq (%r12); mov $1,%r15d; mov $37,%edi; ${halt}
+      failed:mov $99,%edi; ${halt}`,records));
+    const ref=native(f),image=translate(f.elf),e=await instance(image,[[],[]]),resume=cold?image.connect(e):null;
+    if(cold){assert.equal(startWitness(e,1,0,1),-2);await assert.rejects(resume(),WebAssembly.RuntimeError);}else assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);
+    const base=e.g13.value;assert.equal(e.address(base+4092n,8n,4),-1);assert.notEqual(e.address(base+4096n,4096n,6),-1);assert.notEqual(e.address(base+8192n,4096n,6),-1);
+    assert.equal(e.g4.value,base+512n);assert.equal(e.g15.value,0n);assert.equal(e.rflags.value&0xcd5n,0x495n);
+    const expected=Buffer.alloc(4096);expected.writeBigUInt64LE(value,4088);assert.deepEqual(Buffer.from(new Uint8Array(e.memory.buffer,e.address(base,4096n,4)>>>0,4096)),expected);
+    assert.deepEqual(Buffer.from(new Uint8Array(e.memory.buffer,e.address(base+4096n,4096n,4)>>>0,4096)),Buffer.alloc(4096));
+    save(`mmap/fixed-middle/${cold?'cold':'direct'}`,f,ref,{cold,mode:'profile',expected:Array.from(expected)});
+  }
+});

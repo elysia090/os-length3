@@ -1,0 +1,253 @@
+//! Architectural state and defined integer flags, independent of execution tier.
+use crate::x86::{Alu, Register, Shift, Width};
+pub const CF: u64 = 1;
+pub const PF: u64 = 4;
+pub const AF: u64 = 16;
+pub const ZF: u64 = 64;
+pub const SF: u64 = 128;
+pub const OF: u64 = 2048;
+pub const ARITHMETIC: u64 = CF | PF | AF | ZF | SF | OF;
+#[repr(C)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cpu {
+    pub registers: [u64; 16],
+    pub pc: u64,
+    pub flags: u64,
+    pub fs_base: u64,
+    pub gs_base: u64,
+    pub vectors: [[u8; 16]; 16],
+    pub mxcsr: u32,
+}
+impl Default for Cpu {
+    fn default() -> Self {
+        Self {
+            registers: [0; 16],
+            pc: 0,
+            flags: 0x202,
+            fs_base: 0,
+            gs_base: 0,
+            vectors: [[0; 16]; 16],
+            mxcsr: 0x1f80,
+        }
+    }
+}
+impl Cpu {
+    pub fn read(&self, r: Register, w: Width) -> u64 {
+        (self.registers[r.index as usize] >> if r.high { 8 } else { 0 }) & w.mask()
+    }
+    pub fn write(&mut self, r: Register, w: Width, value: u64) {
+        let v = value & w.mask();
+        let old = &mut self.registers[r.index as usize];
+        *old = match w {
+            Width::Qword | Width::Dword => v,
+            _ => {
+                let shift = if r.high { 8 } else { 0 };
+                (*old & !(w.mask() << shift)) | (v << shift)
+            }
+        };
+    }
+    pub fn condition(&self, cc: u8) -> bool {
+        let f = self.flags;
+        let base = match cc >> 1 {
+            0 => f & OF != 0,
+            1 => f & CF != 0,
+            2 => f & ZF != 0,
+            3 => f & (CF | ZF) != 0,
+            4 => f & SF != 0,
+            5 => f & PF != 0,
+            6 => (f & SF != 0) != (f & OF != 0),
+            _ => (f & ZF != 0) || ((f & SF != 0) != (f & OF != 0)),
+        };
+        base ^ (cc & 1 != 0)
+    }
+    pub fn arithmetic(&mut self, op: Alu, w: Width, a: u64, b: u64) -> u64 {
+        let mask = w.mask();
+        let a = a & mask;
+        let b = b & mask;
+        let carry = u64::from(self.flags & CF != 0);
+        if op == Alu::Not {
+            return !a & mask;
+        }
+        let (result, cf, of, af) = match op {
+            Alu::Add | Alu::Adc | Alu::Inc => {
+                let c = if op == Alu::Adc { carry } else { 0 };
+                let r = a.wrapping_add(b).wrapping_add(c) & mask;
+                (
+                    r,
+                    (a as u128 + b as u128 + c as u128) > (mask as u128),
+                    (!(a ^ b) & (a ^ r)) >> (w.bits() - 1) != 0,
+                    (a ^ b ^ r) & 16 != 0,
+                )
+            }
+            Alu::Sub | Alu::Sbb | Alu::Compare | Alu::Dec | Alu::Neg => {
+                let c = if op == Alu::Sbb { carry } else { 0 };
+                let (a, b) = if op == Alu::Neg { (0, a) } else { (a, b) };
+                let r = a.wrapping_sub(b).wrapping_sub(c) & mask;
+                (
+                    r,
+                    (a as u128) < b as u128 + c as u128,
+                    ((a ^ b) & (a ^ r)) >> (w.bits() - 1) != 0,
+                    (a ^ b ^ r) & 16 != 0,
+                )
+            }
+            Alu::Or | Alu::And | Alu::Xor | Alu::Test => {
+                let r = match op {
+                    Alu::Or => a | b,
+                    Alu::Xor => a ^ b,
+                    _ => a & b,
+                };
+                (r, false, false, false)
+            }
+            Alu::Not => unreachable!(),
+        };
+        let mut flags = self.flags & !ARITHMETIC;
+        if cf {
+            flags |= CF;
+        }
+        if of {
+            flags |= OF;
+        }
+        if af {
+            flags |= AF;
+        }
+        if result == 0 {
+            flags |= ZF;
+        }
+        if result >> (w.bits() - 1) != 0 {
+            flags |= SF;
+        }
+        if (result as u8).count_ones() % 2 == 0 {
+            flags |= PF;
+        }
+        if matches!(op, Alu::Inc | Alu::Dec) {
+            flags = (flags & !CF) | (self.flags & CF);
+        }
+        self.flags = flags | 2;
+        result
+    }
+    pub fn double_shift(
+        &mut self,
+        right: bool,
+        w: Width,
+        dst: u64,
+        src: u64,
+        count: u64,
+    ) -> Option<u64> {
+        let bits = w.bits();
+        let n = (count & if bits == 64 { 63 } else { 31 }) as u32;
+        let a = dst & w.mask();
+        let b = src & w.mask();
+        if n == 0 {
+            return Some(a);
+        }
+        // For a 16-bit operand the architecture does not define counts >16.
+        if n > bits {
+            return None;
+        }
+        let r = if right {
+            ((a as u128 >> n) | ((b as u128) << (bits - n))) as u64
+        } else {
+            (((a as u128) << n) | ((b as u128) >> (bits - n))) as u64
+        } & w.mask();
+        let cf = if right { a >> (n - 1) } else { a >> (bits - n) } & 1;
+        self.flags = (self.flags & !(CF | PF | ZF | SF))
+            | cf
+            | if r == 0 { ZF } else { 0 }
+            | if r >> (bits - 1) != 0 { SF } else { 0 }
+            | if (r as u8).count_ones() % 2 == 0 {
+                PF
+            } else {
+                0
+            };
+        if n == 1 {
+            self.flags = (self.flags & !OF) | (((a ^ r) >> (bits - 1) & 1) << 11);
+        }
+        Some(r)
+    }
+    pub fn shift(&mut self, op: Shift, w: Width, value: u64, count: u64) -> u64 {
+        let bits = w.bits();
+        let a = value & w.mask();
+        let n = (count as u32) & if bits == 64 { 63 } else { 31 };
+        if n == 0 {
+            return a;
+        }
+        if matches!(op, Shift::RotateLeft | Shift::RotateRight) {
+            let effective = n % bits;
+            let r = if effective == 0 {
+                a
+            } else if op == Shift::RotateLeft {
+                (a << effective) | (a >> (bits - effective))
+            } else {
+                (a >> effective) | (a << (bits - effective))
+            } & w.mask();
+            let cf = if op == Shift::RotateLeft {
+                r & 1
+            } else {
+                r >> (bits - 1)
+            };
+            self.flags = (self.flags & !CF) | cf;
+            if n == 1 {
+                let of = if op == Shift::RotateLeft {
+                    (r >> (bits - 1)) ^ cf
+                } else {
+                    (r >> (bits - 1)) ^ (r >> (bits - 2))
+                };
+                self.flags = (self.flags & !OF) | ((of & 1) << 11);
+            }
+            return r;
+        }
+        let signed = ((a << (64 - bits)) as i64) >> (64 - bits);
+        let r = match op {
+            Shift::Left => {
+                if n < bits {
+                    a << n
+                } else {
+                    0
+                }
+            }
+            Shift::Right => {
+                if n < bits {
+                    a >> n
+                } else {
+                    0
+                }
+            }
+            _ => {
+                if n < bits {
+                    (signed >> n) as u64
+                } else {
+                    if signed < 0 { u64::MAX } else { 0 }
+                }
+            }
+        } & w.mask();
+        let cf = if n <= bits {
+            if op == Shift::Left {
+                (a >> (bits - n)) & 1
+            } else {
+                (a >> (n - 1)) & 1
+            }
+        } else if op == Shift::Arithmetic {
+            (signed < 0) as u64
+        } else {
+            0
+        };
+        self.flags = (self.flags & !(CF | PF | ZF | SF))
+            | cf
+            | if r == 0 { ZF } else { 0 }
+            | if r >> (bits - 1) != 0 { SF } else { 0 }
+            | if (r as u8).count_ones() % 2 == 0 {
+                PF
+            } else {
+                0
+            };
+        if n == 1 {
+            let of = match op {
+                Shift::Left => (r >> (bits - 1)) ^ cf,
+                Shift::Right => a >> (bits - 1),
+                _ => 0,
+            };
+            self.flags = (self.flags & !OF) | ((of & 1) << 11);
+        }
+        r
+    }
+}
