@@ -50,7 +50,3 @@ path = "test/runtime/physical_intervals.rs"
 [[test]]
 name = "preparation"
 path = "test/runtime/preparation.rs"
-
-[[test]]
-name = "register_loop"
-path = "test/runtime/register_loop.rs"

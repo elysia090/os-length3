@@ -820,3 +820,7 @@ impl Plan {
         Some(module.0)
     }
 }
+
+#[cfg(test)]
+#[path = "../test/unit/tier/register_loop.rs"]
+mod register_loop;

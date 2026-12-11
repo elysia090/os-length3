@@ -5,10 +5,10 @@ their emitted WebAssembly in Node. It covers a loop with eight adjacent
 64-bit register operations and a conditional branch back to the first. A
 separate case replaces its first operand with a memory read.
 
-- Portable: `cargo test --frozen --offline --test register_loop -- --nocapture`
+- Portable: `cargo test --frozen --offline --lib tier::register_loop:: -- --nocapture`
   from the crate. This uses Rust and Node, not a native assembler.
 - Live native oracle, required for Linux x86-64 acceptance:
-  `sh tests/register-loop/check.sh native-linux`. It needs GNU `as`, `ld` and
+  `sh test/runtime/register-loop/check.sh native-linux`. It needs GNU `as`, `ld` and
   `objcopy` and permission to execute a local binary. A missing requirement
   is an error, not a skipped success. On other systems the portable result
   does not claim a live Linux comparison.
@@ -27,7 +27,7 @@ entered lap; it makes no assertion about an empty private frame.
 The portable digests come from the real CPU, not from the translator. The
 observer checks the same digests with LF and CRLF record delimiters. For each
 case, hash the 160-byte little-endian observations in seed order, then budget
-order. `node tests/register-loop/native.mjs --print-digests` reproduces them
+order. `node test/runtime/register-loop/native.mjs --print-digests` reproduces them
 from `oracle.s` alone. The native mode also checks that GNU as emitted the
 same guest bytes and compares each individual state before comparing digests.
 This tests one generated region, not compiler throughput, process startup, or

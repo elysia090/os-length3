@@ -5,4 +5,4 @@ case "${1:-portable}" in
   *) echo "usage: $0 [portable|native-linux]" >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")/../.."
-exec "${CARGO:-cargo}" test --frozen --offline --test register_loop -- --nocapture
+exec "${CARGO:-cargo}" test --frozen --offline --lib tier::register_loop:: -- --nocapture

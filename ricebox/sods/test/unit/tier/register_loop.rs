@@ -1,6 +1,6 @@
 //! Exercise the regular decoder, graph planner and Wasm emitter. The Node
 //! observer receives only guest bytes and emitted modules, never computed flags.
-use sods::{
+use crate::{
     cache::SpanIndex,
     memory::{EXECUTE, Memory, READ},
     region::Graph,
