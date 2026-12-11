@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {openDirect} from '../../src/index.mjs';
 
 import {assemble, equivalent, instantiate, module, report16} from './support.mjs';
 
@@ -327,4 +328,41 @@ mov $60,%eax
 mov $37,%edi
 syscall`;
   await equivalent(code, [1, 8192]);
+});
+
+test('zero-source bit scans keep the selected lane and set ZF', async () => {
+  const old = 0xdead256abeef1234n;
+  const forms = [['ax', 'bx', old], ['eax', 'ebx', old & 0xffffffffn], ['rax', 'rbx', old]];
+  const results = [];
+  const rows = [];
+  for (const op of ['bsf', 'bsr']) {
+    for (const [src, dst, expected] of forms) {
+      const at = rows.length * 16;
+      rows.push(`xor %eax,%eax; movabs $${old},%rbx; ${op} %${src},%${dst}
+        mov %rbx,${at}(%rsp); sete %cl; movzbl %cl,%ecx; mov %rcx,${at + 8}(%rsp)`);
+      results.push(expected);
+    }
+  }
+  const size = rows.length * 16;
+  const input = await assemble(`sub $${size},%rsp
+${rows.join('\n')}
+mov $1,%eax; mov $1,%edi; mov %rsp,%rsi; mov $${size},%edx; syscall
+mov $60,%eax; mov $37,%edi; syscall`);
+  const chunks = [];
+  const runElf = await openDirect(module);
+  const status = await runElf(input.bytes, (fd, chunk) => {
+    assert.equal(fd, 1);
+    chunks.push(Buffer.from(chunk));
+    return chunk.length;
+  });
+  assert.equal(status, 37);
+  assert.equal(input.native.status, 37);
+  const out = Buffer.concat(chunks);
+  assert.equal(out.length, size);
+  for (const [i, expected] of results.entries()) {
+    assert.equal(out.readBigUInt64LE(i * 16), expected);
+    // Linux defines ZF on zero, not the destination lane.
+    assert.equal(input.native.stdout.readBigUInt64LE(i * 16 + 8), 1n);
+    assert.equal(out.readBigUInt64LE(i * 16 + 8), 1n);
+  }
 });

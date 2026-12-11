@@ -1212,6 +1212,12 @@ impl Engine {
                 let value = self.read(src, w, next)?;
                 if value == 0 {
                     self.cpu.flags |= crate::cpu::ZF;
+                    // x86 leaves the zero-source result undefined. Retain the selected
+                    // lane and apply the normal zero extension for a dword destination.
+                    if w == Width::Dword {
+                        let lane = self.cpu.read(dst, w);
+                        self.cpu.write(dst, w, lane);
+                    }
                 } else {
                     self.cpu.flags &= !crate::cpu::ZF;
                     self.cpu.write(
