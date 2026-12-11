@@ -347,6 +347,12 @@ impl ActiveLoops {
         }
     }
 
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        // Indexed mode publishes inline_count = 0 on its final removal.
+        self.inline_count == 0
+    }
+
     pub(super) fn clear(&mut self, p: &mut [Profile]) {
         // Every live streak must be reset, but no ordered view will survive.
         // Drop both sides together rather than repairing heaps for every member.

@@ -94,7 +94,15 @@ impl HotLoops {
             false
         }
     }
+    #[inline]
     pub fn leave(&mut self) {
+        if !self.active.is_empty() {
+            self.clear_active();
+        }
+    }
+
+    #[inline(never)]
+    fn clear_active(&mut self) {
         self.active.clear(&mut self.profiles);
     }
 }
