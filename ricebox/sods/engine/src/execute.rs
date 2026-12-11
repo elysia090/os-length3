@@ -477,7 +477,8 @@ impl Engine {
             }
             Instruction::Lea(Width::Qword, r, a) if a.rip && a.index.is_none() && !a.narrow => {
                 // LEA ignores the segment override, as does the general arm.
-                self.cpu.registers[r.index as usize] = next.wrapping_add(a.displacement as i64 as u64);
+                self.cpu.registers[r.index as usize] =
+                    next.wrapping_add(a.displacement as i64 as u64);
             }
             Instruction::Lea(w, r, mut a) => {
                 a.fs = false;
@@ -538,7 +539,14 @@ impl Engine {
     }
 
     #[inline(never)]
-    fn step_alu(&mut self, op: Alu, w: Width, dst: Operand, src: Operand, next: u64) -> Result<(), Stop> {
+    fn step_alu(
+        &mut self,
+        op: Alu,
+        w: Width,
+        dst: Operand,
+        src: Operand,
+        next: u64,
+    ) -> Result<(), Stop> {
         let a = self.read(dst, w, next)?;
         let b = self.read(src, w, next)?;
         let old = self.cpu.flags;
