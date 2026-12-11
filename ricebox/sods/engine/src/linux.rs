@@ -761,16 +761,18 @@ impl Process {
     }
 }
 
-/// Descriptor, user-range and count checks have already run, in that order.
+/// Only an explicit snapshot sink may observe a borrowed resident page.
+#[inline(always)]
 fn output_bytes(
     memory: &Memory, io: &mut impl Io, stream: u32, address: u64, length: usize,
 ) -> Result<i64, crate::memory::Fault> {
-    if let Some(snapshot) = io.snapshot_sink()
-        && let Some(bytes) = memory.output_page(address, length)?
-    {
-        return Ok(snapshot(io, stream, bytes));
+    let Some(snapshot)=io.snapshot_sink() else {
+        return output_owned(memory,io,stream,address,length);
+    };
+    match memory.output_page(address,length)? {
+        Some(bytes)=>Ok(snapshot(io,stream,bytes)),
+        None=>output_owned(memory,io,stream,address,length),
     }
-    output_owned(memory, io, stream, address, length)
 }
 #[cold]
 #[inline(never)]

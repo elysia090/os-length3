@@ -462,6 +462,24 @@ impl Engine {
         if self.memory.is_external() {
             self.preflight_external_or_restore(instruction, next)?;
         }
+        match *instruction {
+            Instruction::Nop => {}
+            Instruction::Mov(Width::Dword, Operand::Register(r), Operand::Immediate(v)) => {
+                self.cpu.registers[r.index as usize] = v as u32 as u64;
+            }
+            Instruction::Lea(Width::Qword, r, a) if a.rip && a.index.is_none() && !a.narrow => {
+                self.cpu.registers[r.index as usize] = next.wrapping_add(a.displacement as i64 as u64);
+            }
+            Instruction::Syscall => return self.step_syscall(next,io),
+            _ => {self.cpu.pc = self.step_other(instruction,next)?;return Ok(None);}
+        }
+        self.cpu.pc=next;
+        Ok(None)
+    }
+
+    // Every other instruction keeps its original effect and retirement order.
+    #[cold] #[inline(never)]
+    fn step_other(&mut self,instruction:&Instruction,next:u64)->Result<u64,Stop> {
         let mut destination = next;
         match *instruction {
             Instruction::Nop => {}
@@ -485,7 +503,7 @@ impl Engine {
                 }
             }
             Instruction::Alu(op, w, dst, src) => self.step_alu(op, w, dst, src, next)?,
-            Instruction::Syscall => return self.step_syscall(next, io),
+            Instruction::Syscall => unreachable!("syscall exits through step"),
             Instruction::VectorHalf(..)
             | Instruction::VectorSelect(..)
             | Instruction::VectorShift(..)
@@ -527,8 +545,7 @@ impl Engine {
             | Instruction::DoubleShift(..)
             | Instruction::Shift(..) => destination = self.step_scalar_rest(instruction, next)?,
         }
-        self.cpu.pc = destination;
-        Ok(None)
+        Ok(destination)
     }
 
     #[inline(never)]
