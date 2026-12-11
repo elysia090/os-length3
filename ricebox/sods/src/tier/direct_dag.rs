@@ -21,6 +21,38 @@ fn edges(op: &Operation) -> ([Target; 2], usize) {
         },
     )
 }
+// Crossing the loop header can dispatch to the short-budget engine. Only an
+// internal non-header target is known to continue this precharged fast lap.
+fn same_lap(p: &Plan, t: Target) -> Option<&Operation> {
+    match t {
+        Target::Inside(n) if n != 0 => p.operations.get(n as usize),
+        _ => None,
+    }
+}
+
+// Every defined arithmetic lane is replaced before another observation.
+// A logical op can leave AF undefined, INC/DEC preserve CF, and ADC/SBB
+// consume it: none qualify as an unconditional kill here.
+fn overwrites_status(p: &Plan, t: Target) -> bool {
+    same_lap(p, t).is_some_and(|o| matches!(o.rule.instruction,
+        Instruction::Alu(Alu::Add | Alu::Sub | Alu::Compare | Alu::Neg, _,
+            Operand::Register(_), Operand::Register(_) | Operand::Immediate(_))
+    ))
+}
+
+fn fast_compare_lanes(p: &Plan, o: &Operation) -> Option<u64> {
+    if !matches!(o.rule.instruction,
+        Instruction::Alu(Alu::Test | Alu::Compare, _, Operand::Register(_),
+            Operand::Register(_) | Operand::Immediate(_))
+    ) {
+        return None;
+    }
+    let branch = same_lap(p, o.taken)?;
+    let Instruction::Branch(cc, _) = branch.rule.instruction else { return None };
+    (overwrites_status(p, branch.taken) && overwrites_status(p, branch.fallthrough))
+        .then(|| condition_lanes(cc))
+}
+
 impl Dag {
     pub(super) fn recognize(p: &Plan) -> Option<Self> {
         let n = p.operations.len();
@@ -182,9 +214,16 @@ impl Dag {
                     },
                 );
             }
-            // Use ordinary ALU semantics, including all defined lanes and
-            // preserved CF. Only dispatch and budget accounting change.
-            emit_pure(b, o, p.entry);
+            // There is no budget cut, fault, or observable read between this
+            // comparison and either proved overwrite. Keep the ordinary
+            // emitter everywhere else, including the short-grant path.
+            if let (Some(lanes), Instruction::Alu(op, width, dst, src)) =
+                (fast_compare_lanes(p, o), o.rule.instruction)
+            {
+                arithmetic(b, op, width, dst, src, lanes);
+            } else {
+                emit_pure(b, o, p.entry);
+            }
             b.location(o.pc, p.entry);
             b.set(LAST);
             if let Instruction::Branch(cc, _) = o.rule.instruction {
@@ -203,3 +242,8 @@ impl Dag {
         b.op(0x0b);
     }
 }
+
+
+#[cfg(test)]
+#[path = "../../test/unit/tier/direct_dag_compare_status.rs"]
+mod compare_status_tests;
