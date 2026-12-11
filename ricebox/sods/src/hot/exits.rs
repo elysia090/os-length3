@@ -386,5 +386,5 @@ impl ActiveLoops {
 }
 
 #[cfg(test)]
-#[path = "tests.rs"]
+#[path = "../../test/unit/hot/exits.rs"]
 mod tests;

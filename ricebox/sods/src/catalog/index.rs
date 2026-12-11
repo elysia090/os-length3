@@ -338,5 +338,5 @@ pub extern "C" fn reply_pointer() -> *const u8 {
 }
 
 #[cfg(test)]
-#[path = "index_tests.rs"]
+#[path = "../../test/unit/catalog/index.rs"]
 mod tests;

@@ -352,4 +352,5 @@ impl Recorder {
 }
 
 #[cfg(test)]
+#[path = "../test/unit/fusion.rs"]
 mod tests;

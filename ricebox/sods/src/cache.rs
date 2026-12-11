@@ -536,112 +536,18 @@ impl<T:Copy> RelImage<T>{
 }
 
 #[cfg(test)]
-mod adaptive_tests{
-    use super::*;
-    #[test]
-    fn adaptive_replaces_then_promotes_on_seventeenth_distinct_key(){
-        for stride in [1,4096]{
-            let mut r=RelImage::<u64>::new_adaptive(100_000);
-            for i in 0..16 {assert!(r.set(i*stride,u64::from(i)));}
-            for it in 0..300 {assert!(r.set(3*stride,it));}
-            assert_eq!(r.get(3*stride),Some(299));
-            assert!(!r.set(100_000,11));assert_eq!(r.get(100_000),None);
-            assert_eq!(r.allocated_pages(),0);assert_eq!(r.pages.capacity(),0);assert!(!r.spilled);
-            assert!(r.set(16*stride,16));assert!(r.spilled);
-            for i in 0..=16 {assert_eq!(r.get(i*stride),Some(if i==3{299}else{u64::from(i)}));}
-            assert_eq!(r.allocated_pages(),if stride==1 {1}else{17});
-        }
-    }
-    #[test]
-    fn public_leaf_count_and_unsigned_limits(){
-        let mut r=RelImage::new(100000);r.set(4095,7);r.set(4096,9);assert_eq!(r.allocated_pages(),2);
-        let mut m=RelImage::new_adaptive(u32::MAX);
-        assert!(m.set(u32::MAX-1,9));assert_eq!(m.get(u32::MAX-1),Some(9));assert!(!m.set(u32::MAX,4));
-        for i in 0..16{assert!(m.set(i,i));} assert_eq!(m.get(u32::MAX-1),Some(9));assert_eq!(m.allocated_pages(),2);
-        let mut z=RelImage::new_adaptive(0);assert!(!z.set(0,99));assert_eq!(z.get(0),None);
-    }
-}
+#[path = "../test/unit/cache/adaptive.rs"]
+mod adaptive_tests;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn wrap_retires_a_slot() {
-        let mut s = SpanIndex::new(1);
-        s.slots[0].generation = u32::MAX - 1;
-        let h = s
-            .insert(
-                1,
-                3,
-                &[ByteSource {
-                    frame: 0,
-                    offset: 0,
-                    mapping: 0,
-                }],
-            )
-            .unwrap();
-        s.invalidate(h);
-        assert!(
-            s.insert(
-                1,
-                3,
-                &[ByteSource {
-                    frame: 0,
-                    offset: 0,
-                    mapping: 0
-                }]
-            )
-            .is_none()
-        );
-        assert_eq!(s.get(h), None);
-    }
-    #[test]
-    fn write_generation_wrap_is_exact() {
-        let mut s = SpanIndex::new(2);
-        let h = s
-            .insert(
-                1,
-                3,
-                &[ByteSource {
-                    frame: 0,
-                    offset: 0,
-                    mapping: 0,
-                }],
-            )
-            .unwrap();
-        s.write_generation = u64::MAX;
-        s.write(0, 0, 1);
-        assert_eq!(s.get(h), None);
-        assert_eq!(s.work.invalidated, 1);
-    }
-}
+#[path = "../test/unit/cache.rs"]
+mod tests;
 
 #[cfg(test)]
+#[path = "../test/unit/cache/physical.rs"]
 mod physical_tests;
 
 
 #[cfg(test)]
-mod unobserved_file_frame_tests {
-    use super::*;
-    fn raised(start: u64) -> (SpanIndex, SpanHandle) {
-        let mut v = SpanIndex::new(4);
-        let h = v.insert(0, 4, &[ByteSource{frame:7,offset:4,mapping:1}]).unwrap();
-        v.write_generation=start;
-        (v,h)
-    }
-    #[test]
-    fn other_frames_remain_watched_across_batched_bytes_and_wrap() {
-        for epoch in [0, 15, u64::MAX-4096, u64::MAX-4, u64::MAX] {
-            for n in [0u16, 1, 2, 16, 4080, 4096] {
-                let (mut a,ha)=raised(epoch);let (mut b,hb)=raised(epoch);
-                for i in 0..n {a.write(8,i,1);}
-                assert!(b.advance_if_unwatched_frame(8,n));
-                assert_eq!(a.write_generation,b.write_generation);
-                assert_eq!(a.work(),b.work());
-                assert!(!b.advance_if_unwatched_frame(7,n));
-                a.write(7,4,1);b.write(7,4,1);
-                assert_eq!(a.get(ha),b.get(hb));assert_eq!(a.work(),b.work());
-            }
-        }
-    }
-}
+#[path = "../test/unit/cache/unobserved_file_frame.rs"]
+mod unobserved_file_frame_tests;

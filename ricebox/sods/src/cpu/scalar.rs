@@ -270,4 +270,5 @@ pub(crate) fn normal_scalar_math(a: u64, mut b: u64, op: u8, rc: u32) -> Option<
 }
 
 #[cfg(all(test, target_arch = "x86_64"))]
+#[path = "../../test/unit/cpu/scalar.rs"]
 mod tests;

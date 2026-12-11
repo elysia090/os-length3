@@ -790,7 +790,9 @@ impl Process {
 }
 
 #[cfg(test)]
+#[path = "../test/unit/linux/path_resolution.rs"]
 mod path_resolution_tests;
 
 #[cfg(test)]
+#[path = "../test/unit/linux/output.rs"]
 mod output_tests;
