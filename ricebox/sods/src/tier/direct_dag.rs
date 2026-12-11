@@ -183,7 +183,7 @@ impl Dag {
                 );
             }
             // Use ordinary ALU semantics, including all defined lanes and
-            // preserved CF. This prototype changes dispatch and budget only.
+            // preserved CF. Only dispatch and budget accounting change.
             emit_pure(b, o, p.entry);
             b.location(o.pc, p.entry);
             b.set(LAST);

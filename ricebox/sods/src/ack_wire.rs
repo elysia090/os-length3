@@ -3,7 +3,7 @@
 
 pub const LIMIT: usize = 4096;
 pub const HEADER: usize = 48;
-pub const EPOCH: u32 = 1; // This prototype does not migrate or reopen a stream.
+pub const EPOCH: u32 = 1; // An output stream cannot be migrated or reopened.
 const MAGIC: [u8; 4] = *b"ASO1";
 
 pub(crate) fn offer(realm: [u64; 2], owner: u64, sequence: u64, bytes: &[u8]) -> Vec<u8> {

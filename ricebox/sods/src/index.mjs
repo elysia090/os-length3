@@ -108,7 +108,7 @@ function feedSource(ingress,{source,namespace,bias,explicit}){
 
 /** Compile the resident engine once. Translation admits and owns the source. */
 export function open(compilerBytes) { return openPath(compilerBytes, false); }
-// Experimental only, not a default/profile switch for the existing entry.
+// This entry uses a fixed resident module; open() keeps its normal image format.
 export function openFixed(compilerBytes) { return openPath(compilerBytes, true); }
 async function openPath(compilerBytes, fixed) {
   const module = compilerBytes instanceof WebAssembly.Module ? compilerBytes : await compileResident(compilerBytes);
@@ -161,8 +161,8 @@ async function openPath(compilerBytes, fixed) {
   };
 }
 
-/** Isolated trial for clients that launch an ELF now, not a reusable Image.
- * There is no private Instance until this invocation and none is handed off. */
+/** Launch an ELF in a fresh resident instance without creating a reusable Image.
+ * The private instance belongs to this launch. */
 export async function openDirect(compilerBytes) {
   const module = await compileResident(compilerBytes);
   const makeDirectory = directoryFactory(module);

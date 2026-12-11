@@ -222,8 +222,7 @@ pub extern "C" fn sods_source_work(index: u32) -> u64 {
 pub extern "C" fn sods_translate(bias: u64, explicit: u32) -> u32 {
     translate_input(bias, explicit, Prepare::Raw)
 }
-/// Experimental ordinary SDK entry: retain the exact compact source frame
-/// rather than embedding it in another resident-code binary.
+/// Retain the compact source frame without embedding it in another Wasm module.
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_prepare_input(bias: u64, explicit: u32) -> u32 {
     translate_input(bias, explicit, Prepare::Frame)
@@ -329,8 +328,8 @@ fn translate_input(bias: u64, explicit: u32, mode: Prepare) -> u32 {
     OUTPUT.with_borrow_mut(|out| *out = output);
     1
 }
-/// Raw escape hatch for the trial. Do not grant direct execution authority
-/// from the JS wrapper; validate the compact frame with the usual loader.
+/// Return the compact frame. Loading it validates its contents; the frame
+/// alone does not grant execution authority.
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_wrap_input(bias: u64, explicit: u32) -> u32 {
     OUTPUT.with_borrow_mut(Vec::clear);
