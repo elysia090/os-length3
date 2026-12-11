@@ -1,3 +1,4 @@
+import type {Segment} from '../format/wasm-image.ts';
 import {aotFraming, type AotFrame, type AotFraming} from '../format/aot-frames.ts';
 import {blobAsset, type DeployedWasm} from '../format/manifest.ts';
 import {digest} from './download.ts';
@@ -107,7 +108,7 @@ export async function compileFramedAot(asset: DeployedWasm, shared: boolean,
   signal.addEventListener('abort', disrupt, {once: true});
   const reject = (cause: unknown): never => { stop.abort(cause); throw cause; };
   let size = 0;
-  const segments: {offset:number; bytes:Uint8Array}[] = [];
+  const segments: Segment[] = [];
 
   async function frame(part: AotFrame) {
     const stored = await source.exact(part.size);

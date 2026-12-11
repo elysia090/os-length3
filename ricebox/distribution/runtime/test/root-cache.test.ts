@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {test, type TestContext} from 'node:test';
 import {setImmediate as turn} from 'node:timers/promises';
 import {gzipSync} from 'node:zlib';
-import {madeBy} from '../../../sods/runtime/translate.ts';
+import {madeBy} from '../../format/translation-cache.ts';
 import {createRoot, type Stage} from '../root.ts';
 import {createAssetCache} from '../asset-cache.ts';
 import type {About, Index} from '../root-types.ts';
