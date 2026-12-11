@@ -48,6 +48,10 @@ package package-from-compiler:
 package-check: package
 	SODS_PACKAGE_DIR="$(BUILD)" "$(NODE)" --test "$(ROOT)package/install.test.mjs"
 
+.PHONY: check-files-package
+check-files-package: package
+	SODS_PACKAGE_DIR="$(BUILD)" "$(NODE)" "$(ROOT)package/regular-file-execution.mjs" "$(BUSYBOX_ELF)"
+
 .PHONY: stock-image-check
 stock-image-check: build
 	"$(NODE)" "$(ROOT)tests/build-meter.mjs" "$(CARGO)" "$(BUILD)"
