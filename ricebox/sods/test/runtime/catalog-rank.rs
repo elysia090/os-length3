@@ -1,5 +1,5 @@
 // This module is also compiled into the private metadata Wasm, not the CPU.
-#[path = "../src/catalog/slot_rows.rs"]
+#[path = "../../src/catalog/slot_rows.rs"]
 mod slot_rows;
 
 #[test]

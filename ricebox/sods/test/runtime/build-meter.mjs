@@ -7,7 +7,7 @@ import {locateFunction} from './wasm-functions.mjs';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 const [cargo,buildArgument]=process.argv.slice(2),build=resolve(buildArgument);
-const root=fileURLToPath(new URL('..',import.meta.url));
+const root=fileURLToPath(new URL('../../',import.meta.url));
 const wasm=join(build,'wasm32-unknown-unknown/release/sods.wasm');
 const before=await readFile(wasm),mapPath=join(build,'access-meter.map');
 const result=spawnSync(cargo,['rustc','--manifest-path',join(root,'Cargo.toml'),

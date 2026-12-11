@@ -1,2 +1,4 @@
 /compiler.wasm
 /compiler.wasm.??????
+/target/
+/build/

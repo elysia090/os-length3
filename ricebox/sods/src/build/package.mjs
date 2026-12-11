@@ -16,7 +16,7 @@ try {
     if(typeof openProtectedSupervisor!=='function')throw new TypeError('machine adapter does not provide the protected supervisor');
     await openProtectedSupervisor(await readFile(compiler));
     for(const name of ['package.json','README.md','index.mjs','index.d.mts'])
-      await copyFile(join(source,'protected-supervisor',name),join(stage,name));
+      await copyFile(join(source,'src','machine','supervisor',name),join(stage,name));
     await copyFile(adapter,join(stage,'machine.mjs'));
     await copyFile(compiler,join(stage,'cpu.wasm'));
   }else{
@@ -38,7 +38,7 @@ try {
       await writeFile(join(stage,'package.json'),JSON.stringify(metadata,null,2)+'\n');
       for (const file of ['acknowledged-output.mjs','acknowledged-output.d.mts'])
         await copyFile(join(source,'src',file),join(stage,'src',file));
-      await copyFile(join(source,'package','ACKNOWLEDGED-OUTPUT.md'),join(stage,'ACKNOWLEDGED-OUTPUT.md'));
+      await copyFile(join(source,'src','build','ACKNOWLEDGED-OUTPUT.md'),join(stage,'ACKNOWLEDGED-OUTPUT.md'));
       await copyFile(acknowledged,join(stage,'compiler-acknowledged.wasm'));
     } else {
       await copyFile(join(source,'package.json'),join(stage,'package.json'));

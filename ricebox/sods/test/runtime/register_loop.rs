@@ -85,7 +85,7 @@ fn hex(bytes: &[u8]) -> String {
 
 #[test]
 fn register_loop_prefixes() {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/register-loop/check.mjs");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("test/runtime/register-loop/check.mjs");
     let mut visitor = Command::new(std::env::var_os("NODE").unwrap_or_else(|| "node".into()))
         .arg(script)
         .stdin(Stdio::piped())
@@ -102,7 +102,7 @@ fn register_loop_prefixes() {
 
 #[test]
 fn grouped_loop_covers_every_supported_length() {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/register-loop/grouped.mjs");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("test/runtime/register-loop/grouped.mjs");
     let mut observer = Command::new(std::env::var_os("NODE").unwrap_or_else(|| "node".into()))
         .arg(script)
         .stdin(Stdio::piped())
@@ -141,7 +141,7 @@ fn deferred_flag_observations() {
         ("carry_unchanged", vec![INC, DEC, INC], 2),
         ("parity_consumer", vec![ADD, ADC, DEC], 10),
     ];
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/register-loop/flags.mjs");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("test/runtime/register-loop/flags.mjs");
     let mut observer = Command::new(std::env::var_os("NODE").unwrap_or_else(|| "node".into()))
         .arg(script)
         .stdin(Stdio::piped())
@@ -166,7 +166,7 @@ fn deferred_flag_observations() {
 
 #[test]
 fn counted_register_loop_prefixes() {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/register-loop/counted.mjs");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("test/runtime/register-loop/counted.mjs");
     let mut node = Command::new(std::env::var_os("NODE").unwrap_or_else(|| "node".into()))
         .arg(script)
         .stdin(Stdio::piped())

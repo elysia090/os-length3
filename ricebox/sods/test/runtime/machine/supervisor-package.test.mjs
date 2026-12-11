@@ -10,7 +10,7 @@ const stage=await mkdtemp(join(tmpdir(),'sods-supervisor-installed.'));
 after(()=>rm(stage,{recursive:true,force:true}));
 await writeFile(join(stage,'package.json'),'{"type":"module","private":true}\n');
 const name='sods-protected-supervisor';
-const manifest=JSON.parse(await readFile(new URL('../../protected-supervisor/package.json',import.meta.url),'utf8'));
+const manifest=JSON.parse(await readFile(new URL('../../../src/machine/supervisor/package.json',import.meta.url),'utf8'));
 const packed=resolve(process.env.SODS_PACKAGE_DIR,name+'-'+manifest.version+'.tgz');
 execFileSync('npm',['install','--offline','--ignore-scripts','--no-audit','--no-fund','--package-lock=false',packed],{
   cwd:stage,encoding:'utf8',env:{...process.env,npm_config_cache:join(stage,'.npm-cache')},

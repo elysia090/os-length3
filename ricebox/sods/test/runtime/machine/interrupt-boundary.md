@@ -1,6 +1,6 @@
 # Optional protected CPU supervisor notifications
 
-The [offline protected supervisor package](../../protected-supervisor/README.md)
+The [offline protected supervisor package](../../../src/machine/supervisor/README.md)
 is the typed entry. `make protected-irq-boundary-check` independently builds a
 metered zero-import Wasm artifact and executes real protected-mode bytes.
 Only that test artifact records work counters. The unchanged normal entry

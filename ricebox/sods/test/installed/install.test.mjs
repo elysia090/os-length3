@@ -12,7 +12,7 @@ import {fileURLToPath} from 'node:url';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 test('offline installed Sods executes the same original ELF in Node and a real Node Worker',()=>{
   const build=resolve(process.env.SODS_PACKAGE_DIR);
-  const {name,version}=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
+  const {name,version}=JSON.parse(readFileSync(new URL('../../package.json',import.meta.url),'utf8'));
   const tarball=join(build,name+'-'+version+'.tgz');
   const work=mkdtempSync(join(tmpdir(),'sods-install-'));
   try {
@@ -36,10 +36,10 @@ test('offline installed Sods executes the same original ELF in Node and a real N
     const installed=createRequire(join(fresh,'package.json'));
     assert.equal(hash(readFileSync(installed.resolve('sods/compiler.wasm'))),hash(readFileSync(join(build,'sods.wasm'))));
     for(const name of ['index.mjs','image.mjs','write-ticket.mjs','write-ticket.d.mts'])
-      assert.equal(hash(readFileSync(join(dirname(installed.resolve('sods')),name))),hash(readFileSync(new URL('../src/'+name,import.meta.url))));
+      assert.equal(hash(readFileSync(join(dirname(installed.resolve('sods')),name))),hash(readFileSync(new URL('../../src/'+name,import.meta.url))));
     const base=resolve(dirname(installed.resolve('sods')),'..');
     for (const file of ['userspace.mjs','userspace.d.mts']) {
-      assert.equal(hash(readFileSync(join(base,file))), hash(readFileSync(new URL('../'+file,import.meta.url))));
+      assert.equal(hash(readFileSync(join(base,file))), hash(readFileSync(new URL('../../'+file,import.meta.url))));
       assert.equal(existsSync(join(base,'src',file)),false,'the private path is not shipped as an alias');
     }
     const nonce=randomBytes(8).toString('hex'), input=join(work,'guest');

@@ -23,7 +23,7 @@ endef
 compiler: $(WASM_TARGET)
 
 $(WASM_TARGET): FORCE_RUST_BUILD
-	$(MAKE) -C engine build BUILD="$(ABS_BUILD)"
+	$(MAKE) -f src/build/compiler.mk build BUILD="$(ABS_BUILD)"
 	$(materialize_public_compiler)
 .PHONY: FORCE_RUST_BUILD
 
@@ -36,19 +36,19 @@ check: $(WASM_TARGET)
 # All public goals consume this one completed build. The ACK profile adds its
 # own feature binary and never writes the regular compiler or package.
 package: $(WASM_TARGET)
-	$(MAKE) -C engine package-from-compiler BUILD="$(ABS_BUILD)"
+	$(MAKE) -f src/build/compiler.mk package-from-compiler BUILD="$(ABS_BUILD)"
 
 .PHONY: package-acknowledged
 package-acknowledged: $(WASM_TARGET)
-	$(MAKE) -C engine package-acknowledged-from-compiler BUILD="$(ABS_BUILD)"
+	$(MAKE) -f src/build/compiler.mk package-acknowledged-from-compiler BUILD="$(ABS_BUILD)"
 
 package-check: package
-	SODS_PACKAGE_DIR="$$(cd "$(BUILD)" && pwd -P)" $(NODE) --test package/install.test.mjs
+	SODS_PACKAGE_DIR="$$(cd "$(BUILD)" && pwd -P)" $(NODE) --test test/installed/install.test.mjs
 
 .PHONY: check-mapped-compiler-abi
 check-mapped-compiler-abi: package
 	@test -n "$(PREVIOUS_SODS_WASM)" || { echo "Set PREVIOUS_SODS_WASM to the pinned prior compiler (see EXECUTABLE-LIFETIME.md)" >&2; exit 1; }
-	SODS_PREVIOUS_COMPILER="$$(realpath "$(PREVIOUS_SODS_WASM)")" SODS_PACKAGE_DIR="$$(cd "$(BUILD)" && pwd -P)" $(NODE) --test package/install.test.mjs
+	SODS_PREVIOUS_COMPILER="$$(realpath "$(PREVIOUS_SODS_WASM)")" SODS_PACKAGE_DIR="$$(cd "$(BUILD)" && pwd -P)" $(NODE) --test test/installed/install.test.mjs
 
 # Requires the unmodified executable from the pinned Ricebox root and an
 # installed Chromium. Fails on missing inputs; never substitutes a fixture.
@@ -70,7 +70,7 @@ check-granted-libraries: $(WASM_TARGET)
 .PHONY: check-process-image
 check-process-image: $(WASM_TARGET) package
 	SODS_WASM="$<" $(NODE) ../tslinux/test/process-image.mjs "$(JQ_ELF)"
-	SODS_PACKAGE_DIR="$$(cd "$(BUILD)" && pwd -P)" $(NODE) engine/package/regular-file-execution.mjs "$(JQ_ELF)" static-image
+	SODS_PACKAGE_DIR="$$(cd "$(BUILD)" && pwd -P)" $(NODE) test/distribution/regular-file-execution.mjs "$(JQ_ELF)" static-image
 
 .PHONY: check-original-tls check-mapped-fp
 check-original-tls: $(WASM_TARGET)
@@ -97,3 +97,20 @@ check-machine-kvm: $(MACHINE_MEMORY)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror test/machine/kvm-read.c -o "$(BUILD)/kvm-read"
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror test/machine/kvm-access.c -o "$(BUILD)/kvm-access"
 	MACHINE_MEMORY="$$(cd "$(BUILD)" && pwd -P)/machine-memory.wasm" KVM_ACCESS="$$(cd "$(BUILD)" && pwd -P)/kvm-access" KVM_READ="$$(cd "$(BUILD)" && pwd -P)/kvm-read" $(NODE) --test test/machine/kvm.test.mjs test/machine/kvm-access.test.mjs
+
+# The package and compiler use the same crate. Keep both test surfaces explicit.
+.PHONY: check-runtime check-runtime-package
+check-runtime:
+	$(MAKE) -f src/build/compiler.mk check BUILD="$(ABS_BUILD)"
+check-runtime-package:
+	$(MAKE) -f src/build/compiler.mk package-check BUILD="$(ABS_BUILD)"
+
+RUNTIME_TARGETS = stock-check stock-image-check namespace-check shell-check \
+	transport-check browser-check cooperative-check origin-test-fixture \
+	protected-machine protected-machine-check protected-machine-kvm \
+	protected-irq-boundary protected-irq-boundary-check \
+	protected-supervisor-package protected-supervisor-package-check \
+	package-acknowledged-check check-process-image-package
+.PHONY: $(RUNTIME_TARGETS)
+$(RUNTIME_TARGETS):
+	$(MAKE) -f src/build/compiler.mk $@ BUILD="$(ABS_BUILD)"

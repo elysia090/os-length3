@@ -30,3 +30,27 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+
+[[test]]
+name = "allocation"
+path = "test/runtime/allocation.rs"
+
+[[test]]
+name = "catalog-rank"
+path = "test/runtime/catalog-rank.rs"
+
+[[test]]
+name = "elf"
+path = "test/runtime/elf.rs"
+
+[[test]]
+name = "physical_intervals"
+path = "test/runtime/physical_intervals.rs"
+
+[[test]]
+name = "preparation"
+path = "test/runtime/preparation.rs"
+
+[[test]]
+name = "register_loop"
+path = "test/runtime/register_loop.rs"

@@ -3,12 +3,12 @@ import {execFileSync} from 'node:child_process';
 import {copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {requireMappedCompiler} from '../src/compiler-abi.mjs';
+import {requireMappedCompiler} from '../../src/compiler-abi.mjs';
 
 const [binary, output] = process.argv.slice(2);
 if (!binary || !output || process.argv.length !== 4)
-  throw new Error('usage: node package/pack.mjs COMPILER.wasm OUTPUT-DIR');
-const root = fileURLToPath(new URL('../', import.meta.url));
+  throw new Error('usage: node test/installed/pack.mjs COMPILER.wasm OUTPUT-DIR');
+const root = fileURLToPath(new URL('../../', import.meta.url));
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const compiler = new WebAssembly.Module(readFileSync(binary));
 requireMappedCompiler(compiler);
@@ -22,7 +22,7 @@ try {
   const stage = join(scratch, 'package');
   mkdirSync(join(stage, 'src'), {recursive:true});
   copyFileSync(join(root,'package.json'), join(stage,'package.json'));
-  copyFileSync(join(root,'package/README.md'), join(stage,'README.md'));
+  copyFileSync(join(root,'test/installed/README.md'), join(stage,'README.md'));
   copyFileSync(binary, join(stage,'compiler.wasm'));
   for (const name of ['userspace.mjs','userspace.d.mts']) copyFileSync(join(root,name),join(stage,name));
   // Only ESM runtime code and its type declarations travel. Never include a
