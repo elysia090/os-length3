@@ -331,14 +331,9 @@ impl Process {
                 }
                 match self.files.read(fd, c as usize) {
                     Ok(bytes) => {
-                        for (i, &v) in bytes.iter().enumerate() {
-                            if memory.write(b + i as u64, 1, v as u64, index).is_err() {
-                                self.files.advance(fd, i);
-                                return Value(if i == 0 { -14 } else { i as i64 });
-                            }
-                        }
-                        self.files.advance(fd, bytes.len());
-                        Value(bytes.len() as i64)
+                        let n = memory.write_file_prefix(b, &bytes, index);
+                        self.files.advance(fd, n);
+                        Value(if n == 0 && !bytes.is_empty() { -14 } else { n as i64 })
                     }
                     Err(e) => Value(e),
                 }
