@@ -33,6 +33,7 @@ struct Node {
     pc: u64,
     rule: Rule,
     dependency: SpanHandle,
+    edges: [Edge;2],
     incoming: u32,
     entry_hits: u64,
     owner: u64,
@@ -98,43 +99,42 @@ pub struct Plan {
 }
 // One-block and small graphs use an inline predecessor set. In particular
 // the first executed instruction does not invoke B-tree allocation or code.
-const INLINE_BOUNDARIES: usize = 8;
+const INLINE_BOUNDARIES: usize = 16;
 #[derive(Default)]
 struct BlockBoundaries {
-    inline: [(u32, u32); INLINE_BOUNDARIES],
-    len: u8,
-    tree: Option<BTreeMap<u32, u32>>,
+    // Admissions append increasing IDs. Middle splits never move that log.
+    inline: crate::inline::InlineBuf<(u32,u32),INLINE_BOUNDARIES>,
+    tree: Option<BTreeMap<u32,u32>>,
 }
 impl BlockBoundaries {
-    fn insert(&mut self, node: u32, block: u32) {
-        if self.len as usize == INLINE_BOUNDARIES {
-            self.insert_large(node, block);
+    #[inline]
+    fn append(&mut self,node:u32,block:u32) {
+        debug_assert!(self.inline.last().is_none_or(|&(k,_)| k<node));
+        self.inline.push((node,block));
+    }
+    fn insert(&mut self,node:u32,block:u32) {
+        if self.inline.last().is_none_or(|&(k,_)|k<node) {self.append(node,block);return;}
+        if self.inline.len()<INLINE_BOUNDARIES {
+            let i=self.inline.partition_point(|&(k,_)| k<node);
+            self.inline.insert(i,(node,block));
         } else {
-            let entry = &mut self.inline[self.len as usize];
-            *entry = (node, block);
-            self.len += 1;
+            self.insert_middle(node,block)
         }
     }
-    #[inline(never)]
-    fn insert_large(&mut self, node: u32, block: u32) {
-        let tree = self.tree.get_or_insert_with(|| self.inline.into_iter().collect());
-        let old = tree.insert(node, block);
+    #[cold] #[inline(never)]
+    fn insert_middle(&mut self,node:u32,block:u32) {
+        let old=self.tree.get_or_insert_with(BTreeMap::new).insert(node,block);
         debug_assert!(old.is_none());
     }
-    fn preceding(&self, node: u32) -> Option<u32> {
-        if let Some(tree) = &self.tree {
-            self.tree_preceding(tree, node)
-        } else {
-            self.inline[..usize::from(self.len)]
-                .iter()
-                .filter(|&&(k, _)| k <= node)
-                .max_by_key(|&&(k, _)| k)
-                .map(|&(_, block)| block)
-        }
+    fn preceding(&self,node:u32)->Option<u32> {
+        let end=self.inline.partition_point(|&(k,_)| k<=node);
+        let linear=end.checked_sub(1).map(|i|self.inline[i]);
+        let other=self.tree.as_ref().and_then(|t|Self::preceding_middle(t,node));
+        linear.into_iter().chain(other).max_by_key(|&(k,_)|k).map(|(_,b)|b)
     }
     #[inline(never)]
-    fn tree_preceding(&self, tree: &BTreeMap<u32, u32>, node: u32) -> Option<u32> {
-        tree.range(..=node).next_back().map(|(_, &block)| block)
+    fn preceding_middle(tree:&BTreeMap<u32,u32>,node:u32)->Option<(u32,u32)> {
+        tree.range(..=node).next_back().map(|(&k,&v)|(k,v))
     }
 }
 /// Dense instruction/block/edge arenas; the address index allocates only used
@@ -146,7 +146,6 @@ pub struct Graph {
     blocks: crate::inline::InlineBuf<Block,16>,
     boundaries: BlockBoundaries,
     rightmost: u32,
-    edges: crate::inline::InlineBuf<Edge,32>,
     previous: Option<(NodeId, u64, bool)>,
     generation: u64,
     pub work: Work,
@@ -160,7 +159,6 @@ impl Graph {
             blocks: Default::default(),
             boundaries: BlockBoundaries::default(),
             rightmost: 0,
-            edges: Default::default(),
             previous: None,
             generation: 0,
             work: Work::default(),
@@ -170,18 +168,12 @@ impl Graph {
         self.by_pc
             .get(u32::try_from(pc.checked_sub(self.base)?).ok()?)
     }
-    fn sequential(n: Node) -> bool {
-        !matches!(
-            n.rule.instruction,
-            Instruction::Jump(_)
-                | Instruction::Branch(_, _)
-                | Instruction::Call(_)
-                | Instruction::Indirect(_, _)
-                | Instruction::Return(_)
-                | Instruction::Syscall
-                | Instruction::String { .. }
-        )
-    }
+    #[inline]
+    fn sequential(n: &Node) -> bool { n.rule.flags & crate::x86::RULE_SEQ != 0 }
+    #[inline]
+    fn edge(&self,i:u32)->&Edge{&self.nodes[(i>>1) as usize].edges[(i&1) as usize]}
+    #[inline]
+    fn edge_mut(&mut self,i:u32)->&mut Edge{&mut self.nodes[(i>>1) as usize].edges[(i&1) as usize]}
     /// Only an already-decoded instruction start can split a block. A new start
     /// inside another instruction has a distinct identity and its own block.
     /// Splitting only the graph view leaves captured byte dependencies and
@@ -209,87 +201,64 @@ impl Graph {
             .preceding(id)
             .expect("admitted instruction has a block")
     }
+    #[cold] #[inline(never)]
     fn unlink(&mut self, edge: u32) {
-        let old = self.edges[edge as usize];
+        let old = *self.edge(edge);
         if old.target != NONE {
             if old.previous == NONE {
                 self.nodes[old.target as usize].incoming = old.next;
             } else {
-                self.edges[old.previous as usize].next = old.next;
+                self.edge_mut(old.previous).next = old.next;
             }
             if old.next != NONE {
-                self.edges[old.next as usize].previous = old.previous;
+                self.edge_mut(old.next).previous = old.previous;
             }
         }
-        self.edges[edge as usize] = Edge::default();
+        *self.edge_mut(edge) = Edge::default();
     }
-    fn connect(&mut self, from: NodeId, to: NodeId) {
-        let n = self.nodes[from as usize];
-        let next = n.pc.wrapping_add(n.rule.length as u64);
-        let slot = match n.rule.instruction {
-            Instruction::Branch(_, d)
-                if self.nodes[to as usize].pc == next.wrapping_add(d as u64) =>
-            {
-                0
-            }
-            Instruction::Branch(_, _) if self.nodes[to as usize].pc == next => 1,
-            Instruction::Branch(_, _) => return,
-            Instruction::Jump(d) if self.nodes[to as usize].pc == next.wrapping_add(d as u64) => 0,
-            Instruction::Jump(_) => return,
-            _ if Self::sequential(n) && self.nodes[to as usize].pc == next => 0,
-            _ => return,
-        };
-        let edge = from * 2 + slot;
-        if self.edges[edge as usize].target != to {
-            self.unlink(edge);
-            let head = self.nodes[to as usize].incoming;
-            self.edges[edge as usize] = Edge {
-                target: to,
-                previous: NONE,
-                next: head,
-                count: 0,
-            };
-            if head != NONE {
-                self.edges[head as usize].previous = edge;
-            }
-            self.nodes[to as usize].incoming = edge;
-            self.work.edge_updates += 1;
+    #[cold] #[inline(never)]
+    fn branch_slot(ins:&Instruction,next:u64,pc:u64)->Option<u32>{
+        match *ins {
+            Instruction::Branch(_,d)|Instruction::Jump(d) if pc==next.wrapping_add(d as u64)=>Some(0),
+            Instruction::Branch(..) if pc==next =>Some(1),
+            _=>None
         }
-        self.edges[edge as usize].count = self.edges[edge as usize].count.saturating_add(1);
     }
-    pub fn admit(&mut self, pc: u64, rule: Rule, dependency: SpanHandle) -> Option<NodeId> {
-        // Do not choose a new boundary or consume a pending edge unless the
-        // PC can actually be installed; public callers can supply any u64.
-        let offset = u32::try_from(pc.checked_sub(self.base)?).ok()?;
-        if !self.by_pc.contains_offset(offset) {
-            return None;
+    #[inline(never)]
+    fn connect(&mut self, from:NodeId,to:NodeId) {
+        let n=&self.nodes[from as usize];
+        let next=n.pc.wrapping_add(n.rule.length as u64);
+        let pc=self.nodes[to as usize].pc;
+        let slot=if Self::sequential(n)&&pc==next {0}
+                 else {let Some(s)=Self::branch_slot(&n.rule.instruction,next,pc) else {return;};s};
+        let id=2*from+slot;
+        let target=self.edge(id).target;
+        if target==to {
+            let e=self.edge_mut(id); e.count=e.count.saturating_add(1);return;
         }
+        if target!=NONE {self.unlink(id);}
+        let head=self.nodes[to as usize].incoming;
+        *self.edge_mut(id)=Edge{target:to,previous:NONE,next:head,count:1};
+        if head!=NONE {self.edge_mut(head).previous=id;}
+        self.nodes[to as usize].incoming=id;
+        self.work.edge_updates+=1;
+    }
+    pub fn admit(&mut self,pc:u64,rule:Rule,dependency:SpanHandle)->Option<NodeId>{
+        let offset=u32::try_from(pc.checked_sub(self.base)?).ok()?;
+        self.admit_at(pc,offset,rule,dependency)
+    }
+    #[inline(never)]
+    pub(crate) fn admit_at(&mut self,pc:u64,offset:u32,rule:Rule,dependency:SpanHandle)->Option<NodeId> {
+        if !self.by_pc.contains_offset(offset){return None;}
         let previous = self.previous.take().filter(|(_, target, _)| *target == pc);
         let connected = previous.is_some_and(|(_, _, connected)| connected);
         let previous = previous.map(|(id, _, _)| id);
         let natural = previous.is_some_and(|id| {
-            let n = self.nodes[id as usize];
+            let n = &self.nodes[id as usize];
             Self::sequential(n) && n.pc.wrapping_add(n.rule.length as u64) == pc
         });
         let id = if let Some(id) = self.by_pc.get(offset) {
-            if self.nodes[id as usize].dependency != dependency {
-                self.split(id);
-                let block = self.block_at(id) as usize;
-                if self.blocks[block].end > id + 1 {
-                    self.split(id + 1);
-                }
-                self.unlink(id * 2);
-                self.unlink(id * 2 + 1);
-                let n = &mut self.nodes[id as usize];
-                n.rule = rule;
-                n.dependency = dependency;
-                n.requested = false;
-                n.owner = 0;
-                n.entry_hits = 0;
-            }
-            if !natural {
-                self.split(id);
-            }
+            self.admit_existing(id,rule,dependency,natural);
             id
         } else {
             if self.nodes.len() == LIMIT {
@@ -310,7 +279,7 @@ impl Graph {
                     first: id,
                     end: id + 1,
                 });
-                self.boundaries.insert(id, b);
+                self.boundaries.append(id,b);
                 self.rightmost = b;
                 b
             };
@@ -322,6 +291,7 @@ impl Graph {
                 pc,
                 rule,
                 dependency,
+                edges:[Edge::default();2],
                 incoming: NONE,
                 entry_hits: 0,
                 owner: 0,
@@ -329,7 +299,6 @@ impl Graph {
                 mark: 0,
                 position: 0,
             });
-            self.edges.push(Edge::default());self.edges.push(Edge::default());
             self.work.admitted += 1;
             id
         };
@@ -345,6 +314,27 @@ impl Graph {
                 self.nodes[id as usize].entry_hits.saturating_add(1);
         }
         Some(id)
+    }
+    #[cold] #[inline(never)]
+    fn admit_existing(&mut self,id:u32,rule:Rule,dependency:SpanHandle,natural:bool){
+            if self.nodes[id as usize].dependency != dependency {
+                self.split(id);
+                let block = self.block_at(id) as usize;
+                if self.blocks[block].end > id + 1 {
+                    self.split(id + 1);
+                }
+                self.unlink(id * 2);
+                self.unlink(id * 2 + 1);
+                let n = &mut self.nodes[id as usize];
+                n.rule = rule;
+                n.dependency = dependency;
+                n.requested = false;
+                n.owner = 0;
+                n.entry_hits = 0;
+            }
+            if !natural {
+                self.split(id);
+            }
     }
     pub fn retired(&mut self, from: NodeId, to: u64) {
         let target = self.lookup(to);
@@ -418,7 +408,7 @@ impl Graph {
                 return None;
             }
             let next = n.pc.checked_add(u64::from(n.rule.length))?;
-            let edge = self.edges[id as usize * 2];
+            let edge = self.nodes[id as usize].edges[0];
             if edge.target == NONE || edge.count == 0 {
                 return None;
             }
@@ -534,7 +524,7 @@ impl Graph {
                     handoffs += 1;
                     continue;
                 }
-                let edge = self.edges[id as usize * 2 + side];
+                let edge = self.nodes[id as usize].edges[side];
                 if edge.target == NONE || edge.count == 0 {
                     continue;
                 }
@@ -628,6 +618,16 @@ mod tests {
         }
     }
     #[test]
+    fn descending_splits_do_not_shift_an_unbounded_primary_log(){
+        let mut b=BlockBoundaries::default();let mut oracle=BTreeMap::new();
+        for i in 0..1024 {b.append(2*i,i);oracle.insert(2*i,i);}
+        let ptr=b.inline.as_ptr();
+        for i in (0..1023).rev(){b.insert(2*i+1,4096+i);oracle.insert(2*i+1,4096+i);}
+        assert_eq!(b.inline.len(),1024);assert_eq!(b.inline.as_ptr(),ptr);
+        assert_eq!(b.tree.as_ref().unwrap().len(),1023);
+        for k in 0..2048{assert_eq!(b.preceding(k),oracle.range(..=k).next_back().map(|(_,v)|*v));}
+    }
+    #[test]
     fn splitting_a_view_preserves_the_compiled_dependency_and_bytes() {
         let mut g = Graph::new(0, 4096);
         let mut index = SpanIndex::new(32);
@@ -649,13 +649,13 @@ mod tests {
         let after = g.plan(0, &index, |_| false).unwrap();
         assert_eq!(plan.dependencies, after.dependencies);
         assert_eq!(bytes, after.compile().unwrap());
-        for (id, e) in g.edges.iter().enumerate() {
+        for (id, e) in g.nodes.iter().flat_map(|n| n.edges.iter()).enumerate() {
             if e.target != NONE {
                 let mut cursor = g.nodes[e.target as usize].incoming;
                 let mut found = false;
                 let mut previous = NONE;
                 while cursor != NONE {
-                    let edge = g.edges[cursor as usize];
+                    let edge = *g.edge(cursor);
                     assert_eq!(edge.previous, previous);
                     if cursor == id as u32 {
                         found = true;

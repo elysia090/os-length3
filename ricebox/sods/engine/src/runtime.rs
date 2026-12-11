@@ -472,8 +472,9 @@ impl Engine {
 
     fn prepare(&mut self, offset: Option<u32>) -> Result<(crate::rule::Rule, NodeId), Stop> {
         let pc = self.cpu.pc;
-        let (rule, handle) = self.resolve_at(pc, offset.ok_or(Stop::Unsupported)?)?;
-        let node = self.graph.admit(pc, rule, handle).ok_or(Stop::Capacity)?;
+        let offset=offset.ok_or(Stop::Unsupported)?;
+        let (rule, handle) = self.resolve_at(pc,offset)?;
+        let node=self.graph.admit_at(pc,offset,rule,handle).ok_or(Stop::Capacity)?;
         Ok((rule, node))
     }
     /// Build only a bounded straight-line prefix of the newly selected entry.
