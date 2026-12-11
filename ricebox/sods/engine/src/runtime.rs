@@ -733,7 +733,69 @@ impl Engine {
         }
         true
     }
-    pub fn run(&mut self, budget: u32, io: &mut impl Io) -> Stop {
+    pub fn run(&mut self,budget:u32,io:&mut impl Io)->Stop{
+        // Each field is owned by its original subsystem; do not maintain a
+        // second mutable mask that could survive reset, rebind or guest exit.
+        if self.scalar_blockers()!=0 {return self.run_full(budget,io,None);}
+        self.run_scalar_fast(budget,io)
+    }
+    #[inline]
+    fn scalar_blockers(&self)->u16 {
+        u16::from(self.call_pending || self.terminal.is_some())
+          | (u16::from(self.acknowledged_enabled() || self.acknowledged_waiting())<<1)
+          | (u16::from(self.cold_entry.is_some() || self.resident_once.is_some())<<2)
+          | (u16::from(self.code.has_entries() || self.code.has_preparations())<<3)
+          | (u16::from(self.linked.as_ref().is_some_and(|h|h.at.is_some()))<<4)
+          | (u16::from(self.catalog.consumes())<<5)
+          | (u16::from(cfg!(all(target_arch="wasm32",feature="fusion-observation")))<<6)
+    }
+    #[inline(never)]
+    fn run_scalar_fast(&mut self,mut left:u32,io:&mut impl Io)->Stop {
+        while left>0 {
+            let pc=self.cpu.pc;
+            let (rule,node)=match self.prepare(self.relative_pc(pc)) {Ok(v)=>v,Err(s)=>return s};
+            // Full continuation uses this admitted record once: replaying
+            // resolve/admit would duplicate placement and graph observations.
+            if self.graph.bridge_due(node) || rule.flags & crate::x86::RULE_REP_MOVS!=0 {
+                return self.run_full(left,io,Some((rule,node)));
+            }
+            let next=pc.wrapping_add(u64::from(rule.length));
+            left-=1;self.work.units+=1;
+            match self.step(&rule.instruction,next,io){
+                Err(s)=>return s,
+                Ok(Some(s))=>{
+                    self.work.retired+=1;
+                    if matches!(s,Stop::Budget){self.graph.retired(node,self.cpu.pc);}
+                    if matches!(s,Stop::Exit(_)){self.terminal=Some(s.clone());}
+                    return s;
+                }
+                Ok(None)=>{
+                    if rule.flags & crate::x86::RULE_STRING==0 || self.cpu.pc!=pc {
+                        self.work.retired+=1;self.graph.retired(node,self.cpu.pc);
+                    }
+                }
+            }
+            if rule.flags & crate::x86::RULE_CTRL !=0 {
+                if let Some(s)=self.after_fast_control(pc,next,&rule.instruction){return s;}
+            }
+            if left!=0 && self.scalar_blockers()!=0{return self.run_full(left,io,None);}
+        }
+        Stop::Budget
+    }
+    #[cold] #[inline(never)]
+    fn after_fast_control(&mut self,pc:u64,next:u64,ins:&Instruction)->Option<Stop>{
+        if self.compile_entries && matches!(ins,Instruction::Indirect(..)){self.cold_entry=Some(self.cpu.pc);}
+        if let Instruction::Branch(_,d)|Instruction::Jump(d)=*ins{
+            let target=next.wrapping_add(d as u64);
+            if self.hot.branch(pc,target,self.cpu.pc==target,self.work.retired) && self.prepare_region(target,false){
+                self.work.promoted+=1;return Some(Stop::Hot{header:target,backedge:pc});
+            }
+        }
+        None
+    }
+    #[cold] #[inline(never)]
+    fn run_full(&mut self, budget:u32, io:&mut impl Io,
+        mut admitted:Option<(crate::rule::Rule,NodeId)>)->Stop {
         if self.call_pending || self.acknowledged_waiting() {
             return Stop::Syscall;
         }
@@ -759,6 +821,9 @@ impl Engine {
         // this synchronous run. Scalar memory checks still run every time.
         let mut declined: Option<(u64, u32, u64)> = None;
         while left > 0 {
+            let (previous_decline,resident_once,linked,rule,node)=if let Some((r,n))=admitted.take(){
+                (None,false,false,r,n)
+            }else{
             let dispatch_pc = self.cpu.pc;
             let offset = self.catalog.consumes().then(|| self.relative_pc(dispatch_pc));
             if let Some(Some(offset)) = offset {
@@ -838,6 +903,8 @@ impl Engine {
             let (rule, node) = match self.prepare(offset) {
                 Ok(rule) => rule,
                 Err(stop) => return stop,
+            };
+                (previous_decline,resident_once,linked,rule,node)
             };
             let pc = self.cpu.pc;
             if !resident_once
