@@ -27,7 +27,7 @@ impl HotLoops {
     pub fn new(base: u64, length: u32) -> Self {
         Self {
             base,
-            index: RelImage::new(length),
+            index: RelImage::new_adaptive(length),
             profiles: Vec::new(),
             active: ActiveLoops::new(),
             cold_work: 4096,

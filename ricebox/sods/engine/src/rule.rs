@@ -28,7 +28,7 @@ pub struct Work {
 #[derive(Default)]
 struct Node {
     present: [u64; 4],
-    children: Vec<u32>,
+    children: crate::inline::InlineBuf<u32,8>,
     rule: Option<u32>,
 }
 impl Node {
@@ -104,14 +104,14 @@ pub struct Resolved {
     pub length: u8,
 }
 pub struct RuleStore {
-    nodes: Vec<Node>,
-    rules: Vec<crate::learning::RuleRecord>,
+    nodes: crate::inline::InlineBuf<Node,64>,
+    rules: crate::inline::InlineBuf<crate::learning::RuleRecord,16>,
 }
 impl Default for RuleStore {
     fn default() -> Self {
         Self {
-            nodes: vec![Node::default()],
-            rules: Vec::new(),
+            nodes: { let mut n=crate::inline::InlineBuf::default();n.push(Node::default());n },
+            rules: Default::default(),
         }
     }
 }

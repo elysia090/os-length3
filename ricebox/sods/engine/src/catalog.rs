@@ -7,7 +7,7 @@ use crate::{
 };
 use std::{
     cell::Cell,
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
 };
 pub(crate) const TRANSFER: usize = 4096;
 const PLAN_LIMIT: usize = 65536;
@@ -133,7 +133,7 @@ pub(crate) struct Owner {
     pending: Option<Request>,
     partial: Option<(u32, usize, Vec<u8>)>,
     observed: RelImage<u32>,
-    events: VecDeque<(u32, RuleRecord)>,
+    events: crate::inline::SmallQueue<(u32, RuleRecord),16>,
     count: usize,
 }
 impl Owner {
@@ -150,8 +150,8 @@ impl Owner {
             declined_plans: BTreeSet::new(),
             pending: None,
             partial: None,
-            observed: RelImage::new(length),
-            events: VecDeque::new(),
+            observed: RelImage::new_adaptive(length),
+            events: Default::default(),
             count: 0,
         }
     }

@@ -435,44 +435,100 @@ impl SpanIndex {
     }
 }
 
-/// A bounded image-relative byte-address index: one top-level slot and one
-/// 4096-entry leaf. Lookup never hashes or scans other instruction starts.
-pub struct RelImage<T: Copy> {
-    length: u32,
-    pages: Vec<Option<Box<[Option<T>]>>>,
+/// Small product images usually touch only a few PCs. Larger cases fall back
+/// to the original two-level table. Public new() keeps its actual physical
+/// allocated-leaf measurements; the internal empty owner opts in separately.
+const REL_INLINE: usize=16;
+#[inline(never)]
+fn rel_find_inline(keys:&[u32;REL_INLINE],len:u8,k:u32)->i32 {
+    let mut i=0;while i<usize::from(len){if keys[i]==k{return i as i32;}i+=1;}-1
 }
-impl<T: Copy> RelImage<T> {
-    pub fn new(length: u32) -> Self {
-        Self {
-            length,
-            pages: (0..(length as usize).div_ceil(PAGE))
-                .map(|_| None)
-                .collect(),
+pub struct RelImage<T:Copy>{
+    length:u32, inline_len:u8, spilled:bool,
+    inline_keys:[u32;REL_INLINE], inline_vals:[core::mem::MaybeUninit<T>;REL_INLINE],
+    pages:Vec<Option<Box<[Option<T>]>>>,
+}
+impl<T:Copy> RelImage<T>{
+    pub fn new(length:u32)->Self{
+        let mut img=Self::new_adaptive(length);
+        img.pages.resize_with((length as usize).div_ceil(PAGE),||None);
+        img.spilled=true;img
+    }
+    pub(crate) fn new_adaptive(length:u32)->Self{
+        Self{length,inline_len:0,spilled:false,inline_keys:[0;REL_INLINE],
+             inline_vals:[const {core::mem::MaybeUninit::uninit()};REL_INLINE],pages:Vec::new()}
+    }
+    pub(crate) fn contains_offset(&self,k:u32)->bool{k<self.length}
+    #[inline]
+    pub fn get(&self,k:u32)->Option<T>{
+        if k>=self.length{return None;}
+        if !self.spilled{
+            let i=rel_find_inline(&self.inline_keys,self.inline_len,k);
+            return (i>=0).then(|| {
+                // SAFETY: rel_find_inline returns only a live prefix slot;
+                // values are written before the corresponding inline_len grows.
+                unsafe{self.inline_vals[i as usize].assume_init()}
+            });
         }
+        self.get_paged(k)
     }
-    pub(crate) fn contains_offset(&self, offset: u32) -> bool {
-        offset < self.length
+    #[inline(never)]
+    pub fn set(&mut self,k:u32,v:T)->bool{
+        if k>=self.length{return false;}
+        if !self.spilled {
+            let i=rel_find_inline(&self.inline_keys,self.inline_len,k);
+            if i>=0 {self.inline_vals[i as usize].write(v);return true;}
+            if usize::from(self.inline_len)<REL_INLINE{
+                let i=usize::from(self.inline_len);self.inline_keys[i]=k;self.inline_vals[i].write(v);self.inline_len+=1;return true;
+            }
+        }
+        self.set_paged(k,v);true
     }
+    #[cold] #[inline(never)]
+    fn get_paged(&self,k:u32)->Option<T>{let p=self.pages.get((k as usize)>>12)?.as_ref()?;p[k as usize & (PAGE-1)]}
+    #[cold] #[inline(never)]
+    fn set_paged(&mut self,k:u32,v:T){
+        if !self.spilled{
+            self.pages.resize_with((self.length as usize).div_ceil(PAGE),||None);
+            for i in 0..usize::from(self.inline_len){
+                let key=self.inline_keys[i] as usize;
+                let p=self.pages[key>>12].get_or_insert_with(||vec![None;PAGE].into_boxed_slice());
+                // SAFETY: all values before inline_len were initialized by set.
+                p[key & (PAGE-1)]=Some(unsafe{self.inline_vals[i].assume_init()});
+            }
+            self.spilled=true;
+        }
+        let p=self.pages[(k as usize)>>12].get_or_insert_with(||vec![None;PAGE].into_boxed_slice());
+        p[k as usize & (PAGE-1)]=Some(v);
+    }
+    /// Physical 4Ki-entry leaves only; the inline set allocates no leaves.
+    pub fn allocated_pages(&self)->usize{self.pages.iter().filter(|p|p.is_some()).count()}
+}
 
-    pub fn get(&self, offset: u32) -> Option<T> {
-        if offset >= self.length {
-            return None;
+#[cfg(test)]
+mod adaptive_tests{
+    use super::*;
+    #[test]
+    fn adaptive_replaces_then_promotes_on_seventeenth_distinct_key(){
+        for stride in [1,4096]{
+            let mut r=RelImage::<u64>::new_adaptive(100_000);
+            for i in 0..16 {assert!(r.set(i*stride,u64::from(i)));}
+            for it in 0..300 {assert!(r.set(3*stride,it));}
+            assert_eq!(r.get(3*stride),Some(299));
+            assert!(!r.set(100_000,11));assert_eq!(r.get(100_000),None);
+            assert_eq!(r.allocated_pages(),0);assert_eq!(r.pages.capacity(),0);assert!(!r.spilled);
+            assert!(r.set(16*stride,16));assert!(r.spilled);
+            for i in 0..=16 {assert_eq!(r.get(i*stride),Some(if i==3{299}else{u64::from(i)}));}
+            assert_eq!(r.allocated_pages(),if stride==1 {1}else{17});
         }
-        self.pages[(offset as usize) >> 12]
-            .as_ref()
-            .and_then(|p| p[offset as usize & (PAGE - 1)])
     }
-    pub fn set(&mut self, offset: u32, value: T) -> bool {
-        if offset >= self.length {
-            return false;
-        }
-        let p = self.pages[(offset as usize) >> 12]
-            .get_or_insert_with(|| vec![None; PAGE].into_boxed_slice());
-        p[offset as usize & (PAGE - 1)] = Some(value);
-        true
-    }
-    pub fn allocated_pages(&self) -> usize {
-        self.pages.iter().filter(|p| p.is_some()).count()
+    #[test]
+    fn public_leaf_count_and_unsigned_limits(){
+        let mut r=RelImage::new(100000);r.set(4095,7);r.set(4096,9);assert_eq!(r.allocated_pages(),2);
+        let mut m=RelImage::new_adaptive(u32::MAX);
+        assert!(m.set(u32::MAX-1,9));assert_eq!(m.get(u32::MAX-1),Some(9));assert!(!m.set(u32::MAX,4));
+        for i in 0..16{assert!(m.set(i,i));} assert_eq!(m.get(u32::MAX-1),Some(9));assert_eq!(m.allocated_pages(),2);
+        let mut z=RelImage::new_adaptive(0);assert!(!z.set(0,99));assert_eq!(z.get(0),None);
     }
 }
 

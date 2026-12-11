@@ -90,7 +90,7 @@ impl Code {
     pub fn new(base: u64, length: u32) -> Self {
         Self {
             base,
-            addresses: RelImage::new(length),
+            addresses: RelImage::new_adaptive(length),
             entries: Vec::new(),
             live_entries: 0,
             pending: None,
@@ -209,7 +209,7 @@ impl Code {
         }
         if !self
             .learned_addresses
-            .get_or_insert_with(|| RelImage::new(self.length))
+            .get_or_insert_with(|| RelImage::new_adaptive(self.length))
             .set(offset, self.learned.len() as u32)
         {
             return false;

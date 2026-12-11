@@ -142,11 +142,11 @@ impl BlockBoundaries {
 pub struct Graph {
     base: u64,
     by_pc: RelImage<u32>,
-    nodes: Vec<Node>,
-    blocks: Vec<Block>,
+    nodes: crate::inline::InlineBuf<Node,16>,
+    blocks: crate::inline::InlineBuf<Block,16>,
     boundaries: BlockBoundaries,
     rightmost: u32,
-    edges: Vec<Edge>,
+    edges: crate::inline::InlineBuf<Edge,32>,
     previous: Option<(NodeId, u64, bool)>,
     generation: u64,
     pub work: Work,
@@ -155,12 +155,12 @@ impl Graph {
     pub fn new(base: u64, length: u32) -> Self {
         Self {
             base,
-            by_pc: RelImage::new(length),
-            nodes: Vec::new(),
-            blocks: Vec::new(),
+            by_pc: RelImage::new_adaptive(length),
+            nodes: Default::default(),
+            blocks: Default::default(),
             boundaries: BlockBoundaries::default(),
             rightmost: 0,
-            edges: Vec::new(),
+            edges: Default::default(),
             previous: None,
             generation: 0,
             work: Work::default(),
@@ -329,7 +329,7 @@ impl Graph {
                 mark: 0,
                 position: 0,
             });
-            self.edges.extend([Edge::default(), Edge::default()]);
+            self.edges.push(Edge::default());self.edges.push(Edge::default());
             self.work.admitted += 1;
             id
         };

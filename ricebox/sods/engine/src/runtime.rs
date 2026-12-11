@@ -147,7 +147,7 @@ impl Engine {
             cpu: Cpu::default(),
             work: Work::default(),
             load_work: crate::elf::LoadWork::default(),
-            placements: RelImage::new(length),
+            placements: RelImage::new_adaptive(length),
             base,
             hot: HotLoops::new(base, length),
             terminal: None,
