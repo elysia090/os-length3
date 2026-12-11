@@ -467,7 +467,11 @@ impl Plan {
     pub(crate) fn byte_copy(&self) -> Option<byte_copy::ByteCopy> {
         byte_copy::ByteCopy::from_operations(&self.operations)
     }
+    #[cfg(test)]
     pub fn compile(&self) -> Option<Vec<u8>> {
+        self.compile_with_loops(false)
+    }
+    pub(crate) fn compile_with_loops(&self, direct_loops: bool) -> Option<Vec<u8>> {
         if self.byte_copy().is_some() {
             return Some(byte_copy::ByteCopy::module());
         }
@@ -493,9 +497,13 @@ impl Plan {
                     | Instruction::Pop(Width::Qword, Operand::Memory(_))
             )
         });
-        let scoped = scoped_read::one_site(self);
+        let scoped = if direct_loops {
+            scoped_read::one_site(self)
+        } else {
+            None
+        };
         let block = register_block::RegisterLoop::from_plan(self);
-        let dag = if block.is_none() {
+        let dag = if direct_loops && block.is_none() {
             direct_dag::Dag::recognize(self)
         } else {
             None

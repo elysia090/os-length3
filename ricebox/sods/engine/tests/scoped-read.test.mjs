@@ -1,14 +1,14 @@
-// Exercise the real region built by the ordinary Image and an independently
+// Exercise the real region built by the direct launch and an independently
 // observable mapped-memory reader. Neither depends on timing or a counter
 // inserted into the production code generator.
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFile} from 'node:fs/promises';
-import {open,run} from '../../src/index.mjs';
+import {openDirect} from '../../src/index.mjs';
 import {openMapped} from '../../userspace.mjs';
 import {assemble,report16} from './support.mjs';
 import {mappedSpace,complete} from './mapped-support.mjs';
-const compiler=await readFile(process.env.SODS_WASM), translate=await open(compiler);
+const compiler=await readFile(process.env.SODS_WASM), runElf=await openDirect(compiler);
 function asm(body,n=6000) {
   return `lea datum(%rip),%rsi
 mov $${n},%ecx
@@ -34,7 +34,7 @@ test('reached-read scope: every prefix equals uncached execution; failure, skipp
     return m;
   });
   const chunks=[];
-  const status=await run(translate(image.bytes),(fd,b)=>{assert.equal(fd,1);chunks.push(Buffer.from(b));return b.length;});
+  const status=await runElf(image.bytes,(fd,b)=>{assert.equal(fd,1);chunks.push(Buffer.from(b));return b.length;});
   assert.equal(status,37);
   assert.deepEqual(Buffer.concat(chunks),image.native.stdout);
   assert.equal(captured.length,1);

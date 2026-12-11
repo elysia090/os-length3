@@ -387,6 +387,11 @@ impl Engine {
     pub(crate) fn static_process(&mut self) {
         self.static_process = true;
     }
+    /// New-style direct launches never inherit raw wrapper recipe heuristics.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn enable_direct_loops(&mut self) {
+        self.code.enable_direct_loops();
+    }
     fn admitted_instruction(&self, instruction: Instruction) -> bool {
         !self.static_process
             || !matches!(

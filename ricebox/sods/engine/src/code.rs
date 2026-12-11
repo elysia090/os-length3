@@ -82,6 +82,7 @@ pub struct Code {
     learned_addresses: Option<RelImage<u32>>,
     length: u32,
     retained_preparations: usize,
+    direct_loops: bool,
     learned: Vec<Option<(u32, crate::learning::PlanRecord)>>,
 }
 impl Code {
@@ -96,6 +97,7 @@ impl Code {
             learned_addresses: None,
             length,
             retained_preparations: 0,
+            direct_loops: false,
             learned: Vec::new(),
         }
     }
@@ -148,8 +150,12 @@ impl Code {
         let id = self.addresses.get(self.offset(pc)?)?;
         Some(&self.entries[id as usize].version.as_ref()?.plan)
     }
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn enable_direct_loops(&mut self) {
+        self.direct_loops = true;
+    }
     pub fn prepare(&mut self, plan: Plan) -> bool {
-        let Some(bytes) = plan.compile() else {
+        let Some(bytes) = plan.compile_with_loops(self.direct_loops) else {
             return false;
         };
         let Some(request) = next_request() else {

@@ -284,6 +284,8 @@ fn translate_input(bias: u64, explicit: u32, mode: Prepare) -> u32 {
     }
     if mode == Prepare::Direct {
         admitted.static_process();
+        #[cfg(target_arch = "wasm32")]
+        admitted.enable_direct_loops();
         ADDRESSES.with_borrow_mut(|view| *view = admitted.memory.address_view());
         CONTEXT.with_borrow_mut(|c| {
             c.owner = 1;

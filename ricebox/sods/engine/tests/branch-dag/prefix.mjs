@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {assemble,instantiate,module,report16} from '../support.mjs';
+import {assemble,module,report16} from '../support.mjs';
+import {bootDirect} from './direct-owner.mjs';
 const sets=[{name:'alternating',mid:false,early:false},{name:'early-back-plus-second-read',mid:true,early:true}];
 const mask=0xffffffffn,M=0x8d5n,flagC=1n;
 function flags(k,a,b,f){
@@ -15,7 +16,7 @@ let total=0,refusals=0,z=0,early=0;
 for(const cfg of sets){
 const header= ['header: mov (%rsi),%ebx','testbit: test $1,%eax','choose: jz even','odd: add %ebx,%eax',...(cfg.mid?['second: mov (%rsi),%ebx']:[]),'skip: jmp tail','even: add $1,%eax',...(cfg.early?['early: jmp header']:[]),'tail: dec %ecx','back: jnz header','after: ret'];
 const elf=await assemble(['lea datum(%rip),%rsi','mov $3900000,%ecx','xor %eax,%eax','call header',report16,...header,'.section .rodata','datum: .long 3'].join('\n'));assert.equal(elf.native.status,37);assert.equal(elf.native.signal,null);
-const out=[];const owner=instantiate(module,(_,b)=>{out.push(Buffer.from(b));return b.length});owner.load(elf.bytes);
+const out=[];const owner=bootDirect(module,elf.bytes,(_,b)=>{out.push(Buffer.from(b));return b.length});
 const wait=owner.run(16000);assert.equal(wait.code,6);assert.equal(wait.pc,elf.symbols.get('header'));
 const bytes=owner.pendingModule(),wm=await WebAssembly.compile(bytes),mem=new WebAssembly.Memory({initial:1}),dv=new DataView(mem.buffer);
 let reads=0,at=0;const L=true,cpu=256,frame=64;
