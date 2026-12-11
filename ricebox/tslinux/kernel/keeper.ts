@@ -5,12 +5,11 @@
 // program's translation and that of the code it reached later (or null). A program run for the first time in this
 // kernel is then read from there, not translated again, and the exec that wants it waits only for that read. Each
 // copy ends with the SHA-256 of what comes before it, checked as it is read: one that is not what was kept is not
-// used. What a copy holds is ../translation/kept.ts's (`taken`).
+// used. The body is decoded by kept-image.ts.
 
 import {readOnce} from '../../host/read-once.ts';
 import {kept, sha256} from '../../host/platform.ts';
-import {taken, type Taken} from '../../sods/runtime/translation/kept.ts';
-import type {WholeImage} from '../../sods/runtime/translation/share.ts';
+import {taken, type Taken, type WholeImage} from './kept-image.ts';
 
 /** What is kept, by the origin of each program's file: the cache, and the URLs of its translation and later code. */
 export interface Kept { cache: string; at: Record<string, {main: string; more: string | null}> }

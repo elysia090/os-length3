@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createHash} from 'node:crypto';
 import {keeper, type RetirableReading} from '../../kernel/keeper.ts';
-import {packMain} from '../../../sods/runtime/translation/kept.ts';
+import {packMain} from '../../../distribution/format/translation-cache.ts';
 
 const wasm = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
 const body = Buffer.concat(packMain(wasm, null));

@@ -3,7 +3,8 @@ import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {File, Vfs} from '../../kernel/fs.ts';
 import {Kernel, PROFILE, type Image, type Keeper} from '../../kernel/process.ts';
-import {packMain, packMore, taken, unpackMore, type Taken} from '../../../sods/runtime/translation/kept.ts';
+import {packMain, packMore, unpackMore} from '../../../distribution/format/translation-cache.ts';
+import {taken, type Taken} from '../../kernel/kept-image.ts';
 import {loadTranslator} from '../../../sods/runtime/translation/translator.ts';
 import {hasUserland as have, requireUserland} from '../fixtures/runtime.ts';
 
