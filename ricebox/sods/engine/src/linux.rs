@@ -794,3 +794,6 @@ impl Process {
 
 #[cfg(test)]
 mod path_resolution_tests;
+
+#[cfg(test)]
+mod output_tests;
