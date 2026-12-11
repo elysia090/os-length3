@@ -220,63 +220,118 @@ fn operand(
     }
     Ok(Operand::Memory(a))
 }
-#[cfg(not(all(target_arch = "wasm32", feature = "protected-machine")))]
-pub(super) fn decode(f: &mut Fetch<'_>) -> Result<Instruction, DecodeError> {
-    let mut rex = 0;
-    let mut word = false;
-    let mut fs = false;
-    let mut narrow = false;
-    let mut repeat = 0;
-    let mut lock = false;
-    let opcode = loop {
-        let b = f.byte()?;
-        match b {
-            0x66 => {
-                word = true;
-                rex = 0;
-            }
-            0x67 => {
-                narrow = true;
-                rex = 0;
-            }
-            0x64 => {
-                fs = true;
-                rex = 0;
-            }
-            0xf0 => {
-                lock = true;
-                rex = 0;
-            }
-            0xf2 | 0xf3 => {
-                repeat = b;
-                rex = 0;
-            }
-            0x40..=0x4f => rex = b,
-            0x2e | 0x3e | 0x26 | 0x36 => rex = 0,
-            _ => break b,
+pub const RULE_SEQ: u8 = 1 << 0;
+pub const RULE_CTRL: u8 = 1 << 1;
+pub const RULE_REP_MOVS: u8 = 1 << 2;
+pub const RULE_STRING: u8 = 1 << 3;
+pub const RULE_SYSCALL: u8 = 1 << 4;
+// The static profile excludes operand shapes, not entire opcode classes.
+pub(crate) const RULE_STATIC_FORBIDDEN: u8 = 1 << 5;
+impl Instruction {
+    pub(crate) fn rule_flags(self) -> u8 {
+        match self {
+            Self::Jump(_) | Self::Branch(_, _) | Self::Call(_) | Self::Indirect(_, _) | Self::Return(_) => RULE_CTRL,
+            Self::Syscall => RULE_SYSCALL,
+            Self::String { op: StringOp::Move, repeat: 0xf3, .. } => RULE_REP_MOVS | RULE_STRING,
+            Self::String { .. } => RULE_STRING,
+            Self::Push(Width::Word, _) | Self::Pop(Width::Word, _)
+            | Self::Push(_, Operand::Memory(Address { narrow: true, .. }))
+            | Self::Pop(_, Operand::Memory(Address { narrow: true, .. })) => RULE_SEQ | RULE_STATIC_FORBIDDEN,
+            _ => RULE_SEQ,
         }
-    };
-    decode_body(
-        f,
-        opcode,
-        Prefixes {
-            rex,
-            word,
-            fs,
-            narrow,
-            repeat,
-            lock,
-        },
-    )
+    }
 }
-#[derive(Default)]
-struct Prefixes {
-    rex: u8,
-    word: bool,
-    fs: bool,
-    narrow: bool,
-    repeat: u8,
-    lock: bool,
+
+/// Keep the full REX byte: 40 (present with zero bits) is distinct from no REX
+/// for byte registers. The independent legacy groups occupy the high byte.
+#[derive(Default, Clone, Copy)]
+struct Prefixes(u16);
+impl Prefixes {
+    const WORD: u16 = 1 << 8;
+    const FS: u16 = 1 << 9;
+    const NARROW: u16 = 1 << 10;
+    const LOCK: u16 = 1 << 11;
+    const REPEAT: u16 = 3 << 12;
+    #[inline]
+    fn unpack(self) -> (u8, bool, bool, bool, u8, bool) {
+        let x = self.0;
+        let repeat = match x & Self::REPEAT {
+            0x1000 => 0xf2,
+            0x2000 => 0xf3,
+            _ => 0,
+        };
+        (x as u8, x & Self::WORD != 0, x & Self::FS != 0, x & Self::NARROW != 0, repeat, x & Self::LOCK != 0)
+    }
+}
+#[cfg(not(all(target_arch = "wasm32", feature = "protected-machine")))]
+#[inline(never)]
+pub(super) fn decode_fast(f: &mut Fetch<'_>) -> Result<(Instruction, u8), DecodeError> {
+    let mut opcode = f.byte()?;
+    let mut rex = 0;
+    if opcode & 0xf0 == 0x40 {
+        rex = opcode;
+        opcode = f.byte()?;
+    }
+    let width = if rex & 8 == 0 { Width::Dword } else { Width::Qword };
+    match opcode {
+        0xb8..=0xbf if rex & 8 == 0 => {
+            let dst = Register { index: (opcode & 7) + ((rex & 1) << 3), high: false };
+            Ok((Instruction::Mov(Width::Dword, Operand::Register(dst), Operand::Immediate(u64::from(f.u32_le()?))), RULE_SEQ))
+        }
+        0x8d => {
+            let modrm = f.byte()?;
+            let addr = if modrm & 0xc7 == 5 {
+                Address { base: None, index: None, scale: 0, displacement: f.u32_le()? as i32, rip: true, fs: false, narrow: false }
+            } else {
+                lea_address(f, modrm, rex, false, false)?
+            };
+            let dst = Register { index: ((modrm >> 3) & 7) + ((rex & 4) << 1), high: false };
+            Ok((Instruction::Lea(width, dst, addr), RULE_SEQ))
+        }
+        0x0f => {
+            let second = f.byte()?;
+            if second == 5 {
+                Ok((Instruction::Syscall, RULE_SYSCALL))
+            } else {
+                decode_extended_cold(f, second, rex, width)
+            }
+        }
+        // Includes a second REX and a legacy prefix after REX. Never fetch
+        // another byte until the original prefix/opcode actually requires it.
+        _ => decode_prefixed_cold(f, opcode, Prefixes(u16::from(rex))),
+    }
+}
+#[cfg(not(all(target_arch = "wasm32", feature = "protected-machine")))]
+#[cold]
+#[inline(never)]
+fn decode_extended_cold(f: &mut Fetch<'_>, second: u8, rex: u8, width: Width) -> Result<(Instruction, u8), DecodeError> {
+    let instruction = decode_extended(f, second, Prefixes(u16::from(rex)), width)?;
+    Ok((instruction, instruction.rule_flags()))
+}
+#[cfg(not(all(target_arch = "wasm32", feature = "protected-machine")))]
+#[cold]
+#[inline(never)]
+fn decode_prefixed_cold(f: &mut Fetch<'_>, mut opcode: u8, mut p: Prefixes) -> Result<(Instruction, u8), DecodeError> {
+    loop {
+        // Every accepted legacy prefix cancels an earlier REX. GS (65)
+        // remains unsupported in this profile, at precisely the original byte.
+        let high = p.0 & !0xff;
+        p.0 = match opcode {
+            0x66 => high | Prefixes::WORD,
+            0x67 => high | Prefixes::NARROW,
+            0x64 => high | Prefixes::FS,
+            0xf0 => high | Prefixes::LOCK,
+            0xf2 => (high & !Prefixes::REPEAT) | 0x1000,
+            0xf3 => (high & !Prefixes::REPEAT) | 0x2000,
+            0x40..=0x4f => high | u16::from(opcode),
+            0x2e | 0x3e | 0x26 | 0x36 => high,
+            _ => {
+                let instruction = decode_body(f, opcode, p)?;
+                return Ok((instruction, instruction.rule_flags()));
+            }
+        };
+        opcode = f.byte()?;
+    }
 }
 /// Used only after the protected-mode caller has selected an encoding whose
 /// unprefixed meaning is shared. In particular, 40..4f must not be read as REX.
@@ -301,14 +356,7 @@ fn decode_body(
     opcode: u8,
     p: Prefixes,
 ) -> Result<Instruction, DecodeError> {
-    let Prefixes {
-        rex,
-        word,
-        fs,
-        narrow,
-        repeat,
-        lock,
-    } = p;
+    let (rex, word, fs, narrow, _, lock) = p.unpack();
     let width = if rex & 8 != 0 {
         Width::Qword
     } else if word {
@@ -339,7 +387,7 @@ fn decode_body(
                 decode_extended(
                     f,
                     second,
-                    Prefixes { rex, word, fs, narrow, repeat, lock },
+                    p,
                     width,
                 )?
             }
@@ -367,7 +415,7 @@ fn decode_body(
         _ => decode_primary_other(
             f,
             opcode,
-            Prefixes { rex, word, fs, narrow, repeat, lock },
+            p,
             width,
         )?,
     };
@@ -377,6 +425,7 @@ fn decode_body(
     Ok(instruction)
 }
 
+#[cold]
 #[inline(never)]
 fn lea_address(
     f: &mut impl InstructionBytes,
@@ -414,7 +463,7 @@ fn decode_primary_other(
     p: Prefixes,
     width: Width,
 ) -> Result<Instruction, DecodeError> {
-    let Prefixes { rex, word, fs, narrow, repeat, .. } = p;
+    let (rex, word, fs, narrow, repeat, _) = p.unpack();
     let reg = |r, byte| Operand::Register(register(r, rex, byte));
     let stack_width = if word { Width::Word } else { Width::Qword };
     Ok(match opcode {
@@ -699,7 +748,7 @@ fn decode_extended(
     p: Prefixes,
     width: Width,
 ) -> Result<Instruction, DecodeError> {
-    let Prefixes { rex, word, fs, narrow, repeat, lock } = p;
+    let (rex, word, fs, narrow, repeat, lock) = p.unpack();
     let reg = |r, byte| Operand::Register(register(r, rex, byte));
     Ok(match opcode {
         0xc6 if repeat == 0 => {

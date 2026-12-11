@@ -89,7 +89,7 @@ mod tests {
         let n=sequence.len();
         Plan{entry:4096,dependencies:vec![],handoffs:0,operations:sequence.iter().enumerate().map(|(i,insn)| {
             let target=Target::Inside(((i+1)%n) as u32);
-            Operation{pc:4096+i as u64,rule:Rule{instruction:*insn,length:1},taken:target,fallthrough:target}
+            Operation{pc:4096+i as u64,rule:Rule::new(*insn,1),taken:target,fallthrough:target}
         }).collect()}
     }
     #[test] fn needs_an_invariant_address_no_store_and_a_cycle_through_the_read() {

@@ -400,22 +400,6 @@ impl Engine {
     pub(crate) fn enable_direct_loops(&mut self) {
         self.code.enable_direct_loops();
     }
-    fn admitted_instruction(&self, instruction: Instruction) -> bool {
-        !self.static_process
-            || !matches!(
-                instruction,
-                Instruction::Push(crate::x86::Width::Word, _)
-                    | Instruction::Pop(crate::x86::Width::Word, _)
-                    | Instruction::Push(
-                        _,
-                        crate::x86::Operand::Memory(crate::x86::Address { narrow: true, .. })
-                    )
-                    | Instruction::Pop(
-                        _,
-                        crate::x86::Operand::Memory(crate::x86::Address { narrow: true, .. })
-                    )
-            )
-    }
     fn resolve(&mut self, pc: u64) -> Result<(crate::rule::Rule, SpanHandle), Stop> {
         let offset = self.relative_pc(pc).ok_or(Stop::Unsupported)?;
         self.resolve_at(pc, offset)
@@ -424,45 +408,39 @@ impl Engine {
     fn relative_pc(&self, pc: u64) -> Option<u32> {
         pc.checked_sub(self.base).and_then(|n| u32::try_from(n).ok())
     }
+    #[inline(never)]
     fn resolve_at(&mut self, pc: u64, offset: u32) -> Result<(crate::rule::Rule, SpanHandle), Stop> {
         let epoch = self.memory.code_epoch();
         let placement = self.placements.get(offset);
-        let cached = placement.and_then(|(handle, previous)| {
-            self.refresh_placement(offset, handle, previous, epoch)
-                .map(|id| (id, handle))
-        });
-        let (id, handle) = if let Some(placed) = cached {
-            placed
-        } else {
-            let resolved = self
-                .rules
-                .resolve(&self.memory, pc, &mut self.work)
-                .map_err(|e| match e {
-                    DecodeError::Fault(f) => Stop::Fault(f),
-                    DecodeError::TooLong => Stop::TooLong,
-                    DecodeError::Unsupported => Stop::Unsupported,
-                })?;
-            let handle = self
-                .index
-                .insert(
-                    pc,
-                    resolved.id,
-                    &resolved.sources[..resolved.length as usize],
-                )
-                .ok_or(Stop::Capacity)?;
-            if !self.placements.set(offset, (handle, epoch)) {
-                self.discard_unplaceable(handle);
-                return Err(Stop::Unsupported);
+        if let Some((handle, previous)) = placement {
+            if let Some(id) = self.refresh_placement_cold(offset, handle, previous, epoch) {
+                return self.finish_resolved(id, handle);
             }
-            if placement.is_none() {
-                self.work.unique_starts += 1;
-            }
-            self.catalog
-                .observe(offset, resolved.id, self.rules.record(resolved.id));
-            (resolved.id, handle)
-        };
+        }
+        let resolved = self.rules.resolve(&self.memory, pc, &mut self.work).map_err(|e| match e {
+            DecodeError::Fault(f) => Stop::Fault(f),
+            DecodeError::TooLong => Stop::TooLong,
+            DecodeError::Unsupported => Stop::Unsupported,
+        })?;
+        let handle = self.index.insert_fast(pc, &resolved).ok_or(Stop::Capacity)?;
+        if !self.placements.set(offset, (handle, epoch)) {
+            self.discard_unplaceable(handle);
+            return Err(Stop::Unsupported);
+        }
+        if placement.is_none() {
+            self.work.unique_starts += 1;
+        }
+        // Observe-only owners still export discoveries; "consumes" is not
+        // an observation permission. Disabled owners need no record copy.
+        if self.catalog.is_enabled() {
+            self.catalog.observe(offset, resolved.id, self.rules.record_copy(resolved.id));
+        }
+        self.finish_resolved(resolved.id, handle)
+    }
+    #[inline]
+    fn finish_resolved(&self, id: u32, handle: SpanHandle) -> Result<(crate::rule::Rule, SpanHandle), Stop> {
         let rule = self.rules.rule(id);
-        if !self.admitted_instruction(rule.instruction) {
+        if self.static_process && rule.flags & crate::x86::RULE_STATIC_FORBIDDEN != 0 {
             return Err(Stop::Unsupported);
         }
         Ok((rule, handle))
@@ -475,8 +453,9 @@ impl Engine {
 
     // A first-seen PC need not compile the already-placed authorization
     // and invalidation paths. Neither success nor failure trusts the hint.
+    #[cold]
     #[inline(never)]
-    fn refresh_placement(
+    fn refresh_placement_cold(
         &mut self, offset: u32, handle: SpanHandle, previous: u64, epoch: u64,
     ) -> Option<u32> {
         let id = self.index.get(handle)?;
@@ -685,7 +664,7 @@ impl Engine {
                 .index
                 .get(handle)
                 .expect("newly resolved dependency is live");
-            if rule != expected.rule || self.rules.record(id).bytes != expected.bytes {
+            if rule != expected.rule || self.rules.record_copy(id).bytes != expected.bytes {
                 self.learning_rejected += 1;
                 self.code.forget_learned(pc);
                 return false;

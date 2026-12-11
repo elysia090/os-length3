@@ -38,19 +38,13 @@ fn certify_only_the_actual_linear_path_and_arms() {
         operations: vec![
             Operation {
                 pc: 10,
-                rule: Rule {
-                    instruction: Instruction::Nop,
-                    length: 1,
-                },
+                rule: Rule::new(Instruction::Nop, 1),
                 taken: Target::Inside(1),
                 fallthrough: Target::Inside(1),
             },
             Operation {
                 pc: 11,
-                rule: Rule {
-                    instruction: Instruction::Branch(5, 20),
-                    length: 2,
-                },
+                rule: Rule::new(Instruction::Branch(5, 20), 2),
                 taken: outside(33),
                 fallthrough: outside(13),
             },

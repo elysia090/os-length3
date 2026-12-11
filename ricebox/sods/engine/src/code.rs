@@ -269,7 +269,7 @@ impl Code {
             if index.pc(dependency) != Some(op.pc) || rules.rule(id) != op.rule {
                 return None;
             }
-            operations.push((*op, rules.record(id).clone()));
+            operations.push((*op, rules.record_copy(id)));
         }
         Some(crate::learning::PlanRecord {
             entry: plan.entry,
@@ -602,10 +602,7 @@ mod tests {
             operations: vec![(
                 Operation {
                     pc: entry,
-                    rule: Rule {
-                        instruction: Instruction::Nop,
-                        length,
-                    },
+                    rule: Rule::new(Instruction::Nop, length),
                     taken: Target::Outside(Exit {
                         pc: entry + u64::from(length),
                         kind: ExitKind::Cold,
@@ -616,15 +613,12 @@ mod tests {
                     }),
                 },
                 crate::learning::RuleRecord {
-                    bytes: if length == 1 {
-                        vec![0x90]
+                    bytes: crate::learning::RuleBytes::from_slice(if length == 1 {
+                        &[0x90]
                     } else {
-                        vec![0x66, 0x90]
-                    },
-                    rule: Rule {
-                        instruction: Instruction::Nop,
-                        length,
-                    },
+                        &[0x66, 0x90]
+                    }),
+                    rule: Rule::new(Instruction::Nop, length),
                 },
             )],
             handoffs: 0,
@@ -637,7 +631,7 @@ mod tests {
         assert!(code.learn(3, record(16, 1)));
         let (artifact, selected) = code.learned(0).unwrap();
         assert_eq!(artifact, 2);
-        assert_eq!(selected.operations[0].1.bytes, [0x66, 0x90]);
+        assert_eq!(selected.operations[0].1.bytes.as_slice(), [0x66, 0x90]);
         assert_eq!((code.learned.len(), code.retained_preparations), (2, 2));
         assert_eq!(code.learned(0).unwrap().0, 2);
         assert_eq!(code.forget_learned(0).unwrap().0, 2);
@@ -670,10 +664,7 @@ mod tests {
             entry: 0,
             operations: vec![Operation {
                 pc: 0,
-                rule: Rule {
-                    instruction: Instruction::Nop,
-                    length: 1,
-                },
+                rule: Rule::new(Instruction::Nop, 1),
                 taken: Target::Outside(Exit {
                     pc: 1,
                     kind: ExitKind::Cold,

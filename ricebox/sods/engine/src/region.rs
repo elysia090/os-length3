@@ -600,7 +600,7 @@ mod tests {
         let base = 0x100;
         let mut graph = Graph::new(base, 4096);
         let mut index = SpanIndex::new(8);
-        let rule = Rule { instruction: Instruction::Nop, length: 1 };
+        let rule = Rule::new(Instruction::Nop, 1);
         let h = dependency(&mut index, base, 1);
         assert_eq!(graph.admit(base, rule, h), Some(0));
         graph.retired(0, base + 1);
@@ -631,10 +631,7 @@ mod tests {
     fn splitting_a_view_preserves_the_compiled_dependency_and_bytes() {
         let mut g = Graph::new(0, 4096);
         let mut index = SpanIndex::new(32);
-        let rule = Rule {
-            instruction: Instruction::Nop,
-            length: 1,
-        };
+        let rule = Rule::new(Instruction::Nop, 1);
         let mut guards = Vec::new();
         for pc in 0..5 {
             let h = dependency(&mut index, pc, 1);
@@ -678,19 +675,13 @@ mod tests {
         let b = dependency(&mut index, 1, 1);
         g.admit(
             0,
-            Rule {
-                instruction: Instruction::Nop,
-                length: 3,
-            },
+            Rule::new(Instruction::Nop, 3),
             a,
         )
         .unwrap();
         g.admit(
             1,
-            Rule {
-                instruction: Instruction::Nop,
-                length: 1,
-            },
+            Rule::new(Instruction::Nop, 1),
             b,
         )
         .unwrap();
@@ -702,10 +693,7 @@ mod tests {
     fn successive_middle_entries_never_relabel_an_existing_tail() {
         let mut g = Graph::new(0, 4096);
         let mut index = SpanIndex::new(4096);
-        let rule = Rule {
-            instruction: Instruction::Nop,
-            length: 1,
-        };
+        let rule = Rule::new(Instruction::Nop, 1);
         let mut guards = Vec::new();
         for pc in 0..3000 {
             let h = dependency(&mut index, pc, 1);
@@ -725,10 +713,7 @@ mod tests {
     fn a_local_region_build_does_not_visit_unrelated_admitted_code() {
         let mut g = Graph::new(0, 4096);
         let mut index = SpanIndex::new(4096);
-        let rule = Rule {
-            instruction: Instruction::Nop,
-            length: 1,
-        };
+        let rule = Rule::new(Instruction::Nop, 1);
         for pc in 0..3000 {
             let h = dependency(&mut index, pc, 1);
             g.admit(pc, rule, h).unwrap();

@@ -155,7 +155,7 @@ impl Owner {
             count: 0,
         }
     }
-    #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
+    #[inline]
     pub(crate) fn is_enabled(&self) -> bool {
         self.enabled
     }
@@ -202,25 +202,27 @@ impl Owner {
             d.changed[slot as usize / 64] |= 1 << (slot % 64);
         }
     }
-    pub fn observe(&mut self, offset: u32, rule: u32, record: &RuleRecord) {
+    #[inline(never)]
+    pub fn observe(&mut self, offset: u32, rule: u32, record: RuleRecord) {
         if !self.enabled
-            || self.observed.get(offset) == Some(rule)
             || self.count == learning::MAX_RULES
+            || self.observed.get(offset) == Some(rule)
         {
             return;
         }
         if self.observed.set(offset, rule) {
             // Only exact already-installed content at this exact entry is
             // suppressed. Another placement or changed content remains an event.
-            if !self.directories.is_empty() && self.rule_already_installed(offset, rule) {
+            if !self.directories.is_empty() && self.rule_already_installed_cold(offset, rule) {
                 return;
             }
-            self.events.push_back((offset, record.clone()));
+            self.events.push_back((offset, record));
             self.count += 1;
         }
     }
+    #[cold]
     #[inline(never)]
-    fn rule_already_installed(&self, offset: u32, rule: u32) -> bool {
+    fn rule_already_installed_cold(&self, offset: u32, rule: u32) -> bool {
         self.directories
             .get(&(offset >> 8))
             .and_then(|d| d.entries[(offset & 255) as usize])

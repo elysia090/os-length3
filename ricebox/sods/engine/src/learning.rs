@@ -22,9 +22,28 @@ pub(crate) const MAX_RULES: usize = 65536;
 pub(crate) const MAX_PLANS: usize = 1024;
 const MAX_OPERATIONS: usize = 128;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Canonical owned instruction prefix. Bytes beyond len are always zero and
+/// are neither serialized nor inherited from speculative trie traversal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RuleBytes {
+    buf: [u8; 15],
+    len: u8,
+}
+impl RuleBytes {
+    #[inline]
+    pub(crate) fn from_slice(bytes: &[u8]) -> Self {
+        let mut buf = [0; 15];
+        buf[..bytes.len()].copy_from_slice(bytes);
+        Self { buf, len: bytes.len() as u8 }
+    }
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        &self.buf[..usize::from(self.len)]
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RuleRecord {
-    pub bytes: Vec<u8>,
+    pub bytes: RuleBytes,
     pub rule: Rule,
 }
 #[derive(Clone, Debug)]
@@ -368,7 +387,7 @@ impl Wire for Instruction {
 impl RuleRecord {
     fn put(&self, out: &mut Vec<u8>) {
         (RULE_SCOPE | self.rule.length).put(out);
-        out.extend_from_slice(&self.bytes);
+        out.extend_from_slice(self.bytes.as_slice());
         self.rule.instruction.put(out);
     }
     fn get(input: &mut Reader<'_>) -> Option<Self> {
@@ -377,13 +396,10 @@ impl RuleRecord {
         if scoped & 0xf0 != RULE_SCOPE || length == 0 {
             return None;
         }
-        let bytes = input.take(length as usize)?.to_vec();
+        let bytes = RuleBytes::from_slice(input.take(length as usize)?);
         Some(Self {
             bytes,
-            rule: Rule {
-                length,
-                instruction: Instruction::get(input)?,
-            },
+            rule: Rule::new(Instruction::get(input)?, length),
         })
     }
 }
@@ -705,7 +721,7 @@ mod tests {
         let parsed = read_plan(&plan).unwrap();
         assert_eq!(plan_bytes(&parsed), plan);
         assert_eq!(parsed.operations.len(), 1);
-        assert_eq!(parsed.operations[0].1.bytes, [0xb8, 37, 0, 0, 0]);
+        assert_eq!(parsed.operations[0].1.bytes.as_slice(), [0xb8, 37, 0, 0, 0]);
         let mut e = engine(&first, &second, READ | EXECUTE);
         e.cpu.pc = 4095;
         assert!(e.import_learning(0, &rules));

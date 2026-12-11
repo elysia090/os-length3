@@ -153,6 +153,16 @@ impl SpanIndex {
         }
         true
     }
+    /// Private decode-to-index path: a first-window certificate covers only
+    /// bytes consumed within the same authority-checked resident page. All
+    /// other inputs (including every external reader) keep normal validation.
+    pub(crate) fn insert_fast(&mut self, pc: u64, resolved: &crate::rule::Resolved) -> Option<SpanHandle> {
+        if resolved.contiguous {
+            self.insert_contiguous(pc, resolved.id, resolved.sources[0], resolved.length)
+        } else {
+            self.insert(pc, resolved.id, &resolved.sources[..usize::from(resolved.length)])
+        }
+    }
     pub fn insert(&mut self, pc: u64, rule: u32, bytes: &[ByteSource]) -> Option<SpanHandle> {
         let first = *bytes.first()?;
         let len = bytes.len();
@@ -162,18 +172,22 @@ impl SpanIndex {
                     && usize::from(b.offset) == usize::from(first.offset) + i + 1
             })
         {
-            let (id, generation) = self.new_slot(pc, rule)?;
-            self.subscribe_map(id, first.mapping);
-            let class = self.physical.intern(Interval {
-                frame: first.frame,
-                start: first.offset,
-                end: first.offset + len as u16,
-            });
-            self.subscribe(id, Head::Physical(class));
-            self.logical_memberships += len + 1;
-            return Some(SpanHandle { slot: id, generation });
+            return self.insert_contiguous(pc, rule, first, len as u8);
         }
         self.insert_fragmented(pc, rule, bytes)
+    }
+    #[inline]
+    fn insert_contiguous(&mut self, pc: u64, rule: u32, first: ByteSource, len: u8) -> Option<SpanHandle> {
+        let (id, generation) = self.new_slot(pc, rule)?;
+        self.subscribe_map(id, first.mapping);
+        let class = self.physical.intern(Interval {
+            frame: first.frame,
+            start: first.offset,
+            end: first.offset + u16::from(len),
+        });
+        self.subscribe(id, Head::Physical(class));
+        self.logical_memberships += usize::from(len) + 1;
+        Some(SpanHandle { slot: id, generation })
     }
 
     #[inline(never)]
