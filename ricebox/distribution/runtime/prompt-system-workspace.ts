@@ -1,4 +1,15 @@
-import type {BlockLease} from '../../sods/system/index.mjs';
+/** A selected workspace exposes only this session's identity and physical byte I/O. */
+interface WorkspaceLease {
+  identity: [bigint, bigint, bigint, bigint];
+  generation: bigint;
+  volume: {
+    readonly bytes: number;
+    read(at: number, count: number): Uint8Array | Promise<Uint8Array>;
+    write(at: number, bytes: Uint8Array): void | Promise<void>;
+    flush(): void | Promise<void>;
+    close(): void | Promise<void>;
+  };
+}
 
 interface Access {
   getSize(): number;
@@ -38,7 +49,7 @@ export function promptWorkspace(request: (challenge: string) => void, signal: Ab
       pending = undefined;
       accept(file);
     },
-    async open(): Promise<BlockLease> {
+    async open(): Promise<WorkspaceLease> {
       signal.throwIfAborted();
       if (started) throw new Error('System Prompt receives one workspace lease');
       started = true;
