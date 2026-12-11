@@ -18,10 +18,11 @@ const resizableOf=Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,'resizab
 // a known native representation may borrow the caller's BufferSource. Other
 // engines/wrappers safely fall back to an owned copy (no integrity claim in
 // a realm where the JavaScript intrinsics themselves have been replaced).
-const compileAtLoad=WebAssembly.compile;
-const nativeCompile=Function.prototype.toString.call(compileAtLoad)==='function compile() { [native code] }'
+const compileAtLoad=Object.getOwnPropertyDescriptor(WebAssembly,'compile')?.value;
+const nativeCompile=typeof compileAtLoad==='function' && Function.prototype.toString.call(compileAtLoad)==='function compile() { [native code] }'
   ? compileAtLoad : undefined;
 const copyInto=Uint8Array.prototype.set;
+const apply=Reflect.apply;
 function ownedBytes(bytes) {
   if (kindOf.call(bytes)!=='Uint8Array') throw new TypeError('expected bytes');
   const buffer=bufferOf.call(bytes),offset=offsetOf.call(bytes),length=lengthOf.call(bytes);
@@ -49,17 +50,17 @@ function compileResident(input) {
     // validation deliberately distinguishes a detached backing store.
     ownedBytes(input);
   }
-  if (compile!==nativeCompile || resizableOf?.call(buffer)) {
+  if (!nativeCompile || compile!==nativeCompile || resizableOf?.call(buffer)) {
     // Non-native instrumentation may save the view and compile it later.
     // Keep the explicit fixed-size snapshot for it and for resizable buffers.
     const copy=new Uint8Array(length);
     copyInto.call(copy,input);
-    return compile.call(WebAssembly,copy);
+    return apply(compile,WebAssembly,[copy]);
   }
   // The native API snapshots this exact BufferSource before returning its
   // promise. Its intrinsic view range works for Buffer and foreign realms
   // without any caller getters or an intermediate Uint8Array.
-  return compile.call(WebAssembly,input);
+  return compile(input);
 }
 const directoryModules=new WeakMap();
 function directoryFactory(module){

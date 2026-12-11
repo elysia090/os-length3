@@ -43,6 +43,31 @@ test('a delayed replacement for the native compiler still receives an owned snap
  const p=openDirect(input);input.fill(255);assert.equal(typeof await p,'function');
  assert.ok(offered instanceof Uint8Array);assert.notEqual(offered.buffer,input.buffer);
 });
+test('instrumented compiler preserves the original receiver and never reads an own call property',async t=>{
+ const native=WebAssembly.compile;
+ const input=Uint8Array.from(emptyModule);
+ let calls=0;
+ async function delayed(bytes){
+  assert.equal(this,WebAssembly);
+  ++calls;await Promise.resolve();return native(bytes);
+ }
+ Object.defineProperty(delayed,'call',{get(){throw Error('caller .call read');}});
+ t.mock.method(WebAssembly,'compile',delayed);
+ const pending=openDirect(input);input.fill(255);
+ assert.equal(typeof await pending,'function');
+ assert.equal(calls,1);
+});
+test('precompiled Modules do not need a callable compile or its getter at SDK import',async()=>{
+ const descriptor=Object.getOwnPropertyDescriptor(WebAssembly,'compile');
+ const mod=new WebAssembly.Module(emptyModule);
+ Object.defineProperty(WebAssembly,'compile',{configurable:true,get(){throw Error('unexpected compiler access');}});
+ try {
+  const fresh=await import('../../src/index.mjs?precompiled-without-function');
+  assert.equal(typeof await fresh.openDirect(mod),'function');
+ } finally {
+  Object.defineProperty(WebAssembly,'compile',descriptor);
+ }
+});
 test('instrumentation installed before SDK evaluation cannot retain borrowed inputs',async t=>{
  const compile=WebAssembly.compile,input=Uint8Array.from(emptyModule);
  let offered;
