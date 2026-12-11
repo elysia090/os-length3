@@ -594,336 +594,18 @@ fn decode_body(
         0x70..=0x7f => Instruction::Branch(opcode & 15, f.byte()? as i8 as i64),
         0xc3 => Instruction::Return(0),
         0xc2 => Instruction::Return(f.immediate(2)? as u16),
-        0x0f => match f.byte()? {
-            0x05 => Instruction::Syscall,
-            0xc6 if repeat == 0 => {
-                let m = f.byte()?;
-                if m >> 6 != 3 {
-                    return Err(DecodeError::Unsupported);
-                }
-                Instruction::VectorSelect(
-                    word,
-                    ((m >> 3) & 7) + ((rex & 4) << 1),
-                    (m & 7) + ((rex & 1) << 3),
-                    f.byte()?,
-                )
-            }
-            op @ 0x71..=0x73 if word && repeat == 0 => {
-                let m = f.byte()?;
-                if m >> 6 != 3 {
-                    return Err(DecodeError::Unsupported);
-                }
-                let group = (m >> 3) & 7;
-                let width = if op == 0x73 && matches!(group, 3 | 7) {
-                    16
-                } else {
-                    1 << (op - 0x70)
-                };
-                let kind = match group {
-                    2 => Shift::Right,
-                    4 if op != 0x73 => Shift::Arithmetic,
-                    6 => Shift::Left,
-                    3 if op == 0x73 => Shift::Right,
-                    7 if op == 0x73 => Shift::Left,
-                    _ => return Err(DecodeError::Unsupported),
-                };
-                Instruction::VectorShift(kind, width, (m & 7) + ((rex & 1) << 3), f.byte()?)
-            }
-            0x70 if word || matches!(repeat, 0xf2 | 0xf3) => {
-                let m = f.byte()?;
-                if m >> 6 != 3 {
-                    return Err(DecodeError::Unsupported);
-                }
-                let lane = if repeat == 0xf2 {
-                    1
-                } else if repeat == 0xf3 {
-                    2
-                } else {
-                    0
-                };
-                Instruction::VectorShuffle(
-                    lane,
-                    ((m >> 3) & 7) + ((rex & 4) << 1),
-                    (m & 7) + ((rex & 1) << 3),
-                    f.byte()?,
-                )
-            }
-            op @ (0x12 | 0x13 | 0x16 | 0x17) if repeat == 0 => {
-                let m = f.byte()?;
-                let o = operand(f, m, rex, false, fs, narrow)?;
-                if m >> 6 == 3 && (word || op & 1 != 0) {
-                    return Err(DecodeError::Unsupported);
-                }
-                Instruction::VectorHalf(
-                    op & 1 != 0,
-                    op & 4 != 0,
-                    ((m >> 3) & 7) + ((rex & 4) << 1),
-                    o,
-                )
-            }
-            op @ (0xa3 | 0xab | 0xb3 | 0xbb | 0xba) => {
-                let m = f.byte()?;
-                let dst = operand(f, m, rex, false, fs, narrow)?;
-                let (kind, bit) = if op == 0xba {
-                    let kind = (m >> 3) & 7;
-                    if kind < 4 {
-                        return Err(DecodeError::Unsupported);
-                    }
-                    (kind - 4, Operand::Immediate(f.byte()? as u64))
-                } else {
-                    (
-                        (op - 0xa3) / 8,
-                        reg(((m >> 3) & 7) + ((rex & 4) << 1), false),
-                    )
-                };
-                Instruction::BitTest(
-                    match kind {
-                        0 => BitOp::Test,
-                        1 => BitOp::Set,
-                        2 => BitOp::Reset,
-                        _ => BitOp::Complement,
-                    },
+        0x0f => {
+            let second = f.byte()?;
+            if second == 0x05 {
+                Instruction::Syscall
+            } else {
+                decode_extended(
+                    f,
+                    second,
+                    Prefixes { rex, word, fs, narrow, repeat, lock },
                     width,
-                    dst,
-                    bit,
-                )
+                )?
             }
-            op @ (0xbc | 0xbd) if repeat == 0 => {
-                let m = f.byte()?;
-                let src = operand(f, m, rex, false, fs, narrow)?;
-                Instruction::BitScan(
-                    op == 0xbd,
-                    width,
-                    register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false),
-                    src,
-                )
-            }
-            op @ (0xa4 | 0xa5 | 0xac | 0xad) => {
-                let m = f.byte()?;
-                let dst = operand(f, m, rex, false, fs, narrow)?;
-                let src = register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false);
-                let count = if op & 1 == 0 {
-                    Operand::Immediate(f.byte()? as u64)
-                } else {
-                    Operand::Register(Register {
-                        index: 1,
-                        high: false,
-                    })
-                };
-                Instruction::DoubleShift(op & 8 != 0, width, dst, src, count)
-            }
-            op @ (0xb0 | 0xb1 | 0xc0 | 0xc1) => {
-                let m = f.byte()?;
-                let byte = op & 1 == 0;
-                let dst = operand(f, m, rex, byte, fs, narrow)?;
-                let src = register(((m >> 3) & 7) + ((rex & 4) << 1), rex, byte);
-                let w = if byte { Width::Byte } else { width };
-                if op & 0x40 == 0 {
-                    Instruction::CompareExchange(w, dst, src)
-                } else {
-                    Instruction::ExchangeAdd(w, dst, src)
-                }
-            }
-            op @ 0x40..=0x4f => {
-                let m = f.byte()?;
-                let src = operand(f, m, rex, false, fs, narrow)?;
-                Instruction::Conditional(
-                    op & 15,
-                    width,
-                    register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false),
-                    src,
-                )
-            }
-            op @ 0x90..=0x9f => {
-                let m = f.byte()?;
-                let dst = operand(f, m, rex, true, fs, narrow)?;
-                Instruction::Set(op & 15, dst)
-            }
-            0xaf => {
-                let m = f.byte()?;
-                let src = operand(f, m, rex, false, fs, narrow)?;
-                let dst = register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false);
-                Instruction::Multiply(width, dst, Operand::Register(dst), src)
-            }
-            // Scalar memory loads zero the upper lane; memory stores do not touch XMM.
-            op @ (0x10 | 0x11) if repeat == 0xf2 && !word && !lock => {
-                let m = f.byte()?;
-                let rm = operand(f, m, rex, false, fs, narrow)?;
-                let r = ((m >> 3) & 7) + ((rex & 4) << 1);
-                match rm {
-                    Operand::Memory(_) => Instruction::VectorLow(op == 0x10, r, rm),
-                    _ => return Err(DecodeError::Unsupported),
-                }
-            }
-            0x2a if repeat == 0xf2 && !word && !lock => {
-                let m = f.byte()?;
-                let src = operand(f, m, rex, false, fs, narrow)?;
-                Instruction::SignedIntToDouble(
-                    if rex & 8 != 0 {
-                        Width::Qword
-                    } else {
-                        Width::Dword
-                    },
-                    ((m >> 3) & 7) + ((rex & 4) << 1),
-                    src,
-                )
-            }
-            0xae if repeat == 0 && !word && !lock => {
-                let m = f.byte()?;
-                if m >> 6 == 3 || (m >> 3) & 7 != 3 {
-                    return Err(DecodeError::Unsupported);
-                }
-                let Operand::Memory(a) = operand(f, m, rex, false, fs, narrow)? else {
-                    return Err(DecodeError::Unsupported);
-                };
-                Instruction::StoreMxcsr(a)
-            }
-            op @ (0x2e | 0x2f) if repeat == 0 && word && !lock => {
-                let m = f.byte()?;
-                let src = operand(f, m, rex, false, fs, narrow)?;
-                Instruction::CompareDoubles(op == 0x2f, ((m >> 3) & 7) + ((rex & 4) << 1), src)
-            }
-            0x5f if repeat == 0xf2 && !word && !lock => {
-                let m = f.byte()?;
-                let src = operand(f, m, rex, false, fs, narrow)?;
-                Instruction::MaxDouble(((m >> 3) & 7) + ((rex & 4) << 1), src)
-            }
-            0x2c if repeat == 0xf2 && !word && !lock => {
-                let m = f.byte()?;
-                let src = operand(f, m, rex, false, fs, narrow)?;
-                let d = register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false);
-                Instruction::TruncateDouble(
-                    if rex & 8 != 0 {
-                        Width::Qword
-                    } else {
-                        Width::Dword
-                    },
-                    d,
-                    src,
-                )
-            }
-            op @ (0x58 | 0x59 | 0x5c | 0x5e) if repeat == 0xf2 && !word && !lock => {
-                let m = f.byte()?;
-                let src = operand(f, m, rex, false, fs, narrow)?;
-                Instruction::NormalScalarMath(
-                    match op {
-                        0x58 => 0,
-                        0x59 => 1,
-                        0x5c => 2,
-                        _ => 3,
-                    },
-                    ((m >> 3) & 7) + ((rex & 4) << 1),
-                    src,
-                )
-            }
-            op @ (0x10 | 0x11 | 0x28 | 0x29 | 0x6f | 0x7f)
-                if repeat == 0 || repeat == 0xf3 && matches!(op, 0x6f | 0x7f) =>
-            {
-                let m = f.byte()?;
-                let operand = operand(f, m, rex, false, fs, narrow)?;
-                let v = ((m >> 3) & 7) + ((rex & 4) << 1);
-                let aligned =
-                    matches!(op, 0x28 | 0x29) || matches!(op, 0x6f | 0x7f) && repeat == 0 && word;
-                if matches!(op, 0x6f | 0x7f) && !word && repeat == 0 {
-                    return Err(DecodeError::Unsupported);
-                }
-                if matches!(op, 0x11 | 0x29 | 0x7f) {
-                    Instruction::VectorStore(operand, v, aligned)
-                } else {
-                    Instruction::VectorLoad(v, operand, aligned)
-                }
-            }
-            op @ (0x7e | 0xd6)
-                if (op == 0x7e && repeat == 0xf3) || (op == 0xd6 && word && repeat == 0) =>
-            {
-                let m = f.byte()?;
-                let o = operand(f, m, rex, false, fs, narrow)?;
-                Instruction::VectorLow(op == 0x7e, ((m >> 3) & 7) + ((rex & 4) << 1), o)
-            }
-            op @ (0x6e | 0x7e) if word && repeat == 0 => {
-                let m = f.byte()?;
-                let operand = operand(f, m, rex, false, fs, narrow)?;
-                let v = ((m >> 3) & 7) + ((rex & 4) << 1);
-                Instruction::VectorScalar(
-                    op == 0x6e,
-                    if rex & 8 != 0 {
-                        Width::Qword
-                    } else {
-                        Width::Dword
-                    },
-                    v,
-                    operand,
-                )
-            }
-            0xd7 if word && repeat == 0 => {
-                let m = f.byte()?;
-                if m >> 6 != 3 {
-                    return Err(DecodeError::Unsupported);
-                }
-                Instruction::VectorMask(
-                    register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false),
-                    (m & 7) + ((rex & 1) << 3),
-                )
-            }
-            op @ (0x54..=0x57
-            | 0x60..=0x66
-            | 0x68..=0x6d
-            | 0x74..=0x76
-            | 0xdb
-            | 0xdf
-            | 0xeb
-            | 0xef
-            | 0xf8..=0xfe)
-                if repeat == 0 =>
-            {
-                if op > 0x57 && !word {
-                    return Err(DecodeError::Unsupported);
-                }
-                let operation = match op {
-                    0x54 | 0xdb => VectorOp::And,
-                    0x55 | 0xdf => VectorOp::AndNot,
-                    0x56 | 0xeb => VectorOp::Or,
-                    0x57 | 0xef => VectorOp::Xor,
-                    0x60..=0x62 => VectorOp::UnpackLow(1 << (op - 0x60)),
-                    0x68..=0x6a => VectorOp::UnpackHigh(1 << (op - 0x68)),
-                    0x6c => VectorOp::UnpackLow(8),
-                    0x6d => VectorOp::UnpackHigh(8),
-                    0x64..=0x66 => VectorOp::Greater(1 << (op - 0x64)),
-                    0x74..=0x76 => VectorOp::Equal(1 << (op - 0x74)),
-                    0xf8..=0xfb => VectorOp::Sub(1 << (op - 0xf8)),
-                    0xfc..=0xfe => VectorOp::Add(1 << (op - 0xfc)),
-                    _ => return Err(DecodeError::Unsupported),
-                };
-                let m = f.byte()?;
-                let src = operand(f, m, rex, false, fs, narrow)?;
-                Instruction::VectorBinary(operation, ((m >> 3) & 7) + ((rex & 4) << 1), src)
-            }
-            0x1f => {
-                let m = f.byte()?;
-                if (m >> 3) & 7 != 0 {
-                    return Err(DecodeError::Unsupported);
-                }
-                operand(f, m, rex, false, fs, narrow)?;
-                Instruction::Nop
-            }
-            op @ (0xb6 | 0xb7 | 0xbe | 0xbf) => {
-                let m = f.byte()?;
-                let sw = if op & 1 == 0 {
-                    Width::Byte
-                } else {
-                    Width::Word
-                };
-                let src = operand(f, m, rex, sw == Width::Byte, fs, narrow)?;
-                Instruction::Extend(
-                    width,
-                    sw,
-                    op & 8 != 0,
-                    register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false),
-                    src,
-                )
-            }
-            op @ 0x80..=0x8f => Instruction::Branch(op & 15, f.immediate(4)? as u32 as i32 as i64),
-            _ => return Err(DecodeError::Unsupported),
         },
         _ => return Err(DecodeError::Unsupported),
     };
@@ -943,6 +625,349 @@ fn decode_body(
         }
     }
     Ok(instruction)
+}
+// Multi-byte SIMD/integer forms must not inflate the short first-run
+// dispatcher. The caller already consumed the same second opcode byte and
+// still applies the common LOCK validation after this returns.
+#[inline(never)]
+fn decode_extended(
+    f: &mut impl InstructionBytes,
+    opcode: u8,
+    p: Prefixes,
+    width: Width,
+) -> Result<Instruction, DecodeError> {
+    let Prefixes { rex, word, fs, narrow, repeat, lock } = p;
+    let reg = |r, byte| Operand::Register(register(r, rex, byte));
+    Ok(match opcode {
+        0xc6 if repeat == 0 => {
+            let m = f.byte()?;
+            if m >> 6 != 3 {
+                return Err(DecodeError::Unsupported);
+            }
+            Instruction::VectorSelect(
+                word,
+                ((m >> 3) & 7) + ((rex & 4) << 1),
+                (m & 7) + ((rex & 1) << 3),
+                f.byte()?,
+            )
+        }
+        op @ 0x71..=0x73 if word && repeat == 0 => {
+            let m = f.byte()?;
+            if m >> 6 != 3 {
+                return Err(DecodeError::Unsupported);
+            }
+            let group = (m >> 3) & 7;
+            let width = if op == 0x73 && matches!(group, 3 | 7) {
+                16
+            } else {
+                1 << (op - 0x70)
+            };
+            let kind = match group {
+                2 => Shift::Right,
+                4 if op != 0x73 => Shift::Arithmetic,
+                6 => Shift::Left,
+                3 if op == 0x73 => Shift::Right,
+                7 if op == 0x73 => Shift::Left,
+                _ => return Err(DecodeError::Unsupported),
+            };
+            Instruction::VectorShift(kind, width, (m & 7) + ((rex & 1) << 3), f.byte()?)
+        }
+        0x70 if word || matches!(repeat, 0xf2 | 0xf3) => {
+            let m = f.byte()?;
+            if m >> 6 != 3 {
+                return Err(DecodeError::Unsupported);
+            }
+            let lane = if repeat == 0xf2 {
+                1
+            } else if repeat == 0xf3 {
+                2
+            } else {
+                0
+            };
+            Instruction::VectorShuffle(
+                lane,
+                ((m >> 3) & 7) + ((rex & 4) << 1),
+                (m & 7) + ((rex & 1) << 3),
+                f.byte()?,
+            )
+        }
+        op @ (0x12 | 0x13 | 0x16 | 0x17) if repeat == 0 => {
+            let m = f.byte()?;
+            let o = operand(f, m, rex, false, fs, narrow)?;
+            if m >> 6 == 3 && (word || op & 1 != 0) {
+                return Err(DecodeError::Unsupported);
+            }
+            Instruction::VectorHalf(
+                op & 1 != 0,
+                op & 4 != 0,
+                ((m >> 3) & 7) + ((rex & 4) << 1),
+                o,
+            )
+        }
+        op @ (0xa3 | 0xab | 0xb3 | 0xbb | 0xba) => {
+            let m = f.byte()?;
+            let dst = operand(f, m, rex, false, fs, narrow)?;
+            let (kind, bit) = if op == 0xba {
+                let kind = (m >> 3) & 7;
+                if kind < 4 {
+                    return Err(DecodeError::Unsupported);
+                }
+                (kind - 4, Operand::Immediate(f.byte()? as u64))
+            } else {
+                (
+                    (op - 0xa3) / 8,
+                    reg(((m >> 3) & 7) + ((rex & 4) << 1), false),
+                )
+            };
+            Instruction::BitTest(
+                match kind {
+                    0 => BitOp::Test,
+                    1 => BitOp::Set,
+                    2 => BitOp::Reset,
+                    _ => BitOp::Complement,
+                },
+                width,
+                dst,
+                bit,
+            )
+        }
+        op @ (0xbc | 0xbd) if repeat == 0 => {
+            let m = f.byte()?;
+            let src = operand(f, m, rex, false, fs, narrow)?;
+            Instruction::BitScan(
+                op == 0xbd,
+                width,
+                register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false),
+                src,
+            )
+        }
+        op @ (0xa4 | 0xa5 | 0xac | 0xad) => {
+            let m = f.byte()?;
+            let dst = operand(f, m, rex, false, fs, narrow)?;
+            let src = register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false);
+            let count = if op & 1 == 0 {
+                Operand::Immediate(f.byte()? as u64)
+            } else {
+                Operand::Register(Register {
+                    index: 1,
+                    high: false,
+                })
+            };
+            Instruction::DoubleShift(op & 8 != 0, width, dst, src, count)
+        }
+        op @ (0xb0 | 0xb1 | 0xc0 | 0xc1) => {
+            let m = f.byte()?;
+            let byte = op & 1 == 0;
+            let dst = operand(f, m, rex, byte, fs, narrow)?;
+            let src = register(((m >> 3) & 7) + ((rex & 4) << 1), rex, byte);
+            let w = if byte { Width::Byte } else { width };
+            if op & 0x40 == 0 {
+                Instruction::CompareExchange(w, dst, src)
+            } else {
+                Instruction::ExchangeAdd(w, dst, src)
+            }
+        }
+        op @ 0x40..=0x4f => {
+            let m = f.byte()?;
+            let src = operand(f, m, rex, false, fs, narrow)?;
+            Instruction::Conditional(
+                op & 15,
+                width,
+                register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false),
+                src,
+            )
+        }
+        op @ 0x90..=0x9f => {
+            let m = f.byte()?;
+            let dst = operand(f, m, rex, true, fs, narrow)?;
+            Instruction::Set(op & 15, dst)
+        }
+        0xaf => {
+            let m = f.byte()?;
+            let src = operand(f, m, rex, false, fs, narrow)?;
+            let dst = register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false);
+            Instruction::Multiply(width, dst, Operand::Register(dst), src)
+        }
+        // Scalar memory loads zero the upper lane; memory stores do not touch XMM.
+        op @ (0x10 | 0x11) if repeat == 0xf2 && !word && !lock => {
+            let m = f.byte()?;
+            let rm = operand(f, m, rex, false, fs, narrow)?;
+            let r = ((m >> 3) & 7) + ((rex & 4) << 1);
+            match rm {
+                Operand::Memory(_) => Instruction::VectorLow(op == 0x10, r, rm),
+                _ => return Err(DecodeError::Unsupported),
+            }
+        }
+        0x2a if repeat == 0xf2 && !word && !lock => {
+            let m = f.byte()?;
+            let src = operand(f, m, rex, false, fs, narrow)?;
+            Instruction::SignedIntToDouble(
+                if rex & 8 != 0 {
+                    Width::Qword
+                } else {
+                    Width::Dword
+                },
+                ((m >> 3) & 7) + ((rex & 4) << 1),
+                src,
+            )
+        }
+        0xae if repeat == 0 && !word && !lock => {
+            let m = f.byte()?;
+            if m >> 6 == 3 || (m >> 3) & 7 != 3 {
+                return Err(DecodeError::Unsupported);
+            }
+            let Operand::Memory(a) = operand(f, m, rex, false, fs, narrow)? else {
+                return Err(DecodeError::Unsupported);
+            };
+            Instruction::StoreMxcsr(a)
+        }
+        op @ (0x2e | 0x2f) if repeat == 0 && word && !lock => {
+            let m = f.byte()?;
+            let src = operand(f, m, rex, false, fs, narrow)?;
+            Instruction::CompareDoubles(op == 0x2f, ((m >> 3) & 7) + ((rex & 4) << 1), src)
+        }
+        0x5f if repeat == 0xf2 && !word && !lock => {
+            let m = f.byte()?;
+            let src = operand(f, m, rex, false, fs, narrow)?;
+            Instruction::MaxDouble(((m >> 3) & 7) + ((rex & 4) << 1), src)
+        }
+        0x2c if repeat == 0xf2 && !word && !lock => {
+            let m = f.byte()?;
+            let src = operand(f, m, rex, false, fs, narrow)?;
+            let d = register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false);
+            Instruction::TruncateDouble(
+                if rex & 8 != 0 {
+                    Width::Qword
+                } else {
+                    Width::Dword
+                },
+                d,
+                src,
+            )
+        }
+        op @ (0x58 | 0x59 | 0x5c | 0x5e) if repeat == 0xf2 && !word && !lock => {
+            let m = f.byte()?;
+            let src = operand(f, m, rex, false, fs, narrow)?;
+            Instruction::NormalScalarMath(
+                match op {
+                    0x58 => 0,
+                    0x59 => 1,
+                    0x5c => 2,
+                    _ => 3,
+                },
+                ((m >> 3) & 7) + ((rex & 4) << 1),
+                src,
+            )
+        }
+        op @ (0x10 | 0x11 | 0x28 | 0x29 | 0x6f | 0x7f)
+            if repeat == 0 || repeat == 0xf3 && matches!(op, 0x6f | 0x7f) =>
+        {
+            let m = f.byte()?;
+            let operand = operand(f, m, rex, false, fs, narrow)?;
+            let v = ((m >> 3) & 7) + ((rex & 4) << 1);
+            let aligned =
+                matches!(op, 0x28 | 0x29) || matches!(op, 0x6f | 0x7f) && repeat == 0 && word;
+            if matches!(op, 0x6f | 0x7f) && !word && repeat == 0 {
+                return Err(DecodeError::Unsupported);
+            }
+            if matches!(op, 0x11 | 0x29 | 0x7f) {
+                Instruction::VectorStore(operand, v, aligned)
+            } else {
+                Instruction::VectorLoad(v, operand, aligned)
+            }
+        }
+        op @ (0x7e | 0xd6)
+            if (op == 0x7e && repeat == 0xf3) || (op == 0xd6 && word && repeat == 0) =>
+        {
+            let m = f.byte()?;
+            let o = operand(f, m, rex, false, fs, narrow)?;
+            Instruction::VectorLow(op == 0x7e, ((m >> 3) & 7) + ((rex & 4) << 1), o)
+        }
+        op @ (0x6e | 0x7e) if word && repeat == 0 => {
+            let m = f.byte()?;
+            let operand = operand(f, m, rex, false, fs, narrow)?;
+            let v = ((m >> 3) & 7) + ((rex & 4) << 1);
+            Instruction::VectorScalar(
+                op == 0x6e,
+                if rex & 8 != 0 {
+                    Width::Qword
+                } else {
+                    Width::Dword
+                },
+                v,
+                operand,
+            )
+        }
+        0xd7 if word && repeat == 0 => {
+            let m = f.byte()?;
+            if m >> 6 != 3 {
+                return Err(DecodeError::Unsupported);
+            }
+            Instruction::VectorMask(
+                register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false),
+                (m & 7) + ((rex & 1) << 3),
+            )
+        }
+        op @ (0x54..=0x57
+        | 0x60..=0x66
+        | 0x68..=0x6d
+        | 0x74..=0x76
+        | 0xdb
+        | 0xdf
+        | 0xeb
+        | 0xef
+        | 0xf8..=0xfe)
+            if repeat == 0 =>
+        {
+            if op > 0x57 && !word {
+                return Err(DecodeError::Unsupported);
+            }
+            let operation = match op {
+                0x54 | 0xdb => VectorOp::And,
+                0x55 | 0xdf => VectorOp::AndNot,
+                0x56 | 0xeb => VectorOp::Or,
+                0x57 | 0xef => VectorOp::Xor,
+                0x60..=0x62 => VectorOp::UnpackLow(1 << (op - 0x60)),
+                0x68..=0x6a => VectorOp::UnpackHigh(1 << (op - 0x68)),
+                0x6c => VectorOp::UnpackLow(8),
+                0x6d => VectorOp::UnpackHigh(8),
+                0x64..=0x66 => VectorOp::Greater(1 << (op - 0x64)),
+                0x74..=0x76 => VectorOp::Equal(1 << (op - 0x74)),
+                0xf8..=0xfb => VectorOp::Sub(1 << (op - 0xf8)),
+                0xfc..=0xfe => VectorOp::Add(1 << (op - 0xfc)),
+                _ => return Err(DecodeError::Unsupported),
+            };
+            let m = f.byte()?;
+            let src = operand(f, m, rex, false, fs, narrow)?;
+            Instruction::VectorBinary(operation, ((m >> 3) & 7) + ((rex & 4) << 1), src)
+        }
+        0x1f => {
+            let m = f.byte()?;
+            if (m >> 3) & 7 != 0 {
+                return Err(DecodeError::Unsupported);
+            }
+            operand(f, m, rex, false, fs, narrow)?;
+            Instruction::Nop
+        }
+        op @ (0xb6 | 0xb7 | 0xbe | 0xbf) => {
+            let m = f.byte()?;
+            let sw = if op & 1 == 0 {
+                Width::Byte
+            } else {
+                Width::Word
+            };
+            let src = operand(f, m, rex, sw == Width::Byte, fs, narrow)?;
+            Instruction::Extend(
+                width,
+                sw,
+                op & 8 != 0,
+                register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false),
+                src,
+            )
+        }
+        op @ 0x80..=0x8f => Instruction::Branch(op & 15, f.immediate(4)? as u32 as i32 as i64),
+        _ => return Err(DecodeError::Unsupported),
+    })
 }
 fn alu(n: u8) -> Alu {
     match n {
