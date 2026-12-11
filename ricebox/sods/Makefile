@@ -85,7 +85,7 @@ clean:
 # Independent full-machine physical memory. The default userspace compiler,
 # distribution and consumer routes do not use this artifact.
 MACHINE_MEMORY = $(subst $(space),\$(space),$(BUILD))/machine-memory.wasm
-$(MACHINE_MEMORY): src/machine/ram.c src/machine/paging.c src/machine/access.c src/machine/memory.h
+$(MACHINE_MEMORY): src/machine/ram.c src/machine/paging.c src/machine/access.c src/machine/memory.h src/machine/cpu/writes.h
 	mkdir -p "$(BUILD)"
 	$(WASM_CC) $(WASMFLAGS) src/machine/ram.c src/machine/paging.c src/machine/access.c -Wl,--no-entry,--strip-all -o "$@"
 

@@ -6,7 +6,7 @@
 #include "dependencies.h"
 #include "../legacy/legacy.h"
 #include "../devices/ports.h"
-#include "../../wasm.h"
+#include "wasm.h"
 
 enum { BODY_BYTES = 32768, MODULE_BYTES = 34816, WASM_LOCAL_TEE = 0x22 };
 enum helper {

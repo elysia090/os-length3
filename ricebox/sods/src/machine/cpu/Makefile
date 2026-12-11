@@ -4,7 +4,7 @@ include Makefile
 CORE_MODULE = $(subst $(space),\$(space),$(BUILD))/machine-cpu.wasm
 CORE_SOURCES = src/machine/boot/linux.c src/machine/ram.c src/machine/paging.c src/machine/access.c $(addprefix src/machine/cpu/,state.c segments.c control.c flags.c compile.c cache.c dependencies.c page-mode.c string.c rmw.c io.c irq.c) $(addprefix src/machine/legacy/,clock.c pic.c pit.c) $(addprefix src/machine/devices/,receipts.c uart.c)
 CORE_EPOCH_WITNESS = $(subst $(space),\$(space),$(BUILD))/machine-epoch-witness.wasm
-CORE_HEADERS = src/machine/devices/ports.h src/machine/cpu/core.h src/machine/cpu/writes.h src/machine/cpu/cell.h src/machine/cpu/cache.h src/machine/cpu/dependencies.h src/machine/legacy/legacy.h src/machine/cpu/page-mode.h src/machine/memory.h src/wasm.h src/translate.h
+CORE_HEADERS = src/machine/devices/ports.h src/machine/cpu/core.h src/machine/cpu/writes.h src/machine/cpu/cell.h src/machine/cpu/cache.h src/machine/cpu/dependencies.h src/machine/legacy/legacy.h src/machine/cpu/page-mode.h src/machine/memory.h src/machine/cpu/wasm.h src/machine/cpu/translate.h
 $(CORE_MODULE): $(CORE_SOURCES) $(CORE_HEADERS)
 	mkdir -p "$(BUILD)"
 	$(WASM_CC) $(WASMFLAGS) -DSODS_MACHINE_CPU $(CORE_SOURCES) -Wl,--no-entry,--strip-all,--export-table,--growable-table -o "$@"
