@@ -96,6 +96,47 @@ pub struct Plan {
     pub dependencies: Vec<SpanHandle>,
     pub handoffs: usize,
 }
+// One-block and small graphs use an inline predecessor set. In particular
+// the first executed instruction does not invoke B-tree allocation or code.
+const INLINE_BOUNDARIES: usize = 8;
+#[derive(Default)]
+struct BlockBoundaries {
+    inline: [(u32, u32); INLINE_BOUNDARIES],
+    len: u8,
+    tree: Option<BTreeMap<u32, u32>>,
+}
+impl BlockBoundaries {
+    fn insert(&mut self, node: u32, block: u32) {
+        if self.len as usize == INLINE_BOUNDARIES {
+            self.insert_large(node, block);
+        } else {
+            let entry = &mut self.inline[self.len as usize];
+            *entry = (node, block);
+            self.len += 1;
+        }
+    }
+    #[inline(never)]
+    fn insert_large(&mut self, node: u32, block: u32) {
+        let tree = self.tree.get_or_insert_with(|| self.inline.into_iter().collect());
+        let old = tree.insert(node, block);
+        debug_assert!(old.is_none());
+    }
+    fn preceding(&self, node: u32) -> Option<u32> {
+        if let Some(tree) = &self.tree {
+            self.tree_preceding(tree, node)
+        } else {
+            self.inline[..usize::from(self.len)]
+                .iter()
+                .filter(|&&(k, _)| k <= node)
+                .max_by_key(|&&(k, _)| k)
+                .map(|&(_, block)| block)
+        }
+    }
+    #[inline(never)]
+    fn tree_preceding(&self, tree: &BTreeMap<u32, u32>, node: u32) -> Option<u32> {
+        tree.range(..=node).next_back().map(|(_, &block)| block)
+    }
+}
 /// Dense instruction/block/edge arenas; the address index allocates only used
 /// pages. There is no whole-image walk on admission, splitting or region build.
 pub struct Graph {
@@ -103,7 +144,7 @@ pub struct Graph {
     by_pc: RelImage<u32>,
     nodes: Vec<Node>,
     blocks: Vec<Block>,
-    boundaries: BTreeMap<u32, u32>,
+    boundaries: BlockBoundaries,
     rightmost: u32,
     edges: Vec<Edge>,
     previous: Option<(NodeId, u64, bool)>,
@@ -117,7 +158,7 @@ impl Graph {
             by_pc: RelImage::new(length),
             nodes: Vec::new(),
             blocks: Vec::new(),
-            boundaries: BTreeMap::new(),
+            boundaries: BlockBoundaries::default(),
             rightmost: 0,
             edges: Vec::new(),
             previous: None,
@@ -164,12 +205,9 @@ impl Graph {
         self.work.splits += 1;
     }
     fn block_at(&self, id: NodeId) -> u32 {
-        *self
-            .boundaries
-            .range(..=id)
-            .next_back()
+        self.boundaries
+            .preceding(id)
             .expect("admitted instruction has a block")
-            .1
     }
     fn unlink(&mut self, edge: u32) {
         let old = self.edges[edge as usize];
@@ -551,6 +589,19 @@ mod tests {
             })
             .collect();
         index.insert(pc, 0, &bytes).unwrap()
+    }
+    #[test]
+    fn inline_boundaries_match_tree_across_out_of_order_promotion() {
+        let mut index = BlockBoundaries::default();
+        let mut expected = BTreeMap::new();
+        for (i, key) in [50, 0, 30, 100, 4, 11, 53, 88, 2, 50_000, 27].into_iter().enumerate() {
+            index.insert(key, i as u32);
+            expected.insert(key, i as u32);
+            for at in 0..110 {
+                assert_eq!(index.preceding(at), expected.range(..=at).next_back().map(|(_, &v)| v));
+            }
+            assert_eq!(index.tree.is_some(), i >= INLINE_BOUNDARIES);
+        }
     }
     #[test]
     fn splitting_a_view_preserves_the_compiled_dependency_and_bytes() {
