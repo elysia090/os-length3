@@ -83,7 +83,7 @@ impl ByteStreams<'_> {
                 present,
             })
         };
-        let m = maps.get(&(address >> 12)).ok_or_else(|| fail(false))?;
+        let m = maps.view(address >> 12).ok_or_else(|| fail(false))?;
         if m.permissions & access != access {
             return Err(fail(true));
         }
@@ -96,7 +96,7 @@ impl ByteStreams<'_> {
         {
             return Err(Miss::Exact);
         }
-        let bytes = logical_elements(m, address, 1, false, self.logical);
+        let bytes = logical_elements(m.ranges, address, 1, false, self.logical);
         if bytes == 0 {
             return Err(Miss::Exact);
         }

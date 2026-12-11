@@ -294,6 +294,15 @@ impl Image {
             }
             spans.push((lo, hi, s.permissions));
         }
+        // Only fully contained zero pages of the final LOAD have no further
+        // segments to map. Keep partial boundary pages on the general path.
+        let tail = self.segments.last().and_then(|segment| {
+            let end = segment.address + segment.memory_size;
+            let first = (segment.address + segment.file_size as u64).div_ceil(4096);
+            let stop = end >> 12;
+            (stop.saturating_sub(first) >= 16 && memory.pristine_elf())
+                .then_some((first, stop, segment.address, end))
+        });
         let mut runs = Vec::new();
         let mut first = 0;
         while first < spans.len() {
@@ -308,9 +317,23 @@ impl Image {
             for &(lo, hi, permissions) in &spans[first..end] {
                 let begin = (lo - base) as usize;
                 let stop = (hi - base) as usize;
-                for (i, &frame) in frames[begin..stop].iter().enumerate() {
-                    memory
-                        .map((lo + i as u64) << 12, frame, permissions, index)
+                let mut remaining = begin;
+                if let Some((first_zero, end_zero, source_lo, source_hi)) =
+                    tail.filter(|&(a, z, _, _)| lo <= a && z <= hi)
+                {
+                    let first_zero_idx = (first_zero - base) as usize;
+                    let end_zero_idx = (end_zero - base) as usize;
+                    for (i, &frame) in frames[begin..first_zero_idx].iter().enumerate() {
+                        memory.map((lo + i as u64) << 12, frame, permissions, index)
+                            .map_err(|_| ElfError::Bounds)?;
+                    }
+                    memory.register_bss_tail(
+                        first_zero, &frames[first_zero_idx..end_zero_idx], permissions, source_lo, source_hi,
+                    );
+                    remaining = end_zero_idx;
+                }
+                for (i, &frame) in frames[remaining..stop].iter().enumerate() {
+                    memory.map((base + remaining as u64 + i as u64) << 12, frame, permissions, index)
                         .map_err(|_| ElfError::Bounds)?;
                 }
             }

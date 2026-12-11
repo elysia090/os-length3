@@ -1,5 +1,6 @@
 //! Bounded copies between resident ordinary-RAM spans.
-use super::{EXECUTE, Mapping, Memory, PAGE, READ, WRITE};
+use super::{EXECUTE, LogicalRange, Memory, PAGE, READ, WRITE};
+use std::rc::Rc;
 use std::ops::Range;
 
 fn page_elements(address: u64, width: usize, backward: bool) -> usize {
@@ -15,7 +16,7 @@ fn page_elements(address: u64, width: usize, backward: bool) -> usize {
 }
 
 pub(super) fn logical_elements(
-    map: &Mapping,
+    ranges: &[Rc<LogicalRange>],
     address: u64,
     width: usize,
     backward: bool,
@@ -27,13 +28,13 @@ pub(super) fn logical_elements(
     }
     // A bare page is sufficient for the resident page API, but cannot certify
     // a logical ELF/heap reservation for an active static-process profile.
-    if map.ranges.is_empty() {
+    if ranges.is_empty() {
         return if static_process { 0 } else { page };
     }
     let Some(first_end) = address.checked_add(width as u64) else {
         return 0;
     };
-    map.ranges
+    ranges
         .iter()
         .filter_map(|r| {
             let end = r.end.get();
@@ -125,16 +126,16 @@ impl Memory {
         let d_page = dst >> 12;
         let (ss, ds, n) = {
             let maps = self.maps.borrow();
-            let s = maps.get(&s_page).ok_or(1u32)?;
-            let d = maps.get(&d_page).ok_or(1u32)?;
+            let s = maps.view(s_page).ok_or(1u32)?;
+            let d = maps.view(d_page).ok_or(1u32)?;
             if s.permissions & READ == 0 || d.permissions & WRITE == 0 {
                 return Err(1);
             }
             // Preparation is permission and address coverage only. It is *not*
             // yet permission to do one big memmove on overlapping operands.
             let n = (limit as usize)
-                .min(logical_elements(s, src, width, backward, static_process))
-                .min(logical_elements(d, dst, width, backward, static_process));
+                .min(logical_elements(s.ranges, src, width, backward, static_process))
+                .min(logical_elements(d.ranges, dst, width, backward, static_process));
             if n < 2 {
                 return Err(1);
             }

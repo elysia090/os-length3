@@ -8,7 +8,9 @@ use std::{
 };
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod byte_stream;
+mod initial_tail;
 mod page_table;
+use initial_tail::InitialTail;
 mod repeated;
 use page_table::PageTable;
 pub const PAGE: usize = 4096;
@@ -64,6 +66,30 @@ struct Mapping {
     allocation: usize,
     ranges: Vec<Rc<LogicalRange>>,
 }
+/// A borrowed authority result, whether its row is explicit or derived.
+struct MappingView<'a> {
+    frame: FrameHandle,
+    permissions: u8,
+    id: u32,
+    base: &'a Cell<usize>,
+    offset: usize,
+    allocation: usize,
+    ranges: &'a [Rc<LogicalRange>],
+}
+
+impl Mapping {
+    fn view(&self) -> MappingView<'_> {
+        MappingView {
+            frame: self.frame,
+            permissions: self.permissions,
+            id: self.id,
+            base: &self.base,
+            offset: self.offset,
+            allocation: self.allocation,
+            ranges: &self.ranges,
+        }
+    }
+}
 #[derive(Clone, Copy)]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 struct ResolvedSpan {
@@ -113,7 +139,7 @@ impl AddressView {
         }
         let maps = self.maps.upgrade()?;
         let maps = maps.borrow();
-        let m = maps.get(&(address >> 12))?;
+        let m = maps.view(address >> 12)?;
         if m.permissions & access != access {
             return None;
         }
@@ -132,7 +158,7 @@ impl AddressView {
             .checked_add((address & 4095) as usize)?;
         let mut page = (address & !4095).checked_add(PAGE as u64)?;
         while page < end {
-            let next = maps.get(&(page >> 12))?;
+            let next = maps.view(page >> 12)?;
             if next.permissions & access != access
                 || next.allocation != m.allocation
                 || !next.ranges.iter().any(|r| r.id == range.id)
@@ -366,9 +392,7 @@ impl Memory {
                 return;
             }
             let range = self.logical_range(base, end);
-            self.maps.borrow_mut().for_each_ordered(base>>12,(end-1)>>12,|mapping|{
-                mapping.ranges.push(range.clone());
-            });
+            self.maps.borrow_mut().register_range(base, end, range);
             self.lookups.set(None);
         }
     }
@@ -539,6 +563,46 @@ impl Memory {
             }
         }
     }
+    pub(crate) fn pristine_elf(&self) -> bool {
+        self.frames.is_empty()
+            && self.next_mapping == 0
+            && self.next_range == 0
+            && self.external.is_none()
+            && self.lookup_slot.is_none()
+            && self.lookups.get().is_none()
+    }
+
+    /// Called only for newly allocated frames of the final load segment in
+    /// a pristine address space, after permission preflight and in map order.
+    #[inline(never)]
+    pub(crate) fn register_bss_tail(
+        &mut self,
+        lo: u64,
+        frames: &[FrameHandle],
+        permissions: u8,
+        source_lo: u64,
+        source_hi: u64,
+    ) {
+        let first = frames[0];
+        let hi = lo + frames.len() as u64;
+        let backing = &mut self.frames[first.slot as usize..first.slot as usize + frames.len()];
+        let allocation = backing[0].allocation;
+        let offset = backing[0].offset;
+        for (i, frame) in backing.iter_mut().enumerate() {
+            debug_assert!(frame.live && frame.generation == first.generation && frame.aliases == 0
+                && frames[i].slot == first.slot + i as u32 && frame.allocation == allocation
+                && frame.offset == offset + i * PAGE);
+            frame.aliases = 1;
+        }
+        let mapping = self.next_mapping;
+        self.next_mapping = mapping.checked_add(frames.len() as u32).expect("pristine image capacity");
+        self.maps.borrow_mut().install_tail(InitialTail {
+            lo, hi, first, mapping, permissions, offset, allocation,
+            base: self.allocations[allocation].base.clone(),
+            source_lo, source_hi, ranges: Vec::new(), retired: Default::default(),
+        });
+    }
+
     pub fn map(
         &mut self,
         address: u64,
@@ -557,23 +621,23 @@ impl Memory {
             return Err("obsolete frame");
         }
         let page = address >> 12;
-        let old = self.maps.borrow().get(&page).cloned();
+        let old = self.maps.borrow().view(page).map(|m| (m.id, m.frame));
         self.lookups.set(None);
         let id = if let Some(ref old) = old {
-            index.remap(old.id);
-            old.id
+            index.remap(old.0);
+            old.0
         } else {
             let id = self.next_mapping;
             self.next_mapping = self.next_mapping.checked_add(1).ok_or("mapping capacity")?;
             id
         };
-        if old.as_ref().is_none_or(|m| m.frame != frame) {
+        if old.as_ref().is_none_or(|m| m.1 != frame) {
             self.frames[frame.slot as usize].aliases = self.frames[frame.slot as usize]
                 .aliases
                 .checked_add(1)
                 .ok_or("alias capacity")?;
             if let Some(old) = old {
-                self.release(old.frame);
+                self.release(old.1);
             }
         }
         self.maps.borrow_mut().insert(
@@ -633,7 +697,7 @@ impl Memory {
             present,
         };
         let maps = self.maps.borrow();
-        let m = maps.get(&(address >> 12)).ok_or_else(|| fail(false))?;
+        let m = maps.view(address >> 12).ok_or_else(|| fail(false))?;
         if m.permissions & access != access {
             return Err(fail(true));
         }
@@ -1152,3 +1216,7 @@ mod two_level_map_tests;
 #[cfg(test)]
 #[path = "../test/unit/memory/file_prefix.rs"]
 mod file_prefix_tests;
+
+#[cfg(test)]
+#[path = "../test/unit/memory/initial_tail.rs"]
+mod initial_tail_tests;
