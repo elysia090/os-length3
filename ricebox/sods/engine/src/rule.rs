@@ -184,6 +184,7 @@ impl RuleStore {
             }
             break;
         }
+        let missing = read.cursor - 1;
         // Replay only the buffered prefix, not the physical reads. The
         // decoder extends it only for bytes the instruction consumes.
         read.cursor = 0;
@@ -200,8 +201,38 @@ impl RuleStore {
             bytes: read.bytes[..length as usize].to_vec(),
         };
         self.rules.push(record);
-        node = 0;
-        for &byte in &read.bytes[..length as usize] {
+        let bytes = &read.bytes[..length as usize];
+        if let Some(suffix) = bytes.get(missing..) {
+            // The first edge was absent and the following nodes are fresh.
+            // In particular a prefix shared with a different immediate is
+            // not looked up again after decoding the remaining bytes.
+            for &byte in suffix {
+                let child = self.nodes.len() as u32;
+                self.nodes.push(Node::default());
+                let n = &mut self.nodes[node as usize];
+                let rank = n.rank(byte);
+                n.children.insert(rank, child);
+                n.present[byte as usize / 64] |= 1u64 << (byte % 64);
+                node = child;
+            }
+        } else {
+            // Retain the prior behavior if an existing longer recorded
+            // prefix went past this decoder's actual stop.
+            node = self.rewalk_decoded_bytes(bytes);
+        }
+        self.nodes[node as usize].rule = Some(id);
+        Ok(Resolved {
+            id,
+            sources: read.sources,
+            length,
+        })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn rewalk_decoded_bytes(&mut self, bytes: &[u8]) -> u32 {
+        let mut node = 0;
+        for &byte in bytes {
             node = if let Some(child) = self.nodes[node as usize].child(byte) {
                 child
             } else {
@@ -214,11 +245,6 @@ impl RuleStore {
                 child
             };
         }
-        self.nodes[node as usize].rule = Some(id);
-        Ok(Resolved {
-            id,
-            sources: read.sources,
-            length,
-        })
+        node
     }
 }
