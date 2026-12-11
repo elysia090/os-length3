@@ -136,7 +136,7 @@ impl Dag {
     }
     /// The caller encloses this and the unchanged short-grant compiler in a
     /// shared exit. No new public function, import, frame or instance is needed.
-    pub(super) fn fast(&self, b: &mut Bytes, p: &Plan) {
+    pub(super) fn fast(&self, b: &mut Bytes, p: &Plan, scoped:Option<usize>) {
         b.op(0x02);
         b.byte(0x40); // br to short-grant fallback
         // Honor the same observation boundary even when tracing is requested.
@@ -172,12 +172,13 @@ impl Dag {
                     w,
                     o.pc.wrapping_add(o.rule.length as u64),
                     p.entry,
+                    scoped==Some(i),
                     |b| {
                         Self::adjust(b, self.longest[i]);
                         b.location(o.pc, p.entry);
                         b.set(PC);
                         b.op(0x0c);
-                        b.u(u64::from(labels + 3)); // crossing guard if, loop, fallback, exit
+                        b.u(u64::from(labels + 3 + u32::from(scoped==Some(i)))); // crossing guard if, loop, fallback, exit
                     },
                 );
             }

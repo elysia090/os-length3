@@ -5,6 +5,7 @@
 pub(crate) mod byte_copy;
 mod direct_dag;
 mod register_block;
+mod scoped_read;
 
 use crate::{
     cpu::{AF, ARITHMETIC, CF, OF, PF, SF, ZF},
@@ -406,14 +407,17 @@ fn guarded_operand(
     w: Width,
     next: u64,
     entry: u64,
+    once: bool,
     fail: impl FnOnce(&mut Bytes),
 ) {
+    if once {b.local(scoped_read::VALID);b.op(0x45);b.op(0x04);b.byte(0x40);}
     b.local(MEMORY);
     b.address(a, next, entry);
     b.i32((w.bits() / 8) as i32);
     b.local(SCRATCH);
     b.op(0x10);
     b.u(0);
+    if once {b.op(0x22);b.u(scoped_read::VALID.into());}
     b.op(0x45);
     b.op(0x04);
     b.byte(0x40);
@@ -424,6 +428,7 @@ fn guarded_operand(
     b.u(3);
     b.u(0);
     b.set(LOADED);
+    if once { b.local(scoped_read::VALID);b.i32(2);b.op(0x46);b.set(scoped_read::VALID);b.op(0x0b);}
 }
 fn emit_pure(b: &mut Bytes, o: &crate::region::Operation, entry: u64) {
     match o.rule.instruction {
@@ -488,6 +493,7 @@ impl Plan {
                     | Instruction::Pop(Width::Qword, Operand::Memory(_))
             )
         });
+        let scoped = scoped_read::one_site(self);
         let block = register_block::RegisterLoop::from_plan(self);
         let dag = if block.is_none() {
             direct_dag::Dag::recognize(self)
@@ -495,7 +501,7 @@ impl Plan {
             None
         };
         let mut b = Bytes::default();
-        b.u(if block.is_some() { 6 } else { 5 });
+        b.u(if block.is_some() || scoped.is_some() { 6 } else { 5 });
         b.u(17);
         b.byte(0x7e);
         b.u(1);
@@ -506,6 +512,7 @@ impl Plan {
         b.byte(0x7f);
         b.u(1);
         b.byte(0x7e);
+        if scoped.is_some(){b.u(1);b.byte(0x7f);}
         if block.is_some() {
             // The bounded register loop needs two locals for the short grant.
             b.u(2);
@@ -556,7 +563,7 @@ impl Plan {
             if let Some(dag) = &dag {
                 b.op(0x02);
                 b.byte(0x40);
-                dag.fast(&mut b, self);
+                dag.fast(&mut b, self, scoped);
             }
             b.op(0x02);
             b.byte(0x40); // materialization exit
@@ -590,6 +597,7 @@ impl Plan {
                         w,
                         o.pc.wrapping_add(o.rule.length as u64),
                         self.entry,
+                        scoped==Some(i),
                         |b| {
                             b.go(
                                 Target::Outside(Exit {
@@ -597,7 +605,7 @@ impl Plan {
                                     kind: ExitKind::ReadGuard,
                                 }),
                                 self,
-                                depth + 1,
+                                depth + 1 + u32::from(scoped==Some(i)),
                             );
                         },
                     );
@@ -737,6 +745,7 @@ impl Plan {
         b.op(0x6b);
         b.op(0x0b);
         let mut module = Bytes(b"\0asm\x01\0\0\0".to_vec());
+        if scoped.is_some(){let mut marker=Bytes::default(); marker.name("sods.scoped-read.v1");module.section(0,marker);}
         let mut ty = Bytes::default();
         ty.u(1 + u64::from(reads_memory) + u64::from(stack_memory));
         ty.byte(0x60);

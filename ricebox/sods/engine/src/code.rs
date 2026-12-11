@@ -525,6 +525,17 @@ pub unsafe extern "C" fn sods_region_read(
         Err(_) => 0,
     }
 }
+/// Opt-in success value 2 promises stable RAM only until this generated call
+/// returns, subject to the emitter's no-store, invariant-address proof. The
+/// ordinary export retains its 0/1 ABI for old code and for direct consumers.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sods_region_scoped_read(
+    memory: *mut Memory, address: u64, length: u32, out: *mut u64,
+) -> u32 {
+    let success = unsafe { sods_region_read(memory, address, length, out) };
+    if success != 0 && unsafe { &*memory }.local_read_scope() { 2 } else { success }
+}
 /// Stable generated-code import: existing hosts link this same owner export.
 /// A copy region instead enters its verified span runner through this same
 /// type. Its bound plan, not a reserved guest address or an operand tag,

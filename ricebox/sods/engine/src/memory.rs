@@ -198,6 +198,12 @@ impl Memory {
             ..Self::default()
         }
     }
+    // Only the resident single-owner RAM has unobservable reads. A connected
+    // address hook or an external reader can observe even repeated equal EAs.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn local_read_scope(&self) -> bool {
+        self.external.is_none() && self.lookup_slot.is_none()
+    }
     pub fn is_external(&self) -> bool {
         self.external.is_some()
     }

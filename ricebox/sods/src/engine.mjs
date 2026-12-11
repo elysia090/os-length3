@@ -313,7 +313,9 @@ export function attach(e, {realtimeMilliseconds = Date.now} = {}, learning, onCo
       }
       if (e.sods_owner() !== owner || e.sods_loop_request() !== request) return false;
       if(retained && e.sods_retain_preparation(request,retained)!==1)learning.refused();
-      const region = new WebAssembly.Instance(compiled, { engine: { memory, read: e.sods_region_read, stack:e.sods_region_stack } });
+      const scoped = e.sods_region_scoped_read && WebAssembly.Module.customSections(compiled,'sods.scoped-read.v1').length === 1;
+      const region = new WebAssembly.Instance(compiled, { engine: { memory,
+        read: scoped ? e.sods_region_scoped_read : e.sods_region_read, stack:e.sods_region_stack } });
       const slot = freeSlots.length ? freeSlots.pop() : e.__indirect_function_table.grow(1);
       // Fill the owner-private slot first. Only successful, current Rust bind
       // makes it callable. Holding the immutable recipe never grants authority.
