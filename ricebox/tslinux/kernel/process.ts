@@ -9,7 +9,7 @@ import {blockExecTree, captureExecCaller, checkExecTree, execMayRun, finishExecD
 import {prepareDynamicImage, reserveInitialImage, type DetachedDynamicImage, type InitialImageLease} from './exec/dynamic-image.ts';
 import type {DynamicSources} from './exec/dynamic-plan.ts';
 import type {ExecRequest} from './exec/plan.ts';
-import {MappedCodeChanged} from './exec/mapped-code-space.ts';
+import {MappedCodeChanged, type MappedTranslate} from './exec/mapped-code-space.ts';
 import {MAPPED_ARCH_PRCTL, MappedTaskCpu} from './exec/mapped-task.ts';
 import {MappedDispatcher} from './exec/mapped-dispatcher.ts';
 import {execScope, sourceRevision, ExecPreparationChangedError} from './exec/source.ts';
@@ -60,7 +60,6 @@ import {MAPPED_NET_CALLS, NET_CALLS} from './sys-net.ts';
 import {PROC_CALLS} from './sys-proc.ts';
 import {prepare, type Segment, type WholeImage} from '../../sods/runtime/translation/share.ts';
 import {initialPreparationFor, type InitialPreparationResult} from '../../sods/runtime/translation/translator.ts';
-import type {MappedTranslate} from '../../sods/runtime/translation/mapped.ts';
 import {answerTime, clocks} from './clock.ts';
 import {CLD, SA, SIG, SIGNAL_CALLS, Pending, SI, actionOf, bit, deliverable, send, take} from './signal.ts';
 import type {Taken} from '../../sods/runtime/translation/kept.ts';

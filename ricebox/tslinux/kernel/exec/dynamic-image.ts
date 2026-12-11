@@ -2,7 +2,7 @@
 // publish a process, run the interpreter, or admit PT_INTERP on a normal
 // start/exec. Only the original unpublished Task can reserve a held handoff.
 import type {Translate} from '../../../sods/runtime/translation/translator.ts';
-import type {MappedTranslate} from '../../../sods/runtime/translation/mapped.ts';
+import type {MappedTranslate} from './mapped-code-space.ts';
 import {E, FsError} from '../fs.ts';
 import {MAPPED_VM_LIMIT, MappedVm, type DetachedMappedMemory, type InitialMappedRegion, type StagedMappedMemory} from '../mapped-vm.ts';
 import {captureExecPermissions, execIdentity, type ExecIdentity} from './identity.ts';

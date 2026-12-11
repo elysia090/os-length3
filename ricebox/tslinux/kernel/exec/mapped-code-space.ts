@@ -1,13 +1,29 @@
 // Code view of one address space. Its VM owner authorizes and installs
 // private RX mappings. This is not itself a Linux permission API.
-import {DYNAMIC_FILE_LIMIT, DYNAMIC_ROLES} from './elf-object.ts';
-import type {MappedText, MappedTranslate} from '../../../sods/runtime/translation/mapped.ts';
+import {DYNAMIC_FILE_LIMIT, DYNAMIC_ROLES, type ElfRole} from './elf-object.ts';
 import {isShared} from '../../../host/platform.ts';
 import {executableSourceFor, unchangedExecutableSource, type ExecutableSource} from '../executable-source.ts';
 import {E, FsError, MNT, sameBytes, type File, type Mount, type Vfs} from '../fs.ts';
 import type {PreparedMappedLookup, PreparedMappedPiece} from './prepared-mapped-code.ts';
 
 const LIMIT = 2 ** 32, MAX_RANGES = 256, MAX_SOURCE_BYTES = 256 << 20, PROT_RX = 5;
+
+/** An initialized text extent within the backing ELF at its guest load address. */
+export interface MappedText {
+  readonly role: ElfRole;
+  readonly bias: number;
+  readonly address: number;
+  readonly offset: number;
+  readonly length: number;
+}
+
+/** Code production requested by this address space; the mapping owns execution permission. */
+export interface MappedTranslate {
+  core(): Uint8Array<ArrayBuffer>;
+  more(elf: Uint8Array, text: MappedText, address: bigint, known: Set<bigint>): Uint8Array<ArrayBuffer>;
+  close(known: Set<bigint>): void;
+  replay?(elf: Uint8Array, text: MappedText, pcs: readonly number[]): Uint8Array<ArrayBuffer>;
+}
 
 export interface ExecutableMapping {
   readonly file: File;

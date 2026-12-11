@@ -1,4 +1,4 @@
-import type {MappedText, MappedTranslate} from '../../../sods/runtime/translation/mapped.ts';
+import type {MappedText, MappedTranslate} from './mapped-code-space.ts';
 import {executableSourceFor, unchangedExecutableSource, type ExecutableSource} from '../executable-source.ts';
 import type {File, Vfs} from '../fs.ts';
 

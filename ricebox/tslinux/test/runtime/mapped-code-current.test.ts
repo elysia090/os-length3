@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {test} from 'node:test';
 import {buildMappedCode} from '../../../distribution/build/mapped-code.ts';
 import {loadMappedCode} from '../../../distribution/runtime/mapped-code.ts';
-import {MappedCodeChanged, MappedCodeSpace, type ExecutableMapping} from '../../kernel/exec/mapped-code-space.ts';
+import {MappedCodeChanged, MappedCodeSpace, type ExecutableMapping, type MappedText, type MappedTranslate} from '../../kernel/exec/mapped-code-space.ts';
 import {mappedPieceMetadata} from '../../kernel/exec/mapped-code-table.ts';
 import {MappedDispatcher} from '../../kernel/exec/mapped-dispatcher.ts';
 import {MAPPED_ENTRY_BYTES, MappedEntries} from '../../kernel/exec/mapped-entries.ts';
@@ -19,7 +19,6 @@ import {Kernel, Process} from '../../kernel/process.ts';
 import {captureExecutableSource} from '../../index.ts';
 import {loadTranslator} from '../../../sods/runtime/translate.ts';
 import type {ElfLoadSpec} from '../../kernel/exec/elf-object.ts';
-import type {MappedText, MappedTranslate} from '../../../sods/runtime/translation/mapped.ts';
 
 const wasm = process.env.SODS_TEST_MAPPED_WASM;
 const skip = !wasm ? 'requires a translator built with mapped-code' : false;
