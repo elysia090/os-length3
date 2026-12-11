@@ -87,9 +87,10 @@ export function instantiate(module, write, { realtimeMilliseconds = Date.now } =
   return attach(e, {realtimeMilliseconds}, learning, onCompiled);
 }
 /** Attach transport to an already-created root without replacing its CPU/RAM. */
-export function attach(e, {realtimeMilliseconds = Date.now} = {}, learning, onCompiled) {
+export function attach(e, {realtimeMilliseconds = Date.now, deferFreshCatalog = false} = {}, learning, onCompiled) {
   const memory = e.memory;
   const catalogOwner=learning?.owner();
+  let producerOnly=Boolean(deferFreshCatalog && catalogOwner && e.sods_catalog_resume_consuming);
   let learningReleased=false;
   function releaseLearning(){if(!learningReleased){learningReleased=true;catalogOwner?.release();}}
   const snapshot = snapshotWriters.get(e);
@@ -128,7 +129,7 @@ export function attach(e, {realtimeMilliseconds = Date.now} = {}, learning, onCo
     input(processInput(argv, env, random));
     if (e.sods_start() !== 1) throw new Error("invalid process inputs");
     e.sods_root_release?.();
-    restoreLearning();
+    restoreLearning(!producerOnly);
   }
   function restoreLearning(consume=true) {
     if(learning && e.sods_learning_enable(consume?1:0)!==1)throw new Error("learning owner already executing");
@@ -180,9 +181,9 @@ export function attach(e, {realtimeMilliseconds = Date.now} = {}, learning, onCo
     let left=budget;
     // Catalog intake is synchronous advisory work, not a CPU Stop. Consume
     // the exact residual once, without refilling fuel on a metadata reply.
-    if(left && catalogOwner)syncCatalog();
+    if(left && catalogOwner && !producerOnly)syncCatalog();
     let code;
-    if(catalogOwner && left){
+    if(catalogOwner && left && !producerOnly){
      // The owned SDK drive can supply the same owner's preceding work
      // snapshot; metadata intake here never runs or retires guest code.
      const start=unitsAtEntry??e.sods_work(10);
@@ -194,6 +195,13 @@ export function attach(e, {realtimeMilliseconds = Date.now} = {}, learning, onCo
       left=budget-Number(used);
      }
     }else code=run(left);
+    if(producerOnly && left && (code===0 || code===6)){
+      // A direct owner's catalog did not exist before this first stop.
+      // Promote before the next dispatch while keeping the observed rules.
+      if(e.sods_catalog_resume_consuming(catalogOwner.imageTag,catalogOwner.readerTag)!==1)
+        throw Error('could not start fresh catalog consumption');
+      producerOnly=false;
+    }
     collect();
     drainReleased();
     return { code, exit: code === 1 ? e.sods_exit() : null, pc: BigInt.asUintN(64, e.sods_pc()),

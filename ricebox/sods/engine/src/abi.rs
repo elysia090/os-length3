@@ -473,6 +473,16 @@ pub extern "C" fn sods_retain_preparation(request: u64, artifact: u32) -> u32 {
 
 /// The receiver obtains scope from its own Image connection, not from a reply.
 #[unsafe(no_mangle)]
+pub extern "C" fn sods_catalog_resume_consuming(image: u64, reader: u64) -> u32 {
+    if program::active() {
+        return 0;
+    }
+    CONTEXT.with_borrow_mut(|c| {
+        let owner = c.owner;
+        u32::from(c.engine.as_mut().is_some_and(|e| e.catalog_resume_consuming(image, reader, owner)))
+    })
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn sods_catalog_scope(image: u64, reader: u64) -> u32 {
     CONTEXT.with_borrow_mut(|c| {
         let incarnation = c.owner;

@@ -180,6 +180,20 @@ impl Owner {
         self.scope = Some([image, reader, incarnation]);
         true
     }
+    /// A fresh single-owner SDK drive can initially observe only. Before
+    /// its first completion, no private host directory entry can exist.
+    pub(crate) fn resume_consuming(&mut self, image: u64, reader: u64, incarnation: u64) -> bool {
+        if !self.enabled || self.consuming {
+            return false;
+        }
+        self.consuming = true;
+        if self.set_scope(image, reader, incarnation) {
+            true
+        } else {
+            self.consuming = false;
+            false
+        }
+    }
     pub fn request(&self) -> Option<Request> {
         self.pending
     }

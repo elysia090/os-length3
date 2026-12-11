@@ -682,6 +682,9 @@ impl Engine {
     pub(crate) fn set_catalog_scope(&mut self, image: u64, reader: u64, incarnation: u64) -> bool {
         self.catalog.set_scope(image, reader, incarnation)
     }
+    pub(crate) fn catalog_resume_consuming(&mut self, image: u64, reader: u64, incarnation: u64) -> bool {
+        self.catalog.resume_consuming(image, reader, incarnation)
+    }
     pub(crate) fn catalog_request(&self) -> Option<crate::catalog::Request> {
         self.catalog.request()
     }
