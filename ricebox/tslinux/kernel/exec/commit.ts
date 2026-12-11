@@ -5,7 +5,6 @@ export {captureExecPermissions, execIdentity, type ExecIdentity} from './identit
 import type {FdTable} from '../fd.ts';
 import type {Vfs} from '../fs.ts';
 import {REG, keptImageRanges, type Mem, type Proc, type Program, type Range, type Thread} from '../parts.ts';
-import {lay} from '../../../sods/runtime/translation/share.ts';
 import {planStaticExec, type ExecMetadata, type ExecRequest, type StaticExecOwner, type StaticExecPlan} from './plan.ts';
 import {WASM_PAGE, type StackLayout} from './stack.ts';
 import {ExecPreparationChangedError} from './source.ts';
@@ -216,7 +215,10 @@ function installStatic<P, I extends Program, T extends ExecThread<I>>(
     phase = 'backend';
     if (image.segments) {
       const reuse = fresh.keeps ? keptImageRanges(image, !!fresh.exact) : [];
-      lay(p.bytes, reuse.length ? image.segments.filter((s) => !reuse.some(([a, b]) => s.offset >= a && s.offset + s.bytes.length <= b)) : image.segments);
+      const target = p.bytes;
+      const pending = reuse.length ? image.segments.filter(s =>
+        !reuse.some(([lo, hi]) => s.offset >= lo && s.offset + s.bytes.length <= hi)) : image.segments;
+      for (const s of pending) target.set(s.bytes, s.offset);
     }
     if (again) task.renew(); else task.load(image, fresh);
     task.setContext(REG.map(() => 0n), plan.entry);
