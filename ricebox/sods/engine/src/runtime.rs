@@ -778,28 +778,8 @@ impl Engine {
                 .take()
                 .filter(|&pc| pc == self.cpu.pc && !resident_once)
             {
-                if let Some(h) = self.linked.as_mut() {
-                    h.at = Some(entry);
-                }
-                let before = (self.code.work, self.work.decoded);
-                let prepared = self.restore_entry(entry) || self.prepare_entry(entry);
-                if let Some(h) = self.linked.as_mut() {
-                    let after = self.code.work;
-                    let misses = self.work.decoded - before.1;
-                    h.prepared_decodes += misses;
-                    if let Some(m) = h.meter.as_mut() {
-                        m[0] += after.requests - before.0.requests;
-                        m[1] += after.builds - before.0.builds;
-                        m[2] += misses;
-                        m[3] += after.emitted - before.0.emitted;
-                    }
-                }
-                if prepared {
-                    self.cold_pending = true;
-                    return Stop::Hot {
-                        header: entry,
-                        backedge: entry,
-                    };
+                if self.acquire_cold_entry(entry) {
+                    return Stop::Hot { header: entry, backedge: entry };
                 }
             }
             #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
@@ -833,35 +813,10 @@ impl Engine {
                 if let (Some(recorder), Some(grant)) = (&mut self.observation, &mut observation_grant) {
                     recorder.dispatched(grant, self.work.units, execution.observed);
                 }
-                let ran = execution.retired;
-                let last_pc = execution.last_pc;
-                if ran > 0 {
-                    self.graph.compiled_exit(last_pc, self.cpu.pc);
-                    left -= ran;
-                    self.work.units += ran as u64;
-                    self.work.retired += ran as u64;
-                    self.work.tier1_retired += ran as u64;
-                    self.work.tier1_entries += 1;
-                }
-                if let Some(fault) = execution.fault {
-                    self.work.units += 1;
-                    return Stop::Fault(fault);
-                }
-                if ran > 0 {
-                    if execution.returned {
-                        self.hot.leave();
-                    }
-                    if linked {
-                        if execution.returned {
-                            self.linked_return(self.cpu.pc);
-                        } else {
-                            self.linked.as_mut().unwrap().at = Some(self.cpu.pc);
-                            if execution.outside_direct {
-                                self.cold_entry = Some(self.cpu.pc);
-                            }
-                        }
-                    }
-                    continue;
+                match self.account_compiled(execution, &mut left, linked) {
+                    Ok(true) => continue,
+                    Ok(false) => (),
+                    Err(stop) => return stop,
                 }
                 // A live compiled entry that declined a guarded operation must
                 // use precise resident execution, not repeatedly rebind itself.
@@ -996,6 +951,70 @@ impl Engine {
         }
         Stop::Budget
     }
+    #[cold]
+    #[inline(never)]
+    fn acquire_cold_entry(&mut self, entry: u64) -> bool {
+        if let Some(h) = self.linked.as_mut() {
+            h.at = Some(entry);
+        }
+        let before = (self.code.work, self.work.decoded);
+        let prepared = self.restore_entry(entry) || self.prepare_entry(entry);
+        if let Some(h) = self.linked.as_mut() {
+            let after = self.code.work;
+            let misses = self.work.decoded - before.1;
+            h.prepared_decodes += misses;
+            if let Some(m) = h.meter.as_mut() {
+                m[0] += after.requests - before.0.requests;
+                m[1] += after.builds - before.0.builds;
+                m[2] += misses;
+                m[3] += after.emitted - before.0.emitted;
+            }
+        }
+        if prepared {
+            self.cold_pending = true;
+        }
+        prepared
+    }
+
+    // Only an attempted optimized region enters this path. It is hot once
+    // that region is installed, so keep the body separate, not marked cold.
+    #[inline(never)]
+    fn account_compiled(
+        &mut self, execution: &crate::code::Executed, left: &mut u32, linked: bool,
+    ) -> Result<bool, Stop> {
+        let ran = execution.retired;
+        let last_pc = execution.last_pc;
+        if ran > 0 {
+            self.graph.compiled_exit(last_pc, self.cpu.pc);
+            *left -= ran;
+            self.work.units += ran as u64;
+            self.work.retired += ran as u64;
+            self.work.tier1_retired += ran as u64;
+            self.work.tier1_entries += 1;
+        }
+        if let Some(fault) = execution.fault {
+            self.work.units += 1;
+            return Err(Stop::Fault(fault));
+        }
+        if ran > 0 {
+            if execution.returned {
+                self.hot.leave();
+            }
+            if linked {
+                if execution.returned {
+                    self.linked_return(self.cpu.pc);
+                } else {
+                    self.linked.as_mut().unwrap().at = Some(self.cpu.pc);
+                    if execution.outside_direct {
+                        self.cold_entry = Some(self.cpu.pc);
+                    }
+                }
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     #[cold]
     #[inline(never)]
     fn prepare_region(&mut self, entry: u64, bridge: bool) -> bool {
