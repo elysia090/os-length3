@@ -389,6 +389,22 @@ impl SpanIndex {
             self.remove(self.scratch[i], false);
         }
     }
+    /// Commit the original byte epochs only when this particular physical frame
+    /// has no subscribers. Other live or aliased frames remain fully watched.
+    pub(crate) fn advance_if_unwatched_frame(&mut self, frame: u32, bytes: u16) -> bool {
+        if self.physical.watches_frame(frame) { return false; }
+        if bytes != 0 {
+            let (end, wrap) = self.write_generation.overflowing_add(u64::from(bytes));
+            if wrap {
+                self.write_generation = u64::MAX;
+                self.begin();
+            } else {
+                self.scratch.clear();
+            }
+            self.write_generation = end + u64::from(wrap);
+        }
+        true
+    }
     pub fn write(&mut self, frame: u32, first: u16, length: usize) {
         assert!(usize::from(first) <= PAGE && length <= PAGE - usize::from(first));
         if length == 0 {
@@ -602,3 +618,30 @@ mod tests {
 
 #[cfg(test)]
 mod physical_tests;
+
+
+#[cfg(test)]
+mod unobserved_file_frame_tests {
+    use super::*;
+    fn raised(start: u64) -> (SpanIndex, SpanHandle) {
+        let mut v = SpanIndex::new(4);
+        let h = v.insert(0, 4, &[ByteSource{frame:7,offset:4,mapping:1}]).unwrap();
+        v.write_generation=start;
+        (v,h)
+    }
+    #[test]
+    fn other_frames_remain_watched_across_batched_bytes_and_wrap() {
+        for epoch in [0, 15, u64::MAX-4096, u64::MAX-4, u64::MAX] {
+            for n in [0u16, 1, 2, 16, 4080, 4096] {
+                let (mut a,ha)=raised(epoch);let (mut b,hb)=raised(epoch);
+                for i in 0..n {a.write(8,i,1);}
+                assert!(b.advance_if_unwatched_frame(8,n));
+                assert_eq!(a.write_generation,b.write_generation);
+                assert_eq!(a.work(),b.work());
+                assert!(!b.advance_if_unwatched_frame(7,n));
+                a.write(7,4,1);b.write(7,4,1);
+                assert_eq!(a.get(ha),b.get(hb));assert_eq!(a.work(),b.work());
+            }
+        }
+    }
+}

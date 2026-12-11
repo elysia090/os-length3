@@ -204,7 +204,6 @@ impl PhysicalIndex {
         self.classes[id].coverage = first;
         id
     }
-    #[cfg(any(target_arch = "wasm32", test))]
     pub(super) fn watches_frame(&self, frame: u32) -> bool {
         self.frames.get(frame).is_some()
     }

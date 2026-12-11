@@ -1074,6 +1074,11 @@ impl Memory {
             let off = usize::from(src.offset);
             let n = (PAGE - off).min(bytes.len() - done);
             let target = &mut self.frame_bytes_mut(src.frame)[off..off + n];
+            if index.advance_if_unwatched_frame(src.frame, n as u16) {
+                target.copy_from_slice(&bytes[done..done + n]);
+                done += n;
+                continue;
+            }
             for (i, (slot, &value)) in target.iter_mut().zip(&bytes[done..done + n]).enumerate() {
                 // One notification per accepted byte, in the original order.
                 index.write(src.frame, (off + i) as u16, 1);
