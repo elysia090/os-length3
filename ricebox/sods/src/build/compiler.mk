@@ -70,9 +70,9 @@ namespace-check: build
 CHROMIUM ?= chromium
 shell-check: package
 	@test -n "$(GUEST)" || { echo "Set GUEST to the pinned Ricebox payload/guest directory"; exit 1; }
-	SODS_WASM="$(WASM)" python3 "$(ROOT)test/runtime/package-profile.py" "$(GUEST)" --sods-wasm "$(WASM)" --chromium "$(CHROMIUM)"
+	SODS_WASM="$(WASM)" python3 "$(ROOT)test/package-profile.py" "$(GUEST)" --runtime-drivers --sods-wasm "$(WASM)" --chromium "$(CHROMIUM)"
 	SODS_WASM="$(WASM)" SODS_PACKAGE_DIR="$(BUILD)" SODS_GUEST="$(GUEST)" CHROMIUM="$(CHROMIUM)" "$(NODE)" --test "$(ROOT)test/runtime/package-installed-shell.test.mjs"
-	python3 "$(ROOT)test/runtime/package-native-retirement.py"
+	python3 "$(ROOT)test/package-native-retirement.py"
 
 .PHONY: transport-check browser-check
 transport-check: package

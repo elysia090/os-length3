@@ -33,7 +33,7 @@ export async function packageShell(compiler,file,nonce=randomBytes(12).toString(
   const script=`printf '%s\\n' "$1"; printf 'err:%s\\n' "$1" >&2; printf 'post:%s\\n' "$1"; exit 37`;
   const argv=name==='bash'?['bash','--noprofile','--norc','-c',script,'sh',nonce]:['busybox','sh','-c',script,'sh',nonce];
   const expected=[[1,nonce+'\n'],[2,'err:'+nonce+'\n'],[1,'post:'+nonce+'\n']].map(([fd,s])=>[fd,[...Buffer.from(s)]]);
-  const native=manifest?spawnSync('python3',[fileURLToPath(new URL('package-native.py',import.meta.url)),join(dirname(manifest),'guest'),...argv],
+  const native=manifest?spawnSync('python3',[fileURLToPath(new URL('../package-native.py',import.meta.url)),join(dirname(manifest),'guest'),...argv],
     {env:{},detached:true,timeout:5000,killSignal:'SIGKILL'}):spawnSync(file,argv.slice(1),{argv0:argv[0],env:{},detached:true,timeout:3000,killSignal:'SIGKILL'});
   assert.ifError(native.error);assert.equal(native.status,37,native.stderr.toString());assert.equal(native.signal,null);
   assert.deepEqual([...native.stdout],expected[0][1].concat(expected[2][1]));assert.deepEqual([...native.stderr],expected[1][1]);

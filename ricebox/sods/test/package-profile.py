@@ -130,8 +130,8 @@ def shell_grants(index, files):
             dirs["/etc"], {"path": passwd["path"], "mode": passwd["mode"], "bytes": list(files["passwd"])}]
 
 
-def namespace_witness(index, files, compiler):
-    script = Path(__file__).with_name("package-namespace.mjs")
+def namespace_witness(index, files, compiler, drivers):
+    script = drivers / "package-namespace.mjs"
     manifest = json.dumps(shell_grants(index, files), separators=(",", ":"))
     out = subprocess.run(["node", str(script), str(compiler.resolve(strict=True))],
                          input=manifest, capture_output=True, text=True, timeout=15)
@@ -144,9 +144,8 @@ def namespace_witness(index, files, compiler):
     print(out.stdout.strip())
 
 
-def sods_shell(name, index, files, wasm, chromium):
+def sods_shell(name, index, files, wasm, chromium, scripts):
     """One actual original, one fresh nonce, and one native/portable receipt."""
-    scripts = Path(__file__).resolve().parent
     wasm = wasm.resolve(strict=True)
     grants = shell_grants(index, files) if name == "bash" else []
     with tempfile.TemporaryDirectory() as directory:
@@ -196,7 +195,11 @@ if __name__ == "__main__":
     parser.add_argument("--namespace-wasm", type=Path, help="check the original guest passwd bytes and stat on Linux and two isolated Sods processes")
     parser.add_argument("--timing-inputs", type=Path, metavar="NEW_DIR",
                         help="export the pinned Bash ELF and its granted namespace for A/B replay")
+    parser.add_argument("--runtime-drivers", action="store_true", help="run the runtime-specific namespace, shell and Worker fixtures")
     args = parser.parse_args()
+    drivers = Path(__file__).resolve().parent
+    if args.runtime_drivers:
+        drivers = drivers / "runtime"
     if args.chromium and not args.sods_wasm:
         parser.error("--chromium requires --sods-wasm")
     index, files = inputs(args.guest)
@@ -208,11 +211,11 @@ if __name__ == "__main__":
         grants = json.dumps(shell_grants(index, files), separators=(",", ":")).encode()
         (args.timing_inputs / "files.json").write_bytes(grants)
     if args.namespace_wasm:
-        namespace_witness(index, files, args.namespace_wasm)
+        namespace_witness(index, files, args.namespace_wasm, drivers)
     if args.expanded_root:
         inventory(index, args.expanded_root)
     if args.native:
         native(files)
     if args.sods_wasm:
         for name in ([args.shell] if args.shell else RECEIPTS):
-            sods_shell(name, index, files, args.sods_wasm, args.chromium)
+            sods_shell(name, index, files, args.sods_wasm, args.chromium, drivers)

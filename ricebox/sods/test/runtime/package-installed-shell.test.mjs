@@ -44,7 +44,7 @@ test('original shells use installed Node and Chromium modules with private nativ
     for(const name of expected)if(name!=='compiler.wasm')assert.deepEqual(readFileSync(join(installed,name)),readFileSync(join(source,name)));
     const {open,run}=await import(pathToFileURL(entry).href);
     const inputs=join(work,'inputs');
-    const loaded=spawnSync('python3',['-c',prepare,join(here,'package-profile.py'),guest,inputs],{encoding:'utf8',timeout:15000});
+    const loaded=spawnSync('python3',['-c',prepare,join(here,'../package-profile.py'),guest,inputs],{encoding:'utf8',timeout:15000});
     assert.ifError(loaded.error);assert.equal(loaded.status,0,loaded.stderr);
     const rows=JSON.parse(loaded.stdout);assert.equal(sha(JSON.stringify(rows)),'49df364dfd43755e1784ff6460f93095f25ec1f3c54d23d6911f5930f4197f23');
     for(const name of ['busybox','bash']) {
@@ -74,7 +74,7 @@ test('original shells use installed Node and Chromium modules with private nativ
     // The original driver selects installed modules for its actual Worker.
     // Its own Node comparator remains source-based; the loop above tests the
     // installed Node entry explicitly instead of relabelling that comparator.
-    const checked=spawnSync('python3',[join(here,'package-profile.py'),guest,'--sods-wasm',cc,'--chromium',browser],{
+    const checked=spawnSync('python3',[join(here,'../package-profile.py'),guest,'--runtime-drivers','--sods-wasm',cc,'--chromium',browser],{
       env:{...process.env,SODS_WASM:cc,SODS_INSTALLED_CONSUMER:consumer},encoding:'utf8',timeout:65000});
     assert.ifError(checked.error);assert.equal(checked.status,0,checked.stderr);
     const receipts=checked.stdout.trim().split('\n').filter(line=>line.startsWith('{')).map(line=>JSON.parse(line));
@@ -82,7 +82,7 @@ test('original shells use installed Node and Chromium modules with private nativ
     for(const r of receipts){assert.equal(r.chromium,37);assert.equal(r.compiler,sha(compiler));assert.equal(r.stdout,55);assert.equal(r.stderr,29);t.diagnostic(JSON.stringify({...r,installedWorker:true}));}
     // Package acceptance is not a filterable node:test arm. A missing browser
     // must remain an error even when an unrelated test filter is installed.
-    const refused=spawnSync('python3',[join(here,'package-profile.py'),guest,'--sods-wasm',cc,'--shell','busybox','--chromium','/nonexistent'],{
+    const refused=spawnSync('python3',[join(here,'../package-profile.py'),guest,'--runtime-drivers','--sods-wasm',cc,'--shell','busybox','--chromium','/nonexistent'],{
       env:{...process.env,SODS_WASM:cc,SODS_INSTALLED_CONSUMER:consumer,NODE_OPTIONS:'--test-name-pattern=unrelated'},encoding:'utf8',timeout:30000});
     assert.ifError(refused.error);assert.notEqual(refused.status,0);assert.match(refused.stderr,/ENOENT/);
     t.diagnostic(JSON.stringify({inventory,compiler:sha(compiler),filterMissingBrowser:'rejected'}));

@@ -95,7 +95,7 @@ async function witness(file,nonce,manifest) {
     const assets=new Map([
       ['/',['text/html',"<!doctype html><meta charset=utf-8><script type=module src='/test/browser-page.mjs'></script>"]],
       ['/cases.json',['application/json',JSON.stringify(cases)]],
-      ['/test/browser-page.mjs',['text/javascript',local('browser-page.mjs')]],
+      ['/test/browser-page.mjs',['text/javascript',local('../browser-page.mjs')]],
       ['/test/browser-worker.mjs',['text/javascript',local('browser-worker.mjs')]],
       ['/transport.json',['application/json',JSON.stringify(replayRecipe)]],
       ...['transport-port.mjs','transport-replay.mjs','fragment-budget.mjs'].map(n=>['/test/'+n,['text/javascript',local(n)]]),
