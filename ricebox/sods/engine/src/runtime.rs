@@ -409,10 +409,14 @@ impl Engine {
             )
     }
     fn resolve(&mut self, pc: u64) -> Result<(crate::rule::Rule, SpanHandle), Stop> {
-        let offset = pc
-            .checked_sub(self.base)
-            .and_then(|n| u32::try_from(n).ok())
-            .ok_or(Stop::Unsupported)?;
+        let offset = self.relative_pc(pc).ok_or(Stop::Unsupported)?;
+        self.resolve_at(pc, offset)
+    }
+    #[inline]
+    fn relative_pc(&self, pc: u64) -> Option<u32> {
+        pc.checked_sub(self.base).and_then(|n| u32::try_from(n).ok())
+    }
+    fn resolve_at(&mut self, pc: u64, offset: u32) -> Result<(crate::rule::Rule, SpanHandle), Stop> {
         let epoch = self.memory.code_epoch();
         let placement = self.placements.get(offset);
         if let Some((handle, previous)) = placement {
@@ -464,15 +468,17 @@ impl Engine {
         }
         Ok((rule, handle))
     }
-    fn prepare(&mut self) -> Result<(crate::rule::Rule, NodeId), Stop> {
+    fn prepare(&mut self, offset: Option<u32>) -> Result<(crate::rule::Rule, NodeId), Stop> {
         let pc = self.cpu.pc;
-        let (rule, handle) = self.resolve(pc)?;
+        let (rule, handle) = self.resolve_at(pc, offset.ok_or(Stop::Unsupported)?)?;
         let node = self.graph.admit(pc, rule, handle).ok_or(Stop::Capacity)?;
         Ok((rule, node))
     }
     /// Build only a bounded straight-line prefix of the newly selected entry.
     /// Preparation has no guest effects. A later unreadable/unsupported byte
     /// ends the prefix; it does not raise an exception for unexecuted code.
+    #[cold]
+    #[inline(never)]
     fn prepare_entry(&mut self, entry: u64) -> bool {
         if self.code.ready(entry, &self.index, &self.memory) {
             return false;
@@ -624,6 +630,8 @@ impl Engine {
     pub(crate) fn learning_rejected(&self) -> u64 {
         self.learning_rejected
     }
+    #[cold]
+    #[inline(never)]
     fn restore_observed(&mut self, pc: u64) -> bool {
         let before = self.work.decoded;
         let restored = self.restore_entry(pc);
@@ -632,6 +640,8 @@ impl Engine {
         }
         restored
     }
+    #[cold]
+    #[inline(never)]
     fn restore_entry(&mut self, pc: u64) -> bool {
         if self.code.ready(pc, &self.index, &self.memory) {
             return false;
@@ -743,12 +753,9 @@ impl Engine {
         // this synchronous run. Scalar memory checks still run every time.
         let mut declined: Option<(u64, u32, u64)> = None;
         while left > 0 {
-            if let Some(offset) = self
-                .cpu
-                .pc
-                .checked_sub(self.base)
-                .and_then(|x| u32::try_from(x).ok())
-            {
+            let dispatch_pc = self.cpu.pc;
+            let offset = self.catalog.consumes().then(|| self.relative_pc(dispatch_pc));
+            if let Some(Some(offset)) = offset {
                 if self.catalog.next(offset) {
                     return Stop::Catalog;
                 }
@@ -785,7 +792,10 @@ impl Engine {
                 }
             }
             #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
-            if !resident_once && self.try_fusion(self.cpu.pc) {
+            if !resident_once
+                && matches!(&self.fusion, crate::fusion::Upgrade::Armed(p) if p.root() == self.cpu.pc)
+                && self.try_fusion(self.cpu.pc)
+            {
                 let pc = self.cpu.pc;
                 return Stop::Hot { header: pc, backedge: pc };
             }
@@ -793,16 +803,20 @@ impl Engine {
                 .linked
                 .as_ref()
                 .is_some_and(|h| h.at == Some(self.cpu.pc));
-            let executed = self.code.run(
-                &mut self.cpu,
-                left,
-                &mut self.memory,
-                &mut self.index,
-                self.static_process,
-                linked,
-                #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
-                observation_grant.is_some(),
-            );
+            let executed = if self.code.has_entries() {
+                self.code.run(
+                    &mut self.cpu,
+                    left,
+                    &mut self.memory,
+                    &mut self.index,
+                    self.static_process,
+                    linked,
+                    #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
+                    observation_grant.is_some(),
+                )
+            } else {
+                None
+            };
             if let Some(ref execution) = executed {
                 #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
                 if let (Some(recorder), Some(grant)) = (&mut self.observation, &mut observation_grant) {
@@ -841,13 +855,23 @@ impl Engine {
                 // A live compiled entry that declined a guarded operation must
                 // use precise resident execution, not repeatedly rebind itself.
             }
-            if !resident_once && executed.is_none() && self.restore_observed(self.cpu.pc) {
+            if !resident_once
+                && executed.is_none()
+                && self.code.has_preparations()
+                && self.restore_observed(self.cpu.pc)
+            {
                 return Stop::Hot {
                     header: self.cpu.pc,
                     backedge: self.cpu.pc,
                 };
             }
-            let (rule, node) = match self.prepare() {
+            // Reuse a checked offset only for the exact same PC.
+            let offset = if self.cpu.pc == dispatch_pc {
+                offset.unwrap_or_else(|| self.relative_pc(dispatch_pc))
+            } else {
+                self.relative_pc(self.cpu.pc)
+            };
+            let (rule, node) = match self.prepare(offset) {
                 Ok(rule) => rule,
                 Err(stop) => return stop,
             };
@@ -867,8 +891,10 @@ impl Engine {
             }
             self.resident_once = None;
             let next = pc.wrapping_add(rule.length as u64);
-            if let Some(stop) = self.acknowledged_checkpoint(rule.instruction, next, node) {
-                return stop;
+            if self.acknowledged_enabled() && matches!(rule.instruction, Instruction::Syscall) {
+                if let Some(stop) = self.acknowledged_checkpoint(rule.instruction, next, node) {
+                    return stop;
+                }
             }
             if let Instruction::String {
                 op: crate::x86::StringOp::Move,
@@ -913,6 +939,7 @@ impl Engine {
             if linked && step.is_ok() {
                 self.after_scalar_linked(rule.instruction, next);
             }
+            let retires = !matches!(rule.instruction, Instruction::String { .. }) || self.cpu.pc != pc;
             match step {
                 Err(stop) => return stop,
                 Ok(Some(stop)) => {
@@ -928,13 +955,12 @@ impl Engine {
                 Ok(None) => {
                     // A REP instruction may be stopped at an iteration boundary.
                     // Its architectural retirement occurs only on its final iteration.
-                    if !matches!(rule.instruction, Instruction::String { .. }) || self.cpu.pc != pc
-                    {
+                    if retires {
                         self.work.retired += 1;
                     }
                 }
             }
-            if !matches!(rule.instruction, Instruction::String { .. }) || self.cpu.pc != pc {
+            if retires {
                 self.graph.retired(node, self.cpu.pc);
             }
             if self.compile_entries && matches!(rule.instruction, Instruction::Indirect(_, _)) {
@@ -956,6 +982,8 @@ impl Engine {
         }
         Stop::Budget
     }
+    #[cold]
+    #[inline(never)]
     fn prepare_region(&mut self, entry: u64, bridge: bool) -> bool {
         if self.code.ready(entry, &self.index, &self.memory) {
             return false;
@@ -1120,6 +1148,8 @@ impl Engine {
         }
     }
     #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
+    #[cold]
+    #[inline(never)]
     fn try_fusion(&mut self, pc: u64) -> bool {
         if !matches!(&self.fusion, crate::fusion::Upgrade::Armed(p) if p.root() == pc)
             || self.code.request() != 0

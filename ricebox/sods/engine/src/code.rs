@@ -76,6 +76,7 @@ pub struct Code {
     base: u64,
     addresses: RelImage<u32>,
     entries: Vec<Entry>,
+    live_entries: usize,
     pending: Option<Pending>,
     released: Vec<u32>,
     pub work: Work,
@@ -91,6 +92,7 @@ impl Code {
             base,
             addresses: RelImage::new(length),
             entries: Vec::new(),
+            live_entries: 0,
             pending: None,
             released: Vec::new(),
             work: Work::default(),
@@ -121,6 +123,7 @@ impl Code {
             {
                 self.released.push(v.function);
                 e.version = None;
+                self.live_entries -= 1;
                 return false;
             }
             v.memory_epoch = memory_epoch;
@@ -132,6 +135,7 @@ impl Code {
             if v.plan.dependencies.iter().any(|&h| index.get(h).is_none()) {
                 self.released.push(v.function);
                 e.version = None;
+                self.live_entries -= 1;
                 return false;
             }
             v.epoch = epoch;
@@ -142,6 +146,14 @@ impl Code {
         self.offset(pc)
             .and_then(|o| self.addresses.get(o))
             .is_some_and(|id| self.validate(id, index, memory))
+    }
+    #[inline]
+    pub(crate) fn has_entries(&self) -> bool {
+        self.live_entries != 0
+    }
+    #[inline]
+    pub(crate) fn has_preparations(&self) -> bool {
+        self.retained_preparations != 0
     }
     pub fn pending_entry(&self) -> Option<u64> {
         self.pending.as_ref().map(|p| p.plan.entry)
@@ -327,6 +339,8 @@ impl Code {
         };
         if let Some(old) = entry.version.take() {
             self.released.push(old.function);
+        } else {
+            self.live_entries += 1;
         }
         let w = index.work();
         entry.generation = generation;
@@ -673,16 +687,31 @@ mod tests {
             handoffs: 0,
         };
         let mut code = Code::new(0, 4096);
+        assert!(!code.has_entries());
         assert!(code.prepare(plan.clone()));
         let token = code.request();
         assert!(!code.bind(token + 1, 1, &index, &Memory::default()));
         assert_eq!(code.request(), token);
+        assert!(!code.has_entries());
         assert!(code.bind(token, 1, &index, &Memory::default()));
+        assert!(code.has_entries());
         assert!(!code.bind(token, 1, &index, &Memory::default()));
+
+        // Replacing the same active entry cannot double-count it.
+        assert!(code.prepare(plan.clone()));
+        assert!(code.bind(code.request(), 2, &index, &Memory::default()));
+        assert_eq!(code.live_entries, 1);
+        assert_eq!(code.released(), Some(1));
+
         assert!(code.prepare(plan));
         let token = code.request();
         index.invalidate(guard);
         assert!(!code.bind(token, 1, &index, &Memory::default()));
         assert_eq!(code.request(), 0);
+        assert!(!code.ready(0, &index, &Memory::default()));
+        assert!(!code.has_entries());
+        assert_eq!(code.released(), Some(2));
+        assert!(!code.ready(0, &index, &Memory::default()));
+        assert_eq!(code.live_entries, 0);
     }
 }

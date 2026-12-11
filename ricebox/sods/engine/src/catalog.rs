@@ -210,6 +210,10 @@ impl Owner {
             self.count += 1;
         }
     }
+    #[inline]
+    pub(crate) fn consumes(&self) -> bool {
+        self.consuming
+    }
     pub fn next(&mut self, offset: u32) -> bool {
         if !self.consuming {
             return false;
