@@ -236,11 +236,8 @@ impl Engine {
     /// later operand is known to be permitted. A single access is admitted by
     /// its beginRead/beginWrite operation; multi-access instructions preflight
     /// their complete read/write sets first. REP calls this per element.
-    fn preflight(&self, instruction: Instruction, next: u64) -> Result<(), Stop> {
+    fn preflight(&self, instruction: &Instruction, next: u64) -> Result<(), Stop> {
         use crate::memory::{READ, WRITE};
-        if !self.memory.is_external() {
-            return Ok(());
-        }
         let mut accesses = [(0u64, 0usize, 0u8); 4];
         let mut count = 0;
         let mut add = |address, length, access| {
@@ -272,7 +269,7 @@ impl Engine {
                 }
             };
         }
-        match instruction {
+        match *instruction {
             Instruction::Mov(w, a, b) => {
                 op!(b, w, READ);
                 op!(a, w, WRITE);
@@ -424,12 +421,15 @@ impl Engine {
         }
         Ok(())
     }
-    pub(crate) fn step(
+    // Normal RAM already faults at the architectural access. Only an external
+    // owner needs a complete permission preflight before its first effect.
+    #[cold]
+    #[inline(never)]
+    fn preflight_external_or_restore(
         &mut self,
-        instruction: Instruction,
+        instruction: &Instruction,
         next: u64,
-        io: &mut impl Io,
-    ) -> Result<Option<Stop>, Stop> {
+    ) -> Result<(), Stop> {
         if let Err(stop) = self.preflight(instruction, next) {
             if matches!(
                 instruction,
@@ -447,57 +447,157 @@ impl Engine {
             }
             return Err(stop);
         }
+        Ok(())
+    }
+
+    // Keep the scalar entry a separate body in the final Wasm too: executing
+    // one MOV must not compile every vector/stack/ALU path along with run().
+    #[inline(never)]
+    pub(crate) fn step(
+        &mut self,
+        instruction: &Instruction,
+        next: u64,
+        io: &mut impl Io,
+    ) -> Result<Option<Stop>, Stop> {
+        if self.memory.is_external() {
+            self.preflight_external_or_restore(instruction, next)?;
+        }
         let mut destination = next;
-        match instruction {
+        match *instruction {
             Instruction::Nop => {}
-            Instruction::BitTest(op, width, operand, bit_operand) => {
-                let bits = width.bits();
-                let bit_value = self.read(bit_operand, width, next)?;
-                let bit = (bit_value & (bits as u64 - 1)) as u32;
-                let memory_address = if let Operand::Memory(mut address) = operand {
-                    let offset = if matches!(bit_operand, Operand::Register(_)) {
-                        let signed = ((bit_value << (64 - bits)) as i64) >> (64 - bits);
-                        signed
-                            .div_euclid(bits as i64)
-                            .wrapping_mul((bits / 8) as i64)
-                    } else {
-                        0
-                    };
-                    let segment = if address.fs { self.cpu.fs_base } else { 0 };
-                    address.fs = false;
-                    let mut at = self.address(address, next).wrapping_add(offset as u64);
-                    if address.narrow {
-                        at = at as u32 as u64;
-                    }
-                    Some(at.wrapping_add(segment))
-                } else {
-                    None
-                };
-                let old = if let Some(at) = memory_address {
-                    self.memory
-                        .read(at, (bits / 8) as usize)
-                        .map_err(Stop::Fault)?
-                } else {
-                    self.read(operand, width, next)?
-                };
-                let mask = 1u64 << bit;
-                if op != BitOp::Test {
-                    let value = match op {
-                        BitOp::Set => old | mask,
-                        BitOp::Reset => old & !mask,
-                        BitOp::Complement => old ^ mask,
-                        BitOp::Test => unreachable!(),
-                    };
-                    if let Some(at) = memory_address {
-                        self.memory
-                            .write(at, (bits / 8) as usize, value, &mut self.index)
-                            .map_err(Stop::Fault)?;
-                    } else {
-                        self.write(operand, width, next, value)?;
-                    }
-                }
-                self.cpu.flags = (self.cpu.flags & !crate::cpu::CF) | u64::from(old & mask != 0);
+            Instruction::Mov(Width::Dword, Operand::Register(r), Operand::Immediate(v)) => {
+                self.cpu.registers[r.index as usize] = v as u32 as u64;
             }
+            Instruction::Mov(w, Operand::Register(r), Operand::Immediate(v)) => {
+                self.cpu.write(r, w, v);
+            }
+            Instruction::Mov(w, dst, src) => {
+                let v = self.read(src, w, next)?;
+                self.write(dst, w, next, v)?;
+            }
+            Instruction::Lea(Width::Qword, r, a) if a.rip && a.index.is_none() && !a.narrow => {
+                // LEA ignores the segment override, as does the general arm.
+                self.cpu.registers[r.index as usize] = next.wrapping_add(a.displacement as i64 as u64);
+            }
+            Instruction::Lea(w, r, mut a) => {
+                a.fs = false;
+                let v = self.address(a, next);
+                self.cpu.write(r, w, v);
+            }
+            Instruction::Jump(d) => destination = next.wrapping_add(d as u64),
+            Instruction::Branch(cc, d) => {
+                if self.cpu.condition(cc) {
+                    destination = next.wrapping_add(d as u64)
+                }
+            }
+            Instruction::Alu(op, w, dst, src) => self.step_alu(op, w, dst, src, next)?,
+            Instruction::Syscall => return self.step_syscall(next, io),
+            Instruction::VectorHalf(..)
+            | Instruction::VectorSelect(..)
+            | Instruction::VectorShift(..)
+            | Instruction::VectorShuffle(..)
+            | Instruction::SignedIntToDouble(..)
+            | Instruction::StoreMxcsr(..)
+            | Instruction::CompareDoubles(..)
+            | Instruction::MaxDouble(..)
+            | Instruction::TruncateDouble(..)
+            | Instruction::NormalScalarMath(..)
+            | Instruction::VectorLoad(..)
+            | Instruction::VectorStore(..)
+            | Instruction::VectorLow(..)
+            | Instruction::VectorScalar(..)
+            | Instruction::VectorBinary(..)
+            | Instruction::VectorMask(..) => self.step_vector(instruction, next)?,
+            Instruction::Call(..)
+            | Instruction::Indirect(..)
+            | Instruction::Return(..)
+            | Instruction::Push(..)
+            | Instruction::Pop(..)
+            | Instruction::PushFlags(..)
+            | Instruction::Leave(..) => destination = self.step_stack_ctrl(instruction, next)?,
+            Instruction::BitTest(..)
+            | Instruction::Direction(..)
+            | Instruction::String { .. }
+            | Instruction::Carry(..)
+            | Instruction::Exchange(..)
+            | Instruction::CompareExchange(..)
+            | Instruction::ExchangeAdd(..)
+            | Instruction::Extend(..)
+            | Instruction::Conditional(..)
+            | Instruction::Set(..)
+            | Instruction::Multiply(..)
+            | Instruction::WideMultiply(..)
+            | Instruction::Divide(..)
+            | Instruction::ExtendHigh(..)
+            | Instruction::BitScan(..)
+            | Instruction::DoubleShift(..)
+            | Instruction::Shift(..) => destination = self.step_scalar_rest(instruction, next)?,
+        }
+        self.cpu.pc = destination;
+        Ok(None)
+    }
+
+    #[inline(never)]
+    fn step_alu(&mut self, op: Alu, w: Width, dst: Operand, src: Operand, next: u64) -> Result<(), Stop> {
+        let a = self.read(dst, w, next)?;
+        let b = self.read(src, w, next)?;
+        let old = self.cpu.flags;
+        let value = self.cpu.arithmetic(op, w, a, b);
+        if !matches!(op, Alu::Compare | Alu::Test) {
+            if let Err(e) = self.write(dst, w, next, value) {
+                self.cpu.flags = old;
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn step_syscall(&mut self, next: u64, io: &mut impl Io) -> Result<Option<Stop>, Stop> {
+        self.hot.leave();
+        if self.external_calls {
+            return self.step_external_syscall(next);
+        }
+        match self
+            .process
+            .syscall(&mut self.cpu, &mut self.memory, &mut self.index, io)
+        {
+            crate::linux::ResultKind::Value(v) => self.cpu.registers[0] = v as u64,
+            crate::linux::ResultKind::Exit(code) => {
+                self.cpu.registers[1] = next;
+                self.cpu.registers[11] = self.cpu.flags;
+                self.cpu.pc = next;
+                return Ok(Some(Stop::Exit(code)));
+            }
+            crate::linux::ResultKind::Unsupported => return Err(Stop::Unsupported),
+            crate::linux::ResultKind::Capacity => return Err(Stop::Capacity),
+        }
+        self.cpu.registers[1] = next;
+        self.cpu.registers[11] = self.cpu.flags;
+        if io.take_checkpoint() {
+            self.cpu.pc = next;
+            return Ok(Some(Stop::Budget));
+        }
+        self.cpu.pc = next;
+        Ok(None)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn step_external_syscall(&mut self, next: u64) -> Result<Option<Stop>, Stop> {
+        let sequence = self.call_sequence.checked_add(1).ok_or(Stop::Capacity)?;
+        self.cpu.registers[1] = next;
+        self.cpu.registers[11] = self.cpu.flags;
+        self.cpu.pc = next;
+        self.call_sequence = sequence;
+        self.call_pending = true;
+        Ok(Some(Stop::Syscall))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn step_vector(&mut self, instruction: &Instruction, next: u64) -> Result<(), Stop> {
+        match *instruction {
             Instruction::VectorHalf(store, high, register, operand) => {
                 let half = if high { 8 } else { 0 };
                 if store {
@@ -791,6 +891,64 @@ impl Engine {
                 self.cpu.write(r, Width::Dword, mask);
             }
 
+            _ => unreachable!("instruction class selected by step"),
+        }
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn step_scalar_rest(&mut self, instruction: &Instruction, next: u64) -> Result<u64, Stop> {
+        let mut destination = next;
+        match *instruction {
+            Instruction::BitTest(op, width, operand, bit_operand) => {
+                let bits = width.bits();
+                let bit_value = self.read(bit_operand, width, next)?;
+                let bit = (bit_value & (bits as u64 - 1)) as u32;
+                let memory_address = if let Operand::Memory(mut address) = operand {
+                    let offset = if matches!(bit_operand, Operand::Register(_)) {
+                        let signed = ((bit_value << (64 - bits)) as i64) >> (64 - bits);
+                        signed
+                            .div_euclid(bits as i64)
+                            .wrapping_mul((bits / 8) as i64)
+                    } else {
+                        0
+                    };
+                    let segment = if address.fs { self.cpu.fs_base } else { 0 };
+                    address.fs = false;
+                    let mut at = self.address(address, next).wrapping_add(offset as u64);
+                    if address.narrow {
+                        at = at as u32 as u64;
+                    }
+                    Some(at.wrapping_add(segment))
+                } else {
+                    None
+                };
+                let old = if let Some(at) = memory_address {
+                    self.memory
+                        .read(at, (bits / 8) as usize)
+                        .map_err(Stop::Fault)?
+                } else {
+                    self.read(operand, width, next)?
+                };
+                let mask = 1u64 << bit;
+                if op != BitOp::Test {
+                    let value = match op {
+                        BitOp::Set => old | mask,
+                        BitOp::Reset => old & !mask,
+                        BitOp::Complement => old ^ mask,
+                        BitOp::Test => unreachable!(),
+                    };
+                    if let Some(at) = memory_address {
+                        self.memory
+                            .write(at, (bits / 8) as usize, value, &mut self.index)
+                            .map_err(Stop::Fault)?;
+                    } else {
+                        self.write(operand, width, next, value)?;
+                    }
+                }
+                self.cpu.flags = (self.cpu.flags & !crate::cpu::CF) | u64::from(old & mask != 0);
+            }
             Instruction::Direction(on) => {
                 self.cpu.flags = (self.cpu.flags & !(1 << 10)) | ((on as u64) << 10)
             }
@@ -820,10 +978,6 @@ impl Engine {
                 }
             }
             Instruction::Carry(on) => self.cpu.flags = (self.cpu.flags & !1) | u64::from(on),
-            Instruction::Mov(w, dst, src) => {
-                let v = self.read(src, w, next)?;
-                self.write(dst, w, next, v)?;
-            }
             Instruction::Exchange(w, a, b) => {
                 let av = self.read(a, w, next)?;
                 let bv = self.read(b, w, next)?;
@@ -1064,29 +1218,15 @@ impl Engine {
                     return Err(e);
                 }
             }
-            Instruction::Lea(w, r, mut a) => {
-                a.fs = false;
-                let v = self.address(a, next);
-                self.cpu.write(r, w, v);
-            }
-            Instruction::Alu(op, w, dst, src) => {
-                let a = self.read(dst, w, next)?;
-                let b = self.read(src, w, next)?;
-                let old = self.cpu.flags;
-                let value = self.cpu.arithmetic(op, w, a, b);
-                if !matches!(op, Alu::Compare | Alu::Test) {
-                    if let Err(e) = self.write(dst, w, next, value) {
-                        self.cpu.flags = old;
-                        return Err(e);
-                    }
-                }
-            }
-            Instruction::Jump(d) => destination = next.wrapping_add(d as u64),
-            Instruction::Branch(cc, d) => {
-                if self.cpu.condition(cc) {
-                    destination = next.wrapping_add(d as u64)
-                }
-            }
+            _ => unreachable!("instruction class selected by step"),
+        }
+        Ok(destination)
+    }
+
+    #[inline(never)]
+    fn step_stack_ctrl(&mut self, instruction: &Instruction, next: u64) -> Result<u64, Stop> {
+        let mut destination = next;
+        match *instruction {
             Instruction::Call(d) => {
                 self.push(next, Width::Qword)?;
                 destination = next.wrapping_add(d as u64);
@@ -1155,40 +1295,8 @@ impl Engine {
                     v,
                 );
             }
-            Instruction::Syscall => {
-                self.hot.leave();
-                if self.external_calls {
-                    let sequence = self.call_sequence.checked_add(1).ok_or(Stop::Capacity)?;
-                    self.cpu.registers[1] = next;
-                    self.cpu.registers[11] = self.cpu.flags;
-                    self.cpu.pc = next;
-                    self.call_sequence = sequence;
-                    self.call_pending = true;
-                    return Ok(Some(Stop::Syscall));
-                }
-                match self
-                    .process
-                    .syscall(&mut self.cpu, &mut self.memory, &mut self.index, io)
-                {
-                    crate::linux::ResultKind::Value(v) => self.cpu.registers[0] = v as u64,
-                    crate::linux::ResultKind::Exit(code) => {
-                        self.cpu.registers[1] = next;
-                        self.cpu.registers[11] = self.cpu.flags;
-                        self.cpu.pc = next;
-                        return Ok(Some(Stop::Exit(code)));
-                    }
-                    crate::linux::ResultKind::Unsupported => return Err(Stop::Unsupported),
-                    crate::linux::ResultKind::Capacity => return Err(Stop::Capacity),
-                }
-                self.cpu.registers[1] = next;
-                self.cpu.registers[11] = self.cpu.flags;
-                if io.take_checkpoint() {
-                    self.cpu.pc = destination;
-                    return Ok(Some(Stop::Budget));
-                }
-            }
+            _ => unreachable!("instruction class selected by step"),
         }
-        self.cpu.pc = destination;
-        Ok(None)
+        Ok(destination)
     }
 }

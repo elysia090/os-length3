@@ -907,7 +907,7 @@ impl Engine {
             }
             left -= 1;
             self.work.units += 1;
-            let step = self.step(rule.instruction, next, io);
+            let step = self.step(&rule.instruction, next, io);
             // Propagate origin only after an actually committed scalar
             // operation (including a syscall yielding at its I/O checkpoint).
             if linked && step.is_ok() {
