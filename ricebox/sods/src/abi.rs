@@ -1,59 +1,14 @@
 //! Synchronous Wasm boundary. The embedding transports bytes; it does not decode,
 //! execute instructions, implement syscalls or decide instruction retirement.
-use crate::runtime::{Engine, Io, Stop};
-use std::cell::{Cell, RefCell};
+use crate::runtime::{Engine, Stop};
+use std::cell::RefCell;
 #[cfg(feature = "fusion-observation")]
 mod fusion_observation;
 mod mapped;
 mod program;
 mod userspace;
-#[link(wasm_import_module = "io")]
-unsafe extern "C" {
-    #[link_name = "write"]
-    fn host_write(fd: u32, address: u32, length: u32) -> i32;
-}
-#[derive(Default)]
-struct Transport {
-    cooperative: bool,
-    checkpoint: bool,
-    snapshot: Option<extern "C" fn(u32, u32, u32) -> i32>,
-}
-impl Transport {
-    fn copied_write(&mut self, fd: u32, bytes: &[u8]) -> i64 {
-        // Distinct, explicitly installed sink: the raw io.write import must
-        // never receive a pointer into a guest frame.
-        let result = self.snapshot.unwrap()(fd, bytes.as_ptr() as u32, bytes.len() as u32);
-        self.checkpoint |= self.cooperative;
-        i64::from(result)
-    }
-}
-impl Io for Transport {
-    fn snapshot_sink(&self) -> Option<fn(&mut Self, u32, &[u8]) -> i64> {
-        self.snapshot.map(|_| Self::copied_write as fn(&mut Self, u32, &[u8]) -> i64)
-    }
-    fn clock(&mut self, kind: u32) -> Option<crate::runtime::TimeSample> {
-        CLOCK.with(|slot| {
-            let slot = slot.get()?;
-            // Only the embedding installs a function with this exact Wasm type.
-            let sample: extern "C" fn(u32) -> i64 = unsafe { std::mem::transmute(slot as usize) };
-            let milliseconds = sample(kind);
-            Some(crate::runtime::TimeSample {
-                seconds: milliseconds.div_euclid(1000),
-                nanoseconds: (milliseconds.rem_euclid(1000) * 1_000_000) as u32,
-            })
-        })
-    }
-    fn write(&mut self, fd: u32, bytes: &[u8]) -> i64 {
-        let result = unsafe { host_write(fd, bytes.as_ptr() as u32, bytes.len() as u32) as i64 };
-        // No callback or guest state is retained. A normal returned result is
-        // committed by the syscall before the scheduler sees this checkpoint.
-        self.checkpoint |= self.cooperative;
-        result
-    }
-    fn take_checkpoint(&mut self) -> bool {
-        std::mem::take(&mut self.checkpoint)
-    }
-}
+mod transport;
+use transport::Transport;
 #[derive(Default)]
 struct Context {
     input: Vec<u8>,
@@ -61,12 +16,6 @@ struct Context {
     engine: Option<Engine>,
     stop: Option<Stop>,
 }
-thread_local! {static CLOCK: Cell<Option<u32>> = const { Cell::new(None) };}
-#[unsafe(no_mangle)]
-pub extern "C" fn sods_clock(slot: u32) {
-    CLOCK.set(Some(slot));
-}
-
 thread_local! {static CONTEXT:RefCell<Context>=RefCell::new(Context::default());}
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_input(length: u32) -> u32 {
@@ -136,14 +85,7 @@ fn run(
     }
     CONTEXT.with_borrow_mut(|c| {
         let Some(e) = &mut c.engine else { return 7 };
-        let stop = e.run(
-            budget,
-            &mut Transport {
-                cooperative,
-                checkpoint: false,
-                snapshot,
-            },
-        );
+        let stop = e.run(budget, &mut Transport::new(cooperative, snapshot));
         let code = match stop {
             Stop::Budget => 0,
             Stop::Syscall => 10,

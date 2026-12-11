@@ -14,7 +14,7 @@ GNU make and GNU binutils. The locked build then needs no network:
 make -C ricebox/sods compiler package     # one resident compiler for source and npm
 make -C ricebox/sods package-check         # ordinary installed consumer
 make -C ricebox/sods package-acknowledged  # optional local acknowledged output
-make -C ricebox/sods/engine check          # Rust and engine acceptance tests
+make -C ricebox/sods check-runtime         # Rust and engine acceptance tests
 ```
 
 The default archive contains the regular compiler and its public JS. The optional
@@ -23,10 +23,10 @@ separate feature compiler. To inspect the source package with `npm pack`, run
 `make -C ricebox/sods compiler` first; the compiler is generated, not checked in.
 
 `BUILD=/absolute/output/path` selects an independent build directory. Source and
-output paths may contain spaces. `check` runs Rust tests and actual Wasm execution
+output paths may contain spaces. `check-runtime` runs Rust tests and actual Wasm execution
 against independently assembled GNU/Linux programs and expected state prefixes.
-In `engine/`, the single `tests/wasm.test.mjs` gate loads the ELF, engine, integer, vector, Linux
-and region suites. `tests/support.mjs` only assembles native witnesses and carries
+The `test/runtime/wasm.test.mjs` gate loads the ELF, engine, integer, vector, Linux
+and region suites. `test/runtime/support.mjs` only assembles native witnesses and carries
 bytes; it contains no guest implementation. Rust tests separately exercise memory
 maps, preparation ownership and allocation bounds.
 
@@ -35,7 +35,7 @@ For a declared-profile static ELF, run the same built resident module from Node:
 ```js
 import { readFile } from "node:fs/promises";
 import { open, instantiate } from "./src/engine.mjs";
-const module = await open(await readFile("build/wasm32-unknown-unknown/release/sods.wasm"));
+const module = await open(await readFile("compiler.wasm"));
 const guest = instantiate(module, (fd, bytes) => {
   (fd === 1 ? process.stdout : process.stderr).write(bytes);
   return bytes.length;
@@ -95,7 +95,7 @@ A failure to compile is not evidence that an instruction executed.
    are independent. The loop stops at the first zero, budget boundary or
    fault; a watched write returns to the exact store instruction. Page leases
    last only for the current synchronous call on ordinary, privately owned RAM.
-   See `tests/forward-copy.test.mjs` for the precise six instructions and exits.
+   See `test/runtime/forward-copy.test.mjs` for the precise six instructions and exits.
 6. `code.rs` owns request identities, entry slots and immutable executable
    versions. Publication rechecks all source authorizations. Dispatch validates
    a version after dependency changes; CFG view changes do not invalidate it.
@@ -158,7 +158,7 @@ SODS_BASH_ELF=/path/to/bash SODS_BUSYBOX_ELF=/path/to/busybox \
 SODS_INPUT_GRANTS=/path/to/grants.json make -C /path/to/sods stock-check
 ```
 
-The hashes are pinned in `tests/stock.test.mjs`. Each actual native binary and the
+The hashes are pinned in `test/runtime/stock.test.mjs`. Each actual native binary and the
 Wasm engine receive the same empty environment and new nonce command. The command
 writes stdout, temporarily redirects to stderr, restores stdout, then exits 37.
 The second run reloads a new owner in the same resident module. This target is

@@ -8,7 +8,9 @@ use std::{
 };
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod byte_stream;
+mod page_table;
 mod repeated;
+use page_table::PageTable;
 pub const PAGE: usize = 4096;
 pub const READ: u8 = 1;
 pub const WRITE: u8 = 2;
@@ -61,53 +63,6 @@ struct Mapping {
     offset: usize,
     allocation: usize,
     ranges: Vec<Rc<LogicalRange>>,
-}
-// The first eight resident page mappings stay on the small side when a later
-// stack maps dozens of pages. Each page has one authoritative mapping shared
-// with the Weak AddressView; nothing here caches stale mapping IDs or pointers.
-const SMALL_PAGES:usize=8;
-#[derive(Default)]
-struct PageTable {
-    len:usize, keys:[u64;SMALL_PAGES], vals:[Option<Mapping>;SMALL_PAGES],
-    tree:BTreeMap<u64,Mapping>,
-}
-#[inline(never)]
-fn small_page_position(keys:&[u64],page:u64)->Option<usize>{keys.iter().position(|&k|k==page)}
-impl PageTable {
-    fn position(&self,page:u64)->Option<usize>{small_page_position(&self.keys[..self.len],page)}
-    fn get(&self,key:&u64)->Option<&Mapping>{
-        if let Some(i)=self.position(*key) {self.vals[i].as_ref()}else{self.tree_get(key)}
-    }
-    #[inline(never)]
-    fn tree_get(&self,key:&u64)->Option<&Mapping>{self.tree.get(key)}
-    fn get_mut(&mut self,key:&u64)->Option<&mut Mapping>{
-        if let Some(i)=self.position(*key){self.vals[i].as_mut()}else{self.tree.get_mut(key)}
-    }
-    fn contains_key(&self,key:&u64)->bool{self.get(key).is_some()}
-    fn insert(&mut self,key:u64,v:Mapping){
-        if let Some(i)=self.position(key){self.vals[i]=Some(v);return;}
-        if self.len==SMALL_PAGES || self.tree.contains_key(&key){self.tree.insert(key,v);return;}
-        let i=self.keys[..self.len].partition_point(|&k|k<key);
-        self.keys.copy_within(i..self.len,i+1);self.vals[i..=self.len].rotate_right(1);
-        self.keys[i]=key;self.vals[i]=Some(v);self.len+=1;
-    }
-    fn remove(&mut self,key:&u64)->Option<Mapping>{
-        if let Some(i)=self.position(*key){let v=self.vals[i].take();self.keys.copy_within(i+1..self.len,i);
-            self.vals[i..self.len].rotate_left(1);self.len-=1;v
-        }else{self.tree.remove(key)}
-    }
-    fn overlaps(&self,lo:u64,hi:u64)->bool{
-        self.keys[..self.len].iter().any(|&k|lo<=k && k<hi)||self.tree.range(lo..hi).next().is_some()
-    }
-    fn for_each_ordered(&mut self,lo:u64,hi:u64,mut touch:impl FnMut(&mut Mapping)){
-        let mut larger=self.tree.range_mut(lo..=hi).peekable();
-        for (&key,val) in self.keys[..self.len].iter().zip(&mut self.vals[..self.len]){
-            if key<lo || key>hi{continue;}
-            while larger.peek().is_some_and(|e|*e.0<key) {touch(larger.next().unwrap().1);}
-            touch(val.as_mut().expect("occupied inline mapping"));
-        }
-        for (_,mapping) in larger{touch(mapping);}
-    }
 }
 #[derive(Clone, Copy)]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]

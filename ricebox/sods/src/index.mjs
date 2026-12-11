@@ -108,7 +108,7 @@ function feedSource(ingress,{source,namespace,bias,explicit}){
 
 /** Compile the resident engine once. Translation admits and owns the source. */
 export function open(compilerBytes) { return openPath(compilerBytes, false); }
-// This entry uses a fixed resident module; open() keeps its normal image format.
+// Keep the compact source frame separate from the reusable resident module.
 export function openFixed(compilerBytes) { return openPath(compilerBytes, true); }
 async function openPath(compilerBytes, fixed) {
   const module = compilerBytes instanceof WebAssembly.Module ? compilerBytes : await compileResident(compilerBytes);
