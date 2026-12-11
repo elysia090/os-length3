@@ -1,7 +1,8 @@
 /** Owned ELF images and fresh processes, backed by one resident Rust CPU. */
-import {instantiate} from './engine.mjs';
+import {attach,instantiate,residentExports} from './engine.mjs';
 import {recordWork,recordCompilation} from './work.mjs';
 import {programImage,imageState} from './image.mjs';
+import {learningCache,preparationProfile} from './learning.mjs';
 import {captureInputs,namespaceInput} from './input.mjs';
 
 // Invoke intrinsic accessors, not caller-defined buffer/subarray hooks. The
@@ -27,20 +28,10 @@ function transfer(exports, bytes) {
   new Uint8Array(exports.memory.buffer, pointer, bytes.length).set(bytes);
 }
 
-/** Compile the resident engine once. Translation admits and owns the source. */
-export function open(compilerBytes) { return openPath(compilerBytes, false); }
-// Experimental only, not a default/profile switch for the existing entry.
-export function openFixed(compilerBytes) { return openPath(compilerBytes, true); }
-async function openPath(compilerBytes, fixed) {
-  const module = compilerBytes instanceof WebAssembly.Module ? compilerBytes : await WebAssembly.compile(ownedBytes(compilerBytes).slice());
-  const templates = WebAssembly.Module.customSections(module, 'sods.engine');
-  if (templates.length !== 1) throw new TypeError('compiler needs exactly one sods.engine section');
-  const bytes = new Uint8Array(templates[0]);
-  const compiler = new WebAssembly.Instance(module, {io: {write() {
-    throw new Error('translation cannot perform guest output');
-  }}}).exports;
-  transfer(compiler, bytes);
-  if (compiler.sods_compiler() !== 1) throw new TypeError('incompatible Sods compiler');
+function compileResident(input) {
+  return input instanceof WebAssembly.Module ? input : WebAssembly.compile(ownedBytes(input).slice());
+}
+function directoryFactory(module){
   // A reader disappears with its owner. The only Image-wide mutable Rust
   // instance is an import-free metadata map, not a spare guest CPU or RAM.
   let directoryModule;
@@ -52,27 +43,52 @@ async function openPath(compilerBytes, fixed) {
     }
     return new WebAssembly.Instance(directoryModule).exports;
   }
+  return makeDirectory;
+}
+function sourceOptions(elf, options){
+  if (options.profile === 'userspace' && options.files !== undefined)
+    throw new TypeError('the external process owner supplies its namespace');
+  if (options.loadBias !== undefined && (typeof options.loadBias !== 'bigint' || options.loadBias < 0n || options.loadBias > 0xffffffffffffffffn || (options.loadBias & 4095n) !== 0n))
+    throw new RangeError('load bias must be page-aligned u64');
+  const source=ownedBytes(elf),namespace=namespaceInput(options.files);
+  return {source,namespace,bias:options.loadBias??0n,explicit:options.loadBias===undefined?0:1};
+}
+function feedSource(ingress,{source,namespace,bias,explicit}){
+  if (ingress.sods_source_begin(BigInt(source.length),bias,explicit)!==1)
+    throw new RangeError('unsupported program input');
+  for (;;) {
+    const length=ingress.sods_source_length()>>>0;
+    if (!length) break;
+    const offset=Number(BigInt.asUintN(64,ingress.sods_source_offset()));
+    const pointer=ingress.sods_source_pointer()>>>0;
+    if (!pointer || !Number.isSafeInteger(offset) || offset>source.length-length)
+      throw new RangeError('invalid source request');
+    new Uint8Array(ingress.memory.buffer,pointer,length)
+      .set(new Uint8Array(source.buffer,source.byteOffset+offset,length));
+    if (ingress.sods_source_commit()===0) throw new RangeError('unsupported program input');
+  }
+  transfer(ingress,namespace);
+}
+
+/** Compile the resident engine once. Translation admits and owns the source. */
+export function open(compilerBytes) { return openPath(compilerBytes, false); }
+// Experimental only, not a default/profile switch for the existing entry.
+export function openFixed(compilerBytes) { return openPath(compilerBytes, true); }
+async function openPath(compilerBytes, fixed) {
+  const module = compilerBytes instanceof WebAssembly.Module ? compilerBytes : await compileResident(compilerBytes);
+  const templates = WebAssembly.Module.customSections(module, 'sods.engine');
+  if (templates.length !== 1) throw new TypeError('compiler needs exactly one sods.engine section');
+  const bytes = new Uint8Array(templates[0]);
+  const compiler = new WebAssembly.Instance(module, {io: {write() {
+    throw new Error('translation cannot perform guest output');
+  }}}).exports;
+  transfer(compiler, bytes);
+  if (compiler.sods_compiler() !== 1) throw new TypeError('incompatible Sods compiler');
+  const makeDirectory = directoryFactory(module);
   return function translate(elf, options = {}) {
-    if (options.profile === 'userspace' && options.files !== undefined)
-      throw new TypeError('the external process owner supplies its namespace');
-    if (options.loadBias !== undefined && (typeof options.loadBias !== 'bigint' || options.loadBias < 0n || options.loadBias > 0xffffffffffffffffn || (options.loadBias & 4095n) !== 0n))
-      throw new RangeError('load bias must be page-aligned u64');
-    const source=ownedBytes(elf),namespace=namespaceInput(options.files);
-    const bias=options.loadBias??0n,explicit=options.loadBias===undefined?0:1;
-    if (compiler.sods_source_begin(BigInt(source.length),bias,explicit)!==1)
-      throw new RangeError('unsupported program input');
-    for (;;) {
-      const length=compiler.sods_source_length()>>>0;
-      if (!length) break;
-      const offset=Number(BigInt.asUintN(64,compiler.sods_source_offset()));
-      const pointer=compiler.sods_source_pointer()>>>0;
-      if (!pointer || !Number.isSafeInteger(offset) || offset>source.length-length)
-        throw new RangeError('invalid source request');
-      new Uint8Array(compiler.memory.buffer,pointer,length)
-        .set(new Uint8Array(source.buffer,source.byteOffset+offset,length));
-      if (compiler.sods_source_commit()===0) throw new RangeError('unsupported program input');
-    }
-    transfer(compiler,namespace);
+    const parsed = sourceOptions(elf, options);
+    const {bias,explicit}=parsed;
+    feedSource(compiler,parsed);
     const prepare = fixed ? compiler.sods_prepare_input : compiler.sods_translate;
     if (prepare(bias, explicit)!==1) throw new RangeError('unsupported program input');
     const output = () => new Uint8Array(compiler.memory.buffer, compiler.sods_output_pointer() >>> 0,
@@ -109,15 +125,41 @@ async function openPath(compilerBytes, fixed) {
   };
 }
 
+/** Isolated trial for clients that launch an ELF now, not a reusable Image.
+ * There is no private Instance until this invocation and none is handed off. */
+export async function openDirect(compilerBytes) {
+  const module = await compileResident(compilerBytes);
+  const makeDirectory = directoryFactory(module);
+  return async function runElf(elf, write, options = {}) {
+    const {realtimeMilliseconds,inputs}=runOptions(write,options);
+    const parsed=sourceOptions(elf,options);
+    const e=residentExports(module,write);
+    feedSource(e,parsed);
+    if(e.sods_prepare_direct(parsed.bias,parsed.explicit)!==1)
+      throw new RangeError('unsupported program input');
+    // Capture source synchronously; keep the same launch yield before
+    // consuming argv/env values and creating a fresh loop reader.
+    await undefined;
+    const profile=preparationProfile(e.sods_program_contract?.());
+    const learning=profile===undefined?undefined:learningCache(makeDirectory,profile);
+    const state={learning};
+    const process=attach(e,{realtimeMilliseconds},learning);
+    return runProcess(process,state,inputs);
+  };
+}
+
+function runOptions(write, options){
+  const {realtimeMilliseconds}=options;
+  if(realtimeMilliseconds!==undefined && typeof realtimeMilliseconds!=='function')
+    throw new TypeError('realtimeMilliseconds must be a synchronous clock');
+  if(typeof write!=='function') throw new TypeError('an output transport is required');
+  return {realtimeMilliseconds,inputs:captureInputs(options)};
+}
+
 /** A raw independent Wasm root, compiled root, or owned Image has one CPU path. */
 export async function run(input, write, options = {}) {
-  const {realtimeMilliseconds} = options;
-  if (realtimeMilliseconds !== undefined && typeof realtimeMilliseconds !== 'function')
-    throw new TypeError('realtimeMilliseconds must be a synchronous clock');
-  if (typeof write !== 'function') throw new TypeError('an output transport is required');
-  // Launch takes ownership before awaiting compilation: copy a supplied seed
-  // or sample one, but keep the selected argv/env vectors live until entry.
-  const inputs = captureInputs(options);
+  // Seed bytes are owned before yielding; argv/env values are read on entry.
+  const {realtimeMilliseconds,inputs}=runOptions(write,options);
   const state = imageState(input);
   let module;
   if (state?.fixed) { module=state.fixed.module; await undefined; }
@@ -129,10 +171,14 @@ export async function run(input, write, options = {}) {
     await undefined;
   } else module = await WebAssembly.compile(ownedBytes(input));
   const process = instantiate(module, write, {realtimeMilliseconds}, state?.learning, state && (()=>recordCompilation(state.work)),state?.fixed?.boot);
+  return runProcess(process,state,inputs,options);
+}
+
+async function runProcess(process,state,inputs,ordinaryOptions) {
   process.start(inputs);
   if (state) process.linkedEntries();
-  const record = state ? recordWork(state.work,process,true) : () => {};
-  if (options.files !== undefined) throw new TypeError('use the declared input namespace interface');
+  const record = state?.work ? recordWork(state.work,process,true) : () => {};
+  if (ordinaryOptions?.files !== undefined) throw new TypeError('use the declared input namespace interface');
   // A task turn, not a resolved Promise, admits owner messages. The channel
   // is local to this run and is closed on every ordinary completion or error.
   let channel, resume, prepared = 0, remaining = 8192;

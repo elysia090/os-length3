@@ -220,15 +220,33 @@ pub extern "C" fn sods_source_work(index: u32) -> u64 {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_translate(bias: u64, explicit: u32) -> u32 {
-    translate_input(bias, explicit, true)
+    translate_input(bias, explicit, Prepare::Raw)
 }
 /// Experimental ordinary SDK entry: retain the exact compact source frame
 /// rather than embedding it in another resident-code binary.
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_prepare_input(bias: u64, explicit: u32) -> u32 {
-    translate_input(bias, explicit, false)
+    translate_input(bias, explicit, Prepare::Frame)
 }
-fn translate_input(bias: u64, explicit: u32, wrap: bool) -> u32 {
+/// Run-only entrance: admit into the fresh process directly and never
+/// serialize a transferable Program frame.
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_prepare_direct(bias: u64, explicit: u32) -> u32 {
+    if active()
+        || super::acknowledged_locked()
+        || !CONTEXT.with_borrow(|c| c.owner == 0 && c.engine.is_none())
+    {
+        return 0;
+    }
+    translate_input(bias, explicit, Prepare::Direct)
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Prepare {
+    Raw,
+    Frame,
+    Direct,
+}
+fn translate_input(bias: u64, explicit: u32, mode: Prepare) -> u32 {
     ADMISSION.with_borrow_mut(|slot| *slot = None);
     SOURCE_WORK.with_borrow_mut(|slot| *slot = None);
     OUTPUT.with_borrow_mut(Vec::clear);
@@ -250,7 +268,11 @@ fn translate_input(bias: u64, explicit: u32, wrap: bool) -> u32 {
     // Header and layout were already checked by the range reader. Admission
     // consumes that same layout; fresh processes use the identical parser over
     // the compact immutable source, never the discarded original container.
-    let bytes = Program::frame(&prepared.source, &namespace);
+    let bytes = if mode == Prepare::Direct {
+        Vec::new()
+    } else {
+        Program::frame(&prepared.source, &namespace)
+    };
     let Ok(image) = Image::from_layout(prepared.source, prepared.layout) else {
         return 0;
     };
@@ -259,6 +281,15 @@ fn translate_input(bias: u64, explicit: u32, wrap: bool) -> u32 {
     };
     if admitted.namespace(files).is_err() {
         return 0;
+    }
+    if mode == Prepare::Direct {
+        admitted.static_process();
+        ADDRESSES.with_borrow_mut(|view| *view = admitted.memory.address_view());
+        CONTEXT.with_borrow_mut(|c| {
+            c.owner = 1;
+            c.engine = Some(admitted);
+        });
+        return 1;
     }
     let load = admitted.load_work;
     let generated = admitted.code_work();
@@ -282,7 +313,7 @@ fn translate_input(bias: u64, explicit: u32, wrap: bool) -> u32 {
     // Source staging and admission RAM do not outlive their work; only integer
     // observations and the compact frame enter root-image construction.
     drop(admitted);
-    let output = if wrap {
+    let output = if mode == Prepare::Raw {
         let Some(result) = BUILDER.with_borrow(|builder| builder.as_ref().and_then(|b| b.image(&bytes, bias).ok())) else {
             return 0;
         };
