@@ -1,8 +1,9 @@
-//! Compiles an immutable observed region to Wasm. All control edges use a dense
-//! br_table dispatch except for a closed, pure register loop. Cold entries,
+//! Compiles an immutable observed region to Wasm. Closed register loops and
+//! admitted acyclic loop bodies can bypass the dense dispatch. Cold entries,
 //! effects and failed read guards still leave before the next instruction.
 //! Both paths return the exact completed prefix for every finite budget.
 pub(crate) mod byte_copy;
+mod direct_dag;
 mod register_block;
 
 use crate::{
@@ -396,6 +397,67 @@ impl Bytes {
         }
     }
 }
+fn pure_or_guarded(i: Instruction) -> bool {
+    supported(i) && !matches!(i, Instruction::Push(..) | Instruction::Pop(..))
+}
+fn guarded_operand(
+    b: &mut Bytes,
+    a: crate::x86::Address,
+    w: Width,
+    next: u64,
+    entry: u64,
+    fail: impl FnOnce(&mut Bytes),
+) {
+    b.local(MEMORY);
+    b.address(a, next, entry);
+    b.i32((w.bits() / 8) as i32);
+    b.local(SCRATCH);
+    b.op(0x10);
+    b.u(0);
+    b.op(0x45);
+    b.op(0x04);
+    b.byte(0x40);
+    fail(b);
+    b.op(0x0b);
+    b.local(SCRATCH);
+    b.op(0x29);
+    b.u(3);
+    b.u(0);
+    b.set(LOADED);
+}
+fn emit_pure(b: &mut Bytes, o: &crate::region::Operation, entry: u64) {
+    match o.rule.instruction {
+        Instruction::Nop | Instruction::Branch(_, _) | Instruction::Jump(_) => {}
+        Instruction::Carry(on) => {
+            b.local(FLAGS);
+            b.i64(!CF);
+            b.op(0x83);
+            if on {
+                b.i64(CF);
+                b.op(0x84);
+            }
+            b.set(FLAGS);
+        }
+        Instruction::Mov(w, Operand::Register(r), source) => {
+            b.value(source, w);
+            b.write(r, w);
+        }
+        Instruction::Lea(w, r, mut a) => {
+            a.fs = false;
+            b.address(a, o.pc.wrapping_add(o.rule.length as u64), entry);
+            b.write(r, w);
+        }
+        Instruction::Alu(op, w, dst, src) => {
+            let live = if matches!(op, Alu::Inc | Alu::Dec) {
+                ARITHMETIC & !CF
+            } else {
+                ARITHMETIC
+            };
+            arithmetic(b, op, w, dst, src, live);
+        }
+        _ => unreachable!(),
+    }
+}
 impl Plan {
     pub(crate) fn byte_copy(&self) -> Option<byte_copy::ByteCopy> {
         byte_copy::ByteCopy::from_operations(&self.operations)
@@ -427,6 +489,11 @@ impl Plan {
             )
         });
         let block = register_block::RegisterLoop::from_plan(self);
+        let dag = if block.is_none() {
+            direct_dag::Dag::recognize(self)
+        } else {
+            None
+        };
         let mut b = Bytes::default();
         b.u(if block.is_some() { 6 } else { 5 });
         b.u(17);
@@ -443,6 +510,8 @@ impl Plan {
             // The bounded register loop needs two locals for the short grant.
             b.u(2);
             b.byte(0x7f);
+        }
+        if block.is_some() || dag.is_some() {
             // A zero grant has no effect: return before reading even a valid frame.
             b.local(1);
             b.op(0x45);
@@ -484,6 +553,11 @@ impl Plan {
         if let Some(block) = block {
             block.emit(&mut b);
         } else {
+            if let Some(dag) = &dag {
+                b.op(0x02);
+                b.byte(0x40);
+                dag.fast(&mut b, self);
+            }
             b.op(0x02);
             b.byte(0x40); // materialization exit
             b.op(0x03);
@@ -510,32 +584,25 @@ impl Plan {
                 let depth = (n - i) as u32;
                 let instruction = o.rule.instruction;
                 if let Some((a, w)) = memory_operand(instruction) {
-                    b.local(MEMORY);
-                    b.address(a, o.pc.wrapping_add(o.rule.length as u64), self.entry);
-                    b.i32((w.bits() / 8) as i32);
-                    b.local(SCRATCH);
-                    b.op(0x10);
-                    b.u(0);
-                    b.op(0x45);
-                    b.op(0x04);
-                    b.byte(0x40);
-                    b.go(
-                        Target::Outside(Exit {
-                            pc: o.pc,
-                            kind: ExitKind::ReadGuard,
-                        }),
-                        self,
-                        depth + 1,
+                    guarded_operand(
+                        &mut b,
+                        a,
+                        w,
+                        o.pc.wrapping_add(o.rule.length as u64),
+                        self.entry,
+                        |b| {
+                            b.go(
+                                Target::Outside(Exit {
+                                    pc: o.pc,
+                                    kind: ExitKind::ReadGuard,
+                                }),
+                                self,
+                                depth + 1,
+                            );
+                        },
                     );
-                    b.op(0x0b);
-                    b.local(SCRATCH);
-                    b.op(0x29);
-                    b.u(3);
-                    b.u(0);
-                    b.set(LOADED);
                 }
                 match instruction {
-                    Instruction::Nop | Instruction::Branch(_, _) | Instruction::Jump(_) => {}
                     Instruction::Return(extra) => {
                         // The exact stack word is read before RSP or the dynamic
                         // PC is committed. A refusal materializes the unchanged
@@ -567,25 +634,6 @@ impl Plan {
                         b.i64(8 + u64::from(extra));
                         b.op(0x7c);
                         b.set(REGS + 4);
-                    }
-                    Instruction::Carry(on) => {
-                        b.local(FLAGS);
-                        b.i64(!CF);
-                        b.op(0x83);
-                        if on {
-                            b.i64(CF);
-                            b.op(0x84);
-                        }
-                        b.set(FLAGS);
-                    }
-                    Instruction::Mov(w, Operand::Register(r), source) => {
-                        b.value(source, w);
-                        b.write(r, w);
-                    }
-                    Instruction::Lea(w, r, mut a) => {
-                        a.fs = false;
-                        b.address(a, o.pc.wrapping_add(o.rule.length as u64), self.entry);
-                        b.write(r, w);
                     }
                     Instruction::Push(Width::Qword, Operand::Memory(a))
                     | Instruction::Pop(Width::Qword, Operand::Memory(a)) => {
@@ -628,15 +676,7 @@ impl Plan {
                         b.local(B);
                         b.set(REGS + 4);
                     }
-                    Instruction::Alu(op, w, dst, src) => {
-                        let live = if matches!(op, Alu::Inc | Alu::Dec) {
-                            ARITHMETIC & !CF
-                        } else {
-                            ARITHMETIC
-                        };
-                        arithmetic(&mut b, op, w, dst, src, live);
-                    }
-                    _ => unreachable!(),
+                    _ => emit_pure(&mut b, o, self.entry),
                 }
                 b.location(o.pc, self.entry);
                 b.set(LAST);
@@ -678,6 +718,9 @@ impl Plan {
             b.op(0x00); // invalid dispatch is never a guest side exit
             b.op(0x0b);
             b.op(0x0b);
+            if dag.is_some() {
+                b.op(0x0b);
+            }
         }
         for i in 0..16 {
             b.store(i * 8, REGS + i);
