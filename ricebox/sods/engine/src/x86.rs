@@ -287,6 +287,14 @@ pub(crate) fn decode_plain(
 ) -> Result<Instruction, DecodeError> {
     decode_body(f, opcode, Prefixes::default())
 }
+// The short primary decoder uses one real immediate reader, rather than
+// compiling a width-specific expansion at every hot opcode site. Fetch still
+// observes each byte in program order and reports the original fault.
+#[inline(never)]
+fn primary_immediate(f: &mut impl InstructionBytes, count: usize) -> Result<u64, DecodeError> {
+    f.immediate(count)
+}
+
 #[inline(never)]
 fn decode_body(
     f: &mut impl InstructionBytes,
@@ -313,14 +321,14 @@ fn decode_body(
         0xb0..=0xbf => {
             let byte = opcode < 0xb8;
             let w = if byte { Width::Byte } else { width };
-            let v = f.immediate((w.bits() / 8) as usize)?;
+            let v = primary_immediate(f, (w.bits() / 8) as usize)?;
             Instruction::Mov(
                 w,
                 reg((opcode & 7) + ((rex & 1) << 3), byte),
                 Operand::Immediate(v),
             )
         }
-        0xe9 => Instruction::Jump(f.immediate(4)? as u32 as i32 as i64),
+        0xe9 => Instruction::Jump(primary_immediate(f, 4)? as u32 as i32 as i64),
         0xeb => Instruction::Jump(f.byte()? as i8 as i64),
         0x70..=0x7f => Instruction::Branch(opcode & 15, f.byte()? as i8 as i64),
         0x0f => {
@@ -345,7 +353,7 @@ fn decode_body(
                     base: None,
                     index: None,
                     scale: 0,
-                    displacement: f.immediate(4)? as u32 as i32,
+                    displacement: primary_immediate(f, 4)? as u32 as i32,
                     rip: true,
                     fs,
                     narrow,
