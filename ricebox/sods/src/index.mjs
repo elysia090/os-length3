@@ -28,7 +28,10 @@ function transfer(exports, bytes) {
 }
 
 /** Compile the resident engine once. Translation admits and owns the source. */
-export async function open(compilerBytes) {
+export function open(compilerBytes) { return openPath(compilerBytes, false); }
+// Experimental only, not a default/profile switch for the existing entry.
+export function openFixed(compilerBytes) { return openPath(compilerBytes, true); }
+async function openPath(compilerBytes, fixed) {
   const module = compilerBytes instanceof WebAssembly.Module ? compilerBytes : await WebAssembly.compile(ownedBytes(compilerBytes).slice());
   const templates = WebAssembly.Module.customSections(module, 'sods.engine');
   if (templates.length !== 1) throw new TypeError('compiler needs exactly one sods.engine section');
@@ -70,9 +73,11 @@ export async function open(compilerBytes) {
       if (compiler.sods_source_commit()===0) throw new RangeError('unsupported program input');
     }
     transfer(compiler,namespace);
-    if (compiler.sods_translate(options.loadBias ?? 0n, options.loadBias === undefined ? 0 : 1) !== 1) throw new RangeError('unsupported program input');
-    const wire = new Uint8Array(compiler.memory.buffer, compiler.sods_output_pointer() >>> 0,
+    const prepare = fixed ? compiler.sods_prepare_input : compiler.sods_translate;
+    if (prepare(bias, explicit)!==1) throw new RangeError('unsupported program input');
+    const output = () => new Uint8Array(compiler.memory.buffer, compiler.sods_output_pointer() >>> 0,
       compiler.sods_output_length() >>> 0).slice();
+    const wire = output();
     const names=['inputBytes','elfBytes','ownedElfCopiedBytes','filePayloadCopiedBytes','declaredBssBytes','composedPageZeroedBytes','frameAllocatedZeroedBytes','frameClearedBytes','frameCopiedBytes','initialStarts','initialFetchedBytes','initialDecoded','initialEmitted','initialGeneratedUnits','rootBytes'];
     const admission=Object.freeze(Object.fromEntries(names.map((name,index)=>{
       const value=BigInt.asUintN(64,compiler.sods_admission_work(index));
@@ -88,7 +93,19 @@ export async function open(compilerBytes) {
     // Borrow it from the owned root; do not retain or re-read the caller's ELF.
     const origin={contract:compiler.sods_program_contract?.(),explicit,bias,
       input:wire.subarray(wire.length-admission.inputBytes)};
-    return programImage(wire,admission,sourceWork,makeDirectory,origin);
+    if (!fixed) return programImage(wire,admission,sourceWork,makeDirectory,origin);
+    return programImage(undefined,admission,sourceWork,makeDirectory,origin,{
+      module,
+      boot(owner){
+        transfer(owner,wire);
+        if(owner.sods_program_load(bias,explicit)!==1)throw new RangeError('unsupported program input');
+      },
+      wrap(){
+        transfer(compiler,wire);
+        if(compiler.sods_wrap_input(bias,explicit)!==1)throw new RangeError('unsupported program input');
+        return output();
+      }
+    });
   };
 }
 
@@ -103,14 +120,15 @@ export async function run(input, write, options = {}) {
   const inputs = captureInputs(options);
   const state = imageState(input);
   let module;
-  if (state) module = await input.module();
+  if (state?.fixed) { module=state.fixed.module; await undefined; }
+  else if (state) module = await input.module();
   else if (input instanceof WebAssembly.Module) {
     // A precompiled image owes no compilation, but the public launch still
     // yields before it reads the selected vectors. Do not await a caller object.
     module = input;
     await undefined;
   } else module = await WebAssembly.compile(ownedBytes(input));
-  const process = instantiate(module, write, {realtimeMilliseconds}, state?.learning, state && (()=>recordCompilation(state.work)));
+  const process = instantiate(module, write, {realtimeMilliseconds}, state?.learning, state && (()=>recordCompilation(state.work)),state?.fixed?.boot);
   process.start(inputs);
   if (state) process.linkedEntries();
   const record = state ? recordWork(state.work,process,true) : () => {};

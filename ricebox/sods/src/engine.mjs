@@ -41,7 +41,7 @@ const counters = ["retired", "fetched", "decoded", "ruleHits", "placementHits", 
   "invalidated", "evictions", "tier1Entries", "tier1Retired", "units", "cfgAdmitted",
   "cfgSplits", "cfgSplitNodes", "cfgEdgeUpdates", "buildNodes", "buildEdges", "regionPlans",
   "emittedNodes", "handoffs", "regionBuilds", "regionBytes", "regionBindings", "dependencyChecks", "emittedInstructions", "regionRequests", "learningRejected", "uniqueStarts"];
-export function instantiate(module, write, { realtimeMilliseconds = Date.now } = {}, learning, onCompiled) {
+export function instantiate(module, write, { realtimeMilliseconds = Date.now } = {}, learning, onCompiled, boot) {
   let memory;
   const instance = new WebAssembly.Instance(module, { io: {
     write(fd, address, length) {
@@ -54,6 +54,7 @@ export function instantiate(module, write, { realtimeMilliseconds = Date.now } =
     }
   }});
   memory = instance.exports.memory;
+  boot?.(instance.exports);
   return attach(instance.exports, {realtimeMilliseconds}, learning, onCompiled);
 }
 /** Attach transport to an already-created root without replacing its CPU/RAM. */

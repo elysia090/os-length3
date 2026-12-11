@@ -220,6 +220,15 @@ pub extern "C" fn sods_source_work(index: u32) -> u64 {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_translate(bias: u64, explicit: u32) -> u32 {
+    translate_input(bias, explicit, true)
+}
+/// Experimental ordinary SDK entry: retain the exact compact source frame
+/// rather than embedding it in another resident-code binary.
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_prepare_input(bias: u64, explicit: u32) -> u32 {
+    translate_input(bias, explicit, false)
+}
+fn translate_input(bias: u64, explicit: u32, wrap: bool) -> u32 {
     ADMISSION.with_borrow_mut(|slot| *slot = None);
     SOURCE_WORK.with_borrow_mut(|slot| *slot = None);
     OUTPUT.with_borrow_mut(Vec::clear);
@@ -273,16 +282,38 @@ pub extern "C" fn sods_translate(bias: u64, explicit: u32) -> u32 {
     // Source staging and admission RAM do not outlive their work; only integer
     // observations and the compact frame enter root-image construction.
     drop(admitted);
-    BUILDER.with_borrow(|builder| {
-        let Some(result) = builder.as_ref().and_then(|b| b.image(&bytes, bias).ok()) else {
+    let output = if wrap {
+        let Some(result) = BUILDER.with_borrow(|builder| builder.as_ref().and_then(|b| b.image(&bytes, bias).ok())) else {
             return 0;
         };
         snapshot[14] = result.len() as u64;
-        ADMISSION.with_borrow_mut(|s| *s = Some(snapshot));
-        SOURCE_WORK.with_borrow_mut(|s| *s = Some(prepared.work.values()));
-        OUTPUT.with_borrow_mut(|out| *out = result);
-        1
-    })
+        result
+    } else {
+        bytes
+    };
+    ADMISSION.with_borrow_mut(|s| *s = Some(snapshot));
+    SOURCE_WORK.with_borrow_mut(|s| *s = Some(prepared.work.values()));
+    OUTPUT.with_borrow_mut(|out| *out = output);
+    1
+}
+/// Raw escape hatch for the trial. Do not grant direct execution authority
+/// from the JS wrapper; validate the compact frame with the usual loader.
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_wrap_input(bias: u64, explicit: u32) -> u32 {
+    OUTPUT.with_borrow_mut(Vec::clear);
+    if explicit > 1 {
+        return 0;
+    }
+    let bytes = CONTEXT.with_borrow_mut(|c| std::mem::take(&mut c.input));
+    let bias = (explicit == 1).then_some(bias);
+    if Program::parse(&bytes).and_then(|p| p.load(bias)).is_err() {
+        return 0;
+    }
+    let Some(out) = BUILDER.with_borrow(|b| b.as_ref().and_then(|b| b.image(&bytes, bias).ok())) else {
+        return 0;
+    };
+    OUTPUT.with_borrow_mut(|b| *b = out);
+    1
 }
 /// Last successful translation's actual loader/CPU snapshot. An unavailable
 /// result is distinguished from a measured zero; rejection clears the snapshot.

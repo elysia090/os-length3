@@ -5,13 +5,14 @@ import {captureInputs} from './input.mjs';
 import {learningCache,preparationProfile} from './learning.mjs';
 const images=new WeakMap();
 // Parallel builds may share only while both implement this exact contract.
-export function programImage(wire,admission,source,makeDirectory,origin) {
+export function programImage(wire,admission,source,makeDirectory,origin,fixed) {
   let compiled;
+  const raw = () => wire??=fixed.wrap();
   const work=workTotals(), connected=new WeakSet();
   const profile=preparationProfile(origin.contract);
   const learning=profile===undefined ? undefined : learningCache(makeDirectory,profile);
-  const image=Object.freeze({get bytes(){return wire.slice();},work,admission,source,
-    module(){return compiled??=WebAssembly.compile(wire);},
+  const image=Object.freeze({get bytes(){return raw().slice();},work,admission,source,
+    module(){return compiled??=WebAssembly.compile(raw());},
     connect(exports) {
       if(!exports || !(exports.memory instanceof WebAssembly.Memory) || typeof exports.resume!=='function' || typeof exports.address!=='function')
         throw new TypeError('expected this Image root exports');
@@ -67,7 +68,7 @@ export function programImage(wire,admission,source,makeDirectory,origin) {
         } finally {pending=false;}
       };
     }});
-  images.set(image,{work,learning});return image;
+  images.set(image,{work,learning,fixed});return image;
 }
 // Both handles belong to one registry. Only the translation handle is legal for
 // ordinary run/connect; the external handle starts a process with a caller-owned namespace.
