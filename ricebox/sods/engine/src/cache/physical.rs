@@ -84,9 +84,71 @@ fn bits(first: u32, last: u32) -> u64 {
     (u64::MAX << first) & (u64::MAX >> (63 - last))
 }
 
+// The first fetched code page has exact byte watches even before a hash
+// table exists. Promote once, at the second simultaneously watched frame.
+#[derive(Default)]
+enum WatchedFrames {
+    #[default]
+    Empty,
+    One(u32, Box<Frame>),
+    Many(HashMap<u32, Box<Frame>>),
+}
+impl WatchedFrames {
+    fn get(&self, key: u32) -> Option<&Frame> {
+        match self {
+            Self::One(k, frame) if *k == key => Some(frame),
+            Self::Many(map) => map.get(&key).map(Box::as_ref),
+            _ => None,
+        }
+    }
+    fn get_mut(&mut self, key: u32) -> Option<&mut Frame> {
+        match self {
+            Self::One(k, frame) if *k == key => Some(frame),
+            Self::Many(map) => map.get_mut(&key).map(Box::as_mut),
+            _ => None,
+        }
+    }
+    fn remove(&mut self, key: u32) {
+        match self {
+            Self::One(k, _) if *k == key => *self = Self::Empty,
+            Self::Many(map) => { map.remove(&key); }
+            _ => {}
+        }
+    }
+    fn intern(&mut self, key: u32) -> &mut Frame {
+        if matches!(self, Self::Empty) {
+            *self = Self::One(key, Box::new(Frame::new()));
+        }
+        if matches!(self, Self::One(k, _) if *k == key) {
+            let Self::One(_, frame) = self else { unreachable!() };
+            return frame;
+        }
+        self.intern_many(key)
+    }
+    #[inline(never)]
+    fn intern_many(&mut self, key: u32) -> &mut Frame {
+        if matches!(self, Self::One(..)) {
+            let Self::One(previous, frame) = std::mem::take(self) else { unreachable!() };
+            let mut map = HashMap::with_capacity(2);
+            map.insert(previous, frame);
+            *self = Self::Many(map);
+        }
+        let Self::Many(map) = self else { unreachable!() };
+        map.entry(key).or_insert_with(|| Box::new(Frame::new()))
+    }
+    #[cfg(test)]
+    fn shape(&self) -> (usize, u32) {
+        match self {
+            Self::Empty => (0, 0),
+            Self::One(_, f) => (1, f.occupied.count_ones()),
+            Self::Many(map) => (map.len(), map.values().map(|f| f.occupied.count_ones()).sum()),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PhysicalIndex {
-    frames: HashMap<u32, Box<Frame>>,
+    frames: WatchedFrames,
     classes: Arena<Class>,
     covers: Arena<Cover>,
 }
@@ -108,10 +170,7 @@ impl PhysicalIndex {
     /// Our intervals have length 1..15. At most 1+...+15 distinct intervals
     /// can cover the first byte, independent of the number of subscribers.
     pub fn intern(&mut self, interval: Interval) -> Id {
-        let frame = self
-            .frames
-            .entry(interval.frame)
-            .or_insert_with(|| Box::new(Frame::new()));
+        let frame = self.frames.intern(interval.frame);
         let mut link = frame.head(interval.start);
         while link != NONE {
             let c = self.covers[link];
@@ -147,7 +206,7 @@ impl PhysicalIndex {
     }
     #[cfg(any(target_arch = "wasm32", test))]
     pub(super) fn watches_frame(&self, frame: u32) -> bool {
-        self.frames.contains_key(&frame)
+        self.frames.get(frame).is_some()
     }
     pub fn release_if_empty(&mut self, id: Id) {
         if self.classes[id].subscribers != NONE {
@@ -155,7 +214,7 @@ impl PhysicalIndex {
         }
         let class = self.classes.take(id);
         let key = class.interval.frame;
-        let frame = self.frames.get_mut(&key).expect("live frame");
+        let frame = self.frames.get_mut(key).expect("live frame");
         let mut link = class.coverage;
         for byte in class.interval.start..class.interval.end {
             let c = self.covers.take(link);
@@ -171,7 +230,7 @@ impl PhysicalIndex {
         }
         debug_assert_eq!(link, NONE);
         if frame.occupied == 0 {
-            self.frames.remove(&key);
+            self.frames.remove(key);
         }
     }
     /// Report each touched class once, without changing the lists being read.
@@ -182,7 +241,7 @@ impl PhysicalIndex {
         work: &mut InvalidationWork,
         mut visit: impl FnMut(Id),
     ) {
-        let Some(frame) = self.frames.get(&interval.frame) else {
+        let Some(frame) = self.frames.get(interval.frame) else {
             return;
         };
         let first = u32::from(interval.start);
@@ -231,11 +290,7 @@ impl PhysicalIndex {
 #[cfg(test)]
 impl PhysicalIndex {
     pub fn shape(&self) -> (usize, u32, usize, usize) {
-        (
-            self.frames.len(),
-            self.frames.values().map(|f| f.occupied.count_ones()).sum(),
-            self.classes.live(),
-            self.covers.live(),
-        )
+        let (frames, lines) = self.frames.shape();
+        (frames, lines, self.classes.live(), self.covers.live())
     }
 }
