@@ -427,46 +427,52 @@ impl Engine {
     fn resolve_at(&mut self, pc: u64, offset: u32) -> Result<(crate::rule::Rule, SpanHandle), Stop> {
         let epoch = self.memory.code_epoch();
         let placement = self.placements.get(offset);
-        if let Some((handle, previous)) = placement {
-            if let Some(id) = self.refresh_placement(offset, handle, previous, epoch) {
-                let rule = self.rules.rule(id);
-                if !self.admitted_instruction(rule.instruction) {
-                    return Err(Stop::Unsupported);
-                }
-                return Ok((rule, handle));
+        let cached = placement.and_then(|(handle, previous)| {
+            self.refresh_placement(offset, handle, previous, epoch)
+                .map(|id| (id, handle))
+        });
+        let (id, handle) = if let Some(placed) = cached {
+            placed
+        } else {
+            let resolved = self
+                .rules
+                .resolve(&self.memory, pc, &mut self.work)
+                .map_err(|e| match e {
+                    DecodeError::Fault(f) => Stop::Fault(f),
+                    DecodeError::TooLong => Stop::TooLong,
+                    DecodeError::Unsupported => Stop::Unsupported,
+                })?;
+            let handle = self
+                .index
+                .insert(
+                    pc,
+                    resolved.id,
+                    &resolved.sources[..resolved.length as usize],
+                )
+                .ok_or(Stop::Capacity)?;
+            if !self.placements.set(offset, (handle, epoch)) {
+                self.discard_unplaceable(handle);
+                return Err(Stop::Unsupported);
             }
-        }
-        let resolved = self
-            .rules
-            .resolve(&self.memory, pc, &mut self.work)
-            .map_err(|e| match e {
-                DecodeError::Fault(f) => Stop::Fault(f),
-                DecodeError::TooLong => Stop::TooLong,
-                DecodeError::Unsupported => Stop::Unsupported,
-            })?;
-        let handle = self
-            .index
-            .insert(
-                pc,
-                resolved.id,
-                &resolved.sources[..resolved.length as usize],
-            )
-            .ok_or(Stop::Capacity)?;
-        if !self.placements.set(offset, (handle, epoch)) {
-            self.index.invalidate(handle);
-            return Err(Stop::Unsupported);
-        }
-        if placement.is_none() {
-            self.work.unique_starts += 1;
-        }
-        self.catalog
-            .observe(offset, resolved.id, self.rules.record(resolved.id));
-        let rule = self.rules.rule(resolved.id);
+            if placement.is_none() {
+                self.work.unique_starts += 1;
+            }
+            self.catalog
+                .observe(offset, resolved.id, self.rules.record(resolved.id));
+            (resolved.id, handle)
+        };
+        let rule = self.rules.rule(id);
         if !self.admitted_instruction(rule.instruction) {
             return Err(Stop::Unsupported);
         }
         Ok((rule, handle))
     }
+    #[cold]
+    #[inline(never)]
+    fn discard_unplaceable(&mut self, handle: SpanHandle) {
+        self.index.invalidate(handle);
+    }
+
     // A first-seen PC need not compile the already-placed authorization
     // and invalidation paths. Neither success nor failure trusts the hint.
     #[inline(never)]

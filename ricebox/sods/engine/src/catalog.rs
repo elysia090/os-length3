@@ -212,18 +212,21 @@ impl Owner {
         if self.observed.set(offset, rule) {
             // Only exact already-installed content at this exact entry is
             // suppressed. Another placement or changed content remains an event.
-            if self
-                .directories
-                .get(&(offset >> 8))
-                .and_then(|d| d.entries[(offset & 255) as usize])
-                .is_some_and(|e| self.content.get(&e.content) == Some(&rule))
-            {
+            if !self.directories.is_empty() && self.rule_already_installed(offset, rule) {
                 return;
             }
             self.events.push_back((offset, record.clone()));
             self.count += 1;
         }
     }
+    #[inline(never)]
+    fn rule_already_installed(&self, offset: u32, rule: u32) -> bool {
+        self.directories
+            .get(&(offset >> 8))
+            .and_then(|d| d.entries[(offset & 255) as usize])
+            .is_some_and(|e| self.content.get(&e.content) == Some(&rule))
+    }
+
     #[inline]
     pub(crate) fn consumes(&self) -> bool {
         self.consuming
