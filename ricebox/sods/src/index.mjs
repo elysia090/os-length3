@@ -55,15 +55,20 @@ function compileResident(input) {
   // without any caller getters or an intermediate Uint8Array.
   return compile.call(WebAssembly,input);
 }
+const directoryModules=new WeakMap();
 function directoryFactory(module){
   // A reader disappears with its owner. The only Image-wide mutable Rust
   // instance is an import-free metadata map, not a spare guest CPU or RAM.
   let directoryModule;
   function makeDirectory(){
     if(!directoryModule){
-      const sections=WebAssembly.Module.customSections(module,'sods.directory');
-      if(sections.length!==1)throw Error('compiler needs one directory index');
-      directoryModule=new WebAssembly.Module(sections[0]);
+      directoryModule=directoryModules.get(module);
+      if(!directoryModule){
+        const sections=WebAssembly.Module.customSections(module,'sods.directory');
+        if(sections.length!==1)throw Error('compiler needs one directory index');
+        directoryModule=new WebAssembly.Module(sections[0]);
+        directoryModules.set(module,directoryModule);
+      }
     }
     return new WebAssembly.Instance(directoryModule).exports;
   }
