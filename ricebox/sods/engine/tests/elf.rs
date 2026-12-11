@@ -243,3 +243,53 @@ fn loader_counts_copy_sites_separately_from_container_bss_and_page_initializatio
     assert_eq!(memory.read(0x402fff, 3).unwrap(), 0x0d0c0b);
     assert_eq!(memory.read(0x403002, 8).unwrap(), 0);
 }
+
+#[test]
+fn last_shared_page_conflict_does_not_replace_a_preexisting_mapping() {
+    let mut m = Memory::default();
+    let mut index = SpanIndex::new(8);
+    let f = m.new_frame(&[0x7d]);
+    m.map(0x400000, f, READ | EXECUTE, &mut index).unwrap();
+    let lease = m.fetch(0x400000).unwrap().1;
+    let watch = index.insert(0x400000, 9, &[lease]).unwrap();
+    let a = Header { flags: 6, offset: 0, address: 0x404000,
+        file_size: 0, memory_size: 8, align: 1 };
+    let z = Header { flags: 4, address: a.address + 9, ..a };
+    let parsed = Image::parse(image(0x400180, &[z, code(), a], 512)).unwrap();
+    assert_eq!(parsed.map(&mut m, &mut index), Err(ElfError::Layout));
+    assert_eq!(m.resident_frames(), 1);
+    assert_eq!(m.fetch(0x400000).unwrap(), (0x7d, lease));
+    assert!(index.authorize(watch, |_, s| s.frame == lease.frame && s.offset == lease.offset));
+    assert!(!m.mapped(a.address));
+}
+
+#[test]
+fn equal_permission_chain_deduplicates_boundary_pages_not_neighbor_aliases() {
+    let mut m = Memory::default();
+    let mut index = SpanIndex::new(8);
+    let old = m.new_frame(&[0xa7]);
+    for a in [0x400000,0x990000] {
+        m.map(a,old,READ | EXECUTE,&mut index).unwrap();
+    }
+    let old_src = m.fetch(0x400000).unwrap().1;
+    let alias_src = m.fetch(0x990000).unwrap().1;
+    let old_watch = index.insert(0x400000,7,&[old_src]).unwrap();
+    let alias_watch = index.insert(0x990000,8,&[alias_src]).unwrap();
+    let part = Header { flags: 6, offset: 0, address: 0x402001,
+        file_size:0, memory_size: 1, align:1 };
+    let mut heads=vec![part,Header { address: 0x402010, ..part },code(),
+        Header { address:0x402020, memory_size:4100, ..part },
+        Header { address:0x404000,flags:4,..part },Header { address:0x409001,..part }];
+    heads.reverse();
+    let bytes=image(0x400180,&heads,512);
+    let parsed=Image::parse(bytes).unwrap();
+    let w=parsed.map(&mut m,&mut index).unwrap();
+    assert_eq!((w.frame_allocated_zeroed,w.frame_cleared,w.frame_copied,
+        w.declared_bss), (5*4096,0,512,4104));
+    assert!(!index.authorize(old_watch, |_,_|true));
+    assert!(index.authorize(alias_watch, |_,s|s.frame==alias_src.frame && s.offset==alias_src.offset));
+    assert_eq!(m.fetch(0x990000).unwrap(),(0xa7,alias_src));
+    assert!(m.check(0x402fff,2,WRITE).is_ok());
+    assert!(m.check(0x404000,1,WRITE).is_err());
+    assert!(!m.mapped(0x405000));
+}

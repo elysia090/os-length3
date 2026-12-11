@@ -1,7 +1,7 @@
 //! ELF64 program headers define process memory. Section tables are irrelevant.
 use crate::{
     cache::SpanIndex,
-    memory::{EXECUTE, Memory, PAGE, READ, WRITE},
+    memory::{EXECUTE, Memory, READ, WRITE},
     source::Source,
 };
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -275,31 +275,44 @@ impl Image {
         // Only page permissions are staged. Each contiguous mapped run owns
         // one zeroed allocation; holes in virtual addresses allocate no bytes.
         // LOAD payload is then copied directly into these final frames.
-        let mut pages = std::collections::BTreeMap::<u64, u8>::new();
+        // The admitted, nonempty LOADs are sorted and byte-disjoint. Stage only
+        // maximal page intervals of equal permissions. Check all conflicts
+        // before mutating Memory, including when mapping over an existing owner.
+        let mut spans: Vec<(u64, u64, u8)> = Vec::with_capacity(self.segments.len());
         for s in &self.segments {
             work.declared_bss += s.memory_size - s.file_size as u64;
-            let start = s.address & !4095;
-            let end = s.address + s.memory_size;
-            for page in (start..end).step_by(PAGE) {
-                if *pages.entry(page).or_insert(s.permissions) != s.permissions {
+            let lo = s.address >> 12;
+            let hi = ((s.address + s.memory_size - 1) >> 12) + 1;
+            if let Some(last) = spans.last_mut() {
+                if lo < last.1 && s.permissions != last.2 {
                     return Err(ElfError::Layout);
                 }
+                if lo <= last.1 && s.permissions == last.2 {
+                    last.1 = last.1.max(hi);
+                    continue;
+                }
             }
+            spans.push((lo, hi, s.permissions));
         }
-        let pages: Vec<_> = pages.into_iter().collect();
         let mut runs = Vec::new();
         let mut first = 0;
-        while first < pages.len() {
+        while first < spans.len() {
             let mut end = first + 1;
-            while end < pages.len() && pages[end].0 == pages[end - 1].0 + PAGE as u64 {
+            while end < spans.len() && spans[end - 1].1 == spans[end].0 {
                 end += 1;
             }
-            let frames = memory.new_frame_run(&vec![&[][..]; end - first]);
-            runs.push((pages[first].0, pages[end - 1].0 + PAGE as u64, frames[0]));
-            for ((page, permissions), frame) in pages[first..end].iter().zip(frames) {
-                memory
-                    .map(*page, frame, *permissions, index)
-                    .map_err(|_| ElfError::Bounds)?;
+            let base = spans[first].0;
+            let limit = spans[end - 1].1;
+            let frames = memory.new_frame_run(&vec![&[][..]; (limit - base) as usize]);
+            runs.push((base << 12, limit << 12, frames[0]));
+            for &(lo, hi, permissions) in &spans[first..end] {
+                let begin = (lo - base) as usize;
+                let stop = (hi - base) as usize;
+                for (i, &frame) in frames[begin..stop].iter().enumerate() {
+                    memory
+                        .map((lo + i as u64) << 12, frame, permissions, index)
+                        .map_err(|_| ElfError::Bounds)?;
+                }
             }
             first = end;
         }
