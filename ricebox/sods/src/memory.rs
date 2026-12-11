@@ -433,10 +433,19 @@ impl Memory {
             return Err(());
         }
         let range = self.logical_range(base, base + length);
-        let frames = self.new_frame_run(&vec![&[][..]; (length / PAGE as u64) as usize]);
+        let single;
+        let many;
+        let frames: &[FrameHandle] = if length == PAGE as u64 {
+            let allocation = self.allocation(PAGE);
+            single = [self.frame(allocation, 0)];
+            &single
+        } else {
+            many = self.new_frame_run(&vec![&[][..]; (length / PAGE as u64) as usize]);
+            &many
+        };
         let allocation = self.frames[frames[0].slot as usize].allocation;
         self.allocations[allocation].reserved = growable;
-        for (i, frame) in frames.into_iter().enumerate() {
+        for (i, &frame) in frames.iter().enumerate() {
             let address = base + i as u64 * PAGE as u64;
             self.map(address, frame, permissions, index)
                 .map_err(|_| ())?;
