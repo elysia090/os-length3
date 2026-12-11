@@ -18,7 +18,7 @@ import {E, FsError, MNT, Mount, mountTarget, Vfs} from '../../kernel/fs.ts';
 import {Kernel, Process} from '../../kernel/process.ts';
 import {captureExecutableSource} from '../../index.ts';
 import {loadTranslator} from '../../../sods/runtime/translate.ts';
-import type {ElfLoadSpec} from '../../../sods/runtime/translation/dynamic-load.ts';
+import type {ElfLoadSpec} from '../../kernel/exec/elf-object.ts';
 import type {MappedText, MappedTranslate} from '../../../sods/runtime/translation/mapped.ts';
 
 const wasm = process.env.SODS_TEST_MAPPED_WASM;
