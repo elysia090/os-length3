@@ -865,7 +865,10 @@ impl Engine {
             }
             if !resident_once
                 && executed.is_none()
-                && self.code.has_preparations()
+                // Native Code::run is a stub. Preserve its historical
+                // dependency validation of bound entries in restore_entry.
+                && (self.code.has_preparations()
+                    || cfg!(not(target_arch = "wasm32")) && self.code.has_entries())
                 && self.restore_observed(self.cpu.pc)
             {
                 return Stop::Hot {

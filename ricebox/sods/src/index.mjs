@@ -1,5 +1,5 @@
 /** Owned ELF images and fresh processes, backed by one resident Rust CPU. */
-import {attach,instantiate,residentExports} from './engine.mjs';
+import {attach,instantiate,residentExports,ownedDrive} from './engine.mjs';
 import {recordWork,recordCompilation} from './work.mjs';
 import {programImage,imageState} from './image.mjs';
 import {learningCache,preparationProfile} from './learning.mjs';
@@ -193,7 +193,7 @@ async function runProcess(process,state,inputs,ordinaryOptions) {
   });
   try {
     for (;;) {
-      const stop = process.run(remaining, true, previousUnits);
+      const stop = process[ownedDrive](remaining, previousUnits);
       const units = process.executionUnits(), consumed = units - previousUnits;
       if (consumed < 0n || consumed > BigInt(remaining))
         throw new Error("execution exceeded the supplied work budget");

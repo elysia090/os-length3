@@ -1,4 +1,6 @@
 import {memoryBridge,bindingNames,memoryBindings} from './mapped-memory.mjs';
+// Only the owned SDK drive supplies a work snapshot across Dispatch.
+export const ownedDrive = Symbol('Sods owned drive');
 /** One resident module per engine version; no first-hit compilation callback. */
 export async function open(bytes) {
   return WebAssembly.compile(bytes);
@@ -171,6 +173,32 @@ export function attach(e, {realtimeMilliseconds = Date.now} = {}, learning, onCo
     return receipt?.length ? learning.compile(receipt,bytes,produce,Number(e.sods_catalog_entry()))
       : produce(bytes).then(module=>({module,id:0}));
   }
+  function drive(budget, cooperative, unitsAtEntry) {
+    if (!Number.isSafeInteger(budget) || budget < 0 || budget > 0xffffffff) throw new RangeError("budget must be a u32 integer");
+    const run=copiedRun ? fuel => copiedRun(fuel, +cooperative, snapshotSlot)
+      : cooperative ? e.sods_run_cooperative : e.sods_run;
+    let left=budget;
+    // Catalog intake is synchronous advisory work, not a CPU Stop. Consume
+    // the exact residual once, without refilling fuel on a metadata reply.
+    if(left && catalogOwner)syncCatalog();
+    let code;
+    if(catalogOwner && left){
+     // The owned SDK drive can supply the same owner's preceding work
+     // snapshot; metadata intake here never runs or retires guest code.
+     const start=unitsAtEntry??e.sods_work(10);
+     for(;;){
+      code=run(left);
+      if(code!==11)break;
+      const used=BigInt.asUintN(64,e.sods_work(10)-start);
+      if(used>BigInt(budget)||!serviceCatalog())throw Error('catalog service exceeded execution budget');
+      left=budget-Number(used);
+     }
+    }else code=run(left);
+    collect();
+    drainReleased();
+    return { code, exit: code === 1 ? e.sods_exit() : null, pc: BigInt.asUintN(64, e.sods_pc()),
+      flags: BigInt.asUintN(64, e.sods_flags()), fault: BigInt.asUintN(64, e.sods_fault_address()) };
+  }
   return {
     start, restoreLearning, collect, serviceCatalog,
     releaseLearning,
@@ -299,32 +327,8 @@ export function attach(e, {realtimeMilliseconds = Date.now} = {}, learning, onCo
       const units=e.sods_work(10);
       return units<0n?BigInt.asUintN(64,units):units;
     },
-    run(budget, cooperative = false, unitsAtEntry) {
-      if (!Number.isSafeInteger(budget) || budget < 0 || budget > 0xffffffff) throw new RangeError("budget must be a u32 integer");
-      const run=copiedRun ? fuel => copiedRun(fuel, +cooperative, snapshotSlot)
-        : cooperative ? e.sods_run_cooperative : e.sods_run;
-      let left=budget;
-      // Catalog intake is synchronous advisory work, not a CPU Stop. Consume
-      // the exact residual once, without refilling fuel on a metadata reply.
-      if(left && catalogOwner)syncCatalog();
-      let code;
-      if(catalogOwner && left){
-       // The owned SDK drive can supply the same owner's preceding work
-       // snapshot; metadata intake here never runs or retires guest code.
-       const start=unitsAtEntry??e.sods_work(10);
-       for(;;){
-        code=run(left);
-        if(code!==11)break;
-        const used=BigInt.asUintN(64,e.sods_work(10)-start);
-        if(used>BigInt(budget)||!serviceCatalog())throw Error('catalog service exceeded execution budget');
-        left=budget-Number(used);
-       }
-      }else code=run(left);
-      collect();
-      drainReleased();
-      return { code, exit: code === 1 ? e.sods_exit() : null, pc: BigInt.asUintN(64, e.sods_pc()),
-        flags: BigInt.asUintN(64, e.sods_flags()), fault: BigInt.asUintN(64, e.sods_fault_address()) };
-    },
+    run(budget, cooperative = false) { return drive(budget, cooperative); },
+    [ownedDrive](budget, unitsAtEntry) { return drive(budget, true, unitsAtEntry); },
     pendingModule() {
       return new Uint8Array(memory.buffer, e.sods_loop_pointer() >>> 0, e.sods_loop_length() >>> 0).slice();
     },
