@@ -14,7 +14,13 @@ const lengthOf=Object.getOwnPropertyDescriptor(typed,'byteLength').get;
 const kindOf=Object.getOwnPropertyDescriptor(typed,Symbol.toStringTag).get;
 const bufferLength=Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,'byteLength').get;
 const resizableOf=Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,'resizable')?.get;
-const nativeCompile=WebAssembly.compile;
+// Instrumentation may already be installed when the SDK is imported. Only
+// a known native representation may borrow the caller's BufferSource. Other
+// engines/wrappers safely fall back to an owned copy (no integrity claim in
+// a realm where the JavaScript intrinsics themselves have been replaced).
+const compileAtLoad=WebAssembly.compile;
+const nativeCompile=Function.prototype.toString.call(compileAtLoad)==='function compile() { [native code] }'
+  ? compileAtLoad : undefined;
 const copyInto=Uint8Array.prototype.set;
 function ownedBytes(bytes) {
   if (kindOf.call(bytes)!=='Uint8Array') throw new TypeError('expected bytes');

@@ -43,6 +43,17 @@ test('a delayed replacement for the native compiler still receives an owned snap
  const p=openDirect(input);input.fill(255);assert.equal(typeof await p,'function');
  assert.ok(offered instanceof Uint8Array);assert.notEqual(offered.buffer,input.buffer);
 });
+test('instrumentation installed before SDK evaluation cannot retain borrowed inputs',async t=>{
+ const compile=WebAssembly.compile,input=Uint8Array.from(emptyModule);
+ let offered;
+ t.mock.method(WebAssembly,'compile',async bytes=>{
+  offered=bytes;await Promise.resolve();return compile(bytes);
+ });
+ const late=await import('../../src/index.mjs?preinstalled-compiler');
+ const pending=late.openDirect(input);input.fill(255);
+ assert.equal(typeof await pending,'function');
+ assert.notEqual(offered.buffer,input.buffer);
+});
 test('a repeated open shares only the compiled directory Module, not any guest or directory Instance',async t=>{
  const mod=await WebAssembly.compile(await readFile(process.env.SODS_WASM));
  const elf=await assemble('mov $1,%eax;mov $1,%edi;lea text(%rip),%rsi;mov $1,%edx;syscall\nmov $60,%eax;mov $37,%edi;syscall\n.section .rodata\ntext:.ascii "A"');
