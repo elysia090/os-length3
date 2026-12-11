@@ -87,13 +87,14 @@ export function instantiate(module, write, { realtimeMilliseconds = Date.now } =
   return attach(e, {realtimeMilliseconds}, learning, onCompiled);
 }
 /** Attach transport to an already-created root without replacing its CPU/RAM. */
-export function attach(e, {realtimeMilliseconds = Date.now, deferFreshCatalog = false} = {}, learning, onCompiled) {
+export function attach(e, {realtimeMilliseconds = Date.now, deferFreshCatalog = false, directSnapshot = false} = {}, learning, onCompiled) {
   const memory = e.memory;
   const catalogOwner=learning?.owner();
   let producerOnly=Boolean(deferFreshCatalog && catalogOwner && e.sods_catalog_resume_consuming);
   let learningReleased=false;
   function releaseLearning(){if(!learningReleased){learningReleased=true;catalogOwner?.release();}}
-  const snapshot = snapshotWriters.get(e);
+  // Only the private direct-launch SDK opts into the typed borrowed write.
+  const snapshot = directSnapshot ? snapshotWriters.get(e) : undefined;
   const copiedRun = snapshot && e.sods_run_snapshot;
   const clock = new WebAssembly.Instance(clockBridge(), { host: { snapshot: snapshot ?? (() => {
     throw new Error("raw output has no SDK snapshot receiver");

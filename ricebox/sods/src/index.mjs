@@ -179,7 +179,7 @@ export async function openDirect(compilerBytes) {
     const profile=preparationProfile(e.sods_program_contract?.());
     const learning=profile===undefined?undefined:learningCache(makeDirectory,profile);
     const state={learning};
-    const process=attach(e,{realtimeMilliseconds,deferFreshCatalog:true},learning);
+    const process=attach(e,{realtimeMilliseconds,deferFreshCatalog:true,directSnapshot:true},learning);
     return runProcess(process,state,inputs);
   };
 }
