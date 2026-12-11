@@ -351,10 +351,7 @@ fn decode_body(
                     narrow,
                 }
             } else {
-                let Operand::Memory(address) = operand(f, modrm, rex, false, fs, narrow)? else {
-                    return Err(DecodeError::Unsupported);
-                };
-                address
+                lea_address(f, modrm, rex, fs, narrow)?
             };
             let dst = register(((modrm >> 3) & 7) + ((rex & 4) << 1), rex, false);
             Instruction::Lea(width, dst, address)
@@ -367,22 +364,39 @@ fn decode_body(
         )?,
     };
     if lock {
-        let legal = match instruction {
-            Instruction::Alu(op, _, Operand::Memory(_), _) => {
-                !matches!(op, Alu::Compare | Alu::Test)
-            }
-            Instruction::BitTest(op, _, Operand::Memory(_), _) => op != BitOp::Test,
-            Instruction::Exchange(_, Operand::Memory(_), _)
-            | Instruction::CompareExchange(_, Operand::Memory(_), _)
-            | Instruction::ExchangeAdd(_, Operand::Memory(_), _) => true,
-            _ => false,
-        };
-        if !legal {
-            return Err(DecodeError::Unsupported);
-        }
+        check_lock(&instruction)?;
     }
     Ok(instruction)
 }
+
+#[inline(never)]
+fn lea_address(
+    f: &mut impl InstructionBytes,
+    modrm: u8,
+    rex: u8,
+    fs: bool,
+    narrow: bool,
+) -> Result<Address, DecodeError> {
+    match operand(f, modrm, rex, false, fs, narrow)? {
+        Operand::Memory(address) => Ok(address),
+        _ => Err(DecodeError::Unsupported),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn check_lock(instruction: &Instruction) -> Result<(), DecodeError> {
+    let legal = match *instruction {
+        Instruction::Alu(op, _, Operand::Memory(_), _) => !matches!(op, Alu::Compare | Alu::Test),
+        Instruction::BitTest(op, _, Operand::Memory(_), _) => op != BitOp::Test,
+        Instruction::Exchange(_, Operand::Memory(_), _)
+        | Instruction::CompareExchange(_, Operand::Memory(_), _)
+        | Instruction::ExchangeAdd(_, Operand::Memory(_), _) => true,
+        _ => false,
+    };
+    if legal { Ok(()) } else { Err(DecodeError::Unsupported) }
+}
+
 // Keep the rest of the primary opcode space lazy without recognizing a
 // particular executable or changing the exact prefix/LOCK contract.
 #[inline(never)]

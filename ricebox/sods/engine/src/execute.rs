@@ -471,20 +471,13 @@ impl Engine {
             Instruction::Mov(w, Operand::Register(r), Operand::Immediate(v)) => {
                 self.cpu.write(r, w, v);
             }
-            Instruction::Mov(w, dst, src) => {
-                let v = self.read(src, w, next)?;
-                self.write(dst, w, next, v)?;
-            }
+            Instruction::Mov(w, dst, src) => self.step_move(w, dst, src, next)?,
             Instruction::Lea(Width::Qword, r, a) if a.rip && a.index.is_none() && !a.narrow => {
                 // LEA ignores the segment override, as does the general arm.
                 self.cpu.registers[r.index as usize] =
                     next.wrapping_add(a.displacement as i64 as u64);
             }
-            Instruction::Lea(w, r, mut a) => {
-                a.fs = false;
-                let v = self.address(a, next);
-                self.cpu.write(r, w, v);
-            }
+            Instruction::Lea(w, r, a) => self.step_lea(w, r, a, next),
             Instruction::Jump(d) => destination = next.wrapping_add(d as u64),
             Instruction::Branch(cc, d) => {
                 if self.cpu.condition(cc) {
@@ -536,6 +529,19 @@ impl Engine {
         }
         self.cpu.pc = destination;
         Ok(None)
+    }
+
+    #[inline(never)]
+    fn step_move(&mut self, w: Width, dst: Operand, src: Operand, next: u64) -> Result<(), Stop> {
+        let v = self.read(src, w, next)?;
+        self.write(dst, w, next, v)
+    }
+
+    #[inline(never)]
+    fn step_lea(&mut self, w: Width, r: Register, mut a: Address, next: u64) {
+        a.fs = false;
+        let v = self.address(a, next);
+        self.cpu.write(r, w, v);
     }
 
     #[inline(never)]
