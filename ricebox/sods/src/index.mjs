@@ -13,6 +13,9 @@ const offsetOf=Object.getOwnPropertyDescriptor(typed,'byteOffset').get;
 const lengthOf=Object.getOwnPropertyDescriptor(typed,'byteLength').get;
 const kindOf=Object.getOwnPropertyDescriptor(typed,Symbol.toStringTag).get;
 const bufferLength=Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,'byteLength').get;
+const resizableOf=Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,'resizable')?.get;
+const nativeCompile=WebAssembly.compile;
+const copyInto=Uint8Array.prototype.set;
 function ownedBytes(bytes) {
   if (kindOf.call(bytes)!=='Uint8Array') throw new TypeError('expected bytes');
   const buffer=bufferOf.call(bytes),offset=offsetOf.call(bytes),length=lengthOf.call(bytes);
@@ -29,7 +32,28 @@ function transfer(exports, bytes) {
 }
 
 function compileResident(input) {
-  return input instanceof WebAssembly.Module ? input : WebAssembly.compile(ownedBytes(input).slice());
+  if (input instanceof WebAssembly.Module) return input;
+  const compile=WebAssembly.compile;
+  if (kindOf.call(input)!=='Uint8Array') throw new TypeError('expected bytes');
+  const buffer=bufferOf.call(input);
+  bufferLength.call(buffer); // rejects SharedArrayBuffer, even if empty
+  const length=lengthOf.call(input);
+  if (!length) {
+    // Detached/OOB/empty have the same reported length, but the existing
+    // validation deliberately distinguishes a detached backing store.
+    ownedBytes(input);
+  }
+  if (compile!==nativeCompile || resizableOf?.call(buffer)) {
+    // Non-native instrumentation may save the view and compile it later.
+    // Keep the explicit fixed-size snapshot for it and for resizable buffers.
+    const copy=new Uint8Array(length);
+    copyInto.call(copy,input);
+    return compile.call(WebAssembly,copy);
+  }
+  // The native API snapshots this exact BufferSource before returning its
+  // promise. Its intrinsic view range works for Buffer and foreign realms
+  // without any caller getters or an intermediate Uint8Array.
+  return compile.call(WebAssembly,input);
 }
 function directoryFactory(module){
   // A reader disappears with its owner. The only Image-wide mutable Rust
