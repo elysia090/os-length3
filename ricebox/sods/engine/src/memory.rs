@@ -62,6 +62,53 @@ struct Mapping {
     allocation: usize,
     ranges: Vec<Rc<LogicalRange>>,
 }
+// The first eight resident page mappings stay on the small side when a later
+// stack maps dozens of pages. Each page has one authoritative mapping shared
+// with the Weak AddressView; nothing here caches stale mapping IDs or pointers.
+const SMALL_PAGES:usize=8;
+#[derive(Default)]
+struct PageTable {
+    len:usize, keys:[u64;SMALL_PAGES], vals:[Option<Mapping>;SMALL_PAGES],
+    tree:BTreeMap<u64,Mapping>,
+}
+#[inline(never)]
+fn small_page_position(keys:&[u64],page:u64)->Option<usize>{keys.iter().position(|&k|k==page)}
+impl PageTable {
+    fn position(&self,page:u64)->Option<usize>{small_page_position(&self.keys[..self.len],page)}
+    fn get(&self,key:&u64)->Option<&Mapping>{
+        if let Some(i)=self.position(*key) {self.vals[i].as_ref()}else{self.tree_get(key)}
+    }
+    #[inline(never)]
+    fn tree_get(&self,key:&u64)->Option<&Mapping>{self.tree.get(key)}
+    fn get_mut(&mut self,key:&u64)->Option<&mut Mapping>{
+        if let Some(i)=self.position(*key){self.vals[i].as_mut()}else{self.tree.get_mut(key)}
+    }
+    fn contains_key(&self,key:&u64)->bool{self.get(key).is_some()}
+    fn insert(&mut self,key:u64,v:Mapping){
+        if let Some(i)=self.position(key){self.vals[i]=Some(v);return;}
+        if self.len==SMALL_PAGES || self.tree.contains_key(&key){self.tree.insert(key,v);return;}
+        let i=self.keys[..self.len].partition_point(|&k|k<key);
+        self.keys.copy_within(i..self.len,i+1);self.vals[i..=self.len].rotate_right(1);
+        self.keys[i]=key;self.vals[i]=Some(v);self.len+=1;
+    }
+    fn remove(&mut self,key:&u64)->Option<Mapping>{
+        if let Some(i)=self.position(*key){let v=self.vals[i].take();self.keys.copy_within(i+1..self.len,i);
+            self.vals[i..self.len].rotate_left(1);self.len-=1;v
+        }else{self.tree.remove(key)}
+    }
+    fn overlaps(&self,lo:u64,hi:u64)->bool{
+        self.keys[..self.len].iter().any(|&k|lo<=k && k<hi)||self.tree.range(lo..hi).next().is_some()
+    }
+    fn for_each_ordered(&mut self,lo:u64,hi:u64,mut touch:impl FnMut(&mut Mapping)){
+        let mut larger=self.tree.range_mut(lo..=hi).peekable();
+        for (&key,val) in self.keys[..self.len].iter().zip(&mut self.vals[..self.len]){
+            if key<lo || key>hi{continue;}
+            while larger.peek().is_some_and(|e|*e.0<key) {touch(larger.next().unwrap().1);}
+            touch(val.as_mut().expect("occupied inline mapping"));
+        }
+        for (_,mapping) in larger{touch(mapping);}
+    }
+}
 #[derive(Clone, Copy)]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 struct ResolvedSpan {
@@ -87,7 +134,7 @@ struct LookupRequest {
 #[derive(Clone, Default)]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) struct AddressView {
-    maps: Weak<RefCell<BTreeMap<u64, Mapping>>>,
+    maps: Weak<RefCell<PageTable>>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     lookups: Rc<Cell<Option<LookupRequest>>>,
 }
@@ -182,7 +229,7 @@ pub struct Memory {
     free_allocations: BTreeMap<usize, Vec<usize>>,
     next_range: u64,
     free: Vec<u32>,
-    maps: Rc<RefCell<BTreeMap<u64, Mapping>>>,
+    maps: Rc<RefCell<PageTable>>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     lookups: Rc<Cell<Option<LookupRequest>>>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -364,13 +411,9 @@ impl Memory {
                 return;
             }
             let range = self.logical_range(base, end);
-            for (_, mapping) in self
-                .maps
-                .borrow_mut()
-                .range_mut((base >> 12)..=((end - 1) >> 12))
-            {
+            self.maps.borrow_mut().for_each_ordered(base>>12,(end-1)>>12,|mapping|{
                 mapping.ranges.push(range.clone());
-            }
+            });
             self.lookups.set(None);
         }
     }
@@ -453,9 +496,7 @@ impl Memory {
                 || self
                     .maps
                     .borrow()
-                    .range((start >> 12)..((base + length) >> 12))
-                    .next()
-                    .is_some()
+                    .overlaps(start >> 12,(base + length) >> 12)
             {
                 return Err(());
             }
@@ -629,6 +670,7 @@ impl Memory {
     pub fn resident_frames(&self) -> usize {
         self.frames.len()
     }
+    #[inline(never)]
     fn source(&self, address: u64, access: u8) -> Result<ByteSource, Fault> {
         let fail = |present| Fault {
             address,
@@ -892,12 +934,21 @@ impl Memory {
         }
         Err(-36)
     }
-    pub fn fetch(&self, address: u64) -> Result<(u8, ByteSource), Fault> {
-        if let Some(m) = &self.external {
-            return m.fetch(address);
-        }
-        let s = self.source(address, EXECUTE)?;
-        Ok((self.frame_bytes(s.frame)[s.offset as usize], s))
+    #[inline(never)]
+    pub fn fetch(&self,address:u64)->Result<(u8,ByteSource),Fault> {
+        if let Some(ext)=&self.external {return Self::fetch_external(ext.as_ref(),address);}
+        let s=self.source(address,EXECUTE)?;
+        Ok((self.frame_bytes(s.frame)[usize::from(s.offset)],s))
+    }
+    #[cold] #[inline(never)]
+    fn fetch_external(x:&dyn ExternalMemory,address:u64)->Result<(u8,ByteSource),Fault>{x.fetch(address)}
+    // Only resident mappings grant a whole page. An external grant can end at
+    // any byte and its provider is consulted for each byte actually requested.
+    #[inline]
+    pub(crate) fn fetch_slice(&self,address:u64)->Result<Option<(&[u8],ByteSource)>,Fault>{
+        if self.external.is_some(){return Ok(None);}
+        let s=self.source(address,EXECUTE)?;
+        Ok(Some((&self.frame_bytes(s.frame)[usize::from(s.offset)..],s)))
     }
     pub fn read(&self, address: u64, length: usize) -> Result<u64, Fault> {
         assert!(length <= 8);
@@ -1065,6 +1116,7 @@ impl Memory {
     }
     /// Borrow precisely the one resident mapping authorized for this read.
     /// Zero, external/hooked, and crossing offers keep the previous bytes() path.
+    #[inline(never)]
     pub(crate) fn output_page(&self, address: u64, length: usize) -> Result<Option<&[u8]>, Fault> {
         let offset = (address & (PAGE as u64 - 1)) as usize;
         if self.external.is_some() || self.lookup_slot.is_some()
@@ -1411,5 +1463,60 @@ mod address_tests {
                 assert_eq!(memory.frame_bytes(second.slot), second_expected);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod two_level_map_tests {
+    use super::*;
+    #[test]
+    fn first_eight_and_overflow_share_one_authority_and_order(){
+        let mut m=Memory::default();let mut index=SpanIndex::new(32);
+        for key in [8u64,2,6,4,10,12,14,0,1,3,5,7,9,11,13] {
+            let f=m.new_frame(&[key as u8]);m.map(key<<12,f,READ|WRITE|EXECUTE,&mut index).unwrap();
+        }
+        {let mut tab=m.maps.borrow_mut();assert_eq!(tab.len,8);assert_eq!(tab.tree.len(),7);
+            assert_eq!(tab.keys,[0,2,4,6,8,10,12,14]);
+            let mut seen=Vec::new();tab.for_each_ordered(1,13,|entry|seen.push(entry.frame.slot));
+            let a=(1..=13).map(|key|tab.get(&key).unwrap().frame.slot).collect::<Vec<_>>();
+            assert_eq!(seen,a);assert!(tab.overlaps(13,14));assert!(!tab.overlaps(15,18));}
+        m.address_range(0,15*4096);let view=m.address_view();assert!(view.resolve(0,1,WRITE).is_some());
+        for key in [0u64,1,2,3,14,13]{let addr=key<<12;let before=m.fetch(addr).unwrap().1;let h=index.insert(addr,4,&[before]).unwrap();
+            m.protect(addr,READ,&mut index).unwrap();assert!(index.get(h).is_none());assert!(view.resolve(addr,1,WRITE).is_none());
+            assert!(m.fetch(addr).unwrap_err().present);assert_eq!(m.read(addr,1).unwrap(),key);
+            let new=m.new_frame(&[0x90]);m.map(addr,new,READ|EXECUTE,&mut index).unwrap();
+            assert_eq!(m.fetch(addr).unwrap().0,0x90);assert!(view.resolve(addr,1,READ).is_none());m.unmap(addr,&mut index);
+            assert!(!m.fetch(addr).unwrap_err().present);
+            let tab=m.maps.borrow();assert!(tab.get(&key).is_none());assert!(!tab.tree.contains_key(&key));
+        }
+        drop(m);assert!(view.resolve(4*4096,1,READ).is_none());
+    }
+    #[test]
+    fn an_external_single_byte_grant_never_becomes_a_page_grant(){
+        struct Ext(Rc<RefCell<Vec<u64>>>);
+        impl ExternalMemory for Ext {
+            fn fetch(&self,a:u64)->Result<(u8,ByteSource),Fault>{self.0.borrow_mut().push(a);
+                if a==0x1002{Ok((0xb8,ByteSource{frame:1,offset:2,mapping:7}))}
+                else {Err(Fault{address:a,access:EXECUTE,present:true})}}
+            fn read(&self,_:u64,_:&mut[u8])->Result<(),Fault>{unreachable!()}
+            fn write(&self,_:u64,_:&[u8])->Result<(),Fault>{unreachable!()}
+            fn permits(&self,_:u64,_:usize,_:u8)->bool{false}
+            fn epoch(&self)->u64{4}
+            fn authorized(&self,_:u64,_:ByteSource)->bool{false}
+        }
+        use crate::rule::{RuleStore,Work,DecodeError};
+        let calls=Rc::new(RefCell::new(Vec::new()));let m=Memory::external(Box::new(Ext(calls.clone())));
+        let mut w=Work::default();let mut r=RuleStore::default();
+        let err=r.resolve(&m,0x1002,&mut w).err().unwrap();
+        assert_eq!(err,DecodeError::Fault(Fault{address:0x1003,access:EXECUTE,present:true}));
+        assert_eq!(&*calls.borrow(),&[0x1002,0x1003]);assert_eq!(w.fetched,1);
+    }
+    #[test]
+    fn max_length_does_not_probe_the_sixteenth_byte(){
+        use crate::rule::{RuleStore,Work,DecodeError};
+        let mut m=Memory::default();let mut idx=SpanIndex::new(8);let mut body=[0u8;4096];
+        body[4081..].fill(0x66);let f=m.new_frame(&body);m.map(0,f,READ|EXECUTE,&mut idx).unwrap();
+        let mut r=RuleStore::default();let mut w=Work::default();
+        assert_eq!(r.resolve(&m,4081,&mut w).err().unwrap(),DecodeError::TooLong);assert_eq!(w.fetched,15);
     }
 }

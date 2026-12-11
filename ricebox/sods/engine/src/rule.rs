@@ -49,6 +49,8 @@ impl Node {
 /// permission faults retain the exact byte address, including second pages.
 pub struct Fetch<'a> {
     memory: &'a Memory,
+    tail: &'a [u8],
+    next_source: ByteSource,
     pc: u64,
     bytes: [u8; 15],
     sources: [ByteSource; 15],
@@ -60,6 +62,8 @@ impl<'a> Fetch<'a> {
     fn new(memory: &'a Memory, pc: u64, work: &'a mut Work) -> Self {
         Self {
             memory,
+            tail: &[],
+            next_source:ByteSource{frame:0,offset:0,mapping:0},
             pc,
             bytes: [0; 15],
             sources: [ByteSource {
@@ -77,11 +81,15 @@ impl<'a> Fetch<'a> {
             return Err(DecodeError::TooLong);
         }
         if self.cursor == self.length {
-            let address = self
-                .pc
-                .checked_add(self.cursor as u64)
-                .ok_or(DecodeError::Unsupported)?;
-            let (b, s) = self.memory.fetch(address).map_err(DecodeError::Fault)?;
+            let (b,s)=if let Some((&v,rest))=self.tail.split_first(){
+                let src=self.next_source;self.tail=rest;self.next_source.offset+=1;(v,src)
+            }else{
+                let address=self.pc.checked_add(self.cursor as u64).ok_or(DecodeError::Unsupported)?;
+                if let Some((page,src))=self.memory.fetch_slice(address).map_err(DecodeError::Fault)?{
+                    let (&v,rest)=page.split_first().expect("nonempty admitted resident page");
+                    self.tail=rest;self.next_source=ByteSource{offset:src.offset+1,..src};(v,src)
+                }else{self.memory.fetch(address).map_err(DecodeError::Fault)?}
+            };
             self.bytes[self.length] = b;
             self.sources[self.length] = s;
             self.length += 1;
