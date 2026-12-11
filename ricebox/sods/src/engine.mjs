@@ -175,7 +175,7 @@ export function attach(e, {realtimeMilliseconds = Date.now} = {}, learning, onCo
   }
   function drive(budget, cooperative, unitsAtEntry) {
     if (!Number.isSafeInteger(budget) || budget < 0 || budget > 0xffffffff) throw new RangeError("budget must be a u32 integer");
-    const run=copiedRun ? fuel => copiedRun(fuel, +cooperative, snapshotSlot)
+    const run=copiedRun ? fuel => copiedRun(fuel, cooperative ? 1 : 0, snapshotSlot)
       : cooperative ? e.sods_run_cooperative : e.sods_run;
     let left=budget;
     // Catalog intake is synchronous advisory work, not a CPU Stop. Consume
