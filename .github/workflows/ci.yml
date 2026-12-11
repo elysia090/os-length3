@@ -375,6 +375,7 @@ jobs:
           unshare --user --map-user=65534 --map-group=65534 -- sh -c 'test "$(id -u):$(id -g)" = 65534:65534'
           make -C ricebox/sods check package-check check-machine-memory
           make -C ricebox/sods -f src/machine/cpu/Makefile check-machine-cpu
+          node ricebox/sods/test/installed/lock-consumer.mjs "$GITHUB_WORKSPACE/target/sods" "$RUNNER_TEMP/sods-consumer"
       - name: Run the offline installed package in a fresh Chrome Worker
         env:
           SODS_WASM: ${{ github.workspace }}/target/sods/sods.wasm
@@ -383,9 +384,7 @@ jobs:
         # loopback exists in the browser namespace; no host profiles are reused.
         run: |
           export SODS_INSTALLED_CONSUMER="$RUNNER_TEMP/sods-consumer"
-          mkdir -p "$SODS_INSTALLED_CONSUMER"
-          printf '%s\n' '{"private":true}' > "$SODS_INSTALLED_CONSUMER/package.json"
-          npm install --prefix "$SODS_INSTALLED_CONSUMER" --offline --ignore-scripts --no-audit --no-fund "$GITHUB_WORKSPACE"/target/sods/sods-*.tgz
+          npm ci --prefix "$SODS_INSTALLED_CONSUMER" --offline --ignore-scripts --no-audit --no-fund
           unshare --user --map-current-user --net --keep-caps sh -ec '
             ip link set lo up
             exec timeout --kill-after=2s 28s node --test ricebox/sods/test/browser-worker.test.mjs'
