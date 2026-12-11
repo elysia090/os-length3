@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {readFile} from 'node:fs/promises';
 import {createHash,randomBytes} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
-import {open,run} from '../src/index.mjs';
+import {open,run} from '../../src/index.mjs';
 const pins={bash:'b1579dd0f80f0a7afa772bfe389d73ce1b5c1e4c7e548dd839782f3bac82d95f',busybox:'5b10f1705ad5250b74aa56548d72263db52c9737061db005c8186c8c295e4d63',grants:'49df364dfd43755e1784ff6460f93095f25ec1f3c54d23d6911f5930f4197f23'};
 const paths={bash:process.env.SODS_BASH_ELF,busybox:process.env.SODS_BUSYBOX_ELF,grants:process.env.SODS_INPUT_GRANTS};
 const data={};

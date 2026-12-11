@@ -13,7 +13,7 @@ test('Node Worker: real blocked Wasm write, stop before reply, fresh replay, sho
   assert.equal(r.fresh,linux.status);
 });
 
-import {writeTicket} from '../src/write-ticket.mjs';
+import {writeTicket} from '../../src/write-ticket.mjs';
 
 test('tickets spend exactly one eight-byte cell and never coerce or recycle a reply',()=>{
   for(const n of [-2147483648,-5,0,1,2147483647]){
@@ -43,7 +43,7 @@ test('simultaneous physical responders publish exactly one terminal value',async
     parentPort.postMessage('ready');while(!Atomics.load(s,0))Atomics.wait(s,0,0);
     parentPort.postMessage(d.choice==='reply'?t.reply(-5):t.cancel());`;
   const workers=['reply','cancel'].map(choice=>new Worker(new URL('data:text/javascript,'+encodeURIComponent(code)),
-    {workerData:{choice,handle:ticket.buffer,start:start.buffer,url:new URL('../src/write-ticket.mjs',import.meta.url).href}}));
+    {workerData:{choice,handle:ticket.buffer,start:start.buffer,url:new URL('../../src/write-ticket.mjs',import.meta.url).href}}));
   try{
     assert.deepEqual(await Promise.all(workers.map(w=>once(w,'message').then(([x])=>x))),['ready','ready']);
     const answers=Promise.all(workers.map(w=>once(w,'message').then(([x])=>x)));

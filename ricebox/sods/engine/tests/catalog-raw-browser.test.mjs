@@ -6,7 +6,7 @@ import {spawn,execFileSync} from 'node:child_process';
 import {once} from 'node:events';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-const src=new URL('../src/',import.meta.url),compiler=readFileSync(process.env.SODS_WASM);
+const src=new URL('../../src/',import.meta.url),compiler=readFileSync(process.env.SODS_WASM);
 const page=`<!doctype html><script type=module>
 try{
  const lock='catalog-raw-owner';const worker=new Worker('/worker.mjs',{type:'module'});let prepared=0;

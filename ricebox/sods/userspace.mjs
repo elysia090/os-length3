@@ -1,31 +1,15 @@
-import { memoryAt, syscallStop } from "./src/user-stop.mjs";
-import { Image } from "./src/image.mjs";
-import { open } from "./src/index.mjs";
-import { captureInputs, enter } from "./src/launch.mjs";
+/** A Linux owner supplies its namespace and handles each call of an admitted ELF. */
+import {open} from './src/index.mjs';
+import {externalImage,startExternalImage} from './src/image.mjs';
 
-/** External syscall ownership is chosen before translation, never after a trap. */
-export function openUserspace(translatorBytes) { return open(translatorBytes, {profile: "userspace"}); }
-
-export async function startUserspace(image, options) {
-  if (!(image instanceof Image) || image.profile !== "userspace")
-    throw new TypeError("expected an external userspace image");
-  const inputs = captureInputs(options);
-  const api = new WebAssembly.Instance(await image.module()).exports;
-  const link = image.connect(api);
-  function stop(status) {
-    if (status === -2) {
-      let live = true;
-      return Object.freeze({kind: "need-code", pc: BigInt.asUintN(64, api.requestedPC.value), async resume() {
-        if (!live) throw new Error("process stop already consumed");
-        live = false;
-        return stop(await link());
-      }});
-    }
-    if (status !== -3) throw new Error("unexpected external process status " + status);
-    return syscallStop(api, guard => memoryAt(api, guard), value => stop(api.sysret(value)));
-  }
-  return stop(enter(api, inputs));
+export async function openUserspace(compiler) {
+  const translate = await open(compiler);
+  return (elf, options = {}) => {
+    if (options.files !== undefined) throw new TypeError('the external process owner supplies its namespace');
+    return externalImage(translate(elf,options));
+  };
 }
-
-// An explicitly granted external address space, not a standalone fallback.
-export {openMapped} from "./src/mapped.mjs";
+export function startUserspace(image, options = {}) {
+  return startExternalImage(image,options);
+}
+export {openMapped} from './src/mapped.mjs';

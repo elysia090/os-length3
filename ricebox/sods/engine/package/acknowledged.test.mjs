@@ -15,7 +15,7 @@ test('offline installed acknowledged stdout uses the same live real inbox in mai
     });
     const installed=createRequire(join(directory,'package.json'));
     assert.deepEqual(await readFile(installed.resolve('sods/compiler.wasm')),await readFile(process.env.SODS_WASM));
-    assert.deepEqual(await readFile(installed.resolve('sods/acknowledged-output')),await readFile(new URL('../src/acknowledged-output.mjs',import.meta.url)));
+    assert.deepEqual(await readFile(installed.resolve('sods/acknowledged-output')),await readFile(new URL('../../src/acknowledged-output.mjs',import.meta.url)));
     // A normal Linux short-write loop. Zero has its own finite no-progress
     // exit, and a later syscall explicitly computes and reads the new suffix.
     const binary=join(directory,'guest');

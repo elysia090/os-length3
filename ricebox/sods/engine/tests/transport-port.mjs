@@ -1,6 +1,6 @@
 // Witness for the optional bounded transport, not a guest or lifecycle emulator.
-import {open,run} from '../src/index.mjs';
-import {writeTicket} from '../src/write-ticket.mjs';
+import {open,run} from '../../src/index.mjs';
+import {writeTicket} from '../../src/write-ticket.mjs';
 
 async function execute({compiler,elf,nonce},post) {
   const returned=[];

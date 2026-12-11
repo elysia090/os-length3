@@ -1,5 +1,5 @@
 import {readFile} from 'node:fs/promises';
-import {open} from '../src/index.mjs';
+import {open} from '../../src/index.mjs';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 

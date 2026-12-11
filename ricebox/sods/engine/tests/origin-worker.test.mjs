@@ -10,7 +10,7 @@ import {test} from 'node:test';
 const ui=new URL('./origin-cases.mjs',import.meta.url);
 const compiler=await readFile(process.env.SODS_WASM), elf=await readFile(process.env.CATALOG_FIXTURES+'/cold');
 test('isolated real Chromium checks the same raw Wasm producers under a self-only worker policy',{timeout:18000},async()=>{
- const source=new URL('../src/',import.meta.url),dir=await mkdtemp(join(tmpdir(),'origin-'));
+ const source=new URL('../../src/',import.meta.url),dir=await mkdtemp(join(tmpdir(),'origin-'));
  const worker="import {verifyOrigin} from '/tests/origin-cases.mjs';try{const get=async p=>new Uint8Array(await(await fetch(p)).arrayBuffer());postMessage(await verifyOrigin(await get('/compiler'),await get('/elf')));}catch(e){postMessage({error:e.stack});}";
  const page="const w=new Worker('/worker.mjs',{type:'module'});w.onmessage=e=>{w.terminate();fetch('/done',{method:'POST',body:JSON.stringify(e.data)});};w.onerror=e=>fetch('/done',{method:'POST',body:JSON.stringify({error:e.message})});";
  const assets=new Map([['/',['text/html','<script type=module src="/page.mjs"></script>']],['/page.mjs',['text/javascript',page]],['/worker.mjs',['text/javascript',worker]],['/tests/origin-cases.mjs',['text/javascript',await readFile(ui)]],['/compiler',['application/wasm',compiler]],['/elf',['application/octet-stream',elf]]]);

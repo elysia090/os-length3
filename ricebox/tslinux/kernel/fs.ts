@@ -1,6 +1,7 @@
 // An in-memory POSIX tree: directories, regular files, symlinks and
 // character devices. Files may be lazy: their bytes arrive from a loader
 // (a host directory, an archive, browser storage) on first read.
+import type {BoundSocket} from './socket-owner.ts';
 import {epoch, random} from '../../host/platform.ts';
 import {DirOrder} from './dir-order.ts';
 
@@ -666,7 +667,7 @@ export class Fifo extends Node {
 
 /** A local socket's name (bind on a path): what connect finds there is the socket bound to it, while it is open. */
 export class SocketName extends Node {
-  // (endpoint: the socket bound to it, sys-net.ts says it.)
+  declare endpoint: BoundSocket | null;
   readonly size = 0;
   constructor(mode = 0o755) { super(S_IFSOCK | mode); this.endpoint = null; }
 }

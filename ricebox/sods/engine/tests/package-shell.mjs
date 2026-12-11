@@ -6,7 +6,7 @@ import {createHash,randomBytes} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {dirname,basename,join} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {open,run} from '../src/index.mjs';
+import {open,run} from '../../src/index.mjs';
 
 const BUSYBOX='5b10f1705ad5250b74aa56548d72263db52c9737061db005c8186c8c295e4d63';
 const BASH='b1579dd0f80f0a7afa772bfe389d73ce1b5c1e4c7e548dd839782f3bac82d95f';

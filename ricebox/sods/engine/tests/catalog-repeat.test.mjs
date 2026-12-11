@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
-import {attach} from '../src/engine.mjs';
-import {open, run} from '../src/index.mjs';
-import {imageState} from '../src/image.mjs';
+import {attach} from '../../src/engine.mjs';
+import {open, run} from '../../src/index.mjs';
+import {imageState} from '../../src/image.mjs';
 import {assemble} from './support.mjs';
 
 // A real page-directory miss occurs at the REP PC, after six already-charged

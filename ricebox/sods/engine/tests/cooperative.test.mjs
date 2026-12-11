@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {run} from '../src/index.mjs';
+import {run} from '../../src/index.mjs';
 import {assemble,module,instantiate} from './support.mjs';
 import {translate} from './native-oracle.mjs';
 

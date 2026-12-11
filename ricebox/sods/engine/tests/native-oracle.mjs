@@ -1,7 +1,7 @@
 // The assembler/linker and native executable are independent of the Wasm CPU.
 import {execFileSync,spawnSync} from 'node:child_process';
 import assert from 'node:assert/strict';
-import {open,run} from '../src/index.mjs';
+import {open,run} from '../../src/index.mjs';
 import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';

@@ -5,7 +5,7 @@ import {spawnSync} from 'node:child_process';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,chmodSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {open,run} from '../src/index.mjs';
+import {open,run} from '../../src/index.mjs';
 
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const compiler=readFileSync(process.argv[2]), rows=JSON.parse(readFileSync(0,'utf8'));

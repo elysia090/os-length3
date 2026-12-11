@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import test from 'node:test';
 import {assemble,guest,halt,translate} from './native-oracle.mjs';
-import {run} from '../src/index.mjs';
+import {run} from '../../src/index.mjs';
 const end='mov $37,%edi; '+halt+'\nbad:mov $99,%edi; '+halt,ok=n=>'cmp $'+n+',%rax; jne bad;';
 const lookup=f=>`lea path(%rip),%rdi;mov $${f},%esi;mov $2,%eax;syscall;`;
 const read=(fd,where,n)=>`mov $${fd},%edi;lea out+${where}(%rip),%rsi;mov $${n},%edx;xor %eax,%eax;syscall;`;

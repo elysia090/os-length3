@@ -1,5 +1,6 @@
 // Open file descriptions and per-process descriptor tables.
 
+import type {BoundSocket, SocketReleaseView} from './socket-owner.ts';
 import type {TimerFd} from './timerfd.ts';
 import type {Dir, Entry, Mount} from './fs.ts';
 
@@ -178,6 +179,7 @@ export interface Counter { count: bigint; semaphore: boolean; changes: number }
 export interface Interest { desc: Description; events: number; data: bigint; seen: number; off: boolean }
 
 export class Description {
+  declare sock?: BoundSocket;
   declare kind: Kind;
   declare node: Entry | null;
   declare pipe: Pipe | null;
@@ -232,10 +234,11 @@ export class Description {
   }
   retain(): this { this.refs++; return this; }
   release(): void {
+    const attachment: SocketReleaseView = this;
     if (this.closed) return; // A terminal callback may reenter release.
     if (--this.refs > 0) {
       // A local socket still held, perhaps only by descriptors in flight that no one can receive any more (sys-net.ts).
-      if (this.kind === 'socket') this.sock?.released();
+      if (this.kind === 'socket') attachment.sock?.released();
       return;
     }
     this.closed = true;
@@ -248,7 +251,7 @@ export class Description {
     try { if (this.pipe && (this.kind === 'pipe-w' || this.kind === 'pipe-rw')) { this.pipe.writers--; this.pipe.changes++; } }
     catch (error) { (errors ??= []).push(error); }
     // A local socket's last descriptor gone: it is closed even if another finalizer failed.
-    try { if (this.kind === 'socket') this.sock?.close(); } catch (error) { (errors ??= []).push(error); }
+    try { if (this.kind === 'socket') attachment.sock?.close(); } catch (error) { (errors ??= []).push(error); }
     retirementFailed(errors);
   }
 }

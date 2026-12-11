@@ -12,7 +12,7 @@ import {assemble,guest,translator} from './native-oracle.mjs';
 import {code} from './transport-replay.mjs';
 import {exercisePartial} from './transport-partial.mjs';
 import {browserReplay} from './transport-browser.mjs';
-const here=dirname(fileURLToPath(import.meta.url)),source=resolve(here,'..');
+const here=dirname(fileURLToPath(import.meta.url)),source=resolve(here,'../..');
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const inputs=()=>Object.fromEntries(['old','fresh','partialOld','partialFresh'].map(key=>[key,randomBytes(8).toString('hex')]));
 const expectedPartial={oldReturned:[5],oldAcceptedBytes:5,oldEvents:['offer','offer','error'],lateAccepted:false,staleWaiters:0,fresh:37,accepted:[5,11,3]};
@@ -38,18 +38,18 @@ test('real bounded output Stop on source and installed Node/Chromium after zero 
     assert.equal(hash(readFileSync(new URL(ticketUrl))),hash(readFileSync(join(source,'src/write-ticket.mjs'))));
     // The original test bodies are unchanged. These two test-only module
     // adapters resolve the real package exports, not a checkout fallback.
-    mkdirSync(join(work,'src'));mkdirSync(join(work,'test'));
+    mkdirSync(join(work,'src'));const tests=join(work,'engine','tests');mkdirSync(tests,{recursive:true});
     writeFileSync(join(work,'src/index.mjs'),"export {open,run} from 'sods';\n");
     writeFileSync(join(work,'src/write-ticket.mjs'),"export {writeTicket} from 'sods/write-ticket';\n");
-    for(const name of ['native-oracle.mjs','transport-replay.test.mjs','transport-replay.mjs','transport-port.mjs','transport-partial.mjs'])copyFileSync(join(here,name),join(work,'test',name));
+    for(const name of ['native-oracle.mjs','transport-replay.test.mjs','transport-replay.mjs','transport-port.mjs','transport-partial.mjs'])copyFileSync(join(here,name),join(tests,name));
     const childEnv={...process.env,SODS_WASM:cc};delete childEnv.NODE_TEST_CONTEXT;
-    const result=spawnSync(process.execPath,['--test','--test-reporter=tap',join(work,'test/transport-replay.test.mjs')],{env:childEnv,encoding:'utf8',timeout:15000});
+    const result=spawnSync(process.execPath,['--test','--test-reporter=tap',join(tests,'transport-replay.test.mjs')],{env:childEnv,encoding:'utf8',timeout:15000});
     assert.ifError(result.error);assert.equal(result.status,0,result.stdout+result.stderr);
     for(const summary of ['tests 3','pass 3','fail 0','skipped 0'])assert.match(result.stdout,new RegExp('^# '+summary+'$', 'm'));
     t.diagnostic(result.stdout.trim());
     const second=inputs();native(f,second);
-    const {exercisePartial:installedPartial}=await import(pathToFileURL(join(work,'test/transport-partial.mjs')).href);
-    const partial=await installedPartial(()=>new Worker(pathToFileURL(join(work,'test/transport-port.mjs'))),compiler,f.elf,second.partialOld,second.partialFresh);
+    const {exercisePartial:installedPartial}=await import(pathToFileURL(join(tests,'transport-partial.mjs')).href);
+    const partial=await installedPartial(()=>new Worker(pathToFileURL(join(tests,'transport-port.mjs'))),compiler,f.elf,second.partialOld,second.partialFresh);
     assert.deepEqual(partial,expectedPartial);t.diagnostic(JSON.stringify({route:'installed-node',partial}));
     t.diagnostic(JSON.stringify({route:'installed-chromium',...await browserReplay(entry,compiler,f.elf,second)}));
   }finally{rmSync(work,{recursive:true,force:true});}

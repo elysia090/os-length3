@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import test from 'node:test';
 import {assemble,guest,halt,translate} from './native-oracle.mjs';
-import {run} from '../src/index.mjs';
+import {run} from '../../src/index.mjs';
 const zero='mov $37,%edi; '+halt, bad='bad: mov $88,%edi; '+halt;
 const text=(name,dest)=>`lea ${name}(%rip),%rdi; lea ${dest}(%rip),%rsi; mov $4,%eax; syscall; test %rax,%rax; jne bad;`;
 const printf=(name,n)=>`mov $1,%eax;mov $1,%edi;lea ${name}(%rip),%rsi;mov $${n},%edx;syscall;`;

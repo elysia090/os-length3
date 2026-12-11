@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {pipes} from "./native-pipes.mjs";
 import test from "node:test";
 import {assemble,guest,halt,translate} from "./native-oracle.mjs";
-import {run} from "../src/index.mjs";
+import {run} from "../../src/index.mjs";
 
 const good="mov $37,%edi; "+halt;
 const mov=(v,r)=>`movabs $0x${BigInt.asUintN(64,BigInt(v)).toString(16)},%${r}`;

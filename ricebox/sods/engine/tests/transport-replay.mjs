@@ -1,4 +1,4 @@
-import {writeTicket} from '../src/write-ticket.mjs';
+import {writeTicket} from '../../src/write-ticket.mjs';
 // A real partially accepted write must return to this exact guest; no test
 // code generates its following offers, errno exit or success exit.
 export const code=`mov 16(%rsp),%r12

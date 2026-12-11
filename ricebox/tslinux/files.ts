@@ -5,7 +5,7 @@ import {runFileProcess} from './file-process.ts';
 import {Cred, HOST, NOBODY} from './kernel/cred.ts';
 import {FdTable} from './kernel/fd.ts';
 import {E, FsError, Vfs} from './kernel/fs.ts';
-import {execSource, ExecPreparationChangedError} from './kernel/exec/source.ts';
+import {execSource, ExecPreparationChangedError} from './kernel/exec/file-source.ts';
 
 export {File, Vfs, mountTarget} from './kernel/fs.ts';
 export {Description, FdTable} from './kernel/fd.ts';

@@ -37,7 +37,7 @@ export const distinctBudgetGuest=
 if(typeof DedicatedWorkerGlobalScope!=='undefined' && self instanceof DedicatedWorkerGlobalScope) {
   self.onmessage=async({data:{name,control}})=>{
     try{
-      const {open,run}=await import('../src/index.mjs');
+      const {open,run}=await import('../../src/index.mjs');
       const read=async url=>{const r=await fetch(url);if(!r.ok)throw Error('missing '+url);return new Uint8Array(await r.arrayBuffer());};
       const [cc,elf]=await Promise.all([read('/translator.wasm'),read('/elf/'+name)]);
       const image=(await open(cc))(elf);

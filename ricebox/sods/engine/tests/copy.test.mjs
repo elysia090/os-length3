@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFile} from 'node:fs/promises';
 import {assemble} from './support.mjs';
-import {open} from '../src/index.mjs';
-import {imageState} from '../src/image.mjs';
-import {attach} from '../src/engine.mjs';
-import {learningCache} from '../src/learning.mjs';
+import {open} from '../../src/index.mjs';
+import {imageState} from '../../src/image.mjs';
+import {attach} from '../../src/engine.mjs';
+import {learningCache} from '../../src/learning.mjs';
 import {meterLoader,payloadCalls} from './loader-meter.mjs';
 
 const compiler=await readFile(process.env.SODS_WASM);

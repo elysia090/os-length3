@@ -21,17 +21,20 @@ try {
     await copyFile(compiler,join(stage,'cpu.wasm'));
   }else{
     const acknowledged=profileInput;
-    const files=['README.md','userspace.mjs','userspace.d.mts','src/index.mjs','src/image.mjs','src/write-ticket.mjs','src/write-ticket.d.mts','src/mapped.mjs','src/mapped.d.mts','src/engine.mjs','src/learning.mjs','src/work.mjs','src/input.mjs','src/mapped-memory.mjs'];
+    // The source package and the staged package publish one explicit regular
+    // inventory. A feature's files are added only to its private staging area.
+    const metadata = JSON.parse(await readFile(join(source,'package.json'),'utf8'));
+    const files = metadata.files.filter(name => name !== 'compiler.wasm');
     for(const name of files){await mkdir(dirname(join(stage,name)),{recursive:true});await copyFile(join(source,name),join(stage,name));}
     if (acknowledged) {
       // Only the explicitly chosen archive exposes this opt-in feature. It
       // retains the regular compiler and every ordinary package export.
-      const metadata = JSON.parse(await readFile(join(source,'package.json'),'utf8'));
       metadata.exports['./acknowledged-output'] = {
         types:'./src/acknowledged-output.d.mts', default:'./src/acknowledged-output.mjs',
       };
       metadata.exports['./compiler-acknowledged.wasm'] = './compiler-acknowledged.wasm';
-      metadata.files.push('compiler-acknowledged.wasm','ACKNOWLEDGED-OUTPUT.md');
+      metadata.files.push('src/acknowledged-output.mjs','src/acknowledged-output.d.mts',
+        'compiler-acknowledged.wasm','ACKNOWLEDGED-OUTPUT.md');
       await writeFile(join(stage,'package.json'),JSON.stringify(metadata,null,2)+'\n');
       for (const file of ['acknowledged-output.mjs','acknowledged-output.d.mts'])
         await copyFile(join(source,'src',file),join(stage,'src',file));

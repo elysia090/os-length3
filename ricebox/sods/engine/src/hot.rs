@@ -1,6 +1,9 @@
 //! Promotion is a scheduling policy, not a timing lower bound. Many short
 //! invocations do not imply a profitable run. Only active loops need resetting.
 use crate::cache::RelImage;
+mod exits;
+use exits::ActiveLoops;
+
 #[derive(Clone, Copy, Debug)]
 struct Profile {
     header: u64,
@@ -16,7 +19,7 @@ pub struct HotLoops {
     base: u64,
     index: RelImage<u32>,
     profiles: Vec<Profile>,
-    active: Vec<u32>,
+    active: ActiveLoops,
     cold_work: u64,
     min_streak: u64,
 }
@@ -26,13 +29,16 @@ impl HotLoops {
             base,
             index: RelImage::new(length),
             profiles: Vec::new(),
-            active: Vec::new(),
+            active: ActiveLoops::new(),
             cold_work: 4096,
             min_streak: 128,
         }
     }
     pub fn branch(&mut self, pc: u64, target: u64, taken: bool, retired: u64) -> bool {
-        self.transfer(if taken { target } else { pc.saturating_add(1) });
+        self.active.transfer(
+            &mut self.profiles,
+            if taken { target } else { pc.saturating_add(1) },
+        );
         if target > pc {
             return false;
         }
@@ -65,16 +71,15 @@ impl HotLoops {
             id
         };
         if !taken {
-            self.deactivate(id);
+            self.active.deactivate(&mut self.profiles, id);
             return false;
         }
         let p = &mut self.profiles[id as usize];
         if p.active.is_none() {
             p.entries = p.entries.saturating_add(1);
-            p.active = Some(self.active.len());
-            self.active.push(id);
             p.last_retired = retired;
             p.streak = 0;
+            self.active.activate(&mut self.profiles, id);
             return false;
         }
         let work = retired.saturating_sub(p.last_retired);
@@ -89,31 +94,7 @@ impl HotLoops {
             false
         }
     }
-    fn transfer(&mut self, destination: u64) {
-        let mut i = 0;
-        while i < self.active.len() {
-            let id = self.active[i];
-            let p = &self.profiles[id as usize];
-            if destination < p.header || destination > p.backedge {
-                self.deactivate(id);
-            } else {
-                i += 1;
-            }
-        }
-    }
-    fn deactivate(&mut self, id: u32) {
-        let p = &mut self.profiles[id as usize];
-        p.streak = 0;
-        if let Some(position) = p.active.take() {
-            self.active.swap_remove(position);
-            if let Some(&moved) = self.active.get(position) {
-                self.profiles[moved as usize].active = Some(position);
-            }
-        }
-    }
     pub fn leave(&mut self) {
-        while let Some(&id) = self.active.last() {
-            self.deactivate(id);
-        }
+        self.active.clear(&mut self.profiles);
     }
 }

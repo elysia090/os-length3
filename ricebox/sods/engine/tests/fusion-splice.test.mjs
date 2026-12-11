@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFile,writeFile} from 'node:fs/promises';
 import {test} from 'node:test';
-import {attach} from '../src/engine.mjs';
+import {attach} from '../../src/engine.mjs';
 import {assemble, module as baseline, report16} from './support.mjs';
 
 const compiler=await WebAssembly.compile(await readFile(process.env.SODS_FUSION_WASM));

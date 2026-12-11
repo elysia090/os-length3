@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {assemble} from './support.mjs';
-import {open} from '../src/index.mjs';
+import {open} from '../../src/index.mjs';
 const compiler=await readFile(process.env.SODS_WASM);
 export const translate=await open(compiler);
 // Two independently reached indirect targets have identical machine bytes.

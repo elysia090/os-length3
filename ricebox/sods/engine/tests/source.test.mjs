@@ -5,7 +5,7 @@ import {test} from 'node:test';
 import {spawnSync} from 'node:child_process';
 import {writeFileSync} from 'node:fs';
 import vm from 'node:vm';
-import {open,run} from '../src/index.mjs';
+import {open,run} from '../../src/index.mjs';
 import {assemble,guest,halt,translator} from './native-oracle.mjs';
 const rows=b=>Array.from({length:b.readUInt16LE(56)},(_,i)=>{
   const p=Number(b.readBigUInt64LE(32))+56*i;

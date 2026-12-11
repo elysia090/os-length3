@@ -2,9 +2,9 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFile} from 'node:fs/promises';
-import {open, run} from '../src/index.mjs';
-import {instantiate} from '../src/engine.mjs';
-import {imageState} from '../src/image.mjs';
+import {open, run} from '../../src/index.mjs';
+import {instantiate} from '../../src/engine.mjs';
+import {imageState} from '../../src/image.mjs';
 import {assemble} from './support.mjs';
 
 const compiler=await readFile(process.env.SODS_WASM);

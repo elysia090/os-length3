@@ -3,7 +3,7 @@ import test from "node:test";
 import {spawnSync} from "node:child_process";
 import {assemble,compare,guest,halt,startWitness,translate} from "./native-oracle.mjs";
 import {observeGlobals} from "./observe-globals.mjs";
-import {run} from "../src/index.mjs";
+import {run} from "../../src/index.mjs";
 
 const exit="mov $37,%edi; "+halt;
 const native=f=>{const n=spawnSync(f.file,[],{timeout:1500});assert.ifError(n.error);return n;};

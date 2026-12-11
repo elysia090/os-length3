@@ -3,8 +3,8 @@ import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import {assemble,guest,halt,translate} from './native-oracle.mjs';
 import {native} from './native-pipes.mjs';
-import {run} from '../src/index.mjs';
-import {attach} from '../src/engine.mjs';
+import {run} from '../../src/index.mjs';
+import {attach} from '../../src/engine.mjs';
 import {meterCalls} from './loader-meter.mjs';
 
 const clock=(address,id='0')=>`movabs $${id},%rdi; lea ${address}(%rip),%rsi; mov $228,%eax; syscall`;

@@ -6,7 +6,7 @@ import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-import {instantiate, open} from '../src/engine.mjs';
+import {instantiate, open} from '../../src/engine.mjs';
 
 export {instantiate};
 

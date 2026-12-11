@@ -1,5 +1,5 @@
 import {parentPort,workerData} from 'node:worker_threads';
-import {openMapped} from '../userspace.mjs';
+import {openMapped} from '../../userspace.mjs';
 import {mappedSpace,complete} from './mapped-support.mjs';
 const cpu=await openMapped(workerData.compiler),{space,entry,stack}=mappedSpace(workerData.elf);
 const result=await complete(cpu(space,{entry,stack}));

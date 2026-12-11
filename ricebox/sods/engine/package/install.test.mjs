@@ -10,7 +10,7 @@ import {createRequire} from 'node:module';
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 test('offline package supplies the same CPU to installed image, userspace and mapped main/Worker consumers',async()=>{
   const build=resolve(process.env.SODS_PACKAGE_DIR);
-  const metadata=JSON.parse(await readFile(new URL('../package.json',import.meta.url)));
+  const metadata=JSON.parse(await readFile(new URL('../../package.json',import.meta.url)));
   const work=await mkdtemp(join(tmpdir(),'sods-install-'));
   try {
     const fresh=join(work,'consumer');await mkdir(fresh);
@@ -20,7 +20,7 @@ test('offline package supplies the same CPU to installed image, userspace and ma
     const installed=createRequire(join(fresh,'package.json'));
     const root=resolve(dirname(installed.resolve('sods')),'..');
     for(const path of ['src/index.mjs','src/image.mjs','src/write-ticket.mjs','src/write-ticket.d.mts','src/mapped.mjs','src/mapped.d.mts','userspace.mjs','userspace.d.mts','src/engine.mjs','src/learning.mjs','src/work.mjs','src/input.mjs','src/mapped-memory.mjs'])
-      assert.equal(hash(await readFile(join(root,path))),hash(await readFile(new URL('../'+path,import.meta.url))),path);
+      assert.equal(hash(await readFile(join(root,path))),hash(await readFile(new URL('../../'+path,import.meta.url))),path);
     assert.equal(hash(await readFile(installed.resolve('sods/compiler.wasm'))),hash(await readFile(join(build,'sods.wasm'))));
     for(const name of ['installed.mjs','installed-mapped.mjs'])await copyFile(new URL(name,import.meta.url),join(fresh,name));
     const nonce=randomBytes(8).toString('hex'),file=join(work,'guest');

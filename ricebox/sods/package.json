@@ -2,14 +2,38 @@
   "name": "sods",
   "version": "0.0.1",
   "private": true,
+  "engines": {
+    "node": ">=22.18"
+  },
   "type": "module",
-  "description": "Translate supported x86-64 Linux ELF processes to WebAssembly",
+  "description": "Owned x86-64 process images and an external-memory CPU on WebAssembly",
   "exports": {
     ".": "./src/index.mjs",
-    "./write-ticket": {"types":"./src/write-ticket.d.mts","import":"./src/write-ticket.mjs"},
-    "./userspace": {"types": "./userspace.d.mts", "import": "./userspace.mjs"},
-    "./compiler.wasm": "./compiler.wasm"
+    "./userspace": {
+      "types": "./userspace.d.mts",
+      "default": "./userspace.mjs"
+    },
+    "./compiler.wasm": "./compiler.wasm",
+    "./write-ticket": {
+      "types": "./src/write-ticket.d.mts",
+      "import": "./src/write-ticket.mjs"
+    }
   },
-  "files": ["src/*.mjs", "src/*.d.mts", "userspace.mjs", "userspace.d.mts", "compiler.wasm"],
-  "engines": { "node": ">=22.18" }
+  "files": [
+    "./README.md",
+    "compiler.wasm",
+    "src/engine.mjs",
+    "src/image.mjs",
+    "src/index.mjs",
+    "src/input.mjs",
+    "src/learning.mjs",
+    "src/mapped-memory.mjs",
+    "src/mapped.d.mts",
+    "src/mapped.mjs",
+    "src/work.mjs",
+    "src/write-ticket.d.mts",
+    "src/write-ticket.mjs",
+    "userspace.d.mts",
+    "userspace.mjs"
+  ]
 }

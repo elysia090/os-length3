@@ -207,8 +207,7 @@ impl Process {
                     (a as i32, b, c)
                 };
                 match Self::path(memory, address)
-                    .and_then(|p| self.files.resolve_at(fd, &p))
-                    .and_then(|p| self.files.open(&p, flags as u32))
+                    .and_then(|p| self.files.open_at(fd, &p, flags as u32))
                 {
                     Ok(fd) => Value(fd),
                     Err(e) => Value(e),
@@ -226,9 +225,7 @@ impl Process {
                         if p.is_empty() && flags & 0x1000 != 0 {
                             self.files.stat_empty(a as i32)
                         } else {
-                            self.files
-                                .resolve_at(a as i32, &p)
-                                .and_then(|p| self.files.stat(&p))
+                            self.files.stat_at(a as i32, &p)
                         }
                     });
                     (metadata, c)
@@ -647,3 +644,6 @@ impl Process {
         self.files.output(fd) == Ok(1)
     }
 }
+
+#[cfg(test)]
+mod path_resolution_tests;

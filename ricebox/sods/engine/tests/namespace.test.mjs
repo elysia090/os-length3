@@ -4,7 +4,7 @@ import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
 import {spawnSync} from 'node:child_process';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {open,run} from '../src/index.mjs';
+import {open,run} from '../../src/index.mjs';
 import {assemble} from './support.mjs';
 const compiler=await readFile(process.env.SODS_WASM);
 const report=`mov $1,%eax

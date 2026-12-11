@@ -1,6 +1,6 @@
-import {open,run} from '../src/index.mjs';
-import {instantiate} from '../src/engine.mjs';
-import {imageState} from '../src/image.mjs';
+import {open,run} from '../../src/index.mjs';
+import {instantiate} from '../../src/engine.mjs';
+import {imageState} from '../../src/image.mjs';
 const ok=(v,label)=>{if(!v)throw Error(label);};
 const same=(a,b,label)=>ok(JSON.stringify(a,(_,v)=>typeof v==='bigint'?`${v}n`:v)===JSON.stringify(b,(_,v)=>typeof v==='bigint'?`${v}n`:v),label);
 const opts={argv:['guest'],env:[],randomBytes:new Uint8Array(16)};

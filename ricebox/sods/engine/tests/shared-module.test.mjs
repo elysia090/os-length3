@@ -60,9 +60,9 @@ test('separate Images do not share native jobs, even for identical source and se
 
 test('receipt limit neither authorizes a new entry nor repeats an equal retained Module',async t=>{
   const {assemble}=await import('./support.mjs');
-  const {open,run}=await import('../src/index.mjs');
+  const {open,run}=await import('../../src/index.mjs');
   const {readFile}=await import('node:fs/promises');
-  const {imageState}=await import('../src/image.mjs');
+  const {imageState}=await import('../../src/image.mjs');
   const n=1024,write=name=>'mov $1,%eax;mov $1,%edi;lea '+name+'(%rip),%rsi;mov $5,%edx;syscall';
   const fixtures=await assemble('lea first(%rip),%r13;call *%r13;ud2\nfirst:xor %r8,%r8;'+write('armed')+';lea b0(%rip),%r13;jmp *%r13\n'+Array.from({length:n},(_,i)=>'b'+i+':inc %r8;lea b'+(i+1)+'(%rip),%r13;jmp *%r13').join('\n')+'\nb1024:cmp $1024,%r8;jne bad;'+write('done')+';mov $37,%edi;mov $60,%eax;syscall;bad:ud2\n.data\narmed:.ascii "ARM!\\n"\ndone:.ascii "DONE\\n"');
   assert.equal(fixtures.native.status,37);assert.equal(fixtures.native.stdout.toString(),'ARM!\nDONE\n');

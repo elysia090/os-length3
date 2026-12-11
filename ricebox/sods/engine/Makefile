@@ -39,9 +39,10 @@ stock-check: build
 	"$(NODE)" "$(ROOT)tests/build-meter.mjs" "$(CARGO)" "$(BUILD)"
 	SODS_WASM="$(WASM)" "$(NODE)" --test "$(ROOT)tests/stock.test.mjs"
 
-.PHONY: package
+.PHONY: package package-from-compiler
 package: build
-	"$(NODE)" "$(ROOT)tools/package.mjs" "$(ROOT)" "$(WASM)" "$(BUILD)"
+package package-from-compiler:
+	"$(NODE)" "$(ROOT)tools/package.mjs" "$(ROOT).." "$(WASM)" "$(BUILD)"
 
 .PHONY: package-check
 package-check: package
@@ -117,11 +118,12 @@ ACK_BUILD ?= $(BUILD)/acknowledged
 ACK_RAW := $(ACK_BUILD)/wasm32-unknown-unknown/release/sods.wasm
 ACK_WASM := $(ACK_BUILD)/sods.wasm
 ACK_PACKAGE ?= $(ACK_BUILD)/package
-.PHONY: package-acknowledged package-acknowledged-check
+.PHONY: package-acknowledged package-acknowledged-from-compiler package-acknowledged-check
 package-acknowledged: build
+package-acknowledged package-acknowledged-from-compiler:
 	RUSTFLAGS="-D warnings -C link-arg=--export-table -C link-arg=--growable-table -C link-arg=--export=sods_lengths" "$(CARGO)" build --manifest-path "$(ROOT)Cargo.toml" --frozen --offline --release --target wasm32-unknown-unknown --features acknowledged-output --target-dir "$(ACK_BUILD)"
 	"$(NODE)" "$(ROOT)tools/compiler.mjs" "$(ACK_RAW)" "$(ACK_WASM)" "$(BUILD)/catalog-index.wasm"
-	"$(NODE)" "$(ROOT)tools/package.mjs" "$(ROOT)" "$(WASM)" "$(ACK_PACKAGE)" "$(ACK_WASM)"
+	"$(NODE)" "$(ROOT)tools/package.mjs" "$(ROOT).." "$(WASM)" "$(ACK_PACKAGE)" "$(ACK_WASM)"
 package-acknowledged-check: package-acknowledged
 	SODS_ACK_PACKAGE="$(ACK_PACKAGE)/sods-0.0.1.tgz" SODS_WASM="$(WASM)" "$(NODE)" --test "$(ROOT)package/acknowledged.test.mjs"
 	# The original installed consumer compares its compiler to the adjacent reference.

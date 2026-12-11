@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {spawnSync} from 'node:child_process';
 import {assemble,guest,halt,translate,startWitness} from './native-oracle.mjs';
-import {run} from '../src/index.mjs';
+import {run} from '../../src/index.mjs';
 const layout='ENTRY(_start) PHDRS { c PT_LOAD FLAGS(5); d PT_LOAD FLAGS(6); } SECTIONS { . = 0x100401000; .text : { *(.text) } :c . = 0x100410000; .data : { *(.data) } :d }';
 const base=0x100410000n, input=Buffer.from(Array.from({length:8192},(_,i)=>(i*61+17)&255));
 const native=f=>{const n=spawnSync(f.file,[],{timeout:1500});assert.ifError(n.error);assert.equal(n.signal,null);assert.equal(n.status,37);return n;};

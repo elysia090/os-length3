@@ -3,7 +3,7 @@ import {native} from './native-pipes.mjs';
 import test from 'node:test';
 import {assemble,guest,halt,translate,startWitness} from './native-oracle.mjs';
 import {meterFunction,observeGlobals} from './observe-globals.mjs';
-import {run} from '../src/index.mjs';
+import {run} from '../../src/index.mjs';
 
 const end='mov $37,%edi; '+halt, bad='bad: mov $99,%edi; '+halt;
 const data='.data\n.byte 0xa5\npath:.asciz "/dev/tty"\nother:.asciz "/dev/ttyX"';

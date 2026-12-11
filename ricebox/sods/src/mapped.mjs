@@ -1,122 +1,77 @@
-import {requireMappedCompiler} from './compiler-abi.mjs';
-import {taskLinks} from './mapped-links.mjs';
-import {mappedCache} from './mapped-cache.mjs';
-import {taskContext} from './task-context.mjs';
-import { memoryAt, syscallStop } from './user-stop.mjs';
-
-const u64 = x => BigInt.asUintN(64, x);
-const mapped = x => typeof x === 'bigint' && x >= 0n && x < (1n << 32n);
-// Pass this borrowed compiler view directly to WebAssembly.compile: it takes
-// its own snapshot synchronously, before the next emitter can reuse the buffer.
-function resultView(cc, size) {
-  if (!size) throw new RangeError('mapped code exceeds translation capacity');
-  return new Uint8Array(cc.memory.buffer, cc.output(), size);
-}
-
-/** Translate only the bounded instruction window of the live RX grant.
- * The core's private PC index and table do not share any guest bytes. */
-export async function openMapped(translator, {cacheBytes,readTsc = () => BigInt(Math.floor(performance.now()*1e6))} = {}) {
-  // One virtual GHz, monotonic and local to this clock domain. Not UTC
-  // and never a count of callbacks or translations.
-  if (typeof readTsc !== 'function') throw new TypeError('monotonic TSC source required');
-  let previousTick = 0n;
-  function ticks() {
-    const tick=readTsc();
-    if (typeof tick !== 'bigint' || tick < previousTick || tick >= (1n<<64n)) throw new RangeError('invalid virtual TSC');
-    previousTick=tick; return tick;
-  }
-  const factory = translator instanceof WebAssembly.Module ? translator : await WebAssembly.compile(translator);
-  requireMappedCompiler(factory);
-  const cc = new WebAssembly.Instance(factory).exports;
-  const capacity = cc.mappedCapacity();
-  const [coreModule, stringsModule] = await Promise.all([
-    WebAssembly.compile(resultView(cc, cc.mappedCore())),
-    WebAssembly.compile(resultView(cc, cc.mappedStrings())),
-  ]);
-  const cache=mappedCache(capacity,(pc,window)=>{
-    new Uint8Array(cc.memory.buffer,cc.output(),window.length).set(window);
-    const code=resultView(cc,cc.mappedBlock(pc,window.length)),proof=cc.mappedProof()>>>0;
-    return {code,proof:proof&0x7fffffff,exact:!!(proof>>>31)};
-  },cacheBytes);
-  const work={instances:0,links:0,generations:0,retained:0,retired:0};
-  function startMapped(space, {entry, stack, budget = 4096}) {
-    const memory=space.memory;
-    // The ordinary RMW sequences have one task and unshared RAM. A shared
-    // Wasm memory cannot silently enroll in that contract.
-    const backing=Object.getOwnPropertyDescriptor(WebAssembly.Memory.prototype,'buffer').get.call(memory);
-    Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,'byteLength').get.call(backing);
-    if (!mapped(entry) || !mapped(stack) || stack < 128n || !space.permits(stack - 128n, 128n, 'write') ||
-        !Number.isInteger(budget) || budget < 1 || budget > 0x7fffffff)
-      throw new RangeError('invalid mapped process entry, stack or budget');
-    const regs = Object.create(null), lanes = Object.create(null), word = n => new WebAssembly.Global({value:'i64',mutable:true}, n);
-    for (let i=0;i<17;i++) regs['g'+i] = word(i === 4 ? stack : i === 16 ? 0x202n : 0n);
-    regs.g21 = word(0n); // FS base, shared with every fragment of this task
-    const core = new WebAssembly.Instance(coreModule,{regs}).exports;
-    const links=taskLinks(core,space,work),{stable,refresh}=links;
-    function address(va, n, mode) {
-      stable(); va=u64(va);
-      // The scalar/REP emitter tells the VM the exact bytes and rights.
-      const read = (mode & 4) !== 0, write = (mode & 2) !== 0;
-      if ((!read && !write) || (mode & ~6) || !mapped(va) || n < 0n || n > (1n<<32n)) return -1;
-      if (read && !space.beginRead(va,n)) return -1;
-      stable();
-      if (write && !space.beginWrite(va,n)) return -1;
-      stable();
-      return Number(va);
+/** An external process owner supplies text grants and data-memory operations.
+ * All instruction, flag and retirement semantics run in the same resident CPU. */
+import {instantiate} from './engine.mjs';
+const word=(value,name)=> {
+  if(typeof value!=='bigint'||value<0n||value>0xffffffffffffffffn)throw new RangeError(`${name} must be u64`);
+  return value;
+};
+export async function openMapped(compiler,options={}) {
+  if(options.readTsc!==undefined)throw new TypeError('timestamp-counter instruction is outside the mapped profile');
+  if(options.cacheBytes!==undefined&&options.cacheBytes!==0)throw new RangeError('cross-owner mapped retention is not yet admitted; cacheBytes must be zero');
+  const module=compiler instanceof WebAssembly.Module?compiler:await WebAssembly.compile(compiler);
+  const names=new Set(WebAssembly.Module.exports(module).filter(x=>x.kind==='function').map(x=>x.name));
+  for(const name of ['sods_mapped_new','sods_mapped_enter','sods_context_word'])
+    if(!names.has(name))throw new TypeError(`Incompatible Sods mapped compiler: missing function export "${name}"`);
+  const stats={compilations:0,reflections:1,instances:0,links:0,generations:0,retained:0,retired:0,reuses:0,rechecks:0,conflicts:0,evictions:0,entries:0,bytes:0,proofBytes:0,peakBytes:0,limit:0};
+  const create=(space,{entry,stack,budget=8192}={})=> {
+    word(entry,'entry');word(stack,'stack');
+    if(!Number.isSafeInteger(budget)||budget<0||budget>0xffffffff)throw new RangeError('mapped budget must be a u32');
+    if(!(space?.memory instanceof WebAssembly.Memory)||['find','permits','beginRead','beginWrite'].some(name=>typeof space[name]!=='function'))throw new TypeError('invalid mapped address space');
+    const engine=instantiate(module,()=>{throw new Error('external OS must receive all process services');});
+    stats.instances++;
+    engine.mapped(space,entry,stack,(name,n)=>{stats[name]+=n;});
+    let active=true,lastBindings=0n,lastBuilds=0,closed=false;
+    function account() {
+      const work=engine.work();
+      const builds=engine.resources().compilations;stats.compilations+=builds-lastBuilds;lastBuilds=builds;
+      stats.links+=Number(work.regionBindings-lastBindings);lastBindings=work.regionBindings;
     }
-    const {repeat} = new WebAssembly.Instance(stringsModule,{regs,space:{memory,
-      span(va, width, _backwards, mode) {
-        const at = address(va,width,mode);
-        // Offer just the current element: no lazy page or write-dirty side
-        // effect in advance of the actual REP iteration.
-        return at === -1 ? 0n : (width << 32n) | BigInt(at >>> 0);
-      },
-    }}).exports;
-    const api = Object.assign(Object.create(null),regs,{memory,address,repeat,mxcsr:word(0x1f80n),fp64:cc.mappedFp64,fpFlags:cc.mappedFpFlags,readTsc(){ stable(); const value=ticks(); stable(); return value; },dispatch:core.dispatch,service:core.service});
-    const registers=taskContext(api,lanes,word);
-    const context={...registers,capture:result=>registers.capture(regs.g1.value,result),
-      enter(restore) {refresh();return stop(core.dispatch(restore(),0));},
-    };
-    function stop(status) {
-      if (status === -3) {
-        const ticket=syscallStop(api, guard => memoryAt(api, () => { guard(); stable(); },
-          (va, n, access) => space.permits(va, BigInt(n), access)), value => {
-          refresh(); regs.g0.value = value; return stop(core.dispatch(regs.g1.value,0));
-        },context);
-        return Object.freeze({...ticket,stackPointer:u64(regs.g4.value)});
+    function dispose() {if(!closed){account();engine.discard();active=false;closed=true;}}
+    function live(){if(!active)throw new Error('mapped process owner is retired');}
+    function enter(state) {
+      live();word(state?.pc,'context pc');
+      const g=space.generation,grant=space.find(state.pc,g);
+      if(!grant||typeof grant.window!=='function'||space.generation!==g)throw new RangeError('context entry lacks a current executable grant');
+      engine.enter(state);
+    }
+    function next() {
+      live();
+      const stop=engine.run(budget);account();
+      if(stop.code===10) {
+        const call=engine.syscall(next),check=call.memory.check;
+        return Object.freeze({...call,stackPointer:engine.register(4),
+          context(result){check();word(BigInt.asUintN(64,result),'syscall result');const s=engine.context();const gpr=[...s.gpr];gpr[0]=BigInt.asUintN(64,result);return Object.freeze({...s,gpr:Object.freeze(gpr)});},
+          enter(state){check();enter(state);return next();},
+          discard(){check();dispose();},
+          exit(code){check();const result=call.exit(code);dispose();return result;}
+        });
       }
-      let live = true;
-      const take = () => { if (!live) throw new Error('process stop already consumed'); live=false; };
-      const pc = u64(core.pc.value), pop = core.pop.value;
-      if (status === -4) return Object.freeze({kind:'timeslice',pc,
-        context() {
-          if(!live)throw new Error('process stop already consumed');
-          // The deferred RET increment belongs to this precise continuation:
-          // a signal frame records it once, as if RET had already committed.
-          if(pop&&!space.find(pc,space.generation))throw new RangeError('ungranted pending return');
-          return registers.capture(pc,undefined,pop);
-        },
-        enter(state) {const restore=registers.prepare(state);take();refresh();core.fuel.value=budget;return stop(core.dispatch(restore(),0));},
-        discard:take,
-        resume() {take();refresh();core.fuel.value=budget;return stop(core.dispatch(pc,pop));},
-      });
-      if (status !== -2) throw new Error('unexpected mapped CPU status ' + status);
-      const captured = links.epoch;
-      return Object.freeze({kind:'need-code',pc,discard:take,async resume() {
-        take(); stable();
-        const grant=space.find(pc,captured);
-        if (!grant) throw new RangeError('ungranted mapped instruction address 0x' + pc.toString(16));
-        links.reserve();
-        const physical=await cache.compile(grant,captured,pc);
-        stable(); if (space.find(pc,captured) !== grant) throw new Error('mapped instruction grant retired');
-        for(const name of physical.lanes)if(!(name in lanes))lanes[name]=word(0n);
-        const part=new WebAssembly.Instance(physical.module,{cpu:api,lanes});++work.instances;
-        links.install(pc,grant,part.exports.entry);
-        return stop(core.dispatch(pc,pop));
-      }});
+      if(stop.code===1){dispose();return Object.freeze({kind:'exit',status:stop.exit});}
+      if(stop.code===0||stop.code===6) {
+        let current=true;
+        const check=()=>{live();if(!current)throw new Error('mapped stop already consumed');};
+        const discard=()=>{check();current=false;dispose();};
+        if(stop.code===6) {
+          const generation=space.generation;
+          return Object.freeze({kind:'need-code',pc:stop.pc,discard,async resume(){
+            check();current=false;
+            try {
+              if(space.generation!==generation)throw new Error('execute generation changed during compilation request');
+              await engine.compilePending();
+              if(space.generation!==generation)throw new Error('execute generation changed during compilation request');
+              return next();
+            }catch(error){dispose();throw error;}
+          }});
+        }
+        return Object.freeze({kind:'timeslice',pc:stop.pc,discard,
+          context(){check();return engine.context();},
+          enter(state){check();enter(state);current=false;return next();},
+          resume(){check();current=false;return next();}
+        });
+      }
+      dispose();throw new WebAssembly.RuntimeError(`mapped execution stopped (${stop.code}) at 0x${stop.pc.toString(16)}`);
     }
-    core.fuel.value=budget;
-    return stop(core.dispatch(entry,0));
-  }
-  return Object.freeze(Object.assign(startMapped,{cacheStats:()=>Object.freeze({...cache.stats(),...work})}));
+    try{return next();}catch(error){dispose();throw error;}
+  };
+  return Object.assign(create,{cacheStats:()=>Object.freeze({...stats})});
 }

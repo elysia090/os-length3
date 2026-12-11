@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {instantiate, open} from '../../src/engine.mjs';
+import {instantiate, open} from '../../../src/engine.mjs';
 
 const compiler = await open(readFileSync(process.env.SODS_WASM));
 const text = 0x401000, data = 0x403000, page = 4096;

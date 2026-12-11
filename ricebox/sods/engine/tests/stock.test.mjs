@@ -4,7 +4,7 @@ import {createHash, randomBytes} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 
-import {instantiate, open} from '../src/engine.mjs';
+import {instantiate, open} from '../../src/engine.mjs';
 
 const pins = {
   bash: 'b1579dd0f80f0a7afa772bfe389d73ce1b5c1e4c7e548dd839782f3bac82d95f',

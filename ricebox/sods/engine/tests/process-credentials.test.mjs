@@ -3,7 +3,7 @@ import {spawnSync} from 'node:child_process';
 import test from 'node:test';
 import {assemble,guest,halt,translate,startWitness} from './native-oracle.mjs';
 import {meterFunction,observeGlobals} from './observe-globals.mjs';
-import {run} from '../src/index.mjs';
+import {run} from '../../src/index.mjs';
 
 const id=65534, end='mov $37,%edi; '+halt;
 const output=(label,length)=>'lea '+label+'(%rip),%rsi; mov $'+length+',%edx; mov $1,%edi; mov $1,%eax; syscall;';

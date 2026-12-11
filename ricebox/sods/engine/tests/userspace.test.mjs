@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import {Worker} from 'node:worker_threads';
 import {once} from 'node:events';
-import {openUserspace,startUserspace} from '../userspace.mjs';
+import {openUserspace,startUserspace} from '../../userspace.mjs';
 import {assemble} from './support.mjs';
 
 const compiler = await readFile(process.env.SODS_WASM);

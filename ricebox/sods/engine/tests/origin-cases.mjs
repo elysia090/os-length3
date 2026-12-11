@@ -1,5 +1,5 @@
-import {open,run} from '../src/index.mjs';
-import {imageState} from '../src/image.mjs';
+import {open,run} from '../../src/index.mjs';
+import {imageState} from '../../src/image.mjs';
 const opts={argv:['guest'],env:[],randomBytes:new Uint8Array(16)};
 const toJSON=x=>JSON.stringify(x,(_,v)=>typeof v==='bigint'?String(v)+'n':v);
 const check=(t,m)=>{if(!t)throw Error(m);};

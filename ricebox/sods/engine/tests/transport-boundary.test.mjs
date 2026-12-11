@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFile} from 'node:fs/promises';
-import {open,run} from '../src/index.mjs';
+import {open,run} from '../../src/index.mjs';
 import {assemble} from './support.mjs';
 const translate=await open(await readFile(process.env.SODS_WASM));
 test('host output type, range and thrown errors retain distinct public outcomes',async()=>{

@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFile} from 'node:fs/promises';
 import {assemble,instantiate,module} from './support.mjs';
-import {open,run} from '../src/index.mjs';
-import {imageState} from '../src/image.mjs';
-import {openUserspace,startUserspace} from '../userspace.mjs';
+import {open,run} from '../../src/index.mjs';
+import {imageState} from '../../src/image.mjs';
+import {openUserspace,startUserspace} from '../../userspace.mjs';
 
 const compiler=await readFile(process.env.SODS_WASM);
 const options={argv:['guest'],env:[],randomBytes:new Uint8Array(16)};

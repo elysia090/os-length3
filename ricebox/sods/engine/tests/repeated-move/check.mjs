@@ -6,7 +6,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import test from "node:test";
-import {attach} from "../../src/engine.mjs";
+import {attach} from "../../../src/engine.mjs";
 
 const digest=x=>createHash("sha256").update(x).digest("hex");
 const directory=process.env.SODS_REP_FIXTURES||mkdtempSync(join(tmpdir(),"sods-rep-"));

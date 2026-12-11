@@ -9,7 +9,7 @@ import {tmpdir} from 'node:os';
 import {assemble,guest,translator} from './native-oracle.mjs';
 import {budgetGuest,largeGuest,shapeBudgetGuest} from './fragment-budget.mjs';
 import {browserCheckpoint} from './cooperative-browser.mjs';
-const source=resolve(dirname(fileURLToPath(import.meta.url)),'..');
+const source=resolve(dirname(fileURLToPath(import.meta.url)),'../..');
 test('actual source and installed Chromium owners Stop on original burst and shape guests, then restart fresh',async t=>{
   const fixtures={};
   for(const [name,code] of Object.entries({burst:budgetGuest,shapes:shapeBudgetGuest,large:largeGuest})){

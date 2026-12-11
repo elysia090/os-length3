@@ -1,3 +1,22 @@
+/** Capture what each public launch owns before module preparation yields.
+ * The vectors themselves are selected now; their elements are read on entry.
+ * Only the 16 replay bytes need an early copy. */
+export function captureInputs({ argv = ["sods"], env = [], randomBytes } = {}) {
+  if (!Array.isArray(argv) || !Array.isArray(env)) throw new TypeError("argv and env must be arrays");
+  // Snapshot explicit replay bytes before yielding; never cache a production seed.
+  if (randomBytes !== undefined) {
+    if (!(randomBytes instanceof Uint8Array) || randomBytes.byteLength !== 16)
+      throw new TypeError("process entropy must be exactly 16 bytes");
+    randomBytes = new Uint8Array(randomBytes);
+  } else {
+    const provider = globalThis.crypto;
+    if (typeof provider?.getRandomValues !== "function")
+      throw new Error("secure process entropy unavailable");
+    randomBytes = provider.getRandomValues(new Uint8Array(16));
+  }
+  return {argv, env, randomBytes};
+}
+
 /** Encode the public input record. Rust owns admission and filesystem policy. */
 function integer(value, name, maximum=0xffffffff) {
   if (!Number.isSafeInteger(value) || value<0 || value>maximum) throw new RangeError(`invalid ${name}`);

@@ -1,5 +1,5 @@
 // The browser's real dedicated module Worker. Only the public two-function API.
-import {open,run} from '../src/index.mjs';
+import {open,run} from '../../src/index.mjs';
 const sha=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
 if(typeof DedicatedWorkerGlobalScope!=='undefined' && self instanceof DedicatedWorkerGlobalScope){
   self.onmessage=async ({data:{name,argv,rows}})=>{

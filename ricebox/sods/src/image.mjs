@@ -1,140 +1,159 @@
-// Only names belong to the shared code slot; each process supplies its own globals.
-function importedLaneNames(module) {
-  const names = [];
-  for (const item of WebAssembly.Module.imports(module)) {
-    if (item.module === "lanes") names.push(item.name);
-  }
-  return Object.freeze(names);
+/** Owned immutable program bytes and a shared root-module compilation. */
+import {workTotals,recordWork,recordCompilation} from './work.mjs';
+import {attach,instantiate} from './engine.mjs';
+import {captureInputs} from './input.mjs';
+import {learningCache} from './learning.mjs';
+const images=new WeakMap();
+// Parallel builds may share only while both implement this exact contract.
+const preparationContract=1;
+export function programImage(wire,admission,source,makeDirectory,origin) {
+  let compiled;
+  const work=workTotals(), connected=new WeakSet();
+  const learning=origin.contract===preparationContract ? learningCache(makeDirectory) : undefined;
+  const image=Object.freeze({get bytes(){return wire.slice();},work,admission,source,
+    module(){return compiled??=WebAssembly.compile(wire);},
+    connect(exports) {
+      if(!exports || !(exports.memory instanceof WebAssembly.Memory) || typeof exports.resume!=='function' || typeof exports.address!=='function')
+        throw new TypeError('expected this Image root exports');
+      if(connected.has(exports.memory))throw new Error('process is already connected');
+      requireSameProgram(exports,origin);
+      const engine=attach(exports,{},learning,()=>recordCompilation(work)), record=recordWork(work,engine);
+      const owner=exports.sods_owner(), table=exports.__indirect_function_table;
+      let pending=false, ended=false, servicing=false;
+      const slots=[];
+      function finish(){
+        if(ended)return;
+        ended=true;
+        try{engine.collect();record();}finally{
+          engine.releaseLearning();for(const slot of slots)table.set(slot,null);
+        }
+      }
+      const addresses=new WebAssembly.Instance(addressBridge(),{owner:{address:exports.address}});
+      const service=new WebAssembly.Instance(serviceBridge(),{owner:{service(current,ticket,pc,phase,left){
+        if(ended||servicing||current!==owner||exports.sods_program_check(current,ticket,pc,phase,left)!==1)
+          throw new Error('raw process callback is not current');
+        servicing=true;
+        try{
+          if(phase===1){if(!engine.serviceCatalog())throw new Error('missing catalog request');}
+          else if(phase===2){engine.collect();record();}
+          else if(phase===3)finish();
+          else throw new Error('unknown raw process phase');
+          return 1;
+        }catch(error){finish();throw error;}finally{servicing=false;}
+      }}});
+      for(const fn of [addresses.exports.address,service.exports.service]){
+        const slot=table.grow(1);table.set(slot,fn);slots.push(slot);
+      }
+      if(exports.sods_program_connect(...slots)!==1){
+        engine.releaseLearning();for(const slot of slots)table.set(slot,null);
+        throw new Error('process is already executing or connected');
+      }
+      connected.add(exports.memory);engine.restoreLearning();exports.sods_root_release();
+      return async function resume() {
+        if(pending||ended||servicing)throw new Error('process cannot resume');
+        if(exports.sods_loop_request()===0n)throw new Error('no prepared cold entry');
+        pending=true;
+        try {
+          if(!await engine.compilePending())throw new Error('cold entry is no longer current');
+          return exports.resume();
+        } catch(error) {
+          // Rust retirement calls the still-installed terminal hook. Clearing
+          // that slot first traps and loses both the request and its cause.
+          try {
+            try { if(!ended)exports.sods_discard(); }
+            finally { finish(); }
+          } catch { /* preserve the original preparation or execution error */ }
+          throw error;
+        } finally {pending=false;}
+      };
+    }});
+  images.set(image,{work,learning});return image;
 }
-
-// Only a dedicated Worker may compile a short emitted leaf inline. At a
-// burst boundary, start an ordinary compile (which snapshots the Wasm arena)
-// before giving the Worker an actual task turn for Stop and other messages.
-const dedicated = typeof DedicatedWorkerGlobalScope !== "undefined" &&
-  globalThis instanceof DedicatedWorkerGlobalScope;
-// A prioritized continuation can immediately win again when a template is
-// already compiled. Queue a normal Worker message in that case instead.
-function ordinaryTask() {
-  return new Promise(resolve => {
-    const { port1, port2 } = new MessageChannel();
-    port1.onmessage = () => {
-      port1.close();
-      port2.close();
-      resolve();
-    };
-    port2.postMessage(null);
-  });
+// Both handles belong to one registry. Only the translation handle is legal for
+// ordinary run/connect; the external handle starts a process with a caller-owned namespace.
+const externalProgram=Symbol('external process');
+export function imageState(image) {
+  const record=images.get(image);
+  return record && !Object.hasOwn(record, externalProgram) ? record : undefined;
 }
-
-function fragmentCompiler() {
-  let remaining = 64;
-  return async (bytes, reused) => {
-    if (!dedicated || (!reused && bytes.length > 4096)) return reused ?? WebAssembly.compile(bytes);
-    if (remaining > 0) {
-      --remaining;
-      return reused ?? new WebAssembly.Module(bytes);
+export function externalImage(program) {
+  if (!imageState(program)) throw new TypeError('expected an owned program image');
+  const view=Object.freeze({profile:'userspace',get bytes() { return program.bytes; },
+    work:program.work,module() { return program.module(); }});
+  images.set(view,{[externalProgram]:program});
+  return view;
+}
+export async function startExternalImage(view, options) {
+  const image=images.get(view)?.[externalProgram];
+  if (!image) throw new TypeError('expected an owned userspace image');
+  // Copy a supplied seed now. Its caller may reuse the buffer while the real
+  // program is compiling. The existing launch code still validates argv/env.
+  const inputs = captureInputs(options);
+  const state=imageState(image);
+  const engine = instantiate(await image.module(), () => {
+    throw new Error('the external process owner must receive every syscall');
+  }, {}, state.learning, ()=>recordCompilation(image.work));
+  engine.start(inputs);
+  engine.compileEntries();
+  engine.externalCalls();
+  const record = recordWork(image.work,engine);
+  function next() {
+    for (;;) {
+      const stop = engine.run(8192);
+      if (stop.code === 0) continue;
+      record();
+      if (stop.code === 10) return engine.syscall(next);
+      if (stop.code === 1) {engine.releaseLearning();return Object.freeze({kind:'exit',status:stop.exit});}
+      if (stop.code === 6) {
+        let current = true;
+        return Object.freeze({kind:'need-code',pc:stop.pc,async resume() {
+          if (!current) throw new Error('compilation request already consumed');
+          current = false;
+          await engine.compilePending();
+          return next();
+        }});
+      }
+      throw new WebAssembly.RuntimeError(`guest execution stopped (${stop.code}) at 0x${stop.pc.toString(16)}`);
     }
-    remaining = 64;
-    const turn = reused ? ordinaryTask()
-      : globalThis.scheduler?.yield?.() ?? new Promise(resolve => setTimeout(resolve, 0));
-    const [module] = await Promise.all([reused ?? WebAssembly.compile(bytes), turn]);
-    return module;
-  };
+  }
+  return next();
 }
 
-/** Code belongs to an immutable ELF and bias. Memory, instantiated functions
- * and writable register lanes belong to a single process. JS only compiles
- * Wasm and connects its typed imports; the code lookup itself is Wasm. */
-export class Image {
-  #bytes;
-  #root;
-  #compiler;
-  #profile;
-  #modules = new Map();
-  #templates = [];
-  #requests = 0;
-  #compiled = 0;
-  #links = 0;
 
-  constructor(bytes, compiler, counters, profile) {
-    this.#profile = profile;
-    this.#bytes = bytes;
-    this.#compiler = compiler;
-    Object.assign(this, counters);
-    Object.defineProperty(this, "bytes", { enumerable: true, get: () => this.#bytes.slice() });
-    Object.freeze(this);
+// A caller may instantiate raw bytes directly. No JavaScript object identity
+// follows those bytes, so compare their exact original frame before creating
+// a reader or table slot. A recognized contract is not a content fingerprint.
+function requireSameProgram(e,origin){
+  const refuse=()=>{throw new TypeError('root origin does not match this Image');};
+  if(origin.contract!==preparationContract || e.sods_program_contract?.()!==origin.contract ||
+     e.sods_root_explicit?.value!==origin.explicit ||
+     e.sods_root_bias?.value!==BigInt.asIntN(64,origin.bias) ||
+     e.sods_root_size?.value!==origin.input.length || typeof e.sods_root_read!=='function' ||
+     typeof e.sods_root_release!=='function')refuse();
+  for(let at=0;at<origin.input.length;at+=4096){
+    const out=e.sods_root_read(at)>>>0;
+    if(!out)refuse();
+    const n=Math.min(4096,origin.input.length-at), got=new Uint8Array(e.memory.buffer,out,n);
+    for(let i=0;i<n;i++)if(got[i]!==origin.input[at+i])refuse();
   }
+}
 
-  get profile() { return this.#profile; }
+let addressModule;
+function addressBridge(){
+  return addressModule??=new WebAssembly.Module(new Uint8Array([
+    0,97,115,109,1,0,0,0,
+    1,8,1,96,3,126,126,127,1,127,
+    2,17,1,5,111,119,110,101,114,7,97,100,100,114,101,115,115,0,0,
+    7,11,1,7,97,100,100,114,101,115,115,0,0
+  ]));
+}
 
-  module() { return this.#root ??= WebAssembly.compile(this.#bytes); }
-
-  get work() {
-    const cc = this.#compiler;
-    return {
-      requests: this.#requests, units: cc?.linkedUnits() ?? 0,
-      decoded: cc?.newDecoded() ?? 0, emitted: cc?.newEmitted() ?? 0,
-      compiled: this.#compiled, links: this.#links,
-    };
-  }
-
-  #code(pc, compile) {
-    const cc = this.#compiler;
-    const size = (cc.extendShared ?? cc.extend)(pc), slot = cc.slot();
-    if (!slot) throw new RangeError("requested entry exceeds the executable translation profile");
-    let code = this.#modules.get(slot);
-    if (!code) {
-      const key = cc.templateKey?.() ?? 0, reused = key ? this.#templates[key] : null;
-      if (!size && !reused) throw new Error("missing translation for a bound code slot");
-      // A shape caches code, not a process. Its target PCs live in this
-      // image's site records; the slot selecting them belongs to each process.
-      const bytes = size ? new Uint8Array(cc.memory.buffer, cc.output(), size) : null;
-      const module = reused ? compile(null,reused) : compile(bytes,null).then(result => { ++this.#compiled; return result; });
-
-      if (key&&!reused) this.#templates[key]=module;
-      const marker = cc.additionalBinding();
-      code = {slots: marker ? [slot,marker] : [slot], module, key, laneNames: key ? [] : null};
-      this.#modules.set(slot, code);
-    }
-    return code;
-  }
-
-  connect(api) {
-    if (!this.#compiler) return null;
-    let connected = false;
-    const lanes = Object.create(null);
-    const compile = fragmentCompiler();
-    // Per process: never share mutable registers or an instantiated function
-    // across owners, even if two owners run the exact same cached Image.
-    const bodies=[], site={memory:this.#compiler.memory,slot:api.activeSlot};
-
-    return async () => {
-      ++this.#requests;
-      if (!connected) {
-        api.bindings.set(0, this.#compiler.binding);
-        connected = true;
-      }
-      const code = this.#code(api.requestedPC.value, compile);
-      const module = await code.module;
-      // A lane is a Wasm i64 global. Reuse the root's lane if it exists;
-      // otherwise allocate it once for this process, only if code needs it.
-      const names = code.laneNames ??= importedLaneNames(module);
-      for (const name of names) {
-        if (!(name in lanes))
-          lanes[name] = api[name] ?? new WebAssembly.Global({value:"i64", mutable:true}, 0n);
-      }
-      let fragment=code.key ? bodies[code.key] : null;
-      if (!fragment) {
-        fragment=await WebAssembly.instantiate(module,code.key ? {cpu:api, lanes, site} : {cpu:api, lanes});
-        if(code.key) bodies[code.key]=fragment;
-      }
-      if(code.key) api.activeSlot.value=code.slots[0];
-      const needed = Math.max(...code.slots) + 1;
-      if (api.bindings.length < needed) api.bindings.grow(needed - api.bindings.length);
-      for (const slot of code.slots) api.bindings.set(slot, fragment.exports.entry);
-      ++this.#links;
-      // Start only the requested body. The preceding CALL/RET has retired.
-      return fragment.exports.entry();
-    };
-  }
+let serviceModule;
+function serviceBridge(){
+  return serviceModule??=new WebAssembly.Module(new Uint8Array([
+    0,97,115,109,1,0,0,0,
+    1,10,1,96,5,126,126,126,127,127,1,127,
+    2,17,1,5,111,119,110,101,114,7,115,101,114,118,105,99,101,0,0,
+    7,11,1,7,115,101,114,118,105,99,101,0,0
+  ]));
 }

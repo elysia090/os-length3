@@ -41,7 +41,7 @@ async function witness(file,nonce,manifest) {
   // separately installed tarball, never from the checkout as a fallback.
   const consumer=process.env.SODS_INSTALLED_CONSUMER;
   const installed=consumer && createRequire(join(resolve(consumer),'package.json'));
-  const entry=installed ? installed.resolve('sods') : fileURLToPath(new URL('../src/index.mjs',import.meta.url));
+  const entry=installed ? installed.resolve('sods') : fileURLToPath(new URL('../../src/index.mjs',import.meta.url));
   const compiler=installed ? readFileSync(installed.resolve('sods/compiler.wasm')) : built;
   assert.equal(sha(compiler),sha(built),'packaged compiler differs from the tested build');
   const {open,run}=await import(pathToFileURL(entry).href);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {assemble,guest,halt,startWitness,translate} from "./native-oracle.mjs";
 import {native} from "./native-pipes.mjs";
-import {run} from "../src/index.mjs";
+import {run} from "../../src/index.mjs";
 
 const end="mov $37,%edi; "+halt;
 const put=(p,n)=>`mov $1,%eax; mov $1,%edi; lea ${p}(%rip),%rsi; mov $${n},%edx; syscall`;

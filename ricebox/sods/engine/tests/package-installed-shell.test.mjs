@@ -11,7 +11,7 @@ import {createRequire} from 'node:module';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {packageShell,checkEvents} from './package-shell.mjs';
 const sha=b=>createHash('sha256').update(b).digest('hex');
-const here=dirname(fileURLToPath(import.meta.url)),source=resolve(here,'..');
+const here=dirname(fileURLToPath(import.meta.url)),source=resolve(here,'../..');
 const prepare=`import contextlib,importlib.util,json,pathlib,sys
 spec=importlib.util.spec_from_file_location('package_profile',sys.argv[1])
 p=importlib.util.module_from_spec(spec);spec.loader.exec_module(p)

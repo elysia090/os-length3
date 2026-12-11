@@ -95,6 +95,20 @@ struct Descriptor {
     open: Rc<Open>,
     flags: u32,
 }
+/// Evidence of one synchronous walk, not permission to use its leaf.
+enum WalkedName {
+    FromRoot(Vec<u8>),
+    FromDirectory(Vec<u8>),
+}
+impl WalkedName {
+    fn lookup_key(self, fs: &FileSystem) -> Result<Vec<u8>, i64> {
+        match self {
+            Self::FromRoot(key) => Ok(key),
+            // Starting at a directory did not necessarily check its ancestors.
+            Self::FromDirectory(key) => fs.canonical(&key),
+        }
+    }
+}
 pub(crate) struct FileSystem {
     nodes: BTreeMap<Vec<u8>, Rc<Node>>,
     descriptors: [Option<Descriptor>; LIMIT],
@@ -163,6 +177,8 @@ impl FileSystem {
         }
     }
     fn node(&self, path: &[u8]) -> Result<&Rc<Node>, i64> {
+        #[cfg(test)]
+        name_lookup_work::record();
         self.nodes.get(path).ok_or_else(|| self.missing(path))
     }
     pub fn from_entries(entries: Vec<InputEntry>) -> Result<Self, i64> {
@@ -345,6 +361,14 @@ impl FileSystem {
             _ => Err(-20),
         }
     }
+    fn walk_at(&self, fd: i32, path: &[u8]) -> Result<WalkedName, i64> {
+        let key = self.resolve_at(fd, path)?;
+        Ok(if path.first() == Some(&b'/') {
+            WalkedName::FromRoot(key)
+        } else {
+            WalkedName::FromDirectory(key)
+        })
+    }
     fn canonical(&self, path: &[u8]) -> Result<Vec<u8>, i64> {
         self.resolve_at(-100, path)
     }
@@ -394,10 +418,17 @@ impl FileSystem {
     pub fn has_free_descriptor(&self) -> bool {
         self.free_descriptors != 0
     }
-    pub fn open(&mut self, path: &[u8], flags: u32) -> Result<i64, i64> {
+    #[cfg(test)]
+    fn open(&mut self, path: &[u8], flags: u32) -> Result<i64, i64> {
+        self.open_at(-100, path, flags)
+    }
+    pub fn open_at(&mut self, fd: i32, path: &[u8], flags: u32) -> Result<i64, i64> {
         if !self.has_free_descriptor() {
             return Err(-24);
         }
+        // Ancestors and a known non-directory with a trailing slash are
+        // checked here. An ordinary missing leaf must wait until after flags.
+        let selected = self.walk_at(fd, path)?;
         // O_PATH requires a distinct descriptor contract; it is not emulated
         // by a readable input file or the headless controlling-terminal rule.
         if flags & 0x200000 != 0 {
@@ -407,7 +438,7 @@ impl FileSystem {
         if flags & !ALLOWED != 0 {
             return Err(-22);
         }
-        let path = self.canonical(path)?;
+        let path = selected.lookup_key(self)?;
         let node = self.node(&path)?;
         if flags & 0x10000 != 0 && node.metadata.mode & 0o170000 != 0o40000 {
             return Err(-20);
@@ -590,6 +621,10 @@ impl FileSystem {
     }
     pub fn stat(&self, path: &[u8]) -> Result<Metadata, i64> {
         let path = self.canonical(path)?;
+        Ok(self.node(&path)?.metadata)
+    }
+    pub fn stat_at(&self, fd: i32, path: &[u8]) -> Result<Metadata, i64> {
+        let path = self.walk_at(fd, path)?.lookup_key(self)?;
         Ok(self.node(&path)?.metadata)
     }
     pub fn stat_fd(&self, fd: u64) -> Result<Metadata, i64> {
@@ -971,5 +1006,24 @@ mod file_transfer_tests {
             Ok(2)
         );
         assert_eq!(fs.seek(alias, 0, 1), Ok(0));
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod name_lookup_work {
+    use std::cell::Cell;
+
+    // A positive node lookup probes the namespace map once. Sample deltas,
+    // never resets: concurrent test threads and nested samples stay independent.
+    thread_local! { static LOOKUPS: Cell<u64> = const { Cell::new(0) }; }
+
+    pub(super) fn record() {
+        LOOKUPS.with(|n| n.set(n.get().wrapping_add(1)));
+    }
+
+    pub(crate) fn during<T>(call: impl FnOnce() -> T) -> (T, u64) {
+        let start = LOOKUPS.with(Cell::get);
+        let result = call();
+        (result, LOOKUPS.with(Cell::get).wrapping_sub(start))
     }
 }

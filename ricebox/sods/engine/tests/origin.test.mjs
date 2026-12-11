@@ -4,7 +4,7 @@ import test from 'node:test';
 import {once} from 'node:events';
 import {Worker} from 'node:worker_threads';
 import {verifyOrigin} from './origin-cases.mjs';
-import {open} from '../src/index.mjs';
+import {open} from '../../src/index.mjs';
 import {assemble} from './support.mjs';
 const ui=new URL('./origin-cases.mjs',import.meta.url);
 const compiler=await readFile(process.env.SODS_WASM), elf=await readFile(process.env.CATALOG_FIXTURES+'/cold');

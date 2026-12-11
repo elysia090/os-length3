@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {createRequire} from 'node:module';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {attach} from '../src/engine.mjs';
+import {attach} from '../../src/engine.mjs';
 import {assemble,module as stock} from './support.mjs';
 
 const compilerBytes=await readFile(process.env.SODS_DUAL_WASM);
@@ -15,8 +15,8 @@ if(installed){
   assert.deepEqual(await readFile(installed.resolve('sods/compiler-acknowledged.wasm')),compilerBytes);
 }
 const {createOutputInbox,startAcknowledgedOutput}=await import(installed ?
-  locate('sods/acknowledged-output') : '../src/acknowledged-output.mjs');
-const {open}=await import(installed ? locate('sods') : '../src/index.mjs');
+  locate('sods/acknowledged-output') : '../../src/acknowledged-output.mjs');
+const {open}=await import(installed ? locate('sods') : '../../src/index.mjs');
 const dual=await WebAssembly.compile(compilerBytes);
 const fixture=await assemble(`
 xor %ebx,%ebx

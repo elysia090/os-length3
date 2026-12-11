@@ -1,5 +1,5 @@
 // Supplement to the unchanged replay: Stop after one genuinely accepted prefix.
-import {writeTicket} from '../src/write-ticket.mjs';
+import {writeTicket} from '../../src/write-ticket.mjs';
 const assert=(value,message)=>{if(!value)throw Error(message);};
 const equal=(a,b,message)=>assert(JSON.stringify(a)===JSON.stringify(b),message);
 const bytes=s=>[...new TextEncoder().encode(s)];

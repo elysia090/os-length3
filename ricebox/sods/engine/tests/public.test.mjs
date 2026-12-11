@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
-import {open, run} from '../src/index.mjs';
+import {open, run} from '../../src/index.mjs';
 import {assemble} from './support.mjs';
 
 const compiler = await readFile(process.env.SODS_WASM);

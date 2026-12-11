@@ -4,18 +4,28 @@ CHECK_TIMEOUT ?= 30s
 BUILD ?= $(abspath ../../target/sods)
 empty :=
 space := $(empty) $(empty)
+ABS_BUILD = $(if $(filter /%,$(firstword $(BUILD))),$(BUILD),$(CURDIR)/$(BUILD))
 WASM_TARGET = $(subst $(space),\$(space),$(BUILD))/sods.wasm
 WASMFLAGS = --target=wasm32 -std=c11 -Os -nostdlib -ffreestanding -fno-builtin -Wall -Wextra -Werror
-LINKFLAGS = -Wl,--no-entry,--export-memory,--strip-all
-SOURCES = src/source.c src/elf.c src/x86.c src/address.c src/arena.c src/heap.c src/mapping.c src/mapping-runs.c src/integer.c src/multiply.c src/divide.c src/xmm.c src/module.c src/mapped-core.c src/fp64.c src/fragment.c src/process.c src/syscall.c src/descriptors.c src/namespace.c src/path.c src/file.c src/vector-write.c src/sigmask.c src/sigaction.c src/uts.c src/usercopy.c src/string-memory.c src/repeat-move.c src/calls.c src/starts.c src/targets.c src/translate.c
-NATIVE_TESTS = $(filter-out test/browser-worker.test.mjs,$(wildcard test/*.test.mjs)) ../tslinux/test/file-process.test.mjs
+NATIVE_TESTS = $(filter-out test/browser-worker.test.mjs,$(wildcard test/*.test.mjs)) ../tslinux/test/file-process.test.mjs ../tslinux/test/launch-input.test.mjs
 
 .PHONY: compiler check check-files-package clean package package-check
+# The public package names compiler.wasm. Materialize the same completed Rust
+# bytes for running directly from the source tree; neither case looks for an
+# alternate compiler. Never leave a partially copied compiler visible.
+define materialize_public_compiler
+	@set -eu; src="$(ABS_BUILD)/sods.wasm"; out="$(CURDIR)/compiler.wasm"; \
+	  if ! cmp -s "$$src" "$$out"; then \
+	    tmp=$$(mktemp "$$out.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
+	    cp "$$src" "$$tmp"; chmod 644 "$$tmp"; mv -f "$$tmp" "$$out"; \
+	  fi
+endef
 compiler: $(WASM_TARGET)
 
-$(WASM_TARGET): $(SOURCES) src/translate.h src/wasm.h src/namespace.h
-	mkdir -p "$(BUILD)"
-	$(WASM_CC) $(WASMFLAGS) $(SOURCES) $(LINKFLAGS) -o "$@"
+$(WASM_TARGET): FORCE_RUST_BUILD
+	$(MAKE) -C engine build BUILD="$(ABS_BUILD)"
+	$(materialize_public_compiler)
+.PHONY: FORCE_RUST_BUILD
 
 check: $(WASM_TARGET)
 	@set -eu; \
@@ -23,8 +33,14 @@ check: $(WASM_TARGET)
 	if [ "$$limit" != 0 ]; then limit=1; fi; \
 	SODS_WASM="$$(cd "$(BUILD)" && pwd -P)/sods.wasm" prlimit --core="$$limit:$$limit" -- timeout --kill-after=2s $(CHECK_TIMEOUT) $(NODE) --test $(NATIVE_TESTS)
 
+# All public goals consume this one completed build. The ACK profile adds its
+# own feature binary and never writes the regular compiler or package.
 package: $(WASM_TARGET)
-	$(NODE) package/pack.mjs "$$(cd "$(BUILD)" && pwd -P)/sods.wasm" "$$(cd "$(BUILD)" && pwd -P)"
+	$(MAKE) -C engine package-from-compiler BUILD="$(ABS_BUILD)"
+
+.PHONY: package-acknowledged
+package-acknowledged: $(WASM_TARGET)
+	$(MAKE) -C engine package-acknowledged-from-compiler BUILD="$(ABS_BUILD)"
 
 package-check: package
 	SODS_PACKAGE_DIR="$$(cd "$(BUILD)" && pwd -P)" $(NODE) --test package/install.test.mjs
@@ -63,7 +79,7 @@ check-mapped-fp: $(WASM_TARGET)
 	SODS_WASM="$<" $(NODE) test/mapped-fp-oracle.mjs
 
 clean:
-	$(RM) "$(BUILD)/sods.wasm" "$(BUILD)/machine-memory.wasm" "$(BUILD)/kvm-read" "$(BUILD)/kvm-access"
+	$(RM) "$(CURDIR)/compiler.wasm" "$(BUILD)/sods.wasm" "$(BUILD)/machine-memory.wasm" "$(BUILD)/kvm-read" "$(BUILD)/kvm-access"
 
 # Independent full-machine physical memory. The default userspace compiler,
 # distribution and consumer routes do not use this artifact.

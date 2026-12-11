@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import {translate} from "./native-oracle.mjs";
-import {run} from "../src/index.mjs";
+import {run} from "../../src/index.mjs";
 
 const python=`import sys,subprocess,resource
 resource.setrlimit(resource.RLIMIT_NOFILE,(64,64))

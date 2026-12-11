@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFile} from 'node:fs/promises';
-import {open,run} from '../src/index.mjs';
+import {open,run} from '../../src/index.mjs';
 import {assemble,instantiate,module} from './support.mjs';
 const ordinary=`lea source-1(%rip),%rsi
 lea target-1(%rip),%rax
