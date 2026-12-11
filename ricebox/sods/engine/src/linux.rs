@@ -81,10 +81,7 @@ impl Process {
                 if c > i32::MAX as u64 {
                     return Capacity;
                 }
-                let value = match memory.bytes(b, c as usize) {
-                    Ok(bytes) => io.write(stream, &bytes),
-                    Err(_) => -14,
-                };
+                let value = output_bytes(memory, io, stream, b, c as usize).unwrap_or(-14);
                 if value < i32::MIN as i64
                     || value > i32::MAX as i64
                     || value >= 0 && value as u64 > c
@@ -762,6 +759,26 @@ impl Process {
             _ => Unsupported,
         }
     }
+}
+
+/// Descriptor, user-range and count checks have already run, in that order.
+fn output_bytes(
+    memory: &Memory, io: &mut impl Io, stream: u32, address: u64, length: usize,
+) -> Result<i64, crate::memory::Fault> {
+    if let Some(snapshot) = io.snapshot_sink()
+        && let Some(bytes) = memory.output_page(address, length)?
+    {
+        return Ok(snapshot(io, stream, bytes));
+    }
+    output_owned(memory, io, stream, address, length)
+}
+#[cold]
+#[inline(never)]
+fn output_owned(
+    memory: &Memory, io: &mut impl Io, stream: u32, address: u64, length: usize,
+) -> Result<i64, crate::memory::Fault> {
+    let bytes = memory.bytes(address, length)?;
+    Ok(io.write(stream, &bytes))
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "acknowledged-output"))]

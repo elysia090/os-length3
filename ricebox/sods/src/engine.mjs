@@ -26,14 +26,25 @@ function processInput(argv, env, random) {
   data.set(random, at);
   return data;
 }
+// Whole-RAM views stay private, including their backing buffer and species.
+const U8 = Uint8Array;
+const u8Slice = Function.call.bind(U8.prototype.slice);
+const viewLength = Function.call.bind(Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(U8.prototype), 'length').get);
+const defineOwn = Object.defineProperty;
+const snapshotWriters = new WeakMap();
 // One typed I/O bridge per JavaScript realm; no guest state or semantics.
 let clockModule;
 function clockBridge() {
   if (!clockModule) clockModule = new WebAssembly.Module(new Uint8Array([
     0,97,115,109,1,0,0,0,
-    1,6,1,96,1,127,1,126,
-    2,14,1,4,104,111,115,116,5,99,108,111,99,107,0,0,
-    7,9,1,5,99,108,111,99,107,0,0
+    // (i32) -> i64, (i32,i32,i32) -> i32
+    1,13,2,96,1,127,1,126,96,3,127,127,127,1,127,
+    // The second import is a distinct SDK snapshot sink, not raw io.write.
+    2,30,2,4,104,111,115,116,5,99,108,111,99,107,0,0,
+           4,104,111,115,116,8,115,110,97,112,115,104,111,116,0,1,
+    7,20,2,5,99,108,111,99,107,0,0,
+           8,115,110,97,112,115,104,111,116,0,1
   ]));
   return clockModule;
 }
@@ -42,19 +53,31 @@ const counters = ["retired", "fetched", "decoded", "ruleHits", "placementHits", 
   "cfgSplits", "cfgSplitNodes", "cfgEdgeUpdates", "buildNodes", "buildEdges", "regionPlans",
   "emittedNodes", "handoffs", "regionBuilds", "regionBytes", "regionBindings", "dependencyChecks", "emittedInstructions", "regionRequests", "learningRejected", "uniqueStarts"];
 export function residentExports(module, write) {
-  let memory;
-  const instance = new WebAssembly.Instance(module, { io: {
-    write(fd, address, length) {
-      const value = write(fd >>> 0, new Uint8Array(memory.buffer, address >>> 0, length >>> 0).slice());
-      if (!Number.isInteger(value))
-        throw new TypeError("byte-write result must be an integer");
-      if (value < -2147483648 || value > 2147483647 || value > (length >>> 0))
-        throw new RangeError("byte-write result is outside the offered range");
-      return value;
+  let memory, lastBuffer, view;
+  function snapshot(fd, address, length) {
+    const stream = fd >>> 0, buffer = memory.buffer, start = address >>> 0, n = length >>> 0;
+    if (buffer !== lastBuffer || !view) {
+      const next = new U8(buffer); // length-tracking on a resizable Wasm buffer
+      defineOwn(next, 'constructor', {value: undefined});
+      lastBuffer = buffer;
+      view = next;
     }
-  }});
-  memory = instance.exports.memory;
-  return instance.exports;
+    let bytes;
+    // slice clamps and an out-of-range indexed read gives undefined. Preserve
+    // the old view constructor's bounds checks, even for a zero-length offer.
+    if (start + n > viewLength(view)) bytes = u8Slice(new U8(buffer, start, n));
+    else if (n === 1) { bytes = new U8(1); bytes[0] = view[start]; }
+    else bytes = u8Slice(view, start, start + n);
+    const value = write(stream, bytes);
+    // Never ToPrimitive a caller-owned object, Symbol or bigint.
+    if (typeof value === 'number' && (value | 0) === value && value <= n) return value;
+    if (!Number.isInteger(value)) throw new TypeError("byte-write result must be an integer");
+    throw new RangeError("byte-write result is outside the offered range");
+  }
+  const e = new WebAssembly.Instance(module, {io:{write:snapshot}}).exports;
+  memory = e.memory;
+  snapshotWriters.set(e, snapshot);
+  return e;
 }
 export function instantiate(module, write, { realtimeMilliseconds = Date.now } = {}, learning, onCompiled, boot) {
   const e = residentExports(module, write);
@@ -67,14 +90,20 @@ export function attach(e, {realtimeMilliseconds = Date.now} = {}, learning, onCo
   const catalogOwner=learning?.owner();
   let learningReleased=false;
   function releaseLearning(){if(!learningReleased){learningReleased=true;catalogOwner?.release();}}
-  const clock = new WebAssembly.Instance(clockBridge(), { host: { clock(kind) {
+  const snapshot = snapshotWriters.get(e);
+  const copiedRun = snapshot && e.sods_run_snapshot;
+  const clock = new WebAssembly.Instance(clockBridge(), { host: { snapshot: snapshot ?? (() => {
+    throw new Error("raw output has no SDK snapshot receiver");
+  }), clock(kind) {
     if (kind !== 0) throw new TypeError("unsupported clock source");
     const value = realtimeMilliseconds();
     if (!Number.isSafeInteger(value)) throw new TypeError("invalid realtime milliseconds");
     return BigInt(value);
   } } });
-  const clockSlot = e.__indirect_function_table.grow(1);
+  const clockSlot = e.__indirect_function_table.grow(copiedRun ? 2 : 1);
   e.__indirect_function_table.set(clockSlot, clock.exports.clock);
+  const snapshotSlot = clockSlot + 1;
+  if (copiedRun) e.__indirect_function_table.set(snapshotSlot, clock.exports.snapshot);
   e.sods_clock(clockSlot);
   const ownedSlots = new Set(), freeSlots = [];
   let compilations = 0;
@@ -272,7 +301,8 @@ export function attach(e, {realtimeMilliseconds = Date.now} = {}, learning, onCo
     },
     run(budget, cooperative = false, unitsAtEntry) {
       if (!Number.isSafeInteger(budget) || budget < 0 || budget > 0xffffffff) throw new RangeError("budget must be a u32 integer");
-      const run=cooperative?e.sods_run_cooperative:e.sods_run;
+      const run=copiedRun ? fuel => copiedRun(fuel, +cooperative, snapshotSlot)
+        : cooperative ? e.sods_run_cooperative : e.sods_run;
       let left=budget;
       // Catalog intake is synchronous advisory work, not a CPU Stop. Consume
       // the exact residual once, without refilling fuel on a metadata reply.

@@ -16,8 +16,21 @@ unsafe extern "C" {
 struct Transport {
     cooperative: bool,
     checkpoint: bool,
+    snapshot: Option<extern "C" fn(u32, u32, u32) -> i32>,
+}
+impl Transport {
+    fn copied_write(&mut self, fd: u32, bytes: &[u8]) -> i64 {
+        // Distinct, explicitly installed sink: the raw io.write import must
+        // never receive a pointer into a guest frame.
+        let result = self.snapshot.unwrap()(fd, bytes.as_ptr() as u32, bytes.len() as u32);
+        self.checkpoint |= self.cooperative;
+        i64::from(result)
+    }
 }
 impl Io for Transport {
+    fn snapshot_sink(&self) -> Option<fn(&mut Self, u32, &[u8]) -> i64> {
+        self.snapshot.map(|_| Self::copied_write as fn(&mut Self, u32, &[u8]) -> i64)
+    }
     fn clock(&mut self, kind: u32) -> Option<crate::runtime::TimeSample> {
         CLOCK.with(|slot| {
             let slot = slot.get()?;
@@ -98,13 +111,26 @@ fn load_at(bias: Option<u64>) -> u32 {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_run(budget: u32) -> u32 {
-    run(budget, false)
+    run(budget, false, None)
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_run_cooperative(budget: u32) -> u32 {
-    run(budget, true)
+    run(budget, true, None)
 }
-fn run(budget: u32, cooperative: bool) -> u32 {
+/// SDK-only synchronous snapshot receiver, scoped to this run and its live
+/// Memory. Legacy raw entry points never opt in, including raw run/resume.
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_run_snapshot(budget: u32, cooperative: u32, slot: u32) -> u32 {
+    if cooperative > 1 || slot == 0 {
+        return 7;
+    }
+    // The SDK installs this exact type in the current root's own table.
+    let sink: extern "C" fn(u32, u32, u32) -> i32 = unsafe { std::mem::transmute(slot as usize) };
+    run(budget, cooperative != 0, Some(sink))
+}
+fn run(
+    budget: u32, cooperative: bool, snapshot: Option<extern "C" fn(u32, u32, u32) -> i32>,
+) -> u32 {
     if program::active() {
         return 7;
     }
@@ -115,6 +141,7 @@ fn run(budget: u32, cooperative: bool) -> u32 {
             &mut Transport {
                 cooperative,
                 checkpoint: false,
+                snapshot,
             },
         );
         let code = match stop {

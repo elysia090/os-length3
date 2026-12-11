@@ -33,6 +33,14 @@ pub struct TimeSample {
 pub use crate::fs::InputEntry;
 pub trait Io {
     fn write(&mut self, fd: u32, bytes: &[u8]) -> i64;
+    /// Only a transport that synchronously snapshots the entire offered slice
+    /// before calling user code may opt in. A raw sender gets owned staging.
+    fn snapshot_sink(&self) -> Option<fn(&mut Self, u32, &[u8]) -> i64>
+    where
+        Self: Sized,
+    {
+        None
+    }
     /// A host adapter may request a task turn after a completed I/O operation.
     /// The CPU calls this only after committing the syscall result.
     fn take_checkpoint(&mut self) -> bool {

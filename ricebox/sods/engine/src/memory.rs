@@ -1063,6 +1063,18 @@ impl Memory {
         }
         done
     }
+    /// Borrow precisely the one resident mapping authorized for this read.
+    /// Zero, external/hooked, and crossing offers keep the previous bytes() path.
+    pub(crate) fn output_page(&self, address: u64, length: usize) -> Result<Option<&[u8]>, Fault> {
+        let offset = (address & (PAGE as u64 - 1)) as usize;
+        if self.external.is_some() || self.lookup_slot.is_some()
+            || length == 0 || length > PAGE - offset
+        {
+            return Ok(None);
+        }
+        let source = self.source(address, READ)?;
+        Ok(Some(&self.frame_bytes(source.frame)[offset..offset + length]))
+    }
     pub fn bytes(&self, address: u64, length: usize) -> Result<Vec<u8>, Fault> {
         if let Some(m) = &self.external {
             let mut bytes = vec![0; length];
