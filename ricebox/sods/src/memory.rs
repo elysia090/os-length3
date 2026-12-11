@@ -12,6 +12,8 @@ mod initial_tail;
 mod page_table;
 use initial_tail::{InitialTail, RetiredPages};
 mod repeated;
+#[cfg(any(target_arch = "wasm32", test))]
+mod ticket;
 use page_table::PageTable;
 pub const PAGE: usize = 4096;
 pub const READ: u8 = 1;

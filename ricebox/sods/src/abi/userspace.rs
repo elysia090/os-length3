@@ -1,6 +1,7 @@
 //! A suspended syscall is a one-shot owner-bound capability. The external OS
 //! receives registers and checked byte copies, never the engine's native pointers.
 use super::CONTEXT;
+use crate::memory::{READ, WRITE};
 use crate::runtime::{Engine, Stop};
 fn current(engine: &Engine, ticket: u64) -> bool {
     engine.call_ticket() == Some(ticket)
@@ -80,7 +81,7 @@ pub extern "C" fn sods_call_prefix(
         if c.owner != owner || !current(e, ticket) || !matches!(access, 1 | 2) {
             return -1;
         }
-        e.memory.prefix(address, length as usize, access as u8) as i64
+        e.memory.ticket_prefix(address, length as usize, access as u8) as i64
     })
 }
 #[unsafe(no_mangle)]
@@ -89,7 +90,11 @@ pub extern "C" fn sods_call_copy_in(owner: u64, ticket: u64, address: u64, lengt
         let Some(e) = &c.engine else {
             return 0;
         };
-        if c.owner != owner || !current(e, ticket) || length > 64 * 1024 * 1024 {
+        if c.owner != owner
+            || !current(e, ticket)
+            || length > 64 * 1024 * 1024
+            || !e.memory.ticket_allows_copy(address, length as usize, READ)
+        {
             return 0;
         }
         let Ok(bytes) = e.memory.bytes(address, length as usize) else {
@@ -109,7 +114,10 @@ pub extern "C" fn sods_call_copy_out(owner: u64, ticket: u64, address: u64) -> u
         let Some(e) = &mut c.engine else {
             return 0;
         };
-        if c.owner != owner || !current(e, ticket) {
+        if c.owner != owner
+            || !current(e, ticket)
+            || !e.memory.ticket_allows_copy(address, c.input.len(), WRITE)
+        {
             return 0;
         }
         u32::from(

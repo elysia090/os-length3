@@ -309,3 +309,21 @@ fn time_copy_commits_every_allowed_prefix_without_changing_other_bytes() {
         }
     }
 }
+
+#[test]
+fn a_ticket_follows_one_logical_buffer_across_independently_backed_pages() {
+    let mut memory = Memory::default();
+    let mut index = SpanIndex::new(4);
+    for base in [0, PAGE as u64] {
+        let page = memory.new_frame(&[]);
+        memory.map(base, page, READ | WRITE, &mut index).unwrap();
+    }
+    let begin = PAGE as u64 - 2;
+    memory.address_range(begin, 5);
+    assert_eq!(memory.ticket_prefix(begin, 20, READ), 5);
+    assert!(memory.ticket_allows_copy(begin, 5, WRITE));
+    memory.protect(PAGE as u64, READ, &mut index).unwrap();
+    assert_eq!(memory.ticket_prefix(begin + 1, 4, WRITE), 1);
+    assert!(memory.ticket_allows_copy(begin + 1, 1, WRITE));
+    assert_eq!(memory.ticket_prefix(begin, 5, READ), 5);
+}
