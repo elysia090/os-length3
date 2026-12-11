@@ -450,6 +450,10 @@ impl<T: Copy> RelImage<T> {
                 .collect(),
         }
     }
+    pub(crate) fn contains_offset(&self, offset: u32) -> bool {
+        offset < self.length
+    }
+
     pub fn get(&self, offset: u32) -> Option<T> {
         if offset >= self.length {
             return None;

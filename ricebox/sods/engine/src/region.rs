@@ -258,6 +258,12 @@ impl Graph {
         self.edges[edge as usize].count = self.edges[edge as usize].count.saturating_add(1);
     }
     pub fn admit(&mut self, pc: u64, rule: Rule, dependency: SpanHandle) -> Option<NodeId> {
+        // Do not choose a new boundary or consume a pending edge unless the
+        // PC can actually be installed; public callers can supply any u64.
+        let offset = u32::try_from(pc.checked_sub(self.base)?).ok()?;
+        if !self.by_pc.contains_offset(offset) {
+            return None;
+        }
         let previous = self.previous.take().filter(|(_, target, _)| *target == pc);
         let connected = previous.is_some_and(|(_, _, connected)| connected);
         let previous = previous.map(|(id, _, _)| id);
@@ -265,7 +271,7 @@ impl Graph {
             let n = self.nodes[id as usize];
             Self::sequential(n) && n.pc.wrapping_add(n.rule.length as u64) == pc
         });
-        let id = if let Some(id) = self.lookup(pc) {
+        let id = if let Some(id) = self.by_pc.get(offset) {
             if self.nodes[id as usize].dependency != dependency {
                 self.split(id);
                 let block = self.block_at(id) as usize;
@@ -309,7 +315,6 @@ impl Graph {
                 b
             };
             let _ = block;
-            let offset = u32::try_from(pc.checked_sub(self.base)?).ok()?;
             if !self.by_pc.set(offset, id) {
                 return None;
             }
@@ -589,6 +594,25 @@ mod tests {
             })
             .collect();
         index.insert(pc, 0, &bytes).unwrap()
+    }
+    #[test]
+    fn inadmissible_pc_does_not_create_or_consume_boundaries() {
+        let base = 0x4000;
+        let mut graph = Graph::new(base, 4096);
+        let mut index = SpanIndex::new(8);
+        let rule = Rule { instruction: Instruction::Nop, length: 1 };
+        let h = dependency(&mut index, base, 1);
+        assert_eq!(graph.admit(base, rule, h), Some(0));
+        graph.retired(0, base + 1);
+        for _ in 0..(INLINE_BOUNDARIES + 2) {
+            for invalid in [base - 1, base + 4096, u64::MAX] {
+                assert_eq!(graph.admit(invalid, rule, h), None);
+            }
+        }
+        assert_eq!(graph.blocks.len(), 1);
+        let h = dependency(&mut index, base + 1, 1);
+        assert_eq!(graph.admit(base + 1, rule, h), Some(1));
+        assert_eq!(graph.block_at(1), 0);
     }
     #[test]
     fn inline_boundaries_match_tree_across_out_of_order_promotion() {
