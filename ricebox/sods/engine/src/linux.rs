@@ -52,6 +52,7 @@ impl Process {
             other => other,
         }
     }
+    #[inline(never)]
     fn call(
         &mut self,
         cpu: &mut Cpu,
@@ -69,6 +70,136 @@ impl Process {
         let fd = a as u32 as u64;
         match number {
             60 | 231 => Exit(a as u8),
+            1 => {
+                let stream = match self.files.output(fd) {
+                    Ok(stream) => stream,
+                    Err(e) => return Value(e),
+                };
+                if b >= USER_END || c > USER_END - b {
+                    return Value(-14);
+                }
+                if c > i32::MAX as u64 {
+                    return Capacity;
+                }
+                let value = match memory.bytes(b, c as usize) {
+                    Ok(bytes) => io.write(stream, &bytes),
+                    Err(_) => -14,
+                };
+                if value < i32::MIN as i64
+                    || value > i32::MAX as i64
+                    || value >= 0 && value as u64 > c
+                {
+                    Unsupported
+                } else {
+                    Value(value)
+                }
+            }
+            _ => self.call_other(number, cpu, memory, index, io),
+        }
+    }
+
+    // The ordinary first write must not make a lazy Wasm compiler compile
+    // every supported syscall. Each other domain remains an ordinary route
+    // with precisely its original argument widths and commit/error order.
+    #[cold]
+    #[inline(never)]
+    fn call_other(
+        &mut self,
+        number: u32,
+        cpu: &mut Cpu,
+        memory: &mut Memory,
+        index: &mut SpanIndex,
+        io: &mut impl Io,
+    ) -> ResultKind {
+        match number {
+            20 => self.sys_writev(
+                cpu.registers[7] as u32 as u64,
+                cpu.registers[6],
+                cpu.registers[2],
+                memory,
+                io,
+            ),
+            0 | 2 | 3 | 4 | 5 | 6 | 8 | 16 | 21 | 32 | 33 | 40 | 72 | 79 | 80 | 81 | 257
+            | 262 | 269 | 292 | 439 => self.sys_fs(number, cpu, memory, index, io),
+            9 | 10 | 11 | 12 => self.sys_mm(number, cpu, memory, index),
+            13 | 14 => self.sys_signal(number, cpu, memory, index),
+            96 | 201 | 228 => self.sys_time(number, cpu, memory, index, io),
+            39 | 63 | 97 | 102 | 104 | 107 | 108 | 109 | 110 | 111 | 112 | 115 | 118 | 120
+            | 121 | 124 | 158 | 186 | 218 | 302 => self.sys_process(number, cpu, memory, index),
+            _ => ResultKind::Unsupported,
+        }
+    }
+
+    #[inline(never)]
+    fn sys_writev(
+        &self,
+        fd: u64,
+        iov: u64,
+        count: u64,
+        memory: &Memory,
+        io: &mut impl Io,
+    ) -> ResultKind {
+        use ResultKind::*;
+        let stream = match self.files.output(fd) {
+            Ok(stream) => stream,
+            Err(e) => return Value(e),
+        };
+        if count > 1024 {
+            return Value(-22);
+        }
+        let mut vectors = Vec::with_capacity(count as usize);
+        let mut total = 0usize;
+        for i in 0..count {
+            let Some(at) = iov.checked_add(i * 16) else {
+                return Value(-14);
+            };
+            let Ok(pair) = memory.block::<16>(at) else {
+                return Value(-14);
+            };
+            let address = u64::from_le_bytes(pair[..8].try_into().unwrap());
+            let length = u64::from_le_bytes(pair[8..].try_into().unwrap());
+            if address >= USER_END || length > USER_END - address {
+                return Value(-14);
+            }
+            if length > i32::MAX as u64 || total as u64 + length > i32::MAX as u64 {
+                return Capacity;
+            }
+            total += length as usize;
+            vectors.push((address, length as usize));
+        }
+        let mut bytes = Vec::with_capacity(total);
+        for (address, length) in vectors {
+            match memory.bytes(address, length) {
+                Ok(chunk) => bytes.extend_from_slice(&chunk),
+                Err(_) => return Value(-14),
+            }
+        }
+        let value = io.write(stream, &bytes);
+        if value < i32::MIN as i64
+            || value > i32::MAX as i64
+            || value >= 0 && value as u64 > bytes.len() as u64
+        {
+            Unsupported
+        } else {
+            Value(value)
+        }
+    }
+
+    #[inline(never)]
+    fn sys_fs(
+        &mut self,
+        number: u32,
+        cpu: &Cpu,
+        memory: &mut Memory,
+        index: &mut SpanIndex,
+        io: &mut impl Io,
+    ) -> ResultKind {
+        use ResultKind::*;
+        let a = cpu.registers[7];
+        let b = cpu.registers[6];
+        let c = cpu.registers[2];
+        let fd = a as u32 as u64;
+        match number {
             79 => {
                 // This is the raw Linux syscall, not libc's getcwd wrapper:
                 // even a zero-sized buffer is smaller than the NUL-terminated path.
@@ -93,50 +224,6 @@ impl Process {
                 Ok(()) => 0,
                 Err(e) => e,
             }),
-            63 => {
-                // This identifies the declared virtual userspace, not the host OS.
-                let names: [&[u8]; 6] = [
-                    b"Linux",
-                    b"sods",
-                    b"0.0.0",
-                    b"Sods user-space ABI",
-                    b"x86_64",
-                    b"(none)",
-                ];
-                let mut uts = [0u8; 390];
-                for (i, name) in names.iter().enumerate() {
-                    uts[i * 65..i * 65 + name.len()].copy_from_slice(name);
-                }
-                Value(if memory.write_block(a, &uts, index).is_ok() {
-                    0
-                } else {
-                    -14
-                })
-            }
-            1 => {
-                let stream = match self.files.output(fd) {
-                    Ok(stream) => stream,
-                    Err(e) => return Value(e),
-                };
-                if b >= USER_END || c > USER_END.saturating_sub(b) {
-                    return Value(-14);
-                }
-                if c > i32::MAX as u64 {
-                    return Capacity;
-                }
-                let value = match memory.bytes(b, c as usize) {
-                    Ok(bytes) => io.write(stream, &bytes),
-                    Err(_) => -14,
-                };
-                if value < i32::MIN as i64
-                    || value > i32::MAX as i64
-                    || value >= 0 && value as u64 > c
-                {
-                    Unsupported
-                } else {
-                    Value(value)
-                }
-            }
             40 => {
                 // The read-only namespace admits file -> bound byte-stream
                 // sendfile with the shared input position. Explicit offsets and
@@ -151,51 +238,6 @@ impl Process {
                         })
                         .unwrap_or_else(|error| error),
                 )
-            }
-            20 => {
-                let stream = match self.files.output(fd) {
-                    Ok(stream) => stream,
-                    Err(e) => return Value(e),
-                };
-                if c > 1024 {
-                    return Value(-22);
-                }
-                let mut vectors = Vec::with_capacity(c as usize);
-                let mut total = 0usize;
-                for i in 0..c {
-                    let Some(at) = b.checked_add(i * 16) else {
-                        return Value(-14);
-                    };
-                    let Ok(pair) = memory.block::<16>(at) else {
-                        return Value(-14);
-                    };
-                    let address = u64::from_le_bytes(pair[..8].try_into().unwrap());
-                    let length = u64::from_le_bytes(pair[8..].try_into().unwrap());
-                    if address >= USER_END || length > USER_END - address {
-                        return Value(-14);
-                    }
-                    if length > i32::MAX as u64 || total as u64 + length > i32::MAX as u64 {
-                        return Capacity;
-                    }
-                    total += length as usize;
-                    vectors.push((address, length as usize));
-                }
-                let mut bytes = Vec::with_capacity(total);
-                for (address, length) in vectors {
-                    match memory.bytes(address, length) {
-                        Ok(chunk) => bytes.extend_from_slice(&chunk),
-                        Err(_) => return Value(-14),
-                    }
-                }
-                let value = io.write(stream, &bytes);
-                if value < i32::MIN as i64
-                    || value > i32::MAX as i64
-                    || value >= 0 && value as u64 > bytes.len() as u64
-                {
-                    Unsupported
-                } else {
-                    Value(value)
-                }
             }
             2 | 257 => {
                 if !self.files.has_free_descriptor() {
@@ -331,6 +373,23 @@ impl Process {
                     _ => Unsupported,
                 }
             }
+            _ => Unsupported,
+        }
+    }
+
+    #[inline(never)]
+    fn sys_mm(
+        &mut self,
+        number: u32,
+        cpu: &Cpu,
+        memory: &mut Memory,
+        index: &mut SpanIndex,
+    ) -> ResultKind {
+        use ResultKind::*;
+        let a = cpu.registers[7];
+        let b = cpu.registers[6];
+        let c = cpu.registers[2];
+        match number {
             12 => {
                 if a == 0 {
                     return Value(self.heap_end as i64);
@@ -444,6 +503,96 @@ impl Process {
                 }
                 Value(0)
             }
+            _ => Unsupported,
+        }
+    }
+
+    #[inline(never)]
+    fn sys_signal(
+        &mut self,
+        number: u32,
+        cpu: &Cpu,
+        memory: &mut Memory,
+        index: &mut SpanIndex,
+    ) -> ResultKind {
+        use ResultKind::*;
+        let a = cpu.registers[7];
+        let b = cpu.registers[6];
+        let c = cpu.registers[2];
+        match number {
+            13 => {
+                if a == 0 || a > 64 || cpu.registers[10] != 8 || b != 0 && (a == 9 || a == 19) {
+                    return Value(-22);
+                }
+                let old = self.signal_actions[a as usize];
+                let new = if b == 0 {
+                    None
+                } else {
+                    let mut action = [0; 4];
+                    for (i, v) in action.iter_mut().enumerate() {
+                        match memory.read(b + i as u64 * 8, 8) {
+                            Ok(x) => *v = x,
+                            Err(_) => return Value(-14),
+                        }
+                    }
+                    Some(action)
+                };
+                if c != 0 {
+                    for (i, &v) in old.iter().enumerate() {
+                        if memory.write(c + i as u64 * 8, 8, v, index).is_err() {
+                            return Value(-14);
+                        }
+                    }
+                }
+                if let Some(action) = new {
+                    self.signal_actions[a as usize] = action;
+                }
+                Value(0)
+            }
+            14 => {
+                if cpu.registers[10] != 8 {
+                    return Value(-22);
+                }
+                let new = if b != 0 {
+                    if a > 2 {
+                        return Value(-22);
+                    }
+                    match memory.read(b, 8) {
+                        Ok(x) => Some(x),
+                        Err(_) => return Value(-14),
+                    }
+                } else {
+                    None
+                };
+                if c != 0 && memory.write(c, 8, self.signal_mask, index).is_err() {
+                    return Value(-14);
+                }
+                if let Some(value) = new {
+                    self.signal_mask = match a {
+                        0 => self.signal_mask | value,
+                        1 => self.signal_mask & !value,
+                        _ => value,
+                    } & !((1 << 8) | (1 << 18));
+                }
+                Value(0)
+            }
+            _ => Unsupported,
+        }
+    }
+
+    #[inline(never)]
+    fn sys_time(
+        &self,
+        number: u32,
+        cpu: &Cpu,
+        memory: &mut Memory,
+        index: &mut SpanIndex,
+        io: &mut impl Io,
+    ) -> ResultKind {
+        use ResultKind::*;
+        let a = cpu.registers[7];
+        let b = cpu.registers[6];
+        match number {
             228 => {
                 // clockid_t is a signed Linux int, not the full register.
                 // This process profile supplies only physical CLOCK_REALTIME.
@@ -484,6 +633,43 @@ impl Process {
                 } else {
                     Value(seconds as i64)
                 }
+            }
+            _ => Unsupported,
+        }
+    }
+
+    #[inline(never)]
+    fn sys_process(
+        &mut self,
+        number: u32,
+        cpu: &mut Cpu,
+        memory: &mut Memory,
+        index: &mut SpanIndex,
+    ) -> ResultKind {
+        use ResultKind::*;
+        let a = cpu.registers[7];
+        let b = cpu.registers[6];
+        let c = cpu.registers[2];
+        match number {
+            63 => {
+                // This identifies the declared virtual userspace, not the host OS.
+                let names: [&[u8]; 6] = [
+                    b"Linux",
+                    b"sods",
+                    b"0.0.0",
+                    b"Sods user-space ABI",
+                    b"x86_64",
+                    b"(none)",
+                ];
+                let mut uts = [0u8; 390];
+                for (i, name) in names.iter().enumerate() {
+                    uts[i * 65..i * 65 + name.len()].copy_from_slice(name);
+                }
+                Value(if memory.write_block(a, &uts, index).is_ok() {
+                    0
+                } else {
+                    -14
+                })
             }
             158 => match a {
                 0x1001 | 0x1002 => {
@@ -538,62 +724,6 @@ impl Process {
                     if memory.write_id(address, 65534, index).is_err() {
                         return Value(-14);
                     }
-                }
-                Value(0)
-            }
-            13 => {
-                if a == 0 || a > 64 || cpu.registers[10] != 8 || b != 0 && (a == 9 || a == 19) {
-                    return Value(-22);
-                }
-                let old = self.signal_actions[a as usize];
-                let new = if b == 0 {
-                    None
-                } else {
-                    let mut action = [0; 4];
-                    for (i, v) in action.iter_mut().enumerate() {
-                        match memory.read(b + i as u64 * 8, 8) {
-                            Ok(x) => *v = x,
-                            Err(_) => return Value(-14),
-                        }
-                    }
-                    Some(action)
-                };
-                if c != 0 {
-                    for (i, &v) in old.iter().enumerate() {
-                        if memory.write(c + i as u64 * 8, 8, v, index).is_err() {
-                            return Value(-14);
-                        }
-                    }
-                }
-                if let Some(action) = new {
-                    self.signal_actions[a as usize] = action;
-                }
-                Value(0)
-            }
-            14 => {
-                if cpu.registers[10] != 8 {
-                    return Value(-22);
-                }
-                let new = if b != 0 {
-                    if a > 2 {
-                        return Value(-22);
-                    }
-                    match memory.read(b, 8) {
-                        Ok(x) => Some(x),
-                        Err(_) => return Value(-14),
-                    }
-                } else {
-                    None
-                };
-                if c != 0 && memory.write(c, 8, self.signal_mask, index).is_err() {
-                    return Value(-14);
-                }
-                if let Some(value) = new {
-                    self.signal_mask = match a {
-                        0 => self.signal_mask | value,
-                        1 => self.signal_mask & !value,
-                        _ => value,
-                    } & !((1 << 8) | (1 << 18));
                 }
                 Value(0)
             }
