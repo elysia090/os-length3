@@ -2,6 +2,7 @@
 // character devices. Files may be lazy: their bytes arrive from a loader
 // (a host directory, an archive, browser storage) on first read.
 import type {BoundSocket} from './socket-owner.ts';
+import type {Pipe} from './fd.ts';
 import {epoch, random} from '../../host/platform.ts';
 import {DirOrder} from './dir-order.ts';
 
@@ -660,7 +661,7 @@ export class Link extends Node {
 
 /** A named pipe (mkfifo): what its opens share is one pipe, made afresh once every end of the last is closed. */
 export class Fifo extends Node {
-  // (pipe: what its opens share, fd.ts says it.)
+  declare pipe: Pipe | null;
   readonly size = 0;
   constructor(mode = 0o644) { super(S_IFIFO | mode); this.pipe = null; }
 }

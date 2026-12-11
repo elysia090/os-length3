@@ -4,11 +4,6 @@ import type {BoundSocket, SocketReleaseView} from './socket-owner.ts';
 import type {TimerFd} from './timerfd.ts';
 import type {Dir, Entry, Mount} from './fs.ts';
 
-declare module './fs.ts' {
-  /** A named pipe's pipe: what its opens share, made afresh once every end of the last is closed. */
-  interface Fifo { pipe: Pipe | null }
-}
-
 /** Preserve a single failure's identity; multiple independent failures remain visible. */
 function retirementFailed(errors: unknown[] | undefined): void {
   if (!errors?.length) return;

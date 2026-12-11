@@ -1,5 +1,6 @@
 import {requireStandardFileOwner} from '../format/manifest.ts';
-import {Vfs, mountTarget, provide, captureExecutableSource, type ExecutableSource} from '../../tslinux/index.ts';
+import {Vfs, mountTarget, provide} from '../../tslinux/kernel/fs.ts';
+import {captureExecutableSource, type ExecutableSource} from '../../tslinux/kernel/executable-source.ts';
 import {mountPack, type Given, type Packed, type Reading} from '../format/mount.ts';
 
 export interface PreparedTree {

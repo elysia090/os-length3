@@ -1,6 +1,8 @@
 // One generation's authenticated, demand-materialized namespace. This reads
 // no whole archive index, pack digest table, or dormant inode at startup.
-import {Vfs, indexedMount, mountTarget, captureExecutableSource, type File} from '../../tslinux/index.ts';
+import {Vfs, mountTarget, type File} from '../../tslinux/kernel/fs.ts';
+import {indexedMount} from '../../tslinux/kernel/indexed-dir.ts';
+import {captureExecutableSource} from '../../tslinux/kernel/executable-source.ts';
 import {epoch, rangeNow} from '../../host/platform.ts';
 import {NamespaceIndex, pagePath, type PublishedNamespace, type DirRow, type FileRow, type Row} from '../format/namespace.ts';
 import type {ExecutableArtifact} from '../format/manifest.ts';
