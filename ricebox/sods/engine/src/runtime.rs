@@ -428,21 +428,12 @@ impl Engine {
         let epoch = self.memory.code_epoch();
         let placement = self.placements.get(offset);
         if let Some((handle, previous)) = placement {
-            if let Some(id) = self.index.get(handle) {
-                if previous == epoch
-                    || self
-                        .index
-                        .authorize(handle, |a, s| self.memory.authorized(a, s))
-                {
-                    self.placements.set(offset, (handle, epoch));
-                    self.work.placement_hits += 1;
-                    let rule = self.rules.rule(id);
-                    if !self.admitted_instruction(rule.instruction) {
-                        return Err(Stop::Unsupported);
-                    }
-                    return Ok((rule, handle));
+            if let Some(id) = self.refresh_placement(offset, handle, previous, epoch) {
+                let rule = self.rules.rule(id);
+                if !self.admitted_instruction(rule.instruction) {
+                    return Err(Stop::Unsupported);
                 }
-                self.index.invalidate(handle);
+                return Ok((rule, handle));
             }
         }
         let resolved = self
@@ -476,6 +467,24 @@ impl Engine {
         }
         Ok((rule, handle))
     }
+    // A first-seen PC need not compile the already-placed authorization
+    // and invalidation paths. Neither success nor failure trusts the hint.
+    #[inline(never)]
+    fn refresh_placement(
+        &mut self, offset: u32, handle: SpanHandle, previous: u64, epoch: u64,
+    ) -> Option<u32> {
+        let id = self.index.get(handle)?;
+        if previous != epoch {
+            if !self.index.authorize(handle, |a, s| self.memory.authorized(a, s)) {
+                self.index.invalidate(handle);
+                return None;
+            }
+            self.placements.set(offset, (handle, epoch));
+        }
+        self.work.placement_hits += 1;
+        Some(id)
+    }
+
     fn prepare(&mut self, offset: Option<u32>) -> Result<(crate::rule::Rule, NodeId), Stop> {
         let pc = self.cpu.pc;
         let (rule, handle) = self.resolve_at(pc, offset.ok_or(Stop::Unsupported)?)?;

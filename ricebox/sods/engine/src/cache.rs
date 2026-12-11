@@ -154,6 +154,30 @@ impl SpanIndex {
         true
     }
     pub fn insert(&mut self, pc: u64, rule: u32, bytes: &[ByteSource]) -> Option<SpanHandle> {
+        let first = *bytes.first()?;
+        let len = bytes.len();
+        if len <= MAX_INSTRUCTION && usize::from(first.offset) + len <= PAGE
+            && bytes[1..].iter().enumerate().all(|(i, b)| {
+                b.mapping == first.mapping && b.frame == first.frame
+                    && usize::from(b.offset) == usize::from(first.offset) + i + 1
+            })
+        {
+            let (id, generation) = self.new_slot(pc, rule)?;
+            self.subscribe_map(id, first.mapping);
+            let class = self.physical.intern(Interval {
+                frame: first.frame,
+                start: first.offset,
+                end: first.offset + len as u16,
+            });
+            self.subscribe(id, Head::Physical(class));
+            self.logical_memberships += len + 1;
+            return Some(SpanHandle { slot: id, generation });
+        }
+        self.insert_fragmented(pc, rule, bytes)
+    }
+
+    #[inline(never)]
+    fn insert_fragmented(&mut self, pc: u64, rule: u32, bytes: &[ByteSource]) -> Option<SpanHandle> {
         if bytes.is_empty()
             || bytes.len() > MAX_INSTRUCTION
             || bytes.iter().any(|b| usize::from(b.offset) >= PAGE)
@@ -171,32 +195,9 @@ impl SpanIndex {
                 n += 1;
             }
         }
-        while self.free.is_empty() {
-            let mut victim = None;
-            for _ in 0..self.slots.len() {
-                let i = self.next_victim;
-                self.next_victim = (i + 1) % self.slots.len();
-                if self.slots[i].live {
-                    victim = Some(i as Id);
-                    break;
-                }
-            }
-            self.remove(victim?, true);
-        }
-        let id = self.free.pop()?;
-        let generation = self.slots[id as usize].generation.checked_add(1)?;
-        self.slots[id as usize] = Slot {
-            generation,
-            live: true,
-            rule,
-            pc,
-            ..Slot::default()
-        };
+        let (id, generation) = self.new_slot(pc, rule)?;
         for &m in &maps[..n] {
-            if self.maps.len() <= m as usize {
-                self.maps.resize(m as usize + 1, NONE);
-            }
-            self.subscribe(id, Head::Mapping(m));
+            self.subscribe_map(id, m);
         }
         // Prepending runs in reverse leaves their original byte order intact,
         // including non-contiguous aliases accepted by the public index.
@@ -226,6 +227,47 @@ impl SpanIndex {
             generation,
         })
     }
+    fn subscribe_map(&mut self, id: Id, m: u32) {
+        if self.maps.len() <= m as usize {
+            self.maps.resize(m as usize + 1, NONE);
+        }
+        self.subscribe(id, Head::Mapping(m));
+    }
+
+    fn new_slot(&mut self, pc: u64, rule: u32) -> Option<(Id, u32)> {
+        if self.free.is_empty() {
+            self.make_slot()?;
+        }
+        let id = self.free.pop()?;
+        let generation = self.slots[id as usize].generation.checked_add(1)?;
+        self.slots[id as usize] = Slot {
+            generation,
+            live: true,
+            rule,
+            pc,
+            ..Slot::default()
+        };
+        Some((id, generation))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn make_slot(&mut self) -> Option<()> {
+        while self.free.is_empty() {
+            let mut victim = None;
+            for _ in 0..self.slots.len() {
+                let i = self.next_victim;
+                self.next_victim = (i + 1) % self.slots.len();
+                if self.slots[i].live {
+                    victim = Some(i as Id);
+                    break;
+                }
+            }
+            self.remove(victim?, true);
+        }
+        Some(())
+    }
+
     fn head(&self, h: Head) -> Id {
         match h {
             Head::Physical(class) => self.physical.head(class),
