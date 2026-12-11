@@ -169,6 +169,7 @@ impl InstructionBytes for Fetch<'_> {
     }
 }
 
+#[inline(never)]
 fn operand(
     f: &mut impl InstructionBytes,
     modrm: u8,
@@ -286,6 +287,7 @@ pub(crate) fn decode_plain(
 ) -> Result<Instruction, DecodeError> {
     decode_body(f, opcode, Prefixes::default())
 }
+#[inline(never)]
 fn decode_body(
     f: &mut impl InstructionBytes,
     opcode: u8,
@@ -307,8 +309,93 @@ fn decode_body(
         Width::Dword
     };
     let reg = |r, byte| Operand::Register(register(r, rex, byte));
-    let stack_width = if word { Width::Word } else { Width::Qword };
     let instruction = match opcode {
+        0xb0..=0xbf => {
+            let byte = opcode < 0xb8;
+            let w = if byte { Width::Byte } else { width };
+            let v = f.immediate((w.bits() / 8) as usize)?;
+            Instruction::Mov(
+                w,
+                reg((opcode & 7) + ((rex & 1) << 3), byte),
+                Operand::Immediate(v),
+            )
+        }
+        0xe9 => Instruction::Jump(f.immediate(4)? as u32 as i32 as i64),
+        0xeb => Instruction::Jump(f.byte()? as i8 as i64),
+        0x70..=0x7f => Instruction::Branch(opcode & 15, f.byte()? as i8 as i64),
+        0x0f => {
+            let second = f.byte()?;
+            if second == 0x05 {
+                Instruction::Syscall
+            } else {
+                decode_extended(
+                    f,
+                    second,
+                    Prefixes { rex, word, fs, narrow, repeat, lock },
+                    width,
+                )?
+            }
+        },
+        0x8d => {
+            let modrm = f.byte()?;
+            let address = if modrm & 0xc7 == 5 {
+                // The generic decoder yields precisely this record for
+                // ModRM mod=00/rm=101, regardless of destination register.
+                Address {
+                    base: None,
+                    index: None,
+                    scale: 0,
+                    displacement: f.immediate(4)? as u32 as i32,
+                    rip: true,
+                    fs,
+                    narrow,
+                }
+            } else {
+                let Operand::Memory(address) = operand(f, modrm, rex, false, fs, narrow)? else {
+                    return Err(DecodeError::Unsupported);
+                };
+                address
+            };
+            let dst = register(((modrm >> 3) & 7) + ((rex & 4) << 1), rex, false);
+            Instruction::Lea(width, dst, address)
+        }
+        _ => decode_primary_other(
+            f,
+            opcode,
+            Prefixes { rex, word, fs, narrow, repeat, lock },
+            width,
+        )?,
+    };
+    if lock {
+        let legal = match instruction {
+            Instruction::Alu(op, _, Operand::Memory(_), _) => {
+                !matches!(op, Alu::Compare | Alu::Test)
+            }
+            Instruction::BitTest(op, _, Operand::Memory(_), _) => op != BitOp::Test,
+            Instruction::Exchange(_, Operand::Memory(_), _)
+            | Instruction::CompareExchange(_, Operand::Memory(_), _)
+            | Instruction::ExchangeAdd(_, Operand::Memory(_), _) => true,
+            _ => false,
+        };
+        if !legal {
+            return Err(DecodeError::Unsupported);
+        }
+    }
+    Ok(instruction)
+}
+// Keep the rest of the primary opcode space lazy without recognizing a
+// particular executable or changing the exact prefix/LOCK contract.
+#[inline(never)]
+fn decode_primary_other(
+    f: &mut impl InstructionBytes,
+    opcode: u8,
+    p: Prefixes,
+    width: Width,
+) -> Result<Instruction, DecodeError> {
+    let Prefixes { rex, word, fs, narrow, repeat, .. } = p;
+    let reg = |r, byte| Operand::Register(register(r, rex, byte));
+    let stack_width = if word { Width::Word } else { Width::Qword };
+    Ok(match opcode {
         0x90 if rex & 1 == 0 => Instruction::Nop,
         0x90..=0x97 => Instruction::Exchange(
             width,
@@ -445,16 +532,6 @@ fn decode_body(
         }
         0xc9 => Instruction::Leave(stack_width),
         0x9c => Instruction::PushFlags(stack_width),
-        0xb0..=0xbf => {
-            let byte = opcode < 0xb8;
-            let w = if byte { Width::Byte } else { width };
-            let v = f.immediate((w.bits() / 8) as usize)?;
-            Instruction::Mov(
-                w,
-                reg((opcode & 7) + ((rex & 1) << 3), byte),
-                Operand::Immediate(v),
-            )
-        }
         0x50..=0x57 => Instruction::Push(stack_width, reg((opcode & 7) + ((rex & 1) << 3), false)),
         0x58..=0x5f => Instruction::Pop(stack_width, reg((opcode & 7) + ((rex & 1) << 3), false)),
         0x68 | 0x6a => Instruction::Push(
@@ -479,18 +556,13 @@ fn decode_body(
                 reg(((m >> 3) & 7) + ((rex & 4) << 1), byte),
             )
         }
-        0x88..=0x8b | 0x8d => {
+        0x88..=0x8b => {
             let byte = opcode & 1 == 0;
             let m = f.byte()?;
             let src = operand(f, m, rex, byte, fs, narrow)?;
             let dst = register(((m >> 3) & 7) + ((rex & 4) << 1), rex, byte);
             let w = if byte { Width::Byte } else { width };
-            if opcode == 0x8d {
-                let Operand::Memory(a) = src else {
-                    return Err(DecodeError::Unsupported);
-                };
-                Instruction::Lea(width, dst, a)
-            } else if opcode & 2 != 0 {
+            if opcode & 2 != 0 {
                 Instruction::Mov(w, Operand::Register(dst), src)
             } else {
                 Instruction::Mov(w, src, Operand::Register(dst))
@@ -589,43 +661,12 @@ fn decode_body(
             }
         }
         0xe8 => Instruction::Call(f.immediate(4)? as u32 as i32 as i64),
-        0xe9 => Instruction::Jump(f.immediate(4)? as u32 as i32 as i64),
-        0xeb => Instruction::Jump(f.byte()? as i8 as i64),
-        0x70..=0x7f => Instruction::Branch(opcode & 15, f.byte()? as i8 as i64),
         0xc3 => Instruction::Return(0),
         0xc2 => Instruction::Return(f.immediate(2)? as u16),
-        0x0f => {
-            let second = f.byte()?;
-            if second == 0x05 {
-                Instruction::Syscall
-            } else {
-                decode_extended(
-                    f,
-                    second,
-                    Prefixes { rex, word, fs, narrow, repeat, lock },
-                    width,
-                )?
-            }
-        },
         _ => return Err(DecodeError::Unsupported),
-    };
-    if lock {
-        let legal = match instruction {
-            Instruction::Alu(op, _, Operand::Memory(_), _) => {
-                !matches!(op, Alu::Compare | Alu::Test)
-            }
-            Instruction::BitTest(op, _, Operand::Memory(_), _) => op != BitOp::Test,
-            Instruction::Exchange(_, Operand::Memory(_), _)
-            | Instruction::CompareExchange(_, Operand::Memory(_), _)
-            | Instruction::ExchangeAdd(_, Operand::Memory(_), _) => true,
-            _ => false,
-        };
-        if !legal {
-            return Err(DecodeError::Unsupported);
-        }
-    }
-    Ok(instruction)
+    })
 }
+
 // Multi-byte SIMD/integer forms must not inflate the short first-run
 // dispatcher. The caller already consumed the same second opcode byte and
 // still applies the common LOCK validation after this returns.
