@@ -5,6 +5,7 @@ const encoder=new TextEncoder(),ruleFrame=encoder.encode('SDLEARN1');
 export function preparationProfile(contract){
  if(contract===1)return 'SDLEARN1';
  if(contract===0x20145101)return 'S20JQ001';
+ if(contract===0x20145102)return 'S20JQ002';
 }
 const LIMIT=4096,RULE_LIMIT=65536,PLAN_LIMIT=1024,BYTE_LIMIT=16*1024*1024;
 // The enclosing Image fixes the engine profile, CPU mode, source and load bias.

@@ -164,6 +164,9 @@ fn register(bits: u8, rex: u8, byte: bool) -> Register {
 }
 #[cfg(not(all(target_arch = "wasm32", feature = "protected-machine")))]
 impl InstructionBytes for Fetch<'_> {
+    fn consumed(&self) -> u8 {
+        Fetch::consumed(self)
+    }
     fn byte(&mut self) -> Result<u8, DecodeError> {
         Fetch::byte(self)
     }
@@ -252,12 +255,13 @@ impl Prefixes {
     const NARROW: u16 = 1 << 10;
     const LOCK: u16 = 1 << 11;
     const REPEAT: u16 = 3 << 12;
+    const F3: u16 = 2 << 12;
     #[inline]
     fn unpack(self) -> (u8, bool, bool, bool, u8, bool) {
         let x = self.0;
         let repeat = match x & Self::REPEAT {
             0x1000 => 0xf2,
-            0x2000 => 0xf3,
+            Self::F3 => 0xf3,
             _ => 0,
         };
         (x as u8, x & Self::WORD != 0, x & Self::FS != 0, x & Self::NARROW != 0, repeat, x & Self::LOCK != 0)
@@ -322,7 +326,7 @@ fn decode_prefixed_cold(f: &mut Fetch<'_>, mut opcode: u8, mut p: Prefixes) -> R
             0x64 => high | Prefixes::FS,
             0xf0 => high | Prefixes::LOCK,
             0xf2 => (high & !Prefixes::REPEAT) | 0x1000,
-            0xf3 => (high & !Prefixes::REPEAT) | 0x2000,
+            0xf3 => (high & !Prefixes::REPEAT) | Prefixes::F3,
             0x40..=0x4f => high | u16::from(opcode),
             0x2e | 0x3e | 0x26 | 0x36 => high,
             _ => {
@@ -467,6 +471,7 @@ fn decode_primary_other(
     let reg = |r, byte| Operand::Register(register(r, rex, byte));
     let stack_width = if word { Width::Word } else { Width::Qword };
     Ok(match opcode {
+        0x90 if rex & 1 == 0 && repeat == 0xf3 => return Err(DecodeError::Unsupported),
         0x90 if rex & 1 == 0 => Instruction::Nop,
         0x90..=0x97 => Instruction::Exchange(
             width,
@@ -1052,6 +1057,13 @@ fn decode_extended(
             let m = f.byte()?;
             let src = operand(f, m, rex, false, fs, narrow)?;
             Instruction::VectorBinary(operation, ((m >> 3) & 7) + ((rex & 4) << 1), src)
+        }
+        0x1e if p.0 == Prefixes::F3 && f.consumed() == 3 => {
+            // Accept only F3 0F 1E FA. Without IBT, ENDBR64 has no effect.
+            if f.byte()? != 0xfa {
+                return Err(DecodeError::Unsupported);
+            }
+            Instruction::Nop
         }
         0x1f => {
             let m = f.byte()?;

@@ -12,12 +12,12 @@ use crate::{
     x86::*,
 };
 
-// Adding scalar operations changes which rules and typed plans this root understands.
+// Decoder semantics scope both whole preparations and individual directory records.
 // x86 lengths are 1..=15; the unused high nibble gives each record its scope.
-const PROFILE: &[u8; 8] = b"S20JQ001";
-const RULE_SCOPE: u8 = 0x30;
+const PROFILE: &[u8; 8] = b"S20JQ002";
+const RULE_SCOPE: u8 = 0x40;
 #[cfg(target_arch = "wasm32")]
-pub(crate) const PREPARATION_CONTRACT: u32 = 0x2014_5101;
+pub(crate) const PREPARATION_CONTRACT: u32 = 0x2014_5102;
 pub(crate) const MAX_RULES: usize = 65536;
 pub(crate) const MAX_PLANS: usize = 1024;
 const MAX_OPERATIONS: usize = 128;

@@ -67,6 +67,9 @@ struct Fetch<'a> {
     bytes: u8,
 }
 impl InstructionBytes for Fetch<'_> {
+    fn consumed(&self) -> u8 {
+        self.bytes
+    }
     fn byte(&mut self) -> Result<u8, DecodeError> {
         if self.bytes == 15 {
             return Err(DecodeError::TooLong);

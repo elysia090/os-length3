@@ -297,4 +297,14 @@ fn record_transport_and_capacity_refusals_are_explicit() {
     let mut wrong_profile = rules.clone();
     wrong_profile[7] = b'0';
     assert!(read_rules(&wrong_profile).is_none());
+    for (bytes, is_plan) in [(&rules, false), (&plan, true)] {
+        assert_eq!(&bytes[..8], b"S20JQ002");
+        let mut prior = bytes.clone();
+        prior[..8].copy_from_slice(b"S20JQ001");
+        if is_plan {
+            assert!(read_plan(&prior).is_none());
+        } else {
+            assert!(read_rules(&prior).is_none());
+        }
+    }
 }

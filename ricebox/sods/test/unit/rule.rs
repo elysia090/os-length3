@@ -53,7 +53,10 @@ fn first_five_build_24_inline_nodes_and_imported_and_decoded_ids_match() {
         assert_eq!(record.bytes.as_slice(),raw);
         // Only the canonical prefix is serialized, not 15 bytes or hint flags.
         let transport = record_bytes(&record);
-        assert_eq!(transport[0],0x30|len);
+        assert_eq!(transport[0],0x40|len);
+        let mut prior = transport.clone();
+        prior[0] = 0x30 | len;
+        assert!(read_record(&prior).is_none());
         assert_eq!(&transport[1..1+raw.len()],raw);
         let parsed = read_record(&transport).unwrap();
         assert_eq!(parsed,record);
