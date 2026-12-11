@@ -1,6 +1,6 @@
 use super::*;
 use super::byte_stream::{Miss, Transfer};
-use super::initial_tail::RetiredRuns;
+use super::initial_tail::RetiredPages;
 
 const VA: u64 = 0x401000;
 const P: u64 = PAGE as u64;
@@ -158,7 +158,7 @@ fn repeated_move_both_directions_uses_page_and_logical_end_without_fallback() {
 fn retired_run_union_is_identical_to_a_page_bitmap_for_all_short_patterns() {
     for mask in 0u16..256 {
         for reversed in [false, true] {
-            let mut r=RetiredRuns::default();
+            let mut r=RetiredPages::new(0, 8);
             for j in 0..8 {
                 let i=if reversed {7-j}else{j};
                 if mask & (1<<i)!=0 {r.retire(i);r.retire(i);}
@@ -170,7 +170,7 @@ fn retired_run_union_is_identical_to_a_page_bitmap_for_all_short_patterns() {
                 }
             }
             let mut last=None;
-            for (&a,&z) in r.intervals(){
+            for (a,z) in r.intervals(){
                 assert!(a<z);if let Some(p)=last {assert!(p<a);} last=Some(z);
             }
         }
@@ -180,10 +180,48 @@ fn retired_run_union_is_identical_to_a_page_bitmap_for_all_short_patterns() {
 #[test]
 fn long_retired_query_needs_only_the_maximal_interval_containing_its_start() {
     for n in [16u64,128,1024] {
-        let mut r=RetiredRuns::default();
+        let mut r=RetiredPages::new(0, n as usize);
         for k in (0..n).rev().filter(|&k|k!=n/2) {r.retire(k);}
-        assert_eq!(r.len(),2);
+        assert_eq!(r.intervals().len(),2);
         for _ in 0..64 {assert!(!r.covers(0,n));assert!(r.covers(n/2+1,n));}
-        r.retire(n/2);assert_eq!(r.len(),1);assert!(r.covers(0,n));
+        r.retire(n/2);assert_eq!(r.intervals().len(),1);assert!(r.covers(0,n));
     }
 }
+
+#[test]
+fn retired_page_summaries_cover_word_boundaries_without_reviving_a_page() {
+    let first = 0x7fff_9000;
+    for n in [1usize,16,63,64,65,127,128,129,1536,4095,4096,4097,65535,65536] {
+        let mut set = RetiredPages::new(first, n);
+        assert_eq!(set.word_count(), 0);
+        let mut present = vec![false; n];
+        let mut edges = vec![0,1,n/2,n/2+1,n-1,n];
+        for center in [63,64,127,128,4095,4096,8192] {
+            for k in [center-1,center,center+1] { if k<=n {edges.push(k);} }
+        }
+        edges.sort_unstable(); edges.dedup();
+        for stage in 0..4 {
+            if stage==1 {
+                for k in (0..n).step_by(2) {
+                    set.retire(first+k as u64);
+                    present[k]=true;
+                }
+            } else if stage==2 {
+                for k in (0..n).rev().filter(|&k| k!=n/2 && k%2==1) {
+                    set.retire(first+k as u64);present[k]=true;
+                }
+            } else if stage==3 {
+                for (k,p) in present.iter_mut().enumerate() {set.retire(first+k as u64);*p=true;}
+            }
+            let mut prefix = vec![0; n+1];
+            for (i, &p) in present.iter().enumerate(){prefix[i+1]=prefix[i]+usize::from(p);}
+            for &a in &edges {for &z in &edges {if a<z {
+                assert_eq!(set.covers(first+a as u64,first+z as u64),prefix[z]-prefix[a]==z-a,
+                    "count={n} stage={stage} [{a},{z})");
+            }}}
+            if stage!=0 && n==65536 {assert_eq!(set.word_count(),1041);}
+            if stage!=0 && n==1536 {assert_eq!(set.word_count(),25);}
+        }
+    }
+}
+

@@ -10,7 +10,7 @@ use std::{
 pub(crate) mod byte_stream;
 mod initial_tail;
 mod page_table;
-use initial_tail::InitialTail;
+use initial_tail::{InitialTail, RetiredPages};
 mod repeated;
 use page_table::PageTable;
 pub const PAGE: usize = 4096;
@@ -599,7 +599,7 @@ impl Memory {
         self.maps.borrow_mut().install_tail(InitialTail {
             lo, hi, first, mapping, permissions, offset, allocation,
             base: self.allocations[allocation].base.clone(),
-            source_lo, source_hi, ranges: Vec::new(), retired: Default::default(),
+            source_lo, source_hi, ranges: Vec::new(), retired: RetiredPages::new(lo, frames.len()),
         });
     }
 
