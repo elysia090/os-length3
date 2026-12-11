@@ -597,7 +597,7 @@ mod tests {
     }
     #[test]
     fn inadmissible_pc_does_not_create_or_consume_boundaries() {
-        let base = 0x4000;
+        let base = 0x100;
         let mut graph = Graph::new(base, 4096);
         let mut index = SpanIndex::new(8);
         let rule = Rule { instruction: Instruction::Nop, length: 1 };
