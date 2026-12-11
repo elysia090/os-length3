@@ -99,6 +99,12 @@ pub enum VectorOp {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Instruction {
     Nop,
+    SignedIntToDouble(Width, u8, Operand),
+    StoreMxcsr(Address),
+    CompareDoubles(bool, u8, Operand),
+    MaxDouble(u8, Operand),
+    TruncateDouble(Width, Register, Operand),
+    NormalScalarMath(u8, u8, Operand),
     BitScan(bool, Width, Register, Operand),
     BitTest(BitOp, Width, Operand, Operand),
     VectorLoad(u8, Operand, bool),
@@ -738,6 +744,77 @@ fn decode_body(
                 let src = operand(f, m, rex, false, fs, narrow)?;
                 let dst = register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false);
                 Instruction::Multiply(width, dst, Operand::Register(dst), src)
+            }
+            // Scalar memory loads zero the upper lane; memory stores do not touch XMM.
+            op @ (0x10 | 0x11) if repeat == 0xf2 && !word && !lock => {
+                let m = f.byte()?;
+                let rm = operand(f, m, rex, false, fs, narrow)?;
+                let r = ((m >> 3) & 7) + ((rex & 4) << 1);
+                match rm {
+                    Operand::Memory(_) => Instruction::VectorLow(op == 0x10, r, rm),
+                    _ => return Err(DecodeError::Unsupported),
+                }
+            }
+            0x2a if repeat == 0xf2 && !word && !lock => {
+                let m = f.byte()?;
+                let src = operand(f, m, rex, false, fs, narrow)?;
+                Instruction::SignedIntToDouble(
+                    if rex & 8 != 0 {
+                        Width::Qword
+                    } else {
+                        Width::Dword
+                    },
+                    ((m >> 3) & 7) + ((rex & 4) << 1),
+                    src,
+                )
+            }
+            0xae if repeat == 0 && !word && !lock => {
+                let m = f.byte()?;
+                if m >> 6 == 3 || (m >> 3) & 7 != 3 {
+                    return Err(DecodeError::Unsupported);
+                }
+                let Operand::Memory(a) = operand(f, m, rex, false, fs, narrow)? else {
+                    return Err(DecodeError::Unsupported);
+                };
+                Instruction::StoreMxcsr(a)
+            }
+            op @ (0x2e | 0x2f) if repeat == 0 && word && !lock => {
+                let m = f.byte()?;
+                let src = operand(f, m, rex, false, fs, narrow)?;
+                Instruction::CompareDoubles(op == 0x2f, ((m >> 3) & 7) + ((rex & 4) << 1), src)
+            }
+            0x5f if repeat == 0xf2 && !word && !lock => {
+                let m = f.byte()?;
+                let src = operand(f, m, rex, false, fs, narrow)?;
+                Instruction::MaxDouble(((m >> 3) & 7) + ((rex & 4) << 1), src)
+            }
+            0x2c if repeat == 0xf2 && !word && !lock => {
+                let m = f.byte()?;
+                let src = operand(f, m, rex, false, fs, narrow)?;
+                let d = register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false);
+                Instruction::TruncateDouble(
+                    if rex & 8 != 0 {
+                        Width::Qword
+                    } else {
+                        Width::Dword
+                    },
+                    d,
+                    src,
+                )
+            }
+            op @ (0x58 | 0x59 | 0x5c | 0x5e) if repeat == 0xf2 && !word && !lock => {
+                let m = f.byte()?;
+                let src = operand(f, m, rex, false, fs, narrow)?;
+                Instruction::NormalScalarMath(
+                    match op {
+                        0x58 => 0,
+                        0x59 => 1,
+                        0x5c => 2,
+                        _ => 3,
+                    },
+                    ((m >> 3) & 7) + ((rex & 4) << 1),
+                    src,
+                )
             }
             op @ (0x10 | 0x11 | 0x28 | 0x29 | 0x6f | 0x7f)
                 if repeat == 0 || repeat == 0xf3 && matches!(op, 0x6f | 0x7f) =>

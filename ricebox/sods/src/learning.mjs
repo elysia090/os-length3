@@ -1,10 +1,16 @@
 /** Image-private exact content and entry directory. No owner authority is shared. */
-const profile=new TextEncoder().encode('SDLEARN1');
+const encoder=new TextEncoder(),ruleFrame=encoder.encode('SDLEARN1');
+// Directory event frames keep their old header; plans and contained instruction
+// records select a known vocabulary, never a caller-declared string.
+export function preparationProfile(contract){
+ if(contract===1)return 'SDLEARN1';
+ if(contract===0x20145101)return 'S20JQ001';
+}
 const LIMIT=4096,RULE_LIMIT=65536,PLAN_LIMIT=1024,BYTE_LIMIT=16*1024*1024;
 // The enclosing Image fixes the engine profile, CPU mode, source and load bias.
 // Rust encodes every instruction field and exact source bytes in this key.
 const exact=bytes=>Array.from(bytes,b=>String.fromCharCode(b)).join('');
-function header(bytes,kind){
+function header(bytes,kind,profile){
  if(!(bytes instanceof Uint8Array)||bytes.length<9||bytes[8]!==kind||profile.some((b,i)=>bytes[i]!==b))
   throw Error('private catalog profile');
 }
@@ -116,7 +122,8 @@ function nativeModules(directory) {
   };
 }
 
-export function learningCache(makeDirectory){
+export function learningCache(makeDirectory,planHeader='SDLEARN1'){
+ const profile=encoder.encode(planHeader);
  const chunks=new Map(),byRule=new Map(),byRecipe=new Map(),byId=new Map();
  let nextChunk=1,nextRule=1,nextPlan=1,retained=0,shared;
  const imageTag=nextImage=nextTag(nextImage);let nextReader=0n;
@@ -129,7 +136,7 @@ export function learningCache(makeDirectory){
   if(size>LIMIT||rows.length>256)throw Error('rule chunk bound');
   if(nextChunk>0xffffffff||retained+size>BYTE_LIMIT){stats.rejectedRules+=rows.length;return;}
   const chunk=nextChunk++,bytes=new Uint8Array(size),v=new DataView(bytes.buffer);
-  bytes.set(profile);bytes[8]=4;v.setUint32(9,rows.length,true);let at=13;
+  bytes.set(ruleFrame);bytes[8]=4;v.setUint32(9,rows.length,true);let at=13;
   for(const row of rows){
    v.setUint32(at,row.id,true);v.setUint32(at+4,row.bytes.length,true);at+=8;
    bytes.set(row.bytes,at);at+=row.bytes.length;
@@ -139,7 +146,7 @@ export function learningCache(makeDirectory){
  }
  return Object.freeze({
   rememberEntries(batch){
-   if(batch.length===0)return;header(batch,3);
+   if(batch.length===0)return;header(batch,3,ruleFrame);
    if(batch.length>LIMIT||batch.length<13)throw Error('bounded learning event');
    const view=new DataView(batch.buffer,batch.byteOffset,batch.byteLength),count=view.getUint32(9,true);
    const observations=new Map(),newRules=new Map();let at=13;
@@ -167,7 +174,7 @@ export function learningCache(makeDirectory){
   },
   owner(){return readerFor(index,id=>chunks.get(id),id=>byId.get(id),imageTag,nextReader=nextTag(nextReader));},
   async compile(receipt,bytes,produce,relativeEntry){
-   header(receipt,1);
+   header(receipt,1,profile);
    if(relativeEntry!==undefined&&(!Number.isInteger(relativeEntry)||relativeEntry<0||relativeEntry>0xffffffff))
     throw Error('entry association');
    // A standalone immutable preparation has no entry association. With an

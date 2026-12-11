@@ -68,8 +68,9 @@ check-granted-libraries: $(WASM_TARGET)
 	SODS_WASM="$<" $(NODE) ../tslinux/test/granted-libraries.mjs "$(LIBC_PROFILE)" "$(DYNAMIC_ROOT)"
 
 .PHONY: check-process-image
-check-process-image: $(WASM_TARGET)
+check-process-image: $(WASM_TARGET) package
 	SODS_WASM="$<" $(NODE) ../tslinux/test/process-image.mjs "$(JQ_ELF)"
+	SODS_PACKAGE_DIR="$$(cd "$(BUILD)" && pwd -P)" $(NODE) engine/package/regular-file-execution.mjs "$(JQ_ELF)" static-image
 
 .PHONY: check-original-tls check-mapped-fp
 check-original-tls: $(WASM_TARGET)

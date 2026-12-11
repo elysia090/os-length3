@@ -2,14 +2,14 @@
 import {workTotals,recordWork,recordCompilation} from './work.mjs';
 import {attach,instantiate} from './engine.mjs';
 import {captureInputs} from './input.mjs';
-import {learningCache} from './learning.mjs';
+import {learningCache,preparationProfile} from './learning.mjs';
 const images=new WeakMap();
 // Parallel builds may share only while both implement this exact contract.
-const preparationContract=1;
 export function programImage(wire,admission,source,makeDirectory,origin) {
   let compiled;
   const work=workTotals(), connected=new WeakSet();
-  const learning=origin.contract===preparationContract ? learningCache(makeDirectory) : undefined;
+  const profile=preparationProfile(origin.contract);
+  const learning=profile===undefined ? undefined : learningCache(makeDirectory,profile);
   const image=Object.freeze({get bytes(){return wire.slice();},work,admission,source,
     module(){return compiled??=WebAssembly.compile(wire);},
     connect(exports) {
@@ -125,7 +125,7 @@ export async function startExternalImage(view, options) {
 // a reader or table slot. A recognized contract is not a content fingerprint.
 function requireSameProgram(e,origin){
   const refuse=()=>{throw new TypeError('root origin does not match this Image');};
-  if(origin.contract!==preparationContract || e.sods_program_contract?.()!==origin.contract ||
+  if(preparationProfile(origin.contract)===undefined || e.sods_program_contract?.()!==origin.contract ||
      e.sods_root_explicit?.value!==origin.explicit ||
      e.sods_root_bias?.value!==BigInt.asIntN(64,origin.bias) ||
      e.sods_root_size?.value!==origin.input.length || typeof e.sods_root_read!=='function' ||

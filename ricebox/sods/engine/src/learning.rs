@@ -12,7 +12,12 @@ use crate::{
     x86::*,
 };
 
-const PROFILE: &[u8; 8] = b"SDLEARN1";
+// Adding scalar operations changes which rules and typed plans this root understands.
+// x86 lengths are 1..=15; the unused high nibble gives each record its scope.
+const PROFILE: &[u8; 8] = b"S20JQ001";
+const RULE_SCOPE: u8 = 0x30;
+#[cfg(target_arch = "wasm32")]
+pub(crate) const PREPARATION_CONTRACT: u32 = 0x2014_5101;
 pub(crate) const MAX_RULES: usize = 65536;
 pub(crate) const MAX_PLANS: usize = 1024;
 const MAX_OPERATIONS: usize = 128;
@@ -185,6 +190,12 @@ impl Wire for Instruction {
     fn put(&self, out: &mut Vec<u8>) {
         macro_rules! fields { ($tag:expr $(,$f:expr)* ) => {{ ($tag as u8).put(out); $($f.put(out);)* }} }
         match self {
+            Self::SignedIntToDouble(w, r, o) => fields!(65, w, r, o),
+            Self::StoreMxcsr(a) => fields!(67, a),
+            Self::CompareDoubles(o, r, s) => fields!(70, o, r, s),
+            Self::MaxDouble(r, s) => fields!(73, r, s),
+            Self::TruncateDouble(w, d, s) => fields!(74, w, d, s),
+            Self::NormalScalarMath(m, r, s) => fields!(68, m, r, s),
             Self::Nop => fields!(0),
             Self::BitScan(a, b, c, d) => fields!(1, a, b, c, d),
             Self::BitTest(a, b, c, d) => fields!(2, a, b, c, d),
@@ -241,6 +252,12 @@ impl Wire for Instruction {
             };
         }
         let instruction = match get!(u8) {
+            65 => Self::SignedIntToDouble(get!(Width), get!(u8), get!(Operand)),
+            67 => Self::StoreMxcsr(get!(Address)),
+            70 => Self::CompareDoubles(get!(bool), get!(u8), get!(Operand)),
+            73 => Self::MaxDouble(get!(u8), get!(Operand)),
+            74 => Self::TruncateDouble(get!(Width), get!(Register), get!(Operand)),
+            68 => Self::NormalScalarMath(get!(u8), get!(u8), get!(Operand)),
             0 => Self::Nop,
             1 => Self::BitScan(get!(bool), get!(Width), get!(Register), get!(Operand)),
             2 => Self::BitTest(get!(BitOp), get!(Width), get!(Operand), get!(Operand)),
@@ -305,6 +322,21 @@ impl Wire for Instruction {
         // These indices are used by execution as array indices. The original
         // rule is generated internally; the transport still checks its shape.
         let valid = match instruction {
+            Self::SignedIntToDouble(w, r, o) => {
+                r < 16
+                    && matches!(w, Width::Dword | Width::Qword)
+                    && !matches!(o, Operand::Immediate(_))
+            }
+            Self::CompareDoubles(_, r, o) => r < 16 && !matches!(o, Operand::Immediate(_)),
+            Self::MaxDouble(r, o) => r < 16 && !matches!(o, Operand::Immediate(_)),
+            Self::TruncateDouble(w, d, o) => {
+                matches!(w, Width::Dword | Width::Qword)
+                    && !d.high
+                    && !matches!(o, Operand::Immediate(_))
+            }
+            Self::NormalScalarMath(op, r, o) => {
+                op < 4 && r < 16 && !matches!(o, Operand::Immediate(_))
+            }
             Self::VectorLoad(r, _, _)
             | Self::VectorScalar(_, _, r, _)
             | Self::VectorLow(_, r, _)
@@ -335,13 +367,14 @@ impl Wire for Instruction {
 }
 impl RuleRecord {
     fn put(&self, out: &mut Vec<u8>) {
-        self.rule.length.put(out);
+        (RULE_SCOPE | self.rule.length).put(out);
         out.extend_from_slice(&self.bytes);
         self.rule.instruction.put(out);
     }
     fn get(input: &mut Reader<'_>) -> Option<Self> {
-        let length = u8::get(input)?;
-        if !(1..=15).contains(&length) {
+        let scoped = u8::get(input)?;
+        let length = scoped & 15;
+        if scoped & 0xf0 != RULE_SCOPE || length == 0 {
             return None;
         }
         let bytes = input.take(length as usize)?.to_vec();

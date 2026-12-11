@@ -41,6 +41,20 @@ impl Engine {
                 .map_err(Stop::Fault)?,
         })
     }
+    // A scalar register operand is the low XMM lane, not its numbered GPR.
+    // For memory, read only eight bytes before any destination or flag commit.
+    fn scalar_qword(&self, source: Operand, next: u64) -> Result<u64, Stop> {
+        match source {
+            Operand::Register(r) => Ok(u64::from_le_bytes(
+                self.cpu.vectors[r.index as usize][..8].try_into().unwrap(),
+            )),
+            Operand::Memory(a) => self
+                .memory
+                .read(self.address(a, next), 8)
+                .map_err(Stop::Fault),
+            Operand::Immediate(_) => Err(Stop::Unsupported),
+        }
+    }
     fn write(&mut self, o: Operand, w: Width, next: u64, v: u64) -> Result<(), Stop> {
         match o {
             Operand::Register(r) => self.cpu.write(r, w, v),
@@ -327,6 +341,12 @@ impl Engine {
             Instruction::VectorStore(o, _, a) => vector!(o, 16, WRITE, a),
             Instruction::VectorBinary(_, _, o) => vector!(o, 16, READ, false),
             Instruction::VectorScalar(into, w, _, o) => op!(o, w, if into { READ } else { WRITE }),
+            Instruction::SignedIntToDouble(w, _, o) => op!(o, w, READ),
+            Instruction::StoreMxcsr(a) => op!(Operand::Memory(a), Width::Dword, WRITE),
+            Instruction::CompareDoubles(_, _, o) => op!(o, Width::Qword, READ),
+            Instruction::MaxDouble(_, o) => op!(o, Width::Qword, READ),
+            Instruction::TruncateDouble(_, _, o) => op!(o, Width::Qword, READ),
+            Instruction::NormalScalarMath(_, _, o) => op!(o, Width::Qword, READ),
             Instruction::VectorLow(into, _, o) => {
                 op!(o, Width::Qword, if into { READ } else { WRITE })
             }
@@ -572,6 +592,77 @@ impl Engine {
                         .copy_from_slice(&input[from..from + width]);
                 }
                 self.cpu.vectors[dst as usize] = out;
+            }
+            Instruction::SignedIntToDouble(w, dst, source) => {
+                let raw = self.read(source, w, next)?;
+                let v = if w == Width::Dword {
+                    i64::from(raw as u32 as i32)
+                } else {
+                    raw as i64
+                };
+                let (bits, inexact) =
+                    crate::cpu::scalar::signed_to_f64_bits(v, self.cpu.mxcsr >> 13 & 3);
+                // No delivery of an unmasked SIMD precision exception in this
+                // user profile. Stop before changing the destination/status.
+                if inexact && self.cpu.mxcsr & (1 << 12) == 0 {
+                    return Err(Stop::Unsupported);
+                }
+                if inexact {
+                    self.cpu.mxcsr |= 1 << 5;
+                }
+                self.cpu.vectors[dst as usize][..8].copy_from_slice(&bits.to_le_bytes());
+            }
+            Instruction::StoreMxcsr(a) => {
+                // Bits outside the modeled low sixteen are reserved and store zero.
+                let value = u64::from(self.cpu.mxcsr & 0xffff);
+                self.write(Operand::Memory(a), Width::Dword, next, value)?;
+            }
+            Instruction::CompareDoubles(signaling, dst, source) => {
+                let a = u64::from_le_bytes(self.cpu.vectors[dst as usize][..8].try_into().unwrap());
+                let b = self.scalar_qword(source, next)?;
+                let (flags, csr) =
+                    crate::cpu::scalar::compare_scalar_doubles(a, b, signaling, self.cpu.mxcsr)
+                        .ok_or(Stop::Unsupported)?;
+                self.cpu.flags = (self.cpu.flags & !crate::cpu::ARITHMETIC) | flags;
+                self.cpu.mxcsr = csr;
+            }
+            Instruction::MaxDouble(dst, source) => {
+                let a = u64::from_le_bytes(self.cpu.vectors[dst as usize][..8].try_into().unwrap());
+                let b = self.scalar_qword(source, next)?;
+                // Ordered comparison sets no CPU flags here. On equality
+                // (including opposite signed zeros), or NaN, use raw source
+                // bits, even for an SNaN; unlike the host max primitive.
+                let (flags, csr) =
+                    crate::cpu::scalar::compare_scalar_doubles(a, b, true, self.cpu.mxcsr)
+                        .ok_or(Stop::Unsupported)?;
+                let bits = if flags == 0 { a } else { b };
+                self.cpu.vectors[dst as usize][..8].copy_from_slice(&bits.to_le_bytes());
+                self.cpu.mxcsr = csr;
+            }
+            Instruction::TruncateDouble(width, dst, source) => {
+                let bits = self.scalar_qword(source, next)?;
+                let (out, status) = crate::cpu::scalar::truncate_double(bits, width.bits())
+                    .ok_or(Stop::Unsupported)?;
+                // MXCSR's exception masks are seven bits above the status.
+                if status & !(self.cpu.mxcsr >> 7) != 0 {
+                    return Err(Stop::Unsupported);
+                }
+                self.cpu.write(dst, width, out);
+                self.cpu.mxcsr |= status;
+            }
+            Instruction::NormalScalarMath(op, dst, source) => {
+                let a = u64::from_le_bytes(self.cpu.vectors[dst as usize][..8].try_into().unwrap());
+                let b = self.scalar_qword(source, next)?;
+                let (bits, inexact) =
+                    crate::cpu::scalar::normal_scalar_math(a, b, op, (self.cpu.mxcsr >> 13) & 3)
+                        .ok_or(Stop::Unsupported)?;
+                if inexact && self.cpu.mxcsr & (1 << 12) == 0 {
+                    return Err(Stop::Unsupported);
+                }
+                if inexact {
+                    self.cpu.mxcsr |= 1 << 5;
+                }
+                self.cpu.vectors[dst as usize][..8].copy_from_slice(&bits.to_le_bytes());
             }
             Instruction::VectorLoad(r, o, aligned) => {
                 let value = self.vector_read(o, next, aligned)?;

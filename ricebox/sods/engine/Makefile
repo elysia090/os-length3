@@ -52,6 +52,10 @@ package-check: package
 check-files-package: package
 	SODS_PACKAGE_DIR="$(BUILD)" "$(NODE)" "$(ROOT)package/regular-file-execution.mjs" "$(BUSYBOX_ELF)"
 
+.PHONY: check-process-image-package
+check-process-image-package: package
+	SODS_PACKAGE_DIR="$(BUILD)" "$(NODE)" "$(ROOT)package/regular-file-execution.mjs" "$(JQ_ELF)" static-image
+
 .PHONY: stock-image-check
 stock-image-check: build
 	"$(NODE)" "$(ROOT)tests/build-meter.mjs" "$(CARGO)" "$(BUILD)"

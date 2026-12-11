@@ -1,5 +1,8 @@
 //! Architectural state and defined integer flags, independent of execution tier.
 use crate::x86::{Alu, Register, Shift, Width};
+#[cfg(not(all(target_arch = "wasm32", feature = "protected-machine")))]
+pub(crate) mod scalar;
+
 pub const CF: u64 = 1;
 pub const PF: u64 = 4;
 pub const AF: u64 = 16;
