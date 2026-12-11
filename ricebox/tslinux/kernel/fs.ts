@@ -1,7 +1,9 @@
 // An in-memory POSIX tree: directories, regular files, symlinks and
 // character devices. Files may be lazy: their bytes arrive from a loader
 // (a host directory, an archive, browser storage) on first read.
-import {epoch, random} from '../../sods/runtime/host.ts';
+import type {BoundSocket} from './socket-owner.ts';
+import type {Pipe} from './fd.ts';
+import {epoch, random} from '../../host/platform.ts';
 import {DirOrder} from './dir-order.ts';
 
 export const S_IFMT = 0o170000, S_IFDIR = 0o040000, S_IFREG = 0o100000, S_IFLNK = 0o120000, S_IFCHR = 0o020000, S_IFBLK = 0o060000,
@@ -659,14 +661,14 @@ export class Link extends Node {
 
 /** A named pipe (mkfifo): what its opens share is one pipe, made afresh once every end of the last is closed. */
 export class Fifo extends Node {
-  // (pipe: what its opens share, fd.ts says it.)
+  declare pipe: Pipe | null;
   readonly size = 0;
   constructor(mode = 0o644) { super(S_IFIFO | mode); this.pipe = null; }
 }
 
 /** A local socket's name (bind on a path): what connect finds there is the socket bound to it, while it is open. */
 export class SocketName extends Node {
-  // (endpoint: the socket bound to it, sys-net.ts says it.)
+  declare endpoint: BoundSocket | null;
   readonly size = 0;
   constructor(mode = 0o755) { super(S_IFSOCK | mode); this.endpoint = null; }
 }

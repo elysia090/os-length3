@@ -4,7 +4,7 @@ import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {canRunApart} from '../../../sods/runtime/host.ts';
+import {canRunApart} from '../../../host/platform.ts';
 import {captureExecutableSource, Kernel, preparedLinux, RemoteKernel, Vfs, mountTarget} from '../../index.ts';
 import {E, FsError, MNT} from '../../kernel/fs.ts';
 import {prepare} from '../../../sods/runtime/translation/share.ts';

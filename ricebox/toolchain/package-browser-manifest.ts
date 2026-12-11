@@ -12,7 +12,7 @@ function closure(entry: string): string[] {
   const files = new Set<string>();
   function visit(path: string): void {
     if (files.has(path)) return;
-    if (!/^(?:distribution\/(?:format|runtime)|sods\/runtime|tslinux|everyday\/src)(?:\/[a-z0-9-]+)*\/[a-z0-9.-]+\.js$/.test(path)) {
+    if (!/^(?:host\/(?:platform|read-once)\.js|(?:distribution\/(?:format|runtime)|sods\/runtime|tslinux|everyday\/src)(?:\/[a-z0-9-]+)*\/[a-z0-9.-]+\.js)$/.test(path)) {
       throw new Error(`ricebox: unexpected browser module ${path}`);
     }
     files.add(path);
@@ -30,11 +30,7 @@ function closure(entry: string): string[] {
       throw new Error(`ricebox: untracked import in ${path}`);
     }
     for (const specifier of browserWorkerURLs(source, path)) follow(specifier);
-    for (const [, , specifier] of imports) {
-      // host.ts alone can select Node's Worker API; that branch is not a browser URL.
-      if (path === 'sods/runtime/host.js' && specifier === 'node:worker_threads') continue;
-      follow(specifier);
-    }
+    for (const [, , specifier] of imports) follow(specifier);
   }
   visit(entry);
   return [...files].sort();

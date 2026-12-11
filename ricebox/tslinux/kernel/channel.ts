@@ -5,7 +5,7 @@
 
 import type {Saved} from '../../sods/runtime/translation/x87.ts';
 import {REG, type Range} from './parts.ts';
-import {steady} from '../../sods/runtime/host.ts';
+import {steady} from '../../host/platform.ts';
 
 export const CH = {
   // Int32 indices

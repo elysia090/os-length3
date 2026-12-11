@@ -1,389 +1,372 @@
-//! Just enough ELF64 to translate a static x86-64 executable: loadable
-//! segments, the entry point, function symbols and the relocations that name
-//! code addresses stored in data: those kept by `--emit-relocs`, or, for a
-//! static position-independent executable (static-pie, as the distribution
-//! builds them), its own R_X86_64_RELATIVE relocations. A static-pie is
-//! placed at `PIE_BASE`, where its startup code (musl's _dlstart) finds
-//! itself and applies those relocations as on Linux.
-
-#[cfg(any(test, all(target_arch = "wasm32", feature = "dynamic-load-plan")))]
-pub(crate) mod load;
-
-mod go;
-
-use std::fmt;
-use std::sync::Arc;
-
-/// Bytes of the file, without a copy: segments are views into the one file
-/// the parse was given, so a large program is held once, not twice.
+//! ELF64 program headers define process memory. Section tables are irrelevant.
+use crate::{
+    cache::SpanIndex,
+    memory::{EXECUTE, Memory, READ, WRITE},
+    source::Source,
+};
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ElfError {
+    Format,
+    Unsupported,
+    Bounds,
+    Layout,
+    NoEntry,
+}
+/// Counts at loader operations, not elapsed time or physical memory traffic.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoadWork {
+    pub elf_bytes: u64,
+    pub owned_elf_copied: u64,
+    pub file_payload_copied: u64,
+    pub declared_bss: u64,
+    pub composed_page_zeroed: u64,
+    pub frame_allocated_zeroed: u64,
+    pub frame_cleared: u64,
+    pub frame_copied: u64,
+}
 #[derive(Clone)]
-pub struct Bytes {
-    file: Arc<Vec<u8>>,
-    start: usize,
-    len: usize,
-}
-
-impl std::ops::Deref for Bytes {
-    type Target = [u8];
-    fn deref(&self) -> &[u8] { &self.file[self.start..self.start + self.len] }
-}
-
-impl fmt::Debug for Bytes {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "Bytes({} at {:#x})", self.len, self.start) }
-}
-
-#[derive(Debug)]
-pub struct Error(pub String);
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Error {}
-
-fn err<T>(message: impl Into<String>) -> Result<T, Error> {
-    Err(Error(message.into()))
-}
-
-#[derive(Clone, Debug)]
 pub struct Segment {
-    pub offset: u64,
-    pub vaddr: u64,
-    pub memsz: u64,
-    pub data: Bytes,
-    pub executable: bool,
-    pub writable: bool,
+    pub address: u64,
+    pub memory_size: u64,
+    pub file_offset: u64,
+    pub file_size: usize,
+    pub permissions: u8,
 }
-
-#[derive(Clone, Debug)]
-pub struct Symbol {
-    pub name: String,
-    pub value: u64,
-    pub size: u64,
-    pub function: bool,
-}
-
-#[derive(Debug)]
-pub struct Elf {
+pub struct Image {
+    pub(crate) source: Source,
     pub entry: u64,
-    pub segments: Vec<Segment>,
-    pub symbols: Vec<Symbol>,
-    /// Absolute targets of relocations: every place the link stored an address.
-    pub relocation_targets: Vec<u64>,
-    /// Pointers to code stored in its data, where no relocation section says them: a static-pie's as its startup
-    /// finds them (the dynamic segment's RELA rows; a post-link tool keeps no section headers but the symbol table),
-    /// or, in a program neither position-independent nor keeping relocations, every aligned eight bytes of its data
-    /// that are an address in its code (its function tables, .init_array). Read only to translate the whole program
-    /// ahead of time (find::discover_whole): one that is not a pointer adds code that never runs.
-    pub data_pointers: Vec<u64>,
-    /// Loaded where it says (ET_EXEC), its code's addresses numbers in it (a function passed as `mov $f, %edi`).
-    pub fixed: bool,
-    /// Loaded addresses holding a 32-bit PC-relative value: the entries of
-    /// position-relative jump tables, among others.
-    pub relative_slots: Vec<u64>,
-    /// Thread-local template, if the program has one.
-    pub tls: Option<Tls>,
-    pub phoff: u64,
-    pub phnum: u64,
-    #[cfg(feature = "mapped-code")]
-    pub(crate) mapped: bool,
+    pub base: u64,
+    pub length: u32,
+    segments: Vec<Segment>,
+    pub phdr: u64,
+    pub phnum: u16,
 }
-
-#[derive(Clone, Debug)]
-pub struct Tls {
-    pub vaddr: u64,
-    pub filesz: u64,
-    pub memsz: u64,
-    pub align: u64,
+fn field(b: &[u8], start: usize, size: usize) -> Result<u64, ElfError> {
+    let mut v = 0;
+    for (i, x) in b
+        .get(start..start.checked_add(size).ok_or(ElfError::Bounds)?)
+        .ok_or(ElfError::Bounds)?
+        .iter()
+        .enumerate()
+    {
+        v |= (*x as u64) << (i * 8);
+    }
+    Ok(v)
 }
-
-struct Reader<'a>(&'a [u8]);
-
-impl<'a> Reader<'a> {
-    fn bytes(&self, at: u64, n: u64) -> Result<&'a [u8], Error> {
-        let start = usize::try_from(at).map_err(|_| Error("offset".into()))?;
-        // try_from, not `as`: on wasm32 a 64-bit size must not wrap to a small one.
-        let n = usize::try_from(n).map_err(|_| Error("size".into()))?;
-        let end = start.checked_add(n).ok_or_else(|| Error("offset overflow".into()))?;
-        self.0.get(start..end).ok_or_else(|| Error(format!("truncated at {at:#x}+{n:#x}")))
-    }
-    fn u16(&self, at: u64) -> Result<u16, Error> {
-        Ok(u16::from_le_bytes(self.bytes(at, 2)?.try_into().unwrap()))
-    }
-    fn u32(&self, at: u64) -> Result<u32, Error> {
-        Ok(u32::from_le_bytes(self.bytes(at, 4)?.try_into().unwrap()))
-    }
-    fn u64(&self, at: u64) -> Result<u64, Error> {
-        Ok(u64::from_le_bytes(self.bytes(at, 8)?.try_into().unwrap()))
-    }
+/// Header validation precedes any program-header or payload request.
+#[derive(Clone)]
+pub(crate) struct Header {
+    pub file_length: u64,
+    pub ph_offset: u64,
+    pub count: usize,
+    entry: u64,
+    bias: u64,
 }
-
-/// Where a static-pie is loaded: where a non-PIE x86-64 program starts, so
-/// the first page stays unmapped and a null pointer still faults.
-pub const PIE_BASE: u64 = 0x40_0000;
-
-const PT_LOAD: u32 = 1;
-const PT_DYNAMIC: u32 = 2;
-const PT_INTERP: u32 = 3;
-const PT_TLS: u32 = 7;
-const SHT_SYMTAB: u32 = 2;
-const SHT_RELA: u32 = 4;
-const STT_FUNC: u8 = 2;
-const STT_TLS: u8 = 6;
-const SHN_ABS: u16 = 0xfff1;
-const R_X86_64_RELATIVE: u32 = 8;
-const R_X86_64_IRELATIVE: u32 = 37;
-const SHF_ALLOC: u64 = 2;
-
-/// A static-pie's own relocations (`size` bytes of RELA rows at `offset`): each RELATIVE one stores base + addend, a
-/// pointer into the image; an IRELATIVE one names an ifunc resolver.
-fn pointers_of(r: &Reader, offset: u64, size: u64, entsize: u64, base: u64, into: &mut Vec<u64>) -> Result<(), Error> {
-    for e in 0..size / entsize {
-        let rel = e.checked_mul(entsize).and_then(|o| offset.checked_add(o)).ok_or_else(|| Error("relocation table overflow".into()))?;
-        let kind = (r.u64(rel + 8)? & 0xffff_ffff) as u32;
-        if matches!(kind, R_X86_64_RELATIVE | R_X86_64_IRELATIVE) {
-            into.push((r.u64(rel + 16)? as i64 as u64).wrapping_add(base));
+impl Header {
+    pub fn parse(b: &[u8], file_length: u64, load_bias: Option<u64>) -> Result<Self, ElfError> {
+        if b.len() != 64
+            || b[..7] != [127, b'E', b'L', b'F', 2, 1, 1]
+            || field(b, 18, 2)? != 62
+            || field(b, 20, 4)? != 1
+            || field(b, 52, 2)? != 64
+            || field(b, 54, 2)? != 56
+        {
+            return Err(ElfError::Format);
         }
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-impl Elf {
-    /// A program of one executable segment holding `code` at `vaddr`, for tests.
-    pub fn of_code(vaddr: u64, code: Vec<u8>) -> Elf {
-        let len = code.len();
-        let data = Bytes { file: Arc::new(code), start: 0, len };
-        Elf {
-            entry: vaddr, segments: vec![Segment { offset: 0, vaddr, memsz: len as u64, data, executable: true, writable: false }],
-            symbols: Vec::new(), relocation_targets: Vec::new(), data_pointers: Vec::new(), fixed: false, relative_slots: Vec::new(),
-            tls: None, phoff: 0, phnum: 0,
-            #[cfg(feature = "mapped-code")]
-            mapped: false,
+        let kind = field(b, 16, 2)?;
+        if kind != 2 && kind != 3 {
+            return Err(ElfError::Unsupported);
         }
-    }
-}
-
-impl Elf {
-    pub(crate) const fn mapped(&self) -> bool {
-        #[cfg(feature = "mapped-code")]
-        { self.mapped }
-        #[cfg(not(feature = "mapped-code"))]
-        { false }
-    }
-
-    pub fn parse(file: &[u8]) -> Result<Elf, Error> {
-        Elf::parse_owned(file.to_vec())
-    }
-
-    pub(crate) fn go_function_starts(&self) -> std::collections::BTreeSet<u64> {
-        self.segments.first().and_then(|segment| go::function_starts(self, &Reader(&segment.data.file)))
-            .unwrap_or_default()
-    }
-
-    /// Parse a file this ELF then owns: its segments are views into it.
-    pub fn parse_owned(file: Vec<u8>) -> Result<Elf, Error> {
-        let whole = Arc::new(file);
-        let file: &[u8] = &whole;
-        let r = Reader(file);
-        if r.bytes(0, 4)? != b"\x7fELF" {
-            return err("not an ELF file");
-        }
-        if r.bytes(4, 2)? != [2, 1] {
-            return err("not a little-endian ELF64 file");
-        }
-        if r.u16(18)? != 62 {
-            return err("not an x86-64 ELF file");
-        }
-        // ET_EXEC, or ET_DYN without an interpreter (static-pie; checked below).
-        let pie = match r.u16(16)? {
-            2 => false,
-            3 => true,
-            _ => return err("not an executable"),
+        let bias = if kind == 3 {
+            load_bias.unwrap_or(0x400000)
+        } else {
+            0
         };
-        let base = if pie { PIE_BASE } else { 0 };
-        let entry = r.u64(24)?.wrapping_add(base);
-        let (phoff, shoff) = (r.u64(32)?, r.u64(40)?);
-        let (phentsize, phnum) = (r.u16(54)? as u64, r.u16(56)? as u64);
-        let (shentsize, shnum) = (r.u16(58)? as u64, r.u16(60)? as u64);
-
-        let mut segments = Vec::new();
-        let mut tls = None;
-        let mut dynamic_at = None;
-        let row = |base: u64, i: u64, size: u64| i.checked_mul(size).and_then(|o| base.checked_add(o)).ok_or_else(|| Error("header table overflow".into()));
-        for i in 0..phnum {
-            let at = row(phoff, i, phentsize)?;
-            let kind = r.u32(at)?;
-            let flags = r.u32(at + 4)?;
-            let (offset, vaddr, filesz, memsz, align) =
-                (r.u64(at + 8)?, r.u64(at + 16)?, r.u64(at + 32)?, r.u64(at + 40)?, r.u64(at + 48)?);
-            match kind {
-                PT_INTERP => return err("dynamically linked; only static executables are translated"),
-                PT_LOAD if filesz > memsz || vaddr.checked_add(base).and_then(|v| v.checked_add(memsz)).is_none_or(|end| end > 1 << 47) =>
-                    return err("a loadable segment does not fit the address space"),
-                PT_LOAD => segments.push(Segment {
-                    offset,
-                    vaddr: vaddr + base,
-                    memsz,
-                    data: { r.bytes(offset, filesz)?; Bytes { file: whole.clone(), start: offset as usize, len: filesz as usize } },
-                    executable: flags & 1 != 0,
-                    writable: flags & 2 != 0,
-                }),
-                PT_TLS => tls = Some(Tls { vaddr: vaddr.wrapping_add(base), filesz, memsz, align: align.max(1) }),
-                PT_DYNAMIC => dynamic_at = Some((offset, filesz)),
-                _ => {}
-            }
+        if bias & 4095 != 0 || kind == 2 && load_bias.is_some_and(|n| n != 0) {
+            return Err(ElfError::Layout);
         }
-
-        let mut symbols = Vec::new();
-        let mut relocation_targets = Vec::new();
-        let mut relative_slots = Vec::new();
-        let mut relocations_read = false;
-        let mut data_pointers = Vec::new();
-        for i in 0..shnum {
-            let at = row(shoff, i, shentsize)?;
-            let kind = r.u32(at + 4)?;
-            let (offset, size, link, entsize) = (r.u64(at + 24)?, r.u64(at + 32)?, r.u32(at + 40)?, r.u64(at + 56)?);
-            if kind == SHT_SYMTAB && entsize >= 24 {
-                let strtab = row(shoff, link as u64, shentsize)?;
-                let (str_off, str_size) = (r.u64(strtab + 24)?, r.u64(strtab + 32)?);
-                let strings = r.bytes(str_off, str_size)?;
-                for s in 0..size / entsize {
-                    let e = row(offset, s, entsize)?;
-                    let name_at = r.u32(e)? as usize;
-                    let info = r.bytes(e + 4, 1)?[0];
-                    let shndx = r.u16(e + 6)?;
-                    let (value, sym_size) = (r.u64(e + 8)?, r.u64(e + 16)?);
-                    if shndx == 0 || value == 0 {
-                        continue;
-                    }
-                    // Absolute values and thread-local offsets are not addresses in the image.
-                    let value = if shndx == SHN_ABS || info & 0xf == STT_TLS { value } else { value.wrapping_add(base) };
-                    let name = strings.get(name_at..).and_then(|s| s.split(|&b| b == 0).next()).unwrap_or(&[]);
-                    symbols.push(Symbol {
-                        name: String::from_utf8_lossy(name).into_owned(),
-                        value,
-                        size: sym_size,
-                        function: info & 0xf == STT_FUNC,
-                    });
-                }
+        let entry = field(b, 24, 8)?.checked_add(bias).ok_or(ElfError::Bounds)?;
+        let ph_offset = field(b, 32, 8)?;
+        let count = field(b, 56, 2)? as usize;
+        if count == 0
+            || count > 1024
+            || ph_offset
+                .checked_add((count * 56) as u64)
+                .is_none_or(|end| end > file_length)
+        {
+            return Err(ElfError::Bounds);
+        }
+        Ok(Self {
+            file_length,
+            ph_offset,
+            count,
+            entry,
+            bias,
+        })
+    }
+    pub fn layout(&self, table: &[u8]) -> Result<Layout, ElfError> {
+        if table.len() != self.count * 56 {
+            return Err(ElfError::Bounds);
+        }
+        let mut segments = Vec::new();
+        let mut dynamic = Vec::new();
+        for p in (0..table.len()).step_by(56) {
+            let kind = field(table, p, 4)?;
+            if kind == 3 {
+                return Err(ElfError::Unsupported);
             }
-            // A static-pie's own relocations (.rela.dyn, loaded with it).
-            let dynamic = pie && kind == SHT_RELA && r.u64(at + 8)? & SHF_ALLOC != 0;
-            if dynamic && entsize >= 24 {
-                relocations_read = true;
-                pointers_of(&r, offset, size, entsize, base, &mut relocation_targets)?;
+            if kind == 2 {
+                let off = field(table, p + 8, 8)?;
+                let size = field(table, p + 32, 8)?;
+                if size % 16 != 0
+                    || off
+                        .checked_add(size)
+                        .is_none_or(|end| end > self.file_length)
+                {
+                    return Err(ElfError::Bounds);
+                }
+                dynamic.push((off, usize::try_from(size).map_err(|_| ElfError::Bounds)?));
+            }
+            if kind != 1 {
                 continue;
             }
-            // Only relocations of loaded sections describe the image; debug
-            // sections relocate offsets that merely look like addresses.
-            let loaded = kind == SHT_RELA && {
-                let applies_to = r.u32(at + 44)? as u64;
-                applies_to < shnum && r.u64(row(shoff, applies_to, shentsize)? + 8)? & SHF_ALLOC != 0
-            };
-            if kind == SHT_RELA && entsize >= 24 && loaded {
-                // With --emit-relocs the symbol index refers to the static
-                // symtab; S + A is the stored address for absolute kinds.
-                let symtab = row(shoff, link as u64, shentsize)?;
-                let (sym_off, sym_ent) = (r.u64(symtab + 24)?, r.u64(symtab + 56)?.max(24));
-                for e in 0..size / entsize {
-                    let rel = row(offset, e, entsize)?;
-                    let info = r.u64(rel + 8)?;
-                    let addend = r.u64(rel + 16)? as i64;
-                    let (sym, kind) = (info >> 32, (info & 0xffff_ffff) as u32);
-                    let place = r.u64(rel)?.wrapping_add(base);
-                    if kind == 2 {
-                        relative_slots.push(place);
-                        continue;
-                    }
-                    // R_X86_64_64, _32, _32S store absolute addresses.
-                    if !matches!(kind, 1 | 10 | 11) {
-                        continue;
-                    }
-                    let value = if sym == 0 { 0 } else { r.u64(sym_off + sym * sym_ent + 8)?.wrapping_add(base) };
-                    relocation_targets.push(value.wrapping_add(addend as u64));
+            let flags = field(table, p + 4, 4)?;
+            let offset = field(table, p + 8, 8)?;
+            let address = field(table, p + 16, 8)?
+                .checked_add(self.bias)
+                .ok_or(ElfError::Bounds)?;
+            let fs = field(table, p + 32, 8)?;
+            let ms = field(table, p + 40, 8)?;
+            let align = field(table, p + 48, 8)?;
+            if fs > ms
+                || address.checked_add(ms).is_none()
+                || fs > 0
+                    && offset
+                        .checked_add(fs)
+                        .is_none_or(|end| end > self.file_length)
+            {
+                return Err(ElfError::Bounds);
+            }
+            if align > 1 && (!align.is_power_of_two() || offset % align != address % align) {
+                return Err(ElfError::Layout);
+            }
+            if ms == 0 {
+                continue;
+            }
+            let permissions = if flags & 4 != 0 { READ } else { 0 }
+                | if flags & 2 != 0 { WRITE } else { 0 }
+                | if flags & 1 != 0 { EXECUTE } else { 0 };
+            segments.push(Segment {
+                address,
+                memory_size: ms,
+                file_offset: offset,
+                file_size: usize::try_from(fs).map_err(|_| ElfError::Bounds)?,
+                permissions,
+            });
+        }
+        segments.sort_by_key(|s| s.address);
+        if segments
+            .windows(2)
+            .any(|p| p[0].address + p[0].memory_size > p[1].address)
+        {
+            return Err(ElfError::Layout);
+        }
+        if !segments.iter().any(|s| {
+            s.permissions & EXECUTE != 0
+                && self.entry >= s.address
+                && self.entry - s.address < s.memory_size
+        }) {
+            return Err(ElfError::NoEntry);
+        }
+        let base = segments.first().unwrap().address & !4095;
+        let last = segments.last().unwrap();
+        let end = last
+            .address
+            .checked_add(last.memory_size)
+            .and_then(|n| n.checked_add(4095))
+            .ok_or(ElfError::Bounds)?
+            & !4095;
+        let length = u32::try_from(end - base).map_err(|_| ElfError::Bounds)?;
+        if length > 256 * 1024 * 1024 {
+            return Err(ElfError::Unsupported);
+        }
+        let phdr = segments
+            .iter()
+            .find(|s| {
+                self.ph_offset >= s.file_offset
+                    && self
+                        .ph_offset
+                        .checked_add((self.count * 56) as u64)
+                        .is_some_and(|end| end <= s.file_offset + s.file_size as u64)
+            })
+            .map(|s| s.address + (self.ph_offset - s.file_offset))
+            .unwrap_or(0);
+        Ok(Layout {
+            segments,
+            dynamic,
+            entry: self.entry,
+            base,
+            length,
+            phdr,
+            phnum: self.count as u16,
+        })
+    }
+}
+pub(crate) struct Layout {
+    pub segments: Vec<Segment>,
+    pub dynamic: Vec<(u64, usize)>,
+    entry: u64,
+    base: u64,
+    length: u32,
+    phdr: u64,
+    phnum: u16,
+}
+impl Image {
+    pub fn parse(bytes: Vec<u8>) -> Result<Self, ElfError> {
+        Self::parse_at(bytes, None)
+    }
+    pub fn parse_at(bytes: Vec<u8>, bias: Option<u64>) -> Result<Self, ElfError> {
+        Self::parse_source(Source::whole(bytes), bias)
+    }
+    pub(crate) fn parse_source(source: Source, bias: Option<u64>) -> Result<Self, ElfError> {
+        let header = Header::parse(source.get(0, 64)?, source.length(), bias)?;
+        let layout = header.layout(source.get(header.ph_offset, header.count * 56)?)?;
+        Self::from_layout(source, layout)
+    }
+    pub(crate) fn from_layout(source: Source, layout: Layout) -> Result<Self, ElfError> {
+        for s in &layout.segments {
+            if s.file_size > 0 {
+                source.get(s.file_offset, s.file_size)?;
+            }
+        }
+        for &(offset, length) in &layout.dynamic {
+            let bytes = source.get(offset, length)?;
+            let mut ended = false;
+            for at in (0..length).step_by(16) {
+                let tag = field(bytes, at, 8)?;
+                if tag == 0 {
+                    ended = true;
+                    break;
+                }
+                if tag == 1 {
+                    return Err(ElfError::Unsupported);
                 }
             }
-        }
-        // Without that section, the same relocations as its startup finds them: the dynamic segment's DT_RELA,
-        // DT_RELASZ and DT_RELAENT.
-        if let (true, false, Some((offset, filesz))) = (pie, relocations_read, dynamic_at) {
-            let (mut rela, mut size, mut entsize) = (None, 0, 24);
-            for e in 0..filesz / 16 {
-                let at = row(offset, e, 16)?;
-                let (tag, value) = (r.u64(at)?, r.u64(at + 8)?);
-                match tag {
-                    0 => break,
-                    7 => rela = Some(value),
-                    8 => size = value,
-                    9 => entsize = value,
-                    _ => {}
-                }
-            }
-            let held = |vaddr: u64| {
-                let at = vaddr.checked_add(base)?;
-                let s = segments.iter().find(|s| at >= s.vaddr && at.checked_add(size).is_some_and(|end| end <= s.vaddr + s.data.len() as u64))?;
-                Some(s.offset + (at - s.vaddr))
-            };
-            if let Some(at) = rela.and_then(held).filter(|_| entsize >= 24) {
-                pointers_of(&r, at, size, entsize, base, &mut data_pointers)?;
+            if !ended {
+                return Err(ElfError::Format);
             }
         }
-        let is_code = |a: u64| segments.iter().any(|s| s.executable && a >= s.vaddr && a < s.vaddr + s.data.len() as u64);
-        if !pie && relocation_targets.is_empty() && relative_slots.is_empty() {
-            for s in segments.iter().filter(|s| !s.executable) {
-                let skip = s.vaddr.next_multiple_of(8) - s.vaddr;
-                let (words, _) = s.data.get(skip as usize..).unwrap_or(&[]).as_chunks::<8>();
-                data_pointers.extend(words.iter().map(|w| u64::from_le_bytes(*w)).filter(|&a| is_code(a)));
-            }
-        }
-        data_pointers.sort_unstable();
-        data_pointers.dedup();
-        relocation_targets.sort_unstable();
-        relocation_targets.dedup();
-        relative_slots.sort_unstable();
-        relative_slots.dedup();
-        let mut elf = Elf { entry, segments, symbols, relocation_targets, data_pointers, fixed: !pie, relative_slots, tls, phoff, phnum,
-            #[cfg(feature = "mapped-code")]
-            mapped: false,
+        Ok(Self {
+            source,
+            entry: layout.entry,
+            base: layout.base,
+            length: layout.length,
+            segments: layout.segments,
+            phdr: layout.phdr,
+            phnum: layout.phnum,
+        })
+    }
+    pub fn map(&self, memory: &mut Memory, index: &mut SpanIndex) -> Result<LoadWork, ElfError> {
+        let before = memory.frame_work();
+        let mut work = LoadWork {
+            elf_bytes: self.source.length(),
+            ..LoadWork::default()
         };
-        // Slots inside code are rip-relative operands, not data tables.
-        let slots = std::mem::take(&mut elf.relative_slots);
-        elf.relative_slots = slots.into_iter().filter(|&p| !elf.is_code(p) && elf.read_i32(p).is_some()).collect();
-        Ok(elf)
-    }
-
-    /// Where the program headers are mapped, which static libc startup reads
-    /// through AT_PHDR to find its TLS template.
-    pub fn phdr_address(&self) -> Option<u64> {
-        self.segments.iter()
-            .find(|s| self.phoff >= s.offset && self.phoff < s.offset + s.data.len() as u64)
-            .map(|s| s.vaddr + (self.phoff - s.offset))
-    }
-
-    /// The 32-bit value stored at a loaded address, if initialized there.
-    pub fn read_i32(&self, address: u64) -> Option<i32> {
-        let s = self.segments.iter().find(|s| address >= s.vaddr && address + 4 <= s.vaddr + s.data.len() as u64)?;
-        let at = (address - s.vaddr) as usize;
-        Some(i32::from_le_bytes(s.data[at..at + 4].try_into().unwrap()))
-    }
-
-    /// The 64-bit value stored at a loaded address, if initialized there.
-    pub fn read_u64(&self, address: u64) -> Option<u64> {
-        let s = self.segments.iter().find(|s| address >= s.vaddr && address.checked_add(8).is_some_and(|end| end <= s.vaddr + s.data.len() as u64))?;
-        let at = (address - s.vaddr) as usize;
-        Some(u64::from_le_bytes(s.data[at..at + 8].try_into().unwrap()))
-    }
-
-    pub fn is_code(&self, address: u64) -> bool {
-        self.segments.iter().any(|s| s.executable && address >= s.vaddr && address < s.vaddr + s.data.len() as u64)
-    }
-
-    /// Bytes of executable code starting at `address`, up to the segment end.
-    pub fn code_at(&self, address: u64) -> Option<&[u8]> {
-        self.segments.iter().find(|s| s.executable && address >= s.vaddr && address < s.vaddr + s.data.len() as u64)
-            .map(|s| &s.data[(address - s.vaddr) as usize..])
+        // Only page permissions are staged. Each contiguous mapped run owns
+        // one zeroed allocation; holes in virtual addresses allocate no bytes.
+        // LOAD payload is then copied directly into these final frames.
+        // The admitted, nonempty LOADs are sorted and byte-disjoint. Stage only
+        // maximal page intervals of equal permissions. Check all conflicts
+        // before mutating Memory, including when mapping over an existing owner.
+        let mut spans: Vec<(u64, u64, u8)> = Vec::with_capacity(self.segments.len());
+        for s in &self.segments {
+            work.declared_bss += s.memory_size - s.file_size as u64;
+            let lo = s.address >> 12;
+            let hi = ((s.address + s.memory_size - 1) >> 12) + 1;
+            if let Some(last) = spans.last_mut() {
+                if lo < last.1 && s.permissions != last.2 {
+                    return Err(ElfError::Layout);
+                }
+                if lo <= last.1 && s.permissions == last.2 {
+                    last.1 = last.1.max(hi);
+                    continue;
+                }
+            }
+            spans.push((lo, hi, s.permissions));
+        }
+        // Only fully contained zero pages of the final LOAD have no further
+        // segments to map. Keep partial boundary pages on the general path.
+        let tail = self.segments.last().and_then(|segment| {
+            let end = segment.address + segment.memory_size;
+            let first = (segment.address + segment.file_size as u64).div_ceil(4096);
+            let stop = end >> 12;
+            (stop.saturating_sub(first) >= 16 && memory.pristine_elf())
+                .then_some((first, stop, segment.address, end))
+        });
+        let mut runs = Vec::new();
+        let mut first = 0;
+        while first < spans.len() {
+            let mut end = first + 1;
+            while end < spans.len() && spans[end - 1].1 == spans[end].0 {
+                end += 1;
+            }
+            let base = spans[first].0;
+            let limit = spans[end - 1].1;
+            let frames = memory.new_frame_run(&vec![&[][..]; (limit - base) as usize]);
+            runs.push((base << 12, limit << 12, frames[0]));
+            for &(lo, hi, permissions) in &spans[first..end] {
+                let begin = (lo - base) as usize;
+                let stop = (hi - base) as usize;
+                let mut remaining = begin;
+                if let Some((first_zero, end_zero, source_lo, source_hi)) =
+                    tail.filter(|&(a, z, _, _)| lo <= a && z <= hi)
+                {
+                    let first_zero_idx = (first_zero - base) as usize;
+                    let end_zero_idx = (end_zero - base) as usize;
+                    for (i, &frame) in frames[begin..first_zero_idx].iter().enumerate() {
+                        memory.map((lo + i as u64) << 12, frame, permissions, index)
+                            .map_err(|_| ElfError::Bounds)?;
+                    }
+                    memory.register_bss_tail(
+                        first_zero, &frames[first_zero_idx..end_zero_idx], permissions, source_lo, source_hi,
+                    );
+                    remaining = end_zero_idx;
+                }
+                for (i, &frame) in frames[remaining..stop].iter().enumerate() {
+                    memory.map((base + remaining as u64 + i as u64) << 12, frame, permissions, index)
+                        .map_err(|_| ElfError::Bounds)?;
+                }
+            }
+            first = end;
+        }
+        let mut run = 0;
+        for s in &self.segments {
+            // Segments and runs are both ordered. Page registration is complete;
+            // payload copying neither searches the page tree nor repeats a check
+            // for each page/byte. Pure BSS performs no payload operation.
+            while run + 1 < runs.len() && runs[run + 1].0 <= s.address {
+                run += 1;
+            }
+            if s.file_size > 0 {
+                let (base, end, frame) = runs[run];
+                if s.address < base || s.address + s.file_size as u64 > end {
+                    return Err(ElfError::Bounds);
+                }
+                memory
+                    .initialize_payload(
+                        frame,
+                        (s.address - base) as usize,
+                        self.source.get(s.file_offset, s.file_size)?,
+                    )
+                    .map_err(|_| ElfError::Bounds)?;
+                work.file_payload_copied += s.file_size as u64;
+            }
+            memory.address_range(s.address, s.memory_size);
+        }
+        let after = memory.frame_work();
+        work.frame_allocated_zeroed = after.allocated_zeroed - before.allocated_zeroed;
+        work.frame_cleared = after.cleared - before.cleared;
+        work.frame_copied = after.copied - before.copied;
+        Ok(work)
     }
 }

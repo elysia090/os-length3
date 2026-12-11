@@ -1,0 +1,202 @@
+//! Bounded copies between resident ordinary-RAM spans.
+use super::{EXECUTE, LogicalRange, Memory, PAGE, READ, WRITE};
+use std::rc::Rc;
+use std::ops::Range;
+
+fn page_elements(address: u64, width: usize, backward: bool) -> usize {
+    let off = address as usize & (PAGE - 1);
+    if off + width > PAGE {
+        return 0;
+    }
+    if backward {
+        off / width + 1
+    } else {
+        (PAGE - off) / width
+    }
+}
+
+pub(super) fn logical_elements(
+    ranges: &[Rc<LogicalRange>],
+    address: u64,
+    width: usize,
+    backward: bool,
+    static_process: bool,
+) -> usize {
+    let page = page_elements(address, width, backward);
+    if page == 0 {
+        return 0;
+    }
+    // A bare page is sufficient for the resident page API, but cannot certify
+    // a logical ELF/heap reservation for an active static-process profile.
+    if ranges.is_empty() {
+        return if static_process { 0 } else { page };
+    }
+    let Some(first_end) = address.checked_add(width as u64) else {
+        return 0;
+    };
+    ranges
+        .iter()
+        .filter_map(|r| {
+            let end = r.end.get();
+            if r.start > address || first_end > end {
+                return None;
+            }
+            let n = if backward {
+                ((address - r.start) / width as u64).saturating_add(1)
+            } else {
+                (end - address) / width as u64
+            };
+            Some(n.min(page as u64) as usize)
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// `delta >= width`: every produced byte beyond the seed comes from an
+/// already *finished* guest element, including when delta is not a multiple
+/// of width. Grow the available source prefix, never read a future store.
+fn expand(
+    mut copy: impl FnMut(Range<usize>, usize),
+    src: usize,
+    dst: usize,
+    width: usize,
+    delta: usize,
+    length: usize,
+    backward: bool,
+) {
+    let mut done = 0;
+    while done < length {
+        let take = (delta + done).min(length - done);
+        if backward {
+            copy(src + width - take..src + width, dst + width - done - take);
+        } else {
+            copy(src..src + take, dst + done);
+        }
+        done += take;
+    }
+}
+
+impl Memory {
+    /// Multiple virtual pages may alias a frame, and different frames can
+    /// share one backing allocation. Use the resolved allocation and offsets;
+    /// no temporary buffer, rereading through a guest VA, or raw pointer.
+    fn copy_between_frames(
+        &mut self,
+        src_slot: u32,
+        from: usize,
+        dst_slot: u32,
+        to: usize,
+        len: usize,
+    ) {
+        let s = &self.frames[src_slot as usize];
+        let d = &self.frames[dst_slot as usize];
+        let (a, b) = (s.allocation, d.allocation);
+        let (read, write) = (s.offset + from, d.offset + to);
+        if a == b {
+            self.allocations[a]
+                .bytes
+                .copy_within(read..read + len, write);
+        } else {
+            let (source, target) = if a < b {
+                let (left, right) = self.allocations.split_at_mut(b);
+                (&left[a], &mut right[0])
+            } else {
+                let (left, right) = self.allocations.split_at_mut(a);
+                (&right[0], &mut left[b])
+            };
+            target.bytes[write..write + len].copy_from_slice(&source.bytes[read..read + len]);
+        }
+    }
+
+    pub(crate) fn repeated_move(
+        &mut self,
+        src: u64,
+        dst: u64,
+        width: usize,
+        backward: bool,
+        limit: u32,
+        static_process: bool,
+    ) -> Result<u32, u32> {
+        // A host callback is an observable authorization per operand. External
+        // maps may represent CoW, devices or shared writers. Never bypass them.
+        if limit < 2 || self.external.is_some() || self.lookup_slot.is_some() {
+            return Err(1);
+        }
+        let s_page = src >> 12;
+        let d_page = dst >> 12;
+        let (ss, ds, n) = {
+            let maps = self.maps.borrow();
+            let s = maps.view(s_page).ok_or(1u32)?;
+            let d = maps.view(d_page).ok_or(1u32)?;
+            if s.permissions & READ == 0 || d.permissions & WRITE == 0 {
+                return Err(1);
+            }
+            // Preparation is permission and address coverage only. It is *not*
+            // yet permission to do one big memmove on overlapping operands.
+            let n = (limit as usize)
+                .min(logical_elements(s.ranges, src, width, backward, static_process))
+                .min(logical_elements(d.ranges, dst, width, backward, static_process));
+            if n < 2 {
+                return Err(1);
+            }
+            let same = s.frame == d.frame;
+            let known_aliases = 1 + u32::from(same && s_page != d_page);
+            // Every alias of the destination must be one of the observed
+            // non-executable mappings. Changing or dropping an executable
+            // mapping synchronously revokes its instruction subscriptions.
+            if d.permissions & EXECUTE != 0
+                || (same && s.permissions & EXECUTE != 0)
+                || self.frames[d.frame.slot as usize].aliases != known_aliases
+            {
+                return Err(n as u32);
+            }
+            (s.frame.slot, d.frame.slot, n)
+        };
+        let from = src as usize & (PAGE - 1);
+        let to = dst as usize & (PAGE - 1);
+        let len = n * width;
+        let low = |start| if backward { start + width - len } else { start };
+        if ss != ds {
+            self.copy_between_frames(ss, low(from), ds, low(to), len);
+        } else {
+            let frame = self.frame_bytes_mut(ds);
+            let distance = if backward {
+                from.checked_sub(to)
+            } else {
+                to.checked_sub(from)
+            };
+            match distance {
+                // Destination behind source (or disjoint): no earlier guest
+                // store supplies a later read. One snapshot is equivalent.
+                None | Some(0) => frame.copy_within(low(from)..low(from) + len, low(to)),
+                Some(d) if d >= len => frame.copy_within(low(from)..low(from) + len, low(to)),
+                Some(d) if d >= width => expand(
+                    |r, w| frame.copy_within(r, w),
+                    from,
+                    to,
+                    width,
+                    d,
+                    len,
+                    backward,
+                ),
+                // Read the complete element before writing *any* of it. The
+                // page check is shared, not the byte-periodicity assumption.
+                Some(_) => {
+                    for i in 0..n {
+                        let (r, w) = if backward {
+                            (from - i * width, to - i * width)
+                        } else {
+                            (from + i * width, to + i * width)
+                        };
+                        frame.copy_within(r..r + width, w);
+                    }
+                }
+            }
+        }
+        Ok(n as u32)
+    }
+}
+
+#[cfg(test)]
+#[path = "../../test/unit/memory/repeated.rs"]
+mod tests;

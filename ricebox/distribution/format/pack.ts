@@ -41,12 +41,19 @@ export function entriesOf(index: Packed): Map<number, {line: number; len: number
 
 /** Throws unless `table` is the table of the pack named `name`. */
 export function checkTable(table: Uint8Array, name: string, sha256: Sha256): void {
-  if (`${hex(sha256(table))}.pack` !== name) throw new Error(`root: packs/${name} does not begin with the table it is named by`);
+  checkTableDigest(sha256(table), name);
+}
+export function checkTableDigest(sum: Uint8Array, name: string): void {
+  if (`${hex(sum)}.pack` !== name) throw new Error(`root: packs/${name} does not begin with the table it is named by`);
 }
 
 /** Throws unless `bytes`, read at line `line` of the pack named `name`, are what its `table` says. */
 export function checkFile(bytes: Uint8Array, table: Uint8Array, line: number | undefined, name: string, sha256: Sha256): void {
-  if (line === undefined || !same(sha256(bytes), table.subarray(line * LINE, (line + 1) * LINE))) {
+  if (line === undefined) throw new Error(`root: what packs/${name} gave is not the file its table names`);
+  checkFileDigest(sha256(bytes),table,line,name);
+}
+export function checkFileDigest(sum: Uint8Array, table: Uint8Array, line: number | undefined, name: string): void {
+  if (line === undefined || !same(sum, table.subarray(line * LINE, (line + 1) * LINE))) {
     throw new Error(`root: what packs/${name} gave is not the file its table names`);
   }
 }

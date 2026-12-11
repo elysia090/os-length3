@@ -21,7 +21,7 @@ import {ReadLifetimeError} from '../../kernel/read-lifetime.ts';
 import {SHARES} from '../../kernel/thread-abi.ts';
 import {captureExecutableSource} from '../../index.ts';
 import {loadTranslator} from '../../../sods/runtime/translate.ts';
-import type {ElfLoadSpec} from '../../../sods/runtime/translation/dynamic-load.ts';
+import type {ElfLoadSpec} from '../../kernel/exec/elf-object.ts';
 import type {Translate} from '../../../sods/runtime/translation/translator.ts';
 import {X87} from '../../../sods/runtime/translation/x87.ts';
 

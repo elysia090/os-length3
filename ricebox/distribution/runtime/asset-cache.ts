@@ -1,6 +1,6 @@
 // Browser Cache Storage, quota policy and off-thread integrity checks for a
 // distribution's derived bytes. The loader owns which release assets are live.
-import type {Segment} from '../../sods/runtime/translate.ts';
+import type {Segment} from '../format/wasm-image.ts';
 import {checkAsset, checkPublishedAot, RejectedPublishedAot, storedParts, type AssetReply, type AssetRequest, type PublishedAotDescriptor,
   type PublishedAotResult} from './check-assets.ts';
 

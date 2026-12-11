@@ -15,10 +15,10 @@ import {aotObjects} from '../format/aot-frames.ts';
 import {FIRST} from './startup-programs.ts';
 import {trackTransfers, type AssetProgress, type Stage} from './load-progress.ts';
 export type {Stage} from './load-progress.ts';
-import {canRunApart} from '../../sods/runtime/host.ts';
-import {MORE, madeBy, packMain, packMore, unpackMore, type Segment} from '../../sods/runtime/translate.ts';
+import {canRunApart} from '../../host/platform.ts';
+import {MORE, madeBy, packMain, packMore, unpackMore, type CacheSegment} from '../format/translation-cache.ts';
 export type {Segment, Blob, About, Translation, Index, Webroot, RootContext, PreparedRoot, PreparedExecutable, More} from './root-types.ts';
-import type {About, Blob, Index, More, Translation, Webroot, RootContext, PreparedExecutable} from './root-types.ts';
+import type {About, Blob, Index, More, Segment, Translation, Webroot, RootContext, PreparedExecutable} from './root-types.ts';
 interface Plan { sha256: string; index: About['index']; translator: Index['translator']; first: {t: Translation; mode: number}[] }
 export interface RootConfig {
   base: string;
@@ -252,15 +252,15 @@ export function createRoot(config: RootConfig) {
 
   /**
    * A program a Prompt translated, or one translated ahead of its first run (pretranslate.ts) (its module as the kernel runs
-   * it, and its data segments, or null when they are in it): kept for the Prompts after it, 'L3T1' (sods/runtime/kept.ts). Once
+   * it, and its data segments, or null when they are in it): kept for the Prompts after it, 'L3T1' (the distribution cache format). Once
    * kept, the URL it is kept at; null when it is not (no room, no Cache Storage).
    */
-  function keepTranslation(webroot: RootContext, origin: string, wasm: Uint8Array, segments: Segment[] | null): Promise<string | null> {
+  function keepTranslation(webroot: RootContext, origin: string, wasm: Uint8Array, segments: CacheSegment[] | null): Promise<string | null> {
     const tag = keptTag(webroot.index);
     reached.set(origin, {list: [], saved: 0, timer: 0, url: translatedURL(origin, tag, 'more'), ready: Promise.resolve()});
     return (async () => {
       await idle();
-      // 'L3T1' (sods/runtime/kept.ts), joined and sealed off the page's thread, the parts its own (lent): the module and
+      // 'L3T1' (the distribution cache format), joined and sealed off the page's thread, the parts its own (lent): the module and
       // segments are kept, not used here after.
       const parts = packMain(wasm, segments);
       const main = translatedURL(origin, tag, 'wasm');

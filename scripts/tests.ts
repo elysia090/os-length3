@@ -67,6 +67,7 @@ let files = named.length ? named : [
   ...under('why', new Set(['why/test', 'why/cli', 'why/desktop', 'why/app/public'])),
   ...under('ricebox/distribution', new Set(['ricebox/distribution/runtime'])),
   ...under('ricebox/cowboy/host'),
+  ...under('ricebox/host'),
   ...under('ricebox/everyday'),
   ...under('scripts'),
 ].sort();

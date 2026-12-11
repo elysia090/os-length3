@@ -1,215 +1,359 @@
-//! A program as it is found: its functions, their blocks in the order they are lowered and their successors, and the
-//! entries execution may arrive at from outside a function's own control flow. A block keeps 48 bytes of what its
-//! instructions say, not the instructions (40 bytes each): they are decoded again where they are lowered.
+//! A program image is the same resident CPU plus owned load bytes and an entry.
+//! Section assembly appends definitions; existing function and data indices
+//! retain their meaning. No x86 execution semantics live in this layer.
+pub(crate) mod origin;
+use std::collections::BTreeMap;
 
-use crate::elf::Elf;
-use crate::x86::{kind, Code, Instruction, SYSCALL, TRAPS};
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Exit {
-    /// Falls into the block at this address.
-    Fall(u64),
-    Jump(u64),
-    /// A direct jump that leaves the function: a tail call.
-    TailJump(u64),
-    Branch { taken: u64, fall: u64 },
-    IndirectJump,
-    Call { target: u64, ret: u64 },
-    IndirectCall { ret: u64 },
-    Return,
-    /// Undecodable or deliberately trapping code (ud2, hlt, int3).
-    Trap,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    Format,
+    Capacity,
+    Interface,
 }
-
-/// A block: where it is, what the analyses need of its instructions, and how it ends. Its instructions are not kept
-/// (40 bytes each): they are decoded again where they are lowered, from the program's own bytes.
-#[derive(Clone, Debug)]
-pub struct Block {
-    pub start: u64,
-    /// Its bytes (every instruction's, the terminator's too) and how many instructions they are.
-    pub len: u32,
-    pub count: u32,
-    /// The flags (as ALL_FLAGS) it reads before it writes them, and those it writes.
-    pub reads: u8,
-    pub writes: u8,
-    /// Its last instruction's length.
-    pub last: u8,
-    /// Its last instruction is a system call (a process stops and goes on there, and a fork child starts after it).
-    pub resumes: bool,
-    /// One of its instructions goes out to the kernel (a system call, an int).
-    pub traps: bool,
-    pub exit: Exit,
-}
-
-impl Block {
-    /// Where it ends: the address after its last instruction.
-    pub fn end(&self) -> u64 { self.start + self.len as u64 }
-    pub fn last_ip(&self) -> u64 { self.end() - self.last as u64 }
-    /// Its instructions, decoded again from `elf` into `into`.
-    pub fn decode(&self, elf: &Elf, into: &mut Vec<Instruction>) {
-        Code::new(elf, self.start).decode(elf, self.start, self.len, self.count, into);
-    }
-    pub fn instructions(&self, elf: &Elf) -> Vec<Instruction> {
-        let mut out = Vec::with_capacity(self.count as usize);
-        self.decode(elf, &mut out);
-        out
-    }
-    /// The block of `code` (at `start`, each instruction after the one before), ending as `exit` says.
-    pub fn of(start: u64, code: &[Instruction], exit: Exit) -> Block {
-        let (mut reads, mut writes, mut traps, mut len) = (0, 0, false, 0);
-        for i in code {
-            let k = kind(i);
-            reads |= k.reads & !writes;
-            writes |= k.writes;
-            traps |= k.bits & TRAPS != 0;
-            len += i.len() as u32;
-        }
-        let last = code.last().expect("a block holds an instruction");
-        Block { start, len, count: code.len() as u32, reads, writes, last: last.len() as u8, resumes: kind(last).bits & SYSCALL != 0, traps, exit }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct Function {
-    pub start: u64,
-    /// Its symbol's name; none where it has none (it is then shown as `fn_` and where it starts).
-    pub name: String,
-    /// In the order they are lowered (`lay_out`): index 0 is the function's entry.
-    pub blocks: Vec<Block>,
-    /// Each block's successors within (as goes_to has them), by index; NO where none or not this function's.
-    pub succ: Vec<[u32; 2]>,
-    /// A local edge to the same or an earlier block in lowering order.
-    pub(crate) has_back_edge: bool,
-    /// Present only when lowering uses a different order from the addresses.
-    pub(crate) by_address: Option<Vec<u32>>,
-}
-
-impl Function {
-    /// Its name as a profile shows it, with where it starts: written into `into`, and given back.
-    pub fn shown<'a>(&self, into: &'a mut String) -> &'a str {
-        use std::fmt::Write;
-        into.clear();
-        let _ = if self.name.is_empty() { write!(into, "fn_{:x}@{:x}", self.start, self.start) } else { write!(into, "{}@{:x}", self.name, self.start) };
-        into
-    }
-    pub fn block_index(&self, address: u64) -> Option<usize> {
-        match &self.by_address {
-            Some(order) => order.binary_search_by_key(&address, |&k| self.blocks[k as usize].start).ok().map(|i| order[i] as usize),
-            None => self.blocks.binary_search_by_key(&address, |block| block.start).ok(),
+fn uint(mut n: u32, out: &mut Vec<u8>) {
+    loop {
+        let b = (n & 127) as u8;
+        n >>= 7;
+        out.push(b | if n != 0 { 128 } else { 0 });
+        if n == 0 {
+            break;
         }
     }
-    /// Block indices in address order.
-    pub(crate) fn address_order(&self) -> impl Iterator<Item = u32> + '_ {
-        (0..self.blocks.len() as u32).map(|i| self.by_address.as_ref().map_or(i, |order| order[i as usize]))
-    }
-    /// The first and last of its blocks' addresses.
-    pub fn span(&self) -> Option<(u64, u64)> {
-        let last = self.blocks.len().checked_sub(1)?;
-        let last = self.by_address.as_ref().map_or(last, |order| order[last] as usize);
-        Some((self.blocks[0].start, self.blocks[last].start))
-    }
 }
-
-#[derive(Debug)]
-pub struct Program {
-    pub entry: u64,
-    pub functions: Vec<Function>,
-    /// Code addresses execution may arrive at from outside a function's own direct control flow: entries, call
-    /// continuations, loop heads, system calls and stored pointers.
-    pub entries: Entries,
-}
-
-/// Each entry's address and the function and block it is, sorted by address: one each, the first marked where a
-/// place was marked more than once.
-#[derive(Debug, Default)]
-pub struct Entries(Vec<(u64, (u32, u32))>, Buckets);
-
-/// Where in a sorted list of addresses each stretch of 2^shift bytes from `base` begins: a look-up is a load and a
-/// search of the few addresses in one stretch, not of all of them.
-#[derive(Debug, Default)]
-pub(crate) struct Buckets { base: u64, shift: u32, at: Vec<u32> }
-
-impl Buckets {
-    /// Over `sorted` (ascending), about as many stretches as addresses.
-    pub(crate) fn of(sorted: impl ExactSizeIterator<Item = u64> + Clone) -> Buckets {
-        let (n, mut all) = (sorted.len(), sorted.clone());
-        let (Some(base), Some(last)) = (all.next(), sorted.clone().last()) else { return Buckets::default() };
-        let shift = ((last - base) / n as u64).max(1).ilog2();
-        let count = ((last - base) >> shift) as usize + 1;
-        let mut at = vec![0u32; count + 1];
-        for a in sorted { at[((a - base) >> shift) as usize + 1] += 1; }
-        for k in 0..count { at[k + 1] += at[k]; }
-        Buckets { base, shift, at }
-    }
-    /// The range of the list where `address` would be.
-    #[inline]
-    pub(crate) fn range(&self, address: u64) -> std::ops::Range<usize> {
-        // (In 64 bits throughout: an address before `base` wraps to far past the last stretch, and a 32-bit usize
-        // would cut it to a stretch it is not in.)
-        let b = address.wrapping_sub(self.base) >> self.shift;
-        if b >= self.at.len().saturating_sub(1) as u64 { return 0..0; }
-        let b = b as usize;
-        self.at[b] as usize..self.at[b + 1] as usize
-    }
-}
-
-impl Entries {
-    pub(crate) fn of(mut marks: Vec<(u64, (u32, u32))>) -> Entries {
-        // The first marked of an address is the one of the lowest function (a function marks an address one way). (A
-        // sort that goes along the runs already in order: find hands them over nearly so.)
-        marks.sort_by_key(|&(a, (f, _))| (a, f));
-        Self::from_sorted(marks)
-    }
-
-    /// Replay publishes each program's entries in order. A later program
-    /// replaces any earlier record for the same PC in the dispatcher.
-    pub(crate) fn replay_targets(programs: &[Program]) -> Entries {
-        let mut marks = Vec::with_capacity(programs.iter().map(|p| p.entries.len()).sum());
-        let mut base = 0;
-        for p in programs {
-            marks.extend(p.entries.iter().map(|(&pc, &(f, block))| (pc, (base + f, block))));
-            base += p.functions.len() as u32;
+fn signed(mut n: i64, out: &mut Vec<u8>) {
+    loop {
+        let b = (n & 127) as u8;
+        n >>= 7;
+        let done = n == 0 && b & 64 == 0 || n == -1 && b & 64 != 0;
+        out.push(b | if done { 0 } else { 128 });
+        if done {
+            break;
         }
-        marks.sort_unstable_by_key(|&(pc, (f, _))| (pc, std::cmp::Reverse(f)));
-        Self::from_sorted(marks)
-    }
-
-    fn from_sorted(mut marks: Vec<(u64, (u32, u32))>) -> Entries {
-        marks.dedup_by_key(|&mut (a, _)| a);
-        marks.shrink_to_fit();
-        let buckets = Buckets::of(marks.iter().map(|&(a, _)| a));
-        Entries(marks, buckets)
-    }
-    pub fn get(&self, address: &u64) -> Option<&(u32, u32)> { self.index(*address).map(|k| &self.0[k].1) }
-    /// Where `address` is among the entries (as Liveness numbers them), found once for all that is asked of it.
-    pub fn index(&self, address: u64) -> Option<usize> {
-        let r = self.1.range(address);
-        self.0[r.clone()].binary_search_by_key(&address, |&(a, _)| a).ok().map(|k| r.start + k)
-    }
-    pub fn at(&self, k: usize) -> (u32, u32) { self.0[k].1 }
-    pub fn contains_key(&self, address: &u64) -> bool { self.get(address).is_some() }
-    pub fn len(&self) -> usize { self.0.len() }
-    pub fn is_empty(&self) -> bool { self.0.is_empty() }
-    pub fn keys(&self) -> impl Iterator<Item = &u64> + '_ { self.0.iter().map(|(a, _)| a) }
-    pub fn values(&self) -> impl Iterator<Item = &(u32, u32)> + '_ { self.0.iter().map(|(_, v)| v) }
-    pub fn iter(&self) -> impl Iterator<Item = (&u64, &(u32, u32))> + '_ { self.0.iter().map(|(a, v)| (a, v)) }
-}
-
-impl<'a> IntoIterator for &'a Entries {
-    type Item = (&'a u64, &'a (u32, u32));
-    type IntoIter = std::iter::Map<std::slice::Iter<'a, (u64, (u32, u32))>, fn(&'a (u64, (u32, u32))) -> (&'a u64, &'a (u32, u32))>;
-    fn into_iter(self) -> Self::IntoIter { self.0.iter().map(|(a, v)| (a, v)) }
-}
-
-/// Where a block may go on to within its function: where it falls or jumps, both sides of a branch, where a call
-/// comes back to.
-pub fn goes_to(b: &Block) -> [Option<u64>; 2] {
-    match b.exit {
-        Exit::Fall(a) | Exit::Jump(a) | Exit::Call { ret: a, .. } | Exit::IndirectCall { ret: a } => [Some(a), None],
-        Exit::Branch { taken, fall } => [Some(taken), Some(fall)],
-        _ => [None, None],
     }
 }
+fn len(n: usize) -> Result<u32, Error> {
+    u32::try_from(n).map_err(|_| Error::Capacity)
+}
+fn bytes(b: &[u8], out: &mut Vec<u8>) -> Result<(), Error> {
+    uint(len(b.len())?, out);
+    out.extend_from_slice(b);
+    Ok(())
+}
+struct Reader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+impl<'a> Reader<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, at: 0 }
+    }
+    fn byte(&mut self) -> Result<u8, Error> {
+        let b = *self.bytes.get(self.at).ok_or(Error::Format)?;
+        self.at += 1;
+        Ok(b)
+    }
+    fn uint(&mut self) -> Result<u32, Error> {
+        let mut n = 0;
+        for shift in (0..35).step_by(7) {
+            let b = self.byte()?;
+            if shift == 28 && b & 0xf0 != 0 {
+                return Err(Error::Format);
+            }
+            n |= ((b & 127) as u32) << shift;
+            if b & 128 == 0 {
+                return Ok(n);
+            }
+        }
+        Err(Error::Format)
+    }
+    fn bytes(&mut self) -> Result<&'a [u8], Error> {
+        let n = self.uint()? as usize;
+        let end = self.at.checked_add(n).ok_or(Error::Format)?;
+        let b = self.bytes.get(self.at..end).ok_or(Error::Format)?;
+        self.at = end;
+        Ok(b)
+    }
+    fn rest(&self) -> &'a [u8] {
+        &self.bytes[self.at..]
+    }
+}
+fn vector(b: &[u8]) -> Result<(u32, &[u8]), Error> {
+    if b.is_empty() {
+        return Ok((0, &[]));
+    }
+    let mut r = Reader::new(b);
+    Ok((r.uint()?, r.rest()))
+}
+fn extend_vector(old: &[u8], count: u32, extra: &[u8]) -> Result<Vec<u8>, Error> {
+    let (n, rest) = vector(old)?;
+    let mut out = Vec::new();
+    uint(n.checked_add(count).ok_or(Error::Capacity)?, &mut out);
+    out.extend_from_slice(rest);
+    out.extend_from_slice(extra);
+    Ok(out)
+}
+fn call(index: u32, out: &mut Vec<u8>) {
+    out.push(0x10);
+    uint(index, out);
+}
+fn i32_const(value: u32, out: &mut Vec<u8>) {
+    out.push(0x41);
+    signed(value as i32 as i64, out);
+}
+fn export(name: &str, kind: u8, index: u32, out: &mut Vec<u8>) -> Result<(), Error> {
+    bytes(name.as_bytes(), out)?;
+    out.push(kind);
+    uint(index, out);
+    Ok(())
+}
 
-/// No block (in a block's successors, by index within its function).
-pub const NO: u32 = u32::MAX;
+/// Validates the append-only binary framing and the exact resident interface.
+/// The engine is a trusted build artifact, never a user-supplied guest module.
+pub struct Builder {
+    sections: BTreeMap<u8, Vec<u8>>,
+    exports: BTreeMap<String, (u8, u32)>,
+    imported_functions: u32,
+}
+impl Builder {
+    pub fn new(module: &[u8]) -> Result<Self, Error> {
+        if module.get(..8) != Some(b"\0asm\x01\0\0\0") {
+            return Err(Error::Format);
+        }
+        let mut r = Reader::new(&module[8..]);
+        let mut sections = BTreeMap::new();
+        while !r.rest().is_empty() {
+            let id = r.byte()?;
+            let payload = r.bytes()?;
+            if id == 0 {
+                if Reader::new(payload).bytes()? == b"sods.engine" {
+                    return Err(Error::Interface);
+                }
+                continue;
+            }
+            if id > 12 || sections.insert(id, payload.to_vec()).is_some() {
+                return Err(Error::Format);
+            }
+        }
+        let mut imports = Reader::new(sections.get(&2).ok_or(Error::Interface)?);
+        let imported_functions = imports.uint()?;
+        if imported_functions != 1
+            || imports.bytes()? != b"io"
+            || imports.bytes()? != b"write"
+            || imports.byte()? != 0
+        {
+            return Err(Error::Interface);
+        }
+        imports.uint()?; // Function type index. The Wasm validator checks its type.
+        if !imports.rest().is_empty() {
+            return Err(Error::Interface);
+        }
+        let mut e = Reader::new(sections.get(&7).ok_or(Error::Interface)?);
+        let mut exports = BTreeMap::new();
+        for _ in 0..e.uint()? {
+            let name = std::str::from_utf8(e.bytes()?)
+                .map_err(|_| Error::Format)?
+                .to_string();
+            let kind = e.byte()?;
+            let index = e.uint()?;
+            if exports.insert(name, (kind, index)).is_some() {
+                return Err(Error::Format);
+            }
+        }
+        if !e.rest().is_empty() {
+            return Err(Error::Format);
+        }
+        let builder = Self {
+            sections,
+            exports,
+            imported_functions,
+        };
+        for name in [
+            "sods_input",
+            "sods_program_load",
+            "sods_program_start",
+            "sods_program_resume",
+            "sods_program_strings",
+            "sods_program_address",
+            "sods_register",
+            "sods_flags",
+        ] {
+            builder.function(name)?;
+        }
+        if builder.exports.get("sods_lengths").map(|e| e.0) != Some(3) {
+            return Err(Error::Interface);
+        }
+        Ok(builder)
+    }
+    fn section(&self, id: u8) -> &[u8] {
+        self.sections.get(&id).map(Vec::as_slice).unwrap_or(&[])
+    }
+    fn function(&self, name: &str) -> Result<u32, Error> {
+        match self.exports.get(name) {
+            Some(&(0, n)) => Ok(n),
+            _ => Err(Error::Interface),
+        }
+    }
+    /// `input` was admitted by the same engine before this call. A passive segment
+    /// gives the raw Wasm root independent ownership; no JS source link is needed.
+    pub fn image(&self, input: &[u8], bias: Option<u64>) -> Result<Vec<u8>, Error> {
+        let mut sections = self.sections.clone();
+        let type_count = vector(self.section(1))?.0;
+        let function_count = vector(self.section(3))?.0;
+        let data_count = vector(self.section(11))?.0;
+        let global_count = vector(self.section(6))?.0;
+        let init_index = self
+            .imported_functions
+            .checked_add(function_count)
+            .ok_or(Error::Capacity)?;
+        let run_index = init_index.checked_add(1).ok_or(Error::Capacity)?;
+        let resume_index = init_index.checked_add(2).ok_or(Error::Capacity)?;
+        let evidence = origin::Evidence {
+            owner: global_count.checked_add(17).ok_or(Error::Capacity)?,
+            segment: data_count,
+            length: len(input.len())?,
+        };
+        let read_index = init_index.checked_add(3).ok_or(Error::Capacity)?;
+        let release_index = init_index.checked_add(4).ok_or(Error::Capacity)?;
+        // Existing entry types, plus (offset: i32) -> scratch address.
+        sections.insert(
+            1,
+            extend_vector(
+                self.section(1),
+                4,
+                &[
+                    0x60, 0, 0, 0x60, 5, 0x7f, 0x7f, 0x7f, 0x7e, 0x7e, 1, 0x7f, 0x60, 0, 1, 0x7f,
+                    0x60, 1, 0x7f, 1, 0x7f,
+                ],
+            )?,
+        );
+        let mut funcs = Vec::new();
+        uint(type_count, &mut funcs);
+        uint(
+            type_count.checked_add(1).ok_or(Error::Capacity)?,
+            &mut funcs,
+        );
+        uint(
+            type_count.checked_add(2).ok_or(Error::Capacity)?,
+            &mut funcs,
+        );
+        uint(
+            type_count.checked_add(3).ok_or(Error::Capacity)?,
+            &mut funcs,
+        );
+        uint(type_count, &mut funcs);
+        sections.insert(3, extend_vector(self.section(3), 5, &funcs)?);
+        let mut globals = Vec::new();
+        for _ in 0..17 {
+            globals.extend_from_slice(&[0x7e, 1, 0x42, 0, 0x0b]);
+        }
+        evidence.globals(&mut globals, bias);
+        sections.insert(6, extend_vector(self.section(6), 21, &globals)?);
+        let mut exports = Vec::new();
+        export("run", 0, run_index, &mut exports)?;
+        export("resume", 0, resume_index, &mut exports)?;
+        export(
+            "strings",
+            0,
+            self.function("sods_program_strings")?,
+            &mut exports,
+        )?;
+        export(
+            "address",
+            0,
+            self.function("sods_program_address")?,
+            &mut exports,
+        )?;
+        export("lengths", 3, self.exports["sods_lengths"].1, &mut exports)?;
+        for i in 0..16 {
+            export(&format!("g{i}"), 3, global_count + i, &mut exports)?;
+        }
+        export("rflags", 3, global_count + 16, &mut exports)?;
+        evidence.exports(&mut exports, read_index, release_index)?;
+        sections.insert(7, extend_vector(self.section(7), 27, &exports)?);
+        let mut init = vec![1, 1, 0x7f]; // One pointer local.
+        if let Some(old) = sections.get(&8) {
+            let mut r = Reader::new(old);
+            let start = r.uint()?;
+            if !r.rest().is_empty() {
+                return Err(Error::Format);
+            }
+            call(start, &mut init);
+        }
+        i32_const(len(input.len())?, &mut init);
+        call(self.function("sods_input")?, &mut init);
+        init.extend_from_slice(&[0x22, 0, 0x45, 0x04, 0x40, 0, 0x0b]); // Reject allocation failure.
+        init.extend_from_slice(&[0x20, 0]);
+        i32_const(0, &mut init);
+        i32_const(len(input.len())?, &mut init);
+        init.extend_from_slice(&[0xfc, 8]);
+        uint(data_count, &mut init);
+        uint(0, &mut init);
+        init.push(0x42);
+        signed(bias.unwrap_or(0) as i64, &mut init);
+        i32_const(u32::from(bias.is_some()), &mut init);
+        call(self.function("sods_program_load")?, &mut init);
+        init.extend_from_slice(&[0x41, 1, 0x47, 0x04, 0x40, 0, 0x0b]);
+        evidence.capture(&mut init, self.function("sods_owner")?);
+        init.push(0x0b);
+        let mut run = vec![1, 1, 0x7f]; // Five parameters and result local5.
+        call(release_index, &mut run);
+        for i in 0..5 {
+            run.extend_from_slice(&[0x20, i]);
+        }
+        call(self.function("sods_program_start")?, &mut run);
+        run.extend_from_slice(&[0x21, 5]);
+        let observe = |body: &mut Vec<u8>, result| -> Result<(), Error> {
+            for i in 0..16 {
+                i32_const(i, body);
+                call(self.function("sods_register")?, body);
+                body.push(0x24);
+                uint(global_count + i, body);
+            }
+            call(self.function("sods_flags")?, body);
+            body.push(0x24);
+            uint(global_count + 16, body);
+            // A real unprepared cold entry is a resumable -2. A semantic fault
+            // is -1 and traps only after architectural observations are saved.
+            body.extend_from_slice(&[
+                0x20, result, 0x41, 0x7f, 0x46, 0x04, 0x40, 0, 0x0b, 0x20, result, 0x0b,
+            ]);
+            Ok(())
+        };
+        observe(&mut run, 5)?;
+        let mut resume = vec![1, 1, 0x7f];
+        call(self.function("sods_program_resume")?, &mut resume);
+        resume.extend_from_slice(&[0x21, 0]);
+        observe(&mut resume, 0)?;
+        let mut code = Vec::new();
+        bytes(&init, &mut code)?;
+        bytes(&run, &mut code)?;
+        bytes(&resume, &mut code)?;
+        bytes(
+            &evidence.read(self.function("sods_program_origin_buffer")?),
+            &mut code,
+        )?;
+        bytes(&evidence.release(), &mut code)?;
+        sections.insert(10, extend_vector(self.section(10), 5, &code)?);
+        let mut data = vec![1];
+        bytes(input, &mut data)?;
+        sections.insert(11, extend_vector(self.section(11), 1, &data)?);
+        let mut count = Vec::new();
+        uint(
+            data_count.checked_add(1).ok_or(Error::Capacity)?,
+            &mut count,
+        );
+        sections.insert(12, count);
+        let mut start = Vec::new();
+        uint(init_index, &mut start);
+        sections.insert(8, start);
+        let mut result = b"\0asm\x01\0\0\0".to_vec();
+        // DataCount precedes Code by the Wasm binary grammar, not its numeric ID.
+        for id in [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 10, 11] {
+            if let Some(payload) = sections.get(&id) {
+                result.push(id);
+                bytes(payload, &mut result)?;
+            }
+        }
+        Ok(result)
+    }
+}

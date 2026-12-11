@@ -1,6 +1,5 @@
-import type {MappedTranslate} from '../../../sods/runtime/translation/mapped.ts';
 import {sameBytes} from '../fs.ts';
-import type {BoundText} from './mapped-code-space.ts';
+import type {BoundText, MappedTranslate} from './mapped-code-space.ts';
 import {MAPPED_ENTRY_BYTES, type MappedEntries} from './mapped-entries.ts';
 
 export const MAPPED_ABI_VERSION = 17;

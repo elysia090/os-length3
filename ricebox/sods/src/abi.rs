@@ -1,115 +1,514 @@
-//! What translated code and what runs it agree on: the functions a module imports (the host's, and in a module made
-//! later the first module's own), the globals every module of a program shares, the word a thread is called in by,
-//! and what a trap says. The other side of each is the kernel's that runs the code (muk's, in a browser).
-
-/// Imported functions (the host's, then in a module made later the first module's helpers), and where the guest's
-/// functions start.
-pub const F_SYSCALL: u32 = 0;
-pub const F_TRAP: u32 = 1;
-pub const F_DIV128: u32 = 2;
-pub const F_CLOCK: u32 = 3;
-pub const F_FPU: u32 = 4;
-pub const F_TRACE: u32 = 5;
-/// The host's answer for code not translated yet: the entry (function << 32 | block), or -1.
-pub const F_MISS: u32 = 6;
-/// A wall or steady clock's time in ms, as the host's kernel keeps it; NaN for any other clock.
-pub const F_TIME: u32 = 7;
-pub const F_MULHU: u32 = 8;
-pub const F_MULHS: u32 = 9;
-pub const F_RESOLVE: u32 = 10;
-pub const F_DISPATCH: u32 = 11;
-pub const FIRST_GUEST: u32 = 13;
-/// The extra imports of mapped fragments after their shared helpers.
-pub const F_MAPPED_STRING: u32 = FIRST_GUEST;
-pub const F_MAPPED_FX_STATE: u32 = F_MAPPED_STRING + 1;
-pub const F_MAPPED_ADDRESS: u32 = F_MAPPED_FX_STATE + 1;
-pub const MAX_MAPPED_OPERAND_BYTES: i32 = 16;
-/// Low bits select page rights. A negative operand marks read-modify-write
-/// so the host can classify a denied read before checking the write.
-#[repr(i32)]
-pub(crate) enum MappedAccess {
-    Read = 3,
-    Write = 2,
-    Update = (-64i32) | 2,
+//! Synchronous Wasm boundary. The embedding transports bytes; it does not decode,
+//! execute instructions, implement syscalls or decide instruction retirement.
+use crate::runtime::{Engine, Stop};
+use std::cell::RefCell;
+#[cfg(feature = "fusion-observation")]
+mod fusion_observation;
+mod mapped;
+mod program;
+mod userspace;
+mod transport;
+use transport::Transport;
+#[derive(Default)]
+struct Context {
+    input: Vec<u8>,
+    owner: u64,
+    engine: Option<Engine>,
+    stop: Option<Stop>,
 }
-pub const fn guest_function(index: u32, mapped: bool) -> u32 {
-    (if mapped { F_MAPPED_ADDRESS + 1 } else { FIRST_GUEST }) + index
+thread_local! {static CONTEXT:RefCell<Context>=RefCell::new(Context::default());}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_input(length: u32) -> u32 {
+    CONTEXT.with_borrow_mut(|c| {
+        if length > 64 * 1024 * 1024 {
+            return 0;
+        }
+        c.input = vec![0; length as usize];
+        c.input.as_mut_ptr() as u32
+    })
 }
-
-/// Globals every module of a program shares: r0..r15, fs, x0..x15, then these.
-pub const G_FS: u32 = 16;
-pub const fn g_xmm(n: u32) -> u32 { 17 + n }
-/// CF, ZF, SF, OF, PF and AF as bits 0..5 (AF appended): what an entry that reads flags first is handed.
-pub const G_FLAGS: u32 = 33;
-/// Loops gone round and calls made before the thread goes back to the kernel (its time slice).
-pub const G_BUDGET: u32 = 34;
-/// Calls the thread is inside, in wasm frames: past DEPTH_LIMIT a call starts afresh from the kernel.
-pub const G_DEPTH: u32 = 35;
-pub const DEPTH_LIMIT: i32 = 400;
-/// Static memory pooling uses the least rsp has been.
-pub const G_LOW: u32 = 36;
-/// The static thread's x87 handle. The mapped dispatcher owns its handles.
-pub const G_X87: u32 = 37;
-/// What is kept of rflags beyond G_FLAGS, each bit where x86 has it: DF, set and cleared as the thread runs (std,
-/// cld, popfq) and read by its string instructions, whichever block, function or module they are in.
-pub const G_RF: u32 = 38;
-pub const RF_DF: i64 = 0x400;
-pub const GLOBALS: u32 = 39;
-/// The mapped CPU keeps MXCSR apart from the arithmetic flags and XMM contents.
-pub const G_MXCSR: u32 = GLOBALS;
-/// A mapped fragment's own table position, assigned after compilation.
-pub const G_MAPPED_BASE: u32 = G_MXCSR + 1;
-#[cfg(feature = "mapped-code")]
-pub const MAPPED_SLOTS: usize = 65536;
-pub const MXCSR_RESET: i32 = 0x1f80;
-pub const FX_LOAD_MXCSR: i32 = 4;
-pub const FX_SAVE_X87_ENV: i32 = 5;
-
-/// Logical IDs of core globals, in their Wasm index order for this profile.
-pub fn core_globals(mapped: bool) -> impl Iterator<Item = u32> {
-    (0..GLOBALS + u32::from(mapped)).filter(move |&g| !mapped || !matches!(g, G_LOW | G_X87))
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_load() -> u32 {
+    load_at(None)
 }
-
-pub const fn global_index(g: u32, mapped: bool) -> u32 {
-    if !mapped || g < G_LOW { return g; }
-    assert!(g > G_X87);
-    g - 2
-}
-
-/// Scalar imports are a fixed prefix of the mapped fragment's globals.
-/// Vector registers can therefore be omitted without rewriting any body.
-pub const MAPPED_SCALARS: [u32; 6] = [G_FLAGS, G_BUDGET, G_DEPTH, G_RF, G_MXCSR, G_MAPPED_BASE];
-const MAPPED_VECTORS: u32 = G_FS + 1 + MAPPED_SCALARS.len() as u32;
-
-pub const fn fragment_global_index(g: u32, mapped: bool) -> u32 {
-    if !mapped || g <= G_FS { return g; }
-    if g < G_FLAGS { return MAPPED_VECTORS + g - g_xmm(0); }
-    match g {
-        G_FLAGS => G_FS + 1,
-        G_BUDGET => G_FS + 2,
-        G_DEPTH => G_FS + 3,
-        G_RF => G_FS + 4,
-        G_MXCSR => G_FS + 5,
-        G_MAPPED_BASE => G_FS + 6,
-        _ => panic!("static-only global in a mapped fragment"),
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_load_at(bias: u64, explicit: u32) -> u32 {
+    if explicit > 1 {
+        return 0;
     }
+    load_at((explicit == 1).then_some(bias))
 }
-/// A word below where anything may be mapped: nonzero when the kernel wants the thread to look in (a signal, another
-/// thread's turn), read at each loop's head.
-pub const INTERRUPT: u32 = 0x100;
+fn load_at(bias: Option<u64>) -> u32 {
+    if program::active() || acknowledged_locked() {
+        return 0;
+    }
+    CONTEXT.with_borrow_mut(|c| {
+        let Some(owner) = c.owner.checked_add(1) else {
+            return 0;
+        };
+        c.owner = owner;
+        c.engine = None;
+        c.stop = None;
+        match Engine::load_at(std::mem::take(&mut c.input), bias) {
+            Ok(e) => {
+                c.engine = Some(e);
+                1
+            }
+            Err(_) => 0,
+        }
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_run(budget: u32) -> u32 {
+    run(budget, false, None)
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_run_cooperative(budget: u32) -> u32 {
+    run(budget, true, None)
+}
+/// SDK-only synchronous snapshot receiver, scoped to this run and its live
+/// Memory. Legacy raw entry points never opt in, including raw run/resume.
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_run_snapshot(budget: u32, cooperative: u32, slot: u32) -> u32 {
+    if cooperative > 1 || slot == 0 {
+        return 7;
+    }
+    // The SDK installs this exact type in the current root's own table.
+    let sink: extern "C" fn(u32, u32, u32) -> i32 = unsafe { std::mem::transmute(slot as usize) };
+    run(budget, cooperative != 0, Some(sink))
+}
+fn run(
+    budget: u32, cooperative: bool, snapshot: Option<extern "C" fn(u32, u32, u32) -> i32>,
+) -> u32 {
+    if program::active() {
+        return 7;
+    }
+    CONTEXT.with_borrow_mut(|c| {
+        let Some(e) = &mut c.engine else { return 7 };
+        let stop = e.run(budget, &mut Transport::new(cooperative, snapshot));
+        let code = match stop {
+            Stop::Budget => 0,
+            Stop::Syscall => 10,
+            Stop::Exit(_) => 1,
+            Stop::Fault(_) => 2,
+            Stop::Unsupported => 3,
+            Stop::TooLong => 4,
+            Stop::Capacity => 5,
+            Stop::Catalog => 11,
+            Stop::GeneralProtection => 8,
+            Stop::DivideError => 9,
+            Stop::Hot { .. } => 6,
+        };
+        c.stop = Some(stop);
+        code
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_exit() -> u32 {
+    CONTEXT.with_borrow(|c| {
+        if let Some(Stop::Exit(code)) = c.stop {
+            code as u32
+        } else {
+            u32::MAX
+        }
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_pc() -> u64 {
+    CONTEXT.with_borrow(|c| c.engine.as_ref().map(|e| e.cpu.pc).unwrap_or(0))
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_register(index: u32) -> u64 {
+    CONTEXT.with_borrow(|c| {
+        c.engine
+            .as_ref()
+            .and_then(|e| e.cpu.registers.get(index as usize))
+            .copied()
+            .unwrap_or(0)
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_flags() -> u64 {
+    CONTEXT.with_borrow(|c| c.engine.as_ref().map(|e| e.cpu.flags).unwrap_or(0))
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_work(index: u32) -> u64 {
+    CONTEXT.with_borrow(|c| {
+        c.engine
+            .as_ref()
+            .map(|e| match index {
+                0 => e.work.retired,
+                1 => e.work.fetched,
+                2 => e.work.decoded,
+                3 => e.work.rule_hits,
+                4 => e.work.placement_hits,
+                5 => e.work.promoted,
+                6 => e.index.work().invalidated,
+                7 => e.index.work().evictions,
+                8 => e.work.tier1_entries,
+                9 => e.work.tier1_retired,
+                10 => e.work.units,
+                11 => e.region_work().admitted,
+                12 => e.region_work().splits,
+                13 => e.region_work().split_nodes,
+                14 => e.region_work().edge_updates,
+                15 => e.region_work().build_nodes,
+                16 => e.region_work().build_edges,
+                17 => e.region_work().plans,
+                18 => e.region_work().emitted_nodes,
+                19 => e.region_work().handoffs,
+                20 => e.code_work().builds,
+                21 => e.code_work().bytes,
+                22 => e.code_work().bindings,
+                23 => e.code_work().dependency_checks,
+                24 => e.code_work().emitted,
+                25 => e.code_work().requests,
+                26 => e.learning_rejected(),
+                27 => e.work.unique_starts,
+                40..=44 => e.linked_work((index - 40) as usize),
 
-/// Trap codes reported to the host with the guest address.
-pub const TRAP_UNMAPPED_TARGET: i32 = 1;
-pub const TRAP_UNDECODED: i32 = 2;
-pub const TRAP_UNSUPPORTED: i32 = 3;
-/// A division the processor refuses (#DE, SIGFPE): a quotient that does not fit where it goes. (The host's wider
-/// division says the same of its own: div128.)
-pub const TRAP_DIVIDE: i32 = 4;
-/// Not faults: the time slice is up (at a loop's head, the address named), or the calls are deep enough that the next
-/// starts from the kernel. Registers and the flags the target reads are in globals.
-pub const TRAP_YIELD: i32 = 5;
-pub const TRAP_UNWIND: i32 = 6;
-/// What the program itself traps with: ud2 (SIGILL), int3 (SIGTRAP), hlt (SIGSEGV).
-pub const TRAP_UD2: i32 = 7;
-pub const TRAP_INT3: i32 = 8;
-pub const TRAP_HLT: i32 = 9;
+                46 => e.prepared_decodes(),
+                _ => 0,
+            })
+            .unwrap_or(0)
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_fault_address() -> u64 {
+    CONTEXT.with_borrow(|c| {
+        if let Some(Stop::Fault(f)) = c.stop {
+            f.address
+        } else {
+            0
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_loop_pointer() -> u32 {
+    CONTEXT.with_borrow(|c| {
+        c.engine
+            .as_ref()
+            .map(|e| e.pending_bytes().as_ptr() as u32)
+            .unwrap_or(0)
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_loop_length() -> u32 {
+    CONTEXT.with_borrow(|c| {
+        c.engine
+            .as_ref()
+            .map(|e| e.pending_bytes().len() as u32)
+            .unwrap_or(0)
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_bind(request: u64, slot: u32) -> u32 {
+    if program::active() {
+        return 0;
+    }
+    CONTEXT.with_borrow_mut(|c| u32::from(c.engine.as_mut().is_some_and(|e| e.bind(request, slot))))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_start() -> u32 {
+    if program::active() || acknowledged_locked() {
+        return 0;
+    }
+    CONTEXT.with_borrow_mut(|c| {
+        fn read32(bytes: &[u8], at: &mut usize) -> Option<u32> {
+            let end = at.checked_add(4)?;
+            let b = bytes.get(*at..end)?;
+            *at = end;
+            Some(u32::from_le_bytes(b.try_into().ok()?))
+        }
+        let input = std::mem::take(&mut c.input);
+        let mut at = 0;
+        let Some(argc) = read32(&input, &mut at) else {
+            return 0;
+        };
+        let Some(envc) = read32(&input, &mut at) else {
+            return 0;
+        };
+        if argc == 0 || argc as u64 + envc as u64 > 4096 {
+            return 0;
+        }
+        let mut strings = Vec::new();
+        for _ in 0..argc + envc {
+            let Some(n) = read32(&input, &mut at) else {
+                return 0;
+            };
+            let Some(end) = at.checked_add(n as usize) else {
+                return 0;
+            };
+            let Some(bytes) = input.get(at..end) else {
+                return 0;
+            };
+            strings.push(bytes.to_vec());
+            at = end;
+        }
+        let Some(random) = input
+            .get(at..at + 16)
+            .and_then(|b| <[u8; 16]>::try_from(b).ok())
+        else {
+            return 0;
+        };
+        if at + 16 != input.len() {
+            return 0;
+        }
+        let Some(e) = &mut c.engine else { return 0 };
+        u32::from(
+            e.start(&strings[..argc as usize], &strings[argc as usize..], random)
+                .is_ok(),
+        )
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_loop_request() -> u64 {
+    CONTEXT.with_borrow(|c| c.engine.as_ref().map(|e| e.pending_request()).unwrap_or(0))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_grant() -> i64 {
+    CONTEXT.with_borrow_mut(|c| {
+        let b = std::mem::take(&mut c.input);
+        if b.len() < 12 {
+            return -22;
+        }
+        let mode = u32::from_le_bytes(b[0..4].try_into().unwrap());
+        let n = u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize;
+        let size = u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize;
+        if n > 4095 || 12usize.checked_add(n).and_then(|v| v.checked_add(size)) != Some(b.len()) {
+            return -22;
+        }
+        let Some(e) = &mut c.engine else {
+            return -22;
+        };
+        e.grant(&b[12..12 + n], mode, b[12 + n..].to_vec())
+            .map_or_else(|e| e, |()| 0)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_released_slot() -> u32 {
+    CONTEXT.with_borrow_mut(|c| {
+        c.engine
+            .as_mut()
+            .and_then(|e| e.released_slot())
+            .unwrap_or(u32::MAX)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_entry_generation(pc: u64) -> u64 {
+    CONTEXT.with_borrow(|c| {
+        c.engine
+            .as_ref()
+            .and_then(|e| e.entry_version(pc))
+            .map(|v| v.0)
+            .unwrap_or(0)
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_entry_artifact(pc: u64) -> u64 {
+    CONTEXT.with_borrow(|c| {
+        c.engine
+            .as_ref()
+            .and_then(|e| e.entry_version(pc))
+            .map(|v| v.1)
+            .unwrap_or(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_discard() {
+    if acknowledged_locked() || !program::discarding() {
+        return;
+    }
+    CONTEXT.with_borrow_mut(|c| {
+        c.input.clear();
+        c.engine = None;
+        c.stop = None;
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_linked_meter() -> u32 {
+    CONTEXT.with_borrow_mut(|c| u32::from(c.engine.as_mut().is_some_and(Engine::track_linked_work)))
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_linked_entries() -> u32 {
+    CONTEXT.with_borrow_mut(|c| u32::from(c.engine.as_mut().is_some_and(Engine::linked_entries)))
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_compile_entries() -> u32 {
+    CONTEXT.with_borrow_mut(|c| u32::from(c.engine.as_mut().is_some_and(Engine::compile_entries)))
+}
+
+/// Private transport for same-Image, same-engine generated preparation only.
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_learning_export(plan: u32) -> u32 {
+    CONTEXT.with_borrow_mut(|c| {
+        let Some(e) = &mut c.engine else {
+            return 0;
+        };
+        c.input = if plan == 0 {
+            // Content observations use the address catalog, never a second per-owner journal.
+            Vec::new()
+        } else if plan == 1 {
+            e.export_plan()
+        } else {
+            return 0;
+        };
+        c.input.len() as u32
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_learning_import(artifact: u32) -> u32 {
+    CONTEXT.with_borrow_mut(|c| {
+        let bytes = std::mem::take(&mut c.input);
+        u32::from(
+            c.engine
+                .as_mut()
+                .is_some_and(|e| e.import_learning(artifact, &bytes)),
+        )
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_loop_artifact() -> u32 {
+    CONTEXT.with_borrow(|c| c.engine.as_ref().map(|e| e.pending_artifact()).unwrap_or(0))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_learning_restore() -> u32 {
+    CONTEXT.with_borrow_mut(|c| {
+        let bytes = std::mem::take(&mut c.input);
+        u32::from(c.engine.as_mut().is_some_and(|e| e.import_bundle(&bytes)))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_learning_enable(consume: u32) -> u32 {
+    if consume > 1 {
+        return 0;
+    }
+    CONTEXT.with_borrow_mut(|c| {
+        u32::from(
+            c.engine
+                .as_mut()
+                .is_some_and(|e| e.observe_learning(consume == 1)),
+        )
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_retain_preparation(request: u64, artifact: u32) -> u32 {
+    CONTEXT.with_borrow_mut(|c| {
+        u32::from(
+            c.engine
+                .as_mut()
+                .is_some_and(|e| e.retain_preparation(request, artifact)),
+        )
+    })
+}
+
+/// The receiver obtains scope from its own Image connection, not from a reply.
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_catalog_resume_consuming(image: u64, reader: u64) -> u32 {
+    if program::active() {
+        return 0;
+    }
+    CONTEXT.with_borrow_mut(|c| {
+        let owner = c.owner;
+        u32::from(c.engine.as_mut().is_some_and(|e| e.catalog_resume_consuming(image, reader, owner)))
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_catalog_scope(image: u64, reader: u64) -> u32 {
+    CONTEXT.with_borrow_mut(|c| {
+        let incarnation = c.owner;
+        u32::from(
+            c.engine
+                .as_mut()
+                .is_some_and(|e| e.set_catalog_scope(image, reader, incarnation)),
+        )
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_catalog_request(field: u32) -> u64 {
+    CONTEXT.with_borrow(|c| {
+        c.engine
+            .as_ref()
+            .and_then(Engine::catalog_request)
+            .map_or(0, |r| match field {
+                0 => r.token,
+                1 => r.kind as u64,
+                2 => r.id as u64,
+                3 => r.offset as u64,
+                _ => 0,
+            })
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_catalog_commit(owner: u64, token: u64, total: u32) -> u32 {
+    CONTEXT.with_borrow_mut(|c| {
+        if owner != c.owner
+            || c.input.len() > crate::catalog::TRANSFER
+            || !program::commit_allowed(c, owner, token)
+            || c.engine
+                .as_ref()
+                .and_then(Engine::catalog_request)
+                .is_none_or(|r| r.token != token)
+        {
+            return 0;
+        }
+        let bytes = std::mem::take(&mut c.input);
+        u32::from(
+            c.engine
+                .as_mut()
+                .is_some_and(|e| e.catalog_import(token, total as usize, bytes)),
+        )
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_catalog_invalidate(bucket: u32, slot: u32) {
+    if slot > 255 {
+        return;
+    }
+    CONTEXT.with_borrow_mut(|c| {
+        if let Some(e) = c.engine.as_mut() {
+            e.catalog_invalidate(bucket, slot as u8)
+        }
+    });
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_catalog_entry() -> u64 {
+    CONTEXT.with_borrow(|c| {
+        c.engine
+            .as_ref()
+            .and_then(Engine::catalog_plan_entry)
+            .map_or(u64::MAX, u64::from)
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_catalog_export() -> u32 {
+    CONTEXT.with_borrow_mut(|c| {
+        c.input = c
+            .engine
+            .as_mut()
+            .map_or_else(Vec::new, Engine::catalog_export);
+        c.input.len() as u32
+    })
+}
+
+#[cfg(feature = "acknowledged-output")]
+mod acknowledged;
+#[cfg(feature = "acknowledged-output")]
+use acknowledged::engine_has_output as acknowledged_locked;
+#[cfg(not(feature = "acknowledged-output"))]
+#[inline(always)]
+fn acknowledged_locked() -> bool {
+    false
+}

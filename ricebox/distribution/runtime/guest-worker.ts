@@ -103,7 +103,7 @@ import type {PublishedActivation} from '../format/activation.ts';
 import type {Index, PreparedExecutable} from './root-types.ts';
 import {ActivationMirror, type MirrorPut} from './activation-mirror.ts';
 import {WorkerLifetime} from './worker-lifetime.ts';
-import {canRunApart, rangeNow} from '../../sods/runtime/host.ts';
+import {canRunApart, rangeNow} from '../../host/platform.ts';
 import {ExecCommitError, Mirror, RemoteKernel, Vfs, keeper, linux, preparedLinux, PreparedLinuxError, provide, said, warmThreads, validConsoleWindow, captureExecutableSource,
   type Console, type File, type Image, type SourceBoundExecutable, type Kept, type Kernel, type Pumped, type RetirableReading, type Said} from '../../tslinux/index.ts';
 import {loadTranslator, type Segment, type Translate} from '../../sods/runtime/translate.ts';

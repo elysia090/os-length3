@@ -3,7 +3,7 @@ import {readReleaseIndex, releaseIndexAsset, type About} from '../../../../../..
 import {loadMappedCode} from '../../../../../../distribution/runtime/mapped-code.ts';
 import {syncRange} from '../../../../../../distribution/runtime/pack-range.ts';
 import {prepareTree} from '../../../../../../distribution/runtime/prepared-tree.ts';
-import {rangeNow} from '../../../../../../sods/runtime/host.ts';
+import {rangeNow} from '../../../../../../host/platform.ts';
 import {Kernel, Mirror, captureMappedLibraries, prepareMappedInitial} from '../../../../../../tslinux/index.ts';
 import {loadTranslator} from '../../../../../../sods/runtime/translate.ts';
 

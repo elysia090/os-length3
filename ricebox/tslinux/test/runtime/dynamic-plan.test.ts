@@ -19,7 +19,7 @@ import {ReadLifetimeError} from '../../kernel/read-lifetime.ts';
 import {captureExecutableSource} from '../../index.ts';
 import {ExecCommitError, ImageSourceChangedError, Kernel, prepareMappedInitial, Process, Task, type HeldMappedTask} from '../../kernel/process.ts';
 import {loadTranslator} from '../../../sods/runtime/translate.ts';
-import type {ElfLoadSpec} from '../../../sods/runtime/translation/dynamic-load.ts';
+import type {ElfLoadSpec} from '../../kernel/exec/elf-object.ts';
 
 const root = process.env.SODS_TEST_DYNAMIC_ROOT;
 const mappedWasm = process.env.SODS_TEST_MAPPED_WASM;

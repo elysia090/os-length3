@@ -11,73 +11,29 @@
 // moved already. A signal whose action is to end the process ends it when
 // it is sent, as Linux does, however busy the process is.
 
-import {CAP, capable, shownIn} from './cred.ts';
+import {shownIn} from './cred.ts';
 import {byNr, nrIn} from './space.ts';
 import {E, FsError} from './fs.ts';
 import {Description} from './fd.ts';
 import {Redirect, Wait} from './flow.ts';
 import type {Calls, Kern, Proc, SigAction, SigInfo, Thread} from './parts.ts';
-import {steady} from '../../sods/runtime/host.ts';
+import {steady} from '../../host/platform.ts';
 
-export const SIG = {HUP: 1, INT: 2, QUIT: 3, ILL: 4, TRAP: 5, ABRT: 6, BUS: 7, FPE: 8, KILL: 9, USR1: 10, SEGV: 11,
-  USR2: 12, PIPE: 13, ALRM: 14, TERM: 15, STKFLT: 16, CHLD: 17, CONT: 18, STOP: 19, TSTP: 20, TTIN: 21, TTOU: 22,
-  URG: 23, XCPU: 24, XFSZ: 25, VTALRM: 26, PROF: 27, WINCH: 28, IO: 29, PWR: 30, SYS: 31};
-const NSIG = 64;
-export const SA = {NOCLDSTOP: 1, NOCLDWAIT: 2, SIGINFO: 4, RESTORER: 0x04000000, ONSTACK: 0x08000000,
-  RESTART: 0x10000000, NODEFER: 0x40000000, RESETHAND: 0x80000000};
-export const SI = {USER: 0, KERNEL: 0x80, QUEUE: -1, TKILL: -6};
-export const CLD = {EXITED: 1, KILLED: 2, DUMPED: 3, TRAPPED: 4, STOPPED: 5, CONTINUED: 6};
+import {actionOf, changeMask, installAction, readAction, writeAction, unblockable} from './signal-options.ts';
+export {actionOf} from './signal-options.ts';
+
+import {SIG, NSIG, SA, SI, bit, defaultAction, ignoredDisposition, nextPending, maySignalProcess} from './signal-queue.ts';
+export {SIG, SA, SI, CLD, bit, Pending} from './signal-queue.ts';
 const SS_ONSTACK = 1, SS_DISABLE = 2, MINSIGSTKSZ = 2048n;
 const SIG_DFL = 0n, SIG_IGN = 1n;
 
-export const bit = (sig: number): bigint => 1n << BigInt(sig - 1);
-const UNBLOCKABLE = bit(SIG.KILL) | bit(SIG.STOP);
+const UNBLOCKABLE = unblockable;
 const ALL = (1n << 64n) - 1n;
 const STOPS = bit(SIG.STOP) | bit(SIG.TSTP) | bit(SIG.TTIN) | bit(SIG.TTOU);
 
-/** What a signal does when nothing else is asked: 'term', 'core', 'ign', 'stop' or 'cont'. */
-function defaultAction(sig: number): 'term' | 'core' | 'ign' | 'stop' | 'cont' {
-  switch (sig) {
-    case SIG.CHLD: case SIG.URG: case SIG.WINCH: return 'ign';
-    case SIG.CONT: return 'cont';
-    case SIG.STOP: case SIG.TSTP: case SIG.TTIN: case SIG.TTOU: return 'stop';
-    case SIG.QUIT: case SIG.ILL: case SIG.TRAP: case SIG.ABRT: case SIG.BUS: case SIG.FPE: case SIG.SEGV:
-    case SIG.XCPU: case SIG.XFSZ: case SIG.SYS: return 'core';
-    default: return 'term';
-  }
-}
-
-/** Signals waiting to be taken: a mask, and what each one says (standard ones once, real-time ones queued). */
-export class Pending {
-  mask = 0n;
-  readonly info = new Map<number, SigInfo[]>();
-  add(sig: number, info: SigInfo): boolean {
-    const b = bit(sig);
-    if (sig < 32 && this.mask & b) return false; // a standard signal already pending is not pending twice
-    this.mask |= b;
-    const q = this.info.get(sig);
-    if (q) q.push(info); else this.info.set(sig, [info]);
-    return true;
-  }
-  take(sig: number): SigInfo {
-    const q = this.info.get(sig);
-    const info = q?.shift() ?? {signo: sig, code: SI.KERNEL};
-    if (!q?.length) { this.info.delete(sig); this.mask &= ~bit(sig); }
-    return info;
-  }
-  drop(mask: bigint): void {
-    for (let sig = 1; sig <= NSIG; sig++) if (mask & this.mask & bit(sig)) { this.info.delete(sig); this.mask &= ~bit(sig); }
-  }
-}
-
-/** The action for `sig` in `proc`: {handler, flags, restorer, mask}. */
-export const actionOf = (proc: Proc, sig: number): SigAction => proc.actions.get(sig) ?? {handler: SIG_DFL, flags: 0, restorer: 0n, mask: 0n};
-
-/** Whether `sig` sent to `proc` would be dropped at once: ignored, by its action or by default. */
+/** Stop/continue side effects are applied before considering the disposition. */
 function ignored(proc: Proc, sig: number): boolean {
-  const a = actionOf(proc, sig);
-  if (a.handler === SIG_IGN) return true;
-  return a.handler === SIG_DFL && defaultAction(sig) === 'ign';
+  return ignoredDisposition(sig,actionOf(proc,sig).handler);
 }
 
 /**
@@ -128,18 +84,6 @@ export function deliverable(task: Thread): boolean {
   return pending !== 0n;
 }
 
-/** The next signal `task` takes: its own first, lowest number first (as Linux's next_signal). */
-function next(task: Thread): {sig: number; info: SigInfo} | null {
-  const synchronous = bit(SIG.SEGV) | bit(SIG.BUS) | bit(SIG.ILL) | bit(SIG.TRAP) | bit(SIG.FPE) | bit(SIG.SYS);
-  for (const from of [task.pending, task.proc.pending]) {
-    const m = from.mask & ~task.mask;
-    if (!m) continue;
-    const pick = m & synchronous ? m & synchronous : m;
-    for (let sig = 1; sig <= NSIG; sig++) if (pick & bit(sig)) return {sig, info: from.take(sig)};
-  }
-  return null;
-}
-
 /**
  * Take the signals `task` can take now, in front of `ctx` (the registers
  * and rip it would go on with). Ignored ones go; one whose default is to
@@ -149,7 +93,7 @@ function next(task: Thread): {sig: number; info: SigInfo} | null {
  */
 export function take(kernel: Kern, task: Thread, ctx: {regs: bigint[]; rip: bigint}): boolean {
   for (;;) {
-    const got = next(task);
+    const got = nextPending(task.pending,task.proc.pending,task.mask);
     if (!got) return false;
     const {sig, info} = got, a = actionOf(task.proc, sig);
     if (a.handler === SIG_IGN) continue;
@@ -289,17 +233,14 @@ export const SIGNAL_CALLS: Calls = {
     let next: SigAction | null = null;
     if (N(act)) {
       const v = this.view, at = N(act);
-      next = {handler: v.getBigUint64(at, true), flags: Number(v.getBigUint64(at + 8, true) & 0xffffffffn), restorer: v.getBigUint64(at + 16, true), mask: v.getBigUint64(at + 24, true) & ~UNBLOCKABLE};
+      next = readAction(v,at);
     }
     if (N(old)) {
       const v = this.view, at = N(old);
-      v.setBigUint64(at, previous.handler, true);
-      v.setBigUint64(at + 8, BigInt(previous.flags >>> 0), true);
-      v.setBigUint64(at + 16, previous.restorer, true);
-      v.setBigUint64(at + 24, previous.mask, true);
+      writeAction(v,at,previous);
     }
     if (next) {
-      if (next.handler === SIG_DFL && !next.flags) this.actions.delete(s); else this.actions.set(s, next);
+      installAction(this.actions,s,next);
       // Ignored now: what was pending of it goes (POSIX), in every thread.
       if (ignored(this, s)) { this.pending.drop(bit(s)); for (const t of this.tasks) t.pending.drop(bit(s)); }
     }
@@ -310,11 +251,7 @@ export const SIGNAL_CALLS: Calls = {
     const t = this.task, was = t.mask;
     if (N(set)) {
       const s = readSet(this, N(set));
-      if (N(how) === 0) t.mask |= s;
-      else if (N(how) === 1) t.mask &= ~s;
-      else if (N(how) === 2) t.mask = s;
-      else fail(E.INVAL);
-      t.mask &= ~UNBLOCKABLE;
+      t.mask = changeMask(t.mask,N(how),s);
     }
     if (N(old)) this.view.setBigUint64(N(old), was, true);
     this.kernel.dirty = true;
@@ -434,14 +371,6 @@ export function signalRead(p: Proc, d: Description, into: Uint8Array, at: number
 }
 
 /**
- * Whether `p` may send `sig` to `q`: its real or effective user is `q`'s real or saved one, or it has CAP_KILL over
- * the user namespace `q` is in; and SIGCONT goes to any process of its own session.
- */
-function maySignal(p: Proc, q: Proc, sig: number): boolean {
-  const c = p.cred, t = q.cred;
-  return c.euid === t.suid || c.euid === t.uid || c.uid === t.suid || c.uid === t.uid || capable(c, CAP.KILL, t.ns) || (sig === SIG.CONT && p.sid === q.sid);
-}
-/**
  * Whether `sig` from `p` is nothing to `q`: `q` is the first process of its pid namespace and has not asked to be
  * sent it (it neither takes it nor holds it back to be waited for). From inside that namespace nothing ends such a
  * one; from above it, SIGKILL and SIGSTOP alone do.
@@ -463,7 +392,7 @@ export function kill(p: Proc, pid: number, sig: number, info: Partial<SigInfo> =
   else if (pid === -1) targets = [...k.procs.values()].filter((q) => seen(q) && nrIn(k.numbers, p.pidns, q.pid) !== 1 && q !== p);
   else targets = k.group(byNr(p.pidns, -pid) || -1).filter(seen);
   if (!targets.length) fail(E.SRCH);
-  const allowed = targets.filter((q) => maySignal(p, q, sig));
+  const allowed = targets.filter((q) => maySignalProcess(p,q,sig));
   if (!allowed.length) fail(E.PERM);
   // A zombie is still there to be signalled; nothing happens to it.
   for (const q of allowed) if (sig && q.state === 'live' && !spared(p, q, sig)) send(k, q, sig, {...info, signo: sig});
@@ -474,7 +403,7 @@ function tkill(p: Proc, tgid: number, tid: number, sig: number): number {
   if (sig < 0 || sig > NSIG || tid <= 0) fail(E.INVAL);
   const k = p.kernel, t = k.tasks.get(byNr(p.pidns, tid));
   if (!t || (tgid > 0 && t.proc.pid !== byNr(p.pidns, tgid))) return fail(E.SRCH);
-  if (!maySignal(p, t.proc, sig)) fail(E.PERM);
+  if (!maySignalProcess(p,t.proc,sig)) fail(E.PERM);
   if (sig && !spared(p, t.proc, sig)) send(k, t.proc, sig, {signo: sig, code: SI.TKILL, pid: p.pid, uid: p.cred.uid}, t);
   return 0;
 }

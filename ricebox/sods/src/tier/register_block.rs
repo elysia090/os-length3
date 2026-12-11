@@ -1,0 +1,323 @@
+//! A deliberately narrow code shape: one entry, adjacent, pure register ALUs,
+//! and a final conditional jump back to the entry or outside the region.
+//! Everything else stays on the existing compiler. No memory reads or host
+//! callbacks can fault or suspend between two instructions of this block.
+use super::*;
+use crate::region::Operation;
+
+mod counted;
+
+const MAX_LENGTH: usize = 64;
+const GROUP: u32 = 32;
+const TAIL: u32 = 33;
+
+pub(super) struct RegisterLoop<'a> {
+    begin: u64,
+    operations: &'a [Operation],
+    branch_pc: u64,
+    condition: u8,
+    fallthrough: u64,
+}
+
+impl<'a> RegisterLoop<'a> {
+    pub(super) fn from_plan(plan: &'a Plan) -> Option<Self> {
+        let (branch, body) = plan.operations.split_last()?;
+        let operations = body;
+        if operations.is_empty() || operations.len() + 1 > MAX_LENGTH {
+            return None;
+        }
+        let mut expected = plan.entry;
+        for (i, op) in operations.iter().enumerate() {
+            if op.pc != expected
+                || op.rule.length == 0
+                || !matches!(op.taken, Target::Inside(j) if j as usize == i + 1)
+            {
+                return None;
+            }
+            match op.rule.instruction {
+                Instruction::Alu(
+                    Alu::Add | Alu::Adc | Alu::Sub | Alu::Sbb | Alu::Inc | Alu::Dec | Alu::Compare,
+                    Width::Qword,
+                    Operand::Register(_),
+                    Operand::Register(_) | Operand::Immediate(_),
+                ) => {}
+                _ => return None,
+            }
+            expected = expected.wrapping_add(op.rule.length as u64);
+        }
+        let Instruction::Branch(cc, displacement) = branch.rule.instruction else {
+            return None;
+        };
+        let Target::Outside(exit) = branch.fallthrough else {
+            return None;
+        };
+        let next = branch.pc.wrapping_add(branch.rule.length as u64);
+        if expected != branch.pc
+            || branch.rule.length == 0
+            || cc >= 16
+            || !matches!(branch.taken, Target::Inside(0))
+            || next.wrapping_add(displacement as u64) != plan.entry
+            || exit.pc != next
+        {
+            return None;
+        }
+        Some(Self {
+            begin: plan.entry,
+            operations,
+            branch_pc: branch.pc,
+            condition: cc,
+            fallthrough: next,
+        })
+    }
+
+    /// Full grants need one check at the loop header. A short grant stops at
+    /// the same guest prefix without replaying any completed operation.
+    pub(super) fn emit(&self, b: &mut Bytes) {
+        if let Some(counted) = counted::Counted::recognize(self) {
+            // This userspace binding executes synchronously in non-shared Wasm
+            // memory with no host calls in the admitted region. LEFT is the
+            // owner's current grant, not a fresh one per lap. A caller with an
+            // earlier observation must shorten it. Keep the ordinary path
+            // when the guest requests instruction tracing; this is not a
+            // claim to implement debug traps or asynchronous machine IRQs.
+            b.local(FLAGS);
+            b.i64(1 << 8);
+            b.op(0x83);
+            b.op(0x50);
+            b.op(0x04);
+            b.byte(0x40);
+            counted.emit(b, self);
+            b.op(0x05);
+            self.emit_iterated(b);
+            b.op(0x0b);
+        } else {
+            self.emit_iterated(b);
+        }
+    }
+
+    fn emit_iterated(&self, b: &mut Bytes) {
+        let n = self.operations.len() + 1;
+        b.op(0x02);
+        b.byte(0x40); // shared architectural exit
+        b.op(0x03);
+        b.byte(0x40); // loop header
+        b.local(LEFT);
+        b.i32(n as i32);
+        b.op(0x49); // unsigned remaining < n?
+        b.op(0x04);
+        b.byte(0x40);
+        // After an exactly exhausted, taken backedge, retain that branch's LAST.
+        b.local(LEFT);
+        b.op(0x45);
+        b.op(0x0d);
+        b.u(2);
+        self.emit_grouped_prefix(b);
+        b.op(0x0b);
+        self.emit_full(b, n as i32);
+        b.op(0x0b); // loop
+        b.op(0x0b); // shared exit
+    }
+
+    fn emit_full(&self, b: &mut Bytes, n: i32) {
+        // In an uninterrupted full iteration only ADC/SBB consume earlier
+        // flags. A backwards pass finds the producers of their carry; an
+        // INC/DEC at the end must also preserve the incoming carry for exits.
+        let (last, earlier) = self
+            .operations
+            .split_last()
+            .expect("nonempty register loop");
+        let last = RegisterArithmetic::from(last);
+        let mut keep_carry = last.reads_carry() || last.preserves_carry();
+        let mut live = [false; MAX_LENGTH];
+        for (i, op) in earlier.iter().enumerate().rev() {
+            let op = RegisterArithmetic::from(op);
+            live[i] = !op.preserves_carry() && keep_carry;
+            keep_carry = op.reads_carry() || (op.preserves_carry() && keep_carry);
+        }
+        for (op, carry) in earlier.iter().zip(live) {
+            RegisterArithmetic::from(op).emit(b, if carry { CF } else { 0 });
+        }
+
+        // Only the condition observes flags here. The final producer stays in
+        // Wasm locals until the branch either exits or takes a nonempty grant.
+        let condition_mask = condition_lanes(self.condition);
+        last.emit(b, condition_mask);
+        condition(b, self.condition);
+        b.set(INDEX);
+        debit(b, n);
+        b.location(self.branch_pc, self.begin);
+        b.set(LAST);
+        b.local(START);
+        b.location(self.fallthrough, self.begin);
+        b.local(INDEX);
+        b.op(0x1b); // select next guest PC
+        b.set(PC);
+
+        b.local(INDEX);
+        b.local(LEFT);
+        b.op(0x45);
+        b.op(0x45); // at least one instruction will run in the next iteration
+        b.op(0x71);
+        b.op(0x04);
+        b.byte(0x40);
+        // The next operation defines every non-carry lane; no observer can
+        // see those old values on this edge. Carry alone may survive a prefix.
+        let first = RegisterArithmetic::from(&self.operations[0]);
+        if first.reads_carry() || first.preserves_carry() {
+            last.publish(b, CF & !condition_mask);
+        }
+        b.op(0x0c);
+        b.u(1); // loop, through the taken/nonempty if
+        b.op(0x0b);
+        // Fallthrough or an exactly exhausted taken backedge publishes every
+        // defined lane. State that predates this operation is already in FLAGS.
+        last.publish(b, ARITHMETIC & !condition_mask);
+    }
+
+    // h is the number completed since this entry. At a partial stop h>=1.
+    fn finish(&self, b: &mut Bytes, h: usize, depth: u32) {
+        let op = &self.operations[h - 1];
+        let last = RegisterArithmetic::from(op);
+        last.publish(b, ARITHMETIC & !self.prefix_carry(h - 1));
+        b.location(op.pc, self.begin);
+        b.set(LAST);
+        b.location(op.pc.wrapping_add(op.rule.length as u64), self.begin);
+        b.set(PC);
+        b.i32(0);
+        b.set(LEFT);
+        b.op(0x0c);
+        b.u(depth as u64);
+    }
+
+    // Even a short grant executes at least one operation when it continues.
+    // Save carry before its producer's temporaries are overwritten, only if
+    // the next operation needs it as an input or preserves it through a stop.
+    fn prefix_carry(&self, i: usize) -> u64 {
+        if let Some(next) = self.operations.get(i + 1) {
+            let next = RegisterArithmetic::from(next);
+            if next.reads_carry() || next.preserves_carry() {
+                return CF;
+            }
+        }
+        0
+    }
+
+    fn emit_grouped_prefix(&self, b: &mut Bytes) {
+        // Divide the short grant into whole groups and one residual prefix.
+        // Only that last group needs instruction-level checks. Since the
+        // grant is shorter than the full block, the guest branch is not run.
+        let g = group_width(self.operations.len() + 1);
+        b.local(LEFT);
+        b.i32(g.trailing_zeros() as i32);
+        b.op(0x76);
+        b.set(GROUP);
+        b.local(LEFT);
+        b.i32((g - 1) as i32);
+        b.op(0x71);
+        b.set(TAIL);
+        for (j, chunk) in self.operations.chunks(g).enumerate() {
+            let first = j * g;
+            let complete = chunk.len() == g;
+            if complete {
+                b.local(GROUP);
+                b.i32(j as i32);
+                b.op(0x4b); // q>j unsigned
+                b.op(0x04);
+                b.byte(0x40);
+                for (i, op) in chunk.iter().enumerate() {
+                    RegisterArithmetic::from(op).emit(b, self.prefix_carry(first + i));
+                }
+                b.op(0x05); // group with the stopping point
+            }
+            // For the final incomplete chunk, q>j is impossible.
+            let extra = u32::from(complete);
+            if first != 0 {
+                b.local(TAIL);
+                b.op(0x45);
+                b.op(0x04);
+                b.byte(0x40);
+                self.finish(b, first, 3 + extra);
+                b.op(0x0b);
+            }
+            for (i, op) in chunk.iter().enumerate() {
+                RegisterArithmetic::from(op).emit(b, self.prefix_carry(first + i));
+
+                b.local(TAIL);
+                b.i32((i + 1) as i32);
+                b.op(0x46);
+                b.op(0x04);
+                b.byte(0x40);
+                self.finish(b, first + i + 1, 3 + extra);
+                b.op(0x0b);
+            }
+            b.op(0x00); // given q==j, the remainder must have exited above
+            if complete {
+                b.op(0x0b);
+            }
+        }
+        // All short-body groups were complete, and the grant stopped exactly
+        // at the end of the last group, immediately before the guest Jcc.
+        if self.operations.len() % g == 0 {
+            self.finish(b, self.operations.len(), 2);
+        }
+    }
+}
+
+// Choose the nearest power of two to sqrt(n), rounding ties toward smaller
+// code/shorter serial tail. This is strictly a code-generation choice.
+fn group_width(n: usize) -> usize {
+    let mut lo = 1usize;
+    while 4 * lo * lo <= n {
+        lo *= 2;
+    }
+    if 4 * n > 9 * lo * lo { 2 * lo } else { lo }
+}
+
+fn debit(b: &mut Bytes, n: i32) {
+    b.local(LEFT);
+    b.i32(n);
+    b.op(0x6b);
+    b.set(LEFT);
+}
+#[derive(Clone, Copy)]
+struct RegisterArithmetic {
+    op: Alu,
+    dst: Operand,
+    src: Operand,
+}
+impl From<&Operation> for RegisterArithmetic {
+    fn from(op: &Operation) -> Self {
+        let Instruction::Alu(op, Width::Qword, dst, src) = op.rule.instruction else {
+            unreachable!("checked by RegisterLoop::from_plan")
+        };
+        Self { op, dst, src }
+    }
+}
+impl RegisterArithmetic {
+    fn reads_carry(self) -> bool {
+        matches!(self.op, Alu::Adc | Alu::Sbb)
+    }
+    fn preserves_carry(self) -> bool {
+        matches!(self.op, Alu::Inc | Alu::Dec)
+    }
+    fn defines(self) -> u64 {
+        if self.preserves_carry() {
+            ARITHMETIC & !CF
+        } else {
+            ARITHMETIC
+        }
+    }
+    fn emit(self, b: &mut Bytes, requested: u64) {
+        arithmetic(
+            b,
+            self.op,
+            Width::Qword,
+            self.dst,
+            self.src,
+            self.defines() & requested,
+        );
+    }
+    fn publish(self, b: &mut Bytes, requested: u64) {
+        publish_arithmetic(b, self.op, Width::Qword, self.defines() & requested);
+    }
+}

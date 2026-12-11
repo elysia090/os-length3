@@ -11,7 +11,7 @@
 //                                                            program and the kernel made its calls (Kernel.charge)
 
 import type {Cpu, Proc} from './parts.ts';
-import {began, steady} from '../../sods/runtime/host.ts';
+import {began, steady} from '../../host/platform.ts';
 import {E, FsError} from './fs.ts';
 
 /** Clock ids Linux has: which clock each reads (1 the wall, 2 the steady, 3 a CPU-time one; 0 none), by id. */

@@ -1,8 +1,7 @@
 // One generation's authenticated, demand-materialized namespace. This reads
 // no whole archive index, pack digest table, or dormant inode at startup.
-import {Vfs, indexedMount, mountTarget, captureExecutableSource, type File} from '../../tslinux/index.ts';
-import {epoch, rangeNow} from '../../sods/runtime/host.ts';
-import type {Translate} from '../../sods/runtime/translate.ts';
+import {Vfs, mountTarget, indexedMount, captureExecutableSource, type File} from '../../tslinux/files.ts';
+import {epoch, rangeNow} from '../../host/platform.ts';
 import {NamespaceIndex, pagePath, type PublishedNamespace, type DirRow, type FileRow, type Row} from '../format/namespace.ts';
 import type {ExecutableArtifact} from '../format/manifest.ts';
 
@@ -11,8 +10,13 @@ function nameRow(row: Row): Exclude<Row, {kind:'h'}> {
   if (row.kind === 'h') throw new Error('Fingerprint metadata cannot name a VFS entry');
   return row;
 }
+interface ArchiveTools {
+  sha256(bytes: Uint8Array): Uint8Array<ArrayBuffer>;
+  unzstd(bytes: Uint8Array, size: number): Uint8Array<ArrayBuffer>;
+}
+
 export function indexedTree(root: PublishedNamespace, maker: Uint8Array, base: string,
-    tools: Pick<Translate, 'sha256' | 'unzstd'>, signal: AbortSignal,
+    tools: ArchiveTools, signal: AbortSignal,
     input: typeof rangeNow = rangeNow, seed: ReadonlyMap<string, Uint8Array> = new Map()) {
   const once = new Set<string>();
   function checked(path: string, at: number, len: number, whole: number, digest: string): Uint8Array<ArrayBuffer> {

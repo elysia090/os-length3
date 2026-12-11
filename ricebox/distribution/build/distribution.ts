@@ -1,11 +1,12 @@
 // One distribution root as content-addressed layers for any static host. This is a
 // delivery form of the same tree, not a separate product or package selection.
 // node ricebox/distribution/build/distribution.ts ROOT OUT [--translator SODS.wasm] [--sods SODS]
-//   [--deploy [--maker FILE] [--framed-aot] | --hot PATH,…] [--name NAME] [--cache DIR]
+//   [--source-only [--pack-codec-source PINNED-ZSTD.tar.gz] | --deploy [--maker FILE] [--framed-aot] | --hot PATH,…] [--name NAME] [--cache DIR]
 // The root's filename binds its version and digest. Each pack is checked by its
 // digest; files and deployed code are fetched only when used.
 import {createHash} from 'node:crypto';
-import {existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {basename, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {withCompression} from './compression-pool.ts';
@@ -14,11 +15,12 @@ import {packOf} from '../format/pack.ts';
 import {aotObjects} from '../format/aot-frames.ts';
 import {canonicalExecutableSource, canonicalPackedFileSet} from '../format/executable-source.ts';
 import {wholeTranslator} from './aot-cache.ts';
+import {compilerCode} from './compiler-code.ts';
 import {FRAMED_MIN_BYTES, writeFramedAot} from './framed-aot.ts';
 import {buildMuk, writeMuk} from './muk-artifact.ts';
 import {readTarball} from '../host/node/tar.ts';
 import {sha256} from '../host/node/hash.ts';
-import type {Blob, DeployedWasm, Index, WebExecution} from '../format/manifest.ts';
+import {checkOriginalFileCodec, type Blob, type DeployedWasm, type Index, type StoredBlob, type WebExecution} from '../format/manifest.ts';
 
 const here = fileURLToPath(new URL('../../..', import.meta.url));
 const repo = here;
@@ -34,20 +36,25 @@ function flag(name: string, d: string | null = null): string | null {
   args.splice(i, 2);
   return v;
 }
-const translatorWasm = flag('--translator', join(repo, 'ricebox/sods/target/wasm32-unknown-unknown/release/sods.wasm'));
-const sods = flag('--sods', join(repo, 'ricebox/sods/target/release/sods'));
+const translatorWasm = flag('--translator', join(repo, 'target/sods/sods.wasm'));
+const sods = flag('--sods');
+const sourceOnly = args.includes('--source-only');
+if (sourceOnly) args.splice(args.indexOf('--source-only'),1);
 const deployment = args.includes('--deploy');
 if (deployment) args.splice(args.indexOf('--deploy'), 1);
 const framed = args.includes('--framed-aot');
 if (framed) args.splice(args.indexOf('--framed-aot'), 1);
 const makerInput = flag('--maker');
 const chosenHot = flag('--hot');
-const hot = (chosenHot || (deployment ? '' : '/usr/bin/bash,/usr/bin/busybox,/usr/bin/git')).split(',').filter(Boolean);
+const codecFlag=args.indexOf('--pack-codec-source');
+if (codecFlag>=0 && (!args[codecFlag+1] || args[codecFlag+1]!.startsWith('--'))) throw new Error('--pack-codec-source requires the pinned upstream tarball');
+const decoderSource = flag('--pack-codec-source');
+const hot = (chosenHot || (sourceOnly || deployment ? '' : '/usr/bin/bash,/usr/bin/busybox,/usr/bin/git')).split(',').filter(Boolean);
 const distributionName = flag('--name');
 const aotCache = flag('--cache', join(repo, 'target/ricebox-aot'));
 const [rootFile, out] = args;
-if (args.length !== 2 || !rootFile || !out || args.some(arg => arg.startsWith('--')) || ((makerInput !== null || framed) && !deployment)) {
-  console.error('usage: distribution.ts ROOT OUT [--translator SODS.wasm] [--sods SODS] [--deploy [--maker FILE] [--framed-aot] | --hot PATH,…] [--name NAME] [--cache DIR]');
+if ((decoderSource !== null && !sourceOnly) || args.length !== 2 || !rootFile || !out || args.some(arg => arg.startsWith('--')) || ((makerInput !== null || framed) && !deployment) || (sourceOnly && (deployment || chosenHot !== null || sods !== null))) {
+  console.error('usage: distribution.ts ROOT OUT [--translator SODS.wasm] [--sods SODS] [--source-only [--pack-codec-source PINNED-ZSTD.tar.gz] | --deploy [--maker FILE] [--framed-aot] | --hot PATH,…] [--name NAME] [--cache DIR]');
   process.exit(2);
 }
 
@@ -84,8 +91,14 @@ const release: Record<string, string> = Object.fromEntries(osRelease.split('\n')
 }));
 if (release.VERSION_ID !== version) throw new Error(`${basename(rootFile)}: its /etc/os-release says ${release.VERSION_ID}, its name ${version}`);
 
-const wasm = deployment ? strip(readFileSync(translatorWasm)) : null;
-const compile = wasm ? wholeTranslator(sods, wasm, aotCache || null) : null;
+// A root module for an on-demand process is not a whole-program AOT. No
+// cache, old Cargo path or fallback may elevate such bytes into a deployment.
+function whole(support: Buffer) {
+  if (!sods) throw new Error('Canonical whole-program translation requires an explicit --sods whole-program backend; no deployment was produced');
+  return wholeTranslator(sods, support, aotCache || null);
+}
+const wasm = deployment ? compilerCode(readFileSync(translatorWasm)) : null;
+const compile = wasm ? whole(wasm) : null;
 const deployed = new Map<string, {sha256: string; wasm: DeployedWasm}>();
 const modules = new Map<string, DeployedWasm>();
 if (deployment) mkdirSync(join(out, 'blobs'), {recursive: true});
@@ -174,26 +187,16 @@ function blob(bytes: Uint8Array, level = 9): Blob {
 }
 
 
-const crate = (file: string) => /^version = "(.*)"/m.exec(readFileSync(file, 'utf8'))?.[1] ?? '';
-/** A wasm module without its custom sections (names, debug info, producers): what runs, and nothing a browser fetches only to skip. */
-function strip(b: Buffer): Buffer {
-  if (b.readUInt32LE(0) !== 0x6d736100) throw new Error(`${translatorWasm} is not WebAssembly`);
-  const leb = (at: number): [number, number] => { let n = 0, shift = 0, x; do { x = b[at++] ?? 0; n += (x & 0x7f) * 2 ** shift; shift += 7; } while (x & 0x80); return [n, at]; };
-  const kept = [b.subarray(0, 8)];
-  for (let at = 8; at < b.length;) {
-    const [len, body] = leb(at + 1);
-    if (b[at] !== 0) kept.push(b.subarray(at, body + len));
-    at = body + len;
-  }
-  return Buffer.concat(kept);
-}
-const support = wasm ?? strip(readFileSync(translatorWasm));
-const translator = {name: 'sods', version: crate(join(repo, 'ricebox/sods/Cargo.toml')), wasm: sha256(support), ...blob(support)};
+const {name: compilerName, version: compilerVersion} = JSON.parse(readFileSync(join(repo, 'ricebox/sods/package.json'), 'utf8'));
+if (compilerName !== 'sods' || typeof compilerVersion !== 'string' || !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(compilerVersion))
+  throw new Error('ricebox: invalid Sods package identity');
+const support = wasm ?? compilerCode(readFileSync(translatorWasm));
+const translator = {name: compilerName, version: compilerVersion, wasm: sha256(support), ...blob(support)};
 // Each hot program translated whole by the native build of the same translator (it gives the bytes the wasm one
 // does): what it reaches only through a pointer (BusyBox's applets and its shell's builtins) is there from its first
 // run, not translated as it runs.
 const translations: Index['translations'] = [];
-const translateHot = hotBytes.size ? wholeTranslator(sods, support, aotCache || null) : null;
+const translateHot = hotBytes.size ? whole(support) : null;
 for (const path of deployment ? [] : hot) {
   const bytes = hotBytes.get(path) ?? Buffer.alloc(0);
   const made = translateHot!(bytes);
@@ -216,12 +219,30 @@ if (compile) {
   execution = {maker: writeMuk(out, made), programs};
 }
 
+// The optional codec and its required license are raw content-addressed
+// assets. Its emitting path is separate from existing whole-program tools.
+function stageOriginalFileCodec(archive: string) {
+  const work=mkdtempSync(join(out,'.original-file-codec-'));
+  try {
+    execFileSync('sh',[join(repo,'ricebox/distribution/build/codec/build.sh'),archive,work],{stdio:'inherit'});
+    const exact=(name:string):StoredBlob=>{
+      const bytes=readFileSync(join(work,name)), sum=sha256(bytes), path='blobs/'+sum+'.bin';
+      if (!existsSync(join(out,path))) writeFileSync(join(out,path),bytes);
+      return {path,sha256:sum,size:bytes.length};
+    };
+    const value={...JSON.parse(readFileSync(join(work,'source.json'),'utf8')),
+      module:exact('pack-zstd.wasm'),license:exact('zstd.LICENSE'),sdkNotice:exact('wasi-sdk-34.NOTICES')};
+    checkOriginalFileCodec(value);
+    return value;
+  } finally { rmSync(work,{recursive:true,force:true}); }
+}
+const originalFileCodec=decoderSource ? stageOriginalFileCodec(decoderSource) : undefined;
 const index: Index = {
   name: release.NAME ?? 'ricebox', version, sha256: rootSha, codec: 'zstd',
   packs: packList,
   dirs: entries.filter((e) => e.type === 'dir').map((e) => ({path: e.path, mode: e.mode})),
   links: entries.filter((e) => e.type === 'link').map((e) => ({path: e.path, target: e.target ?? ''})),
-  files, translator, translations, ...(execution ? {execution} : {}),
+  files, translator, translations, ...(originalFileCodec ? {originalFileCodec} : {}), ...(execution ? {execution} : {}),
 };
 const json = Buffer.from(JSON.stringify(index));
 const indexSha = sha256(json);
@@ -239,6 +260,7 @@ writeFileSync(join(out, 'webroot.json'), `${JSON.stringify(about, null, 2)}\n`);
 // Artifacts a previous distribution left here, and this one does not name, go (only names this script makes).
 const keep = new Set([indexPath, 'webroot.json', ...packList.map((p) => `packs/${p.name}`), translator.path,
   ...translations.flatMap(t => [t.elf.path, t.wasm.path]),
+  ...(originalFileCodec ? [originalFileCodec.module.path,originalFileCodec.license.path,originalFileCodec.sdkNotice.path] : []),
   ...(execution ? [execution.maker.path, ...execution.programs.flatMap(t => aotObjects(t.wasm).map(asset => asset.path))] : [])]);
 for (const f of readdirSync(out)) if (/^index-[0-9a-f]{64}\.json$/.test(f) && !keep.has(f)) rmSync(join(out, f));
 for (const [dir, re] of [['packs', /^[0-9a-f]{64}\.pack$/], ['blobs', /^[0-9a-f]{64}\.bin$/]] as const) {

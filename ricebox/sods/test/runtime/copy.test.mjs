@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {readFile} from 'node:fs/promises';
+import {assemble} from './support.mjs';
+import {open} from '../../src/index.mjs';
+import {imageState} from '../../src/image.mjs';
+import {attach} from '../../src/engine.mjs';
+import {learningCache} from '../../src/learning.mjs';
+import {meterLoader,payloadCalls} from './loader-meter.mjs';
+
+const compiler=await readFile(process.env.SODS_WASM);
+const identity=JSON.parse(await readFile(process.env.SODS_LOADER_METER,'utf8'));
+const options={argv:['guest'],env:[],randomBytes:new Uint8Array(16)};
+const loadSizes=bytes=>{
+  const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),at=Number(view.getBigUint64(32,true)),n=view.getUint16(56,true),loads=[];
+  for(let i=0;i<n;i++){const p=at+i*56;if(view.getUint32(p,true)===1&&view.getBigUint64(p+32,true)>0n)loads.push({at:view.getBigUint64(p+16,true),size:Number(view.getBigUint64(p+32,true))});}
+  return loads.sort((a,b)=>a.at<b.at?-1:1).map(s=>s.size);
+};
+
+test('actual payload initializer is called once per nonempty PT_LOAD, not per page',async t=>{
+  const f=await assemble('mov $60,%eax; mov $37,%edi; syscall\n.data\n.fill 9001,1,0x59\n.bss\n.zero 8201');
+  assert.equal(f.native.status,37);
+  const instrumented=meterLoader(compiler,identity),nativeInstance=WebAssembly.Instance;let observed;
+  t.mock.method(WebAssembly,'Instance',function(m,i){const result=new nativeInstance(m,i);if(result.exports.__test_payload_calls)observed=result.exports;return result;});
+  const translate=await open(instrumented);
+  assert.deepEqual(payloadCalls(observed),{calls:0,bytes:0,widths:[]});
+  const image=translate(f.bytes),sizes=loadSizes(f.bytes);
+  assert.ok(sizes.some(n=>n>8192),'positive multi-page payload');
+  assert.deepEqual(payloadCalls(observed),{calls:sizes.length,bytes:sizes.reduce((a,b)=>a+b,0),widths:sizes});
+  assert.equal(image.admission.frameCopiedBytes,sizes.reduce((a,b)=>a+b,0));
+  const unmeasured=(await open(compiler))(f.bytes);
+  assert.deepEqual(image.bytes,unmeasured.bytes,'measurement does not enter the root template');
+  assert.deepEqual(image.admission,unmeasured.admission);
+  translate(f.bytes);
+  assert.equal(payloadCalls(observed).calls,2*sizes.length,'a second real admission is a positive count control');
+});
+
+test('generated Wasm is borrowed only for the synchronous native snapshot, then staging may grow and be reused',async t=>{
+  const f=await assemble(`lea handler(%rip),%r11
+call *%r11
+mov $60,%eax
+syscall
+handler: mov $255,%edi
+add $1,%dil
+inc %dil
+adc $35,%dil
+end: ret`);
+  assert.equal(f.native.status,37);
+  const image=(await open(compiler))(f.bytes),cache=imageState(image).learning,module=await image.module();
+  let completePrefix;
+  for(const learning of [undefined,cache]){
+    const e=new WebAssembly.Instance(module,{io:{write(){assert.fail();}}}).exports;
+    const engine=attach(e,{},learning);engine.start(options);engine.compileEntries();
+    assert.equal(engine.run(2).code,0);assert.equal(engine.run(1).code,6);
+    const pointer=e.sods_loop_pointer()>>>0,length=e.sods_loop_length()>>>0;
+    const owned=engine.pendingModule(),stable=owned.slice();owned.fill(0);
+    assert.deepEqual(engine.pendingModule(),stable,'public snapshot remains owned');
+    let copied=0,calls=0,detached=false;
+    const slice=Uint8Array.prototype.slice,compile=WebAssembly.compile;
+    const copyHook=t.mock.method(Uint8Array.prototype,'slice',function(...args){if(this.buffer===e.memory.buffer&&this.byteOffset===pointer&&this.byteLength===length)copied++;return Reflect.apply(slice,this,args);});
+    const compileHook=t.mock.method(WebAssembly,'compile',function(bytes){
+      assert.equal(bytes.buffer,e.memory.buffer);assert.equal(bytes.byteOffset,pointer);assert.equal(bytes.byteLength,length);
+      assert.deepEqual(Buffer.from(bytes),Buffer.from(stable));calls++;
+      const result=Reflect.apply(compile,WebAssembly,[bytes]);
+      // Native compile already owns its stable bytes. A normal memory growth
+      // and transport-input reuse occur before asynchronous completion.
+      e.memory.grow(1);detached=bytes.byteLength===0;
+      const p=e.sods_input(4096)>>>0;assert.ok(p);new Uint8Array(e.memory.buffer,p,4096).fill(0xa5);
+      return result;
+    });
+    assert.equal(await engine.compilePending(),true);
+    copyHook.mock.restore();compileHook.mock.restore();
+    assert.equal(copied,0);assert.equal(calls,1);assert.equal(detached,true);
+    assert.equal(engine.run(4).code,0);assert.equal(engine.register(7),37n);
+    assert.equal(engine.context().pc,f.symbols.get('end'));assert.equal(engine.work().tier1Retired,4n);
+    assert.equal(engine.work().retired,6n);assert.equal(engine.context().rflags&0x8d5n,0n);
+    if(completePrefix)assert.deepEqual(engine.context(),completePrefix);else completePrefix=engine.context();
+    assert.equal(engine.run(100).exit,37);assert.equal(await engine.compilePending(),false);
+  }
+  const e=new WebAssembly.Instance(module,{io:{write(){assert.fail();}}}).exports;
+  const warm=attach(e,{},cache);warm.start(options);warm.compileEntries();
+  assert.equal(warm.run(2).code,0);assert.equal(warm.run(1).code,6);
+  const compile=t.mock.method(WebAssembly,'compile',()=>assert.fail('warm must reuse actual module'));
+  assert.equal(await warm.compilePending(),true);assert.equal(warm.run(4).code,0);assert.equal(warm.work().tier1Retired,4n);
+  assert.deepEqual(warm.context(),completePrefix);assert.equal(warm.work().retired,6n);
+  assert.equal(warm.run(100).exit,37);compile.mock.restore();
+  for(const k of ['decoded','emittedInstructions','regionBuilds'])assert.equal(warm.work()[k],0n,k);
+  assert.equal(warm.work().regionBindings,1n);
+});
+
+test('an asynchronous compilation refusal releases the original byte charge after detachment',async()=>{
+  const cache=learningCache(),receipt=Uint8Array.of(...new TextEncoder().encode('SDLEARN1'),1);
+  const bytes=Uint8Array.of(0,97,115,109,1,0,0,0),failure=new Error('ordinary host compilation refusal');
+  await assert.rejects(cache.compile(receipt,bytes,async source=>{
+    const native=WebAssembly.compile(source);
+    structuredClone(source.buffer,{transfer:[source.buffer]});
+    await native;throw failure;
+  }),error=>error===failure);
+  assert.equal(bytes.byteLength,0);assert.equal(cache.stats().plans,0);assert.equal(cache.stats().bytes,0);
+});

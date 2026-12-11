@@ -108,6 +108,7 @@ export function visitDistributionAssets(directory: string, {base = 'ricebox', ma
     verified.set(b.path, b.size);
   };
   blob(index.translator);
+  if (index.originalFileCodec) { blob(index.originalFileCodec.module); blob(index.originalFileCodec.license); blob(index.originalFileCodec.sdkNotice); }
   for (const translation of index.translations ?? []) { blob(translation.elf); blob(translation.wasm); }
   for (const {program} of webExecutableSources(index).values()) {
     const asset = program.wasm, framed = aotFraming(asset);

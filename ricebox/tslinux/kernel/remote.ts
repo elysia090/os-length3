@@ -17,7 +17,7 @@ import {CH, OP, Outbox, PARK, REPLY, rouse, sleep, watch, type Forget, type Run,
 import {CALL_SAMPLE, Kernel, PROFILE, TRACE_SYSCALLS, Task, goesOn, trace, type Image, type Made, type Process, type Pumped} from './process.ts';
 import {INTERRUPT, KEEP_INSTANCES} from './thread-abi.ts';
 import {Exec, Exit, Redirect, utf8} from './flow.ts';
-import {began, canRunApart, mayWait, nodeThreads, steady} from '../../sods/runtime/host.ts';
+import {began, canRunApart, mayWait, nodeThreads, steady} from '../../host/platform.ts';
 import type {Saved} from '../../sods/runtime/translation/x87.ts';
 import {REG, type Call, type Filter, type Mem, type Range} from './parts.ts';
 import {execMayRun} from './exec/commit.ts';
@@ -32,11 +32,11 @@ const enc = new TextEncoder();
 const BLOCK_MS = 4, YIELD_MS = 8;
 /** How long after a thread is handed to its Worker its first call is watched for (a Worker hears and starts it in ~0.1-0.3 ms). */
 const STARTING_MS = 1;
-/** Atomics.wait is allowed here (a Worker, or node's main thread; not a page's: sods' host.ts). */
+/** Atomics.wait is allowed here (a Worker, or node's main thread; not a page's: Ricebox's host adapter). */
 const BLOCKING = mayWait;
 const macrotask = (): Promise<void> => new Promise((go) => (typeof setImmediate === 'function' ? setImmediate(go) : setTimeout(go, 0)));
 
-/** Whether this host can run threads apart: shared memory, and waiting on it from here without blocking (sods' host.ts). */
+/** Whether this host can run threads apart: shared memory, and waiting on it from here without blocking (Ricebox's host adapter). */
 export {canRunApart};
 
 /** What a Worker of the kernel's keeps (cpu.ts kept): the memory and image of each instance, and the modules it had then. */

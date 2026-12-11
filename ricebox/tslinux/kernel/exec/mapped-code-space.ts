@@ -1,14 +1,29 @@
 // Code view of one address space. Its VM owner authorizes and installs
 // private RX mappings. This is not itself a Linux permission API.
-import {DYNAMIC_FILE_LIMIT, DYNAMIC_ROLES} from '../../../sods/runtime/translation/dynamic-load.ts';
-import type {MappedText, MappedTranslate} from '../../../sods/runtime/translation/mapped.ts';
-import {withMappedOutput} from '../../../sods/runtime/translation/translator.ts';
-import {isShared} from '../../../sods/runtime/host.ts';
+import {DYNAMIC_FILE_LIMIT, DYNAMIC_ROLES, type ElfRole} from './elf-object.ts';
+import {isShared} from '../../../host/platform.ts';
 import {executableSourceFor, unchangedExecutableSource, type ExecutableSource} from '../executable-source.ts';
 import {E, FsError, MNT, sameBytes, type File, type Mount, type Vfs} from '../fs.ts';
 import type {PreparedMappedLookup, PreparedMappedPiece} from './prepared-mapped-code.ts';
 
 const LIMIT = 2 ** 32, MAX_RANGES = 256, MAX_SOURCE_BYTES = 256 << 20, PROT_RX = 5;
+
+/** An initialized text extent within the backing ELF at its guest load address. */
+export interface MappedText {
+  readonly role: ElfRole;
+  readonly bias: number;
+  readonly address: number;
+  readonly offset: number;
+  readonly length: number;
+}
+
+/** Code production requested by this address space; the mapping owns execution permission. */
+export interface MappedTranslate {
+  core(): Uint8Array<ArrayBuffer>;
+  more(elf: Uint8Array, text: MappedText, address: bigint, known: Set<bigint>): Uint8Array<ArrayBuffer>;
+  close(known: Set<bigint>): void;
+  replay?(elf: Uint8Array, text: MappedText, pcs: readonly number[]): Uint8Array<ArrayBuffer>;
+}
 
 export interface ExecutableMapping {
   readonly file: File;
@@ -19,9 +34,23 @@ export interface ExecutableMapping {
   readonly private: boolean;
 }
 
+// Reopening the same admitted inode can reuse physical code; a new source
+// token or a permission revision still requires a new, independently checked
+// binding. Neither VFS, file nor authorized bytes escape in this opaque hint.
+const hints=new WeakMap<Vfs,WeakMap<File,Map<string,object>>>();
+function sharedTextHint(vfs:Vfs,file:File,role:string):object {
+  let files=hints.get(vfs);if(!files)hints.set(vfs,files=new WeakMap());
+  let roles=files.get(file);if(!roles)files.set(file,roles=new Map());
+  let hint=roles.get(role);if(!hint)roles.set(role,hint=Object.freeze(Object.create(null)) as object);
+  return hint;
+}
 export interface BoundText {
+  readonly reuseHint?:object;
   readonly text: MappedText;
   readonly prepared?: PreparedMappedPiece;
+  /** A bounded, owned instruction window from this generation's source file.
+   * No mutable canonical bytes or independent executable authority escapes. */
+  window(generation: object, pc: bigint, max: number): Uint8Array<ArrayBuffer>;
   compile<T>(generation: object, compiler: MappedTranslate, address: bigint, known: Set<bigint>,
     consume: (code: Uint8Array<ArrayBuffer>) => T): T;
 }
@@ -167,9 +196,18 @@ export class MappedCodeSpace {
       if (generation !== this.#epoch) throw new MappedCodeChanged();
       checkSource();
     }
+    const prepared=this.#prepared?.(file,extent);
     const bound: BoundText = Object.freeze({
-      text: extent,
-      prepared: this.#prepared?.(file, extent),
+      text: extent, prepared, ...(prepared?{}:{reuseHint:sharedTextHint(this.#vfs,file,role)}),
+      window: (epoch: object, pc: bigint, max: number): Uint8Array<ArrayBuffer> => {
+        if (prepared) throw new Error('cannot demand-translate an artifact-bound executable mapping');
+        checkSource();
+        if (epoch !== this.#epoch || !active.installed || pc < BigInt(address) || pc >= BigInt(end))
+          throw new MappedCodeChanged();
+        if (!Number.isSafeInteger(max) || max < 1 || max > 65536) throw new RangeError('Invalid instruction window');
+        const start = Number(pc) - address;
+        return Uint8Array.from(bytes.subarray(offset + start, offset + start + Math.min(end - Number(pc), max)));
+      },
       compile: <T>(epoch: object, compiler: MappedTranslate, pc: bigint, known: Set<bigint>,
           consume: (code: Uint8Array<ArrayBuffer>) => T): T => {
         const at = Number(pc);
@@ -181,10 +219,9 @@ export class MappedCodeSpace {
         // Only the trusted translator gets the source snapshot. Finding a
         // range does not let a caller retain mutable canonical file bytes.
         try {
-          return withMappedOutput(compiler, [bytes, extent, pc, known], code => {
-            check();
-            return consume(code);
-          });
+          const code = compiler.more(bytes, extent, pc, known);
+          check();
+          return consume(code);
         }
         finally { check(); }
       },

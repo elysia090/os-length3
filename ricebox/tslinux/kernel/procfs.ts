@@ -16,7 +16,7 @@ import {NS, byNr, fileOf, nrIn, type Kind, type Named, type PidNs} from './space
 import type {Description} from './fd.ts';
 import type {Entry, Mount, Place} from './fs.ts';
 import type {Kern, Proc} from './parts.ts';
-import {epoch, processors, steady} from '../../sods/runtime/host.ts';
+import {epoch, processors, steady} from '../../host/platform.ts';
 
 const HZ = 100;
 const PAGE = 4096;

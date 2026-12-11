@@ -1,0 +1,79 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {spawnSync} from "node:child_process";
+import {assemble,compare,guest,halt,startWitness,translate} from "./native-oracle.mjs";
+import {observeGlobals} from "./observe-globals.mjs";
+import {run} from "../src/index.mjs";
+
+const exit="mov $37,%edi; "+halt;
+const native=f=>{const n=spawnSync(f.file,[],{timeout:1500});assert.ifError(n.error);return n;};
+const layout='ENTRY(_start) PHDRS { c PT_LOAD FLAGS(5); d PT_LOAD FLAGS(6); } SECTIONS { . = 0x100401000; .text : { *(.text) } :c . = 0x100410000; .data : { *(.data) } :d }';
+const region=0x100410000n, input=Buffer.from(Array.from({length:128},(_,i)=>(i*79+3)&255));
+
+test("PUSH reads the old address; POP uses the advanced RSP, and overlapping words are snapshots",async()=>{
+  for(const [initial,op,src,dst,sp] of [
+    ["","pushq -11(%rsp)",37,40,40],["","popq -5(%rsp)",48,51,56],["","popq (%rsp)",48,56,56],
+    ["lea buf+4(%rip),%r12; mov $9,%r13d","pushq -3(%r12,%r13,2)",19,40,40],
+    ["lea buf+8(%rip),%r13; mov $15,%r12d","popq -6(%r13,%r12,4)",48,62,56],
+    ["","pushq buf+85(%rip)",85,40,40],["","popq buf+26(%rip)",48,26,56],
+    ["","pushq %fs:-23(%rsp)",41,40,40],["","popq %fs:-6(%rsp)",48,66,56]
+  ]){
+    const f=assemble(guest(`mov $16,%esi; mov $0x1002,%edi; mov $158,%eax; syscall
+      lea buf+48(%rip),%rsp; ${initial}; mov $0,%eax; cmp $1,%eax; std
+      mov $39,%eax; syscall; mov %r11,before(%rip); ${op}
+      mov $39,%eax; syscall; mov %r11,after(%rip); mov %rsp,saved(%rip); cld
+      mov $1,%edi; lea buf(%rip),%rsi; mov $152,%edx; mov $1,%eax; syscall; ${exit}`,
+      ".data\nbuf:.byte "+input.join(",")+"\nsaved:.quad 0\nbefore:.quad 0\nafter:.quad 0"),layout);
+    const result=await compare(f);assert.equal(result.status,37,op);const raw=Buffer.concat(result.output[0]);
+    const expected=Buffer.from(input);input.copy(expected,dst,src,src+8);assert.equal(raw.length,152,op);
+    assert.deepEqual(raw.subarray(0,128),expected,op);assert.equal(raw.readBigUInt64LE(128),region+BigInt(sp),op);
+    const flags=raw.readBigUInt64LE(136);assert.equal(flags&0x401n,0x401n);assert.equal(raw.readBigUInt64LE(144),flags,op);
+  }
+});
+
+const segments='ENTRY(_start) PHDRS { c PT_LOAD FLAGS(5); a PT_LOAD FLAGS(6); s PT_LOAD FLAGS(6); } SECTIONS { . = 0x100401000; .text : { *(.text) } :c . = 0x100410000; .a : { *(.a) } :a . = 0x100420000; .s : { *(.s) } :s }';
+test("source faults precede destination checks; a partial 8-byte operand never retires RSP or a partial store",async()=>{
+  for(const pop of [false,true])for(const mask of [1,2,3]){
+    const a=mask&1?4092:256, s=mask&2?(pop?4092:4100):512;
+    const f=assemble(guest(`lea slot+${a}(%rip),%r12; lea st+${s}(%rip),%rsp
+      mov $0,%eax; cmp $1,%eax; std; jmp *coldptr(%rip)
+      cold: ${pop?"popq":"pushq"} (%r12); mov $1,%r15d; cld; ${exit}`,
+      '.section .a,"aw"\nslot:.fill 4096,1,0x59\n.section .s,"aw"\nst:.fill 4088,1,0xa3\ncoldptr:.quad cold'),segments);
+    const ref=native(f);assert.equal(ref.signal,"SIGSEGV");
+    const image=translate(f.elf);
+    const e=(await WebAssembly.instantiate(observeGlobals(image.bytes,[["sp",4],["fl",16],["after",15],["operand",12]]),{io:{write(){assert.fail();}}})).instance.exports;
+    const oldsp=0x100420000n+BigInt(s),address=region+BigInt(a),stack=pop?oldsp:oldsp-8n;
+    const all=()=>[region,0x100420000n].map(base=>Buffer.from(new Uint8Array(e.memory.buffer,e.address(base,4096n,4),4096)));
+    const before=all(),lookups=[];
+    const resume=image.connect({...e,address(va,width,permission){assert.equal(width,8n);lookups.push([va,permission]);return e.address(va,width,permission);}});
+    assert.equal(startWitness(e,1,0,1),-2);await assert.rejects(resume(),WebAssembly.RuntimeError);
+    const accesses=pop?[[stack,4],[address,2]]:[[address,4],[stack,2]];
+    assert.deepEqual(lookups,mask&(pop?2:1)?accesses.slice(0,1):accesses);
+    assert.equal(e.sp.value,oldsp);assert.equal(e.operand.value,address);assert.equal(e.after.value,0n);
+    assert.equal(e.fl.value&0xcd5n,0x495n);assert.deepEqual(all(),before);
+  }
+});
+
+test("the cold successful pair uses exactly one whole-word lookup per operand and preserves an unrelated jump register",async()=>{
+  const direct=assemble(guest(`lea data+48(%rip),%rsp; lea data+22(%rip),%r13; jmp *pair(%rip)
+    pairbody: lea target(%rip),%rax; pushq (%r13); popq 27(%rsp); jmp *%rax
+    target: ${exit}`,'.data\ndata:.byte '+input.join(",")+'\npair:.quad pairbody'),layout);
+  assert.equal(native(direct).status,37);const image=translate(direct.elf);
+  const e=(await WebAssembly.instantiate(image.bytes,{io:{write(){assert.fail();}}})).instance.exports;
+  const checks=[],resume=image.connect({...e,address(va,width,p){checks.push([va,width,p]);return e.address(va,width,p);}});
+  assert.equal(startWitness(e,1,0,1),-2);let ret=-2,steps=0;while(ret===-2&&steps++<3)ret=await resume();assert.equal(ret,37);
+  assert.deepEqual(checks,[[region+22n,8n,4],[region+40n,8n,2],[region+40n,8n,4],[region+75n,8n,2]]);
+  assert.deepEqual(Buffer.from(new Uint8Array(e.memory.buffer,e.address(region+75n,8n,4),8)),input.subarray(22,30));
+});
+
+test("word-size and LOCK encodings stay outside this memory-stack profile; skipped instructions do not fault",async()=>{
+  for(const bytes of ["0x66,0xff,0x36","0x66,0x8f,0x06","0xf0,0xff,0x36","0xf0,0x8f,0x06"]){
+    for(const skip of [false,true]){
+      const f=assemble(guest(`lea dat(%rip),%rsi; ${skip?"jmp after;":""} .byte ${bytes}; after: ${exit}`,'.data\ndat:.quad 0'));
+      const n=native(f),im=translate(f.elf);
+      if(skip){assert.equal(n.status,37);assert.equal(await run(im,()=>assert.fail()),37);}
+      else{if(bytes.startsWith("0xf0"))assert.equal(n.signal,"SIGILL");else assert.equal(n.status,37);
+        await assert.rejects(run(im,()=>assert.fail()),WebAssembly.RuntimeError);}
+    }
+  }
+});

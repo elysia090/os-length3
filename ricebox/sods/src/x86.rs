@@ -1,374 +1,1107 @@
-//! An x86-64 instruction as sods reads it: decoded from the program's own bytes (the decoder is iced's, taken in
-//! here and nowhere else), what its code alone says of it (where it goes on, the flags it reads and writes), and the
-//! registers it names, as the lowering numbers them.
-
-use crate::elf::Elf;
-pub use iced_x86::{ConditionCode, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register, RflagsBits};
-pub(crate) use iced_x86::{Decoder, DecoderOptions};
-use iced_x86::FlowControl;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-
-/// The instruction at `address`, if its bytes are one.
-pub(crate) fn decode(elf: &Elf, address: u64) -> Option<Instruction> {
-    let bytes = elf.code_at(address)?;
-    let i = Decoder::with_ip(64, &bytes[..bytes.len().min(15)], address, DecoderOptions::NONE).decode();
-    (!i.is_invalid()).then_some(i)
+//! Scalar instruction vocabulary and instruction-body decoding shared across x86 modes. No guest-address or process data is
+//! embedded in a decoded rule; relative branches are resolved at execution.
+use crate::fetch::{DecodeError, InstructionBytes};
+#[cfg(not(all(target_arch = "wasm32", feature = "protected-machine")))]
+use crate::rule::Fetch;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Width {
+    Byte,
+    Word,
+    Dword,
+    Qword,
+}
+impl Width {
+    pub fn bits(self) -> u32 {
+        match self {
+            Self::Byte => 8,
+            Self::Word => 16,
+            Self::Dword => 32,
+            Self::Qword => 64,
+        }
+    }
+    pub fn mask(self) -> u64 {
+        u64::MAX >> (64 - self.bits())
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Register {
+    pub index: u8,
+    pub high: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Address {
+    pub base: Option<u8>,
+    pub index: Option<u8>,
+    pub scale: u8,
+    pub displacement: i32,
+    pub rip: bool,
+    pub fs: bool,
+    pub narrow: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Operand {
+    Register(Register),
+    Memory(Address),
+    Immediate(u64),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Alu {
+    Add,
+    Or,
+    Adc,
+    Sbb,
+    And,
+    Sub,
+    Xor,
+    Compare,
+    Test,
+    Inc,
+    Dec,
+    Neg,
+    Not,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BitOp {
+    Test,
+    Set,
+    Reset,
+    Complement,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shift {
+    Left,
+    Right,
+    Arithmetic,
+    RotateLeft,
+    RotateRight,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StringOp {
+    Move,
+    Store,
+    Load,
+    Compare,
+    Scan,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VectorOp {
+    Xor,
+    And,
+    AndNot,
+    Or,
+    UnpackLow(u8),
+    UnpackHigh(u8),
+    Equal(u8),
+    Greater(u8),
+    Sub(u8),
+    Add(u8),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Instruction {
+    Nop,
+    SignedIntToDouble(Width, u8, Operand),
+    StoreMxcsr(Address),
+    CompareDoubles(bool, u8, Operand),
+    MaxDouble(u8, Operand),
+    TruncateDouble(Width, Register, Operand),
+    NormalScalarMath(u8, u8, Operand),
+    BitScan(bool, Width, Register, Operand),
+    BitTest(BitOp, Width, Operand, Operand),
+    VectorLoad(u8, Operand, bool),
+    VectorShuffle(u8, u8, u8, u8),
+    VectorSelect(bool, u8, u8, u8),
+    VectorShift(Shift, u8, u8, u8),
+    VectorStore(Operand, u8, bool),
+    VectorScalar(bool, Width, u8, Operand),
+    VectorLow(bool, u8, Operand),
+    VectorHalf(bool, bool, u8, Operand),
+    VectorBinary(VectorOp, u8, Operand),
+    VectorMask(Register, u8),
+    Mov(Width, Operand, Operand),
+    Exchange(Width, Operand, Operand),
+    CompareExchange(Width, Operand, Register),
+    ExchangeAdd(Width, Operand, Register),
+    Extend(Width, Width, bool, Register, Operand),
+    ExtendHigh(Width),
+    Conditional(u8, Width, Register, Operand),
+    Set(u8, Operand),
+    Multiply(Width, Register, Operand, Operand),
+    WideMultiply(bool, Width, Operand),
+    Divide(bool, Width, Operand),
+    Shift(Shift, Width, Operand, Operand),
+    DoubleShift(bool, Width, Operand, Register, Operand),
+    Lea(Width, Register, Address),
+    Alu(Alu, Width, Operand, Operand),
+    Jump(i64),
+    Branch(u8, i64),
+    Call(i64),
+    Indirect(bool, Operand),
+    Return(u16),
+    Push(Width, Operand),
+    Pop(Width, Operand),
+    Syscall,
+    Carry(bool),
+    Direction(bool),
+    String {
+        op: StringOp,
+        width: Width,
+        repeat: u8,
+        narrow: bool,
+        fs: bool,
+    },
+    Leave(Width),
+    PushFlags(Width),
+}
+fn register(bits: u8, rex: u8, byte: bool) -> Register {
+    Register {
+        index: if byte && rex == 0 && bits >= 4 {
+            bits - 4
+        } else {
+            bits
+        },
+        high: byte && rex == 0 && bits >= 4,
+    }
+}
+#[cfg(not(all(target_arch = "wasm32", feature = "protected-machine")))]
+impl InstructionBytes for Fetch<'_> {
+    fn consumed(&self) -> u8 {
+        Fetch::consumed(self)
+    }
+    fn byte(&mut self) -> Result<u8, DecodeError> {
+        Fetch::byte(self)
+    }
 }
 
-/// Every instruction of `code` (at `start`, each after the one before).
-#[cfg(test)]
-pub(crate) fn decode_all(code: &[u8], start: u64) -> Vec<Instruction> {
-    let mut d = Decoder::with_ip(64, code, start, DecoderOptions::NONE);
-    std::iter::from_fn(|| d.can_decode().then(|| d.decode())).collect()
+#[inline(never)]
+fn operand(
+    f: &mut impl InstructionBytes,
+    modrm: u8,
+    rex: u8,
+    byte: bool,
+    fs: bool,
+    narrow: bool,
+) -> Result<Operand, DecodeError> {
+    let mode = modrm >> 6;
+    let rm = modrm & 7;
+    if mode == 3 {
+        return Ok(Operand::Register(register(
+            rm + ((rex & 1) << 3),
+            rex,
+            byte,
+        )));
+    }
+    let mut a = Address {
+        base: Some(rm + ((rex & 1) << 3)),
+        index: None,
+        scale: 0,
+        displacement: 0,
+        rip: false,
+        fs,
+        narrow,
+    };
+    if rm == 4 {
+        let sib = f.byte()?;
+        a.scale = sib >> 6;
+        let index = (sib >> 3) & 7;
+        if index != 4 || rex & 2 != 0 {
+            a.index = Some(index + ((rex & 2) << 2));
+        }
+        a.base = Some((sib & 7) + ((rex & 1) << 3));
+        if mode == 0 && sib & 7 == 5 {
+            a.base = None;
+            a.displacement = f.immediate(4)? as u32 as i32;
+        }
+    } else if mode == 0 && rm == 5 {
+        a.base = None;
+        a.rip = true;
+        a.displacement = f.immediate(4)? as u32 as i32;
+    }
+    if mode == 1 {
+        a.displacement = f.byte()? as i8 as i32;
+    } else if mode == 2 {
+        a.displacement = f.immediate(4)? as u32 as i32;
+    }
+    Ok(Operand::Memory(a))
+}
+pub const RULE_SEQ: u8 = 1 << 0;
+pub const RULE_CTRL: u8 = 1 << 1;
+pub const RULE_REP_MOVS: u8 = 1 << 2;
+pub const RULE_STRING: u8 = 1 << 3;
+pub const RULE_SYSCALL: u8 = 1 << 4;
+// The static profile excludes operand shapes, not entire opcode classes.
+pub(crate) const RULE_STATIC_FORBIDDEN: u8 = 1 << 5;
+impl Instruction {
+    pub(crate) fn rule_flags(self) -> u8 {
+        match self {
+            Self::Jump(_) | Self::Branch(_, _) | Self::Call(_) | Self::Indirect(_, _) | Self::Return(_) => RULE_CTRL,
+            Self::Syscall => RULE_SYSCALL,
+            Self::String { op: StringOp::Move, repeat: 0xf3, .. } => RULE_REP_MOVS | RULE_STRING,
+            Self::String { .. } => RULE_STRING,
+            Self::Push(Width::Word, _) | Self::Pop(Width::Word, _)
+            | Self::Push(_, Operand::Memory(Address { narrow: true, .. }))
+            | Self::Pop(_, Operand::Memory(Address { narrow: true, .. })) => RULE_SEQ | RULE_STATIC_FORBIDDEN,
+            _ => RULE_SEQ,
+        }
+    }
 }
 
-/// One decoder over a segment's code, moved to each block decoded (not made again for each): `count` instructions
-/// from `start`, into `into`.
-pub(crate) struct Code<'e> { base: u64, decoder: Decoder<'e> }
-
-impl<'e> Code<'e> {
-    pub(crate) fn new(elf: &'e Elf, base: u64) -> Code<'e> {
-        Code { base, decoder: Decoder::with_ip(64, elf.code_at(base).unwrap_or_default(), base, DecoderOptions::NONE) }
+/// Keep the full REX byte: 40 (present with zero bits) is distinct from no REX
+/// for byte registers. The independent legacy groups occupy the high byte.
+#[derive(Default, Clone, Copy)]
+struct Prefixes(u16);
+impl Prefixes {
+    const WORD: u16 = 1 << 8;
+    const FS: u16 = 1 << 9;
+    const NARROW: u16 = 1 << 10;
+    const LOCK: u16 = 1 << 11;
+    const REPEAT: u16 = 3 << 12;
+    const F3: u16 = 2 << 12;
+    #[inline]
+    fn unpack(self) -> (u8, bool, bool, bool, u8, bool) {
+        let x = self.0;
+        let repeat = match x & Self::REPEAT {
+            0x1000 => 0xf2,
+            Self::F3 => 0xf3,
+            _ => 0,
+        };
+        (x as u8, x & Self::WORD != 0, x & Self::FS != 0, x & Self::NARROW != 0, repeat, x & Self::LOCK != 0)
     }
-    pub(crate) fn decode(&mut self, elf: &'e Elf, start: u64, len: u32, count: u32, into: &mut Vec<Instruction>) {
-        let mut offset = start.wrapping_sub(self.base);
-        if offset >= self.decoder.max_position() as u64 {
-            *self = Self::new(elf, start);
-            offset = 0;
-        }
-        let offset = offset as usize;
-        let end = self.decoder.max_position();
-        self.decoder.set_position(offset).expect("the start is in the decoder's bytes");
-        self.decoder.set_ip(start);
-        into.clear();
-        if len as usize <= end - offset {
-            // A discovered block wholly in these bytes needs no boundary test per instruction.
-            into.extend((0..count).map(|_| self.decoder.decode()));
-            return;
-        }
-        self.decode_across_segments(elf, start, count, into);
+}
+#[cfg(not(all(target_arch = "wasm32", feature = "protected-machine")))]
+#[inline(never)]
+pub(super) fn decode_fast(f: &mut Fetch<'_>) -> Result<(Instruction, u8), DecodeError> {
+    let mut opcode = f.byte()?;
+    let mut rex = 0;
+    if opcode & 0xf0 == 0x40 {
+        rex = opcode;
+        opcode = f.byte()?;
     }
-
-    #[cold]
-    fn decode_across_segments(&mut self, elf: &Elf, start: u64, count: u32, into: &mut Vec<Instruction>) {
-        into.reserve(count as usize);
-        let mut at = start;
-        for _ in 0..count {
-            let i = if self.decoder.ip() == at && self.decoder.can_decode() {
-                self.decoder.decode()
+    let width = if rex & 8 == 0 { Width::Dword } else { Width::Qword };
+    match opcode {
+        0xb8..=0xbf if rex & 8 == 0 => {
+            let dst = Register { index: (opcode & 7) + ((rex & 1) << 3), high: false };
+            Ok((Instruction::Mov(Width::Dword, Operand::Register(dst), Operand::Immediate(u64::from(f.u32_le()?))), RULE_SEQ))
+        }
+        0x8d => {
+            let modrm = f.byte()?;
+            let addr = if modrm & 0xc7 == 5 {
+                Address { base: None, index: None, scale: 0, displacement: f.u32_le()? as i32, rip: true, fs: false, narrow: false }
             } else {
-                decode(elf, at).unwrap_or_default()
+                lea_address(f, modrm, rex, false, false)?
             };
-            at = i.next_ip();
-            into.push(i);
+            let dst = Register { index: ((modrm >> 3) & 7) + ((rex & 4) << 1), high: false };
+            Ok((Instruction::Lea(width, dst, addr), RULE_SEQ))
         }
+        0x0f => {
+            let second = f.byte()?;
+            if second == 5 {
+                Ok((Instruction::Syscall, RULE_SYSCALL))
+            } else {
+                decode_extended_cold(f, second, rex, width)
+            }
+        }
+        // Includes a second REX and a legacy prefix after REX. Never fetch
+        // another byte until the original prefix/opcode actually requires it.
+        _ => decode_prefixed_cold(f, opcode, Prefixes(u16::from(rex))),
     }
 }
-
-#[cfg(test)]
-#[test]
-fn block_decoder_crosses_into_the_next_executable_segment() {
-    let start = 0x1000;
-    let tail = [0x31, 0xc0, 0xc3]; // xor eax, eax; ret
-    let mut elf = Elf::of_code(start, vec![0x90]);
-    elf.segments.extend(Elf::of_code(start + 1, tail.to_vec()).segments);
-    let mut decoder = Code::new(&elf, start);
-    let mut code = Vec::new();
-    decoder.decode(&elf, start, 4, 3, &mut code);
-    assert_eq!(code, decode_all(&[0x90, 0x31, 0xc0, 0xc3], start));
-    decoder.decode(&elf, start + 1, 3, 2, &mut code);
-    assert_eq!(code, decode_all(&tail, start + 1));
-    decoder.decode(&elf, start, 1, 1, &mut code);
-    assert_eq!(code, decode_all(&[0x90], start));
-}
-
-/// CF, ZF, SF, OF, PF and AF: the flags translated code keeps (as RflagsBits).
-pub const ALL_FLAGS: u32 = RflagsBits::OF | RflagsBits::SF | RflagsBits::ZF | RflagsBits::CF | RflagsBits::PF | RflagsBits::AF;
-// A system call keeps the flags here (r11 is not given them), so it neither reads nor writes them.
-pub fn flags_read(i: &Instruction) -> u32 { kind(i).reads as u32 }
-pub fn flags_written(i: &Instruction) -> u32 { kind(i).writes as u32 }
-
-/// An instruction's flow as translation sees it.
-pub(crate) mod go {
-    pub const NEXT: u8 = 0;
-    pub const CALL: u8 = 1;
-    pub const INDIRECT_CALL: u8 = 2;
-    pub const BRANCH: u8 = 3;
-    pub const JUMP: u8 = 4;
-    pub const INDIRECT_JUMP: u8 = 5;
-    pub const RETURN: u8 = 6;
-    /// Undecodable, trapping, or a flow translation does not follow (int3, ud2, hlt, xbegin).
-    pub const STOP: u8 = 7;
-}
-// A Kind's bits: it goes out to the kernel (a system call, an int); it is a system call; its flags depend on its
-// operands (a shift by an immediate, a register xor'd with itself), so they are asked of the instruction.
-pub(crate) const TRAPS: u8 = 2;
-pub(crate) const SYSCALL: u8 = 4;
-const OPERANDS: u8 = 8;
-
-/// What an instruction's code alone says of it: its flow, the flags (as ALL_FLAGS) it reads and writes, and Kind's
-/// bits. Worked out once for a code, so an instruction is one look-up, not one walk of iced's tables per question.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct Kind { pub flow: u8, pub reads: u8, pub writes: u8, pub bits: u8 }
-
-impl Kind {
-    #[inline(always)]
-    fn from_word(w: u32) -> Self {
-        Self { flow: (w & 7) as u8, reads: (w >> 8) as u8, writes: (w >> 16) as u8, bits: (w >> 24 & 0x7f) as u8 }
-    }
-}
-
-/// Every way an instruction reads and writes the flags kept (read, written): what iced says of each of its codes,
-/// and of each as its operands change it (the test asks them all). An instruction's way is its place here.
-const WAYS: [(u8, u8); 26] = [
-    (0x00, 0x00), (0x00, 0x04), (0x00, 0x10), (0x00, 0x11), (0x00, 0x2f), (0x00, 0x3b), (0x00, 0x3e),
-    (0x00, 0x3f), (0x01, 0x00), (0x01, 0x01), (0x02, 0x00), (0x03, 0x00), (0x04, 0x00), (0x07, 0x00),
-    (0x08, 0x3f), (0x10, 0x00), (0x10, 0x10), (0x10, 0x11), (0x10, 0x3f), (0x11, 0x11), (0x14, 0x00),
-    (0x18, 0x3f), (0x20, 0x00), (0x3e, 0x00), (0x3f, 0x00), (0x3f, 0x3f),
-];
-fn way(reads: u8, writes: u8) -> u8 { WAYS.iter().position(|&w| w == (reads, writes)).expect("every way with the flags is listed") as u8 }
-
-/// An instruction's class: its way with the flags, and whether it goes out to the kernel; six bits (find.rs keeps
-/// one for each instruction it has decoded).
-pub(crate) const CLASS_TRAPS: u8 = 32;
-const CLASSES: [[u8; 3]; 64] = {
-    let mut classes = [[0; 3]; 64];
-    let mut i = 0;
-    while i < classes.len() {
-        let (read, write) = WAYS[(i & 31) % WAYS.len()];
-        classes[i] = [read, write, if i as u8 & CLASS_TRAPS == 0 { 0 } else { TRAPS }];
-        i += 1;
-    }
-    classes
-};
-
-/// What class `c` says: the flags read, those written, and TRAPS or nothing.
-#[inline(always)]
-pub(crate) fn of_class(c: u8) -> [u8; 3] { CLASSES[(c & 63) as usize] }
-
-/// Every code's Kind, each worked out the first time an instruction of that code is met: a program has a few hundred
-/// of iced's thousands, and working one out asks iced seven times. A code's word is its flow, its way with the
-/// flags, its reads, its writes and its bits; nothing while it is not worked out.
-pub(crate) struct Kinds { of: Vec<AtomicU32> }
-const KNOWN: u32 = 1 << 31;
-
-impl Kinds {
-    /// A system call returns in place; int3 traps.
-    pub(crate) fn runs_on(&self, i: &Instruction) -> bool { self.word(i) & 7 == go::NEXT as u32 }
-
-    #[inline(always)]
-    fn word(&self, i: &Instruction) -> u32 {
-        let w = self.of[i.code() as usize].load(Relaxed);
-        if w != 0 { w } else { self.learn(i.code()) }
-    }
-    #[cold]
-    #[inline(never)]
-    fn learn(&self, code: iced_x86::Code) -> u32 {
-        let k = kind_of(code);
-        let w = KNOWN | k.flow as u32 | (way(k.reads, k.writes) as u32) << 3 | (k.reads as u32) << 8 | (k.writes as u32) << 16 | (k.bits as u32) << 24;
-        self.of[code as usize].store(w, Relaxed);
-        w
-    }
-    /// `i`'s Kind, and its class.
-    #[inline(always)]
-    pub(crate) fn kind_class(&self, i: &Instruction) -> (Kind, u8) {
-        let w = self.word(i);
-        let k = Kind::from_word(w);
-        let traps = if k.bits & TRAPS != 0 { CLASS_TRAPS } else { 0 };
-        if k.bits & OPERANDS == 0 { (k, (w >> 3 & 31) as u8 | traps) } else { let k = by_operands(i, k); (k, way(k.reads, k.writes) | traps) }
-    }
-    /// `i`'s Kind.
-    #[inline(always)]
-    pub(crate) fn kind(&self, i: &Instruction) -> Kind {
-        let k = Kind::from_word(self.word(i));
-        if k.bits & OPERANDS == 0 { k } else { by_operands(i, k) }
-    }
-}
-
-/// `i`'s Kind.
-#[inline(always)]
-pub(crate) fn kind(i: &Instruction) -> Kind { kinds().kind(i) }
+#[cfg(not(all(target_arch = "wasm32", feature = "protected-machine")))]
 #[cold]
 #[inline(never)]
-fn by_operands(i: &Instruction, k: Kind) -> Kind { Kind { reads: read_by(i), writes: written_by(i), ..k } }
-fn read_by(i: &Instruction) -> u8 { if i.mnemonic() == Mnemonic::Syscall { 0 } else { (i.rflags_read() & ALL_FLAGS) as u8 } }
-fn written_by(i: &Instruction) -> u8 { if i.mnemonic() == Mnemonic::Syscall { 0 } else { (i.rflags_modified() & ALL_FLAGS) as u8 } }
-
-#[inline(always)]
-pub(crate) fn kinds() -> &'static Kinds {
-    static KINDS: std::sync::OnceLock<Kinds> = std::sync::OnceLock::new();
-    KINDS.get_or_init(|| Kinds { of: iced_x86::Code::values().map(|_| AtomicU32::new(0)).collect() })
+fn decode_extended_cold(f: &mut Fetch<'_>, second: u8, rex: u8, width: Width) -> Result<(Instruction, u8), DecodeError> {
+    let instruction = decode_extended(f, second, Prefixes(u16::from(rex)), width)?;
+    Ok((instruction, instruction.rule_flags()))
+}
+#[cfg(not(all(target_arch = "wasm32", feature = "protected-machine")))]
+#[cold]
+#[inline(never)]
+fn decode_prefixed_cold(f: &mut Fetch<'_>, mut opcode: u8, mut p: Prefixes) -> Result<(Instruction, u8), DecodeError> {
+    loop {
+        // Every accepted legacy prefix cancels an earlier REX. GS (65)
+        // remains unsupported in this profile, at precisely the original byte.
+        let high = p.0 & !0xff;
+        p.0 = match opcode {
+            0x66 => high | Prefixes::WORD,
+            0x67 => high | Prefixes::NARROW,
+            0x64 => high | Prefixes::FS,
+            0xf0 => high | Prefixes::LOCK,
+            0xf2 => (high & !Prefixes::REPEAT) | 0x1000,
+            0xf3 => (high & !Prefixes::REPEAT) | Prefixes::F3,
+            0x40..=0x4f => high | u16::from(opcode),
+            0x2e | 0x3e | 0x26 | 0x36 => high,
+            _ => {
+                let instruction = decode_body(f, opcode, p)?;
+                return Ok((instruction, instruction.rule_flags()));
+            }
+        };
+        opcode = f.byte()?;
+    }
+}
+/// Used only after the protected-mode caller has selected an encoding whose
+/// unprefixed meaning is shared. In particular, 40..4f must not be read as REX.
+#[cfg(all(target_arch = "wasm32", feature = "protected-machine"))]
+pub(crate) fn decode_plain(
+    f: &mut impl InstructionBytes,
+    opcode: u8,
+) -> Result<Instruction, DecodeError> {
+    decode_body(f, opcode, Prefixes::default())
+}
+// The short primary decoder uses one real immediate reader, rather than
+// compiling a width-specific expansion at every hot opcode site. Fetch still
+// observes each byte in program order and reports the original fault.
+#[inline(never)]
+fn primary_immediate(f: &mut impl InstructionBytes, count: usize) -> Result<u64, DecodeError> {
+    f.immediate(count)
 }
 
-/// A shift, a rotate or a double shift counted by cl: by 0 it leaves every flag as it was, so the flags it writes
-/// are flags it reads (what made them before is still wanted).
-fn counted_by_cl(code: iced_x86::Code) -> bool { format!("{code:?}").ends_with("_CL") }
-
-/// What iced says of the flags an instruction of `code` reads and writes: as it is, then with each immediate and
-/// each pair of registers that may change it. (One counted by cl reads what it writes: counted_by_cl.)
-fn said(code: iced_x86::Code) -> [(u8, u8); 7] {
-    let mut i = Instruction::default();
-    i.set_code(code);
-    let by_cl = counted_by_cl(code);
-    let flags = |i: &Instruction| { let (r, w) = (read_by(i), written_by(i)); (if by_cl { r | w } else { r }, w) };
-    let with = |imm: u8| { let mut j = i; j.set_immediate8(imm); flags(&j) };
-    let mut j = i;
-    j.set_op0_kind(OpKind::Register);
-    j.set_op1_kind(OpKind::Register);
-    j.set_op0_register(Register::RAX);
-    j.set_op1_register(Register::RAX);
-    let same = flags(&j);
-    j.set_op1_register(Register::RCX);
-    [flags(&i), with(1), with(2), with(9), with(17), same, flags(&j)]
-}
-
-/// The Kind of every instruction of `code`: what iced says of one, and whether what it says of the flags changes
-/// with an immediate or with its two registers being one.
-fn kind_of(code: iced_x86::Code) -> Kind {
-    let mut i = Instruction::default();
-    i.set_code(code);
-    let m = i.mnemonic();
-    let flow = match i.flow_control() {
-        _ if m == Mnemonic::Syscall => go::NEXT,
-        FlowControl::Next | FlowControl::Interrupt if m != Mnemonic::Int3 => go::NEXT,
-        FlowControl::Call => go::CALL,
-        FlowControl::IndirectCall => go::INDIRECT_CALL,
-        FlowControl::ConditionalBranch => go::BRANCH,
-        FlowControl::UnconditionalBranch => go::JUMP,
-        FlowControl::IndirectBranch => go::INDIRECT_JUMP,
-        FlowControl::Return => go::RETURN,
-        _ => go::STOP,
+#[inline(never)]
+fn decode_body(
+    f: &mut impl InstructionBytes,
+    opcode: u8,
+    p: Prefixes,
+) -> Result<Instruction, DecodeError> {
+    let (rex, word, fs, narrow, _, lock) = p.unpack();
+    let width = if rex & 8 != 0 {
+        Width::Qword
+    } else if word {
+        Width::Word
+    } else {
+        Width::Dword
     };
-    let said = said(code);
-    let (base, operands) = (said[0], said.iter().any(|&f| f != said[0]));
-    let traps = matches!(m, Mnemonic::Syscall | Mnemonic::Sysenter | Mnemonic::Int | Mnemonic::Int1 | Mnemonic::Int3 | Mnemonic::Into);
-    let bits = if traps { TRAPS } else { 0 } | if m == Mnemonic::Syscall { SYSCALL } else { 0 } | if operands { OPERANDS } else { 0 };
-    Kind { flow, reads: base.0, writes: base.1, bits }
-}
-
-// ---- The registers ----
-
-/// The general registers the lowering names itself, by number.
-pub(crate) const RAX: u32 = 0;
-pub(crate) const RCX: u32 = 1;
-pub(crate) const RDX: u32 = 2;
-pub(crate) const RSP: u32 = 4;
-pub(crate) const RBP: u32 = 5;
-pub(crate) const RSI: u32 = 6;
-pub(crate) const RDI: u32 = 7;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Part { Full, Low32, Low16, Low8, High8 }
-
-impl Part {
-    pub(crate) fn bytes(self) -> u8 {
-        match self { Self::Full => 8, Self::Low32 => 4, Self::Low16 => 2, Self::Low8 | Self::High8 => 1 }
-    }
-}
-
-// The decoder's register number directly indexes the number and lane used
-// by scalar operands. The four legacy high bytes occupy their own entries.
-const GPRS: [Option<(u8, Part)>; 256] = {
-    use Register::*;
-    assert!(R15 as usize - RAX as usize == 15);
-    assert!(R15D as usize - EAX as usize == 15);
-    assert!(R15W as usize - AX as usize == 15);
-    assert!(R15L as usize - SPL as usize == 11);
-    let mut registers = [Option::None; 256];
-    let mut n = 0;
-    while n < 16 {
-        registers[RAX as usize + n] = Some((n as u8, Part::Full));
-        registers[EAX as usize + n] = Some((n as u8, Part::Low32));
-        registers[AX as usize + n] = Some((n as u8, Part::Low16));
-        if n < 4 {
-            registers[AL as usize + n] = Some((n as u8, Part::Low8));
-            registers[AH as usize + n] = Some((n as u8, Part::High8));
-        } else {
-            registers[SPL as usize + n - 4] = Some((n as u8, Part::Low8));
+    let reg = |r, byte| Operand::Register(register(r, rex, byte));
+    let instruction = match opcode {
+        0xb0..=0xbf => {
+            let byte = opcode < 0xb8;
+            let w = if byte { Width::Byte } else { width };
+            let v = primary_immediate(f, (w.bits() / 8) as usize)?;
+            Instruction::Mov(
+                w,
+                reg((opcode & 7) + ((rex & 1) << 3), byte),
+                Operand::Immediate(v),
+            )
         }
-        n += 1;
-    }
-    registers
-};
-
-/// The general register `r` is (or is part of), by its number, and which part.
-#[inline]
-pub(crate) fn gpr(r: Register) -> Option<(u32, Part)> {
-    GPRS[r as usize].map(|(n, part)| (u32::from(n), part))
-}
-
-#[test]
-fn scalar_register_table_agrees_with_the_decoder() {
-    for r in Register::values() {
-        let full = r.full_register() as u32;
-        let want = full.checked_sub(Register::RAX as u32).filter(|&n| n < 16).map(|n| {
-            let part = match r.size() {
-                8 => Part::Full,
-                4 => Part::Low32,
-                2 => Part::Low16,
-                _ if matches!(r, Register::AH | Register::CH | Register::DH | Register::BH) => Part::High8,
-                _ => Part::Low8,
+        0xe9 => Instruction::Jump(primary_immediate(f, 4)? as u32 as i32 as i64),
+        0xeb => Instruction::Jump(f.byte()? as i8 as i64),
+        0x70..=0x7f => Instruction::Branch(opcode & 15, f.byte()? as i8 as i64),
+        0x0f => {
+            let second = f.byte()?;
+            if second == 0x05 {
+                Instruction::Syscall
+            } else {
+                decode_extended(
+                    f,
+                    second,
+                    p,
+                    width,
+                )?
+            }
+        },
+        0x8d => {
+            let modrm = f.byte()?;
+            let address = if modrm & 0xc7 == 5 {
+                // The generic decoder yields precisely this record for
+                // ModRM mod=00/rm=101, regardless of destination register.
+                Address {
+                    base: None,
+                    index: None,
+                    scale: 0,
+                    displacement: primary_immediate(f, 4)? as u32 as i32,
+                    rip: true,
+                    fs,
+                    narrow,
+                }
+            } else {
+                lea_address(f, modrm, rex, fs, narrow)?
             };
-            (n, part)
-        });
-        assert_eq!(gpr(r), want, "{r:?}");
-    }
-}
-
-/// The vector register `r` is, by its number.
-pub(crate) fn xmm(r: Register) -> Option<u32> {
-    let n = r as u32;
-    (Register::XMM0 as u32..=Register::XMM15 as u32).contains(&n).then(|| n - Register::XMM0 as u32)
-}
-
-/// The x87 register `r` is, from the top of its stack.
-pub(crate) fn st(r: Register) -> Option<u32> {
-    let n = r as u32;
-    (Register::ST0 as u32..=Register::ST7 as u32).contains(&n).then(|| n - Register::ST0 as u32)
-}
-
-/// The bit of a register a summary keeps (a vector register by its own number: iced's full register of an xmm is its
-/// zmm).
-pub(crate) fn bit(r: Register) -> Option<u32> {
-    let n = r as u32;
-    for first in [Register::XMM0, Register::YMM0, Register::ZMM0] {
-        let first = first as u32;
-        if (first..first + 16).contains(&n) { return Some(16 + n - first); }
-    }
-    let full = r.full_register() as u32;
-    (Register::RAX as u32..=Register::R15 as u32).contains(&full).then(|| full - Register::RAX as u32)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn count_zero_branches_select_address_width_without_flags() {
-        for (bytes, mnemonic, register) in [
-            (&[0xe3, 0x00][..], Mnemonic::Jrcxz, Register::RCX),
-            (&[0x67, 0xe3, 0x00][..], Mnemonic::Jecxz, Register::ECX),
-            (&[0x66, 0xe3, 0x00][..], Mnemonic::Jrcxz, Register::RCX),
-        ] {
-            let instruction = Decoder::with_ip(64, bytes, 0x1000, DecoderOptions::NONE).decode();
-            assert_eq!(instruction.mnemonic(), mnemonic);
-            assert_eq!(instruction.condition_code(), ConditionCode::None);
-            let k = kind(&instruction);
-            assert_eq!((k.flow, k.reads, k.writes), (go::BRANCH, 0, 0));
-            let mut factory = InstructionInfoFactory::new();
-            assert!(factory.info(&instruction).used_registers().iter()
-                .any(|used| used.register() == register && used.access() == OpAccess::Read));
+            let dst = register(((modrm >> 3) & 7) + ((rex & 4) << 1), rex, false);
+            Instruction::Lea(width, dst, address)
         }
+        _ => decode_primary_other(
+            f,
+            opcode,
+            p,
+            width,
+        )?,
+    };
+    if lock {
+        check_lock(&instruction)?;
     }
+    Ok(instruction)
+}
 
-    /// Every way iced says an instruction reads and writes the flags kept has its place in WAYS, and nothing else has.
-    #[test]
-    fn every_way_with_the_flags_is_listed() {
-        assert!(WAYS.len() <= CLASS_TRAPS as usize, "flag classes must fit below the trap bit");
-        let mut met = [false; WAYS.len()];
-        for code in iced_x86::Code::values() { for (r, w) in said(code) { let class = way(r, w); met[class as usize] = true;
-            assert_eq!(of_class(class), [r, w, 0]);
-            assert_eq!(of_class(class | CLASS_TRAPS), [r, w, TRAPS]); } }
-        assert!(met.iter().all(|&m| m), "a way no instruction has: {met:?}");
+#[cold]
+#[inline(never)]
+fn lea_address(
+    f: &mut impl InstructionBytes,
+    modrm: u8,
+    rex: u8,
+    fs: bool,
+    narrow: bool,
+) -> Result<Address, DecodeError> {
+    match operand(f, modrm, rex, false, fs, narrow)? {
+        Operand::Memory(address) => Ok(address),
+        _ => Err(DecodeError::Unsupported),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn check_lock(instruction: &Instruction) -> Result<(), DecodeError> {
+    let legal = match *instruction {
+        Instruction::Alu(op, _, Operand::Memory(_), _) => !matches!(op, Alu::Compare | Alu::Test),
+        Instruction::BitTest(op, _, Operand::Memory(_), _) => op != BitOp::Test,
+        Instruction::Exchange(_, Operand::Memory(_), _)
+        | Instruction::CompareExchange(_, Operand::Memory(_), _)
+        | Instruction::ExchangeAdd(_, Operand::Memory(_), _) => true,
+        _ => false,
+    };
+    if legal { Ok(()) } else { Err(DecodeError::Unsupported) }
+}
+
+// Keep the rest of the primary opcode space lazy without recognizing a
+// particular executable or changing the exact prefix/LOCK contract.
+#[inline(never)]
+fn decode_primary_other(
+    f: &mut impl InstructionBytes,
+    opcode: u8,
+    p: Prefixes,
+    width: Width,
+) -> Result<Instruction, DecodeError> {
+    let (rex, word, fs, narrow, repeat, _) = p.unpack();
+    let reg = |r, byte| Operand::Register(register(r, rex, byte));
+    let stack_width = if word { Width::Word } else { Width::Qword };
+    Ok(match opcode {
+        0x90 if rex & 1 == 0 && repeat == 0xf3 => return Err(DecodeError::Unsupported),
+        0x90 if rex & 1 == 0 => Instruction::Nop,
+        0x90..=0x97 => Instruction::Exchange(
+            width,
+            reg(0, false),
+            reg((opcode & 7) + ((rex & 1) << 3), false),
+        ),
+        0xfc => Instruction::Direction(false),
+        0xfd => Instruction::Direction(true),
+        0xa4..=0xa7 | 0xaa..=0xaf => Instruction::String {
+            op: match opcode & !1 {
+                0xa4 => StringOp::Move,
+                0xa6 => StringOp::Compare,
+                0xaa => StringOp::Store,
+                0xac => StringOp::Load,
+                _ => StringOp::Scan,
+            },
+            width: if opcode & 1 == 0 { Width::Byte } else { width },
+            repeat,
+            narrow,
+            fs,
+        },
+        0xf8 => Instruction::Carry(false),
+        0xf9 => Instruction::Carry(true),
+        0x98 => Instruction::Extend(
+            width,
+            match width {
+                Width::Qword => Width::Dword,
+                Width::Dword => Width::Word,
+                _ => Width::Byte,
+            },
+            true,
+            register(0, rex, false),
+            reg(0, false),
+        ),
+        0x99 => Instruction::ExtendHigh(width),
+        0x63 => {
+            let m = f.byte()?;
+            let src = operand(f, m, rex, false, fs, narrow)?;
+            Instruction::Extend(
+                width,
+                Width::Dword,
+                true,
+                register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false),
+                src,
+            )
+        }
+        0x69 | 0x6b => {
+            let m = f.byte()?;
+            let src = operand(f, m, rex, false, fs, narrow)?;
+            let value = if opcode == 0x6b {
+                f.byte()? as i8 as i64 as u64
+            } else if width == Width::Word {
+                f.immediate(2)? as u16 as i16 as i64 as u64
+            } else {
+                f.immediate(4)? as u32 as i32 as i64 as u64
+            };
+            Instruction::Multiply(
+                width,
+                register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false),
+                src,
+                Operand::Immediate(value),
+            )
+        }
+        0xc0 | 0xc1 | 0xd0..=0xd3 => {
+            let byte = opcode & 1 == 0;
+            let w = if byte { Width::Byte } else { width };
+            let m = f.byte()?;
+            let group = (m >> 3) & 7;
+            let dst = operand(f, m, rex, byte, fs, narrow)?;
+            let count = if opcode < 0xd0 {
+                Operand::Immediate(f.byte()? as u64)
+            } else if opcode & 2 == 0 {
+                Operand::Immediate(1)
+            } else {
+                reg(1, false)
+            };
+            let op = match group {
+                0 => Shift::RotateLeft,
+                1 => Shift::RotateRight,
+                4 | 6 => Shift::Left,
+                5 => Shift::Right,
+                7 => Shift::Arithmetic,
+                _ => return Err(DecodeError::Unsupported),
+            };
+            Instruction::Shift(op, w, dst, count)
+        }
+        0xa8 | 0xa9 => {
+            let w = if opcode == 0xa8 { Width::Byte } else { width };
+            let v = f.immediate((w.bits() / 8).min(4) as usize)?;
+            Instruction::Alu(
+                Alu::Test,
+                w,
+                reg(0, opcode == 0xa8),
+                Operand::Immediate(if w == Width::Qword {
+                    v as u32 as i32 as i64 as u64
+                } else {
+                    v
+                }),
+            )
+        }
+        0xf6 | 0xf7 => {
+            let byte = opcode == 0xf6;
+            let w = if byte { Width::Byte } else { width };
+            let m = f.byte()?;
+            let group = (m >> 3) & 7;
+            let dst = operand(f, m, rex, byte, fs, narrow)?;
+            match group {
+                0 => {
+                    let v = f.immediate((w.bits() / 8).min(4) as usize)?;
+                    Instruction::Alu(
+                        Alu::Test,
+                        w,
+                        dst,
+                        Operand::Immediate(if w == Width::Qword {
+                            v as u32 as i32 as i64 as u64
+                        } else {
+                            v
+                        }),
+                    )
+                }
+                2 => Instruction::Alu(Alu::Not, w, dst, Operand::Immediate(0)),
+                3 => Instruction::Alu(Alu::Neg, w, dst, Operand::Immediate(0)),
+                4 | 5 => Instruction::WideMultiply(group == 5, w, dst),
+                6 | 7 => Instruction::Divide(group == 7, w, dst),
+                _ => return Err(DecodeError::Unsupported),
+            }
+        }
+        0x8f => {
+            let m = f.byte()?;
+            if (m >> 3) & 7 != 0 {
+                return Err(DecodeError::Unsupported);
+            }
+            Instruction::Pop(stack_width, operand(f, m, rex, false, fs, narrow)?)
+        }
+        0xc9 => Instruction::Leave(stack_width),
+        0x9c => Instruction::PushFlags(stack_width),
+        0x50..=0x57 => Instruction::Push(stack_width, reg((opcode & 7) + ((rex & 1) << 3), false)),
+        0x58..=0x5f => Instruction::Pop(stack_width, reg((opcode & 7) + ((rex & 1) << 3), false)),
+        0x68 | 0x6a => Instruction::Push(
+            stack_width,
+            Operand::Immediate(if opcode == 0x6a {
+                f.byte()? as i8 as i64 as u64
+            } else {
+                if word {
+                    f.immediate(2)?
+                } else {
+                    f.immediate(4)? as u32 as i32 as i64 as u64
+                }
+            }),
+        ),
+        0x86 | 0x87 => {
+            let m = f.byte()?;
+            let byte = opcode == 0x86;
+            let dst = operand(f, m, rex, byte, fs, narrow)?;
+            Instruction::Exchange(
+                if byte { Width::Byte } else { width },
+                dst,
+                reg(((m >> 3) & 7) + ((rex & 4) << 1), byte),
+            )
+        }
+        0x88..=0x8b => {
+            let byte = opcode & 1 == 0;
+            let m = f.byte()?;
+            let src = operand(f, m, rex, byte, fs, narrow)?;
+            let dst = register(((m >> 3) & 7) + ((rex & 4) << 1), rex, byte);
+            let w = if byte { Width::Byte } else { width };
+            if opcode & 2 != 0 {
+                Instruction::Mov(w, Operand::Register(dst), src)
+            } else {
+                Instruction::Mov(w, src, Operand::Register(dst))
+            }
+        }
+        0xc6 | 0xc7 => {
+            let m = f.byte()?;
+            if (m >> 3) & 7 != 0 {
+                return Err(DecodeError::Unsupported);
+            }
+            let w = if opcode == 0xc6 { Width::Byte } else { width };
+            let dst = operand(f, m, rex, opcode == 0xc6, fs, narrow)?;
+            let v = f.immediate((w.bits() / 8).min(4) as usize)?;
+            Instruction::Mov(
+                w,
+                dst,
+                Operand::Immediate(if w == Width::Qword {
+                    v as u32 as i32 as i64 as u64
+                } else {
+                    v
+                }),
+            )
+        }
+        0x00..=0x3d if opcode & 7 <= 5 => {
+            let op = alu((opcode >> 3) & 7);
+            let byte = opcode & 1 == 0;
+            let w = if byte { Width::Byte } else { width };
+            if opcode & 7 >= 4 {
+                let v = f.immediate((w.bits() / 8).min(4) as usize)?;
+                Instruction::Alu(
+                    op,
+                    w,
+                    reg(0, byte),
+                    Operand::Immediate(if w == Width::Qword {
+                        v as u32 as i32 as i64 as u64
+                    } else {
+                        v
+                    }),
+                )
+            } else {
+                let m = f.byte()?;
+                let rm = operand(f, m, rex, byte, fs, narrow)?;
+                let r = reg(((m >> 3) & 7) + ((rex & 4) << 1), byte);
+                let (dst, src) = if opcode & 2 == 0 { (rm, r) } else { (r, rm) };
+                Instruction::Alu(op, w, dst, src)
+            }
+        }
+        0x80 | 0x81 | 0x83 => {
+            let byte = opcode == 0x80;
+            let w = if byte { Width::Byte } else { width };
+            let m = f.byte()?;
+            let dst = operand(f, m, rex, byte, fs, narrow)?;
+            let count = if opcode == 0x81 {
+                (w.bits() / 8).min(4) as usize
+            } else {
+                1
+            };
+            let value = f.immediate(count)?;
+            let v = if opcode == 0x83 {
+                value as u8 as i8 as i64 as u64
+            } else if w == Width::Qword {
+                value as u32 as i32 as i64 as u64
+            } else {
+                value
+            };
+            Instruction::Alu(alu((m >> 3) & 7), w, dst, Operand::Immediate(v))
+        }
+        0x84 | 0x85 => {
+            let byte = opcode == 0x84;
+            let w = if byte { Width::Byte } else { width };
+            let m = f.byte()?;
+            let dst = operand(f, m, rex, byte, fs, narrow)?;
+            Instruction::Alu(
+                Alu::Test,
+                w,
+                dst,
+                reg(((m >> 3) & 7) + ((rex & 4) << 1), byte),
+            )
+        }
+        0xfe | 0xff => {
+            let byte = opcode == 0xfe;
+            let m = f.byte()?;
+            let group = (m >> 3) & 7;
+            let dst = operand(f, m, rex, byte, fs, narrow)?;
+            match group {
+                0 | 1 => Instruction::Alu(
+                    if group == 0 { Alu::Inc } else { Alu::Dec },
+                    if byte { Width::Byte } else { width },
+                    dst,
+                    Operand::Immediate(1),
+                ),
+                2 if !byte => Instruction::Indirect(true, dst),
+                4 if !byte => Instruction::Indirect(false, dst),
+                6 if !byte => Instruction::Push(stack_width, dst),
+                _ => return Err(DecodeError::Unsupported),
+            }
+        }
+        0xe8 => Instruction::Call(f.immediate(4)? as u32 as i32 as i64),
+        0xc3 => Instruction::Return(0),
+        0xc2 => Instruction::Return(f.immediate(2)? as u16),
+        _ => return Err(DecodeError::Unsupported),
+    })
+}
+
+// Multi-byte SIMD/integer forms must not inflate the short first-run
+// dispatcher. The caller already consumed the same second opcode byte and
+// still applies the common LOCK validation after this returns.
+#[inline(never)]
+fn decode_extended(
+    f: &mut impl InstructionBytes,
+    opcode: u8,
+    p: Prefixes,
+    width: Width,
+) -> Result<Instruction, DecodeError> {
+    let (rex, word, fs, narrow, repeat, lock) = p.unpack();
+    let reg = |r, byte| Operand::Register(register(r, rex, byte));
+    Ok(match opcode {
+        0xc6 if repeat == 0 => {
+            let m = f.byte()?;
+            if m >> 6 != 3 {
+                return Err(DecodeError::Unsupported);
+            }
+            Instruction::VectorSelect(
+                word,
+                ((m >> 3) & 7) + ((rex & 4) << 1),
+                (m & 7) + ((rex & 1) << 3),
+                f.byte()?,
+            )
+        }
+        op @ 0x71..=0x73 if word && repeat == 0 => {
+            let m = f.byte()?;
+            if m >> 6 != 3 {
+                return Err(DecodeError::Unsupported);
+            }
+            let group = (m >> 3) & 7;
+            let width = if op == 0x73 && matches!(group, 3 | 7) {
+                16
+            } else {
+                1 << (op - 0x70)
+            };
+            let kind = match group {
+                2 => Shift::Right,
+                4 if op != 0x73 => Shift::Arithmetic,
+                6 => Shift::Left,
+                3 if op == 0x73 => Shift::Right,
+                7 if op == 0x73 => Shift::Left,
+                _ => return Err(DecodeError::Unsupported),
+            };
+            Instruction::VectorShift(kind, width, (m & 7) + ((rex & 1) << 3), f.byte()?)
+        }
+        0x70 if word || matches!(repeat, 0xf2 | 0xf3) => {
+            let m = f.byte()?;
+            if m >> 6 != 3 {
+                return Err(DecodeError::Unsupported);
+            }
+            let lane = if repeat == 0xf2 {
+                1
+            } else if repeat == 0xf3 {
+                2
+            } else {
+                0
+            };
+            Instruction::VectorShuffle(
+                lane,
+                ((m >> 3) & 7) + ((rex & 4) << 1),
+                (m & 7) + ((rex & 1) << 3),
+                f.byte()?,
+            )
+        }
+        op @ (0x12 | 0x13 | 0x16 | 0x17) if repeat == 0 => {
+            let m = f.byte()?;
+            let o = operand(f, m, rex, false, fs, narrow)?;
+            if m >> 6 == 3 && (word || op & 1 != 0) {
+                return Err(DecodeError::Unsupported);
+            }
+            Instruction::VectorHalf(
+                op & 1 != 0,
+                op & 4 != 0,
+                ((m >> 3) & 7) + ((rex & 4) << 1),
+                o,
+            )
+        }
+        op @ (0xa3 | 0xab | 0xb3 | 0xbb | 0xba) => {
+            let m = f.byte()?;
+            let dst = operand(f, m, rex, false, fs, narrow)?;
+            let (kind, bit) = if op == 0xba {
+                let kind = (m >> 3) & 7;
+                if kind < 4 {
+                    return Err(DecodeError::Unsupported);
+                }
+                (kind - 4, Operand::Immediate(f.byte()? as u64))
+            } else {
+                (
+                    (op - 0xa3) / 8,
+                    reg(((m >> 3) & 7) + ((rex & 4) << 1), false),
+                )
+            };
+            Instruction::BitTest(
+                match kind {
+                    0 => BitOp::Test,
+                    1 => BitOp::Set,
+                    2 => BitOp::Reset,
+                    _ => BitOp::Complement,
+                },
+                width,
+                dst,
+                bit,
+            )
+        }
+        op @ (0xbc | 0xbd) if repeat == 0 => {
+            let m = f.byte()?;
+            let src = operand(f, m, rex, false, fs, narrow)?;
+            Instruction::BitScan(
+                op == 0xbd,
+                width,
+                register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false),
+                src,
+            )
+        }
+        op @ (0xa4 | 0xa5 | 0xac | 0xad) => {
+            let m = f.byte()?;
+            let dst = operand(f, m, rex, false, fs, narrow)?;
+            let src = register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false);
+            let count = if op & 1 == 0 {
+                Operand::Immediate(f.byte()? as u64)
+            } else {
+                Operand::Register(Register {
+                    index: 1,
+                    high: false,
+                })
+            };
+            Instruction::DoubleShift(op & 8 != 0, width, dst, src, count)
+        }
+        op @ (0xb0 | 0xb1 | 0xc0 | 0xc1) => {
+            let m = f.byte()?;
+            let byte = op & 1 == 0;
+            let dst = operand(f, m, rex, byte, fs, narrow)?;
+            let src = register(((m >> 3) & 7) + ((rex & 4) << 1), rex, byte);
+            let w = if byte { Width::Byte } else { width };
+            if op & 0x40 == 0 {
+                Instruction::CompareExchange(w, dst, src)
+            } else {
+                Instruction::ExchangeAdd(w, dst, src)
+            }
+        }
+        op @ 0x40..=0x4f => {
+            let m = f.byte()?;
+            let src = operand(f, m, rex, false, fs, narrow)?;
+            Instruction::Conditional(
+                op & 15,
+                width,
+                register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false),
+                src,
+            )
+        }
+        op @ 0x90..=0x9f => {
+            let m = f.byte()?;
+            let dst = operand(f, m, rex, true, fs, narrow)?;
+            Instruction::Set(op & 15, dst)
+        }
+        0xaf => {
+            let m = f.byte()?;
+            let src = operand(f, m, rex, false, fs, narrow)?;
+            let dst = register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false);
+            Instruction::Multiply(width, dst, Operand::Register(dst), src)
+        }
+        // Scalar memory loads zero the upper lane; memory stores do not touch XMM.
+        op @ (0x10 | 0x11) if repeat == 0xf2 && !word && !lock => {
+            let m = f.byte()?;
+            let rm = operand(f, m, rex, false, fs, narrow)?;
+            let r = ((m >> 3) & 7) + ((rex & 4) << 1);
+            match rm {
+                Operand::Memory(_) => Instruction::VectorLow(op == 0x10, r, rm),
+                _ => return Err(DecodeError::Unsupported),
+            }
+        }
+        0x2a if repeat == 0xf2 && !word && !lock => {
+            let m = f.byte()?;
+            let src = operand(f, m, rex, false, fs, narrow)?;
+            Instruction::SignedIntToDouble(
+                if rex & 8 != 0 {
+                    Width::Qword
+                } else {
+                    Width::Dword
+                },
+                ((m >> 3) & 7) + ((rex & 4) << 1),
+                src,
+            )
+        }
+        0xae if repeat == 0 && !word && !lock => {
+            let m = f.byte()?;
+            if m >> 6 == 3 || (m >> 3) & 7 != 3 {
+                return Err(DecodeError::Unsupported);
+            }
+            let Operand::Memory(a) = operand(f, m, rex, false, fs, narrow)? else {
+                return Err(DecodeError::Unsupported);
+            };
+            Instruction::StoreMxcsr(a)
+        }
+        op @ (0x2e | 0x2f) if repeat == 0 && word && !lock => {
+            let m = f.byte()?;
+            let src = operand(f, m, rex, false, fs, narrow)?;
+            Instruction::CompareDoubles(op == 0x2f, ((m >> 3) & 7) + ((rex & 4) << 1), src)
+        }
+        0x5f if repeat == 0xf2 && !word && !lock => {
+            let m = f.byte()?;
+            let src = operand(f, m, rex, false, fs, narrow)?;
+            Instruction::MaxDouble(((m >> 3) & 7) + ((rex & 4) << 1), src)
+        }
+        0x2c if repeat == 0xf2 && !word && !lock => {
+            let m = f.byte()?;
+            let src = operand(f, m, rex, false, fs, narrow)?;
+            let d = register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false);
+            Instruction::TruncateDouble(
+                if rex & 8 != 0 {
+                    Width::Qword
+                } else {
+                    Width::Dword
+                },
+                d,
+                src,
+            )
+        }
+        op @ (0x58 | 0x59 | 0x5c | 0x5e) if repeat == 0xf2 && !word && !lock => {
+            let m = f.byte()?;
+            let src = operand(f, m, rex, false, fs, narrow)?;
+            Instruction::NormalScalarMath(
+                match op {
+                    0x58 => 0,
+                    0x59 => 1,
+                    0x5c => 2,
+                    _ => 3,
+                },
+                ((m >> 3) & 7) + ((rex & 4) << 1),
+                src,
+            )
+        }
+        op @ (0x10 | 0x11 | 0x28 | 0x29 | 0x6f | 0x7f)
+            if repeat == 0 || repeat == 0xf3 && matches!(op, 0x6f | 0x7f) =>
+        {
+            let m = f.byte()?;
+            let operand = operand(f, m, rex, false, fs, narrow)?;
+            let v = ((m >> 3) & 7) + ((rex & 4) << 1);
+            let aligned =
+                matches!(op, 0x28 | 0x29) || matches!(op, 0x6f | 0x7f) && repeat == 0 && word;
+            if matches!(op, 0x6f | 0x7f) && !word && repeat == 0 {
+                return Err(DecodeError::Unsupported);
+            }
+            if matches!(op, 0x11 | 0x29 | 0x7f) {
+                Instruction::VectorStore(operand, v, aligned)
+            } else {
+                Instruction::VectorLoad(v, operand, aligned)
+            }
+        }
+        op @ (0x7e | 0xd6)
+            if (op == 0x7e && repeat == 0xf3) || (op == 0xd6 && word && repeat == 0) =>
+        {
+            let m = f.byte()?;
+            let o = operand(f, m, rex, false, fs, narrow)?;
+            Instruction::VectorLow(op == 0x7e, ((m >> 3) & 7) + ((rex & 4) << 1), o)
+        }
+        op @ (0x6e | 0x7e) if word && repeat == 0 => {
+            let m = f.byte()?;
+            let operand = operand(f, m, rex, false, fs, narrow)?;
+            let v = ((m >> 3) & 7) + ((rex & 4) << 1);
+            Instruction::VectorScalar(
+                op == 0x6e,
+                if rex & 8 != 0 {
+                    Width::Qword
+                } else {
+                    Width::Dword
+                },
+                v,
+                operand,
+            )
+        }
+        0xd7 if word && repeat == 0 => {
+            let m = f.byte()?;
+            if m >> 6 != 3 {
+                return Err(DecodeError::Unsupported);
+            }
+            Instruction::VectorMask(
+                register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false),
+                (m & 7) + ((rex & 1) << 3),
+            )
+        }
+        op @ (0x54..=0x57
+        | 0x60..=0x66
+        | 0x68..=0x6d
+        | 0x74..=0x76
+        | 0xdb
+        | 0xdf
+        | 0xeb
+        | 0xef
+        | 0xf8..=0xfe)
+            if repeat == 0 =>
+        {
+            if op > 0x57 && !word {
+                return Err(DecodeError::Unsupported);
+            }
+            let operation = match op {
+                0x54 | 0xdb => VectorOp::And,
+                0x55 | 0xdf => VectorOp::AndNot,
+                0x56 | 0xeb => VectorOp::Or,
+                0x57 | 0xef => VectorOp::Xor,
+                0x60..=0x62 => VectorOp::UnpackLow(1 << (op - 0x60)),
+                0x68..=0x6a => VectorOp::UnpackHigh(1 << (op - 0x68)),
+                0x6c => VectorOp::UnpackLow(8),
+                0x6d => VectorOp::UnpackHigh(8),
+                0x64..=0x66 => VectorOp::Greater(1 << (op - 0x64)),
+                0x74..=0x76 => VectorOp::Equal(1 << (op - 0x74)),
+                0xf8..=0xfb => VectorOp::Sub(1 << (op - 0xf8)),
+                0xfc..=0xfe => VectorOp::Add(1 << (op - 0xfc)),
+                _ => return Err(DecodeError::Unsupported),
+            };
+            let m = f.byte()?;
+            let src = operand(f, m, rex, false, fs, narrow)?;
+            Instruction::VectorBinary(operation, ((m >> 3) & 7) + ((rex & 4) << 1), src)
+        }
+        0x1e if p.0 == Prefixes::F3 && f.consumed() == 3 => {
+            // Accept only F3 0F 1E FA. Without IBT, ENDBR64 has no effect.
+            if f.byte()? != 0xfa {
+                return Err(DecodeError::Unsupported);
+            }
+            Instruction::Nop
+        }
+        0x1f => {
+            let m = f.byte()?;
+            if (m >> 3) & 7 != 0 {
+                return Err(DecodeError::Unsupported);
+            }
+            operand(f, m, rex, false, fs, narrow)?;
+            Instruction::Nop
+        }
+        op @ (0xb6 | 0xb7 | 0xbe | 0xbf) => {
+            let m = f.byte()?;
+            let sw = if op & 1 == 0 {
+                Width::Byte
+            } else {
+                Width::Word
+            };
+            let src = operand(f, m, rex, sw == Width::Byte, fs, narrow)?;
+            Instruction::Extend(
+                width,
+                sw,
+                op & 8 != 0,
+                register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false),
+                src,
+            )
+        }
+        op @ 0x80..=0x8f => Instruction::Branch(op & 15, f.immediate(4)? as u32 as i32 as i64),
+        _ => return Err(DecodeError::Unsupported),
+    })
+}
+fn alu(n: u8) -> Alu {
+    match n {
+        0 => Alu::Add,
+        1 => Alu::Or,
+        2 => Alu::Adc,
+        3 => Alu::Sbb,
+        4 => Alu::And,
+        5 => Alu::Sub,
+        6 => Alu::Xor,
+        _ => Alu::Compare,
     }
 }
