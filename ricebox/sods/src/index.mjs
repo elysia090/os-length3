@@ -177,7 +177,7 @@ export async function run(input, write, options = {}) {
 async function runProcess(process,state,inputs,ordinaryOptions) {
   process.start(inputs);
   if (state) process.linkedEntries();
-  const record = state?.work ? recordWork(state.work,process,true) : () => {};
+  const record = state?.work ? recordWork(state.work,process,true) : undefined;
   if (ordinaryOptions?.files !== undefined) throw new TypeError('use the declared input namespace interface');
   // A task turn, not a resolved Promise, admits owner messages. The channel
   // is local to this run and is closed on every ordinary completion or error.
@@ -193,13 +193,13 @@ async function runProcess(process,state,inputs,ordinaryOptions) {
   });
   try {
     for (;;) {
-      const stop = process.run(remaining, true);
+      const stop = process.run(remaining, true, previousUnits);
       const units = process.executionUnits(), consumed = units - previousUnits;
       if (consumed < 0n || consumed > BigInt(remaining))
         throw new Error("execution exceeded the supplied work budget");
       previousUnits = units;
       remaining -= Number(consumed);
-      record();
+      record?.();
       if (stop.code === 0) {
         prepared = 0;
         await turn();
@@ -208,7 +208,7 @@ async function runProcess(process,state,inputs,ordinaryOptions) {
       }
       if (stop.code === 6) {
         await process.compilePending();
-        record();
+        record?.();
         if (++prepared === 64 || remaining === 0) {
           prepared = 0;
           await turn();

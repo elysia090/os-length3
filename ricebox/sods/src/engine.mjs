@@ -266,8 +266,11 @@ export function attach(e, {realtimeMilliseconds = Date.now} = {}, learning, onCo
       if (result !== 0n) throw new Error(`input entry rejected: ${result}`);
     },
     // Actual execution work, including partial REP; unrelated to Image units.
-    executionUnits() { return BigInt.asUintN(64, e.sods_work(10)); },
-    run(budget, cooperative = false) {
+    executionUnits() {
+      const units=e.sods_work(10);
+      return units<0n?BigInt.asUintN(64,units):units;
+    },
+    run(budget, cooperative = false, unitsAtEntry) {
       if (!Number.isSafeInteger(budget) || budget < 0 || budget > 0xffffffff) throw new RangeError("budget must be a u32 integer");
       const run=cooperative?e.sods_run_cooperative:e.sods_run;
       let left=budget;
@@ -276,7 +279,9 @@ export function attach(e, {realtimeMilliseconds = Date.now} = {}, learning, onCo
       if(left && catalogOwner)syncCatalog();
       let code;
       if(catalogOwner && left){
-       const start=e.sods_work(10);
+       // The owned SDK drive can supply the same owner's preceding work
+       // snapshot; metadata intake here never runs or retires guest code.
+       const start=unitsAtEntry??e.sods_work(10);
        for(;;){
         code=run(left);
         if(code!==11)break;
