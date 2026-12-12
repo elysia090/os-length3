@@ -30,3 +30,40 @@ test('query actual one-task and 64-slot limits, including self, bad PID, bad res
   const native=spawnSync('python3',['-c','import os,sys,resource as r; r.setrlimit(r.RLIMIT_NOFILE,(64,64)); r.setrlimit(r.RLIMIT_NPROC,(1,1)); os.execv(sys.argv[1],[sys.argv[1]])',f.file],{timeout:1500});
   assert.ifError(native.error);assert.equal(native.status,37);assert.equal(await run(translate(f.elf),()=>assert.fail()),37);
 });
+
+test('limit queries use the Linux integer argument widths and return two full-width fields', async () => {
+  // The child owns these limits. No host PID or inherited session is assumed.
+  const input = assemble(guest(`
+    mov $39,%eax; syscall; mov %rax,%r12
+    movabs $0x100000000,%rdi; or %r12,%rdi
+    movabs $0x100000006,%rsi; xor %edx,%edx; lea slots(%rip),%r10
+    mov $302,%eax; syscall; mov %rax,returns(%rip)
+    movabs $0x100000007,%rdi; lea slots+16(%rip),%rsi
+    mov $97,%eax; syscall; mov %rax,returns+8(%rip)
+    movabs $0x1ffffffff,%rdi; mov $99,%esi; xor %edx,%edx; lea slots+32(%rip),%r10
+    mov $302,%eax; syscall; mov %rax,returns+16(%rip)
+    xor %edi,%edi; mov $99,%esi; mov $302,%eax; syscall; mov %rax,returns+24(%rip)
+    mov $6,%edi; xor %esi,%esi; mov $97,%eax; syscall; mov %rax,returns+32(%rip)
+    mov $99,%edi; mov $97,%eax; syscall; mov %rax,returns+40(%rip)
+    xor %edi,%edi; mov $6,%esi; xor %edx,%edx; xor %r10d,%r10d
+    mov $302,%eax; syscall; mov %rax,returns+48(%rip)
+    mov $1,%edi; lea returns(%rip),%rsi; mov $104,%edx; mov $1,%eax; syscall
+    mov $37,%edi; ${halt}`,
+    '.data\nreturns:.zero 56\nslots:.fill 48,1,0xa5'));
+  const native = spawnSync('python3', ['-c',
+    'import os,resource as r,sys; r.setrlimit(r.RLIMIT_NOFILE,(64,64)); r.setrlimit(r.RLIMIT_NPROC,(1,1)); os.execv(sys.argv[1],[sys.argv[1]])',
+    input.file], {timeout: 1500});
+  assert.ifError(native.error);
+  assert.equal(native.status, 37);
+  const words = Array.from({length: 11}, (_, i) => native.stdout.readBigInt64LE(i * 8));
+  assert.deepEqual(words, [0n, 0n, -3n, -22n, -14n, -22n, 0n, 1n, 1n, 64n, 64n]);
+  assert.equal(native.stdout.length, 104);
+  assert.deepEqual(native.stdout.subarray(88), Buffer.alloc(16, 0xa5));
+  const written = [];
+  assert.equal(await run(translate(input.elf), (fd, bytes) => {
+    assert.equal(fd, 1);
+    written.push(Buffer.from(bytes));
+    return bytes.length;
+  }), 37);
+  assert.deepEqual(Buffer.concat(written), native.stdout);
+});

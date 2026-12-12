@@ -696,7 +696,7 @@ impl Process {
             39 | 186 | 111 => Value(1),
             110 => Value(0),
             121 | 124 => {
-                if a == 0 || a == 1 {
+                if matches!(a as i32, 0 | 1) {
                     Value(1)
                 } else {
                     Value(-3)
@@ -721,28 +721,25 @@ impl Process {
             }
             97 | 302 => {
                 let (resource, new, out) = if number == 97 {
-                    (a, 0, b)
+                    (a as u32, 0, b)
                 } else {
-                    if a > 1 {
+                    if !matches!(a as i32, 0 | 1) {
                         return Value(-3);
                     }
-                    (b, c, cpu.registers[10])
+                    (b as u32, c, cpu.registers[10])
                 };
                 if new != 0 {
                     return Unsupported;
                 }
                 let limit = match resource {
-                    0 | 1 | 2 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 => {
-                        match resource {
-                            7 => (crate::fs::LIMIT as u64, crate::fs::LIMIT as u64),
-                            8 => (65536, 65536),
-                            _ => (u64::MAX, u64::MAX),
-                        }
-                    }
                     3 => (8 * 1024 * 1024, u64::MAX),
+                    6 => (1, 1), // The standalone process owns one task.
+                    7 => (crate::fs::LIMIT as u64, crate::fs::LIMIT as u64),
+                    8 => (65536, 65536),
+                    0..=15 => (u64::MAX, u64::MAX),
                     _ => return Value(-22),
                 };
-                if out != 0
+                if (number == 97 || out != 0)
                     && (memory.write(out, 8, limit.0, index).is_err()
                         || memory.write(out + 8, 8, limit.1, index).is_err())
                 {
