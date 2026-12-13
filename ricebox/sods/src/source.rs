@@ -90,6 +90,10 @@ impl Source {
             length,
         }
     }
+    /// Stored bytes, not the original sparse file length.
+    pub(crate) fn holds_staging_page(&self) -> bool {
+        self.bytes.len() >= PAGE
+    }
     pub fn length(&self) -> u64 {
         self.length
     }
@@ -394,6 +398,44 @@ impl Reader {
         };
         Ok(())
     }
+
+    /// If the first contiguous LOAD range includes both metadata blocks,
+    /// payload already contains the exact canonical source in file order.
+    /// A direct launch can take that allocation without another full copy.
+    pub fn finish_direct(mut self) -> Result<Prepared, ElfError> {
+        if self.stage != Stage::Done {
+            return Err(ElfError::Format);
+        }
+        let header = self.header.as_ref().ok_or(ElfError::Format)?;
+        let metadata_end = 64.max(header.ph_offset + self.table.len() as u64);
+        if !self
+            .loads
+            .first()
+            .is_some_and(|part| part.range.start == 0 && part.range.end >= metadata_end)
+        {
+            return self.finish();
+        }
+        // Covered metadata makes transferred the size of the LOAD union.
+        // Payload capacity, however, is rounded from the sum of LOAD sizes.
+        // Compact aliases and sub-page inputs: even a tiny file prefix
+        // would otherwise keep a full staging page live across BSS mapping.
+        if self.work.transferred != self.work.mapped || self.work.mapped < PAGE as u64 {
+            return self.finish();
+        }
+        self.payload.truncate(self.work.transferred as usize);
+        let length = self.loads.last().ok_or(ElfError::Format)?.range.end;
+        Ok(Prepared {
+            source: Source {
+                bytes: self.payload,
+                parts: self.loads,
+                length,
+            },
+            layout: self.layout.ok_or(ElfError::Format)?,
+            work: self.work,
+            file_length: self.file_length,
+        })
+    }
+
     pub fn finish(self) -> Result<Prepared, ElfError> {
         if self.stage != Stage::Done {
             return Err(ElfError::Format);

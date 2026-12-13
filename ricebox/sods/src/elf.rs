@@ -1,6 +1,7 @@
 //! ELF64 program headers define process memory. Section tables are irrelevant.
 use crate::{
     cache::SpanIndex,
+    linux::USER_END,
     memory::{EXECUTE, Memory, READ, WRITE},
     source::Source,
 };
@@ -139,7 +140,9 @@ impl Header {
             let ms = field(table, p + 40, 8)?;
             let align = field(table, p + 48, 8)?;
             if fs > ms
-                || address.checked_add(ms).is_none()
+                || address
+                    .checked_add(ms)
+                    .is_none_or(|end| ms != 0 && end > USER_END)
                 || fs > 0
                     && offset
                         .checked_add(fs)
@@ -156,6 +159,11 @@ impl Header {
             let permissions = if flags & 4 != 0 { READ } else { 0 }
                 | if flags & 2 != 0 { WRITE } else { 0 }
                 | if flags & 1 != 0 { EXECUTE } else { 0 };
+            // The static image profile excludes writable executable loads.
+            // Later changes to mapped permissions use the regular Linux path.
+            if permissions & (WRITE | EXECUTE) == (WRITE | EXECUTE) {
+                return Err(ElfError::Unsupported);
+            }
             segments.push(Segment {
                 address,
                 memory_size: ms,
@@ -294,11 +302,12 @@ impl Image {
             }
             spans.push((lo, hi, s.permissions));
         }
-        // Only fully contained zero pages of the final LOAD have no further
-        // segments to map. Keep partial boundary pages on the general path.
+        // Every full page inside the final LOAD belongs only to that
+        // segment. File and zero bytes use the same real backing frames;
+        // only the initial page table rows are implicit.
         let tail = self.segments.last().and_then(|segment| {
             let end = segment.address + segment.memory_size;
-            let first = (segment.address + segment.file_size as u64).div_ceil(4096);
+            let first = segment.address.div_ceil(4096);
             let stop = end >> 12;
             (stop.saturating_sub(first) >= 16 && memory.pristine_elf())
                 .then_some((first, stop, segment.address, end))
@@ -318,19 +327,19 @@ impl Image {
                 let begin = (lo - base) as usize;
                 let stop = (hi - base) as usize;
                 let mut remaining = begin;
-                if let Some((first_zero, end_zero, source_lo, source_hi)) =
+                if let Some((lo_page, hi_page, source_lo, source_hi)) =
                     tail.filter(|&(a, z, _, _)| lo <= a && z <= hi)
                 {
-                    let first_zero_idx = (first_zero - base) as usize;
-                    let end_zero_idx = (end_zero - base) as usize;
-                    for (i, &frame) in frames[begin..first_zero_idx].iter().enumerate() {
+                    let run_start = (lo_page - base) as usize;
+                    let run_end = (hi_page - base) as usize;
+                    for (i, &frame) in frames[begin..run_start].iter().enumerate() {
                         memory.map((lo + i as u64) << 12, frame, permissions, index)
                             .map_err(|_| ElfError::Bounds)?;
                     }
-                    memory.register_bss_tail(
-                        first_zero, &frames[first_zero_idx..end_zero_idx], permissions, source_lo, source_hi,
+                    memory.register_load_tail(
+                        lo_page, &frames[run_start..run_end], permissions, source_lo, source_hi,
                     );
-                    remaining = end_zero_idx;
+                    remaining = run_end;
                 }
                 for (i, &frame) in frames[remaining..stop].iter().enumerate() {
                     memory.map((base + remaining as u64 + i as u64) << 12, frame, permissions, index)

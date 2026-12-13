@@ -368,6 +368,91 @@ impl Graph {
     pub fn requested(&mut self, id: NodeId) {
         self.nodes[id as usize].requested = true;
     }
+    /// A complete countdown has a single decrement and no early exits.
+    /// The graph is only a scheduling hint: preparation still resolves and
+    /// authorizes each exact start in the current owner.
+    pub(crate) fn countdown_work(
+        &self,
+        head: u64,
+        branch: u64,
+        cpu: &crate::cpu::Cpu,
+    ) -> Option<(u64, bool)> {
+        use crate::x86::{Alu, Operand};
+        let first = self.lookup(head)?;
+        let last = self.lookup(branch)?;
+        if self.nodes.len() > u64::BITS as usize || first >= last
+            || !matches!(self.nodes[last as usize].rule.instruction, Instruction::Branch(5, _))
+        {
+            return None;
+        }
+        let dec = &self.nodes[last as usize - 1];
+        if dec.edges[0].target != last || dec.pc + u64::from(dec.rule.length) != branch {
+            return None;
+        }
+        let (width, reg) = match dec.rule.instruction {
+            Instruction::Alu(Alu::Dec, w, Operand::Register(r), _)
+            | Instruction::Alu(Alu::Sub, w, Operand::Register(r), Operand::Immediate(1)) => (w, r),
+            _ => return None,
+        };
+        // The first lap can be much longer than every later lap. Charge
+        // only the shortest path to the decrement, including DEC and JNZ.
+        // Visit each observed start once, including longer alternate arms:
+        // every edge must advance to the same decrement, with no rewrite
+        // of even a subregister of the counter along the way.
+        let mut frontier = 1u64 << first;
+        let mut seen = 0u64;
+        let mut distance = 2u64;
+        let mut complete = true;
+        let mut shortest = 0u64;
+        while frontier != 0 {
+            let mut layer = frontier;
+            seen |= layer;
+            frontier = 0;
+            while layer != 0 {
+                let id = layer.trailing_zeros();
+                layer &= layer - 1;
+                if id == last - 1 {
+                    shortest = distance;
+                    continue;
+                }
+                let n = &self.nodes[id as usize];
+                let next = n.pc.wrapping_add(u64::from(n.rule.length));
+                let mut edge = |pc| {
+                    if pc <= n.pc || pc > dec.pc {
+                        return None;
+                    }
+                    if let Some(target) = self.lookup(pc) {
+                        frontier |= 1u64 << target;
+                    } else {
+                        complete = false;
+                    }
+                    Some(())
+                };
+                match n.rule.instruction {
+                    // Keep an explicit independent placement boundary.
+                    Instruction::Jump(0) => return None,
+                    Instruction::Branch(_, d) | Instruction::Jump(d) => {
+                        edge(next.wrapping_add(d as u64))?;
+                        if matches!(n.rule.instruction, Instruction::Jump(_)) {
+                            continue;
+                        }
+                    }
+                    Instruction::Alu(Alu::Compare | Alu::Test, ..) => {}
+                    Instruction::Mov(_, Operand::Register(r), _) | Instruction::Lea(_, r, _)
+                    | Instruction::Alu(_, _, Operand::Register(r), _) if r.index == reg.index => {
+                        return None;
+                    }
+                    _ => {}
+                }
+                edge(next)?;
+            }
+            frontier &= !seen;
+            distance += 1;
+        }
+        // The exiting lap contributes no return to the ordinary hot counter.
+        let returns = cpu.read(reg, width).saturating_sub(1);
+        Some((returns.saturating_mul(shortest), complete))
+    }
     pub fn node_at(&self, pc: u64) -> Option<NodeId> {
         self.lookup(pc)
     }
@@ -460,10 +545,27 @@ impl Graph {
     /// Follow only observed, admitted, supported edges. Existing entry slots are
     /// symbolic boundaries, never copied function pointers. Work is proportional
     /// to the bounded reached subgraph, not all previous instructions or regions.
+    /// Build a portable plan from observed edges. An unobserved entry has no plan.
+    ///
+    /// ```
+    /// use sods::{cache::SpanIndex, region::Graph};
+    /// let mut graph = Graph::new(0, 1);
+    /// assert!(graph.plan(0, &SpanIndex::new(1), |_| false).is_none());
+    /// ```
     pub fn plan(
         &mut self,
         entry: u64,
         index: &SpanIndex,
+        entry_ready: impl FnMut(u64) -> bool,
+    ) -> Option<Plan> {
+        self.plan_with_local(entry, index, false, entry_ready)
+    }
+
+    pub(crate) fn plan_with_local(
+        &mut self,
+        entry: u64,
+        index: &SpanIndex,
+        allow_local: bool,
         mut entry_ready: impl FnMut(u64) -> bool,
     ) -> Option<Plan> {
         let first = self.lookup(entry)?;
@@ -475,7 +577,12 @@ impl Graph {
             self.work.handoffs += copy.handoffs as u64;
             return Some(copy);
         }
-        if !crate::tier::supported(self.nodes[first as usize].rule.instruction) {
+        // A new preparation can shift later cooperative cuts. Only add one
+        // when even one distinct start per byte fits in the graph forever.
+        let head = self.nodes[first as usize].rule.instruction;
+        let local = allow_local && !self.by_pc.contains_offset(LIMIT as u32)
+            && crate::tier::paddd(head).is_some();
+        if !local && !crate::tier::supported(head) {
             return None;
         }
         self.generation = self.generation.checked_add(1)?;
@@ -532,7 +639,8 @@ impl Graph {
                 if target_node.pc != pc || index.get(target_node.dependency).is_none() {
                     continue;
                 }
-                if !crate::tier::supported(target_node.rule.instruction) {
+                let insn = target_node.rule.instruction;
+                if !crate::tier::supported(insn) && !(local && crate::tier::paddd(insn).is_some()) {
                     *target = Target::Outside(Exit {
                         pc,
                         kind: ExitKind::SideEffect,
@@ -558,6 +666,9 @@ impl Graph {
             });
             dependencies.push(node.dependency);
             at += 1;
+        }
+        if local && !crate::tier::closed_paddd_loop(&operations) {
+            return None;
         }
         self.work.plans += 1;
         self.work.emitted_nodes += operations.len() as u64;

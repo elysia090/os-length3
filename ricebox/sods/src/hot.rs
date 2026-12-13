@@ -34,6 +34,11 @@ impl HotLoops {
             min_streak: 128,
         }
     }
+    /// A forecast can advance an existing promotion opportunity, never
+    /// supply credit to the measured counter or a future owner.
+    pub(crate) fn initial_demand(&self, estimate: u64) -> bool {
+        estimate >= self.cold_work
+    }
     pub fn branch(&mut self, pc: u64, target: u64, taken: bool, retired: u64) -> bool {
         self.active.transfer(
             &mut self.profiles,

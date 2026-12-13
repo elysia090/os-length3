@@ -85,6 +85,9 @@ fn run(
     }
     CONTEXT.with_borrow_mut(|c| {
         let Some(e) = &mut c.engine else { return 7 };
+        if cooperative && budget != 0 && e.work.units == 0 {
+            e.select_root();
+        }
         let stop = e.run(budget, &mut Transport::new(cooperative, snapshot));
         let code = match stop {
             Stop::Budget => 0,
@@ -165,6 +168,9 @@ pub extern "C" fn sods_work(index: u32) -> u64 {
                 25 => e.code_work().requests,
                 26 => e.learning_rejected(),
                 27 => e.work.unique_starts,
+                28..=33 => e.entry_code.as_ref().map_or(0,|s| u64::from(s.metrics[index as usize - 28])),
+                34 => e.entry_code.as_ref().map_or(0,|s| s.calls),
+                35 => e.entry_code.as_ref().map_or(0,|s| s.retired),
                 40..=44 => e.linked_work((index - 40) as usize),
 
                 46 => e.prepared_decodes(),
@@ -204,10 +210,19 @@ pub extern "C" fn sods_loop_length() -> u32 {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_bind(request: u64, slot: u32) -> u32 {
+    bind(request, slot, false)
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_bind_cursor(request: u64, slot: u32) -> u32 {
+    bind(request, slot, true)
+}
+fn bind(request: u64, slot: u32, cursor: bool) -> u32 {
     if program::active() {
         return 0;
     }
-    CONTEXT.with_borrow_mut(|c| u32::from(c.engine.as_mut().is_some_and(|e| e.bind(request, slot))))
+    CONTEXT.with_borrow_mut(|c| {
+        u32::from(c.engine.as_mut().is_some_and(|e| e.bind(request, slot, cursor)))
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -402,6 +417,20 @@ pub extern "C" fn sods_learning_enable(consume: u32) -> u32 {
     })
 }
 
+/// Optional preparation extension, independent of ordinary rules and plans.
+/// No template can enter a root before the adapter opts this owner in.
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_template_contract() -> u32 {
+    crate::tier::template::CONTRACT
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_enable_templates(contract: u32) -> u32 {
+    if contract != crate::tier::template::CONTRACT {
+        return 0;
+    }
+    CONTEXT.with_borrow_mut(|c| u32::from(c.engine.as_mut().is_some_and(Engine::enable_templates)))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_retain_preparation(request: u64, artifact: u32) -> u32 {
     CONTEXT.with_borrow_mut(|c| {
@@ -410,6 +439,18 @@ pub extern "C" fn sods_retain_preparation(request: u64, artifact: u32) -> u32 {
                 .as_mut()
                 .is_some_and(|e| e.retain_preparation(request, artifact)),
         )
+    })
+}
+
+/// Pause an empty first cut without granting new reader or owner authority.
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_catalog_pause_empty(image: u64, reader: u64) -> u32 {
+    if program::active() {
+        return 0;
+    }
+    CONTEXT.with_borrow_mut(|c| {
+        let scope = [image, reader, c.owner];
+        u32::from(c.engine.as_mut().is_some_and(|e| e.catalog_pause_empty(scope)))
     })
 }
 

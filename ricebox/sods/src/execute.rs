@@ -8,11 +8,16 @@ impl Engine {
         self.address_with_stack(a, next, None)
     }
     fn address_with_stack(&self, a: Address, next: u64, stack: Option<u64>) -> u64 {
+        self.cpu.address_with_stack(a, next, stack)
+    }
+}
+impl crate::cpu::Cpu {
+    pub(crate) fn address_with_stack(&self, a: Address, next: u64, stack: Option<u64>) -> u64 {
         let reg = |r: u8| {
             if r == 4 {
-                stack.unwrap_or(self.cpu.registers[4])
+                stack.unwrap_or(self.registers[4])
             } else {
-                self.cpu.registers[r as usize]
+                self.registers[r as usize]
             }
         };
         let mut v = if a.rip {
@@ -27,10 +32,12 @@ impl Engine {
             v = v as u32 as u64;
         }
         if a.fs {
-            v = v.wrapping_add(self.cpu.fs_base);
+            v = v.wrapping_add(self.fs_base);
         }
         v
     }
+}
+impl Engine {
     fn read(&self, o: Operand, w: Width, next: u64) -> Result<u64, Stop> {
         Ok(match o {
             Operand::Register(r) => self.cpu.read(r, w),
@@ -205,7 +212,7 @@ impl Engine {
                 if aligned && address & 15 != 0 {
                     return Err(Stop::GeneralProtection);
                 }
-                self.memory.block(address).map_err(Stop::Fault)
+                self.memory.read_vector(address).map_err(Stop::Fault)
             }
             _ => Err(Stop::Unsupported),
         }
@@ -225,7 +232,7 @@ impl Engine {
                     return Err(Stop::GeneralProtection);
                 }
                 self.memory
-                    .write_block(address, &bytes, &mut self.index)
+                    .write_vector(address, &bytes, &mut self.index)
                     .map_err(Stop::Fault)?;
             }
             _ => return Err(Stop::Unsupported),
@@ -531,6 +538,7 @@ impl Engine {
             | Instruction::Direction(..)
             | Instruction::String { .. }
             | Instruction::Carry(..)
+            | Instruction::ComplementCarry
             | Instruction::Exchange(..)
             | Instruction::CompareExchange(..)
             | Instruction::ExchangeAdd(..)
@@ -1008,6 +1016,7 @@ impl Engine {
                     }
                 }
             }
+            Instruction::ComplementCarry => self.cpu.flags ^= crate::cpu::CF,
             Instruction::Carry(on) => self.cpu.flags = (self.cpu.flags & !1) | u64::from(on),
             Instruction::Exchange(w, a, b) => {
                 let av = self.read(a, w, next)?;
@@ -1025,11 +1034,16 @@ impl Engine {
                 let expected = self.cpu.read(acc, w);
                 let flags = self.cpu.flags;
                 self.cpu.arithmetic(Alu::Compare, w, expected, old);
-                if let Err(e) = self.write(dst, w, next, if expected == old { from } else { old }) {
-                    self.cpu.flags = flags;
-                    return Err(e);
+                // A failed comparison still writes back to memory. Writing
+                // back a register would wrongly clear its upper half at 32 bits.
+                let matched = expected == old;
+                if matched || !matches!(dst, Operand::Register(_)) {
+                    if let Err(e) = self.write(dst, w, next, if matched { from } else { old }) {
+                        self.cpu.flags = flags;
+                        return Err(e);
+                    }
                 }
-                if expected != old {
+                if !matched {
                     self.cpu.write(acc, w, old);
                 }
             }

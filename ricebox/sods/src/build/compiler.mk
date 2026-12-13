@@ -27,6 +27,7 @@ origin-test-fixture: build
 	  SODS_WASM="$(WASM)" CATALOG_FIXTURES="$$scratch" "$(NODE)" --test "$(ROOT)test/runtime/catalog-raw.test.mjs"; \
 	  mv "$$scratch/cold" "$$dest"
 check: origin-test-fixture
+	SODS_WASM="$(WASM)" "$(NODE)" --test "$(ROOT)test/runtime/short-template.test.mjs"
 	"$(NODE)" "$(ROOT)test/runtime/build-meter.mjs" "$(CARGO)" "$(BUILD)"
 	"$(CARGO)" test --manifest-path "$(ROOT)Cargo.toml" --frozen --offline --target-dir "$(BUILD)"
 	SODS_WASM="$(WASM)" SODS_SYSCALL_METER="$(BUILD)/access-meter.json" SODS_LOADER_METER="$(BUILD)/loader-meter.json" SODS_CLOCK_METER="$(BUILD)/clock-meter.json" CATALOG_FIXTURES="$(ORIGIN_FIXTURES)" "$(NODE)" --test "$(ROOT)test/runtime/wasm.test.mjs" "$(ROOT)test/runtime/origin.test.mjs"

@@ -1,8 +1,7 @@
 //! Each guest page has one mapping: an explicit row or an unmodified page
-//! of an initial zero-backed run. AddressView consults this same table.
-use super::{initial_tail::InitialTail, LogicalRange, Mapping, MappingView};
-use std::rc::Rc;
-use std::collections::BTreeMap;
+//! of an initial contiguous run. AddressView consults this same table.
+use super::{FrameHandle, LogicalRange, Mapping, MappingView, initial_tail::InitialTail};
+use std::{collections::BTreeMap, rc::Rc};
 
 const SMALL_PAGES: usize = 8;
 
@@ -68,7 +67,7 @@ impl PageTable {
         let last = (end - 1) >> 12;
         if let Some(tail) = self.tail.as_mut() {
             if tail.ranges.is_empty() && start == tail.source_lo && end == tail.source_hi {
-                // The file prefix and its zero-filled tail share one reservation.
+                // The full pages and partial boundaries share one reservation.
                 tail.ranges.push(range.clone());
             } else {
                 let lo = first.max(tail.lo);
@@ -145,11 +144,18 @@ impl PageTable {
         self.len += 1;
     }
 
-    pub(super) fn remove(&mut self, key: &u64) -> Option<Mapping> {
-        if self.tail.is_some() {
-            self.materialize(*key);
+    /// Revocation needs only the mapping ID and the frame it owned.
+    /// An active initial page cannot also have an explicit mapping.
+    pub(super) fn remove(&mut self, key: &u64) -> Option<(u32, FrameHandle)> {
+        if let Some(tail) = self.tail.as_mut()
+            && tail.active(*key)
+        {
+            let view = tail.view(*key);
+            let removed = (view.id, view.frame);
+            tail.retired.retire(*key);
+            return Some(removed);
         }
-        if let Some(i) = self.position(*key) {
+        let mapping = if let Some(i) = self.position(*key) {
             let value = self.vals[i].take();
             self.keys.copy_within(i + 1..self.len, i);
             self.vals[i..self.len].rotate_left(1);
@@ -157,7 +163,8 @@ impl PageTable {
             value
         } else {
             self.tree.remove(key)
-        }
+        }?;
+        Some((mapping.id, mapping.frame))
     }
 
     pub(super) fn overlaps(&self, lo: u64, hi: u64) -> bool {

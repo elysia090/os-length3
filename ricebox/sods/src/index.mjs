@@ -106,6 +106,41 @@ function feedSource(ingress,{source,namespace,bias,explicit}){
   transfer(ingress,namespace);
 }
 
+// Fixed images keep one relocatable object and at most one compiled entry
+// module. Each launch installs its functions in that owner's table; neither
+// instruction dispatch nor a guest callback goes through this adapter.
+function entryObject(e) {
+  if (!e.sods_entry_packet) return;
+  const packet = new Uint8Array(e.memory.buffer, e.sods_entry_packet(0) >>> 0,
+    e.sods_entry_packet(1) >>> 0).slice();
+  e.sods_entry_packet(2);
+  const view = new DataView(packet.buffer);
+  const n = view.getUint32(0, true), end = 16 + view.getUint32(4, true);
+  const at = end + 4 * view.getUint32(8, true) + view.getUint32(12, true);
+  let module;
+  return {
+    link(owner) {
+      const table = owner.__indirect_function_table;
+      const base = table.grow(n);
+      if (n) {
+        module ??= new WebAssembly.Module(packet.subarray(at));
+        new WebAssembly.Instance(module, {entry: {
+          memory: owner.memory, read: owner.sods_region_read, table, base
+        }});
+      }
+      transfer(owner, packet.subarray(16, end));
+      if (owner.sods_entry_bind(base) !== 1) throw new Error('invalid initial entry binding');
+    },
+    wrap(compiler, wire, bias, explicit) {
+      // Do not charge generated code against the frame's input-size limit.
+      transfer(compiler, packet.subarray(0, at));
+      if (compiler.sods_stage_entry() !== 1) return 0;
+      transfer(compiler, wire);
+      return compiler.sods_wrap_entry(bias, explicit);
+    }
+  };
+}
+
 /** Compile the resident engine once. Translation admits and owns the source. */
 export function open(compilerBytes) { return openPath(compilerBytes, false); }
 // Keep the compact source frame separate from the reusable resident module.
@@ -143,18 +178,27 @@ async function openPath(compilerBytes, fixed) {
     })));
     // The canonical source/namespace frame is the final passive segment.
     // Borrow it from the owned root; do not retain or re-read the caller's ELF.
-    const origin={contract:compiler.sods_program_contract?.(),explicit,bias,
+    const origin={contract:compiler.sods_program_contract?.(),templates:compiler.sods_template_contract?.(),explicit,bias,
       input:wire.subarray(wire.length-admission.inputBytes)};
+    if (compiler.sods_entry_work) {
+      origin.entry = Object.freeze(Object.fromEntries(
+        ['starts','fetched','decoded','emitted','edges','codeBytes','frontier'].map(
+          (key,i) => [key,compiler.sods_entry_work(i) >>> 0])));
+    }
+    origin.cmc = compiler.sods_cmc_contract?.();
     if (!fixed) return programImage(wire,admission,sourceWork,makeDirectory,origin);
+    const entry = entryObject(compiler);
     return programImage(undefined,admission,sourceWork,makeDirectory,origin,{
       module,
       boot(owner){
         transfer(owner,wire);
         if(owner.sods_program_load(bias,explicit)!==1)throw new RangeError('unsupported program input');
+        entry?.link(owner);
       },
       wrap(){
-        transfer(compiler,wire);
-        if(compiler.sods_wrap_input(bias,explicit)!==1)throw new RangeError('unsupported program input');
+        if (!entry) transfer(compiler,wire);
+        const ok = entry ? entry.wrap(compiler, wire, bias, explicit) : compiler.sods_wrap_input(bias,explicit);
+        if(ok!==1)throw new RangeError('unsupported program input');
         return output();
       }
     });
@@ -179,6 +223,7 @@ export async function openDirect(compilerBytes) {
     const profile=preparationProfile(e.sods_program_contract?.());
     const learning=profile===undefined?undefined:learningCache(makeDirectory,profile);
     const state={learning};
+    entryObject(e)?.link(e);
     const process=attach(e,{realtimeMilliseconds,deferFreshCatalog:true,directSnapshot:true},learning);
     return runProcess(process,state,inputs);
   };
@@ -206,12 +251,15 @@ export async function run(input, write, options = {}) {
     module = input;
     await undefined;
   } else module = await WebAssembly.compile(ownedBytes(input));
-  const process = instantiate(module, write, {realtimeMilliseconds}, state?.learning, state && (()=>recordCompilation(state.work)),state?.fixed?.boot);
+  const observeFirst=Boolean(state && !state.fixed && realtimeMilliseconds===undefined);
+  const process = instantiate(module, write, {realtimeMilliseconds}, state?.learning,
+    state && (()=>recordCompilation(state.work)),state?.fixed?.boot,observeFirst);
   return runProcess(process,state,inputs,options);
 }
 
 async function runProcess(process,state,inputs,ordinaryOptions) {
   process.start(inputs);
+  process.enableEntry();
   if (state) process.linkedEntries();
   const record = state?.work ? recordWork(state.work,process,true) : undefined;
   if (ordinaryOptions?.files !== undefined) throw new TypeError('use the declared input namespace interface');

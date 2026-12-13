@@ -1,5 +1,6 @@
 //! Resident Tier-0 runs first-hit instructions in Wasm without compiling a new
 //! module. Observable state is committed per instruction and retained at Stop.
+mod template;
 use crate::{
     cache::{RelImage, SpanHandle, SpanIndex},
     code::Code,
@@ -60,10 +61,23 @@ struct Linked {
     meter: Option<[u64; 5]>,
     prepared_decodes: u64,
 }
+/// Only the first register-only prefix of a hosted static process is
+/// eligible. A taken edge queues work for the next positive grant, not
+/// the end of the previous lap. No state is shared between owners.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Initial {
+    Off,
+    Watch,
+    Confirm { head: u64, end: u64 },
+    Offered { end: u64 },
+    Bound,
+}
+
 pub struct Engine {
     pub(crate) memory: Memory,
     pub(crate) index: SpanIndex,
     rules: RuleStore,
+    pub(crate) entry_code: Option<Box<crate::tier::entry::Binding>>,
     pub cpu: Cpu,
     pub work: Work,
     pub(crate) load_work: crate::elf::LoadWork,
@@ -73,6 +87,8 @@ pub struct Engine {
     terminal: Option<Stop>,
     code: Code,
     compile_entries: bool,
+    shared_fallthrough: bool,
+    initial: Initial,
     // Only the source-owning Image enables cold successor acquisition. A
     // resident CPU or externally owned syscall engine keeps its older mode.
     linked: Option<Box<Linked>>,
@@ -100,6 +116,8 @@ pub struct Engine {
     pub(crate) acknowledged: Option<acknowledged::Output>,
 }
 impl Engine {
+    const SPAN_CAPACITY: usize = 8192;
+
     pub fn mapped(entry: u64, stack: u64, memory: Box<dyn crate::memory::ExternalMemory>) -> Self {
         let mut engine = Self::new(entry & !0xffff_ffff, u32::MAX); // Mapped starts share a 4-GiB window.
         engine.memory = Memory::external(memory);
@@ -131,19 +149,34 @@ impl Engine {
         Self::from_image(Image::parse_at(bytes, bias)?)
     }
     pub(crate) fn from_image(image: Image) -> Result<Self, ElfError> {
-        let mut e = Self::new(image.base, image.length);
+        let defer = image.source.holds_staging_page();
+        let mut e = if defer {
+            Self::with_index(image.base, image.length, SpanIndex::loading())
+        } else {
+            Self::new(image.base, image.length)
+        };
         e.load_work = image.map(&mut e.memory, &mut e.index)?;
         e.cpu.pc = image.entry;
         e.entry = image.entry;
         e.phdr = image.phdr;
         e.phnum = image.phnum;
+        // A released source page can hold the free list or worklist. Let
+        // the allocator reuse it without retaining the image into execution.
+        drop(image);
+        if defer {
+            e.index.reserve_placements(Self::SPAN_CAPACITY);
+        }
         Ok(e)
     }
     pub fn new(base: u64, length: u32) -> Self {
+        Self::with_index(base, length, SpanIndex::new(Self::SPAN_CAPACITY))
+    }
+    fn with_index(base: u64, length: u32, index: SpanIndex) -> Self {
         Self {
             memory: Memory::default(),
-            index: SpanIndex::new(8192),
+            index,
             rules: RuleStore::default(),
+            entry_code: None,
             cpu: Cpu::default(),
             work: Work::default(),
             load_work: crate::elf::LoadWork::default(),
@@ -153,6 +186,8 @@ impl Engine {
             terminal: None,
             code: Code::new(base, length),
             compile_entries: false,
+            shared_fallthrough: false,
+            initial: Initial::Off,
             linked: None,
             cold_pending: false,
             static_process: false,
@@ -384,6 +419,14 @@ impl Engine {
             }
         }
     }
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn compile_program_entries(&mut self) -> bool {
+        if !self.compile_entries() {
+            return false;
+        }
+        self.shared_fallthrough = self.catalog.is_enabled();
+        true
+    }
     pub fn compile_entries(&mut self) -> bool {
         if self.work.units != 0 || self.call_pending {
             return false;
@@ -477,7 +520,19 @@ impl Engine {
         let node=self.graph.admit_at(pc,offset,rule,handle).ok_or(Stop::Capacity)?;
         Ok((rule, node))
     }
-    /// Build only a bounded straight-line prefix of the newly selected entry.
+    /// Only a hosted static launch can service a first-block compile.
+    /// Bare synchronous roots and externally owned processes never opt in.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn select_root(&mut self) {
+        if self.static_process && !self.external_calls && !self.memory.is_external()
+            && !self.acknowledged_enabled()
+            && self.cpu.pc == self.entry && self.work.unique_starts == 0
+        {
+            self.initial = Initial::Watch;
+        }
+    }
+
+    /// Build a bounded, PC-ordered prefix of the newly selected entry.
     /// Preparation has no guest effects. A later unreadable/unsupported byte
     /// ends the prefix; it does not raise an exception for unexecuted code.
     #[cold]
@@ -490,16 +545,52 @@ impl Engine {
         let mut dependencies = Vec::new();
         let mut pc = entry;
         let mut handoffs = 0;
-        for _ in 0..64 {
+        let root = matches!(self.initial, Initial::Offered { .. });
+        let link = root || self.linked.is_some();
+        let mut edges = 0u64;
+        let mut gaps = 0u64;
+        // One bit per possible byte in a 64-instruction x86 prefix. A
+        // known destination can extend the walk past a jump, but is not
+        // an instruction identity: resolve and authorize it as usual.
+        let mut destinations = [0u64; 15];
+        let bit = |pc: u64| {
+            let delta = pc.wrapping_sub(entry);
+            (delta < 15 * 64).then_some(((delta >> 6) as usize, 1u64 << (delta & 63)))
+        };
+        // A taken initial back edge delimits a local interval. Visit both
+        // arms in PC order, then link backward edges to exact starts. The
+        // two-level set picks the next forward PC in constant time.
+        let mut words = 0u16;
+        if root {
+            words = 1;
+            destinations[0] = 1;
+        }
+        for _ in 0..u64::BITS {
+            if root {
+                if words == 0 {
+                    break;
+                }
+                let i = words.trailing_zeros() as usize;
+                let word = &mut destinations[i];
+                pc = entry + (i as u64 * 64 + u64::from(word.trailing_zeros()));
+                *word &= *word - 1;
+                if *word == 0 {
+                    words &= words - 1;
+                }
+            }
+            if let Initial::Offered { end } = self.initial && pc > end {
+                break;
+            }
             if pc != entry && self.code.ready(pc, &self.index, &self.memory) {
+                if root {
+                    return false;
+                }
                 let last = operations.last_mut().unwrap();
                 let handoff = Target::Outside(Exit {
                     pc,
                     kind: ExitKind::Handoff,
                 });
-                if !matches!(last.rule.instruction, Instruction::Branch(..))
-                    || matches!(last.taken,Target::Outside(e) if e.pc==pc)
-                {
+                if matches!(last.taken, Target::Outside(e) if e.pc == pc) {
                     last.taken = handoff;
                 }
                 last.fallthrough = handoff;
@@ -507,9 +598,16 @@ impl Engine {
                 break;
             }
             let Ok((rule, dependency)) = self.resolve(pc) else {
+                if root {
+                    return false;
+                }
                 break;
             };
-            if !crate::tier::supported(rule.instruction)
+            if root {
+                if !crate::tier::register_only(rule.instruction) {
+                    return false;
+                }
+            } else if !crate::tier::supported(rule.instruction)
                 && !(self.linked.is_some() && matches!(rule.instruction, Instruction::Return(_)))
             {
                 break;
@@ -520,16 +618,44 @@ impl Engine {
                 _ => next,
             };
             let position = operations.len() as u32;
+            // Use the same straight fallthrough as the linked Image after a
+            // forward conditional, even if the receipt could not be retained.
+            // A raw root still stops at every unconditional transfer or back
+            // edge and never acquires the linked driver's RET or call policy.
+            let follow = link || (self.shared_fallthrough
+                && matches!(rule.instruction, Instruction::Branch(_, d) if d > 0));
+            if follow && target != next {
+                // Leave an enclosing loop to the ordinary region policy.
+                if root && target < entry {
+                    return false;
+                }
+                edges |= 1u64 << position;
+                let after = if root { pc } else { next };
+                if target > after && let Some((word, mask)) = bit(target) {
+                    destinations[word] |= mask;
+                    if root {
+                        words |= 1 << word;
+                    }
+                }
+            }
+            if root && !matches!(rule.instruction, Instruction::Jump(_))
+                && let Some((word, mask)) = bit(next)
+            {
+                destinations[word] |= mask;
+                words |= 1 << word;
+            }
             if let Some(last) = operations.last_mut() {
                 let inside = Target::Inside(position);
-                // The fallthrough is already part of this real module. Keep a
-                // conditional's other target as its own dynamic outside edge.
-                if !matches!(last.rule.instruction, Instruction::Branch(..))
-                    || matches!(last.taken,Target::Outside(e) if e.pc==pc)
-                {
+                // The fallthrough is now in this module. Resolve any other
+                // direct edge only after all authorized starts are known.
+                if matches!(last.taken, Target::Outside(e) if e.pc == pc) {
                     last.taken = inside;
                 }
-                last.fallthrough = inside;
+                if matches!(last.fallthrough, Target::Outside(e) if e.pc == pc) {
+                    last.fallthrough = inside;
+                } else {
+                    gaps |= 1u64 << (position - 1);
+                }
             }
             operations.push(Operation {
                 pc,
@@ -544,15 +670,23 @@ impl Engine {
                 }),
             });
             dependencies.push(dependency);
-            if (self.linked.is_none() && matches!(rule.instruction, Instruction::Branch(..)))
-                || matches!(
-                    rule.instruction,
-                    Instruction::Jump(_)
-                        | Instruction::Return(_)
-                        | Instruction::Push(_, _)
-                        | Instruction::Pop(_, _)
-                )
-            {
+            if root {
+                continue;
+            }
+            // The next byte after JMP need not be dead: in a diamond
+            // it is the other arm of a preceding conditional. Continue
+            // only on a prior edge. A zero-displacement jump by itself
+            // remains an independent placement and scheduling boundary.
+            let stop = match rule.instruction {
+                Instruction::Jump(_) => {
+                    self.linked.is_none()
+                        || !bit(next).is_some_and(|(word, mask)| destinations[word] & mask != 0)
+                }
+                Instruction::Branch(..) => !follow,
+                Instruction::Return(_) | Instruction::Push(_, _) | Instruction::Pop(_, _) => true,
+                _ => false,
+            };
+            if stop {
                 break;
             }
             pc = next;
@@ -560,12 +694,159 @@ impl Engine {
         if operations.is_empty() {
             return false;
         }
-        self.code.prepare(Plan {
+        if let Initial::Offered { end } = self.initial {
+            let last = operations.last().unwrap();
+            if last.pc != end || !matches!(last.taken, Target::Outside(e) if e.pc == entry) {
+                return false;
+            }
+        }
+        // Interleaved starts need not be consecutive in byte order.
+        while gaps != 0 {
+            let i = gaps.trailing_zeros() as usize;
+            gaps &= gaps - 1;
+            if let Target::Outside(exit) = operations[i].fallthrough
+                && let Ok(j) = operations.binary_search_by_key(&exit.pc, |op| op.pc)
+            {
+                let inside = Target::Inside(j as u32);
+                operations[i].fallthrough = inside;
+                if matches!(operations[i].taken, Target::Outside(e) if e.pc == exit.pc) {
+                    operations[i].taken = inside;
+                }
+            }
+        }
+        // The linear prefix is strictly PC-ordered. An exact start has its
+        // own checked dependency, not merely an address in another encoding.
+        // An overlapping stream must earn its own exact dependencies.
+        let mut overlaps = 0u64;
+        let has_edges = edges != 0;
+        while edges != 0 {
+            let i = edges.trailing_zeros() as usize;
+            edges &= edges - 1;
+            if let Target::Outside(exit) = operations[i].taken {
+                if let Ok(j) = operations.binary_search_by_key(&exit.pc, |op| op.pc) {
+                    operations[i].taken = Target::Inside(j as u32);
+                } else if entry < exit.pc && exit.pc < operations.last().unwrap().pc {
+                    overlaps |= 1u64 << i;
+                }
+            }
+        }
+        if overlaps != 0 {
+            if root {
+                return false;
+            }
+            self.join_overlaps(&mut operations, &mut dependencies, overlaps);
+        }
+        let plan = Plan {
             entry,
             operations,
             dependencies,
             handoffs,
-        })
+        };
+        // The same immutable plan needs the same bytecode even after the
+        // receipt table fills. Admission and prior hits cannot select a body.
+        if !root
+            && self.code.templates_enabled
+            && let Some(shape) = crate::tier::template::Shape::of(&plan)
+        {
+            return self.code.prepare_template(plan, shape);
+        }
+        self.code.prepare_with_cursor(plan, has_edges)
+    }
+    /// Admit an alternate straight stream only if it rejoins an exact
+    /// authorized start inside this prefix. A byte offset is a lookup key,
+    /// never a decode or an authorization. Keep the terminal operation last.
+    #[cold]
+    #[inline(never)]
+    fn join_overlaps(
+        &mut self,
+        ops: &mut Vec<Operation>,
+        dependencies: &mut Vec<SpanHandle>,
+        mut edges: u64,
+    ) {
+        const LIMIT: usize = u64::BITS as usize;
+        const UNKNOWN: u8 = u8::MAX;
+        const DECLINED: u8 = LIMIT as u8;
+        let entry = ops[0].pc;
+        let end = ops.last().unwrap().pc;
+        let original = ops.len();
+        // At most 15 bytes per original instruction. Only this cold case
+        // needs the temporary byte index, not an owner or dispatch table.
+        let mut starts = [UNKNOWN; LIMIT * 15];
+        let offset = |pc| (pc - entry) as usize;
+        for (i, op) in ops.iter().enumerate() {
+            starts[offset(op.pc)] = i as u8;
+        }
+        while edges != 0 {
+            let from = edges.trailing_zeros() as usize;
+            edges &= edges - 1;
+            let Target::Outside(exit) = ops[from].taken else { continue };
+            let first = ops.len();
+            let mut pc = exit.pc;
+            while starts[offset(pc)] == UNKNOWN && ops.len() < LIMIT {
+                starts[offset(pc)] = DECLINED;
+                if self.code.ready(pc, &self.index, &self.memory) {
+                    break;
+                }
+                let Ok((rule, dependency)) = self.resolve(pc) else { break };
+                if !crate::tier::supported(rule.instruction)
+                    || matches!(rule.instruction, Instruction::Jump(_) | Instruction::Branch(..)
+                        | Instruction::Push(..) | Instruction::Pop(..))
+                    || u64::from(rule.length) > end - pc
+                {
+                    break;
+                }
+                let inside = Target::Inside(ops.len() as u32 + 1);
+                ops.push(Operation { pc, rule, taken: inside, fallthrough: inside });
+                dependencies.push(dependency);
+                pc += u64::from(rule.length);
+            }
+            let join = starts[offset(pc)];
+            if join >= DECLINED {
+                ops.truncate(first);
+                dependencies.truncate(first);
+                continue;
+            }
+            let target = if first == ops.len() {
+                join
+            } else {
+                let last = ops.last_mut().unwrap();
+                last.taken = Target::Inside(join.into());
+                last.fallthrough = last.taken;
+                for (i, op) in ops.iter().enumerate().skip(first) {
+                    starts[offset(op.pc)] = i as u8;
+                }
+                first as u8
+            };
+            ops[from].taken = Target::Inside(target.into());
+        }
+        if ops.len() == original {
+            return;
+        }
+        // Preserve the ordered plan invariant used at early exits and cuts.
+        // Renumber only indices, never PCs or their aligned span handles.
+        let mut position = [0u8; LIMIT];
+        let mut next = 0;
+        for &i in &starts[..=offset(end)] {
+            if i < DECLINED {
+                position[i as usize] = next;
+                next += 1;
+            }
+        }
+        for op in ops.iter_mut() {
+            for target in [&mut op.taken, &mut op.fallthrough] {
+                if let Target::Inside(i) = target {
+                    *i = position[*i as usize].into();
+                }
+            }
+        }
+        for i in 0..ops.len() {
+            while i != position[i] as usize {
+                let j = position[i] as usize;
+                position.swap(i, j);
+                ops.swap(i, j);
+                dependencies.swap(i, j);
+            }
+        }
     }
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn observe_learning(&mut self, consume: bool) -> bool {
@@ -573,6 +854,14 @@ impl Engine {
             return false;
         }
         self.catalog.enable(consume)
+    }
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn enable_templates(&mut self) -> bool {
+        if self.work.units != 0 || !self.catalog.is_enabled() || self.code.templates_enabled {
+            return false;
+        }
+        self.code.templates_enabled = true;
+        true
     }
     /// Import only the private preparation channel of this owned Image. Rule
     /// records confer content knowledge, not placement or executable authority.
@@ -620,6 +909,9 @@ impl Engine {
     }
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn export_plan(&self) -> Vec<u8> {
+        if let Some(shape) = self.code.pending_shape() {
+            return shape.receipt();
+        }
         self.code
             .pending_record(&self.index, &self.rules)
             .map(|record| crate::learning::plan_bytes(&record))
@@ -650,7 +942,7 @@ impl Engine {
             return false;
         }
         let Some((artifact, record)) = self.code.learned(pc) else {
-            return false;
+            return self.code.has_templates() && self.restore_template(pc);
         };
         let mut plan = record.plan();
         // A prior owner's byte observations are not present-owner permissions.
@@ -676,6 +968,9 @@ impl Engine {
     }
     pub(crate) fn set_catalog_scope(&mut self, image: u64, reader: u64, incarnation: u64) -> bool {
         self.catalog.set_scope(image, reader, incarnation)
+    }
+    pub(crate) fn catalog_pause_empty(&mut self, scope: [u64; 3]) -> bool {
+        self.work.units == 0 && self.catalog.pause_empty(scope)
     }
     pub(crate) fn catalog_resume_consuming(&mut self, image: u64, reader: u64, incarnation: u64) -> bool {
         self.catalog.resume_consuming(image, reader, incarnation)
@@ -711,7 +1006,9 @@ impl Engine {
                 ok
             }
             crate::catalog::Imported::Plan(id, offset, bytes) => {
-                let ok = if let Some(record) = crate::learning::read_plan(&bytes) {
+                let ok = if let Some(shape) = crate::tier::template::Shape::read(&bytes) {
+                    self.code.learn_shape(id, shape)
+                } else if let Some(record) = crate::learning::read_plan(&bytes) {
                     if record.entry != self.base + u64::from(offset) {
                         false
                     } else {
@@ -733,10 +1030,16 @@ impl Engine {
         }
         true
     }
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn enable_entry(&mut self) -> bool {
+        self.static_process && !self.call_pending && self.work.units == 0
+            && !self.external_calls && !self.acknowledged_enabled()
+            && self.entry_code.as_mut().is_none_or(|entry| entry.activate(&mut self.rules))
+    }
     pub fn run(&mut self,budget:u32,io:&mut impl Io)->Stop{
         // Each field is owned by its original subsystem; do not maintain a
         // second mutable mask that could survive reset, rebind or guest exit.
-        if self.scalar_blockers()!=0 {return self.run_full(budget,io,None);}
+        if self.entry_code.as_ref().is_some_and(|s| s.enabled) || self.scalar_blockers()!=0 {return self.run_full(budget,io,None);}
         self.run_scalar_fast(budget,io)
     }
     #[inline]
@@ -749,6 +1052,14 @@ impl Engine {
           | (u16::from(self.catalog.consumes())<<5)
           | (u16::from(cfg!(all(target_arch="wasm32",feature="fusion-observation")))<<6)
     }
+    #[inline]
+    fn watch_prefix(&mut self, op: Instruction) {
+        if matches!(self.initial, Initial::Watch | Initial::Confirm { .. })
+            && (self.work.units >= 64 || !crate::tier::register_only(op))
+        {
+            self.initial = Initial::Off;
+        }
+    }
     #[inline(never)]
     fn run_scalar_fast(&mut self,mut left:u32,io:&mut impl Io)->Stop {
         while left>0 {
@@ -759,6 +1070,7 @@ impl Engine {
             if self.graph.bridge_due(node) || rule.flags & crate::x86::RULE_REP_MOVS!=0 {
                 return self.run_full(left,io,Some((rule,node)));
             }
+            self.watch_prefix(rule.instruction);
             let next=pc.wrapping_add(u64::from(rule.length));
             left-=1;self.work.units+=1;
             match self.step(&rule.instruction,next,io){
@@ -776,17 +1088,39 @@ impl Engine {
                 }
             }
             if rule.flags & crate::x86::RULE_CTRL !=0 {
-                if let Some(s)=self.after_fast_control(pc,next,&rule.instruction){return s;}
+                if let Some(s)=self.after_control(pc,next,&rule.instruction){return s;}
             }
             if left!=0 && self.scalar_blockers()!=0{return self.run_full(left,io,None);}
         }
         Stop::Budget
     }
     #[cold] #[inline(never)]
-    fn after_fast_control(&mut self,pc:u64,next:u64,ins:&Instruction)->Option<Stop>{
+    fn after_control(&mut self,pc:u64,next:u64,ins:&Instruction)->Option<Stop>{
         if self.compile_entries && matches!(ins,Instruction::Indirect(..)){self.cold_entry=Some(self.cpu.pc);}
         if let Instruction::Branch(_,d)|Instruction::Jump(d)=*ins{
             let target=next.wrapping_add(d as u64);
+            if self.cpu.pc == target && target <= pc
+                && matches!(self.initial, Initial::Watch | Initial::Confirm { .. })
+            {
+                let first = self.initial == Initial::Watch;
+                let same = self.initial == Initial::Confirm { head: target, end: pc };
+                self.initial = Initial::Off;
+                if (first || same) && target >= self.entry && pc - target < 15 * 64
+                    && let Some((estimate, complete)) = self.graph.countdown_work(target, pc, &self.cpu)
+                    && self.hot.initial_demand(estimate)
+                {
+                    if complete {
+                        self.initial = Initial::Offered { end: pc };
+                        self.cold_entry = Some(target);
+                        return None;
+                    }
+                    // One more real lap can expose the alternate arm, without
+                    // speculative fetch, emission, or an unbounded graph scan.
+                    if first {
+                        self.initial = Initial::Confirm { head: target, end: pc };
+                    }
+                }
+            }
             if self.hot.branch(pc,target,self.cpu.pc==target,self.work.retired) && self.prepare_region(target,false){
                 self.work.promoted+=1;return Some(Stop::Hot{header:target,backedge:pc});
             }
@@ -831,6 +1165,33 @@ impl Engine {
                     return Stop::Catalog;
                 }
             }
+            // A successful entry leaves at the exact next instruction. A
+            // declined guard consumes no work and takes the precise path below.
+            if self.resident_once.is_none() && self.cold_entry.is_none() && self.initial != Initial::Bound
+                && !self.external_calls && !self.acknowledged_enabled()
+                && let Some(entry) = &mut self.entry_code
+                && let Some((rest,end)) = entry.run(&mut self.cpu, &mut self.memory, left, self.initial == Initial::Watch)
+                && rest < left
+            {
+                let retired = u64::from(left - rest);
+                self.work.retired += retired;
+                self.work.units += retired;
+                if self.compile_entries && entry.frontier.binary_search(&self.cpu.pc).is_ok() {
+                    self.cold_entry=Some(self.cpu.pc);
+                }
+                if end!=0 || self.work.units>=64 {
+                    self.initial = Initial::Off;
+                    if end != 0 && self.work.units<=64 && self.cpu.pc>=self.entry
+                        && let Some(estimate) = entry.demand(&self.cpu,end)
+                        && self.hot.initial_demand(estimate)
+                    {
+                        self.initial = Initial::Offered{end};
+                        self.cold_entry = Some(self.cpu.pc);
+                    }
+                }
+                left = rest;
+                continue;
+            }
             let previous_decline = declined.take();
             let resident_once = self.resident_once == Some(self.cpu.pc);
             if let Some(entry) = self
@@ -840,6 +1201,10 @@ impl Engine {
             {
                 if self.acquire_cold_entry(entry) {
                     return Stop::Hot { header: entry, backedge: entry };
+                }
+                if self.catalog.request().is_some() {
+                    self.cold_entry = Some(entry);
+                    return Stop::Catalog;
                 }
             }
             #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
@@ -861,7 +1226,7 @@ impl Engine {
                     &mut self.memory,
                     &mut self.index,
                     self.static_process,
-                    linked,
+                    linked || self.initial == Initial::Bound,
                     #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
                     observation_grant.is_some(),
                 )
@@ -889,10 +1254,18 @@ impl Engine {
                     || cfg!(not(target_arch = "wasm32")) && self.code.has_entries())
                 && self.restore_observed(self.cpu.pc)
             {
+                if matches!(self.initial, Initial::Watch | Initial::Confirm { .. }) {
+                    self.initial = Initial::Bound;
+                } else {
+                    self.initial = Initial::Off;
+                }
                 return Stop::Hot {
                     header: self.cpu.pc,
                     backedge: self.cpu.pc,
                 };
+            }
+            if self.catalog.request().is_some() {
+                return Stop::Catalog;
             }
             // Reuse a checked offset only for the exact same PC.
             let offset = if self.cpu.pc == dispatch_pc {
@@ -922,6 +1295,12 @@ impl Engine {
             }
             self.resident_once = None;
             let next = pc.wrapping_add(rule.length as u64);
+            // Only uninterrupted cuts in the selected bound loop use
+            // its cursor. A scalar operation leaves that origin behind.
+            if self.initial == Initial::Bound {
+                self.initial = Initial::Off;
+            }
+            self.watch_prefix(rule.instruction);
             if self.acknowledged_enabled() && matches!(rule.instruction, Instruction::Syscall) {
                 if let Some(stop) = self.acknowledged_checkpoint(rule.instruction, next, node) {
                     return stop;
@@ -994,20 +1373,9 @@ impl Engine {
             if retires {
                 self.graph.retired(node, self.cpu.pc);
             }
-            if self.compile_entries && matches!(rule.instruction, Instruction::Indirect(_, _)) {
-                self.cold_entry = Some(self.cpu.pc);
-            }
-            if let Instruction::Branch(_, d) | Instruction::Jump(d) = rule.instruction {
-                let target = next.wrapping_add(d as u64);
-                let taken = self.cpu.pc == target;
-                if self.hot.branch(pc, target, taken, self.work.retired)
-                    && self.prepare_region(target, false)
-                {
-                    self.work.promoted += 1;
-                    return Stop::Hot {
-                        header: target,
-                        backedge: pc,
-                    };
+            if rule.flags & crate::x86::RULE_CTRL != 0 {
+                if let Some(stop) = self.after_control(pc, next, &rule.instruction) {
+                    return stop;
                 }
             }
         }
@@ -1016,12 +1384,17 @@ impl Engine {
     #[cold]
     #[inline(never)]
     fn acquire_cold_entry(&mut self, entry: u64) -> bool {
-        if let Some(h) = self.linked.as_mut() {
-            h.at = Some(entry);
-        }
+        let root = matches!(self.initial, Initial::Offered { .. });
         let before = (self.code.work, self.work.decoded);
-        let prepared = self.restore_entry(entry) || self.prepare_entry(entry);
+        let restored = self.restore_entry(entry);
+        if self.catalog.request().is_some() {
+            return false;
+        }
+        let prepared = restored || self.prepare_entry(entry);
         if let Some(h) = self.linked.as_mut() {
+            if !root {
+                h.at = Some(entry);
+            }
             let after = self.code.work;
             let misses = self.work.decoded - before.1;
             h.prepared_decodes += misses;
@@ -1031,6 +1404,9 @@ impl Engine {
                 m[2] += misses;
                 m[3] += after.emitted - before.0.emitted;
             }
+        }
+        if root {
+            self.initial = if prepared { Initial::Bound } else { Initial::Off };
         }
         if prepared {
             self.cold_pending = true;
@@ -1083,8 +1459,14 @@ impl Engine {
         if self.code.ready(entry, &self.index, &self.memory) {
             return false;
         }
+        #[cfg(target_arch = "wasm32")]
+        let allow_local = !bridge && self.static_process && self.linked.is_some()
+            && !self.external_calls && !self.acknowledged_enabled()
+            && self.memory.local_read_scope() && !cfg!(feature = "fusion-observation");
+        #[cfg(not(target_arch = "wasm32"))]
+        let allow_local = false;
         let code = &mut self.code;
-        let Some(plan) = self.graph.plan(entry, &self.index, |pc| {
+        let Some(plan) = self.graph.plan_with_local(entry, &self.index, allow_local, |pc| {
             code.ready(pc, &self.index, &self.memory)
         }) else {
             return false;
@@ -1124,6 +1506,9 @@ impl Engine {
         if self.fusion.awaiting() == Some(request) {
             return false;
         }
+        if let Some(shape) = self.code.pending_shape() {
+            return self.code.retain_shape(artifact, shape);
+        }
         let Some(record) = self.code.pending_record(&self.index, &self.rules) else {
             return false;
         };
@@ -1132,7 +1517,12 @@ impl Engine {
     /// The owner has filled a private Wasm slot. Only Code::bind may publish
     /// it after rechecking this pending ticket and every live dependency.
     /// An immutable shared recipe is a candidate, never execution permission.
-    pub fn bind(&mut self, request: u64, slot: u32) -> bool {
+    pub fn bind(
+        &mut self,
+        request: u64,
+        slot: u32,
+        #[cfg(target_arch = "wasm32")] cursor: bool,
+    ) -> bool {
         #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
         let fused = if let Some(attempt) = self.fusion.settle(request) {
             if attempt.units != self.work.units
@@ -1150,6 +1540,10 @@ impl Engine {
         #[cfg(not(all(target_arch = "wasm32", feature = "fragment-fusion")))]
         let fused = false;
         let entry = self.code.pending_entry();
+        let template = self
+            .code
+            .pending_shape()
+            .map(|_| self.code.pending_artifact());
         let was_cold = self.cold_pending;
         self.cold_pending = false;
         let current = request != 0 && self.code.request() == request;
@@ -1158,12 +1552,20 @@ impl Engine {
             slot,
             &self.index,
             &self.memory,
+            #[cfg(target_arch = "wasm32")]
+            cursor,
             #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
             fused,
         ) {
             if current && !fused {
                 if let Some(pc) = entry {
                     self.code.forget_learned(pc);
+                    if let Some(id) = template
+                        && let Some(offset) = self.relative_pc(pc)
+                    {
+                        self.code.forget_shape(pc);
+                        self.catalog.forget_plan(offset, id);
+                    }
                 }
             }
             return false;

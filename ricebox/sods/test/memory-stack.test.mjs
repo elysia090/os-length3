@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {spawnSync} from "node:child_process";
 import {assemble,compare,guest,halt,startWitness,translate} from "./native-oracle.mjs";
-import {observeGlobals} from "./observe-globals.mjs";
 import {run} from "../src/index.mjs";
 
 const exit="mov $37,%edi; "+halt;
@@ -41,7 +40,7 @@ test("source faults precede destination checks; a partial 8-byte operand never r
       '.section .a,"aw"\nslot:.fill 4096,1,0x59\n.section .s,"aw"\nst:.fill 4088,1,0xa3\ncoldptr:.quad cold'),segments);
     const ref=native(f);assert.equal(ref.signal,"SIGSEGV");
     const image=translate(f.elf);
-    const e=(await WebAssembly.instantiate(observeGlobals(image.bytes,[["sp",4],["fl",16],["after",15],["operand",12]]),{io:{write(){assert.fail();}}})).instance.exports;
+    const e=(await WebAssembly.instantiate(image.bytes,{io:{write(){assert.fail();}}})).instance.exports;
     const oldsp=0x100420000n+BigInt(s),address=region+BigInt(a),stack=pop?oldsp:oldsp-8n;
     const all=()=>[region,0x100420000n].map(base=>Buffer.from(new Uint8Array(e.memory.buffer,e.address(base,4096n,4),4096)));
     const before=all(),lookups=[];
@@ -49,8 +48,8 @@ test("source faults precede destination checks; a partial 8-byte operand never r
     assert.equal(startWitness(e,1,0,1),-2);await assert.rejects(resume(),WebAssembly.RuntimeError);
     const accesses=pop?[[stack,4],[address,2]]:[[address,4],[stack,2]];
     assert.deepEqual(lookups,mask&(pop?2:1)?accesses.slice(0,1):accesses);
-    assert.equal(e.sp.value,oldsp);assert.equal(e.operand.value,address);assert.equal(e.after.value,0n);
-    assert.equal(e.fl.value&0xcd5n,0x495n);assert.deepEqual(all(),before);
+    assert.equal(e.g4.value,oldsp);assert.equal(e.g12.value,address);assert.equal(e.g15.value,0n);
+    assert.equal(e.rflags.value&0xcd5n,0x495n);assert.deepEqual(all(),before);
   }
 });
 

@@ -10,8 +10,8 @@ export function programImage(wire,admission,source,makeDirectory,origin,fixed) {
   const raw = () => wire??=fixed.wrap();
   const work=workTotals(), connected=new WeakSet();
   const profile=preparationProfile(origin.contract);
-  const learning=profile===undefined ? undefined : learningCache(makeDirectory,profile);
-  const image=Object.freeze({get bytes(){return raw().slice();},work,admission,source,
+  const learning=profile===undefined ? undefined : learningCache(makeDirectory,profile,origin.templates);
+  const image=Object.freeze({get bytes(){return raw().slice();},work,admission,source,entry:origin.entry,
     module(){return compiled??=WebAssembly.compile(raw());},
     connect(exports) {
       if(!exports || !(exports.memory instanceof WebAssembly.Memory) || typeof exports.resume!=='function' || typeof exports.address!=='function')
@@ -127,6 +127,7 @@ export async function startExternalImage(view, options) {
 function requireSameProgram(e,origin){
   const refuse=()=>{throw new TypeError('root origin does not match this Image');};
   if(preparationProfile(origin.contract)===undefined || e.sods_program_contract?.()!==origin.contract ||
+     (origin.cmc!==undefined && origin.cmc!==0x434d4301) || e.sods_cmc_contract?.()!==origin.cmc ||
      e.sods_root_explicit?.value!==origin.explicit ||
      e.sods_root_bias?.value!==BigInt.asIntN(64,origin.bias) ||
      e.sods_root_size?.value!==origin.input.length || typeof e.sods_root_read!=='function' ||

@@ -1,0 +1,157 @@
+// Observe the real owner and then the very same generated module at grants
+// and register states that would be impractical to reach through promotion.
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+
+import {assemble, instantiate, module} from './support.mjs';
+import {checkShape, instructions} from './register-loop/shape.mjs';
+
+const ring = ['add %rbx,%rax', 'add %rdx,%rbx', 'add %r8,%rdx', 'add %rax,%r8'];
+const regs = {rax:0, rcx:1, rdx:2, rbx:3, r8:8, r10:10, r11:11};
+const uint = v => BigInt.asUintN(64, v);
+const sint = v => BigInt.asIntN(64, v);
+const high = 1n << 63n, max = 2n * high - 1n;
+
+async function capture(body, {jump='jnz', dec='dec %rcx', count=40000, native=false} = {}) {
+  const ops = [...body, dec, jump + ' head'];
+  const elf = await assemble(`
+    mov $-1,%rax
+    mov $3,%ebx
+    mov $5,%edx
+    mov $7,%r8d
+    mov $0,%r10d
+    mov $${count},%ecx
+  head:
+    ${ops.map((op,i) => 'step' + i + ': ' + op).join('\n')}
+  done:
+    pushfq
+    push %rcx
+    push %r8
+    push %rdx
+    push %rbx
+    push %rax
+    mov $48,%edx
+    mov %rsp,%rsi
+    mov $1,%edi
+    mov $1,%eax
+    syscall
+    mov $37,%edi
+    mov $60,%eax
+    syscall`, false, native);
+  const chunks = [], engine = instantiate(module, (_,b) => {
+    chunks.push(Buffer.from(b));
+    return b.length;
+  });
+  engine.load(elf.bytes);
+  const stop = engine.run(16000);
+  assert.equal(stop.code, 6);
+  const head = elf.symbols.get('head');
+  assert.equal(stop.pc, head);
+  const pcs = ops.map((_,i) => elf.symbols.get('step' + i));
+  pcs.push(elf.symbols.get('done'));
+  return {raw:engine.pendingModule(), engine, chunks, elf, ops, offsets:pcs.map(x => x-head)};
+}
+
+// An eager x86 oracle. Never use the candidate's flag liveness or loop count.
+function advance(s, ops, offsets) {
+  const i = s.index;
+  s.last = s.base + offsets[i];
+  if (i === ops.length - 1) {
+    s.index = s.flags & 64n ? i+1 : 0;
+  } else {
+    const [op, a, b] = ops[i].split(/[ ,]+/);
+    const dec = op === 'dec', add = op === 'add';
+    const dst = regs[(dec ? a : b).slice(1)];
+    const x = s.gpr[dst], y = dec ? 1n : a[0] === '$' ? uint(BigInt(a.slice(1))) : s.gpr[regs[a.slice(1)]];
+    const wide = add ? x + y : x - y, z = uint(wide);
+    const signed = add ? sint(x) + sint(y) : sint(x) - sint(y);
+    const cf = dec ? (s.flags & 1n) : BigInt(wide < 0n || wide > max);
+    const pf = (z & 255n).toString(2).replaceAll('0','').length % 2 === 0;
+    const af = add ? x%16n + y%16n >= 16n : x%16n < y%16n;
+    s.flags = (s.flags & ~0x8d5n) | cf | (pf ? 4n : 0n) | (af ? 16n : 0n) |
+      (z === 0n ? 64n : 0n) | (z >= high ? 128n : 0n) |
+      (signed < -high || signed >= high ? 2048n : 0n);
+    s.gpr[dst] = z;
+    s.index++;
+  }
+  s.retired++;
+}
+
+function checkCuts({raw,ops,offsets}) {
+  const memory = new WebAssembly.Memory({initial:1, maximum:1});
+  const {run} = new WebAssembly.Instance(new WebAssembly.Module(raw), {engine:{memory}}).exports;
+  checkShape(raw, false);
+  const ins = instructions(raw).operations;
+  assert.equal(ins.filter(i => i.op === 0x03).length, 2, 'whole-lap and ordinary loops');
+  assert(!ins.some(i => i.op === 0x6e || i.op === 0x7e), 'no trip division or scaled advance');
+  const frame = 64, cpu = 256, ram = Buffer.from(memory.buffer);
+  assert.equal(run(-1,0), 0, 'zero grant reads no frame');
+  const values = [0n,1n,2n,high-1n,high,max,15n,16n];
+  for (const [j,counter] of values.entries()) {
+    for (const flags of [0x202n, 0xed7n, 0x303n]) {
+      const base = j % 2 ? 0x555578001000n : 0x403000n;
+      const gpr = Array.from({length:16}, (_,i) => values[(i+j)%values.length]);
+      gpr[1] = counter;
+      const s = {gpr:[...gpr],flags,base,index:0,last:base-29n,retired:0};
+      ram.fill(0x59);
+      ram.writeUInt32LE(cpu, frame);
+      ram.writeBigUInt64LE(s.last,frame+16);
+      gpr.forEach((v,i) => ram.writeBigUInt64LE(v,cpu+i*8));
+      ram.writeBigUInt64LE(base,cpu+128);
+      ram.writeBigUInt64LE(flags,cpu+136);
+      const initial = Buffer.from(ram), expected = Buffer.from(ram);
+      for (let grant=0; grant<=2*ops.length+1; grant++) {
+        initial.copy(ram);
+        s.gpr.forEach((v,i) => expected.writeBigUInt64LE(v,cpu+i*8));
+        expected.writeBigUInt64LE(s.base+offsets[s.index],cpu+128);
+        expected.writeBigUInt64LE(s.flags,cpu+136);
+        expected.writeBigUInt64LE(s.last,frame+16);
+        assert.equal(run(frame,grant) >>> 0, s.retired);
+        assert(ram.equals(expected), 'full frame, flags, PC, LAST and canaries at grant '+grant);
+        if (s.index < ops.length) advance(s,ops,offsets);
+      }
+    }
+  }
+}
+
+test('full and short JNZ grants preserve last carry, aliases and relocated exits', async () => {
+  for (const body of [
+    ring, ['sub $-1,%r11','sub %rcx,%r10'], ['add %rcx,%rcx'],
+    ['sub %r10,%rcx'], ['add $1,%rcx'],
+    Array.from({length:62}, (_,i) => i%2 ? 'sub %rax,%r11' : 'add %r11,%r10'),
+  ]) checkCuts(await capture(body));
+});
+
+test('counted, alternate flags, widths and conditions retain their own paths', async () => {
+  for (const [first,options,counted] of [
+    ['add $1,%rax',{},true], ['adc $1,%rax'], ['sbb $1,%rax'], ['inc %rax',{},true],
+    ['add %ebx,%eax',{dec:'dec %ecx'}], ['add $1,%rcx',{jump:'jz',count:0}],
+  ]) {
+    const {raw} = await capture([first],options);
+    const ins = instructions(raw).operations;
+    assert.equal(ins.filter(i => i.op === 0x03).length,1,first);
+    assert.equal(ins.filter(i => i.op === 0x6e).length,counted ? 1 : 0,first);
+  }
+});
+
+test('dependent register ring resumes each interior cut and agrees with native Linux',async () => {
+  const {engine, chunks, elf} = await capture(ring,{native:true});
+  assert.equal(elf.native.status,37);
+  assert.equal(elf.native.stdout.length,48);
+  assert.equal(await engine.compilePending(),true);
+  const end = 6n + 6n*40000n;
+  for (const grant of [0,1,5,2,4,3,3,4,2,5,1,6,8191,8192,8193]) {
+    const before = engine.work();
+    assert.equal(engine.run(grant).code,0);
+    const after = engine.work();
+    assert.equal(after.retired-before.retired,BigInt(grant));
+    assert.equal(after.units-before.units,BigInt(grant));
+  }
+  assert.equal(engine.run(Number(end-engine.work().retired)).code,0);
+  assert.equal(engine.work().retired,end);
+  assert.equal(engine.work().units,end);
+  assert.equal(engine.context().pc,elf.symbols.get('done'));
+  assert(engine.work().tier1Retired > 200000n);
+  assert.equal(engine.run(100).exit,37);
+  assert.deepEqual(Buffer.concat(chunks),elf.native.stdout);
+});

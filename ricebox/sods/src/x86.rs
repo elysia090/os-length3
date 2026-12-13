@@ -151,6 +151,7 @@ pub enum Instruction {
     },
     Leave(Width),
     PushFlags(Width),
+    ComplementCarry,
 }
 fn register(bits: u8, rex: u8, byte: bool) -> Register {
     Register {
@@ -493,6 +494,8 @@ fn decode_primary_other(
             narrow,
             fs,
         },
+        #[cfg(not(all(target_arch = "wasm32", feature = "protected-machine")))]
+        0xf5 => Instruction::ComplementCarry,
         0xf8 => Instruction::Carry(false),
         0xf9 => Instruction::Carry(true),
         0x98 => Instruction::Extend(

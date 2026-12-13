@@ -293,3 +293,62 @@ fn equal_permission_chain_deduplicates_boundary_pages_not_neighbor_aliases() {
     assert!(m.check(0x404000,1,WRITE).is_err());
     assert!(!m.mapped(0x405000));
 }
+
+#[test]
+fn file_and_zero_pages_of_an_unaligned_final_load_match_explicit_mappings() {
+    for full_pages in [15, 16, 17, 65] {
+        let base = 0x500000;
+        let start = base + 0x123;
+        let end = base + 4096 * (full_pages + 1) + 19;
+        let last_file = end - 4096 - 37;
+        let offset = 0x1123;
+        let data = Header {
+            flags: 6,
+            offset,
+            address: start,
+            file_size: last_file - start + 1,
+            memory_size: end - start,
+            align: 4096,
+        };
+        let mut bytes = image(0x400180, &[code(), data], (offset + data.file_size) as usize);
+        for (i, b) in bytes[offset as usize..].iter_mut().enumerate() {
+            *b = (i % 251 + 1) as u8;
+        }
+        let parsed = Image::parse(bytes.clone()).unwrap();
+        for pristine in [true, false] {
+            let mut m = Memory::default();
+            let mut index = SpanIndex::new(8);
+            if !pristine {
+                let spare = m.new_frame(&[9]);
+                m.map(0x700000, spare, READ, &mut index).unwrap();
+            }
+            let work = parsed.map(&mut m, &mut index).unwrap();
+            assert_eq!(work.file_payload_copied, 512 + data.file_size);
+            assert_eq!(work.frame_copied, 512 + data.file_size);
+            assert_eq!(work.declared_bss, data.memory_size - data.file_size);
+            assert_eq!(work.frame_allocated_zeroed, 4096 * (full_pages + 3));
+            assert_eq!(m.read(start - 1, 1), Ok(0));
+            assert_eq!(m.read(start, 1), Ok(1));
+            for at in (base + 4096..end).step_by(4096) {
+                let expected = if at <= last_file {
+                    bytes[(offset + at - start) as usize] as u64
+                } else {
+                    0
+                };
+                assert_eq!(m.read(at, 1), Ok(expected));
+                assert!(m.fetch(at).unwrap_err().present);
+            }
+            assert_eq!(m.read(last_file, 2), Ok(*bytes.last().unwrap() as u64));
+            assert_eq!(m.read(end - 8, 8), Ok(0));
+            let at = base + 8192;
+            m.protect(at, READ, &mut index).unwrap();
+            assert!(m.write(at, 1, 17, &mut index).unwrap_err().present);
+            m.write(at - 1, 1, 11, &mut index).unwrap();
+            m.unmap(at + 4096, &mut index);
+            assert!(!m.mapped(at + 4096));
+            assert_eq!(m.read(at - 1, 1), Ok(11));
+            assert!(m.mapped(at));
+            assert!(m.mapped(at + 8192));
+        }
+    }
+}

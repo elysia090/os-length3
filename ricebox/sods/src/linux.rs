@@ -1,7 +1,7 @@
 //! The userspace Linux contract owns syscall state. CPU execution remains
 //! independent of host services; the only host operation here transports bytes.
 use crate::{cache::SpanIndex, cpu::Cpu, memory::Memory, runtime::Io};
-const USER_END: u64 = (1u64 << 47) - 4096;
+pub(crate) const USER_END: u64 = (1u64 << 47) - 4096;
 #[derive(Debug)]
 pub(crate) enum ResultKind {
     Value(i64),
@@ -112,7 +112,7 @@ impl Process {
             20 => self.sys_writev(
                 cpu.registers[7] as u32 as u64,
                 cpu.registers[6],
-                cpu.registers[2],
+                cpu.registers[2] as u32,
                 memory,
                 io,
             ),
@@ -132,54 +132,93 @@ impl Process {
         &self,
         fd: u64,
         iov: u64,
-        count: u64,
+        count: u32,
         memory: &Memory,
         io: &mut impl Io,
     ) -> ResultKind {
+        use crate::memory::PAGE;
         use ResultKind::*;
+
+        // The private pipe accepts one page at a time. The Linux transfer
+        // limit is per syscall, not per vector and not a Wasm allocation.
+        const MAX_RW_COUNT: u64 = (i32::MAX as u64) & !(PAGE as u64 - 1);
         let stream = match self.files.output(fd) {
             Ok(stream) => stream,
             Err(e) => return Value(e),
         };
+        if count == 0 {
+            return Value(0);
+        }
         if count > 1024 {
             return Value(-22);
         }
+        if iov > USER_END - u64::from(count) * 16 {
+            return Value(-14);
+        }
+
+        // Snapshot both words before offering any data. A negative ssize_t
+        // fails during import, before the base checks on the imported array.
         let mut vectors = Vec::with_capacity(count as usize);
-        let mut total = 0usize;
         for i in 0..count {
-            let Some(at) = iov.checked_add(i * 16) else {
-                return Value(-14);
-            };
-            let Ok(pair) = memory.block::<16>(at) else {
+            let Ok(pair) = memory.read_vector(iov + u64::from(i) * 16) else {
                 return Value(-14);
             };
             let address = u64::from_le_bytes(pair[..8].try_into().unwrap());
             let length = u64::from_le_bytes(pair[8..].try_into().unwrap());
-            if address >= USER_END || length > USER_END - address {
+            if length > i64::MAX as u64 {
+                return Value(-22);
+            }
+            vectors.push((address, length));
+        }
+        let mut total = 0;
+        for (address, length) in &mut vectors {
+            // Linux caps a single buffer before checking its address. For
+            // multiple buffers check each original range, including empty ones.
+            if count == 1 {
+                *length = (*length).min(MAX_RW_COUNT);
+            }
+            if *address > USER_END || *length > USER_END - *address {
                 return Value(-14);
             }
-            if length > i32::MAX as u64 || total as u64 + length > i32::MAX as u64 {
-                return Capacity;
+            *length = (*length).min(MAX_RW_COUNT - total);
+            total += *length;
+        }
+
+        let mut sent = 0usize;
+        let mut chunk = Vec::with_capacity(PAGE.min(total as usize));
+        for (mut address, length) in vectors {
+            let mut left = length as usize;
+            while left != 0 {
+                let n = left.min(PAGE - chunk.len());
+                // Never give the raw host a pointer into a guest frame.
+                // A fault discards only the unoffered partial pipe chunk.
+                match memory.output_slice(address, n) {
+                    Ok(Some(bytes)) => chunk.extend_from_slice(bytes),
+                    Ok(None) => match memory.bytes(address, n) {
+                        Ok(bytes) => chunk.extend_from_slice(&bytes),
+                        Err(_) => return Value(if sent == 0 { -14 } else { sent as i64 }),
+                    },
+                    Err(_) => return Value(if sent == 0 { -14 } else { sent as i64 }),
+                }
+                left -= n;
+                address += n as u64;
+                if chunk.len() == PAGE || sent + chunk.len() == total as usize {
+                    let reply = io.write(stream, &chunk);
+                    if reply < i32::MIN as i64 || reply > chunk.len() as i64 {
+                        return Unsupported;
+                    }
+                    if reply < 0 {
+                        return Value(if sent == 0 { reply } else { sent as i64 });
+                    }
+                    sent += reply as usize;
+                    if reply as usize != chunk.len() {
+                        return Value(sent as i64);
+                    }
+                    chunk.clear();
+                }
             }
-            total += length as usize;
-            vectors.push((address, length as usize));
         }
-        let mut bytes = Vec::with_capacity(total);
-        for (address, length) in vectors {
-            match memory.bytes(address, length) {
-                Ok(chunk) => bytes.extend_from_slice(&chunk),
-                Err(_) => return Value(-14),
-            }
-        }
-        let value = io.write(stream, &bytes);
-        if value < i32::MIN as i64
-            || value > i32::MAX as i64
-            || value >= 0 && value as u64 > bytes.len() as u64
-        {
-            Unsupported
-        } else {
-            Value(value)
-        }
+        Value(sent as i64)
     }
 
     #[inline(never)]
@@ -657,7 +696,7 @@ impl Process {
                 for (i, name) in names.iter().enumerate() {
                     uts[i * 65..i * 65 + name.len()].copy_from_slice(name);
                 }
-                Value(if memory.write_block(a, &uts, index).is_ok() {
+                Value(if memory.write_uname(a, &uts, index).is_ok() {
                     0
                 } else {
                     -14
@@ -753,7 +792,7 @@ impl Process {
     }
 }
 
-/// Only an explicit snapshot sink may observe a borrowed resident page.
+/// Only an explicit snapshot sink may observe borrowed resident bytes.
 #[inline(always)]
 fn output_bytes(
     memory: &Memory, io: &mut impl Io, stream: u32, address: u64, length: usize,
@@ -761,7 +800,7 @@ fn output_bytes(
     let Some(snapshot)=io.snapshot_sink() else {
         return output_owned(memory,io,stream,address,length);
     };
-    match memory.output_page(address,length)? {
+    match memory.output_slice(address,length)? {
         Some(bytes)=>Ok(snapshot(io,stream,bytes)),
         None=>output_owned(memory,io,stream,address,length),
     }

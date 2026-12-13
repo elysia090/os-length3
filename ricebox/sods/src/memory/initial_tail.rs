@@ -1,4 +1,4 @@
-//! Original mappings for a fully backed, zero-filled tail of a load segment.
+//! Original mappings for the fully backed pages of a load segment.
 use super::{FrameHandle, LogicalRange, MappingView, PAGE};
 use std::{cell::Cell, rc::Rc};
 

@@ -44,3 +44,48 @@ test('unwrapped raw Wasm io.write may edit its scratch offer, not the underlying
   new Uint8Array(e.memory.buffer,p,2).set([120,0]);
   assert.equal(e.run(1,0,2,0n,0n),37);assert.deepEqual(Buffer.concat(heard),oracle);
 });
+
+test('an unaligned multi-page offer is private before either SDK or raw user code runs',async()=>{
+  const file=await assemble(`mov $1,%eax
+mov $1,%edi
+lea msg(%rip),%rsi
+mov $8250,%edx
+syscall
+mov $1,%eax
+syscall
+mov $60,%eax
+mov $37,%edi
+syscall
+.data
+.balign 4096
+.fill 4093,1,99
+msg:.fill 3,1,65
+.fill 4096,1,66
+.fill 4096,1,67
+.fill 55,1,68
+.fill 65536,1,0`);
+  assert.equal(file.native.status,37);
+  assert.equal(file.native.stdout.length,16500);
+  const want=file.native.stdout,heard=[],chunks=[];
+  const direct=await openDirect(wasm);
+  assert.equal(await direct(file.bytes,(fd,bytes)=>{
+    assert.equal(fd,1);heard.push(Buffer.from(bytes));chunks.push(bytes);
+    bytes.fill(0xff);return bytes.length;
+  },boot),37);
+  assert.equal(chunks.length,2);
+  assert.notEqual(chunks[0].buffer,chunks[1].buffer);
+  assert.deepEqual(Buffer.concat(heard),want);
+  const image=(await open(wasm))(file.bytes);
+  let e;const raw=[];
+  e=(await WebAssembly.instantiate(image.bytes,{io:{write(fd,p,n){
+    assert.equal(fd,1);
+    const offer=new Uint8Array(e.memory.buffer,p>>>0,n>>>0);
+    raw.push(Buffer.from(offer));offer.fill(0xff);return n;
+  }}})).instance.exports;
+  const p=e.strings(2)>>>0;
+  new DataView(e.memory.buffer).setUint32(e.lengths.value>>>0,1,true);
+  new Uint8Array(e.memory.buffer,p,2).set([120,0]);
+  assert.equal(e.run(1,0,2,0n,0n),37);
+  assert.equal(raw.length,2);
+  assert.deepEqual(Buffer.concat(raw),want);
+});

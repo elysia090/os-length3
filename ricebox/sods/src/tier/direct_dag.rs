@@ -168,9 +168,15 @@ impl Dag {
     }
     /// The caller encloses this and the unchanged short-grant compiler in a
     /// shared exit. No new public function, import, frame or instance is needed.
-    pub(super) fn fast(&self, b: &mut Bytes, p: &Plan, scoped:Option<usize>) {
+    pub(super) fn fast(&self, b: &mut Bytes, p: &Plan, scoped: Option<usize>, cursor: bool) {
         b.op(0x02);
         b.byte(0x40); // br to short-grant fallback
+        if cursor {
+            // An interior continuation has not bought a full header lap.
+            b.local(INDEX);
+            b.op(0x0d);
+            b.u(0);
+        }
         // Honor the same observation boundary even when tracing is requested.
         b.local(FLAGS);
         b.i64(1 << 8);

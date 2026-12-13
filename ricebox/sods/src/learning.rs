@@ -14,7 +14,7 @@ use crate::{
 
 // Decoder semantics scope both whole preparations and individual directory records.
 // x86 lengths are 1..=15; the unused high nibble gives each record its scope.
-const PROFILE: &[u8; 8] = b"S20JQ002";
+pub(crate) const PROFILE: &[u8; 8] = b"S20JQ002";
 const RULE_SCOPE: u8 = 0x40;
 #[cfg(target_arch = "wasm32")]
 pub(crate) const PREPARATION_CONTRACT: u32 = 0x2014_5102;
@@ -65,7 +65,7 @@ impl PlanRecord {
 
 pub(crate) fn record_bytes(record: &RuleRecord) -> Vec<u8> {
     let mut out = Vec::new();
-    record.put(&mut out);
+    record.try_put(&mut out);
     out
 }
 
@@ -262,6 +262,7 @@ impl Wire for Instruction {
             } => fields!(38, op, width, repeat, narrow, fs),
             Self::Leave(a) => fields!(39, a),
             Self::PushFlags(a) => fields!(40, a),
+            Self::ComplementCarry => unreachable!("owner-local instruction has no wire tag"),
         }
     }
     fn get(input: &mut Reader<'_>) -> Option<Self> {
@@ -385,10 +386,19 @@ impl Wire for Instruction {
     }
 }
 impl RuleRecord {
-    fn put(&self, out: &mut Vec<u8>) {
+    /// Owner-local scalar extensions are not part of the shared vocabulary.
+    /// Keep the original profile closed even for a reader without negotiation.
+    pub(crate) fn shareable(&self) -> bool {
+        !matches!(self.rule.instruction, Instruction::ComplementCarry)
+    }
+    fn try_put(&self, out: &mut Vec<u8>) -> bool {
+        if !self.shareable() {
+            return false;
+        }
         (RULE_SCOPE | self.rule.length).put(out);
         out.extend_from_slice(self.bytes.as_slice());
         self.rule.instruction.put(out);
+        true
     }
     fn get(input: &mut Reader<'_>) -> Option<Self> {
         let scoped = u8::get(input)?;
@@ -414,7 +424,9 @@ pub(crate) fn rules_bytes(records: &[RuleRecord]) -> Vec<u8> {
     for record in records {
         let at = out.len();
         0u32.put(&mut out);
-        record.put(&mut out);
+        if !record.try_put(&mut out) {
+            return Vec::new();
+        }
         let length = (out.len() - at - 4) as u32;
         out[at..at + 4].copy_from_slice(&length.to_le_bytes());
     }
@@ -456,7 +468,9 @@ pub(crate) fn plan_bytes(record: &PlanRecord) -> Vec<u8> {
     (record.handoffs as u32).put(&mut out);
     for (op, rule) in &record.operations {
         op.pc.put(&mut out);
-        rule.put(&mut out);
+        if !rule.try_put(&mut out) {
+            return Vec::new();
+        }
         op.taken.put(&mut out);
         op.fallthrough.put(&mut out);
     }

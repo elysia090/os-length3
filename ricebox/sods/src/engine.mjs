@@ -54,6 +54,7 @@ const counters = ["retired", "fetched", "decoded", "ruleHits", "placementHits", 
   "invalidated", "evictions", "tier1Entries", "tier1Retired", "units", "cfgAdmitted",
   "cfgSplits", "cfgSplitNodes", "cfgEdgeUpdates", "buildNodes", "buildEdges", "regionPlans",
   "emittedNodes", "handoffs", "regionBuilds", "regionBytes", "regionBindings", "dependencyChecks", "emittedInstructions", "regionRequests", "learningRejected", "uniqueStarts"];
+const workIndex = Object.fromEntries(counters.map((name, index) => [name, index]));
 export function residentExports(module, write) {
   let memory, lastBuffer, view;
   function snapshot(fd, address, length) {
@@ -81,16 +82,32 @@ export function residentExports(module, write) {
   snapshotWriters.set(e, snapshot);
   return e;
 }
-export function instantiate(module, write, { realtimeMilliseconds = Date.now } = {}, learning, onCompiled, boot) {
+// A custom clock can enter another reader synchronously during a grant.
+const nativeClock=(() => {
+  try {
+    const date=Object.getOwnPropertyDescriptor(globalThis,'Date')?.value;
+    const now=typeof date==='function' && Object.getOwnPropertyDescriptor(date,'now')?.value;
+    if(typeof now==='function' && Function.prototype.toString.call(now)==='function now() { [native code] }')
+      return now;
+  } catch {
+    // A host-supplied clock may not allow descriptor inspection.
+  }
+})();
+
+export function instantiate(module, write, { realtimeMilliseconds = Date.now } = {}, learning, onCompiled, boot, observeFirst=false) {
   const e = residentExports(module, write);
   boot?.(e);
-  return attach(e, {realtimeMilliseconds}, learning, onCompiled);
+  return attach(e, {realtimeMilliseconds}, learning, onCompiled,
+    observeFirst && nativeClock!==undefined && realtimeMilliseconds===nativeClock);
 }
 /** Attach transport to an already-created root without replacing its CPU/RAM. */
-export function attach(e, {realtimeMilliseconds = Date.now, deferFreshCatalog = false, directSnapshot = false} = {}, learning, onCompiled) {
+export function attach(e, {realtimeMilliseconds = Date.now, deferFreshCatalog = false, directSnapshot = false} = {}, learning, onCompiled, observeFirst=false) {
   const memory = e.memory;
-  const catalogOwner=learning?.owner();
+  const templates=learning?.templates && e.sods_template_contract?.()===learning.templates
+    && typeof e.sods_enable_templates==='function' ? learning.templates : 0;
+  const catalogOwner=learning?.owner(templates);
   let producerOnly=Boolean(deferFreshCatalog && catalogOwner && e.sods_catalog_resume_consuming);
+  let firstCut=false, exclusive=false;
   let learningReleased=false;
   function releaseLearning(){if(!learningReleased){learningReleased=true;catalogOwner?.release();}}
   // Only the private direct-launch SDK opts into the typed borrowed write.
@@ -130,10 +147,15 @@ export function attach(e, {realtimeMilliseconds = Date.now, deferFreshCatalog = 
     input(processInput(argv, env, random));
     if (e.sods_start() !== 1) throw new Error("invalid process inputs");
     e.sods_root_release?.();
+    // The real entry section is always consumed first. A sole reader can
+    // pause subsequent self-imports only after that initial empty commit.
+    firstCut=Boolean(observeFirst && catalogOwner?.isSoleFirst()
+      && e.sods_catalog_pause_empty && e.sods_catalog_resume_consuming && e.sods_retain_preparation);
     restoreLearning(!producerOnly);
   }
   function restoreLearning(consume=true) {
     if(learning && e.sods_learning_enable(consume?1:0)!==1)throw new Error("learning owner already executing");
+    if(templates && e.sods_enable_templates(templates)!==1)throw Error('template negotiation');
     if(consume&&catalogOwner&&e.sods_catalog_scope(catalogOwner.imageTag,catalogOwner.readerTag)!==1)
       throw Error('catalog scope already set');
 
@@ -172,7 +194,7 @@ export function attach(e, {realtimeMilliseconds = Date.now, deferFreshCatalog = 
     // No completion callback captures or reads the borrowed view.
     const bytes=new Uint8Array(memory.buffer,e.sods_loop_pointer()>>>0,e.sods_loop_length()>>>0);
     const produce=source=>WebAssembly.compile(source).then(module=>{compilations++;onCompiled?.();return module;});
-    return receipt?.length ? learning.compile(receipt,bytes,produce,Number(e.sods_catalog_entry()))
+    return receipt?.length ? learning.compile(receipt,bytes,produce,Number(e.sods_catalog_entry()),templates)
       : produce(bytes).then(module=>({module,id:0}));
   }
   function drive(budget, cooperative, unitsAtEntry) {
@@ -182,9 +204,17 @@ export function attach(e, {realtimeMilliseconds = Date.now, deferFreshCatalog = 
     let left=budget;
     // Catalog intake is synchronous advisory work, not a CPU Stop. Consume
     // the exact residual once, without refilling fuel on a metadata reply.
-    if(left && catalogOwner && !producerOnly)syncCatalog();
+    // A paused owner keeps its real cursor but has no peer updates to
+    // process until another reader joins. Refresh before resuming intake.
+    const resume=left && exclusive && !catalogOwner.isSoleFirst();
+    if(left && catalogOwner && !producerOnly && (!exclusive || resume))syncCatalog();
+    if(resume){
+      if(e.sods_catalog_resume_consuming(catalogOwner.imageTag,catalogOwner.readerTag)!==1)
+        throw Error('could not start shared catalog consumption');
+      exclusive=false;
+    }
     let code;
-    if(catalogOwner && left && !producerOnly){
+    if(catalogOwner && left && !producerOnly && !exclusive){
      // The owned SDK drive can supply the same owner's preceding work
      // snapshot; metadata intake here never runs or retires guest code.
      const start=unitsAtEntry??e.sods_work(10);
@@ -194,6 +224,11 @@ export function attach(e, {realtimeMilliseconds = Date.now, deferFreshCatalog = 
       const used=BigInt.asUintN(64,e.sods_work(10)-start);
       if(used>BigInt(budget)||!serviceCatalog())throw Error('catalog service exceeded execution budget');
       left=budget-Number(used);
+      if(firstCut){
+        firstCut=false;
+        exclusive=catalogOwner.isSoleFirst()
+          && e.sods_catalog_pause_empty(catalogOwner.imageTag,catalogOwner.readerTag)===1;
+      }
      }
     }else code=run(left);
     if(producerOnly && left && (code===0 || code===6)){
@@ -210,6 +245,13 @@ export function attach(e, {realtimeMilliseconds = Date.now, deferFreshCatalog = 
   }
   return {
     start, restoreLearning, collect, serviceCatalog,
+    enableEntry() {
+      if (e.sods_entry_enable && e.sods_entry_enable() !== 1) throw Error('entry not available');
+    },
+    entryWork() {
+      return Object.fromEntries(['starts','fetched','decoded','emitted','edges','codeBytes','calls','retired']
+        .map((key,i)=>[key, e.sods_work(i+28)]));
+    },
     releaseLearning,
 
     mapped(space,entry,stack,observe) {
@@ -349,7 +391,7 @@ export function attach(e, {realtimeMilliseconds = Date.now, deferFreshCatalog = 
       let compiled, retained = 0;
       if(artifact){
         if(!learning)throw new Error('prepared artifact requires its Image owner');
-        compiled=learning.module(artifact);
+        compiled=learning.module(artifact,templates);
       } else {
         // Exporting the owned receipt can grow memory. Borrow the generated
         // bytes only afterwards, and pass them synchronously to compile: its
@@ -369,7 +411,11 @@ export function attach(e, {realtimeMilliseconds = Date.now, deferFreshCatalog = 
       // makes it callable. Holding the immutable recipe never grants authority.
       e.__indirect_function_table.set(slot, region.exports.run);
       ownedSlots.add(slot);
-      if (e.sods_bind(request, slot) === 1) { drainReleased(); return true; }
+      // Both sides must understand interior entry. Older artifacts and
+      // older owners always start at the normal entry with a zero cursor.
+      const bind = e.sods_bind_cursor && region.exports.resume === region.exports.run
+        ? e.sods_bind_cursor : e.sods_bind;
+      if (bind(request, slot) === 1) { drainReleased(); return true; }
       release(slot);
       return false;
     },
@@ -381,6 +427,18 @@ export function attach(e, {realtimeMilliseconds = Date.now, deferFreshCatalog = 
     register(index) {
       if (!Number.isInteger(index) || index < 0 || index > 15) throw new RangeError("register index");
       return BigInt.asUintN(64, e.sods_register(index));
+    },
+    // Image observations need five counters, not the full diagnostic snapshot.
+    // Only linked preparation counts decodes separately from initial execution.
+    imageWork(dynamicPreparation) {
+      const prepared = dynamicPreparation ? this.preparationDecoded() : undefined;
+      return {
+        requests: BigInt.asUintN(64, e.sods_work(workIndex.regionRequests)),
+        units: BigInt.asUintN(64, e.sods_work(workIndex.regionBuilds)),
+        decoded: prepared === undefined ? BigInt.asUintN(64, e.sods_work(workIndex.decoded)) : prepared,
+        emitted: BigInt.asUintN(64, e.sods_work(workIndex.emittedInstructions)),
+        links: BigInt.asUintN(64, e.sods_work(workIndex.regionBindings)),
+      };
     },
     work() { return Object.fromEntries(counters.map((name, index) => [name, BigInt.asUintN(64, e.sods_work(index))])); }
   };

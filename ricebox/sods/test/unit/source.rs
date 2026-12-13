@@ -130,3 +130,55 @@ fn range_subtraction_matches_an_independent_small_byte_set() {
         }
     }
 }
+
+#[test]
+fn direct_source_moves_only_complete_file_ordered_payload() {
+    assert!(Reader::new(64, None).unwrap().finish_direct().is_err());
+    let page = PAGE as u64;
+    let exact = page - 256 - 17;
+    for (offset, size, middle, last_offset, reuse) in [
+        (0, 256, 17, 0x2040, false),
+        (0, 232, 17, 0x2040, false),
+        (0, 231, 17, 0x2040, false),
+        (8, 248, 17, 0x2040, false),
+        (0, 256, 17, 0x2000, false),
+        (0, 256, 17, 0x2010, false),
+        (0, 256, exact - 1, 0x12040, false),
+        (0, 256, exact, 0x12040, true),
+        (0, 256, exact + 1, 0x12040, true),
+        (0, 256, page, 0x12000, true), // Adjacent file ranges.
+        (0, 232, page, 0x12040, true),
+        (0, 231, page, 0x12040, false),
+        (8, 248, page, 0x12040, false),
+        (0, 256, page, 0x2000, false), // Whole alias of the last LOAD.
+        (0, 256, page, 0x11fff, false), // A single shared file byte.
+    ] {
+        let mut bytes = fixture();
+        if middle > 17 {
+            bytes.resize(0x12080, 91);
+            put(&mut bytes, 64 + 56 + 32, 8, middle);
+            put(&mut bytes, 64 + 56 + 40, 8, page);
+        }
+        put(&mut bytes, 64 + 2 * 56 + 8, 8, last_offset);
+        put(&mut bytes, 64 + 8, 8, offset);
+        put(&mut bytes, 64 + 32, 8, size);
+        let (reference, expected_requests) = feed(&bytes);
+        let mut reader = Reader::new(bytes.len() as u64, None).unwrap();
+        let mut requests = Vec::new();
+        while let Some((at, out)) = reader.request() {
+            requests.push((at, out.len()));
+            out.copy_from_slice(&bytes[at as usize..at as usize + out.len()]);
+            reader.commit().unwrap();
+        }
+        let payload = reader.payload.as_ptr();
+        let direct = reader.finish_direct().unwrap();
+        assert_eq!(direct.source.bytes.as_ptr() == payload, reuse);
+        assert_eq!(requests, expected_requests);
+        assert_eq!(direct.work.values(), reference.work.values());
+        assert_eq!(direct.file_length, reference.file_length);
+        assert_eq!(direct.source.encoded_len(), reference.source.encoded_len());
+        assert_eq!(direct.source.encode(), reference.source.encode());
+        assert!(direct.source.get(256, 1).is_err());
+        assert!(crate::elf::Image::from_layout(direct.source, direct.layout).is_ok());
+    }
+}

@@ -11,7 +11,7 @@ mod fs;
 mod fusion;
 pub mod hot;
 mod inline;
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(not(target_arch="wasm32"),allow(dead_code))]
 mod input;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod learning;

@@ -12,7 +12,7 @@ fn image(compact: bool, perms: u8) -> (Memory, SpanIndex, Vec<FrameHandle>) {
     memory.map(VA, frames[0], perms, &mut index).unwrap();
     let end = VA + 21 * P;
     if compact {
-        memory.register_bss_tail((VA >> 12) + 1, &frames[1..], perms, VA + 16, end);
+        memory.register_load_tail((VA >> 12) + 1, &frames[1..], perms, VA + 16, end);
     } else {
         for (i, &f) in frames.iter().enumerate().skip(1) {
             memory.map(VA + i as u64 * P, f, perms, &mut index).unwrap();
@@ -225,3 +225,36 @@ fn retired_page_summaries_cover_word_boundaries_without_reviving_a_page() {
     }
 }
 
+
+#[test]
+fn removing_an_original_page_preserves_its_alias_until_the_last_release() {
+    let (mut memory, mut index, frames) = image(true, READ | WRITE | EXECUTE);
+    let page = VA + 13 * P;
+    let alias = 0x900000;
+    let frame = frames[13];
+    memory.map(alias, frame, READ | EXECUTE, &mut index).unwrap();
+    let source = memory.fetch(page).unwrap().1;
+    let other = memory.fetch(alias).unwrap().1;
+    let first = index.insert(page, 7, &[source]).unwrap();
+    let second = index.insert(alias, 8, &[other]).unwrap();
+    assert!(memory.maps.borrow().get(&(page >> 12)).is_none());
+    memory.unmap(page, &mut index);
+    memory.unmap(page, &mut index);
+    assert!(!memory.mapped(page));
+    assert_eq!(index.get(first), None);
+    assert_eq!(index.get(second), Some(8));
+    assert_eq!(memory.fetch(alias).unwrap().1, other);
+    assert_eq!(memory.frames[frame.slot as usize].aliases, 1);
+    memory.unmap(alias, &mut index);
+    assert_eq!(index.get(second), None);
+    let next = memory.new_frame(&[43]);
+    assert_eq!(next.slot, frame.slot);
+    assert_ne!(next.generation, frame.generation);
+    assert!(memory.map(page, frame, READ, &mut index).is_err());
+    memory.map(page, next, READ | EXECUTE, &mut index).unwrap();
+    let (byte, current) = memory.fetch(page).unwrap();
+    assert_eq!(byte, 43);
+    assert_ne!(current.mapping, source.mapping);
+    memory.unmap(page, &mut index);
+    assert!(!memory.mapped(page));
+}

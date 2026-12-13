@@ -180,11 +180,30 @@ impl Owner {
         self.scope = Some([image, reader, incarnation]);
         true
     }
+    /// Pause intake only after an actual empty cold cut has been committed.
+    /// A zero-version section is necessarily an empty snapshot. Keep its
+    /// scope and cursor so a second reader can publish into this section.
+    pub(crate) fn pause_empty(&mut self, scope: [u64; 3]) -> bool {
+        if !self.enabled || !self.consuming || self.scope != Some(scope)
+            || self.pending.is_some() || self.partial.is_some()
+            || self.directories.len() != 1
+            || !self.directories.values().next().is_some_and(|d| d.version == 0 && d.changed == [0; 4])
+        {
+            return false;
+        }
+        self.consuming = false;
+        true
+    }
+
     /// A fresh single-owner SDK drive can initially observe only. Before
     /// its first completion, no private host directory entry can exist.
     pub(crate) fn resume_consuming(&mut self, image: u64, reader: u64, incarnation: u64) -> bool {
         if !self.enabled || self.consuming {
             return false;
+        }
+        if let Some(scope) = self.scope {
+            self.consuming = scope == [image, reader, incarnation];
+            return self.consuming;
         }
         self.consuming = true;
         if self.set_scope(image, reader, incarnation) {
@@ -205,6 +224,7 @@ impl Owner {
     #[inline(never)]
     pub fn observe(&mut self, offset: u32, rule: u32, record: RuleRecord) {
         if !self.enabled
+            || !record.shareable()
             || self.count == learning::MAX_RULES
             || self.observed.get(offset) == Some(rule)
         {
@@ -233,7 +253,35 @@ impl Owner {
     pub(crate) fn consumes(&self) -> bool {
         self.consuming
     }
+    fn entry_at(&self, offset: u32) -> Option<Entry> {
+        let d = self.directories.get(&(offset >> 8))?;
+        if d.changed[((offset & 255) / 64) as usize] & (1 << (offset % 64)) != 0 {
+            return None;
+        }
+        d.entries[(offset & 255) as usize]
+    }
+    pub(crate) fn plan_at(&self, offset: u32) -> Option<u32> {
+        let id = self.entry_at(offset)?.plan;
+        self.plans.contains(&id).then_some(id)
+    }
+    pub(crate) fn rule_at(&self, offset: u32) -> Option<u32> {
+        self.content.get(&self.entry_at(offset)?.content).copied()
+    }
+    pub(crate) fn forget_plan(&mut self, offset: u32, id: u32) {
+        if let Some(d) = self.directories.get_mut(&(offset >> 8))
+            && let Some(e) = d.entries[(offset & 255) as usize].as_mut()
+            && e.plan == id
+        {
+            e.plan = 0;
+        }
+    }
+    pub(crate) fn next_content(&mut self, offset: u32) -> bool {
+        self.next_request(offset, false)
+    }
     pub fn next(&mut self, offset: u32) -> bool {
+        self.next_request(offset, true)
+    }
+    fn next_request(&mut self, offset: u32, with_plan: bool) -> bool {
         if !self.consuming {
             return false;
         }
@@ -264,7 +312,8 @@ impl Owner {
                 && !self.declined_chunks.contains(&entry.chunk)
             {
                 (2, entry.chunk, 0)
-            } else if entry.plan != 0
+            } else if with_plan
+                && entry.plan != 0
                 && !self.plans.contains(&entry.plan)
                 && !self.declined_plans.contains(&entry.plan)
             {

@@ -48,3 +48,38 @@ fn write_generation_wrap_is_exact() {
     assert_eq!(s.get(h), None);
     assert_eq!(s.work.invalidated, 1);
 }
+
+#[test]
+fn reserving_after_initial_mapping_keeps_events_and_placement_order() {
+    let mut eager = SpanIndex::new(3);
+    let mut late = SpanIndex::loading();
+    let byte = ByteSource { frame: 7, offset: 1, mapping: 9 };
+    for index in [&mut eager, &mut late] {
+        index.remap(byte.mapping);
+        index.write(byte.frame, 0, 2);
+    }
+    late.reserve_placements(3);
+    assert_eq!(late.write_generation, eager.write_generation);
+    assert_eq!(late.free, eager.free);
+    let reserved = (late.slots.capacity(), late.free.capacity(), late.scratch.capacity());
+    assert!(reserved.0 >= 3 && reserved.1 >= 3 && reserved.2 >= 3);
+    let mut handles = Vec::new();
+    for i in 0..7 {
+        let h = eager.insert(40 + i, i as u32, &[byte]).unwrap();
+        assert_eq!(late.insert(40 + i, i as u32, &[byte]), Some(h));
+        handles.push(h);
+        for &old in &handles {
+            assert_eq!(late.get(old), eager.get(old));
+        }
+        assert_eq!(late.work(), eager.work());
+    }
+    assert_eq!(late.work().evictions, 4);
+    for index in [&mut eager, &mut late] {
+        index.remap(byte.mapping);
+    }
+    assert_eq!(late.work(), eager.work());
+    assert_eq!(late.work().invalidated, 3);
+    assert_eq!(late.free, eager.free);
+    assert_eq!(reserved, (late.slots.capacity(), late.free.capacity(), late.scratch.capacity()));
+    assert_eq!(late.insert(1, 9, &[byte]), eager.insert(1, 9, &[byte]));
+}

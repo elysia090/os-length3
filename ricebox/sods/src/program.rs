@@ -196,6 +196,19 @@ impl Builder {
     /// `input` was admitted by the same engine before this call. A passive segment
     /// gives the raw Wasm root independent ownership; no JS source link is needed.
     pub fn image(&self, input: &[u8], bias: Option<u64>) -> Result<Vec<u8>, Error> {
+        let engine = crate::input::Program::parse(input)
+            .and_then(|p| p.load(bias))
+            .map_err(|_| Error::Format)?;
+        let entry = crate::tier::entry::Object::discover(&engine.memory, engine.cpu.pc);
+        drop(engine);
+        self.linked_image(input, bias, &entry)
+    }
+    pub(crate) fn linked_image(
+        &self,
+        input: &[u8],
+        bias: Option<u64>,
+        entry: &crate::tier::entry::Object,
+    ) -> Result<Vec<u8>, Error> {
         let mut sections = self.sections.clone();
         let type_count = vector(self.section(1))?.0;
         let function_count = vector(self.section(3))?.0;
@@ -209,7 +222,7 @@ impl Builder {
         let resume_index = init_index.checked_add(2).ok_or(Error::Capacity)?;
         let evidence = origin::Evidence {
             owner: global_count.checked_add(17).ok_or(Error::Capacity)?,
-            segment: data_count,
+            segment: data_count.checked_add(1).ok_or(Error::Capacity)?,
             length: len(input.len())?,
         };
         let read_index = init_index.checked_add(3).ok_or(Error::Capacity)?;
@@ -219,10 +232,10 @@ impl Builder {
             1,
             extend_vector(
                 self.section(1),
-                4,
+                5,
                 &[
                     0x60, 0, 0, 0x60, 5, 0x7f, 0x7f, 0x7f, 0x7e, 0x7e, 1, 0x7f, 0x60, 0, 1, 0x7f,
-                    0x60, 1, 0x7f, 1, 0x7f,
+                    0x60, 1, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 1, 0x7f,
                 ],
             )?,
         );
@@ -241,7 +254,35 @@ impl Builder {
             &mut funcs,
         );
         uint(type_count, &mut funcs);
-        sections.insert(3, extend_vector(self.section(3), 5, &funcs)?);
+        let first = release_index.checked_add(1).ok_or(Error::Capacity)?;
+        let entry_type = type_count.checked_add(4).ok_or(Error::Capacity)?;
+        let n = entry.count;
+        for _ in 0..n {
+            uint(entry_type, &mut funcs);
+        }
+        sections.insert(3, extend_vector(self.section(3), 5 + n, &funcs)?);
+        // The resident owns a single growable table. Reserve a disjoint
+        // suffix before any clocks, dynamic recipes or service hooks attach.
+        let (tables, body) = vector(self.section(4))?;
+        let mut table = Reader::new(body);
+        if tables != 1 || table.byte()? != 0x70 || table.byte()? != 0 {
+            return Err(Error::Interface);
+        }
+        let base = table.uint()?;
+        if !table.rest().is_empty() || base == 0 {
+            return Err(Error::Interface);
+        }
+        let mut enlarged = vec![1, 0x70, 0];
+        uint(base.checked_add(n).ok_or(Error::Capacity)?, &mut enlarged);
+        sections.insert(4, enlarged);
+        let mut elements = vec![0];
+        i32_const(base, &mut elements);
+        elements.push(0x0b);
+        uint(n, &mut elements);
+        for id in 0..n {
+            uint(first.checked_add(id).ok_or(Error::Capacity)?, &mut elements);
+        }
+        sections.insert(9, extend_vector(self.section(9), 1, &elements)?);
         let mut globals = Vec::new();
         for _ in 0..17 {
             globals.extend_from_slice(&[0x7e, 1, 0x42, 0, 0x0b]);
@@ -286,12 +327,26 @@ impl Builder {
         i32_const(0, &mut init);
         i32_const(len(input.len())?, &mut init);
         init.extend_from_slice(&[0xfc, 8]);
-        uint(data_count, &mut init);
+        uint(evidence.segment, &mut init);
         uint(0, &mut init);
         init.push(0x42);
         signed(bias.unwrap_or(0) as i64, &mut init);
         i32_const(u32::from(bias.is_some()), &mut init);
         call(self.function("sods_program_load")?, &mut init);
+        init.extend_from_slice(&[0x41, 1, 0x47, 0x04, 0x40, 0, 0x0b]);
+        let record_len = len(entry.records.len())?;
+        i32_const(record_len, &mut init);
+        call(self.function("sods_input")?, &mut init);
+        init.extend_from_slice(&[0x22, 0, 0x45, 0x04, 0x40, 0, 0x0b, 0x20, 0]);
+        i32_const(0, &mut init);
+        i32_const(record_len, &mut init);
+        init.extend_from_slice(&[0xfc, 8]);
+        uint(data_count, &mut init);
+        uint(0, &mut init);
+        init.extend_from_slice(&[0xfc, 9]);
+        uint(data_count, &mut init);
+        i32_const(base, &mut init);
+        call(self.function("sods_entry_bind")?, &mut init);
         init.extend_from_slice(&[0x41, 1, 0x47, 0x04, 0x40, 0, 0x0b]);
         evidence.capture(&mut init, self.function("sods_owner")?);
         init.push(0x0b);
@@ -333,13 +388,15 @@ impl Builder {
             &mut code,
         )?;
         bytes(&evidence.release(), &mut code)?;
-        sections.insert(10, extend_vector(self.section(10), 5, &code)?);
-        let mut data = vec![1];
-        bytes(input, &mut data)?;
-        sections.insert(11, extend_vector(self.section(11), 1, &data)?);
+        code.extend_from_slice(
+            &entry
+                .link(first, self.function("sods_region_read")?)
+                .ok_or(Error::Format)?,
+        );
+        sections.insert(10, extend_vector(self.section(10), 5 + n, &code)?);
         let mut count = Vec::new();
         uint(
-            data_count.checked_add(1).ok_or(Error::Capacity)?,
+            data_count.checked_add(2).ok_or(Error::Capacity)?,
             &mut count,
         );
         sections.insert(12, count);
@@ -348,12 +405,28 @@ impl Builder {
         sections.insert(8, start);
         let mut result = b"\0asm\x01\0\0\0".to_vec();
         // DataCount precedes Code by the Wasm binary grammar, not its numeric ID.
-        for id in [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 10, 11] {
+        for id in [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 10] {
             if let Some(payload) = sections.get(&id) {
                 result.push(id);
                 bytes(payload, &mut result)?;
             }
         }
+        // The last passive segment owns the input. Append its payload only
+        // to the final module, not to two intermediate section buffers.
+        let mut passive = vec![1];
+        bytes(&entry.records, &mut passive)?;
+        passive.push(1);
+        uint(evidence.length, &mut passive);
+        let prefix = extend_vector(self.section(11), 2, &passive)?;
+        let size = prefix
+            .len()
+            .checked_add(input.len())
+            .ok_or(Error::Capacity)?;
+        result.push(11);
+        uint(len(size)?, &mut result);
+        result.reserve_exact(size);
+        result.extend_from_slice(&prefix);
+        result.extend_from_slice(input);
         Ok(result)
     }
 }

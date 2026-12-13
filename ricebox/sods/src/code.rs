@@ -3,6 +3,8 @@
 //! revalidates its captured dependencies. Editable CFG views are not guards.
 #[cfg(any(target_arch = "wasm32", test))]
 mod byte_copy;
+mod template;
+use crate::tier::template::Shape;
 use crate::{
     cache::{RelImage, SpanIndex},
     cpu::Cpu,
@@ -12,34 +14,53 @@ use crate::{
 };
 #[repr(C)]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-struct CallFrame {
+struct CallFrame<'a> {
     cpu: *mut Cpu,
     memory: *mut Memory,
     scratch: u64,
     last_pc: u64,
     index: *mut SpanIndex,
+    dst: u32,
+    next: u64,
+    operands: &'a [crate::region::Operation],
     fault: Option<crate::memory::Fault>,
     single_mapping: bool,
     // Set only from the exact plan of the bound entry, never from the
     // memory helper's operands. Ordinary stack calls carry no copy shape.
     byte_copy: Option<ByteCopy>,
 }
-#[cfg(target_arch = "wasm32")]
-const _: () = {
-    assert!(std::mem::offset_of!(CallFrame, cpu) == 0);
-    assert!(std::mem::offset_of!(CallFrame, memory) == 4);
-    assert!(std::mem::offset_of!(CallFrame, scratch) == 8);
-    assert!(std::mem::offset_of!(CallFrame, last_pc) == 16);
-};
+/// The emitted region always addresses a wasm32 frame, even in native tests.
+pub(crate) mod frame_offset {
+    pub(crate) const CPU: u32 = 0;
+    pub(crate) const MEMORY: u32 = 4;
+    pub(crate) const SCRATCH: u32 = 8;
+    pub(crate) const LAST_PC: u32 = 16;
+    pub(crate) const DST: u32 = 28;
+    pub(crate) const NEXT: u32 = 32;
+
+    #[cfg(target_arch = "wasm32")]
+    const _: () = {
+        use super::CallFrame;
+        use core::mem::offset_of;
+        assert!(offset_of!(CallFrame, cpu) == CPU as usize);
+        assert!(offset_of!(CallFrame, memory) == MEMORY as usize);
+        assert!(offset_of!(CallFrame, scratch) == SCRATCH as usize);
+        assert!(offset_of!(CallFrame, dst) == DST as usize);
+        assert!(offset_of!(CallFrame, next) == NEXT as usize);
+        assert!(offset_of!(CallFrame, last_pc) == LAST_PC as usize);
+    };
+}
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 struct Pending {
     request: u64,
     plan: Plan,
     bytes: Vec<u8>,
     artifact: u32,
+    shape: Option<Shape>,
 }
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 struct Version {
+    template: bool,
     function: u32,
     artifact: u64,
     plan: Plan,
@@ -47,10 +68,13 @@ struct Version {
     memory_epoch: u64,
     byte_copy: Option<ByteCopy>,
     pc_ordered: bool,
+    #[cfg(target_arch = "wasm32")]
+    cursor: bool,
     #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
     observed_end: Option<crate::fusion::LinearEnd>,
 }
 struct Entry {
+    binding: Option<template::Binding>,
     generation: u64,
     version: Option<Version>,
 }
@@ -72,8 +96,16 @@ pub struct Executed {
     #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
     pub observed: Option<crate::fusion::Invocation>,
 }
+#[cfg(target_arch = "wasm32")]
+struct Cursor {
+    entry: u32,
+    operation: u32,
+    generation: u64,
+}
 pub struct Code {
     base: u64,
+    #[cfg(target_arch = "wasm32")]
+    cursor: Option<Cursor>,
     addresses: RelImage<u32>,
     entries: Vec<Entry>,
     live_entries: usize,
@@ -84,12 +116,16 @@ pub struct Code {
     length: u32,
     retained_preparations: usize,
     direct_loops: bool,
+    pub(crate) templates_enabled: bool,
+    templates: std::collections::BTreeMap<u32, Shape>,
     learned: Vec<Option<(u32, crate::learning::PlanRecord)>>,
 }
 impl Code {
     pub fn new(base: u64, length: u32) -> Self {
         Self {
             base,
+            #[cfg(target_arch = "wasm32")]
+            cursor: None,
             addresses: RelImage::new_adaptive(length),
             entries: Vec::new(),
             live_entries: 0,
@@ -100,6 +136,8 @@ impl Code {
             length,
             retained_preparations: 0,
             direct_loops: false,
+            templates_enabled: false,
+            templates: Default::default(),
             learned: Vec::new(),
         }
     }
@@ -153,7 +191,10 @@ impl Code {
     }
     #[inline]
     pub(crate) fn has_preparations(&self) -> bool {
-        self.retained_preparations != 0
+        self.retained_preparations != 0 || !self.templates.is_empty()
+    }
+    pub(crate) fn has_templates(&self) -> bool {
+        !self.templates.is_empty()
     }
     pub fn pending_entry(&self) -> Option<u64> {
         self.pending.as_ref().map(|p| p.plan.entry)
@@ -167,9 +208,15 @@ impl Code {
         self.direct_loops = true;
     }
     pub fn prepare(&mut self, plan: Plan) -> bool {
-        let Some(bytes) = plan.compile_with_loops(self.direct_loops) else {
+        self.prepare_with_cursor(plan, false)
+    }
+    pub(crate) fn prepare_with_cursor(&mut self, plan: Plan, cursor: bool) -> bool {
+        let Some(bytes) = plan.compile_with_loops(self.direct_loops, cursor) else {
             return false;
         };
+        self.request_build(plan, bytes, None)
+    }
+    fn request_build(&mut self, plan: Plan, bytes: Vec<u8>, shape: Option<Shape>) -> bool {
         let Some(request) = next_request() else {
             return false;
         };
@@ -182,6 +229,7 @@ impl Code {
             plan,
             bytes,
             artifact: 0,
+            shape,
         });
         true
     }
@@ -204,7 +252,7 @@ impl Code {
             *slot = Some((artifact, record));
             return true;
         }
-        if self.learned.len() >= crate::learning::MAX_PLANS {
+        if self.learned.len() + self.templates.len() >= crate::learning::MAX_PLANS {
             return false;
         }
         if !self
@@ -246,6 +294,7 @@ impl Code {
             plan,
             artifact,
             bytes: Vec::new(),
+            shape: None,
         });
         true
     }
@@ -260,7 +309,7 @@ impl Code {
         rules: &crate::rule::RuleStore,
     ) -> Option<crate::learning::PlanRecord> {
         let plan = &self.pending.as_ref()?.plan;
-        if plan.operations.len() != plan.dependencies.len() {
+        if plan.owner_local() || plan.operations.len() != plan.dependencies.len() {
             return None;
         }
         let mut operations = Vec::with_capacity(plan.operations.len());
@@ -299,6 +348,7 @@ impl Code {
         function: u32,
         index: &SpanIndex,
         memory: &Memory,
+        #[cfg(target_arch = "wasm32")] cursor: bool,
         #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))] fused: bool,
     ) -> bool {
         // Code content is shareable; permission to call it is not. The
@@ -329,6 +379,7 @@ impl Code {
             }
             self.entries.push(Entry {
                 generation: 0,
+                binding: None,
                 version: None,
             });
             id
@@ -344,9 +395,13 @@ impl Code {
         }
         let w = index.work();
         entry.generation = generation;
+        entry.binding = template::Binding::capture(&p, index);
         entry.version = Some(Version {
+            template: p.shape.is_some(),
             function,
             artifact: request,
+            #[cfg(target_arch = "wasm32")]
+            cursor,
             byte_copy: p.plan.byte_copy(),
             pc_ordered: p.plan.operations.windows(2).all(|w| w[0].pc < w[1].pc),
             #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
@@ -433,22 +488,41 @@ impl Code {
         linked: bool,
         #[cfg(feature = "fusion-observation")] observing: bool,
     ) -> Option<Executed> {
-        let id = self.offset(cpu.pc).and_then(|o| self.addresses.get(o))?;
-        if !self.validate(id, index, memory) {
-            return None;
-        }
+        // One owner-local hint, not a second address index. A budget cut
+        // can only select the exact successor in the same bound version.
+        // A real entry always wins and both routes revalidate every dependency.
+        let cursor = self.cursor.take();
+        let direct = self.addresses.get(self.offset(cpu.pc)?);
+        let (id, scratch) = if let Some(id) = direct.filter(|&id| self.validate(id, index, memory)) {
+            (id, 0)
+        } else {
+            let c = cursor.filter(|_| linked)?;
+            let e = &self.entries[c.entry as usize];
+            let plan = &e.version.as_ref()?.plan;
+            if e.generation != c.generation || plan.operations[c.operation as usize].pc != cpu.pc {
+                return None;
+            }
+            let delta = u32::try_from(cpu.pc.checked_sub(plan.entry)?).ok()?;
+            if !self.validate(c.entry, index, memory) {
+                return None;
+            }
+            (c.entry, u64::from(delta) << 32 | u64::from(c.operation))
+        };
         let v = self.entries[id as usize].version.as_ref().unwrap();
         #[cfg(feature = "fusion-observation")]
         let pc_before = cpu.pc;
         let mut frame = CallFrame {
             cpu,
             memory,
-            scratch: 0,
+            scratch,
             last_pc: 0,
             index,
             fault: None,
             single_mapping,
             byte_copy: v.byte_copy,
+            dst: 0,
+            next: 0,
+            operands: if v.template { &v.plan.operations } else { &[] },
         };
         // The embedding only installs the exact requested module's export.
         let run: unsafe extern "C" fn(*mut CallFrame, u32) -> u32 =
@@ -484,6 +558,17 @@ impl Code {
                 selected.is_some_and(|op|matches!(op.rule.instruction,I::Branch(..)|I::Jump(_)) &&
                 [op.taken,op.fallthrough].iter().any(|t|matches!(t,Target::Outside(e) if e.kind==ExitKind::Cold && e.pc==cpu.pc)))
             };
+        if linked && v.cursor && retired == budget && !returned && !outside_direct
+            && frame.fault.is_none() && v.pc_ordered && cpu.pc > v.plan.entry
+        {
+            if let Ok(i) = v.plan.operations.binary_search_by_key(&cpu.pc, |op| op.pc) {
+                self.cursor = Some(Cursor {
+                    entry: id,
+                    operation: i as u32,
+                    generation: self.entries[id as usize].generation,
+                });
+            }
+        }
         Some(Executed {
             returned,
             outside_direct,
@@ -561,10 +646,14 @@ pub unsafe extern "C" fn sods_region_scoped_read(
 /// type. Its bound plan, not a reserved guest address or an operand tag,
 /// determines which meaning is valid for this frame.
 /// A stack plan uses the original operand semantics and exact guest faults.
+/// A negotiated short template can stage operands only from its own plan.
 #[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn sods_region_stack(frame: *mut CallFrame, first: u64, second: u64) -> u32 {
     let frame = unsafe { &mut *frame };
+    if !frame.operands.is_empty() {
+        return u32::from(template::stage(frame, first, second).is_some());
+    }
     if let Some(shape) = frame.byte_copy {
         let Ok(budget) = u32::try_from(first) else {
             return 0;

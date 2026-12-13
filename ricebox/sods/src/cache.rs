@@ -91,20 +91,36 @@ pub struct SpanIndex {
 }
 impl SpanIndex {
     pub fn new(capacity: usize) -> Self {
-        assert!(capacity > 0 && capacity < u16::MAX as usize);
+        let mut index = Self::loading();
+        index.reserve_placements(capacity);
+        index
+    }
+
+    /// A fresh image is mapped before it can acquire a code placement.
+    /// Keep the same index for mapping events and later execution.
+    pub(crate) fn loading() -> Self {
         Self {
-            slots: (0..capacity).map(|_| Slot::default()).collect(),
-            free: (0..capacity as Id).rev().collect(),
+            slots: Vec::new(),
+            free: Vec::new(),
             physical: PhysicalIndex::default(),
             maps: Vec::new(),
             members: Arena::default(),
-            scratch: Vec::with_capacity(capacity),
+            scratch: Vec::new(),
             logical_memberships: 0,
             write_generation: 0,
             next_victim: 0,
             work: InvalidationWork::default(),
         }
     }
+
+    /// Allocate once during admission, never on a write or invalidation.
+    pub(crate) fn reserve_placements(&mut self, capacity: usize) {
+        assert!(self.slots.is_empty() && capacity > 0 && capacity < u16::MAX as usize);
+        self.slots = (0..capacity).map(|_| Slot::default()).collect();
+        self.free = (0..capacity as Id).rev().collect();
+        self.scratch = Vec::with_capacity(capacity);
+    }
+
     #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn watches_frame(&self, frame: u32) -> bool {
         self.physical.watches_frame(frame)

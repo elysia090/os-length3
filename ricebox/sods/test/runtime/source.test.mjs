@@ -5,7 +5,7 @@ import {test} from 'node:test';
 import {spawnSync} from 'node:child_process';
 import {writeFileSync} from 'node:fs';
 import vm from 'node:vm';
-import {open,run} from '../../src/index.mjs';
+import {open,openDirect,run} from '../../src/index.mjs';
 import {assemble,guest,halt,translator} from './native-oracle.mjs';
 const rows=b=>Array.from({length:b.readUInt16LE(56)},(_,i)=>{
   const p=Number(b.readBigUInt64LE(32))+56*i;
@@ -54,6 +54,11 @@ async function verify(f,elf=f.elf) {
   assert.equal(im.source.mapped,loads.reduce((n,h)=>n+h.size,0));
   assert.equal(im.source.zero,loads.reduce((n,h)=>n+h.mem-h.size,0));
   assert.equal(await run(im,()=>assert.fail('unexpected output')),37);
+  const direct=await openDirect(translator),input=Buffer.from(elf);
+  const launch=calls(input,()=>direct(input,()=>assert.fail('unexpected output')));
+  input.fill(0);
+  assert.equal(await launch.value,native.status);
+  assert.deepEqual(launch.saves,saves);
   return im;
 }
 test('large offset and ignored trailer are not a transfer or memory reservation',async()=>{

@@ -45,7 +45,7 @@ fn output_uses_current_authorized_mapping_and_only_certified_sink_gets_its_page(
     for (off, n) in [(0, PAGE), (1, 1), (17, 19), (4095, 1)] {
         // Existing public AddressView requires a registered logical range, but
         // the Linux read contract (bytes()) checks the ordinary page mapping.
-        let offered = memory.output_page(base + off as u64, n).unwrap().unwrap().as_ptr() as usize;
+        let offered = memory.output_slice(base + off as u64, n).unwrap().unwrap().as_ptr() as usize;
         let expected = &bytes[off..off+n];
         for (fast, io) in [(true, &mut copy), (false, &mut raw)] {
             assert_eq!(output_bytes(&memory, io, 2, base + off as u64, n), Ok(n as i64));
@@ -121,4 +121,51 @@ fn external_read_including_zero_stays_single_before_offer_and_preserves_error_pr
     }
     assert_eq!(reads.borrow().as_slice(),[(123,0),(34,0),(4095,2),(4095,2),
         (4095,2),(4095,2),(4095,2),(4095,2),(4095,2)]);
+}
+
+#[test]
+fn crossing_output_borrows_only_a_fully_checked_contiguous_range() {
+    let (mut memory, mut index) = (Memory::default(), SpanIndex::new(8));
+    let base = 0x1_0000_1000;
+    let step = PAGE as u64;
+    let frames = memory.new_frame_run(&[&[1; PAGE], &[2; PAGE], &[3; PAGE], &[4; PAGE]]);
+    for (i, frame) in frames.iter().copied().enumerate() {
+        memory.map(base + i as u64 * step, frame, READ, &mut index).unwrap();
+    }
+    memory.address_range(base + 7, 4 * step - 16);
+    let at = base + step - 3;
+    let n = 2 * PAGE + 7;
+    let expected = [&[1; 3][..], &[2; PAGE], &[3; PAGE], &[4; 4]].concat();
+    let mut sink = Sink { snapshot: true, reply: Some(2), ..Sink::default() };
+    assert_eq!(output_bytes(&memory, &mut sink, 1, at, n), Ok(2));
+    let (borrowed, _, _, data) = sink.offers.pop().unwrap();
+    assert!(borrowed);
+    assert_eq!(data, expected);
+    for (start, length) in [(base + 6, PAGE), (base + 2 * step, 2 * PAGE - 8)] {
+        assert_eq!(output_bytes(&memory, &mut sink, 1, start, length), Ok(2));
+        assert!(!sink.offers.pop().unwrap().0);
+    }
+    sink.snapshot = false;
+    assert_eq!(output_bytes(&memory, &mut sink, 1, at, n), Ok(2));
+    let (borrowed, _, _, data) = sink.offers.pop().unwrap();
+    assert!(!borrowed);
+    assert_eq!(data, expected);
+    sink.snapshot = true;
+    let changed = base + step;
+    memory.protect(changed, WRITE, &mut index).unwrap();
+    for present in [true, false] {
+        assert_eq!(
+            output_bytes(&memory, &mut sink, 1, at, n),
+            Err(Fault { address: changed, access: READ, present })
+        );
+        assert!(sink.offers.is_empty());
+        memory.unmap(changed, &mut index);
+    }
+    // An alias in the same allocation is not the next physical page.
+    memory.map(changed, frames[2], READ, &mut index).unwrap();
+    memory.address_range(base, 4 * step);
+    assert_eq!(output_bytes(&memory, &mut sink, 1, at, n), Ok(2));
+    let (borrowed, _, _, data) = sink.offers.pop().unwrap();
+    assert!(!borrowed);
+    assert_eq!(data, [&[1; 3][..], &[3; 2 * PAGE], &[4; 4]].concat());
 }

@@ -586,7 +586,7 @@ impl Memory {
     /// Called only for newly allocated frames of the final load segment in
     /// a pristine address space, after permission preflight and in map order.
     #[inline(never)]
-    pub(crate) fn register_bss_tail(
+    pub(crate) fn register_load_tail(
         &mut self,
         lo: u64,
         frames: &[FrameHandle],
@@ -670,9 +670,9 @@ impl Memory {
     pub fn unmap(&mut self, address: u64, index: &mut SpanIndex) {
         self.lookups.set(None);
         let mapping = self.maps.borrow_mut().remove(&(address >> 12));
-        if let Some(m) = mapping {
-            index.remap(m.id);
-            self.release(m.frame);
+        if let Some((id, frame)) = mapping {
+            index.remap(id);
+            self.release(frame);
         }
     }
     pub fn mapped(&self, address: u64) -> bool {
@@ -769,10 +769,10 @@ impl Memory {
     fn host_span(&self, _: u64, _: usize, _: u8) -> Result<Option<ResolvedSpan>, Fault> {
         Ok(None)
     }
-    fn read_span(&self, span: ResolvedSpan, length: usize) -> u64 {
+    fn read_span(&self, source: ByteSource, length: usize) -> u64 {
         let mut bytes = [0; 8];
-        let frame = &self.frames[span.source.frame as usize];
-        let first = frame.offset + span.source.offset as usize;
+        let frame = &self.frames[source.frame as usize];
+        let first = frame.offset + source.offset as usize;
         bytes[..length]
             .copy_from_slice(&self.allocations[frame.allocation].bytes[first..first + length]);
         u64::from_le_bytes(bytes)
@@ -809,8 +809,8 @@ impl Memory {
         index: &mut SpanIndex,
     ) -> Result<(), Fault> {
         if single_mapping && self.external.is_none() {
-            let source = self.word_span(source, READ)?;
-            let value = self.read_span(source, 8);
+            let span = self.word_span(source, READ)?;
+            let value = self.read_span(span.source, 8);
             let destination = self.word_span(destination, WRITE)?;
             self.write_span(destination, 8, value, index);
             Ok(())
@@ -988,7 +988,12 @@ impl Memory {
             return Ok(u64::from_le_bytes(bytes));
         }
         if let Some(span) = self.host_span(address, length, READ)? {
-            return Ok(self.read_span(span, length));
+            return Ok(self.read_span(span.source, length));
+        }
+        // Each resident page has a single permission and frame. A hook or
+        // external provider may grant less and must resolve the operand first.
+        if length != 0 && length <= PAGE - (address as usize & (PAGE - 1)) {
+            return Ok(self.read_span(self.source(address, READ)?, length));
         }
         let mut value = 0;
         for i in 0..length {
@@ -1017,6 +1022,11 @@ impl Memory {
             self.write_span(span, length, value, index);
             return Ok(());
         }
+        if length != 0 && length <= PAGE - (address as usize & (PAGE - 1)) {
+            let source = self.source(address, WRITE)?;
+            self.write_page_bytes(source, &value.to_le_bytes()[..length], index);
+            return Ok(());
+        }
         let mut sources = [ByteSource {
             frame: 0,
             offset: 0,
@@ -1037,6 +1047,53 @@ impl Memory {
         }
         Ok(())
     }
+    // A resident vector read contained in one page needs a single lookup.
+    fn vector_source(&self, address: u64, access: u8) -> Result<Option<ByteSource>, Fault> {
+        let offset = address as usize & (PAGE - 1);
+        if self.external.is_some() || self.lookup_slot.is_some() || offset > PAGE - 16 {
+            return Ok(None);
+        }
+        self.source(address, access).map(Some)
+    }
+
+    pub(crate) fn read_vector(&self, address: u64) -> Result<[u8; 16], Fault> {
+        let Some(source) = self.vector_source(address, READ)? else {
+            return self.block(address);
+        };
+        let offset = usize::from(source.offset);
+        let mut value = [0; 16];
+        value.copy_from_slice(&self.frame_bytes(source.frame)[offset..offset + 16]);
+        Ok(value)
+    }
+
+    pub(crate) fn write_vector(
+        &mut self,
+        address: u64,
+        bytes: &[u8; 16],
+        index: &mut SpanIndex,
+    ) -> Result<(), Fault> {
+        if self.external.is_some() || self.lookup_slot.is_some() {
+            return self.write_block(address, bytes, index);
+        }
+        let first = self.source(address, WRITE)?;
+        let split = PAGE - usize::from(first.offset);
+        if split >= bytes.len() {
+            self.write_page_bytes(first, bytes, index);
+            return Ok(());
+        }
+        // Check both pages in guest order before changing bytes or watches.
+        // Each half keeps its own frame, including aliases of the same frame.
+        let next = address.checked_add(split as u64).ok_or(Fault {
+            address,
+            access: WRITE,
+            present: false,
+        })?;
+        let second = self.source(next, WRITE)?;
+        self.write_page_bytes(first, &bytes[..split], index);
+        self.write_page_bytes(second, &bytes[split..], index);
+        Ok(())
+    }
+
     pub fn block<const N: usize>(&self, address: u64) -> Result<[u8; N], Fault> {
         let mut result = [0; N];
         if let Some(m) = &self.external {
@@ -1082,6 +1139,57 @@ impl Memory {
         }
         Ok(())
     }
+    /// The caller has authorized this entire page-local slice. An eligible
+    /// physical alias may be executable even when the writer is not.
+    fn write_page_bytes(&mut self, source: ByteSource, bytes: &[u8], index: &mut SpanIndex) {
+        let offset = usize::from(source.offset);
+        let dst = &mut self.frame_bytes_mut(source.frame)[offset..offset + bytes.len()];
+        if index.advance_if_unwatched_frame(source.frame, bytes.len() as u16) {
+            dst.copy_from_slice(bytes);
+        } else {
+            // Preserve one notification per accepted byte, in address order.
+            for (i, (slot, &value)) in dst.iter_mut().zip(bytes).enumerate() {
+                index.write(source.frame, (offset + i) as u16, 1);
+                *slot = value;
+            }
+        }
+    }
+    /// uname is a Linux copy-out, not an atomic CPU store. A later fault
+    /// leaves the authorized prefix, including writes through aliases.
+    pub(crate) fn write_uname(
+        &mut self,
+        address: u64,
+        record: &[u8; 390],
+        index: &mut SpanIndex,
+    ) -> Result<(), Fault> {
+        if let Some(owner) = &self.external {
+            return owner.write(address, record);
+        }
+        // As with write_block, this syscall uses the resident page map, not
+        // the connected operand lookup hook. Each page has its own authority.
+        let mut done = 0;
+        while done < record.len() {
+            let at = address.checked_add(done as u64).ok_or(Fault {
+                address,
+                access: WRITE,
+                present: false,
+            })?;
+            // The last Linux user page ends at this page-aligned boundary,
+            // even if an embedding has installed a mapping beyond it.
+            if at >= crate::linux::USER_END {
+                return Err(Fault {
+                    address: at,
+                    access: WRITE,
+                    present: false,
+                });
+            }
+            let source = self.source(at, WRITE)?;
+            let n = (PAGE - source.offset as usize).min(record.len() - done);
+            self.write_page_bytes(source, &record[done..done + n], index);
+            done += n;
+        }
+        Ok(())
+    }
     /// Commit exactly the writable prefix of a file read. A resident mapping
     /// has one permission and one stable physical frame for the entire page.
     /// No authorization of a later page may prevent an earlier byte's commit.
@@ -1103,17 +1211,7 @@ impl Memory {
             let Ok(src) = self.source(at, WRITE) else { break };
             let off = usize::from(src.offset);
             let n = (PAGE - off).min(bytes.len() - done);
-            let target = &mut self.frame_bytes_mut(src.frame)[off..off + n];
-            if index.advance_if_unwatched_frame(src.frame, n as u16) {
-                target.copy_from_slice(&bytes[done..done + n]);
-                done += n;
-                continue;
-            }
-            for (i, (slot, &value)) in target.iter_mut().zip(&bytes[done..done + n]).enumerate() {
-                // One notification per accepted byte, in the original order.
-                index.write(src.frame, (off + i) as u16, 1);
-                *slot = value;
-            }
+            self.write_page_bytes(src, &bytes[done..done + n], index);
             done += n;
         }
         done
@@ -1180,18 +1278,35 @@ impl Memory {
         }
         done
     }
-    /// Borrow precisely the one resident mapping authorized for this read.
-    /// Zero, external/hooked, and crossing offers keep the previous bytes() path.
+    /// Borrow only for an immediate, synchronous snapshot. Zero-length,
+    /// external and hooked offers keep the original owned read.
     #[inline(never)]
-    pub(crate) fn output_page(&self, address: u64, length: usize) -> Result<Option<&[u8]>, Fault> {
-        let offset = (address & (PAGE as u64 - 1)) as usize;
-        if self.external.is_some() || self.lookup_slot.is_some()
-            || length == 0 || length > PAGE - offset
-        {
+    pub(crate) fn output_slice(&self, address: u64, length: usize) -> Result<Option<&[u8]>, Fault> {
+        if self.external.is_some() || self.lookup_slot.is_some() || length == 0 {
             return Ok(None);
+        }
+        let offset = (address & (PAGE as u64 - 1)) as usize;
+        if length > PAGE - offset {
+            return Ok(self.output_run(address, length));
         }
         let source = self.source(address, READ)?;
         Ok(Some(&self.frame_bytes(source.frame)[offset..offset + length]))
+    }
+
+    /// The same range, read access on every page and consecutive bytes in
+    /// one allocation are all required. Otherwise bytes() decides the first
+    /// fault or gathers the original offer, including across disjoint runs.
+    #[inline(never)]
+    fn output_run(&self, address: u64, length: usize) -> Option<&[u8]> {
+        if self.lookups.get().is_some() {
+            return None;
+        }
+        let span = self.address_view().span(address, length as u64, READ)?;
+        let frame = &self.frames[span.source.frame as usize];
+        let start = frame.offset.checked_add(span.source.offset as usize)?;
+        self.allocations[frame.allocation]
+            .bytes
+            .get(start..start.checked_add(length)?)
     }
     pub fn bytes(&self, address: u64, length: usize) -> Result<Vec<u8>, Fault> {
         if let Some(m) = &self.external {
@@ -1231,3 +1346,15 @@ mod file_prefix_tests;
 #[cfg(test)]
 #[path = "../test/unit/memory/initial_tail.rs"]
 mod initial_tail_tests;
+
+#[cfg(test)]
+#[path = "../test/unit/memory/scalar.rs"]
+mod scalar_tests;
+
+#[cfg(test)]
+#[path = "../test/unit/memory/vector.rs"]
+mod vector_tests;
+
+#[cfg(test)]
+#[path = "../test/unit/memory/uname.rs"]
+mod uname_tests;

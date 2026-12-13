@@ -3,9 +3,13 @@
 //! effects and failed read guards still leave before the next instruction.
 //! Both paths return the exact completed prefix for every finite budget.
 pub(crate) mod byte_copy;
+#[cfg_attr(not(target_arch="wasm32"), allow(dead_code))]
+pub(crate) mod entry;
 mod direct_dag;
+mod frame;
 mod register_block;
 mod scoped_read;
+pub(crate) mod template;
 
 use crate::{
     cpu::{AF, ARITHMETIC, CF, OF, PF, SF, ZF},
@@ -30,6 +34,7 @@ const LAST: u32 = 31;
 #[derive(Default)]
 struct Bytes(Vec<u8>);
 impl Bytes {
+    #[inline(never)]
     fn byte(&mut self, n: u8) {
         self.0.push(n);
     }
@@ -91,13 +96,6 @@ impl Bytes {
     fn load(&mut self, offset: u32) {
         self.local(CPU);
         self.op(0x29);
-        self.u(3);
-        self.u(offset as u64);
-    }
-    fn store(&mut self, offset: u32, local: u32) {
-        self.local(CPU);
-        self.local(local);
-        self.op(0x37);
         self.u(3);
         self.u(offset as u64);
     }
@@ -334,6 +332,12 @@ pub fn supported(i: Instruction) -> bool {
         _ => false,
     }
 }
+/// No load, store or stack effect. LEA itself does not dereference memory.
+pub(crate) fn register_only(i: Instruction) -> bool {
+    supported(i)
+        && !matches!(i, Instruction::Push(..) | Instruction::Pop(..))
+        && memory_operand(i).is_none()
+}
 /// A RET inside an arbitrary plan is not a fallthrough. Only a terminal
 /// operation can reuse the normal precise return implementation.
 pub(crate) fn supported_at(i: Instruction, terminal: bool) -> bool {
@@ -463,26 +467,83 @@ fn emit_pure(b: &mut Bytes, o: &crate::region::Operation, entry: u64) {
         _ => unreachable!(),
     }
 }
+/// An owner-local extension, never part of the portable recipe language.
+pub(crate) fn paddd(i: Instruction) -> Option<(u8, u8)> {
+    match i {
+        Instruction::VectorBinary(crate::x86::VectorOp::Add(4), dst, Operand::Register(src))
+            if dst < 16 && src.index < 16 && !src.high => Some((dst, src.index)),
+        _ => None,
+    }
+}
+
+pub(crate) fn closed_paddd_loop(ops: &[crate::region::Operation]) -> bool {
+    let Some((last, body)) = ops.split_last() else { return false };
+    let Some(head) = body.first() else { return false };
+    let Instruction::Branch(_, disp) = last.rule.instruction else { return false };
+    let exit = last.pc.wrapping_add(u64::from(last.rule.length));
+    paddd(head.rule.instruction).is_some()
+        && exit.wrapping_add(disp as u64) == head.pc
+        && matches!(last.taken, Target::Inside(0))
+        && matches!(last.fallthrough, Target::Outside(Exit { pc, kind: ExitKind::Cold }) if pc == exit)
+        && body.iter().enumerate().all(|(i, op)| {
+            let insn = op.rule.instruction;
+            (paddd(insn).is_some() || register_only(insn))
+                && !matches!(insn, Instruction::Branch(..) | Instruction::Jump(_))
+                && matches!(op.taken, Target::Inside(n) if n as usize == i + 1)
+                && op.pc.wrapping_add(u64::from(op.rule.length)) == ops[i + 1].pc
+        })
+}
+
+fn emit_paddd(b: &mut Bytes, dst: u8, src: u8) {
+    let offset = |r: u8, lane: u64| {
+        core::mem::offset_of!(crate::cpu::Cpu, vectors) as u64 + 16 * u64::from(r) + 4 * lane
+    };
+    // Snapshot both inputs on the operand stack before writing any lane.
+    // Four wrapping i32 adds neither propagate carry nor require Wasm SIMD.
+    for lane in 0..4 {
+        b.local(CPU);
+        for r in [dst, src] {
+            b.local(CPU);
+            b.op(0x28);
+            b.u(2);
+            b.u(offset(r, lane));
+        }
+        b.op(0x6a);
+    }
+    for lane in (0..4).rev() {
+        b.op(0x36);
+        b.u(2);
+        b.u(offset(dst, lane));
+    }
+}
+
 impl Plan {
+    pub(crate) fn owner_local(&self) -> bool {
+        self.operations.first().is_some_and(|o| paddd(o.rule.instruction).is_some())
+    }
+
     pub(crate) fn byte_copy(&self) -> Option<byte_copy::ByteCopy> {
         byte_copy::ByteCopy::from_operations(&self.operations)
     }
     #[cfg(test)]
     pub fn compile(&self) -> Option<Vec<u8>> {
-        self.compile_with_loops(false)
+        self.compile_with_loops(false, false)
     }
-    pub(crate) fn compile_with_loops(&self, direct_loops: bool) -> Option<Vec<u8>> {
+    pub(crate) fn compile_with_loops(&self, direct_loops: bool, allow_cursor: bool) -> Option<Vec<u8>> {
         if self.byte_copy().is_some() {
             return Some(byte_copy::ByteCopy::module());
         }
         let n = self.operations.len();
-        if n == 0
-            || n > 128
-            || self
-                .operations
-                .iter()
-                .enumerate()
-                .any(|(i, o)| !supported_at(o.rule.instruction, i + 1 == n))
+        if n == 0 || n > 128 {
+            return None;
+        }
+        let local = self.owner_local();
+        if local {
+            if self.entry != self.operations[0].pc || !closed_paddd_loop(&self.operations) {
+                return None;
+            }
+        } else if self.operations.iter().enumerate()
+            .any(|(i, o)| !supported_at(o.rule.instruction, i + 1 == n))
         {
             return None;
         }
@@ -497,18 +558,26 @@ impl Plan {
                     | Instruction::Pop(Width::Qword, Operand::Memory(_))
             )
         });
-        let scoped = if direct_loops {
+        let scoped = if direct_loops && !local {
             scoped_read::one_site(self)
         } else {
             None
         };
-        let block = register_block::RegisterLoop::from_plan(self);
-        let dag = if direct_loops && block.is_none() {
+        let block = if local { None } else { register_block::RegisterLoop::from_plan(self) };
+        let dag = if direct_loops && !local && block.is_none() {
             direct_dag::Dag::recognize(self)
         } else {
             None
         };
-        let mut b = Bytes::default();
+        // Generic dispatch already indexes every exact operation. A cut in
+        // a linked loop can re-enter it without emitting another suffix.
+        // A specialized register block only accepts its header.
+        let cursor = allow_cursor
+            && block.is_none()
+            && self.operations.iter().enumerate().any(|(i, op)| {
+                matches!(op.taken, Target::Inside(j) if j as usize <= i)
+            });
+        let mut b = Bytes(Vec::with_capacity(256));
         b.u(if block.is_some() || scoped.is_some() { 6 } else { 5 });
         b.u(17);
         b.byte(0x7e);
@@ -536,42 +605,46 @@ impl Plan {
             b.op(0x0f);
             b.op(0x0b);
         }
-        // The call frame owns pointers, never guest-accessible addresses.
-        b.local(0);
-        b.op(0x28);
-        b.u(2);
-        b.u(0);
-        b.set(CPU);
-        b.local(0);
-        b.op(0x28);
-        b.u(2);
-        b.u(4);
-        b.set(MEMORY);
-        b.local(0);
-        b.i32(8);
-        b.op(0x6a);
-        b.set(SCRATCH);
-        for i in 0..16 {
-            b.load(i * 8);
-            b.set(REGS + i);
+        b.0.extend_from_slice(&frame::ENTER);
+        if cursor {
+            // The owner supplies (entry-relative displacement, op index)
+            // once. After these loads SCRATCH is free for guarded reads.
+            b.local(START);
+            b.local(SCRATCH);
+            b.op(0x35); // i64.load32_u
+            b.u(2);
+            b.u(4);
+            b.op(0x7d);
+            b.set(START);
+            b.local(SCRATCH);
+            b.op(0x28);
+            b.u(2);
+            b.u(0);
+        } else {
+            b.i32(0);
         }
-        b.load(136);
-        b.set(FLAGS);
-        b.load(128);
-        b.set(START);
-        b.local(START);
-        b.set(PC);
-        b.local(1);
-        b.set(LEFT);
-        b.i32(0);
         b.set(INDEX);
         if let Some(block) = block {
             block.emit(&mut b);
         } else {
+            // An interior cursor first pays the exact residual of its lap.
+            // Re-enter the guarded fast loop on the next real header edge
+            // instead of running every remaining lap in the short path.
+            let rejoin = cursor && dag.is_some();
+            if rejoin {
+                b.op(0x03);
+                b.byte(0x40);
+            }
+            let edge = |b: &mut Bytes, target: Target, depth: u32| {
+                // From dispatch, cross the materialization and shared exits
+                // to the enclosing loop. go() sets both PC and INDEX first.
+                let header = rejoin && matches!(target, Target::Inside(0));
+                b.go(target, self, depth + if header { 3 } else { 0 });
+            };
             if let Some(dag) = &dag {
                 b.op(0x02);
                 b.byte(0x40);
-                dag.fast(&mut b, self, scoped);
+                dag.fast(&mut b, self, scoped, cursor);
             }
             b.op(0x02);
             b.byte(0x40); // materialization exit
@@ -692,6 +765,10 @@ impl Plan {
                         b.local(B);
                         b.set(REGS + 4);
                     }
+                    Instruction::VectorBinary(..) => {
+                        let (dst, src) = paddd(instruction)?;
+                        emit_paddd(&mut b, dst, src);
+                    }
                     _ => emit_pure(&mut b, o, self.entry),
                 }
                 b.location(o.pc, self.entry);
@@ -722,12 +799,12 @@ impl Plan {
                     condition(&mut b, cc);
                     b.op(0x04);
                     b.byte(0x40);
-                    b.go(o.taken, self, depth + 1);
+                    edge(&mut b, o.taken, depth + 1);
                     b.op(0x05);
-                    b.go(o.fallthrough, self, depth + 1);
+                    edge(&mut b, o.fallthrough, depth + 1);
                     b.op(0x0b);
                 } else {
-                    b.go(o.taken, self, depth);
+                    edge(&mut b, o.taken, depth);
                 }
             }
             b.op(0x0b);
@@ -737,23 +814,33 @@ impl Plan {
             if dag.is_some() {
                 b.op(0x0b);
             }
+            if rejoin {
+                b.op(0x0b);
+            }
         }
-        for i in 0..16 {
-            b.store(i * 8, REGS + i);
-        }
-        b.store(136, FLAGS);
-        b.store(128, PC);
-        b.local(0);
-        b.local(LAST);
-        b.op(0x37);
-        b.u(3);
-        b.u(16);
-        b.local(1);
-        b.local(LEFT);
-        b.op(0x6b);
-        b.op(0x0b);
+        b.0.extend_from_slice(&frame::LEAVE);
+        Some(Self::module_bytes(
+            b,
+            scoped.is_some(),
+            reads_memory,
+            stack_memory,
+            cursor,
+        ))
+    }
+
+    fn module_bytes(
+        b: Bytes,
+        scoped: bool,
+        reads_memory: bool,
+        stack_memory: bool,
+        cursor: bool,
+    ) -> Vec<u8> {
         let mut module = Bytes(b"\0asm\x01\0\0\0".to_vec());
-        if scoped.is_some(){let mut marker=Bytes::default(); marker.name("sods.scoped-read.v1");module.section(0,marker);}
+        if scoped {
+            let mut marker = Bytes::default();
+            marker.name("sods.scoped-read.v1");
+            module.section(0, marker);
+        }
         let mut ty = Bytes::default();
         ty.u(1 + u64::from(reads_memory) + u64::from(stack_memory));
         ty.byte(0x60);
@@ -807,20 +894,30 @@ impl Plan {
         functions.u(0);
         module.section(3, functions);
         let mut exports = Bytes::default();
-        exports.u(1);
+        exports.u(1 + u64::from(cursor));
+        let function = u64::from(reads_memory) + u64::from(stack_memory);
         exports.name("run");
         exports.byte(0);
-        exports.u(u64::from(reads_memory) + u64::from(stack_memory));
+        exports.u(function);
+        if cursor {
+            exports.name("resume");
+            exports.byte(0);
+            exports.u(function);
+        }
         module.section(7, exports);
         let mut code = Bytes::default();
         code.u(1);
         code.u(b.0.len() as u64);
         code.0.extend(b.0);
         module.section(10, code);
-        Some(module.0)
+        module.0
     }
 }
 
 #[cfg(test)]
 #[path = "../test/unit/tier/register_loop.rs"]
 mod register_loop;
+
+#[cfg(test)]
+#[path = "../test/unit/tier/frame.rs"]
+mod frame_encoding;

@@ -6,6 +6,7 @@ use super::*;
 use crate::region::Operation;
 
 mod counted;
+mod dec_latch;
 
 const MAX_LENGTH: usize = 64;
 const GROUP: u32 = 32;
@@ -88,17 +89,20 @@ impl<'a> RegisterLoop<'a> {
             b.byte(0x40);
             counted.emit(b, self);
             b.op(0x05);
-            self.emit_iterated(b);
+            self.emit_iterated(b, None);
             b.op(0x0b);
         } else {
-            self.emit_iterated(b);
+            self.emit_iterated(b, dec_latch::DecLatch::recognize(self));
         }
     }
 
-    fn emit_iterated(&self, b: &mut Bytes) {
+    fn emit_iterated(&self, b: &mut Bytes, latch: Option<dec_latch::DecLatch<'_>>) {
         let n = self.operations.len() + 1;
         b.op(0x02);
         b.byte(0x40); // shared architectural exit
+        if let Some(latch) = latch {
+            latch.emit(b, self, n as i32);
+        }
         b.op(0x03);
         b.byte(0x40); // loop header
         b.local(LEFT);

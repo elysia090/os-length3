@@ -10,7 +10,15 @@ export function preparationProfile(contract){
 const LIMIT=4096,RULE_LIMIT=65536,PLAN_LIMIT=1024,BYTE_LIMIT=16*1024*1024;
 // The enclosing Image fixes the engine profile, CPU mode, source and load bias.
 // Rust encodes every instruction field and exact source bytes in this key.
-const exact=bytes=>Array.from(bytes,b=>String.fromCharCode(b)).join('');
+function exact(bytes) {
+ // A code unit per byte, including zero and invalid UTF-8. Bound the argument
+ // list even for receipts too large to retain.
+ if(bytes.length<=LIMIT)return String.fromCharCode.apply(null,bytes);
+ let key='';
+ for(let at=0;at<bytes.length;at+=LIMIT)
+  key+=String.fromCharCode.apply(null,bytes.subarray(at,at+LIMIT));
+ return key;
+}
 function header(bytes,kind,profile){
  if(!(bytes instanceof Uint8Array)||bytes.length<9||bytes[8]!==kind||profile.some((b,i)=>bytes[i]!==b))
   throw Error('private catalog profile');
@@ -27,12 +35,12 @@ function sectionReply(index, key, base) {
 }
 let nextImage=0n;
 const nextTag=n=>{if(n===0xffffffffffffffffn)throw RangeError('catalog identity exhausted');return n+1n;};
-function readerFor(index,chunk,plan,imageTag,readerTag) {
+function readerFor(index,chunk,plan,imageTag,readerTag,isSoleFirst) {
  const cursors=new Map(), staged=new Map();
  let clock=0n,closed=false;
  const live=()=>{if(closed)throw Error('catalog owner retired');};
  return Object.freeze({
-  imageTag,readerTag,
+  imageTag,readerTag,isSoleFirst,
   updates(invalidate) {
    live();
    const shared=index(),now=shared.version();
@@ -123,7 +131,15 @@ function nativeModules(directory) {
   };
 }
 
-export function learningCache(makeDirectory,planHeader='SDLEARN1'){
+// New receipt kinds require explicit agreement by the Image, adapter and
+// each reader. The ordinary rule and plan vocabulary is unchanged.
+export function learningCache(makeDirectory,planHeader='SDLEARN1',extension=0){
+ const templates=planHeader==='S20JQ002' && extension===0x53540101 ? extension : 0;
+ const available=(p,cap)=>!p?.template || (templates!==0 && cap===templates);
+ const readPlan=(id,cap)=>{
+   const plan=byId.get(id);
+   return available(plan,cap)?plan:undefined;
+ };
  const profile=encoder.encode(planHeader);
  const chunks=new Map(),byRule=new Map(),byRecipe=new Map(),byId=new Map();
  let nextChunk=1,nextRule=1,nextPlan=1,retained=0,shared;
@@ -173,9 +189,19 @@ export function learningCache(makeDirectory,planHeader='SDLEARN1'){
     const c=byRule.get(key);if(c&&index().observe(pc,c.rule,c.chunk)!==1)stats.rejectedRules++;
    }
   },
-  owner(){return readerFor(index,id=>chunks.get(id),id=>byId.get(id),imageTag,nextReader=nextTag(nextReader));},
-  async compile(receipt,bytes,produce,relativeEntry){
-   header(receipt,1,profile);
+  templates,
+  owner(cap=0){
+   const reader=nextReader=nextTag(nextReader);
+   // Readers can publish before their peers return from an await. A later
+   // release must never restore the first reader's exclusive status.
+   const pristine=reader===1n&&!shared&&!byRule.size&&!byRecipe.size;
+   return readerFor(index,id=>chunks.get(id),id=>readPlan(id,cap),imageTag,reader,
+     ()=>pristine&&nextReader===reader);
+  },
+  async compile(receipt,bytes,produce,relativeEntry,cap=0){
+   const template=receipt?.[8]===5;
+   if(template && (!templates || cap!==templates))throw Error('unnegotiated template');
+   header(receipt,template?5:1,profile);
    if(relativeEntry!==undefined&&(!Number.isInteger(relativeEntry)||relativeEntry<0||relativeEntry>0xffffffff))
     throw Error('entry association');
    // A standalone immutable preparation has no entry association. With an
@@ -195,7 +221,7 @@ export function learningCache(makeDirectory,planHeader='SDLEARN1'){
     return {module:await native.compile(code,bytes,produce), id:0};
    }
    const shared=Promise.withResolvers();
-   const entry={id:nextPlan++,receipt:receipt.slice(),code,module:undefined,promise:shared.promise};
+   const entry={id:nextPlan++,receipt:receipt.slice(),template,code,module:undefined,promise:shared.promise};
    byRecipe.set(key,entry);byId.set(entry.id,entry);retained+=charge;stats.bytes=retained;
    native.compile(code,bytes,produce).then(module=>{
     entry.module=module;stats.plans++;
@@ -206,7 +232,7 @@ export function learningCache(makeDirectory,planHeader='SDLEARN1'){
    });
    return shared.promise.then(associate);
   },
-  module(id){const p=byId.get(id);if(!p?.module)throw Error('missing private compiled artifact');return p.module;},
+  module(id,cap=0){const p=readPlan(id,cap);if(!p?.module)throw Error('missing private compiled artifact');return p.module;},
   refused(){stats.importRefusals++;},
   stats(){return{...stats,entries:shared?.stat(0)??0,directories:shared?.stat(1)??0};}
  });

@@ -1,7 +1,8 @@
 # Sods
 
-A Rust-owned x86-64 execution engine for WebAssembly. One resident module runs
-first-hit instructions. Owned processes also compile useful bounded prefixes at selected indirect entries.
+A Rust-owned x86-64 execution engine for WebAssembly. A bounded direct graph
+and resident effect handlers share one CPU. Hosted processes can specialize a loop
+and owned processes can also compile prefixes at selected indirect entries.
 Sustained observed paths may be compiled into immutable
 Wasm regions; there is no module compilation per new instruction address.
 
@@ -179,9 +180,10 @@ The root exports `memory`, `lengths` (the address of 256 u32 byte lengths),
 one trailing zero each; lengths exclude those terminators. The two random
 words supply exactly the 16 bytes used by AT_RANDOM. A direct call is
 synchronous; its final register snapshots are `g0` through `g15` and `rflags`.
-A direct raw `run` continues in the same resident Tier-0. The JavaScript
-process adapter can compile and install requested Tier-1 regions; neither
-entry uses a second CPU or a fallback engine.
+A direct raw `run` enters its own linked functions and continues in the same
+resident CPU at effect boundaries. The JavaScript process adapter can compile
+and install requested Tier-1 regions; neither entry uses a second CPU or a
+fallback engine.
 The optional clock is an explicitly installed I/O binding; an unbound root
 does not invent a time sample. Ordinary JavaScript launches use Web Crypto
 for fresh entropy and cache the image's compiled module.
@@ -361,23 +363,72 @@ The broader `make browser-check` also exercises compilation scheduling and
 fragment budgets; passing this bounded I/O gate does not establish that separate
 browser gate, browser UI Stop or interactive signal delivery.
 
+### Initial direct code
+
+After successful ELF admission, the compiler visits up to 4,096 possible
+instruction starts, once per PC in the placed image. It interns identical
+typed prefixes without merging their PCs. Sequential successors and both
+direct branch destinations are queued independently, even inside another
+instruction. A missing or unsupported destination does not fault a different
+path. Indirect transfers and calls end this graph; dynamic code preparation
+still owns their subsequently selected targets.
+
+Each supported register operation, direct branch, LEA or checked read gets
+a real Wasm function. Its successors are statically indexed `return_call`
+instructions, including back edges. This requires Wasm tail calls. The
+independent root embeds these functions directly in its Code section.
+`openFixed` builds the same relocatable object and synchronously compiles a
+peer Module on its first hosted run; `openDirect` pays for one such Module
+per launch with initial code. Each receives its owner's memory, fresh table
+range and checked read function, never a JavaScript instruction dispatcher.
+Wrapping a compact image relocates existing bodies, without re-decoding or
+re-emitting its instructions. The entry packet, staging and table-binding
+exports are a private linker interface within a single trusted build. Do
+not supply custom packets, cross-build objects or guest-selected slots.
+Only the ordinary Image or its complete root bytes are portable here.
+
+An entry checks executable bytes in this owner before granting a direct run.
+Ordinary writes, syscalls, precise faults and cold successors leave at the
+exact next PC and residual grant. A cycle with a resident-only effect remains
+visible as a whole to the observed region builder. The explicit low-level CPU
+API still supports stepping an unoptimized reference without opting into these
+bindings; the ordinary SDK and bare root enable their own initial code.
+
 ### Dynamic compilation work
 
-An owned process may request one bounded straight-line prefix when it actually
-selects a new indirect CALL/JMP destination. This uses the same Rust lowering and
-Wasm backend as heated regions. It does not emit an empty module. An unsupported
-operation, syscall or unverified continuation ends the generated prefix before
-that operation. Failure while examining a later instruction is not a guest fault:
-the resident CPU reports an exception only if execution reaches that instruction.
-Every included instruction has its own current-owner execute dependencies, and
-publication checks the captured dependencies again. The generated prefix observes
-every finite budget and materializes architectural state on exit. A stop inside a
-prefix currently resumes through resident dispatch, not an interior compiled cursor.
+Hosted static launches can select an actual taken back edge within the first
+64 instructions. A linked graph can check the whole register-only lap at
+once; the resident observer can use up to two laps. Both arms must be known,
+flow forward to the
+same decrement, and leave the count register alone until then. The
+shortest path through the lap and the remaining taken returns must meet
+the ordinary cold-work threshold. This estimate never credits the hot
+counter or substitutes for guest state or a permission check. Other
+loops retain ordinary measured promotion. Only a positive grant at the
+chosen header can request code.
+The compiler walks both local arms up to the observed branch, requiring a
+separate current executable dependency for each exact PC, even for overlapping
+encodings. Repeated launches alone do not trigger compilation of a
+forward-only root. The bare synchronous entry and external syscall owners do not opt in.
+
+An owned process may also select a bounded prefix after an indirect CALL/JMP.
+An earlier conditional can keep the other arm of a diamond reachable across
+an unconditional jump. A zero-displacement jump alone does not authorize the
+next placement. Both paths use the ordinary Rust lowering and Wasm backend.
+Unreadable or unsupported code inspected during preparation does not fault
+until execution actually reaches it. Publication rechecks all dependencies.
+
+A generated exit materializes full guest state. For compatible loop modules,
+a grant ending at an interior instruction can retain one owner-local cursor.
+The next dispatch must match the exact PC and generation, and all executable
+dependencies must still be valid. A ready entry wins over that one-shot hint.
+Other cuts use ordinary resident dispatch.
 
 Public work separates `units` (real generated Wasm units), `emitted` (instructions
 in those units), `compiled` (successful host Wasm compilations), and `links`
 (successful owner-local publication). `requests` counts generated-unit requests;
-`decoded` currently counts all resident decoder work, not only extra cold code.
+the owned SDK's `decoded` counts extra preparation decodes, while the
+engine's `decoded` includes resident work as well.
 Creating an independent root does not increment dynamic units. The same-owner
 entry cache avoids duplicate publication for repeated calls. A fresh process of
 that same Image can reuse content preparation as described below; current-owner
@@ -392,6 +443,17 @@ canonical decoded rules and source bytes as new rules are learned; exporting a
 delta does not rescan old rules. A generated region also supplies its exact
 instruction/CFG/exit recipe and real compiled WebAssembly.Module. Neither CPU
 state, RAM, mapping handles, function slots nor authorization crosses owners.
+
+An Image can share one parameterized recipe for
+several straight-line prefixes of up to three instructions. The Image, adapter
+and receiving root must negotiate the same optional template contract. A
+reader without it receives no template; ordinary plans stay compatible. The
+template fixes the operations, widths and any final condition. The bounded
+entry directory and exact rule records supply each PC's operands and exits.
+Only the bound owner stages register, address and load values. The generated
+Wasm checks the grant before every read and commits the results and next PC;
+a failed load leaves that instruction to the ordinary resident path. Each
+template counts against the same recipe and byte bounds as a dedicated plan.
 
 A fresh process imports these typed content records once. When it actually
 reaches a cached region entry, Rust checks every recorded instruction byte and
@@ -450,13 +512,15 @@ The root Wasm's byte length is reported separately. Transport and packaging
 copies outside these named operations are not included.
 
 `initialStarts`, `initialFetchedBytes`, `initialDecoded`, `initialEmitted`, and
-`initialGeneratedUnits` come from that same admission engine. This resident
-implementation does not discover guest code during translation, so those counts
-are zero. `engine.work().uniqueStarts` observes real first-address admissions
-during execution; the test suite checks a positive one-instruction control at
-the same resolve site. This does not implement an ahead-of-time 4,096-start
-frontier or claim equivalence to its particular raw-error behavior. Runtime
-preparation and cross-owner content reuse are measured separately.
+`initialGeneratedUnits` describe that admission CPU, before code packaging.
+They do **not** include the subsequent work in `Image.entry`: successfully
+decoded PC starts, bytes fetched, decoder calls after prefix interning,
+emitted direct functions, linked edges, encoded body bytes including size
+prefixes, and the number of distinct destinations beyond the bound. See
+`sods_work(28..33)` for the first six fields on a loaded owner, and indices
+34 and 35 for actual entry calls and guest instructions retired in them.
+These are not Tier-1 requests. `Image.work` counts dynamic preparation, not
+this initial object or V8 compiling the root or a peer Module.
 
 ### Necessary source bytes
 

@@ -6,12 +6,15 @@ use crate::{
     program::Builder,
     runtime::{Engine, Stop},
     source,
+    tier::entry::{Binding, Object},
 };
 use std::cell::{Cell, RefCell};
 
 thread_local! {
     static BUILDER: RefCell<Option<Builder>> = const { RefCell::new(None) };
     static ORIGIN_BUFFER: RefCell<[u8; crate::program::origin::WINDOW as usize]> = const { RefCell::new([0; crate::program::origin::WINDOW as usize]) };
+    static ENTRY: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static ENTRY_WORK: Cell<[u32;7]> = const { Cell::new([0;7]) };
     static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static STRINGS: RefCell<Vec<u8>> = RefCell::new(vec![0]);
     static ADDRESSES: RefCell<crate::memory::AddressView> = RefCell::new(Default::default());
@@ -139,6 +142,12 @@ pub extern "C" fn sods_compiler() -> u32 {
 pub extern "C" fn sods_program_contract() -> u32 {
     crate::program::origin::CONTRACT
 }
+/// Version of the owner-local complement-carry operation. It has no shared
+/// rule or receipt tag. A cooperating Image checks this before reading a root.
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_cmc_contract() -> u32 {
+    0x434d_4301
+}
 /// The generated reader writes only into this private window. Losing the
 /// originally loaded owner, starting work, or a live callback denies the read.
 #[unsafe(no_mangle)]
@@ -247,6 +256,8 @@ enum Prepare {
 }
 fn translate_input(bias: u64, explicit: u32, mode: Prepare) -> u32 {
     ADMISSION.with_borrow_mut(|slot| *slot = None);
+    ENTRY.with_borrow_mut(|v| *v = Vec::new());
+    ENTRY_WORK.set([0; 7]);
     SOURCE_WORK.with_borrow_mut(|slot| *slot = None);
     OUTPUT.with_borrow_mut(Vec::clear);
     let source = SOURCE.with_borrow_mut(Option::take);
@@ -257,7 +268,11 @@ fn translate_input(bias: u64, explicit: u32, mode: Prepare) -> u32 {
     let Some(source) = source.filter(|s| s.bias() == bias) else {
         return 0;
     };
-    let Ok(prepared) = source.finish() else {
+    let prepared = match mode {
+        Prepare::Direct => source.finish_direct(),
+        Prepare::Frame | Prepare::Raw => source.finish(),
+    };
+    let Ok(prepared) = prepared else {
         return 0;
     };
     let namespace = CONTEXT.with_borrow_mut(|c| std::mem::take(&mut c.input));
@@ -282,6 +297,8 @@ fn translate_input(bias: u64, explicit: u32, mode: Prepare) -> u32 {
         return 0;
     }
     if mode == Prepare::Direct {
+        let entry = prepare_entry(&admitted);
+        ENTRY.with_borrow_mut(|v| *v = entry.packet());
         admitted.static_process();
         #[cfg(target_arch = "wasm32")]
         admitted.enable_direct_loops();
@@ -311,22 +328,35 @@ fn translate_input(bias: u64, explicit: u32, mode: Prepare) -> u32 {
         generated.builds,
         0,
     ];
-    // Source staging and admission RAM do not outlive their work; only integer
-    // observations and the compact frame enter root-image construction.
+    // Do not conflate the loader snapshot with the code produced next.
+    // Only the object and compact frame enter root-image construction.
+    let entry = prepare_entry(&admitted);
     drop(admitted);
     let output = if mode == Prepare::Raw {
-        let Some(result) = BUILDER.with_borrow(|builder| builder.as_ref().and_then(|b| b.image(&bytes, bias).ok())) else {
+        let Some(result) = BUILDER.with_borrow(|builder| {
+            builder
+                .as_ref()
+                .and_then(|b| b.linked_image(&bytes, bias, &entry).ok())
+        }) else {
             return 0;
         };
         snapshot[14] = result.len() as u64;
         result
     } else {
+        ENTRY.with_borrow_mut(|v| *v = entry.packet());
         bytes
     };
     ADMISSION.with_borrow_mut(|s| *s = Some(snapshot));
     SOURCE_WORK.with_borrow_mut(|s| *s = Some(prepared.work.values()));
     OUTPUT.with_borrow_mut(|out| *out = output);
     1
+}
+fn prepare_entry(admitted: &Engine) -> Object {
+    let entry = Object::discover(&admitted.memory, admitted.cpu.pc);
+    ENTRY_WORK.set(std::array::from_fn(|i| {
+        u32::from_le_bytes(entry.records[4 * i..4 * i + 4].try_into().unwrap())
+    }));
+    entry
 }
 /// Return the compact frame. Loading it validates its contents; the frame
 /// alone does not grant execution authority.
@@ -338,14 +368,97 @@ pub extern "C" fn sods_wrap_input(bias: u64, explicit: u32) -> u32 {
     }
     let bytes = CONTEXT.with_borrow_mut(|c| std::mem::take(&mut c.input));
     let bias = (explicit == 1).then_some(bias);
-    if Program::parse(&bytes).and_then(|p| p.load(bias)).is_err() {
-        return 0;
-    }
-    let Some(out) = BUILDER.with_borrow(|b| b.as_ref().and_then(|b| b.image(&bytes, bias).ok())) else {
+    let Some(out) = BUILDER.with_borrow(|b| b.as_ref().and_then(|b| b.image(&bytes, bias).ok()))
+    else {
         return 0;
     };
     OUTPUT.with_borrow_mut(|b| *b = out);
     1
+}
+fn wrap(bytes: &[u8], bias: Option<u64>, entry: Object) -> u32 {
+    let Some(out) = BUILDER.with_borrow(|b| {
+        b.as_ref()
+            .and_then(|b| b.linked_image(&bytes, bias, &entry).ok())
+    }) else {
+        return 0;
+    };
+    OUTPUT.with_borrow_mut(|b| *b = out);
+    1
+}
+/// The private compact-image linker supplies the previously emitted
+/// relocatable object. It is never interpreted as part of the guest ELF.
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_stage_entry() -> u32 {
+    if active() || super::acknowledged_locked() {
+        return 0;
+    }
+    let packet = CONTEXT.with_borrow_mut(|c| std::mem::take(&mut c.input));
+    ENTRY.with_borrow_mut(|v| *v = packet);
+    1
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_wrap_entry(bias: u64, explicit: u32) -> u32 {
+    OUTPUT.with_borrow_mut(Vec::clear);
+    if explicit > 1 || active() || super::acknowledged_locked() {
+        return 0;
+    }
+    let bias = (explicit == 1).then_some(bias);
+    let frame = CONTEXT.with_borrow_mut(|c| std::mem::take(&mut c.input));
+    let packet = ENTRY.with_borrow_mut(std::mem::take);
+    if Program::parse(&frame).and_then(|p| p.load(bias)).is_err() {
+        return 0;
+    }
+    let Some(entry) = Object::unpack(&packet) else {
+        return 0;
+    };
+    wrap(&frame, bias, entry)
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_entry_packet(which: u32) -> u32 {
+    ENTRY.with_borrow_mut(|v| match which {
+        0 => v.as_ptr() as u32,
+        1 => v.len() as u32,
+        _ => {
+            *v = Vec::new();
+            0
+        }
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_entry_work(i: u32) -> u32 {
+    CONTEXT.with_borrow(
+        |c| match c.engine.as_ref().and_then(|e| e.entry_code.as_ref()) {
+            Some(s) if i == 6 => s.frontier.len() as u32,
+            Some(s) => s.metrics.get(i as usize).copied().unwrap_or(0),
+            None => ENTRY_WORK.get().get(i as usize).copied().unwrap_or(0),
+        },
+    )
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_entry_bind(first: u32) -> u32 {
+    if active() || first == 0 || super::acknowledged_locked() {
+        return 0;
+    }
+    CONTEXT.with_borrow_mut(|c| {
+        let Some(engine) = &mut c.engine else {
+            return 0;
+        };
+        if !engine.static_process || engine.entry_code.is_some() || engine.work.units != 0 {
+            return 0;
+        }
+        let Some(entry) = Binding::new(first, &std::mem::take(&mut c.input)) else {
+            return 0;
+        };
+        engine.entry_code = Some(Box::new(entry));
+        1
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_entry_enable() -> u32 {
+    if active() || super::acknowledged_locked() {
+        return 0;
+    }
+    CONTEXT.with_borrow_mut(|c| u32::from(c.engine.as_mut().is_some_and(Engine::enable_entry)))
 }
 /// Last successful translation's actual loader/CPU snapshot. An unavailable
 /// result is distinguished from a measured zero; rejection clears the snapshot.
@@ -442,10 +555,13 @@ pub extern "C" fn sods_program_start(argc: u32, envc: u32, size: u32, lo: u64, h
         let Some(engine) = &mut c.engine else {
             return false;
         };
-        engine.compile_entries()
+        // A rejected launch can be corrected on this very instance. Do not
+        // consume its one-shot entry binding before start validates the input.
+        engine.compile_program_entries()
             && engine
                 .start(&values[..argc as usize], &values[argc as usize..], random)
                 .is_ok()
+            && engine.enable_entry()
     });
     if !ready {
         return -1;
@@ -468,7 +584,12 @@ pub extern "C" fn sods_program_address(address: u64, length: u64, access: u32) -
 /// through this same owner's address view; its returned pointer is checked.
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_program_connect(address: u32, service: u32) -> u32 {
-    if active() || address == 0 || service == 0 || address == service || super::acknowledged_locked() {
+    if active()
+        || address == 0
+        || service == 0
+        || address == service
+        || super::acknowledged_locked()
+    {
         return 0;
     }
     CONTEXT.with_borrow(|c| {
