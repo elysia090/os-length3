@@ -563,15 +563,20 @@ impl Plan {
         } else {
             None
         };
-        let block = if local { None } else { register_block::RegisterLoop::from_plan(self) };
-        let dag = if direct_loops && !local && block.is_none() {
+        let (block, latch) = if local {
+            (None, None)
+        } else {
+            register_block::RegisterLoop::select(self)
+        };
+        let dag = if direct_loops && !local && block.is_none() && latch.is_none() {
             direct_dag::Dag::recognize(self)
         } else {
             None
         };
         // Generic dispatch already indexes every exact operation. A cut in
         // a linked loop can re-enter it without emitting another suffix.
-        // A specialized register block only accepts its header.
+        // Only the grouped Qword block accepts its header exclusively.
+        // A 32-bit latch keeps the original cursor and generic suffix.
         let cursor = allow_cursor
             && block.is_none()
             && self.operations.iter().enumerate().any(|(i, op)| {
@@ -595,7 +600,8 @@ impl Plan {
             b.u(2);
             b.byte(0x7f);
         }
-        if block.is_some() || dag.is_some() {
+        let guarded = dag.is_some() || latch.is_some();
+        if block.is_some() || guarded {
             // A zero grant has no effect: return before reading even a valid frame.
             b.local(1);
             b.op(0x45);
@@ -630,7 +636,7 @@ impl Plan {
             // An interior cursor first pays the exact residual of its lap.
             // Re-enter the guarded fast loop on the next real header edge
             // instead of running every remaining lap in the short path.
-            let rejoin = cursor && dag.is_some();
+            let rejoin = cursor && guarded;
             if rejoin {
                 b.op(0x03);
                 b.byte(0x40);
@@ -641,10 +647,14 @@ impl Plan {
                 let header = rejoin && matches!(target, Target::Inside(0));
                 b.go(target, self, depth + if header { 3 } else { 0 });
             };
-            if let Some(dag) = &dag {
+            if guarded {
                 b.op(0x02);
                 b.byte(0x40);
-                dag.fast(&mut b, self, scoped, cursor);
+                if let Some(latch) = latch {
+                    latch.emit(&mut b, cursor);
+                } else if let Some(dag) = &dag {
+                    dag.fast(&mut b, self, scoped, cursor);
+                }
             }
             b.op(0x02);
             b.byte(0x40); // materialization exit
@@ -811,7 +821,7 @@ impl Plan {
             b.op(0x00); // invalid dispatch is never a guest side exit
             b.op(0x0b);
             b.op(0x0b);
-            if dag.is_some() {
+            if guarded {
                 b.op(0x0b);
             }
             if rejoin {

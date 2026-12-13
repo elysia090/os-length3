@@ -20,8 +20,34 @@ pub(super) struct RegisterLoop<'a> {
     fallthrough: u64,
 }
 
+/// A Dword counter does not make a Qword block. In particular it must never
+/// enter Counted or the grouped prefix, both of which assume 64-bit operands.
+pub(super) struct MixedLatch<'a> {
+    chain: RegisterLoop<'a>,
+    latch: dec_latch::DecLatch<'a>,
+}
+
+impl MixedLatch<'_> {
+    pub(super) fn emit(&self, b: &mut Bytes, cursor: bool) {
+        self.latch.emit(b, &self.chain, cursor);
+    }
+}
+
 impl<'a> RegisterLoop<'a> {
-    pub(super) fn from_plan(plan: &'a Plan) -> Option<Self> {
+    pub(super) fn select(plan: &'a Plan) -> (Option<Self>, Option<MixedLatch<'a>>) {
+        let Some(chain) = Self::from_plan(plan) else {
+            return (None, None);
+        };
+        let last = chain.operations.last().expect("nonempty register loop");
+        if matches!(last.rule.instruction, Instruction::Alu(_, Width::Dword, ..)) {
+            let latch = dec_latch::DecLatch::recognize(&chain)
+                .map(|latch| MixedLatch { chain, latch });
+            return (None, latch);
+        }
+        (Some(chain), None)
+    }
+
+    fn from_plan(plan: &'a Plan) -> Option<Self> {
         let (branch, body) = plan.operations.split_last()?;
         let operations = body;
         if operations.is_empty() || operations.len() + 1 > MAX_LENGTH {
@@ -42,6 +68,12 @@ impl<'a> RegisterLoop<'a> {
                     Operand::Register(_),
                     Operand::Register(_) | Operand::Immediate(_),
                 ) => {}
+                Instruction::Alu(
+                    Alu::Dec,
+                    Width::Dword,
+                    Operand::Register(_),
+                    Operand::Immediate(1),
+                ) if i + 1 == operations.len() => {}
                 _ => return None,
             }
             expected = expected.wrapping_add(op.rule.length as u64);
@@ -101,7 +133,7 @@ impl<'a> RegisterLoop<'a> {
         b.op(0x02);
         b.byte(0x40); // shared architectural exit
         if let Some(latch) = latch {
-            latch.emit(b, self, n as i32);
+            latch.emit(b, self, false);
         }
         b.op(0x03);
         b.byte(0x40); // loop header

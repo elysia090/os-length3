@@ -6,7 +6,7 @@ use super::*;
 pub(super) struct DecLatch<'a> {
     body: &'a [Operation],
     producer: RegisterArithmetic,
-    decrement: RegisterArithmetic,
+    width: Width,
     counter: u32,
 }
 
@@ -21,11 +21,15 @@ impl<'a> DecLatch<'a> {
     pub(super) fn recognize(loop_: &RegisterLoop<'a>) -> Option<Self> {
         let (last, body) = loop_.operations.split_last()?;
         let (producer, earlier) = body.split_last()?;
-        let decrement = RegisterArithmetic::from(last);
-        if loop_.condition != 5
-            || decrement.op != Alu::Dec
-            || decrement.src != Operand::Immediate(1)
-        {
+        let Instruction::Alu(
+            Alu::Dec,
+            width @ (Width::Qword | Width::Dword),
+            dst,
+            Operand::Immediate(1),
+        ) = last.rule.instruction else {
+            return None;
+        };
+        if loop_.condition != 5 {
             return None;
         }
         for op in body {
@@ -41,12 +45,22 @@ impl<'a> DecLatch<'a> {
         Some(Self {
             body: earlier,
             producer: RegisterArithmetic::from(producer),
-            decrement,
-            counter: gpr(decrement.dst)?,
+            width,
+            counter: gpr(dst)?,
         })
     }
 
-    pub(super) fn emit(&self, b: &mut Bytes, loop_: &RegisterLoop<'_>, n: i32) {
+    // A 32-bit register write zeroes the high half even when the payload
+    // has just written the same GPR. Never narrow before the guest DEC.
+    fn truncate(&self, b: &mut Bytes) {
+        if self.width == Width::Dword {
+            b.op(0xa7); // i32.wrap_i64
+            b.op(0xad); // i64.extend_i32_u
+        }
+    }
+
+    pub(super) fn emit(&self, b: &mut Bytes, loop_: &RegisterLoop<'_>, cursor: bool) {
+        let n = (loop_.operations.len() + 1) as i32;
         // A traced or short first grant stays on the ordinary iterated path.
         b.local(FLAGS);
         b.i64(1 << 8);
@@ -56,6 +70,13 @@ impl<'a> DecLatch<'a> {
         b.i32(n);
         b.op(0x4f); // i32.ge_u
         b.op(0x71);
+        if cursor {
+            // An interior resume must complete the exact suffix before
+            // the original taken edge can rejoin this fast header.
+            b.local(INDEX);
+            b.op(0x45);
+            b.op(0x71);
+        }
         b.op(0x04);
         b.byte(0x40);
         b.op(0x03);
@@ -73,6 +94,7 @@ impl<'a> DecLatch<'a> {
         b.local(self.counter);
         b.i64(1);
         b.op(0x7d);
+        self.truncate(b);
         b.set(self.counter);
         debit(b, n);
         b.local(self.counter);
@@ -96,16 +118,17 @@ impl<'a> DecLatch<'a> {
         b.op(0x04);
         b.byte(0x40);
         self.producer.publish(b, CF);
-        // Reconstruct the DEC operands modulo 2^64 without a second DEC.
+        // Reconstruct the DEC input at its own width without a second DEC.
         b.local(self.counter);
         b.set(RESULT);
         b.local(self.counter);
         b.i64(1);
         b.op(0x7c);
+        self.truncate(b);
         b.set(A);
         b.i64(1);
         b.set(B);
-        self.decrement.publish(b, ARITHMETIC);
+        publish_arithmetic(b, Alu::Dec, self.width, ARITHMETIC & !CF);
         b.location(loop_.branch_pc, loop_.begin);
         b.set(LAST);
         b.location(loop_.fallthrough, loop_.begin);
