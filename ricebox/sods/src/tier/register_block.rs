@@ -8,7 +8,9 @@ use crate::region::Operation;
 mod counted;
 mod dec_latch;
 
-const MAX_LENGTH: usize = 64;
+pub(super) use dec_latch::DecLatch;
+
+pub(super) const MAX_LENGTH: usize = 64;
 const GROUP: u32 = 32;
 const TAIL: u32 = 33;
 
@@ -34,6 +36,8 @@ impl MixedLatch<'_> {
 }
 
 impl<'a> RegisterLoop<'a> {
+    // Keep the same selector for the scoped and ordinary compilation paths.
+    #[inline(never)]
     pub(super) fn select(plan: &'a Plan) -> (Option<Self>, Option<MixedLatch<'a>>) {
         let Some(chain) = Self::from_plan(plan) else {
             return (None, None);
@@ -48,12 +52,16 @@ impl<'a> RegisterLoop<'a> {
     }
 
     fn from_plan(plan: &'a Plan) -> Option<Self> {
-        let (branch, body) = plan.operations.split_last()?;
+        Self::from_operations(plan.entry, &plan.operations)
+    }
+
+    fn from_operations(entry: u64, all: &'a [Operation]) -> Option<Self> {
+        let (branch, body) = all.split_last()?;
         let operations = body;
         if operations.is_empty() || operations.len() + 1 > MAX_LENGTH {
             return None;
         }
-        let mut expected = plan.entry;
+        let mut expected = entry;
         for (i, op) in operations.iter().enumerate() {
             if op.pc != expected
                 || op.rule.length == 0
@@ -89,13 +97,13 @@ impl<'a> RegisterLoop<'a> {
             || branch.rule.length == 0
             || cc >= 16
             || !matches!(branch.taken, Target::Inside(0))
-            || next.wrapping_add(displacement as u64) != plan.entry
+            || next.wrapping_add(displacement as u64) != entry
             || exit.pc != next
         {
             return None;
         }
         Some(Self {
-            begin: plan.entry,
+            begin: entry,
             operations,
             branch_pc: branch.pc,
             condition: cc,

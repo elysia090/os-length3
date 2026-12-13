@@ -13,6 +13,8 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod latch;
+
 const LIMIT: usize = 4096;
 
 // Relative function zero is the checked load; 1..=N are block entries.
@@ -171,6 +173,7 @@ impl Object {
         let mut code = Bytes::default();
         let mut records = Vec::new();
         let mut edges = 0;
+        let mut room = latch::MAX_EXTRA;
         for (&pc, &record) in &graph {
             let encoded = learning::record_bytes(&record);
             records.extend_from_slice(&pc.to_le_bytes());
@@ -184,7 +187,7 @@ impl Object {
             let mut fixes = Vec::new();
             emit(&mut b, pc, record, &mut fixes);
             let [next, taken] = successors(pc, record);
-            let mut edge = |b: &mut Bytes, dest| {
+            let mut edge = |b: &mut Bytes, dest, latch_rule| {
                 if let Some(&id) = ids.get(&dest) {
                     edges += 1;
                     // Return the first taken back edge to the optional hosted
@@ -196,6 +199,12 @@ impl Object {
                         store(b, 24);
                         leave(b, dest);
                         b.op(0x0b);
+                        if let Some(rule) = latch_rule
+                            && room != 0
+                            && dest < pc
+                        {
+                            latch::emit(b, &graph, &ids, dest, pc, rule, &mut room);
+                        }
                     }
                     b.local(0);
                     b.local(1);
@@ -209,10 +218,10 @@ impl Object {
             if let Instruction::Branch(cc, _) = record.rule.instruction {
                 condition(&mut b, cc);
                 b.0.extend_from_slice(&[0x04, 0x40]);
-                edge(&mut b, taken.unwrap());
+                edge(&mut b, taken.unwrap(), (cc == 5).then_some(&record.rule));
                 b.op(0x0b);
             }
-            edge(&mut b, next.unwrap());
+            edge(&mut b, next.unwrap(), None);
             b.op(0x0b);
             code.u(b.0.len() as u64);
             out.fixes
@@ -358,6 +367,14 @@ fn mask(src: Operand) -> u32 {
         Operand::Immediate(_) => 0,
     }
 }
+fn load_registers(b: &mut Bytes, mut regs: u32) {
+    while regs != 0 {
+        let r = regs.trailing_zeros();
+        b.load(8 * r);
+        b.set(REGS + r);
+        regs &= regs - 1;
+    }
+}
 fn emit(b: &mut Bytes, pc: u64, record: RuleRecord, fixes: &mut Vec<u32>) {
     let rule = record.rule;
     let op = rule.instruction;
@@ -379,12 +396,7 @@ fn emit(b: &mut Bytes, pc: u64, record: RuleRecord, fixes: &mut Vec<u32>) {
     if let Some(dst) = dst {
         regs |= 1 << dst;
     }
-    while regs != 0 {
-        let r = regs.trailing_zeros();
-        b.load(8 * r);
-        b.set(REGS + r);
-        regs &= regs - 1;
-    }
+    load_registers(b, regs);
     if flags || matches!(op, Instruction::Branch(..)) {
         b.load(136);
         b.set(FLAGS);

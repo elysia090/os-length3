@@ -3,7 +3,7 @@
 //! under the preceding operations and there is no trip-count prediction.
 use super::*;
 
-pub(super) struct DecLatch<'a> {
+pub(in crate::tier) struct DecLatch<'a> {
     body: &'a [Operation],
     producer: RegisterArithmetic,
     width: Width,
@@ -59,26 +59,31 @@ impl<'a> DecLatch<'a> {
         }
     }
 
-    pub(super) fn emit(&self, b: &mut Bytes, loop_: &RegisterLoop<'_>, cursor: bool) {
-        let n = (loop_.operations.len() + 1) as i32;
+    pub(in crate::tier) fn for_entry(ops: &'a [Operation]) -> Option<Self> {
+        let chain = RegisterLoop::from_operations(ops.first()?.pc, ops)?;
+        Self::recognize(&chain)
+    }
+
+    // The final producer, DEC, and JNZ are not in the prefix.
+    fn cost(&self) -> i32 {
+        self.body.len() as i32 + 3
+    }
+
+    pub(in crate::tier) fn eligible(&self, b: &mut Bytes, grant: u32) {
+        let n = self.cost();
         // A traced or short first grant stays on the ordinary iterated path.
         b.local(FLAGS);
         b.i64(1 << 8);
         b.op(0x83);
         b.op(0x50);
-        b.local(LEFT);
+        b.local(grant);
         b.i32(n);
         b.op(0x4f); // i32.ge_u
         b.op(0x71);
-        if cursor {
-            // An interior resume must complete the exact suffix before
-            // the original taken edge can rejoin this fast header.
-            b.local(INDEX);
-            b.op(0x45);
-            b.op(0x71);
-        }
-        b.op(0x04);
-        b.byte(0x40);
+    }
+
+    pub(in crate::tier) fn laps(&self, b: &mut Bytes) {
+        let n = self.cost();
         b.op(0x03);
         b.byte(0x40);
         for op in self.body {
@@ -107,16 +112,9 @@ impl<'a> DecLatch<'a> {
         b.op(0x0d);
         b.u(0); // another whole lap
         b.op(0x0b);
+    }
 
-        // Only a taken edge with a nonempty short grant can drop through.
-        // Its first ADD/SUB replaces all six flags before any exposed cut.
-        b.local(self.counter);
-        b.op(0x50);
-        b.local(LEFT);
-        b.op(0x45);
-        b.op(0x72);
-        b.op(0x04);
-        b.byte(0x40);
+    pub(in crate::tier) fn publish(&self, b: &mut Bytes) {
         self.producer.publish(b, CF);
         // Reconstruct the DEC input at its own width without a second DEC.
         b.local(self.counter);
@@ -129,6 +127,31 @@ impl<'a> DecLatch<'a> {
         b.i64(1);
         b.set(B);
         publish_arithmetic(b, Alu::Dec, self.width, ARITHMETIC & !CF);
+    }
+
+    pub(super) fn emit(&self, b: &mut Bytes, loop_: &RegisterLoop<'_>, cursor: bool) {
+        self.eligible(b, LEFT);
+        if cursor {
+            // An interior resume must complete the exact suffix before
+            // the original taken edge can rejoin this fast header.
+            b.local(INDEX);
+            b.op(0x45);
+            b.op(0x71);
+        }
+        b.op(0x04);
+        b.byte(0x40);
+        self.laps(b);
+
+        // Only a taken edge with a nonempty short grant can drop through.
+        // Its first ADD/SUB replaces all six flags before any exposed cut.
+        b.local(self.counter);
+        b.op(0x50);
+        b.local(LEFT);
+        b.op(0x45);
+        b.op(0x72);
+        b.op(0x04);
+        b.byte(0x40);
+        self.publish(b);
         b.location(loop_.branch_pc, loop_.begin);
         b.set(LAST);
         b.location(loop_.fallthrough, loop_.begin);
