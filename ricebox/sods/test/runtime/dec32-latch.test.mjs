@@ -83,7 +83,7 @@ function step(s, body, counter, offsets) {
   s.r[dst] = z;
 }
 
-async function cuts(body, counter, linked = true) {
+async function cuts(body, counter, linked = true, long = false) {
   const {raw, offsets} = await capture(body.map(assembleOp), counter, {linked});
   const n = body.length + 2;
   const memory = new WebAssembly.Memory({initial:1, maximum:1});
@@ -96,7 +96,8 @@ async function cuts(body, counter, linked = true) {
   // Only an independent counter may use one quotient and one bulk fuel debit.
   assert.equal(operations.filter(i => i.op === 0x6e).length, Number(independent));
   assert.equal(operations.filter(i => i.op === 0x6c).length, Number(independent));
-  assert(!operations.some(i => i.op === 0x7e), 'no scaled advance of guest data');
+  if (long) assert(operations.some(i => i.op === 0x7e), 'emitted affine powers');
+  if (!independent) assert(!operations.some(i => i.op === 0x7e), 'counter dependence forbids affine powers');
   assert.equal(run(-1,0), 0);
   const ram = Buffer.from(memory.buffer), frame = 64, cpu = 256;
   const seeds = [0n,1n,2n,3n,4n,5n,6n,7n,8n,15n,16n,0x7fffffffn,0x80000000n,0xffffffffn];
@@ -104,7 +105,8 @@ async function cuts(body, counter, linked = true) {
     const residue = n-start;
     const grants = start === 0 ? Array.from({length:8*n+2}, (_,i) => i)
       : [0,1,residue-1,residue,residue+1,residue+n-1,residue+n,residue+n+1].sort((a,b)=>a-b);
-    for (const [j,low] of seeds.entries()) for (const flags of [0x202n,0xed7n,0x303n]) {
+    if (long) grants.push(8191,8192,8193);
+    for (const [j,low] of (long ? [0n, 1n, 641n, 642n, 646n, 1400n, 0x80000000n] : seeds).entries()) for (const flags of [0x202n,0xed7n,0x303n]) {
       const base = j % 2 ? 0x555578001000n : 0x403000n;
       const r = Array.from({length:16}, (_,i) => BigInt.asUintN(64, BigInt(i)-low));
       r[counter] = (0xbadc0ffen << 32n) | low;
@@ -177,4 +179,11 @@ test('a linked interior cut reaches the same real header and agrees with Linux',
   assert.equal(owner.context().pc,elf.symbols.get('done'));
   assert.equal(owner.run(100).exit,37);
   assert.deepEqual(Buffer.concat(chunks),elf.native.stdout);
+});
+
+
+test('affine powers preserve exact flags, cursor, and wrap including a short tail', async () => {
+  await cuts([['add',0,3], ['add',3,2], ['add',2,8], ['add',8,0]], 1, true, true);
+  await cuts([['sub',0,3], ['add',3,3], ['add',2,-23n], ['sub',3,2]], 1, true, true);
+  await cuts([['add',0,3], ['sub',3,8], ['add',8,5n], ['sub',8,0]], 1, false, true);
 });

@@ -87,7 +87,7 @@ function checkCuts({raw,ops,offsets}) {
   // Only an independent counter may use one quotient and one bulk fuel debit.
   assert.equal(ins.filter(i => i.op === 0x6e).length, Number(independent));
   assert.equal(ins.filter(i => i.op === 0x6c).length, Number(independent));
-  assert(!ins.some(i => i.op === 0x7e), 'no scaled advance of guest data');
+  if (!independent) assert(!ins.some(i => i.op === 0x7e), 'counter dependence forbids affine powers');
   const frame = 64, cpu = 256, ram = Buffer.from(memory.buffer);
   assert.equal(run(-1,0), 0, 'zero grant reads no frame');
   const values = [0n,1n,2n,high-1n,high,max,15n,16n,3n,4n,5n,6n,7n,8n];
