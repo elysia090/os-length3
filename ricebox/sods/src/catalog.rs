@@ -122,6 +122,7 @@ pub(crate) enum Imported {
 }
 pub(crate) struct Owner {
     enabled: bool,
+    publishing_rules: bool,
     consuming: bool,
     scope: Option<[u64; 3]>,
     directories: BTreeMap<u32, Directory>,
@@ -140,6 +141,7 @@ impl Owner {
     pub fn new(length: u32) -> Self {
         Self {
             enabled: false,
+            publishing_rules: false,
             consuming: false,
             scope: None,
             directories: BTreeMap::new(),
@@ -159,11 +161,22 @@ impl Owner {
     pub(crate) fn is_enabled(&self) -> bool {
         self.enabled
     }
+    #[inline]
+    pub(crate) fn publishes_rules(&self) -> bool {
+        self.publishing_rules
+    }
     pub fn enable(&mut self, consuming: bool) -> bool {
+        self.enable_mode(true, consuming)
+    }
+    pub(crate) fn enable_recipe_retention(&mut self) -> bool {
+        self.enable_mode(false, false)
+    }
+    fn enable_mode(&mut self, publishing_rules: bool, consuming: bool) -> bool {
         if self.enabled {
             false
         } else {
             self.enabled = true;
+            self.publishing_rules = publishing_rules;
             self.consuming = consuming;
             true
         }
@@ -198,7 +211,7 @@ impl Owner {
     /// A fresh single-owner SDK drive can initially observe only. Before
     /// its first completion, no private host directory entry can exist.
     pub(crate) fn resume_consuming(&mut self, image: u64, reader: u64, incarnation: u64) -> bool {
-        if !self.enabled || self.consuming {
+        if !self.publishing_rules || self.consuming {
             return false;
         }
         if let Some(scope) = self.scope {
@@ -223,7 +236,7 @@ impl Owner {
     }
     #[inline(never)]
     pub fn observe(&mut self, offset: u32, rule: u32, record: RuleRecord) {
-        if !self.enabled
+        if !self.publishing_rules
             || !record.shareable()
             || self.count == learning::MAX_RULES
             || self.observed.get(offset) == Some(rule)

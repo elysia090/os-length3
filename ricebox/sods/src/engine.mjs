@@ -109,6 +109,7 @@ export function attach(e, {realtimeMilliseconds = Date.now, privateCatalog = fal
   // Image reader can receive observations from another process.
   const producerOnly=Boolean(privateCatalog && learning && !templates
     && typeof e.sods_retain_preparation==='function');
+  const recipesOnly=producerOnly && typeof e.sods_private_recipe_retention==='function';
   const catalogOwner=producerOnly ? undefined : learning?.owner(templates);
   let firstCut=false, exclusive=false;
   let learningReleased=false;
@@ -157,7 +158,8 @@ export function attach(e, {realtimeMilliseconds = Date.now, privateCatalog = fal
     restoreLearning(!producerOnly);
   }
   function restoreLearning(consume=true) {
-    if(learning && e.sods_learning_enable(consume?1:0)!==1)throw new Error("learning owner already executing");
+    if(learning && (recipesOnly ? e.sods_private_recipe_retention() : e.sods_learning_enable(consume?1:0))!==1)
+      throw new Error("learning owner already executing");
     if(templates && e.sods_enable_templates(templates)!==1)throw Error('template negotiation');
     if(consume&&catalogOwner&&e.sods_catalog_scope(catalogOwner.imageTag,catalogOwner.readerTag)!==1)
       throw Error('catalog scope already set');
@@ -170,7 +172,7 @@ export function attach(e, {realtimeMilliseconds = Date.now, privateCatalog = fal
     const length=e.sods_learning_export(kind)>>>0;
     return new Uint8Array(memory.buffer,e.sods_input_pointer()>>>0,length).slice();
   }
-  function collect(){if(learning)for(;;){const length=e.sods_catalog_export()>>>0;if(!length)break;if(length>4096)throw Error('catalog export bound');const bytes=new Uint8Array(memory.buffer,e.sods_input_pointer()>>>0,length).slice();learning.rememberEntries(bytes);}}
+  function collect(){if(learning&&!recipesOnly)for(;;){const length=e.sods_catalog_export()>>>0;if(!length)break;if(length>4096)throw Error('catalog export bound');const bytes=new Uint8Array(memory.buffer,e.sods_input_pointer()>>>0,length).slice();learning.rememberEntries(bytes);}}
   function syncCatalog(){catalogOwner?.updates((bucket,slot)=>e.sods_catalog_invalidate(bucket,slot));}
   function serviceCatalog(){
     if(!catalogOwner)throw Error('no Image catalog');syncCatalog();

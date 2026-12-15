@@ -161,6 +161,23 @@ fn source() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
     assert!(!plan.is_empty());
     (first, second, rules, plan)
 }
+#[test]
+fn private_recipe_retention_does_not_create_an_address_catalog() {
+    let mut first = vec![0; 4096];
+    first[..7].copy_from_slice(&[0xb8, 0xff, 0x0f, 0, 0, 0xff, 0xe0]);
+    first[4095] = 0xb8;
+    let mut e = engine(&first, &[37, 0, 0, 0], READ | EXECUTE);
+    assert!(!e.retain_private_recipes());
+    e.static_process();
+    assert!(e.retain_private_recipes());
+    assert!(!e.observe_learning(false));
+    assert!(!e.catalog_resume_consuming(1, 2, 3));
+    assert!(e.compile_entries());
+    assert_eq!(e.run(2, &mut Output), Stop::Budget);
+    assert!(matches!(e.run(1, &mut Output), Stop::Hot { .. }));
+    assert!(e.catalog_export().is_empty());
+    assert!(!e.export_plan().is_empty());
+}
 fn engine(first: &[u8], second: &[u8], permissions: u8) -> Engine {
     let mut e = Engine::new(0, 8192);
     let f = e.new_frame(first);

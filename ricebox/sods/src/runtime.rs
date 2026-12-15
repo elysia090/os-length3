@@ -483,7 +483,7 @@ impl Engine {
         }
         // Observe-only owners still export discoveries; "consumes" is not
         // an observation permission. Disabled owners need no record copy.
-        if self.catalog.is_enabled() {
+        if self.catalog.publishes_rules() {
             self.catalog.observe(offset, resolved.id, self.rules.record_copy(resolved.id));
         }
         self.finish_resolved(resolved.id, handle)
@@ -862,6 +862,11 @@ impl Engine {
             return false;
         }
         self.catalog.enable(consume)
+    }
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) fn retain_private_recipes(&mut self) -> bool {
+        self.static_process && !self.external_calls && !self.memory.is_external()
+            && self.work.units == 0 && self.catalog.enable_recipe_retention()
     }
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn enable_templates(&mut self) -> bool {

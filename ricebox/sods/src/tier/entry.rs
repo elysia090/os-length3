@@ -156,6 +156,12 @@ impl Object {
                 continue;
             }
             graph.insert(pc, record);
+            if allow_word_fold && matches!(record.rule.instruction, Instruction::Syscall) {
+                // Start with the graph before the first host boundary. An
+                // actual continuation still enters at its precise guest PC.
+                frontier.insert(pc.wrapping_add(u64::from(record.rule.length)));
+                continue;
+            }
             for next in successors(pc, record).into_iter().flatten() {
                 if !seen.contains(&next) {
                     if seen.len() == LIMIT {

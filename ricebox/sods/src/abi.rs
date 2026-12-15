@@ -417,6 +417,15 @@ pub extern "C" fn sods_learning_enable(consume: u32) -> u32 {
     })
 }
 
+/// A private Direct owner has no catalog readers. Keep native recipe
+/// retention without publishing per-address rules to an unread directory.
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_private_recipe_retention() -> u32 {
+    CONTEXT.with_borrow_mut(|c| {
+        u32::from(c.engine.as_mut().is_some_and(Engine::retain_private_recipes))
+    })
+}
+
 /// Optional preparation extension, independent of ordinary rules and plans.
 /// No template can enter a root before the adapter opts this owner in.
 #[unsafe(no_mangle)]
