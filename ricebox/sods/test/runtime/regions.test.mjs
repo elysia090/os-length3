@@ -279,3 +279,54 @@ ${report16}`);
   assert.deepEqual(Buffer.concat(compiledOut),input.native.stdout);
   assert.deepEqual(Buffer.concat(residentOut),input.native.stdout);
 });
+
+test('a compiled successor faults before retiring its guarded load', async () => {
+  const input = await assemble(`
+lea data(%rip),%r8
+xor %r13d,%r13d
+lea sink(%rip),%r10
+jmp *%r10
+source: inc %ebx
+jmp sink
+sink: mov (%r8),%ebx
+jmp finish
+finish:
+inc %r13d
+cmp $1,%r13d
+jz good
+xor %r8d,%r8d
+jmp source
+good: lea source(%rip),%r10
+jmp *%r10
+.section .rodata
+data: .long 41`);
+  assert.equal(input.native.signal, 'SIGSEGV');
+  const r = instantiate(module, () => assert.fail('unexpected guest output'));
+  r.load(input.bytes);
+  r.compileEntries();
+
+  // Visit both compiled entries with a readable pointer before the null load.
+  const source = input.symbols.get('source');
+  const sink = input.symbols.get('sink');
+  for (let step = 0; step < 64; step++) {
+    const {pc, gpr} = r.context();
+    if (pc === source && gpr[13] === 2n) break;
+    const stop = r.run(1);
+    if (stop.code === 6) assert.equal(await r.compilePending(), true);
+    else assert.equal(stop.code, 0);
+  }
+  const state = r.context();
+  assert.equal(state.pc, source);
+  assert.equal(state.gpr[13], 2n);
+  assert.equal(state.gpr[8], 0n);
+  assert.equal(r.entry(source).generation, 1n);
+  assert.equal(r.entry(sink).generation, 1n);
+  const before = r.work();
+  const stop = r.run(7);
+  assert.equal(stop.code, 2);
+  assert.equal(stop.pc, sink);
+  assert.equal(stop.fault, 0n);
+  assert.equal(r.register(3), 42n);
+  assert.equal(r.work().retired - before.retired, 2n);
+  assert.equal(r.work().tier1Entries - before.tier1Entries, 1n);
+});

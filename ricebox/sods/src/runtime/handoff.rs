@@ -17,7 +17,6 @@ impl Engine {
             || self.catalog.request().is_some()
             || self.external_calls
             || self.acknowledged_enabled()
-            || cfg!(feature = "fusion-observation")
         {
             return None;
         }

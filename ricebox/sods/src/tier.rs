@@ -5,7 +5,7 @@
 pub(crate) mod byte_copy;
 pub(crate) mod word_fold;
 pub(crate) mod word_copy;
-pub(crate) mod scalar_countdown;
+pub(crate) mod fp_tape;
 #[cfg_attr(not(target_arch="wasm32"), allow(dead_code))]
 pub(crate) mod entry;
 mod direct_dag;
@@ -484,11 +484,11 @@ pub(crate) enum SpanKernel {
     ByteCopy(byte_copy::ByteCopy),
     WordFold(word_fold::WordFold),
     WordCopy(word_copy::WordCopy),
-    ScalarCountdown(scalar_countdown::ScalarCountdown),
+    FloatTape(fp_tape::Shape),
 }
 
 pub(crate) fn owner_local_instruction(instruction: Instruction) -> bool {
-    xmm_loop::decode(instruction).is_some() || scalar_countdown::decode(instruction).is_some()
+    xmm_loop::decode(instruction).is_some() || fp_tape::Step::decode_scalar(instruction).is_some()
 }
 
 impl Plan {
@@ -498,16 +498,28 @@ impl Plan {
     }
 
     pub(crate) fn span_kernel(&self, direct_loops: bool) -> Option<SpanKernel> {
-        if direct_loops && let Some(shape) = scalar_countdown::ScalarCountdown::recognize(&self.operations) {
-            return Some(SpanKernel::ScalarCountdown(shape));
-        }
         if direct_loops && let Some(shape) = word_fold::WordFold::recognize(&self.operations) {
             return Some(SpanKernel::WordFold(shape));
         }
         if let Some(shape) = word_copy::WordCopy::recognize(&self.operations) {
             return Some(SpanKernel::WordCopy(shape));
         }
-        byte_copy::ByteCopy::from_operations(&self.operations).map(SpanKernel::ByteCopy)
+        if let Some(copy) = byte_copy::ByteCopy::from_operations(&self.operations) {
+            return Some(SpanKernel::ByteCopy(copy));
+        }
+        // Neither ordinary memory nor general register plans pay for the
+        // owner-private tape. Packed countdowns already support SIMD even
+        // without the opt-in FP admission used by a direct SDK owner.
+        if self.operations.first().is_some_and(|o| owner_local_instruction(o.rule.instruction)) {
+            return fp_tape::Shape::recognize(&self.operations)
+                .filter(|shape| if shape.floating {
+                    direct_loops
+                } else {
+                    self.entry == self.operations[0].pc
+                })
+                .map(SpanKernel::FloatTape);
+        }
+        None
     }
     #[cfg(test)]
     pub fn compile(&self) -> Option<Vec<u8>> {
@@ -517,7 +529,9 @@ impl Plan {
         if let Some(kernel) = self.span_kernel(direct_loops) {
             return Some(match kernel {
                 SpanKernel::ByteCopy(_) => byte_copy::ByteCopy::module(),
-                SpanKernel::WordFold(_) | SpanKernel::WordCopy(_) | SpanKernel::ScalarCountdown(_) => byte_copy::ByteCopy::span_module(true),
+                SpanKernel::WordFold(_) | SpanKernel::WordCopy(_) => byte_copy::ByteCopy::span_module(true),
+                SpanKernel::FloatTape(shape) => shape.vector_module(&self.operations)
+                    .unwrap_or_else(|| byte_copy::ByteCopy::span_module(true)),
             });
         }
         let n = self.operations.len();
@@ -534,11 +548,6 @@ impl Plan {
         {
             return None;
         }
-        let packed = if local {
-            xmm_loop::XmmCountdown::recognize(&self.operations)
-        } else {
-            None
-        };
         let reads_memory = self.operations.iter().any(|o| {
             memory_operand(o.rule.instruction).is_some()
                 || matches!(o.rule.instruction, Instruction::Return(_))
@@ -569,13 +578,13 @@ impl Plan {
         // a linked loop can re-enter it without emitting another suffix.
         // Only the grouped Qword block accepts its header exclusively.
         // A 32-bit latch keeps the original cursor and generic suffix.
-        let cursor = (allow_cursor || packed.is_some())
+        let cursor = allow_cursor
             && block.is_none()
             && self.operations.iter().enumerate().any(|(i, op)| {
                 matches!(op.taken, Target::Inside(j) if j as usize <= i)
             });
         let mut b = Bytes(Vec::with_capacity(256));
-        b.u(if block.is_some() || scoped.is_some() || packed.is_some() { 6 } else { 5 });
+        b.u(if block.is_some() || scoped.is_some() { 6 } else { 5 });
         b.u(17);
         b.byte(0x7e);
         b.u(1);
@@ -592,11 +601,7 @@ impl Plan {
             b.u(2);
             b.byte(0x7f);
         }
-        if let Some(loop_) = &packed {
-            b.u(loop_.locals().into());
-            b.byte(0x7b); // v128
-        }
-        let guarded = dag.is_some() || latch.is_some() || packed.is_some();
+        let guarded = dag.is_some() || latch.is_some();
         if block.is_some() || guarded {
             // A zero grant has no effect: return before reading even a valid frame.
             b.local(1);
@@ -646,9 +651,7 @@ impl Plan {
             if guarded {
                 b.op(0x02);
                 b.byte(0x40);
-                if let Some(loop_) = &packed {
-                    loop_.emit(&mut b, cursor);
-                } else if let Some(latch) = latch {
+                if let Some(latch) = latch {
                     latch.emit(&mut b, cursor);
                 } else if let Some(dag) = &dag {
                     dag.fast(&mut b, self, scoped, cursor);

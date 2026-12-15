@@ -1,23 +1,49 @@
-# Direct loop body prototype – acceptance and timing
+# Branch loops: exact cuts and warm execution
 
-Base source tree: 1f33ad1a1ddaadcf6001340ef8580c3d68ae6c28. Use the ordinary Rust engine with the same pinned Rust 1.91.1 toolchain, Node v24.22.3 (V8 13.6.233.17). No changes to the ordinary product interface, thresholds or legacy acceptance. The tests run GNU as and ld and use native Linux output/exit as one oracle and scalar instruction boundaries as a separate one.
-
-- Original: ELF `branchLoad` contains a real 32-bit memory load, then a diamond (6 or 7 guest instructions per lap). It is never replaced.
-- `registerSamePc`: 7-byte MOV immediate replaces the 7-byte address calculation during setup; 2-byte register MOV replaces the 2-byte load. Every instruction start remains identical. Its RSI holds 3 instead of the data address. Both guests output identical bytes and exit 37.
-- `branchReg` is the historical register-only comparison: same branches and retired hot sequence, but an extra setup instruction and different layout. `registerCarry` is an existing independent negative control; no change in its generated region.
-- `prefix.mjs` checks two real normal-path generated modules against an independent instruction-step oracle, including guest PC/flags/GPR/retired/LAST at every chosen cut, a harmless read callback refusing service before a reached instruction, early backedges and zero budget. It additionally runs both ELF inputs normally to native output and exit. This is not a Linux whole-program equivalence proof. The scoped read experiment, if composed separately, only caches on an explicit success status of 2.
-- Isolated AB/BA benchmark, with the same two engine builds in one process. `BASE` and `NEXT` are independently built ordinary compiler Wasm files. Both must use a compatible JavaScript binder; this is the direct-branch-only harness, not a substitute for the four-variant package test. `RID` controls order reversal. Warm 5 × one million retirements, then 14 alternating paired windows of one million; the run checks no compile, request or bind during each timed window. Each new process yields a median across paired windows; N independent such medians are summarized. Time is the wall cost of the harness's normal run call, not Rust parser/compilation wall time.
-- `prepare.mjs` measures one **promoting guest branch plus** graph construction, Rust region emission and JS return; not pure codegen. `compile.mjs` separately measures V8 `WebAssembly.compile` to completion, not final native tier-up. For equivalent module bytes it compiles once per fresh process, never treats a cached second compile as a measurement.
-
-From the engine crate, after `make build BUILD=/new`:
+Run these checks from the Sods directory on Linux x86-64 with Node, GNU
+`as`, `ld`, `nm` and `objdump`:
 
 ```sh
-SODS_WASM=/new/sods.wasm node tests/branch-dag/matched-pc.mjs
-SODS_WASM=/new/sods.wasm node tests/branch-dag/prefix.mjs
-SODS_WASM=/new/sods.wasm node --test --test-name-pattern='compiled loop budgets|immutable diamond|diamond regions preserve|same-owner pure' tests/regions.test.mjs
+make compiler
+export SODS_WASM="$PWD/compiler.wasm"
+node test/runtime/branch-dag/matched-pc.mjs
+node test/runtime/branch-dag/prefix.mjs
+node --test test/runtime/regions.test.mjs
+```
+
+- `branchLoad` reads a 32-bit word and takes one of two paths per lap.
+  `registerSamePc` uses the same value in a register and keeps every
+  instruction address. Both must produce the same bytes and exit 37.
+- `branchReg` changes the layout. `short7of8` changes the branch bias.
+  `registerCarry` checks a loop with a live carry dependency. Report these
+  workloads separately.
+- `prefix.mjs` checks the generated functions against an instruction-step
+  oracle. Every cut checks PC, flags, registers, last completed PC, retired
+  instructions and read count. Cases include a rejected read and zero budget.
+
+## Compare two compilers
+
+Use two ordinary compiler builds with the same compatible JavaScript binder.
+Set `BASE` and `NEXT` to their absolute Wasm paths. Keep the CPU and runtime
+the same. Run the following from the source tree that supplies the binder:
+
+```sh
+export BASE NEXT
+export SODS_WASM="$NEXT"
 for i in 1 2 3 4 5 6 7 8; do
-  SODS_WASM=/old/sods.wasm BASE=/old/sods.wasm NEXT=/new/sods.wasm RID="$i" node tests/branch-dag/paired.mjs
+  RID="$i" node test/runtime/branch-dag/paired.mjs
 done
 ```
 
-Use the same quiet core and runtime for both members. Benchmarks print the two compiler digests and actual emitted module digests/bytes. Save outputs rather than treating this run as a portable speed guarantee.
+Each process warms both engines for five one-million-instruction windows,
+then measures 14 alternating pairs of `run(1000000)` calls. Each must retire
+exactly one million instructions with no build, binding or new request.
+Keep the raw timings and module digests. Summarize paired differences per
+workload within a process, then across independent processes.
+
+`prepare.mjs` separately measures the promoting guest branch, graph
+construction, Wasm emission and return to JavaScript. Set `RECEIPTS` to
+an empty directory to save both generated modules. In a fresh process,
+`node test/runtime/branch-dag/compile.mjs "$RECEIPTS" branchLoad 1`
+times `WebAssembly.compile`, not native tier-up. It compiles identical
+bytes only once. Neither measure includes [SDK startup](../../README.md#direct-sdk-wall-time).

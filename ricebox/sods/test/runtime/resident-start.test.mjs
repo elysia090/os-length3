@@ -177,3 +177,83 @@ test('without negotiated resident entries the same Wasm exposes the older linked
   assert.deepEqual(Buffer.concat(actual), linux.stdout);
   assert.equal(linked.length, 1);
 });
+
+test('sequence runs preserve dependent carry, same-op widths and middle-grant register state', () => {
+  const fixture = assemble(guest(
+    'mov $0xfe,%eax; cmp $0xff,%al\n'
+    +'.rept 387\nadc $1,%al\n.endr\n'
+    +'.rept 17\nmov %ah,%al\n.endr\n'
+    +'.rept 5\nlea 0(%rip),%rdi\n.endr\n'
+    +'mov $37,%edi; mov $60,%eax; syscall'
+  ));
+  const direct = bootDirect(module, fixture.elf, () => assert.fail('unexpected output'), true);
+  direct.enableEntry();
+  const raw = instantiate(module, () => assert.fail('unexpected output'), {});
+  raw.load(fixture.elf, {argv:['guest'], env:[], random:new Uint8Array(16)});
+  assert.equal(direct.entryWork().starts, 414n);
+  assert.equal(direct.entryWork().decoded, 8n);
+  for (const budget of [0, 1, 1, 1, 127, 127, 90, 40, 2, 8, 8, 3, 2, 3]) {
+    assert.deepEqual(direct.run(budget), raw.run(budget));
+    assert.deepEqual(direct.context(), raw.context());
+    assert.equal(direct.work().units, raw.work().units);
+    assert.equal(direct.work().retired, raw.work().retired);
+  }
+  assert.equal(direct.entryWork().retired, 413n);
+});
+
+
+test('post-syscall RIP-relative repetitions use the chosen real PC at every grant cut', () => {
+  const fixture = assemble(guest(
+    'mov $39,%eax; syscall\n'
+    +'.rept 17\nlea 0(%rip),%r8\n.endr\n'
+    +'series_end: lea series_end-37(%rip),%r9\n'
+    +'sub %r9,%r8; mov %r8d,%edi; mov $60,%eax; syscall'
+  ));
+  assert.equal(spawnSync(fixture.file, [], {env:{}}).status, 37);
+  const noOutput = () => assert.fail('unexpected output');
+  const direct = bootDirect(module, fixture.elf, noOutput, true);
+  direct.enableEntry();
+  const raw = instantiate(module, noOutput, {});
+  raw.load(fixture.elf, {argv:['guest'], env:[], random:new Uint8Array(16)});
+  assert.equal(direct.entryWork().starts, 2n);
+  let stop;
+  for (const budget of [0, 2, 1, 8, 7, 1, 2, 1, 1, 1]) {
+    stop = direct.run(budget);
+    assert.deepEqual(stop, raw.run(budget));
+    assert.deepEqual(direct.context(), raw.context());
+    const work = direct.work();
+    assert.equal(work.retired, raw.work().retired);
+    if (work.retired >= 3n && work.retired <= 19n) {
+      assert.equal(direct.context().gpr[8], direct.context().pc);
+    }
+  }
+  assert.equal(stop.exit, 37);
+  assert.equal(direct.entryWork().retired, 22n);
+});
+
+test('mutation at a post-syscall run cut consumes only the newly authorized bytes', t => {
+  const Original = WebAssembly.Instance;
+  let owner;
+  t.mock.method(WebAssembly, 'Instance', function(bytes, imports) {
+    const instance = new Original(bytes, imports);
+    if (instance.exports.sods_prepare_direct) owner = instance.exports;
+    return instance;
+  });
+  const fixture = assemble(guest('mov $39,%eax; syscall; mov $0,%edi\n'
+    +'.rept 12\ninc %edi\n.endr\nmov $60,%eax; syscall'));
+  const direct = bootDirect(module, fixture.elf, () => assert.fail('unexpected output'), true);
+  direct.enableEntry();
+  assert.equal(direct.run(2).code, 0);
+  assert.equal(direct.run(3).code, 0);
+  assert.equal(direct.context().gpr[7], 2n);
+  assert.equal(direct.entryWork().retired, 4n);
+  const ptr = owner.sods_program_address(direct.context().pc, 2n, 1);
+  assert.notEqual(ptr, -1);
+  const bytes = new Uint8Array(owner.memory.buffer, ptr >>> 0, 2);
+  assert.deepEqual([...bytes], [0xff,0xc7]);
+  bytes[1] = 0xcf; // DEC %edi, in the place of one real INC.
+  const stop = direct.run(13);
+  assert.equal(stop.exit, 10);
+  assert.equal(direct.entryWork().retired, 4n);
+  assert.equal(direct.work().units, 17n);
+});

@@ -8,7 +8,9 @@ mod word_fold;
 #[cfg(any(target_arch = "wasm32", test))]
 mod word_copy;
 #[cfg(any(test, target_arch = "wasm32"))]
-mod scalar_countdown;
+mod fp_math;
+#[cfg(target_arch = "wasm32")]
+mod fp_tape;
 #[cfg(any(target_arch = "wasm32", test))]
 mod handoff;
 mod template;
@@ -30,12 +32,11 @@ struct CallFrame<'a> {
     index: *mut SpanIndex,
     dst: u32,
     next: u64,
-    operands: &'a [crate::region::Operation],
+    // Every helper reads the same authorized executable version. Do not
+    // copy its kernel, operand slice and private tape at each grant.
+    version: &'a Version,
     fault: Option<crate::memory::Fault>,
     single_mapping: bool,
-    // Set only from the exact plan of the bound entry, never from the
-    // memory helper's operands. Ordinary stack calls carry no copy shape.
-    kernel: Option<SpanKernel>,
 }
 /// The emitted region always addresses a wasm32 frame, even in native tests.
 pub(crate) mod frame_offset {
@@ -78,6 +79,8 @@ struct Version {
     memory_epoch: u64,
     kernel: Option<SpanKernel>,
     #[cfg(target_arch = "wasm32")]
+    fp_tape: Option<Box<fp_tape::Tape>>,
+    #[cfg(target_arch = "wasm32")]
     joined_lap: bool,
     #[cfg(target_arch = "wasm32")]
     join_checked_epoch: u64,
@@ -86,8 +89,6 @@ struct Version {
     pc_ordered: bool,
     #[cfg(target_arch = "wasm32")]
     cursor: bool,
-    #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
-    observed_end: Option<crate::fusion::LinearEnd>,
 }
 struct Entry {
     binding: Option<template::Binding>,
@@ -111,8 +112,6 @@ pub struct Executed {
     pub outside_direct: bool,
     #[cfg(target_arch = "wasm32")]
     pub closing_handoff: Option<(u32, u64)>,
-    #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
-    pub observed: Option<crate::fusion::Invocation>,
 }
 #[cfg(target_arch = "wasm32")]
 struct Cursor {
@@ -387,7 +386,6 @@ impl Code {
         index: &SpanIndex,
         memory: &Memory,
         #[cfg(target_arch = "wasm32")] cursor: bool,
-        #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))] fused: bool,
     ) -> bool {
         // Code content is shareable; permission to call it is not. The
         // request selects this owner's pending plan, and all its captured
@@ -440,13 +438,19 @@ impl Code {
         let w = index.work();
         entry.generation = generation;
         entry.binding = template::Binding::capture(&p, index);
+        let kernel = p.plan.span_kernel(self.direct_loops);
         entry.version = Some(Version {
             template: p.shape.is_some(),
             function,
             artifact: request,
             #[cfg(target_arch = "wasm32")]
             cursor,
-            kernel: p.plan.span_kernel(self.direct_loops),
+            kernel,
+            #[cfg(target_arch = "wasm32")]
+            fp_tape: match kernel {
+                Some(SpanKernel::FloatTape(shape)) if shape.floating => Some(Box::new(fp_tape::Tape::new(&p.plan, shape))),
+                _ => None,
+            },
             #[cfg(target_arch = "wasm32")]
             joined_lap: !p.joined_sources.is_empty(),
             #[cfg(target_arch = "wasm32")]
@@ -454,14 +458,6 @@ impl Code {
             #[cfg(target_arch = "wasm32")]
             join_minimum_remaining: None,
             pc_ordered: p.plan.operations.windows(2).all(|w| w[0].pc < w[1].pc),
-            #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
-            observed_end: {
-                #[cfg(feature = "fragment-fusion")]
-                let ordinary = !fused;
-                #[cfg(not(feature = "fragment-fusion"))]
-                let ordinary = true;
-                ordinary.then(|| crate::fusion::LinearEnd::certify(&p.plan)).flatten()
-            },
             plan: p.plan,
             epoch: (w.invalidated, w.evictions),
             memory_epoch: memory.code_epoch(),
@@ -477,56 +473,6 @@ impl Code {
     pub fn released(&mut self) -> Option<u32> {
         self.released.pop()
     }
-    #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
-    fn fragment(pc: u64, slot: u32, entry: &Entry, version: &Version) -> crate::fusion::Fragment {
-        crate::fusion::Fragment {
-            pc,
-            slot,
-            revision: entry.generation,
-            request: version.artifact,
-        }
-    }
-    #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
-    pub fn observation_fragment(
-        &self,
-        pc: u64,
-    ) -> Option<(crate::fusion::Fragment, crate::fusion::LinearEnd)> {
-        let id = self.addresses.get(self.offset(pc)?)?;
-        let entry = &self.entries[id as usize];
-        let version = entry.version.as_ref()?;
-        // Pure metadata lookup. The actual dispatch still validates the version.
-        Some((Self::fragment(pc, id, entry, version), version.observed_end?))
-    }
-    #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
-    pub(crate) fn upgrade_sources_live(
-        &mut self,
-        proposal: &crate::fusion::Proposal,
-        index: &SpanIndex,
-        memory: &Memory,
-    ) -> bool {
-        proposal.versions().all(|expected| {
-            self.observation_fragment(expected.pc)
-                .is_some_and(|(live, _)| live == expected)
-                && self.ready(expected.pc, index, memory)
-        })
-    }
-    #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
-    pub(crate) fn prepare_upgrade(
-        &mut self,
-        proposal: &crate::fusion::Proposal,
-        index: &SpanIndex,
-        memory: &Memory,
-    ) -> bool {
-        if self.pending.is_some() || !self.upgrade_sources_live(proposal, index, memory) {
-            return false;
-        }
-        let plan = proposal.assemble(proposal.versions().map(|fragment| {
-            // All exact versions were checked above under this same borrow.
-            let (_, end) = self.observation_fragment(fragment.pc).unwrap();
-            (self.plan(fragment.pc).unwrap(), end)
-        }));
-        plan.is_some_and(|plan| self.prepare(plan))
-    }
     #[cfg(target_arch = "wasm32")]
     pub fn run(
         &mut self,
@@ -536,7 +482,6 @@ impl Code {
         index: &mut SpanIndex,
         single_mapping: bool,
         linked: bool,
-        #[cfg(feature = "fusion-observation")] observing: bool,
     ) -> Option<Executed> {
         // One owner-local hint, not a second address index. A budget cut
         // can only select the exact successor in the same bound version.
@@ -571,8 +516,9 @@ impl Code {
             (c.entry, u64::from(delta) << 32 | u64::from(c.operation))
         };
         let v = self.entries[id as usize].version.as_ref().unwrap();
-        #[cfg(feature = "fusion-observation")]
-        let pc_before = cpu.pc;
+        if matches!(v.kernel,Some(SpanKernel::FloatTape(_))) && !memory.local_read_scope() {
+            return None;
+        }
         let mut frame = CallFrame {
             cpu,
             memory,
@@ -581,10 +527,9 @@ impl Code {
             index,
             fault: None,
             single_mapping,
-            kernel: v.kernel,
             dst: 0,
             next: 0,
-            operands: if v.template { &v.plan.operations } else { &[] },
+            version: v,
         };
         // The embedding only installs the exact requested module's export.
         let run: unsafe extern "C" fn(*mut CallFrame, u32) -> u32 =
@@ -594,7 +539,6 @@ impl Code {
         // cold prefix is identified by binary search in its immutable plan.
         // Don't scan operations, request code on a mere cut, or assume that
         // the branch's unchosen destination is the actual successor.
-        // This is cold acquisition metadata, not a fusion crossing witness.
         use crate::{
             region::{ExitKind, Target},
             x86::Instruction as I,
@@ -647,15 +591,6 @@ impl Code {
             retired,
             last_pc: frame.last_pc,
             fault: frame.fault,
-            #[cfg(feature = "fusion-observation")]
-            observed: if observing && frame.fault.is_none() {
-                v.observed_end.and_then(|end| {
-                    let fragment = Self::fragment(pc_before, id, &self.entries[id as usize], v);
-                    end.invocation(fragment, budget, retired, frame.last_pc, cpu.pc)
-                })
-            } else {
-                None
-            },
         })
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -723,10 +658,13 @@ pub unsafe extern "C" fn sods_region_scoped_read(
 #[unsafe(no_mangle)]
 unsafe extern "C" fn sods_region_stack(frame: *mut CallFrame, first: u64, second: u64) -> u32 {
     let frame = unsafe { &mut *frame };
-    if !frame.operands.is_empty() {
+    if frame.version.template {
         return u32::from(template::stage(frame, first, second).is_some());
     }
-    if let Some(kernel) = frame.kernel {
+    if let Some(kernel) = frame.version.kernel {
+        if matches!(kernel, SpanKernel::FloatTape(_)) && second != 0 {
+            return fp_tape::complete(frame, first, second);
+        }
         let Ok(budget) = u32::try_from(first) else { return 0 };
         if second != 0 {
             return 0;
@@ -735,7 +673,7 @@ unsafe extern "C" fn sods_region_stack(frame: *mut CallFrame, first: u64, second
             SpanKernel::ByteCopy(shape) => byte_copy::execute(frame, budget, shape),
             SpanKernel::WordFold(shape) => word_fold::execute(frame, budget, shape),
             SpanKernel::WordCopy(shape) => word_copy::execute(frame, budget, shape),
-            SpanKernel::ScalarCountdown(shape) => scalar_countdown::execute(frame, budget, shape),
+            SpanKernel::FloatTape(_) => fp_tape::execute(frame, budget),
         };
     }
     let memory = unsafe { &mut *frame.memory };

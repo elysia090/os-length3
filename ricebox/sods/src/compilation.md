@@ -2,21 +2,35 @@
 
 ## Initial direct code
 
-After successful ELF admission, the compiler visits up to 4,096 possible
+`createElfRunner` asks the resident CPU to prepare the first PC. A nonempty
+sequence of supported register operations followed by a syscall can run
+directly if all its executable bytes fit in one page. This path needs no
+separate entry module. After a syscall completes, the owner can prepare
+another such sequence from the actual continuation PC.
+
+The [resident prefix](tier/entry/resident.rs) groups consecutive instructions
+only when their bytes match. Each grant rechecks the executable bytes and
+starts at a real instruction boundary. A budget can end inside a group.
+Repeated independent overwrites need only the final value, with the actual
+next PC for a RIP-relative address. Dependent arithmetic still executes
+in order, including carries. The CPU handles the syscall separately.
+
+For other direct entries, the [entry graph](tier/entry.rs) visits up to 4,096 possible
 instruction starts, once per PC in the placed image. It interns identical
 typed prefixes without merging their PCs. Sequential successors and both
 direct branch destinations are queued independently, even inside another
 instruction. A missing or unsupported destination does not fault a different
 path. Indirect transfers and calls end this graph; dynamic code preparation
-still owns their subsequently selected targets.
+still owns their subsequently selected targets. Hosted discovery also
+stops at a syscall instead of preparing its successor before it runs.
 
 Each supported register operation, direct branch, LEA or checked read gets
 a real Wasm function. Its successors are statically indexed `return_call`
 instructions, including back edges. This requires Wasm tail calls. The
 independent root embeds these functions directly in its Code section.
 `createFixedImageCompiler` builds the same relocatable object and synchronously compiles a
-peer Module on its first hosted run; `createElfRunner` pays for one such Module
-per launch with initial code. Each receives its owner's memory, fresh table
+peer Module on its first hosted run. A direct launch links a peer only when
+its entry graph emits Wasm functions. Each receives its owner's memory, fresh table
 range and checked read function, never a JavaScript instruction dispatcher.
 Wrapping a compact image relocates existing bodies, without re-decoding or
 re-emitting its instructions. The entry packet, staging and table-binding

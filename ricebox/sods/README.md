@@ -63,6 +63,8 @@ make check-runtime  # Rust and Wasm execution; requires GNU as/ld on Linux x86-6
 make package-check  # fresh offline SDK installation and runtime checks
 ```
 
-In the source checkout, `test/README.md` separates source tests, installed-package
-checks, original shell workloads, and the separate full-system target.
+In the source checkout, [the test map](test/README.md) separates source tests,
+installed-package checks, original shell workloads and the full-system target.
+[Measure SDK wall time](test/README.md#direct-sdk-wall-time) from a new
+runner to the first output callback and to process exit.
 `BUILD=/absolute/path` selects an independent output directory.

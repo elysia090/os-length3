@@ -2,8 +2,6 @@
 //! execute instructions, implement syscalls or decide instruction retirement.
 use crate::runtime::{Engine, Stop};
 use std::cell::RefCell;
-#[cfg(feature = "fusion-observation")]
-mod fusion_observation;
 mod mapped;
 mod program;
 mod userspace;

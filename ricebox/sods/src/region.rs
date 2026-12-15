@@ -694,7 +694,7 @@ impl Graph {
             at += 1;
         }
         if local && !crate::tier::xmm_loop::closed(&operations)
-            && crate::tier::scalar_countdown::ScalarCountdown::recognize(&operations).is_none() {
+            && crate::tier::fp_tape::Shape::recognize(&operations).is_none() {
             return None;
         }
         self.work.plans += 1;

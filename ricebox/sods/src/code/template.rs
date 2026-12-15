@@ -93,7 +93,7 @@ impl Binding {
 #[cfg(target_arch = "wasm32")]
 pub(super) fn stage(frame: &mut CallFrame<'_>, index: u64, expected: u64) -> Option<()> {
     use crate::x86::{Instruction as I, Operand};
-    let op = frame.operands.get(usize::try_from(index).ok()?)?;
+    let op = frame.version.plan.operations.get(usize::try_from(index).ok()?)?;
     let cpu = unsafe { &*frame.cpu };
     let i = op.rule.instruction;
     if op.pc != cpu.pc || u64::from(crate::tier::template::tag(i)?) != expected {

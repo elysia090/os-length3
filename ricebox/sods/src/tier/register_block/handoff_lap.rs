@@ -133,25 +133,7 @@ mod tests {
         assert!(joined.countdown.should_compile(&registers));
         assert_eq!(joined.plan.dependencies, plans.iter().flat_map(|p| p.dependencies.iter().copied()).collect::<Vec<_>>());
         assert_eq!(joined.plan.handoffs, 0);
-        let fused = joined.plan.compile_with_loops(true, true).unwrap();
-        if let Some(out) = std::env::var_os("SODS_SPLICE_TEST_OUTPUT") {
-            let out = std::path::PathBuf::from(out);
-            std::fs::write(out.join("joined.wasm"), fused).unwrap();
-            for (i, p) in plans.iter().enumerate() {
-                for (j, op) in p.operations.iter().enumerate() {
-                    let mut suffix = p.clone();
-                    suffix.entry = op.pc;
-                    suffix.dependencies.drain(..j);
-                    suffix.operations.drain(..j);
-                    for o in &mut suffix.operations {
-                        if let Target::Inside(k) = &mut o.taken {
-                            *k -= j as u32;
-                        }
-                    }
-                    std::fs::write(out.join(format!("plan-{i}-{j}.wasm")), suffix.compile().unwrap()).unwrap();
-                }
-            }
-        }
+        assert!(joined.plan.compile_with_loops(true, true).is_some());
         assert!(join(0x20, None, |pc| plans[..2].iter().find(|p| p.entry == pc)).is_none());
     }
 

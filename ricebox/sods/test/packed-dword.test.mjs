@@ -33,7 +33,17 @@ ${exit}
 left:  .long 0xffffffff, 0x80000000, 0x7fffffff, 17
 right: .long 0x80000001, 0xffffffff, 0, 0x7fffffff`;
 
-test('packed loops resume every exact cut in the same generated function', async () => {
+test('packed loops resume every exact cut in the same generated function', async t => {
+  const Instance = WebAssembly.Instance;
+  const calls = [];
+  t.mock.method(WebAssembly, 'Instance', function (module, imports) {
+    if (!imports?.engine?.stack) return new Instance(module,imports);
+    const engine = imports.engine;
+    return new Instance(module, {...imports,engine:{...engine,stack(frame,work,reason) {
+      calls.push([work,reason]);
+      return engine.stack(frame,work,reason);
+    }}});
+  });
   for (const [ops, counter, carry] of [
     [body, '%ecx', 'stc'],
     ['pshufd $0x39,%xmm15,%xmm15', '%ecx', 'stc'],
@@ -66,8 +76,13 @@ test('packed loops resume every exact cut in the same generated function', async
     let spent = 0;
     const cost = ops.split(';').length + 2;
     const remaining = Number(generated.context().gpr[1]) * cost;
-    const checkCut = grant => {
+    const checkCut = (grant, aligned = false) => {
+      calls.length = 0;
       assert.equal(generated.run(grant, true).code, 0);
+      if (aligned) assert.equal(calls.length, 0, 'whole laps execute only the generated SIMD body');
+      for (const [work,reason] of calls) {
+        if (reason === 0n) assert.ok(work < BigInt(cost), 'an interior cut never interprets further full laps');
+      }
       assert.equal(reference.run(grant).code, 0);
       spent += grant;
       assert.deepEqual(generated.context(), reference.context());
@@ -79,7 +94,7 @@ test('packed loops resume every exact cut in the same generated function', async
     // Cross the DEC and branch separately, then resume into a full lap from
     // each interior position. End exactly on the natural, not-taken branch.
     for (let i = 0; i < cost; i++) checkCut(1);
-    for (const laps of [1, 2, 3, 4, 5, 6, 7]) checkCut(laps * cost);
+    for (const laps of [1, 2, 3, 4, 5, 6, 7]) checkCut(laps * cost, true);
     for (let i = 0; i < cost; i++) checkCut(2 * cost + 1);
     for (const grant of [0, 8191, 0, 8192, 8193]) checkCut(grant);
     checkCut(remaining - spent);

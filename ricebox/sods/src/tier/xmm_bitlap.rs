@@ -1,7 +1,7 @@
 //! Fold pointwise Boolean data flow across a complete XMM lap. Each atom
 //! is an original vector (possibly with a dword permutation). A truth
 //! table is a proof over arbitrary input bits, not a prediction.
-use super::xmm_loop::{OperationKind, XmmCountdown, decode, shuffle, simd};
+use super::xmm_loop::{OperationKind, decode, shuffle, simd};
 use super::Bytes;
 use crate::region::Operation;
 
@@ -197,11 +197,11 @@ impl Lap {
     }
 
     #[inline(never)]
-    pub(super) fn emit(&self, b: &mut Bytes, loop_: &XmmCountdown<'_>) {
+    pub(super) fn emit(&self, b: &mut Bytes, local: impl Fn(u8) -> u32) {
         let atom = |b: &mut Bytes, a: Atom| {
-            b.local(loop_.vector(a.register));
+            b.local(local(a.register));
             if a.permutation != IDENTITY {
-                b.local(loop_.vector(a.register));
+                b.local(local(a.register));
                 shuffle(b, a.permutation);
             }
         };
@@ -221,7 +221,7 @@ impl Lap {
         }
         // Publish only after every expression has read its original inputs.
         for (reg, _) in self.0.iter().rev() {
-            b.set(loop_.vector(*reg));
+            b.set(local(*reg));
         }
     }
 }

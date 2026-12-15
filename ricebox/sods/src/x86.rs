@@ -417,12 +417,10 @@ fn decode_body(
             let dst = register(((modrm >> 3) & 7) + ((rex & 4) << 1), rex, false);
             Instruction::Lea(width, dst, address)
         }
-        _ => decode_primary_other(
-            f,
-            opcode,
-            p,
-            width,
-        )?,
+        _ => match decode_primary_fixed(opcode, p, width)? {
+            Some(instruction) => instruction,
+            None => decode_primary_other(f, opcode, p, width)?,
+        },
     };
     if lock {
         check_lock(&instruction)?;
@@ -459,19 +457,17 @@ fn check_lock(instruction: &Instruction) -> Result<(), DecodeError> {
     if legal { Ok(()) } else { Err(DecodeError::Unsupported) }
 }
 
-// Keep the rest of the primary opcode space lazy without recognizing a
-// particular executable or changing the exact prefix/LOCK contract.
+/// Primary instructions whose opcode and prefixes determine all operands.
+/// A caller does not fetch a ModRM or an immediate merely to classify them.
+/// Preserve the common LOCK check in decode_body, including errors.
 #[inline(never)]
-fn decode_primary_other(
-    f: &mut impl InstructionBytes,
-    opcode: u8,
-    p: Prefixes,
-    width: Width,
-) -> Result<Instruction, DecodeError> {
+fn decode_primary_fixed(opcode: u8, p: Prefixes, width: Width)
+    -> Result<Option<Instruction>, DecodeError>
+{
     let (rex, word, fs, narrow, repeat, _) = p.unpack();
     let reg = |r, byte| Operand::Register(register(r, rex, byte));
     let stack_width = if word { Width::Word } else { Width::Qword };
-    Ok(match opcode {
+    Ok(Some(match opcode {
         0x90 if rex & 1 == 0 && repeat == 0xf3 => return Err(DecodeError::Unsupported),
         0x90 if rex & 1 == 0 => Instruction::Nop,
         0x90..=0x97 => Instruction::Exchange(
@@ -510,6 +506,28 @@ fn decode_primary_other(
             reg(0, false),
         ),
         0x99 => Instruction::ExtendHigh(width),
+        0xc9 => Instruction::Leave(stack_width),
+        0x9c => Instruction::PushFlags(stack_width),
+        0x50..=0x57 => Instruction::Push(stack_width, reg((opcode & 7) + ((rex & 1) << 3), false)),
+        0x58..=0x5f => Instruction::Pop(stack_width, reg((opcode & 7) + ((rex & 1) << 3), false)),
+        0xc3 => Instruction::Return(0),
+        _ => return Ok(None),
+    }))
+}
+
+// Keep the rest of the primary opcode space lazy without recognizing a
+// particular executable or changing the exact prefix/LOCK contract.
+#[inline(never)]
+fn decode_primary_other(
+    f: &mut impl InstructionBytes,
+    opcode: u8,
+    p: Prefixes,
+    width: Width,
+) -> Result<Instruction, DecodeError> {
+    let (rex, word, fs, narrow, _, _) = p.unpack();
+    let reg = |r, byte| Operand::Register(register(r, rex, byte));
+    let stack_width = if word { Width::Word } else { Width::Qword };
+    Ok(match opcode {
         0x63 => {
             let m = f.byte()?;
             let src = operand(f, m, rex, false, fs, narrow)?;
@@ -609,10 +627,6 @@ fn decode_primary_other(
             }
             Instruction::Pop(stack_width, operand(f, m, rex, false, fs, narrow)?)
         }
-        0xc9 => Instruction::Leave(stack_width),
-        0x9c => Instruction::PushFlags(stack_width),
-        0x50..=0x57 => Instruction::Push(stack_width, reg((opcode & 7) + ((rex & 1) << 3), false)),
-        0x58..=0x5f => Instruction::Pop(stack_width, reg((opcode & 7) + ((rex & 1) << 3), false)),
         0x68 | 0x6a => Instruction::Push(
             stack_width,
             Operand::Immediate(if opcode == 0x6a {
@@ -740,7 +754,6 @@ fn decode_primary_other(
             }
         }
         0xe8 => Instruction::Call(f.immediate(4)? as u32 as i32 as i64),
-        0xc3 => Instruction::Return(0),
         0xc2 => Instruction::Return(f.immediate(2)? as u16),
         _ => return Err(DecodeError::Unsupported),
     })

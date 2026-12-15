@@ -702,18 +702,18 @@ impl Binding {
 
     #[cold]
     #[inline(never)]
-    fn resume(&mut self, cpu: &mut Cpu, memory: &Memory, left: u32,
-        rules: &mut RuleStore, work: &mut Work,
+    fn resume(&mut self, cpu: &mut Cpu, memory: &Memory, left: u32, work: &mut Work,
     ) -> Option<u32> {
         if matches!(self.continuation, Some(Continuation::Pending(pc)) if pc == cpu.pc) {
             self.continuation = None;
-            if let Some((prefix, syscall, measured)) = resident::Prefix::discover(memory, cpu.pc) {
+            if let Some((prefix, _, measured)) = resident::Prefix::discover(memory, cpu.pc) {
                 work.fetched += measured.fetched;
                 work.decoded += measured.decoded;
                 work.rule_hits += measured.rule_hits;
-                if rules.learn(syscall) {
-                    self.continuation = Some(Continuation::Ready(prefix));
-                }
+                // The certified prefix retires nothing at its boundary.
+                // Resolve the final syscall only if execution actually reaches it;
+                // there is no reason to re-import its rule during this grant.
+                self.continuation = Some(Continuation::Ready(prefix));
             }
         }
         match self.continuation.as_ref()? {
@@ -728,7 +728,6 @@ impl Binding {
         memory: &mut Memory,
         left: u32,
         watch: bool,
-        rules: &mut RuleStore,
         work: &mut Work,
     ) -> Option<(u32, u64)> {
         if !self.enabled || memory.is_external() {
@@ -740,7 +739,7 @@ impl Binding {
             return Some((left - retired, 0));
         }
         if self.continuation.is_some()
-            && let Some(retired) = self.resume(cpu, memory, left, rules, work)
+            && let Some(retired) = self.resume(cpu, memory, left, work)
         {
             self.calls += 1;
             self.retired += u64::from(retired);

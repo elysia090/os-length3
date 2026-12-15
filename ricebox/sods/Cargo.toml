@@ -14,10 +14,6 @@ protected-irq-boundary = ["protected-machine"]
 protected-irq-boundary-meter = ["protected-irq-boundary"]
 # Isolated, explicitly selected ordinary stdout receipt experiment.
 acknowledged-output = []
-# Private diagnostic build. Never select it for the distributed engine.
-fusion-observation = []
-# Try one executable splice using the verified diagnostic observer.
-fragment-fusion = ["fusion-observation"]
 
 [workspace]
 

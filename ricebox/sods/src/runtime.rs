@@ -106,10 +106,6 @@ pub struct Engine {
     learning_rejected: u64,
     catalog: crate::catalog::Owner,
     graph: Graph,
-    #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
-    observation: Option<Box<crate::fusion::Recorder>>,
-    #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
-    fusion: crate::fusion::Upgrade,
     entry: u64,
     phdr: u64,
     phnum: u16,
@@ -204,10 +200,6 @@ impl Engine {
             learning_rejected: 0,
             catalog: crate::catalog::Owner::new(length),
             graph: Graph::new(base, length),
-            #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
-            observation: None,
-            #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
-            fusion: crate::fusion::Upgrade::default(),
             entry: base,
             phdr: 0,
             phnum: 0,
@@ -299,8 +291,6 @@ impl Engine {
         self.cpu.registers[4] = cursor;
         self.terminal = None;
         self.call_pending = false;
-        #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
-        self.abandon_fusion();
         Ok(())
     }
     /// Select the external process owner before execution. A pending call
@@ -1063,7 +1053,6 @@ impl Engine {
           | (u16::from(self.code.has_entries() || self.code.has_preparations())<<3)
           | (u16::from(self.linked.as_ref().is_some_and(|h|h.at.is_some()))<<4)
           | (u16::from(self.catalog.consumes())<<5)
-          | (u16::from(cfg!(all(target_arch="wasm32",feature="fusion-observation")))<<6)
     }
     #[inline]
     fn watch_prefix(&mut self, op: Instruction) {
@@ -1157,24 +1146,11 @@ impl Engine {
         if let Some(stop) = &self.terminal {
             return stop.clone();
         }
-        #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
-        if budget != 0 {
-            // A new positive run before settlement abandons the optional
-            // request rather than pausing an already runnable version.
-            if let Some(request) = self.fusion.awaiting() {
-                self.decline_fusion(request);
-            }
-        }
         #[cfg(target_arch = "wasm32")]
         if budget != 0 {
             self.abandon_handoff();
         }
         let mut left = budget;
-        #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
-        let mut observation_grant = self
-            .observation
-            .as_mut()
-            .and_then(|r| r.begin(budget, self.work.units));
         // A refusal grants no authority. Reconsider after a page/index/budget
         // boundary, a different PC, an observed code invalidation, or leaving
         // this synchronous run. Scalar memory checks still run every time.
@@ -1196,7 +1172,7 @@ impl Engine {
                 && !self.external_calls && !self.acknowledged_enabled()
                 && let Some(entry) = &mut self.entry_code
                 && let Some((rest,end)) = entry.run(&mut self.cpu, &mut self.memory, left,
-                    self.initial == Initial::Watch, &mut self.rules, &mut self.work)
+                    self.initial == Initial::Watch, &mut self.work)
                 && rest < left
             {
                 let retired = u64::from(left - rest);
@@ -1233,14 +1209,6 @@ impl Engine {
                     return Stop::Catalog;
                 }
             }
-            #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
-            if !resident_once
-                && matches!(&self.fusion, crate::fusion::Upgrade::Armed(p) if p.root() == self.cpu.pc)
-                && self.try_fusion(self.cpu.pc)
-            {
-                let pc = self.cpu.pc;
-                return Stop::Hot { header: pc, backedge: pc };
-            }
             let linked = self
                 .linked
                 .as_ref()
@@ -1253,17 +1221,11 @@ impl Engine {
                     &mut self.index,
                     self.static_process,
                     linked || self.initial == Initial::Bound,
-                    #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
-                    observation_grant.is_some(),
                 )
             } else {
                 None
             };
             if let Some(ref execution) = executed {
-                #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
-                if let (Some(recorder), Some(grant)) = (&mut self.observation, &mut observation_grant) {
-                    recorder.dispatched(grant, self.work.units, execution.observed);
-                }
                 match self.account_compiled(execution, &mut left, linked) {
                     Ok(true) => {
                         #[cfg(target_arch = "wasm32")]
@@ -1497,10 +1459,8 @@ impl Engine {
     #[cold]
     #[inline(never)]
     fn prepare_observed_loop(&mut self, entry: u64) -> bool {
-        use crate::tier::xmm_loop::XmmCountdown;
         if !self.static_process || self.linked.is_none() || self.external_calls
             || self.acknowledged_enabled() || !self.memory.local_read_scope()
-            || cfg!(feature = "fusion-observation")
         {
             return false;
         }
@@ -1530,9 +1490,8 @@ impl Engine {
         }) else { return false };
         // The plan is already closed and authorized. Forecast only this
         // owner's observed countdown, not work of a future call or owner.
-        let demand = XmmCountdown::recognize(&plan.operations).map(|loop_| loop_.remaining_work(&self.cpu))
-            .or_else(|| crate::tier::scalar_countdown::ScalarCountdown::recognize(&plan.operations)
-                .map(|loop_| loop_.remaining_work(&self.cpu)));
+        let demand = crate::tier::fp_tape::Shape::recognize(&plan.operations)
+            .map(|loop_| loop_.remaining_work(&plan, &self.cpu));
         if !plan.owner_local() || !demand.is_some_and(|work| self.hot.initial_demand(work)) {
             return false;
         }
@@ -1548,7 +1507,7 @@ impl Engine {
         #[cfg(target_arch = "wasm32")]
         let allow_local = !bridge && self.static_process && self.linked.is_some()
             && !self.external_calls && !self.acknowledged_enabled()
-            && self.memory.local_read_scope() && !cfg!(feature = "fusion-observation");
+            && self.memory.local_read_scope();
         #[cfg(not(target_arch = "wasm32"))]
         let allow_local = false;
         let code = &mut self.code;
@@ -1566,10 +1525,6 @@ impl Engine {
     /// then comes from one real resident operation, not repeated preparation at
     /// the same PC. A zero budget preserves this one-operation choice.
     pub(crate) fn decline_preparation(&mut self, request: u64) -> bool {
-        #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
-        if self.fusion.awaiting() == Some(request) {
-            return self.decline_fusion(request);
-        }
         #[cfg(target_arch = "wasm32")]
         if let Some(declined) = self.decline_handoff(request) {
             return declined;
@@ -1592,10 +1547,6 @@ impl Engine {
         if request == 0 || self.code.request() != request || artifact == 0 {
             return false;
         }
-        #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
-        if self.fusion.awaiting() == Some(request) {
-            return false;
-        }
         if let Some(shape) = self.code.pending_shape() {
             return self.code.retain_shape(artifact, shape);
         }
@@ -1613,22 +1564,6 @@ impl Engine {
         slot: u32,
         #[cfg(target_arch = "wasm32")] cursor: bool,
     ) -> bool {
-        #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
-        let fused = if let Some(attempt) = self.fusion.settle(request) {
-            if attempt.units != self.work.units
-                || attempt.proposal.root() != self.cpu.pc
-                || !self.fusion_authorized(&attempt.proposal)
-                || !self.code.upgrade_sources_live(&attempt.proposal, &self.index, &self.memory)
-            {
-                self.code.decline(request);
-                return false;
-            }
-            true
-        } else {
-            false
-        };
-        #[cfg(not(all(target_arch = "wasm32", feature = "fragment-fusion")))]
-        let fused = false;
         #[cfg(target_arch = "wasm32")]
         if !self.validate_handoff_reply(request) {
             return false;
@@ -1648,10 +1583,8 @@ impl Engine {
             &self.memory,
             #[cfg(target_arch = "wasm32")]
             cursor,
-            #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
-            fused,
         ) {
-            if current && !fused {
+            if current {
                 if let Some(pc) = entry {
                     self.code.forget_learned(pc);
                     if let Some(id) = template
@@ -1673,99 +1606,6 @@ impl Engine {
             self.graph.compiled(request, plan);
         }
         true
-    }
-    #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
-    pub(crate) fn install_observation(&mut self, entries: Vec<Vec<u64>>) -> bool {
-        if self.memory.is_external() {
-            return false;
-        }
-        let paths = entries
-            .into_iter()
-            .map(|path| {
-                path.into_iter()
-                    .map(|pc| self.code.observation_fragment(pc))
-                    .collect::<Option<Vec<_>>>()
-            })
-            .collect::<Option<Vec<_>>>();
-        let Some(policy) = paths.and_then(crate::fusion::Policy::new) else {
-            return false;
-        };
-        let installed = if let Some(recorder) = &mut self.observation {
-            recorder.install(policy)
-        } else {
-            self.observation = Some(Box::new(crate::fusion::Recorder::new(policy)));
-            true
-        };
-        #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
-        if installed {
-            self.abandon_fusion();
-        }
-        installed
-    }
-    #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
-    fn can_fuse(&self) -> bool {
-        // An internal edge must not hide a required host preparation or
-        // a catalog delivery. Linked cold acquisition also stays on its
-        // ordinary dispatcher. The diagnostic splice cannot alter either.
-        !self.memory.is_external() && !self.catalog.is_enabled()
-            && self.linked.is_none() && !self.static_process && !self.external_calls
-    }
-    #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
-    fn fusion_authorized(&self, proposal: &crate::fusion::Proposal) -> bool {
-        self.can_fuse() && self.observation.as_ref().is_some_and(|r| r.authorizes(proposal))
-    }
-    #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
-    pub(crate) fn arm_fusion(&mut self, candidate: usize) -> bool {
-        if !matches!(self.fusion, crate::fusion::Upgrade::Idle)
-            || self.code.request() != 0 || self.terminal.is_some() || !self.can_fuse()
-        {
-            return false;
-        }
-        let Some(proposal) = self.observation.as_ref().and_then(|r| r.proposal(candidate)) else {
-            return false;
-        };
-        self.fusion = crate::fusion::Upgrade::Armed(proposal);
-        true
-    }
-    #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
-    pub(crate) fn decline_fusion(&mut self, request: u64) -> bool {
-        self.fusion.settle(request).is_some() && self.code.decline(request)
-    }
-    #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
-    fn abandon_fusion(&mut self) {
-        self.fusion.invalidate_arm();
-        if let Some(request) = self.fusion.awaiting() {
-            self.decline_fusion(request);
-        }
-    }
-    #[cfg(all(target_arch = "wasm32", feature = "fragment-fusion"))]
-    #[cold]
-    #[inline(never)]
-    fn try_fusion(&mut self, pc: u64) -> bool {
-        if !matches!(&self.fusion, crate::fusion::Upgrade::Armed(p) if p.root() == pc)
-            || self.code.request() != 0
-        {
-            return false;
-        }
-        let Some(proposal) = self.fusion.capture_at(pc) else {
-            return false;
-        };
-        if !self.fusion_authorized(&proposal)
-            || !self.code.prepare_upgrade(&proposal, &self.index, &self.memory)
-        {
-            return false;
-        }
-        self.cold_pending = false;
-        self.fusion = crate::fusion::Upgrade::Awaiting(crate::fusion::Attempt {
-            proposal,
-            request: self.code.request(),
-            units: self.work.units,
-        });
-        true
-    }
-    #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
-    pub(crate) fn observation_snapshot(&self) -> Option<Vec<u64>> {
-        Some(self.observation.as_ref()?.snapshot())
     }
     pub fn released_slot(&mut self) -> Option<u32> {
         self.code.released()
