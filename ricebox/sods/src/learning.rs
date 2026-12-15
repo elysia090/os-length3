@@ -89,8 +89,9 @@ trait Wire: Sized {
     fn get(input: &mut Reader<'_>) -> Option<Self>;
 }
 macro_rules! number {
-    ($($t:ty),+ $(,)?) => {$ (
+    ($($(#[$put:meta])* $t:ty),+ $(,)?) => {$ (
         impl Wire for $t {
+            $(#[$put])*
             fn put(&self, out: &mut Vec<u8>) { out.extend_from_slice(&self.to_le_bytes()); }
             fn get(input: &mut Reader<'_>) -> Option<Self> {
                 Some(Self::from_le_bytes(input.take(std::mem::size_of::<Self>())?.try_into().ok()?))
@@ -98,7 +99,9 @@ macro_rules! number {
         }
     )+};
 }
-number!(u8, u16, u32, u64, i32, i64);
+// Keep the capacity check for one byte shared across instruction tags and
+// one-byte fields. The wider numeric wire operations keep their default codegen.
+number!(#[inline(never)] u8, u16, u32, u64, i32, i64);
 impl Wire for bool {
     fn put(&self, out: &mut Vec<u8>) {
         (*self as u8).put(out);

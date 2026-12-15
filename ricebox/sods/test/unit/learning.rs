@@ -325,3 +325,40 @@ fn record_transport_and_capacity_refusals_are_explicit() {
         }
     }
 }
+
+#[test]
+fn shared_operand_codec_preserves_canonical_bytes_and_prefix_rejection() {
+    let register = Register { index: 13, high: false };
+    let address = Address {
+        base: Some(11),
+        index: Some(14),
+        scale: 3,
+        displacement: -12345,
+        rip: false,
+        fs: true,
+        narrow: true,
+    };
+    let instruction = Instruction::Mov(Width::Qword, Operand::Register(register), Operand::Memory(address));
+    let canonical = [
+        13, 3, 0, 13, 0, 1, 1, 11, 1, 14, 3, 0xc7, 0xcf, 0xff, 0xff, 0, 1, 1,
+    ];
+    let mut bytes = Vec::new();
+    instruction.put(&mut bytes);
+    assert_eq!(bytes, canonical);
+    let mut reader = Reader { bytes: &canonical, at: 0 };
+    assert_eq!(Instruction::get(&mut reader), Some(instruction));
+    assert!(reader.finished());
+    for end in 0..canonical.len() {
+        let mut reader = Reader { bytes: &canonical[..end], at: 0 };
+        assert_eq!(Instruction::get(&mut reader), None, "accepted prefix {end}");
+    }
+    for (at, invalid) in [(0, 255), (4, 2), (5, 3), (6, 2), (7, 16), (9, 16), (10, 4), (15, 2), (16, 2), (17, 2)] {
+        let mut damaged = canonical;
+        damaged[at] = invalid;
+        let mut reader = Reader { bytes: &damaged, at: 0 };
+        assert_eq!(Instruction::get(&mut reader), None, "accepted field {at}");
+    }
+    bytes.clear();
+    Operand::Immediate(0xfedcba9876543210).put(&mut bytes);
+    assert_eq!(bytes, [2, 0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe]);
+}
