@@ -110,10 +110,11 @@ function feedSource(ingress,{source,namespace,bias,explicit}){
 // Fixed images keep one relocatable object and at most one compiled entry
 // module. Each launch installs its functions in that owner's table; neither
 // instruction dispatch nor a guest callback goes through this adapter.
-function entryObject(e) {
+function entryObject(e, residentEntries = false) {
   if (!e.sods_entry_packet) return;
-  const packet = new Uint8Array(e.memory.buffer, e.sods_entry_packet(0) >>> 0,
-    e.sods_entry_packet(1) >>> 0).slice();
+  const length = e.sods_entry_packet(1) >>> 0;
+  if (!length && residentEntries) return;
+  const packet = new Uint8Array(e.memory.buffer, e.sods_entry_packet(0) >>> 0, length).slice();
   e.sods_entry_packet(2);
   const view = new DataView(packet.buffer);
   const n = view.getUint32(0, true), end = 16 + view.getUint32(4, true);
@@ -217,6 +218,9 @@ export async function createElfRunner(compilerBytes) {
     const output=observeOutput(write);
     const e=residentExports(module,output.write);
     feedSource(e,parsed);
+    const residentEntries = typeof e.sods_resident_entry_enable === 'function';
+    if (residentEntries && e.sods_resident_entry_enable() !== 1)
+      throw new RangeError('unsupported program input');
     if(e.sods_prepare_direct(parsed.bias,parsed.explicit)!==1)
       throw new RangeError('unsupported program input');
     // Capture source synchronously; keep the same launch yield before
@@ -225,7 +229,7 @@ export async function createElfRunner(compilerBytes) {
     const profile=preparationProfile(e.sods_program_contract?.());
     const learning=profile===undefined?undefined:learningCache(makeDirectory,profile);
     const state={learning};
-    entryObject(e)?.link(e);
+    entryObject(e,residentEntries)?.link(e);
     const process=attach(e,{
       realtimeMilliseconds,privateCatalog:profile==='S20JQ002',directSnapshot:true
     },learning);

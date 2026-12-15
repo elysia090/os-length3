@@ -14,6 +14,7 @@ thread_local! {
     static BUILDER: RefCell<Option<Builder>> = const { RefCell::new(None) };
     static ORIGIN_BUFFER: RefCell<[u8; crate::program::origin::WINDOW as usize]> = const { RefCell::new([0; crate::program::origin::WINDOW as usize]) };
     static ENTRY: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static RESIDENT_ENTRY: Cell<bool> = const { Cell::new(false) };
     static ENTRY_WORK: Cell<[u32;7]> = const { Cell::new([0;7]) };
     static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static STRINGS: RefCell<Vec<u8>> = RefCell::new(vec![0]);
@@ -229,24 +230,37 @@ pub extern "C" fn sods_source_work(index: u32) -> u64 {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_translate(bias: u64, explicit: u32) -> u32 {
-    translate_input(bias, explicit, Prepare::Raw)
+    translate_input(bias, explicit, Prepare::Raw, false)
 }
 /// Retain the compact source frame without embedding it in another Wasm module.
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_prepare_input(bias: u64, explicit: u32) -> u32 {
-    translate_input(bias, explicit, Prepare::Frame)
+    translate_input(bias, explicit, Prepare::Frame, false)
+}
+/// Negotiate the private no-packet entry representation for the next Direct
+/// admission. Without this opt-in an older SDK still receives a real packet.
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_resident_entry_enable() -> u32 {
+    if active() || super::acknowledged_locked()
+        || !CONTEXT.with_borrow(|c| c.owner == 0 && c.engine.is_none())
+    {
+        return 0;
+    }
+    RESIDENT_ENTRY.set(true);
+    1
 }
 /// Run-only entrance: admit into the fresh process directly and never
 /// serialize a transferable Program frame.
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_prepare_direct(bias: u64, explicit: u32) -> u32 {
+    let resident = RESIDENT_ENTRY.replace(false);
     if active()
         || super::acknowledged_locked()
         || !CONTEXT.with_borrow(|c| c.owner == 0 && c.engine.is_none())
     {
         return 0;
     }
-    translate_input(bias, explicit, Prepare::Direct)
+    translate_input(bias, explicit, Prepare::Direct, resident)
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Prepare {
@@ -254,7 +268,7 @@ enum Prepare {
     Frame,
     Direct,
 }
-fn translate_input(bias: u64, explicit: u32, mode: Prepare) -> u32 {
+fn translate_input(bias: u64, explicit: u32, mode: Prepare, resident: bool) -> u32 {
     ADMISSION.with_borrow_mut(|slot| *slot = None);
     ENTRY.with_borrow_mut(|v| *v = Vec::new());
     ENTRY_WORK.set([0; 7]);
@@ -297,11 +311,15 @@ fn translate_input(bias: u64, explicit: u32, mode: Prepare) -> u32 {
         return 0;
     }
     if mode == Prepare::Direct {
-        let entry = prepare_entry(&admitted, true);
-        ENTRY.with_borrow_mut(|v| *v = entry.packet());
+        if resident && let Some(entry) = Binding::resident(&admitted.memory, admitted.cpu.pc) {
+            admitted.entry_code = Some(Box::new(entry));
+        } else {
+            let entry = prepare_entry(&admitted, true);
+            ENTRY.with_borrow_mut(|v| *v = entry.packet());
+        }
         admitted.static_process();
         #[cfg(target_arch = "wasm32")]
-        admitted.enable_direct_loops();
+        admitted.enable_direct_loops(resident);
         ADDRESSES.with_borrow_mut(|view| *view = admitted.memory.address_view());
         CONTEXT.with_borrow_mut(|c| {
             c.owner = 1;

@@ -229,8 +229,8 @@ test('a store before a full ring leaves the original owner and Linux result inta
     assert.equal(owner.sods_work(10),196625n);
     assert.equal(owner.sods_work(20),0n);
     assert.ok(owner.sods_work(34)>0n, 'static entries executed without requiring a fixed call cadence');
-    // Direct stops building initial entries at the first syscall. The
-    // two exit setup instructions still retire, but not as static entries.
-    assert.equal(owner.sods_work(35),route===direct ? 196616n : 196618n);
+    // Direct prepares the two exit setup instructions only after its write
+    // commits. They retire through the resident entry continuation.
+    assert.equal(owner.sods_work(35),196618n);
   }
 });

@@ -23,12 +23,16 @@ async function record(t,source,overrides={}) {
   t.mock.method(WebAssembly,'Instance',function(...args) {
     const e=new Original(...args).exports;
     if(e.observe && e.module_reserve)return {exports:{...e,
-      observe(...s){const ok=e.observe(...s);if(ok===1)trace.push('indexed');return ok;}
+      observe(...s){const ok=e.observe(...s);if(ok===1)trace.push('indexed');return ok;},
+      module_reserve(...s){trace.push('reserve');return e.module_reserve(...s);}
     }};
     if(!e.sods_prepare_direct) return { exports:e };
     const exports={...e,
       sods_learning_enable(consume){trace.push('observe:'+consume);return e.sods_learning_enable(consume);},
-      sods_catalog_export(){const n=e.sods_catalog_export();if(n)trace.push('export');return n;}
+      sods_catalog_export(){trace.push('probe');const n=e.sods_catalog_export();if(n)trace.push('export');return n;}
+    };
+    if(e.sods_private_recipe_retention)exports.sods_private_recipe_retention=()=>{
+      trace.push('recipes');return e.sods_private_recipe_retention();
     };
     for(const name of ['catalog_resume_consuming','catalog_scope','catalog_commit','catalog_request',
       'retain_preparation','bind','bind_cursor']){
@@ -48,21 +52,28 @@ async function record(t,source,overrides={}) {
   return trace;
 }
 function checkPrivate(trace){
-  assert.equal(trace[0],'observe:0');
-  assert.ok(trace.includes('export') && trace.includes('indexed'),trace.join(','));
-  assert.deepEqual(trace.filter(x=>x.startsWith('catalog_')),[]);
+  assert.equal(trace[0],'recipes');
+  assert.deepEqual(trace.filter(x=>x.startsWith('catalog_') || ['probe','export','indexed'].includes(x)),[]);
 }
-test('a private direct launch exports observations without reading its own output checkpoint', async t => {
+test('a private direct launch with no compiled job never opens the address catalog', async t => {
   const trace=await record(t,body+'\n'+end);
   checkPrivate(trace);
   assert.equal(trace.includes('compile'),false);
+  assert.equal(trace.includes('reserve'),false);
 });
 test('a private direct launch retains and binds its first indirect preparation without self-import', async t => {
   const trace=await record(t,indirect);
   checkPrivate(trace);
   const compile=trace.indexOf('compile'),retain=trace.indexOf('retain_preparation');
   const bind=trace.findIndex(x=>x==='bind'||x==='bind_cursor');
+  assert.ok(trace.indexOf('reserve')>=0 && trace.indexOf('reserve')<compile,trace.join(','));
   assert.ok(compile>=0 && compile<retain && retain<bind && bind<trace.indexOf('write'),trace.join(','));
+});
+test('an older private owner still exports observations without self-import', async t => {
+  const trace=await record(t,body+'\n'+end,{sods_private_recipe_retention:undefined});
+  assert.equal(trace[0],'observe:0');
+  assert.ok(trace.includes('export') && trace.includes('indexed'),trace.join(','));
+  assert.deepEqual(trace.filter(x=>x.startsWith('catalog_')),[]);
 });
 test('a root without owner-local retention keeps the scoped reader', async t => {
   const trace=await record(t,body+'\n'+end,{sods_retain_preparation:undefined});

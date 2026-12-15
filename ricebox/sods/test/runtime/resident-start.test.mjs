@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {spawnSync} from 'node:child_process';
+import {openDirect} from '../../src/index.mjs';
+import {instantiate} from '../../src/engine.mjs';
+import {assemble, guest, translator} from './native-oracle.mjs';
+import {bootDirect} from './branch-dag/direct-owner.mjs';
+
+const module = await WebAssembly.compile(translator);
+const options = {argv: ['guest'], env: [], randomBytes: new Uint8Array(16)};
+const demo = assemble(guest(`
+  movabs $0x1020304050607080,%rax
+  mov $255,%ah
+  addw $1,%ax
+  mov %ax,%cx
+  cmpw $0xff81,%cx
+  leal text(%rip),%esi
+  mov $1,%eax
+  mov $1,%edi
+  mov $6,%edx
+  .byte 0x48,0x0f,5
+  mov $37,%edi
+  mov $60,%eax
+  syscall
+text: .ascii "hello!"`));
+
+test('register-only entry shares real syscall effects, including an output cut', async t => {
+  const linux = spawnSync(demo.file, [], {env:{}});
+  assert.equal(linux.status, 37);
+  const Original = WebAssembly.Instance, linked = [];
+  t.mock.method(WebAssembly, 'Instance', function(bytes, imports) {
+    if (imports?.entry) linked.push(bytes);
+    return new Original(bytes, imports);
+  });
+  const direct = await openDirect(module);
+  const actual = [];
+  assert.equal(await direct(demo.elf, (fd, bytes) => {
+    assert.equal(fd, 1);
+    actual.push(Buffer.from(bytes));
+    return bytes.length;
+  }, options), 37);
+  assert.deepEqual(Buffer.concat(actual), linux.stdout);
+  assert.deepEqual(linked, []);
+});
+
+test('finite grants publish the same complete CPU state at every cut', () => {
+  const collect = buf => (fd, bytes) => {buf.push([fd, Buffer.from(bytes)]);return bytes.length;};
+  const output = [], reference = [];
+  const direct = bootDirect(module, demo.elf, collect(output), true);
+  direct.enableEntry();
+  const raw = instantiate(module, collect(reference), {});
+  raw.load(demo.elf, {argv:['guest'], env:[], random:new Uint8Array(16)});
+  assert.equal(direct.entryWork().starts, 10n);
+  assert.equal(direct.entryWork().emitted, 0n);
+  for (const budget of [0, 1, 1, 0, 2, 2, 3, 1, 0, 1, 2]) {
+    assert.deepEqual(direct.run(budget), raw.run(budget));
+    assert.deepEqual(direct.context(), raw.context());
+    assert.equal(direct.work().retired, raw.work().retired);
+    assert.equal(direct.work().units, raw.work().units);
+  }
+  assert.deepEqual(output, reference);
+  // The two post-syscall moves enter only after the real syscall commits.
+  assert.equal(direct.entryWork().retired, 11n);
+});
+
+test('a changed executable byte invalidates the resident proof at a cut', t => {
+  const Original = WebAssembly.Instance;
+  let root;
+  t.mock.method(WebAssembly, 'Instance', function(bytes, imports) {
+    const instance = new Original(bytes, imports);
+    if (instance.exports.sods_prepare_direct) root = instance.exports;
+    return instance;
+  });
+  const fixture = assemble(guest('nop; mov $37,%edi; mov $60,%eax; syscall'));
+  const direct = bootDirect(module, fixture.elf, () => assert.fail('unexpected output'), true);
+  direct.enableEntry();
+  assert.equal(direct.run(1).code, 0);
+  assert.equal(direct.entryWork().retired, 1n);
+  const pc = direct.context().pc;
+  const ptr = root.sods_program_address(pc, 5n, 1);
+  assert.notEqual(ptr, -1);
+  new Uint8Array(root.memory.buffer, ptr >>> 0, 5)[1] = 81;
+  assert.equal(direct.run(3).exit, 81);
+  assert.equal(direct.entryWork().retired, 1n);
+});
+
+test('the full repeated record is reused but RIP and budget cuts belong to each real start', () => {
+  const fixture = assemble(guest(
+    '.byte 0x48,0x8d,0x05,0,0,0,0; .byte 0x48,0x8d,0x05,0,0,0,0\n'
+    +'add $1,%al; add $2,%al; mov $37,%edi; mov $60,%eax; syscall'
+  ));
+  const direct = bootDirect(module, fixture.elf, () => assert.fail('unexpected output'), true);
+  direct.enableEntry();
+  const raw = instantiate(module, () => assert.fail('unexpected output'), {});
+  raw.load(fixture.elf, {argv:['guest'], env:[], random:new Uint8Array(16)});
+  const initial = direct.context().pc;
+  assert.equal(direct.entryWork().starts, 7n);
+  assert.equal(direct.entryWork().fetched, 30n);
+  assert.equal(direct.entryWork().decoded, 6n);
+  for (const expected of [initial + 7n, initial + 14n]) {
+    assert.deepEqual(direct.run(1), raw.run(1));
+    assert.deepEqual(direct.context(), raw.context());
+    assert.equal(direct.context().gpr[0], expected);
+  }
+  for (const budget of [0, 1, 2, 2]) {
+    assert.deepEqual(direct.run(budget), raw.run(budget));
+    assert.deepEqual(direct.context(), raw.context());
+    assert.equal(direct.work().units, raw.work().units);
+    assert.equal(direct.work().retired, raw.work().retired);
+  }
+  assert.equal(direct.entryWork().retired, 6n);
+});
+
+test('a logical entry spanning two pages is not certified as one page', async t => {
+  const fixture = assemble('.global _start\n.text\n.p2align 12\n.fill 4094,1,0x90\n'
+    +'_start: lea text(%rip),%rsi; mov $1,%eax; mov $1,%edi; mov $1,%edx; syscall\n'
+    +'mov $37,%edi; mov $60,%eax; syscall\ntext: .ascii "X"\n');
+  const linux = spawnSync(fixture.file, [], {env:{}});
+  assert.equal(linux.status, 37);
+  const Original = WebAssembly.Instance, linked = [];
+  t.mock.method(WebAssembly, 'Instance', function(bytes, imports) {
+    if (imports?.entry) linked.push(bytes);
+    return new Original(bytes, imports);
+  });
+  const direct = await openDirect(module), actual = [];
+  assert.equal(await direct(fixture.elf, (fd, bytes) => {
+    assert.equal(fd, 1);
+    actual.push(Buffer.from(bytes));
+    return bytes.length;
+  }, options), 37);
+  assert.deepEqual(Buffer.concat(actual), linux.stdout);
+  assert.equal(linked.length, 1);
+});
+
+test('a decoded straight prefix keeps both overlapping starts of its linked continuation', async t => {
+  const fixture = assemble(guest(
+    'mov $0,%ebx; add $1,%ebx; mov (%rsp),%edi; cmp $1,%edi; jne inner\n'
+    +'whole: .byte 0xb8\ninner: .byte 0xb8,37,0,0,0x90\n'
+    +'mov %eax,%edi; and $255,%edi; mov $60,%eax; syscall'
+  ));
+  const Original = WebAssembly.Instance;
+  let owner;
+  t.mock.method(WebAssembly, 'Instance', function(m, imports) {
+    const instance = new Original(m, imports);
+    if (instance.exports.sods_prepare_direct) owner=instance.exports;
+    return instance;
+  });
+  const direct = await openDirect(module);
+  for (const extras of [[], ['extra']]) {
+    const linux = spawnSync(fixture.file, extras, {env:{}});
+    assert.equal(linux.status, extras.length ? 37 : 184);
+    assert.equal(await direct(fixture.elf, () => assert.fail('unexpected output'),
+       {...options, argv: ['guest', ...extras]}), linux.status);
+    assert.equal(owner.sods_work(20), 0n);
+    assert.equal(owner.sods_work(34), 1n);
+    assert.equal(owner.sods_work(0), owner.sods_work(35) + 1n);
+  }
+});
+
+test('without negotiated resident entries the same Wasm exposes the older linked path', async t => {
+  const Original = WebAssembly.Instance, linked = [];
+  t.mock.method(WebAssembly, 'Instance', function(bytes, imports) {
+    if (imports?.entry) linked.push(bytes);
+    const result = new Original(bytes, imports);
+    if (result.exports.sods_resident_entry_enable)
+      return { exports: {...result.exports, sods_resident_entry_enable: undefined} };
+    return result;
+  });
+  const linux = spawnSync(demo.file, [], {env:{}});
+  assert.equal(linux.status, 37);
+  const direct = await openDirect(module), actual = [];
+  assert.equal(await direct(demo.elf, (fd, bytes) => {
+    assert.equal(fd, 1);
+    actual.push(Buffer.from(bytes));
+    return bytes.length;
+  }, options), 37);
+  assert.deepEqual(Buffer.concat(actual), linux.stdout);
+  assert.equal(linked.length, 1);
+});

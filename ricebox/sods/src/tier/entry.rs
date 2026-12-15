@@ -14,6 +14,7 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 mod latch;
+mod resident;
 
 const LIMIT: usize = 4096;
 
@@ -483,8 +484,14 @@ struct Frame {
     local: u32,
     edge: u64,
 }
+enum Continuation {
+    Pending(u64),
+    Ready(resident::Prefix),
+}
 pub(crate) struct Binding {
     first: u32,
+    resident: Option<resident::Prefix>,
+    continuation: Option<Continuation>,
     entries: Vec<(u64, RuleRecord)>,
     exits: Vec<RuleRecord>,
     ranges: Vec<(u64, Vec<u8>)>,
@@ -495,6 +502,26 @@ pub(crate) struct Binding {
     pub retired: u64,
 }
 impl Binding {
+    /// The fresh owner already has these decoded operations. It does not
+    /// serialize them or instantiate another Wasm module to execute them.
+    pub(crate) fn resident(memory: &Memory, pc: u64) -> Option<Self> {
+        let (prefix, syscall, work) = resident::Prefix::discover(memory, pc)?;
+        let metrics = [prefix.starts(), work.fetched as u32, work.decoded as u32, 0, 0, 0];
+        Some(Self {
+            first: 0,
+            resident: Some(prefix),
+            continuation: None,
+            entries: Vec::new(),
+            exits: vec![syscall],
+            ranges: Vec::new(),
+            frontier: Vec::new(),
+            metrics,
+            enabled: false,
+            calls: 0,
+            retired: 0,
+        })
+    }
+
     pub fn new(first: u32, mut input: &[u8]) -> Option<Self> {
         let mut metrics = [0; 6];
         for n in &mut metrics {
@@ -533,6 +560,8 @@ impl Binding {
         }
         Some(Self {
             first,
+            resident: None,
+            continuation: None,
             entries,
             exits,
             frontier,
@@ -659,15 +688,63 @@ impl Binding {
         Some(laps.saturating_mul(u64::from(costs[0])))
     }
 
+    /// Only a genuinely completed syscall can give this owner a new
+    /// continuation. Unvisited code after it is not prepared at launch.
+    pub(crate) fn completed_syscall(&mut self, at: u64, next: u64) {
+        if self.enabled
+            && (self.resident.as_ref().is_some_and(|p| p.ends_at(at))
+                || matches!(&self.continuation, Some(Continuation::Ready(p)) if p.ends_at(at))
+                || self.frontier.binary_search(&next).is_ok())
+        {
+            self.continuation = Some(Continuation::Pending(next));
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn resume(&mut self, cpu: &mut Cpu, memory: &Memory, left: u32,
+        rules: &mut RuleStore, work: &mut Work,
+    ) -> Option<u32> {
+        if matches!(self.continuation, Some(Continuation::Pending(pc)) if pc == cpu.pc) {
+            self.continuation = None;
+            if let Some((prefix, syscall, measured)) = resident::Prefix::discover(memory, cpu.pc) {
+                work.fetched += measured.fetched;
+                work.decoded += measured.decoded;
+                work.rule_hits += measured.rule_hits;
+                if rules.learn(syscall) {
+                    self.continuation = Some(Continuation::Ready(prefix));
+                }
+            }
+        }
+        match self.continuation.as_ref()? {
+            Continuation::Pending(_) => None,
+            Continuation::Ready(prefix) => prefix.run(cpu, memory, left),
+        }
+    }
+
     pub fn run(
         &mut self,
         cpu: &mut Cpu,
         memory: &mut Memory,
         left: u32,
         watch: bool,
+        rules: &mut RuleStore,
+        work: &mut Work,
     ) -> Option<(u32, u64)> {
         if !self.enabled || memory.is_external() {
             return None;
+        }
+        if let Some(retired) = self.resident.as_ref().and_then(|p| p.run(cpu, memory, left)) {
+            self.calls += 1;
+            self.retired += u64::from(retired);
+            return Some((left - retired, 0));
+        }
+        if self.continuation.is_some()
+            && let Some(retired) = self.resume(cpu, memory, left, rules, work)
+        {
+            self.calls += 1;
+            self.retired += u64::from(retired);
+            return Some((left - retired, 0));
         }
         let id = self
             .entries

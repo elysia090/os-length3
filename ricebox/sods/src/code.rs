@@ -134,6 +134,7 @@ pub struct Code {
     length: u32,
     retained_preparations: usize,
     direct_loops: bool,
+    resident_entries: bool,
     pub(crate) templates_enabled: bool,
     templates: std::collections::BTreeMap<u32, Shape>,
     learned: Vec<Option<(u32, crate::learning::PlanRecord)>>,
@@ -154,6 +155,7 @@ impl Code {
             length,
             retained_preparations: 0,
             direct_loops: false,
+            resident_entries: false,
             templates_enabled: false,
             templates: Default::default(),
             learned: Vec::new(),
@@ -222,8 +224,13 @@ impl Code {
         Some(&self.entries[id as usize].version.as_ref()?.plan)
     }
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn enable_direct_loops(&mut self) {
+    pub(crate) fn enable_direct_loops(&mut self, resident_entries: bool) {
         self.direct_loops = true;
+        self.resident_entries = resident_entries;
+    }
+
+    pub(crate) fn uses_resident_entries(&self) -> bool {
+        self.resident_entries
     }
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn allows_direct_loops(&self) -> bool {

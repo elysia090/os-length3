@@ -150,6 +150,20 @@ impl<'a> Fetch<'a> {
         self.cursor as u8
     }
 }
+/// Decode an owner-local entry once, without publishing a trie or placement.
+pub(crate) fn decode_for_entry(
+    memory: &Memory, pc: u64, work: &mut Work,
+) -> Result<RuleRecord, DecodeError> {
+    let mut fetch = Fetch::new(memory, pc, work);
+    let (instruction, flags) = x86::decode_fast(&mut fetch)?;
+    let length = fetch.consumed();
+    fetch.work.decoded += 1;
+    Ok(RuleRecord {
+        rule: Rule { instruction, length, flags },
+        bytes: RuleBytes::from_slice(&fetch.bytes[..usize::from(length)]),
+    })
+}
+
 pub struct Resolved {
     pub id: u32,
     pub sources: [ByteSource; 15],

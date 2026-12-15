@@ -84,9 +84,13 @@ test('instrumentation installed before SDK evaluation cannot retain borrowed inp
  assert.equal(typeof await pending,'function');
  assert.notEqual(offered.buffer,input.buffer);
 });
-test('a repeated open shares only the compiled directory Module, not any guest or directory Instance',async t=>{
+test('only real compilation jobs open per-owner directories and share their compiled Module',async t=>{
  const mod=await WebAssembly.compile(await readFile(process.env.SODS_WASM));
- const elf=await assemble('mov $1,%eax;mov $1,%edi;lea text(%rip),%rsi;mov $1,%edx;syscall\nmov $60,%eax;mov $37,%edi;syscall\n.section .rodata\ntext:.ascii "A"');
+ const write='mov $1,%eax;mov $1,%edi;lea text(%rip),%rsi;mov $1,%edx;syscall';
+ const exit='mov $60,%eax;mov $37,%edi;syscall';
+ const data='\n.section .rodata\ntext:.ascii "A"';
+ const elf=await assemble(write+'\n'+exit+data);
+ const hot=await assemble('lea target(%rip),%r13;call *%r13;'+exit+'\ntarget:\n'+write+'\nret'+data);
  assert.equal(elf.native.status,37);
  const custom=WebAssembly.Module.customSections,Instance=WebAssembly.Instance,calls=[],dirs=[],roots=[];
  t.mock.method(WebAssembly.Module,'customSections',function(m,name){
@@ -101,12 +105,15 @@ test('a repeated open shares only the compiled directory Module, not any guest o
  });
  const first=await openDirect(mod),second=await openDirect(mod);
  assert.equal(calls.length,0);assert.equal(roots.length,0);assert.equal(dirs.length,0);
- for(const run of [first,second,first]){
-  const output=[];const status=await run(elf.bytes,(fd,b)=>{assert.equal(fd,1);output.push(Buffer.from(b));return b.length;},{argv:['probe'],env:[],randomBytes:new Uint8Array(16)});
-  assert.equal(status,37);assert.deepEqual(Buffer.concat(output),elf.native.stdout);
+ async function launch(run,fixture) {
+  const output=[];const status=await run(fixture.bytes,(fd,b)=>{assert.equal(fd,1);output.push(Buffer.from(b));return b.length;},{argv:['probe'],env:[],randomBytes:new Uint8Array(16)});
+  assert.equal(status,37);assert.deepEqual(Buffer.concat(output),fixture.native.stdout);
  }
+ await launch(first,elf);
+ assert.equal(calls.length,0);assert.equal(dirs.length,0);
+ for(const run of [first,second,first])await launch(run,hot);
  assert.equal(calls.length,1);
- assert.equal(roots.length,3);assert.equal(new Set(roots.map(i=>i.exports.memory)).size,3);
+ assert.equal(roots.length,4);assert.equal(new Set(roots.map(i=>i.exports.memory)).size,4);
  assert.equal(dirs.length,3);assert.equal(new Set(dirs.map(d=>d.m)).size,1);
  assert.equal(new Set(dirs.map(d=>d.i.exports.memory)).size,3);
 });

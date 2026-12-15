@@ -448,8 +448,8 @@ impl Engine {
     }
     /// Allow closed loops in the direct launch profile.
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn enable_direct_loops(&mut self) {
-        self.code.enable_direct_loops();
+    pub(crate) fn enable_direct_loops(&mut self, resident_entries: bool) {
+        self.code.enable_direct_loops(resident_entries);
     }
     fn resolve(&mut self, pc: u64) -> Result<(crate::rule::Rule, SpanHandle), Stop> {
         let offset = self.relative_pc(pc).ok_or(Stop::Unsupported)?;
@@ -1195,7 +1195,8 @@ impl Engine {
             if self.resident_once.is_none() && self.cold_entry.is_none() && self.initial != Initial::Bound
                 && !self.external_calls && !self.acknowledged_enabled()
                 && let Some(entry) = &mut self.entry_code
-                && let Some((rest,end)) = entry.run(&mut self.cpu, &mut self.memory, left, self.initial == Initial::Watch)
+                && let Some((rest,end)) = entry.run(&mut self.cpu, &mut self.memory, left,
+                    self.initial == Initial::Watch, &mut self.rules, &mut self.work)
                 && rest < left
             {
                 let retired = u64::from(left - rest);
@@ -1375,6 +1376,14 @@ impl Engine {
             left -= 1;
             self.work.units += 1;
             let step = self.step(&rule.instruction, next, io);
+            if matches!(rule.instruction, Instruction::Syscall)
+                && matches!(&step, Ok(None | Some(Stop::Budget)))
+                && self.cpu.pc == next
+                && self.code.uses_resident_entries()
+                && let Some(entry) = &mut self.entry_code
+            {
+                entry.completed_syscall(pc, next);
+            }
             // Propagate origin only after an actually committed scalar
             // operation (including a syscall yielding at its I/O checkpoint).
             if linked && step.is_ok() {
