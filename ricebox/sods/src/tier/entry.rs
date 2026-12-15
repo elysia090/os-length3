@@ -724,6 +724,48 @@ impl Binding {
         }
     }
 
+    pub(crate) fn has_certified_span(&self, pc: u64) -> bool {
+        if !self.enabled { return false; }
+        match &self.continuation {
+            None => self.resident.as_ref().is_some_and(|p| p.pure_host_prefix() && p.contains_boundary(pc)),
+            Some(Continuation::Pending(at)) => *at == pc,
+            Some(Continuation::Ready(p)) => p.pure_host_prefix() && p.contains_boundary(pc),
+            Some(Continuation::FirstHost) => false,
+        }
+    }
+
+    pub(crate) fn host_next(&self, memory: &Memory, pc: u64) -> Option<u64> {
+        match &self.continuation {
+            None => self.resident.as_ref()?.host_next(memory, pc),
+            Some(Continuation::Ready(p)) => p.host_next(memory, pc),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn run_certified(
+        &mut self, cpu: &mut Cpu, memory: &Memory, left: u32, work: &mut Work,
+    ) -> Option<u32> {
+        if self.continuation.is_none() {
+            self.run_resident(cpu, memory, left)
+        } else {
+            self.run_continuation(cpu, memory, left, work)
+        }
+    }
+
+    fn run_resident(&mut self, cpu: &mut Cpu, memory: &Memory, left: u32) -> Option<u32> {
+        let retired = self.resident.as_ref()?.run(cpu, memory, left)?;
+        self.calls += 1;
+        self.retired += u64::from(retired);
+        Some(left - retired)
+    }
+
+    fn run_continuation(&mut self, cpu: &mut Cpu, memory: &Memory, left: u32, work: &mut Work) -> Option<u32> {
+        let retired = self.resume(cpu, memory, left, work)?;
+        self.calls += 1;
+        self.retired += u64::from(retired);
+        Some(left - retired)
+    }
+
     pub fn run(
         &mut self,
         cpu: &mut Cpu,
@@ -735,17 +777,13 @@ impl Binding {
         if !self.enabled || memory.is_external() {
             return None;
         }
-        if let Some(retired) = self.resident.as_ref().and_then(|p| p.run(cpu, memory, left)) {
-            self.calls += 1;
-            self.retired += u64::from(retired);
-            return Some((left - retired, 0));
+        if let Some(rest) = self.run_resident(cpu, memory, left) {
+            return Some((rest, 0));
         }
         if matches!(&self.continuation, Some(Continuation::Pending(_) | Continuation::Ready(_)))
-            && let Some(retired) = self.resume(cpu, memory, left, work)
+            && let Some(rest) = self.run_continuation(cpu, memory, left, work)
         {
-            self.calls += 1;
-            self.retired += u64::from(retired);
-            return Some((left - retired, 0));
+            return Some((rest, 0));
         }
         let id = self
             .entries

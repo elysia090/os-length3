@@ -1018,8 +1018,79 @@ impl Engine {
     pub fn run(&mut self,budget:u32,io:&mut impl Io)->Stop{
         // Each field is owned by its original subsystem; do not maintain a
         // second mutable mask that could survive reset, rebind or guest exit.
-        if self.entry_code.as_ref().is_some_and(|s| s.enabled) || self.scalar_blockers()!=0 {return self.run_full(budget,io,None);}
-        self.run_scalar_fast(budget,io)
+        if let Some(entry) = self.entry_code.as_ref().filter(|e| e.enabled) {
+            if budget != 0 && self.work.unique_starts == 0
+                && entry.has_certified_span(self.cpu.pc) && self.can_run_certified()
+            {
+                return self.run_certified_span(budget, io);
+            }
+            return self.run_full(budget, io, None);
+        }
+        if self.scalar_blockers() != 0 {
+            return self.run_full(budget, io, None);
+        }
+        self.run_scalar_fast(budget, io)
+    }
+
+    // Owners without a live typed span keep the original early dispatch
+    // decision; they do not even compile this extra eligibility check.
+    #[inline(never)]
+    fn can_run_certified(&self) -> bool {
+        self.scalar_blockers() == 0
+            && !self.catalog.publishes_rules() && self.catalog.request().is_none()
+            && self.initial != Initial::Bound && self.static_process
+            && !self.external_calls && !self.memory.is_external()
+            && self.cpu.flags & (1 << 8) == 0 && self.code.uses_resident_entries()
+    }
+
+    /// The same live engine already owns this checked entry or continuation.
+    /// A certified write/exit does not need a placement or region graph
+    /// before invoking the ordinary, checked Linux implementation.
+    /// Other effects still enter the shared general dispatcher.
+    #[inline(never)]
+    fn run_certified_span(&mut self, budget: u32, io: &mut impl Io) -> Stop {
+        let binding = self.entry_code.as_mut().expect("checked owner entry");
+        let mut left = budget;
+        if let Some(rest) = binding.run_certified(&mut self.cpu, &self.memory, left, &mut self.work) {
+            let retired = u64::from(left - rest);
+            self.work.retired += retired;
+            self.work.units += retired;
+            left = rest;
+            if self.work.units >= 64 {
+                self.initial = Initial::Off;
+            }
+        }
+        if left == 0 {
+            return Stop::Budget;
+        }
+        let pc = self.cpu.pc;
+        let next = match self.cpu.registers[0] as u32 {
+            1 | 60 | 231 => binding.host_next(&self.memory, pc),
+            _ => None,
+        };
+        let Some(next) = next else { return self.run_full(left, io, None); };
+        self.watch_prefix(Instruction::Syscall);
+        self.work.units += 1;
+        let step = self.step_syscall(next, io);
+        if matches!(&step, Ok(None | Some(Stop::Budget))) && self.cpu.pc == next
+            && let Some(entry) = &mut self.entry_code
+        {
+            entry.completed_syscall(pc, next);
+        }
+        match step {
+            Err(stop) => stop,
+            Ok(Some(stop)) => {
+                self.work.retired += 1;
+                if matches!(stop, Stop::Exit(_)) {
+                    self.terminal = Some(stop.clone());
+                }
+                stop
+            }
+            Ok(None) => {
+                self.work.retired += 1;
+                self.run_full(left - 1, io, None)
+            }
+        }
     }
     #[inline]
     fn scalar_blockers(&self)->u16 {

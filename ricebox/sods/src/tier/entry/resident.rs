@@ -134,7 +134,8 @@ pub(super) struct Prefix {
     entry: u64,
     bytes: Vec<u8>,
     end: u64,
-    syscall: bool,
+    terminal_width: u8,
+    precise: bool,
     starts: u16,
     runs: Vec<Run>,
 }
@@ -147,6 +148,7 @@ impl Prefix {
         let mut work = Work::default();
         let mut runs = Vec::new();
         let mut starts = 0u16;
+        let mut precise = false;
         let mut at = 0;
         let (end, checked, syscall, proved_open) = loop {
             let pc = entry.checked_add(at as u64)?;
@@ -178,6 +180,7 @@ impl Prefix {
                 if record.rule.flags & crate::x86::RULE_SEQ == 0 || !record.shareable() {
                     break (pc, at, None, !super::lowers(record.rule.instruction));
                 }
+                precise = true;
             }
             let mut count = 1;
             if op.is_some() && page[next..].starts_with(record.bytes.as_slice()) {
@@ -197,20 +200,42 @@ impl Prefix {
         let bytes = page.get(..checked)?;
         memory.address_view().resolve(entry, checked as u64, EXECUTE)?;
         Some((Self {
-            entry, bytes: bytes.to_vec(), end, syscall: syscall.is_some(), starts, runs,
+            entry, bytes: bytes.to_vec(), end,
+            terminal_width: syscall.as_ref().map_or(0, |r| r.rule.length),
+            precise, starts, runs,
         }, syscall, work))
     }
 
     pub(super) fn ends_at(&self, pc: u64) -> bool {
-        self.syscall && self.end == pc
+        self.terminal_width != 0 && self.end == pc
     }
 
     pub(super) fn is_open(&self) -> bool {
-        !self.syscall
+        self.terminal_width == 0
+    }
+
+    pub(super) fn contains_boundary(&self, pc: u64) -> bool {
+        self.entry <= pc && pc <= self.end
+    }
+
+    pub(super) fn pure_host_prefix(&self) -> bool {
+        !self.is_open() && !self.precise
+    }
+
+    /// Reconfirm the exact terminal bytes in the currently executable
+    /// page. This proof has no raw pointer, never covers a different owner,
+    /// and does not authorize any memory operation by the syscall itself.
+    pub(super) fn host_next(&self, memory: &Memory, pc: u64) -> Option<u64> {
+        if !self.ends_at(pc) { return None; }
+        let width = usize::from(self.terminal_width);
+        let at = usize::try_from(pc.checked_sub(self.entry)?).ok()?;
+        let (current, _) = memory.fetch_slice(pc).ok()??;
+        if current.get(..width)? != self.bytes.get(at..at + width)? { return None; }
+        pc.checked_add(u64::from(self.terminal_width))
     }
 
     pub(super) fn starts(&self) -> u32 {
-        u32::from(self.starts) + u32::from(self.syscall)
+        u32::from(self.starts) + u32::from(self.terminal_width != 0)
     }
 
     #[inline(never)]

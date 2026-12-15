@@ -338,3 +338,111 @@ test('an ordinary inaccessible load stops the corridor before later register eff
   assert.equal(direct.entryWork().retired, 2n);
   assert.equal(direct.context().gpr[0], 37n);
 });
+
+test('a certified private write still returns the real Linux EFAULT before exit', async t => {
+  const fixture = assemble(guest(
+    'mov $1,%eax; mov $1,%edi; mov $0x506000,%esi; mov $1,%edx; syscall; '
+    +'cmp $-14,%rax; jne wrong; mov $37,%edi; mov $60,%eax; syscall; '
+    +'wrong: mov $81,%edi; mov $60,%eax; syscall'
+  ));
+  const linux = spawnSync(fixture.file, [], {env:{}});
+  assert.equal(linux.status, 37);
+  assert.equal(linux.stdout.length, 0);
+  const launch = await openDirect(module);
+  assert.equal(await launch(fixture.elf, () => assert.fail('unexpected output'), options), linux.status);
+});
+
+test('certified write and exit bypass only a private, nonpublishing graph', async t => {
+  const linux = spawnSync(demo.file, [], {env:{}});
+  const Original = WebAssembly.Instance;
+  let older, called, first, last;
+  t.mock.method(WebAssembly, 'Instance', function(m, imports) {
+    const instance = new Original(m, imports);
+    const e = instance.exports;
+    if (!e.sods_prepare_direct) return instance;
+    return { exports: {
+      ...e,
+      ...(older ? {sods_private_recipe_retention: undefined} : {}),
+      sods_run_snapshot(...args) {
+        const stop = e.sods_run_snapshot(...args);
+        if (called) {
+          last = { starts: e.sods_work(27), graph: e.sods_work(11), retired: e.sods_work(0) };
+          first ??= last;
+        }
+        return stop;
+      },
+    }};
+  });
+  const launch = await openDirect(module);
+  let exactRetired;
+  for (older of [false, true]) {
+    called = false;
+    first = undefined;
+    const bytes = [];
+    assert.equal(await launch(demo.elf, (fd, out) => {
+      assert.equal(fd, 1); called = true;
+      bytes.push(Buffer.from(out)); return out.length;
+    }, options), linux.status);
+    assert.deepEqual(Buffer.concat(bytes), linux.stdout);
+    exactRetired ??= first.retired;
+    assert.equal(first.retired, exactRetired);
+    if (older) {
+      assert.ok(first.starts > 0n && first.graph > 0n);
+    } else {
+      assert.equal(first.starts, 0n);
+      assert.equal(first.graph, 0n);
+      assert.equal(last.starts, 0n);
+      assert.equal(last.graph, 0n);
+    }
+  }
+});
+
+test('a short positive write preserves the next real countdown and its retirement', async t => {
+  const fixture = assemble(guest(
+    'mov $1,%eax; mov $1,%edi; lea text(%rip),%rsi; mov $3,%edx; syscall; '
+    +'cmp $1,%rax; jne wrong; mov $8193,%ecx; xor %eax,%eax; '
+    +'again: add $1,%eax; dec %ecx; jnz again; cmp $8193,%eax; jne wrong; '
+    +'mov $60,%eax; mov $37,%edi; syscall; '
+    +'wrong: mov $60,%eax; mov $81,%edi; syscall; text: .ascii "abc"'
+  ));
+  const Original = WebAssembly.Instance;
+  let older, owner;
+  t.mock.method(WebAssembly, 'Instance', function(m, imports) {
+    const instance = new Original(m, imports);
+    if (!instance.exports.sods_prepare_direct) return instance;
+    owner = instance.exports;
+    return older ? { exports: {...owner, sods_private_recipe_retention: undefined} } : instance;
+  });
+  const run = await openDirect(module);
+  let exact;
+  for (older of [false, true]) {
+    const offered = [];
+    assert.equal(await run(fixture.elf, (fd, b) => {
+      assert.equal(fd, 1);
+      offered.push(Buffer.from(b));
+      return 1;
+    }, options), 37);
+    assert.deepEqual(offered, [Buffer.from('abc')]);
+    const retirement = [owner.sods_work(0), owner.sods_work(10)];
+    exact ??= retirement;
+    assert.deepEqual(retirement, exact);
+  }
+});
+
+test('a grant ending exactly before the certified syscall does not write early', () => {
+  const actual = [], expected = [];
+  const receive = out => (fd, b) => {out.push([fd, Buffer.from(b)]); return b.length;};
+  const direct = bootDirect(module, demo.elf, receive(actual), true);
+  const reference = instantiate(module, receive(expected), {});
+  reference.load(demo.elf, {argv:['guest'],env:[],random:new Uint8Array(16)});
+  direct.enableEntry();
+  let k = 0;
+  for (const fuel of [9, 0, 1, 3]) {
+    assert.deepEqual(direct.run(fuel), reference.run(fuel));
+    assert.deepEqual(direct.context(), reference.context());
+    assert.equal(direct.work().retired, reference.work().retired);
+    assert.equal(direct.work().units, reference.work().units);
+    assert.deepEqual(actual, expected);
+    assert.equal(actual.length, k++ < 2 ? 0 : 1);
+  }
+});

@@ -592,7 +592,7 @@ impl Engine {
     }
 
     #[inline(never)]
-    fn step_syscall(&mut self, next: u64, io: &mut impl Io) -> Result<Option<Stop>, Stop> {
+    pub(crate) fn step_syscall(&mut self, next: u64, io: &mut impl Io) -> Result<Option<Stop>, Stop> {
         self.hot.leave();
         if self.external_calls {
             return self.step_external_syscall(next);
