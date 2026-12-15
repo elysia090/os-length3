@@ -94,7 +94,7 @@ impl Memory {
         let (read, write) = (s.offset + from, d.offset + to);
         if a == b {
             self.allocations[a]
-                .bytes
+                .write(read.max(write) + len)
                 .copy_within(read..read + len, write);
         } else {
             let (source, target) = if a < b {
@@ -104,7 +104,7 @@ impl Memory {
                 let (left, right) = self.allocations.split_at_mut(a);
                 (&right[0], &mut left[b])
             };
-            target.bytes[write..write + len].copy_from_slice(&source.bytes[read..read + len]);
+            target.write(write + len)[write..].copy_from_slice(&source.read(read + len)[read..]);
         }
     }
 

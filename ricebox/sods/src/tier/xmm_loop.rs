@@ -1,13 +1,13 @@
-//! Owner-private XMM loops with dword inputs: PADDD, PSUBD and exact signed
-//! i32 to binary64 conversion. No SIMD extension, guest memory or host calls.
+//! Owner-private XMM loops: dword arithmetic, bitwise operations, shuffles and
+//! exact i32-to-binary64 conversion. No guest memory or host calls in the body.
 use super::*;
 use crate::{region::Operation, x86::VectorOp};
 
-const LANES: u32 = 4;
-const FIRST_LANE: u32 = LAST + 1;
+const FIRST_VECTOR: u32 = LAST + 1;
 
 pub(crate) enum OperationKind {
-    Packed { dst: u8, src: u8, opcode: u8 },
+    Packed { dst: u8, src: u8, opcode: u8, swap: bool },
+    ShuffleDwords { dst: u8, src: u8, control: u8 },
     FromI32 { dst: u8, src: u8 },
 }
 
@@ -16,12 +16,20 @@ pub(crate) fn decode(insn: Instruction) -> Option<OperationKind> {
         Instruction::VectorBinary(op, dst, Operand::Register(src))
             if dst < 16 && src.index < 16 && !src.high =>
         {
-            let opcode = match op {
-                VectorOp::Add(4) => 0x6a, // i32.add
-                VectorOp::Sub(4) => 0x6b, // i32.sub
+            let (opcode, swap) = match op {
+                VectorOp::Add(4) => (0xae, false), // i32x4.add
+                VectorOp::Sub(4) => (0xb1, false), // i32x4.sub
+                VectorOp::And => (0x4e, false),
+                // Wasm computes a & !b; x86 computes !dst & src.
+                VectorOp::AndNot => (0x4f, true),
+                VectorOp::Or => (0x50, false),
+                VectorOp::Xor => (0x51, false),
                 _ => return None,
             };
-            Some(OperationKind::Packed { dst, src: src.index, opcode })
+            Some(OperationKind::Packed { dst, src: src.index, opcode, swap })
+        }
+        Instruction::VectorShuffle(0, dst, src, control) if dst < 16 && src < 16 => {
+            Some(OperationKind::ShuffleDwords { dst, src, control })
         }
         Instruction::SignedIntToDouble(Width::Dword, dst, Operand::Register(src))
             if dst < 16 && src.index < 16 && !src.high =>
@@ -50,53 +58,69 @@ pub(crate) fn closed(ops: &[Operation]) -> bool {
         })
 }
 
-fn offset(reg: u8, lane: u32) -> u64 {
-    core::mem::offset_of!(crate::cpu::Cpu, vectors) as u64
-        + 16 * u64::from(reg) + 4 * u64::from(lane)
+fn offset(reg: u8) -> u64 {
+    core::mem::offset_of!(crate::cpu::Cpu, vectors) as u64 + 16 * u64::from(reg)
 }
 
-fn load_lane(b: &mut Bytes, reg: u8, lane: u32) {
+pub(super) fn simd(b: &mut Bytes, op: u8) {
+    b.op(0xfd);
+    b.u(u64::from(op));
+}
+
+fn load_vector(b: &mut Bytes, reg: u8) {
     b.local(CPU);
-    b.op(0x28);
-    b.u(2);
-    b.u(offset(reg, lane));
+    simd(b, 0); // v128.load
+    b.u(0);
+    b.u(offset(reg));
 }
 
-fn store_lane(b: &mut Bytes, reg: u8, lane: u32) {
-    b.op(0x36);
-    b.u(2);
-    b.u(offset(reg, lane));
+fn store_vector(b: &mut Bytes, reg: u8) {
+    simd(b, 11); // v128.store
+    b.u(0);
+    b.u(offset(reg));
+}
+
+pub(super) fn shuffle(b: &mut Bytes, control: u8) {
+    simd(b, 13); // i8x16.shuffle
+    for lane in 0..4 {
+        let first = ((control >> (lane * 2)) & 3) * 4;
+        b.0.extend_from_slice(&[first, first + 1, first + 2, first + 3]);
+    }
 }
 
 impl OperationKind {
-    /// An exact single-instruction cut. Even a self-alias reads both old lanes.
+    /// An exact single-instruction cut, publishing only the destination.
     pub(super) fn emit(self, b: &mut Bytes) {
+        b.local(CPU);
         match self {
-            Self::Packed { dst, src, opcode } => {
-                for lane in 0..LANES {
-                    b.local(CPU);
-                    load_lane(b, dst, lane);
-                    load_lane(b, src, lane);
-                    b.op(opcode);
-                    store_lane(b, dst, lane);
-                }
+            Self::Packed { dst, src, opcode, swap } => {
+                let (a, z) = if swap { (src, dst) } else { (dst, src) };
+                load_vector(b, a);
+                load_vector(b, z);
+                simd(b, opcode);
+                store_vector(b, dst);
+            }
+            Self::ShuffleDwords { dst, src, control } => {
+                load_vector(b, src);
+                load_vector(b, src);
+                shuffle(b, control);
+                store_vector(b, dst);
             }
             Self::FromI32 { dst, src } => {
-                // Every signed i32 is an exact binary64. MXCSR is unchanged,
-                // and this legacy conversion never overwrites the upper lane.
-                b.local(CPU);
+                // Every signed i32 is exact in f64. A narrow store preserves
+                // the upper lane and does not change MXCSR.
                 b.local(REGS + u32::from(src));
                 b.op(0xa7);
                 b.op(0xb7); // f64.convert_i32_s
                 b.op(0x39); // f64.store
                 b.u(3);
-                b.u(offset(dst, 0));
+                b.u(offset(dst));
             }
         }
     }
 }
 
-pub(super) struct XmmCountdown<'a> {
+pub(crate) struct XmmCountdown<'a> {
     payload: &'a [Operation],
     dec: &'a Operation,
     branch: &'a Operation,
@@ -108,7 +132,7 @@ pub(super) struct XmmCountdown<'a> {
 
 impl<'a> XmmCountdown<'a> {
     /// The owner has already checked adjacency, the sole backedge and cold exit.
-    pub(super) fn recognize(ops: &'a [Operation]) -> Option<Self> {
+    pub(crate) fn recognize(ops: &'a [Operation]) -> Option<Self> {
         let (branch, body) = ops.split_last()?;
         let (dec, payload) = body.split_last()?;
         let Instruction::Branch(5, _) = branch.rule.instruction else { return None };
@@ -123,7 +147,8 @@ impl<'a> XmmCountdown<'a> {
         let mut written = 0u16;
         for op in payload {
             let dst = match decode(op.rule.instruction)? {
-                OperationKind::Packed { dst, src, .. } => {
+                OperationKind::Packed { dst, src, .. }
+                | OperationKind::ShuffleDwords { dst, src, .. } => {
                     live |= 1 << src;
                     dst
                 }
@@ -135,64 +160,81 @@ impl<'a> XmmCountdown<'a> {
         Some(Self { payload, dec, branch, counter: REGS + u32::from(reg.index), width, live, written })
     }
 
-    pub(super) fn locals(&self) -> u32 {
-        LANES * self.live.count_ones()
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn remaining_work(&self, cpu: &crate::cpu::Cpu) -> u64 {
+        let count = cpu.registers[(self.counter - REGS) as usize] & self.width.mask();
+        count.saturating_sub(1).saturating_mul(self.payload.len() as u64 + 2)
     }
 
-    fn lane(&self, reg: u8, lane: u32) -> u32 {
-        FIRST_LANE + LANES * (self.live & ((1 << reg) - 1)).count_ones() + lane
+    pub(super) fn locals(&self) -> u32 {
+        self.live.count_ones()
+    }
+
+    pub(super) fn vector(&self, reg: u8) -> u32 {
+        FIRST_VECTOR + (self.live & ((1 << reg) - 1)).count_ones()
     }
 
     fn emit_payload(&self, b: &mut Bytes) {
         for reg in 0..16 {
             if self.live & (1 << reg) != 0 {
-                for lane in 0..LANES {
-                    load_lane(b, reg, lane);
-                    b.set(self.lane(reg, lane));
-                }
+                load_vector(b, reg);
+                b.set(self.vector(reg));
             }
         }
 
         // This memory-free plan no longer needs its cursor scratch pointer.
         b.local(LOADED);
         b.op(0xa7);
+        if let Some(fixed) = super::xmm_bitlap::Lap::fixed_at(self.payload) {
+            // Guest accounting still uses LOADED, the full logical lap count.
+            // Physical execution need only reach the certified fixed point.
+            b.i32(fixed);
+            b.local(LOADED);
+            b.op(0xa7);
+            b.i32(fixed);
+            b.op(0x49); // i32.lt_u
+            // Select the grant when it is shorter than the fixed-point proof.
+            b.op(0x1b);
+        }
         b.set(SCRATCH);
         b.op(0x03);
         b.byte(0x40);
-        for op in self.payload {
-            match decode(op.rule.instruction).unwrap() {
-                OperationKind::Packed { dst, src, opcode } => {
-                    for lane in 0..LANES {
-                        b.local(self.lane(dst, lane));
-                        b.local(self.lane(src, lane));
-                        b.op(opcode);
-                        b.set(self.lane(dst, lane));
+        if let Some(folded) = super::xmm_bitlap::Lap::recognize(self.payload) {
+            folded.emit(b, self);
+        } else {
+            for op in self.payload {
+                match decode(op.rule.instruction).unwrap() {
+                    OperationKind::Packed { dst, src, opcode, swap } => {
+                        let (a, z) = if swap { (src, dst) } else { (dst, src) };
+                        b.local(self.vector(a));
+                        b.local(self.vector(z));
+                        simd(b, opcode);
+                        b.set(self.vector(dst));
                     }
-                }
-                OperationKind::FromI32 { dst, src } => {
-                    let reg = REGS + u32::from(src);
-                    b.local(reg);
-                    b.op(0xa7);
-                    if reg == self.counter {
-                        // DEC is batched. Reconstruct the low dword before
-                        // this lap's DEC using the count of completed laps.
-                        b.local(LOADED);
+                    OperationKind::ShuffleDwords { dst, src, control } => {
+                        b.local(self.vector(src));
+                        b.local(self.vector(src));
+                        shuffle(b, control);
+                        b.set(self.vector(dst));
+                    }
+                    OperationKind::FromI32 { dst, src } => {
+                        b.local(self.vector(dst));
+                        let reg = REGS + u32::from(src);
+                        b.local(reg);
                         b.op(0xa7);
-                        b.op(0x6b);
-                        b.local(SCRATCH);
-                        b.op(0x6a);
+                        if reg == self.counter {
+                            // Reconstruct the pre-DEC value for this lap.
+                            b.local(LOADED);
+                            b.op(0xa7);
+                            b.op(0x6b);
+                            b.local(SCRATCH);
+                            b.op(0x6a);
+                        }
+                        b.op(0xb7); // f64.convert_i32_s
+                        simd(b, 0x22); // f64x2.replace_lane
+                        b.byte(0);
+                        b.set(self.vector(dst));
                     }
-                    b.op(0xb7); // f64.convert_i32_s
-                    b.op(0xbd); // i64.reinterpret_f64
-                    b.op(0x22);
-                    b.u(A.into());
-                    b.op(0xa7);
-                    b.set(self.lane(dst, 0));
-                    b.local(A);
-                    b.i64(32);
-                    b.op(0x88);
-                    b.op(0xa7);
-                    b.set(self.lane(dst, 1));
                 }
             }
         }
@@ -207,11 +249,9 @@ impl<'a> XmmCountdown<'a> {
 
         for reg in 0..16 {
             if self.written & (1 << reg) != 0 {
-                for lane in 0..LANES {
-                    b.local(CPU);
-                    b.local(self.lane(reg, lane));
-                    store_lane(b, reg, lane);
-                }
+                b.local(CPU);
+                b.local(self.vector(reg));
+                store_vector(b, reg);
             }
         }
     }

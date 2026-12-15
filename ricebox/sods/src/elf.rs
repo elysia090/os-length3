@@ -281,7 +281,8 @@ impl Image {
             ..LoadWork::default()
         };
         // Only page permissions are staged. Each contiguous mapped run owns
-        // one zeroed allocation; holes in virtual addresses allocate no bytes.
+        // one logically zero allocation. An initial tail can leave its unwritten
+        // suffix implicit. Holes in virtual addresses allocate no bytes.
         // LOAD payload is then copied directly into these final frames.
         // The admitted, nonempty LOADs are sorted and byte-disjoint. Stage only
         // maximal page intervals of equal permissions. Check all conflicts
@@ -303,8 +304,8 @@ impl Image {
             spans.push((lo, hi, s.permissions));
         }
         // Every full page inside the final LOAD belongs only to that
-        // segment. File and zero bytes use the same real backing frames;
-        // only the initial page table rows are implicit.
+        // segment. File and zero bytes share a single contiguous reservation
+        // and the initial page table rows are implicit.
         let tail = self.segments.last().and_then(|segment| {
             let end = segment.address + segment.memory_size;
             let first = segment.address.div_ceil(4096);
@@ -321,7 +322,9 @@ impl Image {
             }
             let base = spans[first].0;
             let limit = spans[end - 1].1;
-            let frames = memory.new_frame_run(&vec![&[][..]; (limit - base) as usize]);
+            let deferred = tail.is_some() && end == spans.len()
+                && self.segments.last().is_some_and(|s| s.memory_size > s.file_size as u64);
+            let frames = memory.new_load_run((limit - base) as usize, deferred);
             runs.push((base << 12, limit << 12, frames[0]));
             for &(lo, hi, permissions) in &spans[first..end] {
                 let begin = (lo - base) as usize;

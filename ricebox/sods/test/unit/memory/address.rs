@@ -20,7 +20,7 @@ fn contiguous_backing_is_page_sized_not_virtual_span_and_has_exact_range_authori
         memory
             .allocations
             .iter()
-            .map(|b| b.bytes.len())
+            .map(|b| b.len())
             .sum::<usize>(),
         2 * PAGE
     );
@@ -139,7 +139,7 @@ fn growing_heap_preserves_bytes_and_reacquires_current_contiguous_backing() {
     assert!(memory.lookups.get().is_none());
     assert_eq!(memory.read(base, 8).unwrap(), 0x1122_3344_5566_7788);
     assert_eq!(memory.read(base + 4096, 8).unwrap(), 0);
-    let pointer = memory.allocations[heap.allocation].bytes.as_ptr() as usize;
+    let pointer = memory.allocations[heap.allocation].read(8192).as_ptr() as usize;
     assert_eq!(view.resolve(base + 4092, 8, READ), Some(pointer + 4092));
     memory
         .write(base + 4092, 8, 0xfedc_ba98_7654_3210, &mut index)
@@ -183,7 +183,7 @@ fn repeated_run_allocation_reuses_storage_and_retires_frame_handles() {
     }
     assert_eq!(memory.frames.len(), 4);
     assert_eq!(memory.allocations.len(), 1);
-    assert_eq!(memory.allocations[0].bytes.len(), 4 * PAGE);
+    assert_eq!(memory.allocations[0].len(), 4 * PAGE);
     assert_eq!(memory.free_allocations.len(), 1);
     memory
         .anonymous(base, 4 * PAGE as u64, READ | WRITE, false, &mut index)
@@ -224,7 +224,7 @@ fn increasing_and_decreasing_unreferenced_runs_do_not_accumulate_old_allocations
         }
     }
     assert_eq!(memory.allocations.len(), 1);
-    assert_eq!(memory.allocations[0].bytes.len(), 128 * PAGE);
+    assert_eq!(memory.allocations[0].len(), 128 * PAGE);
     assert_eq!(memory.frames.len(), 128);
 }
 #[test]
@@ -256,7 +256,7 @@ fn payload_initialization_checks_the_owned_allocation_once_before_copying() {
         0
     );
     let allocation = memory.frames[frames[0].slot as usize].allocation;
-    let before = memory.allocations[allocation].bytes.clone();
+    let before = memory.allocations[allocation].read(3 * PAGE).to_vec();
     assert!(
         memory
             .initialize_payload(frames[0], 3 * PAGE - 3, &[1; 4])
@@ -267,7 +267,7 @@ fn payload_initialization_checks_the_owned_allocation_once_before_copying() {
             .initialize_payload(frames[0], usize::MAX, &[1])
             .is_err()
     );
-    assert_eq!(memory.allocations[allocation].bytes, before);
+    assert_eq!(memory.allocations[allocation].read(3 * PAGE), before);
     for page in 0..3 {
         memory.unmap(0x10000 + page * PAGE as u64, &mut index);
     }

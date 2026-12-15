@@ -159,3 +159,58 @@ test('dependent register ring resumes each interior cut and agrees with native L
   assert.equal(engine.run(100).exit,37);
   assert.deepEqual(Buffer.concat(chunks),elf.native.stdout);
 });
+
+test('the Direct Qword countdown retains its compiled owner across interior grants', async () => {
+  const {createElfRunner} = await import('../../src/index.mjs');
+  const {readFile} = await import('node:fs/promises');
+  const compiler = await readFile(process.env.SODS_WASM);
+  const launch = await createElfRunner(compiler);
+  const f = await assemble(`
+    mov $1,%rax; mov $2,%rbx; mov $3,%rdx; mov $4,%r8
+    mov $40000,%rcx
+  head:
+    ${ring.join('; ')}
+    dec %rcx; jnz head
+    pushfq; push %rcx; push %r8; push %rdx; push %rbx; push %rax
+    mov $1,%eax; mov $1,%edi; mov %rsp,%rsi; mov $48,%edx; syscall
+    mov $37,%edi; mov $60,%eax; syscall
+  `);
+  const Instance = WebAssembly.Instance;
+  let owner, bound = false, cuts = 0;
+  WebAssembly.Instance = function (...args) {
+    const instance = new Instance(...args);
+    const e = instance.exports;
+    if (!e.sods_run_snapshot) return instance;
+    owner = e;
+    return {exports: {...e,
+      sods_bind_cursor(...args) {
+        const accepted = e.sods_bind_cursor(...args);
+        if (accepted === 1) bound = true;
+        return accepted;
+      },
+      sods_run_snapshot(grant, ...args) {
+        if (bound && grant > 0 && cuts < 12) {
+          const sequence = [7, 1, 5, 2, 4, 3];
+          return e.sods_run_snapshot(Math.min(grant, sequence[cuts++ % sequence.length]), ...args);
+        }
+        return e.sods_run_snapshot(grant, ...args);
+      }
+    }};
+  };
+  try {
+    const writes = [];
+    assert.equal(await launch(f.bytes, (fd, data) => {
+      assert.equal(fd, 1);
+      writes.push(Buffer.from(data));
+      return data.length;
+    }, {randomBytes: new Uint8Array(16)}), 37);
+    assert.equal(f.native.status, 37);
+    assert.deepEqual(writes, [f.native.stdout]);
+    assert.equal(cuts, 12);
+    assert.equal(owner.sods_work(10), 240019n);
+    assert.equal(owner.sods_work(0), 240019n);
+    assert(owner.sods_work(9) > 239000n, 'the dynamically bound body resumed after interior cuts');
+  } finally {
+    WebAssembly.Instance = Instance;
+  }
+});

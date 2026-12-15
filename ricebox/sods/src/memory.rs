@@ -8,8 +8,10 @@ use std::{
 };
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod byte_stream;
+mod backing;
 mod initial_tail;
 mod page_table;
+use backing::{Allocation, Backing};
 use initial_tail::{InitialTail, RetiredPages};
 mod repeated;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -29,12 +31,6 @@ pub(crate) struct FrameWork {
     pub allocated_zeroed: u64,
     pub cleared: u64,
     pub copied: u64,
-}
-struct Allocation {
-    bytes: Vec<u8>,
-    base: Rc<Cell<usize>>,
-    live_frames: usize,
-    reserved: bool,
 }
 /// A logical reservation is distinct from its physical allocation and from the
 /// permissions of each page. ELF intervals sharing a page keep separate IDs.
@@ -63,7 +59,7 @@ struct Mapping {
     frame: FrameHandle,
     permissions: u8,
     id: u32,
-    base: Rc<Cell<usize>>,
+    base: Rc<Backing>,
     offset: usize,
     allocation: usize,
     ranges: Vec<Rc<LogicalRange>>,
@@ -73,7 +69,7 @@ struct MappingView<'a> {
     frame: FrameHandle,
     permissions: u8,
     id: u32,
-    base: &'a Cell<usize>,
+    base: &'a Backing,
     offset: usize,
     allocation: usize,
     ranges: &'a [Rc<LogicalRange>],
@@ -153,18 +149,15 @@ impl AddressView {
             .iter()
             .find(|r| r.start <= address && end <= r.end.get())?;
         let mut last = None;
-        let pointer = m
-            .base
-            .get()
-            .checked_add(m.offset)?
-            .checked_add((address & 4095) as usize)?;
+        let offset = m.offset.checked_add((address & 4095) as usize)?;
+        let pointer = m.base.address().checked_add(offset)?;
         let mut page = (address & !4095).checked_add(PAGE as u64)?;
         while page < end {
             let next = maps.view(page >> 12)?;
             if next.permissions & access != access
                 || next.allocation != m.allocation
                 || !next.ranges.iter().any(|r| r.id == range.id)
-                || next.base.get().checked_add(next.offset)?
+                || next.base.address().checked_add(next.offset)?
                     != pointer.checked_add(usize::try_from(page - address).ok()?)?
             {
                 return None;
@@ -176,6 +169,9 @@ impl AddressView {
             });
             page = page.checked_add(PAGE as u64)?;
         }
+        // Resolve all authorities before exposing raw storage. The backing
+        // stays materialized, so a retained address can never be zero-elided.
+        m.base.materialize(offset.checked_add(usize::try_from(length).ok()?)?);
         let span = ResolvedSpan {
             pointer,
             source: ByteSource {
@@ -281,11 +277,11 @@ impl Memory {
 
     fn frame_bytes(&self, slot: u32) -> &[u8] {
         let frame = &self.frames[slot as usize];
-        &self.allocations[frame.allocation].bytes[frame.offset..frame.offset + PAGE]
+        &self.allocations[frame.allocation].read(frame.offset + PAGE)[frame.offset..]
     }
     fn frame_bytes_mut(&mut self, slot: u32) -> &mut [u8] {
         let frame = &self.frames[slot as usize];
-        &mut self.allocations[frame.allocation].bytes[frame.offset..frame.offset + PAGE]
+        &mut self.allocations[frame.allocation].write(frame.offset + PAGE)[frame.offset..]
     }
     /// Reuse a fully unreferenced run, indexed by size, or allocate only the
     /// requested mapped pages. A growable heap reservation is never in this pool.
@@ -306,29 +302,33 @@ impl Memory {
             let allocation = &mut self.allocations[id];
             debug_assert_eq!(allocation.live_frames, 0);
             debug_assert!(!allocation.reserved);
-            let previous = allocation.bytes.len();
-            if bytes > previous {
-                allocation.base.set(0);
-                allocation.bytes.resize(bytes, 0);
-                allocation.base.set(allocation.bytes.as_ptr() as usize);
-                self.frame_work.allocated_zeroed += (bytes - previous) as u64;
-            }
-            let cleared = bytes.min(previous);
-            allocation.bytes[..cleared].fill(0);
-            self.frame_work.cleared += cleared as u64;
+            let previous = allocation.len();
+            allocation.reuse(bytes);
+            self.frame_work.allocated_zeroed += bytes.saturating_sub(previous) as u64;
+            self.frame_work.cleared += bytes.min(previous) as u64;
             return id;
         }
-        let bytes = vec![0; bytes];
-        let base = Rc::new(Cell::new(bytes.as_ptr() as usize));
-        self.frame_work.allocated_zeroed += bytes.len() as u64;
+        self.fresh_allocation(bytes, false)
+    }
+
+    fn fresh_allocation(&mut self, bytes: usize, deferred: bool) -> usize {
+        self.frame_work.allocated_zeroed += bytes as u64;
         let id = self.allocations.len();
-        self.allocations.push(Allocation {
-            bytes,
-            base,
-            live_frames: 0,
-            reserved: false,
-        });
+        self.allocations.push(Allocation::new(bytes, deferred));
         id
+    }
+
+    /// Reserve all contiguous storage before the first frame becomes visible.
+    /// A final zero-fill segment need not touch its unobserved suffix.
+    pub(crate) fn new_load_run(&mut self, count: usize, deferred: bool) -> Vec<FrameHandle> {
+        if !deferred {
+            return self.new_frame_run(&vec![&[][..]; count]);
+        }
+        debug_assert!(self.free.is_empty() && self.free_allocations.is_empty());
+        let bytes = count.checked_mul(PAGE).expect("load capacity");
+        let allocation = self.fresh_allocation(bytes, true);
+        self.frames.reserve(count);
+        (0..count).map(|page| self.frame(allocation, page * PAGE)).collect()
     }
     fn frame(&mut self, allocation: usize, offset: usize) -> FrameHandle {
         let slot = if let Some(slot) = self.free.pop() {
@@ -501,17 +501,15 @@ impl Memory {
             self.lookups.set(None);
             let allocation = &mut self.allocations[region.allocation];
             debug_assert!(allocation.reserved);
-            let old_storage = allocation.bytes.len();
+            let old_storage = allocation.len();
             if new_length > old_storage {
                 // Invalidate the published base before reallocating, then
                 // publish its successor only after new bytes are initialized.
-                allocation.base.set(0);
-                allocation.bytes.resize(new_length, 0);
-                allocation.base.set(allocation.bytes.as_ptr() as usize);
+                allocation.grow(new_length);
                 self.frame_work.allocated_zeroed += (new_length - old_storage) as u64;
             }
             let cleared_end = new_length.min(old_storage);
-            allocation.bytes[region.length as usize..cleared_end].fill(0);
+            allocation.write(cleared_end)[region.length as usize..].fill(0);
             self.frame_work.cleared += (cleared_end - region.length as usize) as u64;
             for offset in (region.length..length).step_by(PAGE) {
                 let frame = self.frame(region.allocation, offset as usize);
@@ -554,10 +552,11 @@ impl Memory {
         }
         let begin = frame.offset.checked_add(offset).ok_or(())?;
         let end = begin.checked_add(bytes.len()).ok_or(())?;
-        let target = self.allocations[frame.allocation]
-            .bytes
-            .get_mut(begin..end)
-            .ok_or(())?;
+        let allocation = &mut self.allocations[frame.allocation];
+        if end > allocation.len() {
+            return Err(());
+        }
+        let target = &mut allocation.write(end)[begin..];
         target.copy_from_slice(bytes);
         self.frame_work.copied += bytes.len() as u64;
         Ok(())
@@ -575,7 +574,7 @@ impl Memory {
             allocation.live_frames -= 1;
             if allocation.live_frames == 0 && !allocation.reserved {
                 self.free_allocations
-                    .entry(allocation.bytes.len())
+                    .entry(allocation.len())
                     .or_default()
                     .push(f.allocation);
             }
@@ -784,8 +783,11 @@ impl Memory {
         let mut bytes = [0; 8];
         let frame = &self.frames[source.frame as usize];
         let first = frame.offset + source.offset as usize;
-        bytes[..length]
-            .copy_from_slice(&self.allocations[frame.allocation].bytes[first..first + length]);
+        let allocation = &self.allocations[frame.allocation];
+        if first >= allocation.base.initialized() {
+            return 0;
+        }
+        bytes[..length].copy_from_slice(&allocation.read(first + length)[first..]);
         u64::from_le_bytes(bytes)
     }
     fn write_span(&mut self, span: ResolvedSpan, length: usize, value: u64, index: &mut SpanIndex) {
@@ -796,7 +798,7 @@ impl Memory {
         }
         let frame = &self.frames[span.source.frame as usize];
         let first = frame.offset + span.source.offset as usize;
-        self.allocations[frame.allocation].bytes[first..first + length]
+        self.allocations[frame.allocation].write(first + length)[first..]
             .copy_from_slice(&value.to_le_bytes()[..length]);
     }
     fn word_span(&self, address: u64, access: u8) -> Result<ResolvedSpan, Fault> {
@@ -996,20 +998,30 @@ impl Memory {
         let offset = address as usize & (PAGE - 1);
         let maximum = (limit as usize).saturating_mul(8);
         let extent = self.maps.borrow().original_read_extent(address, maximum);
-        let bytes = if let Some((allocation, start, length)) = extent {
-            &self.allocations[allocation].bytes[start..start + length / 8 * 8]
+        let (bytes, words) = if let Some((allocation, start, length)) = extent {
+            let allocation = &self.allocations[allocation];
+            let words = length / 8;
+            // Keep a full final word even when only its leading bytes were
+            // exposed. The suffix contributes zero to the modular sum.
+            let known = allocation.base.initialized().saturating_sub(start).div_ceil(8);
+            let used = known.min(words);
+            if used == 0 {
+                return Ok((words != 0).then_some((0, 0, words as u32)));
+            }
+            (&allocation.read(start + used * 8)[start..], words)
         } else {
-            let length = maximum.min(PAGE - offset) / 8 * 8;
-            if length == 0 {
+            let words = maximum.min(PAGE - offset) / 8;
+            if words == 0 {
                 return Ok(None);
             }
             let source = self.source(address, READ)?;
-            &self.frame_bytes(source.frame)[offset..offset + length]
+            (&self.frame_bytes(source.frame)[offset..offset + words * 8], words)
         };
         let Some((rest, last)) = bytes.split_last_chunk::<8>() else { return Ok(None) };
         let last = u64::from_le_bytes(*last);
         let total = last.wrapping_add(unsafe { sum_wasm_words(rest) });
-        Ok(Some((total, last, (bytes.len() / 8) as u32)))
+        let loaded = if bytes.len() / 8 == words { last } else { 0 };
+        Ok(Some((total, loaded, words as u32)))
     }
 
     /// Cache page authority, not the bytes. Mapping operations clear the
@@ -1025,8 +1037,16 @@ impl Memory {
             self.word_read_page.set(Some(ReadableWordPage { guest_page: page, frame_slot: frame }));
             frame
         };
-        let bytes = self.frame_bytes(frame);
-        Ok(u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap()))
+        // An interrupted fold may read one word on the scalar path. Its
+        // page still needs authorization, but a zero word needs no storage.
+        let f = &self.frames[frame as usize];
+        let begin = f.offset + offset;
+        let allocation = &self.allocations[f.allocation];
+        if begin >= allocation.base.initialized() {
+            return Ok(0);
+        }
+        let bytes = &allocation.read(begin + 8)[begin..];
+        Ok(u64::from_le_bytes(bytes.try_into().unwrap()))
     }
 
     pub fn read(&self, address: u64, length: usize) -> Result<u64, Fault> {
@@ -1357,9 +1377,7 @@ impl Memory {
         let span = self.address_view().span(address, length as u64, READ)?;
         let frame = &self.frames[span.source.frame as usize];
         let start = frame.offset.checked_add(span.source.offset as usize)?;
-        self.allocations[frame.allocation]
-            .bytes
-            .get(start..start.checked_add(length)?)
+        Some(&self.allocations[frame.allocation].read(start.checked_add(length)?)[start..])
     }
     pub fn bytes(&self, address: u64, length: usize) -> Result<Vec<u8>, Fault> {
         if let Some(m) = &self.external {

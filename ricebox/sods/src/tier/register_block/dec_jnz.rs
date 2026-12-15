@@ -156,6 +156,12 @@ pub(crate) struct HandoffCountdown {
 
 #[cfg(any(test, target_arch = "wasm32"))]
 impl HandoffCountdown {
+    pub(super) fn guarded(register: u8, width: Width) -> Self {
+        // Even the shortest returning lap consumes DEC and JNZ. Use
+        // the resident promotion floor, not a new branch-specific policy.
+        Self { register, width, compile_threshold: (crate::hot::COLD_WORK / 2) as u32 }
+    }
+
     pub(crate) fn should_compile(self, registers: &[u64; 16]) -> bool {
         let remaining = registers[self.register as usize] & self.width.mask();
         // A zero counter wraps on the next DEC, not on entry.

@@ -258,3 +258,42 @@ fn removing_an_original_page_preserves_its_alias_until_the_last_release() {
     memory.unmap(page, &mut index);
     assert!(!memory.mapped(page));
 }
+
+#[test]
+fn zero_suffix_tracks_physical_aliases_permissions_and_reuse() {
+    let mut m = Memory::default();
+    let mut ix = SpanIndex::new(32);
+    let frames = m.new_load_run(20, true);
+    m.register_load_tail(VA >> 12, &frames, READ | WRITE, VA, VA + 20 * P);
+    m.address_range(VA, 20 * P);
+    let view = m.address_view();
+    let target = VA + 17 * P;
+    assert_eq!(m.read(target, 8), Ok(0));
+    assert_eq!(m.allocations[0].base.initialized(), 0);
+    let alias = VA + 80 * P;
+    m.map(alias, frames[17], READ | WRITE, &mut ix).unwrap();
+    m.write(alias, 8, 0xdead_beef, &mut ix).unwrap();
+    assert_eq!(m.read(target, 8), Ok(0xdead_beef));
+    assert_eq!(m.allocations[0].base.initialized(), 18 * PAGE);
+    assert_eq!(m.read(target + P, 8), Ok(0));
+    assert_eq!(m.allocations[0].base.initialized(), 18 * PAGE);
+    m.protect(target + P, 0, &mut ix).unwrap();
+    assert!(m.read(target + P, 8).unwrap_err().present);
+    assert!(view.resolve(target + P - 4, 8, READ).is_none());
+    assert_eq!(m.allocations[0].base.initialized(), 18 * PAGE);
+    m.unmap(target + P, &mut ix);
+    assert!(!m.read(target + P, 8).unwrap_err().present);
+    for page in 0..20 {
+        m.unmap(VA + page * P, &mut ix);
+    }
+    assert_eq!(m.read(alias, 8), Ok(0xdead_beef));
+    m.unmap(alias, &mut ix);
+    assert_eq!(m.allocations[0].base.initialized(), 18 * PAGE);
+    m.anonymous(VA, 21 * P, READ | WRITE, false, &mut ix).unwrap();
+    assert_eq!(m.allocations.len(), 1);
+    assert_eq!(m.read(target, 8), Ok(0));
+    assert_eq!(m.read(VA + 20 * P, 8), Ok(0));
+    assert!(m.map(alias, frames[17], READ, &mut ix).is_err());
+    drop(m);
+    assert!(view.resolve(VA, 1, READ).is_none());
+}

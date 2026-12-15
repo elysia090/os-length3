@@ -1129,6 +1129,14 @@ impl Engine {
                     }
                 }
             }
+            #[cfg(target_arch = "wasm32")]
+            if self.cpu.pc == target && target < pc && self.code.allows_direct_loops()
+                && self.hot.unseen_backedge(pc) && self.prepare_observed_xmm_loop(target)
+            {
+                self.hot.branch(pc, target, true, self.work.retired);
+                self.work.promoted += 1;
+                return Some(Stop::Hot { header: target, backedge: pc });
+            }
             if self.hot.branch(pc,target,self.cpu.pc==target,self.work.retired) && self.prepare_region(target,false){
                 self.work.promoted+=1;return Some(Stop::Hot{header:target,backedge:pc});
             }
@@ -1469,6 +1477,33 @@ impl Engine {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[cold]
+    #[inline(never)]
+    fn prepare_observed_xmm_loop(&mut self, entry: u64) -> bool {
+        use crate::tier::xmm_loop::XmmCountdown;
+        if !self.static_process || self.linked.is_none() || self.external_calls
+            || self.acknowledged_enabled() || !self.memory.local_read_scope()
+            || cfg!(feature = "fusion-observation")
+            || !self.graph.xmm_loop_head(entry)
+            || self.code.ready(entry, &self.index, &self.memory)
+        {
+            return false;
+        }
+        let code = &mut self.code;
+        let Some(plan) = self.graph.plan_with_local(entry, &self.index, true, |pc| {
+            code.ready(pc, &self.index, &self.memory)
+        }) else { return false };
+        // The plan is already closed and authorized. Forecast only this
+        // owner's observed countdown, not work of a future call or owner.
+        if !plan.owner_local() || !XmmCountdown::recognize(&plan.operations)
+            .is_some_and(|loop_| self.hot.initial_demand(loop_.remaining_work(&self.cpu)))
+        {
+            return false;
+        }
+        code.prepare(plan)
     }
 
     #[cold]

@@ -15,6 +15,15 @@ pub(crate) fn join<'a>(
     closing_pc: Option<u64>,
     mut lookup: impl FnMut(u64) -> Option<&'a Plan>,
 ) -> Option<JoinedLap> {
+    join_linear(root, closing_pc, &mut lookup)
+        .or_else(|| super::handoff_diamond::join(root, closing_pc?, lookup))
+}
+
+fn join_linear<'a>(
+    root: u64,
+    closing_pc: Option<u64>,
+    mut lookup: impl FnMut(u64) -> Option<&'a Plan>,
+) -> Option<JoinedLap> {
     let mut plan = Plan {
         entry: root,
         operations: Vec::new(),

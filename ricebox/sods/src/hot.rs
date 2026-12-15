@@ -2,6 +2,7 @@
 //! invocations do not imply a profitable run. Only active loops need resetting.
 use crate::cache::RelImage;
 mod exits;
+pub(crate) const COLD_WORK: u64 = 4096;
 use exits::ActiveLoops;
 
 #[derive(Clone, Copy, Debug)]
@@ -30,7 +31,7 @@ impl HotLoops {
             index: RelImage::new_adaptive(length),
             profiles: Vec::new(),
             active: ActiveLoops::new(),
-            cold_work: 4096,
+            cold_work: COLD_WORK,
             min_streak: 128,
         }
     }
@@ -39,6 +40,12 @@ impl HotLoops {
     pub(crate) fn initial_demand(&self, estimate: u64) -> bool {
         estimate >= self.cold_work
     }
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn unseen_backedge(&self, pc: u64) -> bool {
+        pc.checked_sub(self.base).and_then(|n| u32::try_from(n).ok())
+            .is_some_and(|offset| self.index.get(offset).is_none())
+    }
+
     pub fn branch(&mut self, pc: u64, target: u64, taken: bool, retired: u64) -> bool {
         self.active.transfer(
             &mut self.profiles,

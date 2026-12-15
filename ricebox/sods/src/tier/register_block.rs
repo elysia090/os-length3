@@ -9,6 +9,8 @@ mod counted;
 mod dec_jnz;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) mod handoff_lap;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod handoff_diamond;
 
 pub(super) use dec_jnz::DecLatch;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -52,10 +54,16 @@ impl<'a> RegisterLoop<'a> {
             return (None, latch);
         };
         let last = chain.operations.last().expect("nonempty register loop");
-        if matches!(last.rule.instruction, Instruction::Alu(_, Width::Dword, ..)) {
-            let latch = dec_jnz::DecLatch::recognize(&chain)
-                .map(|latch| CountdownLoop { chain, latch });
-            return (None, latch);
+        let narrow = matches!(last.rule.instruction, Instruction::Alu(_, Width::Dword, ..));
+        // The whole-Qword body cannot resume an interior budget cut.
+        // A Direct countdown uses the same resumable path as DEC r32.
+        if direct_loops || narrow {
+            if let Some(latch) = dec_jnz::DecLatch::recognize(&chain) {
+                return (None, Some(CountdownLoop { chain, latch }));
+            }
+            if narrow {
+                return (None, None);
+            }
         }
         (Some(chain), None)
     }

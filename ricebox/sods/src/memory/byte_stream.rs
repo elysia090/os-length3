@@ -119,11 +119,11 @@ impl ByteStreams<'_> {
             Err(e) => return Transfer::BeforeLoad(e),
         };
         if budget == 1 {
-            return Transfer::Loaded(self.memory.allocations[a].bytes[src], None);
+            return Transfer::Loaded(self.memory.allocations[a].read(src + 1)[src], None);
         }
         let (b, dst, w) = match self.part(destination, WRITE) {
             Ok(x) => x,
-            Err(e) => return Transfer::Loaded(self.memory.allocations[a].bytes[src], Some(e)),
+            Err(e) => return Transfer::Loaded(self.memory.allocations[a].read(src + 1)[src], Some(e)),
         };
         let n = r.min(w).min((budget / 6).max(1) as usize);
         fn copy_until(n: usize, mut step: impl FnMut(usize) -> u8) -> Transfer {
@@ -144,7 +144,7 @@ impl ByteStreams<'_> {
         }
         let allocations = &mut self.memory.allocations;
         if a == b {
-            let data = &mut allocations[a].bytes;
+            let data = allocations[a].write(src.max(dst) + n);
             copy_until(n, |i| {
                 let v = data[src + i];
                 data[dst + i] = v;
@@ -153,10 +153,10 @@ impl ByteStreams<'_> {
         } else {
             let (read, write) = if a < b {
                 let (x, y) = allocations.split_at_mut(b);
-                (&x[a].bytes, &mut y[0].bytes)
+                (x[a].read(src + n), y[0].write(dst + n))
             } else {
                 let (x, y) = allocations.split_at_mut(a);
-                (&y[0].bytes, &mut x[b].bytes)
+                (y[0].read(src + n), x[b].write(dst + n))
             };
             copy_until(n, |i| {
                 let v = read[src + i];

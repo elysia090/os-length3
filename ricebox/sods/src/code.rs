@@ -225,6 +225,10 @@ impl Code {
     pub(crate) fn enable_direct_loops(&mut self) {
         self.direct_loops = true;
     }
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn allows_direct_loops(&self) -> bool {
+        self.direct_loops && self.pending.is_none()
+    }
     pub fn prepare(&mut self, plan: Plan) -> bool {
         self.prepare_with_cursor(plan, false)
     }

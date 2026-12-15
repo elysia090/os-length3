@@ -13,6 +13,7 @@ const silent = () => assert.fail('unexpected I/O');
 const exit = 'mov $60,%eax; mov $37,%edi; syscall';
 const body = 'paddd %xmm15,%xmm15; paddd %xmm8,%xmm15';
 const convert = 'cvtsi2sdl %ecx,%xmm15; paddd %xmm15,%xmm8';
+const permute = 'pshufd $0x1b,%xmm15,%xmm15; pandn %xmm8,%xmm15; por %xmm15,%xmm8; andpd %xmm8,%xmm15; pxor %xmm15,%xmm8; paddd %xmm8,%xmm15';
 const mixed = 'psubd %xmm15,%xmm8; paddd %xmm8,%xmm15';
 const loop = (ops, n = 32768, counter = '%ecx', carry = 'stc') => `movdqu left(%rip),%xmm15
 movdqu right(%rip),%xmm8
@@ -35,6 +36,8 @@ right: .long 0x80000001, 0xffffffff, 0, 0x7fffffff`;
 test('packed loops resume every exact cut in the same generated function', async () => {
   for (const [ops, counter, carry] of [
     [body, '%ecx', 'stc'],
+    [permute, '%ecx', 'stc'],
+    ['pshufd $0x39,%xmm8,%xmm15; pandn %xmm15,%xmm15; xorpd %xmm8,%xmm15', '%rcx', 'clc'],
     [mixed, '%rcx', 'clc'],
     [convert, '%ecx', 'clc'],
     [convert, '%rcx', 'stc'],
@@ -140,7 +143,11 @@ test('packed arithmetic stays private; unsupported forms and large domains remai
     [loop('psubd %xmm15,%xmm15; paddd %xmm8,%xmm15'), 1],
     [loop('psubd right(%rip),%xmm15'), 0],
     [loop(body, 8), 0],
-    [loop(body + '; pxor %xmm8,%xmm15'), 0],
+    [loop(body + '; pxor %xmm8,%xmm15'), 1],
+    [loop(permute), 1],
+    [loop('pshufd $0x39,%xmm8,%xmm15; pandn %xmm15,%xmm15; orpd %xmm8,%xmm15'), 1],
+    [loop('pshuflw $0x39,%xmm8,%xmm15'), 0],
+    [loop('pand right(%rip),%xmm15'), 0],
     [loop('paddd right(%rip),%xmm15'), 0],
     [loop('paddw %xmm8,%xmm15'), 0],
     [loop(body) + '\n.bss\n.skip 65536', 0],
@@ -190,4 +197,24 @@ ${nops(60)}
 ret`);
   assert.equal(f.native.status, 37);
   assert.equal(await run(translate(f.bytes), silent, options), f.native.status);
+});
+
+test('direct launch offers a closed XMM loop only after a real taken lap with remaining demand', async () => {
+  const cost = permute.split(';').length + 2;
+  for (const count of [8, 32768]) {
+    const {bytes, symbols} = await assemble(loop(permute, count), false, false);
+    const owner = bootDirect(module, bytes, silent);
+    const reference = bootDirect(module, bytes, silent);
+    owner.linkedEntries();
+    // Four setup instructions precede the observed lap.
+    assert.equal(owner.run(4 + cost - 1, true).code, 0);
+    assert.equal(reference.run(4 + cost - 1).code, 0);
+    assert.deepEqual(owner.context(), reference.context());
+    assert.equal(owner.run(1, true).code, count === 8 ? 0 : 6);
+    assert.equal(reference.run(1).code, 0);
+    assert.equal(owner.context().pc, symbols.get('header'));
+    assert.equal(owner.context().gpr[1], BigInt(count - 1));
+    assert.deepEqual(owner.context(), reference.context());
+    assert.equal(owner.work().tier1Retired, 0n);
+  }
 });

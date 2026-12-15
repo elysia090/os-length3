@@ -561,6 +561,15 @@ impl Graph {
         self.plan_with_local(entry, index, false, entry_ready)
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn xmm_loop_head(&self, pc: u64) -> bool {
+        !self.by_pc.contains_offset(LIMIT as u32)
+            && self.lookup(pc).is_some_and(|id| {
+                crate::tier::xmm_loop::decode(self.nodes[id as usize].rule.instruction).is_some()
+            })
+    }
+
+    #[inline(never)]
     pub(crate) fn plan_with_local(
         &mut self,
         entry: u64,

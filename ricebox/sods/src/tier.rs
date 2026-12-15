@@ -8,6 +8,7 @@ pub(crate) mod word_fold;
 pub(crate) mod entry;
 mod direct_dag;
 mod frame;
+mod xmm_bitlap;
 pub(crate) mod xmm_loop;
 mod register_block;
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -566,7 +567,7 @@ impl Plan {
         }
         if let Some(loop_) = &packed {
             b.u(loop_.locals().into());
-            b.byte(0x7f);
+            b.byte(0x7b); // v128
         }
         let guarded = dag.is_some() || latch.is_some() || packed.is_some();
         if block.is_some() || guarded {
@@ -745,7 +746,7 @@ impl Plan {
                         b.local(B);
                         b.set(REGS + 4);
                     }
-                    Instruction::VectorBinary(..) | Instruction::SignedIntToDouble(..) => {
+                    Instruction::VectorBinary(..) | Instruction::VectorShuffle(..) | Instruction::SignedIntToDouble(..) => {
                         xmm_loop::decode(instruction)?.emit(&mut b);
                     }
                     _ => emit_pure(&mut b, o, self.entry),

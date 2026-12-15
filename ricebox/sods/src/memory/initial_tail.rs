@@ -1,6 +1,6 @@
 //! Original mappings for the fully backed pages of a load segment.
 use super::{FrameHandle, LogicalRange, MappingView, PAGE};
-use std::{cell::Cell, rc::Rc};
+use std::rc::Rc;
 
 /// The allocation, frame handles, and mapping IDs are real. Only their
 /// initial page table entries are represented as a contiguous run.
@@ -12,7 +12,7 @@ pub(super) struct InitialTail {
     pub(super) permissions: u8,
     pub(super) offset: usize,
     pub(super) allocation: usize,
-    pub(super) base: Rc<Cell<usize>>,
+    pub(super) base: Rc<super::Backing>,
     pub(super) source_lo: u64,
     pub(super) source_hi: u64,
     pub(super) ranges: Vec<Rc<LogicalRange>>,
