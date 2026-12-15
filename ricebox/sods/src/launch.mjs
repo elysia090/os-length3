@@ -6,7 +6,6 @@ export function observeOutput(write) {
   let wrote = false;
   return {
     write(fd,bytes) { wrote = true; return write(fd,bytes); },
-    pending() { return wrote; },
     take() { const pending = wrote; wrote = false; return pending; }
   };
 }

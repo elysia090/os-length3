@@ -4,6 +4,8 @@
 //! Both paths return the exact completed prefix for every finite budget.
 pub(crate) mod byte_copy;
 pub(crate) mod word_fold;
+pub(crate) mod word_copy;
+pub(crate) mod scalar_countdown;
 #[cfg_attr(not(target_arch="wasm32"), allow(dead_code))]
 pub(crate) mod entry;
 mod direct_dag;
@@ -474,24 +476,49 @@ fn emit_pure(b: &mut Bytes, o: &crate::region::Operation, entry: u64) {
         _ => unreachable!(),
     }
 }
+/// Exactly one span operation is authorized by a bound plan. Its shape
+/// selects the meaning of the existing stack import, never a guest operand.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) enum SpanKernel {
+    ByteCopy(byte_copy::ByteCopy),
+    WordFold(word_fold::WordFold),
+    WordCopy(word_copy::WordCopy),
+    ScalarCountdown(scalar_countdown::ScalarCountdown),
+}
+
+pub(crate) fn owner_local_instruction(instruction: Instruction) -> bool {
+    xmm_loop::decode(instruction).is_some() || scalar_countdown::decode(instruction).is_some()
+}
+
 impl Plan {
     pub(crate) fn owner_local(&self) -> bool {
-        self.operations.first().is_some_and(|o| xmm_loop::decode(o.rule.instruction).is_some())
+        self.operations.first().is_some_and(|o| owner_local_instruction(o.rule.instruction))
+            || word_copy::WordCopy::recognize(&self.operations).is_some()
     }
 
-    pub(crate) fn byte_copy(&self) -> Option<byte_copy::ByteCopy> {
-        byte_copy::ByteCopy::from_operations(&self.operations)
+    pub(crate) fn span_kernel(&self, direct_loops: bool) -> Option<SpanKernel> {
+        if direct_loops && let Some(shape) = scalar_countdown::ScalarCountdown::recognize(&self.operations) {
+            return Some(SpanKernel::ScalarCountdown(shape));
+        }
+        if direct_loops && let Some(shape) = word_fold::WordFold::recognize(&self.operations) {
+            return Some(SpanKernel::WordFold(shape));
+        }
+        if let Some(shape) = word_copy::WordCopy::recognize(&self.operations) {
+            return Some(SpanKernel::WordCopy(shape));
+        }
+        byte_copy::ByteCopy::from_operations(&self.operations).map(SpanKernel::ByteCopy)
     }
     #[cfg(test)]
     pub fn compile(&self) -> Option<Vec<u8>> {
         self.compile_with_loops(false, false)
     }
     pub(crate) fn compile_with_loops(&self, direct_loops: bool, allow_cursor: bool) -> Option<Vec<u8>> {
-        if direct_loops && word_fold::WordFold::recognize(&self.operations).is_some() {
-            return Some(byte_copy::ByteCopy::span_module(true));
-        }
-        if self.byte_copy().is_some() {
-            return Some(byte_copy::ByteCopy::module());
+        if let Some(kernel) = self.span_kernel(direct_loops) {
+            return Some(match kernel {
+                SpanKernel::ByteCopy(_) => byte_copy::ByteCopy::module(),
+                SpanKernel::WordFold(_) | SpanKernel::WordCopy(_) | SpanKernel::ScalarCountdown(_) => byte_copy::ByteCopy::span_module(true),
+            });
         }
         let n = self.operations.len();
         if n == 0 || n > 128 {

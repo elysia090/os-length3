@@ -101,12 +101,15 @@ export function instantiate(module, write, { realtimeMilliseconds = Date.now } =
     observeFirst && nativeClock!==undefined && realtimeMilliseconds===nativeClock);
 }
 /** Attach transport to an already-created root without replacing its CPU/RAM. */
-export function attach(e, {realtimeMilliseconds = Date.now, deferFreshCatalog = false, directSnapshot = false, outputPending} = {}, learning, onCompiled, observeFirst=false) {
+export function attach(e, {realtimeMilliseconds = Date.now, privateCatalog = false, directSnapshot = false} = {}, learning, onCompiled, observeFirst=false) {
   const memory = e.memory;
   const templates=learning?.templates && e.sods_template_contract?.()===learning.templates
     && typeof e.sods_enable_templates==='function' ? learning.templates : 0;
-  const catalogOwner=learning?.owner(templates);
-  let producerOnly=Boolean(deferFreshCatalog && catalogOwner && e.sods_catalog_resume_consuming);
+  // A direct launch owns both its rules and its retained recipes. Only an
+  // Image reader can receive observations from another process.
+  const producerOnly=Boolean(privateCatalog && learning && !templates
+    && typeof e.sods_retain_preparation==='function');
+  const catalogOwner=producerOnly ? undefined : learning?.owner(templates);
   let firstCut=false, exclusive=false;
   let learningReleased=false;
   function releaseLearning(){if(!learningReleased){learningReleased=true;catalogOwner?.release();}}
@@ -147,7 +150,7 @@ export function attach(e, {realtimeMilliseconds = Date.now, deferFreshCatalog = 
     input(processInput(argv, env, random));
     if (e.sods_start() !== 1) throw new Error("invalid process inputs");
     e.sods_root_release?.();
-    // The real entry section is always consumed first. A sole reader can
+    // Image owners consume the real entry section first. A sole reader can
     // pause subsequent self-imports only after that initial empty commit.
     firstCut=Boolean(observeFirst && catalogOwner?.isSoleFirst()
       && e.sods_catalog_pause_empty && e.sods_catalog_resume_consuming && e.sods_retain_preparation);
@@ -194,8 +197,9 @@ export function attach(e, {realtimeMilliseconds = Date.now, deferFreshCatalog = 
     // No completion callback captures or reads the borrowed view.
     const bytes=new Uint8Array(memory.buffer,e.sods_loop_pointer()>>>0,e.sods_loop_length()>>>0);
     const produce=source=>WebAssembly.compile(source).then(module=>{compilations++;onCompiled?.();return module;});
-    return receipt?.length ? learning.compile(receipt,bytes,produce,Number(e.sods_catalog_entry()),templates)
-      : produce(bytes).then(module=>({module,id:0}));
+    if(!receipt?.length)return produce(bytes).then(module=>({module,id:0}));
+    const entry=producerOnly ? undefined : Number(e.sods_catalog_entry());
+    return learning.compile(receipt,bytes,produce,entry,templates);
   }
   function drive(budget, cooperative, unitsAtEntry) {
     if (!Number.isSafeInteger(budget) || budget < 0 || budget > 0xffffffff) throw new RangeError("budget must be a u32 integer");
@@ -207,14 +211,14 @@ export function attach(e, {realtimeMilliseconds = Date.now, deferFreshCatalog = 
     // A paused owner keeps its real cursor but has no peer updates to
     // process until another reader joins. Refresh before resuming intake.
     const resume=left && exclusive && !catalogOwner.isSoleFirst();
-    if(left && catalogOwner && !producerOnly && (!exclusive || resume))syncCatalog();
+    if(left && catalogOwner && (!exclusive || resume))syncCatalog();
     if(resume){
       if(e.sods_catalog_resume_consuming(catalogOwner.imageTag,catalogOwner.readerTag)!==1)
         throw Error('could not start shared catalog consumption');
       exclusive=false;
     }
     let code;
-    if(catalogOwner && left && !producerOnly && !exclusive){
+    if(catalogOwner && left && !exclusive){
      // The owned SDK drive can supply the same owner's preceding work
      // snapshot; metadata intake here never runs or retires guest code.
      const start=unitsAtEntry??e.sods_work(10);
@@ -231,13 +235,6 @@ export function attach(e, {realtimeMilliseconds = Date.now, deferFreshCatalog = 
       }
      }
     }else code=run(left);
-    if(producerOnly && left && (code===6 || (code===0 && outputPending?.()))){
-      // Only a real output or Hot preparation ends the producer-only
-      // prefix. A short scheduler grant is not a catalog boundary.
-      if(e.sods_catalog_resume_consuming(catalogOwner.imageTag,catalogOwner.readerTag)!==1)
-        throw Error('could not start fresh catalog consumption');
-      producerOnly=false;
-    }
     collect();
     drainReleased();
     return { code, exit: code === 1 ? e.sods_exit() : null, pc: BigInt.asUintN(64, e.sods_pc()),
@@ -408,7 +405,7 @@ export function attach(e, {realtimeMilliseconds = Date.now, deferFreshCatalog = 
         compiled=ready.module;retained=ready.id;
       }
       if (e.sods_owner() !== owner || e.sods_loop_request() !== request) return false;
-      if(retained && e.sods_retain_preparation(request,retained)!==1)learning.refused();
+      if(retained && e.sods_retain_preparation?.(request,retained)!==1)learning.refused();
       const scoped = e.sods_region_scoped_read && WebAssembly.Module.customSections(compiled,'sods.scoped-read.v1').length === 1;
       const region = new WebAssembly.Instance(compiled, { engine: { memory,
         read: scoped ? e.sods_region_scoped_read : e.sods_region_read, stack:e.sods_region_stack } });

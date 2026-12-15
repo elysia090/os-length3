@@ -36,6 +36,8 @@ right: .long 0x80000001, 0xffffffff, 0, 0x7fffffff`;
 test('packed loops resume every exact cut in the same generated function', async () => {
   for (const [ops, counter, carry] of [
     [body, '%ecx', 'stc'],
+    ['pshufd $0x39,%xmm15,%xmm15', '%ecx', 'stc'],
+    ['pandn %xmm8,%xmm15', '%rcx', 'clc'],
     [permute, '%ecx', 'stc'],
     ['pshufd $0x39,%xmm8,%xmm15; pandn %xmm15,%xmm15; xorpd %xmm8,%xmm15', '%rcx', 'clc'],
     [mixed, '%rcx', 'clc'],
@@ -77,6 +79,7 @@ test('packed loops resume every exact cut in the same generated function', async
     // Cross the DEC and branch separately, then resume into a full lap from
     // each interior position. End exactly on the natural, not-taken branch.
     for (let i = 0; i < cost; i++) checkCut(1);
+    for (const laps of [1, 2, 3, 4, 5, 6, 7]) checkCut(laps * cost);
     for (let i = 0; i < cost; i++) checkCut(2 * cost + 1);
     for (const grant of [0, 8191, 0, 8192, 8193]) checkCut(grant);
     checkCut(remaining - spent);

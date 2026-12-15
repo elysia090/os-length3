@@ -6,6 +6,10 @@ mod byte_copy;
 #[cfg(target_arch = "wasm32")]
 mod word_fold;
 #[cfg(any(target_arch = "wasm32", test))]
+mod word_copy;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod scalar_countdown;
+#[cfg(any(target_arch = "wasm32", test))]
 mod handoff;
 mod template;
 use crate::tier::template::Shape;
@@ -14,7 +18,7 @@ use crate::{
     cpu::Cpu,
     memory::Memory,
     region::Plan,
-    tier::byte_copy::ByteCopy,
+    tier::SpanKernel,
 };
 #[repr(C)]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -31,9 +35,7 @@ struct CallFrame<'a> {
     single_mapping: bool,
     // Set only from the exact plan of the bound entry, never from the
     // memory helper's operands. Ordinary stack calls carry no copy shape.
-    byte_copy: Option<ByteCopy>,
-    #[cfg(target_arch = "wasm32")]
-    word_fold: Option<crate::tier::word_fold::WordFold>,
+    kernel: Option<SpanKernel>,
 }
 /// The emitted region always addresses a wasm32 frame, even in native tests.
 pub(crate) mod frame_offset {
@@ -74,9 +76,7 @@ struct Version {
     plan: Plan,
     epoch: (u64, u64),
     memory_epoch: u64,
-    byte_copy: Option<ByteCopy>,
-    #[cfg(target_arch = "wasm32")]
-    word_fold: Option<crate::tier::word_fold::WordFold>,
+    kernel: Option<SpanKernel>,
     #[cfg(target_arch = "wasm32")]
     joined_lap: bool,
     #[cfg(target_arch = "wasm32")]
@@ -439,9 +439,7 @@ impl Code {
             artifact: request,
             #[cfg(target_arch = "wasm32")]
             cursor,
-            byte_copy: p.plan.byte_copy(),
-            #[cfg(target_arch = "wasm32")]
-            word_fold: self.direct_loops.then(|| crate::tier::word_fold::WordFold::recognize(&p.plan.operations)).flatten(),
+            kernel: p.plan.span_kernel(self.direct_loops),
             #[cfg(target_arch = "wasm32")]
             joined_lap: !p.joined_sources.is_empty(),
             #[cfg(target_arch = "wasm32")]
@@ -576,8 +574,7 @@ impl Code {
             index,
             fault: None,
             single_mapping,
-            byte_copy: v.byte_copy,
-            word_fold: v.word_fold,
+            kernel: v.kernel,
             dst: 0,
             next: 0,
             operands: if v.template { &v.plan.operations } else { &[] },
@@ -722,18 +719,17 @@ unsafe extern "C" fn sods_region_stack(frame: *mut CallFrame, first: u64, second
     if !frame.operands.is_empty() {
         return u32::from(template::stage(frame, first, second).is_some());
     }
-    if let Some(shape) = frame.word_fold {
+    if let Some(kernel) = frame.kernel {
         let Ok(budget) = u32::try_from(first) else { return 0 };
-        return if second == 0 { word_fold::execute(frame, budget, shape) } else { 0 };
-    }
-    if let Some(shape) = frame.byte_copy {
-        let Ok(budget) = u32::try_from(first) else {
-            return 0;
-        };
         if second != 0 {
             return 0;
         }
-        return byte_copy::execute(frame, budget, shape);
+        return match kernel {
+            SpanKernel::ByteCopy(shape) => byte_copy::execute(frame, budget, shape),
+            SpanKernel::WordFold(shape) => word_fold::execute(frame, budget, shape),
+            SpanKernel::WordCopy(shape) => word_copy::execute(frame, budget, shape),
+            SpanKernel::ScalarCountdown(shape) => scalar_countdown::execute(frame, budget, shape),
+        };
     }
     let memory = unsafe { &mut *frame.memory };
     let result = memory.stack_word(first, second, frame.single_mapping, unsafe {

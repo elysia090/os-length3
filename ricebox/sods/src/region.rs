@@ -459,26 +459,21 @@ impl Graph {
     // Candidate recognition is bounded to six already executed, connected,
     // still authorized instructions. In particular it does not fetch code past
     // a branch or introduce new promotion events into the resident hot path.
-    fn byte_copy_plan(
+    fn copy_plan(
         &self,
         first: NodeId,
         index: &SpanIndex,
         ready: &mut impl FnMut(u64) -> bool,
+        allow_local: bool,
     ) -> Option<Plan> {
         use crate::x86::{Alu, Operand, Width};
         let mut id = first;
         let entry = self.nodes[id as usize].pc;
-        if !matches!(
-            self.nodes[id as usize].rule.instruction,
-            Instruction::Alu(
-                Alu::Add,
-                Width::Qword,
-                Operand::Register(_),
-                Operand::Immediate(1)
-            )
-        ) {
-            return None;
-        }
+        let word = match self.nodes[id as usize].rule.instruction {
+            Instruction::Alu(Alu::Add, Width::Qword, Operand::Register(_), Operand::Immediate(1)) => false,
+            Instruction::Mov(Width::Qword, Operand::Register(_), Operand::Memory(_)) if allow_local => true,
+            _ => return None,
+        };
         let first_node = self.nodes[id as usize];
         let mut ops = [Operation {
             pc: entry,
@@ -524,7 +519,11 @@ impl Graph {
             deps[i as usize] = n.dependency;
             id = edge.target;
         }
-        crate::tier::byte_copy::ByteCopy::from_operations(&ops)?;
+        if word {
+            crate::tier::word_copy::WordCopy::recognize(&ops)?;
+        } else {
+            crate::tier::byte_copy::ByteCopy::from_operations(&ops)?;
+        }
         if ops[1..].iter().any(|op| ready(op.pc)) {
             return None;
         }
@@ -565,7 +564,7 @@ impl Graph {
     pub(crate) fn xmm_loop_head(&self, pc: u64) -> bool {
         !self.by_pc.contains_offset(LIMIT as u32)
             && self.lookup(pc).is_some_and(|id| {
-                crate::tier::xmm_loop::decode(self.nodes[id as usize].rule.instruction).is_some()
+                crate::tier::owner_local_instruction(self.nodes[id as usize].rule.instruction)
             })
     }
 
@@ -578,7 +577,7 @@ impl Graph {
         mut entry_ready: impl FnMut(u64) -> bool,
     ) -> Option<Plan> {
         let first = self.lookup(entry)?;
-        if let Some(copy) = self.byte_copy_plan(first, index, &mut entry_ready) {
+        if let Some(copy) = self.copy_plan(first, index, &mut entry_ready, allow_local) {
             self.work.build_nodes += 6;
             self.work.build_edges += 7;
             self.work.plans += 1;
@@ -590,7 +589,7 @@ impl Graph {
         // when even one distinct start per byte fits in the graph forever.
         let head = self.nodes[first as usize].rule.instruction;
         let local = allow_local && !self.by_pc.contains_offset(LIMIT as u32)
-            && crate::tier::xmm_loop::decode(head).is_some();
+            && crate::tier::owner_local_instruction(head);
         if !local && !crate::tier::supported(head) {
             return None;
         }
@@ -649,7 +648,7 @@ impl Graph {
                     continue;
                 }
                 let insn = target_node.rule.instruction;
-                if !crate::tier::supported(insn) && !(local && crate::tier::xmm_loop::decode(insn).is_some()) {
+                if !crate::tier::supported(insn) && !(local && crate::tier::owner_local_instruction(insn)) {
                     *target = Target::Outside(Exit {
                         pc,
                         kind: ExitKind::SideEffect,
@@ -676,7 +675,8 @@ impl Graph {
             dependencies.push(node.dependency);
             at += 1;
         }
-        if local && !crate::tier::xmm_loop::closed(&operations) {
+        if local && !crate::tier::xmm_loop::closed(&operations)
+            && crate::tier::scalar_countdown::ScalarCountdown::recognize(&operations).is_none() {
             return None;
         }
         self.work.plans += 1;

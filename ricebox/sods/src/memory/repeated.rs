@@ -1,5 +1,6 @@
 //! Bounded copies between resident ordinary-RAM spans.
 use super::{EXECUTE, LogicalRange, Memory, PAGE, READ, WRITE};
+use crate::cache::SpanIndex;
 use std::rc::Rc;
 use std::ops::Range;
 
@@ -117,6 +118,31 @@ impl Memory {
         limit: u32,
         static_process: bool,
     ) -> Result<u32, u32> {
+        self.move_span(src, dst, width, backward, limit, static_process, None)
+            .map(|(count, _, _)| count)
+    }
+
+    /// Return the architectural scratch register without assuming the guest
+    /// can read its destination. Later copies may already have overwritten
+    /// the last source bytes, but the last whole store is still intact.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn copy_words(
+        &mut self, src: u64, dst: u64, limit: u32, index: &mut SpanIndex,
+    ) -> Option<(u32, u64)> {
+        if src >= (1u64 << 47) || dst >= (1u64 << 47) {
+            return None;
+        }
+        let (count, slot, end) = self.move_span(src, dst, 8, false, limit, true, Some(index)).ok()?;
+        let frame = &self.frames[slot as usize];
+        let end = frame.offset + end;
+        let bytes = self.allocations[frame.allocation].read(end);
+        Some((count, u64::from_le_bytes(bytes[end - 8..end].try_into().unwrap())))
+    }
+
+    fn move_span(
+        &mut self, src: u64, dst: u64, width: usize, backward: bool,
+        limit: u32, static_process: bool, index: Option<&mut SpanIndex>,
+    ) -> Result<(u32, u32, usize), u32> {
         // A host callback is an observable authorization per operand. External
         // maps may represent CoW, devices or shared writers. Never bypass them.
         if limit < 2 || self.external.is_some() || self.lookup_slot.is_some() {
@@ -156,6 +182,11 @@ impl Memory {
         let to = dst as usize & (PAGE - 1);
         let len = n * width;
         let low = |start| if backward { start + width - len } else { start };
+        // Explicit stores retain the same byte epochs as Memory::write.
+        // A watched destination must use the precise per-store path.
+        if index.is_some_and(|i| !i.advance_if_unwatched_frame(ds, len as u16)) {
+            return Err(n as u32);
+        }
         if ss != ds {
             self.copy_between_frames(ss, low(from), ds, low(to), len);
         } else {
@@ -193,7 +224,7 @@ impl Memory {
                 }
             }
         }
-        Ok(n as u32)
+        Ok((n as u32, ds, low(to) + len))
     }
 }
 

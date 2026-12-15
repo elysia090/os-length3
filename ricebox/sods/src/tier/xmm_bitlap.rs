@@ -165,6 +165,7 @@ impl Lap {
     /// of a concrete guest state. Four atoms admit a small exact table;
     /// cap compile-time exploration to four compositions plus the check.
     #[inline(never)]
+    #[cfg(test)]
     pub(super) fn fixed_at(operations: &[Operation]) -> Option<i32> {
         let mut table = Table { atoms: Vec::new(), values: [None; 16] };
         table.step(operations)?;
@@ -174,6 +175,23 @@ impl Lap {
             if before == table.values {
                 return Some(lap);
             }
+        }
+        None
+    }
+
+    /// Finite-state period of every bit, proven from symbolic preimages.
+    /// Keep a nonempty prefix so the physical loop never receives zero.
+    #[inline(never)]
+    pub(super) fn orbit(operations: &[Operation]) -> Option<(i32, i32)> {
+        let mut table = Table { atoms: Vec::new(), values: [None; 16] };
+        let mut seen = [[None; 16]; 5];
+        for lap in 1..=5 {
+            table.step(operations)?;
+            if let Some(i) = seen[..lap - 1].iter().position(|v| *v == table.values) {
+                let prefix = i as i32 + 1;
+                return Some((prefix, lap as i32 - prefix));
+            }
+            seen[lap - 1] = table.values;
         }
         None
     }
@@ -240,6 +258,10 @@ mod tests {
             vector(VectorOp::Xor, 8, 15),
             vector(VectorOp::Add(4), 15, 8),
         ]);
+        assert_eq!(Lap::orbit(&model(&[vector(VectorOp::Xor, 7, 3)])), Some((1, 2)));
+        assert_eq!(Lap::orbit(&model(&[Instruction::VectorShuffle(0, 7, 7, 0x39)])), Some((1, 4)));
+        assert_eq!(Lap::orbit(&model(&[Instruction::VectorShuffle(0, 7, 7, 0)])), Some((1, 1)));
+        assert_eq!(Lap::orbit(&mixed), Some((4, 1)));
         assert_eq!(Lap::fixed_at(&mixed), Some(4));
         assert!(Lap::recognize(&mixed).is_some());
     }

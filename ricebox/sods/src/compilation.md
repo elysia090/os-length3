@@ -102,6 +102,13 @@ point arithmetic and memory operands retain their existing rules.
 
 ## Preparation lifetime across process owners
 
+A direct ELF launch has one process and no peer reader, even when the same
+runner starts another launch. With owner-local preparation retention, it
+still observes and exports rules and deduplicates generated modules, but
+does not import its own directory after a write or compilation. The current
+ticket retains the exact recipe; publishing a binding still requires the
+owner's dependency checks. Shared Images keep their reader protocol.
+
 An owned Image keeps a private, bounded content cache. Its first process records
 canonical decoded rules and source bytes as new rules are learned; exporting a
 delta does not rescan old rules. A generated region also supplies its exact

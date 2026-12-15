@@ -220,13 +220,15 @@ export async function createElfRunner(compilerBytes) {
     if(e.sods_prepare_direct(parsed.bias,parsed.explicit)!==1)
       throw new RangeError('unsupported program input');
     // Capture source synchronously; keep the same launch yield before
-    // consuming argv/env values and creating a fresh loop reader.
+    // consuming argv/env values and attaching owner-local learning.
     await undefined;
     const profile=preparationProfile(e.sods_program_contract?.());
     const learning=profile===undefined?undefined:learningCache(makeDirectory,profile);
     const state={learning};
     entryObject(e)?.link(e);
-    const process=attach(e,{realtimeMilliseconds,deferFreshCatalog:true,directSnapshot:true,outputPending:output.pending},learning);
+    const process=attach(e,{
+      realtimeMilliseconds,privateCatalog:profile==='S20JQ002',directSnapshot:true
+    },learning);
     return runProcess(process,state,inputs,output);
   };
 }

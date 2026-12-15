@@ -20,7 +20,8 @@ pub(super) fn join<'a>(
     let mut work = vec![(first, Location { entry: root, index: 0 })];
     let mut sources = vec![root];
     let mut operations = BTreeMap::new();
-    let mut has_diamond = false;
+    let mut has_branch = false;
+    let mut side_exit = None;
     while let Some((p, here)) = work.pop() {
         if p.entry != here.entry || p.operations.len() != p.dependencies.len() {
             return None;
@@ -85,15 +86,26 @@ pub(super) fn join<'a>(
                 work.push(child);
                 Some(())
             };
-            follow(o.taken, taken_pc)?;
+            if taken_pc > closing {
+                // Preserve the source edge, not a speculative execution right
+                // for its destination. The countdown proof is checked below.
+                if !matches!(o.rule.instruction, Instruction::Branch(4, _))
+                    || !matches!(o.taken, Target::Outside(e) if matches!(e.kind, ExitKind::Cold | ExitKind::Handoff))
+                    || side_exit.replace(o.pc).is_some()
+                {
+                    return None;
+                }
+            } else {
+                follow(o.taken, taken_pc)?;
+            }
             if conditional {
                 follow(o.fallthrough, next)?;
-                has_diamond |= taken_pc != next;
+                has_branch |= taken_pc != next;
             }
         }
         operations.insert(o.pc, (o, p.dependencies[here.index], here.entry, here.index, p));
     }
-    if !has_diamond || sources.len() < 2 {
+    if !has_branch || sources.len() < 2 {
         return None;
     }
     let mut plan = Plan {
@@ -116,9 +128,14 @@ pub(super) fn join<'a>(
             };
             positions.get(&pc).copied().map(Target::Inside)
         };
-        let taken = internal(o.taken)?;
+        let taken = if side_exit == Some(o.pc) {
+            plan.handoffs += usize::from(matches!(o.taken, Target::Outside(e) if e.kind == ExitKind::Handoff));
+            o.taken
+        } else {
+            internal(o.taken)?
+        };
         let fallthrough = if o.pc == closing {
-            plan.handoffs = usize::from(matches!(o.fallthrough, Target::Outside(e) if e.kind == ExitKind::Handoff));
+            plan.handoffs += usize::from(matches!(o.fallthrough, Target::Outside(e) if e.kind == ExitKind::Handoff));
             o.fallthrough
         } else if matches!(o.rule.instruction, Instruction::Branch(..)) {
             internal(o.fallthrough)?
@@ -133,7 +150,7 @@ pub(super) fn join<'a>(
     let (dec, payload) = before.split_last()?;
     let Instruction::Alu(Alu::Dec, width @ (Width::Dword | Width::Qword),
         Operand::Register(counter), Operand::Immediate(1)) = dec.rule.instruction else { return None };
-    // Every forward path terminates at DEC/JNZ, and no other instruction can
+    // Every returning path ends at DEC/JNZ, and no other instruction can
     // modify this counter. No branch may bypass DEC and enter JNZ directly.
     let backedge = positions[&closing];
     if last.pc != closing || dec.pc.checked_add(u64::from(dec.rule.length))? != closing
@@ -154,9 +171,31 @@ pub(super) fn join<'a>(
     {
         return None;
     }
+    let exit_compare = if let Some(pc) = side_exit {
+        let index = positions[&pc] as usize;
+        let guard = payload.get(index)?;
+        let cmp = payload.get(index.checked_sub(1)?)?;
+        let Instruction::Alu(Alu::Compare, w, Operand::Register(r), Operand::Immediate(value)) =
+            cmp.rule.instruction else { return None };
+        // The JE must be reached only through this compare. A jump to JE
+        // from another arm would consume unrelated flags. An interior cursor
+        // still executes JE itself, not the admission-time forecast.
+        let enters_guard = |t| matches!(t, Target::Inside(i) if i as usize == index);
+        if w != width || r != counter || !enters_guard(cmp.taken)
+            || (value ^ value as i32 as u64) & width.mask() != 0
+            || !matches!(guard.taken, Target::Outside(e) if e.pc > previous_end)
+            || payload.iter().any(|op| op.pc != cmp.pc && (enters_guard(op.taken)
+                || matches!(op.rule.instruction, Instruction::Branch(..)) && enters_guard(op.fallthrough)))
+        {
+            return None;
+        }
+        Some(value as i32)
+    } else {
+        None
+    };
     crate::tier::direct_dag::Dag::recognize(&plan)?;
     Some(JoinedLap { plan, source_entries: sources,
-        countdown: HandoffCountdown::guarded(counter.index, width) })
+        countdown: HandoffCountdown::guarded(counter.index, width, exit_compare) })
 }
 #[cfg(test)]
 mod tests {
@@ -208,6 +247,29 @@ mod tests {
         assert!(matches!(joined.plan.operations[1].fallthrough, Target::Inside(2)));
         assert!(joined.plan.compile_with_loops(true, true).is_some());
         assert!(splice(&plans[..3]).is_none());
+
+        // Prefix the four original plans with a guarded branch. A handoff
+        // that remains outside is not an execution source for this function.
+        let mut guarded = plans.to_vec();
+        guarded[3].operations[1].taken = external(0x1b);
+        guarded[3].operations[1].rule = Rule::new(Instruction::Branch(5, -41), 2);
+        guarded.push(plan(0x1b, &[
+            (0x1b, 3, alu(Alu::Compare, 1), Target::Inside(1), external(0x1e)),
+            (0x1e, 2, Instruction::Branch(4, 48), external(0x50), external(0x20)),
+        ]));
+        let guarded_join = |plans: &[Plan]| join(0x1b, 0x42, |pc| plans.iter().find(|p| p.entry == pc));
+        let result = guarded_join(&guarded).unwrap();
+        assert_eq!(result.plan.handoffs, 2);
+        assert_eq!(result.source_entries.len(), 5);
+        assert!(!result.source_entries.contains(&0x50));
+        assert!(matches!(result.plan.operations[1].taken,
+            Target::Outside(Exit { pc: 0x50, kind: ExitKind::Handoff })));
+        guarded[4].operations[0].rule = Rule::new(alu(Alu::Compare, 3), 3);
+        assert!(guarded_join(&guarded).is_none());
+        guarded[4].operations[0].rule = Rule::new(alu(Alu::Compare, 1), 3);
+        guarded[4].operations[1].taken = external(0x51);
+        assert!(guarded_join(&guarded).is_none());
+
         plans[2].operations[0].rule = Rule::new(alu(Alu::Add, 1), 3);
         assert!(splice(&plans).is_none());
         plans[2].operations[0].rule = Rule::new(alu(Alu::Add, 3), 3);

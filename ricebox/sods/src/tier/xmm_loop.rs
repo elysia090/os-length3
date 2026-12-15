@@ -185,16 +185,34 @@ impl<'a> XmmCountdown<'a> {
         // This memory-free plan no longer needs its cursor scratch pointer.
         b.local(LOADED);
         b.op(0xa7);
-        if let Some(fixed) = super::xmm_bitlap::Lap::fixed_at(self.payload) {
-            // Guest accounting still uses LOADED, the full logical lap count.
-            // Physical execution need only reach the certified fixed point.
-            b.i32(fixed);
-            b.local(LOADED);
-            b.op(0xa7);
-            b.i32(fixed);
-            b.op(0x49); // i32.lt_u
-            // Select the grant when it is shorter than the fixed-point proof.
-            b.op(0x1b);
+        if let Some((prefix, period)) = super::xmm_bitlap::Lap::orbit(self.payload) {
+            // LOADED remains the full logical budget. Once the state has
+            // joined its proven orbit, any whole periods are unobservable.
+            if period == 1 {
+                b.i32(prefix);
+                b.local(LOADED);
+                b.op(0xa7);
+                b.i32(prefix);
+                b.op(0x49); // i32.lt_u
+                b.op(0x1b);
+            } else {
+                b.op(0x22);
+                b.u(SCRATCH.into());
+                b.i32(prefix);
+                b.op(0x4f); // i32.ge_u
+                b.op(0x04);
+                b.byte(0x7f); // if (result i32)
+                b.local(SCRATCH);
+                b.i32(prefix);
+                b.op(0x6b);
+                b.i32(period);
+                b.op(0x70); // i32.rem_u
+                b.i32(prefix);
+                b.op(0x6a);
+                b.op(0x05);
+                b.local(SCRATCH);
+                b.op(0x0b);
+            }
         }
         b.set(SCRATCH);
         b.op(0x03);

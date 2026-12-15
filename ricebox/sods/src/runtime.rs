@@ -1498,9 +1498,10 @@ impl Engine {
         }) else { return false };
         // The plan is already closed and authorized. Forecast only this
         // owner's observed countdown, not work of a future call or owner.
-        if !plan.owner_local() || !XmmCountdown::recognize(&plan.operations)
-            .is_some_and(|loop_| self.hot.initial_demand(loop_.remaining_work(&self.cpu)))
-        {
+        let demand = XmmCountdown::recognize(&plan.operations).map(|loop_| loop_.remaining_work(&self.cpu))
+            .or_else(|| crate::tier::scalar_countdown::ScalarCountdown::recognize(&plan.operations)
+                .map(|loop_| loop_.remaining_work(&self.cpu)));
+        if !plan.owner_local() || !demand.is_some_and(|work| self.hot.initial_demand(work)) {
             return false;
         }
         code.prepare(plan)
