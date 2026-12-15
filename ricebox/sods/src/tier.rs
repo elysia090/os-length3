@@ -566,7 +566,7 @@ impl Plan {
         let (block, latch) = if local {
             (None, None)
         } else {
-            register_block::RegisterLoop::select(self)
+            register_block::RegisterLoop::select(self, direct_loops)
         };
         let dag = if direct_loops && !local && block.is_none() && latch.is_none() {
             direct_dag::Dag::recognize(self)

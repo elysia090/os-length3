@@ -38,9 +38,18 @@ impl MixedLatch<'_> {
 impl<'a> RegisterLoop<'a> {
     // Keep the same selector for the scoped and ordinary compilation paths.
     #[inline(never)]
-    pub(super) fn select(plan: &'a Plan) -> (Option<Self>, Option<MixedLatch<'a>>) {
+    pub(super) fn select(plan: &'a Plan, direct_loops: bool) -> (Option<Self>, Option<MixedLatch<'a>>) {
         let Some(chain) = Self::from_plan(plan) else {
-            return (None, None);
+            let latch = direct_loops.then(|| {
+                let chain = Self::read_operations(plan.entry, &plan.operations, true)?;
+                if !matches!(chain.operations.last()?.rule.instruction,
+                    Instruction::Alu(Alu::Dec, Width::Dword, ..)) {
+                    return None;
+                }
+                let latch = dec_latch::DecLatch::recognize(&chain)?;
+                Some(MixedLatch { chain, latch })
+            }).flatten();
+            return (None, latch);
         };
         let last = chain.operations.last().expect("nonempty register loop");
         if matches!(last.rule.instruction, Instruction::Alu(_, Width::Dword, ..)) {
@@ -56,6 +65,10 @@ impl<'a> RegisterLoop<'a> {
     }
 
     fn from_operations(entry: u64, all: &'a [Operation]) -> Option<Self> {
+        Self::read_operations(entry, all, false)
+    }
+
+    fn read_operations(entry: u64, all: &'a [Operation], direct_handoffs: bool) -> Option<Self> {
         let (branch, body) = all.split_last()?;
         let operations = body;
         if operations.is_empty() || operations.len() + 1 > MAX_LENGTH {
@@ -69,7 +82,12 @@ impl<'a> RegisterLoop<'a> {
             {
                 return None;
             }
+            let next = expected.wrapping_add(op.rule.length as u64);
             match op.rule.instruction {
+                Instruction::Jump(delta) if direct_handoffs => {
+                    expected = next.wrapping_add(delta as u64);
+                    continue;
+                }
                 Instruction::Alu(
                     Alu::Add | Alu::Adc | Alu::Sub | Alu::Sbb | Alu::Inc | Alu::Dec | Alu::Compare,
                     Width::Qword,
@@ -84,7 +102,7 @@ impl<'a> RegisterLoop<'a> {
                 ) if i + 1 == operations.len() => {}
                 _ => return None,
             }
-            expected = expected.wrapping_add(op.rule.length as u64);
+            expected = next;
         }
         let Instruction::Branch(cc, displacement) = branch.rule.instruction else {
             return None;

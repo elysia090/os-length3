@@ -9,6 +9,7 @@ pub(in crate::tier) struct DecLatch<'a> {
     width: Width,
     counter: u32,
     independent: bool,
+    lap_cost: i32,
 }
 
 fn gpr(operand: Operand) -> Option<u32> {
@@ -33,7 +34,7 @@ impl AffineLap {
     #[inline(never)]
     fn from_lap(latch: &DecLatch<'_>) -> Option<Self> {
         let mut lap = Self { regs: [0; MAX_REGS], len: 0, map: [[0; MAX_REGS + 1]; MAX_REGS] };
-        let ops = || latch.body.iter().map(RegisterArithmetic::from).chain([latch.producer]);
+        let ops = || latch.arithmetic().chain([latch.producer]);
         for op in ops() {
             for operand in [op.dst, op.src] {
                 let Operand::Register(_) = operand else { continue };
@@ -143,7 +144,10 @@ impl AffineLap {
 impl<'a> DecLatch<'a> {
     pub(super) fn recognize(loop_: &RegisterLoop<'a>) -> Option<Self> {
         let (last, body) = loop_.operations.split_last()?;
-        let (producer, earlier) = body.split_last()?;
+        // A direct jump between the producer and DEC keeps the same CF.
+        let producer_at = body.iter().rposition(|op| !matches!(op.rule.instruction, Instruction::Jump(_)))?;
+        let producer = &body[producer_at];
+        let earlier = &body[..producer_at];
         let Instruction::Alu(
             Alu::Dec,
             width @ (Width::Qword | Width::Dword),
@@ -158,6 +162,11 @@ impl<'a> DecLatch<'a> {
         let counter = gpr(dst)?;
         let mut independent = true;
         for op in body {
+            // A verified direct jump inside this ordered lap has no register
+            // or flag effect. The lap cost still includes its retirement.
+            if matches!(op.rule.instruction, Instruction::Jump(_)) {
+                continue;
+            }
             let op = RegisterArithmetic::from(op);
             if !matches!(op.op, Alu::Add | Alu::Sub) {
                 return None;
@@ -173,6 +182,7 @@ impl<'a> DecLatch<'a> {
             width,
             counter,
             independent,
+            lap_cost: (loop_.operations.len() + 1) as i32,
         })
     }
 
@@ -190,9 +200,8 @@ impl<'a> DecLatch<'a> {
         Self::recognize(&chain)
     }
 
-    // The final producer, DEC, and JNZ are not in the prefix.
     fn cost(&self) -> i32 {
-        self.body.len() as i32 + 3
+        self.lap_cost
     }
 
     pub(in crate::tier) fn eligible(&self, b: &mut Bytes, grant: u32) {
@@ -208,6 +217,13 @@ impl<'a> DecLatch<'a> {
         b.op(0x71);
     }
 
+    fn arithmetic(&self) -> impl Iterator<Item = RegisterArithmetic> + '_ {
+        self.body.iter().filter_map(|op| {
+            (!matches!(op.rule.instruction, Instruction::Jump(_)))
+                .then(|| RegisterArithmetic::from(op))
+        })
+    }
+
     fn payload(&self, b: &mut Bytes, last: bool) {
         let direct = |b: &mut Bytes, op: RegisterArithmetic| {
             b.value(op.dst, Width::Qword);
@@ -216,7 +232,9 @@ impl<'a> DecLatch<'a> {
             b.set(gpr(op.dst).expect("verified register destination"));
         };
         for op in self.body {
-            direct(b, RegisterArithmetic::from(op));
+            if !matches!(op.rule.instruction, Instruction::Jump(_)) {
+                direct(b, RegisterArithmetic::from(op));
+            }
         }
         if last {
             self.producer.emit(b, 0);
@@ -276,7 +294,7 @@ impl<'a> DecLatch<'a> {
         let affine = if hot { AffineLap::from_lap(self) } else { None };
         let has_affine = affine.is_some();
         if let Some(affine) = affine {
-            affine.emit(b, TRIPS, n, self.body.len() + 1);
+            affine.emit(b, TRIPS, n, self.arithmetic().count() + 1);
         }
         b.local(TRIPS);
         b.op(0xa7);
