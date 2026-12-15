@@ -5,6 +5,7 @@ import './integer.test.mjs';
 import './vector.test.mjs';
 import './linux.test.mjs';
 import './regions.test.mjs';
+import './grouped-entry.test.mjs';
 
 import './public.test.mjs';
 import './userspace.test.mjs';

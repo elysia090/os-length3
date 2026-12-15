@@ -84,6 +84,8 @@ pub struct Engine {
     pub(crate) index: SpanIndex,
     rules: RuleStore,
     pub(crate) entry_code: Option<Box<crate::tier::entry::Binding>>,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) prepared_entry: Option<Box<crate::tier::entry::PreparedBinding>>,
     pub cpu: Cpu,
     pub work: Work,
     pub(crate) load_work: crate::elf::LoadWork,
@@ -181,6 +183,8 @@ impl Engine {
             index,
             rules: RuleStore::default(),
             entry_code: None,
+            #[cfg(target_arch = "wasm32")]
+            prepared_entry: None,
             cpu: Cpu::default(),
             work: Work::default(),
             load_work: crate::elf::LoadWork::default(),

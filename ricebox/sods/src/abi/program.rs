@@ -314,8 +314,9 @@ fn translate_input(bias: u64, explicit: u32, mode: Prepare, resident: bool) -> u
         if resident && let Some(entry) = Binding::resident(&admitted.memory, admitted.cpu.pc) {
             admitted.entry_code = Some(Box::new(entry));
         } else {
-            let entry = prepare_entry(&admitted, true);
-            ENTRY.with_borrow_mut(|v| *v = entry.packet());
+            let (packet, prepared) = prepare_entry(&admitted, true).into_owner_packet();
+            admitted.prepared_entry = prepared;
+            ENTRY.with_borrow_mut(|v| *v = packet);
         }
         admitted.static_process();
         #[cfg(target_arch = "wasm32")]
@@ -468,7 +469,11 @@ pub extern "C" fn sods_entry_bind(first: u32) -> u32 {
         if !engine.static_process || engine.entry_code.is_some() || engine.work.units != 0 {
             return 0;
         }
-        let Some(entry) = Binding::new(first, &std::mem::take(&mut c.input)) else {
+        let Some(entry) = Binding::new(
+            first,
+            &std::mem::take(&mut c.input),
+            &mut engine.prepared_entry,
+        ) else {
             return 0;
         };
         engine.entry_code = Some(Box::new(entry));
