@@ -91,14 +91,18 @@ async function cuts(body, counter, linked = true) {
   assert.equal(resume, linked ? run : undefined);
   const {operations, tables} = instructions(raw);
   assert.deepEqual(tables, [n], 'retain exact suffix dispatch');
+  const independent = body.every(([,dst,src]) => dst !== counter && src !== counter);
   assert.equal(operations.filter(i => i.op === 0x03).length, linked ? 3 : 2);
-  assert(!operations.some(i => i.op === 0x6e || i.op === 0x7e));
+  // Only an independent counter may use one quotient and one bulk fuel debit.
+  assert.equal(operations.filter(i => i.op === 0x6e).length, Number(independent));
+  assert.equal(operations.filter(i => i.op === 0x6c).length, Number(independent));
+  assert(!operations.some(i => i.op === 0x7e), 'no scaled advance of guest data');
   assert.equal(run(-1,0), 0);
   const ram = Buffer.from(memory.buffer), frame = 64, cpu = 256;
-  const seeds = [0n,1n,2n,15n,16n,0x7fffffffn,0x80000000n,0xffffffffn];
+  const seeds = [0n,1n,2n,3n,4n,5n,6n,7n,8n,15n,16n,0x7fffffffn,0x80000000n,0xffffffffn];
   for (let start = 0; start < (linked ? n : 1); start++) {
     const residue = n-start;
-    const grants = start === 0 ? Array.from({length:2*n+2}, (_,i) => i)
+    const grants = start === 0 ? Array.from({length:8*n+2}, (_,i) => i)
       : [0,1,residue-1,residue,residue+1,residue+n-1,residue+n,residue+n+1].sort((a,b)=>a-b);
     for (const [j,low] of seeds.entries()) for (const flags of [0x202n,0xed7n,0x303n]) {
       const base = j % 2 ? 0x555578001000n : 0x403000n;
@@ -129,6 +133,9 @@ async function cuts(body, counter, linked = true) {
 
 test('DEC r32 zeroes the high half only at DEC; all cuts keep the prior 64-bit carry', async () => {
   await cuts([['add',0,2n]], 1);
+  await cuts([['add',0,3], ['add',3,2], ['add',2,8], ['add',8,0]], 1);
+  await cuts([['sub',3,2], ['sub',0,1]], 1);
+  await cuts([['add',1,0], ['sub',3,2]], 1);
   await cuts([['add',0,1], ['sub',1,3]], 1);
   await cuts([['sub',0,-1n], ['add',10,10]], 10);
   await cuts([['sub',15,0], ['add',2,8], ['sub',3,15]], 15);

@@ -82,11 +82,15 @@ function checkCuts({raw,ops,offsets}) {
   const {run} = new WebAssembly.Instance(new WebAssembly.Module(raw), {engine:{memory}}).exports;
   checkShape(raw, false);
   const ins = instructions(raw).operations;
+  const independent = !ops.slice(0,-2).some(line => line.includes('%rcx'));
   assert.equal(ins.filter(i => i.op === 0x03).length, 2, 'whole-lap and ordinary loops');
-  assert(!ins.some(i => i.op === 0x6e || i.op === 0x7e), 'no trip division or scaled advance');
+  // Only an independent counter may use one quotient and one bulk fuel debit.
+  assert.equal(ins.filter(i => i.op === 0x6e).length, Number(independent));
+  assert.equal(ins.filter(i => i.op === 0x6c).length, Number(independent));
+  assert(!ins.some(i => i.op === 0x7e), 'no scaled advance of guest data');
   const frame = 64, cpu = 256, ram = Buffer.from(memory.buffer);
   assert.equal(run(-1,0), 0, 'zero grant reads no frame');
-  const values = [0n,1n,2n,high-1n,high,max,15n,16n];
+  const values = [0n,1n,2n,high-1n,high,max,15n,16n,3n,4n,5n,6n,7n,8n];
   for (const [j,counter] of values.entries()) {
     for (const flags of [0x202n, 0xed7n, 0x303n]) {
       const base = j % 2 ? 0x555578001000n : 0x403000n;
@@ -100,7 +104,7 @@ function checkCuts({raw,ops,offsets}) {
       ram.writeBigUInt64LE(base,cpu+128);
       ram.writeBigUInt64LE(flags,cpu+136);
       const initial = Buffer.from(ram), expected = Buffer.from(ram);
-      for (let grant=0; grant<=2*ops.length+1; grant++) {
+      for (let grant=0; grant<=8*ops.length+1; grant++) {
         initial.copy(ram);
         s.gpr.forEach((v,i) => expected.writeBigUInt64LE(v,cpu+i*8));
         expected.writeBigUInt64LE(s.base+offsets[s.index],cpu+128);

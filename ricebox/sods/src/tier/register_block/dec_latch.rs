@@ -1,6 +1,6 @@
 //! A full lap of ADD/SUB operations followed by DEC and JNZ. The loop
-//! still executes every arithmetic operation; the count need not be invariant
-//! under the preceding operations and there is no trip-count prediction.
+//! executes each payload operation in order. Only an independent counter
+//! allows the DEC and fuel checks to be moved to the boundaries.
 use super::*;
 
 pub(in crate::tier) struct DecLatch<'a> {
@@ -8,6 +8,7 @@ pub(in crate::tier) struct DecLatch<'a> {
     producer: RegisterArithmetic,
     width: Width,
     counter: u32,
+    independent: bool,
 }
 
 fn gpr(operand: Operand) -> Option<u32> {
@@ -32,21 +33,24 @@ impl<'a> DecLatch<'a> {
         if loop_.condition != 5 {
             return None;
         }
+        let counter = gpr(dst)?;
+        let mut independent = true;
         for op in body {
             let op = RegisterArithmetic::from(op);
             if !matches!(op.op, Alu::Add | Alu::Sub) {
                 return None;
             }
-            gpr(op.dst)?;
+            independent &= gpr(op.dst)? != counter;
             if !matches!(op.src, Operand::Immediate(_)) {
-                gpr(op.src)?;
+                independent &= gpr(op.src)? != counter;
             }
         }
         Some(Self {
             body: earlier,
             producer: RegisterArithmetic::from(producer),
             width,
-            counter: gpr(dst)?,
+            counter,
+            independent,
         })
     }
 
@@ -82,20 +86,98 @@ impl<'a> DecLatch<'a> {
         b.op(0x71);
     }
 
-    pub(in crate::tier) fn laps(&self, b: &mut Bytes) {
-        let n = self.cost();
-        b.op(0x03);
-        b.byte(0x40);
-        for op in self.body {
-            let op = RegisterArithmetic::from(op);
+    fn payload(&self, b: &mut Bytes, last: bool) {
+        let direct = |b: &mut Bytes, op: RegisterArithmetic| {
             b.value(op.dst, Width::Qword);
             b.value(op.src, Width::Qword);
             b.op(if op.op == Alu::Add { 0x7c } else { 0x7d });
             b.set(gpr(op.dst).expect("verified register destination"));
+        };
+        for op in self.body {
+            direct(b, RegisterArithmetic::from(op));
         }
+        if last {
+            self.producer.emit(b, 0);
+        } else {
+            direct(b, self.producer);
+        }
+    }
+
+    // Only whole laps run here: eligible() proved q = LEFT / n >= 1.
+    // For either accepted width, zero denotes 2^width laps, more than q.
+    // After zero-extension, c - 1 <u q iff 1 <= c <= q, even for c == 0.
+    fn independent_laps(&self, b: &mut Bytes) {
+        let n = self.cost();
+        // Pure GPR operations need neither the read slot nor its scratch
+        // pointer. Preserve INDEX for the exact dispatch of a short tail.
+        const TRIPS: u32 = LOADED;
+        const REMAINING: u32 = SCRATCH;
+        b.local(self.counter);
+        self.truncate(b);
+        b.op(0x22); // local.tee A = c
+        b.u(A.into());
+        b.local(LEFT);
+        b.i32(n);
+        b.op(0x6e); // i32.div_u
+        b.op(0xad);
+        b.op(0x22); // local.tee TRIPS = q
+        b.u(TRIPS.into());
+        b.local(A);
+        b.i64(1);
+        b.op(0x7d);
+        b.local(TRIPS);
+        b.op(0x54);
+        b.op(0x1b); // select c or q
+        b.op(0x22);
+        b.u(TRIPS.into());
+        b.op(0xa7);
+        b.i32(1);
+        b.op(0x6b);
+        b.op(0x22);
+        b.u(REMAINING.into());
+        b.op(0x04);
+        b.byte(0x40);
+        b.op(0x03);
+        b.byte(0x40);
+        self.payload(b, false);
+        b.local(REMAINING);
+        b.i32(1);
+        b.op(0x6b);
+        b.op(0x22);
+        b.u(REMAINING.into());
+        b.op(0x0d);
+        b.u(0);
+        b.op(0x0b);
+        b.op(0x0b);
+
+        // Exactly one real producer survives to supply CF. Its temporaries
+        // stay live through both debits, even on a one-lap grant.
+        self.payload(b, true);
+        b.local(self.counter);
+        b.local(TRIPS);
+        b.op(0x7d);
+        self.truncate(b);
+        b.set(self.counter);
+        b.local(LEFT);
+        b.local(TRIPS);
+        b.op(0xa7);
+        b.i32(n);
+        b.op(0x6c); // trips * n <= original LEFT
+        b.op(0x6b);
+        b.set(LEFT);
+    }
+
+    pub(in crate::tier) fn laps(&self, b: &mut Bytes) {
+        if self.independent {
+            self.independent_laps(b);
+            return;
+        }
+        let n = self.cost();
+        b.op(0x03);
+        b.byte(0x40);
         // A/B/RESULT keep the final ADD/SUB operands and result, even
         // when its destination or either input aliases the DEC register.
-        self.producer.emit(b, 0);
+        self.payload(b, true);
         b.local(self.counter);
         b.i64(1);
         b.op(0x7d);

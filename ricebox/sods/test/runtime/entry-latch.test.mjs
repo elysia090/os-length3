@@ -81,8 +81,12 @@ function step(s, body, counter, width) {
 
 // Static single instructions charge parameter 1. A merged body alone charges
 // LEFT by the exact number of operations including the terminal JNZ.
-function lapCount(binary, n) {
-  const marker = Buffer.from([0x20,19,0x41,...(n < 64 ? [n] : [n | 0x80,0]),0x6b,0x21,19]);
+// Independent payloads use LEFT -= trips * n; counter aliases use LEFT -= n.
+function lapCount(binary, n, independent) {
+  const encoded = n < 64 ? [n] : [n | 0x80,0];
+  const marker = Buffer.from(independent ?
+    [0x20,19,0x20,26,0xa7,0x41,...encoded,0x6c,0x6b,0x21,19] :
+    [0x20,19,0x41,...encoded,0x6b,0x21,19]);
   let hits = 0;
   for (let at=0;(at=binary.indexOf(marker,at))!==-1;at+=marker.length) hits++;
   return hits;
@@ -93,7 +97,9 @@ async function cuts(body, counter, width) {
   const lines = [...body.map(assembly),'dec '+dec,'jnz step0'];
   const n = lines.length;
   const {binary,table,ram,symbols} = await peer(lines.map((op,i)=>'step'+i+': '+op).join('\n'));
-  assert.equal(lapCount(binary,n),1);
+  const independent = body.every(([,dst,src]) => dst !== counter && src !== counter);
+  assert.equal(lapCount(binary,n,independent),1);
+  assert.equal(lapCount(binary,n,!independent),0);
   const pc = lines.map((_,i) => symbols.get('step'+i));
   pc.push(symbols.get('done'));
   const check = ram.subarray(0,768);
@@ -135,6 +141,8 @@ async function cuts(body, counter, width) {
 
 test('every static PC, exact suffix and watch cut agree with eager instruction flags',async () => {
   await cuts([['add',0,2n]],1,32);
+  await cuts([['add',0,3],['add',3,2],['add',2,8],['add',8,0]],1,32);
+  await cuts([['sub',0,3],['add',3,2],['sub',2,8],['sub',8,0]],1,64);
   await cuts([['add',0,1],['sub',1,3]],1,32);
   await cuts([['sub',15,0],['add',10,10]],10,32);
   await cuts([['add',0,1],['sub',1,0]],1,64);
@@ -148,11 +156,11 @@ test('unsupported operations, opposite branches and oversize rings keep the ordi
       ['inc %rax'],['add $1,%rax','jz'],['add $1,%rax','jne other; other: jmp']
   ]) {
     const {binary} = await peer('again: '+payload+'; dec %ecx; '+(branch??'jnz')+' again');
-    assert.equal(lapCount(binary,3),0);
+    for (const kind of [true,false]) assert.equal(lapCount(binary,3,kind),0);
   }
   const big='again: '+ 'add $1,%rax; '.repeat(63)+'dec %ecx; jnz again';
   const {binary} = await peer(big);
-  assert.equal(lapCount(binary,65),0);
+  for (const kind of [true,false]) assert.equal(lapCount(binary,65,kind),0);
 });
 
 test('a long list of tiny rings keeps every entry and limits additional Wasm',async () => {
@@ -160,9 +168,10 @@ test('a long list of tiny rings keeps every entry and limits additional Wasm',as
   const build=op=>peer(Array.from({length:loops},(_,i)=>
     'a'+i+': add $2,%rax; dec %ecx; '+op+' a'+i).join('\n'));
   const fast=await build('jnz'), control=await build('jz');
-  const count=lapCount(fast.binary,3);
+  const count=lapCount(fast.binary,3,true);
+  assert.equal(lapCount(fast.binary,3,false),0);
   assert(count>0 && count<loops);
-  assert.equal(lapCount(control.binary,3),0);
+  for (const kind of [true,false]) assert.equal(lapCount(control.binary,3,kind),0);
   // JNZ itself adds one i32.eqz per branch versus the JZ control.
   assert(fast.binary.length-control.binary.length<=4096+4+loops*2);
   for(let j=0;j<loops*3;j++) {
