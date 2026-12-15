@@ -257,3 +257,84 @@ test('mutation at a post-syscall run cut consumes only the newly authorized byte
   assert.equal(direct.entryWork().retired, 4n);
   assert.equal(direct.work().units, 17n);
 });
+
+
+test('certified register spans survive ordinary stack effects and the real write checkpoint', async t => {
+  const fixture = assemble(guest(
+    'mov $1,%eax; push %rax; pop %rax; mov $1,%edi; lea text(%rip),%rsi; mov $1,%edx; syscall\n'
+    +'.rept 3072\nnop\n.endr\n'
+    +'mov $60,%eax; mov $37,%edi; syscall\ntext: .ascii "p"'
+  ));
+  const linux = spawnSync(fixture.file, [], {env:{}});
+  assert.equal(linux.status, 37);
+  const Original = WebAssembly.Instance, linked = [];
+  let owner;
+  t.mock.method(WebAssembly, 'Instance', function(m, imports) {
+    if (imports?.entry) linked.push(m);
+    const instance = new Original(m, imports);
+    if (instance.exports.sods_prepare_direct) owner = instance.exports;
+    return instance;
+  });
+  const direct = await openDirect(module), actual = [];
+  assert.equal(await direct(fixture.elf, (fd, bytes) => {
+    assert.equal(fd, 1);
+    actual.push(Buffer.from(bytes));
+    return bytes.length;
+  }, options), 37);
+  assert.deepEqual(Buffer.concat(actual), linux.stdout);
+  assert.deepEqual(linked, []);
+  // Neither stack operation retires in the entry path. Both register
+  // spans surrounding them and the post-write repetition use that path.
+  assert.equal(owner.sods_work(35), 3078n);
+  assert.equal(owner.sods_work(0), 3082n);
+});
+
+test('a live load and spill do not remove the following certified register corridor', async t => {
+  const fixture = assemble(guest(
+    'mov $37,%ebx; sub $8,%rsp; mov %rbx,(%rsp); mov (%rsp),%rbx; mov %rbx,(%rsp)\n'
+    +'.rept 3072\nnop\n.endr\n'
+    +'mov $1,%eax; mov $1,%edi; lea text(%rip),%rsi; mov $1,%edx; syscall\n'
+    +'mov $60,%eax; mov %ebx,%edi; syscall\ntext: .ascii "v"'
+  ));
+  const linux = spawnSync(fixture.file, [], {env:{}});
+  assert.equal(linux.status, 37);
+  const Original = WebAssembly.Instance, linked = [];
+  let owner;
+  t.mock.method(WebAssembly, 'Instance', function(m, imports) {
+    if (imports?.entry) linked.push(m);
+    const instance = new Original(m, imports);
+    if (instance.exports.sods_prepare_direct) owner = instance.exports;
+    return instance;
+  });
+  const launch = await openDirect(module), actual = [];
+  assert.equal(await launch(fixture.elf, (fd, bytes) => {
+    assert.equal(fd, 1);
+    actual.push(Buffer.from(bytes));
+    return bytes.length;
+  }, options), linux.status);
+  assert.deepEqual(Buffer.concat(actual), linux.stdout);
+  assert.deepEqual(linked, []);
+  assert.equal(owner.sods_work(35), 3080n);
+  assert.equal(owner.sods_work(0), 3085n);
+});
+
+test('an ordinary inaccessible load stops the corridor before later register effects', () => {
+  const fixture = assemble(guest(
+    'mov $37,%eax; mov $0x506000,%edi; mov (%rdi),%r8; '
+    +'mov %eax,%edi; mov $60,%eax; syscall'
+  ));
+  const linux = spawnSync(fixture.file, [], {env:{}});
+  assert.equal(linux.signal, 'SIGSEGV');
+  const noOutput = () => assert.fail('unexpected output');
+  const direct = bootDirect(module, fixture.elf, noOutput, true);
+  const reference = instantiate(module, noOutput, {});
+  reference.load(fixture.elf, {argv:['guest'], env:[], random:new Uint8Array(16)});
+  direct.enableEntry();
+  for (const budget of [1, 1, 3]) {
+    assert.deepEqual(direct.run(budget), reference.run(budget));
+    assert.deepEqual(direct.context(), reference.context());
+    assert.equal(direct.work().retired, reference.work().retired);
+  }
+  assert.equal(direct.entryWork().retired, 2n);
+  assert.equal(direct.context().gpr[0], 37n);
+});

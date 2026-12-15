@@ -485,6 +485,7 @@ struct Frame {
     edge: u64,
 }
 enum Continuation {
+    FirstHost,
     Pending(u64),
     Ready(resident::Prefix),
 }
@@ -505,14 +506,14 @@ impl Binding {
     /// The fresh owner already has these decoded operations. It does not
     /// serialize them or instantiate another Wasm module to execute them.
     pub(crate) fn resident(memory: &Memory, pc: u64) -> Option<Self> {
-        let (prefix, syscall, work) = resident::Prefix::discover(memory, pc)?;
+        let (prefix, syscall, work) = resident::Prefix::discover(memory, pc, true)?;
         let metrics = [prefix.starts(), work.fetched as u32, work.decoded as u32, 0, 0, 0];
         Some(Self {
             first: 0,
+            continuation: prefix.is_open().then_some(Continuation::FirstHost),
             resident: Some(prefix),
-            continuation: None,
             entries: Vec::new(),
-            exits: vec![syscall],
+            exits: syscall.into_iter().collect(),
             ranges: Vec::new(),
             frontier: Vec::new(),
             metrics,
@@ -692,7 +693,8 @@ impl Binding {
     /// continuation. Unvisited code after it is not prepared at launch.
     pub(crate) fn completed_syscall(&mut self, at: u64, next: u64) {
         if self.enabled
-            && (self.resident.as_ref().is_some_and(|p| p.ends_at(at))
+            && (matches!(self.continuation, Some(Continuation::FirstHost))
+                || self.resident.as_ref().is_some_and(|p| p.ends_at(at))
                 || matches!(&self.continuation, Some(Continuation::Ready(p)) if p.ends_at(at))
                 || self.frontier.binary_search(&next).is_ok())
         {
@@ -706,7 +708,7 @@ impl Binding {
     ) -> Option<u32> {
         if matches!(self.continuation, Some(Continuation::Pending(pc)) if pc == cpu.pc) {
             self.continuation = None;
-            if let Some((prefix, _, measured)) = resident::Prefix::discover(memory, cpu.pc) {
+            if let Some((prefix, _, measured)) = resident::Prefix::discover(memory, cpu.pc, false) {
                 work.fetched += measured.fetched;
                 work.decoded += measured.decoded;
                 work.rule_hits += measured.rule_hits;
@@ -717,7 +719,7 @@ impl Binding {
             }
         }
         match self.continuation.as_ref()? {
-            Continuation::Pending(_) => None,
+            Continuation::FirstHost | Continuation::Pending(_) => None,
             Continuation::Ready(prefix) => prefix.run(cpu, memory, left),
         }
     }
@@ -738,7 +740,7 @@ impl Binding {
             self.retired += u64::from(retired);
             return Some((left - retired, 0));
         }
-        if self.continuation.is_some()
+        if matches!(&self.continuation, Some(Continuation::Pending(_) | Continuation::Ready(_)))
             && let Some(retired) = self.resume(cpu, memory, left, work)
         {
             self.calls += 1;

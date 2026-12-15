@@ -1,10 +1,11 @@
-//! Straight-line register entry ending at a real syscall. A resident prefix
+//! Certified straight-line register entry with a precise exit. A resident prefix
 //! uses the same decode and register effects as the ordinary CPU, rather than
 //! serializing the same records and compiling one Wasm body per operation.
 use crate::{
-    cpu::Cpu,
+    cpu::{CF, Cpu},
     learning::RuleRecord,
     memory::{EXECUTE, Memory},
+    region::{Exit, ExitKind, Operation, Target},
     rule::{Work, decode_for_entry},
     x86::{Address, Alu, Instruction, Operand, Register, Width},
 };
@@ -33,6 +34,7 @@ impl Source {
 #[derive(Clone, Copy)]
 enum Op {
     Nop,
+    Carry(bool),
     Move(Width, Register, Source),
     Rip(Width, Register, i32),
     Alu(Alu, Width, Register, Source),
@@ -41,6 +43,7 @@ impl Op {
     fn lower(ins: Instruction) -> Option<Self> {
         match ins {
             Instruction::Nop => Some(Self::Nop),
+            Instruction::Carry(on) => Some(Self::Carry(on)),
             Instruction::Mov(w, Operand::Register(r), src) =>
                 Some(Self::Move(w, r, Source::from(src)?)),
             Instruction::Lea(w, r, Address { rip: true, base: None, index: None, narrow: false, displacement, .. }) =>
@@ -58,7 +61,7 @@ impl Op {
             // their only output without reading the previous output.
             // A PC-relative address belongs to the last instruction in the
             // accepted grant, never to the saved record's original PC.
-            Self::Nop | Self::Move(_, _, Source::Immediate(_)) | Self::Rip(..) =>
+            Self::Nop | Self::Carry(_) | Self::Move(_, _, Source::Immediate(_)) | Self::Rip(..) =>
                 self.run(cpu, pc + width * u64::from(count)),
             Self::Move(_, _, Source::Register(_)) | Self::Alu(..) => {
                 // A genuine dependency, including flags, remains sequential.
@@ -72,6 +75,7 @@ impl Op {
     fn run(self, cpu: &mut Cpu, next: u64) {
         match self {
             Self::Nop => (),
+            Self::Carry(on) => cpu.flags = (cpu.flags & !CF) | u64::from(on),
             Self::Move(w, r, src) => cpu.write(r, w, src.read(cpu, w)),
             Self::Rip(w, r, disp) => cpu.write(r, w, next.wrapping_add_signed(i64::from(disp))),
             Self::Alu(op, w, r, src) => {
@@ -90,7 +94,7 @@ struct Run {
     at: u16,
     width: u8,
     count: u16,
-    op: Op,
+    op: Option<Op>,
 }
 
 /// The first two instructions already match. Grow a completely verified
@@ -129,58 +133,89 @@ fn repeat_count(bytes: &[u8], width: usize) -> usize {
 pub(super) struct Prefix {
     entry: u64,
     bytes: Vec<u8>,
-    syscall: u64,
+    end: u64,
+    syscall: bool,
     starts: u16,
     runs: Vec<Run>,
 }
 impl Prefix {
     #[inline(never)]
-    pub(super) fn discover(memory: &Memory, entry: u64) -> Option<(Self, RuleRecord, Work)> {
+    pub(super) fn discover(
+        memory: &Memory, entry: u64, allow_open: bool,
+    ) -> Option<(Self, Option<RuleRecord>, Work)> {
         let (page, _) = memory.fetch_slice(entry).ok()??;
         let mut work = Work::default();
         let mut runs = Vec::new();
         let mut starts = 0u16;
         let mut at = 0;
-        loop {
+        let (end, checked, syscall, proved_open) = loop {
             let pc = entry.checked_add(at as u64)?;
-            let record = decode_for_entry(memory, pc, &mut work).ok()?;
-            let width = usize::from(record.rule.length);
-            let mut end = at + width;
-            let bytes = page.get(..end)?;
-            if matches!(record.rule.instruction, Instruction::Syscall) {
-                // Keep the original stack, syscall, and host writer. A guard
-                // failure never retires an instruction in this fast prefix.
-                if runs.is_empty() { return None; }
-                memory.address_view().resolve(entry, end as u64, EXECUTE)?;
-                return Some((Self { entry, bytes: bytes.to_vec(), syscall: pc, starts, runs }, record, work));
+            if at == page.len() {
+                break (pc, at, None, false);
             }
-            let op = Op::lower(record.rule.instruction)?;
+            let Ok(record) = decode_for_entry(memory, pc, &mut work) else {
+                break (pc, at, None, false);
+            };
+            let width = usize::from(record.rule.length);
+            let mut next = at + width;
+            if next > page.len() {
+                break (pc, at, None, false);
+            }
+            if matches!(record.rule.instruction, Instruction::Syscall) {
+                break (pc, next, Some(record), false);
+            }
+            let op = Op::lower(record.rule.instruction);
+            if op.is_none() {
+                if !allow_open || runs.is_empty() {
+                    break (pc, at, None, false);
+                }
+                // Leave real memory and stack effects to the precise
+                // executor, without discarding later register spans in
+                // this same straight-line corridor.
+                if opens_word_copy(memory, pc, record, &mut work) {
+                    break (pc, at, None, true);
+                }
+                if record.rule.flags & crate::x86::RULE_SEQ == 0 || !record.shareable() {
+                    break (pc, at, None, !super::lowers(record.rule.instruction));
+                }
+            }
             let mut count = 1;
-            if page.get(end..).is_some_and(|rest| rest.starts_with(record.bytes.as_slice())) {
+            if op.is_some() && page[next..].starts_with(record.bytes.as_slice()) {
                 count = repeat_count(&page[at..], width);
                 work.fetched += ((count - 1) * width) as u64;
                 work.rule_hits += (count - 1) as u64;
-                end = at + count * width;
+                next = at + count * width;
             }
-            if end == page.len() { return None; }
             runs.push(Run { at: at as u16, width: width as u8, count: count as u16, op });
             starts += count as u16;
-            at = end;
-        }
+            at = next;
+        };
+        // The current owner may need precise CPU dispatch at the uncovered
+        // boundary. That does not revoke the already valid register prefix.
+        // Only a certified syscall exit may seed the after-host continuation.
+        if runs.is_empty() || syscall.is_none() && !proved_open { return None; }
+        let bytes = page.get(..checked)?;
+        memory.address_view().resolve(entry, checked as u64, EXECUTE)?;
+        Some((Self {
+            entry, bytes: bytes.to_vec(), end, syscall: syscall.is_some(), starts, runs,
+        }, syscall, work))
     }
 
     pub(super) fn ends_at(&self, pc: u64) -> bool {
-        self.syscall == pc
+        self.syscall && self.end == pc
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        !self.syscall
     }
 
     pub(super) fn starts(&self) -> u32 {
-        // The final syscall is admitted but is executed by the resident CPU.
-        u32::from(self.starts) + 1
+        u32::from(self.starts) + u32::from(self.syscall)
     }
 
     #[inline(never)]
     pub(super) fn run(&self, cpu: &mut Cpu, memory: &Memory, budget: u32) -> Option<u32> {
-        if budget == 0 || cpu.pc >= self.syscall || cpu.flags & (1 << 8) != 0 {
+        if budget == 0 || cpu.pc >= self.end || cpu.flags & (1 << 8) != 0 {
             return None;
         }
         let at = u16::try_from(cpu.pc.checked_sub(self.entry)?).ok()?;
@@ -201,24 +236,58 @@ impl Prefix {
         let mut pc = cpu.pc;
         let mut left = budget;
         for run in &self.runs[index..] {
+            let Some(op) = run.op else { break; };
             let count = (u32::from(run.count) - first_skip).min(left);
             let width = u64::from(run.width);
             let next = pc + width * u64::from(count);
             if count == 1 {
-                run.op.run(cpu, next);
+                op.run(cpu, next);
             } else {
-                run.op.run_repeated(cpu, pc, width, count);
+                op.run_repeated(cpu, pc, width, count);
             }
             pc = next;
             left -= count;
             if left == 0 { break; }
             first_skip = 0;
         }
+        if budget == left { return None; }
         cpu.pc = pc;
         Some(budget - left)
     }
 }
 
+
+/// Topology is not inferred from the first memory operation. Only the
+/// existing exact counted-copy recognizer may hand off a reachable loop
+/// here; a different live branch retains the usual checked linked seed.
+fn opens_word_copy(memory: &Memory, pc: u64, record: RuleRecord, work: &mut Work) -> bool {
+    use crate::tier::word_copy::WordCopy;
+    if !matches!(record.rule.instruction,
+        Instruction::Mov(Width::Qword, Operand::Register(_), Operand::Memory(_)))
+    {
+        return false;
+    }
+    let mut ops = Vec::with_capacity(6);
+    let mut pc = pc;
+    let mut rule = record.rule;
+    for i in 0..6 {
+        let Some(next) = pc.checked_add(u64::from(rule.length)) else { return false; };
+        let finish = i == 5;
+        let taken = Target::Inside(if finish { 0 } else { i + 1 });
+        let fallthrough = if finish {
+            Target::Outside(Exit { pc: next, kind: ExitKind::Cold })
+        } else {
+            taken
+        };
+        ops.push(Operation { pc, rule, taken, fallthrough });
+        if !finish {
+            let Ok(next_rule) = decode_for_entry(memory, next, work) else { return false; };
+            rule = next_rule.rule;
+            pc = next;
+        }
+    }
+    WordCopy::recognize(&ops).is_some()
+}
 
 #[cfg(test)]
 #[path = "../../../test/unit/entry/repeat.rs"]
