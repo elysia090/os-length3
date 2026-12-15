@@ -82,7 +82,11 @@ test("cold branches, nested CALL/RET, and dynamic XMM lanes share process state 
   assert.deepEqual(codes,[96,144]);
   const image=translate(f.elf);
   assert.deepEqual(await Promise.all(inputs.map(v=>run(image,noIO,{argv:[v]}))),codes);
-  assert.ok(image.work.units>=4);
+  // Owner-specific links are observable, but the same code may satisfy more
+  // than one request and need not be emitted once per request.
+  assert.equal(image.work.requests,4);
+  assert.equal(image.work.links,4);
+  assert.ok(image.work.units>0 && image.work.units<=image.work.requests);
   const work=image.work;
   assert.equal(await run(image,noIO,{argv:["A"]}),96);
   assert.equal(image.work.decoded,work.decoded);assert.equal(image.work.emitted,work.emitted);

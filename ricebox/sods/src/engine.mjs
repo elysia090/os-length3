@@ -101,7 +101,7 @@ export function instantiate(module, write, { realtimeMilliseconds = Date.now } =
     observeFirst && nativeClock!==undefined && realtimeMilliseconds===nativeClock);
 }
 /** Attach transport to an already-created root without replacing its CPU/RAM. */
-export function attach(e, {realtimeMilliseconds = Date.now, deferFreshCatalog = false, directSnapshot = false} = {}, learning, onCompiled, observeFirst=false) {
+export function attach(e, {realtimeMilliseconds = Date.now, deferFreshCatalog = false, directSnapshot = false, outputPending} = {}, learning, onCompiled, observeFirst=false) {
   const memory = e.memory;
   const templates=learning?.templates && e.sods_template_contract?.()===learning.templates
     && typeof e.sods_enable_templates==='function' ? learning.templates : 0;
@@ -231,9 +231,9 @@ export function attach(e, {realtimeMilliseconds = Date.now, deferFreshCatalog = 
       }
      }
     }else code=run(left);
-    if(producerOnly && left && (code===0 || code===6)){
-      // A direct owner's catalog did not exist before this first stop.
-      // Promote before the next dispatch while keeping the observed rules.
+    if(producerOnly && left && (code===6 || (code===0 && outputPending?.()))){
+      // Only a real output or Hot preparation ends the producer-only
+      // prefix. A short scheduler grant is not a catalog boundary.
       if(e.sods_catalog_resume_consuming(catalogOwner.imageTag,catalogOwner.readerTag)!==1)
         throw Error('could not start fresh catalog consumption');
       producerOnly=false;
@@ -247,6 +247,12 @@ export function attach(e, {realtimeMilliseconds = Date.now, deferFreshCatalog = 
     start, restoreLearning, collect, serviceCatalog,
     enableEntry() {
       if (e.sods_entry_enable && e.sods_entry_enable() !== 1) throw Error('entry not available');
+    },
+    startupGrant() {
+      // The admitted entry's real start count is the only work estimate
+      // available before execution; don't cut a short static prefix into
+      // calibration probes.
+      return Math.max(1, e.sods_entry_work?.(0) >>> 0);
     },
     entryWork() {
       return Object.fromEntries(['starts','fetched','decoded','emitted','edges','codeBytes','calls','retired']

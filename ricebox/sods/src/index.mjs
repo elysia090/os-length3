@@ -225,7 +225,7 @@ export async function openDirect(compilerBytes) {
     const learning=profile===undefined?undefined:learningCache(makeDirectory,profile);
     const state={learning};
     entryObject(e)?.link(e);
-    const process=attach(e,{realtimeMilliseconds,deferFreshCatalog:true,directSnapshot:true},learning);
+    const process=attach(e,{realtimeMilliseconds,deferFreshCatalog:true,directSnapshot:true,outputPending:output.pending},learning);
     return runProcess(process,state,inputs,output);
   };
 }
@@ -263,6 +263,7 @@ function observeOutput(write) {
   let wrote = false;
   return {
     write(fd,bytes) { wrote = true; return write(fd,bytes); },
+    pending() { return wrote; },
     take() { const pending = wrote; wrote = false; return pending; }
   };
 }
@@ -272,7 +273,7 @@ function observeOutput(write) {
 const hostTurnMilliseconds = 4;
 const maxGrant = 0xffff_ffff;
 function nextGrant(used, elapsed, headroom) {
-  // Start with one instruction until a rate exists. Grow no faster than what
+  // With no measured work, offer the smallest grant. Grow no faster than what
   // the last real grant demonstrated, with bounded geometric exploration.
   const next = elapsed > 0 ? Math.floor(used * headroom / elapsed) : maxGrant;
   return Math.max(1, Math.min(maxGrant, used * 2, next));
@@ -286,7 +287,7 @@ async function runProcess(process,state,inputs,output,ordinaryOptions) {
   if (ordinaryOptions?.files !== undefined) throw new TypeError('use the declared input namespace interface');
   // A task turn, not a resolved Promise, admits owner messages. The channel
   // is local to this run and is closed on every ordinary completion or error.
-  let channel, resume, remaining = 1;
+  let channel, resume, remaining = process.startupGrant();
   let deadline = performance.now() + hostTurnMilliseconds;
   let sampled = 0, busyMs = 0;
   let previousUnits = process.executionUnits();
