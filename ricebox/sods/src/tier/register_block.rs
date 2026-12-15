@@ -7,6 +7,8 @@ use crate::region::Operation;
 
 mod counted;
 mod dec_latch;
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) mod splice;
 
 pub(super) use dec_latch::DecLatch;
 

@@ -115,3 +115,60 @@ fn one_shot_publication_is_bound_to_the_captured_authorization() {
     assert!(!code.ready(0, &index, &Memory::default()));
     assert_eq!(code.live_entries, 0);
 }
+
+#[test]
+fn closed_handoff_ticket_preserves_source_authority_until_install() {
+    use crate::x86::{Alu, Operand, Register, Width};
+    let mut index = SpanIndex::new(32);
+    let guard = |index: &mut SpanIndex, pc| {
+        index.insert(pc, 0, &[ByteSource { frame: 0, mapping: 0, offset: pc as u16 }]).unwrap()
+    };
+    let outside = |pc, kind| Target::Outside(Exit { pc, kind });
+    let op = |pc, length, ins, taken| Operation {
+        pc,
+        rule: Rule::new(ins, length),
+        taken,
+        fallthrough: outside(pc + u64::from(length), ExitKind::Cold),
+    };
+    let reg = |index| Operand::Register(Register { index, high: false });
+    let mut code = Code::new(0, 4096);
+    let memory = Memory::default();
+    let first = Plan {
+        entry: 0x20,
+        operations: vec![
+            op(0x20, 3, Instruction::Alu(Alu::Add, Width::Qword, reg(0), reg(3)), Target::Inside(1)),
+            op(0x23, 2, Instruction::Jump(11), outside(0x30, ExitKind::Handoff)),
+        ],
+        dependencies: vec![guard(&mut index, 0x20), guard(&mut index, 0x23)],
+        handoffs: 1,
+    };
+    let second = Plan {
+        entry: 0x30,
+        operations: vec![
+            op(0x30, 2, Instruction::Alu(Alu::Dec, Width::Dword, reg(1), Operand::Immediate(1)), Target::Inside(1)),
+            op(0x32, 2, Instruction::Branch(5, -20), outside(0x20, ExitKind::Handoff)),
+        ],
+        dependencies: vec![guard(&mut index, 0x30), guard(&mut index, 0x32)],
+        handoffs: 1,
+    };
+    assert!(code.reuse(first.clone(), 1));
+    assert!(code.bind(code.request(), 1, &index, &memory));
+    assert!(!code.prepare_handoff_lap(0x20, None, &index, &memory, None, None));
+    assert!(code.reuse(second.clone(), 2));
+    assert!(code.bind(code.request(), 2, &index, &memory));
+    let mut cpu = Cpu::default();
+    cpu.registers[1] = 8;
+    assert!(!code.prepare_handoff_lap(0x20, None, &index, &memory, Some(&cpu), None));
+    assert!(code.prepare_handoff_lap(0x20, None, &index, &memory, None, None));
+    let id = code.addresses.get(0x30).unwrap() as usize;
+    code.entries[id].generation += 1;
+    assert!(!code.bind(code.request(), 3, &index, &memory));
+    assert_eq!(code.plan(0x20).unwrap().operations.len(), 2);
+    assert!(code.prepare_handoff_lap(0x20, None, &index, &memory, None, None));
+    assert!(code.bind(code.request(), 4, &index, &memory));
+    assert_eq!(code.plan(0x20).unwrap().operations.len(), 4);
+    assert_eq!(code.plan(0x30).unwrap().operations.len(), 2);
+    index.invalidate(second.dependencies[0]);
+    assert!(!code.ready(0x20, &index, &memory));
+    assert!(!code.ready(0x30, &index, &memory));
+}

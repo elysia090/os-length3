@@ -110,13 +110,18 @@ impl AffineLap {
         }
     }
 
-    #[inline(never)]
-    fn emit(mut self, b: &mut Bytes, trips: u32, cost: i32, payload_ops: usize) {
+    fn power_policy(&self, cost: i32, payload_ops: usize) -> (u32, u32) {
         let bits = u32::BITS - (u32::MAX / cost as u32).leading_zeros();
         // Charge the dense worst case for every power against the direct
         // payload. The final lap is always executed to recover exact flags.
         let threshold = (bits as usize * (4 * self.len * self.len + 4 * self.len + 6))
-            .div_ceil(payload_ops);
+            .div_ceil(payload_ops) as u32;
+        (bits, threshold)
+    }
+
+    #[inline(never)]
+    fn emit(mut self, b: &mut Bytes, trips: u32, cost: i32, payload_ops: usize) {
+        let (bits, threshold) = self.power_policy(cost, payload_ops);
         b.local(trips);
         b.op(0xa7);
         b.i32(threshold as i32);
@@ -198,6 +203,16 @@ impl<'a> DecLatch<'a> {
     pub(in crate::tier) fn for_entry(ops: &'a [Operation]) -> Option<Self> {
         let chain = RegisterLoop::from_operations(ops.first()?.pc, ops)?;
         Self::recognize(&chain)
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(super) fn splice_minimum(&self) -> Option<(usize, u32)> {
+        if !self.independent || self.width != Width::Dword {
+            return None;
+        }
+        let affine = AffineLap::from_lap(self)?;
+        Some(((self.counter - REGS) as usize,
+            affine.power_policy(self.cost(), self.arithmetic().count() + 1).1))
     }
 
     fn cost(&self) -> i32 {

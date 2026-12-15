@@ -86,6 +86,8 @@ pub struct Engine {
     pub(crate) hot: HotLoops,
     terminal: Option<Stop>,
     code: Code,
+    #[cfg(target_arch = "wasm32")]
+    handoff_lap_ticket: Option<(u64, u64, u64)>,
     compile_entries: bool,
     shared_fallthrough: bool,
     initial: Initial,
@@ -185,6 +187,8 @@ impl Engine {
             hot: HotLoops::new(base, length),
             terminal: None,
             code: Code::new(base, length),
+            #[cfg(target_arch = "wasm32")]
+            handoff_lap_ticket: None,
             compile_entries: false,
             shared_fallthrough: false,
             initial: Initial::Off,
@@ -1144,6 +1148,10 @@ impl Engine {
                 self.decline_fusion(request);
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        if budget != 0 && let Some((request, ..)) = self.handoff_lap_ticket.take() {
+            self.code.decline(request);
+        }
         let mut left = budget;
         #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
         let mut observation_grant = self
@@ -1239,7 +1247,22 @@ impl Engine {
                     recorder.dispatched(grant, self.work.units, execution.observed);
                 }
                 match self.account_compiled(execution, &mut left, linked) {
-                    Ok(true) => continue,
+                    Ok(true) => {
+                        #[cfg(target_arch = "wasm32")]
+                        if left != 0
+                            && let Some((id, generation)) = execution.closing_handoff
+                            && self.linked.is_some() && self.catalog.request().is_none()
+                            && !self.external_calls && !self.acknowledged_enabled()
+                            && !cfg!(feature = "fusion-observation")
+                            && self.code.mark_splice_attempt(id, generation)
+                            && self.code.prepare_handoff_lap(self.cpu.pc, Some(execution.last_pc), &self.index, &self.memory, Some(&self.cpu), Some(id))
+                        {
+                            self.cold_entry = None;
+                            self.handoff_lap_ticket = Some((self.code.request(), self.work.units, self.cpu.pc));
+                            return Stop::Hot { header: self.cpu.pc, backedge: execution.last_pc };
+                        }
+                        continue;
+                    }
                     Ok(false) => (),
                     Err(stop) => return stop,
                 }
@@ -1484,6 +1507,11 @@ impl Engine {
         if self.fusion.awaiting() == Some(request) {
             return self.decline_fusion(request);
         }
+        #[cfg(target_arch = "wasm32")]
+        if self.handoff_lap_ticket.is_some_and(|(expected, ..)| expected == request) {
+            self.handoff_lap_ticket = None;
+            return self.code.decline(request);
+        }
         if !self.code.decline(request) {
             return false;
         }
@@ -1539,6 +1567,18 @@ impl Engine {
         };
         #[cfg(not(all(target_arch = "wasm32", feature = "fragment-fusion")))]
         let fused = false;
+        #[cfg(target_arch = "wasm32")]
+        if let Some((expected, units, pc)) = self.handoff_lap_ticket
+            && request == expected
+        {
+            self.handoff_lap_ticket = None;
+            if self.work.units != units || self.cpu.pc != pc || self.catalog.request().is_some()
+                || self.external_calls || self.acknowledged_enabled()
+            {
+                self.code.decline(request);
+                return false;
+            }
+        }
         let entry = self.code.pending_entry();
         let template = self
             .code
