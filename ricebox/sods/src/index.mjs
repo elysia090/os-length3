@@ -213,7 +213,8 @@ export async function openDirect(compilerBytes) {
   return async function runElf(elf, write, options = {}) {
     const {realtimeMilliseconds,inputs}=runOptions(write,options);
     const parsed=sourceOptions(elf,options);
-    const e=residentExports(module,write);
+    const output=observeOutput(write);
+    const e=residentExports(module,output.write);
     feedSource(e,parsed);
     if(e.sods_prepare_direct(parsed.bias,parsed.explicit)!==1)
       throw new RangeError('unsupported program input');
@@ -225,7 +226,7 @@ export async function openDirect(compilerBytes) {
     const state={learning};
     entryObject(e)?.link(e);
     const process=attach(e,{realtimeMilliseconds,deferFreshCatalog:true,directSnapshot:true},learning);
-    return runProcess(process,state,inputs);
+    return runProcess(process,state,inputs,output);
   };
 }
 
@@ -252,12 +253,32 @@ export async function run(input, write, options = {}) {
     await undefined;
   } else module = await WebAssembly.compile(ownedBytes(input));
   const observeFirst=Boolean(state && !state.fixed && realtimeMilliseconds===undefined);
-  const process = instantiate(module, write, {realtimeMilliseconds}, state?.learning,
+  const output=observeOutput(write);
+  const process = instantiate(module, output.write, {realtimeMilliseconds}, state?.learning,
     state && (()=>recordCompilation(state.work)),state?.fixed?.boot,observeFirst);
-  return runProcess(process,state,inputs,options);
+  return runProcess(process,state,inputs,output,options);
 }
 
-async function runProcess(process,state,inputs,ordinaryOptions) {
+function observeOutput(write) {
+  let wrote = false;
+  return {
+    write(fd,bytes) { wrote = true; return write(fd,bytes); },
+    take() { const pending = wrote; wrote = false; return pending; }
+  };
+}
+
+// The host gets a responsiveness target, not a prescribed guest-instruction
+// quantum. An individual dispatch or synchronous host call can overrun it.
+const hostTurnMilliseconds = 4;
+const maxGrant = 0xffff_ffff;
+function nextGrant(used, elapsed, headroom) {
+  // Start with one instruction until a rate exists. Grow no faster than what
+  // the last real grant demonstrated, with bounded geometric exploration.
+  const next = elapsed > 0 ? Math.floor(used * headroom / elapsed) : maxGrant;
+  return Math.max(1, Math.min(maxGrant, used * 2, next));
+}
+
+async function runProcess(process,state,inputs,output,ordinaryOptions) {
   process.start(inputs);
   process.enableEntry();
   if (state) process.linkedEntries();
@@ -265,7 +286,9 @@ async function runProcess(process,state,inputs,ordinaryOptions) {
   if (ordinaryOptions?.files !== undefined) throw new TypeError('use the declared input namespace interface');
   // A task turn, not a resolved Promise, admits owner messages. The channel
   // is local to this run and is closed on every ordinary completion or error.
-  let channel, resume, prepared = 0, remaining = 8192;
+  let channel, resume, remaining = 1;
+  let deadline = performance.now() + hostTurnMilliseconds;
+  let sampled = 0, busyMs = 0;
   let previousUnits = process.executionUnits();
   const turn = () => new Promise(resolve => {
     if (!channel) {
@@ -277,27 +300,39 @@ async function runProcess(process,state,inputs,ordinaryOptions) {
   });
   try {
     for (;;) {
+      const started = performance.now();
       const stop = process[ownedDrive](remaining, previousUnits);
+      busyMs += performance.now() - started;
+      const wrote = output.take();
       const units = process.executionUnits(), consumed = units - previousUnits;
       if (consumed < 0n || consumed > BigInt(remaining))
         throw new Error("execution exceeded the supplied work budget");
       previousUnits = units;
-      remaining -= Number(consumed);
+      const actual = Number(consumed);
+      sampled += actual;
+      remaining -= actual;
       record?.();
-      if (stop.code === 0) {
-        prepared = 0;
-        await turn();
-        remaining = 8192;
-        continue;
-      }
-      if (stop.code === 6) {
-        await process.compilePending();
-        record?.();
-        if (++prepared === 64 || remaining === 0) {
-          prepared = 0;
-          await turn();
-          remaining = 8192;
+      if (stop.code === 0 || stop.code === 6) {
+        if (stop.code === 6) {
+          await process.compilePending();
+          record?.();
         }
+        const headroom = deadline - performance.now();
+        if (wrote || headroom <= 0 || (stop.code === 0 && remaining !== 0)) {
+          // In particular, a write at the exact budget limit is still a
+          // real output checkpoint, not an ordinary exhausted grant.
+          const grant = nextGrant(sampled,busyMs,hostTurnMilliseconds);
+          await turn();
+          deadline = performance.now() + hostTurnMilliseconds;
+          remaining = grant;
+          sampled = 0;
+          busyMs = 0;
+        } else if (remaining === 0) {
+          remaining = nextGrant(sampled,busyMs,headroom);
+          sampled = 0;
+          busyMs = 0;
+        }
+        // A Hot handoff with residual grant keeps it until a real host turn.
         continue;
       }
       if (stop.code === 1) return stop.exit;

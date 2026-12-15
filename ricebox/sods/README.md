@@ -749,11 +749,14 @@ must fail rather than silently skip the package witness.
 
 ### Cooperative asynchronous execution
 
-`run` retains one owner and CPU across finite slices. It allows a host task turn
-after at most 8,192 execution work units, after a completed output syscall, or
-after 64 preparation requests without an intervening execution checkpoint. A
-task turn admits queued Worker and MessagePort events; a resolved Promise alone
-does not. Output remains synchronous: the callback result, x86 syscall registers,
+`run` and `openDirect` retain one owner and CPU across finite work grants.
+The SDK sizes the next grant from work actually retired or charged during the
+previous dispatch and the time left before yielding to host tasks. A completed
+output always gets a task turn, even when it exactly exhausts a grant. The host
+turn target is 4 ms of monotonic elapsed time, not a hard real-time bound: one
+synchronous dispatch, syscall or host callback can overrun it. A task turn
+admits queued Worker and MessagePort events; a resolved Promise alone does not.
+Output remains synchronous: the callback result, x86 syscall registers,
 next PC, and one instruction retirement are committed before the task turn. A
 thrown output callback still aborts that invocation. Each run owns and closes its
 scheduler channel; it neither handles another owner's messages nor pretends a

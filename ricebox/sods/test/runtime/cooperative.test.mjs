@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {run} from '../../src/index.mjs';
+import {openDirect,run} from '../../src/index.mjs';
 import {assemble,module,instantiate} from './support.mjs';
 import {translate} from './native-oracle.mjs';
 
@@ -39,12 +39,14 @@ test('cooperative I/O commits exactly one syscall before a task turn, without ch
 test('public asynchronous run gives a real owner MessagePort turn between committed output and the next instruction stream',async()=>{
   const f=await assemble(program),image=translate(f.bytes);
   await image.module();
-  await Promise.all([0,1].map(async owner=>{
+  const direct=await openDirect(module);
+  const launchers=[(write,opts)=>run(image,write,opts),(write,opts)=>direct(f.bytes,write,opts)];
+  await Promise.all(launchers.map(async (launch,owner)=>{
     const channel=new MessageChannel();let delivered=false;
     channel.port1.onmessage=({data})=>{assert.equal(data,owner);delivered=true;};
     const output=[];
     try {
-      const status=await run(image,(fd,b)=>{
+      const status=await launch((fd,b)=>{
         if(output.length===0){assert.equal(delivered,false);channel.port2.postMessage(owner);}
         else assert.equal(delivered,true,'not merely a microtask checkpoint');
         output.push([fd,[...b]]);return b.length;
@@ -55,7 +57,7 @@ test('public asynchronous run gives a real owner MessagePort turn between commit
 });
 
 
-test('preparation handoffs debit the same execution budget until a real task turn',async()=>{
+test('adaptive work grants debit preparation handoffs until a real task turn',async()=>{
   const body=Array.from({length:4},(_,i)=>`mov target${i}(%rip),%r12; call *%r12`).join('\n');
   const functions=Array.from({length:4},(_,i)=>`work${i}: .rept 3000; nop; .endr; ret`).join('\n');
   const pointers=Array.from({length:4},(_,i)=>`target${i}: .quad work${i}`).join('\n');
@@ -63,28 +65,30 @@ test('preparation handoffs debit the same execution budget until a real task tur
   assert.equal(f.native.status,37);assert.equal(f.native.signal,null);
   const image=translate(f.bytes);await image.module();
   const NativeInstance=WebAssembly.Instance,NativeChannel=globalThis.MessageChannel;
-  let remaining=8192,turns=0;const runs=[];
+  let remaining,turns=0,continued=0;const runs=[];
   WebAssembly.Instance=function(module,imports){
     const instance=new NativeInstance(module,imports),e=instance.exports;
     if(!e.sods_run_cooperative)return instance;
     const exports={...e,sods_run_cooperative(budget){
-      assert.equal(budget,remaining,'remaining budget, not a fresh per-handoff allowance');
+      assert.ok(Number.isInteger(budget) && budget > 0 && budget <= 0xffff_ffff);
+      if(remaining>0){assert.equal(budget,remaining,'a Hot handoff keeps its residual grant');++continued;}
       const before=BigInt.asUintN(64,e.sods_work(10));
       const code=e.sods_run_cooperative(budget);
       const used=Number(BigInt.asUintN(64,e.sods_work(10))-before);
-      assert.ok(used>=0&&used<=budget);remaining-=used;runs.push({budget,used,code});return code;
+      assert.ok(used>=0&&used<=budget);remaining=budget-used;runs.push({budget,used,code});return code;
     }};
     return new Proxy(instance,{get(target,key){return key==='exports'?exports:Reflect.get(target,key,target);}});
   };
   globalThis.MessageChannel=function(){
     const channel=new NativeChannel(),post=channel.port2.postMessage.bind(channel.port2);
-    channel.port2.postMessage=(...args)=>{++turns;remaining=8192;return post(...args);};
+    channel.port2.postMessage=(...args)=>{++turns;remaining=undefined;return post(...args);};
     return channel;
   };
   try {
     assert.equal(await run(image,()=>assert.fail('unexpected output'),{randomBytes:new Uint8Array(16)}),37);
   } finally {WebAssembly.Instance=NativeInstance;globalThis.MessageChannel=NativeChannel;}
   assert.ok(turns>=1);assert.ok(runs.filter(r=>r.code===6&&r.used>0).length>=2);
-  assert.ok(runs.some(r=>r.budget>0&&r.budget<8192),'a handoff actually shares the turn budget');
+  assert.ok(continued>0 || turns>1,'a residual grant is used or a real task turn intervenes');
+  assert.ok(new Set(runs.map(r=>r.budget)).size>1,'the SDK does not apply one fixed work quantum');
   assert.equal(runs.reduce((n,r)=>n+r.used,0),4*(3000+3)+3);
 });
