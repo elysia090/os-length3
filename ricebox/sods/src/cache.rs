@@ -409,8 +409,12 @@ impl SpanIndex {
     /// has no subscribers. Other live or aliased frames remain fully watched.
     pub(crate) fn advance_if_unwatched_frame(&mut self, frame: u32, bytes: u16) -> bool {
         if self.physical.watches_frame(frame) { return false; }
-        if bytes != 0 {
-            let (end, wrap) = self.write_generation.overflowing_add(u64::from(bytes));
+        self.advance_unobserved_writes(u64::from(bytes));
+        true
+    }
+    pub(crate) fn advance_unobserved_writes(&mut self, count: u64) {
+        if count != 0 {
+            let (end, wrap) = self.write_generation.overflowing_add(count);
             if wrap {
                 self.write_generation = u64::MAX;
                 self.begin();
@@ -419,7 +423,6 @@ impl SpanIndex {
             }
             self.write_generation = end + u64::from(wrap);
         }
-        true
     }
     pub fn write(&mut self, frame: u32, first: u16, length: usize) {
         assert!(usize::from(first) <= PAGE && length <= PAGE - usize::from(first));

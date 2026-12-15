@@ -105,3 +105,35 @@ fn resident_word_page_does_not_outlive_permissions_or_frame_binding() {
     assert_eq!(memory.read(address, 8), Err(Fault { address, access: READ, present: false }));
     assert_eq!(memory.read(alias, 8).unwrap(), 13);
 }
+
+#[test]
+fn fresh_stack_backing_does_not_write_a_surviving_old_alias() {
+    let mut memory = Memory::default();
+    let mut index = SpanIndex::new(8);
+    let stack = 0x1000;
+    let alias = 0x8000;
+    memory.install_stack(stack, 2, &mut index, Some(&|bytes| {
+        bytes[15] = 0x42;
+        bytes[PAGE] = 0x23;
+    })).unwrap();
+    let old = memory.maps.borrow().view(stack >> 12).unwrap().frame;
+    memory.map(alias, old, READ | EXECUTE, &mut index).unwrap();
+    memory.protect(stack, READ | WRITE | EXECUTE, &mut index).unwrap();
+    let old_stack = index.insert(stack + 15, 1, &[memory.fetch(stack + 15).unwrap().1]).unwrap();
+    let old_alias = index.insert(alias + 15, 2, &[memory.fetch(alias + 15).unwrap().1]).unwrap();
+    let before = index.work();
+    memory.install_stack(stack, 2, &mut index, Some(&|bytes| {
+        bytes[15] = 0x17;
+    })).unwrap();
+    index.advance_unobserved_writes(1);
+    assert_eq!(memory.read(stack + 15, 1), Ok(0x17));
+    assert_eq!(memory.read(stack + PAGE as u64, 1), Ok(0));
+    assert_eq!(memory.fetch(stack + 15), Err(Fault {
+        address: stack + 15, access: EXECUTE, present: true,
+    }));
+    assert_eq!(memory.read(alias + 15, 1), Ok(0x42));
+    assert_eq!(index.get(old_stack), None);
+    assert_eq!(index.get(old_alias), Some(2));
+    assert_eq!(index.work().invalidated, before.invalidated + 1);
+    assert_eq!(index.work().watched_bytes, before.watched_bytes);
+}

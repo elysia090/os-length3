@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {spawnSync} from "node:child_process";
-import {assemble,compare,guest,halt,startWitness,translate} from "./native-oracle.mjs";
+import {assemble,compare,guest,halt,startWitness,translate,translator} from "./native-oracle.mjs";
 import {observeGlobals} from "./observe-globals.mjs";
-import {run} from "../../src/index.mjs";
+import {openDirect,run} from "../../src/index.mjs";
 
 const exit="mov $37,%edi; "+halt;
 const native=f=>{const n=spawnSync(f.file,[],{timeout:1500});assert.ifError(n.error);return n;};
@@ -75,5 +75,39 @@ test("word-size and LOCK encodings stay outside this memory-stack profile; skipp
       else{if(bytes.startsWith("0xf0"))assert.equal(n.signal,"SIGILL");else assert.equal(n.status,37);
         await assert.rejects(run(im,()=>assert.fail()),WebAssembly.RuntimeError);}
     }
+  }
+});
+
+test('ordinary Direct stack admits large arguments and their terminators across page boundaries', async () => {
+  const first = 'A'.repeat(61477), second = 'B'.repeat(51767);
+  const fixture = assemble(guest(`
+    cmpq $4,(%rsp); jne fail
+    mov 16(%rsp),%rsi; cmpb $65,(%rsi); jne fail
+    cmpb $65,${first.length - 1}(%rsi); jne fail
+    cmpb $0,${first.length}(%rsi); jne fail
+    mov 24(%rsp),%r9; cmpb $66,${second.length - 1}(%r9); jne fail
+    cmpb $0,${second.length}(%r9); jne fail
+    mov 32(%rsp),%r9; cmpb $0,(%r9); jne fail
+    cmpq $0,40(%rsp); jne fail
+    mov 48(%rsp),%r9; cmpl $0x3d444e52,(%r9); jne fail
+    mov $1,%edi; mov $24,%edx; mov $1,%eax; syscall; ${exit}
+    fail: mov $71,%edi; ${halt}
+  `));
+  const argv = ['stack', first, second, ''], env = ['RND=checked'];
+  const ref = spawnSync(fixture.file, argv.slice(1), {
+    argv0: argv[0], env: { RND: 'checked' }, timeout: 7000,
+  });
+  assert.ifError(ref.error);
+  assert.equal(ref.status, 37);
+  const launch = await openDirect(new WebAssembly.Module(translator));
+  for (let launchIndex = 0; launchIndex < 2; launchIndex++) {
+    const output = [];
+    const status = await launch(fixture.elf, (fd, bytes) => {
+      assert.equal(fd, 1);
+      output.push(Buffer.from(bytes));
+      return bytes.length;
+    }, { argv, env, randomBytes: new Uint8Array(16) });
+    assert.equal(status, ref.status);
+    assert.deepEqual(Buffer.concat(output), ref.stdout);
   }
 });

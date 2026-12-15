@@ -246,7 +246,7 @@ pub extern "C" fn sods_start() -> u32 {
         if argc == 0 || argc as u64 + envc as u64 > 4096 {
             return 0;
         }
-        let mut strings = Vec::new();
+        let mut strings = Vec::with_capacity((argc + envc) as usize);
         for _ in 0..argc + envc {
             let Some(n) = read32(&input, &mut at) else {
                 return 0;
@@ -257,7 +257,7 @@ pub extern "C" fn sods_start() -> u32 {
             let Some(bytes) = input.get(at..end) else {
                 return 0;
             };
-            strings.push(bytes.to_vec());
+            strings.push(bytes);
             at = end;
         }
         let Some(random) = input
@@ -271,7 +271,7 @@ pub extern "C" fn sods_start() -> u32 {
         }
         let Some(e) = &mut c.engine else { return 0 };
         u32::from(
-            e.start(&strings[..argc as usize], &strings[argc as usize..], random)
+            e.start_slices(argc as usize, &strings, random)
                 .is_ok(),
         )
     })

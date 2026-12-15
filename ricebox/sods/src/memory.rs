@@ -233,7 +233,6 @@ impl Memory {
     }
     // Only the resident single-owner RAM has unobservable reads. A connected
     // address hook or an external reader can observe even repeated equal EAs.
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn local_read_scope(&self) -> bool {
         self.external.is_none() && self.lookup_slot.is_none()
     }
@@ -382,6 +381,35 @@ impl Memory {
             result.push(frame);
         }
         result
+    }
+    #[inline(never)]
+    pub(crate) fn install_stack(
+        &mut self,
+        base: u64,
+        pages: u32,
+        index: &mut SpanIndex,
+        initialize: Option<&dyn Fn(&mut [u8])>,
+    ) -> Result<(), &'static str> {
+        let pages = pages as usize;
+        if pages == 0 {
+            return Ok(());
+        }
+        let length = pages.checked_mul(PAGE).ok_or("frame capacity")?;
+        u32::try_from(self.frames.len()).ok()
+            .and_then(|n| n.checked_add((pages as u32).saturating_sub(self.free.len() as u32)))
+            .ok_or("frame capacity")?;
+        // Reserve and initialize the final backing before minting a frame.
+        // Mint all the new frames before any old mapping can be replaced.
+        let allocation = self.allocation(length);
+        if let Some(initialize) = initialize {
+            initialize(self.allocations[allocation].write(length));
+        }
+        let frames: Vec<_> = (0..pages).map(|i| self.frame(allocation, i * PAGE)).collect();
+        for (i, frame) in frames.into_iter().enumerate() {
+            self.map(base + (i * PAGE) as u64, frame, READ | WRITE, index)?;
+        }
+        self.address_range(base, length as u64);
+        Ok(())
     }
     fn logical_range(&mut self, base: u64, end: u64) -> Rc<LogicalRange> {
         let id = self.next_range;

@@ -1,6 +1,8 @@
 //! Resident Tier-0 runs first-hit instructions in Wasm without compiling a new
 //! module. Observable state is committed per instruction and retained at Stop.
 mod template;
+mod initial_stack;
+use initial_stack::InitialStack;
 #[cfg(target_arch = "wasm32")]
 mod handoff;
 #[cfg(target_arch = "wasm32")]
@@ -11,7 +13,7 @@ use crate::{
     cpu::Cpu,
     elf::{ElfError, Image},
     hot::HotLoops,
-    memory::{Fault, Memory, READ, WRITE},
+    memory::{Fault, Memory},
     region::{Exit, ExitKind, Graph, NodeId, Operation, Plan, Target},
     rule::{DecodeError, RuleStore, Work},
     x86::Instruction,
@@ -218,80 +220,54 @@ impl Engine {
         env: &[Vec<u8>],
         random: [u8; 16],
     ) -> Result<(), Stop> {
-        if argv.is_empty() || argv.len() + env.len() > 4096 {
-            return Err(Stop::Capacity);
-        }
-        let total = argv.iter().chain(env)
-            .try_fold(0usize, |n, s| n.checked_add(s.len() + 1))
-            .ok_or(Stop::Capacity)?;
-        if total > 128 * 1024 || argv.iter().chain(env).any(|s| s.contains(&0)) {
-            return Err(Stop::Capacity);
-        }
-        self.map_stack(0x7fff_ff00_0000, 64)?;
-        let mut cursor = self.cpu.registers[4];
-        let mut pointers = Vec::new();
-        for string in argv.iter().chain(env) {
-            cursor = cursor
-                .checked_sub(string.len() as u64 + 1)
-                .ok_or(Stop::Capacity)?;
-            for (i, &b) in string.iter().enumerate() {
-                self.write_memory(cursor + i as u64, 1, b as u64)
-                    .map_err(Stop::Fault)?;
-            }
-            self.write_memory(cursor + string.len() as u64, 1, 0)
-                .map_err(Stop::Fault)?;
-            pointers.push(cursor);
-        }
-        cursor -= 16;
-        let random_address = cursor;
-        for (i, &b) in random.iter().enumerate() {
-            self.write_memory(cursor + i as u64, 1, b as u64)
-                .map_err(Stop::Fault)?;
-        }
-        let aux = [
-            (3, self.phdr),
-            (4, 56),
-            (5, self.phnum as u64),
-            (6, 4096),
-            (7, 0),
-            (8, 0),
-            (9, self.entry),
-            (11, 65534),
-            (12, 65534),
-            (13, 65534),
-            (14, 65534),
-            (16, 0),
-            (17, 100),
-            (23, 0),
-            (25, random_address),
-            (31, pointers[0]),
-            (0, 0),
-        ];
-        let mut words = vec![argv.len() as u64];
-        words.extend_from_slice(&pointers[..argv.len()]);
-        words.push(0);
-        words.extend_from_slice(&pointers[argv.len()..]);
-        words.push(0);
-        for (k, v) in aux {
-            words.push(k);
-            words.push(v);
-        }
-        cursor = cursor
-            .checked_sub(words.len() as u64 * 8)
-            .ok_or(Stop::Capacity)?
-            & !15;
-        for (i, &v) in words.iter().enumerate() {
-            self.write_memory(cursor + i as u64 * 8, 8, v)
-                .map_err(Stop::Fault)?;
+        InitialStack::check_count(argv.len(), env.len())?;
+        let args: Vec<_> = argv.iter().chain(env).map(Vec::as_slice).collect();
+        self.start_slices(argv.len(), &args, random)
+    }
+
+    pub(crate) fn start_slices(
+        &mut self,
+        argc: usize,
+        args: &[&[u8]],
+        random: [u8; 16],
+    ) -> Result<(), Stop> {
+        let stack = InitialStack::new(self, argc, args, random)?;
+        if self.memory.local_read_scope() {
+            self.memory.install_stack(
+                InitialStack::BASE, InitialStack::PAGES, &mut self.index,
+                Some(&|bytes| stack.initialize(bytes)),
+            ).map_err(|_| Stop::Capacity)?;
+            // These pages contain a fresh frame run. Initializing it never
+            // visits a live byte subscription, but consumes the same epochs.
+            self.index.advance_unobserved_writes(stack.writes());
+        } else {
+            self.write_observed_stack(&stack)?;
         }
         self.cpu = Cpu {
             pc: self.entry,
             ..Cpu::default()
         };
-        self.cpu.registers[4] = cursor;
+        self.cpu.registers[4] = stack.pointer;
         self.terminal = None;
         self.call_pending = false;
         Ok(())
+    }
+    #[cold]
+    #[inline(never)]
+    fn write_observed_stack(&mut self, stack: &InitialStack<'_>) -> Result<(), Stop> {
+        self.map_stack(InitialStack::BASE, InitialStack::PAGES)?;
+        stack.emit(|address, bytes, word| {
+            if word {
+                let value = u64::from_le_bytes(bytes.try_into().unwrap());
+                self.write_memory(address, 8, value).map_err(Stop::Fault)?;
+            } else {
+                for (i, &byte) in bytes.iter().enumerate() {
+                    self.write_memory(address + i as u64, 1, u64::from(byte))
+                        .map_err(Stop::Fault)?;
+                }
+            }
+            Ok(())
+        })
     }
     /// Select the external process owner before execution. A pending call
     /// cannot change owners or be replayed by another run invocation.
@@ -1623,13 +1599,8 @@ impl Engine {
         let end = base
             .checked_add(pages as u64 * 4096)
             .ok_or(Stop::Capacity)?;
-        let frames = self.memory.new_frame_run(&vec![&[][..]; pages as usize]);
-        for (i, f) in frames.into_iter().enumerate() {
-            self.memory
-                .map(base + i as u64 * 4096, f, READ | WRITE, &mut self.index)
-                .map_err(|_| Stop::Capacity)?;
-        }
-        self.memory.address_range(base, pages as u64 * 4096);
+        self.memory.install_stack(base, pages, &mut self.index, None)
+            .map_err(|_| Stop::Capacity)?;
         self.cpu.registers[4] = end;
         Ok(())
     }

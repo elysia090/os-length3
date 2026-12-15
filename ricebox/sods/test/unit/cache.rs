@@ -83,3 +83,23 @@ fn reserving_after_initial_mapping_keeps_events_and_placement_order() {
     assert_eq!(reserved, (late.slots.capacity(), late.free.capacity(), late.scratch.capacity()));
     assert_eq!(late.insert(1, 9, &[byte]), eager.insert(1, 9, &[byte]));
 }
+
+#[test]
+fn unobserved_write_batch_matches_every_byte_across_epoch_wrap() {
+    let mut batched = SpanIndex::new(2);
+    let mut serial = SpanIndex::new(2);
+    let source = ByteSource { frame: 7, offset: 1, mapping: 9 };
+    let first = batched.insert(1, 3, &[source]).unwrap();
+    assert_eq!(serial.insert(1, 3, &[source]), Some(first));
+    for index in [&mut batched, &mut serial] {
+        index.write_generation = u64::MAX - 5;
+    }
+    batched.advance_unobserved_writes(16);
+    for i in 0..16 { serial.write(8, i, 1); }
+    assert_eq!(batched.write_generation, serial.write_generation);
+    assert_eq!(batched.get(first), serial.get(first));
+    batched.write(7, 1, 1);
+    serial.write(7, 1, 1);
+    assert_eq!(batched.work(), serial.work());
+    assert_eq!(batched.get(first), None);
+}
