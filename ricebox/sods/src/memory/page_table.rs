@@ -36,6 +36,26 @@ impl PageTable {
         Self::view_initial_page(tail, page)
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn original_read_extent(&self, address: u64, limit: usize) -> Option<(usize, usize, usize)> {
+        let tail = self.tail.as_deref()?;
+        let page = address >> 12;
+        if !tail.retired.unchanged() || page < tail.lo || page >= tail.hi || tail.permissions & super::READ == 0 {
+            return None;
+        }
+        let length = limit.min((tail.hi.checked_mul(super::PAGE as u64)? - address) as usize);
+        let last_page = address.checked_add(length.checked_sub(1)? as u64)? >> 12;
+        // Existing explicit rows must never be hidden by the initial extent.
+        let pages = page..=last_page;
+        if self.keys[..self.len].iter().any(|key| pages.contains(key))
+            || self.tree.range(pages).next().is_some()
+        {
+            return None;
+        }
+        let start = tail.offset.checked_add(usize::try_from(address - tail.lo * super::PAGE as u64).ok()?)?;
+        Some((tail.allocation, start, length))
+    }
+
     // Only an address inside the run needs the exception lookup and affine view.
     #[inline(never)]
     fn view_initial_page(tail: &InitialTail, page: u64) -> Option<MappingView<'_>> {

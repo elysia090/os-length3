@@ -146,6 +146,23 @@ impl AffineLap {
     }
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HandoffCountdown {
+    register: u8,
+    width: Width,
+    compile_threshold: u32,
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+impl HandoffCountdown {
+    pub(crate) fn should_compile(self, registers: &[u64; 16]) -> bool {
+        let remaining = registers[self.register as usize] & self.width.mask();
+        // A zero counter wraps on the next DEC, not on entry.
+        remaining == 0 || remaining > u64::from(self.compile_threshold)
+    }
+}
+
 impl<'a> DecLatch<'a> {
     pub(super) fn recognize(loop_: &RegisterLoop<'a>) -> Option<Self> {
         let (last, body) = loop_.operations.split_last()?;
@@ -206,13 +223,16 @@ impl<'a> DecLatch<'a> {
     }
 
     #[cfg(any(test, target_arch = "wasm32"))]
-    pub(super) fn handoff_minimum(&self) -> Option<(usize, u32)> {
-        if !self.independent || self.width != Width::Dword {
+    pub(super) fn handoff_minimum(&self) -> Option<HandoffCountdown> {
+        if !self.independent {
             return None;
         }
         let affine = AffineLap::from_lap(self)?;
-        Some(((self.counter - REGS) as usize,
-            affine.power_policy(self.cost(), self.arithmetic().count() + 1).1))
+        Some(HandoffCountdown {
+            register: (self.counter - REGS) as u8,
+            width: self.width,
+            compile_threshold: affine.power_policy(self.cost(), self.arithmetic().count() + 1).1,
+        })
     }
 
     fn cost(&self) -> i32 {
@@ -423,5 +443,23 @@ impl<'a> DecLatch<'a> {
         b.u(2); // shared architectural exit, preserving any surplus grant
         b.op(0x0b);
         b.op(0x0b);
+    }
+}
+
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::*;
+
+    #[test]
+    fn countdown_admission_respects_the_guest_counter_width() {
+        let dword = HandoffCountdown { register: 1, width: Width::Dword, compile_threshold: 624 };
+        let qword = HandoffCountdown { width: Width::Qword, ..dword };
+        let mut regs = [0; 16];
+        for counter in [0, 1, 624, 625, 0x1_0000_0001, 0x1_0000_0270, u64::MAX] {
+            regs[1] = counter;
+            assert_eq!(dword.should_compile(&regs), counter as u32 == 0 || counter as u32 > 624);
+            assert_eq!(qword.should_compile(&regs), counter == 0 || counter > 624);
+        }
     }
 }

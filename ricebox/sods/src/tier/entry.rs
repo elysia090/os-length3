@@ -118,6 +118,14 @@ fn index(value: u32) -> [u8; 5] {
 }
 impl Object {
     pub fn discover(memory: &Memory, entry: u64) -> Self {
+        Self::discover_entries(memory, entry, false)
+    }
+
+    pub fn discover_hosted(memory: &Memory, entry: u64) -> Self {
+        Self::discover_entries(memory, entry, true)
+    }
+
+    fn discover_entries(memory: &Memory, entry: u64, allow_word_fold: bool) -> Self {
         let image = memory.address_view();
         let mut seen = BTreeSet::from([entry]);
         let mut todo = VecDeque::from([entry]);
@@ -159,7 +167,19 @@ impl Object {
                 }
             }
         }
-        let blocked = mixed_cycles(&graph);
+        let mut blocked = mixed_cycles(&graph);
+        if allow_word_fold {
+            for (&pc, record) in &graph {
+                if matches!(record.rule.instruction, Instruction::Mov(Width::Qword, Operand::Register(_), Operand::Memory(_)))
+                    && let Some(shape) = word_fold::WordFold::discover(pc, |start| graph.get(&start).map(|r| r.rule))
+                {
+                    // Host-serviced owners use one region for the word loop.
+                    // Do not build a competing per-instruction startup path.
+                    frontier.insert(pc);
+                    blocked.extend(shape.offsets[..5].iter().map(|&offset| pc + u64::from(offset)));
+                }
+            }
+        }
         let mut ids = BTreeMap::new();
         for (&pc, r) in &graph {
             if lowers(r.rule.instruction) && !blocked.contains(&pc) {
@@ -545,7 +565,7 @@ impl Binding {
         true
     }
     /// Count the shortest verified register-only route to DEC; JNZ. An
-    /// absent edge or any write to even a subregister disqualifies it.
+    /// unproved edge or any write to even a subregister disqualifies it.
     pub fn demand(&self, cpu: &Cpu, branch: u64) -> Option<u64> {
         let first = self
             .entries
@@ -574,6 +594,8 @@ impl Binding {
             _ => return None,
         };
         let range = &self.entries[first..last];
+        let remaining = cpu.read(reg, width);
+        let mut laps = remaining.saturating_sub(1);
         let mut costs = [0u8; 64];
         costs[range.len() - 1] = 2;
         for i in (0..range.len() - 1).rev() {
@@ -605,15 +627,30 @@ impl Binding {
             if let Some(taken) = taken {
                 n = n.min(cost(taken));
             }
+            // CMP counter,imm; JE outside cannot leave until the descending
+            // counter reaches imm. Charge only laps strictly before then.
+            // Prove the pair at CMP, never at JE: another edge may enter JE
+            // with unrelated flags. Such an edge still has zero proved cost.
+            if n == 0
+                && let Instruction::Alu(Alu::Compare, w, Operand::Register(r), Operand::Immediate(v)) = op
+                && w == width && r == reg
+                && let (at, jump) = range[i + 1]
+                && at == next?
+                && matches!(jump.rule.instruction, Instruction::Branch(4, _))
+                && let [Some(resume), Some(exit)] = successors(at, jump)
+                && exit > branch && cost(resume) != 0
+            {
+                let stop = v & width.mask();
+                if stop <= remaining {
+                    laps = laps.min(remaining - stop);
+                }
+                n = cost(resume) + 1;
+            }
             if n != 0 {
                 costs[i] = n + 1;
             }
         }
-        Some(
-            cpu.read(reg, width)
-                .saturating_sub(1)
-                .saturating_mul(u64::from(costs[0])),
-        )
+        Some(laps.saturating_mul(u64::from(costs[0])))
     }
 
     pub fn run(

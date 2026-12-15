@@ -7,7 +7,7 @@ import {assemble} from './support.mjs';
 
 const bytes = await readFile(process.env.SODS_WASM);
 
-function makeFixture(laps) {
+function makeFixture(laps, counter = "ecx") {
   return assemble(`
     mov $1,%rax
     mov $2,%rbx
@@ -39,7 +39,7 @@ b:
 c:
     add %r8,%rdx
     add %rax,%r8
-    dec %ecx
+    dec %${counter}
     jnz a
     jmp *%r15
 done:
@@ -60,8 +60,8 @@ done:
 `);
 }
 
-async function run(laps) {
-  const fixture = await makeFixture(laps);
+async function run(laps, counter) {
+  const fixture = await makeFixture(laps, counter);
   assert.equal(fixture.native.status, 37);
   const launch = await createElfRunner(bytes);
   const Instance = WebAssembly.Instance;
@@ -89,6 +89,10 @@ async function run(laps) {
 
 test('one owner replaces the closed root but keeps both live external entries', async () => {
   assert.deepEqual(await run(65536), [2n, 1n, 1n]);
+});
+
+test('a 64-bit decrement crosses the same published plan boundaries', async () => {
+  assert.deepEqual(await run(65536, 'rcx'), [2n, 1n, 1n]);
 });
 
 test('a short trip count skips the extra compilation', async () => {

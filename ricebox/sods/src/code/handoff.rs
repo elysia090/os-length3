@@ -23,12 +23,10 @@ impl Code {
             return false;
         };
         if let Some(cpu) = cpu {
-            let remaining = cpu.registers[joined.counter_register] as u32;
-            // Zero wraps on the first DEC and represents a full counter cycle.
-            if remaining != 0 && remaining <= joined.compile_threshold {
+            if !joined.countdown.should_compile(&cpu.registers) {
                 #[cfg(target_arch = "wasm32")]
                 if let Some(v) = closing_entry_id.and_then(|id| self.entries[id as usize].version.as_mut()) {
-                    v.join_minimum_remaining = Some((joined.counter_register, joined.compile_threshold));
+                    v.join_minimum_remaining = Some(joined.countdown);
                 }
                 return false;
             }

@@ -33,6 +33,10 @@ impl RetiredPages {
         Self { origin, pages, words: Box::default() }
     }
 
+    pub(super) fn unchanged(&self) -> bool {
+        self.words.is_empty()
+    }
+
     #[inline(never)]
     pub(super) fn retire(&mut self, page: u64) {
         let mut bit = (page - self.origin) as usize;

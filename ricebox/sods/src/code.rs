@@ -3,6 +3,8 @@
 //! revalidates its captured dependencies. Editable CFG views are not guards.
 #[cfg(any(target_arch = "wasm32", test))]
 mod byte_copy;
+#[cfg(target_arch = "wasm32")]
+mod word_fold;
 #[cfg(any(target_arch = "wasm32", test))]
 mod handoff;
 mod template;
@@ -30,6 +32,8 @@ struct CallFrame<'a> {
     // Set only from the exact plan of the bound entry, never from the
     // memory helper's operands. Ordinary stack calls carry no copy shape.
     byte_copy: Option<ByteCopy>,
+    #[cfg(target_arch = "wasm32")]
+    word_fold: Option<crate::tier::word_fold::WordFold>,
 }
 /// The emitted region always addresses a wasm32 frame, even in native tests.
 pub(crate) mod frame_offset {
@@ -72,11 +76,13 @@ struct Version {
     memory_epoch: u64,
     byte_copy: Option<ByteCopy>,
     #[cfg(target_arch = "wasm32")]
+    word_fold: Option<crate::tier::word_fold::WordFold>,
+    #[cfg(target_arch = "wasm32")]
     joined_lap: bool,
     #[cfg(target_arch = "wasm32")]
     join_checked_epoch: u64,
     #[cfg(target_arch = "wasm32")]
-    join_minimum_remaining: Option<(usize, u32)>,
+    join_minimum_remaining: Option<crate::tier::HandoffCountdown>,
     pc_ordered: bool,
     #[cfg(target_arch = "wasm32")]
     cursor: bool,
@@ -431,6 +437,8 @@ impl Code {
             cursor,
             byte_copy: p.plan.byte_copy(),
             #[cfg(target_arch = "wasm32")]
+            word_fold: self.direct_loops.then(|| crate::tier::word_fold::WordFold::recognize(&p.plan.operations)).flatten(),
+            #[cfg(target_arch = "wasm32")]
             joined_lap: !p.joined_sources.is_empty(),
             #[cfg(target_arch = "wasm32")]
             join_checked_epoch: 0,
@@ -537,10 +545,14 @@ impl Code {
         let (id, scratch) = if let Some(id) = direct.filter(|&id| !resume_joined_lap && self.validate(id, index, memory)) {
             (id, 0)
         } else {
-            let c = cursor.filter(|_| linked)?;
+            let c = cursor?;
             let e = &self.entries[c.entry as usize];
             let plan = &e.version.as_ref()?.plan;
-            if e.generation != c.generation || plan.operations[c.operation as usize].pc != cpu.pc {
+            // A private register loop may start outside the cold linked chain.
+            // It can only resume its own exact cut, never adopt a new entry.
+            if e.generation != c.generation || (!linked && !plan.owner_local())
+                || plan.operations.get(c.operation as usize)?.pc != cpu.pc
+            {
                 return None;
             }
             let delta = u32::try_from(cpu.pc.checked_sub(plan.entry)?).ok()?;
@@ -561,6 +573,7 @@ impl Code {
             fault: None,
             single_mapping,
             byte_copy: v.byte_copy,
+            word_fold: v.word_fold,
             dst: 0,
             next: 0,
             operands: if v.template { &v.plan.operations } else { &[] },
@@ -599,8 +612,9 @@ impl Code {
                 selected.is_some_and(|op|matches!(op.rule.instruction,I::Branch(..)|I::Jump(_)) &&
                 [op.taken,op.fallthrough].iter().any(|t|matches!(t,Target::Outside(e) if e.kind==ExitKind::Cold && e.pc==cpu.pc)))
             };
-        if linked && v.cursor && retired == budget && !returned && !outside_direct
+        if v.cursor && retired == budget && !returned && !outside_direct
             && frame.fault.is_none() && v.pc_ordered && cpu.pc > v.plan.entry
+            && (linked || v.plan.owner_local())
         {
             if let Ok(i) = v.plan.operations.binary_search_by_key(&cpu.pc, |op| op.pc) {
                 self.cursor = Some(Cursor {
@@ -613,9 +627,8 @@ impl Code {
         Some(Executed {
             #[cfg(target_arch = "wasm32")]
             closing_handoff: (completed && frame.fault.is_none() && !v.joined_lap
-                && (v.join_checked_epoch != self.work.bindings || v.join_minimum_remaining.is_some_and(|(reg, threshold)| {
-                    let laps = cpu.registers[reg] as u32;
-                    laps == 0 || laps > threshold
+                && (v.join_checked_epoch != self.work.bindings || v.join_minimum_remaining.is_some_and(|countdown| {
+                    countdown.should_compile(&cpu.registers)
                 })) && last.is_some_and(|op| {
                 matches!(op.rule.instruction, I::Branch(5, ..))
                     && matches!(op.taken, Target::Outside(e) if e.pc == cpu.pc && matches!(e.kind, ExitKind::Handoff | ExitKind::Cold))
@@ -704,6 +717,10 @@ unsafe extern "C" fn sods_region_stack(frame: *mut CallFrame, first: u64, second
     let frame = unsafe { &mut *frame };
     if !frame.operands.is_empty() {
         return u32::from(template::stage(frame, first, second).is_some());
+    }
+    if let Some(shape) = frame.word_fold {
+        let Ok(budget) = u32::try_from(first) else { return 0 };
+        return if second == 0 { word_fold::execute(frame, budget, shape) } else { 0 };
     }
     if let Some(shape) = frame.byte_copy {
         let Ok(budget) = u32::try_from(first) else {

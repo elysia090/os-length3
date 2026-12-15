@@ -7,8 +7,7 @@ use crate::region::ExitKind;
 pub(crate) struct JoinedLap {
     pub(crate) plan: Plan,
     pub(crate) source_entries: Vec<u64>,
-    pub(crate) counter_register: usize,
-    pub(crate) compile_threshold: u32,
+    pub(crate) countdown: HandoffCountdown,
 }
 
 pub(crate) fn join<'a>(
@@ -62,12 +61,8 @@ pub(crate) fn join<'a>(
             ));
             plan.operations.push(Operation { taken: Target::Inside(0), ..op });
             let chain = RegisterLoop::read_operations(root, &plan.operations, true)?;
-            if !matches!(chain.operations.last()?.rule.instruction, Instruction::Alu(Alu::Dec, Width::Dword, ..)) {
-                return None;
-            }
-            let (counter_register, compile_threshold) =
-                dec_jnz::DecLatch::recognize(&chain)?.handoff_minimum()?;
-            return Some(JoinedLap { plan, source_entries, counter_register, compile_threshold });
+            let countdown = dec_jnz::DecLatch::recognize(&chain)?.handoff_minimum()?;
+            return Some(JoinedLap { plan, source_entries, countdown });
         }
         match op.taken {
             Target::Inside(i) => {
@@ -122,7 +117,11 @@ mod tests {
         let plans = example();
         let joined = join(0x20, None, |pc| plans.iter().find(|p| p.entry == pc)).unwrap();
         assert_eq!(joined.source_entries, [0x20, 0x30, 0x40]);
-        assert_eq!((joined.counter_register, joined.compile_threshold), (1, 624));
+        let mut registers = [0; 16];
+        registers[1] = 624;
+        assert!(!joined.countdown.should_compile(&registers));
+        registers[1] += 1;
+        assert!(joined.countdown.should_compile(&registers));
         assert_eq!(joined.plan.dependencies, plans.iter().flat_map(|p| p.dependencies.iter().copied()).collect::<Vec<_>>());
         assert_eq!(joined.plan.handoffs, 0);
         let fused = joined.plan.compile_with_loops(true, true).unwrap();

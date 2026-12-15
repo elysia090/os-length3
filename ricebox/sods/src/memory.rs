@@ -205,6 +205,12 @@ pub trait ExternalMemory {
     fn epoch(&self) -> u64;
     fn authorized(&self, address: u64, source: ByteSource) -> bool;
 }
+#[derive(Clone, Copy)]
+struct ReadableWordPage {
+    guest_page: u64,
+    frame_slot: u32,
+}
+
 #[derive(Default)]
 pub struct Memory {
     frames: Vec<Frame>,
@@ -213,6 +219,7 @@ pub struct Memory {
     next_range: u64,
     free: Vec<u32>,
     maps: Rc<RefCell<PageTable>>,
+    word_read_page: Cell<Option<ReadableWordPage>>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     lookups: Rc<Cell<Option<LookupRequest>>>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -607,6 +614,7 @@ impl Memory {
         }
         let mapping = self.next_mapping;
         self.next_mapping = mapping.checked_add(frames.len() as u32).expect("pristine image capacity");
+        self.word_read_page.set(None);
         self.maps.borrow_mut().install_tail(InitialTail {
             lo, hi, first, mapping, permissions, offset, allocation,
             base: self.allocations[allocation].base.clone(),
@@ -632,6 +640,7 @@ impl Memory {
             return Err("obsolete frame");
         }
         let page = address >> 12;
+        self.word_read_page.set(None);
         let old = self.maps.borrow().view(page).map(|m| (m.id, m.frame));
         self.lookups.set(None);
         let id = if let Some(ref old) = old {
@@ -668,6 +677,7 @@ impl Memory {
         Ok(())
     }
     pub fn unmap(&mut self, address: u64, index: &mut SpanIndex) {
+        self.word_read_page.set(None);
         self.lookups.set(None);
         let mapping = self.maps.borrow_mut().remove(&(address >> 12));
         if let Some((id, frame)) = mapping {
@@ -688,6 +698,7 @@ impl Memory {
             return Err("invalid mapping");
         }
         self.lookups.set(None);
+        self.word_read_page.set(None);
         let mut maps = self.maps.borrow_mut();
         let m = maps.get_mut(&(address >> 12)).ok_or("unmapped page")?;
         index.remap(m.id);
@@ -980,12 +991,54 @@ impl Memory {
         let s=self.source(address,EXECUTE)?;
         Ok(Some((&self.frame_bytes(s.frame)[usize::from(s.offset)..],s)))
     }
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn fold_readable_words(&self, address: u64, limit: u32) -> Result<Option<(u64, u64, u32)>, Fault> {
+        let offset = address as usize & (PAGE - 1);
+        let maximum = (limit as usize).saturating_mul(8);
+        let extent = self.maps.borrow().original_read_extent(address, maximum);
+        let bytes = if let Some((allocation, start, length)) = extent {
+            &self.allocations[allocation].bytes[start..start + length / 8 * 8]
+        } else {
+            let length = maximum.min(PAGE - offset) / 8 * 8;
+            if length == 0 {
+                return Ok(None);
+            }
+            let source = self.source(address, READ)?;
+            &self.frame_bytes(source.frame)[offset..offset + length]
+        };
+        let Some((rest, last)) = bytes.split_last_chunk::<8>() else { return Ok(None) };
+        let last = u64::from_le_bytes(*last);
+        let total = last.wrapping_add(unsafe { sum_wasm_words(rest) });
+        Ok(Some((total, last, (bytes.len() / 8) as u32)))
+    }
+
+    /// Cache page authority, not the bytes. Mapping operations clear the
+    /// hint before changing permissions or recycling frames.
+    fn read_resident_word(&self, address: u64, offset: usize) -> Result<u64, Fault> {
+        let page = address >> 12;
+        let frame = if let Some(cached) = self.word_read_page.get()
+            && cached.guest_page == page
+        {
+            cached.frame_slot
+        } else {
+            let frame = self.source(address, READ)?.frame;
+            self.word_read_page.set(Some(ReadableWordPage { guest_page: page, frame_slot: frame }));
+            frame
+        };
+        let bytes = self.frame_bytes(frame);
+        Ok(u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap()))
+    }
+
     pub fn read(&self, address: u64, length: usize) -> Result<u64, Fault> {
         assert!(length <= 8);
         if let Some(m) = &self.external {
             let mut bytes = [0; 8];
             m.read(address, &mut bytes[..length])?;
             return Ok(u64::from_le_bytes(bytes));
+        }
+        let offset = address as usize & (PAGE - 1);
+        if self.lookup_slot.is_none() && length == 8 && offset <= PAGE - 8 {
+            return self.read_resident_word(address, offset);
         }
         if let Some(span) = self.host_span(address, length, READ)? {
             return Ok(self.read_span(span.source, length));
@@ -1358,3 +1411,24 @@ mod vector_tests;
 #[cfg(test)]
 #[path = "../test/unit/memory/uname.rs"]
 mod uname_tests;
+
+
+#[cfg(target_arch = "wasm32")]
+#[target_feature(enable = "simd128")]
+unsafe fn sum_wasm_words(bytes: &[u8]) -> u64 {
+    use core::arch::wasm32::{i64x2_add, i64x2_extract_lane, i64x2_splat, v128, v128_load};
+    let zero = i64x2_splat(0);
+    let [mut a,mut b,mut c,mut d] = [zero;4];
+    let (blocks, remainder) = bytes.as_chunks::<64>();
+    for block in blocks {
+        let p = block.as_ptr();
+        // Every load is inside a checked 64-byte block of this borrowed extent.
+        a = i64x2_add(a, unsafe { v128_load(p.cast::<v128>()) });
+        b = i64x2_add(b, unsafe { v128_load(p.add(16).cast::<v128>()) });
+        c = i64x2_add(c, unsafe { v128_load(p.add(32).cast::<v128>()) });
+        d = i64x2_add(d, unsafe { v128_load(p.add(48).cast::<v128>()) });
+    }
+    let paired = i64x2_add(i64x2_add(a,b),i64x2_add(c,d));
+    let folded = i64x2_extract_lane::<0>(paired).wrapping_add(i64x2_extract_lane::<1>(paired)) as u64;
+    remainder.as_chunks::<8>().0.iter().fold(folded, |sum, word| sum.wrapping_add(u64::from_le_bytes(*word)))
+}

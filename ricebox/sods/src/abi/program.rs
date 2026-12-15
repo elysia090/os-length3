@@ -297,7 +297,7 @@ fn translate_input(bias: u64, explicit: u32, mode: Prepare) -> u32 {
         return 0;
     }
     if mode == Prepare::Direct {
-        let entry = prepare_entry(&admitted);
+        let entry = prepare_entry(&admitted, true);
         ENTRY.with_borrow_mut(|v| *v = entry.packet());
         admitted.static_process();
         #[cfg(target_arch = "wasm32")]
@@ -330,7 +330,7 @@ fn translate_input(bias: u64, explicit: u32, mode: Prepare) -> u32 {
     ];
     // Do not conflate the loader snapshot with the code produced next.
     // Only the object and compact frame enter root-image construction.
-    let entry = prepare_entry(&admitted);
+    let entry = prepare_entry(&admitted, false);
     drop(admitted);
     let output = if mode == Prepare::Raw {
         let Some(result) = BUILDER.with_borrow(|builder| {
@@ -351,8 +351,12 @@ fn translate_input(bias: u64, explicit: u32, mode: Prepare) -> u32 {
     OUTPUT.with_borrow_mut(|out| *out = output);
     1
 }
-fn prepare_entry(admitted: &Engine) -> Object {
-    let entry = Object::discover(&admitted.memory, admitted.cpu.pc);
+fn prepare_entry(admitted: &Engine, hosted: bool) -> Object {
+    let entry = if hosted {
+        Object::discover_hosted(&admitted.memory, admitted.cpu.pc)
+    } else {
+        Object::discover(&admitted.memory, admitted.cpu.pc)
+    };
     ENTRY_WORK.set(std::array::from_fn(|i| {
         u32::from_le_bytes(entry.records[4 * i..4 * i + 4].try_into().unwrap())
     }));

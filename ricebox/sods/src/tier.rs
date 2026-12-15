@@ -3,13 +3,17 @@
 //! effects and failed read guards still leave before the next instruction.
 //! Both paths return the exact completed prefix for every finite budget.
 pub(crate) mod byte_copy;
+pub(crate) mod word_fold;
 #[cfg_attr(not(target_arch="wasm32"), allow(dead_code))]
 pub(crate) mod entry;
 mod direct_dag;
 mod frame;
+pub(crate) mod xmm_loop;
 mod register_block;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) use register_block::handoff_lap::join as join_handoff_lap;
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) use register_block::HandoffCountdown;
 mod scoped_read;
 pub(crate) mod template;
 
@@ -469,59 +473,9 @@ fn emit_pure(b: &mut Bytes, o: &crate::region::Operation, entry: u64) {
         _ => unreachable!(),
     }
 }
-/// An owner-local extension, never part of the portable recipe language.
-pub(crate) fn paddd(i: Instruction) -> Option<(u8, u8)> {
-    match i {
-        Instruction::VectorBinary(crate::x86::VectorOp::Add(4), dst, Operand::Register(src))
-            if dst < 16 && src.index < 16 && !src.high => Some((dst, src.index)),
-        _ => None,
-    }
-}
-
-pub(crate) fn closed_paddd_loop(ops: &[crate::region::Operation]) -> bool {
-    let Some((last, body)) = ops.split_last() else { return false };
-    let Some(head) = body.first() else { return false };
-    let Instruction::Branch(_, disp) = last.rule.instruction else { return false };
-    let exit = last.pc.wrapping_add(u64::from(last.rule.length));
-    paddd(head.rule.instruction).is_some()
-        && exit.wrapping_add(disp as u64) == head.pc
-        && matches!(last.taken, Target::Inside(0))
-        && matches!(last.fallthrough, Target::Outside(Exit { pc, kind: ExitKind::Cold }) if pc == exit)
-        && body.iter().enumerate().all(|(i, op)| {
-            let insn = op.rule.instruction;
-            (paddd(insn).is_some() || register_only(insn))
-                && !matches!(insn, Instruction::Branch(..) | Instruction::Jump(_))
-                && matches!(op.taken, Target::Inside(n) if n as usize == i + 1)
-                && op.pc.wrapping_add(u64::from(op.rule.length)) == ops[i + 1].pc
-        })
-}
-
-fn emit_paddd(b: &mut Bytes, dst: u8, src: u8) {
-    let offset = |r: u8, lane: u64| {
-        core::mem::offset_of!(crate::cpu::Cpu, vectors) as u64 + 16 * u64::from(r) + 4 * lane
-    };
-    // Snapshot both inputs on the operand stack before writing any lane.
-    // Four wrapping i32 adds neither propagate carry nor require Wasm SIMD.
-    for lane in 0..4 {
-        b.local(CPU);
-        for r in [dst, src] {
-            b.local(CPU);
-            b.op(0x28);
-            b.u(2);
-            b.u(offset(r, lane));
-        }
-        b.op(0x6a);
-    }
-    for lane in (0..4).rev() {
-        b.op(0x36);
-        b.u(2);
-        b.u(offset(dst, lane));
-    }
-}
-
 impl Plan {
     pub(crate) fn owner_local(&self) -> bool {
-        self.operations.first().is_some_and(|o| paddd(o.rule.instruction).is_some())
+        self.operations.first().is_some_and(|o| xmm_loop::decode(o.rule.instruction).is_some())
     }
 
     pub(crate) fn byte_copy(&self) -> Option<byte_copy::ByteCopy> {
@@ -532,6 +486,9 @@ impl Plan {
         self.compile_with_loops(false, false)
     }
     pub(crate) fn compile_with_loops(&self, direct_loops: bool, allow_cursor: bool) -> Option<Vec<u8>> {
+        if direct_loops && word_fold::WordFold::recognize(&self.operations).is_some() {
+            return Some(byte_copy::ByteCopy::span_module(true));
+        }
         if self.byte_copy().is_some() {
             return Some(byte_copy::ByteCopy::module());
         }
@@ -541,7 +498,7 @@ impl Plan {
         }
         let local = self.owner_local();
         if local {
-            if self.entry != self.operations[0].pc || !closed_paddd_loop(&self.operations) {
+            if self.entry != self.operations[0].pc || !xmm_loop::closed(&self.operations) {
                 return None;
             }
         } else if self.operations.iter().enumerate()
@@ -549,6 +506,11 @@ impl Plan {
         {
             return None;
         }
+        let packed = if local {
+            xmm_loop::XmmCountdown::recognize(&self.operations)
+        } else {
+            None
+        };
         let reads_memory = self.operations.iter().any(|o| {
             memory_operand(o.rule.instruction).is_some()
                 || matches!(o.rule.instruction, Instruction::Return(_))
@@ -579,13 +541,13 @@ impl Plan {
         // a linked loop can re-enter it without emitting another suffix.
         // Only the grouped Qword block accepts its header exclusively.
         // A 32-bit latch keeps the original cursor and generic suffix.
-        let cursor = allow_cursor
+        let cursor = (allow_cursor || packed.is_some())
             && block.is_none()
             && self.operations.iter().enumerate().any(|(i, op)| {
                 matches!(op.taken, Target::Inside(j) if j as usize <= i)
             });
         let mut b = Bytes(Vec::with_capacity(256));
-        b.u(if block.is_some() || scoped.is_some() { 6 } else { 5 });
+        b.u(if block.is_some() || scoped.is_some() || packed.is_some() { 6 } else { 5 });
         b.u(17);
         b.byte(0x7e);
         b.u(1);
@@ -602,7 +564,11 @@ impl Plan {
             b.u(2);
             b.byte(0x7f);
         }
-        let guarded = dag.is_some() || latch.is_some();
+        if let Some(loop_) = &packed {
+            b.u(loop_.locals().into());
+            b.byte(0x7f);
+        }
+        let guarded = dag.is_some() || latch.is_some() || packed.is_some();
         if block.is_some() || guarded {
             // A zero grant has no effect: return before reading even a valid frame.
             b.local(1);
@@ -652,7 +618,9 @@ impl Plan {
             if guarded {
                 b.op(0x02);
                 b.byte(0x40);
-                if let Some(latch) = latch {
+                if let Some(loop_) = &packed {
+                    loop_.emit(&mut b, cursor);
+                } else if let Some(latch) = latch {
                     latch.emit(&mut b, cursor);
                 } else if let Some(dag) = &dag {
                     dag.fast(&mut b, self, scoped, cursor);
@@ -777,9 +745,8 @@ impl Plan {
                         b.local(B);
                         b.set(REGS + 4);
                     }
-                    Instruction::VectorBinary(..) => {
-                        let (dst, src) = paddd(instruction)?;
-                        emit_paddd(&mut b, dst, src);
+                    Instruction::VectorBinary(..) | Instruction::SignedIntToDouble(..) => {
+                        xmm_loop::decode(instruction)?.emit(&mut b);
                     }
                     _ => emit_pure(&mut b, o, self.entry),
                 }

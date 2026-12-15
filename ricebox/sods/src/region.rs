@@ -581,7 +581,7 @@ impl Graph {
         // when even one distinct start per byte fits in the graph forever.
         let head = self.nodes[first as usize].rule.instruction;
         let local = allow_local && !self.by_pc.contains_offset(LIMIT as u32)
-            && crate::tier::paddd(head).is_some();
+            && crate::tier::xmm_loop::decode(head).is_some();
         if !local && !crate::tier::supported(head) {
             return None;
         }
@@ -640,7 +640,7 @@ impl Graph {
                     continue;
                 }
                 let insn = target_node.rule.instruction;
-                if !crate::tier::supported(insn) && !(local && crate::tier::paddd(insn).is_some()) {
+                if !crate::tier::supported(insn) && !(local && crate::tier::xmm_loop::decode(insn).is_some()) {
                     *target = Target::Outside(Exit {
                         pc,
                         kind: ExitKind::SideEffect,
@@ -667,7 +667,7 @@ impl Graph {
             dependencies.push(node.dependency);
             at += 1;
         }
-        if local && !crate::tier::closed_paddd_loop(&operations) {
+        if local && !crate::tier::xmm_loop::closed(&operations) {
             return None;
         }
         self.work.plans += 1;

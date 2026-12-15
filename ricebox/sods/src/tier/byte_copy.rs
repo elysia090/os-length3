@@ -101,6 +101,10 @@ impl ByteCopy {
     /// copy shape through its private frame; no layout or import change is
     /// needed in either a resident-only or an existing Wasm host.
     pub(crate) fn module() -> Vec<u8> {
+        Self::span_module(false)
+    }
+
+    pub(crate) fn span_module(resume: bool) -> Vec<u8> {
         let mut m = Bytes(b"\0asm\x01\0\0\0".to_vec());
         let mut types = Bytes::default();
         types.u(2);
@@ -125,10 +129,15 @@ impl ByteCopy {
         funcs.u(0);
         m.section(3, funcs);
         let mut exports = Bytes::default();
-        exports.u(1);
+        exports.u(if resume { 2 } else { 1 });
         exports.name("run");
         exports.byte(0);
         exports.u(1);
+        if resume {
+            exports.name("resume");
+            exports.byte(0);
+            exports.u(1);
+        }
         m.section(7, exports);
         let mut body = Bytes::default();
         body.u(0);

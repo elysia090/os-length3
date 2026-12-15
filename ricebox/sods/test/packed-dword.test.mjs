@@ -1,21 +1,25 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
-import {open, run} from '../src/index.mjs';
+import {createElfRunner, open, run} from '../src/index.mjs';
 import {assemble, module} from './runtime/support.mjs';
 import {bootDirect} from './runtime/branch-dag/direct-owner.mjs';
 
-const translate = await open(await readFile(process.env.SODS_WASM));
+const compiler = await readFile(process.env.SODS_WASM);
+const translate = await open(compiler);
+const runElf = await createElfRunner(compiler);
 const options = {argv: ['guest'], env: [], randomBytes: new Uint8Array(16)};
 const silent = () => assert.fail('unexpected I/O');
 const exit = 'mov $60,%eax; mov $37,%edi; syscall';
 const body = 'paddd %xmm15,%xmm15; paddd %xmm8,%xmm15';
-const loop = (ops, n = 32768) => `movdqu left(%rip),%xmm15
+const convert = 'cvtsi2sdl %ecx,%xmm15; paddd %xmm15,%xmm8';
+const mixed = 'psubd %xmm15,%xmm8; paddd %xmm8,%xmm15';
+const loop = (ops, n = 32768, counter = '%ecx', carry = 'stc') => `movdqu left(%rip),%xmm15
 movdqu right(%rip),%xmm8
-mov $${n},%ecx
-stc
+mov $${n},${counter}
+${carry}
 header: ${ops}
-dec %ecx; jnz header
+dec ${counter}; jnz header
 setc %bl; setz %bh; setp %al; seto %ah
 sub $40,%rsp
 movdqu %xmm15,(%rsp); movdqu %xmm8,16(%rsp)
@@ -28,35 +32,113 @@ ${exit}
 left:  .long 0xffffffff, 0x80000000, 0x7fffffff, 17
 right: .long 0x80000001, 0xffffffff, 0, 0x7fffffff`;
 
-test('a local packed add snapshots both operands and preserves flags and every budget cut', async () => {
-  const f = await assemble(loop(body));
-  const generated = bootDirect(module, f.bytes, silent);
-  const reference = bootDirect(module, f.bytes, silent);
-  generated.linkedEntries();
-  assert.equal(generated.run(8192, true).code, 6);
-  const at = generated.work().retired;
-  assert.equal(reference.run(Number(at)).code, 0);
-  assert.equal(generated.context().pc, f.symbols.get('header'));
-  assert.deepEqual(generated.context(), reference.context());
-  const compiled = await WebAssembly.compile(generated.pendingModule());
-  assert.deepEqual(WebAssembly.Module.imports(compiled), [
-    {module: 'engine', name: 'memory', kind: 'memory'}
-  ]);
-  assert.ok(await generated.compilePending());
-  for (const grant of [0, 1, 1, 1, 1, 2, 3, 4, 8191, 0, 8192, 8193]) {
-    assert.equal(generated.run(grant, true).code, 0);
-    assert.equal(reference.run(grant).code, 0);
+test('packed loops resume every exact cut in the same generated function', async () => {
+  for (const [ops, counter, carry] of [
+    [body, '%ecx', 'stc'],
+    [mixed, '%rcx', 'clc'],
+    [convert, '%ecx', 'clc'],
+    [convert, '%rcx', 'stc'],
+    ['cvtsi2sdl %r9d,%xmm15; psubd %xmm15,%xmm8', '%ecx', 'mov $0x80000000,%r9d; stc'],
+    ['psubd %xmm8,%xmm8; psubd %xmm15,%xmm8; paddd %xmm8,%xmm15', '%ecx', 'stc'],
+  ]) {
+    const count = 12289;
+    const f = await assemble(loop(ops, count, counter, carry));
+    const generated = bootDirect(module, f.bytes, silent);
+    const reference = bootDirect(module, f.bytes, silent);
+    generated.linkedEntries();
+    assert.equal(generated.run(8192, true).code, 6);
+    const start = generated.work();
+    assert.equal(reference.run(Number(start.retired)).code, 0);
+    assert.equal(generated.context().pc, f.symbols.get('header'));
     assert.deepEqual(generated.context(), reference.context());
-    assert.equal(generated.work().units, reference.work().units);
-    assert.equal(generated.work().retired, reference.work().retired);
+    const compiled = await WebAssembly.compile(generated.pendingModule());
+    assert.deepEqual(WebAssembly.Module.imports(compiled), [
+      {module: 'engine', name: 'memory', kind: 'memory'}
+    ]);
+    assert.deepEqual(WebAssembly.Module.exports(compiled).map(e => e.name), ['run', 'resume']);
+    assert.ok(await generated.compilePending());
+
+    let spent = 0;
+    const cost = ops.split(';').length + 2;
+    const remaining = Number(generated.context().gpr[1]) * cost;
+    const checkCut = grant => {
+      assert.equal(generated.run(grant, true).code, 0);
+      assert.equal(reference.run(grant).code, 0);
+      spent += grant;
+      assert.deepEqual(generated.context(), reference.context());
+      const work = generated.work();
+      assert.equal(work.units, reference.work().units);
+      assert.equal(work.retired, reference.work().retired);
+      assert.equal(work.tier1Retired - start.tier1Retired, BigInt(spent));
+    };
+    // Cross the DEC and branch separately, then resume into a full lap from
+    // each interior position. End exactly on the natural, not-taken branch.
+    for (let i = 0; i < cost; i++) checkCut(1);
+    for (let i = 0; i < cost; i++) checkCut(2 * cost + 1);
+    for (const grant of [0, 8191, 0, 8192, 8193]) checkCut(grant);
+    checkCut(remaining - spent);
+    assert.equal(generated.context().gpr[1], 0n);
+    assert.equal(reference.work().tier1Retired, 0n);
   }
-  assert.ok(generated.work().tier1Retired > 24000n);
-  assert.equal(reference.work().tier1Retired, 0n);
 });
 
-test('packed adds stay private; mixed, short and large-domain loops remain resident', async () => {
+test('a wrap or signed overflow in the packed loop counter preserves DEC flags', async () => {
+  for (const [n, counter] of [
+    [0, '%ecx'], ['0x80000400', '%ecx'], ['0x8000000000000400', '%rcx'],
+    ['0x100000000', '%rcx'],
+  ]) {
+    const f = await assemble(loop(mixed, n, counter), false, false);
+    const generated = bootDirect(module, f.bytes, silent);
+    const reference = bootDirect(module, f.bytes, silent);
+    generated.linkedEntries();
+    assert.equal(generated.run(8192, true).code, 6);
+    assert.equal(reference.run(Number(generated.work().retired)).code, 0);
+    assert.ok(await generated.compilePending());
+    // Choose the exact sign transition from the live counter; the hot
+    // threshold is not an architectural property.
+    const sign = counter === '%ecx' ? 1n << 31n : 1n << 63n;
+    const distance = generated.context().gpr[1] - sign + 1n;
+    const grants = distance > 0n && distance < 4096n ? [Number(distance) * 4, 1] : [7, 8193];
+    for (const grant of grants) {
+      assert.equal(generated.run(grant, true).code, 0);
+      assert.equal(reference.run(grant).code, 0);
+      assert.deepEqual(generated.context(), reference.context());
+    }
+  }
+});
+
+test('integer conversion observes the current signed low dword before each batched DEC', async () => {
+  for (const [initial, counter] of [['0x80002000', '%ecx'], ['0x100002000', '%rcx']]) {
+    const f = await assemble(loop(convert, initial, counter), false, false);
+    const generated = bootDirect(module, f.bytes, silent);
+    const reference = bootDirect(module, f.bytes, silent);
+    generated.linkedEntries();
+    assert.equal(generated.run(8192, true).code, 6);
+    assert.equal(reference.run(Number(generated.work().retired)).code, 0);
+    assert.ok(await generated.compilePending());
+    // Reach INT_MIN or dword zero first, then observe the next two values.
+    const boundary = BigInt(initial) - 8192n;
+    const laps = generated.context().gpr[1] - boundary;
+    assert.ok(laps > 0n);
+    for (const grant of [Number(laps) * 4, 8, 1, 9]) {
+      assert.equal(generated.run(grant, true).code, 0);
+      assert.equal(reference.run(grant).code, 0);
+      assert.deepEqual(generated.context(), reference.context());
+    }
+  }
+});
+
+test('packed arithmetic stays private; unsupported forms and large domains remain resident', async () => {
   for (const [source, expected] of [
     [loop(body), 1],
+    [loop(convert), 1],
+    [loop(convert, 16384, '%rcx', 'mov $0x7fffffffffffffff,%rax; cvtsi2sdq %rax,%xmm7; stc'), 1],
+    [loop('cvtsi2sdl %r9d,%xmm15', 16384, '%ecx', 'mov $0x80000000,%r9d; stc'), 1],
+    [loop('cvtsi2sdl right(%rip),%xmm15'), 0],
+    [loop('cvtsi2sdq %rcx,%xmm15'), 0],
+    [loop(mixed, 32771, '%rcx', 'clc'), 1],
+    [loop('psubd %xmm15,%xmm15; paddd %xmm8,%xmm15'), 1],
+    [loop('psubd right(%rip),%xmm15'), 0],
     [loop(body, 8), 0],
     [loop(body + '; pxor %xmm8,%xmm15'), 0],
     [loop('paddd right(%rip),%xmm15'), 0],
@@ -66,6 +148,13 @@ test('packed adds stay private; mixed, short and large-domain loops remain resid
     const f = await assemble(source);
     assert.equal(f.native.status, 37);
     assert.equal(f.native.stdout.length, 40);
+    const direct = [];
+    assert.equal(await runElf(f.bytes, (fd, bytes) => {
+      assert.equal(fd, 1);
+      direct.push(Buffer.from(bytes));
+      return bytes.length;
+    }, options), 37);
+    assert.deepEqual(Buffer.concat(direct), f.native.stdout);
     const image = translate(f.bytes);
     for (let owner = 1; owner <= 2; owner++) {
       const chunks = [];

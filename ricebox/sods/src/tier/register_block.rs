@@ -11,6 +11,8 @@ mod dec_jnz;
 pub(crate) mod handoff_lap;
 
 pub(super) use dec_jnz::DecLatch;
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) use dec_jnz::HandoffCountdown;
 
 pub(super) const MAX_LENGTH: usize = 64;
 const GROUP: u32 = 32;
@@ -24,14 +26,14 @@ pub(super) struct RegisterLoop<'a> {
     fallthrough: u64,
 }
 
-/// A Dword counter does not make a Qword block. In particular it must never
-/// enter Counted or the grouped prefix, both of which assume 64-bit operands.
-pub(super) struct MixedLatch<'a> {
+/// A pure countdown across direct jumps, or a narrow countdown that cannot
+/// use the whole-Qword register loop.
+pub(super) struct CountdownLoop<'a> {
     chain: RegisterLoop<'a>,
     latch: dec_jnz::DecLatch<'a>,
 }
 
-impl MixedLatch<'_> {
+impl CountdownLoop<'_> {
     pub(super) fn emit(&self, b: &mut Bytes, cursor: bool) {
         self.latch.emit(b, &self.chain, cursor);
     }
@@ -40,23 +42,19 @@ impl MixedLatch<'_> {
 impl<'a> RegisterLoop<'a> {
     // Keep the same selector for the scoped and ordinary compilation paths.
     #[inline(never)]
-    pub(super) fn select(plan: &'a Plan, direct_loops: bool) -> (Option<Self>, Option<MixedLatch<'a>>) {
+    pub(super) fn select(plan: &'a Plan, direct_loops: bool) -> (Option<Self>, Option<CountdownLoop<'a>>) {
         let Some(chain) = Self::from_plan(plan) else {
             let latch = direct_loops.then(|| {
                 let chain = Self::read_operations(plan.entry, &plan.operations, true)?;
-                if !matches!(chain.operations.last()?.rule.instruction,
-                    Instruction::Alu(Alu::Dec, Width::Dword, ..)) {
-                    return None;
-                }
                 let latch = dec_jnz::DecLatch::recognize(&chain)?;
-                Some(MixedLatch { chain, latch })
+                Some(CountdownLoop { chain, latch })
             }).flatten();
             return (None, latch);
         };
         let last = chain.operations.last().expect("nonempty register loop");
         if matches!(last.rule.instruction, Instruction::Alu(_, Width::Dword, ..)) {
             let latch = dec_jnz::DecLatch::recognize(&chain)
-                .map(|latch| MixedLatch { chain, latch });
+                .map(|latch| CountdownLoop { chain, latch });
             return (None, latch);
         }
         (Some(chain), None)

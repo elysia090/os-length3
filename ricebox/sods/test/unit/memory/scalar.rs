@@ -83,3 +83,25 @@ fn scalar_store_authorizes_both_pages_before_invalidating_either() {
     assert_eq!(m.read(u64::MAX, 0), Ok(0));
     assert_eq!(m.write(u64::MAX, 0, 0, &mut index), Ok(()));
 }
+
+#[test]
+fn resident_word_page_does_not_outlive_permissions_or_frame_binding() {
+    let mut memory = Memory::default();
+    let mut dependencies = SpanIndex::new(8);
+    let address = 0x2000;
+    let alias = 0x4000;
+    let a = memory.new_frame(&55u64.to_le_bytes());
+    memory.map(address, a, READ | WRITE, &mut dependencies).unwrap();
+    memory.map(alias, a, READ | WRITE, &mut dependencies).unwrap();
+    assert_eq!(memory.read(address, 8).unwrap(), 55);
+    memory.write(alias, 8, 13, &mut dependencies).unwrap();
+    assert_eq!(memory.read(address, 8).unwrap(), 13);
+    memory.protect(address, WRITE, &mut dependencies).unwrap();
+    assert_eq!(memory.read(address, 8), Err(Fault { address, access: READ, present: true }));
+    let b = memory.new_frame(&27u64.to_le_bytes());
+    memory.map(address, b, READ, &mut dependencies).unwrap();
+    assert_eq!(memory.read(address, 8).unwrap(), 27);
+    memory.unmap(address, &mut dependencies);
+    assert_eq!(memory.read(address, 8), Err(Fault { address, access: READ, present: false }));
+    assert_eq!(memory.read(alias, 8).unwrap(), 13);
+}

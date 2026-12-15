@@ -10,6 +10,7 @@ pub(super) struct Dag {
     order: Vec<usize>,
     rank: Vec<usize>,
     longest: Vec<i32>,
+    incoming_flags: Vec<u64>,
 }
 fn edges(op: &Operation) -> ([Target; 2], usize) {
     (
@@ -30,27 +31,37 @@ fn same_lap(p: &Plan, t: Target) -> Option<&Operation> {
     }
 }
 
-// Every defined arithmetic lane is replaced before another observation.
-// A logical op can leave AF undefined, INC/DEC preserve CF, and ADC/SBB
-// consume it: none qualify as an unconditional kill here.
-fn overwrites_status(p: &Plan, t: Target) -> bool {
-    same_lap(p, t).is_some_and(|o| matches!(o.rule.instruction,
-        Instruction::Alu(Alu::Add | Alu::Sub | Alu::Compare | Alu::Neg, _,
-            Operand::Register(_), Operand::Register(_) | Operand::Immediate(_))
-    ))
+// Full laps have no budget cut between internal operations. Work backwards
+// from each possible observation, including a failed read before its ALU.
+fn flags_before(instruction: Instruction, live: u64) -> u64 {
+    if memory_operand(instruction).is_some() {
+        return ARITHMETIC;
+    }
+    match instruction {
+        Instruction::Branch(cc, _) => live | condition_lanes(cc),
+        Instruction::Carry(_) => live & !CF,
+        Instruction::Alu(Alu::Inc | Alu::Dec, ..) => live & CF,
+        Instruction::Alu(Alu::Adc | Alu::Sbb, ..) => CF,
+        Instruction::Alu(..) => 0,
+        _ => live,
+    }
 }
 
-fn fast_compare_lanes(p: &Plan, o: &Operation) -> Option<u64> {
-    if !matches!(o.rule.instruction,
-        Instruction::Alu(Alu::Test | Alu::Compare, _, Operand::Register(_),
-            Operand::Register(_) | Operand::Immediate(_))
-    ) {
-        return None;
-    }
-    let branch = same_lap(p, o.taken)?;
-    let Instruction::Branch(cc, _) = branch.rule.instruction else { return None };
-    (overwrites_status(p, branch.taken) && overwrites_status(p, branch.fallthrough))
-        .then(|| condition_lanes(cc))
+fn flags_after(incoming: &[u64], op: &Operation) -> u64 {
+    let (out, n) = edges(op);
+    out[..n].iter().fold(0, |live, edge| {
+        live | match *edge {
+            Target::Inside(i) if i != 0 => incoming[i as usize],
+            _ => ARITHMETIC,
+        }
+    })
+}
+
+fn needs_last(plan: &Plan, op: &Operation) -> bool {
+    let (out, n) = edges(op);
+    out[..n].iter().any(|&edge| {
+        same_lap(plan, edge).is_none_or(|next| memory_operand(next.rule.instruction).is_some())
+    })
 }
 
 impl Dag {
@@ -62,6 +73,7 @@ impl Dag {
         // Straight register loops already have a smaller compiler. Leave linear
         // fragments, stores, callback effects and non-header cycles unchanged.
         let mut join_branch = false;
+        let mut side_exit = false;
         let mut back = false;
         let mut deg = vec![0usize; n];
         for o in &p.operations {
@@ -74,6 +86,12 @@ impl Dag {
             {
                 join_branch = true;
             }
+            if c == 2 && matches!((out[0], out[1]),
+                (Target::Inside(i), Target::Outside(_)) |
+                (Target::Outside(_), Target::Inside(i)) if i != 0)
+            {
+                side_exit = true;
+            }
             for t in &out[..c] {
                 if let Target::Inside(j) = *t {
                     if j == 0 {
@@ -84,7 +102,12 @@ impl Dag {
                 }
             }
         }
-        if !back || !join_branch || deg[1..].contains(&0) {
+        if !back || deg[1..].contains(&0) {
+            return None;
+        }
+        // A branch that leaves the plan can terminate any lap. Its internal
+        // edge needs the same precharge/refund as one arm of a diamond.
+        if !join_branch && !(side_exit && p.operations.iter().all(|o| register_only(o.rule.instruction))) {
             return None;
         }
         let mut q = VecDeque::from([0]);
@@ -109,8 +132,11 @@ impl Dag {
         }
         let mut rank = vec![0; n];
         let mut longest = vec![0; n];
+        let mut incoming_flags = vec![0; n];
         for (idx, &i) in order.iter().enumerate().rev() {
             rank[i] = idx;
+            let op = &p.operations[i];
+            incoming_flags[i] = flags_before(op.rule.instruction, flags_after(&incoming_flags, op));
             let (out, c) = edges(&p.operations[i]);
             longest[i] = 1 + out[..c]
                 .iter()
@@ -121,7 +147,21 @@ impl Dag {
             order,
             rank,
             longest,
+            incoming_flags,
         })
+    }
+    // A JZ/JNZ with one exit has a unique continuing arm. Its cost is the
+    // maximum by construction, so bypassing the branch needs no refund.
+    fn continuation(&self, branch: &Operation, writes: u64) -> Option<(usize, bool)> {
+        let Instruction::Branch(cc @ (4 | 5), _) = branch.rule.instruction else {
+            return None;
+        };
+        let (target, on_zero) = match (branch.taken, branch.fallthrough) {
+            (Target::Inside(i), Target::Outside(_)) => (i as usize, cc == 4),
+            (Target::Outside(_), Target::Inside(i)) => (i as usize, cc == 5),
+            _ => return None,
+        };
+        (self.incoming_flags[target] & writes == 0).then_some((target, on_zero))
     }
     fn potential(p: &[i32], t: Target) -> i32 {
         match t {
@@ -220,18 +260,46 @@ impl Dag {
                     },
                 );
             }
-            // There is no budget cut, fault, or observable read between this
-            // comparison and either proved overwrite. Keep the ordinary
-            // emitter everywhere else, including the short-grant path.
-            if let (Some(lanes), Instruction::Alu(op, width, dst, src)) =
-                (fast_compare_lanes(p, o), o.rule.instruction)
-            {
-                arithmetic(b, op, width, dst, src, lanes);
+            if let Instruction::Alu(op, width, dst, src) = o.rule.instruction {
+                let writes = if matches!(op, Alu::Inc | Alu::Dec) {
+                    ARITHMETIC & !CF
+                } else {
+                    ARITHMETIC
+                };
+                let live = flags_after(&self.incoming_flags, o) & writes;
+                // Use the actual producer result before expanding flags. A
+                // header re-entry must also afford another complete lap.
+                if let Some(branch) = same_lap(p, o.taken)
+                    && let Some((target, on_zero)) = self.continuation(branch, writes)
+                {
+                    arithmetic(b, op, width, dst, src, 0);
+                    b.local(RESULT);
+                    b.op(0x50); // i64.eqz
+                    if !on_zero {
+                        b.op(0x45);
+                    }
+                    let depth = if target == 0 {
+                        b.local(LEFT);
+                        b.i32(self.longest[0]);
+                        b.op(0x4f); // i32.ge_u
+                        b.op(0x71);
+                        labels
+                    } else {
+                        (self.rank[target] - k - 1) as u32
+                    };
+                    b.op(0x0d);
+                    b.u(depth.into());
+                    publish_arithmetic(b, op, width, live);
+                } else {
+                    arithmetic(b, op, width, dst, src, live);
+                }
             } else {
                 emit_pure(b, o, p.entry);
             }
-            b.location(o.pc, p.entry);
-            b.set(LAST);
+            if needs_last(p, o) {
+                b.location(o.pc, p.entry);
+                b.set(LAST);
+            }
             if let Instruction::Branch(cc, _) = o.rule.instruction {
                 condition(b, cc);
                 b.op(0x04);

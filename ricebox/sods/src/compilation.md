@@ -81,11 +81,23 @@ publishing the replacement at the loop header. The other entry addresses
 remain independently callable.
 
 The joined body keeps state in one Wasm call. A budget cut resumes at the
-exact instruction. For independent ADD/SUB laps with a DEC32 counter, the
+exact instruction. For independent ADD/SUB laps with a DEC32 or DEC64 counter, the
 body may apply powers of the lap transformation and execute the final lap
 to recover flags. Guest retirement is charged for the full completed
 prefix, including the direct jumps. Short remaining trips do not justify
 a new compilation; a late reply cannot replace the current execution.
+A single-plan diamond may retain its actual branches and multiple exits.
+An early comparison of a countdown register can bound the initial hot
+work estimate; it does not skip the comparison in the generated loop.
+
+
+Register-only packed 32-bit addition and subtraction can keep XMM lanes
+in Wasm locals through full laps. The body executes every lane operation,
+then preserves the exact PC, flags, counter and registers at a grant
+boundary. A signed 32-bit register conversion to binary64 is exact and
+can run in the same loop. It changes only the low half of its destination
+XMM register and cannot raise the precision exception. General floating-
+point arithmetic and memory operands retain their existing rules.
 
 
 ## Preparation lifetime across process owners
