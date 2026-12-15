@@ -1,6 +1,7 @@
 /** Owned ELF images and fresh processes, backed by one resident Rust CPU. */
-import {attach,instantiate,residentExports,ownedDrive} from './engine.mjs';
-import {recordWork,recordCompilation} from './work.mjs';
+import {attach,instantiate,residentExports} from './engine.mjs';
+import {recordCompilation} from './work.mjs';
+import {observeOutput,runProcess} from './launch.mjs';
 import {programImage,imageState} from './image.mjs';
 import {learningCache,preparationProfile} from './learning.mjs';
 import {captureInputs,namespaceInput} from './input.mjs';
@@ -142,10 +143,10 @@ function entryObject(e) {
 }
 
 /** Compile the resident engine once. Translation admits and owns the source. */
-export function open(compilerBytes) { return openPath(compilerBytes, false); }
+export function createImageCompiler(compilerBytes) { return openImageCompiler(compilerBytes, false); }
 // Keep the compact source frame separate from the reusable resident module.
-export function openFixed(compilerBytes) { return openPath(compilerBytes, true); }
-async function openPath(compilerBytes, fixed) {
+export function createFixedImageCompiler(compilerBytes) { return openImageCompiler(compilerBytes, true); }
+async function openImageCompiler(compilerBytes, fixed) {
   const module = compilerBytes instanceof WebAssembly.Module ? compilerBytes : await compileResident(compilerBytes);
   const templates = WebAssembly.Module.customSections(module, 'sods.engine');
   if (templates.length !== 1) throw new TypeError('compiler needs exactly one sods.engine section');
@@ -207,7 +208,7 @@ async function openPath(compilerBytes, fixed) {
 
 /** Launch an ELF in a fresh resident instance without creating a reusable Image.
  * The private instance belongs to this launch. */
-export async function openDirect(compilerBytes) {
+export async function createElfRunner(compilerBytes) {
   const module = await compileResident(compilerBytes);
   const makeDirectory = directoryFactory(module);
   return async function runElf(elf, write, options = {}) {
@@ -239,7 +240,7 @@ function runOptions(write, options){
 }
 
 /** A raw independent Wasm root, compiled root, or owned Image has one CPU path. */
-export async function run(input, write, options = {}) {
+export async function runImage(input, write, options = {}) {
   // Seed bytes are owned before yielding; argv/env values are read on entry.
   const {realtimeMilliseconds,inputs}=runOptions(write,options);
   const state = imageState(input);
@@ -259,89 +260,9 @@ export async function run(input, write, options = {}) {
   return runProcess(process,state,inputs,output,options);
 }
 
-function observeOutput(write) {
-  let wrote = false;
-  return {
-    write(fd,bytes) { wrote = true; return write(fd,bytes); },
-    pending() { return wrote; },
-    take() { const pending = wrote; wrote = false; return pending; }
-  };
-}
-
-// The host gets a responsiveness target, not a prescribed guest-instruction
-// quantum. An individual dispatch or synchronous host call can overrun it.
-const hostTurnMilliseconds = 4;
-const maxGrant = 0xffff_ffff;
-function nextGrant(used, elapsed, headroom) {
-  // With no measured work, offer the smallest grant. Grow no faster than what
-  // the last real grant demonstrated, with bounded geometric exploration.
-  const next = elapsed > 0 ? Math.floor(used * headroom / elapsed) : maxGrant;
-  return Math.max(1, Math.min(maxGrant, used * 2, next));
-}
-
-async function runProcess(process,state,inputs,output,ordinaryOptions) {
-  process.start(inputs);
-  process.enableEntry();
-  if (state) process.linkedEntries();
-  const record = state?.work ? recordWork(state.work,process,true) : undefined;
-  if (ordinaryOptions?.files !== undefined) throw new TypeError('use the declared input namespace interface');
-  // A task turn, not a resolved Promise, admits owner messages. The channel
-  // is local to this run and is closed on every ordinary completion or error.
-  let channel, resume, remaining = process.startupGrant();
-  let deadline = performance.now() + hostTurnMilliseconds;
-  let sampled = 0, busyMs = 0;
-  let previousUnits = process.executionUnits();
-  const turn = () => new Promise(resolve => {
-    if (!channel) {
-      channel = new MessageChannel();
-      channel.port1.onmessage = () => { const next = resume; resume = undefined; next(); };
-    }
-    resume = resolve;
-    channel.port2.postMessage(null);
-  });
-  try {
-    for (;;) {
-      const started = performance.now();
-      const stop = process[ownedDrive](remaining, previousUnits);
-      busyMs += performance.now() - started;
-      const wrote = output.take();
-      const units = process.executionUnits(), consumed = units - previousUnits;
-      if (consumed < 0n || consumed > BigInt(remaining))
-        throw new Error("execution exceeded the supplied work budget");
-      previousUnits = units;
-      const actual = Number(consumed);
-      sampled += actual;
-      remaining -= actual;
-      record?.();
-      if (stop.code === 0 || stop.code === 6) {
-        if (stop.code === 6) {
-          await process.compilePending();
-          record?.();
-        }
-        const headroom = deadline - performance.now();
-        if (wrote || headroom <= 0 || (stop.code === 0 && remaining !== 0)) {
-          // In particular, a write at the exact budget limit is still a
-          // real output checkpoint, not an ordinary exhausted grant.
-          const grant = nextGrant(sampled,busyMs,hostTurnMilliseconds);
-          await turn();
-          deadline = performance.now() + hostTurnMilliseconds;
-          remaining = grant;
-          sampled = 0;
-          busyMs = 0;
-        } else if (remaining === 0) {
-          remaining = nextGrant(sampled,busyMs,headroom);
-          sampled = 0;
-          busyMs = 0;
-        }
-        // A Hot handoff with residual grant keeps it until a real host turn.
-        continue;
-      }
-      if (stop.code === 1) return stop.exit;
-      throw new WebAssembly.RuntimeError(`guest execution stopped (${stop.code}) at 0x${stop.pc.toString(16)}`);
-    }
-  } finally {
-    process.releaseLearning();
-    channel?.port1.close();
-    channel?.port2.close();
-  }
-}
+export {
+  createImageCompiler as open,
+  createFixedImageCompiler as openFixed,
+  createElfRunner as openDirect,
+  runImage as run,
+};

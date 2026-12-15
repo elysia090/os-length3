@@ -7,11 +7,11 @@ not fetch code or start a process.
 
 ```js
 import { readFile } from 'node:fs/promises';
-import { open, run } from 'sods';
+import { createImageCompiler, runImage } from 'sods';
 const compiler = await readFile(new URL(import.meta.resolve('sods/compiler.wasm')));
-const translate = await open(compiler);
+const translate = await createImageCompiler(compiler);
 const image = translate(await readFile('tool.elf'));
-const exit = await run(image, (fd, bytes) => {
+const exit = await runImage(image, (fd, bytes) => {
   (fd === 2 ? process.stderr : process.stdout).write(Buffer.from(bytes));
   return bytes.length;
 }, {argv: ['tool'], env: []});

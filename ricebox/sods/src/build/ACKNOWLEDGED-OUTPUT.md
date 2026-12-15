@@ -3,7 +3,7 @@
 `make package-acknowledged` builds an explicitly selected offline `sods`
 package, retaining `sods/compiler.wasm`, `open`, `run`, `sods/userspace`, and
 `sods/write-ticket`. The ordinary `make package` does not include this profile.
-Use the ordinary synchronous `run(image, write)` when the real destination
+Use the ordinary synchronous `runImage(image, write)` when the real destination
 cannot commit and later return its receipt (including an ordinary PTY).
 Neither a write callback nor a write-ticket settlement makes it an inbox.
 
@@ -15,12 +15,12 @@ arbitrary sinks. Choose the profile before executing the guest.
 ## The installed API
 
 ```js
-import {open} from 'sods';
+import {createImageCompiler} from 'sods';
 import {createOutputInbox, startAcknowledgedOutput} from 'sods/acknowledged-output';
 
 // Supply the bytes of installed `sods/compiler-acknowledged.wasm`, not the
 // normal compiler. Keep the same ELF and ordinary Image creation.
-const image = (await open(acknowledgedCompilerBytes))(elfBytes);
+const image = (await createImageCompiler(acknowledgedCompilerBytes))(elfBytes);
 const inbox = createOutputInbox();
 const session = await startAcknowledgedOutput(image, inbox.connect());
 

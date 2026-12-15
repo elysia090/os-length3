@@ -9,7 +9,7 @@ mod direct_dag;
 mod frame;
 mod register_block;
 #[cfg(any(test, target_arch = "wasm32"))]
-pub(crate) use register_block::splice::join as join_handoff_lap;
+pub(crate) use register_block::handoff_lap::join as join_handoff_lap;
 mod scoped_read;
 pub(crate) mod template;
 

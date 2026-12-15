@@ -6,11 +6,11 @@ use super::*;
 use crate::region::Operation;
 
 mod counted;
-mod dec_latch;
+mod dec_jnz;
 #[cfg(any(test, target_arch = "wasm32"))]
-pub(crate) mod splice;
+pub(crate) mod handoff_lap;
 
-pub(super) use dec_latch::DecLatch;
+pub(super) use dec_jnz::DecLatch;
 
 pub(super) const MAX_LENGTH: usize = 64;
 const GROUP: u32 = 32;
@@ -28,7 +28,7 @@ pub(super) struct RegisterLoop<'a> {
 /// enter Counted or the grouped prefix, both of which assume 64-bit operands.
 pub(super) struct MixedLatch<'a> {
     chain: RegisterLoop<'a>,
-    latch: dec_latch::DecLatch<'a>,
+    latch: dec_jnz::DecLatch<'a>,
 }
 
 impl MixedLatch<'_> {
@@ -48,14 +48,14 @@ impl<'a> RegisterLoop<'a> {
                     Instruction::Alu(Alu::Dec, Width::Dword, ..)) {
                     return None;
                 }
-                let latch = dec_latch::DecLatch::recognize(&chain)?;
+                let latch = dec_jnz::DecLatch::recognize(&chain)?;
                 Some(MixedLatch { chain, latch })
             }).flatten();
             return (None, latch);
         };
         let last = chain.operations.last().expect("nonempty register loop");
         if matches!(last.rule.instruction, Instruction::Alu(_, Width::Dword, ..)) {
-            let latch = dec_latch::DecLatch::recognize(&chain)
+            let latch = dec_jnz::DecLatch::recognize(&chain)
                 .map(|latch| MixedLatch { chain, latch });
             return (None, latch);
         }
@@ -152,11 +152,11 @@ impl<'a> RegisterLoop<'a> {
             self.emit_iterated(b, None);
             b.op(0x0b);
         } else {
-            self.emit_iterated(b, dec_latch::DecLatch::recognize(self));
+            self.emit_iterated(b, dec_jnz::DecLatch::recognize(self));
         }
     }
 
-    fn emit_iterated(&self, b: &mut Bytes, latch: Option<dec_latch::DecLatch<'_>>) {
+    fn emit_iterated(&self, b: &mut Bytes, latch: Option<dec_jnz::DecLatch<'_>>) {
         let n = self.operations.len() + 1;
         b.op(0x02);
         b.byte(0x40); // shared architectural exit

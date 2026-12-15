@@ -1,17 +1,29 @@
-# Sods source
+# Read a Sods launch
 
-Sods runs an x86-64 Linux process in WebAssembly. A compiled module may be reused; a process's CPU state, memory and permissions belong to its owner. See the [package contract](../README.md) for supported instructions, system calls and limits.
+Start at [`createElfRunner`](index.mjs) for a new process or
+[`createImageCompiler`](index.mjs) for a reusable image. Both end at
+[`Engine::run`](runtime.rs). The call graph below follows a direct launch.
 
-| Start here | Responsibility |
-| --- | --- |
-| [JavaScript entry](index.mjs), [resident host](engine.mjs), [Wasm ABI](abi.rs) and [host I/O](abi/transport.rs) | Choose a reusable image or a direct launch, create the private instance, and transfer bytes and output. The host does not execute guest instructions. |
-| [Input reader](source.rs), [ELF layout](elf.rs), [process entry](runtime.rs) | Read the declared file ranges, validate load segments and permissions, then place the image and build its initial state. A file offset is not a guest address. |
-| [Guest memory](memory.rs), [page map](memory/page_table.rs), [span index](cache.rs) | Own pages, mappings and their generations. Check access before use; writes and remaps invalidate the affected instruction dependencies. |
-| [Instruction fetch](fetch.rs), [x86 decode](x86.rs), [rule table](rule.rs), [execution](execute.rs) | Decode required bytes at candidate starts, reuse decoded instruction shapes and update CPU state. A rule is not permission to execute the same bytes for another owner. |
-| [Initial code](tier/entry.rs), [program image](program.rs) | Discover bounded reachable starts, emit directly linked Wasm functions and validate their executable spans on each owner. |
-| [Control flow](region.rs), [Wasm emission](tier.rs), [compiled entries](code.rs) | Record reached edges, emit code for eligible regions, and validate cached entries before dispatch. |
-| [Linux calls](linux.rs), [open files](fs.rs) | Implement process-visible I/O, descriptor state and errors. The embedding receives only the bytes offered at an output boundary. |
+| Step | Code to read | What crosses the boundary |
+| --- | --- | --- |
+| Admit the ELF | [`feedSource`](index.mjs), [source reader](source.rs), [ELF validation](elf.rs) | File ranges and load segments become an owner-local address space. File offsets are not guest addresses. |
+| Start the process | [program ABI](abi/program.rs), [runtime](runtime.rs), [CPU state](cpu.rs) | The owner receives the initial PC, stack, and register state. |
+| Fetch and execute | [memory](memory.rs), [instruction fetch](fetch.rs), [decoder](x86.rs), [scalar execution](execute.rs) | Fetch checks executable bytes. A decoded rule is not permission to use those bytes in another process. |
+| Prepare faster code | [control-flow graph](region.rs), [Wasm emitter](tier.rs), [compiled entries](code.rs) | Observed edges become a plan. Its code request is bound only after the owner rechecks the dependencies. |
+| Join a closed lap | [handoff admission](runtime/handoff.rs), [source versions](code/handoff.rs), [lap shape](tier/register_block/handoff_lap.rs), [DEC/JNZ emission](tier/register_block/dec_jnz.rs) | The owner can replace a loop header without removing its other entry addresses. |
+| Return or write | [Linux calls](linux.rs), [file descriptions](fs.rs), [host transport](abi/transport.rs), [SDK driver](launch.mjs) | Synchronous output commits the accepted byte count, CPU effects, and retirement before an asynchronous host turn. |
 
-The [full-machine target](machine/README.md) models physical RAM, paging and hardware devices. It is separate from the Linux process engine and is not part of the ordinary npm package.
+## Who owns what
 
-Run `make package` from the package root to build the ordinary SDK. The [test tree](../test/README.md) holds the host, native and Worker checks.
+- [`Memory`](memory.rs) owns frames and page mappings; the [span index](cache.rs)
+  tracks exact instruction dependencies and invalidates them after writes or remaps.
+- [`Code`](code.rs) owns published executable versions. A shared compiled module
+  carries code, not a process's permissions or CPU state.
+- The [host adapter](engine.mjs) moves bytes and services compilation requests.
+  It does not implement x86 instructions or guest syscalls.
+
+Read the [process contract](process.md) for observable behavior and
+[compilation](compilation.md) for publication and stop boundaries.
+The [test map](../test/README.md) points to the native oracle and SDK checks.
+The [full-machine target](machine/README.md) is separate and is not in the
+ordinary userspace package.

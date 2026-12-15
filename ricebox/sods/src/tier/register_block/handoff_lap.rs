@@ -4,72 +4,87 @@
 use super::*;
 use crate::region::ExitKind;
 
+pub(crate) struct JoinedLap {
+    pub(crate) plan: Plan,
+    pub(crate) source_entries: Vec<u64>,
+    pub(crate) counter_register: usize,
+    pub(crate) compile_threshold: u32,
+}
+
 pub(crate) fn join<'a>(
     root: u64,
     closing_pc: Option<u64>,
     mut lookup: impl FnMut(u64) -> Option<&'a Plan>,
-) -> Option<(Plan, Vec<u64>, (usize, u32))> {
-    let mut result = Plan {
+) -> Option<JoinedLap> {
+    let mut plan = Plan {
         entry: root,
         operations: Vec::new(),
         dependencies: Vec::new(),
         handoffs: 0,
     };
-    let mut sources = vec![root];
+    let mut source_entries = vec![root];
     let mut fragment = lookup(root)?;
-    let mut pos = 0usize;
+    let mut operation_index = 0usize;
     let mut fragment_entry = root;
-    let mut end = root;
+    let mut previous_end = root;
     loop {
         if fragment.entry != fragment_entry
             || fragment.operations.len() != fragment.dependencies.len()
-            || result.operations.len() == MAX_LENGTH
+            || plan.operations.len() == MAX_LENGTH
         {
             return None;
         }
-        let op = *fragment.operations.get(pos)?;
+        let op = *fragment.operations.get(operation_index)?;
         // No alias or out-of-order ranges; this keeps indexed exact cuts.
-        if op.pc < end || (pos == 0 && op.pc != fragment_entry) || op.rule.length == 0 {
+        if op.pc < previous_end || (operation_index == 0 && op.pc != fragment_entry) || op.rule.length == 0 {
             return None;
         }
-        end = op.pc.checked_add(u64::from(op.rule.length))?;
-        result.dependencies.push(fragment.dependencies[pos]);
+        previous_end = op.pc.checked_add(u64::from(op.rule.length))?;
+        plan.dependencies.push(fragment.dependencies[operation_index]);
 
-        let next_here = Target::Inside((result.operations.len() + 1) as u32);
+        let next_in_joined_plan = Target::Inside((plan.operations.len() + 1) as u32);
         if let Instruction::Branch(..) = op.rule.instruction {
-            if !matches!(op.taken, Target::Outside(e) if e.pc == root && (e.kind == ExitKind::Handoff || (e.kind == ExitKind::Cold && closing_pc == Some(op.pc))))
-                || !matches!(op.fallthrough, Target::Outside(e) if e.pc == end)
-                || sources.len() < 2
+            let returns_to_header = match op.taken {
+                Target::Outside(exit) if exit.pc == root => {
+                    exit.kind == ExitKind::Handoff
+                        || (exit.kind == ExitKind::Cold && closing_pc == Some(op.pc))
+                }
+                _ => false,
+            };
+            if !returns_to_header
+                || !matches!(op.fallthrough, Target::Outside(e) if e.pc == previous_end)
+                || source_entries.len() < 2
             {
                 return None;
             }
-            result.handoffs = usize::from(matches!(
+            plan.handoffs = usize::from(matches!(
                 op.fallthrough, Target::Outside(e) if e.kind == ExitKind::Handoff
             ));
-            result.operations.push(Operation { taken: Target::Inside(0), ..op });
-            let chain = RegisterLoop::read_operations(root, &result.operations, true)?;
+            plan.operations.push(Operation { taken: Target::Inside(0), ..op });
+            let chain = RegisterLoop::read_operations(root, &plan.operations, true)?;
             if !matches!(chain.operations.last()?.rule.instruction, Instruction::Alu(Alu::Dec, Width::Dword, ..)) {
                 return None;
             }
-            let minimum = dec_latch::DecLatch::recognize(&chain)?.splice_minimum()?;
-            return Some((result, sources, minimum));
+            let (counter_register, compile_threshold) =
+                dec_jnz::DecLatch::recognize(&chain)?.handoff_minimum()?;
+            return Some(JoinedLap { plan, source_entries, counter_register, compile_threshold });
         }
         match op.taken {
             Target::Inside(i) => {
-                pos = i as usize;
+                operation_index = i as usize;
             }
             Target::Outside(exit)
-                if exit.pc >= end && (exit.kind == ExitKind::Handoff
+                if exit.pc >= previous_end && (exit.kind == ExitKind::Handoff
                     || (exit.kind == ExitKind::Cold && closing_pc.is_some())) =>
             {
                 fragment_entry = exit.pc;
                 fragment = lookup(fragment_entry)?;
-                sources.push(fragment_entry);
-                pos = 0;
+                source_entries.push(fragment_entry);
+                operation_index = 0;
             }
             _ => return None,
         }
-        result.operations.push(Operation { taken: next_here, ..op });
+        plan.operations.push(Operation { taken: next_in_joined_plan, ..op });
     }
 }
 
@@ -105,12 +120,12 @@ mod tests {
     #[test]
     fn joins_real_direct_targets_and_keeps_dependencies() {
         let plans = example();
-        let (joined, sources, (counter, threshold)) = join(0x20, None, |pc| plans.iter().find(|p| p.entry == pc)).unwrap();
-        assert_eq!(sources, [0x20, 0x30, 0x40]);
-        assert_eq!((counter, threshold), (1, 624));
-        assert_eq!(joined.dependencies, plans.iter().flat_map(|p| p.dependencies.iter().copied()).collect::<Vec<_>>());
-        assert_eq!(joined.handoffs, 0);
-        let fused = joined.compile_with_loops(true, true).unwrap();
+        let joined = join(0x20, None, |pc| plans.iter().find(|p| p.entry == pc)).unwrap();
+        assert_eq!(joined.source_entries, [0x20, 0x30, 0x40]);
+        assert_eq!((joined.counter_register, joined.compile_threshold), (1, 624));
+        assert_eq!(joined.plan.dependencies, plans.iter().flat_map(|p| p.dependencies.iter().copied()).collect::<Vec<_>>());
+        assert_eq!(joined.plan.handoffs, 0);
+        let fused = joined.plan.compile_with_loops(true, true).unwrap();
         if let Some(out) = std::env::var_os("SODS_SPLICE_TEST_OUTPUT") {
             let out = std::path::PathBuf::from(out);
             std::fs::write(out.join("joined.wasm"), fused).unwrap();

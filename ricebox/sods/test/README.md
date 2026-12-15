@@ -1,4 +1,30 @@
-# Which ELF programs must run?
+# Sods tests
+
+Start with the tests closest to the behavior you are reviewing.
+
+| Check | What it observes |
+| --- | --- |
+| [Rust unit tests](unit/) | Instruction effects, memory permissions, and ownership rules without host scheduling. |
+| [Runtime tests](runtime/) | Generated Wasm and the public SDK. The harness assembles real ELF programs and can compare their output with native Linux. |
+| [Installed-package tests](installed/) | A fresh offline installation, not imports from the source checkout. |
+| [Original shells](stock.md) | Pinned BusyBox and Bash inputs with native Linux, Node, and the optional browser witness. |
+| [Machine tests](machine/) | The separate full-system target, not a test of the userspace package. |
+
+From the Sods directory, run `make check-runtime` for the userspace runtime
+suite or `make package-check` for the installed SDK. For one runtime test
+after building the compiler:
+
+```sh
+make compiler
+SODS_WASM="$PWD/compiler.wasm" node --test test/runtime/cross-plan-loop.test.mjs
+```
+
+The [handoff test](runtime/cross-plan-loop.test.mjs) is a small end-to-end
+example: it compares real output with Linux, checks that only the loop
+header is replaced, and rejects a compilation that finishes after its
+request is stale.
+
+## Distribution witnesses
 
 The first product witnesses are the **unchanged** BusyBox and Bash from
 Ricebox 0.0.1, not a substitute compiled with easier flags. The frozen
@@ -43,7 +69,7 @@ settings are not changed.
 
 | Boundary | Acceptance |
 | --- | --- |
-| Small static `ET_EXEC` | The supported subset is in the [static-process contract](../src/README.md#instructions-and-memory). GNU as/ld process tests compare observable behavior to native x86-64 Linux. Unsupported forms must reject explicitly. |
+| Small static `ET_EXEC` | The supported subset is in the [static-process contract](../src/process.md#exact-scope-and-limits). GNU as/ld process tests compare observable behavior to native x86-64 Linux. Unsupported forms must reject explicitly. |
 | Packaged static PIE | First `busybox true`; then BusyBox `sh` and Bash must each return a fresh argument on stdout and stderr, with exit 37. Use these same original Linux ELF bytes and inputs on Node Wasm and a browser Worker. A successful synthetic program or native run is **not** a Sods pass. |
 | External interpreter / libraries | The [distribution](../../distribution/README.md#prepared-code-for-the-inline-dynamic-vm) also exposes grants for main, interpreter and libraries. No ELF in the above shipped sample needs an external interpreter. The existing contract is a **separate migration requirement**, not solved by static PIE and not an implicit fallback. |
 | OS boundary | In [explicit kernel-less mode](../../tslinux/README.md#entry-and-verification), the OS adapter owns process, syscall and VFS service. Sods owns x86 execution and memory access. In full-system mode the real guest Linux kernel owns these services. Running a user ELF is not evidence of Linux boot. |

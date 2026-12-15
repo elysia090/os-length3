@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
-import {openDirect} from '../../src/index.mjs';
+import {createElfRunner} from '../../src/index.mjs';
 import {attach, open} from '../../src/engine.mjs';
 import {assemble} from './support.mjs';
 
@@ -63,7 +63,7 @@ done:
 async function run(laps) {
   const fixture = await makeFixture(laps);
   assert.equal(fixture.native.status, 37);
-  const launch = await openDirect(bytes);
+  const launch = await createElfRunner(bytes);
   const Instance = WebAssembly.Instance;
   let owner;
   const writes = [];

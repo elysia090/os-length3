@@ -206,7 +206,7 @@ impl<'a> DecLatch<'a> {
     }
 
     #[cfg(any(test, target_arch = "wasm32"))]
-    pub(super) fn splice_minimum(&self) -> Option<(usize, u32)> {
+    pub(super) fn handoff_minimum(&self) -> Option<(usize, u32)> {
         if !self.independent || self.width != Width::Dword {
             return None;
         }

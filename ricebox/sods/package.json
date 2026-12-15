@@ -21,10 +21,13 @@
   },
   "files": [
     "./README.md",
+    "src/process.md",
+    "src/compilation.md",
     "compiler.wasm",
     "src/engine.mjs",
     "src/image.mjs",
     "src/index.mjs",
+    "src/launch.mjs",
     "src/input.mjs",
     "src/learning.mjs",
     "src/mapped-memory.mjs",

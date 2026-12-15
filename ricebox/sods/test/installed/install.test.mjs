@@ -35,7 +35,7 @@ test('offline installed Sods executes the same original ELF in Node and a real N
       {cwd:fresh,env:{...process.env,npm_config_cache:join(work,'empty-cache')},timeout:15000});
     const installed=createRequire(join(fresh,'package.json'));
     assert.equal(hash(readFileSync(installed.resolve('sods/compiler.wasm'))),hash(readFileSync(join(build,'sods.wasm'))));
-    for(const name of ['index.mjs','image.mjs','write-ticket.mjs','write-ticket.d.mts'])
+    for(const name of ['index.mjs','launch.mjs','image.mjs','write-ticket.mjs','write-ticket.d.mts'])
       assert.equal(hash(readFileSync(join(dirname(installed.resolve('sods')),name))),hash(readFileSync(new URL('../../src/'+name,import.meta.url))));
     const base=resolve(dirname(installed.resolve('sods')),'..');
     for (const file of ['userspace.mjs','userspace.d.mts']) {
@@ -59,14 +59,18 @@ test('offline installed Sods executes the same original ELF in Node and a real N
     assert.deepEqual(native.stdout,Buffer.from(nonce));assert.deepEqual(native.stderr,Buffer.from([0,255,10]));
     writeFileSync(join(fresh,'run.mjs'),[
       "import {readFileSync} from 'node:fs'; import {once} from 'node:events';",
-      "import {isMainThread,Worker,parentPort} from 'node:worker_threads'; import {open,run} from 'sods';",
+      "import {isMainThread,Worker,parentPort} from 'node:worker_threads'; import {createImageCompiler,createFixedImageCompiler,createElfRunner,runImage} from 'sods';",
       "const {writeTicket}=await import('sods/write-ticket');",
       "const ticket=writeTicket(), peer=writeTicket(ticket.buffer);",
       "if(!peer.reply(3) || ticket.wait()!==3 || ticket.cancel()) throw Error('installed transport ticket');",
       "const [file]=process.argv.slice(2);",
-      "const compile=await open(readFileSync(new URL(import.meta.resolve('sods/compiler.wasm'))));",
+      "const compiler=readFileSync(new URL(import.meta.resolve('sods/compiler.wasm'))), compile=await createImageCompiler(compiler);",
       "const image=compile(readFileSync(file)), streams=[[],[]];",
-      "const status=await run(image,(fd,bytes)=>{streams[fd-1].push(Buffer.from(bytes));return bytes.length;},{argv:['guest']});",
+      "const status=await runImage(image,(fd,bytes)=>{streams[fd-1].push(Buffer.from(bytes));return bytes.length;},{argv:['guest']});",
+      "const fixed=(await createFixedImageCompiler(compiler))(readFileSync(file)), runElf=await createElfRunner(compiler);",
+      "for(const launch of [write=>runImage(fixed,write,{argv:['guest']}),write=>runElf(readFileSync(file),write,{argv:['guest']})]){",
+      " const out=[[],[]]; const exit=await launch((fd,b)=>{out[fd-1].push(Buffer.from(b));return b.length;});",
+      " if(exit!==status||out.some((seq,i)=>!Buffer.concat(seq).equals(Buffer.concat(streams[i]))))throw Error('public launch paths disagree');}",
       "const own={status,stdout:Buffer.concat(streams[0]).toString('hex'),stderr:Buffer.concat(streams[1]).toString('hex'),units:image.work.units};",
       "const {installedMapped}=await import('./installed-mapped.mjs');",
       "own.mapped=await installedMapped(readFileSync(new URL(import.meta.resolve('sods/compiler.wasm'))),readFileSync(file));",

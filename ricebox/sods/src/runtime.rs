@@ -1,6 +1,10 @@
 //! Resident Tier-0 runs first-hit instructions in Wasm without compiling a new
 //! module. Observable state is committed per instruction and retained at Stop.
 mod template;
+#[cfg(target_arch = "wasm32")]
+mod handoff;
+#[cfg(target_arch = "wasm32")]
+use handoff::HandoffTicket;
 use crate::{
     cache::{RelImage, SpanHandle, SpanIndex},
     code::Code,
@@ -87,7 +91,7 @@ pub struct Engine {
     terminal: Option<Stop>,
     code: Code,
     #[cfg(target_arch = "wasm32")]
-    handoff_lap_ticket: Option<(u64, u64, u64)>,
+    handoff_lap_ticket: Option<HandoffTicket>,
     compile_entries: bool,
     shared_fallthrough: bool,
     initial: Initial,
@@ -442,7 +446,7 @@ impl Engine {
     pub(crate) fn static_process(&mut self) {
         self.static_process = true;
     }
-    /// New-style direct launches never inherit raw wrapper recipe heuristics.
+    /// Allow closed loops in the direct launch profile.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn enable_direct_loops(&mut self) {
         self.code.enable_direct_loops();
@@ -1149,8 +1153,8 @@ impl Engine {
             }
         }
         #[cfg(target_arch = "wasm32")]
-        if budget != 0 && let Some((request, ..)) = self.handoff_lap_ticket.take() {
-            self.code.decline(request);
+        if budget != 0 {
+            self.abandon_handoff();
         }
         let mut left = budget;
         #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
@@ -1249,17 +1253,8 @@ impl Engine {
                 match self.account_compiled(execution, &mut left, linked) {
                     Ok(true) => {
                         #[cfg(target_arch = "wasm32")]
-                        if left != 0
-                            && let Some((id, generation)) = execution.closing_handoff
-                            && self.linked.is_some() && self.catalog.request().is_none()
-                            && !self.external_calls && !self.acknowledged_enabled()
-                            && !cfg!(feature = "fusion-observation")
-                            && self.code.mark_splice_attempt(id, generation)
-                            && self.code.prepare_handoff_lap(self.cpu.pc, Some(execution.last_pc), &self.index, &self.memory, Some(&self.cpu), Some(id))
-                        {
-                            self.cold_entry = None;
-                            self.handoff_lap_ticket = Some((self.code.request(), self.work.units, self.cpu.pc));
-                            return Stop::Hot { header: self.cpu.pc, backedge: execution.last_pc };
+                        if left != 0 && let Some(stop) = self.prepare_joined_lap_at_exit(execution) {
+                            return stop;
                         }
                         continue;
                     }
@@ -1271,8 +1266,8 @@ impl Engine {
             }
             if !resident_once
                 && executed.is_none()
-                // Native Code::run is a stub. Preserve its historical
-                // dependency validation of bound entries in restore_entry.
+                // Native execution has no Wasm dispatch. Validate bindings
+                // through restore_entry instead.
                 && (self.code.has_preparations()
                     || cfg!(not(target_arch = "wasm32")) && self.code.has_entries())
                 && self.restore_observed(self.cpu.pc)
@@ -1508,9 +1503,8 @@ impl Engine {
             return self.decline_fusion(request);
         }
         #[cfg(target_arch = "wasm32")]
-        if self.handoff_lap_ticket.is_some_and(|(expected, ..)| expected == request) {
-            self.handoff_lap_ticket = None;
-            return self.code.decline(request);
+        if let Some(declined) = self.decline_handoff(request) {
+            return declined;
         }
         if !self.code.decline(request) {
             return false;
@@ -1568,16 +1562,8 @@ impl Engine {
         #[cfg(not(all(target_arch = "wasm32", feature = "fragment-fusion")))]
         let fused = false;
         #[cfg(target_arch = "wasm32")]
-        if let Some((expected, units, pc)) = self.handoff_lap_ticket
-            && request == expected
-        {
-            self.handoff_lap_ticket = None;
-            if self.work.units != units || self.cpu.pc != pc || self.catalog.request().is_some()
-                || self.external_calls || self.acknowledged_enabled()
-            {
-                self.code.decline(request);
-                return false;
-            }
+        if !self.validate_handoff_reply(request) {
+            return false;
         }
         let entry = self.code.pending_entry();
         let template = self

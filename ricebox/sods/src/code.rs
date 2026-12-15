@@ -3,6 +3,8 @@
 //! revalidates its captured dependencies. Editable CFG views are not guards.
 #[cfg(any(target_arch = "wasm32", test))]
 mod byte_copy;
+#[cfg(any(target_arch = "wasm32", test))]
+mod handoff;
 mod template;
 use crate::tier::template::Shape;
 use crate::{
@@ -58,7 +60,7 @@ struct Pending {
     artifact: u32,
     shape: Option<Shape>,
     #[cfg(any(test, target_arch = "wasm32"))]
-    sources: Vec<(u64, (u64, u64))>,
+    joined_sources: Vec<(u64, (u64, u64))>,
 }
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 struct Version {
@@ -70,11 +72,11 @@ struct Version {
     memory_epoch: u64,
     byte_copy: Option<ByteCopy>,
     #[cfg(target_arch = "wasm32")]
-    joined: bool,
+    joined_lap: bool,
     #[cfg(target_arch = "wasm32")]
-    splice_checked: u64,
+    join_checked_epoch: u64,
     #[cfg(target_arch = "wasm32")]
-    splice_short: Option<(usize, u32)>,
+    join_minimum_remaining: Option<(usize, u32)>,
     pc_ordered: bool,
     #[cfg(target_arch = "wasm32")]
     cursor: bool,
@@ -226,56 +228,6 @@ impl Code {
         };
         self.request_build(plan, bytes, None)
     }
-    // This request keeps the exact source versions through publication.
-    // A compiled object by itself grants nothing.
-    #[cfg(any(test, target_arch = "wasm32"))]
-    pub(crate) fn prepare_handoff_lap(&mut self, root: u64, closing_pc: Option<u64>, index: &SpanIndex, memory: &Memory,
-        cpu: Option<&Cpu>, source: Option<u32>) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        let _ = source;
-        if self.pending.is_some() || memory.is_external() {
-            return false;
-        }
-        let Some((plan, entries, (counter, threshold))) = crate::tier::join_handoff_lap(root, closing_pc, |pc| self.plan(pc)) else {
-            return false;
-        };
-        if let Some(cpu) = cpu {
-            let laps = cpu.registers[counter] as u32;
-            if laps != 0 && laps <= threshold {
-                #[cfg(target_arch = "wasm32")]
-                if let Some(v) = source.and_then(|id| self.entries[id as usize].version.as_mut()) {
-                    v.splice_short = Some((counter, threshold));
-                }
-                return false;
-            }
-        }
-        let mut sources = Vec::with_capacity(entries.len());
-        for pc in entries {
-            if !self.ready(pc, index, memory) {
-                return false;
-            }
-            sources.push((pc, self.entry(pc).unwrap()));
-        }
-        let Some(bytes) = plan.compile_with_loops(true, true) else {
-            return false;
-        };
-        if !self.request_build(plan, bytes, None) {
-            return false;
-        }
-        self.pending.as_mut().unwrap().sources = sources;
-        true
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn mark_splice_attempt(&mut self, id: u32, generation: u64) -> bool {
-        let Some(e) = self.entries.get_mut(id as usize) else { return false };
-        if e.generation != generation { return false; }
-        let Some(v) = e.version.as_mut() else { return false };
-        v.splice_checked = self.work.bindings;
-        v.splice_short = None;
-        true
-    }
-
     fn request_build(&mut self, plan: Plan, bytes: Vec<u8>, shape: Option<Shape>) -> bool {
         let Some(request) = next_request() else {
             return false;
@@ -291,7 +243,7 @@ impl Code {
             artifact: 0,
             shape,
             #[cfg(any(test, target_arch = "wasm32"))]
-            sources: Vec::new(),
+            joined_sources: Vec::new(),
         });
         true
     }
@@ -358,7 +310,7 @@ impl Code {
             bytes: Vec::new(),
             shape: None,
             #[cfg(any(test, target_arch = "wasm32"))]
-            sources: Vec::new(),
+            joined_sources: Vec::new(),
         });
         true
     }
@@ -374,7 +326,7 @@ impl Code {
     ) -> Option<crate::learning::PlanRecord> {
         let pending = self.pending.as_ref()?;
         #[cfg(target_arch = "wasm32")]
-        if !pending.sources.is_empty() {
+        if !pending.joined_sources.is_empty() {
             return None;
         }
         let plan = &pending.plan;
@@ -430,7 +382,7 @@ impl Code {
             return false;
         };
         #[cfg(any(test, target_arch = "wasm32"))]
-        if p.sources.iter().any(|&(pc, identity)| {
+        if p.joined_sources.iter().any(|&(pc, identity)| {
             self.entry(pc) != Some(identity) || !self.ready(pc, index, memory)
         }) {
             return false;
@@ -479,11 +431,11 @@ impl Code {
             cursor,
             byte_copy: p.plan.byte_copy(),
             #[cfg(target_arch = "wasm32")]
-            joined: !p.sources.is_empty(),
+            joined_lap: !p.joined_sources.is_empty(),
             #[cfg(target_arch = "wasm32")]
-            splice_checked: 0,
+            join_checked_epoch: 0,
             #[cfg(target_arch = "wasm32")]
-            splice_short: None,
+            join_minimum_remaining: None,
             pc_ordered: p.plan.operations.windows(2).all(|w| w[0].pc < w[1].pc),
             #[cfg(all(target_arch = "wasm32", feature = "fusion-observation"))]
             observed_end: {
@@ -575,14 +527,14 @@ impl Code {
         let cursor = self.cursor.take();
         let direct = self.addresses.get(self.offset(cpu.pc)?);
         #[cfg(target_arch = "wasm32")]
-        let resumes_join = cursor.as_ref().is_some_and(|c| {
+        let resume_joined_lap = cursor.as_ref().is_some_and(|c| {
             self.entries.get(c.entry as usize).is_some_and(|e| {
                 e.generation == c.generation && e.version.as_ref().is_some_and(|v| {
-                    v.joined && v.plan.operations.get(c.operation as usize).is_some_and(|op| op.pc == cpu.pc)
+                    v.joined_lap && v.plan.operations.get(c.operation as usize).is_some_and(|op| op.pc == cpu.pc)
                 })
             })
         }) && linked && self.validate(cursor.as_ref().unwrap().entry, index, memory);
-        let (id, scratch) = if let Some(id) = direct.filter(|&id| !resumes_join && self.validate(id, index, memory)) {
+        let (id, scratch) = if let Some(id) = direct.filter(|&id| !resume_joined_lap && self.validate(id, index, memory)) {
             (id, 0)
         } else {
             let c = cursor.filter(|_| linked)?;
@@ -592,7 +544,7 @@ impl Code {
                 return None;
             }
             let delta = u32::try_from(cpu.pc.checked_sub(plan.entry)?).ok()?;
-            if !resumes_join && !self.validate(c.entry, index, memory) {
+            if !resume_joined_lap && !self.validate(c.entry, index, memory) {
                 return None;
             }
             (c.entry, u64::from(delta) << 32 | u64::from(c.operation))
@@ -660,8 +612,8 @@ impl Code {
         }
         Some(Executed {
             #[cfg(target_arch = "wasm32")]
-            closing_handoff: (completed && frame.fault.is_none() && !v.joined
-                && (v.splice_checked != self.work.bindings || v.splice_short.is_some_and(|(reg, threshold)| {
+            closing_handoff: (completed && frame.fault.is_none() && !v.joined_lap
+                && (v.join_checked_epoch != self.work.bindings || v.join_minimum_remaining.is_some_and(|(reg, threshold)| {
                     let laps = cpu.registers[reg] as u32;
                     laps == 0 || laps > threshold
                 })) && last.is_some_and(|op| {
