@@ -1131,7 +1131,7 @@ impl Engine {
             }
             #[cfg(target_arch = "wasm32")]
             if self.cpu.pc == target && target < pc && self.code.allows_direct_loops()
-                && self.hot.unseen_backedge(pc) && self.prepare_observed_xmm_loop(target)
+                && self.hot.unseen_backedge(pc) && self.prepare_observed_loop(target)
             {
                 self.hot.branch(pc, target, true, self.work.retired);
                 self.work.promoted += 1;
@@ -1482,17 +1482,35 @@ impl Engine {
     #[cfg(target_arch = "wasm32")]
     #[cold]
     #[inline(never)]
-    fn prepare_observed_xmm_loop(&mut self, entry: u64) -> bool {
+    fn prepare_observed_loop(&mut self, entry: u64) -> bool {
         use crate::tier::xmm_loop::XmmCountdown;
         if !self.static_process || self.linked.is_none() || self.external_calls
             || self.acknowledged_enabled() || !self.memory.local_read_scope()
             || cfg!(feature = "fusion-observation")
-            || !self.graph.xmm_loop_head(entry)
-            || self.code.ready(entry, &self.index, &self.memory)
         {
             return false;
         }
         let code = &mut self.code;
+        if !self.graph.xmm_loop_head(entry) {
+            let Some(plan) = self.graph.observed_word_copy(
+                entry, &self.index, |pc| code.ready(pc, &self.index, &self.memory),
+                |shape| {
+                    // Each of the next complete, taken laps contributes
+                    // six retirements. Exclude the final untaken branch.
+                    let count = self.cpu.registers[shape.counter as usize] & shape.width.mask();
+                    let laps = crate::hot::COLD_WORK.div_ceil(6);
+                    count > laps && self.cpu.flags & ((1 << 8) | (1 << 18)) == 0
+                        && self.memory.stable_copy_prefix(
+                            self.cpu.registers[shape.source as usize],
+                            self.cpu.registers[shape.destination as usize],
+                            laps * 8, &self.index)
+                },
+            ) else { return false };
+            return code.prepare(plan);
+        }
+        if code.ready(entry, &self.index, &self.memory) {
+            return false;
+        }
         let Some(plan) = self.graph.plan_with_local(entry, &self.index, true, |pc| {
             code.ready(pc, &self.index, &self.memory)
         }) else { return false };

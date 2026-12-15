@@ -135,3 +135,54 @@ destination: .skip 16384`, false, false);
   owner.discard();
   reference.discard();
 });
+
+test('a copy forecast needs observed work, a sustained count and a valid prefix', async () => {
+  const long = await assemble(copy(4099, 0, false, '%ecx'));
+  const owner = bootDirect(module, long.bytes, silent);
+  owner.linkedEntries();
+  // The prologue and first five operations cannot authorize the backedge.
+  assert.equal(owner.run(9, true).code, 0);
+  assert.equal(owner.work().regionRequests, 0n);
+  assert.equal(owner.run(1, true).code, 6);
+  assert.equal(owner.context().pc, long.symbols.get('header'));
+  assert.equal(owner.work().retired, 10n);
+  owner.discard();
+
+  // A large counter must not turn the imminent memory fault into a new
+  // speculative compilation request. Only the first two words are writable.
+  const short = copy(8, 0, false, '%ecx');
+  const fault = short.replace('mov $8,%ecx', 'mov $65536,%ecx')
+      .replace('lea destination+3', 'lea destination+4080');
+  for (const code of [short, fault]) {
+    const f = await assemble(code, false, false);
+    const probe = bootDirect(module, f.bytes, silent);
+    probe.linkedEntries();
+    assert.equal(probe.run(10, true).code, 0);
+    assert.equal(probe.work().regionRequests, 0n);
+    if (code === fault) {
+      assert.equal(probe.run(12, true).code, 2);
+      assert.equal(probe.work().regionRequests, 0n);
+    }
+    probe.discard();
+  }
+});
+
+test('the last untaken copy lap contributes no hot credit', async () => {
+  // One observed lap + ceil(4096/6) taken returns + one final lap.
+  const firstHot = 1 + Math.ceil(4096 / 6) + 1;
+  for (const n of [firstHot - 1, firstHot]) {
+    const f = await assemble(copy(n, 0, false, '%ecx'));
+    const owner = bootDirect(module, f.bytes, silent);
+    owner.linkedEntries();
+    const stop = owner.run(4 + 6 * n, true);
+    if (n === firstHot) {
+      assert.equal(stop.code, 6);
+      assert.equal(owner.work().retired, 10n);
+    } else {
+      assert.equal(stop.code, 0);
+      assert.equal(owner.work().regionRequests, 0n);
+      assert.equal(owner.context().pc, f.symbols.get('done'));
+    }
+    owner.discard();
+  }
+});

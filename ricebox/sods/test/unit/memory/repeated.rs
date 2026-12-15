@@ -119,3 +119,28 @@ fn unaligned_distance_has_eight_copies_not_256() {
         assert_eq!(observed, reference);
     }
 }
+
+#[test]
+fn forecasting_a_counted_copy_neither_touches_sparse_data_nor_trusts_an_alias() {
+    use crate::cache::SpanIndex;
+
+    let mut m = Memory::default();
+    let mut ix = SpanIndex::new(16);
+    let base = 0x10000;
+    let length = 20 * PAGE as u64;
+    let frames = m.new_load_run(20, true);
+    m.register_load_tail(base >> 12, &frames, READ | WRITE, base, base + length);
+    m.address_range(base, length);
+    let src = base + 2 * PAGE as u64;
+    let dst = base + 18 * PAGE as u64;
+    let bytes = 2 * PAGE as u64;
+    assert!(m.stable_copy_prefix(src, dst, bytes, &ix));
+    assert!(!m.stable_copy_prefix(src, dst, bytes + 1, &ix));
+    assert!(!m.stable_copy_prefix(u64::MAX - 3, dst, bytes, &ix));
+    assert_eq!(m.allocations[0].base.initialized(), 0);
+    let alias = 0x80000;
+    m.map(alias, frames[19], EXECUTE, &mut ix).unwrap();
+    assert!(!m.stable_copy_prefix(src, dst, bytes, &ix));
+    assert!(m.stable_copy_prefix(src, dst, PAGE as u64, &ix));
+    assert_eq!(m.allocations[0].base.initialized(), 0);
+}

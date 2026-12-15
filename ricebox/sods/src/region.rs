@@ -457,20 +457,23 @@ impl Graph {
         self.lookup(pc)
     }
     // Candidate recognition is bounded to six already executed, connected,
-    // still authorized instructions. In particular it does not fetch code past
-    // a branch or introduce new promotion events into the resident hot path.
+    // still authorized instructions. A forecast only advances the existing
+    // copy promotion; it never admits an unseen instruction.
+    #[inline(never)]
     fn copy_plan(
-        &self,
+        &mut self,
         first: NodeId,
         index: &SpanIndex,
-        ready: &mut impl FnMut(u64) -> bool,
+        ready: &mut dyn FnMut(u64) -> bool,
         allow_local: bool,
+        sustained: Option<&dyn Fn(crate::tier::word_copy::WordCopy) -> bool>,
     ) -> Option<Plan> {
         use crate::x86::{Alu, Operand, Width};
         let mut id = first;
         let entry = self.nodes[id as usize].pc;
         let word = match self.nodes[id as usize].rule.instruction {
-            Instruction::Alu(Alu::Add, Width::Qword, Operand::Register(_), Operand::Immediate(1)) => false,
+            Instruction::Alu(Alu::Add, Width::Qword, Operand::Register(_), Operand::Immediate(1))
+                if sustained.is_none() => false,
             Instruction::Mov(Width::Qword, Operand::Register(_), Operand::Memory(_)) if allow_local => true,
             _ => return None,
         };
@@ -520,7 +523,10 @@ impl Graph {
             id = edge.target;
         }
         if word {
-            crate::tier::word_copy::WordCopy::recognize(&ops)?;
+            let shape = crate::tier::word_copy::WordCopy::recognize(&ops)?;
+            if sustained.is_some_and(|admit| !admit(shape) || ready(entry)) {
+                return None;
+            }
         } else {
             crate::tier::byte_copy::ByteCopy::from_operations(&ops)?;
         }
@@ -534,6 +540,11 @@ impl Graph {
         if handoffs != 0 {
             exit.kind = ExitKind::Handoff;
         }
+        self.work.build_nodes += 6;
+        self.work.build_edges += 7;
+        self.work.plans += 1;
+        self.work.emitted_nodes += 6;
+        self.work.handoffs += handoffs as u64;
         Some(Plan {
             entry,
             operations: ops.to_vec(),
@@ -541,6 +552,18 @@ impl Graph {
             handoffs,
         })
     }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn observed_word_copy(
+        &mut self,
+        entry: u64,
+        index: &SpanIndex,
+        mut ready: impl FnMut(u64) -> bool,
+        sustained: impl Fn(crate::tier::word_copy::WordCopy) -> bool,
+    ) -> Option<Plan> {
+        self.copy_plan(self.lookup(entry)?, index, &mut ready, true, Some(&sustained))
+    }
+
     /// Follow only observed, admitted, supported edges. Existing entry slots are
     /// symbolic boundaries, never copied function pointers. Work is proportional
     /// to the bounded reached subgraph, not all previous instructions or regions.
@@ -577,12 +600,7 @@ impl Graph {
         mut entry_ready: impl FnMut(u64) -> bool,
     ) -> Option<Plan> {
         let first = self.lookup(entry)?;
-        if let Some(copy) = self.copy_plan(first, index, &mut entry_ready, allow_local) {
-            self.work.build_nodes += 6;
-            self.work.build_edges += 7;
-            self.work.plans += 1;
-            self.work.emitted_nodes += 6;
-            self.work.handoffs += copy.handoffs as u64;
+        if let Some(copy) = self.copy_plan(first, index, &mut entry_ready, allow_local, None) {
             return Some(copy);
         }
         // A new preparation can shift later cooperative cuts. Only add one

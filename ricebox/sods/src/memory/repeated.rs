@@ -122,6 +122,37 @@ impl Memory {
             .map(|(count, _, _)| count)
     }
 
+    /// Check only the pages needed to reach the existing promotion bound.
+    /// This scheduling hint never reads, materializes, or pins guest memory.
+    /// A later invocation must still authorize every span independently.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn stable_copy_prefix(
+        &self, src: u64, dst: u64, bytes: u64, index: &SpanIndex,
+    ) -> bool {
+        if self.external.is_some() || self.lookup_slot.is_some() {
+            return false;
+        }
+        let maps = self.maps.borrow();
+        for (start, access) in [(src, READ), (dst, WRITE)] {
+            let Some(end) = start.checked_add(bytes) else { return false };
+            let mut at = start;
+            while at < end {
+                let stop = (at | (PAGE as u64 - 1)).saturating_add(1).min(end);
+                let Some(m) = maps.view(at >> 12) else { return false };
+                if m.permissions & access == 0
+                    || !m.ranges.iter().any(|r| r.start <= at && stop <= r.end.get())
+                    || access == WRITE && (m.permissions & EXECUTE != 0
+                        || self.frames[m.frame.slot as usize].aliases != 1
+                        || index.watches_frame(m.frame.slot))
+                {
+                    return false;
+                }
+                at = stop;
+            }
+        }
+        true
+    }
+
     /// Return the architectural scratch register without assuming the guest
     /// can read its destination. Later copies may already have overwritten
     /// the last source bytes, but the last whole store is still intact.
