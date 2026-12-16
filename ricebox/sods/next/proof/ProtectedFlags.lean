@@ -253,3 +253,43 @@ theorem excludesOneMore (left : List (α → Prop)) (next : α → Prop)
   exact conflict basis h.1 (h.2 next (by simp))
 
 end Sods.ProtectedProjection
+
+namespace Sods.ProtectedStackFlags
+
+abbrev W32 := BitVec 32
+
+def writable : W32 := 0x00247fd5
+def rf : W32 := 0x00010000
+def image (flags : W32) : W32 := flags &&& 0x00fcffff
+
+def load (flags frame : W32) : W32 :=
+  (flags &&& ~~~(writable ||| rf)) ||| (frame &&& writable)
+
+theorem pushClearsRfVmAndHighByte (eflags : W32) :
+    image eflags &&& 0xff030000 = 0 := by
+  unfold image
+  bv_decide
+
+theorem onlyWritableFromFrame (initial frame : W32) :
+    load initial frame &&& writable = frame &&& writable := by
+  unfold load writable rf
+  bv_decide
+
+theorem popPreservesReservedAndVirtual (initial frame : W32) :
+    let keep := ~~~(writable ||| rf)
+    load initial frame &&& keep = initial &&& keep := by
+  unfold load writable rf
+  bv_decide
+
+theorem popClearsRf (initial frame : W32) :
+    load initial frame &&& rf = 0 := by
+  unfold load writable rf
+  bv_decide
+
+theorem idChangeIsExactlyTheStackBit (initial frame : W32) :
+    (load initial frame &&& 0x00200000 = initial &&& 0x00200000) ↔
+      (frame &&& 0x00200000 = initial &&& 0x00200000) := by
+  unfold load writable rf
+  bv_decide
+
+end Sods.ProtectedStackFlags

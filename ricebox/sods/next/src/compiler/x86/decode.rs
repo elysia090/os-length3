@@ -1,6 +1,6 @@
 //! Byte stream to located typed operations. No transfer or state evaluation.
 use super::{
-    meaning::{Address, Arithmetic, Base, Condition, Gpr, Instruction, Load, Logic, Meaning, Operand, Operator, ReturnFrame, ScaledIndex, SegmentRegister, Store, SystemEffect, TableRegister, Value},
+    meaning::{Address, Arithmetic, Base, Condition, FlagsStack, Gpr, Instruction, Load, Logic, Meaning, Operand, Operator, ReturnFrame, ScaledIndex, SegmentRegister, Store, SystemEffect, TableRegister, Value},
     profile::{DecodeError, Outside, Prefixes, Width},
 };
 
@@ -89,6 +89,8 @@ impl<'a> Reader<'a> {
             }),
             0x90..=0x97 => Err(self.unsupported(Outside::NarrowEffect)),
             0x0f => self.extended(p),
+            0x9c | 0x9d if self.mode==Mode::Protected32 && p.plain() =>
+                Ok(Instruction::FlagsStack(if opcode==0x9c { FlagsStack::Push } else { FlagsStack::Pop })),
             0x98 if width!=Width::Word =>Ok(Instruction::ExtendAccumulator{
                 from:if width==Width::Qword {Width::Dword} else {Width::Word},to:width,
             }),

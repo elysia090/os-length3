@@ -190,6 +190,9 @@ pub struct Load { pub address:Address, pub width:Width }
 pub enum TableRegister { Gdt, Idt }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlagsStack { Push, Pop }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SegmentRegister { Es, Cs, Ss, Ds, Fs, Gs }
 
 impl SegmentRegister {
@@ -206,6 +209,7 @@ impl SegmentRegister {
 pub enum SystemEffect {
     LoadTable32 { table: TableRegister, address: Address },
     LoadSegment16 { register: SegmentRegister, selector: Gpr },
+    FlagsStack { direction: FlagsStack, address: Address, width: Width },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,6 +253,7 @@ pub(super) enum Instruction {
     Push { src: Value, width: Width },
     Pop { dst: Gpr, width: Width },
     Return(ReturnFrame),
+    FlagsStack(FlagsStack),
     System(SystemEffect),
 }
 
@@ -276,6 +281,12 @@ impl Instruction {
             Self::ExtendAccumulator{from,to}=>{
                 let rax=Gpr(0);
                 ([write(rax,to,Value::SignExtend{register:rax,from}),None],Flags::Preserve)
+            },
+            Self::FlagsStack(direction) => {
+                let address=Address {base:Base::Register(Gpr(4)),index:None,
+                    displacement:if direction==FlagsStack::Push { -((control.bits()/8) as i64) } else { 0 }};
+                return Meaning {system:Some(SystemEffect::FlagsStack {direction,address,width:control}),
+                    ..continuance([None,None],None,None)};
             },
             Self::System(effect)=>return Meaning {
                 system:Some(effect),..continuance([None,None],None,None)

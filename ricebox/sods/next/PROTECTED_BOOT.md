@@ -4,8 +4,9 @@ This is the pinned Debian Installer 13.8 amd64 direct boot, not an ELF user
 process, installed Debian system, or Prompt Worker. The checked interval
 loads the GDT register and flat data descriptors, establishes the next
 stack, takes the same-privilege far return, and installs the first IDTR.
-The checked path stops before PUSHFD in CPU verification. It has not
-executed CPUID or entered long mode, initialized Linux, or reached userspace.
+The checked path performs the opening PUSHFD/POPFD of CPU verification
+and stops before its first CPUID. It has not entered long mode,
+initialized Linux, or reached userspace.
 
 The source path follows the same compiler, verifier, and execution core:
 
@@ -19,8 +20,10 @@ The source path follows the same compiler, verifier, and execution core:
    address row, with a protected32 absolute-displacement and no REX context.
    Near CALL and register/immediate PUSH share one exact 32-bit stack
    write contract. Register POP uses the checked read contract; when its
-   destination is ESP, the loaded word wins. Near/far RET have a typed
-   stack frame and no static successor. The checked carrier projects the
+   destination is ESP, the loaded word wins. The same four-byte
+   SS contract can sample the 32-bit EFLAGS image or replace its
+   writable fields. Near/far RET have a typed stack frame and no static
+   successor. The checked carrier projects the
    stack address and ESP after the authorized frame before exposing either.
    Ordinary 32-bit data loads/stores use the same sample lanes on
    this flat segment profile. A typed ADD/SUB status snapshot retains the
@@ -47,12 +50,18 @@ The source path follows the same compiler, verifier, and execution core:
    and run. The owner publishes registers, flags and their undefined
    mask, the exact decoded-byte EIP and retirements only after a checked cut.
    In the 32-bit logical family AF is undefined. Its stored zero is a
-   canonical representative, not a claim of a hardware zero. A later
-   arithmetic status write defines it again. A basis conflict means no
+   canonical representative, not a claim of a hardware zero. An
+   arithmetic status write or a committed POPFD defines it again. A basis conflict means no
    single pointwise basis in these two representations, not sequential
    necessity or an unfenced memory operation.
    A funded CALL first checks the complete 4-byte SS-relative store; then the
    return word, stack pointer and control target become visible together.
+   PUSHFD stores the pre-instruction flags image with RF and VM cleared.
+   POPFD changes only its allowed CPL0 fields after the complete frame
+   read. Reserved, VM, VIF and VIP bits are preserved; RF is cleared.
+   ESP and the new flags/mask publish together. A result enabling an
+   unmodeled interrupt/debug/task state or changing the undeclared CPU
+   identification capability ends before that commit.
    It does not fetch the target inside the same memory/control frontier.
    An ordinary data read or write also ends the checked interval. Failed
    authorization consumes only the attempted effect and publishes prior
@@ -114,15 +123,19 @@ The two writes produce the 8-byte IDT gate
 LIDT reads `ff 00 80 52 b9 01` from `0x01b95380`, publishes
 IDTR base `0x01b95280`, limit `0xff`, and changes no GDT cache.
 This checks the bytes and table register, not delivery of an interrupt.
-The first unresolved operation is PUSHFD (`0x9c`) at `0x01b5ef00`,
-after 47 exact retirements. The qualification compares all 47
-single-instruction cuts against 29 grouped cuts with the same two
-stacks, GDT, IDT gate and registers. Its final EFLAGS representative
-is `0x6` with undefined mask `0x10`; a budget split does not
-promote that AF bit to a defined result. The read/write counters
-are committed observation bytes, not measurements of all fetch or
-checking work. No subsequent instruction is attempted via a
-different evaluator.
+In CPU verification, PUSHFD stores the EFLAGS representative
+`06 00 00 00` at `0x01b9aff8`; its source still has the
+undefined AF mask `0x10`. PUSH 0 stores exactly four zeros
+at `0x01b9aff4`. POPFD reads that word and publishes ESP
+`0x01b9aff8`, EFLAGS `0x2` and undefined mask `0`.
+MOV EAX,0 retires to `0x01b5ef09` as the 51st instruction.
+The next exact bytes are `0f a2` (CPUID). No CPUID outputs
+or platform capabilities are fabricated. The qualification compares
+all 51 single-instruction cuts against 33 grouped cuts with the same
+stack bytes, GDT, IDT gate, flags and registers. The read/write
+counters are committed observation bytes, not measurements of all
+fetch or checking work. No subsequent instruction is attempted via
+a different evaluator.
 
 ## Replay
 
@@ -159,7 +172,9 @@ advance, a two-word push/return round trip, and sign-extended push
 immediates. The logical projection theorems check the combined mask
 formula, canonical undefined AF, basis intersection in both directions,
 and the carry witness that excludes the displacement-4 address from
-the per-bit projected family. These theorems do not prove
+the per-bit projected family. The flag stack theorems check the saved
+image, unchanged reserved and virtual fields, the writable projection
+and the exact identification-bit guard. These theorems do not prove
 the entire x86 refinement, OpenPGP, physical
 memory, x86 decoding, or the Linux machine as a whole.
 The execution acceptance here is the stock-byte Rust retirement witness with
@@ -170,4 +185,6 @@ Primary specifications: [Linux x86 direct boot](https://docs.kernel.org/arch/x86
 [Intel SDM instruction reference](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html);
 [Intel SDM Vol. 3A §3.4.5.1, segment types/accessed bit](https://cdrdv2-public.intel.com/874249/253668-090-sdm-vol-3a.pdf#page=101);
 [Intel SDM Vol. 3A §7.8.3, MOV SS inhibition](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=3343);
-[Intel SDM Vol. 2B, RET](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=1856).
+[Intel SDM Vol. 2B, RET](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=1856);
+[PUSHFD](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=1813);
+[POPFD and EFLAGS bit table](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=1693).

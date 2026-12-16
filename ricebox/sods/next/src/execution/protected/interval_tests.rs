@@ -670,3 +670,107 @@ fn nonclosed_algebra_is_distinct_from_a_denied_memory_observation() {
     assert_eq!((unsupported.eip,unsupported.used,unsupported.retired,unsupported.basis,unsupported.stop),
         (initial.eip+5,0,0,None,Stop::OutsideAlgebra{byte:0x21}));
 }
+
+#[test]
+fn funded_pushfd_samples_postprefix_flags_and_only_four_cross_page_bytes() {
+    let mut image=kernel();
+    let code=[0x83,0xc0,1,0x9c,0x9d,0xf4]; // ADD EAX,1; PUSHFD; POPFD.
+    image[5*512..5*512+code.len()].copy_from_slice(&code);
+    let plan=||boot::admit(&image,&INIT,CMD).unwrap();
+    let mut expected=None;
+    for split in 0..=1 {
+        let mut owner=ProtectedOwner::attach(plan());
+        owner.state.gpr[0]=15;
+        owner.state.gpr[4]=0x40002;
+        owner.state.rflags|=DF;
+        let initial=owner.state();
+        let before=[0x71,0xff,0xff,0xff,0xff,0x83];
+        owner.write(0x3fffd,&before).unwrap();
+        let first=owner.run(split);
+        assert_eq!((first.retired,first.written,owner.state().gpr[4]),(split,0,0x40002));
+        let mut bytes=[0;6];
+        owner.read(0x3fffd,&mut bytes).unwrap();
+        assert_eq!(bytes,before);
+        let pushed=owner.run(8192);
+        assert_eq!((pushed.eip,pushed.used,pushed.retired,pushed.written,pushed.stop,pushed.flags),
+            (initial.eip+4,2-split,2-split,4,Stop::Memory,0x412));
+        assert_eq!(owner.state().gpr[4],0x3fffe);
+        owner.read(0x3fffd,&mut bytes).unwrap();
+        assert_eq!(bytes,[0x71,0x12,0x04,0,0,0x83]);
+        let popped=owner.run(1);
+        assert_eq!((popped.eip,popped.retired,popped.read,popped.stop,popped.flags),
+            (initial.eip+5,1,4,Stop::Budget,0x412));
+        assert_eq!(owner.state().gpr[4],0x40002);
+        if let Some(whole)=expected { assert_eq!(owner.state(),whole); }
+        expected=Some(owner.state());
+    }
+}
+
+#[test]
+fn a_popfd_word_defines_af_but_never_writes_reserved_or_virtual_flags() {
+    let mut image=kernel();
+    let code=[0x85,0xc9,0x9c,0x9d,0xf4]; // TEST ECX,ECX; PUSHFD; POPFD.
+    image[5*512..5*512+code.len()].copy_from_slice(&code);
+    let mut owner=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
+    let initial=owner.state();
+    let push=owner.run(8192);
+    assert_eq!((push.eip,push.retired,push.written,push.flags,push.undefined_rflags),
+        (initial.eip+3,2,4,0x46,0x10));
+    let mut stored=[0;4];
+    owner.read(0x3fffc,&mut stored).unwrap();
+    assert_eq!(stored,0x46u32.to_le_bytes());
+    // Request every ignored flag and reserved bit, plus CF, AF, DF, IOPL=2 and AC.
+    let ignored=0xffc0_0000u32 | 0x001b_8000 | 0x2a;
+    let writable=0x0004_2411u32;
+    owner.write(0x3fffc,&(ignored|writable).to_le_bytes()).unwrap();
+    let popped=owner.run(1);
+    assert_eq!((popped.retired,popped.read,popped.flags,popped.undefined_rflags), (1,4,0x42413,0));
+    assert_eq!(owner.state().gpr,initial.gpr);
+    assert_eq!(owner.state().segments,initial.segments);
+}
+
+#[test]
+fn denied_popfd_leaves_esp_and_mask_at_the_quiet_prefix() {
+    let mut image=kernel();
+    let code=[0xfc,0x9d]; // CLD; POPFD.
+    image[5*512..5*512+code.len()].copy_from_slice(&code);
+    for (stack,value,want) in [
+        (0x40000,1u32<<8,Stop::Flags(FlagsError::OutsideControl{bits:1<<8})),
+        (0x40000,1<<9,Stop::Flags(FlagsError::OutsideControl{bits:1<<9})),
+        (0x40000,1<<14,Stop::Flags(FlagsError::OutsideControl{bits:1<<14})),
+        (0x40000,1<<21,Stop::Flags(FlagsError::OutsideIdChange)),
+        (0x9fffe,0,Stop::Stack(Fault::OutsideRam)),
+        (0xfffffffe,0,Stop::OutsideStackSegment),
+    ] {
+        let mut owner=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
+        owner.state.gpr[4]=stack;
+        owner.state.rflags|=DF;
+        owner.state.undefined_rflags=0x10;
+        if stack==0x40000 {owner.write(stack,&value.to_le_bytes()).unwrap();}
+        let before=owner.state();
+        let cut=owner.run(8192);
+        assert_eq!((cut.eip,cut.used,cut.retired,cut.stop,cut.read,cut.written,cut.undefined_rflags),
+            (before.eip+1,2,1,want,0,0,0x10));
+        assert_eq!(owner.state(),ProtectedEntry{eip:before.eip+1,rflags:2,..before});
+    }
+}
+
+#[test]
+fn unfunded_and_wrong_width_flags_operations_never_publish() {
+    let mut image=kernel();
+    image[5*512]=0x9c;
+    let mut owner=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
+    owner.state.gpr[4]=2;
+    let before=owner.state();
+    assert_eq!(owner.run(0).kernel_calls,0);
+    let denied=owner.run(1);
+    assert_eq!((denied.eip,denied.retired,denied.read,denied.written,denied.stop),
+        (before.eip,0,0,0,Stop::OutsideStackSegment));
+    assert_eq!(owner.state(),before);
+    assert_eq!(owner.private_pages(),0);
+    for opcode in [0x9c,0x9d] {
+        assert!(protected::lower(&[0x66,opcode],before.eip,0x10,2).is_err());
+        assert!(matches!(protected::lower(&[opcode],before.eip,0x13,2),Err(Outside::Privilege)));
+        assert!(crate::compiler::x86::meaning(&[opcode],u64::from(before.eip)).is_err());
+    }
+}

@@ -2,7 +2,7 @@
 //! Project a quiet cell or one authority boundary in a common algebra.
 
 use crate::model::{Algebra,Cell};
-use super::{affine, decode::Reader, Address, Base, DecodeError, Flags, Flow, Meaning, ReturnFrame, SegmentRegister, SystemEffect, TableRegister, Value, Width};
+use super::{affine, decode::Reader, Address, Base, DecodeError, Flags, FlagsStack, Flow, Meaning, ReturnFrame, SegmentRegister, SystemEffect, TableRegister, Value, Width};
 
 pub(crate) const IF: u32 = 1 << 9;
 pub(crate) const DF: u32 = 1 << 10;
@@ -15,9 +15,15 @@ pub(crate) const FLAG_SNAPSHOT: usize = MEMORY_VALUE + 1;
 pub(crate) const WORDS: usize = FLAG_SNAPSHOT + 3;
 
 #[derive(Clone, Copy)]
+pub(crate) enum ReadTarget { Gpr(usize), FlagsImage }
+
+#[derive(Clone, Copy)]
+pub(crate) enum WriteSource { Projected, FlagsImage }
+
+#[derive(Clone, Copy)]
 pub(crate) enum Memory {
-    Read { dst: usize, stack: bool, advance: bool },
-    Write { stack: bool, advance: bool, control: bool },
+    Read { target: ReadTarget, stack: bool, advance: bool },
+    Write { source: WriteSource, stack: bool, advance: bool, control: bool },
     Return { frame: ReturnFrame },
     ReadTable { table: TableRegister, stack: bool },
     LoadSegment { register: SegmentRegister },
@@ -155,7 +161,9 @@ fn memory_read(meaning: Meaning) -> Result<(Transfer, After), Outside> {
     }
     let dst=destination.ok_or(Outside::Encoding)?;
     if dst==4 && increment.is_some() { return Err(Outside::Encoding); }
-    let action=Memory::Read { dst,stack:uses_stack(load.address),advance:increment.is_some() };
+    let action=Memory::Read {
+        target:ReadTarget::Gpr(dst),stack:uses_stack(load.address),advance:increment.is_some(),
+    };
     let address=(MEMORY_ADDRESS,Value::EffectiveAddress(load.address));
     Ok(sample(meaning,fallthrough(meaning)?,action,address,increment))
 }
@@ -176,7 +184,9 @@ fn memory_write(meaning: Meaning) -> Result<(Transfer, After), Outside> {
             (u32::try_from(target).map_err(|_| Outside::Encoding)?,true),
         _ => return Err(Outside::Encoding),
     };
-    let action=Memory::Write { stack: uses_stack(store.address),advance,control };
+    let action=Memory::Write {
+        source:WriteSource::Projected,stack:uses_stack(store.address),advance,control,
+    };
     Ok(sample(meaning,next,action,(MEMORY_ADDRESS,Value::EffectiveAddress(store.address)),
               Some((MEMORY_VALUE,store.value))))
 }
@@ -218,8 +228,29 @@ fn system(meaning: Meaning, effect: SystemEffect, cs: u16) -> Result<(Transfer, 
         }
         SystemEffect::LoadSegment16 { register, selector } =>
             ((MEMORY_VALUE,Value::Register(selector)),Memory::LoadSegment { register }),
+        SystemEffect::FlagsStack { direction, address, width } =>
+            return stack_flags(meaning,cs,direction,address,width),
     };
     Ok(sample(meaning,fallthrough(meaning)?,action,input,None))
+}
+
+fn stack_flags(meaning:Meaning,cs:u16,direction:FlagsStack,address:Address,width:Width)
+    -> Result<(Transfer,After),Outside>
+{
+    if cs&3!=0 { return Err(Outside::Privilege); }
+    let (action,advance)=match direction {
+        FlagsStack::Push if stack_address(address,-4) =>
+            (Memory::Write {source:WriteSource::FlagsImage,stack:true,advance:true,control:false},None),
+        FlagsStack::Pop if stack_address(address,0) => {
+            let after=Address {displacement:4,..address};
+            let action=Memory::Read {target:ReadTarget::FlagsImage,stack:true,advance:true};
+            (action,Some((MEMORY_VALUE,Value::EffectiveAddress(after))))
+        }
+        _=>return Err(Outside::Encoding),
+    };
+    if width!=Width::Dword { return Err(Outside::Encoding); }
+    let input=(MEMORY_ADDRESS,Value::EffectiveAddress(address));
+    Ok(sample(meaning,fallthrough(meaning)?,action,input,advance))
 }
 
 #[test]

@@ -4,6 +4,9 @@
 
 use std::ops::Range;
 
+mod flags;
+pub use flags::FlagsError;
+pub(crate) use flags::{EXCLUDED_FLAGS, admit_stack_flags, stack_image};
 mod segments;
 pub use segments::{DescriptorError, Segment, Segments};
 pub(crate) use segments::{GdtSlot, SegmentUse};

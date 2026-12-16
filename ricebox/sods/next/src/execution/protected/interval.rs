@@ -3,15 +3,14 @@
 use super::{Fault, ProtectedOwner};
 use crate::{
     compiler::{self, x86::{ReturnFrame, SegmentRegister, TableRegister, protected::{
-        self, After, Memory, Operation, Outside, DF, DF_SLOT, FLAG_SNAPSHOT, IF, IF_SLOT,
+        self, After, Memory, Operation, Outside, ReadTarget, WriteSource, DF, DF_SLOT, FLAG_SNAPSHOT, IF, IF_SLOT,
         MEMORY_ADDRESS, MEMORY_VALUE, WORDS,
     }}},
     execution::{Execution, Stop as CoreStop, x86::project_flags},
     model::{Algebra, Cell, Cursor, Phase, Source},
-    verifieder::{self, boot::{DescriptorError, GdtSlot, ProtectedEntry, Segment, SegmentUse, PAGE}},
+    verifieder::{self, boot::{DescriptorError, EXCLUDED_FLAGS, FlagsError, GdtSlot, ProtectedEntry, Segment, SegmentUse,
+            PAGE, admit_stack_flags, stack_image}},
 };
-
-const EXTERNAL_BOUNDARY_FLAGS: u32 = IF | (1 << 8) | (1 << 14) | (1 << 16) | (1 << 17);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
@@ -35,6 +34,7 @@ pub enum Stop {
     Descriptor(DescriptorError),
     DescriptorRam(Fault),
     OutsideInterruptShadow,
+    Flags(FlagsError),
     CheckedCut,
 }
 impl From<Outside> for Stop {
@@ -156,7 +156,7 @@ impl ProtectedOwner<'_> {
             && [SegmentRegister::Ds,SegmentRegister::Es,SegmentRegister::Ss].into_iter()
                 .all(|r| s.segments.get(r).is_some_and(Segment::flat_data))
             && s.cr0 == 0x11 && s.cr3 == 0 && s.cr4 == 0 && s.efer == 0
-            && s.rflags & EXTERNAL_BOUNDARY_FLAGS == 0).then_some(s)
+            && s.rflags & EXCLUDED_FLAGS == 0).then_some(s)
     }
 
     fn capture(&self, state: ProtectedEntry, budget: u32, scope: &mut Scope) -> (u32, Frontier) {
@@ -203,18 +203,30 @@ impl ProtectedOwner<'_> {
         let shadow = matches!(action,Memory::LoadSegment { register: SegmentRegister::Ss });
         if shadow && state.ss_shadow { return Err(Stop::OutsideInterruptShadow); }
         let (stop, bytes) = match action {
-            Memory::Read { dst, stack, advance } => {
-                let mut value = [0; 4];
-                let fault = segment_extent(address,stack,4)?;
-                self.read(address,&mut value).map_err(fault)?;
-                if advance { state.gpr[4] = word[MEMORY_VALUE] as u32; }
-                state.gpr[dst] = u32::from_le_bytes(value);
+            Memory::Read { target, stack, advance } => {
+                let mut bytes=[0;4];
+                let fault=segment_extent(address,stack,4)?;
+                self.read(address,&mut bytes).map_err(fault)?;
+                let value=u32::from_le_bytes(bytes);
+                match target {
+                    ReadTarget::Gpr(dst)=>state.gpr[dst]=value,
+                    ReadTarget::FlagsImage=>{
+                        // Both masks and ESP belong to the same prepared commit.
+                        let candidate=admit_stack_flags(state.rflags,state.undefined_rflags,value)
+                            .map_err(Stop::Flags)?;
+                        (state.rflags,state.undefined_rflags)=candidate;
+                    }
+                }
+                if advance { state.gpr[4]=word[MEMORY_VALUE] as u32; }
                 (Stop::Memory, Bytes { read: 4, written: 0 })
             }
-            Memory::Write { stack, advance, control } => {
-                let value = (word[MEMORY_VALUE] as u32).to_le_bytes();
+            Memory::Write { source, stack, advance, control } => {
+                let value=match source {
+                    WriteSource::Projected=>word[MEMORY_VALUE] as u32,
+                    WriteSource::FlagsImage=>stack_image(state.rflags),
+                };
                 let fault = segment_extent(address,stack,4)?;
-                self.write(address,&value).map_err(fault)?;
+                self.write(address,&value.to_le_bytes()).map_err(fault)?;
                 if advance { state.gpr[4] = address; }
                 (if control { Stop::Control } else { Stop::Memory }, Bytes { read: 0, written: 4 })
             }
