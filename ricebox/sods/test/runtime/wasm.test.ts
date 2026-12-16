@@ -36,6 +36,7 @@ import './process-tty-open.test.ts';
 import './access-width.test.ts';
 
 import './copy.test.ts';
+import './word-copy.test.ts';
 
 import './process-clock.test.ts';
 

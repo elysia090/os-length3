@@ -1,7 +1,7 @@
 //! Execute one authorized physical span at a time. A cut, refusal or split
 //! operand uses the original instruction order with the same memory authority.
 use super::{Cpu, Memory, SpanIndex};
-use crate::{cpu::ZF, memory::Fault, tier::word_copy::WordCopy, x86::{Alu, Width}};
+use crate::{cpu::ZF, memory::Fault, tier::word_copy::{Transfer, WordCopy}, x86::{Alu, Width}};
 
 struct Run<'a> {
     cpu: &'a mut Cpu,
@@ -24,6 +24,16 @@ impl Run<'_> {
         self.cpu.pc = self.pc(next);
     }
 
+    fn advance(&mut self, register: u8, writes_flags: bool, prior: u64) {
+        let r = usize::from(register);
+        let before = self.cpu.registers[r].wrapping_add(8 * prior);
+        self.cpu.registers[r] = if writes_flags {
+            self.cpu.arithmetic(Alu::Add, Width::Qword, before, 8)
+        } else {
+            before.wrapping_add(8)
+        };
+    }
+
     fn full_laps(&mut self, memory: &mut Memory, index: &mut SpanIndex) -> bool {
         let s = self.shape;
         let src = self.cpu.registers[s.source as usize];
@@ -38,11 +48,14 @@ impl Run<'_> {
         };
         self.cpu.registers[s.scratch as usize] = last;
         let prior = u64::from(laps) - 1;
-        let [a, b] = s.updates.map(usize::from);
-        self.cpu.registers[a] = self.cpu.registers[a].wrapping_add(8 * u64::from(laps));
-        // The second pointer ADD is the only carry producer visible after DEC.
-        let before = self.cpu.registers[b].wrapping_add(8 * prior);
-        self.cpu.registers[b] = self.cpu.arithmetic(Alu::Add, Width::Qword, before, 8);
+        // All stores have succeeded. Recreate the final lap's pointer
+        // updates in order: DEC preserves CF from the last ADD, or the
+        // incoming CF when both advances are LEA.
+        for step in s.transfer {
+            if let Transfer::Advance { register, writes_flags } = step {
+                self.advance(register, writes_flags, prior);
+            }
+        }
         let remaining = self.cpu.arithmetic(Alu::Dec, s.width, count.wrapping_sub(prior), 1);
         self.cpu.registers[s.counter as usize] = remaining;
         self.commit(5, if remaining == 0 { 6 } else { 0 }, laps * 6);
@@ -61,23 +74,22 @@ impl Run<'_> {
                     self.cpu.registers[s.scratch as usize] = memory.read(src, 8)?;
                     1
                 }
-                1 => {
-                    let dst = self.cpu.registers[s.destination as usize];
-                    let word = self.cpu.registers[s.scratch as usize];
-                    let before = index.work().invalidated;
-                    memory.write(dst, 8, word, index)?;
-                    if index.work().invalidated != before {
-                        // A scalar store can revoke the executing plan's own
-                        // code. Dispatch from the next PC before using it.
-                        self.commit(1, 2, 1);
-                        break;
+                1..=3 => {
+                    match s.transfer[self.phase - 1] {
+                        Transfer::Store => {
+                            let dst = self.cpu.registers[s.destination as usize];
+                            let word = self.cpu.registers[s.scratch as usize];
+                            let before = index.work().invalidated;
+                            memory.write(dst, 8, word, index)?;
+                            if index.work().invalidated != before {
+                                // This store revoked code. Resume at its actual successor.
+                                self.commit(self.phase, self.phase + 1, 1);
+                                break;
+                            }
+                        }
+                        Transfer::Advance { register, writes_flags } =>
+                            self.advance(register, writes_flags, 0),
                     }
-                    2
-                }
-                2 | 3 => {
-                    let r = s.updates[self.phase - 2] as usize;
-                    self.cpu.registers[r] =
-                        self.cpu.arithmetic(Alu::Add, Width::Qword, self.cpu.registers[r], 8);
                     self.phase + 1
                 }
                 4 => {

@@ -255,6 +255,36 @@ fn word_span_keeps_the_exact_peer_but_rejects_a_false_edge() {
 }
 
 #[test]
+fn a_word_copy_must_use_each_pointer_before_its_own_advance() {
+    use crate::x86::{Address, Alu, Instruction, Operand, Width};
+    let bytes = [
+        0x48, 0x8b, 0x06,       // mov (%rsi), %rax
+        0x48, 0x8d, 0x76, 0x08, // lea 8(%rsi), %rsi
+        0x48, 0x89, 0x07,       // mov %rax, (%rdi)
+        0x48, 0x83, 0xc7, 0x08, // add $8, %rdi
+        0xff, 0xc9, 0x75, 0xee, // dec %ecx; jnz to the first load
+    ];
+    let mut plan = observed_plan(&bytes, 6, true);
+    assert!(matches!(plan.span_kernel(true), Some(SpanKernel::WordCopy(_))));
+    let Instruction::Lea(w, r, addr) = plan.operations[1].rule.instruction else { unreachable!() };
+    let destination_update = plan.operations[3].rule.instruction;
+    let mut reject = |instruction| {
+        plan.operations[1].rule.instruction = instruction;
+        assert!(plan.span_kernel(true).is_none());
+    };
+    reject(destination_update); // destination advanced before store
+    reject(Instruction::Lea(Width::Dword, r, addr));
+    reject(Instruction::Lea(w, r, Address { displacement: 4, ..addr }));
+    reject(Instruction::Lea(w, r, Address { base: Some(7), ..addr }));
+    reject(Instruction::Lea(w, r, Address { index: Some(2), ..addr }));
+    reject(Instruction::Lea(w, r, Address { narrow: true, ..addr }));
+    reject(Instruction::Alu(Alu::Add, w, Operand::Register(r), Operand::Immediate(4)));
+    plan.operations[1].rule.instruction = Instruction::Lea(w, r, addr);
+    plan.operations[3].rule.instruction = Instruction::Lea(w, r, addr); // source advanced twice
+    assert!(plan.span_kernel(true).is_none());
+}
+
+#[test]
 fn scalar_fp_does_not_bypass_direct_negotiation() {
     let bytes = [
         0xf2, 0x0f, 0x58, 0xc1, // addsd %xmm1, %xmm0

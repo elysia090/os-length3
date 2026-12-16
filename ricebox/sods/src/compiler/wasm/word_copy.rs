@@ -2,8 +2,16 @@
 //! The recognized loop has no host calls or hidden address components.
 use crate::{
     region::{ExitKind, Operation, Target},
-    x86::{Address, Alu, Instruction, Operand, Width},
+    x86::{Address, Alu, Instruction, Operand, Register, Width},
 };
+
+/// The three effects between the load and DEC, in actual guest order.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+pub(crate) enum Transfer {
+    Store,
+    Advance { register: u8, writes_flags: bool },
+}
 
 #[derive(Clone, Copy)]
 #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
@@ -11,41 +19,57 @@ pub(crate) struct WordCopy {
     pub source: u8,
     pub destination: u8,
     pub scratch: u8,
-    pub updates: [u8; 2],
+    pub transfer: [Transfer; 3],
     pub counter: u8,
     pub width: Width,
     pub offsets: [u8; 7],
 }
 
-fn pointer(a: Address) -> Option<u8> {
-    (a.index.is_none() && a.displacement == 0 && !a.rip && !a.narrow && !a.fs)
+fn pointer(a: Address, displacement: i32) -> Option<u8> {
+    (a.index.is_none() && a.displacement == displacement && !a.rip && !a.narrow && !a.fs)
         .then_some(a.base?)
 }
 
-fn advance(op: &Operation) -> Option<u8> {
-    match op.rule.instruction {
-        Instruction::Alu(Alu::Add, Width::Qword, Operand::Register(r), Operand::Immediate(8))
-            if !r.high => Some(r.index),
-        _ => None,
+// A pointer may advance exactly once, and only after its address has
+// been consumed. The load has already consumed the source; the destination
+// is not eligible until the store. The two advances need not be adjacent.
+fn schedule(source: u8, scratch: Register, ops: [&Operation; 3]) -> Option<(u8, [Transfer; 3])> {
+    let mut transfer = [Transfer::Store; 3];
+    let mut destination = None;
+    let mut updated = 0u16;
+    for (step, op) in transfer.iter_mut().zip(ops) {
+        let (r, writes_flags) = match op.rule.instruction {
+            Instruction::Mov(Width::Qword, Operand::Memory(write), Operand::Register(value))
+                if destination.is_none() && value == scratch => {
+                    destination = Some(pointer(write, 0)?);
+                    continue;
+                }
+            Instruction::Alu(Alu::Add, Width::Qword, Operand::Register(r), Operand::Immediate(8)) =>
+                (r, true),
+            Instruction::Lea(Width::Qword, r, a) if pointer(a, 8)? == r.index => (r, false),
+            _ => return None,
+        };
+        let bit = 1u16.checked_shl(u32::from(r.index))?;
+        if r.high || updated & bit != 0 || (r.index != source && Some(r.index) != destination) {
+            return None;
+        }
+        updated |= bit;
+        *step = Transfer::Advance { register: r.index, writes_flags };
     }
+    Some((destination?, transfer))
 }
 
 impl WordCopy {
     pub(crate) fn recognize(ops: &[Operation]) -> Option<Self> {
-        let [load, store, first, second, dec, branch] = ops else { return None };
+        let [load, a, b, c, dec, branch] = ops else { return None };
         let Instruction::Mov(Width::Qword, Operand::Register(tmp), Operand::Memory(read)) =
             load.rule.instruction else { return None };
-        let Instruction::Mov(Width::Qword, Operand::Memory(write), Operand::Register(value)) =
-            store.rule.instruction else { return None };
         let Instruction::Alu(Alu::Dec, width @ (Width::Dword | Width::Qword),
             Operand::Register(count), Operand::Immediate(1)) = dec.rule.instruction else { return None };
         let Instruction::Branch(5, displacement) = branch.rule.instruction else { return None };
-        let source = pointer(read)?;
-        let destination = pointer(write)?;
-        let updates = [advance(first)?, advance(second)?];
-        if tmp.high || count.high || tmp != value
-            || (updates != [source, destination] && updates != [destination, source])
-        {
+        let source = pointer(read, 0)?;
+        let (destination, transfer) = schedule(source, tmp, [a, b, c])?;
+        if tmp.high || count.high {
             return None;
         }
         let mut seen = 0u16;
@@ -79,7 +103,7 @@ impl WordCopy {
             return None;
         }
         Some(Self {
-            source, destination, scratch: tmp.index, updates,
+            source, destination, scratch: tmp.index, transfer,
             counter: count.index, width, offsets,
         })
     }

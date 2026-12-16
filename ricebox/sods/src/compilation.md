@@ -135,6 +135,13 @@ Stage all polynomial outputs before writing any register. The last
 ADD/SUB supplies CF, DEC supplies the other status flags, and the
 ordinary cursor handles partial laps.
 
+In a six-instruction forward Qword copy, each pointer may advance once
+its address has been used. For example, the source can advance between
+the load and store. The span keeps each ADD or LEA at its actual PC, so
+a refused store sees only the earlier effects. Complete laps copy real
+bytes within checked page bounds; DEC keeps CF from the last ADD, or
+the incoming carry if both updates are LEA.
+
 FP and packed register countdowns use the same observed linear lap as
 integer registers. Each PC needs a current dependency, each edge must
 have been taken, and only the final branch can return to the head.

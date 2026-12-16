@@ -6,7 +6,12 @@ const PAGE: u64 = 4096;
 
 fn shape() -> WordCopy {
     WordCopy {
-        source: 6, destination: 7, scratch: 0, updates: [6, 7],
+        source: 6, destination: 7, scratch: 0,
+        transfer: [
+            Transfer::Store,
+            Transfer::Advance { register: 6, writes_flags: true },
+            Transfer::Advance { register: 7, writes_flags: true },
+        ],
         counter: 1, width: Width::Dword, offsets: [0, 3, 6, 10, 14, 16, 18],
     }
 }
@@ -17,6 +22,18 @@ fn at(cpu: &mut Cpu, src: u64, dst: u64, count: u64, left: u32) -> Run<'_> {
     cpu.registers[6] = src;
     cpu.registers[7] = dst;
     Run { cpu, shape: shape(), entry: ENTRY, left, phase: 0, last: 0 }
+}
+
+fn advance_before_store(writes_flags: bool) -> WordCopy {
+    WordCopy {
+        transfer: [
+            Transfer::Advance { register: 6, writes_flags },
+            Transfer::Store,
+            Transfer::Advance { register: 7, writes_flags: false },
+        ],
+        offsets: [0, 3, 7, 10, 14, 16, 18],
+        ..shape()
+    }
 }
 
 #[test]
@@ -73,6 +90,18 @@ fn sparse_zero_suffix_and_executable_alias_keep_physical_authority() {
     assert_eq!(run.cpu.registers[7], dst);
     assert_eq!(ix.get(live), None);
     assert_eq!(m.read(0x1000, 8), Ok(0xabcdef0123456789));
+
+    // An earlier source advance changes the store's ordinal and fault PC.
+    let (_, byte) = m.fetch(0x1000).unwrap();
+    let live = ix.insert(0x1000, 43, &[byte]).unwrap();
+    let mut run = at(&mut cpu, src, dst, 32, 192);
+    run.shape = advance_before_store(true);
+    run.run(&mut m, &mut ix).unwrap();
+    assert_eq!(run.left, 189);
+    assert_eq!((run.last, run.cpu.pc), (ENTRY + 7, ENTRY + 10));
+    assert_eq!(run.cpu.registers[6], src + 8);
+    assert_eq!(run.cpu.registers[7], dst);
+    assert_eq!(ix.get(live), None);
 }
 
 #[test]
@@ -98,6 +127,21 @@ fn a_split_store_fault_keeps_the_load_and_leaves_both_pages_untouched() {
     assert_eq!(run.cpu.registers[7], 0x2ffc);
     assert_eq!(m.read(0x2ff4, 8), Ok(0x1919191919191919));
     assert_eq!(m.read(0x2ffc, 8), Ok(0x88888888f1f1f1f1));
+
+    for writes_flags in [false, true] {
+        cpu.flags |= CF;
+        let mut run = at(&mut cpu, 0x1000, 0x2fec, 4, 24);
+        run.shape = advance_before_store(writes_flags);
+        assert_eq!(run.run(&mut m, &mut ix), Err(Fault { address: 0x3000, access: WRITE, present: true }));
+        assert_eq!(run.left, 10);
+        assert_eq!((run.last, run.cpu.pc), (ENTRY + 3, ENTRY + 7));
+        assert_eq!(run.cpu.registers[0], 0x1919191919191919);
+        assert_eq!(run.cpu.registers[1], 2);
+        assert_eq!(run.cpu.registers[6], 0x1018);
+        assert_eq!(run.cpu.registers[7], 0x2ffc);
+        assert_eq!(run.cpu.flags & CF != 0, !writes_flags);
+        assert_eq!(m.read(0x2ffc, 8), Ok(0x88888888f1f1f1f1));
+    }
 }
 
 #[test]
@@ -123,7 +167,7 @@ fn width_wrap_and_carry_belong_to_the_last_dec_and_second_add() {
             run.phase = 2;
             run.cpu.pc = ENTRY + 6;
             if reverse {
-                run.shape.updates.reverse();
+                run.shape.transfer[1..].reverse();
             }
             run.run(&mut m, &mut ix).unwrap();
             assert_eq!(run.cpu.flags & CF != 0, !reverse);
