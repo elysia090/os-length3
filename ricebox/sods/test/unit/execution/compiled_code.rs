@@ -156,19 +156,37 @@ fn closed_handoff_ticket_preserves_source_authority_until_install() {
     assert!(!code.prepare_joined_lap(0x20, None, &index, &memory, None, None));
     assert!(code.reuse(second.clone(), 2));
     assert!(code.bind(code.request(), 2, &index, &memory));
+
+    let source = code.addresses.get(0x30).unwrap();
+    let edge = code.completed_return(source, code.entries[source as usize].generation, 0x32, 0x20).unwrap();
+    assert_eq!(edge.backedge, 0x32);
+    assert!(code.revalidate_return(edge, &index, &memory));
+    let unrelated = guard(&mut index, 0x180);
+    index.invalidate(unrelated);
+    assert!(code.revalidate_return(edge, &index, &memory));
+    // A newly bound target at the same PC is not the captured continuation.
+    assert!(code.reuse(first.clone(), 1));
+    assert!(code.bind(code.request(), 5, &index, &memory));
+    assert!(!code.revalidate_return(edge, &index, &memory));
+    let edge = code.completed_return(source, edge.generation, 0x32, 0x20).unwrap();
+    assert!(code.revalidate_return(edge, &index, &memory));
+
     let mut cpu = Cpu::default();
     cpu.registers[1] = 8;
     assert!(!code.prepare_joined_lap(0x20, None, &index, &memory, Some(&cpu), None));
     assert!(code.prepare_joined_lap(0x20, None, &index, &memory, None, None));
     let id = code.addresses.get(0x30).unwrap() as usize;
     code.entries[id].generation += 1;
+    assert!(!code.revalidate_return(edge, &index, &memory));
     assert!(!code.bind(code.request(), 3, &index, &memory));
     assert_eq!(code.plan(0x20).unwrap().operations.len(), 2);
     assert!(code.prepare_joined_lap(0x20, None, &index, &memory, None, None));
     assert!(code.bind(code.request(), 4, &index, &memory));
     assert_eq!(code.plan(0x20).unwrap().operations.len(), 4);
     assert_eq!(code.plan(0x30).unwrap().operations.len(), 2);
+    let edge = code.completed_return(source, code.entries[id].generation, 0x32, 0x20).unwrap();
     index.invalidate(second.dependencies[0]);
+    assert!(!code.revalidate_return(edge, &index, &memory));
     assert!(!code.ready(0x20, &index, &memory));
     assert!(!code.ready(0x30, &index, &memory));
 }

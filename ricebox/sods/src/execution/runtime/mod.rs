@@ -6,7 +6,7 @@ use initial_stack::InitialStack;
 #[cfg(target_arch = "wasm32")]
 mod handoff;
 #[cfg(target_arch = "wasm32")]
-use handoff::HandoffTicket;
+use handoff::Handoff;
 use crate::{
     cache::{RelImage, SpanHandle, SpanIndex},
     code::Code,
@@ -94,7 +94,7 @@ pub struct Engine {
     terminal: Option<Stop>,
     code: Code,
     #[cfg(target_arch = "wasm32")]
-    handoff_lap_ticket: Option<HandoffTicket>,
+    handoff_lap: Option<Handoff>,
     compile_entries: bool,
     shared_fallthrough: bool,
     entry_proof: EntryProofState,
@@ -179,7 +179,7 @@ impl Engine {
             terminal: None,
             code: Code::new(base, length),
             #[cfg(target_arch = "wasm32")]
-            handoff_lap_ticket: None,
+            handoff_lap: None,
             compile_entries: false,
             shared_fallthrough: false,
             entry_proof: EntryProofState::Off,
@@ -237,6 +237,10 @@ impl Engine {
             ..Cpu::default()
         };
         self.cpu.registers[4] = stack.pointer;
+        #[cfg(target_arch = "wasm32")]
+        if matches!(self.handoff_lap, Some(Handoff::Completed { .. })) {
+            self.handoff_lap = None;
+        }
         self.terminal = None;
         self.call_pending = false;
         Ok(())
@@ -1286,8 +1290,10 @@ impl Engine {
             return stop.clone();
         }
         #[cfg(target_arch = "wasm32")]
-        if budget != 0 {
-            self.abandon_handoff();
+        if budget != 0 && self.handoff_lap.is_some()
+            && let Some(stop) = self.resume_handoff()
+        {
+            return stop;
         }
         let mut left = budget;
         // A refusal grants no authority. Reconsider after a page/index/budget
@@ -1369,12 +1375,14 @@ impl Engine {
                 match self.account_compiled(execution, &mut left, linked) {
                     Ok(true) => {
                         #[cfg(target_arch = "wasm32")]
-                        if left != 0
-                            && let Some((entry, generation)) = execution.closing_handoff
-                            && let Some(stop) =
+                        if let Some((entry, generation)) = execution.closing_handoff {
+                            if left == 0 {
+                                self.retain_handoff(entry, generation, execution.last_pc);
+                            } else if let Some(stop) =
                                 self.prepare_joined_lap_at_exit(entry, generation, execution.last_pc)
-                        {
-                            return stop;
+                            {
+                                return stop;
+                            }
                         }
                         continue;
                     }

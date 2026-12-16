@@ -2,11 +2,12 @@
 //! Preparation, publication, and resumption are separate events.
 use super::{Engine, Stop};
 
+use crate::code::CompletedReturn;
+
 #[derive(Clone, Copy)]
-pub(super) struct HandoffTicket {
-    request: u64,
-    work_at_request: u64,
-    header_pc: u64,
+pub(super) enum Handoff {
+    Completed { edge: CompletedReturn, units: u64 },
+    Preparing { request: u64, units: u64, header: u64 },
 }
 
 impl Engine {
@@ -38,35 +39,64 @@ impl Engine {
             return None;
         }
         self.cold_entry = None;
-        self.handoff_lap_ticket = Some(HandoffTicket {
-            request: self.code.request(),
-            work_at_request: self.work.units,
-            header_pc: header,
+        self.handoff_lap = Some(Handoff::Preparing {
+            request: self.code.request(), units: self.work.units, header,
         });
         Some(Stop::PreparationRequested { header, backedge })
     }
 
-    pub(super) fn abandon_handoff(&mut self) {
-        if let Some(ticket) = self.handoff_lap_ticket.take() {
-            self.code.decline(ticket.request);
+    #[cold]
+    #[inline(never)]
+    pub(super) fn retain_handoff(&mut self, entry: u32, generation: u64, backedge: u64) {
+        // The branch was already charged and its result is frozen. Retain
+        // only the evidence, never ask for preparation on a zero remainder.
+        if self.linked.is_some()
+            && let Some(edge) = self.code.completed_return(entry, generation, backedge, self.cpu.pc)
+        {
+            self.handoff_lap = Some(Handoff::Completed { edge, units: self.work.units });
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn resume_handoff(&mut self) -> Option<Stop> {
+        match self.handoff_lap.take()? {
+            Handoff::Preparing { request, .. } => {
+                self.code.decline(request);
+                None
+            }
+            Handoff::Completed { edge, units } => {
+                // No restart may invent a returning edge. Both source
+                // versions still need live placement and byte authority.
+                if self.work.units != units || self.cpu.pc != edge.header
+                    || !self.code.revalidate_return(edge, &self.index, &self.memory)
+                {
+                    return None;
+                }
+                self.prepare_joined_lap_at_exit(edge.entry, edge.generation, edge.backedge)
+            }
         }
     }
 
     pub(super) fn decline_handoff(&mut self, request: u64) -> Option<bool> {
-        self.handoff_lap_ticket.filter(|ticket| ticket.request == request)?;
-        self.handoff_lap_ticket = None;
+        let Some(Handoff::Preparing { request: expected, .. }) = self.handoff_lap else { return None };
+        if expected != request {
+            return None;
+        }
+        self.handoff_lap = None;
         Some(self.code.decline(request))
     }
 
     // A compiled module does not permit the host to replace an owner that
     // has moved on. Code::bind separately validates the source versions.
     pub(super) fn validate_handoff_reply(&mut self, request: u64) -> bool {
-        let Some(ticket) = self.handoff_lap_ticket.filter(|ticket| ticket.request == request) else {
+        let Some(Handoff::Preparing { request: expected, units, header }) = self.handoff_lap else { return true };
+        if expected != request {
             return true;
-        };
-        self.handoff_lap_ticket = None;
-        if self.work.units != ticket.work_at_request
-            || self.cpu.pc != ticket.header_pc
+        }
+        self.handoff_lap = None;
+        if self.work.units != units
+            || self.cpu.pc != header
             || self.catalog.request().is_some()
             || self.external_calls
             || self.acknowledged_enabled()

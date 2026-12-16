@@ -13,6 +13,8 @@ mod fp_math;
 mod fp_tape;
 #[cfg(any(target_arch = "wasm32", test))]
 mod handoff;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use handoff::CompletedReturn;
 mod template;
 use crate::tier::template::Shape;
 use crate::{
