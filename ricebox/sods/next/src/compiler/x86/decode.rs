@@ -1,6 +1,6 @@
 //! Byte stream to located typed operations. No transfer or state evaluation.
 use super::{
-    meaning::{Address, Arithmetic, Base, Condition, FlagsStack, Gpr, Instruction, Load, Logic, Meaning, Operand, Operator, ReturnFrame, ScaledIndex, SegmentRegister, Select, SelectSource, Store, SystemEffect, TableRegister, Value},
+    meaning::{Address, Arithmetic, Base, Condition, ControlAccess, ControlRegister, FlagsStack, Gpr, Instruction, Load, Logic, Meaning, Operand, Operator, RegisterAccess, ReturnFrame, ScaledIndex, SegmentRegister, Select, SelectSource, Store, SystemEffect, TableRegister, Value},
     profile::{DecodeError, Outside, Prefixes, Width},
 };
 
@@ -248,6 +248,22 @@ impl<'a> Reader<'a> {
         }
         // No ordinary effect can accidentally consume a LOCK prefix.
         if locked { return Err(self.unsupported(Outside::PrefixOrOpcode(0xf0))); }
+        if self.mode == Mode::Protected32 && p.plain() && matches!(op, 0x20|0x22|0x30|0x32) {
+            let access = if matches!(op,0x20|0x32) { RegisterAccess::Read } else { RegisterAccess::Write };
+            let effect = if matches!(op,0x30|0x32) { ControlAccess::Msr(access) } else {
+                let [modrm] = self.take()?;
+                // The MOD bits are ignored. These encodings have no memory operand.
+                let field = (modrm >> 3) & 7;
+                let register = match field {
+                    0 => ControlRegister::Cr0,
+                    3 => ControlRegister::Cr3,
+                    4 => ControlRegister::Cr4,
+                    _ => return Err(self.unsupported(Outside::OpcodeExtension {opcode:op,field})),
+                };
+                ControlAccess::Mov { register,gpr:Gpr::from_bits(modrm&7,false),access }
+            };
+            return Ok(Instruction::System(SystemEffect::Control(effect)));
+        }
         if op == 0x01 && self.mode == Mode::Protected32 && p.plain() {
             let [modrm] = self.take()?;
             let addressing = modrm >> 6;

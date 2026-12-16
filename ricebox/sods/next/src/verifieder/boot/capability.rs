@@ -45,6 +45,7 @@ pub enum Rule {
     EferLongModeTransition,
     LongPageWalk,
     LongAndCompatibilityExecution,
+    ControlBeforePaging,
 }
 
 const fn bit(rule:Rule)->u32 { 1 << rule as u8 }
@@ -67,7 +68,7 @@ impl Evidence {
         let bound=[
             Rule::Flat32Owner,Rule::OwnedPhysicalRam,Rule::CheckedStackFlags32,
             Rule::CheckedDescriptorCaches32,Rule::ConditionalMoveFlat16And32,
-            Rule::CompareExchange8FlatOwned,
+            Rule::CompareExchange8FlatOwned,Rule::ControlBeforePaging,
         ];
         Self(bound.into_iter().fold(0,|set,rule|set|bit(rule)))
     }
@@ -159,6 +160,10 @@ mod tests {
         assert!(!present.includes(Rule::ConditionalMoveModeMatrix));
         assert!(present.includes(Rule::CompareExchange8FlatOwned));
         assert!(!present.includes(Rule::CompareExchange8Transaction));
+        assert!(present.includes(Rule::ControlBeforePaging));
+        assert!(!present.includes(Rule::ControlRegisterTransitions));
+        assert!(!present.includes(Rule::IndexedMsrFile));
+        assert!(!present.includes(Rule::EferLongModeTransition));
         let gaps=present.audit(&DEBIAN_13_8_BOOT);
         assert_eq!(gaps.iter().map(|g|g.feature).collect::<Vec<_>>(),DEBIAN_13_8_BOOT);
         assert!(gaps.iter().all(|g|g.missing.iter().all(|r|!present.includes(*r))));

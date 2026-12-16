@@ -2,7 +2,7 @@
 //! Project a quiet cell or one observed effect in a common algebra.
 
 use crate::model::{Algebra,Cell};
-use super::{affine, decode::Reader, Address, Base, DecodeError, Flags, FlagsStack, Flow, Meaning, ReturnFrame, SegmentRegister, Select, SelectSource, SystemEffect, TableRegister, Value, Width};
+use super::{affine, decode::Reader, Address, Base, ControlAccess, DecodeError, Flags, FlagsStack, Flow, Meaning, ReturnFrame, SegmentRegister, Select, SelectSource, SystemEffect, TableRegister, Value, Width};
 
 pub(crate) const IF: u32 = 1 << 9;
 pub(crate) const DF: u32 = 1 << 10;
@@ -27,6 +27,7 @@ pub(crate) enum Effect {
     Return { frame: ReturnFrame },
     Select(Select),
     CompareExchange8 { stack: bool },
+    Control(ControlAccess),
     ReadTable { table: TableRegister, stack: bool },
     LoadSegment { register: SegmentRegister },
 }
@@ -230,6 +231,13 @@ fn system(meaning: Meaning, effect: SystemEffect, cs: u16) -> Result<(Transfer, 
         }
         SystemEffect::LoadSegment16 { register, selector } =>
             ((MEMORY_VALUE,Value::Register(selector)),Effect::LoadSegment { register }),
+        SystemEffect::Control(access) => {
+            if cs & 3 != 0 { return Err(Outside::Privilege); }
+            // The carry is the checked GPR/flag prefix itself. No hidden
+            // control state is sampled or updated by the Wasm kernel.
+            let transfer = Transfer::Sample { values:[None,None],next_rip:meaning.next_rip };
+            return Ok((transfer,After::Effect { next:fallthrough(meaning)?,action:Effect::Control(access) }));
+        }
         SystemEffect::RepeatedStore {..}=>return Err(Outside::Encoding),
         SystemEffect::FlagsStack { direction, address, width } =>
             return stack_flags(meaning,cs,direction,address,width),

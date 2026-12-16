@@ -82,5 +82,11 @@ lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
   model assumes a fixed ordered effect law; the live Rust session and
   its held owner are checked separately by the integration tests.
 
+- **ProtectedControl:** exact masked admission/readback of the unpaged
+  CR/EFER state, the four two-way PG request classifications, and exact
+  funded publication. A differing page-table fetch at the same CR3/EIP
+  witnesses that registers alone cannot authorize the next paged cut.
+  This is a contract proof, not a hardware-Rust or active-pager refinement.
+
 See [ADMISSION.md](../ADMISSION.md) for the real ELF quiet-prefix replay.
 Native CPU and V8 tests are distinct from the kernel-checked claims.

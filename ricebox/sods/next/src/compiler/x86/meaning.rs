@@ -215,6 +215,18 @@ pub struct Select {
     pub source:SelectSource,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlRegister { Cr0, Cr3, Cr4 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegisterAccess { Read, Write }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlAccess {
+    Mov { register: ControlRegister, gpr: Gpr, access: RegisterAccess },
+    Msr(RegisterAccess),
+}
+
 /// State or memory observations that are not ordinary unconditional
 /// register rows. A selector is not a physical address, and a conditional
 /// memory source is not an optional read.
@@ -226,6 +238,7 @@ pub enum SystemEffect {
     FlagsStack { direction: FlagsStack, address: Address, width: Width },
     Select(Select),
     CompareExchange8 { address: Address, locked: bool },
+    Control(ControlAccess),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

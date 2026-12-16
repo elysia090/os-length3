@@ -8,7 +8,7 @@ use crate::{
     }}},
     execution::{Execution, Stop as CoreStop, x86::project_flags},
     model::{Algebra, Cell, Cursor, Phase, Source},
-    verifieder::{self, boot::{DescriptorError, EXCLUDED_FLAGS, FlagsError, GdtSlot, ProtectedEntry, Segment, SegmentUse,
+    verifieder::{self, boot::{control, ControlError, DescriptorError, EXCLUDED_FLAGS, FlagsError, GdtSlot, ProtectedEntry, Segment, SegmentUse,
             PAGE, admit_stack_flags, stack_image}},
 };
 
@@ -36,6 +36,7 @@ pub enum Stop {
     DescriptorRam(Fault),
     OutsideInterruptShadow,
     Flags(FlagsError),
+    ControlState(ControlError),
     CheckedCut,
 }
 impl From<Outside> for Stop {
@@ -156,7 +157,7 @@ impl ProtectedOwner<'_> {
         (s.segments.get(SegmentRegister::Cs).is_some_and(Segment::flat_code)
             && [SegmentRegister::Ds,SegmentRegister::Es,SegmentRegister::Ss].into_iter()
                 .all(|r| s.segments.get(r).is_some_and(Segment::flat_data))
-            && s.cr0 == 0x11 && s.cr3 == 0 && s.cr4 == 0 && s.efer == 0
+            && control::unpaged(&s)
             && s.rflags & EXCLUDED_FLAGS == 0).then_some(s)
     }
 
@@ -245,6 +246,11 @@ impl ProtectedOwner<'_> {
                     state.gpr[2]=(found>>32) as u32;
                 }
                 (Stop::Memory,Bytes {read:8,written:8})
+            }
+            Effect::Control(access) => {
+                let change = control::prepare(state,access).map_err(Stop::ControlState)?;
+                change.publish(state);
+                (Stop::System,Bytes::default())
             }
             Effect::Select(select) => {
                 commit_select32(state,select,word[MEMORY_VALUE] as u32);

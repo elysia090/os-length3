@@ -205,6 +205,70 @@ dependency chain for broader progress is guest faults and control
 registers, then PAE/EFER and the same owner's paged mode transition.
 Neither host CPUID nor an old CPU implementation supplies that evidence.
 
+## Control-register setup and the first paged cut
+
+The installed unpaged owner permits CPL0 MOV to/from CR0/CR3/CR4 and
+the ordinary EDX:EAX/ECX form of RDMSR and WRMSR at the single EFER
+index `0xc0000080`. The byte decoder uses one typed control effect;
+the standard checked transfer supplies the post-prefix GPR/flag
+projection. The verifier prepares one register update, then the owner
+publishes the update and EIP only on a funded success. Reads change only
+their destination, writes change only their control field, and neither
+touches RAM or flags. A denied attempt changes no part of that
+instruction; the already funded quiet prefix may still publish.
+
+The closed stage requires PE=1, PG=0, cached CS.L=0, flat ring0
+segments and the prior event exclusions. CR0 keeps ET=1 and admits
+only PE/MP/EM/TS/ET/NE/WP/AM. CR4 admits PAE alone, CR3 is a
+4-KiB-aligned low-32-bit value without cache/PCID bits, and EFER admits
+LME alone. LME can be set before PAE because paging is off. LMA
+remains zero and cannot be supplied by software to this stage.
+The CR3 value may even be outside the board's RAM: writing it does
+not read a table, authorize a single byte, or pre-load PDPTEs while
+PG is zero. Legal x86 encodings/values outside this declared slice
+are not necessarily architectural faults.
+
+The later instructions of the signed input are available as static
+bytes, not reached execution. It reads CR4 at `0x01000076` and writes
+it at `0x0100007c` after setting PAE. It constructs an initial four-level
+table with 2-MiB leaves and loads CR3 at `0x01000103`; it reads/writes
+EFER at `0x0100010b/0x01000111` around the LME set. LLDT/LTR are at
+`0x01000115/0x0100011d`. The ordinary activation path requests
+CR0=`0x80050033` at `0x01000142`, still in the old CS. The following
+`RETF` at `0x01000145` fetches in compatibility mode with paging active
+before it can load the 64-bit code descriptor at selector `0x10`
+(GDT bytes `ff ff 00 00 00 9a af 00`, L=1 and D=0). This sequence
+does not imply that other optional branches or physical addresses
+are supported.
+
+Setting PG in the admitted control state distinguishes legacy 32-bit
+paging, legacy PAE paging and four-level IA-32e paging. LME=1 without
+PAE is rejected separately. The selected mode and exact CR3 value
+are returned as the missing-boundary witness, not written back.
+The next installation must use the same owner's actual memory and
+publish CR0.PG and hardware EFER.LMA together with an active paged
+address space. Its first funded fetch uses the unchanged CS cache
+and new translation. The four-level walk must bind live table bytes,
+physical span, effective permissions and correct accessed/dirty
+effects, without interpreting the table's contents as host pointers.
+The sequential compatibility fetch and far-return stack/descriptor
+reads must use that same address space. LLDT/LTR need their own
+cached descriptor authority; CR4.PAE and EFER.LME alone cannot
+certify this transition. Legacy PAE's distinct PDPTE preload and
+guest exception delivery are not implemented here.
+[Intel SDM, paging modes](https://cdrdv2-public.intel.com/843856/253668-sdm-vol-3a-dec-24.pdf#page=111);
+[Intel SDM, IA-32e initialization and consistency checks](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=3512).
+
+The synthetic owner exercise completes 15 instructions and agrees
+at every checked state under 17 initial grant sizes, then refuses the
+paging activation before writing CR0.PG/LMA or advancing EIP. Raw CR
+transfers check 192 encoding/direction/GPR combinations and both
+zero-budget and funded cases. Four paging-mode inputs and nonzero
+MSR high words, bad indices and out-of-profile control bits are
+checked separately. The protected owner still publishes no CPUID
+capability or result. The actual signed run still stops at retirement
+51, EIP `0x01b5ef09`, before the first CPUID.
+
 ## Replay
 
 Use the original signed 13.8 installer tuple and its
@@ -223,6 +287,7 @@ cargo test --release --locked --offline --all-targets
 cargo build --release --locked --offline --lib --target wasm32-unknown-unknown
 lean -DwarningAsError=true proof/ProtectedFlags.lean
 lean -DwarningAsError=true proof/CapabilityContract.lean
+lean -DwarningAsError=true proof/ProtectedControl.lean
 cargo run --release --locked --offline --example stock_boot -- "$DEBIAN_INPUTS"
 ```
 

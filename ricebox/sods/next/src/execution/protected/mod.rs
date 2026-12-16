@@ -144,3 +144,6 @@ fn seed(boot: &Plan<'_>, address: u32, output: &mut [u8]) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod control_tests;
