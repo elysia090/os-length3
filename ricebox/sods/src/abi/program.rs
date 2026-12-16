@@ -414,9 +414,7 @@ fn prepare_entry(admitted: &Engine, hosted: bool) -> Object {
     } else {
         Object::discover(&admitted.memory, admitted.cpu.pc)
     };
-    ENTRY_WORK.set(std::array::from_fn(|i| {
-        u32::from_le_bytes(entry.records[4 * i..4 * i + 4].try_into().unwrap())
-    }));
+    ENTRY_WORK.set(entry.discovery_work());
     entry
 }
 /// Return the compact frame. Loading it validates its contents; the frame

@@ -37,7 +37,7 @@ function entries(buffer) {
     assert.equal(at, recordsEnd);
     assert.equal(generated.length, physical);
   }
-  return {physical, generated, records, raw:copy(recordsEnd, rawEnd),
+  return {physical, generated, records, vertices: records ? word(16) : 0, raw:copy(recordsEnd, rawEnd),
     peer:copy(rawEnd, buffer.byteLength)};
 }
 
@@ -204,7 +204,17 @@ test('Direct retires the actual indirect register cycle through the terminal JZ 
   assert.equal(fixture.native.status, 37);
   const launch = await openDirect(module);
   const grant = 4 + laps * (length + 3) - 1;
-  const {cut} = await observed(launch, fixture, grant);
+  const wire = await observed(launch, fixture, grant, {owned:false});
+  const owned = await observed(launch, fixture, grant);
+  sameOwnerRecords(wire, owned);
+  const {cut} = owned;
+  // Setup (4), latch (3), comparison/branch (2), and both outgoing
+  // arms to their syscalls (6 and 3). The body has one head per page.
+  const other = 4 + 3 + 2 + 6 + 3;
+  const pages = Math.ceil((Number(fixture.symbols.get('head') & 4095n) + 4 * length) / 4096);
+  assert.equal(wire.packet.vertices, pages + other);
+  assert.equal(owned.planned[0], length + other);
+  assert.equal(owned.attached[0], length + other);
   assert.equal(cut.stop, 0);
   assert.equal(cut.pc, fixture.symbols.get('end'));
   assert.equal(cut.units, BigInt(grant));

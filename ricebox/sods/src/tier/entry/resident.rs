@@ -102,7 +102,7 @@ struct Run {
 /// test reads beyond this page, including when it ends in a partial record.
 #[cold]
 #[inline(never)]
-fn repeat_count(bytes: &[u8], width: usize) -> usize {
+pub(super) fn repeat_count(bytes: &[u8], width: usize) -> usize {
     let records = bytes.len() / width;
     let mut matched = 2;
     while matched < records {

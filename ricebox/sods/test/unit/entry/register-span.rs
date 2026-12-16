@@ -23,15 +23,20 @@ fn fixture() -> (Memory, SpanIndex, RegisterSpans, HotLoops, Cpu) {
     memory.address_range(0x1000, 3 * PAGE as u64);
     let mut graph = BTreeMap::new();
     let mut ids = BTreeMap::new();
+    let mut repeats = Repetitions::default();
     let mut pc = ENTRY;
     let mut work = Work::default();
     while pc < ENTRY + PROGRAM.len() as u64 {
         let record = decode_for_entry(&memory, pc, &mut work).unwrap();
         graph.insert(pc, record);
         if lowers(record.rule.instruction) { ids.insert(pc, ids.len() as u32 + 1); }
-        pc += u64::from(record.rule.length);
+        pc = repeats.extend(&memory, pc, &record, &mut work)
+            .unwrap_or(pc + u64::from(record.rule.length));
     }
-    let spans = RegisterSpans::take(&graph, &mut ids).unwrap();
+    repeats.expose_control_starts(&mut graph, &mut BTreeSet::new());
+    assert_eq!(graph.len(), 4);
+    let spans = RegisterSpans::take(&graph, &mut ids, &repeats).unwrap();
+    assert_eq!(spans.interior_starts, 1);
     assert!(ids.is_empty());
     let mut cpu = Cpu { pc: ENTRY, ..Cpu::default() };
     cpu.registers[0] = u64::MAX - 1;
@@ -104,4 +109,62 @@ fn counter_wrap_and_retargeting_respect_control_boundaries() {
     cpu.pc = ENTRY;
     cpu.flags |= 1 << 8;
     assert_eq!(span.run(&mut cpu, &memory, 99, &mut hot), None);
+}
+
+#[test]
+fn page_runs_recover_every_guest_pc_beyond_a_sixteen_bit_offset() {
+    let mut memory = Memory::default();
+    let mut index = SpanIndex::new(32);
+    let pages = 17;
+    let size = pages * PAGE;
+    let head = 0x1000u64;
+    let page = [0x01, 0xc0].repeat(PAGE / 2); // add %eax,%eax
+    for i in 0..pages {
+        let frame = memory.new_frame(&page);
+        memory.map(head + (i * PAGE) as u64, frame, READ | EXECUTE, &mut index).unwrap();
+    }
+    memory.address_range(head, size as u64);
+    let mut repeats = Repetitions::default();
+    let mut graph = BTreeMap::new();
+    let mut ids = BTreeMap::new();
+    let mut work = Work::default();
+    let mut pc = head;
+    while pc < head + size as u64 {
+        let record = decode_for_entry(&memory, pc, &mut work).unwrap();
+        graph.insert(pc, record);
+        ids.insert(pc, ids.len() as u32 + 1);
+        pc = repeats.extend(&memory, pc, &record, &mut work).unwrap();
+    }
+    repeats.expose_control_starts(&mut graph, &mut BTreeSet::new());
+    let spans = RegisterSpans::take(&graph, &mut ids, &repeats).unwrap();
+    assert_eq!(graph.len(), pages);
+    assert_eq!(spans.interior_starts as usize, size / 2 - pages);
+    assert!(ids.is_empty());
+    let span = spans.at(head).unwrap();
+    assert_eq!(span.runs.len(), 1);
+    assert_eq!(span.cuts.len(), 1);
+    for i in 0..(size / 2) as u32 {
+        assert_eq!(span.pc(i), head + 2 * u64::from(i));
+        assert_eq!(span.ordinal(span.pc(i)), Some(i));
+        assert_eq!(span.ordinal(span.pc(i) + 1), None);
+    }
+    let mut hot = HotLoops::new(head, size as u32);
+    let mut cpu = Cpu { pc: head + size as u64 - 4, ..Cpu::default() };
+    cpu.registers[0] = 3;
+    assert_eq!(span.run(&mut cpu, &memory, u32::MAX, &mut hot), Some(2));
+    assert_eq!(cpu.registers[0], 12);
+    assert_eq!(cpu.pc, head + size as u64);
+}
+
+#[test]
+fn a_side_target_is_not_erased_by_the_first_record_of_a_run() {
+    let (memory, _, _, _, _) = fixture();
+    let mut work = Work::default();
+    let record = decode_for_entry(&memory, ENTRY, &mut work).unwrap();
+    let mut graph = BTreeMap::from([(ENTRY, record), (ENTRY + 3, record)]);
+    let mut repeats = Repetitions::default();
+    assert_eq!(repeats.extend(&memory, ENTRY, &record, &mut work), Some(ENTRY + 6));
+    repeats.expose_control_starts(&mut graph, &mut BTreeSet::new());
+    assert!(repeats.0.is_empty());
+    assert_eq!(graph.keys().copied().collect::<Vec<_>>(), [ENTRY, ENTRY + 3]);
 }

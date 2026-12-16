@@ -1,6 +1,7 @@
 //! Initial, immutable direct control flow. Discovery is by PC, not by byte
 //! ownership: an instruction may start inside another instruction. The local
-//! decoder trie interns equal byte strings but never coalesces the two PCs.
+//! decoder interns equal byte strings. A straight run can represent many
+//! distinct PCs with one instruction and a verified repetition count.
 //! This is not a trace: both successors are scheduled before any CPU runs.
 use super::*;
 use crate::{
@@ -161,6 +162,8 @@ impl Object {
         let mut work = Work::default();
         let mut graph = BTreeMap::new();
         let mut frontier = BTreeSet::new();
+        #[cfg(target_arch = "wasm32")]
+        let mut repeats = register_span::Repetitions::default();
         while let Some(pc) = todo.pop_front() {
             // A missing/dead/unsupported destination cannot fault the current
             // instruction. It remains a precise exit at that PC, if ever taken.
@@ -190,7 +193,14 @@ impl Object {
                 frontier.insert(pc.wrapping_add(u64::from(record.rule.length)));
                 continue;
             }
-            for next in successors(pc, record).into_iter().flatten() {
+            let outgoing = successors(pc, record);
+            #[cfg(target_arch = "wasm32")]
+            let outgoing = if allow_word_fold
+                && let Some(next) = repeats.extend(memory, pc, &record, &mut work)
+            {
+                [Some(next), None]
+            } else { outgoing };
+            for next in outgoing.into_iter().flatten() {
                 if !seen.contains(&next) {
                     if seen.len() == LIMIT {
                         frontier.insert(next);
@@ -201,6 +211,8 @@ impl Object {
                 }
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        repeats.expose_control_starts(&mut graph, &mut frontier);
         let mut blocked = mixed_cycles(&graph);
         if allow_word_fold {
             for (&pc, record) in &graph {
@@ -223,7 +235,7 @@ impl Object {
         // One owner per start. Register spans execute from their decoded
         // records. Only the remaining starts need generated functions.
         #[cfg(target_arch = "wasm32")]
-        let spans = allow_word_fold.then(|| RegisterSpans::take(&graph, &mut ids)).flatten();
+        let spans = allow_word_fold.then(|| RegisterSpans::take(&graph, &mut ids, &repeats)).flatten();
         let count = ids.len() as u32;
         let mut out = Self {
             count,
@@ -317,6 +329,7 @@ impl Object {
             binding.frontier = frontier.into_iter().collect();
             #[cfg(target_arch = "wasm32")]
             {
+                binding.metrics[0] += spans.as_ref().map_or(0, |p| p.interior_starts);
                 binding.spans = spans;
             }
             return out;
@@ -394,6 +407,17 @@ impl Object {
         wasm.section(10, code);
         wasm.0
     }
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn discovery_work(&self) -> [u32; 7] {
+        // The packet contains one record per graph vertex. The owner also
+        // admits the precise interior starts; startup grants use that count.
+        let mut work: [u32; 7] = std::array::from_fn(|i| {
+            u32::from_le_bytes(self.records[4 * i..4 * i + 4].try_into().unwrap())
+        });
+        work[0] += self.spans.as_ref().map_or(0, |p| p.interior_starts);
+        work
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn into_owner_packet(mut self) -> (Vec<u8>, Option<Box<PreparedBinding>>) {
         let packet = self.packet();
@@ -708,6 +732,10 @@ impl Binding {
         first.checked_add(metrics[3])?;
         if !input.is_empty() || entries.len() != metrics[3] as usize {
             return None;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(Pending::Wire { plan, .. }) = prepared.as_deref().map(|p| &p.0) {
+            metrics[0] += plan.interior_starts;
         }
         Some(Self {
             first,

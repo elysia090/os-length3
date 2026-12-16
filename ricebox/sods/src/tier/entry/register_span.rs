@@ -4,17 +4,29 @@
 use super::*;
 use crate::hot::HotLoops;
 
-pub(super) struct RegisterSpans(Vec<Span>);
+pub(super) struct RegisterSpans {
+    spans: Vec<Span>,
+    pub(super) interior_starts: u32,
+}
 
 pub(super) struct Span {
     head: u64,
     register: Register,
     width: Width,
     bytes: Vec<u8>,
-    // Byte offset at every possible grant boundary, including the end.
-    offsets: Vec<u16>,
+    cuts: Vec<Cut>,
+    starts: u32,
     runs: Vec<Run>,
     latch: Option<Latch>,
+}
+
+// A run of equal-width instructions needs just one affine PC map, even
+// across pages. The opcode and the width of an instruction may change
+// independently, so cuts and arithmetic runs do not share an index.
+struct Cut {
+    byte: u32,
+    ordinal: u32,
+    width: u32,
 }
 
 struct Run {
@@ -43,13 +55,68 @@ fn shape(instruction: Instruction) -> Option<(Alu, Width, Register, Operand)> {
     Some((op, width, dst, src))
 }
 
+// One verified page slice per repeated encoding. A direct target can
+// appear later in the traversal, including inside an instruction.
+#[derive(Default)]
+pub(super) struct Repetitions<'a>(BTreeMap<u64, &'a [u8]>);
+
+impl<'a> Repetitions<'a> {
+    pub(super) fn extend(&mut self, memory: &'a Memory, pc: u64, record: &RuleRecord,
+        work: &mut Work) -> Option<u64> {
+        shape(record.rule.instruction)?;
+        let (page, _) = memory.fetch_slice(pc).ok()??;
+        let width = usize::from(record.rule.length);
+        if !page.get(width..)?.starts_with(record.bytes.as_slice()) { return None; }
+        let count = resident::repeat_count(page, width);
+        let size = width * count;
+        let next = pc.checked_add(size as u64)?;
+        memory.address_view().resolve(pc, size as u64, crate::memory::EXECUTE)?;
+        self.0.insert(pc, &page[..size]);
+        work.fetched += (size - width) as u64;
+        work.rule_hits += (count - 1) as u64;
+        Some(next)
+    }
+
+    // A cyclic plan needs its individual vertices for SCC and latch
+    // analysis. Interleaved decodes need distinct entry points too.
+    // Only these control-flow cases require per-PC graph materialization.
+    pub(super) fn expose_control_starts(&mut self, graph: &mut BTreeMap<u64, RuleRecord>,
+        frontier: &mut BTreeSet<u64>) {
+        if self.0.is_empty() { return; }
+        let mut previous_end = 0;
+        let interleaved = graph.iter().any(|(&pc, record)| {
+            let size = self.0.get(&pc).map_or(record.rule.length as usize, |b| b.len());
+            let overlap = pc < previous_end;
+            previous_end = pc.saturating_add(size as u64);
+            overlap
+        });
+        if !interleaved && !has_backedge(graph) { return; }
+        for (head, bytes) in std::mem::take(&mut self.0) {
+            let end = head + bytes.len() as u64;
+            let record = graph[&head];
+            let width = usize::from(record.rule.length);
+            for pc in (head + width as u64..end).step_by(width) {
+                if graph.len() == LIMIT {
+                    frontier.insert(pc);
+                    break;
+                }
+                graph.insert(pc, record);
+            }
+        }
+    }
+}
+
+fn has_backedge(graph: &BTreeMap<u64, RuleRecord>) -> bool {
+    graph.iter().any(|(&pc, &r)| {
+        successors(pc, r).into_iter().flatten().any(|next| next <= pc)
+    })
+}
+
 impl RegisterSpans {
-    pub(super) fn take(graph: &BTreeMap<u64, RuleRecord>, ids: &mut BTreeMap<u64, u32>) -> Option<Self> {
+    pub(super) fn take(graph: &BTreeMap<u64, RuleRecord>, ids: &mut BTreeMap<u64, u32>, repeats: &Repetitions) -> Option<Self> {
         // Direct backedges already have a cyclic plan. Only a graph with
         // no known cycle needs to close an indirect edge at execution time.
-        if graph.iter().any(|(&pc, &r)| {
-            successors(pc, r).into_iter().flatten().any(|next| next <= pc)
-        }) {
+        if has_backedge(graph) {
             return None;
         }
         let targets: BTreeSet<_> = graph.iter().filter_map(|(&pc, &record)| {
@@ -65,28 +132,28 @@ impl RegisterSpans {
             let Some((op, width, register, source)) = shape(record.rule.instruction) else { continue };
             if !ids.contains_key(&head) { continue; }
             let mut span = Span {
-                head, register, width, bytes: Vec::new(), offsets: vec![0],
+                head, register, width, bytes: Vec::new(), cuts: Vec::new(), starts: 0,
                 runs: Vec::new(), latch: None,
             };
-            span.push(record, op, source);
+            span.push(record, op, source, repeats.0.get(&head).copied());
             while let Some(&(&pc, r)) = iter.peek()
                 && Some(pc) == span.end()
                 && !targets.contains(&pc) && ids.contains_key(&pc)
                 && let Some((op, w, dst, source)) = shape(r.rule.instruction)
                 && w == width && dst == register
             {
-                span.push(r, op, source);
+                span.push(r, op, source, repeats.0.get(&pc).copied());
                 iter.next();
             }
             // An overlapping instruction has its own authority. Do not
             // claim a byte interval with a second, interleaved start.
             if iter.peek().is_some_and(|&(&pc, _)| Some(pc) < span.end()) { continue; }
             if let Some((latch, tail)) = span.closing(graph, ids) {
-                for r in tail { span.record(r); }
+                for r in tail { span.record(r, r.bytes.as_slice()); }
                 span.latch = Some(latch);
             }
             // A solitary operation without a loop has nothing to combine.
-            if span.offsets.len() > 2 && span.end().is_some() { spans.push(span); }
+            if span.starts > 1 && span.end().is_some() { spans.push(span); }
         }
         if spans.is_empty() { return None; }
         let mut next = 0;
@@ -100,12 +167,15 @@ impl RegisterSpans {
             *id = next;
             true
         });
-        Some(Self(spans))
+        let interior_starts = repeats.0.iter().map(|(pc, bytes)| {
+            bytes.len() as u32 / u32::from(graph[pc].rule.length) - 1
+        }).sum();
+        Some(Self { spans, interior_starts })
     }
 
     pub(super) fn at(&self, pc: u64) -> Option<&Span> {
-        let index = self.0.partition_point(|s| s.head <= pc).checked_sub(1)?;
-        let span = &self.0[index];
+        let index = self.spans.partition_point(|s| s.head <= pc).checked_sub(1)?;
+        let span = &self.spans[index];
         (pc < span.end()?).then_some(span)
     }
 }
@@ -115,15 +185,33 @@ impl Span {
         self.head.checked_add(self.bytes.len() as u64)
     }
 
-    fn record(&mut self, record: &RuleRecord) {
-        const _: () = assert!(LIMIT * 15 <= u16::MAX as usize);
-        self.bytes.extend_from_slice(record.bytes.as_slice());
-        self.offsets.push(self.bytes.len() as u16);
+    fn record(&mut self, record: &RuleRecord, bytes: &[u8]) {
+        // Each graph vertex owns at most one page or one x86 instruction.
+        const _: () = assert!(LIMIT * crate::memory::PAGE <= u32::MAX as usize);
+        let width = u32::from(record.rule.length);
+        if self.cuts.last().is_none_or(|cut| cut.width != width) {
+            self.cuts.push(Cut { byte: self.bytes.len() as u32, ordinal: self.starts, width });
+        }
+        self.bytes.extend_from_slice(bytes);
+        self.starts += bytes.len() as u32 / width;
     }
 
-    fn push(&mut self, record: &RuleRecord, op: Alu, source: Operand) {
-        let end = self.offsets.len() as u32;
-        self.record(record);
+    fn ordinal(&self, pc: u64) -> Option<u32> {
+        let byte = u32::try_from(pc.checked_sub(self.head)?).ok()?;
+        if byte as usize >= self.bytes.len() { return None; }
+        let cut = &self.cuts[self.cuts.partition_point(|c| c.byte <= byte) - 1];
+        let delta = byte - cut.byte;
+        (delta % cut.width == 0).then_some(cut.ordinal + delta / cut.width)
+    }
+
+    fn pc(&self, ordinal: u32) -> u64 {
+        let cut = &self.cuts[self.cuts.partition_point(|c| c.ordinal <= ordinal) - 1];
+        self.head + u64::from(cut.byte + (ordinal - cut.ordinal) * cut.width)
+    }
+
+    fn push(&mut self, record: &RuleRecord, op: Alu, source: Operand, bytes: Option<&[u8]>) {
+        self.record(record, bytes.unwrap_or(record.bytes.as_slice()));
+        let end = self.starts;
         if let Some(last) = self.runs.last_mut() && last.op == op && last.source == source {
             last.end = end;
         } else {
@@ -179,8 +267,7 @@ impl Span {
     #[inline(never)]
     pub(super) fn run(&self, cpu: &mut Cpu, memory: &Memory, budget: u32, hot: &mut HotLoops) -> Option<u32> {
         if budget == 0 || cpu.flags & (1 << 8) != 0 { return None; }
-        let offset = u16::try_from(cpu.pc.checked_sub(self.head)?).ok()?;
-        let mut at = self.offsets.binary_search(&offset).ok()? as u32;
+        let mut at = self.ordinal(cpu.pc)?;
         executable_bytes(memory, self.head, &self.bytes)?;
         let size = self.runs.last()?.end;
         let mut state = State {
@@ -252,7 +339,7 @@ impl Span {
                 cpu.arithmetic(Alu::Dec, latch.width, before, 1);
             }
         }
-        cpu.pc = next.unwrap_or_else(|| self.head + u64::from(self.offsets[at as usize]));
+        cpu.pc = next.unwrap_or_else(|| self.pc(at));
         Some(budget - left)
     }
 }
