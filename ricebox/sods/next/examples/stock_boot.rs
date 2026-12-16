@@ -60,8 +60,8 @@ fn main() -> io::Result<()> {
         .map_err(|e| invalid("direct boot", &format!("{e:?}")))?);
     let gathered = whole.run(8192);
     if (gathered.eip, gathered.retired, gathered.stop, gathered.kernel_calls)
-        != (0x01000008, 3, owner::Stop::OutsideOpcode { byte: 0xe8 }, 1)
-        || whole.state().gpr[4] != 0x91e8
+        != (0x0100000d, 4, owner::Stop::Control, 1)
+        || whole.state().gpr[4] != 0x91e4 || gathered.written != 4
     {
         return Err(invalid("protected boot", "unexpected full grant"));
     }
@@ -69,22 +69,30 @@ fn main() -> io::Result<()> {
     let cld = owner.run(1);
     let cli = owner.run(1);
     let lea = owner.run(1);
+    let call = owner.run(1);
     let outside = owner.run(8192);
     if (zero.eip, zero.retired, zero.stop) != (0x01000000, 0, owner::Stop::Budget)
         || (cld.eip, cld.retired, cld.stop) != (0x01000001, 1, owner::Stop::Budget)
         || (cli.eip, cli.retired, cli.stop) != (0x01000002, 1, owner::Stop::Budget)
         || (lea.eip, lea.retired, lea.stop) != (0x01000008, 1, owner::Stop::Budget)
+        || (call.eip, call.retired, call.stop, call.written) != (0x0100000d, 1, owner::Stop::Budget, 4)
         || (outside.eip, outside.retired, outside.stop)
-            != (0x01000008, 0, owner::Stop::OutsideOpcode { byte: 0xe8 })
+            != (0x0100000d, 0, owner::Stop::OutsideOpcode { byte: 0x5d })
         || owner.state() != whole.state()
     {
         return Err(invalid("protected boot", "unexpected first machine cuts"));
+    }
+    let mut ret = [0; 4];
+    owner.read(owner.state().gpr[4], &mut ret)
+        .map_err(|e| invalid("stack", &format!("{e:?}")))?;
+    if ret != 0x0100000du32.to_le_bytes() {
+        return Err(invalid("stack", "wrong 32-bit return word"));
     }
     println!(
         "pin and handoff checked: entry={entry:?} ram={} phys-bits={} uart={:?} claims={claims:?}",
         boot::RAM_TOP, boot::PHYSICAL_BITS, boot::UART,
     );
-    println!("zero={zero:?} cld={cld:?} cli={cli:?} lea={lea:?} outside={outside:?} full={gathered:?}");
+    println!("zero={zero:?} cld={cld:?} cli={cli:?} lea={lea:?} call={call:?} outside={outside:?} full={gathered:?}; ESP={:#x} return={ret:02x?}", owner.state().gpr[4]);
     Ok(())
 }
 

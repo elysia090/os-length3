@@ -2,7 +2,7 @@
 //! Membership depends on the effect and representation, not its opcode.
 use crate::model::{Algebra, Cell, Row};
 
-use super::{ADD_FLAG, Arithmetic, Base, DecodeError, Flags, Logic, Meaning, Operand, RegisterWrite, Value, FLAGS_LEFT, FLAGS_RIGHT, FLAGS_WIDTH, LOGICAL_FLAG};
+use super::{ADD_FLAG, Arithmetic, Base, DecodeError, Flags, Logic, Meaning, Operand, RegisterWrite, Store, Value, FLAGS_LEFT, FLAGS_RIGHT, FLAGS_WIDTH, LOGICAL_FLAG};
 
 fn unit(words:usize,index:usize,algebra:Algebra)->Row {
     let mut row=vec![0;words+1];
@@ -184,11 +184,31 @@ pub(super) fn frontier(m:Meaning)->Result<Vec<Cell>,DecodeError> {
         outputs.push((w.register.index(),operand(w.value)?));
     }
     if let Some(store)=m.store {
-        outputs.push((FRONTIER_ADDRESS,operand(Value::EffectiveAddress(store.address))?));
-        outputs.push((FRONTIER_VALUE,operand(store.value)?));
+        outputs.extend(store_rows(words, store, m, [FRONTIER_ADDRESS, FRONTIER_VALUE],
+            Some(super::FRONTIER_READ))?);
     }
     phases.push(transfer(words,algebra,outputs));
     Ok(phases)
+}
+
+fn store_rows(words: usize, store: Store, m: Meaning, slots: [usize; 2], read: Option<usize>)
+    -> Result<[(usize, Row); 2], DecodeError>
+{
+    let operand = |v| value(words, v, m.next_rip, Algebra::Affine, read)
+        .ok_or(DecodeError::UnrepresentableEffect { pc: m.pc });
+    Ok([
+        (slots[0], operand(Value::EffectiveAddress(store.address))?),
+        (slots[1], operand(store.value)?),
+    ])
+}
+
+/// Sample only the store address and value. Architectural writes remain in
+/// the pre-store state until the funded memory observation is authorized.
+pub(super) fn store_projection(m: Meaning, words: usize, slots: [usize; 2])
+    -> Result<Cell, DecodeError>
+{
+    let store = m.store.ok_or(DecodeError::UnrepresentableEffect { pc: m.pc })?;
+    Ok(transfer(words, Algebra::Affine, Vec::from(store_rows(words, store, m, slots, None)?)))
 }
 
 pub(super) fn lower_sample(m:Meaning,words:usize,slot:usize)->Result<Cell,DecodeError> {

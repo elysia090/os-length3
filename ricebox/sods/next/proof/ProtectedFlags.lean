@@ -69,3 +69,29 @@ theorem addressCarrier (base index disp : BitVec 32) :
   bv_decide
 
 end Sods.ProtectedAddresses
+
+namespace Sods.ProtectedStack
+
+abbrev W32 := BitVec 32
+
+def storeColumns (beforeStore : Fin 12 → BitVec 64) (address value : BitVec 64) :
+    Fin 12 → BitVec 64 :=
+  fun i => if i.val = 10 then address else if i.val = 11 then value else beforeStore i
+
+theorem prefixSurvives (beforeStore : Fin 12 → BitVec 64) (address value : BitVec 64)
+    (i : Fin 12) (inArch : i.val < 10) :
+    storeColumns beforeStore address value i = beforeStore i := by
+  have notAddress : i.val ≠ 10 := by omega
+  have notValue : i.val ≠ 11 := by omega
+  simp [storeColumns, notAddress, notValue]
+
+theorem fourByteStackAddress (esp : W32) :
+    (esp.zeroExtend 64 + (0xfffffffffffffffc : BitVec 64)).extractLsb' 0 32 = esp - 4 := by
+  bv_decide
+
+theorem rel32Target (fallthrough displacement : W32) :
+    (fallthrough.zeroExtend 64 + displacement.signExtend 64).extractLsb' 0 32 =
+      fallthrough + displacement := by
+  bv_decide
+
+end Sods.ProtectedStack

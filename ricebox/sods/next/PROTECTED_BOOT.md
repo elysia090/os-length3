@@ -2,8 +2,8 @@
 
 This is the pinned Debian Installer 13.8 amd64 direct boot, not an ELF user
 process, installed Debian system, or Prompt Worker. The checked interval
-ends before the first stack-writing `CALL rel32`; kernel initialization is
-not complete.
+ends after the first stack-writing `CALL rel32` and before the first `POP`;
+kernel initialization is not complete.
 
 The source path follows the same compiler, verifier, and execution core:
 
@@ -15,21 +15,31 @@ The source path follows the same compiler, verifier, and execution core:
    CLD/CLI clear independently represented flag bits; privilege is checked
    for CLI. LEA uses the ordinary ModR/M/SIB decoder and the same affine
    address row, with a protected32 absolute-displacement and no REX context.
+   Near CALL uses the common direct-control meaning with an explicit
+   32-bit IP and stack operand width. The common affine store projection
+   records the return-address word and stack address in separate lanes,
+   retaining the complete quiet prefix if physical authorization fails.
    All eight register values project to low 32 bits at architectural cuts.
    The owner does not admit interrupt-enabled, tracing, paging, or virtual
    mode into this quiet slice, or guess at instructions split across pages.
 3. `execution/protected/` fetches the funded prefix from the current owner,
    within one physical page, then calls the common compiler, Verifieder,
    checked Wasm-body evaluator and publication path. It publishes registers,
-   EFLAGS, the exact decoded-byte EIP and retirements only after a checked cut. No old
+   EFLAGS, the exact decoded-byte EIP and retirements only after a checked cut.
+   A funded CALL first checks the complete 4-byte SS-relative store; then the
+   return word, stack pointer and control target become visible together.
+   It does not fetch the target inside the same memory/control frontier. No old
    machine, guest replay, CPUID fabrication, or fallback path is linked.
 
 The exact stock entrance is EIP `0x01000000`, ESI `0x9000`,
 ESP `0x40000`, CS/DS `0x10/0x18`, CR0 `0x11`, and EFLAGS `0x2`.
 A 0 grant makes no publication. Split grants retire CLD, CLI and
 LEA ESP,[ESI+0x1e8] at end PCs `0x01000001`, `0x01000002` and
-`0x01000008`. A full 8192 grant retires all three in one checked transfer.
-It stops before opcode `0xe8` with ESP `0x91e8` and EFLAGS `0x2`.
+`0x01000008`. The next grant to CALL writes `0d 00 00 01` at ESP
+`0x91e4` and retires to EIP `0x0100000d` with EFLAGS `0x2`.
+A full 8192 grant retires the same four in one checked transfer, then
+stops at the completed control frontier. A later grant names POP
+(`0x5d`) as outside this implementation without reading stack data.
 No subsequent instruction is attempted via a different evaluator.
 
 ## Replay
@@ -54,7 +64,9 @@ cargo run --release --locked --offline --example stock_boot -- "$DEBIAN_INPUTS"
 
 The Lean theorems check the zero-extended carrier and flag-lane
 projection, and low-32 equality for sign-extended displacement and each
-scaled index (1, 2, 4, 8). They do not prove OpenPGP,
+scaled index (1, 2, 4, 8). They also check that sampling the two store
+columns preserves the architectural prefix, and the low-32 CALL
+address and relative-target equations. They do not prove OpenPGP,
 physical memory, x86 decoding, GDT loading, or the Linux machine as a whole.
 The execution acceptance here is the stock-byte Rust retirement witness with
 separate synthetic mode, privilege, memory-owner and page-boundary controls.

@@ -206,14 +206,15 @@ pub(super) enum Instruction {
 }
 
 impl Instruction {
-    pub(super) fn meaning(self, pc: u64, next_rip: u64) -> Meaning {
+    pub(super) fn meaning(self, pc: u64, next_rip: u64, control: Width) -> Meaning {
         let write = |register, width, value| Some(RegisterWrite {register,width,value});
         if let Self::Direct {displacement,link}=self {
-            let target=next_rip.wrapping_add(displacement as u64);
+            let target=next_rip.wrapping_add(displacement as u64)&control.mask();
             let stack=Gpr(4);
-            let address=Address {base:Base::Register(stack),index:None,displacement:-8};
-            let store=link.then_some(Store{address,width:Width::Qword,value:Value::Immediate(next_rip)});
-            let update=link.then(||RegisterWrite {register:stack,width:Width::Qword,
+            let bytes=(control.bits()/8) as i64;
+            let address=Address {base:Base::Register(stack),index:None,displacement:-bytes};
+            let store=link.then_some(Store{address,width:control,value:Value::Immediate(next_rip&control.mask())});
+            let update=link.then(||RegisterWrite {register:stack,width:control,
                 value:Value::EffectiveAddress(address)});
             return Meaning {pc,next_rip,writes:[update,None],flags:Flags::Preserve,
                 load:None,store,flow:Flow::Direct(target)};
@@ -225,7 +226,7 @@ impl Instruction {
             Self::Direct{..}=>unreachable!("direct transfer handled above"),
             Self::Branch{displacement,condition}=>return Meaning {pc,next_rip,
                 writes:[None,None],flags:Flags::Preserve,load:None,store:None,
-                flow:Flow::Conditional{target:next_rip.wrapping_add(displacement as u64),condition}},
+                flow:Flow::Conditional{target:next_rip.wrapping_add(displacement as u64)&control.mask(),condition}},
             Self::Move {width,dst,src} => ([write(dst,width,src),None], Flags::Preserve),
             Self::ExtendAccumulator{from,to}=>{
                 let rax=Gpr(0);
