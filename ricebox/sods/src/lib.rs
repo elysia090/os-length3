@@ -1,4 +1,5 @@
 //! Guest execution and instruction decoding, owned by Rust in both artifacts.
+#[path = "cpu/fetch.rs"]
 mod fetch;
 pub mod cpu;
 #[path = "cpu/decode.rs"]

@@ -27,4 +27,5 @@ pub mod runtime;
 pub mod tier;
 
 #[cfg(all(target_arch = "wasm32", feature = "acknowledged-output"))]
+#[path = "abi/output_receipt.rs"]
 mod ack_wire;
