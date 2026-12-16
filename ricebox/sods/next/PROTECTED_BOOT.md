@@ -2,8 +2,8 @@
 
 This is the pinned Debian Installer 13.8 amd64 direct boot, not an ELF user
 process, installed Debian system, or Prompt Worker. The checked interval
-ends after the first stack-writing `CALL rel32` and before the first `POP`;
-kernel initialization is not complete.
+reaches the first patched descriptor-table base and stops before `LGDT`.
+Kernel initialization is not complete.
 
 The source path follows the same compiler, verifier, and execution core:
 
@@ -16,9 +16,13 @@ The source path follows the same compiler, verifier, and execution core:
    for CLI. LEA uses the ordinary ModR/M/SIB decoder and the same affine
    address row, with a protected32 absolute-displacement and no REX context.
    Near CALL uses the common direct-control meaning with an explicit
-   32-bit IP and stack operand width. The common affine store projection
-   records the return-address word and stack address in separate lanes,
-   retaining the complete quiet prefix if physical authorization fails.
+   32-bit IP and stack operand width. Register POP uses the same
+   checked read contract; when its destination is ESP, the loaded word
+   wins. Ordinary 32-bit data loads/stores use the same sample lanes on
+   this flat segment profile. A typed ADD/SUB status snapshot retains the
+   latest arithmetic inputs until the owner publishes the final flags.
+   Memory observations do not overwrite the saved quiet prefix before
+   successful physical authorization.
    All eight register values project to low 32 bits at architectural cuts.
    The owner does not admit interrupt-enabled, tracing, paging, or virtual
    mode into this quiet slice, or guess at instructions split across pages.
@@ -28,7 +32,10 @@ The source path follows the same compiler, verifier, and execution core:
    EFLAGS, the exact decoded-byte EIP and retirements only after a checked cut.
    A funded CALL first checks the complete 4-byte SS-relative store; then the
    return word, stack pointer and control target become visible together.
-   It does not fetch the target inside the same memory/control frontier. No old
+   It does not fetch the target inside the same memory/control frontier.
+   An ordinary data read or write also ends the checked interval. Failed
+   authorization consumes only the attempted effect and publishes prior
+   completed operations, never a partial load/store or register change. No old
    machine, guest replay, CPUID fabrication, or fallback path is linked.
 
 The exact stock entrance is EIP `0x01000000`, ESI `0x9000`,
@@ -37,9 +44,15 @@ A 0 grant makes no publication. Split grants retire CLD, CLI and
 LEA ESP,[ESI+0x1e8] at end PCs `0x01000001`, `0x01000002` and
 `0x01000008`. The next grant to CALL writes `0d 00 00 01` at ESP
 `0x91e4` and retires to EIP `0x0100000d` with EFLAGS `0x2`.
-A full 8192 grant retires the same four in one checked transfer, then
-stops at the completed control frontier. A later grant names POP
-(`0x5d`) as outside this implementation without reading stack data.
+A full 8192 grant retires the same four in one checked transfer. The
+next grant reads that return word through POP EBP, then publishes
+ESP `0x91e8`, EBP `0x0100000d`, and EIP `0x0100000e`. One more grant
+covers SUB, LEA and the ordinary MOV store in one checked transfer:
+EBP is `0x01000000`, EAX is `0x01b95010`, EFLAGS is `0x6`, and
+the four bytes at `0x01b95012` are `10 50 b9 01`. All eight exact
+single-instruction grants and these grouped cuts produce the same
+state. The next funded fetch stops before `LGDT` at `0x0100001a`;
+it does not read or install the new descriptor table.
 No subsequent instruction is attempted via a different evaluator.
 
 ## Replay
@@ -66,11 +79,12 @@ The Lean theorems check the zero-extended carrier and flag-lane
 projection, and low-32 equality for sign-extended displacement and each
 scaled index (1, 2, 4, 8). They also check that sampling the two store
 columns preserves the architectural prefix, and the low-32 CALL
-address and relative-target equations. They do not prove OpenPGP,
-physical memory, x86 decoding, GDT loading, or the Linux machine as a whole.
+address and relative-target equations, the low-32 POP increment and
+the loaded-ESP alias publication. They do not prove OpenPGP,
+physical memory, x86 decoding, descriptor-table loading, or the Linux machine as a whole.
 The execution acceptance here is the stock-byte Rust retirement witness with
 separate synthetic mode, privilege, memory-owner and page-boundary controls.
 Hardware KVM and boot-to-shell remain unverified for this implementation.
 
 Primary specifications: [Linux x86 direct boot](https://docs.kernel.org/arch/x86/boot.html#bit-boot-protocol);
-[Intel SDM, CLD/CLI](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+[Intel SDM, CLD/CLI, POP and near CALL](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).

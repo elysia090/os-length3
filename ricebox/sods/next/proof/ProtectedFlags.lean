@@ -74,12 +74,12 @@ namespace Sods.ProtectedStack
 
 abbrev W32 := BitVec 32
 
-def storeColumns (beforeStore : Fin 12 → BitVec 64) (address value : BitVec 64) :
-    Fin 12 → BitVec 64 :=
+def storeColumns (beforeStore : Fin 15 → BitVec 64) (address value : BitVec 64) :
+    Fin 15 → BitVec 64 :=
   fun i => if i.val = 10 then address else if i.val = 11 then value else beforeStore i
 
-theorem prefixSurvives (beforeStore : Fin 12 → BitVec 64) (address value : BitVec 64)
-    (i : Fin 12) (inArch : i.val < 10) :
+theorem prefixSurvives (beforeStore : Fin 15 → BitVec 64) (address value : BitVec 64)
+    (i : Fin 15) (other : i.val < 10 ∨ i.val ≥ 12) :
     storeColumns beforeStore address value i = beforeStore i := by
   have notAddress : i.val ≠ 10 := by omega
   have notValue : i.val ≠ 11 := by omega
@@ -93,5 +93,18 @@ theorem rel32Target (fallthrough displacement : W32) :
     (fallthrough.zeroExtend 64 + displacement.signExtend 64).extractLsb' 0 32 =
       fallthrough + displacement := by
   bv_decide
+
+theorem popIncrement (esp : W32) :
+    (esp.zeroExtend 64 + (4 : BitVec 64)).extractLsb' 0 32 = esp + 4 := by
+  bv_decide
+
+def popStackView (alias : Bool) (esp transferred : W32) : W32 :=
+  if alias then transferred else esp + 4
+
+theorem popAlias : ∀ (esp transferred : W32),
+    popStackView true esp transferred = transferred ∧
+    popStackView false esp transferred = esp + 4 := by
+  intro _ _
+  exact ⟨rfl, rfl⟩
 
 end Sods.ProtectedStack

@@ -5,7 +5,7 @@ use boot::tests::{kernel, CMD, INIT};
 #[test]
 fn exact_owner_cut_and_refund_at_first_outside_byte() {
     let mut image = kernel();
-    image[5*512..5*512+3].copy_from_slice(&[0xfc, 0xfa, 0x90]);
+    image[5*512..5*512+3].copy_from_slice(&[0xfc, 0xfa, 0xf4]);
     let mut owner = ProtectedOwner::attach(boot::admit(&image, &INIT, CMD).unwrap());
     owner.state.rflags |= DF; // Synthetic flags positive; stock starts DF=0.
     let before = owner.state();
@@ -18,11 +18,11 @@ fn exact_owner_cut_and_refund_at_first_outside_byte() {
     assert_eq!(owner.state(), ProtectedEntry { eip: before.eip+1, rflags: before.rflags & !DF, ..before });
     let two = owner.run(8192);
     assert_eq!((two.eip, two.retired, two.total_retired, two.stop, two.kernel_calls),
-        (before.eip + 2, 1, 2, Stop::OutsideOpcode { byte: 0x90 }, 1));
+        (before.eip + 2, 1, 2, Stop::OutsideOpcode { byte: 0xf4 }, 1));
     assert_eq!(owner.state(), ProtectedEntry { eip: before.eip+2, rflags: before.rflags & !DF, ..before });
     let stuck = owner.run(7);
     assert_eq!((stuck.eip, stuck.retired, stuck.total_retired, stuck.stop, stuck.kernel_calls),
-        (before.eip + 2, 0, 2, Stop::OutsideOpcode { byte: 0x90 }, 0));
+        (before.eip + 2, 0, 2, Stop::OutsideOpcode { byte: 0xf4 }, 0));
     assert_eq!(owner.private_pages(), 0);
 
     let mut whole = ProtectedOwner::attach(boot::admit(&image, &INIT, CMD).unwrap());
@@ -41,7 +41,7 @@ fn mode_privilege_and_post_write_source_authority_stay_separate() {
     let image = kernel();
     let mut owner = ProtectedOwner::attach(boot::admit(&image, &INIT, CMD).unwrap());
     let base = owner.state().eip;
-    owner.write(base, &[0xfa,0x90]).unwrap();
+    owner.write(base, &[0xfa,0xf4]).unwrap();
     owner.state.rflags |= IF; // Out-of-model interrupt-enabled state.
     let refused = owner.run(5);
     assert_eq!((refused.stop, refused.eip, refused.retired, refused.kernel_calls),
@@ -49,7 +49,7 @@ fn mode_privilege_and_post_write_source_authority_stay_separate() {
     owner.state.rflags &= !IF;
     let granted = owner.run(5);
     assert_eq!((granted.stop, granted.eip, granted.retired, granted.kernel_calls),
-        (Stop::OutsideOpcode { byte: 0x90 }, base + 1, 1, 1));
+        (Stop::OutsideOpcode { byte: 0xf4 }, base + 1, 1, 1));
 }
 
 #[test]
@@ -58,19 +58,19 @@ fn page_frontier_is_funded_and_never_reads_the_next_page() {
     let mut owner = ProtectedOwner::attach(boot::admit(&image, &INIT, CMD).unwrap());
     let near = owner.state().eip + PAGE - 1;
     owner.state.eip = near;
-    owner.write(near,&[0xfc,0xfa,0x90]).unwrap();
+    owner.write(near,&[0xfc,0xfa,0xf4]).unwrap();
     let prefix = owner.run(3);
     assert_eq!((prefix.stop, prefix.eip, prefix.retired, prefix.kernel_calls),
         (Stop::PageBoundary, near + 1, 1, 1));
     let resumed = owner.run(2);
     assert_eq!((resumed.stop, resumed.eip, resumed.retired, resumed.total_retired, resumed.kernel_calls),
-        (Stop::OutsideOpcode { byte: 0x90 }, near + 2, 1, 2, 1));
+        (Stop::OutsideOpcode { byte: 0xf4 }, near + 2, 1, 2, 1));
 }
 
 #[test]
 fn lea_uses_byte_locations_not_hint_counts_and_composes_with_flags() {
     let mut image = kernel();
-    image[5*512..5*512+9].copy_from_slice(&[0xfc,0xfa,0x8d,0xa6,0xe8,1,0,0,0x90]);
+    image[5*512..5*512+9].copy_from_slice(&[0xfc,0xfa,0x8d,0xa6,0xe8,1,0,0,0xf4]);
     for split in 0..=3 {
         let mut owner = ProtectedOwner::attach(boot::admit(&image, &INIT, CMD).unwrap());
         let before = owner.state().eip;
@@ -78,7 +78,7 @@ fn lea_uses_byte_locations_not_hint_counts_and_composes_with_flags() {
         assert_eq!(first.eip, before + [0,1,2,8][split as usize]);
         assert_eq!(first.retired, split);
         let final_cut = owner.run(8192);
-        assert_eq!(final_cut.stop, Stop::OutsideOpcode { byte: 0x90 });
+        assert_eq!(final_cut.stop, Stop::OutsideOpcode { byte: 0xf4 });
         assert_eq!((final_cut.eip, final_cut.retired, final_cut.total_retired), (before+8, 3-split, 3));
         assert_eq!(owner.state().gpr[4], 0x91e8);
         assert_eq!(owner.state().rflags, 2);
@@ -89,7 +89,7 @@ fn lea_uses_byte_locations_not_hint_counts_and_composes_with_flags() {
 #[test]
 fn legacy_disp32_absolute_and_sib_share_the_affine_low_view() {
     let mut image=kernel();
-    let payload=[0x8d,0x05,0xfe,0xff,0xff,0xff, 0x8d,0x5c,0x86,0x01, 0x8d,0x4b,0x0b, 0x90];
+    let payload=[0x8d,0x05,0xfe,0xff,0xff,0xff, 0x8d,0x5c,0x86,0x01, 0x8d,0x4b,0x0b, 0xf4];
     image[5*512..5*512+payload.len()].copy_from_slice(&payload);
     let mut owner=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
     // EAX receives the absolute address fffffffe, not current EIP.
@@ -143,8 +143,10 @@ fn near_stack_store_is_one_funded_four_byte_observation() {
         assert_eq!(state.gpr[4],0x91e4);
         assert_eq!(state.rflags,2);
         let pop=owner.run(1);
-        assert_eq!((pop.eip,pop.used,pop.retired,pop.total_retired,pop.stop),
-            (eip+13,0,0,4,Stop::OutsideOpcode { byte:0x5d }));
+        assert_eq!((pop.eip,pop.used,pop.retired,pop.total_retired,pop.stop,pop.read),
+            (eip+14,1,1,5,Stop::Budget,4));
+        assert_eq!(owner.state().gpr[4],0x91e8);
+        assert_eq!(owner.state().gpr[5],eip+13);
     }
 }
 
@@ -184,4 +186,98 @@ fn no_target_fetch_until_the_next_funded_cut() {
     assert_eq!(word,(eip+5).to_le_bytes());
     let next=owner.run(1);
     assert_eq!((next.eip,next.used,next.retired,next.stop),(target,0,0,Stop::Fetch(Fault::OutsideRam)));
+}
+
+#[test]
+fn pop_and_sub_lea_store_share_the_same_affine_observation_cut() {
+    let mut image=kernel();
+    let instructions=[0x5d,0x83,0xed,0x0d,0x8d,0x45,0x20,0x89,0x40,0x02,0x0f,0x01,0x10];
+    image[5*512..5*512+instructions.len()].copy_from_slice(&instructions);
+    for split in 0..=3 {
+        let mut owner=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
+        let entry=owner.state().eip;
+        owner.state.gpr[4]=0x3fffc;
+        owner.write(0x3fffc,&0x2400du32.to_le_bytes()).unwrap();
+        let pop=owner.run(8192);
+        assert_eq!((pop.eip,pop.retired,pop.read,pop.stop),(entry+1,1,4,Stop::Memory));
+        assert_eq!((owner.state().gpr[4],owner.state().gpr[5]),(0x40000,0x2400d));
+        let partial=owner.run(split);
+        assert_eq!((partial.eip,partial.retired,partial.stop),(entry+[1,4,7,10][split as usize],split,Stop::Budget));
+        if split<3 {
+            assert_eq!(partial.written,0);
+            let tail=owner.run(8192);
+            assert_eq!((tail.eip,tail.retired,tail.written,tail.kernel_calls,tail.stop),
+                (entry+10,3-split,4,1,Stop::Memory));
+        } else { assert_eq!(partial.written,4); }
+        let final_state=owner.state();
+        assert_eq!((final_state.gpr[5],final_state.gpr[0],final_state.rflags),(0x24000,0x24020,6));
+        let mut word=[0xff;4];
+        owner.read(0x24022,&mut word).unwrap();
+        assert_eq!(word,0x24020u32.to_le_bytes());
+        let outside=owner.run(1);
+        assert_eq!((outside.eip,outside.used,outside.retired,outside.total_retired,outside.stop),
+            (entry+10,0,0,4,Stop::OutsideOpcode{byte:0x0f}));
+    }
+}
+
+#[test]
+fn stack_read_alias_and_denial_have_exact_publication() {
+    let mut image=kernel();
+    image[5*512..5*512+3].copy_from_slice(&[0xfc,0x5c,0xf4]); // CLD; POP ESP
+    let mut owner=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
+    let initial=owner.state();
+    owner.state.gpr[4]=0x3fffe;
+    owner.write(0x3fffe,&0x1234ff00u32.to_le_bytes()).unwrap();
+    let pop=owner.run(8192);
+    assert_eq!((pop.eip,pop.used,pop.retired,pop.read,pop.kernel_calls,pop.stop),
+        (initial.eip+2,2,2,4,1,Stop::Memory));
+    assert_eq!(owner.state().gpr[4],0x1234ff00);
+
+    let mut denied=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
+    denied.state.gpr[4]=0x9fffe;
+    denied.state.rflags|=DF;
+    let cut=denied.run(8192);
+    assert_eq!((cut.eip,cut.used,cut.retired,cut.read,cut.kernel_calls,cut.stop),
+        (initial.eip+1,2,1,0,1,Stop::Stack(Fault::OutsideRam)));
+    assert_eq!((denied.state().gpr[4],denied.state().rflags),(0x9fffe,2));
+    assert_eq!(denied.private_pages(),0);
+}
+
+#[test]
+fn denied_data_store_preserves_the_projected_prefix_flags() {
+    let mut image=kernel();
+    let bytes=[0x83,0xed,0x0d,0x8d,0x45,0,0x89,0x40,2,0xf4];
+    image[5*512..5*512+bytes.len()].copy_from_slice(&bytes);
+    let mut owner=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
+    let eip=owner.state().eip;
+    owner.state.gpr[5]=0xa000du32;
+    let cut=owner.run(8192);
+    assert_eq!((cut.eip,cut.used,cut.retired,cut.written,cut.kernel_calls,cut.stop),
+        (eip+6,3,2,0,1,Stop::Data(Fault::OutsideRam)));
+    assert_eq!((owner.state().gpr[5],owner.state().gpr[0],owner.state().rflags),(0xa0000,0xa0000,6));
+    assert_eq!(owner.private_pages(),0);
+}
+
+#[test]
+fn the_same_read_frontier_feeds_an_ordinary_dependent_store() {
+    let mut image=kernel();
+    // MOV ESI,[ESP+4]; MOV [ESI],EAX; HLT remains outside this profile.
+    let bytes=[0x8b,0x74,0x24,0x04,0x89,0x06,0xf4];
+    image[5*512..5*512+bytes.len()].copy_from_slice(&bytes);
+    let mut owner=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
+    let eip=owner.state().eip;
+    owner.state.gpr[4]=0x3fffc;
+    owner.state.gpr[0]=0x9182_7364;
+    owner.write(0x40000,&0x50000u32.to_le_bytes()).unwrap();
+    let read=owner.run(8192);
+    assert_eq!((read.eip,read.retired,read.read,read.written,read.stop),(eip+4,1,4,0,Stop::Memory));
+    assert_eq!((owner.state().gpr[4],owner.state().gpr[6]),(0x3fffc,0x50000));
+    let mut slot=[0xff;4];
+    owner.read(0x50000,&mut slot).unwrap();
+    assert_eq!(slot,[0;4]);
+    let store=owner.run(8192);
+    assert_eq!((store.eip,store.retired,store.read,store.written,store.stop),(eip+6,1,0,4,Stop::Memory));
+    owner.read(0x50000,&mut slot).unwrap();
+    assert_eq!(slot,0x91827364u32.to_le_bytes());
+    assert_eq!(owner.state().rflags,2);
 }

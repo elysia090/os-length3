@@ -58,41 +58,60 @@ fn main() -> io::Result<()> {
     let mut owner = owner::ProtectedOwner::attach(plan);
     let mut whole = owner::ProtectedOwner::attach(boot::admit(&kernel, &initrd, COMMAND)
         .map_err(|e| invalid("direct boot", &format!("{e:?}")))?);
-    let gathered = whole.run(8192);
-    if (gathered.eip, gathered.retired, gathered.stop, gathered.kernel_calls)
-        != (0x0100000d, 4, owner::Stop::Control, 1)
-        || whole.state().gpr[4] != 0x91e4 || gathered.written != 4
-    {
-        return Err(invalid("protected boot", "unexpected full grant"));
+    let groups = [whole.run(8192), whole.run(8192), whole.run(8192)];
+    let expected_groups = [
+        (0x0100000d, 4, 0, 4, owner::Stop::Control),
+        (0x0100000e, 1, 4, 0, owner::Stop::Memory),
+        (0x0100001a, 3, 0, 4, owner::Stop::Memory),
+    ];
+    for (cut,(eip,count,read,written,stop)) in groups.into_iter().zip(expected_groups) {
+        if (cut.eip,cut.used,cut.retired,cut.read,cut.written,cut.stop,cut.kernel_calls)
+            != (eip,count,count,read,written,stop,1)
+        {
+            return Err(invalid("protected boot", &format!("unexpected grouped cut {cut:?}")));
+        }
     }
     let zero = owner.run(0);
-    let cld = owner.run(1);
-    let cli = owner.run(1);
-    let lea = owner.run(1);
-    let call = owner.run(1);
-    let outside = owner.run(8192);
-    if (zero.eip, zero.retired, zero.stop) != (0x01000000, 0, owner::Stop::Budget)
-        || (cld.eip, cld.retired, cld.stop) != (0x01000001, 1, owner::Stop::Budget)
-        || (cli.eip, cli.retired, cli.stop) != (0x01000002, 1, owner::Stop::Budget)
-        || (lea.eip, lea.retired, lea.stop) != (0x01000008, 1, owner::Stop::Budget)
-        || (call.eip, call.retired, call.stop, call.written) != (0x0100000d, 1, owner::Stop::Budget, 4)
-        || (outside.eip, outside.retired, outside.stop)
-            != (0x0100000d, 0, owner::Stop::OutsideOpcode { byte: 0x5d })
+    if (zero.eip,zero.used,zero.retired,zero.stop) != (0x01000000,0,0,owner::Stop::Budget) {
+        return Err(invalid("protected boot", "unfunded work"));
+    }
+    for (i, eip) in [
+        0x01000001,0x01000002,0x01000008,0x0100000d,
+        0x0100000e,0x01000011,0x01000017,0x0100001a,
+    ].into_iter().enumerate() {
+        let cut=owner.run(1);
+        let (read,written) = match i { 4 => (4,0), 3|7 => (0,4), _ => (0,0) };
+        if (cut.eip,cut.used,cut.retired,cut.total_retired,cut.read,cut.written,cut.stop)
+            != (eip,1,1,i as u64+1,read,written,owner::Stop::Budget)
+        {
+            return Err(invalid("protected boot", &format!("unexpected split cut {cut:?}")));
+        }
+    }
+    let outside=owner.run(8192);
+    if (outside.eip,outside.used,outside.retired,outside.total_retired,outside.stop)
+        != (0x0100001a,0,0,8,owner::Stop::OutsideOpcode { byte: 0x0f })
         || owner.state() != whole.state()
     {
-        return Err(invalid("protected boot", "unexpected first machine cuts"));
+        return Err(invalid("protected boot", "expected identical stop before LGDT"));
     }
-    let mut ret = [0; 4];
-    owner.read(owner.state().gpr[4], &mut ret)
-        .map_err(|e| invalid("stack", &format!("{e:?}")))?;
-    if ret != 0x0100000du32.to_le_bytes() {
-        return Err(invalid("stack", "wrong 32-bit return word"));
+    let state=owner.state();
+    if (state.gpr[0],state.gpr[4],state.gpr[5],state.rflags) != (0x01b95010,0x91e8,0x01000000,0x6) {
+        return Err(invalid("protected boot","unexpected register or arithmetic flag projection"));
+    }
+    let mut stack = [0; 8];
+    let mut gdtr = [0; 6];
+    for machine in [&owner,&whole] {
+        machine.read(0x91e4,&mut stack).map_err(|e| invalid("stack",&format!("{e:?}")))?;
+        machine.read(state.gpr[0],&mut gdtr).map_err(|e| invalid("gdt",&format!("{e:?}")))?;
+        if stack != [0x0d,0,0,1,3,0,0,0] || gdtr != [0x2f,0,0x10,0x50,0xb9,1] {
+            return Err(invalid("protected boot","split/grouped stack and GDTR source bytes differ"));
+        }
     }
     println!(
         "pin and handoff checked: entry={entry:?} ram={} phys-bits={} uart={:?} claims={claims:?}",
         boot::RAM_TOP, boot::PHYSICAL_BITS, boot::UART,
     );
-    println!("zero={zero:?} cld={cld:?} cli={cli:?} lea={lea:?} call={call:?} outside={outside:?} full={gathered:?}; ESP={:#x} return={ret:02x?}", owner.state().gpr[4]);
+    println!("groups={groups:?} outside={outside:?}; final={state:?} stack={stack:02x?} gdtr_source={gdtr:02x?}");
     Ok(())
 }
 

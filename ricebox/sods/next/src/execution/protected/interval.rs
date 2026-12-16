@@ -1,10 +1,12 @@
-//! Fund and publish one protected32 interval through the common core.
+//! One checked protected32 interval, ending at the first memory frontier.
 
 use super::{Fault, ProtectedOwner};
 use crate::{
-    compiler::{self, x86::protected::{self, After, Outside, DF, DF_SLOT, IF, IF_SLOT,
-        STORE_ADDRESS, STORE_VALUE, WORDS}},
-    execution::{Execution, Stop as CoreStop},
+    compiler::{self, x86::protected::{
+        self, After, Memory, Outside, DF, DF_SLOT, FLAG_SNAPSHOT, IF, IF_SLOT,
+        MEMORY_ADDRESS, MEMORY_VALUE, WORDS,
+    }},
+    execution::{Execution, Stop as CoreStop, x86::project_flags},
     model::{Algebra, Cell, Cursor, Phase, Source},
     verifieder::{self, boot::{ProtectedEntry, PAGE}},
 };
@@ -16,6 +18,7 @@ pub enum Stop {
     Budget,
     PageBoundary,
     Control,
+    Memory,
     OutsideInstructionWindow,
     OutsideEncoding,
     OutsideMode,
@@ -23,13 +26,15 @@ pub enum Stop {
     OutsidePrivilege,
     Fetch(Fault),
     Stack(Fault),
+    Data(Fault),
     OutsideStackSegment,
+    OutsideDataSegment,
     CheckedCut,
 }
 impl From<Outside> for Stop {
     fn from(outside: Outside) -> Self {
         match outside {
-            Outside::InstructionWindow => Self::OutsideInstructionWindow,
+            Outside::InstructionWindow { .. } => Self::OutsideInstructionWindow,
             Outside::Encoding => Self::OutsideEncoding,
             Outside::Opcode(byte) => Self::OutsideOpcode { byte },
             Outside::Privilege => Self::OutsidePrivilege,
@@ -46,12 +51,16 @@ pub struct Cut {
     pub total_retired: u64,
     pub stop: Stop,
     pub kernel_calls: u128,
+    pub read: u8,
     pub written: u8,
 }
 
+#[derive(Default)]
+struct Bytes { read: u8, written: u8 }
+
 enum Frontier {
     Boundary(Stop),
-    StackWrite { target: u32 },
+    Memory { next: u32, action: Memory },
 }
 
 struct Attempt {
@@ -62,57 +71,49 @@ struct Attempt {
 
 impl ProtectedOwner<'_> {
     pub fn run(&mut self, budget: u32) -> Cut {
-        if budget == 0 { return self.result(0, 0, Stop::Budget, 0, 0); }
-        let mut state = self.state;
-        if !in_scope(&state) { return self.result(0, 0, Stop::OutsideMode, 0, 0); }
-
+        if budget == 0 { return self.result(0, 0, Stop::Budget, 0, Bytes::default()); }
+        let Some(before) = self.current_profile() else {
+            return self.result(0, 0, Stop::OutsideMode, 0, Bytes::default());
+        };
         let mut cells = Vec::new();
-        let (eip, end) = self.capture(state, budget, &mut cells);
+        let (eip, end) = self.capture(before, budget, &mut cells);
         if cells.is_empty() {
             let Frontier::Boundary(stop) = end else { unreachable!("frontier has its own cell") };
-            return self.result(0, 0, stop, 0, 0);
+            return self.result(0, 0, stop, 0, Bytes::default());
         }
-        let Some(Attempt { word, instructions, calls }) = funded(cells, state, budget) else {
-            return self.result(0, 0, Stop::CheckedCut, 0, 0);
+        let Some(Attempt { word, instructions, calls }) = funded(cells, before, budget) else {
+            return self.result(0, 0, Stop::CheckedCut, 0, Bytes::default());
         };
-        let df = word[DF_SLOT];
-        let interrupt = word[IF_SLOT];
-        if df > 1 || interrupt > 1 || self.retired.checked_add(u64::from(instructions)).is_none() {
-            return self.result(0, 0, Stop::CheckedCut, 0, 0);
-        }
-        for (register, wide) in state.gpr.iter_mut().zip(word) {
-            *register = wide as u32; // exact residue modulo 2^32
-        }
-        state.rflags = (state.rflags & !(DF | IF)) | ((df as u32) * DF) | ((interrupt as u32) * IF);
-        state.eip = eip;
-
-        let (retired, stop, written) = match end {
-            Frontier::Boundary(stop) => (instructions, stop, 0),
-            Frontier::StackWrite { target } => {
-                let address = word[STORE_ADDRESS] as u32;
-                let value = (word[STORE_VALUE] as u32).to_le_bytes();
-                // The cached SS is flat, writable, expand-up and D/B=1;
-                // its offset addition wraps at 32 bits, but a store extent
-                // may not straddle the 4 GiB limit. Faults retain the prior
-                // quiet prefix with the old stack pointer and CALL EIP.
-                if address.checked_add(3).is_none() {
-                    (instructions - 1, Stop::OutsideStackSegment, 0)
-                } else if let Err(fault) = self.write(address, &value) {
-                    (instructions - 1, Stop::Stack(fault), 0)
-                } else {
-                    state.gpr[4] = address;
-                    state.eip = target;
-                    let stop = if instructions == budget { Stop::Budget } else { Stop::Control };
-                    (instructions, stop, 4)
-                }
-            }
+        let Some(mut state) = publish_quiet(before, eip, &word) else {
+            return self.result(0, 0, Stop::CheckedCut, 0, Bytes::default());
         };
-
-        // No host/device action or aliased write between the store and the
-        // architectural publication. The earlier width/rank check covers it.
+        if self.retired.checked_add(u64::from(instructions)).is_none() {
+            return self.result(0, 0, Stop::CheckedCut, 0, Bytes::default());
+        }
+        let (retired, stop, bytes) = match end {
+            Frontier::Boundary(stop) => (instructions, stop, Bytes::default()),
+            Frontier::Memory { next, action } => match self.observe(&mut state, &word, next, action) {
+                Ok((stop, bytes)) => (
+                    instructions,
+                    if instructions == budget { Stop::Budget } else { stop },
+                    bytes,
+                ),
+                Err(stop) => (instructions - 1, stop, Bytes::default()),
+            },
+        };
+        // No callback or other access can observe this before all state,
+        // memory and retirement from the checked owner interval are ready.
         self.state = state;
         self.retired += u64::from(retired);
-        self.result(instructions, retired, stop, calls, written)
+        self.result(instructions, retired, stop, calls, bytes)
+    }
+
+    fn current_profile(&self) -> Option<ProtectedEntry> {
+        // Cached CS/SS/DS from the handoff are flat and present. A20 is on.
+        // No external IRQ/NMI/debug or virtual interrupt source exists here.
+        let s = self.state;
+        (s.cs == 0x10 && s.ds_es_ss == 0x18 && s.cr0 == 0x11 && s.cr3 == 0
+            && s.cr4 == 0 && s.efer == 0 && s.rflags & EXTERNAL_BOUNDARY_FLAGS == 0).then_some(s)
     }
 
     fn capture(&self, state: ProtectedEntry, budget: u32, out: &mut Vec<Cell>) -> (u32, Frontier) {
@@ -121,18 +122,16 @@ impl ProtectedOwner<'_> {
             return (cursor, Frontier::Boundary(Stop::OutsideMode));
         };
         for _ in 0..budget {
-            if cursor == end {
-                return (cursor, Frontier::Boundary(Stop::PageBoundary));
-            }
+            if cursor == end { return (cursor, Frontier::Boundary(Stop::PageBoundary)); }
             match self.fetch(state, cursor, end) {
                 Ok((cell, After::Next(next))) => {
                     debug_assert!(cursor < next && next <= end);
                     out.push(cell);
                     cursor = next;
                 }
-                Ok((cell, After::NearStackWrite { target })) => {
+                Ok((cell, After::Memory { next, action })) => {
                     out.push(cell);
-                    return (cursor, Frontier::StackWrite { target });
+                    return (cursor, Frontier::Memory { next, action });
                 }
                 Err(stop) => return (cursor, Frontier::Boundary(stop)),
             }
@@ -142,15 +141,48 @@ impl ProtectedOwner<'_> {
 
     fn fetch(&self, state: ProtectedEntry, cursor: u32, page_end: u32) -> Result<(Cell, After), Stop> {
         let mut code = [0; 15];
-        self.read(cursor, &mut code[..1]).map_err(Stop::Fetch)?;
-        let size = protected::window(code[0]).min((page_end - cursor) as usize);
-        if size > 1 {
-            self.read(cursor + 1, &mut code[1..size]).map_err(Stop::Fetch)?;
+        let max = code.len().min((page_end - cursor) as usize);
+        let mut present = 0;
+        loop {
+            match protected::lower(&code[..present], cursor, state.cs, state.rflags) {
+                Err(Outside::InstructionWindow { need }) if need > present && need <= max => {
+                    self.read(cursor + present as u32, &mut code[present..need]).map_err(Stop::Fetch)?;
+                    present = need;
+                }
+                result => return result.map_err(Into::into),
+            }
         }
-        protected::lower(&code[..size], cursor, state.cs, state.rflags).map_err(Into::into)
     }
 
-    fn result(&self, used: u32, retired: u32, stop: Stop, kernel_calls: u128, written: u8) -> Cut {
+    fn observe(&mut self, state: &mut ProtectedEntry, word: &[u64; WORDS], next: u32, action: Memory)
+        -> Result<(Stop, Bytes), Stop>
+    {
+        let address = word[MEMORY_ADDRESS] as u32;
+        let stack = match action { Memory::Read { stack, .. } => stack, Memory::Write { call } => call };
+        if address.checked_add(3).is_none() {
+            return Err(if stack { Stop::OutsideStackSegment } else { Stop::OutsideDataSegment });
+        }
+        let fault = if stack { Stop::Stack } else { Stop::Data };
+        let (stop, bytes) = match action {
+            Memory::Read { dst, advance, .. } => {
+                let mut value = [0; 4];
+                self.read(address,&mut value).map_err(fault)?;
+                if advance { state.gpr[4] = word[MEMORY_VALUE] as u32; }
+                state.gpr[dst] = u32::from_le_bytes(value);
+                (Stop::Memory, Bytes { read: 4, written: 0 })
+            }
+            Memory::Write { call } => {
+                let value = (word[MEMORY_VALUE] as u32).to_le_bytes();
+                self.write(address,&value).map_err(fault)?;
+                if call { state.gpr[4] = address; }
+                (if call { Stop::Control } else { Stop::Memory }, Bytes { read: 0, written: 4 })
+            }
+        };
+        state.eip = next;
+        Ok((stop, bytes))
+    }
+
+    fn result(&self, used: u32, retired: u32, stop: Stop, kernel_calls: u128, bytes: Bytes) -> Cut {
         Cut {
             eip: self.state.eip,
             flags: self.state.rflags,
@@ -159,16 +191,24 @@ impl ProtectedOwner<'_> {
             total_retired: self.retired,
             stop,
             kernel_calls,
-            written,
+            read: bytes.read,
+            written: bytes.written,
         }
     }
 }
 
-fn in_scope(state: &ProtectedEntry) -> bool {
-    // Cached CS/SS from the checked handoff: flat and present, with A20
-    // enabled. No IRQ/NMI/debug source, task gate or virtual interrupt.
-    state.cs == 0x10 && state.ds_es_ss == 0x18 && state.cr0 == 0x11 && state.cr3 == 0
-        && state.cr4 == 0 && state.efer == 0 && state.rflags & EXTERNAL_BOUNDARY_FLAGS == 0
+fn publish_quiet(mut state: ProtectedEntry, eip: u32, word: &[u64; WORDS]) -> Option<ProtectedEntry> {
+    let (df, intr) = (word[DF_SLOT], word[IF_SLOT]);
+    if df > 1 || intr > 1 { return None; }
+    for (register, &wide) in state.gpr.iter_mut().zip(word) {
+        *register = wide as u32;
+    }
+    let flags = (state.rflags & !(DF | IF)) | ((df as u32) * DF) | ((intr as u32) * IF);
+    let (flags, undefined) = project_flags(u64::from(flags), &word[FLAG_SNAPSHOT..]);
+    if undefined != 0 { return None; }
+    state.rflags = u32::try_from(flags).ok()?;
+    state.eip = eip;
+    Some(state)
 }
 
 fn funded(cells: Vec<Cell>, state: ProtectedEntry, budget: u32) -> Option<Attempt> {

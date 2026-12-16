@@ -203,6 +203,7 @@ pub(super) enum Instruction {
     Exchange { left: Gpr, right: Gpr },
     Alu { width:Width,dst:Gpr,operator:Operator,right:Operand,write:bool },
     Lea { width: Width, dst: Gpr, address: Address },
+    Pop { dst: Gpr, width: Width },
 }
 
 impl Instruction {
@@ -252,6 +253,17 @@ impl Instruction {
             }
             Self::Lea {width,dst,address} => (
                 [write(dst,width,Value::EffectiveAddress(address)),None],Flags::Preserve),
+            Self::Pop {dst,width} => {
+                let stack = Gpr(4);
+                let from = Address { base: Base::Register(stack), index: None, displacement: 0 };
+                let advance = Address { displacement: (width.bits()/8) as i64, ..from };
+                // For POP ESP the loaded value wins over the stack increment.
+                let sp = (dst != stack).then(|| RegisterWrite {
+                    register: stack, width, value: Value::EffectiveAddress(advance),
+                });
+                return continuance([write(dst,width,Value::Loaded),sp],
+                    Some(Load { address: from, width }),None);
+            }
         };
         Meaning {pc,next_rip,writes,flags,load:None,store:None,flow:Flow::Continue}
     }

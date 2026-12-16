@@ -118,7 +118,11 @@ fn write(words:usize,w:RegisterWrite,next:u64,algebra:Algebra,read:Option<usize>
     None
 }
 
-fn rows(m:Meaning,words:usize,algebra:Algebra,read:Option<usize>)->Result<Vec<(usize,Row)>,DecodeError> {
+const DEFAULT_FLAG_SLOTS: [usize; 3] = [FLAGS_LEFT, FLAGS_RIGHT, FLAGS_WIDTH];
+
+fn rows(m: Meaning, words: usize, algebra: Algebra, read: Option<usize>, flags: [usize; 3])
+    -> Result<Vec<(usize, Row)>, DecodeError>
+{
     let mut rows=Vec::with_capacity(5);
     for w in m.writes.into_iter().flatten() {
         let row=write(words,w,m.next_rip,algebra,read).ok_or(DecodeError::OutsideAffine {
@@ -131,17 +135,17 @@ fn rows(m:Meaning,words:usize,algebra:Algebra,read:Option<usize>)->Result<Vec<(u
         Flags::Arithmetic{op,width,left,right}=>{
             let left=value(words,left.into(),m.next_rip,algebra,read).expect("scalar operand");
             let right=value(words,right.into(),m.next_rip,algebra,read).expect("scalar operand");
-            rows.push((FLAGS_LEFT,left));
-            rows.push((FLAGS_RIGHT,right));
+            rows.push((flags[0],left));
+            rows.push((flags[1],right));
             let tag=if op==Arithmetic::Add {ADD_FLAG} else {0};
-            rows.push((FLAGS_WIDTH,constant(words,tag|width.bits())));
+            rows.push((flags[2],constant(words,tag|width.bits())));
         }
         Flags::Logic{width,value:v}=>{
             let result=value(words,v,m.next_rip,algebra,read)
                 .ok_or(DecodeError::UnrepresentableEffect{pc:m.pc})?;
-            rows.push((FLAGS_LEFT,result));
-            rows.push((FLAGS_RIGHT,constant(words,0)));
-            rows.push((FLAGS_WIDTH,constant(words,LOGICAL_FLAG|width.bits())));
+            rows.push((flags[0],result));
+            rows.push((flags[1],constant(words,0)));
+            rows.push((flags[2],constant(words,LOGICAL_FLAG|width.bits())));
         }
     }
     Ok(rows)
@@ -162,7 +166,14 @@ fn transfer(words:usize,algebra:Algebra,mut rows:Vec<(usize,Row)>)->Cell {
 }
 
 pub(super) fn lower(m:Meaning,words:usize,algebra:Algebra)->Result<Cell,DecodeError> {
-    Ok(transfer(words,algebra,rows(m,words,algebra,None)?))
+    Ok(transfer(words,algebra,rows(m,words,algebra,None,DEFAULT_FLAG_SLOTS)?))
+}
+
+pub(super) fn lower_with_flags(m: Meaning, words: usize, flags: [usize; 3])
+    -> Result<Cell, DecodeError>
+{
+    let algebra = Algebra::Affine;
+    Ok(transfer(words, algebra, rows(m,words,algebra,None,flags)?))
 }
 
 pub(super) fn frontier(m:Meaning)->Result<Vec<Cell>,DecodeError> {
@@ -172,10 +183,10 @@ pub(super) fn frontier(m:Meaning)->Result<Vec<Cell>,DecodeError> {
     let operand=|v|value(words,v,m.next_rip,algebra,Some(super::FRONTIER_READ))
         .ok_or(DecodeError::UnrepresentableEffect{pc:m.pc});
     let mut phases=Vec::with_capacity(if m.load.is_some() {2} else {1});
-    if let Some(load)=m.load {
+    if m.load.is_some() {
         // Demand the checked address before any architectural publication.
         // The owner then supplies the exact response in FRONTIER_READ.
-        phases.push(Cell::Write{dst:FRONTIER_ADDRESS,row:operand(Value::EffectiveAddress(load.address))?});
+        phases.push(load_projection(m, words, FRONTIER_ADDRESS, None)?);
     }
     let mut outputs=Vec::new();
     for w in m.writes.into_iter().flatten() {
@@ -211,9 +222,24 @@ pub(super) fn store_projection(m: Meaning, words: usize, slots: [usize; 2])
     Ok(transfer(words, Algebra::Affine, Vec::from(store_rows(words, store, m, slots, None)?)))
 }
 
+/// Sample the complete read address and optionally one independent
+/// publication value; never guess the response before the owner reads it.
+pub(super) fn load_projection(m: Meaning, words: usize, slot: usize, auxiliary: Option<(usize, Value)>)
+    -> Result<Cell, DecodeError>
+{
+    let load = m.load.ok_or(DecodeError::UnrepresentableEffect { pc: m.pc })?;
+    let mut sampled = vec![(slot,address(words,load.address,m.next_rip))];
+    if let Some((slot, operand)) = auxiliary {
+        let row = value(words,operand,m.next_rip,Algebra::Affine,None)
+            .ok_or(DecodeError::UnrepresentableEffect { pc: m.pc })?;
+        sampled.push((slot,row));
+    }
+    Ok(transfer(words,Algebra::Affine,sampled))
+}
+
 pub(super) fn lower_sample(m:Meaning,words:usize,slot:usize)->Result<Cell,DecodeError> {
     let algebra=Algebra::Affine;
-    Ok(transfer(words,algebra,rows(m,words,algebra,Some(slot))?))
+    Ok(transfer(words,algebra,rows(m,words,algebra,Some(slot),DEFAULT_FLAG_SLOTS)?))
 }
 
 pub(super) fn address(words:usize,a:super::Address,next_rip:u64)->Row {

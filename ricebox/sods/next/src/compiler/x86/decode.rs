@@ -68,6 +68,9 @@ impl<'a> Reader<'a> {
         if p.cs()&&opcode!=0x0f {return Err(self.unsupported(Outside::PrefixOrOpcode(0x2e)));}
         let width = p.width();
         match opcode {
+            0x58..=0x5f if self.mode == Mode::Protected32 && p.plain() => Ok(Instruction::Pop {
+                dst: Gpr::from_bits(opcode & 7, false), width,
+            }),
             0x90 if !p.b() => Ok(Instruction::Nop),
             0x90..=0x97 if width == Width::Qword => Ok(Instruction::Exchange {
                 left: Gpr::from_bits(0, false),
