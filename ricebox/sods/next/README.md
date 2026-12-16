@@ -58,7 +58,11 @@ claiming every 32-bit expression is affine as a complete 64-bit value.
 - The runtime decodes and fuses the literal checked Wasm kernel, not the
   x86 instruction stream. It is a constrained Rust Wasm-body backend,
   not a general Wasm engine. Native V8 tests independently run the same
-  checked function body in a test envelope.
+  checked function body in a test envelope. Strict byte decoding fixes
+  the canonical row/column order, so the lowered kernel stores only the
+  dimension and algebra, not d² offsets. The last coefficient seeds each
+  payload row and the proved homogeneous output is not produced. This
+  leaves (d-1)² terms for the host evaluator without changing Wasm bytes.
 - The bounded x86 profile, atomic mapped read/write effects and current
   uncovered surfaces are in [X86.md](X86.md). The first 11 actual
   instructions of the pinned static Bash reach `0x4169a0`: real startup,

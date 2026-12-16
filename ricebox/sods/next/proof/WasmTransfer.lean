@@ -349,6 +349,67 @@ theorem homogeneous_lane (e : Algebra) (n : Nat) (x c : Words) (hc : Homogeneous
   rw [hc n (by omega),if_pos rfl]
   cases e <;> simp [product,add,unit]
 
+
+private theorem add_assoc (e : Algebra) (a b c : Word) :
+    add e (add e a b) c = add e a (add e b c) := by
+  cases e
+  · exact BitVec.add_assoc a b c
+  · exact BitVec.or_assoc a b c
+  · exact BitVec.xor_assoc a b c
+
+private theorem add_comm (e : Algebra) (a b : Word) : add e a b = add e b a := by
+  cases e
+  · exact BitVec.add_comm a b
+  · exact BitVec.or_comm a b
+  · exact BitVec.xor_comm a b
+
+private theorem fold_seed (e : Algebra) (term : Nat → Word)
+    (is : List Nat) (z seed : Word) :
+    is.foldl (fun a i => add e a (term i)) (add e z seed) =
+      add e (is.foldl (fun a i => add e a (term i)) z) seed := by
+  induction is generalizing z with
+  | nil => rfl
+  | cons j rest ih =>
+    simp only [List.foldl_cons]
+    rw [add_assoc, add_comm e seed (term j), ← add_assoc, ih]
+
+private theorem without_unit_column (e : Algebra) (n r : Nat) (x c : Words)
+    (is : List Nat) (z : Word) (ok : ∀ i ∈ is, i < n) :
+    is.foldl (update e (n+1) r (homogeneousInput e n x) c) z =
+      is.foldl (update e (n+1) r x c) z := by
+  induction is generalizing z with
+  | nil => rfl
+  | cons j rest ih =>
+    have hj := Nat.ne_of_lt (ok j (by simp))
+    have tail : ∀ i ∈ rest, i < n := fun i hi => ok i (by simp [hi])
+    simp only [List.foldl_cons]
+    rw [ih _ tail]
+    simp [update, homogeneousInput, hj]
+
+/-- Strict byte admission fixes canonical row/column addresses. The host
+may consume only the payload rows, with the unit-coordinate coefficient
+as their initial accumulator, independently of values in previous lanes. -/
+theorem constant_seed_dense_row (e : Algebra) (n r : Nat) (x c : Words) :
+    evalRow e (n+1) (homogeneousInput e n x) c r =
+      (List.range' 0 n).foldl (update e (n+1) r x c) (c (r*(n+1)+n)) := by
+  unfold evalRow
+  rw [List.range'_1_concat,List.foldl_append]
+  simp only [Nat.zero_add,List.foldl_cons,List.foldl_nil]
+  rw [without_unit_column e n r x c (List.range' 0 n) 0
+    (by intro i hi; simpa [← List.range_eq_range'] using hi)]
+  let k := c (r*(n+1)+n)
+  have unitTerm : product e (unit e) k = k := by
+    cases e
+    · exact BitVec.one_mul k
+    · exact BitVec.allOnes_and
+    · exact BitVec.allOnes_and
+  have zero : add e 0 k = k := by cases e <;> simp [add]
+  rw [update, show homogeneousInput e n x n = unit e from if_pos rfl, unitTerm]
+  let term (i : Nat) := product e (x i) (c (r*(n+1)+i))
+  have h := fold_seed e term (List.range' 0 n) 0 k
+  rw [zero] at h
+  exact h.symm
+
 def outputPayload (e : Algebra) (n : Nat) (x c : Words) : List Word :=
   (List.range n).map (evalRow e (n+1) (homogeneousInput e n x) c)
 
@@ -584,5 +645,6 @@ theorem checked_body_apply {a : Arguments} {n : Nat} {x c : Words} {m : Memory}
 #print axioms evalRow_linearBits_bit
 #print axioms decode_payload
 #print axioms checked_body_apply
+#print axioms constant_seed_dense_row
 
 end Sods.WasmTransfer
