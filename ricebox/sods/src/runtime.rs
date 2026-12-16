@@ -1223,7 +1223,7 @@ impl Engine {
                 && !self.external_calls && !self.acknowledged_enabled()
                 && let Some(entry) = &mut self.entry_code
                 && let Some((rest,end)) = entry.run(&mut self.cpu, &mut self.memory, left,
-                    self.initial == Initial::Watch, &mut self.work)
+                    self.initial == Initial::Watch, &mut self.work, &mut self.hot)
                 && rest < left
             {
                 let retired = u64::from(left - rest);

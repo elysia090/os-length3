@@ -13,10 +13,10 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+#[cfg(any(test, target_arch = "wasm32"))]
+mod register_span;
 #[cfg(target_arch = "wasm32")]
-mod grouped;
-#[cfg(target_arch = "wasm32")]
-use grouped::Plan as GroupedPlan;
+use register_span::RegisterSpans;
 mod latch;
 mod resident;
 
@@ -29,7 +29,7 @@ const LIMIT: usize = 4096;
 pub(crate) struct Object {
     pub count: u32,
     #[cfg(target_arch = "wasm32")]
-    pub(crate) grouped: Option<GroupedPlan>,
+    spans: Option<RegisterSpans>,
     pub records: Vec<u8>,
     code: Vec<u8>,
     fixes: Vec<u32>,
@@ -220,11 +220,11 @@ impl Object {
                 ids.insert(pc, ids.len() as u32 + 1);
             }
         }
+        // One owner per start. Register spans execute from their decoded
+        // records. Only the remaining starts need generated functions.
+        #[cfg(target_arch = "wasm32")]
+        let spans = allow_word_fold.then(|| RegisterSpans::take(&graph, &mut ids)).flatten();
         let count = ids.len() as u32;
-        #[cfg(target_arch = "wasm32")]
-        let grouping = allow_word_fold.then(|| GroupedPlan::discover(&graph, &ids)).flatten();
-        #[cfg(target_arch = "wasm32")]
-        let count = grouping.as_ref().map_or(count, GroupedPlan::slots);
         let mut out = Self {
             count,
             ..Default::default()
@@ -257,14 +257,7 @@ impl Object {
                 put(&mut records, encoded.len() as u32);
                 records.extend_from_slice(&encoded);
             }
-            let Some(id) = id else { continue; };
-            #[cfg(target_arch = "wasm32")]
-            if let Some((g, is_head)) = grouping.as_ref().and_then(|p| p.group(id as usize - 1)) {
-                if is_head { g.emit(&mut code, &graph); }
-                continue;
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = id;
+            if id.is_none() { continue; }
             let mut b = Bytes::default();
             let mut fixes = Vec::new();
             emit(&mut b, pc, record, &mut fixes);
@@ -288,26 +281,11 @@ impl Object {
                             latch::emit(b, &graph, &ids, dest, pc, rule, &mut room);
                         }
                     }
-                    #[cfg(target_arch = "wasm32")]
-                    let physical = {
-                        if let Some(p) = &grouping {
-                            let logical = id as usize - 1;
-                            if p.group(logical).is_some() {
-                                // A grouped entry needs the owner's proven ordinal
-                                // and scratch. Resume at its exact guest boundary.
-                                leave(b, dest);
-                                return;
-                            }
-                            p.slot(logical) + 1
-                        } else { id }
-                    };
-                    #[cfg(not(target_arch = "wasm32"))]
-                    let physical = id;
                     b.local(0);
                     b.local(1);
                     b.op(0x12); // return_call: loops consume no host stack.
                     fixes.push(b.0.len() as u32);
-                    b.0.extend_from_slice(&index(physical));
+                    b.0.extend_from_slice(&index(id));
                 } else {
                     leave(b, dest);
                 }
@@ -339,7 +317,7 @@ impl Object {
             binding.frontier = frontier.into_iter().collect();
             #[cfg(target_arch = "wasm32")]
             {
-                binding.grouped = grouping;
+                binding.spans = spans;
             }
             return out;
         }
@@ -353,7 +331,7 @@ impl Object {
         out.records.extend_from_slice(&records);
         #[cfg(target_arch = "wasm32")]
         {
-            out.grouped = grouping;
+            out.spans = spans;
         }
         out
     }
@@ -419,7 +397,7 @@ impl Object {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn into_owner_packet(mut self) -> (Vec<u8>, Option<Box<PreparedBinding>>) {
         let packet = self.packet();
-        let prepared = self.grouped.take().map(|plan| {
+        let prepared = self.spans.take().map(|plan| {
             Box::new(PreparedBinding(Pending::Wire {
                 plan,
                 records: RecordWitness(self.records),
@@ -459,7 +437,7 @@ impl Object {
         (l == input.len()).then(|| Self {
             count,
             #[cfg(target_arch = "wasm32")]
-            grouped: None,
+            spans: None,
             records,
             fixes,
             code: input.to_vec(),
@@ -610,7 +588,7 @@ impl PreparedBinding {
 
 #[cfg(target_arch = "wasm32")]
 enum Pending {
-    Wire { plan: GroupedPlan, records: RecordWitness },
+    Wire { plan: RegisterSpans, records: RecordWitness },
     Owned { pc: u64, binding: Binding },
 }
 
@@ -618,7 +596,7 @@ enum Pending {
 pub(crate) struct Binding {
     first: u32,
     #[cfg(target_arch = "wasm32")]
-    grouped: Option<GroupedPlan>,
+    spans: Option<RegisterSpans>,
     resident: Option<resident::Prefix>,
     continuation: Option<Continuation>,
     entries: Vec<(u64, RuleRecord)>,
@@ -630,6 +608,21 @@ pub(crate) struct Binding {
     pub calls: u64,
     pub retired: u64,
 }
+// Always prove the current owner's executable bytes. The proof ends at
+// the next control transfer, memory effect or host boundary.
+fn executable_bytes(memory: &Memory, start: u64, bytes: &[u8]) -> Option<()> {
+    let mut at = 0;
+    while at < bytes.len() {
+        let (page, _) = memory.fetch_slice(start.checked_add(at as u64)?).ok()??;
+        let n = page.len().min(bytes.len() - at);
+        if page[..n] != bytes[at..at + n] {
+            return None;
+        }
+        at += n;
+    }
+    Some(())
+}
+
 impl Binding {
     /// The fresh owner already has these decoded operations. It does not
     /// serialize them or instantiate another Wasm module to execute them.
@@ -639,7 +632,7 @@ impl Binding {
         Some(Self {
             first: 0,
             #[cfg(target_arch = "wasm32")]
-            grouped: None,
+            spans: None,
             continuation: prefix.is_open().then_some(Continuation::FirstHost),
             resident: Some(prefix),
             entries: Vec::new(),
@@ -713,19 +706,13 @@ impl Binding {
             }
         }
         first.checked_add(metrics[3])?;
-        let matching = entries.len() == metrics[3] as usize;
-        #[cfg(target_arch = "wasm32")]
-        let matching = match prepared.as_deref().map(|p| &p.0) {
-            Some(Pending::Wire { plan, .. }) => plan.matches(&entries, metrics[3]),
-            _ => matching,
-        };
-        if !input.is_empty() || !matching {
+        if !input.is_empty() || entries.len() != metrics[3] as usize {
             return None;
         }
         Some(Self {
             first,
             #[cfg(target_arch = "wasm32")]
-            grouped: prepared.take().map(|peer| match peer.0 {
+            spans: prepared.take().map(|peer| match peer.0 {
                 Pending::Wire { plan, .. } => plan,
                 Pending::Owned { .. } => unreachable!(),
             }),
@@ -941,6 +928,7 @@ impl Binding {
         left: u32,
         watch: bool,
         work: &mut Work,
+        hot: &mut crate::hot::HotLoops,
     ) -> Option<(u32, u64)> {
         if !self.enabled || memory.is_external() {
             return None;
@@ -953,6 +941,13 @@ impl Binding {
         {
             return Some((rest, 0));
         }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(span) = self.spans.as_ref().and_then(|p| p.at(cpu.pc)) {
+            let retired = span.run(cpu, memory, left, hot)?;
+            self.calls += 1;
+            self.retired += u64::from(retired);
+            return Some((left - retired, 0));
+        }
         let id = self
             .entries
             .binary_search_by_key(&cpu.pc, |&(p, _)| p)
@@ -961,15 +956,7 @@ impl Binding {
         // owner boundary. Calls, stores and syscalls always end the grant.
         // Static bytes never confer permission to execute a different map.
         for (start, bytes) in &self.ranges {
-            let mut at = 0;
-            while at < bytes.len() {
-                let (page, _) = memory.fetch_slice(start.checked_add(at as u64)?).ok()??;
-                let n = page.len().min(bytes.len() - at);
-                if page[..n] != bytes[at..at + n] {
-                    return None;
-                }
-                at += n;
-            }
+            executable_bytes(memory, *start, bytes)?;
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -978,16 +965,6 @@ impl Binding {
             // functions in the owner's table. They borrow this owner and its
             // scratch only during this synchronous, callback-free invocation.
             let slot = id as u32;
-            #[cfg(target_arch = "wasm32")]
-            let slot = if let Some(p) = &self.grouped {
-                if let Some((group, _)) = p.group(id) {
-                    let remaining = group.run(self.first, id, &self.entries, cpu, memory, left)?;
-                    self.calls += 1;
-                    self.retired += u64::from(left - remaining);
-                    return Some((remaining, 0));
-                }
-                p.slot(id)
-            } else { slot };
             let local = u32::from(memory.local_read_scope());
             let mut frame = Frame {
                 cpu,
@@ -1005,7 +982,7 @@ impl Binding {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = (left, id, watch);
+            let _ = (left, id, watch, hot);
             None
         }
     }

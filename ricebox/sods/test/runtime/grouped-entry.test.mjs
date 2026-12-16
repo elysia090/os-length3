@@ -26,18 +26,18 @@ function entries(buffer) {
   const recordsEnd = 16 + records;
   const rawEnd = recordsEnd + 4 * word(8) + word(12);
   const copy = (a, b) => Buffer.from(new Uint8Array(buffer.buffer, buffer.byteOffset + a, b - a));
-  let logical;
+  const generated = [];
   if (records !== 0) {
     const starts = word(16);
     let at = 44 + 8 * word(40);
-    logical = 0;
     for (let i = 0; i < starts; i++) {
-      logical += buffer.getUint8(at + 8);
+      if (buffer.getUint8(at + 8)) generated.push(buffer.getBigUint64(at, true));
       at += 13 + word(at + 9);
     }
     assert.equal(at, recordsEnd);
+    assert.equal(generated.length, physical);
   }
-  return {physical, logical, records, raw:copy(recordsEnd, rawEnd),
+  return {physical, generated, records, raw:copy(recordsEnd, rawEnd),
     peer:copy(rawEnd, buffer.byteLength)};
 }
 
@@ -100,6 +100,7 @@ async function observed(launch, fixture, grant, {owned = true, retry = false} = 
         const stop = e.sods_run_snapshot(budget, cooperative, writer);
         cut ??= {budget, stop, pc:e.sods_pc(), retired:e.sods_work(0), units:e.sods_work(10),
           flags:e.sods_flags(), fault:e.sods_fault_address(),
+          entries:e.sods_work(34), entryRetired:e.sods_work(35), dynamic:e.sods_work(9),
           gpr:Array.from({length:16}, (_, i) => e.sods_register(i))};
         return stop;
       },
@@ -155,8 +156,8 @@ test('Direct groups live arithmetic and resumes at every checked budget cut', as
     const owned = await observed(launch, fixture, grant, {retry});
     sameOwnerRecords(wire, owned);
     const {cut} = owned;
-    // Seven logical instructions have two generated functions.
-    assert.equal(wire.packet.logical - owned.packet.physical, 7 - 2);
+    const generated = wire.packet.generated;
+    assert.ok(!generated.some(pc => fixture.symbols.get('init') <= pc && pc < fixture.symbols.get('after_compare')));
     assert.equal(cut.budget, grant);
     assert.equal(cut.stop, 0);
     assert.equal(cut.retired, BigInt(grant));
@@ -177,7 +178,7 @@ test('a reachable side entrance ends the Direct arithmetic group', async () => {
   const wire = await observed(launch, fixture, undefined, {owned:false});
   const owned = await observed(launch, fixture);
   sameOwnerRecords(wire, owned);
-  assert.equal(wire.packet.logical, owned.packet.physical);
+  assert.ok(wire.packet.generated.includes(fixture.symbols.get('join')));
 });
 
 test('Direct keeps owner-local exits when the peer has no functions', async () => {
@@ -191,4 +192,55 @@ test('Direct keeps owner-local exits when the peer has no functions', async () =
   sameOwnerRecords(wire, owned);
   assert.equal(owned.packet.physical, 0);
   assert.equal(owned.packet.peer.length, 0);
+});
+
+test('Direct retires the actual indirect register cycle through the terminal JZ in one grant', async () => {
+  const length = 4080, laps = 4096;
+  const fixture = await assemble([
+    'jmp init', '.balign 32', 'init:', `mov $${laps},%r11d`, 'xor %r12d,%r12d',
+    'lea head(%rip),%r10', 'head:', `.rept ${length}`, 'add $1,%r12d', '.endr',
+    'dec %r11d', 'jz end', 'jmp *%r10', 'end:', `cmp $${length * laps},%r12d`, writeAndExit,
+  ].join('\n'));
+  assert.equal(fixture.native.status, 37);
+  const launch = await openDirect(module);
+  const grant = 4 + laps * (length + 3) - 1;
+  const {cut} = await observed(launch, fixture, grant);
+  assert.equal(cut.stop, 0);
+  assert.equal(cut.pc, fixture.symbols.get('end'));
+  assert.equal(cut.units, BigInt(grant));
+  assert.equal(cut.retired, cut.units);
+  assert.equal(cut.entryRetired, cut.units);
+  assert.equal(cut.dynamic, 0n);
+  assert.equal(cut.entries, 2n); // setup, then the complete register cycle
+  assert.equal(cut.gpr[11], 0n);
+  assert.equal(cut.gpr[12], BigInt(length * laps));
+  assert.equal(cut.flags & 0x8d5n, 0x44n);
+});
+
+test('Direct preserves Linux flags for mixed, self and partial-width arithmetic at every cut', async () => {
+  for (const [reg, counter] of [['%r12d','%r11d'], ['%r12','%r11']]) {
+    const sequence = [
+      `add $-7,${reg}`, `add $-7,${reg}`, `sub $-2,${reg}`,
+      `add ${reg},${reg}`, `add ${reg},${reg}`, `xor $37,${reg}`,
+      `or $4,${reg}`, `and $-2,${reg}`, `cmp $-1,${reg}`,
+    ];
+    const fixture = await assemble([
+      'jmp init', '.balign 32', 'init:', 'mov $3,%r11',
+      'mov $-1,%r12', 'lea head(%rip),%r10', 'head:', ...sequence,
+      `dec ${counter}`, 'jz end', 'jmp *%r10', 'end:',
+      'pushfq', 'push %r12', 'mov %rsp,%rsi', 'mov $16,%edx', 'mov $1,%edi',
+      'mov $1,%eax', 'syscall', 'mov $37,%edi', 'mov $60,%eax', 'syscall',
+    ].join('\n'));
+    assert.equal(fixture.native.status, 37);
+    const launch = await openDirect(module);
+    const terminal = 4 + 3 * (sequence.length + 3) - 1;
+    for (let grant = 4; grant <= terminal; grant++) {
+      const {cut} = await observed(launch, fixture, grant);
+      assert.equal(cut.stop, 0);
+      assert.equal(cut.retired, BigInt(grant));
+      assert.equal(cut.units, cut.retired);
+      assert.equal(cut.dynamic, 0n);
+      assert.equal(cut.entryRetired, cut.retired);
+    }
+  }
 });
