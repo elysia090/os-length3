@@ -4,7 +4,7 @@ use std::{env,fs,num::NonZeroU64};
 
 use sods_verifieder::{
     compiler::{compile,elf::Image,x86},
-    execution::{initial_stack::{AuxInputs,Request},memory::Memory,
+    execution::{initial_stack::{AuxInputs,Request},linux_thread::{SyscallStop,Tid,UserTask},memory::Memory,
         counted_read as run_counted,ordered_records as run_records,repeated as run_rep,read_series as run_series,read_window as run_window,scatter as run_scatter,write_series as run_writes,x86::{FrontierStop,bind,grant_frontier}},
     verifieder::{counted_read as check_counted,ordered_records as check_records,repeated as check_rep,elf::verify_entry,frontier,read_series as check_series,read_window as check_window,scatter as check_scatter,write_series as check_writes,x86::verify_image},
 };
@@ -515,6 +515,40 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
         run_quiet(&image,&mut state,&mut totals)?;
         assert_eq!((state.rip,state.gpr[0],state.gpr[7]),(0x5192d5,158,0x1002));
     }
+    let mut guest=UserTask::from_live(memory,state,Tid::new(1).unwrap());
+    if guest.state().rip==0x5192d5 {
+        let pc=guest.state().rip;
+        let raw=image.executable(pc,2).map_err(|e|format!("request authority: {e:?}"))?;
+        let effect=x86::meaning(raw.bytes(),pc).map_err(|e|format!("request meaning: {e:?}"))?;
+        let candidate=compile(&x86::frontier_source(effect).map_err(|e|format!("request source: {e:?}"))?)?;
+        let checked=frontier::verify(&image,pc,2,effect,&candidate)
+            .map_err(|e|format!("request verify: {e:?}"))?;
+        let saved=guest.state().clone();
+        let zero=guest.grant_syscall(&checked,0).map_err(|e|format!("request zero: {e:?}"))?;
+        assert_eq!((zero.used,zero.retired,zero.stop),(0,0,SyscallStop::Budget));
+        let request=guest.grant_syscall(&checked,u64::MAX).map_err(|e|format!("request grant: {e:?}"))?;
+        totals.account(request.used,request.retired);
+        let SyscallStop::Offer(offer)=request.stop else {return Err("missing owner offer".into());};
+        assert_eq!((request.used,request.retired,offer.number(),offer.arguments()[0]),(1,0,158,0x1002));
+        assert_eq!(guest.state(),&saved);
+        assert_eq!(guest.thread_state().fs_base,0);
+        let ack=guest.ack_syscall(&offer).map_err(|e|format!("request ack: {e:?}"))?;
+        totals.account(ack.used,ack.retired);
+        assert_eq!((ack.used,ack.retired,ack.reply,ack.thread.fs_base),(0,1,0,saved.gpr[6]));
+        let next=guest.state();
+        assert_eq!((next.rip,next.gpr[0],next.gpr[1],next.gpr[11],next.rflags),
+            (0x5192d7,0,0x5192d7,saved.rflags,saved.rflags));
+        println!("AUTHORIZED LINUX REQUEST pc={pc:#x} next={:#x} number={} reply={} fsBase={:#x} grant={}/{} ack={}/{}",
+            next.rip,offer.number(),ack.reply,ack.thread.fs_base,request.used,request.retired,ack.used,ack.retired);
+        let (memory,state)=guest.live_mut().unwrap();
+        assert_eq!(grant_current(&image,memory,state,&mut totals)?.read_bytes,8);
+        assert_eq!(state.rip,0x513e6d);
+        run_quiet(&image,state,&mut totals)?;
+        assert_eq!(state.rip,0x513e6f);
+        assert_eq!(grant_current(&image,memory,state,&mut totals)?.retired,1);
+        assert_eq!(state.rip,0x513e71);
+    }
+    let state=guest.state();
     let next=image.executable(state.rip,7).map_err(|e|format!("next scope: {e:?}"))?;
     println!("NOT A PROCESS EXIT: next RIP={:#x} raw={:02x?}; entry boundary={stop}; totalUsed={} totalRetired={}",
         state.rip,next.bytes(),totals.used,totals.retired);

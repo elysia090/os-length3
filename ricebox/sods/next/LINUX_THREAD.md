@@ -1,49 +1,52 @@
-# First Linux thread services
+# Funded Linux user requests
 
-These are services that acknowledge an already recognized Linux request.
-They are not a raw x86 dispatch loop. The scheduler and guest architecture
-still need to connect the actual `SYSCALL` retirement, saved registers,
-one-shot canonical reply, and later FS-relative memory operands.
+The declared long-mode user `SYSCALL` binding saves the exact successor
+in RCX and the incoming user flags in R11. The first authorized operation
+is a core Request: it captures the syscall number and six Linux ABI
+argument words in RDI, RSI, RDX, R10, R8 and R9 order. The authentic
+executable image and its memory owner must match. The source projection
+and request are checked before execution; the adapter uses the core
+Wasm projection for the link/flags snapshot, without retiring a separate
+guest instruction. No privileged kernel code or host syscall is invoked.
 
-The exact pinned Bash ELF (SHA-256
-`b1579dd0f80f0a7afa772bfe389d73ce1b5c1e4c7e548dd839782f3bac82d95f`)
-plus the saved committed **old Sods** stream establish this order for the
-locked empty-environment workload, at its placement bias `0x400000`:
+A zero grant makes no offer. A funded grant debits one and retires zero,
+freezes the complete prestate, and withholds RCX, R11, RAX, RIP and thread
+changes while the core ticket is outstanding. No mutable CPU/memory
+borrow is available in that state. The same captured ticket can
+acknowledge the chosen service once; the owner publishes the complete
+CPU and thread update together with no new debit and one retirement.
+Regranting while pending, foreign or consumed offers, and unresolved
+services publish nothing. Unresolved service numbers are not fabricated
+errors or successful process exits.
 
-| Retirement | RIP | Decoded request |
-|---:|---|---|
-| 50,251 | `0x5192d5` | 158, `arch_prctl(ARCH_SET_FS, tls)` |
-| 50,262 | `0x513e96` | 218, `set_tid_address(clear_child_tid)` |
-| 50,470 | `0x511064` | 2, first open of `/dev/tty` |
-| 50,527 | `0x513792` | 16, `ioctl(TIOCGWINSZ)` |
+The owner currently supports Linux syscall 158 operation 0x1002
+(`arch_prctl(ARCH_SET_FS, base)`) and syscall 218
+(`set_tid_address(address)`). The syscall number and arch_prctl operation
+use the low signed 32-bit words. The first installs the full lower-LA48 FS
+base, or returns -EPERM without changing it. The second registers the
+full pointer, including zero to clear; it does not dereference the pointee
+and returns the owner's positive virtual TID. This model does not claim
+kernel privilege-state or interrupt semantics, FS-relative x86 memory
+translation, exit-time clear/wake, or other Linux services.
 
-The transfer records total 606,107 retired instructions. These are dynamic
-sites of the old route; the two first syscall numbers and operations are
-decoded from the actual file bytes at the observed PCs. Native `strace`
-was denied by this environment. No alternate debugger was used; native
-Bash's exact syscall order has not independently been traced here. Legacy
-Linux service rules were read as reference only. They model `/dev/tty`
-without a controlling terminal, not a path read from the host.
+The pinned Bash example issues the actual `0f 05` at `0x5192d5`.
+The owned operation installs FS base `0x5a4b18` and returns zero with
+RIP and RCX both `0x5192d7`, and R11 equal to the saved incoming flags.
+It reaches the real vector-bank input at `0x513e71` after exactly 50,299
+used and retired. This is neither Bash I/O nor a process exit.
 
-`execution::linux_thread` decodes only syscall 158 operation 0x1002 and
-syscall 218. The first installs a valid FS base in the declared Linux LA48
-guest window, or returns -EPERM without changing it. The second registers a
-full guest pointer without dereferencing it or writing memory and returns
-this owner's positive virtual TID; zero clears the registration. Other
-operations are explicitly outside this service. A tentative typed operation
-borrows the owner exclusively; dropping it is inert, and acknowledgement
-consumes it exactly once. This is deliberately not a second execution
-ticket. The eventual adapter supplies an authenticated canonical request
-and calls acknowledgement only after its existing ticket is consumed.
+The standalone native Linux comparison calls only its own process ABI
+and matches the saved and returned registers and FS sentinel.
+Native tests and the user-owner tests cover ARG/return widths, denial,
+no memory write on registration, and incorrect/replayed/pending offers.
+V8 executes the actual checked projection at three instruction addresses
+for 192 calls with 3,264 exact word comparisons. The replay runs the same
+Wasm bodies in an independent test envelope. `proof/OwnerRequest.lean`
+covers entitlement, freezing, one-shot commit and rejection in the
+abstract protocol; it does not prove Rust or actual x86 hardware behavior.
 
 ```sh
-RUSTFLAGS=-Dwarnings cargo test --locked --offline --test linux_thread
+RUSTFLAGS=-Dwarnings cargo test --locked --offline --test linux_thread --test syscall_owner
+RUSTFLAGS=-Dwarnings cargo test --locked --offline --test compiler actual_wasm_projects_syscall_return_pc_and_flags_snapshot
+lean -DwarningAsError=true proof/OwnerRequest.lean
 ```
-
-A separate GNU-linked Linux ELF verifies low-word syscall/command widths,
-actual FS-relative reads before and after an invalid base change, native
-`gettid` equality, non-dereferencing registration of a regular, unmapped,
-and zero address, and an unchanged target canary. The oracle invokes only
-its own native process ABI; the modeled service does not call host syscalls.
-Exit-time clear/wake, other arch_prctl operations, terminal/file services,
-remaining x86 and new whole Bash are not in this module.

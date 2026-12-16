@@ -232,6 +232,8 @@ pub enum ControlAccess {
 /// memory source is not an optional read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SystemEffect {
+    /// User-mode SYSCALL event before privilege/host observation.
+    SystemCall64,
     RepeatedStore {first:Gpr,count:Gpr,value:Gpr,width:std::num::NonZeroU8},
     LoadTable32 { table: TableRegister, address: Address },
     LoadSegment16 { register: SegmentRegister, selector: Gpr },

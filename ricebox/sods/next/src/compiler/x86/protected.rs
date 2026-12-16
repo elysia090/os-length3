@@ -238,7 +238,7 @@ fn system(meaning: Meaning, effect: SystemEffect, cs: u16) -> Result<(Transfer, 
             let transfer = Transfer::Sample { values:[None,None],next_rip:meaning.next_rip };
             return Ok((transfer,After::Effect { next:fallthrough(meaning)?,action:Effect::Control(access) }));
         }
-        SystemEffect::RepeatedStore {..}=>return Err(Outside::Encoding),
+        SystemEffect::RepeatedStore {..}|SystemEffect::SystemCall64=>return Err(Outside::Encoding),
         SystemEffect::FlagsStack { direction, address, width } =>
             return stack_flags(meaning,cs,direction,address,width),
         SystemEffect::CompareExchange8 { address, .. } => {

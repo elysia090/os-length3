@@ -914,3 +914,41 @@ fn actual_wasm_projects_near_return_stack_and_loaded_target() {
         native_ok(wasm);
     }
 }
+
+#[test]
+fn actual_wasm_projects_syscall_return_pc_and_flags_snapshot() {
+    use read_window_fixture::fixture;
+    use sods_verifieder::{compiler::x86,verifieder::frontier};
+    let raw=[0x0f,0x05];
+    let words=[0,1,0x202,0x8d5,0x3f7fd7,u64::MAX,1<<63,0x5555_aaaa_5555_aaaa];
+    for offset in [0usize,15,0x100] {
+        let mut code=vec![0x90;offset];
+        code.extend_from_slice(&raw);
+        let image=fixture(&code);
+        let pc=0x401000+offset as u64;
+        let meaning=x86::meaning(&raw,pc).unwrap();
+        let source=x86::frontier_source(meaning).unwrap();
+        assert_eq!((source.words,source.phases.len()),(17,2));
+        let artifact=compile(&source).unwrap();
+        let permit=frontier::verify(&image,pc,raw.len(),meaning,&artifact).unwrap();
+        let mut wasm=NativeWasm::new(permit.wasm_bytes(),18,Algebra::Affine);
+        for (i,&incoming_flags) in words.iter().enumerate() {
+            for (j,&selector) in words.iter().enumerate() {
+                let mut input:[u64;17]=std::array::from_fn(|lane| {
+                    words[(j+lane)%words.len()].wrapping_add((i*17+lane) as u64)
+                });
+                input[0]=selector;
+                input[1]=!pc;
+                input[11]=!incoming_flags;
+                input[16]=incoming_flags;
+                let mut projected=input;
+                projected[1]=pc+2;
+                projected[11]=incoming_flags;
+                // Only the first phase is a Wasm transfer. No request
+                // completion, host syscall or architectural acceptance is assumed.
+                wasm.check(&input,&[&artifact.trees[0].nodes[1]],&projected);
+            }
+        }
+        native_ok(wasm);
+    }
+}

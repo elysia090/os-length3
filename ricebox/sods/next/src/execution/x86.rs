@@ -98,6 +98,7 @@ pub enum FrontierGrantError {
     WrongCodeOwner,
     WrongRip { expected:u64, actual:u64 },
     OutsideDebugOrAlignmentProfile,
+    RequestRequiresOwner,
     OutsideControlTarget { rip:u64 },
     OutsideDataAddressProfile { address:u64 },
     Capacity,
@@ -139,6 +140,7 @@ pub fn grant_frontier(
     if fund==0 {
         return Ok(FrontierCut{used:0,retired:0,stop:FrontierStop::Budget,work:Work::default(),read_bytes:0,written_bytes:0,undefined_rflags:0});
     }
+    if effect.system.is_some() {return Err(FrontierGrantError::RequestRequiresOwner);}
     const TF_RF_AC:u64=(1<<8)|(1<<16)|(1<<18);
     if state.rflags&TF_RF_AC!=0 {
         return Err(FrontierGrantError::OutsideDebugOrAlignmentProfile);

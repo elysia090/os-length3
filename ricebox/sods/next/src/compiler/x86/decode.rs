@@ -272,6 +272,9 @@ impl<'a> Reader<'a> {
         }
         // No ordinary effect can accidentally consume a LOCK prefix.
         if locked { return Err(self.unsupported(Outside::PrefixOrOpcode(0xf0))); }
+        if op==0x05 && self.mode==Mode::Long && p.plain() {
+            return Ok(Instruction::System(SystemEffect::SystemCall64));
+        }
         if self.mode == Mode::Protected32 && p.plain() && matches!(op, 0x20|0x22|0x30|0x32) {
             let access = if matches!(op,0x20|0x32) { RegisterAccess::Read } else { RegisterAccess::Write };
             let effect = if matches!(op,0x30|0x32) { ControlAccess::Msr(access) } else {

@@ -13,6 +13,7 @@ pub mod scatter;
 pub mod write_series;
 pub mod word_cut;
 mod views;
+pub(crate) mod syscall;
 
 use crate::model::{Algebra, Cursor, Phase, Source};
 use views::Projection;
@@ -63,6 +64,9 @@ pub fn meaning(bytes: &[u8], pc: u64) -> Result<Meaning, DecodeError> {
 /// scope. Its outputs are tentative registers and, if present, the exact
 /// store address and value. A Source alone conveys no executable authority.
 pub fn frontier_source(m:Meaning)->Result<Source,DecodeError> {
+    if m.system==Some(SystemEffect::SystemCall64) {
+        return syscall::source(m);
+    }
     if m.is_quiet() || m.system.is_some()
         || matches!(m.flow,Flow::Return { .. })
         || matches!(m.flow,Flow::IndirectNear(target) if !indirect_frontier(m,target))

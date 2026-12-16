@@ -94,9 +94,11 @@ claiming every 32-bit expression is affine as a complete 64-bit value.
   composes the mixed arithmetic and bitwise scopes and, with the checked
   memory and control effects, reaches the long-mode RET at `0x513d01`.
   Its [checked loaded successor](LOADED_TARGET.md) allows the example to
-  reach the raw Linux syscall at `0x5192d5`. The final
-  `totalUsed=50295 totalRetired=50295` comes from exact per-grant
-  `GRANT_ACCOUNT` lines. No Linux service, Bash I/O, or exit is claimed.
+  reach the [first funded Linux request](LINUX_THREAD.md) at `0x5192d5`.
+  The owner acknowledges the actual FS-base update once and continues
+  to the vector-bank boundary at `0x513e71`. The final
+  `totalUsed=50299 totalRetired=50299` comes from exact per-grant
+  `GRANT_ACCOUNT` lines. No Bash I/O or exit is claimed.
 - [Proof replay](proof/README.md) and [admission gate](ADMISSION.md)
   distinguish machine-checked normalized cuts from native differential
   tests and complete-implementation proofs. The x86 decoder, memory map,
