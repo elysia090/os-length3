@@ -119,3 +119,59 @@ fn rmw_demands_the_full_writable_span_before_even_reading_for_comparison() {
     });
     assert_eq!((granted,calls.get(),owner.private_pages()),(Ok([0;8]),1,2));
 }
+
+#[test]
+fn sparse_planned_writes_share_the_physical_owner_publication() {
+    let file = kernel();
+    let fresh = || ProtectedOwner::attach(boot::admit(&file, &INIT, CMD).unwrap());
+    let mut owner = fresh();
+    let sibling = fresh();
+    let unchanged = owner.state();
+    let base = 0x3fffeu64;
+    let bytes = [Some(0xac), None, Some(0x52)];
+    let writes: Vec<_> = bytes.iter().enumerate().filter_map(|(i, b)| {
+        b.as_ref().map(|b| Write { address: base+i as u64, bytes: std::slice::from_ref(b) })
+    }).collect();
+    owner.write((base+1) as u32, &[0x39]).unwrap();
+    owner.write_all(&writes).unwrap();
+    let mut observed = [0xff; 5];
+    owner.read((base-1) as u32, &mut observed).unwrap();
+    assert_eq!(observed, [0,0xac,0x39,0x52,0]);
+    assert_eq!(owner.private_pages(), 2);
+    sibling.read((base-1) as u32, &mut observed).unwrap();
+    assert_eq!(observed, [0; 5]);
+    assert_eq!(sibling.private_pages(), 0);
+    assert_eq!(owner.state(), unchanged);
+}
+
+#[test]
+fn physical_keep_does_not_need_write_authority_and_denial_never_publishes_a_prefix() {
+    let file = kernel();
+    let fresh = || ProtectedOwner::attach(boot::admit(&file, &INIT, CMD).unwrap());
+    let mut owner = fresh();
+    let skip_hole = [
+        Write { address: 0x9ffff, bytes: &[0xac] },
+        Write { address: 0x100000, bytes: &[0x52] },
+    ];
+    let mut left = [0u8; 2];
+    let mut right = [0u8; 2];
+    owner.write_all(&skip_hole).unwrap();
+    owner.read(0x9fffe, &mut left).unwrap();
+    owner.read(0x100000, &mut right).unwrap();
+    assert_eq!((left,right,owner.private_pages()), ([0,0xac],[0x52,0],2));
+    assert_eq!(owner.read(0xa0000, &mut left), Err(Fault::OutsideRam));
+    assert_eq!(left, [0,0xac]);
+
+    for addr in [0xa0000, 0x9ffff, u64::from(u32::MAX)+1] {
+        let mut fresh = fresh();
+        // At the last good byte, the whole two-byte span still fails.
+        let denied = [
+            Write { address: 0x100000, bytes: &[0x52] },
+            Write { address: addr, bytes: &[0x71,0x72] },
+        ];
+        assert_eq!(fresh.write_all(&denied), Err(Fault::OutsideRam));
+        fresh.read(0x100000, &mut right).unwrap();
+        assert_eq!((right,fresh.private_pages()), ([0;2],0));
+        assert_eq!(fresh.write(u32::MAX, &[]), Ok(()));
+    }
+}

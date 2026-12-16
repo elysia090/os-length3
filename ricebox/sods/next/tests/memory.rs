@@ -588,3 +588,51 @@ fn actual_bash_dynamic_table_has_an_owner_permission_frontier_before_stack() {
     assert!(expected.fault.address < m.initial_state().gpr[4]);
     assert_eq!(m.dirty_pages(),0);
 }
+
+#[test]
+fn sparse_projection_uses_one_existing_owner_publication() {
+    let image = Image::parse(fixture()).unwrap();
+    let base = 0x403ffeu64;
+    let projected = [Some(0xac), None, Some(0x52)];
+    let writes: Vec<_> = projected.iter().enumerate().filter_map(|(i, value)| {
+        value.as_ref().map(|byte| Write { address: base+i as u64, bytes: std::slice::from_ref(byte) })
+    }).collect();
+    let mut owner = Memory::prepare(&image, request(), 2).unwrap();
+    owner.write_exact(base+1, &[0x39]).unwrap();
+    owner.write_all(&writes).unwrap();
+    assert_eq!(owner.read::<5>(base-1), Ok([0,0xac,0x39,0x52,0]));
+    assert_eq!(owner.dirty_pages(), 2);
+
+    let mut limited = Memory::prepare(&image, request(), 1).unwrap();
+    assert_eq!(limited.write_all(&writes), Err(WriteError::Capacity));
+    assert_eq!(limited.read::<5>(base-1), Ok([0;5]));
+    assert_eq!(limited.dirty_pages(), 0);
+
+    let mut denied = Memory::prepare(&image, request(), 0).unwrap();
+    let tail = [Write { address: base, bytes: &[0xac] },
+                Write { address: 0x405000, bytes: &[0x52] }];
+    assert_eq!(denied.write_all(&tail), Err(WriteError::Fault(Fault {
+        address: 0x405000, access: Access::Write, cause: FaultCause::Permission
+    })));
+    assert_eq!(denied.read::<5>(base-1), Ok([0;5]));
+    assert_eq!(denied.dirty_pages(), 0);
+}
+
+#[test]
+fn sparse_keep_span_does_not_materialize_or_require_write_access() {
+    let image = Image::parse(fixture()).unwrap();
+    let mut owner = Memory::prepare(&image, request(), 2).unwrap();
+    let writes = [
+        Write { address: 0x404fff, bytes: &[0xac] },
+        // The read-only file page and unmapped gap in between are Keep.
+        Write { address: STACK.start, bytes: &[0x52] },
+    ];
+    assert_eq!(owner.check(0x405000, 1, Access::Write), Err(Fault {
+        address: 0x405000, access: Access::Write, cause: FaultCause::Permission
+    }));
+    owner.write_all(&writes).unwrap();
+    assert_eq!(owner.read::<1>(0x404fff), Ok([0xac]));
+    assert_eq!(owner.read::<4>(ALIAS), Ok(*b"data"));
+    assert_eq!(owner.read::<1>(STACK.start), Ok([0x52]));
+    assert_eq!(owner.dirty_pages(), 2);
+}

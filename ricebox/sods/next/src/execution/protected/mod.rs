@@ -2,6 +2,7 @@
 //! The CPU path binds only checked intervals; devices are not implemented.
 
 use crate::verifieder::boot::{self, PAGE, Plan, ProtectedEntry, X87Control};
+use super::memory::{Write, publish_owned};
 use std::{collections::BTreeMap,ops::Range};
 
 pub use crate::compiler::x86::protected::KnownWord;
@@ -124,13 +125,27 @@ impl<'a> ProtectedOwner<'a> {
     }
 
     pub fn write(&mut self, address: u32, input: &[u8]) -> Result<(), Fault> {
-        if input.is_empty() {
-            return Ok(());
-        }
-        // Check the entire physical interval before changing any page.
-        let checked = boot::claim(address, input.len()).map_err(|_| Fault::OutsideRam)?;
-        self.write_claimed(checked,input);
-        Ok(())
+        self.write_all(&[Write { address: u64::from(address), bytes: input }])
+    }
+
+    fn write_all(&mut self, writes: &[Write<'_>]) -> Result<(), Fault> {
+        // Only actual writes are offered; no re-write of an omitted byte.
+        let writes = writes.iter().filter(|write| !write.bytes.is_empty());
+        publish_owned(self, writes,
+            |_, write| {
+                let at = u32::try_from(write.address).map_err(|_| Fault::OutsideRam)?;
+                boot::claim(at, write.bytes.len()).map(drop).map_err(|_| Fault::OutsideRam)
+            },
+            // The physical store has no recoverable allocation error.
+            |_, _| Ok(()),
+            |owner, writes, ()| {
+                for write in writes {
+                    // Preflight bounded both the start and the exclusive end.
+                    let start = write.address as u32;
+                    owner.write_claimed(start..start + write.bytes.len() as u32, write.bytes);
+                }
+            },
+        )
     }
 
     /// One checked full span in private writable RAM. A private CPU effect

@@ -74,6 +74,27 @@ pub struct Write<'a> {
     pub bytes: &'a [u8],
 }
 
+/// The same exclusive owner is held across ordered authority, resource
+/// preparation and an infallible commit. The internal iterator replays
+/// immutable writes. Preparation may reserve capacity but must not publish
+/// guest bytes, new pages or index changes.
+#[inline]
+pub(super) fn publish_owned<O, I, S, E>(
+    owner: &mut O,
+    writes: I,
+    mut authorize: impl FnMut(&O, I::Item) -> Result<(), E>,
+    prepare: impl FnOnce(&mut O, I) -> Result<S, E>,
+    commit: impl FnOnce(&mut O, I, S),
+) -> Result<(), E>
+where
+    I: Clone + Iterator,
+{
+    writes.clone().try_for_each(|write| authorize(owner, write))?;
+    let ready = prepare(owner, writes.clone())?;
+    commit(owner, writes, ready);
+    Ok(())
+}
+
 /// A nonempty byte period and its starting offset within that period.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pattern<'a> {
@@ -365,13 +386,21 @@ impl<'a> Memory<'a> {
     fn publish<'s>(
         &mut self, writes: impl Clone + Iterator<Item = Chunk<'s>>,
     ) -> Result<(), WriteError> {
-        // No host-sized length conversion before discovering the first
-        // denied address in a guest range.
-        for write in writes.clone() {
-            self.check_span(write.address, write.data.len(), Access::Write).map_err(WriteError::Fault)?;
-        }
+        publish_owned(self, writes,
+            |owner, write| {
+                // No host-sized length conversion before the first denial.
+                owner.check_span(write.address, write.data.len(), Access::Write).map_err(WriteError::Fault)
+            },
+            Self::stage_pages,
+            Self::copy_ready,
+        )
+    }
+
+    fn stage_pages<'s>(
+        &mut self, writes: impl Iterator<Item = Chunk<'s>>,
+    ) -> Result<HashMap<u64, Vec<u8>>, WriteError> {
         let mut staging = HashMap::new();
-        for write in writes.clone() {
+        for write in writes {
             visit_pages(write.address, write.data.len(), |at, _, _| {
                 let base = page_start(at);
                 if self.dirty.contains_key(&base) || staging.contains_key(&base) {
@@ -391,6 +420,12 @@ impl<'a> Memory<'a> {
             })?;
         }
         self.dirty.try_reserve(staging.len()).map_err(|_| WriteError::Capacity)?;
+        Ok(staging)
+    }
+
+    fn copy_ready<'s>(
+        &mut self, writes: impl Iterator<Item = Chunk<'s>>, staging: HashMap<u64, Vec<u8>>,
+    ) {
         self.dirty.extend(staging);
         for write in writes {
             visit_pages(write.address, write.data.len(), |at, offset, length| {
@@ -402,7 +437,6 @@ impl<'a> Memory<'a> {
                 Ok::<_, std::convert::Infallible>(())
             }).unwrap();
         }
-        Ok(())
     }
 
     /// A page-rounded load extent is disjoint from all other extents.
