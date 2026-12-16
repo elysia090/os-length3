@@ -6,15 +6,14 @@ mod catalog;
 mod code;
 pub mod elf;
 mod execute;
-mod fs;
 pub mod hot;
 mod inline;
 #[cfg_attr(not(target_arch="wasm32"),allow(dead_code))]
 mod input;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod learning;
-mod linux;
 pub mod memory;
+mod process;
 pub mod program;
 pub mod region;
 pub mod rule;

@@ -1,6 +1,6 @@
 //! Owned process input framing. Compact ELF source and declared file bytes travel together;
 //! both admission and each fresh process use this one checked decoder.
-use crate::{elf::Image, fs::InputEntry, runtime::Engine, source::Source};
+use crate::{elf::Image, process::files::InputEntry, runtime::Engine, source::Source};
 
 pub(crate) struct Program {
     source: Source,
@@ -25,7 +25,7 @@ impl Program {
         let mut r = Reader(bytes);
         let elf_length = r.u32()? as usize;
         let count = r.u32()? as usize;
-        if elf_length == 0 || elf_length > 64 * 1024 * 1024 || count > crate::fs::MAX_INPUT_ENTRIES
+        if elf_length == 0 || elf_length > 64 * 1024 * 1024 || count > crate::process::files::MAX_INPUT_ENTRIES
         {
             return Err(());
         }
@@ -45,7 +45,7 @@ impl Program {
     pub fn files(bytes: &[u8]) -> Result<Vec<InputEntry>, ()> {
         let mut r = Reader(bytes);
         let count = r.u32()? as usize;
-        if count > crate::fs::MAX_INPUT_ENTRIES {
+        if count > crate::process::files::MAX_INPUT_ENTRIES {
             return Err(());
         }
         read_files(&mut r, count)
@@ -61,7 +61,7 @@ impl Program {
 }
 fn read_files(r: &mut Reader<'_>, count: usize) -> Result<Vec<InputEntry>, ()> {
     let mut files = Vec::with_capacity(count);
-    let mut size_budget = crate::fs::NamespaceSize::default();
+    let mut size_budget = crate::process::files::NamespaceSize::default();
     for _ in 0..count {
         let length = r.u32()? as usize;
         let mode = r.u32()?;

@@ -37,7 +37,7 @@ pub struct TimeSample {
     pub seconds: i64,
     pub nanoseconds: u32,
 }
-pub use crate::fs::InputEntry;
+pub use crate::process::files::InputEntry;
 pub trait Io {
     fn write(&mut self, fd: u32, bytes: &[u8]) -> i64;
     /// Only a transport that synchronously snapshots the entire offered slice
@@ -114,7 +114,7 @@ pub struct Engine {
     phdr: u64,
     phnum: u16,
     pub(crate) repeat_flags: Option<(u64, u64)>,
-    pub(crate) process: crate::linux::Process,
+    pub(crate) process: crate::process::syscalls::Process,
     pub(crate) external_calls: bool,
     pub(crate) call_pending: bool,
     pub(crate) call_sequence: u64,
@@ -212,7 +212,7 @@ impl Engine {
             phdr: 0,
             phnum: 0,
             repeat_flags: None,
-            process: crate::linux::Process::new(base + length as u64),
+            process: crate::process::syscalls::Process::new(base + length as u64),
             external_calls: false,
             call_pending: false,
             call_sequence: 0,

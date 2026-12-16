@@ -12,7 +12,7 @@ pub(crate) enum ResultKind {
 #[derive(Default)]
 pub(crate) struct Process {
     tid_address: u64,
-    files: crate::fs::FileSystem,
+    files: crate::process::files::FileSystem,
     heap_base: u64,
     heap_end: u64,
     heap_region: Option<crate::memory::AnonymousRegion>,
@@ -36,8 +36,8 @@ impl Process {
     fn path(memory: &Memory, address: u64) -> Result<Vec<u8>, i64> {
         memory.pathname(address)
     }
-    pub fn namespace(&mut self, entries: Vec<crate::fs::InputEntry>) -> Result<(), i64> {
-        self.files = crate::fs::FileSystem::from_entries(entries)?;
+    pub fn namespace(&mut self, entries: Vec<crate::process::files::InputEntry>) -> Result<(), i64> {
+        self.files = crate::process::files::FileSystem::from_entries(entries)?;
         Ok(())
     }
     pub fn syscall(
@@ -48,7 +48,7 @@ impl Process {
         io: &mut impl Io,
     ) -> ResultKind {
         match self.call(cpu, memory, index, io) {
-            ResultKind::Value(crate::fs::UNAVAILABLE) => ResultKind::Unsupported,
+            ResultKind::Value(crate::process::files::UNAVAILABLE) => ResultKind::Unsupported,
             other => other,
         }
     }
@@ -773,7 +773,7 @@ impl Process {
                 let limit = match resource {
                     3 => (8 * 1024 * 1024, u64::MAX),
                     6 => (1, 1), // The standalone process owns one task.
-                    7 => (crate::fs::LIMIT as u64, crate::fs::LIMIT as u64),
+                    7 => (crate::process::files::LIMIT as u64, crate::process::files::LIMIT as u64),
                     8 => (65536, 65536),
                     0..=15 => (u64::MAX, u64::MAX),
                     _ => return Value(-22),
@@ -826,9 +826,9 @@ impl Process {
 }
 
 #[cfg(test)]
-#[path = "../test/unit/linux/path_resolution.rs"]
+#[path = "../../test/unit/process/syscalls/path_resolution.rs"]
 mod path_resolution_tests;
 
 #[cfg(test)]
-#[path = "../test/unit/linux/output.rs"]
+#[path = "../../test/unit/process/syscalls/output.rs"]
 mod output_tests;

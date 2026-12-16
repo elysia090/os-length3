@@ -1,8 +1,14 @@
 # Sods
 
-Sods runs x86-64 Linux programs in WebAssembly. Rust owns the guest CPU,
-memory, and instruction semantics. JavaScript loads the program, binds
-compiled code, and forwards output; it does not dispatch guest instructions.
+Sods runs x86-64 Linux programs in WebAssembly. Each launch creates a
+process that owns its guest CPU, memory, files, and current instruction.
+
+1. Load the ELF into the process and set its initial instruction pointer and stack.
+2. Execute guest instructions in Rust or as generated Wasm. Both update the
+   same process, and generated code is usable only while its byte and
+   mapping dependencies still match.
+3. Return control at a syscall that needs the host, a requested stop, or
+   process exit. The host handles I/O and compilation, not x86 dispatch.
 
 The userspace package supports a declared subset of static ELF64 and
 self-relocating static PIE. Unsupported instructions and system calls stop

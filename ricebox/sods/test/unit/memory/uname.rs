@@ -55,7 +55,7 @@ fn every_seam_preserves_bytes_and_watches_up_to_the_first_denial() {
 
 #[test]
 fn a_resident_copy_stops_before_the_linux_guard_even_if_it_has_a_mapping() {
-    use crate::linux::USER_END;
+    use crate::process::syscalls::USER_END;
     for n in [0usize, 1, 389, 390] {
         let mut ix = SpanIndex::new(2);
         let mut m = Memory::default();

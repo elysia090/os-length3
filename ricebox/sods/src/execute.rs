@@ -601,15 +601,15 @@ impl Engine {
             .process
             .syscall(&mut self.cpu, &mut self.memory, &mut self.index, io)
         {
-            crate::linux::ResultKind::Value(v) => self.cpu.registers[0] = v as u64,
-            crate::linux::ResultKind::Exit(code) => {
+            crate::process::syscalls::ResultKind::Value(v) => self.cpu.registers[0] = v as u64,
+            crate::process::syscalls::ResultKind::Exit(code) => {
                 self.cpu.registers[1] = next;
                 self.cpu.registers[11] = self.cpu.flags;
                 self.cpu.pc = next;
                 return Ok(Some(Stop::Exit(code)));
             }
-            crate::linux::ResultKind::Unsupported => return Err(Stop::Unsupported),
-            crate::linux::ResultKind::Capacity => return Err(Stop::Capacity),
+            crate::process::syscalls::ResultKind::Unsupported => return Err(Stop::Unsupported),
+            crate::process::syscalls::ResultKind::Capacity => return Err(Stop::Capacity),
         }
         self.cpu.registers[1] = next;
         self.cpu.registers[11] = self.cpu.flags;

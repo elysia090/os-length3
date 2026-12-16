@@ -12,7 +12,7 @@ Start at [`createElfRunner`](index.mjs) for a new process or
 | Fetch and execute | [memory](memory.rs), [instruction fetch](fetch.rs), [decoder](x86.rs), [scalar execution](execute.rs) | Fetch checks executable bytes. A decoded rule is not permission to use those bytes in another process. |
 | Prepare faster code | [control-flow graph](region.rs), [Wasm emitter](tier.rs), [compiled entries](code.rs) | Observed edges become a plan. Its code request is bound only after the owner rechecks the dependencies. |
 | Join a closed lap | [handoff admission](runtime/handoff.rs), [source versions](code/handoff.rs), [linear lap](tier/register_block/handoff_lap.rs), [branching lap](tier/register_block/handoff_diamond.rs), [DEC/JNZ emission](tier/register_block/dec_jnz.rs) | The owner can replace a loop header without removing its other entry addresses. |
-| Return or write | [Linux calls](linux.rs), [file descriptions](fs.rs), [host transport](abi/transport.rs), [SDK driver](launch.mjs) | Synchronous output commits the accepted byte count, CPU effects, and retirement before an asynchronous host turn. |
+| Return or write | [Linux calls](process/syscalls.rs), [file descriptions](process/files.rs), [host transport](abi/transport.rs), [SDK driver](launch.mjs) | Synchronous output commits the accepted byte count, CPU effects, and retirement before an asynchronous host turn. |
 
 ## Who owns what
 

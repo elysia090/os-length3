@@ -1,7 +1,7 @@
 //! ELF64 program headers define process memory. Section tables are irrelevant.
 use crate::{
     cache::SpanIndex,
-    linux::USER_END,
+    process::syscalls::USER_END,
     memory::{EXECUTE, Memory, READ, WRITE},
     source::Source,
 };

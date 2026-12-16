@@ -1,6 +1,6 @@
 use super::*;
 use crate::cache::ByteSource;
-use crate::fs::{InputEntry, UNAVAILABLE};
+use crate::process::files::{InputEntry, UNAVAILABLE};
 use crate::memory::{ExternalMemory, Fault};
 use std::{cell::{Cell, RefCell}, rc::Rc};
 
@@ -159,7 +159,7 @@ fn descriptor_and_flag_checks_keep_their_syscall_specific_position() {
 
 #[test]
 fn rooted_path_is_walked_once_but_a_directory_fd_keeps_its_ancestor_check() {
-    use crate::fs::name_lookup_work::during;
+    use crate::process::files::name_lookup_work::during;
 
     let mut f = Fixture::new();
     let file = b"/a/b/c/d/e/f/g/z";

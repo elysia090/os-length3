@@ -705,23 +705,23 @@ impl FileSystem {
 }
 
 #[cfg(test)]
-#[path = "../test/unit/fs.rs"]
+#[path = "../../test/unit/process/files.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "../test/unit/fs/ownership.rs"]
+#[path = "../../test/unit/process/files/ownership.rs"]
 mod ownership_tests;
 
 #[cfg(test)]
-#[path = "../test/unit/fs/descriptor_allocation.rs"]
+#[path = "../../test/unit/process/files/descriptor_allocation.rs"]
 mod descriptor_allocation_tests;
 
 #[cfg(test)]
-#[path = "../test/unit/fs/namespace_bounds.rs"]
+#[path = "../../test/unit/process/files/namespace_bounds.rs"]
 mod namespace_bounds_tests;
 
 #[cfg(test)]
-#[path = "../test/unit/fs/file_transfer.rs"]
+#[path = "../../test/unit/process/files/file_transfer.rs"]
 mod file_transfer_tests;
 
 #[cfg(test)]

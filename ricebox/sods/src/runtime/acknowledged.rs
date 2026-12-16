@@ -164,7 +164,7 @@ impl Engine {
             || !self.process.has_acknowledged_stdout(fd)
             || requested == 0
             || requested > ack_wire::LIMIT as u64
-            || !crate::linux::byte_write_range(cursor, requested)
+            || !crate::process::syscalls::byte_write_range(cursor, requested)
         {
             return Err(Stop::Unsupported);
         }

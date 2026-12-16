@@ -1324,7 +1324,7 @@ impl Memory {
             })?;
             // The last Linux user page ends at this page-aligned boundary,
             // even if an embedding has installed a mapping beyond it.
-            if at >= crate::linux::USER_END {
+            if at >= crate::process::syscalls::USER_END {
                 return Err(Fault {
                     address: at,
                     access: WRITE,
