@@ -34,7 +34,7 @@ fn exact_headers_and_source_authority() {
     let plan = admit(&image, &INIT, CMD).unwrap();
     let entry = plan.entry();
     assert_eq!(plan.image_file_offset(), FILE_AT);
-    assert_eq!((entry.eip,entry.esi,entry.esp), (0x1000000,0x9000,0x40000));
+    assert_eq!((entry.eip,entry.gpr[6],entry.gpr[4]), (0x1000000,0x9000,0x40000));
     assert_eq!((entry.cs,entry.ds_es_ss,entry.rflags), (0x10,0x18,2));
     assert_eq!((entry.cr0,entry.cr3,entry.cr4,entry.efer), (0x11,0,0,0));
     assert_eq!(entry.gdtr, (0x7000,31));

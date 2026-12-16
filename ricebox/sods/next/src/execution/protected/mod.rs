@@ -1,5 +1,5 @@
 //! The fresh physical owner for the checked 32-bit boot handoff.
-//! This boundary does not implement instructions or devices.
+//! The CPU path binds only checked intervals; devices are not implemented.
 
 use crate::verifieder::boot::{self, PAGE, Plan, ProtectedEntry};
 use std::collections::BTreeMap;
@@ -12,8 +12,8 @@ pub enum Fault {
     OutsideRam,
 }
 
-mod flags;
-pub use flags::{Cut, Stop};
+mod interval;
+pub use interval::{Cut, Stop};
 
 /// Fresh sparse RAM: checked immutable boot bytes, implicit zeros, and
 /// owner-private pages materialized only when a validated write touches them.

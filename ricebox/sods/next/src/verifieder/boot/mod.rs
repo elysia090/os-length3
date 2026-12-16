@@ -24,8 +24,8 @@ const GDT: [u8; 32] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProtectedEntry {
     pub eip: u32,
-    pub esi: u32,
-    pub esp: u32,
+    /// EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI.
+    pub gpr: [u32; 8],
     pub cs: u16,
     pub ds_es_ss: u16,
     pub rflags: u32,
@@ -35,7 +35,7 @@ pub struct ProtectedEntry {
     pub efer: u64,
     pub gdtr: (u32, u16),
 }
-// The board enters at CPL 0 with A20 on. Other GPRs and FS/GS are zero.
+// The board enters at CPL 0 with A20 on. FS/GS are zero.
 // LDTR/TR are unusable, IDTR base and limit are zero.
 // Claims here do not advertise CPUID or emulate a protected instruction.
 
@@ -193,7 +193,7 @@ fn plan<'a>(image: &'a [u8], initrd: &'a [u8], command: &[u8], at: Layout)
     cmd.extend_from_slice(command);
     cmd.push(0);
     let entry = ProtectedEntry {
-        eip: at.kernel, esi: at.params, esp: claims[3].end, cs: 0x10, ds_es_ss: 0x18,
+        eip: at.kernel, gpr: [0, 0, 0, 0, claims[3].end, 0, at.params, 0], cs: 0x10, ds_es_ss: 0x18,
         rflags: 2, cr0: 0x11, cr3: 0, cr4: 0, efer: 0, gdtr: (at.gdt, (GDT.len()-1) as u16),
     };
     Ok(Plan { entry, claims, params, command: cmd, image: payload, initrd, image_offset: offset })

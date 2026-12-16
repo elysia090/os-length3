@@ -1,22 +1,64 @@
-//! Operand effects for the initial, nonvirtualized 32-bit protected profile.
-//! This decoder consumes bytes supplied by the physical owner's funded window.
+//! Operand effects in the initial nonvirtualized protected32 profile.
+//! The ordinary ModR/M/SIB decoder produces the same effective addresses.
+
+use crate::model::{Algebra, Cell};
+use super::{affine, decode::Reader, DecodeError, Flags, Value, Width};
 
 pub(crate) const IF: u32 = 1 << 9;
 pub(crate) const DF: u32 = 1 << 10;
+const GPRS: usize = 8;
+pub(crate) const DF_SLOT: usize = GPRS;
+pub(crate) const IF_SLOT: usize = DF_SLOT + 1;
+pub(crate) const WORDS: usize = IF_SLOT + 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Outside {
     Opcode(u8),
     Privilege,
+    InstructionWindow,
+    Encoding,
 }
 
-/// Retain every bit except the admitted flag. CLI is a privilege-dependent
-/// IF clear here, not a virtual VIF clear and not an emulated exception.
-pub(crate) fn flag_mask(byte: u8, selector: u16, eflags: u32) -> Result<u32, Outside> {
+pub(crate) fn window(byte: u8) -> usize {
+    if byte == 0x8d { 15 } else { 1 } // x86 maximum instruction length
+}
+
+pub(crate) fn flag_slot(byte: u8, selector: u16, flags: u32) -> Result<usize, Outside> {
     match byte {
-        0xfc => Ok(!DF),
-        0xfa if u32::from(selector & 3) <= ((eflags >> 12) & 3) => Ok(!IF),
+        0xfc => Ok(DF_SLOT),
+        0xfa if u32::from(selector & 3) <= ((flags >> 12) & 3) => Ok(IF_SLOT),
         0xfa => Err(Outside::Privilege),
         byte => Err(Outside::Opcode(byte)),
     }
+}
+
+/// The carrier holds the eight low register views and the two changed flag
+/// bits separately. Clearing a flag writes zero to its bit coordinate.
+/// Arithmetic can stay wide until the protected32 publication.
+pub(crate) fn lower(bytes: &[u8], eip: u32, selector: u16, flags: u32)
+    -> Result<(Cell, u32), Outside>
+{
+    let byte = *bytes.first().ok_or(Outside::InstructionWindow)?;
+    if byte != 0x8d {
+        let dst = flag_slot(byte, selector, flags)?;
+        let next = eip.checked_add(1).ok_or(Outside::Encoding)?;
+        return Ok((Cell::Write { dst, row: vec![0; WORDS + 1] }, next));
+    }
+    let mut meaning = Reader::protected32(bytes, eip).read().map_err(|error| match error {
+        DecodeError::Truncated { .. } => Outside::InstructionWindow,
+        _ => Outside::Encoding,
+    })?.ok_or(Outside::InstructionWindow)?;
+    if !meaning.is_quiet() || meaning.flags != Flags::Preserve {
+        return Err(Outside::Encoding);
+    }
+    let [Some(ref mut write), None] = meaning.writes else { return Err(Outside::Encoding); };
+    if write.width != Width::Dword || !matches!(write.value, Value::EffectiveAddress(_)) {
+        return Err(Outside::Encoding);
+    }
+    // Exactly the shared affine address row; low-32 projection is the
+    // protected owner's architectural cut, not another evaluator.
+    write.width = Width::Qword;
+    let cell = affine::lower(meaning, WORDS, Algebra::Affine).map_err(|_| Outside::Encoding)?;
+    let next = u32::try_from(meaning.next_rip).map_err(|_| Outside::Encoding)?;
+    Ok((cell, next))
 }

@@ -4,16 +4,24 @@ use super::{
     profile::{DecodeError, Outside, Prefixes, Width},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AddressMode { Long, Protected32 }
+
 pub(super) struct Reader<'a> {
     bytes: &'a [u8],
     start: usize,
     next: usize,
     base: u64,
+    mode: AddressMode,
 }
 
 impl<'a> Reader<'a> {
     pub fn new(bytes: &'a [u8], base: u64) -> Self {
-        Self { bytes, start: 0, next: 0, base }
+        Self { bytes, start: 0, next: 0, base, mode: AddressMode::Long }
+    }
+
+    pub(super) fn protected32(bytes: &'a [u8], base: u32) -> Self {
+        Self { bytes, start: 0, next: 0, base: u64::from(base), mode: AddressMode::Protected32 }
     }
 
     pub fn read(&mut self) -> Result<Option<Meaning>, DecodeError> {
@@ -53,7 +61,7 @@ impl<'a> Reader<'a> {
     fn instruction(&mut self) -> Result<Instruction, DecodeError> {
         let mut p = Prefixes::default();
         let [mut opcode] = self.take()?;
-        while p.take(opcode) {
+        while (self.mode == AddressMode::Long || !(0x40..=0x4f).contains(&opcode)) && p.take(opcode) {
             [opcode] = self.take()?;
         }
         if p.cs()&&opcode!=0x0f {return Err(self.unsupported(Outside::PrefixOrOpcode(0x2e)));}
@@ -215,7 +223,7 @@ impl<'a> Reader<'a> {
                 else { Base::Register(Gpr::from_bits(encoded_base, p.b())) };
             (base, index)
         } else if mode == 0 && rm == 5 {
-            (Base::NextRip, None)
+            (if self.mode == AddressMode::Long { Base::NextRip } else { Base::None }, None)
         } else {
             (Base::Register(Gpr::from_bits(rm, p.b())), None)
         };

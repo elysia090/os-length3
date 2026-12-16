@@ -2,7 +2,8 @@
 
 This is the pinned Debian Installer 13.8 amd64 direct boot, not an ELF user
 process, installed Debian system, or Prompt Worker. The checked interval
-ends before the first `LEA`; kernel initialization is not complete.
+ends before the first stack-writing `CALL rel32`; kernel initialization is
+not complete.
 
 The source path follows the same compiler, verifier, and execution core:
 
@@ -10,21 +11,25 @@ The source path follows the same compiler, verifier, and execution core:
    to six nonoverlapping physical RAM ranges and checks the protected
    handoff. It constructs the setup header, E820, GDT, and five byte sources
    without allocating a flat 512 MiB buffer.
-2. `compiler/x86/protected.rs` supplies the initial protected-profile
-   flag effects. On a flat, nonvirtualized CPL0 entry, CLD clears DF and
-   CLI clears IF only if CPL is at most IOPL. The owner never admits
-   interrupt-enabled, tracing, paging, or virtual mode into this quiet slice.
+2. `compiler/x86/protected.rs` supplies initial protected-profile operands.
+   CLD/CLI clear independently represented flag bits; privilege is checked
+   for CLI. LEA uses the ordinary ModR/M/SIB decoder and the same affine
+   address row, with a protected32 absolute-displacement and no REX context.
+   All eight register values project to low 32 bits at architectural cuts.
+   The owner does not admit interrupt-enabled, tracing, paging, or virtual
+   mode into this quiet slice, or guess at instructions split across pages.
 3. `execution/protected/` fetches the funded prefix from the current owner,
    within one physical page, then calls the common compiler, Verifieder,
-   checked Wasm-body evaluator and publication path. It updates EFLAGS,
-   EIP and retirement together only after a full checked cut. No old
+   checked Wasm-body evaluator and publication path. It publishes registers,
+   EFLAGS, the exact decoded-byte EIP and retirements only after a checked cut. No old
    machine, guest replay, CPUID fabrication, or fallback path is linked.
 
 The exact stock entrance is EIP `0x01000000`, ESI `0x9000`,
 ESP `0x40000`, CS/DS `0x10/0x18`, CR0 `0x11`, and EFLAGS `0x2`.
-A 0 grant makes no publication. Split grants retire CLD then CLI and
-publish `0x01000001`, then `0x01000002`. A full 8192 grant retires the
-same two in one checked transfer and stops before opcode `0x8d`.
+A 0 grant makes no publication. Split grants retire CLD, CLI and
+LEA ESP,[ESI+0x1e8] at end PCs `0x01000001`, `0x01000002` and
+`0x01000008`. A full 8192 grant retires all three in one checked transfer.
+It stops before opcode `0xe8` with ESP `0x91e8` and EFLAGS `0x2`.
 No subsequent instruction is attempted via a different evaluator.
 
 ## Replay
@@ -47,8 +52,9 @@ lean -DwarningAsError=true proof/ProtectedFlags.lean
 cargo run --release --locked --offline --example stock_boot -- "$DEBIAN_INPUTS"
 ```
 
-The Lean theorems check the exact 32-bit/64-bit carrier relation, composition,
-and preservation of every bit other than DF and IF. They do not prove OpenPGP,
+The Lean theorems check the zero-extended carrier and flag-lane
+projection, and low-32 equality for sign-extended displacement and each
+scaled index (1, 2, 4, 8). They do not prove OpenPGP,
 physical memory, x86 decoding, GDT loading, or the Linux machine as a whole.
 The execution acceptance here is the stock-byte Rust retirement witness with
 separate synthetic mode, privilege, memory-owner and page-boundary controls.

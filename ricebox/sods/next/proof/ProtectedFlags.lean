@@ -28,3 +28,44 @@ theorem preservesOtherBits (flags : Eflags) :
   bv_decide
 
 end Sods.ProtectedFlags
+
+namespace Sods.ProtectedAddresses
+
+open Sods.ProtectedFlags
+
+def lane (flags mask : Eflags) : BitVec 1 :=
+  if (flags &&& mask) = 0 then 0 else 1
+
+def publish (flags : Eflags) (df intr : BitVec 1) : Eflags :=
+  (flags &&& 0xfffff9ff) ||| (df.zeroExtend 32 <<< 10) ||| (intr.zeroExtend 32 <<< 9)
+
+theorem preserve (flags : Eflags) :
+    publish flags (lane flags 0x400) (lane flags 0x200) = flags := by
+  unfold publish lane
+  bv_decide
+
+theorem direction (flags : Eflags) :
+    publish flags 0 (lane flags 0x200) = clear flags cldMask := by
+  unfold publish lane clear cldMask
+  bv_decide
+
+theorem interrupt (flags : Eflags) :
+    publish flags (lane flags 0x400) 0 = clear flags cliMask := by
+  unfold publish lane clear cliMask
+  bv_decide
+
+def addressLow (base index disp : BitVec 32) (scale : Nat) : BitVec 32 :=
+  (base.zeroExtend 64 + (index.zeroExtend 64 <<< scale) + disp.signExtend 64).extractLsb' 0 32
+
+def address32 (base index disp : BitVec 32) (scale : Nat) : BitVec 32 :=
+  base + (index <<< scale) + disp
+
+theorem addressCarrier (base index disp : BitVec 32) :
+    addressLow base index disp 0 = address32 base index disp 0 ∧
+    addressLow base index disp 1 = address32 base index disp 1 ∧
+    addressLow base index disp 2 = address32 base index disp 2 ∧
+    addressLow base index disp 3 = address32 base index disp 3 := by
+  unfold addressLow address32
+  bv_decide
+
+end Sods.ProtectedAddresses

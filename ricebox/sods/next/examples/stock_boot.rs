@@ -48,7 +48,7 @@ fn main() -> io::Result<()> {
     let entry = plan.entry();
     let claims = plan.claims();
     let copies = plan.copies();
-    if entry.eip != 0x01000000 || entry.esi != 0x9000 || entry.gdtr.0 != 0x7000
+    if entry.eip != 0x01000000 || entry.gpr[6] != 0x9000 || entry.gdtr.0 != 0x7000
         || plan.image_file_offset() != 20_480 || copies[3].1.len() != 12_149_248
         || claims[4].end - claims[4].start != 58_650_624 || copies[4].0 != 496_107_520
     {
@@ -60,19 +60,23 @@ fn main() -> io::Result<()> {
         .map_err(|e| invalid("direct boot", &format!("{e:?}")))?);
     let gathered = whole.run(8192);
     if (gathered.eip, gathered.retired, gathered.stop, gathered.kernel_calls)
-        != (0x01000002, 2, owner::Stop::OutsideOpcode { byte: 0x8d }, 1)
+        != (0x01000008, 3, owner::Stop::OutsideOpcode { byte: 0xe8 }, 1)
+        || whole.state().gpr[4] != 0x91e8
     {
         return Err(invalid("protected boot", "unexpected full grant"));
     }
     let zero = owner.run(0);
     let cld = owner.run(1);
     let cli = owner.run(1);
+    let lea = owner.run(1);
     let outside = owner.run(8192);
     if (zero.eip, zero.retired, zero.stop) != (0x01000000, 0, owner::Stop::Budget)
         || (cld.eip, cld.retired, cld.stop) != (0x01000001, 1, owner::Stop::Budget)
         || (cli.eip, cli.retired, cli.stop) != (0x01000002, 1, owner::Stop::Budget)
+        || (lea.eip, lea.retired, lea.stop) != (0x01000008, 1, owner::Stop::Budget)
         || (outside.eip, outside.retired, outside.stop)
-            != (0x01000002, 0, owner::Stop::OutsideOpcode { byte: 0x8d })
+            != (0x01000008, 0, owner::Stop::OutsideOpcode { byte: 0xe8 })
+        || owner.state() != whole.state()
     {
         return Err(invalid("protected boot", "unexpected first machine cuts"));
     }
@@ -80,7 +84,7 @@ fn main() -> io::Result<()> {
         "pin and handoff checked: entry={entry:?} ram={} phys-bits={} uart={:?} claims={claims:?}",
         boot::RAM_TOP, boot::PHYSICAL_BITS, boot::UART,
     );
-    println!("zero={zero:?} cld={cld:?} cli={cli:?} outside={outside:?} full={gathered:?}");
+    println!("zero={zero:?} cld={cld:?} cli={cli:?} lea={lea:?} outside={outside:?} full={gathered:?}");
     Ok(())
 }
 
