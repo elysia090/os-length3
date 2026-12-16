@@ -2,7 +2,7 @@
 //! Upper bits absent from the handoff are never given architectural values.
 
 use crate::model::{Algebra, Cell};
-use super::{FLAG_SNAPSHOT, Layout, Flags, Meaning, Width};
+use super::{FLAG_SNAPSHOT, Layout, Flags, Meaning, RegisterWrite, Width};
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct KnownWord {
@@ -25,6 +25,12 @@ impl Known {
         KnownWord {low_bits:self.0[at],value:project_word(input[at],self.0[at])}
     }
 
+    pub(crate) fn written(&mut self,write:RegisterWrite) {
+        let bits=written_bits(write.width);
+        let at=write.register.index();
+        self.0[at]=self.0[at].max(bits);
+    }
+
     pub(super) fn observes(self,cell:&Cell,algebra:Algebra,at:usize,bits:u8)->bool {
         output(cell,at).is_some_and(|row|self.available(row,algebra)>=bits)
     }
@@ -41,6 +47,11 @@ impl Known {
             count as u8
         }).min().unwrap_or(64)
     }
+}
+
+fn written_bits(width:Width)->u8 {
+    // A Dword write in Long64 also defines the high 32 bits as zero.
+    if width==Width::Word {16} else {64}
 }
 
 fn project_word(word:u64,bits:u8)->u64 {
@@ -69,12 +80,8 @@ pub(super) fn prove(m:Meaning,algebra:Algebra,cell:&Cell,before:Known)->Option<K
     }
     let mut after=before;
     for w in m.writes.into_iter().flatten() {
-        let i=w.register.index();
-        // A Word result needs exactly the new low bits. The untouched
-        // high bits keep their old knowledge. Dword defines all 64 bits.
-        let written=if w.width==Width::Word {16} else {64};
-        require(i,written)?;
-        after.0[i]=after.0[i].max(written);
+        require(w.register.index(),written_bits(w.width))?;
+        after.written(w);
     }
     Some(after)
 }

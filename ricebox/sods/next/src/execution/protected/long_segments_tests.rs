@@ -46,7 +46,7 @@ fn stock_long_entry_in_a_synthetic_owner_reaches_the_first_paged_operand() {
     assert!(!states[9].0.ss_shadow);
     let boundary=single.run(1);
     assert_eq!((boundary.eip,boundary.retired,boundary.total_retired,boundary.stop),
-        (0x01000215,0,20,Stop::OutsideLongEffect {byte:0x8b}));
+        (0x01000215,0,20,Stop::OutsideLongProjection {byte:0x8b}));
     println!("synthetic Long64: 9 retired; next {:08x}, {:?}",boundary.eip,boundary.stop);
     for first in 0..=12 {
         let mut owner=make();
@@ -63,7 +63,7 @@ fn stock_long_entry_in_a_synthetic_owner_reaches_the_first_paged_operand() {
             assert_eq!((cut.read,cut.written),(0,0));
             if cut.stop!=Stop::System {
                 assert_eq!((cut.eip,cut.total_retired,cut.stop),
-                    (0x01000215,20,Stop::OutsideLongEffect {byte:0x8b}));
+                    (0x01000215,20,Stop::OutsideLongProjection {byte:0x8b}));
                 break;
             }
         }
@@ -186,7 +186,8 @@ fn failed_nonnull_reload_commits_only_quiet_prefix_not_descriptor_or_walk_marks(
         let mut owner=into_long(&image,TARGET,&[0x66,0xb8,0x18,0,0x8e,0xe0]);
         reload_fs(&mut owner,false,case!=0,true);
         let entry=pte(GDT_LINEAR);
-        let linear=GDT_LINEAR+u32::from(DATA);
+        let slot=GDT_LINEAR+u32::from(DATA);
+        let linear=u64::from(slot);
         let reason=match case {
             0=>Write(Map {address:linear,reason:PageError::WriteDenied {level:PageLevel::Pt}}),
             1=>{
@@ -195,7 +196,7 @@ fn failed_nonnull_reload_commits_only_quiet_prefix_not_descriptor_or_walk_marks(
             }
             2=>{
                 owner.state.gdtr.0+=1;
-                UnalignedSlot(linear+1)
+                UnalignedSlot(slot+1)
             }
             3=>{
                 owner.write(SLOT+5,&[0x12]).unwrap(); // not present

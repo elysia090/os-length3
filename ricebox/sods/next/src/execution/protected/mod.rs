@@ -5,7 +5,7 @@ use crate::verifieder::boot::{self, PAGE, Plan, ProtectedEntry};
 use std::{collections::BTreeMap,ops::Range};
 
 pub use crate::compiler::x86::protected::KnownWord;
-use crate::compiler::x86::protected::Known;
+use crate::compiler::x86::{RegisterWrite, protected::Known};
 
 const PAGE_BYTES: usize = PAGE as usize;
 type Page = [u8; PAGE_BYTES];
@@ -35,6 +35,18 @@ pub struct ProtectedOwner<'a> {
 struct WideRegisters { known:Known, words:[u64;16] }
 
 impl WideRegisters {
+    fn projected(known:Known,word:&[u64])->Self {
+        let words=std::array::from_fn(|i|known.read(word,i).value);
+        Self {known,words}
+    }
+
+    fn loaded(&mut self,write:RegisterWrite,value:u64)->u64 {
+        let lane=&mut self.words[write.register.index()];
+        *lane=write.merge(*lane,value);
+        self.known.written(write);
+        *lane
+    }
+
     fn handoff(gpr:[u32;8])->Self {
         let mut words=[0;16];
         for (word,low) in words.iter_mut().zip(gpr) { *word=u64::from(low); }

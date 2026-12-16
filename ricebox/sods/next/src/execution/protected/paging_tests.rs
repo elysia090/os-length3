@@ -468,3 +468,6 @@ fn known_qword_flags_distinguish_a_high_sign_and_dword_redefines_the_whole_regis
 
 #[path="long_segments_tests.rs"]
 mod long_segments;
+
+#[path="long_reads_tests.rs"]
+mod long_reads;

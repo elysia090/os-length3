@@ -1,6 +1,6 @@
-//! One checked protected32 interval through its first typed effect.
+//! One mode-checked boot interval through its first typed effect.
 
-use super::{far, paged_effect, Fault, PagedDescriptorError, PagedReturnError, ProtectedOwner, WideRegisters};
+use super::{far, paged_effect, Fault, PagedDescriptorError, PagedOperandError, PagedReturnError, ProtectedOwner, WideRegisters};
 use crate::{
     compiler::{self, x86::{RegisterWrite, ReturnFrame, SegmentRegister, Select, Value, TableRegister, protected::{
         self, After, Effect, Known, Layout, Operation, Outside, ReadTarget, WriteSource, DF, DF_SLOT, FLAG_SNAPSHOT, IF, IF_SLOT,
@@ -22,6 +22,7 @@ pub enum Stop {
     OutsideLongProjection { byte:u8 },
     PagedReturn(PagedReturnError),
     LongDescriptor(PagedDescriptorError),
+    LongRead(PagedOperandError),
     OutsideCompatibilityEffect { byte:u8 },
     AlgebraBoundary,
     Control,
@@ -175,11 +176,12 @@ impl ProtectedOwner<'_> {
         if self.retired.checked_add(u64::from(instructions)).is_none() {
             return self.result(0, 0, Stop::CheckedCut, 0, None, Bytes::default());
         }
+        let mut projection=known.map(|known|WideRegisters::projected(known,&word));
         let quiet = instructions - u32::from(matches!(end,Frontier::Effect { .. }));
         if quiet != 0 { state.ss_shadow = false; }
         let (retired, stop, bytes) = match end {
             Frontier::Boundary(stop) => (instructions, stop, Bytes::default()),
-            Frontier::Effect { next, action } => match self.observe(&mut state, &word, next, action,window) {
+            Frontier::Effect { next, action } => match self.observe(&mut state, projection.as_mut(), &word, next, action,window) {
                 Ok((stop, bytes)) => (
                     instructions,
                     if instructions == budget { Stop::Budget } else { stop },
@@ -190,9 +192,8 @@ impl ProtectedOwner<'_> {
         };
         // No callback or other access can observe this before all state,
         // memory and retirement from the checked owner interval are ready.
-        if let Some(known)=known {
-            let words=std::array::from_fn(|i|known.read(&word,i).value);
-            self.long=Some(WideRegisters {known,words});
+        if let Some(wide)=projection {
+            self.long=Some(wide);
         } else if code==CodeProfile::Compatibility32
             && state.segments.get(SegmentRegister::Cs).is_some_and(Segment::flat_long_code)
         {
@@ -282,14 +283,27 @@ impl ProtectedOwner<'_> {
         }
     }
 
-    fn observe(&mut self, state: &mut ProtectedEntry, word: &[u64], mut next: u32, action: Effect, window:Window)
-        -> Result<(Stop, Bytes), Stop>
+    fn observe(&mut self, state:&mut ProtectedEntry, projection:Option<&mut WideRegisters>,
+               word:&[u64], mut next:u32, action:Effect, window:Window)
+        -> Result<(Stop,Bytes),Stop>
     {
         let layout=window.code.layout();
-        let address = word[layout.slot(MEMORY_ADDRESS)] as u32;
+        let linear=word[layout.slot(MEMORY_ADDRESS)];
+        let address=linear as u32;
         let shadow = matches!(action,Effect::LoadSegment { register: SegmentRegister::Ss });
         if shadow && state.ss_shadow { return Err(Stop::OutsideInterruptShadow); }
         let (stop, bytes) = match action {
+            Effect::Read { target:ReadTarget::Gpr(write), advance:false,.. }
+                if window.code==CodeProfile::Long64 =>
+            {
+                let wide=projection.ok_or(Stop::CheckedCut)?;
+                let mut effect=paged_effect::Transaction::new(self,state.cr3,window.physical);
+                let value=effect.data(linear,write.width).map_err(Stop::LongRead)?;
+                effect.seal().publish();
+                let value=wide.loaded(write,value);
+                if let Some(low)=state.gpr.get_mut(write.register.index()) { *low=value as u32; }
+                (Stop::Memory,Bytes {read:(write.width.bits()/8) as u8,written:0})
+            }
             Effect::Read { target, stack, advance } => {
                 let width=match target {
                     ReadTarget::Select(select)=>(select.width.bits()/8) as u32,
@@ -301,7 +315,7 @@ impl ProtectedOwner<'_> {
                 self.read(address,&mut bytes[..width as usize]).map_err(fault)?;
                 let value=u32::from_le_bytes(bytes);
                 match target {
-                    ReadTarget::Gpr(dst)=>state.gpr[dst]=value,
+                    ReadTarget::Gpr(dst)=>state.gpr[dst.register.index()]=value,
                     ReadTarget::Select(select)=>commit_select32(state,select,value),
                     ReadTarget::FlagsImage=>{
                         // Both masks and ESP belong to the same prepared commit.
@@ -354,7 +368,7 @@ impl ProtectedOwner<'_> {
             Effect::Return { frame:ReturnFrame::Far } if window.code==CodeProfile::Compatibility32 => {
                 let prepared=far::prepare(self,state,window.physical,address,word[MEMORY_VALUE] as u32)
                     .map_err(Stop::PagedReturn)?;
-                let (target,written)=prepared.publish(self,state);
+                let (target,written)=prepared.publish(state);
                 next=target;
                 (Stop::ModeTransition,Bytes {read:16,written})
             }
@@ -404,7 +418,7 @@ impl ProtectedOwner<'_> {
                         let mut effect=paged_effect::Transaction::new(self,state.cr3,window.physical);
                         let segment=effect.descriptor(slot,SegmentUse::Data,state.cr0)
                             .map_err(Stop::LongDescriptor)?;
-                        let written=effect.seal().publish(self);
+                        let written=effect.seal().publish();
                         state.segments.loaded(register,segment);
                         Bytes {read:8,written}
                     }

@@ -419,10 +419,63 @@ profiles, alias and nested-shadow cases are not hardware fault claims.
 The normal signed-image entry bytes are exercised only in a synthetic
 nonidentity owner after checked paged RETF. Nine instructions retire:
 CLD, CLI, XOR EAX,EAX, the five null loads and RIP-relative LEA
-setting RBP to `0x01000000`. The first unmet effect is
+setting RBP to `0x01000000`. The next instruction is
 `8b 86 30 02 00 00` at `0x01000215`, a paged dword read from
-RSI+0x230. This does not advance the actual untouched signed boot:
+RSI+0x230. With the 32-bit handoff alone its address is unproved.
+This does not advance the actual untouched signed boot:
 it still stops at retirement 51 at the earlier CPUID.
+
+## Long64 paged register loads
+
+A normalized ordinary memory load projects its entire effective
+address before publication. Its decoded result width determines the
+number of bytes, not the width of the address. An affine address
+`base + displacement` has no kernel with the other terms fixed:
+adding the displacement modulo 2^64 cannot conceal any changed bit.
+The row criterion thus rejects an unbound high base even for a dword
+load. A wholly determined RIP-relative or scaled-index address is
+handled by the same effect.
+
+The 32-bit Linux entry contract for this signed image binds ESI,
+not RSI. In the exact startup bytes, CR0 is written at `0x01000142`
+and the following RETF at `0x01000145` changes the code mode, not
+RSI. None of the nine admitted Long64 entry instructions writes RSI.
+A 32-bit register operation in protected or compatibility mode does
+not provide a Long64 zero-extension proof. The direct 64-bit Linux
+entry is a separate contract and is not substituted here.
+[Linux x86 boot ABI](https://docs.kernel.org/arch/x86/boot.html#bit-boot-protocol);
+[Intel SDM, 64-bit GPR semantics](https://cdrdv2-public.intel.com/835781/325462-sdm-vol-1-2abcd-3abcd-4.pdf#page=77);
+[AMD64 APM §3.1.2.4](https://www.amd.com/content/dam/amd/en/documents/processor-tech-docs/programmer-references/24592.pdf#page=64).
+
+The two completions `0x9000` and `0x100009000` agree on ESI but
+address the distinct canonical words `0x9230` and `0x100009230`.
+They can both be mapped and return different values. The owner
+stops at `OutsideLongProjection` before either data walk. In two
+separate synthetic runs, real Long64 MOV instructions define the
+entire RSI first. The same six read instruction bytes then load
+`0xfedcba98` and `0x12345678`, respectively, and retire with next
+PC `0x0100021b` (DEC EAX, still outside this slice). These are not
+continuations of the signed stock run. A concrete platform could
+bind the full register bank by a declared and verified reset plus
+transition contract, or supply an independently authenticated full
+register receipt at the exact post-transition cut. A recorded
+pre/post pair without a general transition contract certifies only
+that exact execution; no universal x86 zero-extension property follows.
+
+The paged operand uses the same exclusive owner from validation
+through publication. For 2, 4 or 8 bytes the declared nonwrapping
+span touches at most two 4-KiB windows. Access checks each window
+through the live tables before reading operand contents. The sampled
+address remains 64-bit, including high canonical addresses. Each
+admitted 4-KiB page uses four table entries and a 2-MiB leaf uses
+three. Success publishes only authorized data A marks, never D.
+The loaded register, its known width and the next PC commit together:
+Word preserves the unwritten lane, Dword defines zero in the upper
+32 bits, and Qword defines the whole lane. The cut counts only
+operand bytes. If the span, a walk, or an alias check is denied,
+no data-walk marks or destination write is published, but any earlier
+retired quiet work and fetch marks remain. This bounded behavior is
+not architectural exception delivery or all hardware walk side effects.
 
 ## Replay
 
@@ -447,6 +500,7 @@ lean -DwarningAsError=true proof/ProtectedFetch.lean
 lean -DwarningAsError=true proof/ProtectedFar.lean
 lean -DwarningAsError=true proof/ProtectedLong.lean
 lean -DwarningAsError=true proof/ProtectedLongSegments.lean
+lean -DwarningAsError=true proof/ProtectedLongRead.lean
 cargo run --release --locked --offline --example stock_boot -- "$DEBIAN_INPUTS"
 ```
 

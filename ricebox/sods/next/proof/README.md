@@ -141,5 +141,12 @@ lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
   Rust tests run the actual shared transfer and paged descriptor boundary.
   The proof does not refine a vendor's hidden state, exceptions, or full x86.
 
+- **ProtectedLongRead:** modular effective address is injective in the base
+  with other terms fixed, so 64 disclosed bits are necessary and sufficient
+  for this row alone. The exact two canonical ESI completions witness
+  different observable replies, and the split arithmetic gives the exact
+  second-page condition. Rust tests the actual owner, translated reads and
+  partial denial; the proof is not page-fault delivery or a Rust refinement.
+
 See [ADMISSION.md](../ADMISSION.md) for the real ELF quiet-prefix replay.
 Native CPU and V8 tests are distinct from the kernel-checked claims.

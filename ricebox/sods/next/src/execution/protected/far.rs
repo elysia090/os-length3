@@ -23,7 +23,9 @@ pub enum PagedReturnError {
 impl PagedReturnError {
     fn operand(access:ReturnAccess,error:PagedOperandError)->Self {
         match error {
-            PagedOperandError::Map {address,reason}=>Self::Map {access,address,reason},
+            // Both compatibility spans have checked u32 endpoints.
+            PagedOperandError::Extent {address,..}=>Self::StackExtent(address as u32),
+            PagedOperandError::Map {address,reason}=>Self::Map {access,address:address as u32,reason},
             PagedOperandError::AliasesTable(at)=>Self::AliasesTable(at),
             PagedOperandError::WritesCode(at)=>Self::WritesCode(at),
         }
@@ -41,15 +43,15 @@ impl From<PagedDescriptorError> for PagedReturnError {
     }
 }
 
-pub(super) struct Prepared {
+pub(super) struct Prepared<'a,'b> {
     code:Segment,
     target:u32,
     stack_after:u32,
-    memory:PreparedMemory,
+    memory:PreparedMemory<'a,'b>,
 }
 
-pub(super) fn prepare(owner:&ProtectedOwner<'_>,s:&ProtectedEntry,instruction_page:u32,stack:u32,
-                      stack_after:u32)->Result<Prepared,PagedReturnError>
+pub(super) fn prepare<'a,'b>(owner:&'a mut ProtectedOwner<'b>,s:&ProtectedEntry,instruction_page:u32,
+                            stack:u32,stack_after:u32)->Result<Prepared<'a,'b>,PagedReturnError>
 {
     use PagedReturnError::*;
     let last=stack.checked_add(7).ok_or(StackExtent(stack))?;
@@ -57,16 +59,16 @@ pub(super) fn prepare(owner:&ProtectedOwner<'_>,s:&ProtectedEntry,instruction_pa
     // Agree where both descriptions have the same page dependencies.
     if last/PAGE!=(last-2)/PAGE {return Err(SelectorPaddingPage(stack));}
     let mut effect=Transaction::new(owner,s.cr3,instruction_page);
-    let [i0,i1,i2,i3,s0,s1,_,_]=effect.word(stack).map_err(|e|PagedReturnError::operand(ReturnAccess::Stack,e))?;
+    let [i0,i1,i2,i3,s0,s1,_,_]=effect.read::<8>(u64::from(stack)).map_err(|e|PagedReturnError::operand(ReturnAccess::Stack,e))?;
     let target=u32::from_le_bytes([i0,i1,i2,i3]);
     let slot=GdtSlot::checked(s.gdtr,u16::from_le_bytes([s0,s1])).map_err(Descriptor)?;
     let code=effect.descriptor(slot,SegmentUse::LongCode,s.cr0)?;
     Ok(Prepared {code,target,stack_after,memory:effect.seal()})
 }
 
-impl Prepared {
-    pub(super) fn publish(self,owner:&mut ProtectedOwner<'_>,state:&mut ProtectedEntry)->(u32,u8) {
-        let written=self.memory.publish(owner);
+impl Prepared<'_,'_> {
+    pub(super) fn publish(self,state:&mut ProtectedEntry)->(u32,u8) {
+        let written=self.memory.publish();
         state.segments.loaded(SegmentRegister::Cs,self.code);
         state.gpr[4]=self.stack_after;
         (self.target,written)

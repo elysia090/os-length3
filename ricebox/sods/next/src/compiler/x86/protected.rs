@@ -2,7 +2,7 @@
 //! Project a quiet cell or one observed effect in a common algebra.
 
 use crate::model::{Algebra,Cell};
-use super::{affine, decode::Reader, Address, Base, ClearedFlag, ControlAccess, DecodeError, Flags, FlagsStack, Flow, Meaning, ReturnFrame, SegmentRegister, Select, SelectSource, SystemEffect, TableRegister, Value, Width};
+use super::{affine, decode::Reader, Address, Base, ClearedFlag, ControlAccess, DecodeError, Flags, FlagsStack, Flow, Meaning, RegisterWrite, ReturnFrame, SegmentRegister, Select, SelectSource, SystemEffect, TableRegister, Value, Width};
 
 pub(crate) const IF: u32 = 1 << 9;
 pub(crate) const DF: u32 = 1 << 10;
@@ -30,7 +30,7 @@ impl Layout {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum ReadTarget { Gpr(usize), FlagsImage, Select(Select) }
+pub(crate) enum ReadTarget { Gpr(RegisterWrite), FlagsImage, Select(Select) }
 
 #[derive(Clone, Copy)]
 pub(crate) enum WriteSource { Projected, FlagsImage }
@@ -105,6 +105,8 @@ impl Operation {
                 After::Next(_)=>Some(before),
                 After::Effect {action:Effect::LoadSegment {..},..} =>
                     before.observes(cell,algebra,self.layout.slot(MEMORY_VALUE),16).then_some(before),
+                After::Effect {action:Effect::Read {target:ReadTarget::Gpr(_),advance:false,..},..} =>
+                    before.observes(cell,algebra,self.layout.slot(MEMORY_ADDRESS),64).then_some(before),
                 // Other wide effects must declare their demanded observations.
                 After::Effect {..}=>None,
             },
@@ -136,6 +138,8 @@ pub(crate) fn decode(bytes: &[u8], eip: u32, selector: u16, flags: u32,layout:La
             Layout::Wide=>match meaning.system {
                 Some(effect @ SystemEffect::LoadSegment16 { .. })=>system(meaning,effect,selector,layout)?,
                 None if meaning.is_quiet()=>(Transfer::Quiet(meaning),After::Next(fallthrough(meaning)?)),
+                None if meaning.load.is_some()=>memory_read(meaning,layout)
+                    .map_err(|_|Outside::LongEffect(opcode))?,
                 _=>return Err(Outside::LongEffect(opcode)),
             },
         }
@@ -155,7 +159,7 @@ fn describe(m:Meaning, cs:u16, opcode:u8) -> Result<(Transfer,After),Outside> {
     if m.is_quiet() { return quiet(m,opcode); }
     if m.flags!=Flags::Preserve { return Err(Outside::Encoding); }
     match (m.load,m.store) {
-        (Some(_),None)=>memory_read(m),
+        (Some(_),None)=>memory_read(m,Layout::Narrow),
         (None,Some(_))=>memory_write(m),
         _=>Err(Outside::Opcode(opcode)),
     }
@@ -184,30 +188,31 @@ fn sample(m: Meaning, next:u32, action:Effect, first:(usize,Value), second:Optio
     (transfer,After::Effect { next,action })
 }
 
-fn memory_read(meaning: Meaning) -> Result<(Transfer, After), Outside> {
-    let load = meaning.load.ok_or(Outside::Encoding)?;
-    if load.width != Width::Dword || meaning.flow != Flow::Continue {
-        return Err(Outside::Encoding);
-    }
+fn memory_read(meaning: Meaning,layout:Layout) -> Result<(Transfer, After), Outside> {
+    let load=meaning.load.ok_or(Outside::Encoding)?;
+    let narrow=matches!(layout,Layout::Narrow);
+    if meaning.flow!=Flow::Continue || meaning.flags!=Flags::Preserve || meaning.store.is_some()
+        || load.width==Width::Byte || narrow && load.width!=Width::Dword
+    { return Err(Outside::Encoding); }
     let mut destination=None;
     let mut increment=None;
     for write in meaning.writes.into_iter().flatten() {
         let dst=write.register.index();
-        if write.width!=Width::Dword || dst>=GPRS { return Err(Outside::Encoding); }
+        if write.width!=load.width || narrow && dst>=GPRS {return Err(Outside::Encoding);}
         match write.value {
-            Value::Loaded if destination.is_none()=>destination=Some(dst),
-            Value::EffectiveAddress(address) if dst==4 && stack_address(load.address,0)
+            Value::Loaded if destination.is_none()=>destination=Some(write),
+            Value::EffectiveAddress(address) if narrow && dst==4 && stack_address(load.address,0)
                 && stack_address(address,4) && increment.is_none()=>
-                increment=Some((MEMORY_VALUE,write.value)),
+                increment=Some((layout.slot(MEMORY_VALUE),write.value)),
             _=>return Err(Outside::Encoding),
         }
     }
     let dst=destination.ok_or(Outside::Encoding)?;
-    if dst==4 && increment.is_some() { return Err(Outside::Encoding); }
+    if dst.register.index()==4 && increment.is_some() {return Err(Outside::Encoding);}
     let action=Effect::Read {
         target:ReadTarget::Gpr(dst),stack:uses_stack(load.address),advance:increment.is_some(),
     };
-    let address=(MEMORY_ADDRESS,Value::EffectiveAddress(load.address));
+    let address=(layout.slot(MEMORY_ADDRESS),Value::EffectiveAddress(load.address));
     Ok(sample(meaning,fallthrough(meaning)?,action,address,increment))
 }
 
