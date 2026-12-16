@@ -183,8 +183,10 @@ impl HandoffCountdown {
 impl<'a> DecLatch<'a> {
     pub(super) fn recognize(loop_: &RegisterLoop<'a>) -> Option<Self> {
         let (last, body) = loop_.operations.split_last()?;
-        // A direct jump between the producer and DEC keeps the same CF.
-        let producer_at = body.iter().rposition(|op| !matches!(op.rule.instruction, Instruction::Jump(_)))?;
+        // Transparent steps between the last producer and DEC preserve CF.
+        let producer_at = body.iter().rposition(|op| {
+            !preserves_registers_and_flags(op.rule.instruction)
+        })?;
         let producer = &body[producer_at];
         let earlier = &body[..producer_at];
         let Instruction::Alu(
@@ -201,9 +203,8 @@ impl<'a> DecLatch<'a> {
         let counter = gpr(dst)?;
         let mut independent = true;
         for op in body {
-            // A verified direct jump inside this ordered lap has no register
-            // or flag effect. The lap cost still includes its retirement.
-            if matches!(op.rule.instruction, Instruction::Jump(_)) {
+            // The lap cost still includes every original retirement.
+            if preserves_registers_and_flags(op.rule.instruction) {
                 continue;
             }
             let op = RegisterArithmetic::from(op);
@@ -281,7 +282,7 @@ impl<'a> DecLatch<'a> {
 
     fn arithmetic(&self) -> impl Iterator<Item = RegisterArithmetic> + '_ {
         self.body.iter().filter_map(|op| {
-            (!matches!(op.rule.instruction, Instruction::Jump(_)))
+            (!preserves_registers_and_flags(op.rule.instruction))
                 .then(|| RegisterArithmetic::from(op))
         })
     }
@@ -294,7 +295,7 @@ impl<'a> DecLatch<'a> {
             b.set(gpr(op.dst).expect("verified register destination"));
         };
         for op in self.body {
-            if !matches!(op.rule.instruction, Instruction::Jump(_)) {
+            if !preserves_registers_and_flags(op.rule.instruction) {
                 direct(b, RegisterArithmetic::from(op));
             }
         }
@@ -464,9 +465,9 @@ impl<'a> DecLatch<'a> {
         self.emit_laps(b, true);
 
         // Only a taken edge with a nonempty short grant can drop through.
-        // A leading jump can expose DEC flags before the next arithmetic.
-        let leading_jump = matches!(loop_.operations[0].rule.instruction, Instruction::Jump(_));
-        if leading_jump {
+        // A cut after a neutral first step still sees the prior DEC flags.
+        let exposes_flags = preserves_registers_and_flags(loop_.operations[0].rule.instruction);
+        if exposes_flags {
             self.publish(b);
         }
         b.local(self.counter);
@@ -476,7 +477,7 @@ impl<'a> DecLatch<'a> {
         b.op(0x72);
         b.op(0x04);
         b.byte(0x40);
-        if !leading_jump {
+        if !exposes_flags {
             self.publish(b);
         }
         b.location(loop_.branch_pc, loop_.begin);

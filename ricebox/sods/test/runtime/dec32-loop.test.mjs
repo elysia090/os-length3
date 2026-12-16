@@ -66,6 +66,7 @@ function step(s, body, counter, offsets) {
     if (!(s.flags & 64n)) s.i = 0;
     return;
   }
+  if (typeof body[i] === 'string') return; // neutral; next labelled PC includes any skipped bytes
   const dec = i === body.length;
   const [op, dst, src] = dec ? ['sub',counter,1n] : body[i];
   const w = dec ? 32 : 64;
@@ -85,7 +86,7 @@ function step(s, body, counter, offsets) {
 }
 
 async function cuts(body, counter, linked = true, long = false, polynomial = false) {
-  const {raw, offsets} = await capture(body.map(assembleOp), counter, {linked});
+  const {raw, offsets} = await capture(body.map(op=>typeof op==='string' ? op : assembleOp(op)), counter, {linked});
   const n = body.length + 2;
   const memory = new WebAssembly.Memory({initial:1, maximum:1});
   const {run,resume} = new WebAssembly.Instance(new WebAssembly.Module(raw), {engine:{memory}}).exports;
@@ -99,7 +100,7 @@ async function cuts(body, counter, linked = true, long = false, polynomial = fal
     assert.equal(operations[select-2].immediate, 0);
     assert.equal(operations[select-4].immediate, operations[select-1].immediate);
   }
-  const independent = body.every(([,dst,src]) => dst !== counter && src !== counter);
+  const independent = body.every(op => typeof op === 'string' || (op[1] !== counter && op[2] !== counter));
   const singleStep = independent && body.length === 1 && typeof body[0][2] === 'bigint';
   assert.equal(operations.filter(i => i.op === 0x03).length, singleStep ? 1 : 2, 'whole laps and the guest backedge');
   // A read-only counter needs a certificate before one trip quotient and debit.
@@ -160,6 +161,14 @@ test('DEC r32 zeroes the high half only at DEC; all cuts keep the prior 64-bit c
   await cuts([['sub',15,0], ['add',2,8], ['sub',3,15]], 15);
   await cuts(Array.from({length:62}, (_,i) => i%2 ? ['sub',8,0] : ['add',0,8]), 1);
   await cuts(Array(4).fill(['add',0,2n]), 1, false, true, true);
+});
+
+test('a short grant after a leading neutral step still observes the preceding DEC flags', async () => {
+  for (const linked of [true,false]) {
+    await cuts(['nop',['add',0,3],'mov %rax,%rax',['sub',3,0],'mov %ah,%ah'],1,linked);
+    await cuts(['mov %rcx,%rcx',['add',0,3],'nop',['sub',3,0]],1,linked);
+    if (!linked) await cuts(['jmp step1; .byte 0x90',['add',0,3],['sub',3,0]],1,linked);
+  }
 });
 
 test('incompatible widths, conditions and carry chains never prepay a countdown', async () => {

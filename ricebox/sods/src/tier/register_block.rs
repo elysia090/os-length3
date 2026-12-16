@@ -17,6 +17,21 @@ pub(crate) use dec_jnz::HandoffCountdown;
 // Only emit_full below uses a fixed-size backwards liveness vector.
 const MAX_LENGTH: usize = 64;
 
+// These steps still consume one unit and keep their own PC for short
+// grants. Only their data/flags effect disappears from a certified lap.
+// A 32-bit self-MOV clears the high half; a memory read can fault.
+pub(super) fn preserves_registers_and_flags(instruction: Instruction) -> bool {
+    match instruction {
+        Instruction::Nop | Instruction::Jump(_) => true,
+        Instruction::Mov(
+            Width::Byte | Width::Word | Width::Qword,
+            Operand::Register(dst),
+            Operand::Register(src),
+        ) => dst == src,
+        _ => false,
+    }
+}
+
 pub(super) struct RegisterLoop<'a> {
     begin: u64,
     operations: &'a [Operation],
@@ -168,7 +183,7 @@ impl<'a> RegisterLoop<'a> {
         if plan.operations.len() > MAX_LENGTH {
             return (None, None);
         }
-        let Some(chain) = Self::read_operations(plan.entry, &plan.operations, true) else {
+        let Some(chain) = Self::from_operations(plan.entry, &plan.operations) else {
             return (None, None);
         };
         if let Some(latch) = DecLatch::recognize(&chain) {
@@ -185,10 +200,6 @@ impl<'a> RegisterLoop<'a> {
     }
 
     fn from_operations(entry: u64, all: &'a [Operation]) -> Option<Self> {
-        Self::read_operations(entry, all, false)
-    }
-
-    fn read_operations(entry: u64, all: &'a [Operation], direct_handoffs: bool) -> Option<Self> {
         let (branch, body) = all.split_last()?;
         let operations = body;
         if operations.is_empty() {
@@ -204,10 +215,11 @@ impl<'a> RegisterLoop<'a> {
             }
             let next = expected.wrapping_add(op.rule.length as u64);
             match op.rule.instruction {
-                Instruction::Jump(delta) if direct_handoffs => {
+                Instruction::Jump(delta) => {
                     expected = next.wrapping_add(delta as u64);
                     continue;
                 }
+                step if preserves_registers_and_flags(step) => {}
                 Instruction::Alu(
                     Alu::Add | Alu::Adc | Alu::Sub | Alu::Sbb | Alu::Inc | Alu::Dec | Alu::Compare,
                     Width::Qword,

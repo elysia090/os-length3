@@ -61,6 +61,9 @@ function step(s, body, counter, width) {
     }
     return;
   }
+  // The neutral cases below include a jump over unreachable padding.
+  // Their exact architectural successor is the next labelled step.
+  if (typeof body[i] === 'string') return;
   const dec = i === body.length;
   const [op, dst, src] = dec ? ['sub',counter,1n] : body[i];
   const w = dec ? width : 64;
@@ -95,10 +98,10 @@ function lapCount(binary, n, independent) {
 
 async function cuts(body, counter, width) {
   const dec = width === 64 ? name(counter) : counter === 1 ? '%ecx' : name(counter)+'d';
-  const lines = [...body.map(assembly),'dec '+dec,'jnz step0'];
+  const lines = [...body.map(op=>typeof op==='string' ? op : assembly(op)),'dec '+dec,'jnz step0'];
   const n = lines.length;
   const {binary,table,ram,symbols} = await peer(lines.map((op,i)=>'step'+i+': '+op).join('\n'));
-  const independent = body.every(([,dst,src]) => dst !== counter && src !== counter);
+  const independent = body.every(op => typeof op === 'string' || (op[1] !== counter && op[2] !== counter));
   assert.equal(lapCount(binary,n,independent),1);
   assert.equal(lapCount(binary,n,!independent),0);
   const pc = lines.map((_,i) => symbols.get('step'+i));
@@ -151,6 +154,17 @@ test('every static PC, exact suffix and watch cut agree with eager instruction f
   await cuts([['add',0,1],['sub',1,0]],1,64);
   await cuts([['add',1,8],['add',2,-1n]],1,64);
   await cuts(Array.from({length:62},(_,i)=>i%2 ? ['sub',8,0] : ['add',0,8]),1,32);
+});
+
+test('neutral instructions keep their PC, cut, watch and live carry without breaking the lap',async () => {
+  await cuts(['nop',['add',0,3],'mov %rax,%rax',['sub',3,2],'mov %ah,%ah'],1,32);
+  await cuts(['jmp step1; .byte 0x90',['sub',0,3],'jmp step3; .byte 0x90',
+              ['add',3,8],'mov %cx,%cx'],1,64);
+  await cuts([['add',0,1],'mov %rax,%rax',['sub',1,3],'nop'],1,32);
+  for (const effect of ['mov %eax,%eax','mov %ah,%al','mov %rax,%rbx','mov (%rax),%rax']) {
+    const {binary} = await peer('again: add %r8,%rax; '+effect+'; dec %ecx; jnz again');
+    for (const independent of [true,false]) assert.equal(lapCount(binary,4,independent),0,effect);
+  }
 });
 
 test('only a proved DEC/JNZ register chain receives a whole-lap debit',async () => {

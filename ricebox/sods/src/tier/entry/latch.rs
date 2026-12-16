@@ -128,7 +128,7 @@ impl Bodies {
         self.code.0.extend_from_slice(&body.0);
     }
 
-    // Each arithmetic start has a single fallthrough, so it can reach only
+    // Every step has a single forward successor, so it can reach only
     // one terminal JNZ. That JNZ has one taken header. The emitted bodies are
     // therefore disjoint in the admitted start set, even with interior entries.
     // At most two copies of each payload are needed (bulk and final lap).
@@ -186,8 +186,8 @@ impl Bodies {
         ops.clear();
         let mut reads = 0;
         let mut writes = 0;
-        // A scheduled PC is not enough: each arithmetic operation must also
-        // have its own authorized entry and its exact sequential successor.
+        // A scheduled PC is not enough: each step must also have its
+        // own authorized entry and its exact, strictly forward successor.
         let mut pc = head;
         while pc != branch {
             if let Some(&end) = self.chain_ends.get(&pc) && end != branch {
@@ -195,20 +195,25 @@ impl Bodies {
                 break;
             }
             let Some(&r) = graph.get(&pc) else { break };
-            let Instruction::Alu(
-                Alu::Add | Alu::Sub | Alu::Dec,
-                _,
-                dst @ Operand::Register(_),
-                src @ (Operand::Register(_) | Operand::Immediate(_)),
-            ) = r.rule.instruction else { break };
+            match r.rule.instruction {
+                Instruction::Alu(
+                    Alu::Add | Alu::Sub | Alu::Dec,
+                    _,
+                    dst @ Operand::Register(_),
+                    src @ (Operand::Register(_) | Operand::Immediate(_)),
+                ) => {
+                    writes |= mask(dst);
+                    reads |= mask(src);
+                }
+                step if register_block::preserves_registers_and_flags(step) => {}
+                _ => break,
+            }
             let [Some(next), None] = successors(pc, r) else { break };
             if !ids.contains_key(&pc) || next <= pc {
                 break;
             }
             let target = Target::Inside(ops.len() as u32 + 1);
             ops.push(Operation { pc, rule: r.rule, taken: target, fallthrough: target });
-            writes |= mask(dst);
-            reads |= mask(src);
             pc = next;
         }
         if pc != branch {

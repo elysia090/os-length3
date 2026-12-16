@@ -69,7 +69,7 @@ fn join_linear<'a>(
                 op.fallthrough, Target::Outside(e) if e.kind == ExitKind::Handoff
             ));
             plan.operations.push(Operation { taken: Target::Inside(0), ..op });
-            let chain = RegisterLoop::read_operations(root, &plan.operations, true)?;
+            let chain = RegisterLoop::from_operations(root, &plan.operations)?;
             let countdown = dec_jnz::DecLatch::recognize(&chain)?.handoff_minimum()?;
             return Some(JoinedLap { plan, source_entries, countdown });
         }

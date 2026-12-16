@@ -118,7 +118,7 @@ impl ResumeScope {
             && matches!(last.taken, Target::Inside(0))
             && matches!(last.fallthrough, Target::Outside(_))
             && body.iter().enumerate().all(|(i, op)| {
-                matches!(op.rule.instruction, Instruction::Alu(..) | Instruction::Mov(..) | Instruction::Jump(_))
+                matches!(op.rule.instruction, Instruction::Alu(..) | Instruction::Mov(..) | Instruction::Jump(_) | Instruction::Nop)
                     && matches!(op.taken, Target::Inside(j) if j as usize == i + 1)
             })
         {
