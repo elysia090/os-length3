@@ -58,11 +58,16 @@ fn main() -> io::Result<()> {
     let mut owner = owner::ProtectedOwner::attach(plan);
     let mut whole = owner::ProtectedOwner::attach(boot::admit(&kernel, &initrd, COMMAND)
         .map_err(|e| invalid("direct boot", &format!("{e:?}")))?);
-    let groups = [whole.run(8192), whole.run(8192), whole.run(8192)];
+    let groups = [
+        whole.run(8192), whole.run(8192), whole.run(8192),
+        whole.run(8192), whole.run(8192),
+    ];
     let expected_groups = [
         (0x0100000d, 4, 0, 4, owner::Stop::Control),
         (0x0100000e, 1, 4, 0, owner::Stop::Memory),
         (0x0100001a, 3, 0, 4, owner::Stop::Memory),
+        (0x0100001d, 1, 6, 0, owner::Stop::System),
+        (0x01000022, 1, 0, 0, owner::Stop::OutsideOpcode { byte: 0x8e }),
     ];
     for (cut,(eip,count,read,written,stop)) in groups.into_iter().zip(expected_groups) {
         if (cut.eip,cut.used,cut.retired,cut.read,cut.written,cut.stop,cut.kernel_calls)
@@ -77,10 +82,10 @@ fn main() -> io::Result<()> {
     }
     for (i, eip) in [
         0x01000001,0x01000002,0x01000008,0x0100000d,
-        0x0100000e,0x01000011,0x01000017,0x0100001a,
+        0x0100000e,0x01000011,0x01000017,0x0100001a,0x0100001d,0x01000022,
     ].into_iter().enumerate() {
         let cut=owner.run(1);
-        let (read,written) = match i { 4 => (4,0), 3|7 => (0,4), _ => (0,0) };
+        let (read,written) = match i { 4 => (4,0), 8 => (6,0), 3|7 => (0,4), _ => (0,0) };
         if (cut.eip,cut.used,cut.retired,cut.total_retired,cut.read,cut.written,cut.stop)
             != (eip,1,1,i as u64+1,read,written,owner::Stop::Budget)
         {
@@ -89,20 +94,23 @@ fn main() -> io::Result<()> {
     }
     let outside=owner.run(8192);
     if (outside.eip,outside.used,outside.retired,outside.total_retired,outside.stop)
-        != (0x0100001a,0,0,8,owner::Stop::OutsideOpcode { byte: 0x0f })
+        != (0x01000022,0,0,10,owner::Stop::OutsideOpcode { byte: 0x8e })
         || owner.state() != whole.state()
     {
-        return Err(invalid("protected boot", "expected identical stop before LGDT"));
+        return Err(invalid("protected boot", "expected identical stop before MOV DS"));
     }
     let state=owner.state();
-    if (state.gpr[0],state.gpr[4],state.gpr[5],state.rflags) != (0x01b95010,0x91e8,0x01000000,0x6) {
+    if (state.gpr[0],state.gpr[4],state.gpr[5],state.rflags) != (0x18,0x91e8,0x01000000,0x6)
+        || (state.gdtr,state.idtr,state.cs,state.ds_es_ss)
+            != ((0x01b95010,0x2f),(0,0),0x10,0x18)
+    {
         return Err(invalid("protected boot","unexpected register or arithmetic flag projection"));
     }
     let mut stack = [0; 8];
     let mut gdtr = [0; 6];
     for machine in [&owner,&whole] {
         machine.read(0x91e4,&mut stack).map_err(|e| invalid("stack",&format!("{e:?}")))?;
-        machine.read(state.gpr[0],&mut gdtr).map_err(|e| invalid("gdt",&format!("{e:?}")))?;
+        machine.read(state.gdtr.0,&mut gdtr).map_err(|e| invalid("gdt",&format!("{e:?}")))?;
         if stack != [0x0d,0,0,1,3,0,0,0] || gdtr != [0x2f,0,0x10,0x50,0xb9,1] {
             return Err(invalid("protected boot","split/grouped stack and GDTR source bytes differ"));
         }

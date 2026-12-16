@@ -169,6 +169,16 @@ pub struct Store { pub address:Address, pub width:Width, pub value:Value }
 pub struct Load { pub address:Address, pub width:Width }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableRegister { Gdt, Idt }
+
+/// A privileged table-register load has its own width and destination; it
+/// is not a scalar register load or a read of the pointed-to descriptors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemEffect {
+    LoadTable32 { table: TableRegister, address: Address },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Meaning {
     pub pc: u64,
     /// Fallthrough after the encoded bytes, also the near-call return word.
@@ -179,10 +189,11 @@ pub struct Meaning {
     pub load:Option<Load>,
     pub store:Option<Store>,
     pub flow:Flow,
+    pub system:Option<SystemEffect>,
 }
 
 impl Meaning {
-    pub fn is_quiet(self)->bool {self.flow==Flow::Continue && self.load.is_none() && self.store.is_none()}
+    pub fn is_quiet(self)->bool {self.flow==Flow::Continue && self.load.is_none() && self.store.is_none() && self.system.is_none()}
     pub fn successor(self,rflags:u64)->u64 {
         match self.flow {
             Flow::Direct(target)=>target,
@@ -204,6 +215,7 @@ pub(super) enum Instruction {
     Alu { width:Width,dst:Gpr,operator:Operator,right:Operand,write:bool },
     Lea { width: Width, dst: Gpr, address: Address },
     Pop { dst: Gpr, width: Width },
+    System(SystemEffect),
 }
 
 impl Instruction {
@@ -218,20 +230,23 @@ impl Instruction {
             let update=link.then(||RegisterWrite {register:stack,width:control,
                 value:Value::EffectiveAddress(address)});
             return Meaning {pc,next_rip,writes:[update,None],flags:Flags::Preserve,
-                load:None,store,flow:Flow::Direct(target)};
+                load:None,store,flow:Flow::Direct(target),system:None};
         }
         let continuance=|writes,load,store| Meaning {pc,next_rip,writes,load,store,
-            flags:Flags::Preserve,flow:Flow::Continue};
+            flags:Flags::Preserve,flow:Flow::Continue,system:None};
         let (writes,flags) = match self {
             Self::Nop => ([None, None], Flags::Preserve),
             Self::Direct{..}=>unreachable!("direct transfer handled above"),
             Self::Branch{displacement,condition}=>return Meaning {pc,next_rip,
                 writes:[None,None],flags:Flags::Preserve,load:None,store:None,
-                flow:Flow::Conditional{target:next_rip.wrapping_add(displacement as u64)&control.mask(),condition}},
+                flow:Flow::Conditional{target:next_rip.wrapping_add(displacement as u64)&control.mask(),condition},system:None},
             Self::Move {width,dst,src} => ([write(dst,width,src),None], Flags::Preserve),
             Self::ExtendAccumulator{from,to}=>{
                 let rax=Gpr(0);
                 ([write(rax,to,Value::SignExtend{register:rax,from}),None],Flags::Preserve)
+            },
+            Self::System(effect)=>return Meaning {
+                system:Some(effect),..continuance([None,None],None,None)
             },
             Self::Load{dst,access}=>return continuance(
                 [write(dst,access.width,Value::Loaded),None],Some(access),None),
@@ -265,7 +280,7 @@ impl Instruction {
                     Some(Load { address: from, width }),None);
             }
         };
-        Meaning {pc,next_rip,writes,flags,load:None,store:None,flow:Flow::Continue}
+        Meaning {pc,next_rip,writes,flags,load:None,store:None,flow:Flow::Continue,system:None}
     }
 }
 

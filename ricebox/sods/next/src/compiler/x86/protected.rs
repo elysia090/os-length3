@@ -2,7 +2,7 @@
 //! A quiet cell or the first typed memory effect uses the same affine tree.
 
 use crate::model::Cell;
-use super::{affine, decode::Reader, Address, Base, DecodeError, Flags, Flow, Meaning, Value, Width};
+use super::{affine, decode::Reader, Address, Base, DecodeError, Flags, Flow, Meaning, SystemEffect, TableRegister, Value, Width};
 
 pub(crate) const IF: u32 = 1 << 9;
 pub(crate) const DF: u32 = 1 << 10;
@@ -18,6 +18,7 @@ pub(crate) const WORDS: usize = FLAG_SNAPSHOT + 3;
 pub(crate) enum Memory {
     Read { dst: usize, stack: bool, advance: bool },
     Write { call: bool },
+    ReadTable { table: TableRegister },
 }
 
 pub(crate) enum After {
@@ -56,6 +57,9 @@ pub(crate) fn lower(bytes: &[u8], eip: u32, selector: u16, flags: u32)
         DecodeError::OutsideProfile { .. } => Outside::Opcode(byte),
         _ => Outside::Encoding,
     })?.ok_or(Outside::InstructionWindow { need: 1 })?;
+    if let Some(effect) = meaning.system {
+        return table_read(meaning, effect, selector);
+    }
     if meaning.is_quiet() { return quiet(meaning, byte); }
     if meaning.flags != Flags::Preserve { return Err(Outside::Encoding); }
     match (meaning.load,meaning.store) {
@@ -133,4 +137,18 @@ fn stack_address(a: Address, displacement: i64) -> bool {
 
 fn fallthrough(m: Meaning) -> Result<u32, Outside> {
     u32::try_from(m.next_rip).map_err(|_| Outside::Encoding)
+}
+
+
+fn table_read(meaning: Meaning, effect: SystemEffect, selector: u16)
+    -> Result<(Cell, After), Outside>
+{
+    if selector & 3 != 0 { return Err(Outside::Privilege); }
+    if meaning.flow != Flow::Continue || meaning.flags != Flags::Preserve
+        || meaning.writes != [None,None] || meaning.load.is_some() || meaning.store.is_some()
+    { return Err(Outside::Encoding); }
+    let SystemEffect::LoadTable32 { table, address } = effect;
+    let row = affine::address(WORDS,address,meaning.next_rip);
+    let action = Memory::ReadTable { table };
+    Ok((Cell::Write { dst: MEMORY_ADDRESS,row }, After::Memory { next: fallthrough(meaning)?, action }))
 }

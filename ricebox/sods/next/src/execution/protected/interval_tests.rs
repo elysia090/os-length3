@@ -191,7 +191,7 @@ fn no_target_fetch_until_the_next_funded_cut() {
 #[test]
 fn pop_and_sub_lea_store_share_the_same_affine_observation_cut() {
     let mut image=kernel();
-    let instructions=[0x5d,0x83,0xed,0x0d,0x8d,0x45,0x20,0x89,0x40,0x02,0x0f,0x01,0x10];
+    let instructions=[0x5d,0x83,0xed,0x0d,0x8d,0x45,0x20,0x89,0x40,0x02,0x8e,0xd8];
     image[5*512..5*512+instructions.len()].copy_from_slice(&instructions);
     for split in 0..=3 {
         let mut owner=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
@@ -216,7 +216,7 @@ fn pop_and_sub_lea_store_share_the_same_affine_observation_cut() {
         assert_eq!(word,0x24020u32.to_le_bytes());
         let outside=owner.run(1);
         assert_eq!((outside.eip,outside.used,outside.retired,outside.total_retired,outside.stop),
-            (entry+10,0,0,4,Stop::OutsideOpcode{byte:0x0f}));
+            (entry+10,0,0,4,Stop::OutsideOpcode{byte:0x8e}));
     }
 }
 
@@ -280,4 +280,56 @@ fn the_same_read_frontier_feeds_an_ordinary_dependent_store() {
     owner.read(0x50000,&mut slot).unwrap();
     assert_eq!(slot,0x91827364u32.to_le_bytes());
     assert_eq!(owner.state().rflags,2);
+}
+
+#[test]
+fn one_descriptor_read_updates_only_its_selected_table_register() {
+    let mut image=kernel();
+    let code=[0x0f,0x01,0x10, 0x0f,0x01,0x58,0x06, 0x8e,0xd8];
+    image[5*512..5*512+code.len()].copy_from_slice(&code);
+    let mut owner=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
+    let eip=owner.state().eip;
+    owner.state.gpr[0]=0x3fffe; // The six-byte source straddles two physical pages.
+    owner.write(0x3fffe,&[0xff,0xff,0xef,0xbe,0xad,0xde, 0xff,0,0x78,0x56,0x34,0x12]).unwrap();
+    let before=owner.state();
+    let zero=owner.run(0);
+    assert_eq!((zero.used,zero.read,zero.retired),(0,0,0));
+    assert_eq!(owner.state(),before);
+
+    // The pointed-to 0xDEADBEEF is not in RAM. LGDT reads its operand,
+    // not the descriptor table, and must not update any cached selector.
+    let gdt=owner.run(8192);
+    let after=ProtectedEntry{ eip:eip+3, gdtr:(0xdeadbeef,0xffff), ..before };
+    assert_eq!((gdt.eip,gdt.used,gdt.retired,gdt.stop,gdt.read,gdt.written,gdt.kernel_calls),
+        (eip+3,1,1,Stop::System,6,0,1));
+    assert_eq!(owner.state(),after);
+    let idt=owner.run(1);
+    assert_eq!((idt.eip,idt.retired,idt.stop,idt.read,idt.written),(eip+7,1,Stop::Budget,6,0));
+    assert_eq!(owner.state(),ProtectedEntry{ eip:eip+7, idtr:(0x12345678,0xff), ..after });
+
+    let next=owner.run(8192);
+    assert_eq!((next.eip,next.used,next.retired,next.stop),
+        (eip+7,0,0,Stop::OutsideOpcode { byte:0x8e }));
+}
+
+#[test]
+fn denied_and_nondefault_descriptor_loads_never_publish_a_table() {
+    let mut image=kernel();
+    let code=[0xfc,0x0f,0x01,0x10];
+    image[5*512..5*512+code.len()].copy_from_slice(&code);
+    let mut owner=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
+    owner.state.gpr[0]=0x9fffd;
+    owner.state.rflags|=DF;
+    let before=owner.state();
+    let cut=owner.run(8192);
+    assert_eq!((cut.eip,cut.used,cut.retired,cut.stop,cut.read,cut.written,cut.kernel_calls),
+        (before.eip+1,2,1,Stop::Data(Fault::OutsideRam),0,0,1));
+    assert_eq!(owner.state(),ProtectedEntry { eip:before.eip+1, rflags:2, ..before });
+    assert!(matches!(protected::lower(&[0x0f,0x01,0x10],before.eip,0x13,2),
+        Err(Outside::Privilege)));
+    assert!(matches!(protected::lower(&[0x66,0x0f,0x01,0x10],before.eip,0x10,2),
+        Err(Outside::Opcode(0x66))));
+    assert!(matches!(protected::lower(&[0x0f,0x01,0xd0],before.eip,0x10,2),
+        Err(Outside::Opcode(0x0f))));
+    assert!(crate::compiler::x86::meaning(&[0x0f,0x01,0x10],u64::from(before.eip)).is_err());
 }

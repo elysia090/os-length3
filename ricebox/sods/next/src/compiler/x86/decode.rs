@@ -1,6 +1,6 @@
 //! Byte stream to located typed operations. No transfer or state evaluation.
 use super::{
-    meaning::{Address, Arithmetic, Base, Condition, Gpr, Instruction, Load, Logic, Meaning, Operand, Operator, ScaledIndex, Store, Value},
+    meaning::{Address, Arithmetic, Base, Condition, Gpr, Instruction, Load, Logic, Meaning, Operand, Operator, ScaledIndex, Store, SystemEffect, TableRegister, Value},
     profile::{DecodeError, Outside, Prefixes, Width},
 };
 
@@ -148,6 +148,17 @@ impl<'a> Reader<'a> {
 
     fn extended(&mut self, p: Prefixes) -> Result<Instruction, DecodeError> {
         let [op] = self.take()?;
+        if op == 0x01 && self.mode == Mode::Protected32 && p.plain() {
+            let [modrm] = self.take()?;
+            let addressing = modrm >> 6;
+            let table = match ((modrm >> 3) & 7, addressing) {
+                (2, 0..=2) => TableRegister::Gdt,
+                (3, 0..=2) => TableRegister::Idt,
+                _ => return Err(self.unsupported(Outside::After0F(op))),
+            };
+            let address = self.address(addressing,modrm&7,p)?;
+            return Ok(Instruction::System(SystemEffect::LoadTable32 { table, address }));
+        }
         if p.plain()&&(0x80..=0x8f).contains(&op) {
             return Ok(Instruction::Branch {displacement:i64::from(i32::from_le_bytes(self.take()?)),
                 condition:Condition::decode(op&15)});

@@ -34,9 +34,10 @@ pub struct ProtectedEntry {
     pub cr4: u32,
     pub efer: u64,
     pub gdtr: (u32, u16),
+    pub idtr: (u32, u16),
 }
 // The board enters at CPL 0 with A20 on. FS/GS are zero.
-// LDTR/TR are unusable, IDTR base and limit are zero.
+// LDTR/TR are unusable on entry.
 // Claims here do not advertise CPUID or emulate a protected instruction.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,7 +195,7 @@ fn plan<'a>(image: &'a [u8], initrd: &'a [u8], command: &[u8], at: Layout)
     cmd.push(0);
     let entry = ProtectedEntry {
         eip: at.kernel, gpr: [0, 0, 0, 0, claims[3].end, 0, at.params, 0], cs: 0x10, ds_es_ss: 0x18,
-        rflags: 2, cr0: 0x11, cr3: 0, cr4: 0, efer: 0, gdtr: (at.gdt, (GDT.len()-1) as u16),
+        rflags: 2, cr0: 0x11, cr3: 0, cr4: 0, efer: 0, gdtr: (at.gdt, (GDT.len()-1) as u16), idtr: (0, 0),
     };
     Ok(Plan { entry, claims, params, command: cmd, image: payload, initrd, image_offset: offset })
 }

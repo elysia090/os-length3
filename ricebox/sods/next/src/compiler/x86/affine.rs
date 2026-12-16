@@ -123,6 +123,9 @@ const DEFAULT_FLAG_SLOTS: [usize; 3] = [FLAGS_LEFT, FLAGS_RIGHT, FLAGS_WIDTH];
 fn rows(m: Meaning, words: usize, algebra: Algebra, read: Option<usize>, flags: [usize; 3])
     -> Result<Vec<(usize, Row)>, DecodeError>
 {
+    if m.system.is_some() {
+        return Err(DecodeError::UnrepresentableEffect { pc:m.pc });
+    }
     let mut rows=Vec::with_capacity(5);
     for w in m.writes.into_iter().flatten() {
         let row=write(words,w,m.next_rip,algebra,read).ok_or(DecodeError::OutsideAffine {

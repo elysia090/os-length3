@@ -38,6 +38,7 @@ fn exact_headers_and_source_authority() {
     assert_eq!((entry.cs,entry.ds_es_ss,entry.rflags), (0x10,0x18,2));
     assert_eq!((entry.cr0,entry.cr3,entry.cr4,entry.efer), (0x11,0,0,0));
     assert_eq!(entry.gdtr, (0x7000,31));
+    assert_eq!(entry.idtr, (0,0));
 
     let [(gdt_at,gdt),(bp_at,bp),(cmd_at,cmd),(code_at,code),(initrd_at,initrd)] = plan.copies();
     assert_eq!((gdt_at,bp_at,cmd_at,code_at,initrd_at),

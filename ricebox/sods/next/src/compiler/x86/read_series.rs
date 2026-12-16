@@ -41,7 +41,7 @@ pub(crate) fn normalize(bytes:&[u8],base:u64)->Result<Normalized,CompileSeriesEr
     let mut dec=decode::Reader::new(bytes,base);
     let first=dec.read().map_err(CompileSeriesError::Decode)?.ok_or(CompileSeriesError::EntryRead)?;
     let load=first.load.filter(|l|l.width==Width::Qword).ok_or(CompileSeriesError::EntryRead)?;
-    if first.flow!=Flow::Continue || first.store.is_some() || first.flags!=Flags::Preserve {
+    if first.flow!=Flow::Continue || first.store.is_some() || first.flags!=Flags::Preserve || first.system.is_some() {
         return Err(CompileSeriesError::EntryRead);
     }
     let address=affine::address(WORDS,load.address,first.next_rip);
@@ -57,7 +57,7 @@ pub(crate) fn normalize(bytes:&[u8],base:u64)->Result<Normalized,CompileSeriesEr
         let Flow::Conditional{target,condition}=m.flow else {
             return Err(CompileSeriesError::ExtraEffect{pc:m.pc});
         };
-        if m.load.is_some() || m.store.is_some() || m.flags!=Flags::Preserve || m.writes!=[None,None] {
+        if m.load.is_some() || m.store.is_some() || m.flags!=Flags::Preserve || m.writes!=[None,None] || m.system.is_some() {
             return Err(CompileSeriesError::ExtraEffect{pc:m.pc});
         }
         if target!=base || m.next_rip!=end {return Err(CompileSeriesError::Backedge);}

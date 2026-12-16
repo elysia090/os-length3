@@ -108,3 +108,16 @@ theorem popAlias : ∀ (esp transferred : W32),
   exact ⟨rfl, rfl⟩
 
 end Sods.ProtectedStack
+
+namespace Sods.ProtectedTables
+
+def pointer32 (base : BitVec 32) (limit : BitVec 16) : BitVec 48 :=
+  (base.zeroExtend 48 <<< 16) ||| limit.zeroExtend 48
+
+theorem sixByteFields (base : BitVec 32) (limit : BitVec 16) :
+    (pointer32 base limit).extractLsb' 0 16 = limit ∧
+    (pointer32 base limit).extractLsb' 16 32 = base := by
+  unfold pointer32
+  bv_decide
+
+end Sods.ProtectedTables

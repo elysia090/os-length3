@@ -2,10 +2,10 @@
 
 use super::{Fault, ProtectedOwner};
 use crate::{
-    compiler::{self, x86::protected::{
+    compiler::{self, x86::{TableRegister, protected::{
         self, After, Memory, Outside, DF, DF_SLOT, FLAG_SNAPSHOT, IF, IF_SLOT,
         MEMORY_ADDRESS, MEMORY_VALUE, WORDS,
-    }},
+    }}},
     execution::{Execution, Stop as CoreStop, x86::project_flags},
     model::{Algebra, Cell, Cursor, Phase, Source},
     verifieder::{self, boot::{ProtectedEntry, PAGE}},
@@ -19,6 +19,7 @@ pub enum Stop {
     PageBoundary,
     Control,
     Memory,
+    System,
     OutsideInstructionWindow,
     OutsideEncoding,
     OutsideMode,
@@ -158,8 +159,12 @@ impl ProtectedOwner<'_> {
         -> Result<(Stop, Bytes), Stop>
     {
         let address = word[MEMORY_ADDRESS] as u32;
-        let stack = match action { Memory::Read { stack, .. } => stack, Memory::Write { call } => call };
-        if address.checked_add(3).is_none() {
+        let (stack, width) = match action {
+            Memory::Read { stack, .. } => (stack, 4),
+            Memory::Write { call } => (call, 4),
+            Memory::ReadTable { .. } => (false, 6),
+        };
+        if address.checked_add(width - 1).is_none() {
             return Err(if stack { Stop::OutsideStackSegment } else { Stop::OutsideDataSegment });
         }
         let fault = if stack { Stop::Stack } else { Stop::Data };
@@ -176,6 +181,19 @@ impl ProtectedOwner<'_> {
                 self.write(address,&value).map_err(fault)?;
                 if call { state.gpr[4] = address; }
                 (if call { Stop::Control } else { Stop::Memory }, Bytes { read: 0, written: 4 })
+            }
+            Memory::ReadTable { table } => {
+                let mut pointer = [0; 6];
+                self.read(address,&mut pointer).map_err(fault)?;
+                let [l0,l1,b0,b1,b2,b3] = pointer;
+                let register = (u32::from_le_bytes([b0,b1,b2,b3]),u16::from_le_bytes([l0,l1]));
+                // Loading the table register neither fetches its new table
+                // contents nor reloads any hidden segment descriptor.
+                match table {
+                    TableRegister::Gdt => state.gdtr = register,
+                    TableRegister::Idt => state.idtr = register,
+                }
+                (Stop::System, Bytes { read: 6, written: 0 })
             }
         };
         state.eip = next;

@@ -47,7 +47,7 @@ pub(crate) fn normalize(bytes:&[u8],pc:u64)->Result<Normalized,CompileSeriesErro
         let at=pcs.len();
         pcs.push(m.pc);
         if let Some(s)=m.store {
-            if m.flow!=Flow::Continue {return Err(CompileSeriesError::Effect{pc:m.pc});}
+            if m.flow!=Flow::Continue || m.system.is_some() {return Err(CompileSeriesError::Effect{pc:m.pc});}
             stores.push(StoreRow {
                 at,width:(s.width.bits()/8) as usize,
                 address:affine::address(WORDS,s.address,m.next_rip),

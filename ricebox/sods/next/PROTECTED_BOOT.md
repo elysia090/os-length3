@@ -2,8 +2,8 @@
 
 This is the pinned Debian Installer 13.8 amd64 direct boot, not an ELF user
 process, installed Debian system, or Prompt Worker. The checked interval
-reaches the first patched descriptor-table base and stops before `LGDT`.
-Kernel initialization is not complete.
+loads the first GDTR and stops before `MOV DS, AX`. Kernel initialization
+is not complete and the machine has not entered long mode.
 
 The source path follows the same compiler, verifier, and execution core:
 
@@ -22,7 +22,10 @@ The source path follows the same compiler, verifier, and execution core:
    this flat segment profile. A typed ADD/SUB status snapshot retains the
    latest arithmetic inputs until the owner publishes the final flags.
    Memory observations do not overwrite the saved quiet prefix before
-   successful physical authorization.
+   successful physical authorization. The protected32 decode also admits
+   CPL0 LGDT/LIDT as a typed six-byte (limit16/base32) read, not as a GPR
+   load. Its publication changes only the selected table register; it
+   does not read the referenced table or reload a hidden segment cache.
    All eight register values project to low 32 bits at architectural cuts.
    The owner does not admit interrupt-enabled, tracing, paging, or virtual
    mode into this quiet slice, or guess at instructions split across pages.
@@ -50,9 +53,14 @@ ESP `0x91e8`, EBP `0x0100000d`, and EIP `0x0100000e`. One more grant
 covers SUB, LEA and the ordinary MOV store in one checked transfer:
 EBP is `0x01000000`, EAX is `0x01b95010`, EFLAGS is `0x6`, and
 the four bytes at `0x01b95012` are `10 50 b9 01`. All eight exact
-single-instruction grants and these grouped cuts produce the same
-state. The next funded fetch stops before `LGDT` at `0x0100001a`;
-it does not read or install the new descriptor table.
+single-instruction grants and the first three grouped cuts produce the
+same state there. At `0x0100001a`, one more checked transfer reads
+`2f 00 10 50 b9 01` and publishes GDTR base `0x01b95010`, limit
+`0x2f`, with no cached segment change. A subsequent grant admits the
+ordinary `MOV EAX, 0x18` and stops before `MOV DS, AX` (opcode `0x8e`)
+at EIP `0x01000022`, ten retirements in total. The qualification
+compares all ten single-instruction cuts against the five grouped cuts,
+including the exact stack and descriptor-input bytes.
 No subsequent instruction is attempted via a different evaluator.
 
 ## Replay
@@ -80,11 +88,12 @@ projection, and low-32 equality for sign-extended displacement and each
 scaled index (1, 2, 4, 8). They also check that sampling the two store
 columns preserves the architectural prefix, and the low-32 CALL
 address and relative-target equations, the low-32 POP increment and
-the loaded-ESP alias publication. They do not prove OpenPGP,
-physical memory, x86 decoding, descriptor-table loading, or the Linux machine as a whole.
+the loaded-ESP alias publication. The six-byte theorem checks the little-endian field split, not the
+owner or x86 refinement. These theorems do not prove OpenPGP, physical
+memory, x86 decoding, or the Linux machine as a whole.
 The execution acceptance here is the stock-byte Rust retirement witness with
 separate synthetic mode, privilege, memory-owner and page-boundary controls.
 Hardware KVM and boot-to-shell remain unverified for this implementation.
 
 Primary specifications: [Linux x86 direct boot](https://docs.kernel.org/arch/x86/boot.html#bit-boot-protocol);
-[Intel SDM, CLD/CLI, POP and near CALL](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+[Intel SDM, CLD/CLI, POP, near CALL and LGDT/LIDT](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
