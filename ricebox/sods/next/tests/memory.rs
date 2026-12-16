@@ -1,0 +1,253 @@
+use std::num::NonZeroU64;
+
+use sods_verifieder::{
+    compiler::elf::Image,
+    execution::{
+        initial_stack::{AuxInputs, Request},
+        memory::{Access, Fault, FaultCause, MapError, Memory, Write, WriteError},
+    },
+};
+
+const RX: u64 = 0x401020;
+const RW: u64 = 0x402020;
+const ALIAS: u64 = 0x405020;
+const STACK: std::ops::Range<u64> = 0x70000000..0x70002000;
+
+fn request() -> Request<'static> {
+    Request {
+        stack: STACK,
+        argv: &[b"bash", b"--noprofile", b"--norc", b"-c", b"printf x; exit 37"],
+        environment: &[b"LC_ALL=C"],
+        executable_name: b"/bin/bash",
+        aux: AuxInputs {
+            uid: 0, euid: 0, gid: 0, egid: 0, secure: false,
+            clock_ticks: NonZeroU64::new(100).unwrap(),
+            hwcap: 0, hwcap2: 0, random: *b"0123456789abcdef",
+        },
+    }
+}
+
+fn fixture() -> Vec<u8> {
+    let mut raw = vec![0; 0x3008];
+    let mut put = |at, field: &[u8]| raw[at..at + field.len()].copy_from_slice(field);
+    put(0, b"\x7fELF\x02\x01\x01\0\0");
+    put(16, &2u16.to_le_bytes());
+    put(18, &62u16.to_le_bytes());
+    put(20, &1u32.to_le_bytes());
+    put(24, &RX.to_le_bytes());
+    put(32, &64u64.to_le_bytes());
+    put(52, &64u16.to_le_bytes());
+    put(54, &56u16.to_le_bytes());
+    put(56, &5u16.to_le_bytes());
+    for (i, (address, file, payload, whole, access)) in [
+        (0x400000, 0, 0x200, 0x200, 4u32),
+        (RX, 0x1020, 8, 8, 5),
+        (RW, 0x2020, 0x60, 0x1600, 6),
+        (0x404000, 0x3000, 0, 0x1000, 6),
+        (ALIAS, 0x2020, 0x60, 0x60, 4),
+    ].into_iter().enumerate() {
+        let at = 64 + i * 56;
+        put(at, &1u32.to_le_bytes());
+        put(at + 4, &access.to_le_bytes());
+        for (field, n) in [(8, file), (16, address), (32, payload), (40, whole), (48, 4096)] {
+            put(at + field, &n.to_le_bytes());
+        }
+    }
+    put(0x101f, &[0xa1]);
+    put(0x1020, &[0x90; 8]);
+    put(0x1028, &[0xa2]);
+    put(0x201f, &[0xb1]);
+    put(0x2020, b"data");
+    put(0x207f, &[0xb2]);
+    put(0x2080, &[0xb3, 0xb4]); // file after the BSS segment's own payload
+    put(0x3000, &[0xcc]); // p_filesz=0 must not borrow this
+    raw
+}
+
+#[test]
+fn pre_entry_mapping_has_linux_page_rounding_file_prefix_and_bss_zeros() {
+    let image = Image::parse(fixture()).unwrap();
+    let m = Memory::prepare(&image, request(), 2).unwrap();
+    assert!(m.belongs_to(&image));
+    assert_eq!(m.fetch::<1>(RX - 1), Ok([0xa1]));
+    assert_eq!(m.fetch::<8>(RX), Ok([0x90; 8]));
+    assert_eq!(m.fetch::<1>(RX + 8), Ok([0xa2]));
+    assert!(image.executable(RX - 1, 1).is_err());
+    assert!(image.executable(RX + 8, 1).is_err());
+    assert_eq!(m.read::<1>(RW - 1), Ok([0xb1]));
+    assert_eq!(m.read::<4>(RW), Ok(*b"data"));
+    assert_eq!(m.read::<4>(RW + 0x5f), Ok([0xb2, 0, 0, 0]));
+    assert_eq!(m.read::<8>(0x403ffc), Ok([0; 8])); // RW BSS to adjacent pure BSS
+    assert_eq!(m.read::<1>(0x404000), Ok([0]));
+    assert_eq!(m.read::<1>(ALIAS + 0x60), Ok([0xb3])); // no BSS in this same-file alias
+    let sp = m.initial_state().gpr[4];
+    assert_eq!(m.read::<8>(sp), Ok(5u64.to_le_bytes()));
+    assert_eq!(m.read::<8>(sp - 8), Ok([0; 8]));
+    assert_eq!(m.read::<16>(STACK.end - 16), Ok(*b"0123456789abcdef"));
+    assert_eq!(m.dirty_pages(), 0);
+}
+
+#[test]
+fn memory_is_owner_local_and_only_written_pages_materialize() {
+    let image = Image::parse(fixture()).unwrap();
+    let equivalent = Image::parse(fixture()).unwrap();
+    let mut m = Memory::prepare(&image, request(), 2).unwrap();
+    let sibling = Memory::prepare(&image, request(), 2).unwrap();
+    assert!(!m.belongs_to(&equivalent));
+    m.write_exact(RW, b"ABCD").unwrap();
+    assert_eq!(m.read::<4>(RW), Ok(*b"ABCD"));
+    assert_eq!(m.read::<4>(ALIAS), Ok(*b"data"));
+    assert_eq!(sibling.read::<4>(RW), Ok(*b"data"));
+    assert_eq!(m.dirty_pages(), 1);
+    let rsp = m.initial_state().gpr[4];
+    m.write_exact(rsp - 8, &0x416975u64.to_le_bytes()).unwrap();
+    assert_eq!(m.read::<8>(rsp - 8), Ok(0x416975u64.to_le_bytes()));
+    assert_eq!(m.read::<8>(rsp), Ok(5u64.to_le_bytes()));
+    assert_eq!(m.dirty_pages(), 2);
+    assert_eq!(sibling.dirty_pages(), 0);
+}
+
+#[test]
+fn access_and_batch_failures_preserve_every_byte_and_report_the_first_denied_one() {
+    let image = Image::parse(fixture()).unwrap();
+    let mut m = Memory::prepare(&image, request(), 4).unwrap();
+    let fault = |address, access, cause| Fault { address, access, cause };
+    assert_eq!(m.fetch::<1>(RW), Err(fault(RW, Access::Execute, FaultCause::Permission)));
+    assert_eq!(m.fetch::<1>(STACK.start), Err(fault(STACK.start, Access::Execute, FaultCause::Permission)));
+    assert_eq!(m.fetch::<4>(0x401ffe), Err(fault(0x402000, Access::Execute, FaultCause::Permission)));
+    assert_eq!(m.check(u64::MAX, 3, Access::Read), Err(fault(u64::MAX, Access::Read, FaultCause::OutsideUser)));
+    assert!(m.check(u64::MAX, 0, Access::Write).is_ok());
+    let mut out = [0x9a; 8];
+    assert_eq!(m.read_into(0x405ffc, &mut out), Err(fault(0x406000, Access::Read, FaultCause::Unmapped)));
+    assert_eq!(out, [0x9a; 8]);
+    let bad = WriteError::Fault(fault(0x405000, Access::Write, FaultCause::Permission));
+    assert_eq!(
+        m.write_all(&[Write { address: RW, bytes: b"ABCD" }, Write { address: 0x404ffe, bytes: b"ABCD" }]),
+        Err(bad),
+    );
+    assert_eq!(m.dirty_pages(), 0);
+    assert_eq!(m.read::<4>(RW), Ok(*b"data"));
+    assert_eq!(m.read::<2>(0x404ffe), Ok([0; 2]));
+    assert_eq!(m.write_exact(RX, b"x"),
+        Err(WriteError::Fault(fault(RX, Access::Write, FaultCause::Permission))));
+    m.write_all(&[Write{address:0x403ffe,bytes:b"ABCDEF"}, Write{address:0x404000,bytes:b"XYZ"}]).unwrap();
+    assert_eq!(m.read::<6>(0x403ffe), Ok(*b"ABXYZF"));
+    assert_eq!(m.dirty_pages(), 2);
+}
+
+#[test]
+fn new_page_capacity_is_a_separate_atomic_failure() {
+    let image = Image::parse(fixture()).unwrap();
+    let mut m = Memory::prepare(&image, request(), 1).unwrap();
+    m.write_exact(RW, b"X").unwrap();
+    assert_eq!(
+        m.write_all(&[Write{address:RW,bytes:b"Y"},Write{address:0x403000,bytes:b"Z"}]),
+        Err(WriteError::Capacity),
+    );
+    assert_eq!(m.read::<4>(RW), Ok(*b"Xata"));
+    assert_eq!(m.read::<1>(0x403000), Ok([0]));
+    assert_eq!(m.dirty_pages(), 1);
+    assert_eq!(m.write_exact(RW + 1, b"Y"), Ok(()));
+    assert_eq!(m.read::<4>(RW), Ok(*b"XYta"));
+}
+
+#[test]
+fn protection_modes_beyond_the_native_profile_are_visible_rejections() {
+    let mut bytes = fixture();
+    let rx = 64 + 56;
+    bytes[rx + 40..rx + 48].copy_from_slice(&9u64.to_le_bytes());
+    let image = Image::parse(bytes).unwrap();
+    assert!(matches!(Memory::prepare(&image, request(), 2), Err(MapError::ReadOnlyBss{index:1})));
+    let mut bytes = fixture();
+    bytes[rx + 4..rx + 8].copy_from_slice(&1u32.to_le_bytes());
+    let image = Image::parse(bytes).unwrap();
+    assert!(matches!(Memory::prepare(&image, request(), 2), Err(MapError::Protection{index:1})));
+}
+
+#[test]
+#[ignore = "requires SODS_BASH_ELF, the pinned static Bash fixture"]
+fn actual_bash_pre_relocation_bytes_and_stack_share_one_memory_owner() {
+    let raw = std::fs::read(std::env::var_os("SODS_BASH_ELF").expect("set SODS_BASH_ELF")).unwrap();
+    let image = Image::parse_at(raw.clone(), Some(0x400000)).unwrap();
+    let mut m = Memory::prepare(&image, request(), 1).unwrap();
+    let code = image.entry_code(22).unwrap();
+    assert_eq!(m.fetch::<22>(image.entry()).unwrap(), code.bytes());
+    assert_eq!(m.read::<7>(0x400000), Ok(*b"\x7fELF\x02\x01\x01"));
+    let load = &image.loads()[3];
+    let bss = load.addresses.start + load.file.len() as u64;
+    assert_eq!(m.read::<256>(bss), Ok([0; 256]));
+    assert_eq!(m.check(bss, 1, Access::Write), Ok(()));
+    assert_eq!(m.check(bss, 1, Access::Execute),
+        Err(Fault{address:bss,access:Access::Execute,cause:FaultCause::Permission}));
+    let first_relative_target = 0x589dd0;
+    let observed = m.read::<8>(first_relative_target).unwrap();
+    assert_eq!(observed, raw[0x188dd0..0x188dd8]);
+    assert_ne!(u64::from_le_bytes(observed), 0x416ce0); // no RELATIVE application
+    let rsp = m.initial_state().gpr[4];
+    assert_eq!(m.read::<8>(rsp), Ok(5u64.to_le_bytes()));
+    assert_eq!(m.dirty_pages(), 0);
+    m.write_exact(rsp - 8, &0x416975u64.to_le_bytes()).unwrap();
+    assert_eq!(m.read::<8>(rsp - 8), Ok(0x416975u64.to_le_bytes()));
+    assert_eq!(m.read::<8>(rsp), Ok(5u64.to_le_bytes()));
+    assert_eq!(m.dirty_pages(), 1);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn actual_linux_maps_the_same_file_tail_bss_and_across_bss_pages() {
+    use std::{fs, path::PathBuf, process::Command};
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+    let dir = std::env::temp_dir().join(format!("sods-memory-oracle-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let dir = Temp(dir);
+    fs::write(dir.0.join("memory.s"), r#"
+        .global _start, initial_data, initial_bss
+        .data
+    initial_data: .ascii "tail"
+        .bss
+        .balign 4096
+    initial_bss: .skip 8192
+        .text
+    _start:
+        mov $1,%eax
+        mov $1,%edi
+        lea initial_data(%rip),%rsi
+        mov $16,%edx
+        syscall
+        mov $1,%eax
+        mov $1,%edi
+        lea initial_bss+4092(%rip),%rsi
+        mov $12,%edx
+        syscall
+        mov $60,%eax
+        mov $37,%edi
+        syscall
+        .section .note.GNU-stack,"",@progbits
+    "#).unwrap();
+    let command = |tool, args: &[&str]| {
+        let out = Command::new(tool).current_dir(&dir.0).args(args).output().unwrap();
+        assert!(out.status.success(), "{tool}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    command("as", &["--64", "memory.s", "-o", "memory.o"]);
+    command("ld", &["-m", "elf_x86_64", "-static", "--build-id=none", "-o", "memory", "memory.o"]);
+    let labels = command("nm", &["-n", "memory"]);
+    let label = |name| {
+        let [n, _, _] = labels.lines()
+            .filter_map(|l| l.split_whitespace().collect::<Vec<_>>().try_into().ok())
+            .find(|[_, _, id]: &[&str; 3]| *id == name).unwrap();
+        u64::from_str_radix(n, 16).unwrap()
+    };
+    let native = Command::new(dir.0.join("memory")).output().unwrap();
+    assert_eq!(native.status.code(), Some(37));
+    assert_eq!(native.stdout.len(), 28);
+    assert!(native.stderr.is_empty());
+    let elf = Image::parse(fs::read(dir.0.join("memory")).unwrap()).unwrap();
+    let memory = Memory::prepare(&elf, request(), 0).unwrap();
+    assert_eq!(memory.read::<16>(label("initial_data")).unwrap(), native.stdout[..16]);
+    assert_eq!(memory.read::<12>(label("initial_bss") + 4092).unwrap(), native.stdout[16..]);
+    assert_eq!(memory.dirty_pages(), 0);
+}

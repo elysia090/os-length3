@@ -1,0 +1,37 @@
+# Proof replay
+
+Lean 4.27, standard library only. From the crate root:
+
+```sh
+build="$(mktemp -d)"
+export LEAN_PATH="$build"
+for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies; do
+  lean -DwarningAsError=true -o "$build/$name.olean" "proof/$name.lean" || exit
+done
+cargo run --locked --offline --release --example replay_bodies -- "$build/bodies"
+lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
+```
+
+- **Model → Verifieder → CheckedCut:** separately checked mathematical
+  foundation for authorized, measured cuts and explicit requests. This
+  one-word model is not an implementation proof for the Rust crate.
+- **Affine → Growth → MatrixTransfer** and **BitMatrix:** ordered transfer
+  and indexed binary composition over words and bit planes.
+  **BitImage** covers OR relation lifetimes. **FlagsEffect** covers the
+  six CMP flags reconstructed from the saved operands.
+- **WasmTransfer → MatrixPayload / BitMatrix:** typed stack and byte
+  semantics for the precise affine, OR/AND, and AND/XOR bodies with
+  explicit workspace separation and homogeneous coordinates.
+- **CutAdmission / AdmitCut:** the same proved admission checker can
+  authorize a normalized affine or bit-linear quiet prefix with the exact
+  submitted Wasm and matrix. The Rust demonstration invokes this check
+  before execution. The checker does not prove the totality of the
+  real compiler or that its raw x86 decode, live memory, or architectural
+  flag/projection adapter matches hardware for all inputs.
+- **ReplayBodies:** finite byte equality for every implemented
+  dimension/algebra pair (affine d=1..89, bit-linear d=1..89,
+  OR d=2..89). It checks actual emitted bodies rather than digests.
+  It is not a proof of the Rust decoder or of V8.
+
+See [ADMISSION.md](../ADMISSION.md) for the real ELF quiet-prefix replay.
+Native CPU and V8 tests are distinct from the kernel-checked claims.

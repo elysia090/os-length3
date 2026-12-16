@@ -1,0 +1,85 @@
+# Sods prototype: Compiler, Verifieder, Execution
+
+This standalone Rust crate is additive. It neither replaces nor calls the
+existing Sods runtime. It is not yet a general x86, Linux, or Debian
+implementation.
+
+## One cut
+
+Given an authorized entry and a budget, the result is the exact funded quiet
+prefix or the first funded observation. A result records the continuation,
+published state, attempted work and retired instructions. Exhausting budget
+before an observation must not attempt it. The source language distinguishes
+quiet transfers, control, and observations. No guest-instruction replay is used
+inside an admitted quiet region.
+
+1. `src/compiler/` obtains the effect from the declared semantic source,
+   composes its transfers, and emits the Wasm kernel and indexed cut data.
+   The x86 frontend binds exact RIP/width/operand facts from authorized bytes.
+2. `src/verifieder/` verifies evidence against the source and accepts only
+   the exact Wasm module that it independently checks and owns. The bounded
+   Newton test returns either its coefficient rows or an explicit input
+   witnessing failure of that representation. Rejection does not establish
+   that the guest work is necessarily sequential.
+3. `src/execution/` accepts only a checked plan. It selects and applies the
+   ranked cut, reads or commits a funded mapped effect if required, and
+   publishes the architectural result. No code calls the prior runtime.
+
+```text
+src/
+  model.rs
+  compiler/
+    elf.rs
+    x86/{profile,decode,meaning,affine,views}.rs
+    wasm.rs
+  verifieder/
+    elf.rs, x86.rs, frontier.rs
+    closure.rs, newton.rs, observations.rs, wasm.rs
+  execution/
+    initial_stack.rs, memory.rs, linux_thread.rs
+    x86.rs, rank.rs, wasm.rs
+```
+
+Each of the three directories has a `mod.rs` entry point. The top-down
+sequence for x86 is decode, common meaning, then the exact transfer and
+observation it admits. `views.rs` derives when a narrow projected word
+can stay in the wide raw carrier until an architectural cut, rather than
+claiming every 32-bit expression is affine as a complete 64-bit value.
+
+## What runs, what is checked
+
+- Typed affine/AND-XOR transfers, indexed phase jumps, exact first zero of
+  supported affine/Newton guards, and an OR/AND relation with checked
+  lifetimes. Application work is tied to the indexed cut, dimensions and
+  guards rather than retired loop laps. Preparation is separate:
+  dense coefficients use up to `O((C+64P)d³)` work and
+  `O((C+64P)d²)` storage for `C` cells, `P` phases and dimension `d`;
+  guarded graphs also materialize per-phase orbit metadata.
+- The runtime decodes and fuses the literal checked Wasm kernel, not the
+  x86 instruction stream. It is a constrained Rust Wasm-body backend,
+  not a general Wasm engine. Native V8 tests independently run the same
+  checked function body in a test envelope.
+- The bounded x86 profile, atomic mapped read/write effects and current
+  uncovered surfaces are in [X86.md](X86.md). The first 11 actual
+  instructions of the pinned static Bash reach `0x4169a0`: real startup,
+  stack store/transfer, live `argc` and native-width arithmetic. This is
+  not a Bash process exit or a first-I/O timing claim.
+- [Proof replay](proof/README.md) and [admission gate](ADMISSION.md)
+  distinguish machine-checked normalized cuts from native differential
+  tests and complete-implementation proofs. The x86 decoder, memory map,
+  general host requests, and whole Linux ABI are not proved by the
+  normalized cut theorem.
+
+```sh
+cargo test --release --locked --offline --all-targets
+cargo build --release --locked --offline --lib --target wasm32-unknown-unknown
+```
+
+Native tests require Linux x86-64 with GNU `as`, `ld`, and `nm`;
+Wasm tests require Node 24. The pinned Bash ELF is not redistributed.
+With the exact authorized fixture, add `SODS_BASH_ELF=/path/to/bash` and
+`-- --include-ignored` to include the real-file tests, then:
+
+```sh
+cargo run --release --locked --offline --example bash_prefix -- "$SODS_BASH_ELF"
+```

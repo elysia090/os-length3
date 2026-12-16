@@ -1,0 +1,499 @@
+use std::collections::HashMap;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use sods_verifieder::compiler::{CompileError, compile};
+use sods_verifieder::model::{Algebra, Artifact, Cell, Matrix, Phase, Source, Tree};
+use sods_verifieder::verifieder::{VerificationError, verify};
+
+// The test runner is written in Rust. It preserves the verified kernel body
+// byte for byte and appends a test-only Wasm start function that calls it and
+// traps if any result differs. Node only loads the test module; there is no JS.
+struct NativeWasm<'a> {
+    kernel: &'a [u8],
+    dim: usize,
+    unit: u64,
+    calls: usize,
+    code: Vec<u8>,
+    data: Vec<u8>,
+    inputs: HashMap<Vec<u64>, usize>,
+}
+
+fn put_u(mut n: usize, out: &mut Vec<u8>) {
+    while n >= 128 {
+        out.push((n as u8 & 127) | 128);
+        n >>= 7;
+    }
+    out.push(n as u8);
+}
+fn get_u(bytes: &[u8], at: &mut usize) -> usize {
+    let mut n = 0;
+    for shift in (0..35).step_by(7) {
+        let b = bytes[*at];
+        *at += 1;
+        n |= usize::from(b & 127) << shift;
+        if b < 128 {
+            return n;
+        }
+    }
+    panic!("bad test module framing");
+}
+fn put_const(op: u8, mut n: i64, out: &mut Vec<u8>) {
+    out.push(op);
+    loop {
+        let b = n as u8 & 127;
+        n >>= 7;
+        let last = n == if b & 64 == 0 { 0 } else { -1 };
+        out.push(if last { b } else { b | 128 });
+        if last {
+            return;
+        }
+    }
+}
+fn frame(bytes: &[u8], out: &mut Vec<u8>) {
+    put_u(bytes.len(), out);
+    out.extend_from_slice(bytes);
+}
+fn section(id: u8, bytes: &[u8], out: &mut Vec<u8>) {
+    out.push(id);
+    frame(bytes, out);
+}
+
+impl<'a> NativeWasm<'a> {
+    fn new(kernel: &'a [u8], dim: usize, algebra: Algebra) -> Self {
+        Self { kernel, dim, unit:algebra.identity(), calls:0,
+            code:vec![0], data:Vec::new(), inputs:HashMap::new() }
+    }
+
+    fn data_pointer(&mut self, words: &[u64]) -> usize {
+        if let Some(&known) = self.inputs.get(words) {
+            return known;
+        }
+        let address = 16 * self.dim + self.data.len();
+        for &word in words {
+            self.data.extend_from_slice(&word.to_le_bytes());
+        }
+        self.inputs.insert(words.to_vec(), address);
+        address
+    }
+
+    fn check(&mut self, input: &[u64], matrices: &[&Matrix], expected: &[u64]) {
+        let mut original = input.to_vec();
+        original.push(self.unit);
+        let mut src = self.data_pointer(&original);
+        let mut dst = 0;
+        for m in matrices {
+            let ptr = self.data_pointer(m);
+            for ptr in [dst, src, ptr] {
+                put_const(0x41, ptr as i64, &mut self.code);
+            }
+            self.code.extend_from_slice(&[0x10, 0]); // call the exact kernel
+            self.calls += 1;
+            src = dst;
+            dst = 8 * self.dim - dst;
+        }
+        for (i, v) in expected.iter().copied().chain([self.unit]).enumerate() {
+            put_const(0x41, src as i64, &mut self.code);
+            self.code.extend_from_slice(&[0x29, 3]); // i64.load
+            put_u(8 * i, &mut self.code);
+            put_const(0x42, v as i64, &mut self.code);
+            // i64.ne; if void; unreachable; end
+            self.code.extend_from_slice(&[0x52, 0x04, 0x40, 0x00, 0x0b]);
+        }
+    }
+
+    fn run(mut self) -> Output {
+        self.code.push(0x0b);
+        let mut data = vec![1, 0]; // one active segment, default memory
+        put_const(0x41, (16 * self.dim) as i64, &mut data);
+        data.push(0x0b);
+        frame(&self.data, &mut data);
+        let pages = (16 * self.dim + self.data.len()).div_ceil(65_536);
+        let mut memory = vec![1, 1];
+        put_u(pages, &mut memory);
+        put_u(pages, &mut memory);
+        let mut module = self.kernel[..8].to_vec();
+        let mut at = 8;
+        while at < self.kernel.len() {
+            let id = self.kernel[at];
+            at += 1;
+            let n = get_u(self.kernel, &mut at);
+            let payload = &self.kernel[at..at + n];
+            at += n;
+            match id {
+                1 => {
+                    assert_eq!(payload[0], 1);
+                    let mut types = vec![2];
+                    types.extend_from_slice(&payload[1..]);
+                    types.extend_from_slice(&[0x60, 0, 0]); // test start: () -> ()
+                    section(id, &types, &mut module);
+                }
+                3 => {
+                    assert_eq!(payload, &[1, 0]);
+                    section(id, &[2, 0, 1], &mut module);
+                }
+                5 => section(id, &memory, &mut module),
+                7 => section(id, payload, &mut module),
+                10 => {
+                    assert_eq!(payload[0], 1);
+                    section(8, &[1], &mut module);
+                    let mut code = vec![2];
+                    code.extend_from_slice(&payload[1..]); // framings and function body unchanged
+                    frame(&self.code, &mut code);
+                    section(id, &code, &mut module);
+                }
+                _ => panic!("unexpected production section in test runner: {id}"),
+            }
+        }
+        section(11, &data, &mut module);
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let file = std::env::temp_dir().join(format!(
+            "sods-kernel-{}-{}.wasm",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&file, module).unwrap();
+        let output = Command::new("node").arg("--disable-warning=ExperimentalWarning")
+            .arg(&file).output().expect("V8 Node 24 Wasm command line");
+        std::fs::remove_file(file).unwrap();
+        output
+    }
+}
+
+fn native_ok(engine: NativeWasm<'_>) {
+    let output = engine.run();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+type Cursor = (Option<usize>, usize);
+fn subrange<'a>(tree: &'a Tree, from: usize, to: usize, out: &mut Vec<&'a Matrix>) {
+    let mut a = tree.size + from;
+    let mut b = tree.size + to;
+    let mut tail = Vec::new();
+    while a < b {
+        if a % 2 != 0 {
+            out.push(&tree.nodes[a]);
+            a += 1;
+        }
+        if b % 2 != 0 {
+            b -= 1;
+            tail.push(&tree.nodes[b]);
+        }
+        a /= 2;
+        b /= 2;
+    }
+    out.extend(tail.into_iter().rev());
+}
+
+// Metadata consumer for the tests only; the real owner is tested separately.
+fn cut<'a>(s: &Source, a: &'a Artifact, (mut phase, mut at): Cursor, fuel: u128)
+    -> (Vec<&'a Matrix>, Cursor, u128)
+{
+    let mut out = Vec::new();
+    let mut left = fuel;
+    if let Some(p) = phase.filter(|_| at != 0) {
+        let len = s.phases[p].cells.len();
+        let n = left.min((len - at) as u128) as usize;
+        subrange(&a.trees[p], at, at + n, &mut out);
+        at += n;
+        left -= n as u128;
+        if at != len {
+            return (out, (phase, at), fuel - left);
+        }
+        phase = s.phases[p].next;
+        at = 0;
+    }
+    for level in (0..64).rev() {
+        let Some(p) = phase else { break };
+        if let Some(jump) = &a.jumps[p][level] {
+            if jump.cost <= left {
+                out.push(&jump.matrix);
+                phase = jump.to;
+                left -= jump.cost;
+            }
+        }
+    }
+    if let Some(p) = phase.filter(|_| left > 0) {
+        assert!(left < s.phases[p].cells.len() as u128);
+        at = left as usize;
+        subrange(&a.trees[p], 0, at, &mut out);
+        left = 0;
+    }
+    (out, (phase, at), fuel - left)
+}
+
+fn literal(s: &Source, input: &[u64], (mut phase, mut at): Cursor, cap: usize)
+    -> (Vec<u64>, Cursor, u128)
+{
+    let mut used = 0;
+    let mut words = input.to_vec();
+    while used < cap {
+        let Some(p) = phase else { break };
+        let Cell::Write { dst, row } = &s.phases[p].cells[at] else {
+            panic!("only writes belong to this independent affine reference");
+        };
+        let mut v = u128::from(row[words.len()]);
+        for (&x, &coefficient) in words.iter().zip(row) {
+            v = v.wrapping_add(u128::from(x) * u128::from(coefficient));
+        }
+        words[*dst] = v as u64;
+        at += 1;
+        used += 1;
+        if at == s.phases[p].cells.len() {
+            phase = s.phases[p].next;
+            at = 0;
+        }
+    }
+    (words, (phase, at), used as u128)
+}
+
+fn write(dst: usize, row: &[u64]) -> Cell {
+    Cell::Write { dst, row: row.to_vec() }
+}
+
+#[test]
+fn affine_cuts_are_exact_in_v8_for_general_phase_graphs() {
+    let mut rng = 0x8aecd26471333cbdu64;
+    let mut random = || {
+        rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; rng
+    };
+    let graphs: &[&[Option<usize>]] = &[
+        &[Some(1), Some(2), None], &[Some(1), Some(2), Some(1), Some(2)],
+        &[Some(0), None], &[Some(2), Some(2), Some(3), Some(1)],
+    ];
+    let mut samples = 0;
+    for words in [1, 2, 3, 5] {
+        let mut cases = Vec::new();
+        for graph in graphs {
+            let phases = graph.iter().map(|&next| Phase {
+                next, cells: (0..=random()%4).map(|_| {
+                    let dst = (random() % words as u64) as usize;
+                    Cell::Write { dst, row: (0..=words).map(|_| {
+                        let value = random();
+                        [0, 1, 2, u64::MAX, value][(random()%5) as usize]
+                    }).collect() }
+                }).collect(),
+            }).collect();
+            let source = Source {words, algebra:Algebra::Affine, phases};
+            let artifact = compile(&source).unwrap();
+            let plan = verify(&source,&artifact).unwrap();
+            assert_eq!(plan.wasm_bytes(), artifact.kernel);
+            cases.push((source, artifact));
+        }
+        let mut native = NativeWasm::new(&cases[0].1.kernel, words+1,Algebra::Affine);
+        for (source, artifact) in &cases {
+            assert_eq!(artifact.kernel, native.kernel);
+            for (p, phase) in source.phases.iter().enumerate() {
+                for at in 0..phase.cells.len() {
+                    let input: Vec<_> = (0..words).map(|_|random()).collect();
+                    for n in 0..40 {
+                        let (states, cursor, used) = cut(source, artifact, (Some(p), at), n as u128);
+                        let (expected, exact_cursor, exact_used) = literal(source, &input, (Some(p), at), n);
+                        assert_eq!((cursor,used), (exact_cursor,exact_used));
+                        native.check(&input, &states, &expected);
+                        samples += 1;
+                    }
+                }
+            }
+        }
+        native_ok(native);
+    }
+    println!("{samples} Rust source-vs-actual-Wasm affine cuts");
+}
+
+#[test]
+fn no_dynamic_replay_near_u64_max_and_v8_runs_the_assertions() {
+    let source = Source { words:2, algebra:Algebra::Affine, phases:vec![
+        Phase {next:Some(1), cells:vec![write(0,&[1,0,3]),write(1,&[1,1,0])]},
+        Phase {next:Some(0), cells:vec![write(0,&[1,0,u64::MAX-2])]},
+    ] };
+    let candidate = compile(&source).unwrap();
+    let checked = verify(&source,&candidate).unwrap();
+    let mut native = NativeWasm::new(checked.wasm_bytes(),3,Algebra::Affine);
+    for raw in u64::MAX-2..=u64::MAX {
+        let n = u128::from(raw);
+        let (states,cursor,used) = cut(&source,&candidate,(Some(0),0),n);
+        let (q,r) = (raw / 3, raw % 3);
+        assert_eq!(used,n);
+        assert_eq!(cursor, if r==2 {(Some(1),0)} else {(Some(0),r as usize)});
+        assert_eq!(states.len(),32);
+        native.check(&[u64::MAX-1,19],&states,&[
+            (u64::MAX-1).wrapping_add(if r==0 {0} else {3}),
+            19 + q + u64::from(r==2),
+        ]);
+    }
+    assert_eq!(native.calls,96);
+    native_ok(native);
+    let mut false_witness = NativeWasm::new(checked.wasm_bytes(),3,Algebra::Affine);
+    false_witness.check(&[0,0], &[&candidate.trees[0].nodes[1]], &[3,4]);
+    let output = false_witness.run();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("RuntimeError: unreachable"));
+}
+
+fn relation(words: usize, edges: &[(usize,usize)]) -> Source {
+    let d = words + 1;
+    let mut matrix = vec![0;d*d];
+    for &(from,to) in edges { matrix[to*d+from] = u64::MAX; }
+    matrix[d*d-1] = u64::MAX;
+    Source { words, algebra:Algebra::Or, phases:vec![
+        Phase { next:Some(0), cells:vec![Cell::Transfer{matrix}] },
+    ] }
+}
+
+#[test]
+fn bit_images_and_lifetimes_match_all_three_vertex_graphs() {
+    let baseline = compile(&relation(3,&[])).unwrap();
+    let mut native = NativeWasm::new(&baseline.kernel,4,Algebra::Or);
+    let mut samples = 0;
+    for graph in 0u16..512 {
+        let mut edges=Vec::new();
+        for src in 0..3 { for dst in 0..3 {
+            if graph >> (3*src+dst) & 1 != 0 { edges.push((src,dst)); }
+        } }
+        let source = relation(3,&edges);
+        let artifact = compile(&source).unwrap();
+        let verified = verify(&source,&artifact).unwrap();
+        assert_eq!(verified.wasm_bytes(),native.kernel);
+        let life=artifact.lifetimes.as_ref().unwrap();
+        for support in 0..8 {
+            let start: Vec<u64> = (0..3)
+                .map(|v| if support>>v&1!=0 { (1<<63)|(1<<v) } else {0}).collect();
+            let mut exact= start.clone();
+            let mut first=None;
+            for n in 0..5 {
+                let (states,cursor,used)=cut(&source,&artifact,(Some(0),0),n);
+                assert_eq!((cursor,used),((Some(0),0),n));
+                if exact.iter().all(|&v|v==0) && first.is_none() { first=Some(n as usize); }
+                native.check(&start,&states,&exact);
+                let mut next=vec![0;3];
+                for &(src,dst) in &edges { next[dst] |= exact[src]; }
+                exact=next;
+                samples+=1;
+            }
+            let joint = (0..3).filter(|&v| support >> v & 1 != 0)
+                .try_fold(0,|longest,v|life[v].map(|l|l.max(longest)));
+            assert_eq!(joint,first);
+        }
+    }
+    assert_eq!(samples,20_480);
+    native_ok(native);
+}
+
+#[test]
+fn reject_wrong_code_wrong_lifetime_and_wrong_shapes() {
+    let s = relation(5, &[(0,1), (0,2), (1,3), (2,3), (4,4)]);
+    let a = compile(&s).unwrap();
+    assert_eq!(a.lifetimes,Some(vec![Some(3), Some(2), Some(2), Some(1), None]));
+    let mut dishonesty = a.clone();
+    let pc = dishonesty.kernel.windows(2).position(|b| b == [0x83,0x84]).unwrap()+1;
+    dishonesty.kernel[pc] = 0x85; // valid Wasm, but produces XOR instead of OR
+    assert_eq!(verify(&s,&dishonesty).unwrap_err(), VerificationError::KernelByte(pc));
+    let mut dishonesty = a;
+    dishonesty.lifetimes.as_mut().unwrap()[2] = Some(1);
+    assert!(matches!(verify(&s,&dishonesty),Err(VerificationError::LifetimeEdge(_))));
+    let mut s = s;
+    if let Cell::Transfer{matrix} = &mut s.phases[0].cells[0] {
+        matrix[5] = u64::MAX; // forbidden injection into an OR payload row
+    }
+    assert_eq!(compile(&s).unwrap_err(),CompileError::Relation);
+    s.words = usize::MAX;
+    assert_eq!(compile(&s).unwrap_err(),CompileError::Workspace);
+}
+
+#[test]
+fn last_supported_dimension_and_simultaneous_affine_transfer() {
+    const N:usize=88;
+    let mut source=Source{words:N,algebra:Algebra::Affine,phases:vec![
+        Phase{next:None,cells:vec![write(N-1,&vec![u64::MAX;N+1])]},
+    ]};
+    let a=compile(&source).unwrap();
+    let plan=verify(&source,&a).unwrap();
+    let mut native=NativeWasm::new(plan.wasm_bytes(),N+1,Algebra::Affine);
+    let mut expected=vec![u64::MAX;N];
+    expected[N-1]=(N-1) as u64;
+    native.check(&vec![u64::MAX;N], &[&a.trees[0].nodes[1]],&expected);
+    native_ok(native);
+    source.words=N+1;
+    assert_eq!(compile(&source).unwrap_err(),CompileError::Workspace);
+
+    let source=Source{words:2,algebra:Algebra::Affine,phases:vec![Phase{next:None,cells:vec![
+        Cell::Transfer{matrix:vec![0,1,7,1,0,5,0,0,1]},write(0,&[1,1,0]),
+    ]}]};
+    let a=compile(&source).unwrap();
+    let plan=verify(&source,&a).unwrap();
+    let mut native=NativeWasm::new(plan.wasm_bytes(),3,Algebra::Affine);
+    native.check(&[9,16],&[&a.trees[0].nodes[2]],&[23,14]);
+    native.check(&[9,16],&[&a.trees[0].nodes[1]],&[37,14]);
+    native_ok(native);
+}
+
+#[test]
+fn actual_wasm_keeps_the_last_cmp_operands_after_transfer_composition() {
+    use sods_verifieder::compiler::x86;
+    // Compare A vs C, overwrite A, compare the same registers at a
+    // different width, then compare against a different register.
+    let code = [
+        0x48,0x39,0xc8,  // CMP rax,rcx
+        0x48,0x89,0xc8,  // MOV rax,rcx
+        0x3b,0xc1,      // CMP eax,ecx
+        0x66,0x3b,0xc2, // CMP ax,dx
+        0x90,
+    ];
+    let image = x86::decode(&code,0x45217d).unwrap();
+    let source = image.source();
+    let candidate = compile(source).unwrap();
+    let verified = verify(source,&candidate).unwrap();
+    let mut wasm = NativeWasm::new(verified.wasm_bytes(),source.words+1,Algebra::Affine);
+    let mut checks = 0;
+    for start in 0..5 {
+        let mut initial = [0u64;19];
+        initial[0] = 0x80000000ffff8000;
+        initial[1] = 1;
+        initial[2] = 0xffff800f;
+        let mut expected = initial;
+        for end in start..=5 {
+            let (matrices,_,used) = cut(source,&candidate,(Some(0),start),(end-start) as u128);
+            assert_eq!(used,(end-start) as u128);
+            wasm.check(&initial,&matrices,&expected);
+            checks += 1;
+            match end {
+                0 => { let row = [expected[0],expected[1],64]; expected[16..].copy_from_slice(&row); }
+                1 => expected[0] = expected[1],
+                2 => { let row = [expected[0],expected[1],32]; expected[16..].copy_from_slice(&row); }
+                3 => { let row = [expected[0],expected[2],16]; expected[16..].copy_from_slice(&row); }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(checks,20);
+    native_ok(wasm);
+}
+
+
+#[test]
+fn checked_bit_linear_wasm_body_preserves_actual_word_projections() {
+    use sods_verifieder::execution::Execution;
+    use sods_verifieder::model::Cursor;
+    let m=u64::MAX;
+    let masks=[0x0000_ffff_f0f0_00ff,0xff00_0000_0000_0000];
+    let source=Source {words:2,algebra:Algebra::BitLinear,phases:vec![Phase{next:None,cells:vec![
+        Cell::Write{dst:0,row:vec![masks[0],masks[1],0xabcd]},
+        Cell::Write{dst:1,row:vec![m,m,0x1234]},
+    ]}]};
+    let artifact=compile(&source).unwrap();
+    let verified=verify(&source,&artifact).unwrap();
+    let mut v8=NativeWasm::new(verified.wasm_bytes(),3,Algebra::BitLinear);
+    let tree=&artifact.trees[0];
+    for i in 0u64..128 {
+        let a=0xaaaaccaa01234567u64.wrapping_mul(i);
+        let b=0x1155baadfeed34f7u64.wrapping_mul(!i);
+        let x=(a&masks[0])^(b&masks[1])^0xabcd;
+        let expected=[x,x^b^0x1234];
+        v8.check(&[a,b],&[&tree.nodes[1]],&expected);
+        let cut=Execution::new(verified.clone(),&[a,b],Cursor {phase:0,at:0}).unwrap().grant(2);
+        assert_eq!(cut.words,expected);
+        assert_eq!(cut.work.wasm_calls,1);
+    }
+    native_ok(v8);
+}

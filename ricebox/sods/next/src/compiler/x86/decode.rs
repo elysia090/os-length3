@@ -1,0 +1,223 @@
+//! Byte stream to located typed operations. No transfer or state evaluation.
+use super::{
+    meaning::{Address, Arithmetic, Base, Gpr, Instruction, Load, Logic, Meaning, Operand, Operator, ScaledIndex, Store, Value},
+    profile::{DecodeError, Outside, Prefixes, Width},
+};
+
+pub(super) struct Reader<'a> {
+    bytes: &'a [u8],
+    start: usize,
+    next: usize,
+    base: u64,
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(bytes: &'a [u8], base: u64) -> Self {
+        Self { bytes, start: 0, next: 0, base }
+    }
+
+    pub fn read(&mut self) -> Result<Option<Meaning>, DecodeError> {
+        if self.next == self.bytes.len() {
+            return Ok(None);
+        }
+        self.start = self.next;
+        let op = self.instruction()?;
+        let next=self.base.checked_add(self.next as u64).ok_or(DecodeError::ScopeRange)?;
+        Ok(Some(op.meaning(self.pc(),next)))
+    }
+
+    fn pc(&self) -> u64 {
+        self.base + self.start as u64
+    }
+
+    fn take<const N: usize>(&mut self) -> Result<[u8; N], DecodeError> {
+        let consumed = self.next - self.start;
+        let left = self.bytes.len() - self.next;
+        if left < N && consumed + left < 15 {
+            return Err(DecodeError::Truncated {
+                pc: self.pc(), need: consumed+N, available: self.bytes.len()-self.start,
+            });
+        }
+        if consumed + N > 15 {
+            return Err(DecodeError::LengthLimit { pc: self.pc() });
+        }
+        let (head, _) = self.bytes[self.next..].split_first_chunk::<N>().expect("checked byte span");
+        self.next += N;
+        Ok(*head)
+    }
+
+    fn unsupported(&self, reason: Outside) -> DecodeError {
+        DecodeError::OutsideProfile { pc: self.pc(), reason }
+    }
+
+    fn instruction(&mut self) -> Result<Instruction, DecodeError> {
+        let mut p = Prefixes::default();
+        let [mut opcode] = self.take()?;
+        while p.take(opcode) {
+            [opcode] = self.take()?;
+        }
+        if p.cs()&&opcode!=0x0f {return Err(self.unsupported(Outside::PrefixOrOpcode(0x2e)));}
+        let width = p.width();
+        match opcode {
+            0x90 if !p.b() => Ok(Instruction::Nop),
+            0x90..=0x97 if width == Width::Qword => Ok(Instruction::Exchange {
+                left: Gpr::from_bits(0, false),
+                right: Gpr::from_bits(opcode & 7, p.b()),
+            }),
+            0x90..=0x97 => Err(self.unsupported(Outside::NarrowEffect)),
+            0x0f => self.extended(p),
+            0x98 if width!=Width::Word =>Ok(Instruction::ExtendAccumulator{
+                from:if width==Width::Qword {Width::Dword} else {Width::Word},to:width,
+            }),
+            0xb8..=0xbf => {
+                let value = match width {
+                    Width::Qword => u64::from_le_bytes(self.take()?),
+                    Width::Dword => u64::from(u32::from_le_bytes(self.take()?)),
+                    Width::Word => u64::from(u16::from_le_bytes(self.take()?)),
+                };
+                Ok(Instruction::Move {
+                    width,dst: Gpr::from_bits(opcode & 7, p.b()), src: Value::Immediate(value),
+                })
+            }
+            0x89 | 0x8b | 0x87 | 0x8d | 0xc7 => self.with_modrm(opcode,p),
+            0xe8|0xe9|0xeb if p.plain()=>{
+                let displacement=if opcode==0xeb {i64::from(i8::from_le_bytes(self.take()?))}
+                    else {i64::from(i32::from_le_bytes(self.take()?))};
+                Ok(Instruction::Direct {displacement,link:opcode==0xe8})
+            }
+            0x01|0x03|0x09|0x0b|0x21|0x23|0x29|0x2b|0x31|0x33|0x39|0x3b|0x81|0x83|0x85
+                =>self.alu(opcode,p),
+            _ => Err(self.unsupported(p.outside(opcode))),
+        }
+    }
+
+    fn alu(&mut self, opcode:u8,p:Prefixes)->Result<Instruction,DecodeError> {
+        let [modrm]=self.take()?;
+        let dir=(modrm>>3)&7;
+        let width=p.width();
+        let imm=matches!(opcode,0x81|0x83);
+        let group=if imm {dir} else {(opcode>>3)&7};
+        let (operator,write)=match (group,opcode) {
+            (_,0x85)=>(Operator::Logic(Logic::And),false),
+            (0,_) =>(Operator::Arithmetic(Arithmetic::Add),true),
+            (1,_) =>(Operator::Logic(Logic::Or),true),
+            (4,_) =>(Operator::Logic(Logic::And),true),
+            (5|7,_) =>(Operator::Arithmetic(Arithmetic::Subtract),group!=7),
+            (6,_) =>(Operator::Logic(Logic::Xor),true),
+            _=>return Err(self.unsupported(Outside::OpcodeExtension{opcode,field:dir})),
+        };
+        if modrm>>6!=3 {
+            return Err(self.unsupported(match (operator,write) {
+                (Operator::Arithmetic(_),false)=>Outside::MemoryCompare,
+                (Operator::Arithmetic(_),true)=>Outside::MemoryArithmetic,
+                (Operator::Logic(_),_)=>Outside::MemoryLogic,
+            }));
+        }
+        let rm=Gpr::from_bits(modrm&7,p.b());
+        let rg=Gpr::from_bits(dir,p.r());
+        let (dst,right)=match opcode {
+            0x81|0x83=>{
+                let imm=if opcode==0x83 {i64::from(i8::from_le_bytes(self.take()?))} else {
+                    match width {
+                        Width::Word=>i64::from(u16::from_le_bytes(self.take()?)),
+                        Width::Dword|Width::Qword=>i64::from(i32::from_le_bytes(self.take()?)),
+                    }
+                };
+                (rm,Operand::Immediate(imm as u64))
+            }
+            _ if opcode&2==0 => (rm,Operand::Register(rg)),
+            _ => (rg,Operand::Register(rm)),
+        };
+        Ok(Instruction::Alu {width,dst,operator,right,write})
+    }
+
+    fn extended(&mut self, p: Prefixes) -> Result<Instruction, DecodeError> {
+        let [op] = self.take()?;
+        if op != 0x1f {
+            return Err(self.unsupported(Outside::After0F(op)));
+        }
+        let [modrm] = self.take()?;
+        let group = (modrm >> 3) & 7;
+        if group != 0 {
+            return Err(self.unsupported(Outside::OpcodeExtension { opcode: op, field: group }));
+        }
+        // The addressing form sets instruction length, not a memory read.
+        if modrm >> 6 != 3 {
+            self.address(modrm >> 6, modrm & 7, p)?;
+        }
+        Ok(Instruction::Nop)
+    }
+
+    fn with_modrm(&mut self, opcode: u8, p: Prefixes) -> Result<Instruction, DecodeError> {
+        let [modrm] = self.take()?;
+        let mode = modrm >> 6;
+        let reg = Gpr::from_bits((modrm >> 3) & 7, p.r());
+        let rm = modrm & 7;
+        let width=p.width();
+        if opcode == 0x8d {
+            if mode == 3 { return Err(DecodeError::Ud { pc: self.pc() }); }
+            return Ok(Instruction::Lea { width, dst: reg, address: self.address(mode,rm,p)? });
+        }
+        if opcode == 0xc7 && (modrm >> 3) & 7 != 0 {
+            return Err(self.unsupported(Outside::OpcodeExtension { opcode, field: (modrm >> 3) & 7 }));
+        }
+        if mode!=3 {
+            if opcode==0x87 {return Err(self.unsupported(Outside::MemoryExchange));}
+            let address=self.address(mode,rm,p)?;
+            return Ok(match opcode {
+                0x8b=>Instruction::Load {dst:reg,access:Load{address,width}},
+                0x89=>Instruction::Store(Store {address,width,value:Value::Register(reg)}),
+                0xc7=>Instruction::Store(Store {address,width,value:Value::Immediate(self.move_imm(width)?)}),
+                _=>unreachable!("memory ModRM profile"),
+            });
+        }
+        let other = Gpr::from_bits(rm, p.b());
+        if opcode == 0xc7 {
+
+            return Ok(Instruction::Move {width,dst:other,src:Value::Immediate(self.move_imm(width)?)});
+
+        }
+        if opcode == 0x87 && width != Width::Qword {
+            return Err(self.unsupported(Outside::NarrowEffect));
+        }
+        Ok(match opcode {
+            0x89 => Instruction::Move { width,dst: other, src: Value::Register(reg) },
+            0x8b => Instruction::Move { width,dst: reg, src: Value::Register(other) },
+            0x87 => Instruction::Exchange { left: reg, right: other },
+            _ => unreachable!("covered ModRM family"),
+        })
+    }
+
+    fn move_imm(&mut self,width:Width)->Result<u64,DecodeError> {
+        Ok(match width {
+            Width::Qword=>i64::from(i32::from_le_bytes(self.take()?)) as u64,
+            Width::Dword=>u64::from(u32::from_le_bytes(self.take()?)),
+            Width::Word=>u64::from(u16::from_le_bytes(self.take()?)),
+        })
+    }
+
+    fn address(&mut self, mode: u8, rm: u8, p: Prefixes) -> Result<Address, DecodeError> {
+        let (base, index) = if rm == 4 {
+            let [sib] = self.take()?;
+            let encoded_index = (sib >> 3) & 7;
+            let index = (p.x() || encoded_index != 4).then(|| ScaledIndex {
+                reg: Gpr::from_bits(encoded_index, p.x()), multiplier: 1 << (sib >> 6),
+            });
+            let encoded_base = sib & 7;
+            let base = if mode == 0 && encoded_base == 5 { Base::None }
+                else { Base::Register(Gpr::from_bits(encoded_base, p.b())) };
+            (base, index)
+        } else if mode == 0 && rm == 5 {
+            (Base::NextRip, None)
+        } else {
+            (Base::Register(Gpr::from_bits(rm, p.b())), None)
+        };
+        let displacement = match mode {
+            1 => i64::from(i8::from_le_bytes(self.take()?)),
+            2 => i64::from(i32::from_le_bytes(self.take()?)),
+            0 if matches!(base, Base::None | Base::NextRip) => i64::from(i32::from_le_bytes(self.take()?)),
+            _ => 0,
+        };
+        Ok(Address { base, index, displacement })
+    }
+}

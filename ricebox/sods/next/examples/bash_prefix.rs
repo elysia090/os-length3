@@ -1,0 +1,133 @@
+//! Exercise an authenticated entry prefix and first control/store boundary.
+//! This does not spawn or emulate Bash beyond the checked entry scope.
+use std::{env,fs,num::NonZeroU64};
+
+use sods_verifieder::{
+    compiler::{compile,elf::Image,x86},
+    execution::{initial_stack::{AuxInputs,Request},memory::Memory,
+        x86::{FrontierStop,bind,grant_frontier}},
+    verifieder::{elf::verify_entry,frontier,x86::verify_image},
+};
+
+fn main() -> Result<(),Box<dyn std::error::Error>> {
+    let path=env::args().nth(1).ok_or("usage: bash_prefix ELF")?;
+    let image=Image::parse_at(fs::read(&path)?,Some(0x400000))
+        .map_err(|e|format!("ELF: {e:?}"))?;
+    let entry=image.entry();
+    let fetched=image.entry_code(64).map_err(|e|format!("entry authorization: {e:?}"))?;
+    let bytes=fetched.bytes();
+    let mut at=0;
+    let (control,stop)=loop {
+        if at==bytes.len() {return Err("prefix did not reach an unsupported boundary".into());}
+        match x86::meaning(&bytes[at..],entry+at as u64) {
+            Ok(effect) if effect.is_quiet()=>at=(effect.next_rip-entry) as usize,
+            Ok(effect)=>break (Some(effect),format!("{:?}",effect.flow)),
+            Err(stop)=>break (None,format!("{stop:?}")),
+        }
+    };
+    let argv:&[&[u8]]=&[b"bash",b"--noprofile",b"--norc",b"-c",
+        br#"printf '%s\n' "$1"; printf 'err:%s\n' "$1" >&2; printf 'post:%s\n' "$1"; exit 37"#,
+        b"sh",b"prefix-witness"];
+    let request=Request{
+        stack:0x7000_0000..0x7001_0000,argv,environment:&[],
+        executable_name:path.as_bytes(),
+        aux:AuxInputs{uid:0,euid:0,gid:0,egid:0,secure:false,clock_ticks:NonZeroU64::new(100).unwrap(),
+            hwcap:0,hwcap2:0,random:[0;16]},
+    };
+    let stack_end=request.stack.end;
+    let mut memory=Memory::prepare(&image,request,16).map_err(|e|format!("memory: {e:?}"))?;
+    let initial=memory.initial_state();
+    let prefix=image.entry_code(at).map_err(|e|format!("prefix authority: {e:?}"))?
+        .translate().map_err(|e|format!("prefix representation: {e:?}"))?;
+    let algebra=prefix.source().algebra;
+    let expected_count=prefix.entries().len();
+    let artifact=compile(prefix.source())?;
+    let checked=verify_entry(&image,at,&artifact).map_err(|e|format!("verify entry: {e:?}"))?;
+    let cut=bind(&checked,&initial).map_err(|e|format!("bind: {e:?}"))?.grant(u64::MAX);
+    assert_eq!((cut.retired,cut.used,cut.state.rip),(expected_count as u64,expected_count as u64,entry+at as u64));
+    println!("AUTHORIZED ENTRY prefix only: start={entry:#x} next={:#x} bytes={at} retired={} kernelCalls={} algebra={algebra:?} undefinedRflags={:#x}",
+        cut.state.rip,cut.retired,cut.work.wasm_calls,cut.undefined_rflags);
+    println!("initial RSP={:#x} final RSP={:#x} RDI={:#x} RSI={:#x} RBP={:#x} stackBytes={} relocationsReadNotApplied={}",
+        initial.gpr[4],cut.state.gpr[4],cut.state.gpr[7],cut.state.gpr[6],cut.state.gpr[5],
+        stack_end-initial.gpr[4],image.relative_relocations());
+    let mut state=cut.state;
+    if let Some(effect)=control {
+        let size=(effect.next_rip-effect.pc) as usize;
+        let code=compile(&x86::frontier_source(effect).map_err(|e|format!("frontier source: {e:?}"))?)?;
+        let action=frontier::verify(&image,effect.pc,size,effect,&code)
+            .map_err(|e|format!("frontier verification: {e:?}"))?;
+        let saved=state.clone();
+        let zero=grant_frontier(&action,&mut memory,&mut state,0).map_err(|e|format!("zero: {e:?}"))?;
+        assert_eq!((zero.used,zero.retired,zero.stop,zero.work.wasm_calls),(0,0,FrontierStop::Budget,0));
+        assert_eq!(saved,state);
+        let ck=grant_frontier(&action,&mut memory,&mut state,1).map_err(|e|format!("funded: {e:?}"))?;
+        assert_eq!((ck.used,ck.retired,ck.stop,ck.work.wasm_calls),(1,1,FrontierStop::Continue,1));
+        assert_eq!(state.rflags,saved.rflags);
+        println!("AUTHORIZED FRONTIER pc={:#x} next={:#x} used={} retired={} kernelCalls={} RSP {:#x} -> {:#x}",
+            saved.rip,state.rip,ck.used,ck.retired,ck.work.wasm_calls,saved.gpr[4],state.gpr[4]);
+        if matches!(effect.store,Some(_)) {
+            let pushed=u64::from_le_bytes(memory.read::<8>(state.gpr[4]).map_err(|e|format!("stack readback: {e:?}"))?);
+            assert_eq!(pushed,effect.next_rip);
+            println!("return word={pushed:#x} dirtyPages={}",memory.dirty_pages());
+        }
+    }
+    let window=image.executable(state.rip,32).map_err(|e|format!("next code inspection: {e:?}"))?;
+    let mut n=0;
+    while n<window.bytes().len() {
+        match x86::meaning(&window.bytes()[n..],state.rip+n as u64) {
+            Ok(effect) if effect.is_quiet()=>n=(effect.next_rip-state.rip) as usize,
+            _=>break,
+        }
+    }
+    if n!=0 {
+        let start=state.rip;
+        let translated=image.executable(start,n).map_err(|e|format!("landing bytes: {e:?}"))?
+            .translate().map_err(|e|format!("landing translation: {e:?}"))?;
+        let candidate=compile(translated.source())?;
+        let checked=verify_image(translated,&candidate)?;
+        let landed=bind(&checked,&state).map_err(|e|format!("landing bind: {e:?}"))?.grant(u64::MAX);
+        state=landed.state;
+        println!("AUTHORIZED LANDING pc={start:#x} next={:#x} bytes={n} used={} retired={} kernelCalls={} RSP={:#x} RFLAGS={:#x}",
+            state.rip,landed.used,landed.retired,landed.work.wasm_calls,state.gpr[4],state.rflags);
+    }
+    let next=&window.bytes()[n..];
+    let mut consumed=0;
+    if let Ok(m)=x86::meaning(next,state.rip)
+        && m.load.is_some()
+    {
+        consumed=(m.next_rip-m.pc) as usize;
+        let c=compile(&x86::frontier_source(m).map_err(|e|format!("read source: {e:?}"))?)?;
+        let plan=frontier::verify(&image,m.pc,consumed,m,&c).map_err(|e|format!("read verify: {e:?}"))?;
+        let prior=state.clone();
+        let x=grant_frontier(&plan,&mut memory,&mut state,1).map_err(|e|format!("read grant: {e:?}"))?;
+        assert_eq!((x.used,x.retired,x.stop),(1,1,FrontierStop::Continue));
+        assert_eq!(prior.rflags,state.rflags);
+        // The exact pinned entry reaches MOV EAX,[RDI], reading argc.
+        println!("AUTHORIZED READ pc={:#x} next={:#x} used={} retired={} readBytes={} kernelCalls={} RAX={:#x}",
+            prior.rip,state.rip,x.used,x.retired,x.read_bytes,x.work.wasm_calls,state.gpr[0]);
+    }
+    if consumed!=0 {
+        let start=state.rip;
+        let view_bytes=image.executable(start,32).map_err(|e|format!("view bytes: {e:?}"))?;
+        let mut len=0;
+        while len<view_bytes.bytes().len() {
+            match x86::meaning(&view_bytes.bytes()[len..],start+len as u64) {
+                Ok(m) if m.is_quiet()=>len=(m.next_rip-start) as usize,
+                _=>break,
+            }
+        }
+        if len!=0 {
+            let translated=image.executable(start,len).map_err(|e|format!("view scope: {e:?}"))?
+                .translate().map_err(|e|format!("view normalization: {e:?}"))?;
+            let artifact=compile(translated.source())?;
+            let checked=verify_image(translated,&artifact)?;
+            let cut=bind(&checked,&state).map_err(|e|format!("view bind: {e:?}"))?.grant(u64::MAX);
+            state=cut.state;
+            println!("AUTHORIZED QUIET VIEWS pc={start:#x} next={:#x} bytes={len} used={} retired={} kernelCalls={} RAX={:#x} RFLAGS={:#x}",
+                state.rip,cut.used,cut.retired,cut.work.wasm_calls,state.gpr[0],state.rflags);
+        }
+    }
+    let next=image.executable(state.rip,7).map_err(|e|format!("next scope: {e:?}"))?;
+    println!("NOT A PROCESS EXIT: next RIP={:#x} raw={:02x?}; entry boundary={stop}",state.rip,next.bytes());
+    Ok(())
+}
