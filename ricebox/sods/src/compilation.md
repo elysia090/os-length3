@@ -111,22 +111,25 @@ An early comparison of a countdown register can bound the initial hot
 work estimate; it does not skip the comparison in the generated loop.
 
 
-Hot register-only ADD/SUB loops can read the countdown register provided
-that only the final DEC writes it. For the homogeneous one-lap transform T,
-the compiler applies D = T - I to each relevant basis column at most four
-times, using wrapping u64 arithmetic and the actual instruction order. A
-zero fourth difference certifies an exact cubic or lower polynomial for any
-number k of complete prefix laps. More than 64 nonzero terms or a failed
-certificate keeps the prior matrix-power or direct path. The initial entry
-object never emits the polynomial. The short-grant cutoff is a heuristic.
+Hot register-only ADD/SUB loops can read the countdown register when
+only the final DEC writes it. For a one-lap transform `T`, apply `D = T - I`
+to every relevant basis column using wrapping u64 arithmetic and the
+actual instruction order. A polynomial is exact once the next difference
+vanishes on each column. The number of writable registers bounds the
+search; reaching that bound is not itself a proof. Higher-order or dense
+prefixes must fit a code-size budget derived from the literal lap and the
+maximum useful grant. When the proof or budget fails, the existing
+matrix-power or ordered evaluation still runs the same loop. Initial
+entry objects do not emit this polynomial.
 
-The counter stays separate when unread. When a Qword operand reads the
-counter of a DEC32 loop, a long grant executes the first lap literally to
-observe the original high bits and any initial wrap. The remaining prefix
-stops before the counter reaches zero. Binomial weights use an exact unsigned
-halving and the inverse of three modulo 2^64. Wasm stages all polynomial
-outputs before writing any register. The last real ADD/SUB supplies CF, DEC
-supplies the other status flags, and the ordinary cursor handles partial laps.
+When a Qword operand reads a DEC32 counter, execute the first lap
+literally so its reads see the original high bits and any wrap. The
+remaining prefix stops before the counter reaches zero. To compute
+binomial weights modulo 2^64, cancel the powers of two before a wrapping
+product, then multiply by the modular inverse of the odd factorial part.
+Stage all polynomial outputs before writing any register. The last
+ADD/SUB supplies CF, DEC supplies the other status flags, and the
+ordinary cursor handles partial laps.
 
 FP and packed register countdowns use the same observed linear lap as
 integer registers. Each PC needs a current dependency, each edge must

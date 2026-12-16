@@ -7,6 +7,7 @@ import './vector-countdown.test.ts';
 import './linux.test.ts';
 import './regions.test.ts';
 import './grouped-entry.test.ts';
+import './register-loop/newton.test.ts';
 import './resident-start.test.ts';
 
 import './public.test.ts';
