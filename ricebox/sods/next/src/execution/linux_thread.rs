@@ -1,4 +1,4 @@
-//! Bounded Linux thread services and their checked request owner.
+//! Bounded Linux user services and their checked request owner.
 //! Service state publishes only with the one authenticated core reply.
 //! No host syscall is made by the modeled owner.
 use crate::compiler::elf::USER_END;
@@ -6,6 +6,9 @@ use crate::compiler::elf::USER_END;
 pub const ARCH_PRCTL: i32 = 158;
 pub const ARCH_SET_FS: i32 = 0x1002;
 pub const SET_TID_ADDRESS: i32 = 218;
+const WRITE:i32=1;
+const EXIT:i32=60;
+const EXIT_GROUP:i32=231;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Call {
@@ -118,7 +121,8 @@ use crate::{
     model::Cursor,
     verifieder::frontier::Checked,
 };
-use super::{Execution,ExecutionError,Scope,Stop,Ticket,Work,memory::Memory,
+use super::{Execution,ExecutionError,Scope,Stop,Ticket,Work,initial_stack::Request,
+    memory::{Fault,MapError,Memory},
     x86::{Cut,FrontierCut,FrontierGrantError,State,WordBindError,XmmBank,bind_word_with_xmm,grant_frontier_with_owner}};
 
 /// Signed Linux x86-64 syscall number and exact captured argument words.
@@ -136,7 +140,7 @@ impl Offer {
 }
 
 #[derive(Clone,Debug,PartialEq,Eq)]
-pub enum SyscallStop { Budget, Awaiting, Offer(Offer) }
+pub enum SyscallStop { Budget, Awaiting, Offer(Offer), Exited { status:u8 } }
 
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct SyscallCut {
@@ -146,13 +150,35 @@ pub struct SyscallCut {
     pub stop:SyscallStop,
 }
 
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Stream { Stdout, Stderr }
+
+/// A write returns owned bytes, never a live guest view or a host descriptor.
+/// A process exit has no return value or subsequent user-mode PC.
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub enum Completion {
+    Returned(i64),
+    Output { stream:Stream, bytes:Vec<u8> },
+    Exit { status:u8 },
+}
+
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct SyscallAck {
     pub used:u64,
     pub retired:u64,
-    pub reply:i64,
+    pub completion:Completion,
     pub thread:ThreadState,
     pub work:Work,
+}
+
+impl SyscallAck {
+    pub fn reply(&self)->Option<i64> {
+        match &self.completion {
+            Completion::Returned(value)=>Some(*value),
+            Completion::Output{bytes,..}=>Some(bytes.len() as i64),
+            Completion::Exit{..}=>None,
+        }
+    }
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -160,6 +186,15 @@ pub enum SyscallError {
     WrongOwner, WrongRip{expected:u64,actual:u64}, WrongEffect,
     OutsideFlags, OutsideReturnAddress{rip:u64}, Ticket,
     Unsupported(Outside), Execution(ExecutionError),
+    NoProcess, OutputDescriptor { fd:i32 }, ZeroWrite,
+    OutputLimit { count:u64, remaining:usize }, OutputCapacity,
+    OutputRead(Fault), ExitRequiresClearTid { address:u64 }, Exited { status:u8 },
+}
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum StartError {
+    UnappliedRelocations { count:usize },
+    Memory(MapError),
 }
 
 struct Pending {
@@ -168,19 +203,59 @@ struct Pending {
     next_rip:u64,
 }
 
+enum Life {
+    Running,
+    Waiting(Pending),
+    Exited(u8),
+}
+
+enum Resolution<'a> {
+    Thread(Prepared<'a>),
+    Output(Stream,Vec<u8>),
+    Exit(u8),
+}
+
+impl Resolution<'_> {
+    fn reply(&self)->Option<u64> {
+        match self {
+            Self::Thread(r)=>Some(r.value() as u64),
+            Self::Output(_,bytes)=>Some(bytes.len() as u64),
+            Self::Exit(_)=>None,
+        }
+    }
+}
+
 /// The live memory, architectural state, and Linux thread move to one
-/// owner. No mutable CPU/memory borrow escapes while its request is pending.
+/// owner. No mutable CPU/memory borrow escapes while waiting or after exit.
 pub struct UserTask<'a> {
     memory:Memory<'a>,
     state:State,
     xmm:XmmBank,
     thread:Thread,
-    pending:Option<Pending>,
+    life:Life,
+    // None describes a live thread witness, not a launched single process.
+    output_left:Option<usize>,
 }
 
 impl<'a> UserTask<'a> {
+    /// Start at the ELF-owned entry and stack, with only captured stdout
+    /// and stderr. No relocation, extra thread, namespace or host fd.
+    pub fn prepare(
+        image:&'a crate::compiler::elf::Image, input:Request<'_>, tid:Tid,
+        dirty_limit:usize, output_limit:usize,
+    )->Result<Self,StartError> {
+        let count=image.relative_relocations();
+        if count!=0 {return Err(StartError::UnappliedRelocations{count});}
+        let memory=Memory::prepare(image,input,dirty_limit).map_err(StartError::Memory)?;
+        let entry=memory.initial_state();
+        let mut task=Self::from_live(memory,entry,tid);
+        task.output_left=Some(output_limit);
+        Ok(task)
+    }
+
     pub fn from_live(memory:Memory<'a>,state:State,tid:Tid)->Self {
-        Self{memory,state,xmm:XmmBank::Unavailable,thread:Thread::new(tid),pending:None}
+        Self{memory,state,xmm:XmmBank::Unavailable,thread:Thread::new(tid),
+            life:Life::Running,output_left:None}
     }
 
     pub fn state(&self)->&State {&self.state}
@@ -192,7 +267,7 @@ impl<'a> UserTask<'a> {
     /// Attach the caller's declared vector resource once, never during
     /// an outstanding request and never by advertising a CPU feature.
     pub fn attach_xmm(&mut self,bank:XmmBank)->bool {
-        if self.pending.is_some() || !matches!(self.xmm,XmmBank::Unavailable)
+        if !matches!(self.life,Life::Running) || !matches!(self.xmm,XmmBank::Unavailable)
             || matches!(bank,XmmBank::Unavailable) {return false;}
         self.xmm=bank;
         true
@@ -201,7 +276,11 @@ impl<'a> UserTask<'a> {
     pub fn grant_words(
         &mut self,checked:&crate::verifieder::word_cut::Checked<'a>,fund:u64,
     )->Result<Cut,WordBindError> {
-        if self.pending.is_some() {return Err(WordBindError::RequestPending);}
+        match self.life {
+            Life::Waiting(_)=>return Err(WordBindError::RequestPending),
+            Life::Exited(status)=>return Err(WordBindError::TaskExited{status}),
+            Life::Running=>{},
+        }
         let mut run=bind_word_with_xmm(checked,&self.memory,&self.state,self.xmm.clone())?;
         let cut=run.grant(fund);
         self.state=cut.state.clone();
@@ -210,25 +289,30 @@ impl<'a> UserTask<'a> {
     }
 
     pub fn grant_frontier(&mut self,checked:&Checked<'_>,fund:u64)->Result<FrontierCut,FrontierGrantError> {
-        if self.pending.is_some() {return Err(FrontierGrantError::RequestRequiresOwner);}
+        match self.life {
+            Life::Waiting(_)=>return Err(FrontierGrantError::RequestRequiresOwner),
+            Life::Exited(status)=>return Err(FrontierGrantError::TaskExited{status}),
+            Life::Running=>{},
+        }
         grant_frontier_with_owner(checked,&mut self.memory,&mut self.state,fund,&self.xmm,Some(self.thread.state().fs_base))
     }
 
     pub fn live_mut(&mut self)->Option<(&mut Memory<'a>,&mut State)> {
-        self.pending.is_none().then_some((&mut self.memory,&mut self.state))
+        matches!(self.life,Life::Running).then_some((&mut self.memory,&mut self.state))
     }
 
     /// Fuel first. Capture one authenticated core request and withhold
     /// the complete architectural publication on the wait boundary.
     pub fn grant_syscall(&mut self,checked:&Checked<'_>,fund:u64)->Result<SyscallCut,SyscallError> {
+        let empty=|stop|SyscallCut{used:0,retired:0,work:Work::default(),stop};
+        if let Life::Exited(status)=self.life {return Ok(empty(SyscallStop::Exited{status}));}
         let (image,effect,plan)=checked.parts();
         if !self.memory.belongs_to(image) {return Err(SyscallError::WrongOwner);}
         if self.state.rip!=effect.pc {
             return Err(SyscallError::WrongRip{expected:effect.pc,actual:self.state.rip});
         }
         if effect.system!=Some(SystemEffect::SystemCall64) {return Err(SyscallError::WrongEffect);}
-        let empty=|stop|SyscallCut{used:0,retired:0,work:Work::default(),stop};
-        if self.pending.is_some() {return Ok(empty(SyscallStop::Awaiting));}
+        if matches!(self.life,Life::Waiting(_)) {return Ok(empty(SyscallStop::Awaiting));}
         if fund==0 {return Ok(empty(SyscallStop::Budget));}
         if effect.next_rip>=USER_END {return Err(SyscallError::OutsideReturnAddress{rip:effect.next_rip});}
         // This user ABI profile omits debug, virtual-8086, alignment
@@ -253,31 +337,77 @@ impl<'a> UserTask<'a> {
         debug_assert_eq!((&*service,request.used,request.retired),(SERVICE,1,0));
         let [rdi,rsi,rdx,r10,r8,r9]=[7,6,2,10,8,9].map(|index|request.words[index]);
         let offer=Offer{number_word:argument,arguments:[rdi,rsi,rdx,r10,r8,r9],ticket};
-        self.pending=Some(Pending{core,next_rip:effect.next_rip,offer:offer.clone()});
+        self.life=Life::Waiting(Pending{core,next_rip:effect.next_rip,offer:offer.clone()});
         work+=request.work;
         Ok(SyscallCut{used:request.used,retired:request.retired,work,stop:SyscallStop::Offer(offer)})
     }
 
-    /// Resolve only a supported service belonging to this frozen offer.
-    /// Wrong/replayed or unresolved offers do not publish any update.
+    /// Plan using the frozen owner and its authenticated arguments.
+    /// Failed preparation does not consume the offer, fuel or a single byte.
     pub fn ack_syscall(&mut self,offer:&Offer)->Result<SyscallAck,SyscallError> {
-        let pending=self.pending.as_mut().ok_or(SyscallError::Ticket)?;
+        let pending=match &mut self.life {
+            Life::Waiting(pending)=>pending,
+            Life::Running=>return Err(SyscallError::Ticket),
+            Life::Exited(status)=>return Err(SyscallError::Exited{status:*status}),
+        };
         if offer!=&pending.offer {return Err(SyscallError::Ticket);}
         let captured=&pending.offer;
-        let call=Call::from_registers(captured.number_word,captured.arguments[0],captured.arguments[1])
-            .map_err(SyscallError::Unsupported)?;
-        let prepared=self.thread.prepare(call);
-        let reply=prepared.value();
-        if !pending.core.reply(&captured.ticket,reply as u64) {return Err(SyscallError::Ticket);}
+        let [a,b,c,..]=captured.arguments;
+        let resolution=match captured.number() {
+            WRITE=>{
+                let remaining=self.output_left.ok_or(SyscallError::NoProcess)?;
+                let stream=match a as i32 {
+                    1=>Stream::Stdout,
+                    2=>Stream::Stderr,
+                    fd=>return Err(SyscallError::OutputDescriptor{fd}),
+                };
+                if c==0 {return Err(SyscallError::ZeroWrite);}
+                let length=usize::try_from(c).ok().filter(|&n|n<=remaining)
+                    .ok_or(SyscallError::OutputLimit{count:c,remaining})?;
+                let mut bytes=Vec::new();
+                bytes.try_reserve_exact(length).map_err(|_|SyscallError::OutputCapacity)?;
+                bytes.resize(length,0);
+                self.memory.read_into(b,&mut bytes).map_err(SyscallError::OutputRead)?;
+                Resolution::Output(stream,bytes)
+            }
+            EXIT|EXIT_GROUP=>{
+                let _=self.output_left.ok_or(SyscallError::NoProcess)?;
+                let address=self.thread.state().clear_child_tid;
+                if address!=0 {return Err(SyscallError::ExitRequiresClearTid{address});}
+                Resolution::Exit(a as u8)
+            }
+            _=>{
+                let call=Call::from_registers(captured.number_word,a,b)
+                    .map_err(SyscallError::Unsupported)?;
+                Resolution::Thread(self.thread.prepare(call))
+            }
+        };
+
+        let reply=resolution.reply();
+        if !pending.core.complete_request(&captured.ticket,reply) {return Err(SyscallError::Ticket);}
         let done=pending.core.grant(0);
         debug_assert_eq!((done.stop,done.total_used,done.total_retired),(Stop::Exit,1,1));
-        // After validation both publications are infallible, and no
-        // external observer can see either half inside this owner method.
-        let thread=prepared.acknowledge().state;
-        self.state.gpr.copy_from_slice(&done.words[..WORDS]);
-        self.state.rip=pending.next_rip;
-        self.state.rflags=done.words[SAVED_FLAGS];
-        self.pending=None;
-        Ok(SyscallAck{used:0,retired:1,reply,thread,work:done.work})
+        // Everything fallible precedes this publication. A nonreturning
+        // completion never commits the projected RCX/R11/RIP or a fake RAX.
+        if reply.is_some() {
+            self.state.gpr.copy_from_slice(&done.words[..WORDS]);
+            self.state.rip=pending.next_rip;
+            self.state.rflags=done.words[SAVED_FLAGS];
+        }
+        let (life,completion,thread)=match resolution {
+            Resolution::Thread(prepared)=>{
+                let ack=prepared.acknowledge();
+                (Life::Running,Completion::Returned(ack.value),ack.state)
+            }
+            Resolution::Output(stream,bytes)=>{
+                *self.output_left.as_mut().expect("prepared output limit")-=bytes.len();
+                (Life::Running,Completion::Output{stream,bytes},self.thread.state())
+            }
+            Resolution::Exit(status)=>{
+                (Life::Exited(status),Completion::Exit{status},self.thread.state())
+            }
+        };
+        self.life=life;
+        Ok(SyscallAck{used:0,retired:1,completion,thread,work:done.work})
     }
 }

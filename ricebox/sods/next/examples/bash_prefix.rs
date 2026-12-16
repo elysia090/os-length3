@@ -519,7 +519,7 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
     if guest.state().rip==0x5192d5 {
         let base=guest.state().gpr[6];
         let (offer,ack)=grant_linux(&image,&mut guest,&mut totals)?;
-        assert_eq!((offer.number(),offer.arguments()[0],ack.reply,ack.thread.fs_base),(158,0x1002,0,base));
+        assert_eq!((offer.number(),offer.arguments()[0],ack.reply().unwrap(),ack.thread.fs_base),(158,0x1002,0,base));
         assert_eq!(guest.state().rip,0x5192d7);
         let (memory,state)=guest.live_mut().unwrap();
         assert_eq!(grant_current(&image,memory,state,&mut totals)?.read_bytes,8);
@@ -560,7 +560,7 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
         run_owner_quiet(&image,&mut guest,&mut totals)?;
         assert_eq!(guest.state().rip,0x513e96);
         let (offer,ack)=grant_linux(&image,&mut guest,&mut totals)?;
-        assert_eq!((offer.number(),ack.reply,ack.thread.clear_child_tid),(218,1,offer.arguments()[0]));
+        assert_eq!((offer.number(),ack.reply().unwrap(),ack.thread.clear_child_tid),(218,1,offer.arguments()[0]));
         assert_eq!(ack.thread.fs_base,0x5a4b18);
         assert_eq!(grant_owner_current(&image,&mut guest,&mut totals)?.written_bytes,4);
         for _ in 0..2 {
@@ -861,9 +861,9 @@ fn grant_linux(image:&Image,guest:&mut UserTask<'_>,totals:&mut Totals)
     assert_eq!((ack.used,ack.retired),(0,1));
     let next=guest.state();
     assert_eq!((next.rip,next.gpr[0],next.gpr[1],next.gpr[11],next.rflags),
-        (permit.meaning().next_rip,ack.reply as u64,permit.meaning().next_rip,saved.rflags,saved.rflags));
+        (permit.meaning().next_rip,ack.reply().unwrap() as u64,permit.meaning().next_rip,saved.rflags,saved.rflags));
     println!("AUTHORIZED LINUX REQUEST pc={:#x} next={:#x} number={} reply={} fsBase={:#x} clearTid={:#x} grant={}/{} ack={}/{}",
-        saved.rip,next.rip,offer.number(),ack.reply,ack.thread.fs_base,ack.thread.clear_child_tid,
+        saved.rip,next.rip,offer.number(),ack.reply().unwrap(),ack.thread.fs_base,ack.thread.clear_child_tid,
         request.used,request.retired,ack.used,ack.retired);
     Ok((offer,ack))
 }

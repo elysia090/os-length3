@@ -325,10 +325,19 @@ impl Execution {
         Ok(())
     }
     pub fn reply(&mut self,ticket:&Ticket,value:u64)->bool {
+        self.complete_request(ticket,Some(value))
+    }
+
+    /// Both a reply and a nonreturning owner effect consume the one paid
+    /// request. A nonreturning effect has no guest return word or successor.
+    fn complete_request(&mut self,ticket:&Ticket,value:Option<u64>)->bool {
         if self.pending.as_ref().is_none_or(|p| &p.ticket!=ticket) {return false;}
         let Pending {resume,reply,..}=self.pending.take().unwrap();
-        self.state[reply]=value;self.pc=resume.pc;
-        if resume.ended {self.halt=Some(Stop::Exit);}
+        if let Some(value)=value {
+            self.state[reply]=value;
+            self.pc=resume.pc;
+        }
+        if value.is_none() || resume.ended {self.halt=Some(Stop::Exit);}
         self.retired+=1;
         true
     }

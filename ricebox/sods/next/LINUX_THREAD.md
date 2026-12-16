@@ -19,15 +19,49 @@ Regranting while pending, foreign or consumed offers, and unresolved
 services publish nothing. Unresolved service numbers are not fabricated
 errors or successful process exits.
 
-The owner currently supports Linux syscall 158 operation 0x1002
+The modeled thread services are Linux syscall 158 operation 0x1002
 (`arch_prctl(ARCH_SET_FS, base)`) and syscall 218
 (`set_tid_address(address)`). The syscall number and arch_prctl operation
 use the low signed 32-bit words. The first installs the full lower-LA48 FS
 base, or returns -EPERM without changing it. The second registers the
 full pointer, including zero to clear; it does not dereference the pointee
 and returns the owner's positive virtual TID. This model does not claim
-kernel privilege-state or interrupt semantics, FS-relative x86 memory
-translation, exit-time clear/wake, or other Linux services.
+kernel privilege-state or interrupt semantics or exit-time clear/wake.
+
+## Bounded process completion
+
+From a static ELF snapshot, `UserTask::prepare` installs the existing
+private stack and initial RIP. It rejects an image with unapplied relative
+relocations and takes an explicit total output-byte limit. This constructor
+does not add a second executor. It binds the same checked word ranges and
+frontier requests to the one task owner. A live thread supplied directly by
+a caller does not acquire a process output or exit authority.
+
+With this authority, `write` (1) can complete a positive-length,
+fully readable and in-budget snapshot to fd 1 (stdout) or fd 2 (stderr).
+No host descriptor or borrowed guest bytes are given to an embedder.
+The matching acknowledgment returns one owned byte event, returns the byte
+count in RAX, and publishes the saved link/flags/next RIP with one retirement.
+The authority of a later byte cannot be inferred from a readable first byte.
+If descriptor, capacity or read authority is missing, the pending offer remains
+frozen, with no partial output or second fuel debit. These are typed admission
+stops, not claims about general Linux short writes or guest errnos.
+
+`exit` (60) and `exit_group` (231) finalize this single task only with no
+registered clear-child-tid action. The terminal observation is the low eight
+bits of the status; there is no RAX reply or subsequent user RIP. A terminal
+task cannot reenter a checked range, mutate the live state, or acknowledge
+the consumed offer again. The core's internal scope end is not a process exit.
+
+The conditional contract excludes zero-length writes, host I/O or sinks,
+stdin, pipes, a namespace, multiple threads, signals and registered exit
+cleanup. It is not a JS package or machine-boot interface.
+`tests/user_process.rs` compares identical tiny ET_EXEC bytes to an
+independent Linux process: 13 used/retired, binary stdout and stderr,
+exit 37 with trailing bytes not run, both exit encodings and funded splits.
+`proof/OwnerProcess.lean` checks the output/termination laws on the
+abstract owned snapshot, not ELF parsing or Rust.
+
 
 The pinned Bash example issues the actual `0f 05` at `0x5192d5`.
 The owned operation installs FS base `0x5a4b18` and returns zero with
@@ -46,7 +80,8 @@ covers entitlement, freezing, one-shot commit and rejection in the
 abstract protocol; it does not prove Rust or actual x86 hardware behavior.
 
 ```sh
-RUSTFLAGS=-Dwarnings cargo test --locked --offline --test linux_thread --test syscall_owner
+RUSTFLAGS=-Dwarnings cargo test --locked --offline --test linux_thread --test syscall_owner --test user_process
 RUSTFLAGS=-Dwarnings cargo test --locked --offline --test compiler actual_wasm_projects_syscall_return_pc_and_flags_snapshot
 lean -DwarningAsError=true proof/OwnerRequest.lean
+lean -DwarningAsError=true proof/OwnerProcess.lean
 ```

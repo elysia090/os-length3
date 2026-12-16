@@ -101,6 +101,7 @@ pub enum FrontierGrantError {
     WrongRip { expected:u64, actual:u64 },
     OutsideDebugOrAlignmentProfile,
     RequestRequiresOwner,
+    TaskExited{status:u8},
     OutsideXmmBank{rip:u64},
     UnresolvedXmm{word:usize},
     MissingFsBase{rip:u64},
@@ -311,6 +312,7 @@ pub struct WordRun<'c,'a> {
 pub enum WordBindError {
     WrongCodeOwner,
     RequestPending,
+    TaskExited{status:u8},
     OutsideEntries{rip:u64},
     OutsideDebugProfile{rip:u64},
 }

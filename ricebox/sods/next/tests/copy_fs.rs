@@ -153,7 +153,7 @@ fn fs_load_uses_authenticated_live_base_and_preserves_other_state(){
     state.gpr[7]=0x1002;
     let mut task=UserTask::from_live(m,state,Tid::new(17).unwrap());
     let SyscallStop::Offer(offer)=task.grant_syscall(&syscall,1).unwrap().stop else{panic!("missing offer")};
-    assert_eq!(task.ack_syscall(&offer).unwrap().reply,0);
+    assert_eq!(task.ack_syscall(&offer).unwrap().reply(),Some(0));
     assert_eq!(task.thread_state().fs_base,tls);
     let start=task.state().clone();
     let zero=task.grant_frontier(&fs,0).unwrap();
@@ -249,7 +249,7 @@ payload: .skip 8
     let mut state=start(0,158,0);state.rip=symbol("sys");state.gpr[6]=symbol("tls");state.gpr[7]=0x1002;
     let mut task=UserTask::from_live(owner(&image),state,Tid::new(19).unwrap());
     let SyscallStop::Offer(offer)=task.grant_syscall(&sys,1).unwrap().stop else{panic!("missing offer")};
-    assert_eq!(task.ack_syscall(&offer).unwrap().reply,0);
+    assert_eq!(task.ack_syscall(&offer).unwrap().reply(),Some(0));
     let result=task.grant_frontier(&fs,1).unwrap();
     assert_eq!((result.used,result.retired,result.read_bytes),(1,1,8));
     assert_eq!(task.state().gpr[0].to_le_bytes().as_slice(),output.stdout);

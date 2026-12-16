@@ -4,7 +4,7 @@ use sods_verifieder::{
     compiler::{compile,elf::Image,x86},
     execution::{
         initial_stack::{AuxInputs,Request},
-        linux_thread::{SyscallStop,ThreadState,Tid,UserTask},
+        linux_thread::{SyscallError,SyscallStop,ThreadState,Tid,UserTask},
         memory::Memory,
         x86::State,
     },
@@ -81,7 +81,7 @@ fn offer_captures_all_six_arguments_and_only_acknowledgment_publishes_state() {
     assert_eq!(a.state(),&start);
     assert_eq!(b.state(),&start);
     let ack=a.ack_syscall(&offer).unwrap();
-    assert_eq!((ack.used,ack.retired,ack.reply,ack.thread),
+    assert_eq!((ack.used,ack.retired,ack.reply().unwrap(),ack.thread),
         (0,1,0,ThreadState{fs_base:args[1],clear_child_tid:0}));
     assert_eq!(a.state(),&after(start.clone(),0));
     assert_eq!(a.thread_state(),ack.thread);
@@ -104,7 +104,7 @@ fn out_of_scope_offer_is_not_host_dispatched_and_stays_pending() {
     let before=task.memory().read::<8>(STACK).unwrap();
     assert_eq!((offer.number(),offer.arguments()),(1,args));
     for _ in 0..2 {
-        assert!(task.ack_syscall(&offer).is_err());
+        assert_eq!(task.ack_syscall(&offer),Err(SyscallError::NoProcess));
         assert_eq!(task.state(),&start);
         assert_eq!(task.thread_state(),ThreadState::default());
         assert_eq!(task.memory().read::<8>(STACK).unwrap(),before);
@@ -126,7 +126,7 @@ fn signed_return_and_clear_tid_pointer_do_not_touch_guest_memory() {
         let mut task=UserTask::from_live(memory(&image),before.clone(),Tid::new(23).unwrap());
         let SyscallStop::Offer(offer)=task.grant_syscall(&effect,1).unwrap().stop else {panic!("missing offer");};
         let ack=task.ack_syscall(&offer).unwrap();
-        assert_eq!((ack.used,ack.retired,ack.reply,ack.thread),(0,1,reply,thread));
+        assert_eq!((ack.used,ack.retired,ack.reply().unwrap(),ack.thread),(0,1,reply,thread));
         assert_eq!(task.state(),&after(before,reply));
     }
 }
@@ -207,7 +207,7 @@ words: .skip 48
     let SyscallStop::Offer(offer)=task.grant_syscall(&effect,1).unwrap().stop else {panic!("missing offer");};
     assert_eq!(task.state(),&start);
     let ack=task.ack_syscall(&offer).unwrap();
-    assert_eq!(ack.reply,observed[1] as i64);
+    assert_eq!(ack.reply().unwrap(),observed[1] as i64);
     let result=task.state();
     assert_eq!((result.gpr[0],result.gpr[1],result.gpr[11],result.rflags),
         (observed[1],observed[2],observed[3],observed[4]));
