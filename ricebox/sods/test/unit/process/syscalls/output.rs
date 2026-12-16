@@ -96,27 +96,27 @@ fn external_read_including_zero_stays_single_before_offer_and_preserves_error_pr
     let reads=Rc::new(RefCell::new(Vec::new()));
     let mut m=Memory::external(Box::new(Source(reads.clone())));
     let mut ix=SpanIndex::new(8);
-    let mut p=Process::new(0x80000);
+    let mut p=LinuxProcessState::new(0x80000);
     let mut io=Sink{snapshot:true,..Sink::default()};
-    let call=|io:&mut Sink,p:&mut Process,m:&mut Memory,ix:&mut SpanIndex,fd:u64,address:u64,len:u64|{
+    let call=|io:&mut Sink,p:&mut LinuxProcessState,m:&mut Memory,ix:&mut SpanIndex,fd:u64,address:u64,len:u64|{
         let mut cpu=Cpu::default();cpu.registers[0]=1;cpu.registers[7]=fd;
         cpu.registers[6]=address;cpu.registers[2]=len;p.syscall(&mut cpu,m,ix,io)
     };
-    assert!(matches!(call(&mut io,&mut p,&mut m,&mut ix,9,USER_END,u64::MAX),ResultKind::Value(-9)));
-    assert!(matches!(call(&mut io,&mut p,&mut m,&mut ix,1,USER_END,0),ResultKind::Value(-14)));
-    assert!(matches!(call(&mut io,&mut p,&mut m,&mut ix,1,USER_END-1,2),ResultKind::Value(-14)));
-    assert!(matches!(call(&mut io,&mut p,&mut m,&mut ix,1,0,1<<31),ResultKind::Capacity));
+    assert!(matches!(call(&mut io,&mut p,&mut m,&mut ix,9,USER_END,u64::MAX),SyscallOutcome::Value(-9)));
+    assert!(matches!(call(&mut io,&mut p,&mut m,&mut ix,1,USER_END,0),SyscallOutcome::Value(-14)));
+    assert!(matches!(call(&mut io,&mut p,&mut m,&mut ix,1,USER_END-1,2),SyscallOutcome::Value(-14)));
+    assert!(matches!(call(&mut io,&mut p,&mut m,&mut ix,1,0,1<<31),SyscallOutcome::Capacity));
     assert!(reads.borrow().is_empty() && io.offers.is_empty());
-    assert!(matches!(call(&mut io,&mut p,&mut m,&mut ix,1,123,0),ResultKind::Value(-14)));
+    assert!(matches!(call(&mut io,&mut p,&mut m,&mut ix,1,123,0),SyscallOutcome::Value(-14)));
     assert_eq!(reads.borrow().as_slice(),[(123,0)]);assert!(io.offers.is_empty());
-    assert!(matches!(call(&mut io,&mut p,&mut m,&mut ix,(1<<32)|2,34,0),ResultKind::Value(0)));
+    assert!(matches!(call(&mut io,&mut p,&mut m,&mut ix,(1<<32)|2,34,0),SyscallOutcome::Value(0)));
     assert_eq!(io.offers.pop().map(|(s,fd,_,b)|(s,fd,b)),Some((false,2,vec![])));
     for &(reply,ok) in &[(i32::MIN as i64,true),(-1,true),(0,true),(2,true),(3,false),
                           (i32::MAX as i64+1,false),(i32::MIN as i64-1,false)] {
         io.reply=Some(reply);
         let out=call(&mut io,&mut p,&mut m,&mut ix,1,4095,2);
-        match out {ResultKind::Value(n)=>{assert!(ok);assert_eq!(n,reply);}
-                   ResultKind::Unsupported=>assert!(!ok),other=>panic!("{other:?}")}
+        match out {SyscallOutcome::Value(n)=>{assert!(ok);assert_eq!(n,reply);}
+                   SyscallOutcome::Unsupported=>assert!(!ok),other=>panic!("{other:?}")}
         assert_eq!(io.offers.pop().map(|(s,fd,_,b)|(s,fd,b)),Some((false,1,vec![11,11])));
     }
     assert_eq!(reads.borrow().as_slice(),[(123,0),(34,0),(4095,2),(4095,2),

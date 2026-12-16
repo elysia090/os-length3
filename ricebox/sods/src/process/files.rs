@@ -1,4 +1,4 @@
-//! Read-only input namespace and process-owned descriptors. Open descriptions
+//! Read-only input namespace and process-owned descriptors. Open file descriptions
 //! share offsets across dup, but descriptors own their close-on-exec bit.
 //! Replacing a granted pathname never changes an already open input snapshot.
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
@@ -76,23 +76,23 @@ impl Metadata {
         out
     }
 }
-struct Node {
+struct NamespaceNode {
     metadata: Metadata,
     bytes: Option<Vec<u8>>,
     complete: bool,
 }
-enum Source {
-    Input { path: Vec<u8>, node: Rc<Node> },
+enum OpenTarget {
+    Input { path: Vec<u8>, node: Rc<NamespaceNode> },
     Stream(u32),
 }
-struct Open {
-    source: Source,
+struct OpenFileDescription {
+    target: OpenTarget,
     offset: Cell<u64>,
     status: u32,
 }
 #[derive(Clone)]
 struct Descriptor {
-    open: Rc<Open>,
+    description: Rc<OpenFileDescription>,
     flags: u32,
 }
 /// Evidence of one synchronous walk, not permission to use its leaf.
@@ -110,7 +110,7 @@ impl WalkedName {
     }
 }
 pub(crate) struct FileSystem {
-    nodes: BTreeMap<Vec<u8>, Rc<Node>>,
+    nodes: BTreeMap<Vec<u8>, Rc<NamespaceNode>>,
     descriptors: [Option<Descriptor>; LIMIT],
     free_descriptors: u64,
     cwd: Vec<u8>,
@@ -121,7 +121,7 @@ impl Default for FileSystem {
         let mut nodes = BTreeMap::new();
         nodes.insert(
             b"/".to_vec(),
-            Rc::new(Node {
+            Rc::new(NamespaceNode {
                 metadata: Metadata {
                     inode: 1,
                     mode: 0o40755,
@@ -137,8 +137,8 @@ impl Default for FileSystem {
         );
         let descriptors = std::array::from_fn(|fd| {
             (fd < 3).then(|| Descriptor {
-                open: Rc::new(Open {
-                    source: Source::Stream(fd as u32),
+                description: Rc::new(OpenFileDescription {
+                    target: OpenTarget::Stream(fd as u32),
                     offset: Cell::new(0),
                     status: u32::from(fd != 0),
                 }),
@@ -176,7 +176,7 @@ impl FileSystem {
             UNAVAILABLE
         }
     }
-    fn node(&self, path: &[u8]) -> Result<&Rc<Node>, i64> {
+    fn node(&self, path: &[u8]) -> Result<&Rc<NamespaceNode>, i64> {
         #[cfg(test)]
         name_lookup_work::record();
         self.nodes.get(path).ok_or_else(|| self.missing(path))
@@ -202,7 +202,7 @@ impl FileSystem {
         fs.next_inode += 1;
         fs.nodes.insert(
             b"/dev/tty".to_vec(),
-            Rc::new(Node {
+            Rc::new(NamespaceNode {
                 metadata: Metadata {
                     inode,
                     mode: 0o20666,
@@ -266,7 +266,7 @@ impl FileSystem {
         self.next_inode = self.next_inode.checked_add(1).ok_or(-28)?;
         self.nodes.insert(
             path,
-            Rc::new(Node {
+            Rc::new(NamespaceNode {
                 metadata: Metadata {
                     inode,
                     mode,
@@ -354,8 +354,8 @@ impl FileSystem {
         if path.first() == Some(&b'/') || fd == -100 {
             return self.canonical_from(&self.cwd, path);
         }
-        match &self.descriptor(fd as u64)?.open.source {
-            Source::Input { path: base, node } if node.metadata.mode & 0o170000 == 0o40000 => {
+        match &self.descriptor(fd as u64)?.description.target {
+            OpenTarget::Input { path: base, node } if node.metadata.mode & 0o170000 == 0o40000 => {
                 self.canonical_from(base, path)
             }
             _ => Err(-20),
@@ -388,7 +388,7 @@ impl FileSystem {
         Ok(())
     }
     pub fn fchdir(&mut self, fd: u64) -> Result<(), i64> {
-        let Source::Input { path, node } = &self.descriptor(fd)?.open.source else {
+        let OpenTarget::Input { path, node } = &self.descriptor(fd)?.description.target else {
             return Err(-20);
         };
         if node.metadata.mode & 0o170000 != 0o40000 {
@@ -463,8 +463,8 @@ impl FileSystem {
             return Err(UNAVAILABLE);
         }
         let descriptor = Descriptor {
-            open: Rc::new(Open {
-                source: Source::Input {
+            description: Rc::new(OpenFileDescription {
+                target: OpenTarget::Input {
                     path,
                     node: Rc::clone(node),
                 },
@@ -485,14 +485,14 @@ impl FileSystem {
     }
     pub fn duplicate(&mut self, fd: u64, minimum: u64, cloexec: bool) -> Result<i64, i64> {
         let descriptor = Descriptor {
-            open: Rc::clone(&self.descriptor(fd)?.open),
+            description: Rc::clone(&self.descriptor(fd)?.description),
             flags: u32::from(cloexec),
         };
         self.allocate(usize::try_from(minimum).map_err(|_| -22)?, descriptor)
     }
     pub fn duplicate_to(&mut self, fd: u64, new: u64, cloexec: bool) -> Result<i64, i64> {
         let descriptor = Descriptor {
-            open: Rc::clone(&self.descriptor(fd)?.open),
+            description: Rc::clone(&self.descriptor(fd)?.description),
             flags: u32::from(cloexec),
         };
         if new >= LIMIT as u64 {
@@ -507,13 +507,13 @@ impl FileSystem {
         Ok(new as i64)
     }
     pub fn read(&self, fd: u64, count: usize) -> Result<Vec<u8>, i64> {
-        let open = &self.descriptor(fd)?.open;
-        match &open.source {
+        let description = &self.descriptor(fd)?.description;
+        match &description.target {
             // A descriptor is not an input provider. Standalone stdin has no
             // transport, so even an empty read must not manufacture EOF.
-            Source::Stream(0) => Err(UNAVAILABLE),
-            Source::Stream(_) => Err(-9),
-            Source::Input { node, .. } => {
+            OpenTarget::Stream(0) => Err(UNAVAILABLE),
+            OpenTarget::Stream(_) => Err(-9),
+            OpenTarget::Input { node, .. } => {
                 if node.metadata.mode & 0o170000 == 0o40000 {
                     return Err(-21);
                 }
@@ -521,7 +521,7 @@ impl FileSystem {
                     return Ok(Vec::new());
                 }
                 let bytes = node.bytes.as_ref().ok_or(UNAVAILABLE)?;
-                let start = usize::try_from(open.offset.get())
+                let start = usize::try_from(description.offset.get())
                     .unwrap_or(usize::MAX)
                     .min(bytes.len());
                 let end = start.saturating_add(count).min(bytes.len());
@@ -538,14 +538,14 @@ impl FileSystem {
         count: u64,
         mut write: impl FnMut(u32, &[u8]) -> i64,
     ) -> Result<i64, i64> {
-        let open = &self.descriptor(input)?.open;
-        let node = match &open.source {
-            Source::Input { node, .. } if node.metadata.mode & 0o170000 == 0o100000 => node,
-            Source::Stream(1 | 2) => return Err(-9),
+        let description = &self.descriptor(input)?.description;
+        let node = match &description.target {
+            OpenTarget::Input { node, .. } if node.metadata.mode & 0o170000 == 0o100000 => node,
+            OpenTarget::Stream(1 | 2) => return Err(-9),
             _ => return Err(UNAVAILABLE),
         };
         let bytes = node.bytes.as_deref().ok_or(UNAVAILABLE)?;
-        let position = open.offset.get();
+        let position = description.offset.get();
         // Linux checks the original signed byte range before limiting the
         // offer or looking up the output descriptor. These regular files do
         // not support unsigned offsets.
@@ -571,25 +571,25 @@ impl FileSystem {
         if accepted > 0 {
             // A positive offer starts within this bounded content. Its accepted
             // prefix cannot exceed the immutable file's length or overflow.
-            open.offset.set(position + accepted as u64);
+            description.offset.set(position + accepted as u64);
         }
         Ok(accepted)
     }
     pub fn advance(&self, fd: u64, count: usize) {
         if let Ok(d) = self.descriptor(fd) {
-            d.open
+            d.description
                 .offset
-                .set(d.open.offset.get().saturating_add(count as u64));
+                .set(d.description.offset.get().saturating_add(count as u64));
         }
     }
     pub fn output(&self, fd: u64) -> Result<u32, i64> {
-        match self.descriptor(fd)?.open.source {
-            Source::Stream(stream @ (1 | 2)) => Ok(stream),
+        match self.descriptor(fd)?.description.target {
+            OpenTarget::Stream(stream @ (1 | 2)) => Ok(stream),
             _ => Err(-9),
         }
     }
     pub fn flags(&self, fd: u64) -> Result<u32, i64> {
-        Ok(self.descriptor(fd)?.open.status)
+        Ok(self.descriptor(fd)?.description.status)
     }
     pub fn descriptor_flags(&self, fd: u64) -> Result<u32, i64> {
         Ok(self.descriptor(fd)?.flags)
@@ -599,8 +599,8 @@ impl FileSystem {
         Ok(())
     }
     pub fn seek(&self, fd: u64, offset: i64, whence: u64) -> Result<i64, i64> {
-        let open = &self.descriptor(fd)?.open;
-        let Source::Input { node, .. } = &open.source else {
+        let description = &self.descriptor(fd)?.description;
+        let OpenTarget::Input { node, .. } = &description.target else {
             return Err(-29);
         };
         if node.metadata.mode & 0o170000 == 0o40000 {
@@ -608,7 +608,7 @@ impl FileSystem {
         }
         let base = match whence {
             0 => 0,
-            1 => open.offset.get(),
+            1 => description.offset.get(),
             2 => node.metadata.size,
             _ => return Err(-22),
         };
@@ -616,7 +616,7 @@ impl FileSystem {
         if !(0..=i64::MAX as i128).contains(&value) {
             return Err(-22);
         }
-        open.offset.set(value as u64);
+        description.offset.set(value as u64);
         Ok(value as i64)
     }
     pub fn stat(&self, path: &[u8]) -> Result<Metadata, i64> {
@@ -628,9 +628,9 @@ impl FileSystem {
         Ok(self.node(&path)?.metadata)
     }
     pub fn stat_fd(&self, fd: u64) -> Result<Metadata, i64> {
-        Ok(match &self.descriptor(fd)?.open.source {
-            Source::Input { node, .. } => node.metadata,
-            Source::Stream(stream) => Metadata {
+        Ok(match &self.descriptor(fd)?.description.target {
+            OpenTarget::Input { node, .. } => node.metadata,
+            OpenTarget::Stream(stream) => Metadata {
                 inode: 2 + *stream as u64,
                 mode: 0o10600,
                 size: 0,
@@ -653,8 +653,8 @@ impl FileSystem {
     pub fn access_empty(&self, fd: i32, mode: u64) -> Result<(), i64> {
         let read_only = fd == -100
             || matches!(
-                self.descriptor(fd as u64)?.open.source,
-                Source::Input { .. }
+                self.descriptor(fd as u64)?.description.target,
+                OpenTarget::Input { .. }
             );
         Self::check_access(self.stat_empty(fd)?, mode, read_only)
     }
@@ -686,7 +686,7 @@ impl FileSystem {
         let size = bytes.len() as u64;
         self.nodes.insert(
             path,
-            Rc::new(Node {
+            Rc::new(NamespaceNode {
                 metadata: Metadata {
                     inode,
                     mode,

@@ -3,14 +3,14 @@
 use crate::{cache::SpanIndex, cpu::Cpu, memory::Memory, runtime::Io};
 pub(crate) const USER_END: u64 = (1u64 << 47) - 4096;
 #[derive(Debug)]
-pub(crate) enum ResultKind {
+pub(crate) enum SyscallOutcome {
     Value(i64),
     Exit(u8),
     Unsupported,
     Capacity,
 }
 #[derive(Default)]
-pub(crate) struct Process {
+pub(crate) struct LinuxProcessState {
     tid_address: u64,
     files: crate::process::files::FileSystem,
     heap_base: u64,
@@ -20,7 +20,7 @@ pub(crate) struct Process {
     signal_mask: u64,
     signal_actions: Vec<[u64; 4]>,
 }
-impl Process {
+impl LinuxProcessState {
     pub fn new(heap_base: u64) -> Self {
         Self {
             heap_base,
@@ -46,9 +46,9 @@ impl Process {
         memory: &mut Memory,
         index: &mut SpanIndex,
         io: &mut impl Io,
-    ) -> ResultKind {
+    ) -> SyscallOutcome {
         match self.call(cpu, memory, index, io) {
-            ResultKind::Value(crate::process::files::UNAVAILABLE) => ResultKind::Unsupported,
+            SyscallOutcome::Value(crate::process::files::UNAVAILABLE) => SyscallOutcome::Unsupported,
             other => other,
         }
     }
@@ -59,8 +59,8 @@ impl Process {
         memory: &mut Memory,
         index: &mut SpanIndex,
         io: &mut impl Io,
-    ) -> ResultKind {
-        use ResultKind::*;
+    ) -> SyscallOutcome {
+        use SyscallOutcome::*;
         let a = cpu.registers[7];
         let b = cpu.registers[6];
         let c = cpu.registers[2];
@@ -107,7 +107,7 @@ impl Process {
         memory: &mut Memory,
         index: &mut SpanIndex,
         io: &mut impl Io,
-    ) -> ResultKind {
+    ) -> SyscallOutcome {
         match number {
             20 => self.sys_writev(
                 cpu.registers[7] as u32 as u64,
@@ -123,7 +123,7 @@ impl Process {
             96 | 201 | 228 => self.sys_time(number, cpu, memory, index, io),
             39 | 63 | 97 | 102 | 104 | 107 | 108 | 109 | 110 | 111 | 112 | 115 | 118 | 120
             | 121 | 124 | 158 | 186 | 218 | 302 => self.sys_process(number, cpu, memory, index),
-            _ => ResultKind::Unsupported,
+            _ => SyscallOutcome::Unsupported,
         }
     }
 
@@ -135,9 +135,9 @@ impl Process {
         count: u32,
         memory: &Memory,
         io: &mut impl Io,
-    ) -> ResultKind {
+    ) -> SyscallOutcome {
         use crate::memory::PAGE;
-        use ResultKind::*;
+        use SyscallOutcome::*;
 
         // The private pipe accepts one page at a time. The Linux transfer
         // limit is per syscall, not per vector and not a Wasm allocation.
@@ -229,8 +229,8 @@ impl Process {
         memory: &mut Memory,
         index: &mut SpanIndex,
         io: &mut impl Io,
-    ) -> ResultKind {
-        use ResultKind::*;
+    ) -> SyscallOutcome {
+        use SyscallOutcome::*;
         let a = cpu.registers[7];
         let b = cpu.registers[6];
         let c = cpu.registers[2];
@@ -415,8 +415,8 @@ impl Process {
         cpu: &Cpu,
         memory: &mut Memory,
         index: &mut SpanIndex,
-    ) -> ResultKind {
-        use ResultKind::*;
+    ) -> SyscallOutcome {
+        use SyscallOutcome::*;
         let a = cpu.registers[7];
         let b = cpu.registers[6];
         let c = cpu.registers[2];
@@ -545,8 +545,8 @@ impl Process {
         cpu: &Cpu,
         memory: &mut Memory,
         index: &mut SpanIndex,
-    ) -> ResultKind {
-        use ResultKind::*;
+    ) -> SyscallOutcome {
+        use SyscallOutcome::*;
         let a = cpu.registers[7];
         let b = cpu.registers[6];
         let c = cpu.registers[2];
@@ -619,8 +619,8 @@ impl Process {
         memory: &mut Memory,
         index: &mut SpanIndex,
         io: &mut impl Io,
-    ) -> ResultKind {
-        use ResultKind::*;
+    ) -> SyscallOutcome {
+        use SyscallOutcome::*;
         let a = cpu.registers[7];
         let b = cpu.registers[6];
         match number {
@@ -676,8 +676,8 @@ impl Process {
         cpu: &mut Cpu,
         memory: &mut Memory,
         index: &mut SpanIndex,
-    ) -> ResultKind {
-        use ResultKind::*;
+    ) -> SyscallOutcome {
+        use SyscallOutcome::*;
         let a = cpu.registers[7];
         let b = cpu.registers[6];
         let c = cpu.registers[2];
@@ -819,7 +819,7 @@ pub(crate) fn byte_write_range(address: u64, count: u64) -> bool {
     address < USER_END && count <= USER_END - address
 }
 #[cfg(all(target_arch = "wasm32", feature = "acknowledged-output"))]
-impl Process {
+impl LinuxProcessState {
     pub(crate) fn has_acknowledged_stdout(&self, fd: u64) -> bool {
         self.files.output(fd) == Ok(1)
     }

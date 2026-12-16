@@ -52,7 +52,7 @@ fn entry(path: &[u8], mode: u32, complete: bool) -> InputEntry {
 }
 
 struct Fixture {
-    process: Process,
+    process: LinuxProcessState,
     memory: Memory,
     page: Rc<Page>,
     index: SpanIndex,
@@ -74,7 +74,7 @@ impl Fixture {
         ] {
             entries.push(entry(path, mode, complete));
         }
-        let mut process = Process::new(0x80000);
+        let mut process = LinuxProcessState::new(0x80000);
         process.namespace(entries).unwrap();
         let page = Rc::new(Page { bytes: RefCell::new([0; 4096]), reads: Cell::new(0) });
         Self { process, memory: Memory::external(Box::new(MappedPage(Rc::clone(&page)))),
@@ -101,8 +101,8 @@ impl Fixture {
         cpu.registers[2] = dx;
         cpu.registers[10] = r10;
         match self.process.syscall(&mut cpu, &mut self.memory, &mut self.index, &mut NoDevice) {
-            ResultKind::Value(value) => { assert_ne!(value, UNAVAILABLE); value }
-            ResultKind::Unsupported => UNAVAILABLE,
+            SyscallOutcome::Value(value) => { assert_ne!(value, UNAVAILABLE); value }
+            SyscallOutcome::Unsupported => UNAVAILABLE,
             other => panic!("unexpected syscall result: {other:?}"),
         }
     }
