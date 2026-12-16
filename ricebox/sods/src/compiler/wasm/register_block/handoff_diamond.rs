@@ -1,9 +1,9 @@
 //! Close a register-only diamond across directly reachable, live plan fragments.
 use super::{handoff_lap::JoinedLap, *};
 use crate::region::{Exit, ExitKind};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Location {
     entry: u64,
     index: usize,
@@ -19,7 +19,9 @@ pub(super) fn join<'a>(
     let first = lookup(root)?;
     let mut work = vec![(first, Location { entry: root, index: 0 })];
     let mut sources = vec![root];
-    let mut operations = BTreeMap::new();
+    let mut operations: BTreeMap<u64, (Operation, crate::cache::SpanHandle, Location, &Plan)> =
+        BTreeMap::new();
+    let mut aliases = BTreeSet::new();
     let mut has_branch = false;
     let mut side_exit = None;
     while let Some((p, here)) = work.pop() {
@@ -30,13 +32,15 @@ pub(super) fn join<'a>(
         if here.index == 0 && o.pc != here.entry {
             return None;
         }
-        if let Some((_, _, from, slot, _)) = operations.get(&o.pc) {
-            if *from != here.entry || *slot != here.index {
-                return None; // Different source starts must not alias one joined slot.
+        let prior = operations.get(&o.pc);
+        if let Some((_, _, location, _)) = prior {
+            if *location == here || !aliases.insert(here) {
+                continue;
             }
-            continue;
+        } else if operations.len() == crate::region::REGION_LIMIT {
+            return None;
         }
-        if operations.len() == crate::region::REGION_LIMIT || o.pc < root || o.pc > closing {
+        if o.pc < root || o.pc > closing {
             return None;
         }
         let next = o.pc.checked_add(u64::from(o.rule.length))?;
@@ -49,12 +53,22 @@ pub(super) fn join<'a>(
             i if crate::tier::register_only(i) => (next, false),
             _ => return None,
         };
-        let destination = |target| match target {
-            Target::Inside(i) => p.operations.get(i as usize).map(|op| op.pc),
-            Target::Outside(e) => Some(e.pc),
-        };
-        if destination(o.taken)? != taken_pc || conditional && destination(o.fallthrough)? != next {
+        let taken = continuation(p, o.taken, closing)?;
+        let fallthrough = if conditional { Some(continuation(p, o.fallthrough, closing)?) } else { None };
+        if taken.0 != taken_pc || fallthrough.is_some_and(|(pc, _)| pc != next) {
             return None;
+        }
+        let dependency = p.dependencies[here.index];
+        if let Some((previous, handle, _, source)) = prior {
+            // A live fragment may contain another fragment's entry. Share its
+            // instruction only when both origins prove the same owner byte
+            // dependency and continuation. Still walk both origins below.
+            if previous.rule != o.rule || *handle != dependency
+                || continuation(source, previous.taken, closing)? != taken
+                || (conditional && Some(continuation(source, previous.fallthrough, closing)?) != fallthrough)
+            {
+                return None;
+            }
         }
 
         if o.pc == closing {
@@ -91,10 +105,11 @@ pub(super) fn join<'a>(
                 // for its destination. The countdown proof is checked below.
                 if !matches!(o.rule.instruction, Instruction::Branch(4, _))
                     || !matches!(o.taken, Target::Outside(e) if matches!(e.kind, ExitKind::Cold | ExitKind::Handoff))
-                    || side_exit.replace(o.pc).is_some()
+                    || side_exit.is_some_and(|pc| pc != o.pc)
                 {
                     return None;
                 }
+                side_exit = Some(o.pc);
             } else {
                 follow(o.taken, taken_pc)?;
             }
@@ -103,7 +118,7 @@ pub(super) fn join<'a>(
                 has_branch |= taken_pc != next;
             }
         }
-        operations.insert(o.pc, (o, p.dependencies[here.index], here.entry, here.index, p));
+        operations.entry(o.pc).or_insert((o, dependency, here, p));
     }
     if !has_branch || sources.len() < 2 {
         return None;
@@ -116,7 +131,7 @@ pub(super) fn join<'a>(
     };
     let positions: BTreeMap<_, _> = operations.keys().enumerate().map(|(i, &pc)| (pc, i as u32)).collect();
     let mut previous_end = root;
-    for &(o, dep, _, _, original) in operations.values() {
+    for &(o, dep, _, original) in operations.values() {
         if o.pc < previous_end {
             return None;
         }
@@ -197,6 +212,18 @@ pub(super) fn join<'a>(
     Some(JoinedLap { plan, source_entries: sources,
         countdown: HandoffCountdown::guarded(counter.index, width, exit_compare) })
 }
+
+// An internal ordinal and an inter-fragment edge can name the same joined
+// continuation. A real exit keeps its kind, not just its destination PC.
+fn continuation(plan: &Plan, target: Target, closing: u64) -> Option<(u64, Option<ExitKind>)> {
+    match target {
+        Target::Inside(i) => Some((plan.operations.get(i as usize)?.pc, None)),
+        Target::Outside(e) if e.pc <= closing && matches!(e.kind, ExitKind::Cold | ExitKind::Handoff) =>
+            Some((e.pc, None)),
+        Target::Outside(e) => Some((e.pc, Some(e.kind))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,8 +272,35 @@ mod tests {
         assert_eq!(joined.source_entries.len(), 4);
         assert!(matches!(joined.plan.operations[1].taken, Target::Inside(4)));
         assert!(matches!(joined.plan.operations[1].fallthrough, Target::Inside(2)));
-        assert!(joined.plan.compile_with_loops(true, true).is_some());
+        let compiled = joined.plan.compile_with_loops(true, true).unwrap();
         assert!(splice(&plans[..3]).is_none());
+
+        // The even fragment can already contain the shared tail. Its DEC
+        // targets a different ordinal but has the same decoded destination.
+        let mut overlap = plans.clone();
+        let tail = overlap[3].clone();
+        overlap[2].operations[1].taken = Target::Inside(2);
+        overlap[2].operations.extend(tail.operations);
+        overlap[2].operations[2].taken = Target::Inside(3);
+        overlap[2].dependencies.extend(tail.dependencies);
+        let shared = splice(&overlap).unwrap();
+        assert_eq!(shared.plan.operations.len(), 8);
+        assert_eq!(shared.source_entries.len(), 4);
+        assert_eq!(shared.plan.dependencies, joined.plan.dependencies);
+        assert_eq!(shared.plan.compile_with_loops(true, true), Some(compiled));
+
+        let dependency = overlap[2].dependencies[2];
+        overlap[2].dependencies[2] = overlap[1].dependencies[0];
+        assert!(splice(&overlap).is_none(), "a different byte authority is not the same source");
+        overlap[2].dependencies[2] = dependency;
+        overlap[2].operations[2].rule = Rule::new(alu(Alu::Dec, 2), 2);
+        assert!(splice(&overlap).is_none(), "the decoded rules must agree");
+        overlap[2].operations[2].rule = overlap[3].operations[0].rule;
+        overlap[2].operations[2].taken = Target::Inside(2);
+        assert!(splice(&overlap).is_none(), "the decoded continuation is not the source ordinal");
+        overlap[2].operations[2].taken = Target::Inside(3);
+        overlap[2].operations[3].fallthrough = Target::Outside(Exit { pc: 0x44, kind: ExitKind::Cold });
+        assert!(splice(&overlap).is_none(), "the terminal exit kind must agree");
 
         // Prefix the four original plans with a guarded branch. A handoff
         // that remains outside is not an execution source for this function.
