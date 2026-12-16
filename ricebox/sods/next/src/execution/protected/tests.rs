@@ -102,3 +102,20 @@ fn sparse_owner_matches_independent_dense_window_for_4096_operations() {
     owner.read(base, &mut final_window).unwrap();
     assert_eq!(final_window, dense);
 }
+
+#[test]
+fn rmw_demands_the_full_writable_span_before_even_reading_for_comparison() {
+    let bytes=kernel();
+    let mut owner=ProtectedOwner::attach(boot::admit(&bytes,&INIT,CMD).unwrap());
+    let calls=std::cell::Cell::new(0);
+    let refuse=owner.modify_ram(0x9fffc,|old:[u8;8]| {
+        calls.set(calls.get()+1);
+        (old,())
+    });
+    assert_eq!((refuse,calls.get(),owner.private_pages()),(Err(Fault::OutsideRam),0,0));
+    let granted=owner.modify_ram(0x3fffc,|old:[u8;8]| {
+        calls.set(calls.get()+1);
+        (old,old)
+    });
+    assert_eq!((granted,calls.get(),owner.private_pages()),(Ok([0;8]),1,2));
+}

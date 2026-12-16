@@ -26,6 +26,7 @@ pub(crate) enum Effect {
     Write { source: WriteSource, stack: bool, advance: bool, control: bool },
     Return { frame: ReturnFrame },
     Select(Select),
+    CompareExchange8 { stack: bool },
     ReadTable { table: TableRegister, stack: bool },
     LoadSegment { register: SegmentRegister },
 }
@@ -232,6 +233,12 @@ fn system(meaning: Meaning, effect: SystemEffect, cs: u16) -> Result<(Transfer, 
         SystemEffect::RepeatedStore {..}=>return Err(Outside::Encoding),
         SystemEffect::FlagsStack { direction, address, width } =>
             return stack_flags(meaning,cs,direction,address,width),
+        SystemEffect::CompareExchange8 { address, .. } => {
+            // Either encoding has the same visible transaction on private,
+            // unpaged RAM with one exclusive owner and no external observer.
+            let input=(MEMORY_ADDRESS,Value::EffectiveAddress(address));
+            (input,Effect::CompareExchange8 {stack:uses_stack(address)})
+        }
         SystemEffect::Select(select) => {
             if !matches!(select.width,Width::Word|Width::Dword) || select.dst.index()>=GPRS {
                 return Err(Outside::Encoding);

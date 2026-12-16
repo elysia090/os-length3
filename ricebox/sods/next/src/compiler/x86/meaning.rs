@@ -225,6 +225,7 @@ pub enum SystemEffect {
     LoadSegment16 { register: SegmentRegister, selector: Gpr },
     FlagsStack { direction: FlagsStack, address: Address, width: Width },
     Select(Select),
+    CompareExchange8 { address: Address, locked: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

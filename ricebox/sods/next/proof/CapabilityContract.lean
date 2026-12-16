@@ -57,3 +57,43 @@ theorem falseDependsOnRead (prior : Word) :
   exact ⟨rfl,fun _ => rfl⟩
 
 end Sods.ConditionalPublication
+
+namespace Sods.CompareExchange8Publication
+
+abbrev Dword := BitVec 32
+abbrev Qword := BitVec 64
+
+def pair (low high : Dword) : Qword :=
+  low.zeroExtend 64 ||| (high.zeroExtend 64 <<< 32)
+
+theorem exactHalves (low high : Dword) :
+    (pair low high).extractLsb' 0 32 = low ∧ (pair low high).extractLsb' 32 32 = high := by
+  unfold pair
+  bv_decide
+
+-- A successful outer result always includes memory to write. Its
+-- existence depends on authority, not on the comparison predicate.
+def attempt (writable : Bool) (observed expected replacement : Qword)
+    : Option (Qword × Qword × Bool) :=
+  if !writable then none
+  else if observed = expected then some (replacement, expected, true)
+  else some (observed, observed, false)
+
+theorem deniedEvenOnMismatch (observed expected replacement : Qword) :
+    attempt false observed expected replacement = none := by
+  rfl
+
+theorem matchPublishesReplacement (expected replacement : Qword) :
+    attempt true expected expected replacement = some (replacement,expected,true) := by
+  simp [attempt]
+
+theorem mismatchWritesObserved (observed expected replacement : Qword) (h : observed ≠ expected) :
+    attempt true observed expected replacement = some (observed,observed,false) := by
+  simp [attempt,h]
+
+theorem changesOnlyZf (flags : Dword) (equal : Bool) :
+    let next := (flags &&& 0xffffffbf) ||| (if equal then 0x40 else 0)
+    (next &&& 0xffffffbf) = (flags &&& 0xffffffbf) := by
+  bv_decide
+
+end Sods.CompareExchange8Publication

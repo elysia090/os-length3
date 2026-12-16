@@ -174,10 +174,33 @@ source class, plus denied, aliased and RAM-end controls. This scoped
 witness does **not** install the platform CMOV feature. There is no
 long-mode CMOV path or FCMOV/FCOMI claim here.
 
+There is also a bounded CMPXCHG8B transaction in flat protected32,
+for bare and LOCK-prefixed operands with default 32-bit addressing.
+The address sampler uses the same checked tree. The owner checks the
+entire eight-byte read/write span in ordinary RAM **before** comparing,
+then writes the whole replacement on a match or the whole old value
+on a mismatch. It publishes EDX:EAX when the comparison fails, changes
+only ZF and leaves other flags and their undefinedness intact. Neither
+a denied final page nor an unfunded operation publishes partial state.
+The successful observation always commits eight read and eight write
+bytes, including write-back when the contents are unchanged.
+
+This is atomic in the exclusive private owner even across two backing
+pages. Shared or device memory, paging, guest faults, split-lock
+configuration and other CPU modes are not admitted by this witness.
+A mismatch is tested to materialize the two written private pages
+without altering another owner. The 36 placement/encoding/branch/
+budget combinations also preserve the preceding quiet prefix and
+adjacent bytes. An independent aligned native x86 oracle agrees on
+memory, EDX:EAX and ZF for all 512 cases; it is not used for guest
+execution or identifying a virtual CPU. The narrow rule does not
+advertise CX8. The exact Debian stop **still precedes CPUID**.
+
 One missing rule suffices to reject a requested capability bundle.
 The Lean audit proves that condition in both directions for the
-declared obligations; it does not prove full ISA coverage. The next
-independent integer candidate is the CX8 transaction. The architecture
+declared obligations. The CX8 theorems prove pair projection, the mask,
+and that both outcomes commit a write only after authority. They do
+not prove full ISA coverage or shared memory ordering. The architecture
 dependency chain for broader progress is guest faults and control
 registers, then PAE/EFER and the same owner's paged mode transition.
 Neither host CPUID nor an old CPU implementation supplies that evidence.
@@ -235,5 +258,6 @@ Primary specifications: [Linux x86 direct boot](https://docs.kernel.org/arch/x86
 [PUSHFD](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=1813);
 [POPFD and EFLAGS bit table](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=1693);
 [Intel CPUID EDX feature table](https://cdrdv2-public.intel.com/671200/325462-sdm-vol-1-2abcd-3abcd.pdf#page=839);
+[Intel CMPXCHG8B transaction semantics](https://cdrdv2-public.intel.com/782156/325383-sdm-vol-2abcd.pdf#page=320);
 [Intel CMOVcc source and result semantics](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=859);
 [AMD64 system programming manual](https://docs.amd.com/v/u/en-US/24593_3.44_APM_Vol2).

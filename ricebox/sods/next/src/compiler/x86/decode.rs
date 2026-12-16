@@ -94,7 +94,12 @@ impl<'a> Reader<'a> {
                 right: Gpr::from_bits(opcode & 7, p.b()),
             }),
             0x90..=0x97 => Err(self.unsupported(Outside::NarrowEffect)),
-            0x0f => self.extended(p),
+            0x0f => self.extended(p,false),
+            0xf0 if self.mode == Mode::Protected32 && p.plain() => {
+                let [escape]=self.take()?;
+                if escape!=0x0f { return Err(self.unsupported(Outside::PrefixOrOpcode(0xf0))); }
+                self.extended(p,true)
+            },
             0x9c | 0x9d if self.mode==Mode::Protected32 && p.plain() =>
                 Ok(Instruction::FlagsStack(if opcode==0x9c { FlagsStack::Push } else { FlagsStack::Pop })),
             0x98 if width!=Width::Word =>Ok(Instruction::ExtendAccumulator{
@@ -220,8 +225,20 @@ impl<'a> Reader<'a> {
         Ok(Instruction::Alu {width,operator,left,right,dst,load})
     }
 
-    fn extended(&mut self, p: Prefixes) -> Result<Instruction, DecodeError> {
+    fn extended(&mut self, p: Prefixes, locked: bool) -> Result<Instruction, DecodeError> {
         let [op] = self.take()?;
+        if op==0xc7 && self.mode==Mode::Protected32 && p.plain() {
+            let [modrm]=self.take()?;
+            let mode=modrm>>6;
+            let field=(modrm>>3)&7;
+            if field!=1 || mode==3 {
+                return Err(self.unsupported(Outside::OpcodeExtension{opcode:op,field}));
+            }
+            let address=self.address(mode,modrm&7,p)?;
+            return Ok(Instruction::System(SystemEffect::CompareExchange8{address,locked}));
+        }
+        // No ordinary effect can accidentally consume a LOCK prefix.
+        if locked { return Err(self.unsupported(Outside::PrefixOrOpcode(0xf0))); }
         if op == 0x01 && self.mode == Mode::Protected32 && p.plain() {
             let [modrm] = self.take()?;
             let addressing = modrm >> 6;

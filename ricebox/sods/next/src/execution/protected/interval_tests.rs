@@ -865,3 +865,116 @@ fn conditional_word_address_can_alias_destination_at_the_ram_end() {
         (initial.eip+4,0,0,Stop::Data(Fault::OutsideRam),address));
     assert!(crate::compiler::x86::meaning(&[0x0f,0x44,0xc3],u64::from(initial.eip)).is_err());
 }
+
+#[test]
+fn cx8_observes_exact_pairs_byte_ranges_and_flags_for_every_funding_split() {
+    let old=0x1223_3445_5667_7889u64;
+    let replace=0xaabb_ccdd_eeff_1011u64;
+    let mut cases=0;
+    for locked in [false,true] {
+        let mut image=kernel();
+        let mut body=vec![0x90]; // NOP may share the first cut.
+        if locked {body.push(0xf0);}
+        body.extend([0x0f,0xc7,0x0e,0xf4]); // /1, [ESI].
+        image[5*512..5*512+body.len()].copy_from_slice(&body);
+        for address in [0x39000,0x3fffc,0x7101] {
+            for equal in [false,true] {
+                let expected=if equal { old } else { old^(1<<63) };
+                for split in 0..=2 {
+                    let mut machine=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
+                    machine.state.gpr[0]=expected as u32;
+                    machine.state.gpr[2]=(expected>>32) as u32;
+                    machine.state.gpr[3]=replace as u32;
+                    machine.state.gpr[1]=(replace>>32) as u32;
+                    machine.state.gpr[6]=address;
+                    machine.state.rflags=0xc87|if equal {0} else {1<<6};
+                    machine.state.undefined_rflags=0x10;
+                    let before=machine.state();
+                    machine.write(address-1,&[0x12]).unwrap();
+                    machine.write(address,&old.to_le_bytes()).unwrap();
+                    machine.write(address+8,&[0x81]).unwrap();
+                    let first=machine.run(split);
+                    let cut=if split==2 {first}
+                        else {
+                            assert_eq!((first.retired,first.read,first.written),(split,0,0));
+                            let mut unchanged=[0;8];
+                            machine.read(address,&mut unchanged).unwrap();
+                            assert_eq!(unchanged,old.to_le_bytes());
+                            machine.run(8192)
+                        };
+                    let retired=if split==2 {2} else {2-split};
+                    assert_eq!((cut.eip,cut.used,cut.retired,cut.total_retired,cut.read,cut.written,cut.kernel_calls),
+                        (before.eip+body.len() as u32-1,retired,retired,2,8,8,1));
+                    assert_eq!(cut.stop,if split==2 {Stop::Budget} else {Stop::Memory});
+                    let mut gpr=before.gpr;
+                    if !equal {gpr[0]=old as u32;gpr[2]=(old>>32) as u32;}
+                    let flags=(before.rflags&!(1<<6))|(u32::from(equal)<<6);
+                    assert_eq!(machine.state(),ProtectedEntry {eip:cut.eip,gpr,rflags:flags,..before});
+                    let mut after=[0;10];
+                    machine.read(address-1,&mut after).unwrap();
+                    assert_eq!((after[0],after[9]),(0x12,0x81));
+                    let committed=if equal {replace} else {old};
+                    assert_eq!(after[1..9],committed.to_le_bytes());
+                    cases+=1;
+                }
+            }
+        }
+    }
+    assert_eq!(cases,36);
+}
+
+#[test]
+fn cx8_mismatch_still_writes_two_private_pages_and_preserves_another_owner() {
+    let mut image=kernel();
+    image[5*512..5*512+4].copy_from_slice(&[0xf0,0x0f,0xc7,0x08]); // LOCK CX8 [EAX]
+    let plan=||boot::admit(&image,&INIT,CMD).unwrap();
+    let mut owner=ProtectedOwner::attach(plan());
+    let other=ProtectedOwner::attach(plan());
+    owner.state.gpr[0]=0x3fffc; // Also the old low half of the compared pair.
+    owner.state.gpr[2]=9;
+    assert_eq!(owner.private_pages(),0);
+    let cut=owner.run(8192);
+    // Implicit zeros do not match the compare value. A write-back of those
+    // zeros still materializes two owned RAM pages.
+    assert_eq!((cut.retired,cut.read,cut.written,cut.flags&0x40,owner.private_pages()),(1,8,8,0,2));
+    assert_eq!((owner.state().gpr[0],owner.state().gpr[2]),(0,0));
+    let mut state=[1;8];
+    owner.read(0x3fffc,&mut state).unwrap();
+    assert_eq!(state,[0;8]);
+    other.read(0x3fffc,&mut state).unwrap();
+    assert_eq!((state,other.private_pages()),([0;8],0));
+}
+
+#[test]
+fn denied_cx8_cannot_update_even_the_readable_part_or_either_register_half() {
+    let mut image=kernel();
+    let body=[0xfc,0xf0,0x0f,0xc7,0x0c,0x24]; // CLD; LOCK CX8 [ESP].
+    image[5*512..5*512+body.len()].copy_from_slice(&body);
+    for stack in [0x9fffc,0xfffffffc] {
+        let mut owner=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
+        owner.state.gpr[4]=stack;
+        owner.state.gpr[0]=0x33343536;
+        owner.state.gpr[2]=0x10203040;
+        owner.state.rflags=2|DF|(1<<6);
+        owner.write(0x9fffc,&[0xc1,0xd2,0xe3,0xf4]).unwrap();
+        let before=owner.state();
+        let want=if stack==0x9fffc {Stop::Stack(Fault::OutsideRam)} else {Stop::OutsideStackSegment};
+        let cut=owner.run(8192);
+        assert_eq!((cut.eip,cut.used,cut.retired,cut.read,cut.written,cut.stop),
+            (before.eip+1,2,1,0,0,want));
+        assert_eq!(owner.state(),ProtectedEntry {eip:before.eip+1,rflags:0x42,..before});
+        let mut found=[0;4];
+        owner.read(0x9fffc,&mut found).unwrap();
+        assert_eq!(found,[0xc1,0xd2,0xe3,0xf4]);
+        assert_eq!(owner.private_pages(),1);
+    }
+}
+
+#[test]
+fn cx8_does_not_legalize_unrelated_lock_or_register_encodings() {
+    for code in [&[0xf0,0x90][..],&[0xf0,0x0f,0x44,0xc1],&[0x0f,0xc7,0xc9],
+        &[0x0f,0xc7,0x00],&[0xf0,0x0f,0xc7,0x3e],&[0x66,0x0f,0xc7,0x08]] {
+        assert!(protected::decode(code,0x01000000,0x10,2).is_err());
+    }
+    assert!(crate::compiler::x86::meaning(&[0x0f,0xc7,0x0e],0x400000).is_err());
+}

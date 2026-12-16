@@ -228,6 +228,24 @@ impl ProtectedOwner<'_> {
                 let stop=if matches!(target,ReadTarget::Select(_)) {Stop::Selection} else {Stop::Memory};
                 (stop,Bytes {read:width as u8,written:0})
             }
+            Effect::CompareExchange8 { stack } => {
+                let fault=segment_extent(address,stack,8)?;
+                let expected=register_pair(state.gpr[0],state.gpr[2]);
+                let replacement=register_pair(state.gpr[3],state.gpr[1]);
+                let mismatch=self.modify_ram(address,|observed:[u8;8]|{
+                    let found=u64::from_le_bytes(observed);
+                    if found==expected { (replacement.to_le_bytes(),None) }
+                    else { (observed,Some(found)) }
+                }).map_err(fault)?;
+                const ZF:u32=1<<6;
+                state.rflags=(state.rflags & !ZF) | (u32::from(mismatch.is_none()) * ZF);
+                state.undefined_rflags&=!ZF;
+                if let Some(found)=mismatch {
+                    state.gpr[0]=found as u32;
+                    state.gpr[2]=(found>>32) as u32;
+                }
+                (Stop::Memory,Bytes {read:8,written:8})
+            }
             Effect::Select(select) => {
                 commit_select32(state,select,word[MEMORY_VALUE] as u32);
                 (Stop::Selection,Bytes::default())
@@ -319,6 +337,8 @@ impl ProtectedOwner<'_> {
         }
     }
 }
+
+fn register_pair(low:u32,high:u32)->u64 { (u64::from(high)<<32)|u64::from(low) }
 
 fn commit_select32(state:&mut ProtectedEntry,select:Select,source:u32) {
     if select.condition.holds(u64::from(state.rflags)) {

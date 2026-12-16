@@ -2,7 +2,7 @@
 //! The CPU path binds only checked intervals; devices are not implemented.
 
 use crate::verifieder::boot::{self, PAGE, Plan, ProtectedEntry};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap,ops::Range};
 
 const PAGE_BYTES: usize = PAGE as usize;
 type Page = [u8; PAGE_BYTES];
@@ -56,9 +56,14 @@ impl<'a> ProtectedOwner<'a> {
             return Ok(());
         }
         let checked = boot::claim(address, output.len()).map_err(|_| Fault::OutsideRam)?;
+        self.read_claimed(checked,output);
+        Ok(())
+    }
+
+    fn read_claimed(&self,checked:Range<u32>,output:&mut [u8]) {
         if self.private.is_empty() {
             seed(&self.boot, checked.start, output);
-            return Ok(());
+            return;
         }
         let mut done = 0;
         for (base, offset, length) in windows(checked.start, checked.end) {
@@ -70,7 +75,6 @@ impl<'a> ProtectedOwner<'a> {
             }
             done += length;
         }
-        Ok(())
     }
 
     pub fn write(&mut self, address: u32, input: &[u8]) -> Result<(), Fault> {
@@ -79,6 +83,25 @@ impl<'a> ProtectedOwner<'a> {
         }
         // Check the entire physical interval before changing any page.
         let checked = boot::claim(address, input.len()).map_err(|_| Fault::OutsideRam)?;
+        self.write_claimed(checked,input);
+        Ok(())
+    }
+
+    /// One checked full span in private writable RAM. A private CPU effect
+    /// computes its update under the exclusive owner borrow, without an
+    /// external call. The full value is written even if it did not change.
+    fn modify_ram<const N:usize,T>(&mut self,address:u32,compute:impl FnOnce([u8;N])->([u8;N],T))
+        -> Result<T,Fault>
+    {
+        let checked=boot::claim(address,N).map_err(|_| Fault::OutsideRam)?;
+        let mut old=[0;N];
+        self.read_claimed(checked.clone(),&mut old);
+        let (next,result)=compute(old);
+        self.write_claimed(checked,&next);
+        Ok(result)
+    }
+
+    fn write_claimed(&mut self,checked:Range<u32>,input:&[u8]) {
         let mut done = 0;
         for (base, offset, length) in windows(checked.start, checked.end) {
             let page = self.private.entry(base).or_insert_with(|| {
@@ -89,7 +112,6 @@ impl<'a> ProtectedOwner<'a> {
             page[offset..offset + length].copy_from_slice(&input[done..done + length]);
             done += length;
         }
-        Ok(())
     }
 }
 
