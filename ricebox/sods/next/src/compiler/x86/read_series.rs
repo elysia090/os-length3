@@ -2,7 +2,7 @@
 //! existence and independence of its address series are verified separately.
 use crate::{
     compiler::{self,CompileError},
-    model::{Algebra,Artifact,Cell,Matrix,Phase,Row,Source},
+    model::{Algebra,Artifact,Cell,Phase,Row,Source},
 };
 
 use super::{Condition,DecodeError,Flags,Flow,WORDS_WITH_FLAGS,Width,affine,decode,profile};
@@ -70,21 +70,11 @@ pub(crate) fn normalize(bytes:&[u8],base:u64)->Result<Normalized,CompileSeriesEr
     let algebra=Algebra::Affine;
     let id=compiler::identity(DIMENSION,&algebra);
     let tree=compiler::tree(&cells,&id,DIMENSION,&algebra).map_err(CompileSeriesError::Compile)?;
-    let (advance,insert)=derive_auxiliary(&tree.nodes[1],id);
+    let (advance,insert)=affine::split_reply(&tree.nodes[1],id,DIMENSION,SAMPLE);
     let source=Source{words:WORDS,algebra,phases:vec![
         Phase{next:None,cells},
         Phase{next:Some(ADVANCE),cells:vec![Cell::Transfer{matrix:advance}]},
         Phase{next:None,cells:vec![Cell::Transfer{matrix:insert}]},
     ]};
     Ok(Normalized{source,pcs,address,condition,zero_stops})
-}
-
-fn derive_auxiliary(full:&Matrix,id:Matrix)->(Matrix,Matrix) {
-    let mut advance=full.clone();
-    let mut insert=id;
-    for row in 0..SAMPLE {
-        let col=row*DIMENSION+SAMPLE;
-        insert[col]=std::mem::take(&mut advance[col]);
-    }
-    (advance,insert)
 }

@@ -8,62 +8,93 @@ A faulting or unfunded read does not change any GPR or flags. A logic
 expression that does not have an affine representation still fails
 the affine checker; correct decode alone is not permission to execute it.
 
-A counted read loop consists of a quiet interval with a zero-count exit
-before one owned read, a second exit testing the read, and a direct
-backedge after the quiet miss path. The branches may be at different
-positions; the register assignment, live stride, width and predicate
-orientation are inferred from the meanings and rows. The verifieder
-checks the same submitted Wasm and output matrices as other affine cuts.
-Writing `T` for the miss-lap transfer, it independently checks:
+## Admitted representation
 
-- the next state has no contribution from the read response;
-- the observed unsigned count obeys `N(Tx)=N(x)−1`;
-- the address obeys `A(Tx)=A(x)+D(x)` and `D(Tx)=D(x)`;
-- the data test has a nonzero reply coefficient and an invariant
-  remaining expression modulo its actual operand width.
+The normalized control graph has a recurring continuation and an unsigned
+zero-count exit before one owned read. Each subsequent observed branch
+either exits or continues; the continuing path returns to the head.
+The logical path can rotate around the code address order. Both the
+compiler and verifier derive that path from source meanings inside the
+authorized span. Independent interior entry binds its live registers and
+flags, not the outcomes assumed at the head. No instruction name or
+fixture address participates in the coefficient laws.
 
-These are exact coefficient checks in the declared carrier. A failed
-coefficient is a rejection of these equations, not a claim that the
-source is invalid or necessarily sequential. For example, a legal
-decrement by two fails the unit-count law at the homogeneous lane.
+Write the continuing lap as `A x + B r` on live lanes, where `r` is its
+owned reply and the constant lane is included in `x`. The verifieder
+checks the candidate's actual Wasm and rederives the following from the
+checked leaves and their composition:
 
-For a head grant with budget `B`, lap length `L` and read instruction
-offset `o`, the exact maximum number of read attempts is
-`min(N, B/L + [B%L > o])`. Stop the owner probes at the first denial or
-data match. A denial uses one more attempt than the retired prefix;
-a match exits only if its branch also retires. The verified powers
-restore the complete earlier laps, and the checked interval restores
-the final cut. An independent interior starts from its actual live
-RFLAGS and registers rather than presuming the head's past branch.
-At most three checked interval spans reach an exit or head before
-using the same head calculation. No guest step is dispatched by the
-runtime.
+- `A B=0`. Only the latest completed reply affects the full-lap state.
+  If this fails, changing the first of two replies changes the final
+  state for the same last reply in the declared response model.
+- The full continuing lap reduces the unsigned count by one and does not
+  let a reply change that law.
+- The next read address advances by an invariant stride; no intervening
+  reply changes the stride or address law.
+- Each zero test after the read has a masked reply coefficient and an
+  invariant remaining expression, in its actual width. The verifier
+  checks that invariance through the full lap, including its reply term.
 
-The runtime remains proportional to the actual independent owner probes
-in a general unindexed stream, not to the number of quiet guest states.
-A zero-stride grant has one physical lookup for the same stable owned
-bytes and reports its full logical read counts. The counted state work
-uses `O(d² (log(L+1) + log(k+1)))` word operations in dimension `d`
-at rank `k`, separate from owner lookups, metadata, and preparation.
-The bounds are not wall-clock measurements.
+The representation separates the quiet advance `A`, one possible
+latest-reply insertion, and the funded final interval. A rejected
+coefficient names the failed equation, not an invalid guest instruction
+or a lower bound against other representations. For example, a legal
+decrement by two is outside the unit-count law.
 
-At the pinned Bash 535-retirement cut, the exact live state starts inside
-the 19-byte program-header loop at `0x416ab7`. It reads five Dwords
-(20 bytes), reaches the actual `PT_DYNAMIC` entry at `0x400120`,
-and exits to `0x416ac7` after 31 more retires. The following memory SUB
-uses the owner, not a guessed ELF-derived operand. The existing
-independent read windows and exact branches then observe REL extent 0,
-RELA extent 84432, and reach the real RELA loop head `0x416b44` at
-582 total retires. No relocation was applied by the loader or by this
-prefix. This is not Bash output, exit, or performance.
+## First funded observation and work
 
-Tests compare every instruction entry with varied live flags, counts,
-positive/negative/zero strides, budgets, split resumes and first denied
-byte. Sixty full executions of the identical 19 bytes on native Linux
-are compared to the verified Rust path. The V8 harness independently
-checks the real emitted Wasm body for the interval transfers and large
-powers. `proof/CountedRead.lean` proves the modular rank observations,
-unsigned countdown before underflow, exact paid-read bound,
-denial accounting, branch funding and removal/reuse of quiet responses
-under the stated equations. It does not prove the entire Rust or x86
-decoder, memory adapter, Wasm backend, or process.
+For a head grant with budget `B`, lap length `L`, read offset `o` and
+initial unsigned count `N`, the exact maximum number of read attempts is
+`min(N, B/L + [B%L > o])`. The selector never reads beyond the first
+denied byte or earlier funded side exit. A denied read uses one attempt
+but does not retire. A data match exits only if its branch is funded;
+if two predicates on the same reply match, the first in source path
+order wins. A funded zero-count branch precedes the next read. Partial
+grants restore the state at the exact retired cut, including a last
+completed or tail reply when it is observable.
+
+Independent interior execution uses checked interval transfers up to
+the relevant observations, or until it reaches the same head.
+For a head grant, state transfer work is
+`O(d² (log(L+1) + log(k+1)))` for dimension `d` and `k` complete laps.
+Initializing `g` comparison projections takes `O(gd)` word operations;
+with unindexed data, selection may additionally take `O(gq)` tests and
+`q` owner reads for `q` attempted ranks. A stable zero-stride request
+makes one physical read while still accounting for each logical attempt.
+Preparation, authority lookup, and memory reads are charged separately.
+There is no guest instruction dispatch per completed lap. This is a work
+bound, not a wall-clock measurement.
+
+## Evidence
+
+The original 19-byte scan of the pinned Bash program headers first
+identifies `PT_DYNAMIC` at `0x400120` and reaches `0x416ac7` after
+31 more retires from the 535-retirement cut. The scoped operand reads
+then observe REL extent 0 and RELA extent 84,432 and reach the real
+RELA loop head `0x416b44` after 582 total retires, without applying
+relocations at this point.
+
+Following the verified guest relocation and libc spans, the *actual*
+32-byte rotated program-header classifier is bound at `0x513d4f`
+within the span beginning `0x513d48`. From 50,106 prior retirements,
+its three funded slices use 49, 53 and 13 retirements, with 5, 5 and 1
+Dword reads. The exits are for `PT_DYNAMIC`, `PT_GNU_STACK`, and then
+count exhaustion. There is no `PT_TLS` in this image; a real empty-TLS
+continuation leaves the next instruction at `0x513ddb`. The example
+counts each actual grant once; its final line records exactly 50,243
+used and retired, not a Bash exit, output, or speed result. Its
+explicit authenticated example scopes are not a general process driver.
+
+Tests for the multiway region cover 11,880 Rust cuts and their split
+continuations, 90 Linux executions of the same raw classifier, and 80
+V8 interval, lap-power and latest-reply checks on the checked Wasm
+function body. They include independent interior entry, live flags,
+the first funded predicate, denied and unpaid reads, and a nonzero
+carry witness. The older single-data-exit tests remain.
+
+`proof/CountedRead.lean` proves modular rank observations, unsigned
+countdown, paid-read and branch funding, source-ordered earliest
+selection, and accounting for denial. `proof/ReadSeries.lean` supplies
+the abstract latest-reply criterion. The x86 adapter, actual permission
+map and Wasm-backed Rust runner have independent tests, not a complete
+machine-checked refinement.

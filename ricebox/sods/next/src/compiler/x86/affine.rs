@@ -258,3 +258,17 @@ pub(super) fn address(words:usize,a:super::Address,next_rip:u64)->Row {
 pub(super) fn scalar(words:usize,v:Value,next_rip:u64)->Option<Row> {
     value(words,v,next_rip,Algebra::Affine,None)
 }
+
+/// Separate the input-independent rank transfer from the exact latest
+/// reply contribution. Independence of earlier replies is a checker law.
+pub(super) fn split_reply(full:&crate::model::Matrix,id:crate::model::Matrix,d:usize,sample:usize)
+    ->(crate::model::Matrix,crate::model::Matrix)
+{
+    let mut advance=full.clone();
+    let mut insert=id;
+    for row in 0..sample {
+        let col=row*d+sample;
+        insert[col]=std::mem::take(&mut advance[col]);
+    }
+    (advance,insert)
+}

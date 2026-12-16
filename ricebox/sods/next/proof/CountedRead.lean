@@ -162,6 +162,33 @@ example : probeBound 11 31 7 2 = 5 := by decide
 example : probeBound 11 30 7 2 = 4 := by decide
 example : probeBound 0 65536 7 2 = 0 := by decide
 
+/-- One event in source-ordered rank/branch layout. Same-rank guards
+can both hold; the first funded occurrence wins, not any match in an
+unordered set. The read authorization is checked separately. -/
+structure Site where
+  rank : Nat
+  slot : Nat
+  matched : Bool
+
+def fires (remaining fuel lap : Nat) (e : Site) : Bool :=
+  decide (e.rank < remaining ∧ e.rank*lap+e.slot < fuel) && e.matched
+
+theorem first_ordered_exit (sites : List Site) (remaining fuel lap i : Nat) :
+    sites.findIdx? (fires remaining fuel lap) = some i ↔
+      ∃ h : i < sites.length,
+        fires remaining fuel lap sites[i] ∧
+        ∀ j (hj : j < i), ¬ fires remaining fuel lap (sites[j]'(Nat.lt_trans hj h)) :=
+  List.findIdx?_eq_some_iff_getElem
+
+theorem selected_exit_is_paid (sites : List Site) (remaining fuel lap i : Nat)
+    (selected : sites.findIdx? (fires remaining fuel lap) = some i) :
+    ∃ h : i < sites.length,
+      sites[i].rank < remaining ∧ sites[i].rank*lap+sites[i].slot < fuel := by
+  obtain ⟨h, fired, _⟩ := (first_ordered_exit sites remaining fuel lap i).mp selected
+  exact ⟨h, (by simpa [fires] using (Bool.and_eq_true_iff.mp fired).1)⟩
+
+#print axioms first_ordered_exit
+#print axioms selected_exit_is_paid
 #print axioms address_at
 #print axioms unsigned_count_at
 #print axioms read_at

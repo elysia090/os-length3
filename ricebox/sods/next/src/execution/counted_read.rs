@@ -2,7 +2,7 @@
 //! only composed verified Wasm transfers, not intermediate guest states.
 use crate::{
     compiler::x86::{WORDS as GPRS,WORDS_WITH_FLAGS,
-        counted_read::{ADVANCE,BODY,SAMPLE,WORDS}},
+        counted_read::{ADVANCE,BODY,INSERT_LAST,SAMPLE,WORDS}},
     model::Cursor,
     verifieder::counted_read::Checked,
 };
@@ -29,7 +29,7 @@ pub struct Cut {
 
 pub fn grant(checked:&Checked<'_>,memory:&Memory<'_>,state:&mut State,budget:u64)->Result<Cut,Error> {
     if !memory.belongs_to(checked.origin) {return Err(Error::WrongOwner);}
-    let at=checked.entries().binary_search(&state.rip).map_err(|_|Error::OutsideEntry{rip:state.rip})?;
+    let at=checked.entry(state.rip).ok_or(Error::OutsideEntry{rip:state.rip})?;
     let cut=Cut{used:0,retired:0,read_attempts:0,read_bytes:0,owner_reads:0,work:Work::default(),stop:Stop::Budget,
         undefined_rflags:0};
     if budget==0 {return Ok(cut);}
@@ -91,26 +91,18 @@ impl Pending<'_,'_,'_> {
         Ok(u64::from_le_bytes(bytes))
     }
 
-    /// Interior bindings use the actual live flags and registers.
-    /// At most three composed intervals bring them to an exit or head.
-    /// No legal interior is inferred to have taken either earlier branch.
+    /// An independent interior binding uses its actual live operands and
+    /// flags. Only verified observation boundaries split the transfer,
+    /// never the intervening source instructions.
     fn interior(&mut self,mut at:usize,budget:u64)->Result<Option<Stop>,Error> {
         let k=self.checked;
         let used=self.cut.used;
         let fund=|spent:u64|usize::try_from(budget-(spent-used)).unwrap_or(usize::MAX);
-        if at<=k.count.at {
-            let end=k.count.at+1;
-            let cut=at+fund(self.cut.used).min(end-at);
-            self.span(at,cut)?;
-            if cut!=end {return Ok(Some(Stop::Budget));}
-            if k.count.condition.holds(self.flags().0) {
-                self.rip=k.count.target;
-                return Ok(Some(Stop::Exhausted));
-            }
-            at=end;
-        }
-        if at<=k.hit.at {
-            let end=k.hit.at+1;
+        let branches=std::iter::once((k.count,Stop::Exhausted))
+            .chain(k.exits.iter().map(|site|(site.branch,Stop::Found)));
+        for (branch,stop) in branches {
+            if at>branch.at {continue;}
+            let end=branch.at+1;
             let cut=at+fund(self.cut.used).min(end-at);
             if at<=k.read_at && k.read_at<cut {
                 let addr=dot(&k.addresses[at],&self.words,&mut self.cut.work);
@@ -125,9 +117,9 @@ impl Pending<'_,'_,'_> {
             }
             self.span(at,cut)?;
             if cut!=end {return Ok(Some(Stop::Budget));}
-            if k.hit.condition.holds(self.flags().0) {
-                self.rip=k.hit.target;
-                return Ok(Some(Stop::Found));
+            if branch.exits(self.flags().0) {
+                self.rip=branch.target;
+                return Ok(Some(stop));
             }
             at=end;
         }
@@ -148,24 +140,33 @@ impl Pending<'_,'_,'_> {
         let tail=budget%n;
         let count=dot(&k.remaining,&self.words,&mut self.cut.work);
         let possible=count.min(loops+u64::from(tail>k.read_at as u64));
+        enum Event { Denied(Fault), Exit(usize) }
         let mut event=None;
         let mut final_reply=0;
+        let mut last_completed=0;
         if possible!=0 {
             let mut addr=dot(&k.addresses[0],&self.words,&mut self.cut.work);
             let stride=dot(&k.advance_by,&self.words,&mut self.cut.work);
-            let base=dot(&k.observation,&self.words,&mut self.cut.work);
+            let baseline=k.exits.iter().map(|site|dot(&site.observation,&self.words,&mut self.cut.work))
+                .collect::<Vec<_>>();
             for rank in 0..possible {
                 match self.probe(addr) {
-                    Err(fault)=>{event=Some((rank,Stop::Memory(fault)));break;}
+                    Err(fault)=>{event=Some((rank,Event::Denied(fault)));break;}
                     Ok(reply)=>{
-                        self.cut.work.guard_terms+=1;
-                        let is_zero=base.wrapping_add(reply.wrapping_mul(k.reply_coefficient))&k.mask==0;
-                        let stop=k.hit.condition.holds(u64::from(is_zero)<<6);
-                        if stop || rank==loops {final_reply=reply;}
-                        if stop {event=Some((rank,Stop::Found));break;}
+                        let funded=if rank<loops {n} else {tail};
+                        let exit=k.exits.iter().zip(&baseline).take_while(|(site,_)|funded>site.branch.at as u64)
+                            .position(|(site,&base)|{
+                                self.cut.work.guard_terms+=1;
+                                let zero=base.wrapping_add(reply.wrapping_mul(site.reply_coefficient))&site.mask==0;
+                                site.branch.exits(u64::from(zero)<<6)
+                            });
+                        if exit.is_some() || rank==loops {final_reply=reply;}
+                        if let Some(site)=exit {event=Some((rank,Event::Exit(site)));break;}
+                        if rank<loops {last_completed=reply;}
                         if stride==0 {
-                            // The same exact owned bytes cannot change in
-                            // this read-only grant. The non-hit is invariant.
+                            // Every later observation is of the same stable
+                            // owner bytes. Their paid prefix remains visible
+                            // as logical attempts, not extra physical reads.
                             self.cut.read_attempts+=possible-1;
                             self.cut.read_bytes+=u128::from(possible-1)
                                 *u128::from(k.read_width.bits()/8);
@@ -177,23 +178,28 @@ impl Pending<'_,'_,'_> {
                 addr=addr.wrapping_add(stride);
             }
         }
-        let completed=event.map(|(rank,_)|rank).unwrap_or(count.min(loops));
+        let completed=event.as_ref().map(|(rank,_)|*rank).unwrap_or(count.min(loops));
         let paid=completed*n;
         self.transfer(ADVANCE,0,completed)?;
+        if completed!=0 && k.last_effect {
+            self.words[SAMPLE]=last_completed;
+            self.transfer(INSERT_LAST,0,1)?;
+        }
         self.cut.used+=paid;
         self.cut.retired+=paid;
         self.words[SAMPLE]=final_reply;
         let available=budget-paid;
         let candidate=available.min(n) as usize;
         match event {
-            Some((_,Stop::Memory(fault)))=>{
+            Some((_,Event::Denied(fault)))=>{
                 self.span(0,k.read_at)?;
                 self.cut.used+=1;
                 Ok(Stop::Memory(fault))
             }
-            Some((_,Stop::Found)) if candidate>k.hit.at=>{
-                self.span(0,k.hit.at+1)?;
-                self.rip=k.hit.target;
+            Some((_,Event::Exit(site)))=>{
+                let exit=k.exits[site].branch;
+                self.span(0,exit.at+1)?;
+                self.rip=exit.target;
                 Ok(Stop::Found)
             }
             _ if completed==count && candidate>k.count.at=>{

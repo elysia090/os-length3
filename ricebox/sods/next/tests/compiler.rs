@@ -839,3 +839,42 @@ fn scalar_key_arms_project_byte_flags_and_state_in_the_actual_wasm() {
     }
     native_ok(kernel);
 }
+
+mod multiway_fixture;
+
+#[test]
+fn rotated_path_powers_and_latest_live_reply_execute_in_actual_v8() {
+    use multiway_fixture::{CODE,HEAD,LO,fixture};
+    use sods_verifieder::{compiler::x86::counted_read,verifieder::counted_read as check};
+    let img=fixture(&CODE);
+    let a=counted_read::compile_at(&CODE,LO,HEAD).unwrap();
+    let permit=check::verify_at(&img,LO,CODE.len(),HEAD,&a).unwrap();
+    let mut v8=NativeWasm::new(permit.wasm_bytes(),21,Algebra::Affine);
+    for reply in [0u64,2,7,0x6474e551,0xffff_ffff] {
+        let mut x=[0x765f_u64;20];x[0]=0x400040;x[2]=11;x[7]=56;x[19]=reply;
+        let mut out=x;
+        for i in 0..=11 {
+            let mut nodes=Vec::new();
+            subrange(&a.trees[0],0,i,&mut nodes);
+            v8.check(&x,&nodes,&out);
+            match i {
+                0=>{out[16]=x[2];out[17]=0;out[18]=320;}
+                2=>out[1]=reply,
+                3|5|7=>{out[16]=reply;out[17]=match i {3=>2,5=>7,_=>0x6474e551};out[18]=32;}
+                9=>{out[16]=x[2];out[17]=1;out[18]=64;out[2]-=1;}
+                10=>{out[16]=x[0];out[17]=x[7];out[18]=576;out[0]+=x[7];}
+                _=>(),
+            }
+        }
+        for k in [1u64,4,11,1<<40] {
+            let mut nodes=(0..64).filter(|i|k>>i&1==1)
+                .map(|i|&a.jumps[1][i].as_ref().unwrap().matrix).collect::<Vec<_>>();
+            nodes.push(&a.trees[2].nodes[1]);
+            let mut out=x;out[1]=reply;out[2]=x[2].wrapping_sub(k);
+            out[0]=x[0].wrapping_add(k.wrapping_mul(x[7]));
+            out[16]=out[0].wrapping_sub(x[7]);out[17]=x[7];out[18]=576;
+            v8.check(&x,&nodes,&out);
+        }
+    }
+    native_ok(v8);
+}

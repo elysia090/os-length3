@@ -1,5 +1,5 @@
-//! Exercise an authenticated entry prefix and first control/store boundary.
-//! This does not spawn or emulate Bash beyond the checked entry scope.
+//! Exercise authenticated prefix cuts of the pinned Bash ELF.
+//! This does not finish the Bash process or measure its startup time.
 use std::{env,fs,num::NonZeroU64};
 
 use sods_verifieder::{
@@ -9,7 +9,18 @@ use sods_verifieder::{
     verifieder::{counted_read as check_counted,ordered_records as check_records,repeated as check_rep,elf::verify_entry,frontier,read_series as check_series,read_window as check_window,scatter as check_scatter,write_series as check_writes,x86::verify_image},
 };
 
+#[derive(Default)]
+struct Totals { used:u64, retired:u64 }
+impl Totals {
+    fn account(&mut self,used:u64,retired:u64) {
+        self.used+=used;
+        self.retired+=retired;
+        println!("GRANT_ACCOUNT used={used} retired={retired}");
+    }
+}
+
 fn main() -> Result<(),Box<dyn std::error::Error>> {
+    let mut totals=Totals::default();
     let path=env::args().nth(1).ok_or("usage: bash_prefix ELF")?;
     let image=Image::parse_at(fs::read(&path)?,Some(0x400000))
         .map_err(|e|format!("ELF: {e:?}"))?;
@@ -45,6 +56,7 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
     let artifact=compile(prefix.source())?;
     let checked=verify_entry(&image,at,&artifact).map_err(|e|format!("verify entry: {e:?}"))?;
     let cut=bind(&checked,&initial).map_err(|e|format!("bind: {e:?}"))?.grant(u64::MAX);
+    totals.account(cut.used,cut.retired);
     assert_eq!((cut.retired,cut.used,cut.state.rip),(expected_count as u64,expected_count as u64,entry+at as u64));
     println!("AUTHORIZED ENTRY prefix only: start={entry:#x} next={:#x} bytes={at} retired={} kernelCalls={} algebra={algebra:?} undefinedRflags={:#x}",
         cut.state.rip,cut.retired,cut.work.wasm_calls,cut.undefined_rflags);
@@ -62,6 +74,7 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
         assert_eq!((zero.used,zero.retired,zero.stop,zero.work.wasm_calls),(0,0,FrontierStop::Budget,0));
         assert_eq!(saved,state);
         let ck=grant_frontier(&action,&mut memory,&mut state,1).map_err(|e|format!("funded: {e:?}"))?;
+        totals.account(ck.used,ck.retired);
         assert_eq!((ck.used,ck.retired,ck.stop,ck.work.wasm_calls),(1,1,FrontierStop::Continue,1));
         assert_eq!(state.rflags,saved.rflags);
         println!("AUTHORIZED FRONTIER pc={:#x} next={:#x} used={} retired={} kernelCalls={} RSP {:#x} -> {:#x}",
@@ -87,6 +100,7 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
         let candidate=compile(translated.source())?;
         let checked=verify_image(translated,&candidate)?;
         let landed=bind(&checked,&state).map_err(|e|format!("landing bind: {e:?}"))?.grant(u64::MAX);
+        totals.account(landed.used,landed.retired);
         state=landed.state;
         println!("AUTHORIZED LANDING pc={start:#x} next={:#x} bytes={n} used={} retired={} kernelCalls={} RSP={:#x} RFLAGS={:#x}",
             state.rip,landed.used,landed.retired,landed.work.wasm_calls,state.gpr[4],state.rflags);
@@ -101,6 +115,7 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
         let plan=frontier::verify(&image,m.pc,consumed,m,&c).map_err(|e|format!("read verify: {e:?}"))?;
         let prior=state.clone();
         let x=grant_frontier(&plan,&mut memory,&mut state,1).map_err(|e|format!("read grant: {e:?}"))?;
+        totals.account(x.used,x.retired);
         assert_eq!((x.used,x.retired,x.stop),(1,1,FrontierStop::Continue));
         assert_eq!(prior.rflags,state.rflags);
         // The exact pinned entry reaches MOV EAX,[RDI], reading argc.
@@ -123,6 +138,7 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
             let artifact=compile(translated.source())?;
             let checked=verify_image(translated,&artifact)?;
             let cut=bind(&checked,&state).map_err(|e|format!("view bind: {e:?}"))?.grant(u64::MAX);
+            totals.account(cut.used,cut.retired);
             state=cut.state;
             println!("AUTHORIZED QUIET VIEWS pc={start:#x} next={:#x} bytes={len} used={} retired={} kernelCalls={} RAX={:#x} RFLAGS={:#x}",
                 state.rip,cut.used,cut.retired,cut.work.wasm_calls,state.gpr[0],state.rflags);
@@ -140,6 +156,7 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
                     let candidate=x86::read_series::compile(bytes,head).map_err(|e|format!("loop source: {e:?}"))?;
                     let checked=check_series::verify(&image,head,count,&candidate).map_err(|e|format!("series: {e:?}"))?;
                     let cut=run_series::grant(&checked,&memory,&mut state,u64::MAX).map_err(|e|format!("series cut: {e:?}"))?;
+                    totals.account(cut.used,cut.retired);
                     assert_eq!(cut.stop,run_series::Stop::Fallthrough);
                     println!("AUTHORIZED SERIES pc={head:#x} next={:#x} bytes={count} used={} retired={} logicalReads={} ownerReads={} indexedWords={} stride={} kernelCalls={} RAX={:#x}",
                         state.rip,cut.used,cut.retired,cut.probes,cut.data.owner_reads,cut.data.indexed_words,checked.stride(),cut.work.wasm_calls,state.gpr[0]);
@@ -149,10 +166,10 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
             Err(_)=>break,
         }
     }
-    run_quiet(&image,&mut state)?;
-    run_write_series(&image,&mut memory,&mut state)?;
+    run_quiet(&image,&mut state,&mut totals)?;
+    run_write_series(&image,&mut memory,&mut state,&mut totals)?;
     if state.rip==0x4169f8 {
-        run_scatter(&image,&mut memory,&mut state,0x416a00,0x416a1d)?;
+        run_scatter(&image,&mut memory,&mut state,0x416a00,0x416a1d,&mut totals)?;
     }
     if state.rip==0x416a1d {
         let pc=state.rip;
@@ -162,23 +179,24 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
         let form=compile(&x86::frontier_source(effect).map_err(|e|format!("store operands: {e:?}"))?)?;
         let permit=frontier::verify(&image,pc,n,effect,&form).map_err(|e|format!("store verify: {e:?}"))?;
         let cut=grant_frontier(&permit,&mut memory,&mut state,1).map_err(|e|format!("store commit: {e:?}"))?;
+        totals.account(cut.used,cut.retired);
         assert_eq!((cut.used,cut.retired,cut.stop,cut.written_bytes),(1,1,FrontierStop::Continue,8));
         println!("AUTHORIZED STORE pc={pc:#x} next={:#x} retirements={} bytes={}",
             state.rip,cut.retired,cut.written_bytes);
-        run_quiet(&image,&mut state)?;
-        run_write_series(&image,&mut memory,&mut state)?;
+        run_quiet(&image,&mut state,&mut totals)?;
+        run_write_series(&image,&mut memory,&mut state,&mut totals)?;
     }
     if state.rip==0x416a58 {
-        run_scatter(&image,&mut memory,&mut state,0x416a60,0x416a80)?;
+        run_scatter(&image,&mut memory,&mut state,0x416a60,0x416a80,&mut totals)?;
     }
     if state.rip==0x416a80 {
-        let first=grant_current(&image,&mut memory,&mut state)?;
+        let first=grant_current(&image,&mut memory,&mut state,&mut totals)?;
         assert_eq!((first.retired,first.read_bytes),(1,8));
-        run_quiet(&image,&mut state)?;
-        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        run_quiet(&image,&mut state,&mut totals)?;
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
         assert_eq!(state.rip,0x416aa5);
         let first=state.rip;
-        let cut=read_window(&image,&memory,&mut state,18)?;
+        let cut=read_window(&image,&memory,&mut state,18,&mut totals)?;
         assert_eq!((cut.used,cut.retired,cut.read_attempts,cut.read_bytes,cut.stop),
             (4,4,3,24,run_window::Stop::ScopeEnd));
         println!("AUTHORIZED READ WINDOW pc={first:#x} next={:#x} used={} retired={} readAttempts={} readBytes={} kernelCalls={} PHNUM={} PHENT={} PHDR={:#x}",
@@ -195,35 +213,36 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
         let start=state.rip;
         let cut=run_counted::grant(&approved,&memory,&mut state,u64::MAX)
             .map_err(|e|format!("PHDR scan cut: {e:?}"))?;
+        totals.account(cut.used,cut.retired);
         assert_eq!((cut.used,cut.retired,cut.stop,state.rip),
             (cut.retired,cut.retired,run_counted::Stop::Found,0x416ac7));
         println!("AUTHORIZED COUNTED READ pc={start:#x} next={:#x} used={} retired={} logicalReads={} ownerReads={} readBytes={} kernelCalls={} record={:#x}",
             state.rip,cut.used,cut.retired,cut.read_attempts,cut.owner_reads,cut.read_bytes,cut.work.wasm_calls,state.gpr[0]);
-        let cut=grant_current(&image,&mut memory,&mut state)?;
+        let cut=grant_current(&image,&mut memory,&mut state,&mut totals)?;
         assert_eq!((cut.retired,cut.read_bytes),(1,8));
-        run_quiet(&image,&mut state)?;
-        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
-        run_quiet(&image,&mut state)?;
+        run_quiet(&image,&mut state,&mut totals)?;
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
+        run_quiet(&image,&mut state,&mut totals)?;
     }
     if state.rip==0x416a8d {
-        let a=read_window(&image,&memory,&mut state,22)?;
+        let a=read_window(&image,&memory,&mut state,22,&mut totals)?;
         assert_eq!((a.used,a.retired,a.read_attempts,a.read_bytes,a.stop),
             (4,4,2,16,run_window::Stop::ScopeEnd));
         println!("AUTHORIZED REL INPUT pc=0x416a8d next={:#x} retired={} readBytes={} spanKernels={} extent={}",
             state.rip,a.retired,a.read_bytes,a.work.wasm_calls,state.gpr[0]);
-        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
         assert_eq!(state.rip,0x416ae4);
-        run_quiet(&image,&mut state)?;
-        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        run_quiet(&image,&mut state,&mut totals)?;
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
         // Every operand/read and both branches were taken by the checked
         // execution above. The fixture's REL table was architecturally empty.
         assert_eq!(state.rip,0x416b0a);
-        let a=read_window(&image,&memory,&mut state,22)?;
+        let a=read_window(&image,&memory,&mut state,22,&mut totals)?;
         assert_eq!((a.used,a.retired,a.read_attempts,a.read_bytes,a.stop),
             (4,4,2,16,run_window::Stop::ScopeEnd));
         println!("AUTHORIZED RELA INPUT pc=0x416b0a next={:#x} retired={} readBytes={} spanKernels={} extent={}",
             state.rip,a.retired,a.read_bytes,a.work.wasm_calls,state.gpr[0]);
-        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
         assert_eq!(state.rip,0x416b44);
     }
     if state.rip==0x416b44 {
@@ -240,6 +259,7 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
         let bias=state.gpr[2];
         let cut=run_records::grant(&checked,&mut memory,&mut state,u64::MAX)
             .map_err(|e|format!("record window: {e:?}"))?;
+        totals.account(cut.used,cut.retired);
         assert_eq!((cut.used,cut.retired,cut.stop,state.rip),
             (cut.retired,cut.retired,run_records::Stop::ScopeEnd,0x416b6f));
         assert_eq!(cut.records,extent/24);
@@ -263,34 +283,34 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
             state.rip,cut.used,cut.retired,cut.records,cut.reads,cut.writes,cut.unique_writes,cut.work.wasm_calls,state.gpr[0]);
     }
     if state.rip==0x416b6f {
-        let cut=read_window(&image,&memory,&mut state,22)?;
+        let cut=read_window(&image,&memory,&mut state,22,&mut totals)?;
         assert_eq!((cut.retired,cut.read_attempts,cut.read_bytes,state.rip),(4,2,16,0x416b85));
-        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
         assert_eq!(state.rip,0x416bad);
-        run_quiet(&image,&mut state)?;
-        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        run_quiet(&image,&mut state,&mut totals)?;
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
         assert_eq!(state.rip,0x416bce); // actual RELR absence
-        run_quiet(&image,&mut state)?;
+        run_quiet(&image,&mut state,&mut totals)?;
         assert_eq!(state.rip,0x416be2);
-        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
         assert_eq!(state.rip,0x416be4); // actual register-target jump
-        let p=read_window(&image,&memory,&mut state,30)?;
+        let p=read_window(&image,&memory,&mut state,30,&mut totals)?;
         assert_eq!((p.retired,p.read_attempts,p.read_bytes,state.rip),(6,1,4,0x416c02));
         println!("AUTHORIZED ABI WINDOW next={:#x} retired={} ownerReads={} argc={}",
             state.rip,p.retired,p.read_attempts,state.gpr[6]);
-        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
         assert_eq!(state.rip,0x4faebc);
         for (pc,after) in [(0x4faebc,0x4faec3),(0x4faec3,0x4faed0)] {
             assert_eq!(state.rip,pc);
-            assert_eq!(grant_current(&image,&mut memory,&mut state)?.written_bytes,8);
-            run_quiet(&image,&mut state)?;
+            assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.written_bytes,8);
+            run_quiet(&image,&mut state,&mut totals)?;
             assert_eq!(state.rip,after);
         }
-        assert_eq!(grant_current(&image,&mut memory,&mut state)?.read_bytes,8);
-        assert_eq!(grant_current(&image,&mut memory,&mut state)?.written_bytes,8);
-        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.read_bytes,8);
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.written_bytes,8);
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
         assert_eq!(state.rip,0x4fac80);
-        run_quiet(&image,&mut state)?;
+        run_quiet(&image,&mut state,&mut totals)?;
         assert_eq!(state.rip,0x4fac99);
         println!("AUTHORIZED LIBC FRAME next={:#x} RDI={:#x} instanceCnt={}",state.rip,state.gpr[7],state.gpr[1]);
     }
@@ -302,14 +322,15 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
         let artifact=x86::repeated::compile(rep.bytes(),pc).map_err(|e|format!("repeat source: {e:?}"))?;
         let permit=check_rep::verify(&image,pc,3,&artifact).map_err(|e|format!("repeat proof: {e:?}"))?;
         let cut=run_rep::grant(&permit,&mut memory,&mut state,u64::MAX).map_err(|e|format!("repeat cut: {e:?}"))?;
+        totals.account(cut.used,cut.retired);
         assert_eq!((cut.used,cut.retired,cut.stop,cut.elements,cut.bytes,state.gpr[1],state.gpr[7]),
             (1,1,FrontierStop::Continue,n,8*n,0,first+8*n));
         assert_eq!(memory.read::<304>(first).unwrap(),[0;304]);
         println!("AUTHORIZED REPEATED pc={pc:#x} next={:#x} attempts={} retires={} complete={} writtenBytes={} kernelCalls={}",
             state.rip,cut.used,cut.retired,cut.elements,cut.bytes,cut.work.wasm_calls);
-        run_quiet(&image,&mut state)?;
-        assert_eq!(grant_current(&image,&mut memory,&mut state)?.written_bytes,8);
-        run_quiet(&image,&mut state)?;
+        run_quiet(&image,&mut state,&mut totals)?;
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.written_bytes,8);
+        run_quiet(&image,&mut state,&mut totals)?;
         assert_eq!(state.rip,0x4facb0);
         let head=state.rip;
         let n=13;
@@ -317,63 +338,131 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
         let artifact=x86::read_series::compile(bytes.bytes(),head).map_err(|e|format!("libc env source: {e:?}"))?;
         let checked=check_series::verify(&image,head,n,&artifact).map_err(|e|format!("libc env proof: {e:?}"))?;
         let cut=run_series::grant(&checked,&memory,&mut state,u64::MAX).map_err(|e|format!("libc env cut: {e:?}"))?;
+        totals.account(cut.used,cut.retired);
         assert_eq!((cut.stop,state.rip),(run_series::Stop::Fallthrough,0x4facbd));
         println!("AUTHORIZED LIBC ENV pc={head:#x} next={:#x} retires={} logicalReads={} ownerReads={} kernelCalls={}",
             state.rip,cut.retired,cut.probes,cut.data.owner_reads,cut.work.wasm_calls);
-        run_quiet(&image,&mut state)?;
-        assert_eq!(grant_current(&image,&mut memory,&mut state)?.written_bytes,8);
-        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        run_quiet(&image,&mut state,&mut totals)?;
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.written_bytes,8);
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
         assert_eq!(state.rip,0x4face4);
-        grant_scatter_from_head(&image,&mut memory,&mut state,0x4face0,0x4facfd)?;
+        grant_scatter_from_head(&image,&mut memory,&mut state,0x4face0,0x4facfd,&mut totals)?;
         assert_eq!(state.rip,0x4facfd);
     }
     if state.rip==0x4facfd {
         // The pinned example attests this finite boundary sequence, not
         // arbitrary guest fallback. The data loop itself is summarized.
         for _ in 0..16 {
-            run_quiet(&image,&mut state)?;
+            run_quiet(&image,&mut state,&mut totals)?;
             if state.rip==0x4fad84 {break;}
-            assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+            assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
             if state.rip==0x4fad84 {break;}
         }
         assert_eq!(state.rip,0x4fad84);
         let char_start=state.gpr[0].wrapping_sub(1);
-        grant_scatter_from_head(&image,&mut memory,&mut state,0x4fad80,0x4fad96)?;
+        grant_scatter_from_head(&image,&mut memory,&mut state,0x4fad80,0x4fad96,&mut totals)?;
         assert_eq!(state.rip,0x4fad96);
         assert_eq!(state.gpr[2],0);
         println!("AUTHORIZED BYTE BASENAME source={char_start:#x} zero={:#x} next={:#x}",
             state.gpr[0].wrapping_sub(1),state.rip);
     }
     if state.rip==0x4fad96 {
-        run_quiet(&image,&mut state)?;
-        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        run_quiet(&image,&mut state,&mut totals)?;
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
         assert_eq!(state.rip,0x513d02);
-        assert_eq!(grant_current(&image,&mut memory,&mut state)?.written_bytes,8);
-        let a=read_window(&image,&memory,&mut state,7)?;
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.written_bytes,8);
+        let a=read_window(&image,&memory,&mut state,7,&mut totals)?;
         assert_eq!((a.retired,a.read_attempts,state.rip),(2,1,0x513d0a));
-        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
         assert_eq!(state.rip,0x513d22);
-        let a=read_window(&image,&memory,&mut state,12)?;
+        let a=read_window(&image,&memory,&mut state,12,&mut totals)?;
         assert_eq!((a.retired,a.read_attempts,state.rip),(3,3,0x513d2e));
         println!("AUTHORIZED TLS INPUT next={:#x} PHDR={:#x} PHNUM={} PHENT={} reads={} kernels={}",
             state.rip,state.gpr[0],state.gpr[2],state.gpr[7],a.read_attempts,a.work.wasm_calls);
-        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
-        run_quiet(&image,&mut state)?;
-        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
+        run_quiet(&image,&mut state,&mut totals)?;
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
         assert_eq!(state.rip,0x513d4f);
     }
+    if state.rip==0x513d4f {
+        let head=state.rip;
+        let lo=0x513d48;
+        let n=32;
+        let source=image.executable(lo,n).map_err(|e|format!("TLS dispatch bytes: {e:?}"))?;
+        let artifact=x86::counted_read::compile_at(source.bytes(),lo,head)
+            .map_err(|e|format!("TLS dispatch source: {e:?}"))?;
+        let approved=check_counted::verify_at(&image,lo,n,head,&artifact)
+            .map_err(|e|format!("TLS dispatch checked: {e:?}"))?;
+        let mut halted=false;
+        for _ in 0..=11 {
+            let cut=run_counted::grant(&approved,&memory,&mut state,u64::MAX)
+                .map_err(|e|format!("TLS dispatch cut: {e:?}"))?;
+            totals.account(cut.used,cut.retired);
+            println!("AUTHORIZED MULTIWAY head={head:#x} next={:#x} retires={} key={} reads={} kernels={}",
+                state.rip,cut.retired,state.gpr[1],cut.read_attempts,cut.work.wasm_calls);
+            match cut.stop {
+                run_counted::Stop::Exhausted=>{assert_eq!(state.rip,0x513d8d);halted=true;break;}
+                run_counted::Stop::Found=>match state.rip {
+                    0x513d30=>{
+                        let cut=read_window(&image,&memory,&mut state,10,&mut totals)?;
+                        assert_eq!((cut.retired,state.rip),(2,0x513d3a));
+                        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
+                        if state.rip==0x513d3c {
+                            run_quiet(&image,&mut state,&mut totals)?;
+                            assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.read_bytes,8);
+                            assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
+                        }
+                        assert_eq!(state.rip,lo);
+                    }
+                    0x513d45=>(),
+                    0x513d68=>{
+                        let cut=read_window(&image,&memory,&mut state,14,&mut totals)?;
+                        assert_eq!((cut.retired,state.rip),(3,0x513d76));
+                        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
+                        assert_eq!(state.rip,lo);
+                    }
+                    _=>return Err("unexpected TLS classifier target".into()),
+                },
+                _=>return Err("TLS header probe failed".into()),
+            }
+            let pc=state.rip;
+            let prepared=image.executable(pc,(head-pc) as usize).unwrap().translate().unwrap();
+            let artifact=compile(prepared.source())?;
+            let checked=verify_image(prepared,&artifact)?;
+            let cut=bind(&checked,&state).map_err(|e|format!("TLS rebind: {e:?}"))?.grant(u64::MAX);
+            totals.account(cut.used,cut.retired);
+            state=cut.state;
+            assert_eq!(state.rip,head);
+            println!("AUTHORIZED TLS CONTINUATION pc={pc:#x} next={head:#x} retires={}",cut.retired);
+        }
+        assert!(halted);
+    }
+    if state.rip==0x513d8d {
+        run_quiet(&image,&mut state,&mut totals)?;
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
+        assert_eq!(state.rip,0x513ec8); // no PT_TLS among the live records
+        let a=read_window(&image,&memory,&mut state,21,&mut totals)?;
+        assert_eq!((a.retired,a.read_attempts,state.rip),(3,3,0x513edd));
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
+        assert_eq!(state.rip,0x513dd4);
+        run_quiet(&image,&mut state,&mut totals)?;
+        assert_eq!(state.rip,0x513ddb);
+    }
     let next=image.executable(state.rip,7).map_err(|e|format!("next scope: {e:?}"))?;
-    println!("NOT A PROCESS EXIT: next RIP={:#x} raw={:02x?}; entry boundary={stop}",state.rip,next.bytes());
+    println!("NOT A PROCESS EXIT: next RIP={:#x} raw={:02x?}; entry boundary={stop}; totalUsed={} totalRetired={}",
+        state.rip,next.bytes(),totals.used,totals.retired);
     Ok(())
 }
 
 fn read_window(image:&Image,memory:&Memory<'_>,state:&mut sods_verifieder::execution::x86::State,
-    size:usize)->Result<run_window::Cut,Box<dyn std::error::Error>> {
+    size:usize,totals:&mut Totals)->Result<run_window::Cut,Box<dyn std::error::Error>> {
     let pc=state.rip;
     let source=image.executable(pc,size).map_err(|e|format!("read scope: {e:?}"))?;
     let candidate=x86::read_window::compile(source.bytes(),pc).map_err(|e|format!("read source: {e:?}"))?;
     let approved=check_window::verify(image,pc,size,&candidate).map_err(|e|format!("read proof: {e:?}"))?;
-    run_window::grant(&approved,memory,state,u64::MAX).map_err(|e|format!("read cut: {e:?}").into())
+    let cut=run_window::grant(&approved,memory,state,u64::MAX).map_err(|e|format!("read cut: {e:?}"))?;
+    totals.account(cut.used,cut.retired);
+    Ok(cut)
 }
 
 fn until_flow(code:&[u8],pc:u64,quiet:bool)->usize {
@@ -388,7 +477,7 @@ fn until_flow(code:&[u8],pc:u64,quiet:bool)->usize {
     if quiet {pos} else {0}
 }
 
-fn run_quiet(image:&Image,state:&mut sods_verifieder::execution::x86::State)
+fn run_quiet(image:&Image,state:&mut sods_verifieder::execution::x86::State,totals:&mut Totals)
     ->Result<(),Box<dyn std::error::Error>>
 {
     let head=state.rip;
@@ -400,6 +489,7 @@ fn run_quiet(image:&Image,state:&mut sods_verifieder::execution::x86::State)
         let output=compile(raw.source())?;
         let ct=verify_image(raw,&output)?;
         let cut=bind(&ct,state).map_err(|e|format!("quiet bind: {e:?}"))?.grant(u64::MAX);
+        totals.account(cut.used,cut.retired);
         *state=cut.state;
         println!("AUTHORIZED QUIET pc={head:#x} next={:#x} retirements={} kernelCalls={}",
             state.rip,cut.retired,cut.work.wasm_calls);
@@ -407,7 +497,7 @@ fn run_quiet(image:&Image,state:&mut sods_verifieder::execution::x86::State)
     Ok(())
 }
 
-fn run_write_series(image:&Image,memory:&mut Memory<'_>,state:&mut sods_verifieder::execution::x86::State)
+fn run_write_series(image:&Image,memory:&mut Memory<'_>,state:&mut sods_verifieder::execution::x86::State,totals:&mut Totals)
     ->Result<(),Box<dyn std::error::Error>>
 {
     let head=state.rip;
@@ -417,6 +507,7 @@ fn run_write_series(image:&Image,memory:&mut Memory<'_>,state:&mut sods_verified
         let candidate=x86::write_series::compile(&window.bytes()[..n],head).map_err(|e|format!("write loop source: {e:?}"))?;
         let checked=check_writes::verify(image,head,n,&candidate).map_err(|e|format!("write series: {e:?}"))?;
         let cut=run_writes::grant(&checked,memory,state,u64::MAX).map_err(|e|format!("write cut: {e:?}"))?;
+        totals.account(cut.used,cut.retired);
         assert_eq!(cut.stop,run_writes::Stop::Fallthrough);
         println!("AUTHORIZED WRITES pc={head:#x} next={:#x} bytes={n} used={} retired={} stride={} publishedBytes={} chunks={} checkedSpans={} kernelCalls={}",
             state.rip,cut.used,cut.retired,checked.stripe().len(),cut.published_bytes,cut.published_chunks,cut.checked_spans,cut.work.wasm_calls);
@@ -424,7 +515,7 @@ fn run_write_series(image:&Image,memory:&mut Memory<'_>,state:&mut sods_verified
     Ok(())
 }
 
-fn run_scatter(image:&Image,memory:&mut Memory<'_>,state:&mut sods_verifieder::execution::x86::State,lo:u64,end:u64)
+fn run_scatter(image:&Image,memory:&mut Memory<'_>,state:&mut sods_verifieder::execution::x86::State,lo:u64,end:u64,totals:&mut Totals)
     ->Result<(),Box<dyn std::error::Error>>
 {
         // Witness that starts the next already-declared byte scope. No
@@ -434,6 +525,7 @@ fn run_scatter(image:&Image,memory:&mut Memory<'_>,state:&mut sods_verifieder::e
         let code=compile(one.source())?;
         let checked=verify_image(one,&code)?;
         let cut=bind(&checked,state).map_err(|e|format!("before auxv bind: {e:?}"))?.grant(1);
+        totals.account(cut.used,cut.retired);
         *state=cut.state;
         let jpc=state.rip;
         let jump=image.executable(jpc,2).map_err(|e|format!("auxv transfer authority: {e:?}"))?;
@@ -441,12 +533,13 @@ fn run_scatter(image:&Image,memory:&mut Memory<'_>,state:&mut sods_verifieder::e
         let code=compile(&x86::frontier_source(effect).map_err(|e|format!("auxv transfer source: {e:?}"))?)?;
         let attr=frontier::verify(image,jpc,2,effect,&code).map_err(|e|format!("auxv transfer check: {e:?}"))?;
         let ck=grant_frontier(&attr,memory,state,1).map_err(|e|format!("auxv transfer grant: {e:?}"))?;
+        totals.account(ck.used,ck.retired);
         assert_eq!((ck.used,ck.retired,ck.stop),(1,1,FrontierStop::Continue));
-        grant_scatter_from_head(image,memory,state,lo,end)
+        grant_scatter_from_head(image,memory,state,lo,end,totals)
 }
 
 fn grant_scatter_from_head(image:&Image,memory:&mut Memory<'_>,state:&mut sods_verifieder::execution::x86::State,
-    lo:u64,end:u64)->Result<(),Box<dyn std::error::Error>>
+    lo:u64,end:u64,totals:&mut Totals)->Result<(),Box<dyn std::error::Error>>
 {
         let entry=state.rip;
         let n=(end-lo) as usize;
@@ -454,6 +547,7 @@ fn grant_scatter_from_head(image:&Image,memory:&mut Memory<'_>,state:&mut sods_v
         let artifact=x86::scatter::compile(bytes.bytes(),lo,entry).map_err(|e|format!("auxv source: {e:?}"))?;
         let checked=check_scatter::verify(image,lo,n,entry,&artifact).map_err(|e|format!("auxv representation: {e:?}"))?;
         let cut=run_scatter::grant(&checked,memory,state,u64::MAX).map_err(|e|format!("auxv execution: {e:?}"))?;
+        totals.account(cut.used,cut.retired);
         assert_eq!(cut.stop,run_scatter::Stop::Terminal);
         println!("AUTHORIZED SCATTER entry={entry:#x} next={:#x} used={} retired={} records={} keys={} values={} writeWords={} kernelCalls={}",
             state.rip,cut.used,cut.retired,cut.complete_records,cut.data.key_reads,cut.data.value_reads,
@@ -461,7 +555,7 @@ fn grant_scatter_from_head(image:&Image,memory:&mut Memory<'_>,state:&mut sods_v
     Ok(())
 }
 
-fn grant_current(image:&Image,memory:&mut Memory<'_>,state:&mut sods_verifieder::execution::x86::State)
+fn grant_current(image:&Image,memory:&mut Memory<'_>,state:&mut sods_verifieder::execution::x86::State,totals:&mut Totals)
     ->Result<sods_verifieder::execution::x86::FrontierCut,Box<dyn std::error::Error>>
 {
     let pc=state.rip;
@@ -471,6 +565,7 @@ fn grant_current(image:&Image,memory:&mut Memory<'_>,state:&mut sods_verifieder:
     let artifact=compile(&x86::frontier_source(meaning).map_err(|e|format!("frontier source: {e:?}"))?)?;
     let permit=frontier::verify(image,pc,n,meaning,&artifact).map_err(|e|format!("frontier authority: {e:?}"))?;
     let cut=grant_frontier(&permit,memory,state,1).map_err(|e|format!("frontier execution: {e:?}"))?;
+    totals.account(cut.used,cut.retired);
     assert_eq!((cut.used,cut.retired,cut.stop),(1,1,FrontierStop::Continue));
     println!("AUTHORIZED EFFECT pc={pc:#x} next={:#x} used={} retired={} readBytes={} kernelCalls={}",
         state.rip,cut.used,cut.retired,cut.read_bytes,cut.work.wasm_calls);

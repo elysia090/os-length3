@@ -61,9 +61,10 @@ lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
   follow the derived invariant rows. The unit count is exact up to
   the first zero. Euclidean division of the grant selects exactly the
   funded read ranks and, separately, the funded matching branch and
-  first-denial debit. The full-state quiet power is independent of
-  transient replies only under its checked law; the Lean proof does
-  not cover x86 decoding or actual permission publication.
+  first-denial debit. Among ordered sites it selects exactly the first
+  funded match. The latest-reply condition for the full-state power
+  uses the abstract law in ReadSeries. These proofs do not cover x86
+  source extraction or the actual permission map.
 - **OrderedRecords:** allowed stores outside a fixed no-write footprint
   preserve every exact read result and denial within it. Under the
   checked common carry and optional overwrite equations, the latest
