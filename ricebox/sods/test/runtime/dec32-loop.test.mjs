@@ -53,6 +53,7 @@ async function capture(body, counter, {jump='jnz', native=false, linked=true} = 
 }
 
 function assembleOp([op, dst, src]) {
+  if (op === 'inc') return 'inc ' + reg(dst);
   const input = typeof src === 'bigint' ? '$' + src : reg(src);
   return op + ' ' + input + ',' + reg(dst);
 }
@@ -70,10 +71,10 @@ function step(s, body, counter, offsets) {
   const w = dec ? 32 : 64;
   const a = BigInt.asUintN(w, s.r[dst]);
   const b = BigInt.asUintN(w, typeof src === 'bigint' ? src : s.r[src]);
-  const calc = (x,y) => op === 'add' ? x+y : x-y;
+  const calc = (x,y) => op === 'sub' ? x-y : x+y;
   const full = calc(a,b), z = BigInt.asUintN(w, full);
   const signed = calc(BigInt.asIntN(w,a), BigInt.asIntN(w,b));
-  const cf = dec ? s.flags & 1n : BigInt(full !== z);
+  const cf = dec || op === 'inc' ? s.flags & 1n : BigInt(full !== z);
   const pf = (z & 255n).toString(2).replaceAll('0','').length % 2 === 0;
   const af = (a ^ b ^ z) & 16n;
   const sf = BigInt.asIntN(w,z) < 0n;
@@ -88,10 +89,10 @@ async function cuts(body, counter, linked = true, long = false) {
   const n = body.length + 2;
   const memory = new WebAssembly.Memory({initial:1, maximum:1});
   const {run,resume} = new WebAssembly.Instance(new WebAssembly.Module(raw), {engine:{memory}}).exports;
-  assert.equal(resume, linked ? run : undefined);
+  assert.equal(resume, run);
   const {operations, tables} = instructions(raw);
-  assert.deepEqual(tables, linked ? [n] : [], 'only a cursor selects the first operation');
-  if (linked) {
+  assert.deepEqual(tables, [n], 'only a cursor selects the first operation');
+  {
     const select = operations.findIndex(i => i.op === 0x0e);
     assert.deepEqual(operations.slice(select-4, select).map(i => i.op), [0x20, 0x45, 0x0d, 0x20],
       'header starts skip the interior selector');
@@ -99,7 +100,8 @@ async function cuts(body, counter, linked = true, long = false) {
     assert.equal(operations[select-4].immediate, operations[select-1].immediate);
   }
   const independent = body.every(([,dst,src]) => dst !== counter && src !== counter);
-  assert.equal(operations.filter(i => i.op === 0x03).length, 2, 'whole laps and the guest backedge');
+  const singleStep = independent && body.length === 1 && typeof body[0][2] === 'bigint';
+  assert.equal(operations.filter(i => i.op === 0x03).length, singleStep ? 1 : 2, 'whole laps and the guest backedge');
   // Only an independent counter may use one quotient and one bulk fuel debit.
   assert.equal(operations.filter(i => i.op === 0x6e).length, Number(independent));
   assert.equal(operations.filter(i => i.op === 0x6c).length, Number(independent));
@@ -108,7 +110,7 @@ async function cuts(body, counter, linked = true, long = false) {
   assert.equal(run(-1,0), 0);
   const ram = Buffer.from(memory.buffer), frame = 64, cpu = 256;
   const seeds = [0n,1n,2n,3n,4n,5n,6n,7n,8n,15n,16n,0x7fffffffn,0x80000000n,0xffffffffn];
-  for (let start = 0; start < (linked ? n : 1); start++) {
+  for (let start = 0; start < n; start++) {
     const residue = n-start;
     const grants = start === 0 ? Array.from({length:8*n+2}, (_,i) => i)
       : [0,1,residue-1,residue,residue+1,residue+n-1,residue+n,residue+n+1].sort((a,b)=>a-b);
@@ -120,7 +122,7 @@ async function cuts(body, counter, linked = true, long = false) {
       const s = {r, flags, base, i:start, last:base-13n, retired:0};
       ram.fill(0x5a);
       ram.writeUInt32LE(cpu, frame);
-      if (linked) ram.writeBigUInt64LE((offsets[start] << 32n) | BigInt(start), frame+8);
+      ram.writeBigUInt64LE((offsets[start] << 32n) | BigInt(start), frame+8);
       const publish = bytes => {
         s.r.forEach((v,i) => bytes.writeBigUInt64LE(v,cpu+8*i));
         bytes.writeBigUInt64LE(s.flags,cpu+136);
@@ -142,6 +144,9 @@ async function cuts(body, counter, linked = true, long = false) {
 
 test('DEC r32 zeroes the high half only at DEC; all cuts keep the prior 64-bit carry', async () => {
   await cuts([['add',0,2n]], 1);
+  await cuts([['inc',0,1n]], 1);
+  await cuts([['add',0,-1n]], 1, false);
+  await cuts([['sub',0,-1n]], 1, false);
   await cuts([['add',0,3], ['add',3,2], ['add',2,8], ['add',8,0]], 1);
   await cuts([['sub',3,2], ['sub',0,1]], 1);
   await cuts([['add',1,0], ['sub',3,2]], 1);
@@ -152,9 +157,9 @@ test('DEC r32 zeroes the high half only at DEC; all cuts keep the prior 64-bit c
   await cuts(Array(4).fill(['add',0,2n]), 1, false);
 });
 
-test('other widths, conditions and carry consumers keep the ordinary dispatcher', async () => {
+test('incompatible widths, conditions and carry chains never prepay a countdown', async () => {
   for (const [body,jump] of [[[]], [['add $1,%eax']], [['adc $1,%rax']], [['sbb %rax,%rbx']],
-                              [['inc %rax']], [['add $1,%rax'],'jz']]) {
+                              [['inc %rax','add %rcx,%rax']], [['add $1,%rax'],'jz']]) {
     const {raw} = await capture(body,1,{jump});
     const {operations, tables} = instructions(raw);
     assert.deepEqual(tables, [body.length + 2]);
@@ -193,4 +198,61 @@ test('affine powers preserve exact flags, cursor, and wrap including a short tai
   await cuts([['add',0,3], ['add',3,2], ['add',2,8], ['add',8,0]], 1, true, true);
   await cuts([['sub',0,3], ['add',3,3], ['add',2,-23n], ['sub',3,2]], 1, true, true);
   await cuts([['add',0,3], ['sub',3,8], ['add',8,5n], ['sub',8,0]], 1, false, true);
+});
+
+test('an unlinked register loop keeps its owner and compiled version across every interior cut', async () => {
+  const body = Array.from({length:62}, (_,i) => i%2 ? 'sub %r8,%rax' : 'add %rax,%r8');
+  const {owner,elf,chunks,offsets} = await capture(body,1,{native:true,linked:false});
+  assert.equal(elf.native.status,37);
+  assert.equal(await owner.compilePending(),true);
+  const head = elf.symbols.get('head');
+  const version = owner.entry(head), start = owner.work();
+  assert.notEqual(version.artifact,0n);
+  const end = 3n + 40000n * 64n;
+  const grants = [1,0,64,63,65,8192,8191,8193];
+  grants.push(Number(end - start.retired) - grants.reduce((a,b) => a+b,0));
+  for (const grant of grants) {
+    const before = owner.work();
+    assert.equal(owner.run(grant).code,0);
+    const w = owner.work();
+    assert.equal(w.retired - before.retired, BigInt(grant));
+    assert.equal(w.units - before.units, BigInt(grant));
+    assert.equal(w.tier1Retired - before.tier1Retired, BigInt(grant));
+    assert.equal(w.tier1Entries - before.tier1Entries, BigInt(grant !== 0));
+    assert.equal(w.placementHits, start.placementHits);
+    assert.equal(w.decoded, start.decoded);
+    assert.deepEqual(owner.entry(head), version);
+    const next = w.retired === end ? 64 : Number((w.retired - 3n) % 64n);
+    assert.equal(owner.context().pc, head + offsets[next]);
+  }
+  assert.equal(owner.run(100).exit,37);
+  assert.deepEqual(Buffer.concat(chunks),elf.native.stdout);
+});
+
+test('an unlinked interior cut is not authority for a new owner at the same PC', async () => {
+  const body = ['add %rax,%r8','sub %r8,%rax','add %rbx,%rax','sub $1,%rbx'];
+  const {owner,elf,chunks} = await capture(body,1,{linked:false});
+  assert.equal(await owner.compilePending(),true);
+  assert.equal(owner.run(1).code,0);
+  const head = elf.symbols.get('head'), cut = elf.symbols.get('step1');
+  assert.equal(owner.context().pc,cut);
+  assert.notEqual(owner.entry(head).artifact,0n);
+  const replacement = await assemble(`
+    movabs $${count},%rcx
+    mov $-1,%rax
+    mov $3,%ebx
+  head: add %rax,%r8
+  next: sub $7,%rbx
+    ${output}`,false,true);
+  assert.equal(replacement.symbols.get('head'),head);
+  assert.equal(replacement.symbols.get('next'),cut);
+  assert.equal(replacement.native.status,37);
+  owner.load(replacement.bytes);
+  assert.equal(owner.resources().loopSlots,0);
+  assert.equal(owner.entry(head).artifact,0n);
+  assert.equal(owner.run(4).code,0);
+  assert.equal(owner.context().pc,cut);
+  assert.equal(owner.run(100).exit,37);
+  assert.deepEqual(Buffer.concat(chunks),replacement.native.stdout);
+  assert.equal(owner.work().tier1Retired,0n);
 });

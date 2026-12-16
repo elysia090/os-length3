@@ -88,8 +88,33 @@ struct Version {
     join_minimum_remaining: Option<crate::tier::HandoffCountdown>,
     pc_ordered: bool,
     #[cfg(target_arch = "wasm32")]
-    cursor: bool,
+    cursor: ResumeScope,
 }
+
+// The same owner can resume an exact cut in a register-only plan without
+// an active linked chain. Side effects keep their original binding scope.
+#[cfg(target_arch = "wasm32")]
+enum ResumeScope {
+    Disabled,
+    Linked,
+    Owner,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl ResumeScope {
+    fn allows(&self, linked: bool) -> bool {
+        match self {
+            Self::Disabled => false,
+            Self::Linked => linked,
+            Self::Owner => true,
+        }
+    }
+}
+
+fn register_only(plan: &Plan) -> bool {
+    plan.operations.iter().all(|op| crate::tier::register_only(op.rule.instruction))
+}
+
 struct Entry {
     binding: Option<template::Binding>,
     generation: u64,
@@ -236,7 +261,8 @@ impl Code {
         self.direct_loops && self.pending.is_none()
     }
     pub fn prepare(&mut self, plan: Plan) -> bool {
-        self.prepare_with_cursor(plan, false)
+        let cursor = register_only(&plan);
+        self.prepare_with_cursor(plan, cursor)
     }
     pub(crate) fn prepare_with_cursor(&mut self, plan: Plan, cursor: bool) -> bool {
         let Some(bytes) = plan.compile_with_loops(self.direct_loops, cursor) else {
@@ -444,7 +470,13 @@ impl Code {
             function,
             artifact: request,
             #[cfg(target_arch = "wasm32")]
-            cursor,
+            cursor: if !cursor {
+                ResumeScope::Disabled
+            } else if p.plan.owner_local() || register_only(&p.plan) {
+                ResumeScope::Owner
+            } else {
+                ResumeScope::Linked
+            },
             kernel,
             #[cfg(target_arch = "wasm32")]
             fp_tape: match kernel {
@@ -501,10 +533,10 @@ impl Code {
         } else {
             let c = cursor?;
             let e = &self.entries[c.entry as usize];
-            let plan = &e.version.as_ref()?.plan;
-            // A private register loop may start outside the cold linked chain.
-            // It can only resume its own exact cut, never adopt a new entry.
-            if e.generation != c.generation || (!linked && !plan.owner_local())
+            let version = e.version.as_ref()?;
+            let plan = &version.plan;
+            // Only an exact cut in the same live generation is resumable.
+            if e.generation != c.generation || !version.cursor.allows(linked)
                 || plan.operations.get(c.operation as usize)?.pc != cpu.pc
             {
                 return None;
@@ -564,9 +596,8 @@ impl Code {
                 selected.is_some_and(|op|matches!(op.rule.instruction,I::Branch(..)|I::Jump(_)) &&
                 [op.taken,op.fallthrough].iter().any(|t|matches!(t,Target::Outside(e) if e.kind==ExitKind::Cold && e.pc==cpu.pc)))
             };
-        if v.cursor && retired == budget && !returned && !outside_direct
+        if v.cursor.allows(linked) && retired == budget && !returned && !outside_direct
             && frame.fault.is_none() && v.pc_ordered && cpu.pc > v.plan.entry
-            && (linked || v.plan.owner_local())
         {
             if let Ok(i) = v.plan.operations.binary_search_by_key(&cpu.pc, |op| op.pc) {
                 self.cursor = Some(Cursor {

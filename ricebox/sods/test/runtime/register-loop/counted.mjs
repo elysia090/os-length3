@@ -69,7 +69,7 @@ for(const row of rows) {
       put(cpu+8*rx,x);put(cpu+8*rn,n);put(cpu+128,base);put(cpu+136,f);put(frame+16,base-19n);
       const want=Buffer.from(h.bytes);const set=(off,val)=>want.writeBigUInt64LE(val,off);
       set(cpu+8*rx,s.x);set(cpu+8*rn,s.n);set(cpu+128,s.pc);set(cpu+136,s.f);set(frame+16,s.last);
-      if(h===m&&budget&&!(f&256n))want.writeUInt32LE(1,0);
+      if(h===m&&budget>=3&&!(f&256n))want.writeUInt32LE(1,0);
       const retired=h.run(frame,budget)>>>0;
       assert.equal(retired,s.used,name+' retired '+budget);
       assert.equal(Buffer.compare(h.bytes,want),0,name+' state, PC, LAST, memory or grant '+[x,n,f,base,budget]);

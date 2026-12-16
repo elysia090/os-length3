@@ -603,7 +603,7 @@ impl Plan {
         let (block, latch) = if local {
             (None, None)
         } else {
-            register_block::RegisterLoop::select(self, direct_loops)
+            register_block::RegisterLoop::select(self)
         };
         // Schedule by the proved control flow. Read authorization stays
         // with each guarded operand in the current owner.
@@ -612,7 +612,7 @@ impl Plan {
         } else {
             None
         };
-        // Linked loops can continue from a validated operation index.
+        // An authorized cursor can start at a validated operation index.
         // A grouped Qword block accepts only its header.
         let cursor = allow_cursor
             && block.is_none()

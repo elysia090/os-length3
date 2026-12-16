@@ -1,6 +1,5 @@
-//! A full lap of ADD/SUB operations followed by DEC and JNZ. The loop
-//! executes each payload operation in order. Only an independent counter
-//! allows the DEC and fuel checks to be moved to the boundaries.
+//! A register recurrence followed by DEC and JNZ. Only an independent
+//! counter allows the DEC and fuel checks to move to the boundaries.
 use super::*;
 
 pub(in crate::tier) struct DecLatch<'a> {
@@ -54,7 +53,7 @@ impl AffineLap {
                 src => (lap.map[index(src)?], 0),
             };
             let dst = &mut lap.map[dst];
-            let apply = if op.op == Alu::Add { u64::wrapping_add } else { u64::wrapping_sub };
+            let apply = if op.op != Alu::Sub { u64::wrapping_add } else { u64::wrapping_sub };
             for (dst, src) in dst.iter_mut().zip(row) {
                 *dst = apply(*dst, src);
             }
@@ -207,7 +206,11 @@ impl<'a> DecLatch<'a> {
                 continue;
             }
             let op = RegisterArithmetic::from(op);
-            if !matches!(op.op, Alu::Add | Alu::Sub) {
+            // An isolated INC preserves incoming carry; mixing it with
+            // ADD/SUB would require a separate preceding carry producer.
+            let increment = body.len() == 1 && op.op == Alu::Inc
+                && matches!(op.src, Operand::Immediate(1)) && gpr(op.dst)? != counter;
+            if !increment && !matches!(op.op, Alu::Add | Alu::Sub) {
                 return None;
             }
             independent &= gpr(op.dst)? != counter;
@@ -259,7 +262,7 @@ impl<'a> DecLatch<'a> {
 
     pub(in crate::tier) fn eligible(&self, b: &mut Bytes, grant: u32) {
         let n = self.cost();
-        // A traced or short first grant stays on the ordinary iterated path.
+        // Traced instructions and a short grant need exact observation points.
         b.local(FLAGS);
         b.i64(1 << 8);
         b.op(0x83);
@@ -281,7 +284,7 @@ impl<'a> DecLatch<'a> {
         let direct = |b: &mut Bytes, op: RegisterArithmetic| {
             b.value(op.dst, Width::Qword);
             b.value(op.src, Width::Qword);
-            b.op(if op.op == Alu::Add { 0x7c } else { 0x7d });
+            b.op(if op.op == Alu::Sub { 0x7d } else { 0x7c });
             b.set(gpr(op.dst).expect("verified register destination"));
         };
         for op in self.body {
@@ -322,19 +325,33 @@ impl<'a> DecLatch<'a> {
     fn independent_laps(&self, b: &mut Bytes, hot: bool) {
         let n = self.cost();
         let trips = countdown_trips(b, self.counter, self.width, n);
-        let affine = if hot { AffineLap::from_lap(self) } else { None };
-        let has_affine = affine.is_some();
-        if let Some(affine) = affine {
-            affine.emit(b, trips, n, self.arithmetic().count() + 1);
-        }
-        b.local(trips);
-        b.op(0xa7);
-        b.i32(1);
-        b.op(0x6b);
-        self.repeat(b, 1);
-
-        if has_affine {
-            b.op(0x0b);
+        // An isolated constant step advances directly to the last lap
+        // even for a maximum grant. The guest producer then supplies CF
+        // (or leaves it intact for INC) at the exact stopping point.
+        if self.body.is_empty() && let Operand::Immediate(step) = self.producer.src {
+            let x = gpr(self.producer.dst).expect("verified accumulator");
+            b.local(x);
+            b.local(trips);
+            b.i64(1);
+            b.op(0x7d);
+            b.i64(step);
+            b.op(0x7e);
+            b.op(if self.producer.op == Alu::Sub { 0x7d } else { 0x7c });
+            b.set(x);
+        } else {
+            let affine = if hot { AffineLap::from_lap(self) } else { None };
+            let has_affine = affine.is_some();
+            if let Some(affine) = affine {
+                affine.emit(b, trips, n, self.arithmetic().count() + 1);
+            }
+            b.local(trips);
+            b.op(0xa7);
+            b.i32(1);
+            b.op(0x6b);
+            self.repeat(b, 1);
+            if has_affine {
+                b.op(0x0b);
+            }
         }
 
         // Exactly one real producer survives to supply CF. Its temporaries

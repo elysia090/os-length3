@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
 import {assemble, instantiate, module} from './support.mjs';
-import {checkShape, instructions} from './register-loop/shape.mjs';
+import {instructions} from './register-loop/shape.mjs';
 
 const ring = ['add %rbx,%rax', 'add %rdx,%rbx', 'add %r8,%rdx', 'add %rax,%r8'];
 const regs = {rax:0, rcx:1, rdx:2, rbx:3, r8:8, r10:10, r11:11};
@@ -80,10 +80,10 @@ function advance(s, ops, offsets) {
 function checkCuts({raw,ops,offsets}) {
   const memory = new WebAssembly.Memory({initial:1, maximum:1});
   const {run} = new WebAssembly.Instance(new WebAssembly.Module(raw), {engine:{memory}}).exports;
-  checkShape(raw, false);
+  assert.deepEqual(instructions(raw).tables, [ops.length]);
   const ins = instructions(raw).operations;
   const independent = !ops.slice(0,-2).some(line => line.includes('%rcx'));
-  assert.equal(ins.filter(i => i.op === 0x03).length, 2, 'whole-lap and ordinary loops');
+  assert.equal(ins.filter(i => i.op === 0x03).length, 2, 'whole laps and the guest backedge');
   // Only an independent counter may use one quotient and one bulk fuel debit.
   assert.equal(ins.filter(i => i.op === 0x6e).length, Number(independent));
   assert.equal(ins.filter(i => i.op === 0x6c).length, Number(independent));
@@ -99,6 +99,7 @@ function checkCuts({raw,ops,offsets}) {
       const s = {gpr:[...gpr],flags,base,index:0,last:base-29n,retired:0};
       ram.fill(0x59);
       ram.writeUInt32LE(cpu, frame);
+      ram.writeBigUInt64LE(0n,frame+8);
       ram.writeBigUInt64LE(s.last,frame+16);
       gpr.forEach((v,i) => ram.writeBigUInt64LE(v,cpu+i*8));
       ram.writeBigUInt64LE(base,cpu+128);
@@ -126,7 +127,7 @@ test('full and short JNZ grants preserve last carry, aliases and relocated exits
   ]) checkCuts(await capture(body));
 });
 
-test('counted, alternate flags, widths and conditions retain their own paths', async () => {
+test('only a proved independent countdown prepays full laps', async () => {
   for (const [first,options,counted] of [
     ['add $1,%rax',{},true], ['adc $1,%rax'], ['sbb $1,%rax'], ['inc %rax',{},true],
     ['add %ebx,%eax',{dec:'dec %ecx'}], ['add $1,%rcx',{jump:'jz',count:0}],
@@ -150,6 +151,7 @@ test('dependent register ring resumes each interior cut and agrees with native L
     const after = engine.work();
     assert.equal(after.retired-before.retired,BigInt(grant));
     assert.equal(after.units-before.units,BigInt(grant));
+    assert.equal(after.tier1Retired-before.tier1Retired,BigInt(grant));
   }
   assert.equal(engine.run(Number(end-engine.work().retired)).code,0);
   assert.equal(engine.work().retired,end);

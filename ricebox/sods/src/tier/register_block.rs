@@ -1,11 +1,9 @@
-//! A deliberately narrow code shape: one entry, adjacent, pure register ALUs,
-//! and a final conditional jump back to the entry or outside the region.
-//! Everything else stays on the existing compiler. No memory reads or host
-//! callbacks can fault or suspend between two instructions of this block.
+//! A closed chain of pure register operations with a single conditional
+//! backedge. A DEC/JNZ countdown may also contain verified direct jumps.
+//! No operation in the chain reads memory or calls the host.
 use super::*;
 use crate::region::Operation;
 
-mod counted;
 mod dec_jnz;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) mod handoff_lap;
@@ -28,8 +26,7 @@ pub(super) struct RegisterLoop<'a> {
     fallthrough: u64,
 }
 
-/// A pure countdown across direct jumps, or a narrow countdown that cannot
-/// use the whole-Qword register loop.
+/// One exact schedule for both counter widths, with or without a cursor.
 pub(super) struct CountdownLoop<'a> {
     chain: RegisterLoop<'a>,
     latch: dec_jnz::DecLatch<'a>,
@@ -103,7 +100,7 @@ impl CountdownLoop<'_> {
                     if kind == Alu::Sub { SUB } else { ADD }
                 }
                 _ => {
-                    emit_pure(b, op, chain.begin); // DEC or a direct jump
+                    emit_pure(b, op, chain.begin); // INC, DEC or a direct jump
                     EXIT
                 }
             };
@@ -154,34 +151,22 @@ impl CountdownLoop<'_> {
 }
 
 impl<'a> RegisterLoop<'a> {
-    // Keep the same selector for the scoped and ordinary compilation paths.
     #[inline(never)]
-    pub(super) fn select(plan: &'a Plan, direct_loops: bool) -> (Option<Self>, Option<CountdownLoop<'a>>) {
-        let Some(chain) = Self::from_plan(plan) else {
-            let latch = direct_loops.then(|| {
-                let chain = Self::read_operations(plan.entry, &plan.operations, true)?;
-                let latch = dec_jnz::DecLatch::recognize(&chain)?;
-                Some(CountdownLoop { chain, latch })
-            }).flatten();
-            return (None, latch);
+    pub(super) fn select(plan: &'a Plan) -> (Option<Self>, Option<CountdownLoop<'a>>) {
+        let Some(chain) = Self::read_operations(plan.entry, &plan.operations, true) else {
+            return (None, None);
         };
-        let last = chain.operations.last().expect("nonempty register loop");
-        let narrow = matches!(last.rule.instruction, Instruction::Alu(_, Width::Dword, ..));
-        // The whole-Qword body cannot resume an interior budget cut.
-        // A Direct countdown uses the same resumable path as DEC r32.
-        if direct_loops || narrow {
-            if let Some(latch) = dec_jnz::DecLatch::recognize(&chain) {
-                return (None, Some(CountdownLoop { chain, latch }));
-            }
-            if narrow {
-                return (None, None);
-            }
+        if let Some(latch) = DecLatch::recognize(&chain) {
+            return (None, Some(CountdownLoop { chain, latch }));
         }
-        (Some(chain), None)
-    }
-
-    fn from_plan(plan: &'a Plan) -> Option<Self> {
-        Self::from_operations(plan.entry, &plan.operations)
+        // The carry-dependent register block needs adjacent Qword ALUs.
+        if chain.operations.iter().all(|op| {
+            matches!(op.rule.instruction, Instruction::Alu(_, Width::Qword, ..))
+        }) {
+            (Some(chain), None)
+        } else {
+            (None, None)
+        }
     }
 
     fn from_operations(entry: u64, all: &'a [Operation]) -> Option<Self> {
@@ -252,35 +237,9 @@ impl<'a> RegisterLoop<'a> {
     /// Full grants need one check at the loop header. A short grant stops at
     /// the same guest prefix without replaying any completed operation.
     pub(super) fn emit(&self, b: &mut Bytes) {
-        if let Some(counted) = counted::Counted::recognize(self) {
-            // This userspace binding executes synchronously in non-shared Wasm
-            // memory with no host calls in the admitted region. LEFT is the
-            // owner's current grant, not a fresh one per lap. A caller with an
-            // earlier observation must shorten it. Keep the ordinary path
-            // when the guest requests instruction tracing; this is not a
-            // claim to implement debug traps or asynchronous machine IRQs.
-            b.local(FLAGS);
-            b.i64(1 << 8);
-            b.op(0x83);
-            b.op(0x50);
-            b.op(0x04);
-            b.byte(0x40);
-            counted.emit(b, self);
-            b.op(0x05);
-            self.emit_iterated(b, None);
-            b.op(0x0b);
-        } else {
-            self.emit_iterated(b, dec_jnz::DecLatch::recognize(self));
-        }
-    }
-
-    fn emit_iterated(&self, b: &mut Bytes, latch: Option<dec_jnz::DecLatch<'_>>) {
         let n = self.operations.len() + 1;
         b.op(0x02);
         b.byte(0x40); // shared architectural exit
-        if let Some(latch) = latch {
-            latch.emit(b, self, false);
-        }
         b.op(0x03);
         b.byte(0x40); // loop header
         b.local(LEFT);
@@ -470,7 +429,7 @@ struct RegisterArithmetic {
 impl From<&Operation> for RegisterArithmetic {
     fn from(op: &Operation) -> Self {
         let Instruction::Alu(op, Width::Qword, dst, src) = op.rule.instruction else {
-            unreachable!("checked by RegisterLoop::from_plan")
+            unreachable!("checked by RegisterLoop::read_operations")
         };
         Self { op, dst, src }
     }
