@@ -77,6 +77,18 @@ impl<'a> Reader<'a> {
         &self.bytes[self.at..]
     }
 }
+// A relocatable entry object has public PC labels followed by private
+// callees. Recover the definition count from the actual framed code.
+pub(crate) fn definition_count(code: &[u8]) -> Result<u32, Error> {
+    let mut r = Reader::new(code);
+    let mut count = 0u32;
+    while !r.rest().is_empty() {
+        r.bytes()?;
+        count = count.checked_add(1).ok_or(Error::Capacity)?;
+    }
+    Ok(count)
+}
+
 fn vector(b: &[u8]) -> Result<(u32, &[u8]), Error> {
     if b.is_empty() {
         return Ok((0, &[]));
@@ -257,10 +269,10 @@ impl Builder {
         let first = release_index.checked_add(1).ok_or(Error::Capacity)?;
         let entry_type = type_count.checked_add(4).ok_or(Error::Capacity)?;
         let n = entry.count;
-        for _ in 0..n {
+        for _ in 0..entry.definitions {
             uint(entry_type, &mut funcs);
         }
-        sections.insert(3, extend_vector(self.section(3), 5 + n, &funcs)?);
+        sections.insert(3, extend_vector(self.section(3), 5 + entry.definitions, &funcs)?);
         // The resident owns a single growable table. Reserve a disjoint
         // suffix before any clocks, dynamic recipes or service hooks attach.
         let (tables, body) = vector(self.section(4))?;
@@ -393,7 +405,7 @@ impl Builder {
                 .link(first, self.function("sods_region_read")?)
                 .ok_or(Error::Format)?,
         );
-        sections.insert(10, extend_vector(self.section(10), 5 + n, &code)?);
+        sections.insert(10, extend_vector(self.section(10), 5 + entry.definitions, &code)?);
         let mut count = Vec::new();
         uint(
             data_count.checked_add(2).ok_or(Error::Capacity)?,

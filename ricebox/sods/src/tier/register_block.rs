@@ -14,7 +14,8 @@ pub(super) use dec_jnz::DecLatch;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) use dec_jnz::HandoffCountdown;
 
-pub(super) const MAX_LENGTH: usize = 64;
+// Only emit_full below uses a fixed-size backwards liveness vector.
+const MAX_LENGTH: usize = 64;
 
 pub(super) struct RegisterLoop<'a> {
     begin: u64,
@@ -164,6 +165,9 @@ impl<'a> RegisterLoop<'a> {
 
     #[inline(never)]
     pub(super) fn select(plan: &'a Plan) -> (Option<Self>, Option<CountdownLoop<'a>>) {
+        if plan.operations.len() > MAX_LENGTH {
+            return (None, None);
+        }
         let Some(chain) = Self::read_operations(plan.entry, &plan.operations, true) else {
             return (None, None);
         };
@@ -187,7 +191,7 @@ impl<'a> RegisterLoop<'a> {
     fn read_operations(entry: u64, all: &'a [Operation], direct_handoffs: bool) -> Option<Self> {
         let (branch, body) = all.split_last()?;
         let operations = body;
-        if operations.is_empty() || operations.len() + 1 > MAX_LENGTH {
+        if operations.is_empty() {
             return None;
         }
         let mut expected = entry;

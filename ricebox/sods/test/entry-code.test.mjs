@@ -37,17 +37,17 @@ function reader(bytes) {
   return {byte, leb, blob, more: () => at < bytes.length};
 }
 
-function control(image) {
+function control(image, expectedLaps = 0, helpers = 0) {
   const input = reader(image.bytes.subarray(8));
   let code;
   while (input.more()) {
     const tag = input.byte(), payload = input.blob();
     if (tag === 10) code = reader(payload);
   }
-  const n = code.leb(), first = n - image.entry.emitted;
+  const n = code.leb() - helpers, first = n - image.entry.emitted;
   // Exactly one imported function, io.write. No interpreter, decoder or
   // branch-selector callback is provided by JavaScript.
-  const edges = [];
+  const edges = [], laps = [], calls = new Set();
   for (let i = 0; i < n; i++) {
     const body = code.blob();
     if (i < first) continue;
@@ -59,17 +59,34 @@ function control(image) {
         const to = r.leb() - 1;
         assert.ok(to >= first && to < n, 'static tail target in initial code');
         edges.push([i - first, to - first]);
+      } else if (op === 0x10) {
+        const to = r.leb() - 1;
+        if (to >= n) calls.add(to);
+      } else if (op === 0x03) {
+        assert.equal(r.byte(), 0x40);
+        laps.push(i - first);
+      } else if (op === 0x0d) {
+        r.leb();
       } else if (op >= 0x28 && op <= 0x3e) {
         r.leb(); r.leb();
-      } else if ([0x04, 0x10, 0x20, 0x21, 0x22, 0x41, 0x42].includes(op)) {
+      } else if ([0x04, 0x20, 0x21, 0x22, 0x41, 0x42].includes(op)) {
         r.leb();
       } else {
-        assert.ok(op === 0x0b || op === 0x0f || (op >= 0x45 && op <= 0xc4),
+        assert.ok(op === 0x0b || op === 0x0f || op === 0x1b || (op >= 0x45 && op <= 0xc4),
           'no indirect dispatch or in-body decoding loop: ' + op.toString(16));
       }
     }
   }
+  for (let i = 0; i < helpers; i++) {
+    assert.ok(calls.delete(n + i), 'private call uses the relocated function index');
+    code.blob();
+  }
+  assert.equal(calls.size, 0);
+  assert.ok(!code.more());
   assert.equal(edges.length, image.entry.edges);
+  assert.equal(laps.length, expectedLaps);
+  assert.equal(new Set(laps).size, laps.length, 'one bulk loop per branch');
+  for (const id of laps) assert.ok(edges.some(([from, to]) => from === id && to < from));
   return edges;
 }
 
@@ -210,4 +227,78 @@ test('a rejected raw start preserves its binding for one corrected launch', asyn
   assert.deepEqual([e.sods_work(10), e.sods_work(34)], [3n, 1n]);
   assert.throws(() => start('abcd'), WebAssembly.RuntimeError);
   assert.deepEqual([e.sods_work(10), e.sods_work(34)], [3n, 1n]);
+});
+
+test('an entry countdown spans the entire authorized arithmetic chain at every length', async () => {
+  for (const n of [64, 65, 96, 128, 129, 512]) {
+    const dec = n % 2 ? '%ecx' : '%rcx';
+    const f = assemble(guest(`mov $19,%ecx; mov $23,%eax
+      again: .rept ${n - 3}
+        add %rbx,%rax
+      .endr
+      sub $7,%rbx
+      dec ${dec}; jnz again
+      mov %eax,%edi; ${halt}`));
+    const image = translate(f.elf);
+    control(image, 1);
+    const m = await image.module();
+    const native = spawnSync(f.file, [], {env: {}});
+    assert.equal(native.signal, null);
+    assert.equal(raw(m, 1, silent).status, native.status);
+    const owner = instantiate(m, silent), reference = instantiate(m, silent);
+    owner.start(opts(1)); owner.enableEntry(); reference.start(opts(1));
+    for (const q of [2, n - 1, 1, n, 2 * n + 1, n - 2, 0, 7 * n + 1]) {
+      assert.equal(owner.run(q).code, 0);
+      let left = BigInt(q);
+      while (left) {
+        const before = reference.work().units;
+        const stop = reference.run(Number(left));
+        assert.ok(stop.code === 0 || stop.code === 6);
+        left -= reference.work().units - before;
+      }
+      assert.deepEqual(owner.context(), reference.context());
+      assert.equal(owner.entryWork().retired, reference.work().retired);
+    }
+  }
+});
+
+test('overlapping JNZs and repeated suffixes neither hide nor duplicate a real countdown', async () => {
+  // The untaken path starts a JNZ inside the ADD immediate. It points to
+  // the same header as the closing JNZ, but is not on its sequential path.
+  const f = assemble(guest(`mov $9,%ecx; mov $17,%eax; test %ecx,%ecx; jz inside
+    header: addq $1,%rax
+    second: .byte 0x48,0x05
+    inside: .byte 0x75,0xf8,0x90,0x90
+    dec %ecx; jnz header
+    .rept 32
+      jnz header
+      jnz second
+    .endr
+    mov %eax,%edi; ${halt}`));
+  const image = translate(f.elf);
+  control(image, 1);
+  const native = spawnSync(f.file, [], {env: {}});
+  assert.equal(native.signal, null);
+  assert.equal(raw(await image.module(), 1, silent).status, native.status);
+  assert.equal(await direct(f.elf, silent, opts(1)), native.status);
+});
+
+test('private countdown bodies are keyed by registers and width, never the immediate', async () => {
+  const f = assemble(guest(`xor %eax,%eax; xor %edi,%edi; mov $23,%ecx
+    a: add $7,%rdi; dec %ecx; jnz a
+    mov $11,%ecx
+    b: sub $5,%rdi; dec %ecx; jnz b
+    mov $3,%ecx
+    c: add $2,%rdi; dec %rcx; jnz c
+    mov $8,%edx
+    d: add $3,%rdi; dec %edx; jnz d
+    mov $13,%edx
+    e: add $5,%rax; dec %edx; jnz e
+    add %eax,%edi; ${halt}`));
+  const image = translate(f.elf);
+  control(image, 0, 4);
+  const native = spawnSync(f.file, [], {env: {}});
+  assert.equal(native.signal, null);
+  assert.equal(raw(await image.module(), 1, silent).status, native.status);
+  assert.equal(await direct(f.elf, silent, opts(1)), native.status);
 });

@@ -81,11 +81,12 @@ function step(s, body, counter, width) {
 
 // Static single instructions charge parameter 1. A merged body alone charges
 // LEFT by the exact number of operations including the terminal JNZ.
-// Independent payloads use LEFT -= trips * n; counter aliases use LEFT -= n.
+// A shared step callee returns the debit; an inlined lap stores it in LEFT.
+// Independent payloads subtract trips * n; counter aliases subtract n.
 function lapCount(binary, n, independent) {
   const encoded = n < 64 ? [n] : [n | 0x80,0];
   const marker = Buffer.from(independent ?
-    [0x20,19,0x20,26,0xa7,0x41,...encoded,0x6c,0x6b,0x21,19] :
+    [0x20,19,0x20,26,0xa7,0x41,...encoded,0x6c,0x6b] :
     [0x20,19,0x41,...encoded,0x6b,0x21,19]);
   let hits = 0;
   for (let at=0;(at=binary.indexOf(marker,at))!==-1;at+=marker.length) hits++;
@@ -141,6 +142,8 @@ async function cuts(body, counter, width) {
 
 test('every static PC, exact suffix and watch cut agree with eager instruction flags',async () => {
   await cuts([['add',0,2n]],1,32);
+  await cuts([['sub',15,-2147483648n]],10,64);
+  await cuts([['add',8,-2147483648n]],1,32);
   await cuts([['add',0,3],['add',3,2],['add',2,8],['add',8,0]],1,32);
   await cuts([['sub',0,3],['add',3,2],['sub',2,8],['sub',8,0]],1,64);
   await cuts([['add',0,1],['sub',1,3]],1,32);
@@ -150,7 +153,7 @@ test('every static PC, exact suffix and watch cut agree with eager instruction f
   await cuts(Array.from({length:62},(_,i)=>i%2 ? ['sub',8,0] : ['add',0,8]),1,32);
 });
 
-test('unsupported operations, opposite branches and oversize rings keep the ordinary path',async () => {
+test('only a proved DEC/JNZ register chain receives a whole-lap debit',async () => {
   for (const [payload,branch] of [
       ['add $1,%eax'],['adc $1,%rax'],['sbb %rax,%rbx'],['add (%rsp),%rax'],
       ['inc %rax'],['add $1,%rax','jz'],['add $1,%rax','jne other; other: jmp']
@@ -160,20 +163,35 @@ test('unsupported operations, opposite branches and oversize rings keep the ordi
   }
   const big='again: '+ 'add $1,%rax; '.repeat(63)+'dec %ecx; jnz again';
   const {binary} = await peer(big);
-  for (const kind of [true,false]) assert.equal(lapCount(binary,65,kind),0);
+  assert.equal(lapCount(binary,65,true),1);
+  assert.equal(lapCount(binary,65,false),0);
 });
 
-test('a long list of tiny rings keeps every entry and limits additional Wasm',async () => {
+test('independent immediate steps share one private bulk update without dropping any PC',async () => {
   const loops=48;
   const build=op=>peer(Array.from({length:loops},(_,i)=>
-    'a'+i+': add $2,%rax; dec %ecx; '+op+' a'+i).join('\n'));
+    'a'+i+': '+(i%2 ? 'sub' : 'add')+' $'+(i+1)+',%rax; dec %ecx; '+op+' a'+i).join('\n'));
   const fast=await build('jnz'), control=await build('jz');
   const count=lapCount(fast.binary,3,true);
   assert.equal(lapCount(fast.binary,3,false),0);
-  assert(count>0 && count<loops);
+  assert.equal(count,1);
   for (const kind of [true,false]) assert.equal(lapCount(control.binary,3,kind),0);
-  // JNZ itself adds one i32.eqz per branch versus the JZ control.
-  assert(fast.binary.length-control.binary.length<=4096+4+loops*2);
+  // Every body runs from its own header. The same private update accepts
+  // both directions and all immediate values. Retain the real last flags.
+  const frame = 64, cpu = 256;
+  for(let i = 0; i < loops; i++) {
+    fast.ram.fill(0,0,768);
+    fast.ram.writeUInt32LE(cpu,frame);
+    fast.ram.writeBigUInt64LE(7n,cpu+8);
+    const state = {r:[0n,7n],flags:0n,i:0,retired:0,watch:false,edge:false};
+    const body = [[i%2 ? 'sub' : 'add',0,BigInt(i+1)]];
+    while (state.retired < 21) step(state,body,1,32);
+    assert.equal(fast.table.get(2 + 3*i)(frame,21),0);
+    assert.equal(fast.ram.readBigUInt64LE(cpu),state.r[0]);
+    assert.equal(fast.ram.readBigUInt64LE(cpu+8),state.r[1]);
+    assert.equal(fast.ram.readBigUInt64LE(cpu+128),fast.symbols.get(i+1===loops ? 'done' : 'a'+(i+1)));
+    assert.equal(fast.ram.readBigUInt64LE(cpu+136),state.flags);
+  }
   for(let j=0;j<loops*3;j++) {
     assert.equal(typeof fast.table.get(2+j),'function');
     assert.equal(typeof control.table.get(2+j),'function');

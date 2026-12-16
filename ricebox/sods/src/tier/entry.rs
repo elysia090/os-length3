@@ -24,11 +24,13 @@ mod resident;
 const LIMIT: usize = 4096;
 
 // Relative function zero is the checked load; 1..=N are block entries.
+// Only those first N definitions occupy the table. Private callees follow.
 // Fixed-width function relocations let the two containers use the very
 // same emitted bodies. Neither wrapping nor owner binding runs a decoder.
 #[derive(Default)]
 pub(crate) struct Object {
     pub count: u32,
+    pub definitions: u32,
     #[cfg(target_arch = "wasm32")]
     spans: Option<RegisterSpans>,
     pub records: Vec<u8>,
@@ -143,7 +145,16 @@ impl Object {
             starts, fetched, decoded, emitted, edges, code_bytes, binding.frontier.len() as u32,
         ];
         let pending = Box::new(PreparedBinding(Pending::Owned { pc, binding }));
-        (object.packet(), pending, work)
+        // The sole owner instantiates this peer at its own table base.
+        // Its body references already name that module's actual functions;
+        // no raw relocation image is needed or accepted for a later wrap.
+        let mut packet = Bytes::default();
+        put(&mut packet.0, object.count);
+        packet.0.resize(16, 0);
+        if object.count != 0 {
+            object.append_module(&mut packet);
+        }
+        (packet.0, pending, work)
     }
 
     fn discover_entries(
@@ -250,7 +261,8 @@ impl Object {
         let mut code = Bytes::default();
         let mut records = Vec::new();
         let mut edges = 0;
-        let mut room = latch::MAX_EXTRA;
+        let relocatable = owned.is_none();
+        let mut latches = latch::Bodies::default();
         if let Some(binding) = owned.as_deref_mut() {
             binding.entries.reserve_exact(ids.len());
             binding.exits.reserve_exact(graph.len() - ids.len());
@@ -278,8 +290,13 @@ impl Object {
             if id.is_none() { continue; }
             b.0.clear();
             let first_fix = out.fixes.len();
-            emit(&mut b, pc, record, &mut out.fixes);
+            emit(&mut b, pc, record, relocatable.then_some(&mut out.fixes));
             let [next, taken] = successors(pc, record);
+            // Forward-only transfers can pass the remaining grant directly.
+            let straight = taken.is_none() && next.is_some_and(|p| p > pc);
+            if !straight {
+                b.0.extend_from_slice(&[0x20, 1, 0x41, 1, 0x6b, 0x21, 1]);
+            }
             let mut edge = |b: &mut Bytes, dest, latch_rule| {
                 if let Some(&id) = ids.get(&dest) {
                     edges += 1;
@@ -292,19 +309,26 @@ impl Object {
                         store(b, 24);
                         leave(b, dest);
                         b.op(0x0b);
-                        if let Some(rule) = latch_rule
-                            && room != 0
-                            && dest < pc
-                        {
-                            latch::emit(b, &graph, &ids, dest, pc, rule, &mut room);
+                        if let Some(rule) = latch_rule && dest < pc {
+                            latches.emit(
+                                b, &graph, &ids, dest, pc, rule,
+                                relocatable.then_some(&mut out.fixes),
+                            );
                         }
                     }
                     b.local(0);
                     b.local(1);
+                    if straight {
+                        b.i32(1);
+                        b.op(0x6b);
+                    }
                     b.op(0x12); // return_call: loops consume no host stack.
-                    out.fixes.push(b.0.len() as u32);
+                    if relocatable { out.fixes.push(b.0.len() as u32); }
                     b.0.extend_from_slice(&index(id));
                 } else {
+                    if straight {
+                        b.0.extend_from_slice(&[0x20, 1, 0x41, 1, 0x6b, 0x21, 1]);
+                    }
                     leave(b, dest);
                 }
             };
@@ -322,6 +346,7 @@ impl Object {
             }
             code.0.extend_from_slice(&b.0);
         }
+        out.definitions = out.count + latches.append(&mut code);
         out.code = code.0;
         let metrics = [
             graph.len() as u32,
@@ -363,7 +388,7 @@ impl Object {
             for &b in slot.iter().rev() {
                 id = (id << 7) | u32::from(b & 127);
             }
-            if id > self.count {
+            if id > self.definitions {
                 return None;
             }
             *slot = index(if id == 0 {
@@ -397,10 +422,10 @@ impl Object {
         }
         wasm.section(2, imports);
         let mut functions = Bytes::default();
-        functions.u(self.count.into());
+        functions.u(self.definitions.into());
         functions
             .0
-            .extend(std::iter::repeat_n(1, self.count as usize));
+            .extend(std::iter::repeat_n(1, self.definitions as usize));
         wasm.section(3, functions);
         let mut elements = Bytes(vec![1, 0, 0x23, 0, 0x0b]);
         elements.u(self.count.into());
@@ -409,10 +434,12 @@ impl Object {
         }
         wasm.section(9, elements);
         // A nonempty code section is a ULEB function count and the bodies.
-        let count_bytes = self.count.ilog2() / 7 + 1;
+        let count_bytes = self.definitions.ilog2() / 7 + 1;
         wasm.byte(10);
         wasm.u(u64::from(count_bytes) + self.code.len() as u64);
-        wasm.u(self.count.into());
+        wasm.u(self.definitions.into());
+        // All metadata is complete; only the exact body bytes remain.
+        wasm.0.reserve_exact(self.code.len());
         wasm.0.extend_from_slice(&self.code);
     }
     #[cfg(target_arch = "wasm32")]
@@ -470,8 +497,13 @@ impl Object {
         let fixes = (0..k)
             .map(|_| word(&mut input))
             .collect::<Option<Vec<_>>>()?;
-        (l == input.len()).then(|| Self {
+        if l != input.len() { return None; }
+        let definitions = crate::program::definition_count(input).ok()?;
+        // Each helper requires its own distinct ADD/SUB, DEC and JNZ.
+        if definitions < count || definitions - count > count / 3 { return None; }
+        Some(Self {
             count,
+            definitions,
             #[cfg(target_arch = "wasm32")]
             spans: None,
             records,
@@ -514,15 +546,27 @@ fn load_registers(b: &mut Bytes, mut regs: u32) {
         regs &= regs - 1;
     }
 }
-fn emit(b: &mut Bytes, pc: u64, record: RuleRecord, fixes: &mut Vec<u32>) {
-    let rule = record.rule;
-    let op = rule.instruction;
-    b.0.extend_from_slice(&[5, 17, 0x7e, 1, 0x7f, 7, 0x7e, 4, 0x7f, 1, 0x7e]);
+fn prologue(b: &mut Bytes) {
+    b.0.extend_from_slice(&[4, 17, 0x7e, 1, 0x7f, 7, 0x7e, 4, 0x7f]);
     b.0.extend_from_slice(&[0x20, 0, 0x28, 2, 0]);
     b.set(CPU);
+}
+fn emit(b: &mut Bytes, pc: u64, record: RuleRecord, fixes: Option<&mut Vec<u32>>) {
+    let rule = record.rule;
+    let op = rule.instruction;
+    prologue(b);
     b.0.extend_from_slice(&[0x20, 1, 0x45, 0x04, 0x40]);
     leave(b, pc);
     b.op(0x0b);
+    // A full immediate write has no use for the old destination value.
+    if let Instruction::Mov(
+        w @ (Width::Qword | Width::Dword), Operand::Register(r), Operand::Immediate(value),
+    ) = op {
+        b.local(CPU);
+        b.i64(value & w.mask());
+        store(b, u32::from(r.index) * 8);
+        return;
+    }
     let (mut regs, dst, flags) = match op {
         Instruction::Mov(_, Operand::Register(r), src) => (mask(src), Some(r.index), false),
         Instruction::Alu(a, _, Operand::Register(r), src) => {
@@ -550,7 +594,7 @@ fn emit(b: &mut Bytes, pc: u64, record: RuleRecord, fixes: &mut Vec<u32>) {
         b.address(a, pc.wrapping_add(u64::from(rule.length)), 0);
         b.i32((w.bits() / 8) as i32);
         b.0.extend_from_slice(&[0x20, 0, 0x41, 8, 0x6a, 0x10]);
-        fixes.push(b.0.len() as u32);
+        if let Some(fixes) = fixes { fixes.push(b.0.len() as u32); }
         b.0.extend_from_slice(&index(0));
         b.0.extend_from_slice(&[0x45, 0x04, 0x40]);
         leave(b, pc); // The failed load owes the precise resident fault.
@@ -584,7 +628,6 @@ fn emit(b: &mut Bytes, pc: u64, record: RuleRecord, fixes: &mut Vec<u32>) {
         b.local(FLAGS);
         store(b, 136);
     }
-    b.0.extend_from_slice(&[0x20, 1, 0x41, 1, 0x6b, 0x21, 1]);
 }
 
 #[repr(C)]

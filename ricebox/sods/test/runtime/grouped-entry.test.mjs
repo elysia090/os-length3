@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {openDirect} from '../../src/index.mjs';
+import {open, openDirect, openFixed, run} from '../../src/index.mjs';
 import {assemble, module} from './support.mjs';
 
 const writeAndExit = [
@@ -130,7 +130,8 @@ function sameOwnerRecords(wire, owned) {
   assert.equal(wire.bindInputs, 1);
   assert.equal(wire.bindBytes, wire.packet.records);
   assert.equal(owned.packet.physical, wire.packet.physical);
-  assert.deepEqual(owned.packet.raw, wire.packet.raw);
+  assert.equal(owned.packet.raw.length, 0);
+  assert.equal(wire.packet.raw.length > 0, wire.packet.physical > 0);
   assert.deepEqual(owned.packet.peer, wire.packet.peer);
   assert.deepEqual(owned.planned, wire.planned);
   assert.deepEqual(owned.attached, wire.attached);
@@ -270,6 +271,72 @@ test('Direct preserves Linux flags for mixed, self and partial-width arithmetic 
       assert.equal(cut.units, cut.retired);
       assert.equal(cut.dynamic, 0n);
       assert.equal(cut.entryRetired, cut.retired);
+    }
+  }
+});
+
+test('owner-only countdown packets cannot become another launch’s binding or survive staging', async () => {
+  const fixture = await assemble([
+    'xor %r12d,%r12d', 'mov $23,%ecx',
+    'again: add $7,%r12', 'dec %ecx', 'jnz again',
+    'cmp $161,%r12', writeAndExit,
+  ].join('\n'), true);
+  assert.equal(fixture.native.status, 37);
+
+  function prepare(bias) {
+    const e = new WebAssembly.Instance(module, {io:{write:() => assert.fail()}}).exports;
+    const elf = fixture.bytes;
+    assert.equal(e.sods_source_begin(BigInt(elf.length), bias, 1), 1);
+    for (let size; (size = e.sods_source_length() >>> 0);) {
+      const at = Number(e.sods_source_offset()), p = e.sods_source_pointer() >>> 0;
+      assert.ok(p && at >= 0 && at + size <= elf.length);
+      new Uint8Array(e.memory.buffer, p, size).set(elf.subarray(at, at + size));
+      assert.notEqual(e.sods_source_commit(), 0);
+    }
+    const p = e.sods_input(4) >>> 0;
+    new Uint8Array(e.memory.buffer, p, 4).fill(0);
+    assert.equal(e.sods_negotiate_direct_entry_v1(), 1);
+    assert.equal(e.sods_prepare_direct(bias, 1), 1);
+    const size = e.sods_entry_packet(1) >>> 0;
+    const packet = new Uint8Array(e.memory.buffer, e.sods_entry_packet(0) >>> 0, size).slice();
+    e.sods_entry_packet(2);
+    const {physical, peer, raw, records} = entries(new DataView(packet.buffer));
+    assert.ok(physical > 0);
+    assert.equal(records + raw.length, 0);
+    const table = e.__indirect_function_table;
+    table.grow(7);
+    const base = table.grow(physical);
+    new WebAssembly.Instance(new WebAssembly.Module(peer), {entry:{
+      read:e.sods_region_read, memory:e.memory, table, base,
+    }});
+    return {e, packet, base};
+  }
+  const biases = [0x100400000n, 0x700400000n];
+  const a = prepare(biases[0]), b = prepare(biases[1]);
+  assert.notDeepEqual(a.packet, b.packet);
+  const p = b.e.sods_input(a.packet.length) >>> 0;
+  new Uint8Array(b.e.memory.buffer, p, a.packet.length).set(a.packet);
+  assert.equal(b.e.sods_entry_bind(b.base), 0);
+  assert.equal(b.e.sods_entry_bind(b.base), 1);
+  assert.equal(b.e.sods_entry_bind(b.base), 0);
+  assert.equal(a.e.sods_stage_entry(), 1);
+  assert.equal(a.e.sods_entry_bind(a.base), 0);
+
+  const normal = await open(module), fixed = await openFixed(module), launch = await openDirect(module);
+  for (const loadBias of biases) {
+    const args = {loadBias, argv:['guest'], env:[], randomBytes:new Uint8Array(16)};
+    const image = normal(fixture.bytes, args), compact = fixed(fixture.bytes, args);
+    assert.deepEqual(image.bytes, compact.bytes);
+    for (const route of [image.bytes, compact, launch]) {
+      const chunks = [];
+      const write = (fd, bytes) => {
+        assert.equal(fd, 1);
+        chunks.push(Buffer.from(bytes));
+        return bytes.length;
+      };
+      const status = await (route === launch ? launch(fixture.bytes, write, args) : run(route, write, args));
+      assert.equal(status, fixture.native.status);
+      assert.deepEqual(Buffer.concat(chunks), fixture.native.stdout);
     }
   }
 });
