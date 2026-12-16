@@ -53,69 +53,98 @@ impl Op {
             _ => None,
         }
     }
-    // Skip to the input of the final operation. Nothing between two starts in
-    // a checked Run can observe the intermediate flags or register values.
-    fn skip_alu(cpu: &mut Cpu, op: Alu, w: Width, r: Register, src: Source, count: u32) -> bool {
-        let b = src.read(cpu, w);
-        let a = cpu.read(r, w);
-        let n = u64::from(count - 1);
-        let prior = match op {
-            Alu::Add => a.wrapping_add(b.wrapping_mul(n)),
-            Alu::Sub => a.wrapping_sub(b.wrapping_mul(n)),
-            Alu::Xor => if n & 1 != 0 { a ^ b } else { a },
-            Alu::Or | Alu::And | Alu::Compare | Alu::Test => return true,
-            Alu::Adc | Alu::Sbb if count >= 4 => {
-                // Complementing the SBB destination turns borrow into carry.
-                // Let M = 2^w - 1, x = transformed destination, y = x + CF.
-                // y' = y + b - M * [y + b > M]. Except for the fixed points
-                // (0,0,0) and (M,1,M), y' belongs to 1..=M. Reconstruct
-                // x and CF separately with the penultimate addition.
-                let mask = w.mask();
-                let invert = if op == Alu::Sbb { mask } else { 0 };
-                let x = a ^ invert;
-                let c = cpu.flags & CF;
-                if (x == 0 && c == 0 && b == 0) || (x == mask && c == 1 && b == mask) {
-                    return true;
-                }
-                let k = n - 1;
-                let y = if w == Width::Qword {
-                    // End-around carry avoids u128 division in Wasm.
-                    let sum = u128::from(x) + u128::from(c) + u128::from(b) * u128::from(k);
-                    let (low, overflow) = (sum as u64).overflowing_add((sum >> 64) as u64);
-                    low + u64::from(overflow)
-                } else {
-                    1 + (x + c + b * k - 1) % mask
-                };
-                cpu.flags = (cpu.flags & !CF) | u64::from(y > mask - b);
-                y.wrapping_add(b) ^ invert
+    /// Materialize the operands for the last real operation of a verified run.
+    /// No intermediate register state or flags are visible within this grant.
+    fn advance_alu(cpu: &mut Cpu, op: Alu, w: Width, dst: Register, src: Source, count: u32) {
+        // CMP/TEST never write either operand. AND/OR are idempotent, and
+        // their flags depend only on the final result.
+        if matches!(op, Alu::Compare | Alu::Test | Alu::And | Alu::Or) {
+            return;
+        }
+
+        let a = cpu.read(dst, w);
+        // Both operands were decoded at the same width. Two different slices
+        // of the same register can only be its disjoint high and low bytes.
+        let same = matches!(src, Source::Register(r) if r == dst);
+        let n = u64::from(count);
+        let before = match (op, same) {
+            (Alu::Add | Alu::Inc, true) => a.checked_shl(count).unwrap_or(0),
+            (Alu::Sub | Alu::Dec | Alu::Xor, true) => 0,
+            (Alu::Add | Alu::Inc, false) => a.wrapping_add(src.read(cpu, w).wrapping_mul(n)),
+            (Alu::Sub | Alu::Dec, false) => a.wrapping_sub(src.read(cpu, w).wrapping_mul(n)),
+            (Alu::Xor, false) => if count & 1 != 0 { a ^ src.read(cpu, w) } else { a },
+            (Alu::Neg, _) => if count & 1 != 0 { a.wrapping_neg() } else { a },
+            (Alu::Not, _) => if count & 1 != 0 { !a } else { a },
+            (Alu::Adc, true) => Self::advance_self_adc(&mut cpu.flags, a, w, count),
+            // x - x - CF leaves the borrow unchanged.
+            (Alu::Sbb, true) => 0u64.wrapping_sub(cpu.flags & CF),
+            (Alu::Adc | Alu::Sbb, false) => {
+                let b = src.read(cpu, w);
+                Self::advance_carry(cpu, op, w, a, b, count)
             }
-            _ => return false,
+            (Alu::Compare | Alu::Test | Alu::And | Alu::Or, _) => unreachable!(),
         };
-        cpu.write(r, w, prior);
-        true
+        cpu.write(dst, w, before);
+    }
+
+    fn advance_self_adc(flags: &mut u64, a: u64, w: Width, count: u32) -> u64 {
+        // ADC r,r is a left rotation of (CF:r) in a word one bit wider.
+        // Separate CF so even the 65-bit case needs no wide shifts.
+        let bits = w.bits();
+        let shift = count % (bits + 1);
+        if shift == 0 {
+            return a;
+        }
+        let carry = *flags & CF;
+        *flags = (*flags & !CF) | ((a >> (bits - shift)) & CF);
+        a.checked_shl(shift).unwrap_or(0)
+            | (carry << (shift - 1))
+            | a.checked_shr(bits + 1 - shift).unwrap_or(0)
+    }
+
+    fn advance_carry(cpu: &mut Cpu, op: Alu, w: Width, a: u64, b: u64, count: u32) -> u64 {
+        if count == 1 {
+            // The range reduction below needs one completed addition before
+            // the penultimate one. There isn't one for a one-step prefix.
+            return cpu.arithmetic(op, w, a, b);
+        }
+        // Complementing the SBB destination turns borrow into carry.
+        // Let M = 2^w - 1, x = transformed destination, y = x + CF.
+        // y' = y + b - M * [y + b > M]. Except for the fixed points
+        // (0,0,0) and (M,1,M), y' belongs to 1..=M. Reconstruct
+        // x and CF separately with the penultimate addition.
+        let mask = w.mask();
+        let invert = if op == Alu::Sbb { mask } else { 0 };
+        let x = a ^ invert;
+        let c = cpu.flags & CF;
+        if (x == 0 && c == 0 && b == 0) || (x == mask && c == 1 && b == mask) {
+            return a;
+        }
+        let k = u64::from(count - 1);
+        let y = if w == Width::Qword {
+            // End-around carry avoids u128 division in Wasm.
+            let sum = u128::from(x) + u128::from(c) + u128::from(b) * u128::from(k);
+            let (low, overflow) = (sum as u64).overflowing_add((sum >> 64) as u64);
+            low + u64::from(overflow)
+        } else {
+            1 + (x + c + b * k - 1) % mask
+        };
+        cpu.flags = (cpu.flags & !CF) | u64::from(y > mask - b);
+        y.wrapping_add(b) ^ invert
     }
 
     #[cold]
     #[inline(never)]
-    fn run_repeated(self, cpu: &mut Cpu, pc: u64, width: u64, count: u32) {
-        match self {
-            // These operations either do not affect the CPU or overwrite
-            // their only output without reading the previous output.
-            // A PC-relative address belongs to the last instruction in the
-            // accepted grant, never to the saved record's original PC.
-            Self::Nop | Self::Carry(_) | Self::Move(_, _, Source::Immediate(_)) | Self::Rip(..) =>
-                self.run(cpu, pc + width * u64::from(count)),
-            Self::Alu(op, w, r, src)
-                if !matches!(src, Source::Register(s) if s.index == r.index)
-                    && Self::skip_alu(cpu, op, w, r, src, count) =>
-                self.run(cpu, pc + width * u64::from(count)),
-            Self::Move(_, _, Source::Register(_)) | Self::Alu(..) => {
-                // Source aliases and operations without a proof stay sequential.
-                for i in 1..=count {
-                    self.run(cpu, pc + width * u64::from(i));
-                }
-            }
+    fn run_repeated(self, cpu: &mut Cpu, next: u64, count: u32) {
+        debug_assert!(count > 1);
+        if let Self::Alu(op, w, dst, src) = self {
+            Self::advance_alu(cpu, op, w, dst, src, count - 1);
         }
+        // MOV's source is invariant: either the same slice, a different
+        // register, or the other byte of the same register. The last write
+        // also performs the required dword zero extension. A RIP-relative
+        // address uses the last instruction's real next PC.
+        self.run(cpu, next);
     }
 
     fn run(self, cpu: &mut Cpu, next: u64) {
@@ -314,7 +343,7 @@ impl Prefix {
             if count == 1 {
                 op.run(cpu, next);
             } else {
-                op.run_repeated(cpu, pc, width, count);
+                op.run_repeated(cpu, next, count);
             }
             pc = next;
             left -= count;

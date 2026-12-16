@@ -126,7 +126,7 @@ fn repeated_alu_matches_scalar_registers_and_flags_across_grant_cuts() {
     };
     for w in [Width::Byte, Width::Word, Width::Dword, Width::Qword] {
         for alu in [Alu::Adc, Alu::Sbb, Alu::Add, Alu::Sub, Alu::Xor, Alu::And,
-                    Alu::Or, Alu::Compare, Alu::Test] {
+                    Alu::Or, Alu::Compare, Alu::Test, Alu::Inc, Alu::Dec, Alu::Neg, Alu::Not] {
             for i in 0u64..96 {
                 let mut cpu = Cpu::default();
                 let r = Register { index: 0, high: w == Width::Byte && i % 2 == 1 };
@@ -137,16 +137,22 @@ fn repeated_alu_matches_scalar_registers_and_flags_across_grant_cuts() {
                 let b = if i % 8 < 4 { x } else { next() };
                 cpu.write(r, w, if alu == Alu::Sbb { !x } else { x });
                 cpu.registers[1] = b;
-                let src = match i % 5 {
-                    0 => Source::Register(r),
-                    1 | 2 => Source::Register(s),
-                    _ => Source::Immediate(b),
+                let src = match alu {
+                    Alu::Inc | Alu::Dec => Source::Immediate(1),
+                    Alu::Neg | Alu::Not => Source::Immediate(0),
+                    _ => match i % 7 {
+                        0 => Source::Register(r),
+                        1 if w == Width::Byte =>
+                            Source::Register(Register { high: !r.high, ..r }),
+                        1 | 2 => Source::Register(s),
+                        _ => Source::Immediate(b),
+                    },
                 };
                 let op = Op::Alu(alu, w, r, src);
                 let mut reference = cpu.clone();
-                for count in [4, 2, 3, 5, 31, 127, 255, 1023] {
+                for count in [2, 3, 4, w.bits(), w.bits() + 1, w.bits() + 2, w.bits() + 3, 127, 255, 1023] {
                     for _ in 0..count { op.run(&mut reference, 0); }
-                    op.run_repeated(&mut cpu, 0, 2, count);
+                    op.run_repeated(&mut cpu, 2 * u64::from(count), count);
                     assert_eq!(cpu, reference, "{w:?} {alu:?} {i} {count}");
                 }
             }
@@ -187,4 +193,33 @@ fn adc_resumes_inside_one_verified_run_and_rechecks_bytes() {
     memory.map(entry, other, READ | EXECUTE, &mut index).unwrap();
     cpu.pc = entry;
     assert_eq!(prefix.run(&mut cpu, &memory, 10), None);
+}
+
+#[test]
+fn repeated_register_moves_preserve_each_architectural_slice() {
+    let lo = Register { index: 0, high: false };
+    let hi = Register { index: 0, high: true };
+    let other = Register { index: 3, high: false };
+    for w in [Width::Byte, Width::Word, Width::Dword, Width::Qword] {
+        let cases = if w == Width::Byte {
+            &[(lo, lo), (hi, hi), (lo, hi), (hi, lo), (lo, other), (other, hi)][..]
+        } else {
+            &[(lo, lo), (lo, other), (other, lo)][..]
+        };
+        for &(dst, src) in cases {
+            let mut actual = Cpu::default();
+            actual.registers[0] = 0x0123_4567_89ab_cdef;
+            actual.registers[3] = 0xfedc_ba98_7654_3210;
+            actual.flags |= crate::cpu::ARITHMETIC;
+            let mut expected = actual.clone();
+            let mov = Op::Move(w, dst, Source::Register(src));
+            for count in [2, 3, 17, 256] {
+                for _ in 0..count {
+                    mov.run(&mut expected, 0);
+                }
+                mov.run_repeated(&mut actual, 2 * u64::from(count), count);
+                assert_eq!(actual, expected, "{w:?} {src:?} to {dst:?}, count {count}");
+            }
+        }
+    }
 }

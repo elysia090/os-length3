@@ -417,3 +417,64 @@ test('a grant ending exactly before the certified syscall does not write early',
     assert.equal(actual.length, k++ < 2 ? 0 : 1);
   }
 });
+
+test('repeated register slices and carry state match Linux and the plain executor at every cut', async () => {
+  const flagMask = 0x8d5n; // CF, PF, AF, ZF, SF and OF.
+  const logicalFlags = flagMask & ~0x10n; // AF is not defined by logical operations.
+  const forms: readonly (readonly [instruction: string, bits: number, flags?: bigint])[] = [
+    ['mov %ah,%al',8], ['mov %al,%ah',8], ['mov %ax,%ax',16],
+    ['mov %eax,%eax',32], ['mov %rbx,%rax',64],
+    ['cmp %eax,%eax',32], ['cmp %ah,%al',8], ['test %eax,%eax',32,logicalFlags],
+    ['add %rax,%rax',64], ['add %al,%ah',8], ['sub %eax,%eax',32],
+    ['xor %ax,%ax',16,logicalFlags], ['and %ah,%al',8,logicalFlags], ['or %rax,%rax',64,logicalFlags],
+    ['adc %ah,%ah',8], ['adc %ax,%ax',16], ['adc %eax,%eax',32], ['adc %rax,%rax',64],
+    ['adc %al,%ah',8], ['adc %rbx,%rax',64], ['sbb %rax,%rax',64], ['sbb %ah,%al',8],
+    ['inc %ah',8], ['dec %ax',16], ['neg %eax',32], ['not %rax',64],
+  ];
+  const launch=await openDirect(module);
+  for (const [instruction,bits,flags=flagMask] of forms) {
+    // Cuts bracket the operand width and the carry-inclusive rotation width.
+    const cuts=[1,2,3,bits,bits+1,bits+2,bits+3];
+    const repetitions=cuts.reduce((sum,cut)=>sum+cut,0);
+    const fixture=assemble(guest([
+      'movabs $0x8081828384858687,%rax; movabs $0xf1e2d3c4b5a69728,%rbx',
+      'cmp $1,%rax; stc',
+      `.rept ${repetitions}\n${instruction}\n.endr`,
+      // Preserve the output registers across the first host boundary.
+      'mov %rax,%r12; mov %rbx,%r13; mov $39,%eax; syscall',
+      'pushfq; pop %r14; mov %r12,out(%rip); mov %r13,out+8(%rip); mov %r14,out+16(%rip)',
+      'mov $1,%eax; mov $1,%edi; lea out(%rip),%rsi; mov $24,%edx; syscall',
+      'mov $37,%edi; mov $60,%eax; syscall',
+    ].join('\n'),'.data\nout:.zero 24'));
+    const linux=spawnSync(fixture.file,[],{env:{},timeout:2000});
+    assert.ifError(linux.error);
+    assert.equal(linux.status,37,instruction);
+    assert.equal(linux.stdout.length,24,instruction);
+
+    const output: Write[]=[], reference: Write[]=[];
+    const direct=bootDirect(module,fixture.elf,receive(output));
+    direct.enableEntry();
+    const raw=instantiate(module,receive(reference),{});
+    raw.load(fixture.elf,{argv:['guest'],env:[],random:new Uint8Array(16)});
+    assert.equal(direct.entryWork().emitted,0n);
+    for (const grant of [4,0,...cuts]) {
+      assert.deepEqual(direct.run(grant),raw.run(grant),instruction);
+      assert.deepEqual(direct.context(),raw.context(),instruction);
+      assert.equal(direct.work().retired,raw.work().retired,instruction);
+      assert.equal(direct.work().units,raw.work().units,instruction);
+    }
+    assert.equal(direct.entryWork().retired,BigInt(4+repetitions),instruction);
+    assert.deepEqual(direct.run(64),raw.run(64),instruction);
+    assert.equal(direct.run(1).exit,37,instruction);
+    assert.deepEqual(output,reference,instruction);
+
+    const fromSdk: Write[]=[];
+    assert.equal(await launch(fixture.elf,receive(fromSdk),options),37,instruction);
+    assert.deepEqual(fromSdk,output,instruction);
+    assert.equal(output.length,1,instruction);
+    assert.equal(output[0][0],1,instruction);
+    const data=output[0][1];
+    assert.deepEqual(data.subarray(0,16),linux.stdout.subarray(0,16),instruction);
+    assert.equal(data.readBigUInt64LE(16)&flags,linux.stdout.readBigUInt64LE(16)&flags,instruction);
+  }
+});
