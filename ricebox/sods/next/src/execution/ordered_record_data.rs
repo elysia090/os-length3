@@ -1,6 +1,6 @@
 //! Exact ordered owner observations and one publication, without guest state
 //! evaluation. The verified source adapter supplies the rank and projections.
-use super::{memory::{Access,Fault,Memory,WriteError},scatter_data::{Pending,PendingWrites,publish}};
+use super::{memory::{Access,Fault,Memory,ReadOnly,WriteError},scatter_data::{Pending,PendingWrites,publish}};
 
 const WORD: u64 = 8;
 pub(crate) const SLOTS: usize = 3;
@@ -92,7 +92,7 @@ impl Plan {
         rank.checked_mul(self.stride).and_then(|d| start.checked_add(d)).ok_or(Error::Wrap)
     }
 
-    fn seal(&self, memory: &Memory<'_>, q: Query<'_>) -> Result<(), Error> {
+    fn seal<'a>(&self, memory: &Memory<'a>, q: Query<'_>) -> Result<Option<ReadOnly<'a>>, Error> {
         // Enclose potentially funded reads using the minimum prior cost.
         let mut envelope = Envelope::default();
         let mut enclose = |at: u64, offset: i64| -> Result<(), Error> {
@@ -111,7 +111,7 @@ impl Plan {
         envelope.check(memory)
     }
 
-    fn seal_tail(&self, memory: &Memory<'_>, q: TailQuery<'_>) -> Result<(), Error> {
+    fn seal_tail<'a>(&self, memory: &Memory<'a>, q: TailQuery<'_>) -> Result<Option<ReadOnly<'a>>, Error> {
         let record = q.record;
         let before = record.successful;
         let end = before.saturating_add(q.budget);
@@ -158,11 +158,14 @@ impl Envelope {
         Ok(())
     }
 
-    fn check(self, memory: &Memory<'_>) -> Result<(), Error> {
-        if let Some((lo, hi)) = self.0 && let Some(at) = memory.first_writable_byte(lo..hi) {
-            return Err(Error::WritableSource(at));
-        }
-        Ok(())
+    fn check<'a>(self, memory: &Memory<'a>) -> Result<Option<ReadOnly<'a>>, Error> {
+        let Some((lo,hi))=self.0 else {return Ok(None);};
+        let span=lo..hi;
+        // Retain the no-write envelope invariant for crossing reads and
+        // EOF padding. A sealed file slice already supplies that proof.
+        if let Some(bytes)=memory.read_only(span.clone()) {return Ok(Some(bytes));}
+        if let Some(at)=memory.first_writable_byte(span) {return Err(Error::WritableSource(at));}
+        Ok(None)
     }
 }
 
@@ -240,6 +243,7 @@ impl Prepared<'_, '_> {
 
 struct Selection<'m, 'image, 'p, 'b> {
     memory: &'m mut Memory<'image>,
+    source: Option<ReadOnly<'image>>,
     plan: &'p Plan,
     key_start: u64,
     bases: &'b [u64],
@@ -256,6 +260,8 @@ impl<'m, 'image> Selection<'m, 'image, '_, '_> {
         let before = current.successful;
         let end = before.saturating_add(remaining);
         let anchor = || plan.anchor(self.key_start, current.rank);
+        let read = |address| self.source.as_ref().and_then(|bytes|bytes.word(address))
+            .map_or_else(||self.memory.read::<8>(address).map(u64::from_le_bytes),Ok);
         let which = match current.arm {
             Some(which) => which,
             None if plan.key_at >= end => {
@@ -267,8 +273,8 @@ impl<'m, 'image> Selection<'m, 'image, '_, '_> {
             }
             None => {
                 r.reads += 1;
-                let key = match self.memory.read::<8>(anchor()?) {
-                    Ok(data) => u64::from_le_bytes(data),
+                let key = match read(anchor()?) {
+                    Ok(value) => value,
                     Err(fault) => { r.deny(current, plan.key_at, fault); return Ok(()); }
                 };
                 let which = usize::from(key & plan.mask == plan.pivot);
@@ -284,8 +290,8 @@ impl<'m, 'image> Selection<'m, 'image, '_, '_> {
                 Action::Read { at, offset, slot } => {
                     let address = anchor()?.checked_add_signed(offset).ok_or(Error::Wrap)?;
                     r.reads += 1;
-                    match self.memory.read::<8>(address) {
-                        Ok(data) => current.replies[slot] = Some(u64::from_le_bytes(data)),
+                    match read(address) {
+                        Ok(value) => current.replies[slot] = Some(value),
                         Err(fault) => { r.deny(current, at, fault); return Ok(()); }
                     }
                 }
@@ -325,8 +331,8 @@ impl<'m, 'image> Selection<'m, 'image, '_, '_> {
 
 pub(crate) fn select<'m, 'image>(memory: &'m mut Memory<'image>, plan: &Plan,
     query: Query<'_>) -> Result<Prepared<'m, 'image>, Error> {
-    plan.seal(memory, query)?;
-    let mut s = Selection { memory, plan, key_start: query.key, bases: query.bases,
+    let source=plan.seal(memory, query)?;
+    let mut s = Selection { memory, source, plan, key_start: query.key, bases: query.bases,
         staged: PendingWrites::default(), receipt: Receipt::new() };
     while s.receipt.used < query.budget {
         let remaining = query.budget - s.receipt.used;
@@ -349,8 +355,8 @@ pub(crate) fn select<'m, 'image>(memory: &'m mut Memory<'image>, plan: &Plan,
 /// reply/arm and the already-published prefix tied to the same authority.
 pub(crate) fn select_tail<'m, 'image>(memory: &'m mut Memory<'image>, plan: &Plan,
     query: TailQuery<'_>) -> Result<Prepared<'m, 'image>, Error> {
-    plan.seal_tail(memory, query)?;
-    let mut s = Selection { memory, plan, key_start: query.key_start, bases: query.bases,
+    let source=plan.seal_tail(memory, query)?;
+    let mut s = Selection { memory, source, plan, key_start: query.key_start, bases: query.bases,
         staged: PendingWrites::default(), receipt: Receipt::new() };
     s.record(query.record, query.budget)?;
     s.prepare()
@@ -414,6 +420,31 @@ mod tests {
         }]).unwrap()
     }
 
+
+    #[test]
+    fn immutable_view_covers_only_exact_file_bytes_under_read_authority() {
+        let image=image(&[[16,8,0x1020304050607080],[18,15,0x1122334455667788]]);
+        let m=memory(&image,2);
+        let bytes=m.read_only(RX+3..RX+45).unwrap();
+        for start in RX+3..=RX+37 {
+            assert_eq!(bytes.word(start),m.read::<8>(start).map(u64::from_le_bytes).ok());
+        }
+        assert_eq!(bytes.word(RX+2),None);
+        assert_eq!(bytes.word(RX+38),None);
+        assert!(m.read_only(RX+45..RX+49).is_none()); // touches EOF padding
+        assert_eq!(m.read::<8>(RX+46).unwrap()[2..],[0;6]);
+        assert!(m.read_only(RX-4..RX+4).is_none()); // crosses extents
+        assert!(m.read_only(STACK..STACK+8).is_none()); // writable
+        let q=Query{key:RX+8,records:2,budget:26,bases:&[STACK,9]};
+        let p=plan();
+        assert!(p.seal(&m,q).unwrap().is_some());
+        assert!(p.seal(&m,Query{budget:4,..q}).unwrap().is_none());
+        let tail=Record{rank:1,arm:Some(1),replies:[Some(8),Some(44),None],successful:9};
+        let right=p.seal_tail(&m,TailQuery{key_start:q.key,record:tail,budget:5,bases:q.bases})
+            .unwrap().unwrap();
+        assert_eq!(right.word(RX+24),Some(18)); // unpaid reply only
+        assert_eq!(right.word(RX+32),None); // paid key excluded
+    }
     #[test]
     fn every_grant_matches_physical_data_and_ordered_last_store() {
         let data = [[16,8,0x1212_3456_789a_bcde], [20,8,0xabab_cdcd_efef_1212],

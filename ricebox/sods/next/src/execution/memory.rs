@@ -175,6 +175,21 @@ struct Extent {
     initial: Initial,
 }
 
+/// Borrowed original bytes of one entirely file-backed, read-only span.
+/// This carries no write authority and is never constructed from dirty RAM.
+pub(super) struct ReadOnly<'a> {
+    start:u64,
+    bytes:&'a [u8],
+}
+
+impl ReadOnly<'_> {
+    pub(super) fn word(&self,address:u64)->Option<u64> {
+        let offset=usize::try_from(address.checked_sub(self.start)?).ok()?;
+        let bytes=self.bytes.get(offset..)?.first_chunk::<8>()?;
+        Some(u64::from_le_bytes(*bytes))
+    }
+}
+
 /// The file and stack are never writable aliases of guest pages. Only a
 /// written page is materialized. This instance installs no relocation.
 #[derive(Debug)]
@@ -382,6 +397,23 @@ impl<'a> Memory<'a> {
             }).unwrap();
         }
         Ok(())
+    }
+
+    /// A page-rounded load extent is disjoint from all other extents.
+    /// A nonwritable one cannot become dirty under this owner; EOF
+    /// padding and crossing into any other extent still use normal reads.
+    pub(super) fn read_only(&self,range:Range<u64>)->Option<ReadOnly<'a>> {
+        let extent=self.extents.get(self.first_extent(range.start))?;
+        if range.start>=range.end || !extent.addresses.contains(&range.start)
+            || range.end>extent.addresses.end || !extent.protection.r || extent.protection.w {
+            return None;
+        }
+        let Initial::File(file)=&extent.initial else {return None;};
+        let first=usize::try_from(range.start-extent.addresses.start).ok()?;
+        let end=usize::try_from(range.end-extent.addresses.start).ok()?;
+        let range_in_file=first..end;
+        let bytes=self.elf.file_bytes().get(file.clone())?.get(range_in_file)?;
+        Some(ReadOnly{start:range.start,bytes})
     }
 
     /// First byte in a half-open range that has owner write authority.

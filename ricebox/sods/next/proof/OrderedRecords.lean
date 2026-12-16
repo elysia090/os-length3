@@ -82,6 +82,27 @@ theorem ordered_read_stable (rights : A → Option E) (footprint writable : A �
   read_congr rights footprint (publishAll_preserves footprint writable noWrite initial writes permitted)
     sites covered
 
+
+/-- An immutable file view supplies the same bytes as a funded owner read
+after any permitted publications, provided that the whole funded read is
+inside the admitted file view. No equality is assumed outside that span. -/
+theorem funded_file_view (rights : A → Option E) (footprint writable : A → Prop)
+    (readable : ∀ site, footprint site → rights site = none)
+    (noWrite : ∀ site, footprint site → ¬ writable site)
+    (initial file : Bytes A B) (fileAgrees : Agree footprint initial file)
+    (writes : List (Patch A B))
+    (permitted : ∀ p ∈ writes, ∀ site b, p site = some b → writable site)
+    (sites : List A) (covered : ∀ site ∈ sites, footprint site) :
+    read rights (publishAll initial writes) sites = .ok (sites.map file) := by
+  rw [← ordered_read_stable rights footprint writable noWrite initial writes permitted sites covered,
+    read_congr rights footprint fileAgrees sites covered]
+  induction sites with
+  | nil => rfl
+  | cons site rest ih =>
+    have head : footprint site := covered site (by simp)
+    have tail : ∀ a ∈ rest, footprint a := fun a ha => covered a (by simp [ha])
+    simp [read, readable site head, ih tail]
+
 end Stable
 
 section Sticky
@@ -209,6 +230,7 @@ end LatestByArm
 
 #print axioms Sods.OrderedRecords.latest_by_arm
 #print axioms Sods.OrderedRecords.ordered_read_stable
+#print axioms Sods.OrderedRecords.funded_file_view
 #print axioms Sods.OrderedRecords.restore_latest
 #print axioms Sods.OrderedRecords.latest_overrides_history
 

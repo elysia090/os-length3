@@ -40,7 +40,14 @@ change to the original immutable permission map.
 The possible funded qwords are covered by one owner-local no-write
 band. This is a conservative certificate preflight, not a guest read
 and not a guest fault. Each key and then only the funded, selected
-optional reads are checked in actual program order. A failed funded
+optional reads are checked in actual program order. When the whole
+funded band fits in one readable, nonwritable file extent, a single
+extent lookup lends the original bytes. Each paid read then uses one
+bounds-checked offset: O(log E + q) owner lookup and read work for E
+extents and q observed qwords. It neither copies nor reads the entire
+band. Any crossing, EOF padding or denied read is handled by the same
+ordered selector with each individual owner observation; a file-view
+miss is not an architectural fault. A failed funded
 access uses one unit and retires nothing. No state or write after
 that access is published. Store permissions are checked at the exact
 action position. Earlier permitted stores are kept, coalescing
@@ -69,6 +76,6 @@ Rust tests also vary both arm costs, every chosen budget, overlap,
 precise access denials and the unsupported sticky dependency. V8 runs
 the unchanged emitted function body for each selected cut and powers.
 The Lean proofs in `OrderedRecords.lean` and `ScatterSeries.lean`
-cover the no-write invariant (including denial), latest-arm state
+cover the no-write invariant (including denial), lawful file-view reads, latest-arm state
 restoration and the weighted publication contract separately. They
 do not prove the concrete Rust evaluator, compiler, or ELF adapter.
