@@ -149,59 +149,27 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
             Err(_)=>break,
         }
     }
-    let head=state.rip;
-    let window=image.executable(head,96).map_err(|e|format!("after scan: {e:?}"))?;
-    let quiet=until_flow(window.bytes(),head,true);
-    if quiet!=0 {
-        let raw=image.executable(head,quiet).map_err(|e|format!("after scan authority: {e:?}"))?
-            .translate().map_err(|e|format!("after scan scope: {e:?}"))?;
-        let output=compile(raw.source())?;
-        let ct=verify_image(raw,&output)?;
-        let cut=bind(&ct,&state).map_err(|e|format!("after scan bind: {e:?}"))?.grant(u64::MAX);
-        state=cut.state;
-        println!("AUTHORIZED QUIET pc={head:#x} next={:#x} retirements={} kernelCalls={}",
-            state.rip,cut.retired,cut.work.wasm_calls);
-    }
-    let head=state.rip;
-    let window=image.executable(head,48).map_err(|e|format!("write loop authority: {e:?}"))?;
-    let n=until_flow(window.bytes(),head,false);
-    if n!=0 {
-        let candidate=x86::write_series::compile(&window.bytes()[..n],head).map_err(|e|format!("write loop source: {e:?}"))?;
-        let checked=check_writes::verify(&image,head,n,&candidate).map_err(|e|format!("write series: {e:?}"))?;
-        let start=state.gpr[2];
-        let cut=run_writes::grant(&checked,&mut memory,&mut state,u64::MAX).map_err(|e|format!("write cut: {e:?}"))?;
-        assert_eq!(cut.stop,run_writes::Stop::Fallthrough);
-        assert!(memory.read::<256>(start).map_err(|e|format!("first store extent: {e:?}"))?
-            .iter().all(|&b|b==0));
-        println!("AUTHORIZED WRITES pc={head:#x} next={:#x} bytes={n} used={} retired={} stride={} publishedBytes={} chunks={} checkedSpans={} kernelCalls={}",
-            state.rip,cut.used,cut.retired,checked.stripe().len(),cut.published_bytes,cut.published_chunks,cut.checked_spans,cut.work.wasm_calls);
-    }
+    run_quiet(&image,&mut state)?;
+    run_write_series(&image,&mut memory,&mut state)?;
     if state.rip==0x4169f8 {
-        // Witness that starts the next already-declared byte scope. No
-        // record predicate or data outcome is supplied by this example.
-        let one=image.executable(state.rip,3).map_err(|e|format!("before auxv: {e:?}"))?
-            .translate().map_err(|e|format!("before auxv transfer: {e:?}"))?;
-        let code=compile(one.source())?;
-        let checked=verify_image(one,&code)?;
-        let cut=bind(&checked,&state).map_err(|e|format!("before auxv bind: {e:?}"))?.grant(1);
-        state=cut.state;
-        let jpc=state.rip;
-        let jump=image.executable(jpc,2).map_err(|e|format!("auxv transfer authority: {e:?}"))?;
-        let effect=x86::meaning(jump.bytes(),jpc).map_err(|e|format!("auxv transfer: {e:?}"))?;
-        let code=compile(&x86::frontier_source(effect).map_err(|e|format!("auxv transfer source: {e:?}"))?)?;
-        let attr=frontier::verify(&image,jpc,2,effect,&code).map_err(|e|format!("auxv transfer check: {e:?}"))?;
-        let ck=grant_frontier(&attr,&mut memory,&mut state,1).map_err(|e|format!("auxv transfer grant: {e:?}"))?;
-        assert_eq!((ck.used,ck.retired,ck.stop),(1,1,FrontierStop::Continue));
-        let (lo,entry,end)=(0x416a00,state.rip,0x416a1d);
-        let n=(end-lo) as usize;
-        let bytes=image.executable(lo,n).map_err(|e|format!("auxv authority: {e:?}"))?;
-        let artifact=x86::scatter::compile(bytes.bytes(),lo,entry).map_err(|e|format!("auxv source: {e:?}"))?;
-        let checked=check_scatter::verify(&image,lo,n,entry,&artifact).map_err(|e|format!("auxv representation: {e:?}"))?;
-        let cut=run_scatter::grant(&checked,&mut memory,&mut state,u64::MAX).map_err(|e|format!("auxv execution: {e:?}"))?;
-        assert_eq!(cut.stop,run_scatter::Stop::Terminal);
-        println!("AUTHORIZED SCATTER entry={entry:#x} next={:#x} used={} retired={} records={} keys={} values={} writeWords={} kernelCalls={}",
-            state.rip,cut.used,cut.retired,cut.complete_records,cut.data.key_reads,cut.data.value_reads,
-            cut.write_words,cut.work.wasm_calls);
+        run_scatter(&image,&mut memory,&mut state,0x416a00,0x416a1d)?;
+    }
+    if state.rip==0x416a1d {
+        let pc=state.rip;
+        let code=image.executable(pc,15).map_err(|e|format!("store authority: {e:?}"))?;
+        let effect=x86::meaning(code.bytes(),pc).map_err(|e|format!("store meaning: {e:?}"))?;
+        let n=(effect.next_rip-pc) as usize;
+        let form=compile(&x86::frontier_source(effect).map_err(|e|format!("store operands: {e:?}"))?)?;
+        let permit=frontier::verify(&image,pc,n,effect,&form).map_err(|e|format!("store verify: {e:?}"))?;
+        let cut=grant_frontier(&permit,&mut memory,&mut state,1).map_err(|e|format!("store commit: {e:?}"))?;
+        assert_eq!((cut.used,cut.retired,cut.stop,cut.written_bytes),(1,1,FrontierStop::Continue,8));
+        println!("AUTHORIZED STORE pc={pc:#x} next={:#x} retirements={} bytes={}",
+            state.rip,cut.retired,cut.written_bytes);
+        run_quiet(&image,&mut state)?;
+        run_write_series(&image,&mut memory,&mut state)?;
+    }
+    if state.rip==0x416a58 {
+        run_scatter(&image,&mut memory,&mut state,0x416a60,0x416a80)?;
     }
     let next=image.executable(state.rip,7).map_err(|e|format!("next scope: {e:?}"))?;
     println!("NOT A PROCESS EXIT: next RIP={:#x} raw={:02x?}; entry boundary={stop}",state.rip,next.bytes());
@@ -218,4 +186,71 @@ fn until_flow(code:&[u8],pc:u64,quiet:bool)->usize {
         pos=next;
     }
     if quiet {pos} else {0}
+}
+
+fn run_quiet(image:&Image,state:&mut sods_verifieder::execution::x86::State)
+    ->Result<(),Box<dyn std::error::Error>>
+{
+    let head=state.rip;
+    let window=image.executable(head,96).map_err(|e|format!("quiet bytes: {e:?}"))?;
+    let quiet=until_flow(window.bytes(),head,true);
+    if quiet!=0 {
+        let raw=image.executable(head,quiet).map_err(|e|format!("quiet authority: {e:?}"))?
+            .translate().map_err(|e|format!("quiet scope: {e:?}"))?;
+        let output=compile(raw.source())?;
+        let ct=verify_image(raw,&output)?;
+        let cut=bind(&ct,state).map_err(|e|format!("quiet bind: {e:?}"))?.grant(u64::MAX);
+        *state=cut.state;
+        println!("AUTHORIZED QUIET pc={head:#x} next={:#x} retirements={} kernelCalls={}",
+            state.rip,cut.retired,cut.work.wasm_calls);
+    }
+    Ok(())
+}
+
+fn run_write_series(image:&Image,memory:&mut Memory<'_>,state:&mut sods_verifieder::execution::x86::State)
+    ->Result<(),Box<dyn std::error::Error>>
+{
+    let head=state.rip;
+    let window=image.executable(head,48).map_err(|e|format!("write loop authority: {e:?}"))?;
+    let n=until_flow(window.bytes(),head,false);
+    if n!=0 {
+        let candidate=x86::write_series::compile(&window.bytes()[..n],head).map_err(|e|format!("write loop source: {e:?}"))?;
+        let checked=check_writes::verify(image,head,n,&candidate).map_err(|e|format!("write series: {e:?}"))?;
+        let cut=run_writes::grant(&checked,memory,state,u64::MAX).map_err(|e|format!("write cut: {e:?}"))?;
+        assert_eq!(cut.stop,run_writes::Stop::Fallthrough);
+        println!("AUTHORIZED WRITES pc={head:#x} next={:#x} bytes={n} used={} retired={} stride={} publishedBytes={} chunks={} checkedSpans={} kernelCalls={}",
+            state.rip,cut.used,cut.retired,checked.stripe().len(),cut.published_bytes,cut.published_chunks,cut.checked_spans,cut.work.wasm_calls);
+    }
+    Ok(())
+}
+
+fn run_scatter(image:&Image,memory:&mut Memory<'_>,state:&mut sods_verifieder::execution::x86::State,lo:u64,end:u64)
+    ->Result<(),Box<dyn std::error::Error>>
+{
+        // Witness that starts the next already-declared byte scope. No
+        // record predicate or data outcome is supplied by this example.
+        let one=image.executable(state.rip,3).map_err(|e|format!("before auxv: {e:?}"))?
+            .translate().map_err(|e|format!("before auxv transfer: {e:?}"))?;
+        let code=compile(one.source())?;
+        let checked=verify_image(one,&code)?;
+        let cut=bind(&checked,state).map_err(|e|format!("before auxv bind: {e:?}"))?.grant(1);
+        *state=cut.state;
+        let jpc=state.rip;
+        let jump=image.executable(jpc,2).map_err(|e|format!("auxv transfer authority: {e:?}"))?;
+        let effect=x86::meaning(jump.bytes(),jpc).map_err(|e|format!("auxv transfer: {e:?}"))?;
+        let code=compile(&x86::frontier_source(effect).map_err(|e|format!("auxv transfer source: {e:?}"))?)?;
+        let attr=frontier::verify(image,jpc,2,effect,&code).map_err(|e|format!("auxv transfer check: {e:?}"))?;
+        let ck=grant_frontier(&attr,memory,state,1).map_err(|e|format!("auxv transfer grant: {e:?}"))?;
+        assert_eq!((ck.used,ck.retired,ck.stop),(1,1,FrontierStop::Continue));
+        let entry=state.rip;
+        let n=(end-lo) as usize;
+        let bytes=image.executable(lo,n).map_err(|e|format!("auxv authority: {e:?}"))?;
+        let artifact=x86::scatter::compile(bytes.bytes(),lo,entry).map_err(|e|format!("auxv source: {e:?}"))?;
+        let checked=check_scatter::verify(image,lo,n,entry,&artifact).map_err(|e|format!("auxv representation: {e:?}"))?;
+        let cut=run_scatter::grant(&checked,memory,state,u64::MAX).map_err(|e|format!("auxv execution: {e:?}"))?;
+        assert_eq!(cut.stop,run_scatter::Stop::Terminal);
+        println!("AUTHORIZED SCATTER entry={entry:#x} next={:#x} used={} retired={} records={} keys={} values={} writeWords={} kernelCalls={}",
+            state.rip,cut.used,cut.retired,cut.complete_records,cut.data.key_reads,cut.data.value_reads,
+            cut.write_words,cut.work.wasm_calls);
+    Ok(())
 }

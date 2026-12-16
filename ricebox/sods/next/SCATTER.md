@@ -49,3 +49,23 @@ It does not prove the whole raw x86 decoder, Rust owner permissions or
 cost of obtaining the required data. The separate native and actual
 emitted-body checks test those specific seams within this declared
 scope.
+
+The second real table has a different source register, different output
+base and a derived key limit of 36. Its immutable source is below its
+stack destination, so an unbounded forward-address hull alone would
+spuriously fail independence. The owner now derives the first denied
+mandatory key rank from contiguous readable permission runs, jumping
+over all completely supported starts and keeping any skipped gap
+distinct from an accessed gap. The proof envelope stops at that rank.
+No data is read by this metadata calculation and no fault is charged
+before the actual funded selector hits it. Ordinary optional value
+and output checks still run at their exact paid sites.
+
+In this pinned ELF the permission bound is rank 5,675 at
+`0x5a5008` for the dynamic-table source at `0x58ed58` with stride 16.
+The actual second scatter stops much earlier at its own terminator:
+18 completed nonterminal records, 19 key reads, 15 value reads, 15
+final output words, 156 retirements and three checked transfers.
+Before that, the second stripe retires 90 and materializes 288 bytes
+with one owner publication. Combined startup reaches `0x416a80`
+after 528 retirements, without a Bash process exit.

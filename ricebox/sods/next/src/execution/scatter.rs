@@ -6,7 +6,7 @@ use crate::{
     verifieder::scatter::Checked,
 };
 
-use super::{Execution,ExecutionError,Work,dot,memory::{Memory,WriteError},scatter_data as data,
+use super::{Execution,ExecutionError,Work,dot,memory::{Memory,ReadRunError,WriteError},scatter_data as data,
     x86::{State,project_flags}};
 
 pub use data::{SelectError,Stop,Work as DataWork};
@@ -14,7 +14,7 @@ pub use data::{SelectError,Stop,Work as DataWork};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Error {
     WrongCodeOwner, OutsideEntry{rip:u64}, OutsideDebugProfile,
-    Scope(ExecutionError), Data(SelectError), Write(WriteError), Inconsistent,
+    Scope(ExecutionError), Data(SelectError), ReadBound(ReadRunError), Write(WriteError), Inconsistent,
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -58,7 +58,12 @@ pub fn grant(checked:&Checked<'_>,memory:&mut Memory<'_>,state:&mut State,budget
     // An admitted interior user address cannot reach wrap without first
     // reaching the denied upper bound. One complete extra record suffices
     // to certify that first possible attempt, not to invent a legal byte.
-    let max_records=USER_END.saturating_sub(source)/checked.stride+2;
+    let nominal=budget.min(USER_END.saturating_sub(source)/checked.stride+2);
+    // Pure immutable permission metadata only. A denied rank excludes
+    // the suffix from the independence proof; the real ranked observer
+    // still determines if this particular attempt is actually funded.
+    let cap=memory.first_denied_qword(source,checked.stride,nominal).map_err(Error::ReadBound)?;
+    let max_records=cap.map_or(nominal,|first|first.rank+1);
     let prepared=data::select(memory,&checked.data,data::Query{source,dest,budget,max_records})
         .map_err(Error::Data)?;
     let r=prepared.receipt();

@@ -8,7 +8,9 @@ pub const BYTES:[u8;29]=[
     0x4c,0xcc,0x88,0xeb,0xe3,
 ];
 
-pub fn fixture(bytes:&[u8])->Image {
+pub fn fixture(bytes:&[u8])->Image {fixture_at(bytes,LATER)}
+
+pub fn fixture_at(bytes:&[u8],record_address:u64)->Image {
     let mut input=vec![0;0x2040];
     input[..9].copy_from_slice(b"\x7fELF\x02\x01\x01\0\0");
     input[16..18].copy_from_slice(&2u16.to_le_bytes());
@@ -20,7 +22,7 @@ pub fn fixture(bytes:&[u8])->Image {
     input[54..56].copy_from_slice(&56u16.to_le_bytes());
     input[56..58].copy_from_slice(&3u16.to_le_bytes());
     for (i,(pc,at,n,flags)) in [
-        (0x400000u64,0u64,0x200u64,4u32),(LO,0x1000,bytes.len() as u64,5),(LATER,0x2000,64,4),
+        (0x400000u64,0u64,0x200u64,4u32),(LO,0x1000,bytes.len() as u64,5),(record_address,0x2000,64,4),
     ].into_iter().enumerate() {
         let start=64+i*56;
         input[start..start+4].copy_from_slice(&1u32.to_le_bytes());

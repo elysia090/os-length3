@@ -26,6 +26,20 @@ pub struct Fault {
     pub cause: FaultCause,
 }
 
+/// First denied mandatory qword in a positive-stride schedule. This is
+/// metadata only; the runtime still determines whether its demand is paid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeniedWord {
+    pub rank: u64,
+    pub fault: Fault,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadRunError {
+    ZeroStride,
+    Wrap { rank: u64 },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteError {
     Fault(Fault),
@@ -220,6 +234,65 @@ impl<'a> Memory<'a> {
             slot += 1;
         }
         Ok(())
+    }
+
+    /// Earliest denied qword among at most bound scheduled starts,
+    /// address + rank * stride. The qword's complete byte extent must be
+    /// no-wrap; a wrap after an earlier actual denial is not observed.
+    /// A zero bound does not observe even the start address or stride.
+    ///
+    /// Only the owner's fixed permission metadata is consulted. A caller
+    /// must not charge this permission frontier before funding that read.
+    pub fn first_denied_qword(
+        &self, address: u64, stride: u64, bound: u64,
+    ) -> Result<Option<DeniedWord>, ReadRunError> {
+        if bound == 0 {
+            return Ok(None);
+        }
+        if stride == 0 {
+            return Err(ReadRunError::ZeroStride);
+        }
+        let width = QWORD_BYTES as u64;
+        let mut rank = 0;
+        let mut at = address;
+        loop {
+            let end = at.checked_add(width).ok_or(ReadRunError::Wrap { rank })?;
+            let first = self.first_extent(at);
+            let denied = || {
+                let fault = self.check_span(at, width, Access::Read)
+                    .expect_err("scheduled qword lacks full read authority");
+                Ok(Some(DeniedWord { rank, fault }))
+            };
+            let Some(extent) = self.extents.get(first).filter(|extent| {
+                extent.addresses.contains(&at) && extent.protection.allows(Access::Read)
+            }) else {
+                return denied();
+            };
+            let mut limit = extent.addresses.end;
+            // Adjacent readable extents form one permission run, even if
+            // their writable/executable bits or byte backings differ.
+            for next in &self.extents[first + 1..] {
+                if limit.checked_sub(end).is_some_and(|tail| tail / stride >= bound - rank - 1) {
+                    return Ok(None);
+                }
+                if limit != next.addresses.start || !next.protection.allows(Access::Read) {
+                    break;
+                }
+                limit = next.addresses.end;
+            }
+            let Some(tail) = limit.checked_sub(end) else {
+                return denied();
+            };
+            let covered = 1 + tail / stride;
+            if covered >= bound - rank {
+                return Ok(None);
+            }
+            rank += covered;
+            // Do not deny at the end of a run: the next scheduled start
+            // may jump over the gap into another readable mapping.
+            at = covered.checked_mul(stride).and_then(|n| at.checked_add(n))
+                .ok_or(ReadRunError::Wrap { rank })?;
+        }
     }
 
     pub fn read<const N: usize>(&self, address: u64) -> Result<[u8; N], Fault> {

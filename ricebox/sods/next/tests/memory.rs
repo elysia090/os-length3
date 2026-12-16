@@ -4,7 +4,7 @@ use sods_verifieder::{
     compiler::elf::Image,
     execution::{
         initial_stack::{AuxInputs, Request},
-        memory::{Access, Chunk, Data, Fault, FaultCause, IndexedZero, MapError, Memory, Pattern, Write, WriteError},
+        memory::{Access, Chunk, Data, DeniedWord, Fault, FaultCause, IndexedZero, MapError, Memory, Pattern, ReadRunError, Write, WriteError},
     },
 };
 
@@ -462,4 +462,129 @@ fn periodic_guest_lengths_check_authority_before_capacity_or_publication() {
     assert_eq!(memory.read::<16>(0x404000).unwrap(),[0;16]);
     assert_eq!(memory.first_indexed_zero(rsp,3),index);
     assert_eq!(memory.dirty_pages(),0);
+}
+
+fn first_scalar_denied(
+    memory:&Memory<'_>, first:u64, stride:u64, bound:u64,
+)->Result<Option<DeniedWord>,ReadRunError>{
+    if bound>0&&stride==0 {return Err(ReadRunError::ZeroStride);}
+    for rank in 0..bound {
+        let address=rank.checked_mul(stride).and_then(|n|first.checked_add(n))
+            .filter(|p|p.checked_add(8).is_some()).ok_or(ReadRunError::Wrap{rank})?;
+        if let Err(fault)=memory.read::<8>(address) {
+            return Ok(Some(DeniedWord{rank,fault}));
+        }
+    }
+    Ok(None)
+}
+
+#[test]
+fn stride_can_skip_an_unmapped_gap_without_concealing_the_next_denial() {
+    let mut raw=fixture();
+    let last_load_vaddr=64+4*56+16;
+    raw[last_load_vaddr..last_load_vaddr+8].copy_from_slice(&0x406020u64.to_le_bytes());
+    let elf=Image::parse(raw).unwrap();
+    let m=Memory::prepare(&elf,request(),0).unwrap();
+    let start=0x404ff8;
+    assert_eq!(m.first_denied_qword(start,0x1008,2),Ok(None));
+    assert_eq!(
+        m.first_denied_qword(start,0x1008,3),
+        Ok(Some(DeniedWord{rank:2,fault:Fault{
+            address:0x407008,access:Access::Read,cause:FaultCause::Unmapped,
+        }})),
+    );
+    assert_eq!(m.first_denied_qword(start+1,0x1008,2),Ok(Some(DeniedWord{rank:0,fault:Fault{
+        address:0x405000,access:Access::Read,cause:FaultCause::Unmapped,
+    }})));
+    assert_eq!(m.dirty_pages(),0);
+}
+
+#[test]
+fn adjacent_readable_permissions_allow_an_unaligned_cross_extent_word() {
+    let elf=Image::parse(fixture()).unwrap();
+    let m=Memory::prepare(&elf,request(),0).unwrap();
+    assert_eq!(m.first_denied_qword(0x401fff,4096,4),Ok(None)); // RX→RW→RW→R seams
+    let mut raw=fixture();
+    let last_load_flags=64+4*56+4;
+    raw[last_load_flags..last_load_flags+4].fill(0);
+    let elf=Image::parse(raw).unwrap();
+    let m=Memory::prepare(&elf,request(),0).unwrap();
+    assert_eq!(m.first_denied_qword(0x404fef,9,2),Ok(None));
+    assert_eq!(m.first_denied_qword(0x404fef,9,3),Ok(Some(DeniedWord{rank:2,fault:Fault{
+        address:0x405001,access:Access::Read,cause:FaultCause::Permission,
+    }})));
+    assert_eq!(m.first_denied_qword(0x404ff1,9,2),Ok(Some(DeniedWord{rank:1,fault:Fault{
+        address:0x405000,access:Access::Read,cause:FaultCause::Permission,
+    }})));
+}
+
+#[test]
+fn enormous_permission_runs_clip_before_wrap_or_copying_data() {
+    const END:u64=(1u64<<47)-4096;
+    let elf=Image::parse(fixture()).unwrap();
+    let mut req=request();
+    req.stack=STACK.start..END;
+    let m=Memory::prepare(&elf,req,0).unwrap();
+    let from=STACK.start+15;
+    let first_denied=(END-from-8)/8+1;
+    assert!(first_denied>1_000_000_000_000);
+    assert_eq!(m.first_denied_qword(from,8,first_denied),Ok(None));
+    assert_eq!(m.first_denied_qword(from,8,u64::MAX),Ok(Some(DeniedWord{rank:first_denied,fault:Fault{
+        address:END,access:Access::Read,cause:FaultCause::OutsideUser,
+    }})));
+    assert_eq!(m.first_denied_qword(u64::MAX,0,0),Ok(None));
+    assert_eq!(m.first_denied_qword(u64::MAX,0,1),Err(ReadRunError::ZeroStride));
+    assert_eq!(m.first_denied_qword(u64::MAX-4,16,1),Err(ReadRunError::Wrap{rank:0}));
+    assert_eq!(m.first_denied_qword(0x400000,u64::MAX,1),Ok(None));
+    assert_eq!(m.first_denied_qword(0x400000,u64::MAX,2),Err(ReadRunError::Wrap{rank:1}));
+    assert_eq!(m.first_denied_qword(0x406000,u64::MAX,u64::MAX),Ok(Some(DeniedWord{
+        rank:0,fault:Fault{address:0x406000,access:Access::Read,cause:FaultCause::Unmapped},
+    })));
+    assert_eq!(m.dirty_pages(),0);
+}
+
+#[test]
+fn permission_frontiers_agree_with_scalar_owner_reads_across_mapping_shapes() {
+    let alias=64+4*56;
+    let mut count=0;
+    for changes in [0u8,1,2,3] {
+        let mut raw=fixture();
+        if changes&1!=0 {raw[alias+16..alias+24].copy_from_slice(&0x406020u64.to_le_bytes());}
+        if changes&2!=0 {raw[alias+4..alias+8].fill(0);}
+        let elf=Image::parse(raw).unwrap();
+        let m=Memory::prepare(&elf,request(),0).unwrap();
+        for edge in [4096,0x400000,0x401000,0x402000,0x404000,0x405000,0x406000,
+            0x407000,STACK.start,STACK.end,(1u64<<47)-4096,u64::MAX-20]
+        {
+            for from in edge-7..=edge+7 {
+                for step in [0,1,3,7,8,9,16,63,4093,4096,4104,8192,u64::MAX] {
+                    for bound in [0,1,2,5,17,65] {
+                        assert_eq!(m.first_denied_qword(from,step,bound),
+                            first_scalar_denied(&m,from,step,bound),
+                            "shape={changes} addr={from:#x} stride={step} bound={bound}");
+                        count+=1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(count,56_160);
+}
+
+#[test]
+#[ignore = "requires SODS_BASH_ELF, the pinned static Bash fixture"]
+fn actual_bash_dynamic_table_has_an_owner_permission_frontier_before_stack() {
+    let raw=std::fs::read(std::env::var_os("SODS_BASH_ELF").expect("set SODS_BASH_ELF")).unwrap();
+    let elf=Image::parse_at(raw,Some(0x400000)).unwrap();
+    assert_eq!(elf.entry(),0x41695f);
+    let m=Memory::prepare(&elf,request(),0).unwrap();
+    let expected=DeniedWord{rank:5675,fault:Fault{
+        address:0x5a5008,access:Access::Read,cause:FaultCause::Unmapped,
+    }};
+    let start=0x58ed58; // this independent fixture's PT_DYNAMIC
+    assert_eq!(m.first_denied_qword(start,16,u64::MAX),Ok(Some(expected)));
+    assert_eq!(first_scalar_denied(&m,start,16,7000),Ok(Some(expected)));
+    assert_eq!(m.first_denied_qword(start,16,expected.rank),Ok(None));
+    assert!(expected.fault.address < m.initial_state().gpr[4]);
+    assert_eq!(m.dirty_pages(),0);
 }

@@ -182,3 +182,22 @@ fn address_or_candidate_rejection_never_becomes_an_x86_fault_or_a_write() {
     state.rip=LO+22; // arbitrary unverified interior cannot be called a head
     assert_eq!(run::grant(&checked,&mut mem,&mut state,1),Err(run::Error::OutsideEntry{rip:LO+22}));
 }
+
+#[test]
+fn known_first_denied_mandatory_record_proves_below_output_nonalias() {
+    let source=0x405000;
+    let elf=scatter_fixture::fixture_at(&BYTES,source);
+    let checked=plan(&elf);
+    let dest=STACK_LO+128;
+    let mut memory=memory(&elf);
+    let mut state=start(&memory,source,dest);
+    // Without the next inaccessible key rank, the overly large nominal
+    // source envelope includes the destination and would not certify.
+    let cap=memory.first_denied_qword(source,16,u64::MAX).unwrap().unwrap();
+    assert_eq!((cap.rank,cap.fault.address),(256,source+4096));
+    let got=run::grant(&checked,&mut memory,&mut state,u64::MAX).unwrap();
+    assert_eq!((got.used,got.retired,got.stop,got.data.key_reads,got.data.value_reads),
+        (12,12,Stop::Terminal,2,1));
+    assert_eq!((state.rip,state.gpr[2],state.gpr[1],state.gpr[9]),(END,source+16,0,0xab08e9));
+    assert_eq!(u64::from_le_bytes(memory.read::<8>(dest+8).unwrap()),0xab08e9);
+}

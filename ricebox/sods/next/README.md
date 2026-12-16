@@ -70,8 +70,10 @@ claiming every 32-bit expression is affine as a complete 64-bit value.
   [checked write series](WRITE_SERIES.md) reaches `0x4169f8` after 117
   total retirements: the real 256-byte zeroing loop publishes one span.
   The [weighted auxiliary vector cut](SCATTER.md) then reaches
-  `0x416a1d` after 275 total retirements. These are not a Bash process
-  exit or a first-I/O timing claim.
+  `0x416a1d` after 275 total retirements. The same stripe and scatter
+  representations, with the permission-run bound, reach `0x416a80`
+  after 528 total retirements. These are not a Bash process exit or a
+  first-I/O timing claim.
 - [Proof replay](proof/README.md) and [admission gate](ADMISSION.md)
   distinguish machine-checked normalized cuts from native differential
   tests and complete-implementation proofs. The x86 decoder, memory map,

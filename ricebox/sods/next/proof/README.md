@@ -5,7 +5,7 @@ Lean 4.27, standard library only. From the crate root:
 ```sh
 build="$(mktemp -d)"
 export LEAN_PATH="$build"
-for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries; do
+for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries PermissionRun; do
   lean -DwarningAsError=true -o "$build/$name.olean" "proof/$name.lean" || exit
 done
 cargo run --locked --offline --release --example replay_bodies -- "$build/bodies"
@@ -46,6 +46,10 @@ lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
   prefix and local tail up to a first observation; ordered write summaries
   preserve the latest paid value at each key. Its abstract script and
   permissions are not the raw x86 or owner implementation proof.
+- **PermissionRun:** exact arithmetic for whole scheduled qwords within
+  one readable permission run and the first rank outside that run.
+  Rust differential tests additionally cover extents, skipped gaps and
+  the actual dynamic-table authority boundary.
 
 See [ADMISSION.md](../ADMISSION.md) for the real ELF quiet-prefix replay.
 Native CPU and V8 tests are distinct from the kernel-checked claims.
