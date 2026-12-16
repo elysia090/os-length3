@@ -133,5 +133,5 @@ pub(super) fn execute(f: &mut CallFrame, budget: u32, shape: ByteCopy) -> u32 {
     budget - run.left
 }
 #[cfg(test)]
-#[path = "../../test/unit/code/byte_copy.rs"]
+#[path = "../../../test/unit/code/byte_copy.rs"]
 mod tests;

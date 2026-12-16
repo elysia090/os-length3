@@ -4,11 +4,13 @@ mod abi;
 #[path = "memory/index/mod.rs"]
 pub mod cache;
 mod catalog;
+#[path = "execution/compiled_code/mod.rs"]
 mod code;
 #[path = "process/elf.rs"]
 pub mod elf;
 #[path = "execution/interpreter.rs"]
 mod execute;
+#[path = "execution/loop_observation/mod.rs"]
 pub mod hot;
 mod inline;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
