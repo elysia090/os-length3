@@ -352,3 +352,91 @@ fn file_and_zero_pages_of_an_unaligned_final_load_match_explicit_mappings() {
         }
     }
 }
+
+#[test]
+fn sole_task_exit_preserves_registered_memory() {
+    use sods::runtime::{Engine, Io, Stop};
+
+    #[derive(Default)]
+    struct Output(Vec<Vec<u8>>);
+
+    impl Io for Output {
+        fn write(&mut self, fd: u32, bytes: &[u8]) -> i64 {
+            assert_eq!(fd, 1);
+            self.0.push(bytes.to_vec());
+            bytes.len() as i64
+        }
+    }
+
+    fn lea_rip(program: &mut Vec<u8>, entry: u64, register: u8, data: u64) {
+        // REX.W + LEA + ModRM + disp32; RIP refers to the end of the instruction.
+        let next_pc = entry + (program.len() + 3 + size_of::<i32>()) as u64;
+        let disp = i32::try_from(data - next_pc).unwrap();
+        program.extend([0x48, 0x8d, 0x05 | register << 3]);
+        program.extend(disp.to_le_bytes());
+    }
+
+    fn mov_imm32(program: &mut Vec<u8>, register: u8, value: u32) {
+        program.push(0xb8 + register);
+        program.extend(value.to_le_bytes());
+    }
+
+    const EAX: u8 = 0;
+    const EDX: u8 = 2;
+    const ESI: u8 = 6;
+    const EDI: u8 = 7;
+    const SYSCALL: [u8; 2] = [0x0f, 0x05];
+    const SET_TID_ADDRESS: u32 = 218;
+    const SYS_WRITE: u32 = 1;
+    const STATUS: u8 = 37;
+    const WORD: u32 = 0x5152_5354;
+
+    let text = code();
+    let entry = text.address + 0x180;
+    let data = Header {
+        flags: 6,
+        offset: 0x1000,
+        address: 0x402000,
+        file_size: size_of::<u32>() as u64,
+        memory_size: size_of::<u32>() as u64,
+        align: 0x1000,
+    };
+    for number in [60, 231] { // exit, exit_group
+        let mut program = Vec::new();
+        lea_rip(&mut program, entry, EDI, data.address);
+        mov_imm32(&mut program, EAX, SET_TID_ADDRESS);
+        program.extend(SYSCALL);
+        mov_imm32(&mut program, EDI, 1);
+        lea_rip(&mut program, entry, ESI, data.address);
+        mov_imm32(&mut program, EDX, size_of::<u32>() as u32);
+        mov_imm32(&mut program, EAX, SYS_WRITE);
+        program.extend(SYSCALL);
+        mov_imm32(&mut program, EDI, u32::from(STATUS));
+        mov_imm32(&mut program, EAX, number);
+        program.extend(SYSCALL);
+
+        let mut elf = image(entry, &[text, data], (data.offset + data.file_size) as usize);
+        let at = (entry - text.address) as usize;
+        elf[at..at + program.len()].copy_from_slice(&program);
+        elf[data.offset as usize..].copy_from_slice(&WORD.to_le_bytes());
+
+        let mut engine = Engine::load(elf).unwrap();
+        engine.start(&[b"tid".to_vec()], &[], [0; 16]).unwrap();
+        let mut output = Output::default();
+        // Retire LEA, MOV and set_tid_address before checking the registration result.
+        assert_eq!(engine.run(3, &mut output), Stop::Budget);
+        assert_eq!(engine.cpu.registers[usize::from(EDI)], data.address);
+        assert_eq!(engine.cpu.registers[usize::from(EAX)], 1);
+        assert!(output.0.is_empty());
+        assert_eq!(engine.read_memory(data.address, size_of::<u32>()), Ok(u64::from(WORD)));
+
+        // Five instructions for write and three for exit.
+        assert_eq!(engine.run(8, &mut output), Stop::Exit(STATUS));
+        assert_eq!(output.0, [WORD.to_le_bytes().to_vec()]);
+        // Engine still owns this mapping. The transport's offered bytes have
+        // already been copied and are not used to read the guest after exit.
+        assert_eq!(engine.read_memory(data.address, size_of::<u32>()), Ok(u64::from(WORD)));
+        assert_eq!(engine.run(1, &mut output), Stop::Exit(STATUS));
+        assert_eq!(output.0.len(), 1);
+    }
+}

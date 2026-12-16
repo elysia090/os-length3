@@ -2,14 +2,56 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import test from "node:test";
-import { startWitness, assemble, compare, guest, halt, translate } from "./native-oracle.mjs";
-import { run } from "../src/index.mjs";
+
+interface Fixture {
+  file: string;
+  elf: Uint8Array<ArrayBuffer>;
+}
+
+interface NativeOracle {
+  assemble(source: string, layout?: string): Fixture;
+  compare(fixture: Fixture): Promise<{status: number; output: [Buffer[], Buffer[]]}>;
+  guest(body: string, data?: string): string;
+  halt: string;
+  startWitness(api: WebAssembly.Exports, argc: number, envc: number, size: number): number;
+  translate(elf: Uint8Array<ArrayBuffer>): {bytes: Uint8Array<ArrayBuffer>};
+}
+
+// These are the unchanged runtime modules used by the native witnesses. Check
+// the boundary once and give the fixture and output interfaces precise types.
+function checkOracle(api: unknown): asserts api is NativeOracle {
+  assert(api !== null && typeof api === "object");
+  for (const name of ["assemble", "compare", "guest", "startWitness", "translate"]) {
+    assert.equal(typeof Reflect.get(api, name), "function", name);
+  }
+  assert.equal(typeof Reflect.get(api, "halt"), "string");
+}
+
+const oracle: unknown = await import(new URL("./native-oracle.mjs", import.meta.url).href);
+checkOracle(oracle);
+const {startWitness, assemble, compare, guest, halt, translate} = oracle;
+
+const sdk: unknown = await import(new URL("../src/index.mjs", import.meta.url).href);
+assert(sdk !== null && typeof sdk === "object" && "run" in sdk && typeof sdk.run === "function");
+const runImage = sdk.run;
+type Output = (fd: number, bytes: Uint8Array) => number;
+
+async function run(bytes: Uint8Array<ArrayBuffer>, output: Output): Promise<number> {
+  const status: unknown = await runImage(bytes, output);
+  assert(typeof status === "number");
+  return status;
+}
+
+function copyOutput(memory: WebAssembly.ExportValue, offset: number, length: number): Buffer {
+  assert(memory instanceof WebAssembly.Memory);
+  return Buffer.from(new Uint8Array(memory.buffer, offset >>> 0, length));
+}
 
 const set="movabs $0x1000000da,%rax; syscall"; // set_tid_address, low int nr
 const get="movabs $0x100000028,%rdi; mov $157,%eax; syscall"; // PR_GET_TID_ADDRESS
-const put=(name,count)=>`mov $1,%edi; lea ${name}(%rip),%rsi; mov $${count},%edx; mov $1,%eax; syscall`;
+const put=(name: string,count: number)=>`mov $1,%edi; lea ${name}(%rip),%rsi; mov $${count},%edx; mov $1,%eax; syscall`;
 const exit37="mov $37,%edi; "+halt;
-const words=b=>Array.from({length:b.length/8},(_,i)=>b.readBigUInt64LE(8*i));
+const words=(b: Buffer): bigint[]=>Array.from({length:b.length/8},(_,i)=>b.readBigUInt64LE(8*i));
 const poison=0xdead800000000123n, fault=BigInt.asUintN(64,-14n);
 
 test("sole task has a positive identity; registration replaces the whole pointer without dereferencing it",async()=>{
@@ -31,13 +73,13 @@ test("sole task has a positive identity; registration replaces the whole pointer
     ".data\nout: .quad 0"));
   const n=spawnSync(raw.file,[],{timeout:1000}); assert.ifError(n.error); assert.equal(n.status,37);
   assert.equal(n.stdout.readBigUInt64LE(),BigInt(n.pid));
-  const chunks=[];
+  const chunks: Buffer[] = [];
   assert.equal(await run(translate(raw.elf).bytes,(_fd,b)=>{chunks.push(Buffer.from(b));return b.length;}),37);
   assert.equal(Buffer.concat(chunks).readBigUInt64LE(),1n);
 });
 
 test("PR_GET_TID_ADDRESS needs eight writable bytes; a failed GET preserves the registration and destination",async()=>{
-  for(const [flags,len,ok] of [[6,7,false],[4,8,false],[6,8,true]]) {
+  for(const [flags,len,ok] of [[6,7,false],[4,8,false],[6,8,true]] as const) {
     const layout=`ENTRY(_start) PHDRS { text PT_LOAD FLAGS(5); data PT_LOAD FLAGS(6); edge PT_LOAD FLAGS(${flags}); }
       SECTIONS { . = 0x401000; .text : { *(.text) } :text . = 0x402000; .data : { *(.data) } :data
       . = 0x${(0x404000-len).toString(16)}; .edge : { *(.edge) } :edge }`;
@@ -59,45 +101,75 @@ test("the registered pointer belongs only to its own instance, even across reent
     ${put("mark",1)}; lea out(%rip),%rsi; ${get}; ${put("out",8)}; ${exit37}`,
     ".data\nmark: .byte 42\nout: .quad 0"));
   const m=await WebAssembly.compile(translate(f.elf).bytes);
-  function launch(name,onMark) {
-    const seen=[];
-    const e=new WebAssembly.Instance(m,{io:{write(fd,off,len) {
-      seen.push(Buffer.from(new Uint8Array(e.memory.buffer,off,len)));
+  function launch(name: string,onMark: () => void) {
+    const seen: Buffer[] = [];
+    const e=new WebAssembly.Instance(m,{io:{write(_fd: number,off: number,len: number) {
+      seen.push(copyOutput(e.memory, off, len));
       if(len===1)onMark(); return len;
     }}}).exports;
-    new DataView(e.memory.buffer).setUint32(e.lengths.value,1,true);
-    new Uint8Array(e.memory.buffer)[e.strings(2)]=name.charCodeAt(0);
+    assert(e.memory instanceof WebAssembly.Memory);
+    assert(e.lengths instanceof WebAssembly.Global);
+    assert(typeof e.strings === "function");
+    const lengths: unknown = e.lengths.value;
+    const strings: unknown = e.strings(2);
+    assert(typeof lengths === "number" && typeof strings === "number");
+    new DataView(e.memory.buffer).setUint32(lengths,1,true);
+    new Uint8Array(e.memory.buffer)[strings]=name.charCodeAt(0);
     return {seen,start:()=>startWitness(e, 1,0,2)};
   }
   const b=launch("B",()=>{}),a=launch("A",()=>assert.equal(b.start(),37)); assert.equal(a.start(),37);
-  for(const [name,process] of [["A",a],["B",b]]) {
+  for(const [name,process] of [["A",a],["B",b]] as const) {
     const n=spawnSync(f.file,[],{argv0:name,timeout:1000}); assert.ifError(n.error); assert.equal(n.status,37);
     assert.deepEqual(Buffer.concat(process.seen),n.stdout); assert.equal(n.stdout.readBigUInt64LE(1),BigInt(name.charCodeAt(0)));
   }
 });
 
-test("last user of the mm: neither exit nor exit_group clears the guest word",async()=>{
-  // An external Linux observer can see a file-backed page after the task is gone.
-  // Its own address space is not a second user of the terminating task's mm.
-  for(const nr of [60,231]) {
-    const leave=`mov $37,%edi; mov $${nr},%eax; syscall`;
+test("a sole task writes the intact word and exits via either syscall",async()=>{
+  const word = 0x51525354;
+  for (const nr of [60, 231]) {
+    const leave = `mov $37,%edi; mov $${nr},%eax; syscall`;
+    // The external Linux observer owns the file independently; it is not a
+    // second user of the exiting task's address space.
     const probe=assemble(guest(`xor %edi,%edi; mov $4096,%esi; mov $3,%edx; mov $1,%r10d;
       mov $3,%r8d; xor %r9d,%r9d; mov $9,%eax; syscall; test %rax,%rax; js bad
       movl $0x51525354,(%rax); mov %rax,%rdi; ${set}; ${leave}; bad: mov $99,%edi; ${halt}`));
-    const path=probe.file+".page"; writeFileSync(path,Buffer.alloc(4096)); const fd=openSync(path,"r+");
-    try{
-      const n=spawnSync(probe.file,[],{stdio:["ignore","pipe","pipe",fd],timeout:1000});
-      assert.ifError(n.error); assert.equal(n.status,37);
-    }finally{closeSync(fd);}
-    assert.equal(readFileSync(path).readUInt32LE(),0x51525354);
-    // Use the normal in-profile mapping, not an emulated file or a host syscall.
-    const f=assemble(guest(`lea cell(%rip),%rdi; ${set}; ${put("cell",4)}; ${leave}`,
+    const path = probe.file + ".page";
+    writeFileSync(path, Buffer.alloc(4096));
+    const fd = openSync(path, "r+");
+    try {
+      const native = spawnSync(probe.file, [], {stdio:["ignore","pipe","pipe",fd], timeout:1000});
+      assert.ifError(native.error);
+      assert.equal(native.status, 37);
+    } finally {
+      closeSync(fd);
+    }
+    assert.equal(readFileSync(path).readUInt32LE(), word);
+
+    const fixture = assemble(guest(`lea cell(%rip),%rdi; ${set}; ${put("cell",4)}; ${leave}`,
       ".data\ncell: .long 0x51525354"));
-    let off;
-    const {instance:{exports:e}}=await WebAssembly.instantiate(translate(f.elf).bytes,
-      {io:{write(fd,p,n){assert.equal(fd,1);assert.equal(n,4);off=p;return n;}}});
-    assert.equal(startWitness(e, 1,0,1),37); assert.notEqual(off,undefined);
-    assert.equal(new DataView(e.memory.buffer).getUint32(off,true),0x51525354);
+    const native = spawnSync(fixture.file, [], {timeout:1000});
+    assert.ifError(native.error);
+    assert.equal(native.status, 37);
+    assert.equal(native.stdout.length, 4);
+    assert.equal(native.stdout.readUInt32LE(), word);
+
+    const output: Buffer[] = [];
+    let owner: WebAssembly.Exports | undefined;
+    const {instance} = await WebAssembly.instantiate(translate(fixture.elf).bytes, {
+      io: {write(fd: number, offset: number, length: number) {
+        assert.equal(fd, 1);
+        assert.equal(length, 4);
+        assert(owner);
+        // Read only during the callback. The raw import's temporary staging
+        // bytes are not a witness of post-exit guest memory. The Rust owner
+        // checks the registered mapping across the actual exit separately.
+        output.push(copyOutput(owner.memory, offset, length));
+        return length;
+      }},
+    });
+    owner = instance.exports;
+    assert.equal(startWitness(owner, 1, 0, 1), 37);
+    assert.deepEqual(output, [native.stdout]);
   }
 });
 
@@ -116,7 +188,7 @@ test("the sole guest has no visible parent, unlike an ordinary native child",asy
   const f=identityElf(),child=spawnSync(f.file,[],{timeout:2000});
   assert.ifError(child.error);assert.equal(child.status,37);
   assert.deepEqual(words(child.stdout),[BigInt(child.pid),BigInt(child.pid),BigInt(process.pid)]);
-  const seen=[];assert.equal(await run(translate(f.elf).bytes,(_fd,b)=>{seen.push(Buffer.from(b));return b.length;}),37);
+  const seen: Buffer[] = [];assert.equal(await run(translate(f.elf).bytes,(_fd,b)=>{seen.push(Buffer.from(b));return b.length;}),37);
   assert.deepEqual(words(Buffer.concat(seen)),[1n,1n,0n]);
 
 });
@@ -126,10 +198,11 @@ test("the same ELF under a real Linux PID-namespace init and Sods produces the s
   // No privileges, mounts, or PID-namespace facilities are needed to use Sods.
   // When the Linux runner permits a private user/PID namespace, compare the *same ELF* as its actual init.
   const init=spawnSync("unshare",["--user","--map-root-user","--pid","--fork","--",f.file],{timeout:3000,env:{...process.env,LC_ALL:"C"}});
-  if(init.error?.code==="ENOENT" || (init.status===1 && /Operation not permitted|Permission denied|No space left on device/.test(init.stderr.toString()))){
+  const missingUnshare = init.error !== undefined && "code" in init.error && init.error.code === "ENOENT";
+  if(missingUnshare || (init.status===1 && /Operation not permitted|Permission denied|No space left on device/.test(init.stderr.toString()))){
     t.skip("this Linux runner cannot create the real private PID-namespace init witness");return;
   }
   assert.ifError(init.error);assert.equal(init.status,37,init.stderr.toString());assert.deepEqual(words(init.stdout),[1n,1n,0n]);
-  const seen=[];assert.equal(await run(translate(f.elf).bytes,(_fd,b)=>{seen.push(Buffer.from(b));return b.length;}),37);
+  const seen: Buffer[] = [];assert.equal(await run(translate(f.elf).bytes,(_fd,b)=>{seen.push(Buffer.from(b));return b.length;}),37);
   assert.deepEqual(init.stdout,Buffer.concat(seen));
 });

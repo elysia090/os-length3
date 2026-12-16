@@ -5,7 +5,7 @@ empty :=
 space := $(empty) $(empty)
 ABS_BUILD = $(if $(filter /%,$(firstword $(BUILD))),$(BUILD),$(CURDIR)/$(BUILD))
 WASM_TARGET = $(subst $(space),\$(space),$(BUILD))/sods.wasm
-NATIVE_TESTS = $(filter-out test/browser-worker.test.mjs,$(wildcard test/*.test.mjs)) ../tslinux/test/file-process.test.mjs ../tslinux/test/launch-input.test.mjs
+NATIVE_TESTS = $(filter-out test/browser-worker.test.mjs,$(sort $(wildcard test/*.test.mjs test/*.test.ts))) ../tslinux/test/file-process.test.mjs ../tslinux/test/launch-input.test.mjs
 
 .PHONY: compiler check check-files-package clean package package-check
 # The public package names compiler.wasm. Materialize the same completed Rust
