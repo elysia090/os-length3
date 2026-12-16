@@ -280,39 +280,41 @@ impl Image {
             elf_bytes: self.source.length(),
             ..LoadWork::default()
         };
-        // Only page permissions are staged. Each contiguous mapped run owns
-        // one logically zero allocation. An initial tail can leave its unwritten
-        // suffix implicit. Holes in virtual addresses allocate no bytes.
-        // LOAD payload is then copied directly into these final frames.
-        // The admitted, nonempty LOADs are sorted and byte-disjoint. Stage only
-        // maximal page intervals of equal permissions. Check all conflicts
-        // before mutating Memory, including when mapping over an existing owner.
-        let mut spans: Vec<(u64, u64, u8)> = Vec::with_capacity(self.segments.len());
-        for s in &self.segments {
+        // Byte-disjoint LOAD segments are ordered. Their page starts and
+        // ends are both monotone. Merge the endpoints once; each emitted
+        // interval has one permission and a constant set of logical ranges.
+        // The preflight rejects W^X conflicts before taking any mapping.
+        let pages: Vec<_> = self.segments.iter().map(|s| {
             work.declared_bss += s.memory_size - s.file_size as u64;
-            let lo = s.address >> 12;
-            let hi = ((s.address + s.memory_size - 1) >> 12) + 1;
-            if let Some(last) = spans.last_mut() {
-                if lo < last.1 && s.permissions != last.2 {
+            (s.address >> 12, ((s.address + s.memory_size - 1) >> 12) + 1)
+        }).collect();
+        let mut spans = Vec::new();
+        let (mut ended, mut begun, mut at) = (0, 0, pages[0].0);
+        loop {
+            while pages.get(begun).is_some_and(|p| p.0 == at) {
+                begun += 1;
+            }
+            while pages.get(ended).is_some_and(|p| p.1 == at) {
+                ended += 1;
+            }
+            let next = pages.get(begun).map_or(u64::MAX, |p| p.0)
+                .min(pages.get(ended).map_or(u64::MAX, |p| p.1));
+            if next == u64::MAX {
+                break;
+            }
+            if ended != begun {
+                let permissions = self.segments[ended].permissions;
+                if self.segments[ended + 1..begun].iter().any(|s| s.permissions != permissions) {
                     return Err(ElfError::Layout);
                 }
-                if lo <= last.1 && s.permissions == last.2 {
-                    last.1 = last.1.max(hi);
-                    continue;
-                }
+                spans.push((at, next, permissions, ended..begun));
             }
-            spans.push((lo, hi, s.permissions));
+            at = next;
         }
-        // Every full page inside the final LOAD belongs only to that
-        // segment. File and zero bytes share a single contiguous reservation
-        // and the initial page table rows are implicit.
-        let tail = self.segments.last().and_then(|segment| {
-            let end = segment.address + segment.memory_size;
-            let first = segment.address.div_ceil(4096);
-            let stop = end >> 12;
-            (stop.saturating_sub(first) >= 16 && memory.pristine_elf())
-                .then_some((first, stop, segment.address, end))
-        });
+
+        let initial = memory.pristine_elf();
+        let ranges: Vec<_> = self.segments.iter().map(|s|
+            memory.logical_range(s.address, s.address + s.memory_size)).collect();
         let mut runs = Vec::new();
         let mut first = 0;
         while first < spans.len() {
@@ -322,32 +324,14 @@ impl Image {
             }
             let base = spans[first].0;
             let limit = spans[end - 1].1;
-            let deferred = tail.is_some() && end == spans.len()
+            let deferred = initial && end == spans.len()
                 && self.segments.last().is_some_and(|s| s.memory_size > s.file_size as u64);
             let frames = memory.new_load_run((limit - base) as usize, deferred);
             runs.push((base << 12, limit << 12, frames[0]));
-            for &(lo, hi, permissions) in &spans[first..end] {
-                let begin = (lo - base) as usize;
-                let stop = (hi - base) as usize;
-                let mut remaining = begin;
-                if let Some((lo_page, hi_page, source_lo, source_hi)) =
-                    tail.filter(|&(a, z, _, _)| lo <= a && z <= hi)
-                {
-                    let run_start = (lo_page - base) as usize;
-                    let run_end = (hi_page - base) as usize;
-                    for (i, &frame) in frames[begin..run_start].iter().enumerate() {
-                        memory.map((lo + i as u64) << 12, frame, permissions, index)
-                            .map_err(|_| ElfError::Bounds)?;
-                    }
-                    memory.register_load_tail(
-                        lo_page, &frames[run_start..run_end], permissions, source_lo, source_hi,
-                    );
-                    remaining = run_end;
-                }
-                for (i, &frame) in frames[remaining..stop].iter().enumerate() {
-                    memory.map((base + remaining as u64 + i as u64) << 12, frame, permissions, index)
-                        .map_err(|_| ElfError::Bounds)?;
-                }
+            for (lo, hi, permissions, scope) in &spans[first..end] {
+                let pages = (*lo - base) as usize..(*hi - base) as usize;
+                memory.install_load_extent(*lo, &frames[pages], *permissions,
+                    &ranges[scope.clone()], index, initial).map_err(|_| ElfError::Bounds)?;
             }
             first = end;
         }
@@ -373,7 +357,6 @@ impl Image {
                     .map_err(|_| ElfError::Bounds)?;
                 work.file_payload_copied += s.file_size as u64;
             }
-            memory.address_range(s.address, s.memory_size);
         }
         let after = memory.frame_work();
         work.frame_allocated_zeroed = after.allocated_zeroed - before.allocated_zeroed;

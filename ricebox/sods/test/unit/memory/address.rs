@@ -327,3 +327,43 @@ fn a_ticket_follows_one_logical_buffer_across_independently_backed_pages() {
     assert!(memory.ticket_allows_copy(begin + 1, 1, WRITE));
     assert_eq!(memory.ticket_prefix(begin, 5, READ), 5);
 }
+
+#[test]
+fn initial_extents_keep_byte_scope_and_revocation_on_a_shared_boundary_page() {
+    let mut memory = Memory::default();
+    let mut index = SpanIndex::new(8);
+    let page = PAGE as u64;
+    let base = 0x220_000;
+    let split = base + page + 17;
+    let frames = memory.new_load_run(3, true);
+    let left = memory.logical_range(base + 1, split);
+    let right = memory.logical_range(split, base + 2 * page + 15);
+    memory.install_load_extent(base >> 12, &frames[0..1], READ | WRITE,
+        std::slice::from_ref(&left), &mut index, true).unwrap();
+    memory.install_load_extent((base >> 12) + 1, &frames[1..2], READ | WRITE,
+        &[left, right.clone()], &mut index, true).unwrap();
+    memory.install_load_extent((base >> 12) + 2, &frames[2..3], READ | WRITE,
+        &[right], &mut index, true).unwrap();
+    let view = memory.address_view();
+    assert!(view.resolve(base + 1, page + 16, WRITE).is_some());
+    assert!(view.resolve(split, page - 2, READ).is_some());
+    assert!(view.resolve(split - 1, 2, READ).is_none());
+    assert!(view.resolve(base, 2, READ).is_none());
+    assert_eq!(memory.read(split, 8), Ok(0)); // Deferred backing, not deferred publication.
+    memory.write(split, 8, 0xcd, &mut index).unwrap();
+    assert_eq!(memory.read(split, 8), Ok(0xcd));
+    memory.protect(base + page, READ, &mut index).unwrap();
+    assert!(view.resolve(split, 1, WRITE).is_none());
+    assert_eq!(memory.read(split, 8), Ok(0xcd));
+    assert!(view.resolve(base + 2 * page, 1, WRITE).is_some());
+    memory.unmap(base + page, &mut index);
+    assert!(view.resolve(split, 1, READ).is_none());
+    assert!(view.resolve(base + 1, 1, WRITE).is_some());
+    assert!(view.resolve(base + 2 * page, 1, READ).is_some());
+    let replacement = memory.new_frame(&[0x99]);
+    memory.map(base + page, replacement, READ, &mut index).unwrap();
+    assert_eq!(memory.read(base + page, 1), Ok(0x99));
+    assert!(memory.write(base + page, 1, 0xff, &mut index).is_err());
+    assert!(view.resolve(split, 1, READ).is_none()); // Old byte scope did not revive.
+    assert!(view.resolve(base + 2 * page, 1, READ).is_some());
+}

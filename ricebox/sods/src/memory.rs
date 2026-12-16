@@ -9,10 +9,10 @@ use std::{
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod byte_stream;
 mod backing;
-mod initial_tail;
+mod initial_extent;
 mod page_table;
 use backing::{Allocation, Backing};
-use initial_tail::{InitialTail, RetiredPages};
+use initial_extent::{InitialExtent, RetiredPages};
 mod repeated;
 #[cfg(any(target_arch = "wasm32", test))]
 mod ticket;
@@ -34,7 +34,7 @@ pub(crate) struct FrameWork {
 }
 /// A logical reservation is distinct from its physical allocation and from the
 /// permissions of each page. ELF intervals sharing a page keep separate IDs.
-struct LogicalRange {
+pub(crate) struct LogicalRange {
     id: u64,
     start: u64,
     end: Cell<u64>,
@@ -320,13 +320,14 @@ impl Memory {
     /// Reserve all contiguous storage before the first frame becomes visible.
     /// A final zero-fill segment need not touch its unobserved suffix.
     pub(crate) fn new_load_run(&mut self, count: usize, deferred: bool) -> Vec<FrameHandle> {
-        if !deferred {
-            return self.new_frame_run(&vec![&[][..]; count]);
-        }
-        debug_assert!(self.free.is_empty() && self.free_allocations.is_empty());
         let bytes = count.checked_mul(PAGE).expect("load capacity");
-        let allocation = self.fresh_allocation(bytes, true);
-        self.frames.reserve(count);
+        let allocation = if self.free_allocations.is_empty() {
+            self.fresh_allocation(bytes, deferred)
+        } else {
+            debug_assert!(!deferred);
+            self.allocation(bytes)
+        };
+        self.frames.reserve(count.saturating_sub(self.free.len()));
         (0..count).map(|page| self.frame(allocation, page * PAGE)).collect()
     }
     fn frame(&mut self, allocation: usize, offset: usize) -> FrameHandle {
@@ -400,18 +401,26 @@ impl Memory {
             .ok_or("frame capacity")?;
         // Reserve and initialize the final backing before minting a frame.
         // Mint all the new frames before any old mapping can be replaced.
-        let allocation = self.allocation(length);
+        let end = base.checked_add(length as u64).ok_or("invalid mapping")?;
+        if base & (PAGE as u64 - 1) != 0 {
+            return Err("invalid mapping");
+        }
+        let pristine = self.free.is_empty()
+            && self.free_allocations.is_empty()
+            && !self.maps.borrow().overlaps(base >> 12, end >> 12);
+        let allocation = if pristine {
+            self.fresh_allocation(length, false)
+        } else {
+            self.allocation(length)
+        };
         if let Some(initialize) = initialize {
             initialize(self.allocations[allocation].write(length));
         }
         let frames: Vec<_> = (0..pages).map(|i| self.frame(allocation, i * PAGE)).collect();
-        for (i, frame) in frames.into_iter().enumerate() {
-            self.map(base + (i * PAGE) as u64, frame, READ | WRITE, index)?;
-        }
-        self.address_range(base, length as u64);
-        Ok(())
+        let range = self.logical_range(base, end);
+        self.install_load_extent(base >> 12, &frames, READ | WRITE, &[range], index, pristine)
     }
-    fn logical_range(&mut self, base: u64, end: u64) -> Rc<LogicalRange> {
+    pub(crate) fn logical_range(&mut self, base: u64, end: u64) -> Rc<LogicalRange> {
         let id = self.next_range;
         self.next_range = self
             .next_range
@@ -423,6 +432,7 @@ impl Memory {
             end: Cell::new(end),
         })
     }
+    #[cfg(test)]
     pub(crate) fn address_range(&mut self, base: u64, length: u64) {
         if let Some(end) = base.checked_add(length) {
             if length == 0 {
@@ -617,36 +627,73 @@ impl Memory {
             && self.lookups.get().is_none()
     }
 
-    /// Called only for newly allocated frames of the final load segment in
-    /// a pristine address space, after permission preflight and in map order.
-    #[inline(never)]
-    pub(crate) fn register_load_tail(
+    /// Initial, disjoint mappings are affine runs in the ordinary page table.
+    /// Each page keeps its real frame generation and mapping identity. Only a
+    /// later mutation of an existing mapping takes an explicit replacement.
+    pub(crate) fn install_load_extent(
         &mut self,
         lo: u64,
         frames: &[FrameHandle],
         permissions: u8,
-        source_lo: u64,
-        source_hi: u64,
-    ) {
+        ranges: &[Rc<LogicalRange>],
+        index: &mut SpanIndex,
+        initial: bool,
+    ) -> Result<(), &'static str> {
+        if !initial {
+            return self.replace_load_extent(lo, frames, permissions, ranges, index);
+        }
         let first = frames[0];
         let hi = lo + frames.len() as u64;
         let backing = &mut self.frames[first.slot as usize..first.slot as usize + frames.len()];
         let allocation = backing[0].allocation;
         let offset = backing[0].offset;
+        let mapping = self.next_mapping;
+        self.next_mapping = mapping.checked_add(frames.len() as u32).ok_or("mapping capacity")?;
         for (i, frame) in backing.iter_mut().enumerate() {
             debug_assert!(frame.live && frame.generation == first.generation && frame.aliases == 0
                 && frames[i].slot == first.slot + i as u32 && frame.allocation == allocation
                 && frame.offset == offset + i * PAGE);
             frame.aliases = 1;
         }
-        let mapping = self.next_mapping;
-        self.next_mapping = mapping.checked_add(frames.len() as u32).expect("pristine image capacity");
         self.word_read_page.set(None);
-        self.maps.borrow_mut().install_tail(InitialTail {
+        self.lookups.set(None);
+        self.maps.borrow_mut().install_initial_extent(InitialExtent {
             lo, hi, first, mapping, permissions, offset, allocation,
             base: self.allocations[allocation].base.clone(),
-            source_lo, source_hi, ranges: Vec::new(), retired: RetiredPages::new(lo, frames.len()),
+            ranges: ranges.to_vec(), retired: RetiredPages::new(lo, frames.len()),
         });
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn replace_load_extent(
+        &mut self,
+        lo: u64,
+        frames: &[FrameHandle],
+        permissions: u8,
+        ranges: &[Rc<LogicalRange>],
+        index: &mut SpanIndex,
+    ) -> Result<(), &'static str> {
+        for (delta, &frame) in frames.iter().enumerate() {
+            let page = lo + delta as u64;
+            self.map(page << 12, frame, permissions, index)?;
+            self.maps.borrow_mut().get_mut(&page).unwrap().ranges.extend_from_slice(ranges);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn register_load_tail(
+        &mut self,
+        lo: u64,
+        frames: &[FrameHandle],
+        permissions: u8,
+        _source_lo: u64,
+        _source_hi: u64,
+    ) {
+        self.install_load_extent(lo, frames, permissions, &[], &mut SpanIndex::loading(), true)
+            .expect("test layout");
     }
 
     pub fn map(
@@ -1443,8 +1490,8 @@ mod two_level_map_tests;
 mod file_prefix_tests;
 
 #[cfg(test)]
-#[path = "../test/unit/memory/initial_tail.rs"]
-mod initial_tail_tests;
+#[path = "../test/unit/memory/initial_extent.rs"]
+mod initial_extent_tests;
 
 #[cfg(test)]
 #[path = "../test/unit/memory/scalar.rs"]

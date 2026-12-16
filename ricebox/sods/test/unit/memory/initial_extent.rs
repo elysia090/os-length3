@@ -1,6 +1,6 @@
 use super::*;
 use super::byte_stream::{Miss, Transfer};
-use super::initial_tail::RetiredPages;
+use super::initial_extent::RetiredPages;
 
 const VA: u64 = 0x401000;
 const P: u64 = PAGE as u64;

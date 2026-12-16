@@ -1,10 +1,10 @@
-//! Original mappings for the fully backed pages of a load segment.
+//! Affine initial mappings for process LOAD and stack intervals.
 use super::{FrameHandle, LogicalRange, MappingView, PAGE};
 use std::rc::Rc;
 
 /// The allocation, frame handles, and mapping IDs are real. Only their
 /// initial page table entries are represented as a contiguous run.
-pub(super) struct InitialTail {
+pub(super) struct InitialExtent {
     pub(super) lo: u64,
     pub(super) hi: u64,
     pub(super) first: FrameHandle,
@@ -13,8 +13,6 @@ pub(super) struct InitialTail {
     pub(super) offset: usize,
     pub(super) allocation: usize,
     pub(super) base: Rc<super::Backing>,
-    pub(super) source_lo: u64,
-    pub(super) source_hi: u64,
     pub(super) ranges: Vec<Rc<LogicalRange>>,
     pub(super) retired: RetiredPages,
 }
@@ -124,7 +122,7 @@ impl RetiredPages {
     pub(super) fn word_count(&self) -> usize { self.words.len() }
 }
 
-impl InitialTail {
+impl InitialExtent {
     pub(super) fn active(&self, page: u64) -> bool {
         self.lo <= page && page < self.hi && !self.retired.covers(page, page + 1)
     }
