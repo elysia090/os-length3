@@ -5,7 +5,7 @@ Lean 4.27, standard library only. From the crate root:
 ```sh
 build="$(mktemp -d)"
 export LEAN_PATH="$build"
-for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries; do
+for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries; do
   lean -DwarningAsError=true -o "$build/$name.olean" "proof/$name.lean" || exit
 done
 cargo run --locked --offline --release --example replay_bodies -- "$build/bodies"
@@ -42,6 +42,10 @@ lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
   whole stores up to the first denied access or earlier branch. It also
   proves the periodic byte-to-store rank and explicitly separates the
   no-wrap/permissions premise from current compiler/runtime tests.
+- **ScatterSeries:** positive weighted cost selects the exact full-record
+  prefix and local tail up to a first observation; ordered write summaries
+  preserve the latest paid value at each key. Its abstract script and
+  permissions are not the raw x86 or owner implementation proof.
 
 See [ADMISSION.md](../ADMISSION.md) for the real ELF quiet-prefix replay.
 Native CPU and V8 tests are distinct from the kernel-checked claims.

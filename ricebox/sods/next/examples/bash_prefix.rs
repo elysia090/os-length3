@@ -5,8 +5,8 @@ use std::{env,fs,num::NonZeroU64};
 use sods_verifieder::{
     compiler::{compile,elf::Image,x86},
     execution::{initial_stack::{AuxInputs,Request},memory::Memory,
-        read_series as run_series,write_series as run_writes,x86::{FrontierStop,bind,grant_frontier}},
-    verifieder::{elf::verify_entry,frontier,read_series as check_series,write_series as check_writes,x86::verify_image},
+        read_series as run_series,scatter as run_scatter,write_series as run_writes,x86::{FrontierStop,bind,grant_frontier}},
+    verifieder::{elf::verify_entry,frontier,read_series as check_series,scatter as check_scatter,write_series as check_writes,x86::verify_image},
 };
 
 fn main() -> Result<(),Box<dyn std::error::Error>> {
@@ -175,6 +175,33 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
             .iter().all(|&b|b==0));
         println!("AUTHORIZED WRITES pc={head:#x} next={:#x} bytes={n} used={} retired={} stride={} publishedBytes={} chunks={} checkedSpans={} kernelCalls={}",
             state.rip,cut.used,cut.retired,checked.stripe().len(),cut.published_bytes,cut.published_chunks,cut.checked_spans,cut.work.wasm_calls);
+    }
+    if state.rip==0x4169f8 {
+        // Witness that starts the next already-declared byte scope. No
+        // record predicate or data outcome is supplied by this example.
+        let one=image.executable(state.rip,3).map_err(|e|format!("before auxv: {e:?}"))?
+            .translate().map_err(|e|format!("before auxv transfer: {e:?}"))?;
+        let code=compile(one.source())?;
+        let checked=verify_image(one,&code)?;
+        let cut=bind(&checked,&state).map_err(|e|format!("before auxv bind: {e:?}"))?.grant(1);
+        state=cut.state;
+        let jpc=state.rip;
+        let jump=image.executable(jpc,2).map_err(|e|format!("auxv transfer authority: {e:?}"))?;
+        let effect=x86::meaning(jump.bytes(),jpc).map_err(|e|format!("auxv transfer: {e:?}"))?;
+        let code=compile(&x86::frontier_source(effect).map_err(|e|format!("auxv transfer source: {e:?}"))?)?;
+        let attr=frontier::verify(&image,jpc,2,effect,&code).map_err(|e|format!("auxv transfer check: {e:?}"))?;
+        let ck=grant_frontier(&attr,&mut memory,&mut state,1).map_err(|e|format!("auxv transfer grant: {e:?}"))?;
+        assert_eq!((ck.used,ck.retired,ck.stop),(1,1,FrontierStop::Continue));
+        let (lo,entry,end)=(0x416a00,state.rip,0x416a1d);
+        let n=(end-lo) as usize;
+        let bytes=image.executable(lo,n).map_err(|e|format!("auxv authority: {e:?}"))?;
+        let artifact=x86::scatter::compile(bytes.bytes(),lo,entry).map_err(|e|format!("auxv source: {e:?}"))?;
+        let checked=check_scatter::verify(&image,lo,n,entry,&artifact).map_err(|e|format!("auxv representation: {e:?}"))?;
+        let cut=run_scatter::grant(&checked,&mut memory,&mut state,u64::MAX).map_err(|e|format!("auxv execution: {e:?}"))?;
+        assert_eq!(cut.stop,run_scatter::Stop::Terminal);
+        println!("AUTHORIZED SCATTER entry={entry:#x} next={:#x} used={} retired={} records={} keys={} values={} writeWords={} kernelCalls={}",
+            state.rip,cut.used,cut.retired,cut.complete_records,cut.data.key_reads,cut.data.value_reads,
+            cut.write_words,cut.work.wasm_calls);
     }
     let next=image.executable(state.rip,7).map_err(|e|format!("next scope: {e:?}"))?;
     println!("NOT A PROCESS EXIT: next RIP={:#x} raw={:02x?}; entry boundary={stop}",state.rip,next.bytes());

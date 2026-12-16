@@ -582,3 +582,56 @@ fn contiguous_write_series_uses_actual_wasm_for_complete_and_half_lap_state() {
     native.check(&input,&nodes,&cut);
     native_ok(native);
 }
+
+mod scatter_fixture;
+
+#[test]
+fn derived_scatter_arms_and_power_run_actual_checked_v8_body() {
+    use scatter_fixture::{BYTES,fixture};
+    use sods_verifieder::{compiler::x86::scatter,verifieder::scatter as check};
+    const LO:u64=0x401000;
+    const HEAD:u64=LO+4;
+    let image=fixture(&BYTES);
+    let a=scatter::compile(&BYTES,LO,HEAD).unwrap();
+    let verify=check::verify(&image,LO,BYTES.len(),HEAD,&a).unwrap();
+    let mut v8=NativeWasm::new(verify.wasm_bytes(),22,Algebra::Affine);
+    let p=0x70001000;
+    let mut start=[0u64;21];
+    start[2]=p;
+    start[4]=0x70000000;
+    start[9]=0xdead;
+    start[12]=0xff00ff0f;
+    for (arm,key,value) in [(0,0u64,0),(1,31,0xabcd0000ffff9999),(2,u64::MAX,0x1234)] {
+        start[19]=key;
+        start[20]=value;
+        let mut full=start;
+        full[1]=key;
+        if arm==0 {full[16]=0;full[17]=0;full[18]=320;}
+        else {
+            full[2]=p+16;
+            full[16]=p;
+            full[17]=16;
+            full[18]=576;
+            if arm==1 {full[9]=value;}
+        }
+        v8.check(&start,&[&a.trees[arm].nodes[1]],&full);
+        if arm==1 {
+            let mut cut=start;
+            cut[1]=key;
+            cut[9]=value;
+            cut[16]=key;
+            cut[17]=31;
+            cut[18]=64;
+            let mut nodes=Vec::new();
+            subrange(&a.trees[arm],0,6,&mut nodes);
+            v8.check(&start,&nodes,&cut);
+        }
+    }
+    let mut jump=start;
+    jump[2]=p+16*32;
+    jump[16]=jump[2]-16;
+    jump[17]=16;
+    jump[18]=576;
+    v8.check(&start,&[&a.jumps[3][5].as_ref().unwrap().matrix],&jump);
+    native_ok(v8);
+}
