@@ -1,6 +1,7 @@
 //! Guest execution and instruction decoding, owned by Rust in both artifacts.
 mod fetch;
 pub mod cpu;
+#[path = "cpu/decode.rs"]
 pub mod x86;
 
 // Separate artifacts: the ELF engine has host I/O; the bare CPU has none.

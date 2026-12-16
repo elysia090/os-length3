@@ -111,5 +111,5 @@ impl<'a> InitialStack<'a> {
 }
 
 #[cfg(test)]
-#[path = "../../test/unit/initial_stack.rs"]
+#[path = "../../../test/unit/initial_stack.rs"]
 mod tests;

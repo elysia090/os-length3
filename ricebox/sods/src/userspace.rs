@@ -6,6 +6,7 @@ mod catalog;
 mod code;
 #[path = "process/elf.rs"]
 pub mod elf;
+#[path = "execution/interpreter.rs"]
 mod execute;
 pub mod hot;
 mod inline;
@@ -16,6 +17,7 @@ mod process;
 pub mod program;
 pub mod region;
 pub mod rule;
+#[path = "execution/runtime/mod.rs"]
 pub mod runtime;
 pub mod tier;
 
