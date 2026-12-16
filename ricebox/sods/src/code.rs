@@ -397,7 +397,12 @@ impl Code {
             return None;
         }
         let plan = &pending.plan;
-        if plan.owner_local() || plan.operations.len() != plan.dependencies.len() {
+        // Oversized live laps never enter the receipt store. A future
+        // owner must supply its own complete, connected dependency chain.
+        if plan.owner_local()
+            || plan.operations.len() > crate::region::REGION_LIMIT
+            || plan.operations.len() != plan.dependencies.len()
+        {
             return None;
         }
         let mut operations = Vec::with_capacity(plan.operations.len());

@@ -38,7 +38,7 @@ fn join_linear<'a>(
     loop {
         if fragment.entry != fragment_entry
             || fragment.operations.len() != fragment.dependencies.len()
-            || plan.operations.len() == MAX_LENGTH
+            || plan.operations.len() == crate::runtime::Engine::SPAN_CAPACITY
         {
             return None;
         }

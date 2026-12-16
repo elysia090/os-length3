@@ -15,7 +15,10 @@ use std::collections::BTreeMap;
 pub type NodeId = u32;
 const NONE: u32 = u32::MAX;
 const LIMIT: usize = 65536;
-const REGION_LIMIT: usize = 128;
+// The open graph walk and its portable reader share a work budget.
+// An owner-proved linear lap is neither: every live start has its own
+// dependency, and no cold successor is explored to form it.
+pub(crate) const REGION_LIMIT: usize = 128;
 #[derive(Default, Clone, Copy, Debug)]
 pub struct Work {
     pub admitted: u64,
@@ -596,10 +599,38 @@ impl Graph {
         entry: u64,
         index: &SpanIndex,
         allow_local: bool,
+        entry_ready: impl FnMut(u64) -> bool,
+    ) -> Option<Plan> {
+        self.walk_seen_edges(entry, index, allow_local, None, entry_ready)
+    }
+
+    // An actually observed register lap is a single chain, not an open BFS.
+    // Strictly increasing PCs and live, unique graph nodes bound its length.
+    // A handoff, unresolved edge, or different closing branch invalidates the
+    // entire certificate. The untaken exit grants no authority for its target.
+    pub(crate) fn observed_register_lap(
+        &mut self,
+        entry: u64,
+        backedge: u64,
+        index: &SpanIndex,
+        entry_ready: impl FnMut(u64) -> bool,
+    ) -> Option<Plan> {
+        self.walk_seen_edges(entry, index, false, Some(backedge), entry_ready)
+    }
+
+    #[inline(never)]
+    fn walk_seen_edges(
+        &mut self,
+        entry: u64,
+        index: &SpanIndex,
+        allow_local: bool,
+        closing: Option<u64>,
         mut entry_ready: impl FnMut(u64) -> bool,
     ) -> Option<Plan> {
         let first = self.lookup(entry)?;
-        if let Some(copy) = self.copy_plan(first, index, &mut entry_ready, allow_local, None) {
+        if closing.is_none()
+            && let Some(copy) = self.copy_plan(first, index, &mut entry_ready, allow_local, None)
+        {
             return Some(copy);
         }
         // Owner-local plans only reuse admitted starts. Every reached
@@ -625,6 +656,14 @@ impl Graph {
                 return None;
             }
             self.work.build_nodes += 1;
+            if let Some(end) = closing
+                && (index.pc(node.dependency) != Some(node.pc)
+                    || !crate::tier::register_only(node.rule.instruction)
+                    || node.pc > end
+                    || (node.pc == end) != matches!(node.rule.instruction, Instruction::Branch(..)))
+            {
+                return None;
+            }
             let next = node.pc.wrapping_add(node.rule.length as u64);
             let mut targets = [Target::Outside(Exit {
                 pc: next,
@@ -647,7 +686,22 @@ impl Graph {
                     pc,
                     kind: ExitKind::Cold,
                 });
+                if let Some(end) = closing {
+                    if side != 0 {
+                        continue;
+                    }
+                    if node.pc == end {
+                        if pc != entry {
+                            return None;
+                        }
+                    } else if next <= node.pc || pc < next || pc > end {
+                        return None;
+                    }
+                }
                 if pc != entry && entry_ready(pc) {
+                    if closing.is_some() {
+                        return None;
+                    }
                     *target = Target::Outside(Exit {
                         pc,
                         kind: ExitKind::Handoff,
@@ -672,7 +726,7 @@ impl Graph {
                     continue;
                 }
                 if target_node.mark != generation {
-                    if queue.len() == REGION_LIMIT {
+                    if closing.is_none() && queue.len() == REGION_LIMIT {
                         continue;
                     }
                     let n = &mut self.nodes[edge.target as usize];
@@ -681,6 +735,9 @@ impl Graph {
                     queue.push(edge.target);
                 }
                 *target = Target::Inside(self.nodes[edge.target as usize].position);
+            }
+            if closing.is_some() && !matches!(targets[0], Target::Inside(_)) {
+                return None;
             }
             operations.push(Operation {
                 pc: node.pc,

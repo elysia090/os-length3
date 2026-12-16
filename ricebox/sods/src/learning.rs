@@ -20,7 +20,6 @@ const RULE_SCOPE: u8 = 0x40;
 pub(crate) const PREPARATION_CONTRACT: u32 = 0x2014_5102;
 pub(crate) const MAX_RULES: usize = 65536;
 pub(crate) const MAX_PLANS: usize = 1024;
-const MAX_OPERATIONS: usize = 128;
 
 /// Canonical owned instruction prefix. Bytes beyond len are always zero and
 /// are neither serialized nor inherited from speculative trie traversal.
@@ -486,7 +485,7 @@ pub(crate) fn read_plan(bytes: &[u8]) -> Option<PlanRecord> {
     }
     let entry = u64::get(&mut input)?;
     let count = u32::get(&mut input)? as usize;
-    if count == 0 || count > MAX_OPERATIONS {
+    if count == 0 || count > crate::region::REGION_LIMIT {
         return None;
     }
     let handoffs = u32::get(&mut input)? as usize;

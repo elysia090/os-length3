@@ -43,7 +43,15 @@ async function capture(body, counter, {jump='jnz', native=false, linked=true} = 
     owner.linkedEntries();
     assert.equal(owner.run(5).code, 0);
   }
-  const offer = owner.run(linked ? 1 : 16000);
+  // A truncated speculative prefix is not a loop. The linked owner can
+  // wait for an actual backedge rather than installing a partial body.
+  let offer = owner.run(linked ? 1 : 16000);
+  if (linked && offer.code === 0) {
+    assert.equal(owner.work().retired, 6n);
+    assert.equal(owner.work().tier1Retired, 0n);
+    offer = owner.run(16000);
+    assert.equal((owner.work().retired - 5n) % BigInt(ops.length), 0n);
+  }
   assert.equal(offer.code, 6);
   const head = elf.symbols.get('head');
   assert.equal(offer.pc, head);
@@ -167,7 +175,7 @@ test('a short grant after a leading neutral step still observes the preceding DE
   for (const linked of [true,false]) {
     await cuts(['nop',['add',0,3],'mov %rax,%rax',['sub',3,0],'mov %ah,%ah'],1,linked);
     await cuts(['mov %rcx,%rcx',['add',0,3],'nop',['sub',3,0]],1,linked);
-    if (!linked) await cuts(['jmp step1; .byte 0x90',['add',0,3],['sub',3,0]],1,linked);
+    await cuts(['jmp step1; .byte 0x90',['add',0,3],['sub',3,0]],1,linked);
   }
 });
 
@@ -269,4 +277,41 @@ test('an unlinked interior cut is not authority for a new owner at the same PC',
   assert.equal(owner.run(100).exit,37);
   assert.deepEqual(Buffer.concat(chunks),replacement.native.stdout);
   assert.equal(owner.work().tier1Retired,0n);
+});
+
+test('a witnessed whole register lap spans both speculative and recipe boundaries', async () => {
+  const ring = ['add %rbx,%rax','add %rdx,%rbx','add %r8,%rdx','add %rax,%r8'];
+  for (const n of [65, 128, 129]) for (const linked of [true,false]) {
+    const body = Array.from({length:n-2}, (_,i) => ring[i % ring.length]);
+    // Jump over a byte which is not part of the authorized guest chain.
+    if (n === 128) body[4] = 'jmp step5; .byte 0x90';
+    const {owner, elf, chunks, offsets, raw} = await capture(body,1,{native:true,linked});
+    assert.equal(elf.native.status,37);
+    const {operations,tables} = instructions(raw);
+    assert.deepEqual(tables,[n]);
+    assert.equal(operations.filter(i => i.op === 0x6e).length,1);
+    assert.equal(operations.filter(i => i.op === 0x6c).length,1);
+    assert.equal(await owner.compilePending(),true);
+    const head = elf.symbols.get('head'), version = owner.entry(head);
+    const initial = owner.work(), setup = linked ? 5n : 3n;
+    const end = setup + 40000n * BigInt(n);
+    const grants = [1,0,n-1,5,n,n+1,2*n-1];
+    grants.push(Number(end - initial.retired) - grants.reduce((a,b) => a+b,0));
+    for (const grant of grants) {
+      const before = owner.work();
+      assert.equal(owner.run(grant).code,0);
+      const w = owner.work();
+      assert.equal(w.retired - before.retired, BigInt(grant));
+      assert.equal(w.units - before.units, BigInt(grant));
+      assert.equal(w.tier1Retired - before.tier1Retired, BigInt(grant));
+      assert.equal(w.tier1Entries - before.tier1Entries, BigInt(grant !== 0));
+      assert.equal(w.placementHits,initial.placementHits);
+      assert.equal(w.decoded,initial.decoded);
+      assert.deepEqual(owner.entry(head),version);
+      const next = w.retired === end ? n : Number((w.retired - setup) % BigInt(n));
+      assert.equal(owner.context().pc,head + offsets[next]);
+    }
+    assert.equal(owner.run(100).exit,37);
+    assert.deepEqual(Buffer.concat(chunks),elf.native.stdout);
+  }
 });

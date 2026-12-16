@@ -263,6 +263,15 @@ impl<'a> DecLatch<'a> {
         })
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn remaining_work(&self, registers: &[u64; 16]) -> Option<u64> {
+        if !self.independent {
+            return None;
+        }
+        let count = registers[(self.counter - REGS) as usize] & self.width.mask();
+        Some(count.saturating_sub(1).saturating_mul(self.lap_cost as u64))
+    }
+
     fn cost(&self) -> i32 {
         self.lap_cost
     }
@@ -403,8 +412,8 @@ impl<'a> DecLatch<'a> {
         self.emit_laps(b, false);
     }
 
-    // Startup entry objects have a shared Wasm byte budget. Emit powers
-    // only for the dynamic region that has already reached Hot.
+    // Dynamic regions have already earned a Hot request. Entry objects
+    // use the same exact laps without eagerly emitting powers.
     fn emit_laps(&self, b: &mut Bytes, hot: bool) {
         let immediate = self.independent && self.body.is_empty()
             && matches!(self.producer.src, Operand::Immediate(_));

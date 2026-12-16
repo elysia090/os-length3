@@ -49,14 +49,14 @@ export function checkShape(wasm, readsMemory) {
   }
 }
 
-export function checkCutShape(wasm) {
+export function checkCutShape(wasm, payload) {
   checkShape(wasm, false);
   const { operations } = instructions(wasm);
-  // The 63 payload ADDs appear once for whole laps and once for exact
+  // The payload ADDs appear once for whole laps and once for exact
   // cuts. The latter share a flag publisher, not a prefix per grant size.
   const adds = operations.filter(({op},i) => op === 0x7c &&
     operations[i-1]?.op === 0x20 && operations[i-2]?.op === 0x20 &&
     operations[i+1]?.op === 0x21);
-  assert.equal(adds.length,2*63);
+  assert.equal(adds.length,2*payload);
   assert.equal(operations.filter(i => i.op === 0x03).length,2);
 }

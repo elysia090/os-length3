@@ -14,9 +14,6 @@ pub(super) use dec_jnz::DecLatch;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) use dec_jnz::HandoffCountdown;
 
-// Only emit_full below uses a fixed-size backwards liveness vector.
-const MAX_LENGTH: usize = 64;
-
 // These steps still consume one unit and keep their own PC for short
 // grants. Only their data/flags effect disappears from a certified lap.
 // A 32-bit self-MOV clears the high half; a memory read can fault.
@@ -29,6 +26,54 @@ pub(super) fn preserves_registers_and_flags(instruction: Instruction) -> bool {
             Operand::Register(src),
         ) => dst == src,
         _ => false,
+    }
+}
+
+fn register_arithmetic(step: Instruction) -> bool {
+    matches!(step,
+        Instruction::Alu(
+            Alu::Add | Alu::Adc | Alu::Sub | Alu::Sbb | Alu::Inc | Alu::Dec | Alu::Compare,
+            Width::Qword,
+            Operand::Register(_),
+            Operand::Register(_) | Operand::Immediate(_),
+        )
+    )
+}
+
+// Padding or a standalone forward transfer does not prove arithmetic.
+// Before deferring a prefix made only of transparent operations, check
+// that the actual target can start the same register chain.
+pub(crate) fn unfinished_register_chain(
+    ops: &[Operation],
+    following: impl FnOnce(u64) -> Option<Instruction>,
+) -> bool {
+    let mut arithmetic = false;
+    for op in ops {
+        match op.rule.instruction {
+            Instruction::Jump(d) if d <= 0 => return false,
+            step if preserves_registers_and_flags(step) => {}
+            step if register_arithmetic(step) => arithmetic = true,
+            Instruction::Alu(Alu::Dec, Width::Dword, Operand::Register(_), Operand::Immediate(1))
+                if op.pc == ops.last().unwrap().pc => {}
+            _ => return false,
+        }
+    }
+    arithmetic || ops.last().is_some_and(|op| {
+        matches!(op.rule.instruction, Instruction::Jump(_))
+            && matches!(op.taken, Target::Outside(e) if following(e.pc).is_some_and(register_arithmetic))
+    })
+}
+
+impl Plan {
+    pub(crate) fn is_register_lap(&self) -> bool {
+        !matches!(RegisterLoop::select(self), (None, None))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn predicted_register_work(&self, registers: &[u64; 16]) -> Option<u64> {
+        let chain = RegisterLoop::from_operations(self.entry, &self.operations)?;
+        let latch = DecLatch::recognize(&chain)?;
+        latch.remaining_work(registers)
     }
 }
 
@@ -180,9 +225,6 @@ impl<'a> RegisterLoop<'a> {
 
     #[inline(never)]
     pub(super) fn select(plan: &'a Plan) -> (Option<Self>, Option<CountdownLoop<'a>>) {
-        if plan.operations.len() > MAX_LENGTH {
-            return (None, None);
-        }
         let Some(chain) = Self::from_operations(plan.entry, &plan.operations) else {
             return (None, None);
         };
@@ -220,12 +262,7 @@ impl<'a> RegisterLoop<'a> {
                     continue;
                 }
                 step if preserves_registers_and_flags(step) => {}
-                Instruction::Alu(
-                    Alu::Add | Alu::Adc | Alu::Sub | Alu::Sbb | Alu::Inc | Alu::Dec | Alu::Compare,
-                    Width::Qword,
-                    Operand::Register(_),
-                    Operand::Register(_) | Operand::Immediate(_),
-                ) => {}
+                step if register_arithmetic(step) => {}
                 Instruction::Alu(
                     Alu::Dec,
                     Width::Dword,
@@ -302,23 +339,18 @@ impl<'a> RegisterLoop<'a> {
     }
 
     fn emit_full(&self, b: &mut Bytes, n: i32) {
-        // In an uninterrupted full iteration only ADC/SBB consume earlier
-        // flags. A backwards pass finds the producers of their carry; an
-        // INC/DEC at the end must also preserve the incoming carry for exits.
-        let (last, earlier) = self
-            .operations
-            .split_last()
-            .expect("nonempty register loop");
+        // INC and DEC pass CF through. Each new carry producer only
+        // needs to look up to the next one, which consumes CF for ADC/SBB.
+        // The searches are disjoint; if none follows, CF survives to exit.
+        let (last, earlier) = self.operations.split_last().expect("nonempty register loop");
         let last = RegisterArithmetic::from(last);
-        let mut keep_carry = last.reads_carry() || last.preserves_carry();
-        let mut live = [false; MAX_LENGTH];
-        for (i, op) in earlier.iter().enumerate().rev() {
+        for (i, op) in earlier.iter().enumerate() {
             let op = RegisterArithmetic::from(op);
-            live[i] = !op.preserves_carry() && keep_carry;
-            keep_carry = op.reads_carry() || (op.preserves_carry() && keep_carry);
-        }
-        for (op, carry) in earlier.iter().zip(live) {
-            RegisterArithmetic::from(op).emit(b, if carry { CF } else { 0 });
+            let live = !op.preserves_carry()
+                && self.operations[i + 1..].iter().map(RegisterArithmetic::from)
+                    .find(|next| !next.preserves_carry())
+                    .is_none_or(|next| next.reads_carry());
+            op.emit(b, if live { CF } else { 0 });
         }
 
         // Only the condition observes flags here. The final producer stays in

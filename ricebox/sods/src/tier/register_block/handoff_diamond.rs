@@ -36,7 +36,7 @@ pub(super) fn join<'a>(
             }
             continue;
         }
-        if operations.len() == MAX_LENGTH || o.pc < root || o.pc > closing {
+        if operations.len() == crate::region::REGION_LIMIT || o.pc < root || o.pc > closing {
             return None;
         }
         let next = o.pc.checked_add(u64::from(o.rule.length))?;

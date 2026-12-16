@@ -122,7 +122,9 @@ pub struct Engine {
     pub(crate) acknowledged: Option<acknowledged::Output>,
 }
 impl Engine {
-    const SPAN_CAPACITY: usize = 8192;
+    // Every authorized start holds a distinct live placement. Evicting
+    // any one revokes the corresponding compiled version, not just a PC.
+    pub(crate) const SPAN_CAPACITY: usize = 8192;
 
     pub fn mapped(entry: u64, stack: u64, memory: Box<dyn crate::memory::ExternalMemory>) -> Self {
         let mut engine = Self::new(entry & !0xffff_ffff, u32::MAX); // Mapped starts share a 4-GiB window.
@@ -678,6 +680,26 @@ impl Engine {
                 return false;
             }
         }
+        // Do not install an incomplete speculative prefix in front of a
+        // possible closed register chain. Let the real edge prove its extent
+        // instead. A zero-displacement JMP is a placement boundary.
+        if !root && self.linked.is_some()
+            && (operations.len() == u64::BITS as usize
+                || matches!(operations.last().unwrap().rule.instruction,
+                    Instruction::Jump(d) if d > 0))
+            && handoffs == 0
+            && !matches!(operations.last().unwrap().taken, Target::Outside(e)
+                if self.code.ready(e.pc, &self.index, &self.memory))
+            && crate::tier::unfinished_register_chain(&operations, |target| {
+                self.resolve(target).ok().map(|(rule, _)| rule.instruction)
+            })
+            && let Some(link) = self.linked.as_mut()
+        {
+            // A positive JMP inside the observed chain must not acquire
+            // a new speculative entry between the header and the DEC.
+            link.at = None;
+            return false;
+        }
         // Interleaved starts need not be consecutive in byte order.
         while gaps != 0 {
             let i = gaps.trailing_zeros() as usize;
@@ -1176,13 +1198,15 @@ impl Engine {
             }
             #[cfg(target_arch = "wasm32")]
             if self.cpu.pc == target && target < pc && self.code.allows_direct_loops()
-                && self.hot.unseen_backedge(pc) && self.prepare_observed_loop(target)
+                && self.hot.unseen_backedge(pc)
+                && self.prepare_observed_loop(target, pc, matches!(ins, Instruction::Branch(5, _)))
             {
                 self.hot.branch(pc, target, true, self.work.retired);
                 self.work.promoted += 1;
                 return Some(Stop::Hot { header: target, backedge: pc });
             }
-            if self.hot.branch(pc,target,self.cpu.pc==target,self.work.retired) && self.prepare_region(target,false){
+            if self.hot.branch(pc,target,self.cpu.pc==target,self.work.retired)
+                && self.prepare_region(target, Some(pc)) {
                 self.work.promoted+=1;return Some(Stop::Hot{header:target,backedge:pc});
             }
         }
@@ -1334,7 +1358,7 @@ impl Engine {
                 && !self.code.ready(pc, &self.index, &self.memory)
             {
                 self.graph.requested(node);
-                if self.prepare_region(pc, true) {
+                if self.prepare_region(pc, None) {
                     self.work.promoted += 1;
                     return Stop::Hot {
                         header: pc,
@@ -1447,11 +1471,11 @@ impl Engine {
         if self.catalog.request().is_some() {
             return false;
         }
+        if !root && let Some(h) = self.linked.as_mut() {
+            h.at = Some(entry);
+        }
         let prepared = restored || self.prepare_entry(entry);
         if let Some(h) = self.linked.as_mut() {
-            if !root {
-                h.at = Some(entry);
-            }
             let after = self.code.work;
             let misses = self.work.decoded - before.1;
             h.prepared_decodes += misses;
@@ -1513,7 +1537,7 @@ impl Engine {
     #[cfg(target_arch = "wasm32")]
     #[cold]
     #[inline(never)]
-    fn prepare_observed_loop(&mut self, entry: u64) -> bool {
+    fn prepare_observed_loop(&mut self, entry: u64, closing: u64, jnz: bool) -> bool {
         if !self.static_process || self.linked.is_none() || self.external_calls
             || self.acknowledged_enabled() || !self.memory.local_read_scope()
         {
@@ -1521,6 +1545,16 @@ impl Engine {
         }
         let code = &mut self.code;
         if !self.graph.xmm_loop_head(entry) {
+            if jnz && !code.ready(entry, &self.index, &self.memory)
+                && let Some(plan) = self.graph.observed_register_lap(
+                    entry, closing, &self.index,
+                    |pc| code.ready(pc, &self.index, &self.memory),
+                )
+                && let Some(work) = plan.predicted_register_work(&self.cpu.registers)
+                && self.hot.initial_demand(work)
+            {
+                return code.prepare(plan);
+            }
             let Some(plan) = self.graph.observed_word_copy(
                 entry, &self.index, |pc| code.ready(pc, &self.index, &self.memory),
                 |shape| {
@@ -1555,7 +1589,8 @@ impl Engine {
 
     #[cold]
     #[inline(never)]
-    fn prepare_region(&mut self, entry: u64, bridge: bool) -> bool {
+    fn prepare_region(&mut self, entry: u64, backedge: Option<u64>) -> bool {
+        let bridge = backedge.is_none();
         if self.code.ready(entry, &self.index, &self.memory) {
             return false;
         }
@@ -1566,6 +1601,15 @@ impl Engine {
         #[cfg(not(target_arch = "wasm32"))]
         let allow_local = false;
         let code = &mut self.code;
+        if let Some(end) = backedge
+            && let Some(plan) = self.graph.observed_register_lap(
+                entry, end, &self.index,
+                |pc| code.ready(pc, &self.index, &self.memory),
+            )
+            && plan.is_register_lap()
+        {
+            return code.prepare(plan);
+        }
         let Some(plan) = self.graph.plan_with_local(entry, &self.index, allow_local, |pc| {
             code.ready(pc, &self.index, &self.memory)
         }) else {

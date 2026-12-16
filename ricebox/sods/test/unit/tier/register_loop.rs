@@ -116,7 +116,7 @@ fn register_loop_covers_every_supported_length() {
         .spawn()
         .expect("Node.js is required to execute the actual generated WebAssembly");
     let mut stdin = observer.stdin.take().unwrap();
-    for count in 2..=64 {
+    for count in 2..=crate::region::REGION_LIMIT {
         let mut bytes = [0x48, 0x83, 0xc0, 0x01].repeat(count - 1); // add $1,%rax
         let displacement = -(i32::try_from(bytes.len()).unwrap() + 6);
         bytes.extend_from_slice(&[0x0f, 0x85]); // jnz back to the loop entry

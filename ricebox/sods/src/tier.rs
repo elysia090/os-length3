@@ -13,6 +13,7 @@ mod frame;
 mod xmm_bitlap;
 pub(crate) mod xmm_loop;
 mod register_block;
+pub(crate) use register_block::unfinished_register_chain;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) use register_block::handoff_lap::join as join_handoff_lap;
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -571,7 +572,7 @@ impl Plan {
     #[inline(never)]
     fn compile_region(&self, direct_loops: bool, allow_cursor: bool) -> Option<Vec<u8>> {
         let n = self.operations.len();
-        if n == 0 || n > 128 {
+        if n == 0 {
             return None;
         }
         let local = self.owner_local();
@@ -605,6 +606,13 @@ impl Plan {
         } else {
             register_block::RegisterLoop::select(self)
         };
+        // Only a verified straight closed register lap can exceed a
+        // transportable region. Never emit a giant general dispatch.
+        if n > crate::runtime::Engine::SPAN_CAPACITY
+            || (n > crate::region::REGION_LIMIT && block.is_none() && latch.is_none())
+        {
+            return None;
+        }
         // Schedule by the proved control flow. Read authorization stays
         // with each guarded operand in the current owner.
         let dag = if !local && block.is_none() && latch.is_none() {

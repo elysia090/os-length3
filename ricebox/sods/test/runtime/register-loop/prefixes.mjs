@@ -38,7 +38,7 @@ function expected(count, budget, value) {
 }
 
 const rows = readFileSync(0, "utf8").trim().split("\n");
-assert.equal(rows.length, 63);
+assert(rows.length >= 64); // Exercise both sides of the former 64-instruction seam.
 let checks = 0;
 for (const [index, row] of rows.entries()) {
   const [length, encoded] = row.split(" ");
@@ -46,7 +46,7 @@ for (const [index, row] of rows.entries()) {
   assert.equal(Number(length), count);
   const wasm = Buffer.from(encoded, "hex");
   const module = new WebAssembly.Module(wasm);
-  if (count === 64) checkCutShape(wasm);
+  checkCutShape(wasm, count-1);
   assert.deepEqual(WebAssembly.Module.imports(module),
     [{ module: "engine", kind: "memory", name: "memory" }]);
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 1 });
