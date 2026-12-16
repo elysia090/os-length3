@@ -3,7 +3,7 @@ import {references} from './imports.ts';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
-import {ROOTS, allowed, runtimeSources, violations} from './runtime-boundaries.ts';
+import {ROOTS, SODS_USERSPACE_SOURCE, allowed, runtimeSources, violations} from './runtime-boundaries.ts';
 
 test('runtime module boundaries hold in the actual source tree', () => {
   const sources = runtimeSources(fileURLToPath(new URL('..', import.meta.url)));
@@ -179,7 +179,7 @@ test('the system overlay has one portable Sods loader and a distinct transport-f
 });
 
 test('the real TSLinux file owner uses only the public Sods userspace entry', () => {
-  const paths = ['ricebox/tslinux/file-process.ts','ricebox/sods/userspace.mjs'];
+  const paths = ['ricebox/tslinux/file-process.ts',SODS_USERSPACE_SOURCE];
   const live = Object.fromEntries(paths.map(path => [path,readFileSync(new URL('../' + path, import.meta.url),'utf8')]));
   assert.deepEqual(violations(live),[]);
   assert.equal(allowed(paths[0]!, '../sods/userspace.mjs'), true);
@@ -192,6 +192,7 @@ test('the real TSLinux file owner uses only the public Sods userspace entry', ()
 test('mapped CPU access uses the same exact public userspace path, not its private implementation', () => {
   assert.equal(allowed('ricebox/tslinux/mapped-files.ts','../sods/userspace.mjs'),true);
   assert.equal(allowed('ricebox/tslinux/mapped-files.ts','../sods/src/mapped.mjs'),false);
-  assert.equal(allowed('ricebox/sods/userspace.mjs','./src/mapped.mjs'),true);
-  assert.equal(allowed('ricebox/sods/userspace.mjs','./src/other.mjs'),false);
+  assert.equal(allowed(SODS_USERSPACE_SOURCE,'./mapped.ts'),true);
+  assert.equal(allowed(SODS_USERSPACE_SOURCE,'./other.ts'),false);
+  assert.equal(allowed('ricebox/tslinux/mapped-files.ts','../sods/src/sdk/mapped.ts'),false);
 });

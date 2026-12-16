@@ -1,0 +1,285 @@
+import assert from 'node:assert/strict';
+import {test, type TestContext} from 'node:test';
+import {open, openDirect, openFixed, run} from '../../src/sdk/index.ts';
+import {assemble, module, type Fixture} from './support.ts';
+import {isDirect, mockInstance, wasmMemory, wasmNumber, wasmTable, wasmVoid, wasmWord} from './startup-observation.ts';
+
+type DirectLaunch = Awaited<ReturnType<typeof openDirect>>;
+type GuestFixture = Fixture;
+interface Cut {
+  readonly budget: number;
+  readonly stop: number;
+  readonly pc: bigint;
+  readonly retired: bigint;
+  readonly units: bigint;
+  readonly flags: bigint;
+  readonly fault: bigint;
+  readonly entries: bigint;
+  readonly entryRetired: bigint;
+  readonly tierRetired: bigint;
+  readonly gpr: readonly bigint[];
+}
+const writeAndExit = [
+  'jne wrong',
+  'push %r12',
+  'mov %rsp,%rsi',
+  'mov $8,%edx',
+  'mov $1,%edi',
+  'mov $1,%eax',
+  'syscall',
+  'mov $37,%edi',
+  'mov $60,%eax',
+  'syscall',
+  'wrong:',
+  'mov $89,%edi',
+  'mov $60,%eax',
+  'syscall',
+].join('\n');
+
+async function observed(t: TestContext, launch: DirectLaunch, fixture: GuestFixture, grant: number): Promise<Cut> {
+  let cut: Cut | undefined;
+  const output: Buffer[] = [];
+  const instanceMock=mockInstance(t,(_module, imports, instantiate)=>{
+    assert.equal(imports?.entry?.memory instanceof WebAssembly.Memory,false,
+      'Direct must never instantiate the portable entry peer');
+    const instance=instantiate();
+    const e=instance.exports;
+    if (!isDirect(e)) return instance;
+    return {exports:{...e,
+      sods_entry_packet() { assert.fail('Direct must not read a startup packet'); },
+      sods_entry_bind() { assert.fail('Direct must not bind a portable entry'); },
+      sods_entry_work(index: number) { return index === 0 ? grant : wasmNumber(e,'sods_entry_work',index); },
+      sods_run_snapshot(budget: number, cooperative: number, writer: number) {
+        const stop=wasmNumber(e,'sods_run_snapshot',budget,cooperative,writer);
+        cut ??= {
+          budget,stop,pc:wasmWord(e,'sods_pc'),retired:wasmWord(e,'sods_work',0),units:wasmWord(e,'sods_work',10),
+          flags:wasmWord(e,'sods_flags'),fault:wasmWord(e,'sods_fault_address'),
+          entries:wasmWord(e,'sods_work',34),entryRetired:wasmWord(e,'sods_work',35),
+          tierRetired:wasmWord(e,'sods_work',9),
+          gpr:Array.from({length:16},(_,i)=>wasmWord(e,'sods_register',i)),
+        };
+        return stop;
+      },
+    }};
+  });
+  try {
+    const exit=await launch(fixture.bytes,(fd: number,bytes: Uint8Array)=>{
+      assert.equal(fd,1);
+      output.push(Buffer.from(bytes));
+      return bytes.length;
+    },{argv:['guest'],env:[],randomBytes:new Uint8Array(16)});
+    assert.equal(exit,37);
+    assert.deepEqual(Buffer.concat(output),fixture.native.stdout);
+    assert(cut,'expected the real bounded grant');
+    return cut;
+  } finally {
+    instanceMock.mock.restore();
+  }
+}
+
+test('portable Fixed entry peers bind across the ULEB function-count boundary', async t => {
+  const fixed = await openFixed(module);
+  const make = (count: number) => assemble([
+    'jmp start', '.balign 64', 'start:',
+    `.rept ${count}`, 'mov $78,%r11', '.endr',
+    'mov $1,%eax', 'mov $1,%edi', 'mov %rsp,%rsi', 'mov $1,%edx', 'syscall',
+    'mov $60,%eax', 'mov $37,%edi', 'syscall',
+  ].join('\n'));
+  const setup=fixed((await make(0)).bytes).entry;
+  assert(setup,'expected the Fixed entry object');
+  const overhead=setup.emitted;
+  for (const count of [127, 128]) {
+    const fixture = await make(count - overhead);
+    const image = fixed(fixture.bytes);
+    assert(image.entry,'expected the Fixed entry object');
+    assert.equal(image.entry.emitted,count);
+    let physical = 0;
+    const instanceMock=mockInstance(t,(_module, imports, instantiate)=>{
+      const entry=imports?.entry;
+      if (entry) {
+        assert(entry.table instanceof WebAssembly.Table);
+        assert(typeof entry.base === 'number');
+        physical += entry.table.length - entry.base;
+      }
+      return instantiate();
+    });
+    const output: Buffer[] = [];
+    try {
+      assert.equal(await run(image,(fd: number,bytes: Uint8Array) => {
+        assert.equal(fd, 1); output.push(Buffer.from(bytes)); return bytes.length;
+      }, {argv:['guest'], env:[], randomBytes:new Uint8Array(16)}), fixture.native.status);
+      assert.deepEqual(Buffer.concat(output), fixture.native.stdout);
+      assert.equal(physical,count);
+    } finally {
+      instanceMock.mock.restore();
+    }
+  }
+});
+
+test('Direct groups live arithmetic and resumes at every checked budget cut', async t => {
+  const fixture = await assemble([
+    'jmp init', '.balign 32', 'init:', 'xor %r12d,%r12d',
+    'first_add:', '.rept 5', 'add $1,%r12d', '.endr',
+    'compare:', 'cmp $5,%r12d', 'after_compare:', writeAndExit,
+  ].join('\n'));
+  assert.equal(fixture.native.status, 37);
+  const launch = await openDirect(module);
+  for (const [grant, label, result, flags] of [
+    [1, 'init', 0n, 0n],
+    [2, 'first_add', 0n, 0x44n],
+    [7, 'compare', 5n, 0x04n],
+    [8, 'after_compare', 5n, 0x44n],
+  ] as const) {
+    const cut = await observed(t,launch, fixture, grant);
+    assert.equal(cut.entryRetired, BigInt(Math.max(0, grant - 2)));
+    assert.equal(cut.tierRetired, 0n);
+    assert.equal(cut.budget, grant);
+    assert.equal(cut.stop, 0);
+    assert.equal(cut.retired, BigInt(grant));
+    assert.equal(cut.pc, fixture.symbols.get(label));
+    assert.equal(cut.gpr[12], result);
+    assert.equal(cut.flags & 0x8d5n, flags);
+  }
+});
+
+test('a reachable side entrance preserves the actual Direct instruction cut', async t => {
+  const fixture = await assemble([
+    'jmp init', '.balign 32', 'init:', 'xor %r12d,%r12d',
+    'test %r12d,%r12d', 'jne join', 'add $4,%r12d',
+    'join:', 'cmp $4,%r12d', 'joined:', writeAndExit,
+  ].join('\n'));
+  assert.equal(fixture.native.status, 37);
+  const launch = await openDirect(module);
+  for (const [grant, label] of [[5, 'join'], [6, 'joined']] as const) {
+    const cut = await observed(t,launch, fixture, grant);
+    assert.equal(cut.stop, 0);
+    assert.equal(cut.pc, fixture.symbols.get(label));
+    assert.equal(cut.gpr[12], 4n);
+    assert.equal(cut.retired, BigInt(grant));
+    assert.equal(cut.units, cut.retired);
+  }
+});
+
+test('Direct uses the precise owner-local effect at an ungrouped start', async t => {
+  const fixture = await assemble([
+    'cmc', 'xor %r12d,%r12d', 'cmp $0,%r12d', writeAndExit,
+  ].join('\n'));
+  assert.equal(fixture.native.status, 37);
+  const launch = await openDirect(module);
+  const cut = await observed(t,launch, fixture, 1);
+  const start=fixture.symbols.get('_start');
+  assert(start !== undefined);
+  assert.equal(cut.pc,start + 1n);
+  assert.equal(cut.retired, 1n);
+  assert.equal(cut.flags & 1n, 1n);
+});
+
+test('Direct retires the actual indirect register cycle through the terminal JZ in one grant', async t => {
+  const length = 4080, laps = 4096;
+  const fixture = await assemble([
+    'jmp init', '.balign 32', 'init:', `mov $${laps},%r11d`, 'xor %r12d,%r12d',
+    'lea head(%rip),%r10', 'head:', `.rept ${length}`, 'add $1,%r12d', '.endr',
+    'dec %r11d', 'jz end', 'jmp *%r10', 'end:', `cmp $${length * laps},%r12d`, writeAndExit,
+  ].join('\n'));
+  assert.equal(fixture.native.status, 37);
+  const launch = await openDirect(module);
+  const grant = 4 + laps * (length + 3) - 1;
+  const cut = await observed(t,launch, fixture, grant);
+  assert.equal(cut.stop, 0);
+  assert.equal(cut.pc, fixture.symbols.get('end'));
+  assert.equal(cut.units, BigInt(grant));
+  assert.equal(cut.retired, cut.units);
+  assert.equal(cut.entryRetired, cut.units - 4n);
+  assert.equal(cut.tierRetired, 0n);
+  assert.equal(cut.entries, 1n); // the exact live register cycle, not its setup
+  assert.equal(cut.gpr[11], 0n);
+  assert.equal(cut.gpr[12], BigInt(length * laps));
+  assert.equal(cut.flags & 0x8d5n, 0x44n);
+});
+
+test('Direct preserves Linux flags for mixed, self and partial-width arithmetic at every cut', async t => {
+  for (const [reg, counter] of [['%r12d','%r11d'], ['%r12','%r11']]) {
+    const sequence = [
+      `add $-7,${reg}`, `add $-7,${reg}`, `sub $-2,${reg}`,
+      `add ${reg},${reg}`, `add ${reg},${reg}`, `xor $37,${reg}`,
+      `or $4,${reg}`, `and $-2,${reg}`, `cmp $-1,${reg}`,
+    ];
+    const fixture = await assemble([
+      'jmp init', '.balign 32', 'init:', 'mov $3,%r11',
+      'mov $-1,%r12', 'lea head(%rip),%r10', 'head:', ...sequence,
+      `dec ${counter}`, 'jz end', 'jmp *%r10', 'end:',
+      'pushfq', 'push %r12', 'mov %rsp,%rsi', 'mov $16,%edx', 'mov $1,%edi',
+      'mov $1,%eax', 'syscall', 'mov $37,%edi', 'mov $60,%eax', 'syscall',
+    ].join('\n'));
+    assert.equal(fixture.native.status, 37);
+    const launch = await openDirect(module);
+    const terminal = 4 + 3 * (sequence.length + 3) - 1;
+    for (let grant = 4; grant <= terminal; grant++) {
+      const cut = await observed(t,launch, fixture, grant);
+      assert.equal(cut.stop, 0);
+      assert.equal(cut.retired, BigInt(grant));
+      assert.equal(cut.units, cut.retired);
+      assert.equal(cut.entryRetired, cut.retired - 4n);
+    }
+  }
+});
+
+test('portable roots cannot bind a different launch or outlive their owner', async () => {
+  const fixture = await assemble([
+    'xor %r12d,%r12d', 'mov $23,%ecx',
+    'again: add $7,%r12', 'dec %ecx', 'jnz again',
+    'cmp $161,%r12', writeAndExit,
+  ].join('\n'), true);
+  assert.equal(fixture.native.status, 37);
+
+  function prepare(bias: bigint) {
+    const e = new WebAssembly.Instance(module, {io:{write:() => assert.fail()}}).exports;
+    const elf = fixture.bytes;
+    assert.equal(wasmNumber(e,'sods_source_begin',BigInt(elf.length),bias,1), 1);
+    for (let size; (size = wasmNumber(e,'sods_source_length') >>> 0);) {
+      const at = Number(wasmWord(e,'sods_source_offset')), p = wasmNumber(e,'sods_source_pointer') >>> 0;
+      assert.ok(p && at >= 0 && at + size <= elf.length);
+      new Uint8Array(wasmMemory(e).buffer, p, size).set(elf.subarray(at, at + size));
+      assert.notEqual(wasmNumber(e,'sods_source_commit'), 0);
+    }
+    const p = wasmNumber(e,'sods_input',4) >>> 0;
+    new Uint8Array(wasmMemory(e).buffer, p, 4).fill(0);
+    assert.equal(wasmNumber(e,'sods_prepare_direct_v1',bias,1), 1);
+    assert.equal(wasmNumber(e,'sods_entry_packet',1), 0);
+    assert.equal(wasmNumber(e,'sods_entry_bind',1), 0);
+    assert.equal(wasmNumber(e,'sods_stage_entry'), 1);
+    assert.equal(wasmNumber(e,'sods_entry_bind',1), 0);
+  }
+  const biases = [0x100400000n, 0x700400000n];
+  for (const bias of biases) prepare(bias);
+
+  const normal = await open(module), fixed = await openFixed(module), launch = await openDirect(module);
+  const programs = biases.map(loadBias => normal(fixture.bytes,{loadBias}));
+  for (const [i,id] of programs.entries()) {
+    const owner = new WebAssembly.Instance(await id.module(), {io:{write:() => assert.fail()}}).exports;
+    const slots = wasmTable(owner).length;
+    const other=programs[1-i];
+    assert(other);
+    assert.throws(()=>other.connect(owner),/root origin/);
+    assert.equal(wasmTable(owner).length, slots);
+    assert.equal(wasmWord(owner,'sods_work',10), 0n);
+    wasmVoid(owner,'sods_discard');
+    assert.throws(() => id.connect(owner), /root origin/);
+  }
+  for (const loadBias of biases) {
+    const args = {loadBias, argv:['guest'], env:[], randomBytes:new Uint8Array(16)};
+    const image = normal(fixture.bytes, args), compact = fixed(fixture.bytes, args);
+    assert.deepEqual(image.bytes, compact.bytes);
+    for (const route of [image.bytes, compact, launch]) {
+      const chunks: Buffer[] = [];
+      const write = (fd: number, bytes: Uint8Array) => {
+        assert.equal(fd, 1);
+        chunks.push(Buffer.from(bytes));
+        return bytes.length;
+      };
+      const status = await (typeof route === 'function' ? route(fixture.bytes,write,args) : run(route,write,args));
+      assert.equal(status, fixture.native.status);
+      assert.deepEqual(Buffer.concat(chunks), fixture.native.stdout);
+    }
+  }
+});

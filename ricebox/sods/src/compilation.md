@@ -25,28 +25,24 @@ input to the final instruction of this grant. It executes that instruction
 normally for exact flags. A register source sharing the destination register
 keeps ordered execution. The CPU handles the syscall separately.
 
-For other direct entries, the [entry graph](execution/entry/mod.rs) visits up to 4,096 possible
-instruction starts, once per PC in the placed image. It interns identical
-typed prefixes without merging their PCs. Sequential successors and both
-direct branch destinations are queued independently, even inside another
-instruction. A missing or unsupported destination does not fault a different
-path. Indirect transfers and calls end this graph; dynamic code preparation
-still owns their subsequently selected targets. Hosted discovery also
-stops at a syscall instead of preparing its successor before it runs.
+Direct starts with the same owner and no initial entry packet. Outside the
+prefix, the ordinary CPU reaches the next instruction before considering
+preparation. Exact repeated register operations can form a
+[span](execution/entry/register_span.rs) at that PC. A compatible indirect
+countdown continues as full laps only after its first taken jump reaches
+the proven header. Short grants can stop at every instruction. Real loads,
+syscalls, output and faults still use the current owner.
 
-Each supported register operation, direct branch, LEA or checked read gets
-a real Wasm function. Its successors are statically indexed `return_call`
-instructions, including back edges. This requires Wasm tail calls. The
-independent root embeds these functions directly in its Code section.
-`createFixedImageCompiler` builds the same relocatable object and synchronously compiles a
-peer Module on its first hosted run. A direct launch links a peer only when
-its entry graph emits Wasm functions. Each receives its owner's memory, fresh table
-range and checked read function, never a JavaScript instruction dispatcher.
-Wrapping a compact image relocates existing bodies, without re-decoding or
-re-emitting its instructions. The entry packet, staging and table-binding
-exports are a private linker interface within a single trusted build. Do
-not supply custom packets, cross-build objects or guest-selected slots.
-Only the ordinary Image or its complete root bytes are portable here.
+For a reusable Image or Fixed input, the
+[entry graph](execution/entry/mod.rs) visits up to 4,096 starts in the placed
+image and produces a relocatable object. Sequential successors and both
+direct branch destinations are queued independently, even inside another
+instruction. An unsupported destination does not fault an untaken path.
+Generated roots embed the linked functions in their Code section. Fixed
+instantiates their compiled module in a fresh range of each owner's table.
+Both forms use Wasm tail calls and the owner's checked read function. The
+packet, staging and binding exports belong to this portable linker; Direct
+does not read or bind that packet.
 
 An entry checks executable bytes in this owner before granting a direct run.
 Ordinary writes, syscalls, precise faults and cold successors leave at the

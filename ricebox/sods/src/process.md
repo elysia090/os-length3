@@ -44,7 +44,7 @@ streams are nonterminal byte streams. These fields are not copied from host file
 
 ## Owned program images
 
-`src/index.mjs` exposes `createImageCompiler(compilerBytes)`, a synchronous returned
+[The SDK](sdk/index.ts) exposes `createImageCompiler(compilerBytes)`, a synchronous returned
 `translate(elf)`, and `runImage(image, write, options)`. Translation produces an
 independent Wasm root containing the same Rust CPU and its owned input image.
 Changing the caller's ELF after translation cannot change that image.

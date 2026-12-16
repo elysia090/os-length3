@@ -118,10 +118,11 @@ Build the compiler and run the timing harness from the Sods directory on
 Linux x86-64:
 
 ```sh
-make compiler
+make compiler runtime-test-fixtures
 NODE_DISABLE_COMPILE_CACHE=1 taskset -c 0 node test/timing/direct.mjs "$PWD" 32
 ```
 
+The fixture target emits the shared TypeScript test helpers used by these timing scripts.
 Each [sample](timing/direct.mjs) uses a fresh Node process. The clock starts
 at `createElfRunner(compilerBytes)`, after reading the SDK and ELF. Runner
 ready is when that call resolves. First stdout is the first guest `write`

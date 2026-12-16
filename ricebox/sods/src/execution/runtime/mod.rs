@@ -76,6 +76,7 @@ enum EntryProofState {
     Watch,
     Confirm { head: u64, end: u64 },
     Offered { end: u64 },
+    Unproved { head: u64, end: u64, epoch: u64 },
     Bound,
 }
 
@@ -84,8 +85,6 @@ pub struct Engine {
     pub(crate) index: SpanIndex,
     rules: RuleStore,
     pub(crate) entry_code: Option<Box<crate::tier::entry::Binding>>,
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) prepared_entry: Option<Box<crate::tier::entry::PreparedBinding>>,
     pub cpu: Cpu,
     pub work: Work,
     pub(crate) load_work: crate::elf::LoadWork,
@@ -171,8 +170,6 @@ impl Engine {
             index: SpanIndex::new(Self::SPAN_CAPACITY),
             rules: RuleStore::default(),
             entry_code: None,
-            #[cfg(target_arch = "wasm32")]
-            prepared_entry: None,
             cpu: Cpu::default(),
             work: Work::default(),
             load_work: crate::elf::LoadWork::default(),
@@ -325,8 +322,12 @@ impl Engine {
     pub fn invalidation_work(&self) -> crate::cache::InvalidationWork {
         self.index.work()
     }
-    /// Enable host-serviced cold entry compilation before this owner executes.
-    /// The same backend and dependency validation are used for heated regions.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn accepts_portable_entry(&self) -> bool {
+        self.static_process && !self.code.uses_resident_entries()
+            && self.entry_code.is_none() && self.work.units == 0
+    }
+    /// Enable host-serviced entries for this owner using the ordinary compiler.
     pub fn linked_entries(&mut self) -> bool {
         if self.external_calls || self.memory.is_external() || !self.compile_entries() {
             return false;
@@ -736,6 +737,12 @@ impl Engine {
         {
             return self.code.prepare_template(plan, shape);
         }
+        if root && !plan.ordered_countdown_work(&self.cpu).is_some_and(|work| self.hot.initial_demand(work)) {
+            self.entry_proof = EntryProofState::Unproved {
+                head: entry, end: plan.operations.last().unwrap().pc, epoch: self.memory.code_epoch(),
+            };
+            return false;
+        }
         self.code.prepare_with_cursor(plan, has_edges)
     }
     /// Admit an alternate straight stream only if it rejoins an exact
@@ -1121,15 +1128,70 @@ impl Engine {
             self.entry_proof = EntryProofState::Off;
         }
     }
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    fn can_prepare_reached(&mut self, previous_starts: u64) -> bool {
+        previous_starts != self.work.unique_starts && self.static_process
+            && self.code.uses_resident_entries() && self.linked.is_some()
+            && !self.memory.is_external() && !self.external_calls
+            && !self.acknowledged_enabled() && self.cpu.flags & (1 << 8) == 0
+            && self.entry_proof != EntryProofState::Bound
+            && !self.code.ready(self.cpu.pc, &self.index, &self.memory)
+    }
+
+    #[inline]
+    fn admit_reached_span(&mut self, previous_starts: u64, instruction: Instruction) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        { let _ = (previous_starts, instruction); false }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.can_prepare_reached(previous_starts)
+                && crate::tier::entry::Binding::remember_reached_span(
+                    &mut self.entry_code, &self.memory, self.cpu.pc, instruction, &mut self.work,
+                )
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn prepare_reached_word_fold(&mut self, previous_starts: u64, instruction: Instruction) -> Option<Stop> {
+        #[cfg(not(target_arch = "wasm32"))]
+        { let _ = (previous_starts, instruction); None }
+        #[cfg(target_arch = "wasm32")]
+        {
+            use crate::x86::{Address, Operand, Width};
+            if !matches!(instruction, Instruction::Mov(Width::Qword, Operand::Register(_), Operand::Memory(Address {
+                base: Some(_), index: None, displacement: 0, rip: false, fs: false, narrow: false, ..
+            }))) || !self.can_prepare_reached(previous_starts) {
+                return None;
+            }
+            let pc = self.cpu.pc;
+            let plan = crate::tier::word_fold::WordFold::at_reached_pc(pc, |address| self.resolve(address).ok())?;
+            let backedge = plan.operations.last()?.pc;
+            if !self.code.prepare(plan) { return None; }
+            // The exact reached entry is also the owning continuation. A
+            // grant ending at a word's interior resumes this same version.
+            self.linked.as_mut()?.at = Some(pc);
+            Some(Stop::PreparationRequested { header: pc, backedge })
+        }
+    }
+
     #[inline(never)]
     fn run_scalar_fast(&mut self,mut left:u32,io:&mut impl Io)->Stop {
         while left>0 {
             let pc=self.cpu.pc;
+            let previous_starts = self.work.unique_starts;
             let (rule,node)=match self.prepare(self.relative_pc(pc)) {Ok(v)=>v,Err(s)=>return s};
             // Full continuation uses this admitted record once: replaying
             // resolve/admit would duplicate placement and graph observations.
             if self.graph.bridge_due(node) || rule.flags & crate::x86::RULE_REP_MOVS!=0 {
                 return self.run_full(left,io,Some((rule,node)));
+            }
+            if let Some(stop) = self.prepare_reached_word_fold(previous_starts, rule.instruction) {
+                return stop;
+            }
+            if self.admit_reached_span(previous_starts, rule.instruction) {
+                return self.run_full(left, io, None);
             }
             self.watch_prefix(rule.instruction);
             let next=pc.wrapping_add(u64::from(rule.length));
@@ -1160,6 +1222,13 @@ impl Engine {
         if self.compile_entries && matches!(ins,Instruction::Indirect(..)){self.cold_entry=Some(self.cpu.pc);}
         if let Instruction::Branch(_,d)|Instruction::Jump(d)=*ins{
             let target=next.wrapping_add(d as u64);
+            if let EntryProofState::Unproved { head, end, epoch } = self.entry_proof {
+                if epoch != self.memory.code_epoch() || self.cpu.pc < head || self.cpu.pc > end {
+                    self.entry_proof = EntryProofState::Off;
+                } else if self.cpu.pc == target && target == head && pc == end {
+                    return None;
+                }
+            }
             if self.cpu.pc == target && target <= pc
                 && matches!(self.entry_proof, EntryProofState::Watch | EntryProofState::Confirm { .. })
             {
@@ -1180,6 +1249,15 @@ impl Engine {
                     if first {
                         self.entry_proof = EntryProofState::Confirm { head: target, end: pc };
                     }
+                } else if self.code.uses_resident_entries() && (first || same)
+                    && target >= self.entry && pc - target < 15 * u64::BITS as u64
+                    && self.graph.returned_countdown(target, pc, &self.cpu).is_some_and(|work| self.hot.initial_demand(work))
+                {
+                    // The observed return justifies checking this actual
+                    // interval. The ordered plan still has to prove every edge.
+                    self.entry_proof = EntryProofState::Offered { end: pc };
+                    self.cold_entry = Some(target);
+                    return None;
                 }
             }
             #[cfg(target_arch = "wasm32")]
@@ -1217,6 +1295,7 @@ impl Engine {
         // this synchronous run. Scalar memory checks still run every time.
         let mut declined: Option<(u64, u32, u64)> = None;
         while left > 0 {
+            let previous_starts = self.work.unique_starts;
             let (previous_decline,resident_once,linked,rule,node)=if let Some((r,n))=admitted.take(){
                 (None,false,false,r,n)
             }else{
@@ -1353,6 +1432,12 @@ impl Engine {
                 }
             }
             self.resident_once = None;
+            if let Some(stop) = self.prepare_reached_word_fold(previous_starts, rule.instruction) {
+                return stop;
+            }
+            if self.admit_reached_span(previous_starts, rule.instruction) {
+                continue;
+            }
             let next = pc.wrapping_add(rule.length as u64);
             // Only uninterrupted cuts in the selected bound loop use
             // its cursor. A scalar operation leaves that origin behind.
@@ -1472,7 +1557,7 @@ impl Engine {
                 m[3] += after.emitted - before.0.emitted;
             }
         }
-        if root {
+        if root && !matches!(self.entry_proof, EntryProofState::Unproved { .. }) {
             self.entry_proof = if prepared { EntryProofState::Bound } else { EntryProofState::Off };
         }
         if prepared {

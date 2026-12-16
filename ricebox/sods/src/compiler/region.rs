@@ -371,6 +371,29 @@ impl Graph {
     pub fn requested(&mut self, id: NodeId) {
         self.nodes[id as usize].requested = true;
     }
+    /// An actual first return supplies a possible decrement and its width.
+    /// This bound earns a proof attempt only, not any right to compile.
+    pub(crate) fn returned_countdown(&self, head: u64, branch: u64, cpu: &crate::cpu::Cpu) -> Option<u64> {
+        use crate::x86::{Alu, Operand};
+        let first = self.lookup(head)?;
+        let last = self.lookup(branch)?;
+        if first >= last || !matches!(self.nodes[last as usize].rule.instruction, Instruction::Branch(5, _)) {
+            return None;
+        }
+        let dec = &self.nodes[last as usize - 1];
+        if dec.edges[0].target != last || dec.pc.checked_add(u64::from(dec.rule.length))? != branch {
+            return None;
+        }
+        let (width, register) = match dec.rule.instruction {
+            Instruction::Alu(Alu::Dec, w, Operand::Register(r), _)
+            | Instruction::Alu(Alu::Sub, w, Operand::Register(r), Operand::Immediate(1)) => (w, r),
+            _ => return None,
+        };
+        // DEC and its branch lie on every returning path if the later proof
+        // succeeds. A side exit or bypass may still defeat that proof.
+        Some(cpu.read(register, width).saturating_sub(1).saturating_mul(2))
+    }
+
     /// A complete countdown has a single decrement and no early exits.
     /// The graph is only a scheduling hint: preparation still resolves and
     /// authorizes each exact start in the current owner.

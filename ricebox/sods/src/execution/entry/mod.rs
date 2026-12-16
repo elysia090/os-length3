@@ -124,39 +124,6 @@ fn index(value: u32) -> [u8; 5] {
 }
 impl Object {
     pub fn discover(memory: &Memory, entry: u64) -> Self {
-        Self::discover_entries(memory, entry, None)
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn prepare_owned(
-        memory: &Memory,
-        pc: u64,
-    ) -> (Vec<u8>, Box<PreparedBinding>, [u32; 7]) {
-        let mut binding = Binding::default();
-        let object = Self::discover_entries(memory, pc, Some(&mut binding));
-        let [starts, fetched, decoded, emitted, edges, code_bytes] = binding.metrics;
-        let work = [
-            starts, fetched, decoded, emitted, edges, code_bytes, binding.frontier.len() as u32,
-        ];
-        let pending = Box::new(PreparedBinding { pc, binding });
-        // The sole owner instantiates this peer at its own table base.
-        // Its body references already name that module's actual functions;
-        // no raw relocation image is needed or accepted for a later wrap.
-        let mut packet = Bytes::default();
-        put(&mut packet.0, object.count);
-        packet.0.resize(16, 0);
-        if object.count != 0 {
-            object.append_module(&mut packet);
-        }
-        (packet.0, pending, work)
-    }
-
-    fn discover_entries(
-        memory: &Memory,
-        entry: u64,
-        mut owned: Option<&mut Binding>,
-    ) -> Self {
-        let owner_only = owned.is_some();
         let image = memory.address_view();
         let mut seen = BTreeSet::from([entry]);
         let mut todo = VecDeque::from([entry]);
@@ -165,8 +132,6 @@ impl Object {
         let mut graph = BTreeMap::new();
         let mut has_backedge = false;
         let mut frontier = BTreeSet::new();
-        #[cfg(target_arch = "wasm32")]
-        let mut repeats = register_span::Repetitions::default();
         while let Some(pc) = todo.pop_front() {
             // A missing/dead/unsupported destination cannot fault the current
             // instruction. It remains a precise exit at that PC, if ever taken.
@@ -190,19 +155,7 @@ impl Object {
                 continue;
             }
             graph.insert(pc, record);
-            if owner_only && matches!(record.rule.instruction, Instruction::Syscall) {
-                // Start with the graph before the first host boundary. An
-                // actual continuation still enters at its precise guest PC.
-                frontier.insert(pc.wrapping_add(u64::from(record.rule.length)));
-                continue;
-            }
             let outgoing = successors(pc, record);
-            #[cfg(target_arch = "wasm32")]
-            let outgoing = if owner_only
-                && let Some(next) = repeats.extend(memory, pc, &record, &mut work)
-            {
-                [Some(next), None]
-            } else { outgoing };
             for next in outgoing.into_iter().flatten() {
                 // Record the edge once, including a self-loop or an already
                 // discovered target. A repetition contains only forward steps.
@@ -217,33 +170,13 @@ impl Object {
                 }
             }
         }
-        #[cfg(target_arch = "wasm32")]
-        repeats.expose_control_starts(&mut graph, &mut frontier, has_backedge);
-        let mut blocked = if has_backedge { mixed_cycles(&graph) } else { BTreeSet::new() };
-        if owner_only {
-            for (&pc, record) in &graph {
-                if matches!(record.rule.instruction, Instruction::Mov(Width::Qword, Operand::Register(_), Operand::Memory(_)))
-                    && let Some(shape) = word_fold::WordFold::discover(pc, |start| graph.get(&start).map(|r| r.rule))
-                {
-                    // Host-serviced owners use one region for the word loop.
-                    // Do not build a competing per-instruction startup path.
-                    frontier.insert(pc);
-                    blocked.extend(shape.offsets[..5].iter().map(|&offset| pc + u64::from(offset)));
-                }
-            }
-        }
+        let blocked = if has_backedge { mixed_cycles(&graph) } else { BTreeSet::new() };
         let mut ids = BTreeMap::new();
         for (&pc, r) in &graph {
             if lowers(r.rule.instruction) && !blocked.contains(&pc) {
                 ids.insert(pc, ids.len() as u32 + 1);
             }
         }
-        // One owner per start. Register spans execute from their decoded
-        // records. Only the remaining starts need generated functions.
-        #[cfg(target_arch = "wasm32")]
-        let spans = if owner_only && !has_backedge {
-            RegisterSpans::take(&graph, &mut ids, &repeats)
-        } else { None };
         let count = ids.len() as u32;
         let mut out = Self {
             count,
@@ -255,36 +188,18 @@ impl Object {
         let mut code = Bytes::default();
         let mut records = Vec::new();
         let mut edges = 0;
-        let relocatable = !owner_only;
         let mut latches = latch::Bodies::default();
-        if let Some(binding) = owned.as_deref_mut() {
-            binding.entries.reserve_exact(ids.len());
-            binding.exits.reserve_exact(graph.len() - ids.len());
-        }
         for (&pc, &record) in &graph {
             let id = ids.get(&pc).copied();
-            if let Some(binding) = owned.as_deref_mut() {
-                // The wire reader also derives flags from the semantic rule.
-                let record = RuleRecord {
-                    rule: crate::rule::Rule::new(record.rule.instruction, record.rule.length),
-                    bytes: record.bytes,
-                };
-                if id.is_some() {
-                    binding.entries.push((pc, record));
-                } else {
-                    binding.exits.push(record);
-                }
-            } else {
-                let encoded = learning::record_bytes(&record);
-                records.extend_from_slice(&pc.to_le_bytes());
-                records.push(u8::from(id.is_some()));
-                put(&mut records, encoded.len() as u32);
-                records.extend_from_slice(&encoded);
-            }
+            let encoded = learning::record_bytes(&record);
+            records.extend_from_slice(&pc.to_le_bytes());
+            records.push(u8::from(id.is_some()));
+            put(&mut records, encoded.len() as u32);
+            records.extend_from_slice(&encoded);
             if id.is_none() { continue; }
             b.0.clear();
             let first_fix = out.fixes.len();
-            emit(&mut b, pc, record, relocatable.then_some(&mut out.fixes));
+            emit(&mut b, pc, record, Some(&mut out.fixes));
             let [next, taken] = successors(pc, record);
             // Forward-only transfers can pass the remaining grant directly.
             let straight = taken.is_none() && next.is_some_and(|p| p > pc);
@@ -306,7 +221,7 @@ impl Object {
                         if let Some(rule) = latch_rule && dest < pc {
                             latches.emit(
                                 b, &graph, &ids, dest, pc, rule,
-                                relocatable.then_some(&mut out.fixes),
+                                Some(&mut out.fixes),
                             );
                         }
                     }
@@ -317,7 +232,7 @@ impl Object {
                         b.op(0x6b);
                     }
                     b.op(0x12); // return_call: loops consume no host stack.
-                    if relocatable { out.fixes.push(b.0.len() as u32); }
+                    out.fixes.push(b.0.len() as u32);
                     b.0.extend_from_slice(&index(id));
                 } else {
                     if straight {
@@ -350,16 +265,6 @@ impl Object {
             edges,
             out.code.len() as u32,
         ];
-        if let Some(binding) = owned {
-            binding.metrics = metrics;
-            binding.frontier = frontier.into_iter().collect();
-            #[cfg(target_arch = "wasm32")]
-            {
-                binding.metrics[0] += spans.as_ref().map_or(0, |p| p.interior_starts);
-                binding.spans = spans;
-            }
-            return out;
-        }
         for n in metrics {
             put(&mut out.records, n);
         }
@@ -389,7 +294,7 @@ impl Object {
         }
         Some(code)
     }
-    // The fixed resident and single-launch routes instantiate this peer once.
+    // The portable fixed image links this peer into each owner.
     // An active element segment fills only the fresh range reserved for it.
     fn append_module(&self, wasm: &mut Bytes) {
         wasm.0.extend_from_slice(b"\0asm\x01\0\0\0");
@@ -617,12 +522,6 @@ enum Continuation {
     Ready(resident::Prefix),
 }
 /// The uninstalled peer belongs to exactly this owner and start address.
-#[cfg(target_arch = "wasm32")]
-pub(crate) struct PreparedBinding {
-    pc: u64,
-    binding: Binding,
-}
-
 #[derive(Default)]
 pub(crate) struct Binding {
     first: u32,
@@ -677,25 +576,7 @@ impl Binding {
         })
     }
 
-    pub fn new(
-        first: u32,
-        mut input: &[u8],
-        #[cfg(target_arch = "wasm32")] prepared: &mut Option<Box<PreparedBinding>>,
-        #[cfg(target_arch = "wasm32")] owner_pc: u64,
-        #[cfg(target_arch = "wasm32")] owner_memory: &Memory,
-    ) -> Option<Self> {
-        #[cfg(target_arch = "wasm32")]
-        if let Some(peer) = prepared.as_deref() {
-            if !input.is_empty() || peer.pc != owner_pc || owner_memory.is_external() {
-                return None;
-            }
-            first.checked_add(peer.binding.metrics[3])?;
-            // No caller input can replace the records produced by this owner.
-            // Activation and execution still check the actual code bytes.
-            let PreparedBinding { mut binding, .. } = *prepared.take()?;
-            binding.first = first;
-            return Some(binding);
-        }
+    pub fn new(first: u32, mut input: &[u8]) -> Option<Self> {
         let mut metrics = [0; 6];
         for n in &mut metrics {
             *n = word(&mut input)?;
@@ -906,6 +787,21 @@ impl Binding {
             Some(Continuation::Ready(p)) => p.pure_host_prefix() && p.contains_boundary(pc),
             Some(Continuation::FirstHost) => false,
         }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn remember_reached_span(
+        binding: &mut Option<Box<Self>>, memory: &Memory, pc: u64,
+        instruction: Instruction, work: &mut Work,
+    ) -> bool {
+        let Some(span) = register_span::Span::discover_reached(memory, pc, instruction, work) else { return false; };
+        let binding = binding.get_or_insert_with(|| Box::new(Self { enabled: true, ..Self::default() }));
+        if let Some(spans) = &mut binding.spans {
+            spans.remember_reached(span);
+        } else {
+            binding.spans = Some(RegisterSpans::reached(span));
+        }
+        true
     }
 
     pub(crate) fn host_next(&self, memory: &Memory, pc: u64) -> Option<u64> {

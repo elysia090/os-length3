@@ -24,7 +24,9 @@ From the Sods directory, build with the pinned Rust toolchain and
 make compiler
 ```
 
-The build generates `compiler.wasm`. Launch a program in a fresh owner:
+The build generates `compiler.wasm` and emits JavaScript from the SDK's
+[TypeScript source](src/sdk/index.ts). The JavaScript is what Node, browsers,
+and npm consumers load. Launch a program in a fresh owner:
 
 ```js
 import { readFile } from "node:fs/promises";
@@ -43,8 +45,9 @@ process.exitCode = await runElf(elf, (fd, bytes) => {
 The callback returns the accepted byte count synchronously. For an npm
 installation, import from `sods` rather than `./src/index.mjs`.
 
-- **Reuse an owned image:** `open(compilerBytes).translate(elf)` builds an
-  independent Wasm image; `runImage(image, write, options)` starts a fresh process.
+- **Reuse an owned image:** `await createImageCompiler(compilerBytes)` returns
+  `translate(elf)`, which builds an independent Wasm image.
+  `runImage(image, write, options)` starts a fresh process.
 - **Supply an OS:** `sods/userspace` exposes resumable syscall handling and
   a mapped-memory entry point.
 - **Drive a finite grant:** `src/engine.mjs` exposes the source-level
@@ -67,6 +70,7 @@ for the same implementations.
 ```sh
 make check-runtime  # Rust and Wasm execution; requires GNU as/ld on Linux x86-64
 make package-check  # fresh offline SDK installation and runtime checks
+make check-sdk-types  # requires the repository-pinned TypeScript compiler
 ```
 
 In the source checkout, [the test map](test/README.md) separates source tests,

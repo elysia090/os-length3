@@ -65,6 +65,64 @@ pub(crate) fn unfinished_register_chain(
 }
 
 impl Plan {
+    /// The ordered, owner-authorized entry plan can charge only paths that
+    /// really reach the decrement. An early JE counts only through the
+    /// matching full-width CMP; an edge into JE has no such proof.
+    pub(crate) fn ordered_countdown_work(&self, cpu: &crate::cpu::Cpu) -> Option<u64> {
+        let n = self.operations.len();
+        if !(2..=(u64::BITS as usize)).contains(&n) { return None; }
+        let latch = n - 1;
+        let dec = latch - 1;
+        let branch = self.operations[latch];
+        if !matches!(branch.rule.instruction, Instruction::Branch(5, _))
+            || !matches!(branch.taken, Target::Inside(0))
+        { return None; }
+        let decrement = self.operations[dec];
+        let (width, counter) = match decrement.rule.instruction {
+            Instruction::Alu(Alu::Dec, w, Operand::Register(r), Operand::Immediate(1))
+            | Instruction::Alu(Alu::Sub, w, Operand::Register(r), Operand::Immediate(1)) => (w, r),
+            _ => return None,
+        };
+        if !matches!(decrement.taken, Target::Inside(i) if i as usize == latch) { return None; }
+        let remaining = cpu.read(counter, width);
+        let mut laps = remaining.saturating_sub(1);
+        let mut costs = [0u8; u64::BITS as usize];
+        costs[dec] = 2;
+        for i in (0..dec).rev() {
+            let op = self.operations[i];
+            let instruction = op.rule.instruction;
+            if !register_only(instruction) || matches!(instruction, Instruction::Jump(0)) { continue; }
+            match instruction {
+                Instruction::Alu(Alu::Compare | Alu::Test, ..) => (),
+                Instruction::Alu(_, _, Operand::Register(r), _)
+                | Instruction::Mov(_, Operand::Register(r), _) | Instruction::Lea(_, r, _)
+                    if r.index == counter.index => continue,
+                _ => (),
+            }
+            let cost = |target| match target {
+                Target::Inside(j) if (i + 1..=dec).contains(&(j as usize)) => costs[j as usize],
+                _ => 0,
+            };
+            let mut next = cost(op.taken);
+            if matches!(instruction, Instruction::Branch(..)) { next = next.min(cost(op.fallthrough)); }
+            if next == 0
+                && let Instruction::Alu(Alu::Compare, w, Operand::Register(r), Operand::Immediate(value)) = instruction
+                && w == width && r == counter
+                && matches!(op.taken, Target::Inside(j) if j as usize == i + 1)
+                && let guard = self.operations[i + 1]
+                && matches!(guard.rule.instruction, Instruction::Branch(4, _))
+                && matches!(guard.taken, Target::Outside(exit) if exit.pc > branch.pc)
+                && cost(guard.fallthrough) != 0
+            {
+                let limit = value & width.mask();
+                if limit <= remaining { laps = laps.min(remaining - limit); }
+                next = cost(guard.fallthrough) + 1;
+            }
+            if next != 0 { costs[i] = next + 1; }
+        }
+        Some(laps.saturating_mul(u64::from(costs[0])))
+    }
+
     pub(crate) fn is_register_lap(&self) -> bool {
         !matches!(RegisterLoop::select(self), (None, None))
     }

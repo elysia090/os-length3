@@ -29,17 +29,19 @@ direct-compiler: $(WASM_TARGET)
 	    "$$tmp" "$(ABS_BUILD)/catalog-index.wasm" --direct; \
 	  chmod 644 "$$tmp"; mv -f "$$tmp" "$$out"
 
-.PHONY: check-startup
-check-startup: direct-compiler
+.PHONY: check-startup runtime-test-fixtures
+runtime-test-fixtures:
+	$(MAKE) -f src/build/compiler.mk test-fixtures
+check-startup: direct-compiler runtime-test-fixtures
 	SODS_WASM="$(ABS_BUILD)/sods.wasm" SODS_DIRECT_WASM="$(ABS_BUILD)/sods-direct.wasm" \
-	  "$(NODE)" --test test/runtime/startup-adapter.test.mjs test/runtime/fixed-direct.test.mjs
+	  "$(NODE)" --test test/runtime/startup-adapter.test.ts test/runtime/fixed-direct.test.mjs
 
 $(WASM_TARGET): FORCE_RUST_BUILD
 	$(MAKE) -f src/build/compiler.mk build BUILD="$(ABS_BUILD)"
 	$(materialize_public_compiler)
 .PHONY: FORCE_RUST_BUILD
 
-check: $(WASM_TARGET)
+check: $(WASM_TARGET) runtime-test-fixtures
 	@set -eu; \
 	limit=$$(prlimit --pid $$$$ --core --noheadings --output=HARD --raw); \
 	if [ "$$limit" != 0 ]; then limit=1; fi; \
@@ -92,6 +94,8 @@ check-mapped-fp: $(WASM_TARGET)
 	SODS_WASM="$<" $(NODE) test/mapped-fp-oracle.mjs
 
 clean:
+	"$(NODE)" test/runtime/emit-fixtures.ts "$(CURDIR)" --clean
+	"$(NODE)" src/build/emit-sdk.ts "$(CURDIR)" --clean
 	$(RM) "$(CURDIR)/compiler.wasm" "$(BUILD)/sods.wasm" "$(BUILD)/sods-direct.wasm"
 
 # The package and compiler use the same crate. Keep both test surfaces explicit.
@@ -107,3 +111,9 @@ RUNTIME_TARGETS = stock-check stock-image-check namespace-check shell-check \
 .PHONY: $(RUNTIME_TARGETS)
 $(RUNTIME_TARGETS):
 	$(MAKE) -f src/build/compiler.mk $@ BUILD="$(ABS_BUILD)"
+
+# Additional strict SDK and entry witness check; the repository-wide gate is unchanged.
+TSC ?= ../../node_modules/.bin/tsc
+.PHONY: check-sdk-types
+check-sdk-types:
+	"$(TSC)" -p tsconfig.sdk.json

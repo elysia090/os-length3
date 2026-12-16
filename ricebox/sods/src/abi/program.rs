@@ -254,18 +254,7 @@ enum Prepare {
     Frame,
     Direct,
 }
-fn revoke_prepared_entry(c: &mut super::Context) {
-    if let Some(engine) = &mut c.engine {
-        engine.prepared_entry = None;
-    }
-}
-
 fn translate_input(bias: u64, explicit: u32, mode: Prepare) -> u32 {
-    if mode != Prepare::Direct {
-        // One owner cannot bind its prepared records against a new
-        // packet produced by the independent image compiler.
-        CONTEXT.with_borrow_mut(|c| revoke_prepared_entry(c));
-    }
     ADMISSION.with_borrow_mut(|slot| *slot = None);
     ENTRY.with_borrow_mut(|v| *v = Vec::new());
     ENTRY_WORK.set([0; 7]);
@@ -306,11 +295,6 @@ fn translate_input(bias: u64, explicit: u32, mode: Prepare) -> u32 {
     if mode == Prepare::Direct {
         if let Some(binding) = Binding::resident(&admitted.memory, admitted.cpu.pc) {
             admitted.entry_code = Some(Box::new(binding));
-        } else {
-            let (packet, prepared, work) = Object::prepare_owned(&admitted.memory, admitted.cpu.pc);
-            ENTRY_WORK.set(work);
-            admitted.prepared_entry = Some(prepared);
-            ENTRY.with_borrow_mut(|v| *v = packet);
         }
         admitted.static_process();
         #[cfg(target_arch = "wasm32")]
@@ -382,10 +366,7 @@ pub extern "C" fn sods_stage_entry() -> u32 {
     if active() || super::acknowledged_locked() {
         return 0;
     }
-    let packet = CONTEXT.with_borrow_mut(|c| {
-        revoke_prepared_entry(c);
-        std::mem::take(&mut c.input)
-    });
+    let packet = CONTEXT.with_borrow_mut(|c| std::mem::take(&mut c.input));
     ENTRY.with_borrow_mut(|v| *v = packet);
     1
 }
@@ -396,10 +377,7 @@ pub extern "C" fn sods_wrap_entry(bias: u64, explicit: u32) -> u32 {
         return 0;
     }
     let bias = (explicit == 1).then_some(bias);
-    let frame = CONTEXT.with_borrow_mut(|c| {
-        revoke_prepared_entry(c);
-        std::mem::take(&mut c.input)
-    });
+    let frame = CONTEXT.with_borrow_mut(|c| std::mem::take(&mut c.input));
     let packet = ENTRY.with_borrow_mut(std::mem::take);
     if Program::parse(&frame).and_then(|p| p.load(bias)).is_err() {
         return 0;
@@ -439,16 +417,10 @@ pub extern "C" fn sods_entry_bind(first: u32) -> u32 {
         let Some(engine) = &mut c.engine else {
             return 0;
         };
-        if !engine.static_process || engine.entry_code.is_some() || engine.work.units != 0 {
+        if !engine.accepts_portable_entry() {
             return 0;
         }
-        let Some(entry) = Binding::new(
-            first,
-            &std::mem::take(&mut c.input),
-            &mut engine.prepared_entry,
-            engine.cpu.pc,
-            &engine.memory,
-        ) else {
+        let Some(entry) = Binding::new(first, &std::mem::take(&mut c.input)) else {
             return 0;
         };
         engine.entry_code = Some(Box::new(entry));

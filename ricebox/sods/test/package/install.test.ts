@@ -6,7 +6,7 @@ import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {test} from 'node:test';
-import {requireMappedCompiler} from '../../src/compiler-abi.mjs';
+import {requireMappedCompiler} from '../../src/sdk/compiler-abi.ts';
 import {installArchive, packageManifest, sourceRoot, stageConsumer} from './support.ts';
 
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');

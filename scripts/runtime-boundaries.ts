@@ -6,6 +6,7 @@ import {references} from './imports.ts';
 import {HOST_IMAGE_READER, RICEBOX_PLATFORM_ENTRY, SODS_SYSTEM_ENTRY, SODS_USER_ABI, SODS_USERSPACE_ENTRY, TSLINUX_FILES_ENTRY, TSLINUX_ENTRY} from './units.ts';
 
 export const ROOTS = ['ricebox/distribution/verification', 'ricebox/distribution/host/node', 'ricebox/distribution/build', 'ricebox/distribution/deployment', 'ricebox/distribution/integrations', 'ricebox/distribution/format', 'ricebox/distribution/runtime', 'ricebox/sods/runtime', 'ricebox/sods/system', 'ricebox/tslinux', 'ricebox/cowboy/host', 'ricebox/host'];
+export const SODS_USERSPACE_SOURCE = 'ricebox/sods/src/sdk/userspace.ts';
 const indexedDb = 'why/api/indexeddb.ts';
 const inside = (path: string, root: string) => path.startsWith(root + '/');
 const usesPlatform = new Set(['ricebox/tslinux', 'ricebox/distribution/runtime', 'ricebox/distribution/verification']);
@@ -48,8 +49,9 @@ export function allowed(from: string, specifier: string): boolean {
   if (hostImports[from]?.includes(specifier)) return true;
   if (!specifier.startsWith('./') && !specifier.startsWith('../')) return false;
   const target = posix.normalize(posix.join(posix.dirname(from), specifier.split(/[?#]/)[0]!));
-  if (from === SODS_USERSPACE_ENTRY)
-    return ['image','index','launch','mapped','user-stop'].some(name => target === 'ricebox/sods/src/' + name + '.mjs');
+  if (from === SODS_USERSPACE_SOURCE)
+    return target === 'ricebox/sods/userspace.d.mts' ||
+      ['contracts','image','index','mapped'].some(name => target === 'ricebox/sods/src/sdk/' + name + '.ts');
   const owner = ROOTS.find(root => inside(from, root));
   if (!owner || target === 'ricebox/tslinux/run.ts' || target.includes('/test/') || /\.(test|spec)\./.test(target)) return false;
   if (target === TSLINUX_FILES_ENTRY) return from === 'ricebox/distribution/runtime/packed-file.ts';
@@ -83,7 +85,7 @@ export function runtimeSources(repository: string): Record<string, string> {
     }
   };
   for (const root of ROOTS) walk(root);
-  sources[SODS_USERSPACE_ENTRY] = readFileSync(posix.join(repository, SODS_USERSPACE_ENTRY), 'utf8');
+  sources[SODS_USERSPACE_SOURCE] = readFileSync(posix.join(repository, SODS_USERSPACE_SOURCE), 'utf8');
   sources[indexedDb] = readFileSync(posix.join(repository, indexedDb), 'utf8');
   return sources;
 }
