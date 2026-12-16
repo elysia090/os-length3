@@ -49,6 +49,8 @@ pub enum Rule {
     FirstCompatibilityFetch,
     CompatibilityFarReturn,
     InitialLongQuietWindow,
+    BoundIdentityOnlyV1,
+    ProtectedLeafZero,
 }
 
 const fn bit(rule:Rule)->u32 { 1 << rule as u8 }
@@ -65,7 +67,7 @@ pub struct Gap {
 }
 
 impl Evidence {
-    pub(crate) fn from_bound_protected32(_: &super::Plan<'_>) -> Self {
+    pub(crate) fn from_bound_protected32(plan: &super::Plan<'_>) -> Self {
         // These are the small semantics actually installed by this owner.
         // An incomplete family below must not be marked with its full rule.
         let bound=[
@@ -73,7 +75,13 @@ impl Evidence {
             Rule::CheckedDescriptorCaches32,Rule::ConditionalMoveFlat16And32,
             Rule::CompareExchange8FlatOwned,Rule::ControlBeforePaging,Rule::FirstCompatibilityFetch,Rule::CompatibilityFarReturn,Rule::InitialLongQuietWindow,
         ];
-        Self(bound.into_iter().fold(0,|set,rule|set|bit(rule)))
+        let mut set=bound.into_iter().fold(0,|set,rule|set|bit(rule));
+        if plan.cpu_profile()==Some(super::CpuProfile::IdentityOnlyV1) {
+            // This is evidence of the one serviced leaf, not full CPUID
+            // semantics or an instruction-family feature advertisement.
+            set|=bit(Rule::BoundIdentityOnlyV1)|bit(Rule::ProtectedLeafZero);
+        }
+        Self(set)
     }
 
     pub fn includes(self,rule:Rule)->bool { self.0 & bit(rule)!=0 }

@@ -148,5 +148,11 @@ lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
   second-page condition. Rust tests the actual owner, translated reads and
   partial denial; the proof is not page-fault delivery or a Rust refinement.
 
+- **ProtectedCpuId:** exact bound-leaf admission, why guest inputs do
+  not determine an identity without the manifest, four-lane funding and
+  publication, and the first signed CPU qualification predicate. The
+  separately checked diagnostic is intentionally insufficient and is
+  neither a platform capability proof nor an accepted Debian boot.
+
 See [ADMISSION.md](../ADMISSION.md) for the real ELF quiet-prefix replay.
 Native CPU and V8 tests are distinct from the kernel-checked claims.

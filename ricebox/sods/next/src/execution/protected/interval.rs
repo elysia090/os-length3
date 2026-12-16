@@ -8,7 +8,7 @@ use crate::{
     }}},
     execution::{Execution, Stop as CoreStop, x86::project_flags},
     model::{Algebra, Cell, Cursor, Phase, Source},
-    verifieder::{self, boot::{control, paging, ControlError, DescriptorError, EXCLUDED_FLAGS, FlagsError, GdtSlot, LongSegment, ProtectedEntry, Segment, SegmentUse,
+    verifieder::{self, boot::{control, paging, ControlError, CpuIdError, DescriptorError, EXCLUDED_FLAGS, FlagsError, GdtSlot, LongSegment, ProtectedEntry, Segment, SegmentUse,
             PAGE, PageError, admit_stack_flags, stack_image}},
 };
 
@@ -45,6 +45,7 @@ pub enum Stop {
     OutsideInterruptShadow,
     Flags(FlagsError),
     ControlState(ControlError),
+    CpuId(CpuIdError),
     CheckedCut,
 }
 impl From<Outside> for Stop {
@@ -251,6 +252,8 @@ impl ProtectedOwner<'_> {
                     if !matches!(action,Effect::Return {frame:ReturnFrame::Far}))
                 {
                     Err(Stop::OutsideCompatibilityEffect {byte:op.opcode})
+                } else if matches!(op.after,After::Effect {action:Effect::CpuId,..}) && self.boot.cpu_profile().is_none() {
+                    Err(Stop::CpuId(CpuIdError::NoManifest))
                 } else { scope.push(op) }
             }) {
                 Ok(After::Next(next)) => {
@@ -345,6 +348,12 @@ impl ProtectedOwner<'_> {
                     state.gpr[2]=(found>>32) as u32;
                 }
                 (Stop::Memory,Bytes {read:8,written:8})
+            }
+            Effect::CpuId => {
+                let profile=self.boot.cpu_profile().ok_or(Stop::CpuId(CpuIdError::NoManifest))?;
+                let reply=profile.query(state.gpr[0],state.gpr[1]).map_err(Stop::CpuId)?;
+                state.gpr[..4].copy_from_slice(&reply.encoding_order());
+                (Stop::System,Bytes::default())
             }
             Effect::Control(access) => {
                 let change = control::prepare(state,access).map_err(Stop::ControlState)?;

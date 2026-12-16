@@ -325,6 +325,9 @@ impl<'a> Reader<'a> {
                 BankWrite{dst:low,source:lo},BankWrite{dst:high,source:hi},
             ])));
         }
+        if self.mode==Mode::Protected32 && p.plain() && op==0xa2 {
+            return Ok(Instruction::System(SystemEffect::CpuId));
+        }
         if self.mode == Mode::Protected32 && p.plain() && matches!(op, 0x20|0x22|0x30|0x32) {
             let access = if matches!(op,0x20|0x32) { RegisterAccess::Read } else { RegisterAccess::Write };
             let effect = if matches!(op,0x30|0x32) { ControlAccess::Msr(access) } else {

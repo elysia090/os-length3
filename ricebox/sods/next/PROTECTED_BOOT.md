@@ -5,8 +5,8 @@ process, installed Debian system, or Prompt Worker. The checked interval
 loads the GDT register and flat data descriptors, establishes the next
 stack, takes the same-privilege far return, and installs the first IDTR.
 The checked path performs the opening PUSHFD/POPFD of CPU verification
-and stops before its first CPUID. It has not entered long mode,
-initialized Linux, or reached userspace.
+and stops before its first CPUID with no bound manifest. It has not
+entered long mode, initialized Linux, or reached userspace.
 
 The source path follows the same compiler, verifier, and execution core:
 
@@ -131,8 +131,9 @@ undefined AF mask `0x10`. PUSH 0 stores exactly four zeros
 at `0x01b9aff4`. POPFD reads that word and publishes ESP
 `0x01b9aff8`, EFLAGS `0x2` and undefined mask `0`.
 MOV EAX,0 retires to `0x01b5ef09` as the 51st instruction.
-The next exact bytes are `0f a2` (CPUID). No CPUID outputs
-or platform capabilities are fabricated. The qualification compares
+The next exact bytes are `0f a2` (CPUID). The default returns the
+scope stop `CpuId(NoManifest)`; it does not issue CPU register results.
+The qualification compares
 all 51 single-instruction cuts against 33 grouped cuts with the same
 stack bytes, GDT, IDT gate, flags and registers. The read/write
 counters are committed observation bytes, not measurements of all
@@ -148,6 +149,25 @@ verifier demands CPUID.1.EDX mask `0x07008161` at `0x01b5ef89`
 and CPUID.80000001h.EDX bit `0x20000000` at `0x01b5efac`.
 They identify mandatory checks at this kernel boundary, not all later
 Linux requirements or supported capabilities.
+
+There is one opt-in diagnostic profile, `IdentityOnlyV1`, selected on
+the verified boot plan before attachment. It is not a boot-capable CPU
+or the default launch. Its bare CPL0 Protected32 CPUID leaf 0 returns
+maximum basic leaf 0 and the fixed project identifier `SodsVirtual1`
+in EBX:EDX:ECX byte order. The guest input ECX cannot change it. No
+caller can supply a bitmask or vendor payload, and nothing consults the
+host CPU. Other leaves stop out of scope; the profile does not claim
+Intel/AMD unspecified-leaf behavior, ID-bit mutability, other guest
+modes, or even the complete Identification obligation.
+[Intel SDM, CPUID register order and flags](https://intel.github.io/SDM/instruction/CPUID.html).
+
+On the exact signed input, the explicit diagnostic retires CPUID at
+retirement 52, leaving EFLAGS unchanged and EIP `0x01b5ef0b`.
+The signed CMP EAX,1 then retires at 53 with CF=1 and EIP `0x01b5ef0e`.
+The next signed branch would reject the CPU at `0x01b5efe6`; it is
+not executed here. Neither this diagnostic nor the 51-instruction
+ordinary checkpoint qualifies the CPU for Linux. Inputs are not
+modified in either case.
 
 The audit names the missing rules separately. An observation from a narrow
 family is not evidence for its complete mode matrix.
@@ -205,7 +225,11 @@ and that both outcomes commit a write only after authority. They do
 not prove full ISA coverage or shared memory ordering. The architecture
 dependency chain for broader progress is guest faults and control
 registers, then PAE/EFER and the same owner's paged mode transition.
-Neither host CPUID nor an old CPU implementation supplies that evidence.
+The intersection of the missing rules for all nine mandatory hardware
+capabilities is guest `SynchronousExceptions`. The identity diagnostic
+does not fill that rule or qualify a hardware capability. Each family
+also keeps its own state/operation obligations. Neither host CPUID
+nor an old CPU implementation supplies that evidence.
 
 ## Control-register setup and the first paged cut
 
@@ -501,7 +525,9 @@ lean -DwarningAsError=true proof/ProtectedFar.lean
 lean -DwarningAsError=true proof/ProtectedLong.lean
 lean -DwarningAsError=true proof/ProtectedLongSegments.lean
 lean -DwarningAsError=true proof/ProtectedLongRead.lean
+lean -DwarningAsError=true proof/ProtectedCpuId.lean
 cargo run --release --locked --offline --example stock_boot -- "$DEBIAN_INPUTS"
+cargo run --release --locked --offline --example stock_boot -- "$DEBIAN_INPUTS" --identity-only
 ```
 
 The Lean theorems check the zero-extended carrier and flag-lane

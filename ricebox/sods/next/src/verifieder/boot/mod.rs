@@ -5,6 +5,8 @@
 use std::ops::Range;
 
 pub mod capability;
+mod platform;
+pub use platform::{CpuIdError, CpuProfile};
 pub(crate) mod control;
 pub use control::{ControlError, Paging};
 pub(crate) mod paging;
@@ -83,6 +85,7 @@ const BOARD: Layout = Layout {
 /// All intervals and borrowed source ranges are validated before this exists.
 pub struct Plan<'a> {
     entry: ProtectedEntry,
+    cpu_profile: Option<CpuProfile>,
     claims: [Range<u32>; 6],
     params: [u8; BOOT_PARAMS],
     command: Vec<u8>,
@@ -93,6 +96,16 @@ pub struct Plan<'a> {
 
 impl Plan<'_> {
     pub fn entry(&self) -> ProtectedEntry { self.entry }
+
+    /// Select a sealed platform before creating the owner. The ordinary
+    /// boot admission has none and does not consult the host CPU.
+    pub fn with_cpu_profile(mut self,profile:CpuProfile)->Self {
+        self.cpu_profile=Some(profile);
+        self
+    }
+
+    pub fn cpu_profile(&self)->Option<CpuProfile> { self.cpu_profile }
+
     pub fn image_file_offset(&self) -> usize { self.image_offset }
     /// GDT, zero page, command, initial stack, workspace, and initrd.
     pub fn claims(&self) -> &[Range<u32>; 6] { &self.claims }
@@ -211,7 +224,7 @@ fn plan<'a>(image: &'a [u8], initrd: &'a [u8], command: &[u8], at: Layout)
         eip: at.kernel, gpr: [0, 0, 0, 0, claims[3].end, 0, at.params, 0],
         segments: Segments::handoff(&GDT), ss_shadow: false, rflags: 2, undefined_rflags: 0, cr0: 0x11, cr3: 0, cr4: 0, efer: 0, gdtr: (at.gdt, (GDT.len()-1) as u16), idtr: (0, 0),
     };
-    Ok(Plan { entry, claims, params, command: cmd, image: payload, initrd, image_offset: offset })
+    Ok(Plan { entry, cpu_profile:None, claims, params, command:cmd, image:payload, initrd, image_offset:offset })
 }
 
 pub(crate) fn claim(start: u32, length: usize) -> Result<Range<u32>, Error> {

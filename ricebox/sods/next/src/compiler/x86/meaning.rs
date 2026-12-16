@@ -262,6 +262,7 @@ pub enum SystemEffect {
     XmmWords([BankWrite;2]),
     /// One unaligned two-word store from the typed bank.
     XmmStore { address:Address, low:XmmWord },
+    CpuId,
     RepeatedStore {first:Gpr,count:Gpr,value:Gpr,width:std::num::NonZeroU8},
     LoadTable32 { table: TableRegister, address: Address },
     LoadSegment16 { register: SegmentRegister, selector: Gpr },

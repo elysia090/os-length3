@@ -43,6 +43,7 @@ pub(crate) enum Effect {
     Select(Select),
     CompareExchange8 { stack: bool },
     Control(ControlAccess),
+    CpuId,
     ReadTable { table: TableRegister, stack: bool },
     LoadSegment { register: SegmentRegister },
 }
@@ -276,12 +277,13 @@ fn system(meaning: Meaning, effect: SystemEffect, cs: u16,layout:Layout) -> Resu
         }
         SystemEffect::LoadSegment16 { register, selector } =>
             ((layout.slot(MEMORY_VALUE),Value::Register(selector)),Effect::LoadSegment { register }),
-        SystemEffect::Control(access) => {
+        SystemEffect::Control(_) | SystemEffect::CpuId => {
             if cs & 3 != 0 { return Err(Outside::Privilege); }
-            // The carry is the checked GPR/flag prefix itself. No hidden
-            // control state is sampled or updated by the Wasm kernel.
-            let transfer = Transfer::Sample { values:[None,None],next_rip:meaning.next_rip };
-            return Ok((transfer,After::Effect { next:fallthrough(meaning)?,action:Effect::Control(access) }));
+            // Carry the checked GPR/flag prefix. The bound owner, not the
+            // Wasm transfer, supplies the separate system state.
+            let action=if let SystemEffect::Control(access)=effect { Effect::Control(access) } else { Effect::CpuId };
+            let transfer=Transfer::Sample { values:[None,None],next_rip:meaning.next_rip };
+            return Ok((transfer,After::Effect { next:fallthrough(meaning)?,action }));
         }
         SystemEffect::RepeatedStore {..}|SystemEffect::SystemCall64|SystemEffect::ClearFlag(_)|SystemEffect::XmmWords(_)|SystemEffect::XmmStore{..}|SystemEffect::FsQualifiedLoad
             =>return Err(Outside::Encoding),

@@ -40,12 +40,19 @@ fn invalid(name: &str, reason: &str) -> io::Error {
 
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
-    let root = args.next().filter(|_| args.next().is_none())
-        .ok_or_else(|| invalid("arguments", "boot-check INPUT-DIRECTORY"))?;
+    let usage=||invalid("arguments","boot-check INPUT-DIRECTORY [--identity-only]");
+    let root=args.next().ok_or_else(usage)?;
+    let identify=match args.next() {
+        None=>false,
+        Some(mode) if mode=="--identity-only" && args.next().is_none()=>true,
+        _=>return Err(usage()),
+    };
     let kernel = load(Path::new(&root), KERNEL)?;
     let initrd = load(Path::new(&root), INITRD)?;
-    let plan = boot::admit(&kernel, &initrd, COMMAND)
-        .map_err(|e| invalid("direct boot", &format!("{e:?}")))?;
+    let admit=||boot::admit(&kernel,&initrd,COMMAND)
+        .map(|plan|if identify {plan.with_cpu_profile(boot::CpuProfile::IdentityOnlyV1)} else {plan})
+        .map_err(|e|invalid("direct boot",&format!("{e:?}")));
+    let plan=admit()?;
     let entry = plan.entry();
     let claims = plan.claims();
     let copies = plan.copies();
@@ -57,8 +64,9 @@ fn main() -> io::Result<()> {
     }
     let claims = claims.clone();
     let mut owner = owner::ProtectedOwner::attach(plan);
-    let mut whole = owner::ProtectedOwner::attach(boot::admit(&kernel, &initrd, COMMAND)
-        .map_err(|e| invalid("direct boot", &format!("{e:?}")))?);
+    let mut whole=owner::ProtectedOwner::attach(admit()?);
+    const BEFORE_CPUID:u32=0x01b5ef09;
+    let boundary=if identify { owner::Stop::Budget } else { owner::Stop::CpuId(boot::CpuIdError::NoManifest) };
     let expected_groups = [
         (0x0100000d, 4, 0, 4, false, owner::Stop::Control),
         (0x0100000e, 1, 4, 0, false, owner::Stop::Memory),
@@ -92,11 +100,11 @@ fn main() -> io::Result<()> {
         (0x01b5ef01, 1, 0, 4, false, owner::Stop::Memory),
         (0x01b5ef03, 1, 0, 4, false, owner::Stop::Memory),
         (0x01b5ef04, 1, 4, 0, false, owner::Stop::Memory),
-        (0x01b5ef09, 1, 0, 0, false, owner::Stop::OutsideOpcode { byte: 0x0f }),
+        (BEFORE_CPUID, 1, 0, 0, false, boundary),
     ];
     let mut groups = Vec::new();
     for (eip,count,read,written,ss_shadow,stop) in expected_groups {
-        let cut = whole.run(8192);
+        let cut=whole.run(if identify && eip==BEFORE_CPUID {1} else {8192});
         let basis=if matches!(eip,0x01b7ee83|0x01b7ee91) { Algebra::BitLinear } else { Algebra::Affine };
         if cut.basis!=Some(basis) || (cut.eip,cut.used,cut.retired,cut.read,cut.written,cut.ss_shadow,cut.stop,cut.kernel_calls)
             != (eip,count,count,read,written,ss_shadow,stop,1)
@@ -145,9 +153,9 @@ fn main() -> io::Result<()> {
             return Err(invalid("flags","unexpected split undefined flags"));
         }
     }
-    let outside=owner.run(8192);
+    let outside=owner.run(if identify {0} else {8192});
     if (outside.eip,outside.used,outside.retired,outside.total_retired,outside.stop)
-        != (0x01b5ef09,0,0,51,owner::Stop::OutsideOpcode { byte: 0x0f })
+        != (BEFORE_CPUID,0,0,51,boundary)
         || owner.state() != whole.state()
     {
         return Err(invalid("protected boot", "expected identical stop before CPUID"));
@@ -191,6 +199,39 @@ fn main() -> io::Result<()> {
         boot::RAM_TOP, boot::PHYSICAL_BITS, boot::UART,
     );
     println!("groups={groups:?} outside={outside:?}; final={state:?} stack={stack:02x?} gdtr_source={gdtr:02x?} gdt_data={descriptor:02x?} high_stack={high_stack:02x?} unresolved={next:02x?}");
+    if identify { check_identity_only(&mut owner,&mut whole)?; }
+    Ok(())
+}
+
+fn check_identity_only(owner:&mut owner::ProtectedOwner<'_>,whole:&mut owner::ProtectedOwner<'_>)->io::Result<()> {
+    let before=owner.state();
+    let pages=owner.private_pages();
+    let one=owner.run(1);
+    let grouped=whole.run(8192);
+    let mut expected=before;
+    expected.eip=0x01b5ef0b;
+    expected.gpr[..4].copy_from_slice(&[0,0x316c6175,0x74726956,0x73646f53]);
+    for (cut,stop) in [(one,owner::Stop::Budget),(grouped,owner::Stop::System)] {
+        if (cut.eip,cut.used,cut.retired,cut.total_retired,cut.read,cut.written,cut.stop)
+            != (expected.eip,1,1,52,0,0,stop)
+        {return Err(invalid("diagnostic identity","unexpected CPUID cut"));}
+    }
+    if owner.state()!=expected || whole.state()!=expected
+        || owner.private_pages()!=pages || whole.private_pages()!=pages
+    {return Err(invalid("diagnostic identity","unexpected CPUID state"));}
+
+    let cmp=owner.run(1);
+    let cmp_grouped=whole.run(1);
+    let mut branch=[0;6];
+    owner.read(cmp.eip,&mut branch).map_err(|e|invalid("signed verifier branch",&format!("{e:?}")))?;
+    if cmp!=cmp_grouped || (cmp.eip,cmp.total_retired,cmp.flags,cmp.undefined_rflags,cmp.stop)
+        != (0x01b5ef0e,53,0x97,0,owner::Stop::Budget)
+        || owner.state()!=whole.state() || branch!=[0x0f,0x82,0xd2,0,0,0]
+    {return Err(invalid("diagnostic identity","unexpected signed CPU requirement witness"));}
+    let offset=i32::from_le_bytes(branch[2..].try_into().unwrap());
+    let target=(cmp.eip+6).wrapping_add_signed(offset);
+    if target!=0x01b5efe6 {return Err(invalid("diagnostic identity","unexpected CPU rejection target"));}
+    println!("NOT A BOOT: IdentityOnlyV1 on signed input; CPUID leaf 0 retired at 52, max basic=0; signed CMP retired at 53, CF=1. The next branch would reject at {target:#010x}; branch not retired.");
     Ok(())
 }
 
