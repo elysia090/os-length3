@@ -10,7 +10,7 @@ ORIGIN_FIXTURES := $(BUILD)/test-fixtures/origin
 build:
 	RUSTFLAGS="-C link-arg=--export-table -C link-arg=--growable-table -C link-arg=--export=sods_lengths" "$(CARGO)" build --manifest-path "$(ROOT)Cargo.toml" --frozen --offline --release --target wasm32-unknown-unknown --target-dir "$(BUILD)"
 	"$(RUSTC)" --edition=2024 --crate-name sods_directory --crate-type=cdylib --target wasm32-unknown-unknown -C opt-level=z -C lto=fat -C panic=abort -C strip=symbols -C link-arg=-zstack-size=32768 "src/catalog/index.rs" -o "$(BUILD)/catalog-index.wasm"
-	"$(NODE)" "$(ROOT)src/build/compiler.mjs" "$(RAW)" "$(WASM)" "$(BUILD)/catalog-index.wasm"
+	"$(NODE)" "$(ROOT)src/build/compiler.ts" "$(RAW)" "$(WASM)" "$(BUILD)/catalog-index.wasm"
 # Keep the fixture path in the shell: spaces in BUILD must not become
 # separate Make targets. Concurrent generators publish only complete files.
 .PHONY: origin-test-fixture
@@ -132,7 +132,7 @@ ACK_PACKAGE ?= $(ACK_BUILD)/package
 package-acknowledged: build
 package-acknowledged package-acknowledged-from-compiler:
 	RUSTFLAGS="-D warnings -C link-arg=--export-table -C link-arg=--growable-table -C link-arg=--export=sods_lengths" "$(CARGO)" build --manifest-path "$(ROOT)Cargo.toml" --frozen --offline --release --target wasm32-unknown-unknown --features acknowledged-output --target-dir "$(ACK_BUILD)"
-	"$(NODE)" "$(ROOT)src/build/compiler.mjs" "$(ACK_RAW)" "$(ACK_WASM)" "$(BUILD)/catalog-index.wasm"
+	"$(NODE)" "$(ROOT)src/build/compiler.ts" "$(ACK_RAW)" "$(ACK_WASM)" "$(BUILD)/catalog-index.wasm"
 	"$(NODE)" "$(ROOT)src/build/package.mjs" "$(ROOT)" "$(WASM)" "$(ACK_PACKAGE)" "$(ACK_WASM)"
 package-acknowledged-check: package-acknowledged
 	SODS_ACK_PACKAGE="$(ACK_PACKAGE)/sods-0.0.1.tgz" SODS_WASM="$(WASM)" "$(NODE)" --test "$(ROOT)test/package/acknowledged.test.ts"
