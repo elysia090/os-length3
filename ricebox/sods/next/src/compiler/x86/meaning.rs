@@ -283,7 +283,7 @@ pub(super) enum Instruction {
     Lea { width: Width, dst: Gpr, address: Address },
     Push { src: Value, width: Width },
     Pop { dst: Gpr, width: Width },
-    Return(ReturnFrame),
+    Return {frame:ReturnFrame,release:u16},
     FlagsStack(FlagsStack),
     System(SystemEffect),
 }
@@ -352,25 +352,34 @@ impl Instruction {
                 let (sp,store)=push(width,src);
                 return continuance([Some(sp),None],None,Some(store));
             },
-            Self::Return(frame) => {
-                let stack=Address {base:Base::Register(Gpr(4)),index:None,displacement:0};
-                return Meaning {flow:Flow::Return { frame,stack,width:control },
+            Self::Return{frame,release} => {
+                let (load,sp)=pop(control,release);
+                if frame==ReturnFrame::Near && control==Width::Qword {
+                    // The exact owned read supplies the successor. The
+                    // tentative stack update publishes only with the target.
+                    return Meaning {flow:Flow::IndirectNear(Operand::Loaded),
+                        ..continuance([Some(sp),None],Some(load),None)};
+                }
+                return Meaning {flow:Flow::Return { frame,stack:load.address,width:control },
                     ..continuance([None,None],None,None)};
             },
             Self::Pop {dst,width} => {
-                let stack = Gpr(4);
-                let from = Address { base: Base::Register(stack), index: None, displacement: 0 };
-                let advance = Address { displacement: (width.bits()/8) as i64, ..from };
-                // For POP ESP the loaded value wins over the stack increment.
-                let sp = (dst != stack).then(|| RegisterWrite {
-                    register: stack, width, value: Value::EffectiveAddress(advance),
-                });
-                return continuance([write(dst,width,Value::Loaded),sp],
-                    Some(Load { address: from, width }),None);
+                let (load,advance)=pop(width,0);
+                // For POP RSP/ESP the loaded value wins over the increment.
+                let advance=(dst!=advance.register).then_some(advance);
+                return continuance([write(dst,width,Value::Loaded),advance],Some(load),None);
             }
         };
         Meaning {pc,next_rip,writes,flags,load:None,store:None,flow:Flow::Continue,system:None}
     }
+}
+
+fn pop(width:Width,release:u16)->(Load,RegisterWrite) {
+    let register=Gpr(4);
+    let address=Address{base:Base::Register(register),index:None,displacement:0};
+    let displacement=(width.bits()/8) as i64+i64::from(release);
+    let advance=RegisterWrite{register,width,value:Value::EffectiveAddress(Address{displacement,..address})};
+    (Load{address,width},advance)
 }
 
 fn push(width: Width, value: Value) -> (RegisterWrite, Store) {

@@ -878,3 +878,39 @@ fn rotated_path_powers_and_latest_live_reply_execute_in_actual_v8() {
     }
     native_ok(v8);
 }
+
+#[test]
+fn actual_wasm_projects_near_return_stack_and_loaded_target() {
+    use read_window_fixture::fixture;
+    use sods_verifieder::{compiler::x86,verifieder::frontier};
+    let base=0x401000;
+    let words=[0,1,7,8,65535,u64::MAX,u64::MAX-7,1<<63];
+    for (raw,extra) in [(&[0xc3][..],0u64),(&[0xc2,0,0],0),(&[0xc2,0xff,0xff],65535)] {
+        let image=fixture(raw);
+        let meaning=x86::meaning(raw,base).unwrap();
+        assert_eq!(meaning.flags,x86::Flags::Preserve);
+        let source=x86::frontier_source(meaning).unwrap();
+        assert_eq!((source.words,source.phases.len()),(19,2));
+        let artifact=compile(&source).unwrap();
+        let permit=frontier::verify(&image,base,raw.len(),meaning,&artifact).unwrap();
+        let mut wasm=NativeWasm::new(permit.wasm_bytes(),20,Algebra::Affine);
+        for &rsp in &words {
+            for &response in &words {
+                let mut before:[u64;19]=std::array::from_fn(|i|0x532a_9876_0000_0000u64 + i as u64);
+                before[4]=rsp;
+                before[18]=!response;
+                let mut projected=before;
+                projected[16]=rsp;
+                wasm.check(&before,&[&artifact.trees[0].nodes[1]],&projected);
+                // Model the exact supplied owner reply between the two kernels.
+                // Word operations here aren't permission or canonicality checks.
+                projected[18]=response;
+                let mut published=projected;
+                published[4]=rsp.wrapping_add(8).wrapping_add(extra);
+                published[17]=response;
+                wasm.check(&projected,&[&artifact.trees[1].nodes[1]],&published);
+            }
+        }
+        native_ok(wasm);
+    }
+}

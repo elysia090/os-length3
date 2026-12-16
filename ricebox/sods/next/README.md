@@ -93,8 +93,10 @@ claiming every 32-bit expression is affine as a complete 64-bit value.
   the no-PT_TLS continuation. The [checked word expression cover](WORD_CUT.md)
   composes the mixed arithmetic and bitwise scopes and, with the checked
   memory and control effects, reaches the long-mode RET at `0x513d01`.
-  The final `totalUsed=50287 totalRetired=50287` comes from exact per-grant
-  `GRANT_ACCOUNT` lines. This is not a Bash process exit or timing claim.
+  Its [checked loaded successor](LOADED_TARGET.md) allows the example to
+  reach the raw Linux syscall at `0x5192d5`. The final
+  `totalUsed=50295 totalRetired=50295` comes from exact per-grant
+  `GRANT_ACCOUNT` lines. No Linux service, Bash I/O, or exit is claimed.
 - [Proof replay](proof/README.md) and [admission gate](ADMISSION.md)
   distinguish machine-checked normalized cuts from native differential
   tests and complete-implementation proofs. The x86 decoder, memory map,

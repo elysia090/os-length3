@@ -293,8 +293,12 @@ fn return_continuation_has_no_fabricated_static_target() {
         let m=Reader::protected32(bytes,eip).read().unwrap().unwrap();
         assert_eq!(m.successor(2),None);
         assert!(crate::compiler::x86::frontier_source(m).is_err());
-        assert!(crate::compiler::x86::meaning(bytes,u64::from(eip)).is_err());
     }
+    let near=crate::compiler::x86::meaning(&[0xc3],u64::from(eip)).unwrap();
+    assert_eq!(near.successor(2),None);
+    assert!(matches!(near.flow,Flow::IndirectNear(super::Operand::Loaded)));
+    assert!(crate::compiler::x86::frontier_source(near).is_ok());
+    assert!(crate::compiler::x86::meaning(&[0xcb],u64::from(eip)).is_err());
     for bytes in [&[0xca,0,0][..],&[0x66,0xcb][..]] {
         assert!(lower(bytes,eip,0x10,2).is_err());
     }

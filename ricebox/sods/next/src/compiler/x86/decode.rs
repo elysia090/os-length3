@@ -79,8 +79,14 @@ impl<'a> Reader<'a> {
                     else { i32::from_le_bytes(self.take()?) };
                 Ok(Instruction::Push { src: Value::Immediate(u64::from(value as u32)), width })
             },
+            0xc2 | 0xc3 if self.mode == Mode::Long && p.long_default_control() => {
+                let release=if opcode==0xc2 {u16::from_le_bytes(self.take()?)} else {0};
+                Ok(Instruction::Return {frame:ReturnFrame::Near,release})
+            },
             0xc3 | 0xcb if self.mode == Mode::Protected32 && p.plain() => {
-                Ok(Instruction::Return(if opcode == 0xc3 { ReturnFrame::Near } else { ReturnFrame::Far }))
+                Ok(Instruction::Return {
+                    frame:if opcode == 0xc3 { ReturnFrame::Near } else { ReturnFrame::Far },release:0,
+                })
             },
             0x58..=0x5f if self.mode == Mode::Long && p.long_default_control() => Ok(Instruction::Pop {
                 dst:Gpr::from_bits(opcode&7,p.b()),width:Width::Qword,

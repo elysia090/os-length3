@@ -501,6 +501,20 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
             assert_eq!(state.rip,0x513d01);
         }
     }
+    if state.rip==0x513d01 {
+        let old=state.clone();
+        let ret=grant_current(&image,&mut memory,&mut state,&mut totals)?;
+        assert_eq!((ret.used,ret.retired,ret.read_bytes,ret.written_bytes),(1,1,8,0));
+        assert_eq!((state.rip,state.gpr[4],state.rflags),(0x513e5f,old.gpr[4]+8,old.rflags));
+        for i in 0..state.gpr.len() {if i!=4 {assert_eq!(state.gpr[i],old.gpr[i]);}}
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.written_bytes,8);
+        run_quiet(&image,&mut state,&mut totals)?;
+        assert_eq!(state.rip,0x513e68);
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.written_bytes,8);
+        assert_eq!(state.rip,0x5192c8);
+        run_quiet(&image,&mut state,&mut totals)?;
+        assert_eq!((state.rip,state.gpr[0],state.gpr[7]),(0x5192d5,158,0x1002));
+    }
     let next=image.executable(state.rip,7).map_err(|e|format!("next scope: {e:?}"))?;
     println!("NOT A PROCESS EXIT: next RIP={:#x} raw={:02x?}; entry boundary={stop}; totalUsed={} totalRetired={}",
         state.rip,next.bytes(),totals.used,totals.retired);

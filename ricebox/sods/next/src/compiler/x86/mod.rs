@@ -65,8 +65,7 @@ pub fn meaning(bytes: &[u8], pc: u64) -> Result<Meaning, DecodeError> {
 pub fn frontier_source(m:Meaning)->Result<Source,DecodeError> {
     if m.is_quiet() || m.system.is_some()
         || matches!(m.flow,Flow::Return { .. })
-        || matches!(m.flow,Flow::IndirectNear(_)) &&
-            (m.flags!=Flags::Preserve || m.store.is_some() || m.writes!=[None,None])
+        || matches!(m.flow,Flow::IndirectNear(target) if !indirect_frontier(m,target))
         || (m.flags!=Flags::Preserve && (m.load.is_none() || m.store.is_some() || m.flow!=Flow::Continue))
     {
         return Err(DecodeError::UnrepresentableEffect{pc:m.pc});
@@ -74,6 +73,19 @@ pub fn frontier_source(m:Meaning)->Result<Source,DecodeError> {
     let phases=affine::frontier(m)?.into_iter()
         .map(|cell|Phase{next:None,cells:vec![cell]}).collect();
     Ok(Source {words:frontier_words(m),algebra:Algebra::Affine,phases})
+}
+
+/// Only one exact source read can supply a memory-bound target, with
+/// distinct simultaneous GPR writes and no store or flag side effects.
+fn indirect_frontier(m:Meaning,target:Operand)->bool {
+    if m.flags!=Flags::Preserve || m.store.is_some() {return false;}
+    match (target,m.load) {
+        (Operand::Loaded,Some(Load{width:Width::Qword,..}))=>{
+            !matches!(m.writes,[Some(a),Some(b)] if a.register==b.register)
+        }
+        (Operand::Register(_) | Operand::Immediate(_),None)=>m.writes==[None,None],
+        _=>false,
+    }
 }
 
 /// Admission partitions the entire byte scope or rejects it. The caller
