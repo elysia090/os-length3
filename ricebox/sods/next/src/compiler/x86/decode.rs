@@ -134,6 +134,7 @@ impl<'a> Reader<'a> {
                 Ok(Instruction::System(SystemEffect::LoadSegment16 { register, selector }))
             },
             0x89 | 0x8b | 0x87 | 0x8d | 0xc7 => self.with_modrm(opcode,p),
+            0xc6 if self.mode==Mode::Long=>self.with_modrm(opcode,p),
             0x63 if self.mode==Mode::Long && width==Width::Qword=>{
                 let [modrm]=self.take()?;
                 if modrm>>6!=3 {return Err(self.unsupported(Outside::NarrowEffect));}
@@ -277,6 +278,22 @@ impl<'a> Reader<'a> {
         if op==0x05 && self.mode==Mode::Long && p.plain() {
             return Ok(Instruction::System(SystemEffect::SystemCall64));
         }
+        if op==0x11 && self.mode==Mode::Long && p.long_default_control() {
+            let [modrm]=self.take()?;
+            let mode=modrm>>6;
+            let src=(modrm>>3)&7|if p.r(){8}else{0};
+            let low=XmmWord::new(src,false).unwrap();
+            let effect=if mode==3 {
+                let dst=modrm&7|if p.b(){8}else{0};
+                SystemEffect::XmmWords([false,true].map(|high|BankWrite{
+                    dst:XmmWord::new(dst,high).unwrap(),
+                    source:BankSource::Xmm(XmmWord::new(src,high).unwrap()),
+                }))
+            } else {
+                SystemEffect::XmmStore{address:self.address(mode,modrm&7,p)?,low}
+            };
+            return Ok(Instruction::System(effect));
+        }
         if self.mode==Mode::Long && p.operand16() && !p.cs() &&
             (op==0x6e && p.width()==Width::Qword || op==0x6c && p.bits()&8==0)
         {
@@ -368,12 +385,12 @@ impl<'a> Reader<'a> {
         let mode = modrm >> 6;
         let reg = Gpr::from_bits((modrm >> 3) & 7, p.r());
         let rm = modrm & 7;
-        let width=p.width();
+        let width=if opcode==0xc6 {Width::Byte}else{p.width()};
         if opcode == 0x8d {
             if mode == 3 { return Err(DecodeError::Ud { pc: self.pc() }); }
             return Ok(Instruction::Lea { width, dst: reg, address: self.address(mode,rm,p)? });
         }
-        if opcode == 0xc7 && (modrm >> 3) & 7 != 0 {
+        if matches!(opcode,0xc6|0xc7) && (modrm >> 3) & 7 != 0 {
             return Err(self.unsupported(Outside::OpcodeExtension { opcode, field: (modrm >> 3) & 7 }));
         }
         if mode!=3 {
@@ -382,15 +399,16 @@ impl<'a> Reader<'a> {
             return Ok(match opcode {
                 0x8b=>Instruction::Load {dst:reg,access:Load{address,width}},
                 0x89=>Instruction::Store(Store {address,width,value:Value::Register(reg)}),
-                0xc7=>Instruction::Store(Store {address,width,value:Value::Immediate(self.move_imm(width)?)}),
+                0xc6|0xc7=>Instruction::Store(Store {address,width,value:Value::Immediate(self.move_imm(width)?)}),
                 _=>unreachable!("memory ModRM profile"),
             });
         }
         let other = Gpr::from_bits(rm, p.b());
-        if opcode == 0xc7 {
-
+        if matches!(opcode,0xc6|0xc7) {
+            if width==Width::Byte&&!p.rex()&&rm>=4 {
+                return Err(self.unsupported(Outside::NarrowEffect));
+            }
             return Ok(Instruction::Move {width,dst:other,src:Value::Immediate(self.move_imm(width)?)});
-
         }
         if opcode == 0x87 && width != Width::Qword {
             return Err(self.unsupported(Outside::NarrowEffect));
@@ -408,7 +426,7 @@ impl<'a> Reader<'a> {
             Width::Qword=>i64::from(i32::from_le_bytes(self.take()?)) as u64,
             Width::Dword=>u64::from(u32::from_le_bytes(self.take()?)),
             Width::Word=>u64::from(u16::from_le_bytes(self.take()?)),
-            Width::Byte=>unreachable!("prefixes select at least a word"),
+            Width::Byte=>u64::from(u8::from_le_bytes(self.take()?)),
         })
     }
 

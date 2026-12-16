@@ -952,3 +952,54 @@ fn actual_wasm_projects_syscall_return_pc_and_flags_snapshot() {
         native_ok(wasm);
     }
 }
+
+#[test]
+fn actual_wasm_projects_vector_and_byte_store_operands() {
+    use read_window_fixture::fixture;
+    use sods_verifieder::{compiler::x86,verifieder::frontier};
+    let cases=[
+        (&[0x0f,0x11,0x43,0x10][..],0usize), // [RBX + 16] <- XMM0
+        (&[0xc6,0x45,0xf0,0x81][..],15usize), // byte [RBP - 16] <- 0x81
+        (&[0xc6,0x05,0xfc,0xff,0xff,0xff,0xab][..],256usize), // byte [next RIP - 4] <- 0xab
+    ];
+    let words=[0,1,15,16,u64::MAX,u64::MAX-7,1<<63,0xa55a_5aa5_a55a_5aa5];
+    for (case,(raw,offset)) in cases.into_iter().enumerate() {
+        let mut code=vec![0x90;offset];
+        code.extend_from_slice(raw);
+        let image=fixture(&code);
+        let pc=0x401000+offset as u64;
+        let meaning=x86::meaning(raw,pc).unwrap();
+        assert_eq!(meaning.flags,x86::Flags::Preserve);
+        if case!=0 {
+            assert_eq!(meaning.store.unwrap().width,x86::Width::Byte);
+        }
+        let source=x86::frontier_source(meaning).unwrap();
+        assert_eq!((source.words,source.phases.len()),(19,1));
+        let artifact=compile(&source).unwrap();
+        let permit=frontier::verify(&image,pc,raw.len(),meaning,&artifact).unwrap();
+        let mut wasm=NativeWasm::new(permit.wasm_bytes(),20,Algebra::Affine);
+        for (i,&a) in words.iter().enumerate() {
+            for (j,&b) in words.iter().enumerate() {
+                let mut input:[u64;19]=std::array::from_fn(|lane| {
+                    words[(i+j+lane)%words.len()].wrapping_add((i*19+lane) as u64)
+                });
+                input[3]=a;
+                input[5]=a;
+                input[16]=!a;
+                input[17]=b;
+                input[18]=words[(i+j)%words.len()];
+                let mut projected=input;
+                match case {
+                    // The owner supplies the bank's exact operands. The
+                    // shared Wasm computes the address and retains both.
+                    0=>projected[16]=a.wrapping_add(16),
+                    1=>{projected[16]=a.wrapping_sub(16);projected[17]=0x81;}
+                    2=>{projected[16]=pc+3;projected[17]=0xab;}
+                    _=>unreachable!(),
+                }
+                wasm.check(&input,&[&artifact.trees[0].nodes[1]],&projected);
+            }
+        }
+        native_ok(wasm);
+    }
+}

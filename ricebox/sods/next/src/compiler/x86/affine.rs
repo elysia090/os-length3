@@ -185,6 +185,12 @@ pub(super) fn lower_with_flags(m: Meaning, words: usize, algebra: Algebra, flags
     Ok(transfer(words,algebra,rows(m,words,algebra,None,flags)?))
 }
 
+pub(super) fn wide_store_address(m:Meaning,address:super::Address)->Result<Cell,DecodeError> {
+    let row=value(super::WORDS_WITH_FRONTIER,Value::EffectiveAddress(address),m.next_rip,Algebra::Affine,None)
+        .ok_or(DecodeError::UnrepresentableEffect{pc:m.pc})?;
+    Ok(Cell::Write{dst:super::FRONTIER_ADDRESS,row})
+}
+
 pub(super) fn frontier(m:Meaning)->Result<Vec<Cell>,DecodeError> {
     use super::{FRONTIER_ADDRESS,FRONTIER_FLAG_SLOTS,FRONTIER_VALUE,frontier_words};
     let words=frontier_words(m);

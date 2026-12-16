@@ -67,6 +67,14 @@ pub fn frontier_source(m:Meaning)->Result<Source,DecodeError> {
     if m.system==Some(SystemEffect::SystemCall64) {
         return syscall::source(m);
     }
+    if let Some(SystemEffect::XmmStore{address,low})=m.system {
+        if m.flags!=Flags::Preserve || m.writes!=[None,None] || m.load.is_some()
+            || m.store.is_some() || m.flow!=Flow::Continue || low.index()%2!=0
+        {return Err(DecodeError::UnrepresentableEffect{pc:m.pc});}
+        let cell=affine::wide_store_address(m,address)?;
+        return Ok(Source{words:WORDS_WITH_FRONTIER,algebra:Algebra::Affine,
+            phases:vec![Phase{next:None,cells:vec![cell]}]});
+    }
     if m.is_quiet() || m.system.is_some()
         || matches!(m.flow,Flow::Return { .. })
         || matches!(m.flow,Flow::IndirectNear(target) if !indirect_frontier(m,target))

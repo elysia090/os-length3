@@ -2,13 +2,13 @@
 use std::sync::Arc;
 
 use crate::{
-    compiler::x86::{ADD_FLAG, AF, Arithmetic, FRONTIER_ADDRESS, FRONTIER_READ, FRONTIER_VALUE, Image, LOGICAL_FLAG,
+    compiler::x86::{ADD_FLAG, AF, Arithmetic, FRONTIER_ADDRESS, FRONTIER_READ, FRONTIER_VALUE, Image, LOGICAL_FLAG, SystemEffect,
         Width, WORDS, WORDS_WITH_FLAGS, WORDS_WITH_FRONTIER, XMM_WORDS, arithmetic_flags, frontier_words, logical_flags},
     model::Cursor,
     verifieder::{frontier::Checked as Frontier, x86::VerifiedImage},
 };
 
-use super::{Execution, ExecutionError, Stop, Work, memory::{Fault,Memory,WriteError}};
+use super::{Execution, ExecutionError, Stop, Work, memory::{Access,Fault,Memory,WriteError}};
 
 /// Architectural order: RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, then R8..R15.
 /// A comparison updates only the six arithmetic flags.
@@ -101,6 +101,8 @@ pub enum FrontierGrantError {
     WrongRip { expected:u64, actual:u64 },
     OutsideDebugOrAlignmentProfile,
     RequestRequiresOwner,
+    OutsideXmmBank{rip:u64},
+    UnresolvedXmm{word:usize},
     OutsideControlTarget { rip:u64 },
     OutsideDataAddressProfile { address:u64 },
     Capacity,
@@ -134,6 +136,12 @@ pub struct FrontierCut {
 pub fn grant_frontier(
     checked:&Frontier, memory:&mut Memory<'_>, state:&mut State, fund:u64,
 )->Result<FrontierCut,FrontierGrantError> {
+    grant_frontier_with_xmm(checked,memory,state,fund,&XmmBank::Unavailable)
+}
+
+pub(super) fn grant_frontier_with_xmm(
+    checked:&Frontier,memory:&mut Memory<'_>,state:&mut State,fund:u64,xmm:&XmmBank,
+)->Result<FrontierCut,FrontierGrantError> {
     let (image,effect,plan)=checked.parts();
     if !memory.belongs_to(image) {return Err(FrontierGrantError::WrongCodeOwner);}
     if effect.pc!=state.rip {
@@ -142,7 +150,11 @@ pub fn grant_frontier(
     if fund==0 {
         return Ok(FrontierCut{used:0,retired:0,stop:FrontierStop::Budget,work:Work::default(),read_bytes:0,written_bytes:0,undefined_rflags:0});
     }
-    if effect.system.is_some() {return Err(FrontierGrantError::RequestRequiresOwner);}
+    let wide=match effect.system {
+        Some(SystemEffect::XmmStore{low,..})=>Some(low.index()),
+        Some(_)=>return Err(FrontierGrantError::RequestRequiresOwner),
+        None=>None,
+    };
     const TF_RF_AC:u64=(1<<8)|(1<<16)|(1<<18);
     if state.rflags&TF_RF_AC!=0 {
         return Err(FrontierGrantError::OutsideDebugOrAlignmentProfile);
@@ -154,6 +166,16 @@ pub fn grant_frontier(
     let mut input=[0;WORDS_WITH_FRONTIER+3];
     let input=&mut input[..frontier_words(effect)];
     input[..WORDS].copy_from_slice(&state.gpr);
+    let mut unresolved=None;
+    if let Some(low)=wide {
+        for (slot,i) in [(FRONTIER_VALUE,low),(FRONTIER_READ,low+1)] {
+            match xmm.word(i) {
+                Some(XmmValue::Known(word))=>input[slot]=word,
+                Some(XmmValue::Origin(_))=>{unresolved.get_or_insert(i);}
+                None=>return Err(FrontierGrantError::OutsideXmmBank{rip:state.rip}),
+            }
+        }
+    }
     let apply=|phase,words:&[u64]|->Result<super::Cut,FrontierGrantError>{
         let out=Execution::new(plan.clone(),words,Cursor{phase,at:0})
             .map_err(FrontierGrantError::CheckedExecution)?.grant(1);
@@ -182,15 +204,33 @@ pub fn grant_frontier(
     work+=tentative.work;
     let next_rip=fixed_next.unwrap_or(tentative.words[FRONTIER_VALUE]);
     if next_rip>=1<<47 {return Err(FrontierGrantError::OutsideControlTarget{rip:next_rip});}
+    let mut store_bytes=[0;16];
+    let mut store_size=0;
     if let Some(store)=effect.store {
+        store_size=checked_bytes(tentative.words[FRONTIER_ADDRESS],store.width)?;
+        store_bytes[..8].copy_from_slice(&tentative.words[FRONTIER_VALUE].to_le_bytes());
+    } else if wide.is_some() {
         let address=tentative.words[FRONTIER_ADDRESS];
-        let size=checked_bytes(address,store.width)?;
-        let value=tentative.words[FRONTIER_VALUE].to_le_bytes();
-        match memory.write_exact(address,&value[..size]) {
-            Ok(())=>written_bytes=size as u8,
+        store_size=16;
+        checked_span(address,store_size)?;
+        if let Some(word)=unresolved {
+            // A denied address determines this event even when the
+            // payload is unobserved. Never publish a placeholder.
+            if let Err(fault)=memory.check_span(address,16,Access::Write) {
+                return Ok(FrontierCut{used:1,retired:0,stop:FrontierStop::Memory(fault),
+                    work,read_bytes,written_bytes:0,undefined_rflags:0});
+            }
+            return Err(FrontierGrantError::UnresolvedXmm{word});
+        }
+        store_bytes[..8].copy_from_slice(&tentative.words[FRONTIER_VALUE].to_le_bytes());
+        store_bytes[8..].copy_from_slice(&tentative.words[FRONTIER_READ].to_le_bytes());
+    }
+    if store_size!=0 {
+        match memory.write_exact(tentative.words[FRONTIER_ADDRESS],&store_bytes[..store_size]) {
+            Ok(())=>written_bytes=store_size as u8,
             Err(WriteError::Capacity)=>return Err(FrontierGrantError::Capacity),
             Err(WriteError::Fault(fault))=>return Ok(FrontierCut{used:1,retired:0,
-                stop:FrontierStop::Memory(fault),work,read_bytes,written_bytes,undefined_rflags:0}),
+                stop:FrontierStop::Memory(fault),work,read_bytes,written_bytes:0,undefined_rflags:0}),
         }
     }
     let pre=state.gpr;
@@ -205,7 +245,10 @@ pub fn grant_frontier(
 }
 
 fn checked_bytes(address:u64,width:Width)->Result<usize,FrontierGrantError> {
-    let size=(width.bits()/8) as usize;
+    checked_span(address,(width.bits()/8) as usize)
+}
+
+fn checked_span(address:u64,size:usize)->Result<usize,FrontierGrantError> {
     if address.checked_add(size as u64).is_none_or(|end|end>1<<47) {
         return Err(FrontierGrantError::OutsideDataAddressProfile{address});
     }

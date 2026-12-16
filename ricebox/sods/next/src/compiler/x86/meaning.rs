@@ -258,6 +258,8 @@ pub enum SystemEffect {
     SystemCall64,
     /// Simultaneous pure word copies in the typed XMM bank.
     XmmWords([BankWrite;2]),
+    /// One unaligned two-word store from the typed bank.
+    XmmStore { address:Address, low:XmmWord },
     RepeatedStore {first:Gpr,count:Gpr,value:Gpr,width:std::num::NonZeroU8},
     LoadTable32 { table: TableRegister, address: Address },
     LoadSegment16 { register: SegmentRegister, selector: Gpr },
