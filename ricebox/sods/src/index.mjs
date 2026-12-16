@@ -22,6 +22,9 @@ const resizableOf=Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,'resizab
 const compileAtLoad=Object.getOwnPropertyDescriptor(WebAssembly,'compile')?.value;
 const nativeCompile=typeof compileAtLoad==='function' && Function.prototype.toString.call(compileAtLoad)==='function compile() { [native code] }'
   ? compileAtLoad : undefined;
+const moduleAtLoad=Object.getOwnPropertyDescriptor(WebAssembly,'Module')?.value;
+const nativeModule=typeof moduleAtLoad==='function' && Function.prototype.toString.call(moduleAtLoad)==='function Module() { [native code] }'
+  ? moduleAtLoad : undefined;
 const copyInto=Uint8Array.prototype.set;
 const apply=Reflect.apply;
 function ownedBytes(bytes) {
@@ -107,33 +110,64 @@ function feedSource(ingress,{source,namespace,bias,explicit}){
   transfer(ingress,namespace);
 }
 
+function installEntry(owner, table, base, module) {
+  new WebAssembly.Instance(module, {entry: {
+    memory: owner.memory, read: owner.sods_region_read, table, base
+  }});
+}
+
+// A Direct packet lives for exactly one synchronous installation. Rust keeps
+// all binding records. A native Module consumes the peer before packet release.
+// A constructor supplied by instrumentation can retain only an owned copy.
+function linkDirect(e) {
+  const length = e.sods_entry_packet(1) >>> 0;
+  if (!length) return; // verified resident prefix
+  let n, module, copy;
+  try {
+    if (length < 16) throw new Error('invalid initial entry packet');
+    const ptr = e.sods_entry_packet(0) >>> 0;
+    const buffer = e.memory.buffer;
+    const view = new DataView(buffer, ptr, length);
+    n = view.getUint32(0, true);
+    if (view.getUint32(4, true) || view.getUint32(8, true) || view.getUint32(12, true)
+        || (n === 0) !== (length === 16)) throw new Error('invalid initial entry packet');
+    if (n) {
+      const peer = new Uint8Array(buffer, ptr + 16, length - 16);
+      if (nativeModule && WebAssembly.Module === nativeModule) module = new nativeModule(peer);
+      else copy = peer.slice();
+    }
+  } finally {
+    e.sods_entry_packet(2);
+  }
+  const table = e.__indirect_function_table;
+  const base = table.grow(n);
+  if (n) installEntry(e, table, base, module ?? new WebAssembly.Module(copy));
+  if (e.sods_entry_bind(base) !== 1) throw new Error('invalid initial entry binding');
+}
+
 // Fixed images keep one relocatable object and at most one compiled entry
 // module. Each launch installs its functions in that owner's table; neither
 // instruction dispatch nor a guest callback goes through this adapter.
-function entryObject(e, owned = false) {
+function entryObject(e) {
   const length = e.sods_entry_packet(1) >>> 0;
-  if (!length && owned) return; // The owner already has a verified resident prefix.
   if (length < 16) throw new Error('invalid initial entry packet');
   const packet = new Uint8Array(e.memory.buffer, e.sods_entry_packet(0) >>> 0, length).slice();
   e.sods_entry_packet(2);
   const view = new DataView(packet.buffer);
   const n = view.getUint32(0, true), end = 16 + view.getUint32(4, true);
   const at = end + 4 * view.getUint32(8, true) + view.getUint32(12, true);
-  if (at > length || (n === 0) !== (at === length) || (owned && at !== 16))
+  if (at > length || (n === 0) !== (at === length))
     throw new Error('invalid initial entry packet');
   let module;
   return {
     link(owner) {
-      if (owned && owner !== e) throw new Error('entry belongs to a different owner');
       const table = owner.__indirect_function_table;
       const base = table.grow(n);
       if (n) {
         module ??= new WebAssembly.Module(packet.subarray(at));
-        new WebAssembly.Instance(module, {entry: {
-          memory: owner.memory, read: owner.sods_region_read, table, base
-        }});
+        installEntry(owner, table, base, module);
       }
-      if (!owned) transfer(owner, packet.subarray(16, end));
+      transfer(owner, packet.subarray(16, end));
       if (owner.sods_entry_bind(base) !== 1) throw new Error('invalid initial entry binding');
     },
     wrap(compiler, wire, bias, explicit) {
@@ -210,6 +244,22 @@ async function openImageCompiler(compilerBytes, fixed) {
   };
 }
 
+// Private recipe retention never consumes catalog updates or templates.
+// Keep Rust negotiation at start, and allocate the JS maps on first use.
+function directLearning(e, makeDirectory, profile) {
+  if (profile === undefined) return;
+  if (profile !== 'S20JQ002' || typeof e.sods_retain_preparation !== 'function'
+      || typeof e.sods_private_recipe_retention !== 'function')
+    return learningCache(makeDirectory, profile);
+  let cache;
+  const get = () => cache ??= learningCache(makeDirectory, profile);
+  return {
+    compile(...args) { return get().compile(...args); },
+    module(id, cap) { return get().module(id, cap); },
+    refused() { get().refused(); }
+  };
+}
+
 /** Launch an ELF in a fresh resident instance without creating a reusable Image.
  * The private instance belongs to this launch. */
 export async function createElfRunner(compilerBytes) {
@@ -229,9 +279,9 @@ export async function createElfRunner(compilerBytes) {
     // consuming argv/env values and attaching owner-local learning.
     await undefined;
     const profile=preparationProfile(e.sods_program_contract?.());
-    const learning=profile===undefined?undefined:learningCache(makeDirectory,profile);
+    const learning=directLearning(e,makeDirectory,profile);
     const state={learning};
-    entryObject(e,true)?.link(e);
+    linkDirect(e);
     const process=attach(e,{
       realtimeMilliseconds,privateCatalog:profile==='S20JQ002',directSnapshot:true
     },learning);

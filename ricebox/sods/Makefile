@@ -20,6 +20,20 @@ define materialize_public_compiler
 endef
 compiler: $(WASM_TARGET)
 
+# Optional Direct distribution. Keep the public compiler and package intact.
+.PHONY: direct-compiler
+direct-compiler: $(WASM_TARGET)
+	@set -eu; out="$(ABS_BUILD)/sods-direct.wasm"; \
+	  tmp=$$(mktemp "$$out.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
+	  "$(NODE)" src/build/compiler.ts "$(ABS_BUILD)/wasm32-unknown-unknown/release/sods.wasm" \
+	    "$$tmp" "$(ABS_BUILD)/catalog-index.wasm" --direct; \
+	  chmod 644 "$$tmp"; mv -f "$$tmp" "$$out"
+
+.PHONY: check-startup
+check-startup: direct-compiler
+	SODS_WASM="$(ABS_BUILD)/sods.wasm" SODS_DIRECT_WASM="$(ABS_BUILD)/sods-direct.wasm" \
+	  "$(NODE)" --test test/runtime/startup-adapter.test.mjs test/runtime/fixed-direct.test.mjs
+
 $(WASM_TARGET): FORCE_RUST_BUILD
 	$(MAKE) -f src/build/compiler.mk build BUILD="$(ABS_BUILD)"
 	$(materialize_public_compiler)
@@ -78,7 +92,7 @@ check-mapped-fp: $(WASM_TARGET)
 	SODS_WASM="$<" $(NODE) test/mapped-fp-oracle.mjs
 
 clean:
-	$(RM) "$(CURDIR)/compiler.wasm" "$(BUILD)/sods.wasm"
+	$(RM) "$(CURDIR)/compiler.wasm" "$(BUILD)/sods.wasm" "$(BUILD)/sods-direct.wasm"
 
 # The package and compiler use the same crate. Keep both test surfaces explicit.
 .PHONY: check-runtime check-runtime-package

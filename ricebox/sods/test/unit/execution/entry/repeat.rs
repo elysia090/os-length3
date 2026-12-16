@@ -114,3 +114,77 @@ fn an_open_entry_hands_off_only_its_first_committed_host_stop() {
         assert!(binding.continuation.is_none());
     }
 }
+
+#[test]
+fn repeated_alu_matches_scalar_registers_and_flags_across_grant_cuts() {
+    let mut seed = 0x6f13_d5cb_3a75_831bu64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for w in [Width::Byte, Width::Word, Width::Dword, Width::Qword] {
+        for alu in [Alu::Adc, Alu::Sbb, Alu::Add, Alu::Sub, Alu::Xor, Alu::And,
+                    Alu::Or, Alu::Compare, Alu::Test] {
+            for i in 0u64..96 {
+                let mut cpu = Cpu::default();
+                let r = Register { index: 0, high: w == Width::Byte && i % 2 == 1 };
+                let s = Register { index: 1, high: false };
+                cpu.flags |= (i >> 1) & CF;
+                cpu.registers[0] = next();
+                let x = match i % 8 { 0 | 1 => 0, 2 | 3 => w.mask(), _ => next() };
+                let b = if i % 8 < 4 { x } else { next() };
+                cpu.write(r, w, if alu == Alu::Sbb { !x } else { x });
+                cpu.registers[1] = b;
+                let src = match i % 5 {
+                    0 => Source::Register(r),
+                    1 | 2 => Source::Register(s),
+                    _ => Source::Immediate(b),
+                };
+                let op = Op::Alu(alu, w, r, src);
+                let mut reference = cpu.clone();
+                for count in [4, 2, 3, 5, 31, 127, 255, 1023] {
+                    for _ in 0..count { op.run(&mut reference, 0); }
+                    op.run_repeated(&mut cpu, 0, 2, count);
+                    assert_eq!(cpu, reference, "{w:?} {alu:?} {i} {count}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn adc_resumes_inside_one_verified_run_and_rechecks_bytes() {
+    use crate::{cache::SpanIndex, memory::{PAGE, READ}};
+    let mut page = [0u8; PAGE];
+    for chunk in page[..3000].chunks_exact_mut(2) {
+        chunk.copy_from_slice(&[0x14, 1]); // adc $1,%al
+    }
+    page[3000..3002].copy_from_slice(&[0x0f, 5]);
+    let mut memory = Memory::default();
+    let frame = memory.new_frame(&page);
+    let mut index = SpanIndex::new(2);
+    let entry = 0x1000;
+    memory.map(entry, frame, READ | EXECUTE, &mut index).unwrap();
+    memory.address_range(entry, PAGE as u64);
+    let (prefix, _, _) = Prefix::discover(&memory, entry, false).unwrap();
+    assert_eq!(prefix.runs.len(), 1);
+    let mut cpu = Cpu { pc: entry, ..Cpu::default() };
+    cpu.registers[0] = 67;
+    let mut reference = cpu.clone();
+    for grant in [1, 3, 251, 1245] {
+        for _ in 0..grant {
+            prefix.runs[0].op.unwrap().run(&mut reference, 0);
+            reference.pc += 2;
+        }
+        assert_eq!(prefix.run(&mut cpu, &memory, grant), Some(grant));
+        assert_eq!(cpu, reference);
+    }
+    assert_eq!(cpu.registers[0], 37);
+    page[100] ^= 1;
+    let other = memory.new_frame(&page);
+    memory.map(entry, other, READ | EXECUTE, &mut index).unwrap();
+    cpu.pc = entry;
+    assert_eq!(prefix.run(&mut cpu, &memory, 10), None);
+}

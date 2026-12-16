@@ -2,6 +2,13 @@
 
 ## Initial direct code
 
+For a deployment using only `openDirect`, `make direct-compiler` also writes
+`sods-direct.wasm` in `BUILD`. This file keeps executable code and the catalog
+directory, omitting the duplicate `sods.engine` template. Use the ordinary
+`compiler.wasm` for `open` and `openFixed`. Reuse the runner or pass a
+precompiled Module to avoid reopening the resident on every launch. Each
+run still owns fresh memory, table, learning state and process inputs.
+
 `createElfRunner` asks the resident CPU to prepare the first PC. A nonempty
 sequence of supported register operations followed by a syscall can run
 directly if all its executable bytes fit in one page. This path needs no
@@ -12,8 +19,11 @@ The [resident prefix](execution/entry/resident.rs) groups consecutive instructio
 only when their bytes match. Each grant rechecks the executable bytes and
 starts at a real instruction boundary. A budget can end inside a group.
 Repeated independent overwrites need only the final value, with the actual
-next PC for a RIP-relative address. Dependent arithmetic still executes
-in order, including carries. The CPU handles the syscall separately.
+next PC for a RIP-relative address. For repeated ADD, SUB, ADC, SBB and
+bitwise operations with an invariant source, the CPU can reconstruct the
+input to the final instruction of this grant. It executes that instruction
+normally for exact flags. A register source sharing the destination register
+keeps ordered execution. The CPU handles the syscall separately.
 
 For other direct entries, the [entry graph](execution/entry/mod.rs) visits up to 4,096 possible
 instruction starts, once per PC in the placed image. It interns identical

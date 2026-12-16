@@ -35,6 +35,17 @@ const viewLength = Function.call.bind(Object.getOwnPropertyDescriptor(
   Object.getPrototypeOf(U8.prototype), 'length').get);
 const defineOwn = Object.defineProperty;
 const snapshotWriters = new WeakMap();
+// A module's custom sections are immutable. Owners still bind separate
+// instances and slots, and old residents still use the ordinary read ABI.
+const scopedReaders = new WeakMap();
+function hasScopedRead(module) {
+  let scoped = scopedReaders.get(module);
+  if (scoped === undefined) {
+    scoped = WebAssembly.Module.customSections(module,'sods.scoped-read.v1').length === 1;
+    scopedReaders.set(module, scoped);
+  }
+  return scoped;
+}
 // One typed I/O bridge per JavaScript realm; no guest state or semantics.
 let clockModule;
 function clockBridge() {
@@ -239,6 +250,12 @@ export function attach(e, {realtimeMilliseconds = Date.now, privateCatalog = fal
     }else code=run(left);
     collect();
     drainReleased();
+    // runProcess consumes only the stop reason on normal grants. Keep
+    // full diagnostics for traps and the public engine.run interface.
+    if (unitsAtEntry !== undefined) {
+      if (code === 0 || code === 6) return {code};
+      if (code === 1) return {code, exit: e.sods_exit()};
+    }
     return { code, exit: code === 1 ? e.sods_exit() : null, pc: BigInt.asUintN(64, e.sods_pc()),
       flags: BigInt.asUintN(64, e.sods_flags()), fault: BigInt.asUintN(64, e.sods_fault_address()) };
   }
@@ -408,7 +425,7 @@ export function attach(e, {realtimeMilliseconds = Date.now, privateCatalog = fal
       }
       if (e.sods_owner() !== owner || e.sods_loop_request() !== request) return false;
       if(retained && e.sods_retain_preparation?.(request,retained)!==1)learning.refused();
-      const scoped = e.sods_region_scoped_read && WebAssembly.Module.customSections(compiled,'sods.scoped-read.v1').length === 1;
+      const scoped = e.sods_region_scoped_read && hasScopedRead(compiled);
       const region = new WebAssembly.Instance(compiled, { engine: { memory,
         read: scoped ? e.sods_region_scoped_read : e.sods_region_read, stack:e.sods_region_stack } });
       const slot = freeSlots.length ? freeSlots.pop() : e.__indirect_function_table.grow(1);

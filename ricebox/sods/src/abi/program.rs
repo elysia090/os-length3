@@ -131,7 +131,7 @@ pub static mut sods_lengths: [u32; 256] = [0; 256];
 pub extern "C" fn sods_compiler() -> u32 {
     let bytes = CONTEXT.with_borrow_mut(|c| std::mem::take(&mut c.input));
     BUILDER.with_borrow_mut(|builder| {
-        *builder = Builder::new(&bytes).ok();
+        *builder = Builder::from_owned(bytes).ok();
         u32::from(builder.is_some())
     })
 }
@@ -167,7 +167,8 @@ pub extern "C" fn sods_program_origin_buffer(original: u64) -> u32 {
 pub extern "C" fn sods_source_begin(length: u64, bias: u64, explicit: u32) -> u32 {
     ADMISSION.with_borrow_mut(|s| *s = None);
     SOURCE_WORK.with_borrow_mut(|s| *s = None);
-    OUTPUT.with_borrow_mut(Vec::clear);
+    // OUTPUT is replaced on success. Release the old root before allocation.
+    OUTPUT.with_borrow_mut(|v| *v = Vec::new());
     SOURCE.with_borrow_mut(|s| {
         *s = if explicit <= 1 {
             elf_source::Reader::new(length, (explicit == 1).then_some(bias)).ok()
@@ -269,7 +270,7 @@ fn translate_input(bias: u64, explicit: u32, mode: Prepare) -> u32 {
     ENTRY.with_borrow_mut(|v| *v = Vec::new());
     ENTRY_WORK.set([0; 7]);
     SOURCE_WORK.with_borrow_mut(|slot| *slot = None);
-    OUTPUT.with_borrow_mut(Vec::clear);
+    OUTPUT.with_borrow_mut(|v| *v = Vec::new());
     let source = SOURCE.with_borrow_mut(Option::take);
     if explicit > 1 {
         return 0;
@@ -390,7 +391,7 @@ pub extern "C" fn sods_stage_entry() -> u32 {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_wrap_entry(bias: u64, explicit: u32) -> u32 {
-    OUTPUT.with_borrow_mut(Vec::clear);
+    OUTPUT.with_borrow_mut(|v| *v = Vec::new());
     if explicit > 1 || active() || super::acknowledged_locked() {
         return 0;
     }
@@ -489,7 +490,7 @@ pub extern "C" fn sods_program_load(bias: u64, explicit: u32) -> u32 {
         c.engine = None;
         c.stop = None;
         let bytes = std::mem::take(&mut c.input);
-        match Program::parse(&bytes).and_then(|p| p.load((explicit == 1).then_some(bias))) {
+        match Program::parse_owned(bytes).and_then(|p| p.load((explicit == 1).then_some(bias))) {
             Ok(engine) => {
                 ADDRESSES.with_borrow_mut(|view| *view = engine.memory.address_view());
                 c.engine = Some(engine);

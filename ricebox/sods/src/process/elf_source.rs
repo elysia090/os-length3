@@ -74,6 +74,22 @@ pub(crate) struct Source {
     parts: Vec<Part>,
     length: u64,
 }
+/// Validated offsets within the encoded source, before selecting its backing.
+pub(super) struct Encoding {
+    parts: Vec<Part>,
+    length: u64,
+    encoded_len: usize,
+}
+impl Encoding {
+    pub(super) fn bind(mut self, bytes: Vec<u8>, base: usize) -> Source {
+        // Both callers pass the exact checked slice, with any namespace gone.
+        assert_eq!(bytes.len().checked_sub(base), Some(self.encoded_len));
+        for p in &mut self.parts {
+            p.at += base;
+        }
+        Source { bytes, parts: self.parts, length: self.length }
+    }
+}
 impl Source {
     pub fn whole(bytes: Vec<u8>) -> Self {
         let length = bytes.len() as u64;
@@ -88,6 +104,11 @@ impl Source {
             }],
             length,
         }
+    }
+    // The owned frame includes a length prefix and range headers. Neither
+    // contributes to the original payload budget or its re-encoded size.
+    fn payload_len(&self) -> usize {
+        self.parts.iter().map(|p| p.range.len()).sum()
     }
     pub fn length(&self) -> u64 {
         self.length
@@ -109,7 +130,7 @@ impl Source {
         self.bytes.get(at..at + length).ok_or(ElfError::Bounds)
     }
     pub fn encoded_len(&self) -> usize {
-        20 + self.parts.len() * 16 + self.bytes.len()
+        20 + self.parts.len() * 16 + self.payload_len()
     }
     pub fn append_encoding(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(MAGIC);
@@ -128,6 +149,9 @@ impl Source {
         out
     }
     pub fn decode(bytes: &[u8]) -> Result<Self, ElfError> {
+        Ok(Self::inspect(bytes)?.bind(bytes.to_vec(), 0))
+    }
+    pub(super) fn inspect(bytes: &[u8]) -> Result<Encoding, ElfError> {
         if bytes.get(..8) != Some(MAGIC) {
             return Err(ElfError::Format);
         }
@@ -144,7 +168,6 @@ impl Source {
             return Err(ElfError::Format);
         }
         let mut parts = Vec::with_capacity(count);
-        let mut owned = Vec::new();
         let mut previous = 0;
         for i in 0..count {
             let start = u64::from_le_bytes(take(bytes, &mut at, 8)?.try_into().unwrap());
@@ -154,19 +177,19 @@ impl Source {
                 return Err(ElfError::Format);
             }
             let n = usize::try_from(n).map_err(|_| ElfError::Bounds)?;
-            let data = take(bytes, &mut at, n)?;
+            let payload = at;
+            take(bytes, &mut at, n)?;
             parts.push(Part {
                 range: Range { start, end },
-                at: owned.len(),
+                at: payload,
             });
-            owned.extend_from_slice(data);
             previous = end;
         }
         if at != bytes.len() || previous != length {
             return Err(ElfError::Format);
         }
-        Ok(Self {
-            bytes: owned,
+        Ok(Encoding {
+            encoded_len: bytes.len(),
             parts,
             length,
         })

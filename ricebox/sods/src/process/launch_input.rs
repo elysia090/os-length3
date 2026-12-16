@@ -22,17 +22,32 @@ impl<'a> Reader<'a> {
     }
 }
 impl Program {
-    pub fn parse(bytes: &[u8]) -> Result<Self, ()> {
-        let mut r = Reader(bytes);
+    fn header(r: &mut Reader<'_>) -> Result<(usize, usize), ()> {
         let elf_length = r.u32()? as usize;
         let count = r.u32()? as usize;
         if elf_length == 0 || elf_length > 64 * 1024 * 1024 || count > crate::process::files::MAX_INPUT_ENTRIES
         {
             return Err(());
         }
+        Ok((elf_length, count))
+    }
+    pub fn parse(bytes: &[u8]) -> Result<Self, ()> {
+        let mut r = Reader(bytes);
+        let (elf_length, count) = Self::header(&mut r)?;
         let source = Source::decode(r.take(elf_length)?).map_err(|_| ())?;
         let files = read_files(&mut r, count)?;
         Ok(Self { source, files })
+    }
+    /// The owner hands over the entire private frame. Borrow only the
+    /// bounded source for validation. Keep its bytes in place until mapping.
+    pub fn parse_owned(mut bytes: Vec<u8>) -> Result<Self, ()> {
+        let mut r = Reader(&bytes);
+        let (elf_length, count) = Self::header(&mut r)?;
+        let base = bytes.len() - r.0.len();
+        let source = Source::inspect(r.take(elf_length)?).map_err(|_| ())?;
+        let files = read_files(&mut r, count)?;
+        bytes.truncate(base + elf_length);
+        Ok(Self { source: source.bind(bytes, base), files })
     }
     pub fn load(self, bias: Option<u64>) -> Result<Engine, ()> {
         let image = Image::parse_source(self.source, bias).map_err(|_| ())?;

@@ -1,14 +1,19 @@
 // Keep the resident CPU and the image-local metadata store in one offline
 // distribution, but never instantiate a guest CPU merely to hold an index.
 import {readFile,writeFile} from 'node:fs/promises';
-const [residentPath,outputPath,directoryPath]=process.argv.slice(2);
+const [residentPath,outputPath,directoryPath,mode]=process.argv.slice(2);
+if (mode!==undefined && mode!=='--direct') throw Error('invalid compiler format');
 const resident=new Uint8Array(await readFile(residentPath));
 const directory=new Uint8Array(await readFile(directoryPath));
 if(WebAssembly.Module.imports(new WebAssembly.Module(directory)).length)
   throw Error('catalog must have no guest or host imports');
 if(WebAssembly.Module.customSections(new WebAssembly.Module(resident),'sods.engine').length)
   throw Error('resident template must not contain sods.engine');
-const parts=[resident,...section('sods.engine',resident),...section('sods.directory',directory)];
+// Only Image builders need a second copy of the resident as a link template.
+// Direct still uses the same executable sections and private recipe directory.
+const parts=[resident];
+if (mode!=='--direct') parts.push(...section('sods.engine',resident));
+parts.push(...section('sods.directory',directory));
 const result=new Uint8Array(parts.reduce((n,b)=>n+b.length,0));
 let at=0;for(const bytes of parts){result.set(bytes,at);at+=bytes.length;}
 await writeFile(outputPath,result);

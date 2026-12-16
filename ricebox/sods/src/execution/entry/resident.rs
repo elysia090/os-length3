@@ -53,6 +53,48 @@ impl Op {
             _ => None,
         }
     }
+    // Skip to the input of the final operation. Nothing between two starts in
+    // a checked Run can observe the intermediate flags or register values.
+    fn skip_alu(cpu: &mut Cpu, op: Alu, w: Width, r: Register, src: Source, count: u32) -> bool {
+        let b = src.read(cpu, w);
+        let a = cpu.read(r, w);
+        let n = u64::from(count - 1);
+        let prior = match op {
+            Alu::Add => a.wrapping_add(b.wrapping_mul(n)),
+            Alu::Sub => a.wrapping_sub(b.wrapping_mul(n)),
+            Alu::Xor => if n & 1 != 0 { a ^ b } else { a },
+            Alu::Or | Alu::And | Alu::Compare | Alu::Test => return true,
+            Alu::Adc | Alu::Sbb if count >= 4 => {
+                // Complementing the SBB destination turns borrow into carry.
+                // Let M = 2^w - 1, x = transformed destination, y = x + CF.
+                // y' = y + b - M * [y + b > M]. Except for the fixed points
+                // (0,0,0) and (M,1,M), y' belongs to 1..=M. Reconstruct
+                // x and CF separately with the penultimate addition.
+                let mask = w.mask();
+                let invert = if op == Alu::Sbb { mask } else { 0 };
+                let x = a ^ invert;
+                let c = cpu.flags & CF;
+                if (x == 0 && c == 0 && b == 0) || (x == mask && c == 1 && b == mask) {
+                    return true;
+                }
+                let k = n - 1;
+                let y = if w == Width::Qword {
+                    // End-around carry avoids u128 division in Wasm.
+                    let sum = u128::from(x) + u128::from(c) + u128::from(b) * u128::from(k);
+                    let (low, overflow) = (sum as u64).overflowing_add((sum >> 64) as u64);
+                    low + u64::from(overflow)
+                } else {
+                    1 + (x + c + b * k - 1) % mask
+                };
+                cpu.flags = (cpu.flags & !CF) | u64::from(y > mask - b);
+                y.wrapping_add(b) ^ invert
+            }
+            _ => return false,
+        };
+        cpu.write(r, w, prior);
+        true
+    }
+
     #[cold]
     #[inline(never)]
     fn run_repeated(self, cpu: &mut Cpu, pc: u64, width: u64, count: u32) {
@@ -63,8 +105,12 @@ impl Op {
             // accepted grant, never to the saved record's original PC.
             Self::Nop | Self::Carry(_) | Self::Move(_, _, Source::Immediate(_)) | Self::Rip(..) =>
                 self.run(cpu, pc + width * u64::from(count)),
+            Self::Alu(op, w, r, src)
+                if !matches!(src, Source::Register(s) if s.index == r.index)
+                    && Self::skip_alu(cpu, op, w, r, src, count) =>
+                self.run(cpu, pc + width * u64::from(count)),
             Self::Move(_, _, Source::Register(_)) | Self::Alu(..) => {
-                // A genuine dependency, including flags, remains sequential.
+                // Source aliases and operations without a proof stay sequential.
                 for i in 1..=count {
                     self.run(cpu, pc + width * u64::from(i));
                 }
