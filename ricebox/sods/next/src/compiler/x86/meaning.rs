@@ -149,6 +149,35 @@ impl Condition {
         (self.base==ConditionBase::Zero).then_some(self.invert)
     }
 
+    /// Determine the condition on every completion of the unknown bits.
+    /// If it varies, return two concrete completions (false, true).
+    pub(crate) fn decide32(self,flags:u32,unknown:u32)->Result<bool,(u32,u32)> {
+        use ConditionBase::*;
+        const CF:u32=1<<0;
+        const PF:u32=1<<2;
+        const ZF:u32=1<<6;
+        const SF:u32=1<<7;
+        const OF:u32=1<<11;
+        let observed=match self.base {
+            Overflow=>OF, Carry=>CF, Zero=>ZF, CarryOrZero=>CF|ZF,
+            Sign=>SF, Parity=>PF, SignedLess=>SF|OF, SignedLessOrEqual=>ZF|SF|OF,
+        };
+        // The other completion dimensions are immaterial. This walks at
+        // most eight assignments to the observed undefined bits.
+        let vary=observed&unknown;
+        let base=flags&!vary;
+        let first=self.holds(u64::from(base));
+        let mut subset=vary;
+        while subset!=0 {
+            let completion=base|subset;
+            if self.holds(u64::from(completion))!=first {
+                return Err(if first {(completion,base)} else {(base,completion)});
+            }
+            subset=(subset-1)&vary;
+        }
+        Ok(first)
+    }
+
     pub fn holds(self,rflags:u64)->bool {
         let flag=|i:u32|rflags&(1u64<<i)!=0u64;
         use ConditionBase::*;

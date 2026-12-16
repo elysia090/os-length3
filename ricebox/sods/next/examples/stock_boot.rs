@@ -40,11 +40,12 @@ fn invalid(name: &str, reason: &str) -> io::Error {
 
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
-    let usage=||invalid("arguments","boot-check INPUT-DIRECTORY [--identity-only]");
+    let usage=||invalid("arguments","boot-check INPUT-DIRECTORY [--identity-only | --identity-rejection]");
     let root=args.next().ok_or_else(usage)?;
-    let identify=match args.next() {
-        None=>false,
-        Some(mode) if mode=="--identity-only" && args.next().is_none()=>true,
+    let (identify,rejection)=match args.next() {
+        None=>(false,false),
+        Some(mode) if mode=="--identity-only" && args.next().is_none()=>(true,false),
+        Some(mode) if mode=="--identity-rejection" && args.next().is_none()=>(true,true),
         _=>return Err(usage()),
     };
     let kernel = load(Path::new(&root), KERNEL)?;
@@ -200,6 +201,7 @@ fn main() -> io::Result<()> {
     );
     println!("groups={groups:?} outside={outside:?}; final={state:?} stack={stack:02x?} gdtr_source={gdtr:02x?} gdt_data={descriptor:02x?} high_stack={high_stack:02x?} unresolved={next:02x?}");
     if identify { check_identity_only(&mut owner,&mut whole)?; }
+    if rejection { check_cpu_rejection(&mut owner,&mut whole)?; }
     Ok(())
 }
 
@@ -232,6 +234,50 @@ fn check_identity_only(owner:&mut owner::ProtectedOwner<'_>,whole:&mut owner::Pr
     let target=(cmp.eip+6).wrapping_add_signed(offset);
     if target!=0x01b5efe6 {return Err(invalid("diagnostic identity","unexpected CPU rejection target"));}
     println!("NOT A BOOT: IdentityOnlyV1 on signed input; CPUID leaf 0 retired at 52, max basic=0; signed CMP retired at 53, CF=1. The next branch would reject at {target:#010x}; branch not retired.");
+    Ok(())
+}
+
+fn check_cpu_rejection(split:&mut owner::ProtectedOwner<'_>,whole:&mut owner::ProtectedOwner<'_>)
+    -> io::Result<()>
+{
+    // Preserve the prior leaf/CMP cut, then fund the untouched signed JB.
+    let branch=whole.run(8192);
+    let step=split.run(1);
+    if (branch.eip,branch.flags,branch.used,branch.retired,branch.total_retired,branch.read,branch.written,branch.stop)
+        != (0x01b5efe6,0x97,1,1,54,0,0,owner::Stop::Control)
+        || step!=(owner::Cut { stop:owner::Stop::Budget,..branch })
+        || split.state()!=whole.state()
+    {return Err(invalid("signed CPU rejection","JB did not retire to the exact rejection target"));}
+    let pop=whole.run(8192);
+    let step=split.run(1);
+    if (pop.eip,pop.used,pop.retired,pop.total_retired,pop.read,pop.written,pop.stop)
+        != (0x01b5efe7,1,1,55,4,0,owner::Stop::Memory)
+        || step!=(owner::Cut { stop:owner::Stop::Budget,..pop })
+        || split.state()!=whole.state()
+    {return Err(invalid("signed CPU rejection","unexpected POPFD cut"));}
+    let returned=whole.run(8192);
+    let advance=split.run(1);
+    let step=split.run(1);
+    if (returned.eip,returned.used,returned.retired,returned.total_retired,returned.read,returned.written,returned.stop)
+        != (0x01000046,2,2,57,4,0,owner::Stop::Control)
+        || (advance.eip,advance.total_retired,step.eip,step.total_retired)!=(0x01b5efec,56,0x01000046,57)
+        || split.state()!=whole.state() || whole.state().gpr[0]!=1 || whole.state().gpr[4]!=0x01b9b000
+    {return Err(invalid("signed CPU rejection","verify_cpu did not return the genuine failure value"));}
+    let rejected=whole.run(8192);
+    let test=split.run(1);
+    let step=split.run(1);
+    if (rejected.eip,rejected.flags,rejected.undefined_rflags,rejected.used,rejected.retired,
+            rejected.total_retired,rejected.read,rejected.written,rejected.stop)
+        != (0x01b5eef7,2,0x10,2,2,59,0,0,owner::Stop::Control)
+        || (test.eip,test.total_retired,step.eip,step.total_retired)!=(0x01000048,58,0x01b5eef7,59)
+        || split.state()!=whole.state()
+    {return Err(invalid("signed CPU rejection","caller did not take the signed failure branch"));}
+    let halt=whole.run(8192);
+    if (halt.eip,halt.used,halt.retired,halt.total_retired,halt.stop)
+        != (0x01b5eef7,0,0,59,owner::Stop::OutsideOpcode {byte:0xf4})
+        || split.run(1)!=halt || split.state()!=whole.state()
+    {return Err(invalid("signed CPU rejection","unexpected boundary at HLT"));}
+    println!("NOT A BOOT: IdentityOnlyV1 signed JB retired at 54 to 0x01b5efe6; verify_cpu returned EAX=1 at 57; caller JNE retired at 59 to 0x01b5eef7. HLT is not retired.");
     Ok(())
 }
 

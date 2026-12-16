@@ -197,3 +197,6 @@ mod cpuid_tests;
 
 #[cfg(test)]
 mod exception_tests;
+
+#[cfg(test)]
+mod branch_tests;

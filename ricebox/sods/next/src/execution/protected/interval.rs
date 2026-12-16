@@ -26,6 +26,7 @@ pub enum Stop {
     OutsideCompatibilityEffect { byte:u8 },
     AlgebraBoundary,
     Control,
+    ConditionUndetermined { false_flags:u32, true_flags:u32 },
     Selection,
     Memory,
     System,
@@ -398,6 +399,16 @@ impl ProtectedOwner<'_> {
                 self.write(address,&value.to_le_bytes()).map_err(fault)?;
                 if advance { state.gpr[4] = address; }
                 (if control { Stop::Control } else { Stop::Memory }, Bytes { read: 0, written: 4 })
+            }
+            Effect::Branch {condition,taken} => {
+                // A branch to the same successor does not observe a
+                // condition in this owner (no branch/debug event source).
+                if taken!=next && condition.decide32(state.rflags,state.undefined_rflags)
+                    .map_err(|(false_flags,true_flags)|Stop::ConditionUndetermined {false_flags,true_flags})?
+                {
+                    next=taken;
+                }
+                (Stop::Control,Bytes::default())
             }
             Effect::Return { frame:ReturnFrame::Far } if window.code==CodeProfile::Compatibility32 => {
                 let prepared=far::prepare(self,state,window.physical,address,word[MEMORY_VALUE] as u32)

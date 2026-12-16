@@ -2,7 +2,7 @@
 //! Project a quiet cell or one observed effect in a common algebra.
 
 use crate::model::{Algebra,Cell};
-use super::{affine, decode::Reader, Address, Base, ClearedFlag, ControlAccess, DecodeError, Flags, FlagsStack, Flow, Meaning, RegisterWrite, ReturnFrame, SegmentRegister, Select, SelectSource, SynchronousFault, SystemEffect, TableRegister, Value, Width};
+use super::{affine, decode::Reader, Address, Base, ClearedFlag, Condition, ControlAccess, DecodeError, Flags, FlagsStack, Flow, Meaning, RegisterWrite, ReturnFrame, SegmentRegister, Select, SelectSource, SynchronousFault, SystemEffect, TableRegister, Value, Width};
 
 pub(crate) const IF: u32 = 1 << 9;
 pub(crate) const DF: u32 = 1 << 10;
@@ -40,6 +40,7 @@ pub(crate) enum Effect {
     Read { target: ReadTarget, stack: bool, advance: bool },
     Write { source: WriteSource, stack: bool, advance: bool, control: bool },
     Return { frame: ReturnFrame },
+    Branch { condition: Condition, taken: u32 },
     Select(Select),
     CompareExchange8 { stack: bool },
     Control(ControlAccess),
@@ -158,6 +159,15 @@ pub(crate) fn lower(bytes:&[u8], eip:u32,selector:u16,flags:u32)->Result<(Cell,A
 fn describe(m:Meaning, cs:u16, opcode:u8) -> Result<(Transfer,After),Outside> {
     if let Some(effect)=m.system { return system(m,effect,cs,Layout::Narrow); }
     if let Flow::Return {frame,stack,width}=m.flow { return stack_return(m,frame,stack,width); }
+    if let Flow::Conditional {target,condition}=m.flow {
+        if m.flags!=Flags::Preserve || m.writes!=[None,None] || m.load.is_some() || m.store.is_some()
+        {return Err(Outside::Encoding);}
+        // The same-width branch in the admitted flat CS takes the low
+        // 32 bits of the shared signed relative address computation.
+        let action=Effect::Branch {condition,taken:target as u32};
+        let transfer=Transfer::Sample {values:[None,None],next_rip:m.next_rip};
+        return Ok((transfer,After::Effect {next:fallthrough(m)?,action}));
+    }
     if m.is_quiet() { return quiet(m,opcode); }
     if m.flags!=Flags::Preserve { return Err(Outside::Encoding); }
     match (m.load,m.store) {

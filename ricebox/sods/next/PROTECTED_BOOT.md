@@ -318,6 +318,38 @@ A second handler deliberately leaves the saved PC unchanged and
 observes another delivery with no UD2 retirement. These cases do not
 modify the signed installer or advance either measured stock cut.
 
+### Observing the checked conditional successor
+
+The flat unpaged owner now admits both plain rel8 and rel32 Jcc through
+one normalized conditional effect. The checked transfer supplies the
+same post-prefix flags used by split grants. For each condition the
+same x86 predicate used by the other instruction families reads at most
+three status bits. Enumerate only the unknown bits in that mask (at
+most eight completions). A uniform predicate gives the next EIP;
+otherwise two completions with the same known bits and opposite
+outcomes explain the refusal. If fallthrough equals the taken target,
+there is no conditional observation to make in this profile. Unknown
+AF never contributes. This does not add any debug/trace source, classify
+unknown instructions as faults, or take a paged or long-mode branch.
+[Intel condition table](https://intel.github.io/SDM/definition/Condition_Holds.html);
+[Intel SDM, EIP-relative conditional transfers](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=196).
+
+The target is the low 32 bits of the shared signed relative calculation,
+a separate next instruction address, not a request to fetch it within
+this cut. A successful funded branch retires once with no architectural
+operand reads or writes. An ambiguous funded branch publishes only
+its already-retired prefix and the refusal; it does not guess a flag
+value or retire the branch.
+
+With the same explicit IdentityOnlyV1 profile, `--identity-rejection`
+funds the signed JB at `0x01b5ef0e` to its checked target
+`0x01b5efe6` (retirement 54). The untouched POPFD/MOV/RET sequence
+really returns EAX=1 from `verify_cpu` (57). The caller's TEST/JNE
+actually reaches the signed halt site at `0x01b5eef7` (59). HLT is
+not retired. This checks a real CPU rejection, not a successful boot.
+The original identity-only cut still ends immediately after signed
+CMP at 53; the ordinary no-profile run still stops at 51.
+
 ## Control-register setup and the first paged cut
 
 The installed unpaged owner permits CPL0 MOV to/from CR0/CR3/CR4 and
@@ -615,8 +647,10 @@ lean -DwarningAsError=true proof/ProtectedLongRead.lean
 lean -DwarningAsError=true proof/ProtectedCpuId.lean
 lean -DwarningAsError=true proof/ProtectedException.lean
 lean -DwarningAsError=true proof/ProtectedInterruptReturn.lean
+lean -DwarningAsError=true proof/ProtectedCondition.lean
 cargo run --release --locked --offline --example stock_boot -- "$DEBIAN_INPUTS"
 cargo run --release --locked --offline --example stock_boot -- "$DEBIAN_INPUTS" --identity-only
+cargo run --release --locked --offline --example stock_boot -- "$DEBIAN_INPUTS" --identity-rejection
 ```
 
 The Lean theorems check the zero-extended carrier and flag-lane
