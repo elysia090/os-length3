@@ -3,7 +3,6 @@
 use crate::elf::{ElfError, Header, Layout};
 
 const MAGIC: &[u8; 8] = b"SODSSRC1";
-const PAGE: usize = 65536;
 const MAX_LOADS: usize = 32;
 const MAX_INITIALIZER: u64 = 8 * 1024 * 1024;
 
@@ -89,10 +88,6 @@ impl Source {
             }],
             length,
         }
-    }
-    /// Stored bytes, not the original sparse file length.
-    pub(crate) fn holds_staging_page(&self) -> bool {
-        self.bytes.len() >= PAGE
     }
     pub fn length(&self) -> u64 {
         self.length

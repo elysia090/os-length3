@@ -2,6 +2,8 @@ use super::*;
 #[test]
 fn wrap_retires_a_slot() {
     let mut s = SpanIndex::new(1);
+    let old = s.new_slot(1, 3).unwrap();
+    s.remove(old.0, false);
     s.slots[0].generation = u32::MAX - 1;
     let h = s
         .insert(
@@ -50,38 +52,37 @@ fn write_generation_wrap_is_exact() {
 }
 
 #[test]
-fn reserving_after_initial_mapping_keeps_events_and_placement_order() {
-    let mut eager = SpanIndex::new(3);
-    let mut late = SpanIndex::loading();
+fn empty_mapping_and_slot_growth_preserve_retirement_order() {
+    let capacity = 8192;
+    let mut index = SpanIndex::new(capacity);
     let byte = ByteSource { frame: 7, offset: 1, mapping: 9 };
-    for index in [&mut eager, &mut late] {
-        index.remap(byte.mapping);
-        index.write(byte.frame, 0, 2);
-    }
-    late.reserve_placements(3);
-    assert_eq!(late.write_generation, eager.write_generation);
-    assert_eq!(late.free, eager.free);
-    let reserved = (late.slots.capacity(), late.free.capacity(), late.scratch.capacity());
-    assert!(reserved.0 >= 3 && reserved.1 >= 3 && reserved.2 >= 3);
-    let mut handles = Vec::new();
-    for i in 0..7 {
-        let h = eager.insert(40 + i, i as u32, &[byte]).unwrap();
-        assert_eq!(late.insert(40 + i, i as u32, &[byte]), Some(h));
+    index.remap(byte.mapping);
+    index.write(byte.frame, 0, 2);
+    assert_eq!((index.slots.capacity(), index.scratch.capacity()), (0, 0));
+    assert_eq!(index.write_generation, 2);
+    let mut handles = Vec::with_capacity(capacity);
+    for i in 0..capacity {
+        let h = index.insert(40 + i as u64, i as u32, &[byte]).unwrap();
+        assert_eq!((h.slot, h.generation), (i as u32, 1));
         handles.push(h);
-        for &old in &handles {
-            assert_eq!(late.get(old), eager.get(old));
-        }
-        assert_eq!(late.work(), eager.work());
     }
-    assert_eq!(late.work().evictions, 4);
-    for index in [&mut eager, &mut late] {
-        index.remap(byte.mapping);
-    }
-    assert_eq!(late.work(), eager.work());
-    assert_eq!(late.work().invalidated, 3);
-    assert_eq!(late.free, eager.free);
-    assert_eq!(reserved, (late.slots.capacity(), late.free.capacity(), late.scratch.capacity()));
-    assert_eq!(late.insert(1, 9, &[byte]), eager.insert(1, 9, &[byte]));
+    assert_eq!(index.live(), capacity);
+    assert_eq!(index.subscriptions(), capacity * 2);
+    assert_eq!(index.work().evictions, 0);
+    let last = index.insert(1, 27, &[byte]).unwrap();
+    assert_eq!((last.slot, last.generation), (0, 2));
+    assert_eq!(index.get(handles[0]), None);
+    assert_eq!(index.work().evictions, 1);
+    index.remap(byte.mapping);
+    assert_eq!(index.live(), 0);
+    assert_eq!(index.subscriptions(), 0);
+    assert_eq!(index.work().invalidated, capacity as u64);
+    assert!(handles.iter().all(|&h| index.get(h).is_none()));
+    assert_eq!(index.get(last), None);
+    // The remap walks newest to oldest and reuses the tail first.
+    let reused = index.insert(1, 29, &[byte]).unwrap();
+    assert_eq!((reused.slot, reused.generation), (1, 2));
+    assert_eq!(index.get(reused), Some(29));
 }
 
 #[test]

@@ -41,19 +41,8 @@ struct Slot {
     marked: u64,
     rule: u32,
     pc: u64,
+    // First membership when live; next recyclable slot after unlinking.
     first: Id,
-}
-impl Default for Slot {
-    fn default() -> Self {
-        Self {
-            generation: 0,
-            live: false,
-            marked: 0,
-            rule: 0,
-            pc: 0,
-            first: NONE,
-        }
-    }
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +68,8 @@ pub struct InvalidationWork {
 /// physical membership per page. The worklist is sized at admission, not write.
 pub struct SpanIndex {
     slots: Vec<Slot>,
-    free: Vec<Id>,
+    capacity: usize,
+    free: Id,
     physical: PhysicalIndex,
     maps: Vec<Id>,
     members: Arena<Membership>,
@@ -90,18 +80,13 @@ pub struct SpanIndex {
     work: InvalidationWork,
 }
 impl SpanIndex {
+    /// Capacity limits admitted placements, not memory reserved at launch.
     pub fn new(capacity: usize) -> Self {
-        let mut index = Self::loading();
-        index.reserve_placements(capacity);
-        index
-    }
-
-    /// A fresh image is mapped before it can acquire a code placement.
-    /// Keep the same index for mapping events and later execution.
-    pub(crate) fn loading() -> Self {
+        assert!(capacity > 0 && capacity < u16::MAX as usize);
         Self {
             slots: Vec::new(),
-            free: Vec::new(),
+            capacity,
+            free: NONE,
             physical: PhysicalIndex::default(),
             maps: Vec::new(),
             members: Arena::default(),
@@ -111,14 +96,6 @@ impl SpanIndex {
             next_victim: 0,
             work: InvalidationWork::default(),
         }
-    }
-
-    /// Allocate once during admission, never on a write or invalidation.
-    pub(crate) fn reserve_placements(&mut self, capacity: usize) {
-        assert!(self.slots.is_empty() && capacity > 0 && capacity < u16::MAX as usize);
-        self.slots = (0..capacity).map(|_| Slot::default()).collect();
-        self.free = (0..capacity as Id).rev().collect();
-        self.scratch = Vec::with_capacity(capacity);
     }
 
     #[cfg(any(target_arch = "wasm32", test))]
@@ -265,25 +242,39 @@ impl SpanIndex {
     }
 
     fn new_slot(&mut self, pc: u64, rule: u32) -> Option<(Id, u32)> {
-        if self.free.is_empty() {
-            self.make_slot()?;
+        if self.free == NONE && self.slots.len() == self.capacity {
+            self.evict_slot()?;
         }
-        let id = self.free.pop()?;
-        let generation = self.slots[id as usize].generation.checked_add(1)?;
-        self.slots[id as usize] = Slot {
-            generation,
-            live: true,
-            rule,
-            pc,
-            ..Slot::default()
-        };
+        if self.free == NONE {
+            let id = self.slots.len() as Id;
+            if self.slots.len() == self.slots.capacity() {
+                self.grow_placement_buffers();
+            }
+            self.slots.push(Slot { generation: 1, live: true, marked: 0, rule, pc, first: NONE });
+            return Some((id, 1));
+        }
+        let id = self.free;
+        let slot = &mut self.slots[id as usize];
+        let generation = slot.generation.checked_add(1)?;
+        self.free = slot.first;
+        *slot = Slot { generation, live: true, marked: 0, rule, pc, first: NONE };
         Some((id, generation))
     }
 
     #[cold]
     #[inline(never)]
-    fn make_slot(&mut self) -> Option<()> {
-        while self.free.is_empty() {
+    fn grow_placement_buffers(&mut self) {
+        self.slots.reserve(1);
+        let limit = self.slots.capacity().min(self.capacity);
+        // A write can collect every created slot once. Provision that
+        // worklist before publishing any newly admitted placements.
+        self.scratch.reserve_exact(limit - self.scratch.len());
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn evict_slot(&mut self) -> Option<()> {
+        while self.free == NONE {
             let mut victim = None;
             for _ in 0..self.slots.len() {
                 let i = self.next_victim;
@@ -356,7 +347,8 @@ impl SpanIndex {
         s.live = false;
         s.first = NONE;
         if s.generation != u32::MAX {
-            self.free.push(slot);
+            s.first = self.free;
+            self.free = slot;
         }
         if eviction {
             self.work.evictions += 1;

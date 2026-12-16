@@ -157,32 +157,18 @@ impl Engine {
         Self::from_image(Image::parse_at(bytes, bias)?)
     }
     pub(crate) fn from_image(image: Image) -> Result<Self, ElfError> {
-        let defer = image.source.holds_staging_page();
-        let mut e = if defer {
-            Self::with_index(image.base, image.length, SpanIndex::loading())
-        } else {
-            Self::new(image.base, image.length)
-        };
+        let mut e = Self::new(image.base, image.length);
         e.load_work = image.map(&mut e.memory, &mut e.index)?;
         e.cpu.pc = image.entry;
         e.entry = image.entry;
         e.phdr = image.phdr;
         e.phnum = image.phnum;
-        // A released source page can hold the free list or worklist. Let
-        // the allocator reuse it without retaining the image into execution.
-        drop(image);
-        if defer {
-            e.index.reserve_placements(Self::SPAN_CAPACITY);
-        }
         Ok(e)
     }
     pub fn new(base: u64, length: u32) -> Self {
-        Self::with_index(base, length, SpanIndex::new(Self::SPAN_CAPACITY))
-    }
-    fn with_index(base: u64, length: u32, index: SpanIndex) -> Self {
         Self {
             memory: Memory::default(),
-            index,
+            index: SpanIndex::new(Self::SPAN_CAPACITY),
             rules: RuleStore::default(),
             entry_code: None,
             #[cfg(target_arch = "wasm32")]

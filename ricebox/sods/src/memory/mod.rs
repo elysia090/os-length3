@@ -692,7 +692,7 @@ impl Memory {
         _source_lo: u64,
         _source_hi: u64,
     ) {
-        self.install_load_extent(lo, frames, permissions, &[], &mut SpanIndex::loading(), true)
+        self.install_load_extent(lo, frames, permissions, &[], &mut SpanIndex::new(crate::runtime::Engine::SPAN_CAPACITY), true)
             .expect("test layout");
     }
 

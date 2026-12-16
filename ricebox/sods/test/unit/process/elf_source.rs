@@ -134,7 +134,7 @@ fn range_subtraction_matches_an_independent_small_byte_set() {
 #[test]
 fn canonical_source_keeps_the_same_storage_across_all_elf_file_layouts() {
     assert!(Reader::new(64, None).unwrap().finish().is_err());
-    let page = PAGE as u64;
+    let page = 64 * 1024_u64; // One WebAssembly linear-memory page.
     let exact = page - 256 - 17;
     for (offset, size, middle, last_offset) in [
         (0, 256, 17, 0x2040),

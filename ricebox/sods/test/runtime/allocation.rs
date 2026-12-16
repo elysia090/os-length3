@@ -50,3 +50,23 @@ fn actual_invalidation_allocates_nothing_after_admission() {
     assert_eq!(index.subscriptions(), 0);
     assert_eq!(index.work().invalidated, 32);
 }
+
+#[test]
+fn empty_index_and_full_invalidation_do_not_allocate() {
+    TRACK.set(true);
+    let mut index = SpanIndex::new(8192);
+    index.remap(0);
+    index.write(0, 0, 16);
+    TRACK.set(false);
+    assert_eq!(COUNT.get(), 0);
+    for pc in 0..8192 {
+        index.insert(pc, 1, &[ByteSource { frame: 0, offset: 0, mapping: 0 }]).unwrap();
+    }
+    TRACK.set(true);
+    index.write(0, 0, 1);
+    index.remap(0);
+    TRACK.set(false);
+    assert_eq!(COUNT.get(), 0);
+    assert_eq!(index.live(), 0);
+    assert_eq!(index.work().invalidated, 8192);
+}
