@@ -120,92 +120,70 @@ Linux x86-64:
 
 ```sh
 make compiler
-taskset -c 0 node test/timing/direct.mjs "$PWD" 32
+NODE_DISABLE_COMPILE_CACHE=1 taskset -c 0 node test/timing/direct.mjs "$PWD" 32
 ```
 
-Each [sample](timing/direct.mjs) runs in a fresh Node process. The clock
-starts at `createElfRunner(compilerBytes)`, after the SDK and ELF have
-been read. First write is the first guest stdout callback. Exit is when
-`runElf` resolves. All runs check stdout and status 37 against native Linux.
-The output records the compiler and ELF hashes and the individual samples.
+Each [sample](timing/direct.mjs) uses a fresh Node process. The clock starts
+at `createElfRunner(compilerBytes)`, after reading the SDK and ELF. Runner
+ready is when that call resolves. First stdout is the first guest `write`
+callback on fd 1, not a guest memory store. Exit is when `runElf` resolves.
+The harness checks stdout and status 37 against native Linux. The output
+includes the compiler and ELF hashes and the individual samples.
 
-Reference run of source revision `e54409801bc74fbf7a916902eedf33605454614c`:
-Linux x86-64, AMD EPYC 9V74, CPU 0, Node 24.24.0 (V8
-13.6.233.17-node.66), Rust 1.91.1. Official compiler SHA-256
-`ca294fa4dbb94ea132fe60b7c9c8aa18add9d11f46647be3b78b40d05cd7ec64`.
-Each cell is p50 / p95 in ms over 32 starts. The p95 is the nearest-rank
-value from the reported raw sample rows.
+Measured on 2026-12-16 JST: Linux x86-64, AMD EPYC 9V74, CPU 0 pinned,
+Node 24.24.0 (V8 13.6.233.17-node.66), Rust 1.91.1. Compiler SHA-256:
+`d0e2e9c66bf6444e876a6789b09da1babc1d5dd4050189f600656b6ccfa330f8`.
+Each cell is p50 / p95 in ms over 32 starts. The p95 is nearest-rank.
 
 | Guest | Runner ready | First stdout | Exit |
 | --- | ---: | ---: | ---: |
-| Write and exit | 4.344 / 5.388 | 9.500 / 12.261 | 10.199 / 13.045 |
-| Write, 3,072 NOPs, exit | 4.154 / 5.462 | 9.018 / 12.612 | 10.042 / 13.969 |
-| Write, 1,500 dependent ADCs, exit | 4.417 / 6.591 | 9.775 / 14.354 | 11.163 / 16.474 |
-| 4,080 ADDs per lap, 4,096 laps, indirect return to the lap | 4.474 / 6.363 | 219.260 / 277.366 | 219.615 / 277.636 |
-| Eight indirect scans of a 6 MiB zero-filled extent with one changed word | 4.280 / 5.270 | 16.219 / 21.882 | 16.428 / 22.122 |
+| Write and exit | 4.429 / 9.917 | 9.454 / 21.960 | 10.168 / 24.812 |
+| Write, 3,072 NOPs, exit | 4.533 / 7.112 | 9.444 / 14.376 | 10.470 / 15.589 |
+| Write, 1,500 dependent ADCs, exit | 4.328 / 13.361 | 9.461 / 24.585 | 10.764 / 27.618 |
+| 4,080 ADDs per lap, 4,096 laps, indirect return to the lap | 4.392 / 6.861 | 15.273 / 19.541 | 16.147 / 20.471 |
+| Eight indirect scans of a 6 MiB zero-filled extent with one changed word | 4.497 / 7.913 | 17.166 / 24.212 | 17.391 / 24.401 |
 
-For the repeated ADD guest, 4,080 counts only the ADDs. A complete taken
-lap also retires DEC, JZ, and the indirect JMP. The final lap does not take
-that JMP. When diagnosing this workload, count complete laps and partial
-stops separately. A grouped ADD span does not establish that the loop
-backedge runs in the same body.
+The NOPs and ADCs execute **after** first stdout. For the repeated ADD guest,
+4,080 counts only the ADDs. Each taken lap also retires DEC, JZ, and an
+indirect JMP; the final lap omits JMP. The region accounts for 16,723,967
+retirements. In 16 separate instrumented launches, all of those retirements
+used the same register-span route, with 12–13 invocations per launch.
+Of the 4,096 laps in each launch, 4,084–4,085 each completed without an
+intervening return. The remaining laps crossed a budget boundary. Those
+counts are separate from the wall-time samples.
 
 ## Steady finite grants
 
-The [finite-grant harness](timing/steady.mjs) times `owner.run` through
-the source-level interface after preparing and warming up the owner. Cold
-launch and the requested region compilation are outside the timed interval.
-Each sample measures exactly 240,000,000 guest retirements after a
-6,000,000-retirement warm-up. The loop runs four dependent 64-bit ADDs,
-DEC32 or DEC64, and JNZ. At the end it writes live registers and flags;
-the harness checks that output and exit 37 against native Linux.
+The [finite-grant harness](timing/steady.mjs) times `owner.run` through the
+source-level interface. Launch, region preparation, and warm-up are outside
+the timed interval. Each trial measures exactly 240,000,000 guest
+retirements after a 6,000,000-retirement warm-up. The loop contains four
+dependent 64-bit ADDs, DEC32 or DEC64, and JNZ. At the end the guest writes
+live register values and flags; the harness checks stdout and exit 37
+against native Linux.
 
 ```sh
-taskset -c 1 node test/timing/steady.mjs compiler.wasm 32 whole 16
-taskset -c 1 node test/timing/steady.mjs compiler.wasm 32 capped 16
+export NODE_DISABLE_COMPILE_CACHE=1
+for width in 32 64; do
+  for mode in whole capped; do
+    taskset -c 0 node test/timing/steady.mjs compiler.wasm "$width" "$mode" 16
+  done
+done
 ```
 
-On the same compiler and host, the whole-grant DEC32 and DEC64 results
-were 3.886 / 11.888 µs and 4.051 / 15.773 µs (p50 / p95, 16 owners).
-These are costs of applying a composed affine transformation. The engine
-accounts for every guest retirement, but does not physically repeat the
-four ADDs 40 million times. Report this case as elapsed time for one grant,
-not as an instruction latency or a general throughput figure.
+Same compiler and host as above. Each time is p50 / p95 over 16 owners.
+At this sample size nearest-rank p95 is the slowest sample.
 
-With a cap of 8,192, the same measured retirement count took 29,297
-calls. DEC32 took 17.706 / 43.918 ms and DEC64 took 16.684 / 44.339 ms,
-including those calls. The engine counted 239,941,406 of 240,000,000
-retirements as compiled in each capped sample. Compiled retirement is not
-proof that the full-lap body handled all of it.
+| Counter | Grant | Calls | Elapsed |
+| --- | --- | ---: | ---: |
+| DEC32 | Whole | 1 | 3.385 / 73.409 µs |
+| DEC64 | Whole | 1 | 3.526 / 12.238 µs |
+| DEC32 | Capped at 8,192 | 29,297 | 9.770 / 27.261 ms |
+| DEC64 | Capped at 8,192 | 29,297 | 10.237 / 29.164 ms |
 
-## First command output: matched cold and warm measurements
-
-This test measures a real `bash --noprofile --norc -c` from the pinned
-Ricebox 0.0.1 package. It does **not** time an interactive prompt, Debian
-boot, native application startup, or package installation. Each trial starts
-Chrome with an empty profile and creates a new dedicated Worker and Image.
-Its second run reuses the Image, not the guest's memory, registers or nonce.
-The first line must contain the fresh nonce. Both runs must then produce the
-complete original stdout/stderr and exit 37.
-
-Build both user-mode compilers with the same toolchain; pass the matching
-source directory from each checkout. From the repository root:
-
-```sh
-python3 ricebox/sods/test/package-profile.py "$GUEST" --timing-inputs "$INPUTS"
-node ricebox/sods/test/timing/run.mjs \
-  --elf "$INPUTS/bash" --grants "$INPUTS/files.json" \
-  --before-src "$BEFORE/ricebox/sods/src" --before-wasm "$BEFORE/target/sods/sods.wasm" \
-  --after-src "$AFTER/ricebox/sods/src" --after-wasm "$AFTER/target/sods/sods.wasm" \
-  --chrome "$CHROME"
-```
-
-`GUEST` is the offline release's `payload/guest` and `INPUTS` must not
-already exist. The runner reports individual paired trials so startup phases,
-time to the first verified line, and time to observed exit can be compared
-without summing overlapping spans.
-
-The summary separates browser start, Worker start, the first byte inside
-the Worker, the verified line observed by the page, and observed exit.
-Keep the compiler, module, ELF and grants hashes with the measurements.
-These browser numbers are not interchangeable with the direct SDK test.
+Whole grants apply a composed affine transformation, not 40 million
+physical executions of each ADD. These are elapsed grant times, not
+individual instruction latencies or a throughput estimate for loops
+that must execute every operation. The capped measurements include all
+calls. All 240,000,000 retirements were counted as compiled in every
+trial. That counter alone does not identify the full-lap body.
