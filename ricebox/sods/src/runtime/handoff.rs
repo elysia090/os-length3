@@ -1,7 +1,6 @@
 //! The owner may replace a closed lap only at the return to its header.
 //! Preparation, publication, and resumption are separate events.
 use super::{Engine, Stop};
-use crate::code::Executed;
 
 #[derive(Clone, Copy)]
 pub(super) struct HandoffTicket {
@@ -11,8 +10,13 @@ pub(super) struct HandoffTicket {
 }
 
 impl Engine {
-    pub(super) fn prepare_joined_lap_at_exit(&mut self, exit: &Executed) -> Option<Stop> {
-        let (entry, generation) = exit.closing_handoff?;
+    #[inline(never)]
+    pub(super) fn prepare_joined_lap_at_exit(
+        &mut self,
+        entry: u32,
+        generation: u64,
+        backedge: u64,
+    ) -> Option<Stop> {
         if self.linked.is_none()
             || self.catalog.request().is_some()
             || self.external_calls
@@ -24,7 +28,7 @@ impl Engine {
         if !self.code.begin_join_attempt(entry, generation)
             || !self.code.prepare_joined_lap(
                 header,
-                Some(exit.last_pc),
+                Some(backedge),
                 &self.index,
                 &self.memory,
                 Some(&self.cpu),
@@ -39,7 +43,7 @@ impl Engine {
             work_at_request: self.work.units,
             header_pc: header,
         });
-        Some(Stop::Hot { header, backedge: exit.last_pc })
+        Some(Stop::Hot { header, backedge })
     }
 
     pub(super) fn abandon_handoff(&mut self) {

@@ -3,7 +3,8 @@
 use crate::{
     cache::SpanIndex,
     memory::{EXECUTE, Memory, READ},
-    region::Graph,
+    region::{Graph, Plan},
+    tier::SpanKernel,
     rule::{RuleStore, Work},
 };
 use std::{
@@ -38,7 +39,7 @@ fn guest_bytes(cc: u8, reads_memory: bool) -> Vec<u8> {
     bytes
 }
 
-fn compile(bytes: &[u8], count: usize) -> Vec<u8> {
+fn observed_plan(bytes: &[u8], count: usize, allow_local: bool) -> Plan {
     let mut memory = Memory::default();
     let mut spans = SpanIndex::new(count.max(32));
     let frame = memory.new_frame(bytes);
@@ -70,9 +71,15 @@ fn compile(bytes: &[u8], count: usize) -> Vec<u8> {
             graph.retired(block, next);
         }
     }
-    let plan = graph.plan(ENTRY, &spans, |_| false).unwrap();
+    let plan = graph
+        .plan_with_local(ENTRY, &spans, allow_local, |_| false)
+        .unwrap();
     assert_eq!(plan.operations.len(), count);
-    plan.compile().unwrap()
+    plan
+}
+
+fn compile(bytes: &[u8], count: usize) -> Vec<u8> {
+    observed_plan(bytes, count, false).compile().unwrap()
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -208,4 +215,59 @@ fn counted_register_loop_prefixes() {
     }
     drop(input);
     assert!(node.wait().unwrap().success());
+}
+
+// The ordinary SDK emits this exact stack-import peer for WordCopy. Its
+// run/resume exports share the same body and zero fuel never enters stack.
+const SPAN_PEER: &[u8; 88] = b"\x00\x61\x73\x6d\x01\x00\x00\x00\x01\x0e\x02\x60\x02\x7f\x7f\x01\
+    \x7f\x60\x03\x7f\x7e\x7e\x01\x7f\x02\x10\x01\x06\x65\x6e\x67\x69\
+    \x6e\x65\x05\x73\x74\x61\x63\x6b\x00\x01\x03\x02\x01\x00\x07\x10\
+    \x02\x03\x72\x75\x6e\x00\x01\x06\x72\x65\x73\x75\x6d\x65\x00\x01\
+    \x0a\x16\x01\x14\x00\x20\x01\x45\x04\x40\x41\x00\x0f\x0b\x20\x00\
+    \x20\x01\xad\x42\x00\x10\x00\x0b";
+
+#[test]
+fn word_span_keeps_the_exact_peer_but_rejects_a_false_edge() {
+    let bytes = [
+        0x48, 0x8b, 0x06, // mov (%rsi), %rax
+        0x48, 0x89, 0x07, // mov %rax, (%rdi)
+        0x48, 0x83, 0xc6, 0x08, // add $8, %rsi
+        0x48, 0x83, 0xc7, 0x08, // add $8, %rdi
+        0xff, 0xc9, // dec %ecx
+        0x75, 0xee, // jnz to the first load
+    ];
+    let mut plan = observed_plan(&bytes, 6, true);
+    for direct in [false, true] {
+        assert!(matches!(plan.span_kernel(direct), Some(SpanKernel::WordCopy(_))));
+        for cursor in [false, true] {
+            assert_eq!(
+                plan.compile_with_loops(direct, cursor).as_deref(),
+                Some(SPAN_PEER.as_slice())
+            );
+        }
+    }
+    let branch = plan.operations.last_mut().unwrap();
+    branch.taken = branch.fallthrough;
+    assert!(plan.span_kernel(true).is_none());
+    // The ordinary emitter cannot implement this memory store as a
+    // register operation after the exact copy proof was lost.
+    assert!(plan.compile_with_loops(true, true).is_none());
+}
+
+#[test]
+fn scalar_fp_does_not_bypass_direct_negotiation() {
+    let bytes = [
+        0xf2, 0x0f, 0x58, 0xc1, // addsd %xmm1, %xmm0
+        0xff, 0xc9, // dec %ecx
+        0x75, 0xf8, // jnz to the first add
+    ];
+    let plan = observed_plan(&bytes, 3, true);
+    assert!(matches!(plan.span_kernel(true), Some(SpanKernel::FloatTape(shape)) if shape.floating));
+    for cursor in [false, true] {
+        assert_eq!(
+            plan.compile_with_loops(true, cursor).as_deref(),
+            Some(SPAN_PEER.as_slice())
+        );
+        assert!(plan.compile_with_loops(false, cursor).is_none());
+    }
 }

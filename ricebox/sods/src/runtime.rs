@@ -1280,7 +1280,11 @@ impl Engine {
                 match self.account_compiled(execution, &mut left, linked) {
                     Ok(true) => {
                         #[cfg(target_arch = "wasm32")]
-                        if left != 0 && let Some(stop) = self.prepare_joined_lap_at_exit(execution) {
+                        if left != 0
+                            && let Some((entry, generation)) = execution.closing_handoff
+                            && let Some(stop) =
+                                self.prepare_joined_lap_at_exit(entry, generation, execution.last_pc)
+                        {
                             return stop;
                         }
                         continue;

@@ -534,6 +534,12 @@ impl Plan {
                     .unwrap_or_else(|| byte_copy::ByteCopy::span_module(true)),
             });
         }
+        self.compile_region(direct_loops, allow_cursor)
+    }
+
+    // Span kernels return their own module without entering the region emitter.
+    #[inline(never)]
+    fn compile_region(&self, direct_loops: bool, allow_cursor: bool) -> Option<Vec<u8>> {
         let n = self.operations.len();
         if n == 0 || n > 128 {
             return None;
