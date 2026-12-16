@@ -252,6 +252,16 @@ pub struct BankWrite {pub dst:XmmWord,pub source:BankSource}
 /// State or memory observations that are not ordinary unconditional
 /// register rows. A selector is not a physical address, and a conditional
 /// memory source is not an optional read.
+/// An architecturally established fault, not a translation refusal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SynchronousFault { InvalidOpcode }
+
+impl SynchronousFault {
+    pub fn vector(self)->u8 {
+        match self { Self::InvalidOpcode=>6 }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SystemEffect {
     /// User-mode SYSCALL event before privilege/host observation.
@@ -263,6 +273,7 @@ pub enum SystemEffect {
     /// One unaligned two-word store from the typed bank.
     XmmStore { address:Address, low:XmmWord },
     CpuId,
+    Fault(SynchronousFault),
     RepeatedStore {first:Gpr,count:Gpr,value:Gpr,width:std::num::NonZeroU8},
     LoadTable32 { table: TableRegister, address: Address },
     LoadSegment16 { register: SegmentRegister, selector: Gpr },

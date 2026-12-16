@@ -1,8 +1,8 @@
 //! One mode-checked boot interval through its first typed effect.
 
-use super::{far, paged_effect, Fault, PagedDescriptorError, PagedOperandError, PagedReturnError, ProtectedOwner, WideRegisters};
+use super::{exception, far, paged_effect, DeliveryError, Fault, PagedDescriptorError, PagedOperandError, PagedReturnError, ProtectedOwner, WideRegisters};
 use crate::{
-    compiler::{self, x86::{RegisterWrite, ReturnFrame, SegmentRegister, Select, Value, TableRegister, protected::{
+    compiler::{self, x86::{RegisterWrite, ReturnFrame, SegmentRegister, Select, SynchronousFault, Value, TableRegister, protected::{
         self, After, Effect, Known, Layout, Operation, Outside, ReadTarget, WriteSource, DF, DF_SLOT, FLAG_SNAPSHOT, IF, IF_SLOT,
         MEMORY_ADDRESS, MEMORY_VALUE, WIDE_WORDS,
     }}},
@@ -46,6 +46,8 @@ pub enum Stop {
     Flags(FlagsError),
     ControlState(ControlError),
     CpuId(CpuIdError),
+    Exception { cause:SynchronousFault, origin:u32 },
+    ExceptionDenied { cause:SynchronousFault, reason:DeliveryError },
     CheckedCut,
 }
 impl From<Outside> for Stop {
@@ -78,6 +80,11 @@ pub struct Cut {
 
 #[derive(Default)]
 struct Bytes { read: u8, written: u8 }
+
+enum Publication {
+    Retired(Stop,Bytes),
+    Delivered { cause:SynchronousFault, origin:u32, bytes:Bytes },
+}
 
 enum Frontier {
     Boundary(Stop),
@@ -174,21 +181,23 @@ impl ProtectedOwner<'_> {
         let Some(mut state) = publish_quiet(before, eip, &word,code.layout()) else {
             return self.result(0, 0, Stop::CheckedCut, 0, None, Bytes::default());
         };
-        if self.retired.checked_add(u64::from(instructions)).is_none() {
+        let quiet=instructions-u32::from(matches!(end,Frontier::Effect { .. }));
+        let max_retired=if matches!(end,Frontier::Effect {action:Effect::Fault(_),..}) {quiet} else {instructions};
+        if self.retired.checked_add(u64::from(max_retired)).is_none() {
             return self.result(0, 0, Stop::CheckedCut, 0, None, Bytes::default());
         }
         let mut projection=known.map(|known|WideRegisters::projected(known,&word));
-        let quiet = instructions - u32::from(matches!(end,Frontier::Effect { .. }));
         if quiet != 0 { state.ss_shadow = false; }
         let (retired, stop, bytes) = match end {
             Frontier::Boundary(stop) => (instructions, stop, Bytes::default()),
             Frontier::Effect { next, action } => match self.observe(&mut state, projection.as_mut(), &word, next, action,window) {
-                Ok((stop, bytes)) => (
+                Ok(Publication::Retired(stop,bytes)) => (
                     instructions,
-                    if instructions == budget { Stop::Budget } else { stop },
+                    if instructions==budget {Stop::Budget} else {stop},
                     bytes,
                 ),
-                Err(stop) => (instructions - 1, stop, Bytes::default()),
+                Ok(Publication::Delivered {cause,origin,bytes})=>(quiet,Stop::Exception {cause,origin},bytes),
+                Err(stop)=>(quiet,stop,Bytes::default()),
             },
         };
         // No callback or other access can observe this before all state,
@@ -288,7 +297,7 @@ impl ProtectedOwner<'_> {
 
     fn observe(&mut self, state:&mut ProtectedEntry, projection:Option<&mut WideRegisters>,
                word:&[u64], mut next:u32, action:Effect, window:Window)
-        -> Result<(Stop,Bytes),Stop>
+        -> Result<Publication,Stop>
     {
         let layout=window.code.layout();
         let linear=word[layout.slot(MEMORY_ADDRESS)];
@@ -348,6 +357,15 @@ impl ProtectedOwner<'_> {
                     state.gpr[2]=(found>>32) as u32;
                 }
                 (Stop::Memory,Bytes {read:8,written:8})
+            }
+            Effect::Fault(cause) => {
+                // This is the first not-retired instruction in the checked
+                // prefix. Delivery does not execute it or fetch the handler.
+                let origin=state.eip;
+                let receipt=exception::prepare(self,state,cause,origin..next)
+                    .map_err(|reason|Stop::ExceptionDenied {cause,reason})?;
+                receipt.publish(state);
+                return Ok(Publication::Delivered {cause,origin,bytes:Bytes {read:16,written:12}});
             }
             Effect::CpuId => {
                 let profile=self.boot.cpu_profile().ok_or(Stop::CpuId(CpuIdError::NoManifest))?;
@@ -442,7 +460,7 @@ impl ProtectedOwner<'_> {
         };
         state.ss_shadow = shadow;
         state.eip = next;
-        Ok((stop, bytes))
+        Ok(Publication::Retired(stop,bytes))
     }
 
     fn load_segment(&mut self, table: (u32,u16), selector: u16, purpose: SegmentUse)

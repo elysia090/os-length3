@@ -231,6 +231,53 @@ does not fill that rule or qualify a hardware capability. Each family
 also keeps its own state/operation obligations. Neither host CPUID
 nor an old CPU implementation supplies that evidence.
 
+## Same-ring Protected32 delivery of a proven fault
+
+There is a separate synthetic acceptance witness for CPU exception delivery.
+A bare UD2 in the admitted unpaged CPL0 mode supplies architectural
+`InvalidOpcode`, vector 6, with no error word. Its saved EIP is the instruction
+that faults, not fallthrough. A decoder refusal, a missing CPUID manifest,
+or an unsupported mapped memory effect is **not** an architectural fault.
+The checked quiet prefix remains committed in either case.
+[Intel SDM, UD2](https://intel.github.io/SDM/instruction/UD.html).
+
+The verifier checks the live eight-byte IDT slot at `IDTR.base + 8*6`
+through its inclusive limit and owned RAM, and admits a present 32-bit
+interrupt or trap gate. The target binds the selected eight-byte GDT
+descriptor, not the cached old CS. The scope is flat, present ring-0
+nonconforming 32-bit code and the existing flat writable stack. The
+target descriptor's A bit must already be set, so this slice does not
+hide the case where delivery sets A before a later fault. The entire
+12-byte stack extent is authorized as one write before publication;
+overlap with fault bytes, gate, or target descriptor is a separate
+refusal. An already active MOV SS shadow is outside this slice.
+
+The stored frame at new ESP, in ascending address order, is faulting
+EIP, zero-extended old CS, and saved EFLAGS with RF set. Entry clears
+live TF, NT, VM and RF. It also clears IF for an interrupt gate but
+preserves IF for a trap gate. The saved flags must be determined
+except for RF, which is replaced by the architectural saved value;
+an undefined AF from XOR is refused rather than written as known zero.
+[Intel event operation and 32-bit frame](https://intel.github.io/SDM/definition/Handle_Vectored_Event.html);
+[Intel SDM, saved RF for faults](https://cdrdv2-public.intel.com/843857/253669-sdm-vol-3b-dec-24.pdf#page=153).
+The owner commits the whole frame, handler CS:EIP, ESP, and live flags
+together. Delivery consumes the paid fault attempt but does not retire
+UD2, and its receipt remains visible even at the exact budget cut. The
+handler is fetched only on a later grant. A denied delivery preserves
+the complete prior prefix and does not deliver a second exception.
+The cut counts 16 descriptor bytes read and 12 frame bytes written
+only on delivery; it does not count checking and fetch traffic.
+
+No guest fault is injected into the signed installer. At the actual
+ordinary 51-instruction stop, the live IDTR is `0x01b95280/0x00ff`.
+A read-only probe found vector 6 and vectors 0, 13 and 14 empty; vector 29
+was the only nonzero slot. The ordinary and identification-only signed
+diagnostic cuts are unchanged. The synthetic delivery result is not
+evidence of a signed-installed exception path or of a full
+`SynchronousExceptions` capability. Nested failures, IRETD, error-word
+vectors and their priorities, CR2/#PF, paged frames, privilege/stack
+switches, external events, and general fault generation are not claimed.
+
 ## Control-register setup and the first paged cut
 
 The installed unpaged owner permits CPL0 MOV to/from CR0/CR3/CR4 and
@@ -526,6 +573,7 @@ lean -DwarningAsError=true proof/ProtectedLong.lean
 lean -DwarningAsError=true proof/ProtectedLongSegments.lean
 lean -DwarningAsError=true proof/ProtectedLongRead.lean
 lean -DwarningAsError=true proof/ProtectedCpuId.lean
+lean -DwarningAsError=true proof/ProtectedException.lean
 cargo run --release --locked --offline --example stock_boot -- "$DEBIAN_INPUTS"
 cargo run --release --locked --offline --example stock_boot -- "$DEBIAN_INPUTS" --identity-only
 ```

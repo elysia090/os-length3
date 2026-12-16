@@ -5,7 +5,7 @@ Lean 4.27, standard library only. From the crate root:
 ```sh
 build="$(mktemp -d)"
 export LEAN_PATH="$build"
-for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries PermissionRun ReadWindow CountedRead OrderedRecords RepeatedStore PaidTail ExprCut MaskProjection LoadedTargetCut OwnerRequest TypedBank OwnerVectorStore TrailingStore QualifiedAddress; do
+for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries PermissionRun ReadWindow CountedRead OrderedRecords RepeatedStore PaidTail ExprCut MaskProjection LoadedTargetCut OwnerRequest TypedBank OwnerVectorStore TrailingStore QualifiedAddress CapabilityContract ProtectedControl ProtectedCpuId ProtectedException ProtectedFar ProtectedFetch ProtectedFlags ProtectedLong ProtectedLongRead ProtectedLongSegments; do
   lean -DwarningAsError=true -o "$build/$name.olean" "proof/$name.lean" || exit
 done
 cargo run --locked --offline --release --example replay_bodies -- "$build/bodies"
@@ -153,6 +153,13 @@ lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
   publication, and the first signed CPU qualification predicate. The
   separately checked diagnostic is intentionally insufficient and is
   neither a platform capability proof nor an accepted Debian boot.
+
+- **ProtectedException:** exact known-bit condition for fault EFLAGS
+  with saved RF forced, converse AF witness, full IDT/frame extents,
+  distinct gate-target witness, and paid fault accounting. A fully
+  verified synthetic owner separately exercises the actual 12-byte
+  frame publication. No nested exceptions, return, or full x86
+  exception-delivery refinement is claimed.
 
 See [ADMISSION.md](../ADMISSION.md) for the real ELF quiet-prefix replay.
 Native CPU and V8 tests are distinct from the kernel-checked claims.

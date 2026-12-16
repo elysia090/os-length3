@@ -2,7 +2,7 @@
 //! Project a quiet cell or one observed effect in a common algebra.
 
 use crate::model::{Algebra,Cell};
-use super::{affine, decode::Reader, Address, Base, ClearedFlag, ControlAccess, DecodeError, Flags, FlagsStack, Flow, Meaning, RegisterWrite, ReturnFrame, SegmentRegister, Select, SelectSource, SystemEffect, TableRegister, Value, Width};
+use super::{affine, decode::Reader, Address, Base, ClearedFlag, ControlAccess, DecodeError, Flags, FlagsStack, Flow, Meaning, RegisterWrite, ReturnFrame, SegmentRegister, Select, SelectSource, SynchronousFault, SystemEffect, TableRegister, Value, Width};
 
 pub(crate) const IF: u32 = 1 << 9;
 pub(crate) const DF: u32 = 1 << 10;
@@ -44,6 +44,7 @@ pub(crate) enum Effect {
     CompareExchange8 { stack: bool },
     Control(ControlAccess),
     CpuId,
+    Fault(SynchronousFault),
     ReadTable { table: TableRegister, stack: bool },
     LoadSegment { register: SegmentRegister },
 }
@@ -277,11 +278,16 @@ fn system(meaning: Meaning, effect: SystemEffect, cs: u16,layout:Layout) -> Resu
         }
         SystemEffect::LoadSegment16 { register, selector } =>
             ((layout.slot(MEMORY_VALUE),Value::Register(selector)),Effect::LoadSegment { register }),
-        SystemEffect::Control(_) | SystemEffect::CpuId => {
+        SystemEffect::Control(_) | SystemEffect::CpuId | SystemEffect::Fault(_) => {
             if cs & 3 != 0 { return Err(Outside::Privilege); }
             // Carry the checked GPR/flag prefix. The bound owner, not the
             // Wasm transfer, supplies the separate system state.
-            let action=if let SystemEffect::Control(access)=effect { Effect::Control(access) } else { Effect::CpuId };
+            let action=match effect {
+                SystemEffect::Control(access)=>Effect::Control(access),
+                SystemEffect::CpuId=>Effect::CpuId,
+                SystemEffect::Fault(cause)=>Effect::Fault(cause),
+                _=>unreachable!("only unsampled system effects"),
+            };
             let transfer=Transfer::Sample { values:[None,None],next_rip:meaning.next_rip };
             return Ok((transfer,After::Effect { next:fallthrough(meaning)?,action }));
         }

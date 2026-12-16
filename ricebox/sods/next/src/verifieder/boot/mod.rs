@@ -7,6 +7,8 @@ use std::ops::Range;
 pub mod capability;
 mod platform;
 pub use platform::{CpuIdError, CpuProfile};
+pub(crate) mod exception;
+pub use exception::GateError;
 pub(crate) mod control;
 pub use control::{ControlError, Paging};
 pub(crate) mod paging;

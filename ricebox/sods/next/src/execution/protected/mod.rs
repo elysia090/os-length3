@@ -15,6 +15,8 @@ pub enum Fault {
     OutsideRam,
 }
 
+mod exception;
+pub use exception::{DeliveryError, DeliveryRange};
 mod far;
 mod interval;
 mod paged_effect;
@@ -191,3 +193,6 @@ mod paging_tests;
 
 #[cfg(test)]
 mod cpuid_tests;
+
+#[cfg(test)]
+mod exception_tests;

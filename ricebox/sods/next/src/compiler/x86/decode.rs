@@ -1,6 +1,6 @@
 //! Byte stream to located typed operations. No transfer or state evaluation.
 use super::{
-    meaning::{Address, Arithmetic, BankSource, BankWrite, Base, ClearedFlag, Condition, ControlAccess, ControlRegister, FlagsStack, Gpr, Instruction, Load, Logic, Meaning, Operand, Operator, RegisterAccess, ReturnFrame, ScaledIndex, SegmentRegister, Select, SelectSource, Store, SystemEffect, TableRegister, Value, XmmWord},
+    meaning::{Address, Arithmetic, BankSource, BankWrite, Base, ClearedFlag, Condition, ControlAccess, ControlRegister, FlagsStack, Gpr, Instruction, Load, Logic, Meaning, Operand, Operator, RegisterAccess, ReturnFrame, ScaledIndex, SegmentRegister, Select, SelectSource, Store, SynchronousFault, SystemEffect, TableRegister, Value, XmmWord},
     profile::{DecodeError, Outside, Prefixes, Width},
 };
 
@@ -325,8 +325,13 @@ impl<'a> Reader<'a> {
                 BankWrite{dst:low,source:lo},BankWrite{dst:high,source:hi},
             ])));
         }
-        if self.mode==Mode::Protected32 && p.plain() && op==0xa2 {
-            return Ok(Instruction::System(SystemEffect::CpuId));
+        if self.mode==Mode::Protected32 && p.plain() {
+            let system=match op {
+                0xa2=>Some(SystemEffect::CpuId),
+                0x0b=>Some(SystemEffect::Fault(SynchronousFault::InvalidOpcode)),
+                _=>None,
+            };
+            if let Some(system)=system {return Ok(Instruction::System(system));}
         }
         if self.mode == Mode::Protected32 && p.plain() && matches!(op, 0x20|0x22|0x30|0x32) {
             let access = if matches!(op,0x20|0x32) { RegisterAccess::Read } else { RegisterAccess::Write };
