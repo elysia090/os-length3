@@ -585,10 +585,9 @@ impl Graph {
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn xmm_loop_head(&self, pc: u64) -> bool {
-        !self.by_pc.contains_offset(LIMIT as u32)
-            && self.lookup(pc).is_some_and(|id| {
-                crate::tier::owner_local_instruction(self.nodes[id as usize].rule.instruction)
-            })
+        self.lookup(pc).is_some_and(|id| {
+            crate::tier::owner_local_instruction(self.nodes[id as usize].rule.instruction)
+        })
     }
 
     #[inline(never)]
@@ -603,11 +602,10 @@ impl Graph {
         if let Some(copy) = self.copy_plan(first, index, &mut entry_ready, allow_local, None) {
             return Some(copy);
         }
-        // A new preparation can shift later cooperative cuts. Only add one
-        // when even one distinct start per byte fits in the graph forever.
+        // Owner-local plans only reuse admitted starts. Every reached
+        // dependency is checked below and the resulting loop must close.
         let head = self.nodes[first as usize].rule.instruction;
-        let local = allow_local && !self.by_pc.contains_offset(LIMIT as u32)
-            && crate::tier::owner_local_instruction(head);
+        let local = allow_local && crate::tier::owner_local_instruction(head);
         if !local && !crate::tier::supported(head) {
             return None;
         }

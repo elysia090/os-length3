@@ -149,3 +149,39 @@ fn a_local_region_build_does_not_visit_unrelated_admitted_code() {
     assert_eq!(g.work.build_nodes - before.build_nodes, 1);
     assert_eq!(g.work.build_edges - before.build_edges, 1);
 }
+
+#[test]
+fn a_closed_local_loop_needs_no_new_starts_when_the_graph_is_full() {
+    let mut graph = Graph::new(0, 6 * 1024 * 1024);
+    let mut index = SpanIndex::new(8);
+    let nop = Rule::new(Instruction::Nop, 1);
+    for pc in 16..(16 + LIMIT as u64 - 2) {
+        let frame = (pc / 4096) as u32;
+        let byte = ByteSource { frame, offset: (pc % 4096) as u16, mapping: frame };
+        let h = index.insert(pc, 0, &[byte]).unwrap();
+        let id = graph.admit(pc, nop, h).unwrap();
+        graph.retired(id, pc + 1);
+    }
+    let shuffle = Rule::new(Instruction::VectorShuffle(0, 2, 2, 0x39), 5);
+    let branch = Rule::new(Instruction::Branch(5, -7), 2);
+    let head = dependency(&mut index, 0, 5);
+    let tail = dependency(&mut index, 5, 2);
+    let first = graph.admit(0, shuffle, head).unwrap();
+    graph.retired(first, 5);
+    let last = graph.admit(5, branch, tail).unwrap();
+    graph.retired(last, 0);
+
+    assert_eq!(graph.work.admitted, LIMIT as u64);
+    let outside = dependency(&mut index, 7, 1);
+    assert_eq!(graph.admit(7, nop, outside), None);
+    assert_eq!(graph.admit(0, shuffle, head), Some(first));
+    assert!(graph.plan(0, &index, |_| false).is_none());
+    assert!(graph.plan_with_local(0, &index, true, |pc| pc == 5).is_none());
+    let plan = graph.plan_with_local(0, &index, true, |_| false).unwrap();
+    assert!(plan.owner_local());
+    assert_eq!(plan.dependencies, [head, tail]);
+    assert_eq!(graph.work.admitted, LIMIT as u64);
+
+    index.invalidate(tail);
+    assert!(graph.plan_with_local(0, &index, true, |_| false).is_none());
+}

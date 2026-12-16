@@ -105,3 +105,37 @@ test('an aligned generated lap publishes DEC flags at both signed widths', async
     assert.ok(direct.work().tier1Retired>0n);
   }
 });
+
+test('only observed starts count towards a local loop, not the extent of unused BSS', async () => {
+  // With the first load at 0x400000, the first two images end exactly
+  // at 64 KiB and one byte past it. The third has a sparse 6 MiB gap.
+  for (const ops of [['addsd %xmm2,%xmm0'], payload]) {
+    const lap = ops.length + 2;
+    const text = guest([...init, 'loop:', ...ops, 'dec %ecx', 'jnz loop', ...write].join('\n'), data.join('\n'));
+    for (const [address, size] of [['0x40f000', 4096], ['0x40f000', 4097], ['0xa00000', 4096]]) {
+      const image = assemble(text + `.bss\n.skip ${size}\n`,
+        `SECTIONS { .bss ${address} (NOLOAD) : { *(.bss) } } INSERT AFTER .data;`);
+      const output = [];
+      const [direct, raw] = prepare(image, (fd, bytes) => {
+        assert.equal(fd, 1);
+        output.push(Buffer.from(bytes));
+        return bytes.length;
+      });
+      // Observe one taken lap, split the next at every operation, then
+      // consume all remaining laps up to the natural untaken edge.
+      for (const grantSize of [init.length + lap, ...Array(lap).fill(1)]) {
+        assert.deepEqual(await grant(direct, grantSize), raw.run(grantSize));
+        assert.deepEqual(direct.context(), raw.context());
+      }
+      assert.equal((await grant(direct, (131072 - 2) * lap)).code, 0);
+      assert.equal(direct.work().tier1Retired, BigInt((131072 - 1) * lap));
+      assert.equal(direct.context().gpr[1], 0n);
+      const native = spawnSync(image.file, [], {env: {}});
+      assert.ifError(native.error);
+      assert.equal(native.status, 37);
+      for (let i = 0; i < 8 && !output.length; i++) await grant(direct, 100);
+      assert.deepEqual(Buffer.concat(output), native.stdout);
+      assert.equal((await grant(direct, 100)).exit, 37);
+    }
+  }
+});

@@ -149,7 +149,7 @@ test('integer conversion observes the current signed low dword before each batch
   }
 });
 
-test('packed arithmetic stays private; unsupported forms and large domains remain resident', async () => {
+test('packed arithmetic stays private across image sizes; unsupported forms remain resident', async () => {
   for (const [source, expected] of [
     [loop(body), 1],
     [loop(convert), 1],
@@ -168,7 +168,7 @@ test('packed arithmetic stays private; unsupported forms and large domains remai
     [loop('pand right(%rip),%xmm15'), 0],
     [loop('paddd right(%rip),%xmm15'), 0],
     [loop('paddw %xmm8,%xmm15'), 0],
-    [loop(body) + '\n.bss\n.skip 65536', 0],
+    [loop(body) + '\n.bss\n.skip 65536', 1],
   ]) {
     const f = await assemble(source);
     assert.equal(f.native.status, 37);
@@ -195,9 +195,9 @@ test('packed arithmetic stays private; unsupported forms and large domains remai
 });
 
 
-test('a packed loop cannot move a preparation cut into a later large-domain call', async () => {
-  // The linked NOP and 62 stubs put the next preparation at the turn boundary.
-  // A spurious earlier offer would cut the 61-op body after its first NOP.
+test('a packed loop preserves progress through a later call near graph capacity', async () => {
+  // Exercise a call and return near the admitted-start limit after the
+  // packed loop. Host grants may split the 61-instruction callee.
   const stubs = Array.from({length: 62}, (_, i) => 'f' + i);
   const nops = n => '.rept ' + n + '\nnop\n.endr';
   const f = await assemble(`mov $2000,%ecx
