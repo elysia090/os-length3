@@ -15,6 +15,7 @@ pub mod boot;
 pub mod elf;
 pub mod frontier;
 pub mod read_series;
+pub mod write_series;
 mod wasm;
 pub mod x86;
 

@@ -199,3 +199,8 @@ pub(super) fn lower_sample(m:Meaning,words:usize,slot:usize)->Result<Cell,Decode
 pub(super) fn address(words:usize,a:super::Address,next_rip:u64)->Row {
     value(words,Value::EffectiveAddress(a),next_rip,Algebra::Affine,None).expect("affine address")
 }
+
+
+pub(super) fn scalar(words:usize,v:Value,next_rip:u64)->Option<Row> {
+    value(words,v,next_rip,Algebra::Affine,None)
+}

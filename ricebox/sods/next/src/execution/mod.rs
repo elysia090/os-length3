@@ -6,6 +6,7 @@ pub mod linux_thread;
 pub mod memory;
 pub mod protected;
 pub mod read_series;
+pub mod write_series;
 pub mod x86;
 pub(crate) mod wasm;
 mod rank;

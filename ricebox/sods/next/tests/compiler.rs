@@ -499,6 +499,7 @@ fn checked_bit_linear_wasm_body_preserves_actual_word_projections() {
 }
 
 mod scan_fixture;
+mod write_fixture;
 
 #[test]
 fn derived_data_series_power_correction_and_suffix_execute_the_real_wasm_body() {
@@ -551,4 +552,33 @@ fn derived_data_series_power_correction_and_suffix_execute_the_real_wasm_body() 
         }
         native_ok(native);
     }
+}
+
+#[test]
+fn contiguous_write_series_uses_actual_wasm_for_complete_and_half_lap_state() {
+    use scan_fixture::{ENTRY,fixture};
+    use write_fixture::WRITE_BYTES;
+    use sods_verifieder::{compiler::x86,verifieder::write_series};
+    let image=fixture(&WRITE_BYTES);
+    let a=x86::write_series::compile(&WRITE_BYTES,ENTRY).unwrap();
+    let plan=write_series::verify(&image,ENTRY,WRITE_BYTES.len(),&a).unwrap();
+    let mut native=NativeWasm::new(plan.wasm_bytes(),20,Algebra::Affine);
+    let mut input=[0u64;19];
+    input[2]=0x70007118;
+    input[0]=input[2]+256;
+    let mut last_lap=input;
+    last_lap[2]=input[0];
+    last_lap[16]=input[0];
+    last_lap[17]=input[0];
+    last_lap[18]=64;
+    native.check(&input,&[&a.jumps[0][4].as_ref().unwrap().matrix],&last_lap);
+    let mut cut=input;
+    cut[2]=input[2]+16;
+    cut[16]=input[2];
+    cut[17]=16;
+    cut[18]=576;
+    let mut nodes=Vec::new();
+    subrange(&a.trees[0],0,2,&mut nodes);
+    native.check(&input,&nodes,&cut);
+    native_ok(native);
 }

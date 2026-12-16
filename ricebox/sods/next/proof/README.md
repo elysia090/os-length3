@@ -5,7 +5,7 @@ Lean 4.27, standard library only. From the crate root:
 ```sh
 build="$(mktemp -d)"
 export LEAN_PATH="$build"
-for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries; do
+for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries; do
   lean -DwarningAsError=true -o "$build/$name.olean" "proof/$name.lean" || exit
 done
 cargo run --locked --offline --release --example replay_bodies -- "$build/bodies"
@@ -37,6 +37,11 @@ lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
   whole-lap funding, and the unindexed observation probe bound. The
   source-to-matrix extraction, memory backend and interior-retirement
   integration are tested separately, not machine-proved here.
+- **WriteSeries:** in the declared permission snapshot/stripe model,
+  one funded coalesced update equals the source-order all-or-nothing
+  whole stores up to the first denied access or earlier branch. It also
+  proves the periodic byte-to-store rank and explicitly separates the
+  no-wrap/permissions premise from current compiler/runtime tests.
 
 See [ADMISSION.md](../ADMISSION.md) for the real ELF quiet-prefix replay.
 Native CPU and V8 tests are distinct from the kernel-checked claims.

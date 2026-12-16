@@ -5,6 +5,7 @@ mod meaning;
 mod profile;
 pub(crate) mod protected;
 pub mod read_series;
+pub mod write_series;
 mod views;
 
 use crate::model::{Algebra, Cursor, Phase, Source};

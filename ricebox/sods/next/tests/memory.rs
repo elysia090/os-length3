@@ -4,7 +4,7 @@ use sods_verifieder::{
     compiler::elf::Image,
     execution::{
         initial_stack::{AuxInputs, Request},
-        memory::{Access, Fault, FaultCause, IndexedZero, MapError, Memory, Write, WriteError},
+        memory::{Access, Chunk, Data, Fault, FaultCause, IndexedZero, MapError, Memory, Pattern, Write, WriteError},
     },
 };
 
@@ -375,4 +375,91 @@ fn index_is_neither_updated_on_failure_nor_extended_by_ordinary_writes() {
     assert_eq!(reference(&m),before);
     m.write_exact(start,&[0;8]).unwrap();
     assert_eq!(m.first_indexed_zero(start,1),Some(IndexedZero{covered:1,first:Some(0)}));
+}
+
+#[test]
+fn arbitrary_pattern_phases_and_cut_lengths_match_explicit_byte_oracle() {
+    let elf=Image::parse(fixture()).unwrap();
+    let mut memory=Memory::prepare(&elf,request(),4).unwrap();
+    let start=0x402ffd;
+    let maximum=0x405000-start-1; // leave a trailing canary in a writable page
+    for period in [1usize,2,3,7,8,17,257,2048,4095,4096,4097,5000] {
+        let bytes:Vec<_>=(0..period).map(|i| (i.wrapping_mul(37)^41) as u8).collect();
+        for phase in [0,1,period as u64-1,u64::MAX-3] {
+            let pattern=Pattern::new(&bytes,phase).unwrap();
+            for n in [0,1,2,period as u64-1,period as u64,period as u64+1,
+                4095,4096,4097,maximum] {
+                assert!(n<=maximum);
+                let left=memory.read::<1>(start-1).unwrap();
+                let right=memory.read::<1>(start+n).unwrap();
+                memory.write_pattern(start,n,pattern).unwrap();
+                let expected:Vec<_>=(0..n).map(|i| {
+                    let index=(u128::from(phase)+u128::from(i))%period as u128;
+                    bytes[index as usize]
+                }).collect();
+                let mut got=vec![0xaa;n as usize];
+                memory.read_into(start,&mut got).unwrap();
+                assert_eq!(got,expected,"period={period} phase={phase} bytes={n}");
+                assert_eq!(memory.read::<1>(start-1).unwrap(),left);
+                assert_eq!(memory.read::<1>(start+n).unwrap(),right);
+            }
+        }
+    }
+    assert_eq!(memory.dirty_pages(),3);
+}
+
+#[test]
+fn literal_and_pattern_chunks_share_atomic_order_and_update_the_zero_index() {
+    let elf=Image::parse(fixture()).unwrap();
+    let mut memory=Memory::prepare(&elf,request(),1).unwrap();
+    let rsp=memory.initial_state().gpr[4];
+    let a=Pattern::new(&[1,2,3],1).unwrap();
+    let zero=Pattern::new(&[0],u64::MAX).unwrap();
+    memory.write_chunks(&[
+        Chunk{address:rsp,data:Data::Bytes(&[0;24])},
+        Chunk{address:rsp+6,data:Data::Pattern{pattern:a,length:12}},
+        Chunk{address:rsp+8,data:Data::Bytes(&[0;8])},
+    ]).unwrap();
+    let mut want=[0;24];
+    for (i,value) in want[6..18].iter_mut().enumerate() {
+        *value=[2,3,1][i%3];
+    }
+    want[8..16].fill(0);
+    assert_eq!(memory.read::<24>(rsp).unwrap(),want);
+    assert_eq!(memory.first_indexed_zero(rsp,3),Some(IndexedZero{covered:3,first:Some(1)}));
+    memory.write_pattern(rsp,8,zero).unwrap();
+    assert_eq!(memory.first_indexed_zero(rsp,3),Some(IndexedZero{covered:3,first:Some(0)}));
+    assert_eq!(memory.dirty_pages(),1);
+}
+
+#[test]
+fn periodic_guest_lengths_check_authority_before_capacity_or_publication() {
+    let elf=Image::parse(fixture()).unwrap();
+    let mut memory=Memory::prepare(&elf,request(),1).unwrap();
+    let rsp=memory.initial_state().gpr[4];
+    let stripe=Pattern::new(&[0,3,7],u64::MAX).unwrap();
+    assert!(Pattern::new(&[],0).is_none());
+    let before=memory.read::<24>(rsp).unwrap();
+    let index=memory.first_indexed_zero(rsp,3);
+    memory.write_pattern(u64::MAX,0,stripe).unwrap();
+    assert_eq!(memory.dirty_pages(),0);
+    let transaction=[
+        Chunk{address:rsp,data:Data::Pattern{pattern:stripe,length:24}},
+        Chunk{address:0x404ffe,data:Data::Pattern{pattern:stripe,length:u64::MAX}},
+    ];
+    let denied=Fault{address:0x405000,access:Access::Write,cause:FaultCause::Permission};
+    assert_eq!(memory.check_span(0x404ffe,u64::MAX,Access::Write),Err(denied));
+    assert_eq!(memory.write_chunks(&transaction),Err(WriteError::Fault(denied)));
+    assert_eq!(memory.read::<24>(rsp).unwrap(),before);
+    assert_eq!(memory.first_indexed_zero(rsp,3),index);
+    assert_eq!(memory.dirty_pages(),0);
+    let capacity=[
+        Chunk{address:rsp,data:Data::Bytes(&[0;8])},
+        Chunk{address:0x404000,data:Data::Pattern{pattern:stripe,length:16}},
+    ];
+    assert_eq!(memory.write_chunks(&capacity),Err(WriteError::Capacity));
+    assert_eq!(memory.read::<24>(rsp).unwrap(),before);
+    assert_eq!(memory.read::<16>(0x404000).unwrap(),[0;16]);
+    assert_eq!(memory.first_indexed_zero(rsp,3),index);
+    assert_eq!(memory.dirty_pages(),0);
 }

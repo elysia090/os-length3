@@ -73,3 +73,25 @@ top of the existing page-and-byte write work. There is no measured elapsed
 speed claim here. The regression suite compares all starts/funding pairs of
 a 56-word real stack before and after writes with scalar `Memory::read`,
 plus hierarchy seams beyond 8,192 qwords and transactional failures.
+
+## Periodic write chunks
+
+A `Pattern` borrows a nonempty byte period and normalizes the supplied
+phase. It introduces no per-lap state. The caller determines the actual
+funded byte prefix. `write_pattern` atomically writes the specified prefix;
+`write_chunks` can mix periodic and literal chunks under one permission
+and capacity preflight, retaining caller order on overlap.
+
+The permission pass works with a u64 guest length before any host-sized
+offset conversion, including an exact first denied address on an enormous
+range. A failed batch changes neither data, dirty page count nor index.
+The single publication path refreshes intersected indexed qwords in both
+cases. These primitives do not choose an x86 PC, how many instructions to
+retire, whether a partially funded lap stores anything, or how to classify
+a hardware fault.
+
+For a periodic page chunk, copy the rotated period prefix then duplicate
+the bytes already copied. Source storage is borrowed. The extra storage
+is the ordinary set of newly materialized private pages and page metadata,
+not a vector of guest iterations or an expanded pattern. Bytes physically
+written still cost O(bytes); no elapsed-time or sublinear byte-write claim.

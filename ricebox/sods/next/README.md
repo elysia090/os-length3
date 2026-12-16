@@ -30,14 +30,14 @@ src/
   model.rs
   compiler/
     elf.rs
-    x86/{profile,decode,meaning,affine,views,read_series}.rs
+    x86/{profile,decode,meaning,affine,views,read_series,write_series}.rs
     wasm.rs
   verifieder/
     elf.rs, x86.rs, frontier.rs
-    closure.rs, newton.rs, observations.rs, read_series.rs, wasm.rs
+    closure.rs, newton.rs, observations.rs, read_series.rs, write_series.rs, wasm.rs
   execution/
     initial_stack.rs, memory.rs, linux_thread.rs
-    x86.rs, rank.rs, read_series.rs, wasm.rs
+    x86.rs, rank.rs, read_series.rs, write_series.rs, wasm.rs
 ```
 
 Each of the three directories has a `mod.rs` entry point. The top-down
@@ -66,8 +66,10 @@ claiming every 32-bit expression is affine as a complete 64-bit value.
   [checked memory read series](READ_SERIES.md) now reaches `0x4169b1` with
   31 total retirements when supplied three environment entries. In that
   scan one owned zero-index query accounts for four logical reads and no
-  scalar owner reads. Index build and update costs are separate. This is
-  not a Bash process exit or a first-I/O timing claim.
+  scalar owner reads. Index build and update costs are separate. The
+  [checked write series](WRITE_SERIES.md) reaches `0x4169f8` after 117
+  total retirements: the real 256-byte zeroing loop publishes one span.
+  This is not a Bash process exit or a first-I/O timing claim.
 - [Proof replay](proof/README.md) and [admission gate](ADMISSION.md)
   distinguish machine-checked normalized cuts from native differential
   tests and complete-implementation proofs. The x86 decoder, memory map,

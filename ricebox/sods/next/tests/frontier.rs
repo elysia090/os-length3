@@ -380,3 +380,135 @@ fn exact_stack_index_removed_probes_not_retirements_and_tracks_live_writes() {
         assert_eq!(cut.data.owner_reads,u64::from(cut.stop==Stop::Budget));
     }
 }
+
+mod write_fixture;
+use write_fixture::WRITE_BYTES;
+const WRITE_PC:[u64;6]=[ENTRY,ENTRY+7,ENTRY+11,ENTRY+19,ENTRY+22,ENTRY+24];
+
+fn checked_writer(image:&Image)->sods_verifieder::verifieder::write_series::Checked<'_> {
+    let candidate=x86::write_series::compile(&WRITE_BYTES,ENTRY).unwrap();
+    sods_verifieder::verifieder::write_series::verify(image,ENTRY,WRITE_BYTES.len(),&candidate).unwrap()
+}
+
+fn ref_writer(
+    m:&mut Memory<'_>,state:&mut sods_verifieder::execution::x86::State,budget:u64,
+)->(u64,u64,u64,sods_verifieder::execution::write_series::Stop) {
+    use sods_verifieder::execution::write_series::Stop;
+    let mut written=0;
+    let flags=|entry:u64,a:u64,b:u64,r:u64,sub:bool|{
+        let carry=if sub {a<b} else {r<a};
+        let aux=if sub {a&15<b&15} else {(a&15)+(b&15)>=16};
+        let overflow=if sub {((a as i64) as i128-(b as i64) as i128)!=((r as i64) as i128)}
+            else {((a as i64) as i128+(b as i64) as i128)!=((r as i64) as i128)};
+        (entry&!0x8d5)|u64::from(carry)|(u64::from((r as u8).count_ones()%2==0)<<2)
+            |(u64::from(aux)<<4)|(u64::from(r==0)<<6)|((r>>63)<<7)|(u64::from(overflow)<<11)
+    };
+    for paid in 0..budget {
+        let mut j=WRITE_PC.iter().position(|&p|p==state.rip).unwrap();
+        match j {
+            0|2=>{
+                let address=state.gpr[2].wrapping_sub(if j==2 {8} else {0});
+                match m.write_exact(address,&[0;8]) {
+                    Ok(())=>written+=8,
+                    Err(sods_verifieder::execution::memory::WriteError::Fault(fault))=>
+                        return (paid+1,paid,written,Stop::Memory(fault)),
+                    Err(e)=>panic!("test fixture had capacity: {e:?}"),
+                }
+            }
+            1=>{
+                let a=state.gpr[2];
+                let r=a.wrapping_add(16);
+                state.gpr[2]=r;
+                state.rflags=flags(state.rflags,a,16,r,false);
+            }
+            3=>{
+                let a=state.gpr[2];
+                let b=state.gpr[0];
+                state.rflags=flags(state.rflags,a,b,a.wrapping_sub(b),true);
+            }
+            4 if state.rflags&64==0=>j=usize::MAX,
+            4=>{
+                state.rip=WRITE_PC[5];
+                return (paid+1,paid+1,written,Stop::Fallthrough);
+            }
+            _=>unreachable!(),
+        }
+        state.rip=WRITE_PC[j.wrapping_add(1)];
+    }
+    (budget,budget,written,Stop::Budget)
+}
+
+#[test]
+fn write_stripe_keeps_actual_bytes_every_cut_and_arbitrary_interiors() {
+    use sods_verifieder::execution::write_series;
+    let image=fixture(&WRITE_BYTES);
+    let plan=checked_writer(&image);
+    assert_eq!(plan.stripe(),&[0;16]);
+    for p in [STACK.start+40,STACK.end-28,STACK.end-4] {
+        for first in 0..5 {
+            for budget in 0..=26 {
+                let mut actual=Memory::prepare(&image,request(),2).unwrap();
+                let mut reference=Memory::prepare(&image,request(),2).unwrap();
+                for m in [&mut actual,&mut reference] {
+                    m.write_exact(STACK.start,&[0x7a;192]).unwrap();
+                    m.write_exact(STACK.end-128,&[0x7a;128]).unwrap();
+                }
+                let mut state=actual.initial_state();
+                state.rip=WRITE_PC[first];
+                state.gpr[2]=p;
+                state.gpr[0]=p+48;
+                state.rflags=0x203;
+                let mut want=state.clone();
+                let expected=ref_writer(&mut reference,&mut want,budget);
+                let got=write_series::grant(&plan,&mut actual,&mut state,budget).unwrap();
+                assert_eq!((got.used,got.retired,got.published_bytes,got.stop),expected,
+                    "address={p:#x}, entry={first}, budget={budget}");
+                assert_eq!(state,want);
+                assert_eq!(actual.read::<192>(STACK.start).unwrap(),reference.read::<192>(STACK.start).unwrap());
+                assert_eq!(actual.read::<128>(STACK.end-128).unwrap(),reference.read::<128>(STACK.end-128).unwrap());
+                if first==0 {assert!(got.published_chunks<=1&&got.checked_spans<=1);}
+            }
+        }
+    }
+}
+
+#[test]
+fn write_series_huge_fuel_does_not_materialize_guest_trip_and_denied_store_is_whole() {
+    use sods_verifieder::execution::write_series::{self,Stop};
+    let image=fixture(&WRITE_BYTES);
+    let plan=checked_writer(&image);
+    let base=STACK.end-20;
+    let mut memory=Memory::prepare(&image,request(),2).unwrap();
+    memory.write_exact(base,&[0x55;20]).unwrap();
+    let mut state=memory.initial_state();
+    state.gpr[2]=base;
+    state.gpr[0]=base+1; // No root of the +16 guard; memory is first.
+    let out=write_series::grant(&plan,&mut memory,&mut state,u64::MAX).unwrap();
+    assert_eq!((out.used,out.retired,out.published_bytes,out.published_chunks,out.checked_spans),(6,5,16,1,1));
+    assert_eq!(out.stop,Stop::Memory(Fault{address:STACK.end,access:Access::Write,cause:FaultCause::Unmapped}));
+    let bytes=memory.read::<20>(base).unwrap();
+    assert!(bytes[..16].iter().all(|&x|x==0));
+    assert_eq!(bytes[16..],[0x55;4]);
+    assert_eq!((state.rip,state.gpr[2]),(ENTRY,base+16));
+}
+
+#[test]
+fn write_series_broad_candidate_rejects_wrong_geometry_and_capacity_is_atomic() {
+    use sods_verifieder::{execution::write_series,verifieder::write_series::{self as proof,SeriesError}};
+    let mut overlapping=WRITE_BYTES;
+    overlapping[14]=0xf0; // Two writes cover same bytes; not this contiguous representation.
+    let image=fixture(&overlapping);
+    let artifact=x86::write_series::compile(&overlapping,ENTRY).unwrap();
+    assert!(matches!(proof::verify(&image,ENTRY,overlapping.len(),&artifact),
+        Err(SeriesError::NonContiguous{at:2,..})));
+    let image=fixture(&WRITE_BYTES);
+    let plan=checked_writer(&image);
+    let mut memory=Memory::prepare(&image,request(),0).unwrap();
+    let mut state=memory.initial_state();
+    state.gpr[2]=STACK.start+16;
+    state.gpr[0]=STACK.start+32;
+    let before=state.clone();
+    assert_eq!(write_series::grant(&plan,&mut memory,&mut state,5),Err(write_series::BindError::Capacity));
+    assert_eq!(state,before);
+    assert_eq!(memory.dirty_pages(),0);
+}

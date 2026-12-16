@@ -53,6 +53,75 @@ pub struct Write<'a> {
     pub bytes: &'a [u8],
 }
 
+/// A nonempty byte period and its starting offset within that period.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pattern<'a> {
+    bytes: &'a [u8],
+    phase: usize,
+}
+
+impl<'a> Pattern<'a> {
+    pub fn new(bytes: &'a [u8], phase: u64) -> Option<Self> {
+        if bytes.is_empty() {
+            return None;
+        }
+        Some(Self { bytes, phase: (phase % bytes.len() as u64) as usize })
+    }
+
+    fn copy(self, offset: u64, into: &mut [u8]) {
+        if self.bytes.len() == 1 {
+            into.fill(self.bytes[0]);
+            return;
+        }
+        let period = self.bytes.len();
+        // Rust slices are at most isize::MAX bytes, so this sum fits usize.
+        let phase = (self.phase + (offset % period as u64) as usize) % period;
+        let seed = into.len().min(period);
+        let tail = seed.min(period - phase);
+        into[..tail].copy_from_slice(&self.bytes[phase..phase + tail]);
+        into[tail..seed].copy_from_slice(&self.bytes[..seed - tail]);
+        // Repeat the already written phase-aligned prefix, not individual
+        // guest iterations. The amount of actual written data is unchanged.
+        let mut done = seed;
+        while done < into.len() {
+            let more = done.min(into.len() - done);
+            into.copy_within(..more, done);
+            done += more;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Data<'a> {
+    Bytes(&'a [u8]),
+    Pattern { pattern: Pattern<'a>, length: u64 },
+}
+
+impl Data<'_> {
+    fn len(self) -> u64 {
+        match self {
+            Self::Bytes(bytes) => bytes.len() as u64,
+            Self::Pattern { length, .. } => length,
+        }
+    }
+
+    fn copy(self, offset: u64, into: &mut [u8]) {
+        match self {
+            Self::Bytes(bytes) => {
+                let at = offset as usize;
+                into.copy_from_slice(&bytes[at..at + into.len()]);
+            }
+            Self::Pattern { pattern, .. } => pattern.copy(offset, into),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Chunk<'a> {
+    pub address: u64,
+    pub data: Data<'a>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Protection {
     r: bool,
@@ -128,8 +197,12 @@ impl<'a> Memory<'a> {
     }
 
     pub fn check(&self, address: u64, length: usize, access: Access) -> Result<(), Fault> {
+        self.check_span(address, length as u64, access)
+    }
+
+    pub fn check_span(&self, address: u64, length: u64, access: Access) -> Result<(), Fault> {
         let mut at = address;
-        let mut left = length as u64;
+        let mut left = length;
         let mut slot = self.first_extent(at);
         while left != 0 {
             let error = |cause| Fault { address: at, access, cause };
@@ -172,15 +245,33 @@ impl<'a> Memory<'a> {
         self.write_all(&[Write { address, bytes }])
     }
 
-    /// Verify all permissions and reserve all new storage before the first
-    /// mutation. On success, overlapping writes publish in the given order.
     pub fn write_all(&mut self, writes: &[Write<'_>]) -> Result<(), WriteError> {
-        for write in writes {
-            self.check(write.address, write.bytes.len(), Access::Write).map_err(WriteError::Fault)?;
+        self.publish(writes.iter().map(|w| Chunk { address: w.address, data: Data::Bytes(w.bytes) }))
+    }
+
+    pub fn write_pattern(
+        &mut self, address: u64, length: u64, pattern: Pattern<'_>,
+    ) -> Result<(), WriteError> {
+        self.write_chunks(&[Chunk { address, data: Data::Pattern { pattern, length } }])
+    }
+
+    /// Every chunk is preflighted before any commit. Byte and periodic
+    /// chunks publish in order, so later chunks win on overlaps.
+    pub fn write_chunks(&mut self, chunks: &[Chunk<'_>]) -> Result<(), WriteError> {
+        self.publish(chunks.iter().copied())
+    }
+
+    fn publish<'s>(
+        &mut self, writes: impl Clone + Iterator<Item = Chunk<'s>>,
+    ) -> Result<(), WriteError> {
+        // No host-sized length conversion before discovering the first
+        // denied address in a guest range.
+        for write in writes.clone() {
+            self.check_span(write.address, write.data.len(), Access::Write).map_err(WriteError::Fault)?;
         }
         let mut staging = HashMap::new();
-        for write in writes {
-            visit_pages(write.address, write.bytes.len(), |at, _, _| {
+        for write in writes.clone() {
+            visit_pages(write.address, write.data.len(), |at, _, _| {
                 let base = page_start(at);
                 if self.dirty.contains_key(&base) || staging.contains_key(&base) {
                     return Ok(());
@@ -201,11 +292,11 @@ impl<'a> Memory<'a> {
         self.dirty.try_reserve(staging.len()).map_err(|_| WriteError::Capacity)?;
         self.dirty.extend(staging);
         for write in writes {
-            visit_pages(write.address, write.bytes.len(), |at, offset, length| {
+            visit_pages(write.address, write.data.len(), |at, offset, length| {
                 let base = page_start(at);
                 let into = (at - base) as usize;
                 let page = self.dirty.get_mut(&base).expect("preflight reserved each written page");
-                page[into..into + length].copy_from_slice(&write.bytes[offset..offset + length]);
+                write.data.copy(offset, &mut page[into..into + length]);
                 self.stack_zeros.store(base, at, length, page);
                 Ok::<_, std::convert::Infallible>(())
             }).unwrap();
@@ -219,7 +310,8 @@ impl<'a> Memory<'a> {
 
     fn copy_out(&self, address: u64, target: &mut [u8]) {
         let mut index = self.first_extent(address);
-        visit_pages(address, target.len(), |at, offset, length| {
+        visit_pages(address, target.len() as u64, |at, offset, length| {
+            let offset = offset as usize;
             let base = page_start(at);
             if at >= self.extents[index].addresses.end {
                 index += 1;
@@ -415,15 +507,15 @@ impl Extent {
 fn page_start(at: u64) -> u64 { at & !(PAGE - 1) }
 
 fn visit_pages<E>(
-    address: u64, length: usize, mut take: impl FnMut(u64, usize, usize) -> Result<(), E>,
+    address: u64, length: u64, mut take: impl FnMut(u64, u64, usize) -> Result<(), E>,
 ) -> Result<(), E> {
     let mut offset = 0;
     while offset < length {
         // Only used after an owner-range check; all following bytes are in
         // range and cannot overflow, regardless of the host pointer width.
-        let at = address + offset as u64;
-        let size = (length - offset).min((PAGE - (at % PAGE)) as usize);
-        take(at, offset, size)?;
+        let at = address + offset;
+        let size = (length - offset).min(PAGE - (at % PAGE));
+        take(at, offset, size as usize)?;
         offset += size;
     }
     Ok(())

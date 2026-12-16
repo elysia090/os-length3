@@ -5,8 +5,8 @@ use std::{env,fs,num::NonZeroU64};
 use sods_verifieder::{
     compiler::{compile,elf::Image,x86},
     execution::{initial_stack::{AuxInputs,Request},memory::Memory,
-        read_series as run_series,x86::{FrontierStop,bind,grant_frontier}},
-    verifieder::{elf::verify_entry,frontier,read_series as check_series,x86::verify_image},
+        read_series as run_series,write_series as run_writes,x86::{FrontierStop,bind,grant_frontier}},
+    verifieder::{elf::verify_entry,frontier,read_series as check_series,write_series as check_writes,x86::verify_image},
 };
 
 fn main() -> Result<(),Box<dyn std::error::Error>> {
@@ -149,7 +149,46 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
             Err(_)=>break,
         }
     }
+    let head=state.rip;
+    let window=image.executable(head,96).map_err(|e|format!("after scan: {e:?}"))?;
+    let quiet=until_flow(window.bytes(),head,true);
+    if quiet!=0 {
+        let raw=image.executable(head,quiet).map_err(|e|format!("after scan authority: {e:?}"))?
+            .translate().map_err(|e|format!("after scan scope: {e:?}"))?;
+        let output=compile(raw.source())?;
+        let ct=verify_image(raw,&output)?;
+        let cut=bind(&ct,&state).map_err(|e|format!("after scan bind: {e:?}"))?.grant(u64::MAX);
+        state=cut.state;
+        println!("AUTHORIZED QUIET pc={head:#x} next={:#x} retirements={} kernelCalls={}",
+            state.rip,cut.retired,cut.work.wasm_calls);
+    }
+    let head=state.rip;
+    let window=image.executable(head,48).map_err(|e|format!("write loop authority: {e:?}"))?;
+    let n=until_flow(window.bytes(),head,false);
+    if n!=0 {
+        let candidate=x86::write_series::compile(&window.bytes()[..n],head).map_err(|e|format!("write loop source: {e:?}"))?;
+        let checked=check_writes::verify(&image,head,n,&candidate).map_err(|e|format!("write series: {e:?}"))?;
+        let start=state.gpr[2];
+        let cut=run_writes::grant(&checked,&mut memory,&mut state,u64::MAX).map_err(|e|format!("write cut: {e:?}"))?;
+        assert_eq!(cut.stop,run_writes::Stop::Fallthrough);
+        assert!(memory.read::<256>(start).map_err(|e|format!("first store extent: {e:?}"))?
+            .iter().all(|&b|b==0));
+        println!("AUTHORIZED WRITES pc={head:#x} next={:#x} bytes={n} used={} retired={} stride={} publishedBytes={} chunks={} checkedSpans={} kernelCalls={}",
+            state.rip,cut.used,cut.retired,checked.stripe().len(),cut.published_bytes,cut.published_chunks,cut.checked_spans,cut.work.wasm_calls);
+    }
     let next=image.executable(state.rip,7).map_err(|e|format!("next scope: {e:?}"))?;
     println!("NOT A PROCESS EXIT: next RIP={:#x} raw={:02x?}; entry boundary={stop}",state.rip,next.bytes());
     Ok(())
+}
+
+fn until_flow(code:&[u8],pc:u64,quiet:bool)->usize {
+    let mut pos=0;
+    while pos<code.len() {
+        let Ok(m)=x86::meaning(&code[pos..],pc+pos as u64) else {break;};
+        let next=(m.next_rip-pc) as usize;
+        if quiet&&!m.is_quiet() {return pos;}
+        if !quiet&&matches!(m.flow,x86::Flow::Conditional{target,..} if target==pc) {return next;}
+        pos=next;
+    }
+    if quiet {pos} else {0}
 }
