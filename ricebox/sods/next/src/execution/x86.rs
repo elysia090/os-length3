@@ -103,6 +103,7 @@ pub enum FrontierGrantError {
     RequestRequiresOwner,
     OutsideXmmBank{rip:u64},
     UnresolvedXmm{word:usize},
+    MissingFsBase{rip:u64},
     OutsideControlTarget { rip:u64 },
     OutsideDataAddressProfile { address:u64 },
     Capacity,
@@ -136,11 +137,11 @@ pub struct FrontierCut {
 pub fn grant_frontier(
     checked:&Frontier, memory:&mut Memory<'_>, state:&mut State, fund:u64,
 )->Result<FrontierCut,FrontierGrantError> {
-    grant_frontier_with_xmm(checked,memory,state,fund,&XmmBank::Unavailable)
+    grant_frontier_with_owner(checked,memory,state,fund,&XmmBank::Unavailable,None)
 }
 
-pub(super) fn grant_frontier_with_xmm(
-    checked:&Frontier,memory:&mut Memory<'_>,state:&mut State,fund:u64,xmm:&XmmBank,
+pub(super) fn grant_frontier_with_owner(
+    checked:&Frontier,memory:&mut Memory<'_>,state:&mut State,fund:u64,xmm:&XmmBank,fs:Option<u64>,
 )->Result<FrontierCut,FrontierGrantError> {
     let (image,effect,plan)=checked.parts();
     if !memory.belongs_to(image) {return Err(FrontierGrantError::WrongCodeOwner);}
@@ -152,8 +153,8 @@ pub(super) fn grant_frontier_with_xmm(
     }
     let wide=match effect.system {
         Some(SystemEffect::XmmStore{low,..})=>Some(low.index()),
+        Some(SystemEffect::FsQualifiedLoad)|None=>None,
         Some(_)=>return Err(FrontierGrantError::RequestRequiresOwner),
-        None=>None,
     };
     const TF_RF_AC:u64=(1<<8)|(1<<16)|(1<<18);
     if state.rflags&TF_RF_AC!=0 {
@@ -166,6 +167,9 @@ pub(super) fn grant_frontier_with_xmm(
     let mut input=[0;WORDS_WITH_FRONTIER+3];
     let input=&mut input[..frontier_words(effect)];
     input[..WORDS].copy_from_slice(&state.gpr);
+    if effect.system==Some(SystemEffect::FsQualifiedLoad) {
+        input[FRONTIER_VALUE]=fs.ok_or(FrontierGrantError::MissingFsBase{rip:state.rip})?;
+    }
     let mut unresolved=None;
     if let Some(low)=wide {
         for (slot,i) in [(FRONTIER_VALUE,low),(FRONTIER_READ,low+1)] {

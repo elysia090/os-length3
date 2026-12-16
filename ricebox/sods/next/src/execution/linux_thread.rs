@@ -119,7 +119,7 @@ use crate::{
     verifieder::frontier::Checked,
 };
 use super::{Execution,ExecutionError,Scope,Stop,Ticket,Work,memory::Memory,
-    x86::{Cut,FrontierCut,FrontierGrantError,State,WordBindError,XmmBank,bind_word_with_xmm,grant_frontier_with_xmm}};
+    x86::{Cut,FrontierCut,FrontierGrantError,State,WordBindError,XmmBank,bind_word_with_xmm,grant_frontier_with_owner}};
 
 /// Signed Linux x86-64 syscall number and exact captured argument words.
 /// The sole authentication is the existing Execution request ticket.
@@ -211,7 +211,7 @@ impl<'a> UserTask<'a> {
 
     pub fn grant_frontier(&mut self,checked:&Checked<'_>,fund:u64)->Result<FrontierCut,FrontierGrantError> {
         if self.pending.is_some() {return Err(FrontierGrantError::RequestRequiresOwner);}
-        grant_frontier_with_xmm(checked,&mut self.memory,&mut self.state,fund,&self.xmm)
+        grant_frontier_with_owner(checked,&mut self.memory,&mut self.state,fund,&self.xmm,Some(self.thread.state().fs_base))
     }
 
     pub fn live_mut(&mut self)->Option<(&mut Memory<'a>,&mut State)> {

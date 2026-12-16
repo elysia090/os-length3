@@ -256,6 +256,8 @@ pub struct BankWrite {pub dst:XmmWord,pub source:BankSource}
 pub enum SystemEffect {
     /// User-mode SYSCALL event before privilege/host observation.
     SystemCall64,
+    /// The exact normal transfer reads at FS.base + the effective address.
+    FsQualifiedLoad,
     /// Simultaneous pure word copies in the typed XMM bank.
     XmmWords([BankWrite;2]),
     /// One unaligned two-word store from the typed bank.
@@ -304,7 +306,7 @@ pub(super) enum Instruction {
     Branch { displacement:i64,condition:Condition },
     Move { width: Width, dst: Gpr, src: Value },
     ExtendAccumulator { from:Width,to:Width },
-    Load { dst:Gpr, access:Load },
+    Load {dst:Gpr,access:Load,fs:bool},
     LoadExtended { dst:Gpr, width:Width, access:Load },
     Store(Store),
     Exchange { left: Gpr, right: Gpr },
@@ -354,8 +356,10 @@ impl Instruction {
             Self::System(effect)=>return Meaning {
                 system:Some(effect),..continuance([None,None],None,None)
             },
-            Self::Load{dst,access}=>return continuance(
-                [write(dst,access.width,Value::Loaded),None],Some(access),None),
+            Self::Load{dst,access,fs}=>return Meaning {
+                system:fs.then_some(SystemEffect::FsQualifiedLoad),
+                ..continuance([write(dst,access.width,Value::Loaded),None],Some(access),None)
+            },
             Self::LoadExtended{dst,width,access}=>return continuance(
                 [write(dst,width,Value::Loaded),None],Some(access),None),
             Self::Store(store)=>return continuance([None,None],None,Some(store)),

@@ -201,7 +201,14 @@ pub(super) fn frontier(m:Meaning)->Result<Vec<Cell>,DecodeError> {
     if m.load.is_some() {
         // Demand the checked address before any architectural publication.
         // The owner then supplies the exact response in FRONTIER_READ.
-        phases.push(load_projection(m, words, FRONTIER_ADDRESS, None)?);
+        if m.system==Some(super::SystemEffect::FsQualifiedLoad) {
+            let load=m.load.expect("checked FS load");
+            let mut row=address(words,load.address,m.next_rip);
+            row[FRONTIER_VALUE]=1;
+            phases.push(Cell::Write{dst:FRONTIER_ADDRESS,row});
+        } else {
+            phases.push(load_projection(m, words, FRONTIER_ADDRESS, None)?);
+        }
     }
     let mut outputs=Vec::new();
     for w in m.writes.into_iter().flatten() {
@@ -218,6 +225,12 @@ pub(super) fn frontier(m:Meaning)->Result<Vec<Cell>,DecodeError> {
     }
     phases.push(transfer(words,algebra,outputs));
     Ok(phases)
+}
+
+pub(super) fn trailing_store(m:Meaning,words:usize,slots:[usize;2])->Result<Cell,DecodeError> {
+    let store=m.store.ok_or(DecodeError::UnrepresentableEffect{pc:m.pc})?;
+    let outputs=store_rows(words,store,m,slots,None)?;
+    Ok(transfer(words,Algebra::Affine,outputs.into()))
 }
 
 fn store_rows(words: usize, store: Store, m: Meaning, slots: [usize; 2], read: Option<usize>)

@@ -68,6 +68,7 @@ pub(super) struct Prefixes {
     operand16: bool,
     rex: Option<u8>,
     cs:bool,
+    fs:bool,
 }
 
 impl Prefixes {
@@ -80,6 +81,7 @@ impl Prefixes {
                 self.rex = None;
             }
             0x2e=>{self.cs=true;self.rex=None;},
+            0x64=>{self.fs=true;self.rex=None;},
             0x40..=0x4f => self.rex = Some(byte),
             _ => return false,
         }
@@ -87,10 +89,11 @@ impl Prefixes {
     }
 
     pub fn rex(self)->bool {self.rex.is_some()}
-    pub fn plain(self)->bool { !self.cs && !self.operand16 && self.rex.is_none() }
+    pub fn plain(self)->bool { !self.cs && !self.fs && !self.operand16 && self.rex.is_none() }
     pub fn cs(self)->bool {self.cs}
+    pub fn fs(self)->bool {self.fs}
     pub fn operand16(self)->bool {self.operand16}
-    pub fn long_default_control(self)->bool {!self.cs&&!self.operand16}
+    pub fn long_default_control(self)->bool {!self.cs&&!self.fs&&!self.operand16}
     pub fn legacy(&mut self) {self.rex=None;}
 
     pub fn width(self) -> Width {

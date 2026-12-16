@@ -1003,3 +1003,88 @@ fn actual_wasm_projects_vector_and_byte_store_operands() {
         native_ok(wasm);
     }
 }
+
+#[test]
+fn actual_wasm_projects_copy_window_all_intervals() {
+    use read_window_fixture::fixture;
+    use sods_verifieder::{compiler::x86::read_window,verifieder::read_window as verifier};
+    let raw=[0x48,0x8b,0x30,0x48,0x83,0xc2,0x08,0x48,0x83,0xc0,0x08,0x48,0x89,0x72,0xf8];
+    let base=0x401000;
+    let image=fixture(&raw);
+    let artifact=read_window::compile(&raw,base).unwrap();
+    let permit=verifier::verify(&image,base,raw.len(),&artifact).unwrap();
+    assert_eq!(permit.entries(),[base,base+3,base+7,base+11]);
+    assert_eq!(permit.read_sites().collect::<Vec<_>>(),[base]);
+    let mut wasm=NativeWasm::new(permit.wasm_bytes(),23,Algebra::Affine);
+    let words=[0,1,7,8,u64::MAX-7,u64::MAX,1<<63,0x5555_aaaa_5555_aaaa];
+    for i in 0..32 {
+        let mut input:[u64;22]=std::array::from_fn(|lane| {
+            words[(i+lane)%words.len()].wrapping_add((17*i+lane) as u64)
+        });
+        input[0]=words[i%8];
+        input[2]=words[(i+i/8)%8];
+        input[6]=!words[i%8];
+        input[19]=words[i/4];
+        for start in 0..4 {
+            let mut out=input;
+            for at in start..4 {
+                match at {
+                    0=>out[6]=input[19],
+                    1|2=>{
+                        let register=if at==1 {2}else{0};
+                        out[16]=out[register];
+                        out[17]=8;
+                        out[18]=576;
+                        out[register]=out[register].wrapping_add(8);
+                    }
+                    3=>{
+                        out[20]=out[2].wrapping_sub(8);
+                        out[21]=out[6];
+                    }
+                    _=>unreachable!(),
+                }
+                let mut nodes=Vec::new();
+                subrange(&artifact.trees[0],start,at+1,&mut nodes);
+                wasm.check(&input,&nodes,&out);
+            }
+        }
+    }
+    native_ok(wasm);
+}
+
+#[test]
+fn actual_wasm_projects_fs_relative_qword_load() {
+    use read_window_fixture::fixture;
+    use sods_verifieder::{compiler::x86,verifieder::frontier};
+    let base=0x401000;
+    let words=[0,1,7,8,u64::MAX-7,u64::MAX,1<<63,0x5555_aaaa_5555_aaaa];
+    for displacement in [0i32, -17, i32::MIN] {
+        let mut raw=[0x64,0x48,0x8b,0x04,0x25,0,0,0,0];
+        raw[5..].copy_from_slice(&displacement.to_le_bytes());
+        let image=fixture(&raw);
+        let meaning=x86::meaning(&raw,base).unwrap();
+        assert_eq!(meaning.load.unwrap().width,x86::Width::Qword);
+        let source=x86::frontier_source(meaning).unwrap();
+        assert_eq!((source.words,source.phases.len()),(19,2));
+        let artifact=compile(&source).unwrap();
+        let permit=frontier::verify(&image,base,raw.len(),meaning,&artifact).unwrap();
+        let mut wasm=NativeWasm::new(permit.wasm_bytes(),20,Algebra::Affine);
+        for (i,&fs) in words.iter().enumerate() {
+            for (j,&sample) in words.iter().enumerate() {
+                let mut before:[u64;19]=std::array::from_fn(|lane| {
+                    words[(i+j+lane)%words.len()].wrapping_add((i*19+lane) as u64)
+                });
+                before[17]=fs;
+                before[18]=!sample;
+                let mut projected=before;
+                projected[16]=fs.wrapping_add_signed(i64::from(displacement));
+                wasm.check(&before,&[&artifact.trees[0].nodes[1]],&projected);
+                projected[18]=sample;
+                let mut loaded=projected;
+                loaded[0]=sample;
+                wasm.check(&projected,&[&artifact.trees[1].nodes[1]],&loaded);
+            }
+        }
+        native_ok(wasm);
+    }
+}

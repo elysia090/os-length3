@@ -169,8 +169,11 @@ fn nonnull_descriptor_reload_uses_paged_gdt_and_only_writes_when_accessed_bit_wa
         let null=owner.run(8192);
         assert_eq!((null.eip,null.retired,null.read,null.written,null.stop),(TARGET+10,2,0,0,Stop::System));
         assert_eq!((owner.state().segments.selector(Fs),owner.state().segments.get(Fs)),(Some(0),None));
+        // Shared decode recognizes the FS prefix, but this owner has
+        // no hidden-base authority and cannot issue the data read.
         let stop=owner.run(1);
-        assert_eq!((stop.eip,stop.retired,stop.stop),(TARGET+10,0,Stop::OutsideOpcode {byte:0x64}));
+        assert_eq!((stop.eip,stop.retired,stop.read,stop.written,stop.stop),
+            (TARGET+10,0,0,0,Stop::OutsideLongEffect {byte:0x64}));
     }
 }
 

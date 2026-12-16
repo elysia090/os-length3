@@ -589,11 +589,97 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
         }
         assert_eq!(guest.state().rip,0x4fada0);
     }
+    if guest.state().rip==0x4fada0 {
+        assert_eq!(grant_owner_current(&image,&mut guest,&mut totals)?.read_bytes,8);
+        assert_eq!(grant_owner_current(&image,&mut guest,&mut totals)?.written_bytes,8);
+        assert_eq!(guest.state().rip,0x4faef6);
+        run_owner_quiet(&image,&mut guest,&mut totals)?;
+        assert_eq!(grant_owner_current(&image,&mut guest,&mut totals)?.retired,1);
+        assert_eq!(guest.state().rip,0x4faeff);
+        run_owner_quiet(&image,&mut guest,&mut totals)?;
+        assert_eq!(grant_owner_current(&image,&mut guest,&mut totals)?.written_bytes,8);
+        assert_eq!(grant_owner_current(&image,&mut guest,&mut totals)?.written_bytes,8);
+        assert_eq!((guest.state().rip,guest.state().gpr[2]),(0x50fcc0,8));
+        run_owner_quiet(&image,&mut guest,&mut totals)?;
+        assert_eq!(grant_owner_current(&image,&mut guest,&mut totals)?.retired,1);
+        assert_eq!(guest.state().rip,0x50fce5);
+        run_owner_quiet(&image,&mut guest,&mut totals)?;
+        assert_eq!(grant_owner_current(&image,&mut guest,&mut totals)?.retired,1);
+        assert_eq!(guest.state().rip,0x50fd3c);
+        run_owner_quiet(&image,&mut guest,&mut totals)?;
+        assert_eq!(grant_owner_current(&image,&mut guest,&mut totals)?.retired,1);
+        assert_eq!(guest.state().rip,0x50fda0);
+        {
+            let (memory,state)=guest.live_mut().unwrap();
+            run_words(&image,memory,state,11,&mut totals)?;
+        }
+        assert_eq!(grant_owner_current(&image,&mut guest,&mut totals)?.retired,1);
+        assert_eq!(guest.state().rip,0x50fdd0);
+        run_owner_quiet(&image,&mut guest,&mut totals)?;
+        assert_eq!(grant_owner_current(&image,&mut guest,&mut totals)?.retired,1);
+        assert_eq!(guest.state().rip,0x50fdd5);
+        {
+            let (memory,state)=guest.live_mut().unwrap();
+            run_words(&image,memory,state,17,&mut totals)?;
+        }
+        assert_eq!(grant_owner_current(&image,&mut guest,&mut totals)?.retired,1);
+        assert_eq!(guest.state().rip,0x50fde8);
+        let source=guest.state().gpr[0];
+        let dest=guest.state().gpr[2];
+        let sample=guest.memory().read::<8>(source).unwrap();
+        {
+            let (memory,state)=guest.live_mut().unwrap();
+            let cut=run_copy_window(&image,memory,state,15,&mut totals)?;
+            assert_eq!((cut.retired,cut.read_attempts,cut.read_bytes,cut.written_bytes,state.rip),
+                (4,1,8,8,0x50fdf7));
+            assert_eq!((state.gpr[0],state.gpr[2],state.gpr[6]),(source+8,dest+8,u64::from_le_bytes(sample)));
+        }
+        assert_eq!(guest.memory().read::<8>(dest).unwrap(),sample);
+        for target in [0x50fe09,0x50fe1d,0x50fe27] {
+            run_owner_quiet(&image,&mut guest,&mut totals)?;
+            assert_eq!(grant_owner_current(&image,&mut guest,&mut totals)?.retired,1);
+            assert_eq!(guest.state().rip,target);
+        }
+        run_owner_quiet(&image,&mut guest,&mut totals)?;
+        assert_eq!(grant_owner_current(&image,&mut guest,&mut totals)?.read_bytes,8);
+        assert_eq!(guest.state().rip,0x4faf1b);
+        assert_eq!(grant_owner_current(&image,&mut guest,&mut totals)?.read_bytes,8);
+        assert_eq!(grant_owner_current(&image,&mut guest,&mut totals)?.written_bytes,1);
+        assert_eq!(grant_owner_current(&image,&mut guest,&mut totals)?.read_bytes,8);
+        assert_eq!(guest.state().rip,0x4faf27);
+        let fs=guest.thread_state().fs_base;
+        let expected=guest.memory().read::<8>(fs).unwrap();
+        let cut=grant_owner_current(&image,&mut guest,&mut totals)?;
+        assert_eq!((cut.read_bytes,cut.retired,cut.work.wasm_calls),(8,1,2));
+        assert_eq!(guest.state().gpr[0],u64::from_le_bytes(expected));
+        println!("AUTHORIZED FS LOAD base={fs:#x} value={:#x} next={:#x} readBytes={}",
+            guest.state().gpr[0],guest.state().rip,cut.read_bytes);
+        assert_eq!(grant_owner_current(&image,&mut guest,&mut totals)?.written_bytes,8);
+        run_owner_quiet(&image,&mut guest,&mut totals)?;
+        assert_eq!(grant_owner_current(&image,&mut guest,&mut totals)?.read_bytes,8);
+        assert_eq!(guest.state().rip,0x4fadad);
+        assert_eq!(grant_owner_current(&image,&mut guest,&mut totals)?.read_bytes,8);
+        assert_eq!(grant_owner_current(&image,&mut guest,&mut totals)?.read_bytes,8);
+        assert_eq!(grant_owner_current(&image,&mut guest,&mut totals)?.retired,1);
+    }
     let state=guest.state();
     let next=image.executable(state.rip,7).map_err(|e|format!("next scope: {e:?}"))?;
     println!("NOT A PROCESS EXIT: next RIP={:#x} raw={:02x?}; entry boundary={stop}; totalUsed={} totalRetired={}",
         state.rip,next.bytes(),totals.used,totals.retired);
     Ok(())
+}
+
+fn run_copy_window(image:&Image,memory:&mut Memory<'_>,state:&mut sods_verifieder::execution::x86::State,
+    size:usize,totals:&mut Totals)->Result<run_window::Cut,Box<dyn std::error::Error>> {
+    let pc=state.rip;
+    let source=image.executable(pc,size).map_err(|e|format!("copy scope: {e:?}"))?;
+    let candidate=x86::read_window::compile(source.bytes(),pc).map_err(|e|format!("copy source: {e:?}"))?;
+    let checked=check_window::verify(image,pc,size,&candidate).map_err(|e|format!("copy proof: {e:?}"))?;
+    let cut=run_window::grant_with_store(&checked,memory,state,u64::MAX).map_err(|e|format!("copy cut: {e:?}"))?;
+    totals.account(cut.used,cut.retired);
+    println!("AUTHORIZED COPY WINDOW pc={pc:#x} next={:#x} retired={} reads={} readBytes={} writtenBytes={} kernelCalls={}",
+        state.rip,cut.retired,cut.read_attempts,cut.read_bytes,cut.written_bytes,cut.work.wasm_calls);
+    Ok(cut)
 }
 
 fn run_words(image:&Image,memory:&Memory<'_>,state:&mut sods_verifieder::execution::x86::State,

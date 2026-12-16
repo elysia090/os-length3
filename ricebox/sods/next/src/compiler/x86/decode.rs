@@ -66,6 +66,9 @@ impl<'a> Reader<'a> {
             [opcode] = self.take()?;
         }
         if p.cs()&&opcode!=0x0f {return Err(self.unsupported(Outside::PrefixOrOpcode(0x2e)));}
+        if p.fs()&&(self.mode!=Mode::Long||opcode!=0x8b||p.cs()) {
+            return Err(self.unsupported(Outside::PrefixOrOpcode(0x64)));
+        }
         let width = p.width();
         match opcode {
             0xfc|0xfa if p.plain()=>Ok(Instruction::System(SystemEffect::ClearFlag(
@@ -190,18 +193,28 @@ impl<'a> Reader<'a> {
     fn unary(&mut self,opcode:u8,p:Prefixes)->Result<Instruction,DecodeError> {
         let [modrm]=self.take()?;
         let field=(modrm>>3)&7;
-        if field!=3 {return Err(self.unsupported(Outside::OpcodeExtension{opcode,field}));}
-        if modrm>>6!=3 {return Err(self.unsupported(Outside::MemoryArithmetic));}
+        let mode=modrm>>6;
         let reg=modrm&7;
         let width=if opcode==0xf6 {Width::Byte} else {p.width()};
-        if width==Width::Byte && !p.rex() && reg>=4 {
+        if width==Width::Byte && mode==3 && !p.rex() && reg>=4 {
             return Err(self.unsupported(Outside::NarrowEffect));
         }
-        let dst=Gpr::from_bits(reg,p.b());
-        Ok(Instruction::Alu {
-            width,operator:Operator::Arithmetic(Arithmetic::Subtract),
-            left:Operand::Immediate(0),right:Operand::Register(dst),dst:Some(dst),load:None,
-        })
+        let r=Gpr::from_bits(reg,p.b());
+        match field {
+            0=>{
+                let (left,load)=if mode==3 {(Operand::Register(r),None)}
+                    else {(Operand::Loaded,Some(Load{address:self.address(mode,reg,p)?,width}))};
+                let immediate=self.move_imm(width)?;
+                Ok(Instruction::Alu{width,operator:Operator::Logic(Logic::And),left,
+                    right:Operand::Immediate(immediate),dst:None,load})
+            }
+            3 if mode==3=>Ok(Instruction::Alu {
+                width,operator:Operator::Arithmetic(Arithmetic::Subtract),
+                left:Operand::Immediate(0),right:Operand::Register(r),dst:Some(r),load:None,
+            }),
+            3=>Err(self.unsupported(Outside::MemoryArithmetic)),
+            _=>Err(self.unsupported(Outside::OpcodeExtension{opcode,field})),
+        }
     }
 
     fn alu(&mut self, opcode:u8,p:Prefixes)->Result<Instruction,DecodeError> {
@@ -397,12 +410,13 @@ impl<'a> Reader<'a> {
             if opcode==0x87 {return Err(self.unsupported(Outside::MemoryExchange));}
             let address=self.address(mode,rm,p)?;
             return Ok(match opcode {
-                0x8b=>Instruction::Load {dst:reg,access:Load{address,width}},
+                0x8b=>Instruction::Load {dst:reg,access:Load{address,width},fs:p.fs()},
                 0x89=>Instruction::Store(Store {address,width,value:Value::Register(reg)}),
                 0xc6|0xc7=>Instruction::Store(Store {address,width,value:Value::Immediate(self.move_imm(width)?)}),
                 _=>unreachable!("memory ModRM profile"),
             });
         }
+        if p.fs() {return Err(self.unsupported(Outside::PrefixOrOpcode(0x64)));}
         let other = Gpr::from_bits(rm, p.b());
         if matches!(opcode,0xc6|0xc7) {
             if width==Width::Byte&&!p.rex()&&rm>=4 {

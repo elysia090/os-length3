@@ -75,7 +75,15 @@ pub fn frontier_source(m:Meaning)->Result<Source,DecodeError> {
         return Ok(Source{words:WORDS_WITH_FRONTIER,algebra:Algebra::Affine,
             phases:vec![Phase{next:None,cells:vec![cell]}]});
     }
-    if m.is_quiet() || m.system.is_some()
+    if m.system==Some(SystemEffect::FsQualifiedLoad) {
+        let (Some(load),[Some(w),None])=(m.load,m.writes) else {
+            return Err(DecodeError::UnrepresentableEffect{pc:m.pc});
+        };
+        if w.value!=Value::Loaded || w.width!=load.width || m.flow!=Flow::Continue
+            || m.store.is_some() || m.flags!=Flags::Preserve
+        {return Err(DecodeError::UnrepresentableEffect{pc:m.pc});}
+    }
+    if m.is_quiet() || m.system.is_some_and(|effect|effect!=SystemEffect::FsQualifiedLoad)
         || matches!(m.flow,Flow::Return { .. })
         || matches!(m.flow,Flow::IndirectNear(target) if !indirect_frontier(m,target))
         || (m.flags!=Flags::Preserve && (m.load.is_none() || m.store.is_some() || m.flow!=Flow::Continue))

@@ -1,18 +1,19 @@
 //! Acquire the ordered live owner inputs, then apply one checked interval
-//! cut. No architectural register state is computed between the reads.
+//! cut. An optional trailing store publishes only with a writable owner.
 use crate::{
     compiler::x86::{WORDS as GPRS,WORDS_WITH_FLAGS,read_window::FIRST_REPLY},
     model::Cursor,
     verifieder::read_window::Checked,
 };
 
-use super::{Execution,ExecutionError,Work,dot,memory::{Fault,Memory},x86::{State,project_flags}};
+use super::{Execution,ExecutionError,Work,dot,memory::{Fault,Memory,WriteError},x86::{State,project_flags}};
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Stop { Budget, ScopeEnd, Memory(Fault) }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Error { WrongOwner, OutsideEntry{rip:u64}, OutsideDebugProfile, Checked(ExecutionError) }
+pub enum Error { WrongOwner, OutsideEntry{rip:u64}, OutsideDebugProfile, RequiresWritableOwner,
+    OutsideStoreAddress{address:u64}, Capacity, Checked(ExecutionError) }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Cut {
@@ -20,20 +21,61 @@ pub struct Cut {
     pub retired:u64,
     pub read_attempts:u64,
     pub read_bytes:u64,
+    pub written_bytes:u8,
     pub stop:Stop,
     pub work:Work,
     pub undefined_rflags:u64,
 }
 
+struct Prefix {
+    cut:Cut,
+    state:State,
+    store:Option<(u64,u64,usize,u64)>, // address, value, width, exact store RIP
+}
+
 pub fn grant(
     checked:&Checked<'_>,memory:&Memory<'_>,state:&mut State,budget:u64,
 )->Result<Cut,Error> {
+    if checked.store.is_some() {return Err(Error::RequiresWritableOwner);}
+    let prefix=acquire(checked,memory,state,budget)?;
+    *state=prefix.state;
+    Ok(prefix.cut)
+}
+
+pub fn grant_with_store(
+    checked:&Checked<'_>,memory:&mut Memory<'_>,state:&mut State,budget:u64,
+)->Result<Cut,Error> {
+    let mut prefix=acquire(checked,memory,state,budget)?;
+    if let Some((address,word,size,pc))=prefix.store {
+        if address.checked_add(size as u64).is_none_or(|end|end>1<<47) {
+            return Err(Error::OutsideStoreAddress{address});
+        }
+        match memory.write_exact(address,&word.to_le_bytes()[..size]) {
+            Ok(())=>prefix.cut.written_bytes=size as u8,
+            Err(WriteError::Capacity)=>return Err(Error::Capacity),
+            Err(WriteError::Fault(fault))=>{
+                // The checked last store has no GPR or flag update.
+                // Its address/value projection is internal only.
+                prefix.state.rip=pc;
+                prefix.cut.retired-=1;
+                prefix.cut.stop=Stop::Memory(fault);
+            }
+        }
+    }
+    *state=prefix.state;
+    Ok(prefix.cut)
+}
+
+fn acquire(
+    checked:&Checked<'_>,memory:&Memory<'_>,entry:&State,budget:u64,
+)->Result<Prefix,Error> {
+    let mut state=entry.clone();
     if !memory.belongs_to(checked.origin) {return Err(Error::WrongOwner);}
     let entries=checked.entries();
     let from=entries.binary_search(&state.rip).map_err(|_|Error::OutsideEntry{rip:state.rip})?;
-    let mut cut=Cut{used:0,retired:0,read_attempts:0,read_bytes:0,stop:Stop::Budget,
+    let mut cut=Cut{used:0,retired:0,read_attempts:0,read_bytes:0,written_bytes:0,stop:Stop::Budget,
         work:Work::default(),undefined_rflags:0};
-    if budget==0 {return Ok(cut);}
+    if budget==0 {return Ok(Prefix{cut,state,store:None});}
     if state.rflags&((1<<8)|(1<<16)|(1<<18))!=0 {return Err(Error::OutsideDebugProfile);}
     let end=from+(entries.len()-from).min(usize::try_from(budget).unwrap_or(usize::MAX));
     let mut out_end=end;
@@ -61,6 +103,7 @@ pub fn grant(
     cut.retired=(out_end-from) as u64;
     cut.used=cut.retired+u64::from(matches!(cut.stop,Stop::Memory(_)));
     if cut.stop==Stop::Budget&&out_end==entries.len() {cut.stop=Stop::ScopeEnd;}
+    let mut store=None;
     if cut.retired!=0 {
         let out=Execution::new(checked.plan.clone(),&words,Cursor{phase:0,at:from})
             .map_err(Error::Checked)?.grant(cut.retired);
@@ -71,6 +114,10 @@ pub fn grant(
         state.gpr.copy_from_slice(&out.words[..GPRS]);
         state.rflags=flags;
         state.rip=checked.pcs[out_end];
+        if let Some(last)=checked.store.filter(|last|from<=last.at && last.at<out_end) {
+            store=Some((out.words[last.address],out.words[last.value],
+                (last.width.bits()/8) as usize,checked.pcs[last.at]));
+        }
     }
-    Ok(cut)
+    Ok(Prefix{cut,state,store})
 }

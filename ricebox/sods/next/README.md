@@ -98,9 +98,10 @@ claiming every 32-bit expression is affine as a complete 64-bit value.
   The owner acknowledges the actual FS-base update once. Its
   [checked XMM bank](XMM_BANK.md) then publishes the two real vector
   transfers. The [width-aware owner frontier](WIDTH_STORE.md) completes
-  the second thread request and the concrete sixteen-byte TLS store,
-  returning to `0x4fada0`.
-  The final `totalUsed=50317 totalRetired=50317` comes from exact per-grant
+  the second thread request and the concrete sixteen-byte TLS store.
+  The next [ordered copy and FS load](COPY_FS.md) use that same owner
+  and reach the post-initialization continuation at `0x4fae08`.
+  The final `totalUsed=50372 totalRetired=50372` comes from exact per-grant
   `GRANT_ACCOUNT` lines. No Bash I/O or exit is claimed.
 - [Proof replay](proof/README.md) and [admission gate](ADMISSION.md)
   distinguish machine-checked normalized cuts from native differential

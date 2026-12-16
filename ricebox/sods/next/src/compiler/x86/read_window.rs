@@ -1,4 +1,4 @@
-//! Translate a finite read-only window with explicit owner reply slots.
+//! Translate an ordered finite read window with an optional trailing store.
 use crate::{compiler::{self,CompileError},model::{Algebra,Artifact,Phase,Row,Source,WASM_PAGE}};
 use super::{DecodeError,Flags,Value,WORDS_WITH_FLAGS,Width,affine,decode,profile};
 
@@ -13,10 +13,19 @@ pub(crate) struct SourceRead {
     pub address:Row,
 }
 
+#[derive(Clone,Copy)]
+pub(crate) struct TrailingStore {
+    pub at:usize,
+    pub width:Width,
+    pub address:usize,
+    pub value:usize,
+}
+
 pub(crate) struct Normalized {
     pub source:Source,
     pub pcs:Vec<u64>,
     pub reads:Vec<SourceRead>,
+    pub store:Option<TrailingStore>,
 }
 
 pub fn compile(bytes:&[u8],base:u64)->Result<Artifact,WindowError> {
@@ -27,15 +36,28 @@ pub(crate) fn normalize(bytes:&[u8],base:u64)->Result<Normalized,WindowError> {
     let end=profile::scope_end(base,bytes.len()).map_err(WindowError::Decode)?;
     let mut parser=decode::Reader::new(bytes,base);
     let mut semantics=Vec::new();
-    let mut num_reads=0;
+    let mut num_reads=0usize;
+    let mut trailing=None;
     while let Some(m)=parser.read().map_err(WindowError::Decode)? {
-        let mut without_read=m;without_read.load=None;
-        if !without_read.is_quiet() {return Err(WindowError::Effect{pc:m.pc});}
+        let mut quiet=m;
+        quiet.load=None;quiet.store=None;
+        if trailing.is_some() || !quiet.is_quiet() {
+            return Err(WindowError::Effect{pc:m.pc});
+        }
+        if let Some(store)=m.store {
+            if m.load.is_some() || m.writes!=[None,None] || m.flags!=Flags::Preserve {
+                return Err(WindowError::Effect{pc:m.pc});
+            }
+            let address=FIRST_REPLY+num_reads;
+            trailing=Some(TrailingStore{at:semantics.len(),width:store.width,address,value:address+1});
+        }
         if m.load.is_some() {num_reads+=1;}
         semantics.push(m);
     }
     if num_reads==0 {return Err(WindowError::NoReads);}
-    let words=FIRST_REPLY.checked_add(num_reads).ok_or(WindowError::Compile(CompileError::Workspace))?;
+    let extras=num_reads.checked_add(if trailing.is_some(){2}else{0})
+        .ok_or(WindowError::Compile(CompileError::Workspace))?;
+    let words=FIRST_REPLY.checked_add(extras).ok_or(WindowError::Compile(CompileError::Workspace))?;
     let d=words.checked_add(1).ok_or(WindowError::Compile(CompileError::Workspace))?;
     if d.checked_add(2).and_then(|n|d.checked_mul(n)).and_then(|n|n.checked_mul(8)).is_none_or(|m|m>WASM_PAGE) {
         return Err(WindowError::Compile(CompileError::Workspace));
@@ -60,9 +82,11 @@ pub(crate) fn normalize(bytes:&[u8],base:u64)->Result<Normalized,WindowError> {
             let slot=FIRST_REPLY+reads.len();
             reads.push(SourceRead{at,width:load.width,address:affine::address(words,load.address,m.next_rip)});
             affine::lower_sample(m,words,slot)
+        } else if let Some(store)=trailing.filter(|s|s.at==at) {
+            affine::trailing_store(m,words,[store.address,store.value])
         } else {affine::lower(m,words,Algebra::Affine)};
         cells.push(cell.map_err(WindowError::Decode)?);
     }
     pcs.push(end);
-    Ok(Normalized{source:Source{words,algebra:Algebra::Affine,phases:vec![Phase{next:None,cells}]},pcs,reads})
+    Ok(Normalized{source:Source{words,algebra:Algebra::Affine,phases:vec![Phase{next:None,cells}]},pcs,reads,store:trailing})
 }
