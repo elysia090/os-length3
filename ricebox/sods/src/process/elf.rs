@@ -3,7 +3,7 @@ use crate::{
     cache::SpanIndex,
     process::syscalls::USER_END,
     memory::{EXECUTE, Memory, READ, WRITE},
-    source::Source,
+    process::elf_source::Source,
 };
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ElfError {

@@ -6,7 +6,7 @@ Start at [`createElfRunner`](index.mjs) for a new process or
 
 | Step | Code to read | What crosses the boundary |
 | --- | --- | --- |
-| Admit the ELF | [`feedSource`](index.mjs), [source reader](source.rs), [ELF validation](elf.rs) | File ranges and load segments become an owner-local address space. File offsets are not guest addresses. |
+| Admit the ELF | [`feedSource`](index.mjs), [source reader](process/elf_source.rs), [ELF validation](process/elf.rs) | File ranges and load segments become an owner-local address space. File offsets are not guest addresses. |
 | Choose an entry | [direct admission](abi/program.rs), [register prefix](tier/entry/resident.rs), [entry graph](tier/entry.rs) | A straight-line register prefix ending at a syscall can run without compiling a separate entry module. |
 | Start the process | [program ABI](abi/program.rs), [runtime](runtime.rs), [CPU state](cpu.rs) | The owner receives the initial PC, stack, and register state. |
 | Fetch and execute | [memory](memory.rs), [instruction fetch](fetch.rs), [decoder](x86.rs), [scalar execution](execute.rs) | Fetch checks executable bytes. A decoded rule is not permission to use those bytes in another process. |

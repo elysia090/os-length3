@@ -1,6 +1,7 @@
 //! Owned process input framing. Compact ELF source and declared file bytes travel together;
 //! both admission and each fresh process use this one checked decoder.
-use crate::{elf::Image, process::files::InputEntry, runtime::Engine, source::Source};
+use super::{elf_source::Source, files::InputEntry};
+use crate::{elf::Image, runtime::Engine};
 
 pub(crate) struct Program {
     source: Source,
@@ -109,5 +110,5 @@ fn read_files(r: &mut Reader<'_>, count: usize) -> Result<Vec<InputEntry>, ()> {
     Ok(files)
 }
 #[cfg(test)]
-#[path = "../test/unit/input.rs"]
+#[path = "../../test/unit/process/launch_input.rs"]
 mod tests;

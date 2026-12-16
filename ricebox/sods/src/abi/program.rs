@@ -2,10 +2,9 @@
 use super::{CONTEXT, Transport};
 use crate::{
     elf::Image,
-    input::Program,
+    process::{elf_source, launch_input::Program},
     program::Builder,
     runtime::{Engine, Stop},
-    source,
     tier::entry::{Binding, Object},
 };
 use std::cell::{Cell, RefCell};
@@ -24,7 +23,7 @@ thread_local! {
     static SERVICE_HOOK: Cell<Option<(u64, u32)>> = const { Cell::new(None) };
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
     static CALLBACK: Cell<Option<Flight>> = const { Cell::new(None) };
-    static SOURCE: RefCell<Option<source::Reader>> = const { RefCell::new(None) };
+    static SOURCE: RefCell<Option<elf_source::Reader>> = const { RefCell::new(None) };
     static SOURCE_WORK: RefCell<Option<[u64; 7]>> = const { RefCell::new(None) };
     static ADMISSION: RefCell<Option<[u64; 15]>> = const { RefCell::new(None) };
 }
@@ -172,7 +171,7 @@ pub extern "C" fn sods_source_begin(length: u64, bias: u64, explicit: u32) -> u3
     OUTPUT.with_borrow_mut(Vec::clear);
     SOURCE.with_borrow_mut(|s| {
         *s = if explicit <= 1 {
-            source::Reader::new(length, (explicit == 1).then_some(bias)).ok()
+            elf_source::Reader::new(length, (explicit == 1).then_some(bias)).ok()
         } else {
             None
         };

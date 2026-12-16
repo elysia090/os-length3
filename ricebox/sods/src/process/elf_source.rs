@@ -428,5 +428,5 @@ impl Reader {
 }
 
 #[cfg(test)]
-#[path = "../test/unit/source.rs"]
+#[path = "../../test/unit/process/elf_source.rs"]
 mod tests;

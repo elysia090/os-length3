@@ -4,12 +4,11 @@ mod abi;
 pub mod cache;
 mod catalog;
 mod code;
+#[path = "process/elf.rs"]
 pub mod elf;
 mod execute;
 pub mod hot;
 mod inline;
-#[cfg_attr(not(target_arch="wasm32"),allow(dead_code))]
-mod input;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod learning;
 pub mod memory;
@@ -18,8 +17,6 @@ pub mod program;
 pub mod region;
 pub mod rule;
 pub mod runtime;
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-mod source;
 pub mod tier;
 
 #[cfg(all(target_arch = "wasm32", feature = "acknowledged-output"))]
