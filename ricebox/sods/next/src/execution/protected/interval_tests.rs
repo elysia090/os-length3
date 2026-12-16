@@ -34,10 +34,10 @@ fn exact_owner_cut_and_refund_at_first_outside_byte() {
 
 #[test]
 fn mode_privilege_and_post_write_source_authority_stay_separate() {
-    assert_eq!(protected::flag_slot(0xfa,0x10,IF), Ok(IF_SLOT));
-    assert_eq!(protected::flag_slot(0xfa,0x13,0), Err(Outside::Privilege));
-    assert_eq!(protected::flag_slot(0xfa,0x13,3<<12), Ok(IF_SLOT));
-    assert_eq!(protected::flag_slot(0xfc,0x13,DF), Ok(DF_SLOT));
+    assert_eq!(protected::flag_slot(crate::compiler::x86::ClearedFlag::Interrupt,0x10,IF), Ok(IF_SLOT));
+    assert_eq!(protected::flag_slot(crate::compiler::x86::ClearedFlag::Interrupt,0x13,0), Err(Outside::Privilege));
+    assert_eq!(protected::flag_slot(crate::compiler::x86::ClearedFlag::Interrupt,0x13,3<<12), Ok(IF_SLOT));
+    assert_eq!(protected::flag_slot(crate::compiler::x86::ClearedFlag::Direction,0x13,DF), Ok(DF_SLOT));
     let image = kernel();
     let mut owner = ProtectedOwner::attach(boot::admit(&image, &INIT, CMD).unwrap());
     let base = owner.state().eip;
@@ -430,7 +430,9 @@ fn denied_selector_and_descriptor_leave_only_the_real_quiet_prefix() {
     for bytes in [[0x8e,0xc8],[0x8e,0xf0],[0x8e,0xf8],[0x8e,0x00],[0x66,0x8e]] {
         assert!(protected::lower(&bytes,eip,0x10,2).is_err());
     }
-    assert!(crate::compiler::x86::meaning(&[0x8e,0xd8],u64::from(eip)).is_err());
+    let m=crate::compiler::x86::meaning(&[0x8e,0xd8],u64::from(eip)).unwrap();
+    assert!(matches!(m.system,Some(crate::compiler::x86::SystemEffect::LoadSegment16 {..})));
+    assert!(crate::compiler::x86::frontier_source(m).is_err());
 }
 
 #[test]
@@ -974,7 +976,7 @@ fn denied_cx8_cannot_update_even_the_readable_part_or_either_register_half() {
 fn cx8_does_not_legalize_unrelated_lock_or_register_encodings() {
     for code in [&[0xf0,0x90][..],&[0xf0,0x0f,0x44,0xc1],&[0x0f,0xc7,0xc9],
         &[0x0f,0xc7,0x00],&[0xf0,0x0f,0xc7,0x3e],&[0x66,0x0f,0xc7,0x08]] {
-        assert!(protected::decode(code,0x01000000,0x10,2).is_err());
+        assert!(protected::decode(code,0x01000000,0x10,2,Layout::Narrow).is_err());
     }
     assert!(crate::compiler::x86::meaning(&[0x0f,0xc7,0x0e],0x400000).is_err());
 }

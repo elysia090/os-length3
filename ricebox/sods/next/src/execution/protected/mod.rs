@@ -4,6 +4,9 @@
 use crate::verifieder::boot::{self, PAGE, Plan, ProtectedEntry};
 use std::{collections::BTreeMap,ops::Range};
 
+pub use crate::compiler::x86::protected::KnownWord;
+use crate::compiler::x86::protected::Known;
+
 const PAGE_BYTES: usize = PAGE as usize;
 type Page = [u8; PAGE_BYTES];
 
@@ -23,7 +26,18 @@ pub struct ProtectedOwner<'a> {
     boot: Plan<'a>,
     state: ProtectedEntry,
     retired: u64,
+    long:Option<WideRegisters>,
     private: BTreeMap<u32, Box<Page>>,
+}
+
+struct WideRegisters { known:Known, words:[u64;16] }
+
+impl WideRegisters {
+    fn handoff(gpr:[u32;8])->Self {
+        let mut words=[0;16];
+        for (word,low) in words.iter_mut().zip(gpr) { *word=u64::from(low); }
+        Self {known:Known::handoff(),words}
+    }
 }
 
 impl<'a> ProtectedOwner<'a> {
@@ -31,6 +45,7 @@ impl<'a> ProtectedOwner<'a> {
         Self {
             state: boot.entry(),
             retired: 0,
+            long:None,
             boot,
             private: BTreeMap::new(),
         }
@@ -47,6 +62,13 @@ impl<'a> ProtectedOwner<'a> {
 
     pub fn state(&self) -> ProtectedEntry {
         self.state
+    }
+
+    /// The disclosed low view of each long-mode GPR, in encoding order.
+    /// Unavailable high bits are not architectural zeros.
+    pub fn long_registers(&self)->Option<[KnownWord;16]> {
+        let wide=self.long.as_ref()?;
+        Some(std::array::from_fn(|i|wide.known.read(&wide.words,i)))
     }
 
     pub fn private_pages(&self) -> usize {

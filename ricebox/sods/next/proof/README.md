@@ -116,5 +116,11 @@ lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
   only A, and staged table marks cannot change disjoint operand
   samples. This is not a long-mode, Rust, or fault-delivery refinement.
 
+- **ProtectedLong:** precise affine coefficient divisibility and
+  bit-linear dependence on unknown low-width completions, including
+  their converse witnesses. It also separates a Word merge from
+  a Dword write that defines zero high bits. Rust tests cover the
+  actual row recognition, page/funding boundary and source bytes.
+
 See [ADMISSION.md](../ADMISSION.md) for the real ELF quiet-prefix replay.
 Native CPU and V8 tests are distinct from the kernel-checked claims.

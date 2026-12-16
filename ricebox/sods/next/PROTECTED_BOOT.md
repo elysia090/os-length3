@@ -299,8 +299,8 @@ by physical byte. The prior operands and code do not alias any
 tables sampled by this transaction, and the descriptor write
 cannot modify the current code window. A complete valid result
 publishes cached CS, unsigned target dword, and ESP+8 together.
-It does not fetch the target. Its next funded cut is
-`LongModeNotInstalled`, not a 64-bit decoder or execution success.
+It does not fetch the target in the return cut. A new funded
+cut must bind the target with the 64-bit profile documented below.
 [Intel SDM, paging and accessed/dirty bits](https://cdrdv2-public.intel.com/843856/253668-sdm-vol-3a-dec-24.pdf#page=147);
 [Intel segment-access update model](https://intel.github.io/SDM/definition/Set_Segment_Access_Bit.html).
 
@@ -314,7 +314,8 @@ the hardware's fault delivery, CR2, error code or stack.
 Padding-only pages, unaligned descriptors, invalid or different
 CS modes, LDT, privilege-changing returns, wider/immediate
 forms, instruction/table aliasing, ordinary paged data effects,
-LLDT/LTR, and 64-bit execution are outside this bounded slice.
+LLDT/LTR, and broader 64-bit effects are outside this bounded
+return slice.
 
 The unchanged synthetic control test reaches 16 retirements with
 17 initial grant sizes. The paged RETF exercise verifies 27
@@ -333,6 +334,56 @@ Neither synthetic path edits nor bypasses the signed image.
 The actual signed run still stops at retirement 51,
 EIP `0x01b5ef09`, before its first CPUID. No CPU identity, CPUID feature
 bit, later kernel execution, or long-mode runner is supplied here.
+
+## First 64-bit quiet window
+
+For the normal 64-bit entry at `0x01000200`, the untouched signed
+kernel contains `fc fa 31 c0 8e d8`: CLD, CLI and XOR EAX,EAX,
+then MOV DS,AX at `0x01000204`. Only the first three belong to the
+current quiet window. The decoder identifies the fourth as a
+segment effect, but this owner does not load the segment or use
+the 32-bit path for it. CLI runs on the declared CPL0/IF=0
+profile; CLD explicitly clears DF. XOR defines the full RAX as
+zero, clears CF/OF/SF, sets ZF/PF, and records AF as undefined,
+with zero only as the canonical undefined-AF representative.
+
+The `CS.L=1, CS.D=0` owner reuses the same four-level fetch
+authority and one Compiler/Verifieder/Execution transfer. The
+shared x86 decoder supplies 64-bit semantics, including REX and
+the distinct 16-/32-/64-bit destination policies. A Long64
+window uses sixteen GPR lanes. At the compatibility handoff
+only the low 32 bits of the old eight GPRs are bound; the rest
+are undisclosed. `long_registers()` returns each value's known
+low width. A zero representative in the transfer is not a
+statement that a missing high bit was zero on the CPU.
+[Intel SDM, GPR width and mode transitions](https://cdrdv2-public.intel.com/825743/325462-sdm-vol-1-2abcd-3abcd-4.pdf#page=77);
+[AMD64 APM, high bits across mode changes](https://www.amd.com/content/dam/amd/en/documents/processor-tech-docs/programmer-references/24592.pdf#page=64).
+
+The admission works on coefficients, not on a list of register
+opcodes. When an input is known to its lowest k bits, its unseen
+part is a multiple of 2^k. An affine coefficient c is invisible
+through the requested h low bits exactly if 2^h divides
+c·2^k. In the bit-linear basis the requested coefficient mask
+must have empty intersection with unknown bits. With independent
+unknown inputs, a violating term supplies two completions that
+change the observation. In a register row the width is that of
+the newly defined destination bits. A dword write must define
+all 64, while a word write preserves the prior upper state and
+only adds knowledge of the written low bits. Flag rows must
+likewise determine the full selected flag input width. A missing
+input, an unavailable algebra and an architecturally observable
+effect are distinct stops.
+
+The tested grant does not look into the next 4-KiB mapping,
+even if a multi-byte encoding starts at the end of its admitted
+page. A fresh budget grants a fresh mapped window. The current
+owner retains a low-32-bit PC and requires a representable window
+end. Segment changes, other observable effects, wider RIP,
+IDT/interrupt delivery, and arbitrary 64-bit execution are not
+admitted. The exact first three instructions were exercised in
+a synthetic nonidentity owner after the checked compatibility
+return; **not** by continuing the signed kernel past its CPUID.
+The independent signed run is still at retirement 51.
 
 ## Replay
 
@@ -355,6 +406,7 @@ lean -DwarningAsError=true proof/CapabilityContract.lean
 lean -DwarningAsError=true proof/ProtectedControl.lean
 lean -DwarningAsError=true proof/ProtectedFetch.lean
 lean -DwarningAsError=true proof/ProtectedFar.lean
+lean -DwarningAsError=true proof/ProtectedLong.lean
 cargo run --release --locked --offline --example stock_boot -- "$DEBIAN_INPUTS"
 ```
 

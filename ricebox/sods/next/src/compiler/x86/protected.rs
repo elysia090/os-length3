@@ -1,8 +1,8 @@
-//! Initial nonvirtualized protected32 profile over shared decoded meanings.
+//! Initial nonvirtualized boot profiles over shared decoded meanings.
 //! Project a quiet cell or one observed effect in a common algebra.
 
 use crate::model::{Algebra,Cell};
-use super::{affine, decode::Reader, Address, Base, ControlAccess, DecodeError, Flags, FlagsStack, Flow, Meaning, ReturnFrame, SegmentRegister, Select, SelectSource, SystemEffect, TableRegister, Value, Width};
+use super::{affine, decode::Reader, Address, Base, ClearedFlag, ControlAccess, DecodeError, Flags, FlagsStack, Flow, Meaning, ReturnFrame, SegmentRegister, Select, SelectSource, SystemEffect, TableRegister, Value, Width};
 
 pub(crate) const IF: u32 = 1 << 9;
 pub(crate) const DF: u32 = 1 << 10;
@@ -13,6 +13,21 @@ pub(crate) const MEMORY_ADDRESS: usize = IF_SLOT + 1;
 pub(crate) const MEMORY_VALUE: usize = MEMORY_ADDRESS + 1;
 pub(crate) const FLAG_SNAPSHOT: usize = MEMORY_VALUE + 1;
 pub(crate) const WORDS: usize = FLAG_SNAPSHOT + 3;
+pub(crate) const WIDE_WORDS:usize=WORDS+8;
+
+mod knowledge;
+pub(crate) use knowledge::Known;
+pub use knowledge::KnownWord;
+
+#[derive(Clone,Copy)]
+pub(crate) enum Layout { Narrow, Wide }
+
+impl Layout {
+    pub(crate) const fn slot(self,base:usize)->usize {
+        match self {Self::Narrow=>base,Self::Wide=>base+8}
+    }
+    pub(crate) const fn words(self)->usize {self.slot(WORDS)}
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum ReadTarget { Gpr(usize), FlagsImage, Select(Select) }
@@ -44,14 +59,14 @@ pub(crate) enum Outside {
     Privilege,
     InstructionWindow { need: usize },
     Encoding,
+    LongEffect(u8),
 }
 
-pub(crate) fn flag_slot(byte: u8, selector: u16, flags: u32) -> Result<usize, Outside> {
-    match byte {
-        0xfc => Ok(DF_SLOT),
-        0xfa if u32::from(selector & 3) <= ((flags >> 12) & 3) => Ok(IF_SLOT),
-        0xfa => Err(Outside::Privilege),
-        byte => Err(Outside::Opcode(byte)),
+pub(crate) fn flag_slot(flag: ClearedFlag, selector: u16, flags: u32) -> Result<usize, Outside> {
+    match flag {
+        ClearedFlag::Direction=>Ok(DF_SLOT),
+        ClearedFlag::Interrupt if u32::from(selector & 3) <= ((flags >> 12) & 3)=>Ok(IF_SLOT),
+        ClearedFlag::Interrupt=>Err(Outside::Privilege),
     }
 }
 
@@ -60,6 +75,7 @@ pub(crate) fn flag_slot(byte: u8, selector: u16, flags: u32) -> Result<usize, Ou
 #[derive(Clone, Copy)]
 pub(crate) struct Operation {
     transfer: Transfer,
+    layout:Layout,
     pub(crate) after: After,
     pub(crate) opcode: u8,
 }
@@ -72,40 +88,55 @@ enum Transfer {
 
 impl Operation {
     pub(crate) fn lower(self,algebra:Algebra) -> Option<Cell> {
+        let words=self.layout.words();
         match self.transfer {
             Transfer::Quiet(m) => {
-                let flags=[FLAG_SNAPSHOT,FLAG_SNAPSHOT+1,FLAG_SNAPSHOT+2];
-                affine::lower_with_flags(m,WORDS,algebra,flags).ok()
+                let at=self.layout.slot(FLAG_SNAPSHOT);
+                affine::lower_with_flags(m,words,algebra,[at,at+1,at+2]).ok()
             }
             Transfer::Sample { values,next_rip } =>
-                affine::projected(WORDS,algebra,next_rip,values.into_iter().flatten()),
+                affine::projected(words,algebra,next_rip,values.into_iter().flatten()),
+        }
+    }
+
+    pub(crate) fn prove(self,algebra:Algebra,cell:&Cell,before:Known)->Option<Known> {
+        match self.transfer {
+            Transfer::Sample {..}=>Some(before),
+            Transfer::Quiet(m)=>knowledge::prove(m,algebra,cell,before),
         }
     }
 }
 
-pub(crate) fn decode(bytes: &[u8], eip: u32, selector: u16, flags: u32)
+pub(crate) fn decode(bytes: &[u8], eip: u32, selector: u16, flags: u32,layout:Layout)
     -> Result<Operation, Outside>
 {
     let opcode = *bytes.first().ok_or(Outside::InstructionWindow { need: 1 })?;
-    let (transfer,after) = if matches!(opcode,0xfc|0xfa) {
-        let dst=flag_slot(opcode,selector,flags)?;
-        let next=eip.checked_add(1).ok_or(Outside::Encoding)?;
-        let clear=Transfer::Sample {values:[Some((dst,Value::Immediate(0))),None],next_rip:u64::from(next)};
-        (clear,After::Next(next))
-    } else {
-        let meaning=Reader::protected32(bytes,eip).read().map_err(|error|match error {
-            DecodeError::Truncated{need,..}=>Outside::InstructionWindow { need },
-            DecodeError::OutsideProfile{..}=>Outside::Opcode(opcode),
-            _=>Outside::Encoding,
-        })?.ok_or(Outside::InstructionWindow{need:1})?;
-        describe(meaning,selector,opcode)?
+    let mut reader=match layout {
+        Layout::Narrow=>Reader::protected32(bytes,eip),
+        Layout::Wide=>Reader::new(bytes,u64::from(eip)),
     };
-    Ok(Operation { transfer,after,opcode })
+    let meaning=reader.read().map_err(|error|match error {
+        DecodeError::Truncated{need,..}=>Outside::InstructionWindow { need },
+        DecodeError::OutsideProfile{..}=>Outside::Opcode(opcode),
+        _=>Outside::Encoding,
+    })?.ok_or(Outside::InstructionWindow{need:1})?;
+    let (transfer,after)=if let Some(SystemEffect::ClearFlag(flag))=meaning.system {
+        let dst=layout.slot(flag_slot(flag,selector,flags)?);
+        let clear=Transfer::Sample {values:[Some((dst,Value::Immediate(0))),None],next_rip:meaning.next_rip};
+        (clear,After::Next(fallthrough(meaning)?))
+    } else {
+        match layout {
+            Layout::Narrow=>describe(meaning,selector,opcode)?,
+            Layout::Wide if meaning.is_quiet()=>(Transfer::Quiet(meaning),After::Next(fallthrough(meaning)?)),
+            Layout::Wide=>return Err(Outside::LongEffect(opcode)),
+        }
+    };
+    Ok(Operation {transfer,layout,after,opcode})
 }
 
 #[cfg(test)]
 pub(crate) fn lower(bytes:&[u8], eip:u32,selector:u16,flags:u32)->Result<(Cell,After),Outside> {
-    let op=decode(bytes,eip,selector,flags)?;
+    let op=decode(bytes,eip,selector,flags,Layout::Narrow)?;
     Ok((op.lower(Algebra::Affine).ok_or(Outside::Encoding)?,op.after))
 }
 
@@ -238,7 +269,7 @@ fn system(meaning: Meaning, effect: SystemEffect, cs: u16) -> Result<(Transfer, 
             let transfer = Transfer::Sample { values:[None,None],next_rip:meaning.next_rip };
             return Ok((transfer,After::Effect { next:fallthrough(meaning)?,action:Effect::Control(access) }));
         }
-        SystemEffect::RepeatedStore {..}|SystemEffect::SystemCall64=>return Err(Outside::Encoding),
+        SystemEffect::RepeatedStore {..}|SystemEffect::SystemCall64|SystemEffect::ClearFlag(_)=>return Err(Outside::Encoding),
         SystemEffect::FlagsStack { direction, address, width } =>
             return stack_flags(meaning,cs,direction,address,width),
         SystemEffect::CompareExchange8 { address, .. } => {

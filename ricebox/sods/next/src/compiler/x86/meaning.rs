@@ -194,6 +194,9 @@ pub enum TableRegister { Gdt, Idt }
 pub enum FlagsStack { Push, Pop }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClearedFlag { Direction, Interrupt }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SegmentRegister { Es, Cs, Ss, Ds, Fs, Gs }
 
 impl SegmentRegister {
@@ -241,6 +244,7 @@ pub enum SystemEffect {
     Select(Select),
     CompareExchange8 { address: Address, locked: bool },
     Control(ControlAccess),
+    ClearFlag(ClearedFlag),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

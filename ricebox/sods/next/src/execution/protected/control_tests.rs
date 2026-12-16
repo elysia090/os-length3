@@ -199,13 +199,13 @@ fn lme_can_be_set_and_cleared_with_pae_off() {
 fn raw_control_bytes_do_not_grant_privilege_or_paged_identity() {
     use crate::compiler::x86::{self,protected::Outside};
     for bytes in [&[0x0f,0x20,0xe0][..],&[0x0f,0x22,0xe0][..],&[0x0f,0x30][..],&[0x0f,0x32][..]] {
-        assert!(matches!(x86::protected::decode(bytes,0x01000000,0x13,0),Err(Outside::Privilege)));
+        assert!(matches!(x86::protected::decode(bytes,0x01000000,0x13,0,x86::protected::Layout::Narrow),Err(Outside::Privilege)));
         assert!(x86::meaning(bytes,0x01000000).is_err());
     }
     for bytes in [&[0xf0,0x0f,0x20,0xe0][..],&[0x66,0x0f,0x22,0xe0][..],
         &[0x0f,0x20,0xd0][..],&[0x0f,0x20,0xe8][..]]
     {
-        assert!(matches!(x86::protected::decode(bytes,0x01000000,0x10,0),Err(Outside::Opcode(_))));
+        assert!(matches!(x86::protected::decode(bytes,0x01000000,0x10,0,x86::protected::Layout::Narrow),Err(Outside::Opcode(_))));
     }
     let image=source(&[0x0f,0x20,0xc0]);
     let mut owner=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());

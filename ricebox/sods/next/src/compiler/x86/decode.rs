@@ -1,6 +1,6 @@
 //! Byte stream to located typed operations. No transfer or state evaluation.
 use super::{
-    meaning::{Address, Arithmetic, Base, Condition, ControlAccess, ControlRegister, FlagsStack, Gpr, Instruction, Load, Logic, Meaning, Operand, Operator, RegisterAccess, ReturnFrame, ScaledIndex, SegmentRegister, Select, SelectSource, Store, SystemEffect, TableRegister, Value},
+    meaning::{Address, Arithmetic, Base, ClearedFlag, Condition, ControlAccess, ControlRegister, FlagsStack, Gpr, Instruction, Load, Logic, Meaning, Operand, Operator, RegisterAccess, ReturnFrame, ScaledIndex, SegmentRegister, Select, SelectSource, Store, SystemEffect, TableRegister, Value},
     profile::{DecodeError, Outside, Prefixes, Width},
 };
 
@@ -68,6 +68,8 @@ impl<'a> Reader<'a> {
         if p.cs()&&opcode!=0x0f {return Err(self.unsupported(Outside::PrefixOrOpcode(0x2e)));}
         let width = p.width();
         match opcode {
+            0xfc|0xfa if p.plain()=>Ok(Instruction::System(SystemEffect::ClearFlag(
+                if opcode==0xfc {ClearedFlag::Direction} else {ClearedFlag::Interrupt}))),
             0x50..=0x57 if self.mode == Mode::Long && p.long_default_control() => Ok(Instruction::Push {
                 src: Value::Register(Gpr::from_bits(opcode & 7,p.b())),width:Width::Qword,
             }),
@@ -122,7 +124,7 @@ impl<'a> Reader<'a> {
                     width,dst: Gpr::from_bits(opcode & 7, p.b()), src: Value::Immediate(value),
                 })
             }
-            0x8e if self.mode == Mode::Protected32 && p.plain() => {
+            0x8e if p.plain() => {
                 let [modrm] = self.take()?;
                 let field = (modrm >> 3) & 7;
                 let register = SegmentRegister::modrm(field)

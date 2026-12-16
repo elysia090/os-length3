@@ -223,7 +223,7 @@ fn paged_far_switch_preserves_the_owner_and_does_not_fetch_the_64bit_target() {
                 // The mapping exists, but there is no 64-bit execution.
                 let next=owner.run(8192);
                 assert_eq!((next.eip,next.used,next.retired,next.kernel_calls,next.stop),
-                    (TARGET,0,0,0,Stop::LongModeNotInstalled));
+                    (TARGET,0,0,0,Stop::OutsideOpcode {byte:0}));
                 assert_eq!(owner.state(),s);
             }
         }
@@ -309,7 +309,9 @@ fn high_compatibility_stack_uses_the_old_low_word_and_wraps_esp_without_target_f
     let ret=owner.run(8192);
     assert_eq!((ret.eip,ret.retired,ret.stop,owner.state().gpr[4]),(target,2,Stop::ModeTransition,0));
     assert_eq!(get(&owner,DIRECTORY_PTR+2*8),0); // the target has no translation
-    assert_eq!(owner.run(1).stop,Stop::LongModeNotInstalled);
+    assert_eq!(owner.run(1).stop,Stop::PageWalk(PageError::NotPresent{
+        level:PageLevel::Pdpt,address:u64::from(DIRECTORY_PTR)+2*8,
+    }));
     assert_eq!(get(&owner,pt+511*8)&0x60,0x20);
 }
 
@@ -376,5 +378,121 @@ fn stock_shaped_return_joins_stack_and_gdt_marks_on_one_real_two_mib_leaf() {
     assert_eq!(get(&owner,leaf),u64::from(phys)|0x1e3); // only this leaf is dirty
     assert_eq!(get(&owner,PDE),u64::from(PHYSICAL)|0x1a3);
     assert_eq!(get(&owner,relocate(gdtr+16)),u64::from_le_bytes(DESCRIPTOR)|(1<<40));
-    assert_eq!(owner.run(1).stop,Stop::LongModeNotInstalled);
+    assert_eq!(owner.run(1).stop,Stop::OutsideOpcode {byte:0});
+}
+
+fn into_long<'a>(image:&'a [u8],at:u32,bytes:&[u8])->ProtectedOwner<'a> {
+    let mut owner=attach(image);
+    bind_far(&mut owner,0xff8,false,true);
+    owner.write(STACK1+0xff8,&at.to_le_bytes()).unwrap();
+    owner.write(PHYSICAL+(at-START),bytes).unwrap();
+    owner.state.rflags|=0xc81; // Synthetic DF/OF/SF/CF; IF already masked.
+    activate(&mut owner,8192);
+    let ret=owner.run(8192);
+    assert_eq!((ret.eip,ret.retired,ret.stop),(at,2,Stop::ModeTransition));
+    owner
+}
+
+#[test]
+fn first_stock_shaped_long_quiet_bytes_match_each_funded_cut_and_then_stop() {
+    // Bytes at the unaltered stock image's normal long entry, copied into
+    // independent nonidentity *synthetic* RAM. The stock run is not resumed.
+    let image=setup();
+    let code=[0xfc,0xfa,0x31,0xc0,0x8e,0xd8];
+    let make=||into_long(&image,TARGET,&code);
+    let mut single=make();
+    let mut states=vec![(single.state(),single.long_registers().unwrap())];
+    for (size,flags,undef) in [(1,0x883,0),(1,0x883,0),(2,0x046,0x10)] {
+        let before=single.state();
+        let one=single.run(1);
+        states.push((single.state(),single.long_registers().unwrap()));
+        assert_eq!((one.eip,one.used,one.retired,one.flags,one.undefined_rflags,one.stop),
+            (before.eip+size,1,1,flags,undef,Stop::Budget));
+    }
+    assert_eq!(states[0].1[0].low_bits,32);
+    assert_eq!(states[3].1[0],KnownWord {low_bits:64,value:0});
+    for i in 1..16 { assert_eq!(states[3].1[i],states[0].1[i]); }
+    for first in 0..=4 {
+        let mut owner=make();
+        let cut=owner.run(first);
+        let index=cut.retired as usize;
+        assert_eq!((owner.state(),owner.long_registers().unwrap()),states[index]);
+        let full=owner.run(8192);
+        assert_eq!((full.eip,full.total_retired,full.read,full.written,full.stop),
+            (TARGET+4,14,0,0,Stop::OutsideLongEffect {byte:0x8e}));
+        assert_eq!((owner.state(),owner.long_registers().unwrap()),states[3]);
+    }
+}
+
+#[test]
+fn long_projection_exposes_real_rex_lanes_and_not_unknown_high_bits() {
+    let image=setup();
+    let code=[
+        0x89,0xc3,                 // MOV EBX,EAX defines all RBX
+        0x49,0x89,0xd8,            // MOV R8,RBX
+        0x66,0x41,0xb9,0x63,0x24,  // MOV R9W,0x2463 defines 16 bits
+        0x4d,0x89,0xca,            // MOV R10,R9 requires unknown high bits
+    ];
+    let mut owner=into_long(&image,TARGET,&code);
+    let initial=owner.long_registers().unwrap();
+    assert_eq!(initial[0],KnownWord {low_bits:32,value:0x80050033});
+    assert_eq!(initial[8],KnownWord {low_bits:0,value:0});
+    let cut=owner.run(8192);
+    assert_eq!((cut.eip,cut.retired,cut.kernel_calls,cut.stop),
+        (TARGET+10,3,1,Stop::OutsideLongProjection {byte:0x4d}));
+    let regs=owner.long_registers().unwrap();
+    assert_eq!(regs[3],KnownWord {low_bits:64,value:0x80050033});
+    assert_eq!(regs[8],regs[3]);
+    assert_eq!(regs[9],KnownWord {low_bits:16,value:0x2463});
+    assert_eq!(regs[10],initial[10]);
+    assert_eq!(regs[0],initial[0]);
+}
+
+#[test]
+fn a_qword_flag_observation_cannot_read_unbound_upper_bits() {
+    let image=setup();
+    let mut owner=into_long(&image,TARGET,&[0x48,0x85,0xc0]); // TEST RAX,RAX
+    let before=owner.state();
+    let regs=owner.long_registers();
+    let cut=owner.run(8192);
+    assert_eq!((cut.eip,cut.used,cut.retired,cut.kernel_calls,cut.stop),
+        (before.eip,0,0,0,Stop::OutsideLongProjection {byte:0x48}));
+    assert_eq!((owner.state(),owner.long_registers()),(before,regs));
+}
+
+#[test]
+fn long_window_never_borrows_the_next_mapping_for_lookahead() {
+    let image=setup();
+    let at=START+PAGE-1;
+    for (first,retired,reason) in [(0x90,1,Stop::PageBoundary),(0x31,0,Stop::OutsideInstructionWindow)] {
+        let mut owner=into_long(&image,at,&[first]);
+        let next_pte=TABLE+8;
+        let physical=0xb00000u32;
+        set(&mut owner,next_pte,u64::from(physical)|3);
+        owner.write(physical,&[0xc0]).unwrap();
+        let next=owner.run(8192);
+        assert_eq!((next.eip,next.retired,next.stop),(at+retired,retired,reason));
+        assert_eq!(get(&owner,next_pte),u64::from(physical)|3);
+    }
+}
+
+#[test]
+fn known_qword_flags_distinguish_a_high_sign_and_dword_redefines_the_whole_register() {
+    let image=setup();
+    let code=[
+        0x48,0xb8,0,0,0,0,0,0,0,0x80, // MOV RAX,0x8000000000000000
+        0x48,0x85,0xc0,                 // TEST RAX,RAX
+        0xb8,0xff,0xff,0xff,0xff,       // MOV EAX,0xffffffff
+        0x8e,0xd8,
+    ];
+    let mut owner=into_long(&image,TARGET,&code);
+    let sign=owner.run(2);
+    assert_eq!((sign.eip,sign.retired,sign.flags,sign.undefined_rflags),
+        (TARGET+13,2,0x486,0x10));
+    assert_eq!(owner.long_registers().unwrap()[0],KnownWord {low_bits:64,value:1<<63});
+    assert_eq!(owner.state().gpr[0],0);
+    let dword=owner.run(8192);
+    assert_eq!((dword.eip,dword.retired,dword.flags,dword.stop),
+        (TARGET+18,1,0x486,Stop::OutsideLongEffect {byte:0x8e}));
+    assert_eq!(owner.long_registers().unwrap()[0],KnownWord {low_bits:64,value:0xffffffff});
 }

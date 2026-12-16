@@ -1,10 +1,10 @@
 //! One checked protected32 interval through its first typed effect.
 
-use super::{far, Fault, PagedReturnError, ProtectedOwner};
+use super::{far, Fault, PagedReturnError, ProtectedOwner, WideRegisters};
 use crate::{
     compiler::{self, x86::{RegisterWrite, ReturnFrame, SegmentRegister, Select, Value, TableRegister, protected::{
-        self, After, Effect, Operation, Outside, ReadTarget, WriteSource, DF, DF_SLOT, FLAG_SNAPSHOT, IF, IF_SLOT,
-        MEMORY_ADDRESS, MEMORY_VALUE, WORDS,
+        self, After, Effect, Known, Layout, Operation, Outside, ReadTarget, WriteSource, DF, DF_SLOT, FLAG_SNAPSHOT, IF, IF_SLOT,
+        MEMORY_ADDRESS, MEMORY_VALUE, WIDE_WORDS,
     }}},
     execution::{Execution, Stop as CoreStop, x86::project_flags},
     model::{Algebra, Cell, Cursor, Phase, Source},
@@ -18,7 +18,8 @@ pub enum Stop {
     PageBoundary,
     PageWalk(PageError),
     ModeTransition,
-    LongModeNotInstalled,
+    OutsideLongEffect { byte:u8 },
+    OutsideLongProjection { byte:u8 },
     PagedReturn(PagedReturnError),
     OutsideCompatibilityEffect { byte:u8 },
     AlgebraBoundary,
@@ -50,6 +51,7 @@ impl From<Outside> for Stop {
             Outside::InstructionWindow { .. } => Self::OutsideInstructionWindow,
             Outside::Encoding => Self::OutsideEncoding,
             Outside::Opcode(byte) => Self::OutsideOpcode { byte },
+            Outside::LongEffect(byte)=>Self::OutsideLongEffect {byte},
             Outside::Privilege => Self::OutsidePrivilege,
         }
     }
@@ -80,13 +82,19 @@ enum Frontier {
 }
 
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum CodeProfile { Protected32, Compatibility32 }
+enum CodeProfile { Protected32, Compatibility32, Long64 }
+
+impl CodeProfile {
+    fn layout(self)->Layout {
+        match self {Self::Long64=>Layout::Wide,_=>Layout::Narrow}
+    }
+}
 
 #[derive(Clone,Copy)]
 struct Window { physical:u32, end:u32, code:CodeProfile }
 
 struct Attempt {
-    word: [u64; WORDS],
+    word: Vec<u64>,
     instructions: u32,
     calls: u128,
 }
@@ -95,26 +103,44 @@ const BASES: [Algebra;2] = [Algebra::Affine,Algebra::BitLinear];
 
 /// Preserve exactly the intersection of the admitted source bases. The
 /// unselected rows are never bound, evaluated or used as an alternative VM.
-struct Scope([Option<Vec<Cell>>;2]);
+struct Scope {
+    bases:[Option<Vec<Cell>>;2],
+    known:Option<Known>,
+}
 
 impl Scope {
-    fn new() -> Self { Self([Some(Vec::new()),Some(Vec::new())]) }
+    fn new(known:Option<Known>)->Self { Self {bases:[Some(Vec::new()),Some(Vec::new())],known} }
 
     fn push(&mut self,op:Operation) -> Result<After,Stop> {
-        let rows=std::array::from_fn::<_,2,_>(|i| self.0[i].as_ref().and_then(|_|op.lower(BASES[i])));
-        if rows.iter().all(Option::is_none) {
-            let for_fresh=(0..BASES.len()).any(|i|self.0[i].is_none() && op.lower(BASES[i]).is_some());
-            return Err(if for_fresh { Stop::AlgebraBoundary } else { Stop::OutsideAlgebra { byte:op.opcode } });
-        }
-        for (out,row) in self.0.iter_mut().zip(rows) {
-            if let (Some(cells),Some(cell))=(&mut *out,row) { cells.push(cell); }
-            else { *out=None; }
+        let before=self.known;
+        let mut missing=false;
+        let mut candidate=|a|{
+            let row=op.lower(a)?;
+            let known=if let Some(prior)=before {
+                let Some(next)=op.prove(a,&row,prior) else {missing=true; return None};
+                Some(next)
+            } else {None};
+            Some((row,known))
+        };
+        let rows=std::array::from_fn::<_,2,_>(|i| self.bases[i].as_ref().and_then(|_|candidate(BASES[i])));
+        let Some((_,known))=rows.iter().flatten().next() else {
+            let for_fresh=(0..BASES.len()).any(|i|self.bases[i].is_none() && candidate(BASES[i]).is_some());
+            return Err(if for_fresh { Stop::AlgebraBoundary }
+                else if missing {Stop::OutsideLongProjection {byte:op.opcode}}
+                else {Stop::OutsideAlgebra {byte:op.opcode}});
+        };
+        self.known=*known;
+        for (out,row) in self.bases.iter_mut().zip(rows) {
+            if let (Some(cells),Some((cell,known)))=(&mut *out,row) {
+                debug_assert_eq!(known,self.known);
+                cells.push(cell);
+            } else { *out=None; }
         }
         Ok(op.after)
     }
 
     fn select(self)->(Algebra,Vec<Cell>) {
-        BASES.into_iter().zip(self.0).find_map(|(a,rows)|Some((a,rows?)))
+        BASES.into_iter().zip(self.bases).find_map(|(a,rows)|Some((a,rows?)))
             .expect("rejected source leaves the previous scope unchanged")
     }
 }
@@ -130,17 +156,19 @@ impl ProtectedOwner<'_> {
             Ok(window)=>window,
             Err(stop)=>return self.result(0,0,stop,0,None,Bytes::default()),
         };
-        let mut scope=Scope::new();
+        let wide=if code==CodeProfile::Long64 {self.long.as_ref()} else {None};
+        let mut scope=Scope::new(wide.map(|wide|wide.known));
         let (eip,end)=self.capture(before,window,budget,&mut scope);
+        let known=scope.known;
         let (basis,cells)=scope.select();
         if cells.is_empty() {
             let Frontier::Boundary(stop) = end else { unreachable!("frontier has its own cell") };
             return self.result(0, 0, stop, 0, None, Bytes::default());
         }
-        let Some(Attempt { word, instructions, calls }) = funded(basis,cells,before,budget) else {
+        let Some(Attempt { word, instructions, calls }) = funded(basis,cells,before,wide,budget) else {
             return self.result(0, 0, Stop::CheckedCut, 0, None, Bytes::default());
         };
-        let Some(mut state) = publish_quiet(before, eip, &word) else {
+        let Some(mut state) = publish_quiet(before, eip, &word,code.layout()) else {
             return self.result(0, 0, Stop::CheckedCut, 0, None, Bytes::default());
         };
         if self.retired.checked_add(u64::from(instructions)).is_none() {
@@ -161,6 +189,14 @@ impl ProtectedOwner<'_> {
         };
         // No callback or other access can observe this before all state,
         // memory and retirement from the checked owner interval are ready.
+        if let Some(known)=known {
+            let words=std::array::from_fn(|i|known.read(&word,i).value);
+            self.long=Some(WideRegisters {known,words});
+        } else if code==CodeProfile::Compatibility32
+            && state.segments.get(SegmentRegister::Cs).is_some_and(Segment::flat_long_code)
+        {
+            self.long=Some(WideRegisters::handoff(state.gpr));
+        }
         self.state = state;
         self.retired += u64::from(retired);
         self.result(instructions,retired,stop,calls,Some(basis),bytes)
@@ -171,11 +207,13 @@ impl ProtectedOwner<'_> {
         // No external IRQ/NMI/debug or virtual interrupt source exists here.
         let s = self.state;
         let cs=s.segments.get(SegmentRegister::Cs).ok_or(Stop::OutsideMode)?;
-        if control::ia32e4(&s) && cs.flat_long_code() {return Err(Stop::LongModeNotInstalled);}
+        if s.rflags & EXCLUDED_FLAGS != 0 {return Err(Stop::OutsideMode);}
+        if control::ia32e4(&s) && cs.flat_long_code() {
+            return self.long.as_ref().map(|_|(s,CodeProfile::Long64)).ok_or(Stop::OutsideMode);
+        }
         if !cs.flat_code()
             || ![SegmentRegister::Ds,SegmentRegister::Es,SegmentRegister::Ss].into_iter()
                 .all(|r| s.segments.get(r).is_some_and(Segment::flat_data))
-            || s.rflags & EXCLUDED_FLAGS != 0
         { return Err(Stop::OutsideMode); }
         let code=if control::unpaged(&s) { CodeProfile::Protected32 }
             else if control::ia32e4(&s) { CodeProfile::Compatibility32 }
@@ -232,7 +270,7 @@ impl ProtectedOwner<'_> {
         let mut present = 0;
         loop {
             let cs = state.segments.get(SegmentRegister::Cs).expect("admitted code segment");
-            match protected::decode(&code[..present],cursor,cs.selector,state.rflags) {
+            match protected::decode(&code[..present],cursor,cs.selector,state.rflags,window.code.layout()) {
                 Err(Outside::InstructionWindow { need }) if need > present && need <= max => {
                     let at=window.physical | (cursor & (PAGE-1));
                     self.read(at + present as u32, &mut code[present..need]).map_err(Stop::Fetch)?;
@@ -243,7 +281,7 @@ impl ProtectedOwner<'_> {
         }
     }
 
-    fn observe(&mut self, state: &mut ProtectedEntry, word: &[u64; WORDS], mut next: u32, action: Effect, window:Window)
+    fn observe(&mut self, state: &mut ProtectedEntry, word: &[u64], mut next: u32, action: Effect, window:Window)
         -> Result<(Stop, Bytes), Stop>
     {
         let address = word[MEMORY_ADDRESS] as u32;
@@ -413,14 +451,14 @@ fn segment_extent(address: u32, stack: bool, width: u32) -> Result<fn(Fault) -> 
     Ok(if stack { Stop::Stack } else { Stop::Data })
 }
 
-fn publish_quiet(mut state: ProtectedEntry, eip: u32, word: &[u64; WORDS]) -> Option<ProtectedEntry> {
-    let (df, intr) = (word[DF_SLOT], word[IF_SLOT]);
+fn publish_quiet(mut state: ProtectedEntry,eip:u32,word:&[u64],layout:Layout)->Option<ProtectedEntry> {
+    let (df,intr)=(word[layout.slot(DF_SLOT)],word[layout.slot(IF_SLOT)]);
     if df > 1 || intr > 1 { return None; }
     for (register, &wide) in state.gpr.iter_mut().zip(word) {
         *register = wide as u32;
     }
     let flags = (state.rflags & !(DF | IF)) | ((df as u32) * DF) | ((intr as u32) * IF);
-    let status=&word[FLAG_SNAPSHOT..];
+    let status=&word[layout.slot(FLAG_SNAPSHOT)..];
     let (flags,undefined)=project_flags(u64::from(flags),status);
     if status[2]!=0 {
         // All admitted status producers replace the status mask together.
@@ -433,29 +471,34 @@ fn publish_quiet(mut state: ProtectedEntry, eip: u32, word: &[u64; WORDS]) -> Op
     Some(state)
 }
 
-fn funded(algebra:Algebra,cells:Vec<Cell>,state:ProtectedEntry,budget:u32)->Option<Attempt> {
-    let count = u32::try_from(cells.len()).ok()?;
+fn funded(algebra:Algebra,cells:Vec<Cell>,state:ProtectedEntry,wide:Option<&WideRegisters>,
+          budget:u32)->Option<Attempt>
+{
+    let count=u32::try_from(cells.len()).ok()?;
+    let layout=if wide.is_some() {Layout::Wide} else {Layout::Narrow};
     let source = Source {
-        words: WORDS,
+        words: layout.words(),
         algebra,
         phases: vec![Phase { next: None, cells }],
     };
     let candidate = compiler::compile(&source).ok()?;
     let plan = verifieder::verify(&source, &candidate).ok()?;
-    let mut input = [0; WORDS];
-    for (word, register) in input.iter_mut().zip(state.gpr) {
-        *word = u64::from(register);
+    let mut input=[0;WIDE_WORDS];
+    if let Some(wide)=wide { input[..16].copy_from_slice(&wide.words); }
+    else {
+        for (word,register) in input.iter_mut().zip(state.gpr) { *word=u64::from(register); }
     }
-    input[DF_SLOT] = u64::from(state.rflags & DF != 0);
-    input[IF_SLOT] = u64::from(state.rflags & IF != 0);
-    let mut execute = Execution::new(plan, &input, Cursor { phase: 0, at: 0 }).ok()?;
+    input[layout.slot(DF_SLOT)]=u64::from(state.rflags & DF != 0);
+    input[layout.slot(IF_SLOT)]=u64::from(state.rflags & IF != 0);
+    let mut execute=Execution::new(plan,&input[..layout.words()],Cursor {phase:0,at:0}).ok()?;
     let cut = execute.grant(u64::from(budget));
     if cut.stop != CoreStop::Exit || cut.pc != (Cursor { phase: 0, at: count as usize })
         || cut.used != u64::from(count) || cut.retired != u64::from(count)
     {
         return None;
     }
-    Some(Attempt { word: cut.words.try_into().ok()?, instructions: count, calls: cut.work.wasm_calls })
+    if cut.words.len()!=layout.words() {return None;}
+    Some(Attempt {word:cut.words,instructions:count,calls:cut.work.wasm_calls})
 }
 
 #[cfg(test)]
