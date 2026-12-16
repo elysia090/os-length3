@@ -146,7 +146,12 @@ fn a_side_target_is_not_erased_by_the_first_record_of_a_run() {
 }
 
 fn closed_payload(body: &[&[u8]], counter_width: Width, direct: bool) -> (Memory, Span, u64) {
-    const HEAD: u64 = 0x4000;
+    closed_payload_at(body, counter_width, direct, 0)
+}
+
+fn closed_payload_at(body: &[&[u8]], counter_width: Width, direct: bool, offset: usize) -> (Memory, Span, u64) {
+    const BASE: u64 = 0x4000;
+    let head = BASE + offset as u64;
     let mut bytes: Vec<u8> = body.iter().flat_map(|op| op.iter().copied()).collect();
     if counter_width == Width::Qword { bytes.push(0x48); }
     bytes.extend_from_slice(&[0xff, 0xc9]); // dec %ecx/rcx
@@ -158,15 +163,19 @@ fn closed_payload(body: &[&[u8]], counter_width: Width, direct: bool) -> (Memory
     }
     let mut memory = Memory::default();
     let mut index = SpanIndex::new(8);
-    let frame = memory.new_frame(&bytes);
-    memory.map(HEAD, frame, READ | EXECUTE, &mut index).unwrap();
-    memory.address_range(HEAD, PAGE as u64);
+    let mut text = vec![0; offset];
+    text.extend_from_slice(&bytes);
+    for (i, page) in text.chunks(PAGE).enumerate() {
+        let frame = memory.new_frame(page);
+        memory.map(BASE + (i * PAGE) as u64, frame, READ | EXECUTE, &mut index).unwrap();
+    }
+    memory.address_range(BASE, (text.len().div_ceil(PAGE) * PAGE) as u64);
     let mut work = Work::default();
-    let first = decode_for_entry(&memory, HEAD, &mut work).unwrap().rule.instruction;
-    let span = Span::discover_reached(&memory, HEAD, first, &mut work).unwrap();
+    let first = decode_for_entry(&memory, head, &mut work).unwrap().rule.instruction;
+    let span = Span::discover_reached(&memory, head, first, &mut work).unwrap();
     assert_eq!(span.starts, body.len() as u32 + if direct { 2 } else { 3 });
     assert_eq!(span.bytes, bytes);
-    (memory, span, HEAD + bytes.len() as u64)
+    (memory, span, head + bytes.len() as u64)
 }
 
 fn scalar_budget(memory: &Memory, cpu: &mut Cpu, end: u64, budget: u32) -> u32 {
@@ -316,4 +325,83 @@ fn direct_branch_to_another_start_is_not_a_closed_lap() {
     assert_eq!(cpu.pc, head + 6);
     assert_eq!(cpu.registers[0], 6);
     assert_eq!(cpu.registers[1], 9);
+}
+
+#[test]
+fn carry_spans_cross_pages_with_exact_flags_and_lap_cuts() {
+    const ADC_IMM: &[u8] = &[0x83, 0xd0, 0x56]; // adc $86,%eax
+    const SBB_IMM: &[u8] = &[0x48, 0x83, 0xd8, 0xff]; // sbb $-1,%rax
+    const ADC_SELF: &[u8] = &[0x48, 0x11, 0xc0]; // adc %rax,%rax
+    const SBB_SELF: &[u8] = &[0x19, 0xc0]; // sbb %eax,%eax
+    const ADC_FIXED: &[u8] = &[0x48, 0x11, 0xd8]; // adc %rbx,%rax
+    const ADC_COUNTER: &[u8] = &[0x48, 0x11, 0xc8]; // adc %rcx,%rax
+    const TEST: &[u8] = &[0x48, 0x85, 0xc0]; // test %rax,%rax
+    const CMP: &[u8] = &[0x48, 0x83, 0xf8, 2]; // cmp $2,%rax
+
+    let cases: &[(&str, Width, bool, &[&[u8]])] = &[
+        ("dword immediate ADC", Width::Dword, true, &[ADC_IMM; 6]),
+        ("qword immediate SBB", Width::Qword, true, &[SBB_IMM; 6]),
+        ("qword self ADC", Width::Dword, true, &[ADC_SELF; 6]),
+        ("dword self SBB", Width::Qword, true, &[SBB_SELF; 6]),
+        ("qword invariant register ADC", Width::Dword, true, &[ADC_FIXED; 6]),
+        ("DEC32 changes Qword ADC input", Width::Dword, false, &[ADC_COUNTER; 6]),
+        ("TEST and CMP replace the carry between runs", Width::Dword, false,
+            &[SBB_IMM, SBB_IMM, TEST, ADC_SELF, CMP, ADC_FIXED]),
+    ];
+    for &(name, width, composed, body) in cases {
+        for direct in [false, true] {
+            let offset = PAGE - 2 * body[0].len();
+            let (memory, span, end) = closed_payload_at(body, width, direct, offset);
+            assert_ne!(span.head / PAGE as u64, (end - 1) / PAGE as u64);
+            assert_eq!(span.latch.as_ref().unwrap().fold_carry, composed, "{name}");
+            let mut hot = HotLoops::new(0x4000, (2 * PAGE) as u32);
+            for value in [0, 1, 0xfedc_ba98_7654_3210, u64::MAX] {
+                for (count, carry) in [(0, 0), (1, 1), (2, 0), (17, 1), (41, 0)] {
+                    let mut start = Cpu { pc: span.head, ..Cpu::default() };
+                    start.registers[0] = value;
+                    start.registers[1] = if width == Width::Dword { count | (1 << 60) } else { count };
+                    start.registers[2] = span.head;
+                    start.registers[3] = 0x8000_1234_5678_9abc;
+                    start.flags |= carry;
+                    // Cover each PC, including entry into DEC/Jcc/JMP
+                    // and a prefix crossing into a later batch of laps.
+                    for cut in 0..span.starts * 3 {
+                        let mut expected = start.clone();
+                        let mut actual = start.clone();
+                        for grant in [cut, span.starts * 3 + 1, span.starts * 48 + 2] {
+                            let retired = scalar_budget(&memory, &mut expected, end, grant);
+                            assert_eq!(span.run(&mut actual, &memory, grant, &mut hot).unwrap_or(0),
+                                retired, "{name}, direct={direct}, value={value:x}, cut={cut}, grant={grant}");
+                            assert_eq!(actual, expected,
+                                "{name}, direct={direct}, value={value:x}, cut={cut}, grant={grant}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A branch can be entered with valid guest flags that were not produced by
+// the span. Its taken edge must not truncate the still-unwritten counter.
+#[test]
+fn a_taken_edge_before_the_first_dec_preserves_a_wide_carry_input() {
+    let adc_rcx_rax: &[u8] = &[0x48, 0x11, 0xc8];
+    for direct in [false, true] {
+        let (memory, span, end) = closed_payload_at(&[adc_rcx_rax; 6], Width::Dword, direct, PAGE - 6);
+        let mut hot = HotLoops::new(0x4000, (2 * PAGE) as u32);
+        for ordinal in 7..span.starts {
+            for depth in [0, 3] {
+                let mut cpu = Cpu { pc: span.pc(ordinal), ..Cpu::default() };
+                cpu.flags = (cpu.flags & !(1 << 6)) | 1;
+                cpu.registers[1] = 0x1234_5678_0000_0000 | depth;
+                cpu.registers[2] = span.head;
+                let mut reference = cpu.clone();
+                let grant = 3 * span.starts + 1;
+                let n = scalar_budget(&memory, &mut reference, end, grant);
+                assert_eq!(span.run(&mut cpu, &memory, grant, &mut hot), Some(n));
+                assert_eq!(cpu, reference, "direct={direct}, ordinal={ordinal}, depth={depth}");
+            }
+        }
+    }
 }

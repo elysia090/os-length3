@@ -20,6 +20,7 @@ mod register_span;
 use register_span::RegisterSpans;
 #[path = "../../compiler/wasm/entry_latch.rs"]
 mod latch;
+mod carry;
 mod resident;
 
 const LIMIT: usize = 4096;

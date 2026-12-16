@@ -1,6 +1,7 @@
 //! Certified straight-line register entry with a precise exit. A resident prefix
 //! uses the same decode and register effects as the ordinary CPU, rather than
 //! serializing the same records and compiling one Wasm body per operation.
+use super::carry::{CarrySource, CarryWord};
 use crate::{
     cpu::{CF, Cpu},
     learning::RuleRecord,
@@ -75,62 +76,15 @@ impl Op {
             (Alu::Xor, false) => if count & 1 != 0 { a ^ src.read(cpu, w) } else { a },
             (Alu::Neg, _) => if count & 1 != 0 { a.wrapping_neg() } else { a },
             (Alu::Not, _) => if count & 1 != 0 { !a } else { a },
-            (Alu::Adc, true) => Self::advance_self_adc(&mut cpu.flags, a, w, count),
-            // x - x - CF leaves the borrow unchanged.
-            (Alu::Sbb, true) => 0u64.wrapping_sub(cpu.flags & CF),
-            (Alu::Adc | Alu::Sbb, false) => {
-                let b = src.read(cpu, w);
-                Self::advance_carry(cpu, op, w, a, b, count)
+            (Alu::Adc | Alu::Sbb, _) => {
+                let source = if same { CarrySource::Destination } else { CarrySource::Invariant(src.read(cpu, w)) };
+                let word = CarryWord::read(a, cpu.flags).advance(op, w, source, count);
+                cpu.flags = word.flags(cpu.flags);
+                word.value
             }
             (Alu::Compare | Alu::Test | Alu::And | Alu::Or, _) => unreachable!(),
         };
         cpu.write(dst, w, before);
-    }
-
-    fn advance_self_adc(flags: &mut u64, a: u64, w: Width, count: u32) -> u64 {
-        // ADC r,r is a left rotation of (CF:r) in a word one bit wider.
-        // Separate CF so even the 65-bit case needs no wide shifts.
-        let bits = w.bits();
-        let shift = count % (bits + 1);
-        if shift == 0 {
-            return a;
-        }
-        let carry = *flags & CF;
-        *flags = (*flags & !CF) | ((a >> (bits - shift)) & CF);
-        a.checked_shl(shift).unwrap_or(0)
-            | (carry << (shift - 1))
-            | a.checked_shr(bits + 1 - shift).unwrap_or(0)
-    }
-
-    fn advance_carry(cpu: &mut Cpu, op: Alu, w: Width, a: u64, b: u64, count: u32) -> u64 {
-        if count == 1 {
-            // The range reduction below needs one completed addition before
-            // the penultimate one. There isn't one for a one-step prefix.
-            return cpu.arithmetic(op, w, a, b);
-        }
-        // Complementing the SBB destination turns borrow into carry.
-        // Let M = 2^w - 1, x = transformed destination, y = x + CF.
-        // y' = y + b - M * [y + b > M]. Except for the fixed points
-        // (0,0,0) and (M,1,M), y' belongs to 1..=M. Reconstruct
-        // x and CF separately with the penultimate addition.
-        let mask = w.mask();
-        let invert = if op == Alu::Sbb { mask } else { 0 };
-        let x = a ^ invert;
-        let c = cpu.flags & CF;
-        if (x == 0 && c == 0 && b == 0) || (x == mask && c == 1 && b == mask) {
-            return a;
-        }
-        let k = u64::from(count - 1);
-        let y = if w == Width::Qword {
-            // End-around carry avoids u128 division in Wasm.
-            let sum = u128::from(x) + u128::from(c) + u128::from(b) * u128::from(k);
-            let (low, overflow) = (sum as u64).overflowing_add((sum >> 64) as u64);
-            low + u64::from(overflow)
-        } else {
-            1 + (x + c + b * k - 1) % mask
-        };
-        cpu.flags = (cpu.flags & !CF) | u64::from(y > mask - b);
-        y.wrapping_add(b) ^ invert
     }
 
     #[cold]

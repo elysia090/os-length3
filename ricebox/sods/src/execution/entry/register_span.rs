@@ -1,7 +1,7 @@
 //! An owner-local register computation with exact guest instruction cuts.
 //! Never lower a covered PC into a second entry or compile an indirect
 //! arrival as a separate prefix. A real taken edge can continue in place.
-use super::*;
+use super::{*, carry::{CarrySource, CarryWord}};
 use crate::hot::HotLoops;
 
 pub(super) struct RegisterSpans {
@@ -16,6 +16,7 @@ pub(super) struct Span {
     cuts: Vec<Cut>,
     starts: u32,
     runs: Vec<Run>,
+    reads_carry: bool,
     latch: Option<Latch>,
 }
 
@@ -32,6 +33,7 @@ struct Run {
     end: u32,
     op: Alu,
     source: Operand,
+    next_reads_carry: bool,
 }
 
 struct Latch {
@@ -40,6 +42,7 @@ struct Latch {
     backedge: Backedge,
     exit: u64,
     payload: Option<LapEffect>,
+    fold_carry: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -50,12 +53,15 @@ enum Backedge {
 
 fn shape(instruction: Instruction) -> Option<(Alu, Width, Register, Operand)> {
     let Instruction::Alu(
-        op @ (Alu::Add | Alu::Sub | Alu::Xor | Alu::Or | Alu::And | Alu::Compare | Alu::Test),
+        op @ (Alu::Add | Alu::Sub | Alu::Xor | Alu::Or | Alu::And | Alu::Compare | Alu::Test | Alu::Adc | Alu::Sbb),
         width @ (Width::Dword | Width::Qword),
         Operand::Register(dst),
         src,
     ) = instruction else { return None };
-    if dst.high || !matches!(src, Operand::Immediate(_)) && src != Operand::Register(dst) {
+    if dst.high { return None; }
+    if !matches!(src, Operand::Immediate(_)) && src != Operand::Register(dst)
+        && !(matches!(op, Alu::Adc | Alu::Sbb) && matches!(src, Operand::Register(r) if !r.high))
+    {
         return None;
     }
     Some((op, width, dst, src))
@@ -113,11 +119,18 @@ impl Span {
     fn push(&mut self, record: &RuleRecord, op: Alu, source: Operand, bytes: Option<&[u8]>) {
         self.record(record, bytes.unwrap_or(record.bytes.as_slice()));
         let end = self.starts;
-        if let Some(last) = self.runs.last_mut() && last.op == op && last.source == source {
-            last.end = end;
-        } else {
-            self.runs.push(Run {end, op, source});
+        let reads_carry = matches!(op, Alu::Adc | Alu::Sbb);
+        self.reads_carry |= reads_carry;
+        if let Some(last) = self.runs.last_mut() {
+            if last.op == op && last.source == source {
+                last.end = end;
+                return;
+            }
+            // This producer's flags are needed before the new run, not
+            // just at grant exit. Record the dependency at discovery.
+            last.next_reads_carry = reads_carry;
         }
+        self.runs.push(Run { end, op, source, next_reads_carry: false });
     }
 
     fn append_latch(
@@ -161,8 +174,13 @@ impl Span {
         for (_, record) in records {
             self.record(&record, record.bytes.as_slice());
         }
-        let payload = LapEffect::compose(&self.runs, self.width);
-        self.latch = Some(Latch { counter, width, backedge, exit, payload });
+        let payload = (!self.reads_carry)
+            .then(|| LapEffect::compose(&self.runs, self.width)).flatten();
+        // DEC preserves CF. A single stable arithmetic run can therefore
+        // advance the same (word, CF) across completed laps.
+        let fold_carry = self.reads_carry && matches!(
+            self.runs.as_slice(), [run] if run.source != Operand::Register(counter));
+        self.latch = Some(Latch { counter, width, backedge, exit, payload, fold_carry });
         Some(())
     }
 
@@ -175,7 +193,7 @@ impl Span {
         let (_, width, register, _) = shape(instruction)?;
         let mut span = Self {
             head, register, width, bytes: Vec::new(), cuts: Vec::new(), starts: 0,
-            runs: Vec::new(), latch: None,
+            runs: Vec::new(), reads_carry: false, latch: None,
         };
         let address = memory.address_view();
         let mut pc = head;
@@ -216,28 +234,75 @@ impl Span {
         Some(span)
     }
 
-    // Only the last producer can affect the flags at the exit. A cut at
-    // any earlier operation uses the same calculation on that prefix.
-    fn payload(&self, state: &mut State, mut at: u32, end: u32) {
+    // Sources other than the destination are unchanged inside one payload.
+    // A DEC register can be read here before or after its locally held update.
+    fn carry_source(&self, cpu: &Cpu, run: &Run, counter: CounterAtLap) -> CarrySource {
+        match run.source {
+            Operand::Immediate(v) => CarrySource::Invariant(v),
+            Operand::Register(r) if r == self.register => CarrySource::Destination,
+            Operand::Register(r) => {
+                let value = if let Some(latch) = &self.latch && r == latch.counter {
+                    counter.read(latch.width)
+                } else {
+                    cpu.read(r, self.width)
+                };
+                CarrySource::Invariant(value)
+            },
+            Operand::Memory(_) => unreachable!(),
+        }
+    }
+
+    fn advance_carry(&self, state: &mut State, cpu: &mut Cpu, run: &Run, counter: CounterAtLap, count: u32) -> CarrySource {
+        state.publish_flags(cpu, self.width);
+        let source = self.carry_source(cpu, run, counter);
+        let word = CarryWord::read(state.value, cpu.flags).advance(run.op, self.width, source, count);
+        state.value = word.value;
+        cpu.flags = word.flags(cpu.flags);
+        source
+    }
+
+    // Normally only the final producer contributes flags. An ADC/SBB also
+    // needs the exact CF established by the immediately preceding producer.
+    fn payload<const READS_CARRY: bool>(
+        &self, state: &mut State, cpu: &mut Cpu, counter: CounterAtLap, mut at: u32, end: u32,
+    ) {
         let first = if at == 0 { 0 } else { self.runs.partition_point(|run| run.end <= at) };
         for run in &self.runs[first..] {
             let next = run.end.min(end);
             let count = next - at;
             let mask = self.width.mask();
-            if next == end {
-                let before = run.advance(state.value, count - 1, mask);
-                let src = if let Operand::Immediate(v) = run.source { v } else { before };
-                state.flags = Some((run.op, before, src));
+            if READS_CARRY && run.takes_carry() {
+                let source = self.advance_carry(state, cpu, run, counter, count - 1);
+                state.value = cpu.arithmetic(run.op, self.width, state.value, source.operand(state.value));
                 state.dec = None;
+            } else {
+                if next == end || (READS_CARRY && run.next_reads_carry) {
+                    let before = run.advance(state.value, count - 1, mask);
+                    let src = if let Operand::Immediate(v) = run.source { v } else { before };
+                    state.flags = Some((run.op, before, src));
+                    state.dec = None;
+                }
+                state.value = run.advance(state.value, count, mask);
             }
-            state.value = run.advance(state.value, count, mask);
             if next == end { break; }
             at = next;
         }
     }
 
-    #[inline(never)]
     pub(super) fn run(&self, cpu: &mut Cpu, memory: &Memory, budget: u32, hot: &mut HotLoops) -> Option<u32> {
+        // The admitted payload determines this once per grant. A producer with
+        // no CF consumer has no carry tests or flag materialization per lap.
+        if self.reads_carry {
+            self.run_grant::<true>(cpu, memory, budget, hot)
+        } else {
+            self.run_grant::<false>(cpu, memory, budget, hot)
+        }
+    }
+
+    #[inline(never)]
+    fn run_grant<const READS_CARRY: bool>(
+        &self, cpu: &mut Cpu, memory: &Memory, budget: u32, hot: &mut HotLoops,
+    ) -> Option<u32> {
         if budget == 0 || cpu.flags & (1 << 8) != 0 { return None; }
         let mut at = self.ordinal(cpu.pc)?;
         executable_bytes(memory, self.head, &self.bytes)?;
@@ -248,14 +313,17 @@ impl Span {
         };
         let mut left = budget;
         let mut next = None;
-        let mut counter = self.latch.as_ref().map_or(0, |l| cpu.read(l.counter, l.width));
+        // Before the first DEC, a wider source operand can still see the
+        // counter's original high bits. DEC clears them only when it writes.
+        let mut counter = self.latch.as_ref().map_or(0, |l|
+            cpu.read(l.counter, if READS_CARRY { Width::Qword } else { l.width }));
         let mut wrote_counter = false;
         // Execute the actual first transfer, including any interior entry.
         // Only a taken, unchanged register target proves another lap.
         while left != 0 {
             if at < size {
                 let count = left.min(size - at);
-                self.payload(&mut state, at, at + count);
+                self.payload::<READS_CARRY>(&mut state, cpu, CounterAtLap::first(counter), at, at + count);
                 left -= count;
                 at += count;
             }
@@ -293,19 +361,31 @@ impl Span {
             // jump is taken in nonterminal laps only. A zero counter wraps
             // too late to terminate in a u32-sized grant.
             let cost = u64::from(size) + 2 + terminal_discount;
-            let terminal = counter != 0 && counter <= (u64::from(left) + terminal_discount) / cost;
-            let laps = if terminal { counter } else { u64::from(left) / cost };
+            // A taken branch follows a locally performed DEC, or resumes
+            // its already-published result at an interior instruction.
+            let remaining = if READS_CARRY { counter & latch.width.mask() } else { counter };
+            let terminal = remaining != 0 && remaining <= (u64::from(left) + terminal_discount) / cost;
+            let laps = if terminal { remaining } else { u64::from(left) / cost };
             if laps != 0 {
-                if let Some(effect) = latch.payload {
-                    // Only the last payload's operands can contribute flags to
-                    // the last DEC or to the observable exit.
-                    state.value = effect.repeat(state.value, (laps - 1) as u32, self.width.mask());
-                    self.payload(&mut state, 0, size);
+                let first = CounterAtLap::first(counter);
+                let prefix = laps - 1;
+                if READS_CARRY && latch.fold_carry {
+                    // The skipped payload work is bounded by this grant.
+                    self.advance_carry(&mut state, cpu, &self.runs[0], first,
+                        (prefix * u64::from(size)) as u32);
+                    self.payload::<READS_CARRY>(&mut state, cpu, first, 0, size);
+                } else if let Some(effect) = latch.payload {
+                    // Materialize only the final payload before publishing
+                    // its flags through DEC at the observable exit.
+                    state.value = effect.repeat(state.value, prefix as u32, self.width.mask());
+                    self.payload::<READS_CARRY>(&mut state, cpu, first, 0, size);
                 } else {
-                    for _ in 0..laps { self.payload(&mut state, 0, size); }
+                    for elapsed in 0..laps {
+                        self.payload::<READS_CARRY>(&mut state, cpu, CounterAtLap { value: counter, elapsed }, 0, size);
+                    }
                 }
-                state.dec = Some(counter.wrapping_sub(laps - 1));
-                counter = counter.wrapping_sub(laps) & latch.width.mask();
+                state.dec = Some(remaining.wrapping_sub(prefix));
+                counter = remaining.wrapping_sub(laps) & latch.width.mask();
                 wrote_counter = true;
                 left -= (laps * cost - u64::from(terminal) * terminal_discount) as u32;
                 if terminal {
@@ -330,9 +410,8 @@ impl Span {
     }
 }
 
-// The payload writes one register and never reads the flags. Keep a closed
-// transform when those writes belong to one family. CMP and TEST can appear
-// anywhere, but an observation-only dword body keeps the full register.
+// Flag-independent payloads can compose a single operation family across
+// laps. CMP and TEST do not write the register, even in a dword body.
 #[derive(Clone, Copy)]
 enum LapEffect {
     Observe,
@@ -353,6 +432,7 @@ impl LapEffect {
             let count = run.end - at;
             at = run.end;
             match run.op {
+                Alu::Adc | Alu::Sbb => return None,
                 Alu::Compare | Alu::Test => {}
                 Alu::Add | Alu::Sub => {
                     if bitwise.is_some() { return None; }
@@ -418,13 +498,43 @@ impl LapEffect {
     }
 }
 
+// Counted laps need the countdown value only if an ADC/SBB reads it.
+#[derive(Clone, Copy)]
+struct CounterAtLap {
+    value: u64,
+    elapsed: u64,
+}
+
+impl CounterAtLap {
+    fn first(value: u64) -> Self {
+        Self { value, elapsed: 0 }
+    }
+
+    fn read(self, width: Width) -> u64 {
+        if self.elapsed == 0 { self.value }
+        else { self.value.wrapping_sub(self.elapsed) & width.mask() }
+    }
+}
+
 struct State {
     value: u64,
     flags: Option<(Alu, u64, u64)>,
     dec: Option<u64>,
 }
 
+impl State {
+    fn publish_flags(&mut self, cpu: &mut Cpu, width: Width) {
+        if let Some((op, a, b)) = self.flags.take() {
+            cpu.arithmetic(op, width, a, b);
+        }
+    }
+}
+
 impl Run {
+    fn takes_carry(&self) -> bool {
+        matches!(self.op, Alu::Adc | Alu::Sbb)
+    }
+
     // Repeated immediate or self operations compose in the guest word
     // ring. CMP and TEST retain even the unused high half of a dword.
     fn advance(&self, value: u64, count: u32, mask: u64) -> u64 {

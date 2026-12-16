@@ -368,3 +368,92 @@ test('portable roots cannot bind a different launch or outlive their owner', asy
     }
   }
 });
+
+test('reached carry runs cross pages and preserve Linux state before and after either backedge', async t => {
+  const launch = await openDirect(module);
+  const repeat = 1400;
+  const argv = ['guest'];
+  const write = [
+    'pushfq', 'push %r11', 'push %r12',
+    'mov %rsp,%rsi', 'mov $24,%edx', 'mov $1,%edi', 'mov $1,%eax', 'syscall',
+    'mov $37,%edi', 'mov $60,%eax', 'syscall',
+  ];
+  const cases = [
+    {name:'dword immediate ADC', op:'adc $7,%r12d', pad:0},
+    {name:'qword stable register SBB', op:'sbb %r13,%r12', pad:1},
+    {name:'qword self ADC', op:'adc %r12,%r12', pad:1},
+    {name:'changing DEC32 input', op:'adc %r11,%r12', pad:1, ordered:['sbb $1,%r12']},
+    {name:'mixed carry producers', op:'adc %r13,%r12', pad:1, ordered:['test %r12,%r12', 'sbb $3,%r12']},
+  ] as const;
+
+  for (const shape of cases) {
+    const {name,op,pad} = shape;
+    const ordered = 'ordered' in shape ? shape.ordered : [];
+    const laps = ordered.length ? 6 : 41;
+    // The Dword DEC clears the high half only after the first payload.
+    const counter = 0x1234_5678_0000_0000n | BigInt(laps);
+    const header = [
+      'jmp init', '.balign 32', 'init:',
+      'movabs $0x8ffeeddccbbaa987,%r12', 'movabs $0xfffffffdfedcba98,%r13',
+      `movabs $0x${counter.toString(16)},%r11`, 'lea head(%rip),%r10', 'stc', 'jmp head',
+      '.p2align 12', `.fill ${pad},1,0x90`, 'head:',
+    ];
+    const payload = (count: number) => [`.rept ${count}`, op, '.endr'];
+    const setup = 7;
+    const compare = (cut: Cut, oracle: Buffer, grant: number, pc: bigint | undefined) => {
+      assert.equal(cut.stop, 0, name);
+      assert.equal(cut.pc, pc, name);
+      assert.equal(cut.units, BigInt(grant), name);
+      assert.equal(cut.retired, cut.units, name);
+      assert.equal(cut.entryRetired, cut.units - BigInt(setup), name);
+      assert.equal(cut.entries, 1n, name);
+      assert.equal(cut.tierRetired, 0n, name);
+      assert.equal(BigInt.asUintN(64, cut.gpr[12]), oracle.readBigUInt64LE(), name);
+      assert.equal(BigInt.asUintN(64, cut.gpr[11]), oracle.readBigUInt64LE(8), name);
+      assert.equal(cut.flags & 0x8d5n, oracle.readBigUInt64LE(16) & 0x8d5n, name);
+    };
+
+    // Independent native prefixes take exactly the same instructions and
+    // preserve the flags while reporting bytes. In particular, the first
+    // oracle reads high bits of the countdown before its first DEC.
+    const firstCut = repeat - 1;
+    const prefix = await assemble([...header,...payload(firstCut),...write].join('\n'));
+    const beforeBranch = await assemble([
+      ...header,...payload(repeat),...ordered,'dec %r11d',...write,
+    ].join('\n'));
+    for (const f of [prefix,beforeBranch]) {
+      assert.ifError(f.native.error);
+      assert.equal(f.native.status,37,name);
+      assert.equal(f.native.stdout.length,24,name);
+    }
+
+    for (const direct of [true,false]) {
+      const backedge = direct ? ['jnz head'] : ['jz end','jmp *%r10'];
+      const fixture = await assemble([
+        ...header,...payload(repeat),'after_run:',...ordered,'dec %r11d','branch:',...backedge,'end:',...write,
+      ].join('\n'));
+      assert.ifError(fixture.native.error);
+      assert.equal(fixture.native.status,37,name);
+      const head=fixture.symbols.get('head'), after=fixture.symbols.get('after_run');
+      assert(head !== undefined && after !== undefined);
+      assert.notEqual(head >> 12n, (after - 1n) >> 12n, name);
+      const stride=(after-head)/BigInt(repeat);
+      const length=repeat+ordered.length;
+      const term=setup+laps*(length+(direct?2:3))-Number(!direct);
+      const cuts = [
+        [setup+firstCut,prefix.native.stdout,head+BigInt(firstCut)*stride],
+        [setup+length+1,beforeBranch.native.stdout,fixture.symbols.get('branch')],
+        [term,fixture.native.stdout,fixture.symbols.get('end')],
+      ] as const;
+      for (const [grant,oracle,pc] of cuts) {
+        compare(await observed(t,launch,fixture,grant),oracle,grant,pc);
+      }
+      // Public Direct without metering must deliver the same owned output.
+      const chunks: Buffer[]=[];
+      assert.equal(await launch(fixture.bytes,(fd,b)=>{
+        assert.equal(fd,1);chunks.push(Buffer.from(b));return b.length;
+      },{argv,env:[],randomBytes:new Uint8Array(16)}),37,name);
+      assert.deepEqual(Buffer.concat(chunks),fixture.native.stdout,name);
+    }
+  }
+});
