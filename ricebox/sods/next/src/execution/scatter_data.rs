@@ -195,14 +195,17 @@ impl Prepared<'_, '_> {
     pub fn receipt(&self)->&Receipt {&self.receipt}
 
     pub fn publish(self) -> Result<Receipt,WriteError> {
-        let mut chunks=Vec::new();
-        chunks.try_reserve_exact(self.receipt.pending.len()).map_err(|_|WriteError::Capacity)?;
-        chunks.extend(self.receipt.pending.iter().map(|p|Chunk {
-            address:p.address, data:Data::Bytes(&p.bytes),
-        }));
-        self.memory.write_chunks(&chunks)?;
+        publish(&mut *self.memory,&self.receipt.pending)?;
         Ok(self.receipt)
     }
+}
+
+/// One owner transaction for the final chronology of complete writes.
+pub(super) fn publish(memory:&mut Memory<'_>,pending:&[Pending])->Result<(),WriteError> {
+    let mut chunks=Vec::new();
+    chunks.try_reserve_exact(pending.len()).map_err(|_|WriteError::Capacity)?;
+    chunks.extend(pending.iter().map(|p|Chunk {address:p.address,data:Data::Bytes(&p.bytes)}));
+    memory.write_chunks(&chunks)
 }
 
 /// All source reads are local copies. Store permissions are checked in
@@ -286,7 +289,7 @@ fn deny(r:&mut Receipt, mut final_record:Final, successful:u64, fault:Fault) {
 }
 
 #[derive(Default)]
-struct PendingWrites {
+pub(super) struct PendingWrites {
     by_key:HashMap<u64,usize>,
     slots:Vec<Entry>,
     oldest:Option<usize>,
@@ -296,7 +299,7 @@ struct PendingWrites {
 struct Entry { pending:Pending, before:Option<usize>, after:Option<usize> }
 
 impl PendingWrites {
-    fn add(&mut self, mut pending:Pending)->Result<(),SelectError> {
+    pub(super) fn add(&mut self, mut pending:Pending)->Result<(),SelectError> {
         let i=if let Some(&i)=self.by_key.get(&pending.key) {
             pending.first_paid=self.slots[i].pending.first_paid;
             self.slots[i].pending=pending;
@@ -320,7 +323,7 @@ impl PendingWrites {
         Ok(())
     }
 
-    fn finish(self)->Result<Vec<Pending>,SelectError> {
+    pub(super) fn finish(self)->Result<Vec<Pending>,SelectError> {
         let mut ordered=Vec::new();
         ordered.try_reserve_exact(self.slots.len()).map_err(|_|SelectError::Capacity)?;
         let mut next=self.oldest;

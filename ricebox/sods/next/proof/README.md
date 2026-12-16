@@ -5,7 +5,7 @@ Lean 4.27, standard library only. From the crate root:
 ```sh
 build="$(mktemp -d)"
 export LEAN_PATH="$build"
-for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries PermissionRun ReadWindow CountedRead; do
+for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries PermissionRun ReadWindow CountedRead OrderedRecords; do
   lean -DwarningAsError=true -o "$build/$name.olean" "proof/$name.lean" || exit
 done
 cargo run --locked --offline --release --example replay_bodies -- "$build/bodies"
@@ -64,6 +64,13 @@ lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
   first-denial debit. The full-state quiet power is independent of
   transient replies only under its checked law; the Lean proof does
   not cover x86 decoding or actual permission publication.
+- **OrderedRecords:** allowed stores outside a fixed no-write footprint
+  preserve every exact read result and denial within it. Under the
+  checked common carry and optional overwrite equations, the latest
+  ranked record from each arm suffices to reconstruct the sticky lanes.
+  Read this alongside ScatterSeries for the weighted partial cut and
+  last-write memory composition. These are not Rust/source-refinement
+  theorems.
 
 See [ADMISSION.md](../ADMISSION.md) for the real ELF quiet-prefix replay.
 Native CPU and V8 tests are distinct from the kernel-checked claims.

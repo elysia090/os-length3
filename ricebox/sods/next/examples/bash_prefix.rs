@@ -5,8 +5,8 @@ use std::{env,fs,num::NonZeroU64};
 use sods_verifieder::{
     compiler::{compile,elf::Image,x86},
     execution::{initial_stack::{AuxInputs,Request},memory::Memory,
-        counted_read as run_counted,read_series as run_series,read_window as run_window,scatter as run_scatter,write_series as run_writes,x86::{FrontierStop,bind,grant_frontier}},
-    verifieder::{counted_read as check_counted,elf::verify_entry,frontier,read_series as check_series,read_window as check_window,scatter as check_scatter,write_series as check_writes,x86::verify_image},
+        counted_read as run_counted,ordered_records as run_records,read_series as run_series,read_window as run_window,scatter as run_scatter,write_series as run_writes,x86::{FrontierStop,bind,grant_frontier}},
+    verifieder::{counted_read as check_counted,ordered_records as check_records,elf::verify_entry,frontier,read_series as check_series,read_window as check_window,scatter as check_scatter,write_series as check_writes,x86::verify_image},
 };
 
 fn main() -> Result<(),Box<dyn std::error::Error>> {
@@ -36,7 +36,7 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
             hwcap:0,hwcap2:0,random:[0;16]},
     };
     let stack_end=request.stack.end;
-    let mut memory=Memory::prepare(&image,request,16).map_err(|e|format!("memory: {e:?}"))?;
+    let mut memory=Memory::prepare(&image,request,1024).map_err(|e|format!("memory: {e:?}"))?;
     let initial=memory.initial_state();
     let prefix=image.entry_code(at).map_err(|e|format!("prefix authority: {e:?}"))?
         .translate().map_err(|e|format!("prefix representation: {e:?}"))?;
@@ -225,6 +225,42 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
             state.rip,a.retired,a.read_bytes,a.work.wasm_calls,state.gpr[0]);
         assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
         assert_eq!(state.rip,0x416b44);
+    }
+    if state.rip==0x416b44 {
+        let pc=state.rip;
+        let lo=pc-4;
+        let size=47;
+        let wire=image.executable(lo,size).map_err(|e|format!("record scope: {e:?}"))?;
+        let candidate=x86::ordered_records::compile(wire.bytes(),lo,pc)
+            .map_err(|e|format!("record source: {e:?}"))?;
+        let checked=check_records::verify(&image,lo,size,pc,&candidate)
+            .map_err(|e|format!("record certificate: {e:?}"))?;
+        let extent=state.gpr[0];
+        let table=state.gpr[10].wrapping_sub(extent);
+        let bias=state.gpr[2];
+        let cut=run_records::grant(&checked,&mut memory,&mut state,u64::MAX)
+            .map_err(|e|format!("record window: {e:?}"))?;
+        assert_eq!((cut.used,cut.retired,cut.stop,state.rip),
+            (cut.retired,cut.retired,run_records::Stop::ScopeEnd,0x416b6f));
+        assert_eq!(cut.records,extent/24);
+        assert_eq!((cut.reads,cut.writes),(3*cut.records,cut.records));
+        // Independent RELATIVE result check using the actual owner bytes
+        // after the grant. The source itself determined the execution.
+        let mut expected=std::collections::BTreeMap::new();
+        for i in 0..cut.records {
+            let [offset,kind,addend]:[u64;3]=std::array::from_fn(|j|{
+                let addr=table+i*24+j as u64*8;
+                u64::from_le_bytes(memory.read::<8>(addr).expect("observed source record"))
+            });
+            assert_eq!(kind,8);
+            expected.insert(bias.wrapping_add(offset),bias.wrapping_add(addend));
+        }
+        for (&addr,&word) in &expected {
+            assert_eq!(u64::from_le_bytes(memory.read::<8>(addr).expect("published slot")),word);
+        }
+        assert_eq!(cut.unique_writes,expected.len());
+        println!("AUTHORIZED ORDERED RECORDS pc={pc:#x} next={:#x} used={} retired={} complete={} ownerReads={} paidStores={} uniqueStoreWords={} kernelCalls={} liveBefore={table:#x} debtAfter={}",
+            state.rip,cut.used,cut.retired,cut.records,cut.reads,cut.writes,cut.unique_writes,cut.work.wasm_calls,state.gpr[0]);
     }
     let next=image.executable(state.rip,7).map_err(|e|format!("next scope: {e:?}"))?;
     println!("NOT A PROCESS EXIT: next RIP={:#x} raw={:02x?}; entry boundary={stop}",state.rip,next.bytes());

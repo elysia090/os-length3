@@ -377,6 +377,17 @@ impl<'a> Memory<'a> {
         Ok(())
     }
 
+    /// First byte in a half-open range that has owner write authority.
+    /// Unmapped bytes do not have write authority; this is not a read
+    /// permission test and never consumes or manufactures a guest fault.
+    pub(crate) fn first_writable_byte(&self, range: Range<u64>) -> Option<u64> {
+        if range.start >= range.end { return None; }
+        self.extents[self.first_extent(range.start)..].iter()
+            .take_while(|e| e.addresses.start < range.end)
+            .find(|e| e.protection.w)
+            .map(|e| e.addresses.start.max(range.start))
+    }
+
     fn first_extent(&self, at: u64) -> usize {
         self.extents.partition_point(|e| e.addresses.end <= at)
     }

@@ -78,8 +78,10 @@ claiming every 32-bit expression is affine as a complete 64-bit value.
   The [counted read](COUNTED_READ.md) obtains the real dynamic-table
   address context from the program headers; the following live operand
   reads reach the first RELA loop at `0x416b44` after 582 retires, with
-  no relocations applied yet. These are not a Bash process exit or a
-  first-I/O timing claim.
+  no relocations applied yet. The [ordered record cut](ORDERED_RECORDS.md)
+  executes all 3,518 RELA stores from live owner data and reaches
+  `0x416b6f` after 49,836 total retires. These are not a Bash process
+  exit or a first-I/O timing claim.
 - [Proof replay](proof/README.md) and [admission gate](ADMISSION.md)
   distinguish machine-checked normalized cuts from native differential
   tests and complete-implementation proofs. The x86 decoder, memory map,

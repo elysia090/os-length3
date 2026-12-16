@@ -16,6 +16,7 @@ pub mod elf;
 pub mod frontier;
 pub mod read_series;
 pub mod counted_read;
+pub mod ordered_records;
 pub mod read_window;
 pub mod scatter;
 pub mod write_series;

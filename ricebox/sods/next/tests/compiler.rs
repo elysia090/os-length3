@@ -706,3 +706,51 @@ fn counted_read_powers_and_any_interior_capture_in_actual_wasm() {
     }
     native_ok(v8);
 }
+
+mod ordered_records_fixture;
+
+#[test]
+fn weighted_record_tail_and_quiet_rank_use_byte_identical_v8_kernel() {
+    use ordered_records_fixture::{CODE,HEAD,LO,image};
+    use sods_verifieder::{compiler::x86::ordered_records,verifieder::ordered_records as check};
+    let img=image(&CODE,&[]);
+    let a=ordered_records::compile(&CODE,LO,HEAD).unwrap();
+    let proof=check::verify(&img,LO,CODE.len(),HEAD,&a).unwrap();
+    let mut wasm=NativeWasm::new(proof.wasm_bytes(),24,Algebra::Affine);
+    for (kind,addend,offset) in [(9u64,u64::MAX,0),(8,19,0x1fe8),(0x1_0000_0008,u64::MAX-42,7)] {
+        let mut x=[0x1234;23];
+        x[0]=0x1000; x[2]=0x400000; x[10]=0x5810;
+        x[19]=kind;x[20]=addend;x[21]=offset;x[22]=kind&0x7fff_ffff;
+        let arm=usize::from(x[22]==8);
+        let length=[9,14][arm];
+        let mut out=x;
+        for end in 0..=length {
+            let mut nodes=Vec::new();
+            subrange(&a.trees[arm],0,end,&mut nodes);
+            wasm.check(&x,&nodes,&out);
+            match (end,arm) {
+                (0,_)=>{out[16]=out[0];out[17]=0;out[18]=320;}
+                (2,_)=>out[6]=out[10],
+                (3,_)=>{out[16]=out[6];out[17]=out[0];out[18]=64;out[6]=out[6].wrapping_sub(out[0]);}
+                (4,_)=>out[1]=x[19],
+                (5,_)=>{out[1]=x[22];out[16]=x[22];out[17]=0;out[18]=288;}
+                (6,_)=>{out[16]=out[1];out[17]=8;out[18]=64;}
+                (8,1)=>out[11]=x[20],
+                (9,1)=>out[1]=x[21],
+                (10,1)=>{out[16]=out[11];out[17]=out[2];out[18]=576;out[11]=out[11].wrapping_add(out[2]);}
+                (8,0)|(13,1)=>{out[16]=out[0];out[17]=24;out[18]=64;out[0]=out[0].wrapping_sub(24);}
+                _=>(),
+            }
+        }
+        for k in [1u64,3518,u64::MAX] {
+            let nodes=(0..64).filter(|i|k>>i&1!=0)
+                .map(|i|&a.jumps[3][i].as_ref().unwrap().matrix).collect::<Vec<_>>();
+            let mut out=x;
+            let before=x[0].wrapping_sub((k-1).wrapping_mul(24));
+            out[0]=before.wrapping_sub(24);out[6]=x[10].wrapping_sub(before);
+            out[16]=before;out[17]=24;out[18]=64;
+            wasm.check(&x,&nodes,&out);
+        }
+    }
+    native_ok(wasm);
+}
