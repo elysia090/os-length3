@@ -10,7 +10,8 @@ address. This rejects this representation, not the instruction or every
 possible acceleration of the region.
 
 The frontend currently admits quiet affine effects and flag-preserving
-Dword/Qword MOV loads (Dword replies are zero-extended). It does not admit
+owner loads whose destination is a full or architecturally
+zero-extended GPR. The narrow reply is zero-extended. It does not admit
 a side effect, branch, or system effect in a read window. The verifieder
 reconstructs the ordered marks, load widths and addresses from executable
 bytes of the same ELF owner, and checks the submitted Wasm and matrices.

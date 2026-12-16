@@ -39,6 +39,7 @@ pub enum DecodeError {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Width {
+    Byte,
     Word,
     Dword,
     Qword,
@@ -46,14 +47,15 @@ pub enum Width {
 
 impl Width {
     pub(crate) fn from_bits(bits: u64) -> Option<Self> {
-        Some(match bits {16=>Self::Word,32=>Self::Dword,64=>Self::Qword,_=>return None})
+        Some(match bits {8=>Self::Byte,16=>Self::Word,32=>Self::Dword,64=>Self::Qword,_=>return None})
     }
     pub fn mask(self) -> u64 { u64::MAX >> (64 - self.bits()) }
     pub fn write_keep_mask(self) -> u64 {
-        match self { Self::Word => !self.mask(), Self::Dword | Self::Qword => 0 }
+        match self { Self::Byte | Self::Word => !self.mask(), Self::Dword | Self::Qword => 0 }
     }
     pub fn bits(self) -> u64 {
         match self {
+            Self::Byte => 8,
             Self::Word => 16,
             Self::Dword => 32,
             Self::Qword => 64,
@@ -84,6 +86,7 @@ impl Prefixes {
         true
     }
 
+    pub fn rex(self)->bool {self.rex.is_some()}
     pub fn plain(self)->bool { !self.cs && !self.operand16 && self.rex.is_none() }
     pub fn cs(self)->bool {self.cs}
     pub fn long_default_control(self)->bool {!self.cs&&!self.operand16}

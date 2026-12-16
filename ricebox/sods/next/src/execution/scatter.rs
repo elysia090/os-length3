@@ -62,7 +62,7 @@ pub fn grant(checked:&Checked<'_>,memory:&mut Memory<'_>,state:&mut State,budget
     // Pure immutable permission metadata only. A denied rank excludes
     // the suffix from the independence proof; the real ranked observer
     // still determines if this particular attempt is actually funded.
-    let cap=memory.first_denied_qword(source,checked.stride,nominal).map_err(Error::ReadBound)?;
+    let cap=memory.first_denied_read(source,checked.stride,nominal,checked.key_width).map_err(Error::ReadBound)?;
     let max_records=cap.map_or(nominal,|first|first.rank+1);
     let prepared=data::select(memory,&checked.data,data::Query{source,dest,budget,max_records})
         .map_err(Error::Data)?;

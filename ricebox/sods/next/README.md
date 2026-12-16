@@ -82,7 +82,10 @@ claiming every 32-bit expression is affine as a complete 64-bit value.
   executes all 3,518 RELA stores from live owner data and reaches
   `0x416b6f` after 49,836 total retires. [Indirect control, repeated
   stores and the libc cuts](REPEATED_STORE.md) reach `0x4facfd` after
-  50,051. These are not a Bash process exit or a first-I/O timing claim.
+  50,051. The same [weighted scatter](SCATTER.md) also batches the
+  libc byte scan, continuing to the first TLS PHDR loop at `0x513d4f`
+  after 50,106. These are not a Bash process exit or a first-I/O timing
+  claim.
 - [Proof replay](proof/README.md) and [admission gate](ADMISSION.md)
   distinguish machine-checked normalized cuts from native differential
   tests and complete-implementation proofs. The x86 decoder, memory map,

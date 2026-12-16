@@ -178,7 +178,7 @@ fn append(path:&mut Arm, mut m:Meaning,id:&Matrix)->Result<(),Error> {
 
 fn pure_filter(m:Meaning,mat:&Matrix)->Option<(super::Gpr,u64)> {
     let [Some(write),None]=m.writes else {return None;};
-    if !m.is_quiet() || write.width==Width::Word
+    if !m.is_quiet() || !matches!(write.width,Width::Dword|Width::Qword)
         || m.flags!=(Flags::Logic{width:write.width,value:write.value})
     {return None;}
     let Value::Logic{op:Logic::And,left,right}=write.value else {return None;};

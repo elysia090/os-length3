@@ -327,6 +327,41 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
         grant_scatter_from_head(&image,&mut memory,&mut state,0x4face0,0x4facfd)?;
         assert_eq!(state.rip,0x4facfd);
     }
+    if state.rip==0x4facfd {
+        // The pinned example attests this finite boundary sequence, not
+        // arbitrary guest fallback. The data loop itself is summarized.
+        for _ in 0..16 {
+            run_quiet(&image,&mut state)?;
+            if state.rip==0x4fad84 {break;}
+            assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+            if state.rip==0x4fad84 {break;}
+        }
+        assert_eq!(state.rip,0x4fad84);
+        let char_start=state.gpr[0].wrapping_sub(1);
+        grant_scatter_from_head(&image,&mut memory,&mut state,0x4fad80,0x4fad96)?;
+        assert_eq!(state.rip,0x4fad96);
+        assert_eq!(state.gpr[2],0);
+        println!("AUTHORIZED BYTE BASENAME source={char_start:#x} zero={:#x} next={:#x}",
+            state.gpr[0].wrapping_sub(1),state.rip);
+    }
+    if state.rip==0x4fad96 {
+        run_quiet(&image,&mut state)?;
+        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        assert_eq!(state.rip,0x513d02);
+        assert_eq!(grant_current(&image,&mut memory,&mut state)?.written_bytes,8);
+        let a=read_window(&image,&memory,&mut state,7)?;
+        assert_eq!((a.retired,a.read_attempts,state.rip),(2,1,0x513d0a));
+        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        assert_eq!(state.rip,0x513d22);
+        let a=read_window(&image,&memory,&mut state,12)?;
+        assert_eq!((a.retired,a.read_attempts,state.rip),(3,3,0x513d2e));
+        println!("AUTHORIZED TLS INPUT next={:#x} PHDR={:#x} PHNUM={} PHENT={} reads={} kernels={}",
+            state.rip,state.gpr[0],state.gpr[2],state.gpr[7],a.read_attempts,a.work.wasm_calls);
+        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        run_quiet(&image,&mut state)?;
+        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        assert_eq!(state.rip,0x513d4f);
+    }
     let next=image.executable(state.rip,7).map_err(|e|format!("next scope: {e:?}"))?;
     println!("NOT A PROCESS EXIT: next RIP={:#x} raw={:02x?}; entry boundary={stop}",state.rip,next.bytes());
     Ok(())

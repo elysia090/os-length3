@@ -268,13 +268,19 @@ impl<'a> Memory<'a> {
     pub fn first_denied_qword(
         &self, address: u64, stride: u64, bound: u64,
     ) -> Result<Option<DeniedWord>, ReadRunError> {
+        self.first_denied_read(address,stride,bound,NonZeroU8::new(QWORD_BYTES as u8).unwrap())
+    }
+
+    pub(crate) fn first_denied_read(
+        &self,address:u64,stride:u64,bound:u64,width:NonZeroU8,
+    )->Result<Option<DeniedWord>,ReadRunError> {
         if bound == 0 {
             return Ok(None);
         }
         if stride == 0 {
             return Err(ReadRunError::ZeroStride);
         }
-        let width = QWORD_BYTES as u64;
+        let width = u64::from(width.get());
         let mut rank = 0;
         let mut at = address;
         loop {

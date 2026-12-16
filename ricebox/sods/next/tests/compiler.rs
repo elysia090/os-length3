@@ -805,3 +805,37 @@ fn actual_checked_wasm_projects_repeat_progress_and_branch_targets() {
         native_ok(checked);
     }
 }
+
+mod byte_scan_fixture;
+
+#[test]
+fn scalar_key_arms_project_byte_flags_and_state_in_the_actual_wasm() {
+    use byte_scan_fixture::{CODE,HEAD,LO,fixture};
+    use sods_verifieder::{compiler::x86::scatter,verifieder::scatter as check};
+    let image=fixture(&CODE);
+    let a=scatter::compile(&CODE,LO,HEAD).unwrap();
+    let permit=check::verify(&image,LO,CODE.len(),HEAD,&a).unwrap();
+    let mut kernel=NativeWasm::new(permit.wasm_bytes(),22,Algebra::Affine);
+    let domains=permit.domains().collect::<Vec<_>>();
+    for key in [0,1,47,128,255] {
+        let i=domains.iter().position(|(a,b,..)|(*a..=*b).contains(&key)).unwrap();
+        let (_,_,cost,terminal)=domains[i];
+        let mut input=[0x9876u64;21];input[0]=0x70005000;input[19]=key;
+        let mut out=input;
+        for end in 0..=cost {
+            let mut nodes=Vec::new();
+            subrange(&a.trees[i],0,end,&mut nodes);
+            kernel.check(&input,&nodes,&out);
+            match end {
+                0=>out[2]=key,
+                1=>{out[16]=key;out[17]=0;out[18]=264;}
+                3 if !terminal=>{out[16]=key;out[17]=47;out[18]=8;}
+                after if after+1==cost && !terminal=>{
+                    out[16]=input[0];out[17]=1;out[18]=576;out[0]=input[0]+1;
+                }
+                _=>(),
+            }
+        }
+    }
+    native_ok(kernel);
+}

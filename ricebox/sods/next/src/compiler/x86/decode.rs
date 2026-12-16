@@ -110,6 +110,7 @@ impl<'a> Reader<'a> {
                     Width::Qword => u64::from_le_bytes(self.take()?),
                     Width::Dword => u64::from(u32::from_le_bytes(self.take()?)),
                     Width::Word => u64::from(u16::from_le_bytes(self.take()?)),
+                    Width::Byte => unreachable!("prefixes select at least a word"),
                 };
                 Ok(Instruction::Move {
                     width,dst: Gpr::from_bits(opcode & 7, p.b()), src: Value::Immediate(value),
@@ -142,7 +143,7 @@ impl<'a> Reader<'a> {
                     else {i64::from(i32::from_le_bytes(self.take()?))};
                 Ok(Instruction::Direct {displacement,link:opcode==0xe8})
             }
-            0x01|0x03|0x09|0x0b|0x21|0x23|0x29|0x2b|0x31|0x33|0x39|0x3b|0x81|0x83|0x85
+            0x01|0x03|0x09|0x0b|0x21|0x23|0x29|0x2b|0x31|0x33|0x39|0x3b|0x80|0x81|0x83|0x84|0x85
                 =>self.alu(opcode,p),
             _ => Err(self.unsupported(p.outside(opcode))),
         }
@@ -179,11 +180,11 @@ impl<'a> Reader<'a> {
     fn alu(&mut self, opcode:u8,p:Prefixes)->Result<Instruction,DecodeError> {
         let [modrm]=self.take()?;
         let dir=(modrm>>3)&7;
-        let width=p.width();
-        let imm=matches!(opcode,0x81|0x83);
+        let width=if matches!(opcode,0x80|0x84) {Width::Byte} else {p.width()};
+        let imm=matches!(opcode,0x80|0x81|0x83);
         let group=if imm {dir} else {(opcode>>3)&7};
         let (operator,write)=match (group,opcode) {
-            (_,0x85)=>(Operator::Logic(Logic::And),false),
+            (_,0x84|0x85)=>(Operator::Logic(Logic::And),false),
             (0,_) =>(Operator::Arithmetic(Arithmetic::Add),true),
             (1,_) =>(Operator::Logic(Logic::Or),true),
             (4,_) =>(Operator::Logic(Logic::And),true),
@@ -192,6 +193,13 @@ impl<'a> Reader<'a> {
             _=>return Err(self.unsupported(Outside::OpcodeExtension{opcode,field:dir})),
         };
         let mode=modrm>>6;
+        if width==Width::Byte && (self.mode!=Mode::Long ||
+            (!p.rex()&&((!imm&&dir>=4)||(mode==3&&modrm&7>=4))))
+        {
+            // A legacy high-byte register is not the low byte of this
+            // numeric GPR. Leave it outside this byte-view aperture.
+            return Err(self.unsupported(Outside::NarrowEffect));
+        }
         let left_is_rm=imm||opcode&2==0;
         let load=if mode==3 {None} else {
             if self.mode!=Mode::Long || (write && left_is_rm) {
@@ -209,11 +217,12 @@ impl<'a> Reader<'a> {
         let rg=Gpr::from_bits(dir,p.r());
         let rm_value=if load.is_some() {Operand::Loaded} else {Operand::Register(rm)};
         let (left,right)=match opcode {
-            0x81|0x83=>{
-                let imm=if opcode==0x83 {i64::from(i8::from_le_bytes(self.take()?))} else {
+            0x80|0x81|0x83=>{
+                let imm=if opcode!=0x81 {i64::from(i8::from_le_bytes(self.take()?))} else {
                     match width {
                         Width::Word=>i64::from(u16::from_le_bytes(self.take()?)),
                         Width::Dword|Width::Qword=>i64::from(i32::from_le_bytes(self.take()?)),
+                        Width::Byte=>unreachable!("81 selects at least a word"),
                     }
                 };
                 (rm_value,Operand::Immediate(imm as u64))
@@ -264,6 +273,17 @@ impl<'a> Reader<'a> {
         if p.plain()&&(0x80..=0x8f).contains(&op) {
             return Ok(Instruction::Branch {displacement:i64::from(i32::from_le_bytes(self.take()?)),
                 condition:Condition::decode(op&15)});
+        }
+        if matches!(op,0xb6|0xb7)&&self.mode==Mode::Long&&!p.cs()
+            && matches!(p.width(),Width::Dword|Width::Qword)
+        {
+            let [modrm]=self.take()?;
+            let mode=modrm>>6;
+            if mode==3 {return Err(self.unsupported(Outside::NarrowEffect));}
+            let dst=Gpr::from_bits((modrm>>3)&7,p.r());
+            let address=self.address(mode,modrm&7,p)?;
+            let from=if op==0xb6 {Width::Byte} else {Width::Word};
+            return Ok(Instruction::LoadExtended{dst,width:p.width(),access:Load{address,width:from}});
         }
         if op != 0x1f {
             return Err(self.unsupported(Outside::After0F(op)));
@@ -325,6 +345,7 @@ impl<'a> Reader<'a> {
             Width::Qword=>i64::from(i32::from_le_bytes(self.take()?)) as u64,
             Width::Dword=>u64::from(u32::from_le_bytes(self.take()?)),
             Width::Word=>u64::from(u16::from_le_bytes(self.take()?)),
+            Width::Byte=>unreachable!("prefixes select at least a word"),
         })
     }
 

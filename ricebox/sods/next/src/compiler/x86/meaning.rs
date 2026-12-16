@@ -263,6 +263,7 @@ pub(super) enum Instruction {
     Move { width: Width, dst: Gpr, src: Value },
     ExtendAccumulator { from:Width,to:Width },
     Load { dst:Gpr, access:Load },
+    LoadExtended { dst:Gpr, width:Width, access:Load },
     Store(Store),
     Exchange { left: Gpr, right: Gpr },
     Alu { width:Width,operator:Operator,left:Operand,right:Operand,dst:Option<Gpr>,load:Option<Load> },
@@ -313,6 +314,8 @@ impl Instruction {
             },
             Self::Load{dst,access}=>return continuance(
                 [write(dst,access.width,Value::Loaded),None],Some(access),None),
+            Self::LoadExtended{dst,width,access}=>return continuance(
+                [write(dst,width,Value::Loaded),None],Some(access),None),
             Self::Store(store)=>return continuance([None,None],None,Some(store)),
             Self::Exchange {left,right} => ([
                 write(left,Width::Qword,Value::Register(right)),

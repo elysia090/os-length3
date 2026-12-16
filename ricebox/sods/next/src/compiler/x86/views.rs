@@ -93,7 +93,7 @@ pub(super) fn lower(source:&[Meaning],words:usize)->Result<(Vec<Cell>,Projection
             let Some(w)=w else {continue;};
             // Merging a partial Word view with prior high bits needs a
             // different carrier. Never approximate the high bits here.
-            if w.width==Width::Word {return Err(DecodeError::OutsideAffine{
+            if matches!(w.width,Width::Byte|Width::Word) {return Err(DecodeError::OutsideAffine{
                 pc:m.pc,register:w.register,width:w.width,
             });}
             values(w.value,w.width)?;

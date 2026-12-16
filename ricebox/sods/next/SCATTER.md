@@ -23,7 +23,7 @@ flags, and already-paid stores are distinct outcomes.
 At application, the mutable memory owner proves a no-wrap disjoint
 envelope before using this representation. Reads follow the exact
 funded record plan. Store permissions are checked even for an earlier
-write later overwritten by the same key. Only the last funded value
+write later overwritten at the same address. Only the last funded value
 for each destination is needed for final publication. A partial final
 record can itself contribute a store. The one mixed memory transaction
 publishes all these values or leaves the state untouched on owner
@@ -69,3 +69,30 @@ final output words, 156 retirements and three checked transfers.
 Before that, the second stripe retires 90 and materializes 288 bytes
 with one owner publication. Combined startup reaches `0x416a80`
 after 528 retirements, without a Bash process exit.
+
+## Scalar key width and fixed output
+
+The same selector uses the byte width authorized by the source, with an
+explicit zero-extending carrier for narrow inputs. It partitions only
+the legal key width. An authorized write can target a fixed slot rather
+than a key-scaled slot, and can carry the current source address plus
+a checked offset. The same publisher keeps the last paid word by
+destination, not merely by logical key. No second value read is
+invented when the source does not have one.
+
+For the live Bash basename loop at `0x4fad84`, the source derives
+three distinct costs: zero exits after 3 units; slash writes the next
+pointer and costs 8; other nonzero bytes cost 6. The pinned initial
+name is `bash`: 27 retires, five byte attempts including the zero, two
+checked kernel calls and no store. The exact same raw code is tested
+natively on five more names, including consecutive slashes and high
+bytes; 240 Rust reference cuts, the last-readable-byte fault controls,
+and actual V8 cuts check the scoped implementation independently.
+
+The nearby quiet, owner-access and direct-control cuts reach the real
+TLS PHDR classifier at `0x513d4f` after 50,106 total retires. This is
+before the first TLS service, not a complete Bash launch. The scalar
+scatter still requires its checked record head for fresh binding.
+The abstract weighted-authorization proof in ScatterSeries is
+independent of the scalar key width; raw x86 decoding and extent
+adapters remain separate tests.

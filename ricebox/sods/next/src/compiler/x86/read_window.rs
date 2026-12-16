@@ -46,13 +46,14 @@ pub(crate) fn normalize(bytes:&[u8],base:u64)->Result<Normalized,WindowError> {
     for (at,mut m) in semantics.into_iter().enumerate() {
         pcs.push(m.pc);
         let cell=if let Some(load)=m.load {
-            // A Dword owner reply is zero-extended before entering this
-            // carrier. A Word merge needs a different view, not this proof.
-            if m.flags!=Flags::Preserve||load.width==Width::Word {
+            // The owner zero-extends its reply. A partial destination
+            // merge needs a different view, not this proof.
+            if m.flags!=Flags::Preserve {
                 return Err(WindowError::Effect{pc:m.pc});
             }
             let [Some(w),None]=&mut m.writes else {return Err(WindowError::Effect{pc:m.pc});};
-            if w.value!=Value::Loaded||w.width!=load.width {
+            if w.value!=Value::Loaded||!matches!(w.width,Width::Dword|Width::Qword)
+                ||load.width.bits()>w.width.bits() {
                 return Err(WindowError::Effect{pc:m.pc});
             }
             w.width=Width::Qword;

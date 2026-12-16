@@ -1,6 +1,6 @@
 //! Local observations and one publication for a verified bounded record shape.
 //! No x86 recognition, guest register state, or host service is implemented here.
-use std::{collections::HashMap,ops::RangeInclusive};
+use std::{collections::HashMap,num::NonZeroU8,ops::RangeInclusive};
 
 use super::memory::{Access,Chunk,Data,Fault,Memory,WriteError};
 
@@ -22,7 +22,7 @@ pub struct Read { pub at:u64, pub offset:u64 }
 pub struct Store { pub at:u64, pub value:StoreValue }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum StoreValue { Key, Read, Constant(u64) }
+pub enum StoreValue { Key, Read, Constant(u64), SourceOffset(i64) }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Scatter { pub scale:u64, pub offset:i64 }
@@ -30,6 +30,7 @@ pub struct Scatter { pub scale:u64, pub offset:i64 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum PlanError {
     Stride,
+    KeyWidth,
     Partition { arm:usize },
     Cost { arm:usize },
     Read { arm:usize },
@@ -40,6 +41,7 @@ pub enum PlanError {
 #[derive(Clone,Debug)]
 pub struct Plan {
     stride:u64,
+    key_width:NonZeroU8,
     arms:Vec<Arm>,
     min_cost:u64,
     source_bytes:u64,
@@ -50,19 +52,24 @@ pub struct Plan {
 struct Geometry { shape:Scatter, first:u64, last:u64 }
 
 impl Plan {
-    /// The key is always a qword at the record start, at paid position 0.
-    /// Optional operations are after it, and a value read precedes a store
-    /// if both are present in one arm.
-    pub fn new(stride:u64, scatter:Option<Scatter>, arms:Vec<Arm>) -> Result<Self,PlanError> {
+    /// The little-endian key is at the record start, at paid position 0.
+    /// Optional operations are after it, and a qword value read precedes a
+    /// store if both are present in one arm.
+    pub fn sized(stride:u64, key_width:NonZeroU8, scatter:Option<Scatter>, arms:Vec<Arm>)
+        -> Result<Self,PlanError>
+    {
         if stride==0 {return Err(PlanError::Stride);}
+        let width=key_width.get();
+        if !matches!(width,1|2|4|8) {return Err(PlanError::KeyWidth);}
+        let mask=u64::MAX>>(64-8*width);
         let mut next=Some(0u64);
         let mut min_cost=u64::MAX;
-        let mut source_bytes=WORD;
+        let mut source_bytes=u64::from(width);
         let mut keys=None::<(u64,u64)>;
         for (i,arm) in arms.iter().enumerate() {
             let (low,high)=(*arm.keys.start(),*arm.keys.end());
-            if next!=Some(low)||low>high {return Err(PlanError::Partition{arm:i});}
-            next=high.checked_add(1);
+            if next!=Some(low)||low>high||high>mask {return Err(PlanError::Partition{arm:i});}
+            next=if high==mask {None} else {Some(high+1)};
             if arm.cost==0 {return Err(PlanError::Cost{arm:i});}
             min_cost=min_cost.min(arm.cost);
             if let Some(read)=arm.value {
@@ -83,10 +90,10 @@ impl Plan {
         if next.is_some() {return Err(PlanError::Partition{arm:arms.len()});}
         let scatter=match (scatter,keys) {
             (None,None)=>None,
-            (Some(shape),Some((first,last))) if shape.scale>=WORD => Some(Geometry{shape,first,last}),
+            (Some(shape),Some((first,last))) if shape.scale==0||shape.scale>=WORD => Some(Geometry{shape,first,last}),
             _=>return Err(PlanError::Scatter),
         };
-        Ok(Self {stride,arms,min_cost,source_bytes,scatter})
+        Ok(Self {stride,key_width,arms,min_cost,source_bytes,scatter})
     }
 
     fn arm(&self,key:u64)->usize {
@@ -179,7 +186,7 @@ pub struct Receipt {
     pub last_with_value:Option<Record>,
     pub final_record:Option<Final>,
     pub stop:Stop,
-    /// Each key once, in chronological order of its last authorized store.
+    /// Each destination once, in chronological order of its last authorized store.
     pub pending:Vec<Pending>,
     pub work:Work,
 }
@@ -227,8 +234,9 @@ pub fn select<'m,'image>(
         let position=r.next_source;
         let mut final_record=Final {ordinal:r.complete,source:position,arm:None,key:None,value:None,successful:0};
         r.work.key_reads+=1;
-        let key=match memory.read::<8>(position) {
-            Ok(bytes)=>u64::from_le_bytes(bytes),
+        let mut key_bytes=[0;8];
+        let key=match memory.read_into(position,&mut key_bytes[..usize::from(plan.key_width.get())]) {
+            Ok(())=>u64::from_le_bytes(key_bytes),
             Err(fault)=>{ deny(&mut r,final_record,0,fault);break; }
         };
         let index=plan.arm(key);
@@ -255,6 +263,7 @@ pub fn select<'m,'image>(
                 StoreValue::Key=>key,
                 StoreValue::Read=>final_record.value.expect("funded earlier read"),
                 StoreValue::Constant(v)=>v,
+                StoreValue::SourceOffset(offset)=>position.wrapping_add_signed(offset),
             };
             let paid=r.used+store.at;
             staged.add(Pending{key,address:addr,bytes:value.to_le_bytes(),first_paid:paid,last_paid:paid})?;
@@ -290,7 +299,7 @@ fn deny(r:&mut Receipt, mut final_record:Final, successful:u64, fault:Fault) {
 
 #[derive(Default)]
 pub(super) struct PendingWrites {
-    by_key:HashMap<u64,usize>,
+    by_address:HashMap<u64,usize>,
     slots:Vec<Entry>,
     oldest:Option<usize>,
     newest:Option<usize>,
@@ -300,7 +309,7 @@ struct Entry { pending:Pending, before:Option<usize>, after:Option<usize> }
 
 impl PendingWrites {
     pub(super) fn add(&mut self, mut pending:Pending)->Result<(),SelectError> {
-        let i=if let Some(&i)=self.by_key.get(&pending.key) {
+        let i=if let Some(&i)=self.by_address.get(&pending.address) {
             pending.first_paid=self.slots[i].pending.first_paid;
             self.slots[i].pending=pending;
             if self.newest==Some(i) {return Ok(());}
@@ -309,10 +318,10 @@ impl PendingWrites {
             if let Some(a)=after {self.slots[a].before=before;}
             i
         } else {
-            self.by_key.try_reserve(1).map_err(|_|SelectError::Capacity)?;
+            self.by_address.try_reserve(1).map_err(|_|SelectError::Capacity)?;
             self.slots.try_reserve(1).map_err(|_|SelectError::Capacity)?;
             let i=self.slots.len();
-            self.by_key.insert(pending.key,i);
+            self.by_address.insert(pending.address,i);
             self.slots.push(Entry{pending,before:None,after:None});
             i
         };
@@ -332,5 +341,88 @@ impl PendingWrites {
             next=self.slots[at].after;
         }
         Ok(ordered)
+    }
+}
+
+#[cfg(test)]
+mod fixture {
+    use crate as sods_verifieder;
+    include!("../../tests/scatter_fixture/mod.rs");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::initial_stack::{AuxInputs,Request};
+    use std::num::NonZeroU64;
+
+    fn plan(width:u8)->Result<Plan,PlanError> {
+        let arm=|keys,cost,terminal,store|Arm{keys,cost,terminal,value:None,store};
+        Plan::sized(1,NonZeroU8::new(width).unwrap(),Some(Scatter{scale:0,offset:0}),vec![
+            arm(0..=0,2,true,None),
+            arm(1..=46,3,false,None),
+            arm(47..=47,5,false,Some(Store{at:3,value:StoreValue::SourceOffset(1)})),
+            arm(48..=91,3,false,None),
+            arm(92..=92,5,false,Some(Store{at:3,value:StoreValue::SourceOffset(1)})),
+            arm(93..=255,3,false,None),
+        ])
+    }
+
+    #[test]
+    fn fixed_destination_scalar_key_exact_paid_prefixes() {
+        let image=fixture::fixture(&fixture::BYTES);
+        let mut memory=Memory::prepare(&image,Request{stack:0x70000000..0x70002000,argv:&[b"scan"],
+            environment:&[],executable_name:b"test",aux:AuxInputs{uid:0,euid:0,gid:0,egid:0,
+                secure:false,clock_ticks:NonZeroU64::new(100).unwrap(),hwcap:0,hwcap2:0,random:[0;16]}},2).unwrap();
+        let source=0x70000100u64;
+        let dest=0x70000200;
+        let bytes=b"a/b\\\0/";
+        memory.write_exact(source,bytes).unwrap();
+        let p=plan(1).unwrap();
+        for budget in 0..=21 {
+            let mut used=0u64;
+            let mut complete=0u64;
+            let mut reads=0;
+            let mut stores=0;
+            let mut expected=0;
+            let mut first_paid=None;
+            let mut last_paid=None;
+            let mut last_key=None;
+            let mut stop=Stop::Budget;
+            for (i,&key) in bytes.iter().enumerate() {
+                if used==budget {break;}
+                reads+=1;
+                let separator=matches!(key,b'/'|b'\\');
+                let cost=if key==0 {2} else if separator {5} else {3};
+                let paid=(budget-used).min(cost);
+                if separator && paid>3 {
+                    stores+=1;
+                    expected=source+i as u64+1;
+                    first_paid.get_or_insert(used+3);
+                    last_paid=Some(used+3);
+                    last_key=Some(u64::from(key));
+                }
+                used+=paid;
+                if paid<cost {break;}
+                if key==0 {stop=Stop::Terminal;break;}
+                complete+=1;
+            }
+            memory.write_exact(dest,&[0;8]).unwrap();
+            let r=select(&mut memory,&p,Query{source,dest,budget,max_records:8}).unwrap().publish().unwrap();
+            assert_eq!((r.used,r.retired,r.complete,r.stop),(used,used,complete,stop));
+            assert_eq!((r.work.key_reads,r.work.value_reads,r.work.store_checks),(reads,0,stores));
+            assert_eq!(u64::from_le_bytes(memory.read::<8>(dest).unwrap()),expected);
+            assert_eq!(r.pending.len(),usize::from(stores!=0));
+            if let Some(w)=r.pending.first() {
+                assert_eq!((w.address,Some(w.key),Some(w.first_paid),Some(w.last_paid)),(dest,last_key,first_paid,last_paid));
+            }
+        }
+
+        let boundary=0x70001fffu64;
+        memory.write_exact(boundary,&[0]).unwrap();
+        let r=select(&mut memory,&p,Query{source:boundary,dest,budget:3,max_records:2}).unwrap().publish().unwrap();
+        assert_eq!((r.used,r.retired,r.work.key_reads,r.stop),(2,2,1,Stop::Terminal));
+        assert_eq!(plan(3).unwrap_err(),PlanError::KeyWidth);
+        assert!(matches!(plan(2),Err(PlanError::Partition{..})));
     }
 }

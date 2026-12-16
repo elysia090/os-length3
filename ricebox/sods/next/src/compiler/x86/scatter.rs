@@ -24,7 +24,7 @@ pub enum ScatterError {
 }
 
 #[derive(Clone)]
-pub(crate) struct Read {pub at:usize,pub address:Row}
+pub(crate) struct Read {pub at:usize,pub address:Row,pub width:Width}
 
 #[derive(Clone)]
 pub(crate) struct Write {pub at:usize,pub address:Row,pub value:Row}
@@ -71,7 +71,7 @@ pub(crate) fn normalize(bytes:&[u8],lo:u64,entry:u64)->Result<Normalized,Scatter
         if !path.cells.is_empty()&&(pc==entry||pc==end) {
             path.exit=pc==end;
             path.pcs.push(pc);
-            if path.key.is_none()||path.store.is_some()&&path.value.is_none() {
+            if path.key.is_none() {
                 return Err(ScatterError::Shape);
             }
             done.push(path);
@@ -96,7 +96,8 @@ pub(crate) fn normalize(bytes:&[u8],lo:u64,entry:u64)->Result<Normalized,Scatter
         }
     }
     done.sort_by_key(|arm|arm.keys.low);
-    if done.first().is_none_or(|arm|arm.keys.low!=0)||done.last().is_none_or(|arm|arm.keys.high!=u64::MAX)
+    if done.first().is_none_or(|arm|arm.keys.low!=0)
+        ||done.last().is_none_or(|arm|arm.key.as_ref().is_none_or(|k|arm.keys.high!=k.width.mask()))
         ||done.windows(2).any(|w|w[0].keys.high.checked_add(1)!=Some(w[1].keys.low))
     {return Err(ScatterError::Shape);}
     let (quiet,updates)=payload(&done,id)?;
@@ -107,23 +108,30 @@ pub(crate) fn normalize(bytes:&[u8],lo:u64,entry:u64)->Result<Normalized,Scatter
     Ok(Normalized{source,arms:done,power,updates})
 }
 
-fn append(path:&mut Arm,m:Meaning,entry:u64,id:&Matrix)->Result<(),ScatterError> {
+fn append(path:&mut Arm,mut m:Meaning,entry:u64,id:&Matrix)->Result<(),ScatterError> {
     let pc=m.pc;
     let at=path.cells.len();
     let mut slot=None;
     if let Some(l)=m.load {
-        if l.width!=Width::Qword||m.flow!=Flow::Continue||m.store.is_some()||m.flags!=Flags::Preserve {
+        if m.flow!=Flow::Continue||m.store.is_some()||m.flags!=Flags::Preserve {
             return Err(ScatterError::UnsupportedAction{rip:pc});
         }
         let address=pull(&affine::address(WORDS,l.address,m.next_rip),&path.words,D);
         if at==0&&pc==entry {
-            path.key=Some(Read{at,address});slot=Some(KEY);
-        } else if path.key.is_some()&&path.value.is_none()&&path.store.is_none() {
-            path.value=Some(Read{at,address});slot=Some(VALUE);
+            if l.width!=Width::Qword {
+                let [Some(w),None]=&mut m.writes else {return Err(ScatterError::UnsupportedAction{rip:pc});};
+                if w.value!=super::Value::Loaded || !matches!(w.width,Width::Dword|Width::Qword)
+                    || l.width.bits()>w.width.bits() {return Err(ScatterError::UnsupportedAction{rip:pc});}
+                w.width=Width::Qword;
+            }
+            path.keys.high=l.width.mask();
+            path.key=Some(Read{at,address,width:l.width});slot=Some(KEY);
+        } else if l.width==Width::Qword&&path.key.is_some()&&path.value.is_none()&&path.store.is_none() {
+            path.value=Some(Read{at,address,width:l.width});slot=Some(VALUE);
         } else {return Err(ScatterError::UnsupportedAction{rip:pc});}
     } else if at==0 {return Err(ScatterError::UnsupportedAction{rip:pc});}
     if let Some(s)=m.store {
-        if s.width!=Width::Qword||path.value.is_none()||m.flow!=Flow::Continue||path.store.is_some() {
+        if s.width!=Width::Qword||path.key.is_none()||m.flow!=Flow::Continue||path.store.is_some() {
             return Err(ScatterError::UnsupportedAction{rip:pc});
         }
         let address=pull(&affine::address(WORDS,s.address,m.next_rip),&path.words,D);
@@ -165,12 +173,14 @@ fn partition(path:&Arm,condition:Condition)->Option<Vec<(Interval,bool)>> {
     let tag=literal(row(&path.words,FLAGS_WIDTH))?;
     let test=row(&path.words,FLAGS_LEFT);
     let rhs=row(&path.words,FLAGS_RIGHT);
-    let (pivot,reverse,logic)=if tag==LOGICAL_FLAG|64&&unit(test,KEY) {
+    let width=Width::from_bits(tag&!LOGICAL_FLAG)?;
+    if width.bits()<path.key.as_ref()?.width.bits() {return None;}
+    let (pivot,reverse,logic)=if tag&LOGICAL_FLAG!=0&&unit(test,KEY) {
         (0,false,true)
-    } else if tag==64&&unit(test,KEY) {
-        (literal(rhs)?,false,false)
-    } else if tag==64&&unit(rhs,KEY) {
-        (literal(test)?,true,false)
+    } else if tag&LOGICAL_FLAG==0&&unit(test,KEY) {
+        (literal(rhs)?&width.mask(),false,false)
+    } else if tag&LOGICAL_FLAG==0&&unit(rhs,KEY) {
+        (literal(test)?&width.mask(),true,false)
     } else {return None;};
     let mut bounds=vec![path.keys.low];
     for b in [Some(pivot),pivot.checked_add(1)].into_iter().flatten() {
