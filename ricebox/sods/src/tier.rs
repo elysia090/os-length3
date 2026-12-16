@@ -613,14 +613,12 @@ impl Plan {
             None
         };
         // An authorized cursor can start at a validated operation index.
-        // A grouped Qword block accepts only its header.
         let cursor = allow_cursor
-            && block.is_none()
             && self.operations.iter().enumerate().any(|(i, op)| {
                 matches!(op.taken, Target::Inside(j) if j as usize <= i)
             });
         let mut b = Bytes(Vec::with_capacity(256));
-        b.u(if block.is_some() || scoped.is_some() { 6 } else { 5 });
+        b.u(if scoped.is_some() { 6 } else { 5 });
         b.u(17);
         b.byte(0x7e);
         b.u(1);
@@ -632,11 +630,6 @@ impl Plan {
         b.u(1);
         b.byte(0x7e);
         if scoped.is_some(){b.u(1);b.byte(0x7f);}
-        if block.is_some() {
-            // The bounded register loop needs two locals for the short grant.
-            b.u(2);
-            b.byte(0x7f);
-        }
         if block.is_some() || latch.is_some() || dag.is_some() {
             // A zero grant has no effect: return before reading even a valid frame.
             b.local(1);
@@ -667,7 +660,7 @@ impl Plan {
         }
         b.set(INDEX);
         if let Some(block) = block {
-            block.emit(&mut b);
+            block.emit(&mut b, cursor);
         } else if let Some(dag) = dag {
             dag.emit(&mut b, self, scoped, cursor);
         } else if let Some(latch) = latch {

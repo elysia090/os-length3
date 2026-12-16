@@ -98,15 +98,40 @@ enum ResumeScope {
     Disabled,
     Linked,
     Owner,
+    RegisterRing,
 }
 
 #[cfg(target_arch = "wasm32")]
 impl ResumeScope {
+    fn for_plan(plan: &Plan, enabled: bool) -> Self {
+        use crate::{region::Target, x86::Instruction};
+        if !enabled {
+            return Self::Disabled;
+        }
+        if !register_only(plan) {
+            return if plan.owner_local() { Self::Owner } else { Self::Linked };
+        }
+        // Each interior instruction has exactly one successor, the next
+        // ordinal. Only the terminal branch may exit or wrap to the head.
+        if let Some((last, body)) = plan.operations.split_last()
+            && matches!(last.rule.instruction, Instruction::Branch(..))
+            && matches!(last.taken, Target::Inside(0))
+            && matches!(last.fallthrough, Target::Outside(_))
+            && body.iter().enumerate().all(|(i, op)| {
+                matches!(op.rule.instruction, Instruction::Alu(..) | Instruction::Mov(..) | Instruction::Jump(_))
+                    && matches!(op.taken, Target::Inside(j) if j as usize == i + 1)
+            })
+        {
+            return Self::RegisterRing;
+        }
+        Self::Owner
+    }
+
     fn allows(&self, linked: bool) -> bool {
         match self {
             Self::Disabled => false,
             Self::Linked => linked,
-            Self::Owner => true,
+            Self::Owner | Self::RegisterRing => true,
         }
     }
 }
@@ -470,13 +495,7 @@ impl Code {
             function,
             artifact: request,
             #[cfg(target_arch = "wasm32")]
-            cursor: if !cursor {
-                ResumeScope::Disabled
-            } else if p.plan.owner_local() || register_only(&p.plan) {
-                ResumeScope::Owner
-            } else {
-                ResumeScope::Linked
-            },
+            cursor: ResumeScope::for_plan(&p.plan, cursor),
             kernel,
             #[cfg(target_arch = "wasm32")]
             fp_tape: match kernel {
@@ -579,8 +598,10 @@ impl Code {
         let completed = retired != 0 && last.is_some_and(|op| op.pc == frame.last_pc);
         let returned =
             completed && last.is_some_and(|op| matches!(op.rule.instruction, I::Return(_)));
+        let ring = matches!(v.cursor, ResumeScope::RegisterRing);
         let outside_direct = linked
             && retired != 0
+            && (completed || !ring)
             && {
                 let selected = if completed {
                     last
@@ -599,10 +620,23 @@ impl Code {
         if v.cursor.allows(linked) && retired == budget && !returned && !outside_direct
             && frame.fault.is_none() && v.pc_ordered && cpu.pc > v.plan.entry
         {
-            if let Ok(i) = v.plan.operations.binary_search_by_key(&cpu.pc, |op| op.pc) {
+            let ops = &v.plan.operations;
+            let next = if ring {
+                // The low word of the entry scratch holds the starting
+                // ordinal. Subtract the first suffix before wrapping; even
+                // a u32::MAX grant cannot overflow. Check the actual PC.
+                let start = scratch as u32;
+                let n = ops.len() as u32;
+                let suffix = n - start;
+                let i = if retired < suffix { start + retired } else { (retired - suffix) % n };
+                (ops[i as usize].pc == cpu.pc).then_some(i)
+            } else {
+                ops.binary_search_by_key(&cpu.pc, |op| op.pc).ok().map(|i| i as u32)
+            };
+            if let Some(operation) = next {
                 self.cursor = Some(Cursor {
                     entry: id,
-                    operation: i as u32,
+                    operation,
                     generation: self.entries[id as usize].generation,
                 });
             }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { checkGroupedShape } from "./shape.mjs";
+import { checkCutShape } from "./shape.mjs";
 
 const entry = 0x50_0000n, previous = entry - 4n;
 const frame = 64, cpu = 256;
@@ -46,7 +46,7 @@ for (const [index, row] of rows.entries()) {
   assert.equal(Number(length), count);
   const wasm = Buffer.from(encoded, "hex");
   const module = new WebAssembly.Module(wasm);
-  if (count === 64) checkGroupedShape(wasm);
+  if (count === 64) checkCutShape(wasm);
   assert.deepEqual(WebAssembly.Module.imports(module),
     [{ module: "engine", kind: "memory", name: "memory" }]);
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 1 });
@@ -71,4 +71,4 @@ for (const [index, row] of rows.entries()) {
     }
   }
 }
-console.log(`grouped register loop: ${checks} real Wasm prefixes and branch transitions.`);
+console.log(`register loop: ${checks} real Wasm prefixes and branch transitions.`);

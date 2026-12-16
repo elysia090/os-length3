@@ -49,17 +49,14 @@ export function checkShape(wasm, readsMemory) {
   }
 }
 
-export function checkGroupedShape(wasm) {
+export function checkCutShape(wasm) {
   checkShape(wasm, false);
   const { operations } = instructions(wasm);
-  // k=64 uses g=8. Decode the operations first so immediate bytes cannot
-  // masquerade as a group-width shift or a remainder mask.
-  const split = [0x20, 0x41, 0x76, 0x21, 0x20, 0x41, 0x71, 0x21];
-  assert.ok(operations.some((_, i) =>
-    split.every((op, j) => operations[i + j]?.op === op) &&
-    operations[i + 1].operand === 3 &&
-    operations[i + 5].operand === 7 &&
-    operations[i].operand === operations[i + 4].operand &&
-    operations[i + 3].operand !== operations[i + 7].operand),
-  "short grant must split into an eight-operation quotient and remainder");
+  // The 63 payload ADDs appear once for whole laps and once for exact
+  // cuts. The latter share a flag publisher, not a prefix per grant size.
+  const adds = operations.filter(({op},i) => op === 0x7c &&
+    operations[i-1]?.op === 0x20 && operations[i-2]?.op === 0x20 &&
+    operations[i+1]?.op === 0x21);
+  assert.equal(adds.length,2*63);
+  assert.equal(operations.filter(i => i.op === 0x03).length,2);
 }

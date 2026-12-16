@@ -15,8 +15,6 @@ pub(super) use dec_jnz::DecLatch;
 pub(crate) use dec_jnz::HandoffCountdown;
 
 pub(super) const MAX_LENGTH: usize = 64;
-const GROUP: u32 = 32;
-const TAIL: u32 = 33;
 
 pub(super) struct RegisterLoop<'a> {
     begin: u64,
@@ -39,26 +37,49 @@ impl CountdownLoop<'_> {
         b.op(0x02);
         b.byte(0x40); // common exit
         self.latch.emit(b, &self.chain, cursor);
-        self.emit_cut(b, cursor);
+        self.chain.emit_cut(b, cursor);
         b.op(0x0b);
         b.op(0x0b);
+    }
+}
+
+impl<'a> RegisterLoop<'a> {
+    // An arithmetic operation can defer the full flag result only if the
+    // next operation is another ALU. A jump could itself be the last step;
+    // a conditional branch also needs flags at the point of observation.
+    fn deferred_flags(op: &Operation, next: Option<&Operation>) -> Option<(Alu, u64)> {
+        match (op.rule.instruction, next?.rule.instruction) {
+            (Instruction::Alu(kind, Width::Qword, ..), Instruction::Alu(consumer, ..)) => {
+                let carry = matches!(consumer, Alu::Adc | Alu::Sbb | Alu::Inc | Alu::Dec);
+                Some((kind, if carry { CF } else { 0 }))
+            }
+            _ => None,
+        }
     }
 
     // A resume selects a starting label once. Every remaining operation
     // falls straight through, including direct jumps in the certified chain.
     // Only a real cut needs a result PC, LAST and the full arithmetic flags.
     fn emit_cut(&self, b: &mut Bytes, cursor: bool) {
-        let chain = &self.chain;
-        let n = chain.operations.len() + 1;
-        // Label depths below the final operation, from inside out.
-        const INVALID: u64 = 0;
-        const ADD: u64 = INVALID + 1;
-        const SUB: u64 = ADD + 1;
-        const EXIT: u64 = SUB + 1;
-        const HEADER: u64 = EXIT + 1;
-        for _ in 0..EXIT {
+        let n = self.operations.len() + 1;
+        // At most one publisher per arithmetic operation kind. All branches
+        // into it still have the original operands, result and carry in locals.
+        let mut kinds = [Alu::Add, Alu::Adc, Alu::Sub, Alu::Sbb, Alu::Inc, Alu::Dec, Alu::Compare];
+        let mut used = 0;
+        for pair in self.operations.windows(2) {
+            if let Some((kind, _)) = Self::deferred_flags(&pair[0], Some(&pair[1]))
+                && let Some(i) = kinds[used..].iter().position(|&k| k == kind)
+            {
+                kinds.swap(used, used + i);
+                used += 1;
+            }
+        }
+        let kinds = &kinds[..used];
+        let exit = kinds.len() as u64 + 1; // flag publishers and invalid cursor
+        let header = exit + 1;
+        for _ in 0..exit {
             b.op(0x02);
-            b.byte(0x40); // SUB flags, ADD flags, invalid cursor
+            b.byte(0x40);
         }
         if cursor {
             for _ in 0..n {
@@ -78,79 +99,69 @@ impl CountdownLoop<'_> {
                 b.u(i as u64);
             }
         }
-        for (i, op) in chain.operations.iter().enumerate() {
+        for (i, op) in self.operations.iter().enumerate() {
             if cursor {
                 b.op(0x0b);
             }
-            let next = chain.operations.get(i + 1);
-            let next_pc = next.map_or(chain.branch_pc, |op| op.pc);
-            // From the stop test, cross the remaining labels and the
-            // invalid-cursor block. Then choose ADD, SUB or ready flags.
+            let next = self.operations.get(i + 1);
+            let next_pc = next.map_or(self.branch_pc, |op| op.pc);
             let remaining = if cursor { n - i - 1 } else { 0 };
-            let target = match op.rule.instruction {
-                Instruction::Alu(kind @ (Alu::Add | Alu::Sub), ..) => {
-                    // A jump can be the next cut. DEC preserves carry, and
-                    // an adjacent ADD/SUB overwrites all arithmetic flags.
-                    let live = match next.map(|o| o.rule.instruction) {
-                        Some(Instruction::Jump(_)) => ARITHMETIC,
-                        Some(Instruction::Alu(Alu::Dec, ..)) => CF,
-                        _ => 0,
-                    };
-                    RegisterArithmetic::from(op).emit(b, live);
-                    if kind == Alu::Sub { SUB } else { ADD }
-                }
-                _ => {
-                    emit_pure(b, op, chain.begin); // INC, DEC or a direct jump
-                    EXIT
-                }
+            let target = if let Some((kind, live)) = Self::deferred_flags(op, next) {
+                RegisterArithmetic::from(op).emit(b, live);
+                1 + kinds.iter().position(|&k| k == kind).expect("registered flag publisher") as u64
+            } else {
+                emit_pure(b, op, self.begin);
+                exit
             };
             debit(b, 1);
             b.local(LEFT);
             b.op(0x45);
             b.op(0x04);
             b.byte(0x40);
-            b.location(op.pc, chain.begin);
+            b.location(op.pc, self.begin);
             b.set(LAST);
-            b.location(next_pc, chain.begin);
+            b.location(next_pc, self.begin);
             b.set(PC);
             b.op(0x0c);
             b.u(1 + remaining as u64 + target);
             b.op(0x0b);
         }
         if cursor {
-            b.op(0x0b); // JNZ is itself a legal resume point
+            b.op(0x0b); // Jcc is itself a legal resume point
             b.i32(0);
             b.set(INDEX);
         }
         debit(b, 1);
-        b.location(chain.branch_pc, chain.begin);
+        b.location(self.branch_pc, self.begin);
         b.set(LAST);
-        condition(b, chain.condition);
+        condition(b, self.condition);
         b.op(0x04);
         b.byte(0x40);
         b.local(START);
         b.set(PC);
         b.local(LEFT);
         b.op(0x0d);
-        b.u(1 + HEADER); // from the taken arm back to the header
+        b.u(1 + header); // from the taken arm back to the header
         b.op(0x05);
-        b.location(chain.fallthrough, chain.begin);
+        b.location(self.fallthrough, self.begin);
         b.set(PC);
         b.op(0x0b);
         b.op(0x0c);
-        b.u(EXIT);
+        b.u(exit);
         b.op(0x0b);
         b.op(0x00); // invalid cursor
-        b.op(0x0b);
-        publish_arithmetic(b, Alu::Add, Width::Qword, ARITHMETIC);
-        b.op(0x0c);
-        b.u(1);
-        b.op(0x0b);
-        publish_arithmetic(b, Alu::Sub, Width::Qword, ARITHMETIC);
+        for (i, &kind) in kinds.iter().enumerate() {
+            b.op(0x0b);
+            let live = if matches!(kind, Alu::Inc | Alu::Dec) { ARITHMETIC & !CF } else { ARITHMETIC };
+            publish_arithmetic(b, kind, Width::Qword, live);
+            let later = kinds.len() - i - 1;
+            if later != 0 {
+                b.op(0x0c);
+                b.u(later as u64);
+            }
+        }
     }
-}
 
-impl<'a> RegisterLoop<'a> {
     #[inline(never)]
     pub(super) fn select(plan: &'a Plan) -> (Option<Self>, Option<CountdownLoop<'a>>) {
         let Some(chain) = Self::read_operations(plan.entry, &plan.operations, true) else {
@@ -234,29 +245,44 @@ impl<'a> RegisterLoop<'a> {
         })
     }
 
-    /// Full grants need one check at the loop header. A short grant stops at
-    /// the same guest prefix without replaying any completed operation.
-    pub(super) fn emit(&self, b: &mut Bytes) {
+    /// An interior cut first reaches the real branch. From the header we
+    /// stay in the paid loop until exit or an incomplete final lap, without
+    /// a cursor check on the hot backedge.
+    pub(super) fn emit(&self, b: &mut Bytes, cursor: bool) {
         let n = self.operations.len() + 1;
-        b.op(0x02);
-        b.byte(0x40); // shared architectural exit
         b.op(0x03);
-        b.byte(0x40); // loop header
+        b.byte(0x40); // rejoin from the guest branch
+        b.op(0x02);
+        b.byte(0x40); // shared exit
+        b.op(0x02);
+        b.byte(0x40); // enter the exact cut
+        if cursor {
+            b.local(INDEX);
+            b.op(0x0d);
+            b.u(0);
+        }
+        b.op(0x03);
+        b.byte(0x40); // whole laps
         b.local(LEFT);
         b.i32(n as i32);
-        b.op(0x49); // unsigned remaining < n?
+        b.op(0x49);
         b.op(0x04);
         b.byte(0x40);
-        // After an exactly exhausted, taken backedge, retain that branch's LAST.
-        b.local(LEFT);
-        b.op(0x45);
-        b.op(0x0d);
+        if cursor {
+            b.i32(0);
+            b.set(INDEX); // the prior whole lap used INDEX for its condition
+        }
+        b.op(0x0c);
         b.u(2);
-        self.emit_grouped_prefix(b);
         b.op(0x0b);
         self.emit_full(b, n as i32);
-        b.op(0x0b); // loop
-        b.op(0x0b); // shared exit
+        b.op(0x0c);
+        b.u(2); // natural exit or exactly exhausted grant
+        b.op(0x0b);
+        b.op(0x0b);
+        self.emit_cut(b, cursor);
+        b.op(0x0b);
+        b.op(0x0b);
     }
 
     fn emit_full(&self, b: &mut Bytes, n: i32) {
@@ -314,104 +340,6 @@ impl<'a> RegisterLoop<'a> {
         // defined lane. State that predates this operation is already in FLAGS.
         last.publish(b, ARITHMETIC & !condition_mask);
     }
-
-    // h is the number completed since this entry. At a partial stop h>=1.
-    fn finish(&self, b: &mut Bytes, h: usize, depth: u32) {
-        let op = &self.operations[h - 1];
-        let last = RegisterArithmetic::from(op);
-        last.publish(b, ARITHMETIC & !self.prefix_carry(h - 1));
-        b.location(op.pc, self.begin);
-        b.set(LAST);
-        b.location(op.pc.wrapping_add(op.rule.length as u64), self.begin);
-        b.set(PC);
-        b.i32(0);
-        b.set(LEFT);
-        b.op(0x0c);
-        b.u(depth as u64);
-    }
-
-    // Even a short grant executes at least one operation when it continues.
-    // Save carry before its producer's temporaries are overwritten, only if
-    // the next operation needs it as an input or preserves it through a stop.
-    fn prefix_carry(&self, i: usize) -> u64 {
-        if let Some(next) = self.operations.get(i + 1) {
-            let next = RegisterArithmetic::from(next);
-            if next.reads_carry() || next.preserves_carry() {
-                return CF;
-            }
-        }
-        0
-    }
-
-    fn emit_grouped_prefix(&self, b: &mut Bytes) {
-        // Divide the short grant into whole groups and one residual prefix.
-        // Only that last group needs instruction-level checks. Since the
-        // grant is shorter than the full block, the guest branch is not run.
-        let g = group_width(self.operations.len() + 1);
-        b.local(LEFT);
-        b.i32(g.trailing_zeros() as i32);
-        b.op(0x76);
-        b.set(GROUP);
-        b.local(LEFT);
-        b.i32((g - 1) as i32);
-        b.op(0x71);
-        b.set(TAIL);
-        for (j, chunk) in self.operations.chunks(g).enumerate() {
-            let first = j * g;
-            let complete = chunk.len() == g;
-            if complete {
-                b.local(GROUP);
-                b.i32(j as i32);
-                b.op(0x4b); // q>j unsigned
-                b.op(0x04);
-                b.byte(0x40);
-                for (i, op) in chunk.iter().enumerate() {
-                    RegisterArithmetic::from(op).emit(b, self.prefix_carry(first + i));
-                }
-                b.op(0x05); // group with the stopping point
-            }
-            // For the final incomplete chunk, q>j is impossible.
-            let extra = u32::from(complete);
-            if first != 0 {
-                b.local(TAIL);
-                b.op(0x45);
-                b.op(0x04);
-                b.byte(0x40);
-                self.finish(b, first, 3 + extra);
-                b.op(0x0b);
-            }
-            for (i, op) in chunk.iter().enumerate() {
-                RegisterArithmetic::from(op).emit(b, self.prefix_carry(first + i));
-
-                b.local(TAIL);
-                b.i32((i + 1) as i32);
-                b.op(0x46);
-                b.op(0x04);
-                b.byte(0x40);
-                self.finish(b, first + i + 1, 3 + extra);
-                b.op(0x0b);
-            }
-            b.op(0x00); // given q==j, the remainder must have exited above
-            if complete {
-                b.op(0x0b);
-            }
-        }
-        // All short-body groups were complete, and the grant stopped exactly
-        // at the end of the last group, immediately before the guest Jcc.
-        if self.operations.len() % g == 0 {
-            self.finish(b, self.operations.len(), 2);
-        }
-    }
-}
-
-// Choose the nearest power of two to sqrt(n), rounding ties toward smaller
-// code/shorter serial tail. This is strictly a code-generation choice.
-fn group_width(n: usize) -> usize {
-    let mut lo = 1usize;
-    while 4 * lo * lo <= n {
-        lo *= 2;
-    }
-    if 4 * n > 9 * lo * lo { 2 * lo } else { lo }
 }
 
 fn debit(b: &mut Bytes, n: i32) {

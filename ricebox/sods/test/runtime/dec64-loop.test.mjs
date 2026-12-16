@@ -60,29 +60,31 @@ function advance(s, ops, offsets) {
     s.index = s.flags & 64n ? i+1 : 0;
   } else {
     const [op, a, b] = ops[i].split(/[ ,]+/);
-    const dec = op === 'dec', add = op === 'add';
-    const dst = regs[(dec ? a : b).slice(1)];
-    const x = s.gpr[dst], y = dec ? 1n : a[0] === '$' ? uint(BigInt(a.slice(1))) : s.gpr[regs[a.slice(1)]];
-    const wide = add ? x + y : x - y, z = uint(wide);
-    const signed = add ? sint(x) + sint(y) : sint(x) - sint(y);
-    const cf = dec ? (s.flags & 1n) : BigInt(wide < 0n || wide > max);
+    const unary = op === 'inc' || op === 'dec';
+    const add = op === 'add' || op === 'adc' || op === 'inc';
+    const carry = op === 'adc' || op === 'sbb' ? s.flags & 1n : 0n;
+    const dst = regs[(unary ? a : b).slice(1)];
+    const x = s.gpr[dst], y = unary ? 1n : a[0] === '$' ? uint(BigInt(a.slice(1))) : s.gpr[regs[a.slice(1)]];
+    const wide = add ? x + y + carry : x - y - carry, z = uint(wide);
+    const signed = add ? sint(x) + sint(y) + carry : sint(x) - sint(y) - carry;
+    const cf = unary ? (s.flags & 1n) : BigInt(wide < 0n || wide > max);
     const pf = (z & 255n).toString(2).replaceAll('0','').length % 2 === 0;
-    const af = add ? x%16n + y%16n >= 16n : x%16n < y%16n;
+    const af = add ? x%16n + y%16n + carry >= 16n : x%16n < y%16n + carry;
     s.flags = (s.flags & ~0x8d5n) | cf | (pf ? 4n : 0n) | (af ? 16n : 0n) |
       (z === 0n ? 64n : 0n) | (z >= high ? 128n : 0n) |
       (signed < -high || signed >= high ? 2048n : 0n);
-    s.gpr[dst] = z;
+    if (op !== 'cmp') s.gpr[dst] = z;
     s.index++;
   }
   s.retired++;
 }
 
-function checkCuts({raw,ops,offsets}) {
+function checkCuts({raw,ops,offsets}, carryChain=false) {
   const memory = new WebAssembly.Memory({initial:1, maximum:1});
   const {run} = new WebAssembly.Instance(new WebAssembly.Module(raw), {engine:{memory}}).exports;
   assert.deepEqual(instructions(raw).tables, [ops.length]);
   const ins = instructions(raw).operations;
-  const independent = !ops.slice(0,-2).some(line => line.includes('%rcx'));
+  const independent = !carryChain && !ops.slice(0,-2).some(line => line.includes('%rcx'));
   assert.equal(ins.filter(i => i.op === 0x03).length, 2, 'whole laps and the guest backedge');
   // Only an independent counter may use one quotient and one bulk fuel debit.
   assert.equal(ins.filter(i => i.op === 0x6e).length, Number(independent));
@@ -91,29 +93,33 @@ function checkCuts({raw,ops,offsets}) {
   const frame = 64, cpu = 256, ram = Buffer.from(memory.buffer);
   assert.equal(run(-1,0), 0, 'zero grant reads no frame');
   const values = [0n,1n,2n,high-1n,high,max,15n,16n,3n,4n,5n,6n,7n,8n];
-  for (const [j,counter] of values.entries()) {
+  for (let start=0; start<ops.length; start++) {
+    const left = ops.length - start, n = ops.length;
+    const grants = start === 0 ? Array.from({length:8*n+2},(_,i) => i) :
+      [0,1,left-1,left,left+1,left+n-1,left+n,left+n+1].sort((a,b) => a-b);
+    for (const [j,counter] of values.entries())
     for (const flags of [0x202n, 0xed7n, 0x303n]) {
       const base = j % 2 ? 0x555578001000n : 0x403000n;
       const gpr = Array.from({length:16}, (_,i) => values[(i+j)%values.length]);
       gpr[1] = counter;
-      const s = {gpr:[...gpr],flags,base,index:0,last:base-29n,retired:0};
+      const s = {gpr:[...gpr],flags,base,index:start,last:base-29n,retired:0};
       ram.fill(0x59);
       ram.writeUInt32LE(cpu, frame);
-      ram.writeBigUInt64LE(0n,frame+8);
+      ram.writeBigUInt64LE(offsets[start]<<32n | BigInt(start),frame+8);
       ram.writeBigUInt64LE(s.last,frame+16);
       gpr.forEach((v,i) => ram.writeBigUInt64LE(v,cpu+i*8));
-      ram.writeBigUInt64LE(base,cpu+128);
+      ram.writeBigUInt64LE(base+offsets[start],cpu+128);
       ram.writeBigUInt64LE(flags,cpu+136);
       const initial = Buffer.from(ram), expected = Buffer.from(ram);
-      for (let grant=0; grant<=8*ops.length+1; grant++) {
+      for (const grant of grants) {
+        while (s.retired < grant && s.index < ops.length) advance(s,ops,offsets);
         initial.copy(ram);
         s.gpr.forEach((v,i) => expected.writeBigUInt64LE(v,cpu+i*8));
         expected.writeBigUInt64LE(s.base+offsets[s.index],cpu+128);
         expected.writeBigUInt64LE(s.flags,cpu+136);
         expected.writeBigUInt64LE(s.last,frame+16);
         assert.equal(run(frame,grant) >>> 0, s.retired);
-        assert(ram.equals(expected), 'full frame, flags, PC, LAST and canaries at grant '+grant);
-        if (s.index < ops.length) advance(s,ops,offsets);
+        assert(ram.equals(expected), 'full frame, flags, PC, LAST and canaries at '+[start,grant]);
       }
     }
   }
@@ -134,7 +140,11 @@ test('only a proved independent countdown prepays full laps', async () => {
   ]) {
     const {raw} = await capture([first],options);
     const ins = instructions(raw).operations;
-    assert.equal(ins.filter(i => i.op === 0x03).length,1,first);
+    // Qword carry chains use an exact suffix plus the whole-lap loop;
+    // they cannot divide the budget by a proof that ignores carry.
+    const chain = !counted && options?.dec !== 'dec %ecx';
+    assert.equal(ins.filter(i => i.op === 0x03).length,chain ? 2 : 1,first);
+    assert.deepEqual(instructions(raw).tables,[3]);
     assert.equal(ins.filter(i => i.op === 0x6e).length,counted ? 1 : 0,first);
   }
 });
@@ -215,4 +225,48 @@ test('the Direct Qword countdown retains its compiled owner across interior gran
   } finally {
     WebAssembly.Instance = Instance;
   }
+});
+
+test('ADC, SBB, CMP and carry-preserving operations publish the exact flags at every cursor', async () => {
+  for (const body of [
+    ['adc $-1,%rax','sbb %rax,%rdx','inc %rbx','adc %rbx,%r8'],
+    ['cmp %rax,%rdx','inc %r8','dec %rbx','sbb %rdx,%r8'],
+    ['add %rdx,%rax','adc %rax,%rax','sub %rbx,%r8','sbb %r8,%r8'],
+    Array.from({length:62}, (_,i) => i%2 ? 'sbb %r8,%rax' : 'adc %rax,%r8'),
+  ]) checkCuts(await capture(body), true);
+});
+
+test('a cut Qword carry chain stays in one bound version through the actual JNZ', async () => {
+  const body = Array.from({length:62}, (_,i) => i%2 ? 'sbb %r8,%rax' : 'adc %rax,%r8');
+  const {engine,elf,chunks,offsets,ops} = await capture(body,{native:true});
+  assert.equal(elf.native.status,37);
+  assert.equal(await engine.compilePending(),true);
+  const head = elf.symbols.get('head'), version = engine.entry(head);
+  const end = 6n + 64n*40000n;
+  const initial = engine.context();
+  const expected = {gpr:[...initial.gpr],flags:initial.rflags,base:head,index:0,retired:0};
+  const grants = [...Array(ops.length).fill(1),1,0,64,64,63,1,65,8191,8192,8193];
+  grants.push(Number(end-engine.work().retired)-grants.reduce((a,b)=>a+b,0));
+  for (const grant of grants) {
+    const w = engine.work();
+    assert.equal(engine.run(grant).code,0);
+    const after = engine.work();
+    assert.equal(after.retired-w.retired,BigInt(grant));
+    assert.equal(after.units-w.units,BigInt(grant));
+    assert.equal(after.tier1Retired-w.tier1Retired,BigInt(grant));
+    assert.equal(after.tier1Entries-w.tier1Entries,BigInt(grant!==0));
+    assert.equal(after.placementHits,w.placementHits);
+    assert.equal(after.decoded,w.decoded);
+    assert.deepEqual(engine.entry(head),version);
+    const next = after.retired === end ? 64 : Number((after.retired-6n)%64n);
+    const context = engine.context();
+    assert.equal(context.pc,head+offsets[next]);
+    if (after.retired !== end) {
+      for (let i=0; i<grant; i++) advance(expected,ops,offsets);
+      assert.deepEqual(context.gpr,expected.gpr);
+      assert.equal(context.rflags,expected.flags);
+    }
+  }
+  assert.equal(engine.run(100).exit,37);
+  assert.deepEqual(Buffer.concat(chunks),elf.native.stdout);
 });

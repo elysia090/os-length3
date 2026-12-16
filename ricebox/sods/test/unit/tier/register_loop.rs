@@ -108,8 +108,8 @@ fn register_loop_prefixes() {
 }
 
 #[test]
-fn grouped_loop_covers_every_supported_length() {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("test/runtime/register-loop/grouped.mjs");
+fn register_loop_covers_every_supported_length() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("test/runtime/register-loop/prefixes.mjs");
     let mut observer = Command::new(std::env::var_os("NODE").unwrap_or_else(|| "node".into()))
         .arg(script)
         .stdin(Stdio::piped())
@@ -126,7 +126,7 @@ fn grouped_loop_covers_every_supported_length() {
     drop(stdin);
     assert!(
         observer.wait().unwrap().success(),
-        "grouped prefix observer failed"
+        "register prefix observer failed"
     );
 }
 
