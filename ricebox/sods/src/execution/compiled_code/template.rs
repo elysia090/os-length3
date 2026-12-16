@@ -72,7 +72,7 @@ impl Code {
 }
 
 impl Binding {
-    pub(super) fn capture(p: &Pending, index: &SpanIndex) -> Option<Self> {
+    pub(super) fn capture(p: &PreparationRequest, index: &SpanIndex) -> Option<Self> {
         if p.artifact == 0 || p.shape.is_none() {
             return None;
         }

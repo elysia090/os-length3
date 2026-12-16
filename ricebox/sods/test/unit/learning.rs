@@ -137,7 +137,7 @@ fn source() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
     assert!(e.observe_learning(false));
     assert!(e.compile_entries());
     assert_eq!(e.run(2, &mut Output), Stop::Budget);
-    assert!(matches!(e.run(1, &mut Output), Stop::Hot { .. }));
+    assert!(matches!(e.run(1, &mut Output), Stop::PreparationRequested { .. }));
     // Collect actual PC/content observations without enabling consumption.
     // Only the setup transport changes; every full-span assertion below is
     // unchanged and still exercises the real receiving CPU and permissions.
@@ -174,7 +174,7 @@ fn private_recipe_retention_does_not_create_an_address_catalog() {
     assert!(!e.catalog_resume_consuming(1, 2, 3));
     assert!(e.compile_entries());
     assert_eq!(e.run(2, &mut Output), Stop::Budget);
-    assert!(matches!(e.run(1, &mut Output), Stop::Hot { .. }));
+    assert!(matches!(e.run(1, &mut Output), Stop::PreparationRequested { .. }));
     assert!(e.catalog_export().is_empty());
     assert!(!e.export_plan().is_empty());
 }
@@ -197,7 +197,7 @@ fn canonical_record_restore_checks_the_receivers_complete_span() {
     e.cpu.pc = 4095;
     assert!(e.import_learning(0, &rules));
     assert!(e.import_learning(19, &plan));
-    assert!(matches!(e.run(1, &mut Output), Stop::Hot { .. }));
+    assert!(matches!(e.run(1, &mut Output), Stop::PreparationRequested { .. }));
     assert_eq!(e.pending_artifact(), 19);
     assert!(e.pending_bytes().is_empty());
     assert_eq!(e.work.decoded, 0);
@@ -228,7 +228,7 @@ fn retained_content_uses_the_current_request_and_failed_publication_does_not_ret
     e.cpu.pc = 4095;
     assert!(e.import_learning(0, &rules));
     assert!(e.import_learning(19, &plan));
-    assert!(matches!(e.run(1, &mut Output), Stop::Hot { .. }));
+    assert!(matches!(e.run(1, &mut Output), Stop::PreparationRequested { .. }));
     let request = e.pending_request();
     assert!(!e.retain_preparation(request + 1, 19));
     assert!(!e.retain_preparation(request, 0));
@@ -272,7 +272,7 @@ fn optional_reuse_decline_preserves_zero_fuel_and_advances_one_real_instruction(
     e.cpu.pc = 4095;
     assert!(e.import_learning(0, &rules));
     assert!(e.import_learning(19, &plan));
-    assert!(matches!(e.run(1, &mut Output), Stop::Hot { .. }));
+    assert!(matches!(e.run(1, &mut Output), Stop::PreparationRequested { .. }));
     let request = e.pending_request();
     assert!(!e.decline_preparation(request + 1));
     assert!(e.decline_preparation(request));

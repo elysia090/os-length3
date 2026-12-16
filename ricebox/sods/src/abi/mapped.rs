@@ -152,7 +152,7 @@ pub extern "C" fn sods_mapped_enter(owner: u64) -> u32 {
         if c.owner != owner
             || !matches!(
                 c.stop,
-                Some(Stop::Budget | Stop::Syscall | Stop::Hot { .. })
+                Some(Stop::Budget | Stop::Syscall | Stop::PreparationRequested { .. })
             )
             || c.input.len() != 52 * 8
         {

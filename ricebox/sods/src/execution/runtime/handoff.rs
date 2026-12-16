@@ -43,7 +43,7 @@ impl Engine {
             work_at_request: self.work.units,
             header_pc: header,
         });
-        Some(Stop::Hot { header, backedge })
+        Some(Stop::PreparationRequested { header, backedge })
     }
 
     pub(super) fn abandon_handoff(&mut self) {

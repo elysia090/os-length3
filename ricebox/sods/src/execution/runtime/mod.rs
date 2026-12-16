@@ -30,7 +30,7 @@ pub enum Stop {
     DivideError,
     Capacity,
     Catalog,
-    Hot { header: u64, backedge: u64 },
+    PreparationRequested { header: u64, backedge: u64 },
 }
 #[derive(Clone, Copy, Debug)]
 pub struct TimeSample {
@@ -71,7 +71,7 @@ struct Linked {
 /// eligible. A taken edge queues work for the next positive grant, not
 /// the end of the previous lap. No state is shared between owners.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Initial {
+enum EntryProofState {
     Off,
     Watch,
     Confirm { head: u64, end: u64 },
@@ -98,7 +98,7 @@ pub struct Engine {
     handoff_lap_ticket: Option<HandoffTicket>,
     compile_entries: bool,
     shared_fallthrough: bool,
-    initial: Initial,
+    entry_proof: EntryProofState,
     // Only the source-owning Image enables cold successor acquisition. A
     // resident CPU or externally owned syscall engine keeps its older mode.
     linked: Option<Box<Linked>>,
@@ -199,7 +199,7 @@ impl Engine {
             handoff_lap_ticket: None,
             compile_entries: false,
             shared_fallthrough: false,
-            initial: Initial::Off,
+            entry_proof: EntryProofState::Off,
             linked: None,
             cold_pending: false,
             static_process: false,
@@ -508,7 +508,7 @@ impl Engine {
             && !self.acknowledged_enabled()
             && self.cpu.pc == self.entry && self.work.unique_starts == 0
         {
-            self.initial = Initial::Watch;
+            self.entry_proof = EntryProofState::Watch;
         }
     }
 
@@ -525,7 +525,7 @@ impl Engine {
         let mut dependencies = Vec::new();
         let mut pc = entry;
         let mut handoffs = 0;
-        let root = matches!(self.initial, Initial::Offered { .. });
+        let root = matches!(self.entry_proof, EntryProofState::Offered { .. });
         let link = root || self.linked.is_some();
         let mut edges = 0u64;
         let mut gaps = 0u64;
@@ -558,7 +558,7 @@ impl Engine {
                     words &= words - 1;
                 }
             }
-            if let Initial::Offered { end } = self.initial && pc > end {
+            if let EntryProofState::Offered { end } = self.entry_proof && pc > end {
                 break;
             }
             if pc != entry && self.code.ready(pc, &self.index, &self.memory) {
@@ -674,7 +674,7 @@ impl Engine {
         if operations.is_empty() {
             return false;
         }
-        if let Initial::Offered { end } = self.initial {
+        if let EntryProofState::Offered { end } = self.entry_proof {
             let last = operations.last().unwrap();
             if last.pc != end || !matches!(last.taken, Target::Outside(e) if e.pc == entry) {
                 return false;
@@ -1064,7 +1064,7 @@ impl Engine {
     fn can_run_certified(&self) -> bool {
         self.scalar_blockers() == 0
             && !self.catalog.publishes_rules() && self.catalog.request().is_none()
-            && self.initial != Initial::Bound && self.static_process
+            && self.entry_proof != EntryProofState::Bound && self.static_process
             && !self.external_calls && !self.memory.is_external()
             && self.cpu.flags & (1 << 8) == 0 && self.code.uses_resident_entries()
     }
@@ -1083,7 +1083,7 @@ impl Engine {
             self.work.units += retired;
             left = rest;
             if self.work.units >= 64 {
-                self.initial = Initial::Off;
+                self.entry_proof = EntryProofState::Off;
             }
         }
         if left == 0 {
@@ -1129,10 +1129,10 @@ impl Engine {
     }
     #[inline]
     fn watch_prefix(&mut self, op: Instruction) {
-        if matches!(self.initial, Initial::Watch | Initial::Confirm { .. })
+        if matches!(self.entry_proof, EntryProofState::Watch | EntryProofState::Confirm { .. })
             && (self.work.units >= 64 || !crate::tier::register_only(op))
         {
-            self.initial = Initial::Off;
+            self.entry_proof = EntryProofState::Off;
         }
     }
     #[inline(never)]
@@ -1175,24 +1175,24 @@ impl Engine {
         if let Instruction::Branch(_,d)|Instruction::Jump(d)=*ins{
             let target=next.wrapping_add(d as u64);
             if self.cpu.pc == target && target <= pc
-                && matches!(self.initial, Initial::Watch | Initial::Confirm { .. })
+                && matches!(self.entry_proof, EntryProofState::Watch | EntryProofState::Confirm { .. })
             {
-                let first = self.initial == Initial::Watch;
-                let same = self.initial == Initial::Confirm { head: target, end: pc };
-                self.initial = Initial::Off;
+                let first = self.entry_proof == EntryProofState::Watch;
+                let same = self.entry_proof == EntryProofState::Confirm { head: target, end: pc };
+                self.entry_proof = EntryProofState::Off;
                 if (first || same) && target >= self.entry && pc - target < 15 * 64
                     && let Some((estimate, complete)) = self.graph.countdown_work(target, pc, &self.cpu)
                     && self.hot.initial_demand(estimate)
                 {
                     if complete {
-                        self.initial = Initial::Offered { end: pc };
+                        self.entry_proof = EntryProofState::Offered { end: pc };
                         self.cold_entry = Some(target);
                         return None;
                     }
                     // One more real lap can expose the alternate arm, without
                     // speculative fetch, emission, or an unbounded graph scan.
                     if first {
-                        self.initial = Initial::Confirm { head: target, end: pc };
+                        self.entry_proof = EntryProofState::Confirm { head: target, end: pc };
                     }
                 }
             }
@@ -1203,11 +1203,11 @@ impl Engine {
             {
                 self.hot.branch(pc, target, true, self.work.retired);
                 self.work.promoted += 1;
-                return Some(Stop::Hot { header: target, backedge: pc });
+                return Some(Stop::PreparationRequested { header: target, backedge: pc });
             }
             if self.hot.branch(pc,target,self.cpu.pc==target,self.work.retired)
                 && self.prepare_region(target, Some(pc)) {
-                self.work.promoted+=1;return Some(Stop::Hot{header:target,backedge:pc});
+                self.work.promoted+=1;return Some(Stop::PreparationRequested{header:target,backedge:pc});
             }
         }
         None
@@ -1243,11 +1243,11 @@ impl Engine {
             }
             // A successful entry leaves at the exact next instruction. A
             // declined guard consumes no work and takes the precise path below.
-            if self.resident_once.is_none() && self.cold_entry.is_none() && self.initial != Initial::Bound
+            if self.resident_once.is_none() && self.cold_entry.is_none() && self.entry_proof != EntryProofState::Bound
                 && !self.external_calls && !self.acknowledged_enabled()
                 && let Some(entry) = &mut self.entry_code
                 && let Some((rest,end)) = entry.run(&mut self.cpu, &mut self.memory, left,
-                    self.initial == Initial::Watch, &mut self.work, &mut self.hot)
+                    self.entry_proof == EntryProofState::Watch, &mut self.work, &mut self.hot)
                 && rest < left
             {
                 let retired = u64::from(left - rest);
@@ -1257,12 +1257,12 @@ impl Engine {
                     self.cold_entry=Some(self.cpu.pc);
                 }
                 if end!=0 || self.work.units>=64 {
-                    self.initial = Initial::Off;
+                    self.entry_proof = EntryProofState::Off;
                     if end != 0 && self.work.units<=64 && self.cpu.pc>=self.entry
                         && let Some(estimate) = entry.demand(&self.cpu,end)
                         && self.hot.initial_demand(estimate)
                     {
-                        self.initial = Initial::Offered{end};
+                        self.entry_proof = EntryProofState::Offered{end};
                         self.cold_entry = Some(self.cpu.pc);
                     }
                 }
@@ -1277,7 +1277,7 @@ impl Engine {
                 .filter(|&pc| pc == self.cpu.pc && !resident_once)
             {
                 if self.acquire_cold_entry(entry) {
-                    return Stop::Hot { header: entry, backedge: entry };
+                    return Stop::PreparationRequested { header: entry, backedge: entry };
                 }
                 if self.catalog.request().is_some() {
                     self.cold_entry = Some(entry);
@@ -1295,7 +1295,7 @@ impl Engine {
                     &mut self.memory,
                     &mut self.index,
                     self.static_process,
-                    linked || self.initial == Initial::Bound,
+                    linked || self.entry_proof == EntryProofState::Bound,
                 )
             } else {
                 None
@@ -1327,12 +1327,12 @@ impl Engine {
                     || cfg!(not(target_arch = "wasm32")) && self.code.has_entries())
                 && self.restore_observed(self.cpu.pc)
             {
-                if matches!(self.initial, Initial::Watch | Initial::Confirm { .. }) {
-                    self.initial = Initial::Bound;
+                if matches!(self.entry_proof, EntryProofState::Watch | EntryProofState::Confirm { .. }) {
+                    self.entry_proof = EntryProofState::Bound;
                 } else {
-                    self.initial = Initial::Off;
+                    self.entry_proof = EntryProofState::Off;
                 }
-                return Stop::Hot {
+                return Stop::PreparationRequested {
                     header: self.cpu.pc,
                     backedge: self.cpu.pc,
                 };
@@ -1360,7 +1360,7 @@ impl Engine {
                 self.graph.requested(node);
                 if self.prepare_region(pc, None) {
                     self.work.promoted += 1;
-                    return Stop::Hot {
+                    return Stop::PreparationRequested {
                         header: pc,
                         backedge: pc,
                     };
@@ -1370,8 +1370,8 @@ impl Engine {
             let next = pc.wrapping_add(rule.length as u64);
             // Only uninterrupted cuts in the selected bound loop use
             // its cursor. A scalar operation leaves that origin behind.
-            if self.initial == Initial::Bound {
-                self.initial = Initial::Off;
+            if self.entry_proof == EntryProofState::Bound {
+                self.entry_proof = EntryProofState::Off;
             }
             self.watch_prefix(rule.instruction);
             if self.acknowledged_enabled() && matches!(rule.instruction, Instruction::Syscall) {
@@ -1465,7 +1465,7 @@ impl Engine {
     #[cold]
     #[inline(never)]
     fn acquire_cold_entry(&mut self, entry: u64) -> bool {
-        let root = matches!(self.initial, Initial::Offered { .. });
+        let root = matches!(self.entry_proof, EntryProofState::Offered { .. });
         let before = (self.code.work, self.work.decoded);
         let restored = self.restore_entry(entry);
         if self.catalog.request().is_some() {
@@ -1487,7 +1487,7 @@ impl Engine {
             }
         }
         if root {
-            self.initial = if prepared { Initial::Bound } else { Initial::Off };
+            self.entry_proof = if prepared { EntryProofState::Bound } else { EntryProofState::Off };
         }
         if prepared {
             self.cold_pending = true;
@@ -1715,7 +1715,7 @@ impl Engine {
     pub fn region_work(&self) -> crate::region::Work {
         self.graph.work
     }
-    pub fn code_work(&self) -> crate::code::Work {
+    pub fn code_work(&self) -> crate::code::CompilationCounters {
         self.code.work
     }
     pub fn map_stack(&mut self, base: u64, pages: u32) -> Result<(), Stop> {

@@ -689,12 +689,12 @@ fn drive(mut left: u32, connected_address: bool) -> i32 {
             left = left.checked_sub(used)?;
             let ticket = match stop {
                 Stop::Catalog => e.catalog_request()?.token,
-                Stop::Hot { .. } => e.pending_request(),
+                Stop::PreparationRequested { .. } => e.pending_request(),
                 _ => 0,
             };
             let phase = match stop {
                 Stop::Catalog => 1,
-                Stop::Hot { .. } => 2,
+                Stop::PreparationRequested { .. } => 2,
                 _ => 3,
             };
             let f = Flight {
@@ -728,14 +728,14 @@ fn drive(mut left: u32, connected_address: bool) -> i32 {
                     return -1;
                 }
             }
-            Stop::Hot { .. } if !cold => {
+            Stop::PreparationRequested { .. } if !cold => {
                 if !CONTEXT.with_borrow_mut(|c| {
                     matches(c, f) && c.engine.as_mut().unwrap().decline_preparation(f.ticket)
                 }) {
                     return -1;
                 }
             }
-            Stop::Hot { .. } => {
+            Stop::PreparationRequested { .. } => {
                 if !notify(f) || !CONTEXT.with_borrow(|c| matches(c, f)) {
                     return -1;
                 }

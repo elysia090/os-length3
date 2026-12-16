@@ -34,7 +34,7 @@ struct CallFrame<'a> {
     next: u64,
     // Every helper reads the same authorized executable version. Do not
     // copy its kernel, operand slice and private tape at each grant.
-    version: &'a Version,
+    version: &'a BoundSpan,
     fault: Option<crate::memory::Fault>,
     single_mapping: bool,
 }
@@ -60,7 +60,7 @@ pub(crate) mod frame_offset {
     };
 }
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-struct Pending {
+struct PreparationRequest {
     request: u64,
     plan: Plan,
     bytes: Vec<u8>,
@@ -70,7 +70,7 @@ struct Pending {
     joined_sources: Vec<(u64, (u64, u64))>,
 }
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-struct Version {
+struct BoundSpan {
     template: bool,
     function: u32,
     artifact: u64,
@@ -143,10 +143,10 @@ fn register_only(plan: &Plan) -> bool {
 struct Entry {
     binding: Option<template::Binding>,
     generation: u64,
-    version: Option<Version>,
+    version: Option<BoundSpan>,
 }
 #[derive(Default, Clone, Copy, Debug)]
-pub struct Work {
+pub struct CompilationCounters {
     pub requests: u64,
     pub builds: u64,
     pub emitted: u64,
@@ -176,9 +176,9 @@ pub struct Code {
     addresses: RelImage<u32>,
     entries: Vec<Entry>,
     live_entries: usize,
-    pending: Option<Pending>,
+    pending: Option<PreparationRequest>,
     released: Vec<u32>,
-    pub work: Work,
+    pub work: CompilationCounters,
     learned_addresses: Option<RelImage<u32>>,
     length: u32,
     retained_preparations: usize,
@@ -199,7 +199,7 @@ impl Code {
             live_entries: 0,
             pending: None,
             released: Vec::new(),
-            work: Work::default(),
+            work: CompilationCounters::default(),
             learned_addresses: None,
             length,
             retained_preparations: 0,
@@ -303,7 +303,7 @@ impl Code {
         self.work.builds += 1;
         self.work.emitted += plan.operations.len() as u64;
         self.work.bytes += bytes.len() as u64;
-        self.pending = Some(Pending {
+        self.pending = Some(PreparationRequest {
             request,
             plan,
             bytes,
@@ -370,7 +370,7 @@ impl Code {
             return false;
         };
         self.work.requests += 1;
-        self.pending = Some(Pending {
+        self.pending = Some(PreparationRequest {
             request,
             plan,
             artifact,
@@ -495,7 +495,7 @@ impl Code {
         entry.generation = generation;
         entry.binding = template::Binding::capture(&p, index);
         let kernel = p.plan.span_kernel(self.direct_loops);
-        entry.version = Some(Version {
+        entry.version = Some(BoundSpan {
             template: p.shape.is_some(),
             function,
             artifact: request,

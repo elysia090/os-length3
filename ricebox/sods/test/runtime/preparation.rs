@@ -331,7 +331,7 @@ fn cold_prefix_stops_planning_at_the_unmapped_following_page() {
     assert_eq!((engine.cpu.pc, engine.work.retired), (4095, 2));
     assert!(matches!(
         engine.run(1, &mut NoIo),
-        Stop::Hot { header: 4095, .. }
+        Stop::PreparationRequested { header: 4095, .. }
     ));
     assert_eq!((engine.cpu.pc, engine.work.retired), (4095, 2));
     assert_eq!(engine.work.fetched, 13);
