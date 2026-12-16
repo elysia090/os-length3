@@ -3,11 +3,18 @@
 import {createHash} from 'node:crypto';
 import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
+import {sourceRoot, type PackageManifest} from './support.ts';
 
+type DependencyField = 'dependencies' | 'optionalDependencies' | 'peerDependencies' |
+  'bundledDependencies' | 'bundleDependencies';
+type Manifest = PackageManifest & Partial<Record<DependencyField, true | Record<string, unknown>>>;
+const fields: DependencyField[] =
+  ['dependencies', 'optionalDependencies', 'peerDependencies', 'bundledDependencies', 'bundleDependencies'];
 const [, , build, destination] = process.argv;
-const metadata = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
+if (!build || !destination) throw new Error('supply a build directory and a fresh consumer path');
+const metadata: Manifest = JSON.parse(await readFile(new URL('package.json', sourceRoot), 'utf8'));
 const {name, version} = metadata;
-for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'bundledDependencies', 'bundleDependencies']) {
+for (const field of fields) {
   if (metadata[field] === true || Object.keys(metadata[field] ?? {}).length) throw new Error('the offline consumer needs a lock for ' + field);
 }
 const archive = resolve(build, name + '-' + version + '.tgz');

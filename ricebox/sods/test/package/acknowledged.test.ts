@@ -1,21 +1,21 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {execFileSync,spawnSync} from 'node:child_process';
-import {copyFile,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createRequire} from 'node:module';
+import {installArchive, sourceRoot, stageConsumer} from './support.ts';
 
 test('offline installed acknowledged stdout uses the same live real inbox in main and Worker',async t=>{
-  const directory=await mkdtemp(join(tmpdir(),'sack-'));
+  const archive = process.env.SODS_ACK_PACKAGE, compiler = process.env.SODS_WASM;
+  assert(archive && compiler, 'set SODS_ACK_PACKAGE and SODS_WASM');
+  const directory = await mkdtemp(join(tmpdir(), 'sods-ack-'));
   try {
-    await writeFile(join(directory,'package.json'),'{"private":true,"type":"module"}');
-    execFileSync('npm',['install','--offline','--ignore-scripts','--no-audit','--no-fund',resolve(process.env.SODS_ACK_PACKAGE)],{
-      cwd:directory,timeout:15000,env:{...process.env,npm_config_cache:join(directory,'empty-cache')},stdio:'pipe'
-    });
+    await installArchive(resolve(archive), directory, join(directory, 'empty-cache'));
     const installed=createRequire(join(directory,'package.json'));
-    assert.deepEqual(await readFile(installed.resolve('sods/compiler.wasm')),await readFile(process.env.SODS_WASM));
-    assert.deepEqual(await readFile(installed.resolve('sods/acknowledged-output')),await readFile(new URL('../../src/acknowledged-output.mjs',import.meta.url)));
+    assert.deepEqual(await readFile(installed.resolve('sods/compiler.wasm')),await readFile(compiler));
+    assert.deepEqual(await readFile(installed.resolve('sods/acknowledged-output')),await readFile(new URL('src/acknowledged-output.mjs', sourceRoot)));
     // A normal Linux short-write loop. Zero has its own finite no-progress
     // exit, and a later syscall explicitly computes and reads the new suffix.
     const binary=join(directory,'guest');
@@ -48,8 +48,9 @@ message:.ascii "installed ACK\n"
     execFileSync('ld',['--build-id=none','-o',binary,binary+'.o']);
     const native=spawnSync(binary,[],{timeout:2000});
     assert.ifError(native.error);assert.equal(native.signal,null);assert.equal(native.status,37);assert.equal(native.stderr.length,0);
-    await copyFile(new URL('acknowledged.mjs',import.meta.url),join(directory,'acknowledged.mjs'));
-    const result=JSON.parse(execFileSync(process.execPath,['acknowledged.mjs',binary],{cwd:directory,timeout:10000,encoding:'utf8'}));
+    const child = await stageConsumer('acknowledged-consumer', directory);
+    const result = JSON.parse(execFileSync(process.execPath, ['--no-experimental-strip-types', child, binary],
+      {cwd: directory, timeout: 10_000, encoding: 'utf8'}));
     assert.equal(result.text,native.stdout.toString());
     assert.deepEqual(result.mainStages,result.workerStages);
     assert.deepEqual(result.mainStages,[['prepared-unsent',0],['issued-no-record',0],

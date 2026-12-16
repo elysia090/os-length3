@@ -375,7 +375,7 @@ jobs:
           unshare --user --map-user=65534 --map-group=65534 -- sh -c 'test "$(id -u):$(id -g)" = 65534:65534'
           make -C ricebox/sods check package-check check-machine-memory
           make -C ricebox/sods -f src/machine/cpu/Makefile check-machine-cpu
-          node ricebox/sods/test/installed/lock-consumer.mjs "$GITHUB_WORKSPACE/target/sods" "$RUNNER_TEMP/sods-consumer"
+          node ricebox/sods/test/package/lock-consumer.ts "$GITHUB_WORKSPACE/target/sods" "$RUNNER_TEMP/sods-consumer"
       - name: Run the offline installed package in a fresh Chrome Worker
         env:
           SODS_WASM: ${{ github.workspace }}/target/sods/sods.wasm

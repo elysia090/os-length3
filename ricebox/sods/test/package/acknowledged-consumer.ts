@@ -1,14 +1,24 @@
-// Executed as an ordinary offline npm consumer. Nothing imports the checkout,
-// the previous prototype, a private Rust export, or a test-owned output sink.
+// This fixture runs only against the installed archive and its real output inbox.
 import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
-import {Worker,isMainThread,parentPort,workerData} from 'node:worker_threads';
+import {MessagePort,Worker,isMainThread,parentPort,workerData} from 'node:worker_threads';
 import {once} from 'node:events';
 import {open,run} from 'sods';
-import {createOutputInbox,startAcknowledgedOutput} from 'sods/acknowledged-output';
+import {
+  createOutputInbox, startAcknowledgedOutput,
+  type AcknowledgedSession, type OutputEndpoint, type OutputInbox,
+} from 'sods/acknowledged-output';
 
-const snapshot=s=>{const {pc,rax,retired,units}=s.status();return {pc,rax,retired,units};};
-async function step(s,budget) {
+type Stage = {phase: string; bytes: number};
+type Observe = (phase: string, counts: readonly number[]) => void | Promise<void>;
+type WorkerInput = {feature: WebAssembly.Module; elf: Uint8Array; endpoint: OutputEndpoint};
+type ExerciseResult = {status: number; counts: number[]};
+type WorkerEvent =
+  | {kind: 'observation'; phase: string; counts: number[]}
+  | {kind: 'finished'; result: ExerciseResult};
+
+const snapshot=(s: AcknowledgedSession)=>{const {pc,rax,retired,units}=s.status();return {pc,rax,retired,units};};
+async function step(s: AcknowledgedSession, budget: number) {
   for(let i=0;i<50;i++){
     const event=s.step(budget);
     if(event.kind==='need-code'){await event.resume();continue;}
@@ -16,13 +26,16 @@ async function step(s,budget) {
   }
   throw new Error('finite preparation bound');
 }
-async function exercise(compiler,elf,endpoint,mode,observe) {
+async function exercise(
+  compiler: WebAssembly.Module, elf: Uint8Array, endpoint: OutputEndpoint,
+  mode: 'resume' | 'zero' | 'full', observe: Observe,
+): Promise<ExerciseResult> {
   const image=(await open(compiler))(elf);
   const session=await startAcknowledgedOutput(image,endpoint,{argv:['installed'],env:[]});
   const grant=20;
   assert.equal((await step(session,0)).kind,'budget');
   const initial=await step(session,grant);
-  assert.equal(initial.kind,'write');
+  assert(initial.kind === 'write');
   assert.equal(initial.phase,'prepared');
   assert.equal(initial.issued,0n);
   if(mode==='resume') {
@@ -31,7 +44,7 @@ async function exercise(compiler,elf,endpoint,mode,observe) {
     assert.equal(session.abort(initial.handle),true);
     assert.deepEqual(snapshot(session),before);
     const fresh=await step(session,grant);
-    assert.equal(fresh.kind,'write');
+    assert(fresh.kind === 'write');
     assert.equal(fresh.reservation,initial.reservation+1n);
     assert.equal(fresh.sequence,1n);
     assert.equal(session.abort(initial.handle),false);
@@ -48,16 +61,16 @@ async function exercise(compiler,elf,endpoint,mode,observe) {
     // Let the actual receiver accept output. Do not deliver its reply to the
     // guest until after a real host checkpoint and explicit same-peer query.
     const delayed=await job.submit();
-    assert.equal(delayed.kind,'committed');
+    assert(delayed.kind === 'committed');
     await observe('committed-awaiting-guest',[3]);
-    await new Promise(resolve=>setImmediate(resolve));
+    await new Promise(resolve=>setImmediate(() => resolve(undefined)));
     assert.equal((await step(session,0)).kind,'write');
     assert.equal(session.status().phase,'unknown');
     assert.deepEqual(snapshot(session),before);
     assert.equal(session.publish(fresh.handle),false);
     const recovered=await job.query(), repeat=await job.submit();
-    assert.equal(recovered.kind,'already-committed');
-    assert.equal(repeat.kind,'already-committed');
+    assert(recovered.kind === 'already-committed');
+    assert(repeat.kind === 'already-committed');
     await observe('same-receipt-no-new-effect',[3]);
     assert.equal(recovered.acknowledge(),true);
     assert.equal(session.status().phase,'confirmed');
@@ -77,11 +90,12 @@ async function exercise(compiler,elf,endpoint,mode,observe) {
       return {status:event.status,counts};
     }
     if(event.kind==='budget') {event=await step(session,grant);continue;}
-    assert.equal(event.kind,'write');
+    assert(event.kind === 'write');
     const before=snapshot(session);
     const operation=session.issue(event.handle);
+    assert(operation);
     const answer=await operation.submit();
-    assert.equal(answer.kind,'committed');
+    assert(answer.kind === 'committed');
     assert.equal(answer.acknowledge(),true);
     assert.deepEqual(snapshot(session),before);
     assert.equal(session.publish(event.handle),true);
@@ -98,32 +112,40 @@ const ordinaryCompiler = new URL(import.meta.resolve('sods/compiler.wasm'));
 const featureCompiler = new URL(import.meta.resolve('sods/compiler-acknowledged.wasm'));
 
 if (!isMainThread) {
-  const observe=async(phase,counts)=>{
-    const response=once(parentPort,'message');
-    parentPort.postMessage({kind:'observation',phase,counts});
-    assert.deepEqual((await response)[0],{kind:'continue',phase});
+  const channel = parentPort;
+  assert(channel);
+  const observe: Observe = async (phase, counts) => {
+    const response = once(channel, 'message');
+    channel.postMessage({kind: 'observation', phase, counts});
+    assert.deepEqual((await response)[0], {kind: 'continue', phase});
   };
-  const result = await exercise(workerData.feature,workerData.elf,workerData.endpoint,'resume',observe);
-  parentPort.postMessage({kind:'finished',result});
-  parentPort.close();
+  const {feature, elf, endpoint} = workerData as WorkerInput;
+  const result = await exercise(feature, elf, endpoint, 'resume', observe);
+  channel.postMessage({kind: 'finished', result} satisfies WorkerEvent);
+  channel.close();
 } else {
-  const elf=readFileSync(process.argv[2]);
+  const file = process.argv[2];
+  assert(file);
+  const elf = readFileSync(file);
   const feature=await WebAssembly.compile(readFileSync(featureCompiler));
-  const legacy=await WebAssembly.compile(readFileSync(ordinaryCompiler));
-  const image=(await open(legacy))(elf);
-  const standard=[];
+  const ordinary=await WebAssembly.compile(readFileSync(ordinaryCompiler));
+  const image=(await open(ordinary))(elf);
+  const standard: Buffer[] = [];
   assert.equal(await run(image,(fd,bytes)=>{assert.equal(fd,1);standard.push(Buffer.from(bytes));return bytes.length;}),37);
   const text=Buffer.concat(standard), textBytes=text.length;
   assert.equal(text.toString(),'installed ACK\n');
   let rejectedCalled=0;
   const optedImage=(await open(feature))(elf);
-  await assert.rejects(startAcknowledgedOutput(optedImage,()=>{rejectedCalled++;}),/real output inbox endpoint/);
+  const callback = () => { rejectedCalled++; };
+  // A plain callback is intentionally not an output inbox endpoint.
+  await assert.rejects(startAcknowledgedOutput(optedImage, callback as unknown as OutputEndpoint),
+    /real output inbox endpoint/);
   assert.equal(rejectedCalled,0);
   const wrongBuild=createOutputInbox();
   try {await assert.rejects(startAcknowledgedOutput(image,wrongBuild.connect()),/compiler-acknowledged/);}
   finally {wrongBuild.close();}
   assert.deepEqual(wrongBuild.records(),[]);
-  function reader(inbox,stageTrace) {
+  function reader(inbox: OutputInbox, stageTrace: Stage[]): Observe {
     return (phase,counts)=>{
       const sum=counts.reduce((a,b)=>a+b,0);
       assert.deepEqual(inbox.records(),counts.map((count,i)=>({sequence:BigInt(i+1),count})));
@@ -131,36 +153,44 @@ if (!isMainThread) {
       stageTrace.push({phase,bytes:sum});
     };
   }
-  const localInbox=createOutputInbox({maxAccepted:3}),mainStages=[];
+  const localInbox=createOutputInbox({maxAccepted:3});
+  const mainStages: Stage[] = [];
   try {
     const main=await exercise(feature,elf,localInbox.connect(),'resume',reader(localInbox,mainStages));
     assert.deepEqual(main,{status:37,counts:[3,3,3,3,textBytes-12]});
     assert.equal(decoder.decode(localInbox.read()),text.toString());
   } finally {localInbox.close();}
-  const zero=createOutputInbox({maxAccepted:0}),zeroStages=[];
+  const zero=createOutputInbox({maxAccepted:0});
+  const zeroStages: Stage[] = [];
   try {
     const result=await exercise(feature,elf,zero.connect(),'zero',reader(zero,zeroStages));
     assert.deepEqual(result,{status:73,counts:[0]});
   } finally {zero.close();}
-  const full=createOutputInbox(),fullStages=[];
+  const full=createOutputInbox();
+  const fullStages: Stage[] = [];
   try {
     const result=await exercise(feature,elf,full.connect(),'full',reader(full,fullStages));
     assert.deepEqual(result,{status:37,counts:[textBytes]});
   } finally {full.close();}
-  const workerInbox=createOutputInbox({maxAccepted:3}),workerStages=[];
+  const workerInbox=createOutputInbox({maxAccepted:3});
+  const workerStages: Stage[] = [];
   const endpoint=workerInbox.connect(),verify=reader(workerInbox,workerStages);
-  let worker;
+  let worker: Worker | undefined;
   try {
-    worker=new Worker(new URL(import.meta.url),{workerData:{feature,elf,endpoint},transferList:[endpoint.port]});
-    const exited=once(worker,'exit');
-    const answer=await new Promise((resolve,reject)=>{
-      worker.on('error',reject);
-      worker.on('exit',status=>{if(status!==0)reject(new Error(`installed Worker exit ${status}`));});
-      worker.on('message',event=>{
+    assert(endpoint.port instanceof MessagePort);
+    const child = new Worker(new URL(import.meta.url), {
+      workerData: {feature, elf, endpoint} satisfies WorkerInput, transferList: [endpoint.port],
+    });
+    worker = child;
+    const exited = once(child, 'exit');
+    const answer = await new Promise<ExerciseResult>((resolve, reject) => {
+      child.on('error',reject);
+      child.on('exit',status=>{if(status!==0)reject(new Error(`installed Worker exit ${status}`));});
+      child.on('message',(event: WorkerEvent)=>{
         try {
           if(event.kind==='observation'){
             verify(event.phase,event.counts);
-            worker.postMessage({kind:'continue',phase:event.phase});
+            child.postMessage({kind:'continue',phase:event.phase});
           } else if(event.kind==='finished')resolve(event.result);
           else reject(new Error('unrecognized installed Worker witness'));
         } catch(error) {reject(error);}

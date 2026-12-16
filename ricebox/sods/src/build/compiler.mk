@@ -48,15 +48,15 @@ package package-from-compiler:
 
 .PHONY: package-check
 package-check: package
-	SODS_PACKAGE_DIR="$(BUILD)" "$(NODE)" --test "$(ROOT)test/distribution/install.test.mjs"
+	SODS_PACKAGE_DIR="$(BUILD)" "$(NODE)" --test "$(ROOT)test/package/install.test.ts"
 
 .PHONY: check-files-package
 check-files-package: package
-	SODS_PACKAGE_DIR="$(BUILD)" "$(NODE)" "$(ROOT)test/distribution/regular-file-execution.mjs" "$(BUSYBOX_ELF)"
+	SODS_PACKAGE_DIR="$(BUILD)" "$(NODE)" "$(ROOT)test/package/regular-file-execution.ts" "$(BUSYBOX_ELF)"
 
 .PHONY: check-process-image-package
 check-process-image-package: package
-	SODS_PACKAGE_DIR="$(BUILD)" "$(NODE)" "$(ROOT)test/distribution/regular-file-execution.mjs" "$(JQ_ELF)" static-image
+	SODS_PACKAGE_DIR="$(BUILD)" "$(NODE)" "$(ROOT)test/package/regular-file-execution.ts" "$(JQ_ELF)" static-image
 
 .PHONY: stock-image-check
 stock-image-check: build
@@ -135,7 +135,7 @@ package-acknowledged package-acknowledged-from-compiler:
 	"$(NODE)" "$(ROOT)src/build/compiler.mjs" "$(ACK_RAW)" "$(ACK_WASM)" "$(BUILD)/catalog-index.wasm"
 	"$(NODE)" "$(ROOT)src/build/package.mjs" "$(ROOT)" "$(WASM)" "$(ACK_PACKAGE)" "$(ACK_WASM)"
 package-acknowledged-check: package-acknowledged
-	SODS_ACK_PACKAGE="$(ACK_PACKAGE)/sods-0.0.1.tgz" SODS_WASM="$(WASM)" "$(NODE)" --test "$(ROOT)test/distribution/acknowledged.test.mjs"
-	# The original installed consumer compares its compiler to the adjacent reference.
+	SODS_ACK_PACKAGE="$(ACK_PACKAGE)/sods-0.0.1.tgz" SODS_WASM="$(WASM)" "$(NODE)" --test "$(ROOT)test/package/acknowledged.test.ts"
+	# The installed package check compares its compiler against the build.
 	cp "$(WASM)" "$(ACK_PACKAGE)/sods.wasm"
-	SODS_PACKAGE_DIR="$(ACK_PACKAGE)" "$(NODE)" --test "$(ROOT)test/distribution/install.test.mjs"
+	SODS_PACKAGE_DIR="$(ACK_PACKAGE)" "$(NODE)" --test "$(ROOT)test/package/install.test.ts"

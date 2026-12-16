@@ -43,12 +43,12 @@ package-acknowledged: $(WASM_TARGET)
 	$(MAKE) -f src/build/compiler.mk package-acknowledged-from-compiler BUILD="$(ABS_BUILD)"
 
 package-check: package
-	SODS_PACKAGE_DIR="$$(cd "$(BUILD)" && pwd -P)" $(NODE) --test test/installed/install.test.mjs
+	SODS_PACKAGE_DIR="$$(cd "$(BUILD)" && pwd -P)" $(NODE) --test test/package/install.test.ts
 
 .PHONY: check-mapped-compiler-abi
 check-mapped-compiler-abi: package
-	@test -n "$(PREVIOUS_SODS_WASM)" || { echo "Set PREVIOUS_SODS_WASM to the pinned prior compiler (see EXECUTABLE-LIFETIME.md)" >&2; exit 1; }
-	SODS_PREVIOUS_COMPILER="$$(realpath "$(PREVIOUS_SODS_WASM)")" SODS_PACKAGE_DIR="$$(cd "$(BUILD)" && pwd -P)" $(NODE) --test test/installed/install.test.mjs
+	@test -n "$(PREVIOUS_SODS_WASM)" || { echo "Set PREVIOUS_SODS_WASM to the pinned prior compiler (see the pinned digest in test/package/install.test.ts)" >&2; exit 1; }
+	SODS_PREVIOUS_COMPILER="$$(realpath "$(PREVIOUS_SODS_WASM)")" SODS_PACKAGE_DIR="$$(cd "$(BUILD)" && pwd -P)" $(NODE) --test test/package/install.test.ts
 
 # Requires the unmodified executable from the pinned Ricebox root and an
 # installed Chromium. Fails on missing inputs; never substitutes a fixture.
@@ -70,7 +70,7 @@ check-granted-libraries: $(WASM_TARGET)
 .PHONY: check-process-image
 check-process-image: $(WASM_TARGET) package
 	SODS_WASM="$<" $(NODE) ../tslinux/test/process-image.mjs "$(JQ_ELF)"
-	SODS_PACKAGE_DIR="$$(cd "$(BUILD)" && pwd -P)" $(NODE) test/distribution/regular-file-execution.mjs "$(JQ_ELF)" static-image
+	SODS_PACKAGE_DIR="$$(cd "$(BUILD)" && pwd -P)" $(NODE) test/package/regular-file-execution.ts "$(JQ_ELF)" static-image
 
 .PHONY: check-original-tls check-mapped-fp
 check-original-tls: $(WASM_TARGET)
