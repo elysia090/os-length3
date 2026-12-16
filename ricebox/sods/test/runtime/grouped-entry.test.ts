@@ -197,6 +197,46 @@ test('Direct retires the actual indirect register cycle through the terminal JZ 
   assert.equal(cut.flags & 0x8d5n, 0x44n);
 });
 
+test('Direct keeps proven arithmetic and bitwise laps in one reached span', async t => {
+  const cases = [
+    ['translation', 'dec %r11d', ['add $3,%r12d', 'add $3,%r12d', 'sub $9,%r12d', 'cmp $2,%r12d']],
+    ['doubling', 'dec %r11', ['add %r12,%r12', 'add %r12,%r12', 'sub $13,%r12', 'add $7,%r12']],
+    ['reset', 'dec %r11d', ['sub %r12d,%r12d', 'sub %r12d,%r12d', 'add $49,%r12d', 'sub $65,%r12d']],
+    ['masks', 'dec %r11', ['xor $35,%r12', 'xor $35,%r12', 'and $-3,%r12', 'or $16,%r12', 'xor $20,%r12']],
+    ['read only', 'dec %r11d', ['cmp $7,%r12d', 'cmp $7,%r12d', 'test %r12d,%r12d']],
+  ] as const;
+  const launch = await openDirect(module);
+  const laps = 39;
+  for (const [name, dec, body] of cases) {
+    const fixture = await assemble([
+      'jmp init', '.balign 32', 'init:', `mov $${laps},%r11`,
+      'movabs $0xfedcba9876543210,%r12', 'lea head(%rip),%r10',
+      'head:', ...body, dec, 'jz end', 'jmp *%r10',
+      'end:', 'pushfq', 'push %r11', 'push %r12',
+      'mov %rsp,%rsi', 'mov $24,%edx', 'mov $1,%edi', 'mov $1,%eax', 'syscall',
+      'mov $37,%edi', 'mov $60,%eax', 'syscall',
+    ].join('\n'));
+    assert.equal(fixture.native.status, 37, name);
+    assert.equal(fixture.native.stdout.length, 24, name);
+    const cost = body.length + 3;
+    const terminal = 4 + laps * cost - 1;
+    for (const grant of [4 + cost, 4 + (laps - 2) * cost + 2, terminal]) {
+      const cut = await observed(t, launch, fixture, grant);
+      assert.equal(cut.stop, 0, name);
+      assert.equal(cut.retired, BigInt(grant), name);
+      assert.equal(cut.entryRetired, cut.retired - 4n, name);
+      assert.equal(cut.entries, 1n, name);
+      assert.equal(cut.tierRetired, 0n, name);
+      if (grant === terminal) {
+        assert.equal(cut.pc, fixture.symbols.get('end'), name);
+        assert.equal(BigInt.asUintN(64, cut.gpr[12]), fixture.native.stdout.readBigUInt64LE(), name);
+        assert.equal(cut.gpr[11], fixture.native.stdout.readBigUInt64LE(8), name);
+        assert.equal(cut.flags & 0x8d5n, fixture.native.stdout.readBigUInt64LE(16) & 0x8d5n, name);
+      }
+    }
+  }
+});
+
 test('Direct preserves Linux flags for mixed, self and partial-width arithmetic at every cut', async t => {
   for (const [reg, counter] of [['%r12d','%r11d'], ['%r12','%r11']]) {
     const sequence = [

@@ -39,6 +39,7 @@ struct Latch {
     width: Width,
     target: Register,
     exit: u64,
+    payload: Option<LapEffect>,
 }
 
 fn shape(instruction: Instruction) -> Option<(Alu, Width, Register, Operand)> {
@@ -126,7 +127,8 @@ impl Span {
             return None;
         }
         let exit = indirect.0.wrapping_add_signed(displacement);
-        Some(Latch { counter, width, target, exit })
+        let payload = LapEffect::compose(&self.runs, self.width);
+        Some(Latch { counter, width, target, exit, payload })
     }
 
     /// The owner reached this exact PC. Equal instruction bytes can prove a
@@ -270,7 +272,14 @@ impl Span {
             let terminal = counter != 0 && counter <= (u64::from(left) + 1) / cost;
             let laps = if terminal { counter } else { u64::from(left) / cost };
             if laps != 0 {
-                for _ in 0..laps { self.payload(&mut state, 0, size); }
+                if let Some(effect) = latch.payload {
+                    // Only the last payload's operands can contribute flags to
+                    // the last DEC or to the observable exit.
+                    state.value = effect.repeat(state.value, (laps - 1) as u32, self.width.mask());
+                    self.payload(&mut state, 0, size);
+                } else {
+                    for _ in 0..laps { self.payload(&mut state, 0, size); }
+                }
                 state.dec = Some(counter.wrapping_sub(laps - 1));
                 counter = counter.wrapping_sub(laps) & latch.width.mask();
                 wrote_counter = true;
@@ -294,6 +303,94 @@ impl Span {
         }
         cpu.pc = next.unwrap_or_else(|| self.pc(at));
         Some(budget - left)
+    }
+}
+
+// The payload writes one register and never reads the flags. Keep a closed
+// transform when those writes belong to one family. CMP and TEST can appear
+// anywhere, but an observation-only dword body keeps the full register.
+#[derive(Clone, Copy)]
+enum LapEffect {
+    Observe,
+    Add(u64),
+    Scale { shift: u32, fixed: u64 },
+    Bits { keep: u64, flip: u64 },
+}
+
+impl LapEffect {
+    fn compose(runs: &[Run], width: Width) -> Option<Self> {
+        let bits = width.bits();
+        let mask = width.mask();
+        let mut affine = None::<(u32, u64)>;
+        let mut bitwise = None::<(u64, u64)>;
+        let mut at = 0;
+
+        for run in runs {
+            let count = run.end - at;
+            at = run.end;
+            match run.op {
+                Alu::Compare | Alu::Test => {}
+                Alu::Add | Alu::Sub => {
+                    if bitwise.is_some() { return None; }
+                    let (shift, offset) = affine.get_or_insert((0, 0));
+                    let step = match (run.op, run.source) {
+                        (Alu::Add, Operand::Register(_)) => count.min(bits),
+                        (Alu::Sub, Operand::Register(_)) => bits,
+                        _ => 0,
+                    };
+                    let origin = run.advance(0, count, mask);
+                    *offset = offset.checked_shl(step).unwrap_or(0).wrapping_add(origin) & mask;
+                    *shift = (*shift + step).min(bits);
+                }
+                Alu::And | Alu::Or | Alu::Xor => {
+                    if affine.is_some() { return None; }
+                    let (keep, flip) = bitwise.get_or_insert((mask, 0));
+                    let next_flip = run.advance(0, count, mask);
+                    let next_keep = run.advance(mask, count, mask) ^ next_flip;
+                    *keep &= next_keep;
+                    *flip = (*flip & next_keep) ^ next_flip;
+                }
+                _ => unreachable!(),
+            }
+        }
+
+        if let Some((shift, offset)) = affine {
+            if shift == 0 { return Some(Self::Add(offset)); }
+            // For a = 2^shift, (1-a) is invertible in the guest word ring.
+            // Multiply (1+a)(1+a²)... until the remaining power vanishes.
+            let mut inverse = 1u64;
+            let mut power = shift;
+            while power < bits {
+                inverse = inverse.wrapping_add(inverse << power);
+                power *= 2;
+            }
+            let fixed = offset.wrapping_mul(inverse) & mask;
+            return Some(Self::Scale { shift, fixed });
+        }
+
+        Some(match bitwise {
+            Some((keep, flip)) => Self::Bits { keep, flip },
+            None => Self::Observe,
+        })
+    }
+
+    fn repeat(self, value: u64, laps: u32, mask: u64) -> u64 {
+        if laps == 0 { return value; }
+        match self {
+            Self::Observe => value,
+            Self::Add(delta) => value.wrapping_add(delta.wrapping_mul(u64::from(laps))) & mask,
+            Self::Scale { shift, fixed } => {
+                let shift = (u64::from(shift) * u64::from(laps)).min(u64::from(u64::BITS)) as u32;
+                // F(x) = fixed + a(x-fixed); when a^laps vanishes only
+                // the fixed point remains, including a reset (a = 0).
+                let delta = value.wrapping_sub(fixed).checked_shl(shift).unwrap_or(0);
+                fixed.wrapping_add(delta) & mask
+            }
+            Self::Bits { keep, flip } => {
+                let flip = if laps & 1 == 0 { flip & !keep } else { flip };
+                (value & keep) ^ flip
+            }
+        }
     }
 }
 

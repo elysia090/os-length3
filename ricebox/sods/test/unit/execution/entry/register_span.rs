@@ -144,3 +144,124 @@ fn a_side_target_is_not_erased_by_the_first_record_of_a_run() {
     assert_eq!(cpu.registers[0], u64::from(u32::MAX));
     assert_eq!(cpu.pc, ENTRY + 6);
 }
+
+fn closed_payload(body: &[&[u8]], counter_width: Width) -> (Memory, Span, u64) {
+    const HEAD: u64 = 0x4000;
+    let mut bytes: Vec<u8> = body.iter().flat_map(|op| op.iter().copied()).collect();
+    if counter_width == Width::Qword { bytes.push(0x48); }
+    // dec %ecx/rcx; jz end; jmp *%rdx
+    bytes.extend_from_slice(&[0xff, 0xc9, 0x74, 2, 0xff, 0xe2]);
+    let mut memory = Memory::default();
+    let mut index = SpanIndex::new(8);
+    let frame = memory.new_frame(&bytes);
+    memory.map(HEAD, frame, READ | EXECUTE, &mut index).unwrap();
+    memory.address_range(HEAD, PAGE as u64);
+    let mut work = Work::default();
+    let first = decode_for_entry(&memory, HEAD, &mut work).unwrap().rule.instruction;
+    let span = Span::discover_reached(&memory, HEAD, first, &mut work).unwrap();
+    assert_eq!(span.starts, body.len() as u32 + 3);
+    assert_eq!(span.bytes, bytes);
+    (memory, span, HEAD + bytes.len() as u64)
+}
+
+fn scalar_budget(memory: &Memory, cpu: &mut Cpu, end: u64, budget: u32) -> u32 {
+    let mut work = Work::default();
+    let mut retired = 0;
+    while retired < budget && cpu.pc != end {
+        let rule = decode_for_entry(memory, cpu.pc, &mut work).unwrap().rule;
+        let next = cpu.pc + u64::from(rule.length);
+        cpu.pc = match rule.instruction {
+            Instruction::Alu(op, width, Operand::Register(dst), src) => {
+                let a = cpu.read(dst, width);
+                let b = match src {
+                    Operand::Immediate(value) => value,
+                    Operand::Register(reg) => cpu.read(reg, width),
+                    _ => unreachable!(),
+                };
+                let result = cpu.arithmetic(op, width, a, b);
+                if !matches!(op, Alu::Compare | Alu::Test) { cpu.write(dst, width, result); }
+                next
+            }
+            Instruction::Branch(cc, displacement) => {
+                if cpu.condition(cc) { next.wrapping_add_signed(displacement) } else { next }
+            }
+            Instruction::Indirect(false, Operand::Register(reg)) => cpu.read(reg, Width::Qword),
+            _ => unreachable!(),
+        };
+        retired += 1;
+    }
+    retired
+}
+
+#[test]
+fn closed_payloads_match_scalar_flags_registers_and_each_resume_cut() {
+    let cases: &[(&str, Width, bool, &[&[u8]])] = &[
+        ("dword translation", Width::Dword, true, &[
+            &[0x83, 0xc0, 3], &[0x83, 0xc0, 3], &[0x83, 0xe8, 9], &[0x83, 0xf8, 2],
+        ]),
+        ("qword doubling and translation", Width::Qword, true, &[
+            &[0x48, 0x01, 0xc0], &[0x48, 0x01, 0xc0],
+            &[0x48, 0x83, 0xe8, 13], &[0x48, 0x83, 0xc0, 7],
+        ]),
+        ("dword reset", Width::Dword, true, &[
+            &[0x29, 0xc0], &[0x29, 0xc0], &[0x83, 0xc0, 0x31], &[0x83, 0xe8, 0x41],
+        ]),
+        ("qword bitmask and toggles", Width::Qword, true, &[
+            &[0x48, 0x83, 0xf0, 0x23], &[0x48, 0x83, 0xf0, 0x23],
+            &[0x48, 0x83, 0xe0, 0xfd], &[0x48, 0x83, 0xc8, 0x10], &[0x48, 0x83, 0xf0, 0x14],
+        ]),
+        ("dword identity still writes", Width::Dword, true, &[
+            &[0x21, 0xc0], &[0x21, 0xc0], &[0x09, 0xc0],
+        ]),
+        ("dword observations preserve upper half", Width::Dword, true, &[
+            &[0x83, 0xf8, 7], &[0x83, 0xf8, 7], &[0x85, 0xc0],
+        ]),
+        ("mixed uses the exact payload", Width::Qword, false, &[
+            &[0x83, 0xc0, 3], &[0x83, 0xc0, 3], &[0x83, 0xf0, 0x21],
+        ]),
+    ];
+
+    for &(name, width, composed, body) in cases {
+        let (memory, span, end) = closed_payload(body, width);
+        assert_eq!(span.latch.as_ref().unwrap().payload.is_some(), composed, "{name}");
+        let mut hot = HotLoops::new(span.head, PAGE as u32);
+        for seed in [0, 1, 2, u64::MAX, 0x8000_0000_ffff_fff0, 0x7fff_ffff_8000_0000] {
+            for counter in [0, 1, 2, 3, 11, 40] {
+                let mut start = Cpu { pc: span.head, ..Cpu::default() };
+                start.registers[0] = seed;
+                start.registers[1] = if width == Width::Dword { counter | (1 << 60) } else { counter };
+                start.registers[2] = span.head;
+                for first in 0..span.starts * 8 {
+                    let mut expected = start.clone();
+                    let mut observed = start.clone();
+                    for grant in [first, span.starts * 32 + 3] {
+                        let retired = scalar_budget(&memory, &mut expected, end, grant);
+                        assert_eq!(span.run(&mut observed, &memory, grant, &mut hot).unwrap_or(0),
+                            retired, "{name}: seed={seed:x} counter={counter} cut={first} grant={grant}");
+                        assert_eq!(observed, expected,
+                            "{name}: seed={seed:x} counter={counter} cut={first} grant={grant}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn one_grant_completes_hundreds_of_millions_of_affine_laps() {
+    let body: &[&[u8]] = &[&[0x83, 0xc0, 3], &[0x83, 0xc0, 3], &[0x83, 0xe8, 9], &[0x83, 0xf8, 2]];
+    let (memory, span, exit) = closed_payload(body, Width::Dword);
+    assert!(matches!(span.latch.as_ref().unwrap().payload, Some(LapEffect::Add(_))));
+    let mut hot = HotLoops::new(span.head, PAGE as u32);
+    let mut cpu = Cpu { pc: span.head, ..Cpu::default() };
+    let count = 500_000_000u32;
+    cpu.registers[0] = 1;
+    cpu.registers[1] = u64::from(count);
+    cpu.registers[2] = span.head;
+    let retired = count * span.starts - 1; // Final JZ skips the indirect JMP.
+    assert_eq!(span.run(&mut cpu, &memory, u32::MAX, &mut hot), Some(retired));
+    assert_eq!(cpu.registers[0], u64::from(1u32.wrapping_sub(3 * count)));
+    assert_eq!(cpu.registers[1], 0);
+    assert_eq!(cpu.flags, 0x246);
+    assert_eq!(cpu.pc, exit);
+}
