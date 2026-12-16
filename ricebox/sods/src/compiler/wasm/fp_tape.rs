@@ -10,6 +10,7 @@ use crate::{
 
 #[derive(Clone, Copy)]
 pub(crate) enum Step {
+    Nop,
     Float { op: u8, dst: u8, src: u8 },
     Packed { dst: u8, src: u8, opcode: u8, swap: bool },
     Shuffle { dst: u8, src: u8, control: u8 },
@@ -25,6 +26,9 @@ impl Step {
     #[cold]
     #[inline(never)]
     pub(crate) fn decode(insn: Instruction) -> Option<Self> {
+        if matches!(insn, Instruction::Nop) {
+            return Some(Self::Nop);
+        }
         if let Some(step) = Self::decode_scalar(insn) {
             return Some(step);
         }
@@ -47,6 +51,8 @@ pub(crate) struct Shape {
     pub(crate) written: u16,
     pub(crate) exit: u64,
     pub(crate) floating: bool,
+    // Padding still owns an ordinal, but does not consume a data operation.
+    pub(crate) single_float: Option<usize>,
 }
 impl Shape {
     #[cold]
@@ -54,14 +60,18 @@ impl Shape {
     pub(crate) fn recognize(ops: &[Operation]) -> Option<Self> {
         let (branch, before) = ops.split_last()?;
         let (dec, body) = before.split_last()?;
-        if body.is_empty() { return None; }
+        if body.is_empty() || ops.len() > crate::runtime::Engine::SPAN_CAPACITY {
+            return None;
+        }
         let Instruction::Branch(5, disp) = branch.rule.instruction else { return None };
         let Instruction::Alu(Alu::Dec, width @ (Width::Dword | Width::Qword),
             Operand::Register(counter), Operand::Immediate(1)) = dec.rule.instruction else { return None };
         let mut floating = false;
         let (mut live, mut written) = (0u16, 0u16);
-        for op in body {
+        let mut single_float = None;
+        for (i, op) in body.iter().enumerate() {
             let dst = match Step::decode(op.rule.instruction)? {
+                Step::Nop => continue,
                 Step::Float { dst, src, .. } => { floating = true; live |= 1 << src; dst }
                 Step::Packed { dst, src, .. } | Step::Shuffle { dst, src, .. } => {
                     live |= 1 << src;
@@ -69,9 +79,11 @@ impl Shape {
                 }
                 Step::FromI32 { dst, .. } => dst
             };
+            single_float = (written == 0 && floating).then_some(i);
             live |= 1 << dst;
             written |= 1 << dst;
         }
+        if written == 0 { return None; }
         for (i, op) in before.iter().enumerate() {
             let len = op.rule.length;
             if !(1..=15).contains(&len)
@@ -91,7 +103,7 @@ impl Shape {
         {
             return None;
         }
-        Some(Self { counter:counter.index, width, live, written, exit, floating })
+        Some(Self { counter:counter.index, width, live, written, exit, floating, single_float })
     }
 
     #[cfg(target_arch = "wasm32")]

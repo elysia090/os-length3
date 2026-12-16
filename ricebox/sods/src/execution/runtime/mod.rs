@@ -1615,46 +1615,36 @@ impl Engine {
             return false;
         }
         let code = &mut self.code;
-        if !self.graph.xmm_loop_head(entry) {
-            if jnz && !code.ready(entry, &self.index, &self.memory)
-                && let Some(plan) = self.graph.observed_register_lap(
-                    entry, closing, &self.index,
-                    |pc| code.ready(pc, &self.index, &self.memory),
-                )
-                && let Some(work) = plan.predicted_register_work(&self.cpu.registers)
-                && self.hot.initial_demand(work)
-            {
-                return code.prepare(plan);
-            }
-            let Some(plan) = self.graph.observed_word_copy(
-                entry, &self.index, |pc| code.ready(pc, &self.index, &self.memory),
-                |shape| {
-                    // Each of the next complete, taken laps contributes
-                    // six retirements. Exclude the final untaken branch.
-                    let count = self.cpu.registers[shape.counter as usize] & shape.width.mask();
-                    let laps = crate::hot::COLD_WORK.div_ceil(6);
-                    count > laps && self.cpu.flags & ((1 << 8) | (1 << 18)) == 0
-                        && self.memory.stable_copy_prefix(
-                            self.cpu.registers[shape.source as usize],
-                            self.cpu.registers[shape.destination as usize],
-                            laps * 8, &self.index)
-                },
-            ) else { return false };
-            return code.prepare(plan);
-        }
         if code.ready(entry, &self.index, &self.memory) {
             return false;
         }
-        let Some(plan) = self.graph.plan_with_local(entry, &self.index, true, |pc| {
-            code.ready(pc, &self.index, &self.memory)
-        }) else { return false };
-        // The plan is already closed and authorized. Forecast only this
-        // owner's observed countdown, not work of a future call or owner.
-        let demand = crate::tier::fp_tape::Shape::recognize(&plan.operations)
-            .map(|loop_| loop_.remaining_work(&plan, &self.cpu));
-        if !plan.owner_local() || !demand.is_some_and(|work| self.hot.initial_demand(work)) {
-            return false;
+        // Prove the same reached lap before choosing how to execute it.
+        // Neither padding nor a long vector body requires an open CFG walk.
+        if jnz && let Some(plan) = self.graph.observed_register_lap(
+            entry, closing, &self.index, true, |pc| code.ready(pc, &self.index, &self.memory),
+        ) {
+            let demand = if plan.owner_local() {
+                crate::tier::fp_tape::Shape::recognize(&plan.operations)
+                    .map(|shape| shape.remaining_work(&plan, &self.cpu))
+            } else {
+                plan.predicted_register_work(&self.cpu.registers)
+            };
+            return demand.is_some_and(|work| self.hot.initial_demand(work)) && code.prepare(plan);
         }
+        let Some(plan) = self.graph.observed_word_copy(
+            entry, &self.index, |pc| code.ready(pc, &self.index, &self.memory),
+            |shape| {
+                // Each of the next complete, taken laps contributes
+                // six retirements. Exclude the final untaken branch.
+                let count = self.cpu.registers[shape.counter as usize] & shape.width.mask();
+                let laps = crate::hot::COLD_WORK.div_ceil(6);
+                count > laps && self.cpu.flags & ((1 << 8) | (1 << 18)) == 0
+                    && self.memory.stable_copy_prefix(
+                        self.cpu.registers[shape.source as usize],
+                        self.cpu.registers[shape.destination as usize],
+                        laps * 8, &self.index)
+            },
+        ) else { return false };
         code.prepare(plan)
     }
 
@@ -1674,10 +1664,10 @@ impl Engine {
         let code = &mut self.code;
         if let Some(end) = backedge
             && let Some(plan) = self.graph.observed_register_lap(
-                entry, end, &self.index,
+                entry, end, &self.index, allow_local,
                 |pc| code.ready(pc, &self.index, &self.memory),
             )
-            && plan.is_register_lap()
+            && (plan.owner_local() || plan.is_register_lap())
         {
             return code.prepare(plan);
         }

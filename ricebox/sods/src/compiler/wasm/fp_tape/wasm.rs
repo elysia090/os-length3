@@ -130,6 +130,9 @@ impl Shape {
     #[cold]
     #[inline(never)]
     pub(crate) fn vector_module(self, ops: &[Operation]) -> Option<Vec<u8>> {
+        // A single scalar recurrence has its own prefix proof. Its cursor
+        // keeps all NOPs so a cut before or after it remains observable.
+        if self.single_float.is_some() { return None; }
         let payload = ops.get(..ops.len().checked_sub(2)?)?;
         let steps: Vec<_> = payload.iter()
             .map(|op| Step::decode(op.rule.instruction)).collect::<Option<_>>()?;
@@ -140,15 +143,14 @@ impl Shape {
         let mut vector_writes = 0u16;
         for &op in &steps {
             match op {
+                Step::Nop => {}
                 Step::Float {dst,src,..} => fp_reads |= (1 << dst) | (1 << src),
                 Step::Packed {dst,..} | Step::Shuffle {dst,..} => vector_writes |= 1 << dst,
                 Step::FromI32 {dst,..} => vector_writes |= 1 << dst,
             }
         }
-        // The singleton has its own scalar-prefix proof. Longer FP-only
-        // laps keep just their low f64 lanes, not SIMD values or an iterator.
+        // FP-only laps keep just their low f64 lanes.
         let scalar_lanes = vector_writes == 0;
-        if scalar_lanes && steps.len() == 1 { return None; }
         cursor::module(self, ops, &steps, fp_reads & !vector_writes, scalar_lanes)
     }
 }
@@ -201,6 +203,7 @@ fn store_vectors(b: &mut Bytes, shape: Shape) {
 #[inline(never)]
 fn vector_step(b: &mut Bytes, shape: Shape, op: Step) {
     match op {
+        Step::Nop => {}
         Step::Packed { dst,src,opcode,swap } => {
             let (a,z) = if swap { (src,dst) } else { (dst,src) };
             b.local(local(shape,a));

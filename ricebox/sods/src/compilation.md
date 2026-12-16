@@ -128,6 +128,14 @@ halving and the inverse of three modulo 2^64. Wasm stages all polynomial
 outputs before writing any register. The last real ADD/SUB supplies CF, DEC
 supplies the other status flags, and the ordinary cursor handles partial laps.
 
+FP and packed register countdowns use the same observed linear lap as
+integer registers. Each PC needs a current dependency, each edge must
+have been taken, and only the final branch can return to the head.
+The open-region limit applies to exploration, not to this closed chain.
+NOPs retain their PC and budget position, including before the first
+arithmetic operation. They do not split a scalar recurrence. A refused
+FP operation publishes only completed work up to that exact PC.
+
 Register-only packed 32-bit addition and subtraction can keep XMM lanes
 in Wasm locals through full laps. The body executes every lane operation,
 then preserves the exact PC, flags, counter and registers at a grant

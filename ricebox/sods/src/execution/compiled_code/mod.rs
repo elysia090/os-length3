@@ -103,10 +103,15 @@ enum ResumeScope {
 
 #[cfg(target_arch = "wasm32")]
 impl ResumeScope {
-    fn for_plan(plan: &Plan, enabled: bool) -> Self {
+    fn for_plan(plan: &Plan, enabled: bool, kernel: Option<SpanKernel>) -> Self {
         use crate::{region::Target, x86::Instruction};
         if !enabled {
             return Self::Disabled;
+        }
+        // A tape proves the same ordinal successor at every interior PC,
+        // including padding. On a precise refusal no cursor is published.
+        if matches!(kernel, Some(SpanKernel::FloatTape(_))) {
+            return Self::RegisterRing;
         }
         if !register_only(plan) {
             return if plan.owner_local() { Self::Owner } else { Self::Linked };
@@ -500,7 +505,7 @@ impl Code {
             function,
             artifact: request,
             #[cfg(target_arch = "wasm32")]
-            cursor: ResumeScope::for_plan(&p.plan, cursor),
+            cursor: ResumeScope::for_plan(&p.plan, cursor, kernel),
             kernel,
             #[cfg(target_arch = "wasm32")]
             fp_tape: match kernel {

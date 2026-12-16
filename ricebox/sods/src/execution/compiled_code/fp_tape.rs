@@ -59,10 +59,17 @@ impl Tape {
         }
     }
 
+    fn single_float(&self) -> Option<(usize, u8, usize, usize)> {
+        let index = self.shape.single_float?;
+        let Step::Float { op, dst, src } = self.steps[index].1 else { return None };
+        Some((index, op, usize::from(dst), usize::from(src)))
+    }
+
     fn step<const FAST: bool>(
         state: &mut [u128;16], status: &mut u32, op: Step, integer: impl FnOnce(u8) -> i32,
     ) -> bool {
         match op {
+            Step::Nop => {}
             Step::Float { op, dst, src } => {
                 let a = state[dst as usize];
                 let b = state[src as usize] as u64;
@@ -134,13 +141,11 @@ impl Tape {
         // A one-operation tape can prove a whole serial/constant/exact
         // prefix before entering the ordinary step loop. It still uses the
         // same grant cursor and single architectural publish as mixed code.
-        if let [(_, Step::Float { op, dst, src })] = self.steps.as_ref() {
-            let dst = *dst as usize;
-            let src = *src as usize;
+        if let Some((index, op, dst, src)) = self.single_float() {
             let old = state[dst];
             let Some((value, done, inexact)) =
-                fp_math::scalar_batch(old as u64, state[src] as u64, *op, dst == src, laps, *status)
-            else { return (0, Some(0)); };
+                fp_math::scalar_batch(old as u64, state[src] as u64, op, dst == src, laps, *status)
+            else { return (0, Some(index)); };
             if inexact { *status |= 1 << 5; }
             state[dst] = (old & !(u64::MAX as u128)) | u128::from(value);
             return (done, None);
@@ -179,16 +184,21 @@ impl Tape {
         };
         let mut prefix = None;
         if ordinal == 0 && budget >= width
-            && let [(_, Step::Float { op, dst, src })] = self.steps.as_ref()
+            && let Some((index, op, dst, src)) = self.single_float()
         {
             // A singleton needs only two low lanes. Do not create 16 vector
             // locals or materialize the invariant source for a whole grant.
-            let dst = *dst as usize;
-            let src = *src as usize;
             let read = |i: usize| u64::from_le_bytes(cpu.vectors[i][..8].try_into().unwrap());
             let Some((value, done, inexact)) = fp_math::scalar_batch(
-                read(dst), read(src), *op, dst == src, position.laps(width), position.mxcsr,
-            ) else { return (0,0); };
+                read(dst), read(src), op, dst == src, position.laps(width), position.mxcsr,
+            ) else {
+                // Only the instructions before the refused FP step retire.
+                if index == 0 { return (0, 0); }
+                position.left -= index as u32;
+                position.ordinal = index;
+                position.last_pc = self.pc(index - 1);
+                return self.publish(cpu, budget, position);
+            };
             if inexact { position.mxcsr |= 1 << 5; }
             position.complete_laps(done, width, mask, self.branch);
             if position.left == 0 || position.ordinal == width as usize {

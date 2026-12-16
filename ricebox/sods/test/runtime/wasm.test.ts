@@ -3,6 +3,7 @@ import './elf.test.ts';
 import './engine.test.ts';
 import './integer.test.ts';
 import './vector.test.ts';
+import './vector-countdown.test.ts';
 import './linux.test.ts';
 import './regions.test.ts';
 import './grouped-entry.test.ts';

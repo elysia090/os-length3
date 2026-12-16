@@ -219,6 +219,7 @@ fn step(b: &mut Bytes, shape: Shape, op: Step, normal: u16, cursor: Cursor, whol
         b.op(0x0b);
     };
     match op {
+        Step::Nop => normal,
         Step::Float {op,dst,src} => {
             cursor.read_fp(b,shape,dst,LEFT_VALUE);
             cursor.read_fp(b,shape,src,RIGHT_VALUE);

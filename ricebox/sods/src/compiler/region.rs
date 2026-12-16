@@ -609,13 +609,6 @@ impl Graph {
         self.plan_with_local(entry, index, false, entry_ready)
     }
 
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn xmm_loop_head(&self, pc: u64) -> bool {
-        self.lookup(pc).is_some_and(|id| {
-            crate::tier::owner_local_instruction(self.nodes[id as usize].rule.instruction)
-        })
-    }
-
     #[inline(never)]
     pub(crate) fn plan_with_local(
         &mut self,
@@ -636,9 +629,10 @@ impl Graph {
         entry: u64,
         backedge: u64,
         index: &SpanIndex,
+        allow_local: bool,
         entry_ready: impl FnMut(u64) -> bool,
     ) -> Option<Plan> {
-        self.walk_seen_edges(entry, index, false, Some(backedge), entry_ready)
+        self.walk_seen_edges(entry, index, allow_local, Some(backedge), entry_ready)
     }
 
     #[inline(never)]
@@ -659,7 +653,7 @@ impl Graph {
         // Owner-local plans only reuse admitted starts. Every reached
         // dependency is checked below and the resulting loop must close.
         let head = self.nodes[first as usize].rule.instruction;
-        let local = allow_local && crate::tier::owner_local_instruction(head);
+        let mut local = allow_local && crate::tier::owner_local_instruction(head);
         if !local && !crate::tier::supported(head) {
             return None;
         }
@@ -681,7 +675,8 @@ impl Graph {
             self.work.build_nodes += 1;
             if let Some(end) = closing
                 && (index.pc(node.dependency) != Some(node.pc)
-                    || !crate::tier::register_only(node.rule.instruction)
+                    || !(crate::tier::register_only(node.rule.instruction)
+                        || local && crate::tier::owner_local_instruction(node.rule.instruction))
                     || node.pc > end
                     || (node.pc == end) != matches!(node.rule.instruction, Instruction::Branch(..)))
             {
@@ -741,12 +736,17 @@ impl Graph {
                     continue;
                 }
                 let insn = target_node.rule.instruction;
-                if !crate::tier::supported(insn) && !(local && crate::tier::owner_local_instruction(insn)) {
-                    *target = Target::Outside(Exit {
-                        pc,
-                        kind: ExitKind::SideEffect,
-                    });
-                    continue;
+                if !crate::tier::supported(insn) {
+                    // A closed chain may start with padding. A later vector
+                    // operation still needs a proof over the entire chain.
+                    if (local || closing.is_some() && allow_local)
+                        && crate::tier::owner_local_instruction(insn)
+                    {
+                        local = true;
+                    } else {
+                        *target = Target::Outside(Exit { pc, kind: ExitKind::SideEffect });
+                        continue;
+                    }
                 }
                 if target_node.mark != generation {
                     if closing.is_none() && queue.len() == REGION_LIMIT {
@@ -771,7 +771,9 @@ impl Graph {
             dependencies.push(node.dependency);
             at += 1;
         }
-        if local && !crate::tier::xmm_loop::closed(&operations)
+        // Only a proved FP/packed countdown can use a local closed walk.
+        // General vector control flow retains the open graph's work bound.
+        if local && (closing.is_some() || !crate::tier::xmm_loop::closed(&operations))
             && crate::tier::fp_tape::Shape::recognize(&operations).is_none() {
             return None;
         }

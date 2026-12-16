@@ -86,6 +86,7 @@ impl Table {
 
     fn step(&mut self, operations: &[Operation]) -> Option<()> {
         for o in operations {
+            if matches!(o.rule.instruction, crate::x86::Instruction::Nop) { continue; }
             let (dst, value) = match decode(o.rule.instruction)? {
                 OperationKind::Packed { dst, src, opcode, swap } => {
                     let (a, b) = if swap { (src, dst) } else { (dst, src) };

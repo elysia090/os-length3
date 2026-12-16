@@ -524,8 +524,14 @@ pub(crate) fn owner_local_instruction(instruction: Instruction) -> bool {
 }
 
 impl Plan {
+    fn starts_vector_tape(&self) -> bool {
+        self.operations.iter()
+            .find(|op| !matches!(op.rule.instruction, Instruction::Nop))
+            .is_some_and(|op| owner_local_instruction(op.rule.instruction))
+    }
+
     pub(crate) fn owner_local(&self) -> bool {
-        self.operations.first().is_some_and(|o| owner_local_instruction(o.rule.instruction))
+        self.starts_vector_tape()
             || word_copy::WordCopy::recognize(&self.operations).is_some()
     }
 
@@ -542,7 +548,7 @@ impl Plan {
         // Neither ordinary memory nor general register plans pay for the
         // owner-private tape. Packed countdowns already support SIMD even
         // without the opt-in FP admission used by a direct SDK owner.
-        if self.operations.first().is_some_and(|o| owner_local_instruction(o.rule.instruction)) {
+        if self.starts_vector_tape() {
             return fp_tape::Shape::recognize(&self.operations)
                 .filter(|shape| if shape.floating {
                     direct_loops
