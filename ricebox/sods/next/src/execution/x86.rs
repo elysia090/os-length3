@@ -142,7 +142,7 @@ pub fn grant_frontier(
     if state.rflags&TF_RF_AC!=0 {
         return Err(FrontierGrantError::OutsideDebugOrAlignmentProfile);
     }
-    let next_rip=effect.successor(state.rflags);
+    let next_rip=effect.successor(state.rflags).expect("verified fixed successor");
     if next_rip>=1<<47 {return Err(FrontierGrantError::OutsideControlTarget{rip:next_rip});}
     let mut input=[0;WORDS_WITH_FRONTIER];
     input[..WORDS].copy_from_slice(&state.gpr);

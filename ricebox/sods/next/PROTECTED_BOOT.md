@@ -2,9 +2,10 @@
 
 This is the pinned Debian Installer 13.8 amd64 direct boot, not an ELF user
 process, installed Debian system, or Prompt Worker. The checked interval
-loads the GDT register and five flat data descriptors, then establishes
-the next stack pointer. It stops before the following PUSH. The kernel has
-not initialized, entered long mode, or reached userspace.
+loads the GDT register and flat data descriptors, establishes the next
+stack, then takes the stock same-privilege far return. The checked path
+stops before a 32-bit AND in the early IDT helper. The kernel has not
+initialized, entered long mode, or reached userspace.
 
 The source path follows the same compiler, verifier, and execution core:
 
@@ -16,10 +17,12 @@ The source path follows the same compiler, verifier, and execution core:
    CLD/CLI clear independently represented flag bits; privilege is checked
    for CLI. LEA uses the ordinary ModR/M/SIB decoder and the same affine
    address row, with a protected32 absolute-displacement and no REX context.
-   Near CALL uses the common direct-control meaning with an explicit
-   32-bit IP and stack operand width. Register POP uses the same
-   checked read contract; when its destination is ESP, the loaded word
-   wins. Ordinary 32-bit data loads/stores use the same sample lanes on
+   Near CALL and register/immediate PUSH share one exact 32-bit stack
+   write contract. Register POP uses the checked read contract; when its
+   destination is ESP, the loaded word wins. Near/far RET have a typed
+   stack frame and no static successor. The checked carrier projects the
+   stack address and ESP after the authorized frame before exposing either.
+   Ordinary 32-bit data loads/stores use the same sample lanes on
    this flat segment profile. A typed ADD/SUB status snapshot retains the
    latest arithmetic inputs until the owner publishes the final flags.
    Memory observations do not overwrite the saved quiet prefix before
@@ -46,12 +49,18 @@ The source path follows the same compiler, verifier, and execution core:
    against the inclusive byte limit, validates the full eight bytes as a
    present, ring0, flat, 32-bit writable data descriptor, and derives any
    accessed-bit change. The owner checks the full physical interval, sets
-   just A when clear, and then publishes only the selected cache. An admitted
-   MOV SS sets the internal interruptibility shadow. A zero-budget or
+   just A when clear, and then publishes only the selected cache. Far RET
+   first checks the two complete SS words. It uses the same GDT contract
+   with a present, ring0, flat, nonconforming 32-bit code descriptor and
+   updates CS, ESP and EIP together. It ignores the high half of the selector
+   word and does not fetch the target in that cut. Near RET reads one SS
+   word and does not reload CS. An admitted MOV SS sets the internal
+   interruptibility shadow. A zero-budget or
    unresolved attempt does not consume it; the next actual retirement does.
    Consecutive MOV SS without an intervening retirement, external event
-   delivery, LDT, nonzero CPL, null loads, non-flat descriptors, and guest
-   exception delivery stay out of scope. No old machine, guest replay,
+   delivery, LDT, privilege-changing or immediate-pop returns, nonzero CPL,
+   null loads, non-flat descriptors, and guest exception delivery stay out
+   of scope. No old machine, guest replay,
    CPUID fabrication, or fallback path is linked.
 
 The exact stock entrance is EIP `0x01000000`, ESI `0x9000`,
@@ -76,13 +85,20 @@ same state there. At `0x0100001a`, one more checked transfer reads
 ES/FS/GS/SS then load from the same GDT slot without a second write.
 At EIP `0x0100002c` the MOV SS has retired and the shadow is live.
 The following LEA publishes ESP `0x01b9b000` at EIP
-`0x01000032` and clears the shadow. The next byte (`0x6a`, PUSH
-imm8) is unresolved. The qualification compares all sixteen
-single-instruction retirements against ten grouped cuts, including
-unchanged old stack bytes and exact GDT bytes. Each successful
-descriptor load counts eight committed read bytes; only the first
-counts a write. These are not measurements of all fetch or checking work.
-No subsequent instruction is attempted via a different evaluator.
+`0x01000032` and clears the shadow. The two PUSH instructions place
+`3c 00 00 01 08 00 00 00` on the checked stack at `0x01b9aff8`.
+At total retirement 20, the far return uses exactly that frame and
+the eight bytes of GDT slot `0x08`, sets only its accessed bit
+(`9a → 9b`), and publishes CS `0x08`, EIP `0x0100003c`, ESP
+`0x01b9b000` at one cut. The same owner then follows real calls and
+stack operations into the early IDT helper. The first unresolved
+instruction is its `AND EDX, 0xffff` (opcode `0x81`) at EIP
+`0x01b7ee75`; IDTR is still unchanged. The qualification compares all
+32 single-instruction retirements against 19 grouped cuts, including
+both stacks, exact descriptor bytes, registers, flags and the CS transition.
+The memory counts are committed observation bytes, not measurements
+of all fetch or checking work. No subsequent instruction is attempted
+via a different evaluator.
 
 ## Replay
 
@@ -113,7 +129,10 @@ the loaded-ESP alias publication. The six-byte theorem checks the
 little-endian field split. The segment theorems check all other bits
 are preserved by A, that setting A twice is redundant, the inclusive
 eight-byte slot limit in both directions, and that the retirement
-shadow composes across any grant split. These theorems do not prove
+shadow composes across any grant split. The return theorems check
+frame extraction, including the ignored selector halfword, low-32 ESP
+advance, a two-word push/return round trip, and sign-extended push
+immediates. These theorems do not prove
 the entire x86 refinement, OpenPGP, physical
 memory, x86 decoding, or the Linux machine as a whole.
 The execution acceptance here is the stock-byte Rust retirement witness with
@@ -123,4 +142,5 @@ Hardware KVM and boot-to-shell remain unverified for this implementation.
 Primary specifications: [Linux x86 direct boot](https://docs.kernel.org/arch/x86/boot.html#bit-boot-protocol);
 [Intel SDM instruction reference](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html);
 [Intel SDM Vol. 3A §3.4.5.1, segment types/accessed bit](https://cdrdv2-public.intel.com/874249/253668-090-sdm-vol-3a.pdf#page=101);
-[Intel SDM Vol. 3A §7.8.3, MOV SS inhibition](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=3343).
+[Intel SDM Vol. 3A §7.8.3, MOV SS inhibition](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=3343);
+[Intel SDM Vol. 2B, RET](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=1856).

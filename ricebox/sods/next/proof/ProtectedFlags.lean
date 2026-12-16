@@ -165,3 +165,35 @@ theorem shadowFromRetirement (initial : Bool) :
   exact ⟨rfl,rfl,rfl⟩
 
 end Sods.ProtectedSegments
+
+namespace Sods.ProtectedReturns
+
+abbrev W32 := BitVec 32
+
+def frame (target selectorWord : W32) : BitVec 64 :=
+  target.zeroExtend 64 ||| (selectorWord.zeroExtend 64 <<< 32)
+
+theorem returnFields (target : W32) (selector unused : BitVec 16) :
+    let high := selector.zeroExtend 32 ||| (unused.zeroExtend 32 <<< 16)
+    let bytes := frame target high
+    bytes.extractLsb' 0 32 = target ∧ bytes.extractLsb' 32 16 = selector := by
+  unfold frame
+  bv_decide
+
+theorem eightBytePop (esp : W32) :
+    (esp.zeroExtend 64 + (8 : BitVec 64)).extractLsb' 0 32 = esp + 8 := by
+  bv_decide
+
+theorem farStackRoundTrip (esp target : W32) (selector unused : BitVec 16) :
+    let top := esp - 4 - 4
+    let selectorWord := selector.zeroExtend 32 ||| (unused.zeroExtend 32 <<< 16)
+    let bytes := frame target selectorWord
+    top + 8 = esp ∧ bytes.extractLsb' 0 32 = target ∧ bytes.extractLsb' 32 16 = selector := by
+  unfold frame
+  bv_decide
+
+theorem signedPushImmediate (imm : BitVec 8) :
+    (imm.signExtend 64).extractLsb' 0 32 = imm.signExtend 32 := by
+  bv_decide
+
+end Sods.ProtectedReturns

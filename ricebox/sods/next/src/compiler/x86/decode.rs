@@ -1,6 +1,6 @@
 //! Byte stream to located typed operations. No transfer or state evaluation.
 use super::{
-    meaning::{Address, Arithmetic, Base, Condition, Gpr, Instruction, Load, Logic, Meaning, Operand, Operator, ScaledIndex, SegmentRegister, Store, SystemEffect, TableRegister, Value},
+    meaning::{Address, Arithmetic, Base, Condition, Gpr, Instruction, Load, Logic, Meaning, Operand, Operator, ReturnFrame, ScaledIndex, SegmentRegister, Store, SystemEffect, TableRegister, Value},
     profile::{DecodeError, Outside, Prefixes, Width},
 };
 
@@ -68,6 +68,17 @@ impl<'a> Reader<'a> {
         if p.cs()&&opcode!=0x0f {return Err(self.unsupported(Outside::PrefixOrOpcode(0x2e)));}
         let width = p.width();
         match opcode {
+            0x50..=0x57 if self.mode == Mode::Protected32 && p.plain() => Ok(Instruction::Push {
+                src: Value::Register(Gpr::from_bits(opcode & 7, false)), width,
+            }),
+            0x68 | 0x6a if self.mode == Mode::Protected32 && p.plain() => {
+                let value = if opcode == 0x6a { i32::from(i8::from_le_bytes(self.take()?)) }
+                    else { i32::from_le_bytes(self.take()?) };
+                Ok(Instruction::Push { src: Value::Immediate(u64::from(value as u32)), width })
+            },
+            0xc3 | 0xcb if self.mode == Mode::Protected32 && p.plain() => {
+                Ok(Instruction::Return(if opcode == 0xc3 { ReturnFrame::Near } else { ReturnFrame::Far }))
+            },
             0x58..=0x5f if self.mode == Mode::Protected32 && p.plain() => Ok(Instruction::Pop {
                 dst: Gpr::from_bits(opcode & 7, false), width,
             }),

@@ -65,6 +65,9 @@ pub enum DescriptorError {
     Profile,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum SegmentUse { Data, Code }
+
 /// A non-null ring0 GDT slot, including all eight bytes within the inclusive
 /// table limit. The owner also checks the physical span before obtaining bytes.
 pub(crate) struct GdtSlot { at: u32, selector: u16 }
@@ -81,9 +84,12 @@ impl GdtSlot {
     pub(crate) fn address(&self) -> u32 { self.at }
 
     /// A sealed cache candidate and, when needed, the exact A-bit update.
-    pub(crate) fn admit_data(self, bytes: [u8;8]) -> Result<(Segment,Option<(u32,u8)>),DescriptorError> {
+    pub(crate) fn admit(self, bytes: [u8;8], purpose: SegmentUse)
+        -> Result<(Segment,Option<(u32,u8)>),DescriptorError>
+    {
         let mut segment = Segment::from_descriptor(self.selector,bytes);
-        if !segment.flat_data() { return Err(DescriptorError::Profile); }
+        let admitted=match purpose { SegmentUse::Data=>segment.flat_data(), SegmentUse::Code=>segment.flat_code() };
+        if !admitted { return Err(DescriptorError::Profile); }
         let old = segment.access;
         segment.access |= ACCESSED;
         let update = (old != segment.access).then_some((self.at + 5,segment.access));

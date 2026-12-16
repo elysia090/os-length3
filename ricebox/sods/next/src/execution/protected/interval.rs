@@ -2,13 +2,13 @@
 
 use super::{Fault, ProtectedOwner};
 use crate::{
-    compiler::{self, x86::{SegmentRegister, TableRegister, protected::{
+    compiler::{self, x86::{ReturnFrame, SegmentRegister, TableRegister, protected::{
         self, After, Memory, Outside, DF, DF_SLOT, FLAG_SNAPSHOT, IF, IF_SLOT,
         MEMORY_ADDRESS, MEMORY_VALUE, WORDS,
     }}},
     execution::{Execution, Stop as CoreStop, x86::project_flags},
     model::{Algebra, Cell, Cursor, Phase, Source},
-    verifieder::{self, boot::{DescriptorError, GdtSlot, ProtectedEntry, Segment, PAGE}},
+    verifieder::{self, boot::{DescriptorError, GdtSlot, ProtectedEntry, Segment, SegmentUse, PAGE}},
 };
 
 const EXTERNAL_BOUNDARY_FLAGS: u32 = IF | (1 << 8) | (1 << 14) | (1 << 16) | (1 << 17);
@@ -165,7 +165,7 @@ impl ProtectedOwner<'_> {
         }
     }
 
-    fn observe(&mut self, state: &mut ProtectedEntry, word: &[u64; WORDS], next: u32, action: Memory)
+    fn observe(&mut self, state: &mut ProtectedEntry, word: &[u64; WORDS], mut next: u32, action: Memory)
         -> Result<(Stop, Bytes), Stop>
     {
         let address = word[MEMORY_ADDRESS] as u32;
@@ -180,12 +180,32 @@ impl ProtectedOwner<'_> {
                 state.gpr[dst] = u32::from_le_bytes(value);
                 (Stop::Memory, Bytes { read: 4, written: 0 })
             }
-            Memory::Write { stack, call } => {
+            Memory::Write { stack, advance, control } => {
                 let value = (word[MEMORY_VALUE] as u32).to_le_bytes();
                 let fault = segment_extent(address,stack,4)?;
                 self.write(address,&value).map_err(fault)?;
-                if call { state.gpr[4] = address; }
-                (if call { Stop::Control } else { Stop::Memory }, Bytes { read: 0, written: 4 })
+                if advance { state.gpr[4] = address; }
+                (if control { Stop::Control } else { Stop::Memory }, Bytes { read: 0, written: 4 })
+            }
+            Memory::Return { frame } => {
+                let width=4*frame.words();
+                let fault=segment_extent(address,true,width)?;
+                let mut stack=[0;8];
+                self.read(address,&mut stack[..width as usize]).map_err(fault)?;
+                let [i0,i1,i2,i3,s0,s1,_,_]=stack;
+                let mut bytes=Bytes {read:width as u8,written:0};
+                if frame==ReturnFrame::Far {
+                    // Same privilege, no stack switch. High half of the
+                    // second stack word is ignored; the code limit is full.
+                    let selector=u16::from_le_bytes([s0,s1]);
+                    let (code,written)=self.load_segment(state.gdtr,selector,SegmentUse::Code)?;
+                    state.segments.loaded(SegmentRegister::Cs,code);
+                    bytes.read+=8;
+                    bytes.written=written;
+                }
+                next=u32::from_le_bytes([i0,i1,i2,i3]);
+                state.gpr[4]=word[MEMORY_VALUE] as u32;
+                (Stop::Control,bytes)
             }
             Memory::ReadTable { table, stack } => {
                 let mut pointer = [0; 6];
@@ -202,7 +222,7 @@ impl ProtectedOwner<'_> {
                 (Stop::System, Bytes { read: 6, written: 0 })
             }
             Memory::LoadSegment { register } => {
-                let (segment,written) = self.load_segment(state.gdtr,word[MEMORY_VALUE] as u16)?;
+                let (segment,written) = self.load_segment(state.gdtr,word[MEMORY_VALUE] as u16,SegmentUse::Data)?;
                 state.segments.loaded(register,segment);
                 (Stop::System, Bytes { read: 8,written })
             }
@@ -212,11 +232,13 @@ impl ProtectedOwner<'_> {
         Ok((stop, bytes))
     }
 
-    fn load_segment(&mut self, table: (u32,u16), selector: u16) -> Result<(Segment,u8),Stop> {
+    fn load_segment(&mut self, table: (u32,u16), selector: u16, purpose: SegmentUse)
+        -> Result<(Segment,u8),Stop>
+    {
         let slot = GdtSlot::checked(table,selector).map_err(Stop::Descriptor)?;
         let mut bytes = [0;8];
         self.read(slot.address(),&mut bytes).map_err(Stop::DescriptorRam)?;
-        let (segment,update) = slot.admit_data(bytes).map_err(Stop::Descriptor)?;
+        let (segment,update) = slot.admit(bytes,purpose).map_err(Stop::Descriptor)?;
         if let Some((address,access)) = update {
             // This owner is the only observer of these writable RAM bytes.
             // Publish the cache only after the exact A-bit change succeeds.

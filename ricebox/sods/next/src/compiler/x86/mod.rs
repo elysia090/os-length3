@@ -13,7 +13,7 @@ mod views;
 use crate::model::{Algebra, Cursor, Phase, Source};
 use views::Projection;
 
-pub use meaning::{Address, Arithmetic, Base, Condition, Operand, FlagMask, Flags, Flow, Gpr, Load, Logic, Meaning, RegisterWrite, ScaledIndex, SegmentRegister, Store, SystemEffect, TableRegister, Value};
+pub use meaning::{Address, Arithmetic, Base, Condition, Operand, FlagMask, Flags, Flow, Gpr, Load, Logic, Meaning, RegisterWrite, ReturnFrame, ScaledIndex, SegmentRegister, Store, SystemEffect, TableRegister, Value};
 pub use profile::{DecodeError, Outside, Width, WORDS};
 pub(crate) use meaning::{AF, arithmetic_flags, logical_flags};
 pub(crate) const LOGICAL_FLAG: u64 = 1<<8;
@@ -52,7 +52,9 @@ pub fn meaning(bytes: &[u8], pc: u64) -> Result<Meaning, DecodeError> {
 /// scope. Its outputs are tentative registers and, if present, the exact
 /// store address and value. A Source alone conveys no executable authority.
 pub fn frontier_source(m:Meaning)->Result<Source,DecodeError> {
-    if m.is_quiet() || m.flags!=Flags::Preserve || m.system.is_some() {
+    if m.is_quiet() || m.flags!=Flags::Preserve || m.system.is_some()
+        || matches!(m.flow,Flow::Return { .. })
+    {
         return Err(DecodeError::UnrepresentableEffect{pc:m.pc});
     }
     let phases=affine::frontier(m)?.into_iter()

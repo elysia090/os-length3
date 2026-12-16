@@ -33,7 +33,7 @@ fn checked(image:&Image,n:usize)->frontier::Checked<'_> {
 fn call_commits_one_funded_effect_without_prefetching_its_destination() {
     let image=fixture(&CALL);
     let action=checked(&image,CALL.len());
-    assert_eq!(action.meaning().successor(0),TARGET);
+    assert_eq!(action.meaning().successor(0),Some(TARGET));
     assert!(action.wasm_bytes().starts_with(b"\0asm"));
     let mut memory=Memory::prepare(&image,request(),2).unwrap();
     assert_eq!(memory.check(TARGET,1,Access::Execute).unwrap_err().cause,FaultCause::Unmapped);

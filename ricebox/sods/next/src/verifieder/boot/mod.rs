@@ -6,7 +6,7 @@ use std::ops::Range;
 
 mod segments;
 pub use segments::{DescriptorError, Segment, Segments};
-pub(crate) use segments::GdtSlot;
+pub(crate) use segments::{GdtSlot, SegmentUse};
 
 pub const PAGE: u32 = 4096;
 pub const RAM_TOP: u32 = 512 * 1024 * 1024;

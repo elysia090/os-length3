@@ -2,7 +2,7 @@
 //! A quiet cell or the first typed memory effect uses the same affine tree.
 
 use crate::model::Cell;
-use super::{affine, decode::Reader, Address, Base, DecodeError, Flags, Flow, Meaning, SegmentRegister, SystemEffect, TableRegister, Value, Width};
+use super::{affine, decode::Reader, Address, Base, DecodeError, Flags, Flow, Meaning, ReturnFrame, SegmentRegister, SystemEffect, TableRegister, Value, Width};
 
 pub(crate) const IF: u32 = 1 << 9;
 pub(crate) const DF: u32 = 1 << 10;
@@ -17,7 +17,8 @@ pub(crate) const WORDS: usize = FLAG_SNAPSHOT + 3;
 #[derive(Clone, Copy)]
 pub(crate) enum Memory {
     Read { dst: usize, stack: bool, advance: bool },
-    Write { stack: bool, call: bool },
+    Write { stack: bool, advance: bool, control: bool },
+    Return { frame: ReturnFrame },
     ReadTable { table: TableRegister, stack: bool },
     LoadSegment { register: SegmentRegister },
 }
@@ -60,6 +61,9 @@ pub(crate) fn lower(bytes: &[u8], eip: u32, selector: u16, flags: u32)
     })?.ok_or(Outside::InstructionWindow { need: 1 })?;
     if let Some(effect) = meaning.system {
         return system(meaning, effect, selector);
+    }
+    if let Flow::Return { frame,stack,width } = meaning.flow {
+        return stack_return(meaning,frame,stack,width);
     }
     if meaning.is_quiet() { return quiet(meaning, byte); }
     if meaning.flags != Flags::Preserve { return Err(Outside::Encoding); }
@@ -116,19 +120,36 @@ fn memory_read(meaning: Meaning, pop: bool) -> Result<(Cell, After), Outside> {
 fn memory_write(meaning: Meaning) -> Result<(Cell, After), Outside> {
     let store = meaning.store.ok_or(Outside::Encoding)?;
     if store.width != Width::Dword { return Err(Outside::Encoding); }
-    let (next, call) = match (meaning.flow,meaning.writes) {
-        (Flow::Continue,[None,None]) => (fallthrough(meaning)?,false),
-        (Flow::Direct(target),[Some(update),None])
-            if update.register.index()==4 && update.width==Width::Dword
-                && update.value==Value::EffectiveAddress(store.address)
-                && stack_address(store.address,-4)
-                && store.value==Value::Immediate(meaning.next_rip) =>
+    let advance = match meaning.writes {
+        [None,None] => false,
+        [Some(sp),None] if sp.register.index()==4 && sp.width==Width::Dword
+            && sp.value==Value::EffectiveAddress(store.address)
+            && stack_address(store.address,-4) => true,
+        _ => return Err(Outside::Encoding),
+    };
+    let (next,control) = match meaning.flow {
+        Flow::Continue => (fallthrough(meaning)?,false),
+        Flow::Direct(target) if advance && store.value==Value::Immediate(meaning.next_rip) =>
             (u32::try_from(target).map_err(|_| Outside::Encoding)?,true),
         _ => return Err(Outside::Encoding),
     };
     let cell = affine::store_projection(meaning, WORDS, [MEMORY_ADDRESS, MEMORY_VALUE])
         .map_err(|_| Outside::Encoding)?;
-    Ok((cell, After::Memory { next, action: Memory::Write { stack: uses_stack(store.address), call } }))
+    let action=Memory::Write { stack: uses_stack(store.address),advance,control };
+    Ok((cell, After::Memory { next,action }))
+}
+
+fn stack_return(meaning:Meaning,frame:ReturnFrame,stack:Address,width:Width)
+    -> Result<(Cell,After),Outside>
+{
+    if width!=Width::Dword || !stack_address(stack,0) || meaning.flags!=Flags::Preserve
+        || meaning.writes!=[None,None] || meaning.load.is_some() || meaning.store.is_some()
+    { return Err(Outside::Encoding); }
+    let advance=Address {displacement:i64::from(4*frame.words()),..stack};
+    let published=Some((MEMORY_VALUE,Value::EffectiveAddress(advance)));
+    let cell=affine::address_projection(WORDS,MEMORY_ADDRESS,stack,meaning.next_rip,published)
+        .ok_or(Outside::Encoding)?;
+    Ok((cell,After::Memory {next:fallthrough(meaning)?,action:Memory::Return{frame}}))
 }
 
 fn uses_stack(a: Address) -> bool {
@@ -161,4 +182,18 @@ fn system(meaning: Meaning, effect: SystemEffect, cs: u16) -> Result<(Cell, Afte
         }
     };
     Ok((Cell::Write { dst,row }, After::Memory { next: fallthrough(meaning)?, action }))
+}
+
+#[test]
+fn return_continuation_has_no_fabricated_static_target() {
+    let eip=0x1000000;
+    for bytes in [&[0xc3][..],&[0xcb][..]] {
+        let m=Reader::protected32(bytes,eip).read().unwrap().unwrap();
+        assert_eq!(m.successor(2),None);
+        assert!(crate::compiler::x86::frontier_source(m).is_err());
+        assert!(crate::compiler::x86::meaning(bytes,u64::from(eip)).is_err());
+    }
+    for bytes in [&[0xca,0,0][..],&[0x66,0xcb][..]] {
+        assert!(lower(bytes,eip,0x10,2).is_err());
+    }
 }

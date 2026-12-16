@@ -157,10 +157,24 @@ impl Condition {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReturnFrame { Near, Far }
+
+impl ReturnFrame {
+    pub(crate) fn words(self) -> u32 {
+        match self { Self::Near => 1, Self::Far => 2 }
+    }
+}
+
 /// The successor is distinct from the next encoded byte. Reading an
 /// instruction at the successor is a separate, newly funded operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Flow { Continue, Direct(u64), Conditional { target:u64, condition:Condition } }
+pub enum Flow {
+    Continue,
+    Direct(u64),
+    Conditional { target:u64, condition:Condition },
+    Return { frame: ReturnFrame, stack: Address, width: Width },
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Store { pub address:Address, pub width:Width, pub value:Value }
@@ -206,11 +220,13 @@ pub struct Meaning {
 
 impl Meaning {
     pub fn is_quiet(self)->bool {self.flow==Flow::Continue && self.load.is_none() && self.store.is_none() && self.system.is_none()}
-    pub fn successor(self,rflags:u64)->u64 {
+    /// Returns have no fixed successor until the stack frame is observed.
+    pub fn successor(self,rflags:u64)->Option<u64> {
         match self.flow {
-            Flow::Direct(target)=>target,
-            Flow::Conditional{target,condition} if condition.holds(rflags)=>target,
-            _=>self.next_rip,
+            Flow::Direct(target)=>Some(target),
+            Flow::Conditional{target,condition} if condition.holds(rflags)=>Some(target),
+            Flow::Continue | Flow::Conditional { .. }=>Some(self.next_rip),
+            Flow::Return { .. }=>None,
         }
     }
 }
@@ -226,7 +242,9 @@ pub(super) enum Instruction {
     Exchange { left: Gpr, right: Gpr },
     Alu { width:Width,dst:Gpr,operator:Operator,right:Operand,write:bool },
     Lea { width: Width, dst: Gpr, address: Address },
+    Push { src: Value, width: Width },
     Pop { dst: Gpr, width: Width },
+    Return(ReturnFrame),
     System(SystemEffect),
 }
 
@@ -235,12 +253,10 @@ impl Instruction {
         let write = |register, width, value| Some(RegisterWrite {register,width,value});
         if let Self::Direct {displacement,link}=self {
             let target=next_rip.wrapping_add(displacement as u64)&control.mask();
-            let stack=Gpr(4);
-            let bytes=(control.bits()/8) as i64;
-            let address=Address {base:Base::Register(stack),index:None,displacement:-bytes};
-            let store=link.then_some(Store{address,width:control,value:Value::Immediate(next_rip&control.mask())});
-            let update=link.then(||RegisterWrite {register:stack,width:control,
-                value:Value::EffectiveAddress(address)});
+            let (update,store)=if link {
+                let (sp,store)=push(control,Value::Immediate(next_rip&control.mask()));
+                (Some(sp),Some(store))
+            } else { (None,None) };
             return Meaning {pc,next_rip,writes:[update,None],flags:Flags::Preserve,
                 load:None,store,flow:Flow::Direct(target),system:None};
         }
@@ -280,6 +296,15 @@ impl Instruction {
             }
             Self::Lea {width,dst,address} => (
                 [write(dst,width,Value::EffectiveAddress(address)),None],Flags::Preserve),
+            Self::Push {src,width} => {
+                let (sp,store)=push(width,src);
+                return continuance([Some(sp),None],None,Some(store));
+            },
+            Self::Return(frame) => {
+                let stack=Address {base:Base::Register(Gpr(4)),index:None,displacement:0};
+                return Meaning {flow:Flow::Return { frame,stack,width:control },
+                    ..continuance([None,None],None,None)};
+            },
             Self::Pop {dst,width} => {
                 let stack = Gpr(4);
                 let from = Address { base: Base::Register(stack), index: None, displacement: 0 };
@@ -294,6 +319,14 @@ impl Instruction {
         };
         Meaning {pc,next_rip,writes,flags,load:None,store:None,flow:Flow::Continue,system:None}
     }
+}
+
+fn push(width: Width, value: Value) -> (RegisterWrite, Store) {
+    let register=Gpr(4);
+    let displacement=-((width.bits()/8) as i64);
+    let address=Address {base:Base::Register(register),index:None,displacement};
+    (RegisterWrite {register,width,value:Value::EffectiveAddress(address)},
+     Store {address,width,value})
 }
 
 /// The semantic flag formula also defines how a certified delayed

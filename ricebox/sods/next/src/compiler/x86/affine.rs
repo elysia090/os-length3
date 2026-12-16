@@ -231,13 +231,17 @@ pub(super) fn load_projection(m: Meaning, words: usize, slot: usize, auxiliary: 
     -> Result<Cell, DecodeError>
 {
     let load = m.load.ok_or(DecodeError::UnrepresentableEffect { pc: m.pc })?;
-    let mut sampled = vec![(slot,address(words,load.address,m.next_rip))];
-    if let Some((slot, operand)) = auxiliary {
-        let row = value(words,operand,m.next_rip,Algebra::Affine,None)
-            .ok_or(DecodeError::UnrepresentableEffect { pc: m.pc })?;
-        sampled.push((slot,row));
+    address_projection(words,slot,load.address,m.next_rip,auxiliary)
+        .ok_or(DecodeError::UnrepresentableEffect { pc: m.pc })
+}
+
+pub(super) fn address_projection(words:usize,slot:usize,base:super::Address,next_rip:u64,
+                                 auxiliary:Option<(usize,Value)>)->Option<Cell> {
+    let mut sampled = vec![(slot,address(words,base,next_rip))];
+    if let Some((slot,operand)) = auxiliary {
+        sampled.push((slot,scalar(words,operand,next_rip)?));
     }
-    Ok(transfer(words,Algebra::Affine,sampled))
+    Some(transfer(words,Algebra::Affine,sampled))
 }
 
 pub(super) fn lower_sample(m:Meaning,words:usize,slot:usize)->Result<Cell,DecodeError> {

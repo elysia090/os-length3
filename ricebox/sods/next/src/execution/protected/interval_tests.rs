@@ -481,3 +481,100 @@ fn one_committed_plain_instruction_between_ss_loads_expires_the_first_shadow() {
             (1,4,false,Stop::OutsideOpcode{byte:0xf4}));
     }
 }
+
+#[test]
+fn push_esp_and_signed_immediate_share_four_byte_stack_write_and_near_return() {
+    let mut image=kernel();
+    let body=[0x54,0x6a,0x80,0x58,0xc3]; // PUSH ESP; PUSH -128; POP EAX; RET
+    image[5*512..5*512+body.len()].copy_from_slice(&body);
+    let mut owner=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
+    let before=owner.state();
+    let esp=owner.run(8192);
+    assert_eq!((esp.eip,esp.retired,esp.written,esp.stop),(before.eip+1,1,4,Stop::Memory));
+    let signed=owner.run(8192);
+    assert_eq!((signed.eip,signed.retired,signed.written,signed.stop),(before.eip+3,1,4,Stop::Memory));
+    let mut frame=[0;8];
+    owner.read(0x3fff8,&mut frame).unwrap();
+    assert_eq!(frame,[0x80,0xff,0xff,0xff,0,0,4,0]);
+    let pop=owner.run(1);
+    assert_eq!((pop.eip,pop.retired,pop.read,owner.state().gpr[0]),(before.eip+4,1,4,0xffffff80));
+    let ret=owner.run(8192);
+    assert_eq!((ret.eip,ret.retired,ret.read,ret.written,ret.stop),(0x40000,1,4,0,Stop::Control));
+    assert_eq!(owner.state().gpr[4],0x40000);
+    assert_eq!(owner.state().segments,before.segments);
+    assert_eq!(owner.state().rflags,before.rflags);
+
+    let mut denied=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
+    denied.state.gpr[4]=2;
+    let before=denied.state();
+    let stop=denied.run(8192);
+    assert_eq!((stop.eip,stop.used,stop.retired,stop.written,stop.stop),
+        (before.eip,1,0,0,Stop::OutsideStackSegment));
+    assert_eq!(denied.state(),before);
+}
+
+#[test]
+fn far_return_consumes_two_words_caches_cs_and_does_not_fetch_target() {
+    let mut image=kernel();
+    image[5*512]=0xcb;
+    let mut owner=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
+    owner.state.gpr[4]=0x3fffc;
+    owner.write(0x7008,&[0xff,0xff,0,0,0,0x9a,0xcf,0]).unwrap();
+    let target=0xa0000u32; // A valid flat offset, not authorized RAM for the next fetch.
+    let bytes=[0,0,0x0a,0,8,0,0xef,0xbe];
+    owner.write(0x3fffc,&bytes).unwrap();
+    let before=owner.state();
+    assert_eq!(owner.run(0).kernel_calls,0);
+    assert_eq!(owner.state(),before);
+
+    let ret=owner.run(8192);
+    assert_eq!((ret.eip,ret.retired,ret.stop,ret.read,ret.written,ret.kernel_calls),
+        (target,1,Stop::Control,16,1,1));
+    let cs=owner.state().segments.get(SegmentRegister::Cs).unwrap();
+    assert_eq!((cs.selector,cs.base,cs.limit,cs.access,cs.flags),(8,0,u32::MAX,0x9b,0xc0));
+    assert_eq!((owner.state().gpr[4],owner.state().rflags),(0x40004,2));
+    for r in [SegmentRegister::Es,SegmentRegister::Ds,SegmentRegister::Ss,SegmentRegister::Fs,SegmentRegister::Gs] {
+        assert_eq!(owner.state().segments.get(r),before.segments.get(r));
+    }
+
+    let mut stack=[0;8];
+    owner.read(0x3fffc,&mut stack).unwrap();
+    assert_eq!(stack,bytes);
+    let mut descriptor=[0;8];
+    owner.read(0x7008,&mut descriptor).unwrap();
+    assert_eq!(descriptor,[0xff,0xff,0,0,0,0x9b,0xcf,0]);
+    let fetch=owner.run(1);
+    assert_eq!((fetch.eip,fetch.used,fetch.retired,fetch.stop),(target,0,0,Stop::Fetch(Fault::OutsideRam)));
+}
+
+#[test]
+fn far_return_denials_do_not_publish_stack_pointer_cs_or_accessed_bit() {
+    let mut image=kernel();
+    image[5*512..5*512+2].copy_from_slice(&[0xfc,0xcb]);
+    for (esp,selector,limit,access,desc_flags,want) in [
+        (0x9fffc,8,31,0x9a,0xcf,Stop::Stack(Fault::OutsideRam)),
+        (0xfffffffc,8,31,0x9a,0xcf,Stop::OutsideStackSegment),
+        (0x40000,0,31,0x9a,0xcf,Stop::Descriptor(DescriptorError::Selector)),
+        (0x40000,0xb,31,0x9a,0xcf,Stop::Descriptor(DescriptorError::Selector)),
+        (0x40000,8,14,0x9a,0xcf,Stop::Descriptor(DescriptorError::Limit)),
+        (0x40000,8,31,0x92,0xcf,Stop::Descriptor(DescriptorError::Profile)),
+        (0x40000,8,31,0x9a,0xaf,Stop::Descriptor(DescriptorError::Profile)),
+        (0x40000,8,31,0x1a,0xcf,Stop::Descriptor(DescriptorError::Profile)),
+    ] {
+        let mut owner=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
+        owner.state.gpr[4]=esp;
+        owner.state.rflags|=DF;
+        owner.state.gdtr.1=limit;
+        let descriptor=[0xff,0xff,0,0,0,access,desc_flags,0];
+        owner.write(0x7008,&descriptor).unwrap();
+        if esp==0x40000 { owner.write(esp,&[0x10,0,0,1,selector,0,0,0]).unwrap(); }
+        let before=owner.state();
+        let stop=owner.run(64);
+        assert_eq!((stop.eip,stop.used,stop.retired,stop.stop,stop.written,stop.kernel_calls),
+            (before.eip+1,2,1,want,0,1));
+        assert_eq!(owner.state(),ProtectedEntry {eip:before.eip+1,rflags:2,..before});
+        let mut after=[0;8];
+        owner.read(0x7008,&mut after).unwrap();
+        assert_eq!(after,descriptor);
+    }
+}
