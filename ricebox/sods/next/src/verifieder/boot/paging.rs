@@ -1,0 +1,151 @@
+//! First 4-level fetch authority. Only ordinary present, cache-default
+//! 4-KiB and 2-MiB mappings are admitted; this is not guest fault delivery.
+
+use super::{PAGE, PHYSICAL_BITS, claim};
+use std::ops::Range;
+
+const P:u64 = 1;
+const RW:u64 = 1<<1;
+const US:u64 = 1<<2;
+const A:u64 = 1<<5;
+const D:u64 = 1<<6;
+const PS:u64 = 1<<7;
+const G:u64 = 1<<8;
+const COMMON:u64 = P|RW|US|A;
+const TABLE:u64 = ((1<<PHYSICAL_BITS)-1)&!0xfff;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level { Pml4, Pdpt, Pd, Pt }
+
+impl Level {
+    const ALL:[Self;4]=[Self::Pml4,Self::Pdpt,Self::Pd,Self::Pt];
+
+    fn shift(self)->u32 {
+        match self {Self::Pml4=>39,Self::Pdpt=>30,Self::Pd=>21,Self::Pt=>12}
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageError {
+    Root(u32),
+    Noncanonical(u64),
+    TableRam { level:Level,address:u64 },
+    NotPresent { level:Level,address:u64 },
+    OutsideBits { level:Level,bits:u64 },
+    TargetRam(u64),
+    FetchAliasesTable(u32),
+}
+
+/// New fetch authority for one 4-KiB instruction window; a 2-MiB leaf
+/// still uses only the funded subpage. The updates are exact physical
+/// bytes sampled from the same owner, and cannot modify the code page.
+pub(crate) struct FetchPage {
+    physical:u32,
+    accessed:[Option<(u32,u8)>;4],
+}
+
+impl FetchPage {
+    pub(crate) fn physical(&self)->u32 { self.physical }
+    pub(crate) fn accessed(&self)->impl Iterator<Item=(u32,u8)>+'_ {
+        self.accessed.iter().copied().flatten()
+    }
+}
+
+/// Walk live owned physical bytes, not a host pointer or an identity map.
+/// There are exactly three entry reads on a 2-MiB success and four on a
+/// 4-KiB success. The outer owner applies only successful fetch marks.
+pub(crate) fn fetch_page(root:u32,linear:u64,mut read:impl FnMut(Range<u32>)->[u8;8])
+    -> Result<FetchPage,PageError>
+{
+    if root & (PAGE-1) != 0 { return Err(PageError::Root(root)); }
+    if !matches!(linear>>47,0|0x1ffff) { return Err(PageError::Noncanonical(linear)); }
+
+    let mut table=u64::from(root);
+    let mut visited=[0;4];
+    let mut accessed=[None;4];
+    for (i,level) in Level::ALL.into_iter().enumerate() {
+        let shift=level.shift();
+        let at=table+8*((linear>>shift)&511);
+        let phys=u32::try_from(at).map_err(|_|PageError::TableRam{level,address:at})?;
+        let interval=claim(phys,8).map_err(|_|PageError::TableRam{level,address:at})?;
+        let bytes=read(interval);
+        let value=u64::from_le_bytes(bytes);
+        if value&P==0 { return Err(PageError::NotPresent{level,address:at}); }
+
+        let huge=level==Level::Pd && value&PS!=0;
+        let leaf=huge || level==Level::Pt;
+        let mask=if huge {TABLE & !((1<<21)-1)} else {TABLE};
+        let extras=if leaf { D|G|(if huge {PS} else {0}) } else {0};
+        let bits=value & !(mask|COMMON|extras);
+        if bits!=0 { return Err(PageError::OutsideBits{level,bits}); }
+        visited[i]=table;
+        if value&A==0 { accessed[i]=Some((phys,bytes[0]|A as u8)); }
+
+        if leaf {
+            let offset=linear & ((1<<shift)-1) & !u64::from(PAGE-1);
+            let target=(value&mask)|offset;
+            let physical=u32::try_from(target).map_err(|_|PageError::TargetRam(target))?;
+            claim(physical,PAGE as usize).map_err(|_|PageError::TargetRam(target))?;
+            // x86 does not specify when an A-bit changed in a code/table
+            // alias becomes visible to the code fetch. Name that exclusion.
+            if visited[..=i].contains(&target) { return Err(PageError::FetchAliasesTable(physical)); }
+            return Ok(FetchPage {physical,accessed});
+        }
+        table=value&TABLE;
+    }
+    unreachable!("the final level is a leaf")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_slots_leaf_offsets_and_counts_with_every_index_live() {
+        for top in [42u64, 511] {
+            for huge in [false,true] {
+                let high=if top==511 { 0xffff_0000_0000_0000 } else {0};
+                let linear=high|(top<<39)|(7<<30)|(11<<21)|(19<<12)|0xabc;
+                let frame=0x600000u64;
+                let path=[
+                    (0x10000+8*top as u32,0x11007u64),(0x11000+8*7,0x12007),
+                    (0x12000+8*11,if huge {frame|0x183} else {0x13007}),
+                    (0x13000+8*19,frame|0x43), // already dirty
+                ];
+                let mut slots=Vec::new();
+                let map=fetch_page(0x10000,linear,|span|{
+                    let (at,value)=path[slots.len()];
+                    assert_eq!(span,at..at+8);
+                    slots.push(at);
+                    value.to_le_bytes()
+                }).unwrap();
+                assert_eq!(slots.len(),if huge {3} else {4});
+                assert_eq!(map.physical(),frame as u32+if huge {19*4096} else {0});
+                assert_eq!(map.accessed().collect::<Vec<_>>(),path[..slots.len()].iter()
+                    .map(|&(at,value)|(at,value as u8|0x20)).collect::<Vec<_>>());
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_lookup_never_observes_any_deeper_entry() {
+        for failed in 0..4 {
+            let mut reads=0;
+            let result=fetch_page(0x10000,0,|_span|{
+                let value=if reads==failed {1u64<<63} else {0x11000+4096*reads as u64+7};
+                reads+=1;
+                value.to_le_bytes()
+            });
+            assert_eq!(reads,failed+1);
+            assert_eq!(result.err(),Some(PageError::NotPresent{
+                level:Level::ALL[failed],address:0x10000+4096*failed as u64,
+            }));
+        }
+        for (root,linear,why) in [(0x10001,0,PageError::Root(0x10001)),
+            (0x10000,1u64<<47,PageError::Noncanonical(1u64<<47))]
+        {
+            let result=fetch_page(root,linear,|_|panic!("invalid root/VA consumed an entry"));
+            assert_eq!(result.err(),Some(why));
+        }
+    }
+}

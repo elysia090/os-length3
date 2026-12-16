@@ -7,6 +7,8 @@ use std::ops::Range;
 pub mod capability;
 pub(crate) mod control;
 pub use control::{ControlError, Paging};
+pub(crate) mod paging;
+pub use paging::{Level as PageLevel, PageError};
 mod flags;
 pub use flags::FlagsError;
 pub(crate) use flags::{EXCLUDED_FLAGS, admit_stack_flags, stack_image};

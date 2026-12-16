@@ -46,6 +46,7 @@ pub enum Rule {
     LongPageWalk,
     LongAndCompatibilityExecution,
     ControlBeforePaging,
+    FirstCompatibilityFetch,
 }
 
 const fn bit(rule:Rule)->u32 { 1 << rule as u8 }
@@ -68,7 +69,7 @@ impl Evidence {
         let bound=[
             Rule::Flat32Owner,Rule::OwnedPhysicalRam,Rule::CheckedStackFlags32,
             Rule::CheckedDescriptorCaches32,Rule::ConditionalMoveFlat16And32,
-            Rule::CompareExchange8FlatOwned,Rule::ControlBeforePaging,
+            Rule::CompareExchange8FlatOwned,Rule::ControlBeforePaging,Rule::FirstCompatibilityFetch,
         ];
         Self(bound.into_iter().fold(0,|set,rule|set|bit(rule)))
     }
@@ -161,6 +162,8 @@ mod tests {
         assert!(present.includes(Rule::CompareExchange8FlatOwned));
         assert!(!present.includes(Rule::CompareExchange8Transaction));
         assert!(present.includes(Rule::ControlBeforePaging));
+        assert!(present.includes(Rule::FirstCompatibilityFetch));
+        assert!(!present.includes(Rule::LongPageWalk));
         assert!(!present.includes(Rule::ControlRegisterTransitions));
         assert!(!present.includes(Rule::IndexedMsrFile));
         assert!(!present.includes(Rule::EferLongModeTransition));

@@ -1,5 +1,5 @@
 use super::*;
-use boot::{ControlError, Paging, tests::{CMD, INIT, kernel}};
+use boot::{ControlError, PageError, PageLevel, Paging, tests::{CMD, INIT, kernel}};
 
 fn source(code:&[u8])->Vec<u8> {
     let mut image=kernel();
@@ -8,7 +8,7 @@ fn source(code:&[u8])->Vec<u8> {
 }
 
 #[test]
-fn unpaged_setup_has_exact_state_at_every_split_before_paging() {
+fn unpaged_setup_and_activation_have_exact_state_at_every_split() {
     // Synthetic handoff, same raw system encodings as the stock byte stream.
     let image=source(&[
         0x0f,0x20,0xe0,                   // MOV EAX,CR4
@@ -26,7 +26,7 @@ fn unpaged_setup_has_exact_state_at_every_split_before_paging() {
         0x0f,0x22,0xc0,                   // MOV CR0,EAX
         0x0f,0x20,0xc7,                   // MOV EDI,CR0
         0xb8,0x33,0x00,0x05,0x80,         // MOV EAX,0x80050033
-        0x0f,0x22,0xc0,                   // MOV CR0,EAX: needs an active pager
+        0x0f,0x22,0xc0,                   // MOV CR0,EAX: activate four-level paging
         0xcb,
     ]);
     let attach=|| ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
@@ -49,7 +49,12 @@ fn unpaged_setup_has_exact_state_at_every_split_before_paging() {
     assert_eq!(states[14].gpr[7],0x50033);
     assert_eq!((states[15].gpr[0],states[15].efer),(0x80050033,0x100));
 
-    let denied=Stop::ControlState(ControlError::PagingNotInstalled {mode:Paging::Ia32e4,root:0x18000});
+    let activate=single.run(1);
+    assert_eq!((activate.eip,activate.retired,activate.stop),(base+55,1,Stop::Budget));
+    states.push(single.state());
+    assert_eq!((states[16].cr0,states[16].efer),(0x80050033,0x500));
+
+    let denied=Stop::PageWalk(PageError::NotPresent {level:PageLevel::Pml4,address:0x18000});
     for first in 0..=16 {
         let mut owner=attach();
         let mut retired=0;
@@ -64,19 +69,19 @@ fn unpaged_setup_has_exact_state_at_every_split_before_paging() {
             assert_eq!(owner.state(),states[retired as usize]);
             assert_eq!(owner.private_pages(),0);
             if cut.stop==denied {
-                assert_eq!((cut.eip,cut.used-cut.retired,cut.total_retired),(base+52,1,15));
-                assert_eq!((owner.state().cr0,owner.state().efer),(0x50033,0x100));
+                assert_eq!((cut.eip,cut.used,cut.total_retired),(base+55,0,16));
+                assert_eq!((owner.state().cr0,owner.state().efer),(0x80050033,0x500));
                 assert!(calls<=11,"only the funded cuts bind transfers");
                 if first==0 { assert_eq!(calls,10); }
                 refused=true;
                 let retry=owner.run(1);
-                assert_eq!((retry.retired,retry.stop,retry.eip),(0,denied,base+52));
+                assert_eq!((retry.retired,retry.stop,retry.eip),(0,denied,base+55));
                 break;
             }
-            assert!(matches!(cut.stop,Stop::Budget|Stop::System|Stop::AlgebraBoundary));
+            assert!(matches!(cut.stop,Stop::Budget|Stop::System|Stop::AlgebraBoundary|Stop::ModeTransition));
         }
         assert!(refused);
-        assert_eq!(retired,15);
+        assert_eq!(retired,16);
     }
 }
 
@@ -115,7 +120,7 @@ fn control_moves_use_every_gpr_and_no_modrm_memory_operand() {
 }
 
 #[test]
-fn paging_request_discriminates_all_prepared_modes_and_publishes_none() {
+fn paging_request_discriminates_all_modes_and_only_four_level_activates() {
     for (pae,lme,result) in [(0,0,Some(Paging::Legacy32)),(0x20,0,Some(Paging::Pae)),
         (0x20,0x100,Some(Paging::Ia32e4)),(0,0x100,None)]
     {
@@ -126,12 +131,20 @@ fn paging_request_discriminates_all_prepared_modes_and_publishes_none() {
         owner.state.cr3=0x28000;
         let before=owner.state();
         let cut=owner.run(8192);
-        let err=result.map_or(ControlError::LongModeNeedsPae,|mode|
-            ControlError::PagingNotInstalled {mode,root:0x28000});
-        assert_eq!((cut.eip,cut.retired,cut.used,cut.kernel_calls,cut.read,cut.written,cut.stop),
-            (before.eip+5,1,2,1,0,0,Stop::ControlState(err)));
         let mut expected=ProtectedEntry {eip:before.eip+5,..before};
         expected.gpr[0]=0x80050033;
+        let (taken,stop)=if result==Some(Paging::Ia32e4) {
+            expected.eip+=3;
+            expected.cr0=0x80050033;
+            expected.efer|=0x400;
+            (2,Stop::ModeTransition)
+        } else {
+            let err=result.map_or(ControlError::LongModeNeedsPae,|mode|
+                ControlError::PagingNotInstalled {mode,root:0x28000});
+            (1,Stop::ControlState(err))
+        };
+        assert_eq!((cut.eip,cut.retired,cut.used,cut.kernel_calls,cut.read,cut.written,cut.stop),
+            (expected.eip,taken,2,1,0,0,stop));
         assert_eq!(owner.state(),expected);
         assert_eq!(owner.private_pages(),0);
     }

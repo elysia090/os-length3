@@ -89,5 +89,11 @@ lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
   witnesses that registers alone cannot authorize the next paged cut.
   This is a contract proof, not a hardware-Rust or active-pager refinement.
 
+- **ProtectedFetch:** all table slots are within one table page, a
+  2-MiB leaf's funded 4-KiB subpage preserves the exact byte offset,
+  fetch marks change only A and preserve D, and active paging with
+  CS.L=0/CS.D=1 is compatibility32. The actual translated bytes
+  and first denied walk are separately exercised in the owner.
+
 See [ADMISSION.md](../ADMISSION.md) for the real ELF quiet-prefix replay.
 Native CPU and V8 tests are distinct from the kernel-checked claims.

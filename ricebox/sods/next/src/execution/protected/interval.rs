@@ -8,14 +8,17 @@ use crate::{
     }}},
     execution::{Execution, Stop as CoreStop, x86::project_flags},
     model::{Algebra, Cell, Cursor, Phase, Source},
-    verifieder::{self, boot::{control, ControlError, DescriptorError, EXCLUDED_FLAGS, FlagsError, GdtSlot, ProtectedEntry, Segment, SegmentUse,
-            PAGE, admit_stack_flags, stack_image}},
+    verifieder::{self, boot::{control, paging, ControlError, DescriptorError, EXCLUDED_FLAGS, FlagsError, GdtSlot, ProtectedEntry, Segment, SegmentUse,
+            PAGE, PageError, admit_stack_flags, stack_image}},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
     Budget,
     PageBoundary,
+    PageWalk(PageError),
+    ModeTransition,
+    OutsideCompatibilityEffect { byte:u8 },
     AlgebraBoundary,
     Control,
     Selection,
@@ -74,6 +77,12 @@ enum Frontier {
     Effect { next: u32, action: Effect },
 }
 
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum CodeProfile { Protected32, Compatibility32 }
+
+#[derive(Clone,Copy)]
+struct Window { physical:u32, end:u32, code:CodeProfile }
+
 struct Attempt {
     word: [u64; WORDS],
     instructions: u32,
@@ -111,11 +120,15 @@ impl Scope {
 impl ProtectedOwner<'_> {
     pub fn run(&mut self, budget: u32) -> Cut {
         if budget == 0 { return self.result(0, 0, Stop::Budget, 0, None, Bytes::default()); }
-        let Some(before) = self.current_profile() else {
+        let Some((before,code)) = self.current_profile() else {
             return self.result(0, 0, Stop::OutsideMode, 0, None, Bytes::default());
         };
+        let window=match self.window(before,code) {
+            Ok(window)=>window,
+            Err(stop)=>return self.result(0,0,stop,0,None,Bytes::default()),
+        };
         let mut scope=Scope::new();
-        let (eip,end)=self.capture(before,budget,&mut scope);
+        let (eip,end)=self.capture(before,window,budget,&mut scope);
         let (basis,cells)=scope.select();
         if cells.is_empty() {
             let Frontier::Boundary(stop) = end else { unreachable!("frontier has its own cell") };
@@ -150,25 +163,51 @@ impl ProtectedOwner<'_> {
         self.result(instructions,retired,stop,calls,Some(basis),bytes)
     }
 
-    fn current_profile(&self) -> Option<ProtectedEntry> {
+    fn current_profile(&self) -> Option<(ProtectedEntry,CodeProfile)> {
         // Cached CS/SS/DS from the handoff are flat and present. A20 is on.
         // No external IRQ/NMI/debug or virtual interrupt source exists here.
         let s = self.state;
-        (s.segments.get(SegmentRegister::Cs).is_some_and(Segment::flat_code)
-            && [SegmentRegister::Ds,SegmentRegister::Es,SegmentRegister::Ss].into_iter()
+        if !s.segments.get(SegmentRegister::Cs).is_some_and(Segment::flat_code)
+            || ![SegmentRegister::Ds,SegmentRegister::Es,SegmentRegister::Ss].into_iter()
                 .all(|r| s.segments.get(r).is_some_and(Segment::flat_data))
-            && control::unpaged(&s)
-            && s.rflags & EXCLUDED_FLAGS == 0).then_some(s)
+            || s.rflags & EXCLUDED_FLAGS != 0
+        { return None; }
+        let code=if control::unpaged(&s) { CodeProfile::Protected32 }
+            else if control::ia32e4(&s) { CodeProfile::Compatibility32 }
+            else { return None };
+        Some((s,code))
     }
 
-    fn capture(&self, state: ProtectedEntry, budget: u32, scope: &mut Scope) -> (u32, Frontier) {
-        let mut cursor = state.eip;
-        let Some(end) = cursor.checked_add(PAGE - cursor % PAGE) else {
-            return (cursor, Frontier::Boundary(Stop::OutsideMode));
+    fn window(&mut self,state:ProtectedEntry,code:CodeProfile)->Result<Window,Stop> {
+        let end=state.eip.checked_add(PAGE-state.eip%PAGE).ok_or(Stop::OutsideMode)?;
+        let physical=if code==CodeProfile::Protected32 { state.eip & !(PAGE-1) } else {
+            let page=paging::fetch_page(state.cr3,u64::from(state.eip),|interval|{
+                let mut bytes=[0;8];
+                self.read_claimed(interval,&mut bytes);
+                bytes
+            }).map_err(Stop::PageWalk)?;
+            // This owner authorized every entry as ordinary RAM, and no
+            // table page aliases this code window. Publish only A, not D.
+            for (at,value) in page.accessed() {
+                self.write_claimed(at..at+1,&[value]);
+            }
+            page.physical()
         };
+        Ok(Window {physical,end,code})
+    }
+
+    fn capture(&self, state: ProtectedEntry, window:Window, budget: u32, scope: &mut Scope) -> (u32, Frontier) {
+        let mut cursor = state.eip;
+        let end=window.end;
         for _ in 0..budget {
             if cursor == end { return (cursor, Frontier::Boundary(Stop::PageBoundary)); }
-            match self.fetch(state,cursor,end).and_then(|op|scope.push(op)) {
+            match self.fetch(state,cursor,window).and_then(|op|{
+                if window.code==CodeProfile::Compatibility32 && matches!(op.after,After::Effect {..}) {
+                    // In particular RETF's stack and descriptor are linear
+                    // addresses in this mode, not a flat physical frame.
+                    Err(Stop::OutsideCompatibilityEffect {byte:op.opcode})
+                } else { scope.push(op) }
+            }) {
                 Ok(After::Next(next)) => {
                     debug_assert!(cursor < next && next <= end);
                     cursor = next;
@@ -182,15 +221,16 @@ impl ProtectedOwner<'_> {
         (cursor, Frontier::Boundary(Stop::Budget))
     }
 
-    fn fetch(&self, state: ProtectedEntry, cursor: u32, page_end: u32) -> Result<Operation, Stop> {
+    fn fetch(&self, state: ProtectedEntry, cursor: u32, window: Window) -> Result<Operation, Stop> {
         let mut code = [0; 15];
-        let max = code.len().min((page_end - cursor) as usize);
+        let max = code.len().min((window.end - cursor) as usize);
         let mut present = 0;
         loop {
             let cs = state.segments.get(SegmentRegister::Cs).expect("admitted code segment");
             match protected::decode(&code[..present],cursor,cs.selector,state.rflags) {
                 Err(Outside::InstructionWindow { need }) if need > present && need <= max => {
-                    self.read(cursor + present as u32, &mut code[present..need]).map_err(Stop::Fetch)?;
+                    let at=window.physical | (cursor & (PAGE-1));
+                    self.read(at + present as u32, &mut code[present..need]).map_err(Stop::Fetch)?;
                     present = need;
                 }
                 result => return result.map_err(Into::into),
@@ -249,8 +289,8 @@ impl ProtectedOwner<'_> {
             }
             Effect::Control(access) => {
                 let change = control::prepare(state,access).map_err(Stop::ControlState)?;
-                change.publish(state);
-                (Stop::System,Bytes::default())
+                let activated=change.publish(state);
+                (if activated {Stop::ModeTransition} else {Stop::System},Bytes::default())
             }
             Effect::Select(select) => {
                 commit_select32(state,select,word[MEMORY_VALUE] as u32);

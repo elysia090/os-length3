@@ -13,6 +13,7 @@ const PAE:u32 = 1<<5;
 const ROOT_OFFSET:u32 = 0xfff;
 const IA32_EFER:u32 = 0xc000_0080;
 const LME:u64 = 1<<8;
+const LMA:u64 = 1<<10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Paging { Legacy32, Pae, Ia32e4 }
@@ -30,9 +31,15 @@ pub enum ControlError {
     PagingNotInstalled { mode: Paging, root: u32 },
 }
 
+fn ready_cr0(x:u32)->bool { x & (PE|ET) == PE|ET && x & !UNPAGED_CR0 == 0 }
+
 pub(crate) fn unpaged(s:&ProtectedEntry) -> bool {
-    s.cr0 & (PE|ET) == PE|ET && s.cr0 & !UNPAGED_CR0 == 0
-        && s.cr3 & ROOT_OFFSET == 0 && s.cr4 & !PAE == 0 && s.efer & !LME == 0
+    ready_cr0(s.cr0) && s.cr3 & ROOT_OFFSET == 0 && s.cr4 & !PAE == 0 && s.efer & !LME == 0
+}
+
+pub(crate) fn ia32e4(s:&ProtectedEntry) -> bool {
+    ready_cr0(s.cr0 & !PG) && s.cr0 & PG != 0 && s.cr3 & ROOT_OFFSET == 0
+        && s.cr4==PAE && s.efer==LME|LMA
 }
 
 /// Construct, but never apply, the only permitted architectural writes.
@@ -43,6 +50,7 @@ enum Update {
     Gpr(Gpr,u32),
     Pair { eax:u32,edx:u32 },
     Efer(u64),
+    ActivateIa32e4(u32),
 }
 
 pub(crate) fn prepare(s:&ProtectedEntry,access:ControlAccess) -> Result<Change,ControlError> {
@@ -62,7 +70,9 @@ pub(crate) fn prepare(s:&ProtectedEntry,access:ControlAccess) -> Result<Change,C
                     let extra = value & !(UNPAGED_CR0|PG);
                     if extra != 0 { return Err(ControlError::Cr0Bits(extra)); }
                     if value & PG != 0 {
-                        return Err(ControlError::PagingNotInstalled { mode:select_paging(s)?,root:s.cr3 });
+                        let mode=select_paging(s)?;
+                        if mode==Paging::Ia32e4 { return Ok(Change(Update::ActivateIa32e4(value|ET))); }
+                        return Err(ControlError::PagingNotInstalled { mode,root:s.cr3 });
                     }
                     value | ET // ET cannot be cleared by MOV to CR0.
                 }
@@ -97,9 +107,17 @@ pub(crate) fn prepare(s:&ProtectedEntry,access:ControlAccess) -> Result<Change,C
 }
 
 impl Change {
-    pub(crate) fn publish(self,s:&mut ProtectedEntry) {
+    /// Return whether the hardware active mode changed. No translation,
+    /// byte fetch, or compatibility instruction occurs in this commit.
+    pub(crate) fn publish(self,s:&mut ProtectedEntry)->bool {
         use ControlRegister::*;
         match self.0 {
+            Update::ActivateIa32e4(value)=>{
+                s.cr0=value;
+                s.efer|=LMA;
+                debug_assert!(ia32e4(s));
+                return true;
+            }
             Update::Control(Cr0,value)=>s.cr0=value,
             Update::Control(Cr3,value)=>s.cr3=value,
             Update::Control(Cr4,value)=>s.cr4=value,
@@ -108,11 +126,13 @@ impl Change {
             Update::Pair {eax,edx}=>{s.gpr[0]=eax;s.gpr[2]=edx;}
         }
         debug_assert!(unpaged(s));
+        false
     }
 }
 
 /// The exact discriminator at the current PE=1, LA57=0, CS.L=0,
-/// no-16-bit-TSS cut. Selecting the mode does not activate it.
+/// no-16-bit-TSS cut. Activation requires its distinct prepared update.
+/// The boot owner has no LTR or task switch, so its unusable TR is unchanged.
 fn select_paging(s:&ProtectedEntry) -> Result<Paging,ControlError> {
     match (s.efer&LME != 0,s.cr4&PAE != 0) {
         (false,false)=>Ok(Paging::Legacy32),

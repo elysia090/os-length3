@@ -39,8 +39,10 @@ The source path follows the same compiler, verifier, and execution core:
    the exact inputs to a typed observation. A projected address or value
    is not yet an authorized read or write. All eight register values
    project to low 32 bits at architectural cuts.
-   The owner does not admit interrupt-enabled, tracing, paging, or virtual
-   mode into this quiet slice, or guess at instructions split across pages.
+   The initial unpaged owner does not admit interrupt-enabled, tracing, or
+   virtual mode, or guess at instructions split across pages. The later
+   compatibility instruction-fetch slice is a separate profile of this
+   same owner and does not reuse physical addresses for data effects.
 3. `execution/protected/` fetches the funded prefix from the current owner,
    within one physical page. It selects a common basis for the normalized
    rows by intersecting their existing Affine/BitLinear admissibility. It
@@ -243,31 +245,55 @@ are supported.
 
 Setting PG in the admitted control state distinguishes legacy 32-bit
 paging, legacy PAE paging and four-level IA-32e paging. LME=1 without
-PAE is rejected separately. The selected mode and exact CR3 value
-are returned as the missing-boundary witness, not written back.
-The next installation must use the same owner's actual memory and
-publish CR0.PG and hardware EFER.LMA together with an active paged
-address space. Its first funded fetch uses the unchanged CS cache
-and new translation. The four-level walk must bind live table bytes,
-physical span, effective permissions and correct accessed/dirty
-effects, without interpreting the table's contents as host pointers.
-The sequential compatibility fetch and far-return stack/descriptor
-reads must use that same address space. LLDT/LTR need their own
-cached descriptor authority; CR4.PAE and EFER.LME alone cannot
-certify this transition. Legacy PAE's distinct PDPTE preload and
-guest exception delivery are not implemented here.
-[Intel SDM, paging modes](https://cdrdv2-public.intel.com/843856/253668-sdm-vol-3a-dec-24.pdf#page=111);
-[Intel SDM, IA-32e initialization and consistency checks](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=3512).
+PAE is rejected separately. On the IA-32e request, the one funded
+control effect publishes CR0.PG and hardware EFER.LMA together.
+It reads no table and preserves the cached CS and the unusable TR.
+No LTR/task switch is installed, so a loaded task register is not
+a case this transition claims. Legacy paging remains uninstalled.
 
-The synthetic owner exercise completes 15 instructions and agrees
-at every checked state under 17 initial grant sizes, then refuses the
-paging activation before writing CR0.PG/LMA or advancing EIP. Raw CR
-transfers check 192 encoding/direction/GPR combinations and both
-zero-budget and funded cases. Four paging-mode inputs and nonzero
-MSR high words, bad indices and out-of-profile control bits are
-checked separately. The protected owner still publishes no CPUID
-capability or result. The actual signed run still stops at retirement
-51, EIP `0x01b5ef09`, before the first CPUID.
+The unchanged CS yields **32-bit compatibility** at the next EIP,
+not 64-bit code. The next funded fetch walks the same owner's live
+physical table bytes before touching instruction bytes. It checks
+the address, every visited ordinary-RAM entry, the present bit and the
+per-level address/flag mask. The leaf selects a 4-KiB or 2-MiB
+physical mapping, but the current grant fetches from just that
+authorized **4-KiB instruction window**. Its code page must be
+disjoint from all entries' physical table pages. Each successful
+ordinary fetch sets A on its path, leaves D unchanged, and uses no
+translation cache. Exactly three entry reads for a 2-MiB leaf or
+four for a 4-KiB leaf are tested, with at most one A-byte write per
+visited entry. That does not bound the cost of all owner RAM lookups,
+compilation, or execution. The current CPL0 fetch has NXE/SMEP/SMAP
+off, no PCID or LA57, and only cache-default tables and leaves.
+A denied walk names its first reason before trying any code or
+publishing these prepared marks. That is a refusal outside the
+successful-fetch contract, not a delivered hardware page fault
+or a claim about A/D side effects during a fault.
+
+The compatibility profile binds only the shared quiet source
+transfers. At the decoded `RETF` it reports an explicit compatibility
+effect boundary: no stack/descriptor reads via the older unpaged
+path and no change to CS, ESP, or EIP from that instruction. The next
+installation needs exact SS-relative frame and GDTR-relative
+descriptor reads via the live paged address space, full write
+authority if the descriptor A bit changes, and one checked cut
+that may select CS.L=1 and a new RIP. Paged ordinary data effects,
+guest fault delivery, LLDT/LTR, and 64-bit evaluation are not
+implemented here.
+[Intel SDM, IA-32e initialization and consistency checks](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=3512);
+[Intel SDM, paging and accessed/dirty bits](https://cdrdv2-public.intel.com/843856/253668-sdm-vol-3a-dec-24.pdf#page=147).
+
+In the synthetic handoff, grants using both kinds of nonidentity
+leaves must run the mapped MOV rather than the HLT at the same-valued
+physical PC, then stop at the mapped RETF. Another fixture keeps its
+next page absent: the first window retires its bytes without
+examining that page, and the next grant names its missing PTE.
+The control exercise reaches 16 retirements under 17 initial grant
+sizes, with the same CR0/CR3/CR4/EFER state and no table access until
+the first paged grant. Raw CR transfers check 192 encoding/direction/
+GPR combinations. Neither synthetic test bypasses or replaces the
+CPUID in the signed input. The actual signed run still stops at
+retirement 51, EIP `0x01b5ef09`, before the first CPUID.
 
 ## Replay
 
@@ -288,6 +314,7 @@ cargo build --release --locked --offline --lib --target wasm32-unknown-unknown
 lean -DwarningAsError=true proof/ProtectedFlags.lean
 lean -DwarningAsError=true proof/CapabilityContract.lean
 lean -DwarningAsError=true proof/ProtectedControl.lean
+lean -DwarningAsError=true proof/ProtectedFetch.lean
 cargo run --release --locked --offline --example stock_boot -- "$DEBIAN_INPUTS"
 ```
 
