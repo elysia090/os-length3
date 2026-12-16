@@ -87,41 +87,6 @@ browser-check: origin-test-fixture
 cooperative-check: package
 	SODS_WASM="$(WASM)" SODS_PACKAGE_DIR="$(BUILD)" "$(NODE)" --test "$(ROOT)test/runtime/cooperative.test.mjs" "$(ROOT)test/runtime/cooperative-browser.test.mjs"
 
-# Independent zero-import artifact; never replace the default Linux ELF engine.
-MACHINE_ADAPTER ?= $(ROOT)src/machine/supervisor/adapter.mjs
-MACHINE_BUILD ?= $(BUILD)/protected
-MACHINE_WASM := $(MACHINE_BUILD)/wasm32-unknown-unknown/release/sods.wasm
-.PHONY: protected-machine protected-machine-check
-protected-machine:
-	RUSTFLAGS="-C link-arg=--export-table -C link-arg=--growable-table" "$(CARGO)" build --manifest-path "$(ROOT)Cargo.toml" --frozen --offline --release --features protected-machine --target wasm32-unknown-unknown --target-dir "$(MACHINE_BUILD)"
-protected-machine-check: protected-machine
-	@test -r "$(MACHINE_ADAPTER)" || { echo 'Set MACHINE_ADAPTER to the unmodified public machine/cpu/index.mjs'; exit 1; }
-	MACHINE_WASM="$(MACHINE_WASM)" MACHINE_ADAPTER="$(MACHINE_ADAPTER)" "$(NODE)" --test "$(ROOT)test/runtime/machine/entry.test.mjs"
-.PHONY: protected-machine-kvm
-protected-machine-kvm: protected-machine-check
-	@test -r "$(MACHINE_FIXTURES)" && test -x "$(MACHINE_KVM)" || { echo 'Set MACHINE_FIXTURES and MACHINE_KVM to the public assembler fixture module and compiled KVM observation helper'; exit 1; }
-	MACHINE_CPU="$(MACHINE_WASM)" MACHINE_ADAPTER="$(MACHINE_ADAPTER)" MACHINE_FIXTURES="$(abspath $(MACHINE_FIXTURES))" MACHINE_KVM="$(abspath $(MACHINE_KVM))" "$(NODE)" "$(ROOT)test/runtime/machine/kvm-entry.mjs"
-
-# The opt-in artifact has no meters; the test build alone records proof work.
-# Keep both separate from the ordinary protected CPU and Linux ELF engine.
-IRQ_BOUNDARY_BUILD ?= $(BUILD)/protected-irq-boundary
-IRQ_BOUNDARY_WASM := $(IRQ_BOUNDARY_BUILD)/wasm32-unknown-unknown/release/sods.wasm
-IRQ_METER_BUILD ?= $(BUILD)/protected-irq-boundary-meter
-IRQ_METER_WASM := $(IRQ_METER_BUILD)/wasm32-unknown-unknown/release/sods.wasm
-.PHONY: protected-irq-boundary protected-irq-boundary-check
-protected-irq-boundary:
-	RUSTFLAGS="-C link-arg=--export-table -C link-arg=--growable-table" "$(CARGO)" build --manifest-path "$(ROOT)Cargo.toml" --frozen --offline --release --features protected-irq-boundary --target wasm32-unknown-unknown --target-dir "$(IRQ_BOUNDARY_BUILD)"
-protected-irq-boundary-check:
-	RUSTFLAGS="-C link-arg=--export-table -C link-arg=--growable-table" "$(CARGO)" build --manifest-path "$(ROOT)Cargo.toml" --frozen --offline --release --features protected-irq-boundary-meter --target wasm32-unknown-unknown --target-dir "$(IRQ_METER_BUILD)"
-	MACHINE_WASM="$(IRQ_METER_WASM)" "$(NODE)" --test "$(ROOT)test/runtime/machine/interrupt-boundary.test.mjs" "$(ROOT)test/runtime/machine/periodic-boundary.test.mjs"
-
-.PHONY: protected-supervisor-package protected-supervisor-package-check
-protected-supervisor-package: protected-irq-boundary
-	@test -r "$(MACHINE_ADAPTER)" || { echo 'Set MACHINE_ADAPTER to src/machine/cpu/index.mjs with the supervisor entry'; exit 1; }
-	"$(NODE)" "$(ROOT)src/build/package.mjs" --protected-supervisor "$(ROOT)" "$(IRQ_BOUNDARY_WASM)" "$(BUILD)" "$(MACHINE_ADAPTER)"
-protected-supervisor-package-check: protected-supervisor-package protected-machine
-	SODS_PACKAGE_DIR="$(BUILD)" MACHINE_WASM="$(MACHINE_WASM)" MACHINE_SUPERVISOR_WASM="$(IRQ_BOUNDARY_WASM)" MACHINE_ADAPTER="$(MACHINE_ADAPTER)" "$(NODE)" --test "$(ROOT)test/runtime/machine/supervisor-package.test.mjs"
-
 # Explicit offline distribution profile. The ordinary package above remains
 # byte-identical and contains neither the opt-in module nor its compiler.
 ACK_BUILD ?= $(BUILD)/acknowledged

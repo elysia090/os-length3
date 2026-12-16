@@ -27,5 +27,3 @@ Start at [`createElfRunner`](index.mjs) for a new process or
 Read the [process contract](process.md) for observable behavior and
 [compilation](compilation.md) for publication and stop boundaries.
 The [test map](../test/README.md) points to the native oracle and SDK checks.
-The [full-machine target](machine/README.md) is separate and is not in the
-ordinary userspace package.

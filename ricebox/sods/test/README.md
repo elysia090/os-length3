@@ -8,7 +8,6 @@ Start with the tests closest to the behavior you are reviewing.
 | [Runtime tests](runtime/) | Generated Wasm and the public SDK. The harness assembles real ELF programs and can compare their output with native Linux. |
 | [Installed-package tests](package/) | A fresh offline installation, not imports from the source checkout. |
 | [Original shells](stock.md) | Pinned BusyBox and Bash inputs with native Linux, Node, and the optional browser witness. |
-| [Machine tests](machine/) | The separate full-system target, not a test of the userspace package. |
 
 From the Sods directory, run `make check-runtime` for the userspace runtime
 suite or `make package-check` for the installed SDK. For one runtime test

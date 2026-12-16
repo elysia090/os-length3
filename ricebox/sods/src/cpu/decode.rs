@@ -1,7 +1,6 @@
 //! Scalar instruction vocabulary and instruction-body decoding shared across x86 modes. No guest-address or process data is
 //! embedded in a decoded rule; relative branches are resolved at execution.
 use crate::fetch::{DecodeError, InstructionBytes};
-#[cfg(not(all(target_arch = "wasm32", feature = "protected-machine")))]
 use crate::rule::Fetch;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Width {
@@ -163,7 +162,6 @@ fn register(bits: u8, rex: u8, byte: bool) -> Register {
         high: byte && rex == 0 && bits >= 4,
     }
 }
-#[cfg(not(all(target_arch = "wasm32", feature = "protected-machine")))]
 impl InstructionBytes for Fetch<'_> {
     fn consumed(&self) -> u8 {
         Fetch::consumed(self)
@@ -268,7 +266,6 @@ impl Prefixes {
         (x as u8, x & Self::WORD != 0, x & Self::FS != 0, x & Self::NARROW != 0, repeat, x & Self::LOCK != 0)
     }
 }
-#[cfg(not(all(target_arch = "wasm32", feature = "protected-machine")))]
 #[inline(never)]
 pub(super) fn decode_fast(f: &mut Fetch<'_>) -> Result<(Instruction, u8), DecodeError> {
     let mut opcode = f.byte()?;
@@ -306,14 +303,12 @@ pub(super) fn decode_fast(f: &mut Fetch<'_>) -> Result<(Instruction, u8), Decode
         _ => decode_prefixed_cold(f, opcode, Prefixes(u16::from(rex))),
     }
 }
-#[cfg(not(all(target_arch = "wasm32", feature = "protected-machine")))]
 #[cold]
 #[inline(never)]
 fn decode_extended_cold(f: &mut Fetch<'_>, second: u8, rex: u8, width: Width) -> Result<(Instruction, u8), DecodeError> {
     let instruction = decode_extended(f, second, Prefixes(u16::from(rex)), width)?;
     Ok((instruction, instruction.rule_flags()))
 }
-#[cfg(not(all(target_arch = "wasm32", feature = "protected-machine")))]
 #[cold]
 #[inline(never)]
 fn decode_prefixed_cold(f: &mut Fetch<'_>, mut opcode: u8, mut p: Prefixes) -> Result<(Instruction, u8), DecodeError> {
@@ -337,15 +332,6 @@ fn decode_prefixed_cold(f: &mut Fetch<'_>, mut opcode: u8, mut p: Prefixes) -> R
         };
         opcode = f.byte()?;
     }
-}
-/// Used only after the protected-mode caller has selected an encoding whose
-/// unprefixed meaning is shared. In particular, 40..4f must not be read as REX.
-#[cfg(all(target_arch = "wasm32", feature = "protected-machine"))]
-pub(crate) fn decode_plain(
-    f: &mut impl InstructionBytes,
-    opcode: u8,
-) -> Result<Instruction, DecodeError> {
-    decode_body(f, opcode, Prefixes::default())
 }
 // The short primary decoder uses one real immediate reader, rather than
 // compiling a width-specific expansion at every hot opcode site. Fetch still
@@ -490,7 +476,6 @@ fn decode_primary_fixed(opcode: u8, p: Prefixes, width: Width)
             narrow,
             fs,
         },
-        #[cfg(not(all(target_arch = "wasm32", feature = "protected-machine")))]
         0xf5 => Instruction::ComplementCarry,
         0xf8 => Instruction::Carry(false),
         0xf9 => Instruction::Carry(true),

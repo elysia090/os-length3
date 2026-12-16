@@ -335,7 +335,7 @@ jobs:
           npm ci
           npm run selftest:cli
 
-  # Standalone C/Wasm translator: it does not supply TSLinux's native/mapped-code ABI.
+  # Standalone Sods Rust/Wasm compiler and current-source package.
   sods:
     name: Sods (Linux x86-64 / Wasm)
     # This image permits the native private-namespace witnesses without turning off a host policy.
@@ -373,8 +373,7 @@ jobs:
           ld --version
           unshare --user --map-root-user --pid --fork -- sh -c 'test "$$" -eq 1'
           unshare --user --map-user=65534 --map-group=65534 -- sh -c 'test "$(id -u):$(id -g)" = 65534:65534'
-          make -C ricebox/sods check package-check check-machine-memory
-          make -C ricebox/sods -f src/machine/cpu/Makefile check-machine-cpu
+          make -C ricebox/sods check package-check
           node ricebox/sods/test/package/lock-consumer.ts "$GITHUB_WORKSPACE/target/sods" "$RUNNER_TEMP/sods-consumer"
       - name: Run the offline installed package in a fresh Chrome Worker
         env:

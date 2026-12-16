@@ -6,12 +6,6 @@ rust-version = "1.91"
 publish = false
 
 [features]
-# Build the separate, zero-import protected-system CPU artifact.
-protected-machine = []
-# Explicit straight-line supervisor notifications (not guest IRQ delivery).
-protected-irq-boundary = ["protected-machine"]
-# Raw proof and work counters are excluded from the distributed artifact.
-protected-irq-boundary-meter = ["protected-irq-boundary"]
 # Isolated, explicitly selected ordinary stdout receipt experiment.
 acknowledged-output = []
 

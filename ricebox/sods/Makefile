@@ -1,4 +1,3 @@
-WASM_CC ?= clang
 NODE ?= node
 CHECK_TIMEOUT ?= 30s
 BUILD ?= $(abspath ../../target/sods)
@@ -6,7 +5,6 @@ empty :=
 space := $(empty) $(empty)
 ABS_BUILD = $(if $(filter /%,$(firstword $(BUILD))),$(BUILD),$(CURDIR)/$(BUILD))
 WASM_TARGET = $(subst $(space),\$(space),$(BUILD))/sods.wasm
-WASMFLAGS = --target=wasm32 -std=c11 -Os -nostdlib -ffreestanding -fno-builtin -Wall -Wextra -Werror
 NATIVE_TESTS = $(filter-out test/browser-worker.test.mjs,$(wildcard test/*.test.mjs)) ../tslinux/test/file-process.test.mjs ../tslinux/test/launch-input.test.mjs
 
 .PHONY: compiler check check-files-package clean package package-check
@@ -80,23 +78,7 @@ check-mapped-fp: $(WASM_TARGET)
 	SODS_WASM="$<" $(NODE) test/mapped-fp-oracle.mjs
 
 clean:
-	$(RM) "$(CURDIR)/compiler.wasm" "$(BUILD)/sods.wasm" "$(BUILD)/machine-memory.wasm" "$(BUILD)/kvm-read" "$(BUILD)/kvm-access"
-
-# Independent full-machine physical memory. The default userspace compiler,
-# distribution and consumer routes do not use this artifact.
-MACHINE_MEMORY = $(subst $(space),\$(space),$(BUILD))/machine-memory.wasm
-$(MACHINE_MEMORY): src/machine/ram.c src/machine/paging.c src/machine/access.c src/machine/memory.h src/machine/cpu/writes.h
-	mkdir -p "$(BUILD)"
-	$(WASM_CC) $(WASMFLAGS) src/machine/ram.c src/machine/paging.c src/machine/access.c -Wl,--no-entry,--strip-all -o "$@"
-
-.PHONY: machine-memory check-machine-memory check-machine-kvm
-machine-memory: $(MACHINE_MEMORY)
-check-machine-memory: $(MACHINE_MEMORY)
-	MACHINE_MEMORY="$$(cd "$(BUILD)" && pwd -P)/machine-memory.wasm" $(NODE) --test test/machine/memory.test.mjs test/machine/access.test.mjs
-check-machine-kvm: $(MACHINE_MEMORY)
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror test/machine/kvm-read.c -o "$(BUILD)/kvm-read"
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror test/machine/kvm-access.c -o "$(BUILD)/kvm-access"
-	MACHINE_MEMORY="$$(cd "$(BUILD)" && pwd -P)/machine-memory.wasm" KVM_ACCESS="$$(cd "$(BUILD)" && pwd -P)/kvm-access" KVM_READ="$$(cd "$(BUILD)" && pwd -P)/kvm-read" $(NODE) --test test/machine/kvm.test.mjs test/machine/kvm-access.test.mjs
+	$(RM) "$(CURDIR)/compiler.wasm" "$(BUILD)/sods.wasm"
 
 # The package and compiler use the same crate. Keep both test surfaces explicit.
 .PHONY: check-runtime check-runtime-package
@@ -107,9 +89,6 @@ check-runtime-package:
 
 RUNTIME_TARGETS = stock-check stock-image-check namespace-check shell-check \
 	transport-check browser-check cooperative-check origin-test-fixture \
-	protected-machine protected-machine-check protected-machine-kvm \
-	protected-irq-boundary protected-irq-boundary-check \
-	protected-supervisor-package protected-supervisor-package-check \
 	package-acknowledged-check check-process-image-package
 .PHONY: $(RUNTIME_TARGETS)
 $(RUNTIME_TARGETS):

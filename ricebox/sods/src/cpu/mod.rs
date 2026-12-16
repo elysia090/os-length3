@@ -1,6 +1,6 @@
 //! Architectural state and defined integer flags, independent of execution tier.
 use crate::x86::{Alu, Register, Shift, Width};
-#[cfg(not(all(target_arch = "wasm32", feature = "protected-machine")))]
+// Scalar floating-point helpers apply the guest MXCSR rounding rules.
 pub(crate) mod scalar;
 
 pub const CF: u64 = 1;
