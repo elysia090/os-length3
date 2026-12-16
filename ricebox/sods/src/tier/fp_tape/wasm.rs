@@ -3,6 +3,8 @@
 use super::{Shape, Step};
 use crate::{code::frame_offset, cpu::{Cpu, AF, OF, PF, SF, ZF}, region::Operation};
 use crate::tier::{Bytes, Plan, xmm_bitlap, xmm_loop::{shuffle, simd}};
+mod cursor;
+mod integral;
 mod packed;
 
 const FRAME: u32 = 0;
@@ -12,7 +14,7 @@ const TRIPS: u32 = 3;
 const DONE: u32 = 4;
 const REASON: u32 = 5;
 const COUNT: u32 = 6;
-const POST: u32 = 7;
+const ENTRY_PC: u32 = 7;
 const LEFT_VALUE: u32 = 8;
 const RIGHT_VALUE: u32 = 9;
 const VALUE: u32 = 10;
@@ -57,16 +59,6 @@ fn stack(b: &mut Bytes) {
     b.u(0);
 }
 #[inline(never)]
-fn checked_stop(b: &mut Bytes, ordinal: usize) {
-    b.op(0x45);
-    small_block(b, 0x04);
-    b.i32(ordinal as i32 + 2);
-    b.set(REASON);
-    b.op(0x0c);
-    b.u(2); // outside the proof check and the lap loop
-    b.op(0x0b);
-}
-#[inline(never)]
 fn float_lane(b: &mut Bytes, shape: Shape, reg: u8, dst: u32) {
     b.local(local(shape, reg));
     simd(b, 0x21); // f64x2.extract_lane
@@ -92,12 +84,6 @@ fn store_i64(b: &mut Bytes, offset: usize) {
     b.op(0x37);
     b.u(3);
     b.u(offset as u64);
-}
-#[inline(never)]
-fn relative_pc(b: &mut Bytes, distance: u64) {
-    load(b, CPU, 0x29, 3, core::mem::offset_of!(Cpu,pc) as u64);
-    b.i64(distance);
-    b.op(0x7c);
 }
 #[inline(never)]
 fn publish_dec(b: &mut Bytes, shape: Shape, post: u32) {
@@ -140,21 +126,6 @@ fn publish_dec(b: &mut Bytes, shape: Shape, post: u32) {
     store_i64(b, core::mem::offset_of!(Cpu,flags));
 }
 
-#[inline(never)]
-fn publish_clean(b: &mut Bytes, shape: Shape, branch: u64, exit: u64) {
-    publish_dec(b,shape,POST);
-    b.local(FRAME);
-    relative_pc(b,branch);
-    store_i64(b, frame_offset::LAST_PC as usize);
-    b.local(POST);
-    b.op(0x50);
-    small_block(b,0x04);
-    b.local(CPU);
-    relative_pc(b,exit);
-    store_i64(b, core::mem::offset_of!(Cpu,pc));
-    b.op(0x0b);
-}
-
 impl Shape {
     #[cold]
     #[inline(never)]
@@ -171,163 +142,12 @@ impl Shape {
             match op {
                 Step::Float {dst,src,..} => fp_reads |= (1 << dst) | (1 << src),
                 Step::Packed {dst,..} | Step::Shuffle {dst,..} => vector_writes |= 1 << dst,
-                Step::FromI32 {..} => return None,
+                Step::FromI32 {dst,..} => vector_writes |= 1 << dst,
             }
         }
         // Pure FP shapes do not acquire a new Wasm SIMD capability.
         if vector_writes == 0 { return None; }
-        let entry_normal = fp_reads & !vector_writes;
-        let width = ops.len() as i32;
-        let mut b = Bytes::default();
-        b.u(4);
-        for (n, ty) in [(4,0x7f),(2,0x7e),(3,0x7c),(self.live.count_ones(),0x7b)] {
-            b.u(n.into());
-            b.byte(ty);
-        }
-        b.local(BUDGET);
-        b.op(0x45);
-        small_block(&mut b, 0x04);
-        b.i32(0);
-        b.op(0x0f);
-        b.op(0x0b);
-
-        load(&mut b, FRAME, 0x28, 2, crate::code::frame_offset::CPU.into());
-        b.set(CPU);
-        load(&mut b, FRAME, 0x28, 2, frame_offset::SCRATCH.into());
-        b.op(0x45);
-        b.local(BUDGET);
-        b.i32(width);
-        b.op(0x4f); // i32.ge_u
-        b.op(0x71);
-        load(&mut b, CPU, 0x29, 3, core::mem::offset_of!(Cpu, flags) as u64);
-        b.i64(1 << 8);
-        b.op(0x83);
-        b.op(0x50);
-        b.op(0x71);
-        load(&mut b, CPU, 0x28, 2, core::mem::offset_of!(Cpu, mxcsr) as u64);
-        b.i32((3 << 13) | (1 << 12) | (1 << 5));
-        b.op(0x71);
-        b.i32((1 << 12) | (1 << 5));
-        b.op(0x46); // i32.eq
-        b.op(0x71);
-        // Registers never written by a packed operation stay normal
-        // after every accepted FP write. Validate their inputs once.
-        for r in 0..16 {
-            if entry_normal & (1 << r) != 0 {
-                load(&mut b, CPU, 0x29, 0, offset(r));
-                exponent_range(&mut b, 1, 2046);
-                b.op(0x71);
-            }
-        }
-        b.op(0x45);
-        small_block(&mut b, 0x04);
-        b.local(FRAME);
-        b.local(BUDGET);
-        b.op(0xad);
-        b.i64(0);
-        stack(&mut b); // typed precise path for guard and interior cuts
-        b.op(0x0f);
-        b.op(0x0b);
-
-        load(&mut b, CPU, 0x29, 3, 8 * u64::from(self.counter));
-        b.mask(self.width);
-        b.set(COUNT);
-        full_laps(&mut b,BUDGET,width);
-
-        b.i32(1); // clean end of whole laps, not an arithmetic refusal
-        b.set(REASON);
-        load_vectors(&mut b, self);
-        small_block(&mut b, 0x02);
-        small_block(&mut b, 0x03);
-        let mut normal = entry_normal;
-        for (i, &op) in steps.iter().enumerate() {
-            match op {
-                Step::Float { op,dst,src } => {
-                    float_lane(&mut b,self,dst,LEFT_VALUE);
-                    float_lane(&mut b,self,src,RIGHT_VALUE);
-                    if normal & (1 << dst) == 0 {
-                        float_exponent(&mut b,LEFT_VALUE,1,2046);
-                        checked_stop(&mut b,i);
-                    }
-                    if normal & (1 << src) == 0 && src != dst {
-                        float_exponent(&mut b,RIGHT_VALUE,1,2046);
-                        checked_stop(&mut b,i);
-                    }
-                    b.local(LEFT_VALUE);
-                    b.local(RIGHT_VALUE);
-                    b.op([0xa0,0xa2,0xa1,0xa3][op as usize]);
-                    b.set(VALUE);
-                    float_exponent(&mut b,VALUE,2,2045);
-                    checked_stop(&mut b,i);
-                    b.local(local(self,dst));
-                    b.local(VALUE);
-                    simd(&mut b, 0x22); // f64x2.replace_lane
-                    b.byte(0);
-                    b.set(local(self,dst));
-                    normal |= (1 << src) | (1 << dst);
-                }
-                Step::Packed { dst,.. } | Step::Shuffle { dst,.. } => {
-                    vector_step(&mut b,self,op);
-                    normal &= !(1 << dst);
-                }
-                Step::FromI32 {..} => unreachable!(),
-
-            }
-        }
-        b.local(DONE);
-        b.i32(1);
-        b.op(0x6a);
-        b.op(0x22);
-        b.u(DONE.into());
-        b.local(TRIPS);
-        b.op(0x49); // i32.lt_u
-        b.op(0x0d);
-        b.u(0);
-        b.op(0x0b);
-        b.op(0x0b);
-        store_vectors(&mut b, self);
-        b.local(COUNT);
-        b.local(DONE);
-        b.op(0xad);
-        b.op(0x7d);
-        b.mask(self.width);
-        b.set(POST);
-        b.local(DONE);
-        b.i32(width);
-        b.op(0x6c);
-        b.set(TRIPS); // the actual completed guest retirements
-        b.local(REASON);
-        b.i32(1);
-        b.op(0x46);
-        b.local(TRIPS);
-        b.local(BUDGET);
-        b.op(0x46);
-        b.local(POST);
-        b.op(0x50);
-        b.op(0x72);
-        b.op(0x71);
-        small_block(&mut b,0x04);
-        let head = ops.first()?.pc;
-        publish_clean(&mut b,self,ops.last()?.pc.checked_sub(head)?,self.exit.checked_sub(head)?);
-        b.local(TRIPS);
-        b.op(0x0f);
-        b.op(0x0b);
-        // The precise tail knows the exact allowed operation order.
-        // Give it completed whole laps and the first refused operation,
-        // never a guest address or a new stop authority.
-        b.local(FRAME);
-        b.local(BUDGET);
-        b.op(0xad);
-        b.i64(32);
-        b.op(0x86); // i64.shl
-        b.local(DONE);
-        b.op(0xad);
-        b.op(0x84); // or
-        b.local(REASON);
-        b.op(0xad);
-        stack(&mut b);
-        b.op(0x0b);
-        Some(module(b))
+        cursor::module(self, ops, &steps, fp_reads & !vector_writes)
     }
 }
 

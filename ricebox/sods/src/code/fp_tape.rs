@@ -59,13 +59,16 @@ impl Tape {
         }
     }
 
-    fn step<const FAST: bool>(state: &mut [u128;16], status: &mut u32, op: Step) -> bool {
+    fn step<const FAST: bool>(
+        state: &mut [u128;16], status: &mut u32, op: Step, integer: impl FnOnce(u8) -> i32,
+    ) -> bool {
         match op {
             Step::Float { op, dst, src } => {
                 let a = state[dst as usize];
                 let b = state[src as usize] as u64;
-                let result = if FAST {
-                    fp_math::native_nearest_interior(a as u64, b, op)
+                let fast = if FAST { fp_math::native_nearest_interior(a as u64, b, op) } else { None };
+                let result = if let Some(result) = fast {
+                    result
                 } else {
                     let Some((result, inexact)) = fp_math::scalar_math(a as u64, b, op, *status) else {
                         return false;
@@ -74,9 +77,8 @@ impl Tape {
                         if *status & (1 << 12) == 0 { return false; }
                         *status |= 1 << 5;
                     }
-                    Some(result)
+                    result
                 };
-                let Some(result) = result else { return false; };
                 state[dst as usize] = (a & !(u64::MAX as u128)) | u128::from(result);
             }
             Step::Packed { dst, src, opcode, swap } => {
@@ -109,13 +111,24 @@ impl Tape {
                 }
                 state[dst as usize] = out;
             }
-            Step::FromI32 { .. } => unreachable!("integer conversion uses the exact generated register body"),
-
+            Step::FromI32 { dst, src } => {
+                let old = state[dst as usize];
+                let value = f64::from(integer(src)).to_bits();
+                state[dst as usize] = (old & !(u64::MAX as u128)) | u128::from(value);
+            }
         }
         true
     }
 
-    fn full<const FAST: bool>(&self, state: &mut [u128;16], status: &mut u32, laps: u32)
+    fn source_i32(&self, cpu: &Cpu, src: u8, count: u64, completed: u32) -> i32 {
+        if src == self.shape.counter {
+            count.wrapping_sub(u64::from(completed)) as i32
+        } else {
+            cpu.registers[src as usize] as i32
+        }
+    }
+
+    fn full<const FAST: bool>(&self, cpu: &Cpu, state: &mut [u128;16], status: &mut u32, count: u64, laps: u32)
         -> (u32, Option<usize>)
     {
         // A one-operation tape can prove a whole serial/constant/exact
@@ -135,7 +148,7 @@ impl Tape {
         let mut completed = 0;
         while completed < laps {
             for (i, &(_, op)) in self.steps.iter().enumerate() {
-                if !Self::step::<FAST>(state, status, op) {
+                if !Self::step::<FAST>(state, status, op, |src| self.source_i32(cpu, src, count, completed)) {
                     return (completed, Some(i));
                 }
             }
@@ -210,9 +223,9 @@ impl Tape {
             if p.ordinal == 0 && p.left >= width {
                 let laps = p.laps(width);
                 let (done, cut) = if fp_math::nearest_sticky(p.mxcsr) {
-                    self.full::<true>(&mut fields, &mut p.mxcsr, laps)
+                    self.full::<true>(cpu, &mut fields, &mut p.mxcsr, p.count, laps)
                 } else {
-                    self.full::<false>(&mut fields, &mut p.mxcsr, laps)
+                    self.full::<false>(cpu, &mut fields, &mut p.mxcsr, p.count, laps)
                 };
                 if done != 0 {
                     p.complete_laps(done, width, mask, self.branch);
@@ -230,7 +243,8 @@ impl Tape {
             }
             let ordinal = p.ordinal;
             p.ordinal = if ordinal < body {
-                if !Self::step::<false>(&mut fields, &mut p.mxcsr, self.steps[ordinal].1) { break; }
+                if !Self::step::<false>(&mut fields, &mut p.mxcsr, self.steps[ordinal].1,
+                    |src| self.source_i32(cpu, src, p.count, 0)) { break; }
                 ordinal + 1
             } else if ordinal == body {
                 p.before_dec = Some(p.count);
@@ -278,53 +292,4 @@ pub(super) fn execute(frame: &mut CallFrame, budget: u32) -> u32 {
     let (retired, last) = tape.grant(cpu, budget, frame.scratch as u32 as usize);
     frame.last_pc = last;
     retired
-}
-
-/// Publish a generated span once, then finish the real residual grant, if
-/// any, through the same typed tape. Refusal does not consume its FP step.
-#[cold]
-#[inline(never)]
-pub(super) fn complete(frame: &mut CallFrame, packed: u64, reason: u64) -> u32 {
-    let Some(tape) = frame.version.fp_tape.as_deref() else { return 0 };
-    let cpu = unsafe { &mut *frame.cpu };
-    let budget = (packed >> 32) as u32;
-    let done = packed as u32;
-    let width = tape.steps.len() as u32 + 2;
-    let cut = if reason == 1 { None } else {
-        let Some(cut) = reason.checked_sub(2).and_then(|x| usize::try_from(x).ok()) else {
-            return 0;
-        };
-        if cut >= tape.steps.len() { return 0; }
-        Some(cut)
-    };
-    let Some(mut used) = done.checked_mul(width).and_then(|n| n.checked_add(cut.unwrap_or(0) as u32))
-        .filter(|&n| n <= budget) else { return 0 };
-    let counter = tape.shape.counter as usize;
-    let mask = tape.shape.width.mask();
-    let count = cpu.registers[counter] & mask;
-    if cpu.pc != tape.pc(0) || !fp_math::nearest_sticky(cpu.mxcsr) || cpu.flags & (1<<8) != 0
-        || (count != 0 && (u64::from(done) > count || (u64::from(done)==count && cut.is_some())))
-    {
-        return 0;
-    }
-    let mut last = 0;
-    let mut end = false;
-    if done != 0 {
-        let before = count.wrapping_sub(u64::from(done) - 1) & mask;
-        cpu.registers[counter] = cpu.arithmetic(Alu::Dec, tape.shape.width, before, 1);
-        last = tape.branch;
-        end = cpu.registers[counter] == 0;
-    }
-    if let Some(cut) = cut {
-        if cut != 0 { last = tape.pc(cut - 1); }
-        cpu.pc = tape.pc(cut);
-    } else if end {
-        cpu.pc = tape.shape.exit;
-    } else if used < budget {
-        let (suffix, at) = tape.grant(cpu,budget-used,0);
-        if suffix != 0 { last = at; }
-        used += suffix;
-    }
-    frame.last_pc = last;
-    used
 }

@@ -59,7 +59,6 @@ impl Shape {
         let Instruction::Alu(Alu::Dec, width @ (Width::Dword | Width::Qword),
             Operand::Register(counter), Operand::Immediate(1)) = dec.rule.instruction else { return None };
         let mut floating = false;
-        let mut from_integer = false;
         let (mut live, mut written) = (0u16, 0u16);
         for op in body {
             let dst = match Step::decode(op.rule.instruction)? {
@@ -68,14 +67,11 @@ impl Shape {
                     live |= 1 << src;
                     dst
                 }
-                Step::FromI32 { dst, .. } => { from_integer = true; dst }
+                Step::FromI32 { dst, .. } => dst
             };
             live |= 1 << dst;
             written |= 1 << dst;
         }
-        // Preserve the previous mixed-arithmetic domain; validation of
-        // an integer conversion feeding FP is not part of this replacement.
-        if floating && from_integer { return None; }
         for (i, op) in before.iter().enumerate() {
             let len = op.rule.length;
             if !(1..=15).contains(&len)

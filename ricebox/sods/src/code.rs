@@ -727,9 +727,6 @@ unsafe extern "C" fn sods_region_stack(frame: *mut CallFrame, first: u64, second
         return u32::from(template::stage(frame, first, second).is_some());
     }
     if let Some(kernel) = frame.version.kernel {
-        if matches!(kernel, SpanKernel::FloatTape(_)) && second != 0 {
-            return fp_tape::complete(frame, first, second);
-        }
         let Ok(budget) = u32::try_from(first) else { return 0 };
         if second != 0 {
             return 0;
