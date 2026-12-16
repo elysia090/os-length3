@@ -319,37 +319,15 @@ impl<'a> DecLatch<'a> {
         b.op(0x0b);
     }
 
-    // Only whole laps run here: eligible() proved q = LEFT / n >= 1.
-    // For either accepted width, zero denotes 2^width laps, more than q.
-    // After zero-extension, c - 1 <u q iff 1 <= c <= q, even for c == 0.
     fn independent_laps(&self, b: &mut Bytes, hot: bool) {
         let n = self.cost();
-        // Pure GPR operations need neither the read slot nor its scratch
-        // pointer. Preserve INDEX for the exact dispatch of a short tail.
-        const TRIPS: u32 = LOADED;
-        b.local(self.counter);
-        self.truncate(b);
-        b.op(0x22); // local.tee A = c
-        b.u(A.into());
-        b.local(LEFT);
-        b.i32(n);
-        b.op(0x6e); // i32.div_u
-        b.op(0xad);
-        b.op(0x22); // local.tee TRIPS = q
-        b.u(TRIPS.into());
-        b.local(A);
-        b.i64(1);
-        b.op(0x7d);
-        b.local(TRIPS);
-        b.op(0x54);
-        b.op(0x1b); // select c or q
-        b.set(TRIPS);
+        let trips = countdown_trips(b, self.counter, self.width, n);
         let affine = if hot { AffineLap::from_lap(self) } else { None };
         let has_affine = affine.is_some();
         if let Some(affine) = affine {
-            affine.emit(b, TRIPS, n, self.arithmetic().count() + 1);
+            affine.emit(b, trips, n, self.arithmetic().count() + 1);
         }
-        b.local(TRIPS);
+        b.local(trips);
         b.op(0xa7);
         b.i32(1);
         b.op(0x6b);
@@ -363,12 +341,12 @@ impl<'a> DecLatch<'a> {
         // stay live through both debits, even on a one-lap grant.
         self.payload(b, true);
         b.local(self.counter);
-        b.local(TRIPS);
+        b.local(trips);
         b.op(0x7d);
         self.truncate(b);
         b.set(self.counter);
         b.local(LEFT);
-        b.local(TRIPS);
+        b.local(trips);
         b.op(0xa7);
         b.i32(n);
         b.op(0x6c); // trips * n <= original LEFT

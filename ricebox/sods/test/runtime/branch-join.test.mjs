@@ -101,21 +101,14 @@ function step(s) {
   }
 }
 
-test('a diamond with an early exit settles every cursor, budget, carry and last PC', async t => {
-  const {regions, symbols, retired} = await capture(t, head + '; ' + arms);
-  assert.equal(retired, 749996n); // 99997 full laps, then CMP and JE
-  assert.equal(regions.length, 1);
-  assert.deepEqual(instructions(regions[0]).tables, [9]);
+async function checkCuts(region, pcs, length, advance) {
   const memory = new WebAssembly.Memory({initial: 1});
-  const {instance} = await WebAssembly.instantiate(regions[0], {engine: {memory}});
+  const {instance} = await WebAssembly.instantiate(region, {engine: {memory}});
   const {run, resume} = instance.exports;
   assert.equal(typeof resume, 'function');
   const ram = Buffer.from(memory.buffer, 0, 512);
-  const frame = 64, cpu = 256, entry = symbols.get('loop');
-  const pcs = [0, 3, 5, 10, 12, 14, 16, 19, 21].map(offset => entry + BigInt(offset));
-  pcs.push(symbols.get('normal'), symbols.get('early'));
-  assert.equal(pcs[7], symbols.get('tail'));
-  for (let start = 0; start < 9; ++start) {
+  const frame = 64, cpu = 256, entry = pcs[0];
+  for (let start = 0; start < length; ++start) {
     for (const x of [0n, 1n, 0x7fffffffn, 0xffffffffn]) {
       for (const count of [0n, 1n, 2n, 3n, 4n, 9n, 0x80000000n]) {
         for (const flags of [0x202n, 0xad7n, 0x303n]) {
@@ -138,8 +131,8 @@ test('a diamond with an early exit settles every cursor, budget, carry and last 
           const initial = Buffer.from(ram), expected = Buffer.from(ram);
           let completed = 0;
           for (let grant = 0; grant <= 66; ++grant) {
-            if (s.op < 9 && completed < grant) {
-              step(s);
+            if (s.op < length && completed < grant) {
+              advance(s);
               ++completed;
             }
             initial.copy(ram);
@@ -151,6 +144,49 @@ test('a diamond with an early exit settles every cursor, budget, carry and last 
         }
       }
     }
+  }
+}
+
+test('a diamond with an early exit settles every cursor, budget, carry and last PC', async t => {
+  const {regions, symbols, retired} = await capture(t, head + '; ' + arms);
+  assert.equal(retired, 749996n); // 99997 full laps, then CMP and JE
+  assert.equal(regions.length, 1);
+  assert.deepEqual(instructions(regions[0]).tables, [9]);
+  const entry = symbols.get('loop');
+  const pcs = [0, 3, 5, 10, 12, 14, 16, 19, 21].map(offset => entry + BigInt(offset));
+  pcs.push(symbols.get('normal'), symbols.get('early'));
+  assert.equal(pcs[7], symbols.get('tail'));
+  await checkCuts(regions[0], pcs, 9, step);
+});
+
+test('a register diamond prepays full laps and refunds a shorter arm exactly', async t => {
+  for (const pad of [false, true]) {
+    const {regions, symbols, retired} = await capture(t, arms + (pad ? '; nop' : ''));
+    assert.equal(retired, pad ? 600016n : 550016n);
+    assert.equal(regions.length, 1);
+    const {operations, tables} = instructions(regions[0]);
+    const tail = pad ? 6 : 5;
+    assert.deepEqual(tables, [tail + 2]);
+    assert.equal(operations.filter(i => i.op === 0x6e).length, 1, 'one whole-lap quotient');
+
+    const entry = symbols.get('loop');
+    const pcs = [0, 5, 7, 9, 11].map(offset => entry + BigInt(offset));
+    if (pad) pcs.push(entry + 14n);
+    pcs.push(symbols.get('tail'), symbols.get('tail') + 2n, symbols.get('normal'));
+    await checkCuts(regions[0], pcs, tail + 2, s => {
+      const zero = (s.flags & 64n) !== 0n;
+      s.last = s.op;
+      switch (s.op++) {
+        case 0: alu(s, 'test', s.r[0], 1n); break;
+        case 1: if (zero) s.op = 4; break;
+        case 2: s.r[0] = alu(s, 'add', s.r[0], s.r[3]); break;
+        case 3: s.op = tail; break;
+        case 4: s.r[0] = alu(s, 'add', s.r[0], 1n); break;
+        case tail: s.r[1] = alu(s, 'dec', s.r[1], 1n); break;
+        case tail + 1: if (!zero) s.op = 0; break;
+        default: assert.ok(pad && s.last === 5); // NOP
+      }
+    });
   }
 });
 

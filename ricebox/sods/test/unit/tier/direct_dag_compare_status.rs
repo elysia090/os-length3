@@ -100,3 +100,31 @@ fn a_single_side_exit_cannot_hide_flags_from_its_continuation() {
         assert_eq!(dag.continuation(&p.operations[1], ARITHMETIC), target);
     }
 }
+
+#[test]
+fn only_an_independent_countdown_can_prepay_the_branching_body() {
+    let mut plan = diamond(4);
+    let counter = Register { index: 1, high: false };
+    let batch = |p: &Plan| Dag::recognize(p).and_then(|dag| dag.countdown(p));
+    for width in [Width::Dword, Width::Qword] {
+        plan.operations[4].rule.instruction = Instruction::Alu(
+            Alu::Dec, width, Operand::Register(counter), Operand::Immediate(1),
+        );
+        assert_eq!(batch(&plan), Some((counter, width)));
+    }
+    let mut changed = plan.clone();
+    for insn in [
+        Instruction::Mov(Width::Dword, reg(), memory()),
+        Instruction::Mov(Width::Qword, Operand::Register(counter), reg()),
+        Instruction::Alu(Alu::Add, Width::Dword, reg(), Operand::Register(counter)),
+        Instruction::Alu(Alu::Adc, Width::Dword, reg(), Operand::Immediate(1)),
+    ] {
+        changed.operations[0].rule.instruction = insn;
+        assert_eq!(batch(&changed), None);
+    }
+    for target in [Target::Inside(0), Target::Inside(5), outside()] {
+        changed.operations[0] = plan.operations[0];
+        changed.operations[2].taken = target;
+        assert_eq!(batch(&changed), None, "an arm bypassed DEC");
+    }
+}

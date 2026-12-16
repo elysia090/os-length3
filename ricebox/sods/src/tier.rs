@@ -146,6 +146,36 @@ impl Bytes {
         }
     }
 }
+/// Complete DEC/JNZ laps for an independent Dword or Qword counter.
+/// For q = LEFT / cost, c - 1 <u q iff 1 <= c <= q. A zero counter
+/// denotes 2^width laps, beyond every possible u32 grant.
+fn countdown_trips(b: &mut Bytes, counter: u32, width: Width, cost: i32) -> u32 {
+    // Pure GPR operations need neither the read slot nor its scratch
+    // pointer. Preserve INDEX for the exact dispatch of a short tail.
+    const TRIPS: u32 = LOADED;
+    b.local(counter);
+    if width == Width::Dword {
+        b.op(0xa7);
+        b.op(0xad);
+    }
+    b.op(0x22); // local.tee A = c
+    b.u(A.into());
+    b.local(LEFT);
+    b.i32(cost);
+    b.op(0x6e); // i32.div_u
+    b.op(0xad);
+    b.op(0x22); // local.tee TRIPS = q
+    b.u(TRIPS.into());
+    b.local(A);
+    b.i64(1);
+    b.op(0x7d);
+    b.local(TRIPS);
+    b.op(0x54);
+    b.op(0x1b); // select c or q
+    b.set(TRIPS);
+    TRIPS
+}
+
 fn arithmetic(b: &mut Bytes, op: Alu, w: Width, dst: Operand, src: Operand, live: u64) {
     b.value(dst, w);
     b.set(A);
@@ -580,10 +610,8 @@ impl Plan {
         } else {
             None
         };
-        // Generic dispatch already indexes every exact operation. A cut in
-        // a linked loop can re-enter it without emitting another suffix.
-        // Only the grouped Qword block accepts its header exclusively.
-        // A 32-bit latch keeps the original cursor and generic suffix.
+        // Linked loops can continue from a validated operation index.
+        // A grouped Qword block accepts only its header.
         let cursor = allow_cursor
             && block.is_none()
             && self.operations.iter().enumerate().any(|(i, op)| {
@@ -607,8 +635,7 @@ impl Plan {
             b.u(2);
             b.byte(0x7f);
         }
-        let guarded = dag.is_some() || latch.is_some();
-        if block.is_some() || guarded {
+        if block.is_some() || latch.is_some() || dag.is_some() {
             // A zero grant has no effect: return before reading even a valid frame.
             b.local(1);
             b.op(0x45);
@@ -639,11 +666,13 @@ impl Plan {
         b.set(INDEX);
         if let Some(block) = block {
             block.emit(&mut b);
+        } else if let Some(dag) = dag {
+            dag.emit(&mut b, self, scoped, cursor);
         } else {
             // An interior cursor first pays the exact residual of its lap.
             // Re-enter the guarded fast loop on the next real header edge
             // instead of running every remaining lap in the short path.
-            let rejoin = cursor && guarded;
+            let rejoin = cursor && latch.is_some();
             if rejoin {
                 b.op(0x03);
                 b.byte(0x40);
@@ -654,14 +683,10 @@ impl Plan {
                 let header = rejoin && matches!(target, Target::Inside(0));
                 b.go(target, self, depth + if header { 3 } else { 0 });
             };
-            if guarded {
+            if let Some(latch) = &latch {
                 b.op(0x02);
                 b.byte(0x40);
-                if let Some(latch) = latch {
-                    latch.emit(&mut b, cursor);
-                } else if let Some(dag) = &dag {
-                    dag.fast(&mut b, self, scoped, cursor);
-                }
+                latch.emit(&mut b, cursor);
             }
             b.op(0x02);
             b.byte(0x40); // materialization exit
@@ -827,7 +852,7 @@ impl Plan {
             b.op(0x00); // invalid dispatch is never a guest side exit
             b.op(0x0b);
             b.op(0x0b);
-            if guarded {
+            if latch.is_some() {
                 b.op(0x0b);
             }
             if rejoin {

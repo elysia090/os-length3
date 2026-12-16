@@ -1,16 +1,17 @@
-//! A single-entry loop whose internal edges are acyclic after removing returns
-//! to the header. Both arms stay in the same Wasm function; a middle entry
-//! still acquires its own validated plan as before. No physical address,
-//! ownership permission or memory value is speculated.
+//! A single-entry loop scheduled in topological order between header visits.
+//! The same edges drive a full grant and an exact cut. A cursor chooses its
+//! starting label once; execution thereafter follows direct branches.
 use super::*;
 use crate::region::Operation;
-use std::collections::VecDeque;
+
+mod countdown;
 
 pub(super) struct Dag {
     order: Vec<usize>,
     rank: Vec<usize>,
     longest: Vec<i32>,
     incoming_flags: Vec<u64>,
+    branch_on_result: Vec<bool>,
 }
 fn edges(op: &Operation) -> ([Target; 2], usize) {
     (
@@ -22,8 +23,7 @@ fn edges(op: &Operation) -> ([Target; 2], usize) {
         },
     )
 }
-// Crossing the loop header can dispatch to the short-budget engine. Only an
-// internal non-header target is known to continue this precharged fast lap.
+// A header edge ends the paid lap, so all flags are observable there.
 fn same_lap(p: &Plan, t: Target) -> Option<&Operation> {
     match t {
         Target::Inside(n) if n != 0 => p.operations.get(n as usize),
@@ -70,8 +70,7 @@ impl Dag {
         if n == 0 || n > 128 || p.operations[0].pc != p.entry {
             return None;
         }
-        // Straight register loops already have a smaller compiler. Leave linear
-        // fragments, stores, callback effects and non-header cycles unchanged.
+        // An internal branch must either join the lap or leave it early.
         let mut join_branch = false;
         let mut side_exit = false;
         let mut back = false;
@@ -110,10 +109,30 @@ impl Dag {
         if !join_branch && !(side_exit && p.operations.iter().all(|o| register_only(o.rule.instruction))) {
             return None;
         }
-        let mut q = VecDeque::from([0]);
+        // An ALU result is still in RESULT at a sole, immediate JZ/JNZ
+        // successor. Other predecessors (including a branch to that Jcc)
+        // must see architectural flags instead.
+        let mut branch_on_result = vec![false; n];
+        for o in &p.operations {
+            if matches!(o.rule.instruction, Instruction::Alu(..))
+                && let Target::Inside(j) = o.taken
+                && deg[j as usize] == 1
+            {
+                let j = j as usize;
+                let branch = &p.operations[j];
+                if matches!(branch.rule.instruction, Instruction::Branch(4 | 5, _))
+                    && matches!(branch.taken, Target::Inside(a) if a != 0)
+                    && matches!(branch.fallthrough, Target::Inside(b) if b != 0)
+                {
+                    branch_on_result[j] = true;
+                }
+            }
+        }
         let mut order = Vec::with_capacity(n);
-        while let Some(i) = q.pop_front() {
-            order.push(i);
+        order.push(0usize);
+        let mut head = 0;
+        while let Some(&i) = order.get(head) {
+            head += 1;
             let (out, c) = edges(&p.operations[i]);
             for t in &out[..c] {
                 if let Target::Inside(j) = *t {
@@ -121,7 +140,7 @@ impl Dag {
                         let d = &mut deg[j as usize];
                         *d -= 1;
                         if *d == 0 {
-                            q.push_back(j as usize);
+                            order.push(j as usize);
                         }
                     }
                 }
@@ -130,7 +149,8 @@ impl Dag {
         if order.len() != n {
             return None;
         }
-        let mut rank = vec![0; n];
+        // Kahn's traversal consumed the input counts. Reuse their storage.
+        let mut rank = deg;
         let mut longest = vec![0; n];
         let mut incoming_flags = vec![0; n];
         for (idx, &i) in order.iter().enumerate().rev() {
@@ -148,6 +168,7 @@ impl Dag {
             rank,
             longest,
             incoming_flags,
+            branch_on_result,
         })
     }
     // A JZ/JNZ with one exit has a unique continuing arm. Its cost is the
@@ -181,36 +202,45 @@ impl Dag {
             b.set(LEFT);
         }
     }
-    fn edge(&self, b: &mut Bytes, p: &Plan, i: usize, k: usize, t: Target, inside: u32) {
-        let labels = (self.order.len() - 1 - k) as u32;
-        Self::adjust(b, self.longest[i] - 1 - Self::potential(&self.longest, t));
-        match t {
+    // A whole traversal prepays its longest path; an observed traversal
+    // debits each instruction. Both use the same forward label distances.
+    fn edge(&self, b: &mut Bytes, p: &Plan, i: usize, t: Target, whole: bool) {
+        let k = self.rank[i];
+        let inside = usize::from(matches!(p.operations[i].rule.instruction, Instruction::Branch(..)));
+        let labels = self.order.len() - 1 - k + inside;
+        if whole {
+            Self::adjust(b, self.longest[i] - 1 - Self::potential(&self.longest, t));
+        }
+        let depth = match t {
             Target::Inside(0) => {
                 b.local(START);
                 b.set(PC);
-                b.op(0x0c);
-                b.u(u64::from(labels + inside));
-            }
-            Target::Inside(w) => {
-                let dist = self.rank[w as usize] - k - 1;
-                if dist != 0 {
-                    b.op(0x0c);
-                    b.u(dist as u64 + u64::from(inside));
+                if !whole {
+                    b.i32(0);
+                    b.set(INDEX);
                 }
+                labels + usize::from(!whole)
             }
+            Target::Inside(w) => self.rank[w as usize] - k - 1 + inside,
             Target::Outside(e) => {
                 b.location(e.pc, p.entry);
                 b.set(PC);
-                b.op(0x0c);
-                b.u(u64::from(labels + inside + 2));
+                labels + 2 + usize::from(whole)
             }
+        };
+        if depth != 0 || !matches!(t, Target::Inside(j) if j != 0) {
+            b.op(0x0c);
+            b.u(depth as u64);
         }
     }
-    /// The caller encloses this and the unchanged short-grant compiler in a
-    /// shared exit. No new public function, import, frame or instance is needed.
-    pub(super) fn fast(&self, b: &mut Bytes, p: &Plan, scoped: Option<usize>, cursor: bool) {
+
+    pub(super) fn emit(mut self, b: &mut Bytes, p: &Plan, scoped: Option<usize>, cursor: bool) {
         b.op(0x02);
-        b.byte(0x40); // br to short-grant fallback
+        b.byte(0x40); // publish
+        b.op(0x03);
+        b.byte(0x40); // header
+        b.op(0x02);
+        b.byte(0x40); // cut
         if cursor {
             // An interior continuation has not bought a full header lap.
             b.local(INDEX);
@@ -225,6 +255,8 @@ impl Dag {
         b.op(0x45);
         b.op(0x0d);
         b.u(0);
+        let batch = self.countdown(p);
+        let final_carry = batch.and_then(|_| self.delay_carry(p));
         b.op(0x03);
         b.byte(0x40);
         b.local(LEFT);
@@ -232,17 +264,82 @@ impl Dag {
         b.op(0x49);
         b.op(0x0d);
         b.u(1);
-        Self::adjust(b, -self.longest[0]);
-        for _ in 1..self.order.len() {
+        if let Some((counter, width)) = batch {
+            self.precharge(b, counter, width);
+            b.op(0x03);
+            b.byte(0x40); // Every precharged path reaches the same DEC.
+        } else {
+            Self::adjust(b, -self.longest[0]);
+        }
+        self.traverse(b, p, scoped, true, batch.is_some(), final_carry);
+        b.op(0x0b); // full laps
+        b.op(0x0b); // cut
+
+        b.local(LEFT);
+        b.op(0x45);
+        b.op(0x0d);
+        b.u(1); // at a header with no remaining grant
+        b.op(0x02);
+        b.byte(0x40); // invalid cursor
+        self.traverse(b, p, scoped, false, false, None);
+        b.op(0x0b);
+        b.op(0x00); // only the invalid cursor can reach this trap
+        b.op(0x0b); // header
+        b.op(0x0b); // publish
+    }
+
+    fn traverse(
+        &self, b: &mut Bytes, p: &Plan, scoped: Option<usize>, whole: bool,
+        counted: bool, final_carry: Option<(Alu, Width)>,
+    ) {
+        // A counted body opens its JNZ label only after the payload loop.
+        // An observed cut can enter at any operation, including the header.
+        let n = self.order.len();
+        for _ in 0..n - usize::from(whole) - usize::from(counted) {
             b.op(0x02);
             b.byte(0x40);
         }
+        if !whole {
+            b.local(INDEX);
+            b.op(0x0e);
+            b.u(n as u64);
+            for &label in &self.rank {
+                b.u(label as u64);
+            }
+            b.u(n as u64);
+        }
         for (k, &i) in self.order.iter().enumerate() {
-            if k > 0 {
+            if !whole || k > 0 {
                 b.op(0x0b);
             }
             let o = &p.operations[i];
             let labels = (self.order.len() - 1 - k) as u32;
+            if counted && labels == 1 {
+                b.local(SCRATCH);
+                b.i32(1);
+                b.op(0x6b);
+                b.op(0x22);
+                b.u(SCRATCH.into());
+                b.op(0x0d);
+                b.u(0);
+                b.op(0x0b); // Leave the batch and execute its real DEC/JNZ once.
+                if let Some((op, width)) = final_carry {
+                    publish_arithmetic(b, op, width, CF);
+                }
+                b.op(0x02);
+                b.byte(0x40);
+            }
+            if !whole && k != 0 {
+                b.local(LEFT);
+                b.op(0x45);
+                b.op(0x04);
+                b.byte(0x40);
+                b.location(o.pc, p.entry);
+                b.set(PC);
+                b.op(0x0c);
+                b.u(u64::from(labels + 3));
+                b.op(0x0b);
+            }
             if let Some((a, w)) = memory_operand(o.rule.instruction) {
                 guarded_operand(
                     b,
@@ -252,21 +349,32 @@ impl Dag {
                     p.entry,
                     scoped==Some(i),
                     |b| {
-                        Self::adjust(b, self.longest[i]);
+                        if whole {
+                            Self::adjust(b, self.longest[i]);
+                        }
                         b.location(o.pc, p.entry);
                         b.set(PC);
                         b.op(0x0c);
-                        b.u(u64::from(labels + 3 + u32::from(scoped==Some(i)))); // crossing guard if, loop, fallback, exit
+                        b.u(u64::from(labels + 3 + u32::from(whole) + u32::from(scoped == Some(i))));
                     },
                 );
             }
-            if let Instruction::Alu(op, width, dst, src) = o.rule.instruction {
+            if !whole {
+                emit_pure(b, o, p.entry);
+                Self::adjust(b, -1);
+            } else if let Instruction::Alu(op, width, dst, src) = o.rule.instruction {
                 let writes = if matches!(op, Alu::Inc | Alu::Dec) {
                     ARITHMETIC & !CF
                 } else {
                     ARITHMETIC
                 };
-                let live = flags_after(&self.incoming_flags, o) & writes;
+                // Skip only the Jcc's own demand. Either arm can still
+                // observe ZF, e.g. before a guarded read, or consume CF.
+                let live = match o.taken {
+                    Target::Inside(j) if self.branch_on_result[j as usize] =>
+                        flags_after(&self.incoming_flags, &p.operations[j as usize]),
+                    _ => flags_after(&self.incoming_flags, o),
+                } & writes;
                 // Use the actual producer result before expanding flags. A
                 // header re-entry must also afford another complete lap.
                 if let Some(branch) = same_lap(p, o.taken)
@@ -296,27 +404,32 @@ impl Dag {
             } else {
                 emit_pure(b, o, p.entry);
             }
-            if needs_last(p, o) {
+            if !whole || needs_last(p, o) {
                 b.location(o.pc, p.entry);
                 b.set(LAST);
             }
             if let Instruction::Branch(cc, _) = o.rule.instruction {
-                condition(b, cc);
+                if whole && self.branch_on_result[i] {
+                    b.local(RESULT);
+                    b.op(0x50); // i64.eqz
+                    if cc == 5 {
+                        b.op(0x45);
+                    }
+                } else {
+                    condition(b, cc);
+                }
                 b.op(0x04);
                 b.byte(0x40);
-                self.edge(b, p, i, k, o.taken, 1);
+                self.edge(b, p, i, o.taken, whole);
                 b.op(0x05);
-                self.edge(b, p, i, k, o.fallthrough, 1);
+                self.edge(b, p, i, o.fallthrough, whole);
                 b.op(0x0b);
             } else {
-                self.edge(b, p, i, k, o.taken, 0);
+                self.edge(b, p, i, o.taken, whole);
             }
         }
-        b.op(0x0b);
-        b.op(0x0b);
     }
 }
-
 
 #[cfg(test)]
 #[path = "../../test/unit/tier/direct_dag_compare_status.rs"]
