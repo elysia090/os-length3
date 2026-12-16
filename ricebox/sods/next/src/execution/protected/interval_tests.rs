@@ -578,3 +578,95 @@ fn far_return_denials_do_not_publish_stack_pointer_cs_or_accessed_bit() {
         assert_eq!(after,descriptor);
     }
 }
+
+#[test]
+fn homogeneous_scope_ends_at_the_first_incompatible_transfer_and_resumes_once() {
+    let mut image=kernel();
+    // LEA EAX,[EAX+1]; AND/OR EAX; MOV [EBX],EAX;
+    // AND/OR ECX; MOV [EBX+4],ECX. The two store addresses differ in basis.
+    let code=[0x8d,0x40,1,0x83,0xe0,0x0f,0x83,0xc8,0x20,0x89,3,
+              0x83,0xe1,0x0f,0x83,0xc9,0x20,0x89,0x4b,4,0xf4];
+    image[5*512..5*512+code.len()].copy_from_slice(&code);
+    let plan=||boot::admit(&image,&INIT,CMD).unwrap();
+    let mut owner=ProtectedOwner::attach(plan());
+    (owner.state.gpr[0],owner.state.gpr[1],owner.state.gpr[3])=(0x2e,0x40,0x38000);
+    let before=owner.state();
+    for (offset,retired,basis,written,stop) in [
+        (3,1,Algebra::Affine,0,Stop::AlgebraBoundary),
+        (11,3,Algebra::BitLinear,4,Stop::Memory),
+        (17,2,Algebra::BitLinear,0,Stop::AlgebraBoundary),
+        (20,1,Algebra::Affine,4,Stop::Memory),
+    ] {
+        let got=owner.run(8192);
+        assert_eq!((got.eip,got.used,got.retired,got.basis,got.written,got.stop,got.kernel_calls),
+            (before.eip+offset,retired,retired,Some(basis),written,stop,1));
+    }
+    let outside=owner.run(8192);
+    assert_eq!((outside.retired,outside.total_retired,outside.basis,outside.stop),
+        (0,7,None,Stop::OutsideOpcode{byte:0xf4}));
+    let mut split=ProtectedOwner::attach(plan());
+    split.state=before;
+    for offset in [3,6,9,11,14,17,20] {
+        let one=split.run(1);
+        assert_eq!((one.eip,one.retired,one.stop),(before.eip+offset,1,Stop::Budget));
+    }
+    assert_eq!(owner.state(),split.state());
+    assert_eq!(owner.state().undefined_rflags,1<<4);
+    for state in [&owner,&split] {
+        let mut slots=[0;8];
+        state.read(0x38000,&mut slots).unwrap();
+        assert_eq!(slots,[0x2f,0,0,0,0x20,0,0,0]);
+    }
+}
+
+#[test]
+fn undefined_status_mask_is_independent_of_funding_and_clears_on_defined_write() {
+    let mut image=kernel();
+    // ADD EAX,1 defines AF=1. TEST ECX,ECX leaves AF undefined.
+    // NOP must preserve that mask. CMP EAX,1 defines AF again.
+    let code=[0x83,0xc0,1, 0x85,0xc9, 0x90, 0x83,0xf8,1];
+    image[5*512..5*512+code.len()].copy_from_slice(&code);
+    let plan=||boot::admit(&image,&INIT,CMD).unwrap();
+    let mut whole=ProtectedOwner::attach(plan());
+    whole.state.gpr[0]=15;
+    let mut split=ProtectedOwner::attach(plan());
+    split.state=whole.state();
+    let cut=whole.run(2);
+    assert_eq!((cut.retired,cut.basis,cut.flags&0x8d5,cut.undefined_rflags),
+        (2,Some(Algebra::Affine),0x44,0x10));
+    let add=split.run(1);
+    assert_eq!((add.flags&0x10,add.undefined_rflags),(0x10,0));
+    let test=split.run(1);
+    assert_eq!((test.flags&0x8d5,test.undefined_rflags),(0x44,0x10));
+    assert_eq!(whole.state(),split.state());
+    let nop=split.run(1);
+    assert_eq!(nop.undefined_rflags,0x10);
+    let cmp=split.run(1);
+    assert_eq!(cmp.flags&0x10,0x10);
+    assert_eq!(cmp.undefined_rflags,0);
+    let rest=whole.run(2);
+    assert_eq!(rest.undefined_rflags,0);
+    assert_eq!(whole.state(),split.state());
+}
+
+#[test]
+fn nonclosed_algebra_is_distinct_from_a_denied_memory_observation() {
+    let mut image=kernel();
+    let code=[0x83,0xe0,0x0f,0x89,3,0x21,0xc8]; // AND EAX,15; MOV [EBX],EAX; AND EAX,ECX
+    image[5*512..5*512+code.len()].copy_from_slice(&code);
+    let mut owner=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
+    owner.state.gpr[0]=0x30;
+    owner.state.gpr[3]=0xa0000;
+    let initial=owner.state();
+    let denied=owner.run(8192);
+    assert_eq!((denied.eip,denied.used,denied.retired,denied.basis,denied.stop,
+                denied.written,denied.undefined_rflags),
+        (initial.eip+3,2,1,Some(Algebra::BitLinear),Stop::Data(Fault::OutsideRam),0,0x10));
+    assert_eq!((owner.state().gpr[0],owner.private_pages()),(0,0));
+    owner.state.gpr[3]=0x38000;
+    let store=owner.run(8192);
+    assert_eq!((store.retired,store.written,store.undefined_rflags),(1,4,0x10));
+    let unsupported=owner.run(8192);
+    assert_eq!((unsupported.eip,unsupported.used,unsupported.retired,unsupported.basis,unsupported.stop),
+        (initial.eip+5,0,0,None,Stop::OutsideAlgebra{byte:0x21}));
+}

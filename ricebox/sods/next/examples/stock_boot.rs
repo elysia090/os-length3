@@ -1,7 +1,7 @@
 //! Qualification driver for the immutable Debian installer 13.8 pin.
 //! Verify Debian archive provenance separately as described in PROTECTED_BOOT.md.
 use sods_verifieder::{compiler::x86::SegmentRegister::{Cs, Ds, Es, Fs, Gs, Ss},
-    execution::protected as owner, verifieder::boot};
+    execution::protected as owner, model::Algebra, verifieder::boot};
 
 use std::{env, fs::File, io::{self, Read, Write}, path::Path, process::{Command, Stdio}};
 
@@ -78,17 +78,31 @@ fn main() -> io::Result<()> {
         (0x01b7eea7, 1, 0, 4, false, owner::Stop::Control),
         (0x01b7eea8, 1, 4, 0, false, owner::Stop::Memory),
         (0x01b7ee70, 5, 0, 4, false, owner::Stop::Control),
-        (0x01b7ee75, 2, 0, 0, false, owner::Stop::OutsideOpcode { byte: 0x81 }),
+        (0x01b7ee75, 2, 0, 0, false, owner::Stop::AlgebraBoundary),
+        (0x01b7ee83, 3, 0, 4, false, owner::Stop::Memory),
+        (0x01b7ee91, 3, 0, 0, false, owner::Stop::AlgebraBoundary),
+        (0x01b7ee94, 1, 0, 4, false, owner::Stop::Memory),
+        (0x01b7eec0, 1, 4, 0, false, owner::Stop::Control),
+        (0x01b7eec9, 2, 0, 4, false, owner::Stop::Memory),
+        (0x01b7eecc, 1, 6, 0, false, owner::Stop::System),
+        (0x01b7eecd, 1, 4, 0, false, owner::Stop::Memory),
+        (0x01b7eece, 1, 4, 0, false, owner::Stop::Memory),
+        (0x01000041, 1, 4, 0, false, owner::Stop::Control),
+        (0x01b5ef00, 1, 0, 4, false, owner::Stop::Control),
     ];
     let mut groups = Vec::new();
     for (eip,count,read,written,ss_shadow,stop) in expected_groups {
         let cut = whole.run(8192);
-        if (cut.eip,cut.used,cut.retired,cut.read,cut.written,cut.ss_shadow,cut.stop,cut.kernel_calls)
+        let basis=if matches!(eip,0x01b7ee83|0x01b7ee91) { Algebra::BitLinear } else { Algebra::Affine };
+        if cut.basis!=Some(basis) || (cut.eip,cut.used,cut.retired,cut.read,cut.written,cut.ss_shadow,cut.stop,cut.kernel_calls)
             != (eip,count,count,read,written,ss_shadow,stop,1)
         {
             return Err(invalid("protected boot", &format!("unexpected grouped cut {cut:?}")));
         }
         if eip == 0x0100003c { check_return(&whole)?; }
+        if eip == 0x01b7eecc { check_idt(&whole)?; }
+        let undefined=if groups.len()>=19 { 0x10 } else { 0 };
+        if cut.undefined_rflags!=undefined { return Err(invalid("flags","unexpected undefined flags")); }
         groups.push(cut);
     }
     let zero = owner.run(0);
@@ -103,11 +117,13 @@ fn main() -> io::Result<()> {
         0x01b7eea0,0x01b7eea1,0x01b7eea2,0x01b7eea7,0x01b7eea8,
         0x01b7eeae,0x01b7eeb4,0x01b7eeb9,0x01b7eebb,0x01b7ee70,
         0x01b7ee73,0x01b7ee75,
+        0x01b7ee7b,0x01b7ee81,0x01b7ee83,0x01b7ee85,0x01b7ee8b,0x01b7ee91,0x01b7ee94,
+        0x01b7eec0,0x01b7eec6,0x01b7eec9,0x01b7eecc,0x01b7eecd,0x01b7eece,0x01000041,0x01b5ef00,
     ].into_iter().enumerate() {
         let cut=owner.run(1);
         let (read,written) = match i {
-            3|7|16|18|20..=23|29 => (0,4), 4|24 => (4,0), 8 => (6,0),
-            10 => (8,1), 11..=14 => (8,0), 19 => (16,1), _ => (0,0),
+            3|7|16|18|20..=23|29|34|38|41|46 => (0,4), 4|24|39|43..=45 => (4,0),
+            8|42 => (6,0), 10 => (8,1), 11..=14 => (8,0), 19 => (16,1), _ => (0,0),
         };
         if (cut.eip,cut.used,cut.retired,cut.total_retired,cut.read,cut.written,cut.ss_shadow,cut.stop)
             != (eip,1,1,i as u64+1,read,written,i==14,owner::Stop::Budget)
@@ -115,18 +131,23 @@ fn main() -> io::Result<()> {
             return Err(invalid("protected boot", &format!("unexpected split cut {cut:?}")));
         }
         if eip == 0x0100003c { check_return(&owner)?; }
+        if eip == 0x01b7eecc { check_idt(&owner)?; }
+        if cut.undefined_rflags != if i>=32 { 0x10 } else { 0 } {
+            return Err(invalid("flags","unexpected split undefined flags"));
+        }
     }
     let outside=owner.run(8192);
     if (outside.eip,outside.used,outside.retired,outside.total_retired,outside.stop)
-        != (0x01b7ee75,0,0,32,owner::Stop::OutsideOpcode { byte: 0x81 })
+        != (0x01b5ef00,0,0,47,owner::Stop::OutsideOpcode { byte: 0x9c })
         || owner.state() != whole.state()
     {
-        return Err(invalid("protected boot", "expected identical stop before AND"));
+        return Err(invalid("protected boot", "expected identical stop before PUSHFD"));
     }
     let state=owner.state();
     let data = entry.segments.get(Ds);
-    if state.gpr != [0x01b7edc0,0x01b95368,0x01b7edc0,0x01b95280,0x01b9aff0,0x01b7eea7,0x9000,0]
-        || state.rflags != 0x6 || (state.gdtr,state.idtr) != ((0x01b95010,0x2f),(0,0))
+    if state.gpr != [0x01b7edc0,0x01b95380,0x01b78e00,0,0x01b9affc,0x01000000,0x9000,0]
+        || (state.rflags,state.undefined_rflags)!=(0x6,0x10)
+        || (state.gdtr,state.idtr) != ((0x01b95010,0x2f),(0x01b95280,0xff))
         || state.segments.get(Cs) != entry.segments.get(Cs).map(|s| boot::Segment {selector:8,..s})
         || [Ds,Es,Fs,Gs,Ss].into_iter().any(|r| state.segments.get(r) != data)
     {
@@ -140,8 +161,8 @@ fn main() -> io::Result<()> {
         machine.read(0x91e4,&mut stack).map_err(|e| invalid("stack",&format!("{e:?}")))?;
         machine.read(state.gdtr.0,&mut gdtr).map_err(|e| invalid("gdt",&format!("{e:?}")))?;
         machine.read(state.gdtr.0 + 0x18,&mut descriptor).map_err(|e| invalid("GDT slot",&format!("{e:?}")))?;
-        machine.read(state.gpr[4],&mut high_stack).map_err(|e| invalid("stack",&format!("{e:?}")))?;
-        if high_stack != [0xc0,0xee,0xb7,0x01,0,0,0,0,0,0,0,1,0x41,0,0,1] || stack != [0x0d,0,0,1,3,0,0,0] || gdtr != [0x2f,0,0x10,0x50,0xb9,1]
+        machine.read(0x01b9aff0,&mut high_stack).map_err(|e| invalid("stack",&format!("{e:?}")))?;
+        if high_stack != [0xc0,0xee,0xb7,0x01,0,0,0,0,0,0,0,1,0x46,0,0,1] || stack != [0x0d,0,0,1,3,0,0,0] || gdtr != [0x2f,0,0x10,0x50,0xb9,1]
             || descriptor != [0xff,0xff,0,0,0,0x93,0xcf,0]
         {
             return Err(invalid("protected boot","split/grouped stack or GDT bytes differ"));
@@ -165,6 +186,22 @@ fn check_return(machine:&owner::ProtectedOwner<'_>) -> io::Result<()> {
         || stack != [0x3c,0,0,1,8,0,0,0] || code != [0xff,0xff,0,0,0,0x9b,0xcf,0]
     {
         return Err(invalid("far return","unexpected frame, CS descriptor or publication"));
+    }
+    Ok(())
+}
+
+fn check_idt(machine:&owner::ProtectedOwner<'_>) -> io::Result<()> {
+    let state=machine.state();
+    let mut gate=[0;8];
+    let mut pointer=[0;6];
+    machine.read(0x01b95368,&mut gate).map_err(|e|invalid("IDT slot",&format!("{e:?}")))?;
+    machine.read(0x01b95380,&mut pointer).map_err(|e|invalid("IDTR source",&format!("{e:?}")))?;
+    if (state.idtr,gate,pointer)!=(
+        (0x01b95280,0xff),
+        [0xc0,0xed,8,0,0,0x8e,0xb7,1],
+        [0xff,0,0x80,0x52,0xb9,1],
+    ) {
+        return Err(invalid("IDT","unexpected gate, pointer or live IDTR"));
     }
     Ok(())
 }

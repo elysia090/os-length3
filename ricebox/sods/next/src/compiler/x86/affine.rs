@@ -179,11 +179,10 @@ pub(super) fn lower(m:Meaning,words:usize,algebra:Algebra)->Result<Cell,DecodeEr
     Ok(transfer(words,algebra,rows(m,words,algebra,None,DEFAULT_FLAG_SLOTS)?))
 }
 
-pub(super) fn lower_with_flags(m: Meaning, words: usize, flags: [usize; 3])
+pub(super) fn lower_with_flags(m: Meaning, words: usize, algebra: Algebra, flags: [usize; 3])
     -> Result<Cell, DecodeError>
 {
-    let algebra = Algebra::Affine;
-    Ok(transfer(words, algebra, rows(m,words,algebra,None,flags)?))
+    Ok(transfer(words,algebra,rows(m,words,algebra,None,flags)?))
 }
 
 pub(super) fn frontier(m:Meaning)->Result<Vec<Cell>,DecodeError> {
@@ -224,32 +223,24 @@ fn store_rows(words: usize, store: Store, m: Meaning, slots: [usize; 2], read: O
     ])
 }
 
-/// Sample only the store address and value. Architectural writes remain in
-/// the pre-store state until the funded memory observation is authorized.
-pub(super) fn store_projection(m: Meaning, words: usize, slots: [usize; 2])
-    -> Result<Cell, DecodeError>
-{
-    let store = m.store.ok_or(DecodeError::UnrepresentableEffect { pc: m.pc })?;
-    Ok(transfer(words, Algebra::Affine, Vec::from(store_rows(words, store, m, slots, None)?)))
+/// Sample only prestate values. The owner may then perform a checked
+/// memory observation without committing any tentative architectural write.
+pub(super) fn projected(words:usize,algebra:Algebra,next_rip:u64,
+                        input:impl IntoIterator<Item=(usize,Value)>)->Option<Cell> {
+    let sampled=input.into_iter()
+        .map(|(slot,v)|Some((slot,value(words,v,next_rip,algebra,None)?)))
+        .collect::<Option<Vec<_>>>()?;
+    Some(transfer(words,algebra,sampled))
 }
 
-/// Sample the complete read address and optionally one independent
-/// publication value; never guess the response before the owner reads it.
+/// The existing mapped read's address and optional publication input.
 pub(super) fn load_projection(m: Meaning, words: usize, slot: usize, auxiliary: Option<(usize, Value)>)
     -> Result<Cell, DecodeError>
 {
-    let load = m.load.ok_or(DecodeError::UnrepresentableEffect { pc: m.pc })?;
-    address_projection(words,slot,load.address,m.next_rip,auxiliary)
-        .ok_or(DecodeError::UnrepresentableEffect { pc: m.pc })
-}
-
-pub(super) fn address_projection(words:usize,slot:usize,base:super::Address,next_rip:u64,
-                                 auxiliary:Option<(usize,Value)>)->Option<Cell> {
-    let mut sampled = vec![(slot,address(words,base,next_rip))];
-    if let Some((slot,operand)) = auxiliary {
-        sampled.push((slot,scalar(words,operand,next_rip)?));
-    }
-    Some(transfer(words,Algebra::Affine,sampled))
+    let load=m.load.ok_or(DecodeError::UnrepresentableEffect{pc:m.pc})?;
+    let values=std::iter::once((slot,Value::EffectiveAddress(load.address))).chain(auxiliary);
+    projected(words,Algebra::Affine,m.next_rip,values)
+        .ok_or(DecodeError::UnrepresentableEffect{pc:m.pc})
 }
 
 pub(super) fn lower_sample(m:Meaning,words:usize,slot:usize)->Result<Cell,DecodeError> {

@@ -3,7 +3,7 @@
 use super::{Fault, ProtectedOwner};
 use crate::{
     compiler::{self, x86::{ReturnFrame, SegmentRegister, TableRegister, protected::{
-        self, After, Memory, Outside, DF, DF_SLOT, FLAG_SNAPSHOT, IF, IF_SLOT,
+        self, After, Memory, Operation, Outside, DF, DF_SLOT, FLAG_SNAPSHOT, IF, IF_SLOT,
         MEMORY_ADDRESS, MEMORY_VALUE, WORDS,
     }}},
     execution::{Execution, Stop as CoreStop, x86::project_flags},
@@ -17,6 +17,7 @@ const EXTERNAL_BOUNDARY_FLAGS: u32 = IF | (1 << 8) | (1 << 14) | (1 << 16) | (1 
 pub enum Stop {
     Budget,
     PageBoundary,
+    AlgebraBoundary,
     Control,
     Memory,
     System,
@@ -24,6 +25,7 @@ pub enum Stop {
     OutsideEncoding,
     OutsideMode,
     OutsideOpcode { byte: u8 },
+    OutsideAlgebra { byte: u8 },
     OutsidePrivilege,
     Fetch(Fault),
     Stack(Fault),
@@ -50,12 +52,14 @@ impl From<Outside> for Stop {
 pub struct Cut {
     pub eip: u32,
     pub flags: u32,
+    pub undefined_rflags: u32,
     pub ss_shadow: bool,
     pub used: u32,
     pub retired: u32,
     pub total_retired: u64,
     pub stop: Stop,
     pub kernel_calls: u128,
+    pub basis: Option<Algebra>,
     pub read: u8,
     pub written: u8,
 }
@@ -74,26 +78,55 @@ struct Attempt {
     calls: u128,
 }
 
+const BASES: [Algebra;2] = [Algebra::Affine,Algebra::BitLinear];
+
+/// Preserve exactly the intersection of the admitted source bases. The
+/// unselected rows are never bound, evaluated or used as an alternative VM.
+struct Scope([Option<Vec<Cell>>;2]);
+
+impl Scope {
+    fn new() -> Self { Self([Some(Vec::new()),Some(Vec::new())]) }
+
+    fn push(&mut self,op:Operation) -> Result<After,Stop> {
+        let rows=std::array::from_fn::<_,2,_>(|i| self.0[i].as_ref().and_then(|_|op.lower(BASES[i])));
+        if rows.iter().all(Option::is_none) {
+            let for_fresh=(0..BASES.len()).any(|i|self.0[i].is_none() && op.lower(BASES[i]).is_some());
+            return Err(if for_fresh { Stop::AlgebraBoundary } else { Stop::OutsideAlgebra { byte:op.opcode } });
+        }
+        for (out,row) in self.0.iter_mut().zip(rows) {
+            if let (Some(cells),Some(cell))=(&mut *out,row) { cells.push(cell); }
+            else { *out=None; }
+        }
+        Ok(op.after)
+    }
+
+    fn select(self)->(Algebra,Vec<Cell>) {
+        BASES.into_iter().zip(self.0).find_map(|(a,rows)|Some((a,rows?)))
+            .expect("rejected source leaves the previous scope unchanged")
+    }
+}
+
 impl ProtectedOwner<'_> {
     pub fn run(&mut self, budget: u32) -> Cut {
-        if budget == 0 { return self.result(0, 0, Stop::Budget, 0, Bytes::default()); }
+        if budget == 0 { return self.result(0, 0, Stop::Budget, 0, None, Bytes::default()); }
         let Some(before) = self.current_profile() else {
-            return self.result(0, 0, Stop::OutsideMode, 0, Bytes::default());
+            return self.result(0, 0, Stop::OutsideMode, 0, None, Bytes::default());
         };
-        let mut cells = Vec::new();
-        let (eip, end) = self.capture(before, budget, &mut cells);
+        let mut scope=Scope::new();
+        let (eip,end)=self.capture(before,budget,&mut scope);
+        let (basis,cells)=scope.select();
         if cells.is_empty() {
             let Frontier::Boundary(stop) = end else { unreachable!("frontier has its own cell") };
-            return self.result(0, 0, stop, 0, Bytes::default());
+            return self.result(0, 0, stop, 0, None, Bytes::default());
         }
-        let Some(Attempt { word, instructions, calls }) = funded(cells, before, budget) else {
-            return self.result(0, 0, Stop::CheckedCut, 0, Bytes::default());
+        let Some(Attempt { word, instructions, calls }) = funded(basis,cells,before,budget) else {
+            return self.result(0, 0, Stop::CheckedCut, 0, None, Bytes::default());
         };
         let Some(mut state) = publish_quiet(before, eip, &word) else {
-            return self.result(0, 0, Stop::CheckedCut, 0, Bytes::default());
+            return self.result(0, 0, Stop::CheckedCut, 0, None, Bytes::default());
         };
         if self.retired.checked_add(u64::from(instructions)).is_none() {
-            return self.result(0, 0, Stop::CheckedCut, 0, Bytes::default());
+            return self.result(0, 0, Stop::CheckedCut, 0, None, Bytes::default());
         }
         let quiet = instructions - u32::from(matches!(end,Frontier::Memory { .. }));
         if quiet != 0 { state.ss_shadow = false; }
@@ -112,7 +145,7 @@ impl ProtectedOwner<'_> {
         // memory and retirement from the checked owner interval are ready.
         self.state = state;
         self.retired += u64::from(retired);
-        self.result(instructions, retired, stop, calls, bytes)
+        self.result(instructions,retired,stop,calls,Some(basis),bytes)
     }
 
     fn current_profile(&self) -> Option<ProtectedEntry> {
@@ -126,22 +159,20 @@ impl ProtectedOwner<'_> {
             && s.rflags & EXTERNAL_BOUNDARY_FLAGS == 0).then_some(s)
     }
 
-    fn capture(&self, state: ProtectedEntry, budget: u32, out: &mut Vec<Cell>) -> (u32, Frontier) {
+    fn capture(&self, state: ProtectedEntry, budget: u32, scope: &mut Scope) -> (u32, Frontier) {
         let mut cursor = state.eip;
         let Some(end) = cursor.checked_add(PAGE - cursor % PAGE) else {
             return (cursor, Frontier::Boundary(Stop::OutsideMode));
         };
         for _ in 0..budget {
             if cursor == end { return (cursor, Frontier::Boundary(Stop::PageBoundary)); }
-            match self.fetch(state, cursor, end) {
-                Ok((cell, After::Next(next))) => {
+            match self.fetch(state,cursor,end).and_then(|op|scope.push(op)) {
+                Ok(After::Next(next)) => {
                     debug_assert!(cursor < next && next <= end);
-                    out.push(cell);
                     cursor = next;
                 }
-                Ok((cell, After::Memory { next, action })) => {
-                    out.push(cell);
-                    return (cursor, Frontier::Memory { next, action });
+                Ok(After::Memory { next, action }) => {
+                    return (cursor,Frontier::Memory { next,action });
                 }
                 Err(stop) => return (cursor, Frontier::Boundary(stop)),
             }
@@ -149,13 +180,13 @@ impl ProtectedOwner<'_> {
         (cursor, Frontier::Boundary(Stop::Budget))
     }
 
-    fn fetch(&self, state: ProtectedEntry, cursor: u32, page_end: u32) -> Result<(Cell, After), Stop> {
+    fn fetch(&self, state: ProtectedEntry, cursor: u32, page_end: u32) -> Result<Operation, Stop> {
         let mut code = [0; 15];
         let max = code.len().min((page_end - cursor) as usize);
         let mut present = 0;
         loop {
             let cs = state.segments.get(SegmentRegister::Cs).expect("admitted code segment");
-            match protected::lower(&code[..present], cursor, cs.selector, state.rflags) {
+            match protected::decode(&code[..present],cursor,cs.selector,state.rflags) {
                 Err(Outside::InstructionWindow { need }) if need > present && need <= max => {
                     self.read(cursor + present as u32, &mut code[present..need]).map_err(Stop::Fetch)?;
                     present = need;
@@ -247,16 +278,18 @@ impl ProtectedOwner<'_> {
         Ok((segment,u8::from(update.is_some())))
     }
 
-    fn result(&self, used: u32, retired: u32, stop: Stop, kernel_calls: u128, bytes: Bytes) -> Cut {
+    fn result(&self, used: u32, retired: u32, stop: Stop, kernel_calls: u128, basis: Option<Algebra>, bytes: Bytes) -> Cut {
         Cut {
             eip: self.state.eip,
             flags: self.state.rflags,
+            undefined_rflags: self.state.undefined_rflags,
             ss_shadow: self.state.ss_shadow,
             used,
             retired,
             total_retired: self.retired,
             stop,
             kernel_calls,
+            basis,
             read: bytes.read,
             written: bytes.written,
         }
@@ -277,18 +310,24 @@ fn publish_quiet(mut state: ProtectedEntry, eip: u32, word: &[u64; WORDS]) -> Op
         *register = wide as u32;
     }
     let flags = (state.rflags & !(DF | IF)) | ((df as u32) * DF) | ((intr as u32) * IF);
-    let (flags, undefined) = project_flags(u64::from(flags), &word[FLAG_SNAPSHOT..]);
-    if undefined != 0 { return None; }
-    state.rflags = u32::try_from(flags).ok()?;
+    let status=&word[FLAG_SNAPSHOT..];
+    let (flags,undefined)=project_flags(u64::from(flags),status);
+    if status[2]!=0 {
+        // All admitted status producers replace the status mask together.
+        state.undefined_rflags=u32::try_from(undefined).ok()?;
+    }
+    // Canonical representative, not a claim that the hardware bit is zero.
+    // This makes grouped and split grants agree even across undefined AF.
+    state.rflags=u32::try_from(flags).ok()? & !state.undefined_rflags;
     state.eip = eip;
     Some(state)
 }
 
-fn funded(cells: Vec<Cell>, state: ProtectedEntry, budget: u32) -> Option<Attempt> {
+fn funded(algebra:Algebra,cells:Vec<Cell>,state:ProtectedEntry,budget:u32)->Option<Attempt> {
     let count = u32::try_from(cells.len()).ok()?;
     let source = Source {
         words: WORDS,
-        algebra: Algebra::Affine,
+        algebra,
         phases: vec![Phase { next: None, cells }],
     };
     let candidate = compiler::compile(&source).ok()?;

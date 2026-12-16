@@ -197,3 +197,59 @@ theorem signedPushImmediate (imm : BitVec 8) :
   bv_decide
 
 end Sods.ProtectedReturns
+
+namespace Sods.ProtectedProjection
+
+abbrev Word := BitVec 32
+
+theorem maskAndOr (x m k : Word) :
+    (x &&& m) ||| k = (x &&& (m &&& ~~~k)) ^^^ k := by
+  bv_decide
+
+def canonical (flags mask : Word) : Word := flags &&& ~~~mask
+
+theorem noHiddenAf (flags incoming : Word) :
+    canonical ((flags &&& 0xffffffef) ||| (incoming &&& 0x10)) 0x10
+      = canonical flags 0x10 := by
+  unfold canonical
+  bv_decide
+
+theorem canonicalIdempotent (flags mask : Word) :
+    canonical (canonical flags mask) mask = canonical flags mask := by
+  unfold canonical
+  bv_decide
+
+-- Affine-by-bit projection cannot route a carry between bit lanes.
+theorem addressPlusFourNeedsACarry :
+    ¬∃ mask bias : Word, ∀ x : Word, x + 4 = (x &&& mask) ^^^ bias := by
+  intro ⟨mask,bias,h⟩
+  have zero := h 0
+  have four := h 4
+  bv_decide
+
+universe u
+variable {α : Type u}
+
+def Supports (basis : α) (terms : List (α → Prop)) : Prop :=
+  ∀ expr ∈ terms, expr basis
+
+theorem intervalBasis (basis : α) (left right : List (α → Prop)) :
+    Supports basis (left ++ right) ↔ Supports basis left ∧ Supports basis right := by
+  unfold Supports
+  constructor
+  · intro shared
+    exact ⟨fun t ht => shared t (List.mem_append.mpr (Or.inl ht)),
+           fun t ht => shared t (List.mem_append.mpr (Or.inr ht))⟩
+  · intro h t ht
+    rcases List.mem_append.mp ht with ht | ht
+    · exact h.1 t ht
+    · exact h.2 t ht
+
+theorem excludesOneMore (left : List (α → Prop)) (next : α → Prop)
+    (conflict : ∀ a, Supports a left → ¬next a) :
+    ¬∃ basis, Supports basis (left ++ [next]) := by
+  intro ⟨basis, enlarged⟩
+  have h := (intervalBasis basis left [next]).mp enlarged
+  exact conflict basis h.1 (h.2 next (by simp))
+
+end Sods.ProtectedProjection

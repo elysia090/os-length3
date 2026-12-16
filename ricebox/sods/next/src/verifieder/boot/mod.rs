@@ -34,6 +34,7 @@ pub struct ProtectedEntry {
     /// MOV SS blocks delivery at its following instruction boundary.
     pub ss_shadow: bool,
     pub rflags: u32,
+    pub undefined_rflags: u32,
     pub cr0: u32,
     pub cr3: u32,
     pub cr4: u32,
@@ -200,7 +201,7 @@ fn plan<'a>(image: &'a [u8], initrd: &'a [u8], command: &[u8], at: Layout)
     cmd.push(0);
     let entry = ProtectedEntry {
         eip: at.kernel, gpr: [0, 0, 0, 0, claims[3].end, 0, at.params, 0],
-        segments: Segments::handoff(&GDT), ss_shadow: false, rflags: 2, cr0: 0x11, cr3: 0, cr4: 0, efer: 0, gdtr: (at.gdt, (GDT.len()-1) as u16), idtr: (0, 0),
+        segments: Segments::handoff(&GDT), ss_shadow: false, rflags: 2, undefined_rflags: 0, cr0: 0x11, cr3: 0, cr4: 0, efer: 0, gdtr: (at.gdt, (GDT.len()-1) as u16), idtr: (0, 0),
     };
     Ok(Plan { entry, claims, params, command: cmd, image: payload, initrd, image_offset: offset })
 }

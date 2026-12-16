@@ -3,9 +3,9 @@
 This is the pinned Debian Installer 13.8 amd64 direct boot, not an ELF user
 process, installed Debian system, or Prompt Worker. The checked interval
 loads the GDT register and flat data descriptors, establishes the next
-stack, then takes the stock same-privilege far return. The checked path
-stops before a 32-bit AND in the early IDT helper. The kernel has not
-initialized, entered long mode, or reached userspace.
+stack, takes the same-privilege far return, and installs the first IDTR.
+The checked path stops before PUSHFD in CPU verification. It has not
+executed CPUID or entered long mode, initialized Linux, or reached userspace.
 
 The source path follows the same compiler, verifier, and execution core:
 
@@ -32,13 +32,25 @@ The source path follows the same compiler, verifier, and execution core:
    does not read the referenced table or reload a hidden segment cache.
    A bare register-source MOV to DS/ES/FS/GS/SS samples the low 16 bits
    from the identical checked carrier. It leaves all GPRs/flags unchanged.
-   All eight register values project to low 32 bits at architectural cuts.
+   Decode yields ordinary register transfers or homogeneous projections of
+   the exact inputs to a typed observation. A projected address or value
+   is not yet an authorized read or write. All eight register values
+   project to low 32 bits at architectural cuts.
    The owner does not admit interrupt-enabled, tracing, paging, or virtual
    mode into this quiet slice, or guess at instructions split across pages.
 3. `execution/protected/` fetches the funded prefix from the current owner,
-   within one physical page, then calls the common compiler, Verifieder,
-   checked Wasm-body evaluator and publication path. It publishes registers,
-   EFLAGS, the exact decoded-byte EIP and retirements only after a checked cut.
+   within one physical page. It selects a common basis for the normalized
+   rows by intersecting their existing Affine/BitLinear admissibility. It
+   closes the maximal covered prefix at a basis conflict before binding
+   the next instruction, not at an opcode count or a guest fallback.
+   Only one common compiler, Verifieder and Wasm-body evaluator is bound
+   and run. The owner publishes registers, flags and their undefined
+   mask, the exact decoded-byte EIP and retirements only after a checked cut.
+   In the 32-bit logical family AF is undefined. Its stored zero is a
+   canonical representative, not a claim of a hardware zero. A later
+   arithmetic status write defines it again. A basis conflict means no
+   single pointwise basis in these two representations, not sequential
+   necessity or an unfenced memory operation.
    A funded CALL first checks the complete 4-byte SS-relative store; then the
    return word, stack pointer and control target become visible together.
    It does not fetch the target inside the same memory/control frontier.
@@ -90,15 +102,27 @@ The following LEA publishes ESP `0x01b9b000` at EIP
 At total retirement 20, the far return uses exactly that frame and
 the eight bytes of GDT slot `0x08`, sets only its accessed bit
 (`9a → 9b`), and publishes CS `0x08`, EIP `0x0100003c`, ESP
-`0x01b9b000` at one cut. The same owner then follows real calls and
-stack operations into the early IDT helper. The first unresolved
-instruction is its `AND EDX, 0xffff` (opcode `0x81`) at EIP
-`0x01b7ee75`; IDTR is still unchanged. The qualification compares all
-32 single-instruction retirements against 19 grouped cuts, including
-both stacks, exact descriptor bytes, registers, flags and the CS transition.
-The memory counts are committed observation bytes, not measurements
-of all fetch or checking work. No subsequent instruction is attempted
-via a different evaluator.
+`0x01b9b000` at one cut. The same owner follows real calls and stack
+operations into the early IDT helper. Its first AND/OR/store uses one
+BitLinear cut, including the simple register address. The next logical
+pattern closes before the store at `[ECX+4]`, which needs an Affine
+address row to propagate carry. This creates no state or memory change
+for the store until its own funded transfer.
+
+The two writes produce the 8-byte IDT gate
+`c0 ed 08 00 00 8e b7 01` at `0x01b95368`. At retirement 43,
+LIDT reads `ff 00 80 52 b9 01` from `0x01b95380`, publishes
+IDTR base `0x01b95280`, limit `0xff`, and changes no GDT cache.
+This checks the bytes and table register, not delivery of an interrupt.
+The first unresolved operation is PUSHFD (`0x9c`) at `0x01b5ef00`,
+after 47 exact retirements. The qualification compares all 47
+single-instruction cuts against 29 grouped cuts with the same two
+stacks, GDT, IDT gate and registers. Its final EFLAGS representative
+is `0x6` with undefined mask `0x10`; a budget split does not
+promote that AF bit to a defined result. The read/write counters
+are committed observation bytes, not measurements of all fetch or
+checking work. No subsequent instruction is attempted via a
+different evaluator.
 
 ## Replay
 
@@ -132,7 +156,10 @@ eight-byte slot limit in both directions, and that the retirement
 shadow composes across any grant split. The return theorems check
 frame extraction, including the ignored selector halfword, low-32 ESP
 advance, a two-word push/return round trip, and sign-extended push
-immediates. These theorems do not prove
+immediates. The logical projection theorems check the combined mask
+formula, canonical undefined AF, basis intersection in both directions,
+and the carry witness that excludes the displacement-4 address from
+the per-bit projected family. These theorems do not prove
 the entire x86 refinement, OpenPGP, physical
 memory, x86 decoding, or the Linux machine as a whole.
 The execution acceptance here is the stock-byte Rust retirement witness with

@@ -1,7 +1,7 @@
 //! Initial nonvirtualized protected32 profile over shared decoded meanings.
-//! A quiet cell or the first typed memory effect uses the same affine tree.
+//! Project a quiet cell or one authority boundary in a common algebra.
 
-use crate::model::Cell;
+use crate::model::{Algebra,Cell};
 use super::{affine, decode::Reader, Address, Base, DecodeError, Flags, Flow, Meaning, ReturnFrame, SegmentRegister, SystemEffect, TableRegister, Value, Width};
 
 pub(crate) const IF: u32 = 1 << 9;
@@ -23,6 +23,7 @@ pub(crate) enum Memory {
     LoadSegment { register: SegmentRegister },
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum After {
     Next(u32),
     Memory { next: u32, action: Memory },
@@ -45,79 +46,121 @@ pub(crate) fn flag_slot(byte: u8, selector: u16, flags: u32) -> Result<usize, Ou
     }
 }
 
-pub(crate) fn lower(bytes: &[u8], eip: u32, selector: u16, flags: u32)
-    -> Result<(Cell, After), Outside>
-{
-    let byte = *bytes.first().ok_or(Outside::InstructionWindow { need: 1 })?;
-    if matches!(byte, 0xfc | 0xfa) {
-        let dst = flag_slot(byte, selector, flags)?;
-        let next = eip.checked_add(1).ok_or(Outside::Encoding)?;
-        return Ok((Cell::Write { dst, row: vec![0; WORDS + 1] }, After::Next(next)));
-    }
-    let meaning = Reader::protected32(bytes, eip).read().map_err(|error| match error {
-        DecodeError::Truncated { need, .. } => Outside::InstructionWindow { need },
-        DecodeError::OutsideProfile { .. } => Outside::Opcode(byte),
-        _ => Outside::Encoding,
-    })?.ok_or(Outside::InstructionWindow { need: 1 })?;
-    if let Some(effect) = meaning.system {
-        return system(meaning, effect, selector);
-    }
-    if let Flow::Return { frame,stack,width } = meaning.flow {
-        return stack_return(meaning,frame,stack,width);
-    }
-    if meaning.is_quiet() { return quiet(meaning, byte); }
-    if meaning.flags != Flags::Preserve { return Err(Outside::Encoding); }
-    match (meaning.load,meaning.store) {
-        (Some(_),None) => memory_read(meaning, matches!(byte,0x58..=0x5f)),
-        (None,Some(_)) => memory_write(meaning),
-        _ => Err(Outside::Opcode(byte)),
+/// Decode the byte meaning and observation boundary once. A checked range
+/// then selects one algebra common to its normalized operations.
+#[derive(Clone, Copy)]
+pub(crate) struct Operation {
+    transfer: Transfer,
+    pub(crate) after: After,
+    pub(crate) opcode: u8,
+}
+
+#[derive(Clone, Copy)]
+enum Transfer {
+    Quiet(Meaning),
+    Sample { values: [Option<(usize,Value)>;2], next_rip: u64 },
+}
+
+impl Operation {
+    pub(crate) fn lower(self,algebra:Algebra) -> Option<Cell> {
+        match self.transfer {
+            Transfer::Quiet(m) => {
+                let flags=[FLAG_SNAPSHOT,FLAG_SNAPSHOT+1,FLAG_SNAPSHOT+2];
+                affine::lower_with_flags(m,WORDS,algebra,flags).ok()
+            }
+            Transfer::Sample { values,next_rip } =>
+                affine::projected(WORDS,algebra,next_rip,values.into_iter().flatten()),
+        }
     }
 }
 
-fn quiet(mut meaning: Meaning, byte: u8) -> Result<(Cell, After), Outside> {
-    if !matches!(meaning.flags, Flags::Preserve | Flags::Arithmetic { width: Width::Dword, .. }) {
+pub(crate) fn decode(bytes: &[u8], eip: u32, selector: u16, flags: u32)
+    -> Result<Operation, Outside>
+{
+    let opcode = *bytes.first().ok_or(Outside::InstructionWindow { need: 1 })?;
+    let (transfer,after) = if matches!(opcode,0xfc|0xfa) {
+        let dst=flag_slot(opcode,selector,flags)?;
+        let next=eip.checked_add(1).ok_or(Outside::Encoding)?;
+        let clear=Transfer::Sample {values:[Some((dst,Value::Immediate(0))),None],next_rip:u64::from(next)};
+        (clear,After::Next(next))
+    } else {
+        let meaning=Reader::protected32(bytes,eip).read().map_err(|error|match error {
+            DecodeError::Truncated{need,..}=>Outside::InstructionWindow { need },
+            DecodeError::OutsideProfile{..}=>Outside::Opcode(opcode),
+            _=>Outside::Encoding,
+        })?.ok_or(Outside::InstructionWindow{need:1})?;
+        describe(meaning,selector,opcode)?
+    };
+    Ok(Operation { transfer,after,opcode })
+}
+
+#[cfg(test)]
+pub(crate) fn lower(bytes:&[u8], eip:u32,selector:u16,flags:u32)->Result<(Cell,After),Outside> {
+    let op=decode(bytes,eip,selector,flags)?;
+    Ok((op.lower(Algebra::Affine).ok_or(Outside::Encoding)?,op.after))
+}
+
+fn describe(m:Meaning, cs:u16, opcode:u8) -> Result<(Transfer,After),Outside> {
+    if let Some(effect)=m.system { return system(m,effect,cs); }
+    if let Flow::Return {frame,stack,width}=m.flow { return stack_return(m,frame,stack,width); }
+    if m.is_quiet() { return quiet(m,opcode); }
+    if m.flags!=Flags::Preserve { return Err(Outside::Encoding); }
+    match (m.load,m.store) {
+        (Some(_),None)=>memory_read(m),
+        (None,Some(_))=>memory_write(m),
+        _=>Err(Outside::Opcode(opcode)),
+    }
+}
+
+fn quiet(mut meaning: Meaning, byte: u8) -> Result<(Transfer, After), Outside> {
+    if !matches!(meaning.flags, Flags::Preserve | Flags::Arithmetic { width: Width::Dword, .. }
+        | Flags::Logic { width: Width::Dword, .. })
+    {
         return Err(Outside::Opcode(byte));
     }
     for write in meaning.writes.iter_mut().flatten() {
         if write.width != Width::Dword || write.register.index() >= GPRS {
             return Err(Outside::Encoding);
         }
-        // Every included input only demands low 32 bits. Delay that
-        // homomorphic projection until the already-funded owner cut.
+        // Low 32 bits are a homomorphism for both admitted algebras.
         write.width = Width::Qword;
     }
-    let slots = [FLAG_SNAPSHOT, FLAG_SNAPSHOT + 1, FLAG_SNAPSHOT + 2];
-    let cell = affine::lower_with_flags(meaning, WORDS, slots).map_err(|_| Outside::Encoding)?;
-    Ok((cell, After::Next(fallthrough(meaning)?)))
+    Ok((Transfer::Quiet(meaning),After::Next(fallthrough(meaning)?)))
 }
 
-fn memory_read(meaning: Meaning, pop: bool) -> Result<(Cell, After), Outside> {
+fn sample(m: Meaning, next:u32, action:Memory, first:(usize,Value), second:Option<(usize,Value)>)
+    -> (Transfer,After)
+{
+    let transfer=Transfer::Sample { values:[Some(first),second],next_rip:m.next_rip };
+    (transfer,After::Memory { next,action })
+}
+
+fn memory_read(meaning: Meaning) -> Result<(Transfer, After), Outside> {
     let load = meaning.load.ok_or(Outside::Encoding)?;
-    if load.width != Width::Dword || meaning.flow != Flow::Continue
-        || (pop && !stack_address(load.address,0))
-    { return Err(Outside::Encoding); }
-    let mut destination = None;
-    let mut increment = None;
+    if load.width != Width::Dword || meaning.flow != Flow::Continue {
+        return Err(Outside::Encoding);
+    }
+    let mut destination=None;
+    let mut increment=None;
     for write in meaning.writes.into_iter().flatten() {
-        let dst = write.register.index();
-        if write.width != Width::Dword || dst >= GPRS { return Err(Outside::Encoding); }
+        let dst=write.register.index();
+        if write.width!=Width::Dword || dst>=GPRS { return Err(Outside::Encoding); }
         match write.value {
-            Value::Loaded if destination.is_none() => destination = Some(dst),
-            Value::EffectiveAddress(address) if pop && dst == 4
-                && stack_address(address,4) && increment.is_none() =>
-                increment = Some((MEMORY_VALUE,write.value)),
-            _ => return Err(Outside::Encoding),
+            Value::Loaded if destination.is_none()=>destination=Some(dst),
+            Value::EffectiveAddress(address) if dst==4 && stack_address(load.address,0)
+                && stack_address(address,4) && increment.is_none()=>
+                increment=Some((MEMORY_VALUE,write.value)),
+            _=>return Err(Outside::Encoding),
         }
     }
-    let dst = destination.ok_or(Outside::Encoding)?;
-    if increment.is_some() != (pop && dst != 4) { return Err(Outside::Encoding); }
-    let cell = affine::load_projection(meaning, WORDS, MEMORY_ADDRESS, increment)
-        .map_err(|_| Outside::Encoding)?;
-    let action = Memory::Read { dst, stack: uses_stack(load.address), advance: increment.is_some() };
-    Ok((cell, After::Memory { next: fallthrough(meaning)?, action }))
+    let dst=destination.ok_or(Outside::Encoding)?;
+    if dst==4 && increment.is_some() { return Err(Outside::Encoding); }
+    let action=Memory::Read { dst,stack:uses_stack(load.address),advance:increment.is_some() };
+    let address=(MEMORY_ADDRESS,Value::EffectiveAddress(load.address));
+    Ok(sample(meaning,fallthrough(meaning)?,action,address,increment))
 }
 
-fn memory_write(meaning: Meaning) -> Result<(Cell, After), Outside> {
+fn memory_write(meaning: Meaning) -> Result<(Transfer, After), Outside> {
     let store = meaning.store.ok_or(Outside::Encoding)?;
     if store.width != Width::Dword { return Err(Outside::Encoding); }
     let advance = match meaning.writes {
@@ -133,23 +176,21 @@ fn memory_write(meaning: Meaning) -> Result<(Cell, After), Outside> {
             (u32::try_from(target).map_err(|_| Outside::Encoding)?,true),
         _ => return Err(Outside::Encoding),
     };
-    let cell = affine::store_projection(meaning, WORDS, [MEMORY_ADDRESS, MEMORY_VALUE])
-        .map_err(|_| Outside::Encoding)?;
     let action=Memory::Write { stack: uses_stack(store.address),advance,control };
-    Ok((cell, After::Memory { next,action }))
+    Ok(sample(meaning,next,action,(MEMORY_ADDRESS,Value::EffectiveAddress(store.address)),
+              Some((MEMORY_VALUE,store.value))))
 }
 
 fn stack_return(meaning:Meaning,frame:ReturnFrame,stack:Address,width:Width)
-    -> Result<(Cell,After),Outside>
+    -> Result<(Transfer,After),Outside>
 {
     if width!=Width::Dword || !stack_address(stack,0) || meaning.flags!=Flags::Preserve
         || meaning.writes!=[None,None] || meaning.load.is_some() || meaning.store.is_some()
     { return Err(Outside::Encoding); }
     let advance=Address {displacement:i64::from(4*frame.words()),..stack};
-    let published=Some((MEMORY_VALUE,Value::EffectiveAddress(advance)));
-    let cell=affine::address_projection(WORDS,MEMORY_ADDRESS,stack,meaning.next_rip,published)
-        .ok_or(Outside::Encoding)?;
-    Ok((cell,After::Memory {next:fallthrough(meaning)?,action:Memory::Return{frame}}))
+    let after=(MEMORY_VALUE,Value::EffectiveAddress(advance));
+    let stack=(MEMORY_ADDRESS,Value::EffectiveAddress(stack));
+    Ok(sample(meaning,fallthrough(meaning)?,Memory::Return{frame},stack,Some(after)))
 }
 
 fn uses_stack(a: Address) -> bool {
@@ -166,22 +207,19 @@ fn fallthrough(m: Meaning) -> Result<u32, Outside> {
 }
 
 
-fn system(meaning: Meaning, effect: SystemEffect, cs: u16) -> Result<(Cell, After), Outside> {
+fn system(meaning: Meaning, effect: SystemEffect, cs: u16) -> Result<(Transfer, After), Outside> {
     if meaning.flow != Flow::Continue || meaning.flags != Flags::Preserve
         || meaning.writes != [None,None] || meaning.load.is_some() || meaning.store.is_some()
     { return Err(Outside::Encoding); }
-    let (dst,row,action) = match effect {
+    let (input,action) = match effect {
         SystemEffect::LoadTable32 { table, address } => {
             if cs & 3 != 0 { return Err(Outside::Privilege); }
-            (MEMORY_ADDRESS,affine::address(WORDS,address,meaning.next_rip),Memory::ReadTable { table,stack:uses_stack(address) })
+            ((MEMORY_ADDRESS,Value::EffectiveAddress(address)),Memory::ReadTable { table,stack:uses_stack(address) })
         }
-        SystemEffect::LoadSegment16 { register, selector } => {
-            let row = affine::scalar(WORDS,Value::Register(selector),meaning.next_rip)
-                .ok_or(Outside::Encoding)?;
-            (MEMORY_VALUE,row,Memory::LoadSegment { register })
-        }
+        SystemEffect::LoadSegment16 { register, selector } =>
+            ((MEMORY_VALUE,Value::Register(selector)),Memory::LoadSegment { register }),
     };
-    Ok((Cell::Write { dst,row }, After::Memory { next: fallthrough(meaning)?, action }))
+    Ok(sample(meaning,fallthrough(meaning)?,action,input,None))
 }
 
 #[test]
