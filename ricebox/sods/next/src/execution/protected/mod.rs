@@ -137,7 +137,7 @@ impl<'a> ProtectedOwner<'a> {
                 boot::claim(at, write.bytes.len()).map(drop).map_err(|_| Fault::OutsideRam)
             },
             // The physical store has no recoverable allocation error.
-            |_, _| Ok(()),
+            |_, _, _| Ok(()),
             |owner, writes, ()| {
                 for write in writes {
                     // Preflight bounded both the start and the exclusive end.

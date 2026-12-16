@@ -83,14 +83,16 @@ pub(super) fn publish_owned<O, I, S, E>(
     owner: &mut O,
     writes: I,
     mut authorize: impl FnMut(&O, I::Item) -> Result<(), E>,
-    prepare: impl FnOnce(&mut O, I) -> Result<S, E>,
+    prepare: impl FnOnce(&mut O, I, &mut S) -> Result<(), E>,
     commit: impl FnOnce(&mut O, I, S),
 ) -> Result<(), E>
 where
     I: Clone + Iterator,
+    S: Default,
 {
     writes.clone().try_for_each(|write| authorize(owner, write))?;
-    let ready = prepare(owner, writes.clone())?;
+    let mut ready = S::default();
+    prepare(owner, writes.clone(), &mut ready)?;
     commit(owner, writes, ready);
     Ok(())
 }
@@ -397,13 +399,17 @@ impl<'a> Memory<'a> {
     }
 
     fn stage_pages<'s>(
-        &mut self, writes: impl Iterator<Item = Chunk<'s>>,
-    ) -> Result<HashMap<u64, Vec<u8>>, WriteError> {
-        let mut staging = HashMap::new();
+        &mut self, writes: impl Iterator<Item = Chunk<'s>>, staging: &mut Option<HashMap<u64, Vec<u8>>>,
+    ) -> Result<(), WriteError> {
         for write in writes {
             visit_pages(write.address, write.data.len(), |at, _, _| {
                 let base = page_start(at);
-                if self.dirty.contains_key(&base) || staging.contains_key(&base) {
+                if self.dirty.contains_key(&base) {
+                    return Ok(());
+                }
+                // Overwriting only existing pages needs no prepared table.
+                let staging = staging.get_or_insert_with(HashMap::new);
+                if staging.contains_key(&base) {
                     return Ok(());
                 }
                 if staging.len() >= self.dirty_limit - self.dirty.len() {
@@ -419,14 +425,18 @@ impl<'a> Memory<'a> {
                 Ok(())
             })?;
         }
-        self.dirty.try_reserve(staging.len()).map_err(|_| WriteError::Capacity)?;
-        Ok(staging)
+        if let Some(staging) = staging {
+            self.dirty.try_reserve(staging.len()).map_err(|_| WriteError::Capacity)?;
+        }
+        Ok(())
     }
 
     fn copy_ready<'s>(
-        &mut self, writes: impl Iterator<Item = Chunk<'s>>, staging: HashMap<u64, Vec<u8>>,
+        &mut self, writes: impl Iterator<Item = Chunk<'s>>, staging: Option<HashMap<u64, Vec<u8>>>,
     ) {
-        self.dirty.extend(staging);
+        if let Some(staging) = staging {
+            self.dirty.extend(staging);
+        }
         for write in writes {
             visit_pages(write.address, write.data.len(), |at, offset, length| {
                 let base = page_start(at);
