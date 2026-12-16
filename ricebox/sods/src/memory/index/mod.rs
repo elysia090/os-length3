@@ -555,18 +555,18 @@ impl<T:Copy> RelImage<T>{
 }
 
 #[cfg(test)]
-#[path = "../test/unit/cache/adaptive.rs"]
+#[path = "../../../test/unit/cache/adaptive.rs"]
 mod adaptive_tests;
 
 #[cfg(test)]
-#[path = "../test/unit/cache.rs"]
+#[path = "../../../test/unit/cache.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "../test/unit/cache/physical.rs"]
+#[path = "../../../test/unit/cache/physical.rs"]
 mod physical_tests;
 
 
 #[cfg(test)]
-#[path = "../test/unit/cache/unobserved_file_frame.rs"]
+#[path = "../../../test/unit/cache/unobserved_file_frame.rs"]
 mod unobserved_file_frame_tests;

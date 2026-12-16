@@ -1479,30 +1479,30 @@ impl Memory {
 }
 
 #[cfg(test)]
-#[path = "../test/unit/memory/address.rs"]
+#[path = "../../test/unit/memory/address.rs"]
 mod address_tests;
 
 #[cfg(test)]
-#[path = "../test/unit/memory/two_level_map.rs"]
+#[path = "../../test/unit/memory/two_level_map.rs"]
 mod two_level_map_tests;
 #[cfg(test)]
-#[path = "../test/unit/memory/file_prefix.rs"]
+#[path = "../../test/unit/memory/file_prefix.rs"]
 mod file_prefix_tests;
 
 #[cfg(test)]
-#[path = "../test/unit/memory/initial_extent.rs"]
+#[path = "../../test/unit/memory/initial_extent.rs"]
 mod initial_extent_tests;
 
 #[cfg(test)]
-#[path = "../test/unit/memory/scalar.rs"]
+#[path = "../../test/unit/memory/scalar.rs"]
 mod scalar_tests;
 
 #[cfg(test)]
-#[path = "../test/unit/memory/vector.rs"]
+#[path = "../../test/unit/memory/vector.rs"]
 mod vector_tests;
 
 #[cfg(test)]
-#[path = "../test/unit/memory/uname.rs"]
+#[path = "../../test/unit/memory/uname.rs"]
 mod uname_tests;
 
 

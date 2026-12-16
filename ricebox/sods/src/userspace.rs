@@ -1,6 +1,7 @@
 // Private module list for the Linux ELF engine: only this artifact imports host I/O.
 #[cfg(target_arch = "wasm32")]
 mod abi;
+#[path = "memory/index/mod.rs"]
 pub mod cache;
 mod catalog;
 mod code;
