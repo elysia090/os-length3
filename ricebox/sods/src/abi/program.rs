@@ -314,11 +314,7 @@ fn translate_input(bias: u64, explicit: u32, mode: Prepare) -> u32 {
     let Some(source) = source.filter(|s| s.bias() == bias) else {
         return 0;
     };
-    let prepared = match mode {
-        Prepare::Direct(_) => source.finish_direct(),
-        Prepare::Frame | Prepare::Raw => source.finish(),
-    };
-    let Ok(prepared) = prepared else {
+    let Ok(prepared) = source.finish() else {
         return 0;
     };
     let namespace = CONTEXT.with_borrow_mut(|c| std::mem::take(&mut c.input));

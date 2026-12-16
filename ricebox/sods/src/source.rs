@@ -205,7 +205,7 @@ impl Work {
 enum Destination {
     Header,
     Table,
-    Payload,
+    Source,
 }
 #[derive(Clone, Copy)]
 struct Request {
@@ -225,10 +225,10 @@ pub(crate) struct Reader {
     bias: Option<u64>,
     header_bytes: Box<[u8; 64]>,
     table: Vec<u8>,
-    payload: Vec<u8>,
+    bytes: Vec<u8>,
     header: Option<Header>,
     layout: Option<Layout>,
-    loads: Vec<Part>,
+    parts: Vec<Part>,
     stage: Stage,
     requests: Vec<Request>,
     next: usize,
@@ -250,10 +250,10 @@ impl Reader {
             bias,
             header_bytes: Box::new([0; 64]),
             table: Vec::new(),
-            payload: Vec::new(),
+            bytes: Vec::new(),
             header: None,
             layout: None,
-            loads: Vec::new(),
+            parts: Vec::new(),
             stage: Stage::Header,
             requests: vec![Request {
                 range: Range { start: 0, end: 64 },
@@ -272,7 +272,7 @@ impl Reader {
         let storage: &mut [u8] = match r.destination {
             Destination::Header => self.header_bytes.as_mut(),
             Destination::Table => &mut self.table,
-            Destination::Payload => &mut self.payload,
+            Destination::Source => &mut self.bytes,
         };
         Some((r.range.start, &mut storage[r.at..r.at + r.range.len()]))
     }
@@ -334,7 +334,7 @@ impl Reader {
         if mapped >= MAX_INITIALIZER {
             return Err(ElfError::Unsupported);
         }
-        let ranges = union(
+        let mut ranges = union(
             layout
                 .segments
                 .iter()
@@ -344,44 +344,53 @@ impl Reader {
                 })
                 .collect(),
         );
+        let load_ranges = ranges.len() as u64;
+        let head = Range { start: 0, end: 64 };
         let ph = Range {
             start: header.ph_offset,
             end: header.ph_offset + self.table.len() as u64,
         };
-        let metadata = union(vec![Range { start: 0, end: 64 }, ph]);
-        let reserved = (mapped as usize)
-            .checked_add(PAGE - 1)
-            .ok_or(ElfError::Bounds)?
-            & !(PAGE - 1);
-        self.payload = vec![0; reserved];
+        let metadata = union(vec![head, ph]);
+        ranges.extend_from_slice(&metadata);
+        let canonical = union(ranges);
+        // Header, PH table and load bytes have one canonical representation.
+        // Assign each union interval an owned offset before issuing payload
+        // requests. Metadata may be outside, inside, or split by the loads;
+        // no byte is requested twice and finish never repacks the image.
+        let reserved = canonical
+            .iter()
+            .try_fold(0usize, |n, part| n.checked_add(part.len()))
+            .ok_or(ElfError::Bounds)?;
+        self.bytes = vec![0; reserved];
+        self.parts = Vec::with_capacity(canonical.len());
         self.requests.clear();
         self.next = 0;
         let mut at = 0;
-        for &range in &ranges {
-            self.loads.push(Part { range, at });
+        for range in canonical {
+            self.parts.push(Part { range, at });
             for (meta, bytes) in [
-                (Range { start: 0, end: 64 }, self.header_bytes.as_slice()),
+                (head, self.header_bytes.as_slice()),
                 (ph, self.table.as_slice()),
             ] {
                 if let Some(r) = range.intersection(meta) {
-                    self.payload[at + (r.start - range.start) as usize
-                        ..at + (r.end - range.start) as usize]
-                        .copy_from_slice(
-                            &bytes[(r.start - meta.start) as usize..(r.end - meta.start) as usize],
-                        );
+                    let target = at + (r.start - range.start) as usize;
+                    let source = (r.start - meta.start) as usize;
+                    self.bytes[target..target + r.len()]
+                        .copy_from_slice(&bytes[source..source + r.len()]);
                 }
             }
             for r in missing(range, &metadata) {
                 self.requests.push(Request {
                     range: r,
                     at: at + (r.start - range.start) as usize,
-                    destination: Destination::Payload,
+                    destination: Destination::Source,
                 });
             }
             at += range.len();
         }
+
         self.work.headers = header.count as u64;
-        self.work.ranges = ranges.len() as u64;
+        self.work.ranges = load_ranges;
         self.work.mapped = mapped;
         self.work.zero = layout
             .segments
@@ -399,35 +408,15 @@ impl Reader {
         Ok(())
     }
 
-    /// If the first contiguous LOAD range includes both metadata blocks,
-    /// payload already contains the exact canonical source in file order.
-    /// A direct launch can take that allocation without another full copy.
-    pub fn finish_direct(mut self) -> Result<Prepared, ElfError> {
-        if self.stage != Stage::Done {
+    pub fn finish(self) -> Result<Prepared, ElfError> {
+        if self.stage != Stage::Done || self.work.transferred != self.bytes.len() as u64 {
             return Err(ElfError::Format);
         }
-        let header = self.header.as_ref().ok_or(ElfError::Format)?;
-        let metadata_end = 64.max(header.ph_offset + self.table.len() as u64);
-        if !self
-            .loads
-            .first()
-            .is_some_and(|part| part.range.start == 0 && part.range.end >= metadata_end)
-        {
-            return self.finish();
-        }
-        // Covered metadata makes transferred the size of the LOAD union.
-        // Payload capacity, however, is rounded from the sum of LOAD sizes.
-        // Compact aliases and sub-page inputs: even a tiny file prefix
-        // would otherwise keep a full staging page live across BSS mapping.
-        if self.work.transferred != self.work.mapped || self.work.mapped < PAGE as u64 {
-            return self.finish();
-        }
-        self.payload.truncate(self.work.transferred as usize);
-        let length = self.loads.last().ok_or(ElfError::Format)?.range.end;
+        let length = self.parts.last().ok_or(ElfError::Format)?.range.end;
         Ok(Prepared {
             source: Source {
-                bytes: self.payload,
-                parts: self.loads,
+                bytes: self.bytes,
+                parts: self.parts,
                 length,
             },
             layout: self.layout.ok_or(ElfError::Format)?,
@@ -436,70 +425,6 @@ impl Reader {
         })
     }
 
-    pub fn finish(self) -> Result<Prepared, ElfError> {
-        if self.stage != Stage::Done {
-            return Err(ElfError::Format);
-        }
-        let header = self.header.as_ref().ok_or(ElfError::Format)?;
-        let ph = Range {
-            start: header.ph_offset,
-            end: header.ph_offset + self.table.len() as u64,
-        };
-        let head = Range { start: 0, end: 64 };
-        let metadata = union(vec![head, ph]);
-        // These disjoint pieces are exactly the completed requests. Sorting
-        // their small index permits one linear copy of owned bytes; no pass
-        // over holes, byte bitmap, or repeated per-output-range source scan.
-        let mut pieces = vec![(head, self.header_bytes.as_slice())];
-        for r in missing(ph, &[head]) {
-            pieces.push((
-                r,
-                &self.table[(r.start - ph.start) as usize..(r.end - ph.start) as usize],
-            ));
-        }
-        for p in &self.loads {
-            for r in missing(p.range, &metadata) {
-                pieces.push((
-                    r,
-                    &self.payload[p.at + (r.start - p.range.start) as usize
-                        ..p.at + (r.end - p.range.start) as usize],
-                ));
-            }
-        }
-        pieces.sort_unstable_by_key(|(r, _)| r.start);
-        let mut bytes = Vec::with_capacity(self.work.transferred as usize);
-        let mut parts: Vec<Part> = Vec::new();
-        for (range, data) in pieces {
-            if let Some(last) = parts.last_mut() {
-                if range.start < last.range.end {
-                    return Err(ElfError::Format);
-                }
-                if range.start == last.range.end {
-                    last.range.end = range.end;
-                } else {
-                    parts.push(Part {
-                        range,
-                        at: bytes.len(),
-                    });
-                }
-            } else {
-                parts.push(Part { range, at: 0 });
-            }
-            bytes.extend_from_slice(data);
-        }
-        let length = parts.last().ok_or(ElfError::Format)?.range.end;
-        let source = Source {
-            bytes,
-            parts,
-            length,
-        };
-        Ok(Prepared {
-            source,
-            layout: self.layout.ok_or(ElfError::Format)?,
-            work: self.work,
-            file_length: self.file_length,
-        })
-    }
 }
 
 #[cfg(test)]

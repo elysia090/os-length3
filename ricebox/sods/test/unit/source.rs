@@ -59,7 +59,7 @@ fn staged_source_is_exact_and_aliases_do_not_charge_transport_twice() {
     let bytes = fixture();
     let (prepared, requests) = feed(&bytes);
     assert_eq!(requests, [(0, 64), (64, 168), (232, 24), (8192, 17)]);
-    assert_eq!(prepared.work.values(), [273, 3, 2, 290, 30, 232, 65536]);
+    assert_eq!(prepared.work.values(), [273, 3, 2, 290, 30, 232, 273]);
     for (offset, n) in [(0, 256), (8192, 17)] {
         assert_eq!(
             prepared.source.get(offset, n).unwrap(),
@@ -132,26 +132,26 @@ fn range_subtraction_matches_an_independent_small_byte_set() {
 }
 
 #[test]
-fn direct_source_moves_only_complete_file_ordered_payload() {
-    assert!(Reader::new(64, None).unwrap().finish_direct().is_err());
+fn canonical_source_keeps_the_same_storage_across_all_elf_file_layouts() {
+    assert!(Reader::new(64, None).unwrap().finish().is_err());
     let page = PAGE as u64;
     let exact = page - 256 - 17;
-    for (offset, size, middle, last_offset, reuse) in [
-        (0, 256, 17, 0x2040, false),
-        (0, 232, 17, 0x2040, false),
-        (0, 231, 17, 0x2040, false),
-        (8, 248, 17, 0x2040, false),
-        (0, 256, 17, 0x2000, false),
-        (0, 256, 17, 0x2010, false),
-        (0, 256, exact - 1, 0x12040, false),
-        (0, 256, exact, 0x12040, true),
-        (0, 256, exact + 1, 0x12040, true),
-        (0, 256, page, 0x12000, true), // Adjacent file ranges.
-        (0, 232, page, 0x12040, true),
-        (0, 231, page, 0x12040, false),
-        (8, 248, page, 0x12040, false),
-        (0, 256, page, 0x2000, false), // Whole alias of the last LOAD.
-        (0, 256, page, 0x11fff, false), // A single shared file byte.
+    for (offset, size, middle, last_offset) in [
+        (0, 256, 17, 0x2040),
+        (0, 232, 17, 0x2040),
+        (0, 231, 17, 0x2040),
+        (8, 248, 17, 0x2040),
+        (0, 256, 17, 0x2000),
+        (0, 256, 17, 0x2010),
+        (0, 256, exact - 1, 0x12040),
+        (0, 256, exact, 0x12040),
+        (0, 256, exact + 1, 0x12040),
+        (0, 256, page, 0x12000), // Adjacent file ranges.
+        (0, 232, page, 0x12040),
+        (0, 231, page, 0x12040),
+        (8, 248, page, 0x12040),
+        (0, 256, page, 0x2000), // Whole alias of the last LOAD.
+        (0, 256, page, 0x11fff), // A single shared file byte.
     ] {
         let mut bytes = fixture();
         if middle > 17 {
@@ -162,7 +162,13 @@ fn direct_source_moves_only_complete_file_ordered_payload() {
         put(&mut bytes, 64 + 2 * 56 + 8, 8, last_offset);
         put(&mut bytes, 64 + 8, 8, offset);
         put(&mut bytes, 64 + 32, 8, size);
-        let (reference, expected_requests) = feed(&bytes);
+        let mut coverage = vec![0u8; bytes.len()];
+        for b in coverage.iter_mut().take(232) {
+            *b = 1;
+        }
+        for (offset, length) in [(offset,size), (0x2000,middle), (last_offset,17)] {
+            coverage[offset as usize..(offset + length) as usize].fill(1);
+        }
         let mut reader = Reader::new(bytes.len() as u64, None).unwrap();
         let mut requests = Vec::new();
         while let Some((at, out)) = reader.request() {
@@ -170,15 +176,28 @@ fn direct_source_moves_only_complete_file_ordered_payload() {
             out.copy_from_slice(&bytes[at as usize..at as usize + out.len()]);
             reader.commit().unwrap();
         }
-        let payload = reader.payload.as_ptr();
-        let direct = reader.finish_direct().unwrap();
-        assert_eq!(direct.source.bytes.as_ptr() == payload, reuse);
-        assert_eq!(requests, expected_requests);
-        assert_eq!(direct.work.values(), reference.work.values());
-        assert_eq!(direct.file_length, reference.file_length);
-        assert_eq!(direct.source.encoded_len(), reference.source.encoded_len());
-        assert_eq!(direct.source.encode(), reference.source.encode());
-        assert!(direct.source.get(256, 1).is_err());
-        assert!(crate::elf::Image::from_layout(direct.source, direct.layout).is_ok());
+        let allocation = reader.bytes.as_ptr();
+        let prepared = reader.finish().unwrap();
+        assert_eq!(prepared.source.bytes.as_ptr(), allocation, "no finish-time rebuild");
+        let stored = coverage.iter().map(|&x| usize::from(x)).sum::<usize>();
+        assert_eq!(prepared.source.bytes.len(), stored);
+        assert_eq!(prepared.work.reserved, stored as u64);
+        assert_eq!(prepared.work.transferred, stored as u64);
+        let mut observed = vec![0; bytes.len()];
+        for (start, count) in requests {
+            for n in start as usize..start as usize + count {
+                observed[n] += 1;
+            }
+        }
+        assert_eq!(coverage, observed, "each required source byte is requested exactly once");
+        for (at, &present) in coverage.iter().enumerate() {
+            let source = prepared.source.get(at as u64, 1);
+            if present != 0 {
+                assert_eq!(source.unwrap(), &bytes[at..at + 1]);
+            } else {
+                assert!(source.is_err());
+            }
+        }
+        assert!(crate::elf::Image::from_layout(prepared.source, prepared.layout).is_ok());
     }
 }

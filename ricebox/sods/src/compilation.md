@@ -214,15 +214,18 @@ headers. Only after the complete layout and initialized-image budget have passed
 does it request the sorted union of nonempty PT_LOAD file ranges. Header and
 program-header bytes already received are subtracted from those requests. The
 embedding copies each requested contiguous interval once; it neither parses ELF
-nor copies holes, trailing sections, or a whole caller-owned container.
+nor copies holes, trailing sections, or a whole caller-owned container. All image
+entries write the remaining load bytes directly into the final immutable
+source. Finalizing admission moves that allocation without copying it.
 
 `Image.source` is an immutable observation of that transport: `transferred` is
 the sum of actual requested intervals, `headers` is the program-header count,
 and `ranges` counts merged nonempty load-file intervals. `mapped` counts each
 private mapping's initialized file bytes (including duplicate source mappings);
 `zero` counts declared BSS. `staged` is the separate 64-byte header plus program-
-header storage. `reserved` is the source payload staging allocation, rounded
-from `mapped` to 64 KiB, not from the largest original file offset.
+header storage. `reserved` counts the exact bytes in the canonical owned
+source, including metadata once. It equals `transferred`: neither duplicate
+load mappings nor the largest original file offset inflate this allocation.
 
 The public profile admits at most 32 nonempty load mappings. A per-mapping
 initialized payload that alone reaches the 8-MiB initialized-image ceiling is

@@ -63,7 +63,7 @@ test('large offset and ignored trailer are not a transfer or memory reservation'
   f.elf.copy(elf);f.elf.copy(elf,off,data.off,data.off+data.size);elf[data.off]=99;
   elf.writeBigUInt64LE(BigInt(off),data.p+8);
   const im=await verify(f,elf);
-  assert.ok(im.source.transferred<1024);assert.equal(im.source.reserved,65536);
+  assert.ok(im.source.transferred<1024);assert.equal(im.source.reserved,im.source.transferred);
   elf[elf.length-1]=91;
   assert.deepEqual((await open(translator))(elf).bytes,im.bytes);
 });
@@ -72,7 +72,7 @@ test('a genuinely needed load over one MiB, BSS and headers are accounted separa
   const im=await verify(f);
   assert.ok(im.source.mapped>1048576);assert.ok(im.source.zero>=4097);
   const ph=56*rows(f.elf).length;assert.equal(im.source.staged,64+ph);
-  assert.equal(im.source.reserved,Math.ceil(im.source.mapped/65536)*65536);
+  assert.equal(im.source.reserved,im.source.transferred);
 });
 test('two distinct MAP_PRIVATE virtual ranges share immutable source, not guest writes',async()=>{
   const ld='ENTRY(_start) PHDRS{ t PT_LOAD FLAGS(5); a PT_LOAD FLAGS(6); b PT_LOAD FLAGS(6); } SECTIONS{ . = 0x401000; .text : { *(.text) } :t . = 0x410000; .left : { *(.left) } :a . = 0x420000; .right : { *(.right) } :b }';
