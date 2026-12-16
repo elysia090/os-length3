@@ -145,12 +145,17 @@ fn a_side_target_is_not_erased_by_the_first_record_of_a_run() {
     assert_eq!(cpu.pc, ENTRY + 6);
 }
 
-fn closed_payload(body: &[&[u8]], counter_width: Width) -> (Memory, Span, u64) {
+fn closed_payload(body: &[&[u8]], counter_width: Width, direct: bool) -> (Memory, Span, u64) {
     const HEAD: u64 = 0x4000;
     let mut bytes: Vec<u8> = body.iter().flat_map(|op| op.iter().copied()).collect();
     if counter_width == Width::Qword { bytes.push(0x48); }
-    // dec %ecx/rcx; jz end; jmp *%rdx
-    bytes.extend_from_slice(&[0xff, 0xc9, 0x74, 2, 0xff, 0xe2]);
+    bytes.extend_from_slice(&[0xff, 0xc9]); // dec %ecx/rcx
+    if direct {
+        let displacement = -i8::try_from(bytes.len() + 2).unwrap();
+        bytes.extend_from_slice(&[0x75, displacement as u8]);
+    } else {
+        bytes.extend_from_slice(&[0x74, 2, 0xff, 0xe2]); // jz end; jmp *%rdx
+    }
     let mut memory = Memory::default();
     let mut index = SpanIndex::new(8);
     let frame = memory.new_frame(&bytes);
@@ -159,7 +164,7 @@ fn closed_payload(body: &[&[u8]], counter_width: Width) -> (Memory, Span, u64) {
     let mut work = Work::default();
     let first = decode_for_entry(&memory, HEAD, &mut work).unwrap().rule.instruction;
     let span = Span::discover_reached(&memory, HEAD, first, &mut work).unwrap();
-    assert_eq!(span.starts, body.len() as u32 + 3);
+    assert_eq!(span.starts, body.len() as u32 + if direct { 2 } else { 3 });
     assert_eq!(span.bytes, bytes);
     (memory, span, HEAD + bytes.len() as u64)
 }
@@ -222,24 +227,26 @@ fn closed_payloads_match_scalar_flags_registers_and_each_resume_cut() {
     ];
 
     for &(name, width, composed, body) in cases {
-        let (memory, span, end) = closed_payload(body, width);
-        assert_eq!(span.latch.as_ref().unwrap().payload.is_some(), composed, "{name}");
-        let mut hot = HotLoops::new(span.head, PAGE as u32);
-        for seed in [0, 1, 2, u64::MAX, 0x8000_0000_ffff_fff0, 0x7fff_ffff_8000_0000] {
-            for counter in [0, 1, 2, 3, 11, 40] {
-                let mut start = Cpu { pc: span.head, ..Cpu::default() };
-                start.registers[0] = seed;
-                start.registers[1] = if width == Width::Dword { counter | (1 << 60) } else { counter };
-                start.registers[2] = span.head;
-                for first in 0..span.starts * 8 {
-                    let mut expected = start.clone();
-                    let mut observed = start.clone();
-                    for grant in [first, span.starts * 32 + 3] {
-                        let retired = scalar_budget(&memory, &mut expected, end, grant);
-                        assert_eq!(span.run(&mut observed, &memory, grant, &mut hot).unwrap_or(0),
-                            retired, "{name}: seed={seed:x} counter={counter} cut={first} grant={grant}");
-                        assert_eq!(observed, expected,
-                            "{name}: seed={seed:x} counter={counter} cut={first} grant={grant}");
+        for direct in [false, true] {
+            let (memory, span, end) = closed_payload(body, width, direct);
+            assert_eq!(span.latch.as_ref().unwrap().payload.is_some(), composed, "{name}");
+            let mut hot = HotLoops::new(span.head, PAGE as u32);
+            for seed in [0, 1, 2, u64::MAX, 0x8000_0000_ffff_fff0, 0x7fff_ffff_8000_0000] {
+                for counter in [0, 1, 2, 3, 11, 40] {
+                    let mut start = Cpu { pc: span.head, ..Cpu::default() };
+                    start.registers[0] = seed;
+                    start.registers[1] = if width == Width::Dword { counter | (1 << 60) } else { counter };
+                    start.registers[2] = span.head;
+                    for first in 0..span.starts * 8 {
+                        let mut expected = start.clone();
+                        let mut observed = start.clone();
+                        for grant in [first, span.starts * 32 + 3] {
+                            let retired = scalar_budget(&memory, &mut expected, end, grant);
+                            assert_eq!(span.run(&mut observed, &memory, grant, &mut hot).unwrap_or(0),
+                                retired, "{name}: seed={seed:x} counter={counter} cut={first} grant={grant}");
+                            assert_eq!(observed, expected,
+                                "{name}: seed={seed:x} counter={counter} cut={first} grant={grant}");
+                        }
                     }
                 }
             }
@@ -250,18 +257,63 @@ fn closed_payloads_match_scalar_flags_registers_and_each_resume_cut() {
 #[test]
 fn one_grant_completes_hundreds_of_millions_of_affine_laps() {
     let body: &[&[u8]] = &[&[0x83, 0xc0, 3], &[0x83, 0xc0, 3], &[0x83, 0xe8, 9], &[0x83, 0xf8, 2]];
-    let (memory, span, exit) = closed_payload(body, Width::Dword);
-    assert!(matches!(span.latch.as_ref().unwrap().payload, Some(LapEffect::Add(_))));
+    for direct in [false, true] {
+        let (memory, span, exit) = closed_payload(body, Width::Dword, direct);
+        assert!(matches!(span.latch.as_ref().unwrap().payload, Some(LapEffect::Add(_))));
+        let mut hot = HotLoops::new(span.head, PAGE as u32);
+        let mut cpu = Cpu { pc: span.head, ..Cpu::default() };
+        let count = 500_000_000u32;
+        cpu.registers[0] = 1;
+        cpu.registers[1] = u64::from(count);
+        cpu.registers[2] = span.head;
+        let retired = count * span.starts - u32::from(!direct);
+        assert_eq!(span.run(&mut cpu, &memory, u32::MAX, &mut hot), Some(retired));
+        assert_eq!(cpu.registers[0], u64::from(1u32.wrapping_sub(3 * count)));
+        assert_eq!(cpu.registers[1], 0);
+        assert_eq!(cpu.flags, 0x246);
+        assert_eq!(cpu.pc, exit);
+    }
+}
+
+
+#[test]
+fn direct_jnz_entered_on_its_own_uses_guest_zf_and_counts_one_instruction() {
+    let body: &[&[u8]] = &[&[0x83, 0xc0, 3], &[0x83, 0xc0, 3]];
+    let (memory, span, exit) = closed_payload(body, Width::Dword, true);
     let mut hot = HotLoops::new(span.head, PAGE as u32);
-    let mut cpu = Cpu { pc: span.head, ..Cpu::default() };
-    let count = 500_000_000u32;
-    cpu.registers[0] = 1;
-    cpu.registers[1] = u64::from(count);
-    cpu.registers[2] = span.head;
-    let retired = count * span.starts - 1; // Final JZ skips the indirect JMP.
-    assert_eq!(span.run(&mut cpu, &memory, u32::MAX, &mut hot), Some(retired));
-    assert_eq!(cpu.registers[0], u64::from(1u32.wrapping_sub(3 * count)));
-    assert_eq!(cpu.registers[1], 0);
-    assert_eq!(cpu.flags, 0x246);
-    assert_eq!(cpu.pc, exit);
+    for (counter, zero, next_pc) in [(0, false, span.head), (7, true, exit)] {
+        let mut cpu = Cpu { pc: span.pc(span.starts - 1), ..Cpu::default() };
+        cpu.registers[0] = 0xfedc_ba98_7654_3210;
+        cpu.registers[1] = counter;
+        if zero { cpu.flags |= 1 << 6; } else { cpu.flags &= !(1 << 6); }
+        let mut expected = cpu.clone();
+        expected.pc = next_pc;
+        assert_eq!(span.run(&mut cpu, &memory, 1, &mut hot), Some(1));
+        assert_eq!(cpu, expected);
+    }
+}
+
+#[test]
+fn direct_branch_to_another_start_is_not_a_closed_lap() {
+    let head = 0x4000;
+    let bytes = [
+        0x83, 0xc0, 3, 0x83, 0xc0, 3, // add $3,%eax twice
+        0xff, 0xc9, 0x75, 0xf9,       // dec %ecx; jnz head+3
+    ];
+    let mut memory = Memory::default();
+    let mut index = SpanIndex::new(8);
+    let frame = memory.new_frame(&bytes);
+    memory.map(head, frame, READ | EXECUTE, &mut index).unwrap();
+    memory.address_range(head, PAGE as u64);
+    let mut work = Work::default();
+    let first = decode_for_entry(&memory, head, &mut work).unwrap().rule.instruction;
+    let span = Span::discover_reached(&memory, head, first, &mut work).unwrap();
+    assert!(span.latch.is_none());
+    let mut hot = HotLoops::new(head, PAGE as u32);
+    let mut cpu = Cpu { pc: head, ..Cpu::default() };
+    cpu.registers[1] = 9;
+    assert_eq!(span.run(&mut cpu, &memory, 30, &mut hot), Some(2));
+    assert_eq!(cpu.pc, head + 6);
+    assert_eq!(cpu.registers[0], 6);
+    assert_eq!(cpu.registers[1], 9);
 }

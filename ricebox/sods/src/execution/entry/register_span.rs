@@ -37,9 +37,15 @@ struct Run {
 struct Latch {
     counter: Register,
     width: Width,
-    target: Register,
+    backedge: Backedge,
     exit: u64,
     payload: Option<LapEffect>,
+}
+
+#[derive(Clone, Copy)]
+enum Backedge {
+    Direct,
+    Register(Register),
 }
 
 fn shape(instruction: Instruction) -> Option<(Alu, Width, Register, Operand)> {
@@ -114,21 +120,50 @@ impl Span {
         }
     }
 
-    fn latch_at(&self, start: u64, dec: (u64, &RuleRecord), jz: (u64, &RuleRecord), indirect: (u64, &RuleRecord)) -> Option<Latch> {
+    fn append_latch(
+        &mut self, memory: &Memory, dec_pc: u64, dec: RuleRecord, work: &mut Work,
+    ) -> Option<()> {
         let Instruction::Alu(Alu::Dec, width @ (Width::Qword | Width::Dword),
-            Operand::Register(counter), Operand::Immediate(1)) = dec.1.rule.instruction else { return None };
-        let Instruction::Branch(4, displacement) = jz.1.rule.instruction else { return None };
-        let Instruction::Indirect(false, Operand::Register(target)) = indirect.1.rule.instruction else { return None };
-        if start != dec.0 || dec.0.checked_add(u64::from(dec.1.rule.length))? != jz.0
-            || jz.0.checked_add(u64::from(jz.1.rule.length))? != indirect.0
-            || counter.high || target.high || counter.index == target.index
-            || self.register.index == counter.index || self.register.index == target.index
-        {
+            Operand::Register(counter), Operand::Immediate(1)) = dec.rule.instruction else { return None };
+        if counter.high || self.register.index == counter.index { return None; }
+
+        let branch_pc = dec_pc.checked_add(u64::from(dec.rule.length))?;
+        let branch = crate::rule::decode_for_entry(memory, branch_pc, work).ok()?;
+        let next = branch_pc.checked_add(u64::from(branch.rule.length))?;
+        let (backedge, exit, end, indirect) = match branch.rule.instruction {
+            Instruction::Branch(5, displacement)
+                if next.wrapping_add_signed(displacement) == self.head =>
+            {
+                (Backedge::Direct, next, next, None)
+            }
+            Instruction::Branch(4, displacement) => {
+                let jump = crate::rule::decode_for_entry(memory, next, work).ok()?;
+                let Instruction::Indirect(false, Operand::Register(target)) = jump.rule.instruction else { return None };
+                if target.high || target.index == counter.index || target.index == self.register.index {
+                    return None;
+                }
+                let end = next.checked_add(u64::from(jump.rule.length))?;
+                (Backedge::Register(target), next.wrapping_add_signed(displacement), end, Some((next, jump)))
+            }
+            _ => return None,
+        };
+        u32::try_from(end.checked_sub(self.head)?).ok()?;
+        let records = [(dec_pc, dec), (branch_pc, branch)].into_iter().chain(indirect);
+        let address = memory.address_view();
+        if !records.clone().all(|(pc, record)| {
+            let bytes = record.bytes.as_slice();
+            executable_bytes(memory, pc, bytes).is_some()
+                && (0..bytes.len()).all(|n| address.resolve(pc + n as u64, 1, crate::memory::EXECUTE).is_some())
+        }) {
             return None;
         }
-        let exit = indirect.0.wrapping_add_signed(displacement);
+
+        for (_, record) in records {
+            self.record(&record, record.bytes.as_slice());
+        }
         let payload = LapEffect::compose(&self.runs, self.width);
-        Some(Latch { counter, width, target, exit, payload })
+        self.latch = Some(Latch { counter, width, backedge, exit, payload });
+        Some(())
     }
 
     /// The owner reached this exact PC. Equal instruction bytes can prove a
@@ -175,26 +210,8 @@ impl Span {
             pc = pc.checked_add(size as u64)?;
         }
         if span.starts == 0 { return None; }
-        if let Some((dec_pc, dec)) = tail
-            && matches!(dec.rule.instruction, Instruction::Alu(Alu::Dec, ..))
-            && let Some(jz_pc) = dec_pc.checked_add(u64::from(dec.rule.length))
-            && let Ok(jz) = crate::rule::decode_for_entry(memory, jz_pc, work)
-            && matches!(jz.rule.instruction, Instruction::Branch(4, _))
-            && let Some(jmp_pc) = jz_pc.checked_add(u64::from(jz.rule.length))
-            && let Ok(jmp) = crate::rule::decode_for_entry(memory, jmp_pc, work)
-            && let Some(end) = jmp_pc.checked_add(u64::from(jmp.rule.length))
-            && u32::try_from(end - head).is_ok()
-            && [dec_pc, jz_pc, jmp_pc].into_iter().zip([dec, jz, jmp]).all(|(at, record)| {
-                let bytes = record.bytes.as_slice();
-                executable_bytes(memory, at, bytes).is_some()
-                    && (0..bytes.len()).all(|n| address.resolve(at + n as u64, 1, crate::memory::EXECUTE).is_some())
-            })
-            && let Some(latch) = span.latch_at(dec_pc, (dec_pc, &dec), (jz_pc, &jz), (jmp_pc, &jmp))
-        {
-            for record in [dec, jz, jmp] {
-                span.record(&record, record.bytes.as_slice());
-            }
-            span.latch = Some(latch);
+        if let Some((pc, record)) = tail {
+            let _ = span.append_latch(memory, pc, record, work);
         }
         Some(span)
     }
@@ -250,26 +267,33 @@ impl Span {
                 at += 1;
                 left -= 1;
             }
-            if left != 0 && at == size + 1 {
-                let taken = if state.dec.is_some() { counter == 0 } else { cpu.condition(4) };
+            if left == 0 { break; }
+            if at == size + 1 {
+                let zero = if state.dec.is_some() { counter == 0 } else { cpu.condition(4) };
                 left -= 1;
-                if taken {
+                if zero {
                     next = Some(latch.exit);
                     break;
                 }
                 at += 1;
             }
-            // An unclosed edge remains exactly at JMP for target resolution.
-            if left == 0 || cpu.read(latch.target, Width::Qword) != self.head { break; }
+            let terminal_discount = match latch.backedge {
+                Backedge::Direct => 0,
+                Backedge::Register(target) => {
+                    // An unclosed edge remains exactly at JMP for target resolution.
+                    if left == 0 || cpu.read(target, Width::Qword) != self.head { break; }
+                    left -= 1;
+                    1
+                }
+            };
             hot.leave();
-            left -= 1;
             at = 0;
 
-            // All remaining complete laps are register-only. DEC and JZ
-            // retire on every lap, JMP only on nonterminal laps. A zero
-            // counter wraps too late to terminate in a u32-sized grant.
-            let cost = u64::from(size) + 3;
-            let terminal = counter != 0 && counter <= (u64::from(left) + 1) / cost;
+            // DEC and its branch retire in all laps. A separate indirect
+            // jump is taken in nonterminal laps only. A zero counter wraps
+            // too late to terminate in a u32-sized grant.
+            let cost = u64::from(size) + 2 + terminal_discount;
+            let terminal = counter != 0 && counter <= (u64::from(left) + terminal_discount) / cost;
             let laps = if terminal { counter } else { u64::from(left) / cost };
             if laps != 0 {
                 if let Some(effect) = latch.payload {
@@ -283,7 +307,7 @@ impl Span {
                 state.dec = Some(counter.wrapping_sub(laps - 1));
                 counter = counter.wrapping_sub(laps) & latch.width.mask();
                 wrote_counter = true;
-                left -= (laps * cost - u64::from(terminal)) as u32;
+                left -= (laps * cost - u64::from(terminal) * terminal_discount) as u32;
                 if terminal {
                     next = Some(latch.exit);
                     break;

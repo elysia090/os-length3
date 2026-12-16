@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {test, type TestContext} from 'node:test';
 import {open, openDirect, openFixed, run} from '../../src/sdk/index.ts';
 import {assemble, module, type Fixture} from './support.ts';
@@ -195,6 +199,47 @@ test('Direct retires the actual indirect register cycle through the terminal JZ 
   assert.equal(cut.gpr[11], 0n);
   assert.equal(cut.gpr[12], BigInt(length * laps));
   assert.equal(cut.flags & 0x8d5n, 0x44n);
+});
+
+test('the same reached DEC/JNZ span does not depend on an unrelated initial NOP', async t => {
+  const laps = 5000;
+  const body = 60;
+  const witness = await assemble([
+    'nop', 'init:', 'xor %r8d,%r8d', `mov $${laps},%ecx`,
+    'head:', `.rept ${body}`, 'add $1,%r8d', '.endr',
+    'dec %ecx', 'jnz head', 'end:', 'push %r8', 'mov %rsp,%rsi', 'mov $8,%edx',
+    'mov $1,%edi', 'mov $1,%eax', 'syscall', 'mov $37,%edi', 'mov $60,%eax', 'syscall',
+  ].join('\n'));
+  const launch = await openDirect(module);
+  const directory = await mkdtemp(join(tmpdir(), 'sods-direct-latch-'));
+  try {
+    for (const enterNop of [false, true]) {
+      const bytes = Buffer.from(witness.bytes);
+      const entry = witness.symbols.get(enterNop ? '_start' : 'init');
+      assert(entry !== undefined);
+      bytes.writeBigUInt64LE(entry, 24); // Only ELF e_entry changes, not the code or its addresses.
+      const binary = join(directory, enterNop ? 'nop' : 'skip');
+      await writeFile(binary, bytes, {mode: 0o700});
+      const native = spawnSync(binary, [], {timeout: 3000});
+      assert.ifError(native.error);
+      assert.equal(native.status, 37);
+      assert.equal(native.stdout.readBigUInt64LE(), BigInt(body * laps));
+      const loopWork = BigInt(laps * (body + 2));
+      const grant = Number(loopWork) + 2 + Number(enterNop);
+      const cut = await observed(t, launch, {...witness, bytes, native}, grant);
+      assert.equal(cut.stop, 0);
+      assert.equal(cut.pc, witness.symbols.get('end'));
+      assert.equal(cut.retired, BigInt(grant));
+      assert.equal(cut.units, cut.retired);
+      assert.equal(cut.entryRetired, loopWork);
+      assert.equal(cut.entries, 1n);
+      assert.equal(cut.tierRetired, 0n);
+      assert.equal(cut.gpr[8], BigInt(laps * body));
+      assert.equal(cut.gpr[1], 0n);
+    }
+  } finally {
+    await rm(directory, {recursive: true, force: true});
+  }
 });
 
 test('Direct keeps proven arithmetic and bitwise laps in one reached span', async t => {
