@@ -105,12 +105,6 @@ impl Shape {
         }
         Some(Self { counter:counter.index, width, live, written, exit, floating, single_float })
     }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn remaining_work(self, plan: &crate::region::Plan, cpu: &crate::cpu::Cpu) -> u64 {
-        (cpu.registers[self.counter as usize] & self.width.mask())
-            .saturating_sub(1).saturating_mul(plan.operations.len() as u64)
-    }
 }
 
 #[cfg(test)]

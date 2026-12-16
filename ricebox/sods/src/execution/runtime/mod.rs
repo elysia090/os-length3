@@ -1260,18 +1260,18 @@ impl Engine {
                     return None;
                 }
             }
-            #[cfg(target_arch = "wasm32")]
-            if self.cpu.pc == target && target < pc && self.code.allows_direct_loops()
-                && self.hot.unseen_backedge(pc)
-                && self.prepare_observed_loop(target, pc, matches!(ins, Instruction::Branch(5, _)))
-            {
-                self.hot.branch(pc, target, true, self.work.retired);
-                self.work.promoted += 1;
-                return Some(Stop::PreparationRequested { header: target, backedge: pc });
-            }
-            if self.hot.branch(pc,target,self.cpu.pc==target,self.work.retired)
-                && self.prepare_region(target, Some(pc)) {
-                self.work.promoted+=1;return Some(Stop::PreparationRequested{header:target,backedge:pc});
+            if let Some(returned) = self.hot.observe_branch(pc, target, self.cpu.pc == target, self.work.retired) {
+                #[cfg(target_arch = "wasm32")]
+                if returned.evaluate_reached && target < pc && self.code.allows_direct_loops()
+                    && self.prepare_observed_loop(target, pc, matches!(ins, Instruction::Branch(5, _)), &returned)
+                {
+                    self.work.promoted += 1;
+                    return Some(Stop::PreparationRequested { header: target, backedge: pc });
+                }
+                if returned.ordinary && self.prepare_region(target, Some(pc)) {
+                    self.work.promoted += 1;
+                    return Some(Stop::PreparationRequested { header: target, backedge: pc });
+                }
             }
         }
         None
@@ -1608,28 +1608,52 @@ impl Engine {
     #[cfg(target_arch = "wasm32")]
     #[cold]
     #[inline(never)]
-    fn prepare_observed_loop(&mut self, entry: u64, closing: u64, jnz: bool) -> bool {
+    fn prepare_observed_loop(
+        &mut self, entry: u64, closing: u64, jnz: bool, returned: &crate::hot::LoopReturn,
+    ) -> bool {
+        use crate::hot::ReachedLap;
         if !self.static_process || self.linked.is_none() || self.external_calls
             || self.acknowledged_enabled() || !self.memory.local_read_scope()
         {
             return false;
         }
+        let revisit = if jnz {
+            match self.hot.reached_lap(returned, &self.cpu.registers) {
+                ReachedLap::Discover => None,
+                ReachedLap::Offer(plan) => Some(plan),
+                ReachedLap::NoOffer => return false,
+            }
+        } else if returned.first {
+            None
+        } else {
+            return false;
+        };
         let code = &mut self.code;
         if code.ready(entry, &self.index, &self.memory) {
             return false;
+        }
+        if let Some(plan) = revisit
+            && plan.entry == entry
+            && plan.dependencies.iter().all(|&h|
+                self.index.authorize(h, |a, source| self.memory.authorized(a, source)))
+        {
+            return code.prepare(plan);
         }
         // Prove the same reached lap before choosing how to execute it.
         // Neither padding nor a long vector body requires an open CFG walk.
         if jnz && let Some(plan) = self.graph.observed_register_lap(
             entry, closing, &self.index, true, |pc| code.ready(pc, &self.index, &self.memory),
         ) {
-            let demand = if plan.owner_local() {
-                crate::tier::fp_tape::Shape::recognize(&plan.operations)
-                    .map(|shape| shape.remaining_work(&plan, &self.cpu))
-            } else {
-                plan.predicted_register_work(&self.cpu.registers)
-            };
-            return demand.is_some_and(|work| self.hot.initial_demand(work)) && code.prepare(plan);
+            if let Some(demand) = plan.countdown_demand() {
+                if self.hot.initial_demand(demand.work(&self.cpu.registers)) {
+                    return code.prepare(plan);
+                }
+                self.hot.defer_lap(returned, plan, demand);
+            }
+            return false;
+        }
+        if !returned.first {
+            return false;
         }
         let Some(plan) = self.graph.observed_word_copy(
             entry, &self.index, |pc| code.ready(pc, &self.index, &self.memory),

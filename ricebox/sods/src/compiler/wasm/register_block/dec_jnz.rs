@@ -264,12 +264,12 @@ impl<'a> DecLatch<'a> {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(super) fn remaining_work(&self, registers: &[u64; 16]) -> Option<u64> {
-        if !self.independent {
-            return None;
-        }
-        let count = registers[(self.counter - REGS) as usize] & self.width.mask();
-        Some(count.saturating_sub(1).saturating_mul(self.lap_cost as u64))
+    pub(super) fn demand(&self) -> Option<CountdownDemand> {
+        self.independent.then_some(CountdownDemand {
+            counter: (self.counter - REGS) as u8,
+            width: self.width,
+            lap_work: self.lap_cost as u64,
+        })
     }
 
     fn cost(&self) -> i32 {

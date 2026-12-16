@@ -143,6 +143,13 @@ NOPs retain their PC and budget position, including before the first
 arithmetic operation. They do not split a scalar recurrence. A refused
 FP operation publishes only completed work up to that exact PC.
 
+A short visit can retain an observed countdown without generating a module.
+Its later return uses the current counter and the actual cost of the proved
+lap. Completed returns can also pay for generation across several calls.
+The normal generation floor is unchanged. These candidates own no bindings:
+preparation checks their live dependencies again, and an independently bound
+version must still satisfy the ordinary owner and cut checks.
+
 Register-only packed 32-bit addition and subtraction can keep XMM lanes
 in Wasm locals through full laps. The body executes every lane operation,
 then preserves the exact PC, flags, counter and registers at a grant

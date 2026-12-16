@@ -15,6 +15,8 @@ mod xmm_bitlap;
 pub(crate) mod xmm_loop;
 mod register_block;
 pub(crate) use register_block::unfinished_register_chain;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use register_block::CountdownDemand;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) use register_block::handoff_lap::join as join_handoff_lap;
 #[cfg(any(test, target_arch = "wasm32"))]

@@ -14,6 +14,26 @@ pub(super) use dec_jnz::DecLatch;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) use dec_jnz::HandoffCountdown;
 
+/// The schedule of a proved straight lap is independent of profile history.
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy)]
+pub(crate) struct CountdownDemand {
+    pub(crate) counter: u8,
+    pub(crate) width: Width,
+    pub(crate) lap_work: u64,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl CountdownDemand {
+    pub(crate) fn work(self, registers: &[u64; 16]) -> u64 {
+        // The observed taken branch reaches the actual next counter value.
+        // Charge only laps that can return, excluding the terminal lap.
+        (registers[self.counter as usize] & self.width.mask())
+            .saturating_sub(1)
+            .saturating_mul(self.lap_work)
+    }
+}
+
 // These steps still consume one unit and keep their own PC for short
 // grants. Only their data/flags effect disappears from a certified lap.
 // A 32-bit self-MOV clears the high half; a memory read can fault.
@@ -128,10 +148,17 @@ impl Plan {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn predicted_register_work(&self, registers: &[u64; 16]) -> Option<u64> {
+    pub(crate) fn countdown_demand(&self) -> Option<CountdownDemand> {
+        if self.owner_local() {
+            let shape = fp_tape::Shape::recognize(&self.operations)?;
+            return Some(CountdownDemand {
+                counter: shape.counter,
+                width: shape.width,
+                lap_work: self.operations.len() as u64,
+            });
+        }
         let chain = RegisterLoop::from_operations(self.entry, &self.operations)?;
-        let latch = DecLatch::recognize(&chain)?;
-        latch.remaining_work(registers)
+        DecLatch::recognize(&chain)?.demand()
     }
 }
 
