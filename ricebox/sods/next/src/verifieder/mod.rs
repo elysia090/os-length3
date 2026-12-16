@@ -202,6 +202,11 @@ fn check_source(source: &Source, d: usize) -> Result<(), Error> {
 
 fn after_row(row: &[u64], earlier: &Matrix, d: usize, algebra: Algebra) -> Row {
     let mut out: Row = vec![0; d];
+    accumulate_after(&mut out, row, earlier, d, algebra);
+    out
+}
+
+fn accumulate_after(out: &mut [u64], row: &[u64], earlier: &Matrix, d: usize, algebra: Algebra) {
     for (&a, input) in row.iter().zip(earlier.chunks_exact(d)) {
         if a == 0 {
             continue;
@@ -220,11 +225,18 @@ fn after_row(row: &[u64], earlier: &Matrix, d: usize, algebra: Algebra) -> Row {
             }
         }
     }
-    out
 }
 
 fn compose(later: &Matrix, earlier: &Matrix, d: usize, algebra: Algebra) -> Matrix {
-    later.chunks_exact(d).flat_map(|row| after_row(row, earlier, d, algebra)).collect()
+    // Both matrices have the checked dimensions. Each destination row is
+    // already zero; no intermediate row is allocated then copied out.
+    debug_assert_eq!(later.len(), d*d);
+    debug_assert_eq!(earlier.len(), d*d);
+    let mut out = vec![0; d*d];
+    for (row, result) in later.chunks_exact(d).zip(out.chunks_exact_mut(d)) {
+        accumulate_after(result, row, earlier, d, algebra);
+    }
+    out
 }
 
 fn check_trees(source: &Source, claim: &Artifact, d: usize, identity: &Matrix) -> Result<Vec<Tree>, Error> {
@@ -304,8 +316,43 @@ fn check_jumps(source: &Source, claim: &Artifact, trees: &[Tree], d: usize) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::compiler::compile;
     use crate::model::Phase;
+
+    #[test]
+    fn composed_rows_are_independent_exact_products_in_each_algebra() {
+        let mut seed=0x9e37_79b9_7f4a_7c15u64;
+        let mut term=|| {
+            seed^=seed<<13; seed^=seed>>7; seed^=seed<<17;
+            match seed%5 {0|1=>0,2=>u64::MAX,_=>seed}
+        };
+        for algebra in [Algebra::Affine,Algebra::Or,Algebra::BitLinear] {
+            for d in [1,2,3,4,12,24,89] {
+                for _ in 0..8 {
+                    let a=(0..d*d).map(|_|term()).collect::<Matrix>();
+                    let b=(0..d*d).map(|_|term()).collect::<Matrix>();
+                    let out=compose(&a,&b,d,algebra);
+                    assert_eq!(out.len(),d*d);
+                    for r in 0..d {
+                        for col in 0..d {
+                            let expected=(0..d).fold(0u64,|current,i|{
+                                let lhs=a[r*d+i];
+                                let rhs=b[i*d+col];
+                                match algebra {
+                                    Algebra::Affine=>current.wrapping_add(lhs.wrapping_mul(rhs)),
+                                    Algebra::Or=>current|(lhs&rhs),
+                                    Algebra::BitLinear=>current^(lhs&rhs),
+                                }
+                            });
+                            assert_eq!(out[r*d+col],expected);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
 
     fn write(dst: usize, row: &[u64]) -> Cell {
         Cell::Write { dst, row: row.to_vec() }
