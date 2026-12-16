@@ -3,6 +3,7 @@ mod affine;
 mod decode;
 mod meaning;
 mod profile;
+pub(crate) mod protected;
 pub mod read_series;
 mod views;
 

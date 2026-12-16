@@ -1,0 +1,119 @@
+//! The fresh physical owner for the checked 32-bit boot handoff.
+//! This boundary does not implement instructions or devices.
+
+use crate::verifieder::boot::{self, PAGE, Plan, ProtectedEntry};
+use std::collections::BTreeMap;
+
+const PAGE_BYTES: usize = PAGE as usize;
+type Page = [u8; PAGE_BYTES];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    OutsideRam,
+}
+
+mod flags;
+pub use flags::{Cut, Stop};
+
+/// Fresh sparse RAM: checked immutable boot bytes, implicit zeros, and
+/// owner-private pages materialized only when a validated write touches them.
+pub struct ProtectedOwner<'a> {
+    boot: Plan<'a>,
+    state: ProtectedEntry,
+    retired: u64,
+    private: BTreeMap<u32, Box<Page>>,
+}
+
+impl<'a> ProtectedOwner<'a> {
+    pub fn attach(boot: Plan<'a>) -> Self {
+        Self {
+            state: boot.entry(),
+            retired: 0,
+            boot,
+            private: BTreeMap::new(),
+        }
+    }
+
+    pub fn entry(&self) -> ProtectedEntry {
+        self.boot.entry()
+    }
+
+    pub fn state(&self) -> ProtectedEntry {
+        self.state
+    }
+
+    pub fn private_pages(&self) -> usize {
+        self.private.len()
+    }
+
+    pub fn read(&self, address: u32, output: &mut [u8]) -> Result<(), Fault> {
+        if output.is_empty() {
+            return Ok(());
+        }
+        let checked = boot::claim(address, output.len()).map_err(|_| Fault::OutsideRam)?;
+        if self.private.is_empty() {
+            seed(&self.boot, checked.start, output);
+            return Ok(());
+        }
+        let mut done = 0;
+        for (base, offset, length) in windows(checked.start, checked.end) {
+            let chunk = &mut output[done..done + length];
+            if let Some(page) = self.private.get(&base) {
+                chunk.copy_from_slice(&page[offset..offset + length]);
+            } else {
+                seed(&self.boot, base + offset as u32, chunk);
+            }
+            done += length;
+        }
+        Ok(())
+    }
+
+    pub fn write(&mut self, address: u32, input: &[u8]) -> Result<(), Fault> {
+        if input.is_empty() {
+            return Ok(());
+        }
+        // Check the entire physical interval before changing any page.
+        let checked = boot::claim(address, input.len()).map_err(|_| Fault::OutsideRam)?;
+        let mut done = 0;
+        for (base, offset, length) in windows(checked.start, checked.end) {
+            let page = self.private.entry(base).or_insert_with(|| {
+                let mut bytes = Box::new([0; PAGE_BYTES]);
+                seed(&self.boot, base, bytes.as_mut());
+                bytes
+            });
+            page[offset..offset + length].copy_from_slice(&input[done..done + length]);
+            done += length;
+        }
+        Ok(())
+    }
+}
+
+fn windows(mut address: u32, end: u32) -> impl Iterator<Item = (u32, usize, usize)> {
+    std::iter::from_fn(move || {
+        if address >= end {
+            return None;
+        }
+        let offset = address % PAGE;
+        let length = (end - address).min(PAGE - offset);
+        let base = address - offset;
+        address += length;
+        Some((base, offset as usize, length as usize))
+    })
+}
+
+// The caller checks the RAM interval. Copy provenance is sealed in Plan.
+fn seed(boot: &Plan<'_>, address: u32, output: &mut [u8]) {
+    output.fill(0);
+    let end = address + output.len() as u32;
+    for (source, bytes) in boot.copies() {
+        let low = address.max(source);
+        let high = end.min(source + bytes.len() as u32);
+        if low < high {
+            output[(low - address) as usize..(high - address) as usize]
+                .copy_from_slice(&bytes[(low - source) as usize..(high - source) as usize]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

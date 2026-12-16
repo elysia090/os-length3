@@ -11,6 +11,7 @@ use crate::model::{
 mod closure;
 mod observations;
 mod newton;
+pub mod boot;
 pub mod elf;
 pub mod frontier;
 pub mod read_series;
