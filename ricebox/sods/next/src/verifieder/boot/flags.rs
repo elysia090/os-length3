@@ -1,9 +1,10 @@
 //! EFLAGS image and commit for nonvirtual protected32 CPL 0.
 //! Intel SDM Vol. 2B, PUSHFD and POPFD (Table 4-21).
 
-const RF:u32=1<<16;
+pub(crate) const RF:u32=1<<16;
 const ID:u32=1<<21;
 const POP_WRITABLE:u32=0x0024_7fd5;
+const IRET_WRITABLE:u32=POP_WRITABLE|RF|(1<<19)|(1<<20);
 
 // No asynchronous/tracing/task-boundary delivery in this profile.
 pub(crate) const EXCLUDED_FLAGS:u32=(1<<8)|(1<<9)|(1<<14)|RF|(1<<17);
@@ -28,6 +29,19 @@ pub(crate) fn admit_stack_flags(old:u32,undefined:u32,frame:u32)
     // This partial owner has no checked CPUID/ID-capability declaration.
     if (old ^ next)&ID!=0 { return Err(FlagsError::OutsideIdChange); }
     Ok((next,undefined & !defined))
+}
+
+/// Same-privilege IRETD at CPL 0, without VM, task or interrupt transition.
+pub(crate) fn admit_return_flags(old:u32,undefined:u32,frame:u32)
+    -> Result<(u32,u32),FlagsError>
+{
+    // VM selects a different frame shape instead of changing a flag in
+    // this shape. VIF and VIP are inert here (CR4.VME=PVI=0), not ignored.
+    let outside=frame & (EXCLUDED_FLAGS & !RF);
+    if outside!=0 {return Err(FlagsError::OutsideControl {bits:outside});}
+    let next=(old & !IRET_WRITABLE) | (frame & IRET_WRITABLE);
+    if ((old ^ next)|undefined)&ID!=0 {return Err(FlagsError::OutsideIdChange);}
+    Ok((next,undefined & !IRET_WRITABLE))
 }
 
 #[cfg(test)]

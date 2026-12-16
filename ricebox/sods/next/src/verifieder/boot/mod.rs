@@ -15,7 +15,7 @@ pub(crate) mod paging;
 pub use paging::{Level as PageLevel, PageError};
 mod flags;
 pub use flags::FlagsError;
-pub(crate) use flags::{EXCLUDED_FLAGS, admit_stack_flags, stack_image};
+pub(crate) use flags::{EXCLUDED_FLAGS, RF, admit_stack_flags, stack_image};
 mod segments;
 pub use segments::{DescriptorError, Segment, Segments};
 pub(crate) use segments::{GdtSlot, LongSegment, SegmentUse};

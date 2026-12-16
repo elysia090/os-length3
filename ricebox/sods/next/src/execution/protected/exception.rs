@@ -2,7 +2,8 @@
 
 use super::{Fault,ProtectedOwner};
 use crate::{compiler::x86::SynchronousFault,verifieder::boot::{
-    DescriptorError,GateError,ProtectedEntry,exception::{Frame,FrameError,GateSlot,TargetError},
+    DescriptorError,GateError,ProtectedEntry,
+    exception::{FRAME_BYTES,Frame,FrameError,GateSlot,InterruptReturnError,ReturnStack,Returned,TargetError},
 }};
 use std::ops::Range;
 
@@ -38,7 +39,7 @@ impl From<FrameError> for DeliveryError {
 pub(super) struct Prepared<'a,'b> {
     owner:&'a mut ProtectedOwner<'b>,
     range:Range<u32>,
-    bytes:[u8;12],
+    bytes:[u8;FRAME_BYTES],
     next:ProtectedEntry,
 }
 
@@ -75,4 +76,18 @@ impl Prepared<'_,'_> {
         self.owner.write_claimed(self.range,&self.bytes);
         *s=self.next;
     }
+}
+
+/// Both live reads are within the same exclusive owner interval. The
+/// return receipt has no outstanding stores or later faulting checks.
+pub(super) fn return_from(owner:&ProtectedOwner<'_>,s:&ProtectedEntry,address:u32,advance:u32)
+    -> Result<Returned,InterruptReturnError>
+{
+    let stack=ReturnStack::checked(s,address,advance)?;
+    let mut raw=[0;FRAME_BYTES];
+    owner.read_claimed(stack.range(),&mut raw);
+    let target=stack.admit(raw)?;
+    let mut descriptor=[0;8];
+    owner.read(target.address(),&mut descriptor).map_err(|_|InterruptReturnError::CodeRam)?;
+    target.admit(descriptor)
 }

@@ -5,7 +5,7 @@ Lean 4.27, standard library only. From the crate root:
 ```sh
 build="$(mktemp -d)"
 export LEAN_PATH="$build"
-for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries PermissionRun ReadWindow CountedRead OrderedRecords RepeatedStore PaidTail ExprCut MaskProjection LoadedTargetCut OwnerRequest TypedBank OwnerVectorStore TrailingStore QualifiedAddress CapabilityContract ProtectedControl ProtectedCpuId ProtectedException ProtectedFar ProtectedFetch ProtectedFlags ProtectedLong ProtectedLongRead ProtectedLongSegments; do
+for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries PermissionRun ReadWindow CountedRead OrderedRecords RepeatedStore PaidTail ExprCut MaskProjection LoadedTargetCut OwnerRequest TypedBank OwnerVectorStore TrailingStore QualifiedAddress CapabilityContract ProtectedControl ProtectedCpuId ProtectedException ProtectedFar ProtectedFetch ProtectedFlags ProtectedLong ProtectedLongRead ProtectedLongSegments ProtectedInterruptReturn; do
   lean -DwarningAsError=true -o "$build/$name.olean" "proof/$name.lean" || exit
 done
 cargo run --locked --offline --release --example replay_bodies -- "$build/bodies"

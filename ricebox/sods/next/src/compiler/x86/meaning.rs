@@ -162,11 +162,11 @@ impl Condition {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReturnFrame { Near, Far }
+pub enum ReturnFrame { Near, Far, Interrupt }
 
 impl ReturnFrame {
     pub(crate) fn words(self) -> u32 {
-        match self { Self::Near => 1, Self::Far => 2 }
+        match self { Self::Near => 1, Self::Far => 2, Self::Interrupt => 3 }
     }
 }
 

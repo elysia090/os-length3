@@ -274,9 +274,49 @@ A read-only probe found vector 6 and vectors 0, 13 and 14 empty; vector 29
 was the only nonzero slot. The ordinary and identification-only signed
 diagnostic cuts are unchanged. The synthetic delivery result is not
 evidence of a signed-installed exception path or of a full
-`SynchronousExceptions` capability. Nested failures, IRETD, error-word
-vectors and their priorities, CR2/#PF, paged frames, privilege/stack
-switches, external events, and general fault generation are not claimed.
+`SynchronousExceptions` capability. Nested failures, error-word vectors
+and their priorities, CR2/#PF, paged frames, privilege/stack switches,
+external events, and general fault generation are not claimed.
+
+### Same-owner return from a three-word exception frame
+
+The one-byte `CF` in flat, unpaged Protected32 is the typed interrupt
+return form of the same checked stack-return projection. At the funded
+cut, the verifier matches projected ESP and ESP+12 to the nonwrapping
+owned interval. It reads EIP, the low 16 bits of the selector slot, and
+the EFLAGS image. The chosen live GDT descriptor must be present,
+nonconforming, flat 32-bit CPL0 code with A already set. The cached
+original CS is not a substitute for this read. In this same-privilege
+form there is no fourth stack word and no SS reload.
+
+The CPL0 writable EFLAGS projection includes RF and VIF/VIP, unlike
+POPFD. The latter two are inert here (CR4.VME=PVI=0). Reserved bits
+stay unchanged; written bits cease to be undefined. TF, IF, NT and a
+saved VM bit leave this closed profile, as does an unknown or changing
+ID bit. This rejects the distinct return shape rather than silently
+ignoring a saved VM bit. CET, the MOV SS shadow, any NMI source or
+blocking state, task return, and all paged/privilege-changing IRET
+forms are outside scope.
+[Intel SDM, protected same-privilege IRETD](https://cdrdv2-public.intel.com/858446/253666-088-sdm-vol-2a.pdf#page=651);
+[AMD64 APM, resume flag](https://www.amd.com/content/dam/amd/en/documents/processor-tech-docs/programmer-references/24593.pdf#page=115).
+
+A successful return publishes CS:EIP, ESP and flags together, retires
+once, and counts 20 bytes read (frame + descriptor), no stores. Even
+at the exact budget it does not fetch the target. A refused return
+publishes no return state and retires zero beyond a completed prefix.
+This is an admission refusal, not hardware exception delivery or a
+claim about intermediate state on a real IRET fault. With no debug
+source, the live RF in an accepted return is observable at that cut;
+the first subsequently completed ordinary instruction clears it.
+Zero fuel or refusal of that next instruction does not consume it.
+
+A synthetic UD2 test uses real guest instructions in its handler to
+read and advance the saved EIP, then returns via IRETD. It exercises
+the untouched selector and flags, including RF, contiguous and
+cross-page frame storage, split grants, and subsequent retirement.
+A second handler deliberately leaves the saved PC unchanged and
+observes another delivery with no UD2 retirement. These cases do not
+modify the signed installer or advance either measured stock cut.
 
 ## Control-register setup and the first paged cut
 
@@ -574,6 +614,7 @@ lean -DwarningAsError=true proof/ProtectedLongSegments.lean
 lean -DwarningAsError=true proof/ProtectedLongRead.lean
 lean -DwarningAsError=true proof/ProtectedCpuId.lean
 lean -DwarningAsError=true proof/ProtectedException.lean
+lean -DwarningAsError=true proof/ProtectedInterruptReturn.lean
 cargo run --release --locked --offline --example stock_boot -- "$DEBIAN_INPUTS"
 cargo run --release --locked --offline --example stock_boot -- "$DEBIAN_INPUTS" --identity-only
 ```

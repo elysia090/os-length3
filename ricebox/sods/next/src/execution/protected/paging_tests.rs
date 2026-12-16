@@ -471,3 +471,18 @@ mod long_segments;
 
 #[path="long_reads_tests.rs"]
 mod long_reads;
+
+#[test]
+fn compatibility_iret_does_not_borrow_the_flat_three_word_return() {
+    let image=setup();
+    let mut owner=attach(&image);
+    let entries=map(&mut owner,false);
+    owner.write(PHYSICAL+OFFSET,&[0xcf]).unwrap();
+    activate(&mut owner,8192);
+    let before=owner.state();
+    let cut=owner.run(8192);
+    assert_eq!((cut.eip,cut.used,cut.retired,cut.read,cut.written,cut.stop),
+        (before.eip,0,0,0,0,Stop::OutsideCompatibilityEffect {byte:0xcf}));
+    assert_eq!(owner.state(),before);
+    for (slot,old) in entries {assert_eq!(get(&owner,slot),old|0x20);}
+}

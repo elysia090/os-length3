@@ -1,6 +1,6 @@
 //! One mode-checked boot interval through its first typed effect.
 
-use super::{exception, far, paged_effect, DeliveryError, Fault, PagedDescriptorError, PagedOperandError, PagedReturnError, ProtectedOwner, WideRegisters};
+use super::{exception, far, paged_effect, DeliveryError, Fault, InterruptReturnError, PagedDescriptorError, PagedOperandError, PagedReturnError, ProtectedOwner, WideRegisters};
 use crate::{
     compiler::{self, x86::{RegisterWrite, ReturnFrame, SegmentRegister, Select, SynchronousFault, Value, TableRegister, protected::{
         self, After, Effect, Known, Layout, Operation, Outside, ReadTarget, WriteSource, DF, DF_SLOT, FLAG_SNAPSHOT, IF, IF_SLOT,
@@ -9,7 +9,7 @@ use crate::{
     execution::{Execution, Stop as CoreStop, x86::project_flags},
     model::{Algebra, Cell, Cursor, Phase, Source},
     verifieder::{self, boot::{control, paging, ControlError, CpuIdError, DescriptorError, EXCLUDED_FLAGS, FlagsError, GdtSlot, LongSegment, ProtectedEntry, Segment, SegmentUse,
-            PAGE, PageError, admit_stack_flags, stack_image}},
+            PAGE, PageError, RF, admit_stack_flags, stack_image}},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +48,7 @@ pub enum Stop {
     CpuId(CpuIdError),
     Exception { cause:SynchronousFault, origin:u32 },
     ExceptionDenied { cause:SynchronousFault, reason:DeliveryError },
+    InterruptReturnDenied(InterruptReturnError),
     CheckedCut,
 }
 impl From<Outside> for Stop {
@@ -187,15 +188,19 @@ impl ProtectedOwner<'_> {
             return self.result(0, 0, Stop::CheckedCut, 0, None, Bytes::default());
         }
         let mut projection=known.map(|known|WideRegisters::projected(known,&word));
-        if quiet != 0 { state.ss_shadow = false; }
+        if quiet != 0 {
+            state.ss_shadow=false;
+            clear_resume(&mut state);
+        }
         let (retired, stop, bytes) = match end {
             Frontier::Boundary(stop) => (instructions, stop, Bytes::default()),
             Frontier::Effect { next, action } => match self.observe(&mut state, projection.as_mut(), &word, next, action,window) {
-                Ok(Publication::Retired(stop,bytes)) => (
-                    instructions,
-                    if instructions==budget {Stop::Budget} else {stop},
-                    bytes,
-                ),
+                Ok(Publication::Retired(stop,bytes)) => {
+                    if !matches!(action,Effect::Return {frame:ReturnFrame::Interrupt}) {
+                        clear_resume(&mut state);
+                    }
+                    (instructions,if instructions==budget {Stop::Budget} else {stop},bytes)
+                },
                 Ok(Publication::Delivered {cause,origin,bytes})=>(quiet,Stop::Exception {cause,origin},bytes),
                 Err(stop)=>(quiet,stop,Bytes::default()),
             },
@@ -219,7 +224,9 @@ impl ProtectedOwner<'_> {
         // No external IRQ/NMI/debug or virtual interrupt source exists here.
         let s = self.state;
         let cs=s.segments.get(SegmentRegister::Cs).ok_or(Stop::OutsideMode)?;
-        if s.rflags & EXCLUDED_FLAGS != 0 {return Err(Stop::OutsideMode);}
+        if s.rflags & (EXCLUDED_FLAGS & !RF) != 0
+            || s.rflags & RF != 0 && !control::unpaged(&s)
+        {return Err(Stop::OutsideMode);}
         if control::ia32e4(&s) && cs.flat_long_code() {
             return self.long.as_ref().map(|_|(s,CodeProfile::Long64)).ok_or(Stop::OutsideMode);
         }
@@ -399,6 +406,14 @@ impl ProtectedOwner<'_> {
                 next=target;
                 (Stop::ModeTransition,Bytes {read:16,written})
             }
+            Effect::Return { frame:ReturnFrame::Interrupt } => {
+                debug_assert!(window.code==CodeProfile::Protected32);
+                let receipt=exception::return_from(self,state,address,word[MEMORY_VALUE] as u32)
+                    .map_err(Stop::InterruptReturnDenied)?;
+                receipt.publish(state);
+                next=state.eip;
+                (Stop::Control,Bytes {read:20,written:0})
+            }
             Effect::Return { frame } => {
                 let width=4*frame.words();
                 let fault=segment_extent(address,true,width)?;
@@ -494,6 +509,13 @@ impl ProtectedOwner<'_> {
             written: bytes.written,
         }
     }
+}
+
+// With no debug source or task transition, ordinary completed instructions
+// cannot observe the prior RF. A refusal is not an attempted CPU fault.
+fn clear_resume(state:&mut ProtectedEntry) {
+    state.rflags&=!RF;
+    state.undefined_rflags&=!RF;
 }
 
 fn register_pair(low:u32,high:u32)->u64 { (u64::from(high)<<32)|u64::from(low) }

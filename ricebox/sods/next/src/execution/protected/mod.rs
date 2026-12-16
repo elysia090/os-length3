@@ -17,6 +17,7 @@ pub enum Fault {
 
 mod exception;
 pub use exception::{DeliveryError, DeliveryRange};
+pub use boot::exception::InterruptReturnError;
 mod far;
 mod interval;
 mod paged_effect;
