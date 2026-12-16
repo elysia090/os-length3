@@ -17,7 +17,9 @@ pub enum Fault {
 
 mod far;
 mod interval;
+mod paged_effect;
 pub use far::{PagedReturnError,ReturnAccess};
+pub use paged_effect::{PagedDescriptorError, PagedOperandError};
 pub use interval::{Cut, Stop};
 
 /// Fresh sparse RAM: checked immutable boot bytes, implicit zeros, and

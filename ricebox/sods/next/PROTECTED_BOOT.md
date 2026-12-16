@@ -340,9 +340,8 @@ bit, later kernel execution, or long-mode runner is supplied here.
 For the normal 64-bit entry at `0x01000200`, the untouched signed
 kernel contains `fc fa 31 c0 8e d8`: CLD, CLI and XOR EAX,EAX,
 then MOV DS,AX at `0x01000204`. Only the first three belong to the
-current quiet window. The decoder identifies the fourth as a
-segment effect, but this owner does not load the segment or use
-the 32-bit path for it. CLI runs on the declared CPL0/IF=0
+quiet prefix. The fourth is a separately checked segment effect,
+not a request to use the 32-bit path. CLI runs on the declared CPL0/IF=0
 profile; CLD explicitly clears DF. XOR defines the full RAX as
 zero, clears CF/OF/SF, sets ZF/PF, and records AF as undefined,
 with zero only as the canonical undefined-AF representative.
@@ -378,12 +377,52 @@ The tested grant does not look into the next 4-KiB mapping,
 even if a multi-byte encoding starts at the end of its admitted
 page. A fresh budget grants a fresh mapped window. The current
 owner retains a low-32-bit PC and requires a representable window
-end. Segment changes, other observable effects, wider RIP,
-IDT/interrupt delivery, and arbitrary 64-bit execution are not
-admitted. The exact first three instructions were exercised in
-a synthetic nonidentity owner after the checked compatibility
-return; **not** by continuing the signed kernel past its CPUID.
-The independent signed run is still at retirement 51.
+end. Wider RIP, IDT/interrupt delivery, and arbitrary 64-bit
+execution are not admitted.
+
+## Visible Long64 segment loads
+
+MOV to a data segment takes a checked low-16 selector from the
+same transfer as its quiet prefix. An unknown high half is harmless;
+an unknown selector bit is not. Accepted register forms are bare
+`8e /r` or Long64 REX.B extending the source. A null selector has
+index zero and TI zero. For DS, ES, FS and GS its visible value
+is committed without reading the GDT. SS also needs CPL below 3
+and RPL equal to CPL; this owner has checked CPL0. MOV SS publishes
+the following-boundary shadow. The next admitted retirement consumes
+it, and a repeated MOV SS during the shadow is outside this profile.
+CS loads, memory-source forms, and general privilege changes are out.
+
+`Segments::selector` discloses the visible selector; `Segments::get`
+discloses a bound descriptor, not an invented zero cache. A null
+FS or GS load does not supply a base or authorize an address using
+it. Vendors and profiles can differ on the hidden state. An
+independent nonzero old base gives a concrete witness: clearing and
+retaining it have the same visible selector and different addresses.
+This scope admits neither those base reads nor FS/GS address access;
+it is not a claim of complete Intel or AMD mode semantics.
+[Intel SDM, MOV and long-mode segmentation](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=1314);
+[AMD64 APM §§4.5.1–4.5.3](https://www.amd.com/content/dam/amd/en/documents/processor-tech-docs/programmer-references/24593.pdf#page=140).
+
+A non-null selector can reload an aligned, present, flat ring-0
+writable-data descriptor inside the current GDT limit. Its address is
+checked through the same owned paging transaction as paged RETF, not
+the unpaged route. With A already set, an authorized read is enough.
+When A is clear, authority covers all eight descriptor bytes and
+supervisor CR0.WP; publication changes only A and authorized paging
+A/D marks. The cut reports 8 operand bytes read and 0 or 8 written,
+excluding the page walk. A refused effect leaves its descriptor,
+data-walk marks, cache, and PC unpublished, but preserves earlier
+retired quiet work and already authorized fetch A. LDT, other descriptor
+profiles, alias and nested-shadow cases are not hardware fault claims.
+
+The normal signed-image entry bytes are exercised only in a synthetic
+nonidentity owner after checked paged RETF. Nine instructions retire:
+CLD, CLI, XOR EAX,EAX, the five null loads and RIP-relative LEA
+setting RBP to `0x01000000`. The first unmet effect is
+`8b 86 30 02 00 00` at `0x01000215`, a paged dword read from
+RSI+0x230. This does not advance the actual untouched signed boot:
+it still stops at retirement 51 at the earlier CPUID.
 
 ## Replay
 
@@ -407,6 +446,7 @@ lean -DwarningAsError=true proof/ProtectedControl.lean
 lean -DwarningAsError=true proof/ProtectedFetch.lean
 lean -DwarningAsError=true proof/ProtectedFar.lean
 lean -DwarningAsError=true proof/ProtectedLong.lean
+lean -DwarningAsError=true proof/ProtectedLongSegments.lean
 cargo run --release --locked --offline --example stock_boot -- "$DEBIAN_INPUTS"
 ```
 

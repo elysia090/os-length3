@@ -130,5 +130,12 @@ lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
   a Dword write that defines zero high bits. Rust tests cover the
   actual row recognition, page/funding boundary and source bytes.
 
+- **ProtectedLongSegments:** exact null-selector and privilege condition,
+  no GDT dependence for a null selector, the converse witness for
+  needing 16 known bits, an indistinguishable visible-selector pair with
+  different hidden bases, and funded PC/retirement/shadow publication.
+  Rust tests run the actual shared transfer and paged descriptor boundary.
+  The proof does not refine a vendor's hidden state, exceptions, or full x86.
+
 See [ADMISSION.md](../ADMISSION.md) for the real ELF quiet-prefix replay.
 Native CPU and V8 tests are distinct from the kernel-checked claims.

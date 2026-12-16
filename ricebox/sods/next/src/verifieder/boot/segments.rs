@@ -1,4 +1,4 @@
-//! Protected32 GDT admission. No guest memory is read or changed here.
+//! Segment admission and disclosed cache state. No guest memory is accessed here.
 //! Intel SDM vol. 3A, sections 3.4.4 through 3.4.5.
 
 use crate::compiler::x86::SegmentRegister;
@@ -40,21 +40,38 @@ impl Segment {
     pub(crate) fn flat_long_code(self) -> bool { self.flat(PRESENT_RING0_CODE,LONG) }
 }
 
+/// A null load exposes a selector, not a checked hidden descriptor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cached { Unknown, Null(u16), Descriptor(Segment) }
+
 /// Cache authority is separate from the live GDT register and memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Segments([Option<Segment>; 6]);
+pub struct Segments([Cached; 6]);
 
 impl Segments {
     pub(super) fn handoff(gdt: &[u8; 32]) -> Self {
         let code = Segment::from_descriptor(0x10,gdt[16..24].try_into().unwrap());
         let data = Segment::from_descriptor(0x18,gdt[24..32].try_into().unwrap());
-        Self([Some(data),Some(code),Some(data),Some(data),None,None])
+        use Cached::{Descriptor as Cache,Unknown};
+        Self([Cache(data),Cache(code),Cache(data),Cache(data),Unknown,Unknown])
     }
 
-    pub fn get(self, register: SegmentRegister) -> Option<Segment> { self.0[register.index()] }
+    /// Only a descriptor previously loaded and checked by the owner.
+    pub fn get(self, register: SegmentRegister) -> Option<Segment> {
+        if let Cached::Descriptor(segment)=self.0[register.index()] {Some(segment)} else {None}
+    }
+
+    /// Disclose the visible value even if there is no checked hidden cache.
+    pub fn selector(self,register:SegmentRegister)->Option<u16> {
+        match self.0[register.index()] {
+            Cached::Unknown=>None,
+            Cached::Null(selector)=>Some(selector),
+            Cached::Descriptor(segment)=>Some(segment.selector),
+        }
+    }
 
     pub(crate) fn loaded(&mut self, register: SegmentRegister, value: Segment) {
-        self.0[register.index()] = Some(value);
+        self.0[register.index()] = Cached::Descriptor(value);
     }
 }
 
@@ -64,10 +81,46 @@ pub enum DescriptorError {
     Limit,
     Address,
     Profile,
+    CodeDestination,
+    NullStackPrivilege { cpl:u8, rpl:u8 },
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum SegmentUse { Data, Code, LongCode }
+
+/// Produced only by the known-Long64 MOV segment effect. The null
+/// selector branch has no descriptor-table dependency.
+pub(crate) enum LongSegment { Null(NullLoad), Descriptor(GdtSlot) }
+
+pub(crate) struct NullLoad { register:SegmentRegister, selector:u16 }
+
+impl NullLoad {
+    pub(crate) fn publish(self,cache:&mut Segments) {
+        // Some models clear the hidden base, others preserve it or leave
+        // it unspecified. Claim only the visible selector here.
+        cache.0[self.register.index()]=Cached::Null(self.selector);
+    }
+}
+
+impl LongSegment {
+    pub(crate) fn checked(table:(u32,u16),cpl:u8,register:SegmentRegister,selector:u16)
+        ->Result<Self,DescriptorError>
+    {
+        use DescriptorError::*;
+        if register==SegmentRegister::Cs {return Err(CodeDestination);}
+        if selector<=3 {
+            let rpl=selector as u8;
+            if register==SegmentRegister::Ss && (cpl>=3 || rpl!=cpl) {
+                return Err(NullStackPrivilege {cpl,rpl});
+            }
+            Ok(Self::Null(NullLoad {register,selector}))
+        } else if cpl==0 {
+            Ok(Self::Descriptor(GdtSlot::checked(table,selector)?))
+        } else {
+            Err(Profile)
+        }
+    }
+}
 
 /// A non-null ring0 GDT slot, including all eight bytes within the inclusive
 /// table limit. The owner also checks the physical span before obtaining bytes.

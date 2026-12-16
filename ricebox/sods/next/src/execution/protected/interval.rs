@@ -1,6 +1,6 @@
 //! One checked protected32 interval through its first typed effect.
 
-use super::{far, Fault, PagedReturnError, ProtectedOwner, WideRegisters};
+use super::{far, paged_effect, Fault, PagedDescriptorError, PagedReturnError, ProtectedOwner, WideRegisters};
 use crate::{
     compiler::{self, x86::{RegisterWrite, ReturnFrame, SegmentRegister, Select, Value, TableRegister, protected::{
         self, After, Effect, Known, Layout, Operation, Outside, ReadTarget, WriteSource, DF, DF_SLOT, FLAG_SNAPSHOT, IF, IF_SLOT,
@@ -8,7 +8,7 @@ use crate::{
     }}},
     execution::{Execution, Stop as CoreStop, x86::project_flags},
     model::{Algebra, Cell, Cursor, Phase, Source},
-    verifieder::{self, boot::{control, paging, ControlError, DescriptorError, EXCLUDED_FLAGS, FlagsError, GdtSlot, ProtectedEntry, Segment, SegmentUse,
+    verifieder::{self, boot::{control, paging, ControlError, DescriptorError, EXCLUDED_FLAGS, FlagsError, GdtSlot, LongSegment, ProtectedEntry, Segment, SegmentUse,
             PAGE, PageError, admit_stack_flags, stack_image}},
 };
 
@@ -21,6 +21,7 @@ pub enum Stop {
     OutsideLongEffect { byte:u8 },
     OutsideLongProjection { byte:u8 },
     PagedReturn(PagedReturnError),
+    LongDescriptor(PagedDescriptorError),
     OutsideCompatibilityEffect { byte:u8 },
     AlgebraBoundary,
     Control,
@@ -284,7 +285,8 @@ impl ProtectedOwner<'_> {
     fn observe(&mut self, state: &mut ProtectedEntry, word: &[u64], mut next: u32, action: Effect, window:Window)
         -> Result<(Stop, Bytes), Stop>
     {
-        let address = word[MEMORY_ADDRESS] as u32;
+        let layout=window.code.layout();
+        let address = word[layout.slot(MEMORY_ADDRESS)] as u32;
         let shadow = matches!(action,Effect::LoadSegment { register: SegmentRegister::Ss });
         if shadow && state.ss_shadow { return Err(Stop::OutsideInterruptShadow); }
         let (stop, bytes) = match action {
@@ -389,6 +391,25 @@ impl ProtectedOwner<'_> {
                     TableRegister::Idt => state.idtr = register,
                 }
                 (Stop::System, Bytes { read: 6, written: 0 })
+            }
+            Effect::LoadSegment { register } if window.code==CodeProfile::Long64 => {
+                let cpl=(state.segments.selector(SegmentRegister::Cs).expect("admitted CS")&3) as u8;
+                let selector=word[layout.slot(MEMORY_VALUE)] as u16;
+                let bytes=match LongSegment::checked(state.gdtr,cpl,register,selector).map_err(Stop::Descriptor)? {
+                    LongSegment::Null(value)=>{
+                        value.publish(&mut state.segments);
+                        Bytes::default()
+                    }
+                    LongSegment::Descriptor(slot)=>{
+                        let mut effect=paged_effect::Transaction::new(self,state.cr3,window.physical);
+                        let segment=effect.descriptor(slot,SegmentUse::Data,state.cr0)
+                            .map_err(Stop::LongDescriptor)?;
+                        let written=effect.seal().publish(self);
+                        state.segments.loaded(register,segment);
+                        Bytes {read:8,written}
+                    }
+                };
+                (Stop::System,bytes)
             }
             Effect::LoadSegment { register } => {
                 let (segment,written) = self.load_segment(state.gdtr,word[MEMORY_VALUE] as u16,SegmentUse::Data)?;

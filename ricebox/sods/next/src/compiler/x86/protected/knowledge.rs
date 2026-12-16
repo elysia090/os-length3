@@ -25,6 +25,10 @@ impl Known {
         KnownWord {low_bits:self.0[at],value:project_word(input[at],self.0[at])}
     }
 
+    pub(super) fn observes(self,cell:&Cell,algebra:Algebra,at:usize,bits:u8)->bool {
+        output(cell,at).is_some_and(|row|self.available(row,algebra)>=bits)
+    }
+
     // A homogeneous row is exact at least through these low bits under
     // independent completions of each unknown architectural input.
     fn available(self,row:&[u64],algebra:Algebra)->u8 {
@@ -53,7 +57,7 @@ fn output(cell:&Cell,at:usize)->Option<&[u64]> {
 }
 
 pub(super) fn prove(m:Meaning,algebra:Algebra,cell:&Cell,before:Known)->Option<Known> {
-    let require=|at,bits|(before.available(output(cell,at)?,algebra)>=bits).then_some(());
+    let require=|at,bits|before.observes(cell,algebra,at,bits).then_some(());
     let flags=Layout::Wide.slot(FLAG_SNAPSHOT);
     match m.flags {
         Flags::Preserve=>(),

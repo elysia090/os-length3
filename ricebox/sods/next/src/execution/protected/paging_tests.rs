@@ -394,37 +394,6 @@ fn into_long<'a>(image:&'a [u8],at:u32,bytes:&[u8])->ProtectedOwner<'a> {
 }
 
 #[test]
-fn first_stock_shaped_long_quiet_bytes_match_each_funded_cut_and_then_stop() {
-    // Bytes at the unaltered stock image's normal long entry, copied into
-    // independent nonidentity *synthetic* RAM. The stock run is not resumed.
-    let image=setup();
-    let code=[0xfc,0xfa,0x31,0xc0,0x8e,0xd8];
-    let make=||into_long(&image,TARGET,&code);
-    let mut single=make();
-    let mut states=vec![(single.state(),single.long_registers().unwrap())];
-    for (size,flags,undef) in [(1,0x883,0),(1,0x883,0),(2,0x046,0x10)] {
-        let before=single.state();
-        let one=single.run(1);
-        states.push((single.state(),single.long_registers().unwrap()));
-        assert_eq!((one.eip,one.used,one.retired,one.flags,one.undefined_rflags,one.stop),
-            (before.eip+size,1,1,flags,undef,Stop::Budget));
-    }
-    assert_eq!(states[0].1[0].low_bits,32);
-    assert_eq!(states[3].1[0],KnownWord {low_bits:64,value:0});
-    for i in 1..16 { assert_eq!(states[3].1[i],states[0].1[i]); }
-    for first in 0..=4 {
-        let mut owner=make();
-        let cut=owner.run(first);
-        let index=cut.retired as usize;
-        assert_eq!((owner.state(),owner.long_registers().unwrap()),states[index]);
-        let full=owner.run(8192);
-        assert_eq!((full.eip,full.total_retired,full.read,full.written,full.stop),
-            (TARGET+4,14,0,0,Stop::OutsideLongEffect {byte:0x8e}));
-        assert_eq!((owner.state(),owner.long_registers().unwrap()),states[3]);
-    }
-}
-
-#[test]
 fn long_projection_exposes_real_rex_lanes_and_not_unknown_high_bits() {
     let image=setup();
     let code=[
@@ -493,6 +462,9 @@ fn known_qword_flags_distinguish_a_high_sign_and_dword_redefines_the_whole_regis
     assert_eq!(owner.state().gpr[0],0);
     let dword=owner.run(8192);
     assert_eq!((dword.eip,dword.retired,dword.flags,dword.stop),
-        (TARGET+18,1,0x486,Stop::OutsideLongEffect {byte:0x8e}));
+        (TARGET+18,1,0x486,Stop::Descriptor(boot::DescriptorError::Selector)));
     assert_eq!(owner.long_registers().unwrap()[0],KnownWord {low_bits:64,value:0xffffffff});
 }
+
+#[path="long_segments_tests.rs"]
+mod long_segments;

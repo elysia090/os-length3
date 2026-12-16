@@ -101,7 +101,13 @@ impl Operation {
 
     pub(crate) fn prove(self,algebra:Algebra,cell:&Cell,before:Known)->Option<Known> {
         match self.transfer {
-            Transfer::Sample {..}=>Some(before),
+            Transfer::Sample {..}=>match self.after {
+                After::Next(_)=>Some(before),
+                After::Effect {action:Effect::LoadSegment {..},..} =>
+                    before.observes(cell,algebra,self.layout.slot(MEMORY_VALUE),16).then_some(before),
+                // Other wide effects must declare their demanded observations.
+                After::Effect {..}=>None,
+            },
             Transfer::Quiet(m)=>knowledge::prove(m,algebra,cell,before),
         }
     }
@@ -127,8 +133,11 @@ pub(crate) fn decode(bytes: &[u8], eip: u32, selector: u16, flags: u32,layout:La
     } else {
         match layout {
             Layout::Narrow=>describe(meaning,selector,opcode)?,
-            Layout::Wide if meaning.is_quiet()=>(Transfer::Quiet(meaning),After::Next(fallthrough(meaning)?)),
-            Layout::Wide=>return Err(Outside::LongEffect(opcode)),
+            Layout::Wide=>match meaning.system {
+                Some(effect @ SystemEffect::LoadSegment16 { .. })=>system(meaning,effect,selector,layout)?,
+                None if meaning.is_quiet()=>(Transfer::Quiet(meaning),After::Next(fallthrough(meaning)?)),
+                _=>return Err(Outside::LongEffect(opcode)),
+            },
         }
     };
     Ok(Operation {transfer,layout,after,opcode})
@@ -141,7 +150,7 @@ pub(crate) fn lower(bytes:&[u8], eip:u32,selector:u16,flags:u32)->Result<(Cell,A
 }
 
 fn describe(m:Meaning, cs:u16, opcode:u8) -> Result<(Transfer,After),Outside> {
-    if let Some(effect)=m.system { return system(m,effect,cs); }
+    if let Some(effect)=m.system { return system(m,effect,cs,Layout::Narrow); }
     if let Flow::Return {frame,stack,width}=m.flow { return stack_return(m,frame,stack,width); }
     if m.is_quiet() { return quiet(m,opcode); }
     if m.flags!=Flags::Preserve { return Err(Outside::Encoding); }
@@ -251,7 +260,7 @@ fn fallthrough(m: Meaning) -> Result<u32, Outside> {
 }
 
 
-fn system(meaning: Meaning, effect: SystemEffect, cs: u16) -> Result<(Transfer, After), Outside> {
+fn system(meaning: Meaning, effect: SystemEffect, cs: u16,layout:Layout) -> Result<(Transfer, After), Outside> {
     if meaning.flow != Flow::Continue || meaning.flags != Flags::Preserve
         || meaning.writes != [None,None] || meaning.load.is_some() || meaning.store.is_some()
     { return Err(Outside::Encoding); }
@@ -261,7 +270,7 @@ fn system(meaning: Meaning, effect: SystemEffect, cs: u16) -> Result<(Transfer, 
             ((MEMORY_ADDRESS,Value::EffectiveAddress(address)),Effect::ReadTable { table,stack:uses_stack(address) })
         }
         SystemEffect::LoadSegment16 { register, selector } =>
-            ((MEMORY_VALUE,Value::Register(selector)),Effect::LoadSegment { register }),
+            ((layout.slot(MEMORY_VALUE),Value::Register(selector)),Effect::LoadSegment { register }),
         SystemEffect::Control(access) => {
             if cs & 3 != 0 { return Err(Outside::Privilege); }
             // The carry is the checked GPR/flag prefix itself. No hidden

@@ -14,7 +14,7 @@ pub use flags::FlagsError;
 pub(crate) use flags::{EXCLUDED_FLAGS, admit_stack_flags, stack_image};
 mod segments;
 pub use segments::{DescriptorError, Segment, Segments};
-pub(crate) use segments::{GdtSlot, SegmentUse};
+pub(crate) use segments::{GdtSlot, LongSegment, SegmentUse};
 
 pub const PAGE: u32 = 4096;
 pub const RAM_TOP: u32 = 512 * 1024 * 1024;
