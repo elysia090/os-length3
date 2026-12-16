@@ -19,12 +19,12 @@ test('run-now owners are private and admit once without ever building a reload f
   const original=WebAssembly.Instance, entries=[], calls=[];
   WebAssembly.Instance=function(...args){
     const e=new original(...args).exports;
-    if(!e.sods_prepare_direct) return {exports:e};
+    if(!e.sods_prepare_direct_v1) return {exports:e};
     entries.push(e.memory);
     function log(key){
       return (...args)=>{calls.push(key);return e[key](...args);};
     }
-    return {exports:{...e,sods_prepare_direct:log('sods_prepare_direct'),
+    return {exports:{...e,sods_prepare_direct_v1:log('sods_prepare_direct_v1'),
       sods_compiler:log('sods_compiler'),sods_program_load:log('sods_program_load'),
       sods_prepare_input:log('sods_prepare_input'),sods_output_pointer:log('sods_output_pointer')}};
   };
@@ -36,7 +36,7 @@ test('run-now owners are private and admit once without ever building a reload f
     a.fill(0);b.fill(0);
     assert.deepEqual(await Promise.all(runs),[37,37]);
     assert.equal(entries.length,2);assert.notEqual(entries[0],entries[1]);
-    assert.deepEqual(calls,['sods_prepare_direct','sods_prepare_direct']);
+    assert.deepEqual(calls,['sods_prepare_direct_v1','sods_prepare_direct_v1']);
     assert.deepEqual(Buffer.concat(left),fixture.native.stdout);
     assert.deepEqual(Buffer.concat(right),fixture.native.stdout);
   } finally {WebAssembly.Instance=original;}
@@ -74,4 +74,45 @@ mov $60,%eax;mov $37,%edi;syscall`);
   assert.deepEqual(await Promise.all([a,b]),[37,37]);
   assert.deepEqual(Buffer.concat(direct),Buffer.from('z'));
   assert.deepEqual(Buffer.concat(direct),Buffer.concat(baseline));
+});
+
+test('Fixed needs the current packet export before admitting a source', async t => {
+  const Native=WebAssembly.Instance;
+  t.mock.method(WebAssembly,'Instance',function(module,imports){
+    const result=new Native(module,imports);
+    if(!result.exports.sods_prepare_input) return result;
+    return {exports:{...result.exports,sods_entry_packet:undefined,
+      sods_source_begin(){assert.fail('an incompatible compiler must not receive the ELF');}}};
+  });
+  await assert.rejects(openFixed(compiler),
+    {name:'TypeError',message:'incompatible Sods fixed entry compiler'});
+});
+
+test('Fixed binds and wraps a real portable packet with zero generated functions', async t => {
+  const f=await assemble('push $37; pop %rdi; push $60; pop %rax; syscall; ud2');
+  assert.ifError(f.native.error);
+  assert.equal(f.native.status,37);
+  const Native=WebAssembly.Instance,headers=[];
+  t.mock.method(WebAssembly,'Instance',function(module,imports){
+    const result=new Native(module,imports),e=result.exports;
+    if(!e.sods_prepare_input) return result;
+    return {exports:{...e,sods_entry_packet(field){
+      const value=e.sods_entry_packet(field);
+      if(field===1&&value){
+        const packet=new DataView(e.memory.buffer,e.sods_entry_packet(0)>>>0,value>>>0);
+        headers.push([packet.getUint32(0,true),packet.getUint32(4,true),value]);
+      }
+      return value;
+    }}};
+  });
+  const fixed=await openFixed(compiler),normal=await open(compiler);
+  const image=fixed(f.bytes);
+  assert.equal(headers.length,1);
+  const [[functions,records,packetBytes]]=headers;
+  assert.equal(functions,0);
+  assert.ok(records>0);
+  assert.equal(packetBytes,16+records);
+  assert.deepEqual(image.bytes,normal(f.bytes).bytes);
+  for(const input of [image,image.bytes,await image.module()])
+    assert.equal(await run(input,()=>assert.fail('unexpected output'),bootArgs),f.native.status);
 });

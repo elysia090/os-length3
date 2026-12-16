@@ -13,7 +13,6 @@ thread_local! {
     static BUILDER: RefCell<Option<Builder>> = const { RefCell::new(None) };
     static ORIGIN_BUFFER: RefCell<[u8; crate::program::origin::WINDOW as usize]> = const { RefCell::new([0; crate::program::origin::WINDOW as usize]) };
     static ENTRY: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-    static DIRECT_ENTRY: Cell<DirectEntry> = const { Cell::new(DirectEntry::Wire) };
     static ENTRY_WORK: Cell<[u32;7]> = const { Cell::new([0;7]) };
     static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static STRINGS: RefCell<Vec<u8>> = RefCell::new(vec![0]);
@@ -236,69 +235,35 @@ pub extern "C" fn sods_translate(bias: u64, explicit: u32) -> u32 {
 pub extern "C" fn sods_prepare_input(bias: u64, explicit: u32) -> u32 {
     translate_input(bias, explicit, Prepare::Frame)
 }
-/// Negotiate the private no-packet entry representation for the next Direct
-/// admission. Without this opt-in an older SDK still receives a real packet.
+/// Admit one fresh Direct owner. A resident prefix needs no peer packet;
+/// otherwise that owner keeps its own records and exports only the peer.
 #[unsafe(no_mangle)]
-pub extern "C" fn sods_resident_entry_enable() -> u32 {
-    negotiate_direct_entry(DirectEntry::Resident)
-}
-/// Version 1 of the Direct SDK's one-shot admission negotiation. The peer
-/// packet carries no records: the fresh owner keeps them until the table binds.
-/// Older SDKs and standalone/Fixed image consumers keep their existing wire.
-#[unsafe(no_mangle)]
-pub extern "C" fn sods_negotiate_direct_entry_v1() -> u32 {
-    negotiate_direct_entry(DirectEntry::Owned)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DirectEntry {
-    Wire,
-    Resident,
-    Owned,
-}
-fn negotiate_direct_entry(entry: DirectEntry) -> u32 {
-    if active() || super::acknowledged_locked()
-        || !CONTEXT.with_borrow(|c| c.owner == 0 && c.engine.is_none())
-    {
-        return 0;
-    }
-    DIRECT_ENTRY.set(entry);
-    1
-}
-/// Run-only entrance: admit into the fresh process directly and never
-/// serialize a transferable Program frame.
-#[unsafe(no_mangle)]
-pub extern "C" fn sods_prepare_direct(bias: u64, explicit: u32) -> u32 {
-    let entry = DIRECT_ENTRY.replace(DirectEntry::Wire);
+pub extern "C" fn sods_prepare_direct_v1(bias: u64, explicit: u32) -> u32 {
     if active()
         || super::acknowledged_locked()
         || !CONTEXT.with_borrow(|c| c.owner == 0 && c.engine.is_none())
     {
         return 0;
     }
-    translate_input(bias, explicit, Prepare::Direct(entry))
+    translate_input(bias, explicit, Prepare::Direct)
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Prepare {
     Raw,
     Frame,
-    Direct(DirectEntry),
+    Direct,
 }
-fn revoke_owned_entry(c: &mut super::Context) {
-    let Some(engine) = &mut c.engine else { return; };
-    if engine.prepared_entry.as_ref().is_some_and(|p| p.owns_records()) {
+fn revoke_prepared_entry(c: &mut super::Context) {
+    if let Some(engine) = &mut c.engine {
         engine.prepared_entry = None;
     }
 }
 
 fn translate_input(bias: u64, explicit: u32, mode: Prepare) -> u32 {
-    if !matches!(mode, Prepare::Direct(_)) {
-        if DIRECT_ENTRY.get() == DirectEntry::Owned {
-            DIRECT_ENTRY.set(DirectEntry::Wire);
-        }
+    if mode != Prepare::Direct {
         // One owner cannot bind its prepared records against a new
         // packet produced by the independent image compiler.
-        CONTEXT.with_borrow_mut(|c| revoke_owned_entry(c));
+        CONTEXT.with_borrow_mut(|c| revoke_prepared_entry(c));
     }
     ADMISSION.with_borrow_mut(|slot| *slot = None);
     ENTRY.with_borrow_mut(|v| *v = Vec::new());
@@ -323,7 +288,7 @@ fn translate_input(bias: u64, explicit: u32, mode: Prepare) -> u32 {
     // Header and layout were already checked by the range reader. Admission
     // consumes that same layout; fresh processes use the identical parser over
     // the compact immutable source, never the discarded original container.
-    let bytes = if matches!(mode, Prepare::Direct(_)) {
+    let bytes = if mode == Prepare::Direct {
         Vec::new()
     } else {
         Program::frame(&prepared.source, &namespace)
@@ -337,23 +302,18 @@ fn translate_input(bias: u64, explicit: u32, mode: Prepare) -> u32 {
     if admitted.namespace(files).is_err() {
         return 0;
     }
-    if let Prepare::Direct(entry) = mode {
-        let resident = entry != DirectEntry::Wire;
-        if resident && let Some(binding) = Binding::resident(&admitted.memory, admitted.cpu.pc) {
+    if mode == Prepare::Direct {
+        if let Some(binding) = Binding::resident(&admitted.memory, admitted.cpu.pc) {
             admitted.entry_code = Some(Box::new(binding));
-        } else if entry == DirectEntry::Owned {
+        } else {
             let (packet, prepared, work) = Object::prepare_owned(&admitted.memory, admitted.cpu.pc);
             ENTRY_WORK.set(work);
             admitted.prepared_entry = Some(prepared);
             ENTRY.with_borrow_mut(|v| *v = packet);
-        } else {
-            let (packet, prepared) = prepare_entry(&admitted, true).into_owner_packet();
-            admitted.prepared_entry = prepared;
-            ENTRY.with_borrow_mut(|v| *v = packet);
         }
         admitted.static_process();
         #[cfg(target_arch = "wasm32")]
-        admitted.enable_direct_loops(resident);
+        admitted.enable_direct_loops(true);
         ADDRESSES.with_borrow_mut(|view| *view = admitted.memory.address_view());
         CONTEXT.with_borrow_mut(|c| {
             c.owner = 1;
@@ -382,7 +342,8 @@ fn translate_input(bias: u64, explicit: u32, mode: Prepare) -> u32 {
     ];
     // Do not conflate the loader snapshot with the code produced next.
     // Only the object and compact frame enter root-image construction.
-    let entry = prepare_entry(&admitted, false);
+    let entry = Object::discover(&admitted.memory, admitted.cpu.pc);
+    ENTRY_WORK.set(entry.discovery_work());
     drop(admitted);
     let output = if mode == Prepare::Raw {
         let Some(result) = BUILDER.with_borrow(|builder| {
@@ -403,32 +364,6 @@ fn translate_input(bias: u64, explicit: u32, mode: Prepare) -> u32 {
     OUTPUT.with_borrow_mut(|out| *out = output);
     1
 }
-fn prepare_entry(admitted: &Engine, hosted: bool) -> Object {
-    let entry = if hosted {
-        Object::discover_hosted(&admitted.memory, admitted.cpu.pc)
-    } else {
-        Object::discover(&admitted.memory, admitted.cpu.pc)
-    };
-    ENTRY_WORK.set(entry.discovery_work());
-    entry
-}
-/// Return the compact frame. Loading it validates its contents; the frame
-/// alone does not grant execution authority.
-#[unsafe(no_mangle)]
-pub extern "C" fn sods_wrap_input(bias: u64, explicit: u32) -> u32 {
-    OUTPUT.with_borrow_mut(Vec::clear);
-    if explicit > 1 {
-        return 0;
-    }
-    let bytes = CONTEXT.with_borrow_mut(|c| std::mem::take(&mut c.input));
-    let bias = (explicit == 1).then_some(bias);
-    let Some(out) = BUILDER.with_borrow(|b| b.as_ref().and_then(|b| b.image(&bytes, bias).ok()))
-    else {
-        return 0;
-    };
-    OUTPUT.with_borrow_mut(|b| *b = out);
-    1
-}
 fn wrap(bytes: &[u8], bias: Option<u64>, entry: Object) -> u32 {
     let Some(out) = BUILDER.with_borrow(|b| {
         b.as_ref()
@@ -447,7 +382,7 @@ pub extern "C" fn sods_stage_entry() -> u32 {
         return 0;
     }
     let packet = CONTEXT.with_borrow_mut(|c| {
-        revoke_owned_entry(c);
+        revoke_prepared_entry(c);
         std::mem::take(&mut c.input)
     });
     ENTRY.with_borrow_mut(|v| *v = packet);
@@ -461,7 +396,7 @@ pub extern "C" fn sods_wrap_entry(bias: u64, explicit: u32) -> u32 {
     }
     let bias = (explicit == 1).then_some(bias);
     let frame = CONTEXT.with_borrow_mut(|c| {
-        revoke_owned_entry(c);
+        revoke_prepared_entry(c);
         std::mem::take(&mut c.input)
     });
     let packet = ENTRY.with_borrow_mut(std::mem::take);

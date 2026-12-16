@@ -205,16 +205,6 @@ impl Builder {
             _ => Err(Error::Interface),
         }
     }
-    /// `input` was admitted by the same engine before this call. A passive segment
-    /// gives the raw Wasm root independent ownership; no JS source link is needed.
-    pub fn image(&self, input: &[u8], bias: Option<u64>) -> Result<Vec<u8>, Error> {
-        let engine = crate::process::launch_input::Program::parse(input)
-            .and_then(|p| p.load(bias))
-            .map_err(|_| Error::Format)?;
-        let entry = crate::tier::entry::Object::discover(&engine.memory, engine.cpu.pc);
-        drop(engine);
-        self.linked_image(input, bias, &entry)
-    }
     pub(crate) fn linked_image(
         &self,
         input: &[u8],

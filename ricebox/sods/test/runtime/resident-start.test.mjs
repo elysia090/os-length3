@@ -46,7 +46,7 @@ test('register-only entry shares real syscall effects, including an output cut',
 test('finite grants publish the same complete CPU state at every cut', () => {
   const collect = buf => (fd, bytes) => {buf.push([fd, Buffer.from(bytes)]);return bytes.length;};
   const output = [], reference = [];
-  const direct = bootDirect(module, demo.elf, collect(output), true);
+  const direct = bootDirect(module, demo.elf, collect(output));
   direct.enableEntry();
   const raw = instantiate(module, collect(reference), {});
   raw.load(demo.elf, {argv:['guest'], env:[], random:new Uint8Array(16)});
@@ -68,11 +68,11 @@ test('a changed executable byte invalidates the resident proof at a cut', t => {
   let root;
   t.mock.method(WebAssembly, 'Instance', function(bytes, imports) {
     const instance = new Original(bytes, imports);
-    if (instance.exports.sods_prepare_direct) root = instance.exports;
+    if (instance.exports.sods_prepare_direct_v1) root = instance.exports;
     return instance;
   });
   const fixture = assemble(guest('nop; mov $37,%edi; mov $60,%eax; syscall'));
-  const direct = bootDirect(module, fixture.elf, () => assert.fail('unexpected output'), true);
+  const direct = bootDirect(module, fixture.elf, () => assert.fail('unexpected output'));
   direct.enableEntry();
   assert.equal(direct.run(1).code, 0);
   assert.equal(direct.entryWork().retired, 1n);
@@ -89,7 +89,7 @@ test('the full repeated record is reused but RIP and budget cuts belong to each 
     '.byte 0x48,0x8d,0x05,0,0,0,0; .byte 0x48,0x8d,0x05,0,0,0,0\n'
     +'add $1,%al; add $2,%al; mov $37,%edi; mov $60,%eax; syscall'
   ));
-  const direct = bootDirect(module, fixture.elf, () => assert.fail('unexpected output'), true);
+  const direct = bootDirect(module, fixture.elf, () => assert.fail('unexpected output'));
   direct.enableEntry();
   const raw = instantiate(module, () => assert.fail('unexpected output'), {});
   raw.load(fixture.elf, {argv:['guest'], env:[], random:new Uint8Array(16)});
@@ -142,7 +142,7 @@ test('a decoded straight prefix keeps both overlapping starts of its linked cont
   let owner;
   t.mock.method(WebAssembly, 'Instance', function(m, imports) {
     const instance = new Original(m, imports);
-    if (instance.exports.sods_prepare_direct) owner=instance.exports;
+    if (instance.exports.sods_prepare_direct_v1) owner=instance.exports;
     return instance;
   });
   const direct = await openDirect(module);
@@ -157,26 +157,17 @@ test('a decoded straight prefix keeps both overlapping starts of its linked cont
   }
 });
 
-test('without negotiated resident entries the same Wasm exposes the older linked path', async t => {
-  const Original = WebAssembly.Instance, linked = [];
+test('Direct refuses a compiler without the current entry before feeding input', async t => {
+  const Original = WebAssembly.Instance;
   t.mock.method(WebAssembly, 'Instance', function(bytes, imports) {
-    if (imports?.entry) linked.push(bytes);
     const result = new Original(bytes, imports);
-    if (result.exports.sods_resident_entry_enable)
-      return { exports: {...result.exports,
-        sods_resident_entry_enable: undefined, sods_negotiate_direct_entry_v1: undefined} };
-    return result;
+    if (!result.exports.sods_prepare_direct_v1) return result;
+    return {exports:{...result.exports, sods_prepare_direct_v1:undefined,
+      sods_source_begin(){assert.fail('an incompatible compiler must not receive the ELF');}}};
   });
-  const linux = spawnSync(demo.file, [], {env:{}});
-  assert.equal(linux.status, 37);
-  const direct = await openDirect(module), actual = [];
-  assert.equal(await direct(demo.elf, (fd, bytes) => {
-    assert.equal(fd, 1);
-    actual.push(Buffer.from(bytes));
-    return bytes.length;
-  }, options), 37);
-  assert.deepEqual(Buffer.concat(actual), linux.stdout);
-  assert.equal(linked.length, 1);
+  const direct = await openDirect(module);
+  await assert.rejects(direct(demo.elf, () => assert.fail('unexpected output'), options),
+    {name:'TypeError', message:'incompatible Sods direct entry compiler'});
 });
 
 test('sequence runs preserve dependent carry, same-op widths and middle-grant register state', () => {
@@ -187,7 +178,7 @@ test('sequence runs preserve dependent carry, same-op widths and middle-grant re
     +'.rept 5\nlea 0(%rip),%rdi\n.endr\n'
     +'mov $37,%edi; mov $60,%eax; syscall'
   ));
-  const direct = bootDirect(module, fixture.elf, () => assert.fail('unexpected output'), true);
+  const direct = bootDirect(module, fixture.elf, () => assert.fail('unexpected output'));
   direct.enableEntry();
   const raw = instantiate(module, () => assert.fail('unexpected output'), {});
   raw.load(fixture.elf, {argv:['guest'], env:[], random:new Uint8Array(16)});
@@ -212,7 +203,7 @@ test('post-syscall RIP-relative repetitions use the chosen real PC at every gran
   ));
   assert.equal(spawnSync(fixture.file, [], {env:{}}).status, 37);
   const noOutput = () => assert.fail('unexpected output');
-  const direct = bootDirect(module, fixture.elf, noOutput, true);
+  const direct = bootDirect(module, fixture.elf, noOutput);
   direct.enableEntry();
   const raw = instantiate(module, noOutput, {});
   raw.load(fixture.elf, {argv:['guest'], env:[], random:new Uint8Array(16)});
@@ -237,12 +228,12 @@ test('mutation at a post-syscall run cut consumes only the newly authorized byte
   let owner;
   t.mock.method(WebAssembly, 'Instance', function(bytes, imports) {
     const instance = new Original(bytes, imports);
-    if (instance.exports.sods_prepare_direct) owner = instance.exports;
+    if (instance.exports.sods_prepare_direct_v1) owner = instance.exports;
     return instance;
   });
   const fixture = assemble(guest('mov $39,%eax; syscall; mov $0,%edi\n'
     +'.rept 12\ninc %edi\n.endr\nmov $60,%eax; syscall'));
-  const direct = bootDirect(module, fixture.elf, () => assert.fail('unexpected output'), true);
+  const direct = bootDirect(module, fixture.elf, () => assert.fail('unexpected output'));
   direct.enableEntry();
   assert.equal(direct.run(2).code, 0);
   assert.equal(direct.run(3).code, 0);
@@ -273,7 +264,7 @@ test('certified register spans survive ordinary stack effects and the real write
   t.mock.method(WebAssembly, 'Instance', function(m, imports) {
     if (imports?.entry) linked.push(m);
     const instance = new Original(m, imports);
-    if (instance.exports.sods_prepare_direct) owner = instance.exports;
+    if (instance.exports.sods_prepare_direct_v1) owner = instance.exports;
     return instance;
   });
   const direct = await openDirect(module), actual = [];
@@ -304,7 +295,7 @@ test('a live load and spill do not remove the following certified register corri
   t.mock.method(WebAssembly, 'Instance', function(m, imports) {
     if (imports?.entry) linked.push(m);
     const instance = new Original(m, imports);
-    if (instance.exports.sods_prepare_direct) owner = instance.exports;
+    if (instance.exports.sods_prepare_direct_v1) owner = instance.exports;
     return instance;
   });
   const launch = await openDirect(module), actual = [];
@@ -327,7 +318,7 @@ test('an ordinary inaccessible load stops the corridor before later register eff
   const linux = spawnSync(fixture.file, [], {env:{}});
   assert.equal(linux.signal, 'SIGSEGV');
   const noOutput = () => assert.fail('unexpected output');
-  const direct = bootDirect(module, fixture.elf, noOutput, true);
+  const direct = bootDirect(module, fixture.elf, noOutput);
   const reference = instantiate(module, noOutput, {});
   reference.load(fixture.elf, {argv:['guest'], env:[], random:new Uint8Array(16)});
   direct.enableEntry();
@@ -360,7 +351,7 @@ test('certified write and exit bypass only a private, nonpublishing graph', asyn
   t.mock.method(WebAssembly, 'Instance', function(m, imports) {
     const instance = new Original(m, imports);
     const e = instance.exports;
-    if (!e.sods_prepare_direct) return instance;
+    if (!e.sods_prepare_direct_v1) return instance;
     return { exports: {
       ...e,
       ...(older ? {sods_private_recipe_retention: undefined} : {}),
@@ -410,7 +401,7 @@ test('a short positive write preserves the next real countdown and its retiremen
   let older, owner;
   t.mock.method(WebAssembly, 'Instance', function(m, imports) {
     const instance = new Original(m, imports);
-    if (!instance.exports.sods_prepare_direct) return instance;
+    if (!instance.exports.sods_prepare_direct_v1) return instance;
     owner = instance.exports;
     return older ? { exports: {...owner, sods_private_recipe_retention: undefined} } : instance;
   });
@@ -433,7 +424,7 @@ test('a short positive write preserves the next real countdown and its retiremen
 test('a grant ending exactly before the certified syscall does not write early', () => {
   const actual = [], expected = [];
   const receive = out => (fd, b) => {out.push([fd, Buffer.from(b)]); return b.length;};
-  const direct = bootDirect(module, demo.elf, receive(actual), true);
+  const direct = bootDirect(module, demo.elf, receive(actual));
   const reference = instantiate(module, receive(expected), {});
   reference.load(demo.elf, {argv:['guest'],env:[],random:new Uint8Array(16)});
   direct.enableEntry();

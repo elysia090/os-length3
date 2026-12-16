@@ -26,7 +26,7 @@ async function record(t,source,overrides={}) {
       observe(...s){const ok=e.observe(...s);if(ok===1)trace.push('indexed');return ok;},
       module_reserve(...s){trace.push('reserve');return e.module_reserve(...s);}
     }};
-    if(!e.sods_prepare_direct) return { exports:e };
+    if(!e.sods_prepare_direct_v1) return { exports:e };
     const exports={...e,
       sods_learning_enable(consume){trace.push('observe:'+consume);return e.sods_learning_enable(consume);},
       sods_catalog_export(){trace.push('probe');const n=e.sods_catalog_export();if(n)trace.push('export');return n;}

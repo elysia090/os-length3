@@ -110,21 +110,21 @@ function feedSource(ingress,{source,namespace,bias,explicit}){
 // Fixed images keep one relocatable object and at most one compiled entry
 // module. Each launch installs its functions in that owner's table; neither
 // instruction dispatch nor a guest callback goes through this adapter.
-function entryObject(e, residentEntries = false, ownedEntries = false) {
-  if (!e.sods_entry_packet) return;
+function entryObject(e, owned = false) {
   const length = e.sods_entry_packet(1) >>> 0;
-  if (!length && residentEntries) return;
+  if (!length && owned) return; // The owner already has a verified resident prefix.
+  if (length < 16) throw new Error('invalid initial entry packet');
   const packet = new Uint8Array(e.memory.buffer, e.sods_entry_packet(0) >>> 0, length).slice();
   e.sods_entry_packet(2);
   const view = new DataView(packet.buffer);
   const n = view.getUint32(0, true), end = 16 + view.getUint32(4, true);
   const at = end + 4 * view.getUint32(8, true) + view.getUint32(12, true);
-  if (ownedEntries && (end !== 16 || at > length || (n === 0) !== (at === length)))
-    throw new Error('invalid owned entry packet');
+  if (at > length || (n === 0) !== (at === length) || (owned && at !== 16))
+    throw new Error('invalid initial entry packet');
   let module;
   return {
     link(owner) {
-      if (ownedEntries && owner !== e) throw new Error('entry belongs to a different owner');
+      if (owned && owner !== e) throw new Error('entry belongs to a different owner');
       const table = owner.__indirect_function_table;
       const base = table.grow(n);
       if (n) {
@@ -133,7 +133,7 @@ function entryObject(e, residentEntries = false, ownedEntries = false) {
           memory: owner.memory, read: owner.sods_region_read, table, base
         }});
       }
-      if (!ownedEntries) transfer(owner, packet.subarray(16, end));
+      if (!owned) transfer(owner, packet.subarray(16, end));
       if (owner.sods_entry_bind(base) !== 1) throw new Error('invalid initial entry binding');
     },
     wrap(compiler, wire, bias, explicit) {
@@ -158,6 +158,8 @@ async function openImageCompiler(compilerBytes, fixed) {
   const compiler = new WebAssembly.Instance(module, {io: {write() {
     throw new Error('translation cannot perform guest output');
   }}}).exports;
+  if (fixed && typeof compiler.sods_entry_packet !== 'function')
+    throw new TypeError('incompatible Sods fixed entry compiler');
   transfer(compiler, bytes);
   if (compiler.sods_compiler() !== 1) throw new TypeError('incompatible Sods compiler');
   const makeDirectory = directoryFactory(module);
@@ -198,12 +200,10 @@ async function openImageCompiler(compilerBytes, fixed) {
       boot(owner){
         transfer(owner,wire);
         if(owner.sods_program_load(bias,explicit)!==1)throw new RangeError('unsupported program input');
-        entry?.link(owner);
+        entry.link(owner);
       },
       wrap(){
-        if (!entry) transfer(compiler,wire);
-        const ok = entry ? entry.wrap(compiler, wire, bias, explicit) : compiler.sods_wrap_input(bias,explicit);
-        if(ok!==1)throw new RangeError('unsupported program input');
+        if(entry.wrap(compiler, wire, bias, explicit)!==1)throw new RangeError('unsupported program input');
         return output();
       }
     });
@@ -220,13 +220,10 @@ export async function createElfRunner(compilerBytes) {
     const parsed=sourceOptions(elf,options);
     const output=observeOutput(write);
     const e=residentExports(module,output.write);
+    if (typeof e.sods_prepare_direct_v1 !== 'function' || typeof e.sods_entry_packet !== 'function')
+      throw new TypeError('incompatible Sods direct entry compiler');
     feedSource(e,parsed);
-    const ownedEntries = typeof e.sods_negotiate_direct_entry_v1 === 'function';
-    const enableEntry = ownedEntries ? e.sods_negotiate_direct_entry_v1 : e.sods_resident_entry_enable;
-    const residentEntries = typeof enableEntry === 'function';
-    if (residentEntries && enableEntry() !== 1)
-      throw new RangeError('unsupported program input');
-    if(e.sods_prepare_direct(parsed.bias,parsed.explicit)!==1)
+    if(e.sods_prepare_direct_v1(parsed.bias,parsed.explicit)!==1)
       throw new RangeError('unsupported program input');
     // Capture source synchronously; keep the same launch yield before
     // consuming argv/env values and attaching owner-local learning.
@@ -234,7 +231,7 @@ export async function createElfRunner(compilerBytes) {
     const profile=preparationProfile(e.sods_program_contract?.());
     const learning=profile===undefined?undefined:learningCache(makeDirectory,profile);
     const state={learning};
-    entryObject(e,residentEntries,ownedEntries)?.link(e);
+    entryObject(e,true)?.link(e);
     const process=attach(e,{
       realtimeMilliseconds,privateCatalog:profile==='S20JQ002',directSnapshot:true
     },learning);

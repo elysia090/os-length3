@@ -32,8 +32,6 @@ const LIMIT: usize = 4096;
 pub(crate) struct Object {
     pub count: u32,
     pub definitions: u32,
-    #[cfg(target_arch = "wasm32")]
-    spans: Option<RegisterSpans>,
     pub records: Vec<u8>,
     code: Vec<u8>,
     fixes: Vec<u32>,
@@ -126,12 +124,7 @@ fn index(value: u32) -> [u8; 5] {
 }
 impl Object {
     pub fn discover(memory: &Memory, entry: u64) -> Self {
-        Self::discover_entries(memory, entry, false, None)
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub fn discover_hosted(memory: &Memory, entry: u64) -> Self {
-        Self::discover_entries(memory, entry, true, None)
+        Self::discover_entries(memory, entry, None)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -140,12 +133,12 @@ impl Object {
         pc: u64,
     ) -> (Vec<u8>, Box<PreparedBinding>, [u32; 7]) {
         let mut binding = Binding::default();
-        let object = Self::discover_entries(memory, pc, true, Some(&mut binding));
+        let object = Self::discover_entries(memory, pc, Some(&mut binding));
         let [starts, fetched, decoded, emitted, edges, code_bytes] = binding.metrics;
         let work = [
             starts, fetched, decoded, emitted, edges, code_bytes, binding.frontier.len() as u32,
         ];
-        let pending = Box::new(PreparedBinding(Pending::Owned { pc, binding }));
+        let pending = Box::new(PreparedBinding { pc, binding });
         // The sole owner instantiates this peer at its own table base.
         // Its body references already name that module's actual functions;
         // no raw relocation image is needed or accepted for a later wrap.
@@ -161,9 +154,9 @@ impl Object {
     fn discover_entries(
         memory: &Memory,
         entry: u64,
-        allow_word_fold: bool,
         mut owned: Option<&mut Binding>,
     ) -> Self {
+        let owner_only = owned.is_some();
         let image = memory.address_view();
         let mut seen = BTreeSet::from([entry]);
         let mut todo = VecDeque::from([entry]);
@@ -197,7 +190,7 @@ impl Object {
                 continue;
             }
             graph.insert(pc, record);
-            if allow_word_fold && matches!(record.rule.instruction, Instruction::Syscall) {
+            if owner_only && matches!(record.rule.instruction, Instruction::Syscall) {
                 // Start with the graph before the first host boundary. An
                 // actual continuation still enters at its precise guest PC.
                 frontier.insert(pc.wrapping_add(u64::from(record.rule.length)));
@@ -205,7 +198,7 @@ impl Object {
             }
             let outgoing = successors(pc, record);
             #[cfg(target_arch = "wasm32")]
-            let outgoing = if allow_word_fold
+            let outgoing = if owner_only
                 && let Some(next) = repeats.extend(memory, pc, &record, &mut work)
             {
                 [Some(next), None]
@@ -227,7 +220,7 @@ impl Object {
         #[cfg(target_arch = "wasm32")]
         repeats.expose_control_starts(&mut graph, &mut frontier, has_backedge);
         let mut blocked = if has_backedge { mixed_cycles(&graph) } else { BTreeSet::new() };
-        if allow_word_fold {
+        if owner_only {
             for (&pc, record) in &graph {
                 if matches!(record.rule.instruction, Instruction::Mov(Width::Qword, Operand::Register(_), Operand::Memory(_)))
                     && let Some(shape) = word_fold::WordFold::discover(pc, |start| graph.get(&start).map(|r| r.rule))
@@ -248,7 +241,7 @@ impl Object {
         // One owner per start. Register spans execute from their decoded
         // records. Only the remaining starts need generated functions.
         #[cfg(target_arch = "wasm32")]
-        let spans = if allow_word_fold && !has_backedge {
+        let spans = if owner_only && !has_backedge {
             RegisterSpans::take(&graph, &mut ids, &repeats)
         } else { None };
         let count = ids.len() as u32;
@@ -262,7 +255,7 @@ impl Object {
         let mut code = Bytes::default();
         let mut records = Vec::new();
         let mut edges = 0;
-        let relocatable = owned.is_none();
+        let relocatable = !owner_only;
         let mut latches = latch::Bodies::default();
         if let Some(binding) = owned.as_deref_mut() {
             binding.entries.reserve_exact(ids.len());
@@ -375,10 +368,6 @@ impl Object {
             out.records.extend_from_slice(&pc.to_le_bytes());
         }
         out.records.extend_from_slice(&records);
-        #[cfg(target_arch = "wasm32")]
-        {
-            out.spans = spans;
-        }
         out
     }
     pub fn link(&self, first: u32, read: u32) -> Option<Vec<u8>> {
@@ -445,25 +434,9 @@ impl Object {
     }
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn discovery_work(&self) -> [u32; 7] {
-        // The packet contains one record per graph vertex. The owner also
-        // admits the precise interior starts; startup grants use that count.
-        let mut work: [u32; 7] = std::array::from_fn(|i| {
+        std::array::from_fn(|i| {
             u32::from_le_bytes(self.records[4 * i..4 * i + 4].try_into().unwrap())
-        });
-        work[0] += self.spans.as_ref().map_or(0, |p| p.interior_starts);
-        work
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn into_owner_packet(mut self) -> (Vec<u8>, Option<Box<PreparedBinding>>) {
-        let packet = self.packet();
-        let prepared = self.spans.take().map(|plan| {
-            Box::new(PreparedBinding(Pending::Wire {
-                plan,
-                records: RecordWitness(self.records),
-            }))
-        });
-        (packet, prepared)
+        })
     }
 
     pub fn packet(&self) -> Vec<u8> {
@@ -505,8 +478,6 @@ impl Object {
         Some(Self {
             count,
             definitions,
-            #[cfg(target_arch = "wasm32")]
-            spans: None,
             records,
             fixes,
             code: input.to_vec(),
@@ -645,31 +616,11 @@ enum Continuation {
     Pending(u64),
     Ready(resident::Prefix),
 }
-/// Exact original records stay with the uninstalled functions of this owner.
-#[cfg(any(test, target_arch = "wasm32"))]
-struct RecordWitness(Vec<u8>);
-
-#[cfg(any(test, target_arch = "wasm32"))]
-impl RecordWitness {
-    fn matches(&self, records: &[u8]) -> bool {
-        self.0 == records
-    }
-}
-
+/// The uninstalled peer belongs to exactly this owner and start address.
 #[cfg(target_arch = "wasm32")]
-pub(crate) struct PreparedBinding(Pending);
-
-#[cfg(target_arch = "wasm32")]
-impl PreparedBinding {
-    pub(crate) fn owns_records(&self) -> bool {
-        matches!(&self.0, Pending::Owned { .. })
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-enum Pending {
-    Wire { plan: RegisterSpans, records: RecordWitness },
-    Owned { pc: u64, binding: Binding },
+pub(crate) struct PreparedBinding {
+    pc: u64,
+    binding: Binding,
 }
 
 #[derive(Default)]
@@ -735,24 +686,15 @@ impl Binding {
     ) -> Option<Self> {
         #[cfg(target_arch = "wasm32")]
         if let Some(peer) = prepared.as_deref() {
-            match &peer.0 {
-                Pending::Owned { pc, binding } => {
-                    if !input.is_empty() || *pc != owner_pc || owner_memory.is_external() {
-                        return None;
-                    }
-                    first.checked_add(binding.metrics[3])?;
-                    // The pending entry and peer came from this Engine's one
-                    // discovery. No caller input can replace its records.
-                    // Activation and execution still check the real code bytes.
-                    let PreparedBinding(Pending::Owned { mut binding, .. }) = *prepared.take()? else {
-                        unreachable!()
-                    };
-                    binding.first = first;
-                    return Some(binding);
-                }
-                Pending::Wire { records, .. } if !records.matches(input) => return None,
-                Pending::Wire { .. } => {}
+            if !input.is_empty() || peer.pc != owner_pc || owner_memory.is_external() {
+                return None;
             }
+            first.checked_add(peer.binding.metrics[3])?;
+            // No caller input can replace the records produced by this owner.
+            // Activation and execution still check the actual code bytes.
+            let PreparedBinding { mut binding, .. } = *prepared.take()?;
+            binding.first = first;
+            return Some(binding);
         }
         let mut metrics = [0; 6];
         for n in &mut metrics {
@@ -789,17 +731,10 @@ impl Binding {
         if !input.is_empty() || entries.len() != metrics[3] as usize {
             return None;
         }
-        #[cfg(target_arch = "wasm32")]
-        if let Some(Pending::Wire { plan, .. }) = prepared.as_deref().map(|p| &p.0) {
-            metrics[0] += plan.interior_starts;
-        }
         Some(Self {
             first,
             #[cfg(target_arch = "wasm32")]
-            spans: prepared.take().map(|peer| match peer.0 {
-                Pending::Wire { plan, .. } => plan,
-                Pending::Owned { .. } => unreachable!(),
-            }),
+            spans: None,
             resident: None,
             continuation: None,
             entries,
@@ -1071,7 +1006,3 @@ impl Binding {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../../../test/unit/execution/entry/binding.rs"]
-mod binding_tests;
