@@ -774,3 +774,94 @@ fn unfunded_and_wrong_width_flags_operations_never_publish() {
         assert!(crate::compiler::x86::meaning(&[opcode],u64::from(before.eip)).is_err());
     }
 }
+
+#[test]
+fn conditional_move_covers_all_conditions_and_observed_widths() {
+    // An independent truth table over all 32 defined branch-status inputs.
+    let mut checked=0;
+    for cc in 0..16u8 {
+        for word in [false,true] {
+            for memory in [false,true] {
+                let mut image=kernel();
+                let mut body=Vec::new();
+                if word {body.push(0x66);}
+                body.extend([0x0f,0x40+cc,if memory {0x03} else {0xc1},0xf4]);
+                image[5*512..5*512+body.len()].copy_from_slice(&body);
+                let plan=||boot::admit(&image,&INIT,CMD).unwrap();
+                for bits in 0..32u32 {
+                    let [of,cf,zf,sf,pf]=[0,1,2,3,4].map(|i|bits&(1<<i)!=0);
+                    let oracle=[of,!of,cf,!cf,zf,!zf,cf||zf,!cf&&!zf,sf,!sf,pf,!pf,
+                        sf!=of,sf==of,zf||sf!=of,!zf&&sf==of][usize::from(cc)];
+                    let mut owner=ProtectedOwner::attach(plan());
+                    owner.state.rflags=2|(u32::from(of)<<11)|u32::from(cf)|(u32::from(zf)<<6)
+                        |(u32::from(sf)<<7)|(u32::from(pf)<<2);
+                    owner.state.undefined_rflags=0x10; // AF is not a condition input.
+                    let previous=0xf1e2d3c4u32;
+                    let source=0x1234babeu32;
+                    owner.state.gpr[0]=previous;
+                    owner.state.gpr[1]=source;
+                    owner.state.gpr[3]=0x38000;
+                    if memory {owner.write(0x38000,&source.to_le_bytes()).unwrap();}
+                    let initial=owner.state();
+                    let none=owner.run(0);
+                    assert_eq!((none.retired,none.read,none.kernel_calls),(0,0,0));
+                    let cut=owner.run(8192);
+                    let want=if !oracle {previous}
+                        else if word { (previous&0xffff0000)|(source&0xffff) } else {source};
+                    let bytes=if memory {if word {2} else {4}} else {0};
+                    assert_eq!((cut.eip,cut.used,cut.retired,cut.read,cut.written,cut.stop,cut.kernel_calls),
+                        (initial.eip+body.len() as u32-1,1,1,bytes,0,Stop::Selection,1));
+                    assert_eq!(owner.state().gpr[0],want,"cc={cc} bits={bits} word={word} memory={memory}");
+                    assert_eq!((cut.flags,cut.undefined_rflags),(initial.rflags,0x10));
+                    assert_eq!(&owner.state().gpr[1..],&initial.gpr[1..]);
+                    checked+=1;
+                }
+            }
+        }
+    }
+    assert_eq!(checked,2048);
+}
+
+#[test]
+fn false_select_still_requires_exact_memory_authority_and_keeps_prior_prefix() {
+    let mut image=kernel();
+    let body=[0x85,0xc0,0x0f,0x44,0x03]; // TEST EAX,EAX; CMOVZ EAX,[EBX].
+    image[5*512..5*512+body.len()].copy_from_slice(&body);
+    let mut owner=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
+    owner.state.gpr[0]=1;
+    owner.state.gpr[3]=0x9fffe;
+    let initial=owner.state();
+    let denied=owner.run(8192);
+    assert_eq!((denied.eip,denied.used,denied.retired,denied.read,denied.stop,denied.kernel_calls),
+        (initial.eip+2,2,1,0,Stop::Data(Fault::OutsideRam),1));
+    assert_eq!((denied.flags,denied.undefined_rflags),(2,0x10));
+    assert_eq!(owner.state().gpr,initial.gpr);
+    assert_eq!(owner.private_pages(),0);
+    owner.state.gpr[3]=0x38000;
+    owner.write(0x38000,&0xffffabccu32.to_le_bytes()).unwrap();
+    let false_but_read=owner.run(8192);
+    assert_eq!((false_but_read.eip,false_but_read.retired,false_but_read.read,false_but_read.stop),
+        (initial.eip+5,1,4,Stop::Selection));
+    assert_eq!(owner.state().gpr[0],1);
+}
+
+#[test]
+fn conditional_word_address_can_alias_destination_at_the_ram_end() {
+    let mut image=kernel();
+    let body=[0x66,0x0f,0x44,0x1b,0x0f,0x44,0x1b]; // CMOVZ BX,[EBX]; CMOVZ EBX,[EBX].
+    image[5*512..5*512+body.len()].copy_from_slice(&body);
+    let mut owner=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
+    let address=boot::RAM_TOP-2;
+    owner.state.rflags|=1<<6; // ZF = true.
+    owner.state.gpr[3]=address;
+    owner.write(address,&[0x34,0x12]).unwrap();
+    let initial=owner.state();
+    let word=owner.run(8192);
+    assert_eq!((word.eip,word.retired,word.read,word.stop,owner.state().gpr[3]),
+        (initial.eip+4,1,2,Stop::Selection,(address&0xffff0000)|0x1234));
+    owner.state.gpr[3]=address;
+    let dword=owner.run(8192);
+    assert_eq!((dword.eip,dword.retired,dword.read,dword.stop,owner.state().gpr[3]),
+        (initial.eip+4,0,0,Stop::Data(Fault::OutsideRam),address));
+    assert!(crate::compiler::x86::meaning(&[0x0f,0x44,0xc3],u64::from(initial.eip)).is_err());
+}

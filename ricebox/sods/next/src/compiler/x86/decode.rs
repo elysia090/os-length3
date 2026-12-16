@@ -1,6 +1,6 @@
 //! Byte stream to located typed operations. No transfer or state evaluation.
 use super::{
-    meaning::{Address, Arithmetic, Base, Condition, FlagsStack, Gpr, Instruction, Load, Logic, Meaning, Operand, Operator, ReturnFrame, ScaledIndex, SegmentRegister, Store, SystemEffect, TableRegister, Value},
+    meaning::{Address, Arithmetic, Base, Condition, FlagsStack, Gpr, Instruction, Load, Logic, Meaning, Operand, Operator, ReturnFrame, ScaledIndex, SegmentRegister, Select, SelectSource, Store, SystemEffect, TableRegister, Value},
     profile::{DecodeError, Outside, Prefixes, Width},
 };
 
@@ -189,6 +189,17 @@ impl<'a> Reader<'a> {
             };
             let address = self.address(addressing,modrm&7,p)?;
             return Ok(Instruction::System(SystemEffect::LoadTable32 { table, address }));
+        }
+        if (0x40..=0x4f).contains(&op) && self.mode==Mode::Protected32 && !p.cs() {
+            let [modrm]=self.take()?;
+            let dst=Gpr::from_bits((modrm>>3)&7,false);
+            let source=if modrm>>6==3 {
+                SelectSource::Register(Gpr::from_bits(modrm&7,false))
+            } else {
+                SelectSource::Memory(self.address(modrm>>6,modrm&7,p)?)
+            };
+            let select=Select {condition:Condition::decode(op&15),dst,width:p.width(),source};
+            return Ok(Instruction::System(SystemEffect::Select(select)));
         }
         if p.plain()&&(0x80..=0x8f).contains(&op) {
             return Ok(Instruction::Branch {displacement:i64::from(i32::from_le_bytes(self.take()?)),

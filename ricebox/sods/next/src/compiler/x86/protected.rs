@@ -1,8 +1,8 @@
 //! Initial nonvirtualized protected32 profile over shared decoded meanings.
-//! Project a quiet cell or one authority boundary in a common algebra.
+//! Project a quiet cell or one observed effect in a common algebra.
 
 use crate::model::{Algebra,Cell};
-use super::{affine, decode::Reader, Address, Base, DecodeError, Flags, FlagsStack, Flow, Meaning, ReturnFrame, SegmentRegister, SystemEffect, TableRegister, Value, Width};
+use super::{affine, decode::Reader, Address, Base, DecodeError, Flags, FlagsStack, Flow, Meaning, ReturnFrame, SegmentRegister, Select, SelectSource, SystemEffect, TableRegister, Value, Width};
 
 pub(crate) const IF: u32 = 1 << 9;
 pub(crate) const DF: u32 = 1 << 10;
@@ -15,16 +15,17 @@ pub(crate) const FLAG_SNAPSHOT: usize = MEMORY_VALUE + 1;
 pub(crate) const WORDS: usize = FLAG_SNAPSHOT + 3;
 
 #[derive(Clone, Copy)]
-pub(crate) enum ReadTarget { Gpr(usize), FlagsImage }
+pub(crate) enum ReadTarget { Gpr(usize), FlagsImage, Select(Select) }
 
 #[derive(Clone, Copy)]
 pub(crate) enum WriteSource { Projected, FlagsImage }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Memory {
+pub(crate) enum Effect {
     Read { target: ReadTarget, stack: bool, advance: bool },
     Write { source: WriteSource, stack: bool, advance: bool, control: bool },
     Return { frame: ReturnFrame },
+    Select(Select),
     ReadTable { table: TableRegister, stack: bool },
     LoadSegment { register: SegmentRegister },
 }
@@ -32,7 +33,7 @@ pub(crate) enum Memory {
 #[derive(Clone, Copy)]
 pub(crate) enum After {
     Next(u32),
-    Memory { next: u32, action: Memory },
+    Effect { next: u32, action: Effect },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,11 +135,11 @@ fn quiet(mut meaning: Meaning, byte: u8) -> Result<(Transfer, After), Outside> {
     Ok((Transfer::Quiet(meaning),After::Next(fallthrough(meaning)?)))
 }
 
-fn sample(m: Meaning, next:u32, action:Memory, first:(usize,Value), second:Option<(usize,Value)>)
+fn sample(m: Meaning, next:u32, action:Effect, first:(usize,Value), second:Option<(usize,Value)>)
     -> (Transfer,After)
 {
     let transfer=Transfer::Sample { values:[Some(first),second],next_rip:m.next_rip };
-    (transfer,After::Memory { next,action })
+    (transfer,After::Effect { next,action })
 }
 
 fn memory_read(meaning: Meaning) -> Result<(Transfer, After), Outside> {
@@ -161,7 +162,7 @@ fn memory_read(meaning: Meaning) -> Result<(Transfer, After), Outside> {
     }
     let dst=destination.ok_or(Outside::Encoding)?;
     if dst==4 && increment.is_some() { return Err(Outside::Encoding); }
-    let action=Memory::Read {
+    let action=Effect::Read {
         target:ReadTarget::Gpr(dst),stack:uses_stack(load.address),advance:increment.is_some(),
     };
     let address=(MEMORY_ADDRESS,Value::EffectiveAddress(load.address));
@@ -184,7 +185,7 @@ fn memory_write(meaning: Meaning) -> Result<(Transfer, After), Outside> {
             (u32::try_from(target).map_err(|_| Outside::Encoding)?,true),
         _ => return Err(Outside::Encoding),
     };
-    let action=Memory::Write {
+    let action=Effect::Write {
         source:WriteSource::Projected,stack:uses_stack(store.address),advance,control,
     };
     Ok(sample(meaning,next,action,(MEMORY_ADDRESS,Value::EffectiveAddress(store.address)),
@@ -200,7 +201,7 @@ fn stack_return(meaning:Meaning,frame:ReturnFrame,stack:Address,width:Width)
     let advance=Address {displacement:i64::from(4*frame.words()),..stack};
     let after=(MEMORY_VALUE,Value::EffectiveAddress(advance));
     let stack=(MEMORY_ADDRESS,Value::EffectiveAddress(stack));
-    Ok(sample(meaning,fallthrough(meaning)?,Memory::Return{frame},stack,Some(after)))
+    Ok(sample(meaning,fallthrough(meaning)?,Effect::Return{frame},stack,Some(after)))
 }
 
 fn uses_stack(a: Address) -> bool {
@@ -224,12 +225,28 @@ fn system(meaning: Meaning, effect: SystemEffect, cs: u16) -> Result<(Transfer, 
     let (input,action) = match effect {
         SystemEffect::LoadTable32 { table, address } => {
             if cs & 3 != 0 { return Err(Outside::Privilege); }
-            ((MEMORY_ADDRESS,Value::EffectiveAddress(address)),Memory::ReadTable { table,stack:uses_stack(address) })
+            ((MEMORY_ADDRESS,Value::EffectiveAddress(address)),Effect::ReadTable { table,stack:uses_stack(address) })
         }
         SystemEffect::LoadSegment16 { register, selector } =>
-            ((MEMORY_VALUE,Value::Register(selector)),Memory::LoadSegment { register }),
+            ((MEMORY_VALUE,Value::Register(selector)),Effect::LoadSegment { register }),
         SystemEffect::FlagsStack { direction, address, width } =>
             return stack_flags(meaning,cs,direction,address,width),
+        SystemEffect::Select(select) => {
+            if !matches!(select.width,Width::Word|Width::Dword) || select.dst.index()>=GPRS {
+                return Err(Outside::Encoding);
+            }
+            match select.source {
+                SelectSource::Register(src)=>
+                    ((MEMORY_VALUE,Value::Register(src)),Effect::Select(select)),
+                SelectSource::Memory(address)=>{
+                    let input=(MEMORY_ADDRESS,Value::EffectiveAddress(address));
+                    let action=Effect::Read {
+                        target:ReadTarget::Select(select),stack:uses_stack(address),advance:false,
+                    };
+                    (input,action)
+                }
+            }
+        }
     };
     Ok(sample(meaning,fallthrough(meaning)?,action,input,None))
 }
@@ -240,10 +257,10 @@ fn stack_flags(meaning:Meaning,cs:u16,direction:FlagsStack,address:Address,width
     if cs&3!=0 { return Err(Outside::Privilege); }
     let (action,advance)=match direction {
         FlagsStack::Push if stack_address(address,-4) =>
-            (Memory::Write {source:WriteSource::FlagsImage,stack:true,advance:true,control:false},None),
+            (Effect::Write {source:WriteSource::FlagsImage,stack:true,advance:true,control:false},None),
         FlagsStack::Pop if stack_address(address,0) => {
             let after=Address {displacement:4,..address};
-            let action=Memory::Read {target:ReadTarget::FlagsImage,stack:true,advance:true};
+            let action=Effect::Read {target:ReadTarget::FlagsImage,stack:true,advance:true};
             (action,Some((MEMORY_VALUE,Value::EffectiveAddress(after))))
         }
         _=>return Err(Outside::Encoding),

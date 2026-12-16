@@ -1,9 +1,9 @@
-//! One checked protected32 interval, ending at the first memory frontier.
+//! One checked protected32 interval through its first typed effect.
 
 use super::{Fault, ProtectedOwner};
 use crate::{
-    compiler::{self, x86::{ReturnFrame, SegmentRegister, TableRegister, protected::{
-        self, After, Memory, Operation, Outside, ReadTarget, WriteSource, DF, DF_SLOT, FLAG_SNAPSHOT, IF, IF_SLOT,
+    compiler::{self, x86::{RegisterWrite, ReturnFrame, SegmentRegister, Select, Value, TableRegister, protected::{
+        self, After, Effect, Operation, Outside, ReadTarget, WriteSource, DF, DF_SLOT, FLAG_SNAPSHOT, IF, IF_SLOT,
         MEMORY_ADDRESS, MEMORY_VALUE, WORDS,
     }}},
     execution::{Execution, Stop as CoreStop, x86::project_flags},
@@ -18,6 +18,7 @@ pub enum Stop {
     PageBoundary,
     AlgebraBoundary,
     Control,
+    Selection,
     Memory,
     System,
     OutsideInstructionWindow,
@@ -69,7 +70,7 @@ struct Bytes { read: u8, written: u8 }
 
 enum Frontier {
     Boundary(Stop),
-    Memory { next: u32, action: Memory },
+    Effect { next: u32, action: Effect },
 }
 
 struct Attempt {
@@ -128,11 +129,11 @@ impl ProtectedOwner<'_> {
         if self.retired.checked_add(u64::from(instructions)).is_none() {
             return self.result(0, 0, Stop::CheckedCut, 0, None, Bytes::default());
         }
-        let quiet = instructions - u32::from(matches!(end,Frontier::Memory { .. }));
+        let quiet = instructions - u32::from(matches!(end,Frontier::Effect { .. }));
         if quiet != 0 { state.ss_shadow = false; }
         let (retired, stop, bytes) = match end {
             Frontier::Boundary(stop) => (instructions, stop, Bytes::default()),
-            Frontier::Memory { next, action } => match self.observe(&mut state, &word, next, action) {
+            Frontier::Effect { next, action } => match self.observe(&mut state, &word, next, action) {
                 Ok((stop, bytes)) => (
                     instructions,
                     if instructions == budget { Stop::Budget } else { stop },
@@ -171,8 +172,8 @@ impl ProtectedOwner<'_> {
                     debug_assert!(cursor < next && next <= end);
                     cursor = next;
                 }
-                Ok(After::Memory { next, action }) => {
-                    return (cursor,Frontier::Memory { next,action });
+                Ok(After::Effect { next, action }) => {
+                    return (cursor,Frontier::Effect { next,action });
                 }
                 Err(stop) => return (cursor, Frontier::Boundary(stop)),
             }
@@ -196,20 +197,26 @@ impl ProtectedOwner<'_> {
         }
     }
 
-    fn observe(&mut self, state: &mut ProtectedEntry, word: &[u64; WORDS], mut next: u32, action: Memory)
+    fn observe(&mut self, state: &mut ProtectedEntry, word: &[u64; WORDS], mut next: u32, action: Effect)
         -> Result<(Stop, Bytes), Stop>
     {
         let address = word[MEMORY_ADDRESS] as u32;
-        let shadow = matches!(action,Memory::LoadSegment { register: SegmentRegister::Ss });
+        let shadow = matches!(action,Effect::LoadSegment { register: SegmentRegister::Ss });
         if shadow && state.ss_shadow { return Err(Stop::OutsideInterruptShadow); }
         let (stop, bytes) = match action {
-            Memory::Read { target, stack, advance } => {
+            Effect::Read { target, stack, advance } => {
+                let width=match target {
+                    ReadTarget::Select(select)=>(select.width.bits()/8) as u32,
+                    _=>4,
+                };
                 let mut bytes=[0;4];
-                let fault=segment_extent(address,stack,4)?;
-                self.read(address,&mut bytes).map_err(fault)?;
+                let fault=segment_extent(address,stack,width)?;
+                // CMOV reads the complete source even when the test is false.
+                self.read(address,&mut bytes[..width as usize]).map_err(fault)?;
                 let value=u32::from_le_bytes(bytes);
                 match target {
                     ReadTarget::Gpr(dst)=>state.gpr[dst]=value,
+                    ReadTarget::Select(select)=>commit_select32(state,select,value),
                     ReadTarget::FlagsImage=>{
                         // Both masks and ESP belong to the same prepared commit.
                         let candidate=admit_stack_flags(state.rflags,state.undefined_rflags,value)
@@ -218,9 +225,14 @@ impl ProtectedOwner<'_> {
                     }
                 }
                 if advance { state.gpr[4]=word[MEMORY_VALUE] as u32; }
-                (Stop::Memory, Bytes { read: 4, written: 0 })
+                let stop=if matches!(target,ReadTarget::Select(_)) {Stop::Selection} else {Stop::Memory};
+                (stop,Bytes {read:width as u8,written:0})
             }
-            Memory::Write { source, stack, advance, control } => {
+            Effect::Select(select) => {
+                commit_select32(state,select,word[MEMORY_VALUE] as u32);
+                (Stop::Selection,Bytes::default())
+            }
+            Effect::Write { source, stack, advance, control } => {
                 let value=match source {
                     WriteSource::Projected=>word[MEMORY_VALUE] as u32,
                     WriteSource::FlagsImage=>stack_image(state.rflags),
@@ -230,7 +242,7 @@ impl ProtectedOwner<'_> {
                 if advance { state.gpr[4] = address; }
                 (if control { Stop::Control } else { Stop::Memory }, Bytes { read: 0, written: 4 })
             }
-            Memory::Return { frame } => {
+            Effect::Return { frame } => {
                 let width=4*frame.words();
                 let fault=segment_extent(address,true,width)?;
                 let mut stack=[0;8];
@@ -250,7 +262,7 @@ impl ProtectedOwner<'_> {
                 state.gpr[4]=word[MEMORY_VALUE] as u32;
                 (Stop::Control,bytes)
             }
-            Memory::ReadTable { table, stack } => {
+            Effect::ReadTable { table, stack } => {
                 let mut pointer = [0; 6];
                 let fault = segment_extent(address,stack,6)?;
                 self.read(address,&mut pointer).map_err(fault)?;
@@ -264,7 +276,7 @@ impl ProtectedOwner<'_> {
                 }
                 (Stop::System, Bytes { read: 6, written: 0 })
             }
-            Memory::LoadSegment { register } => {
+            Effect::LoadSegment { register } => {
                 let (segment,written) = self.load_segment(state.gdtr,word[MEMORY_VALUE] as u16,SegmentUse::Data)?;
                 state.segments.loaded(register,segment);
                 (Stop::System, Bytes { read: 8,written })
@@ -305,6 +317,14 @@ impl ProtectedOwner<'_> {
             read: bytes.read,
             written: bytes.written,
         }
+    }
+}
+
+fn commit_select32(state:&mut ProtectedEntry,select:Select,source:u32) {
+    if select.condition.holds(u64::from(state.rflags)) {
+        let dst=&mut state.gpr[select.dst.index()];
+        let write=RegisterWrite {register:select.dst,width:select.width,value:Value::Loaded};
+        *dst=write.merge(u64::from(*dst),u64::from(source)) as u32;
     }
 }
 

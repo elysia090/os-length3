@@ -137,6 +137,51 @@ counters are committed observation bytes, not measurements of all
 fetch or checking work. No subsequent instruction is attempted via
 a different evaluator.
 
+## Platform evidence at the CPUID boundary
+
+The read-only `ProtectedOwner::capability_evidence` audit starts from the
+installed protected owner, not the host or a claimed bitmask. It does not
+execute CPUID, choose a vendor string, or produce leaf results. The pinned
+verifier demands CPUID.1.EDX mask `0x07008161` at `0x01b5ef89`
+and CPUID.80000001h.EDX bit `0x20000000` at `0x01b5efac`.
+They identify mandatory checks at this kernel boundary, not all later
+Linux requirements or supported capabilities.
+
+The audit names the missing rules separately. An observation from a narrow
+family is not evidence for its complete mode matrix.
+
+| Required capability | Independently checkable obligation |
+| --- | --- |
+| Identification | Exact guest CPUID transition and a bound identity/leaf manifest. |
+| x87 | x87 register and memory state, extended arithmetic/status, FP mode gates, and architectural exceptions. |
+| MSR | Guest-owned indexed register file with privilege, valid-bit and failure semantics. |
+| PAE | Control-register transitions, 32-bit PAE table walk, permission and page-fault state, and accessed/dirty updates. |
+| CMPXCHG8B | One authorized 8-byte read/modify/write, no partial failure, exact register pair and ZF; atomicity in every advertised sharing scope. |
+| CMOV | Complete condition/width/mode and memory-exception matrix, plus FCMOV and FCOMI when x87 is advertised. |
+| FXSR | Mode-gated save/restore image, complete owner-buffer authority and precise rejection. |
+| SSE / SSE2 | XMM single, double and integer instruction families, exact FP controls and faults. |
+| Long mode | EFER and paging activation, page walks, address checks, code-segment transition and long/compatibility execution in this same owner. |
+
+The existing owner now verifies the bounded CMOV subfamily in flat
+protected32: all 16 condition encodings, 16-/32-bit destination widths,
+default 32-bit addressing, register or authorized RAM source. It samples
+the source in the standard checked evaluator and observes the exact
+post-prefix flags. A false predicate still requires the complete
+memory-source read. A denied read cannot commit the instruction; a legal
+false read retires without writing the destination. Tests cover all
+2,048 combinations of condition, five branch-status flags, width and
+source class, plus denied, aliased and RAM-end controls. This scoped
+witness does **not** install the platform CMOV feature. There is no
+long-mode CMOV path or FCMOV/FCOMI claim here.
+
+One missing rule suffices to reject a requested capability bundle.
+The Lean audit proves that condition in both directions for the
+declared obligations; it does not prove full ISA coverage. The next
+independent integer candidate is the CX8 transaction. The architecture
+dependency chain for broader progress is guest faults and control
+registers, then PAE/EFER and the same owner's paged mode transition.
+Neither host CPUID nor an old CPU implementation supplies that evidence.
+
 ## Replay
 
 Use the original signed 13.8 installer tuple and its
@@ -154,6 +199,7 @@ replace the independent archive signature check.
 cargo test --release --locked --offline --all-targets
 cargo build --release --locked --offline --lib --target wasm32-unknown-unknown
 lean -DwarningAsError=true proof/ProtectedFlags.lean
+lean -DwarningAsError=true proof/CapabilityContract.lean
 cargo run --release --locked --offline --example stock_boot -- "$DEBIAN_INPUTS"
 ```
 
@@ -187,4 +233,7 @@ Primary specifications: [Linux x86 direct boot](https://docs.kernel.org/arch/x86
 [Intel SDM Vol. 3A §7.8.3, MOV SS inhibition](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=3343);
 [Intel SDM Vol. 2B, RET](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=1856);
 [PUSHFD](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=1813);
-[POPFD and EFLAGS bit table](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=1693).
+[POPFD and EFLAGS bit table](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=1693);
+[Intel CPUID EDX feature table](https://cdrdv2-public.intel.com/671200/325462-sdm-vol-1-2abcd-3abcd.pdf#page=839);
+[Intel CMOVcc source and result semantics](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=859);
+[AMD64 system programming manual](https://docs.amd.com/v/u/en-US/24593_3.44_APM_Vol2).

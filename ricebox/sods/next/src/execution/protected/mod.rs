@@ -34,6 +34,11 @@ impl<'a> ProtectedOwner<'a> {
         }
     }
 
+    /// Inspect the installed semantic obligations without executing a guest instruction.
+    pub fn capability_evidence(&self) -> boot::capability::Evidence {
+        boot::capability::Evidence::from_bound_protected32(&self.boot)
+    }
+
     pub fn entry(&self) -> ProtectedEntry {
         self.boot.entry()
     }

@@ -4,6 +4,7 @@
 
 use std::ops::Range;
 
+pub mod capability;
 mod flags;
 pub use flags::FlagsError;
 pub(crate) use flags::{EXCLUDED_FLAGS, admit_stack_flags, stack_image};

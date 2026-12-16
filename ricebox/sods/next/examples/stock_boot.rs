@@ -152,6 +152,13 @@ fn main() -> io::Result<()> {
     {
         return Err(invalid("protected boot", "expected identical stop before CPUID"));
     }
+    let installed=owner.capability_evidence();
+    let demanded=boot::capability::DEBIAN_13_8_BOOT;
+    let gaps=installed.audit(&demanded);
+    if gaps.iter().map(|gap|gap.feature).ne(demanded) {
+        return Err(invalid("CPU evidence","unexpected platform qualification"));
+    }
+    println!("required platform obligations missing (read-only): {gaps:?}");
     let state=owner.state();
     let data = entry.segments.get(Ds);
     if state.gpr != [0,0x01b95380,0x01b78e00,0,0x01b9aff8,0x01000000,0x9000,0]

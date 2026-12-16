@@ -203,13 +203,26 @@ impl SegmentRegister {
     pub(crate) fn index(self) -> usize { self as usize }
 }
 
-/// These effects use neither ordinary scalar load semantics nor the
-/// corresponding selector number as an address.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum SelectSource { Register(Gpr), Memory(Address) }
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Select {
+    pub condition:Condition,
+    pub dst:Gpr,
+    pub width:Width,
+    pub source:SelectSource,
+}
+
+/// State or memory observations that are not ordinary unconditional
+/// register rows. A selector is not a physical address, and a conditional
+/// memory source is not an optional read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SystemEffect {
     LoadTable32 { table: TableRegister, address: Address },
     LoadSegment16 { register: SegmentRegister, selector: Gpr },
     FlagsStack { direction: FlagsStack, address: Address, width: Width },
+    Select(Select),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
