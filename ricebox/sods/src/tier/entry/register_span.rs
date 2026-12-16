@@ -64,6 +64,12 @@ impl<'a> Repetitions<'a> {
     pub(super) fn extend(&mut self, memory: &'a Memory, pc: u64, record: &RuleRecord,
         work: &mut Work) -> Option<u64> {
         shape(record.rule.instruction)?;
+        self.repeated_bytes(memory, pc, record, work)
+    }
+
+    #[inline(never)]
+    fn repeated_bytes(&mut self, memory: &'a Memory, pc: u64, record: &RuleRecord,
+        work: &mut Work) -> Option<u64> {
         let (page, _) = memory.fetch_slice(pc).ok()??;
         let width = usize::from(record.rule.length);
         if !page.get(width..)?.starts_with(record.bytes.as_slice()) { return None; }
@@ -81,16 +87,24 @@ impl<'a> Repetitions<'a> {
     // analysis. Interleaved decodes need distinct entry points too.
     // Only these control-flow cases require per-PC graph materialization.
     pub(super) fn expose_control_starts(&mut self, graph: &mut BTreeMap<u64, RuleRecord>,
-        frontier: &mut BTreeSet<u64>) {
-        if self.0.is_empty() { return; }
+        frontier: &mut BTreeSet<u64>, has_backedge: bool) {
+        if self.0.is_empty() || !has_backedge && !self.interleaved(graph) { return; }
+        self.expand(graph, frontier);
+    }
+
+    #[inline(never)]
+    fn interleaved(&self, graph: &BTreeMap<u64, RuleRecord>) -> bool {
         let mut previous_end = 0;
-        let interleaved = graph.iter().any(|(&pc, record)| {
+        graph.iter().any(|(&pc, record)| {
             let size = self.0.get(&pc).map_or(record.rule.length as usize, |b| b.len());
             let overlap = pc < previous_end;
             previous_end = pc.saturating_add(size as u64);
             overlap
-        });
-        if !interleaved && !has_backedge(graph) { return; }
+        })
+    }
+
+    #[inline(never)]
+    fn expand(&mut self, graph: &mut BTreeMap<u64, RuleRecord>, frontier: &mut BTreeSet<u64>) {
         for (head, bytes) in std::mem::take(&mut self.0) {
             let end = head + bytes.len() as u64;
             let record = graph[&head];
@@ -106,19 +120,9 @@ impl<'a> Repetitions<'a> {
     }
 }
 
-fn has_backedge(graph: &BTreeMap<u64, RuleRecord>) -> bool {
-    graph.iter().any(|(&pc, &r)| {
-        successors(pc, r).into_iter().flatten().any(|next| next <= pc)
-    })
-}
-
 impl RegisterSpans {
+    #[inline(never)]
     pub(super) fn take(graph: &BTreeMap<u64, RuleRecord>, ids: &mut BTreeMap<u64, u32>, repeats: &Repetitions) -> Option<Self> {
-        // Direct backedges already have a cyclic plan. Only a graph with
-        // no known cycle needs to close an indirect edge at execution time.
-        if has_backedge(graph) {
-            return None;
-        }
         let targets: BTreeSet<_> = graph.iter().filter_map(|(&pc, &record)| {
             match record.rule.instruction {
                 Instruction::Jump(_) => successors(pc, record)[0],

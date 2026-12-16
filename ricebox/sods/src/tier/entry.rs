@@ -52,13 +52,10 @@ fn successors(pc: u64, record: RuleRecord) -> [Option<u64>; 2] {
 // visible to the existing region builder (e.g. a vector or byte-copy loop).
 // Iterative two-pass SCCs keep overlapping starts distinct and bound the
 // native stack even for a long chain ending in a back edge.
+#[inline(never)]
 fn mixed_cycles(graph: &BTreeMap<u64, RuleRecord>) -> BTreeSet<u64> {
     let mut blocked = BTreeSet::new();
-    if !graph
-        .iter()
-        .any(|(&pc, &r)| successors(pc, r).into_iter().flatten().any(|to| to <= pc))
-        || graph.values().all(|r| lowers(r.rule.instruction))
-    {
+    if graph.values().all(|r| lowers(r.rule.instruction)) {
         return blocked;
     }
     let mut reverse = BTreeMap::<u64, Vec<u64>>::new();
@@ -161,6 +158,7 @@ impl Object {
         let mut trie = RuleStore::default();
         let mut work = Work::default();
         let mut graph = BTreeMap::new();
+        let mut has_backedge = false;
         let mut frontier = BTreeSet::new();
         #[cfg(target_arch = "wasm32")]
         let mut repeats = register_span::Repetitions::default();
@@ -201,6 +199,9 @@ impl Object {
                 [Some(next), None]
             } else { outgoing };
             for next in outgoing.into_iter().flatten() {
+                // Record the edge once, including a self-loop or an already
+                // discovered target. A repetition contains only forward steps.
+                has_backedge |= next <= pc;
                 if !seen.contains(&next) {
                     if seen.len() == LIMIT {
                         frontier.insert(next);
@@ -212,8 +213,8 @@ impl Object {
             }
         }
         #[cfg(target_arch = "wasm32")]
-        repeats.expose_control_starts(&mut graph, &mut frontier);
-        let mut blocked = mixed_cycles(&graph);
+        repeats.expose_control_starts(&mut graph, &mut frontier, has_backedge);
+        let mut blocked = if has_backedge { mixed_cycles(&graph) } else { BTreeSet::new() };
         if allow_word_fold {
             for (&pc, record) in &graph {
                 if matches!(record.rule.instruction, Instruction::Mov(Width::Qword, Operand::Register(_), Operand::Memory(_)))
@@ -235,12 +236,17 @@ impl Object {
         // One owner per start. Register spans execute from their decoded
         // records. Only the remaining starts need generated functions.
         #[cfg(target_arch = "wasm32")]
-        let spans = allow_word_fold.then(|| RegisterSpans::take(&graph, &mut ids, &repeats)).flatten();
+        let spans = if allow_word_fold && !has_backedge {
+            RegisterSpans::take(&graph, &mut ids, &repeats)
+        } else { None };
         let count = ids.len() as u32;
         let mut out = Self {
             count,
             ..Default::default()
         };
+        // Reuse a single body buffer. A canonical body length precedes every
+        // body; adjust only this body's relocations after its length is known.
+        let mut b = Bytes::default();
         let mut code = Bytes::default();
         let mut records = Vec::new();
         let mut edges = 0;
@@ -270,9 +276,9 @@ impl Object {
                 records.extend_from_slice(&encoded);
             }
             if id.is_none() { continue; }
-            let mut b = Bytes::default();
-            let mut fixes = Vec::new();
-            emit(&mut b, pc, record, &mut fixes);
+            b.0.clear();
+            let first_fix = out.fixes.len();
+            emit(&mut b, pc, record, &mut out.fixes);
             let [next, taken] = successors(pc, record);
             let mut edge = |b: &mut Bytes, dest, latch_rule| {
                 if let Some(&id) = ids.get(&dest) {
@@ -296,7 +302,7 @@ impl Object {
                     b.local(0);
                     b.local(1);
                     b.op(0x12); // return_call: loops consume no host stack.
-                    fixes.push(b.0.len() as u32);
+                    out.fixes.push(b.0.len() as u32);
                     b.0.extend_from_slice(&index(id));
                 } else {
                     leave(b, dest);
@@ -311,8 +317,9 @@ impl Object {
             edge(&mut b, next.unwrap(), None);
             b.op(0x0b);
             code.u(b.0.len() as u64);
-            out.fixes
-                .extend(fixes.into_iter().map(|n| n + code.0.len() as u32));
+            for fix in &mut out.fixes[first_fix..] {
+                *fix += code.0.len() as u32;
+            }
             code.0.extend_from_slice(&b.0);
         }
         out.code = code.0;
@@ -369,8 +376,8 @@ impl Object {
     }
     // The fixed resident and single-launch routes instantiate this peer once.
     // An active element segment fills only the fresh range reserved for it.
-    fn module(&self) -> Vec<u8> {
-        let mut wasm = Bytes(b"\0asm\x01\0\0\0".to_vec());
+    fn append_module(&self, wasm: &mut Bytes) {
+        wasm.0.extend_from_slice(b"\0asm\x01\0\0\0");
         wasm.section(
             1,
             Bytes(vec![
@@ -401,11 +408,12 @@ impl Object {
             elements.u(id.into());
         }
         wasm.section(9, elements);
-        let mut code = Bytes::default();
-        code.u(self.count.into());
-        code.0.extend_from_slice(&self.code);
-        wasm.section(10, code);
-        wasm.0
+        // A nonempty code section is a ULEB function count and the bodies.
+        let count_bytes = self.count.ilog2() / 7 + 1;
+        wasm.byte(10);
+        wasm.u(u64::from(count_bytes) + self.code.len() as u64);
+        wasm.u(self.count.into());
+        wasm.0.extend_from_slice(&self.code);
     }
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn discovery_work(&self) -> [u32; 7] {
@@ -431,7 +439,10 @@ impl Object {
     }
 
     pub fn packet(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let header = 4 * size_of::<u32>();
+        let fix_bytes = std::mem::size_of_val(self.fixes.as_slice());
+        let raw = header + self.records.len() + fix_bytes + self.code.len();
+        let mut out = Vec::with_capacity(raw);
         put(&mut out, self.count);
         put(&mut out, self.records.len() as u32);
         put(&mut out, self.fixes.len() as u32);
@@ -441,10 +452,11 @@ impl Object {
             put(&mut out, fix);
         }
         out.extend_from_slice(&self.code);
+        let mut packet = Bytes(out);
         if self.count != 0 {
-            out.extend_from_slice(&self.module());
+            self.append_module(&mut packet);
         }
-        out
+        packet.0
     }
     pub fn unpack(mut input: &[u8]) -> Option<Self> {
         let count = word(&mut input)?;

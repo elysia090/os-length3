@@ -137,6 +137,25 @@ function sameOwnerRecords(wire, owned) {
   assert.deepEqual(owned.cut, wire.cut);
 }
 
+test('Entry packets keep relocations valid across the ULEB function-count boundary', async () => {
+  const launch = await openDirect(module);
+  for (const count of [127, 128]) {
+    // The initial jump and the four register writes set up one Linux write.
+    const fixture = await assemble([
+      'jmp start', '.balign 64', 'start:',
+      `.rept ${count - 5}`, 'mov $78,%r11', '.endr',
+      'mov $1,%eax', 'mov $1,%edi', 'mov %rsp,%rsi', 'mov $1,%edx', 'syscall',
+      'mov $60,%eax', 'mov $37,%edi', 'syscall',
+    ].join('\n'));
+    assert.equal(fixture.native.status, 37);
+    const wire = await observed(launch, fixture, count, {owned:false});
+    const owned = await observed(launch, fixture, count);
+    sameOwnerRecords(wire, owned);
+    assert.equal(owned.packet.physical, count);
+    assert.equal(owned.cut.retired, BigInt(count));
+  }
+});
+
 test('Direct groups live arithmetic and resumes at every checked budget cut', async () => {
   const fixture = await assemble([
     'jmp init', '.balign 32', 'init:', 'xor %r12d,%r12d',

@@ -33,7 +33,7 @@ fn fixture() -> (Memory, SpanIndex, RegisterSpans, HotLoops, Cpu) {
         pc = repeats.extend(&memory, pc, &record, &mut work)
             .unwrap_or(pc + u64::from(record.rule.length));
     }
-    repeats.expose_control_starts(&mut graph, &mut BTreeSet::new());
+    repeats.expose_control_starts(&mut graph, &mut BTreeSet::new(), false);
     assert_eq!(graph.len(), 4);
     let spans = RegisterSpans::take(&graph, &mut ids, &repeats).unwrap();
     assert_eq!(spans.interior_starts, 1);
@@ -135,7 +135,7 @@ fn page_runs_recover_every_guest_pc_beyond_a_sixteen_bit_offset() {
         ids.insert(pc, ids.len() as u32 + 1);
         pc = repeats.extend(&memory, pc, &record, &mut work).unwrap();
     }
-    repeats.expose_control_starts(&mut graph, &mut BTreeSet::new());
+    repeats.expose_control_starts(&mut graph, &mut BTreeSet::new(), false);
     let spans = RegisterSpans::take(&graph, &mut ids, &repeats).unwrap();
     assert_eq!(graph.len(), pages);
     assert_eq!(spans.interior_starts as usize, size / 2 - pages);
@@ -164,7 +164,7 @@ fn a_side_target_is_not_erased_by_the_first_record_of_a_run() {
     let mut graph = BTreeMap::from([(ENTRY, record), (ENTRY + 3, record)]);
     let mut repeats = Repetitions::default();
     assert_eq!(repeats.extend(&memory, ENTRY, &record, &mut work), Some(ENTRY + 6));
-    repeats.expose_control_starts(&mut graph, &mut BTreeSet::new());
+    repeats.expose_control_starts(&mut graph, &mut BTreeSet::new(), false);
     assert!(repeats.0.is_empty());
     assert_eq!(graph.keys().copied().collect::<Vec<_>>(), [ENTRY, ENTRY + 3]);
 }
