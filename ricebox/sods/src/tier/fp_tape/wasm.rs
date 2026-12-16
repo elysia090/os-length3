@@ -145,9 +145,11 @@ impl Shape {
                 Step::FromI32 {dst,..} => vector_writes |= 1 << dst,
             }
         }
-        // Pure FP shapes do not acquire a new Wasm SIMD capability.
-        if vector_writes == 0 { return None; }
-        cursor::module(self, ops, &steps, fp_reads & !vector_writes)
+        // The singleton has its own scalar-prefix proof. Longer FP-only
+        // laps keep just their low f64 lanes, not SIMD values or an iterator.
+        let scalar_lanes = vector_writes == 0;
+        if scalar_lanes && steps.len() == 1 { return None; }
+        cursor::module(self, ops, &steps, fp_reads & !vector_writes, scalar_lanes)
     }
 }
 

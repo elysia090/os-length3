@@ -16,10 +16,11 @@ struct Cursor {
     next: u32,
     integer_inputs: u16,
     exact: Option<u32>,
+    scalar_lanes: bool,
 }
 
 impl Cursor {
-    fn new(shape: Shape, steps: &[Step], proof: bool) -> Self {
+    fn new(shape: Shape, steps: &[Step], proof: bool, scalar_lanes: bool) -> Self {
         let mut integer_inputs = 0;
         for &step in steps {
             if let Step::FromI32 {src,..} = step && src != shape.counter {
@@ -31,8 +32,56 @@ impl Cursor {
         Self {
             left, ordinal: left + 1, decremented: left + 2, used: left + 3,
             entry: ENTRY_PC, last, next: last + 1, integer_inputs,
-            exact: proof.then_some(left + 4),
+            exact: proof.then_some(left + 4), scalar_lanes,
         }
+    }
+
+    fn load_lanes(self, b: &mut Bytes, shape: Shape) {
+        if !self.scalar_lanes {
+            load_vectors(b,shape);
+            return;
+        }
+        for reg in 0..16 {
+            if shape.live & (1 << reg) != 0 {
+                load(b,CPU,0x2b,3,offset(reg)); // f64.load
+                b.set(local(shape,reg));
+            }
+        }
+    }
+
+    fn store_lanes(self, b: &mut Bytes, shape: Shape) {
+        if !self.scalar_lanes {
+            store_vectors(b,shape);
+            return;
+        }
+        for reg in 0..16 {
+            if shape.written & (1 << reg) != 0 {
+                b.local(CPU);
+                b.local(local(shape,reg));
+                b.op(0x39); // f64.store; the untouched high lane is never copied
+                b.u(3);
+                b.u(offset(reg));
+            }
+        }
+    }
+
+    fn read_fp(self, b: &mut Bytes, shape: Shape, reg: u8, output: u32) {
+        if self.scalar_lanes {
+            b.local(local(shape,reg));
+            b.set(output);
+        } else {
+            float_lane(b,shape,reg,output);
+        }
+    }
+
+    fn write_fp(self, b:&mut Bytes, shape:Shape, reg:u8) {
+        if !self.scalar_lanes { b.local(local(shape,reg)); }
+        b.local(VALUE);
+        if !self.scalar_lanes {
+            simd(b,0x22);
+            b.byte(0);
+        }
+        b.set(local(shape,reg));
     }
 
     fn integer(self, src: u8) -> u32 {
@@ -105,7 +154,7 @@ impl Cursor {
         b.op(0x22);
         b.u(self.used.into());
         small_block(b, 0x04);
-        store_vectors(b, shape);
+        self.store_lanes(b, shape);
         b.local(self.decremented);
         small_block(b, 0x04);
         publish_dec(b, shape, COUNT);
@@ -171,8 +220,8 @@ fn step(b: &mut Bytes, shape: Shape, op: Step, normal: u16, cursor: Cursor, whol
     };
     match op {
         Step::Float {op,dst,src} => {
-            float_lane(b,shape,dst,LEFT_VALUE);
-            float_lane(b,shape,src,RIGHT_VALUE);
+            cursor.read_fp(b,shape,dst,LEFT_VALUE);
+            cursor.read_fp(b,shape,src,RIGHT_VALUE);
             for (r,l) in [(dst,LEFT_VALUE),(src,RIGHT_VALUE)] {
                 if normal & (1 << r) == 0 && (l != RIGHT_VALUE || src != dst) {
                     float_exponent(b,l,1,2046);
@@ -185,11 +234,7 @@ fn step(b: &mut Bytes, shape: Shape, op: Step, normal: u16, cursor: Cursor, whol
             b.set(VALUE);
             float_exponent(b,VALUE,2,2045);
             prove(b);
-            b.local(local(shape,dst));
-            b.local(VALUE);
-            simd(b,0x22);
-            b.byte(0);
-            b.set(local(shape,dst));
+            cursor.write_fp(b,shape,dst);
             normal | (1 << src) | (1 << dst)
         }
         Step::Packed {dst,..} | Step::Shuffle {dst,..} => {
@@ -342,13 +387,15 @@ fn exact_helper(b: &mut Bytes) {
     b.op(0x0f);
 }
 
-pub(super) fn module(shape: Shape, ops: &[Operation], steps: &[Step], normal: u16) -> Option<Vec<u8>> {
+pub(super) fn module(shape: Shape, ops: &[Operation], steps: &[Step], normal: u16,
+    scalar_lanes: bool) -> Option<Vec<u8>> {
     let proof = integral::Proof::recognize(steps);
-    let cursor = Cursor::new(shape,steps,proof.is_some());
+    let cursor = Cursor::new(shape,steps,proof.is_some(),scalar_lanes);
     let width = ops.len() as i32;
     let mut b = Bytes::default();
     b.u(6+u64::from(cursor.integer_inputs!=0));
-    for (n,ty) in [(4,0x7f),(2,0x7e),(3,0x7c),(shape.live.count_ones(),0x7b),(4+u32::from(proof.is_some()),0x7f),(2,0x7e)] {
+    let lane_type = if scalar_lanes { 0x7c } else { 0x7b };
+    for (n,ty) in [(4,0x7f),(2,0x7e),(3,0x7c),(shape.live.count_ones(),lane_type),(4+u32::from(proof.is_some()),0x7f),(2,0x7e)] {
         b.u(n.into());
         b.byte(ty);
     }
@@ -418,7 +465,7 @@ pub(super) fn module(shape: Shape, ops: &[Operation], steps: &[Step], normal: u1
     b.set(COUNT);
     b.local(BUDGET);
     b.set(cursor.left);
-    load_vectors(&mut b,shape);
+    cursor.load_lanes(&mut b,shape);
     for src in 0..16 {
         if cursor.integer_inputs & (1 << src) != 0 {
             load(&mut b,CPU,0x28,2,core::mem::offset_of!(Cpu,registers) as u64+8*u64::from(src));

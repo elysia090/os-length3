@@ -5,6 +5,7 @@ import {assemble, guest, translator} from './native-oracle.mjs';
 import {bootDirect} from './branch-dag/direct-owner.mjs';
 import {instantiate} from '../../src/engine.mjs';
 import {openDirect} from '../../src/index.mjs';
+import {instructions} from './register-loop/shape.mjs';
 
 const module = await WebAssembly.compile(translator);
 const out = () => assert.fail('unexpected output');
@@ -416,4 +417,92 @@ test('exact FP batching still yields the actual owner task turn between two writ
     channel.port1.close();
     channel.port2.close();
   }
+});
+
+test('pure dependent FP steps use low f64 locals through whole laps and exact cuts', async t => {
+  const setup=[
+    'movdqu start(%rip),%xmm0','movsd factor(%rip),%xmm1','movsd delta(%rip),%xmm2',
+    'movsd epsilon(%rip),%xmm3','addsd %xmm3,%xmm0','mov $32768,%ecx','stc',
+  ];
+  const lap=['mulsd %xmm1,%xmm0','addsd %xmm2,%xmm0','dec %ecx','jnz loop'];
+  const image=assemble(guest([...setup,'loop:',...lap,...integerReport].join('\n'),[
+    'start: .double 1.0','.quad 0x74e154d5a1b7093f','factor: .quad 0x3ff0000000400000',
+    'delta: .double 0.125','epsilon: .double 1.0e-24',
+  ].join('\n')));
+  const native=linuxOutput(image);
+  const {Instance,compile}=WebAssembly, peers=[];
+  let precise=0;
+  t.mock.method(WebAssembly,'Instance',function(module,imports) {
+    const original=imports?.engine?.stack;
+    if(!original)return new Instance(module,imports);
+    return new Instance(module,{...imports,engine:{...imports.engine,stack(...args) {
+      precise++;
+      return original(...args);
+    }}});
+  });
+  t.mock.method(WebAssembly,'compile',async function(bytes) {
+    const m=await Reflect.apply(compile,WebAssembly,[bytes]);
+    if (WebAssembly.Module.imports(m).some(i=>i.module==='engine' && i.name==='stack')) {
+      peers.push(instructions(new Uint8Array(bytes)));
+    }
+    return m;
+  });
+  try {
+    const chunks=[];
+    const [direct,raw]=prepare(image,(fd,bytes)=>{
+      assert.equal(fd,1);
+      chunks.push(Buffer.from(bytes));
+      return bytes.length;
+    });
+    const initial=setup.length+lap.length;
+    assert.deepEqual(await grant(direct,initial),raw.run(initial));
+    let paid=0;
+    for(const budget of [1,512,1,256,1,8192]) {
+      paid+=budget;
+      assert.deepEqual(await grant(direct,budget),raw.run(budget));
+      assert.deepEqual(direct.context(),raw.context());
+    }
+    const rest=(32768-1)*lap.length-paid;
+    assert.deepEqual(await grant(direct,rest),raw.run(rest));
+    assert.deepEqual(direct.context(),raw.context());
+    assert.equal(precise,0);
+    assert.equal(direct.work().tier1Retired,BigInt((32768-1)*lap.length));
+    assert.equal(direct.context().xmm[1],0x74e154d5a1b7093fn);
+    assert.equal(peers.length,1);
+    assert.deepEqual(peers[0].tables,[4]);
+    for (const opcode of [0x2b,0x39,0xa0,0xa2]) {
+      assert.ok(peers[0].operations.some(i=>i.op===opcode));
+    }
+    assert.equal((await grant(direct,64)).code,0);
+    assert.deepEqual(chunks,[native]);
+    assert.equal((await grant(direct,64)).exit,37);
+  } finally {
+    t.mock.restoreAll();
+  }
+});
+
+test('a pure FP boundary preserves the last MUL and refuses the exact ADD PC', async () => {
+  const setup=[
+    'movdqu start(%rip),%xmm0','movsd factor(%rip),%xmm1','movsd delta(%rip),%xmm2',
+    'movsd prime(%rip),%xmm3','movsd tiny(%rip),%xmm4','addsd %xmm4,%xmm3',
+    'mov $32768,%ecx','stc',
+  ];
+  const lap=['mulsd %xmm1,%xmm0','addsd %xmm2,%xmm0','dec %ecx','jnz loop'];
+  const data=[
+    'start: .quad 0x0050000000000000','.quad 0xa7cbf48e0d630a29',
+    'factor: .double 0.5','delta: .quad 0x8010000000000000',
+    'prime: .double 1.0','tiny: .double 1.0e-24',
+  ].join('\n');
+  const fixture=assemble(guest([...setup,'loop:',...lap,...integerReport].join('\n'),data));
+  const [direct,raw]=prepare(fixture);
+  const actual=await grant(direct,4096);
+  const reference=raw.run(4096);
+  assert.equal(reference.code,3); // this profile leaves subnormal arithmetic uncommitted
+  assert.deepEqual(actual,reference);
+  assert.deepEqual(direct.context(),raw.context());
+  assert.equal(direct.work().retired,BigInt(setup.length+2*lap.length+1));
+  assert.equal(direct.work().tier1Retired,5n);
+  const full=lap.slice(0,3); // JNZ changes only PC; report the same real numeric prefix.
+  const prefix=assemble(guest([...setup,...full,...full,lap[0],...integerReport].join('\n'),data));
+  assert.deepEqual(fpState(direct.context()),linuxOutput(prefix));
 });
