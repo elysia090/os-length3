@@ -353,5 +353,5 @@ impl RuleStore {
 }
 
 #[cfg(test)]
-#[path = "../../test/unit/rule.rs"]
+#[path = "../../test/unit/execution/instruction_rules.rs"]
 mod tests;

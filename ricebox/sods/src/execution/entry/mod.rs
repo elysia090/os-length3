@@ -1073,5 +1073,5 @@ impl Binding {
 }
 
 #[cfg(test)]
-#[path = "../../../test/unit/tier/entry-binding.rs"]
+#[path = "../../../test/unit/execution/entry/binding.rs"]
 mod binding_tests;

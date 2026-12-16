@@ -376,5 +376,5 @@ impl Run {
 }
 
 #[cfg(test)]
-#[path = "../../../test/unit/entry/register-span.rs"]
+#[path = "../../../test/unit/execution/entry/register_span.rs"]
 mod tests;

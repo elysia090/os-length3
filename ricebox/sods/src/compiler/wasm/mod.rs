@@ -937,9 +937,9 @@ impl Plan {
 }
 
 #[cfg(test)]
-#[path = "../../../test/unit/tier/register_loop.rs"]
+#[path = "../../../test/unit/compiler/wasm/register_loop.rs"]
 mod register_loop;
 
 #[cfg(test)]
-#[path = "../../../test/unit/tier/frame.rs"]
+#[path = "../../../test/unit/compiler/wasm/frame.rs"]
 mod frame_encoding;

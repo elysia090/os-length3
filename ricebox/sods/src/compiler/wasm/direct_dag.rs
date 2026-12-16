@@ -432,5 +432,5 @@ impl Dag {
 }
 
 #[cfg(test)]
-#[path = "../../../test/unit/tier/direct_dag_compare_status.rs"]
+#[path = "../../../test/unit/compiler/wasm/direct_dag_compare_status.rs"]
 mod compare_status_tests;

@@ -71,5 +71,5 @@ pub(super) fn one_site(plan: &Plan) -> Option<usize> {
 }
 
 #[cfg(test)]
-#[path = "../../../test/unit/tier/scoped_read.rs"]
+#[path = "../../../test/unit/compiler/wasm/scoped_read.rs"]
 mod tests;

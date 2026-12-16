@@ -112,5 +112,5 @@ pub(super) fn execute(frame: &mut super::CallFrame, budget: u32, shape: WordCopy
 }
 
 #[cfg(test)]
-#[path = "../../../test/unit/code/word_copy.rs"]
+#[path = "../../../test/unit/execution/compiled_code/word_copy.rs"]
 mod tests;

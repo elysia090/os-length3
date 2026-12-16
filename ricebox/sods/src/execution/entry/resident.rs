@@ -315,5 +315,5 @@ fn opens_word_copy(memory: &Memory, pc: u64, record: RuleRecord, work: &mut Work
 }
 
 #[cfg(test)]
-#[path = "../../../test/unit/entry/repeat.rs"]
+#[path = "../../../test/unit/execution/entry/repeat.rs"]
 mod tests;

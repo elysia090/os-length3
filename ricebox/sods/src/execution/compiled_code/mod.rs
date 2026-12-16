@@ -756,5 +756,5 @@ unsafe extern "C" fn sods_region_stack(frame: *mut CallFrame, first: u64, second
     }
 }
 #[cfg(test)]
-#[path = "../../../test/unit/code.rs"]
+#[path = "../../../test/unit/execution/compiled_code.rs"]
 mod tests;
