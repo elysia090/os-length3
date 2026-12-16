@@ -445,13 +445,84 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
         assert_eq!((a.retired,a.read_attempts,state.rip),(3,3,0x513edd));
         assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
         assert_eq!(state.rip,0x513dd4);
+    }
+    if state.rip==0x513dd4 {
+        let cut=run_words(&image,&memory,&mut state,23,&mut totals)?;
+        assert_eq!((cut.retired,state.rip),(6,0x513deb));
+        for _ in 0..2 {
+            assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.written_bytes,8);
+        }
         run_quiet(&image,&mut state,&mut totals)?;
-        assert_eq!(state.rip,0x513ddb);
+        assert_eq!(state.rip,0x513dfd);
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
+        if state.rip==0x513dff {
+            assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.written_bytes,8);
+        }
+        run_quiet(&image,&mut state,&mut totals)?;
+        assert_eq!(state.rip,0x513e17);
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.written_bytes,8);
+        let a=run_words(&image,&memory,&mut state,11,&mut totals)?;
+        assert_eq!((a.retired,state.rip),(2,0x513e29));
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.written_bytes,8);
+        run_quiet(&image,&mut state,&mut totals)?;
+        assert_eq!(state.rip,0x513e37);
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
+        assert_eq!(state.rip,0x513e5a);
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.written_bytes,8);
+        assert_eq!(state.rip,0x513c83);
+        // The function prologue publishes stores before the following
+        // register snapshots. Do not incorporate those stores into a
+        // quiet interval, even on this immutably authorized image.
+        for _ in 0..4 {
+            assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.written_bytes,8);
+            run_quiet(&image,&mut state,&mut totals)?;
+        }
+        assert_eq!(state.rip,0x513c94);
+        let a=read_window(&image,&memory,&mut state,21,&mut totals)?;
+        assert_eq!((a.retired,a.read_attempts,state.rip),(3,3,0x513ca9));
+        let a=run_words(&image,&memory,&mut state,14,&mut totals)?;
+        assert_eq!((a.retired,state.rip),(3,0x513cb7));
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
+        assert_eq!(state.rip,0x513cdf);
+        run_quiet(&image,&mut state,&mut totals)?;
+        assert_eq!(state.rip,0x513ce2);
+        assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.retired,1);
+        if state.rip==0x513ce4 {
+            let a=read_window(&image,&memory,&mut state,7,&mut totals)?;
+            assert_eq!((a.retired,a.read_attempts,state.rip),(1,1,0x513ceb));
+            assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.written_bytes,8);
+            run_quiet(&image,&mut state,&mut totals)?;
+            assert_eq!(state.rip,0x513cf2);
+            assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.written_bytes,8);
+            run_quiet(&image,&mut state,&mut totals)?;
+            for _ in 0..4 {
+                assert_eq!(grant_current(&image,&mut memory,&mut state,&mut totals)?.read_bytes,8);
+            }
+            assert_eq!(state.rip,0x513d01);
+        }
     }
     let next=image.executable(state.rip,7).map_err(|e|format!("next scope: {e:?}"))?;
     println!("NOT A PROCESS EXIT: next RIP={:#x} raw={:02x?}; entry boundary={stop}; totalUsed={} totalRetired={}",
         state.rip,next.bytes(),totals.used,totals.retired);
     Ok(())
+}
+
+fn run_words(image:&Image,memory:&Memory<'_>,state:&mut sods_verifieder::execution::x86::State,
+    size:usize,totals:&mut Totals)->Result<sods_verifieder::execution::x86::Cut,Box<dyn std::error::Error>> {
+    let pc=state.rip;
+    let limits=x86::word_cut::Limits{spans:32,terms:2048};
+    let source=image.executable(pc,size).map_err(|e|format!("word scope: {e:?}"))?;
+    let candidate=x86::word_cut::compile(source.bytes(),pc,limits).map_err(|e|format!("word source: {e:?}"))?;
+    let checked=sods_verifieder::verifieder::word_cut::verify(image,pc,size,&candidate,limits)
+        .map_err(|e|format!("word proof: {e:?}"))?;
+    let cut=sods_verifieder::execution::x86::bind_word(&checked,memory,state)
+        .map_err(|e|format!("word bind: {e:?}"))?.grant(u64::MAX);
+    assert_eq!(cut.state.rip,checked.end());
+    totals.account(cut.used,cut.retired);
+    *state=cut.state.clone();
+    println!("AUTHORIZED WORD CUT pc={pc:#x} next={:#x} retired={} kernelCalls={} liveTerms={}",
+        state.rip,cut.retired,cut.work.wasm_calls,cut.work.wasm_terms);
+    Ok(cut)
 }
 
 fn read_window(image:&Image,memory:&Memory<'_>,state:&mut sods_verifieder::execution::x86::State,

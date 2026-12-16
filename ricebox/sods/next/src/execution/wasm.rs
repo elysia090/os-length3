@@ -2,6 +2,7 @@
 //! affine/OR transfer it denotes. No guest instruction or compiler IR
 //! is accepted here: term offsets and operators are taken from code bytes.
 use crate::model::Algebra;
+pub(crate) mod word;
 
 #[derive(Debug)]
 pub(crate) struct Kernel {

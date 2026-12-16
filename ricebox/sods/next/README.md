@@ -90,8 +90,10 @@ claiming every 32-bit expression is affine as a complete 64-bit value.
   libc byte scan, continuing to the TLS program-header loop at
   `0x513d4f` after 50,106. The [rotated multiway read](COUNTED_READ.md)
   then classifies the live records in source path order and follows
-  the no-PT_TLS continuation to `0x513ddb`. The example's final
-  `totalUsed=50243 totalRetired=50243` comes from its exact per-grant
+  the no-PT_TLS continuation. The [checked word expression cover](WORD_CUT.md)
+  composes the mixed arithmetic and bitwise scopes and, with the checked
+  memory and control effects, reaches the long-mode RET at `0x513d01`.
+  The final `totalUsed=50287 totalRetired=50287` comes from exact per-grant
   `GRANT_ACCOUNT` lines. This is not a Bash process exit or timing claim.
 - [Proof replay](proof/README.md) and [admission gate](ADMISSION.md)
   distinguish machine-checked normalized cuts from native differential

@@ -11,6 +11,7 @@ pub mod repeated;
 pub mod read_window;
 pub mod scatter;
 pub mod write_series;
+pub mod word_cut;
 mod views;
 
 use crate::model::{Algebra, Cursor, Phase, Source};

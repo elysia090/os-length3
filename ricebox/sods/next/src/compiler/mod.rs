@@ -1,6 +1,6 @@
 use crate::model::{Algebra, Artifact, Cell, Jump, LEVELS, Matrix, Source, Tree, WASM_PAGE};
 
-mod wasm;
+pub(crate) mod wasm;
 pub mod elf;
 pub mod x86;
 

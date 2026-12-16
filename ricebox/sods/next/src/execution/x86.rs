@@ -219,3 +219,64 @@ pub(super) fn project_flags(entry:u64,snapshot:&[u64])->(u64,u64) {
         _ => unreachable!("checked snapshot width"),
     }
 }
+
+/// Consecutive grants choose the still-unpaid interval of the same exact
+/// word cover. The actual checked Wasm body supplies the transfer; an
+/// interval never fetches bytes or replays an earlier paid source cell.
+pub struct WordRun<'c,'a> {
+    checked:&'c crate::verifieder::word_cut::Checked<'a>,
+    state:State,
+    at:usize,
+    total:u128,
+    undefined:u64,
+}
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum WordBindError {
+    WrongCodeOwner,
+    OutsideEntries{rip:u64},
+    OutsideDebugProfile{rip:u64},
+}
+
+pub fn bind_word<'c,'a>(
+    checked:&'c crate::verifieder::word_cut::Checked<'a>,owner:&Memory<'a>,state:&State,
+)->Result<WordRun<'c,'a>,WordBindError> {
+    if !owner.belongs_to(checked.origin) {return Err(WordBindError::WrongCodeOwner);}
+    if state.rflags&((1<<8)|(1<<16))!=0 {
+        return Err(WordBindError::OutsideDebugProfile{rip:state.rip});
+    }
+    let at=checked.entries().binary_search(&state.rip)
+        .map_err(|_|WordBindError::OutsideEntries{rip:state.rip})?;
+    Ok(WordRun {checked,state:state.clone(),at,total:0,undefined:0})
+}
+
+impl WordRun<'_, '_> {
+    /// O(live nodes + output words); no per-retired-instruction dispatch.
+    pub fn grant(&mut self,fund:u64)->Cut {
+        let len=self.checked.entries().len();
+        let paid=usize::try_from(fund).unwrap_or(usize::MAX).min(len-self.at);
+        let mut work=Work::default();
+        if paid!=0 {
+            let end=self.at+paid;
+            let interval=crate::model::circuit::interval_index(len,self.at,end);
+            let result=self.checked.module.apply(interval,&self.state.gpr);
+            let snapshot=&result[WORDS..];
+            if snapshot!=[0,0,0] {
+                (self.state.rflags,self.undefined)=project_flags(self.state.rflags,snapshot);
+            }
+            self.state.gpr.copy_from_slice(&result[..WORDS]);
+            self.state.rip=self.checked.pcs[end];
+            work.range_lookups=1;
+            work.wasm_calls=1;
+            work.wasm_terms=self.checked.module.spans()[interval].terms.len() as u128;
+            work.publication_words=WORDS as u128;
+            self.at=end;
+            self.total+=paid as u128;
+        }
+        Cut {
+            state:self.state.clone(),used:paid as u64,retired:paid as u64,total_used:self.total,total_retired:self.total,
+            boundary:if self.at==len {Boundary::ScopeEnd} else {Boundary::Budget},
+            work,undefined_rflags:self.undefined,
+        }
+    }
+}

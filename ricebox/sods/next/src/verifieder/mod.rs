@@ -21,6 +21,7 @@ pub mod repeated;
 pub mod read_window;
 pub mod scatter;
 pub mod write_series;
+pub mod word_cut;
 mod wasm;
 pub mod x86;
 

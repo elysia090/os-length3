@@ -1,4 +1,5 @@
 //! Emit the fixed-workspace matrix kernel. The Verifieder checks its bytes independently.
+pub(crate) mod word;
 
 use crate::model::Algebra;
 

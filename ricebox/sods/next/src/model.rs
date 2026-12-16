@@ -1,4 +1,6 @@
 //! Source, untrusted candidate and independently checked tables.
+pub(crate) mod circuit;
+
 pub const LEVELS: usize = 64;
 pub const WASM_PAGE: usize = 65536;
 

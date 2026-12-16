@@ -134,6 +134,7 @@ impl<'a> Reader<'a> {
                 Ok(Instruction::Move{width,dst,src:Value::SignExtend{register:src,from:Width::Dword}})
             }
             0xff if self.mode==Mode::Long && p.long_default_control()=>self.indirect(p),
+            0xf6|0xf7 if self.mode==Mode::Long=>self.unary(opcode,p),
             0xf3 if self.mode==Mode::Long => self.repeated(p),
             0x70..=0x7f if p.plain()=>Ok(Instruction::Branch {
                 displacement:i64::from(i8::from_le_bytes(self.take()?)),condition:Condition::decode(opcode&15),
@@ -175,6 +176,23 @@ impl<'a> Reader<'a> {
         let (target,load)=if mode==3 {(Operand::Register(Gpr::from_bits(rm,p.b())),None)}
         else {(Operand::Loaded,Some(Load{address:self.address(mode,rm,p)?,width:Width::Qword}))};
         Ok(Instruction::Indirect{target,load})
+    }
+
+    fn unary(&mut self,opcode:u8,p:Prefixes)->Result<Instruction,DecodeError> {
+        let [modrm]=self.take()?;
+        let field=(modrm>>3)&7;
+        if field!=3 {return Err(self.unsupported(Outside::OpcodeExtension{opcode,field}));}
+        if modrm>>6!=3 {return Err(self.unsupported(Outside::MemoryArithmetic));}
+        let reg=modrm&7;
+        let width=if opcode==0xf6 {Width::Byte} else {p.width()};
+        if width==Width::Byte && !p.rex() && reg>=4 {
+            return Err(self.unsupported(Outside::NarrowEffect));
+        }
+        let dst=Gpr::from_bits(reg,p.b());
+        Ok(Instruction::Alu {
+            width,operator:Operator::Arithmetic(Arithmetic::Subtract),
+            left:Operand::Immediate(0),right:Operand::Register(dst),dst:Some(dst),load:None,
+        })
     }
 
     fn alu(&mut self, opcode:u8,p:Prefixes)->Result<Instruction,DecodeError> {
