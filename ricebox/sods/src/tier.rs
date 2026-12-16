@@ -668,26 +668,9 @@ impl Plan {
             block.emit(&mut b);
         } else if let Some(dag) = dag {
             dag.emit(&mut b, self, scoped, cursor);
+        } else if let Some(latch) = latch {
+            latch.emit(&mut b, cursor);
         } else {
-            // An interior cursor first pays the exact residual of its lap.
-            // Re-enter the guarded fast loop on the next real header edge
-            // instead of running every remaining lap in the short path.
-            let rejoin = cursor && latch.is_some();
-            if rejoin {
-                b.op(0x03);
-                b.byte(0x40);
-            }
-            let edge = |b: &mut Bytes, target: Target, depth: u32| {
-                // From dispatch, cross the materialization and shared exits
-                // to the enclosing loop. go() sets both PC and INDEX first.
-                let header = rejoin && matches!(target, Target::Inside(0));
-                b.go(target, self, depth + if header { 3 } else { 0 });
-            };
-            if let Some(latch) = &latch {
-                b.op(0x02);
-                b.byte(0x40);
-                latch.emit(&mut b, cursor);
-            }
             b.op(0x02);
             b.byte(0x40); // materialization exit
             b.op(0x03);
@@ -840,24 +823,18 @@ impl Plan {
                     condition(&mut b, cc);
                     b.op(0x04);
                     b.byte(0x40);
-                    edge(&mut b, o.taken, depth + 1);
+                    b.go(o.taken, self, depth + 1);
                     b.op(0x05);
-                    edge(&mut b, o.fallthrough, depth + 1);
+                    b.go(o.fallthrough, self, depth + 1);
                     b.op(0x0b);
                 } else {
-                    edge(&mut b, o.taken, depth);
+                    b.go(o.taken, self, depth);
                 }
             }
             b.op(0x0b);
             b.op(0x00); // invalid dispatch is never a guest side exit
             b.op(0x0b);
             b.op(0x0b);
-            if latch.is_some() {
-                b.op(0x0b);
-            }
-            if rejoin {
-                b.op(0x0b);
-            }
         }
         b.0.extend_from_slice(&frame::LEAVE);
         Some(Self::module_bytes(

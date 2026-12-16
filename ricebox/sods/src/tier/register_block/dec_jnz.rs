@@ -418,7 +418,11 @@ impl<'a> DecLatch<'a> {
         self.emit_laps(b, true);
 
         // Only a taken edge with a nonempty short grant can drop through.
-        // Its first ADD/SUB replaces all six flags before any exposed cut.
+        // A leading jump can expose DEC flags before the next arithmetic.
+        let leading_jump = matches!(loop_.operations[0].rule.instruction, Instruction::Jump(_));
+        if leading_jump {
+            self.publish(b);
+        }
         b.local(self.counter);
         b.op(0x50);
         b.local(LEFT);
@@ -426,7 +430,9 @@ impl<'a> DecLatch<'a> {
         b.op(0x72);
         b.op(0x04);
         b.byte(0x40);
-        self.publish(b);
+        if !leading_jump {
+            self.publish(b);
+        }
         b.location(loop_.branch_pc, loop_.begin);
         b.set(LAST);
         b.location(loop_.fallthrough, loop_.begin);

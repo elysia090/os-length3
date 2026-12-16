@@ -37,7 +37,119 @@ pub(super) struct CountdownLoop<'a> {
 
 impl CountdownLoop<'_> {
     pub(super) fn emit(&self, b: &mut Bytes, cursor: bool) {
+        b.op(0x03);
+        b.byte(0x40); // the only backedge is the guest JNZ
+        b.op(0x02);
+        b.byte(0x40); // common exit
         self.latch.emit(b, &self.chain, cursor);
+        self.emit_cut(b, cursor);
+        b.op(0x0b);
+        b.op(0x0b);
+    }
+
+    // A resume selects a starting label once. Every remaining operation
+    // falls straight through, including direct jumps in the certified chain.
+    // Only a real cut needs a result PC, LAST and the full arithmetic flags.
+    fn emit_cut(&self, b: &mut Bytes, cursor: bool) {
+        let chain = &self.chain;
+        let n = chain.operations.len() + 1;
+        // Label depths below the final operation, from inside out.
+        const INVALID: u64 = 0;
+        const ADD: u64 = INVALID + 1;
+        const SUB: u64 = ADD + 1;
+        const EXIT: u64 = SUB + 1;
+        const HEADER: u64 = EXIT + 1;
+        for _ in 0..EXIT {
+            b.op(0x02);
+            b.byte(0x40); // SUB flags, ADD flags, invalid cursor
+        }
+        if cursor {
+            for _ in 0..n {
+                b.op(0x02);
+                b.byte(0x40);
+            }
+            // Header cuts, including tails after a paid batch, start
+            // directly at operation zero. Only an interior entry selects.
+            b.local(INDEX);
+            b.op(0x45);
+            b.op(0x0d);
+            b.u(0);
+            b.local(INDEX);
+            b.op(0x0e);
+            b.u(n as u64);
+            for i in 0..=n {
+                b.u(i as u64);
+            }
+        }
+        for (i, op) in chain.operations.iter().enumerate() {
+            if cursor {
+                b.op(0x0b);
+            }
+            let next = chain.operations.get(i + 1);
+            let next_pc = next.map_or(chain.branch_pc, |op| op.pc);
+            // From the stop test, cross the remaining labels and the
+            // invalid-cursor block. Then choose ADD, SUB or ready flags.
+            let remaining = if cursor { n - i - 1 } else { 0 };
+            let target = match op.rule.instruction {
+                Instruction::Alu(kind @ (Alu::Add | Alu::Sub), ..) => {
+                    // A jump can be the next cut. DEC preserves carry, and
+                    // an adjacent ADD/SUB overwrites all arithmetic flags.
+                    let live = match next.map(|o| o.rule.instruction) {
+                        Some(Instruction::Jump(_)) => ARITHMETIC,
+                        Some(Instruction::Alu(Alu::Dec, ..)) => CF,
+                        _ => 0,
+                    };
+                    RegisterArithmetic::from(op).emit(b, live);
+                    if kind == Alu::Sub { SUB } else { ADD }
+                }
+                _ => {
+                    emit_pure(b, op, chain.begin); // DEC or a direct jump
+                    EXIT
+                }
+            };
+            debit(b, 1);
+            b.local(LEFT);
+            b.op(0x45);
+            b.op(0x04);
+            b.byte(0x40);
+            b.location(op.pc, chain.begin);
+            b.set(LAST);
+            b.location(next_pc, chain.begin);
+            b.set(PC);
+            b.op(0x0c);
+            b.u(1 + remaining as u64 + target);
+            b.op(0x0b);
+        }
+        if cursor {
+            b.op(0x0b); // JNZ is itself a legal resume point
+            b.i32(0);
+            b.set(INDEX);
+        }
+        debit(b, 1);
+        b.location(chain.branch_pc, chain.begin);
+        b.set(LAST);
+        condition(b, chain.condition);
+        b.op(0x04);
+        b.byte(0x40);
+        b.local(START);
+        b.set(PC);
+        b.local(LEFT);
+        b.op(0x0d);
+        b.u(1 + HEADER); // from the taken arm back to the header
+        b.op(0x05);
+        b.location(chain.fallthrough, chain.begin);
+        b.set(PC);
+        b.op(0x0b);
+        b.op(0x0c);
+        b.u(EXIT);
+        b.op(0x0b);
+        b.op(0x00); // invalid cursor
+        b.op(0x0b);
+        publish_arithmetic(b, Alu::Add, Width::Qword, ARITHMETIC);
+        b.op(0x0c);
+        b.u(1);
+        b.op(0x0b);
+        publish_arithmetic(b, Alu::Sub, Width::Qword, ARITHMETIC);
     }
 }
 

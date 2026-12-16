@@ -90,9 +90,16 @@ async function cuts(body, counter, linked = true, long = false) {
   const {run,resume} = new WebAssembly.Instance(new WebAssembly.Module(raw), {engine:{memory}}).exports;
   assert.equal(resume, linked ? run : undefined);
   const {operations, tables} = instructions(raw);
-  assert.deepEqual(tables, [n], 'retain exact suffix dispatch');
+  assert.deepEqual(tables, linked ? [n] : [], 'only a cursor selects the first operation');
+  if (linked) {
+    const select = operations.findIndex(i => i.op === 0x0e);
+    assert.deepEqual(operations.slice(select-4, select).map(i => i.op), [0x20, 0x45, 0x0d, 0x20],
+      'header starts skip the interior selector');
+    assert.equal(operations[select-2].immediate, 0);
+    assert.equal(operations[select-4].immediate, operations[select-1].immediate);
+  }
   const independent = body.every(([,dst,src]) => dst !== counter && src !== counter);
-  assert.equal(operations.filter(i => i.op === 0x03).length, linked ? 3 : 2);
+  assert.equal(operations.filter(i => i.op === 0x03).length, 2, 'whole laps and the guest backedge');
   // Only an independent counter may use one quotient and one bulk fuel debit.
   assert.equal(operations.filter(i => i.op === 0x6e).length, Number(independent));
   assert.equal(operations.filter(i => i.op === 0x6c).length, Number(independent));
