@@ -5,7 +5,7 @@ Lean 4.27, standard library only. From the crate root:
 ```sh
 build="$(mktemp -d)"
 export LEAN_PATH="$build"
-for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries PermissionRun ReadWindow CountedRead OrderedRecords RepeatedStore; do
+for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries PermissionRun ReadWindow CountedRead OrderedRecords RepeatedStore PaidTail; do
   lean -DwarningAsError=true -o "$build/$name.olean" "proof/$name.lean" || exit
 done
 cargo run --locked --offline --release --example replay_bodies -- "$build/bodies"
@@ -76,6 +76,11 @@ lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
   with the modulus-word progress after any authorized number of
   repeated elements. The architecture uses one funded attempt, not a
   separate retire for each store; Rust/native tests handle the owner.
+- **PaidTail:** splitting the exact action window at its paid cursor
+  preserves attempts, retirements, first fault and the final state.
+  Earlier paid slots are disjoint from the new window. The formal
+  model assumes a fixed ordered effect law; the live Rust session and
+  its held owner are checked separately by the integration tests.
 
 See [ADMISSION.md](../ADMISSION.md) for the real ELF quiet-prefix replay.
 Native CPU and V8 tests are distinct from the kernel-checked claims.

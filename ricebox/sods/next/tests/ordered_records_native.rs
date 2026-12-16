@@ -53,7 +53,7 @@ fn all_actual_relative_records_have_the_same_native_state_and_every_destination_
     fs::write(w.0.join("source.raw"),inputs).unwrap();
     let artifact=compiler::compile(code.bytes(),LO,HEAD).unwrap();
     let proof=verifieder::verify(&image,LO,47,HEAD,&artifact).unwrap();
-    let mut memory=Memory::prepare(&image,Request{stack:0x70000000..0x70010000,argv:&[b"bash"],
+    let memory=||Memory::prepare(&image,Request{stack:0x70000000..0x70010000,argv:&[b"bash"],
         environment:&[],executable_name:b"<test>",
         aux:AuxInputs{uid:0,euid:0,gid:0,egid:0,secure:false,
             clock_ticks:NonZeroU64::new(100).unwrap(),hwcap:0,hwcap2:0,random:[0;16]}},1024).unwrap();
@@ -83,14 +83,28 @@ fn all_actual_relative_records_have_the_same_native_state_and_every_destination_
         &format!("--section-start=.output_words={first:#x}")]);
     let native=command(&w.0,"./native",&[]);
     assert_eq!(native.len(),(144+8*N) as usize);
-    let mut state=State{rip:HEAD,gpr:initial,rflags:initial_flags};
-    let cut=run::grant(&proof,&mut memory,&mut state,u64::MAX).unwrap();
-    assert_eq!((cut.used,cut.retired,cut.records,cut.reads,cut.writes,cut.unique_writes,cut.stop),
-        (14*N+2,14*N+2,N,3*N,N,N as usize,Stop::ScopeEnd));
-    assert_eq!((state.rip,state.gpr,state.rflags&!cut.undefined_rflags),
-        (LO+word(&native,17),std::array::from_fn(|i|word(&native,i)),word(&native,16)&!cut.undefined_rflags));
-    for (i,address) in destination.into_iter().enumerate() {
-        assert_eq!(u64::from_le_bytes(memory.read::<8>(address).unwrap()),
-            word(&native,18+i),"native destination {address:#x}");
+    for budget in [u64::MAX,4096,127] {
+        let mut owner=memory();
+        let start=State{rip:HEAD,gpr:initial,rflags:initial_flags};
+        let mut execution=run::bind(&proof,&mut owner,start).unwrap();
+        let (mut used,mut retired,mut records,mut reads,mut writes,mut unique)=(0,0,0,0,0,0);
+        let stop=loop {
+            let cut=execution.grant(budget).unwrap();
+            used+=cut.used;retired+=cut.retired;records+=cut.records;
+            reads+=cut.reads;writes+=cut.writes;unique+=cut.unique_writes;
+            match cut.stop {
+                Stop::Budget|Stop::Head=>assert_ne!(cut.used,0),
+                _=>break (cut.stop,cut.undefined_rflags),
+            }
+        };
+        let state=execution.into_state();
+        assert_eq!((used,retired,records,reads,writes,unique,stop.0),
+            (14*N+2,14*N+2,N,3*N,N,N as usize,Stop::ScopeEnd));
+        assert_eq!((state.rip,state.gpr,state.rflags&!(stop.1|16)),
+            (LO+word(&native,17),std::array::from_fn(|i|word(&native,i)),word(&native,16)&!(stop.1|16)));
+        for (i,&address) in destination.iter().enumerate() {
+            assert_eq!(u64::from_le_bytes(owner.read::<8>(address).unwrap()),
+                word(&native,18+i),"native destination {address:#x}, budget {budget}");
+        }
     }
 }

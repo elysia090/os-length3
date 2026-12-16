@@ -26,11 +26,16 @@ The invocation checks the countdown is divisible by its proved step.
 It uses at most one checked quiet power for final state and another per
 selected latest record, plus the corresponding checked local transfers.
 Keeping the latest observation per arm suffices for any lane's latest
-update. No earlier CPU state is interpreted or restored. Independent
-interior entry is **not** supported by this capability yet. A grant from
-the head may stop at any budget, including within a record. If it does,
-an ordinary process driver cannot just rebind here at the new RIP.
-Full-record boundary grants can reenter through the head.
+update. No earlier CPU state is interpreted or restored. Use `execution::ordered_records::bind` when grants can stop inside a
+record. The bound session holds the same mutable owner, exact successor
+cursor and already acquired replies. On the next grant it applies only
+the funded suffix and never resamples a paid read or republishes a paid
+store. A resumed suffix may return `Head` with unused budget; the
+same session can continue at its checked head. Fully known terminal
+suffixes also resume. Independent fresh binding at an interior RIP is
+still not admitted, and abandoning the session discards the certificate.
+A denied funded effect remains pending for a separate reattempt, with no
+change to the original immutable permission map.
 
 The possible funded qwords are covered by one owner-local no-write
 band. This is a conservative certificate preflight, not a guest read
@@ -55,7 +60,9 @@ same checked Wasm kernel and one write publication. The grant adds
 destination qword is compared with the current authenticated record
 bytes. An independent test runs those same 47 bytes and 84,432 record
 bytes on native x86, compares all GPRs and defined flags, the exit RIP
-offset and every destination qword. This is not a completed Bash launch
+offset and every destination qword. The same 3,518 records also match
+that native reference with grants of 127 and 4,096, with exactly the same
+logical reads and writes as the single grant. This is not a completed Bash launch
 and does not run the rest of the ELF natively.
 
 Rust tests also vary both arm costs, every chosen budget, overlap,

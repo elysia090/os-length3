@@ -88,21 +88,18 @@ impl Plan {
         Ok(Self { stride, terminal_cost, key_at, mask, pivot, arms, min_cost, max_base })
     }
 
+    fn anchor(&self, start: u64, rank: u64) -> Result<u64, Error> {
+        rank.checked_mul(self.stride).and_then(|d| start.checked_add(d)).ok_or(Error::Wrap)
+    }
+
     fn seal(&self, memory: &Memory<'_>, q: Query<'_>) -> Result<(), Error> {
-        // Enclose precisely the possible funded observations under the lower
-        // bound on preceding costs. No input byte is read by this test.
-        let mut lo = None::<u64>;
-        let mut hi = 0;
+        // Enclose potentially funded reads using the minimum prior cost.
+        let mut envelope = Envelope::default();
         let mut enclose = |at: u64, offset: i64| -> Result<(), Error> {
-            if q.records == 0 || q.budget <= at { return Ok(()); }
-            let last = (q.records - 1).min((q.budget - 1 - at) / self.min_cost);
-            let first = q.key.checked_add_signed(offset).ok_or(Error::Wrap)?;
-            let end = last.checked_mul(self.stride)
-                .and_then(|d| q.key.checked_add(d))
-                .and_then(|a| a.checked_add_signed(offset))
-                .and_then(|a| a.checked_add(WORD)).ok_or(Error::Wrap)?;
-            lo = Some(lo.map_or(first, |x| x.min(first)));
-            hi = hi.max(end);
+            if q.records != 0 && q.budget > at {
+                let last = (q.records - 1).min((q.budget - 1 - at) / self.min_cost);
+                envelope.include(q.key, self.anchor(q.key, last)?, offset)?;
+            }
             Ok(())
         };
         enclose(self.key_at, 0)?;
@@ -111,7 +108,58 @@ impl Plan {
                 if let Action::Read { at, offset, .. } = action { enclose(at, offset)?; }
             }
         }
-        if let Some(lo) = lo && let Some(at) = memory.first_writable_byte(lo..hi) {
+        envelope.check(memory)
+    }
+
+    fn seal_tail(&self, memory: &Memory<'_>, q: TailQuery<'_>) -> Result<(), Error> {
+        let record = q.record;
+        let before = record.successful;
+        let end = before.saturating_add(q.budget);
+        let mut envelope = Envelope::default();
+        let mut enclose = |at: u64, offset: i64| -> Result<(), Error> {
+            if (before..end).contains(&at) {
+                let anchor = self.anchor(q.key_start, record.rank)?;
+                envelope.include(anchor, anchor, offset)?;
+            }
+            Ok(())
+        };
+        match record.arm {
+            None if before <= self.key_at && record.replies == [None; SLOTS] => enclose(self.key_at, 0)?,
+            Some(which) if which < self.arms.len() && before > self.key_at
+                && before < self.arms[which].cost
+                && record.replies[0].is_some_and(|key| usize::from(key & self.mask == self.pivot) == which) =>
+            {
+                let mut supplied = [true, false, false];
+                for &action in &self.arms[which].actions {
+                    if let Action::Read { at, slot, .. } = action { supplied[slot] = at < before; }
+                }
+                if supplied != record.replies.map(|r| r.is_some()) { return Err(Error::Shape); }
+            }
+            _ => return Err(Error::Shape),
+        }
+        for (which, arm) in self.arms.iter().enumerate() {
+            if record.arm.is_some_and(|actual| actual != which) { continue; }
+            for &action in &arm.actions {
+                if let Action::Read { at, offset, .. } = action { enclose(at, offset)?; }
+            }
+        }
+        envelope.check(memory)
+    }
+}
+
+#[derive(Default)]
+struct Envelope(Option<(u64, u64)>);
+
+impl Envelope {
+    fn include(&mut self, first: u64, last: u64, offset: i64) -> Result<(), Error> {
+        let start = first.checked_add_signed(offset).ok_or(Error::Wrap)?;
+        let end = last.checked_add_signed(offset).and_then(|a| a.checked_add(WORD)).ok_or(Error::Wrap)?;
+        self.0 = Some(self.0.map_or((start, end), |(lo, hi)| (lo.min(start), hi.max(end))));
+        Ok(())
+    }
+
+    fn check(self, memory: &Memory<'_>) -> Result<(), Error> {
+        if let Some((lo, hi)) = self.0 && let Some(at) = memory.first_writable_byte(lo..hi) {
             return Err(Error::WritableSource(at));
         }
         Ok(())
@@ -122,6 +170,14 @@ impl Plan {
 pub(crate) struct Query<'a> {
     pub key: u64,
     pub records: u64,
+    pub budget: u64,
+    pub bases: &'a [u64],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TailQuery<'a> {
+    pub key_start: u64,
+    pub record: Record,
     pub budget: u64,
     pub bases: &'a [u64],
 }
@@ -158,8 +214,9 @@ impl Receipt {
     }
 
     fn deny(&mut self, mut record: Record, at: u64, fault: Fault) {
-        self.used += at + 1;
-        self.retired += at;
+        let newly_retired = at - record.successful;
+        self.used += newly_retired + 1;
+        self.retired += newly_retired;
         record.successful = at;
         self.tail = Some(record);
         self.stop = Stop::Memory(fault);
@@ -181,81 +238,122 @@ impl Prepared<'_, '_> {
     }
 }
 
-pub(crate) fn select<'m, 'image>(memory: &'m mut Memory<'image>, plan: &Plan,
-    query: Query<'_>) -> Result<Prepared<'m, 'image>, Error> {
-    plan.seal(memory, query)?;
-    let mut staged = PendingWrites::default();
-    let mut r = Receipt::new();
-    'record: while r.used < query.budget {
-        let remaining = query.budget - r.used;
-        if r.complete == query.records {
-            r.terminal_paid = remaining.min(plan.terminal_cost);
-            r.used += r.terminal_paid;
-            r.retired += r.terminal_paid;
-            if r.terminal_paid == plan.terminal_cost { r.stop = Stop::Terminal; }
-            break;
-        }
+struct Selection<'m, 'image, 'p, 'b> {
+    memory: &'m mut Memory<'image>,
+    plan: &'p Plan,
+    key_start: u64,
+    bases: &'b [u64],
+    staged: PendingWrites,
+    receipt: Receipt,
+}
 
-        let mut current = Record { rank: r.complete, arm: None, replies: [None; SLOTS], successful: 0 };
-        if plan.key_at >= remaining {
-            current.successful = remaining;
-            r.used += remaining;
-            r.retired += remaining;
-            r.tail = Some(current);
-            break;
-        }
-        // seal bounds every funded address; the cheaper exact checks stay
-        // explicit rather than inferring guest authority from that seal.
-        let anchor = r.complete.checked_mul(plan.stride).and_then(|d| query.key.checked_add(d))
-            .ok_or(Error::Wrap)?;
-        r.reads += 1;
-        let key = match memory.read::<8>(anchor) {
-            Ok(data) => u64::from_le_bytes(data),
-            Err(fault) => { r.deny(current, plan.key_at, fault); break; }
+impl<'m, 'image> Selection<'m, 'image, '_, '_> {
+    /// Consume only the interval [current.successful, paid). A physical
+    /// observation before that interval is supplied by the sealed receipt.
+    fn record(&mut self, mut current: Record, remaining: u64) -> Result<(), Error> {
+        let plan = self.plan;
+        let r = &mut self.receipt;
+        let before = current.successful;
+        let end = before.saturating_add(remaining);
+        let anchor = || plan.anchor(self.key_start, current.rank);
+        let which = match current.arm {
+            Some(which) => which,
+            None if plan.key_at >= end => {
+                current.successful = end;
+                r.used += remaining;
+                r.retired += remaining;
+                r.tail = Some(current);
+                return Ok(());
+            }
+            None => {
+                r.reads += 1;
+                let key = match self.memory.read::<8>(anchor()?) {
+                    Ok(data) => u64::from_le_bytes(data),
+                    Err(fault) => { r.deny(current, plan.key_at, fault); return Ok(()); }
+                };
+                let which = usize::from(key & plan.mask == plan.pivot);
+                current.arm = Some(which);
+                current.replies[0] = Some(key);
+                which
+            }
         };
-        let which = usize::from(key & plan.mask == plan.pivot);
-        current.arm = Some(which);
-        current.replies[0] = Some(key);
         let arm = &plan.arms[which];
-        let paid = remaining.min(arm.cost);
-        for &action in arm.actions.iter().take_while(|a| a.at() < paid) {
+        let paid = end.min(arm.cost);
+        for &action in arm.actions.iter().filter(|a| (before..paid).contains(&a.at())) {
             match action {
                 Action::Read { at, offset, slot } => {
-                    let address = anchor.checked_add_signed(offset).ok_or(Error::Wrap)?;
+                    let address = anchor()?.checked_add_signed(offset).ok_or(Error::Wrap)?;
                     r.reads += 1;
-                    match memory.read::<8>(address) {
+                    match self.memory.read::<8>(address) {
                         Ok(data) => current.replies[slot] = Some(u64::from_le_bytes(data)),
-                        Err(fault) => { r.deny(current, at, fault); break 'record; }
+                        Err(fault) => { r.deny(current, at, fault); return Ok(()); }
                     }
                 }
                 Action::Store { at, address, value } => {
-                    if plan.max_base.is_some_and(|i| i >= query.bases.len()) { return Err(Error::Bases); }
-                    let address = address.apply(query.bases, current.replies);
-                    if let Err(fault) = memory.check_span(address, WORD, Access::Write) {
+                    if plan.max_base.is_some_and(|i| i >= self.bases.len()) { return Err(Error::Bases); }
+                    let address = address.apply(self.bases, current.replies);
+                    if let Err(fault) = self.memory.check_span(address, WORD, Access::Write) {
                         r.deny(current, at, fault);
-                        break 'record;
+                        return Ok(());
                     }
-                    let value = value.apply(query.bases, current.replies);
-                    // The entire older same-address qword is overwritten.
-                    // Last store order remains significant for partial overlap
-                    // between different addresses.
-                    let stamp=r.used+at;
-                    staged.add(Pending{key:address,address,bytes:value.to_le_bytes(),first_paid:stamp,last_paid:stamp})
+                    let value = value.apply(self.bases, current.replies);
+                    let stamp = r.used + (at - before);
+                    self.staged.add(Pending{key:address,address,bytes:value.to_le_bytes(),first_paid:stamp,last_paid:stamp})
                         .map_err(|_|Error::Capacity)?;
                     r.writes += 1;
                 }
             }
         }
         current.successful = paid;
-        r.used += paid;
-        r.retired += paid;
-        if paid < arm.cost { r.tail = Some(current); break; }
-        r.last_by_arm[which] = Some(current);
-        r.complete += 1;
+        r.used += paid - before;
+        r.retired += paid - before;
+        if paid < arm.cost { r.tail = Some(current); }
+        else {
+            r.last_by_arm[which] = Some(current);
+            r.complete += 1;
+        }
+        Ok(())
     }
-    let staged=staged.finish().map_err(|_|Error::Capacity)?;
-    r.stored_words = staged.len();
-    Ok(Prepared { memory, staged, receipt: r })
+
+    fn prepare(self) -> Result<Prepared<'m, 'image>, Error> {
+        let staged = self.staged.finish().map_err(|_|Error::Capacity)?;
+        let mut receipt = self.receipt;
+        receipt.stored_words = staged.len();
+        Ok(Prepared { memory: self.memory, staged, receipt })
+    }
+}
+
+pub(crate) fn select<'m, 'image>(memory: &'m mut Memory<'image>, plan: &Plan,
+    query: Query<'_>) -> Result<Prepared<'m, 'image>, Error> {
+    plan.seal(memory, query)?;
+    let mut s = Selection { memory, plan, key_start: query.key, bases: query.bases,
+        staged: PendingWrites::default(), receipt: Receipt::new() };
+    while s.receipt.used < query.budget {
+        let remaining = query.budget - s.receipt.used;
+        if s.receipt.complete == query.records {
+            let r = &mut s.receipt;
+            r.terminal_paid = remaining.min(plan.terminal_cost);
+            r.used += r.terminal_paid;
+            r.retired += r.terminal_paid;
+            if r.terminal_paid == plan.terminal_cost { r.stop = Stop::Terminal; }
+            break;
+        }
+        let rank = s.receipt.complete;
+        s.record(Record { rank, arm: None, replies: [None; SLOTS], successful: 0 }, remaining)?;
+        if s.receipt.tail.is_some() { break; }
+    }
+    s.prepare()
+}
+
+/// Resume exactly one selected record. The caller's sealed owner keeps the
+/// reply/arm and the already-published prefix tied to the same authority.
+pub(crate) fn select_tail<'m, 'image>(memory: &'m mut Memory<'image>, plan: &Plan,
+    query: TailQuery<'_>) -> Result<Prepared<'m, 'image>, Error> {
+    plan.seal_tail(memory, query)?;
+    let mut s = Selection { memory, plan, key_start: query.key_start, bases: query.bases,
+        staged: PendingWrites::default(), receipt: Receipt::new() };
+    s.record(query.record, query.budget)?;
+    s.prepare()
 }
 
 #[cfg(test)]
@@ -402,4 +500,54 @@ mod tests {
         assert_eq!(select(&mut m,&p,q).unwrap().publish(),Err(WriteError::Capacity));
         assert_eq!(m.read::<8>(STACK).unwrap(),[0;8]);
     }
+    #[test]
+    fn sealed_suffix_skips_all_paid_actions_and_keeps_absolute_rank() {
+        let image = image(&[[0,3,0], [0,8,0xcafe]]);
+        let p = plan();
+        let q = |budget| Query { key:RX+8, records:2, budget, bases:&[STACK,0] };
+        for before in 1..14 {
+            for end in before..=14 {
+                let mut whole = memory(&image, 1);
+                let all = select(&mut whole, &p, q(9+end)).unwrap().publish().unwrap();
+                let mut split = memory(&image, 1);
+                let first = select(&mut split, &p, q(9+before)).unwrap().publish().unwrap();
+                let record = first.tail.unwrap();
+                assert_eq!((record.rank, record.successful), (1,before));
+                let second = select_tail(&mut split, &p, TailQuery{
+                    key_start:RX+8,record,budget:end-before,bases:&[STACK,0],
+                }).unwrap().publish().unwrap();
+                assert_eq!((second.used,second.retired,second.complete,second.stop),
+                    (end-before,end-before,u64::from(end==14),Stop::Budget));
+                assert_eq!(first.reads + second.reads, all.reads);
+                assert_eq!(first.writes + second.writes, all.writes);
+                assert_eq!(second.tail, all.tail);
+                assert_eq!(second.last_by_arm[1], all.last_by_arm[1]);
+                assert_eq!(split.read::<8>(STACK),whole.read::<8>(STACK));
+                if before == 12 {
+                    assert_eq!((first.writes,second.writes), (1,0));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sealed_suffix_denial_charges_only_new_prefix_and_attempt() {
+        let image = image(&[[8191,8,7]]);
+        let p = plan();
+        for before in 1..=11 {
+            let mut m = memory(&image, 1);
+            let first = select(&mut m, &p, Query{
+                key:RX+8,records:1,budget:before,bases:&[STACK,0],
+            }).unwrap().publish().unwrap();
+            let last = select_tail(&mut m, &p, TailQuery{
+                key_start:RX+8,record:first.tail.unwrap(),budget:40,bases:&[STACK,0],
+            }).unwrap().publish().unwrap();
+            assert_eq!((last.used,last.retired,first.reads+last.reads,last.writes),
+                (12-before,11-before,3,0));
+            assert_eq!(last.tail.unwrap().successful,11);
+            assert_eq!(last.stop,Stop::Memory(Fault{address:STACK+8192,access:Access::Write,
+                cause:FaultCause::Unmapped}));
+        }
+    }
+
 }

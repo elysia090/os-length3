@@ -134,3 +134,64 @@ fn a_prior_sticky_dependency_and_writable_source_are_certificate_failures() {
     assert_eq!((c.used,c.retired,c.stop,c.reads,x.rip),(4,4,Stop::Budget,0,LO+15));
     assert_eq!(run::grant(&p,&mut mem,&mut x,1),Err(run::Error::OutsideEntry{rip:LO+15}));
 }
+
+#[test]
+fn sealed_paid_tail_can_resume_every_boundary_without_rereading_or_republishing() {
+    let rows=[[SINK-BIAS,9,7],[SINK-BIAS,8,13],[SINK-BIAS+4,8,17],[SINK-BIAS,9,0]];
+    let image=image(&CODE,&init(TABLE,&rows));
+    let checked=verified(&image,&CODE);
+    let initial=start(TABLE,4);
+    let mut expected=owner(&image);
+    let mut e=initial.clone();
+    let full=reference(&mut expected,&mut e,100);
+    for first in 0..=48 {
+        let mut actual=owner(&image);
+        let mut session=run::bind(&checked,&mut actual,initial.clone()).unwrap();
+        let (mut used,mut retired,mut reads,mut writes,mut records)=(0,0,0,0,0);
+        let mut stop=Stop::Budget;
+        let mut n=0;
+        while stop!=Stop::ScopeEnd {
+            let saved=session.state().clone();
+            let zero=session.grant(0).unwrap();
+            assert_eq!((zero.used,zero.reads,zero.writes,session.state()),(0,0,0,&saved));
+            let budget=if n==0 {first} else if n%2==0 {1} else {5};
+            let cut=session.grant(budget).unwrap();
+            if first!=0 || n!=0 {assert_ne!(cut.used,0);}
+            if cut.stop==Stop::Head {assert_eq!(session.state().rip,HEAD);}
+            used+=cut.used;retired+=cut.retired;reads+=cut.reads;writes+=cut.writes;records+=cut.records;
+            stop=cut.stop;n+=1;
+            assert!(n<100,"no completed continuation");
+        }
+        let mut state=session.into_state();
+        state.rflags&=!full.undefined_rflags;
+        e.rflags&=!full.undefined_rflags;
+        assert_eq!(state,e,"first cut {first}");
+        assert_eq!((used,retired,reads,writes,records),(full.used,full.retired,full.reads,full.writes,full.records));
+        assert_eq!(actual.read::<64>(SINK).unwrap(),expected.read::<64>(SINK).unwrap());
+    }
+}
+
+#[test]
+fn sealed_tail_keeps_the_exact_fault_and_never_replays_paid_side_effects() {
+    let rows=[[SINK-BIAS,8,7],[TABLE-BIAS,8,13]];
+    let image=image(&CODE,&init(TABLE,&rows));
+    let checked=verified(&image,&CODE);
+    for split in 0..=26 {
+        let mut actual=owner(&image);
+        let mut session=run::bind(&checked,&mut actual,start(TABLE,2)).unwrap();
+        let mut first=session.grant(split).unwrap();
+        let (mut used,mut retired,mut reads,mut writes)=(first.used,first.retired,first.reads,first.writes);
+        while !matches!(first.stop,Stop::Memory(_)) {
+            first=session.grant(99).unwrap();
+            used+=first.used;retired+=first.retired;reads+=first.reads;writes+=first.writes;
+        }
+        assert_eq!((first.stop,used,retired,reads,writes,session.state().rip),
+            (Stop::Memory(Fault{address:TABLE,access:Access::Write,cause:FaultCause::Permission}),26,25,6,1,LO+41));
+        let snapshot=session.state().clone();
+        let again=session.grant(99).unwrap();
+        assert_eq!((again.stop,again.used,again.retired,again.reads,again.writes,session.state()),
+            (first.stop,1,0,0,0,&snapshot));
+        let _=session.into_state();
+        assert_eq!(u64::from_le_bytes(actual.read::<8>(SINK).unwrap()),BIAS+7);
+    }
+}
