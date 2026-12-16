@@ -121,3 +121,47 @@ theorem sixByteFields (base : BitVec 32) (limit : BitVec 16) :
   bv_decide
 
 end Sods.ProtectedTables
+
+namespace Sods.ProtectedSegments
+
+abbrev U64 := BitVec 64
+
+def accessed (descriptor : U64) : U64 := descriptor ||| (1 <<< 40)
+
+theorem accessedPreservesOtherBits (d : U64) :
+    accessed d &&& 0xfffffeffffffffff = d &&& 0xfffffeffffffffff := by
+  unfold accessed
+  bv_decide
+
+theorem accessedByte (d : U64) :
+    (accessed d).extractLsb' 40 8 = d.extractLsb' 40 8 ||| 1 := by
+  unfold accessed
+  bv_decide
+
+theorem accessedIdempotent (d : U64) : accessed (accessed d) = accessed d := by
+  unfold accessed
+  bv_decide
+
+theorem inclusiveSlot (selector limit : Nat) :
+    selector + 7 ≤ limit ↔ ∀ i < 8, selector + i ≤ limit := by
+  constructor
+  · intro last i small
+    omega
+  · intro every
+    exact every 7 (by decide)
+
+-- One input per *retired* instruction: true exactly for admitted MOV SS.
+-- A rejected attempt is absent, so it cannot consume the incoming shadow.
+def shadow (incoming : Bool) (retired : List Bool) : Bool :=
+  retired.foldl (fun _ ss => ss) incoming
+
+theorem splitShadow (initial : Bool) (left right : List Bool) :
+    shadow initial (left ++ right) = shadow (shadow initial left) right := by
+  simp [shadow, List.foldl_append]
+
+theorem shadowFromRetirement (initial : Bool) :
+    shadow initial [] = initial ∧ shadow initial [true] = true
+      ∧ shadow initial [true,false] = false := by
+  exact ⟨rfl,rfl,rfl⟩
+
+end Sods.ProtectedSegments

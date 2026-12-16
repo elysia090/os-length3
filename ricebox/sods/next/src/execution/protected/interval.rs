@@ -2,13 +2,13 @@
 
 use super::{Fault, ProtectedOwner};
 use crate::{
-    compiler::{self, x86::{TableRegister, protected::{
+    compiler::{self, x86::{SegmentRegister, TableRegister, protected::{
         self, After, Memory, Outside, DF, DF_SLOT, FLAG_SNAPSHOT, IF, IF_SLOT,
         MEMORY_ADDRESS, MEMORY_VALUE, WORDS,
     }}},
     execution::{Execution, Stop as CoreStop, x86::project_flags},
     model::{Algebra, Cell, Cursor, Phase, Source},
-    verifieder::{self, boot::{ProtectedEntry, PAGE}},
+    verifieder::{self, boot::{DescriptorError, GdtSlot, ProtectedEntry, Segment, PAGE}},
 };
 
 const EXTERNAL_BOUNDARY_FLAGS: u32 = IF | (1 << 8) | (1 << 14) | (1 << 16) | (1 << 17);
@@ -30,6 +30,9 @@ pub enum Stop {
     Data(Fault),
     OutsideStackSegment,
     OutsideDataSegment,
+    Descriptor(DescriptorError),
+    DescriptorRam(Fault),
+    OutsideInterruptShadow,
     CheckedCut,
 }
 impl From<Outside> for Stop {
@@ -47,6 +50,7 @@ impl From<Outside> for Stop {
 pub struct Cut {
     pub eip: u32,
     pub flags: u32,
+    pub ss_shadow: bool,
     pub used: u32,
     pub retired: u32,
     pub total_retired: u64,
@@ -91,6 +95,8 @@ impl ProtectedOwner<'_> {
         if self.retired.checked_add(u64::from(instructions)).is_none() {
             return self.result(0, 0, Stop::CheckedCut, 0, Bytes::default());
         }
+        let quiet = instructions - u32::from(matches!(end,Frontier::Memory { .. }));
+        if quiet != 0 { state.ss_shadow = false; }
         let (retired, stop, bytes) = match end {
             Frontier::Boundary(stop) => (instructions, stop, Bytes::default()),
             Frontier::Memory { next, action } => match self.observe(&mut state, &word, next, action) {
@@ -113,8 +119,11 @@ impl ProtectedOwner<'_> {
         // Cached CS/SS/DS from the handoff are flat and present. A20 is on.
         // No external IRQ/NMI/debug or virtual interrupt source exists here.
         let s = self.state;
-        (s.cs == 0x10 && s.ds_es_ss == 0x18 && s.cr0 == 0x11 && s.cr3 == 0
-            && s.cr4 == 0 && s.efer == 0 && s.rflags & EXTERNAL_BOUNDARY_FLAGS == 0).then_some(s)
+        (s.segments.get(SegmentRegister::Cs).is_some_and(Segment::flat_code)
+            && [SegmentRegister::Ds,SegmentRegister::Es,SegmentRegister::Ss].into_iter()
+                .all(|r| s.segments.get(r).is_some_and(Segment::flat_data))
+            && s.cr0 == 0x11 && s.cr3 == 0 && s.cr4 == 0 && s.efer == 0
+            && s.rflags & EXTERNAL_BOUNDARY_FLAGS == 0).then_some(s)
     }
 
     fn capture(&self, state: ProtectedEntry, budget: u32, out: &mut Vec<Cell>) -> (u32, Frontier) {
@@ -145,7 +154,8 @@ impl ProtectedOwner<'_> {
         let max = code.len().min((page_end - cursor) as usize);
         let mut present = 0;
         loop {
-            match protected::lower(&code[..present], cursor, state.cs, state.rflags) {
+            let cs = state.segments.get(SegmentRegister::Cs).expect("admitted code segment");
+            match protected::lower(&code[..present], cursor, cs.selector, state.rflags) {
                 Err(Outside::InstructionWindow { need }) if need > present && need <= max => {
                     self.read(cursor + present as u32, &mut code[present..need]).map_err(Stop::Fetch)?;
                     present = need;
@@ -159,31 +169,27 @@ impl ProtectedOwner<'_> {
         -> Result<(Stop, Bytes), Stop>
     {
         let address = word[MEMORY_ADDRESS] as u32;
-        let (stack, width) = match action {
-            Memory::Read { stack, .. } => (stack, 4),
-            Memory::Write { call } => (call, 4),
-            Memory::ReadTable { .. } => (false, 6),
-        };
-        if address.checked_add(width - 1).is_none() {
-            return Err(if stack { Stop::OutsideStackSegment } else { Stop::OutsideDataSegment });
-        }
-        let fault = if stack { Stop::Stack } else { Stop::Data };
+        let shadow = matches!(action,Memory::LoadSegment { register: SegmentRegister::Ss });
+        if shadow && state.ss_shadow { return Err(Stop::OutsideInterruptShadow); }
         let (stop, bytes) = match action {
-            Memory::Read { dst, advance, .. } => {
+            Memory::Read { dst, stack, advance } => {
                 let mut value = [0; 4];
+                let fault = segment_extent(address,stack,4)?;
                 self.read(address,&mut value).map_err(fault)?;
                 if advance { state.gpr[4] = word[MEMORY_VALUE] as u32; }
                 state.gpr[dst] = u32::from_le_bytes(value);
                 (Stop::Memory, Bytes { read: 4, written: 0 })
             }
-            Memory::Write { call } => {
+            Memory::Write { stack, call } => {
                 let value = (word[MEMORY_VALUE] as u32).to_le_bytes();
+                let fault = segment_extent(address,stack,4)?;
                 self.write(address,&value).map_err(fault)?;
                 if call { state.gpr[4] = address; }
                 (if call { Stop::Control } else { Stop::Memory }, Bytes { read: 0, written: 4 })
             }
-            Memory::ReadTable { table } => {
+            Memory::ReadTable { table, stack } => {
                 let mut pointer = [0; 6];
+                let fault = segment_extent(address,stack,6)?;
                 self.read(address,&mut pointer).map_err(fault)?;
                 let [l0,l1,b0,b1,b2,b3] = pointer;
                 let register = (u32::from_le_bytes([b0,b1,b2,b3]),u16::from_le_bytes([l0,l1]));
@@ -195,15 +201,35 @@ impl ProtectedOwner<'_> {
                 }
                 (Stop::System, Bytes { read: 6, written: 0 })
             }
+            Memory::LoadSegment { register } => {
+                let (segment,written) = self.load_segment(state.gdtr,word[MEMORY_VALUE] as u16)?;
+                state.segments.loaded(register,segment);
+                (Stop::System, Bytes { read: 8,written })
+            }
         };
+        state.ss_shadow = shadow;
         state.eip = next;
         Ok((stop, bytes))
+    }
+
+    fn load_segment(&mut self, table: (u32,u16), selector: u16) -> Result<(Segment,u8),Stop> {
+        let slot = GdtSlot::checked(table,selector).map_err(Stop::Descriptor)?;
+        let mut bytes = [0;8];
+        self.read(slot.address(),&mut bytes).map_err(Stop::DescriptorRam)?;
+        let (segment,update) = slot.admit_data(bytes).map_err(Stop::Descriptor)?;
+        if let Some((address,access)) = update {
+            // This owner is the only observer of these writable RAM bytes.
+            // Publish the cache only after the exact A-bit change succeeds.
+            self.write(address,&[access]).map_err(Stop::DescriptorRam)?;
+        }
+        Ok((segment,u8::from(update.is_some())))
     }
 
     fn result(&self, used: u32, retired: u32, stop: Stop, kernel_calls: u128, bytes: Bytes) -> Cut {
         Cut {
             eip: self.state.eip,
             flags: self.state.rflags,
+            ss_shadow: self.state.ss_shadow,
             used,
             retired,
             total_retired: self.retired,
@@ -213,6 +239,13 @@ impl ProtectedOwner<'_> {
             written: bytes.written,
         }
     }
+}
+
+fn segment_extent(address: u32, stack: bool, width: u32) -> Result<fn(Fault) -> Stop,Stop> {
+    if address.checked_add(width - 1).is_none() {
+        return Err(if stack { Stop::OutsideStackSegment } else { Stop::OutsideDataSegment });
+    }
+    Ok(if stack { Stop::Stack } else { Stop::Data })
 }
 
 fn publish_quiet(mut state: ProtectedEntry, eip: u32, word: &[u64; WORDS]) -> Option<ProtectedEntry> {

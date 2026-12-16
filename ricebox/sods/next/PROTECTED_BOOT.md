@@ -2,8 +2,9 @@
 
 This is the pinned Debian Installer 13.8 amd64 direct boot, not an ELF user
 process, installed Debian system, or Prompt Worker. The checked interval
-loads the first GDTR and stops before `MOV DS, AX`. Kernel initialization
-is not complete and the machine has not entered long mode.
+loads the GDT register and five flat data descriptors, then establishes
+the next stack pointer. It stops before the following PUSH. The kernel has
+not initialized, entered long mode, or reached userspace.
 
 The source path follows the same compiler, verifier, and execution core:
 
@@ -26,6 +27,8 @@ The source path follows the same compiler, verifier, and execution core:
    CPL0 LGDT/LIDT as a typed six-byte (limit16/base32) read, not as a GPR
    load. Its publication changes only the selected table register; it
    does not read the referenced table or reload a hidden segment cache.
+   A bare register-source MOV to DS/ES/FS/GS/SS samples the low 16 bits
+   from the identical checked carrier. It leaves all GPRs/flags unchanged.
    All eight register values project to low 32 bits at architectural cuts.
    The owner does not admit interrupt-enabled, tracing, paging, or virtual
    mode into this quiet slice, or guess at instructions split across pages.
@@ -38,8 +41,18 @@ The source path follows the same compiler, verifier, and execution core:
    It does not fetch the target inside the same memory/control frontier.
    An ordinary data read or write also ends the checked interval. Failed
    authorization consumes only the attempted effect and publishes prior
-   completed operations, never a partial load/store or register change. No old
-   machine, guest replay, CPUID fabrication, or fallback path is linked.
+   completed operations, never a partial load/store or register change.
+   `verifieder/boot/segments.rs` separately checks a non-null RPL0 GDT slot
+   against the inclusive byte limit, validates the full eight bytes as a
+   present, ring0, flat, 32-bit writable data descriptor, and derives any
+   accessed-bit change. The owner checks the full physical interval, sets
+   just A when clear, and then publishes only the selected cache. An admitted
+   MOV SS sets the internal interruptibility shadow. A zero-budget or
+   unresolved attempt does not consume it; the next actual retirement does.
+   Consecutive MOV SS without an intervening retirement, external event
+   delivery, LDT, nonzero CPL, null loads, non-flat descriptors, and guest
+   exception delivery stay out of scope. No old machine, guest replay,
+   CPUID fabrication, or fallback path is linked.
 
 The exact stock entrance is EIP `0x01000000`, ESI `0x9000`,
 ESP `0x40000`, CS/DS `0x10/0x18`, CR0 `0x11`, and EFLAGS `0x2`.
@@ -56,11 +69,19 @@ the four bytes at `0x01b95012` are `10 50 b9 01`. All eight exact
 single-instruction grants and the first three grouped cuts produce the
 same state there. At `0x0100001a`, one more checked transfer reads
 `2f 00 10 50 b9 01` and publishes GDTR base `0x01b95010`, limit
-`0x2f`, with no cached segment change. A subsequent grant admits the
-ordinary `MOV EAX, 0x18` and stops before `MOV DS, AX` (opcode `0x8e`)
-at EIP `0x01000022`, ten retirements in total. The qualification
-compares all ten single-instruction cuts against the five grouped cuts,
-including the exact stack and descriptor-input bytes.
+`0x2f`, with no cached segment change. The next grant admits
+`MOV EAX, 0x18` and the first segment load. The data descriptor at
+`0x01b95028` changes from `ff ff 00 00 00 92 cf 00` to
+`ff ff 00 00 00 93 cf 00`, exactly one byte, as DS is published.
+ES/FS/GS/SS then load from the same GDT slot without a second write.
+At EIP `0x0100002c` the MOV SS has retired and the shadow is live.
+The following LEA publishes ESP `0x01b9b000` at EIP
+`0x01000032` and clears the shadow. The next byte (`0x6a`, PUSH
+imm8) is unresolved. The qualification compares all sixteen
+single-instruction retirements against ten grouped cuts, including
+unchanged old stack bytes and exact GDT bytes. Each successful
+descriptor load counts eight committed read bytes; only the first
+counts a write. These are not measurements of all fetch or checking work.
 No subsequent instruction is attempted via a different evaluator.
 
 ## Replay
@@ -88,12 +109,18 @@ projection, and low-32 equality for sign-extended displacement and each
 scaled index (1, 2, 4, 8). They also check that sampling the two store
 columns preserves the architectural prefix, and the low-32 CALL
 address and relative-target equations, the low-32 POP increment and
-the loaded-ESP alias publication. The six-byte theorem checks the little-endian field split, not the
-owner or x86 refinement. These theorems do not prove OpenPGP, physical
+the loaded-ESP alias publication. The six-byte theorem checks the
+little-endian field split. The segment theorems check all other bits
+are preserved by A, that setting A twice is redundant, the inclusive
+eight-byte slot limit in both directions, and that the retirement
+shadow composes across any grant split. These theorems do not prove
+the entire x86 refinement, OpenPGP, physical
 memory, x86 decoding, or the Linux machine as a whole.
 The execution acceptance here is the stock-byte Rust retirement witness with
 separate synthetic mode, privilege, memory-owner and page-boundary controls.
 Hardware KVM and boot-to-shell remain unverified for this implementation.
 
 Primary specifications: [Linux x86 direct boot](https://docs.kernel.org/arch/x86/boot.html#bit-boot-protocol);
-[Intel SDM, CLD/CLI, POP, near CALL and LGDT/LIDT](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+[Intel SDM instruction reference](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html);
+[Intel SDM Vol. 3A §3.4.5.1, segment types/accessed bit](https://cdrdv2-public.intel.com/874249/253668-090-sdm-vol-3a.pdf#page=101);
+[Intel SDM Vol. 3A §7.8.3, MOV SS inhibition](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=3343).

@@ -171,11 +171,23 @@ pub struct Load { pub address:Address, pub width:Width }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TableRegister { Gdt, Idt }
 
-/// A privileged table-register load has its own width and destination; it
-/// is not a scalar register load or a read of the pointed-to descriptors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegmentRegister { Es, Cs, Ss, Ds, Fs, Gs }
+
+impl SegmentRegister {
+    pub(super) fn modrm(n: u8) -> Option<Self> {
+        [Self::Es, Self::Cs, Self::Ss, Self::Ds, Self::Fs, Self::Gs].get(usize::from(n)).copied()
+    }
+
+    pub(crate) fn index(self) -> usize { self as usize }
+}
+
+/// These effects use neither ordinary scalar load semantics nor the
+/// corresponding selector number as an address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SystemEffect {
     LoadTable32 { table: TableRegister, address: Address },
+    LoadSegment16 { register: SegmentRegister, selector: Gpr },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

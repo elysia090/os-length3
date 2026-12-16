@@ -1,6 +1,6 @@
 //! Byte stream to located typed operations. No transfer or state evaluation.
 use super::{
-    meaning::{Address, Arithmetic, Base, Condition, Gpr, Instruction, Load, Logic, Meaning, Operand, Operator, ScaledIndex, Store, SystemEffect, TableRegister, Value},
+    meaning::{Address, Arithmetic, Base, Condition, Gpr, Instruction, Load, Logic, Meaning, Operand, Operator, ScaledIndex, SegmentRegister, Store, SystemEffect, TableRegister, Value},
     profile::{DecodeError, Outside, Prefixes, Width},
 };
 
@@ -91,6 +91,15 @@ impl<'a> Reader<'a> {
                     width,dst: Gpr::from_bits(opcode & 7, p.b()), src: Value::Immediate(value),
                 })
             }
+            0x8e if self.mode == Mode::Protected32 && p.plain() => {
+                let [modrm] = self.take()?;
+                let field = (modrm >> 3) & 7;
+                let register = SegmentRegister::modrm(field)
+                    .filter(|&s| s != SegmentRegister::Cs && modrm >> 6 == 3)
+                    .ok_or_else(|| self.unsupported(Outside::OpcodeExtension { opcode, field }))?;
+                let selector = Gpr::from_bits(modrm & 7, false);
+                Ok(Instruction::System(SystemEffect::LoadSegment16 { register, selector }))
+            },
             0x89 | 0x8b | 0x87 | 0x8d | 0xc7 => self.with_modrm(opcode,p),
             0x70..=0x7f if p.plain()=>Ok(Instruction::Branch {
                 displacement:i64::from(i8::from_le_bytes(self.take()?)),condition:Condition::decode(opcode&15),

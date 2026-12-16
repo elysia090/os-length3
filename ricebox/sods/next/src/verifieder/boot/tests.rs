@@ -35,7 +35,11 @@ fn exact_headers_and_source_authority() {
     let entry = plan.entry();
     assert_eq!(plan.image_file_offset(), FILE_AT);
     assert_eq!((entry.eip,entry.gpr[6],entry.gpr[4]), (0x1000000,0x9000,0x40000));
-    assert_eq!((entry.cs,entry.ds_es_ss,entry.rflags), (0x10,0x18,2));
+    use crate::compiler::x86::SegmentRegister::{Cs, Ds, Es, Fs, Gs, Ss};
+    assert_eq!(entry.segments.get(Cs).unwrap().selector,0x10);
+    for data in [Ds,Es,Ss] { assert_eq!(entry.segments.get(data).unwrap().selector,0x18); }
+    for null in [Fs,Gs] { assert_eq!(entry.segments.get(null),None); }
+    assert_eq!((entry.rflags,entry.ss_shadow), (2,false));
     assert_eq!((entry.cr0,entry.cr3,entry.cr4,entry.efer), (0x11,0,0,0));
     assert_eq!(entry.gdtr, (0x7000,31));
     assert_eq!(entry.idtr, (0,0));

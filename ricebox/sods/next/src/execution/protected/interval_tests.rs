@@ -191,7 +191,7 @@ fn no_target_fetch_until_the_next_funded_cut() {
 #[test]
 fn pop_and_sub_lea_store_share_the_same_affine_observation_cut() {
     let mut image=kernel();
-    let instructions=[0x5d,0x83,0xed,0x0d,0x8d,0x45,0x20,0x89,0x40,0x02,0x8e,0xd8];
+    let instructions=[0x5d,0x83,0xed,0x0d,0x8d,0x45,0x20,0x89,0x40,0x02,0xf4];
     image[5*512..5*512+instructions.len()].copy_from_slice(&instructions);
     for split in 0..=3 {
         let mut owner=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
@@ -216,7 +216,7 @@ fn pop_and_sub_lea_store_share_the_same_affine_observation_cut() {
         assert_eq!(word,0x24020u32.to_le_bytes());
         let outside=owner.run(1);
         assert_eq!((outside.eip,outside.used,outside.retired,outside.total_retired,outside.stop),
-            (entry+10,0,0,4,Stop::OutsideOpcode{byte:0x8e}));
+            (entry+10,0,0,4,Stop::OutsideOpcode{byte:0xf4}));
     }
 }
 
@@ -307,9 +307,10 @@ fn one_descriptor_read_updates_only_its_selected_table_register() {
     assert_eq!((idt.eip,idt.retired,idt.stop,idt.read,idt.written),(eip+7,1,Stop::Budget,6,0));
     assert_eq!(owner.state(),ProtectedEntry{ eip:eip+7, idtr:(0x12345678,0xff), ..after });
 
+    owner.state.gpr[0]=0x18;
     let next=owner.run(8192);
     assert_eq!((next.eip,next.used,next.retired,next.stop),
-        (eip+7,0,0,Stop::OutsideOpcode { byte:0x8e }));
+        (eip+7,1,0,Stop::DescriptorRam(Fault::OutsideRam)));
 }
 
 #[test]
@@ -332,4 +333,151 @@ fn denied_and_nondefault_descriptor_loads_never_publish_a_table() {
     assert!(matches!(protected::lower(&[0x0f,0x01,0xd0],before.eip,0x10,2),
         Err(Outside::Opcode(0x0f))));
     assert!(crate::compiler::x86::meaning(&[0x0f,0x01,0x10],u64::from(before.eip)).is_err());
+}
+
+#[test]
+fn descriptor_load_uses_low_selector_and_changes_only_one_cache_and_one_bit() {
+    let mut image=kernel();
+    // EAX has irrelevant high bits; use a distinct selector so cache isolation is visible.
+    let instructions=[0xb8,0x20,0,0xad,0xde,0x8e,0xd8,0x8e,0xc0,0xf4];
+    image[5*512..5*512+instructions.len()].copy_from_slice(&instructions);
+    let descriptor=[0xff,0xff,0,0,0,0x92,0xdf,0]; // AVL must survive too.
+    let after=[0xff,0xff,0,0,0,0x93,0xdf,0];
+    for split in 0..=2 {
+        let mut owner=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
+        owner.state.gdtr=(0x3ffdc,0x27); // Descriptor straddles the physical page.
+        let slot=0x3fffc;
+        owner.write(slot-1,&[0x77]).unwrap();
+        owner.write(slot,&descriptor).unwrap();
+        owner.write(slot+8,&[0x99]).unwrap();
+        let initial=owner.state();
+        let first=owner.run(split);
+        assert_eq!((first.eip,first.used,first.retired),
+            (initial.eip+[0,5,7][split as usize],split,split));
+        if split<2 {
+            assert_eq!(owner.state().segments,initial.segments);
+            let mut before=[0;8];
+            owner.read(slot,&mut before).unwrap();
+            assert_eq!(before,descriptor);
+            let ds=owner.run(8192);
+            assert_eq!((ds.eip,ds.used,ds.retired,ds.read,ds.written,ds.stop,ds.kernel_calls),
+                (initial.eip+7,2-split,2-split,8,1,Stop::System,1));
+        } else { assert_eq!((first.read,first.written),(8,1)); }
+        let cache=owner.state().segments;
+        let ds=cache.get(SegmentRegister::Ds).unwrap();
+        assert_eq!((ds.selector,ds.base,ds.limit,ds.access,ds.flags),(0x20,0,u32::MAX,0x93,0xd0));
+        for r in [SegmentRegister::Es,SegmentRegister::Cs,SegmentRegister::Ss,
+                  SegmentRegister::Fs,SegmentRegister::Gs] {
+            assert_eq!(cache.get(r),initial.segments.get(r));
+        }
+
+        let es=owner.run(8192);
+        assert_eq!((es.eip,es.retired,es.total_retired,es.read,es.written,es.stop),
+            (initial.eip+9,1,3,8,0,Stop::System));
+        assert_eq!(owner.state().segments.get(SegmentRegister::Es),Some(ds));
+        assert_eq!(owner.state().gpr[0],0xdead0020);
+        let mut around=[0;10];
+        owner.read(slot-1,&mut around).unwrap();
+        assert_eq!(around,[&[0x77], &after[..], &[0x99]].concat().as_slice());
+
+        // Changing a live table entry does not retroactively change a cache.
+        owner.write(slot+5,&[0x12]).unwrap();
+        let stopped=owner.run(8192);
+        assert_eq!(stopped.stop,Stop::OutsideOpcode{byte:0xf4});
+        assert_eq!(owner.state().segments.get(SegmentRegister::Ds),Some(ds));
+    }
+}
+
+#[test]
+fn denied_selector_and_descriptor_leave_only_the_real_quiet_prefix() {
+    let mut image=kernel();
+    let code=[0xfc,0x8e,0xd8];
+    image[5*512..5*512+code.len()].copy_from_slice(&code);
+    let shape=Stop::Descriptor(DescriptorError::Profile);
+    let invalid=[
+        (0,0x7000,0x1f,None,Stop::Descriptor(DescriptorError::Selector)),
+        (0x19,0x7000,0x1f,None,Stop::Descriptor(DescriptorError::Selector)),
+        (0x1c,0x7000,0x1f,None,Stop::Descriptor(DescriptorError::Selector)),
+        (0x18,0x7000,0x1e,None,Stop::Descriptor(DescriptorError::Limit)),
+        (0x18,0xffffffe5,0x1f,None,Stop::Descriptor(DescriptorError::Address)),
+        (0x18,0x9ffe5,0x1f,None,Stop::DescriptorRam(Fault::OutsideRam)),
+        (0x18,0x7000,0x1f,Some((5,0x12)),shape), // Not present
+        (0x18,0x7000,0x1f,Some((5,0xf2)),shape), // DPL 3
+        (0x18,0x7000,0x1f,Some((5,0x96)),shape), // Expand-down
+        (0x18,0x7000,0x1f,Some((5,0x90)),shape), // Not writable
+        (0x18,0x7000,0x1f,Some((5,0x9a)),shape), // Code
+        (0x18,0x7000,0x1f,Some((6,0x8f)),shape), // Default16
+        (0x18,0x7000,0x1f,Some((7,1)),shape), // Not flat
+    ];
+    for (selector,base,limit,replace,expected) in invalid {
+        let mut owner=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
+        owner.state.gdtr=(base,limit);
+        owner.state.gpr[0]=selector;
+        owner.state.rflags|=DF;
+        let mut descriptor=[0xff,0xff,0,0,0,0x92,0xcf,0];
+        if let Some((off,value))=replace { descriptor[off]=value; }
+        owner.write(0x7018,&descriptor).unwrap();
+        let before=owner.state();
+        let cut=owner.run(8192);
+        assert_eq!((cut.eip,cut.used,cut.retired,cut.stop,cut.read,cut.written,cut.kernel_calls),
+            (before.eip+1,2,1,expected,0,0,1));
+        assert_eq!(owner.state(),ProtectedEntry { eip:before.eip+1,rflags:2, ..before });
+        let mut found=[0;8];
+        owner.read(0x7018,&mut found).unwrap();
+        assert_eq!(found,descriptor);
+    }
+    let eip=0x01000000;
+    for bytes in [[0x8e,0xc8],[0x8e,0xf0],[0x8e,0xf8],[0x8e,0x00],[0x66,0x8e]] {
+        assert!(protected::lower(&bytes,eip,0x10,2).is_err());
+    }
+    assert!(crate::compiler::x86::meaning(&[0x8e,0xd8],u64::from(eip)).is_err());
+}
+
+#[test]
+fn ss_shadow_survives_unfunded_unsupported_and_failed_effects_only() {
+    let mut image=kernel();
+    let code=[0x8e,0xd0,0x8e,0xd0,0x90,0xf4];
+    image[5*512..5*512+code.len()].copy_from_slice(&code);
+    let mut owner=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
+    owner.state.gpr[0]=0x18;
+    let first=owner.run(1);
+    assert_eq!((first.retired,first.ss_shadow,first.stop),(1,true,Stop::Budget));
+    assert_eq!(owner.run(0).ss_shadow,true);
+    let consecutive=owner.run(8192);
+    assert_eq!((consecutive.used,consecutive.retired,consecutive.eip,consecutive.ss_shadow,consecutive.stop),
+        (1,0,first.eip,true,Stop::OutsideInterruptShadow));
+    owner.write(first.eip,&[0xf4]).unwrap();
+    assert_eq!((owner.run(1).retired,owner.state().ss_shadow),(0,true));
+
+    owner.write(first.eip,&[0x5f]).unwrap(); // POP EDI; first deny the physical read.
+    owner.state.gpr[4]=0xa0000;
+    let rejected=owner.run(1);
+    assert_eq!((rejected.retired,rejected.ss_shadow,rejected.stop),(0,true,Stop::Stack(Fault::OutsideRam)));
+    owner.state.gpr[4]=0x40000;
+    owner.write(0x40000,&42u32.to_le_bytes()).unwrap();
+    let pop=owner.run(1);
+    assert_eq!((pop.retired,pop.ss_shadow,pop.stop,owner.state().gpr[7]),(1,false,Stop::Budget,42));
+}
+
+#[test]
+fn one_committed_plain_instruction_between_ss_loads_expires_the_first_shadow() {
+    let mut image=kernel();
+    let code=[0x8e,0xd0,0x90,0x8e,0xd0,0x90,0xf4];
+    image[5*512..5*512+code.len()].copy_from_slice(&code);
+    for split in 0..=2 {
+        let mut owner=ProtectedOwner::attach(boot::admit(&image,&INIT,CMD).unwrap());
+        owner.state.gpr[0]=0x18;
+        let first=owner.run(8192);
+        assert_eq!((first.retired,first.ss_shadow),(1,true));
+        let partial=owner.run(split);
+        if split == 2 { assert_eq!((partial.retired,partial.ss_shadow),(2,true)); }
+        else {
+            assert_eq!(partial.ss_shadow,split==0);
+            let second=owner.run(8192);
+            assert_eq!((second.retired,second.ss_shadow),(2-split,true));
+        }
+        let last=owner.run(8192);
+        assert_eq!((last.retired,last.total_retired,last.ss_shadow,last.stop),
+            (1,4,false,Stop::OutsideOpcode{byte:0xf4}));
+    }
 }

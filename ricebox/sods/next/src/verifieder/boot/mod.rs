@@ -4,6 +4,10 @@
 
 use std::ops::Range;
 
+mod segments;
+pub use segments::{DescriptorError, Segment, Segments};
+pub(crate) use segments::GdtSlot;
+
 pub const PAGE: u32 = 4096;
 pub const RAM_TOP: u32 = 512 * 1024 * 1024;
 pub const PHYSICAL_BITS: u8 = 39;
@@ -26,8 +30,9 @@ pub struct ProtectedEntry {
     pub eip: u32,
     /// EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI.
     pub gpr: [u32; 8],
-    pub cs: u16,
-    pub ds_es_ss: u16,
+    pub segments: Segments,
+    /// MOV SS blocks delivery at its following instruction boundary.
+    pub ss_shadow: bool,
     pub rflags: u32,
     pub cr0: u32,
     pub cr3: u32,
@@ -194,8 +199,8 @@ fn plan<'a>(image: &'a [u8], initrd: &'a [u8], command: &[u8], at: Layout)
     cmd.extend_from_slice(command);
     cmd.push(0);
     let entry = ProtectedEntry {
-        eip: at.kernel, gpr: [0, 0, 0, 0, claims[3].end, 0, at.params, 0], cs: 0x10, ds_es_ss: 0x18,
-        rflags: 2, cr0: 0x11, cr3: 0, cr4: 0, efer: 0, gdtr: (at.gdt, (GDT.len()-1) as u16), idtr: (0, 0),
+        eip: at.kernel, gpr: [0, 0, 0, 0, claims[3].end, 0, at.params, 0],
+        segments: Segments::handoff(&GDT), ss_shadow: false, rflags: 2, cr0: 0x11, cr3: 0, cr4: 0, efer: 0, gdtr: (at.gdt, (GDT.len()-1) as u16), idtr: (0, 0),
     };
     Ok(Plan { entry, claims, params, command: cmd, image: payload, initrd, image_offset: offset })
 }

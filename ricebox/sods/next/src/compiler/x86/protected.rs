@@ -2,7 +2,7 @@
 //! A quiet cell or the first typed memory effect uses the same affine tree.
 
 use crate::model::Cell;
-use super::{affine, decode::Reader, Address, Base, DecodeError, Flags, Flow, Meaning, SystemEffect, TableRegister, Value, Width};
+use super::{affine, decode::Reader, Address, Base, DecodeError, Flags, Flow, Meaning, SegmentRegister, SystemEffect, TableRegister, Value, Width};
 
 pub(crate) const IF: u32 = 1 << 9;
 pub(crate) const DF: u32 = 1 << 10;
@@ -17,8 +17,9 @@ pub(crate) const WORDS: usize = FLAG_SNAPSHOT + 3;
 #[derive(Clone, Copy)]
 pub(crate) enum Memory {
     Read { dst: usize, stack: bool, advance: bool },
-    Write { call: bool },
-    ReadTable { table: TableRegister },
+    Write { stack: bool, call: bool },
+    ReadTable { table: TableRegister, stack: bool },
+    LoadSegment { register: SegmentRegister },
 }
 
 pub(crate) enum After {
@@ -58,7 +59,7 @@ pub(crate) fn lower(bytes: &[u8], eip: u32, selector: u16, flags: u32)
         _ => Outside::Encoding,
     })?.ok_or(Outside::InstructionWindow { need: 1 })?;
     if let Some(effect) = meaning.system {
-        return table_read(meaning, effect, selector);
+        return system(meaning, effect, selector);
     }
     if meaning.is_quiet() { return quiet(meaning, byte); }
     if meaning.flags != Flags::Preserve { return Err(Outside::Encoding); }
@@ -86,10 +87,10 @@ fn quiet(mut meaning: Meaning, byte: u8) -> Result<(Cell, After), Outside> {
     Ok((cell, After::Next(fallthrough(meaning)?)))
 }
 
-fn memory_read(meaning: Meaning, stack: bool) -> Result<(Cell, After), Outside> {
+fn memory_read(meaning: Meaning, pop: bool) -> Result<(Cell, After), Outside> {
     let load = meaning.load.ok_or(Outside::Encoding)?;
     if load.width != Width::Dword || meaning.flow != Flow::Continue
-        || (stack && !stack_address(load.address,0))
+        || (pop && !stack_address(load.address,0))
     { return Err(Outside::Encoding); }
     let mut destination = None;
     let mut increment = None;
@@ -98,17 +99,17 @@ fn memory_read(meaning: Meaning, stack: bool) -> Result<(Cell, After), Outside> 
         if write.width != Width::Dword || dst >= GPRS { return Err(Outside::Encoding); }
         match write.value {
             Value::Loaded if destination.is_none() => destination = Some(dst),
-            Value::EffectiveAddress(address) if stack && dst == 4
+            Value::EffectiveAddress(address) if pop && dst == 4
                 && stack_address(address,4) && increment.is_none() =>
                 increment = Some((MEMORY_VALUE,write.value)),
             _ => return Err(Outside::Encoding),
         }
     }
     let dst = destination.ok_or(Outside::Encoding)?;
-    if increment.is_some() != (stack && dst != 4) { return Err(Outside::Encoding); }
+    if increment.is_some() != (pop && dst != 4) { return Err(Outside::Encoding); }
     let cell = affine::load_projection(meaning, WORDS, MEMORY_ADDRESS, increment)
         .map_err(|_| Outside::Encoding)?;
-    let action = Memory::Read { dst, stack, advance: increment.is_some() };
+    let action = Memory::Read { dst, stack: uses_stack(load.address), advance: increment.is_some() };
     Ok((cell, After::Memory { next: fallthrough(meaning)?, action }))
 }
 
@@ -127,7 +128,11 @@ fn memory_write(meaning: Meaning) -> Result<(Cell, After), Outside> {
     };
     let cell = affine::store_projection(meaning, WORDS, [MEMORY_ADDRESS, MEMORY_VALUE])
         .map_err(|_| Outside::Encoding)?;
-    Ok((cell, After::Memory { next, action: Memory::Write { call } }))
+    Ok((cell, After::Memory { next, action: Memory::Write { stack: uses_stack(store.address), call } }))
+}
+
+fn uses_stack(a: Address) -> bool {
+    matches!(a.base, Base::Register(reg) if matches!(reg.index(),4 | 5))
 }
 
 fn stack_address(a: Address, displacement: i64) -> bool {
@@ -140,15 +145,20 @@ fn fallthrough(m: Meaning) -> Result<u32, Outside> {
 }
 
 
-fn table_read(meaning: Meaning, effect: SystemEffect, selector: u16)
-    -> Result<(Cell, After), Outside>
-{
-    if selector & 3 != 0 { return Err(Outside::Privilege); }
+fn system(meaning: Meaning, effect: SystemEffect, cs: u16) -> Result<(Cell, After), Outside> {
     if meaning.flow != Flow::Continue || meaning.flags != Flags::Preserve
         || meaning.writes != [None,None] || meaning.load.is_some() || meaning.store.is_some()
     { return Err(Outside::Encoding); }
-    let SystemEffect::LoadTable32 { table, address } = effect;
-    let row = affine::address(WORDS,address,meaning.next_rip);
-    let action = Memory::ReadTable { table };
-    Ok((Cell::Write { dst: MEMORY_ADDRESS,row }, After::Memory { next: fallthrough(meaning)?, action }))
+    let (dst,row,action) = match effect {
+        SystemEffect::LoadTable32 { table, address } => {
+            if cs & 3 != 0 { return Err(Outside::Privilege); }
+            (MEMORY_ADDRESS,affine::address(WORDS,address,meaning.next_rip),Memory::ReadTable { table,stack:uses_stack(address) })
+        }
+        SystemEffect::LoadSegment16 { register, selector } => {
+            let row = affine::scalar(WORDS,Value::Register(selector),meaning.next_rip)
+                .ok_or(Outside::Encoding)?;
+            (MEMORY_VALUE,row,Memory::LoadSegment { register })
+        }
+    };
+    Ok((Cell::Write { dst,row }, After::Memory { next: fallthrough(meaning)?, action }))
 }
