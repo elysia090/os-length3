@@ -5,7 +5,7 @@ Lean 4.27, standard library only. From the crate root:
 ```sh
 build="$(mktemp -d)"
 export LEAN_PATH="$build"
-for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries PermissionRun ReadWindow; do
+for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries PermissionRun ReadWindow CountedRead; do
   lean -DwarningAsError=true -o "$build/$name.olean" "proof/$name.lean" || exit
 done
 cargo run --locked --offline --release --example replay_bodies -- "$build/bodies"
@@ -57,6 +57,13 @@ lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
   affine obstruction is witnessed by a nonzero reply coefficient. The
   exact Rust source adapter, permission map and checked Wasm body are
   separately tested; the Lean model takes the restore proof as input.
+- **CountedRead:** the observed word address and comparison sequence
+  follow the derived invariant rows. The unit count is exact up to
+  the first zero. Euclidean division of the grant selects exactly the
+  funded read ranks and, separately, the funded matching branch and
+  first-denial debit. The full-state quiet power is independent of
+  transient replies only under its checked law; the Lean proof does
+  not cover x86 decoding or actual permission publication.
 
 See [ADMISSION.md](../ADMISSION.md) for the real ELF quiet-prefix replay.
 Native CPU and V8 tests are distinct from the kernel-checked claims.

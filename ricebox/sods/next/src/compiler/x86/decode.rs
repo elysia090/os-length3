@@ -141,16 +141,24 @@ impl<'a> Reader<'a> {
             (6,_) =>(Operator::Logic(Logic::Xor),true),
             _=>return Err(self.unsupported(Outside::OpcodeExtension{opcode,field:dir})),
         };
-        if modrm>>6!=3 {
-            return Err(self.unsupported(match (operator,write) {
-                (Operator::Arithmetic(_),false)=>Outside::MemoryCompare,
-                (Operator::Arithmetic(_),true)=>Outside::MemoryArithmetic,
-                (Operator::Logic(_),_)=>Outside::MemoryLogic,
-            }));
-        }
+        let mode=modrm>>6;
+        let left_is_rm=imm||opcode&2==0;
+        let load=if mode==3 {None} else {
+            if self.mode!=Mode::Long || (write && left_is_rm) {
+                return Err(self.unsupported(match (operator,write) {
+                    (Operator::Arithmetic(_),false)=>Outside::MemoryCompare,
+                    (Operator::Arithmetic(_),true)=>Outside::MemoryArithmetic,
+                    (Operator::Logic(_),_)=>Outside::MemoryLogic,
+                }));
+            }
+            // ModR/M, SIB and displacement precede the immediate, including
+            // RIP-relative forms whose base is after the whole instruction.
+            Some(Load{address:self.address(mode,modrm&7,p)?,width})
+        };
         let rm=Gpr::from_bits(modrm&7,p.b());
         let rg=Gpr::from_bits(dir,p.r());
-        let (dst,right)=match opcode {
+        let rm_value=if load.is_some() {Operand::Loaded} else {Operand::Register(rm)};
+        let (left,right)=match opcode {
             0x81|0x83=>{
                 let imm=if opcode==0x83 {i64::from(i8::from_le_bytes(self.take()?))} else {
                     match width {
@@ -158,12 +166,13 @@ impl<'a> Reader<'a> {
                         Width::Dword|Width::Qword=>i64::from(i32::from_le_bytes(self.take()?)),
                     }
                 };
-                (rm,Operand::Immediate(imm as u64))
+                (rm_value,Operand::Immediate(imm as u64))
             }
-            _ if opcode&2==0 => (rm,Operand::Register(rg)),
-            _ => (rg,Operand::Register(rm)),
+            _ if left_is_rm => (rm_value,Operand::Register(rg)),
+            _ => (Operand::Register(rg),rm_value),
         };
-        Ok(Instruction::Alu {width,dst,operator,right,write})
+        let dst=write.then_some(if left_is_rm {rm} else {rg});
+        Ok(Instruction::Alu {width,operator,left,right,dst,load})
     }
 
     fn extended(&mut self, p: Prefixes) -> Result<Instruction, DecodeError> {

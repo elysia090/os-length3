@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::{
     compiler::x86::{ADD_FLAG, AF, Arithmetic, FRONTIER_ADDRESS, FRONTIER_READ, FRONTIER_VALUE, Image, LOGICAL_FLAG,
-        Width, WORDS, WORDS_WITH_FLAGS, WORDS_WITH_FRONTIER, arithmetic_flags, logical_flags},
+        Width, WORDS, WORDS_WITH_FLAGS, WORDS_WITH_FRONTIER, arithmetic_flags, frontier_words, logical_flags},
     model::Cursor,
     verifieder::{frontier::Checked as Frontier, x86::VerifiedImage},
 };
@@ -121,6 +121,7 @@ pub struct FrontierCut {
     pub work:Work,
     pub read_bytes:u8,
     pub written_bytes:u8,
+    pub undefined_rflags:u64,
 }
 
 /// Expose at most the first authorized observable effect. The same kernel
@@ -136,7 +137,7 @@ pub fn grant_frontier(
         return Err(FrontierGrantError::WrongRip{expected:effect.pc,actual:state.rip});
     }
     if fund==0 {
-        return Ok(FrontierCut{used:0,retired:0,stop:FrontierStop::Budget,work:Work::default(),read_bytes:0,written_bytes:0});
+        return Ok(FrontierCut{used:0,retired:0,stop:FrontierStop::Budget,work:Work::default(),read_bytes:0,written_bytes:0,undefined_rflags:0});
     }
     const TF_RF_AC:u64=(1<<8)|(1<<16)|(1<<18);
     if state.rflags&TF_RF_AC!=0 {
@@ -144,7 +145,8 @@ pub fn grant_frontier(
     }
     let next_rip=effect.successor(state.rflags).expect("verified fixed successor");
     if next_rip>=1<<47 {return Err(FrontierGrantError::OutsideControlTarget{rip:next_rip});}
-    let mut input=[0;WORDS_WITH_FRONTIER];
+    let mut input=[0;WORDS_WITH_FRONTIER+3];
+    let input=&mut input[..frontier_words(effect)];
     input[..WORDS].copy_from_slice(&state.gpr);
     let apply=|phase,words:&[u64]|->Result<super::Cut,FrontierGrantError>{
         let out=Execution::new(plan.clone(),words,Cursor{phase,at:0})
@@ -155,9 +157,9 @@ pub fn grant_frontier(
     let mut work=Work::default();
     let mut read_bytes=0;
     let mut written_bytes=0;
-    let mut out=FrontierCut{used:1,retired:0,stop:FrontierStop::Continue,work,read_bytes,written_bytes};
+    let mut out=FrontierCut{used:1,retired:0,stop:FrontierStop::Continue,work,read_bytes,written_bytes,undefined_rflags:0};
     if let Some(load)=effect.load {
-        let address=apply(0,&input)?;
+        let address=apply(0,input)?;
         work+=address.work;
         let address=address.words[FRONTIER_ADDRESS];
         let size=checked_bytes(address,load.width)?;
@@ -170,7 +172,7 @@ pub fn grant_frontier(
         read_bytes=size as u8;
         input[FRONTIER_READ]=u64::from_le_bytes(bytes);
     }
-    let tentative=apply(usize::from(effect.load.is_some()),&input)?;
+    let tentative=apply(usize::from(effect.load.is_some()),input)?;
     work+=tentative.work;
     if let Some(store)=effect.store {
         let address=tentative.words[FRONTIER_ADDRESS];
@@ -180,7 +182,7 @@ pub fn grant_frontier(
             Ok(())=>written_bytes=size as u8,
             Err(WriteError::Capacity)=>return Err(FrontierGrantError::Capacity),
             Err(WriteError::Fault(fault))=>return Ok(FrontierCut{used:1,retired:0,
-                stop:FrontierStop::Memory(fault),work,read_bytes,written_bytes}),
+                stop:FrontierStop::Memory(fault),work,read_bytes,written_bytes,undefined_rflags:0}),
         }
     }
     let pre=state.gpr;
@@ -188,8 +190,10 @@ pub fn grant_frontier(
         let dst=w.register.index();
         state.gpr[dst]=w.merge(pre[dst],tentative.words[dst]);
     }
+    let (rflags,undefined_rflags)=project_flags(state.rflags,&tentative.words[WORDS_WITH_FRONTIER..]);
+    state.rflags=rflags;
     state.rip=next_rip;
-    Ok(FrontierCut{used:1,retired:1,stop:FrontierStop::Continue,work,read_bytes,written_bytes})
+    Ok(FrontierCut{used:1,retired:1,stop:FrontierStop::Continue,work,read_bytes,written_bytes,undefined_rflags})
 }
 
 fn checked_bytes(address:u64,width:Width)->Result<usize,FrontierGrantError> {

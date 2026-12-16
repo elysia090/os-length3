@@ -5,6 +5,7 @@ mod meaning;
 mod profile;
 pub(crate) mod protected;
 pub mod read_series;
+pub mod counted_read;
 pub mod read_window;
 pub mod scatter;
 pub mod write_series;
@@ -32,6 +33,13 @@ pub(crate) const FRONTIER_ADDRESS:usize = WORDS;
 pub(crate) const FRONTIER_VALUE:usize = FRONTIER_ADDRESS+1;
 pub(crate) const FRONTIER_READ:usize = FRONTIER_VALUE+1;
 pub(crate) const WORDS_WITH_FRONTIER:usize = FRONTIER_READ+1;
+pub(crate) const FRONTIER_FLAG_SLOTS:[usize;3]=[
+    WORDS_WITH_FRONTIER,WORDS_WITH_FRONTIER+1,WORDS_WITH_FRONTIER+2,
+];
+
+pub(crate) fn frontier_words(m:Meaning)->usize {
+    WORDS_WITH_FRONTIER+if m.flags==Flags::Preserve {0} else {FRONTIER_FLAG_SLOTS.len()}
+}
 
 #[derive(Clone, Debug)]
 pub struct Image {
@@ -52,14 +60,15 @@ pub fn meaning(bytes: &[u8], pc: u64) -> Result<Meaning, DecodeError> {
 /// scope. Its outputs are tentative registers and, if present, the exact
 /// store address and value. A Source alone conveys no executable authority.
 pub fn frontier_source(m:Meaning)->Result<Source,DecodeError> {
-    if m.is_quiet() || m.flags!=Flags::Preserve || m.system.is_some()
+    if m.is_quiet() || m.system.is_some()
         || matches!(m.flow,Flow::Return { .. })
+        || (m.flags!=Flags::Preserve && (m.load.is_none() || m.store.is_some() || m.flow!=Flow::Continue))
     {
         return Err(DecodeError::UnrepresentableEffect{pc:m.pc});
     }
     let phases=affine::frontier(m)?.into_iter()
         .map(|cell|Phase{next:None,cells:vec![cell]}).collect();
-    Ok(Source {words:WORDS_WITH_FRONTIER,algebra:Algebra::Affine,phases})
+    Ok(Source {words:frontier_words(m),algebra:Algebra::Affine,phases})
 }
 
 /// Admission partitions the entire byte scope or rejects it. The caller

@@ -133,25 +133,32 @@ fn rows(m: Meaning, words: usize, algebra: Algebra, read: Option<usize>, flags: 
         })?;
         rows.push((w.register.index(),row));
     }
+    flag_rows(m,words,algebra,read,flags,&mut rows)?;
+    Ok(rows)
+}
+
+fn flag_rows(m:Meaning,words:usize,algebra:Algebra,read:Option<usize>,
+    flags:[usize;3],rows:&mut Vec<(usize,Row)>)->Result<(),DecodeError> {
+    let operand=|v|value(words,v,m.next_rip,algebra,read)
+        .ok_or(DecodeError::UnrepresentableEffect{pc:m.pc});
     match m.flags {
         Flags::Preserve=>(),
         Flags::Arithmetic{op,width,left,right}=>{
-            let left=value(words,left.into(),m.next_rip,algebra,read).expect("scalar operand");
-            let right=value(words,right.into(),m.next_rip,algebra,read).expect("scalar operand");
+            let left=operand(left.into())?;
+            let right=operand(right.into())?;
             rows.push((flags[0],left));
             rows.push((flags[1],right));
             let tag=if op==Arithmetic::Add {ADD_FLAG} else {0};
             rows.push((flags[2],constant(words,tag|width.bits())));
         }
         Flags::Logic{width,value:v}=>{
-            let result=value(words,v,m.next_rip,algebra,read)
-                .ok_or(DecodeError::UnrepresentableEffect{pc:m.pc})?;
+            let result=operand(v)?;
             rows.push((flags[0],result));
             rows.push((flags[1],constant(words,0)));
             rows.push((flags[2],constant(words,LOGICAL_FLAG|width.bits())));
         }
     }
-    Ok(rows)
+    Ok(())
 }
 
 fn transfer(words:usize,algebra:Algebra,mut rows:Vec<(usize,Row)>)->Cell {
@@ -180,8 +187,8 @@ pub(super) fn lower_with_flags(m: Meaning, words: usize, flags: [usize; 3])
 }
 
 pub(super) fn frontier(m:Meaning)->Result<Vec<Cell>,DecodeError> {
-    use super::{FRONTIER_ADDRESS,FRONTIER_VALUE,WORDS_WITH_FRONTIER};
-    let words=WORDS_WITH_FRONTIER;
+    use super::{FRONTIER_ADDRESS,FRONTIER_FLAG_SLOTS,FRONTIER_VALUE,frontier_words};
+    let words=frontier_words(m);
     let algebra=Algebra::Affine;
     let operand=|v|value(words,v,m.next_rip,algebra,Some(super::FRONTIER_READ))
         .ok_or(DecodeError::UnrepresentableEffect{pc:m.pc});
@@ -197,6 +204,7 @@ pub(super) fn frontier(m:Meaning)->Result<Vec<Cell>,DecodeError> {
         // later affine input. Publication applies the architectural width.
         outputs.push((w.register.index(),operand(w.value)?));
     }
+    flag_rows(m,words,algebra,Some(super::FRONTIER_READ),FRONTIER_FLAG_SLOTS,&mut outputs)?;
     if let Some(store)=m.store {
         outputs.extend(store_rows(words, store, m, [FRONTIER_ADDRESS, FRONTIER_VALUE],
             Some(super::FRONTIER_READ))?);

@@ -34,11 +34,15 @@ pub struct Address {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Operand { Register(Gpr), Immediate(u64) }
+pub enum Operand { Register(Gpr), Immediate(u64), Loaded }
 
 impl From<Operand> for Value {
     fn from(i:Operand)->Self {
-        match i {Operand::Register(r)=>Self::Register(r),Operand::Immediate(v)=>Self::Immediate(v)}
+        match i {
+            Operand::Register(r)=>Self::Register(r),
+            Operand::Immediate(v)=>Self::Immediate(v),
+            Operand::Loaded=>Self::Loaded,
+        }
     }
 }
 
@@ -240,7 +244,7 @@ pub(super) enum Instruction {
     Load { dst:Gpr, access:Load },
     Store(Store),
     Exchange { left: Gpr, right: Gpr },
-    Alu { width:Width,dst:Gpr,operator:Operator,right:Operand,write:bool },
+    Alu { width:Width,operator:Operator,left:Operand,right:Operand,dst:Option<Gpr>,load:Option<Load> },
     Lea { width: Width, dst: Gpr, address: Address },
     Push { src: Value, width: Width },
     Pop { dst: Gpr, width: Width },
@@ -283,8 +287,7 @@ impl Instruction {
                 write(left,Width::Qword,Value::Register(right)),
                 write(right,Width::Qword,Value::Register(left)),
             ], Flags::Preserve),
-            Self::Alu {width,dst,operator,right,write:keep_result} => {
-                let left=Operand::Register(dst);
+            Self::Alu {width,operator,left,right,dst,load} => {
                 let (value,flags)=match operator {
                     Operator::Arithmetic(op)=>(Value::Arithmetic{op,left,right},Flags::Arithmetic{op,width,left,right}),
                     Operator::Logic(op)=>{
@@ -292,7 +295,9 @@ impl Instruction {
                         (value,Flags::Logic{width,value})
                     },
                 };
-                ([if keep_result {write(dst,width,value)} else {None},None],flags)
+                return Meaning {
+                    flags,..continuance([dst.and_then(|dst|write(dst,width,value)),None],load,None)
+                };
             }
             Self::Lea {width,dst,address} => (
                 [write(dst,width,Value::EffectiveAddress(address)),None],Flags::Preserve),

@@ -62,6 +62,7 @@ pub(super) fn lower(source:&[Meaning],words:usize)->Result<(Vec<Cell>,Projection
         };
         let operand=|v:Operand,width|match v {
             Operand::Register(r)=>demand(r,width),Operand::Immediate(_)=>Ok(()),
+            Operand::Loaded=>Err(DecodeError::UnrepresentableEffect{pc:m.pc}),
         };
         let values=|v:Value,width|match v {
             Value::Register(r)=>demand(r,width),

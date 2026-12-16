@@ -75,7 +75,11 @@ claiming every 32-bit expression is affine as a complete 64-bit value.
   after 528 total retirements. The [checked read window](READ_WINDOW.md)
   obtains the three live program-header inputs and applies the resulting
   four-instruction cut once, reaching `0x416ab7` after 535 total retirements.
-  These are not a Bash process exit or a first-I/O timing claim.
+  The [counted read](COUNTED_READ.md) obtains the real dynamic-table
+  address context from the program headers; the following live operand
+  reads reach the first RELA loop at `0x416b44` after 582 retires, with
+  no relocations applied yet. These are not a Bash process exit or a
+  first-I/O timing claim.
 - [Proof replay](proof/README.md) and [admission gate](ADMISSION.md)
   distinguish machine-checked normalized cuts from native differential
   tests and complete-implementation proofs. The x86 decoder, memory map,

@@ -5,8 +5,8 @@ use std::{env,fs,num::NonZeroU64};
 use sods_verifieder::{
     compiler::{compile,elf::Image,x86},
     execution::{initial_stack::{AuxInputs,Request},memory::Memory,
-        read_series as run_series,read_window as run_window,scatter as run_scatter,write_series as run_writes,x86::{FrontierStop,bind,grant_frontier}},
-    verifieder::{elf::verify_entry,frontier,read_series as check_series,read_window as check_window,scatter as check_scatter,write_series as check_writes,x86::verify_image},
+        counted_read as run_counted,read_series as run_series,read_window as run_window,scatter as run_scatter,write_series as run_writes,x86::{FrontierStop,bind,grant_frontier}},
+    verifieder::{counted_read as check_counted,elf::verify_entry,frontier,read_series as check_series,read_window as check_window,scatter as check_scatter,write_series as check_writes,x86::verify_image},
 };
 
 fn main() -> Result<(),Box<dyn std::error::Error>> {
@@ -178,19 +178,66 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
         assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
         assert_eq!(state.rip,0x416aa5);
         let first=state.rip;
-        let size=18;
-        let source=image.executable(first,size).map_err(|e|format!("PHDR scope: {e:?}"))?;
-        let candidate=x86::read_window::compile(source.bytes(),first).map_err(|e|format!("PHDR source: {e:?}"))?;
-        let approved=check_window::verify(&image,first,size,&candidate).map_err(|e|format!("PHDR proof: {e:?}"))?;
-        let cut=run_window::grant(&approved,&memory,&mut state,u64::MAX).map_err(|e|format!("PHDR cut: {e:?}"))?;
+        let cut=read_window(&image,&memory,&mut state,18)?;
         assert_eq!((cut.used,cut.retired,cut.read_attempts,cut.read_bytes,cut.stop),
             (4,4,3,24,run_window::Stop::ScopeEnd));
         println!("AUTHORIZED READ WINDOW pc={first:#x} next={:#x} used={} retired={} readAttempts={} readBytes={} kernelCalls={} PHNUM={} PHENT={} PHDR={:#x}",
             state.rip,cut.used,cut.retired,cut.read_attempts,cut.read_bytes,cut.work.wasm_calls,state.gpr[2],state.gpr[1],state.gpr[0]);
     }
+    if state.rip==0x416ab7 {
+        let head=0x416ab4;
+        let size=19;
+        let wire=image.executable(head,size).map_err(|e|format!("PHDR scan scope: {e:?}"))?;
+        let candidate=x86::counted_read::compile(wire.bytes(),head)
+            .map_err(|e|format!("PHDR scan source: {e:?}"))?;
+        let approved=check_counted::verify(&image,head,size,&candidate)
+            .map_err(|e|format!("PHDR scan proof: {e:?}"))?;
+        let start=state.rip;
+        let cut=run_counted::grant(&approved,&memory,&mut state,u64::MAX)
+            .map_err(|e|format!("PHDR scan cut: {e:?}"))?;
+        assert_eq!((cut.used,cut.retired,cut.stop,state.rip),
+            (cut.retired,cut.retired,run_counted::Stop::Found,0x416ac7));
+        println!("AUTHORIZED COUNTED READ pc={start:#x} next={:#x} used={} retired={} logicalReads={} ownerReads={} readBytes={} kernelCalls={} record={:#x}",
+            state.rip,cut.used,cut.retired,cut.read_attempts,cut.owner_reads,cut.read_bytes,cut.work.wasm_calls,state.gpr[0]);
+        let cut=grant_current(&image,&mut memory,&mut state)?;
+        assert_eq!((cut.retired,cut.read_bytes),(1,8));
+        run_quiet(&image,&mut state)?;
+        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        run_quiet(&image,&mut state)?;
+    }
+    if state.rip==0x416a8d {
+        let a=read_window(&image,&memory,&mut state,22)?;
+        assert_eq!((a.used,a.retired,a.read_attempts,a.read_bytes,a.stop),
+            (4,4,2,16,run_window::Stop::ScopeEnd));
+        println!("AUTHORIZED REL INPUT pc=0x416a8d next={:#x} retired={} readBytes={} spanKernels={} extent={}",
+            state.rip,a.retired,a.read_bytes,a.work.wasm_calls,state.gpr[0]);
+        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        assert_eq!(state.rip,0x416ae4);
+        run_quiet(&image,&mut state)?;
+        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        // Every operand/read and both branches were taken by the checked
+        // execution above. The fixture's REL table was architecturally empty.
+        assert_eq!(state.rip,0x416b0a);
+        let a=read_window(&image,&memory,&mut state,22)?;
+        assert_eq!((a.used,a.retired,a.read_attempts,a.read_bytes,a.stop),
+            (4,4,2,16,run_window::Stop::ScopeEnd));
+        println!("AUTHORIZED RELA INPUT pc=0x416b0a next={:#x} retired={} readBytes={} spanKernels={} extent={}",
+            state.rip,a.retired,a.read_bytes,a.work.wasm_calls,state.gpr[0]);
+        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        assert_eq!(state.rip,0x416b44);
+    }
     let next=image.executable(state.rip,7).map_err(|e|format!("next scope: {e:?}"))?;
     println!("NOT A PROCESS EXIT: next RIP={:#x} raw={:02x?}; entry boundary={stop}",state.rip,next.bytes());
     Ok(())
+}
+
+fn read_window(image:&Image,memory:&Memory<'_>,state:&mut sods_verifieder::execution::x86::State,
+    size:usize)->Result<run_window::Cut,Box<dyn std::error::Error>> {
+    let pc=state.rip;
+    let source=image.executable(pc,size).map_err(|e|format!("read scope: {e:?}"))?;
+    let candidate=x86::read_window::compile(source.bytes(),pc).map_err(|e|format!("read source: {e:?}"))?;
+    let approved=check_window::verify(image,pc,size,&candidate).map_err(|e|format!("read proof: {e:?}"))?;
+    run_window::grant(&approved,memory,state,u64::MAX).map_err(|e|format!("read cut: {e:?}").into())
 }
 
 fn until_flow(code:&[u8],pc:u64,quiet:bool)->usize {

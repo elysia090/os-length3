@@ -659,3 +659,50 @@ fn read_window_materializes_only_the_funded_reply_registers_in_actual_wasm() {
     }
     native_ok(entries);
 }
+
+mod counted_read_fixture;
+
+#[test]
+fn counted_read_powers_and_any_interior_capture_in_actual_wasm() {
+    use counted_read_fixture::{CODE,PC,fixture};
+    use sods_verifieder::{compiler::x86::counted_read,verifieder::counted_read as verifier};
+    let img=fixture(&CODE);
+    let a=counted_read::compile(&CODE,PC).unwrap();
+    let p=verifier::verify(&img,PC,CODE.len(),&a).unwrap();
+    let mut v8=NativeWasm::new(p.wasm_bytes(),21,Algebra::Affine);
+    for (index,rhs) in [0,2,u32::MAX as u64].into_iter().enumerate() {
+        let mut initial=[u64::MAX-index as u64;20];
+        initial[0]=0x70001000;
+        initial[1]=56;
+        initial[2]=u64::MAX-3;
+        initial[18]=0;
+        initial[19]=rhs;
+        for start in 0..7 {
+            for end in start..=7 {
+                let mut out=initial;
+                for i in start..end {
+                    match i {
+                        0=>{out[16]=out[2];out[17]=0;out[18]=320;},
+                        2=>{out[16]=rhs;out[17]=2;out[18]=32;},
+                        4=>{out[16]=out[2];out[17]=1;out[18]=64;out[2]=out[2].wrapping_sub(1);},
+                        5=>{out[16]=out[0];out[17]=out[1];out[18]=576;out[0]=out[0].wrapping_add(out[1]);},
+                        _=>(),
+                    }
+                }
+                let mut nodes=Vec::new();
+                subrange(&a.trees[0],start,end,&mut nodes);
+                v8.check(&initial,&nodes,&out);
+            }
+        }
+        for k in [1u64,9,1<<41,0x1234u64<<40,u64::MAX] {
+            let matrices=(0..64).filter(|i|k>>i&1!=0)
+                .map(|i|&a.jumps[1][i].as_ref().unwrap().matrix).collect::<Vec<_>>();
+            let mut out=initial;
+            out[0]=initial[0].wrapping_add(k.wrapping_mul(initial[1]));
+            out[2]=initial[2].wrapping_sub(k);
+            out[16]=out[0].wrapping_sub(initial[1]);out[17]=initial[1];out[18]=576;
+            v8.check(&initial,&matrices,&out);
+        }
+    }
+    native_ok(v8);
+}
