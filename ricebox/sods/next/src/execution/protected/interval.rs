@@ -4,11 +4,11 @@ use super::{exception, far, paged_effect, DeliveryError, Fault, InterruptReturnE
 use crate::{
     compiler::{self, x86::{RegisterWrite, ReturnFrame, SegmentRegister, Select, SynchronousFault, Value, TableRegister, protected::{
         self, After, Effect, Known, Layout, Operation, Outside, ReadTarget, WriteSource, DF, DF_SLOT, FLAG_SNAPSHOT, IF, IF_SLOT,
-        MEMORY_ADDRESS, MEMORY_VALUE, WIDE_WORDS,
+        MEMORY_ADDRESS, MEMORY_VALUE, WIDE_WORDS, X87Target,
     }}},
     execution::{Execution, Stop as CoreStop, x86::project_flags},
     model::{Algebra, Cell, Cursor, Phase, Source},
-    verifieder::{self, boot::{control, paging, ControlError, CpuIdError, DescriptorError, EXCLUDED_FLAGS, FlagsError, GdtSlot, LongSegment, ProtectedEntry, Segment, SegmentUse,
+    verifieder::{self, boot::{control, paging, x87, ControlError, CpuIdError, DescriptorError, EXCLUDED_FLAGS, FlagsError, GdtSlot, LongSegment, ProtectedEntry, Segment, SegmentUse,
             PAGE, PageError, RF, admit_stack_flags, stack_image}},
 };
 
@@ -47,6 +47,7 @@ pub enum Stop {
     Flags(FlagsError),
     ControlState(ControlError),
     CpuId(CpuIdError),
+    X87(x87::X87Error),
     Exception { cause:SynchronousFault, origin:u32 },
     ExceptionDenied { cause:SynchronousFault, reason:DeliveryError },
     InterruptReturnDenied(InterruptReturnError),
@@ -262,6 +263,7 @@ impl ProtectedOwner<'_> {
     fn capture(&self, state: ProtectedEntry, window:Window, budget: u32, scope: &mut Scope) -> (u32, Frontier) {
         let mut cursor = state.eip;
         let end=window.end;
+        let x87_unavailable=x87::unavailable(state.cr0);
         for _ in 0..budget {
             if cursor == end { return (cursor, Frontier::Boundary(Stop::PageBoundary)); }
             match self.fetch(state,cursor,window).and_then(|op|{
@@ -271,7 +273,11 @@ impl ProtectedOwner<'_> {
                     Err(Stop::OutsideCompatibilityEffect {byte:op.opcode})
                 } else if matches!(op.after,After::Effect {action:Effect::CpuId,..}) && self.boot.cpu_profile().is_none() {
                     Err(Stop::CpuId(CpuIdError::NoManifest))
-                } else { scope.push(op) }
+                } else {
+                    // CR0 cannot change inside this quiet prefix. A proved
+                    // device fault outranks the operand or a status read.
+                    scope.push(op.x87_gate(x87_unavailable))
+                }
             }) {
                 Ok(After::Next(next)) => {
                     debug_assert!(cursor < next && next <= end);
@@ -374,6 +380,31 @@ impl ProtectedOwner<'_> {
                     .map_err(|reason|Stop::ExceptionDenied {cause,reason})?;
                 receipt.publish(state);
                 return Ok(Publication::Delivered {cause,origin,bytes:Bytes {read:16,written:12}});
+            }
+            Effect::X87Reset => {
+                self.x87=Some(x87::ControlView::initialized());
+                (Stop::System,Bytes::default())
+            }
+            Effect::X87Read(target) => {
+                let view=self.x87.ok_or(Stop::X87(x87::X87Error::UnknownAtHandoff))?;
+                let register=match target {
+                    X87Target::Ax=>x87::Register::Status,
+                    X87Target::Memory {..}=>x87::Register::Control,
+                };
+                let (value,changed)=view.observe(register).map_err(Stop::X87)?;
+                let receipt=match target {
+                    X87Target::Ax=>{
+                        state.gpr[0]=(state.gpr[0]&0xffff0000)|u32::from(value);
+                        (Stop::System,Bytes::default())
+                    }
+                    X87Target::Memory {stack}=>{
+                        let fault=segment_extent(address,stack,2)?;
+                        self.write(address,&value.to_le_bytes()).map_err(fault)?;
+                        (Stop::Memory,Bytes {read:0,written:2})
+                    }
+                };
+                self.x87=Some(changed);
+                receipt
             }
             Effect::CpuId => {
                 let profile=self.boot.cpu_profile().ok_or(Stop::CpuId(CpuIdError::NoManifest))?;

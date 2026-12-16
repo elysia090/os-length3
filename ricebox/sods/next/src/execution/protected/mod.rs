@@ -1,7 +1,7 @@
 //! The fresh physical owner for the checked 32-bit boot handoff.
 //! The CPU path binds only checked intervals; devices are not implemented.
 
-use crate::verifieder::boot::{self, PAGE, Plan, ProtectedEntry};
+use crate::verifieder::boot::{self, PAGE, Plan, ProtectedEntry, X87Control};
 use std::{collections::BTreeMap,ops::Range};
 
 pub use crate::compiler::x86::protected::KnownWord;
@@ -32,6 +32,7 @@ pub struct ProtectedOwner<'a> {
     state: ProtectedEntry,
     retired: u64,
     long:Option<WideRegisters>,
+    x87:Option<X87Control>,
     private: BTreeMap<u32, Box<Page>>,
 }
 
@@ -63,6 +64,7 @@ impl<'a> ProtectedOwner<'a> {
             state: boot.entry(),
             retired: 0,
             long:None,
+            x87:None,
             boot,
             private: BTreeMap::new(),
         }
@@ -87,6 +89,9 @@ impl<'a> ProtectedOwner<'a> {
         let wide=self.long.as_ref()?;
         Some(std::array::from_fn(|i|wide.known.read(&wide.words,i)))
     }
+
+    /// Only the bound control projection, not an invented x87 data bank.
+    pub fn x87_control(&self)->Option<X87Control> { self.x87 }
 
     pub fn private_pages(&self) -> usize {
         self.private.len()
@@ -200,3 +205,6 @@ mod exception_tests;
 
 #[cfg(test)]
 mod branch_tests;
+
+#[cfg(test)]
+mod x87_tests;

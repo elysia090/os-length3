@@ -283,13 +283,17 @@ pub struct BankWrite {pub dst:XmmWord,pub source:BankSource}
 /// memory source is not an optional read.
 /// An architecturally established fault, not a translation refusal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SynchronousFault { InvalidOpcode }
+pub enum SynchronousFault { InvalidOpcode, DeviceNotAvailable }
 
 impl SynchronousFault {
     pub fn vector(self)->u8 {
-        match self { Self::InvalidOpcode=>6 }
+        match self { Self::InvalidOpcode=>6, Self::DeviceNotAvailable=>7 }
     }
 }
+
+/// The admitted no-wait control forms, not the x87 data stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum X87ControlOp { Initialize, StoreControl(Address), StoreStatusAx }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SystemEffect {
@@ -302,6 +306,7 @@ pub enum SystemEffect {
     /// One unaligned two-word store from the typed bank.
     XmmStore { address:Address, low:XmmWord },
     CpuId,
+    X87Control(X87ControlOp),
     Fault(SynchronousFault),
     RepeatedStore {first:Gpr,count:Gpr,value:Gpr,width:std::num::NonZeroU8},
     LoadTable32 { table: TableRegister, address: Address },

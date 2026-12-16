@@ -5,7 +5,7 @@ Lean 4.27, standard library only. From the crate root:
 ```sh
 build="$(mktemp -d)"
 export LEAN_PATH="$build"
-for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries PermissionRun ReadWindow CountedRead OrderedRecords RepeatedStore PaidTail ExprCut MaskProjection LoadedTargetCut OwnerRequest TypedBank OwnerVectorStore TrailingStore QualifiedAddress CapabilityContract ProtectedControl ProtectedCpuId ProtectedException ProtectedFar ProtectedFetch ProtectedFlags ProtectedLong ProtectedLongRead ProtectedLongSegments ProtectedInterruptReturn ProtectedCondition; do
+for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries PermissionRun ReadWindow CountedRead OrderedRecords RepeatedStore PaidTail ExprCut MaskProjection LoadedTargetCut OwnerRequest TypedBank OwnerVectorStore TrailingStore QualifiedAddress CapabilityContract ProtectedControl ProtectedCpuId ProtectedException ProtectedFar ProtectedFetch ProtectedFlags ProtectedLong ProtectedLongRead ProtectedLongSegments ProtectedInterruptReturn ProtectedCondition ProtectedX87Control; do
   lean -DwarningAsError=true -o "$build/$name.olean" "proof/$name.lean" || exit
 done
 cargo run --locked --offline --release --example replay_bodies -- "$build/bodies"
@@ -165,5 +165,9 @@ See [ADMISSION.md](../ADMISSION.md) for the real ELF quiet-prefix replay.
 - **ProtectedCondition:** closure after projecting to the guard's read bits,
   an exact opposite-completion criterion for distinct successors, coincident
   successors needing no test, and exact funded retirement accounting.
+
+- **ProtectedX87Control:** disabled-device precedence over missing
+  operands, complete status disclosure iff every bit is known, exact
+  empty tags and preservation of the high accumulator half.
 
 Native CPU and V8 tests are distinct from the kernel-checked claims.

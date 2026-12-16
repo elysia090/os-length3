@@ -18,7 +18,7 @@ pub(crate) mod syscall;
 use crate::model::{Algebra, Cursor, Phase, Source};
 use views::Projection;
 
-pub use meaning::{Address, Arithmetic, BankSource, BankWrite, Base, ClearedFlag, Condition, ControlAccess, ControlRegister, Operand, FlagMask, Flags, FlagsStack, Flow, Gpr, Load, Logic, Meaning, RegisterAccess, RegisterWrite, ReturnFrame, ScaledIndex, SegmentRegister, Select, SelectSource, Store, SynchronousFault, SystemEffect, TableRegister, Value, XMM_WORDS, XmmWord};
+pub use meaning::{Address, Arithmetic, BankSource, BankWrite, Base, ClearedFlag, Condition, ControlAccess, ControlRegister, Operand, FlagMask, Flags, FlagsStack, Flow, Gpr, Load, Logic, Meaning, RegisterAccess, RegisterWrite, ReturnFrame, ScaledIndex, SegmentRegister, Select, SelectSource, Store, SynchronousFault, SystemEffect, TableRegister, Value, X87ControlOp, XMM_WORDS, XmmWord};
 pub use profile::{DecodeError, Outside, Width, WORDS};
 pub(crate) use meaning::{AF, arithmetic_flags, logical_flags};
 pub(crate) const LOGICAL_FLAG: u64 = 1<<8;

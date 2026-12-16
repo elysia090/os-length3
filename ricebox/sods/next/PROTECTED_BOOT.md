@@ -350,6 +350,42 @@ not retired. This checks a real CPU rejection, not a successful boot.
 The original identity-only cut still ends immediately after signed
 CMP at 53; the ordinary no-profile run still stops at 51.
 
+### A no-wait x87 control projection
+
+The flat unpaged profile admits bare FNINIT, FNSTSW AX, and FNSTCW
+m16 through one x87 control observation. Before lowering an operand
+address, CR0.EM or CR0.TS selects the ordinary #NM fault. MP and NE
+do not select this no-wait gate. Vector 7 uses the same checked
+no-error-word frame and nonretirement as the preceding fault slice.
+Scopes without the exact vector, frame, and descriptor authority
+still refuse delivery. An unrecognized opcode is not turned into #NM.
+[Intel SDM, vector 7 and no error word](https://cdrdv2-public.intel.com/825743/325462-sdm-vol-1-2abcd-3abcd-4.pdf#page=3209).
+
+The boot handoff does not initialize an x87 register bank. FNINIT binds
+control word 0x037f, status 0, TOP 0 and all tags empty. This projection
+does not fabricate the old physical 80-bit register values or a
+complete saved pointer/state image. FNSTSW copies the known status
+into only AX. FNSTCW stores the known control word into exactly two
+authorized little-endian bytes. The observations then mark x87
+C0/C1/C2/C3 undefined, so a repeated full-status read refuses if
+these bits are not known. It does not encode one native machine's
+representative value as a guarantee. A denied memory check publishes
+neither a partial store nor the subsequent condition-mask update.
+[Intel FNINIT](https://intel.github.io/SDM/instruction/FINIT-FNINIT.html);
+[Intel FNSTCW](https://intel.github.io/SDM/instruction/FSTCW-FNSTCW.html);
+[Intel FNSTSW](https://intel.github.io/SDM/instruction/FSTSW-FNSTSW.html).
+
+Ordinary native x87 operations independently witness the reset
+projection, unchanged high EAX, and both observed words. Only the
+synthetic guest owner sets CR0.EM/TS: its real MOV CR0 and LIDT
+instructions drive the #NM case. A second synthetic case clears TS
+in a real guest handler, uses IRETD to the saved fault PC and retires
+the original FNINIT only on retry. No fault is injected into the
+signed installer. The ordinary 51 and explicit CPU rejection 59
+cuts are unchanged. FWAIT, #MF, the x87 value stack and arithmetic,
+FXSAVE/FXRSTOR, SSE gates/full effects, and their CPUID feature
+bits remain outside this slice.
+
 ## Control-register setup and the first paged cut
 
 The installed unpaged owner permits CPL0 MOV to/from CR0/CR3/CR4 and
@@ -648,6 +684,7 @@ lean -DwarningAsError=true proof/ProtectedCpuId.lean
 lean -DwarningAsError=true proof/ProtectedException.lean
 lean -DwarningAsError=true proof/ProtectedInterruptReturn.lean
 lean -DwarningAsError=true proof/ProtectedCondition.lean
+lean -DwarningAsError=true proof/ProtectedX87Control.lean
 cargo run --release --locked --offline --example stock_boot -- "$DEBIAN_INPUTS"
 cargo run --release --locked --offline --example stock_boot -- "$DEBIAN_INPUTS" --identity-only
 cargo run --release --locked --offline --example stock_boot -- "$DEBIAN_INPUTS" --identity-rejection

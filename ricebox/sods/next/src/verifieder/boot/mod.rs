@@ -8,6 +8,8 @@ pub mod capability;
 mod platform;
 pub use platform::{CpuIdError, CpuProfile};
 pub(crate) mod exception;
+pub(crate) mod x87;
+pub use x87::{ControlView as X87Control,X87Error};
 pub use exception::GateError;
 pub(crate) mod control;
 pub use control::{ControlError, Paging};

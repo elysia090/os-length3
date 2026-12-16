@@ -1,6 +1,6 @@
 //! Byte stream to located typed operations. No transfer or state evaluation.
 use super::{
-    meaning::{Address, Arithmetic, BankSource, BankWrite, Base, ClearedFlag, Condition, ControlAccess, ControlRegister, FlagsStack, Gpr, Instruction, Load, Logic, Meaning, Operand, Operator, RegisterAccess, ReturnFrame, ScaledIndex, SegmentRegister, Select, SelectSource, Store, SynchronousFault, SystemEffect, TableRegister, Value, XmmWord},
+    meaning::{Address, Arithmetic, BankSource, BankWrite, Base, ClearedFlag, Condition, ControlAccess, ControlRegister, FlagsStack, Gpr, Instruction, Load, Logic, Meaning, Operand, Operator, RegisterAccess, ReturnFrame, ScaledIndex, SegmentRegister, Select, SelectSource, Store, SynchronousFault, SystemEffect, TableRegister, Value, X87ControlOp, XmmWord},
     profile::{DecodeError, Outside, Prefixes, Width},
 };
 
@@ -112,6 +112,8 @@ impl<'a> Reader<'a> {
                 if escape!=0x0f { return Err(self.unsupported(Outside::PrefixOrOpcode(0xf0))); }
                 self.extended(p,true)
             },
+            0xd9 | 0xdb | 0xdf if self.mode==Mode::Protected32 && p.plain() =>
+                self.x87_control(opcode,p),
             0x9c | 0x9d if self.mode==Mode::Protected32 && p.plain() =>
                 Ok(Instruction::FlagsStack(if opcode==0x9c { FlagsStack::Push } else { FlagsStack::Pop })),
             0x98 if width!=Width::Word =>Ok(Instruction::ExtendAccumulator{
@@ -273,6 +275,18 @@ impl<'a> Reader<'a> {
         };
         let dst=write.then_some(if left_is_rm {rm} else {rg});
         Ok(Instruction::Alu {width,operator,left,right,dst,load})
+    }
+
+    fn x87_control(&mut self,opcode:u8,p:Prefixes)->Result<Instruction,DecodeError> {
+        let [modrm]=self.take()?;
+        let op=match (opcode,modrm) {
+            (0xdb,0xe3)=>X87ControlOp::Initialize,
+            (0xdf,0xe0)=>X87ControlOp::StoreStatusAx,
+            (0xd9,byte) if byte>>6!=3 && (byte>>3)&7==7=>
+                X87ControlOp::StoreControl(self.address(byte>>6,byte&7,p)?),
+            _=>return Err(self.unsupported(Outside::PrefixOrOpcode(opcode))),
+        };
+        Ok(Instruction::System(SystemEffect::X87Control(op)))
     }
 
     fn extended(&mut self, p: Prefixes, locked: bool) -> Result<Instruction, DecodeError> {

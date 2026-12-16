@@ -2,7 +2,7 @@
 //! Project a quiet cell or one observed effect in a common algebra.
 
 use crate::model::{Algebra,Cell};
-use super::{affine, decode::Reader, Address, Base, ClearedFlag, Condition, ControlAccess, DecodeError, Flags, FlagsStack, Flow, Meaning, RegisterWrite, ReturnFrame, SegmentRegister, Select, SelectSource, SynchronousFault, SystemEffect, TableRegister, Value, Width};
+use super::{affine, decode::Reader, Address, Base, ClearedFlag, Condition, ControlAccess, DecodeError, Flags, FlagsStack, Flow, Meaning, RegisterWrite, ReturnFrame, SegmentRegister, Select, SelectSource, SynchronousFault, SystemEffect, TableRegister, Value, Width, X87ControlOp};
 
 pub(crate) const IF: u32 = 1 << 9;
 pub(crate) const DF: u32 = 1 << 10;
@@ -35,6 +35,9 @@ pub(crate) enum ReadTarget { Gpr(RegisterWrite), FlagsImage, Select(Select) }
 #[derive(Clone, Copy)]
 pub(crate) enum WriteSource { Projected, FlagsImage }
 
+#[derive(Clone,Copy)]
+pub(crate) enum X87Target { Ax, Memory { stack:bool } }
+
 #[derive(Clone, Copy)]
 pub(crate) enum Effect {
     Read { target: ReadTarget, stack: bool, advance: bool },
@@ -45,6 +48,8 @@ pub(crate) enum Effect {
     CompareExchange8 { stack: bool },
     Control(ControlAccess),
     CpuId,
+    X87Reset,
+    X87Read(X87Target),
     Fault(SynchronousFault),
     ReadTable { table: TableRegister, stack: bool },
     LoadSegment { register: SegmentRegister },
@@ -90,6 +95,16 @@ enum Transfer {
 }
 
 impl Operation {
+    /// Replace a proved unavailable x87 effect before lowering any
+    /// effective address. All other normalized effects are unchanged.
+    pub(crate) fn x87_gate(mut self,unavailable:bool)->Self {
+        if unavailable && let After::Effect {next,action:Effect::X87Reset|Effect::X87Read(_)}=self.after {
+            self.transfer=Transfer::Sample {values:[None,None],next_rip:u64::from(next)};
+            self.after=After::Effect {next,action:Effect::Fault(SynchronousFault::DeviceNotAvailable)};
+        }
+        self
+    }
+
     pub(crate) fn lower(self,algebra:Algebra) -> Option<Cell> {
         let words=self.layout.words();
         match self.transfer {
@@ -288,7 +303,12 @@ fn system(meaning: Meaning, effect: SystemEffect, cs: u16,layout:Layout) -> Resu
         }
         SystemEffect::LoadSegment16 { register, selector } =>
             ((layout.slot(MEMORY_VALUE),Value::Register(selector)),Effect::LoadSegment { register }),
-        SystemEffect::Control(_) | SystemEffect::CpuId | SystemEffect::Fault(_) => {
+        SystemEffect::X87Control(X87ControlOp::StoreControl(address))=>(
+            (MEMORY_ADDRESS,Value::EffectiveAddress(address)),
+            Effect::X87Read(X87Target::Memory {stack:uses_stack(address)}),
+        ),
+        SystemEffect::Control(_) | SystemEffect::CpuId | SystemEffect::Fault(_)
+        | SystemEffect::X87Control(X87ControlOp::Initialize|X87ControlOp::StoreStatusAx) => {
             if cs & 3 != 0 { return Err(Outside::Privilege); }
             // Carry the checked GPR/flag prefix. The bound owner, not the
             // Wasm transfer, supplies the separate system state.
@@ -296,6 +316,8 @@ fn system(meaning: Meaning, effect: SystemEffect, cs: u16,layout:Layout) -> Resu
                 SystemEffect::Control(access)=>Effect::Control(access),
                 SystemEffect::CpuId=>Effect::CpuId,
                 SystemEffect::Fault(cause)=>Effect::Fault(cause),
+                SystemEffect::X87Control(X87ControlOp::Initialize)=>Effect::X87Reset,
+                SystemEffect::X87Control(X87ControlOp::StoreStatusAx)=>Effect::X87Read(X87Target::Ax),
                 _=>unreachable!("only unsampled system effects"),
             };
             let transfer=Transfer::Sample { values:[None,None],next_rip:meaning.next_rip };
